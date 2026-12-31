@@ -75,7 +75,7 @@ func TestVaultRecoveryCaseDoesNotReopenOnPaperEvidence(t *testing.T) {
 }
 
 func TestVaultGrantResumeAtEveryCheckpoint(t *testing.T) {
-	for _, stop := range []string{"pending", "journal", "block", "wrong anchor", "wrong journal", "missing suffix"} {
+	for _, stop := range []string{"pending", "journal", "block", "wrong anchor", "wrong journal", "missing suffix", "forget after journal", "forget after delete"} {
 		t.Run(stop, func(t *testing.T) {
 			ctx := t.Context()
 			b, bucket, m, head := vaultJournalFixture(t)
@@ -86,25 +86,53 @@ func TestVaultGrantResumeAtEveryCheckpoint(t *testing.T) {
 			j := VaultJobs{continuity: anchor}
 			r := vaultJobRecord{ID: m.InstallationID, ClusterID: m.ClusterID, SealID: m.SealID, Head: head, Site: &vaultSiteRecord{}}
 			e := VaultFenceEntry{Action: "revoke_login", ProjectID: strings.Repeat("a", 24), SubjectID: strings.Repeat("b", 24)}
+			forget := strings.HasPrefix(stop, "forget")
+			if forget {
+				var err error
+				e, err = ForgetReceipt(e.ProjectID, "shop/db", e.SubjectID, "2026-12-30T01:02:03.456Z")
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			var saved vaultJobRecord
 			save := func(_ context.Context, next *vaultJobRecord) error { saved = *next; return nil }
-			if err := r.runGrantChange(ctx, e, func() error { return nil }, save, func() error { return ErrVaultBusy }); err != ErrVaultBusy || !saved.closed() || !saved.Pending.loginChange() {
-				t.Fatal("missing durable login intent")
+			if err := r.runGrantChange(ctx, e, func() error { return nil }, save, func() error { return ErrVaultBusy }); err != ErrVaultBusy || !saved.closed() || saved.Pending == nil || *saved.Pending != e {
+				t.Fatal("missing durable intent")
 			}
 			advance := func() (VaultJournalHead, error) { return j.advanceFence(ctx, &r, b, e) }
-			blocked := false
-			block := func() error { blocked = true; return nil }
+			applied := false
+			j.BlockGrant = func(context.Context, *Installation, string, VaultFenceEntry) error {
+				if forget {
+					t.Fatal("forget used the login hook")
+				}
+				applied = true
+				return nil
+			}
+			j.ForgetItem = func(_ context.Context, _ *Installation, _ string, entry VaultFenceEntry) error {
+				if !forget || entry != e {
+					t.Fatal("forget hook got the wrong receipt")
+				}
+				applied = true
+				return nil
+			}
+			apply := func() error {
+				effect := j.pendingEffect(*r.Pending)
+				if effect == nil {
+					t.Fatal("no regional retry hook for the saved intent")
+				}
+				return effect(ctx, nil, "", *r.Pending)
+			}
 			switch stop {
-			case "journal", "missing suffix":
+			case "journal", "missing suffix", "forget after journal":
 				if _, err := advance(); err != nil {
 					t.Fatal(err)
 				}
 				if stop == "missing suffix" {
 					delete(bucket.rows, fmt.Sprintf("%020d.json", 2))
 				}
-			case "block":
-				if err := r.finishFence(ctx, e, advance, block, func(context.Context, *vaultJobRecord) error { return ErrVaultBusy }); err != ErrVaultBusy || !blocked || !saved.closed() {
-					t.Fatal("block not durable before save")
+			case "block", "forget after delete":
+				if err := r.finishFence(ctx, e, advance, apply, func(context.Context, *vaultJobRecord) error { return ErrVaultBusy }); err != ErrVaultBusy || !applied || !saved.closed() {
+					t.Fatal("effect did not precede the failed final save")
 				}
 			case "wrong anchor":
 				if err := anchor.Advance(ctx, r.ID, r.ClusterID, r.SealID, head, fixtureHead(2, "f")); err != nil {
@@ -117,20 +145,21 @@ func TestVaultGrantResumeAtEveryCheckpoint(t *testing.T) {
 			}
 			r = saved
 			before := maps.Clone(bucket.rows)
-			err := r.finishFence(ctx, *r.Pending, advance, block, save)
+			applied = false
+			err := r.finishFence(ctx, *r.Pending, advance, apply, save)
 			if stop != "pending" && !maps.EqualFunc(bucket.rows, before, bytes.Equal) {
 				t.Fatal("journal written without the exact independent head")
 			}
 			if strings.HasPrefix(stop, "wrong") || stop == "missing suffix" {
-				if err == nil || blocked || !saved.closed() || saved.Head != head {
+				if err == nil || applied || !saved.closed() || saved.Head != head {
 					t.Fatal("mismatched evidence admitted")
 				}
 				return
 			}
-			if err != nil || !blocked || saved.closed() || saved.Head.Sequence != 2 || len(bucket.rows) != 2 || anchor.Check(ctx, r.ID, r.ClusterID, r.SealID, saved.Head) != nil {
+			if err != nil || !applied || saved.closed() || saved.Head.Sequence != 2 || len(bucket.rows) != 2 || anchor.Check(ctx, r.ID, r.ClusterID, r.SealID, saved.Head) != nil {
 				t.Fatal("failed to settle exactly once", err)
 			}
-			if r.finishFence(ctx, e, advance, block, save) == nil || len(bucket.rows) != 2 {
+			if r.finishFence(ctx, e, advance, apply, save) == nil || len(bucket.rows) != 2 {
 				t.Fatal("completed intent replayed")
 			}
 		})

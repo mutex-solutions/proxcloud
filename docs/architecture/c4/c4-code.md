@@ -20,7 +20,7 @@ no installed service, implicit project enable or default network traffic.
 | `kv.go`: `Namespace.Read`, `Write`, `Restore` | Only a verified namespace supplies the header. Data calls take their own child token. Every write includes CAS; restore copies a historical value conditional on the last observed current version. Only an explicit `Reveal` returns fields. |
 | `engines.go`: `PrepareEngines` | Under the pending project's lock, recheck identity, inspect both [mounts](https://openbao.org/docs/api/system/mounts/), create only missing engines, then read back [KV v2](https://openbao.org/docs/api/secret/kv/kv-v2/) retention and CAS and the [Transit](https://openbao.org/docs/api/secret/transit/) no-upsert setting. Not a live drift repair. |
 | `project/vault_binding.go`: `resolveVaultBinding` | A first enable persists a random generation before namespace creation. A retry reconciles the saved path, or verifies the saved ID if one is known. A failed readback does not authorize engine changes. Setup publishes the `ready` binding and its empty inventory in one transaction. A ready namespace gets `VerifyEngines` reads, never implicit repairs. |
-| `project_policy.go`: `PrepareProjectPolicies`, `VerifyProjectPolicy` | Six fixed child roles at setup; a missing one can be created only during setup. The first explicit Transit configuration or deletion request also prepares `pc-transit-manage` without widening the original create/rotate role. Any mismatch stops provisioning or issuance, including a wildcard grant, default policy, renewal or a changed 60-second ceiling. |
+| `project_policy.go`: `PrepareProjectPolicies`, `VerifyProjectPolicy` | Seven fixed child roles at setup. In a ready namespace only two may still be created: the first destroy request adds `pc-kv-admin` where it is missing. The first explicit Transit configuration or deletion request also prepares `pc-transit-manage` without widening the original create/rotate role. Any mismatch stops provisioning or issuance, including a wildcard grant, default policy, renewal or a changed 60-second ceiling. |
 | `workload.go`, `workload_session.go` | A generated AppRole reads one validated KV leaf, not sibling names. Verify the exact ACL, RoleID, finite SecretID and credential metadata. Accept only a service token with that one policy and a five-minute ceiling. Deletion uses the credential accessor and verified role identity. |
 | `transit.go`: `Key`, `CreateKey`, `RotateKey`, `SetMinDecryption`, `DeleteKey`, `Encrypt`, `Decrypt` | Reject missing or unsafe key flags. The caller serializes key changes and checks the expected latest version; this is not server-side CAS. Workloads send their own token only to the named operation. OpenBao handles all cryptography. |
 | `snapshot.go`: `Snapshot`, `RestoreSnapshot` | The root-scoped private [Raft API](https://openbao.org/docs/api/system/storage/raft/) streams a bounded gzip response to a synchronous reader and requires clean EOF. Restore uses an explicit length, distinct temporary authority and no forced fallback. Transport success cannot prove recovery. |
@@ -79,9 +79,12 @@ verified absence removes the key from quota and metered inventory.
 `vaultAudit` writes intent synchronously before namespace verification and
 outcome before releasing a response. Audit failure withholds values but cannot
 undo an upstream write. Logs use a fixed label and status only. The private
-edge permits read-only KV metadata and one-version delete/undelete operations
-through the typed client. Two fixed inventory queries refuse a nonempty mount
-before first publication. No permanent purge or namespace removal is enabled.
+edge permits one-version delete, undelete and destroy operations through the
+typed client. Only the fixed KV admin role can destroy a version. Metadata
+mutation is service-only: forget journals the stamped item identity, checks
+it again before deleting metadata, and releases quota only after confirming
+absence. Two fixed inventory queries refuse a nonempty mount before first
+publication. Namespace removal is not enabled.
 
 `project/vault_access.go` adds `GET/POST /approles` and `POST /approles/{loginId}/revoke`.
 Only an interactive Vault admin can manage these grants. Creation also requires
@@ -129,7 +132,7 @@ its workload client via the seed, and checks the recorded disk, seal and
 active OpenBao cluster before posting to the fixed AppRole login path.
 The portal mTLS key and provisioner AppRole are separately blob-sealed to
 this workload. TLS-only maintenance need not decrypt the AppRole. A verified
-namespace may request one of seven fixed operation roles with a 60-second
+namespace may request one of eight fixed operation roles with a 60-second
 ceiling and no default or identity policies. The operation token is an orphan:
 OpenBao denies a project namespace token that carries the identity of a login
 in the root namespace. Both child and parent tokens
@@ -348,11 +351,13 @@ No implemented path reopens a restored site; these builds keep access closed.
 
 `WithVaultGrantChange` first validates current evidence and performs inert
 preparation, then durably stages the intent, appends to the bucket only from the
-exact independent head, verifies the append and
-advances the independent head before the portal can change authorization.
+exact independent head, verifies the append and advances the independent head
+before the portal can change authorization or forget a KV item.
 The journal intent remains closed until the idempotent mutation finishes and
 the portal head is durably committed. Maintenance can resume an identical
-pending login intent only to block the grant. Issuance saves the verified role
+pending login intent only to block the grant. It finishes a pending
+`forget_item` through `finishPendingForget`: an item that is already absent only
+frees its quota slot, and an item with another ID is never touched. Issuance saves the verified role
 ID and accessor on a blocked login before the final admission checks. Discard
 and revoke both checkpoint role deletion before dispatch. A retry can finish
 the matching ACL after confirming the role is absent. An `authorized` login

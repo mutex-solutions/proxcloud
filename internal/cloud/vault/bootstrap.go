@@ -6,7 +6,8 @@ import "encoding/json"
 // its first start: no login may change them later. "+/" is one project
 // namespace; OpenBao wants sudo for a token in a child namespace and for a new
 // login method. To settle a pending slot the provisioner reads and stamps the
-// metadata of a secret and reads a key, never a secret value. Every token
+// metadata of a secret and reads a key, never a secret value. It can delete a
+// secret only via its metadata path. Every token
 // revokes itself; none has the default policy, may restore a snapshot or may
 // write in the root namespace outside its own rows. OpenBao checks a list as
 // "keys/" and "+" matches the empty rest, so one row lists and reads keys.
@@ -16,7 +17,7 @@ path "+/sys/mounts/secret" { capabilities = ["create", "read", "update"] }
 path "+/sys/mounts/transit" { capabilities = ["create", "read", "update"] }
 path "+/secret/config" { capabilities = ["create", "read", "update"] }
 path "+/transit/config/keys" { capabilities = ["create", "read", "update"] }
-path "+/secret/metadata/*" { capabilities = ["list", "read", "update"] }
+path "+/secret/metadata/*" { capabilities = ["list", "read", "update", "delete"] }
 path "+/transit/keys/+" { capabilities = ["list", "read"] }
 path "+/sys/policies/acl/pc-kv-*" { capabilities = ["create", "read", "update"] }
 path "+/sys/policies/acl/pc-transit-*" { capabilities = ["create", "read", "update"] }

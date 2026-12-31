@@ -3,6 +3,7 @@ export type Target = { pid: string; serviceId: string; location: string }
 export type Overview = Target & { state: 'ready' | 'disabled' | 'pending'; canRead: boolean; canWrite: boolean; canAdmin: boolean; canEnable?: true;
   secretCount: number; secretLimit: number; keyCount: number; keyLimit: number }
 export type Version = { version: number; deleted: boolean; destroyed: boolean }
+export type History = { currentVersion: number; versions: Version[]; itemId?: string }
 export type Key = { name: string; latestVersion: number; minDecryptionVersion: number }
 export type NativeSession = {id: string; kind: 'app' | 'human'; principal: string; expiresAt: string; blocked: boolean}
 export type AppLogin = {id: string; name: string; path: string; state: 'pending' | 'active' | 'expired' | 'blocked' | 'revoked'; expiresAt?: string; expiryWarningDays?: 1 | 14}
@@ -151,10 +152,10 @@ export function vaultClient(base: string, target: Target, token: string, signal:
       return result
     },
     paths: async () => { const {paths} = await call('/secrets'); if (!Array.isArray(paths) || !paths.every(validPath)) throw new VaultError(); return paths as string[] },
-    history: async (path: string) => {
-      const {versions, currentVersion} = await call('/versions', 'GET', undefined, path)
-      if (!positive(currentVersion) || !Array.isArray(versions) || !versions.every(validVersion)) throw new VaultError()
-      return { currentVersion, versions: versions.map(({version, deleted, destroyed}) => ({version, deleted, destroyed})).sort((a,b) => b.version-a.version) }
+    history: async (path: string): Promise<History> => {
+      const {versions, currentVersion, itemId} = await call('/versions', 'GET', undefined, path)
+      if (!positive(currentVersion) || !Array.isArray(versions) || !versions.every(validVersion) || (itemId !== undefined && !objectID(itemId))) throw new VaultError()
+      return { currentVersion, itemId, versions: versions.map(({version, deleted, destroyed}) => ({version, deleted, destroyed})).sort((a,b) => b.version-a.version) }
     },
     save: async (path: string, cas: number, text: string) => {
       if (!validPath(path) || !count(cas)) invalid()
@@ -169,6 +170,16 @@ export function vaultClient(base: string, target: Target, token: string, signal:
       if (!validPath(path) || !positive(version) || !positive(cas) || version > cas || (action === 'restore' && version >= cas)) invalid()
       const result = await call(`/versions/${action}`, 'POST', action === 'restore' ? {path, version, cas} : {path, version})
       if (result.version !== (action === 'restore' ? cas + 1 : version)) throw new VaultError()
+    },
+    destroy: async (path: string, itemId: string, version: number, confirmation: string) => {
+      if (!validPath(path) || !objectID(itemId) || !positive(version) || confirmation !== `${path} ${version}`) invalid()
+      const result = await call('/destroy', 'POST', {path, itemId, version, confirmation})
+      if (result.version !== version) throw new VaultError()
+    },
+    forget: async (path: string, itemId: string, confirmation: string) => {
+      if (!validPath(path) || !objectID(itemId) || confirmation !== path) invalid()
+      const result = await call('/forget', 'POST', {path, itemId, confirmation})
+      if (result.forgotten !== true) throw new VaultError()
     },
     keys: async () => { const {keys} = await call('/keys'); if (!Array.isArray(keys) || !keys.every(validKey)) throw new VaultError();
       return keys.map(({name, latestVersion, minDecryptionVersion}) => ({name, latestVersion, minDecryptionVersion})) },

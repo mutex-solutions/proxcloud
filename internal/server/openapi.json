@@ -93,7 +93,7 @@
    "VaultFields": {"type": "object", "minProperties": 1, "maxProperties": 64, "propertyNames": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}, "additionalProperties": {"type": "string"}, "description": "String values only. Maximum encoded map size 32 KiB."},
    "VaultVersion": {"type": "object", "required": ["version"], "properties": {"version": {"type": "integer", "minimum": 1}}, "additionalProperties": false},
    "VaultKey": {"type": "object", "required": ["name", "latestVersion", "minDecryptionVersion"], "properties": {"name": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}, "latestVersion": {"type": "integer", "minimum": 1}, "minDecryptionVersion": {"type": "integer", "minimum": 1}}, "additionalProperties": false},
-   "VaultHistory": {"type": "object", "required": ["currentVersion", "versions"], "properties": {"currentVersion": {"type": "integer", "minimum": 1}, "versions": {"type": "array", "items": {"type": "object", "required": ["version", "deleted", "destroyed"], "properties": {"version": {"type": "integer", "minimum": 1}, "deleted": {"type": "boolean"}, "destroyed": {"type": "boolean"}}, "additionalProperties": false}}}, "additionalProperties": false},
+   "VaultHistory": {"type": "object", "required": ["currentVersion", "versions"], "properties": {"itemId": {"type": "string", "pattern": "^[a-f0-9]{24}$", "description": "Opaque item ID when the inventory matches OpenBao. Required for destroy and forget."}, "currentVersion": {"type": "integer", "minimum": 1}, "versions": {"type": "array", "items": {"type": "object", "required": ["version", "deleted", "destroyed"], "properties": {"version": {"type": "integer", "minimum": 1}, "deleted": {"type": "boolean"}, "destroyed": {"type": "boolean"}}, "additionalProperties": false}}}, "additionalProperties": false},
    "VaultSummary": {"type": "object", "required": ["state", "serviceId", "location", "secretCount", "keyCount", "secretLimit", "keyLimit", "canRead", "canWrite", "canAdmin", "canEnable"], "properties": {"state": {"type": "string", "enum": ["disabled", "pending", "ready"]}, "serviceId": {"type": "string"}, "location": {"type": "string"}, "secretCount": {"type": "integer", "minimum": 0}, "keyCount": {"type": "integer", "minimum": 0}, "secretLimit": {"type": "integer", "minimum": 0}, "keyLimit": {"type": "integer", "minimum": 0}, "canRead": {"type": "boolean"}, "canWrite": {"type": "boolean"}, "canAdmin": {"type": "boolean"}, "canEnable": {"type": "boolean", "description": "Explicit eligibility to enable Vault for a disabled project or resume pending setup. Requires site evidence, growth capacity, Vault admin and cloud manage. Missing or false means do not offer. POST always rechecks."}}, "additionalProperties": false},
    "RunnerPoolConfig": {
     "type": "object", "additionalProperties": false,
@@ -15782,6 +15782,28 @@
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["path", "version", "cas"], "properties": {"path": {"$ref": "#/components/schemas/VaultPath"}, "version": {"type": "integer", "minimum": 1}, "cas": {"type": "integer", "minimum": 1}}, "additionalProperties": false}}}},
     "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultVersion"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/project/{id}/vault/destroy": {
+   "post": {
+    "operationId": "postProjectVaultDestroy",
+    "tags": ["project"],
+    "summary": "Permanently destroy one retained KV version",
+    "description": "Interactive customer session only. Requires vault:admin. No-store. Confirmation is the exact path, one space, and the decimal version number. itemId must be the current ID from GET /versions. The path still counts toward quota.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["path", "itemId", "version", "confirmation"], "properties": {"path": {"$ref": "#/components/schemas/VaultPath"}, "itemId": {"type": "string", "pattern": "^[a-f0-9]{24}$"}, "version": {"type": "integer", "minimum": 1}, "confirmation": {"type": "string", "maxLength": 277}}, "additionalProperties": false}}}},
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultVersion"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/project/{id}/vault/forget": {
+   "post": {
+    "operationId": "postProjectVaultForget",
+    "tags": ["project"],
+    "summary": "Permanently forget a KV path",
+    "description": "Interactive customer session only. Requires vault:admin. No-store. Confirmation is the exact path and itemId must be the current ID from GET /versions. All versions are deleted and one quota slot is freed. Older snapshots may still contain the data.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["path", "itemId", "confirmation"], "properties": {"path": {"$ref": "#/components/schemas/VaultPath"}, "itemId": {"type": "string", "pattern": "^[a-f0-9]{24}$"}, "confirmation": {"type": "string", "maxLength": 256}}, "additionalProperties": false}}}},
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["forgotten"], "properties": {"forgotten": {"const": true}}, "additionalProperties": false}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/project/{id}/vault/keys": {

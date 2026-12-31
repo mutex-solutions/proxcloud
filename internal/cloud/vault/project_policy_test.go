@@ -39,7 +39,7 @@ func projectPolicyFixture(t *testing.T, drift string) (Namespace, *int) {
 			r.Body.Close()
 			if !isRole {
 				text, _ := data["policy"].(string)
-				if !strings.Contains(text, "auth/token/revoke-self") || strings.Contains(text, "sys/") || strings.Contains(text, "sudo") || strings.Contains(text, "export") || strings.Contains(text, "destroy") {
+				if !strings.Contains(text, "auth/token/revoke-self") || strings.Contains(text, "sys/") || strings.Contains(text, "sudo") || strings.Contains(text, "export") || strings.Contains(text, "secret/destroy/") != (name == ProjectKVAdmin) || strings.Contains(text, `"delete"`) != (name == ProjectTransitManage) {
 					t.Fatal("unexpected capabilities")
 				}
 				data["name"] = name
@@ -104,17 +104,17 @@ func TestVaultFixedProjectPolicyLifecycle(t *testing.T) {
 		t.Fatal("verification performed a write or accepted an unknown role")
 	}
 	for range 2 {
-		if err := n.PrepareProjectPolicies(ctx, "fixture"); err != nil || *writes != 12 {
+		if err := n.PrepareProjectPolicies(ctx, "fixture"); err != nil || *writes != 14 {
 			t.Fatal("unexpected setup", err, *writes)
 		}
 	}
-	for _, name := range []string{ProjectKVRead, ProjectKVWrite, ProjectKVRestore, ProjectTransitRead, ProjectTransitWrite, ProjectTransitAdmin} {
+	for _, name := range []string{ProjectKVRead, ProjectKVWrite, ProjectKVRestore, ProjectKVAdmin, ProjectTransitRead, ProjectTransitWrite, ProjectTransitAdmin} {
 		if n.VerifyProjectPolicy(ctx, "fixture", name) != nil {
 			t.Errorf("missing role %s", name)
 		}
 	}
 	for range 2 {
-		if err := n.PrepareTransitManagement(ctx, "fixture"); err != nil || n.VerifyProjectPolicy(ctx, "fixture", ProjectTransitManage) != nil || *writes != 14 {
+		if err := n.PrepareTransitManagement(ctx, "fixture"); err != nil || n.VerifyProjectPolicy(ctx, "fixture", ProjectTransitManage) != nil || *writes != 16 {
 			t.Fatal("management role setup must be idempotent", err)
 		}
 	}

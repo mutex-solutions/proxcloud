@@ -11,6 +11,7 @@ import (
 type vaultData interface {
 	vaultItemMetadata
 	SetDeleted(context.Context, string, string, uint64, bool) error
+	Destroy(context.Context, string, string, uint64, string, time.Time) error
 	Read(context.Context, string, string, uint64) (vault.Secret, error)
 	Write(context.Context, string, string, uint64, map[string]string) (uint64, error)
 	Restore(context.Context, string, string, uint64, uint64) (uint64, error)
@@ -32,7 +33,16 @@ func (a *vaultAudit) readSecret(ctx context.Context, ns vaultData, token, path s
 }
 
 func (l *vaultQuota) execute(ctx context.Context, ns vaultData, child, service string, q vaultRequest, a *vaultAudit) (vaultAnswer, error) {
-	if err := l.repairSlot(ctx, ns, service, q, time.Now().UTC()); err != nil {
+	if q.action == vaultDestroy {
+		// Do not repair or adopt an item on an irreversible request.
+		slot, ok := l.Secrets[q.path]
+		if !ok {
+			return nil, vault.ErrNotFound
+		}
+		if slot.Pending || slot.ID != q.itemID || slot.CreatedAt.IsZero() {
+			return nil, vault.ErrConflict
+		}
+	} else if err := l.repairSlot(ctx, ns, service, q, time.Now().UTC()); err != nil {
 		return nil, err
 	}
 	// An ordinary stale UI must not leave an otherwise usable key pending.
@@ -68,13 +78,23 @@ func (l *vaultQuota) execute(ctx context.Context, ns vaultData, child, service s
 		return func() any { return map[string]any{"keys": keys} }, nil
 	case vaultVersions:
 		history, err := ns.History(ctx, child, q.path)
-		return func() any { return history }, err
+		view := struct {
+			vault.History
+			Item string `json:"itemId,omitempty"`
+		}{History: history}
+		if history.MatchesItem(slot.ID, slot.CreatedAt) {
+			view.Item = slot.ID
+		}
+		return func() any { return view }, err
 	case vaultReveal:
 		s, err := a.readSecret(ctx, ns, child, q.path, q.version)
 		return func() any { return map[string]any{"version": s.Version, "fields": s.Reveal()} }, err
 	case vaultDelete, vaultUndo:
 		version = q.version
 		err = ns.SetDeleted(ctx, child, q.path, q.version, q.action == vaultDelete)
+	case vaultDestroy:
+		version = q.version
+		err = ns.Destroy(ctx, child, q.path, version, slot.ID, slot.CreatedAt)
 	case vaultWrite:
 		version, err = ns.Write(ctx, child, q.path, q.cas, q.fields)
 	case vaultRestore:

@@ -14,7 +14,8 @@ import (
 // Never expose a result or credential unless the entire method succeeds.
 func (j *VaultJobs) WithVaultGrantChange(ctx context.Context, id, service, location, region string, e VaultFenceEntry,
 	prepare, use func(context.Context, *Installation, bool) error) error {
-	if j == nil || !j.Enabled || j.anchor() == nil || prepare == nil || use == nil || !e.loginChange() || service == "" || service == location {
+	if j == nil || !j.Enabled || j.anchor() == nil || prepare == nil || use == nil ||
+		!(e.loginChange() || e.forgetChange()) || service == "" || service == location {
 		return ErrVaultAccessClosed
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
@@ -58,13 +59,32 @@ func (e VaultFenceEntry) loginChange() bool {
 	return (e.Action == "create_login" || e.Action == "revoke_login") && len(e.SubjectID) == 24 && e.valid()
 }
 
-// A pending grant prevents ordinary admission, including snapshots. Only the
-// saved intent may advance, and its only possible effect here is a local block.
+func (e VaultFenceEntry) forgetChange() bool {
+	return e.Action == "forget_item" && len(e.SubjectID) == 24 && e.valid()
+}
+
+func (j *VaultJobs) pendingEffect(e VaultFenceEntry) func(context.Context, *Installation, string, VaultFenceEntry) error {
+	switch {
+	case e.loginChange():
+		return j.BlockGrant
+	case e.forgetChange():
+		return j.ForgetItem
+	default:
+		return nil
+	}
+}
+
+// A pending change prevents ordinary admission, including snapshots. Only the
+// saved intent may advance: block a login or finish forgetting the same item.
 func (j *VaultJobs) resumeGrant(ctx context.Context, saved *vaultJobRecord) error {
-	if j.BlockGrant == nil || j.anchor() == nil || saved.Pending == nil || !saved.Pending.loginChange() {
+	if j.anchor() == nil || saved.Pending == nil {
 		return ErrVaultAccessClosed
 	}
 	e := *saved.Pending
+	apply := j.pendingEffect(e)
+	if apply == nil {
+		return ErrVaultAccessClosed
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	return j.Store.withVaultJob(ctx, saved.ID, vaultMutation, func(locked context.Context, in *Installation, r *vaultJobRecord) error {
@@ -81,7 +101,7 @@ func (j *VaultJobs) resumeGrant(ctx context.Context, saved *vaultJobRecord) erro
 			return ErrVaultAccessClosed
 		}
 		return j.finishFence(locked, r, rt.Backup, e, func() error {
-			return j.BlockGrant(locked, in, r.Site.Region, e)
+			return apply(locked, in, r.Site.Region, e)
 		})
 	})
 }

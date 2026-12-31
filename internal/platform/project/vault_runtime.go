@@ -55,6 +55,7 @@ func (h *Handler) SetVaultRuntime(jobs *platformlife.VaultJobs) {
 		},
 	}
 	jobs.BlockGrant = h.vaultProvider.blockPendingGrant
+	jobs.ForgetItem = h.vaultProvider.finishPendingForget
 }
 
 func vaultOperationRole(action string) string {
@@ -63,6 +64,8 @@ func vaultOperationRole(action string) string {
 		return vault.ProjectKVRead
 	case vaultWrite, vaultDelete, vaultUndo:
 		return vault.ProjectKVWrite
+	case vaultDestroy:
+		return vault.ProjectKVAdmin
 	case vaultRestore:
 		return vault.ProjectKVRestore
 	case vaultKeys, vaultDecrypt:
@@ -112,22 +115,22 @@ func (s *vaultSetup) verify(ctx context.Context, b vault.Binding) error {
 	if err = n.VerifyEngines(ctx, s.token); err != nil {
 		return err
 	}
-	if s.role != "" {
-		role := s.role
-		if role == vault.ProjectTransitManage {
-			// Verify the original admin grant before setting up the dedicated
-			// config/delete role in withChild. Verification stays read-only.
-			role = vault.ProjectTransitAdmin
-		}
+	roles := []string{s.role}
+	switch s.role {
+	case "":
+		// Readiness covers the console contract. Existing namespaces get the
+		// fixed destroy and key management scopes on first use.
+		roles = []string{vault.ProjectKVRead, vault.ProjectKVWrite, vault.ProjectKVRestore, vault.ProjectTransitRead, vault.ProjectTransitWrite, vault.ProjectTransitAdmin}
+	case vault.ProjectKVAdmin:
+		roles = nil // withChild adds and checks this role
+	case vault.ProjectTransitManage:
+		// Verify the original admin grant before setting up the dedicated
+		// config/delete role in withChild. Verification stays read-only.
+		roles = []string{vault.ProjectTransitAdmin}
+	}
+	for _, role := range roles {
 		if err = n.VerifyProjectPolicy(ctx, s.token, role); err != nil {
 			return err
-		}
-	} else {
-		// Readiness must cover the complete console contract, not just one role.
-		for _, role := range []string{vault.ProjectKVRead, vault.ProjectKVWrite, vault.ProjectKVRestore, vault.ProjectTransitRead, vault.ProjectTransitWrite, vault.ProjectTransitAdmin} {
-			if err = n.VerifyProjectPolicy(ctx, s.token, role); err != nil {
-				return err
-			}
 		}
 	}
 	s.ns = n
@@ -143,10 +146,17 @@ func (s *vaultSetup) withChild(ctx context.Context, use func(vaultData, string, 
 	if s.role == "" {
 		return vault.ErrDenied
 	}
-	if s.role == vault.ProjectTransitManage {
-		if err := s.ns.PrepareTransitManagement(ctx, s.token); err != nil {
-			return err
-		}
+	// Existing ready namespaces predate these fixed roles. Add one only on an
+	// authorized destroy or key management request, never on a readiness read.
+	var err error
+	switch s.role {
+	case vault.ProjectKVAdmin:
+		err = s.ns.PrepareProjectKVAdmin(ctx, s.token)
+	case vault.ProjectTransitManage:
+		err = s.ns.PrepareTransitManagement(ctx, s.token)
+	}
+	if err != nil {
+		return err
 	}
 	return s.ns.WithProjectToken(ctx, s.token, s.role, func(child string) error {
 		if child == "" || child == s.token {
@@ -215,6 +225,9 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 	if q.action == vaultSessionList || q.action == vaultSessionRevoke {
 		a.item = q.sessionID
 		return a.dispatch(ctx, func() (vaultAnswer, error) { return v.manageSessions(ctx, t, q, a) })
+	}
+	if q.action == vaultForget {
+		return v.forgetItem(ctx, t, q, a)
 	}
 	if q.action == vaultAppList || q.action == vaultAppCreate || q.action == vaultAppRevoke {
 		return a.dispatch(ctx, func() (vaultAnswer, error) { return v.manageApps(ctx, t, q, f, a) })

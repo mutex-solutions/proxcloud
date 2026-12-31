@@ -50,9 +50,9 @@ frontend private
   acl root_scope req.fhdr_cnt(X-Vault-Namespace) eq 0
   acl child_scope req.fhdr_cnt(X-Vault-Namespace) eq 1
   acl child_name req.fhdr(X-Vault-Namespace) -m reg ^p-[0-9a-f]{24}-[0-9a-f]{24}$
-  acl scope_policy url_reg ^/v1/sys/policies/acl/pc-(kv-(read|write|restore)|transit-(read|write|admin|manage))$
-  acl scope_role url_reg ^/v1/auth/token/roles/pc-(kv-(read|write|restore)|transit-(read|write|admin|manage))$
-  acl scope_issue url_reg ^/v1/auth/token/create/pc-(kv-(read|write|restore)|transit-(read|write|admin|manage))$
+  acl scope_policy url_reg ^/v1/sys/policies/acl/pc-(kv-(read|write|restore|admin)|transit-(read|write|admin|manage))$
+  acl scope_role url_reg ^/v1/auth/token/roles/pc-(kv-(read|write|restore|admin)|transit-(read|write|admin|manage))$
+  acl scope_issue url_reg ^/v1/auth/token/create/pc-(kv-(read|write|restore|admin)|transit-(read|write|admin|manage))$
   acl revoke_self url -m str /v1/auth/token/revoke-self
   http-request set-var(txn.route) str(role-login) if root_scope role_login { method POST }
   http-request set-var(txn.route) str(scope-policy) if child_scope child_name scope_policy { method GET POST }
@@ -83,6 +83,7 @@ frontend private
   acl kv url_reg ^/v1/secret/data/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7}$
   acl kv_history url_reg ^/v1/secret/data/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7}[?]version=[1-9][0-9]{0,19}$
   acl kv_metadata url_reg ^/v1/secret/metadata/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7}$
+  acl kv_destroy url_reg ^/v1/secret/destroy/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7}$
   acl kv_visibility url_reg ^/v1/secret/(delete|undelete)/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7}$
   acl key url_reg ^/v1/transit/keys/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$
   acl key_action url_reg ^/v1/transit/keys/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}/(rotate|config)$
@@ -101,6 +102,8 @@ frontend private
   http-request set-var(txn.route) str(history) if child_scope child_name kv_history { method GET }
   http-request set-var(txn.route) str(metadata) if child_scope child_name kv_metadata { method GET }
   http-request set-var(txn.route) str(metadata-stamp) if child_scope child_name kv_metadata { method POST }
+  http-request set-var(txn.route) str(metadata-forget) if child_scope child_name kv_metadata { method DELETE }
+  http-request set-var(txn.route) str(destroy) if child_scope child_name kv_destroy { method POST }
   http-request set-var(txn.route) str(visibility) if child_scope child_name kv_visibility { method POST }
   http-request set-var(txn.route) str(key) if child_scope child_name key { method GET POST DELETE }
   http-request set-var(txn.route) str(key-action) if child_scope child_name key_action { method POST }

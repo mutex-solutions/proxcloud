@@ -200,8 +200,9 @@ type VaultJobs struct {
 	anchorMu   sync.RWMutex
 	continuity VaultContinuity
 
-	// Wired by the project service, which owns the grant and session rows.
+	// Wired by the project service, which owns grants, sessions and inventory.
 	BlockGrant func(context.Context, *Installation, string, VaultFenceEntry) error
+	ForgetItem func(context.Context, *Installation, string, VaultFenceEntry) error
 }
 
 // NewVaultJobs never synthesizes capacity or continuity observations.

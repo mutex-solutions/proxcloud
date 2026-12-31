@@ -160,7 +160,7 @@ class VaultChart(unittest.TestCase):
 
     def test_private_route_shapes(self):
         allowed = dict(re.findall(r"acl (\w+) url_reg (.+)", self.cfg))
-        self.assertEqual(set(allowed), {"namespaces", "engine", "kv", "kv_history", "kv_metadata", "kv_visibility", "nested_inventory", "key", "key_action", "operation", "scope_policy", "scope_role", "scope_issue", "app_config", "app_id", "app_credential"})
+        self.assertEqual(set(allowed), {"namespaces", "engine", "kv", "kv_history", "kv_metadata", "kv_visibility", "kv_destroy", "nested_inventory", "key", "key_action", "operation", "scope_policy", "scope_role", "scope_issue", "app_config", "app_id", "app_credential"})
         self.assertIn("if child_scope child_name role_login { method POST }", self.cfg)
         self.assertIn("if child_scope child_name app_credential { method POST }", self.cfg)
         base = "/v1/auth/approle/role/pc-app-" + "a" * 24
@@ -172,11 +172,13 @@ class VaultChart(unittest.TestCase):
         self.assertIn("acl empty_inventory url -m str /v1/secret/metadata?list=true /v1/transit/keys?list=true\n", self.cfg)
         self.assertIn("if child_scope child_name empty_inventory { method GET }", self.cfg)
         self.assertIn("if child_scope child_name nested_inventory { method GET }", self.cfg)
-        for name in ("pc-kv-read", "pc-kv-write", "pc-kv-restore", "pc-transit-read", "pc-transit-write", "pc-transit-admin", "pc-transit-manage"):
+        for name in ("pc-kv-read", "pc-kv-write", "pc-kv-restore", "pc-kv-admin", "pc-transit-read", "pc-transit-write", "pc-transit-admin", "pc-transit-manage"):
             self.assertRegex("/v1/auth/token/create/" + name, allowed["scope_issue"])
         self.assertNotRegex("/v1/auth/token/create/root", allowed["scope_issue"])
         self.assertIn("if child_scope child_name kv_metadata { method GET }", self.cfg)
         self.assertIn("str(metadata-stamp) if child_scope child_name kv_metadata { method POST }", self.cfg)
+        self.assertIn("str(metadata-forget) if child_scope child_name kv_metadata { method DELETE }", self.cfg)
+        self.assertIn("str(destroy) if child_scope child_name kv_destroy { method POST }", self.cfg)
         self.assertIn("if child_scope child_name kv_visibility { method POST }", self.cfg)
         self.assertIn("if child_scope child_name key { method GET POST DELETE }", self.cfg)
         self.assertIn("if child_scope child_name key_action { method POST }", self.cfg)
@@ -189,7 +191,7 @@ class VaultChart(unittest.TestCase):
             self.assertFalse(any(re.fullmatch(pattern, uri) for pattern in allowed.values()))
         for uri in ("/v1/secret/data/shop/db?version=5", "/v1/sys/mounts/secret", "/v1/transit/encrypt/demo",
                     "/v1/secret/metadata/shop/db", "/v1/secret/delete/shop/db", "/v1/secret/undelete/shop/db",
-                    "/v1/secret/metadata/shop/db?list=true",
+                    "/v1/secret/metadata/shop/db?list=true", "/v1/secret/destroy/shop/db",
                     "/v1/sys/namespaces/p-" + "a" * 24 + "-" + "b" * 24):
             self.assertEqual(sum(bool(re.fullmatch(pattern, uri)) for pattern in allowed.values()), 1)
 

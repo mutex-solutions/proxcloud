@@ -16,6 +16,15 @@ Review the project, location and Vault service IDs, then choose **Confirm enable
 4. To update the path, supply the complete replacement field map. If someone else changed the current version, the write is refused. Check status, reload that path, review its history and decide whether to write again.
 5. **Restore as a new version** copies a live older version forward. **Soft delete** hides the selected version; **Undo soft delete** makes it readable again. Neither action destroys all history or erases backups.
 
+## Destroy a version or forget a path
+
+In **Versioned secrets**, load the secret history. A Vault admin with an interactive session can:
+
+- **Destroy version**: type the exact path, a space, and the version number. The selected version cannot be revealed, undeleted, or restored from the live vault. Other versions remain and the path still uses a paid slot.
+- **Forget path**: type the exact path. This deletes all versions, ends app access for that item, and releases one paid slot after Vault confirms the path is absent. Older snapshots may still contain the secret.
+
+After an unconfirmed change, refresh status and history. Do not reconfirm a replacement with the same path as though it were the old item.
+
 ## Use a Transit key
 
 An administrator can create a named, non-exportable key. Choose an existing key to encrypt or decrypt. For encryption, supply the bytes as standard padded base64; for decryption, supply the Vault ciphertext. Base64 is not encryption: handle the encoded plaintext like the original value. Store the ciphertext in your application. Rotation advances the key version but does not rewrite data already encrypted.

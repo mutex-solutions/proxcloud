@@ -245,7 +245,7 @@ func TestVaultEnableContract(t *testing.T) {
 			t.Error("enable accepted an alternative selector")
 		}
 	}
-	for action, role := range map[string]string{vaultVersions: vault.ProjectKVRead, vaultReveal: vault.ProjectKVRead, vaultWrite: vault.ProjectKVWrite, vaultDelete: vault.ProjectKVWrite, vaultUndo: vault.ProjectKVWrite, vaultRestore: vault.ProjectKVRestore, vaultDecrypt: vault.ProjectTransitRead, vaultKeys: vault.ProjectTransitRead, vaultEncrypt: vault.ProjectTransitWrite, vaultRotate: vault.ProjectTransitAdmin, vaultKeyConfig: vault.ProjectTransitManage, vaultKeyDelete: vault.ProjectTransitManage, vaultCreate: vault.ProjectTransitAdmin, vaultPaths: "", vaultOverview: "", vaultEnable: "", "unknown": ""} {
+	for action, role := range map[string]string{vaultVersions: vault.ProjectKVRead, vaultReveal: vault.ProjectKVRead, vaultWrite: vault.ProjectKVWrite, vaultDelete: vault.ProjectKVWrite, vaultUndo: vault.ProjectKVWrite, vaultRestore: vault.ProjectKVRestore, vaultDestroy: vault.ProjectKVAdmin, vaultDecrypt: vault.ProjectTransitRead, vaultKeys: vault.ProjectTransitRead, vaultEncrypt: vault.ProjectTransitWrite, vaultRotate: vault.ProjectTransitAdmin, vaultKeyConfig: vault.ProjectTransitManage, vaultKeyDelete: vault.ProjectTransitManage, vaultCreate: vault.ProjectTransitAdmin, vaultPaths: "", vaultOverview: "", vaultEnable: "", vaultForget: "", "unknown": ""} {
 		if vaultOperationRole(action) != role {
 			t.Error("operation role mismatch", action)
 		}

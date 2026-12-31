@@ -42,7 +42,7 @@ const (
 var descriptions = map[string]string{
 	VaultRead:                          "List Vault items, reveal secret versions and decrypt with Transit",
 	VaultWrite:                         "Write Vault secrets, change version visibility and encrypt with Transit",
-	VaultAdmin:                         "Manage Vault Transit keys (does not grant secret reads or writes)",
+	VaultAdmin:                         "Manage Vault and permanently remove secret data (does not grant secret reads or writes)",
 	IAMManage:                          "Manage service accounts and their tokens",
 	OrganizationRead:                   "View organization details",
 	OrganizationCreate:                 "Create new organizations",

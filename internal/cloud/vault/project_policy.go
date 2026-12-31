@@ -13,11 +13,15 @@ const (
 	ProjectKVRead        = "pc-kv-read"
 	ProjectKVWrite       = "pc-kv-write"
 	ProjectKVRestore     = "pc-kv-restore"
+	ProjectKVAdmin       = "pc-kv-admin"
 	ProjectTransitRead   = "pc-transit-read"
 	ProjectTransitWrite  = "pc-transit-write"
 	ProjectTransitAdmin  = "pc-transit-admin"
 	ProjectTransitManage = "pc-transit-manage"
 )
+
+const projectKVAdminACL = `path "secret/destroy/*" { capabilities = ["update"] }
+path "secret/metadata/*" { capabilities = ["read"] }`
 
 var projectPolicies = []struct{ name, acl string }{
 	{ProjectKVRead, `path "secret/data/*" { capabilities = ["read"] }
@@ -27,6 +31,7 @@ path "secret/delete/*" { capabilities = ["update"] }
 path "secret/undelete/*" { capabilities = ["update"] }
 path "secret/metadata/*" { capabilities = ["read"] }`},
 	{ProjectKVRestore, `path "secret/data/*" { capabilities = ["read", "update"] }`},
+	{ProjectKVAdmin, projectKVAdminACL},
 	{ProjectTransitRead, `path "transit/keys/+" { capabilities = ["read"] }
 path "transit/decrypt/+" { capabilities = ["update"] }`},
 	{ProjectTransitWrite, `path "transit/encrypt/+" { capabilities = ["update"] }`},
@@ -117,6 +122,12 @@ func (n Namespace) PrepareProjectPolicies(ctx context.Context, provisioner strin
 		}
 	}
 	return nil
+}
+
+// PrepareProjectKVAdmin adds the fixed destroy scope to an already verified
+// project namespace. It never overwrites an existing role or policy.
+func (n Namespace) PrepareProjectKVAdmin(ctx context.Context, provisioner string) error {
+	return n.projectPolicy(ctx, provisioner, ProjectKVAdmin, projectKVAdminACL+revokeOwnToken, true)
 }
 
 // VerifyProjectPolicy reads back the exact expected ACL and token role before

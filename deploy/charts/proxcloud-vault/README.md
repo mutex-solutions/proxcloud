@@ -64,13 +64,16 @@ Never bootstrap a replacement for a missing disk. Retain the claim, server and
 its network fence until an approved data-removal flow confirms ownership.
 Coordinate TLS renewals with an edge rollout and a controlled voter restart.
 
-Give the fixed `pc-vault-provisioner` role `list`, `read` and `update` on
-`secret/metadata/*`, and `list` and `read` in **one** rule for
+Give the fixed `pc-vault-provisioner` role `list`, `read`, `update` and
+`delete` on `secret/metadata/*`, and `list` and `read` in **one** rule for
 `transit/keys/+`, scoped to the managed project namespaces. (OpenBao denies the
 list when a second rule names `transit/keys` alone.) The bootstrap file that the
-portal generates contains these rules. The portal uses these permissions to stamp a new KV path
+portal generates contains these rules and lets the provisioner manage and issue
+the fixed `pc-kv-admin` role. For an existing installation, update the
+provisioner policy in OpenBao to match before anyone destroys a version or
+forgets a path. The portal uses these permissions to stamp a new KV path
 with its opaque item ID and recover pending quota entries from metadata. Do
-not grant metadata updates to console or workload roles. Recovery never
+not grant metadata updates or deletes to console or workload roles. Recovery never
 resubmits the secret write or key rotation. Keep portal and OpenBao clocks
 synchronized: recovery leaves an unstamped item pending if OpenBao reports it
 was created more than five minutes before the reservation. Inspect the

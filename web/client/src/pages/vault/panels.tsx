@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useOperation, type PanelProps } from './operation'
-import { cipherOK, plaintextOK, segment, validPath, type Key, type Version } from './client'
+import { cipherOK, plaintextOK, segment, validPath, type History, type Key } from './client'
 
 const sensitive = { autoComplete: 'off', spellCheck: false, autoCorrect: 'off', autoCapitalize: 'none', 'data-1p-ignore': true, 'data-lpignore': 'true' } as const
 const control = 'mt-1 block w-full rounded-md border bg-background p-2'
@@ -21,14 +21,16 @@ export function SecretPanel(props: PanelProps) {
   const [loaded, setLoaded] = useState(false)
   const [path, setPath] = useState('')
   const [version, setVersion] = useState(0)
-  const [history, setHistory] = useState<{currentVersion: number; versions: Version[]}>()
+  const [history, setHistory] = useState<History>()
   const [draft, setDraft] = useState('')
   const [newPath, setNewPath] = useState('')
   const [result, setResult] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [confirmation, setConfirmation] = useState<{ action: 'destroy' | 'forget'; text: string }>()
+  const expected = confirmation?.action === 'destroy' ? `${path} ${version}` : path
   const selected = history?.versions.find(v => v.version === version)
   const live = selected && !selected.deleted && !selected.destroyed
-  const reset = () => { setHistory(undefined); setResult(''); setDraft(''); setConfirmDelete(false); setVersion(0); setNotice('') }
+  const reset = () => { setHistory(undefined); setResult(''); setDraft(''); setConfirmDelete(false); setConfirmation(undefined); setVersion(0); setNotice('') }
   const choosePath = (p: string) => {
     reset(); setPath(p); setNewPath('')
     if (p) void run(c => c.history(p), h => { setHistory(h); setVersion(h.currentVersion) })
@@ -37,7 +39,7 @@ export function SecretPanel(props: PanelProps) {
   const saved = () => props.lock('Change confirmed. Check status for current counts and load the updated history.')
   const action = (a: 'delete' | 'undelete' | 'restore') => {
     if (!history || !selected) return
-    setResult(''); setConfirmDelete(false)
+    setResult(''); setConfirmDelete(false); setConfirmation(undefined)
     void run(c => c.versionAction(a, path, selected.version, history.currentVersion), saved)
   }
   return <section className="max-w-2xl space-y-4" aria-label="Versioned secrets">
@@ -47,14 +49,27 @@ export function SecretPanel(props: PanelProps) {
         {loaded && <label className="block">Secret path<select className={control} value={path} onChange={e => choosePath(e.target.value)}>
           <option value="">{paths.length ? 'Choose a path' : 'No stored paths'}</option>{paths.map(p => <option key={p}>{p}</option>)}
         </select></label>}</>}
-      {history && path && <div className="space-y-3 rounded-md border p-4"><label className="block">Version of {path}<select className={control} value={version} onChange={e => {setVersion(Number(e.target.value)); setResult(''); setConfirmDelete(false); setNotice('')}}>
+      {history && path && <div className="space-y-3 rounded-md border p-4"><label className="block">Version of {path}<select className={control} value={version} onChange={e => {setVersion(Number(e.target.value)); setResult(''); setConfirmDelete(false); setConfirmation(undefined); setNotice('')}}>
         {history.versions.map(v => <option key={v.version} value={v.version}>{`Version ${v.version}${v.version === history.currentVersion ? ' (current)' : ''}${v.destroyed ? ' — destroyed' : v.deleted ? ' — deleted' : ''}`}</option>)}
       </select></label>
         <div className="flex flex-wrap gap-2">{live && info.canRead && <Button onClick={() => {setResult(''); void run(c => c.reveal(path,version), setResult)}}>Reveal version {version}</Button>}
           {live && info.canRead && info.canWrite && version < history.currentVersion && <Button variant="outline" onClick={() => action('restore')}>Restore as a new version</Button>}
           {selected?.deleted && !selected.destroyed && info.canWrite && <Button variant="outline" onClick={() => action('undelete')}>Undo soft delete</Button>}
-          {live && info.canWrite && !confirmDelete && <Button variant="outline" onClick={() => {setResult(''); setConfirmDelete(true)}}>Soft delete…</Button>}
+          {live && info.canWrite && !confirmDelete && <Button variant="outline" onClick={() => {setResult(''); setConfirmation(undefined); setConfirmDelete(true)}}>Soft delete…</Button>}
+          {info.canAdmin && history.itemId && selected && !selected.destroyed && <Button variant="outline" onClick={() => {setResult(''); setConfirmDelete(false); setConfirmation({action: 'destroy', text: ''})}}>Destroy version…</Button>}
+          {info.canAdmin && history.itemId && <Button variant="outline" onClick={() => {setResult(''); setConfirmDelete(false); setConfirmation({action: 'forget', text: ''})}}>Forget path…</Button>}
         </div>
+        {confirmation && <div className="space-y-2">
+          <p>{confirmation.action === 'destroy' ? `Permanently destroy version ${version} of ${path}? Other versions and the paid path are kept.` : `Forget ${path}? All versions are deleted, existing app access ends, and one paid path is freed. Older snapshots may still contain this secret.`}</p>
+          <label className="block">Type <code>{expected}</code> to confirm<Input {...sensitive} value={confirmation.text} maxLength={277} onChange={e => setConfirmation({...confirmation, text: e.target.value})} /></label>
+          <div className="flex gap-2"><Button variant="destructive" disabled={confirmation.text !== expected} onClick={() => {
+            setConfirmation(undefined); setResult('')
+            const itemId = history.itemId
+            if (!itemId) return
+            if (confirmation.action === 'destroy' && selected && !selected.destroyed) void run(c => c.destroy(path, itemId, version, confirmation.text), saved)
+            if (confirmation.action === 'forget') void run(c => c.forget(path, itemId, confirmation.text), saved)
+          }}>{confirmation.action === 'destroy' ? 'Destroy version' : 'Forget path'}</Button><Button variant="outline" onClick={() => setConfirmation(undefined)}>Cancel</Button></div>
+        </div>}
         {confirmDelete && <div className="space-y-2"><p>Soft-delete version {version} of {path}? It will be unreadable until restored with Undo soft delete.</p>
           <div className="flex gap-2"><Button variant="destructive" onClick={() => action('delete')}>Confirm soft delete</Button><Button variant="outline" onClick={() => setConfirmDelete(false)}>Cancel</Button></div></div>}
       </div>}

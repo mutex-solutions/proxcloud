@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -35,6 +36,8 @@ const (
 	vaultRestore       = "VAULT_RESTORE"
 	vaultDelete        = "VAULT_DELETE_VERSION"
 	vaultUndo          = "VAULT_UNDELETE_VERSION"
+	vaultDestroy       = "VAULT_DESTROY_VERSION"
+	vaultForget        = "VAULT_FORGET_ITEM"
 	vaultKeys          = "VAULT_KEYS"
 	vaultCreate        = "VAULT_CREATE_KEY"
 	vaultRotate        = "VAULT_ROTATE_KEY"
@@ -61,6 +64,8 @@ func (h *Handler) vaultRoutes(r chi.Router) {
 	r.Post(base+"/versions/restore", h.vaultRoute(vaultRestore))
 	r.Post(base+"/versions/delete", h.vaultRoute(vaultDelete))
 	r.Post(base+"/versions/undelete", h.vaultRoute(vaultUndo))
+	r.Post(base+"/destroy", h.vaultRoute(vaultDestroy))
+	r.Post(base+"/forget", h.vaultRoute(vaultForget))
 	r.Get(base+"/keys", h.vaultRoute(vaultKeys))
 	r.Post(base+"/keys", h.vaultRoute(vaultCreate))
 	r.Post(base+"/keys/{key}/rotate", h.vaultRoute(vaultRotate))
@@ -78,7 +83,7 @@ func vaultPermission(action string) string {
 		return rbac.VaultRead
 	case vaultWrite, vaultRestore, vaultDelete, vaultUndo, vaultEncrypt:
 		return rbac.VaultWrite
-	case vaultEnable, vaultCreate, vaultRotate, vaultKeyConfig, vaultKeyDelete, vaultAppList, vaultAppCreate, vaultAppRevoke, vaultSessionList, vaultSessionRevoke:
+	case vaultEnable, vaultCreate, vaultRotate, vaultKeyConfig, vaultKeyDelete, vaultAppList, vaultAppCreate, vaultAppRevoke, vaultSessionList, vaultSessionRevoke, vaultDestroy, vaultForget:
 		return rbac.VaultAdmin
 	}
 	return ""
@@ -86,7 +91,7 @@ func vaultPermission(action string) string {
 
 type vaultRequest struct {
 	action, project, service, location string
-	path, key, confirm                 string
+	path, key, itemID, confirm         string
 	version, cas, minimum              uint64
 	fields                             map[string]string
 	plaintext                          []byte
@@ -165,7 +170,7 @@ func (q *vaultRequest) parse(r *http.Request) error {
 	if err != nil || len(data) > max || !utf8.Valid(data) {
 		return vault.ErrInvalid
 	}
-	obj, err := vaultObject(data, 3)
+	obj, err := vaultObject(data, 4)
 	if err != nil {
 		return err
 	}
@@ -188,6 +193,22 @@ func (q *vaultRequest) parse(r *http.Request) error {
 	case vaultAppRevoke:
 		q.loginID = chi.URLParam(r, "loginId")
 		if !vaultObjectID.MatchString(q.loginID) {
+			return vault.ErrInvalid
+		}
+	case vaultDestroy, vaultForget:
+		var confirmation string
+		if !read("path", &q.path) || !vault.ValidPath(q.path) || !read("confirmation", &confirmation) ||
+			!read("itemId", &q.itemID) || !vaultObjectID.MatchString(q.itemID) {
+			return vault.ErrInvalid
+		}
+		expected := q.path
+		if q.action == vaultDestroy {
+			if !read("version", &q.version) || q.version == 0 {
+				return vault.ErrInvalid
+			}
+			expected += " " + strconv.FormatUint(q.version, 10)
+		}
+		if confirmation != expected {
 			return vault.ErrInvalid
 		}
 	case vaultWrite, vaultRestore, vaultReveal, vaultDelete, vaultUndo:

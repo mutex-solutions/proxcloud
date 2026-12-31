@@ -99,6 +99,23 @@ on an answer that refuses the credential itself: a `401`, the `403` of an organi
 or `404` a project token gets outside its project or its routes. A change that raises the level adds its row here in
 the same pull request (`apiLevel`, `internal/server/server.go`).
 
+### Managed Vault irreversible KV actions
+
+Both actions use `/api/v1/project/{id}/vault` with the usual `serviceId` and
+`location` query parameters. They require an interactive `vault:admin` session,
+not a project token, personal access token or MCP call. Use JSON; responses are
+not cached.
+
+- `POST /destroy`: send `path`, `itemId` from `GET /versions`, `version`, and
+  `confirmation` equal to `<path> <version>` (one space and the decimal version
+  number). Returns `data.version`. It does not release the paid path.
+- `POST /forget`: send `path`, `itemId` from `GET /versions`, and `confirmation`
+  equal to the path. Returns `data.forgotten: true` after the metadata is gone
+  and the quota slot is released. An old item ID does not match a replacement
+  at the same path. Older snapshots may still contain the secret. If the call is
+  interrupted, the region refuses Vault requests until maintenance finishes the
+  removal (every 15 minutes).
+
 ### Managed Vault sessions
 
 Under `/api/v1/project/{id}/vault`, both session operations require a signed-in customer with `vault:admin`, the selected `serviceId` and `location` query parameters, and a ready Vault binding. Personal access tokens, project tokens and MCP cannot manage sessions.

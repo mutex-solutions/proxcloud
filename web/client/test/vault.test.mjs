@@ -47,7 +47,8 @@ test('checked path, fields, binary base64 and opaque printable ciphertext', () =
 test('every request is scoped and no-store, no cross-location retry, values only in explicit bodies', async t => {
   const path = 'shop/db', version = 2, cas = 3, ciphertext = 'vault:v1:TEST', plaintext = 'AP8='
   const c = client()
-  const history = {currentVersion:cas, versions:[{version,deleted:false,destroyed:false}]}
+  const itemId = '0123456789abcdef01234567'
+  const history = {currentVersion:cas, itemId, versions:[{version,deleted:false,destroyed:false}]}
   const cases = [
     [() => c.info(), '', 'GET', undefined, info],
     [() => c.paths(), '/secrets', 'GET', undefined, {paths:[path]}],
@@ -56,6 +57,8 @@ test('every request is scoped and no-store, no cross-location retry, values only
     [() => c.reveal(path,version), '/reveal','POST',{path,version},{version,fields}],
     [() => c.versionAction('restore',path,version,cas),'/versions/restore','POST',{path,version,cas},{version:cas+1}],
     ...['delete','undelete'].map(a => [() => c.versionAction(a,path,version,cas),`/versions/${a}`,'POST',{path,version},{version}]),
+    [() => c.destroy(path,itemId,version,`${path} ${version}`),'/destroy','POST',{path,itemId,version,confirmation:`${path} ${version}`},{version}],
+    [() => c.forget(path,itemId,path),'/forget','POST',{path,itemId,confirmation:path},{forgotten:true}],
     [() => c.keys(),'/keys','GET',undefined,{keys:[key]}],
     [() => c.createKey(key.name),'/keys','POST',{name:key.name},key],
     [() => c.rotate(key),`/keys/${key.name}/rotate`,'POST',{expectedVersion:key.latestVersion},{...key,latestVersion:4}],
@@ -99,6 +102,9 @@ test('conflicts and backend/parser errors never echo body, retry or fabricate da
   await assert.rejects(client().save('a',0,JSON.stringify(fields)), e => e.status === 409 && !e.message.includes(fields.example))
   for (let n=0;n<3;n++) await assert.rejects(client().info(), e => !e.message.includes(fields.example))
   await assert.rejects(client().transit('encrypt','../leak','AP8=')); await assert.rejects(client().versionAction('restore','a',3,3))
+  await assert.rejects(client().destroy('shop/db','0123456789abcdef01234567',2,'shop/db 1'))
+  await assert.rejects(client().forget('shop/db','0123456789abcdef01234567','shop/other'))
+  await assert.rejects(client().forget('shop/db','','shop/db'))
   assert.equal(mock.mock.callCount(),4)
 })
 

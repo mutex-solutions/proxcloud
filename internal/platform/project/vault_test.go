@@ -34,10 +34,10 @@ func TestVaultRequiresVisibilityAndDistinctRights(t *testing.T) {
 		{rbac.RolePermissions(rbac.RoleMember), []string{vaultOverview}},
 		{[]string{rbac.VaultRead}, []string{vaultPaths, vaultVersions, vaultReveal, vaultDecrypt, vaultKeys}},
 		{[]string{rbac.VaultWrite}, []string{vaultWrite, vaultDelete, vaultUndo, vaultEncrypt}},
-		{[]string{rbac.VaultAdmin}, []string{vaultCreate, vaultRotate, vaultKeyConfig, vaultKeyDelete}},
+		{[]string{rbac.VaultAdmin}, []string{vaultCreate, vaultRotate, vaultKeyConfig, vaultKeyDelete, vaultDestroy, vaultForget}},
 	} {
 		f.Patterns = tc.keys
-		for _, op := range []string{vaultOverview, vaultPaths, vaultVersions, vaultReveal, vaultWrite, vaultRestore, vaultUndo, vaultDelete, vaultKeys, vaultCreate, vaultRotate, vaultKeyConfig, vaultKeyDelete, vaultEncrypt, vaultDecrypt, "unknown"} {
+		for _, op := range []string{vaultOverview, vaultPaths, vaultVersions, vaultReveal, vaultWrite, vaultRestore, vaultUndo, vaultDelete, vaultKeys, vaultCreate, vaultRotate, vaultKeyConfig, vaultKeyDelete, vaultEncrypt, vaultDecrypt, vaultDestroy, vaultForget, "unknown"} {
 			if (vaultRights(f, op) == nil) != slices.Contains(tc.actions, op) {
 				t.Errorf("%s with %v", op, tc.keys)
 			}
@@ -131,6 +131,12 @@ func TestVaultRequests(t *testing.T) {
 		{"PUT", vaultWrite, "", strings.Replace(good, `private-field`, strings.Repeat("x", 33000), 1), "", false},
 		{"GET", vaultVersions, "&path=shop%2Fdb", "", "", true},
 		{"GET", vaultVersions, "&path=shop%2F%2Fdb", "", "", false},
+		{"POST", vaultDestroy, "", `{"path":"shop/db","version":4,"itemId":"0123456789abcdef01234567","confirmation":"shop/db 4"}`, "", true},
+		{"POST", vaultDestroy, "", `{"path":"shop/db","version":4,"itemId":"0123456789abcdef01234567","confirmation":"shop/db 5"}`, "", false},
+		{"POST", vaultDestroy, "", `{"path":"shop/db","version":4}`, "", false},
+		{"POST", vaultForget, "", `{"path":"shop/db","itemId":"0123456789abcdef01234567","confirmation":"shop/db"}`, "", true},
+		{"POST", vaultForget, "", `{"path":"shop/db","itemId":"0123456789abcdef01234567","confirmation":"db"}`, "", false},
+		{"POST", vaultForget, "", `{"path":"shop/db","confirmation":"shop/db"}`, "", false},
 		{"POST", vaultRestore, "", `{"path":"db","version":1,"cas":2}`, "", true},
 		{"POST", vaultRestore, "", `{"path":"db","version":2,"cas":2}`, "", false},
 		{"POST", vaultReveal, "", `{"path":"db","version":1,"namespace":"other"}`, "", false},
@@ -169,7 +175,7 @@ func TestVaultClosedRouter(t *testing.T) {
 	for _, tc := range []struct {
 		suffix string
 		code   int
-	}{{"/reveal", 503}, {"/keys/demo/encrypt", 503}, {"/keys/demo/config", 503}, {"/keys/demo/delete", 503}, {"/keys/demo/trim", 404}, {"/keys/demo/export", 404}, {"/enable", 503}, {"/sys/init", 404}, {"/token", 404}} {
+	}{{"/reveal", 503}, {"/keys/demo/encrypt", 503}, {"/keys/demo/config", 503}, {"/keys/demo/delete", 503}, {"/keys/demo/trim", 404}, {"/keys/demo/export", 404}, {"/enable", 503}, {"/destroy", 503}, {"/forget", 503}, {"/sys/init", 404}, {"/token", 404}} {
 		req := httptest.NewRequest("POST", "/project/"+vaultProjectID+"/vault"+tc.suffix, nil)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req.WithContext(httpx.WithRC(t.Context(), &httpx.RequestContext{Sub: "user"})))
@@ -287,6 +293,38 @@ func (f fixtureVaultData) Key(_ context.Context, token, name string) (vault.Key,
 
 func (f fixtureVaultData) RotateKey(_ context.Context, token, name string, version uint64) (vault.Key, error) {
 	return f.rotate(token, name, version)
+}
+
+type destroyFixture struct {
+	vaultData
+	destroy func(string, string, uint64, string, time.Time) error
+}
+
+func (f destroyFixture) Destroy(_ context.Context, token, path string, version uint64, id string, created time.Time) error {
+	return f.destroy(token, path, version, id, created)
+}
+
+func TestVaultDestroyKeepsQuotaAndRejectsReplacement(t *testing.T) {
+	const path = "shop/db"
+	slot := vaultSlot{ID: vaultProjectID, CreatedAt: time.Now().UTC()}
+	l := vaultQuota{vaultLedger: vaultLedger{Secrets: map[string]vaultSlot{path: slot}}, secretLimit: 1}
+	q := vaultRequest{action: vaultDestroy, path: path, version: 2, itemID: "111111111111111111111111"}
+	changes := 0
+	ns := destroyFixture{destroy: func(token, gotPath string, version uint64, id string, created time.Time) error {
+		if token != "child" || gotPath != path || version != 2 || id != slot.ID || !created.Equal(slot.CreatedAt) {
+			t.Fatal("wrong destroy scope or target")
+		}
+		changes++
+		return nil
+	}}
+	a := &vaultAudit{}
+	if _, err := l.execute(t.Context(), ns, "child", "service", q, a); err != vault.ErrConflict || changes != 0 {
+		t.Fatal("an old confirmation reached the replacement")
+	}
+	q.itemID = slot.ID
+	if answer, err := l.execute(t.Context(), ns, "child", "service", q, a); err != nil || answer == nil || changes != 1 || len(l.Secrets) != 1 || l.Secrets[path] != slot {
+		t.Fatal("destroy did not keep the existing paid slot")
+	}
 }
 
 func TestVaultReservationAndCAS(t *testing.T) {

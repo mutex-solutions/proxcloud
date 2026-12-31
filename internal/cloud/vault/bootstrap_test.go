@@ -130,7 +130,7 @@ func TestVaultBootstrapPoliciesCoverTheClient(t *testing.T) {
 			ns + "secret/metadata/":                         {"list"},
 			ns + "secret/metadata/shop/db/":                 {"list"},
 			ns + "secret/metadata/db":                       {"read", "update"},
-			ns + "secret/metadata/shop/db":                  {"read", "update"},
+			ns + "secret/metadata/shop/db":                  {"read", "update", "delete"},
 			ns + "transit/keys/":                            {"list"},
 			ns + "transit/keys/demo":                        {"read"},
 			ns + "sys/auth":                                 {"read"},
@@ -168,7 +168,7 @@ func TestVaultBootstrapPoliciesCoverTheClient(t *testing.T) {
 	}
 	denied := map[string][]string{
 		provisionerACL: {snapshotPath, "sys/audit", "sys/policies/acl/" + provisionerPolicy, "sys/policies/acl/pc-app-x", bg, bg + "/secret-id", "auth/token/create", "sys/auth/approle",
-			ns + "secret/data/shop/db", ns + "secret/delete/shop/db", ns + "secret/destroy/shop/db", ns + "transit/decrypt/x", ns + "transit/keys/demo/rotate", ns + "transit/keys/demo/config", ns + "sys/policies/acl/other", ns + "auth/token/create", ns + "auth/token/create/root", ns + ns + "secret/config"},
+			"secret/metadata/shop/db", ns + ns + "secret/metadata/shop/db", ns + "secret/data/shop/db", ns + "secret/delete/shop/db", ns + "secret/destroy/shop/db", ns + "transit/decrypt/x", ns + "transit/keys/demo/rotate", ns + "transit/keys/demo/config", ns + "sys/policies/acl/other", ns + "auth/token/create", ns + "auth/token/create/root", ns + ns + "secret/config"},
 		evidenceACL: {snapshotPath, bg + "/secret-id", "sys/namespaces/x", ns + "secret/config", "sys/storage/raft/remove-peer"},
 		snapshotACL: {snapshotPath + "-force", "sys/audit", "sys/storage/raft/configuration"},
 	}
@@ -181,9 +181,9 @@ func TestVaultBootstrapPoliciesCoverTheClient(t *testing.T) {
 			}
 		}
 	}
-	for _, c := range []string{"create", "delete", "sudo"} {
+	for _, c := range []string{"create", "sudo"} {
 		if aclAllows(t, provisionerACL, ns+"secret/metadata/shop/db", c) {
-			t.Error("provisioner can make or remove a secret:", c)
+			t.Error("unexpected provisioner metadata capability:", c)
 		}
 	}
 	for _, c := range []string{"create", "update", "delete", "sudo"} {
