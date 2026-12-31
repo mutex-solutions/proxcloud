@@ -168,7 +168,8 @@ that hosts the cluster's workers.
 
 The customer changes the list later with **Allowed API CIDRs** on the cluster's page, or with the action
 `SET_ALLOWED_CIDRS {"allowedCidrs": [...]}`. It replaces the whole list, and an empty one opens the API to every source
-address, also where the provider has a default. An entry that is empty or not a CIDR is refused (`400`), here and at creation. Only the API Service's source ranges change: no worker is replaced and the
+address, also where the provider has a default. ProxCloud then gives the API Service the range `0.0.0.0/0`, because the ranges
+it had would stay in force without one; the page and the API still show an empty list. An entry that is empty or not a CIDR is refused (`400`), here and at creation. Only the API Service's source ranges change: no worker is replaced and the
 API server does not restart. **The workers use the same address**, for the API and for Konnectivity, so the list has to
 include the address their connections arrive from: that of the workers, or the one their network is translated to. Without it
 running workers lose the control plane and new ones cannot join. The address can still be added then, because ProxCloud
@@ -426,6 +427,11 @@ the download returns `200` with the kubeconfig.
 `ROTATE_KUBECONFIG` follows the same retry rules when either object is missing. Once both exist, Kamaji can
 accept the request even while the control plane is starting. The action returns `200` with `ROTATING` on acceptance,
 including when a rotation is already pending.
+
+**A rotation does not end the kubeconfigs that were downloaded before it.** It issues a new client certificate, signed by the
+same certificate authority, and Kubernetes cannot revoke a client certificate. An older file keeps its full access until the
+certificate in it expires. If a file has leaked, limit **Allowed API CIDRs** to addresses you trust (include the one your nodes
+connect from) and contact the operator, or move the workloads to a new cluster and delete this one.
 
 ### The Secret of the container registry
 

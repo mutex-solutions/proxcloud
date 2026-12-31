@@ -807,8 +807,8 @@ func publicKubeconfig(kc []byte, fqdn string) []byte {
 // RotateKubeconfig triggers a Kamaji certificate rotation for the cluster's admin kubeconfig:
 // annotating the secret with `certs.kamaji.clastix.io/rotate` makes the CertificateLifecycle
 // controller regenerate it and roll the control plane
-// (https://kamaji.clastix.io/guides/certs-lifecycle/). Every kubeconfig already handed out stops
-// working — the caller is expected to have confirmed that with the user.
+// (https://kamaji.clastix.io/guides/certs-lifecycle/). It revokes nothing: the new certificate is signed by the same CA, and
+// Kubernetes has no revocation, so every kubeconfig already handed out works until its certificate expires.
 func (s *Service) RotateKubeconfig(ctx context.Context, projectID, clusterID string) error {
 	ns := NamespaceFor(projectID)
 	tcp, err := s.findTCP(ctx, ns, clusterID)

@@ -22,6 +22,19 @@ import (
 
 const apiSourceRanges = "loadBalancerSourceRanges"
 
+// openRange is what the chart gets for a list the customer cleared. The chart leaves an empty list out, and the Cluster API
+// provider for Kamaji (v0.22.0) then keeps the ranges the TenantControlPlane has: only a list that is sent replaces them.
+const openRange = "0.0.0.0/0"
+
+// clientAllowedCIDRs is the customer's own list: empty for one that was cleared, not the range that opens the API.
+func clientAllowedCIDRs(network map[string]any) []any {
+	own, ok := network["clientAllowedCidrs"].([]any)
+	if ok && len(own) == 0 && reflect.DeepEqual(network[apiSourceRanges], []any{openRange}) {
+		return own
+	}
+	return cloud.ClientAllowedCIDRs(network, apiSourceRanges)
+}
+
 // PatchAllowedCIDRs replaces the customer's source ranges of the API server in live values. next gets the stored ones. The
 // location's platform addresses go beside a list that is not empty; an empty one opens the API to every address.
 func PatchAllowedCIDRs(values map[string]any, platform []string, next func(stored []any) ([]any, error)) error {
@@ -29,11 +42,14 @@ func PatchAllowedCIDRs(values map[string]any, platform []string, next func(store
 	if network == nil {
 		return fmt.Errorf("kamaji: the values carry no network block of the control plane")
 	}
-	cidrs, err := next(cloud.ClientAllowedCIDRs(network, apiSourceRanges))
+	cidrs, err := next(clientAllowedCIDRs(network))
 	if err != nil {
 		return err
 	}
 	cloud.SetAllowedCIDRs(network, apiSourceRanges, cidrs, platform)
+	if len(cidrs) == 0 {
+		network[apiSourceRanges] = []any{openRange}
+	}
 	return nil
 }
 

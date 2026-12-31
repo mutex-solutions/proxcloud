@@ -20,7 +20,7 @@ func TestKamajiSetAllowedCIDRs(t *testing.T) {
 		send    any
 		code    int
 		message string
-		want    []any // both lists after it
+		want    []any // the customer's list after it
 	}{
 		"replaced":                {[]any{"192.0.2.0/24"}, 200, "", []any{"192.0.2.0/24"}},
 		"the stored list grows":   {[]any{old, "192.0.2.0/24"}, 200, "", []any{old, "192.0.2.0/24"}},
@@ -49,6 +49,9 @@ func TestKamajiSetAllowedCIDRs(t *testing.T) {
 		writes := 0
 		if tc.code == 200 {
 			want["clientAllowedCidrs"], want["loadBalancerSourceRanges"], writes = tc.want, tc.want, 1
+			if len(tc.want) == 0 {
+				want["loadBalancerSourceRanges"] = []any{"0.0.0.0/0"} // an empty list would leave the old one in force
+			}
 		}
 		if w.Code != tc.code || !strings.Contains(w.Body.String(), tc.message) || api.writes != writes || !reflect.DeepEqual(network, want) {
 			t.Errorf("%s: %d %s, %d writes, %v", name, w.Code, w.Body, api.writes, network)

@@ -2389,15 +2389,16 @@ function ClusterDetail({
           </DialogContent>
         </Dialog>
 
-        {/* Rotate kubeconfig — destructive for anyone holding the old one, so confirm */}
+        {/* Rotate kubeconfig — restarts the control plane and ends no old file, so say both first */}
         <Dialog open={rotateOpen} onOpenChange={setRotateOpen}>
           <DialogContent>
             <DialogHeader>
               <DialogTitle>Rotate kubeconfig</DialogTitle>
               <DialogDescription>
-                Issues fresh cluster credentials and restarts the control plane. Every kubeconfig
-                downloaded before now stops working, including any in CI. Download a new one
-                afterwards.
+                Issues a new kubeconfig and restarts the control plane. Download the new file afterwards.
+                Files downloaded before now keep working until the certificate in them expires: rotating does
+                not end them. If one has leaked, limit Allowed API CIDRs to addresses you trust and contact
+                your operator, or move to a new cluster.
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>
