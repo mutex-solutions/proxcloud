@@ -81,6 +81,10 @@ func (s *restoreSite) matched(when string) {
 	}
 	s.f.mu.Lock()
 	defer s.f.mu.Unlock()
+	rows = slices.DeleteFunc(rows, func(r cloud.CloudResource) bool {
+		vol, _ := r.Data["volume"].(map[string]any)
+		return fmt.Sprint(vol["vmid"]) != "101"
+	})
 	for _, r := range rows {
 		vol, _ := r.Data["volume"].(map[string]any)
 		has := s.f.holds[r.ExternalID]

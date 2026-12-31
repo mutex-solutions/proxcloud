@@ -140,6 +140,9 @@ func (s *Service) volumeDisk(ctx context.Context, projectID string, vmid int, vo
 	if vm == nil {
 		return nil, VMDisk{}, fmt.Errorf("pve: server %d not found", vmid)
 	}
+	if err := s.checkVolumeRow(ctx, projectID, vm, volID); err != nil {
+		return nil, VMDisk{}, err
+	}
 	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
 	if err != nil {
 		return nil, VMDisk{}, err
@@ -303,6 +306,9 @@ func (s *Service) ExtendVolume(ctx context.Context, projectID string, vmid int, 
 	if err != nil || vm == nil || vm.NodeDown {
 		return conflictf("Cannot verify the volume's live server on its node")
 	}
+	if err := s.checkVolumeRow(ctx, projectID, vm, volID); err != nil {
+		return err
+	}
 	cfg, err := s.volumeGrowthConfig(ctx, vm)
 	if err != nil {
 		return err
@@ -365,7 +371,9 @@ func (s *Service) DetachVolume(ctx context.Context, projectID string, vmid int, 
 		// A hot-unplug waits on the guest, which cannot answer: the task fails and leaves the change pending.
 		return conflictf("Server %s is suspended. Stop it first to detach this volume", vm.Name)
 	}
-	return s.holderConfig(ctx, projectID, vm, nil, disk.Slot)
+	err = s.holderConfig(ctx, projectID, vm, nil, disk.Slot)
+	s.noteSlots(ctx, projectID, vm)
+	return err
 }
 
 // AttachVolume re-links an unused disk into the next free scsi slot of the SAME
@@ -412,7 +420,9 @@ func (s *Service) AttachVolume(ctx context.Context, projectID string, vmid int, 
 		if free == "" {
 			return "", conflictf("This server has no free disk slot")
 		}
-		return free, s.holderConfig(ctx, projectID, vm, map[string]string{free: volID})
+		err = s.holderConfig(ctx, projectID, vm, map[string]string{free: volID})
+		s.noteSlots(ctx, projectID, vm)
+		return free, err
 	}
 	// Another VM: disk reassign. Ownership of the target is re-verified too.
 	target, err := s.ResolveVM(ctx, projectID, targetServerExtID)
@@ -423,6 +433,9 @@ func (s *Service) AttachVolume(ctx context.Context, projectID string, vmid int, 
 		return "", fmt.Errorf("%w: server %s", ErrNotInProject, targetServerExtID)
 	}
 	if err := refuseAppliance(target); err != nil {
+		return "", err
+	}
+	if _, err := s.placeVolumes(ctx, projectID, target); err != nil { // no disk joins those that are not matched
 		return "", err
 	}
 	if err := s.refuseUnreplicable(ctx, target, slotStorage(volID)); err != nil {

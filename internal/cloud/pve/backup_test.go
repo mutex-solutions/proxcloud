@@ -669,6 +669,11 @@ func TestRestoreConflictVolumeIdentity(t *testing.T) {
 		{"a disk that was retyped after the backup and then renamed", with("scsi1", "z:vm-101-disk-5,size=4G"),
 			map[string]RestoreVolume{"z:vm-101-disk-5": {Name: "moved-in", Since: before, NamedSince: &later,
 				Former: []cloud.FormerID{{ExternalID: "z:vm-101-disk-1", From: &after, Until: later}}}}, "moved-in"},
+		// The server was moved: V1 had one name until then, and the portal knows the other one only from later. With both names
+		// in the backup, neither says which disk is V1.
+		{"a backup from between a move and its match", with("scsi1", "z:vm-101-disk-1,size=4G"),
+			map[string]RestoreVolume{"z:vm-101-disk-1": {Name: "web-data", Since: before, NamedSince: &after,
+				Former: []cloud.FormerID{{ExternalID: "z:vm-101-disk-1", Until: time.Unix(archivedAt-1, 0)}}}}, "cannot tell which disk of the backup"},
 		// A restore brought V1 back from this backup, or from an older one: of the time between that one and its row nothing
 		// is known, and another disk can have had its name.
 		{"a disk that a restore brought back from this backup", with("scsi1", "z:vm-101-disk-1,size=4G"),

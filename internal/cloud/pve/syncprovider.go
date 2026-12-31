@@ -392,7 +392,7 @@ type VolumeSyncProvider struct {
 	region    string
 	projectID string
 	profileOf VolumeProfileFunc
-	unread    map[int]bool
+	unread    map[int]bool // the VMs whose rows stay as they are, here the ones whose disks are not matched (placeRows)
 	inventory *vmInventory
 }
 
@@ -450,6 +450,12 @@ func (p *VolumeSyncProvider) ListReadable(ctx context.Context) ([]cloud.CloudRes
 func (p *VolumeSyncProvider) list(ctx context.Context, skip func(ClusterResource, error) bool) ([]cloud.CloudResource, error) {
 	started := nowUTC() // a delayed inline list must not resurrect a moved source
 	var err error
+	var stored []cloud.CloudResource // before the configs: placeRows relies on it
+	if p.svc.VolumeRows != nil {
+		if stored, err = p.svc.VolumeRows.FindByServiceProjectAndType(ctx, p.svc.ServiceID, p.projectID, p.Type()); err != nil {
+			return nil, err
+		}
+	}
 	p.inventory, err = p.svc.readVMInventory(ctx, p.projectID, p.Type(), nil, false)
 	if err != nil {
 		return nil, err
@@ -477,6 +483,11 @@ func (p *VolumeSyncProvider) list(ctx context.Context, skip func(ClusterResource
 		disks, err := p.inventory.disks(ctx, r)
 		if err != nil {
 			return nil, vmInventoryError(p.Type(), itoa0(r.VMID), "disk inventory incomplete", err)
+		}
+		if _, err := p.svc.placeRows(ctx, p.projectID, &r, cfg, stored, started, false); err != nil {
+			slog.Warn("pve sync: the volumes of a server stay as they are", "project", p.projectID, "vmid", r.VMID, "err", err)
+			p.unread[r.VMID], p.inventory.held[r.VMID] = false, true
+			continue
 		}
 		out = append(out, p.volumeRows(r, cfg, disks, started)...)
 	}

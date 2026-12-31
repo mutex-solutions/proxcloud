@@ -1569,7 +1569,7 @@
      "externalIdSince": {"type": "string", "format": "date-time"}, "powerTask": {"type": "string"},
      "movingSince": {"type": "string", "format": "date-time"},
      "restoringSince": {"type": "string", "format": "date-time", "description": "Set while a backup is restored over the volume's server, until the portal knows which disk holds the volume. Changes of the volume answer 409."},
-     "formerExternalIds": {"type": "array", "description": "External ids the volume had before restores of its server, oldest first.", "items": {"type": "object", "properties": {"externalId": {"type": "string"}, "from": {"type": "string", "format": "date-time"}, "until": {"type": "string", "format": "date-time"}}}},
+     "formerExternalIds": {"type": "array", "description": "External ids the volume had before restores and moves of its server, oldest first. After until, up to the next from or externalIdSince, it is not known which one it had.", "items": {"type": "object", "properties": {"externalId": {"type": "string"}, "from": {"type": "string", "format": "date-time"}, "until": {"type": "string", "format": "date-time"}}}},
      "databaseDeleteMeter": {"$ref": "#/components/schemas/ManagedDeleteMeter"},
      "clusterDeleteMeter": {"$ref": "#/components/schemas/ManagedDeleteMeter"}
     }
@@ -2351,7 +2351,7 @@
       "powerTask": {"type":"string", "description":"Task digest, not the provider task identifier."},
       "movingSince": {"type":"string", "format":"date-time"},
       "restoringSince": {"type": "string", "format": "date-time", "description": "Set while a backup is restored over the volume's server, until the portal knows which disk holds the volume. Changes of the volume answer 409."},
-      "formerExternalIds": {"type": "array", "description": "External ids the volume had before restores of its server, oldest first.", "items": {"type": "object", "properties": {"externalId": {"type": "string"}, "from": {"type": "string", "format": "date-time"}, "until": {"type": "string", "format": "date-time"}}}},
+      "formerExternalIds": {"type": "array", "description": "External ids the volume had before restores and moves of its server, oldest first. After until, up to the next from or externalIdSince, it is not known which one it had.", "items": {"type": "object", "properties": {"externalId": {"type": "string"}, "from": {"type": "string", "format": "date-time"}, "until": {"type": "string", "format": "date-time"}}}},
       "databaseDisk": {"type":"object", "additionalProperties":true},
       "databaseDeleteMeter": {"$ref": "#/components/schemas/ManagedDeleteMeter"},
       "clusterDeleteMeter": {"$ref": "#/components/schemas/ManagedDeleteMeter"}

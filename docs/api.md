@@ -1254,9 +1254,15 @@ replace it. The delete answers `409` and changes nothing, and so do the three ac
 
 **`RESTORE_BACKUP` and the server's volumes.** Proxmox can give the restored disks other names. Each `VOLUME` keeps its `id`, its
 name and its bill, and gets the `externalId` of the disk that has its data. `formerExternalIds` (`externalId`, `from`, `until`)
-lists the ones it had before. `restoringSince` is set while a restore runs, and stays when the portal does not know how it
+lists the ones it had before. Between an `until` and the next `from` (or `externalIdSince`) the portal does not know which of
+the two the disk had, and a restore of a backup from that time answers `409`. `restoringSince` is set while a restore runs, and stays when the portal does not know how it
 ended. Until it is gone, a change of the volume answers `409`. A failed restore answers `409`, and the message says
 whether the disks are as they were, are gone, or are not known.
+
+**A server that moves to another node.** Proxmox renames disks on local storage in a move. Each `VOLUME` keeps its `id`, name and
+bill and gets the `externalId` of the disk that has its data, with `formerExternalIds` as after a restore. A change of a volume
+answers `409` when its server was moved and the disks were matched only now: read the volume again and repeat. It also answers
+`409` while the server moves, and while the portal cannot tell which disk holds which volume.
 
 A snapshot cannot be named `current` or `pending` (`Pending` neither): Proxmox keeps both for itself. The answer is `400`.
 

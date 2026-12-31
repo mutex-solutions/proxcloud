@@ -139,10 +139,54 @@ const (
 	RestoreLostDisks                   // the server has no disks
 )
 
-// RestoredDisk is what a slot holds after a restore.
+// RestoredDisk is what a slot holds after a restore, or where the disk of a row is after a move (PlaceVolumes, which alone
+// sets Slot and Node).
 type RestoredDisk struct {
 	VolID, Storage string
 	SizeGiB        int
+	Slot, Node     string
+}
+
+// PlaceVolumes puts the volume rows of one VM on the disks that have their data after the VM changed its node, all of
+// them or none. disks is by row id; the disk of a row that is not in it is gone. The disks were read after rows, so a
+// row that was written meanwhile ends it. at is when they were read, and until known each row's old name was its disk's.
+func (r *Repo) PlaceVolumes(ctx context.Context, rows []*CloudResource, disks map[string]RestoredDisk, known, at time.Time) error {
+	return r.db.WithTx(ctx, func(tc context.Context) error {
+		ours, names := &VolumeRestore{Since: known, Rows: map[string]string{}}, []string{}
+		for _, row := range rows {
+			ours.Rows[row.ID] = disks[row.ID].Slot
+			names = append(names, disks[row.ID].VolID)
+		}
+		if err := r.db.LockXact(tc, volumeScope(rows[0].ServiceID, rows[0].ProjectID)); err != nil {
+			return err
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			if err := r.db.LockXact(tc, externalIDLock(rows[0].ServiceID, name)); err != nil {
+				return err
+			}
+		}
+		for _, row := range rows {
+			var cur CloudResource
+			found, err := r.resources.GetForUpdate(tc, row.ID, &cur)
+			if err != nil {
+				return err
+			}
+			if !found || !sameInventoryRow(&cur, row) {
+				return ErrVolumeIdentity
+			}
+			disk, ok := disks[row.ID]
+			if ok {
+				err = r.followRestored(tc, &cur, disk.Slot, disk, ours, at)
+			} else if err = r.archive(tc, &cur, at); err == nil {
+				_, err = r.resources.DeleteByID(tc, cur.ID)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // BeginVolumeRestore records rec on the server's row and holds the rows of its volumes. slotOf answers the slot a
@@ -259,6 +303,8 @@ func (r *Repo) FinishVolumeRestore(ctx context.Context, server *CloudResource, e
 	})
 }
 
+// followRestored puts a row on its disk. The old name counts until rec.Since and the new one from now: a backup from
+// between the two can have either, so a restore finds neither in it.
 func (r *Repo) followRestored(tc context.Context, cur *CloudResource, slot string, disk RestoredDisk, rec *VolumeRestore, now time.Time) error {
 	if disk.VolID == "" {
 		return ErrVolumeIdentity
@@ -287,9 +333,12 @@ func (r *Repo) followRestored(tc context.Context, cur *CloudResource, slot strin
 	if disk.SizeGiB > 0 {
 		set["data.volume.size"] = disk.SizeGiB
 	}
+	if disk.Node != "" {
+		set["data.volume.availability_zone"], set["updatedAt"] = disk.Node, now
+	}
 	if disk.VolID != cur.ExternalID {
 		set["externalId"], set["externalIdSince"] = disk.VolID, now
-		set["formerExternalIds"] = append(cur.FormerIDs, FormerID{ExternalID: cur.ExternalID, From: cur.ExternalIDSince, Until: now})
+		set["formerExternalIds"] = append(cur.FormerIDs, FormerID{ExternalID: cur.ExternalID, From: cur.ExternalIDSince, Until: rec.Since})
 	}
 	_, err := r.resources.SetByID(tc, cur.ID, set, []string{"restoringSince", "movingSince"})
 	return err

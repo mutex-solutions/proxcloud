@@ -1068,7 +1068,10 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   each with the lowest free number, so two volumes can swap their names. The portal therefore finds each volume by the slot
   its data has in the archive. Before it sends the restore it writes this to the server's row (`volumeRestore`) and marks the
   VOLUME rows (`restoringSince`). At the end every row gets the new volid of its slot in one transaction, and keeps its id, name and
-  bill. The old volid stays in `formerExternalIds`, so an older backup can be restored again.
+  bill. The old volid stays in `formerExternalIds`, so an older backup can be restored again. A move of the server renames
+  disks too. The old volid counts until the restore began, or until the server first left its node (the `qmigrate` task there;
+  without one, the last write of the server's VOLUME rows). The new volid counts from when the rows were matched. A backup from
+  between the two can have either names, so its restore is refused with 409.
   A restore by a version before v0.20.0 left no such record, and the portal takes the volid that a row has now for the one it
   had before that restore. If it swapped two names, the portal cannot rename a volume: an operator corrects them in the
   database ([vm-inventory-safety.md](vm-inventory-safety.md#names-swapped-by-a-restore)). After the names are
@@ -2049,7 +2052,16 @@ Actions on a server: `GET_PROTECTION`, `ENABLE_PROTECTION`, `DISABLE_PROTECTION`
   Any live replication job on a tenant VM counts, including one an operator made by hand.
 - **Operator migrate.** `POST /admin/service/{id}/server/{vmid}/migrate {target}`. Sends only the delta when a replica
   exists; PVE turns it into an HA request for a managed VM, and the route waits until the VM is on the target. `409`
-  while the server is being rebuilt.
+  while the server is being rebuilt, while one of its volumes is being moved or restored, and when a volume of a Kubernetes
+  cluster on local storage is attached to it: a move would rename that disk. Other volume actions of the project wait meanwhile.
+- **Volumes of a server that moves.** PVE names the copies of local disks in the order of their slots, so after a move two
+  volumes can have each other's disk name. This holds for every move: the route above, `qm migrate`, the Proxmox console, HA and
+  a drain. A VOLUME row holds the node, slot and size of its disk. When the VM is on another node, the row follows the slot, and
+  the disk there must not be smaller than the volume. A disk on shared storage keeps its name and is found by it. All rows of a
+  server change in one transaction, at the end of the route, in the next sync or before the next action on one of its volumes,
+  whichever comes first. The check before an action also covers a move that no sync has seen. If the server left and came back
+  between two syncs (its `qmigrate` task says so) and names and slots disagree, the sizes decide. When nothing decides, the
+  server's volumes are held, and no volume can be attached to it ([vm-inventory-safety.md](vm-inventory-safety.md#volumes-held-after-a-move)).
 - **After a failover**, the node the VM left keeps its cloud-init volume, because PVE regenerates that volume on start
   and does not replicate it. A later migrate back would abort on "volume already exists", so the route refuses with the
   `pvesm free` to run. Removing it from the API takes `Datastore.Allocate` on the storage, more than the platform token

@@ -74,6 +74,38 @@ type rowsPVE struct {
 	restoreFails, restoreLost bool
 	// restoreLag is how many reads of the VM list still show VM 101 under another name once a restore is done.
 	restoreLag int
+	// node is where the VMs run once migrate moved them ("" = pve1, the one node of a site that never does). left are the
+	// moves in the task lists of the nodes they left. locked is the lock of VM 101.
+	node, locked string
+	left         []rowsMove
+	repo         *cloud.Repo // the rows behind rowsRouter
+}
+
+// rowsMove is a qmigrate task of VM 101 in the list of node, which it left ("" status = OK).
+type rowsMove struct {
+	node, status string
+	at           time.Time
+}
+
+// migrate moves the VMs to another node as Proxmox does with local disks: the copies of VM 101's disks are named anew, in
+// the order of their slots. What is written on them goes with them. The caller holds mu.
+func (f *rowsPVE) migrate(to string) {
+	was, n := maps.Clone(f.holds), 0
+	f.holds = map[string]string{}
+	for _, slot := range slices.Sorted(maps.Keys(f.vms[101])) {
+		id, opts, _ := strings.Cut(f.vms[101][slot], ",")
+		storage, name, _ := strings.Cut(id, ":")
+		if !strings.HasPrefix(name, "vm-101-disk-") {
+			continue
+		}
+		moved := fmt.Sprintf("%s:vm-101-disk-%d", storage, n)
+		f.holds[moved], f.vms[101][slot] = was[id], moved
+		if opts != "" {
+			f.vms[101][slot] += "," + opts
+		}
+		n++
+	}
+	f.left, f.node = append(f.left, rowsMove{node: cmp.Or(f.node, "pve1"), at: time.Now()}), to
 }
 
 // takeBackup archives VM 101 as it is, at a time.
@@ -116,6 +148,13 @@ func (f *rowsPVE) status(id int) string {
 	return "stopped"
 }
 
+func (f *rowsPVE) lockOf(id int) string {
+	if id == 101 {
+		return f.locked
+	}
+	return ""
+}
+
 // resize has the disk in slot of VM id read as value: what a disk another request put there looks like.
 func (f *rowsPVE) resize(id int, slot, value string) {
 	f.mu.Lock()
@@ -149,6 +188,14 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			f.writes = append(f.writes, r.Method+" "+path)
 		}
 		parts := strings.Split(strings.Trim(path, "/"), "/")
+		node := cmp.Or(f.node, "pve1")
+		if parts[0] == "nodes" && len(parts) > 1 && f.node != "" && !strings.Contains(path, "/tasks") {
+			if parts[1] != node && len(parts) > 3 && parts[2] == "qemu" {
+				http.Error(w, "Configuration file 'nodes/"+parts[1]+"/qemu-server/"+parts[3]+".conf' does not exist", http.StatusInternalServerError)
+				return
+			}
+			path, parts[1] = strings.Replace(path, "/nodes/"+parts[1], "/nodes/pve1", 1), "pve1"
+		}
 		data := func(v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
 		switch {
 		case path == "/cluster/resources" && r.URL.Query().Get("type") == "storage":
@@ -160,7 +207,7 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 				out = append(out, map[string]any{"id": "qemu/" + strconv.Itoa(f.foreign), "type": "qemu", "vmid": f.foreign, "node": "pve1", "pool": "pc-p2", "status": "stopped"})
 			}
 			for _, id := range ids {
-				out = append(out, map[string]any{"id": "qemu/" + strconv.Itoa(id), "type": "qemu", "vmid": id, "name": cmp.Or(f.listName[id], "srv"+strconv.Itoa(id)), "node": "pve1",
+				out = append(out, map[string]any{"id": "qemu/" + strconv.Itoa(id), "type": "qemu", "vmid": id, "name": cmp.Or(f.listName[id], "srv"+strconv.Itoa(id)), "node": node, "lock": f.lockOf(id),
 					"pool": "pc-p1", "status": f.status(id), "maxcpu": 1, "maxmem": 1 << 30, "maxdisk": 10 << 30, "tags": f.vms[id]["tags"]})
 			}
 			if r.URL.Query().Get("type") == "vm" {
@@ -173,13 +220,21 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			}
 			data(out)
 		case path == "/cluster/status":
-			data([]map[string]any{{"type": "node", "name": "pve1", "online": 1, "ip": "192.0.2.11"}})
+			out := []map[string]any{{"type": "node", "name": "pve1", "online": 1, "ip": "192.0.2.11"}}
+			if f.node != "" {
+				out = append(out, map[string]any{"type": "node", "name": "pve2", "online": 1, "ip": "192.0.2.12"})
+			}
+			data(out)
 		case path == "/nodes":
-			data([]map[string]any{{"node": "pve1", "status": "online"}})
+			out := []map[string]any{{"node": "pve1", "status": "online"}}
+			if f.node != "" {
+				out = append(out, map[string]any{"node": "pve2", "status": "online"})
+			}
+			data(out)
 		case path == "/pools/pc-p1":
 			members := []map[string]any{}
 			for _, id := range ids {
-				members = append(members, map[string]any{"id": "qemu/" + strconv.Itoa(id), "type": "qemu", "vmid": id, "node": "pve1"})
+				members = append(members, map[string]any{"id": "qemu/" + strconv.Itoa(id), "type": "qemu", "vmid": id, "node": node})
 			}
 			data(map[string]any{"poolid": "pc-p1", "members": members})
 		case len(parts) == 2 && parts[0] == "pools": // the pool of another project: no VM
@@ -202,10 +257,31 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			data(upid)
 		case path == "/nodes/pve1/tasks" && f.restoreLost, strings.HasSuffix(path, "/status") && strings.Contains(path, ":qmrestore:") && f.restoreLost:
 			http.Error(w, "no answer", http.StatusInternalServerError)
-		case path == "/nodes/pve1/tasks":
-			data([]any{})
+		case len(parts) == 3 && parts[2] == "tasks":
+			out := []map[string]any{}
+			since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
+			for _, m := range f.left {
+				if m.node == parts[1] && r.URL.Query().Get("typefilter") == "qmigrate" && m.at.Unix() >= since {
+					out = append(out, map[string]any{"type": "qmigrate", "id": "101", "node": m.node, "starttime": m.at.Unix(), "endtime": m.at.Unix() + 1, "status": cmp.Or(m.status, "OK")})
+				}
+			}
+			data(out)
+		case r.Method == http.MethodPost && len(parts) == 5 && parts[4] == "migrate":
+			_ = r.ParseForm()
+			f.migrate(r.PostForm.Get("target"))
+			data("UPID:pve1:0:0:0:qmigrate:101:u:")
 		case path == "/nodes/pve1/storage/nas/content" && r.URL.Query().Get("content") == "backup":
 			data([]map[string]any{{"volid": "nas:backup/a", "content": "backup", "vmid": 101, "ctime": f.backupAt.Unix(), "size": 5, "notes": "proxcloud project=p1 service=svc server=srv101"}})
+		case f.node != "" && len(parts) == 5 && parts[4] == "content" && r.URL.Query().Get("content") == "images": // a site with moves: the size of a detached disk is only here
+			out := []map[string]any{}
+			for vmid, vm := range f.vms {
+				for _, v := range vm {
+					if id, _, _ := strings.Cut(v, ","); strings.HasPrefix(id, parts[3]+":") {
+						out = append(out, map[string]any{"volid": id, "content": "images", "vmid": vmid, "size": 10 << 30})
+					}
+				}
+			}
+			data(out)
 		case path == "/nodes/pve1/vzdump/extractconfig":
 			raw := "name: srv101\nboot: order=scsi0\n"
 			for k, v := range f.backup {
@@ -309,6 +385,9 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 				return
 			}
 			cfg := map[string]any{"name": "srv" + parts[3], "smbios1": fmt.Sprintf("uuid=11111111-1111-4111-8111-%012d", id), "boot": "order=scsi0", "digest": "d"}
+			if lock := f.lockOf(id); lock != "" {
+				cfg["lock"] = lock
+			}
 			for slot, v := range vm {
 				cfg[slot] = v
 			}
@@ -347,6 +426,7 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ps.VolumeRows = f.repo
 	return ps
 }
 
@@ -372,7 +452,7 @@ func rowsRouter(t *testing.T, f *rowsPVE, vms map[int]map[string]string) (repo *
 	esSvc := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key"))
 	h := project.NewHandler(project.NewService(project.NewRepo(db), orgRepo, billingRepo, users, nil), project.NewPolicy(org.NewPolicy(orgRepo)),
 		org.NewService(orgRepo, billingRepo, nil), users, audit.NewService(audit.NewRepo(db), slog.Default()), billingRepo, repo, esSvc, nil, nil, "r")
-	f.h = h
+	f.h, f.repo = h, repo
 	ps := f.service(t)
 	f.set(vms)
 	h.SetProxmox(func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil })
@@ -414,7 +494,11 @@ func rowsRouter(t *testing.T, f *rowsPVE, vms map[int]map[string]string) (repo *
 		ids[r.ExternalID] = r.ID
 	}
 	return repo, ids, func(path, body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/project/p1"+path, strings.NewReader(body))
+		method := http.MethodPost
+		if body == "" {
+			method = http.MethodDelete
+		}
+		req := httptest.NewRequest(method, "/project/p1"+path, strings.NewReader(body))
 		req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: sub}))
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
@@ -464,6 +548,7 @@ func TestVolumeRowsEqualDisksAfterADiskIsReplaced(t *testing.T) {
 				}
 			}
 			f := &rowsPVE{}
+			f.repo = repo
 			ps := f.service(t)
 			f.set(map[int]map[string]string{101: before})
 			h.ReconcileVolumeRows(ctx, ps, es, proj)
@@ -538,6 +623,7 @@ func TestAttachKeepsTheVolumeRow(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		f.repo = repo
 		ps := f.service(t)
 		f.set(map[int]map[string]string{
 			101: {"scsi0": "local-zfs:vm-101-disk-0,size=10G", "unused0": oldVol + ",size=5G"},
@@ -686,6 +772,7 @@ func TestVolumeActionsKeepRowsEqualDisks(t *testing.T) {
 		esSvc := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key"))
 		h := project.NewHandler(project.NewService(project.NewRepo(db), orgRepo, billingRepo, users, nil), project.NewPolicy(org.NewPolicy(orgRepo)),
 			org.NewService(orgRepo, billingRepo, nil), users, audit.NewService(audit.NewRepo(db), slog.Default()), billingRepo, repo, esSvc, nil, nil, "r")
+		f.repo = repo
 		ps := f.service(t)
 		f.set(vms)
 		h.SetProxmox(func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil })

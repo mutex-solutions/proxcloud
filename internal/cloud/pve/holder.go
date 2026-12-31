@@ -260,6 +260,12 @@ func (s *Service) keepServerVolumes(ctx context.Context, projectID, externalID s
 		}
 		return nil, nil
 	}
+	// The caller picked its rows by the names of the disks.
+	if renamed, err := s.placeVolumes(ctx, projectID, vm); err != nil {
+		return nil, err
+	} else if renamed {
+		return nil, errVolumeRenamed
+	}
 	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
 	if err != nil {
 		if guarded {

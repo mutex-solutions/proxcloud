@@ -426,6 +426,11 @@ func (v RestoreVolume) volidAt(now string, at int64) string {
 	return now
 }
 
+// renamedAround reports a backup from the time when it is not known which of two names the disk had (cloud.FormerID).
+func (v RestoreVolume) renamedAround(at int64) bool {
+	return v.Created.Unix() <= at && v.volidAt("?", at) == "" && slices.ContainsFunc(v.Former, func(f cloud.FormerID) bool { return f.Until.Unix() <= at })
+}
+
 // RestoreGuard runs right before a restore goes ahead, on what the server has now and what the archive would make of
 // it. It answers with the server's volumes by volid, or refuses with an error.
 type RestoreGuard func(ctx context.Context, cur, archive VMConfig) (map[string]RestoreVolume, error)
@@ -469,6 +474,9 @@ func restoreConflict(cur, archive VMConfig, archivedAt int64, vols map[string]Re
 			name := vols[d.VolID].Name
 			if name == "" {
 				name = d.Slot
+			}
+			if vols[d.VolID].renamedAround(archivedAt) {
+				return fmt.Sprintf("This backup is from the time when the disk of volume %s got another name, and the portal cannot tell which disk of the backup it is. Choose another backup, or take a new one", name)
 			}
 			return fmt.Sprintf("Volume %s is not in this backup and would be lost. Delete it, move it to another server, or take a new backup first", name)
 		}

@@ -1443,9 +1443,7 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 			return volumeIdentityHold()
 		}
 		vol, _ := cr.Data["volume"].(map[string]any)
-		if cr.UID != "" {
-			ctx = pve.WithVolumeMoves(ctx, pve.VolumeMoves{cr.ExternalID: cr})
-		}
+		ctx = pve.WithVolumeMoves(ctx, pve.VolumeMoves{cr.ExternalID: cr})
 		if err := ps.DeleteVolume(ctx, proj.ID, intAny(vol["vmid"]), cr.ExternalID); err != nil {
 			return pveVolumeErr(err)
 		}
@@ -1884,6 +1882,8 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 			h.fail(w, err)
 			return true
 		}
+		ctx = pve.WithVolumeMoves(ctx, pve.VolumeMoves{cr.ExternalID: cr})
+		r = r.WithContext(ctx)
 	}
 	if h.pveVolumeAction(w, r, u, proj, es, cr, action, data) {
 		return true

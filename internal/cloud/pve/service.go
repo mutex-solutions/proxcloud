@@ -53,6 +53,9 @@ type Service struct {
 	// their journal, including during recovery with issuance turned off.
 	VolumeIdentity bool
 	VolumeProfile  VolumeProfileFunc
+	// VolumeRows are the portal's volume rows: each is held to its own disk when a VM changes its node (volume_place.go).
+	// Nil = not looked at: tools and tests.
+	VolumeRows *cloud.Repo
 	// SeedArtifacts authorizes exact files created by this installation. SeedReader
 	// is a separately provisioned, globally readable credential (never auto-granted).
 	SeedArtifacts *SeedArtifactRepo
