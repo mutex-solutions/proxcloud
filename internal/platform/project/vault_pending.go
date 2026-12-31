@@ -53,6 +53,11 @@ func (l *vaultQuota) repairSlot(ctx context.Context, ns vaultItemMetadata, servi
 	}
 	var err error
 	if q.key != "" {
+		// Earlier versions reserved names that Vault cannot hold. It answers them
+		// with an error, never with a verified absence.
+		if !vault.RoutableKey(name) {
+			return l.saveSlot(ctx, slots, name, vaultSlot{})
+		}
 		if slot.DeleteVersion != 0 {
 			gone, err := ns.RecoverKeyDelete(ctx, service, name, slot.DeleteVersion)
 			if err != nil {

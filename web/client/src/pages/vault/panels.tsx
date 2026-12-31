@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useOperation, type PanelProps } from './operation'
 import { Quarantine } from './ReviewPanel'
-import { cipherOK, plaintextOK, segment, validPath, type History, type Key } from './client'
+import { cipherOK, newKeyName, plaintextOK, segment, validPath, type History, type Key } from './client'
 
 const sensitive = { autoComplete: 'off', spellCheck: false, autoCorrect: 'off', autoCapitalize: 'none', 'data-1p-ignore': true, 'data-lpignore': 'true' } as const
 const control = 'mt-1 block w-full rounded-md border bg-background p-2'
@@ -112,7 +112,8 @@ export function TransitPanel(props: PanelProps) {
     <p className="text-sm text-muted-foreground">Key material stays in Vault. Keep your ciphertext; rotating a key does not re-encrypt it.</p>
     <fieldset disabled={busy} className="space-y-4">
       {info.canAdmin && <div className="space-y-2 rounded-md border p-4"><label className="block">New key name<Input {...sensitive} value={newKey} maxLength={64} onChange={e => setNewKey(e.target.value)} /></label>
-        <Button disabled={!segment(newKey) || info.keyCount >= info.keyLimit} onClick={() => {reset(); void run(c => c.createKey(newKey), changed)}}>Create non-exportable key</Button></div>}
+        {newKey && !newKeyName(newKey) && <p className="text-sm text-muted-foreground">Use letters, digits, “_”, “-” and “.”. Start and end with a letter, a digit or “_”.</p>}
+        <Button disabled={!newKeyName(newKey) || info.keyCount >= info.keyLimit} onClick={() => {reset(); void run(c => c.createKey(newKey), changed)}}>Create non-exportable key</Button></div>}
       {info.canRead ? <><Button variant="outline" onClick={() => {reset(); setName(''); void run(c => c.keyring(), r => {setKeys(r.keys); setHeld(r.quarantined); setLoaded(true)})}}>{loaded ? 'Reload keys' : 'List keys'}</Button>
         {loaded && <label className="block">Existing key<select className={control} value={name} onChange={e => {reset(); setName(e.target.value)}}>
           <option value="">{keys.length ? 'Choose a key' : 'No Transit keys'}</option>{keys.map(k => <option key={k.name}>{k.name}</option>)}

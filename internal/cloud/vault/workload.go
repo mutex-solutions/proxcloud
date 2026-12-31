@@ -328,11 +328,12 @@ func (n Namespace) DestroyAppSecret(ctx context.Context, token string, g AppGran
 
 // RemoveApp runs only after the portal has blocked the login and all sessions.
 // deleting is a durable checkpoint for this exact grant: the role ID and ACL
-// matched and the SecretID was destroyed before dispatching the role DELETE.
+// matched before dispatching the role DELETE, which also destroys its SecretIDs.
+// Never destroy the SecretID by its accessor first: OpenBao removes both once the
+// login has expired, and then answers 500 for the accessor.
 // Without role and accessor the issuance never reached its checkpoint, so its
 // SecretID was never delivered. The unique name and the exact settings and ACL
-// identify what it left. Deleting the role also destroys its SecretIDs. A
-// NoSecret grant has no accessor.
+// identify what it left. A NoSecret grant has no accessor.
 func (n Namespace) RemoveApp(ctx context.Context, token string, g AppGrant, role, accessor string, deleting bool, checkpoint func() error) error {
 	unrecorded := role == "" && accessor == "" && !deleting
 	handles := clusterUUID.MatchString(role) && (g.NoSecret && accessor == "" || !g.NoSecret && clusterUUID.MatchString(accessor) && role != accessor)
@@ -353,11 +354,6 @@ func (n Namespace) RemoveApp(ctx context.Context, token string, g AppGrant, role
 			return ErrIdentity
 		}
 		if !unrecorded && !deleting {
-			if !g.NoSecret {
-				if err := n.DestroyAppSecret(ctx, token, g, accessor); err != nil && err != ErrNotFound {
-					return err
-				}
-			}
 			if err := checkpoint(); err != nil {
 				return err
 			}

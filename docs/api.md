@@ -441,6 +441,7 @@ The following changes require `vault:admin` and an `application/json` body.
 
 | POST suffix | Body example | Result |
 |---|---|---|
+| none | `{"name":"orders"}` | Metadata of the new key. A name has at most 64 letters, digits, `_`, `-` and `.`, and starts and ends with a letter, a digit or `_`. |
 | `/{key}/config` | `{"expectedVersion":3,"minDecryptionVersion":2}` | Updated key metadata. Choose a minimum from 1 to the current latest version. Older ciphertext cannot be decrypted unless the minimum is lowered again. No key material is trimmed. |
 | `/{key}/delete` | `{"expectedVersion":3,"confirm":"orders"}` | For key `orders`, returns `data: {"name":"orders","deleted":true}` only after verified removal. The confirmation must match the key name exactly. This removes **all versions** and makes their ciphertext unreadable. |
 

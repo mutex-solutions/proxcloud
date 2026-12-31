@@ -97,6 +97,7 @@ test('key management needs this location, admin access, a valid floor and exact 
   }
   for (const floor of [0,1.5,4]) await assert.rejects(c.configureKey(info,key,floor))
   await assert.rejects(c.deleteKey(info,key,'other'))
+  for (const name of ['-orders','orders-','orders.','.orders','','a'.repeat(65)]) await assert.rejects(c.createKey(name))
   assert.equal(mock.mock.callCount(),0)
   await assert.rejects(c.configureKey(info,key,2)) // unchanged floor
   await assert.rejects(c.deleteKey(info,key,key.name)) // still present
