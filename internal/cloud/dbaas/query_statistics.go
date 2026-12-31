@@ -46,9 +46,16 @@ WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass
   AND e.extname = 'pg_stat_statements' AND p.proname = 'pg_stat_statements'
   AND p.pronargs = 1 AND p.proargtypes[0] = 'pg_catalog.bool'::pg_catalog.regtype
   AND l.lanname = 'c' AND p.probin = '$libdir/pg_stat_statements' AND p.prosrc = 'pg_stat_statements_1_12'
+  AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')
+  AND pg_catalog.has_function_privilege(p.oid, 'EXECUTE')
   AND EXISTS (SELECT FROM pg_catalog.pg_settings WHERE name = 'pg_stat_statements.track')
-  AND NOT pg_catalog.pg_is_in_recovery()
-  AND EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname::text = $1 AND datname = pg_catalog.current_database() AND NOT datistemplate)`
+  AND NOT pg_catalog.pg_is_in_recovery()`
+
+func queryStatisticsConfigured(app map[string]any) bool {
+	values := appValues(app)
+	return queryStatistics(values) && digStr(values, "postgresql", "osBase") == PostgresOSBase &&
+		SupportsQueryStatistics(digStr(values, "engine"), digStr(values, "engineVersion"), chartOf(app))
+}
 
 func queryStatisticsSQL(schema string) string {
 	return `SELECT s.queryid::text, pg_catalog.sum(s.calls)::text,
@@ -73,9 +80,7 @@ func (s *Service) ReadQueryStatistics(ctx context.Context, projectID, dbID strin
 	if err != nil {
 		return QueryStatistics{}, err
 	}
-	values := appValues(app)
-	if !queryStatistics(values) || digStr(values, "postgresql", "osBase") != PostgresOSBase ||
-		!SupportsQueryStatistics(digStr(values, "engine"), digStr(values, "engineVersion"), chartOf(app)) {
+	if !queryStatisticsConfigured(app) {
 		return QueryStatistics{}, conflict("Query statistics was not enabled for this cluster")
 	}
 	info, roots, err := s.imageAccess(ctx, projectID, dbID)
@@ -98,7 +103,8 @@ func (s *Service) ReadQueryStatistics(ctx context.Context, projectID, dbID strin
 		return QueryStatistics{}, queryStatisticsFailure(ctx, dbID, err)
 	}
 	var schema string
-	if err := conn.QueryRow(ctx, queryStatisticsSchemaSQL, database).Scan(&schema); err != nil {
+	if err := conn.QueryRow(ctx, queryStatisticsSchemaSQL+`
+  AND EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname::text = $1 AND datname = pg_catalog.current_database() AND NOT datistemplate)`, database).Scan(&schema); err != nil {
 		return QueryStatistics{}, queryStatisticsFailure(ctx, dbID, err)
 	}
 	rows, err := conn.Query(ctx, queryStatisticsSQL(schema), queryStatisticsLimit)

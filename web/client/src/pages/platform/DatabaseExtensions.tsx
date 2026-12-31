@@ -19,7 +19,7 @@ type Extension = {
   runtimeNote?: string
 }
 
-type Catalog = { database: string; databases: string[]; extensions: Extension[] }
+type Catalog = { database: string; databases: string[]; extensions: Extension[]; queryStatistics?: "available" | "unavailable" }
 type Props = {
   identity: string
   act: (action: string, data: Record<string, unknown>) => Promise<{ result?: Catalog }>
@@ -85,6 +85,10 @@ export function DatabaseExtensions({ identity, act, readStatistics }: Props) {
   }
   const busy = list.isFetching || change.isPending
   const verb = target?.installedVersion ? "Disable" : "Enable"
+  const currentTarget = target && catalog?.extensions.find((item) => item.name === target.name)
+  const targetChanged = !!target && (!currentTarget || !!currentTarget.unavailable || currentTarget.installedVersion !== target.installedVersion ||
+    currentTarget.defaultVersion !== target.defaultVersion || currentTarget.missing.length !== target.missing.length ||
+    target.missing.some((name) => !currentTarget.missing.includes(name) || unavailable.includes(name)))
   return (
     <Card>
       <CardHeader><CardTitle className="text-base">Extensions</CardTitle></CardHeader>
@@ -106,7 +110,10 @@ export function DatabaseExtensions({ identity, act, readStatistics }: Props) {
         </div>
         {list.error ? <ExtensionError error={list.error} /> : catalog && <>
           <p className="text-muted-foreground">Enable and Disable apply only to this logical database and do not restart it. An installed version shows what is in this database, not whether a background worker or startup feature is running.</p>
-          {readStatistics && <DatabaseQueryStatistics key={catalog.database} identity={identity} database={catalog.database} read={readStatistics} />}
+          {readStatistics && catalog.queryStatistics === "available" && <DatabaseQueryStatistics key={catalog.database} identity={identity} database={catalog.database} read={readStatistics} />}
+          {catalog.queryStatistics === "unavailable" && <p className="text-muted-foreground" role="status">
+            Query statistics is configured, but the selected database is not ready for sampling with the current login. Refresh to check again.
+          </p>}
           <ul className="divide-y">
             {catalog.extensions.map((item) => {
               const enabled = !!item.installedVersion
@@ -145,10 +152,11 @@ export function DatabaseExtensions({ identity, act, readStatistics }: Props) {
               </Label>
             ))}
             {change.error && <ExtensionError error={change.error} />}
+            {targetChanged && !busy && !change.error && <p role="status">The extension offer changed. Close this dialog and check the list again.</p>}
             <DialogFooter>
               <Button variant="outline" disabled={change.isPending} onClick={() => select()}>Cancel</Button>
               {!change.isError && <Button variant={target.installedVersion ? "destructive" : "default"}
-                disabled={busy || list.isError || target.database !== catalog.database || target.missing.some((n) => !approved.includes(n))}
+                disabled={busy || list.isError || targetChanged || target.database !== catalog.database || target.missing.some((n) => !approved.includes(n))}
                 onClick={() => change.mutate(target)}>
                 {change.isPending ? "Working…" : verb}
               </Button>}

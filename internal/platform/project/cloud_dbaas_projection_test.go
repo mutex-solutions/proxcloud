@@ -121,3 +121,28 @@ func TestDatabaseBackupPolicyNoRawOptIn(t *testing.T) {
 		}
 	}
 }
+
+func TestDatabaseExtensionCreateOffersDoNotSellOperatorPilot(t *testing.T) {
+	postgres := map[string]any{"versions": []any{"17", "18"}}
+	maria := map[string]any{"versions": []any{"11.8"}, "localesPlugin": true}
+	es := &externalservice.ExternalService{ID: "fixture", Type: "CLOUD", Config: map[string]any{
+		"provider": "dbaas", "argocd": map[string]any{"chartVersion": "0.7.6"},
+		"database": map[string]any{"engines": map[string]any{"postgresql": postgres, "mariadb": maria}},
+	}}
+	entries := func() map[string]any { return externalServiceDto(es)["databaseEngines"].(map[string]any) }
+	for engine, entry := range entries() {
+		p := entry.(map[string]any)
+		wantStats := engine == "postgresql"
+		if got := reflect.DeepEqual(p["queryStatisticsVersions"], []string{"18"}); got != wantStats || (!wantStats && p["queryStatisticsVersions"] != nil) {
+			t.Errorf("unexpected query statistics offer for %s: %v", engine, p)
+		}
+		encoded, err := json.Marshal(p)
+		if err != nil || strings.Contains(strings.ToLower(string(encoded)), "locales") || strings.Contains(string(encoded), "prewarm") {
+			t.Errorf("unexpected create offer for %s: %q, %v", engine, encoded, err)
+		}
+	}
+	postgres["closed"] = true
+	if offer := entries()["postgresql"].(map[string]any); offer["closed"] != true || offer["queryStatisticsVersions"] != nil {
+		t.Errorf("closed PostgreSQL must not offer query statistics at create: %v", offer)
+	}
+}

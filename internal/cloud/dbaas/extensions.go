@@ -24,6 +24,7 @@ type Extensions struct {
 	Database         string      `json:"database"`
 	Databases        []string    `json:"databases"`
 	Extensions       []Extension `json:"extensions"`
+	QueryStatistics  string      `json:"queryStatistics,omitempty"` // available, unavailable, or omitted if not configured
 	prewarmQualified bool
 }
 
@@ -35,6 +36,7 @@ type Extension struct {
 	Missing          []string `json:"missing"`
 	Unavailable      string   `json:"unavailable,omitempty"`
 	RuntimeNote      string   `json:"runtimeNote,omitempty"`
+	StatisticsReady  bool     `json:"-"`
 }
 
 // These packages can appear through native SQL or in an image catalog without
@@ -43,7 +45,7 @@ type Extension struct {
 func extensionHold(name string) string {
 	switch name {
 	case "pgaudit":
-		return "Not offered. Requires cluster-wide startup configuration and a qualified audit log policy."
+		return "Not available yet. Requires cluster-wide startup configuration and a qualified audit log policy."
 	default:
 		return ""
 	}
@@ -77,11 +79,12 @@ func queryStatistics(values map[string]any) bool {
 // PostgreSQL does not keep failed installs in its catalog. Share only the
 // names refused with 55000, until the writer restarts and preloads can change.
 type extensionSession struct {
-	result       *Extensions
-	store        *pgdoc.Store
-	key          string
-	stockPrewarm func(context.Context) bool
-	refused      struct {
+	result               *Extensions
+	store                *pgdoc.Store
+	key                  string
+	statisticsConfigured bool
+	stockPrewarm         func(context.Context) bool
+	refused              struct {
 		Started time.Time `json:"started"`
 		Names   []string  `json:"names"`
 	}
@@ -93,26 +96,30 @@ SELECT coalesce(a.name, e.extname), coalesce(a.default_version, ''), coalesce(e.
        ARRAY(SELECT r::text FROM unnest(v.requires) r
              WHERE e.oid IS NULL AND NOT EXISTS (SELECT FROM pg_extension WHERE extname = r)),
        CASE WHEN coalesce(a.name, e.extname) = 'pg_stat_statements' THEN
-              CASE WHEN NOT EXISTS (SELECT FROM pg_catalog.pg_settings WHERE name = 'pg_stat_statements.track')
-                     THEN 'Not available yet on this cluster. Query statistics can be enabled when creating a supported PostgreSQL database.'
+              CASE WHEN NOT $2::boolean
+                     THEN 'Not available yet on this cluster. Managed query statistics can be enabled when creating a supported PostgreSQL cluster.'
+                   WHEN NOT EXISTS (SELECT FROM pg_catalog.pg_settings WHERE name = 'pg_stat_statements.track')
+                     THEN 'Query statistics is configured but not loaded on this writer.'
                    WHEN e.oid IS NULL THEN 'Loaded, but not installed in this database yet. CloudNativePG manages this extension.'
                    ELSE 'Managed by CloudNativePG for the whole cluster.' END
             WHEN coalesce(a.name, e.extname)::text = ANY($1::text[]) THEN 'Not available yet.'
             WHEN v.name IS NULL THEN 'Not available in this PostgreSQL image.'
             WHEN (current_user <> 'postgres' OR current_setting('is_superuser') <> 'on') AND NOT v.trusted
               THEN 'Only trusted extensions are available with this login.'
-            WHEN e.oid IS NOT NULL AND NOT pg_has_role(e.extowner, 'USAGE') THEN 'Another role owns this extension.'
+             WHEN e.oid IS NOT NULL AND NOT pg_has_role(e.extowner, 'USAGE') THEN 'Another role owns this extension.'
             WHEN e.oid IS NULL AND NOT has_database_privilege(current_database(), 'CREATE') THEN 'This login cannot create extensions in this database.'
              ELSE '' END,
        CASE WHEN coalesce(a.name, e.extname) = 'pg_prewarm'
               THEN 'Manual cache warming does not require preload. Installing these SQL objects does not turn on automatic startup warming.'
-            ELSE '' END
+             ELSE '' END,
+       CASE WHEN $2::boolean AND e.extname = 'pg_stat_statements' THEN EXISTS (` + queryStatisticsSchemaSQL + `)
+            ELSE false END
 FROM pg_available_extensions a FULL JOIN pg_extension e ON e.extname = a.name
 LEFT JOIN pg_available_extension_versions v ON v.name = a.name AND v.version = a.default_version
 ORDER BY 1 LIMIT 1001`
 
 func (session *extensionSession) read(ctx context.Context, conn *pgx.Conn) error {
-	rows, err := conn.Query(ctx, extensionSQL, session.refused.Names)
+	rows, err := conn.Query(ctx, extensionSQL, session.refused.Names, session.statisticsConfigured)
 	if err != nil {
 		return err
 	}
@@ -124,6 +131,7 @@ func (session *extensionSession) read(ctx context.Context, conn *pgx.Conn) error
 		return errors.New("too many extensions")
 	}
 	session.result.prewarmQualified = false
+	session.result.QueryStatistics = queryStatisticsOffer(session.statisticsConfigured, session.result.Extensions)
 	for i, e := range session.result.Extensions {
 		if e.Name == prewarmName && e.InstalledVersion == "" && e.DefaultVersion == prewarmVersion && e.Unavailable == "" &&
 			session.stockPrewarm != nil && session.stockPrewarm(ctx) && prewarmWriterQualified(ctx, conn) {
@@ -132,6 +140,19 @@ func (session *extensionSession) read(ctx context.Context, conn *pgx.Conn) error
 		session.result.Extensions[i].Unavailable = session.result.changeHold(e, e.InstalledVersion == "")
 	}
 	return nil
+}
+
+// Report metadata readiness, not a successful sample: recovery or permissions can still change before the next action.
+func queryStatisticsOffer(configured bool, extensions []Extension) string {
+	if !configured {
+		return ""
+	}
+	for _, e := range extensions {
+		if e.Name == "pg_stat_statements" && e.InstalledVersion != "" && e.StatisticsReady {
+			return "available"
+		}
+	}
+	return "unavailable"
 }
 
 // Extensions serves the three project actions. Never default the target of a
@@ -179,7 +200,7 @@ func (s *Service) Extensions(ctx context.Context, projectID, dbID, action string
 		return result, err
 	}
 	result.Database = database
-	session := extensionSession{result: &result, stockPrewarm: func(ctx context.Context) bool {
+	session := extensionSession{result: &result, statisticsConfigured: queryStatisticsConfigured(app), stockPrewarm: func(ctx context.Context) bool {
 		if !prewarmProfile(app) {
 			return false
 		}
@@ -242,6 +263,11 @@ func (s *Service) extensionApp(ctx context.Context, projectID, dbID string) (map
 	return app, nil
 }
 
+const extensionDatabasesSQL = `SELECT oid, pg_postmaster_start_time(),
+	ARRAY(SELECT datname::text FROM pg_database WHERE NOT datistemplate AND datallowconn AND datconnlimit <> -2
+	      AND has_database_privilege(oid, 'CONNECT') ORDER BY datname LIMIT 1001)
+	FROM pg_database WHERE datname = current_database() AND datname::text = $1 AND NOT datistemplate`
+
 // A scoped login may only have CONNECT on the selected database. Fall back
 // to postgres only for a list without an explicit selection.
 func (s *Service) extensionConnection(ctx context.Context, projectID, dbID string, session *extensionSession, write bool) (*pgx.Conn, error) {
@@ -265,6 +291,8 @@ func (s *Service) extensionConnection(ctx context.Context, projectID, dbID strin
 			conn, err = imageConnection(ctx, info, roots, dbID+"-rw", database, write)
 		} else if pg.Code == "3D000" || pg.Code == "55000" {
 			return nil, httpx.NotFound("Logical database not found")
+		} else if pg.Code == "42501" {
+			return nil, conflict("This login cannot connect to the selected logical database")
 		}
 	}
 	if err != nil {
@@ -274,10 +302,7 @@ func (s *Service) extensionConnection(ctx context.Context, projectID, dbID strin
 	var oid uint32
 	var started time.Time
 	if _, err = conn.Exec(ctx, `SET lock_timeout = '2s'; SET statement_timeout = '8s'`); err == nil {
-		err = conn.QueryRow(ctx, `SELECT oid, pg_postmaster_start_time(),
-			ARRAY(SELECT datname::text FROM pg_database WHERE NOT datistemplate ORDER BY datname LIMIT 1001)
-			FROM pg_database WHERE datname = current_database() AND datname::text = $1 AND NOT datistemplate`,
-			database).Scan(&oid, &started, &result.Databases)
+		err = conn.QueryRow(ctx, extensionDatabasesSQL, database).Scan(&oid, &started, &result.Databases)
 	}
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

@@ -2159,15 +2159,20 @@ PostgreSQL `DATABASE_CLUSTER`. All three actions require `project:cloud_resource
 {"action":"DISABLE_EXTENSION","data":{"database":"app","name":"earthdistance"}}
 ```
 
-`data.result` contains `databases` (all logical database names except templates), `database` (the selected name) and
+`data.result` contains `databases` (non-template logical databases that accept connections and for which the current
+login has `CONNECT`), `database` (the selected name) and
 `extensions` for that database. Each entry has `name`, `description`, `defaultVersion`, `installedVersion` (empty if not
 installed), `missing` (names of required extensions not yet installed) and, if no action is offered, `unavailable` (why).
 The installed version is SQL catalog state, not a claim that a startup feature is running. An optional `runtimeNote`
-explains this distinction for `pg_prewarm`. The API installs only `pg_prewarm` 1.2 on the known stock PostgreSQL 18.7
+explains this distinction for `pg_prewarm`. The per-database action offers `pg_prewarm` installation only for version 1.2 on the known stock PostgreSQL 18.7
 standard-trixie image with all instances ready and an amd64 writer. It does not change automatic startup warming or update
 existing installs. `pgaudit` and `pg_stat_statements` cannot be changed through per-database extension actions.
 An explicit `database` needs no connection to any other database. Only a list can omit `database`; it defaults to the
 connection database, normally `app`, or `postgres` if that database is gone.
+
+On an opted-in cluster, `data.result.queryStatistics` is `available` when the selected database has the expected native
+statistics function, it is loaded on the writer, and the current login can use it; otherwise it is `unavailable`. This is
+a metadata check, not a sample. The sampling action checks again and can still fail after a permission or writer change.
 
 Use the exact names returned. Enable uses PostgreSQL's default version and schema, without updating existing installs.
 Supply `dependencies` only for the missing names you approved. PostgreSQL installs those and the extension in one transaction.

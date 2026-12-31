@@ -71,7 +71,7 @@ To grow before that happens, turn on **Autoscale** with a largest storage size, 
 
 ## PostgreSQL extensions
 
-Open the PostgreSQL cluster, choose **Extensions**, then choose the **logical database** your application uses. An extension enabled in `app` is not enabled in `postgres` or in another database. **Refresh** also shows changes you made with SQL.
+Open the PostgreSQL cluster, choose **Extensions**, then choose the **logical database** your application uses. The list includes databases that accept connections and grant `CONNECT` to the login used by the console. An extension enabled in `app` is not enabled in `postgres` or in another database. **Refresh** also shows changes you made with SQL.
 
 - **Enable** installs the version and schema PostgreSQL chooses. For example, look for `vector` for vector search or `pg_trgm` for text similarity. The list depends on the running image. If `earthdistance` needs `cube`, select the checkbox to install both, or cancel and enable `cube` separately.
 - **Disable** removes the extension’s functions, types and operators. Applications that use them will break. Check your application first and make a backup. PostgreSQL refuses to remove an extension if other objects depend on it. For example, a column of type `vector` must be migrated before you can disable `vector`. The message names the objects PostgreSQL found. It cannot identify queries in your application.
@@ -84,7 +84,7 @@ An **Installed** version shows SQL objects in this database, not a running start
 
 If your location offers **PostgreSQL query statistics**, turn it on when creating an empty PostgreSQL 18 cluster. It is off by default and does not change existing clusters. CloudNativePG preloads `pg_stat_statements` on every instance and manages its SQL objects in connectable databases, including `template1`. The Extensions tab shows the selected database’s installed version when it is ready.
 
-In **Extensions**, select a logical database and choose **Read statistics**. The console shows up to ten query IDs ranked by total execution time on the writer, with calls and mean execution time. It does not read query text. To inspect query text directly in PostgreSQL, use the `pg_stat_statements` view; privileged database roles can see other users’ statements. Statistics are local to each instance, not replicated. The counts can change after failover and are not recovered as database data. A physical restore inherits the configuration; it does not let you enable statistics on a previously opted-out source.
+In **Extensions**, select a logical database. **Read statistics** appears when the writer has loaded the extension and the console's database login can use the installed function. If it is still unavailable, refresh the list to check again. The console shows up to ten query IDs ranked by total execution time on the writer, with calls and mean execution time. It does not read query text. To inspect query text directly in PostgreSQL, use the `pg_stat_statements` view; privileged database roles can see other users’ statements. Statistics are local to each instance, not replicated. The counts can change after failover and are not recovered as database data. A physical restore inherits the configuration; it does not let you enable statistics on a previously opted-out source.
 
 If the platform cannot reach the database, ask your operator to check **Platform addresses**. You can also connect to the writer under **Connection**, select the right database in your SQL client and check its current state:
 

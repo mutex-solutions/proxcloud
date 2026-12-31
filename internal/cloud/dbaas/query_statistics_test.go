@@ -163,3 +163,36 @@ func TestReadQueryStatisticsRequiresOptIn(t *testing.T) {
 		t.Fatalf("non-opted-in cluster: %v; operations: %v", err, api.ops)
 	}
 }
+
+func TestQueryStatisticsAvailabilityUsesLiveCatalog(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		configured, permitted bool
+		installed, want       string
+	}{
+		{"no opt-in even with SQL objects", false, true, "1.12", ""},
+		{"waiting for installed objects", true, false, "", "unavailable"},
+		{"loaded and installed but no access", true, false, "1.12", "unavailable"},
+		{"native writer function ready for login", true, true, "1.12", "available"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entries := []Extension{{Name: "pg_stat_statements", InstalledVersion: tc.installed, StatisticsReady: tc.permitted}}
+			if got := queryStatisticsOffer(tc.configured, entries); got != tc.want {
+				t.Errorf("availability = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	if !strings.Contains(extensionSQL, "EXISTS ("+queryStatisticsSchemaSQL+")") {
+		t.Fatal("discovery and sampling must use the same SQL metadata check")
+	}
+	for _, required := range []string{"has_schema_privilege(n.oid, 'USAGE')", "has_function_privilege(p.oid, 'EXECUTE')", "pg_stat_statements.track", "pg_stat_statements_1_12", "NOT pg_catalog.pg_is_in_recovery()"} {
+		if !strings.Contains(queryStatisticsSchemaSQL, required) {
+			t.Errorf("the shared check omits %q", required)
+		}
+	}
+	for _, required := range []string{"NOT datistemplate", "datallowconn", "datconnlimit <> -2", "has_database_privilege(oid, 'CONNECT')"} {
+		if !strings.Contains(extensionDatabasesSQL, required) {
+			t.Errorf("the database picker omits %q", required)
+		}
+	}
+}
