@@ -100,7 +100,9 @@ Published charts:
   only the version annotation changes from 0.3.3 and workers are not replaced. Enabling identity changes the bootstrap
   template of supported workers so they receive the kubelet credential provider. From 0.3.5 their nodes carry one label
   `proxcloud.io/registry-identity-<hash>` for each registry host they are set up for. 0.3.4 was never published; 0.3.5 is
-  (`proxmox-kamaji-cluster-v0.3.5`).
+  (`proxmox-kamaji-cluster-v0.3.5`). 0.3.6 names the attacher, provisioner and resizer beside the services-side storage
+  controller and the default kube-vip image by digest too, at the versions 0.3.5 has. A tenant cluster with that controller
+  gets its pod replaced once; no machine is replaced for the digests, since the platform passes kube-vip's image itself.
 
 - **`proxcloud-services-gateway`**: the opt-in S3 gateway of the managed platform, off by default; the
   platform BOM pins it for `spec.objectStore`. See [its README](proxcloud-services-gateway/README.md).
@@ -516,7 +518,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.8.2`, Kubernetes `0.3.5`, platform
+the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.8.2`, Kubernetes `0.3.6`, platform
 `0.1.11`, sandbox `0.3.3`, services gateway `0.5.5`, registry `0.3.2`, Vault `0.5.1` and Ironic `0.1.1`.
 Sandbox `0.3.3` refuses tenant and build pods that tolerate the taint of the system nodes, and has newer runtime and proxy images. Ironic `0.1.1` no longer switches a machine back to its recorded power state. Registry `0.3.1` takes the front that tells a client when its pass has ended, and whose mirror
 logs in again during a long copy; `0.3.2` takes the build whose mirror ends a copy from a source that is silent or too slow. The gateway and registry can now use an existing cert-manager

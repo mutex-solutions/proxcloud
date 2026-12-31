@@ -35,27 +35,27 @@ func TestValidateRoleName(t *testing.T) {
 
 func TestValidateRolePermissions(t *testing.T) {
 	// nil set → "Permissions must not be empty"
-	if _, e := validateRolePermissions(nil); e == nil || e.Msg != "Permissions must not be empty" {
+	if _, e := validateRolePermissions(nil, nil); e == nil || e.Msg != "Permissions must not be empty" {
 		t.Errorf("nil perms want empty message, got %v", e)
 	}
 	// empty set → "Permissions must not be empty"
 	empty := []string{}
-	if _, e := validateRolePermissions(&empty); e == nil || e.Msg != "Permissions must not be empty" {
+	if _, e := validateRolePermissions(&empty, nil); e == nil || e.Msg != "Permissions must not be empty" {
 		t.Errorf("empty perms want empty message, got %v", e)
 	}
 	// invalid permission → "Invalid permission: '%s'"
 	bad := []string{"organization:read", "not_a_perm"}
-	if _, e := validateRolePermissions(&bad); e == nil || e.Msg != "Invalid permission: 'not_a_perm'" {
+	if _, e := validateRolePermissions(&bad, nil); e == nil || e.Msg != "Invalid permission: 'not_a_perm'" {
 		t.Errorf("invalid perm want invalid message, got %v", e)
 	}
 	// "project:cloud_resource:*" is INVALID (prefix not a first-segment resource type).
 	badWild := []string{"project:cloud_resource:*"}
-	if _, e := validateRolePermissions(&badWild); e == nil || e.Msg != "Invalid permission: 'project:cloud_resource:*'" {
+	if _, e := validateRolePermissions(&badWild, nil); e == nil || e.Msg != "Invalid permission: 'project:cloud_resource:*'" {
 		t.Errorf("project:cloud_resource:* must be invalid, got %v", e)
 	}
 	// valid: exact key, resource:* wildcard, and global "*"
 	good := []string{"organization:read", "project:*", "*"}
-	got, e := validateRolePermissions(&good)
+	got, e := validateRolePermissions(&good, nil)
 	if e != nil {
 		t.Fatalf("valid perms want nil, got %v", e)
 	}

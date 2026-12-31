@@ -315,6 +315,9 @@ export function useBillingSummary(pid: string) {
   })
 }
 
+/** Another organization pays for the project, and the caller may not read its billing profile. */
+export const paidElsewhere = (summary?: BillingSummary) => !!summary && summary.hasBillingDetails === undefined
+
 // Curated flavor categories (admin-configured "hardware" groups). The create-server flavor picker
 // shows only flavors that belong to a category, grouped by it — uncategorized flavors are hidden.
 export type FlavorCategory = {

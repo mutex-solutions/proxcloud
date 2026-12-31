@@ -23,6 +23,7 @@ import (
 	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -84,14 +85,18 @@ func validateRoleName(name string) *httpx.HTTPError {
 
 // validateRolePermissions validates the permission set: a null/empty set →
 // "Permissions must not be empty"; any invalid permission → "Invalid permission: '%s'". `set` is the
-// decoded pointer (nil ⇒ absent). Returns the validated slice on success.
-func validateRolePermissions(set *[]string) ([]string, *httpx.HTTPError) {
+// decoded pointer (nil ⇒ absent), `had` what the role holds already (an owner's right in it stays, see org.RoleService).
+// Returns the validated slice on success.
+func validateRolePermissions(set *[]string, had []string) ([]string, *httpx.HTTPError) {
 	if set == nil || len(*set) == 0 {
 		return nil, httpx.BadRequest("Permissions must not be empty")
 	}
 	for _, p := range *set {
 		if !rbac.IsValidPermission(p) {
 			return nil, httpx.BadRequest(fmt.Sprintf("Invalid permission: '%s'", p))
+		}
+		if rbac.OwnerOnly(p) && !slices.Contains(had, p) {
+			return nil, httpx.BadRequest(fmt.Sprintf("Only an organization owner has '%s': a custom role cannot be given it", p))
 		}
 	}
 	return *set, nil
@@ -192,7 +197,7 @@ func (h *Handler) organizationRoleCreate(w http.ResponseWriter, r *http.Request)
 		httpx.WriteError(w, verr)
 		return
 	}
-	perms, verr := validateRolePermissions(req.Permissions)
+	perms, verr := validateRolePermissions(req.Permissions, nil)
 	if verr != nil {
 		httpx.WriteError(w, verr)
 		return
@@ -249,7 +254,7 @@ func (h *Handler) organizationRoleUpdate(w http.ResponseWriter, r *http.Request)
 	}
 	// permissions: only when non-null, and validated (an empty set → "Permissions must not be empty").
 	if req.Permissions != nil {
-		if _, verr := validateRolePermissions(req.Permissions); verr != nil {
+		if _, verr := validateRolePermissions(req.Permissions, stringSlice(existing["permissions"])); verr != nil {
 			httpx.WriteError(w, verr)
 			return
 		}

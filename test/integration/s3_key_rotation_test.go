@@ -16,6 +16,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/cephcred"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
@@ -27,6 +28,7 @@ type keyStore struct {
 	keys      map[string][]string
 	generated chan struct{}
 	hold      chan struct{}
+	stuck     bool // the store does not delete the project's own user
 }
 
 func (s *keyStore) of(uid string) []string {
@@ -72,6 +74,8 @@ func (s *keyStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		s.keys[uid] = slices.DeleteFunc(s.keys[uid], func(k string) bool { return k == q.Get("access-key") })
 		s.mu.Unlock()
+	case r.Method == http.MethodDelete && s.stuck && uid == "pc-pa":
+		w.WriteHeader(http.StatusConflict)
 	case r.Method == http.MethodDelete:
 		s.mu.Lock()
 		delete(s.keys, uid)
@@ -180,5 +184,62 @@ func TestS3KeyChangesOneAtATime(t *testing.T) {
 	}
 	if code, body := f.do(sbxA, one.method, one.path, ""); code != http.StatusNotFound {
 		t.Fatalf("rotate a deleted key: %d %s", code, body)
+	}
+}
+
+// A deletion that cannot end yet takes the S3 keys from the customer at its start: the extra one is deleted, the
+// project's own is replaced by one that only the platform has, since Ceph purges with it. In the grace time before, the
+// customer still reads the key.
+func TestTeardownClosesTheS3Keys(t *testing.T) {
+	ctx := context.Background()
+	f := newSbxFixture(t, nil)
+	enc := textcrypt.New("test-key")
+	creds, extra := cephcred.New(f.db, enc), cephcred.NewKeyRepo(f.db, enc)
+	f.h.SetCephCreds(creds, extra)
+	store := &keyStore{keys: map[string][]string{"pc-pa": {"X"}, "pc-pa-app": {"Y"}}, stuck: true}
+	srv := httptest.NewServer(store)
+	defer srv.Close()
+	mustInsert(t, f.db, "externalService", pgdoc.M{"_id": "s3", "name": "S3", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
+		"config": pgdoc.M{"provider": "ceph-s3", "region": "r1", "s3Endpoint": srv.URL, "adminApiUrl": srv.URL + "/admin"},
+		"secret": pgdoc.M{"adminAccessKey": enc.Encrypt("admin"), "adminSecretKey": enc.Encrypt("admin-secret")}})
+	set := func(doc pgdoc.M) {
+		t.Helper()
+		if _, err := f.db.C("project").SetByID(ctx, "pa", doc, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(pgdoc.M{"status": project.StatusScheduledForDeletion, "services": []pgdoc.M{{"serviceId": "s3", "provider": "ceph-s3", "region": "r1"}}})
+	if err := creds.Save(ctx, &cephcred.Credential{ProjectID: "pa", ServiceID: "s3", RGWUID: "pc-pa", AccessKey: "X", SecretKey: "secret-X"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := extra.Save(ctx, &cephcred.S3Key{ProjectID: "pa", ServiceID: "s3", Name: "app", RGWUID: "pc-pa-app", AccessKey: "Y", SecretKey: "secret-Y"}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := f.do(sbxA, "GET", "/project/pa/s3-credentials", ""); code != http.StatusOK || !strings.Contains(body, "secret-X") {
+		t.Fatalf("in the grace time: %d %s", code, body)
+	}
+
+	set(pgdoc.M{"status": project.StatusDeleteInProgress})
+	for pass := range 2 { // the second one repairs what a cut after the store's answer would leave
+		if err := f.h.TeardownProject(ctx, "pa"); err == nil {
+			t.Fatal("the project ended while its store user is still there")
+		}
+		own, err := creds.Get(ctx, "pa", "s3")
+		if err != nil || own == nil {
+			t.Fatal(own, err)
+		}
+		if at := store.of("pc-pa"); own.AccessKey == "X" || !slices.Equal(at, []string{own.AccessKey}) || own.SecretKey != "secret-"+own.AccessKey {
+			t.Fatalf("pass %d: keys at the store %v, the platform has %s", pass, at, own.AccessKey)
+		}
+		if left, err := extra.List(ctx, "pa", "s3"); err != nil || len(left) != 0 || len(store.of("pc-pa-app")) != 0 {
+			t.Fatalf("pass %d: the extra key is left: %v %v %v", pass, left, store.of("pc-pa-app"), err)
+		}
+	}
+	if code, body := f.do(sbxA, "GET", "/project/pa/s3-credentials", ""); code != http.StatusConflict || strings.Contains(body, "secret-") {
+		t.Fatalf("the platform's key while the project is being deleted: %d %s", code, body)
+	}
+	store.stuck = false
+	if err := f.h.TeardownProject(ctx, "pa"); err != nil || len(store.of("pc-pa")) != 0 {
+		t.Fatalf("the last pass: %v, left %v", err, store.of("pc-pa"))
 	}
 }

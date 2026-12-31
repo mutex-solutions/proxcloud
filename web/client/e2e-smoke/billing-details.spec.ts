@@ -5,7 +5,7 @@ const ISSUER = "http://localhost:8090/realms/proxcloud"
 const API = "http://localhost:8080/api/v1"
 const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" }
 
-async function openFunds(page: Page, summary: { status: string; hasBillingDetails: boolean; [k: string]: unknown }) {
+async function openFunds(page: Page, summary: { status: string; [k: string]: unknown }, at = "billing/funds") {
   await page.addInitScript(([key, user]) => { sessionStorage.setItem(key, user) }, [
     `oidc.user:${ISSUER}:proxcloud-ui`,
     JSON.stringify({ access_token: "at", token_type: "Bearer", scope: "openid", expires_at: Math.floor(Date.now() / 1000) + 3600, profile: { sub: "u-1", email: "pat@example.com" } }),
@@ -18,11 +18,11 @@ async function openFunds(page: Page, summary: { status: string; hasBillingDetail
     if (path === "/user") return ok({ id: "u-1", sub: "u-1", email: "pat@example.com" })
     if (path === "/project") return ok([{ id: "p1", name: "p1", status: "DISABLED", services: [] }])
     if (path === "/project/p1") return ok({ id: "p1", name: "p1", status: "DISABLED", services: [] })
-    if (path === "/project/p1/billing") return ok({ id: "bp", currency: "USD", balance: 0, accountCredit: 0, promotionalCredit: 0, ...summary })
+    if (path === "/project/p1/billing") return ok({ id: "bp", currency: "USD", ...("hasBillingDetails" in summary ? { balance: 0, accountCredit: 0, promotionalCredit: 0 } : {}), ...summary })
     if (path === "/payment/bp/gateway" || path === "/card/bp") return ok([])
     return route.fulfill({ status: 404, headers: CORS, json: { errors: { code: 404, message: "not found" } } })
   })
-  await page.goto("/p/p1/billing/funds")
+  await page.goto(`/p/p1/${at}`)
 }
 
 const amount = (page: Page) => page.getByLabel("Amount", { exact: false })
@@ -49,3 +49,15 @@ test("a new profile with its details saved can deposit and correct them", async 
     country: "US", county: "Travis", company: true, companyName: "Example Ltd", vatCode: "X1",
   })
 })
+
+// Who may not read the paying profile of another organization gets its id, status and currency only.
+for (const at of ["billing/funds", "billing/history", "org/billing"]) {
+  for (const status of ["NEW", "SUSPENDED"]) {
+    test(`${at} of a project that another organization pays for, ${status}`, async ({ page }) => {
+      await openFunds(page, { status }, at)
+      await expect(page.getByText("Another organization pays for this project")).toBeVisible({ timeout: 15_000 })
+      await expect(page.getByText(/Could not be read|Fill in your billing address|Payment settings/)).toHaveCount(0)
+      await expect(amount(page)).toHaveCount(0)
+    })
+  }
+}

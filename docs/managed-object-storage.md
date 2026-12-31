@@ -231,6 +231,10 @@ To stop new buckets without losing usage updates, use [New resources](cloud-inte
 
 ### Locked objects at the end of a project
 
+The project's S3 keys stop working when the deletion begins, also where it then waits for months: extra keys are deleted, and
+the project's own key is replaced by one that only the platform has. During the grace time of a scheduled deletion the keys
+still work, so that the customer can fetch their data.
+
 Deleting a project deletes its buckets with everything in them. `GOVERNANCE` retention, a legal hold and a bucket policy
 that denies everybody do not stop that. What protects locked objects from a mistaken project delete is the grace time of a
 scheduled deletion; an immediate delete has none.

@@ -35,8 +35,13 @@ func TestIsValidPermission(t *testing.T) {
 
 func TestAllPermissionMeta(t *testing.T) {
 	meta := AllPermissionMeta()
-	if len(meta) != len(AllPermissions) {
-		t.Fatalf("meta len=%d want %d", len(meta), len(AllPermissions))
+	if len(meta) != len(AllPermissions)-1 { // all but the owner's own
+		t.Fatalf("meta len=%d want %d", len(meta), len(AllPermissions)-1)
+	}
+	for _, m := range meta {
+		if m.Key == OrganizationDelete {
+			t.Errorf("%s is offered for a custom role, and only an owner deletes an organization", m.Key)
+		}
 	}
 	if meta[0].Key != "organization:read" || meta[0].ResourceType != "organization" || meta[0].Description == "" {
 		t.Errorf("meta[0]=%+v", meta[0])

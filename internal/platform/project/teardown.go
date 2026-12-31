@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/cephcred"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -91,6 +92,8 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	if err := h.svc.repo.checkNoMetalLease(ctx, projectID); err != nil {
 		return err
 	}
+	// First: what follows can take months, and the customer's keys would write to the buckets all that time.
+	h.closeS3Keys(ctx, p)
 	// Each namespace has its own confirmed deletion. Nothing below can delete a Vault.
 	if err := h.removeProjectVaults(ctx, p); err != nil {
 		return err
@@ -448,21 +451,17 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 			// so those buckets are still in `remaining`. Force-delete each of THIS project's
 			// ceph buckets via Admin Ops (purge-objects) so their cache rows get archived and teardown stops
 			// reporting them as undeleted.
-			region := es.CephRegion()
-			if region == "" {
-				region = h.defaultRegion
-			}
+			//
 			// Prefer the uid that was actually PROVISIONED (stored on the credential) over re-deriving it
 			// from current service config — a uidPrefix change between provision and teardown would
 			// otherwise target a user that never existed and leave the real one undeprovisioned.
-			rgwUID := es.RGWUIDFor(p.ID)
-			var access, secret string // Ceph deletes locked objects with the project's own key alone
-			if h.cephCreds != nil {
-				if cred, _ := h.cephCreds.Get(ctx, p.ID, svcID); cred != nil && cred.RGWUID != "" {
-					rgwUID, access, secret = cred.RGWUID, cred.AccessKey, cred.SecretKey
+			cred := &cephcred.Credential{RGWUID: es.RGWUIDFor(p.ID)}
+			if h.cephCreds != nil { // Ceph deletes locked objects with the project's own key alone
+				if stored, _ := h.cephCreds.Get(ctx, p.ID, svcID); stored != nil && stored.RGWUID != "" {
+					cred = stored
 				}
 			}
-			adminCC, cerr := es.ObjectClient(ctx, region, access, secret, rgwUID, h.cloud.DB())
+			adminCC, cerr := h.teardownStoreClient(ctx, es, cred)
 			if cerr != nil {
 				// Could not even build the admin client → cloud credentials are NOT revoked. Keep every
 				// local credential record so a re-run / operator can still revoke, and report the failure.
@@ -495,34 +494,15 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 				}
 			}
 			remaining = stillLeft
-			// Extra S3 keys are SEPARATE RGW users ("<projectUid>-<name>"); purging the project's own user
-			// does not touch them. FAIL CLOSED (finding F1): only drop a local key record once its RGW user
-			// is actually purged — otherwise a transient purge failure would leave a live S3 key behind with
-			// no local inventory left to revoke it.
-			if h.cephKeys != nil {
-				if keys, kerr := h.cephKeys.List(ctx, p.ID, svcID); kerr == nil {
-					for i := range keys {
-						if derr := adminCC.DeleteChildKey(ctx, keys[i].RGWUID); derr != nil {
-							slog.Error("teardown: purge ceph child key", "project", p.ID, "rgwUid", keys[i].RGWUID, "err", derr)
-							cephRevokeFailed = true
-							continue // keep the local record so the key can still be revoked later
-						}
-						// The RGW user is gone; a failed record delete leaves stale inventory, so report it
-						// and keep teardown retryable (the purge re-run is a not-found no-op).
-						if derr := h.cephKeys.Delete(ctx, keys[i].ID); derr != nil {
-							slog.Error("teardown: delete ceph child key record", "project", p.ID, "keyId", keys[i].ID, "err", derr)
-							cephRevokeFailed = true
-						}
-					}
-				} else {
-					slog.Error("teardown: list ceph child keys", "project", p.ID, "err", kerr)
-					cephRevokeFailed = true
-				}
+			// Again, for a key that closeS3Keys could not delete.
+			if derr := h.deleteExtraS3Keys(ctx, adminCC, p.ID, svcID); derr != nil {
+				slog.Error("teardown: extra S3 keys", "project", p.ID, "serviceId", svcID, "err", derr)
+				cephRevokeFailed = true
 			}
 			if perr := adminCC.PurgeProjectUser(ctx); perr != nil {
 				// The parent user (and its keys) is still alive. Keep the stored credential so it can be
 				// revoked on a retry; do not blank the only record that identifies it.
-				slog.Error("teardown: purge ceph user", "project", p.ID, "rgwUid", rgwUID, "err", perr)
+				slog.Error("teardown: purge ceph user", "project", p.ID, "rgwUid", cred.RGWUID, "err", perr)
 				cephRevokeFailed = true
 				notDeleted = cmp.Or(notDeleted, perr)
 			} else if h.cephCreds != nil {
@@ -779,6 +759,76 @@ func (h *Handler) teardownGone(ctx context.Context, p *Project) (*Project, error
 		}
 	}
 	return &left, nil
+}
+
+// teardownStoreClient reaches an object store as the operator, for the store user of cred.
+func (h *Handler) teardownStoreClient(ctx context.Context, es *externalservice.ExternalService, cred *cephcred.Credential) (*client.Client, error) {
+	return es.ObjectClient(ctx, cmp.Or(es.CephRegion(), h.defaultRegion), cred.AccessKey, cred.SecretKey, cred.RGWUID, h.cloud.DB())
+}
+
+// closeS3Keys takes the project's S3 keys from the customer when the deletion begins. The project's own key is replaced and
+// the new one stored, not handed out (s3Credentials): the purge on Ceph needs one. Extra keys are deleted. Every pass does
+// it again, which also repairs one that was cut between the two. A failure stops nothing: the store's own leg of the
+// teardown deletes the user with its keys, and says so when it cannot.
+func (h *Handler) closeS3Keys(ctx context.Context, p *Project) {
+	if h.cephCreds == nil {
+		return
+	}
+	for _, svcID := range p.ServiceIDs() {
+		es, err := h.esSvc.Get(ctx, svcID)
+		if err != nil || es == nil || !es.IsObjectStore() {
+			continue
+		}
+		if _, gone := es.DataGoneSince(); gone {
+			continue // it would never answer
+		}
+		err = h.cephCreds.Exclusive(ctx, p.ID, svcID, func(ctx context.Context) error {
+			cred, err := h.cephCreds.Get(ctx, p.ID, svcID)
+			if err != nil || cred == nil || cred.RGWUID == "" {
+				return err
+			}
+			cc, err := h.teardownStoreClient(ctx, es, cred)
+			if err != nil {
+				return err
+			}
+			access, secret, err := cc.RotateKey(ctx, cred.RGWUID)
+			if access != "" { // also when the old key could not be removed: the new one is the project's now
+				cred.AccessKey, cred.SecretKey = access, secret
+				err = errors.Join(err, h.cephCreds.Save(ctx, cred))
+			}
+			return errors.Join(err, h.deleteExtraS3Keys(ctx, cc, p.ID, svcID))
+		})
+		if err != nil {
+			slog.Warn("teardown: close the project's S3 keys", "project", p.ID, "serviceId", svcID, "err", err)
+		}
+	}
+}
+
+// deleteExtraS3Keys deletes the project's extra S3 keys at the store. They are SEPARATE RGW users ("<projectUid>-<name>",
+// without buckets of their own); purging the project's own user does not touch them. FAIL CLOSED (finding F1): only drop a
+// local key record once its RGW user is actually purged — otherwise a transient purge failure would leave a live S3 key
+// behind with no local inventory left to revoke it.
+func (h *Handler) deleteExtraS3Keys(ctx context.Context, cc *client.Client, projectID, serviceID string) error {
+	if h.cephKeys == nil {
+		return nil
+	}
+	keys, err := h.cephKeys.List(ctx, projectID, serviceID)
+	if err != nil {
+		return err
+	}
+	var failed error
+	for i := range keys {
+		if err := cc.DeleteChildKey(ctx, keys[i].RGWUID); err != nil {
+			failed = errors.Join(failed, fmt.Errorf("purge store user %s: %w", keys[i].RGWUID, err))
+			continue // keep the local record so the key can still be revoked later
+		}
+		// The store user is gone; a failed record delete leaves stale inventory, so report it
+		// and keep teardown retryable (the purge re-run is a not-found no-op).
+		if err := h.cephKeys.Delete(ctx, keys[i].ID); err != nil {
+			failed = errors.Join(failed, fmt.Errorf("delete the record of key %s: %w", keys[i].ID, err))
+		}
+	}
+	return failed
 }
 
 // dropProjectRows removes what the platform keeps per project and nothing reads once it is DELETED: sandbox API keys,

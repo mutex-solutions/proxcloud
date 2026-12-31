@@ -175,6 +175,30 @@ func TestApplyServiceConnectionBodyRefusesAmbiguousRegionBeforeMerge(t *testing.
 	}
 }
 
+// The Connection save stores config.provisioning.quota too, with the check of PUT /{id}/quota.
+func TestApplyServiceConnectionBodyRefusesAQuotaThatIsNotWhole(t *testing.T) {
+	put := func(stored any, quota string) (pgdoc.M, *httpx.HTTPError) {
+		doc := pgdoc.M{"name": "original", "config": pgdoc.M{"provisioning": pgdoc.M{"quota": stored}}}
+		body := `{"name":"edited","config":{"provisioning":{"quota":` + quota + `}}}`
+		return doc, (&Handler{}).applyServiceConnectionBody(httptest.NewRequest(http.MethodPut, "/service/s", strings.NewReader(body)), doc)
+	}
+	for _, quota := range []string{`{"vcpus":1.5}`, `{"servers":"5"}`, `{"gpu":{"a100":0.5}}`} {
+		doc, herr := put(pgdoc.M{"vcpus": 4.0}, quota)
+		if herr == nil || herr.Status != http.StatusBadRequest || !strings.Contains(herr.Msg, "must be a whole number") {
+			t.Errorf("%s: %v, want 400", quota, herr)
+		}
+		if doc["name"] != "original" {
+			t.Errorf("%s: the refused body was merged: %v", quota, doc)
+		}
+	}
+	if _, herr := put(pgdoc.M{"vcpus": 4.0}, `{"vcpus":8,"servers":-1}`); herr != nil {
+		t.Errorf("whole numbers refused: %v", herr)
+	}
+	if _, herr := put(pgdoc.M{"vcpus": 1.5}, `{"vcpus":1.5}`); herr != nil {
+		t.Errorf("an older quota sent back as it was read is refused: %v", herr)
+	}
+}
+
 // A range in snatSources would open every share of the provider to it, so the save refuses it.
 func TestApplyServiceConnectionBodyRefusesSNATRange(t *testing.T) {
 	h := &Handler{}

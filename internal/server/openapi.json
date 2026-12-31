@@ -1602,7 +1602,7 @@
      "edges": {"type": "integer"}, "images": {"type": "integer"}, "hostingAccounts": {"type": "integer"}, "networks": {"type": "integer"},
      "floatingIps": {"type": "integer"}, "routers": {"type": "integer"}, "clusters": {"type": "integer"}, "ports": {"type": "integer"},
      "securityGroups": {"type": "integer"}, "subnets": {"type": "integer"}, "loadBalancers": {"type": "integer"}, "objectStorages": {"type": "integer"},
-     "unpaidBills": {"type": "integer"}, "applicationCredentials": {"type": "integer"}, "credentials": {"type": "integer"}, "users": {"type": "integer"},
+     "unpaidBills": {"type": "integer", "description": "SENT bills of the paying profile; 0 where another organization owns the profile and the caller may not read its bills there."}, "applicationCredentials": {"type": "integer"}, "credentials": {"type": "integer"}, "users": {"type": "integer"},
      "stacks": {"type": "integer"}, "shareGroups": {"type": "integer"}, "shareGroupSnapshots": {"type": "integer"}, "shares": {"type": "integer"},
      "shareSnapshots": {"type": "integer"}, "securityServices": {"type": "integer"}, "shareNetworks": {"type": "integer"},
      "volumeSnapshots": {"type": "integer"}, "volumeBackups": {"type": "integer"}, "bareMetalServers": {"type": "integer"}
@@ -2037,6 +2037,16 @@
     "properties": {
      "source": {"type": "string"},
      "passedAt": {"type": "string", "format": "date-time"}
+    }
+   },
+   "BillingPayerSummary": {
+    "type": "object",
+    "description": "A paying billing profile of another organization, for a caller who may not read it there. BillingSummary always has hasBillingDetails, this never.",
+    "required": ["id", "status", "currency"],
+    "properties": {
+     "id": {"type": "string"},
+     "status": {"type": "string", "enum": ["NEW", "ACTIVE", "SUSPENDED", "SKIP"]},
+     "currency": {"type": "string"}
     }
    },
    "BillingSummary": {
@@ -10310,7 +10320,7 @@
   },
   "/api/v1/project/{id}/billing": {
    "get": {
-    "description": "Read the paying billing profile, falling back to the organization’s profile.",
+    "description": "Read the paying billing profile, falling back to the organization’s profile. Where another organization owns the profile, a caller without billing_profile:read there gets its id, status and currency only (BillingPayerSummary).",
     "operationId": "getProjectByIdBilling",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}
@@ -10319,7 +10329,7 @@
      "200": {
       "description": "Success.",
       "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
-      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/BillingSummary"}}}}}
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"anyOf": [{"$ref": "#/components/schemas/BillingSummary"}, {"$ref": "#/components/schemas/BillingPayerSummary"}]}}}}}
      },
      "401": {"$ref": "#/components/responses/Unauthorized"},
      "403": {"$ref": "#/components/responses/Error"},
@@ -14798,7 +14808,7 @@
     "operationId": "getProjectByIdS3Credentials",
     "tags": ["project"],
     "summary": "Read the project's S3 credentials and endpoints",
-    "description": "Requires project:cloud_resource:api_access (not manage); read-scoped personal API tokens receive 401. Returns the project's own RGW access key and secret plus S3 and website endpoints and signing region. With several object-store services, select one with x-service-id or serviceId.",
+    "description": "Requires project:cloud_resource:api_access (not manage); read-scoped personal API tokens receive 401. Returns the project's own RGW access key and secret plus S3 and website endpoints and signing region. Refused with 409 once the project's deletion has begun; in the grace time before, the key is still answered. With several object-store services, select one with x-service-id or serviceId.",
     "parameters": [
      {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
      {
@@ -14824,6 +14834,7 @@
      "401": {"$ref": "#/components/responses/Unauthorized"},
      "403": {"description": "Missing project:cloud_resource:api_access."},
      "404": {"description": "Project not found, or the project is not provisioned on the object storage service."},
+     "409": {"description": "The project is being deleted."},
      "503": {"description": "Cloud client not ready, or S3 credentials are not configured."},
      "default": {"$ref": "#/components/responses/Error"}
     }

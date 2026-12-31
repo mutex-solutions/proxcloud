@@ -219,7 +219,7 @@ func (s *Service) DeleteOrganization(ctx context.Context, id, userSub string) er
 		return httpx.AccessUnchecked(err)
 	}
 	if m == nil || m.Role() != rbac.RoleOwner {
-		return httpx.BadRequest("Only organization owner can delete the organization")
+		return httpx.Forbidden("Only organization owner can delete the organization")
 	}
 	_, err = s.repo.DeleteOrganization(ctx, id)
 	return err

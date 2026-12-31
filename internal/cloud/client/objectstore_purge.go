@@ -1,10 +1,14 @@
 package client
 
 import (
+	"cmp"
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	awsv2 "github.com/aws/aws-sdk-go-v2/aws"
@@ -40,7 +44,9 @@ func purgeStep(ctx context.Context, store *s3.Client, bucket string) (gone bool,
 	if err != nil && !notFound(err, "NoSuchBucketPolicy") {
 		return notFound(err, "NoSuchBucket"), ignoreNoBucket(err)
 	}
-	page, err := store.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: &bucket, MaxKeys: awsv2.Int32(purgeBatch)})
+	// The keys come URL-encoded: XML cannot carry every key a customer can write, and one such key would end the list.
+	page, err := store.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: &bucket, MaxKeys: awsv2.Int32(purgeBatch),
+		EncodingType: s3types.EncodingTypeUrl})
 	if err != nil {
 		return false, err
 	}
@@ -51,15 +57,25 @@ func purgeStep(ctx context.Context, store *s3.Client, bucket string) (gone bool,
 	for _, m := range page.DeleteMarkers {
 		ids = append(ids, s3types.ObjectIdentifier{Key: m.Key, VersionId: m.VersionId})
 	}
+	for i := range ids {
+		if ids[i].Key, err = listedKey(ids[i].Key, page.EncodingType); err != nil {
+			return false, err
+		}
+	}
 	if len(ids) > 0 {
 		return false, purgeVersions(ctx, store, bucket, ids)
 	}
-	uploads, err := store.ListMultipartUploads(ctx, &s3.ListMultipartUploadsInput{Bucket: &bucket})
+	uploads, err := store.ListMultipartUploads(ctx, &s3.ListMultipartUploadsInput{Bucket: &bucket, EncodingType: s3types.EncodingTypeUrl})
 	if err != nil {
 		return false, err
 	}
 	for _, u := range uploads.Uploads {
-		_, err := store.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{Bucket: &bucket, Key: u.Key, UploadId: u.UploadId})
+		// Ceph RGW encodes these keys too, but names the encoding in the list of versions only.
+		key, err := listedKey(u.Key, cmp.Or(uploads.EncodingType, page.EncodingType))
+		if err != nil {
+			return false, err
+		}
+		_, err = store.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{Bucket: &bucket, Key: key, UploadId: u.UploadId})
 		if err != nil && !notFound(err, "NoSuchUpload") {
 			return false, err
 		}
@@ -79,14 +95,53 @@ func ignoreNoBucket(err error) error {
 	return err
 }
 
+// listedKey is a key as the customer wrote it. encoding is what the store says of its answer: one that does not know the
+// encoding sends the key as it is.
+func listedKey(key *string, encoding s3types.EncodingType) (*string, error) {
+	if encoding != s3types.EncodingTypeUrl {
+		return key, nil
+	}
+	plain, err := url.QueryUnescape(awsv2.ToString(key))
+	if err != nil {
+		return nil, fmt.Errorf("the object store listed a key that cannot be read: %w", err)
+	}
+	return &plain, nil
+}
+
+// fitsXML reports whether the body of a DeleteObjects can name the key: what XML has no character for would be replaced
+// there, and the store would look for another object.
+func fitsXML(key string) bool {
+	var out strings.Builder
+	_ = xml.EscapeText(&out, []byte(key))
+	return strings.Count(out.String(), "\uFFFD") == strings.Count(key, "\uFFFD")
+}
+
 func purgeVersions(ctx context.Context, store *s3.Client, bucket string, ids []s3types.ObjectIdentifier) error {
-	remove := func(ids []s3types.ObjectIdentifier) ([]s3types.Error, error) {
+	remove := func(ids []s3types.ObjectIdentifier) (refused []s3types.Error, err error) {
+		var batch []s3types.ObjectIdentifier
+		for _, id := range ids {
+			if fitsXML(awsv2.ToString(id.Key)) {
+				batch = append(batch, id)
+				continue
+			}
+			_, err := store.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &bucket, Key: id.Key, VersionId: id.VersionId,
+				BypassGovernanceRetention: awsv2.Bool(true)})
+			var reply *smithyhttp.ResponseError
+			if errors.As(err, &reply) && reply.HTTPStatusCode() < http.StatusInternalServerError {
+				refused = append(refused, s3types.Error{Key: id.Key, VersionId: id.VersionId, Message: awsv2.String(err.Error())})
+			} else if err != nil {
+				return nil, err
+			}
+		}
+		if len(batch) == 0 {
+			return refused, nil
+		}
 		out, err := store.DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: &bucket, BypassGovernanceRetention: awsv2.Bool(true),
-			Delete: &s3types.Delete{Objects: ids, Quiet: awsv2.Bool(true)}})
+			Delete: &s3types.Delete{Objects: batch, Quiet: awsv2.Bool(true)}})
 		if err != nil {
 			return nil, err
 		}
-		return out.Errors, nil
+		return append(refused, out.Errors...), nil
 	}
 	refused, err := remove(ids)
 	if err != nil || len(refused) == 0 {

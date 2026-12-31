@@ -50,6 +50,8 @@ export type BillingSummary = {
   promotionalCredit?: number
   currentMonthUsage?: number
   defaultCardId?: string
+  // Always there but in the answer for a profile of another organization that the caller may not read: that one is id,
+  // status and currency (see paidElsewhere).
   hasBillingDetails?: boolean
   fullName?: string
   firstName?: string

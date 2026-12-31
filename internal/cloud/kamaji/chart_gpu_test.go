@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 )
+
+// kubeVipDigest is what chart 0.3.6 adds to the name of the same kube-vip image.
+var kubeVipDigest = regexp.MustCompile(`(kube-vip:v0\.8\.9)@sha256:[0-9a-f]{64}`)
 
 // A cluster without a GPU group gets from this chart what 0.3.2 gave it, byte for byte but for the chart's own version on
 // the Deployment of the control plane, which restarts nothing. So moving a cluster to it replaces no machine and changes no
@@ -34,10 +38,11 @@ func TestChartWithoutGPUsIsThePublishedChart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if n := strings.Count(out, stamp("0.3.5")); n > 1 || (n == 0) != (name == "platform") {
+		if n := strings.Count(out, stamp("0.3.6")); n > 1 || (n == 0) != (name == "platform") {
 			t.Fatalf("%s: %d version stamps", name, n)
 		}
-		if sum := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Replace(out, stamp("0.3.5"), stamp("0.3.2"), 1)))); sum != tc.sum {
+		old := kubeVipDigest.ReplaceAllString(strings.Replace(out, stamp("0.3.6"), stamp("0.3.2"), 1), "$1")
+		if sum := fmt.Sprintf("%x", sha256.Sum256([]byte(old))); sum != tc.sum {
 			t.Errorf("%s: the render is sha256 %s, the published chart 0.3.2 rendered %s\n%s", name, sum, tc.sum, out)
 		}
 		if empty, err := renderCluster(t, strings.ReplaceAll(tc.values, "    machineFlavor:", "    machineGPUs: {}\n    machineFlavor:")); err != nil || empty != out {

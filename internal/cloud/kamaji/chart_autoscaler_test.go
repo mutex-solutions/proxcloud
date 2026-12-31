@@ -144,7 +144,7 @@ const (
 `
 	stamp = `    # From chart 0.3.1. On the Deployment and not on its pods, so it restarts nothing: the portal sees by it that Kamaji
     # has got what this chart renders (internal/cloud/kamaji, chartturn.go).
-    additionalMetadata: {annotations: {proxcloud.io/cluster-chart: "0.3.5"}}
+    additionalMetadata: {annotations: {proxcloud.io/cluster-chart: "0.3.6"}}
 `
 	oneSpread = `    # From chart 0.3.1. Kamaji fills in its own pods as the selector, so the old one counts: a starting API server takes the
     # CPU of its machine, and the scheduler prefers another one than that where the old one serves.
@@ -207,7 +207,7 @@ func TestChartWithoutAutoscalingIsThePublishedChart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		published := out
+		published := kubeVipDigest.ReplaceAllString(out, "$1")
 		if name == "tenant" { // three replicas with sign-in
 			published = strings.Replace(without(t, oldStorageDriver(t, out), probeTimes, keepsMachine, readyEverySecond, apiServerCPU, otherCPU, stamp, severalSpread, severalBudget), shutdownDelay, "    extraArgs:\n", 1)
 			published = strings.Replace(published, tunnelKeepalive, "    konnectivity: {}\n", 1)
@@ -670,7 +670,7 @@ func controlPlaneSpec(t *testing.T, values string) map[string]any {
 }
 
 // chartStamp is on the Deployment alone: a note on its pods would replace them with every chart.
-var chartStamp = map[string]any{"annotations": map[string]any{AnnotationChart: "0.3.5"}}
+var chartStamp = map[string]any{"annotations": map[string]any{AnnotationChart: "0.3.6"}}
 
 // spreadOverMachines counts the pods of one template alone: Kamaji starts all new ones beside the old ones. awayFromOld counts
 // the old pod of a single replica too: the new one starts on another machine when one has room.

@@ -885,7 +885,8 @@ func (r *rustfsBackend) deleteUnfinishedBucket(ctx context.Context, name string)
 
 // checkNoObjects refuses a bucket that holds an object, a version or a delete marker.
 func (r *rustfsBackend) checkNoObjects(ctx context.Context, name string) error {
-	versions, err := r.adminS3.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: &name, MaxKeys: awsv2.Int32(1)})
+	versions, err := r.adminS3.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: &name, MaxKeys: awsv2.Int32(1),
+		EncodingType: s3types.EncodingTypeUrl}) // see purgeStep
 	if err != nil {
 		return err
 	}

@@ -1017,13 +1017,16 @@ class ReleaseImageTests(unittest.TestCase):
         for suffix, tag in (("", "dev-0a1b2c3"), ("test-metrics", "dev-test-metrics"), ("abc123", "dev-abc123"),
                             ("test-0a1b2c3", "dev-test-0a1b2c3"), ("ABC123", "dev-ABC123"), ("0a1b2c3", None),
                             ("20261225", None), ("ABCD123", None), ("aBcd123", None), ("F" * 40, None), ("f" * 41, "dev-" + "f" * 41),
-                            ("0a1b2c3d" * 5, None), ("a b", None)):
+                            ("0a1b2c3d" * 5, None), ("a b", None),
+                            # More than one line: each one is a good suffix, together they would write an output of their own.
+                            ("ok\ntag=v9.9.9", None), ("ok\nother", None), ("ok\n", None), ("ok\r\nother", None), ("ok\n::notice::x", None)):
             with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as tmp:
                 output = Path(tmp, "out")
                 result = run_with_fakes(script, {}, {"MANUAL_TAG": suffix, "GITHUB_REF_TYPE": "branch",
                                                      "GITHUB_SHA": "0a1b2c3d" * 5, "GITHUB_OUTPUT": str(output)})
                 self.assertEqual(result.returncode, 0 if tag else 1, result.stdout)
                 self.assertEqual(output.read_text() if output.exists() else None, f"tag={tag}\n" if tag else None)
+                self.assertEqual(result.stdout.count("\n"), 0 if tag else 1, result.stdout)
 
 
 # helm for the step that fetches the bundled charts: FAKE_CHARTS holds the archives "upstream" serves.

@@ -64,7 +64,8 @@ func (h *Handler) resourceCounts(w http.ResponseWriter, r *http.Request) {
 
 // ProjectStats has 30 long fields (all emitted, 0 for a fresh project).
 // Cloud-typed counts from the project's resources, identity counts from the
-// user's, unpaidBills from SENT bills. edges/hostingAccounts have no backing type → 0.
+// user's, unpaidBills from SENT bills (0 where another organization owns the paying profile and the caller may not
+// read its bills there). edges/hostingAccounts have no backing type → 0.
 type ProjectStats struct {
 	Servers                int64 `json:"servers"`
 	Volumes                int64 `json:"volumes"`
@@ -126,6 +127,16 @@ func (h *Handler) resourceStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var unpaid int64
+	if bpID != "" {
+		mayRead, err := h.mayReadPayer(r.Context(), u.Sub, p, bpID, rbac.BillingProfileReadInvoices)
+		if err != nil {
+			h.fail(w, httpx.AccessUnchecked(err))
+			return
+		}
+		if !mayRead {
+			bpID = ""
+		}
+	}
 	if bpID != "" {
 		if unpaid, err = h.billing.CountSentBills(r.Context(), bpID); err != nil {
 			h.fail(w, err)
