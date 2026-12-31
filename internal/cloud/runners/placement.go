@@ -60,8 +60,12 @@ func (c Candidate) place(p Pool, held []VM) (Placement, error) {
 	placement, err := c.identity(p)
 	store := c.RootStore
 	node := store.Nodes[c.Node]
-	if err != nil || c.HeadroomBytes < 0 || node.Avail < c.HeadroomBytes || c.MaxCreating < 1 {
+	if err != nil || c.HeadroomBytes < 0 || c.MaxCreating < 1 {
 		return Placement{}, ErrBlocked
+	}
+	full := Short(ShortStorage, "free space on the runner store", nil)
+	if node.Avail < c.HeadroomBytes {
+		return Placement{}, full
 	}
 	available := (node.Avail - c.HeadroomBytes) >> 30
 	creating := 0
@@ -75,12 +79,15 @@ func (c Candidate) place(p Pool, held []VM) (Placement, error) {
 		}
 		if r.Storage == store.Storage {
 			if r.DiskGiB <= 0 || int64(r.DiskGiB) > available {
-				return Placement{}, ErrBlocked
+				return Placement{}, full
 			}
 			available -= int64(r.DiskGiB)
 		}
 	}
-	if creating >= c.MaxCreating || int64(p.Size.DiskGiB) > available {
+	if int64(p.Size.DiskGiB) > available {
+		return Placement{}, full
+	}
+	if creating >= c.MaxCreating {
 		return Placement{}, ErrBlocked
 	}
 	return placement, nil

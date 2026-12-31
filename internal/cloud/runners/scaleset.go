@@ -318,7 +318,7 @@ func scaleMessage(set, cursor int64, m *scaleset.RunnerScaleSetMessage) (Message
 	out := Message{ScaleSetID: set, ID: int64(m.MessageID), Assigned: stats.TotalAssignedJobs, Running: stats.TotalRunningJobs, RunnerIDs: map[string]int64{}}
 	clockOf := func(b scaleset.JobMessageBase, runner int, name, result string) clockDelivery {
 		return clockDelivery{request: JobClockRequest{Set: set, Delivery: out.ID, Runner: int64(runner), Run: b.WorkflowRunID, Request: b.RunnerRequestID,
-			RunnerName: name, Org: b.OwnerName, Repository: b.RepositoryName, JobID: b.JobID}, result: result}
+			RunnerName: name, Org: b.OwnerName, Repository: b.RepositoryName, JobID: b.JobID}, result: result, queued: b.QueueTime}
 	}
 	identity := func(name string, id int, run int64, job string) bool {
 		if name == "" || len(name) > 128 || id <= 0 || run <= 0 || job == "" || len(job) > 256 || out.RunnerIDs[name] != 0 && out.RunnerIDs[name] != int64(id) {

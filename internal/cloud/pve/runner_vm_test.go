@@ -106,7 +106,7 @@ func TestRunnerVMProviderPreparationAndGuardedCleanup(t *testing.T) {
 		"GET /api2/json/nodes/pve1/qemu/150/status/current": func(w http.ResponseWriter, _ *http.Request) {
 			state.Lock()
 			defer state.Unlock()
-			fmt.Fprintf(w, `{"data":{"status":%q}}`, status)
+			fmt.Fprintf(w, `{"data":{"status":%q,"uptime":9,"diskread":4096}}`, status)
 		},
 		"POST /api2/json/nodes/pve1/qemu/150/config": func(w http.ResponseWriter, r *http.Request) {
 			state.Lock()
@@ -166,6 +166,9 @@ func TestRunnerVMProviderPreparationAndGuardedCleanup(t *testing.T) {
 	}
 	if _, err := c.StopRunnerVM(ctx, identity); err != nil {
 		t.Fatal(err)
+	}
+	if ob, err := c.ObserveRunnerVM(ctx, identity); err != nil || ob.Status == nil || ob.Status.Uptime != 9 || ob.Status.DiskRead == nil || *ob.Status.DiskRead != 4096 || ob.Status.DiskWrite != nil {
+		t.Fatalf("host counters: %+v %v", ob, err)
 	}
 	foreign := identity
 	foreign.UUID = "reused"

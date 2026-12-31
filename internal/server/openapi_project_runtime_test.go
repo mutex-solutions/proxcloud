@@ -43,16 +43,19 @@ func TestOpenAPIProjectRuntimeShapes(t *testing.T) {
 		zero, filled any
 	}{
 		{"RunnerPoolSize", runners.Size{}, runners.Size{VCPUs: 2, RAMMiB: 4096, DiskGiB: 30}},
-		{"RunnerJob", project.RunnerJobView{}, project.RunnerJobView{RunID: 1, JobID: "j1", Start: now, Finish: now, Completed: true, Lost: false, Deadline: now}},
+		{"RunnerJob", project.RunnerJobView{}, project.RunnerJobView{RunID: 1, JobID: "j1", Start: now, Finish: now, Completed: true, Lost: false, Deadline: now,
+			Repository: "acme/app", Result: "succeeded", WaitSeconds: new(int64(3)), IO: &runners.JobIO{ReadBytes: 1}}},
+		{"RunnerJobIO", runners.JobIO{}, runners.JobIO{ReadBytes: 1, WrittenBytes: 2}},
+		{"RunnerPoolVMCounts", runners.VMCounts{}, runners.VMCounts{Starting: 1, Idle: 1, Busy: 1, Removing: 1}},
 		{"RunnerPool", map[string]any{
 			"id": "", "name": "", "organization": "", "group": "", "serviceId": "", "flavorId": "",
 			"minIdle": 0, "max": 0, "longestMinutes": 0, "state": "", "size": map[string]any{},
-			"runsOn": "", "assignedWaiting": 0,
+			"runsOn": "", "assignedWaiting": 0, "vms": map[string]any{},
 		}, map[string]any{
 			"id": "p1", "name": "pool", "organization": "acme", "group": "Default", "serviceId": "svc1", "flavorId": "small",
 			"minIdle": 1, "max": 2, "longestMinutes": 360, "state": "ACTIVE", "size": map[string]any{"vcpus": 2, "ramMb": 4096, "diskGb": 30},
 			"runsOn": "runs-on: pool", "assignedWaiting": 1, "operation": "RESUME_PENDING",
-			"bootFailures": 3, "drainReason": runners.DrainPublicGroup,
+			"bootFailures": 3, "drainReason": runners.DrainPublicGroup, "vms": map[string]any{}, "capacityReason": runners.ShortNode,
 			"networkId": "v1", "networkMode": runners.NetworkStatic,
 		}},
 		{"RunnerPoolQuota", zeroMap("servers", "vcpus", "ramMb", "diskGb", "networks", "floatingIps"), map[string]any{

@@ -3086,7 +3086,8 @@
      "state",
      "size",
      "runsOn",
-     "assignedWaiting"
+     "assignedWaiting",
+     "vms"
     ],
     "properties": {
      "id": {
@@ -3138,6 +3139,19 @@
       "type": "integer",
       "minimum": 0
      },
+     "vms": {
+      "$ref": "#/components/schemas/RunnerPoolVMCounts"
+     },
+     "capacityReason": {
+      "type": "string",
+      "enum": [
+       "max",
+       "node",
+       "storage",
+       "site"
+      ],
+      "description": "Why an active pool gets no more VMs: all its slots are in use (`max`), no node has the CPU or memory (`node`), the runner store has no free space (`storage`), or the site's runner limit is reached or it takes no new work (`site`). Absent when the last pass found room."
+     },
      "bootFailures": {
       "type": "integer",
       "minimum": 1,
@@ -3173,6 +3187,54 @@
        "DELETE_PENDING"
       ],
       "description": "Pending controller operation; absent when none is pending."
+     }
+    }
+   },
+   "RunnerPoolVMCounts": {
+    "type": "object",
+    "description": "VMs of the pool that hold a slot, by state.",
+    "required": [
+     "starting",
+     "idle",
+     "busy",
+     "removing"
+    ],
+    "properties": {
+     "starting": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "idle": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "busy": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "removing": {
+      "type": "integer",
+      "minimum": 0
+     }
+    }
+   },
+   "RunnerJobIO": {
+    "type": "object",
+    "description": "Logical bytes that the VM read and wrote between the first and the last check of the job.",
+    "required": [
+     "readBytes",
+     "writtenBytes"
+    ],
+    "properties": {
+     "readBytes": {
+      "type": "integer",
+      "format": "int64",
+      "minimum": 0
+     },
+     "writtenBytes": {
+      "type": "integer",
+      "format": "int64",
+      "minimum": 0
      }
     }
    },
@@ -3264,7 +3326,7 @@
    "RunnerJob": {
     "type": "object",
     "additionalProperties": false,
-    "description": "Queue lifecycle only. Start is the assignment time, not proof of execution. A missing timestamp is represented by the zero time.",
+    "description": "Queue lifecycle only. Start is the assignment time, not proof of execution. A missing timestamp is represented by the zero time. An absent `io` is unknown, not zero.",
     "required": [
      "runId",
      "jobId",
@@ -3299,6 +3361,23 @@
      "deadline": {
       "type": "string",
       "format": "date-time"
+     },
+     "repository": {
+      "type": "string",
+      "description": "Repository of the job as `owner/name`. Its run is `https://github.com/{repository}/actions/runs/{runId}`. Absent when GitHub did not send it."
+     },
+     "result": {
+      "type": "string",
+      "description": "GitHub's result of the completed job, such as `succeeded`, `failed` or `canceled`. Absent when unknown."
+     },
+     "waitSeconds": {
+      "type": "integer",
+      "format": "int64",
+      "minimum": 0,
+      "description": "Time from GitHub's queue to the runner. Absent when unknown."
+     },
+     "io": {
+      "$ref": "#/components/schemas/RunnerJobIO"
      }
     }
    },

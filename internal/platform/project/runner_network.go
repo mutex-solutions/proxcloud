@@ -110,7 +110,7 @@ func (h *Handler) limitRunnerNetwork(ctx context.Context, projectID, poolID stri
 		}
 	}
 	if until.IsZero() {
-		a.Effective, a.OpenUntil = 0, until
+		a.Effective, a.OpenUntil, a.Shortage = 0, until, runners.ShortSite
 	} else if until.Before(a.OpenUntil) {
 		a.OpenUntil = until
 	}

@@ -98,6 +98,29 @@ IDs, network settings other than `networkId`, and VM identities.
 | `DELETE /{pool}` | Requires paused, no live VMs and no outstanding acknowledgement. If a set remains, returns 202; quota is released only after confirmed set removal. |
 | `GET /{pool}/vms` or `GET /{pool}/jobs` | Live slots or the latest 50 job records by VM reservation date. `job.start` is the queue assignment time. `provenMinutes` is zero without verified execution evidence; it is not an invoice. |
 
+A pool answer carries `vms`, its live VMs by state (`starting`, `idle`, `busy`, `removing`). While
+the pool is `ACTIVE`, `capacityReason` says why it gets no more VMs:
+
+| Value | Meaning |
+|---|---|
+| `max` | All slots of the pool are in use. |
+| `node` | No approved host has the free CPU or memory for this size. |
+| `storage` | The runner storage has no free space for one more disk. |
+| `site` | The site's runner limit is reached, or the site takes no new runner work. |
+
+It is absent when the last pass found room. Failed boots are counted in `bootFailures`.
+
+A job record also has these fields. **A missing one is unknown, not zero.**
+
+- `repository` (`owner/name`). The run is at `https://github.com/{repository}/actions/runs/{runId}`.
+- `result`: what GitHub reported at the end, such as `succeeded`, `failed` or `canceled`.
+- `waitSeconds`: from GitHub's queue to the runner.
+- `io`: the logical bytes that the VM read and wrote between the first and the last check of the
+  job (`readBytes`, `writtenBytes`). The host's counters are read, never the guest. The checks come
+  with the controller's passes, so the last seconds of a job can be missing. The value stays unknown for a job
+  that ended before its first check, whose first check came more than two minutes after its start, or
+  whose counters were missing or started again. It has no effect on the bill.
+
 `GET /api/v1/admin/runners/fleet` requires both `admin:service:read` and
 `admin:cloud_resource:read`. Counts are observations, never admission decisions.
 `bootFailures` counts the boot timeouts in a row and `drainReason` says why a pool was drained.

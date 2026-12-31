@@ -86,6 +86,17 @@ func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh R
 		return nil
 	}
 	if v.State == Removing {
+		if v.Job != nil && v.Job.Sample != nil {
+			// The guest takes a moment to power off after its job: a last look at what the job read and wrote.
+			ob, e := pv.ObserveHost(ctx, p, v)
+			if e == nil && ob.UUID == v.UUID && !ob.Absent && !ob.Stopped {
+				if x, changed := v.observeIO(ob.Status, now()); changed {
+					if e := commit(x); e != nil {
+						return e
+					}
+				}
+			}
+		}
 		return retireRuntime(ctx, p, v, pv, gh, write, now())
 	}
 	if v.State == Idle || v.State == Busy {
@@ -98,6 +109,12 @@ func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh R
 			// whether a matching GitHub completion is still in the queue.
 			x.State = Removing
 			return commit(x)
+		}
+		if v.State == Busy && v.Job != nil {
+			if x, changed := v.observeIO(ob.Status, now()); changed {
+				return commit(x)
+			}
+			return nil
 		}
 		if v.State == Idle && (p.State == Draining || surplus || v.RemoveIntent || !now().Before(v.ReservedAt.Add(IdleLife))) {
 			r, e := gh.Observed(ctx, p, v)

@@ -1,6 +1,7 @@
 package runners
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
@@ -35,8 +36,8 @@ func TestRunnerImageIsolation(t *testing.T) {
 	if v.Placement, err = c.place(p, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = c.place(p, []VM{v}); err == nil {
-		t.Fatal("overcommitted store")
+	if _, err = c.place(p, []VM{v}); !errors.Is(err, ErrBlocked) || ShortageOf(err) != ShortStorage {
+		t.Fatal("overcommitted store", err)
 	}
 	if opts, err := v.CloneOptions(p, c); err != nil || opts.Storage != "" || opts.Pool != "proxcloud-runners" || opts.Full || opts.Target != "local" {
 		t.Fatalf("%+v, %v", opts, err)
@@ -48,8 +49,8 @@ func TestRunnerImageIsolation(t *testing.T) {
 	c.RootStore.Type = "zfspool"
 	c.MaxCreating = 1
 	c.RootStore.Nodes[c.Node] = pve.StorageNodeState{Active: true, Avail: 120 << 30}
-	if _, err = c.place(p, []VM{v}); err == nil {
-		t.Fatal("create cap")
+	if _, err = c.place(p, []VM{v}); err == nil || ShortageOf(err) != "" {
+		t.Fatal("create cap", err)
 	}
 	v.State = Removing
 	if _, err = c.place(p, []VM{v}); err != nil {

@@ -128,6 +128,27 @@ func TestRunnerStandbyWindowsAndBill(t *testing.T) {
 	for range 4 { // two for the target, two more for jobs: the pool is full
 		reserve()
 	}
+	if n, err := s.Counts(ctx, runners.Pool{ID: "pool"}, runners.Pool{ID: "empty"}); err != nil || n["pool"] != (runners.VMCounts{Starting: 4}) || n["empty"] != (runners.VMCounts{}) {
+		t.Fatalf("counts %+v, %v", n, err)
+	}
+	full := a
+	full.SiteLimit = 4
+	_, err = s.ReserveOne(ctx, "pa", "pool", full)
+	if runners.ShortageOf(err) != runners.ShortSite {
+		t.Fatalf("a full site: %v", err)
+	}
+	for _, why := range []runners.Shortage{runners.ShortSite, ""} {
+		p, err := s.Get(ctx, "pa", "pool")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.NoteShortage(ctx, p, why); err != nil {
+			t.Fatal(err)
+		}
+		if p, err = s.Get(ctx, "pa", "pool"); err != nil || p.Shortage != why {
+			t.Fatalf("stored shortage %q, want %q, %v", p.Shortage, why, err)
+		}
+	}
 	if err := s.NoteUnplaced(ctx, "pa", "pool", time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}

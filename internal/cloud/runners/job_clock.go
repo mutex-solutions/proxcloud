@@ -38,6 +38,7 @@ type JobClockProof struct {
 type clockDelivery struct {
 	request JobClockRequest
 	result  string
+	queued  time.Time
 	proof   JobClockProof
 }
 

@@ -1,6 +1,7 @@
 package project
 
 import (
+	"cmp"
 	"context"
 	"net/netip"
 	"slices"
@@ -164,6 +165,7 @@ func (g *qualifiedRunnerSite) resolve(ctx context.Context, project, poolID strin
 	eligible := map[string]bool{}
 	choices := map[string]runners.Candidate{}
 	var refused []string
+	var short runners.Shortage
 	refuse := func(node, check string) { refused = append(refused, "node "+node+": "+check) }
 	for _, n := range site.Nodes {
 		if placed != nil && (placed.Placement.Node != n.Node || placed.Placement.TemplateID != n.Template || placed.Placement.Storage != n.Store || placed.Placement.Version != n.Version || placed.Placement.ServiceID != site.Service) {
@@ -183,9 +185,12 @@ func (g *qualifiedRunnerSite) resolve(ctx context.Context, project, poolID strin
 			continue
 		}
 		eligible[n.Node], choices[n.Node] = true, candidate
-		if placed != nil || candidate.CheckWithHolds(p, held) == nil {
+		if placed != nil {
+			allowed[n.Node] = true
+		} else if err := candidate.CheckWithHolds(p, held); err == nil {
 			allowed[n.Node] = true
 		} else {
+			short = cmp.Or(runners.ShortageOf(err), short)
 			refuse(n.Node, "the runner image, free disk space or the limit of VMs being created")
 		}
 	}
@@ -199,6 +204,7 @@ func (g *qualifiedRunnerSite) resolve(ctx context.Context, project, poolID strin
 	}
 	effective := site.slots(config.Max, g.pin, time.Now().UTC())
 	if err != nil || !allowed[node] || placed == nil && effective == 0 {
+		short = runnerShortage(effective, len(eligible), len(allowed), short)
 		// A full or expired site may still process events and clean VMs. An
 		// effective cap of zero blocks boot/resume/ReserveOne but must not be
 		// mistaken for a lost private group or pause completions and ACKs.
@@ -209,7 +215,7 @@ func (g *qualifiedRunnerSite) resolve(ctx context.Context, project, poolID strin
 			if len(refused) == 0 {
 				refused = []string{"no reviewed node has room for this size, or the VM's node is no longer reviewed"}
 			}
-			return runners.Admission{}, runners.Refused(strings.Join(refused, "; "), err)
+			return runners.Admission{}, runners.Short(short, strings.Join(refused, "; "), err)
 		}
 		for _, n := range site.Nodes {
 			if eligible[n.Node] {
@@ -218,10 +224,24 @@ func (g *qualifiedRunnerSite) resolve(ctx context.Context, project, poolID strin
 			}
 		}
 		effective = 0
+	} else {
+		short = ""
 	}
 	// Per-reservation PickNode is authoritative. Effective is an upper bound,
 	// not a promise that every site slot currently fits the sampled host.
-	return runners.Admission{Binding: binding, PoolLimit: site.PoolLimit, SiteLimit: site.SiteLimit, Effective: effective, ScaleSetID: p.ScaleSetID, Candidate: choices[node], VMQualified: true, OpenUntil: site.openUntil()}, nil
+	return runners.Admission{Binding: binding, PoolLimit: site.PoolLimit, SiteLimit: site.SiteLimit, Effective: effective, ScaleSetID: p.ScaleSetID, Candidate: choices[node], Shortage: short, VMQualified: true, OpenUntil: site.openUntil()}, nil
+}
+
+// runnerShortage is what the customer reads when the site has no place for a VM: eligible nodes are fit for runners,
+// allowed ones also had the storage, and the scheduler found none among them.
+func runnerShortage(effective, eligible, allowed int, storage runners.Shortage) runners.Shortage {
+	switch {
+	case effective == 0 || eligible == 0:
+		return runners.ShortSite
+	case allowed > 0:
+		return runners.ShortNode
+	}
+	return storage // empty while only the limit of VMs being created is in the way
 }
 
 func (g *qualifiedRunnerSite) provider(ctx context.Context, site runnerSiteProof) (*externalservice.ExternalService, *pve.Service, error) {

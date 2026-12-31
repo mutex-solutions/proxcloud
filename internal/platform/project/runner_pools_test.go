@@ -72,9 +72,43 @@ func TestRunnerQuotaAndStorage(t *testing.T) {
 	if err := checkPVEQuota(row.Data, runnerDemand(p), func() (pveQuotaDemand, error) { return pveQuotaDemand{}, nil }, nil); err != nil {
 		t.Fatal("could not reserve exact quota")
 	}
-	raw, err := json.Marshal(runnerSummary(p))
+	raw, err := json.Marshal(runnerSummary(p, runners.VMCounts{}))
 	if err != nil || strings.Contains(string(raw), "installationId") || strings.Contains(string(raw), "groupId") || !strings.Contains(string(raw), "runs-on: go-linux") {
 		t.Fatalf("response %s: %v", raw, err)
+	}
+}
+
+func TestRunnerSummaryNamesTheShortage(t *testing.T) {
+	p, _, _ := runnerFixture(t)
+	p.Shortage = runners.ShortStorage
+	for _, tc := range []struct {
+		state string
+		vms   runners.VMCounts
+		want  runners.Shortage
+	}{
+		{runners.Active, runners.VMCounts{Busy: 1}, runners.ShortStorage},
+		{runners.Active, runners.VMCounts{Starting: 1, Idle: 1, Busy: 1, Removing: 1}, "max"},
+		{runners.Draining, runners.VMCounts{Busy: 4}, ""},
+		{runners.Paused, runners.VMCounts{}, ""},
+	} {
+		p.State = tc.state
+		if v := runnerSummary(p, tc.vms); v.Shortage != tc.want || v.VMs != tc.vms {
+			t.Errorf("%s %+v: %q, want %q", tc.state, tc.vms, v.Shortage, tc.want)
+		}
+	}
+}
+
+func TestRunnerShortage(t *testing.T) {
+	for _, tc := range []struct {
+		effective, eligible, allowed int
+		storage, want                runners.Shortage
+	}{
+		{0, 1, 1, "", runners.ShortSite}, {2, 0, 0, "", runners.ShortSite}, {2, 2, 1, runners.ShortStorage, runners.ShortNode},
+		{2, 1, 0, runners.ShortStorage, runners.ShortStorage}, {2, 1, 0, "", ""},
+	} {
+		if got := runnerShortage(tc.effective, tc.eligible, tc.allowed, tc.storage); got != tc.want {
+			t.Errorf("%+v: %q", tc, got)
+		}
 	}
 }
 

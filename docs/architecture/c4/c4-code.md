@@ -1323,6 +1323,12 @@ set create, a scoped list with no matching name permits the pending flag to be
 cleared under the listener lease. Collisions are reported, never adopted or
 removed automatically. SDK job times are not qualified for billing.
 
+For display only, `Pool.Apply` keeps the repository, result and wait of a job, and
+`ReconcileRuntime` adds the disk counters of each status that proved the VM's identity
+(`Job.observeIO`; a gap, a reset or a late first sample makes the total unknown). The listener
+stores the `Shortage` of its last pass on the pool, from `qualifiedRunnerSite.resolve` or
+`Store.ReserveOne`.
+
 `runnerCallback` moves the project's pools of the same installation to the new
 grant revision (`Store.Regrant`) in the transaction that saves the grant. When a
 drain or removal is refused, `leaveRunnerSet` asks GitHub as the App. Only a

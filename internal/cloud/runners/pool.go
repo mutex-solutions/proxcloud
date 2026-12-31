@@ -55,16 +55,44 @@ var (
 type refusal struct {
 	kind  error
 	check string
+	short Shortage
 }
 
 func (r *refusal) Error() string { return r.kind.Error() + ": " + r.check }
 func (r *refusal) Unwrap() error { return r.kind }
 
 // Refused is ErrBlocked with the name of the failed check.
-func Refused(check string, cause error) error { return &refusal{ErrBlocked, named(check, cause)} }
+func Refused(check string, cause error) error {
+	return &refusal{kind: ErrBlocked, check: named(check, cause)}
+}
+
+// Shortage is why the site starts no more VMs for a pool, in the words that the customer may see. Empty means none.
+type Shortage string
+
+const (
+	ShortNode    Shortage = "node"    // no node has the CPU or memory
+	ShortStorage Shortage = "storage" // the runner store has no free space
+	ShortSite    Shortage = "site"    // the site's runner limit is reached, or it takes no new work
+)
+
+// Short is Refused for want of room.
+func Short(why Shortage, check string, cause error) error {
+	return &refusal{kind: ErrBlocked, check: named(check, cause), short: why}
+}
+
+// ShortageOf is the want of room that err reports, "" for any other error.
+func ShortageOf(err error) Shortage {
+	var r *refusal
+	if errors.As(err, &r) {
+		return r.short
+	}
+	return ""
+}
 
 // Held is ErrVMPending with the name of the check that is not proven yet.
-func Held(check string, cause error) error { return &refusal{ErrVMPending, named(check, cause)} }
+func Held(check string, cause error) error {
+	return &refusal{kind: ErrVMPending, check: named(check, cause)}
+}
 
 // named adds to check only what is known to hold no secret: the check that cause names itself, or an HTTP status. The
 // text of an upstream error can repeat a request field or what a proxy wrote, so it never gets here.
@@ -180,6 +208,7 @@ type Pool struct {
 	Assigned           int         `json:"assigned"`
 	Running            int         `json:"running"`
 	Observed           time.Time   `json:"observed"`
+	Shortage           Shortage    `json:"shortage,omitempty"` // of the last pass that asked for room
 	BootFailures       int         `json:"bootFailures,omitempty"`
 	ReserveAfter       time.Time   `json:"reserveAfter,omitzero"`
 	SurplusSince       time.Time   `json:"surplusSince,omitzero"`

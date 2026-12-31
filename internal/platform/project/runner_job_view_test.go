@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,7 +13,7 @@ import (
 
 func TestRunnerJobViewKeepsLifecycleSeparate(t *testing.T) {
 	var job runners.Job
-	if err := json.Unmarshal([]byte(`{"runId":7,"jobId":"j1","completed":true,"clockStart":{"Grant":"private"},"clockEnd":{"Result":"failed"},"siteCutoff":"2026-12-31T10:00:00Z","clockRejected":true}`), &job); err != nil {
+	if err := json.Unmarshal([]byte(`{"runId":7,"jobId":"j1","completed":true,"clockStart":{"Grant":"private"},"clockEnd":{"Result":"failed"},"siteCutoff":"2026-12-31T10:00:00Z","clockRejected":true,"ioSample":{"uptime":5},"ioUnknown":true}`), &job); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
@@ -40,6 +41,16 @@ func TestRunnerJobViewKeepsLifecycleSeparate(t *testing.T) {
 		want := []string{"completed", "deadline", "finish", "jobId", "lost", "runId", "start"}
 		if !slices.Equal(slices.Sorted(maps.Keys(wire)), want) || wire["jobId"] != "j1" || wire["completed"] != true || wire["lost"] != false {
 			t.Fatal("unexpected customer job projection")
+		}
+	}
+	job.Repository, job.Result, job.WaitSeconds, job.IO = "acme/app", "failed", new(int64(0)), &runners.JobIO{ReadBytes: 5}
+	raw, err := json.Marshal(runnerJobSummary(runners.Pool{ID: "pool"}, v, now)["job"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"repository":"acme/app"`, `"result":"failed"`, `"waitSeconds":0`, `"io":{"readBytes":5,"writtenBytes":0}`} {
+		if !strings.Contains(string(raw), field) {
+			t.Errorf("%s is missing in %s", field, raw)
 		}
 	}
 }

@@ -18,9 +18,9 @@ export function runnerAccess(data?: RunnerAccess) {
 
 export type RunnerPlan = { name: string; organization: string; group: string; serviceId: string; flavorId: string; minIdle: number; max: number; longestMinutes: number; networkId?: string }
 export type RunnerFlavor = { id: string; name: string; disk: number; extra_specs?: Record<string, string> }
-export type RunnerPool = RunnerPlan & { id: string; state: string; operation?: string; drainReason?: string; bootFailures?: number; runsOn: string; assignedWaiting: number; networkMode?: string; size: { vcpus: number; ramMb: number; diskGb: number } }
+export type RunnerPool = RunnerPlan & { id: string; state: string; operation?: string; drainReason?: string; bootFailures?: number; runsOn: string; assignedWaiting: number; networkMode?: string; vms?: { starting: number; idle: number; busy: number; removing: number }; capacityReason?: string; size: { vcpus: number; ramMb: number; diskGb: number } }
 export type RunnerSlot = { id: string; state: string; reservedAt: string; deadline: string }
-export type RunnerJob = { vmId: string; job: { runId: number; jobId: string; completed: boolean; lost: boolean }; provenMinutes: number }
+export type RunnerJob = { vmId: string; job: { runId: number; jobId: string; completed: boolean; lost: boolean; repository?: string; result?: string; waitSeconds?: number; io?: { readBytes: number; writtenBytes: number } }; provenMinutes: number }
 
 export const poolPath = (pid: string, id: string) => `${runnerProject(pid)}/runner-pools/${encodeURIComponent(id)}`
 export function changePool(pid: string, id: string, op: 'resume' | 'drain' | 'delete', send = apiFetch) {

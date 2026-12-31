@@ -160,10 +160,30 @@ type runnerView struct {
 	DrainReason  runners.DrainReason `json:"drainReason,omitempty"`
 	BootFailures int                 `json:"bootFailures,omitempty"`
 	NetworkMode  string              `json:"networkMode,omitempty"`
+	VMs          runners.VMCounts    `json:"vms"`
+	Shortage     runners.Shortage    `json:"capacityReason,omitempty"`
 }
 
-func runnerSummary(p runners.Pool) runnerView {
-	return runnerView{p.Config, p.ID, p.State, p.Size, "runs-on: " + p.Name, p.Waiting(), p.Control, p.DrainReason, p.BootFailures, p.NetworkMode}
+func runnerSummary(p runners.Pool, vms runners.VMCounts) runnerView {
+	short := p.Shortage
+	if p.State != runners.Active {
+		short = "" // it asks for no VMs
+	} else if vms.Live() >= p.Max {
+		short = "max"
+	}
+	return runnerView{p.Config, p.ID, p.State, p.Size, "runs-on: " + p.Name, p.Waiting(), p.Control, p.DrainReason, p.BootFailures, p.NetworkMode, vms, short}
+}
+
+func runnerSummaries(ctx context.Context, s *runners.Store, pools ...runners.Pool) ([]runnerView, error) {
+	vms, err := s.Counts(ctx, pools...)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]runnerView, 0, len(pools))
+	for _, p := range pools {
+		out = append(out, runnerSummary(p, vms[p.ID]))
+	}
+	return out, nil
 }
 
 // RunnerJobView is the customer record, not the stored slot. Lifecycle
@@ -176,6 +196,11 @@ type RunnerJobView struct {
 	Completed bool      `json:"completed"`
 	Lost      bool      `json:"lost"`
 	Deadline  time.Time `json:"deadline"`
+	// Absent below is unknown, never zero.
+	Repository  string         `json:"repository,omitempty"`
+	Result      string         `json:"result,omitempty"`
+	WaitSeconds *int64         `json:"waitSeconds,omitempty"`
+	IO          *runners.JobIO `json:"io,omitempty"`
 }
 
 func runnerJobSummary(p runners.Pool, v runners.VM, now time.Time) map[string]any {
@@ -183,7 +208,7 @@ func runnerJobSummary(p runners.Pool, v runners.VM, now time.Time) map[string]an
 	return map[string]any{
 		"vmId": v.ID,
 		"job": RunnerJobView{RunID: j.RunID, JobID: j.JobID, Start: j.Start, Finish: j.Finish,
-			Completed: j.Completed, Lost: j.Lost, Deadline: j.Deadline},
+			Completed: j.Completed, Lost: j.Lost, Deadline: j.Deadline, Repository: j.Repository, Result: j.Result, WaitSeconds: j.WaitSeconds, IO: j.IO},
 		"provenMinutes": runners.ProvenJobMinutes(p, v, now),
 	}
 }
@@ -208,11 +233,7 @@ func (h *Handler) runnerRequest(w http.ResponseWriter, r *http.Request, u *user.
 		if err != nil {
 			return nil, err
 		}
-		out := make([]runnerView, 0, len(pools))
-		for _, p := range pools {
-			out = append(out, runnerSummary(p))
-		}
-		return out, nil
+		return runnerSummaries(ctx, store, pools...)
 	}
 	var old runners.Pool
 	var err error
@@ -224,7 +245,11 @@ func (h *Handler) runnerRequest(w http.ResponseWriter, r *http.Request, u *user.
 	}
 	switch op {
 	case "get":
-		return runnerSummary(old), nil
+		views, err := runnerSummaries(ctx, store, old)
+		if err != nil {
+			return nil, err
+		}
+		return views[0], nil
 	case "vms", "jobs":
 		vms, err := store.VMs(ctx, proj.ID, id, op == "jobs")
 		if err != nil {
@@ -520,7 +545,11 @@ func (h *Handler) runnerWrite(ctx context.Context, s *runners.Store, u *user.Use
 				return err
 			}
 		}
-		out = runnerSummary(p)
+		views, err := runnerSummaries(tc, s, p)
+		if err != nil {
+			return err
+		}
+		out = views[0]
 		return h.audit.Log(tc, newCloudResourceEvent(u, proj, action, op, row))
 	})
 	return out, err

@@ -23,6 +23,7 @@ type runtimeFake struct {
 	plan, verify                                                           error
 	writes, boots, mints, guest, deliver, observe, remove, clean, releases int
 	clock                                                                  time.Time
+	host                                                                   *pve.VMStatus
 }
 
 func runtimeFixture(t *testing.T) *runtimeFake {
@@ -69,7 +70,7 @@ func (f *runtimeFake) Verify(context.Context, Pool, VM) (pve.RunnerObservation, 
 }
 func (f *runtimeFake) ObserveHost(ctx context.Context, p Pool, v VM) (pve.RunnerObservation, error) {
 	ob, err := f.Verify(ctx, p, v)
-	ob.Stopped = f.hostStopped
+	ob.Stopped, ob.Status = f.hostStopped, f.host
 	return ob, err
 }
 func (f *runtimeFake) GuestReady(context.Context, Pool, VM) error {
@@ -424,5 +425,66 @@ func TestRunnerRuntimeDisconnectedLeavesBusyAndLosesLatePickup(t *testing.T) {
 	m := Message{ID: 1, ScaleSetID: f.p.ScaleSetID, Started: []Event{{RunnerName: f.v.RunnerName, JobID: "job", RunID: 2, At: now}}, RunnerIDs: map[string]int64{f.v.RunnerName: 42}}
 	if err := f.p.Apply(m, vms, now); err != nil || vms[0].Job == nil || !vms[0].Job.Lost || vms[0].State != Gone {
 		t.Fatal("job discovered after unconfirmed cleanup was not lost", err)
+	}
+}
+
+func TestRunnerRuntimeSamplesDiskOfItsJob(t *testing.T) {
+	disk := func(uptime, read, write int64) *pve.VMStatus {
+		return &pve.VMStatus{Uptime: uptime, DiskRead: &read, DiskWrite: &write}
+	}
+	for name, tc := range map[string]struct {
+		late   time.Duration // of the first pass after the job's start
+		passes []*pve.VMStatus
+		ended  bool // the start and the end came in one message, before any pass
+		want   *JobIO
+	}{
+		"two deltas":       {passes: []*pve.VMStatus{disk(10, 100, 7), disk(20, 150, 7), disk(30, 400, 9)}, want: &JobIO{300, 2}},
+		"no change":        {passes: []*pve.VMStatus{disk(10, 100, 7), disk(20, 100, 7)}, want: &JobIO{}},
+		"one sample":       {passes: []*pve.VMStatus{disk(10, 100, 7)}},
+		"counters missing": {passes: []*pve.VMStatus{disk(10, 100, 7), disk(20, 150, 8), {Uptime: 30}, disk(40, 900, 9)}},
+		"counters reset":   {passes: []*pve.VMStatus{disk(10, 100, 7), disk(20, 150, 8), disk(30, 20, 9), disk(40, 900, 9)}},
+		"reboot":           {passes: []*pve.VMStatus{disk(10, 100, 7), disk(5, 150, 8), disk(15, 900, 9)}},
+		"late first pass":  {late: time.Hour, passes: []*pve.VMStatus{disk(10, 100, 7), disk(20, 150, 8)}},
+		"over at once":     {ended: true, passes: []*pve.VMStatus{disk(10, 100, 7), disk(20, 150, 8)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := runtimeFixture(t)
+			f.v.State, f.v.Runtime, f.v.RunnerID, f.v.Attachment, f.v.Deadline = Busy, Registered, 42, f.a, now.Add(5*time.Hour)
+			f.v.Job = &Job{RunID: 1, JobID: "j", Start: now, Deadline: now.Add(4 * time.Hour)}
+			if tc.ended {
+				f.v.State, f.v.Job.Completed = Removing, true
+			}
+			f.clock = now.Add(tc.late)
+			for _, f.host = range tc.passes {
+				f.clock = f.clock.Add(time.Second)
+				if err := f.pass(t.Context()); err != nil && err != ErrVMPending {
+					t.Fatal(err)
+				}
+			}
+			if j := f.v.Job; !reflect.DeepEqual(j.IO, tc.want) || j.Minutes() != 0 {
+				t.Fatalf("job I/O %+v, want %+v", j.IO, tc.want)
+			}
+		})
+	}
+}
+
+func TestRunnerRuntimeSamplesOnceMoreAfterTheJob(t *testing.T) {
+	read, write := int64(100), int64(7)
+	f := runtimeFixture(t)
+	f.v.State, f.v.Runtime, f.v.RunnerID, f.v.Attachment = Busy, Registered, 42, f.a
+	f.v.Job = &Job{RunID: 1, JobID: "j", Start: now}
+	f.host = &pve.VMStatus{Uptime: 10, DiskRead: &read, DiskWrite: &write}
+	if err := f.pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	v := f.v
+	v.State = Removing
+	f.v, read, write, f.host.Uptime = v, 164, 9, 20
+	if err := f.pass(t.Context()); err != ErrVMPending || f.v.Job.IO == nil || *f.v.Job.IO != (JobIO{64, 2}) {
+		t.Fatalf("%v, job I/O %+v", err, f.v.Job.IO)
+	}
+	f.hostStopped, f.host = true, &pve.VMStatus{DiskRead: new(int64), DiskWrite: new(int64)}
+	if err := f.pass(t.Context()); err != ErrVMPending || f.v.Job.IO == nil || *f.v.Job.IO != (JobIO{64, 2}) {
+		t.Fatalf("a stopped VM changed the total: %v, %+v", err, f.v.Job.IO)
 	}
 }

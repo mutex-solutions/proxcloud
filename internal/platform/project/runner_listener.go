@@ -28,6 +28,16 @@ func (h *Handler) ReconcileRunnerListener(ctx context.Context, project, pool str
 	return s.WithListener(ctx, project, pool, func(work context.Context, p runners.Pool) (err error) {
 		var a runners.Admission
 		defer func() {
+			// A pass that failed for another reason says nothing about the room at the site.
+			why := a.Shortage
+			if err != nil {
+				why = runners.ShortageOf(err)
+			}
+			if p.State == runners.Active && (err == nil || why != "") {
+				if e := s.NoteShortage(work, p, why); err == nil {
+					err = e
+				}
+			}
 			// Standby is not charged while the site has no room for the pool. The store checks the pool itself.
 			if p.State == runners.Active && (errors.Is(err, runners.ErrBlocked) || err == nil && a.Effective < 1) {
 				if e := s.NoteUnplaced(work, project, pool, time.Now().UTC()); err == nil {

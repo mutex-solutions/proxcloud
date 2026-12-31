@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { apiFetch } from "@/lib/api"
+import { fmtBytes } from "@/lib/format"
 import { changePool, poolActions, poolPath, resizePool, runnerError, runnerNetworkMode, type RunnerFlavor, type RunnerJob, type RunnerPlan, type RunnerPool, type RunnerSlot } from "@/lib/runner-console"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -24,6 +25,23 @@ const drainNotes: Record<string, string> = {
   billing_suspended: "Project billing is suspended. Restore billing before resuming.",
 }
 
+const capacityNotes: Record<string, string> = {
+  max: "All VM slots of this pool are in use. A new job waits until a VM is removed.",
+  node: "No more VMs can start now: no host has enough free CPU or memory for this size.",
+  storage: "No more VMs can start now: the runner storage is full.",
+  site: "No more VMs can start now: this location has reached its runner limit or takes no new runner work. Contact your operator if it persists.",
+}
+
+function JobRecord({ record: { vmId, job, provenMinutes } }: { record: RunnerJob }) {
+  const result = job.lost ? "Lost" : job.completed ? job.result ? `Result: ${job.result}` : "Completed, result unknown" : "Not completed"
+  return <li className="break-all"><code>{job.jobId || vmId}</code> · {result}
+    {job.repository && <> · <a className="underline" target="_blank" rel="noopener noreferrer" href={`https://github.com/${job.repository.split("/").map(encodeURIComponent).join("/")}/actions/runs/${job.runId}`}>{job.repository} run {job.runId}</a></>}
+    {" · "}Waited: {job.waitSeconds === undefined ? "unknown" : `${job.waitSeconds} s`}
+    {" · "}VM disk I/O during the job: {job.io ? `${fmtBytes(job.io.readBytes)} read, ${fmtBytes(job.io.writtenBytes)} written` : "unknown"}
+    {" · "}{job.completed && !job.lost && Number.isSafeInteger(provenMinutes) && provenMinutes > 0 ? `Verified execution: ${provenMinutes} min` : "Execution time unverified"}
+  </li>
+}
+
 export function RunnerRecords({ pid, id }: { pid: string; id: string }) {
   const base = poolPath(pid, id)
   const slots = useQuery({ queryKey: ["runner-pools", pid, id, "vms"], queryFn: () => apiFetch<RunnerSlot[]>(`${base}/vms`), retry: false })
@@ -34,9 +52,9 @@ export function RunnerRecords({ pid, id }: { pid: string; id: string }) {
         <ul className="grid gap-1">{slots.data.map(v => <li key={v.id} className="break-all"><code>{v.id}</code> · {v.state} · reserved {v.reservedAt} · deadline {v.deadline}</li>)}</ul>}
     </div>
     <div><h4 className="font-semibold">Recent job records</h4>
-      <p className="text-xs text-muted-foreground">Up to 50 records by VM reservation date. Verified execution time is not an invoice. Assignment alone does not establish usage.</p>
+      <p className="text-xs text-muted-foreground">Up to 50 records by VM reservation date. Verified execution time is not an invoice. Assignment alone does not establish usage. Disk I/O is what the VM read and wrote between the first and the last check of the job; a very short job has none.</p>
       {jobs.isError ? <p role="alert">{runnerError(jobs.error)}</p> : jobs.isPending ? <p>Loading jobs…</p> : jobs.data.length === 0 ? <p>No job records returned.</p> :
-        <ul className="grid gap-1">{jobs.data.map(r => <li key={r.vmId} className="break-all"><code>{r.job.jobId || r.vmId}</code> · {r.job.lost ? "Lost" : r.job.completed ? "Completed" : "Not completed"} · {r.job.completed && !r.job.lost && Number.isSafeInteger(r.provenMinutes) && r.provenMinutes > 0 ? `Verified execution: ${r.provenMinutes} min` : "Execution time unverified"}</li>)}</ul>}
+        <ul className="grid gap-1">{jobs.data.map(r => <JobRecord key={r.vmId} record={r} />)}</ul>}
     </div>
     <Button variant="outline" size="sm" className="justify-self-start" disabled={slots.isFetching || jobs.isFetching} onClick={() => { void slots.refetch(); void jobs.refetch() }}>Refresh records</Button>
   </div>
@@ -88,12 +106,15 @@ export function RunnerPoolCard({ pid, pool: p, flavors, refresh }: { pid: string
     {note && <p role="status">{note}</p>}
     {p.drainReason && <p role="status">{drainNotes[p.drainReason] ?? "The pool was drained automatically."}</p>}
     {!!p.bootFailures && <p role="status">{p.bootFailures >= 3 && "Degraded: new VM reservations are delayed. "}Consecutive boot timeouts: {p.bootFailures}.</p>}
+    {p.capacityReason && <p role="status">{capacityNotes[p.capacityReason] ?? "No more VMs can start now."}</p>}
     <p>{stateNotes[p.state] ?? "Unknown pool state. Refresh before making changes."}</p>
     <p>Private group: {p.group} · Workflow label: <code>{p.runsOn}</code></p>
     <p>Size per VM: {p.size.vcpus} vCPUs · {p.size.ramMb} MiB RAM · {p.size.diskGb} GiB disk</p>
     <p>Idle target: {p.minIdle} · Maximum VM slots: {p.max} · Longest job: {p.longestMinutes} min</p>
     {p.networkId && <p>Project network: <code>{p.networkId}</code>. Jobs can reach the servers of this project{p.networkMode === "project-dhcp" && " and can use their addresses"}. The network cannot be deleted while this pool uses it.</p>}
+    {p.vms && <p>VMs: {p.vms.starting} starting · {p.vms.idle} idle · {p.vms.busy} busy · {p.vms.removing} removing, of {p.max}</p>}
     <p>Assigned and waiting: {p.assignedWaiting}. This is not the total GitHub queue.</p>
+    <p><a className="underline" href={`/p/${encodeURIComponent(pid)}/billing/history`}>Spend of this project</a>: job minutes and standby are separate lines on the bill.</p>
     <div className="flex flex-wrap gap-2">
       {resume && <Button variant="outline" disabled={action.isPending} onClick={() => action.mutate('resume')}>Request resume</Button>}
       {resize && <Button variant="outline" aria-expanded={!!size} disabled={change.isPending} onClick={() => { change.reset(); setSize(size ? undefined : p) }}>Resize pool</Button>}

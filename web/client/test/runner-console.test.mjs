@@ -132,3 +132,33 @@ test('only completed, non-lost jobs show a positive verified interval', () => {
     assert.match(record(...args), /Execution time unverified/)
   }
 })
+
+test('a job shows its result, run, wait and disk I/O; what was not measured is unknown', () => {
+  const record = (job) => render(RunnerRecords, { pid: 'p', id: 'r' }, [
+    [['runner-pools', 'p', 'r', 'jobs'], [{ vmId: 'vm', job: { runId: 77, jobId: 'j1', completed: true, lost: false, ...job }, provenMinutes: 0 }]],
+  ])
+  const known = record({ repository: 'acme/.github', result: 'failed', waitSeconds: 0, io: { readBytes: 3 * 1024 ** 3, writtenBytes: 0 } })
+  assert.match(known, /href="https:\/\/github\.com\/acme\/\.github\/actions\/runs\/77"/)
+  assert.match(known, /Result: failed/)
+  assert.match(known, /Waited: 0 s/)
+  assert.match(known, /3 GiB read, 0 B written/)
+  assert.doesNotMatch(known, /unknown/)
+  const unknown = record({})
+  assert.match(unknown, /Completed, result unknown/)
+  assert.match(unknown, /Waited: unknown/)
+  assert.match(unknown, /during the job: unknown/)
+  assert.doesNotMatch(unknown, /github\.com/)
+  assert.match(record({ lost: true, result: 'failed' }), /Lost/)
+})
+
+test('a pool shows its VMs by state, why it gets no more, and where its spend is', () => {
+  const card = (extra) => render(RunnerPoolCard, { pid: 'p/a', pool: { ...pool, state: 'ACTIVE', ...extra }, refresh: assert.fail })
+  assert.match(card({ vms: { starting: 1, idle: 0, busy: 2, removing: 0 } }), /1 starting · 0 idle · 2 busy · 0 removing, of 3/)
+  assert.doesNotMatch(card({}), /No more VMs|All VM slots/)
+  assert.match(card({ capacityReason: 'max' }), /All VM slots of this pool are in use/)
+  assert.match(card({ capacityReason: 'node' }), /CPU or memory/)
+  assert.match(card({ capacityReason: 'storage' }), /storage is full/)
+  assert.match(card({ capacityReason: 'site' }), /runner limit/)
+  assert.match(card({ capacityReason: 'future' }), /No more VMs can start now/)
+  assert.match(card({}), /href="\/p\/p%2Fa\/billing\/history"/)
+})

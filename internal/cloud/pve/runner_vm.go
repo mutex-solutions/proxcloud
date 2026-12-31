@@ -25,6 +25,7 @@ type RunnerObservation struct {
 	UUID    string
 	Stopped bool
 	Absent  bool
+	Status  *VMStatus // of a present VM: what Proxmox said of it, for its disk counters
 }
 
 type RunnerVMIdentity struct {
@@ -187,7 +188,7 @@ func (c *Client) runnerConfigOf(ctx context.Context, want RunnerVMIdentity) (Run
 		if st == nil || st.Lock != "" || st.Template != 0 || (st.Status != "stopped" && st.Status != "running") {
 			return RunnerObservation{}, nil, ErrRunnerVMIdentity
 		}
-		return RunnerObservation{UUID: uuid, Stopped: st.Status == "stopped"}, cfg, nil
+		return RunnerObservation{UUID: uuid, Stopped: st.Status == "stopped", Status: st}, cfg, nil
 	}
 	free, err := c.VMIDFree(ctx, want.VMID)
 	if err != nil || !free {

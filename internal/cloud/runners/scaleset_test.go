@@ -39,12 +39,12 @@ func allowRunner(context.Context) error { return nil }
 func TestRunnerScaleSetSessionPreservesCursorAndTimes(t *testing.T) {
 	p := fixture(t)
 	v := online(t, p, 9)
-	base := scaleset.JobMessageBase{JobID: "job-A", WorkflowRunID: 44, RunnerRequestID: 0, QueueTime: now.Add(-time.Hour), RunnerAssignTime: now}
+	base := scaleset.JobMessageBase{JobID: "job-A", WorkflowRunID: 44, RunnerRequestID: 0, QueueTime: now.Add(-time.Hour), RunnerAssignTime: now, OwnerName: "acme", RepositoryName: ".github"}
 	f := &runnerSessionFake{out: &scaleset.RunnerScaleSetMessage{
 		MessageID: 100000003, Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 5, TotalRunningJobs: 1},
 		JobAssignedMessages:  []*scaleset.JobAssigned{{JobMessageBase: base}},
 		JobStartedMessages:   []*scaleset.JobStarted{{JobMessageBase: base, RunnerID: 9, RunnerName: v.RunnerName}},
-		JobCompletedMessages: []*scaleset.JobCompleted{{JobMessageBase: base, RunnerID: 9, RunnerName: v.RunnerName}, {Result: "canceled"}},
+		JobCompletedMessages: []*scaleset.JobCompleted{{JobMessageBase: base, RunnerID: 9, RunnerName: v.RunnerName, Result: "failed"}, {Result: "canceled"}},
 	}}
 	session := ScaleSession{sdk: f, set: p.ScaleSetID, fence: allowRunner, until: time.Now().Add(time.Hour)}
 	m, err := session.Poll(t.Context(), p.ScaleSetID, 100000002, p.Max)
@@ -59,6 +59,9 @@ func TestRunnerScaleSetSessionPreservesCursorAndTimes(t *testing.T) {
 	m.RunnerIDs[v.RunnerName]--
 	if err := p.Apply(m, vms, now); err != nil || p.Want(10) != p.Max || vms[0].State != Removing || vms[0].Job.Minutes() != 0 {
 		t.Fatalf("valid start/finish failed: %+v %+v %v", p, vms, err)
+	}
+	if j := vms[0].Job; j.Repository != "acme/.github" || j.Result != "failed" || j.WaitSeconds == nil || *j.WaitSeconds != 3600 || j.IO != nil {
+		t.Fatalf("the job is described as %+v", j)
 	}
 	if err := session.Delete(t.Context(), 999, m.ID); err == nil || f.deleted != 0 {
 		t.Fatal("another scale set's ACK was sent")
@@ -224,6 +227,9 @@ func TestRunnerPollAfterSiteCloses(t *testing.T) {
 				}, func(context.Context, Pool) error { acks++; return nil })
 				if err != nil || f.setCapacity != tc.capacity || len(f.acquired) != 0 || vms[0].State != Removing || f.deleted != 7 || acks != 1 {
 					t.Fatalf("%v, fake %+v, VM %s, %d acknowledgments", err, f, vms[0].State, acks)
+				}
+				if j := vms[0].Job; j.Repository != "" || j.Result != "" || j.WaitSeconds != nil {
+					t.Fatalf("an event without details is described as %+v", j)
 				}
 			})
 		})

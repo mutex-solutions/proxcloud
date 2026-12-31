@@ -305,6 +305,35 @@ func TestRunnerStatusNamesNetworkModes(t *testing.T) {
 	}
 }
 
+// fullSite answers every admission with one error.
+type fullSite struct{ err error }
+
+func (f fullSite) ResolveRunner(context.Context, string, string, runners.Config, runners.Binding) (runners.Admission, error) {
+	return runners.Admission{}, f.err
+}
+
+func TestRunnerListenerStoresTheShortage(t *testing.T) {
+	s := newRunnerSite(t)
+	s.register("g1")
+	s.active("pool", 14, s.connect())
+	for _, tc := range []struct {
+		err  error
+		want runners.Shortage
+	}{
+		{runners.Short(runners.ShortStorage, "store", nil), runners.ShortStorage},
+		{runners.Short(runners.ShortNode, "memory", nil), runners.ShortNode},
+		{runners.Refused("provider could not be read", nil), runners.ShortNode}, // says nothing about the room
+	} {
+		s.h.runnerGate = fullSite{tc.err}
+		if err := s.h.ReconcileRunnerListener(t.Context(), "p", "pool"); !errors.Is(err, runners.ErrBlocked) {
+			t.Fatal(err)
+		}
+		if p := s.pool("pool"); p.Shortage != tc.want || p.State != runners.Active {
+			t.Fatalf("after %v: %q, %s", tc.err, p.Shortage, p.State)
+		}
+	}
+}
+
 func TestRunnerReconnectKeepsPools(t *testing.T) {
 	s := newRunnerSite(t)
 	s.register("g1")

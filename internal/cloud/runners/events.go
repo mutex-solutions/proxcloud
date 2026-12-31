@@ -1,8 +1,12 @@
 package runners
 
 import (
+	"reflect"
+	"regexp"
 	"slices"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
 
 // Job is the evidence for one usage total, not a clock that accrues while a
@@ -15,6 +19,12 @@ type Job struct {
 	Completed       bool           `json:"completed"`
 	Lost            bool           `json:"lost"`
 	Deadline        time.Time      `json:"deadline"`
+	Repository      string         `json:"repository,omitempty"`  // owner/name as the start event had it
+	Result          string         `json:"result,omitempty"`      // as the completion event had it
+	WaitSeconds     *int64         `json:"waitSeconds,omitempty"` // from GitHub's queue to the runner; nil is unknown
+	IO              *JobIO         `json:"io,omitempty"`          // the VM's logical disk bytes since the first sample; nil is unknown
+	IOUnknown       bool           `json:"ioUnknown,omitempty"`   // samples ended: a total can no longer be known
+	Sample          *jobSample     `json:"ioSample,omitempty"`
 	ClockStart      *jobClockStart `json:"clockStart,omitempty"`
 	ClockEnd        *jobClockEnd   `json:"clockEnd,omitempty"`
 	Cutoff          time.Time      `json:"siteCutoff,omitzero"`       // earliest planned host stop, never a finish witness
@@ -59,6 +69,64 @@ func (v *VM) Expire(now time.Time) bool {
 	}
 	v.State = Removing
 	return true
+}
+
+// ioStartWindow is how late after a job's start its first disk sample may be. A later one misses what the job did before.
+const ioStartWindow = 2 * time.Minute
+
+// jobSample holds the disk counters that Proxmox showed for this exact VM in the last pass.
+type jobSample struct {
+	Uptime    int64 `json:"uptime"`
+	DiskRead  int64 `json:"diskRead"`
+	DiskWrite int64 `json:"diskWrite"`
+}
+
+// observeIO adds what the VM read and wrote since the last pass. Without a sample near the job's start, without
+// counters or after a reset the total is unknown for good. It bills nothing.
+func (j *Job) observeIO(st *pve.VMStatus, now time.Time) {
+	if st == nil || j.IOUnknown {
+		return
+	}
+	last := j.Sample
+	if last == nil && (j.Start.IsZero() || now.Sub(j.Start) > ioStartWindow) || st.DiskRead == nil || st.DiskWrite == nil {
+		j.IO, j.Sample, j.IOUnknown = nil, nil, true
+		return
+	}
+	j.Sample = &jobSample{st.Uptime, *st.DiskRead, *st.DiskWrite}
+	if last == nil {
+		return
+	}
+	d := DiskDelta(pve.VMStatus{Uptime: last.Uptime, DiskRead: &last.DiskRead, DiskWrite: &last.DiskWrite}, *st)
+	if d == nil {
+		j.IO, j.Sample, j.IOUnknown = nil, nil, true
+		return
+	}
+	if j.IO != nil {
+		d.ReadBytes += j.IO.ReadBytes
+		d.WrittenBytes += j.IO.WrittenBytes
+	}
+	j.IO = d
+}
+
+// observeIO returns the VM with the job's next sample and leaves the record it was read from alone.
+func (v VM) observeIO(st *pve.VMStatus, now time.Time) (VM, bool) {
+	j := *v.Job
+	j.observeIO(st, now)
+	changed := !reflect.DeepEqual(&j, v.Job)
+	v.Job = &j
+	return v, changed
+}
+
+var jobRepository = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,100}/[a-zA-Z0-9._-]{1,100}$`)
+
+// describe keeps what the start event tells the customer about the job. A field that is missing or unfit stays unknown.
+func (j *Job) describe(d clockDelivery) {
+	if name := d.request.Org + "/" + d.request.Repository; jobRepository.MatchString(name) {
+		j.Repository = name
+	}
+	if !d.queued.IsZero() && !j.Start.Before(d.queued) {
+		j.WaitSeconds = new(int64(j.Start.Sub(d.queued) / time.Second))
+	}
 }
 
 type Event struct {
@@ -144,6 +212,9 @@ func (p *Pool) Apply(m Message, vms []VM, now time.Time) error {
 			return ErrConflict
 		}
 		j := &Job{RunID: e.RunID, JobID: e.JobID, Start: e.At, Lost: v.RetireReason == UnconfirmedRemoval}
+		if i < len(m.startClocks) {
+			j.describe(m.startClocks[i])
+		}
 		if !e.At.IsZero() {
 			j.Deadline = e.At.Add(p.jobLife())
 			if i < len(m.startClocks) {
@@ -170,6 +241,9 @@ func (p *Pool) Apply(m Message, vms []VM, now time.Time) error {
 			return ErrConflict
 		}
 		j.Completed = true
+		if i < len(m.endClocks) && label.MatchString(m.endClocks[i].result) {
+			j.Result = m.endClocks[i].result
+		}
 		if j.Finish.IsZero() && !e.At.IsZero() && !e.At.Before(j.Start) && (i >= len(m.endClocks) || !e.At.After(now)) {
 			j.Finish = e.At
 			if !j.Deadline.IsZero() && !v.Deadline.IsZero() && v.Deadline.Before(j.Deadline) && e.At.After(v.Deadline) {

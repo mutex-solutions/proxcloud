@@ -111,6 +111,59 @@ func (s *Store) VMs(ctx context.Context, project, id string, jobs bool) ([]VM, e
 	return out, err
 }
 
+// VMCounts are the VMs of a pool that still hold a slot.
+type VMCounts struct {
+	Starting int `json:"starting"`
+	Idle     int `json:"idle"`
+	Busy     int `json:"busy"`
+	Removing int `json:"removing"`
+}
+
+func (c VMCounts) Live() int { return c.Starting + c.Idle + c.Busy + c.Removing }
+
+// Counts reads the VMs of all given pools at once. The caller has checked the project of the pools.
+func (s *Store) Counts(ctx context.Context, pools ...Pool) (map[string]VMCounts, error) {
+	out := make(map[string]VMCounts, len(pools))
+	if len(pools) == 0 {
+		return out, nil
+	}
+	ids := make([]string, len(pools))
+	for i, p := range pools {
+		ids[i] = p.ID
+	}
+	var vms []struct {
+		PoolID string `json:"poolId"`
+		State  string `json:"state"`
+	}
+	if err := s.vms.Find(ctx, pgdoc.M{"poolId": pgdoc.M{"$in": ids}, "state": pgdoc.M{"$ne": Gone}}, &vms); err != nil {
+		return nil, err
+	}
+	for _, v := range vms {
+		c := out[v.PoolID]
+		switch v.State {
+		case Starting:
+			c.Starting++
+		case Idle:
+			c.Idle++
+		case Busy:
+			c.Busy++
+		default:
+			c.Removing++
+		}
+		out[v.PoolID] = c
+	}
+	return out, nil
+}
+
+// NoteShortage records whether the last pass found room for the pool.
+func (s *Store) NoteShortage(ctx context.Context, p Pool, why Shortage) error {
+	if p.Shortage == why {
+		return nil
+	}
+	_, err := s.Change(ctx, p.ProjectID, p.ID, func(current *Pool, _ int) error { current.Shortage = why; return nil })
+	return err
+}
+
 func (s *Store) locked(ctx context.Context, project, id string, fn func(context.Context, *Pool) error) error {
 	return s.db.WithTx(ctx, func(tc context.Context) error {
 		var p Pool
@@ -290,6 +343,7 @@ type Admission struct {
 	PoolLimit, SiteLimit, Effective int
 	ScaleSetID                      int64
 	Candidate                       Candidate
+	Shortage                        Shortage // why Effective is zero, when that is known
 	// VMQualified is the site's S-gate verdict for this provider and candidate.
 	// A published tag, GitHub proof, or adequate quota alone cannot set it.
 	VMQualified bool
@@ -316,7 +370,7 @@ func (s *Store) ReserveOne(ctx context.Context, project, id string, a Admission)
 				return err
 			}
 			if total >= int64(a.SiteLimit) {
-				return ErrBlocked
+				return Short(ShortSite, "the site's limit of runner VMs", nil)
 			}
 			n, err := s.live(tc, id)
 			if err != nil {
