@@ -861,7 +861,7 @@ The tag `proxcloud-services-gateway-v0.4.2` at `6fa5adee` published it. It retri
 the newer build of HAProxy 3.2.29, so `deploy/platform/upstream-holds.json` no longer needs the hold for that image.
 
 In `0.19.0-rc.1` through `0.19.1` and on `main` (`0.20.0-dev`), `tenantCharts.kubernetes` pins `proxmox-kamaji-cluster` `0.3.3` for new customer clusters and a new
-`pc-sandbox`. `pc-platform` stays on `0.2.1`. `capi`, `capi-tenant` and `platform` pin `proxcloud-platform` `0.1.10`
+`pc-sandbox`. `pc-platform` stays on `0.2.1`. In those releases `capi`, `capi-tenant` and `platform` pin `proxcloud-platform` `0.1.10`
 (`upgradeFrom` `0.1.2` to `0.1.5` and `0.1.9`). Both charts and `proxcloud-capmox` `v0.9.2-pc.5` were published from #1421.
 `images.clusterctl` pins the digest published from `proxcloud-clusterctl-v1.14.4-5` in those releases. Its Proxmox
 manifest names that same provider build. `main` pins `proxcloud-capmox` `v0.9.2-pc.6` and `proxcloud-clusterctl`
@@ -872,7 +872,11 @@ The three `0.19.0` BOMs, candidates included, pin the published `proxcloud-servi
 The registry and sandbox pins are those of `0.19.1` and `main` too. The sandbox chart carries gVisor 20261225.0, busybox 1.38 and pause 3.10.2. The holds for the three old versions are gone.
 
 The `0.19.1` BOM moves only `proxcloud-services-gateway`, to `0.5.2` (`upgradeFrom` as in `0.19.0`, plus `0.5.1`).
-The tag `proxcloud-services-gateway-v0.5.2` at `27d07d751` published it. It has HAProxy 3.2.31 and the configuration of `0.5.1`. `main` pins it too.
+The tag `proxcloud-services-gateway-v0.5.2` at `27d07d751` published it. It has HAProxy 3.2.31 and the configuration of `0.5.1`.
+
+`main` pins three newer charts, each published by its own tag: `proxcloud-services-gateway` `0.5.4` (`upgradeFrom` as in `0.19.1`, plus `0.5.2`),
+`proxcloud-platform` `0.1.11` for `capi`, `capi-tenant` and `platform` (`upgradeFrom` as in `0.19.1`, plus `0.1.10`), and
+`database-cluster` `0.8.0` as `tenantCharts.database`, which is record only. The hold for HAProxy 3.0.33 in the database chart is gone: `0.8.0` has 3.0.35.
 
 `make image` / `make push` build/push **only the API**. `make deploy` sets only
 `api.image.tag`; it does not roll matching frontend/sandbox images automatically.
@@ -3828,7 +3832,7 @@ image. `go test
   (`TestServicesGatewayMoveChangesOnlyTheConfig`, `services_gateway_test.go`). The test renders the gateway chart of
   every previous BOM and of this one, as published, and the chart in the tree with the values a run writes. Only the pods' image,
   the ConfigMap and its `checksum/config` annotation may differ, and from a chart before 0.3.3 also how a pod stops. The Services with the
-  site's address, the certificates and the issuers stay. From 0.4.2 to 0.5.1 only the config and checksum change, from 0.5.1 to 0.5.2 only the image:
+  site's address, the certificates and the issuers stay. From 0.4.2 to 0.5.1 only the config and checksum change, from 0.5.1 to 0.5.2 only the image, from 0.5.2 to 0.5.4 only the config and checksum:
   `rollsGateway` must still report a rollout. List a version in `upgradeFrom` of `services-gateway` only while this holds for it. Without the entry every
   platform of a release with that version is refused the move, also one without object storage.
 - **A third-party chart move was read (`TestThirdPartyMoveRenders`).** Every
@@ -3934,9 +3938,9 @@ with its pins, `Classify` lists the release record and the services gateway. The
 the release name and the gateway's version. Confirm with `upgrade <name> to 0.19.1`. `0.19.1-dev` is not an upgrade target. `TestUpgradeRollsNoMachine` compared all twelve allowed
 pairs without a machine roll.
 
-`main` (`0.20.0-dev`) keeps 57 previous BOMs and pins Kamaji 26.12.5-edge. From `0.19.1` to a release with `main`'s
-pins, `Classify` lists only the release record and the chart rows `workload/kamaji-crds` and `workload/kamaji`.
-From `0.19.0` or either candidate it also lists `workload/services-gateway`. From `0.17.x` and `0.18.x` the Kamaji
+`main` (`0.20.0-dev`) keeps 57 previous BOMs and pins Kamaji 26.12.5-edge. From `0.19.x` to a release with `main`'s
+pins, `Classify` lists the release record, `images.clusterctl`, `images.capmox`, `tenantCharts.database`, the three `proxcloud-platform`
+rows, `workload/kamaji-crds`, `workload/kamaji` and `workload/services-gateway`. From `0.17.x` and `0.18.x` the Kamaji
 pair takes the place of the `kamaji.image.pullPolicy` row. None of the thirteen allowed pairs replaces a machine.
 
 The final `v0.19.0` keeps 55 previous BOMs (#1526). Eleven allow a direct upgrade. From `0.19.0-rc.1` or

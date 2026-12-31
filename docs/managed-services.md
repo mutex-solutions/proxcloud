@@ -4665,6 +4665,17 @@ restart in wave 2 as above. In either case, where object storage runs, wave 3 re
 New requests can fail for some seconds (1.8 to 17 seconds in earlier upgrades). The old pod has 295 seconds to finish its
 uploads and downloads after it stops taking new connections. The client must repeat any transfer still open then.
 
+**To a release with the pins of `main` (0.20.0-dev), from 0.19.x.** These changes come beside those of Kamaji and the Proxmox provider:
+
+- **Object storage**, where it runs: gateway 0.5.4 replaces both gateway pods one at a time, because its configuration changes; HAProxy stays at
+  3.2.31. New requests can fail for some seconds (1.8 to 17 seconds in earlier upgrades), and a pod has 295 seconds to finish open transfers.
+  The client must repeat any that are cut. The new gateway logs each customer request for the
+  [usage preview](managed-object-storage.md#request-and-egress-metering-preview). `spec.objectStore.meterEventHeader` can be set from then on.
+- **Databases:** nothing restarts. New databases get chart 0.8.0. An existing one keeps its chart until you move it with
+  [`bump-chart`](managed-dbaas.md#chart-pin--platform-update), and only then gets what the new chart brings.
+- **Platform chart 0.1.11** gives the Databases provider the right to read a Node, for the check of
+  [MariaDB plugins](managed-dbaas.md#mariadb-startup-plugins). Nothing restarts for it.
+
 **To 0.19.1, with services gateway 0.5.2.** Upgrading the portal alone leaves the platform on its own charts. From 0.19.0 or
 either of its candidates, and with unchanged settings, the platform upgrade changes the release record and, where object
 storage runs, the gateway: wave 3 replaces its two pods one after the other, for the newer HAProxy alone. New requests can
@@ -4869,10 +4880,10 @@ lists every difference. The upgrade is allowed when every difference is one of t
 | `release` | record only | Nothing is synced. The record and the label `proxcloud.io/bom-release` of the platform's objects name the new release. Whatever else the plan holds, stages 7 and 9 raise the memory limit of the Cluster API providers for Proxmox and for Kamaji to 512 MiB where it is lower, which [restarts them once](#two-controllers-that-restart-once) |
 | `tenantCharts.kubernetes`, `tenantCharts.database` | record only | Stage 10 writes the chart on the two providers. New tenant clusters and databases get it; an existing one keeps its chart until its own chart upgrade. Adding instances to a PostgreSQL or FerretDB database, or turning its backups on, can move it to this chart too ([managed-dbaas.md](managed-dbaas.md#chart-pin--platform-update)) |
 | seed `capi`, platform cluster `capi-tenant` (chart `proxcloud-platform`) | chart | The Application moves to the new chart version. ArgoCD syncs, and runs the clusterctl hook again, only when the new chart renders an object differently; the hook then finds every provider at its version and changes nothing |
-| platform cluster `platform` (chart `proxcloud-platform`) | chart | The Application moves to the new chart version. ArgoCD syncs what the new chart renders differently of provider RBAC, tenant AppProjects and the MetalLB pool. To 0.1.5 (the 0.17.0 BOM) it renders the same objects: the machines that answer for the load balancer addresses are named by a later run ([Which machines answer for the addresses](#which-machines-answer-for-the-addresses)). To 0.1.9 (the 0.18.0 BOM) it gives the Databases provider rights to delete pods, change or delete volume claims, create MariaDB connections and delete the operator object of a PostgreSQL or MariaDB database |
+| platform cluster `platform` (chart `proxcloud-platform`) | chart | The Application moves to the new chart version. ArgoCD syncs what the new chart renders differently of provider RBAC, tenant AppProjects and the MetalLB pool. To 0.1.5 (the 0.17.0 BOM) it renders the same objects: the machines that answer for the load balancer addresses are named by a later run ([Which machines answer for the addresses](#which-machines-answer-for-the-addresses)). To 0.1.9 (the 0.18.0 BOM) it gives the Databases provider rights to delete pods, change or delete volume claims, create MariaDB connections and delete the operator object of a PostgreSQL or MariaDB database. To 0.1.11 it gives that provider the right to read a Node |
 | platform cluster `kamaji.image.pullPolicy` | chart | In wave 3, ArgoCD replaces the Kamaji controller pod once. With `IfNotPresent` it uses the pinned image on the node and contacts Docker Hub only if the image is missing. This change restarts no tenant API server, node, database or object store. When the Kamaji chart version changes too, the plan has only the `kamaji` row |
 | platform cluster `etcd.cpu` | chart | No component moves: from the BOM that first names a cluster chart whose control planes request CPU (that of 0.18.0) the customers' etcd requests it too, and its members are replaced for it ([Three members of etcd](#three-members-of-etcd)). A BOM that moves the chart of `kamaji-etcd` as well has only that row |
-| platform cluster `services-gateway` | chart | Only where a run has begun to install object storage. To 0.5.1 or 0.5.2 the gateway replaces its two pods one at a time ([what stops](#what-stops-and-for-how-long)). The address and certificate stay |
+| platform cluster `services-gateway` | chart | Only where a run has begun to install object storage. To 0.5.1, 0.5.2 or 0.5.4 the gateway replaces its two pods one at a time ([what stops](#what-stops-and-for-how-long)). The address and certificate stay |
 | platform cluster `registry` | chart | Only where a run has begun to install the registry. To 0.2.0 its single pod restarts. Retry pushes and pulls once it is back. The volume stays |
 | `sandbox` on the platform or a separate cluster | chart | Only where sandboxes are built. From 0.2.7 to 0.3.0 the node setup, telemetry and template prepull pods restart. The proxy stays up |
 | platform cluster `objectstore.tmpDir` | chart | No component moves: from the BOM that first gives the two object stores a place for temporary files (that of 0.18.0) their pods have the variable `TMPDIR`, and both are replaced once for it ([The size of a large bucket](managed-object-storage.md#the-size-of-a-large-bucket)). In the plan only where a run has begun to install the stores, not where this apply is the first to ask for them |
@@ -5445,11 +5456,11 @@ The stable `v0.19.0` (2026-12-29) has the pins of both candidates. It accepts di
 [Upgrade the portal first](releases/v0.19.0.md#upgrade), then each installation.
 Confirm with `upgrade <name> to 0.19.0`. With unchanged settings no machine is replaced. From either candidate
 only the release record changes: no customer workload restarts for it. The platform cluster stays on chart 0.2.1.
-`main` (`0.20.0-dev`) pins Kamaji 26.12.5-edge and services gateway 0.5.2. From `0.19.0` or either candidate, a
-release with `main`'s pins changes the release record, `images.capmox` (the [Proxmox provider](#the-provider-image)
-restarts with `v0.9.2-pc.6`) and the `kamaji-crds` and `kamaji` charts
-([Third-party chart moves](#third-party-chart-moves)) and the gateway. From `0.19.1` only the release record,
-`images.capmox` and the Kamaji chart pair change.
+`main` (`0.20.0-dev`) pins Kamaji 26.12.5-edge, services gateway 0.5.4, platform chart 0.1.11 and database chart 0.8.0. From
+`0.19.0`, either candidate or `0.19.1`, a release with `main`'s pins changes the release record, `images.clusterctl`, `images.capmox`
+(the [Proxmox provider](#the-provider-image) restarts with `v0.9.2-pc.6`), the `kamaji-crds` and `kamaji` charts
+([Third-party chart moves](#third-party-chart-moves)), the gateway, the three parts of the platform chart and the record of the database
+chart. No machine is replaced. [What stops](#what-stops-and-for-how-long).
 From all three 0.18 BOMs the gateway moves to 0.5.1, the registry to 0.2.0 and the sandbox chart to 0.3.0
 [where installed](#what-stops-and-for-how-long).
 From all three the plan includes both `images.clusterctl` and `images.capmox`. Only the latter restarts the

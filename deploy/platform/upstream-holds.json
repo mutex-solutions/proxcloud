@@ -91,8 +91,6 @@
     {"component": "postgresql", "pinned": "18.7-standard-trixie", "since": "2026-12-28", "until": "2027-01-24",
      "why": "the 18.7-standard-trixie image was rebuilt under the same tag today with 0 CRITICAL and 0 HIGH; there is no newer version on its line, only a new digest of the same tag. The image is pinned by digest through the database chart, so a digest refresh rides a database-chart version and needs a lab drill first"},
     {"component": "postgresql", "pinned": "15.20-standard-trixie", "since": "2026-12-28", "until": "2027-01-24",
-     "why": "the 15.20-standard-trixie image was rebuilt under the same tag today with 0 CRITICAL and 0 HIGH; there is no newer version on its line, only a new digest of the same tag. The image is pinned by digest through the database chart, so a digest refresh rides a database-chart version and needs a lab drill first"},
-    {"component": "haproxy-databases", "pinned": "3.0.33-alpine", "since": "2026-12-29", "until": "2027-01-26",
-     "why": "3.0.34 and 3.0.35 repair QUIC, HTTP, HTTP/2, FastCGI, Lua, cache, compression, OCSP requests and the statistics page, and this proxy uses none of them: it passes MariaDB's TCP connections on, with plain TCP checks and DNS over UDP. (The number decoder in the DNS code changed too, by upstream's own note without an effect.) The HIGH in the image, CVE-2026-124747 in BusyBox's wget, is in the 3.0.35 image too, and the container starts HAProxy alone, never wget. The image is pinned through the database chart, and a new one restarts the proxies and cuts open connections, so it moves with the next version of that chart"}
+     "why": "the 15.20-standard-trixie image was rebuilt under the same tag today with 0 CRITICAL and 0 HIGH; there is no newer version on its line, only a new digest of the same tag. The image is pinned by digest through the database chart, so a digest refresh rides a database-chart version and needs a lab drill first"}
   ]
 }

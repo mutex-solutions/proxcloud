@@ -677,6 +677,10 @@ func TestProviderBodiesAreReadByTheProviders(t *testing.T) {
 			!reflect.DeepEqual(dc.Engines["postgresql"].Replicas, []int{1, 3}) || db.AttachToNewProjects() || dc.ChartVersion != b.TenantCharts.Database.Version {
 			t.Errorf("database provider (%d dbaas nodes): %+v (validate %v)", len(site.nodes), dc, dc.Validate())
 		}
+		// What the forms offer follows the chart this release pins.
+		if !dbaas.SupportsQueryStatistics(dbaas.EnginePostgreSQL, "18", dc.ChartVersion) || len(dc.MariaDBPluginChoices(dbaas.EngineMariaDB, "11.8")) == 0 {
+			t.Errorf("database chart %s offers no query statistics or no MariaDB plugins", dc.ChartVersion)
+		}
 		if dc.ZoneKey != site.zoneKey || dc.AntiAffinity != site.antiAffinity || dc.Machines != site.machines || dc.PlacementLimit("0.5.3") != site.most || dc.PlacementLimit("0.6.2") != 0 {
 			t.Errorf("%d machines on %v: placement %q, %q, %d machines, at most %d", site.machines, site.nodes, dc.ZoneKey, dc.AntiAffinity, dc.Machines, dc.PlacementLimit("0.5.3"))
 		}
