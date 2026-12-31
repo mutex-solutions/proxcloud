@@ -49,7 +49,9 @@ every ACL path under them and for `Sys.Audit` on `/access`, which these grants n
 retired and the warning below came at every sync (lab finding F60). When the warning names a SERVER or VOLUME row
 now, a guest still holds that row's VMID and the token does not see it in the project pool; the text names the path
 (`/pool/<pool>` when the token lost `VM.Audit` on the project pool, else `/vms/<id>`).
-[vm-inventory-safety.md](vm-inventory-safety.md) has the rule and the repair. Do not add a `/vms` ACL or remove a
+[vm-inventory-safety.md](vm-inventory-safety.md) has the rule and the repair. The cleanup of server seed CDs uses the
+same answer and needs none of these rights either
+([server-seed-safety.md](server-seed-safety.md#proof-with-the-default-grants)). Do not add a `/vms` ACL or remove a
 fence row for it.
 
 If a sync warns **provider visibility unverified / cached inventory preserved** for a NETWORK row:
@@ -134,7 +136,7 @@ this page is there. Both are open by default. Read in the code of Proxmox VE, no
 | `SDN.Allocate`, `SDN.Audit` | vnets, subnets, per-project EVPN zones, SDN apply |
 | `SDN.Use` | attach NICs to vnets and public bridges |
 | `Datastore.AllocateSpace`, `Datastore.Audit` | VM disks and volumes, storage listing |
-| `Datastore.AllocateTemplate` | upload a server's seed CD and customer images. Seed cleanup requires the upload journal and a complete inventory from the portal token or a separate reader. If the portal cannot see every VM, use the separate reader. After the grace period, this grant allows overwriting an unused CD with an empty one. Physical deletion needs `Datastore.Allocate` on the seed store alone, next to the existing roles on that path (a child ACL replaces parent roles). Never grant it cluster-wide just for cleanup. See [server-seed-safety.md](server-seed-safety.md). |
+| `Datastore.AllocateTemplate` | upload a server's seed CD and customer images. Seed cleanup works with the grants on this page; a separate inventory reader is optional. After the grace period, this grant allows overwriting an unused CD with an empty one. Physical deletion needs `Datastore.Allocate` on the seed store alone, next to the existing roles on that path (a child ACL replaces parent roles). Never grant it cluster-wide just for cleanup. See [server-seed-safety.md](server-seed-safety.md). |
 | `Mapping.Audit`, `Mapping.Use` | GPU PCI mappings. Without them every create of a GPU server answers `409` "GPU model … is not set up correctly on this site", and the API log has the reason (`backend request failed`) |
 
 An existing site adds the two newest with `pveum role modify ProxCloudPlatform --append 1 --privs "VM.GuestAgent.Unrestricted Datastore.AllocateTemplate"`. Without them Test connection warns, and the two actions answer 409 and name the missing privilege. `VM.Backup` is added the same way; without it the backup actions answer 409 naming it, before a running server is stopped. For image import grant `pveum acl modify /storage/<importStorage> --roles PVEDatastoreAdmin --users proxcloud@pve --tokens 'proxcloud@pve!platform' --propagate 0`.

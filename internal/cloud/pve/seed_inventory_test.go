@@ -19,6 +19,8 @@ func seedInventoryFake(t *testing.T, mode string) (*Client, *SeedArtifact, func(
 	reply := func(w http.ResponseWriter, v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
 	mux := http.NewServeMux()
 	mode, standalone := strings.CutPrefix(mode, "standalone-")
+	// The rights docs/proxmox-permissions.md gives the portal token: nothing on /access and /vms.
+	mode, defaults := strings.CutPrefix(mode, "default-")
 	mux.HandleFunc("/api2/json/access/permissions", func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Query().Get("path")
 		priv := "VM.Audit"
@@ -41,9 +43,28 @@ func seedInventoryFake(t *testing.T, mode string) (*Client, *SeedArtifact, func(
 		if mode == "invalid" && p == "/vms/7" {
 			out[priv] = 2
 		}
+		if defaults && (p == "/access" || p == "/vms" || mode == "no-pool" && p == "/pool/pc-p") {
+			out = map[string]int{}
+		}
 		reply(w, map[string]any{p: out})
 	})
+	// It answers from the whole guest list, also for a guest the token cannot see.
+	mux.HandleFunc("/api2/json/cluster/nextid", func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("vmid")
+		switch {
+		case mode == "no-answer":
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		case mode == "held" || id == "7":
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": nil, "errors": map[string]string{"vmid": "VM " + id + " already exists"}})
+		default:
+			reply(w, id)
+		}
+	})
 	mux.HandleFunc("/api2/json/access/acl", func(w http.ResponseWriter, r *http.Request) {
+		if defaults {
+			t.Error("the ACL tree is not complete for this token")
+		}
 		acls := []ACLEntry{
 			{Path: "/pool/hidden", Type: "token", UGID: "reader@pve!read", RoleID: "NoAccess", Propagate: 1},
 			{Path: "/storage/iso", Type: "user", UGID: "reader@pve", RoleID: "PVEAuditor"},
@@ -202,11 +223,45 @@ func TestSeedReferencesFailClosed(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			c, a, done := seedInventoryFake(t, mode)
 			defer done()
-			err := c.SeedReferences(context.Background(), c, a)
+			err := c.SeedReferences(context.Background(), c, a, "")
 			if (err == nil) != (mode == "clear" || mode == "exact") {
 				t.Fatalf("seed scan: %v", err)
 			}
 		})
+	}
+}
+
+// With the documented grants the portal token sees its own pools only. The number of the CD's VM, which Proxmox checks
+// against every guest, and the guests the token sees decide.
+func TestSeedReferencesWithTheDefaultGrants(t *testing.T) {
+	for _, tc := range []struct{ mode, server, pool, want string }{
+		{"clear", "8", "pc-p", ""},
+		{"clear", "7", "pc-p", ""}, // the number went to another server, which the token reads
+		{"clear", "8", "", "Sys.Audit on /access"},
+		{"clear", "", "pc-p", "number is unavailable"},
+		{"held", "8", "pc-p", "cannot see holds the VM number"},
+		{"no-answer", "8", "pc-p", "cannot read whether the VM number is free"},
+		{"no-pool", "8", "pc-p", "VM.Audit on /pool/pc-p"},
+		{"owner", "8", "pc-p", "still present"},
+		{"owner", "7", "pc-p", "still present"},
+		{"current", "8", "pc-p", "remains referenced"},
+		{"pending", "8", "pc-p", "remains referenced"},
+		{"snapshot", "8", "pc-p", "remains referenced"},
+		{"403", "8", "pc-p", "request failed"},
+		{"migrate", "8", "pc-p", "busy guest"},
+		{"cfglock", "8", "pc-p", "busy guest"},
+		{"changed-size", "8", "pc-p", "does not match the upload"},
+	} {
+		for _, site := range []string{"", "standalone-"} {
+			t.Run(site+tc.mode+"-"+tc.server+"-"+tc.pool, func(t *testing.T) {
+				c, a, done := seedInventoryFake(t, site+"default-"+tc.mode)
+				defer done()
+				a.ServerID = tc.server
+				if err := c.SeedReferences(t.Context(), c, a, tc.pool); (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("seed scan: %v, want %q", err, tc.want)
+				}
+			})
+		}
 	}
 }
 
@@ -229,7 +284,7 @@ func TestStandaloneSeedReferences(t *testing.T) {
 			if mode == "wrong-node" {
 				a.Node = "n2"
 			}
-			if err := c.SeedReferences(context.Background(), c, a); (err == nil) != (mode == "clear") {
+			if err := c.SeedReferences(context.Background(), c, a, ""); (err == nil) != (mode == "clear") {
 				t.Fatalf("standalone scan: %v", err)
 			}
 		})

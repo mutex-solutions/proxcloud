@@ -724,6 +724,9 @@ func (s *Service) SweepSeedVolumes(ctx context.Context, candidates []SeedArtifac
 			empty    bool
 		}
 		var ready []removal
+		// Many CDs, one look at the guests: each is judged by the same reads, and
+		// those to be removed by fresh ones below.
+		pass := WithPassReads(ctx)
 		for _, candidate := range candidates {
 			a, err := s.SeedArtifacts.artifact(ctx, s.ServiceID, candidate.Volume)
 			if err != nil {
@@ -732,7 +735,7 @@ func (s *Service) SweepSeedVolumes(ctx context.Context, candidates []SeedArtifac
 			done := a.State == "deleted" || a.State == "emptied"
 			if !done {
 				// A known veto holds only this CD. A failed read stops the batch.
-				if err := s.checkSeedVolume(ctx, a); err != nil {
+				if err := s.checkSeedVolume(pass, a); err != nil {
 					if retire != nil && errors.Is(err, ErrSeedCleanupPending) {
 						continue
 					}
@@ -760,8 +763,9 @@ func (s *Service) SweepSeedVolumes(ctx context.Context, candidates []SeedArtifac
 			}
 		}
 		// Complete all fresh checks before the first DELETE or overwrite.
+		pass = WithPassReads(ctx)
 		for _, r := range ready {
-			if err := s.checkSeedReferences(ctx, r.artifact); err != nil {
+			if err := s.checkSeedReferences(pass, r.artifact); err != nil {
 				return err
 			}
 		}
@@ -790,7 +794,11 @@ func (s *Service) SweepSeedVolumes(ctx context.Context, candidates []SeedArtifac
 
 func (s *Service) checkSeedReferences(ctx context.Context, a *SeedArtifact) error {
 	// Never retry a failing configured reader with a different view.
-	err := cmp.Or(s.SeedReader, s.C).SeedReferences(ctx, s.C, a)
+	reader, pool := s.SeedReader, ""
+	if reader == nil {
+		reader, pool = s.C, s.PoolFor(a.ProjectID)
+	}
+	err := reader.SeedReferences(ctx, s.C, a, pool)
 	if err == nil {
 		return nil
 	}
@@ -800,7 +808,11 @@ func (s *Service) checkSeedReferences(ctx context.Context, a *SeedArtifact) erro
 	if _, ok := err.(seedVeto); ok {
 		return s.SeedArtifacts.deferRemoval(ctx, a, err.Error(), nil)
 	}
-	return errors.Join(err, s.SeedArtifacts.status(ctx, a, "cleanup-pending", err.Error(), nil))
+	var since *time.Time
+	if errors.Is(err, errSeedBusy) {
+		since = a.NoRefsAt
+	}
+	return errors.Join(err, s.SeedArtifacts.status(ctx, a, "cleanup-pending", err.Error(), since))
 }
 
 func (s *Service) checkSeedVolume(ctx context.Context, a *SeedArtifact) error {

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"net/url"
@@ -21,8 +22,8 @@ import (
 // seedRead is deliberately GET-only. A credential's identity is never returned
 // in reference evidence or a cleanup report.
 func (c *Client) seedRead(ctx context.Context, p string, q url.Values, out any) error {
-	var raw json.RawMessage
-	if err := c.get(ctx, p, q, &raw); err != nil {
+	raw, err := c.passGet(ctx, p, q)
+	if err != nil {
 		return fmt.Errorf("seed inventory request failed (%s)", p)
 	}
 	if len(raw) == 0 || string(raw) == "null" {
@@ -59,11 +60,20 @@ func (c *Client) seedPermissions(ctx context.Context, p string) (map[string]any,
 	return perms[p], nil
 }
 
+// seedGrantError: the token answered, and it lacks a right. A failed read is another error.
+type seedGrantError struct{ path, priv string }
+
+func (e *seedGrantError) Error() string {
+	return fmt.Sprintf("cannot verify %s on %s; docs/server-seed-safety.md lists the grants of the portal token and of a separate inventory reader", e.priv, e.path)
+}
+
 func (c *Client) seedPermission(ctx context.Context, p, priv string, propagate bool) error {
 	perms, err := c.seedPermissions(ctx, p)
-	v, ok := perms[priv]
-	if err != nil || !ok || (propagate && !privilegeFlag(v)) {
-		return fmt.Errorf("cannot verify %s on %s; grant the inventory user and token Sys.Audit on / and /access, and propagate Sys.Audit on /nodes, VM.Audit on /vms and /pool, and Datastore.Audit on /storage, including child ACLs", priv, p)
+	if err != nil {
+		return err
+	}
+	if v, ok := perms[priv]; !ok || (propagate && !privilegeFlag(v)) {
+		return &seedGrantError{p, priv}
 	}
 	return nil
 }
@@ -157,6 +167,35 @@ func (v seedVeto) Error() string { return string(v) }
 
 const seedInUse seedVeto = "seed remains referenced by a guest or its original VM is still present"
 
+// errSeedBusy: a guest was being changed, so this scan proves nothing. It is no evidence of a reference either: the
+// first observation stands, or a site with a nightly backup would start the grace again every night.
+var errSeedBusy = errors.New("seed inventory has a busy guest")
+
+// seedNumberFree is what the portal token can prove where the documented grants hide the guests outside its pools. A
+// CD's random name is only ever given to the VM the portal made it for, and what the portal clones, restores or turns
+// into a template from that VM stays in the project's pool. So the token must see that pool, and no guest it cannot see
+// may hold the VM's number, which Proxmox answers from the whole guest list. The scan itself covers the guests it sees.
+func (c *Client) seedNumberFree(ctx context.Context, a *SeedArtifact, pool string, seen []ClusterResource) error {
+	if err := c.seedPermission(ctx, "/pool/"+pool, "VM.Audit", true); err != nil {
+		return err
+	}
+	id, err := strconv.Atoi(a.ServerID)
+	if err != nil || id <= 0 {
+		return seedVeto("original seed VM number is unavailable")
+	}
+	if slices.ContainsFunc(seen, func(r ClusterResource) bool { return r.VMID == id }) {
+		return nil
+	}
+	free, err := c.VMIDFree(ctx, id)
+	if err != nil {
+		return fmt.Errorf("seed inventory cannot read whether the VM number is free")
+	}
+	if !free {
+		return seedVeto("a guest that the portal token cannot see holds the VM number of the seed")
+	}
+	return nil
+}
+
 func (c *Client) seedISO(ctx context.Context, a *SeedArtifact, store string) (StorageContent, error) {
 	var file StorageContent
 	files, err := c.StorageContents(ctx, a.Node, store, "iso", 0)
@@ -183,13 +222,17 @@ func (c *Client) seedISO(ctx context.Context, a *SeedArtifact, store string) (St
 // reader failure makes absence unproven. All matching basenames veto even on
 // another store: conservative alias handling covers the same NFS export or
 // CephFS subdirectory registered under multiple storage IDs, without DNS/SSRF.
-func (c *Client) SeedReferences(ctx context.Context, owner *Client, a *SeedArtifact) error {
+// pool is the project's pool when c is the portal's own token: without the right to see every guest, seedNumberFree is
+// the proof. A separate reader (pool "") must see them all.
+func (c *Client) SeedReferences(ctx context.Context, owner *Client, a *SeedArtifact, pool string) error {
 	store, name, _, _, ok := ownedSeedVolume(a.Volume)
 	if !ok {
 		return fmt.Errorf("invalid owned seed volume")
 	}
 	before, err := c.proveSeedVisibility(ctx)
-	if err != nil {
+	var missing *seedGrantError
+	ownView := pool != "" && errors.As(err, &missing)
+	if err != nil && !ownView {
 		return err
 	}
 	cluster, err := c.seedClusterIdentity(ctx, a.Node)
@@ -241,8 +284,11 @@ func (c *Client) SeedReferences(ctx context.Context, owner *Client, a *SeedArtif
 	}
 	start := manifest(vms)
 	for _, vm := range vms {
-		if vm.VMID <= 0 || vm.Node == "" || vm.Lock != "" {
-			return fmt.Errorf("seed inventory includes an unknown or busy guest")
+		if vm.VMID <= 0 || vm.Node == "" {
+			return fmt.Errorf("seed inventory includes an unknown guest")
+		}
+		if vm.Lock != "" {
+			return errSeedBusy
 		}
 		if vm.Type != "qemu" {
 			return fmt.Errorf("seed inventory cannot prove references of guest type %s", vm.Type)
@@ -260,7 +306,7 @@ func (c *Client) SeedReferences(ctx context.Context, owner *Client, a *SeedArtif
 				return fmt.Errorf("seed inventory has an empty guest config")
 			}
 			if lock, ok := cfg["lock"]; ok && lock != nil && lock != "" {
-				return fmt.Errorf("seed inventory guest config is locked")
+				return errSeedBusy
 			}
 			if seedMentions(cfg, name) {
 				return seedInUse
@@ -290,7 +336,7 @@ func (c *Client) SeedReferences(ctx context.Context, owner *Client, a *SeedArtif
 		}
 		for _, sn := range snaps {
 			if sn.Lock != "" || sn.SnapState != "" {
-				return fmt.Errorf("seed inventory snapshot is busy")
+				return errSeedBusy
 			}
 			if sn.Name == "current" {
 				continue
@@ -298,15 +344,15 @@ func (c *Client) SeedReferences(ctx context.Context, owner *Client, a *SeedArtif
 			if sn.Name == "" {
 				return fmt.Errorf("seed inventory has an unnamed snapshot")
 			}
-			cfg, err := c.SnapshotConfig(ctx, vm.Node, vm.VMID, sn.Name)
-			if err != nil {
-				return fmt.Errorf("seed inventory could not read a snapshot config")
+			var cfg VMConfig
+			if err := c.seedRead(ctx, base+"/snapshot/"+url.PathEscape(sn.Name)+"/config", nil, &cfg); err != nil {
+				return err
 			}
 			if len(cfg) == 0 {
 				return fmt.Errorf("seed inventory has an empty snapshot config")
 			}
 			if cfg.Str("lock") != "" || cfg.Str("snapstate") != "" {
-				return fmt.Errorf("seed inventory snapshot config is busy")
+				return errSeedBusy
 			}
 			if seedMentions(map[string]any(cfg), name) {
 				return seedInUse
@@ -318,7 +364,10 @@ func (c *Client) SeedReferences(ctx context.Context, owner *Client, a *SeedArtif
 		return err
 	}
 	if manifest(end) != start {
-		return fmt.Errorf("guest inventory changed during seed reference scan")
+		return errSeedBusy
+	}
+	if ownView {
+		return c.seedNumberFree(ctx, a, pool, end)
 	}
 	after, err := c.proveSeedVisibility(ctx)
 	if err != nil {
@@ -420,10 +469,10 @@ func (c *Client) seedClusterIdentity(ctx context.Context, node string) (string, 
 	return hex.EncodeToString(h[:]), nil
 }
 
-// StandaloneCandidate lets the full UUID scan decide after VMID reuse, even
-// within the same project. The cache can skip work, never authorize removal.
-func (a SeedArtifact) StandaloneCandidate(row *cloud.CloudResource) bool {
-	return strings.HasPrefix(a.Cluster, standaloneSeedPrefix) && a.VMUUID != "" &&
+// GoneCandidate lets the UUID scan decide after VMID reuse, even within the
+// same project. The cache can skip work, never authorize removal.
+func (a SeedArtifact) GoneCandidate(row *cloud.CloudResource) bool {
+	return a.Cluster != "" && a.VMUUID != "" &&
 		(row == nil || !strings.EqualFold(vmRowUUID(row), a.VMUUID))
 }
 
