@@ -104,6 +104,20 @@ You can browse, read, create, change and delete secrets under `secret/`. Other m
 
 The OpenBao Agent signs in with the `approle` method at `mount_path = "auth/approle"` and can use only the paths and capabilities of its login. Its token ends after at most five minutes, and the Agent signs in again by itself. Set `remove_secret_id_file_after_reading = false` if the file with the SecretID is mounted read-only.
 
+### Sign in from the command line
+
+If your operator has turned on sign-in, you need no token from the console. With the same rights as for a CLI token, set the address and the namespace from **Connect** and sign in with your own account in the browser:
+
+```sh
+export BAO_ADDR=https://vault.example.net
+export BAO_NAMESPACE=p-0123456789abcdef01234567-0123456789abcdef01234567
+export BAO_TOKEN_PATH="$XDG_RUNTIME_DIR/bao-token"
+bao login -method=oidc > /dev/null               # reads only
+bao login -method=oidc role=writer > /dev/null   # instead, if you may write and need to
+```
+
+The command opens the browser and waits at `http://localhost:8250`, so the browser must run on the same computer. Where it cannot, paste a CLI token. A token from a sign-in lasts at most one hour and never administers Vault. It appears under **Native sessions**; end it yourself with `bao token revoke -self`. If the sign-in answers `404`, ask your operator: it is probably not turned on.
+
 ## Grant a workload access
 
 In **Application logins**, choose **List application logins**. The list shows names, grant targets, generated policies, states and expiry, not passwords or SecretIDs. Vault administrators can inspect and revoke logins even when creation is unavailable. A new grant also requires Vault read and project cloud API access, a verified workload endpoint, and permission to issue new logins in this location. If the API cannot confirm those conditions, the console offers no create action.

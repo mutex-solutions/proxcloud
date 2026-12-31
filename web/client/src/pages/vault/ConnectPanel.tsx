@@ -43,6 +43,7 @@ export BAO_NAMESPACE=${c.namespace}
 export BAO_TOKEN_PATH="$XDG_RUNTIME_DIR/bao-token"
 bao login > /dev/null
 bao kv list -mount=${c.kvMount}`}</pre>
+    <p className="text-sm">If your operator has turned on sign-in, run <code>bao login -method=oidc &gt; /dev/null</code> instead of pasting a token{info.canWrite && <>, with <code>role=writer</code> to write</>}. See <Link className="underline" to="/docs/guides/vault#sign-in-from-the-command-line">signing in from the command line</Link>.</p>
     {issued ? <OnceOnlyToken issued={issued} dismiss={dismiss} /> : <fieldset disabled={busy} className="space-y-3">
       {info.canWrite && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={write} onChange={e => setWrite(e.target.checked)} />The token may also write</label>}
       <Button onClick={() => void run(client => client.cliToken(info, write), setIssued)}>Get a CLI token</Button>

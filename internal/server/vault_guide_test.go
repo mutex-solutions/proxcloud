@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 )
 
 // guideBlocks are the fenced examples of the customer guide by language,
@@ -186,5 +188,20 @@ func TestVaultGuideSamples(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A customer learns the sign-in of the command line from the guide and from
+// Connect, with the role that the portal accepts for writing.
+func TestVaultGuideSignIn(t *testing.T) {
+	_, blocks := guideBlocks(t)
+	panel, err := os.ReadFile("../../web/client/src/pages/vault/ConnectPanel.tsx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"guide": strings.Join(blocks["sh"], ""), "Connect": string(panel)} {
+		if !strings.Contains(text, "bao login -method=oidc") || !strings.Contains(text, "role="+vault.SignInWriter) {
+			t.Error("no sign-in of the command line in", name)
+		}
 	}
 }
