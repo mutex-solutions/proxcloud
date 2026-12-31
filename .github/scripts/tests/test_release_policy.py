@@ -1348,11 +1348,11 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertIs(defaults["jobs"]["debug_triggers"], False)
 
     def test_managed_chart_versions_stay_independent(self):
-        self.assertEqual(read_yaml("deploy/charts/database-cluster/Chart.yaml")["version"], "0.7.4")
-        self.assertEqual(read_yaml("deploy/charts/proxmox-kamaji-cluster/Chart.yaml")["version"], "0.3.4")
-        self.assertEqual(read_yaml("deploy/charts/proxcloud-sandbox/Chart.yaml")["version"], "0.3.0")
-        self.assertEqual(read_yaml("deploy/charts/proxcloud-services-gateway/Chart.yaml")["version"], "0.5.2")
-        self.assertEqual(read_yaml("deploy/charts/proxcloud-registry/Chart.yaml")["version"], "0.2.0")
+        self.assertEqual(read_yaml("deploy/charts/database-cluster/Chart.yaml")["version"], "0.7.6")
+        self.assertEqual(read_yaml("deploy/charts/proxmox-kamaji-cluster/Chart.yaml")["version"], "0.3.5")
+        self.assertEqual(read_yaml("deploy/charts/proxcloud-sandbox/Chart.yaml")["version"], "0.3.1")
+        self.assertEqual(read_yaml("deploy/charts/proxcloud-services-gateway/Chart.yaml")["version"], "0.5.4")
+        self.assertEqual(read_yaml("deploy/charts/proxcloud-registry/Chart.yaml")["version"], "0.3.0")
 
     def test_charts_readme_names_the_source_versions(self):
         # deploy/charts/README.md's "current source versions" sentence is the operator's reading of Chart.yaml.
@@ -1360,7 +1360,8 @@ class ReleaseContractTests(unittest.TestCase):
         sentence = readme[readme.index("The current source versions are"):][:200]
         for name, chart in [("database", "database-cluster"), ("Kubernetes", "proxmox-kamaji-cluster"),
                             ("platform", "proxcloud-platform"), ("sandbox", "proxcloud-sandbox"),
-                            ("services gateway", "proxcloud-services-gateway"), ("registry", "proxcloud-registry")]:
+                            ("services gateway", "proxcloud-services-gateway"), ("registry", "proxcloud-registry"),
+                            ("Vault", "proxcloud-vault"), ("Ironic", "proxcloud-ironic")]:
             version = read_yaml(f"deploy/charts/{chart}/Chart.yaml")["version"]
             self.assertIn(f"{name} `{version}`", sentence)
 

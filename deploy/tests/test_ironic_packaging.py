@@ -41,6 +41,7 @@ class IronicPackagingTest(unittest.TestCase):
         self.assertNotIn('proxcloud-ironic', str(app_chart.get('dependencies', [])))
 
     def test_compose_isolation_and_start_order(self):
+        source = yaml.safe_load((ROOT / COMPOSE).read_text())['services']
         rendered = compose('--profile', 'ironic')
         services, networks = rendered['services'], rendered['networks']
         self.assertEqual({'mariadb', 'schema', 'conductor', 'portal-api', 'media'}, set(services))
@@ -64,7 +65,11 @@ class IronicPackagingTest(unittest.TestCase):
             for mount in service['volumes']:
                 if mount['target'].startswith('/run/ironic'):
                     self.assertTrue(mount['read_only'])
-                    self.assertFalse(mount['bind']['create_host_path'])
+                    self.assertEqual(mount['type'], 'bind')
+                    # Compose versions can omit false from rendered JSON. The source must explicitly opt out.
+                    original, = (v for v in source[role]['volumes'] if v['target'] == mount['target'])
+                    self.assertIs(original['bind']['create_host_path'], False)
+                    self.assertIs(mount.get('bind', {}).get('create_host_path', False), False)
         self.assertIn('/var/lib/mysql', {v['target'] for v in services['mariadb']['volumes']})
 
     def test_helm_isolation_and_start_order(self):

@@ -66,6 +66,7 @@ counts under both names and a deleted file under its own) and matches them again
 | Documentation a test reads: `CHANGELOG.md`, `SECURITY.md` | `installer`, `rebrand-gate` | none | none |
 | `docs/releases/**` (a release pull request) | `installer`, `go-guest`, `rebrand-gate` | none | none |
 | `docs/managed-services.md`, `docs/proxmox-permissions.md`, `docs/vm-artifact-publishing.md`, `docs/billing.md`, `docs/update-check.md` | `go-test`, `rebrand-gate` | none | none |
+| `docs/examples/vault-kubernetes-eso.yaml` (a Go test reads it) | `go-test`, `rebrand-gate` | none | none |
 | Go: `cmd/**`, `internal/**`, `pkg/**` | `go-test`, `installer` | api, sandbox-proxy, sandbox-runtime | filesystem, api, sandbox-proxy, sandbox-runtime (`template-images` for `cmd/mcp-gateway/**`) |
 | of which `cmd/sandbox-import/**`, `internal/sandboximport/**`, `internal/cloud/registry/**` | the same | also sandbox-import | also sandbox-import |
 | of which `cmd/function-fetch/**`, `internal/functionarchive/**` | the same | also function-fetch | also function-fetch |
@@ -92,8 +93,8 @@ Rules behind the table:
 - **Unknown means everything.** A file that matches no row, an empty diff, a diff that cannot be
   computed, and any event that is not a pull request run every job. The output `reason` of
   `changes` says which of these applied.
-- **Under `docs/` only Markdown is documentation.** `go test ./...` compiles a `.go` file there
-  and the filesystem scan reads a lockfile there, so any other file type under `docs/` is unknown.
+- **Unlisted non-Markdown files under `docs/` are unknown.** `go test ./...` compiles a `.go`
+  file there and the filesystem scan reads a lockfile there.
 - **A new path in no row also turns one test red.** `test_ci_changes.py` keeps a reviewed list of
   the tracked paths that are in no row. A pull request that adds such a path (`.editorconfig`, a
   new top-level directory) runs every job, and the `installer` job of `test.yml` (not a required

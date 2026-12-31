@@ -131,6 +131,8 @@ empty peers sequentially, and verify voter/namespace identity, revocation
 fence and audit before reopening. These are required drills, not tested
 procedures. No HA, availability, recovery time or production support is claimed.
 
-The unmodified server runs as a separate process. [OpenBao 2.7.4 source and
+The unmodified server runs as a separate process from the image
+`docker.io/openbao/openbao@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908` (registry tag `2.7.4`).
+[OpenBao 2.7.4 source and
 notices](https://github.com/openbao/openbao/tree/v2.7.4), [MPL-2.0](https://github.com/openbao/openbao/blob/v2.7.4/LICENSE).
 The edge uses the same HAProxy digest as `proxcloud-services-gateway`.

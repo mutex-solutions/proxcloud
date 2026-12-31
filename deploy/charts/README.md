@@ -3,7 +3,8 @@
 The standalone [Ironic site chart](../../docs/ironic-packaging.md) is a local, opt-in preview.
 The default render is empty; it is not a chart dependency, installer component or BOM pin.
 
-Seven charts live here, each published from its own tag. Two are off by default:
+Nine charts live here, each with its own release tag. [Vault](proxcloud-vault/README.md)
+and Ironic are opt-in site packages. The platform can also enable these two off-by-default components:
 [proxcloud-services-gateway](proxcloud-services-gateway/README.md), an opt-in S3 gateway that the platform BOM pins for
 the managed platform's object storage, and [proxcloud-registry](proxcloud-registry/README.md), a container registry that
 the platform BOM pins for `spec.registry`.
@@ -482,8 +483,9 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.7.6`, Kubernetes `0.3.4`, platform
-`0.1.10`, sandbox `0.3.0`, services gateway `0.5.2` and registry `0.2.0`. The gateway and registry can now use an existing cert-manager
+the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.7.6`, Kubernetes `0.3.5`, platform
+`0.1.10`, sandbox `0.3.1`, services gateway `0.5.4`, registry `0.3.0`, Vault `0.3.0` and Ironic `0.1.0`.
+The gateway and registry can now use an existing cert-manager
 Issuer or ClusterIssuer. Services gateway `0.5.2` takes HAProxy 3.2.31; `0.5.1` retries the reads of the AWS SDKs too, which `0.4.2` left out; `0.4.2` retries an unanswered
 object read once; `0.4.1` takes a newer build of the HAProxy image, the same HAProxy 3.2.29; `0.4.0` can serve
 pages from buckets without cookies, off by default; `0.3.3` finishes the uploads and

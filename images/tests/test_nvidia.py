@@ -349,7 +349,8 @@ class ScriptTests(unittest.TestCase):
         self.assertNotIn("/var/lib/docker", DRIVER + SERVER)
         self.assertRegex((IMAGES / "packer/scripts/cleanup.sh").read_text(),
                          r"(?m)^if \[ -d /var/lib/docker \]; then\n  systemctl stop docker\.socket docker\.service containerd\.service\n"
-                         r"  rm -rf /var/lib/docker /var/lib/containerd\nfi$")
+                         r'  if \[ "\$\{PC_PRIVATE_RUNNER_BUILD:-\}" = 1 \]; then\n(?:(?!  else$).+\n)+'
+                         r"  else\n    rm -rf /var/lib/docker /var/lib/containerd\n  fi\nfi$")
 
     def test_another_ubuntu_or_kernel_is_refused(self):
         system = DRIVER[DRIVER.index('case "$ID $VERSION_ID" in'):DRIVER.index("esac") + 4]

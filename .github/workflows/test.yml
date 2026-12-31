@@ -559,10 +559,16 @@ jobs:
         env:
           LEGACY_BACKEND_PATTERN: '\b(o[p]enstack|k[e]ystone|n[o]va\b|n[e]utron|g[l]ance|c[i]nder|s[w]ift|o[c]tavia|h[e]at\b|g[n]occhi|c[e]ilometer|b[a]rbican|m[a]nila|m[a]gnum|d[e]signate\b|k[o]lla|v[h]i\b|g[o]phercloud)|(?-i:\bO[S]_(AUTH_URL|REGION_NAME|USERNAME|PASSWORD|USER_DOMAIN_NAME|PROJECT_NAME|PROJECT_DOMAIN_NAME|APPLICATION_CREDENTIAL))'
         run: |
-          if git grep -I -i -n -P -e "$LEGACY_BACKEND_PATTERN" -- . \
+          hits=$(git grep -I -i -n -P -e "$LEGACY_BACKEND_PATTERN" -- . \
                ':!docs/architecture/c4/CHANGELOG.md' ':!docs/architecture/c4/changelog.d' \
                ':!internal/platform/billing/countries.json' \
-               ':!deploy/sandbox-cluster/agent-sandbox' ':!deploy/charts/proxcloud-sandbox/files/agent-sandbox'; then
+               ':!deploy/sandbox-cluster/agent-sandbox' ':!deploy/charts/proxcloud-sandbox/files/agent-sandbox') || test "$?" -eq 1
+          # Keep scanning both files; permit only the protocol header and the two upstream links.
+          if printf '%s\n' "$hits" | grep -Ev \
+               -e '^$' \
+               -e '^internal/cloud/ironic/node\.go:[0-9]+:[[:blank:]]+versionHeader = "X-O[p]enStack-Ironic-API-Version"$' \
+               -e '^docs/ironic-packaging\.md:[0-9]+:  selects \[Ironic `[0-9a-f]{8}`\]\(https://opendev\.org/o[p]enstack/ironic/commit/[0-9a-f]{40}\):$' \
+               -e '^docs/ironic-packaging\.md:[0-9]+:- Stage operator-verified and mirrored \[upstream IPA files\]\(https://tarballs\.opendev\.org/o[p]enstack/ironic-python-agent/dib/files/\)$'; then
             echo "::error::previous-backend terms found"; exit 1
           fi
           if git ls-files | grep -i -P -e "$LEGACY_BACKEND_PATTERN"; then

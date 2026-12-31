@@ -62,6 +62,15 @@ DATABASE = "deploy/charts/database-cluster/templates/_helpers.tpl"
 SANDBOX = "deploy/charts/proxcloud-sandbox/values.yaml"
 BUILDER = "internal/cloud/sandbox/build.go"
 COMPOSE = "deploy/compose/compose.yaml"
+IRONIC_COMPOSE = "deploy/compose/compose.ironic.yaml"
+IRONIC_CHART = "deploy/charts/proxcloud-ironic/templates/"
+IRONIC_DOC = "docs/ironic-packaging.md"
+VAULT_CHART = "deploy/charts/proxcloud-vault/"
+POSTGRESQL = "ghcr.io/cloudnative-pg/postgresql"
+MARIADB = "docker.io/library/mariadb"
+HAPROXY = "docker.io/library/haproxy"
+OPENBAO = "docker.io/openbao/openbao"
+IRONIC = "quay.io/metal3-io/ironic"
 APP = "deploy/charts/proxcloud/values.yaml"
 OFFERED = "images/k8s_copy_policy.py"  # every Kubernetes version we have node images for: the newest of each minor counts
 
@@ -79,6 +88,10 @@ def chart(name, path=BOM):  # a chart of the BOM, or of what the cluster chart i
 
 def image(repo, path, tag=_V):  # an image reference; its version is the tag
     return path, r'(?P<ref>(?<![\w/.-])%s:%s%s)' % (re.escape(repo), tag, _AT)
+
+
+def digest_image(repo, path, suffix=""):  # a digest-only reference; a documentation suffix may name its tag
+    return path, r"(?P<ref>%s@sha256:[0-9a-f]{64})%s" % (re.escape(repo), suffix)
 
 
 # name     what a hold and the report call it
@@ -113,7 +126,8 @@ ROWS = (
     Row("etcd-defrag", "github:ahrtr/etcd-defrag", 1,
         (image("ghcr.io/ahrtr/etcd-defrag", BOM), image("ghcr.io/ahrtr/etcd-defrag", INSTALLER))),
     Row("kube-vip", "github:kube-vip/kube-vip", 1,
-        (image("ghcr.io/kube-vip/kube-vip", BOM), image("ghcr.io/kube-vip/kube-vip", CLUSTER), key("kube_vip")),
+        (image("ghcr.io/kube-vip/kube-vip", BOM), image("ghcr.io/kube-vip/kube-vip", CLUSTER),
+         image("ghcr.io/kube-vip/kube-vip", INSTALLER), key("kube_vip")),
         ("ghcr.io/kube-vip/kube-vip:{v}",)),
     # Cluster API and its providers. The clusterctl image holds clusterctl, kubectl and the providers' manifests.
     Row("cluster-api", "github:kubernetes-sigs/cluster-api", 2, ((BOM, r'"(?:cluster-api|kubeadm):' + _V), key("capi")),
@@ -182,7 +196,8 @@ ROWS = (
         (chart("nvidia-device-plugin", CLUSTER),), render=""),  # only beside a node group with GPUs
     # The images of the managed databases.
     Row("postgresql", "oci:ghcr.io/cloudnative-pg/postgresql", 1,
-        tuple(image("ghcr.io/cloudnative-pg/postgresql", path, r"(?P<v>[0-9.]+-standard-trixie)") for path in (DATABASE, APP)),
+        tuple(image(POSTGRESQL, path, r"(?P<v>[0-9.]+-standard-trixie)")
+              for path in (DATABASE, APP, "internal/cloud/dbaas/extension_prewarm.go")),
         match=r"\d+\.\d+-standard-trixie"),
     Row("postgresql-debian11", "oci:ghcr.io/cloudnative-pg/postgresql", 1,  # databases made before postgresql.osBase
         (image("ghcr.io/cloudnative-pg/postgresql", DATABASE, r'(?P<v>[0-9.]+)(?=")'),), match=r"\d+\.\d+"),
@@ -192,18 +207,30 @@ ROWS = (
         match=r"\d+\.\d+\.\d+-\d+(?:\.\d+)?"),
     Row("percona-haproxy", "oci:docker.io/percona/haproxy", 2,
         (image("docker.io/percona/haproxy", "deploy/charts/database-cluster/templates/mysql/perconaservermysql.yaml"),)),
-    Row("mariadb", "oci:docker.io/library/mariadb", 2, (image("docker.io/library/mariadb", DATABASE),), match=r"\d+\.\d+\.\d+"),
+    Row("mariadb", "oci:" + MARIADB, 2,
+        (image(MARIADB, DATABASE), image(MARIADB, "deploy/charts/database-cluster/templates/mariadb/mariadb.yaml"),
+         digest_image(MARIADB, IRONIC_CHART + "database.yaml"), digest_image(MARIADB, IRONIC_COMPOSE),
+         digest_image(MARIADB, IRONIC_DOC, r"` \(registry tag `" + _V + r"`\)")), match=r"\d+\.\d+\.\d+"),
     Row("valkey", "oci:docker.io/valkey/valkey", 2, (image("docker.io/valkey/valkey", DATABASE),), match=r"\d+\.\d+\.\d+"),
     Row("ferretdb", "oci:ghcr.io/ferretdb/ferretdb", 2,
         (image("ghcr.io/ferretdb/ferretdb", DATABASE),
          (DATABASE, r"(?P<ref>ghcr\.io/ferretdb/postgres-documentdb:[0-9.-]+-ferretdb-%s)" % _V)), match=r"\d+\.\d+\.\d+"),
     Row("haproxy-databases", "oci:docker.io/library/haproxy", 2,
         (image("docker.io/library/haproxy", "deploy/charts/database-cluster/values.yaml"),), match=r"\d+\.\d+(?:\.\d+)?-alpine"),
-    # The S3 gateway pins a digest without a tag; its README names the version of that digest (pins() compares them).
-    Row("haproxy", "oci:docker.io/library/haproxy", 2,
-        (("deploy/charts/proxcloud-services-gateway/values.yaml", r"^image: (?P<ref>docker\.io/library/haproxy@sha256:[0-9a-f]{64})"),
-         ("deploy/charts/proxcloud-services-gateway/README.md",
-          r"(?P<ref>docker\.io/library/haproxy@sha256:[0-9a-f]{64})` \(HAProxy\s+" + _V)), match=r"\d+\.\d+\.\d+"),
+    # Vault uses the same HAProxy digest as the S3 gateway; the gateway's README names its tag.
+    Row("haproxy", "oci:" + HAPROXY, 2,
+        (digest_image(HAPROXY, "deploy/charts/proxcloud-services-gateway/values.yaml"),
+         digest_image(HAPROXY, "deploy/charts/proxcloud-services-gateway/README.md", r"` \(HAProxy\s+" + _V),
+         digest_image(HAPROXY, VAULT_CHART + "templates/edge.yaml"),
+         digest_image(HAPROXY, VAULT_CHART + "templates/native.yaml"),
+         digest_image(HAPROXY, "internal/platformlife/vault_native.go")), match=r"\d+\.\d+\.\d+"),
+    Row("openbao", "github:openbao/openbao", 2,
+        (digest_image(OPENBAO, VAULT_CHART + "templates/server.yaml"),
+         digest_image(OPENBAO, VAULT_CHART + "README.md", r"` \(registry tag `" + _V + r"`\)"))),
+    # Track Metal3's image releases, not the embedded Ironic server version.
+    Row("ironic", "oci:" + IRONIC, 1,
+        (digest_image(IRONIC, IRONIC_CHART + "_helpers.tpl"), digest_image(IRONIC, IRONIC_COMPOSE),
+         digest_image(IRONIC, IRONIC_DOC, r"` \(registry tag `" + _V + r"`\)")), match=r"release-\d+\.\d+(?:\.\d+)?"),
     # Registries and the sandbox stack.
     Row("zot", "github:project-zot/zot", 1,
         (image("ghcr.io/project-zot/zot-minimal-linux-amd64", "deploy/charts/proxcloud-registry/values.yaml"),
@@ -224,7 +251,9 @@ ROWS = (
     Row("busybox-keycloak", "oci:docker.io/library/busybox", 1,  # Keycloak's pod waits with it for the database
         ((APP, r'repository: docker\.io/busybox\n      tag: "%s"' % _V),), match=r"\d+\.\d+"),
     Row("pause", "oci:registry.k8s.io/pause", 1, (image("registry.k8s.io/pause", SANDBOX), image("registry.k8s.io/pause", INSTALLER))),
-    Row("kaniko", "github:osscontainertools/kaniko", 1, (image("ghcr.io/osscontainertools/kaniko", BUILDER),)),
+    Row("kaniko", "github:osscontainertools/kaniko", 1,
+        (image("ghcr.io/osscontainertools/kaniko", BUILDER),
+         image("ghcr.io/osscontainertools/kaniko", "internal/cloud/sandbox/function_build_pod.go"))),
     Row("curl", "oci:docker.io/curlimages/curl", 0, (image("curlimages/curl", BUILDER),), match=r"\d+\.\d+\.\d+"),
     Row("crane", "github:google/go-containerregistry", 1,
         (image("gcr.io/go-containerregistry/crane", BUILDER, r"(?P<v>v[0-9.]+)"),
@@ -253,7 +282,7 @@ UNREADABLE = {name: "one C program without package data" for name in ("pause", "
 
 # Where a third-party pin may stand (uncovered() below), and the pins that need no row.
 SEARCHED = (BOM, INSTALLER, "deploy/charts/*/values.yaml", "deploy/charts/*/Chart.yaml", "deploy/charts/*/templates/**/*.*",
-            "deploy/charts/*/files/agent-sandbox/*.yaml", "deploy/sandbox-cluster/**/*.yaml", COMPOSE,
+            "deploy/charts/*/files/agent-sandbox/*.yaml", "deploy/sandbox-cluster/**/*.yaml", COMPOSE, IRONIC_COMPOSE,
             "installer/playbooks/templates/*", "internal/cloud/**/*.go", "internal/platformlife/*.go")
 NOT_SEARCHED = {"internal/platformlife/plan.go": "the moves from one BOM to the next, which its tests compare with the BOM"}
 # A file that repeats an image of a chart: that one digest needs no row there, every other pin in the file does. Up to 0.17
@@ -336,7 +365,7 @@ def pins(roots, rows, older=False):
             entry = found.setdefault((row.name, version), {"row": row, "version": version, "places": [], "refs": []})
             entry["places"] += [path] if path not in entry["places"] else []
             entry["refs"] += [ref] if ref and ref not in entry["refs"] else []
-    for row, path, ref in unnamed:  # haproxy: what runs is the digest, and the README has to name the version of that one
+    for row, path, ref in unnamed:  # The documented tag must name the exact digest that runs.
         named = next((e for e in found.values() if e["row"] is row and ref in e["refs"]), None)
         if not named:
             raise Unreadable("%s pins %s, and no place in the row of %s names the version of that digest" % (path, ref, row.name))
@@ -574,7 +603,7 @@ def judge_version(entry, listed, up):
     if not entry["newer"]:
         for ref in entry["refs"]:
             name, _, digest = ref.partition("@")
-            if ":" not in name.rpartition("/")[2]:  # pinned by its digest alone (haproxy): the tag is the version
+            if ":" not in name.rpartition("/")[2]:  # For a digest-only ref, version is the documented tag.
                 name += ":" + pinned
             if digest and up.resolve(name)["digest"] != digest:
                 entry["rebuilt"], entry["since"] = up.resolve(name)["digest"], up.created(name)

@@ -22,7 +22,6 @@ WORK = "/scratch/work/disk.qcow2"
 OUTPUT = "/scratch/export/disk.qcow2"
 FACTS = "/scratch/export/clean-export-facts.json"
 OS = {"ubuntu-2404": ("ubuntu", 24, 4, "ubuntu"),
-      "ubuntu-2404-runner": ("ubuntu", 24, 4, "ubuntu"),
       "ubuntu-2604": ("ubuntu", 26, 4, "ubuntu"),
       "debian-12": ("debian", 12, 0, "debian"),
       "debian-13": ("debian", 13, 0, "debian"),
@@ -35,6 +34,8 @@ OS = {"ubuntu-2404": ("ubuntu", 24, 4, "ubuntu"),
       # The Ubuntu server cloud images with GNOME (images/build.py): the layout and the accounts of their release.
       "ubuntu-2404-desktop": ("ubuntu", 24, 4, "ubuntu"),
       "ubuntu-2604-desktop": ("ubuntu", 26, 4, "ubuntu")}
+# The private runner is accepted here, not by the public export pipeline or catalog.
+SANITIZE_OS = {**OS, "ubuntu-2404-runner": OS["ubuntu-2404"]}
 # Accepted template virtual disk sizes per variant: an explicit allowlist, deliberately narrower than the artifact
 # contract. First the size the builders make now (images/build.py DEFAULT_BUILD_DISK_GIB, images/k8s-build-config.py
 # K8S_BUILD_DISK_GIB), then the per-OS sizes of build.py BUILD_DISK_GIB_BY_OS (6 GiB: Ubuntu 26.04), then the 20 GiB
@@ -262,7 +263,7 @@ def write(g, path, data):
 
 def pacman(selected):
     """The CachyOS slugs: pacman, an ESP at /boot, a pacman keyring (see PACMAN_REMOVE)."""
-    return OS[selected][0] == "archlinux"
+    return SANITIZE_OS[selected][0] == "archlinux"
 
 
 def partuuid_mounts(g, root):
@@ -289,11 +290,11 @@ def partuuid_mounts(g, root):
 
 
 def layout(g, selected):
-    require(selected in OS and g.list_devices() == ["/dev/sda"] and not g.lvs())
+    require(selected in SANITIZE_OS and g.list_devices() == ["/dev/sda"] and not g.lvs())
     roots = g.inspect_os()
     require(len(roots) == 1)
     root = roots[0]
-    distro, major, minor, user = OS[selected]
+    distro, major, minor, user = SANITIZE_OS[selected]
     require(g.inspect_get_type(root) == "linux" and g.inspect_get_distro(root) == distro)
     require(g.inspect_get_major_version(root) == major)
     require(distro == "debian" or g.inspect_get_minor_version(root) == minor)
@@ -1093,7 +1094,7 @@ def sanitize_k8s(g, selected, review, parent):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     selector = parser.add_mutually_exclusive_group(required=True)
-    selector.add_argument("--os", choices=tuple(OS))
+    selector.add_argument("--os", choices=tuple(SANITIZE_OS))
     selector.add_argument("--k8s-os", choices=K8S_OS)  # variant=kubernetes; RAW root input only.
     args = parser.parse_args(argv)
     kubernetes = args.k8s_os is not None

@@ -30,12 +30,13 @@ provisioning are not included. Do not point the portal at the combined API or me
 ## Inputs and provenance
 
 - The [Metal3 Quay tag metadata](https://quay.io/api/v1/repository/metal3-io/ironic/tag/?specificTag=release-39.0)
-  identifies the pinned Linux amd64 image `sha256:90ca9694f1eecd085bf7765a23e0fc8f014477cefc7f0b70d8da20d4dd408ca7`.
+  identifies the pinned Linux amd64 image
+  `quay.io/metal3-io/ironic@sha256:90ca9694f1eecd085bf7765a23e0fc8f014477cefc7f0b70d8da20d4dd408ca7` (registry tag `release-39.0`).
   Its [immutable build source](https://github.com/metal3-io/ironic-image/tree/9a8b43fb751880ff45ef0b4c15cead17cba1f127)
-  selects [OpenStack Ironic `eacfecc3`](https://opendev.org/openstack/ironic/commit/eacfecc398535f7e2ef8d5cd71ed3b2ab8eac8d3):
+  selects [Ironic `eacfecc3`](https://opendev.org/openstack/ironic/commit/eacfecc398535f7e2ef8d5cd71ed3b2ab8eac8d3):
   `39.1.1.dev3` on `stable/2026.2`, not exactly tag `39.1.0`. No Ironic patches, fork or image rebuild.
 - The [official Docker Hub MariaDB 11.8 index](https://hub.docker.com/v2/repositories/library/mariadb/tags/11.8)
-  returned `sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8`.
+  returned `docker.io/library/mariadb@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8` (registry tag `11.8.10`).
   These are provenance checks of the registry references, not image signature verification,
   scans, publication, mirroring or runtime qualification.
 - Stage operator-verified and mirrored [upstream IPA files](https://tarballs.opendev.org/openstack/ironic-python-agent/dib/files/)
@@ -119,7 +120,7 @@ tenants. Do not run both packages for one site.
 ## Qualification and lifecycle
 
 The native configuration disables debug and fast-track, enables node history, limits hardware
-to Redfish virtual media, and uses no DHCP/PXE or external OpenStack services. Full-device erase
+to Redfish virtual media, and uses no DHCP/PXE or external control-plane services. Full-device erase
 is configured, metadata-only erase is disabled, and automatic cleaning is **off** until an
 external identity/wire/erase guard qualifies the workflow. Do not treat Ironic `available` as
 proof of sanitization or `active` as proof of delivery. The powered-off hand-over interlock,

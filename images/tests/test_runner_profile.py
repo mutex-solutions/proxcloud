@@ -20,6 +20,9 @@ class RunnerImageTest(unittest.TestCase):
             build.cmd_build(api, argparse.Namespace(os=runner.SLUG), build.UBUNTU_2404)
         self.assertEqual(api.mock_calls, [])
         self.assertNotIn(runner.SLUG, build.IMAGES)
+        self.assertNotIn(runner.SLUG, vm_sanitize.OS)
+        self.assertEqual(vm_sanitize.SANITIZE_OS[runner.SLUG], vm_sanitize.OS["ubuntu-2404"])
+        self.assertFalse(vm_sanitize.pacman(runner.SLUG))
         for key, value in [("runner", "latest"), ("runner_sha256", ""), ("go", "2.0;no"), ("images", []), ("images", ["ubuntu:latest"])]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 runner.provisioning(dict(self.release, **{key: value}))

@@ -53,8 +53,7 @@ TEMPLATES = r"deploy/templates/(?!images\.yaml$)"
 RULES = (
     # Documentation. Markdown under docs/ and at the root runs nothing by itself; the rows after this one
     # name the files a test reads (test_files_read_by_go_tests_run_go_test keeps the list honest).
-    # Only Markdown: any other file under docs/ (a .go file is compiled by `go test ./...`, a lockfile is
-    # read by the filesystem scan) is unknown and runs everything.
+    # Unlisted non-Markdown files under docs/ (e.g. Go code or a lockfile) stay unknown and run everything.
     # Markdown under web/*/src/docs/content is bundled into the consoles: it is web code, not this row.
     ("docs", r"(docs/.*|[^/]+)\.md$|LICENSE$", ()),
     # Brand images under docs/assets/brand (logos, mark, icon, social preview): no build reads them, and the test that
@@ -69,6 +68,8 @@ RULES = (
     # edits it (change log fragments, assemble_changelog.py check), and a release sets the BOM's release line,
     # which runs go-test: the file alone selects only the script tests that read it.
     ("docs", r"docs/(managed-services|proxmox-permissions|vm-artifact-publishing|billing|managed-k8s|cloud-integration|jobs-scheduling)\.md$", ("go_test",)),
+    # The Vault ESO reference test reads this example.
+    ("docs", r"docs/examples/vault-kubernetes-eso\.yaml$", ("go_test",)),
     # Its Helm example is rendered by deploy/tests/test_compose_production.py, a step of go-test.
     ("docs", r"docs/(update-check|dns-providers)\.md$", ("go_test",)),
     ("docs", r"docs/releases/|(CHANGELOG|SECURITY)\.md$", ("installer",)),

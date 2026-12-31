@@ -144,7 +144,7 @@ class RowsTests(unittest.TestCase):
         self.assertEqual({e["row"].name for e in entries}, {r.name for r in bu.ROWS})
         self.assertEqual(len({r.name for r in bu.ROWS}), len(bu.ROWS))
         for e in entries:
-            self.assertRegex(e["version"], r"^(v?\d|debug$)", e["row"].name)
+            self.assertRegex(e["version"], r"^((?:v|release-)?\d|debug$)", e["row"].name)
         # The newest patch of each Kubernetes minor we have node images for, and what the BOM names.
         versions = {e["version"] for e in entries if e["row"].name == "kubernetes"}
         offered = re.search(r"^K8S_VERSIONS = \((.+)\)$", (ROOT / "images/k8s_copy_policy.py").read_text(), re.M).group(1)
@@ -191,6 +191,7 @@ class RowsTests(unittest.TestCase):
     BY_HAND = {("kubernetes", "installer/playbooks/group_vars/all/defaults.yml"), ("kubernetes", bu.OFFERED), ("kubernetes", bu.CLUSTER),
                ("gateway-api", "deploy/charts/proxmox-kamaji-cluster/templates/gateway-api.yaml"),
                ("haproxy", "deploy/charts/proxcloud-services-gateway/README.md"),
+               ("openbao", bu.VAULT_CHART + "README.md"), ("ironic", bu.IRONIC_DOC), ("mariadb", bu.IRONIC_DOC),
                ("gvisor", "deploy/charts/proxcloud-sandbox/templates/node.yaml"), ("gvisor", "deploy/sandbox-cluster/node-setup.yaml")}
 
     def test_each_place_of_a_row_is_missed_when_it_alone_is_taken_out(self):
@@ -216,7 +217,7 @@ class RowsTests(unittest.TestCase):
         # The README names the version of a digest; one that is not in the chart names nothing.
         moved = lambda text: re.sub(r"(library/haproxy@)sha256:[0-9a-f]{64}", r"\g<1>" + A, text)  # noqa: E731
         for changed in ({gateway + "values.yaml": moved(chart)}, {gateway + "README.md": moved(readme)}):
-            files = {gateway + "values.yaml": chart, gateway + "README.md": readme}
+            files = {path: (ROOT / path).read_text() for path, _ in row("haproxy").pins}
             with self.subTest(changed=sorted(changed)), tempfile.TemporaryDirectory() as tmp:
                 self.assertEqual(len(bu.pins([tree(tmp, files)], [row("haproxy")])), 1)
                 with self.assertRaisesRegex(bu.Unreadable, "names the version of that digest"):
@@ -374,6 +375,18 @@ generated: "2026-12-25T00:00:00Z"
         web = Web({**urls, top + "tags/list?n=1000": b'{"tags": ["3.2.29", "3.4.9"]}'})
         for digest, rebuilt in ((index, None), (A, index)):
             self.assertEqual(judged("haproxy", "3.2.29", web, ["docker.io/library/haproxy@" + digest])["rebuilt"], rebuilt)
+
+    def test_ironic_uses_the_metal3_release_tag_when_checking_a_digest(self):
+        ironic, = [e for e in bu.pins([ROOT], [row("ironic")])]
+        self.assertEqual(ironic["version"], "release-39.0")
+        self.assertIn(bu.IRONIC_COMPOSE, ironic["places"])
+        tag = ironic["version"]
+        urls, index, *_ = oci_image("quay.io", "metal3-io/ironic", tag, "2026-12-20T00:00:00Z")
+        web = Web({**urls, "https://quay.io/v2/metal3-io/ironic/tags/list?n=1000":
+                   b'{"tags": ["release-39.0", "release-40.0", "39.1.1.dev3", "latest"]}'})
+        e = judged("ironic", tag, web, [bu.IRONIC + "@" + index])
+        self.assertEqual((e["newer"], e["rebuilt"], e["newest"]), (None, None, "release-40.0"))
+        self.assertIn(("GET", "https://quay.io/v2/metal3-io/ironic/manifests/release-39.0"), web.calls)
 
     def test_the_token_goes_to_github_only(self):
         web = Web(self.KUBERNETES)
