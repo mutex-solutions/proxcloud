@@ -6,7 +6,11 @@ The whole way of one machine: [wire command on the node](#set-up-the-wire-on-a-n
 
 ## Enable the ledger
 
-Deploy this API version on **all replicas** before enabling Metal. Set `PROXCLOUD_METAL_A_ENABLED=true` (or `proxcloud.metal.a-enabled: true`) to mount the routes on the existing Admin API. With the flag off they are absent. Only the existing Admin API operator credentials can call them. Turning them off leaves inventory, evidence and live deletion holds intact. Do not roll back to a release without the deletion fence while a Metal lease is open; restore an API version with the fence if you need to reconcile a hold.
+Deploy this API version on **all replicas** before enabling Metal. Set `PROXCLOUD_METAL_A_ENABLED=true` (or `proxcloud.metal.a-enabled: true`) to mount the routes on the existing Admin API. With the flag off they are absent. Only the existing Admin API operator credentials and signed-in operators of the [console](#operator-console) can call them. Turning them off leaves inventory, evidence and live deletion holds intact. Do not roll back to a release without the deletion fence while a Metal lease is open; restore an API version with the fence if you need to reconcile a hold.
+
+## Operator console
+
+The console of a signed-in operator has the page **System > Physical servers** while the ledger is on. It uses the same routes under `/api/v1/admin/metal` instead of `/admin-api/v1/metal`, with the operator permission `admin:service:manage`. Reservations by hand, offline handover, attaching a port, proofs of delivery and retirement, network addresses, GPU and BIOS profiles, worker checks and adoption after a loss of the engine database have no form there: send those to either address.
 
 ## Site file: wire and engine
 

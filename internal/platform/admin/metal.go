@@ -29,3 +29,12 @@ func (h *Handler) checkMetalProvider(ctx context.Context, id string) error {
 	}
 	return err
 }
+
+// metalGate covers the whole console mount, including reads.
+func (h *Handler) metalGate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h.require(w, r, "admin:service:manage") {
+			next.ServeHTTP(w, r)
+		}
+	})
+}

@@ -136,6 +136,23 @@ func (s *Store) Stock(ctx context.Context, site, marker string, limit int) ([]Ma
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Machine, error) { return machine(row) })
 }
 
+// ProjectLimit is a project approved for rentals and the machines it holds now.
+type ProjectLimit struct {
+	ProjectID   string `json:"project_id"`
+	MaxMachines int32  `json:"max_machines"`
+	Rentals     int64  `json:"rentals"`
+}
+
+func (s *Store) ProjectLimits(ctx context.Context, marker string, limit int) ([]ProjectLimit, error) {
+	rows, err := s.db.Pool.Query(ctx, `SELECT project_id, max_machines, (SELECT count(*) FROM metal_leases l
+WHERE l.project_id=p.project_id AND assignment_mode='rental' AND `+activeLease+`)
+FROM metal_project_limits p WHERE project_id >= $1 ORDER BY project_id LIMIT $2`, marker, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[ProjectLimit])
+}
+
 func (s *Store) SetProjectLimit(ctx context.Context, projectID string, maxMachines int32) error {
 	if !validID(projectID) || maxMachines < 0 {
 		return ErrInvalid

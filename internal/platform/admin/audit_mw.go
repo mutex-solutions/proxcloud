@@ -68,6 +68,7 @@ func isMutation(m string) bool {
 // preview, the managed-services preflight, the draft of a runner site — no state change → not an auditable mutation). A Proxmox test that sends
 // the stored token secret to another address writes its own event (pveAuthAuditEvent), and so does the seed credential
 // rotation (seedRotateEvent) and the check of a DNS token (dnsCheckEvent): the generic row would call them CREATE.
+// The Metal handlers write their own events too, with the lease or machine and only when something changed.
 func auditSkip(path string) bool {
 	// Every Vault action of an installation writes its own synchronous rows.
 	if _, rest, ok := strings.Cut(path, "/admin/platform/installations/"); ok && strings.Contains(rest, "/vault/") {
@@ -76,6 +77,7 @@ func auditSkip(path string) bool {
 	return strings.HasSuffix(path, "/service/proxmox/auth") || strings.HasSuffix(path, "/object-store/test") ||
 		strings.HasSuffix(path, "/test-dns") || strings.HasSuffix(path, "/admin/runners/site-draft") ||
 		strings.HasSuffix(path, "/bulk-attach/preview") ||
+		strings.Contains(path, "/admin/metal/") ||
 		(strings.Contains(path, "/admin/dns-credentials/") && strings.HasSuffix(path, "/check")) ||
 		(strings.Contains(path, "/admin/platform/installations/") && (strings.HasSuffix(path, "/preflight") || strings.HasSuffix(path, "/seed-credential/rotate")))
 }

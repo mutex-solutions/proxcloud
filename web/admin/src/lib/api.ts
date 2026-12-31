@@ -7,6 +7,7 @@ export type Paging = { limit: number; offset: number; total: number }
 export type Envelope<T> = {
   data?: T
   errors?: { code: number; message: string; details?: Record<string, any> }
+  error?: { code: string; message?: string } // the shape of the Admin API, whose Metal routes the console calls too
   paging?: Paging
   redirectUrl?: string
 }
@@ -146,7 +147,7 @@ export async function apiFetchEnvelope<T = unknown>(path: string, opts: ReqOpts 
     return { data: undefined }
   }
   if (env.errors) throw new ApiError(resp.status, env.errors.code, env.errors.message, env.errors.details)
-  if (!resp.ok) throw new ApiError(resp.status, resp.status, resp.statusText)
+  if (!resp.ok) throw new ApiError(resp.status, resp.status, env.error?.message ?? resp.statusText)
   // raw (non-enveloped) JSON endpoints: treat the whole payload as data
   if (env.data === undefined && !("paging" in env)) return { data: env as unknown as T }
   return env

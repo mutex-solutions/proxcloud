@@ -149,16 +149,19 @@ func (h *Handler) gate(next http.Handler) http.Handler {
 }
 
 // actorEvent presets the ADMIN_AREA audit event for the calling credential (the SigV4 key id
-// or the bearer sub is the actor).
+// or the bearer sub is the actor). An operator signed in to the console (MetalRoutes) goes by their own sub.
 func (h *Handler) actorEvent(r *http.Request) audit.AuditEvent {
 	rc := httpx.RC(r.Context())
-	actor := "admin-api"
+	actor, name := "admin-api", "Admin API"
 	if rc != nil && rc.SigV4KeyID != "" {
 		actor = rc.SigV4KeyID
 	} else if rc != nil && rc.Sub != "" {
 		actor = rc.Sub
+		if rc.Azp != h.apiClientID {
+			name = actor
+		}
 	}
-	return audit.AdminEvent(actor, "Admin API")
+	return audit.AdminEvent(actor, name)
 }
 
 // logAdmin emits a PLATFORM admin event (best-effort).

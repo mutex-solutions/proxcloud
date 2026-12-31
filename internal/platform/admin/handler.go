@@ -94,6 +94,7 @@ type Handler struct {
 	adminClientID     string
 	activation        *billing.ActivationService // bp activate/suspend/resume orchestration (nil → 501)
 	projectCloud      *ProjectCloudOps           // live per-project cloud legs (nil → those endpoints stay 501)
+	metalRoutes       func(chi.Router)           // nil: Metal is off
 	metalProviderHold func(context.Context, string) (string, error)
 	// metalClasses are rented at metalSite and billed on the provider metalServiceID (SetMetalClasses).
 	metalServiceID, metalSite string
@@ -299,6 +300,9 @@ type ProjectCloudOps struct {
 // SetProjectCloudOps wires the live project-cloud legs (cmd/api only).
 func (h *Handler) SetProjectCloudOps(ops *ProjectCloudOps) { h.projectCloud = ops }
 
+// SetMetalRoutes puts the Metal operator routes (adminapi.Handler.MetalRoutes) on the console's API as well.
+func (h *Handler) SetMetalRoutes(f func(chi.Router)) { h.metalRoutes = f }
+
 // SetKeycloak wires the login management behind admin user create and delete.
 func (h *Handler) SetKeycloak(k *sso.KCAdmin) { h.keycloak = k }
 
@@ -452,6 +456,9 @@ func (h *Handler) Routes(r chi.Router) {
 		r.Post("/service/{id}/holder-operations/{project}/poll", h.holderOperationPoll)
 		h.routeMediaCatalog(r)
 		h.routePVEFlavors(r)
+		if h.metalRoutes != nil {
+			h.metalRoutes(r.With(h.metalGate))
+		}
 		// Admin init — gated (any admin, no specific permission); branding from the
 		// seeded platformConfiguration + REMOTE_OIDC strategies.
 		r.Get("/init", h.adminInit)

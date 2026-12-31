@@ -63,9 +63,9 @@ export function fmtBytes(n: number): string {
 export function statusKind(status?: string): "ok" | "warn" | "error" | "muted" {
   const s = (status ?? "").toUpperCase()
   if (["ACTIVE", "ENABLED", "SUCCESS", "PAID", "RUNNING", "ONLINE", "AVAILABLE", "IN-USE", "UP"].includes(s)) return "ok"
-  if (["ERROR", "FAILED", "SUSPENDED", "DISABLED", "DOWN", "DELETED", "REJECTED", "UNPAID", "OVERDUE"].includes(s))
+  if (["ERROR", "FAILED", "SUSPENDED", "DISABLED", "DOWN", "DELETED", "REJECTED", "UNPAID", "OVERDUE", "QUARANTINED"].includes(s))
     return "error"
-  if (["BUILD", "PENDING", "CREATING", "PAUSED", "SHUTOFF", "PENDING_CREATE", "OPEN", "SENT", "NEW"].includes(s)) return "warn"
+  if (["BUILD", "PENDING", "CREATING", "PAUSED", "SHUTOFF", "PENDING_CREATE", "OPEN", "SENT", "NEW", "PREPARING", "CLEANING", "RETURNING"].includes(s)) return "warn"
   // Compound VERB_PHASE states (CREATE_COMPLETE, UPDATE_FAILED, PENDING_UPDATE, DEGRADED, …).
   if (s.endsWith("_FAILED")) return "error"
   if (s === "SUSPEND_COMPLETE") return "warn" // settled, but paused — not healthy-green

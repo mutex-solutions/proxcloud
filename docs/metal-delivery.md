@@ -9,10 +9,12 @@ Do not enable either on unqualified hardware. Turning it on is not evidence that
 
 ## Rental stock setup
 
-With the Metal ledger enabled and a `rental` section in the [site file](metal-a.md#site-file-wire-and-engine), the following routes use the existing operator-only Admin API:
+With the Metal ledger enabled and a `rental` section in the [site file](metal-a.md#site-file-wire-and-engine), the following routes use the existing operator-only Admin API. A signed-in operator finds them on the console page [Physical servers](metal-a.md#operator-console):
 
 | Route | Request and result |
 | --- | --- |
+| `GET /admin-api/v1/metal/projects` | The projects with a limit: `project_id`, `max_machines` and `rentals`, the rentals that count against it now. Pages like the stock. |
+| `GET /admin-api/v1/metal/site` | The site file as the API read it, of the engine only its `url`. It needs only a site file, no `rental` section. |
 | `PUT /admin-api/v1/metal/machines/{id}/engine` | Set `class` (a slug from the site file), `bmc_address` (the Redfish HTTPS origin), `bmc_username`, `bmc_password`, and `root_disk` (an enrolled disk serial). The machine must be enrolled and not yet prepared or assigned, or quarantined and isolated: a wrong address or login is corrected this way. The response omits the BMC login and address. |
 | `PUT /admin-api/v1/metal/projects/{id}/limit` | Set `max_machines` to a nonnegative integer. No limit record means the project is not approved for rentals. Zero blocks new rentals; lowering a limit never cancels existing rentals. Stage A's single dedicated assignment is separate. |
 | `POST /admin-api/v1/metal/machines/{id}/prepare` | No body. [Prepare the machine](#prepare-a-machine-for-stock). `202` with the work under way, also to a repeat. |

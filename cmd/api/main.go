@@ -830,6 +830,7 @@ func run() error {
 	adminAPIH := adminapi.NewHandler(pg, orgRepo, users, esSvc, auditSvc, cfg.Auth.AdminAPI.IssuerURI, cfg.Auth.AdminAPI.ClientID)
 	if cfg.MetalAEnabled {
 		adminAPIH.SetMetal(metalStore)
+		adminH.SetMetalRoutes(adminAPIH.MetalRoutes)
 		if cfg.MetalProfilesEnabled {
 			adminAPIH.SetMetalProfiles(metalStore)
 		}

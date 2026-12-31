@@ -17675,6 +17675,35 @@
   }
  ],
  "x-admin-paths": {
+  "/api/v1/admin/metal/site": {
+   "get": {
+    "summary": "Read the Metal site file (admin:service:manage)",
+    "description": "The settings that the API read at its start. Of the install engine only its URL. Present while Metal is on and a site file is set. Every other /admin-api/v1/metal route is under /api/v1/admin/metal too, with the request, answer and error shapes of the Admin API.",
+    "responses": {
+     "200": {"description": "Site file without credentials or their paths.", "content": {"application/json": {"schema": {
+      "type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["site", "serviceId", "wire"], "properties": {
+       "site": {"type": "string"}, "serviceId": {"type": "string"}, "wire": {"type": "object"}, "engine": {"type": "object", "properties": {"url": {"type": "string"}}}, "rental": {"type": "object"}
+      }}}
+     }}}},
+     "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/admin/metal/projects": {
+   "get": {
+    "summary": "List the Metal rental limits of projects (admin:service:manage)",
+    "parameters": [{"name": "marker", "in": "query", "schema": {"type": "string"}}, {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 500}}],
+    "responses": {
+     "200": {"description": "Limits by project ID.", "content": {"application/json": {"schema": {
+      "type": "object", "required": ["data"], "properties": {"next_marker": {"type": "string"}, "data": {"type": "array", "items": {
+       "type": "object", "required": ["project_id", "max_machines", "rentals"],
+       "properties": {"project_id": {"type": "string"}, "max_machines": {"type": "integer"}, "rentals": {"type": "integer", "description": "Rentals that count against the limit now."}}
+      }}}
+     }}}},
+     "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/api/v1/admin/runners/prepare": {
    "post": {
     "summary": "Prepare the dedicated runner pool and network (admin:service:manage and admin:cloud_resource:manage)",

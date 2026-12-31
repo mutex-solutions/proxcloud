@@ -21,8 +21,8 @@ type MetalSite struct {
 	Site      string       `json:"site"`      // region, as in a machine's identity
 	ServiceID string       `json:"serviceId"` // the Proxmox provider
 	Wire      MetalWire    `json:"wire"`
-	Engine    *MetalEngine `json:"engine"`
-	Rental    *MetalRental `json:"rental"`
+	Engine    *MetalEngine `json:"engine,omitempty"`
+	Rental    *MetalRental `json:"rental,omitempty"`
 }
 
 type MetalWire struct {
@@ -34,9 +34,9 @@ type MetalWire struct {
 
 type MetalEngine struct {
 	URL          string `json:"url"`
-	CAFile       string `json:"caFile"`
-	Username     string `json:"username"`
-	PasswordFile string `json:"passwordFile"`
+	CAFile       string `json:"caFile,omitempty"`
+	Username     string `json:"username,omitempty"`
+	PasswordFile string `json:"passwordFile,omitempty"`
 }
 
 type MetalRental struct {

@@ -163,6 +163,19 @@ func TestMetalStockConcurrentOrdersAndReturn(t *testing.T) {
 	if len(winners) != 3 {
 		t.Fatalf("concurrent assignments = %d, want 3", len(winners))
 	}
+	limits, err := s.ProjectLimits(ctx, "p1", 1) // one page from this marker
+	if err != nil || len(limits) != 1 || limits[0].ProjectID != "p1" || limits[0].MaxMachines != 3 {
+		t.Fatalf("project limits = %+v, %v", limits, err)
+	}
+	var held int64
+	for _, l := range winners {
+		if l.ProjectID == "p1" {
+			held++
+		}
+	}
+	if limits[0].Rentals != held {
+		t.Fatalf("p1 rents %d machines, the list says %d", held, limits[0].Rentals)
+	}
 	if _, applied, err := s.Advance(ctx, returned.ID, metal.Transition{ProjectID: returned.ProjectID, Generation: returned.Generation, Revision: returned.Revision, Action: metal.BeginReturn, EvidenceRef: "dedicated-only"}, "operator"); !errors.Is(err, metal.ErrConflict) || applied {
 		t.Fatalf("Stage A transition reached rental: applied=%t, %v", applied, err)
 	}

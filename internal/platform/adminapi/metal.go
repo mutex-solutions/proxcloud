@@ -70,14 +70,22 @@ func (h *Handler) stepMetal(ctx context.Context, id string, step func() (metal.R
 }
 
 func (h *Handler) routeMetal(r chi.Router) {
-	if h.metal == nil {
-		return
+	if h.metal != nil {
+		h.MetalRoutes(r)
 	}
+}
+
+// MetalRoutes mounts /metal after SetMetal. The caller authorizes: the gate of this API, or the console's (admin.Handler.SetMetalRoutes).
+func (h *Handler) MetalRoutes(r chi.Router) {
 	r.Route("/metal", func(r chi.Router) {
 		r.Get("/machines", h.metalMachines)
 		r.Post("/machines", h.metalEnroll)
+		if h.metalStock != nil {
+			r.Get("/site", h.metalSite)
+		}
 		if h.metalStock != nil && h.metalStock.Rental != nil {
 			r.Put("/machines/{id}/engine", h.metalConfigureEngine)
+			r.Get("/projects", h.metalProjectLimits)
 			r.Put("/projects/{id}/limit", h.metalProjectLimit)
 			r.Get("/stock", h.metalListStock)
 			if h.metalMaintain != nil {
@@ -344,6 +352,27 @@ func (h *Handler) metalMaintenance(w http.ResponseWriter, r *http.Request) {
 	m, err := h.metal.Maintenance(r.Context(), chi.URLParam(r, "id"))
 	if !metalError(w, err) {
 		writeEntity(w, m)
+	}
+}
+
+// metalSite answers the site file. The engine login stays out of it, also as the path of its password.
+func (h *Handler) metalSite(w http.ResponseWriter, _ *http.Request) {
+	site := *h.metalStock
+	if site.Engine != nil {
+		site.Engine = &config.MetalEngine{URL: site.Engine.URL}
+	}
+	writeEntity(w, site)
+}
+
+func (h *Handler) metalProjectLimits(w http.ResponseWriter, r *http.Request) {
+	p, ok := listParams(w, r)
+	if !ok {
+		return
+	}
+	rows, err := h.metal.ProjectLimits(r.Context(), p.Marker, p.Limit+1)
+	if !metalError(w, err) {
+		items, next := pageOut(p, rows, func(l metal.ProjectLimit) string { return l.ProjectID })
+		writeList(w, items, next)
 	}
 }
 

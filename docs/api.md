@@ -4454,6 +4454,16 @@ These paths are relative to `/admin-api/v1`. A successful write returns `200`;
 an unknown machine or project returns `404`, and a conflicting machine state
 returns `409`. BMC credentials are write-only.
 
+All Metal routes also accept signed-in operators at `/api/v1/admin/metal/…` with
+`admin:service:manage`, including reads. Without this permission, the console API
+returns `403` in its own error envelope. Otherwise both APIs use the same request,
+response and error formats. With Metal off, both return `404`.
+
+- `GET /metal/site` returns the site settings, including only the URL of the install
+  engine. Without a site file, it returns `404`.
+- `GET /metal/projects` lists each rental limit (`project_id`, `max_machines`) and
+  the current number of `rentals` that count against it.
+
 `POST /metal/machines/{id}/prepare` inspects an enrolled machine, erases all its disks and makes it
 stock; `POST /metal/machines/{id}/release-quarantine` with `evidence_ref` does the same for a quarantined
 one. Both answer `202` with the work under way, also to a repeat, and `409` with the reason when the

@@ -1,0 +1,33 @@
+# Physical servers
+
+Use **System > Physical servers** to enrol servers, prepare them as stock and follow their leases. The menu has the page only when the API runs with `PROXCLOUD_METAL_A_ENABLED=true`. You need `admin:service:manage`, also to read it.
+
+The preparation of servers also needs a site file with an `engine` and a `rental` section. The [Metal guide](https://github.com/mutex-solutions/proxcloud/blob/main/docs/metal-a.md) describes the file, the switch and the node setup. Read it before you connect hardware.
+
+## Set up a node
+
+1. Open **Settings**. Compare the values with your site file. To change one, change the file and restart the API.
+2. Under **Wire script**, enter the Proxmox node and its port to the switch, then choose **Show script**. Read it and paste it into a root shell on that node. The page does not run it.
+3. Test the node with a disposable server. Then choose **Record a node test** and enter the reference of your report. A restart of the node or a changed setup ends the record. Test again when the table says so.
+
+## Enrol and prepare a server
+
+1. On **Servers**, choose **Enrol a server**. Enter what you checked at the hardware: serials, system ID, MAC, all disks, switch port and wire VLAN. You cannot change these values later.
+2. Choose **Engine login**. Select the class and the system disk, and enter the address and login of the management controller (BMC). The password is stored encrypted. No page and no API answer shows it.
+3. Switch the server off.
+4. Choose **Prepare**. **This erases every disk of the server.** The list shows the current step and what it waits for. The server is stock when its state is **Available**.
+
+A server that differs from what you enrolled, or a step that fails, ends in **Quarantined** with the reason. Remove the cause and correct the engine login if it was wrong. Switch the server off, then choose **Release**. The server goes through every step again and every disk is erased again. While it says **Not isolated yet**, the release is refused.
+
+## Let a project rent
+
+A project can rent only when it has a limit. On **Settings**, choose **Set a limit** and enter the project ID. `0` stops new rentals. A lower limit does not end a rental.
+
+## Leases
+
+**Leases** lists every assignment, also ended ones. Open one to see its state, the state of its port with the time of the last check, and its receipts.
+
+- **Detach** closes the port of the server. The project loses the network connection and keeps the lease. The button is there while the port is wanted open.
+- **Return** records the authorized return. For a server that you assigned by hand, the address stays held until you record the isolation and the erase of the disks through the [Admin API](https://github.com/mutex-solutions/proxcloud/blob/main/docs/metal-delivery.md#stage-a-delivery). Such a server never comes back to stock.
+
+When a change is refused because the lease changed in the meantime, open the lease again and check its state before you repeat it.

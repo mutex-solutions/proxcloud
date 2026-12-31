@@ -5,6 +5,8 @@ import {
   Monitor, Moon, PackageCheck, Percent, PiggyBank, Receipt, Search as SearchIcon, Server, Settings2, Shield, Sun, Tag, Users, Wallet, Workflow,
 } from "lucide-react"
 import { useEffect, useState } from "react"
+import { useQuery } from "@tanstack/react-query"
+import { ApiError, apiFetch } from "@/lib/api"
 import { useAdminMe, useAuth } from "@/lib/auth"
 import { useAdminGet } from "@/lib/hooks"
 import { useTheme, type ThemePref } from "@/lib/theme"
@@ -38,7 +40,7 @@ type Item = {
   label: string
   icon: React.ComponentType<{ className?: string }>
   permission?: string | string[] // every one is needed
-  special?: "validations"
+  special?: "validations" | "metal"
 }
 type Group = { label: string; items: Item[] }
 
@@ -74,6 +76,7 @@ const groups: Group[] = [
       { to: "/system/catalog", label: "Instances", icon: Blocks, permission: "admin:flavor_category:manage" },
       { to: "/system/pve-flavors", label: "Flavors (Proxmox)", icon: Blocks, permission: "admin:service:read" },
       { to: "/system/cloud-providers", label: "Cloud providers", icon: Cloud, permission: "admin:service:read" },
+      { to: "/system/physical-servers", label: "Physical servers", icon: Server, permission: "admin:service:manage", special: "metal" },
       { to: "/system/migration", label: "Migration", icon: HardDriveDownload, permission: "admin:service:read" },
       { to: "/system/template-updates", label: "Template updates", icon: PackageCheck, permission: "admin:service:read" },
       { to: "/system/runners", label: "GitHub runners", icon: Workflow, permission: ["admin:service:read", "admin:cloud_resource:read"] },
@@ -131,12 +134,19 @@ export function AdminShell() {
   const validationMode = billingCfg?.autoActivationFlow?.billingProfileValidation as string | undefined
   const validationsVisible = validationMode === "REQUIRED" || validationMode === "ALTERNATIVE"
 
+  // The Metal routes are there only on an installation with physical servers.
+  const metal = useQuery({
+    queryKey: ["metal", "on"], enabled: !!me && hasPermission(me.permissions, "admin:service:manage"), staleTime: Infinity,
+    queryFn: () => apiFetch("/admin/metal/machines?limit=1").then(() => true, (e) => { if (e instanceof ApiError && e.status === 404) return false; throw e }),
+  })
+
   const visibleGroups = groups
     .map((g) => ({
       ...g,
       items: g.items.filter((it) => {
         if (![it.permission].flat().every((p) => hasPermission(me?.permissions, p))) return false
         if (it.special === "validations" && !validationsVisible) return false
+        if (it.special === "metal" && !metal.data) return false
         return true
       }).map((it) => it.to === "/platform" && location.pathname === it.to ? { ...it, to: it.to + location.search } : it),
     }))
