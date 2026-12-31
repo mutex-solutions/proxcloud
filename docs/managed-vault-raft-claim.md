@@ -18,7 +18,7 @@ real disk, active voter, customer access or initialized vault is implied.
 | Protected phase | External effect and receipt |
 | --- | --- |
 | `namespace_prepared` | The original create operation and namespace UID are recorded. Re-read the namespace and operation labels, installed chart and backup-store headroom; reject active jobs, foreign claims/PVs, existing pods or an Argo application. |
-| `creating_raft_claim` | Before any PVC POST, commit the operation, namespace, size and exact `std` StorageClass UID under the installation lock and existing seal generation. Recheck the namespace and class. This phase is **not** retryable by discovery. |
+| `creating_raft_claim` | Before any PVC POST, commit the operation, namespace, size and exact `std` StorageClass UID under the installation lock and existing seal generation. Recheck the namespace, the class and the boot-store headroom: read with the installation's own CAPI token, every candidate system node must hold the whole size on its own boot store with the 15% reserve kept free; a shared or non-local boot store, an empty candidate set or unreadable evidence refuses the claim. This phase is **not** retryable by discovery. |
 | `raft_claim_pending` | The original 201 and independent GET agree on the UID, resource version, `raft-bao-<installation>-0` name, retention annotations, labels and Pending spec. The only permitted finalizer, if added, is `kubernetes.io/pvc-protection`. The success audit and final checkpoint share one database transaction. |
 
 No claim may specify a volume, selector, clone, snapshot, alternate class
@@ -36,6 +36,16 @@ PVC on scale and deletion; deleting the PVC itself can still destroy a disk.
 This phase does not schedule Bao or a probe pod, force an early binding,
 patch a selected node, or claim physical Raft capacity. The separate
 onboarding headroom check measures backup storage, not Raft disk space.
+
+The create step measures that headroom once, read-only, before its intent:
+every candidate system node's boot store is checked against the claim size
+with the 15% reserve kept free, through the installation's own CAPI token and
+the site's current storage definitions. A candidate that cannot hold the
+claim, a shared or non-local boot store, an empty candidate set or any unreadable
+observation refuses the claim before any state changes. The measurement is of
+candidate placements only: it is not the actual placement — the class still
+waits for a consumer — not a reservation against another writer, and not
+ownership of any disk.
 
 Before allowing a consumer, prove independent PVE headroom (including the
 15% reserve), admission and the exact isolated system placement. Before

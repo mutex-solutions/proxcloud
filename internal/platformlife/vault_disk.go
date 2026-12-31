@@ -44,9 +44,12 @@ func vaultClaimNamespace(ctx context.Context, wl vaultClaimCluster, id string, o
 
 // Under the installation lock, only the namespace receipt can start this
 // create. Errors after its intent leave an uncertain operation, never a retry.
-func prepareVaultClaim(ctx context.Context, in *Installation, wl vaultClaimCluster, save func(VaultOnboarding, VaultOnboarding) error) (VaultOnboarding, error) {
+// claimCap refuses the create before its intent while the candidate boot
+// stores cannot hold the claim; it is given the already loaded stored CAPI
+// credential, and a nil reader or credential refuses without any read.
+func prepareVaultClaim(ctx context.Context, in *Installation, wl vaultClaimCluster, claimCap VaultClaimCapacity, capi *TokenCredential, save func(VaultOnboarding, VaultOnboarding) error) (VaultOnboarding, error) {
 	fail := func() (VaultOnboarding, error) { return VaultOnboarding{}, ErrVaultPreserved }
-	if in == nil || in.Status.Vault == nil || wl == nil || save == nil || !in.Spec.Vault.enabled() || !vaultInstallationID.MatchString(in.ID) || !vaultSealID.MatchString(in.Status.Vault.SealID) {
+	if in == nil || in.Status.Vault == nil || wl == nil || claimCap == nil || capi == nil || save == nil || !in.Spec.Vault.enabled() || !vaultInstallationID.MatchString(in.ID) || !vaultSealID.MatchString(in.Status.Vault.SealID) {
 		return fail()
 	}
 	v, o := in.Spec.Vault, in.Status.Vault.Onboarding
@@ -82,6 +85,12 @@ func prepareVaultClaim(ctx context.Context, in *Installation, wl vaultClaimClust
 	}
 	pods, err := wl.ListPods(ctx, FeatureVault, "")
 	if err != nil || len(pods) != 0 {
+		return fail()
+	}
+	// Read-only headroom of the original placement, checked once and last
+	// before the intent: a refusal here leaves the receipt untouched, while
+	// the intent below is not retryable by discovery.
+	if claimCap.CheckVaultClaimCapacity(ctx, in, capi) != nil {
 		return fail()
 	}
 	intent := o
@@ -132,8 +141,13 @@ func (q VaultClaimSelection) matches(id string, in *Installation) bool {
 // PrepareVaultRaftClaim is a separate, explicit operation, never called by
 // Apply, chart rendering or generic retries. It does not bind a disk. The
 // stock std class waits for a consumer; no consumer or seal is sent here.
-func (s *Store) PrepareVaultRaftClaim(ctx context.Context, id string, q VaultClaimSelection, space VaultOnboardingSpace, success func(context.Context) error) (VaultOnboarding, error) {
-	if s == nil || s.DB == nil || s.Keys == nil || s.enc == nil || !s.enc.HasKey() || !vaultInstallationID.MatchString(id) || !q.Valid() || space == nil || success == nil {
+// claimCap is the read-only capacity gate of the original placement, wired
+// over the installation's own stored CAPI token; it refuses while any
+// candidate system node's boot store cannot hold the claim with the headroom
+// kept free, or while that cannot be read. It proves candidate free space
+// only, never the actual placement, a reservation or ownership.
+func (s *Store) PrepareVaultRaftClaim(ctx context.Context, id string, q VaultClaimSelection, space VaultOnboardingSpace, claimCap VaultClaimCapacity, success func(context.Context) error) (VaultOnboarding, error) {
+	if s == nil || s.DB == nil || s.Keys == nil || s.enc == nil || !s.enc.HasKey() || !vaultInstallationID.MatchString(id) || !q.Valid() || space == nil || claimCap == nil || success == nil {
 		return VaultOnboarding{}, ErrVaultUnavailable
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -174,7 +188,7 @@ func (s *Store) PrepareVaultRaftClaim(ctx context.Context, id string, q VaultCla
 		if err != nil || !freshSystemNode(nodes) || space.CheckVaultOnboardingSpace(lc, in, wl) != nil {
 			return ErrVaultSpace
 		}
-		result, err = prepareVaultClaim(lc, in, wl, func(old, next VaultOnboarding) error {
+		result, err = prepareVaultClaim(lc, in, wl, claimCap, sec.CAPI, func(old, next VaultOnboarding) error {
 			return s.DB.WithTx(lc, func(tc context.Context) error {
 				if next.Phase == vaultClaimPending {
 					if err := success(tc); err != nil {

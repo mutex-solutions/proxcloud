@@ -205,6 +205,12 @@ installation revision and namespace operation/UID can journal a POST for the
 single-voter PVC. Exact admitted spec, UID and revision must match on a second
 read before `raft_claim_pending`. A stock WaitForFirstConsumer claim is not a
 disk allocation; neither PVC discovery nor PV binding promotes a workload.
+Before its intent, a read-only gate checks every candidate system node's boot
+store against the claim size with the 15% reserve kept free, read with the
+installation's own already loaded CAPI credential; a shared or non-local boot
+store, an empty candidate set or unreadable evidence refuses the claim. It
+measures candidate free space only: never the actual placement, a reservation
+or ownership.
 See the [Raft claim boundary](../../managed-vault-raft-claim.md).
 
 `platformlife/vault_custody.go` builds a binary OpenPGP recovery kit from the

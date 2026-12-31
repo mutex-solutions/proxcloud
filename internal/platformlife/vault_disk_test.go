@@ -2,6 +2,8 @@ package platformlife
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
@@ -14,11 +16,16 @@ const (
 	diskPVC   = "00000000-0000-4000-8000-000000000004"
 )
 
+// diskCap stands for the installation's already loaded stored CAPI credential.
+var diskCap = &TokenCredential{TokenID: "capmox@pve!capi", Secret: "disk-test"}
+
 type diskFixture struct {
 	in             *Installation
 	class, ns, pvc map[string]any
 	mode           string
 	posts          int
+	capErr         error
+	capCalls       int
 }
 
 func (f *diskFixture) GetNamespace(context.Context, string) (map[string]any, error) {
@@ -57,6 +64,14 @@ func (f *diskFixture) CreateVaultClaim(_ context.Context, r kamajik8s.VaultClaim
 	return kamajik8s.StoreClaimCreated{UID: diskPVC, ResourceVersion: "created-rv"}, nil
 }
 
+func (f *diskFixture) CheckVaultClaimCapacity(_ context.Context, _ *Installation, capi *TokenCredential) error {
+	if capi == nil {
+		return errors.New("the stored CAPI credential did not reach the gate")
+	}
+	f.capCalls++
+	return f.capErr
+}
+
 func newDiskFixture(t *testing.T) *diskFixture {
 	in := vaultSpecFixture(t)
 	in.Status.Vault = &VaultStatus{SealID: "seal-1", Onboarding: VaultOnboarding{Operation: diskOp, NamespaceUID: diskNS, Phase: vaultNamespaceReady}}
@@ -66,7 +81,7 @@ func newDiskFixture(t *testing.T) *diskFixture {
 }
 
 func TestVaultDiskPendingJournal(t *testing.T) {
-	for _, mode := range []string{"success", "existing claim", "orphan pv", "consumer", "unknown class", "lost create", "replace namespace", "readback UID", "admitted clone", "admitted owner", "not pending", "first checkpoint lost", "final checkpoint lost", "ambiguous intent"} {
+	for _, mode := range []string{"success", "existing claim", "orphan pv", "consumer", "unknown class", "lost create", "replace namespace", "readback UID", "admitted clone", "admitted owner", "not pending", "first checkpoint lost", "final checkpoint lost", "ambiguous intent", "capacity short", "capacity unknown"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newDiskFixture(t)
 			f.mode = mode
@@ -83,6 +98,10 @@ func TestVaultDiskPendingJournal(t *testing.T) {
 				f.class["parameters"].(map[string]any)["other"] = "x"
 			case "ambiguous intent":
 				f.in.Status.Vault.Onboarding.Phase = vaultClaimIntent
+			case "capacity short":
+				f.capErr = errVaultClaimCapacityShort
+			case "capacity unknown":
+				f.capErr = errVaultClaimCapacityUnknown
 			}
 			save := func(old, next VaultOnboarding) error {
 				if old != f.in.Status.Vault.Onboarding || mode == "first checkpoint lost" || mode == "final checkpoint lost" && next.Phase == vaultClaimPending {
@@ -91,7 +110,7 @@ func TestVaultDiskPendingJournal(t *testing.T) {
 				f.in.Status.Vault.Onboarding = next
 				return nil
 			}
-			got, err := prepareVaultClaim(t.Context(), f.in, f, save)
+			got, err := prepareVaultClaim(t.Context(), f.in, f, f, diskCap, save)
 			if mode == "success" {
 				if err != nil || got.Phase != vaultClaimPending || got.ClaimUID != diskPVC || got.ClassUID != diskClass || got.ClaimGiB != 16 || got.ClaimVersion != "created-rv" || f.posts != 1 {
 					t.Fatal("missing pending proof", err)
@@ -103,9 +122,12 @@ func TestVaultDiskPendingJournal(t *testing.T) {
 			if phase == vaultNamespaceReady && f.posts != 0 || phase == vaultClaimIntent && mode != "ambiguous intent" && f.posts != 1 {
 				t.Fatal("unexpected dispatch", f.posts, phase)
 			}
+			if strings.HasPrefix(mode, "capacity ") && (f.capCalls != 1 || phase != vaultNamespaceReady) {
+				t.Fatal("capacity refusal did not leave the receipt untouched", f.capCalls, phase)
+			}
 			if phase != vaultNamespaceReady {
 				posts := f.posts
-				if _, err := prepareVaultClaim(t.Context(), f.in, f, save); err == nil || f.posts != posts {
+				if _, err := prepareVaultClaim(t.Context(), f.in, f, f, diskCap, save); err == nil || f.posts != posts {
 					t.Fatal("replayed a create")
 				}
 			}
@@ -113,5 +135,16 @@ func TestVaultDiskPendingJournal(t *testing.T) {
 				t.Fatal("claim authorized a workload")
 			}
 		})
+	}
+}
+
+func TestVaultClaimNilCapacityRefuses(t *testing.T) {
+	f := newDiskFixture(t)
+	save := func(VaultOnboarding, VaultOnboarding) error { t.Fatal("nil capacity reached a checkpoint"); return nil }
+	if _, err := prepareVaultClaim(t.Context(), f.in, f, nil, diskCap, save); err == nil || f.posts != 0 || f.in.Status.Vault.Onboarding.Phase != vaultNamespaceReady {
+		t.Fatal("accepted a claim without a capacity check", err)
+	}
+	if _, err := prepareVaultClaim(t.Context(), f.in, f, f, nil, save); err == nil || f.posts != 0 || f.in.Status.Vault.Onboarding.Phase != vaultNamespaceReady {
+		t.Fatal("accepted a claim without a stored CAPI credential", err)
 	}
 }

@@ -17,6 +17,13 @@ var (
 	errStoreCapacityShort   = errors.New("platform: insufficient space for both stores and storage headroom")
 )
 
+// localStoreTypes are the PVE storage types that are local to a single node:
+// the allowlist the managed boot-store paths check, instead of assuming that a
+// Shared=0 definition, or four CSI volumes, mean four distinct local disks.
+// Clustered or network backends (rbd, nfs, cephfs, ...) stay out even when a
+// definition reports Shared=0 or omits the flag.
+var localStoreTypes = []string{"lvmthin", "lvm", "zfspool"}
+
 // storeClaimProblems names each claim setting outside 1 to 65536 GiB on std.
 func (s *ObjectStoreSpec) storeClaimProblems() []string {
 	var out []string

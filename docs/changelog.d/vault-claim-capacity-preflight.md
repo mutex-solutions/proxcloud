@@ -1,0 +1,3 @@
+### Added
+
+- Added a read-only capacity preflight to the Raft claim preparation: under the installation lock and before the PVC POST, every candidate system node's boot store is checked against the claim size with the 15% reserve kept free, read with the installation's own already loaded CAPI credential. A shared or non-local boot store, an empty candidate set or unreadable evidence refuses the claim. The check measures candidate free space only: not the actual placement, a reservation or ownership, and it proves nothing about a CSI allocation or bootstrap.
