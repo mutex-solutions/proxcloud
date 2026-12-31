@@ -2618,7 +2618,7 @@ Three pieces are in this build:
     storage provider `DISABLED`, as a Remove does. The customers' buckets end with the records
     ([What a Remove ends](#what-a-remove-ends));
   - for an apply whose settings keep the store pair enabled the approval changes nothing: a completed pair needs
-    none, and an incomplete claim journal is refused with it too. `part: "seed"` does not take the approval.
+    none, and the run finishes an interrupted claim journal without it. `part: "seed"` does not take the approval.
   The runner asks again at every start and resume, so a Remove that an earlier portal started without the approval
   stops. A save deletes no store volume. The admin page sends `deleteData` with a Remove, after
   the operator typed the phrase; with a save or an apply it is the API field.

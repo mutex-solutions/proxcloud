@@ -190,7 +190,7 @@ test("stores no run built: the Check names a volume in the way, the settings are
     mockPlatform.leftStoreVolume = "pvc-left of claim objectstore/data"
   })
   await button(page, "Check").click()
-  await expect(page.getByText(/without a claim journal: volume pvc-left of claim objectstore\/data/)).toBeVisible()
+  await expect(page.getByText(/no claim journal names them: volume pvc-left of claim objectstore\/data/)).toBeVisible()
   await expect(page.getByRole("list", { name: "What to do", exact: true })).toContainText("switch the stores off in step 1 and save")
 
   // A wrong address and a size too large are corrected, also downwards.
@@ -219,15 +219,20 @@ test("a run that reached the stores' stage without a record keeps the pair, and 
   await expect(page.getByRole("alert").filter({ hasText: "The settings were not saved" })).toContainText("their root credentials exist")
 })
 
+test("an installation whose store claim got no answer is retried", async ({ page }) => {
+  await open(page, "failed", { storeClaims: { operation: "44444444-4444-4444-8444-444444444444", installationId: "pi-00000001", tenant: { sent: true }, internal: { sent: false } } }, PAIR)
+  await expect(button(page, "Retry")).toBeEnabled()
+})
+
 test("an apply the server refuses for its stores is off with the reason, and a removal takes the approval", async ({ page }) => {
-  // A run sent the claim of the internal store and saw no answer: nothing but the journal is recorded.
+  // The journal of a claim without an answer names no operation, so no run can tell its claims from others.
   await open(page, "failed", { storeClaims: { tenant: { sent: true, uid: "u-1", resourceVersion: "1" }, internal: { sent: true } } },
     PAIR)
   for (const name of ["Retry", "Install"]) {
     await expect(button(page, name)).toBeDisabled()
     await expect(button(page, name)).toHaveAccessibleDescription(/Install, Apply and Retry are blocked/)
   }
-  await expect(page.getByRole("alert").filter({ hasText: "This release cannot be applied" })).toContainText("a disk whose creation was not confirmed")
+  await expect(page.getByRole("alert").filter({ hasText: "This release cannot be applied" })).toContainText("a disk it did not make")
   await button(page, "Remove managed services").click()
   await page.getByRole("dialog").getByLabel("Type remove lab to confirm").fill("remove lab")
   await page.getByRole("dialog").getByLabel("Type delete the data to approve it").fill("delete the data")

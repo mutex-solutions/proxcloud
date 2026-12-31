@@ -358,6 +358,10 @@ func (h *Handler) createMedia(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err) // don't contact the source when S6 gates every node
 		return
 	}
+	if err := h.mediaCopyFree(r.Context(), es.ID); err != nil {
+		h.fail(w, err)
+		return
+	}
 	ctx, cancel := h.detachedMedia(r.Context())
 	defer cancel()
 	row := media.Row{ID: pgdoc.NewID(), ServiceID: es.ID, ProjectID: proj.ID, Region: es.PVERegion(), State: media.Fetching, Source: media.URLSource, Name: in.Name,
@@ -391,8 +395,26 @@ func (h *Handler) detachedMedia(ctx context.Context) (context.Context, context.C
 // How often a finished download asks for the lock of its row, and the pause between two tries: about a minute.
 const mediaLockTries, mediaLockWait = 12, 5 * time.Second
 
+// A finished download waits this long for the provider's upload lock: one other upload may hold it for pve.ImportTimeout.
+// ponytail: the waiting downloads take no turns; a queue is needed only if one of them loses to the others for this long.
+const mediaUploadWait = pve.ImportTimeout + time.Minute
+
+// errUploadBusy is pushMedia's answer before it touched the provider: the staged file is as good as before.
+var errUploadBusy = mediaConflict("A provider upload is in progress or still being checked")
+
+// mediaCopyFree refuses a download that could not be copied to the provider when it ends: an ISO copy is running there,
+// or its outcome is not known and an operator has to settle it.
+func (h *Handler) mediaCopyFree(ctx context.Context, serviceID string) error {
+	err := h.mediaRepo.UploadHold(ctx, serviceID)
+	if errors.Is(err, media.ErrUploadHold) {
+		return mediaConflict("Another ISO copy on this provider is running or still being checked. Try again when it is settled; if that takes long, contact your operator")
+	}
+	return err
+}
+
 // The stage file stays locked from before reservation through the push. Only
-// the provider step needs a database lock session, not the hours-long fetch.
+// the provider step needs a database lock session, not the hours-long fetch
+// or the wait for another upload on the provider.
 func (h *Handler) stageAndPushURL(ctx context.Context, id string,
 	fetch func(context.Context) (media.Staged, func(context.Context) error, error),
 	push func(context.Context, media.Staged) error) error {
@@ -407,7 +429,17 @@ func (h *Handler) stageAndPushURL(ctx context.Context, id string,
 	if err != nil {
 		return err
 	}
-	return h.awaitMediaLock(ctx, id, func(ctx context.Context) error { return push(ctx, staged) })
+	for deadline := time.Now().Add(mediaUploadWait); ; {
+		err := h.awaitMediaLock(ctx, id, func(ctx context.Context) error { return push(ctx, staged) })
+		if !errors.Is(err, errUploadBusy) || time.Now().After(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(mediaLockWait):
+		}
+	}
 }
 
 // The recovery pass or a full lock pool can hold the row for a moment: do not throw a finished download away for that.
@@ -539,7 +571,7 @@ func (h *Handler) pushMedia(ctx context.Context, ps *pve.Service, es *externalse
 	}
 	ctx, unlock, err := ps.LockImportUpload(ctx)
 	if err != nil {
-		return row, mediaConflict("A provider upload is in progress or still being checked")
+		return row, errUploadBusy
 	}
 	defer unlock()
 	if !h.mediaProviderCurrent(ctx, es) {

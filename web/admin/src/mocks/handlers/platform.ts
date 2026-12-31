@@ -103,11 +103,12 @@ const STORE_MESSAGE = "managed object storage was left as it is: existing stores
 const DELETE_DATA = "delete the data"
 const isStore = (name: string) => name === "objectstore" || name === "objectstore-internal"
 const storeRecords = (row: Doc) => !!(row.status.storeClaims || row.status.components?.some((c: Doc) => isStore(c.name)) || row.status.volumes?.some((v: Doc) => isStore(v.component)))
-// Installation.ObjectStoreBlocked: an enabled pair is installed and applied like the rest, unless its claim journal
-// has a claim that was sent and never confirmed; records without an enabled pair block.
+// Installation.ObjectStoreBlocked: an enabled pair is installed and applied like the rest, and a run
+// finishes an interrupted claim journal, unless it names no operation of this installation; records without an enabled pair block.
 function storeBlocked(row: Doc) {
   const claims = row.status.storeClaims
   if (row.spec.objectStore?.enabled) return !!claims && [claims.tenant, claims.internal].some((c) => !c?.sent || !c.uid || !c.resourceVersion)
+    && !(claims.operation && claims.installationId === row.id)
   return storeRecords(row)
 }
 
@@ -577,7 +578,7 @@ function checks(in_: Doc): Doc[] {
     blockVolumesCheck(in_),
     ...(in_.spec.objectStore?.enabled ? [{ id: "object-store-copy", status: "warn", message: "Both stores are kept on this platform's own storage. There is no copy outside the host: if that storage is lost, so are they. Keep a copy elsewhere if you need one." }] : []),
     ...(claimsUnsent(in_) ? [row("object-store-claims", !claimsInWay(in_), "No claim or volume in the platform cluster is in the way of the two stores' own.",
-      `${STORE_MESSAGE}. The workload already holds claims or volumes under the store namespaces, or that a store's claim could bind, without a claim journal: volume ${mockPlatform.leftStoreVolume}.`)] : []),
+      `${STORE_MESSAGE}. The workload already holds claims or volumes under the store namespaces, or that a store's claim could bind, and no claim journal names them: volume ${mockPlatform.leftStoreVolume}. Delete each one that holds nothing you need, then retry.`)] : []),
     ...(storeMissing(in_) ? [{ id: "object-store", status: "fail", message: "The BOM declares no object store route: platform: S3 needs the gateway and both object stores" }] : []),
     ...(storeBlocked(in_) ? [{ id: PRESERVED, status: "fail", message: STORE_MESSAGE }] : []),
     ...registryChecks(in_),

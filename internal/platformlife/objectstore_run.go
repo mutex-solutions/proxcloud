@@ -293,7 +293,7 @@ func storeTLSSecretNameOK(name string) bool {
 // storeClaimPlan builds the two claim requests for a new store pair and the journal that records them before any
 // POST: the operation is a fresh UUID, both roles get their own receipt (sent=false until the caller marks it before
 // dispatch). The caller persists the journal, then sends each request through Client.CreateStoreClaim and records its
-// reply; a partial journal blocks every later lifecycle operation.
+// reply; the next look goes on from a partial journal with the same operation.
 func storeClaimPlan(in *Installation, route storeGatewayRoute, operation string) (tenant, internal kamajik8s.StoreClaimRequest, journal *StoreClaimJournal, err error) {
 	id, err := uuid.Parse(operation)
 	if err != nil || id == uuid.Nil || id.String() != operation {
@@ -643,17 +643,17 @@ func storeClaimsRefused(inv *kamajik8s.VolumeInventory, route storeGatewayRoute,
 	if len(held) == 0 {
 		return "", ""
 	}
-	return CodeObjectStorePreserved, fmt.Sprintf("%s. The workload already holds claims or volumes under the store namespaces, or that a store's claim could bind, without a claim journal: %s.",
+	return CodeObjectStorePreserved, fmt.Sprintf("%s. The workload already holds claims or volumes under the store namespaces, or that a store's claim could bind, and no claim journal names them: %s. Delete each one that holds nothing you need, then retry.",
 		ErrObjectStorePreserved.Error(), strings.Join(held, ", "))
 }
 
 // storeClaimsCheck is the row object-store-claims: before the first enable, what storeClaimsStep would say of the
-// volumes of the platform cluster. nil once a claim journal exists. Volumes that were not read are never ok: a failure
+// volumes of the platform cluster. nil once the claims are confirmed. Volumes that were not read are never ok: a failure
 // on an installed platform. Before the first install finished it is a warning, because its Retry must go on on a
 // cluster that does not answer or has no StorageClass yet, and the claim step waits for both.
 func (p Preflight) storeClaimsCheck(ctx context.Context, in *Installation, route storeGatewayRoute) *Check {
-	if in.Status.StoreClaims != nil {
-		return nil
+	if in.Status.StoreClaims != nil && !in.storeJournalResumable() {
+		return nil // complete, or the row object_store_preserved says it
 	}
 	c := &Check{ID: "object-store-claims", Status: CheckOK, Message: "No claim or volume in the platform cluster is in the way of the two stores' own."}
 	err := errors.New("its API could not be opened")
@@ -673,16 +673,21 @@ func (p Preflight) storeClaimsCheck(ctx context.Context, in *Installation, route
 		} else if binding != "" {
 			c.Status, c.Message = CheckWarn, "Distributed claim "+binding+" is still being bound to its volume: check again."
 		}
-	} else if _, why := storeClaimsRefused(inv, route, in.Spec.Storage.Boot); why != "" {
-		c.Status, c.Message = CheckFail, why
+	} else {
+		_, rest := in.ownStoreClaims(inv, route)
+		if _, why := storeClaimsRefused(rest, route, in.Spec.Storage.Boot); why != "" {
+			c.Status, c.Message = CheckFail, why
+		}
 	}
 	return c
 }
 
-// storeClaimsStep creates the pair's data claims on a fresh store install, once per run: the journal records each
-// send before the POST and each reply after it; a second look finds both confirmed and returns. The namespaces are
+// storeClaimsStep creates the pair's data claims on a fresh store install, once per installation: the journal records
+// each send before the POST and each reply after it; a second look finds both confirmed and returns. A look that finds
+// the journal interrupted (a lost or failed answer, a cancel, a restart) takes the claims its operation made and sends
+// only what is not there: the names are fixed, so a request that arrives late cannot make a second one. The namespaces are
 // created first, then the std StorageClass is checked against the boot storage and the volume inventory is read: a
-// claim or volume of the store namespaces that is there without a journal blocks the install (object_store_preserved).
+// claim or volume of the store namespaces that is not the journal's own blocks the install (object_store_preserved).
 func (x *acq) storeClaimsStep(ctx context.Context, wl *kamajik8s.Client) error {
 	s := x.in.Spec.ObjectStore
 	if !s.enabled() || x.bom.Feature(FeatureObjectStore) == nil {
@@ -695,15 +700,15 @@ func (x *acq) storeClaimsStep(ctx context.Context, wl *kamajik8s.Client) error {
 	if _, ok := s.storePairBytes(); !ok {
 		return permanent(CodeComponentUnhealthy, "spec.objectStore needs both capacities on std for the stores.")
 	}
-	if x.in.Status.StoreClaims != nil && storeJournalComplete(x.in.Status.StoreClaims) {
-		if s.distributed() {
-			return permanent(CodeObjectStorePreserved, "%s An existing standalone claim journal cannot become distributed.", ErrObjectStorePreserved)
-		}
-		return nil
-	}
 	if x.in.Status.StoreClaims != nil {
-		// A partial journal from an earlier run is never retried: the operator resolves it.
-		return permanent(CodeObjectStorePreserved, "%s A store claim journal exists with an unconfirmed claim.", ErrObjectStorePreserved.Error())
+		switch {
+		case s.distributed():
+			return permanent(CodeObjectStorePreserved, "%s An existing standalone claim journal cannot become distributed.", ErrObjectStorePreserved)
+		case storeJournalComplete(x.in.Status.StoreClaims):
+			return nil
+		case !x.in.storeJournalResumable():
+			return permanent(CodeObjectStorePreserved, "%s The store claim journal names no operation of this installation, so no claim can be told to be its own.", ErrObjectStorePreserved)
+		}
 	}
 	// Before anything is created: once the claims exist the address cannot be changed any more.
 	svcs, err := wl.ListServicesAllNamespaces(ctx)
@@ -730,14 +735,20 @@ func (x *acq) storeClaimsStep(ctx context.Context, wl *kamajik8s.Client) error {
 	if s.distributed() {
 		return x.distributedStoreClaims(ctx, wl, inv, route)
 	}
-	if code, why := storeClaimsRefused(inv, route, x.in.Spec.Storage.Boot); why != "" {
+	own, rest := x.in.ownStoreClaims(inv, route)
+	if code, why := storeClaimsRefused(rest, route, x.in.Spec.Storage.Boot); why != "" {
 		return permanent(code, "%s", why)
 	}
-	op, err := uuid.NewRandom()
-	if err != nil {
+	// An interrupted journal goes on under its own operation, which is what proves a claim to be its own.
+	var operation string
+	if j := x.in.Status.StoreClaims; j != nil {
+		operation = j.Operation
+	} else if op, err := uuid.NewRandom(); err == nil {
+		operation = op.String()
+	} else {
 		return permanent(CodeComponentUnhealthy, "The store claim operation could not be made.")
 	}
-	tenant, internal, journal, err := storeClaimPlan(x.in, route, op.String())
+	tenant, internal, journal, err := storeClaimPlan(x.in, route, operation)
 	if err != nil {
 		return permanent(CodeComponentUnhealthy, "%s", err.Error())
 	}
@@ -745,34 +756,76 @@ func (x *acq) storeClaimsStep(ctx context.Context, wl *kamajik8s.Client) error {
 	if !storeClaimRunID.MatchString(journal.RunID) {
 		return permanent(CodeComponentUnhealthy, "The run id is not of the form the claim journal records.")
 	}
+	role := func(j *StoreClaimJournal, component string) *StoreClaimReceipt {
+		if component == objectStoreInternal {
+			return &j.Internal
+		}
+		return &j.Tenant
+	}
+	for component, ack := range own {
+		r := role(journal, component)
+		r.Sent, r.UID, r.ResourceVersion = true, ack.UID, ack.ResourceVersion
+	}
 	if err := x.save(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.StoreClaims = journal }); err != nil {
 		return err
 	}
 	for _, req := range []kamajik8s.StoreClaimRequest{tenant, internal} {
-		role := func(in *Installation) *StoreClaimReceipt {
-			if req.Component == objectStoreInternal {
-				return &in.Status.StoreClaims.Internal
-			}
-			return &in.Status.StoreClaims.Tenant
+		if _, there := own[req.Component]; there {
+			continue
 		}
 		if err := x.check(ctx); err != nil {
 			return err
 		}
-		if err := x.save(ctx, func(_ *Run, in *Installation, _ *Secrets) { role(in).Sent = true }); err != nil {
+		if err := x.save(ctx, func(_ *Run, in *Installation, _ *Secrets) { role(in.Status.StoreClaims, req.Component).Sent = true }); err != nil {
 			return err
 		}
 		ack, err := wl.CreateStoreClaim(ctx, req)
 		if err != nil {
-			return permanent(CodeObjectStorePreserved, "%s The claim %s was sent and not confirmed: %s.", ErrObjectStorePreserved.Error(), req.Component, clip(err.Error()))
+			// The next look reads whether the claim is there, and sends it again only if it is not.
+			return transient(CodeWorkloadUnreachable, fmt.Errorf("the disk claim of %s was sent and not confirmed: %w. The run looks for it and goes on; after a failed run, Retry does", req.Component, err))
 		}
 		if err := x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) {
-			r := role(in)
+			r := role(in.Status.StoreClaims, req.Component)
 			r.UID, r.ResourceVersion = ack.UID, ack.ResourceVersion
 		}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// ownStoreClaims splits what the inventory shows into the claims that an interrupted journal's operation made, by
+// component, and the rest. A claim is the operation's own by its annotations, size and class, and by the UID where a
+// reply recorded one; the volume bound to it goes with it. Without a journal nothing is own. Nothing was ever written
+// to these claims: the stores are synced only after a complete journal.
+func (in *Installation) ownStoreClaims(inv *kamajik8s.VolumeInventory, route storeGatewayRoute) (map[string]kamajik8s.StoreClaimCreated, *kamajik8s.VolumeInventory) {
+	own := map[string]kamajik8s.StoreClaimCreated{}
+	if !in.storeJournalResumable() {
+		return own, inv
+	}
+	j, s := in.Status.StoreClaims, in.Spec.ObjectStore
+	pair := pendingStorePair{InstallationID: in.ID, Operation: j.Operation}
+	uids := map[string]bool{}
+	rest := *inv
+	rest.Claims, rest.PVs = nil, nil
+	for _, claim := range inv.Claims {
+		component, ns, size, receipt := objectStoreTenant, route.Tenant, s.TenantSizeGiB, j.Tenant
+		if str(claim, "metadata", "namespace") == route.Internal {
+			component, ns, size, receipt = objectStoreInternal, route.Internal, s.InternalCapacityGiB, j.Internal
+		}
+		ack := kamajik8s.StoreClaimCreated{UID: str(claim, "metadata", "uid"), ResourceVersion: str(claim, "metadata", "resourceVersion")}
+		if receipt.UID != "" && receipt.UID != ack.UID || !pair.sameClaim(claim, ack, ns, component, size) {
+			rest.Claims = append(rest.Claims, claim)
+			continue
+		}
+		own[component], uids[ack.UID] = ack, true
+	}
+	for _, pv := range inv.PVs {
+		if !uids[str(pv, "spec", "claimRef", "uid")] {
+			rest.PVs = append(rest.PVs, pv)
+		}
+	}
+	return own, &rest
 }
 
 // storeSecrets writes the object stores' root-credential Secrets on the workload cluster before their charts sync:
