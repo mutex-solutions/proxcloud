@@ -1490,7 +1490,8 @@ Three machines do **not** give protection against the loss of the Proxmox node o
 three are on one node and on one store: the cluster chart pins the control plane's machine template
 to a node, CAPMOX v0.9.2 has one template for the whole control plane, and Proxmox moves a clone to
 another node only when the template and the new disk are on shared storage. The current platform
-BOM refuses several nodes (`controlPlane.nodes`), even with shared storage. Three etcd members also write three
+BOM refuses several nodes (`controlPlane.nodes`), even with shared storage; the next paragraph has what a release
+needs for them. Three etcd members also write three
 times to the one store. On a store where a single write can take seconds (the guide's
 [What no check reads](#what-no-check-reads) records one of 19.5 s) three may be less stable than one.
 
@@ -1500,7 +1501,10 @@ a supporting **seed** cluster chart and CAPMOX by digest. The source gates are c
 and provider build `v0.9.2-pc.6`, not published pins. Each host needs the bridge, its own template
 of the same node image, and room for two machines during replacement. The provider clones on
 the selected host, never across nodes. The list is fixed once the first cluster apply reaches
-the cluster record; this is not a migration for existing installations. A surge can temporarily
+the cluster record; this is not a migration for existing installations. In the console it is **Control plane
+machines: 3, one on each of three nodes**, with a field for the second and the third node. The choice is off, and
+says why, while the release does not have both pins, and after an apply has recorded the cluster, also one that
+failed. A list that was saved through the API is shown and sent back unchanged. A surge can temporarily
 put two members on one host. The seed and the kube-vip lease have not changed. Node-loss behavior
 and recovery times for this layout have **not** been measured; do not assume a failover bound.
 
@@ -7261,8 +7265,9 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
 - **The node leg of an existing VLAN site is one root command per node**, which ProxCloud makes and you
   run: [The path from tenants to the platform](#the-path-from-tenants-to-the-platform). Not covered: a
   platform network on a plain Linux bridge or with a VLAN tag.
-- **Control plane machines on one node only.** The count is 1 or 3, and all three are on one
-  Proxmox node and one store. Machines on several nodes (`controlPlane.nodes`) are refused, and so is
+- **Control plane machines on one node only, with this build's BOM.** The count is 1 or 3, and all three are on one
+  Proxmox node and one store. Machines on several nodes (`controlPlane.nodes`) are refused until a release pins
+  [what they need](#presets-and-the-control-plane-count), and so is
   going from 3 back to 1 once a run has built three. Three need cluster chart 0.1.14 or newer, which this
   build's BOM names. On an installation of an earlier BOM (0.8.x) the save, the Check and the run
   refuse 3 until the platform is upgraded to this release's BOM.

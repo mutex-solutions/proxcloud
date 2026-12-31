@@ -3,7 +3,7 @@
 import { Link } from "react-router-dom"
 import { useAdminList } from "@/lib/hooks"
 import { LINK } from "@/pages/setup/common"
-import type { Installation, Upgrade } from "./model"
+import { controlPlaneHosts, type Installation, type Upgrade } from "./model"
 
 type Row = {
   id: string; serviceId?: string; project?: { name?: string }
@@ -46,7 +46,7 @@ export function UpgradeEffects({ installation, upgrade }: { installation: Instal
   const databases = (dbs.data?.data ?? []).filter((r) => r.serviceId === providers?.database && r.data?.database && single(r))
   const error = k8s.error ?? dbs.error
   const c = installation.spec.clusters[0]
-  const nodes = [...new Set([c.controlPlane.node, ...c.nodeGroups.flatMap((g) => g.nodes)])]
+  const nodes = [...new Set([...controlPlaneHosts(c.controlPlane), ...c.nodeGroups.flatMap((g) => g.nodes)])]
   const alone = c.nodeGroups.filter((g) => ["kamaji", "dbaas"].includes(g.name) && ((g.autoscale?.enabled && g.autoscale.min) || g.count) === 1).map((g) => g.name)
   const effects = upgrade.effects ?? []
   // The portal offers clusters several replicas only on three members of etcd that are not all on one machine: where they

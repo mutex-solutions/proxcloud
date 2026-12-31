@@ -24,7 +24,7 @@ import { cn } from "@/lib/utils"
 import { CheckRows, CopyBlock, ErrorNote, LINK, StepCard } from "@/pages/setup/common"
 import { errMsg, fetchText, readProvider, setupStatusQuery, useClusterInfo } from "@/pages/setup/shared"
 import {
-  AUTOSCALE_HINT, CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomAutoscales, bomBuildsThree, bomServesPages, bomOffersFunctions, bomOffersIssuer, bomOffersRegistry, bomOffersSandboxes, bomSellsMariaDB, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, FUNCTION_BUILD_TRUST, chartAtLeast, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, mariadbCeiling, mariadbNow, mariadbOwnRoom, mariadbRoomTooLarge, plannedMemory, sandboxRoom, sellMariaDB, sizeVaries, specToForm, switchAutoscale, validate,
+  AUTOSCALE_HINT, CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomAutoscales, bomBuildsThree, bomSpreadsControlPlane, bomServesPages, bomOffersFunctions, bomOffersIssuer, bomOffersRegistry, bomOffersSandboxes, bomSellsMariaDB, checkAction, controlPlaneHosts, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, FUNCTION_BUILD_TRUST, chartAtLeast, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, mariadbCeiling, mariadbNow, mariadbOwnRoom, mariadbRoomTooLarge, placementFixed, plannedMemory, sandboxRoom, sellMariaDB, sizeVaries, specToForm, switchAutoscale, validate,
   STORE_PRESERVED, bomOffersStore, type BOM, type Check, type Form, type FunctionBuildForm, type GroupForm, type Installation, type MachineForm, type OperatorCertificate, type Plan, type Preset, type Problem, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,
 } from "./model"
 import { PeerFences } from "@/pages/system/PeerFences"
@@ -675,6 +675,10 @@ export function SettingsStep({ installation, live, serviceId, multiple, canManag
   }
   // A control plane a run built with three machines stays three; a 3 that was saved and never applied goes back.
   const wasThree = (installation?.status.clusters?.[0]?.controlPlaneReplicas ?? 1) > 1
+  // One control plane machine on each of three nodes: chosen before the first apply reaches the cluster, and fixed after it.
+  const spread = form.cpNodes.length > 0
+  const placed = placementFixed(installation)
+  const spreads = bomSpreadsControlPlane(bom.data)
   // A new installation's attach choice defaults by whether the site already has projects (undefined: not counted).
   const projectList = useAdminList("/admin/project", !installation)
   const projects = projectList.data?.data?.length
@@ -740,7 +744,7 @@ export function SettingsStep({ installation, live, serviceId, multiple, canManag
         <div className="grid gap-2 sm:grid-cols-3">
           {PRESETS.map((p) => (
             <label key={p.id} className={cn("flex items-start gap-2 border p-3 text-sm", preset === p.id && "border-foreground")}>
-              <input type="radio" name="pf-preset" className="mt-1" checked={preset === p.id} disabled={fixed} onChange={() => pick(p.id)} />
+              <input type="radio" name="pf-preset" className="mt-1" checked={preset === p.id} disabled={fixed || (placed && spread)} onChange={() => pick(p.id)} />
               <span><span className="font-medium">{p.title}</span><span className="block text-muted-foreground">{p.text}</span></span>
             </label>
           ))}
@@ -870,25 +874,36 @@ export function SettingsStep({ installation, live, serviceId, multiple, canManag
 
       <H3>Control plane</H3>
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field id="cpNode" label="Control plane node" list="pf-nodes" value={form.cpNode} onChange={set("cpNode")} disabled={fixed} problems={problems} placeholder="pve1"
-          hint="Every control plane machine of the platform cluster runs on this node." />
+        <Field id="cpNode" label="Control plane node" list="pf-nodes" value={form.cpNode} onChange={set("cpNode")} disabled={fixed || (placed && spread)} problems={problems} placeholder="pve1"
+          hint={spread ? "The first of the three nodes." : "Every control plane machine of the platform cluster runs on this node."} />
         <Sizes id="cp" what="Control plane" value={form.cp} onChange={(m) => setForm({ ...form, cp: m })} problems={problems} disabled={!canManage} />
         <div className="grid content-start gap-1.5 sm:col-span-2">
           <Label htmlFor="cpReplicas">Control plane machines</Label>
-          <select id="cpReplicas" className="h-9 w-40 border bg-background px-2 text-sm" value={form.cpReplicas} disabled={!canManage} aria-describedby="cpReplicas-hint"
-            onChange={(e) => setForm({ ...form, cpReplicas: e.target.value })}>
+          <select id="cpReplicas" className="h-9 w-full max-w-72 border bg-background px-2 text-sm" value={spread ? "spread" : form.cpReplicas} disabled={!canManage || (placed && spread)} aria-describedby="cpReplicas-hint"
+            onChange={(e) => setForm({ ...form, ...(e.target.value === "spread" ? { cpReplicas: "3", cpNodes: ["", ""] } : { cpReplicas: e.target.value, cpNodes: [] }) })}>
             <option value="1" disabled={wasThree}>1</option>
             <option value="3" disabled={!three && form.cpReplicas !== "3"}>3, on this one node</option>
+            <option value="spread" disabled={!spread && (placed || !spreads)}>3, one on each of three nodes</option>
           </select>
           <p id="cpReplicas-hint" className="text-xs text-muted-foreground">
             This is the platform cluster's own control plane, not a tenant's. Three machines keep its API up when one of their VMs is lost or replaced during an update.
-            They share one Proxmox node and one store, so they do not survive the loss of that node or of its disk, and three etcd members write more to that store than one.
-            The node needs memory for one machine more than the count: an update makes the new machine before it removes an old one, and a machine that does not fit is refused for good.
-            From 1 to 3 can be done later, with Apply; once an apply has built three, back to 1 cannot. Machines on several nodes are not built in this release. Not verified on a lab.
+            {spread
+              ? " Each runs on its own Proxmox node, made from that node's copy of the template on its own store, so the API is meant to survive the loss of one node; the recovery time is not measured. This needs an existing bridge that all three nodes have. Each of the three nodes needs memory for two machines: "
+              : " On one node they share it and one store, so they do not survive the loss of that node or of its disk, and three etcd members write more to that store than one. The node needs memory for one machine more than the count: "}
+            an update makes the new machine before it removes an old one, and a machine that does not fit is refused for good.
+            {spread
+              ? placed ? " An apply has begun to build the platform cluster, so the three nodes are fixed." : " The three nodes are fixed once an apply begins to build the platform cluster."
+              : " From 1 to 3 on this node can be done later, with Apply; once an apply has built three, back to 1 cannot. Not verified on a lab."}
+            {!spread && placed ? " Three nodes can be chosen only before the first apply builds the platform cluster." : ""}
             {bom.data && !three ? " This release builds one: three need a release whose cluster chart is 0.1.14 or newer." : ""}
+            {bom.data && three && !spreads && !placed ? " One on each of three nodes needs a release whose cluster chart is 0.3.5 or newer and whose Proxmox provider is build pc.6 or newer." : ""}
             {wasThree ? " A run built this platform with three, so it stays at three." : ""}
           </p>
         </div>
+        {form.cpNodes.map((n, i) => (
+          <Field key={i} id={`cpNode${i + 2}`} label={i ? "Third control plane node" : "Second control plane node"} list="pf-nodes" value={n} disabled={!canManage || placed} problems={problems} placeholder={`pve${i + 2}`}
+            onChange={(e) => setForm({ ...form, cpNodes: form.cpNodes.with(i, e.target.value) })} />
+        ))}
       </div>
 
       {bomOffersSandboxes(bom.data) || form.sandbox.placement !== "" ? (
@@ -1084,7 +1099,7 @@ function TenantPathTest({ installation, canManage }: { installation: Installatio
   const qc = useQueryClient()
   const key = [...PLATFORM_KEY, "tenant-path-probe", installation.id]
   const c = installation.spec.clusters[0]
-  const nodes = [...new Set([c.controlPlane.node, ...c.nodeGroups.flatMap((g) => g.nodes)])].sort()
+  const nodes = [...new Set([...controlPlaneHosts(c.controlPlane), ...c.nodeGroups.flatMap((g) => g.nodes)])].sort()
   const [node, setNode] = useState(c.controlPlane.node)
   const probe = useQuery({
     queryKey: key,
@@ -1482,7 +1497,7 @@ export function ReviewStep({ installation, plan, storageReason, canManage, dirty
         <h3 className="font-semibold">What is created</h3>
         <ul className="list-disc pl-5">
           <li>1 seed VM on {s.seed.node}, in the pool <code>{s.seed.pool || "proxcloud-seed"}</code>;</li>
-          <li>{controlPlanes === 1 ? "1 control plane machine" : `${controlPlanes} control plane machines on ${c.controlPlane.node}`} and {workers} worker machines{most > workers ? `, up to ${most} with autoscaling,` : ""} in the pool <code>proxcloud-system</code>;</li>
+          <li>{controlPlanes === 1 ? "1 control plane machine" : `${controlPlanes} control plane machines on ${controlPlaneHosts(c.controlPlane).join(", ")}`} and {workers} worker machines{most > workers ? `, up to ${most} with autoscaling,` : ""} in the pool <code>proxcloud-system</code>;</li>
           <li>the providers “{installation.name} Kubernetes” and “{installation.name} Databases”, held back from new projects until you attach them.</li>
         </ul>
       </div>

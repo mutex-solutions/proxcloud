@@ -6,8 +6,11 @@ import { ApiError } from "@/lib/api"
 import { emptyManagedS3Form, issuerNameOK, managedS3FormToSpec, specToManagedS3Form, type ManagedS3Form, type ManagedS3Spec } from "./managedS3Form"
 import { registryFormToSpec, specToRegistryForm, type RegistryForm, type RegistrySpec, type RegistryStatus } from "./registryForm"
 
-// replicas: the control plane's machines, 1 or 3, all on node; a spec without it means 1.
-export type Machine = { node: string; replicas?: number; cores: number; memoryMiB: number; diskGiB: number }
+// replicas: the control plane's machines, 1 or 3; a spec without it means 1. nodes: one machine on each of three nodes, the
+// first of them node; without it every machine is on node.
+export type Machine = { node: string; nodes?: string[]; replicas?: number; cores: number; memoryMiB: number; diskGiB: number }
+// The Proxmox nodes the control plane machines run on (Machine.hosts in internal/platformlife/controlplane_placement.go).
+export const controlPlaneHosts = (m: Machine): string[] => (m.nodes?.length ? m.nodes : [m.node])
 // autoscale: the group runs between min and max machines and count is not read. Left out of a save it keeps what is
 // stored (an older console does not know it), so off is enabled false.
 export type Autoscale = { enabled: boolean; min?: number; max?: number }
@@ -171,7 +174,7 @@ export type BOM = {
   release: string; sha256: string
   kubernetes: { version: string; nodeImage: { package: string; tag: string; digest: string } }
   seed: { image: { package: string; tag: string; digest: string } }
-  images?: { sandboxImport?: string; functionFetch?: string }
+  images?: { sandboxImport?: string; functionFetch?: string; capmox?: string }
   tenantCharts?: { database?: { version: string } } // what the provider pins for new databases
   components: { name: string; cluster: string; group?: string; feature?: string; chart: { version: string; digest?: string } }[]
 }
@@ -279,6 +282,7 @@ export type Form = {
   seedNode: string; seedAddress: string; seed: MachineForm; sshKeys: string; apiSources: string
   endpoint: string; nodeRange: string; metallbRange: string
   cpNode: string; cpReplicas: string; cp: MachineForm
+  cpNodes: string[] // the second and third node of a control plane with one machine on each of three; empty: all on cpNode
   groups: Record<string, GroupForm>
   attach: Attach | "" // "": not chosen yet; the settings step shows the default for the site
   argoAddress: string; argoSources: string // both empty: the platform cluster's ArgoCD gets no address
@@ -317,7 +321,7 @@ export const emptyForm: Form = {
   networkMode: "bridge", bridge: "", vlan: "", prefix: "", gateway: "", dns: "", mtu: "",
   seedNode: "", seedAddress: "", seed: { cores: "2", memoryGiB: "6", diskGiB: "30" }, sshKeys: "", apiSources: "",
   endpoint: "", nodeRange: "", metallbRange: "",
-  cpNode: "", cpReplicas: "1", cp: { cores: "2", memoryGiB: "6", diskGiB: "30" },
+  cpNode: "", cpNodes: [], cpReplicas: "1", cp: { cores: "2", memoryGiB: "6", diskGiB: "30" },
   groups: { system: group("4", "8"), kamaji: group("4", "8"), dbaas: group("4", "8") },
   attach: "", argoAddress: "", argoSources: "",
   s3: emptyManagedS3Form(),
@@ -338,6 +342,19 @@ const REPLICAS_CHART = [0, 1, 14]
 export function bomBuildsThree(bom?: BOM): boolean {
   return chartAtLeast(bom?.components.find((c) => c.cluster === "seed" && c.name === "pc-platform")?.chart.version ?? "", REPLICAS_CHART)
 }
+
+// Whether that release can put them on three Proxmox nodes: the seed's cluster chart and the Proxmox provider that clone each
+// from its own node's template, both published (controlPlaneCapability in internal/platformlife/controlplane_placement.go).
+// The chart for tenant clusters says nothing about it.
+const SPREAD_CHART = [0, 3, 5], SPREAD_PROVIDER = 6
+export function bomSpreadsControlPlane(bom?: BOM): boolean {
+  const chart = bom?.components.find((c) => c.cluster === "seed" && c.name === "pc-platform")?.chart
+  const build = /\/proxcloud-capmox:v0\.9\.2-pc\.(\d+)@sha256:[0-9a-f]{64}$/.exec(bom?.images?.capmox ?? "")?.[1]
+  return !!chart && !/[-+]/.test(chart.version) && chartAtLeast(chart.version, SPREAD_CHART) && /^sha256:[0-9a-f]{64}$/.test(chart.digest ?? "") && Number(build) >= SPREAD_PROVIDER
+}
+// Whether an apply already handed the platform cluster to the seed, also one that failed before it finished: from then on a
+// control plane does not move between one node and three (FixedChanges in internal/platformlife/installation.go).
+export const placementFixed = (installation?: Installation) => !!installation?.status.bom || !!installation?.status.clusters?.length
 
 // The first cluster chart that renders an autoscaler, and whether the release an install runs with has it.
 const AUTOSCALE_CHART = [0, 2, 0]
@@ -400,7 +417,7 @@ export function applyPreset(preset: Preset, f: Form, site: Site): { form: Form; 
     return [g, { ...f.groups[g], ...(g === "dbaas" ? dbaas : size), nodes, count: home ? "1" : "2", autoscale: false }]
   }))
   let form: Form = {
-    ...f, seedNode, cpNode: seedNode, cpReplicas: home ? "1" : "3",
+    ...f, seedNode, cpNode: seedNode, cpNodes: [], cpReplicas: home ? "1" : "3",
     seed: { ...f.seed, cores: "2", memoryGiB: home ? "4" : "6" }, cp: { ...f.cp, cores: "2", memoryGiB: "6" }, groups,
   }
   if (!home) {
@@ -494,7 +511,9 @@ export function plannedMemory(f: Form): Record<string, NodeLoad> {
     at.max += (most + (controlPlane ? 1 : 0)) * mem
   }
   add(f.seedNode, 1, f.seed)
-  add(f.cpNode, num(f.cpReplicas) || 1, f.cp, true)
+  // One more in total on three nodes, but any of them may have to hold it.
+  if (f.cpNodes.length) for (const n of [f.cpNode, ...f.cpNodes]) add(n, 1, f.cp, true)
+  else add(f.cpNode, num(f.cpReplicas) || 1, f.cp, true)
   const spread = (gf: GroupForm) => {
     const { min, max } = machineRange(gf)
     const share = (count: number, i: number) => Math.floor(count / gf.nodes.length) + (i < count % gf.nodes.length ? 1 : 0)
@@ -559,7 +578,7 @@ export function formToSpec(f: Form, prev?: Spec, site = "", s3Free = false, s3Pa
       ...prev?.clusters?.[0],
       endpoint: f.endpoint.trim(), nodeRange: f.nodeRange.trim(), metallbRange: f.metallbRange.trim(),
       // The count is sent only above one: a spec stored before the field stays as it is, and the API reads none as one.
-      controlPlane: { node: f.cpNode.trim(), ...(f.cpReplicas === "3" ? { replicas: 3 } : {}), ...machine(f.cp) },
+      controlPlane: { node: f.cpNode.trim(), ...(f.cpNodes.length ? { nodes: [f.cpNode, ...f.cpNodes].map((n) => n.trim()) } : {}), ...(f.cpReplicas === "3" ? { replicas: 3 } : {}), ...machine(f.cp) },
       nodeGroups: GROUPS.map((name) => ({ name, ...groupSpec(f.groups[name]) })),
     }],
     // "none" is what a spec without the key means: one stored before the choice existed stays as it is.
@@ -624,7 +643,7 @@ export function specToForm(name: string, s: Spec): Form {
     seedNode: s.seed?.node ?? "", seedAddress: s.seed?.address ?? "", seed: s.seed ? machineForm(s.seed) : emptyForm.seed,
     sshKeys: (s.seed?.sshKeys ?? []).join("\n"), apiSources: (s.seed?.apiSources ?? []).join(", "),
     endpoint: c?.endpoint ?? "", nodeRange: c?.nodeRange ?? "", metallbRange: c?.metallbRange ?? "",
-    cpNode: c?.controlPlane?.node ?? "", cpReplicas: String(c?.controlPlane?.replicas ?? 1), cp: c?.controlPlane ? machineForm(c.controlPlane) : emptyForm.cp,
+    cpNode: c?.controlPlane?.node ?? "", cpNodes: c?.controlPlane?.nodes?.slice(1) ?? [], cpReplicas: String(c?.controlPlane?.replicas ?? 1), cp: c?.controlPlane ? machineForm(c.controlPlane) : emptyForm.cp,
     groups,
     attach: s.tenants?.attach ?? "none",
     argoAddress: s.access?.argocd?.address ?? "", argoSources: (s.access?.argocd?.sources ?? []).join(", "),
@@ -720,7 +739,7 @@ export function validate(f: Form): Problem[] {
   if (f.import.trim() && f.import.trim() === f.boot.trim()) bad("import", "Import store: a store other than the boot store.")
   if (f.networkMode === "routed") {
     if (!VNET.test(f.bridge.trim())) bad("bridge", "Vnet name: a lower-case letter, then letters and digits, at most 8, such as pcplat0.")
-    const placed = new Set([f.seedNode.trim(), f.cpNode.trim(), ...GROUPS.flatMap((g) => f.groups[g].nodes)].filter(Boolean))
+    const placed = new Set([f.seedNode.trim(), f.cpNode.trim(), ...f.cpNodes.map((n) => n.trim()), ...GROUPS.flatMap((g) => f.groups[g].nodes)].filter(Boolean))
     if (placed.size > 1) bad("networkMode", `A routed network is a layout for one Proxmox node, and the settings place machines on ${[...placed].sort().join(", ")}: put the seed, the control plane and every group on one node, or use an existing bridge.`)
   } else {
     if (!BRIDGE.test(f.bridge.trim())) bad("bridge", "Bridge: an interface name such as vmbr1.")
@@ -756,6 +775,15 @@ export function validate(f: Form): Problem[] {
     bad("apiSources", "Seed API sources: 1 to 16 IPv4 networks such as 192.0.2.10/32, at least the address ProxCloud reaches the seed from.")
   }
   nodeOK("cpNode", "Control plane node", f.cpNode)
+  if (f.cpNodes.length) { // Machine.checkHosts
+    const hosts = [f.cpNode, ...f.cpNodes].map((n) => n.trim())
+    if (NODE.test(hosts[0]) && hosts[0] !== hosts[0].toLowerCase()) bad("cpNode", "Control plane node: a lower-case Proxmox node name.")
+    hosts.slice(1).forEach((n, i) => {
+      const label = i ? "Third control plane node" : "Second control plane node"
+      if (!NODE.test(n) || n !== n.toLowerCase()) bad(`cpNode${i + 2}`, `${label}: a lower-case Proxmox node name.`)
+      else if (hosts.indexOf(n) <= i) bad(`cpNode${i + 2}`, `${label}: three different nodes, and ${n} is named twice.`)
+    })
+  }
   machineOK("cp-cores", "Control plane", f.cp)
   if (!["1", "3"].includes(f.cpReplicas)) bad("cpReplicas", "Control plane machines: 1 or 3.")
   let machines = (num(f.cpReplicas) || 1) + 1, surge = 0 // the control plane machines and the one more a rolling update makes

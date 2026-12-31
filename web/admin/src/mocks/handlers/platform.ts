@@ -23,7 +23,9 @@
 // functionsready (sandboxready on that BOM, with Functions ticked and built and one function in a project: the provider's page shows the Functions group, switched off; the first check finds no sandbox-proxy report, the second finds every function gate holding and warns that no price rule exists; taking the tick away is refused while the function exists (functions_exist), and sandboxes off with the tick set is accepted, the provider being disabled) |
 // functionssaved (sandboxready on that BOM with the Functions tick saved and not applied yet: no run built functions, so status.sandbox has no functions) |
 // functionson (the same as functionsready, with functions switched on on the provider and project prj-0001 attached to it: its Quota tab shows the function quota; taking the tick away is refused as functions_block_on) |
-// onechart (nothing saved, and this release's cluster chart builds one control plane machine) | degraded (one component out of sync) | simplezone (the check warns: no tenant cluster on a simple zone) | silent (the seed does not answer) | unread (the live read fails) | removing
+// onechart (nothing saved, and this release's cluster chart builds one control plane machine) |
+// spread (a saved draft, and this release's BOM can put the control plane on three nodes; under every other preset that choice is off and says why) |
+// degraded (one component out of sync) | simplezone (the check warns: no tenant cluster on a simple zone) | silent (the seed does not answer) | unread (the live read fails) | removing
 // (none: enabled, nothing saved).
 import { ApiError } from "@/lib/api"
 import { on } from "../router"
@@ -203,6 +205,11 @@ const bomRef = { release: bom.release, sha256: bom.sha256 }
 const previous = { ...bom, release: "0.6.0", sha256: "1e0d9c8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
   components: bom.components.map((c) => (c.name === "pc-platform" ? { ...c, chart: { ...c.chart, version: "0.1.13" } } : c)) }
 if (preset === "onechart") bom.components = [...previous.components]
+const spreadOffered = preset === "spread"
+if (spreadOffered) {
+  bom.components.at(-1)!.chart.version = "0.3.5"
+  Object.assign(bom, { images: { capmox: `ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.6@sha256:${"6".repeat(64)}` } })
+}
 // This release's BOM offers sandboxes: the sandbox chart as a feature component, before the cluster chart
 // (platformlife.FeatureSandbox). The BOM of the release before it (previous) does not, and "nosandboxes" is a build
 // of before the offer.
@@ -479,7 +486,8 @@ function capacity(in_: Doc, stored: boolean): Doc[] {
   const add = (node: string, n: number, mib: number) => { planned[node] = (planned[node] ?? 0) + n * mib }
   const c = in_.spec.clusters[0]
   add(in_.spec.seed.node, 1, in_.spec.seed.memoryMiB)
-  add(c.controlPlane.node, (c.controlPlane.replicas || 1) + 1, c.controlPlane.memoryMiB)
+  if (c.controlPlane.nodes) for (const n of c.controlPlane.nodes) add(n, 2, c.controlPlane.memoryMiB)
+  else add(c.controlPlane.node, (c.controlPlane.replicas || 1) + 1, c.controlPlane.memoryMiB)
   for (const g of c.nodeGroups) g.nodes.forEach((n: string, i: number) => {
     const share = (count: number) => Math.floor(count / g.nodes.length) + (i < count % g.nodes.length ? 1 : 0)
     add(n, share(atMin(g)), g.memoryMiB)
@@ -642,7 +650,8 @@ function refuse(name: string, spec: Doc, serviceId: string, installedBy?: Doc) {
   if (!/^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$/.test(name ?? "")) problems.push(`name "${name}": lower-case letters, digits and dashes, at most 40`)
   const cp = spec?.clusters?.[0]?.controlPlane ?? {}
   if (![undefined, 0, 1, 3].includes(cp.replicas)) problems.push(`spec.clusters[0].controlPlane.replicas ${cp.replicas}: 1 or 3 (etcd needs an odd number of members, and this release builds no more than 3)`)
-  if (cp.nodes?.length && JSON.stringify(cp.nodes) !== JSON.stringify([cp.node])) problems.push("spec.clusters[0].controlPlane.nodes: every control plane machine goes to one Proxmox node, controlPlane.node. Machines on several nodes need the node image template and the control plane disks on shared storage (CAPMOX v0.9.2 clones one template, and Proxmox moves a clone to another node only from and to shared storage), and this release does not build that: leave controlPlane.nodes out")
+  // controlPlaneCapability in internal/platformlife/controlplane_placement.go
+  if (cp.nodes?.length > 1 && !spreadOffered) problems.push("controlPlane.nodes requires a BOM with digest-pinned seed cluster chart 0.3.5 or newer and CAPMOX v0.9.2-pc.6 or newer with local-templates-v1; leave nodes out on this release")
   // SandboxProblems: a BOM without the sandbox chart builds no sandboxes, and a platform that an earlier release
   // installed is on such a BOM until its upgrade.
   const asks = spec?.sandbox && spec.sandbox.placement !== "off"
@@ -796,6 +805,13 @@ on("PUT /admin/platform/installations/:id", ({ params, opts }) => {
   if ((b.spec.clusters?.[0]?.controlPlane?.replicas || 1) > 1 && in_.status.bom?.sha256 === previous.sha256) {
     const why = `spec.clusters: 3 control plane machines: the platform's BOM (release ${previous.release}) names a cluster chart which builds one; more need chart 0.1.14 or newer, so keep 1 until the platform is on a release that has it`
     throw fail(400, "invalid_installation", "The installation is not valid", { problems: [why] })
+  }
+  if (in_.status.bom || in_.status.clusters?.length) { // FixedChanges: also after a first apply that failed
+    const hosts = (spec: Doc) => (spec.clusters?.[0]?.controlPlane?.nodes ?? [spec.clusters?.[0]?.controlPlane?.node]) as string[]
+    const [old, next] = [hosts(in_.spec), hosts(b.spec)]
+    if ((old.length > 1 || next.length > 1) && old.join() !== next.join()) {
+      throw fail(409, "fixed_fields", "These fields cannot change once the platform was installed (serviceId never): spec.clusters[0].controlPlane.nodes", { problems: ["spec.clusters[0].controlPlane.nodes"] })
+    }
   }
   if (in_.status.bom) { // FixedChanges in internal/platformlife/installation.go
     const same = (a: unknown, c: unknown) => JSON.stringify(a) === JSON.stringify(c)
