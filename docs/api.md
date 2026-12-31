@@ -204,12 +204,14 @@ Under `/api/v1/project/{id}/vault`, both session operations require a signed-in 
 
 ### Managed Vault workload endpoint
 
-The address of `vault.host` serves OpenBao clients: the Agent, the `bao` command line and libraries with the same HTTP API. It is not part of the project API and takes no portal credential. Every request needs `X-Vault-Namespace` with the namespace of the project, with or without a final slash. All but the login need `X-Vault-Token`. Each request checks the current login, or the current rights and sign-in rules of the person, again.
+The address of `vault.host` serves OpenBao clients: the Agent, the `bao` command line and libraries with the same HTTP API. It is not part of the project API and takes no portal credential. Every request needs `X-Vault-Namespace` with the namespace of the project, with or without a final slash. All but a login or sign-in need `X-Vault-Token`. Each request checks the current login, or the current rights and sign-in rules of the person, again.
 
 | Request | Answer |
 |---|---|
 | `POST` or `PUT /v1/auth/approle/login` with `role_id` and `secret_id` | A token for at most five minutes. It cannot be renewed: log in again. |
 | `POST` or `PUT /v1/auth/kubernetes/login` with `role` (the login ID) and `jwt`, at most 8 KiB | The same, for the enrolled service account. `jwt` is a token of the account for exactly the audience of the login. The portal asks the enrolled cluster to review it at each login. `503`: that cluster or Vault does not answer. |
+| `POST` or `PUT /v1/auth/oidc/oidc/auth_url` with `redirect_uri` and optionally `role` (`reader`, the default, or `writer`) and `client_nonce` | `auth_url`, the address where a person signs in. `redirect_uri` is `http://localhost:8250/oidc/callback` or the callback of the OpenBao console on this host. `404`: your operator has not switched sign-in on. |
+| `GET /v1/auth/oidc/oidc/callback` with `state`, `code` and the same `client_nonce` | A token of that person for at most one hour. It cannot be renewed. A state works once, within ten minutes and in its own namespace. `403` covers a used or unknown state, an account that the sign-in rules refuse and a person without the right. A person can have five open tokens per Vault; one more answers `429`. |
 | `GET /v1/secret/data/{path}`, optionally `?version=N` | One live version, subject to the workload’s KV read grant. |
 | `GET /v1/secret/metadata/{path}` | Versions with their times and state, for the token of a person only |
 | `GET /v1/secret/metadata?list=true` or `/v1/secret/metadata/{directory}?list=true` | Names in one directory. A workload needs `list` on that directory or an ancestor prefix covered by its grant; it cannot list above its prefix. |

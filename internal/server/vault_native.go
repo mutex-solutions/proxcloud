@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -26,6 +27,10 @@ import (
 type VaultNativeService interface {
 	VaultAppNativeLogin(ctx context.Context, installation, namespace, role, secret string) (string, vault.NativeSession, error)
 	VaultKubernetesLogin(ctx context.Context, installation, namespace, role, jwt string) (string, vault.NativeSession, error)
+	// VaultNativeSignIn answers the address of the issuer. The browser brings its
+	// code and state back to the client, which sends them to VaultNativeSignInFinish.
+	VaultNativeSignIn(ctx context.Context, installation, namespace, role, redirect, nonce string) (string, error)
+	VaultNativeSignInFinish(ctx context.Context, installation, namespace, state, code, nonce string) (string, vault.NativeSession, error)
 	VaultAppRead(ctx context.Context, installation, namespace, token, path string, version uint64) (vault.Secret, error)
 	VaultNativeSession(ctx context.Context, installation, namespace, token string) (vault.NativeSession, error)
 	VaultNativeRevoke(ctx context.Context, installation, namespace, token string) error
@@ -157,6 +162,38 @@ func nativeAccountToken(r io.Reader) (string, string, bool) {
 	return in.Role, in.JWT, true
 }
 
+// nativeSignIn reads the start of a sign-in. The browser sends no nonce, and no
+// role for the default one.
+func nativeSignIn(r io.Reader) (role, redirect, nonce string, ok bool) {
+	var in struct {
+		Role     string `json:"role"`
+		Redirect string `json:"redirect_uri"`
+		Nonce    string `json:"client_nonce"`
+	}
+	d := json.NewDecoder(io.LimitReader(r, 1025))
+	d.DisallowUnknownFields()
+	if d.Decode(&in) != nil || d.Decode(new(any)) != io.EOF {
+		return "", "", "", false
+	}
+	return in.Role, in.Redirect, in.Nonce, in.Redirect != ""
+}
+
+// nativeCallback reads what the issuer gave to the browser. The command line
+// also sends an empty id_token. A namespace is never part of the query.
+func nativeCallback(q url.Values) (state, code, nonce string, ok bool) {
+	for k, v := range q {
+		switch {
+		case len(v) != 1:
+			return "", "", "", false
+		case k == "state" || k == "code" || k == "client_nonce" || k == "id_token" && v[0] == "":
+		default:
+			return "", "", "", false
+		}
+	}
+	state, code = q.Get("state"), q.Get("code")
+	return state, code, q.Get("client_nonce"), state != "" && code != ""
+}
+
 // nativePaths accepts one path or a list, as OpenBao does.
 type nativePaths []string
 
@@ -207,6 +244,8 @@ var nativeRoutes = []struct {
 }{
 	{"login", true, regexp.MustCompile(`^/v1/auth/approle/login$`)},
 	{"kubernetes-login", true, regexp.MustCompile(`^/v1/auth/kubernetes/login$`)},
+	{"signin-start", true, regexp.MustCompile(`^/v1/auth/oidc/oidc/auth_url$`)},
+	{"signin-callback", false, regexp.MustCompile(`^/v1/auth/oidc/oidc/callback[?][A-Za-z0-9._~=&-]+$`)},
 	{"revoke-self", true, regexp.MustCompile(`^/v1/auth/token/revoke-self$`)},
 	{"capabilities-self", true, regexp.MustCompile(`^/v1/sys/capabilities-self$`)},
 	{"lookup-self", false, regexp.MustCompile(`^/v1/auth/token/lookup-self$`)},
@@ -243,6 +282,23 @@ func nativeRoute(r *http.Request) (route, path string, version uint64) {
 		return n.name, path, version
 	}
 	return "", "", 0
+}
+
+// nativeLogin delivers a new token, unless it could be one of the values that
+// the caller sent or lives longer than its kind may.
+func nativeLogin(w http.ResponseWriter, token string, session vault.NativeSession, err error, limit int, sent ...string) {
+	if err != nil {
+		nativeError(w, err)
+		return
+	}
+	ttl := nativeTTL(session)
+	if !nativeBearer(token) || ttl < 1 || ttl > limit || slices.Contains(sent, token) {
+		nativeFailure(w, 503)
+		return
+	}
+	policies := []string{session.Policy}
+	_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{"client_token": token, "lease_duration": ttl, "renewable": false, "token_type": "service", "orphan": true,
+		"policies": policies, "token_policies": policies, "metadata": map[string]string{"role_name": session.Policy}}})
 }
 
 func nativeAnswer(w http.ResponseWriter, data any) {
@@ -306,7 +362,7 @@ func (h vaultNativeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	limit := int64(0)
 	switch route {
-	case "login":
+	case "login", "signin-start":
 		limit = 1024
 	case "kubernetes-login":
 		limit = nativeAccountBody
@@ -315,9 +371,9 @@ func (h vaultNativeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "write", "delete", "undelete", "encrypt", "decrypt":
 		limit = nativeChangeBody
 	}
-	// The OpenBao client sends JSON without a content type.
+	// The OpenBao client sends JSON without a content type, its browser console with a charset.
 	ct := r.Header.Values("Content-Type")
-	if limit == 0 && r.ContentLength != 0 || limit > 0 && (r.ContentLength < 1 || r.ContentLength > limit || len(ct) > 0 && !slices.Equal(ct, []string{"application/json"})) {
+	if limit == 0 && r.ContentLength != 0 || limit > 0 && (r.ContentLength < 1 || r.ContentLength > limit || len(ct) > 0 && !slices.Equal(ct, []string{"application/json"}) && !slices.Equal(ct, []string{"application/json; charset=utf-8"})) {
 		nativeFailure(w, 400)
 		return
 	}
@@ -333,18 +389,32 @@ func (h vaultNativeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		token, session, err := login(ctx, id, ns, role, secret)
+		nativeLogin(w, token, session, err, 300, role, secret)
+		return
+	}
+	if route == "signin-start" || route == "signin-callback" {
+		var role, redirect, state, code, nonce string
+		ok := len(r.Header.Values("X-Vault-Token")) == 0
+		if ok && route == "signin-start" {
+			role, redirect, nonce, ok = nativeSignIn(r.Body)
+		} else if ok {
+			state, code, nonce, ok = nativeCallback(r.URL.Query())
+		}
+		if !ok {
+			nativeFailure(w, 400)
+			return
+		}
+		if route == "signin-callback" {
+			token, session, err := h.ops.VaultNativeSignInFinish(ctx, id, ns, state, code, nonce)
+			nativeLogin(w, token, session, err, 3600, state, code)
+			return
+		}
+		address, err := h.ops.VaultNativeSignIn(ctx, id, ns, role, redirect, nonce)
 		if err != nil {
 			nativeError(w, err)
 			return
 		}
-		ttl := nativeTTL(session)
-		if !nativeBearer(token) || ttl < 1 || ttl > 300 || token == secret || token == role {
-			nativeFailure(w, 503)
-			return
-		}
-		policies := []string{session.Policy}
-		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{"client_token": token, "lease_duration": ttl, "renewable": false, "token_type": "service", "orphan": true,
-			"policies": policies, "token_policies": policies, "metadata": map[string]string{"role_name": session.Policy}}})
+		nativeAnswer(w, map[string]string{"auth_url": address})
 		return
 	}
 	token := oneHeader(r.Header, "X-Vault-Token")

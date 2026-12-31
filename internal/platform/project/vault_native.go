@@ -162,7 +162,7 @@ func (h *Handler) withVaultApp(ctx context.Context, installation, namespace, act
 		if after, err := h.checkAppProject(locked, t, row); err != nil || after != epoch {
 			return vault.ErrDenied
 		}
-		if action == vaultNativeLogin {
+		if action == vaultNativeLogin || action == vaultNativeOIDC {
 			// A short-lived token still must not work on the edge before a
 			// durable audit, even if a later cleanup call fails.
 			if a.appSession == nil {
@@ -390,10 +390,8 @@ func (h *Handler) VaultNativeSession(ctx context.Context, installation, namespac
 		switch {
 		case !s.person():
 			out.Policy = s.login.grant().PolicyName()
-		case s.session.Human.Write:
-			out.Policy = "pc-kv-cli-write"
 		default:
-			out.Policy = "pc-kv-cli-read"
+			out.Policy = s.session.Human.policy()
 		}
 		return nil
 	})

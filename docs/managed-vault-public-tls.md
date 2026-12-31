@@ -1,6 +1,6 @@
 # Managed Vault: public TLS and sign-in
 
-This page belongs to the [Managed Vault operator guide](managed-vault.md). It prepares the public certificate source and the sign-in client. Neither publishes a Vault, enables a listener or grants project access. In this build the public edge accepts only the [listed requests](api.md#managed-vault-workload-endpoint): it refuses the OpenBao UI and OIDC callbacks, so browser and CLI sign-in through it do not work yet.
+This page belongs to the [Managed Vault operator guide](managed-vault.md). It prepares the public certificate source and the sign-in client. Neither publishes a Vault, enables a listener or grants project access. In this build the public edge accepts only the [listed requests](api.md#managed-vault-workload-endpoint): the sign-in of the `bao` command line is one of them, the OpenBao browser console is not.
 
 ## Public certificate
 
@@ -69,6 +69,9 @@ On a site that the installer made, the same values go under [`proxcloud.portal_v
 After you turn this on or change the issuer, **Apply** each platform with Vault. The Apply lets its voters reach the host and port of the issuer, and nothing else outside the cluster. Then the portal restarts with the new secret, and the next sign-in in each namespace uses it.
 
 - **Roles:** `reader` (the default) and `writer` hold exactly the people who may have a CLI token with these rights at that moment. The portal computes them for every sign-in, so there is no membership to synchronize. If nobody has the right, the role is removed. If membership cannot be read, there is no sign-in.
+- **At the end of a sign-in** the portal reads the rights again and applies the sign-in rules of organization SSO, also to local accounts. It saves the session and its audit record before it gives out the token, and revokes the token if either fails. Every later request checks the person again. Administrators see and revoke these sessions under **Native sessions**.
+- **Use:** `bao login -method=oidc` with `BAO_ADDR` and `BAO_NAMESPACE` set, and `role=writer` for a token that can also write. The callback modes `direct` and `device` and another port are refused. After an update from a build without sign-in, [renew the native edge](../deploy/charts/proxcloud-vault/README.md#enroll-or-renew-the-native-edge).
+- **Switching off:** Remove the client secret. New sign-ins answer `404`, and open sessions from a sign-in stop at once.
 - **Limits:** A token lives at most one hour, has no default policy and no administrator rights. A namespace with more than about 950 readers cannot use sign-in; [short CLI tokens](managed-vault.md#5-customer-enable-and-clients) still work there.
 - **A Vault that was started with an earlier build** has no right to `auth/oidc` in its provisioner policy, and no login of the installation can change that policy. Sign-in needs a Vault that this build started.
 

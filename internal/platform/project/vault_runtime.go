@@ -65,7 +65,7 @@ func (h *Handler) SetVaultRuntime(jobs *platformlife.VaultJobs) {
 func vaultReadOnly(action string) bool {
 	switch action {
 	case vaultOverview, vaultReviewShow, vaultMetadata, vaultPaths, vaultVersions, vaultReveal, vaultKeys, vaultEncrypt, vaultDecrypt,
-		vaultAppList, vaultAppPreview, vaultSessionList, vaultNativeLogin, vaultNativeRead, vaultNativeLookup, vaultNativeMeta, vaultNativeList, vaultNativeCaps:
+		vaultAppList, vaultAppPreview, vaultSessionList, vaultNativeLogin, vaultNativeOIDC, vaultNativeRead, vaultNativeLookup, vaultNativeMeta, vaultNativeList, vaultNativeCaps:
 		return true
 	}
 	return false

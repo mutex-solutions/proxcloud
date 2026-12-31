@@ -55,7 +55,8 @@ const (
 	vaultKeyDelete     = "VAULT_DELETE_KEY"
 	vaultEncrypt       = "VAULT_ENCRYPT"
 	vaultDecrypt       = "VAULT_DECRYPT"
-	vaultNativeLogin   = "VAULT_APP_LOGIN" // from here on: the native edge
+	vaultNativeLogin   = "VAULT_APP_LOGIN"    // from here on: the native edge
+	vaultNativeOIDC    = "VAULT_NATIVE_LOGIN" // a person; the start is VAULT_NATIVE_SIGN_IN
 	vaultNativeRead    = "VAULT_NATIVE_READ"
 	vaultNativeLookup  = "VAULT_NATIVE_LOOKUP"
 	vaultNativeMeta    = "VAULT_NATIVE_METADATA"

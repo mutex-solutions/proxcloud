@@ -54,6 +54,14 @@ type vaultHuman struct {
 	Write         bool   `json:"write"`
 }
 
+// policy is what a client shows as the policy of the token.
+func (u *vaultHuman) policy() string {
+	if u.Write {
+		return "pc-kv-cli-write"
+	}
+	return "pc-kv-cli-read"
+}
+
 // Build the session only from the authenticated interactive request, never
 // from client-supplied identity fields. The issuer supplies the shorter of
 // the source sign-in and upstream service-token expiries.

@@ -1,6 +1,6 @@
 ### Added
 
-- Managed Vault: operators can connect the portal to the `proxcloud-vault` client with `api.vaultNative.oidcSecret` on Helm or `VAULT_OIDC_CLIENT_SECRET` on Compose, with a CA for a private issuer. The portal then prepares the sign-in of a project namespace with the people who have the right at that moment, and an Apply lets the voters reach the issuer and nothing else outside the cluster. Sign-in through the public endpoint is not open yet.
+- Managed Vault: operators can connect the portal to the `proxcloud-vault` client with `api.vaultNative.oidcSecret` on Helm or `VAULT_OIDC_CLIENT_SECRET` on Compose, with a CA for a private issuer. The portal then prepares the sign-in of a project namespace with the people who have the right at that moment, and an Apply lets the voters reach the issuer and nothing else outside the cluster.
 
 ### Changed
 

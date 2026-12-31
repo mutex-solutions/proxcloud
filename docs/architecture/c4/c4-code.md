@@ -29,7 +29,8 @@ no installed service, implicit project enable or default network traffic.
 Neither `*` nor `project:*` expands to it, including in delegation checks.
 `sso.Service.GuardVault` requires the customer issuer, console client and SSO
 scope and refuses expired rules on a failed refresh. It does not accept PATs,
-project tokens, service accounts or operator clients.
+project tokens, service accounts or operator clients. For a native session that
+began with a sign-in, the expected client is `proxcloud-vault`.
 
 `get_vault_metadata` is the only customer MCP tool for Vault. A private
 in-process marker distinguishes it from generic dispatch. The route requires
@@ -135,6 +136,18 @@ the caller's access token (`httpx.RequestContext.SignInExpiry`). The human
 session and the success audit commit together before the answer; otherwise the
 token is revoked. `sessionRoom` allows a person five open tokens per binding.
 
+A person can also sign in at the issuer. `project/vault_signin.go` answers the
+address and `project/vault_signin_session.go` exchanges the result.
+`Namespace.FinishSignIn` (`internal/cloud/vault/signin_session.go`) checks that
+the mount still has the operator's issuer and client and passes on code, state
+and nonce. OpenBao keeps the state in the mount of one namespace, for one use,
+so the portal stores none. The token must have exactly the policy of its role,
+and the claims that the role copied: subject, address, the `proxcloud_sso` proof
+and, for a brokered account, `idp`. The portal then reads membership and rights
+again and saves the same human session as `POST /token`, with the client
+`proxcloud-vault`. `SetVaultGuard` accepts that client only where the context has
+no portal request, and only while sign-in is configured.
+
 A login of the kind `kubernetes` names one service account of a managed cluster
 instead of a SecretID. Creation reads the cluster, namespace and account UIDs
 (`readVaultWorkload`) before the regional lock and also requires cloud manage.
@@ -170,7 +183,7 @@ dispatch, asks `vaultReminderStands` right before each intent.
 `project/vault_native.go` supplies the callbacks for an independently authenticated
 edge. No AppRouter or MCP route accepts a workload login. All calls recheck
 the attached project, site evidence, native edge witness and namespace. All but
-the login go through `withNativeSession`, which checks the token record. Login
+a login or sign-in go through `withNativeSession`, which checks the token record. Login
 also checks the live role, credential metadata and five-minute token ceiling.
 `project/vault_sessions.go` stores a token digest, separate public ID, accessor,
 expiry and exact binding for up to 100 native sessions per binding. App reads
