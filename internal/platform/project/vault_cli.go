@@ -26,6 +26,9 @@ func (v *vaultProvider) issueCLI(ctx context.Context, t vaultTarget, q vaultRequ
 	write := q.write && vaultRights(f, vaultWrite) == nil
 	err := v.access.WithVaultAccess(ctx, t.installation, t.service, t.location, t.region, func(c context.Context, in *platformlife.Installation, _ bool) error {
 		scope, _, err := v.appScope(c, t, a.event.OrganizationID, in)
+		if err == vault.ErrConflict {
+			return err
+		}
 		if err != nil || !v.nativeReady(c, in) {
 			return vault.ErrUnavailable
 		}

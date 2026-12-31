@@ -245,6 +245,9 @@ func (x *vaultRecoveryRun) settleJournal(ctx context.Context, b *VaultBackup) ([
 	}
 	next := *r
 	next.Head, next.Pending = best, nil
+	// The portal did not know of these changes: its database was put back, also if
+	// that was after the case opened and whatever was said then.
+	next.Recovery.PortalUntouched = false
 	if err := x.save(ctx, &next); err != nil {
 		return nil, err
 	}

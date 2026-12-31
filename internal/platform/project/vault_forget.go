@@ -18,6 +18,9 @@ func (v *vaultProvider) forgetItem(ctx context.Context, t vaultTarget, q vaultRe
 	if err != nil {
 		return nil, vault.ErrUnavailable
 	}
+	if found && row.Phase == vaultReview {
+		return nil, vault.ErrConflict
+	}
 	if !found || row.Phase != vaultReady || !row.Namespace.Valid() || row.Namespace.ProjectID != t.project || row.Namespace.ServiceID != t.service ||
 		row.Owner.Organization != a.event.OrganizationID || row.Owner.Installation != t.installation || row.Owner.Location != t.location || row.Owner.Region != t.region {
 		return nil, vault.ErrNotFound

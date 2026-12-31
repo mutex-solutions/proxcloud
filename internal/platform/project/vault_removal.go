@@ -40,7 +40,9 @@ type vaultCounts struct {
 	Keys    int `json:"vaultKeyCount"`
 }
 
-func (l vaultLedger) counts() vaultCounts { return vaultCounts{len(l.Secrets), len(l.Keys)} }
+func (l vaultLedger) counts() vaultCounts {
+	return vaultCounts{len(l.Secrets) + len(l.QuarantinedSecrets), len(l.Keys) + len(l.QuarantinedKeys)}
+}
 
 // The ID is the namespace path, which holds the random generation.
 type vaultTombstone struct {
@@ -386,7 +388,8 @@ func (h *Handler) vaultOff(ctx context.Context, id, organization string, s vault
 			if ok, err := db.C("vault_inventory").Get(ctx, id, &l); err != nil || !ok || !l.valid(row.Namespace) {
 				return nil, vault.ErrUnavailable
 			}
-			s.State, s.SecretCount, s.KeyCount = vaultUnavailable, len(l.Secrets), len(l.Keys)
+			n := l.counts()
+			s.State, s.SecretCount, s.KeyCount = vaultUnavailable, n.Secrets, n.Keys
 			if row.Phase == vaultReview {
 				s.State = vaultReview
 			}

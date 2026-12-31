@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -106,7 +107,8 @@ func (h *Handler) reconcileVaultBinding(ctx context.Context, saved vaultBindingR
 			}
 			if err := v.login.WithVaultProvisioner(guard, in, func(c *vault.Client, provisioner string) error {
 				n, err := c.VerifyNamespace(guard, provisioner, b)
-				if err != nil || n.VerifyEngines(guard, provisioner) != nil || n.MatchInventory(guard, provisioner, paths, keys) != nil {
+				if err != nil || n.VerifyEngines(guard, provisioner) != nil ||
+					n.MatchInventory(guard, provisioner, slices.Concat(paths, l.QuarantinedSecrets), slices.Concat(keys, l.QuarantinedKeys)) != nil {
 					return vault.ErrUnavailable
 				}
 				_, err = c.VerifyNamespace(guard, provisioner, b)

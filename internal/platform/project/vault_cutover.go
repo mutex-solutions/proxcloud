@@ -131,7 +131,7 @@ func (v *vaultProvider) restoredNamespace(ctx context.Context, in *platformlife.
 			return why
 		}
 		same = false
-		if ctx.Err() != nil || c.VerifyActive(ctx, in.Status.Vault.Workload.ClusterID) != nil {
+		if vaultPassing(why) || ctx.Err() != nil || c.VerifyActive(ctx, in.Status.Vault.Workload.ClusterID) != nil {
 			return vault.ErrUnavailable
 		}
 		return nil
@@ -155,16 +155,11 @@ func (l *vaultQuota) settleRestored(ctx context.Context, ns vaultRestored, servi
 			forgotten[e.PathSHA256] = append(forgotten[e.PathSHA256], e)
 		}
 	}
-	names, keys, err := ns.Inventory(ctx, service)
+	items, keys, err := restoredItems(ctx, ns, service)
 	if err != nil {
 		return false, err
 	}
-	paths := map[string]vault.History{}
-	for _, path := range names {
-		h, err := ns.History(ctx, service, path)
-		if err != nil {
-			return false, err
-		}
+	for path, h := range items {
 		sum := sha256.Sum256([]byte(path))
 		if slices.ContainsFunc(forgotten[hex.EncodeToString(sum[:])], func(e platformlife.VaultFenceEntry) bool {
 			return e.MatchesDeletion(l.Binding.ProjectID, path, h.ItemID, h.CreatedAt.UTC().Format(time.RFC3339Nano))
@@ -172,9 +167,8 @@ func (l *vaultQuota) settleRestored(ctx context.Context, ns vaultRestored, servi
 			if err := ns.ForgetItem(ctx, service, path, h.ItemID, h.CreatedAt); err != nil {
 				return false, err
 			}
-			continue
+			delete(items, path)
 		}
-		paths[path] = h
 	}
 	// A deletion that was cut off before the case still has its slot.
 	for _, entries := range forgotten {
@@ -184,18 +178,6 @@ func (l *vaultQuota) settleRestored(ctx context.Context, ns vaultRestored, servi
 			}
 		}
 	}
-	if len(paths) != len(l.Secrets) || !slices.Equal(keys, vaultNames(l.Keys)) || l.hasPending() {
-		return false, nil
-	}
-	for path, slot := range l.Secrets {
-		if h := paths[path]; !h.MatchesItem(slot.ID, slot.CreatedAt) || h.Current != slot.Version {
-			return false, nil
-		}
-	}
-	for name, slot := range l.Keys {
-		if k, err := ns.Key(ctx, service, name); err != nil || k.Latest != slot.Version {
-			return false, err
-		}
-	}
-	return true, nil
+	_, d := l.reconcile(items, keys)
+	return d.empty() && !l.hasPending(), nil
 }

@@ -33,6 +33,9 @@ func (a *vaultAudit) readSecret(ctx context.Context, ns vaultData, token, path s
 }
 
 func (l *vaultQuota) execute(ctx context.Context, ns vaultData, child, service string, q vaultRequest, a *vaultAudit) (vaultAnswer, error) {
+	if q.action == vaultRelease {
+		return l.release(ctx, ns, service, q, a)
+	}
 	if q.action == vaultDestroy {
 		// Do not repair or adopt an item on an irreversible request.
 		slot, ok := l.Secrets[q.path]
@@ -75,7 +78,9 @@ func (l *vaultQuota) execute(ctx context.Context, ns vaultData, child, service s
 			}
 			keys = append(keys, k)
 		}
-		return func() any { return map[string]any{"keys": keys} }, nil
+		return func() any {
+			return map[string]any{"keys": keys, "quarantined": append([]string{}, l.QuarantinedKeys...)}
+		}, nil
 	case vaultVersions:
 		history, err := ns.History(ctx, child, q.path)
 		view := struct {

@@ -195,6 +195,32 @@ func TestVaultRecoveryCutoverHistory(t *testing.T) {
 	}
 }
 
+// The portal can also be put back while the case is open. The journal then has a
+// change that the portal did not start, and no commit lost afterwards hides that.
+func TestVaultRecoveryCutoverPortalPutBackLater(t *testing.T) {
+	change := VaultFenceEntry{Action: "revoke_login", ProjectID: strings.Repeat("a", 24), SubjectID: strings.Repeat("c", 24)}
+	for fail := range 9 {
+		f := restoredFixture(t)
+		r := f.record()
+		next, err := f.backup().AppendFence(t.Context(), r.ClusterID, r.Head, change)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.anchor.advanceCase(t.Context(), r.ID, r.ClusterID, r.SealID, restoreFixtureCase, r.Head, next); err != nil {
+			t.Fatal(err)
+		}
+		f.saves, f.failSave = 0, fail
+		if p, err := f.continued(); err != nil || p.Phase != VaultRecoveryFinished {
+			t.Fatal(fail, p, err)
+		}
+		for _, q := range f.cutovers {
+			if q.Proven || !slices.Contains(q.Journal, change) {
+				t.Fatalf("lost commit %d: a portal that was put back is proven: %+v", fail, q)
+			}
+		}
+	}
+}
+
 func TestVaultRecoveryAbandon(t *testing.T) {
 	name := func(f *recoveryFixture) string { return "bao-" + f.disk.in.ID }
 	for mode, tc := range map[string]struct {

@@ -41,7 +41,14 @@ After an unconfirmed change, refresh status and history. Do not reconfirm a repl
 
 ## After your operator restores a location
 
-A restore puts the whole location back to an earlier backup. All application logins and sessions end: create new logins and give them to your applications. If your project had no changes after the backup, it is ready again at once. Otherwise the page says that Managed Vault is closed after a restore. Your data is kept, but nothing can read or write it until the project is reviewed, so contact your operator.
+A restore puts the whole location back to an earlier backup. All application logins and sessions end: create new logins and give them to your applications. If your project had no changes after the backup, it is ready again at once. Otherwise the page says that Managed Vault is closed after a restore. Your data is kept, but nothing can read or write it until a Vault administrator of the project has reviewed it:
+
+1. Open **Vault** in the project. The page lists the secrets and keys that are lost, that are back at another version, or that are in the backup but not recorded in your project. It never shows a value.
+2. Check the people with access. The restore can have brought back somebody whose access you had removed. Remove them first, then choose **Check status**.
+3. Type the project name and choose **Open Vault**. If something changed in the meantime, nothing is opened: choose **Check status** and look again.
+4. Write the lost secrets again and make new application logins.
+
+Unknown secrets and keys stay in quarantine. You may have deleted them after the backup. They are listed when you load the secrets or keys, count toward your limit and are not charged, but nobody can read or use them. An administrator can choose **Release…** to take one into the project again. If the page says that the backup does not have a complete Vault for your project, remove the Vault and enable a new one.
 
 A version that you deleted or destroyed after the backup can be back, and so can an earlier minimum version of a key. Check both and repeat what you need.
 

@@ -46,6 +46,10 @@ type vaultLedger struct {
 	// Every durable reservation/completion changes this revision. A restored
 	// or legacy ledger without revision does not prove a continuous hour.
 	InventoryRevision string `json:"inventoryRevision,omitempty"`
+	// Names that a restore brought and that this ledger did not know. Vault holds
+	// them, so they take a place in the limit, but without a slot nothing can use them.
+	QuarantinedSecrets []string `json:"quarantinedSecrets,omitempty"`
+	QuarantinedKeys    []string `json:"quarantinedKeys,omitempty"`
 }
 
 type vaultSlot struct {
@@ -61,14 +65,20 @@ type vaultSlot struct {
 }
 
 func (l vaultLedger) valid(b vault.Binding) bool {
-	if l.Binding != b || l.Secrets == nil || l.Keys == nil || len(l.Secrets) > 100 || len(l.Keys) > 10 {
+	if n := l.counts(); l.Binding != b || l.Secrets == nil || l.Keys == nil || n.Secrets > 100 || n.Keys > 10 {
 		return false
 	}
 	ids := map[string]bool{}
 	for _, group := range []struct {
 		items map[string]vaultSlot
+		held  []string
 		valid func(string) bool
-	}{{l.Secrets, vault.ValidPath}, {l.Keys, vault.ValidKey}} {
+	}{{l.Secrets, l.QuarantinedSecrets, vault.ValidPath}, {l.Keys, l.QuarantinedKeys, vault.ValidKey}} {
+		for _, name := range group.held {
+			if _, slot := group.items[name]; slot || !group.valid(name) {
+				return false
+			}
+		}
 		for name, s := range group.items {
 			if !group.valid(name) || !vaultObjectID.MatchString(s.ID) || ids[s.ID] {
 				return false
@@ -101,7 +111,10 @@ func loadVaultQuota(ctx context.Context, db *pgdoc.DB, id string, site vaultSite
 	store := db.C("vault_inventory")
 	var l vaultLedger
 	ok, err := store.Get(ctx, id, &l)
-	if err != nil || !ok || !l.valid(site.binding) || site.secretLimit < 1 || site.secretLimit > 100 || site.keyLimit < 1 || site.keyLimit > 10 {
+	if err == nil && (!ok || !l.valid(site.binding)) {
+		return nil, vault.ErrIdentity
+	}
+	if err != nil || site.secretLimit < 1 || site.secretLimit > 100 || site.keyLimit < 1 || site.keyLimit > 10 {
 		return nil, vault.ErrUnavailable
 	}
 	return &vaultQuota{l, site.secretLimit, site.keyLimit, site.growth, func(ctx context.Context, l vaultLedger) error {
@@ -120,9 +133,9 @@ func (l *vaultQuota) admit(ctx context.Context, q vaultRequest, now time.Time) (
 	if q.path == "" && q.key == "" {
 		return vaultSlot{}, nil
 	}
-	slots, name, limit := l.Secrets, q.path, l.secretLimit
+	slots, held, name, limit := l.Secrets, l.QuarantinedSecrets, q.path, l.secretLimit
 	if q.key != "" {
-		slots, name, limit = l.Keys, q.key, l.keyLimit
+		slots, held, name, limit = l.Keys, l.QuarantinedKeys, q.key, l.keyLimit
 	}
 	slot, exists := slots[name]
 	if slot.Pending {
@@ -137,7 +150,7 @@ func (l *vaultQuota) admit(ctx context.Context, q vaultRequest, now time.Time) (
 	}
 	switch {
 	case create:
-		if exists || len(slots) >= limit {
+		if exists || len(slots)+len(held) >= limit || slices.Contains(held, name) {
 			return slot, vault.ErrConflict
 		}
 		slot = vaultSlot{ID: pgdoc.NewID(), Pending: true}
