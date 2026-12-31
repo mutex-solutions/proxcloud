@@ -148,7 +148,7 @@ With a site file, a machine gets a network address only on a node that you quali
 2. `POST /admin-api/v1/metal/qualifications` with `node` and `evidence_ref` (the identifier of that report). The portal reads the rest itself and saves it with your identity: a revision of the saved provider (all its addresses, the login and the trust settings), the root certificate of the cluster that answers, the `wire` settings, the wire bridge as Proxmox lists it, the start time of the node by its own clock, and the installed versions of `pve-manager`, `pve-firewall`, `proxmox-firewall`, `libpve-network-perl` and `ifupdown2`. The node must be online. The portal reads all of it twice: when the node restarts or a value changes in between, it answers `409` and saves nothing. Other lines of the bridge, such as `post-up` commands, can hold a password: only a keyed hash of them (`bridge_options_mac`) is saved and shown, so a change is still noticed.
 3. `GET /admin-api/v1/metal/qualifications` lists what is saved, with the reason in `ended` when a qualification is over.
 
-Each address request compares the saved values with the live ones. When one differs, for example after a Proxmox upgrade, or when the node was restarted (or its clock was set by more than ten seconds), the request is refused with the reason and the qualification is over for good: putting the old version back does not revive it. Test again and send a new `POST`; it replaces the saved one. Addresses that are already held stay held.
+Each address request compares the saved values with the live ones. When one differs, for example after a Proxmox upgrade, or when the node was restarted (or its clock was set by more than ten seconds), the request is refused with the reason and the qualification is over for good: putting the old version back does not revive it. Test again and send a new `POST`; it replaces the saved one. Addresses that are already held stay held. Delivered rentals and machines that are bound to a Kubernetes cluster are the one exception: after a restart alone their [ports open again](metal-delivery.md#when-a-proxmox-node-restarts) without a new test.
 
 Proxmox lists only the bridges of `/etc/network/interfaces`. For a bridge in a file of `/etc/network/interfaces.d`, `bridge_config` is `null` and the portal does not see its settings. It never sees nftables rules, cabling or the switch configuration. A qualification says nothing about those at a later time: test and qualify again after you change one.
 
@@ -192,6 +192,7 @@ A small VM on the qualified node, the port VM, carries the frames between the ma
 | `stage_seen` | The last stage that was read back from Proxmox: `customer`, `closed`, or `deleted` during a retirement |
 | `verified` | `true` only when the last check confirmed `stage_seen`. Never rely on a stage without it |
 | `fault` | Why the portal closed the port |
+| `network_down` | `true` while the port of a delivered rental should be open and is not confirmed open. Absent otherwise |
 | `check_error` | Why the last check confirmed nothing |
 | `last_task`, `checked_at`, `node`, `vmid` | The last Proxmox task for this port, the time of the last check, and where the port VM is |
 | `lease_revision` | The revision for your next request |
@@ -202,11 +203,11 @@ Every 30 seconds each API replica looks at the saved ports; one replica works on
 
 ### What a fault means
 
-- **The port was changed outside the portal.** Another bridge, filter, group or forwarding rule, a stopped or missing port VM (also after a restart of the node), or links that somebody opened or closed. The port is closed and the lease is `quarantined`, with a `port_fault` receipt. There is no way back to an open port: find the cause, then `begin_return`.
+- **The port was changed outside the portal.** Another bridge, filter, group or forwarding rule, a stopped or missing port VM (also after a restart of the node), or links that somebody opened or closed. The port is closed and the lease is `quarantined`, with a `port_fault` receipt. There is no way back to an open port: find the cause, then `begin_return`. For a delivered rental, and for a machine that is bound to a Kubernetes cluster, a stop of the port VM alone is no fault: see [when a Proxmox node restarts](metal-delivery.md#when-a-proxmox-node-restarts). A rental also has [a way back from this fault](metal-delivery.md#after-a-port-fault).
 - **The project is not enabled.** The port is closed and the lease keeps its state. It opens again after new checks when the project is enabled, unless you detach it.
 - **`verified` is `false` with a `check_error`.** Treat the machine as not isolated.
   - *Proxmox did not answer.* Nothing is changed and nothing is released. If you must be sure, isolate the wire at the switch.
-  - *A check refused to open the port.* The links stay down. Correct the cause. The portal tries again after five minutes; a new attach request tries at once.
+  - *A check refused to open the port.* The links stay down. Correct the cause. The portal tries again after five minutes; a new attach request tries at once. When Proxmox gave no usable answer, it tries again on every pass.
   - *The port could not be closed.* The reason names what to repair in Proxmox, see [below](#when-an-operation-is-refused). The portal tries again on every pass.
 
 The API log has an error line for each new fault: `Metal port changed outside the portal` or `Metal port is not verified`.

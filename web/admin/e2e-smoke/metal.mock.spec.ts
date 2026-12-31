@@ -152,6 +152,33 @@ test("a lease is detached and returned from the revision that the page shows", a
   await expect(page.getByRole("row").filter({ hasText: "SN-0002" })).toContainText("returning")
 })
 
+test("a rental is restored after a port fault, and shows when its network is down", async ({ page }) => {
+  const dialog = page.getByRole("dialog")
+  const rental = { id: "lease-1", project_id: "prj-0001", machine_id: "metal-2", generation: 4, revision: 5, assignment_mode: "rental", created_at: "2026-05-01T12:00:00Z" }
+  const receipt = { revision: 5, action: "port_fault", evidence_ref: "port_fault/lease-1/5", recorded_at: "2026-05-01T12:00:00Z", recorded_by: "system:metal" }
+  const show = async (state: string, phase: string, port: object) => {
+    await open(page)
+    await recordCalls(page, {
+      [`GET ${base}/leases`]: [{ ...rental, state }], [`GET ${base}/leases/lease-1/port`]: port, [`POST ${base}/leases/lease-1/restore`]: {},
+      [`GET ${base}/leases/lease-1/receipts`]: [{ ...receipt, state, delivery: { step: "report_drift", phase, outcome: "port_fault", node_uuid: "uuid-2" } }],
+    })
+    await page.getByRole("tab", { name: "Leases" }).click()
+    const row = page.getByRole("row").filter({ hasText: "SN-0002" })
+    await expect(row).toContainText("acme-production") // the last read of the table
+    await row.getByRole("button", { name: "Open lease of SN-0002" }).click()
+  }
+  await show("offline_handover_verified", "delivered", { stage_wanted: "customer", stage_seen: "customer", verified: false, network_down: true })
+  await expect(dialog).toContainText("Down. The portal connects the server again by itself")
+  await expect(dialog.getByRole("button", { name: "Restore" })).toHaveCount(0)
+
+  await show("quarantined", "quarantined", { stage_wanted: "closed", stage_seen: "closed", verified: true, fault: "the NICs differ" })
+  await dialog.getByRole("button", { name: "Restore" }).click()
+  await dialog.getByLabel("Reference of your finding").fill("OPS-90")
+  await dialog.getByRole("button", { name: "Restore" }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(await sent(page, "POST")).toEqual([{ path: `${base}/leases/lease-1/restore`, body: { project_id: "prj-0001", evidence_ref: "OPS-90" } }])
+})
+
 test("settings show the site file, the wire script, and the reason of a refusal", async ({ page }) => {
   await open(page, "?tab=settings")
   await expect(page.getByText("vmbr9, MTU 1450")).toBeVisible()

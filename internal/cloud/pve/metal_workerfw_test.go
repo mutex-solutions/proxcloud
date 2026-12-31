@@ -2,6 +2,7 @@ package pve
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"slices"
 	"strings"
@@ -124,6 +125,20 @@ func TestMetalPortWorkerRules(t *testing.T) {
 	if len(vm.rules) != 9 {
 		t.Fatalf("reopened port: %+v", vm.rules)
 	}
+	// So does one whose VM a restart of the node stopped. A rule that is missing by then is a change, not a restart.
+	vm.status = "stopped"
+	rules := slices.Clone(vm.rules)
+	vm.rules = vm.rules[:8]
+	if _, err := p.Observe(ctx); err == nil || errors.Is(err, ErrPortRestarted) {
+		t.Fatalf("stopped, without a worker rule: %v", err)
+	}
+	vm.rules = rules
+	if _, err := p.Observe(ctx); !errors.Is(err, ErrPortRestarted) {
+		t.Fatalf("stopped: %v", err)
+	}
+	if err := errors.Join(p.SetStage(ctx, PortClosed), p.EnsurePort(ctx), p.SetStage(ctx, PortCustomer)); err != nil || len(vm.rules) != 9 {
+		t.Fatalf("after a restart of the node: %v, %+v", err, vm.rules)
+	}
 	i := slices.IndexFunc(vm.rules, func(r FirewallRule) bool { return r.Type == "out" })
 	vm.rules = slices.Delete(vm.rules, i, i+1)
 	if _, err := p.Observe(ctx); err == nil {
@@ -176,7 +191,7 @@ func TestFenceWorker(t *testing.T) {
 	if o, err := p.Observe(ctx); err != nil || !o.Forwarding {
 		t.Fatalf("the machine lost its own network: %+v %v", o, err)
 	}
-	// A guest that restarted has lost the block, and the block of an expired certificate goes: neither is drift.
+	// A block that was lost comes back, and the block of an expired certificate goes: neither is drift.
 	for _, now := range [][]string{nil, {"192.0.2.5"}} {
 		f.blocked = now
 		if _, err := p.Observe(ctx); err != nil || !slices.Equal(f.blocked, blocked) {
@@ -187,6 +202,12 @@ func TestFenceWorker(t *testing.T) {
 	if _, err := p.Observe(ctx); err != nil || len(f.blocked) != 0 {
 		t.Fatalf("blocked %v, %v", f.blocked, err)
 	}
+	// A guest that started again forwards nothing, so the fence is done. The block comes with the rules of a new open.
+	f.guestNew, before = true, f.installs
+	if err := p.FenceWorker(ctx); err != nil || f.installs != before {
+		t.Fatalf("%d installs: %v", f.installs-before, err)
+	}
+	f.guestNew = false
 	// Closed: no path, and no guest that has to answer.
 	if err := p.SetStage(ctx, PortClosed); err != nil {
 		t.Fatal(err)

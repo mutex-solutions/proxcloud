@@ -116,6 +116,7 @@ func TestMetalRentalIsBilledFromDeliveryToReturn(t *testing.T) {
 		Projects: project.NewRepo(db), Orgs: org.NewRepo(db), Pricing: pricing.NewRepo(db), Engine: pricing.NewEngine(pricing.SystemClock()), Cloud: resources,
 		Registry: map[string]billingresource.Provider{cloud.TypeServer: billingresource.NewServerProvider(metrics.NewRepo(db)), cloud.TypeBaremetalServer: billingresource.BaremetalProvider{Held: func(context.Context) bool { return held }}},
 	})
+	lines := 1
 	billed := func(what string, want int64, passes ...int) {
 		t.Helper()
 		for _, hour := range passes {
@@ -124,11 +125,15 @@ func TestMetalRentalIsBilledFromDeliveryToReturn(t *testing.T) {
 			}
 		}
 		bills := billsOf(t, db, "bp1")
-		if len(bills) != 1 || len(bills[0].Items) != 1 {
-			t.Fatalf("%s: want one bill with one line, got %+v", what, bills)
+		if len(bills) != 1 || len(bills[0].Items) != lines {
+			t.Fatalf("%s: want one bill with %d lines, got %+v", what, lines, bills)
 		}
-		if it := bills[0].Items[0]; *it.TimeUnits.Hour != want || it.NetAmount.IntPart() != want {
-			t.Fatalf("%s: %d hours, %s, want %d", what, *it.TimeUnits.Hour, it.NetAmount, want)
+		var hours, net int64
+		for _, it := range bills[0].Items {
+			hours, net = hours+*it.TimeUnits.Hour, net+it.NetAmount.IntPart()
+		}
+		if hours != want || net != want {
+			t.Fatalf("%s: %d hours, %d, want %d", what, hours, net, want)
 		}
 	}
 
@@ -202,6 +207,15 @@ func TestMetalRentalIsBilledFromDeliveryToReturn(t *testing.T) {
 	tx(giveBack(failed, oct(10, 17, 0)))
 	billed("a failed installation", 4, 18)
 
+	// A rental that an operator gives back after a port fault is charged again from then on, and once.
+	resume := func(ctx context.Context) error { return rows.ResumeRow(ctx, l, m, b, oct(10, 19, 0)) }
+	tx(resume)
+	tx(resume)
+	lines = 2
+	billed("restored at 19", 6, 19, 20, 21)
+	tx(giveBack(l, oct(10, 22, 0)))
+	billed("returned at 22", 7, 22, 23)
+
 	// Eight cards are one line that is rated by them, as the class is in a preview.
 	eight := metal.Class{Slug: "eight", Name: "Eight cards", VCPUs: 64, RAMMB: 262144, DiskGB: 960, GPUModel: "Test_H100", GPUCount: 8}
 	rows.Classes, classes = append(classes, eight), append(classes, eight)
@@ -230,7 +244,7 @@ func TestMetalRentalIsBilledFromDeliveryToReturn(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, b = gpu, metal.NetworkBinding{LeaseID: l.ID, NetworkRequest: metal.NetworkRequest{ProjectID: "p1", ServiceID: "pve", IP: "10.1.2.3"}}
-	tx(deliver(oct(10, 19, 0)))
+	tx(deliver(oct(11, 1, 0)))
 	if usage, err := resources.GPUUsageByProject(ctx, "p1"); err != nil || len(usage) != 1 || usage["test-h100"] != 8 {
 		t.Fatalf("GPU usage: %v, %v", usage, err)
 	}
@@ -238,10 +252,10 @@ func TestMetalRentalIsBilledFromDeliveryToReturn(t *testing.T) {
 	if len(row) != 1 {
 		t.Fatalf("%+v", row)
 	}
-	if err := driver.Charge(ctx, pricing.TimeUnitHour, oct(10, 20, 0)); err != nil {
+	if err := driver.Charge(ctx, pricing.TimeUnitHour, oct(11, 2, 0)); err != nil {
 		t.Fatal(err)
 	}
-	var lines int
+	lines = 0
 	for _, bill := range billsOf(t, db, "bp1") {
 		for _, it := range bill.Items {
 			if it.ResourceID != row[0].ID {

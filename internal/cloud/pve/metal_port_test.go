@@ -18,6 +18,7 @@ type portFake struct {
 	*sandboxFake
 	id                                         *MetalPortIdentity
 	pending, guestFail, saveFail, shortMTU, ha bool
+	guestNew                                   bool // the guest started again
 	starts, opens, deletes                     int
 	files                                      map[string]string
 	// saveLost and forgetFail: the journal call answers an error, after the commit and without it.
@@ -161,8 +162,11 @@ func newPortFake(t *testing.T) (*portFake, MetalPort) {
 				_, args, _ := strings.Cut(f.files["/run/systemd/system/proxcloud-port.service"], " install ")
 				f.blocked, f.guestExit = strings.Fields(args)[5:], 0
 				f.installs++
+				f.guestNew = false
+			case f.guestNew:
+				f.guestExit = guestRestarted
 			case len(cmd) > 9 && cmd[4] == "check" && !slices.Equal(cmd[10:], f.blocked):
-				f.guestExit = 3
+				f.guestExit = guestBlocks
 			default:
 				f.guestExit = 0
 			}
@@ -426,6 +430,39 @@ func TestMetalPortObserveDriftOrNoAnswer(t *testing.T) {
 	}
 }
 
+// A stop counts as a restart only when nothing else stands against the port.
+func TestMetalPortRestartedOrChanged(t *testing.T) {
+	ctx := t.Context()
+	f, p := newPortFake(t)
+	if err := errors.Join(p.EnsurePort(ctx), p.SetStage(ctx, PortCustomer)); err != nil {
+		t.Fatal(err)
+	}
+	vm := f.vms[210]
+	observe := func(when string, restarted bool) {
+		t.Helper()
+		_, err := p.Observe(ctx)
+		var drift *ConflictError
+		if !errors.As(err, &drift) || errors.Is(err, ErrPortRestarted) != restarted {
+			t.Fatalf("%s: %v, want restarted %t", when, err, restarted)
+		}
+	}
+	f.guestNew = true
+	observe("new system in the guest", true)
+	f.guestNew, f.guestFail = false, true
+	observe("other rules in the guest", false)
+	f.guestFail = false
+	vm.status = "stopped"
+	observe("stopped", true)
+	for key, change := range map[string][2]string{"net0": {"bridge=vtenant", "bridge=vother"}, "net1": {"tag=451", "tag=452"}, "tags": {"pc-metal-lease", "pc-metal-other"}} {
+		was := vm.cfg.Str(key)
+		vm.cfg[key] = strings.Replace(was, change[0], change[1], 1)
+		observe("stopped, with another "+key, false)
+		vm.cfg[key] = was
+	}
+	vm.opts["macfilter"] = "0"
+	observe("stopped, without its filter", false)
+}
+
 // Proxmox can apply an accepted link-up after the caller has gone. The port must still end closed.
 func TestMetalPortCancelledOpenIsClosed(t *testing.T) {
 	f, p := newPortFake(t)
@@ -536,7 +573,7 @@ def answer(args, text):
     if args[0]=='sysctl': return '0'
     return filters[args[-2]] if args[-1]=='ingress' else ''
 def check(expected, code=1):
-    with patch('subprocess.check_output',answer),patch('pathlib.Path.read_text',return_value='1'):
+    with patch('subprocess.check_output',answer),patch('pathlib.Path.read_text',return_value='1'),patch('pathlib.Path.exists',return_value=code!=4):
         try: runpy.run_path('metal_port.py')
         except SystemExit as e: assert not expected and e.code==code
         else: assert expected
@@ -558,6 +595,7 @@ filters['b']=flower('ip',4,'eth_type ipv4\n  dst_ip 198.51.100.7',None)+saved # 
 check(False)
 sys.argv.pop()
 filters['b']=saved
+check(False, 4) # a system that started again has no file of ours
 links[1]['mtu']=1500
 check(False)
 `

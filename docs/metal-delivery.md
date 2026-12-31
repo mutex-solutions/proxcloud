@@ -23,6 +23,7 @@ With the Metal ledger enabled and a `rental` section in the [site file](metal-a.
 | `PUT /admin-api/v1/metal/machines/{id}/identity` | The whole `identity` and a `qualification_ref`, as for the enrollment, and `root_disk` when the old one is not among the disks. [Correct the record](#a-machine-that-was-repaired-or-cannot-be-repaired) of a machine that was never prepared, or is quarantined and isolated. |
 | `POST /admin-api/v1/metal/machines/{id}/retire` | `evidence_ref`. [Write the machine off](#a-machine-that-was-repaired-or-cannot-be-repaired), under the same conditions. `200` with the machine, also to a repeat. |
 | `POST /admin-api/v1/metal/leases/{id}/return` | `project_id` and `evidence_ref`. [Return a rental](#return-of-a-rental), delivered or not. `202` with the receipt of the first authorized return, also to a repeat. |
+| `POST /admin-api/v1/metal/leases/{id}/restore` | `project_id` and `evidence_ref`. Give a rental back to its customer [after a port fault](#after-a-port-fault), with its disks and address. `202` with the receipt, also to a repeat. Each fault needs a new `evidence_ref`. |
 | `POST /admin-api/v1/metal/machines/{id}/adopt` | `evidence_ref`. Give the engine a new record of a running rental [after the engine lost its database](#when-the-engine-or-the-portal-lost-its-database). `202`. |
 | `GET`, `POST /admin-api/v1/metal/fence` | Compare after a restore of a database, and with `evidence_ref` [open Metal again](#when-the-engine-or-the-portal-lost-its-database). Also there without a `rental` section. |
 | `GET /admin-api/v1/metal/stock` | List rental-configured machines for this site, including their class, stock state, and reason when present. Uses the Admin API's `marker` and `limit` pagination. `engine_disagreements` is there while the [records of the engine and the portal differ](#when-the-engine-or-the-portal-lost-its-database). |
@@ -138,9 +139,32 @@ The portal has no login to the installed system, so the image must bring you the
 - A failed request ends as `switching_failed` with the reason. It changes neither the port nor the lease, and nothing is quarantined.
 - Power never changes the charge.
 
-**From the delivery to the return the port controller watches the port of the rental**, as it does for a [Stage A lease](metal-a.md#attach-and-detach-the-machine). A change made in Proxmox closes the port and quarantines the rental. Its charge ends at that moment, and only a return leads on.
+**From the delivery to the return the port controller watches the port of the rental**, as it does for a [Stage A lease](metal-a.md#attach-and-detach-the-machine). A change made in Proxmox closes the port and quarantines the rental. Its charge ends at that moment. A return leads on, or [the way back](#after-a-port-fault). A port VM that only stopped is no such change: see [when a Proxmox node restarts](#when-a-proxmox-node-restarts).
 
 **When a project is not enabled any more,** the port closes within a pass and the machine gets one graceful shutdown request, never a hard one. Disks, address and lease stay. When the project is enabled again, the port opens after its checks. Then the portal starts the machine, but only if it was on when the portal asked it to shut down. A machine that its customer had switched off stays off. The engine reads the power about every minute: a customer who shuts the system down from inside less than a minute before the suspension gets a machine that runs again.
+
+### When a Proxmox node restarts
+
+The physical servers keep running, but their network goes through the port VMs of that node. A restart or a power cut stops all of them, and they do not start by themselves. For each delivered rental the portal does the following:
+
+1. While the node or Proxmox does not answer, it changes nothing and tries again every 30 seconds. The customer sees the state `network_down`, and `GET /metal/leases/{id}/port` has `network_down: true` with the reason in `check_error`. This has no time limit. It is no quarantine, and the charge goes on.
+2. When the node is back, it compares the port VM with its record: VM ID, name, tags, disks, both network cards with MAC, VNet, wire bridge and VLAN, the firewall options and rules. A difference is a port fault: the port closes, the rental is quarantined and its charge ends.
+3. If all of it is as recorded, it takes the links down, starts the port VM, makes all checks of an [attach](metal-a.md#attach-and-detach-the-machine) again and opens the port. The API log says `Metal port VM was stopped or started again`.
+
+The same happens when somebody stops or restarts a port VM by hand. If a check refuses to open the port, the rental stays `network_down` with the reason in `check_error`, and the portal tries again after five minutes.
+
+A restart ends the [qualification of the node](metal-a.md#qualify-a-node), so nothing new starts there until you have tested it again. Rentals that were delivered before do not wait for that, because the wire guard loads its rule at every start of the node or keeps the wire down. If something else changed as well, for example the Proxmox packages, they do wait: test the node and qualify it again.
+
+A machine that is [bound to a Kubernetes cluster](metal-worker.md#bind-the-machine) gets its port back in the same way until its detach has ended, with the firewall rules of the binding. Any other port of [Stage A](#stage-a-delivery) keeps the [strict rule](metal-a.md#what-a-fault-means): a stopped port VM is a fault.
+
+### After a port fault
+
+Find out first who changed the port, and why. If the customer can go on with the server, call `POST /metal/leases/{id}/restore`. It works only for a delivered rental that a port fault has quarantined, before its return. The project must be enabled. Each fault needs its own `evidence_ref`: one that is already in a receipt is refused with `409`. The portal checks the following, and a refusal is `409` with the reason:
+
+- The engine still shows this installation on this machine.
+- The port is closed, the address is still held, and a new port may open: node, network and isolation rules as for an attach.
+
+Then it deletes the old port VM, which holds nothing of the customer. In one transaction it records `restore_delivery` with your evidence, sets the rental back to delivered and starts a new charge. The time in quarantine is not charged. Within a minute or so a new port VM opens the network. The portal sends no power request and touches no disk. If the old port VM cannot be deleted, the answer names [what to repair](metal-a.md#when-an-operation-is-refused).
 
 ### Return of a rental
 

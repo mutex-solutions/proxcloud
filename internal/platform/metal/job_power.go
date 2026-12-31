@@ -191,12 +191,16 @@ func (r *Maintainer) endCharge(ctx context.Context, id string) error {
 			return err
 		}
 		var at time.Time
-		if err := tx.QueryRow(ctx, `SELECT min(recorded_at) FROM metal_receipts WHERE lease_id=$1 AND state='quarantined'`, id).Scan(&at); err != nil {
+		if err := tx.QueryRow(ctx, cutOffAt, id).Scan(&at); err != nil {
 			return err
 		}
 		return r.Rows.EndRow(ctx, l, at)
 	})
 }
+
+// cutOffAt is the start of the quarantine that a lease is in now: it may have come back from an earlier one.
+const cutOffAt = `SELECT min(recorded_at) FROM metal_receipts WHERE lease_id=$1 AND state='quarantined'
+AND revision > (SELECT max(revision) FROM metal_receipts WHERE lease_id=$1 AND state<>'quarantined')`
 
 // ours lets a request leave only for an engine record that serves this rental.
 func ours(run func(*machineRun, context.Context) error) func(*machineRun, context.Context) error {
@@ -284,23 +288,24 @@ type RentalView struct {
 	Switching               PowerAction // the power request under way
 	PowerFailed             bool        // the last request
 	PortClosed              bool        // for a suspended project
+	NetworkDown             bool        // see Port
 	DeliveredAt, ReturnedAt *time.Time
 	node                    string
 }
 
 const rentals = `SELECT l.id, l.project_id, l.generation, l.assignment_state, l.created_at, l.rental_order, coalesce(d.phase,''), m.node_uuid,
 coalesce(b.binding->>'ip',''), coalesce(b.binding->>'gateway',''), coalesce(b.binding->>'cidr',''), coalesce(h.step,''), h.generation IS NOT NULL AND h.ended_at IS NULL,
-coalesce(p.wanted='customer' AND p.seen='closed',false),
+coalesce(p.wanted='customer' AND p.seen='closed' AND coalesce(j.doc->>'status','')<>'ENABLED',false), ` + networkDown + `,
 (SELECT min(recorded_at) FROM metal_receipts r WHERE r.lease_id=l.id AND r.delivery->>'step'='confirm_delivery'),
 (SELECT min(recorded_at) FROM metal_receipts r WHERE r.lease_id=l.id AND r.delivery->>'step'='request_return')
 FROM metal_leases l JOIN metal_machines m ON m.id=l.machine_id LEFT JOIN metal_deliveries d ON d.lease_id=l.id
-LEFT JOIN metal_network_bindings b ON b.lease_id=l.id LEFT JOIN metal_ports p ON p.lease_id=l.id
+LEFT JOIN metal_network_bindings b ON b.lease_id=l.id LEFT JOIN metal_ports p ON p.lease_id=l.id LEFT JOIN project j ON j.id=l.project_id
 LEFT JOIN LATERAL (SELECT generation, ended_at, progress->>'step' AS step FROM metal_maintenance w WHERE w.lease_id=l.id ORDER BY generation DESC LIMIT 1) h ON true
 WHERE l.assignment_mode='rental' AND l.project_id=$1 AND `
 
 func scanRental(row row) (x RentalView, err error) {
 	err = row.Scan(&x.ID, &x.ProjectID, &x.Generation, &x.State, &x.CreatedAt, &x.Order, &x.Phase, &x.node, &x.IP, &x.Gateway, &x.CIDR,
-		&x.Step, &x.Working, &x.PortClosed, &x.DeliveredAt, &x.ReturnedAt)
+		&x.Step, &x.Working, &x.PortClosed, &x.NetworkDown, &x.DeliveredAt, &x.ReturnedAt)
 	if x.Working {
 		x.Switching = powerAction(x.Step)
 	}

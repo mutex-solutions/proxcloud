@@ -38,6 +38,10 @@ func (consoleMaintenance) Return(context.Context, string, string, string, string
 	panic("unexpected return")
 }
 
+func (consoleMaintenance) Restore(context.Context, string, string, string, string) (metal.Receipt, bool, error) {
+	panic("unexpected restore")
+}
+
 func (consoleMaintenance) Disagreements() []string { return nil }
 
 // A signed-in operator works with the Metal routes under /admin/metal: the role decides, no answer carries a login, and

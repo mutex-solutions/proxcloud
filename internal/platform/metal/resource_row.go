@@ -49,6 +49,21 @@ type CloudRows struct {
 // WriteRow starts the charge of a rental at its verified delivery. It must run in the transaction of that checkpoint. A
 // repeat changes nothing, also after the return.
 func (r CloudRows) WriteRow(ctx context.Context, l Lease, m Machine, b NetworkBinding, at time.Time) error {
+	if _, err := r.Cloud.DB().Tx(ctx); err != nil {
+		return err
+	}
+	if err := r.Cloud.Ensure(ctx); err != nil {
+		return err
+	}
+	ended, err := r.Cloud.FindArchivedSince(ctx, l.ProjectID, b.ServiceID, time.Time{})
+	if err != nil || slices.ContainsFunc(ended, func(h cloud.History) bool { return h.Type == cloud.TypeBaremetalServer && h.ExternalID == l.ID }) {
+		return err
+	}
+	return r.ResumeRow(ctx, l, m, b, at)
+}
+
+// ResumeRow starts the charge again in a new row. The archived one keeps the time before.
+func (r CloudRows) ResumeRow(ctx context.Context, l Lease, m Machine, b NetworkBinding, at time.Time) error {
 	tx, err := r.Cloud.DB().Tx(ctx)
 	if err != nil {
 		return err
@@ -59,13 +74,6 @@ func (r CloudRows) WriteRow(ctx context.Context, l Lease, m Machine, b NetworkBi
 	i := slices.IndexFunc(r.Classes, func(c Class) bool { return c.Slug == l.rentalOrder.Class })
 	if i < 0 {
 		return fmt.Errorf("%w: the site file no longer has the class %.64q", ErrInvalid, l.rentalOrder.Class)
-	}
-	if err := r.Cloud.Ensure(ctx); err != nil {
-		return err
-	}
-	ended, err := r.Cloud.FindArchivedSince(ctx, l.ProjectID, b.ServiceID, time.Time{})
-	if err != nil || slices.ContainsFunc(ended, func(h cloud.History) bool { return h.Type == cloud.TypeBaremetalServer && h.ExternalID == l.ID }) {
-		return err
 	}
 	// The cards are those of the machine, which the quota counts, whatever the site file says by now.
 	rows, err := tx.Query(ctx, rentedGPUs+`l.id=$1`, l.ID)

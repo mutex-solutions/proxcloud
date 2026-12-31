@@ -474,7 +474,9 @@ func bareMetalViewOf(x metal.RentalView, power metal.PowerAction) BareMetalServe
 		v.State, v.Power, v.Operation = "delivered", power, x.Switching
 		switch {
 		case x.PortClosed:
-			v.State, v.Fault = "suspended", "The server has no network now: the project is not active, or its connection is being checked. It is connected again without your help"
+			v.State, v.Fault = "suspended", "The server has no network now, because the project is not active. It is connected again when the project is"
+		case x.NetworkDown:
+			v.State, v.Fault = "network_down", "The network connection of the server is down or cannot be checked now. The server and its disks stay as they are, and it is connected again without your help"
 		case x.PowerFailed:
 			v.Fault = "The last power request did not succeed. Try again, or contact your platform operator"
 		}

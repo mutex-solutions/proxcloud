@@ -32,10 +32,12 @@ type CustomerPort interface {
 	Seen(context.Context) (machine, gateway bool, err error)
 }
 
-// RentalRows is what makes a delivered rental count and cost. Both calls join the transaction in ctx, so the row and the
-// checkpoint that starts or ends it are one. EndRow does nothing for a rental that was never delivered.
+// RentalRows is what makes a delivered rental count and cost. Its calls join the transaction in ctx, so the row and the
+// checkpoint that starts or ends it are one. EndRow does nothing for a rental that was never delivered. ResumeRow starts a
+// new row after EndRow, for a rental that came back from quarantine.
 type RentalRows interface {
 	WriteRow(ctx context.Context, l Lease, m Machine, b NetworkBinding, at time.Time) error
+	ResumeRow(ctx context.Context, l Lease, m Machine, b NetworkBinding, at time.Time) error
 	EndRow(ctx context.Context, l Lease, at time.Time) error
 }
 
@@ -56,10 +58,12 @@ type Maintainer struct {
 
 	// For rentals. Customer is the port VM of the lease. off is asked again right before it opens.
 	Customer func(ctx context.Context, m Machine, b NetworkBinding, off func(context.Context) error) (CustomerPort, error)
-	Rows     RentalRows
-	Images   map[string]ironic.Image // by slug, as approved in the site file
-	ISO      *ISO                    // nil: no installation from a customer's ISO
-	DNS      []string
+	// Renew deletes the closed port VM of a quarantined rental, once a new one may open.
+	Renew  func(ctx context.Context, leaseID string) error
+	Rows   RentalRows
+	Images map[string]ironic.Image // by slug, as approved in the site file
+	ISO    *ISO                    // nil: no installation from a customer's ISO
+	DNS    []string
 
 	Check       time.Duration // how old a comparison of the engine's records may be when a request leaves
 	records     records

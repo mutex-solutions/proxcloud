@@ -23,6 +23,9 @@ def devices():
     return {row['address']: row for row in json.loads(run('ip', '-j', 'addr')) if row['ifname'] != 'lo'}
 
 
+# install runs from this file. /run is empty after a start, and so are the rules.
+if not pathlib.Path('/run/proxcloud-port.py').exists():
+    sys.exit(4)
 links = devices()
 require(set(links) == {mac, wire})
 a, b = (links[m]['ifname'] for m in (mac, wire))

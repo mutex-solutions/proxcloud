@@ -20,6 +20,7 @@ const (
 
 	metalPortSuspended  = "The project is not enabled. The port opens again when it is"
 	metalPortUnverified = "Proxmox did not answer the check, so the stage is not confirmed"
+	metalPortRestarted  = "The port VM was stopped or started again, as after a restart of its node. It opens again after new checks"
 )
 
 // ChangeMetalPort records an operator's attach or detach and wakes the loop, which alone changes ports. The checks
@@ -50,7 +51,22 @@ func (h *Handler) precheckMetalPort(ctx context.Context, id string) error {
 	defer cancel()
 	p, err := h.metalPort(ctx, id)
 	if err == nil {
-		err = h.checkMetalPort(ctx, p)
+		err = h.checkMetalPort(ctx, p, false)
+	}
+	return metalPortErr(err)
+}
+
+// RenewMetalPort deletes the closed port VM of a rental that a port fault has quarantined, once a new one may open. The
+// port VM holds nothing of the customer.
+func (h *Handler) RenewMetalPort(ctx context.Context, id string) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	p, err := h.metalPort(ctx, id)
+	if err == nil {
+		err = h.checkMetalPort(ctx, p, true)
+	}
+	if err == nil {
+		err = h.deleteMetalPort(ctx, id)
 	}
 	return metalPortErr(err)
 }
@@ -176,7 +192,7 @@ func (h *Handler) metalPort(ctx context.Context, id string) (*pve.MetalPort, err
 		if !row.Open() {
 			return fmt.Errorf("%w: the port is no longer wanted open", metal.ErrConflict)
 		}
-		return h.checkMetalPort(ctx, p)
+		return h.checkMetalPort(ctx, p, row.Reopens)
 	}
 	return p, nil
 }
@@ -204,8 +220,8 @@ func (h *Handler) metalPortSpec(ctx context.Context, ps *pve.Service, b metal.Ne
 }
 
 // checkMetalPort reads again what a port must agree with before it may open. The rule on the node is not among it: the
-// API cannot see it, and the guard on the node holds it.
-func (h *Handler) checkMetalPort(ctx context.Context, p *pve.MetalPort) error {
+// API cannot see it, and the guard on the node holds it. delivered: see checkMetalQualified.
+func (h *Handler) checkMetalPort(ctx context.Context, p *pve.MetalPort, delivered bool) error {
 	if err := p.Validate(ctx); err != nil {
 		return err
 	}
@@ -231,13 +247,13 @@ func (h *Handler) checkMetalPort(ctx context.Context, p *pve.MetalPort) error {
 	if !h.metalProviderOK(proj, es, machine.Site) {
 		return fmt.Errorf("%w: the project or its provider is not enabled at the site of the machine", metal.ErrConflict)
 	}
-	return h.checkMetalNetwork(ctx, es, p.Service, b.NetworkRequest, machine)
+	return h.checkMetalNetwork(ctx, es, p.Service, b.NetworkRequest, machine, delivered)
 }
 
 // checkMetalNetwork is the gate before an address is held and before a port opens.
-func (h *Handler) checkMetalNetwork(ctx context.Context, es *externalservice.ExternalService, ps *pve.Service, in metal.NetworkRequest, m metal.Identity) error {
+func (h *Handler) checkMetalNetwork(ctx context.Context, es *externalservice.ExternalService, ps *pve.Service, in metal.NetworkRequest, m metal.Identity, delivered bool) error {
 	if h.metalSite != nil { // without a site file there is no wire of ours to qualify and nothing to open
-		if err := h.checkMetalQualified(ctx, es, ps, m); err != nil {
+		if err := h.checkMetalQualified(ctx, es, ps, m, delivered); err != nil {
 			return err
 		}
 	}
@@ -335,7 +351,7 @@ func (h *Handler) ReconcileMetalPort(ctx context.Context, id string) error {
 	row, err := h.metalNetwork.Port(ctx, id)
 	for err == nil {
 		opening := row.Open() && row.Seen != metal.PortCustomer
-		if row.Seen == metal.PortDeleted || opening && row.CheckError != "" && row.CheckedAt != nil && time.Since(*row.CheckedAt) < metalPortRetry {
+		if row.Seen == metal.PortDeleted || opening && row.CheckError != "" && row.CheckError != metalPortUnverified && row.CheckedAt != nil && time.Since(*row.CheckedAt) < metalPortRetry {
 			return nil
 		}
 		check := h.checkPortStage(ctx, row)
@@ -348,10 +364,14 @@ func (h *Handler) ReconcileMetalPort(ctx context.Context, id string) error {
 		}
 		if check.Drift {
 			slog.Error("Metal port changed outside the portal: it is being closed and its lease is quarantined", "lease", id, "reason", check.Fault)
+		} else if check.Fault == metalPortRestarted && row.Fault != check.Fault {
+			slog.Warn("Metal port VM was stopped or started again: its port is being opened again", "lease", id)
 		} else if check.Error != "" && check.Error != row.CheckError {
 			slog.Error("Metal port is not verified", "lease", id, "stage", check.Seen, "reason", check.Error)
 		}
-		if now.Open() == row.Open() {
+		// A restarted port goes on at once, for as long as it gets further.
+		restarted := now.Fault == metalPortRestarted && (row.Fault != now.Fault || row.Seen != now.Seen)
+		if now.Open() == row.Open() && !(now.Open() && restarted) {
 			return nil
 		}
 		row = now
@@ -378,6 +398,7 @@ func (h *Handler) checkPortStage(ctx context.Context, row metal.Port) metal.Port
 		return unsure(err)
 	}
 	p.Task = func(up pve.UPID) { out.Task = string(up) }
+	var refused *pve.ConflictError
 	switch {
 	case !row.Open():
 		if err := p.SetStage(ctx, metal.PortClosed); err != nil {
@@ -387,14 +408,21 @@ func (h *Handler) checkPortStage(ctx context.Context, row metal.Port) metal.Port
 			out.Drift, out.Fault = true, "The links of the closed port were opened outside the portal"
 		} else if row.Wanted == metal.PortCustomer {
 			out.Fault = metalPortSuspended
-		} else if row.Fault == metalPortSuspended {
+		} else if row.Fault == metalPortSuspended || row.Fault == metalPortRestarted {
 			out.Fault = "" // returned meanwhile: it does not open again
 		}
 		out.Seen = metal.PortClosed
 	case row.Seen == metal.PortCustomer:
 		o, err := p.Observe(ctx)
-		var refused *pve.ConflictError
 		switch {
+		case row.Reopens && errors.Is(err, pve.ErrPortRestarted) && row.Fault != metalPortRestarted:
+			// Saved before anything is changed: a pass that stops half way must not take our own close for somebody's.
+			out.Fault, out.Error = metalPortRestarted, metalPortRestarted
+		case row.Reopens && errors.Is(err, pve.ErrPortRestarted):
+			if err := p.SetStage(ctx, metal.PortClosed); err != nil {
+				return unsure(err)
+			}
+			out.Seen = metal.PortClosed
 		case err == nil && o.Stage == metal.PortCustomer:
 			out.Fault = ""
 		case err == nil && row.CheckError != "": // it was closed when its opening could not be read back: open it again
@@ -407,6 +435,12 @@ func (h *Handler) checkPortStage(ctx context.Context, row metal.Port) metal.Port
 			return unsure(err)
 		}
 	default:
+		if row.Reopens && row.Fault == metalPortRestarted { // only the port that was open before may open again
+			if _, err := p.Observe(ctx); errors.As(err, &refused) && !errors.Is(err, pve.ErrPortRestarted) {
+				out.Drift, out.Fault = true, refused.Msg
+				return out
+			}
+		}
 		tried := false
 		err := p.SetStage(ctx, metal.PortClosed)
 		if err == nil {

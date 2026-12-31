@@ -183,7 +183,7 @@ func TestMetalNodeQualificationGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused := make(chan error, 1)
-	go func() { refused <- s.CheckQualified(ctx, "node", stale) }() // reads OPS-1, then waits for the row
+	go func() { refused <- s.CheckQualified(ctx, "node", stale, false) }() // reads OPS-1, then waits for the row
 	for waiting := false; !waiting; time.Sleep(10 * time.Millisecond) {
 		if err := db.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'UPDATE metal_qualifications%')`).Scan(&waiting); err != nil {
 			t.Fatal(err)

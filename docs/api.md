@@ -469,7 +469,7 @@ A [project token](#project-tokens) of level `read` or `manage` works too.
 | `POST /baremetal/{server}/power` | `action`: `on`, `off` or `reboot`. `202` with `operation`. A repeat is the same request |
 | `DELETE /baremetal/{server}?name=<name>` | Returns the server, or cancels its installation. `202`, also to a repeat |
 
-`state` is `installing` (with `step`), `delivered`, `suspended`, `failed`, `returning` or `returned`. `fault` says what is wrong and what to do.
+`state` is `installing` (with `step`), `delivered`, `network_down`, `suspended`, `failed`, `returning` or `returned`. `fault` says what is wrong and what to do.
 `power` is the last state that the server's management controller reported, and absent when it is not known.
 
 - **Order.** The server gets the lowest free address of the network's first subnet. Machine, address and installation are taken
@@ -482,7 +482,10 @@ A [project token](#project-tokens) of level `read` or `manage` works too.
   A class with GPUs cannot be ordered with it (`400`).
 - **Retry.** A repeat with the same key and body answers the first order and `Idempotency-Replayed: true`, also after its return.
   Another body under that key is `422`. The key belongs to the caller and the project and does not expire.
-- **Charge.** From `deliveredAt` to `returnedAt`. Power does not change it. A failed installation is not charged.
+- **Charge.** From `deliveredAt` to `returnedAt`. Power does not change it. A failed installation is not charged, and neither is
+  the time in which a delivered server is `failed`.
+- **Network down.** The connection of a delivered server is down or cannot be checked, for example after a restart at the
+  location. The server and its disks stay as they are, the charge goes on, and it is connected again without your help.
 - **Return.** It erases every disk and cannot be undone. It also works for a suspended project.
 - **Suspended project.** The server loses its network and is asked to shut down. Only `off` and the return are allowed. When the
   project is active again, the server starts again, unless you had switched it off.
@@ -4509,7 +4512,8 @@ A machine-to-machine surface (`internal/platform/adminapi`). Authenticated with 
 `attach` or `detach`, `evidence_ref`) records whether a leased physical machine
 shall reach the network of its project: `201`, or `200` for an exact retry, with
 the port. The change itself runs in the background. `GET /metal/leases/{id}/port`
-shows `stage_wanted`, `stage_seen`, `verified`, `fault` and `check_error`; `404`
+shows `stage_wanted`, `stage_seen`, `verified`, `fault`, `check_error` and, for a
+delivered rental whose open port is not confirmed, `network_down: true`; `404`
 when the lease has no port. A stale revision, a lease in another state or a failed
 check is `409`. The routes are there with `PROXCLOUD_METAL_A_ENABLED`; an attach
 also needs the site file. See the [Metal guide](metal-a.md#attach-and-detach-the-machine).
@@ -4547,7 +4551,10 @@ job has the machine, or after a restore of a database until `POST /metal/fence`.
 
 `POST /metal/leases/{id}/return` with `project_id` and `evidence_ref` records the authorized return of a
 rental, or cancels its installation. It answers `202` with the receipt of the first return, also to a repeat;
-the charge ends at its `recorded_at` and the erase follows. `POST /metal/machines/{id}/adopt` with
+the charge ends at its `recorded_at` and the erase follows. `POST /metal/leases/{id}/restore` with the same fields
+gives a delivered rental that a port fault has quarantined back to its customer, with its disks and address. It answers
+`202` with the receipt, also to a repeat, and `409` with the reason for any other lease, when a check fails, or when a
+later fault is sent with an `evidence_ref` that is already in a receipt; the charge starts again at its `recorded_at`. `POST /metal/machines/{id}/adopt` with
 `evidence_ref` gives the install engine a new record of a running rental after it lost its database. It
 answers `202` with the work, and `409` when no delivered rental is on the machine. While the records of the
 engine and the portal differ, `GET /metal/stock` carries the differences in `engine_disagreements` (a list of
