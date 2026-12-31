@@ -1,0 +1,366 @@
+package platformlife
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+)
+
+// VaultCutover is what the project service gets to settle the access of every
+// project on the restored voter.
+type VaultCutover struct {
+	CaseID string
+	// Proven: the portal database was not put back, and its journal is complete.
+	// Only then can a project open without a review by its owner.
+	Proven bool
+	// Journal is the whole verified history. A deletion in it can be undone by
+	// the snapshot and must be applied again.
+	Journal []VaultFenceEntry
+}
+
+// vaultCaseContinuity is the independent head as the cutover of one open case
+// sees it. The ordinary interface refuses everything while a case is open.
+type vaultCaseContinuity struct {
+	anchor vaultRecoveryAnchor
+	caseID string
+}
+
+func (vaultCaseContinuity) Prepared(context.Context, string, string, string) error {
+	return ErrVaultContinuity
+}
+func (c vaultCaseContinuity) Check(ctx context.Context, id, cluster, seal string, head VaultJournalHead) error {
+	return c.anchor.checkCase(ctx, id, cluster, seal, c.caseID, head)
+}
+func (c vaultCaseContinuity) Advance(ctx context.Context, id, cluster, seal string, previous, next VaultJournalHead) error {
+	return c.anchor.advanceCase(ctx, id, cluster, seal, c.caseID, previous, next)
+}
+
+// takeTarget restarts the restored voter without the file that let the snapshot
+// in, checks that it is the original cluster on the new disk, and makes it the
+// recorded one.
+func (x *vaultRecoveryRun) takeTarget(ctx context.Context) (string, error) {
+	next, st := *x.v.in, *x.v.in.Status.Vault
+	st.Workload = x.r.Recovery.Target
+	next.Status.Vault = &st
+	if r := next.completeVault(); r == nil || next.verifyVaultMounts(ctx, x.wl, x.v.sec, x.v.keys, r) != nil {
+		return "", VaultInstallStop("The namespace, new disk or seal is not what this case recorded, or could not be read.")
+	}
+	v := *x.v
+	v.in, v.slot = &next, st.Workload.DataSlot
+	if waiting, err := v.withoutBootstrap(ctx); err != nil || waiting != "" {
+		return waiting, err
+	}
+	if err := x.runsOn(ctx, &next); err != nil {
+		return "", err
+	}
+	c, err := x.connect()
+	if err != nil {
+		return "", err
+	}
+	defer c.CloseIdleConnections()
+	switch err := c.VerifyActive(ctx, x.r.ClusterID); {
+	case errors.Is(err, vault.ErrUnavailable):
+		return v.waiting(ctx, "Waiting for the restarted voter to answer on its private address."), nil
+	case err != nil:
+		return "", VaultInstallStop("After its restart the voter on the new disk is not the original Vault cluster. Vault stays closed. Look at the voter's log.")
+	}
+	return "", x.record(ctx, &next)
+}
+
+// runsOn: the voter's pod uses the recorded disk of in, and no other.
+func (x *vaultRecoveryRun) runsOn(ctx context.Context, in *Installation) error {
+	names := in.vaultNames()
+	pod, err := x.wl.GetCore(ctx, "pods", FeatureVault, names.pod(0))
+	if err != nil {
+		return ErrVaultUnavailable
+	}
+	if pod == nil || mountsBootstrap(pod) || dig(pod, "metadata", "deletionTimestamp") != nil || !slices.Equal(podClaims(pod), []string{names.claim(0).Name()}) {
+		return VaultInstallStop("The pod vault/" + names.pod(0) + " does not run on the claim " + names.claim(0).Name() + ".")
+	}
+	return nil
+}
+
+// record commits the restored voter as the workload of the installation. The
+// portal's logins and the evidence material are bound to that record, so they are
+// sealed again in the same commit. The old disk stays, and an Apply accepts it.
+func (x *vaultRecoveryRun) record(ctx context.Context, next *Installation) error {
+	material, err := x.r.openMaterial(x.v.keys)
+	if err != nil {
+		return ErrVaultPreserved
+	}
+	var identity vaultTLSIdentity
+	defer func() { clear(identity.Key) }()
+	var login vaultAppRole
+	sec, sealed := *x.v.sec, *x.v.sec.Vault
+	sec.Vault = &sealed
+	if x.v.in.openVaultCredential(x.v.keys, vaultTLSPurpose, sealed.RuntimeTLS, &identity) != nil ||
+		x.v.in.openVaultCredential(x.v.keys, vaultLoginPurpose, sealed.Provisioner, &login) != nil {
+		return ErrVaultPreserved
+	}
+	if sealed.RuntimeTLS, err = next.sealVaultCredential(x.v.keys, vaultTLSPurpose, identity); err != nil {
+		return ErrVaultPreserved
+	}
+	if sealed.Provisioner, err = next.sealVaultCredential(x.v.keys, vaultLoginPurpose, login); err != nil {
+		return ErrVaultPreserved
+	}
+	r, site := *x.r, *x.r.Site
+	site.WorkloadDigest = vaultWorkloadDigest(next)
+	r.Site = &site
+	r.RetainedDisks = append(slices.Clone(r.RetainedDisks), x.v.in.Status.Vault.Workload)
+	r.Recovery.Action, r.Recovery.Phase = VaultRecoveryAction(r.Recovery.Phase), vaultRecoverySettling
+	if !r.matchesSite(next) || r.sealMaterial(x.v.keys, material) != nil {
+		return ErrVaultPreserved
+	}
+	if err := x.rebind(ctx, next, &sec, &r); err != nil {
+		return err
+	}
+	*x.v.in, *x.v.sec, *x.r = *next, sec, r
+	return nil
+}
+
+func (s *Store) saveRestoredVault(ctx context.Context, in *Installation, sec *Secrets, r *vaultJobRecord) error {
+	old, now := r.RetainedDisks[len(r.RetainedDisks)-1], time.Now().UTC()
+	return s.DB.WithTx(ctx, func(tc context.Context) error {
+		ok, err := s.installations().SetFieldsOne(tc, pgdoc.M{"_id": in.ID, "status.vault.sealId": in.Status.Vault.SealID, "status.vault.workload.claimUid": old.ClaimUID},
+			pgdoc.M{"status.vault.workload": in.Status.Vault.Workload, "updatedAt": now}, nil)
+		if err != nil || !ok {
+			return ErrVaultPreserved
+		}
+		ok, err = s.secrets().SetByID(tc, in.ID, pgdoc.M{"vault.runtimeTls": sec.Vault.RuntimeTLS, "vault.provisioner": sec.Vault.Provisioner, "updatedAt": now}, nil)
+		if err != nil || !ok {
+			return ErrVaultPreserved
+		}
+		return s.saveVaultJob(tc, r)
+	})
+}
+
+// settleProjects gives every project a new access generation, records each in
+// the journal, and leaves closed what is not proven. See CutoverProjects.
+func (x *vaultRecoveryRun) settleProjects(ctx context.Context) (string, error) {
+	r := x.r
+	material, err := r.openMaterial(x.v.keys)
+	if err != nil {
+		return "", ErrVaultPreserved
+	}
+	backup, err := x.backup(material)
+	if err != nil {
+		return "", ErrVaultPreserved
+	}
+	defer backup.closeIdleConnections()
+	journal, err := x.settleJournal(ctx, backup)
+	if err != nil {
+		return "", err
+	}
+	if x.projects == nil {
+		return "", ErrVaultUnavailable
+	}
+	changes, err := x.projects(ctx, x.v.in, VaultCutover{CaseID: r.Recovery.CaseID, Journal: journal,
+		Proven: r.Recovery.Action == VaultRebuildGrants && r.Recovery.PortalUntouched})
+	switch {
+	case errors.Is(err, ErrVaultBusy):
+		return "Not every project is settled yet: there are many, or one still has a Vault request that must end. Continue again.", nil
+	case err != nil:
+		return "", VaultInstallStop("The access of the projects could not be settled: the restored voter or the portal database did not answer. Continue again.")
+	}
+	for _, e := range changes {
+		if slices.Contains(journal, e) {
+			continue
+		}
+		if err := x.journal(ctx, backup, e); err != nil {
+			return "", VaultInstallStop("The journal did not take the cutover of a project. The backup bucket and the independent continuity storage must both answer. Continue again.")
+		}
+	}
+	return "", x.enter(ctx, VaultRecoveryBackup, nil)
+}
+
+// settleJournal brings the portal to the independent head and returns the
+// verified history. A change that was cut off before the case is completed when
+// the history ends at it. Its effect needs no replay: the cutover blocks every
+// login and applies each recorded deletion again.
+func (x *vaultRecoveryRun) settleJournal(ctx context.Context, b *VaultBackup) ([]VaultFenceEntry, error) {
+	const refused = VaultInstallStop("The journal in the backup bucket cannot be read, or it does not lead to the head in the independent continuity storage. If the bucket was put back from a copy, put the missing objects of its prefix fence/ back too, for example from the last export. Then continue again.")
+	r := x.r
+	best, err := x.anchor.RecoveryHead(ctx, r.ID, r.ClusterID, r.SealID, r.Recovery.CaseID)
+	if err != nil {
+		return nil, errVaultNoAnchor
+	}
+	if r.Pending != nil && r.endsAt(b, best) {
+		if x.journal(ctx, b, *r.Pending) != nil {
+			return nil, refused
+		}
+		best = r.Head
+	}
+	var entries []VaultFenceEntry
+	if best.Sequence < r.Head.Sequence || b.walkFence(ctx, r.ClusterID, best, r.Head, func(_ uint64, e VaultFenceEntry) error {
+		entries = append(entries, e)
+		return nil
+	}) != nil {
+		return nil, refused
+	}
+	if r.Pending == nil && best == r.Head {
+		return entries, nil
+	}
+	next := *r
+	next.Head, next.Pending = best, nil
+	if err := x.save(ctx, &next); err != nil {
+		return nil, err
+	}
+	*r = next
+	return entries, nil
+}
+
+// endsAt: head is the record's own head, or the one that its pending entry makes.
+func (r *vaultJobRecord) endsAt(b *VaultBackup, head VaultJournalHead) bool {
+	if head == r.Head || r.Pending == nil {
+		return head == r.Head
+	}
+	_, next, err := b.nextFence(r.ClusterID, r.Head, *r.Pending)
+	return err == nil && head == next
+}
+
+// journal is AppendFence for a cutover: the same steps in the same order, against
+// the head of the open case.
+func (x *vaultRecoveryRun) journal(ctx context.Context, b *VaultBackup, e VaultFenceEntry) error {
+	r := x.r
+	if r.Pending == nil {
+		next := *r
+		next.Pending = &e
+		if err := x.save(ctx, &next); err != nil {
+			return err
+		}
+		*r = next
+	}
+	return r.finishFence(ctx, e, func() (VaultJournalHead, error) {
+		return advanceVaultFence(ctx, vaultCaseContinuity{x.anchor, r.Recovery.CaseID}, r, b, e)
+	}, func() error {
+		current, err := x.reload(ctx)
+		if err != nil || current == nil || current.Head != r.Head || current.Pending == nil || *current.Pending != e {
+			return ErrVaultAccessClosed
+		}
+		return nil
+	}, x.save)
+}
+
+// finish backs up the restored voter, which also checks its audit device, its
+// test data and its snapshot login, and then opens Vault.
+func (x *vaultRecoveryRun) finish(ctx context.Context, begin func() error) error {
+	if err := x.readCase(ctx); err != nil {
+		return err
+	}
+	r := x.r
+	if r.busy(time.Now()) {
+		return ErrVaultBusy
+	}
+	if err := begin(); err != nil {
+		return err
+	}
+	if err := x.snapshot(ctx, r); err != nil {
+		return err
+	}
+	if !r.verifiedSnapshot() || r.LastGoodHead != r.Head || r.Failure != "" || r.Attempting {
+		return ErrVaultBackup
+	}
+	return x.leave(ctx, r.Head)
+}
+
+// leave commits that nothing is left to check, and with which independent head
+// the case ends.
+func (x *vaultRecoveryRun) leave(ctx context.Context, head VaultJournalHead) error {
+	if err := x.enter(ctx, vaultRecoveryReleasing, func(rec *vaultRecovery) { rec.IndependentlyFenced = head }); err != nil {
+		return err
+	}
+	_, err := x.release(ctx)
+	return err
+}
+
+// release opens the site: first in the independent storage and then, last of
+// all, in the portal. Until both are done the site is closed.
+func (x *vaultRecoveryRun) release(ctx context.Context) (string, error) {
+	r := x.r
+	if x.anchor.endRecovery(ctx, r.ID, r.ClusterID, r.SealID, r.Recovery.CaseID, r.Recovery.IndependentlyFenced) != nil {
+		return "", errVaultNoAnchor
+	}
+	next := *r
+	next.LastRecovery = &VaultRecoveryOutcome{CaseID: r.Recovery.CaseID, Snapshot: r.Recovery.Source.TakenAt, ClosedAt: r.Recovery.StartedAt, OpenedAt: time.Now().UTC(), Abandoned: r.Recovery.Action == ""}
+	next.Recovery = vaultRecovery{}
+	if err := x.save(ctx, &next); err != nil {
+		return "", err
+	}
+	*r = next
+	return "", nil
+}
+
+// abandon ends a case that has changed nothing yet. The old voter must answer
+// from its recorded disk, and the journal must end where the independent storage
+// says: then nothing is lost and no access is older than it was.
+func (x *vaultRecoveryRun) abandon(ctx context.Context) (string, error) {
+	r, in := x.r, x.v.in
+	if err := x.readCase(ctx); err != nil {
+		return "", err
+	}
+	if r.Recovery.Phase == vaultRecoveryReleasing {
+		return x.release(ctx)
+	}
+	const stopped = VaultInstallStop("The old voter is stopped already or does not run on its recorded disk, so this case cannot be abandoned. Continue the recovery.")
+	if r.Recovery.Phase != vaultRecoveryFenced || x.spent {
+		return "", stopped
+	}
+	if err := x.v.checkNamespace(ctx); err != nil {
+		return "", err
+	}
+	set, err := x.wl.GetCR(ctx, "apps", "v1", "statefulsets", FeatureVault, in.vaultNames().set(0))
+	if err != nil {
+		return "", ErrVaultUnavailable
+	}
+	switch err := x.runsOn(ctx, in); {
+	case errors.Is(err, ErrVaultUnavailable):
+		return "", err
+	case err != nil, set == nil, dig(set, "metadata", "deletionTimestamp") != nil:
+		return "", stopped
+	}
+	app, err := x.seed.GetApplication(ctx, argoNamespace, applicationName(*x.v.bom.Feature(FeatureVault)))
+	if err != nil {
+		return "", ErrVaultUnavailable
+	}
+	if app == nil { // stopSource deletes it first, and was cut off there
+		x.v.slot = in.Status.Vault.Workload.DataSlot
+		if err := x.v.apply(ctx, false); err != nil {
+			return "", err
+		}
+	}
+	material, err := r.openMaterial(x.v.keys)
+	if err != nil {
+		return "", ErrVaultPreserved
+	}
+	backup, err := x.backup(material)
+	if err != nil {
+		return "", ErrVaultPreserved
+	}
+	defer backup.closeIdleConnections()
+	head, err := x.anchor.RecoveryHead(ctx, r.ID, r.ClusterID, r.SealID, r.Recovery.CaseID)
+	if err != nil {
+		return "", errVaultNoAnchor
+	}
+	// A pending change is left to the maintenance pass, which completes it.
+	if !r.endsAt(backup, head) || r.Pending == nil && backup.WalkFence(ctx, r.ClusterID, r.Head, ignoreVaultFence) != nil {
+		return "", VaultInstallStop("The portal, the backup bucket and the independent continuity storage do not have the same journal: one of them was put back. This case cannot be abandoned. Continue the recovery.")
+	}
+	if in.verifyVaultMounts(ctx, x.wl, x.v.sec, x.v.keys, in.recordedVault()) != nil {
+		return "", VaultInstallStop("The namespace, disk or seal of the old voter is not the recorded one, or could not be read.")
+	}
+	c, err := x.connect()
+	if err != nil {
+		return "", err
+	}
+	defer c.CloseIdleConnections()
+	if c.VerifyActive(ctx, r.ClusterID) != nil || c.WithVaultEvidence(ctx, material.EvidenceRoleID, material.EvidenceSecretID, func(token string) error {
+		return c.VerifyAudit(ctx, token)
+	}) != nil {
+		return "", VaultInstallStop("The old voter does not answer as the recorded Vault cluster with a working audit device. Repair it and send this again, or continue the recovery.")
+	}
+	return "", x.leave(ctx, head)
+}

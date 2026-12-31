@@ -21,8 +21,9 @@ type VaultStatus struct {
 	SealID     string            `json:"sealId"`
 	Onboarding VaultOnboarding   `json:"onboarding,omitzero"`
 	Native     VaultNativeRecord `json:"native,omitzero"`
-	// Workload is a protected record. Only ContinueVaultInstall writes it, once,
-	// for the claim it was given and the login it made. A seal-only record stays closed.
+	// Workload is a protected record. ContinueVaultInstall writes it once, for the
+	// claim it was given and the login it made, and a recovery replaces it with its
+	// restored voter. A seal-only record stays closed.
 	Workload VaultWorkload `json:"workload,omitzero"`
 }
 

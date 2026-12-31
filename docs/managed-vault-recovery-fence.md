@@ -1,8 +1,9 @@
 # Managed Vault: who may reopen a restored region?
 
-**Status: an operator can restore a snapshot on a new disk
-([procedure](#restore-a-snapshot-on-a-new-disk)). The cutover that opens Vault
-again is not implemented, so the site stays closed after it.** A
+**Status: an operator can restore a snapshot on a new disk and open Vault
+again ([procedure](#restore-a-snapshot-on-a-new-disk)). The page on which a
+project's owner reviews a project that stays closed after it is not in this
+build.** A
 successful restore puts bytes back. It does not reinstate a customer's right
 to use an old token, login or grant. The v0.21 design (§6.1–6.2) makes export
 the only off-host backup operation; it does not require a new online witness
@@ -49,7 +50,11 @@ the portal database or the backup bucket was put back too, first
    closes.
 4. **Continue.** Send `{"caseId": "…"}` to `POST .../vault/recovery/continue`.
    Each call goes as far as it can and says in `waiting` what it waits for. The
-   same call again resumes, also after a restart of the portal.
+   same call again resumes, also after a restart of the portal. The case is over
+   when `phase` is `finished`.
+5. **Look again.** The `GET` now shows in `last` which snapshot was restored and
+   how long Vault was closed, and in `review` the projects that stay closed.
+   [What a project finds](#what-a-project-finds-after-a-restore) says why.
 
 | `phase` | What happened |
 | --- | --- |
@@ -61,10 +66,67 @@ the portal database or the backup bucket was put back too, first
 | `restore_posting` | The snapshot is read, checked and sent, once. The restored voter gets new service logins and passes the checks below. |
 | `restore_stopped` | The stored snapshot is not the recorded one or could not be read, so nothing was sent. `continue` tries again. |
 | `restore_uncertain` | The answer was lost. `continue` asks the new voter and never sends again. If the original cluster does not answer there, [replace the case](vault-continuity.md#starting-a-recovery-case). |
-| `rebuild_grants`, `replay_journal`, `owner_review` | The data is back on the new disk. The value says which access work is left. Vault is still closed. |
+| `rebuild_grants`, `replay_journal`, `owner_review` | The data is back on the new disk. The value says what the journal proves (see below). The voter restarts without the file that let the snapshot in, must be the original cluster, and becomes the recorded one. |
+| `settling_projects` | The journal is completed up to the independent head. Every project gets a new access generation and its entry in the journal. |
+| `taking_backup` | The next `continue` starts a snapshot of the restored Vault in the background. It checks the audit device, the test data and the logins again. The `GET` says why the last try failed. |
+| `releasing` | The independent storage clears the case, then the portal. |
+| `finished` | Vault is open. Runs and settings are allowed again. |
+
+If one step fails, Vault stays closed and the same call tries it again.
+
+### What a project finds after a restore
+
+Every application login and session has ended, in every project. A project
+administrator makes new logins; the old names are free after a few minutes. A
+path that was forgotten after the snapshot is deleted from the restored data
+again, but only when the path, the item ID and the creation time match its entry
+in the journal. A Vault that a project has removed stays removed: its namespace
+can be in the restored data, but no project can reach it.
+
+A project opens at once only if all of this is true:
+
+- The case was opened with `portalUntouched`, and the portal's journal ends at
+  the independent head (`rebuild_grants`). Otherwise nothing proves that the
+  members and rights in the portal are the current ones.
+- Its namespace is in the snapshot with the recorded path and ID, engines and
+  policies.
+- Its secrets and keys have exactly the names, item IDs and newest versions that
+  the portal recorded. A name or version that is missing was written after the
+  snapshot and is lost.
+
+Every other project stays closed in the state `review`, with its data. Its
+administrators can only remove that Vault. This build has no way to end a review:
+the restored data stays on the disk for it.
+
+The portal does not record these changes, so check them with the project if they
+matter: a version that was deleted or destroyed after the snapshot is readable
+again, and a raised minimum version of a key is back at its old value.
+
+### Abandon a case
+
+If you opened a case by mistake, or the old voter works after all, you can end
+the case without a restore as long as the phase is `recovery_fenced` and the old
+voter still runs on its disk. Nothing is lost, and all logins keep working. Send
+`POST .../vault/recovery/abandon`:
+
+```json
+{
+  "caseId": "…",
+  "portalUntouched": true,
+  "journalUntouched": true,
+  "confirm": "ABANDON RECOVERY OF VAULT pi-1234abcd"
+}
+```
+
+Both flags must be `true`: neither the portal database nor the backup bucket was
+put back from a copy since Vault last served. The portal compares the journal with
+the independent head and checks the old voter before it opens Vault. After the
+first `continue`, the old voter is stopped and only the restore is left.
+
+### Limits
 
 The portal never deletes a Raft claim here: the old disk and the disk of every
-replaced case stay. A machine that is lost with the old voter blocks the first
+replaced case stay. An Apply accepts them next to the disk in use. A machine that is lost with the old voter blocks the first
 phase, because its pod can still write. Make sure that the machine is off before
 you delete that pod by hand. A restore needs the recorded `vault` namespace with
 its TLS Secrets; it does not rebuild a lost platform cluster. A Vault with
@@ -114,12 +176,13 @@ way yet: the request is refused before anything closes.
 
 | Code seam | What it does today |
 | --- | --- |
-| `platformlife.VaultJobs.BeginVaultRecovery`, `ContinueVaultRecovery`, `RestoreVault` | Open a case in the independent storage and then in the portal, stop the source, prove an empty voter on a new disk, record `restore_posting`, verify the exact source, and consume the case's one dispatch permit before the POST. A portal rollback cannot restore the permit. Old cases without dispatch evidence, successful restores, ambiguous results and lost final checkpoints all remain closed; no retry or cutover. |
+| `platformlife.VaultJobs.BeginVaultRecovery`, `ContinueVaultRecovery`, `RestoreVault` | Open a case in the independent storage and then in the portal, stop the source, prove an empty voter on a new disk, record `restore_posting`, verify the exact source, and consume the case's one dispatch permit before the POST. A portal rollback cannot restore the permit. Old cases without dispatch evidence, successful restores, ambiguous results and lost final checkpoints all remain closed; no automatic retry. |
 | `VaultBackup.AppendFence` / `WalkFence` | Conditional append, exact readback and verification against a protected prefix. A consistent earlier prefix still verifies after both local copies roll back. |
+| `platformlife.vaultRecoveryRun` (`takeTarget`, `settleProjects`, `finish`, `release`), `project.cutoverProjects` | The cutover. The restored voter becomes the recorded one, every project gets a new access generation, and a fresh snapshot is verified before the case is cleared, first in the independent storage and last in the portal. |
 | `VaultFenceState.Next` | Chooses `owner_review`, `replay_journal` or `rebuild_grants`. None authorizes access. The operator says what was put back when the case is opened; it is no proof. The journal head always comes from the independent storage, never from a request. |
 | `Store.VaultAccessFence` / `VaultBackupReadiness` | Check local protected state only. Neither detects both local copies reverting together. The serving gate also checks the independent file anchor; these helpers alone are not that gate. |
 
-Before supporting a cutover, test restoration of the **portal DB itself**
+Before you rely on this procedure, test restoration of the **portal DB itself**
 while ingress stays fenced, not just Raft restore. Test a lost posting result,
 shared rollback to a matching older head, a same-sequence fork, a journal
 ahead of the DB, a recreated item at the same path and an old app token. No
@@ -149,9 +212,9 @@ leak of the provisioner login and keep the private edge closed to others.
 
 The ordinary break-glass login can only reissue the provisioner SecretID. Do
 not widen its policy and do not use the restore token for this. To remove a
-SecretID does not end a token that it has issued: keep access closed until the
-longest lease is over (45 minutes). Take a fresh verified snapshot before a
-cutover.
+SecretID does not end a token that it has issued, for at most 45 minutes. If you
+restore because a service login was stolen, wait that long after the restore
+before you continue to `taking_backup`, which opens Vault at its end.
 
 ## Requirements for independent rollback detection
 

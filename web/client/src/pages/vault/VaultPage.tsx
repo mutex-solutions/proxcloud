@@ -83,6 +83,11 @@ function Checked({target, token, lock, refresh, onDetached}: {target: Target; to
   </section>
   const ops = {info, makeClient, lock}
   const remove = <RemovePanel {...ops} refresh={refresh} onDetached={onDetached} />
+  if (info.state === 'review') return <div className="space-y-4"><section className="max-w-xl space-y-3 rounded-md border p-4" aria-label="Vault review">
+    <h2 className="font-semibold">Managed Vault is closed after a restore.</h2>
+    <p className="text-sm">Your operator put this location back to an earlier backup. All application logins and sessions have ended. The secrets and keys of that backup are kept, but this project needs a review before they can be used again: contact your operator.</p>
+    <Button variant="outline" onClick={refresh}>Check status</Button>
+  </section>{info.canRemove && remove}</div>
   if (info.state !== 'ready') return <div className="space-y-4"><EnablePanel info={info} target={target} makeClient={makeClient} lock={lock} refresh={refresh}
     onReady={ready => setProof({source: makeClient, info: ready})} />{info.canRemove && remove}</div>
   return <>

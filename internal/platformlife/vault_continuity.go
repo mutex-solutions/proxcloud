@@ -361,8 +361,13 @@ func (c *FileVaultContinuity) syncDirectory() error {
 }
 
 func (c *FileVaultContinuity) Check(ctx context.Context, id, cluster, seal string, head VaultJournalHead) error {
+	return c.checkCase(ctx, id, cluster, seal, "", head)
+}
+
+// checkCase is Check while exactly this recovery case is open, "" for none.
+func (c *FileVaultContinuity) checkCase(ctx context.Context, id, cluster, seal, caseID string, head VaultJournalHead) error {
 	return c.withState(ctx, id, cluster, seal, false, func(state *vaultContinuityState) error {
-		if !head.valid() || state.RecoveryCase != "" || state.Head != head {
+		if !head.valid() || state.RecoveryCase != caseID || state.Head != head {
 			return ErrVaultContinuity
 		}
 		return nil
@@ -381,12 +386,18 @@ func (c *FileVaultContinuity) Prepared(ctx context.Context, id, cluster, seal st
 }
 
 func (c *FileVaultContinuity) Advance(ctx context.Context, id, cluster, seal string, previous, next VaultJournalHead) error {
+	return c.advanceCase(ctx, id, cluster, seal, "", previous, next)
+}
+
+// advanceCase is Advance for the cutover of one open case, "" for none. Only a
+// case that has used its restore has a cutover.
+func (c *FileVaultContinuity) advanceCase(ctx context.Context, id, cluster, seal, caseID string, previous, next VaultJournalHead) error {
 	genesis := previous == (VaultJournalHead{})
 	if !next.valid() || previous.Sequence+1 != next.Sequence || !genesis && !previous.valid() {
 		return ErrVaultContinuity
 	}
 	return c.withState(ctx, id, cluster, seal, true, func(state *vaultContinuityState) error {
-		if state.RecoveryCase != "" || state.Head != previous && (state.Head != next || state.Previous != previous) {
+		if state.RecoveryCase != caseID || caseID != "" && state.RestoreDispatch == nil || state.Head != previous && (state.Head != next || state.Previous != previous) {
 			return ErrVaultContinuity
 		}
 		if state.Head == previous {
@@ -396,8 +407,8 @@ func (c *FileVaultContinuity) Advance(ctx context.Context, id, cluster, seal str
 	})
 }
 
-// FenceRecovery is intentionally one-way. No observation, restore return, or
-// equality between rolled-back copies automatically clears the case.
+// FenceRecovery closes the scope. Only endRecovery opens it again: no
+// observation, restore return, or equality between rolled-back copies does.
 func (c *FileVaultContinuity) FenceRecovery(ctx context.Context, id, cluster, seal, caseID string) (VaultJournalHead, error) {
 	return c.recoveryHead(ctx, id, cluster, seal, caseID, true)
 }
@@ -418,6 +429,22 @@ func (c *FileVaultContinuity) ReplaceRecovery(ctx context.Context, id, cluster, 
 		default:
 			return ErrVaultContinuity
 		}
+		return nil
+	})
+}
+
+// endRecovery clears one case at the head that its cutover, or its abandonment,
+// ended with. The portal's own record stays closed until this is durable. The
+// same call again confirms a lost answer.
+func (c *FileVaultContinuity) endRecovery(ctx context.Context, id, cluster, seal, caseID string, head VaultJournalHead) error {
+	if !vaultClusterID.MatchString(caseID) || !head.valid() {
+		return ErrVaultContinuity
+	}
+	return c.withState(ctx, id, cluster, seal, true, func(state *vaultContinuityState) error {
+		if state.Head != head || state.RecoveryCase != caseID && state.RecoveryCase != "" {
+			return ErrVaultContinuity
+		}
+		state.RecoveryCase, state.DispatchVersion, state.RestoreDispatch = "", 0, nil
 		return nil
 	})
 }

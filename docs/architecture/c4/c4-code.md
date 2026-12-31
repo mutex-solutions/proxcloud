@@ -450,7 +450,20 @@ next `VaultWorkload.DataSlot`, starts an empty voter whose only login is
 `vault.AppRole.RestoreInit`, and fills `VaultRestoreProof` from what it sees in
 the same call. `RestoreVault` runs in the background of the admin request. After
 an interruption `settle` asks the independent permit and the new voter what
-happened. It deletes no claim and leaves the stored workload on the old disk.
+happened. It deletes no claim.
+
+`vault_recovery_cutover.go` goes on after the restore, still closed: `takeTarget`
+restarts the voter without its first-start file and commits it as the recorded
+workload, with the logins and evidence sealed again for that record and the old
+disk in `RetainedDisks`. `settleProjects` brings the portal's journal head to the
+independent one, calls `VaultJobs.CutoverProjects` and appends its entries against
+the head of the open case (`vaultCaseContinuity`). `finish` takes a snapshot, and
+`release` clears the case in the independent storage and then in the portal.
+`abandon` ends a case whose old voter still runs. `project/vault_cutover.go` is
+the project side: it gives each `vaultBindingRecord` a new `Generation`, deletes
+its sessions, blocks its logins, applies recorded deletions again, and leaves a
+binding in phase `review` unless the portal is proven and the namespace holds
+exactly what the ledger says.
 
 `vault_journal.go` records a numbered, conditional S3 PUT in a separate
 `fence/` prefix and settles a lost response by exact readback. The caller
@@ -538,7 +551,8 @@ A recovery case must be independently fenced before normal isolated restore,
 whose posting state is written before its single POST. A later recovery head must match the independent witness and
 extend the protected portal prefix. An interruption, unknown history or
 even a successful restore leaves a terminal closed state, never automatic
-retry, grant activation or cutover. `ReplaceRecovery`, called only by the
+retry or grant activation. `endRecovery` clears one case at an exact head.
+`ReplaceRecovery`, called only by the
 operator's command, is the one way to another attempt, on another disk.
 
 `vault_retention.go` uses `EnsureInternalBucket` with the same pinned HTTP

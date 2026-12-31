@@ -426,6 +426,61 @@ func TestVaultAdmissionDuringSnapshotAndRecovery(t *testing.T) {
 	if _, err := jobs.ContinueVaultRecovery(ctx, in.ID, secondCase); VaultRefusal(err, nil) == nil {
 		t.Fatal("another case went on", err)
 	}
+
+	// The restored voter becomes the recorded one in one commit, or not at all.
+	open, err := s.vaultJob(ctx, in.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec := &Secrets{ID: in.ID, Vault: &VaultSeal{RuntimeTLS: vaultCredentialBlob{"k", "tls-new"}, Provisioner: vaultCredentialBlob{"k", "login-new"}}}
+	next, st, old := *in, *in.Status.Vault, in.Status.Vault.Workload
+	st.Workload.DataSlot, st.Workload.ClaimUID = 1, diskOp
+	next.Status.Vault = &st
+	moved := *open
+	moved.Recovery.Phase, moved.RetainedDisks = vaultRecoverySettling, []VaultWorkload{st.Workload}
+	if err := s.saveRestoredVault(ctx, &next, sec, &moved); err == nil {
+		t.Fatal("replaced a workload that is not the recorded one")
+	}
+	if now, err := s.vaultJob(ctx, in.ID); err != nil || now.Recovery.Phase != vaultRecoveryFenced {
+		t.Fatal("half a commit", err)
+	}
+	moved.RetainedDisks = []VaultWorkload{old}
+	if err := s.saveRestoredVault(ctx, &next, sec, &moved); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := s.Get(ctx, in.ID)
+	if err != nil || stored.Status.Vault.Workload != st.Workload || stored.Status.Vault.Onboarding != in.Status.Vault.Onboarding {
+		t.Fatal("wrong workload", err)
+	}
+	if got, err := s.Secrets(ctx, in.ID); err != nil || got.Vault.RuntimeTLS != sec.Vault.RuntimeTLS || got.Vault.Provisioner != sec.Vault.Provisioner || got.Vault.Bootstrap == (vaultCredentialBlob{}) {
+		t.Fatal("wrong credentials", err)
+	}
+
+	// The end of a case has an answer, also when the one that ended it was lost.
+	ended := *open
+	ended.Recovery, ended.LastRecovery = vaultRecovery{}, &VaultRecoveryOutcome{CaseID: restoreFixtureCase, Snapshot: open.Recovery.Source.TakenAt, ClosedAt: open.Recovery.StartedAt, OpenedAt: time.Now().UTC()}
+	if err := s.saveVaultJob(ctx, &ended); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.installations().SetByID(ctx, in.ID, pgdoc.M{"status.vault.workload": old}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range []func(context.Context, string, string) (VaultInstallProgress, error){jobs.ContinueVaultRecovery, jobs.AbandonVaultRecovery} {
+		if p, err := call(ctx, in.ID, restoreFixtureCase); err != nil || p.Phase != VaultRecoveryFinished {
+			t.Fatal("a finished case", p, err)
+		}
+		if _, err := call(ctx, in.ID, secondCase); VaultRefusal(err, nil) == nil {
+			t.Fatal("a case that never was", err)
+		}
+	}
+	for id, phase := range map[string]string{"one": "ready", "two": VaultBindingReview} {
+		if err := db.C("vault_bindings").Upsert(ctx, id, pgdoc.M{"id": id, "phase": phase, "owner": pgdoc.M{"installationId": in.ID}, "namespace": pgdoc.M{"projectId": id}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if view, err := jobs.VaultRecovery(ctx, in.ID); err != nil || view.Phase != "" || view.Last == nil || view.Last.CaseID != restoreFixtureCase || len(view.Projects) != 2 || !slices.Equal(view.Review, []string{"two"}) {
+		t.Fatal("the end of a case is not shown", view, err)
+	}
 }
 
 func TestVaultNativeEnrollmentAndRotation(t *testing.T) {

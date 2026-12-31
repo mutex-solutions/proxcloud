@@ -113,6 +113,7 @@ func (h *Handler) routePlatform(r chi.Router) {
 	r.Get("/platform/installations/{id}/vault/recovery", h.platformVaultRecovery)
 	r.Post("/platform/installations/{id}/vault/recovery", h.platformVaultRecover)
 	r.Post("/platform/installations/{id}/vault/recovery/continue", h.platformVaultRecoverContinue)
+	r.Post("/platform/installations/{id}/vault/recovery/abandon", h.platformVaultRecoverAbandon)
 	r.Post("/platform/installations/{id}/vault/attach", h.platformVaultAttach)
 	r.Post("/platform/installations/{id}/vault/withdraw", h.platformVaultWithdraw)
 }

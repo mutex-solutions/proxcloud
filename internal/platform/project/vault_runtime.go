@@ -57,6 +57,7 @@ func (h *Handler) SetVaultRuntime(jobs *platformlife.VaultJobs) {
 	}
 	jobs.BlockGrant = h.vaultProvider.blockPendingGrant
 	jobs.ForgetItem = h.vaultProvider.finishPendingForget
+	jobs.CutoverProjects = h.vaultProvider.cutoverProjects
 }
 
 // vaultReadOnly names the requests that share the project lock and the proof of
@@ -298,6 +299,19 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 				var e error
 				answer, e = v.remove(locked, t, row, found, q, a)
 				return e
+			}
+			if found && row.Phase == vaultReview {
+				if q.action != vaultOverview {
+					return vault.ErrConflict
+				}
+				l, err := v.quota(locked, id, vaultSite{binding: row.Namespace, secretLimit: 100, keyLimit: 10})
+				if err != nil {
+					return vault.ErrUnavailable
+				}
+				summary := vaultSummary{State: vaultReview, Service: t.service, Location: t.location, SecretCount: len(l.Secrets), KeyCount: len(l.Keys), SecretLimit: l.secretLimit, KeyLimit: l.keyLimit,
+					CanRemove: vaultRights(f, vaultRemove) == nil}
+				answer = func() any { return summary }
+				return nil
 			}
 			pending := found && row.Phase != vaultReady
 			canOffer := growth && vaultRights(f, vaultEnable) == nil

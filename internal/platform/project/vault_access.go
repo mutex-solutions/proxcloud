@@ -300,6 +300,9 @@ func (v *vaultProvider) appScope(ctx context.Context, t vaultTarget, org string,
 	owner := vaultOwner{org, t.installation, t.location, t.region, in.Status.Vault.Workload.ClusterID, in.Status.Vault.SealID}
 	id := t.project + ":" + t.service
 	row, ok, err := v.bindings.load(ctx, id)
+	if err == nil && ok && row.owned(t, owner) && row.Phase == vaultReview {
+		return vaultBindingRecord{}, nil, vault.ErrConflict
+	}
 	if err != nil || !ok || !row.owned(t, owner) || row.Phase != vaultReady {
 		return vaultBindingRecord{}, nil, vault.ErrIdentity
 	}

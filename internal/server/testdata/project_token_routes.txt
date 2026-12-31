@@ -216,6 +216,7 @@
 /api/v1/admin/platform/installations/{id}/vault/prepare-claim POST
 /api/v1/admin/platform/installations/{id}/vault/publish POST
 /api/v1/admin/platform/installations/{id}/vault/recovery GET POST
+/api/v1/admin/platform/installations/{id}/vault/recovery/abandon POST
 /api/v1/admin/platform/installations/{id}/vault/recovery/continue POST
 /api/v1/admin/platform/installations/{id}/vault/snapshot POST
 /api/v1/admin/platform/installations/{id}/vault/withdraw POST

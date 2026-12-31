@@ -40,9 +40,26 @@ type VaultRecoveryView struct {
 	Selected  *VaultRecoverySource  `json:"selected,omitempty"`
 	// ClosedAt is when the case closed Vault: the end of the loss window.
 	ClosedAt time.Time `json:"closedAt,omitzero"`
-	// Projects have data or a setup in this Vault.
+	// Projects have data or a setup in this Vault. Those in Review stay closed
+	// after a cutover until their owner has reviewed them.
 	Projects []string `json:"projects"`
+	Review   []string `json:"review"`
+	// Last is the case that ended last.
+	Last *VaultRecoveryOutcome `json:"last,omitempty"`
 }
+
+// VaultRecoveryOutcome is how a case ended. What was written between Snapshot
+// and ClosedAt is lost, unless the case was abandoned.
+type VaultRecoveryOutcome struct {
+	CaseID    string    `json:"caseId"`
+	Snapshot  time.Time `json:"snapshot"`
+	ClosedAt  time.Time `json:"closedAt"`
+	OpenedAt  time.Time `json:"openedAt"`
+	Abandoned bool      `json:"abandoned"`
+}
+
+// VaultBindingReview is the phase of a project's Vault that a cutover left closed.
+const VaultBindingReview = "review"
 
 // recoverySources are the verified copies, the newest first. Each needs the test
 // data that proves it after a restore.
@@ -63,7 +80,7 @@ func (r *vaultJobRecord) recoverySources() []VaultSnapshot {
 // VaultRecovery reads the record only: it says what a recovery would restore and
 // whom it affects, or where an open case stands.
 func (j *VaultJobs) VaultRecovery(ctx context.Context, id string) (VaultRecoveryView, error) {
-	v := VaultRecoveryView{Snapshots: []VaultRecoverySource{}, Projects: []string{}}
+	v := VaultRecoveryView{Snapshots: []VaultRecoverySource{}, Projects: []string{}, Review: []string{}}
 	if j == nil || j.Store == nil || j.Store.DB == nil || !vaultInstallationID.MatchString(id) {
 		return v, ErrVaultUnavailable
 	}
@@ -77,7 +94,10 @@ func (j *VaultJobs) VaultRecovery(ctx context.Context, id string) (VaultRecovery
 	}
 	view := func(m VaultSnapshot) VaultRecoverySource { return VaultRecoverySource{m.TakenAt, m.Size} }
 	v.Rev, v.ClusterID, v.ClosedAt = in.Rev, r.ClusterID, r.Recovery.StartedAt
-	v.Phase, v.CaseID, v.Waiting = r.Recovery.Phase, r.Recovery.CaseID, recoveryHint(r.Recovery.Phase)
+	v.Phase, v.CaseID, v.Waiting, v.Last = r.Recovery.Phase, r.Recovery.CaseID, recoveryHint(r.Recovery.Phase), r.LastRecovery
+	if v.Phase == VaultRecoveryBackup && r.Failure != "" {
+		v.Waiting = "The last try to back up the restored Vault failed: " + r.Failure + ". Remove the cause, then continue."
+	}
 	for _, m := range r.recoverySources() {
 		v.Snapshots = append(v.Snapshots, view(m))
 	}
@@ -89,14 +109,19 @@ func (j *VaultJobs) VaultRecovery(ctx context.Context, id string) (VaultRecovery
 		Namespace struct {
 			ProjectID string `json:"projectId"`
 		} `json:"namespace"`
+		Phase string `json:"phase"`
 	}
 	if err := j.Store.DB.C("vault_bindings").Find(ctx, pgdoc.M{"owner.installationId": id}, &rows); err != nil {
 		return v, ErrVaultUnavailable
 	}
 	for _, row := range rows {
 		v.Projects = append(v.Projects, row.Namespace.ProjectID)
+		if row.Phase == VaultBindingReview {
+			v.Review = append(v.Review, row.Namespace.ProjectID)
+		}
 	}
 	slices.Sort(v.Projects)
+	slices.Sort(v.Review)
 	return v, nil
 }
 
@@ -112,9 +137,17 @@ func recoveryHint(phase string) string {
 		return "The outcome of the restore is not known. Continue to ask the new voter."
 	case string(VaultOwnerReview), string(VaultReplayJournal), string(VaultRebuildGrants):
 		return vaultRestoredNote
+	case vaultRecoverySettling:
+		return "The restored voter is the recorded one. Continue to settle the access of each project."
+	case VaultRecoveryBackup:
+		return "Every project is settled. A snapshot of the restored Vault runs, or continue to start it."
+	case vaultRecoveryReleasing:
+		return "All checks passed. Continue to open Vault."
 	}
 	return ""
 }
+
+const vaultBackupInterrupted = "The snapshot of the restored Vault was interrupted. Its time must end before another one starts, 46 minutes after it began. Continue then."
 
 // BeginVaultRecovery closes the region and opens a case for one snapshot. The
 // close is durable in the independent storage first and then in the portal, after
@@ -179,6 +212,8 @@ func (j *VaultJobs) beginVaultRecovery(ctx context.Context, id string, q VaultRe
 		switch {
 		case err != nil:
 			return errVaultNoAnchor
+		case r.Recovery.Phase == vaultRecoveryReleasing && (caseID == "" || caseID == r.Recovery.CaseID):
+			return VaultInstallStop("The open recovery case has only its last step left. Continue it first.")
 		case r.Recovery.Phase != "" && caseID == r.Recovery.CaseID:
 			if r.Recovery.Source != source {
 				return VaultInstallStop("A recovery case with another snapshot is open. Continue it, or replace it with vault-continuity first.")
@@ -216,7 +251,7 @@ func (j *VaultJobs) beginVaultRecovery(ctx context.Context, id string, q VaultRe
 
 func (r *vaultJobRecord) openCase(in *Installation, caseID string, head VaultJournalHead, source VaultSnapshot, q VaultRecoveryRequest, now time.Time) {
 	old := r.Recovery
-	if old.Target.ClaimUID != "" {
+	if old.Target.ClaimUID != "" && old.Target.ClaimUID != in.Status.Vault.Workload.ClaimUID {
 		r.RetainedDisks = append(slices.Clone(r.RetainedDisks), old.Target)
 	}
 	r.Recovery = vaultRecovery{Phase: vaultRecoveryFenced, CaseID: caseID, IndependentlyFenced: head, StartedAt: now, Source: source, KitOpenedAt: now,
@@ -242,8 +277,9 @@ func (j *VaultJobs) recoveryAnchor() (vaultRecoveryAnchor, error) {
 }
 
 // ContinueVaultRecovery takes the open case as far as it can go now, up to an
-// empty voter on a new disk (VaultRecoveryReady). It does not wait for a machine
-// and sends no snapshot: the same call again looks further.
+// empty voter on a new disk (VaultRecoveryReady), and after the restore up to
+// the snapshot of the restored voter (VaultRecoveryBackup). RestoreVault does
+// those two. It does not wait for a machine: the same call again looks further.
 func (j *VaultJobs) ContinueVaultRecovery(ctx context.Context, id, caseID string) (VaultInstallProgress, error) {
 	p := VaultInstallProgress{CaseID: caseID}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -255,23 +291,56 @@ func (j *VaultJobs) ContinueVaultRecovery(ctx context.Context, id, caseID string
 	if errors.Is(err, ErrVaultBusy) {
 		// Most often its own restore: a reason to ask again, not a failure.
 		if r, e := j.Store.vaultJob(ctx, id); e == nil && r != nil && r.Recovery.CaseID == caseID {
-			p.Phase, p.Waiting, err = r.Recovery.Phase, "The restore of this case, or another operation on the platform, runs now. Ask again later.", nil
+			p.Phase, p.Waiting, err = r.Recovery.Phase, "The restore or the backup of this case, or another operation on the platform, runs now. Ask again later.", nil
+		}
+	}
+	return j.recoveryEnd(ctx, id, caseID, p, err)
+}
+
+// recoveryEnd: a call for a case that is over says so instead of a refusal.
+func (j *VaultJobs) recoveryEnd(ctx context.Context, id, caseID string, p VaultInstallProgress, err error) (VaultInstallProgress, error) {
+	if err != nil {
+		if r, e := j.Store.vaultJob(ctx, id); e == nil && r != nil && r.Recovery.Phase == "" && r.LastRecovery != nil && r.LastRecovery.CaseID == caseID {
+			return VaultInstallProgress{Phase: VaultRecoveryFinished, CaseID: caseID}, nil
 		}
 	}
 	return p, err
 }
 
-// RestoreVault sends the snapshot of a case whose target is ready, and can take
-// as long as the snapshot needs. The caller gives it a context that outlives the
+// AbandonVaultRecovery ends a case without a restore while the old voter still
+// runs on its disk: Vault opens again with all its data. The caller has the
+// operator's word that neither the portal database nor the backup bucket was put
+// back since Vault last served.
+func (j *VaultJobs) AbandonVaultRecovery(ctx context.Context, id, caseID string) (VaultInstallProgress, error) {
+	p := VaultInstallProgress{CaseID: caseID}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	err := j.withRecoveryCase(ctx, id, caseID, func(ctx context.Context, x *vaultRecoveryRun) (err error) {
+		p.Phase = x.r.Recovery.Phase
+		if p.Waiting, err = x.abandon(ctx); err == nil && p.Waiting == "" {
+			p.Phase = VaultRecoveryFinished
+		}
+		return err
+	})
+	return j.recoveryEnd(ctx, id, caseID, p, err)
+}
+
+// RestoreVault does the two long parts of a case: it sends the snapshot when the
+// target is ready, and backs up the restored voter when the projects are
+// settled, which also opens Vault. The caller gives it a context that outlives the
 // request. begin is called under the locks right before the attempt; it is not
 // called, and ErrVaultBusy returned, when there is nothing to do for this call.
 func (j *VaultJobs) RestoreVault(ctx context.Context, id, caseID string, begin func() error) (VaultRecoveryAction, error) {
 	var action VaultRecoveryAction
 	err := j.withRecoveryCase(ctx, id, caseID, func(ctx context.Context, x *vaultRecoveryRun) (err error) {
-		if x.r.Recovery.Phase != VaultRecoveryReady {
-			return ErrVaultBusy
+		switch x.r.Recovery.Phase {
+		case VaultRecoveryReady:
+			action, err = x.restore(ctx, begin)
+		case VaultRecoveryBackup:
+			action, err = VaultRecoveryFinished, x.finish(ctx, begin)
+		default:
+			err = ErrVaultBusy
 		}
-		action, err = x.restore(ctx, begin)
 		return err
 	})
 	return action, err
@@ -334,5 +403,8 @@ func (j *VaultJobs) recoveryRun(ctx context.Context, in *Installation, r *vaultJ
 		reload:     func(ctx context.Context) (*vaultJobRecord, error) { return s.vaultJob(ctx, in.ID) },
 		save:       s.saveVaultJob,
 		saveLogins: s.saveRecoveryLogins,
+		rebind:     s.saveRestoredVault,
+		projects:   j.CutoverProjects,
+		snapshot:   func(ctx context.Context, r *vaultJobRecord) error { return j.takeSnapshot(ctx, in, r, true) },
 	}, nil
 }

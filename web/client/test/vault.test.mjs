@@ -206,7 +206,7 @@ test('removal is offered by the project API alone, names the loss and sends the 
   assert.doesNotMatch(render(removable), /Confirm removal/)
   for (const canRemove of [undefined,false,'true',1]) assert.doesNotMatch(render({...info,canRemove}), /Remove Vault…/)
   assert.match(render({...removable,state:'disabled'}), /Detach Vault…/)
-  for (const state of ['pending','unavailable']) { // a namespace exists or may exist
+  for (const state of ['pending','unavailable','review']) { // a namespace exists or may exist
     assert.match(render({...removable,state}), /Remove Vault…/); assert.doesNotMatch(render({...removable,state}), /Detach/)
   }
   assert.equal(overview({...removable,state:'removing',canEnable:true},target).canRemove, undefined)

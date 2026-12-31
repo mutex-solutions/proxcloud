@@ -55,9 +55,14 @@ type vaultRecoveryRun struct {
 	save       func(context.Context, *vaultJobRecord) error
 	saveLogins func(context.Context, *Secrets) error
 	spent      bool // the one restore of this case was permitted, so it may have been sent
+	// What a cutover needs besides: the commit that makes the restored voter the
+	// recorded one, the access of the projects, and a snapshot of a closed site.
+	rebind   func(context.Context, *Installation, *Secrets, *vaultJobRecord) error
+	projects func(context.Context, *Installation, VaultCutover) ([]VaultFenceEntry, error)
+	snapshot func(context.Context, *vaultJobRecord) error
 }
 
-const vaultRestoredNote = "The snapshot is on the new disk and its checks passed. Vault stays closed until the access rights are settled."
+const vaultRestoredNote = "The snapshot is on the new disk and its checks passed. Vault is still closed: continue to settle the access of each project and to open it."
 
 func (x *vaultRecoveryRun) run(ctx context.Context) (VaultInstallProgress, error) {
 	// The portal's own phase can be older than the case: its database may have
@@ -65,8 +70,9 @@ func (x *vaultRecoveryRun) run(ctx context.Context) (VaultInstallProgress, error
 	if err := x.readCase(ctx); err != nil {
 		return VaultInstallProgress{Phase: x.r.Recovery.Phase, CaseID: x.r.Recovery.CaseID}, err
 	}
+	caseID := x.r.Recovery.CaseID
 	for {
-		p := VaultInstallProgress{Phase: x.r.Recovery.Phase, CaseID: x.r.Recovery.CaseID}
+		p := VaultInstallProgress{Phase: x.r.Recovery.Phase, CaseID: caseID}
 		var step func(context.Context) (string, error)
 		switch p.Phase {
 		case vaultRecoveryFenced, vaultRecoverySourceOff, vaultRecoveryClaimed, vaultRecoveryStarting:
@@ -98,7 +104,18 @@ func (x *vaultRecoveryRun) run(ctx context.Context) (VaultInstallProgress, error
 		case vaultRecoveryPosting, vaultRecoveryStopped, vaultRecoveryUncertain:
 			step = x.settle
 		case string(VaultOwnerReview), string(VaultReplayJournal), string(VaultRebuildGrants):
-			p.Waiting = vaultRestoredNote
+			step = x.takeTarget
+		case vaultRecoverySettling:
+			step = x.settleProjects
+		case VaultRecoveryBackup:
+			if x.r.busy(time.Now()) {
+				p.Waiting = vaultBackupInterrupted
+			}
+			return p, nil
+		case vaultRecoveryReleasing:
+			step = x.release
+		case "":
+			p.Phase = VaultRecoveryFinished
 			return p, nil
 		default:
 			return p, ErrVaultPreserved
@@ -113,7 +130,8 @@ func (x *vaultRecoveryRun) run(ctx context.Context) (VaultInstallProgress, error
 func (x *vaultRecoveryRun) readCase(ctx context.Context) error {
 	r := x.r
 	caseID, spent, err := x.anchor.recoveryState(ctx, r.ID, r.ClusterID, r.SealID)
-	if err != nil || caseID != r.Recovery.CaseID {
+	released := r.Recovery.Phase == vaultRecoveryReleasing && caseID == ""
+	if err != nil || caseID != r.Recovery.CaseID && !released {
 		return VaultInstallStop("The independent continuity storage cannot be read, or it names another recovery case. If an operator fenced a new one there, open the recovery again.")
 	}
 	x.spent = spent
@@ -494,6 +512,20 @@ func (x *vaultRecoveryRun) restore(ctx context.Context, begin func() error) (Vau
 	return action, err
 }
 
+// connect opens the portal's own identity for whatever voter answers now.
+func (x *vaultRecoveryRun) connect() (vaultRestoreTarget, error) {
+	var m vaultTLSIdentity
+	defer func() { clear(m.Key) }()
+	if x.v.in.openVaultCredential(x.v.keys, vaultTLSPurpose, x.v.sec.Vault.RuntimeTLS, &m) != nil {
+		return nil, ErrVaultPreserved
+	}
+	c, err := x.dial(m.CA, m.Cert, m.Key)
+	if err != nil {
+		return nil, ErrVaultPreserved
+	}
+	return c, nil
+}
+
 // takeOver proves the snapshot in the target and makes its new logins the
 // current ones. It is safe to repeat.
 func (x *vaultRecoveryRun) takeOver(ctx context.Context, c vaultRestoreTarget, b vaultBootstrap, material VaultEvidenceMaterial) error {
@@ -519,14 +551,9 @@ func (x *vaultRecoveryRun) settle(ctx context.Context) (string, error) {
 	if !x.spent {
 		return "", x.enter(ctx, vaultRecoveryStarting, nil)
 	}
-	var m vaultTLSIdentity
-	defer func() { clear(m.Key) }()
-	if x.v.in.openVaultCredential(x.v.keys, vaultTLSPurpose, x.v.sec.Vault.RuntimeTLS, &m) != nil {
-		return "", ErrVaultPreserved
-	}
-	c, err := x.dial(m.CA, m.Cert, m.Key)
+	c, err := x.connect()
 	if err != nil {
-		return "", ErrVaultPreserved
+		return "", err
 	}
 	defer c.CloseIdleConnections()
 	if c.VerifyActive(ctx, x.r.ClusterID) != nil {

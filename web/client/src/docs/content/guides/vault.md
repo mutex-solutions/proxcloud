@@ -25,6 +25,12 @@ In **Versioned secrets**, load the secret history. A Vault admin with an interac
 
 After an unconfirmed change, refresh status and history. Do not reconfirm a replacement with the same path as though it were the old item.
 
+## After your operator restores a location
+
+A restore puts the whole location back to an earlier backup. All application logins and sessions end: create new logins and give them to your applications. If your project had no changes after the backup, it is ready again at once. Otherwise the page says that Managed Vault is closed after a restore. Your data is kept, but nothing can read or write it until the project is reviewed, so contact your operator.
+
+A version that you deleted or destroyed after the backup can be back, and so can an earlier minimum version of a key. Check both and repeat what you need.
+
 ## Use a Transit key
 
 An administrator can create a named, non-exportable key. Choose an existing key to encrypt or decrypt. For encryption, supply the bytes as standard padded base64; for decryption, supply the Vault ciphertext. Base64 is not encryption: handle the encoded plaintext like the original value. Store the ciphertext in your application. Rotation advances the key version but does not rewrite data already encrypted.

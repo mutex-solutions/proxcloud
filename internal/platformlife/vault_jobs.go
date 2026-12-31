@@ -45,20 +45,24 @@ type vaultJobRecord struct {
 	Attempting        bool
 	Failure           string
 	Recovery          vaultRecovery
-	// RetainedDisks are the targets of cases that a new case replaced. Nothing
-	// here deletes them, and an Apply accepts them next to the recorded disk.
-	RetainedDisks []VaultWorkload  `json:",omitempty"`
-	Site          *vaultSiteRecord `json:",omitempty"`
+	// RetainedDisks are the disks that a cutover left and the targets of cases
+	// that a new case replaced. Nothing here deletes them, and an Apply accepts
+	// them next to the recorded disk.
+	RetainedDisks []VaultWorkload       `json:",omitempty"`
+	LastRecovery  *VaultRecoveryOutcome `json:",omitempty"`
+	Site          *vaultSiteRecord      `json:",omitempty"`
 }
 
-// Any nonempty phase is a durable fence. There is intentionally no automatic
-// transition to an open state, including after a successful isolated POST.
+// Any nonempty phase is a durable fence. Only release clears it, as the last
+// step of a cutover or of an abandoned case.
 type vaultRecovery struct {
 	Phase, TargetVolumeUID string
 	SnapshotVersion        string
 	StartedAt              time.Time
-	CaseID                 string           `json:",omitempty"`
-	IndependentlyFenced    VaultJournalHead `json:",omitzero"`
+	// Action is what the restore ended with, kept for the cutover.
+	Action              VaultRecoveryAction `json:",omitempty"`
+	CaseID              string              `json:",omitempty"`
+	IndependentlyFenced VaultJournalHead    `json:",omitzero"`
 	// What the operator chose and showed when the case was opened.
 	Source                            VaultSnapshot `json:",omitzero"`
 	KitOpenedAt                       time.Time     `json:",omitzero"`
@@ -254,8 +258,9 @@ type VaultJobs struct {
 	proofs   map[string]*vaultProof // by installation; only for WithVaultRead
 
 	// Wired by the project service, which owns grants, sessions and inventory.
-	BlockGrant func(context.Context, *Installation, string, VaultFenceEntry) error
-	ForgetItem func(context.Context, *Installation, string, VaultFenceEntry) error
+	BlockGrant      func(context.Context, *Installation, string, VaultFenceEntry) error
+	ForgetItem      func(context.Context, *Installation, string, VaultFenceEntry) error
+	CutoverProjects func(context.Context, *Installation, VaultCutover) ([]VaultFenceEntry, error)
 }
 
 // NewVaultJobs never synthesizes capacity or continuity observations.
@@ -359,85 +364,91 @@ func (j *VaultJobs) RunSnapshot(ctx context.Context, id string, force bool) erro
 			!j.anchored(ctx, r) {
 			return ErrVaultAccessClosed
 		}
-		timeout, cancel := context.WithTimeout(ctx, vaultAttemptTimeout)
-		defer cancel()
-		return r.runSnapshot(timeout, time.Now().UTC(), force,
-			func(ctx context.Context, r *vaultJobRecord) error { return j.Store.saveVaultJob(ctx, r) },
-			func(ctx context.Context, r *vaultJobRecord) (VaultSnapshot, error) {
-				rt, err := j.openVaultEvidence(ctx, in, r)
+		return j.takeSnapshot(ctx, in, r, force)
+	})
+}
+
+// takeSnapshot does not ask whether the site is open: a cutover takes its
+// snapshot while it is closed. The caller holds the locks and has checked r.
+func (j *VaultJobs) takeSnapshot(ctx context.Context, in *Installation, r *vaultJobRecord, force bool) error {
+	timeout, cancel := context.WithTimeout(ctx, vaultAttemptTimeout)
+	defer cancel()
+	return r.runSnapshot(timeout, time.Now().UTC(), force,
+		func(ctx context.Context, r *vaultJobRecord) error { return j.Store.saveVaultJob(ctx, r) },
+		func(ctx context.Context, r *vaultJobRecord) (VaultSnapshot, error) {
+			rt, err := j.openVaultEvidence(ctx, in, r)
+			if err != nil {
+				return VaultSnapshot{}, ErrVaultRuntime
+			}
+			defer rt.close()
+			if rt.verifyAudit(ctx) != nil {
+				return VaultSnapshot{}, ErrVaultRuntime
+			}
+			if rt.Backup.WalkFence(ctx, r.ClusterID, r.Head, ignoreVaultFence) != nil {
+				return VaultSnapshot{}, ErrVaultJournal
+			}
+			maxBytes := min(vaultMaxSnapshot, int64(in.Spec.Vault.SizeGiB)*vaultGiB)
+			space := func(ctx context.Context) (VaultSpace, error) {
+				// Check that the database session still owns the in-flight
+				// checkpoint before touching a further part of the store.
+				current, err := j.Store.vaultJob(ctx, in.ID)
+				if err != nil || !current.matches(in) || !current.Attempting || !current.LastAttempt.Equal(r.LastAttempt) {
+					return VaultSpace{}, ErrVaultJobsState
+				}
+				return observeVaultStore(ctx, in, rt.Workload)
+			}
+			if r.RetentionDays == 0 {
+				// The disk size is conservative for an installation with
+				// no previously verified largest snapshot measurement.
+				room, err := space(ctx)
 				if err != nil {
-					return VaultSnapshot{}, ErrVaultRuntime
+					return VaultSnapshot{}, ErrVaultSpace
 				}
-				defer rt.close()
-				if rt.verifyAudit(ctx) != nil {
-					return VaultSnapshot{}, ErrVaultRuntime
+				days, err := room.RetentionDays(maxBytes)
+				if err != nil {
+					return VaultSnapshot{}, ErrVaultSpace
 				}
-				if rt.Backup.WalkFence(ctx, r.ClusterID, r.Head, ignoreVaultFence) != nil {
-					return VaultSnapshot{}, ErrVaultJournal
-				}
-				maxBytes := min(vaultMaxSnapshot, int64(in.Spec.Vault.SizeGiB)*vaultGiB)
-				space := func(ctx context.Context) (VaultSpace, error) {
-					// Check that the database session still owns the in-flight
-					// checkpoint before touching a further part of the store.
-					current, err := j.Store.vaultJob(ctx, id)
-					if err != nil || !current.matches(in) || !current.Attempting || !current.LastAttempt.Equal(r.LastAttempt) {
-						return VaultSpace{}, ErrVaultJobsState
-					}
-					return observeVaultStore(ctx, in, rt.Workload)
-				}
-				if r.RetentionDays == 0 {
-					// The disk size is conservative for an installation with
-					// no previously verified largest snapshot measurement.
-					room, err := space(ctx)
-					if err != nil {
-						return VaultSnapshot{}, ErrVaultSpace
-					}
-					days, err := room.RetentionDays(maxBytes)
-					if err != nil {
-						return VaultSnapshot{}, ErrVaultSpace
-					}
-					r.RetentionDays = days
-					if err := j.Store.saveVaultJob(ctx, r); err != nil {
-						return VaultSnapshot{}, err
-					}
-				}
-				if err := j.expireVaultCaptures(ctx, in, r, rt.Backup); errors.Is(err, ErrVaultRetention) {
-					// Expiry can lag, including when the old last-good version
-					// disappeared. Capture can repair that if live space permits.
-					j.logger().Warn("vault snapshot expiry did not complete", "installation", id)
-				} else if err != nil {
+				r.RetentionDays = days
+				if err := j.Store.saveVaultJob(ctx, r); err != nil {
 					return VaultSnapshot{}, err
 				}
-				var control vault.RecoveryControl
-				names := in.vaultNames()
-				peers := vaultPeers{Voter: names.pod(0)}
-				if err := rt.Roles.WithVaultEvidence(ctx, rt.Material.EvidenceRoleID, rt.Material.EvidenceSecretID, func(token string) error {
-					var err error
-					control, err = rt.Client.CaptureRecoveryControl(ctx, token, r.LastGood.Control)
-					if err != nil || !names.ha {
-						return err
-					}
-					servers, err := rt.Client.RaftServers(ctx, token)
-					if err != nil {
-						return err
-					}
-					var ok bool
-					if peers, ok = names.peers(servers); !ok {
-						return vault.ErrIdentity
-					}
-					return nil
-				}); err != nil {
-					return VaultSnapshot{}, ErrVaultRuntime
+			}
+			if err := j.expireVaultCaptures(ctx, in, r, rt.Backup); errors.Is(err, ErrVaultRetention) {
+				// Expiry can lag, including when the old last-good version
+				// disappeared. Capture can repair that if live space permits.
+				j.logger().Warn("vault snapshot expiry did not complete", "installation", in.ID)
+			} else if err != nil {
+				return VaultSnapshot{}, err
+			}
+			var control vault.RecoveryControl
+			names := in.vaultNames()
+			peers := vaultPeers{Voter: names.pod(0)}
+			if err := rt.Roles.WithVaultEvidence(ctx, rt.Material.EvidenceRoleID, rt.Material.EvidenceSecretID, func(token string) error {
+				var err error
+				control, err = rt.Client.CaptureRecoveryControl(ctx, token, r.LastGood.Control)
+				if err != nil || !names.ha {
+					return err
 				}
-				return rt.Backup.saveStream(ctx, (leasedVaultSnapshot{rt}).open, r.ClusterID, peers, maxBytes, space, control,
-					func(ctx context.Context, m VaultSnapshot) error {
-						if err := r.recordVaultCapture(m); err != nil {
-							return err
-						}
-						return j.Store.saveVaultJob(ctx, r)
-					})
-			})
-	})
+				servers, err := rt.Client.RaftServers(ctx, token)
+				if err != nil {
+					return err
+				}
+				var ok bool
+				if peers, ok = names.peers(servers); !ok {
+					return vault.ErrIdentity
+				}
+				return nil
+			}); err != nil {
+				return VaultSnapshot{}, ErrVaultRuntime
+			}
+			return rt.Backup.saveStream(ctx, (leasedVaultSnapshot{rt}).open, r.ClusterID, peers, maxBytes, space, control,
+				func(ctx context.Context, m VaultSnapshot) error {
+					if err := r.recordVaultCapture(m); err != nil {
+						return err
+					}
+					return j.Store.saveVaultJob(ctx, r)
+				})
+		})
 }
 
 func (r *vaultJobRecord) runSnapshot(ctx context.Context, now time.Time, force bool, save func(context.Context, *vaultJobRecord) error,

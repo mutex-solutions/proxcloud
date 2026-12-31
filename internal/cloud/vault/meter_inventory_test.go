@@ -58,3 +58,20 @@ func TestVaultMeterEveryPathInItsOwnFolder(t *testing.T) {
 		t.Fatalf("a full project with one folder for each path is never metered: %v", err)
 	}
 }
+
+func TestVaultRestoredInventoryWalk(t *testing.T) {
+	tree := map[string][]string{"secret/metadata": {"shop/", "top"}, "secret/metadata/shop": {"db", "eu/"}, "secret/metadata/shop/eu": {"db"}, "transit/keys": {"b", "a"}}
+	paths, keys, err := walkInventory(func(route string) ([]string, error) { return tree[route], nil })
+	if err != nil || strings.Join(paths, " ") != "shop/db shop/eu/db top" || strings.Join(keys, " ") != "a b" {
+		t.Fatal(paths, keys, err)
+	}
+	for name, change := range map[string]func(string) ([]string, error){
+		"endless folders": func(route string) ([]string, error) { return []string{"a/", "b/", "c/"}, nil },
+		"foreign name":    func(string) ([]string, error) { return []string{"a b"}, nil },
+		"no answer":       func(string) ([]string, error) { return nil, ErrUnavailable },
+	} {
+		if _, _, err := walkInventory(change); err == nil {
+			t.Error("accepted", name)
+		}
+	}
+}

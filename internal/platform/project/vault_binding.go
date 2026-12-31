@@ -5,6 +5,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 )
 
 // The scope is derived from the two attachments, the project and the locked
@@ -23,6 +24,11 @@ type vaultBindingRecord struct {
 	Owner     vaultOwner    `json:"owner"`
 	Namespace vault.Binding `json:"namespace"`
 	Phase     string        `json:"phase"`
+	// Generation is new with every cutover to a restored Vault, and RecoveryCase
+	// is the case that made it. Logins and sessions name the whole row, so one
+	// from before the restore never matches it again.
+	Generation   string `json:"generation,omitempty"`
+	RecoveryCase string `json:"recoveryCase,omitempty"`
 }
 
 const (
@@ -30,6 +36,8 @@ const (
 	vaultConfiguring = "configuring"
 	vaultReady       = "ready"
 	vaultPending     = "pending" // public overview state for either setup phase
+	// After a restore, until the owner has reviewed who may read and what was lost.
+	vaultReview = platformlife.VaultBindingReview
 )
 
 type vaultBindings interface {
@@ -107,7 +115,7 @@ func (r vaultBindingRecord) owned(t vaultTarget, owner vaultOwner) bool {
 	switch r.Phase {
 	case vaultCreating:
 		return r.Namespace.ID == "" && r.Namespace.Intent.Valid()
-	case vaultConfiguring, vaultReady, vaultDeleting:
+	case vaultConfiguring, vaultReady, vaultReview, vaultDeleting:
 		return r.Namespace.Valid()
 	case vaultRemoving: // without an ID when the creation was never acknowledged
 		return r.Namespace.Valid() || r.Namespace.ID == "" && r.Namespace.Intent.Valid()

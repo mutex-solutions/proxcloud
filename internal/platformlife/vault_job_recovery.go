@@ -79,7 +79,7 @@ func (j *VaultJobs) AppendFence(ctx context.Context, id string, b *VaultBackup, 
 	})
 }
 
-func (j *VaultJobs) advanceFence(ctx context.Context, r *vaultJobRecord, b *VaultBackup, e VaultFenceEntry) (VaultJournalHead, error) {
+func advanceVaultFence(ctx context.Context, anchor VaultContinuity, r *vaultJobRecord, b *VaultBackup, e VaultFenceEntry) (VaultJournalHead, error) {
 	_, head, err := b.nextFence(r.ClusterID, r.Head, e)
 	if err != nil {
 		return VaultJournalHead{}, ErrVaultJournal
@@ -90,11 +90,11 @@ func (j *VaultJobs) advanceFence(ctx context.Context, r *vaultJobRecord, b *Vaul
 	// anchored head yet and just one possible record.
 	written := false
 	if r.Site != nil && r.Head.valid() {
-		if j.anchor() == nil {
+		if anchor == nil {
 			return VaultJournalHead{}, ErrVaultJournal
 		}
-		written = j.anchor().Check(ctx, r.ID, r.ClusterID, r.SealID, head) == nil
-		if !written && j.anchor().Check(ctx, r.ID, r.ClusterID, r.SealID, r.Head) != nil {
+		written = anchor.Check(ctx, r.ID, r.ClusterID, r.SealID, head) == nil
+		if !written && anchor.Check(ctx, r.ID, r.ClusterID, r.SealID, r.Head) != nil {
 			return VaultJournalHead{}, ErrVaultJournal
 		}
 	}
@@ -109,8 +109,8 @@ func (j *VaultJobs) advanceFence(ctx context.Context, r *vaultJobRecord, b *Vaul
 	// Stage and verify the bucket record, then advance independent
 	// authority before any live mutation. An uncertain CAS leaves the
 	// protected intent closed; never rewind the anchor on retry.
-	if r.Site != nil && (j.anchor() == nil || j.anchor().Advance(ctx, r.ID, r.ClusterID, r.SealID, r.Head, head) != nil ||
-		j.anchor().Check(ctx, r.ID, r.ClusterID, r.SealID, head) != nil) {
+	if r.Site != nil && (anchor == nil || anchor.Advance(ctx, r.ID, r.ClusterID, r.SealID, r.Head, head) != nil ||
+		anchor.Check(ctx, r.ID, r.ClusterID, r.SealID, head) != nil) {
 		return VaultJournalHead{}, ErrVaultJournal
 	}
 	return head, nil
@@ -118,7 +118,7 @@ func (j *VaultJobs) advanceFence(ctx context.Context, r *vaultJobRecord, b *Vaul
 
 func (j *VaultJobs) finishFence(ctx context.Context, r *vaultJobRecord, b *VaultBackup, e VaultFenceEntry, apply func() error) error {
 	return r.finishFence(ctx, e, func() (VaultJournalHead, error) {
-		return j.advanceFence(ctx, r, b, e)
+		return advanceVaultFence(ctx, j.anchor(), r, b, e)
 	}, func() error {
 		// The read remains on the advisory lock's database session. Never
 		// start a grant change if it died during journal I/O.
@@ -207,8 +207,9 @@ func (j *VaultJobs) export(ctx context.Context, id string, dst io.Writer, audit 
 }
 
 // The phases of a recovery case. Each is committed before the next step starts,
-// and until the restore is sent its work is safe to repeat. The ones after the
-// restore are the three values of VaultRecoveryAction.
+// and until the restore is sent its work is safe to repeat. After the restore
+// come the three values of VaultRecoveryAction, and then the cutover, which is
+// safe to repeat too.
 const (
 	vaultRecoveryFenced    = "recovery_fenced"   // closed to customers, the old voter still runs
 	vaultRecoverySourceOff = "source_stopped"    // no pod uses a Vault disk
@@ -218,6 +219,10 @@ const (
 	vaultRecoveryPosting   = "restore_posting"   // the snapshot may be on its way
 	vaultRecoveryStopped   = "restore_stopped"   // refused before it was sent
 	vaultRecoveryUncertain = "restore_uncertain" // sent, or prepared to be sent, and not confirmed
+	vaultRecoverySettling  = "settling_projects" // the restored voter is the recorded one, without its first-start file
+	VaultRecoveryBackup    = "taking_backup"     // every project is settled: RestoreVault takes the snapshot
+	vaultRecoveryReleasing = "releasing"         // nothing is left but to open the site
+	VaultRecoveryFinished  = "finished"          // only an answer: the case is over
 )
 
 // vaultRecoveryAnchor is the independent side of a case. It gives the case one
@@ -227,6 +232,9 @@ type vaultRecoveryAnchor interface {
 	FenceRecovery(ctx context.Context, id, cluster, seal, caseID string) (VaultJournalHead, error)
 	RecoveryHead(ctx context.Context, id, cluster, seal, caseID string) (VaultJournalHead, error)
 	consumeRecoveryDispatch(ctx context.Context, id, cluster, seal, caseID string, head VaultJournalHead, dispatch vaultRestoreDispatch) error
+	checkCase(ctx context.Context, id, cluster, seal, caseID string, head VaultJournalHead) error
+	advanceCase(ctx context.Context, id, cluster, seal, caseID string, previous, next VaultJournalHead) error
+	endRecovery(ctx context.Context, id, cluster, seal, caseID string, head VaultJournalHead) error
 }
 
 // The independent record identifies what might already have been dispatched.

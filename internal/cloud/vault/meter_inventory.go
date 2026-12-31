@@ -12,24 +12,65 @@ import (
 // evidence or errors. A partial, unsupported or contradictory reply proves
 // nothing; the original inventory is never modified.
 func (n Namespace) MatchInventory(ctx context.Context, provisioner string, expectedPaths, expectedKeys []string) error {
-	return matchInventory(expectedPaths, expectedKeys, func(path string) ([]string, error) {
-		var result struct {
-			Data struct {
-				Keys      []string `json:"keys"`
-				Next      string   `json:"next"`
-				NextToken string   `json:"next_token"`
-				Truncated bool     `json:"truncated"`
-			} `json:"data"`
+	return matchInventory(expectedPaths, expectedKeys, func(path string) ([]string, error) { return n.list(ctx, provisioner, path) })
+}
+
+func (n Namespace) list(ctx context.Context, provisioner, path string) ([]string, error) {
+	var result struct {
+		Data struct {
+			Keys      []string `json:"keys"`
+			Next      string   `json:"next"`
+			NextToken string   `json:"next_token"`
+			Truncated bool     `json:"truncated"`
+		} `json:"data"`
+	}
+	err := n.client.call(ctx, http.MethodGet, path+"?list=true", n.path, provisioner, nil, &result)
+	if err == ErrNotFound && (path == "secret/metadata" || path == "transit/keys") {
+		return []string{}, nil // Client.call validates the exact empty Bao reply for these routes.
+	}
+	if err != nil || result.Data.Keys == nil || result.Data.Next != "" || result.Data.NextToken != "" || result.Data.Truncated {
+		return nil, ErrUnavailable
+	}
+	return result.Data.Keys, nil
+}
+
+// Inventory reads the names in a restored namespace, which can differ from the
+// ledger: metadata only, and no more than a project can have made plus what it
+// had forgotten. Anything else is ErrIdentity.
+func (n Namespace) Inventory(ctx context.Context, provisioner string) (paths, keys []string, err error) {
+	return walkInventory(func(path string) ([]string, error) { return n.list(ctx, provisioner, path) })
+}
+
+func walkInventory(list func(string) ([]string, error)) (paths, keys []string, err error) {
+	dirs := []string{""}
+	for i := 0; i < len(dirs); i++ {
+		names, err := list(strings.TrimSuffix("secret/metadata/"+dirs[i], "/"))
+		if err != nil {
+			return nil, nil, err
 		}
-		err := n.client.call(ctx, http.MethodGet, path+"?list=true", n.path, provisioner, nil, &result)
-		if err == ErrNotFound && (path == "secret/metadata" || path == "transit/keys") {
-			return []string{}, nil // Client.call validates the exact empty Bao reply for these routes.
+		for _, name := range names {
+			path := dirs[i] + name
+			if dir, ok := strings.CutSuffix(path, "/"); ok && ValidPath(dir) {
+				dirs = append(dirs, path)
+			} else if ValidPath(path) {
+				paths = append(paths, path)
+			} else {
+				return nil, nil, ErrIdentity
+			}
 		}
-		if err != nil || result.Data.Keys == nil || result.Data.Next != "" || result.Data.NextToken != "" || result.Data.Truncated {
-			return nil, ErrUnavailable
+		if len(dirs) > 201 || len(paths) > 200 {
+			return nil, nil, ErrIdentity
 		}
-		return result.Data.Keys, nil
-	})
+	}
+	if keys, err = list("transit/keys"); err != nil {
+		return nil, nil, err
+	}
+	if len(keys) > 10 || slices.ContainsFunc(keys, func(k string) bool { return !ValidKey(k) }) {
+		return nil, nil, ErrIdentity
+	}
+	slices.Sort(paths)
+	slices.Sort(keys)
+	return paths, keys, nil
 }
 
 func matchInventory(paths, keys []string, list func(string) ([]string, error)) error {

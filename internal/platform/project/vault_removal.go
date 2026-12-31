@@ -56,6 +56,9 @@ func (r vaultBindingRecord) removing() bool {
 	return r.Phase == vaultRemoving || r.Phase == vaultDeleting
 }
 
+// hasData: the setup is done, so there is an inventory.
+func (r vaultBindingRecord) hasData() bool { return r.Phase == vaultReady || r.Phase == vaultReview }
+
 func (r vaultBindingRecord) at(in *platformlife.Installation) bool {
 	o := r.Owner
 	return in != nil && in.ID == o.Installation && in.ServiceID == o.Location && in.Status.Providers != nil && in.Status.Providers.Vault == r.Namespace.ServiceID &&
@@ -133,7 +136,7 @@ func (v *vaultProvider) fenceRemoval(ctx context.Context, row vaultBindingRecord
 		if err != nil {
 			return vault.ErrUnavailable
 		}
-		if found != (row.Phase == vaultReady) || found && !stone.Inventory.valid(row.Namespace) {
+		if found != row.hasData() || found && !stone.Inventory.valid(row.Namespace) {
 			return vault.ErrIdentity
 		}
 		if confirmed != nil && *confirmed != stone.Inventory.counts() {
@@ -230,7 +233,11 @@ func (v *vaultProvider) finishRemoval(ctx context.Context, id string) error {
 				return vault.ErrIdentity
 			}
 			return v.login.WithVaultProvisioner(c, in, func(client *vault.Client, token string) error {
-				if _, err := client.VerifyNamespace(c, token, b); err != nil {
+				_, err := client.VerifyNamespace(c, token, b)
+				if err == vault.ErrNotFound && row.RecoveryCase != "" {
+					return nil // the snapshot that was restored is older than the namespace
+				}
+				if err != nil {
 					return fmt.Errorf("namespace not verified before its deletion: %w", err)
 				}
 				return nil
@@ -372,7 +379,7 @@ func (h *Handler) vaultOff(ctx context.Context, id, organization string, s vault
 		switch {
 		case row.removing():
 			s.State = vaultRemoving
-		case row.Phase != vaultReady:
+		case !row.hasData():
 			s.State = vaultPending
 		default:
 			var l vaultLedger
@@ -380,6 +387,9 @@ func (h *Handler) vaultOff(ctx context.Context, id, organization string, s vault
 				return nil, vault.ErrUnavailable
 			}
 			s.State, s.SecretCount, s.KeyCount = vaultUnavailable, len(l.Secrets), len(l.Keys)
+			if row.Phase == vaultReview {
+				s.State = vaultReview
+			}
 		}
 	}
 	return func() any { return s }, nil
@@ -462,7 +472,7 @@ func confirmVaultLoss(ctx context.Context, db *pgdoc.DB, p *Project) error {
 	}
 	var total vaultCounts
 	for _, row := range rows {
-		if row.Phase != vaultReady { // an unfinished setup holds nothing, and a removal was confirmed on its own
+		if !row.hasData() { // an unfinished setup holds nothing, and a removal was confirmed on its own
 			continue
 		}
 		var l vaultLedger

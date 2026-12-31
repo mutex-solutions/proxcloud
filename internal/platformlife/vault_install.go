@@ -394,6 +394,9 @@ func (v *vaultInstall) apply(ctx context.Context, bootstrap bool) error {
 	in := (&acq{in: v.in, sec: v.sec, es: v.es, bom: v.bom, run: &Run{}}).renderInput()
 	in.Vault = v.in.newRenderVault(bootstrap)
 	in.Vault.DataSlot = v.slot
+	if !bootstrap && v.in.Status.Vault.Native.TLSSecretUID != "" { // only a restored voter has had its edge before
+		in.Vault.Native = v.in.Spec.Vault.Native
+	}
 	c := *v.bom.Feature(FeatureVault)
 	p, err := componentPart(v.bom, c, in)
 	if err != nil {
@@ -580,6 +583,39 @@ func (v *vaultInstall) removeBootstrap(ctx context.Context) (string, error) {
 	if v.in.verifyVaultMounts(ctx, v.wl, v.sec, v.keys, r) != nil {
 		return "", VaultInstallStop("The recorded namespace, disk or seal is not what the platform cluster has now, or could not be read.")
 	}
+	if waiting, err := v.withoutBootstrap(ctx); err != nil || waiting != "" {
+		return waiting, err
+	}
+	m, err := v.in.prepareVaultBootstrap(v.keys, v.sec, time.Now())
+	if err != nil {
+		return "", err
+	}
+	c, err := v.dial(m.ServerCA.Cert, m.Client.Cert, m.Client.Key)
+	if err != nil {
+		return "", ErrVaultPreserved
+	}
+	defer c.CloseIdleConnections()
+	switch err := c.VerifyActive(ctx, v.in.Status.Vault.Workload.ClusterID); {
+	case errors.Is(err, vault.ErrUnavailable):
+		return v.waiting(ctx, "Waiting for the restarted voter to answer on its private address."), nil
+	case err != nil:
+		return "", VaultInstallStop("After its restart the voter is not the recorded Vault cluster. Keep the disk and look at the voter's log.")
+	}
+	if v.in.vaultNames().ha {
+		return "", v.enter(ctx, vaultJoining, pgdoc.M{})
+	}
+	chart, now := v.bom.Feature(FeatureVault), time.Now().UTC()
+	components := append(slices.Clone(v.in.Status.Components), ComponentStatus{Name: FeatureVault, Cluster: ClusterWorkload, Version: chart.Chart.Version, Digest: chart.Chart.Digest, AppliedAt: &now, Managed: true})
+	if err := v.enter(ctx, vaultRunning, pgdoc.M{"status.components": components}); err != nil {
+		return "", err
+	}
+	v.in.Status.Components = components
+	return "", nil
+}
+
+// withoutBootstrap renders the voter without the first-start file, deletes that
+// file and restarts the voter once. It is over when the new pod is ready.
+func (v *vaultInstall) withoutBootstrap(ctx context.Context) (waiting string, err error) {
 	if err := v.apply(ctx, false); err != nil {
 		return "", err
 	}
@@ -598,8 +634,8 @@ func (v *vaultInstall) removeBootstrap(ctx context.Context) (string, error) {
 		return "", ErrVaultUnavailable
 	}
 	if live != nil {
-		if str(live, "metadata", "labels", "proxcloud.io/vault-operation") != v.in.Status.Vault.Onboarding.Operation {
-			return "", VaultInstallStop("The Secret vault/" + secret + " is not the one this onboarding created.")
+		if str(live, "metadata", "labels", "proxcloud.io/vault-operation") != cmp.Or(v.operation, v.in.Status.Vault.Onboarding.Operation) {
+			return "", VaultInstallStop("The Secret vault/" + secret + " is not the one that the portal made for this start.")
 		}
 		if v.wl.DeleteCoreUID(ctx, "secrets", FeatureVault, secret, str(live, "metadata", "uid")) != nil {
 			return "", ErrVaultUnavailable
@@ -618,30 +654,6 @@ func (v *vaultInstall) removeBootstrap(ctx context.Context) (string, error) {
 	if pod == nil || mountsBootstrap(pod) || dig(pod, "metadata", "deletionTimestamp") != nil || condition(pod, "Ready") != "True" {
 		return v.waiting(ctx, "Waiting for the voter to restart without its first-start file."), nil
 	}
-	m, err := v.in.prepareVaultBootstrap(v.keys, v.sec, time.Now())
-	if err != nil {
-		return "", err
-	}
-	c, err := v.dial(m.ServerCA.Cert, m.Client.Cert, m.Client.Key)
-	if err != nil {
-		return "", ErrVaultPreserved
-	}
-	defer c.CloseIdleConnections()
-	switch err := c.VerifyActive(ctx, v.in.Status.Vault.Workload.ClusterID); {
-	case errors.Is(err, vault.ErrUnavailable):
-		return v.waiting(ctx, "Waiting for the restarted voter to answer on its private address."), nil
-	case err != nil:
-		return "", VaultInstallStop("After its restart the voter is not the recorded Vault cluster. Keep the disk and look at the voter's log.")
-	}
-	if names.ha {
-		return "", v.enter(ctx, vaultJoining, pgdoc.M{})
-	}
-	chart, now := v.bom.Feature(FeatureVault), time.Now().UTC()
-	components := append(slices.Clone(v.in.Status.Components), ComponentStatus{Name: FeatureVault, Cluster: ClusterWorkload, Version: chart.Chart.Version, Digest: chart.Chart.Digest, AppliedAt: &now, Managed: true})
-	if err := v.enter(ctx, vaultRunning, pgdoc.M{"status.components": components}); err != nil {
-		return "", err
-	}
-	v.in.Status.Components = components
 	return "", nil
 }
 

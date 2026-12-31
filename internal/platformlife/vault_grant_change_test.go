@@ -120,7 +120,7 @@ func TestVaultGrantResumeAtEveryCheckpoint(t *testing.T) {
 			if err := r.runGrantChange(ctx, e, func() error { return nil }, save, func() error { return ErrVaultBusy }); err != ErrVaultBusy || !saved.closed() || saved.Pending == nil || *saved.Pending != e {
 				t.Fatal("missing durable intent")
 			}
-			advance := func() (VaultJournalHead, error) { return j.advanceFence(ctx, &r, b, e) }
+			advance := func() (VaultJournalHead, error) { return advanceVaultFence(ctx, j.anchor(), &r, b, e) }
 			applied := false
 			j.BlockGrant = func(context.Context, *Installation, string, VaultFenceEntry) error {
 				if forget {

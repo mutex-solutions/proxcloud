@@ -1,6 +1,6 @@
 // Vault deliberately does not use apiFetch (401 replay, raw errors), Query or mutation caches.
 export type Target = { pid: string; serviceId: string; location: string }
-export type Overview = Target & { state: 'ready' | 'disabled' | 'pending' | 'unavailable' | 'removing'; canRead: boolean; canWrite: boolean; canAdmin: boolean; canEnable?: true; canRemove?: true;
+export type Overview = Target & { state: 'ready' | 'disabled' | 'pending' | 'unavailable' | 'review' | 'removing'; canRead: boolean; canWrite: boolean; canAdmin: boolean; canEnable?: true; canRemove?: true;
   secretCount: number; secretLimit: number; keyCount: number; keyLimit: number }
 export type Version = { version: number; deleted: boolean; destroyed: boolean }
 export type History = { currentVersion: number; versions: Version[]; itemId?: string }
@@ -84,7 +84,7 @@ export function parseFields(text: string) {
 }
 export function overview(v: unknown, target: Target): Overview {
   if (!record(v) || !target.pid || !target.location || !target.serviceId || v.serviceId !== target.serviceId || v.location !== target.location ||
-    (v.state !== 'ready' && v.state !== 'disabled' && v.state !== 'pending' && v.state !== 'unavailable' && v.state !== 'removing') || typeof v.canRead !== 'boolean' || typeof v.canWrite !== 'boolean' || typeof v.canAdmin !== 'boolean' ||
+    (v.state !== 'ready' && v.state !== 'disabled' && v.state !== 'pending' && v.state !== 'unavailable' && v.state !== 'review' && v.state !== 'removing') || typeof v.canRead !== 'boolean' || typeof v.canWrite !== 'boolean' || typeof v.canAdmin !== 'boolean' ||
     !count(v.secretCount) || !count(v.secretLimit) || !count(v.keyCount) || !count(v.keyLimit)) throw new VaultError()
   return { ...target, state: v.state, canRead: v.canRead, canWrite: v.canWrite, canAdmin: v.canAdmin, secretCount: v.secretCount,
     secretLimit: v.secretLimit, keyCount: v.keyCount, keyLimit: v.keyLimit,

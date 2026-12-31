@@ -35,6 +35,9 @@ func TestVaultRecoveryRouteFences(t *testing.T) {
 			func(w *httptest.ResponseRecorder) {
 				h.platformVaultRecoverContinue(w, vaultRecoveryCall(tc.rc, "POST", "{}"))
 			},
+			func(w *httptest.ResponseRecorder) {
+				h.platformVaultRecoverAbandon(w, vaultRecoveryCall(tc.rc, "POST", "{}"))
+			},
 		} {
 			w := httptest.NewRecorder()
 			if route(w); w.Code != tc.want || w.Header().Get("Cache-Control") != "no-store" {
@@ -42,7 +45,7 @@ func TestVaultRecoveryRouteFences(t *testing.T) {
 			}
 		}
 	}
-	for _, path := range []string{"recovery", "recovery/continue"} {
+	for _, path := range []string{"recovery", "recovery/continue", "recovery/abandon"} {
 		if !auditSkip("/api/v1/admin/platform/installations/pi-0123abcd/vault/" + path) {
 			t.Error("generic audit would add a second row", path)
 		}
@@ -98,6 +101,16 @@ func TestVaultRecoveryRequests(t *testing.T) {
 		w := httptest.NewRecorder()
 		if h.platformVaultRecover(w, vaultRecoveryCall(rc, "POST", body)); w.Code != 400 {
 			t.Error(name, w.Code, w.Body)
+		}
+	}
+	for name, body := range map[string]string{
+		"nothing":       `{}`,
+		"no word":       `{"caseId":"case","confirm":"ABANDON RECOVERY OF VAULT pi-1234abcd","portalUntouched":true}`,
+		"other confirm": `{"caseId":"case","confirm":"ABANDON VAULT pi-1234abcd","portalUntouched":true,"journalUntouched":true}`,
+	} {
+		w := httptest.NewRecorder()
+		if h.platformVaultRecoverAbandon(w, vaultRecoveryCall(rc, "POST", body)); w.Code != 400 {
+			t.Error("abandon:", name, w.Code, w.Body)
 		}
 	}
 	w := httptest.NewRecorder()

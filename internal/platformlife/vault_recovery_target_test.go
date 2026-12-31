@@ -65,6 +65,21 @@ type recoveryFixture struct {
 	deleted  []string
 	post     string // what happens to a POST
 	keepPod  bool   // the old pod does not stop
+	// the cutover
+	changes  []VaultFenceEntry // of the projects
+	cutovers []VaultCutover
+	saves    int // committed records
+	failSave int // the one that is lost
+}
+
+// lost is a portal that ends right before one commit.
+func (f *recoveryFixture) lost(phase string) bool {
+	f.saves++
+	if f.saves == f.failSave || f.lose != "" && f.lose == phase {
+		f.lose = ""
+		return true
+	}
+	return false
 }
 
 func slotClaim(id string, slot int) string { return vaultNames{id: id, slot: slot}.claim(0).Name() }
@@ -168,8 +183,7 @@ func (f *recoveryFixture) run() *vaultRecoveryRun {
 		backup: func(VaultEvidenceMaterial) (*VaultBackup, error) { return f.backup(), nil },
 		reload: func(context.Context) (*vaultJobRecord, error) { return f.record(), nil },
 		save: func(_ context.Context, r *vaultJobRecord) error {
-			if f.lose != "" && f.lose == r.Recovery.Phase {
-				f.lose = ""
+			if f.lost(r.Recovery.Phase) {
 				return ErrVaultJobsState
 			}
 			f.job = must(json.Marshal(r))
@@ -180,10 +194,42 @@ func (f *recoveryFixture) run() *vaultRecoveryRun {
 			f.commit(in, sec)
 			return nil
 		},
+		rebind: func(_ context.Context, in *Installation, sec *Secrets, r *vaultJobRecord) error {
+			if f.lost(r.Recovery.Phase) {
+				return ErrVaultJobsState
+			}
+			f.commit(in, sec)
+			f.job = must(json.Marshal(r))
+			return nil
+		},
+		projects: func(_ context.Context, in *Installation, q VaultCutover) ([]VaultFenceEntry, error) {
+			if in.Status.Vault.Workload != f.record().Recovery.Target {
+				f.t.Error("projects settled on another voter than the recorded one")
+			}
+			f.cutovers = append(f.cutovers, q)
+			return f.changes, nil
+		},
+		snapshot: func(_ context.Context, r *vaultJobRecord) error {
+			now := time.Now().UTC()
+			next := r.LastGood
+			next.TakenAt = now
+			next.Object = "snapshots/" + next.ClusterID + "/" + next.SealID + "/" + now.Format("20060102T150405Z") + "-" + strings.Repeat("1", 32) + ".snap"
+			r.LastGood, r.LastGoodHead = next, r.Head
+			f.job = must(json.Marshal(r))
+			return nil
+		},
 	}
 }
 
 func (f *recoveryFixture) next() (VaultInstallProgress, error) { return f.run().run(f.t.Context()) }
+
+// again repeats the request after the restarted voter was waited for.
+func (f *recoveryFixture) again() (VaultInstallProgress, error) {
+	if p, err := f.next(); err != nil || p.Waiting == "" {
+		return p, err
+	}
+	return f.next()
+}
 
 func (f *recoveryFixture) restore() (VaultRecoveryAction, error) {
 	return f.run().restore(f.t.Context(), func() error { return nil })
@@ -201,6 +247,12 @@ func (f *recoveryFixture) ready() {
 }
 
 func (f *recoveryFixture) sourceVoter(claim string) {
+	f.set(claim)
+	f.pod()
+}
+
+// set is the StatefulSet as the application has it now.
+func (f *recoveryFixture) set(claim string) {
 	name := "bao-" + f.disk.in.ID
 	labels := map[string]any{"app": "proxcloud-vault", "installation": f.disk.in.ID}
 	spec := map[string]any{"volumes": []any{map[string]any{"name": "data", "persistentVolumeClaim": map[string]any{"claimName": claim}}}}
@@ -208,8 +260,12 @@ func (f *recoveryFixture) sourceVoter(claim string) {
 		spec["volumes"] = append(spec["volumes"].([]any), map[string]any{"name": "bootstrap"})
 	}
 	f.core["statefulsets/"+name] = map[string]any{"metadata": map[string]any{"resourceVersion": f.uid()}, "spec": map[string]any{
-		"selector": map[string]any{"matchLabels": labels}, "persistentVolumeClaimRetentionPolicy": map[string]any{"whenDeleted": "Retain"}}}
-	f.core["pods/"+name+"-0"] = map[string]any{"metadata": map[string]any{"name": name + "-0", "uid": f.uid(), "labels": labels}, "spec": spec,
+		"selector": map[string]any{"matchLabels": labels}, "persistentVolumeClaimRetentionPolicy": map[string]any{"whenDeleted": "Retain"}, "template": map[string]any{"spec": spec}}}
+}
+
+func (f *recoveryFixture) pod() {
+	name := "bao-" + f.disk.in.ID
+	f.core["pods/"+name+"-0"] = map[string]any{"metadata": map[string]any{"name": name + "-0", "uid": f.uid()}, "spec": dig(f.core["statefulsets/"+name], "spec", "template", "spec"),
 		"status": map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}}
 }
 
@@ -222,8 +278,15 @@ func (f *recoveryFixture) ApplyApplication(_ context.Context, app map[string]any
 	slot, _ := dig(source, "helm", "valuesObject", "dataSlot").(int)
 	claim := slotClaim(in.ID, slot)
 	pvc := f.core["persistentvolumeclaims/"+claim]
-	if pvc == nil || dig(source, "helm", "valuesObject", "bootstrap") != true {
-		f.t.Fatal("voter without a claim or a first-start file", claim)
+	if dig(source, "helm", "valuesObject", "bootstrap") != true {
+		if f.voters[claim] != f.original {
+			f.t.Fatal("rendered without a first-start file on a disk that is not restored", claim)
+		}
+		f.set(claim) // the chart updates OnDelete
+		return nil
+	}
+	if pvc == nil {
+		f.t.Fatal("voter without a claim", claim)
 	}
 	f.sourceVoter(claim)
 	if f.voters[claim] == "" {
@@ -275,10 +338,20 @@ func (f *recoveryFixture) DeleteCRRevision(_ context.Context, _, _, plural, _, n
 }
 
 func (f *recoveryFixture) DeleteCoreUID(_ context.Context, plural, _, name, uid string) error {
-	if plural != "secrets" || str(f.core[plural+"/"+name], "metadata", "uid") != uid {
+	if str(f.core[plural+"/"+name], "metadata", "uid") != uid {
 		f.t.Fatal("deleted", plural, name)
 	}
 	delete(f.core, plural+"/"+name)
+	switch plural {
+	case "pods":
+		if f.core["secrets/bao-"+f.disk.in.ID+"-bootstrap"] != nil {
+			f.t.Fatal("restarted the voter before its first-start file was gone")
+		}
+		f.pod()
+	case "secrets":
+	default:
+		f.t.Fatal("deleted", plural, name)
+	}
 	return nil
 }
 
@@ -343,7 +416,11 @@ func (v *targetVoter) RotateServiceLogins(_ context.Context, recovery vault.AppR
 	return nil
 }
 func (v *targetVoter) WithVaultEvidence(_ context.Context, role, secret string, use func(string) error) error {
-	if (vault.AppRole{RoleID: role, SecretID: secret}) != v.f.rotated.Evidence {
+	current := v.f.rotated.Evidence
+	if v.f.voters[v.claim()] == v.f.original && current == (vault.AppRole{}) {
+		current = v.f.old.Evidence
+	}
+	if (vault.AppRole{RoleID: role, SecretID: secret}) != current {
 		return vault.ErrDenied
 	}
 	return use("evidence")
@@ -397,9 +474,6 @@ func TestVaultRecoveryRestoresOnANewDisk(t *testing.T) {
 			if m, err := r.openMaterial(f.keys); err != nil || m.EvidenceSecretID != f.rotated.Evidence.SecretID {
 				t.Fatal("evidence login not taken over", err)
 			}
-			if p, err := f.next(); err != nil || p.Waiting == "" || p.Phase != string(VaultRebuildGrants) {
-				t.Fatal("a finished restore went on", p, err)
-			}
 			if _, err := f.restore(); err == nil || len(f.posts) != 1 {
 				t.Fatal("restored twice", err)
 			}
@@ -418,7 +492,7 @@ func TestVaultRecoveryLostReply(t *testing.T) {
 	if _, err := f.restore(); err != ErrVaultRestoreUncertain || f.record().Recovery.Phase != vaultRecoveryUncertain {
 		t.Fatal(err)
 	}
-	if p, err := f.next(); err != nil || p.Phase != string(VaultRebuildGrants) || len(f.posts) != 1 {
+	if p, err := f.again(); err != nil || p.Phase != VaultRecoveryBackup || f.record().Recovery.Action != VaultRebuildGrants || len(f.posts) != 1 {
 		t.Fatal("the restored voter was not recognized", p, err)
 	}
 
@@ -432,15 +506,16 @@ func TestVaultRecoveryLostReply(t *testing.T) {
 	r := f.record()
 	r.Recovery.Phase = vaultRecoveryPosting
 	f.job = must(json.Marshal(r))
-	if p, err := f.next(); err != nil || p.Phase != string(VaultRebuildGrants) {
+	installation, secrets := f.in, f.sec
+	if p, err := f.again(); err != nil || p.Phase != VaultRecoveryBackup {
 		t.Fatal("interrupted restore not settled", p, err)
 	}
 	// Its database was put back to before the restore.
-	f.job = ready
+	f.job, f.in, f.sec = ready, installation, secrets
 	if _, err := f.restore(); err != ErrVaultRestoreUncertain {
 		t.Fatal(err)
 	}
-	if p, err := f.next(); err != nil || p.Phase != string(VaultRebuildGrants) || len(f.posts) != 1 {
+	if p, err := f.again(); err != nil || p.Phase != VaultRecoveryBackup || len(f.posts) != 1 {
 		t.Fatal("rolled back portal sent the snapshot again or got stuck", p, err)
 	}
 }

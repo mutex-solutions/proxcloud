@@ -183,6 +183,9 @@ func (v *vaultProvider) withRevocation(ctx context.Context, saved vaultBindingRe
 	t := vaultTarget{saved.Namespace.ProjectID, saved.Namespace.ServiceID, o.Location, o.Region, o.Installation}
 	return v.access.WithVaultAccess(ctx, t.installation, t.service, t.location, t.region, func(c context.Context, in *platformlife.Installation, _ bool) error {
 		scope, _, err := v.appScope(c, t, o.Organization, in)
+		if err == vault.ErrConflict {
+			return err // closed for a review: its end is what the cleanup waits for
+		}
 		if err != nil || scope != saved {
 			return vault.ErrIdentity
 		}

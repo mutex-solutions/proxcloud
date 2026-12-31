@@ -4,8 +4,9 @@ An agreeing portal database and RustFS journal do not establish current access i
 both could have rolled back. The standard recovery boundary is operator-controlled
 isolation before making any changes to the recovery sets. Reopen only after
 surviving history has been verified and reconciled, or after all affected owners
-review and reissue access. This build restores a snapshot on a new disk but does
-not implement that final cutover.
+review and reissue access. The
+[recovery procedure](managed-vault-recovery-fence.md#restore-a-snapshot-on-a-new-disk)
+does this work.
 
 ## Independent online anchor
 
@@ -140,7 +141,7 @@ A newly issued login stays blocked until the final authorization checks and succ
 
 ## Interrupted removals
 
-Removing a project's Vault writes a `delete_namespace` entry with the generation of its namespace path. If the portal stops before the entry is committed, the region stays closed and the scheduled Vault maintenance pass resumes it in the same way. The entry only allows the deletion: the namespace is deleted afterwards, by the `vaultRemovals` job, while other projects keep working. The row in `vault_removals` keeps the path, the ID and the inventory of each removed namespace. A snapshot from before the removal can bring such a namespace back into OpenBao, but no project can reach it. Compare the restored namespaces with these rows before a cutover.
+Removing a project's Vault writes a `delete_namespace` entry with the generation of its namespace path. If the portal stops before the entry is committed, the region stays closed and the scheduled Vault maintenance pass resumes it in the same way. The entry only allows the deletion: the namespace is deleted afterwards, by the `vaultRemovals` job, while other projects keep working. The row in `vault_removals` keeps the path, the ID and the inventory of each removed namespace. A snapshot from before the removal can bring such a namespace back into OpenBao, but no project can reach it. A cutover does not delete it either: compare the restored namespaces with these rows if you need the space.
 
 The job logs `vault: removal not finished, retrying` when it cannot go on. `namespace not verified before its deletion` means that OpenBao does not have the recorded namespace, or has another one at its path. Nothing is deleted then. Find out why before you change any row.
 
@@ -149,7 +150,10 @@ The job logs `vault: removal not finished, retrying` when it cannot go on. `name
 The [recovery procedure](managed-vault-recovery-fence.md#restore-a-snapshot-on-a-new-disk)
 opens the case from the portal, which records it on this filesystem before it
 closes Vault in its own database. The recorded head survives a replaced portal
-database or bucket. No request can clear a case.
+database or bucket. Only the portal clears a case here, as the last check of a
+finished restore or of an
+[abandoned case](managed-vault-recovery-fence.md#abandon-a-case). This program
+cannot.
 
 **When you put back the portal database or the bucket, fence first.** A portal
 that starts from an older database does not know that it should be closed.

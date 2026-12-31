@@ -54,10 +54,12 @@ envelope (`pkg/httpx/response.go`):
 ### Managed Vault setup
 
 `GET /api/v1/project/{id}/vault?serviceId=…&location=…` returns `disabled`,
-`pending`, `ready`, `unavailable` or `removing`. Pending means setup was recorded
+`pending`, `ready`, `unavailable`, `review` or `removing`. Pending means setup was recorded
 but the namespace is not ready for secret or key operations. Unavailable means
 that the project has a Vault there but the operator has switched the location
-off: it can only be removed. It does not expose namespace details.
+off: it can only be removed. Review means that the operator has restored the
+location from a backup and that this project's access or data is not proven: data
+routes answer `409`, and it can only be removed. It does not expose namespace details.
 The overview does not create or configure a namespace.
 
 If `canEnable` is `true`, an eligible interactive customer may send `{}` to
@@ -3299,7 +3301,7 @@ configuration and recorded namespace before accepting the client leaf.
 
 ### Managed Vault recovery
 
-All three routes need an interactive operator with `admin:service:manage`,
+All four routes need an interactive operator with `admin:service:manage`,
 maintenance enabled, and an enrolled Vault. The steps and phases are in
 [Restore a snapshot on a new disk](managed-vault-recovery-fence.md#restore-a-snapshot-on-a-new-disk).
 
@@ -3312,6 +3314,8 @@ maintenance enabled, and an enrolled Vault. The steps and phases are in
 | `projects` | IDs of the projects with a namespace in this Vault. |
 | `phase`, `caseId`, `waiting` | The open case. `phase` is empty when there is none. |
 | `selected`, `closedAt` | The snapshot of the case and when Vault was closed. What was written between the two is lost. |
+| `review` | IDs of the projects that a restore left closed for a review. |
+| `last` | The case that ended last: `caseId`, `snapshot`, `closedAt`, `openedAt` and `abandoned`. |
 
 `POST /api/v1/admin/platform/installations/{id}/vault/recovery` opens a case and
 **closes Vault for every project**. It needs `rev`, `snapshot` (a `takenAt` as it
@@ -3320,13 +3324,20 @@ was returned), `kitChallenge` (the `challenge` in the recovery kit) and `confirm
 `journalUntouched` are optional and `false` by default.
 
 `POST /api/v1/admin/platform/installations/{id}/vault/recovery/continue` takes
-`caseId`. Send it again until `phase` says that the restore is over; at
-`target_ready` it starts the restore in the background.
+`caseId`. Send it again until `phase` is `finished`. At `target_ready` it starts
+the restore in the background, and at `taking_backup` the last snapshot, after
+which Vault opens.
 
-Both `POST`s answer `200` with `phase`, `caseId` and `waiting`, `400` for a
+`POST /api/v1/admin/platform/installations/{id}/vault/recovery/abandon` ends a case
+without a restore while the old voter still runs. It needs `caseId`, `confirm`
+(`ABANDON RECOVERY OF VAULT <installation ID>`), and `portalUntouched` and
+`journalUntouched`, both `true`. `phase` is `finished` when Vault is open again.
+
+The `POST`s answer `200` with `phase`, `caseId` and `waiting`, `400` for a
 missing or wrong field, `409` with the reason, and `503` when maintenance or the
 audit log is unavailable. The audit log records `VAULT_OPEN_RECOVERY`,
-`VAULT_CONTINUE_RECOVERY` and `VAULT_RESTORE`, never the challenge.
+`VAULT_CONTINUE_RECOVERY`, `VAULT_RESTORE`, `VAULT_CUTOVER` and
+`VAULT_ABANDON_RECOVERY`, never the challenge.
 
 ### Platform setup — `/api/v1/admin/setup`
 

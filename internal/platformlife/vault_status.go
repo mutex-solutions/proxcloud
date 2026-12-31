@@ -155,7 +155,7 @@ func (r *vaultJobRecord) siteStatus(in *Installation, now time.Time, enabled, an
 	s.Recovery = r.Recovery.Phase
 	switch {
 	case s.Recovery != "":
-		s.Phase, s.Next = vaultInRecovery, "A recovery case keeps this Vault closed. Go on with the recovery procedure; nothing here opens it again."
+		s.Phase, s.Next = vaultInRecovery, "A recovery case keeps this Vault closed. Go on with vault/recovery/continue until it is finished."
 	case r.closed():
 		s.Phase, s.Next = vaultJournalPending, "A change of the revocation journal is not confirmed. The maintenance job repeats it every 15 minutes; access stays closed until then."
 	case !enabled:

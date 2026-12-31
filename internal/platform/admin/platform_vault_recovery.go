@@ -18,6 +18,7 @@ type vaultRecovery interface {
 	VaultRecovery(context.Context, string) (platformlife.VaultRecoveryView, error)
 	BeginVaultRecovery(context.Context, string, platformlife.VaultRecoveryRequest, platformlife.VaultClaimCapacity) (platformlife.VaultInstallProgress, error)
 	ContinueVaultRecovery(ctx context.Context, id, caseID string) (platformlife.VaultInstallProgress, error)
+	AbandonVaultRecovery(ctx context.Context, id, caseID string) (platformlife.VaultInstallProgress, error)
 	RestoreVault(ctx context.Context, id, caseID string, begin func() error) (platformlife.VaultRecoveryAction, error)
 }
 
@@ -105,8 +106,14 @@ func (h *Handler) platformVaultRecover(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// platformVaultRecoverContinue takes the open case further. Once the target is
-// ready it starts the restore, which goes on after the answer.
+// vaultRecoveryLong are the two parts of a case that go on after the answer.
+var vaultRecoveryLong = map[string]struct{ audit, waiting string }{
+	platformlife.VaultRecoveryReady:  {"VAULT_RESTORE", "The empty voter on the new disk passed its checks. The restore starts now and goes on in the background: continue again to see how it ended. If the phase stays target_ready, the portal's log says why."},
+	platformlife.VaultRecoveryBackup: {"VAULT_CUTOVER", "Every project is settled. A snapshot of the restored Vault starts now and goes on in the background; Vault opens when it is verified. Continue again to see how it ended. If the phase stays taking_backup, read the recovery for the reason."},
+}
+
+// platformVaultRecoverContinue takes the open case further. It starts the restore
+// once the target is ready, and the last snapshot once the projects are settled.
 func (h *Handler) platformVaultRecoverContinue(w http.ResponseWriter, r *http.Request) {
 	rc := h.vaultRecoveryGate(w, r)
 	if rc == nil {
@@ -128,10 +135,38 @@ func (h *Handler) platformVaultRecoverContinue(w http.ResponseWriter, r *http.Re
 	meta := func() map[string]any { return map[string]any{"caseId": req.CaseID} }
 	continueVault(ctx, w, h.vaultRecoveryAudit(rc, "VAULT_CONTINUE_RECOVERY", id, meta()), func() (platformlife.VaultInstallProgress, error) {
 		p, err := h.vaultRecovery.ContinueVaultRecovery(ctx, id, req.CaseID)
-		if err == nil && p.Phase == platformlife.VaultRecoveryReady && p.Waiting == "" {
-			p.Waiting = "The empty voter on the new disk passed its checks. The restore starts now and goes on in the background: continue again to see how it ended. If the phase stays target_ready, the portal's log says why."
-			go restoreVault(context.WithoutCancel(r.Context()), h.vaultRecovery, h.vaultRecoveryAudit(rc, "VAULT_RESTORE", id, meta()), id, req.CaseID)
+		if long, ok := vaultRecoveryLong[p.Phase]; ok && err == nil && p.Waiting == "" {
+			p.Waiting = long.waiting
+			go restoreVault(context.WithoutCancel(r.Context()), h.vaultRecovery, h.vaultRecoveryAudit(rc, long.audit, id, meta()), id, req.CaseID)
 		}
+		return p, vaultRecoveryRefusal(err)
+	})
+}
+
+// platformVaultRecoverAbandon ends a case whose old voter was not stopped yet.
+func (h *Handler) platformVaultRecoverAbandon(w http.ResponseWriter, r *http.Request) {
+	rc := h.vaultRecoveryGate(w, r)
+	if rc == nil {
+		return
+	}
+	var req struct {
+		CaseID           string `json:"caseId"`
+		Confirm          string `json:"confirm"`
+		PortalUntouched  bool   `json:"portalUntouched"`
+		JournalUntouched bool   `json:"journalUntouched"`
+	}
+	if !decodeStrictLimited(w, r, &req, 2048) {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if req.CaseID == "" || req.Confirm != "ABANDON RECOVERY OF VAULT "+id || !req.PortalUntouched || !req.JournalUntouched {
+		httpx.Err(w, 400, 400, "caseId, confirm, portalUntouched and journalUntouched are required: confirm is ABANDON RECOVERY OF VAULT and the installation ID, and both flags must be true. If the portal database or the backup bucket was put back from a copy, continue the recovery instead")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	continueVault(ctx, w, h.vaultRecoveryAudit(rc, "VAULT_ABANDON_RECOVERY", id, map[string]any{"caseId": req.CaseID}), func() (platformlife.VaultInstallProgress, error) {
+		p, err := h.vaultRecovery.AbandonVaultRecovery(ctx, id, req.CaseID)
 		return p, vaultRecoveryRefusal(err)
 	})
 }
