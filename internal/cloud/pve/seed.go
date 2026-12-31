@@ -479,10 +479,7 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 	}
 	up, err := s.C.UploadISO(ctx, node, storage, name, iso)
 	if err != nil {
-		// Only a refusal of the POST proves no upload worker was started.
-		var ae *APIError
-		if errors.As(err, &ae) && (ae.Status == http.StatusUnauthorized || ae.Status == http.StatusForbidden ||
-			ae.Status == http.StatusBadRequest && len(ae.Errors) > 0) {
+		if seedRefused(err) {
 			err = errors.Join(err, s.SeedArtifacts.mutation(ctx, artifact, false))
 		}
 		return fmt.Errorf("pve seed: upload: %w", err)
@@ -501,16 +498,29 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 	if err != nil {
 		return err
 	}
-	existing, old := seedMediaOf(cfg)
-	if existing != "" && old == "" {
-		up, err := s.C.SetVMConfig(ctx, node, vmid, map[string]string{"digest": cfg.Str("digest")}, existing)
+	// The journal keeps the task of the write until its end is known, so that the sync can settle one that failed.
+	setConfig := func(params map[string]string, del ...string) error {
+		if err := s.SeedArtifacts.mutation(ctx, artifact, true); err != nil { // still ours after the wait before it
+			return err
+		}
+		up, err := s.C.SetVMConfig(ctx, node, vmid, params, del...)
+		if seedRefused(err) {
+			return errors.Join(err, s.SeedArtifacts.mutation(ctx, artifact, false))
+		}
 		if err == nil {
 			err = seedTaskID(up, node)
 		}
 		if err == nil {
+			err = s.SeedArtifacts.configStarted(ctx, artifact, up)
+		}
+		if err == nil {
 			err = s.C.WaitTask(ctx, up)
 		}
-		if err != nil {
+		return err
+	}
+	existing, old := seedMediaOf(cfg)
+	if existing != "" && old == "" {
+		if err := setConfig(map[string]string{"digest": cfg.Str("digest")}, existing); err != nil {
 			return fmt.Errorf("pve seed: drop cloud-init drive: %w", err)
 		}
 		cfg, slot, err = current(slot)
@@ -518,18 +528,8 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 			return err
 		}
 	}
-	if err := s.SeedArtifacts.mutation(ctx, artifact, true); err != nil { // still ours after the upload's wait
-		return err
-	}
-	up, err = s.C.SetVMConfig(ctx, node, vmid, map[string]string{slot: artifact.Volume + ",media=cdrom", "digest": cfg.Str("digest")})
-	if err == nil {
-		err = seedTaskID(up, node)
-	}
-	if err == nil {
-		err = s.C.WaitTask(ctx, up)
-	}
-	if err != nil {
-		return fmt.Errorf("pve seed: attach outcome needs reconciliation: %w", err)
+	if err := setConfig(map[string]string{slot: artifact.Volume + ",media=cdrom", "digest": cfg.Str("digest")}); err != nil {
+		return fmt.Errorf("pve seed: attach: %w", err)
 	}
 	cfg, err = s.C.GetVMConfig(ctx, node, vmid)
 	if err != nil || !seedMentions(map[string]any(cfg), name) {
@@ -544,6 +544,13 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 		s.dropUnattachedSeed(ctx, node, old)
 	}
 	return nil
+}
+
+// seedRefused: Proxmox refused the request itself, which proves that it started no task. Any other error does not.
+func seedRefused(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && (ae.Status == http.StatusUnauthorized || ae.Status == http.StatusForbidden ||
+		ae.Status == http.StatusBadRequest && len(ae.Errors) > 0)
 }
 
 var errNoSeedSlot = conflictf("The server has a disk on every slot its start-up data could go on. Move a disk from an ide or sata slot to a scsi slot in Proxmox first")
@@ -593,19 +600,22 @@ func (s *Service) SetSeedURL(ctx context.Context, node string, vmid int, uuid, s
 	return s.C.WaitTask(ctx, up)
 }
 
-// ReconcileSeedUploads lifts upload fences without changing any VM or stored CD.
+// ReconcileSeedUploads lifts the fences of interrupted uploads and attachments without changing any VM or stored CD, and
+// with them the claim that a dead holder of such a write left.
 // Without a recorded task (including older journal entries), there is no proof
-// the upload stopped. The regular cleanup proof and grace still apply.
+// the write stopped. The regular cleanup proof and grace still apply.
 func (s *Service) ReconcileSeedUploads(ctx context.Context) error {
 	if s.SeedArtifacts == nil {
 		return nil
 	}
 	var rows []SeedArtifact
-	filter := pgdoc.M{"serviceId": s.ServiceID, "mutationPending": true, "uploadTask": pgdoc.M{"$exists": true}}
+	filter := pgdoc.M{"serviceId": s.ServiceID, "mutationPending": true, "$or": []pgdoc.M{
+		{"uploadTask": pgdoc.M{"$exists": true}}, {"configTask": pgdoc.M{"$exists": true}},
+	}}
 	if err := s.SeedArtifacts.col.Find(ctx, filter, &rows); err != nil || len(rows) == 0 {
 		return err
 	}
-	return s.SeedArtifacts.Locked(ctx, s.ServiceID, func(ctx context.Context) error {
+	return s.SeedArtifacts.LockedRows(ctx, s.ServiceID, func(ctx context.Context) error {
 		var result error
 		for _, row := range rows {
 			if err := s.reconcileSeedUpload(ctx, row.Volume); err != nil {
@@ -618,14 +628,20 @@ func (s *Service) ReconcileSeedUploads(ctx context.Context) error {
 
 func (s *Service) reconcileSeedUpload(ctx context.Context, volume string) error {
 	a, err := s.SeedArtifacts.artifact(ctx, s.ServiceID, volume)
-	if err != nil || !a.MutationPending || seedUploadTaskID(a.UploadTask) != nil {
+	if err != nil || !a.MutationPending {
 		return err
+	}
+	task := a.UploadTask
+	if seedUploadTaskID(task) != nil {
+		if task = a.ConfigTask; seedTaskID(task, a.Node) != nil {
+			return nil
+		}
 	}
 	cluster, err := s.C.seedClusterIdentity(ctx, a.Node)
 	if err != nil || cluster != a.Cluster {
 		return err
 	}
-	st, err := s.C.TaskStatus(ctx, a.UploadTask)
+	st, err := s.C.TaskStatus(ctx, task)
 	if err != nil || st.Status != "stopped" || st.ExitStatus == "" {
 		return err
 	}
@@ -633,15 +649,16 @@ func (s *Service) reconcileSeedUpload(ctx context.Context, volume string) error 
 	if err != nil || vmid <= 0 {
 		return err
 	}
-	gone, err := s.seedUploadVMGone(ctx, a, vmid)
-	if err != nil || !gone {
+	settled, err := s.seedWriteSettled(ctx, a, vmid)
+	if err != nil || !settled {
 		return err
 	}
-	_, err = s.SeedArtifacts.col.SetByID(ctx, a.ID, pgdoc.M{"mutationPending": false}, []string{"uploadTask", "noRefsAt", "lastReason"})
-	return err
+	return s.SeedArtifacts.settle(ctx, a)
 }
 
-func (s *Service) seedUploadVMGone(ctx context.Context, a *SeedArtifact, vmid int) (bool, error) {
+// seedWriteSettled: the journaled task has stopped, and either the VM of the seed is gone or, after a config write, its
+// config names the CD neither in effect nor as a pending change.
+func (s *Service) seedWriteSettled(ctx context.Context, a *SeedArtifact, vmid int) (bool, error) {
 	// Unlike a filtered inventory, nextid checks the cluster-wide guest list.
 	if free, err := s.C.VMIDFree(ctx, vmid); err != nil || free {
 		return free, err
@@ -665,12 +682,20 @@ func (s *Service) seedUploadVMGone(ctx context.Context, a *SeedArtifact, vmid in
 		if r.VMID != vmid || r.Type != "qemu" || r.NodeDown || r.Lock != "" {
 			continue
 		}
-		cfg, err := c.GetVMConfig(ctx, r.Node, vmid)
-		if err != nil {
-			return false, err
+		_, name, _, _, _ := ownedSeedVolume(a.Volume)
+		// Both views: a pending change can hide a CD, or an identity, that the running VM still has.
+		for _, read := range []func(context.Context, string, int) (VMConfig, error){c.GetVMConfig, c.GetVMConfigCurrent} {
+			cfg, err := read(ctx, r.Node, vmid)
+			if err != nil {
+				return false, err
+			}
+			uuid := vmConfigUUID(cfg)
+			if cfg.Str("lock") != "" || uuid == "" ||
+				strings.EqualFold(uuid, a.VMUUID) && (a.ConfigTask == "" || seedMentions(map[string]any(cfg), name)) {
+				return false, nil
+			}
 		}
-		uuid := vmConfigUUID(cfg)
-		return cfg.Str("lock") == "" && uuid != "" && !strings.EqualFold(uuid, a.VMUUID), nil
+		return true, nil
 	}
 	return false, nil
 }

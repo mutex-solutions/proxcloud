@@ -2859,8 +2859,11 @@ one `POST /lb/v1/drain` on the existing authenticated gateway. It has the same c
 the controller (including its authority to PUT state), but neither a tenant kubeconfig nor a service-account token.
 The portal checks the deleting Machine's owner identity (name and UID), infrastructure reference and provider ID
 against the accepted drain. The Machine's IPv4 InternalIP must match the controller's cordoned Node and a reserved
-worker address. **If the drain PUT has not landed yet, it does not wait.** Nor does it wait when no Service selects
-that worker, a selected Service lacks a usable alternative, or an older controller supplies no hints. The wait
+worker address. If the DELETE comes before the controller's first drain report, the portal looks for that report
+within the same three seconds, as the controller collects changes for a second before it sends them. It does not look
+without a paired balancer in service, without a worker that every Service selecting it could do without, or when the controller's last report is
+over 40 seconds old. A worker that the controller never reports (no Service selects it, a selected Service lacks a
+usable alternative, or an older controller supplies no hints) delays the deletion by those three seconds. The wait
 uses only stored results, never calls the admitting API server or either appliance, and never initiates a reload.
 
 For up to three seconds it looks every 300 ms for an uninterrupted decision and the pair's acknowledgment.

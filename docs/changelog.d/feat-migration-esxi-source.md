@@ -1,6 +1,6 @@
 ### Added
 
-- **A building block for ESXi migration** (`internal/cloud/pve/esxisource.go`). The reader checks the VM's path,
-  BIOS UUID and ordered disks before reporting power. Tests replay inventory and metadata from a standalone ESXi host;
-  confirming power-off requires a 60-second gap between two matching reads. The portal does not call this reader yet.
-  File migrations are unchanged.
+- **Operators can read the VMs of an ESXi import source.** `GET /api/v1/admin/service/{id}/esxi-vms` lists them, and
+  `GET /api/v1/admin/service/{id}/esxi-vm` answers one VM's disks, firmware, network cards and last observed power. Both
+  only read. They refuse a storage that is not an ESXi source, a VM the source does not list and a source that is
+  unavailable ([ESXi import sources](../proxmox-permissions.md#esxi-import-sources)). File migrations are unchanged.

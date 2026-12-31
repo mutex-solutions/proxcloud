@@ -117,6 +117,24 @@ func TestLBDrainWaitBothAppliances(t *testing.T) {
 	}) || count != 2 {
 		t.Fatalf("did not wait for both: %d", count)
 	}
+	// The DELETE came before the PUT that names the worker: nothing yet, then
+	// the declaration, then both appliances.
+	early := *st
+	early.DrainTargets, early.DrainMembers, early.DrainEpoch = nil, nil, ""
+	count = 0
+	if !waitForDrain(ctx, id, time.Millisecond, func(ctx context.Context) (*lbgw.State, *loadBalancer) {
+		count++
+		lb.Cluster.DrainAck = ""
+		if count == 1 {
+			return &early, lb
+		}
+		if count == 3 {
+			lb.Cluster.DrainAck = ack
+		}
+		return read(ctx)
+	}) || count != 3 {
+		t.Fatalf("did not wait for the declaration and then both appliances: %d", count)
+	}
 	for _, mutate := range []func(*lbAppliance){func(a *lbAppliance) { a.LVSHash = "stale" }, func(a *lbAppliance) { a.HAProxyHash = "stale" }, func(a *lbAppliance) { a.ServerID = "301" }, func(a *lbAppliance) { a.Reason = "held" }} {
 		before := lb.Appliances[1]
 		mutate(&lb.Appliances[1])
@@ -149,7 +167,9 @@ func TestLBDrainWaitBothAppliances(t *testing.T) {
 	}
 	wrong := id
 	wrong.MachineUID = "other"
-	if waitForDrain(t.Context(), wrong, time.Millisecond, read) {
+	short, stop := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer stop()
+	if waitForDrain(short, wrong, time.Millisecond, read) {
 		t.Fatal("wrong machine accepted")
 	}
 	st.Services = append(st.Services, lbgw.Service{UID: "local", ExternalTrafficPolicy: "Local"})
@@ -196,6 +216,75 @@ func TestLBDrainDeadlineAndWithdrawal(t *testing.T) {
 		return next, lb
 	}) || reads != 1 {
 		t.Fatal("interrupted admission retried or confirmed")
+	}
+}
+
+func TestLBDrainWaitsForLateDeclaration(t *testing.T) {
+	declared := drainState(t)
+	id := declared.DrainTargets[0].DrainIdentity
+	early := func() *lbgw.State {
+		st := *declared
+		st.DrainTargets, st.DrainMembers, st.DrainEpoch = nil, nil, ""
+		return &st
+	}
+	pair := func() *loadBalancer {
+		return &loadBalancer{HA: true, Status: lbStatusActive, Cluster: &lbCluster{ID: declared.ID}, Appliances: []lbAppliance{{ServerID: "a"}, {ServerID: "b"}}}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*lbgw.State, *loadBalancer)
+	}{
+		{"no pair", func(_ *lbgw.State, lb *loadBalancer) { lb.HA = false }},
+		{"one appliance", func(_ *lbgw.State, lb *loadBalancer) { lb.Appliances = lb.Appliances[:1] }},
+		{"not in service", func(_ *lbgw.State, lb *loadBalancer) { lb.Status = lbStatusBuild }},
+		{"no Service", func(st *lbgw.State, _ *loadBalancer) { st.Services = nil }},
+		{"last worker", func(st *lbgw.State, _ *loadBalancer) { st.Nodes = st.Nodes[:1] }},
+		{"no Service on two workers", func(st *lbgw.State, _ *loadBalancer) {
+			svc, only := st.Services[0], []string{st.Nodes[0]}
+			svc.Nodes = &only
+			st.Services = []lbgw.Service{svc}
+		}},
+		{"silent controller", func(st *lbgw.State, _ *loadBalancer) {
+			old := time.Now().Add(-drainFresh - time.Second)
+			st.UpdatedAt = &old
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, lb, reads := early(), pair(), 0
+			tc.change(st, lb)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if waitForDrain(ctx, id, time.Millisecond, func(context.Context) (*lbgw.State, *loadBalancer) { reads++; return st, lb }) || reads != 1 {
+				t.Fatalf("waited with nothing to wait for: %d reads", reads)
+			}
+		})
+	}
+	// Declared late, then taken back: over at once, although the pair is there.
+	reads := 0
+	if waitForDrain(t.Context(), id, time.Millisecond, func(context.Context) (*lbgw.State, *loadBalancer) {
+		reads++
+		if reads == 2 {
+			return declared, pair()
+		}
+		return early(), pair()
+	}) || reads != 3 {
+		t.Fatalf("did not stop when the late declaration was withdrawn: %d reads", reads)
+	}
+	// One worker is the only one of a Service, but another can still be named: it keeps looking.
+	mixed := early()
+	both, only := mixed.Services[0], mixed.Services[0]
+	nodes, last := []string{"192.0.2.10", "192.0.2.11"}, []string{"192.0.2.11"}
+	both.Nodes, only.UID, only.Nodes = &nodes, "only", &last
+	mixed.Services = []lbgw.Service{both, only}
+	// Never declared, or a receipt that this decision did not earn: only the deadline ends it, unconfirmed.
+	for _, st := range []*lbgw.State{early(), mixed, declared} {
+		lb := pair()
+		lb.Cluster.DrainAck = "stale"
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		if waitForDrain(ctx, id, time.Millisecond, func(context.Context) (*lbgw.State, *loadBalancer) { return st, lb }) || ctx.Err() == nil {
+			t.Error("must time out unconfirmed")
+		}
+		cancel()
 	}
 }
 

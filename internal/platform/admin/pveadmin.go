@@ -677,6 +677,100 @@ func (h *Handler) esxiSetupScript(w http.ResponseWriter, r *http.Request) {
 	writeScript(w, script)
 }
 
+// esxiSource answers the client of the provider {id} for the query's node and store, once both are the provider's own: a
+// node that is online and an enabled ESXi store it can reach. It has written the refusal when ok is false.
+func (h *Handler) esxiSource(w http.ResponseWriter, r *http.Request, store string) (c *pve.Client, node string, ok bool) {
+	if !h.require(w, r, "admin:service:read") {
+		return nil, "", false
+	}
+	es, ok := h.loadServiceOr(w, r, chi.URLParam(r, "id"))
+	if !ok {
+		return nil, "", false
+	}
+	if !es.IsProxmox() || h.pveFor == nil {
+		httpx.WriteError(w, httpx.BadRequest("An ESXi source belongs to a Proxmox VE provider"))
+		return nil, "", false
+	}
+	ps, err := h.pveFor(es)
+	if err != nil {
+		httpx.WriteError(w, httpx.BadRequest("Proxmox connection failed: "+err.Error()))
+		return nil, "", false
+	}
+	node = r.URL.Query().Get("node")
+	nodes, err := ps.C.Nodes(r.Context())
+	if err != nil {
+		writeESXiError(w, err)
+		return nil, "", false
+	}
+	if !slices.ContainsFunc(nodes, func(n pve.Node) bool { return n.Node == node && n.Status == "online" }) {
+		httpx.WriteError(w, httpx.BadRequest("node must be an online node of this provider"))
+		return nil, "", false
+	}
+	stores, err := ps.C.ListStorage(r.Context())
+	if err != nil {
+		writeESXiError(w, err)
+		return nil, "", false
+	}
+	if !slices.ContainsFunc(stores, func(s pve.StorageDef) bool {
+		return s.Storage == store && s.Type == pve.TypeESXi && s.Disable == 0 &&
+			(s.Nodes == "" || slices.Contains(strings.Split(s.Nodes, ","), node))
+	}) {
+		httpx.WriteError(w, httpx.BadRequest("storage must be an enabled ESXi source on this node (docs/proxmox-permissions.md)"))
+		return nil, "", false
+	}
+	return ps.C, node, true
+}
+
+func writeESXiError(w http.ResponseWriter, err error) {
+	status, msg := http.StatusBadGateway, "Reading the ESXi source failed: "+err.Error()
+	if _, ok := errors.AsType[*pve.NotFoundError](err); ok {
+		status, msg = http.StatusNotFound, err.Error()
+	} else if _, ok := errors.AsType[*pve.ConflictError](err); ok { // the operator changes it in VMware
+		status, msg = http.StatusConflict, err.Error()
+	}
+	httpx.WriteError(w, httpx.NewError(status, status, msg))
+}
+
+// esxiVMs handles GET /service/{id}/esxi-vms?node=&storage=: the VMs an attached ESXi source lists.
+func (h *Handler) esxiVMs(w http.ResponseWriter, r *http.Request) {
+	store := r.URL.Query().Get("storage")
+	c, node, ok := h.esxiSource(w, r, store)
+	if !ok {
+		return
+	}
+	vms, err := c.ListESXiVMs(r.Context(), node, store)
+	if err != nil {
+		writeESXiError(w, err)
+		return
+	}
+	httpx.OK(w, vms)
+}
+
+// esxiVM handles GET /service/{id}/esxi-vm?node=&volume=: the hardware of one VM and the power Proxmox last saw.
+// volume is a volid of the list, never a display name.
+func (h *Handler) esxiVM(w http.ResponseWriter, r *http.Request) {
+	volume := r.URL.Query().Get("volume")
+	store, _, _ := strings.Cut(volume, ":")
+	c, node, ok := h.esxiSource(w, r, store)
+	if !ok {
+		return
+	}
+	vm, err := c.ReadESXiVM(r.Context(), node, volume)
+	if err != nil {
+		writeESXiError(w, err)
+		return
+	}
+	power := "off"
+	if vm.Power() == pve.ESXiOn {
+		power = "on"
+	}
+	httpx.OK(w, struct {
+		pve.ESXiVM
+		ObservedPower string    `json:"observedPower"`
+		ReadAt        time.Time `json:"readAt"`
+	}{vm, power, time.Now().UTC()})
+}
+
 func writeScript(w http.ResponseWriter, script string) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")

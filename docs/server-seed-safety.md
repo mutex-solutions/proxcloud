@@ -24,8 +24,13 @@ Every delete or empty-CD fallback goes through one gate:
    succeeds, the portal records the ISO's size and `ctime`. It checks the size against the uploaded bytes
    and verifies and records SHA-256 if the store lists it. Each scan must match this original evidence.
    Missing evidence or a different file at the same path requires operator inspection, not a new grace period.
-2. No uncertain upload/attach/delete task. Journal `mutationPending=true` is committed before mutation;
-   a timeout or process crash remains operator-reconciliation work, not a timer-based delete.
+2. No uncertain upload/attach/delete task. Journal `mutationPending=true` is committed before mutation, and the
+   task Proxmox answers with is recorded for an upload and for a write to the VM's config. A request that Proxmox
+   refuses (401, 403, or 400 with parameter errors) started no task and ends the fence at once. Sync ends the fence
+   of a recorded task that has stopped once the original VM is proven gone, or, for a config write, once the unlocked
+   VM's config names the CD neither in effect nor as a pending change. This only lets the next seed of that VMID go on: the ISO stays until the other
+   conditions here hold. An answer that was lost, without a task, remains operator-reconciliation work, not a
+   timer-based delete.
 3. Same site and storage definition as at creation. A named cluster must still have quorum and the same
    name, members and addresses. A standalone node has no cluster row. Both `/cluster/status` and `/nodes`
    must show just the original node online. Its name, address and Proxmox root CA fingerprint must match.
@@ -58,7 +63,9 @@ CDs and records the results, not while it scans or records evidence before remov
 connection dies before the claim commits, the pass stops. After commit, the claim prevents a second
 holder entering, and cleanup can still record completed removals and remove their source rows.
 A crashed writer or failed claim release blocks later operations until operator task reconciliation;
-no lease expiry guesses safety. Any unknown seed task also blocks other artifacts/generations of that VMID.
+no lease expiry guesses safety. One case ends by itself: the journal names the claim of each write, so when sync
+ends the fence of a recorded task (gate 2), it removes the claim that began it in the same transaction. A holder
+that still runs then starts no further write. The claim of a server rebuild stays for the rebuild's next run. Any unknown seed task also blocks other artifacts/generations of that VMID.
 Backup and restore commit a `pveSeedRecoveryPin` under this lock **before dispatch**. A pin retains all
 seed generations for that VMID on that provider, including after DELETE_BACKUP or VMID reuse. Other VMs'
 CDs are still checked against every live guest and snapshot. Do not share a seed CD between VMs: an archive

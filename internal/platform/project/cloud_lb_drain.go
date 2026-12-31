@@ -150,7 +150,7 @@ func (h *Handler) LBDrainWait(ctx context.Context, cred *lbgw.Credential, id lbg
 	ext := lbClusterExternalID(cred.ID)
 	return waitForDrain(ctx, id, 300*time.Millisecond, func(ctx context.Context) (*lbgw.State, *loadBalancer) {
 		st, err := h.lbGW.State(ctx, cred.ID)
-		if err != nil || st == nil || st.ID != cred.ID || len(st.DrainTargets) == 0 {
+		if err != nil || st == nil || st.ID != cred.ID {
 			return nil, nil
 		}
 		row, err := h.cloud.FindByServiceIDAndExternalID(ctx, cred.ComputeServiceID, ext)
@@ -161,7 +161,7 @@ func (h *Handler) LBDrainWait(ctx context.Context, cred *lbgw.Credential, id lbg
 		if err != nil || lb.Cluster == nil || lb.Cluster.ID != cred.ID || lb.ID != strings.TrimPrefix(ext, "lb-") || lb.NetworkRef != cred.NetworkID {
 			return nil, nil
 		}
-		if lb.Cluster.DrainAck != "" {
+		if lb.Cluster.DrainAck != "" && lbDrainTarget(st, id) >= 0 {
 			// A withdrawal can race the two reads. Only accept a receipt bracketed
 			// by the same decision. Never hold the room lock in admission.
 			latest, err := h.lbGW.State(ctx, cred.ID)
@@ -173,27 +173,51 @@ func (h *Handler) LBDrainWait(ctx context.Context, cred *lbgw.Credential, id lbg
 	})
 }
 
+// lbDrainPossible says whether a later PUT of the same Services and workers could declare any drain (lbDrainSelected).
+func lbDrainPossible(st *lbgw.State) bool {
+	return slices.ContainsFunc(st.Nodes, func(addr string) bool {
+		without := *st
+		without.DrainMembers = map[string][]string{}
+		for _, svc := range st.Services {
+			without.DrainMembers[svc.UID] = slices.DeleteFunc(slices.Clone(st.Nodes), func(ip string) bool {
+				return ip == addr || svc.Nodes != nil && !slices.Contains(*svc.Nodes, ip)
+			})
+		}
+		return lbDrainSelected(&without, addr)
+	})
+}
+
+func lbDrainTarget(st *lbgw.State, id lbgw.DrainIdentity) int {
+	return slices.IndexFunc(st.DrainTargets, func(d lbgw.DrainTarget) bool { return d.DrainIdentity == id })
+}
+
+// waitForDrain returns once the pair confirmed the removal, or when it cannot. The DELETE can come before the
+// controller's PUT that names the worker (cmd/lb-controller waits a second for more changes), so a pair in service
+// with a recent state is given the rest of the caller's time to name it. A decision once seen must stay as it was.
 func waitForDrain(ctx context.Context, id lbgw.DrainIdentity, interval time.Duration, read func(context.Context) (*lbgw.State, *loadBalancer)) bool {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	var digest string
 	for ctx.Err() == nil {
 		st, lb := read(ctx)
-		if st == nil || lb == nil || lb.Cluster == nil || st.DrainEpoch == "" || st.UpdatedAt == nil || time.Since(*st.UpdatedAt) < 0 || time.Since(*st.UpdatedAt) > drainFresh ||
+		if st == nil || lb == nil || lb.Cluster == nil || st.UpdatedAt == nil || time.Since(*st.UpdatedAt) < 0 || time.Since(*st.UpdatedAt) > drainFresh ||
 			!lb.HA || len(lb.Appliances) != 2 || lb.Appliances[0].ServerID == lb.Appliances[1].ServerID || lb.Replacing != "" {
 			return false
 		}
-		i := slices.IndexFunc(st.DrainTargets, func(d lbgw.DrainTarget) bool { return d.DrainIdentity == id })
-		if i < 0 || !lbDrainSelected(st, st.DrainTargets[i].Address) {
-			return false
-		}
-		if next := lbStateDigest(st); digest != "" && next != digest {
-			return false // the decision was withdrawn or superseded
-		} else {
-			digest = next
-		}
-		if ack := lb.Cluster.DrainAck; ack != "" && ack == lbDrainReceipt(lb, st) {
-			return lbDrainPools(lb, st, st.DrainTargets[i].Address) && ctx.Err() == nil
+		if i := lbDrainTarget(st, id); i >= 0 {
+			if st.DrainEpoch == "" || !lbDrainSelected(st, st.DrainTargets[i].Address) {
+				return false
+			}
+			if next := lbStateDigest(st); digest != "" && next != digest {
+				return false // the decision was superseded
+			} else {
+				digest = next
+			}
+			if ack := lb.Cluster.DrainAck; ack != "" && ack == lbDrainReceipt(lb, st) {
+				return lbDrainPools(lb, st, st.DrainTargets[i].Address) && ctx.Err() == nil
+			}
+		} else if digest != "" || !lbDrainPossible(st) || (lb.Status != lbStatusActive && lb.Status != lbStatusDegraded) {
+			return false // withdrawn, or nothing that a later PUT could take the worker out of
 		}
 		select {
 		case <-ctx.Done():

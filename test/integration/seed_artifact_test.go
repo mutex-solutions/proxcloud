@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -777,7 +778,7 @@ func TestSeedLockConnectionLossKeepsDurableFence(t *testing.T) {
 }
 
 func TestSeedAttachWriteAheadCrashBoundaries(t *testing.T) {
-	for _, failAt := range []string{"success", "upload-refused", "attach", "upload-null", "attach-null", "other-vm", "disk-in-slot", "disk-in-each-slot", "only-the-cloud-init-slot", "disk-in-freed-slot"} {
+	for _, failAt := range []string{"success", "upload-refused", "attach-refused", "attach-500", "upload-null", "attach-null", "other-vm", "disk-in-slot", "disk-in-each-slot", "only-the-cloud-init-slot", "disk-in-freed-slot"} {
 		t.Run(failAt, func(t *testing.T) {
 			ctx := context.Background()
 			db := freshPG(t)
@@ -842,8 +843,12 @@ func TestSeedAttachWriteAheadCrashBoundaries(t *testing.T) {
 				if err := db.C("pveSeedArtifact").Find(ctx, pgdoc.M{"seedId": "source"}, &rows); err != nil || len(rows) != 1 || !rows[0].MutationPending {
 					t.Error("attach before durable journal")
 				}
-				if failAt == "attach" {
+				if failAt == "attach-refused" {
 					http.Error(w, "refused", 403)
+					return
+				}
+				if failAt == "attach-500" {
+					http.Error(w, "no answer from the worker", 500)
 					return
 				}
 				if failAt == "attach-null" {
@@ -894,7 +899,7 @@ func TestSeedAttachWriteAheadCrashBoundaries(t *testing.T) {
 				if rows[0].State != "attached" || rows[0].MutationPending {
 					t.Fatal("successful task not committed")
 				}
-			} else if rows[0].MutationPending != (failAt != "upload-refused" && failAt != "other-vm" && failAt != "disk-in-each-slot") {
+			} else if rows[0].MutationPending != (failAt != "upload-refused" && failAt != "attach-refused" && failAt != "other-vm" && failAt != "disk-in-each-slot") {
 				t.Fatal("an uncertain mutation, and only that, must require reconciliation")
 			}
 		})
@@ -1095,6 +1100,167 @@ func TestReconcileInterruptedSeedUpload(t *testing.T) {
 			}
 			if pending, err := svc.SeedArtifacts.ServerMutationUnknown(ctx, "svc", "7"); err != nil || pending == tc.wantClear {
 				t.Fatalf("after sync: pending=%v, want %v, err=%v", pending, !tc.wantClear, err)
+			}
+		})
+	}
+}
+
+// The sync ends the fence of a config write that failed or whose wait was cut, on the task's own end and the VM's config.
+// It never touches the ISO: any request but the ones below fails the test.
+func TestReconcileInterruptedSeedAttachment(t *testing.T) {
+	for _, tc := range []struct {
+		name, uuid, lock              string // of the VM the number holds at the sync, "" = none
+		effectiveUUID                 string // while its pending change of the identity is uuid
+		landed                        string // the views of the config that name the CD
+		owner                         string // of the claim: a durable operation's stays its own
+		drop, running, lost           bool
+		alive                         bool // the holder still runs, without its lock
+		wantClear                     bool
+		configStatus, effectiveStatus int
+	}{
+		{name: "failed, VM gone", wantClear: true},
+		{name: "failed, number reused", uuid: "theirs", wantClear: true},
+		{name: "failed, CD not in the config", uuid: "ours", wantClear: true},
+		{name: "failed drop of the old drive", drop: true, uuid: "ours", wantClear: true},
+		{name: "CD in the config", uuid: "ours", landed: "pending effective"},
+		{name: "CD attached, its removal pending", uuid: "ours", landed: "effective"},
+		{name: "CD pending", uuid: "ours", landed: "pending"},
+		{name: "new identity pending", uuid: "theirs", effectiveUUID: "ours", landed: "effective"},
+		{name: "effective config unreadable", uuid: "ours", effectiveStatus: http.StatusInternalServerError},
+		{name: "holder without its lock", uuid: "ours", drop: true, alive: true, wantClear: true},
+		{name: "durable operation", owner: "rebuild:1", wantClear: true},
+		{name: "VM locked", uuid: "ours", lock: "backup"},
+		{name: "config unreadable", uuid: "ours", configStatus: http.StatusInternalServerError},
+		{name: "still running", running: true},
+		{name: "reply lost", lost: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			db := freshPG(t)
+			var syncing atomic.Bool
+			var volume string
+			var svc *pve.Service
+			const upload, config = "UPID:n1:0:0:0:imgcopy::t:", "UPID:n1:0:0:0:qmconfig:7:t:"
+			reply := func(w http.ResponseWriter, v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api2/json/cluster/status", func(w http.ResponseWriter, r *http.Request) {
+				reply(w, []map[string]any{{"type": "cluster", "name": "test", "quorate": 1}, {"type": "node", "name": "n1", "nodeid": 1, "ip": "192.0.2.10"}})
+			})
+			mux.HandleFunc("GET /api2/json/storage", func(w http.ResponseWriter, r *http.Request) {
+				reply(w, []map[string]any{{"storage": "iso", "type": "dir", "path": "/test"}})
+			})
+			mux.HandleFunc("GET /api2/json/nodes/n1/storage/iso/content", func(w http.ResponseWriter, r *http.Request) { reply(w, []any{}) })
+			mux.HandleFunc("GET /api2/json/cluster/nextid", func(w http.ResponseWriter, r *http.Request) {
+				if tc.uuid == "" {
+					reply(w, "7")
+					return
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"errors":{"vmid":"VM 7 already exists"}}`)
+			})
+			mux.HandleFunc("GET /api2/json/cluster/resources", func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("type") == "node" {
+					reply(w, []pve.ClusterResource{{Type: "node", Node: "n1", Status: "online"}})
+					return
+				}
+				reply(w, []pve.ClusterResource{{Type: "qemu", VMID: 7, Node: "n1"}})
+			})
+			mux.HandleFunc("GET /api2/json/nodes/n1/qemu/7/config", func(w http.ResponseWriter, r *http.Request) {
+				if !syncing.Load() {
+					cfg := pve.VMConfig{"digest": "d", "smbios1": "uuid=ours"}
+					if tc.drop {
+						cfg["ide2"] = "local:vm-7-cloudinit,media=cdrom"
+					}
+					reply(w, cfg)
+					return
+				}
+				view, status, uuid := "pending", tc.configStatus, tc.uuid
+				if r.URL.Query().Get("current") == "1" {
+					view, status, uuid = "effective", tc.effectiveStatus, cmp.Or(tc.effectiveUUID, tc.uuid)
+				}
+				if status != 0 {
+					http.Error(w, "unreadable", status)
+					return
+				}
+				cfg := pve.VMConfig{"smbios1": "uuid=" + uuid, "lock": tc.lock}
+				if strings.Contains(tc.landed, view) {
+					cfg["ide2"] = volume + ",media=cdrom"
+				}
+				reply(w, cfg)
+			})
+			mux.HandleFunc("POST /api2/json/nodes/n1/qemu/7/config", func(w http.ResponseWriter, r *http.Request) {
+				if (r.FormValue("delete") != "") != tc.drop {
+					t.Error("not the write of this case")
+				}
+				if tc.lost {
+					reply(w, nil)
+					return
+				}
+				reply(w, config)
+			})
+			mux.HandleFunc("POST /api2/json/nodes/n1/storage/iso/upload", func(w http.ResponseWriter, r *http.Request) { reply(w, upload) })
+			mux.HandleFunc("GET /api2/json/nodes/n1/tasks/"+upload+"/status", func(w http.ResponseWriter, r *http.Request) {
+				reply(w, pve.TaskStatus{Status: "stopped", ExitStatus: "OK"})
+			})
+			mux.HandleFunc("GET /api2/json/nodes/n1/tasks/"+config+"/status", func(w http.ResponseWriter, r *http.Request) {
+				if syncing.Load() && tc.running {
+					reply(w, pve.TaskStatus{Status: "running"})
+					return
+				}
+				if tc.alive {
+					if syncing.CompareAndSwap(false, true) { // the drive is dropped; the next write of the holder is the CD's
+						if _, err := db.Pool.Exec(ctx, `SELECT pg_terminate_backend(a.pid) FROM pg_stat_activity a JOIN pg_locks l ON a.pid=l.pid WHERE a.datname=current_database() AND a.pid<>pg_backend_pid() AND l.locktype='advisory' AND l.granted`); err != nil {
+							t.Error(err)
+						}
+						if err := svc.ReconcileSeedUploads(ctx); err != nil {
+							t.Error(err)
+						}
+					}
+					reply(w, pve.TaskStatus{Status: "stopped", ExitStatus: "OK"})
+					return
+				}
+				reply(w, pve.TaskStatus{Status: "stopped", ExitStatus: "unable to open file"})
+			})
+			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("unexpected API request: %s %s", r.Method, r.URL.Path)
+				http.NotFound(w, r)
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+			var err error
+			svc, err = pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "t", Secret: "s"}, "svc", "pc-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc.SeedArtifacts = pve.NewSeedArtifactRepo(db)
+			volume, err = svc.AttachSeedISO(ctx, "n1", 7, "iso", pve.Seed{MetaData: "instance-id: test"}, pve.SeedArtifact{SeedID: "source", VMUUID: "ours"})
+			if err == nil {
+				t.Fatal("the attachment unexpectedly finished")
+			}
+			if pending, err := svc.SeedArtifacts.ServerMutationUnknown(ctx, "svc", "7"); err != nil || pending == tc.alive {
+				t.Fatalf("before the sync: pending=%v, err=%v", pending, err)
+			}
+			if !tc.alive { // a holder that died there leaves its claim too
+				rows, err := svc.SeedArtifacts.ForSeed(ctx, "svc", "source")
+				if err != nil || len(rows) != 1 || rows[0].Claim == "" {
+					t.Fatalf("the journal does not name the claim: %+v, %v", rows, err)
+				}
+				mustInsert(t, db, "pveSeedOperation", pgdoc.M{"_id": "svc", "serviceId": "svc", "claim": rows[0].Claim, "owner": tc.owner})
+			}
+			syncing.Store(true)
+			if err := svc.ReconcileSeedUploads(ctx); (err != nil) != (tc.configStatus+tc.effectiveStatus != 0) {
+				t.Fatal(err)
+			}
+			free := svc.SeedArtifacts.Locked(ctx, "svc", func(context.Context) error { return nil })
+			if tc.wantClear && tc.owner == "" && free != nil || (!tc.wantClear || tc.owner != "") && !errors.Is(free, pve.ErrSeedOperationPending) {
+				t.Fatalf("the next seed write of the provider: %v", free)
+			}
+			if pending, err := svc.SeedArtifacts.ServerMutationUnknown(ctx, "svc", "7"); err != nil || pending == tc.wantClear {
+				t.Fatalf("after the sync: pending=%v, want %v, err=%v", pending, !tc.wantClear, err)
+			}
+			rows, err := svc.SeedArtifacts.ForSeed(ctx, "svc", "source")
+			if err != nil || len(rows) != 1 || rows[0].State != "uploaded" || (rows[0].ConfigTask == "") != (tc.wantClear || tc.lost) {
+				t.Fatalf("journal after the sync: %+v, %v", rows, err)
 			}
 		})
 	}

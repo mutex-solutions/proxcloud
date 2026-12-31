@@ -47,6 +47,10 @@ type SeedArtifact struct {
 	VMUUID string `json:"vmUuid,omitempty"`
 	// Only set while waiting for the original upload, never during attach or cleanup.
 	UploadTask UPID `json:"uploadTask,omitempty"`
+	// The last write to the VM's config for this CD, while its end is not recorded.
+	ConfigTask UPID `json:"configTask,omitempty"`
+	// The seed operation that the pending write belongs to: settle ends it together with that write.
+	Claim string `json:"claim,omitempty"`
 	// The file observed when the upload task completed, not just its reusable path.
 	ISOSize   int64  `json:"isoSize,omitempty"`
 	ISOCTime  int64  `json:"isoCTime,omitempty"`
@@ -302,10 +306,17 @@ func (r *SeedArtifactRepo) deferRemoval(ctx context.Context, a *SeedArtifact, re
 }
 
 // mutation records that a write to Proxmox is about to begin, or that its end is known. None begins under a claim
-// that another run took over (LockedBy).
+// that another run took over (LockedBy). The task of an earlier write goes with it: it says nothing about this one.
 func (r *SeedArtifactRepo) mutation(ctx context.Context, a *SeedArtifact, pending bool) error {
+	set, unset := pgdoc.M{"mutationPending": pending}, []string{"uploadTask", "configTask"}
+	claim := ctx.Value(seedClaimKey{})
+	if pending && claim != nil {
+		set["claim"] = claim
+	} else {
+		unset = append(unset, "claim")
+	}
 	return r.db.WithTx(ctx, func(ctx context.Context) error {
-		if claim := ctx.Value(seedClaimKey{}); pending && claim != nil {
+		if pending && claim != nil {
 			if err := r.db.LockXact(ctx, "pve-seed-claim:"+a.ServiceID); err != nil {
 				return err
 			}
@@ -317,7 +328,33 @@ func (r *SeedArtifactRepo) mutation(ctx context.Context, a *SeedArtifact, pendin
 				return fmt.Errorf("seed operation claim changed")
 			}
 		}
-		_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"mutationPending": pending}, nil)
+		_, err := r.col.SetByID(ctx, a.ID, set, unset)
+		return err
+	})
+}
+
+// settle records that the write a names is over, which the caller proved, and ends the claim of the operation that began
+// it. A holder that still runs without its lock begins no write from then on (mutation); one that began another write
+// since the proof keeps both. A durable operation (LockedBy) keeps its claim, which its next run takes over.
+func (r *SeedArtifactRepo) settle(ctx context.Context, a *SeedArtifact) error {
+	if err := r.operations.Ensure(ctx); err != nil {
+		return err
+	}
+	return r.db.WithTx(ctx, func(ctx context.Context) error {
+		if err := r.db.LockXact(ctx, "pve-seed-claim:"+a.ServiceID); err != nil {
+			return err
+		}
+		var now SeedArtifact
+		if found, err := r.col.Get(ctx, a.ID, &now); err != nil || !found || !now.MutationPending ||
+			now.UploadTask != a.UploadTask || now.ConfigTask != a.ConfigTask || now.Claim != a.Claim {
+			return err
+		}
+		if a.Claim != "" {
+			if _, err := r.operations.DeleteMany(ctx, pgdoc.M{"serviceId": a.ServiceID, "claim": a.Claim, "owner": ""}); err != nil {
+				return err
+			}
+		}
+		_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"mutationPending": false}, []string{"uploadTask", "configTask", "claim", "noRefsAt", "lastReason"})
 		return err
 	})
 }
@@ -356,6 +393,11 @@ func (r *SeedArtifactRepo) uploadStarted(ctx context.Context, a *SeedArtifact, u
 	return err
 }
 
+func (r *SeedArtifactRepo) configStarted(ctx context.Context, a *SeedArtifact, up UPID) error {
+	_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"configTask": up}, nil)
+	return err
+}
+
 // Record what the store can verify later. Failure to list the upload costs cleanup
 // authority, not a working create or rebuild. Never adopt a file on a later scan.
 func (r *SeedArtifactRepo) uploaded(ctx context.Context, c *Client, a *SeedArtifact, store string, iso []byte) error {
@@ -373,7 +415,7 @@ func (r *SeedArtifactRepo) uploaded(ctx context.Context, c *Client, a *SeedArtif
 }
 
 func (r *SeedArtifactRepo) Attached(ctx context.Context, a *SeedArtifact) error {
-	_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"mutationPending": false, "state": "attached", "vmUuid": a.VMUUID, "lastReason": "", "noRefsAt": nil}, nil)
+	_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"mutationPending": false, "state": "attached", "vmUuid": a.VMUUID, "lastReason": "", "noRefsAt": nil}, []string{"configTask", "claim"})
 	return err
 }
 
@@ -433,7 +475,7 @@ func (r *SeedArtifactRepo) Report(ctx context.Context, service string) (map[stri
 			emptied++
 		default:
 			// Internal evidence, not part of the operator response.
-			a.VMUUID, a.UploadTask, a.ISOSize, a.ISOCTime, a.ISOSHA256 = "", "", 0, 0, ""
+			a.VMUUID, a.UploadTask, a.ConfigTask, a.Claim, a.ISOSize, a.ISOCTime, a.ISOSHA256 = "", "", "", "", 0, 0, ""
 			pending = append(pending, a)
 		}
 	}

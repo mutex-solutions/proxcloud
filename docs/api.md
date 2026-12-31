@@ -1757,6 +1757,18 @@ storage ID, host and user. The script asks for the ID on the node and refuses to
 remove a source used by a local VM. Never send a password. The endpoint rejects
 extra or repeated parameters and request bodies.
 
+ESXi source inventory (`admin:service:read`, a Proxmox provider). Both calls only read.
+`GET /api/v1/admin/service/{id}/esxi-vms?node=<node>&storage=<ESXi storage>` answers the VMs the source lists:
+`[{"volid": "vm-source:ha-datacenter/store1/web/web.vmx", "name": "web"}]`.
+`GET /api/v1/admin/service/{id}/esxi-vm?node=<node>&volume=<volid>` answers one of them; pass its `volid` as the
+list gave it, percent-encoded. The answer has `volid`, `name`, `uuid`, `firmware` (`bios` or `uefi`), `osType`,
+`scsiHw`, `vcpus`, `memoryMiB`, `disks` (`volid`, `size` in bytes, in boot order), `nics` by slot (`model`,
+`macaddr`), the `warnings` of Proxmox, `observedPower` (`on`, also for a suspended VM, or `off`) and `readAt`.
+`observedPower` is not a lock: Proxmox reads the power state again only after about 30 seconds, and the VM can start
+at any time. `400`: the node is not an online node of the provider, or the storage is not an enabled ESXi source
+there. `404`: the source does not list that `volid`. `409`: the VM has to change in VMware first (snapshots, no BIOS
+UUID). `502`: Proxmox or the source cannot be read; an unavailable source is never an empty list.
+
 Quota usage: `GET /api/v1/project/{id}/quota-usage` answers the limits that apply to the project (`limits`) and,
 for a Proxmox project, what is in use against them: `compute` (`instances`, `cores`, `ramMb`), `storage`
 (`gigabytes`) and `network`. Each figure is `{used, reserved, limit}`, with a negative `limit` for none. `reserved`

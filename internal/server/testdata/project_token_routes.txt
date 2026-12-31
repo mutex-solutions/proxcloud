@@ -277,6 +277,8 @@
 /api/v1/admin/service/{id}/db-clusters GET
 /api/v1/admin/service/{id}/db-clusters/bump-chart POST
 /api/v1/admin/service/{id}/db-clusters/{clusterId}/bump-chart POST
+/api/v1/admin/service/{id}/esxi-vm GET
+/api/v1/admin/service/{id}/esxi-vms GET
 /api/v1/admin/service/{id}/features PUT=set_provider_features
 /api/v1/admin/service/{id}/firewall-size GET
 /api/v1/admin/service/{id}/gpu-info GET=get_gpu_capacity

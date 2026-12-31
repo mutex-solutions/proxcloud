@@ -44,11 +44,23 @@ type ESXiWarning struct {
 
 type ESXiVM struct {
 	ESXiEntry
-	UUID, Firmware, OSType, SCSIHW string
-	VCPUs, MemoryMiB               int
-	Disks                          []ESXiDisk
-	NICs                           map[string]ESXiNIC
-	Warnings                       []ESXiWarning
+	UUID      string             `json:"uuid"`
+	Firmware  string             `json:"firmware"` // "bios" | "uefi"
+	OSType    string             `json:"osType"`
+	SCSIHW    string             `json:"scsiHw"`
+	VCPUs     int                `json:"vcpus"`
+	MemoryMiB int                `json:"memoryMiB"`
+	Disks     []ESXiDisk         `json:"disks"`
+	NICs      map[string]ESXiNIC `json:"nics"`
+	Warnings  []ESXiWarning      `json:"warnings"`
+}
+
+// Power is what the metadata said about the guest. It is an observation, not a lock: the VM can start right after it.
+func (v ESXiVM) Power() ESXiPower {
+	if slices.ContainsFunc(v.Warnings, func(w ESXiWarning) bool { return w.Type == "guest-is-running" }) {
+		return ESXiOn
+	}
+	return ESXiOff
 }
 
 // Seen binds a confirmation to this VM and its ordered disks, not the power
@@ -125,7 +137,7 @@ func (c *Client) ReadESXiVM(ctx context.Context, node, volume string) (ESXiVM, e
 	}
 	i := slices.IndexFunc(entries, func(e ESXiEntry) bool { return e.Volume == volume })
 	if i < 0 {
-		return ESXiVM{}, errors.New("ESXi VM is not listed")
+		return ESXiVM{}, &NotFoundError{Msg: "ESXi VM is not listed"}
 	}
 	var meta struct {
 		Type     string                     `json:"type"`
@@ -150,7 +162,7 @@ func (c *Client) ReadESXiVM(ctx context.Context, node, volume string) (ESXiVM, e
 	cfg := meta.Args
 	biosUUID := vmConfigUUID(cfg)
 	if biosUUID == "" {
-		return ESXiVM{}, errors.New("ESXi VM has no BIOS UUID; start it once in VMware, then shut it down before import")
+		return ESXiVM{}, conflictf("ESXi VM has no BIOS UUID; start it once in VMware, then shut it down before import")
 	}
 	id, err := uuid.Parse(biosUUID)
 	if err != nil || id == uuid.Nil {
@@ -216,7 +228,7 @@ func esxiDisks(store string, cfg VMConfig, disks map[string]json.RawMessage) ([]
 			return nil, fmt.Errorf("missing or invalid ESXi disk or size at %s", slot)
 		}
 		if esxiSnapshot.MatchString(d.Volume) {
-			return nil, errors.New("consolidate the VM's snapshots in VMware before import")
+			return nil, conflictf("consolidate the VM's snapshots in VMware before import")
 		}
 		if slices.ContainsFunc(out, func(prev ESXiDisk) bool { return d.Volume == prev.Volume }) {
 			return nil, errors.New("duplicate ESXi disk")
@@ -242,11 +254,6 @@ func (c *Client) ReadESXiPower(ctx context.Context, node string, recorded ESXiVM
 	if vm.Seen() != r.Seen {
 		return r, errors.New("ESXi VM or disk list changed")
 	}
-	r.Power = ESXiOff
-	for _, w := range vm.Warnings {
-		if w.Type == "guest-is-running" {
-			r.Power = ESXiOn
-		}
-	}
+	r.Power = vm.Power()
 	return r, nil
 }

@@ -1,0 +1,3 @@
+### Fixed
+
+- **A start-up CD that Proxmox refused to attach no longer blocks its VM number for ever.** After the upload, a refused or failed write to the VM's config left the number waiting for an operator, and every later server with user-data there failed. A refusal now ends the wait at once. For a config task that failed, the next sync ends it when the VM is gone or its config does not name the CD, also after a restart of the portal in the middle of that task, which used to stop every seed write of the provider. An answer that was lost still holds, and no ISO is deleted by this. See [server seed safety](../server-seed-safety.md) (#1312).
