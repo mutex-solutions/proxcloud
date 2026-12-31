@@ -1,6 +1,9 @@
 {{- if and .Values.postgresql.pgaudit (ne .Values.engine "postgresql") }}
 {{- fail "postgresql.pgaudit requires the PostgreSQL engine" }}
 {{- end }}
+{{- if and .Values.postgresql.extensions (ne .Values.engine "postgresql") }}
+{{- fail "postgresql.extensions requires the PostgreSQL engine" }}
+{{- end }}
 {{- if eq .Values.engine "postgresql" }}
 {{/*
 CloudNativePG Cluster (operator >= 1.29.1, pinned in
@@ -17,6 +20,41 @@ internal/cloud/dbaas/engines.go reads for GET_CONNECTION_INFO.
 {{- if and $enabled (or (ne (toString $.Values.engineVersion) "18") (ne $.Values.postgresql.osBase "trixie")) }}
 {{- fail (printf "postgresql.%s requires the PostgreSQL 18 standard-trixie image" $key) }}
 {{- end }}
+{{- end }}
+{{- $extensions := .Values.postgresql.extensions | default dict }}
+{{- $placement := . }}
+{{- if $extensions }}
+{{- if or (ne (toString .Values.engineVersion) "18") (ne .Values.postgresql.osBase "trixie") }}
+{{- fail "postgresql.extensions requires the PostgreSQL 18 standard-trixie image" }}
+{{- end }}
+{{- /* The packages these paths and settings were checked with (internal/cloud/dbaas/postgres_runtime.go has the same). */}}
+{{- $packages := dict "postgis" "3.7.1" "pg_cron" "1.6" }}
+{{- range $key, $package := $extensions }}
+{{- if or (not (hasKey $packages $key)) (not (kindIs "map" $package)) }}
+{{- fail (printf "postgresql.extensions.%s is not a supported package" $key) }}
+{{- end }}
+{{- if ne (toString $package.sqlVersion) (get $packages $key) }}
+{{- fail (printf "postgresql.extensions.%s.sqlVersion must be %s" $key (get $packages $key)) }}
+{{- end }}
+{{- if not (regexMatch "^[^@\\s]+/[^@\\s]+@sha256:[a-f0-9]{64}$" (toString $package.image)) }}
+{{- fail (printf "postgresql.extensions.%s.image must be a full reference with @sha256: and a digest" $key) }}
+{{- end }}
+{{- end }}
+{{- with $extensions.pg_cron }}
+{{- if not (regexMatch "^[a-z][a-z0-9_]{0,30}$" (.database | default "app")) }}
+{{- fail "postgresql.extensions.pg_cron.database must be the name of one database" }}
+{{- end }}
+{{- if and (hasKey . "paused") (not (kindIs "bool" .paused)) }}
+{{- fail "postgresql.extensions.pg_cron.paused must be true or false" }}
+{{- end }}
+{{- end }}
+{{- $scheduling := deepCopy .Values.scheduling }}
+{{- $selector := $scheduling.nodeSelector | default dict }}
+{{- if ne (get $selector "kubernetes.io/arch" | default "amd64") "amd64" }}
+{{- fail "postgresql.extensions requires kubernetes.io/arch=amd64" }}
+{{- end }}
+{{- $_ := set $scheduling "nodeSelector" (merge (dict "kubernetes.io/arch" "amd64") $selector) }}
+{{- $placement = dict "Values" (dict "scheduling" $scheduling) }}
 {{- end }}
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
@@ -55,7 +93,7 @@ spec:
   smartShutdownTimeout: 5
   imageName: {{ include "database-cluster.image" . }}
   enableSuperuserAccess: {{ .Values.postgresql.superuserAccess | default false }}
-  {{- if or (gt (int .Values.instances) 1) .Values.scheduling.nodeSelector .Values.scheduling.tolerations }}
+  {{- if or (gt (int .Values.instances) 1) $extensions .Values.scheduling.nodeSelector .Values.scheduling.tolerations }}
   # CNPG keeps pod placement under spec.affinity, not on a pod template. With
   # more than one instance the replicas spread across scheduling.zoneKey, as
   # strictly as scheduling.antiAffinity says.
@@ -65,13 +103,41 @@ spec:
     topologyKey: {{ .Values.scheduling.zoneKey | quote }}
     podAntiAffinityType: {{ include "database-cluster.antiAffinity" . }}
     {{- end }}
-    {{- with (include "database-cluster.podPlacement" .) }}
+    {{- with (include "database-cluster.podPlacement" $placement) }}
     {{- . | nindent 4 }}
     {{- end }}
   {{- end }}
   postgresql:
     {{- with include "database-cluster.cnpgSynchronous" . }}
     {{- . | nindent 4 }}
+    {{- end }}
+    {{- with $extensions }}
+    # Each package is a read-only image volume at /extensions/<name>. CloudNativePG puts its share and lib folders on the
+    # paths of PostgreSQL, after those of the image, and rolls the instances for a change here.
+    extensions:
+      {{- with .pg_cron }}
+      - name: pg_cron
+        image:
+          reference: {{ .image | quote }}
+      {{- end }}
+      {{- with .postgis }}
+      - name: postgis
+        image:
+          reference: {{ .image | quote }}
+        # GEOS, PROJ, GDAL and their data come with the package.
+        ld_library_path:
+          - system
+        env:
+          - name: GDAL_DATA
+            value: ${image_root}/share/gdal
+          - name: PROJ_DATA
+            value: ${image_root}/share/proj
+      {{- end }}
+    {{- if .pg_cron }}
+    # CloudNativePG adds the libraries of the statistics and of pgAudit to this list itself.
+    shared_preload_libraries:
+      - pg_cron
+    {{- end }}
     {{- end }}
     parameters:
       {{- include "database-cluster.cnpgParameters" . | nindent 6 }}

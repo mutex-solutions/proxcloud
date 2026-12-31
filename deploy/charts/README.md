@@ -498,7 +498,8 @@ password of a MariaDB database; `0.1.7` lets the Database provider enlarge a vol
 needs; `0.1.6` lets the Database provider delete a pod and a volume claim, which the rebuild of a database
 instance needs; `0.1.5` names the machines that answer for the load balancer addresses
 (`platform.metallb.nodeSelectors`; empty renders what `0.1.4` rendered).
-Database `0.8.0` adds opt-in [`postgresql.pgaudit`](../../docs/managed-dbaas.md#postgresql-runtime-offers) alongside query statistics on PostgreSQL 18 standard-trixie.
+Database `0.8.0` adds opt-in [`postgresql.pgaudit`](../../docs/managed-dbaas.md#postgresql-runtime-offers) alongside query statistics on PostgreSQL 18 standard-trixie, and mounts the
+[PostGIS and pg_cron packages](../../docs/managed-dbaas.md#switch-an-option-on-for-a-database) named in `postgresql.extensions`.
 It also has the load balancer of a MySQL database select the proxies of its operator, and lets clients reach the read port 3307
 of MySQL and MariaDB. Existing databases take it with `bump-chart` once the provider pins it.
 Database `0.7.6` adds the default-off [`mariadb.localesPlugin` operator pilot](../../docs/managed-dbaas.md#mariadb-locales-operator-pilot)

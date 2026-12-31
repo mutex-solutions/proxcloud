@@ -1,6 +1,7 @@
 package project
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
@@ -21,7 +22,7 @@ func TestMariaDBRestoreIgnoresClientPITR(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := dbaas.RestoreSource{SourceID: source, TargetTime: instant}
-		if spec.RestoreFrom == nil || *spec.RestoreFrom != want {
+		if spec.RestoreFrom == nil || !reflect.DeepEqual(*spec.RestoreFrom, want) {
 			t.Errorf("%v target replicas: parsed restore = %+v, want %+v", replicas, spec.RestoreFrom, want)
 		}
 	}

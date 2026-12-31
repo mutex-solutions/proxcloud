@@ -13,6 +13,7 @@ import (
 	"math"
 	"math/big"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -252,8 +253,9 @@ func (s *Service) createDatabase(ctx context.Context, spec DatabaseSpec, creatio
 		if err != nil {
 			return nil, err
 		}
-		if from.QueryStatistics && !SupportsQueryStatistics(spec.Engine, spec.Version, s.cfg.ChartVersion) {
-			return nil, conflict("restore: query statistics requires restoring to the source's PostgreSQL 18 major")
+		if !postgresRuntimeFits(from.Runtime, spec.Version, from.OSBase, s.cfg.ChartVersion) ||
+			from.Runtime["extensions"] != nil && !s.cfg.placesOnAMD64() {
+			return nil, conflict("restore: at that time the source had query statistics, pgAudit or a package (PostGIS, pg_cron) that this location cannot start. It needs PostgreSQL 18 on the standard-trixie image, database chart 0.7.5 or later (0.8.0 for pgAudit and packages), and for packages Linux amd64 machines, an image pinned by digest and a valid pg_cron database name")
 		}
 		spec.RestoreFrom = &from
 	}
@@ -339,7 +341,7 @@ func (s *Service) createDatabase(ctx context.Context, spec DatabaseSpec, creatio
 }
 
 // restoreSourceSettings reads what a restored database must share with its source: the OS base (PostgresOSBase),
-// max_connections and the immutable pg_stat_statements opt-in. Without the answer nothing is created.
+// max_connections and what it loaded at the restored time (postgresRuntimeAt). Without the answer nothing is created.
 //
 // Of the settings PostgreSQL compares during recovery ("Hot Standby", Administrator's Overview), max_connections is the
 // only one a customer can change (engineParams). It is the value set last: the log may hold a higher one that was
@@ -370,10 +372,8 @@ func (s *Service) restoreSourceSettings(ctx context.Context, from RestoreSource,
 		return RestoreSource{}, errChartWithoutOSBase
 	}
 	from.OSBase, from.MaxConnections = base, ""
-	values := appValues(app)
-	from.QueryStatistics = queryStatistics(values)
-	if from.QueryStatistics && (base != PostgresOSBase || !SupportsQueryStatistics(digStr(values, "engine"), digStr(values, "engineVersion"), s.cfg.ChartVersion)) {
-		return RestoreSource{}, conflict("restore: the source has query statistics. Restore needs a compatible PostgreSQL 18 image and database chart 0.7.5 or later")
+	if from.Runtime, err = postgresRuntimeAt(app, from.TargetTime); err != nil {
+		return RestoreSource{}, err
 	}
 	// Never below the default: without a value of the copy, recovery runs with the one in the base backup, which can be
 	// lower than what the log asks for. Absent or plain digits, never less than PostgreSQL reads: the portal stored 200.0
@@ -1791,18 +1791,18 @@ func (s *Service) PatchDatabaseApp(ctx context.Context, dbID string, mutate func
 		return err
 	}
 	held := s.holdForRepair(ctx, app)
-	statistics := queryStatistics(appValues(app))
+	runtime := postgresRuntime(appValues(app))
 	if err := mutate(app); err != nil {
 		return err
 	}
 	values := appValues(app)
-	if queryStatistics(values) != statistics {
-		return conflict("Query statistics can only be set when creating a new database")
+	if !reflect.DeepEqual(postgresRuntime(values), runtime) {
+		return conflict("This action cannot change query statistics, pgAudit or the PostgreSQL packages of a database")
 	}
-	if statistics && (digStr(values, "postgresql", "osBase") != PostgresOSBase ||
-		!SupportsQueryStatistics(digStr(values, "engine"), digStr(values, "engineVersion"), chartOf(app))) {
-		return conflict("This database uses query statistics and cannot move to an incompatible PostgreSQL image or database chart")
+	if !postgresRuntimeFits(runtime, digStr(values, "engineVersion"), digStr(values, "postgresql", "osBase"), chartOf(app)) {
+		return conflict("This database uses query statistics, pgAudit or PostgreSQL packages and cannot move to an incompatible PostgreSQL image or database chart")
 	}
+	recordRuntime(app)
 	if err := held(); err != nil {
 		return err
 	}

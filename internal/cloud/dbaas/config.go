@@ -599,8 +599,8 @@ type RestoreSource struct {
 	// MaxConnections is the source's max_connections, at least 100, "" when it has none. Read like OSBase: recovery
 	// pauses for good when the source's log asks for more connections than the copy allows.
 	MaxConnections string
-	// QueryStatistics is the source's immutable choice, filled by CreateDatabase, not a restore request field.
-	QueryStatistics bool
+	// Runtime is the source's postgresRuntime at TargetTime, read like OSBase.
+	Runtime map[string]any
 	// BackupName pins WHICH backup to start from. CNPG finds the right base backup itself. For
 	// mariadb it is optional and names a file in the store; MariaDBRestorePoint sets it, with its
 	// time in TargetTime, which is what the operator reads. REQUIRED for mysql, whose restore CR

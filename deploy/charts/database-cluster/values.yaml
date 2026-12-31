@@ -280,8 +280,16 @@ postgresql:
   # -- PostgreSQL 18 standard-trixie only. CNPG manages pgAudit for the whole
   # cluster. Route its logs to an isolated sink first (docs/managed-dbaas.md).
   pgaudit: false
-  # -- postgresql.conf parameters (string map). The managed statistics and
-  # audit settings above take precedence over these values.
+  # -- PostgreSQL 18 standard-trixie on amd64 only: packages mounted as
+  # read-only image volumes on every instance, for example
+  #   postgis: {sqlVersion: "3.7.1", image: "registry.example.org/postgis@sha256:<64 digits>"}
+  #   pg_cron: {sqlVersion: "1.6", image: "...", database: app, paused: false}
+  # The mount does not run CREATE EXTENSION. pg_cron.database (default app) is
+  # the one database whose jobs run. A restored database keeps its jobs paused
+  # until pg_cron.paused is false. See docs/managed-dbaas.md before a change.
+  extensions: {}
+  # -- postgresql.conf parameters (string map). The settings of the options
+  # above take precedence over these values.
   parameters: {}
   # -- CNPG enableSuperuserAccess: when true the operator maintains the
   # <id>-superuser Secret (the real `postgres` role).

@@ -2278,6 +2278,9 @@ databases; per-database extension actions do not enable or disable it.
 Keys are engine versions, then extension names; values are SQL versions. An absent entry is not offered. This is the
 [location catalog](managed-dbaas.md#postgresql-runtime-offers), not an installation or readiness report. It does not
 change `queryStatisticsVersions`. Package images, paths and environment settings are not project inputs.
+A restore takes the options that its source had at `targetTime`, with the same package images, and needs no field for it. It
+answers `409` and creates nothing when they are not known for that time or when the location's database chart cannot start them.
+Jobs of `pg_cron` are paused in the new database until the operator resumes them. `UPGRADE` to a version without these options is `409`.
 
 **PostgreSQL extensions** (API level 5). Use `POST /api/v1/project/{id}/cloud/{resourceId}/action` on a running
 PostgreSQL `DATABASE_CLUSTER`. All three actions require `project:cloud_resource:manage`. Each example is a separate request:

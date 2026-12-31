@@ -178,7 +178,7 @@ func TestQueryStatisticsRestore(t *testing.T) {
 		source.ID, source.QueryStatistics = "pc-d-00000001", enabled
 		applyLive(t, api, BuildApplication(cfg, source, "svc", "", BuildValues(cfg, source)))
 		target := testSpec(EnginePostgreSQL, "18")
-		target.RestoreFrom = &RestoreSource{SourceID: source.ID, TargetTime: "2026-12-20T09:30:00Z", QueryStatistics: !enabled}
+		target.RestoreFrom = &RestoreSource{SourceID: source.ID, TargetTime: "2026-12-20T09:30:00Z", Runtime: map[string]any{"queryStatistics": !enabled}}
 		row, err := svc.CreateDatabase(t.Context(), target)
 		if err != nil || (dig(row, "database", "query_statistics") == true) != enabled {
 			t.Fatalf("restore enabled %v: %v %v", enabled, row, err)

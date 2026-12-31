@@ -24,6 +24,9 @@ func BuildApplication(cfg Config, spec DatabaseSpec, serviceID, chartVersion str
 	if spec.Engine == EngineMariaDB {
 		annotations[AnnotationInstances] = strconv.Itoa(spec.Replicas)
 	}
+	if spec.Engine == EnginePostgreSQL {
+		annotations[runtimeHistoryAnnotation] = runtimeRecord{LastSync: -1, Epochs: []runtimeEpoch{{Runtime: postgresRuntime(values)}}}.annotation()
+	}
 	return map[string]any{
 		"apiVersion": "argoproj.io/v1alpha1",
 		"kind":       "Application",

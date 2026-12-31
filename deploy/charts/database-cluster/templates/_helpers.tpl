@@ -487,6 +487,19 @@ which has no replica: there it would only end a replication slot the customer ma
 {{- $_ := set $parameters "pgaudit.log_parameter" "off" -}}
 {{- $_ := set $parameters "pgaudit.log_client" "off" -}}
 {{- end -}}
+{{- with .Values.postgresql.extensions -}}
+{{- with .pg_cron -}}
+{{- /* Background workers need no login: pg_cron's own connections would have no password. The job text stays out of
+     the log. A restored database brings the jobs of its source, so they wait for an explicit paused: false. */ -}}
+{{- $paused := .paused -}}
+{{- if not (kindIs "bool" $paused) -}}{{- $paused = not (empty $.Values.restore.sourceId) -}}{{- end -}}
+{{- $_ := set $parameters "cron.database_name" (.database | default "app") -}}
+{{- $_ := set $parameters "cron.use_background_workers" "on" -}}
+{{- $_ := set $parameters "cron.max_running_jobs" "5" -}}
+{{- $_ := set $parameters "cron.log_statement" "off" -}}
+{{- $_ := set $parameters "cron.launch_active_jobs" (ternary "off" "on" $paused) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- toYaml $parameters -}}
 {{- end -}}

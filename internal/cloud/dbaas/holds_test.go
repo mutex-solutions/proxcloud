@@ -20,7 +20,7 @@ func markApplied(api *fakeAPI, id string) {
 	source := plainJSON(dig(app, "spec", "source"))
 	app["status"] = map[string]any{
 		"sync":    map[string]any{"status": "Synced", "comparedTo": map[string]any{"source": source}},
-		"history": []any{map[string]any{"source": source}},
+		"history": []any{map[string]any{"id": 0.0, "deployStartedAt": "2026-08-01T00:00:00Z", "source": source}},
 	}
 }
 

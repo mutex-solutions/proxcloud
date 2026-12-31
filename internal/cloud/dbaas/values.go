@@ -2,6 +2,7 @@ package dbaas
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 )
 
@@ -75,19 +76,22 @@ func BuildValues(cfg Config, spec DatabaseSpec) map[string]any {
 	}
 	if spec.Engine == EnginePostgreSQL {
 		pg, base := map[string]any{}, PostgresOSBase
-		statistics := spec.QueryStatistics
+		if spec.QueryStatistics {
+			pg["queryStatistics"] = true
+		}
 		if spec.RestoreFrom != nil {
 			base = spec.RestoreFrom.OSBase
-			statistics = spec.RestoreFrom.QueryStatistics
+			maps.Copy(pg, spec.RestoreFrom.Runtime)
+			// The jobs of the source would run in the copy too. They wait until somebody has looked at them.
+			if cron, _ := dig(pg, "extensions", "pg_cron").(map[string]any); cron != nil {
+				cron["paused"] = true
+			}
 			if spec.RestoreFrom.MaxConnections != "" {
 				pg["parameters"] = map[string]any{"max_connections": spec.RestoreFrom.MaxConnections}
 			}
 		}
 		if base != "" && chartReadsOSBase(cfg.ChartVersion) {
 			pg["osBase"] = base
-		}
-		if statistics {
-			pg["queryStatistics"] = true
 		}
 		if len(pg) > 0 {
 			values["postgresql"] = pg
