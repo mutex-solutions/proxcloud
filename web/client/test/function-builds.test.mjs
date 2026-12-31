@@ -53,7 +53,7 @@ function render(component, props, entries = []) {
 
 test('build states stay separate from the serving deployment, and grant loss blocks retry', () => {
   const source = { ...emptySource, linkId: '12', repositoryId: 45, repository: 'demo/api', branch: 'stable', paused: true }
-  const props = { pid: 'p', fn: { id: 'fn', source, currentDeployment: { id: 'other' } }, grant,
+  const props = { pid: 'p', fn: { id: 'fn', image: 'registry.example/api', source, currentDeployment: { id: 'other' } }, grant,
     history: { data: [{ ...source, id: 'b', state: 'FAILED', trigger: 'manual', commit: 'abc123', reason: '<failed>', digest: 'sha256:fixture', deploymentId: 'd', createdAt: '2026-12-30T12:00:00Z' }] }, refresh: assert.fail, deployments: assert.fail }
   const html = render(FunctionBuilds, props)
   assert.match(html, /Resume and build latest/)
@@ -64,9 +64,15 @@ test('build states stay separate from the serving deployment, and grant loss blo
   const revoked = render(FunctionBuilds, { ...props, grant: { ...grant, installations: [] } })
   assert.match(revoked, /no longer in the project/)
   assert.match(revoked, /<button[^>]*disabled[^>]*>Resume and build latest/)
+  // The way back to an image needs neither a grant nor the history.
+  for (const lost of [{ ...props, grant: { ...grant, installations: [] } }, { ...props, grant: undefined }, { ...props, grant: { ...grant, buildsEnabled: false }, history: { isError: true, error: new Error('Unavailable') } }]) {
+    const html = render(FunctionBuilds, lost)
+    assert.match(html, /<button(?![^>]*\sdisabled=)[^>]*>Disconnect source/)
+    assert.match(html, /<button[^>]*\sdisabled=[^>]*>Resume and build latest/)
+  }
   const error = render(FunctionBuilds, { ...props, history: { ...props.history, isError: true, error: new Error('Unavailable') } })
   assert.match(error, /Unavailable/)
-  assert.doesNotMatch(error, /Resume and build latest|sha256:fixture/)
+  assert.doesNotMatch(error, /No builds recorded|sha256:fixture/)
 })
 
 test('attempts distinguish pending, partial loss and truncation, and logs render as text', () => {

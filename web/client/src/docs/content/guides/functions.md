@@ -44,6 +44,8 @@ Saving the source requests the current branch head. Leave automatic builds off f
 
 The **Builds** tab lists up to 20 builds. A queued build is not a running deployment. Expand **Show build logs** for archived attempts; missing or truncated logs are marked. After a verified output is available, the build shows its digest; **View deployments** shows the rollout. To restore an earlier image, roll back to a superseded deployment. A successful rollback pauses the source so the branch does not immediately undo it.
 
+If the project loses its connection to the repository, for example because the person who connected GitHub left the project, the tab stays with the builds and the reason. No new build starts until somebody connects the repository again. To go back to an image, choose **Disconnect source** and then **Deploy new version**. The function keeps serving its current image.
+
 ## Tags and digests
 
 A tag can move: `hello:1` today is not always `hello:1` tomorrow.

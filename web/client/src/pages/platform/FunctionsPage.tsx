@@ -776,8 +776,9 @@ function DetailDialog({
   const grant = grantQuery.isSuccess ? grantQuery.data : undefined
   // For a pre-capability API, probe only a real function in the current project.
   const legacy = grant?.purpose === "builds" && grant.buildsEnabled === undefined
-  const history = useBuildHistory(pid, id, legacy || (offersBuilds(grant) && tab === "builds"), tab === "builds")
-  const builds = offersBuilds(grant, history.isSuccess && Array.isArray(history.data))
+  const history = useBuildHistory(pid, id, legacy || ((offersBuilds(grant) || !!fn?.source) && tab === "builds"), tab === "builds")
+  // A function with a source keeps the tab without a grant: its builds, and the way back to an image, are only there.
+  const builds = !!fn?.source || offersBuilds(grant, history.isSuccess && Array.isArray(history.data))
   const currentTab = tab === "builds" && !builds ? "overview" : tab
   // The single read carries what the list does not: what an unfinished rollout is waiting for.
   const live = useQuery({
@@ -913,10 +914,10 @@ function DetailDialog({
                 </Button>
               </div>
             </TabsContent>
-            {builds && grant && <TabsContent value="builds">
-              <FunctionBuilds pid={pid} fn={f} grant={grant} history={history} refresh={() => {
+            {builds && <TabsContent value="builds">
+              {grantQuery.isPending ? <p>Loading builds…</p> : <FunctionBuilds pid={pid} fn={f} grant={grant} history={history} refresh={() => {
                 changed(); void history.refetch(); void grantQuery.refetch()
-              }} deployments={() => onTab("deployments")} />
+              }} deployments={() => onTab("deployments")} />}
             </TabsContent>}
             <TabsContent value="deployments" className="grid gap-2">
               {!f.source && <FollowTag key={f.image} pid={pid} f={f} onChanged={changed} />}

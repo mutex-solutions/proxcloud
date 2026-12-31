@@ -30,12 +30,12 @@ export function AttemptLogs({ pid, fn, build }: { pid: string; fn: string; build
   </section>
 }
 
-function SourceActions({ pid, fn, grant, refresh }: { pid: string; fn: CloudFunction; grant: BuildsGrant; refresh: () => void }) {
+function SourceActions({ pid, fn, grant, refresh }: { pid: string; fn: CloudFunction; grant?: BuildsGrant; refresh: () => void }) {
   const [draft, setDraft] = useState<SourceChoice>(fn.source ?? emptySource)
   const [editing, setEditing] = useState(false)
   const saved = fn.source
   const body = sourceBody(grant, draft)
-  const canBuild = !!saved && !fn.suspended && hasRepo(grant, saved)
+  const offered = !!saved && hasRepo(grant, saved) && grant?.buildsEnabled !== false
   const action = useMutation({ mutationFn: (op: "manual" | "save" | "disconnect" | "endFollow") => requestBuildChange(pid, fn.id, op, body), onSuccess: (_r, op) => {
     toast.success(op === "disconnect" ? "Source disconnected" : op === "endFollow" ? "Tag no longer followed" : "Build requested")
     setEditing(false)
@@ -48,18 +48,18 @@ function SourceActions({ pid, fn, grant, refresh }: { pid: string; fn: CloudFunc
       <p className="break-all">{saved.repository} · {saved.branch}</p>
       <p className="text-xs text-muted-foreground">{saved.paused ? "Paused" : saved.autoDeploy ? "Watching branch changes" : "Manual builds"} · Context: {saved.rootDir || "repository root"} · Dockerfile: {saved.dockerfile}</p>
       {saved.sourceError && <p role="status">{saved.sourceError}</p>}
-      {!hasRepo(grant, saved) && <p>This repository is no longer in the project’s grant. Reconnect it or choose another.</p>}
+      {!offered && <p>{grant && !hasRepo(grant, saved) ? "This repository is no longer in the project’s grant. Reconnect it or choose another." : "GitHub Builds is not available for this project now."}</p>}
       {fn.suspended && <p>Resume the function before requesting a build.</p>}
       {!editing && <div className="flex flex-wrap gap-2">
-        <Button size="sm" disabled={!canBuild || busy} onClick={() => action.mutate("manual")}>{saved.paused ? "Resume and build latest" : "Build latest commit"}</Button>
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => setEditing(true)}>Edit source</Button>
+        <Button size="sm" disabled={!offered || fn.suspended || busy} onClick={() => action.mutate("manual")}>{saved.paused ? "Resume and build latest" : "Build latest commit"}</Button>
+        <Button size="sm" variant="outline" disabled={busy || !grant} onClick={() => setEditing(true)}>Edit source</Button>
         {fn.image && <Button size="sm" variant="outline" disabled={busy} onClick={() => action.mutate("disconnect")}>Disconnect source</Button>}
       </div>}
       {!editing && <p className="text-xs text-muted-foreground">Requesting the latest commit supersedes older pending builds{saved.autoDeploy && saved.paused ? " and resumes automatic builds" : ""}. Disconnecting stops future builds; it does not roll back the serving image.</p>}
     </> : fn.imageFollow ? <><p>End tag following before attaching a repository. Pausing a followed tag keeps its configuration.</p>
       <Button size="sm" variant="outline" disabled={busy} onClick={() => action.mutate("endFollow")}>End tag following</Button></> : !editing &&
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => setEditing(true)}>Choose a build source</Button>}
-    {editing && <>
+        <Button size="sm" variant="outline" disabled={busy || !grant} onClick={() => setEditing(true)}>Choose a build source</Button>}
+    {editing && grant && <>
       <BuildSourceFields pid={pid} grant={grant} value={draft} change={setDraft} />
       <div className="flex gap-2"><Button size="sm" disabled={busy || !body} onClick={() => action.mutate("save")}>Save source and build</Button>
         <Button size="sm" variant="outline" disabled={action.isPending} onClick={() => { setDraft(saved ?? emptySource); setEditing(false) }}>Cancel edit</Button></div>
@@ -69,14 +69,16 @@ function SourceActions({ pid, fn, grant, refresh }: { pid: string; fn: CloudFunc
 }
 
 export function FunctionBuilds({ pid, fn, grant, history, refresh, deployments }: {
-  pid: string; fn: CloudFunction; grant: BuildsGrant; history: ReturnType<typeof useBuildHistory>; refresh: () => void; deployments: () => void
+  pid: string; fn: CloudFunction; grant?: BuildsGrant; history: ReturnType<typeof useBuildHistory>; refresh: () => void; deployments: () => void
 }) {
   const [logId, setLogId] = useState<string>()
-  if (history.isError) return <p role="alert">{history.error.message} <Button variant="outline" size="sm" onClick={() => void history.refetch()}>Try again</Button></p>
-  if (history.isPending) return <p>Loading builds…</p>
   const s = fn.source
+  const source = <SourceActions key={JSON.stringify([s?.linkId, s?.repositoryId, s?.branch, s?.dockerfile, s?.rootDir, s?.autoDeploy])} pid={pid} fn={fn} grant={grant} refresh={refresh} />
+  // Disconnecting needs no history: where builds were switched off, the history is refused and the source is still there.
+  if (history.isError) return <div className="grid gap-4">{s && source}<p role="alert">{history.error.message} <Button variant="outline" size="sm" onClick={() => void history.refetch()}>Try again</Button></p></div>
+  if (history.isPending) return <p>Loading builds…</p>
   return <div className="grid gap-4">
-    <SourceActions key={JSON.stringify([s?.linkId, s?.repositoryId, s?.branch, s?.dockerfile, s?.rootDir, s?.autoDeploy])} pid={pid} fn={fn} grant={grant} refresh={refresh} />
+    {source}
     <h3 className="text-sm font-medium">Recent builds</h3>
     {!history.data.length ? <p className="text-sm">No builds recorded yet. A request appears here once the branch head is resolved.</p> :
       <ul aria-label="Recent builds" className="grid gap-2">{history.data.map(b => <li key={b.id} className="grid min-w-0 gap-2 border p-3 text-sm">

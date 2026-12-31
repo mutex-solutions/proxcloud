@@ -7,7 +7,10 @@ const API = "https://api.example.test/api/v1"
 const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" }
 const VAULT = { serviceId: "vault-a", location: "pve-a" }
 
-async function open(page: Page, permissions: string[], missing = "") {
+const stored = (page: Page) => page.evaluate((key) => JSON.parse(sessionStorage.getItem(key)!).access_token as string, `oidc.user:${ISSUER}:proxcloud-ui`)
+
+// session: replaces the session and the sign-in service of this tab.
+async function open(page: Page, permissions: string[], missing = "", session?: () => Promise<void>) {
   await page.addInitScript(([key, user]) => { sessionStorage.setItem(key, user) }, [
     `oidc.user:${ISSUER}:proxcloud-ui`,
     JSON.stringify({ access_token: "at", token_type: "Bearer", scope: "openid", expires_at: Math.floor(Date.now() / 1000) + 3600, profile: { sub: "u-1", email: "pat@example.com" } }),
@@ -37,6 +40,7 @@ async function open(page: Page, permissions: string[], missing = "") {
     if (path === "/project/p1/vault/secrets") return ok({ paths: ["shop/db"] })
     return path.startsWith("/project/p1/resource") ? ok([]) : gone()
   })
+  await session?.()
   await page.goto("/p/p1/vault")
   await page.getByRole("button", { name: "Application logins", exact: true }).click()
   await page.getByRole("button", { name: "List application logins" }).click()
@@ -77,4 +81,39 @@ test("only the 404 of a new login keeps the panel open", async ({ page }) => {
   await expect(page.getByText("The operation could not be confirmed.")).toBeVisible()
   await expect(page.getByRole("button", { name: "Check Vault status" })).toBeVisible()
   await expect(page.getByRole("button", { name: "List application logins" })).toHaveCount(0)
+})
+
+// The sign-in service renews the access token two seconds from now. sid: the session that it answers for.
+async function renews(page: Page, sid: string) {
+  const now = Math.floor(Date.now() / 1000), part = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url")
+  await page.addInitScript(([key, user]) => { sessionStorage.setItem(key, user) }, [
+    `oidc.user:${ISSUER}:proxcloud-ui`,
+    JSON.stringify({ access_token: "at", refresh_token: "rt", token_type: "Bearer", scope: "openid", expires_at: now + 65, profile: { sub: "u-1", sid: "s-1", email: "pat@example.com" } }),
+  ])
+  await page.route(`${ISSUER}/.well-known/openid-configuration`, (route) => route.fulfill({ headers: CORS, json: { issuer: ISSUER, token_endpoint: `${ISSUER}/token` } }))
+  await page.route(`${ISSUER}/token`, (route) => route.request().method() === "OPTIONS" ? route.fulfill({ status: 204, headers: CORS }) : route.fulfill({ headers: CORS, json: {
+    access_token: "at-2", refresh_token: "rt-2", token_type: "Bearer", expires_in: 3600, scope: "openid",
+    id_token: [part({ alg: "RS256" }), part({ iss: ISSUER, aud: "proxcloud-ui", sub: "u-1", sid, email: "pat@example.com", iat: now, exp: now + 3600 }), "x"].join("."),
+  } }))
+}
+
+test("a renewed access token keeps what is typed and is used for the next call", async ({ page }) => {
+  await open(page, ["*"], "", () => renews(page, "s-1"))
+  await page.getByRole("button", { name: "New application login…" }).click()
+  await page.getByRole("textbox", { name: "Login name" }).fill("checkout")
+  await page.getByRole("combobox", { name: "Exact secret path" }).selectOption("shop/db")
+  await expect.poll(() => stored(page)).toBe("at-2")
+  await expect(page.getByRole("textbox", { name: "Login name" })).toHaveValue("checkout")
+  const preview = page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname.endsWith("/approles/preview"))
+  await page.getByRole("button", { name: "Review grant" }).click()
+  expect((await preview).headers().authorization).toBe("Bearer at-2")
+})
+
+test("another session clears what is typed", async ({ page }) => {
+  await open(page, ["*"], "", () => renews(page, "s-2"))
+  await page.getByRole("button", { name: "New application login…" }).click()
+  await page.getByRole("textbox", { name: "Login name" }).fill("checkout")
+  await expect.poll(() => stored(page)).toBe("at-2")
+  await expect(page.getByRole("textbox", { name: "Login name" })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Secrets", exact: true })).toHaveAttribute("aria-pressed", "true")
 })

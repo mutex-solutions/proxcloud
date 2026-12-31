@@ -241,6 +241,7 @@ func TestPostgresOptionsGoBack(t *testing.T) {
 		}
 	}
 	for name, tc := range map[string]struct {
+		option  string // PostGIS when empty
 		use     string
 		applied bool // a sync that succeeded had the package
 		change  func(api *fakeAPI, spec DatabaseSpec)
@@ -248,6 +249,10 @@ func TestPostgresOptionsGoBack(t *testing.T) {
 		want    string // "" when the option goes
 	}{
 		"a replica cannot get it": {asked: true, change: func(api *fakeAPI, spec DatabaseSpec) { setStatus(api, spec, 3, waiting("ImagePullBackOff")) }},
+		"a replica cannot get pg_cron of another database": {asked: true, option: cronOption,
+			change: func(api *fakeAPI, spec DatabaseSpec) { setStatus(api, spec, 3, waiting("ImagePullBackOff")) }},
+		"a replica cannot get the pg_cron that the writer uses": {asked: true, option: cronOption, use: cronOption, want: "pg_cron in app",
+			change: func(api *fakeAPI, spec DatabaseSpec) { setStatus(api, spec, 3, waiting("ImagePullBackOff")) }},
 		"a replica cannot get what the writer uses": {asked: true, use: postgisOption, want: "PostGIS in app",
 			change: func(api *fakeAPI, spec DatabaseSpec) { setStatus(api, spec, 3, waiting("ImagePullBackOff")) }},
 		"a replica cannot get it any more": {asked: true, applied: true, change: func(api *fakeAPI, spec DatabaseSpec) { setStatus(api, spec, 3, waiting("ImagePullBackOff")) }},
@@ -291,7 +296,11 @@ func TestPostgresOptionsGoBack(t *testing.T) {
 			}
 			app := api.apps[key("argocd", spec.ID)]
 			history := dig(app, "status", "history")
-			appValues(app)["postgresql"].(map[string]any)["extensions"] = map[string]any{"postgis": gisPackage()}
+			option, pkg := postgisOption, gisPackage()
+			if tc.option == cronOption {
+				option, pkg = cronOption, cronPackage()
+			}
+			appValues(app)["postgresql"].(map[string]any)["extensions"] = map[string]any{option: pkg}
 			settleOptions(t, api, spec)
 			status := app["status"].(map[string]any)
 			if !tc.applied {
@@ -307,7 +316,7 @@ func TestPostgresOptionsGoBack(t *testing.T) {
 			}
 			delete(api.crs, "backups") // of before: none is asked for
 			api.ops = nil
-			changed, restarts, err := s.SetPostgresOptions(t.Context(), spec.ProjectID, spec.ID, wantOptions(t, map[string]any{"options": map[string]any{postgisOption: false}, "confirm": true}))
+			changed, restarts, err := s.SetPostgresOptions(t.Context(), spec.ProjectID, spec.ID, wantOptions(t, map[string]any{"options": map[string]any{option: false}, "confirm": true}))
 			if asked != tc.asked || tc.want == "" && (err != nil || !changed || !restarts || len(optionsOf(appValues(api.apps[key("argocd", spec.ID)]))) != 0) ||
 				tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want) || changed || len(api.ops) != 0) {
 				t.Errorf("changed %t, asked %t, %v; wrote %v", changed, asked, err, api.ops)

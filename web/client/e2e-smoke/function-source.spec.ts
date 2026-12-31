@@ -7,7 +7,7 @@ const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers
 const at = { serviceId: "sbx", region: "r1" }
 
 // branches: what GitHub lists for the repository, or undefined while it does not answer.
-async function open(page: Page, branches: () => string[] | undefined) {
+async function serve(page: Page, branches: () => string[] | undefined, others: Record<string, unknown> = {}) {
   const sent: unknown[] = [], asked: string[] = []
   await page.addInitScript(([key, user]) => { sessionStorage.setItem(key, user) }, [
     `oidc.user:${ISSUER}:proxcloud-ui`,
@@ -26,6 +26,7 @@ async function open(page: Page, branches: () => string[] | undefined) {
     "GET /init/p1": { features: {} },
     "GET /project/p1/functions": [],
     "GET /project/p1/github": { purpose: "builds", buildsEnabled: true, installations: [{ id: 12, account: "acme", repositories: [{ id: 45, full_name: "acme/api", default_branch: "main" }] }] },
+    ...others,
   }
   await page.route(`${API}/**`, (route) => {
     const request = route.request(), url = request.url().slice(API.length)
@@ -37,6 +38,10 @@ async function open(page: Page, branches: () => string[] | undefined) {
       const names = branches()
       return names ? route.fulfill({ headers: CORS, json: { data: { branches: names } } }) : refuse(502, "Could not list the branches on GitHub")
     }
+    if (call === "PATCH /project/p1/functions/fn-1") {
+      sent.push(request.postDataJSON())
+      return route.fulfill({ status: 202, headers: CORS, json: { data: { id: "fn-1", name: "api" } } })
+    }
     if (call === "POST /project/p1/functions") {
       sent.push(request.postDataJSON().source)
       return route.fulfill({ status: 202, headers: CORS, json: { data: { id: "fn-1", name: "api" } } })
@@ -44,6 +49,11 @@ async function open(page: Page, branches: () => string[] | undefined) {
     return answers[call] ? route.fulfill({ headers: CORS, json: { data: answers[call] } }) : refuse(404, "not found")
   })
   await page.goto("/p/p1/functions")
+  return { sent, asked }
+}
+
+async function open(page: Page, branches: () => string[] | undefined) {
+  const { sent, asked } = await serve(page, branches)
   await page.getByRole("button", { name: "New function", exact: true }).first().click()
   const form = page.getByRole("dialog", { name: "New function", exact: true })
   await form.getByLabel("Name", { exact: true }).fill("api")
@@ -98,4 +108,26 @@ test("a list that cannot be refreshed lets the name be typed again", async ({ pa
   names = ["main", "release/3"]
   await form.getByRole("button", { name: "Load branches again", exact: true }).click()
   await expect(branch).toHaveText("release/3")
+})
+
+test("a function keeps its builds and the way back to an image when the project's grant is gone", async ({ page }) => {
+  const source = { linkId: "12", repositoryId: 45, repository: "acme/api", branch: "main", rootDir: "", dockerfile: "Dockerfile", autoDeploy: true, paused: false, sourceError: "The repository is not connected to this project any more" }
+  const fn = {
+    id: "fn-1", name: "api", serviceId: "sbx", status: "READY", url: "https://api-1.sbx.example.com", image: "registry.example.com/p1/functions/fn-1@sha256:" + "a".repeat(64), source,
+    port: 8080, cpuMillis: 250, memoryMi: 256, idleSeconds: 300, minInstances: 0, maxInstances: 1, concurrency: 50, instances: 0, env: {}, createdAt: "2026-12-30T12:00:00Z",
+  }
+  const { sent } = await serve(page, () => undefined, {
+    "GET /project/p1/github": { purpose: "builds", buildsEnabled: false, installations: [] },
+    "GET /project/p1/functions": [fn],
+    "GET /project/p1/functions/fn-1": fn,
+    "GET /project/p1/functions/fn-1/builds": [{ ...source, id: "b-1", state: "DEPLOYED", trigger: "push", commit: "abc123", createdAt: "2026-12-30T12:00:00Z" }],
+  })
+  await page.getByRole("button", { name: "Actions for api", exact: true }).click()
+  await page.getByRole("menuitem", { name: /Details and deployments/ }).click()
+  await page.getByRole("tab", { name: "Builds", exact: true }).click()
+  await expect(page.getByText(source.sourceError)).toBeVisible()
+  await expect(page.getByRole("list", { name: "Recent builds" }).getByRole("listitem")).toHaveCount(1)
+  await expect(page.getByRole("button", { name: "Build latest commit" })).toBeDisabled()
+  await page.getByRole("button", { name: "Disconnect source" }).click()
+  await expect.poll(() => sent).toEqual([{ source: null }])
 })
