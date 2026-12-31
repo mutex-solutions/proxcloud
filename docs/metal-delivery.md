@@ -20,6 +20,8 @@ With the Metal ledger enabled and a `rental` section in the [site file](metal-a.
 | `POST /admin-api/v1/metal/machines/{id}/prepare` | No body. [Prepare the machine](#prepare-a-machine-for-stock). `202` with the work under way, also to a repeat. |
 | `GET /admin-api/v1/metal/machines/{id}/maintenance` | The newest preparation of the machine: `step`, `since`, `waiting_for`, the `reason` of a quarantine, and the proof for each disk. |
 | `POST /admin-api/v1/metal/machines/{id}/release-quarantine` | `evidence_ref`, the identifier of your finding. The machine goes through every step again. Also takes an `available` machine out of stock and prepares it again. `202`. |
+| `PUT /admin-api/v1/metal/machines/{id}/identity` | The whole `identity` and a `qualification_ref`, as for the enrollment, and `root_disk` when the old one is not among the disks. [Correct the record](#a-machine-that-was-repaired-or-cannot-be-repaired) of a machine that was never prepared, or is quarantined and isolated. |
+| `POST /admin-api/v1/metal/machines/{id}/retire` | `evidence_ref`. [Write the machine off](#a-machine-that-was-repaired-or-cannot-be-repaired), under the same conditions. `200` with the machine, also to a repeat. |
 | `POST /admin-api/v1/metal/leases/{id}/return` | `project_id` and `evidence_ref`. [Return a rental](#return-of-a-rental), delivered or not. `202` with the receipt of the first authorized return, also to a repeat. |
 | `POST /admin-api/v1/metal/machines/{id}/adopt` | `evidence_ref`. Give the engine a new record of a running rental [after the engine lost its database](#when-the-engine-or-the-portal-lost-its-database). `202`. |
 | `GET /admin-api/v1/metal/stock` | List rental-configured machines for this site, including their class, stock state, and reason when present. Uses the Admin API's `marker` and `limit` pagination. `engine_disagreements` is there while the [records of the engine and the portal differ](#when-the-engine-or-the-portal-lost-its-database). |
@@ -54,10 +56,23 @@ After `verify`, the portal saves the machine's boot mode, secure boot state and 
 **Quarantine.** A difference, a failed state or a step that takes too long ends in `quarantined` with the reason. If the inspection had matched the machine, a power-off request goes out first. If not, no power request is sent, and the reason asks you to check that the machine is off. Then the port VM is closed and deleted. Until Proxmox confirms that, the step is `quarantine_isolate`, the reason is already visible and a release is refused. The agent address stays held. Nothing leaves quarantine by itself.
 
 1. Read the reason. An entry of the node history is at the engine: `baremetal node history get <node uuid> <entry>`.
-2. Remove the cause. A disk that is not enrolled must go; an enrolled one must come back. Send the engine settings again if the BMC address or login was wrong.
+2. Remove the cause. A disk that is not enrolled must go; an enrolled one must come back. If the hardware changed for good, [correct the record](#a-machine-that-was-repaired-or-cannot-be-repaired). Send the engine settings again if the BMC address or login was wrong.
 3. Switch the machine off and call `release-quarantine`.
 
 While a machine is prepared or not isolated, its Proxmox provider cannot be changed or removed.
+
+#### A machine that was repaired or cannot be repaired
+
+Both ways need a machine that no customer has: it was never prepared, or it is quarantined and isolated. While a rental is open on it, authorize the [return](#return-of-a-rental) first. The two routes are there with the ledger alone, also without a site file.
+
+**The hardware changed, or the record has a typing error.** Send the whole identity as you find it at the machine to `PUT /metal/machines/{id}/identity`, then release the machine. The next inspection compares with the new record. The audit log keeps the old one. A disk that you take out of the record is not erased by the portal: erase or destroy it yourself.
+
+- When `data_mac` changed and the engine already has a record of the machine, delete that record before the release: `baremetal node maintenance set <node_uuid>`, then `baremetal node delete <node_uuid>`. The portal makes a new one.
+- During a return, `system_id` cannot change. After a preparation, `site` cannot change. Retire the machine and enroll it again.
+
+**The machine never comes back.** `POST /metal/machines/{id}/retire` writes it off for good. It ends the return that waits for it: the lease is `returned`, the address and the project's place are free, and the project can be deleted. The receipt `write_off` says that **no erase was proved**. Erase or destroy the disks yourself and name the record of that in `evidence_ref`. It must be a reference that no other receipt has. The saved BMC login is deleted.
+
+The serials, MAC, switch port and wire VLAN can then be enrolled again. Take the old machine off its switch port first, and delete its record at the engine: the engine accepts a MAC only once.
 
 ### Self-service for customers
 
@@ -139,7 +154,7 @@ The job starts at once. It starts later, and is tried every minute, while a work
 
 After the erase, boot mode, secure boot state and firmware versions must be as before the rental. A difference is a quarantine. The comparison covers what the BMC shows to the engine. It does not see extra BMC accounts, secure boot keys, the contents of a security chip or firmware that hides a change: check those yourself for tenants you do not trust, and close the path from the host to its own BMC.
 
-**Quarantine of a return.** An erase that failed or was cut off, a missing disk, another firmware or an engine that does not know the machine keep every hold. Do the three steps of a [quarantine](#prepare-a-machine-for-stock); `release-quarantine` goes on with the return from its first step. It also accepts the firmware that the machine has now. If the engine has lost its record of the machine, the release is your word that the machine is off.
+**Quarantine of a return.** An erase that failed or was cut off, a missing disk, another firmware or an engine that does not know the machine keep every hold. Do the three steps of a [quarantine](#prepare-a-machine-for-stock); `release-quarantine` goes on with the return from its first step. If the machine cannot be repaired, [retire it](#a-machine-that-was-repaired-or-cannot-be-repaired): that ends the return. It also accepts the firmware that the machine has now. If the engine has lost its record of the machine, the release is your word that the machine is off.
 
 ### When the engine or the portal lost its database
 

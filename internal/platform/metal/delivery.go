@@ -20,6 +20,8 @@ const (
 	RetireDelivery   DeliveryStep = "retire_delivery"
 	// ReturnToStock ends a rental. Only the machine job records it.
 	ReturnToStock DeliveryStep = "return_to_stock"
+	// WriteOff ends a rental whose machine never comes back to stock. Only RetireMachine records it.
+	WriteOff DeliveryStep = "write_off"
 )
 
 type DeliveryPhase string

@@ -59,6 +59,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS metal_live_dedicated_project ON metal_leases (
 CREATE INDEX IF NOT EXISTS metal_live_project_lookup ON metal_leases (project_id,id) WHERE ` + activeLease + `;
 CREATE UNIQUE INDEX IF NOT EXISTS metal_live_delivery_node ON metal_deliveries (site,node_uuid) WHERE ` + activeDelivery + `;
 CREATE UNIQUE INDEX IF NOT EXISTS metal_stock_node ON metal_machines ((identity->>'site'),node_uuid) WHERE node_uuid <> '';
+DROP INDEX IF EXISTS metal_machine_serial, metal_machine_mac, metal_machine_switch_port, metal_machine_wire;
+CREATE UNIQUE INDEX IF NOT EXISTS metal_used_serial ON metal_machines ((identity->>'serial')) WHERE stock_state <> 'retired';
+CREATE UNIQUE INDEX IF NOT EXISTS metal_used_mac ON metal_machines ((identity->>'data_mac')) WHERE stock_state <> 'retired';
+CREATE UNIQUE INDEX IF NOT EXISTS metal_used_switch_port ON metal_machines ((identity->>'site'), (identity->>'switch'), (identity->>'switch_port')) WHERE stock_state <> 'retired';
+CREATE UNIQUE INDEX IF NOT EXISTS metal_used_wire ON metal_machines ((identity->>'site'), (identity->>'wire_vlan')) WHERE stock_state <> 'retired';
 CREATE INDEX IF NOT EXISTS metal_available_stock ON metal_machines ((identity->>'site'),class,id) WHERE stock_state='available';
 CREATE TABLE IF NOT EXISTS metal_project_limits (
   project_id text PRIMARY KEY REFERENCES "project"(id) ON DELETE CASCADE,

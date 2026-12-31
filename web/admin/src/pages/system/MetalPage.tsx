@@ -128,30 +128,34 @@ function StepDialog({ step, close }: { step: Step; close: () => void }) {
   )
 }
 
-const enrol = (site?: Site | null): Step => ({
-  title: "Enrol a server",
-  text: "Record only what you checked at the server. The portal compares it with what the install agent finds, and it cannot be changed later.",
-  action: "Enrol",
+// enrol records a new server, or with one corrects its record.
+const enrol = (site?: Site | null, m?: Machine): Step => ({
+  title: m ? `Correct ${m.identity.serial}` : "Enrol a server",
+  text: m
+    ? "For a replaced disk, network card or mainboard, or a typing error. Record only what you checked at the server. Release a quarantined server afterwards."
+    : "Record only what you checked at the server. The portal compares it with what the install agent finds.",
+  action: m ? "Save correction" : "Enrol",
   fields: (
     <div className="grid gap-3 sm:grid-cols-2">
-      <Label className={field}>Site<Input name="site" required defaultValue={site?.site} /></Label>
-      <Label className={field}>Proxmox node<Input name="proxmox_node" required /></Label>
-      <Label className={field}>Chassis serial<Input name="serial" required /></Label>
-      <Label className={field}>Redfish system ID<Input name="system_id" required placeholder="System.Embedded.1" /></Label>
-      <Label className={field}>MAC of the data port<Input name="data_mac" required placeholder="3c:ec:ef:00:00:01" /></Label>
-      <Label className={field}>Wire VLAN<Input name="wire_vlan" type="number" min={1} max={4094} required /></Label>
-      <Label className={field}>Switch<Input name="switch" required /></Label>
-      <Label className={field}>Switch port<Input name="switch_port" required /></Label>
+      <Label className={field}>Site<Input name="site" required defaultValue={m?.identity.site ?? site?.site} /></Label>
+      <Label className={field}>Proxmox node<Input name="proxmox_node" required defaultValue={m?.identity.proxmox_node} /></Label>
+      <Label className={field}>Chassis serial<Input name="serial" required defaultValue={m?.identity.serial} /></Label>
+      <Label className={field}>Redfish system ID<Input name="system_id" required defaultValue={m?.identity.system_id} placeholder="System.Embedded.1" /></Label>
+      <Label className={field}>MAC of the data port<Input name="data_mac" required defaultValue={m?.identity.data_mac} placeholder="3c:ec:ef:00:00:01" /></Label>
+      <Label className={field}>Wire VLAN<Input name="wire_vlan" type="number" min={1} max={4094} required defaultValue={m?.identity.wire_vlan} /></Label>
+      <Label className={field}>Switch<Input name="switch" required defaultValue={m?.identity.switch} /></Label>
+      <Label className={field}>Switch port<Input name="switch_port" required defaultValue={m?.identity.switch_port} /></Label>
       <Label className={`${field} sm:col-span-2`}>Serials of all disks, one per line
-        <Textarea name="disk_serials" required rows={3} className="font-mono text-sm" />
+        <Textarea name="disk_serials" required rows={3} defaultValue={m?.identity.disk_serials.join("\n")} className="font-mono text-sm" />
       </Label>
+      {m?.root_disk && <Label className={`${field} sm:col-span-2`}>Serial of the disk for the system<Input name="root_disk" required defaultValue={m.root_disk} /></Label>}
       <div className="sm:col-span-2"><Reference /></div>
     </div>
   ),
   request: (v) => ({
-    path: "/machines",
+    ...(m ? { method: "PUT", path: `/machines/${m.id}/identity` } : { path: "/machines" }),
     body: {
-      qualification_ref: v("evidence"),
+      qualification_ref: v("evidence"), ...(m?.root_disk && { root_disk: v("root_disk") }),
       identity: {
         site: v("site"), serial: v("serial"), system_id: v("system_id"), data_mac: v("data_mac"),
         disk_serials: v("disk_serials").split(/\s+/).filter(Boolean),
@@ -204,6 +208,13 @@ const release = (m: Machine): Step => ({
   request: (v) => ({ path: `/machines/${m.id}/release-quarantine`, body: { evidence_ref: v("evidence") } }),
 })
 
+const retire = (m: Machine): Step => ({
+  title: `Retire ${m.identity.serial}`,
+  text: "For a server that never comes back. This cannot be undone. A return that waits for it ends without a proof that its disks were erased: erase or destroy them yourself, and take the server off its switch port.",
+  action: "Retire for good", danger: true, fields: <Reference label="Reference of what you did with the disks" />,
+  request: (v) => ({ path: `/machines/${m.id}/retire`, body: { evidence_ref: v("evidence") } }),
+})
+
 function MachineState({ m, rental }: { m: Machine; rental: boolean }) {
   const busy = m.stock_state === "preparing"
   const { data } = useOne<Maintenance>(`/machines/${m.id}/maintenance`, rental && (busy || m.stock_state === "quarantined"), busy ? 10_000 : false)
@@ -241,12 +252,14 @@ function Machines({ site, open }: { site?: Site | null; open: (s: Step) => void 
       id: "actions", header: () => null, enableSorting: false, meta: { width: "w-64" },
       cell: ({ row: { original: m } }) => {
         const quarantined = m.stock_state === "quarantined", enrolled = m.stock_state === "enrolled"
-        if (!site?.rental || m.identity.site !== site.site) return null
+        const rental = site?.rental && m.identity.site === site.site
         return (
           <div className="flex flex-wrap justify-end gap-2">
-            {(quarantined || (enrolled && !m.node_uuid)) && <Button size="sm" variant="outline" onClick={() => open(engineLogin(m, site))}>Engine login</Button>}
-            {enrolled && m.class && <Button size="sm" variant="outline" onClick={() => open(prepare(m))}>Prepare</Button>}
-            {quarantined && m.class && <Button size="sm" variant="outline" onClick={() => open(release(m))}>Release</Button>}
+            {rental && (quarantined || (enrolled && !m.node_uuid)) && <Button size="sm" variant="outline" onClick={() => open(engineLogin(m, site))}>Engine login</Button>}
+            {rental && enrolled && m.class && <Button size="sm" variant="outline" onClick={() => open(prepare(m))}>Prepare</Button>}
+            {rental && quarantined && m.class && <Button size="sm" variant="outline" onClick={() => open(release(m))}>Release</Button>}
+            {(quarantined || enrolled) && <Button size="sm" variant="outline" onClick={() => open(enrol(site, m))}>Correct</Button>}
+            {(quarantined || enrolled) && <Button size="sm" variant="outline" onClick={() => open(retire(m))}>Retire</Button>}
           </div>
         )
       },

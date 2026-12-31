@@ -95,6 +95,8 @@ func TestMetalConsoleRoutes(t *testing.T) {
 	}
 	m := enrolled.Data
 	engine := metal.EngineSettings{Class: "standard", BMCAddress: "https://192.0.2.7", BMCUsername: login, BMCPassword: password, RootDisk: m.Identity.DiskSerials[0]}
+	corrected := metal.Correction{Enrollment: metalEnrollment(1)}
+	corrected.Identity.Serial, corrected.QualificationRef = "chassis-new", "OPS-2"
 	for _, tc := range []struct {
 		method, path string
 		body         any
@@ -104,6 +106,12 @@ func TestMetalConsoleRoutes(t *testing.T) {
 		{"PUT", "/machines/unknown/engine", engine, 404},
 		{"POST", "/machines/" + m.ID + "/prepare", nil, 202},
 		{"POST", "/machines/" + m.ID + "/release-quarantine", map[string]string{"evidence_ref": "OPS-1"}, 202},
+		{"PUT", "/machines/" + m.ID + "/identity", corrected, 200},
+		{"PUT", "/machines/unknown/identity", corrected, 404},
+		{"PUT", "/machines/" + m.ID + "/identity", map[string]any{"identity": corrected.Identity}, 400},
+		{"POST", "/machines/" + m.ID + "/retire", map[string]string{}, 400},
+		{"POST", "/machines/" + m.ID + "/retire", map[string]string{"evidence_ref": "OPS-3"}, 200},
+		{"POST", "/machines/" + m.ID + "/retire", map[string]string{"evidence_ref": "OPS-3"}, 200},
 		{"PUT", "/projects/p1/limit", map[string]int{"max_machines": 2}, 200},
 		{"GET", "/projects", nil, 200}, {"GET", "/site", nil, 200}, {"GET", "/stock", nil, 200}, {"GET", "/machines", nil, 200}, {"GET", "/leases", nil, 200},
 	} {
@@ -120,7 +128,7 @@ func TestMetalConsoleRoutes(t *testing.T) {
 	}
 
 	// The events are written in the background.
-	want := map[string]int{"CREATE METAL_MACHINE": 1, "UPDATE METAL_MACHINE": 3, "UPDATE METAL_PROJECT_LIMIT": 1}
+	want := map[string]int{"CREATE METAL_MACHINE": 1, "UPDATE METAL_MACHINE": 5, "UPDATE METAL_PROJECT_LIMIT": 1}
 	var got map[string]int
 	for range 50 {
 		rows, err := events.QueryAll(ctx, audit.Filter{}, 100)
@@ -134,7 +142,7 @@ func TestMetalConsoleRoutes(t *testing.T) {
 				t.Fatalf("event %+v by %+v", e, e.Actor)
 			}
 		}
-		if len(rows) >= 5 {
+		if len(rows) >= 7 {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)

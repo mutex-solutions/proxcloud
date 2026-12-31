@@ -278,6 +278,40 @@ func TestBareMetalOrderToReturn(t *testing.T) {
 	}
 }
 
+// A move to a profile that cannot pay ends the charge, so a server holds it from the order to the return.
+func TestBareMetalHoldsABillingMove(t *testing.T) {
+	f := newOrderFixture(t)
+	if err := f.s.SetProjectLimit(f.ctx, "p", 1); err != nil {
+		t.Fatal(err)
+	}
+	for col, doc := range map[string]pgdoc.M{
+		"billingConfiguration": {"_id": "c", "baseCurrency": "USD", "defaultConfiguration": true}, "billingProfile": {"_id": "new", "status": "NEW", "organizationId": "org"},
+	} {
+		if err := f.db.C(col).Ensure(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.db.C(col).InsertOne(f.ctx, doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	move := func(when, held string) {
+		t.Helper()
+		disable, err := f.h.HoldForOperatorMove(f.ctx, "p", "new", "org")
+		if held == "" && (err != nil || !disable) || held != "" && (err == nil || !strings.Contains(err.Error(), held)) {
+			t.Fatalf("%s: disable %t, %v, want %q", when, disable, err, held)
+		}
+	}
+	move("nothing rented", "")
+	id := f.order("k")
+	move("ordered", "being installed")
+	f.b.until("install_first_boot")
+	move("running, not delivered", "being installed")
+	f.b.drain()
+	move("delivered", "a rented physical server")
+	f.call(202, "owner", "DELETE", "p/baremetal/"+id+"?name=db-1", "", "")
+	move("returned", "")
+}
+
 // An order that cannot be completed takes neither a machine nor an address, nor does it leave work.
 func TestBareMetalOrderTakesAllOrNothing(t *testing.T) {
 	f := newOrderFixture(t)

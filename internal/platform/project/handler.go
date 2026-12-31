@@ -786,12 +786,13 @@ func (h *Handler) holdForProfile(ctx context.Context, proj *Project, target *bil
 	return nil
 }
 
-// billableRows is every row type the charge job rates (the billing registry in cmd/api), with the words the refusal uses. Storage
+// billableRows are the row types of the billing registry in cmd/api that hold a project, with the words the refusal uses. Storage
 // counts as much as what runs: S3 keys already issued keep working against the store while the project sits DISABLED.
 var billableRows = []struct{ rowType, what string }{
 	{cloud.TypeKubernetesCluster, "a Kubernetes cluster"},
 	{cloud.TypeDatabaseCluster, "a managed database"},
 	{cloud.TypeServer, "a server"},
+	{cloud.TypeBaremetalServer, "a rented physical server"},
 	{cloud.TypeVolume, "a volume"},
 	{cloud.TypeBucket, "a bucket"},
 	{cloud.TypeShare, "a file share"},
@@ -799,6 +800,14 @@ var billableRows = []struct{ rowType, what string }{
 	{cloud.TypeImage, "an image"},
 	{cloud.TypeRegistry, "images in the container registry"},
 	{cloud.TypeRunnerStandby, "an active runner pool"},
+}
+
+// BillableRowTypes is for the test in cmd/api that compares the list with the billing registry.
+func BillableRowTypes() (types []string) {
+	for _, b := range billableRows {
+		types = append(types, b.rowType)
+	}
+	return types
 }
 
 // billableResource names one thing the project holds that billing would rate, "" when there is none. Live for VMs as well as
@@ -824,6 +833,15 @@ func (h *Handler) billableResource(ctx context.Context, proj *Project) (string, 
 		// A project that emptied its registry keeps the row, which bills nothing for the time since.
 		if slices.ContainsFunc(rows, func(r cloud.CloudResource) bool { return r.Type != cloud.TypeRegistry || registryUsedBytes(&r) > 0 }) {
 			return b.what, nil
+		}
+	}
+	if h.metalRentals != nil { // a rental gets its row at its delivery, and the machine runs on the project's network before that
+		list, err := h.metalRentals.Runner.Store.Rentals(ctx, proj.ID)
+		if err != nil {
+			return "", err
+		}
+		if slices.ContainsFunc(list, func(x metal.RentalView) bool { return x.Phase == "" || x.Phase == metal.AwaitingBoot }) {
+			return "a physical server that is being installed", nil
 		}
 	}
 	if h.pveFor == nil {

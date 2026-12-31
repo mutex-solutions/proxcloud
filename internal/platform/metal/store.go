@@ -39,10 +39,6 @@ CREATE TABLE IF NOT EXISTS metal_machines (
   enrolled_at timestamptz NOT NULL,
   enrolled_by text NOT NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS metal_machine_serial ON metal_machines ((identity->>'serial'));
-CREATE UNIQUE INDEX IF NOT EXISTS metal_machine_mac ON metal_machines ((identity->>'data_mac'));
-CREATE UNIQUE INDEX IF NOT EXISTS metal_machine_switch_port ON metal_machines ((identity->>'site'), (identity->>'switch'), (identity->>'switch_port'));
-CREATE UNIQUE INDEX IF NOT EXISTS metal_machine_wire ON metal_machines ((identity->>'site'), (identity->>'wire_vlan'));
 CREATE TABLE IF NOT EXISTS metal_qualifications (
   site text NOT NULL, node text NOT NULL, record jsonb NOT NULL, PRIMARY KEY (site,node)
 );
@@ -147,6 +143,7 @@ func receipt(row row) (r Receipt, err error) {
 	return r, rowError(err)
 }
 
+const insertDisks = `INSERT INTO metal_machine_disks (machine_id, serial) SELECT $1, unnest($2::text[])`
 const machines = `SELECT id, identity, qualification_ref, enrolled_at, enrolled_by, class, node_uuid, root_disk, stock_state, stock_reason FROM metal_machines`
 const leaseColumns = `id, project_id, machine_id, request_id, approval_ref, generation, revision, assignment_state, created_at, created_by, assignment_mode, rental_order`
 const leases = `SELECT ` + leaseColumns + ` FROM metal_leases`
@@ -184,12 +181,8 @@ func (s *Store) Enroll(ctx context.Context, in Enrollment, actor string) (Machin
 			m.ID, in.Identity, in.QualificationRef, m.EnrolledAt, actor); err != nil {
 			return err
 		}
-		for _, serial := range in.Identity.DiskSerials {
-			if _, err := tx.Exec(ctx, `INSERT INTO metal_machine_disks (serial, machine_id) VALUES ($1,$2)`, serial, m.ID); err != nil {
-				return err
-			}
-		}
-		return nil
+		_, err = tx.Exec(ctx, insertDisks, m.ID, in.Identity.DiskSerials)
+		return err
 	})
 	if err != nil {
 		return Machine{}, writeError(err)

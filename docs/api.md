@@ -4506,6 +4506,12 @@ one. Both answer `202` with the work under way, also to a repeat, and `409` with
 machine is in another state or its node is not qualified. `GET /metal/machines/{id}/maintenance` shows the
 step, what it waits for, the reason of a quarantine and the proof for each disk.
 
+`PUT /metal/machines/{id}/identity` with `identity`, `qualification_ref` and, when the system disk was replaced,
+`root_disk` corrects the record of a quarantined machine or of one that was never prepared.
+`POST /metal/machines/{id}/retire` with `evidence_ref` writes such a machine off for good and ends the return that waits
+for it, without a proof of an erase. Both answer `200` with the machine, and `409` with the reason while a customer or a
+job has the machine. See [repair and write-off](metal-delivery.md#a-machine-that-was-repaired-or-cannot-be-repaired).
+
 `POST /metal/leases/{id}/return` with `project_id` and `evidence_ref` records the authorized return of a
 rental, or cancels its installation. It answers `202` with the receipt of the first return, also to a repeat;
 the charge ends at its `recorded_at` and the erase follows. `POST /metal/machines/{id}/adopt` with

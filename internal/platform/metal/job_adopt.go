@@ -186,6 +186,7 @@ WHERE m.identity->>'site'=$1 ORDER BY m.id`, r.Wiring.Site)
 		n, found := nodes[node]
 		delete(nodes, node)
 		switch {
+		case stock == StockRetired: // nothing of the portal runs there any more; the operator removes the record
 		case !found && working, !found && !delivered && stock != StockAvailable:
 		case !found && delivered:
 			wrong = append(wrong, "machine "+id+": the engine has no record of this running rental. Adopt it")

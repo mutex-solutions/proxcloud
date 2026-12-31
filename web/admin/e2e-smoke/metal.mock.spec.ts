@@ -67,6 +67,38 @@ test("enrol a server, prepare it, release one from quarantine", async ({ page })
   ])
 })
 
+test("correct the record of a repaired server, then retire it", async ({ page }) => {
+  await open(page)
+  await recordCalls(page)
+  const dialog = page.getByRole("dialog")
+  const row = page.getByRole("row").filter({ hasText: "SN-0003" })
+  await row.getByRole("button", { name: "Correct" }).click()
+  await expect(dialog.getByLabel("Chassis serial")).toHaveValue("SN-0003")
+  await dialog.getByLabel("Serials of all disks").fill("DISK-3B\nDISK-NEW")
+  await dialog.getByLabel("Serial of the disk for the system").fill("DISK-NEW")
+  await dialog.getByLabel("Reference of your evidence").fill("OPS-81")
+  await dialog.getByRole("button", { name: "Save correction" }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(await sent(page, "PUT")).toEqual([{
+    path: `${base}/machines/metal-3/identity`,
+    body: {
+      qualification_ref: "OPS-81", root_disk: "DISK-NEW",
+      identity: {
+        site: "default", serial: "SN-0003", system_id: "System.Embedded.1", data_mac: "02:00:00:00:00:03", disk_serials: ["DISK-3B", "DISK-NEW"],
+        switch: "leaf-1", switch_port: "Ethernet3", wire_vlan: 3003, proxmox_node: "pve1",
+      },
+    },
+  }])
+
+  await row.getByRole("button", { name: "Retire" }).click()
+  await expect(dialog).toContainText("without a proof that its disks were erased")
+  await dialog.getByLabel("Reference of what you did with the disks").fill("OPS-82")
+  await dialog.getByRole("button", { name: "Retire for good" }).click()
+  await expect(row).toContainText("retired")
+  await expect(row.getByRole("button")).toHaveCount(0)
+  expect(await sent(page, "POST")).toEqual([{ path: `${base}/machines/metal-3/retire`, body: { evidence_ref: "OPS-82" } }])
+})
+
 for (const status of [404, 503]) {
   test(`enrolment waits for the site read but allows manual entry after ${status}`, async ({ page }) => {
     await page.goto("/dashboard")

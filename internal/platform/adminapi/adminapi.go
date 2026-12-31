@@ -166,7 +166,7 @@ func (h *Handler) actorEvent(r *http.Request) audit.AuditEvent {
 }
 
 // logAdmin emits a PLATFORM admin event (best-effort).
-func (h *Handler) logAdmin(r *http.Request, action, resourceType, resourceID, displayName string) {
+func (h *Handler) logAdmin(r *http.Request, action, resourceType, resourceID, displayName string, changes ...audit.PropertyChange) {
 	if h.audit == nil {
 		return
 	}
@@ -177,6 +177,7 @@ func (h *Handler) logAdmin(r *http.Request, action, resourceType, resourceID, di
 	ev.ResourceID = resourceID
 	ev.ResourceDisplayName = displayName
 	ev.Outcome = audit.OutcomeSuccess
+	ev.Changes = changes
 	h.audit.LogAsync(ev)
 }
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/mutex-solutions/proxcloud/internal/config"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 )
 
@@ -80,6 +81,8 @@ func (h *Handler) MetalRoutes(r chi.Router) {
 	r.Route("/metal", func(r chi.Router) {
 		r.Get("/machines", h.metalMachines)
 		r.Post("/machines", h.metalEnroll)
+		r.Put("/machines/{id}/identity", h.metalCorrect)
+		r.Post("/machines/{id}/retire", h.metalRetire)
 		if h.metalStock != nil {
 			r.Get("/site", h.metalSite)
 		}
@@ -428,6 +431,38 @@ func (h *Handler) metalEnroll(w http.ResponseWriter, r *http.Request) {
 		h.logAdmin(r, "CREATE", "METAL_MACHINE", m.ID, "")
 		writeCreated(w, m)
 	}
+}
+
+func (h *Handler) metalCorrect(w http.ResponseWriter, r *http.Request) {
+	var in metal.Correction
+	if !metalBody(w, r, &in) {
+		return
+	}
+	before, m, err := h.metal.CorrectIdentity(r.Context(), chi.URLParam(r, "id"), in)
+	if !metalError(w, err) {
+		h.logAdmin(r, "UPDATE", "METAL_MACHINE", m.ID, "",
+			audit.PropertyChange{Field: "identity", OldValue: before.Identity, NewValue: m.Identity},
+			audit.PropertyChange{Field: "qualification_ref", OldValue: before.QualificationRef, NewValue: m.QualificationRef})
+		writeEntity(w, m)
+	}
+}
+
+func (h *Handler) metalRetire(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		EvidenceRef string `json:"evidence_ref"`
+	}
+	if !metalBody(w, r, &in) {
+		return
+	}
+	m, applied, err := h.metal.RetireMachine(r.Context(), chi.URLParam(r, "id"), in.EvidenceRef, h.actorEvent(r).Actor.ID)
+	if metalError(w, err) {
+		return
+	}
+	if applied {
+		h.logAdmin(r, "UPDATE", "METAL_MACHINE", m.ID, "", audit.PropertyChange{Field: "stock_state", NewValue: m.StockState},
+			audit.PropertyChange{Field: "evidence_ref", NewValue: in.EvidenceRef})
+	}
+	writeEntity(w, m)
 }
 
 func (h *Handler) metalQualifications(w http.ResponseWriter, r *http.Request) {

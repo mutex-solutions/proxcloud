@@ -1684,7 +1684,7 @@ project when nothing holds it any more: billing is unconfigured or the paying pr
 sets that flag, so the operator can keep it down past a resume.
 
 Moving a project to a `NEW` profile, or to an organization with no profile or a deleted one, disables it. The move is refused with
-a 409 while the project holds anything billing rates: a VM, volume, bucket, file share, public IP, image, Kubernetes cluster,
+a 409 while the project holds anything billing rates: a VM, a rented physical server (from its order to its return), volume, bucket, file share, public IP, image, Kubernetes cluster,
 managed database, or images in the container registry (as last measured, so for up to about an hour after the last delete).
 Storage counts because S3 keys already issued keep working while the project sits `DISABLED` and unrated. With
 billing unconfigured profiles stay `NEW` for good and nothing is rated, so none of this applies and the project stays as it is.

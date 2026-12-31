@@ -53,6 +53,10 @@ on(`PUT ${base}/machines/:id/engine`, ({ params, opts }) => {
   const { class: c, root_disk } = opts.body as Doc
   return { data: structuredClone(Object.assign(find(params.id), { class: c, root_disk })) }
 })
+on(`PUT ${base}/machines/:id/identity`, ({ params, opts }) => ({ data: structuredClone(Object.assign(find(params.id), opts.body as Doc)) }))
+on(`POST ${base}/machines/:id/retire`, ({ params, opts }) => ({
+  data: structuredClone(Object.assign(find(params.id), { stock_state: "retired", stock_reason: `written off, evidence ${(opts.body as Doc).evidence_ref}` })),
+}))
 for (const action of ["prepare", "release-quarantine"]) {
   on(`POST ${base}/machines/:id/${action}`, ({ params }) => {
     Object.assign(find(params.id), { stock_state: "preparing", stock_reason: undefined, node_uuid: `uuid-${params.id}` })

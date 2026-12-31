@@ -12,12 +12,17 @@ The preparation of servers also needs a site file with an `engine` and a `rental
 
 ## Enrol and prepare a server
 
-1. On **Servers**, choose **Enrol a server**. Enter what you checked at the hardware: serials, system ID, MAC, all disks, switch port and wire VLAN. You cannot change these values later.
+1. On **Servers**, choose **Enrol a server**. Enter what you checked at the hardware: serials, system ID, MAC, all disks, switch port and wire VLAN. You can correct them only before the server is prepared or while it is quarantined.
 2. Choose **Engine login**. Select the class and the system disk, and enter the address and login of the management controller (BMC). The password is stored encrypted. No page and no API answer shows it.
 3. Switch the server off.
 4. Choose **Prepare**. **This erases every disk of the server.** The list shows the current step and what it waits for. The server is stock when its state is **Available**.
 
 A server that differs from what you enrolled, or a step that fails, ends in **Quarantined** with the reason. Remove the cause and correct the engine login if it was wrong. Switch the server off, then choose **Release**. The server goes through every step again and every disk is erased again. While it says **Not isolated yet**, the release is refused.
+
+- **Correct** changes the record after a repair, for example a replaced disk, or after a typing error. Choose **Release** afterwards. After a new network card, first delete the server's old record at the install engine, as the [Metal guide](https://github.com/mutex-solutions/proxcloud/blob/main/docs/metal-delivery.md#a-machine-that-was-repaired-or-cannot-be-repaired) describes.
+- **Retire** writes off a server that never comes back. It cannot be undone. A return that waits for the server ends, and its project gets the address and its place back. The portal has no proof then that the disks were erased: erase or destroy them yourself.
+
+Both are refused while a customer has the server. Record the return of its lease first.
 
 ## Let a project rent
 

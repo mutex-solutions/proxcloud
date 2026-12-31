@@ -185,7 +185,7 @@ func (r *machineRun) ensurePort(ctx context.Context, want ironic.NodeSpec) error
 		return err
 	}
 	if node != want.UUID || mac != want.MAC {
-		return refusal("the engine's port record of this machine was changed")
+		return refusal("the engine's port record of this machine has another data MAC or node. Delete the engine's node of this machine, then release the machine: it gets a new record")
 	}
 	return nil
 }

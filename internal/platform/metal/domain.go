@@ -16,7 +16,7 @@ var (
 	ErrConflict = errors.New("Metal ownership or state conflict")
 )
 
-// Identity is the immutable record that an operator must match in the field.
+// Identity is the record that an operator must match in the field. Only CorrectIdentity changes it.
 // No BMC URL, secret, tenant IP, or command belongs in this ledger.
 type Identity struct {
 	Site        string   `json:"site"`
