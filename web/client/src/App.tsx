@@ -95,6 +95,12 @@ const router = createBrowserRouter([
             path="servers/:resourceId/console"
             element={lazyPage(() => import("@/pages/servers/ServerConsolePage"))}
           />
+          <Route path="physical-servers" element={lazyPage(() => import("@/pages/servers/BareMetalPage"))} />
+          <Route path="physical-servers/new" element={lazyPage(() => import("@/pages/servers/BareMetalOrder"))} />
+          <Route
+            path="physical-servers/:serverId"
+            element={lazyPage(() => import("@/pages/servers/BareMetalPage").then((m) => ({ default: m.BareMetalDetailPage })))}
+          />
           <Route path="keypairs" element={lazyPage(() => import("@/pages/compute/KeypairsPage"))} />
           <Route path="images" element={lazyPage(() => import("@/pages/compute/ImagesPage"))} />
           <Route path="iso-media" element={lazyPage(() => import("@/pages/compute/IsoMediaPage"))} />

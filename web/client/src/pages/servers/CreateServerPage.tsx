@@ -23,7 +23,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { StatusBadge } from "@/components/status-badge"
 import { Textarea } from "@/components/ui/textarea"
-import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
+import { ApiError, apiFetch, newIdempotencyKey, type CloudScope } from "@/lib/api"
 import { useCustomerMedia, useMediaCapabilities, type MediaHardware } from "@/lib/customer-media"
 import { chosenMediaHardware, mediaDriversRequired, mediaHardwareKey, mediaHardwareOptions, mediaProfileLabels, mediaRootMinimum, mediaServerRequest, mediaStateGiB, readyInstallMedia, readyMediaSelection } from "@/lib/server-media"
 import {
@@ -41,13 +41,6 @@ import { cn } from "@/lib/utils"
 import { isPrivateNetwork } from "../network/networkFields"
 
 type Section<T> = { label: string; items: T[] }
-
-// crypto.randomUUID needs a secure context, which a console served over plain HTTP
-// (PROXCLOUD_ALLOW_INSECURE_AUTH=true) does not have; getRandomValues works in both.
-function newIdempotencyKey(): string {
-  if (typeof crypto.randomUUID === "function") return crypto.randomUUID()
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("")
-}
 
 // buildFlavorSections groups live flavors by the admin's flavor categories (category order), showing
 // only categorized flavors. If no category matches any live flavor (none configured / all drifted),

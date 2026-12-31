@@ -28,6 +28,9 @@ export const routes: RouteEntry[] = [
   { path: `${P}/servers/new`, name: "servers-new" },
   { path: `${P}/servers/res-server-001`, name: "server-detail", hasTable: true, hasDialogs: true },
   { path: `${P}/servers/res-server-001/console`, name: "server-console" },
+  { path: `${P}/physical-servers`, name: "physical-servers", hasTable: true },
+  { path: `${P}/physical-servers/new`, name: "physical-servers-new" },
+  { path: `${P}/physical-servers/bm-db-01`, name: "physical-server-detail", hasDialogs: true },
   { path: `${P}/keypairs`, name: "keypairs", hasTable: true, hasDialogs: true },
   { path: `${P}/images`, name: "images", hasTable: true, hasDialogs: true },
 

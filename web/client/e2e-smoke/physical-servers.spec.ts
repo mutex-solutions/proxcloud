@@ -1,0 +1,164 @@
+import { expect, test, type Page } from "@playwright/test"
+
+// The physical servers page on the production build: order, installation, delivery, power off and return. The session and
+// the API are answered here.
+const ISSUER = "http://localhost:8090/realms/proxcloud"
+const API = "http://localhost:8080/api/v1"
+const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" }
+const DELIVERED = {
+  id: "bm-1", name: "db-01", state: "delivered", power: "on", class: "metal-m", image: "ubuntu", networkId: "net-1",
+  keyName: "laptop", ip: "10.0.0.40", gateway: "10.0.0.1", cidr: "10.0.0.0/24", createdAt: "2026-12-01T10:00:00Z", deliveredAt: "2026-12-01T10:30:00Z",
+}
+const OFFERS = {
+  classes: [
+    { id: "metal-m", name: "Metal M", vcpus: 32, ramMb: 131072, diskGb: 1920, available: true, currency: "EUR", monthlyPrice: 249 },
+    { id: "metal-l", name: "Metal L", vcpus: 64, ramMb: 262144, diskGb: 3840, available: false, currency: "EUR", monthlyPrice: 459 },
+  ],
+  images: [{ id: "ubuntu", name: "Ubuntu 24.04" }, { id: "debian", name: "Debian 13" }],
+  networks: [{ id: "net-1", name: "private", cidr: "10.0.0.0/24" }],
+  limit: 2,
+  used: 0,
+}
+type Site = { servers: Record<string, unknown>[]; offers?: typeof OFFERS; refuse?: string }
+type Sent = { method: string; url: string; body: unknown; key?: string }
+
+async function open(page: Page, site: Site, path: string) {
+  const sent: Sent[] = []
+  await page.addInitScript(([key, user]) => { sessionStorage.setItem(key, user) }, [
+    `oidc.user:${ISSUER}:proxcloud-ui`,
+    JSON.stringify({ access_token: "at", token_type: "Bearer", scope: "openid", expires_at: Math.floor(Date.now() / 1000) + 3600, profile: { sub: "u-1", email: "pat@example.com" } }),
+  ])
+  await page.route(`${ISSUER}/**`, (route) => route.fulfill({ status: 404, headers: CORS }))
+  await page.route(`${API}/**`, (route) => {
+    const request = route.request(), method = request.method(), url = new URL(request.url())
+    const at = url.pathname.slice("/api/v1".length)
+    const ok = (data: unknown, status = 200) => route.fulfill({ status, headers: CORS, json: { data } })
+    const no = (code: number, message: string) => route.fulfill({ status: code, headers: CORS, json: { errors: { code, message } } })
+    if (method === "OPTIONS") return route.fulfill({ status: 204, headers: CORS })
+    if (at.startsWith("/project/p1/baremetal")) {
+      if (method !== "GET") sent.push({ method, url: at + url.search, body: request.postDataJSON(), key: request.headers()["idempotency-key"] })
+      if (at.endsWith("/offers")) return site.offers ? ok(site.offers) : no(404, "Physical servers cannot be ordered here now")
+      const server = site.servers.find((s) => at.startsWith(`/project/p1/baremetal/${s.id}`))
+      if (method === "GET" && at === "/project/p1/baremetal") return ok(site.servers)
+      if (method === "GET") return server ? ok(server) : no(404, "The physical server was not found")
+      if (method === "POST" && at === "/project/p1/baremetal") {
+        if (site.refuse) return no(409, site.refuse)
+        site.servers = [{ ...DELIVERED, state: "installing", step: "writing_image", power: undefined, deliveredAt: undefined }]
+        return ok(site.servers[0], 202)
+      }
+      if (at.endsWith("/power")) Object.assign(server!, { operation: (request.postDataJSON() as { action: string }).action })
+      else Object.assign(server!, { state: "returning", step: "erasing", returnedAt: "2026-12-02T10:00:00Z" })
+      return ok(server, 202)
+    }
+    const project = { id: "p1", name: "p1", status: "ENABLED", organizationId: "org", services: [{ serviceId: "pve-a", region: "r" }] }
+    if (at === "/user") return ok({ id: "u-1", sub: "u-1", email: "pat@example.com" })
+    if (at === "/project") return ok([project])
+    if (at === "/project/p1") return ok(project)
+    if (at === "/organizations") return ok([{ id: "org", name: "Org", currentUserPermissions: ["*"] }])
+    if (at === "/init/p1") return ok({ id: "p1", menu: { items: {} }, features: {} })
+    if (at === "/project/p1/service") return ok([{ id: "pve-a", name: "Site A", provider: "proxmox" }])
+    if (at === "/project/p1/resource") return ok(url.searchParams.get("type") === "KEYPAIR" ? [{ id: "k1", type: "KEYPAIR", data: { keypair: { name: "laptop" } } }] : [])
+    return no(404, "Resource not found")
+  })
+  await page.goto(path)
+  return sent
+}
+const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true })
+
+test("order, delivery, power off, and a return that needs the name", async ({ page }) => {
+  const site: Site = { servers: [], offers: OFFERS, refuse: "No server of this class is free now" }
+  const sent = await open(page, site, "/p/p1/dashboard")
+  await page.getByRole("link", { name: "Physical servers" }).click()
+  await page.getByRole("link", { name: "Order server" }).first().click()
+
+  await expect(page.getByRole("radio", { name: /Metal L/ })).toBeDisabled()
+  await expect(page.getByText("€459.00 /mo")).toBeVisible()
+  await page.getByRole("radio", { name: /Metal M/ }).check()
+  await expect(page.getByText("€249.00 a month")).toBeVisible()
+  await page.getByRole("combobox", { name: "Image" }).click()
+  await page.getByRole("option", { name: "Ubuntu 24.04" }).click()
+  await expect(page.getByRole("combobox", { name: "Network" })).toHaveText("private (10.0.0.0/24)")
+  await page.getByRole("combobox", { name: "SSH key" }).click()
+  await page.getByRole("option", { name: "laptop" }).click()
+  await page.getByRole("textbox", { name: "Host name" }).fill("DB_01")
+  await expect(button(page, "Order server")).toBeDisabled()
+  await page.getByRole("textbox", { name: "Host name" }).fill("db-01")
+  await button(page, "Order server").click()
+  await expect(page.getByRole("alert")).toHaveText("No server of this class is free now")
+  site.refuse = undefined
+  await button(page, "Order server").click()
+
+  // The same order again carries the same key, so that it can never take a second machine.
+  await expect(page.getByRole("heading", { name: "db-01" })).toBeVisible()
+  expect(sent.map((s) => s.body)).toEqual(Array(2).fill({ name: "db-01", class: "metal-m", image: "ubuntu", networkId: "net-1", keyName: "laptop" }))
+  expect(sent[0].key).toBeTruthy()
+  expect(sent[1].key).toBe(sent[0].key)
+
+  await expect(page.locator("[aria-current=step]")).toContainText("Writing the image")
+  await expect(button(page, "Switch off")).toBeDisabled()
+  site.servers = [{ ...DELIVERED }]
+  await expect(page.getByText("Delivered", { exact: true }).first()).toBeVisible()
+  await expect(page.getByRole("list", { name: "Installation" })).toHaveCount(0)
+  await expect(page.getByText("10.0.0.40")).toBeVisible()
+
+  await expect(button(page, "Switch on")).toBeDisabled()
+  await button(page, "Switch off").click()
+  await expect(page.getByRole("dialog")).toContainText("still charged")
+  await page.getByRole("dialog").getByRole("button", { name: "Switch off" }).click()
+  await expect(page.getByText("Switching off…")).toBeVisible()
+  expect(sent.at(-1)).toMatchObject({ method: "POST", url: "/project/p1/baremetal/bm-1/power", body: { action: "off" } })
+  site.servers = [{ ...DELIVERED, power: "off" }]
+  await expect(button(page, "Switch on")).toBeEnabled()
+
+  await button(page, "Return server").click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog).toContainText("All disks of this server are erased")
+  const name = dialog.getByRole("textbox", { name: "Type db-01 to confirm" })
+  await name.fill("db-02")
+  await expect(dialog.getByRole("button", { name: "Erase and return" })).toBeDisabled()
+  await name.press("Enter")
+  expect(sent.filter((s) => s.method === "DELETE")).toEqual([])
+  await name.fill("db-01")
+  await dialog.getByRole("button", { name: "Erase and return" }).click()
+  await expect(page.locator("[aria-current=step]")).toContainText("Erasing every disk")
+  expect(sent.at(-1)).toMatchObject({ method: "DELETE", url: "/project/p1/baremetal/bm-1?name=db-01" })
+  await expect(button(page, "Return server")).toHaveCount(0)
+
+  await page.getByRole("navigation", { name: "breadcrumb" }).getByRole("link", { name: "Physical servers" }).click()
+  await expect(page.getByText("Metal M", { exact: true })).toBeVisible()
+})
+
+test("the list names the class when the offers arrive after the servers", async ({ page }) => {
+  const site: Site = { servers: [{ ...DELIVERED }], offers: OFFERS }
+  await page.addInitScript(() => {
+    const real = window.fetch
+    window.fetch = async (...args) => {
+      if (String(args[0]).endsWith("/offers")) await new Promise((r) => setTimeout(r, 1000))
+      return real(...args)
+    }
+  })
+  await open(page, site, "/p/p1/physical-servers")
+  await expect(page.getByText("metal-m", { exact: true })).toBeVisible()
+  await expect(page.getByText("Metal M", { exact: true })).toBeVisible()
+})
+
+test("a suspended server can only be switched off or returned", async ({ page }) => {
+  await open(page, { servers: [{ ...DELIVERED, state: "suspended", fault: "The server has no network now" }] }, "/p/p1/physical-servers/bm-1")
+  await expect(page.getByText("The server has no network now")).toBeVisible()
+  await expect(button(page, "Reboot")).toBeDisabled()
+  await expect(button(page, "Switch off")).toBeEnabled()
+  await expect(button(page, "Return server")).toBeEnabled()
+})
+
+test("the entry needs an offer or a rented server", async ({ page }) => {
+  const site: Site = { servers: [] }
+  await open(page, site, "/p/p1/physical-servers")
+  await expect(page.getByText("Physical servers is not available in this project")).toBeVisible()
+  await expect(page.getByRole("link", { name: "Physical servers" })).toHaveCount(0)
+  // Orders are off, but the server that is still charged can be found and returned.
+  site.servers = [{ ...DELIVERED }]
+  await page.reload()
+  await expect(page.getByRole("link", { name: "db-01" })).toBeVisible()
+  await expect(page.getByText("No new orders: Physical servers cannot be ordered here now")).toBeVisible()
+  await expect(page.getByRole("link", { name: "Order server" })).toHaveCount(0)
+})

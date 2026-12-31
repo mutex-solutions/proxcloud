@@ -114,6 +114,13 @@ async function send(path: string, method: string, headers: Record<string, string
   return request(fresh)
 }
 
+// crypto.randomUUID needs a secure context, which a console served over plain HTTP
+// (PROXCLOUD_ALLOW_INSECURE_AUTH=true) does not have; getRandomValues works in both.
+export function newIdempotencyKey(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID()
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("")
+}
+
 export type CloudScope = { serviceId: string; region: string }
 
 export type ReqOpts = {

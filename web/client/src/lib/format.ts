@@ -143,9 +143,9 @@ export function timeAgo(v: string | number | Date | undefined): string {
 // status → dot flavor used across resource tables
 export function statusKind(status?: string): "ok" | "warn" | "error" | "muted" {
   const s = (status ?? "").toUpperCase()
-  if (["ACTIVE", "ENABLED", "SUCCESS", "PAID", "RUNNING", "ONLINE", "AVAILABLE", "IN-USE", "UP"].includes(s)) return "ok"
+  if (["ACTIVE", "ENABLED", "SUCCESS", "PAID", "RUNNING", "ONLINE", "AVAILABLE", "IN-USE", "UP", "DELIVERED"].includes(s)) return "ok"
   if (["ERROR", "FAILED", "SUSPENDED", "DISABLED", "DOWN", "DELETED", "REJECTED"].includes(s)) return "error"
-  if (["BUILD", "PENDING", "CREATING", "DELETING", "PAUSED", "SHUTOFF", "PENDING_CREATE", "OPEN", "SENT", "NEW"].includes(s)) return "warn"
+  if (["BUILD", "PENDING", "CREATING", "DELETING", "PAUSED", "SHUTOFF", "PENDING_CREATE", "OPEN", "SENT", "NEW", "INSTALLING", "RETURNING"].includes(s)) return "warn"
   // Compound VERB_PHASE states (CREATE_COMPLETE, UPDATE_FAILED, PENDING_UPDATE, DEGRADED, …).
   if (s.endsWith("_FAILED")) return "error"
   if (s === "SUSPEND_COMPLETE") return "warn" // settled, but paused — not healthy-green

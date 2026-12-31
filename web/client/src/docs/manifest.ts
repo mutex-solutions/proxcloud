@@ -18,6 +18,7 @@ export const sections: DocSection[] = [
     title: "Guides",
     pages: [
       { slug: "guides/servers", title: "Working with servers" },
+      { slug: "guides/physical-servers", title: "Physical servers" },
       { slug: "guides/networks", title: "Networking" },
       { slug: "guides/load-balancers", title: "Load balancers" },
       { slug: "guides/volumes", title: "Volumes & snapshots" },
