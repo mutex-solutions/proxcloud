@@ -1174,6 +1174,10 @@ switched inside one vnet bridge, and a routed packet never hits them. Traffic in
 one vnet is switched and needs no rule. There is deliberately no blanket
 `DROP source=<cidrPool>`: it would also drop egress to the internet through SNAT.
 
+What gives a subnet its way out is Proxmox's SNAT rule on the node, and Proxmox leaves that rule behind when SNAT is switched
+off or the subnet is deleted. A script on each node removes it
+([leftover SNAT rules](../../cloud-integration.md#leftover-snat-rules)); the portal cannot see whether it is installed.
+
 Addresses: PVE offers DHCP on simple zones only (`dhcp` on an EVPN zone is refused). On a
 zone without DHCP (EVPN, VLAN, a simple zone without `dhcp`) the platform allocates the server's `net0` address when it clones the VM
 (`VnetStaticPoolFor`, `staticHostRange`, `PublicIPRepo.Allocate`, a row on NIC `net0`), writes it to `ipconfig0`,

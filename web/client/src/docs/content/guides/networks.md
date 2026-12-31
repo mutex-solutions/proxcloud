@@ -82,5 +82,9 @@ With no group ticked when you create a server, the group `default` applies. Unle
 
 A network can hold several subnets (**Subnets** tab), and a server picks one at create. All networks and
 subnets of a project route to each other without a router to set up; other projects cannot reach them. Each
-subnet has its own outbound internet switch. The **Servers** tab of a network lists the servers with an interface
+subnet has its own outbound internet switch. Switched off, it takes up to a minute until the subnet's servers have
+no way out, and their open connections end. This needs a clean-up script on the site's Proxmox nodes, which ProxCloud
+cannot see from here: if a server still reaches the internet after a minute, ask your operator
+([leftover SNAT rules](https://github.com/mutex-solutions/proxcloud/blob/main/docs/cloud-integration.md#leftover-snat-rules)).
+The **Servers** tab of a network lists the servers with an interface
 on it; it cannot be read while a host of the project's servers is down.

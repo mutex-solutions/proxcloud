@@ -1292,6 +1292,42 @@ A packet capture showed the gateway announcement from the new MAC. Starts never 
 in the drill, so the workaround was not exercised by a start. A reboot, a network reload with the
 setting on, and other guest operating systems were not tested.
 
+#### Leftover SNAT rules
+
+Proxmox adds the SNAT rule of a subnet to the nodes when it applies the SDN, but does not take it away when the subnet's
+SNAT is switched off or its network is deleted. Each later SDN apply also adds one more copy of the rule of every subnet that still has
+SNAT. Without a clean-up, a subnet whose outbound internet was switched off keeps it, and so does a new network
+without outbound internet on a range that was used before. The Proxmox API has no call that removes these rules,
+so ProxCloud brings a script for the nodes, `installer/playbooks/files/proxcloud-snat-cleanup.py`.
+
+A timer runs it every 30 seconds. It compares the node's NAT rules with `/etc/network/interfaces.d/sdn`, which Proxmox
+writes at every apply, keeps one copy of each rule that the file has, deletes the others, and ends the connections that
+a removed rule translated. It works on these rules only:
+
+- the rule has exactly Proxmox's form, `-s <subnet> -o <interface> -j SNAT --to-source <address>` or `-j MASQUERADE`.
+  A rule with a destination, a comment or any other option stays, and so do the rules of a [node leg](managed-services.md#the-path-from-tenants-to-the-platform);
+- the subnet lies inside the `cidrPool` given to the script. The sandbox network is outside it.
+
+A NAT rule of your own for a subnet of the pool therefore needs a comment (`-m comment --comment ...`), or the script removes it. It
+does nothing while a network reload runs, or when the file is missing or holds a rule it does not know.
+
+**With the installer**, `make install`, `make upgrade`, `make services` and `make add-node` put it on every node of the `pve`
+inventory group that they reach as root, for `network.cidr_pool`. They print a warning and the command for each other node.
+
+**Without the installer** (Docker Compose or Helm on an existing Proxmox cluster), run this once for each node from the root of
+a checkout of the release, and again for a node that you add. Put your provider's `cidrPool` in place of `10.100.0.0/16`:
+
+```sh
+ssh root@pve1 'f=/usr/local/sbin/proxcloud-snat-cleanup.py; cat > $f && python3 $f --install 10.100.0.0/16' < installer/playbooks/files/proxcloud-snat-cleanup.py
+```
+
+Give several pools one after the other when more than one portal uses the cluster, or when networks from a former `cidrPool`
+are left. Running it again replaces the script and the pools. An installer run sets its own pool again.
+
+To check a node: `systemctl list-timers proxcloud-snat-cleanup.timer`, and `journalctl -u proxcloud-snat-cleanup` for what it
+deleted. To remove it, run `systemctl disable --now proxcloud-snat-cleanup.timer`, then delete the script and the two
+`proxcloud-snat-cleanup` files in `/etc/systemd/system`.
+
 ### Project provisioning
 
 `BootstrapProxmoxOnto` (`internal/platform/project/bootstrap.go`) attaches a

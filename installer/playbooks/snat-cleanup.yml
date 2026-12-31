@@ -1,0 +1,57 @@
+# Proxmox leaves the SNAT rules of a subnet on the nodes when its outbound internet is switched off or its network is
+# deleted (docs/cloud-integration.md). The script removes them on a timer. Best effort, as gateway-arp.yml: a node that
+# this host does not reach as root is named at the end, with the command for it.
+- name: Install the clean-up of leftover SNAT rules
+  hosts: "{{ pc_snat_hosts | default('pve') }}"
+  gather_facts: false
+  ignore_unreachable: true
+  ignore_errors: true
+  tasks:
+    - when: not ansible_check_mode
+      block:
+        # Inventory names need not match those of Proxmox.
+        - name: Read the node's name
+          ansible.builtin.command: hostname -s
+          register: pc_snat_node
+          changed_when: false
+        - name: Read the login user ID
+          become: false
+          ansible.builtin.command: id -u
+          register: pc_snat_uid
+          changed_when: false
+        - when: (pc_snat_uid.rc | default(1)) == 0
+          become: "{{ (pc_snat_uid.stdout | default('')) != '0' }}"  # a Proxmox node need not have sudo
+          block:
+            - name: Copy the script
+              ansible.builtin.copy:
+                src: files/proxcloud-snat-cleanup.py
+                dest: /usr/local/sbin/proxcloud-snat-cleanup.py
+                mode: "0755"
+              register: pc_snat_script
+            - name: Start its timer and run it once
+              when: pc_snat_script is succeeded and not (pc_snat_script.unreachable | default(false))
+              ansible.builtin.command: /usr/local/sbin/proxcloud-snat-cleanup.py --install {{ pc.network.cidr_pool }}
+              register: pc_snat_run
+              changed_when: "'written' in pc_snat_run.stdout"
+            - name: Record the node
+              when: (pc_snat_run.rc | default(1)) == 0
+              ansible.builtin.set_fact:
+                pc_snat_ok: "{{ pc_snat_node.stdout }}"
+
+- name: Report nodes without the clean-up
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Show the command for each of them
+      when: not ansible_check_mode
+      loop: "{{ (pc_snat_nodes | default(pc_nodes, true)) | difference(done) | sort }}"
+      vars:
+        done: >-
+          {{ groups['pve'] | default([]) | map('extract', hostvars) | selectattr('pc_snat_ok', 'defined')
+             | map(attribute='pc_snat_ok') | list }}
+      ansible.builtin.debug:
+        msg: |
+          WARNING: the clean-up of SNAT rules was not installed on {{ item }}: a subnet whose outbound internet is
+          switched off keeps it there. Run from the root of this checkout:
+          ssh root@{{ item }} 'f=/usr/local/sbin/proxcloud-snat-cleanup.py; cat > $f && python3 $f --install {{ pc.network.cidr_pool }}' < installer/playbooks/files/proxcloud-snat-cleanup.py

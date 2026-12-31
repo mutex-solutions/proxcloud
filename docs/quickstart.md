@@ -83,6 +83,8 @@ steps are done (the state `GET /api/v1/admin/setup/status` reports, read again f
    `proxcloud@pve`, its token `platform` and the ACLs ([what it does](proxmox-permissions.md#portal-token-script)).
    Keep the token secret it prints. Then turn on the datacenter firewall and the nftables firewall on every node
    (Datacenter → Firewall → Options, and each node → Firewall → Options); the script does not change traffic.
+   Without the installer, also put the [clean-up of leftover SNAT rules](cloud-integration.md#leftover-snat-rules) on every
+   node once you have chosen the project network range: without it a network's outbound internet cannot be switched off.
 2. **Connect.** API URL `https://192.0.2.11:8006`, token ID `proxcloud@pve!platform`, the secret. **Run the checks**
    lists every check with its result. Pin the certificate fingerprint the page shows only after comparing it with
    `pvenode cert info` on the node. **Save provider** keeps new projects off the provider until Go live.

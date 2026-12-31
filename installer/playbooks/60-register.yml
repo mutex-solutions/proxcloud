@@ -25,6 +25,12 @@
     pc_arp_zones_known: "{{ hostvars.localhost.pc_zones.json.data is sequence }}"
     pc_arp_zones: "{{ hostvars.localhost.pc_zones.json.data | default([], true) }}"
 
+- import_playbook: snat-cleanup.yml
+  vars:
+    pc_snat_nodes: >-
+      {{ hostvars.localhost.pc_status.json.data | default([]) | selectattr('type', 'eq', 'node')
+         | map(attribute='name') | list }}
+
 - name: Register with the portal
   hosts: "{{ hostvars.localhost.pc_mgmt_target | default('mgmt:&!mgmt', true) }}"
   become: true

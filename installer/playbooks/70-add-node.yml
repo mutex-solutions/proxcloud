@@ -113,6 +113,11 @@
     pc_arp_nodes: "{{ [pc_node] }}"
     pc_arp_zones: "{{ hostvars.localhost.pc_c.results[2].json.data }}"
 
+- import_playbook: snat-cleanup.yml
+  vars:
+    pc_snat_hosts: "{{ pc_node }}"
+    pc_snat_nodes: "{{ [pc_node] }}"
+
 - name: Give the new node its template copies
   import_playbook: 20-templates.yml
 
