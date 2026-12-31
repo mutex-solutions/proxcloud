@@ -177,6 +177,12 @@ func TestPVEGrowthHoldsTheQuotaWhileProxmoxWorks(t *testing.T) {
 	}
 
 	run("create", create, pveQuotaDemand{DiskGb: 100, VCPUs: 6}, pveQuotaDemand{DiskGb: 50, VCPUs: 6})
+	for _, size := range []any{80.5, "80"} { // a size that is not whole is refused, not cut
+		w := httptest.NewRecorder()
+		if action(volume(), "EXTEND", map[string]any{"size": size})(w); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "size must be a whole number") {
+			t.Fatalf("extend to %v: %d %s", size, w.Code, w.Body)
+		}
+	}
 	run("extend", action(volume(), "EXTEND", map[string]any{"size": 80}), pveQuotaDemand{DiskGb: 50, VCPUs: 6}, pveQuotaDemand{DiskGb: 20, VCPUs: 6})
 
 	// A resize that takes RAM away gives it back when it is done, not before. The row it starts from is the one of now:

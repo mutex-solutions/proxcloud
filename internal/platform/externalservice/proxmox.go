@@ -107,6 +107,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net"
 	"net/netip"
 	"slices"
@@ -1411,6 +1412,28 @@ func (e *ExternalService) SecurityGroupLimit(projectQuota map[string]any, key st
 // the Proxmox keys. ram is MB in both.
 var pveQuotaAliases = map[string]string{
 	"instances": "servers", "cores": "vcpus", "ram": "ramMb", "gigabytes": "diskGb", "floatingips": "floatingIps",
+}
+
+// DefaultQuotaNotWhole names the first limit of a default quota that is not a whole number (1.5, "5"), "" when there
+// is none: PVEDefaultQuota and SecurityGroupLimit would cut it or pass it by without a word. Keys they do not read are
+// not checked, and a negative number stays "unlimited".
+func DefaultQuotaNotWhole(q map[string]any) string {
+	whole := func(v any) bool {
+		f, ok := v.(float64)
+		return v == nil || ok && f == math.Trunc(f) && math.Abs(f) <= 1<<53
+	}
+	for _, key := range slices.Concat(PVEQuotaKeys, SecurityGroupQuotaKeys, slices.Sorted(maps.Keys(pveQuotaAliases))) {
+		if !whole(q[key]) {
+			return key
+		}
+	}
+	gpu, _ := q["gpu"].(map[string]any)
+	for _, model := range slices.Sorted(maps.Keys(gpu)) {
+		if !whole(gpu[model]) {
+			return "gpu." + model
+		}
+	}
+	return ""
 }
 
 // PVEDefaultQuota is the provider's default project quota (config.provisioning.quota) in

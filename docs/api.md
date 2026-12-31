@@ -4915,6 +4915,10 @@ The customer API error envelope is `{"errors": {"code", "message"}}`; an error a
 client can act on may also carry `errors.details` (an object, e.g. the project
 `/init` 409 above). Clients must ignore details they do not know.
 
+A number of a request whose unit is whole (a size in GiB, a count, a port, a TTL, seconds, days, a limit of a
+quota) must be a whole JSON number. A fraction, a string or a value too large for an integer answers `400`, and
+nothing is cut or taken as not sent. `10.0` is `10`.
+
 ### A missing permission
 
 A `403` for a missing permission keeps its message and carries in `errors.details` (`rbac.Refusal`, the schema

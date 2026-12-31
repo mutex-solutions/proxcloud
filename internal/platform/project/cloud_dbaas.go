@@ -730,7 +730,12 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 		// Read-only and bounded; nothing is stored. Not capability-gated: every engine logs to
 		// stdout, and a database whose values are unreadable is exactly the one someone needs
 		// the log for.
-		logs, err := ds.Logs(r.Context(), proj.ID, cr.ExternalID, engine, intAny(data["lines"]))
+		lines, herr := wholeField(data["lines"], "lines")
+		if herr != nil {
+			h.fail(w, herr)
+			return true
+		}
+		logs, err := ds.Logs(r.Context(), proj.ID, cr.ExternalID, engine, lines)
 		if err != nil {
 			h.fail(w, err)
 			return true
@@ -904,7 +909,12 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 					return true
 				}
 			}
-			spec.RetentionDays = intAny(raw)
+			days, herr := wholeField(raw, "retentionDays")
+			if herr != nil {
+				h.fail(w, herr)
+				return true
+			}
+			spec.RetentionDays = days
 		}
 		if raw, has := data["enabled"]; has && (cfg.Backup.PlatformManaged || raw != nil) {
 			b, ok := raw.(bool)
@@ -1354,12 +1364,20 @@ func dbaasIndexPoliciesFromData(d map[string]any) ([]dbaas.OSIndexPolicy, error)
 				patterns = append(patterns, s)
 			}
 		}
+		var deleteDays, rollGiB, rollDays int
+		for key, dst := range map[string]*int{"deleteAfterDays": &deleteDays, "rolloverGiB": &rollGiB, "rolloverDays": &rollDays} {
+			n, herr := wholeField(obj[key], "policies."+key)
+			if herr != nil {
+				return nil, errors.New(herr.Msg)
+			}
+			*dst = n
+		}
 		out = append(out, dbaas.OSIndexPolicy{
 			Name:            strings.TrimSpace(strAny(obj["name"])),
 			IndexPatterns:   patterns,
-			DeleteAfterDays: intAny(obj["deleteAfterDays"]),
-			RolloverGiB:     intAny(obj["rolloverGiB"]),
-			RolloverDays:    intAny(obj["rolloverDays"]),
+			DeleteAfterDays: deleteDays,
+			RolloverGiB:     rollGiB,
+			RolloverDays:    rollDays,
 		})
 	}
 	return out, nil

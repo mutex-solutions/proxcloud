@@ -377,13 +377,17 @@ func (h *Handler) shareCreate(w http.ResponseWriter, r *http.Request, u *user.Us
 		h.fail(w, httpx.BadRequest("This provider serves file shares only"))
 		return
 	}
+	sizeGiB, herr := wholeField(req.Data["sizeGb"], "sizeGb")
+	if herr != nil {
+		h.fail(w, herr)
+		return
+	}
 	if err := h.checkShareOwner(ctx, proj, es); err != nil {
 		h.fail(w, shareErr(err))
 		return
 	}
 	name, _ := req.Data["name"].(string)
 	protocol, _ := req.Data["protocol"].(string)
-	sizeGiB := intAny(req.Data["sizeGb"])
 	if err := h.shareQuotaCheck(ctx, proj, es, "", sizeGiB); err != nil {
 		h.fail(w, err)
 		return
@@ -460,6 +464,15 @@ func (h *Handler) shareAction(w http.ResponseWriter, r *http.Request, proj *Proj
 	if action != "EXTEND" && action != "REFRESH_ACCESS" && action != "RESET_PASSWORD" {
 		return false
 	}
+	var size int
+	if action == "EXTEND" {
+		n, herr := wholeField(data["sizeGb"], "sizeGb")
+		if herr != nil {
+			h.fail(w, herr)
+			return true
+		}
+		size = n
+	}
 	if err := h.checkShareOwner(ctx, proj, es); err != nil {
 		h.fail(w, shareErr(err))
 		return true
@@ -473,7 +486,6 @@ func (h *Handler) shareAction(w http.ResponseWriter, r *http.Request, proj *Proj
 	var password string
 	switch action {
 	case "EXTEND":
-		size := intAny(data["sizeGb"])
 		if err = h.shareQuotaCheck(ctx, proj, es, cr.ExternalID, size); err != nil {
 			h.fail(w, err)
 			return true

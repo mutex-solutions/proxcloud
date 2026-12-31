@@ -1334,6 +1334,14 @@ func TestPinnedImageStatesTheDiskACreateAccepts(t *testing.T) {
 	if err := create(ans.Data.Result[0].MinDisk); err != nil {
 		t.Fatalf("a create with the minimum the list states: %v", err)
 	}
+	// A root disk that is not a whole number is refused, not cut and not taken as "the image's".
+	for _, size := range []any{20.5, "20"} {
+		_, _, _, err := s.h.pvePlanServer(ctx, &user.User{Sub: "u1"}, proj, es, map[string]any{"name": "web", "flavorId": "lb-small",
+			"imageId": ans.Data.Result[0].ID, "networkIds": []any{"net-1"}, "rootVolume": map[string]any{"sizeGiB": size}}, &pveAppliance{loadBalancerID: "x"})
+		if err == nil || !strings.Contains(err.Error(), "rootVolume.sizeGiB must be a whole number") {
+			t.Fatalf("a root disk of %v: %v", size, err)
+		}
+	}
 	if err := create(19); err == nil || !strings.Contains(err.Error(), "at least 20 GB") {
 		t.Fatalf("a create below it: %v", err)
 	}

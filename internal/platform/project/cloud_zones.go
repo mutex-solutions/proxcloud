@@ -397,8 +397,13 @@ func (h *Handler) zoneAction(w http.ResponseWriter, r *http.Request, u *user.Use
 				}
 			}
 		}
+		ttl, herr := wholeField(data["ttl"], "ttl")
+		if herr != nil {
+			h.fail(w, herr)
+			return true
+		}
 		edit(contents, func(ctx context.Context, zone dnsnames.Editor, merge powerdns.Merge) error {
-			return zone.SetRecord(ctx, strAny(data["name"]), strAny(data["type"]), intAny(data["ttl"]), contents, merge)
+			return zone.SetRecord(ctx, strAny(data["name"]), strAny(data["type"]), ttl, contents, merge)
 		})
 	case "DELETE_RECORD":
 		edit(nil, func(ctx context.Context, zone dnsnames.Editor, merge powerdns.Merge) error {
