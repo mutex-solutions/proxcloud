@@ -18,6 +18,8 @@ Once it exists, a volume's actions menu lets you:
 - **Change type** (retype) it, which moves the disk to another storage type on its server's node. The disk keeps its data and the old copy is removed once the move succeeds. The action shows only when your operator publishes more than one storage type.
 - **Delete** it once it is detached. An attached volume must be detached first.
 
+A running server has to let go of a volume. While it is still booting, or when its operating system does not react, it does not, and ProxCloud answers "The server did not let go of the volume". Nothing has changed then. Wait until the server has booted and try again, or stop the server first. Unmount the volume inside the server before you detach it.
+
 ![The Volumes list with a boot disk and a data disk](/docs-img/volumes-list.png)
 
 Deleting a server deletes its boot disk. By default, its data volumes are kept, detached and still billed. The **Also delete this server's volumes** checkbox starts unchecked every time you open the dialog. If a request to keep volumes is refused after it starts, ask your operator to check the server's high availability (HA) protection before trying again.

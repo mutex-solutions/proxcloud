@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 )
 
@@ -24,6 +25,7 @@ type memHolderStore struct {
 	renews, releases, begins int
 	loseRenew, loseSave      bool
 	settled                  string // the state of the last settlement
+	moved                    *cloud.CloudResource
 	renewed                  chan struct{}
 }
 
@@ -121,7 +123,7 @@ func (m *memHolderStore) Settle(_ context.Context, x lock.Lease, op *HolderOpera
 	if !m.valid(x) || m.pending == nil || m.pending.ID != op.ID {
 		return lock.ErrLeaseLost
 	}
-	m.pending, m.settled = nil, state
+	m.pending, m.settled, m.moved = nil, state, op.volumeResult
 	return nil
 }
 func smallHolderBudgets() HolderBudgets {

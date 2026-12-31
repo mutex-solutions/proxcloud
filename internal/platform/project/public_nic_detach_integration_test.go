@@ -1,0 +1,114 @@
+//go:build integration
+
+package project
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/testcontainers/testcontainers-go"
+	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+)
+
+// A server that still boots does not release its public network card: it keeps the card, the address and the address
+// filter, and nothing stays pending in Proxmox. The same request works once the server has booted.
+func TestPublicNICThatTheGuestDidNotRelease(t *testing.T) {
+	ctx := context.Background()
+	pgc, err := tcpostgres.Run(ctx, "postgres:17-alpine", tcpostgres.WithDatabase("nic"), tcpostgres.WithUsername("u"), tcpostgres.WithPassword("p"), tcpostgres.BasicWaitStrategies())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = testcontainers.TerminateContainer(pgc) }()
+	dsn, _ := pgc.ConnectionString(ctx, "sslmode=disable")
+	db, err := pgdoc.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(ctx)
+
+	const vm, up = "/api2/json/nodes/pve1/qemu/101/", "UPID:pve1:0:0:0:qmconfig:101:u:"
+	cfg := map[string]any{"net1": "virtio=BC:24:11:00:00:01,bridge=vmbr1", "ipconfig1": "ip=203.0.113.5/29"}
+	filter, booted, pending, exit := []string{"203.0.113.5"}, false, false, "OK"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		var data any
+		switch r.Method + " " + strings.TrimPrefix(r.URL.Path, vm) {
+		case "GET config":
+			data = cfg
+		case "GET pending":
+			rows := []map[string]any{}
+			if pending {
+				rows = append(rows, map[string]any{"key": "net1", "value": cfg["net1"], "delete": 1})
+			}
+			data = rows
+		case "POST config":
+			data, exit = up, "OK"
+			if r.PostForm.Get("revert") == "net1" {
+				pending = false
+			}
+			for key := range strings.SplitSeq(r.PostForm.Get("delete"), ",") {
+				if key == "net1" && !booted {
+					pending, exit = true, "400 Parameter verification failed."
+				} else {
+					delete(cfg, key)
+				}
+			}
+		case "GET firewall/ipset":
+			data = []map[string]any{{"name": "ipfilter-net1"}}
+		case "GET firewall/ipset/ipfilter-net1":
+			rows := []map[string]any{}
+			for _, ip := range filter {
+				rows = append(rows, map[string]any{"cidr": ip})
+			}
+			data = rows
+		case "DELETE firewall/ipset/ipfilter-net1":
+			filter = nil
+		case "POST firewall/ipset":
+		case "POST firewall/ipset/ipfilter-net1":
+			filter = append(filter, strings.TrimSuffix(r.PostForm.Get("cidr"), "/32"))
+		case "GET /api2/json/nodes/pve1/tasks/" + up + "/status":
+			data = map[string]any{"status": "stopped", "exitstatus": exit}
+		default:
+			t.Errorf("reached PVE: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+	}))
+	defer srv.Close()
+	ps, err := pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "t", Secret: "s"}, "svc", "pc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{publicIPs: NewPublicIPRepo(db)}
+	if _, err := h.publicIPs.col.InsertOne(ctx, PublicIP{ID: "svc/vmbr1/203.0.113.5", ServiceID: "svc", NetworkID: "vmbr1", IP: "203.0.113.5", Prefix: 29, ProjectID: "p1", ServerID: "101", NIC: publicNIC}); err != nil {
+		t.Fatal(err)
+	}
+	detach := func() (int, error) {
+		err := h.pveDetachPublicNIC(ctx, ps, &externalservice.ExternalService{ID: "svc"}, &Project{ID: "p1"}, &pve.ClusterResource{Node: "pve1", VMID: 101}, "101")
+		held, herr := h.publicIPs.ForServer(ctx, "svc", "101")
+		if herr != nil {
+			t.Fatal(herr)
+		}
+		return len(held), err
+	}
+	held, err := detach()
+	var refused *pve.ConflictError
+	if !errors.As(err, &refused) || held != 1 || pending || cfg["net1"] == nil || cfg["ipconfig1"] == nil || !slices.Equal(filter, []string{"203.0.113.5"}) {
+		t.Fatalf("err=%v held=%d pending=%v cfg=%v filter=%v", err, held, pending, cfg, filter)
+	}
+	booted = true
+	if held, err = detach(); err != nil || held != 0 || len(cfg) != 0 || len(filter) != 0 {
+		t.Fatalf("err=%v held=%d cfg=%v filter=%v", err, held, cfg, filter)
+	}
+}

@@ -479,9 +479,10 @@ func pvePickCIDR(requested, pool string, used []string) (string, *httpx.HTTPErro
 // a SERVER: inbound reachability = a second NIC (net1) on an admin-designated
 // bridge with one address from that network's pool (no floating IPs in the PVE
 // model). Returns handled.
-// pveDetachPublicNIC unplugs a VM's public NIC and frees its address. Empty net1's ipfilter first:
-// should the unplug only go pending (no hotplug), the NIC can no longer use the address once it is
-// reallocated. The address goes back to the pool only after the NIC is gone.
+// pveDetachPublicNIC unplugs a VM's public NIC and frees its address. Empty net1's ipfilter first: the NIC cannot use
+// the address any more once it is reallocated. The address goes back to the pool only after the NIC is gone. The NIC
+// goes in a write of its own: a guest that still boots does not release it, and then the server is as it was
+// (SetLiveConfig), with its address and its filter.
 // Lab-verified (PVE 9.2): an empty ipfilter-net1 set drops all net1 egress, and deleting an absent
 // net1/ipconfig1 key only warns.
 func (h *Handler) pveDetachPublicNIC(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, vm *pve.ClusterResource, serverID string) error {
@@ -494,7 +495,11 @@ func (h *Handler) pveDetachPublicNIC(ctx context.Context, ps *pve.Service, es *e
 	if err != nil {
 		return err
 	}
+	address := "" // the public NIC's
 	for _, row := range held {
+		if row.NIC == publicNIC && row.ProjectID == proj.ID {
+			address = row.IP
+		}
 		if row.NIC == "net0" && row.ProjectID == proj.ID {
 			_, gateway, _, _, _, gerr := ps.VnetStaticPoolFor(ctx, row.NetworkID, row.IP)
 			if gerr != nil {
@@ -503,7 +508,15 @@ func (h *Handler) pveDetachPublicNIC(ctx context.Context, ps *pve.Service, es *e
 			restore["ipconfig0"] = fmt.Sprintf("ip=%s/%d,gw=%s", row.IP, row.Prefix, gateway)
 		}
 	}
-	up, err := ps.C.SetVMConfig(ctx, vm.Node, vm.VMID, restore, "net1", "ipconfig1")
+	if err := ps.SetLiveConfig(ctx, vm.Node, vm.VMID, nil, "net1"); err != nil {
+		if address != "" {
+			if ferr := ps.SetIPFilter(context.WithoutCancel(ctx), vm.Node, vm.VMID, "net1", []string{address + "/32"}); ferr != nil {
+				slog.Error("public network: a server that keeps its card has no address filter entry, detach again", "project", proj.ID, "server", serverID, "err", ferr)
+			}
+		}
+		return err
+	}
+	up, err := ps.C.SetVMConfig(ctx, vm.Node, vm.VMID, restore, "ipconfig1")
 	if err != nil {
 		return err
 	}
@@ -658,13 +671,9 @@ func (h *Handler) pvePublicNetworkAction(w http.ResponseWriter, r *http.Request,
 	if serr == nil {
 		serr = ps.SetIPFilter(ctx, vm.Node, vm.VMID, "net1", []string{ip.IP + "/32"})
 	}
-	var up pve.UPID
 	if serr == nil {
 		plugged = true
-		up, serr = ps.C.SetVMConfig(ctx, vm.Node, vm.VMID, cfgParams)
-	}
-	if serr == nil {
-		serr = ps.C.WaitTask(ctx, up)
+		serr = ps.SetLiveConfig(ctx, vm.Node, vm.VMID, cfgParams)
 	}
 	if serr != nil {
 		// Only an address no NIC was ever plugged with goes straight back; past

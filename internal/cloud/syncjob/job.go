@@ -790,7 +790,8 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 	serverProvider := ps.ServerSyncProvider(region, p.ID, es.PVEGPUAliasOf)
 	volumeProvider := ps.VolumeSyncProvider(region, p.ID, es.PVEVolumeProfileFunc())
 	// What an API process that died left open holds the volume rows, and nothing else ends it while nobody acts on the
-	// project. Neither step sends a change to Proxmox. What they cannot prove stays held.
+	// project. Neither step sends a change to Proxmox again; the first takes back one that a running server did not take.
+	// What they cannot prove stays held.
 	if err := ps.SettleHolderOperation(ctx, p.ID); err != nil {
 		j.log.Warn("syncjob: a volume operation is open, the project's volumes stay held (docs/holder-operation-fencing.md)", "project", p.ID, "serviceId", es.ID, "err", err)
 	} else if err := ps.SettleDeadMoves(ctx, j.cloud, volumeProvider, now); err != nil {
