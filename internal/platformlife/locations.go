@@ -272,6 +272,7 @@ func locationRanges(in *Installation, es *externalservice.ExternalService) (out 
 	add("platform network", str(es.Config, "installerNetwork", "platformPrefix"))
 	add("platform network", installerRanges(es, "platformCidrs")...) // older installers stored only the machines
 	add("service range", installerRanges(es, "loadBalancers")...)
+	add("service range", installerRanges(es, "ingressAddresses")...)
 	add("service range", str(es.Config, "installerNetwork", "ingress"), str(es.Config, "installerNetwork", "sandboxIngress"))
 	if sb, ok := es.PVESandboxConfig(); ok {
 		add("sandbox network", sb.Nodes...)

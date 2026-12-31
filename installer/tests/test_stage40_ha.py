@@ -21,6 +21,8 @@ PLAY = yaml.safe_load((BOOKS / "40-mgmt-platform.yml").read_text())[0]
 SPEC = importlib.util.spec_from_file_location("check", BOOKS / "tasks/stage40-check.py")
 check = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check)
+HTTP2_ENV = [{"name": f"HTTP2_{name}_TIMEOUT_SECONDS", "value": "3"} for name in ("READ_IDLE", "PING")]
+OPERATOR_ARGS = ["--leader-lease-duration=6", "--leader-renew-deadline=4"]
 
 
 def helm(release, chart, values):
@@ -63,14 +65,16 @@ class Templates(unittest.TestCase):
         self.assertNotIn("haPreview", old)
         self.assertNotIn("replicas", old["api"])
         self.assertNotIn("synchronous", old["cnpg"])
+        self.assertNotIn("env", old["cnpg"])
         expand = self.app("database", pc_stage40_expand=True)
         self.assertNotIn("parameters", expand["cnpg"])
         self.assertNotIn("synchronous", expand["cnpg"])
+        self.assertNotIn("env", expand["cnpg"])
         db, full = self.app("database"), self.app("on")
         self.assertEqual(full, self.app(True))
         self.assertEqual(db["cnpg"], full["cnpg"])
         self.assertEqual(db["cnpg"]["parameters"], {"max_connections": "300"})
-        self.assertNotIn("env", full["cnpg"])
+        self.assertEqual(db["cnpg"]["env"], HTTP2_ENV)
         self.assertTrue(full["cnpg"]["synchronous"]["failoverQuorum"])
         for values in (db, expand, full):
             self.assertEqual(values["cnpg"]["instances"], 3)
@@ -85,19 +89,27 @@ class Templates(unittest.TestCase):
             self.assertEqual(gateway["allowedCIDRs"], ["192.0.2.20/32"])
 
     def test_operator_chart_matches_installer_budget(self):
-        def applications(mode):
-            return list(yaml.safe_load_all(self.templar(mode).template(PLAY["vars"]["apps_operators"])))
+        def applications(mode, **kwargs):
+            return list(yaml.safe_load_all(self.templar(mode, **kwargs).template(PLAY["vars"]["apps_operators"])))
 
         off, cert = applications("off")
         operator, same = applications("database")
         self.assertEqual(same, cert)
         self.assertEqual(operator, applications(True)[0])
-        self.assertNotIn("replicaCount", off["spec"]["source"]["helm"]["valuesObject"])
+        self.assertEqual(operator, applications("database", pc_stage40_expand=True)[0])
+        self.assertEqual(set(off["spec"]["source"]["helm"]["valuesObject"]), {"config"})
         values = operator["spec"]["source"]["helm"]["valuesObject"]
-        self.assertEqual(set(values), {"config", "replicaCount", "affinity"})
+        self.assertEqual(set(values), {"config", "replicaCount", "affinity", "additionalArgs", "additionalEnv"})
         self.assertEqual(values["config"]["data"]["ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES"], "true")
+        self.assertEqual(values["additionalArgs"], OPERATOR_ARGS)
+        self.assertEqual(values["additionalEnv"], HTTP2_ENV)
         resources = helm("cnpg", CHART / "charts/cloudnative-pg-0.29.2.tgz", values)
         deploy, = (d for d in resources if d["kind"] == "Deployment")
+        container, = deploy["spec"]["template"]["spec"]["containers"]
+        for arg in OPERATOR_ARGS:
+            self.assertIn(arg, container["args"])
+        for env in HTTP2_ENV:
+            self.assertIn(env, container["env"])
         tasks = yaml.safe_load((BOOKS / "tasks/stage40-operator.yml").read_text())
         budget = yaml.safe_load(tasks[0]["vars"]["manifest"])
         self.assertEqual(budget["metadata"]["namespace"], operator["spec"]["destination"]["namespace"])
@@ -119,7 +131,7 @@ class Templates(unittest.TestCase):
             docs = helm("proxcloud", CHART, self.app(mode))
             db, = (d["spec"] for d in docs if d["kind"] == "Cluster")
             self.assertEqual(db["instances"], 3)
-            self.assertNotIn("env", db)
+            self.assertEqual(db["env"], HTTP2_ENV)
             self.assertTrue(db["postgresql"]["synchronous"]["failoverQuorum"])
             workloads = [d["spec"] for d in docs if d["kind"] in ("Deployment", "StatefulSet")]
             self.assertEqual([w["replicas"] for w in workloads], [count] * 4)

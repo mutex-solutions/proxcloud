@@ -39,6 +39,7 @@ func TestInstallationLocationProblems(t *testing.T) {
 		{"installer refreshed", Spec{}, doc{"installerNetwork": doc{"platformPrefix": "192.0.3.0/24", "platformCidrs": []any{"192.0.3.10/32"}}}, ""},
 		{"installer all in one", Spec{}, doc{"installerNetwork": doc{"platformCidrs": []any{}, "loadBalancers": []any{}, "ingress": "192.0.3.5"}}, ""},
 		{"installer portal", Spec{}, doc{"installerNetwork": doc{"platformPrefix": "198.51.100.0/24", "ingress": "192.0.2.15"}}, "service range"},
+		{"installer portal VIP", Spec{}, doc{"installerNetwork": doc{"ingress": "192.0.3.5", "ingressAddresses": []any{"192.0.3.5", "192.0.2.60"}}}, "the service range overlaps the service range"},
 		{"installer entry", Spec{}, doc{"installerNetwork": doc{"sandboxIngress": "203.0.113.15"}}, "public range"},
 		{"installer cluster", Spec{Clusters: []ClusterSpec{{Name: "west"}}}, doc{"installerNetwork": doc{"platformCidrs": []any{"198.51.100.10/32"}}}, "cluster name"},
 		{"installer services", Spec{}, doc{"installerNetwork": doc{"loadBalancers": []any{"203.0.113.20-203.0.113.40"}}}, "public range"},

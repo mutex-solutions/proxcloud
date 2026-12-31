@@ -16603,13 +16603,22 @@
     "description": "On a Proxmox location, set the complete config.platformAccess block. Empty cidrs stays empty. Existing databases pick up changes, including removals, at the next eligible services sync.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {
-     "type": "object", "properties": {"config": {"type": "object", "properties": {"platformAccess": {
-      "type": "object", "required": ["cidrs"], "additionalProperties": false,
-      "properties": {
-       "enabled": {"type": "boolean", "default": true},
-       "cidrs": {"type": "array", "maxItems": 8, "items": {"type": "string"}, "description": "IPv4 addresses or canonical /24 to /32 networks dedicated to the portal.", "examples": [["192.0.2.20/32"]]}
+     "type": "object", "properties": {"config": {"type": "object", "properties": {
+      "platformAccess": {
+       "type": "object", "required": ["cidrs"], "additionalProperties": false,
+       "properties": {
+        "enabled": {"type": "boolean", "default": true},
+        "cidrs": {"type": "array", "maxItems": 8, "items": {"type": "string"}, "description": "IPv4 addresses or canonical /24 to /32 networks dedicated to the portal.", "examples": [["192.0.2.20/32"]]}
+       }
+      },
+      "installerNetwork": {
+       "type": "object", "description": "Installer-managed inputs to peer fence proposals, installation overlap checks, and platform access validation.",
+       "properties": {
+        "ingress": {"type": "string", "description": "Legacy public ingress address, protected alongside ingressAddresses."},
+        "ingressAddresses": {"type": "array", "items": {"type": "string", "format": "ipv4"}, "description": "Active public ingress addresses protected during management HA handoff."}
+       }
       }
-     }}}}
+     }}}
     }}}},
     "responses": {"200": {"$ref": "#/components/responses/Success"}, "400": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
    }

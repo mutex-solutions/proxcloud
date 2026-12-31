@@ -168,6 +168,17 @@ func publicConflict(p netip.Prefix, peers []externalservice.PVEPeer, lbs []strin
 	return ""
 }
 
+func appendInstallerIngress(ingress []netip.Addr, installer map[string]any) []netip.Addr {
+	// Older registrations only have the scalars. Keep protecting them during handoff.
+	addresses := append([]string{str(installer["ingress"]), str(installer["sandboxIngress"])}, stringSlice(installer["ingressAddresses"])...)
+	for _, address := range addresses {
+		if ip, err := netip.ParseAddr(address); err == nil {
+			ingress = append(ingress, ip)
+		}
+	}
+	return ingress
+}
+
 func (h *Handler) peerFences(ctx context.Context, all []externalservice.ExternalService, live *peerRead) ([]peerFence, error) {
 	if live.err != nil {
 		return nil, live.err
@@ -227,11 +238,7 @@ func (h *Handler) peerFences(ctx context.Context, all []externalservice.External
 		}
 		infra[es.ID] = append(infra[es.ID], owned...)
 		lbs = append(lbs, stringSlice(installer["loadBalancers"])...)
-		for _, key := range []string{"ingress", "sandboxIngress"} {
-			if ip, err := netip.ParseAddr(str(installer[key])); err == nil {
-				ingress = append(ingress, ip)
-			}
-		}
+		ingress = appendInstallerIngress(ingress, installer)
 		if sb, ok := es.PVESandboxConfig(); ok {
 			lbs = append(lbs, sb.LoadBalancers...)
 			lbs = append(lbs, sb.Proxy.Address)

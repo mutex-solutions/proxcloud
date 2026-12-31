@@ -65,6 +65,7 @@ func (s *Service) platformSite(ctx context.Context, es *ExternalService) (*platf
 	}
 	installer, _ := es.Config["installerNetwork"].(map[string]any)
 	site.exclude(strList(installer["loadBalancers"])...)
+	site.exclude(strList(installer["ingressAddresses"])...)
 	site.exclude(str(installer["ingress"]), str(installer["sandboxIngress"]))
 	sb, _ := es.PVESandboxConfig()
 	site.exclude(sb.Nodes...)

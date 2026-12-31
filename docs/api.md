@@ -2813,6 +2813,9 @@ template has no `nameserver`; without the setting they inherit their node's DNS 
 An ordinary provider save ignores `peerBlockedCidrs` in the network block. Neither that save nor an
 installation change updates a peer list. The installer's `config.installerNetwork` supplies `platformCidrs`,
 `loadBalancers`, `ingress` and `sandboxIngress` for the [proposal](cloud-integration.md#several-proxmox-clusters).
+During HA handoff, `ingressAddresses` adds the active public ingress addresses. Peer firewall proposals protect
+these addresses, installation saves reject new ranges that overlap them, and `config.platformAccess.cidrs`
+cannot include them. Sites without `ingressAddresses` still use the legacy `ingress` address.
 
 `config.proxmoxServiceId` of a `dbaas`, `ceph-s3`, `rustfs` or `truenas` provider names the Proxmox provider it belongs
 to; an id that is no Proxmox provider is a `400`.

@@ -60,6 +60,25 @@ func TestPeerFencePublicConflicts(t *testing.T) {
 	}
 }
 
+func TestPeerFenceInstallerIngress(t *testing.T) {
+	installer := map[string]any{"ingress": "192.0.2.10", "sandboxIngress": "192.0.2.20"}
+	check := func(lastOctet string, protected bool) {
+		t.Helper()
+		ip := "192.0.2." + lastOctet
+		if got := publicConflict(netip.MustParsePrefix(ip+"/32"), nil, nil, appendInstallerIngress(nil, installer)); (got != "") != protected {
+			t.Errorf("%s: conflict %q, want present = %t", ip, got, protected)
+		}
+	}
+	check("10", true)
+	check("20", true)
+	check("40", false)
+	installer["ingressAddresses"] = []any{"192.0.2.10", "ignored", "192.0.2.40"}
+	check("10", true)
+	check("20", true)
+	check("40", true)
+	check("41", false)
+}
+
 func TestPeerFenceAPIAddresses(t *testing.T) {
 	// No cluster connection: configured API addresses are known independently of the node inventory.
 	all := []externalservice.ExternalService{{ID: "east", Config: map[string]any{"network": map[string]any{"cidrPool": "10.11.0.0/16"}}},

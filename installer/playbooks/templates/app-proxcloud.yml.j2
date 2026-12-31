@@ -136,6 +136,7 @@ spec:
           synchronous: {{ pc_stage40_profile.cnpg.synchronous | to_json }}
           parameters: {{ pc_stage40_profile.cnpg.parameters | to_json }}
           primaryUpdateMethod: {{ pc_stage40_profile.cnpg.primaryUpdateMethod }}
+          env: {{ pc_stage40_profile.cnpg.env | to_json }}
 {% elif keep_limit %}
           parameters: {max_connections: "300"}
 {% endif %}

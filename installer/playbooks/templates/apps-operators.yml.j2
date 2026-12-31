@@ -16,6 +16,8 @@ spec:
         config: {data: {ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES: "true"}}
 {% if pc is defined and pc.mgmt.ha | default('off') | string | lower in ['database', 'on', 'true'] %}
         replicaCount: 2
+        additionalArgs: ["--leader-lease-duration=6", "--leader-renew-deadline=4"]
+        additionalEnv: {{ pc_stage40_profile.cnpg.env | to_json }}
         affinity:
           podAntiAffinity:
             requiredDuringSchedulingIgnoredDuringExecution:

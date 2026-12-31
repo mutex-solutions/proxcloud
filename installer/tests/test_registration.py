@@ -587,6 +587,23 @@ class StageRenderTests(unittest.TestCase):
             self.assertEqual(templar.template(PLAY["vars"]["provider"])["config"]["installerNetwork"], expected)
             self.assertEqual(templar.template(PLAY["vars"]["provider_update"])["installerNetwork"], expected)
 
+    def test_ha_registers_both_ingress_addresses_until_cutback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            templar, _ = self.render(directory)
+            variables = templar.available_variables.copy()
+            for mode in ("off", "database", "on", True):
+                with self.subTest(mode=mode):
+                    variables["pc"]["mgmt"].update(ha=mode, vip="192.0.2.81", gateway_vip="192.0.2.82")
+                    templar.available_variables = variables
+                    create = templar.template(PLAY["vars"]["provider"])["config"]["installerNetwork"]
+                    update = templar.template(PLAY["vars"]["provider_update"])["installerNetwork"]
+                    self.assertEqual(create, update)
+                    self.assertEqual(create["ingress"], "192.0.2.80")
+                    if mode in ("on", True):
+                        self.assertEqual(create["ingressAddresses"], ["192.0.2.80", "192.0.2.81"])
+                    else:
+                        self.assertNotIn("ingressAddresses", create)
+
     def test_two_locations_do_not_install_peer_rules_at_upgrade(self):
         with tempfile.TemporaryDirectory() as directory:
             _, initial = self.render(directory)

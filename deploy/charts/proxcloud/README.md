@@ -293,6 +293,19 @@ a disruption budget. Configure the site's ingress or Gateway to drop unreachable
 backends within two seconds for API, consoles **and sign-in**. Never retry a write
 already sent to a backend. Keep long-lived API streams open.
 
+For a CloudNativePG operator managed separately from this chart, apply these
+values to the operator's Helm release. If the operator is bundled, set the same
+values under `cloudnative-pg`. The HA profile already sets the HTTP/2 variables
+on the database instances. Do not shorten the primary's fencing lease or change
+the Kubernetes node timers on an existing cluster for this preview.
+
+```yaml
+additionalArgs: ["--leader-lease-duration=6", "--leader-renew-deadline=4"]
+additionalEnv:
+  - {name: HTTP2_READ_IDLE_TIMEOUT_SECONDS, value: "3"}
+  - {name: HTTP2_PING_TIMEOUT_SECONDS, value: "3"}
+```
+
 The preview does not enable Keycloak. With `keycloakx.enabled=true`, configure
 its own PostgreSQL database, bootstrap credentials and `keycloakx.ingress` or
 `keycloakx.httpRoute` separately. Three pods use JDBC discovery, required host
