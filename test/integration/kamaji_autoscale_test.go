@@ -30,6 +30,8 @@ type scaleKube struct {
 	*quotaKube
 	mds    []map[string]any
 	before func()
+	// answer decides once what a write of an Application does and answers; apply makes the write.
+	answer func(apply func() error) error
 	// hang makes a list of the Applications wait until its caller gives up, asked counts the lists.
 	hang  atomic.Bool
 	asked atomic.Int32
@@ -49,7 +51,15 @@ func (k *scaleKube) ApplyApplication(ctx context.Context, app map[string]any) er
 		k.before = nil
 		f()
 	}
+	if f := k.answer; f != nil {
+		k.answer = nil
+		return f(func() error { return k.quotaKube.ApplyApplication(ctx, app) })
+	}
 	return k.quotaKube.ApplyApplication(ctx, app)
+}
+
+func (k *scaleKube) ListSecrets(context.Context, string, string) ([]map[string]any, error) {
+	return nil, nil // a release finds nothing left
 }
 
 func (k *scaleKube) DeleteApplication(_ context.Context, _, name string) error {

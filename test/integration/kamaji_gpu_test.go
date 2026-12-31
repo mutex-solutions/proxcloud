@@ -24,6 +24,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -1594,5 +1595,131 @@ func TestGPUNodeGroupsRace(t *testing.T) {
 				t.Fatalf("%s, round %d: %d made, %d refused", tc.name, round, made, refused)
 			}
 		}
+	}
+}
+
+// gpuHolds counts what the creates of clusters hold of the project's GPU quota.
+func (r *gpuRig) gpuHolds() int64 {
+	r.t.Helper()
+	n, err := r.db.C("pveQuotaReservation").Count(context.Background(), pgdoc.M{"clusterClaim": pgdoc.M{"$exists": true}})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return n
+}
+
+// A create that failed gives its GPUs back at once when the cluster was not made. When the answer was lost and the cluster is
+// there, its GPUs count once, before the sync finds it, after that and until it is deleted, and never stop another request.
+func TestGPUQuotaAfterAFailedClusterCreate(t *testing.T) {
+	const over = "GPU quota exceeded for nvidia-3090: 2 in use, 1 requested, limit 2"
+	ctx := context.Background()
+	two := cpu1 + "," + gpuGroup("gpu", "g1", 2)
+	r := newGPURig(t, pgdoc.M{"gpu": pgdoc.M{"*": 2}})
+	r.secondSite()
+	r.sees("")
+
+	for range 2 {
+		r.kube.answer = func(func() error) error { return errors.New("refused") }
+		if _, _, code, body := r.make("refused", two); code < 400 || strings.Contains(body, "GPU quota") {
+			t.Fatalf("a create that is refused: %d %s", code, body)
+		}
+		if n := r.gpuHolds(); n != 0 {
+			t.Fatalf("%d holds of a cluster that was not made", n)
+		}
+	}
+
+	r.kube.answer = func(apply func() error) error { return errors.Join(apply(), errors.New("the answer was lost")) }
+	if _, _, code, body := r.make("lost", two); code < 400 {
+		t.Fatalf("a create without an answer: %d %s", code, body)
+	}
+	counts := func(when string, holds int64) {
+		t.Helper()
+		if n := r.gpuHolds(); n != holds {
+			t.Errorf("%s: %d holds, want %d", when, n, holds)
+		}
+		if body := r.serverB(); !strings.Contains(body, over) {
+			t.Errorf("%s: a server at the other location: %s", when, body)
+		}
+	}
+	expire := func() {
+		t.Helper()
+		if _, err := r.db.Pool.Exec(ctx, `UPDATE "pveQuotaReservation" SET doc = doc || '{"expiresAt":"2026-01-01T00:00:00Z"}'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	counts("no row yet", 1)
+	expire()
+	r.h.SweepClusterGPUClaims(ctx)
+	counts("no row yet, after the maintenance job", 1)
+
+	var id string
+	for id = range r.kube.apps {
+	}
+	ks := kamaji.NewWithAPI(r.kube, kamaji.Config{}, "k8s")
+	if _, err := providers.Reconcile(ctx, ks.SyncProvider("r1", "p1"), cloud.NewRepo(r.db), "k8s", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	counts("found by the sync", 1)
+	row, err := cloud.NewRepo(r.db).FindByServiceIDAndExternalID(ctx, "k8s", id)
+	if err != nil || row == nil {
+		t.Fatal(row, err)
+	}
+	hold := pgdoc.M{"_id": "again", "serviceId": "pve", "projectId": "p1", "gpuModel": "nvidia-3090", "gpuCount": 2, "dispatched": true,
+		"clusterClaim": pgdoc.M{"generation": "g", "clusterId": id, "serviceId": "k8s"}, "createdAt": "2026-01-01T00:00:00Z", "expiresAt": "2026-01-01T00:00:00Z"}
+	r.h.SweepClusterGPUClaims(ctx)
+	counts("after the maintenance job", 0)
+
+	// The answer about a registered cluster was lost: its row stays unconfirmed, and its Application counts all the same.
+	plain := func(es *externalservice.ExternalService) (*kamaji.Service, error) {
+		return kamaji.NewWithAPI(r.kube, es.KamajiConfig(), es.ID), nil
+	}
+	r.h.SetKamaji(func(es *externalservice.ExternalService) (*kamaji.Service, error) {
+		ks, err := plain(es)
+		ks.LifecycleStore = cloud.NewRepo(r.db)
+		return ks, err
+	})
+	annotations := r.kube.apps[id]["metadata"].(map[string]any)["annotations"].(map[string]any)
+	annotations["proxcloud.io/cluster-create-operation"] = "op"
+	r.set("cloudResource", row.ID, pgdoc.M{"data.cluster.status": "CREATE_UNCONFIRMED"})
+	mustInsert(t, r.db, "pveQuotaReservation", hold)
+	if body := r.serverB(); !strings.Contains(body, "GPU quota exceeded") {
+		t.Errorf("beside a cluster that is not confirmed: %s", body)
+	}
+	r.h.SweepClusterGPUClaims(ctx)
+	counts("not confirmed, after the maintenance job", 0)
+	delete(annotations, "proxcloud.io/cluster-create-operation")
+	r.h.SetKamaji(plain)
+
+	// The same cluster deleted before the job came by: the release gives the hold back.
+	mustInsert(t, r.db, "pveQuotaReservation", hold)
+	if code, body := r.call(http.MethodDelete, "/project/p1/cloud/"+row.ID, ""); code >= 400 {
+		t.Fatalf("delete: %d %s", code, body)
+	}
+	if done, err := r.h.KamajiFinalizeCluster(ctx, "k8s", "p1", id); !done || err != nil {
+		t.Fatal(done, err)
+	}
+	if n := r.gpuHolds(); n != 0 {
+		t.Errorf("%d holds of a deleted cluster", n)
+	}
+
+	// What an earlier release, or a stopped API, left behind: it goes once the management cluster says that there is no such
+	// cluster, and not while its create may still run.
+	hold["expiresAt"] = "2999-01-01T00:00:00Z"
+	mustInsert(t, r.db, "pveQuotaReservation", hold)
+	r.h.SweepClusterGPUClaims(ctx)
+	counts("a create that may still run", 1)
+	expire()
+	r.h.SetKamaji(func(*externalservice.ExternalService) (*kamaji.Service, error) { return nil, errors.New("away") })
+	r.h.SweepClusterGPUClaims(ctx)
+	if n := r.gpuHolds(); n != 1 {
+		t.Errorf("%d holds left without a look at the management cluster", n)
+	}
+	r.h.SetKamaji(plain)
+	r.h.SweepClusterGPUClaims(ctx)
+	if n := r.gpuHolds(); n != 0 {
+		t.Errorf("%d holds of a cluster that is not there", n)
+	}
+	if _, _, code, body := r.make("b", two); code != http.StatusOK {
+		t.Errorf("the whole quota is free again: %d %s", code, body)
 	}
 }

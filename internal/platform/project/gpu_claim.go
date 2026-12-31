@@ -68,14 +68,8 @@ func missingVMGPUs(held []PVEReservation, rows []cloud.CloudResource) (map[strin
 		}
 	}
 	for _, h := range held {
-		if h.ClusterClaim != nil {
-			covered, err := clusterClaimCovered(h, rows)
-			if err != nil {
-				return nil, err
-			}
-			if covered {
-				continue
-			}
+		if clusterClaimCovered(h, rows) {
+			continue
 		}
 		n := h.GPUCount
 		if n <= 0 {
