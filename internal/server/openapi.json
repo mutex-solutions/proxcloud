@@ -18196,6 +18196,18 @@
     }
    }
   },
+  "/api/v1/admin/runners/slots/{id}": {
+   "delete": {
+    "summary": "Release a runner slot whose VM was never seen (admin:service:manage and admin:cloud_resource:manage)",
+    "description": "Gives back a slot from data.unproven of GET /api/v1/admin/runners/fleet after the operator has looked for its VM in Proxmox. Changes nothing in Proxmox.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "responses": {
+     "200": {"description": "Released. Data contains the id of the slot."},
+     "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"},
+     "409": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/api/v1/admin/runners/site-draft": {
    "post": {
     "summary": "Draft the private record of a runner site (admin:service:manage and admin:cloud_resource:manage)",

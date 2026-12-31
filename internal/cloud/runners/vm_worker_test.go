@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
@@ -21,14 +23,17 @@ type fakeRunnerEffects struct {
 	status               pve.TaskStatus
 	history              []string
 	beforeClone          func(VM)
+	cloning              bool
+	cloningErr           error
 }
 
 func (f *fakeRunnerEffects) PlanClone(_ context.Context, _ Pool, v VM) (pve.CloneOpts, string, error) {
 	f.history = append(f.history, "plan")
-	return pve.CloneOpts{NewID: 150, Pool: VMGroup, Name: v.BuildName, Target: v.Placement.Node}, "cluster", nil
+	return pve.CloneOpts{Pool: VMGroup, Name: v.BuildName, Target: v.Placement.Node}, "cluster", nil
 }
-func (f *fakeRunnerEffects) Clone(ctx context.Context, v VM, _ pve.CloneOpts, fence func(context.Context) error) (pve.UPID, error) {
-	if err := fence(ctx); err != nil {
+func (f *fakeRunnerEffects) Clone(ctx context.Context, v VM, _ pve.CloneOpts, fence func(context.Context, int) error) (pve.UPID, error) {
+	v.VMID = 150 // the next free number
+	if err := fence(ctx, v.VMID); err != nil {
 		return "", err
 	}
 	f.history = append(f.history, "clone")
@@ -39,6 +44,9 @@ func (f *fakeRunnerEffects) Clone(ctx context.Context, v VM, _ pve.CloneOpts, fe
 		return "", f.cloneErr
 	}
 	return runnerCloneTask, nil
+}
+func (f *fakeRunnerEffects) CloneRunning(context.Context, VM) (bool, error) {
+	return f.cloning, f.cloningErr
 }
 func (f *fakeRunnerEffects) TaskStatus(_ context.Context, up pve.UPID) (*pve.TaskStatus, error) {
 	f.history = append(f.history, string(up))
@@ -145,6 +153,85 @@ func TestRunnerVMLostCloneResponseNeverDuplicatesOrFrees(t *testing.T) {
 	}
 }
 
+// A clone that Proxmox refused made nothing: the slot takes another number, or is free when it is on its way out.
+func TestRunnerVMRefusedCloneReleasesItsNumber(t *testing.T) {
+	taken := "unable to create VM 150: config file already exists"
+	for name, tc := range map[string]struct {
+		answer error  // of the clone request
+		task   string // how an accepted clone ended
+		freed  bool
+	}{
+		"number taken":         {answer: &pve.APIError{Status: 500, Message: taken}, freed: true},
+		"permission":           {answer: &pve.APIError{Status: 403, Message: "Permission check failed"}, freed: true},
+		"number taken in task": {task: taken, freed: true},
+		"gateway error":        {answer: &pve.APIError{Status: 595, Message: "Connection timed out"}},
+		"another number":       {answer: &pve.APIError{Status: 500, Message: "unable to create VM 151: config file is broken"}},
+	} {
+		for _, state := range []string{Active, Draining} {
+			t.Run(name+" "+state, func(t *testing.T) {
+				p, v, checkpoint := runnerWorkerFixture(t)
+				f := fakeRunnerEffects{cloneErr: tc.answer, status: pve.TaskStatus{Status: "stopped", ExitStatus: tc.task}, observation: pve.RunnerObservation{Absent: true}}
+				run := func() error { return ReconcileVM(context.Background(), p, *v, &f, checkpoint, allowRunner, now) }
+				if err := run(); !errors.Is(err, ErrVMPending) && (tc.task == "" || err != nil) {
+					t.Fatal(err)
+				}
+				p.State = state
+				if state == Draining {
+					_ = run()
+				}
+				if state == Draining {
+					if (v.State == Gone) != tc.freed {
+						t.Fatalf("slot on its way out: %+v", *v)
+					}
+					return
+				}
+				if (v.VMID == 0 && v.Cluster == "" && v.CloneTask == "" && v.CloneAt.IsZero()) != tc.freed || v.State != Starting {
+					t.Fatalf("slot after the refusal: %+v", *v)
+				}
+				if !tc.freed {
+					return
+				}
+				f = fakeRunnerEffects{}
+				if err := run(); !errors.Is(err, ErrVMPending) || v.VMID != 150 || v.CloneTask != runnerCloneTask {
+					t.Fatalf("no second clone: %+v, %v", *v, err)
+				}
+			})
+		}
+	}
+}
+
+// After CloneWait, a number without a VM and a node that clones nothing prove that a lost request made nothing.
+func TestRunnerVMLostCloneEndsAfterItsWait(t *testing.T) {
+	for _, state := range []string{Active, Draining} {
+		p, v, checkpoint := runnerWorkerFixture(t)
+		f := fakeRunnerEffects{cloneErr: errors.New("connection lost"), observation: pve.RunnerObservation{Absent: true}}
+		at := now
+		run := func() error { return ReconcileVM(context.Background(), p, *v, &f, checkpoint, allowRunner, at) }
+		_ = run()
+		v.CloneAt = time.Time{} // stored by an earlier version: the wait starts with the first look
+		p.State = state
+		held := func(why string) {
+			t.Helper()
+			if err := run(); !errors.Is(err, ErrVMPending) || v.VMID != 150 || v.State == Gone {
+				t.Fatalf("%s: %+v, %v", why, *v, err)
+			}
+		}
+		held("no wait yet")
+		at = now.Add(CloneWait - time.Second)
+		held("the request can still arrive")
+		at, f.cloning = now.Add(CloneWait), true
+		held("a clone still runs")
+		f.cloning, f.cloningErr = false, errors.New("node unavailable")
+		held("the tasks cannot be read")
+		f.cloningErr, f.observeErr = nil, pve.ErrRunnerVMIdentity
+		held("the number is another guest's")
+		f.observeErr = nil
+		if err := run(); err != nil || v.VMID != 0 || v.Cluster != "" || (v.State == Gone) != (state == Draining) {
+			t.Fatalf("%s pool still holds the slot: %+v, %v", state, *v, err)
+		}
+	}
+}
+
 func TestRunnerVMBlocksUnadmittedAndForeignIdentity(t *testing.T) {
 	p, v, checkpoint := runnerWorkerFixture(t)
 	f := fakeRunnerEffects{}
@@ -160,8 +247,8 @@ func TestRunnerVMBlocksUnadmittedAndForeignIdentity(t *testing.T) {
 		t.Fatalf("foreign VM touched %v %+v err=%v", f.history, *v, err)
 	}
 	f.observation = pve.RunnerObservation{}
-	f.observeErr = errors.New("node unavailable")
-	if err := run(); err == nil || v.State != Removing {
+	f.observeErr = &pve.RunnerCheckError{Check: "its node is not online"}
+	if err := run(); !errors.Is(err, ErrVMPending) || !strings.HasSuffix(Reason(err), "check of the VM: its node is not online") || v.State != Removing {
 		t.Fatalf("unknown state released %+v err=%v", *v, err)
 	}
 }

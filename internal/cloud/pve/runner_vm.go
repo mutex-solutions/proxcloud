@@ -153,14 +153,14 @@ func runnerRoot(cfg VMConfig, store string, id, templateID int, template bool) (
 
 func (c *Client) runnerConfigOf(ctx context.Context, want RunnerVMIdentity) (RunnerObservation, VMConfig, error) {
 	if want.Cluster == "" || want.VMID < 100 || want.VMID == CSIControllerVMID || !IsBuildName(want.Name) || c.ClusterCAFingerprint(ctx, want.Node) != want.Cluster {
-		return RunnerObservation{}, nil, ErrRunnerVMIdentity
+		return RunnerObservation{}, nil, &RunnerCheckError{"its node does not answer, or is not of the cluster it was made on"}
 	}
 	nodes, err := c.Nodes(ctx)
 	if err != nil {
 		return RunnerObservation{}, nil, err
 	}
 	if !slices.ContainsFunc(nodes, func(n Node) bool { return n.Node == want.Node && n.Status == "online" }) {
-		return RunnerObservation{}, nil, ErrRunnerVMIdentity
+		return RunnerObservation{}, nil, &RunnerCheckError{"its node is not online"}
 	}
 	pool, err := c.GetPool(ctx, RunnerVMPool)
 	if err != nil || pool == nil || pool.PoolID != RunnerVMPool {
@@ -179,7 +179,7 @@ func (c *Client) runnerConfigOf(ctx context.Context, want RunnerVMIdentity) (Run
 		}
 		uuid := vmConfigUUID(cfg)
 		if cfg.Str("name") != want.Name || cfg.Int("template") != 0 || cfg.Str("lock") != "" || uuid == "" || want.UUID != "" && uuid != want.UUID {
-			return RunnerObservation{}, nil, ErrRunnerVMIdentity
+			return RunnerObservation{}, nil, &RunnerCheckError{"it is locked, or has another name or UUID"}
 		}
 		st, err := c.GetVMStatus(ctx, want.Node, want.VMID)
 		if err != nil {
@@ -191,8 +191,11 @@ func (c *Client) runnerConfigOf(ctx context.Context, want RunnerVMIdentity) (Run
 		return RunnerObservation{UUID: uuid, Stopped: st.Status == "stopped", Status: st}, cfg, nil
 	}
 	free, err := c.VMIDFree(ctx, want.VMID)
-	if err != nil || !free {
+	if err != nil {
 		return RunnerObservation{}, nil, errors.Join(ErrRunnerVMIdentity, err)
+	}
+	if !free {
+		return RunnerObservation{}, nil, &RunnerCheckError{"its number belongs to a guest outside the runner pool"}
 	}
 	// A task can remove the config before its last disk is removed, or a
 	// failed clone can leave volumes without ever appearing in the pool.
@@ -201,8 +204,11 @@ func (c *Client) runnerConfigOf(ctx context.Context, want RunnerVMIdentity) (Run
 		return RunnerObservation{}, nil, ErrRunnerVMIdentity
 	}
 	vols, err := c.StorageContents(ctx, want.Node, want.Store, "images", want.VMID)
-	if err != nil || vols == nil || len(vols) != 0 {
+	if err != nil || vols == nil {
 		return RunnerObservation{}, nil, errors.Join(ErrRunnerVMIdentity, err)
+	}
+	if len(vols) != 0 {
+		return RunnerObservation{}, nil, &RunnerCheckError{"volumes with its number are left on the runner storage"}
 	}
 	return RunnerObservation{Absent: true}, nil, nil
 }

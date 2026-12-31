@@ -311,12 +311,13 @@ type VM struct {
 	UUID             string               `json:"uuid"`
 	Cluster          string               `json:"cluster,omitempty"`          // Proxmox cluster root identity, pinned before clone
 	ProviderRevision string               `json:"providerRevision,omitempty"` // immutable encrypted provider-generation stamp from clone intent
+	CloneAt          time.Time            `json:"cloneAt,omitzero"`           // of the clone intent
 	CloneTask        pve.UPID             `json:"cloneTask,omitempty"`
 	StopTask         pve.UPID             `json:"stopTask,omitempty"`
 	DeleteTask       pve.UPID             `json:"deleteTask,omitempty"`
 	Prepared         bool                 `json:"prepared,omitempty"`     // stopped and detached, not online or authorized to boot
 	Runtime          string               `json:"runtime,omitempty"`      // irreversible boot/JIT intents, never includes a credential
-	RemoveIntent     bool                 `json:"removeIntent,omitempty"` // ambiguous GitHub removal must never be replayed
+	RemoveIntent     bool                 `json:"removeIntent,omitempty"` // GitHub was, or was about to be, asked to remove this runner ID
 	Attachment       pve.RunnerAttachment `json:"attachment,omitzero"`
 	RunnerID         int64                `json:"runnerId"`
 	ScaleSetID       int64                `json:"scaleSetId,omitempty"` // immutable set that owns this slot, including after cleanup

@@ -608,6 +608,8 @@ func (s *runnerSite) host() *runnerHost {
 		switch r.Method + " " + strings.TrimPrefix(r.URL.Path, "/api2/json") {
 		case "GET /nodes/pve1/certificates/info":
 			fmt.Fprintf(w, `{"data":[{"filename":"pve-root-ca.pem","fingerprint":%q}]}`, v.cluster)
+		case "GET /nodes/pve2/certificates/info": // pve2 is off
+			w.WriteHeader(595)
 		case "GET /nodes":
 			fmt.Fprint(w, `{"data":[{"node":"pve1","status":"online"}]}`)
 		case "GET /pools/proxcloud-runners":
@@ -826,5 +828,53 @@ func TestRunnerPoolDrainsAfterItsScaleSetWasDeleted(t *testing.T) {
 	s.must(err)
 	if err := pass("resumed"); !errors.Is(err, runners.ErrVMPending) || s.pool("resumed").ScaleSetID != 0 || s.pool("resumed").Control != runners.ResumePool {
 		t.Fatalf("resume without the old set: %v, %+v", err, s.pool("resumed"))
+	}
+}
+
+// A VM on a node that is off stays held, and its pool goes on: the other VM ends at its deadline and the pass reaches GitHub.
+func TestRunnerPoolGoesOnNextToAnUnprovenVM(t *testing.T) {
+	s := newRunnerSite(t)
+	s.register("g1")
+	p := s.active("pool", 14, s.connect())
+	host, pass := s.controlled()
+	s.h.runnerGate = openRunnerSite{}
+	v := s.slot(p, runners.Idle, time.Now().Add(-time.Minute))
+	v.ID, v.RunnerName, v.State, v.VMID, v.Placement.Node, v.Attachment.Slot = "off", "pc-runner-off", runners.Removing, 151, "pve2", "off"
+	s.must(s.db.C("runner_vm").Upsert(t.Context(), v.ID, v))
+
+	s.sets = `{"count":0,"value":[]}`
+	s.must(pass("pool"))
+	if got := s.pool("pool"); got.State != runners.Draining || got.DrainReason != runners.DrainSetRemoved || host.stops != 1 {
+		t.Fatalf("the pass ended at the held VM: %+v, %d stops", got, host.stops)
+	}
+	var off runners.VM
+	if ok, err := s.db.C("runner_vm").Get(t.Context(), "off", &off); err != nil || !ok || off.State != runners.Removing {
+		t.Fatal("released a VM on a node that is off", off, err)
+	}
+}
+
+// An operator gives back a slot whose clone nobody saw, and no other.
+func TestRunnerSlotReleasedByOperator(t *testing.T) {
+	s := newRunnerSite(t)
+	s.register("g1")
+	p := s.active("pool", 14, s.connect())
+	store, now := runners.NewStore(s.db), time.Now().UTC()
+	known := s.slot(p, runners.Removing, now.Add(time.Hour))
+	lost := known
+	lost.UUID, lost.RunnerID, lost.Runtime, lost.Prepared, lost.Attachment = "", 0, "", false, pve.RunnerAttachment{}
+	fresh, planned := lost, lost
+	known.CloneAt, lost.CloneAt, fresh.CloneAt = now.Add(-time.Hour), now.Add(-time.Hour), now
+	planned.CloneAt, planned.Cluster, planned.VMID = known.CloneAt, "", 0
+	for name, tc := range map[string]struct {
+		vm   runners.VM
+		want error
+	}{"known VM": {known, runners.ErrConflict}, "recent clone": {fresh, runners.ErrConflict}, "nothing asked for": {planned, runners.ErrConflict}, "lost clone": {lost, nil}} {
+		s.must(s.db.C("runner_vm").Upsert(t.Context(), "slot", tc.vm))
+		if err := store.ReleaseUnproven(t.Context(), "slot", now); !errors.Is(err, tc.want) || (s.vm().State == runners.Gone) != (tc.want == nil) {
+			t.Fatalf("%s: %v, %+v", name, err, s.vm())
+		}
+	}
+	if err := store.ReleaseUnproven(t.Context(), "another", now); !errors.Is(err, runners.ErrNotFound) {
+		t.Fatal(err)
 	}
 }

@@ -51,7 +51,7 @@ func (h *Handler) reconcileRunnerVM(ctx context.Context, projectID, poolID, vmID
 		if err != nil || ps == nil || ps.C == nil {
 			return runners.Refused("provider has no usable Proxmox connection", nil)
 		}
-		provider := runnerPVEffects{ps.C}
+		provider := runnerPVEffects{ps.C, ps}
 		if changed && v.State == runners.Starting && v.RunnerID == 0 { // it can never boot or register
 			next := v
 			next.State = runners.Removing
@@ -135,7 +135,10 @@ func (h *Handler) reconcileRunnerVM(ctx context.Context, projectID, poolID, vmID
 	})
 }
 
-type runnerPVEffects struct{ *pve.Client }
+type runnerPVEffects struct {
+	*pve.Client
+	svc *pve.Service
+}
 
 var _ runners.VMEffects = runnerPVEffects{}
 
@@ -154,28 +157,22 @@ func (e runnerPVEffects) PlanClone(ctx context.Context, p runners.Pool, v runner
 	if cluster == "" {
 		return pve.CloneOpts{}, "", runners.ErrBlocked
 	}
-	id, err := e.NextID(ctx)
-	if err != nil {
-		return pve.CloneOpts{}, "", err
-	}
-	if id < 100 || id == pve.CSIControllerVMID || id == r.TemplateID {
-		return pve.CloneOpts{}, "", runners.ErrBlocked
-	}
-	return pve.CloneOpts{NewID: id, Name: v.BuildName, Pool: runners.VMGroup, Target: r.Node, Full: false}, cluster, nil
+	return pve.CloneOpts{Name: v.BuildName, Pool: runners.VMGroup, Target: r.Node, Full: false}, cluster, nil
 }
 
-func (e runnerPVEffects) Clone(ctx context.Context, v runners.VM, o pve.CloneOpts, fence func(context.Context) error) (pve.UPID, error) {
+func (e runnerPVEffects) Clone(ctx context.Context, v runners.VM, o pve.CloneOpts, fence func(context.Context, int) error) (pve.UPID, error) {
 	r := v.Placement
-	if o.NewID != v.VMID || o.Name != v.BuildName || o.Pool != runners.VMGroup || o.Target != r.Node || o.Full || o.Storage != "" || e.ClusterCAFingerprint(ctx, r.Node) != v.Cluster {
+	if o.Name != v.BuildName || o.Pool != runners.VMGroup || o.Target != r.Node || o.Full || o.Storage != "" || e.ClusterCAFingerprint(ctx, r.Node) != v.Cluster {
 		return "", runners.ErrBlocked
 	}
 	if err := e.RunnerSource(ctx, r.Node, r.TemplateID, r.Version, r.Storage, r.DiskGiB); err != nil {
 		return "", err
 	}
-	if err := fence(ctx); err != nil {
-		return "", err
-	}
-	return e.CloneVM(ctx, r.Node, r.TemplateID, o)
+	return e.svc.CloneRunner(ctx, r.Node, r.TemplateID, o, fence)
+}
+
+func (e runnerPVEffects) CloneRunning(ctx context.Context, v runners.VM) (bool, error) {
+	return e.TaskRunning(ctx, v.Placement.Node, v.Placement.TemplateID, "qmclone") // Proxmox logs a clone under its source
 }
 
 func runnerIdentity(v runners.VM) pve.RunnerVMIdentity {

@@ -194,9 +194,9 @@ func TestRunnerRuntimeUncertainMint(t *testing.T) {
 				}
 			}
 			f.status = Registration{ID: 42, Name: f.v.RunnerName, StatusKnown: true}
-			for range 2 {
-				if f.pass(t.Context()) != ErrVMPending || f.v.RunnerID != 42 || f.remove != 1 || f.releases != 0 {
-					t.Fatal("did not record exact ID and attempt removal once")
+			for i := range 2 {
+				if f.pass(t.Context()) != ErrVMPending || f.v.RunnerID != 42 || f.remove != i+1 || f.releases != 0 {
+					t.Fatal("did not record exact ID and ask to remove it")
 				}
 			}
 		}
@@ -217,8 +217,8 @@ func TestRunnerRuntimeUncertainRemoval(t *testing.T) {
 			t.Fatal(i)
 		}
 	}
-	if f.remove != 1 {
-		t.Fatal("removal replayed")
+	if f.remove != 2 || f.clean != 0 {
+		t.Fatal("removal of the same runner ID not asked for again, or VM ended before it")
 	}
 	f.status = Registration{Absent: true}
 	f.unproved = true
@@ -405,6 +405,34 @@ func TestRunnerRuntimeSurplusRespectsConcurrentPickup(t *testing.T) {
 	f.status.Busy = true
 	if err := f.pass(t.Context()); err != ErrVMPending || f.remove != 1 || f.clean != 0 {
 		t.Fatal("busy runner was touched after removal failure", err)
+	}
+}
+
+// A removal that was stored but maybe never sent is asked for again while GitHub still lists the same idle runner.
+func TestRunnerRuntimeAsksAgainForALostRemoval(t *testing.T) {
+	for _, state := range []string{Idle, Removing} {
+		f := runtimeFixture(t)
+		f.p.State = Draining
+		f.v.State, f.v.Runtime, f.v.RunnerID, f.v.Attachment, f.v.RemoveIntent = state, Registered, 42, f.a, true
+		f.status = Registration{ID: 42, Name: f.v.RunnerName, StatusKnown: true, Online: true, Busy: true}
+		if err := f.pass(t.Context()); err != ErrVMPending || f.remove != 0 {
+			t.Fatal("asked to remove a busy runner", err)
+		}
+		f.status.Busy, f.status.ID = false, 43
+		if err := f.pass(t.Context()); err != ErrVMPending || f.remove != 0 {
+			t.Fatal("asked to remove another runner", err)
+		}
+		f.status.ID = 42
+		if err := f.pass(t.Context()); err != ErrVMPending || f.remove != 1 || f.clean != 0 {
+			t.Fatalf("%s: %d removals, %v", state, f.remove, err)
+		}
+		f.clock = f.v.Deadline // GitHub keeps refusing: the VM ends all the same, its slot waits
+		for range 2 {
+			_ = f.pass(t.Context())
+		}
+		if f.clean == 0 || f.v.State != Removing || f.releases != 0 {
+			t.Fatalf("%s: overdue VM kept by GitHub's refusal: %+v", state, f.v)
+		}
 	}
 }
 

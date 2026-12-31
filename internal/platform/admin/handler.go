@@ -335,6 +335,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.Get("/runners/fleet", h.runnerFleet)
 		r.Post("/runners/prepare", h.prepareRunnerSite)
 		r.Post("/runners/site-draft", h.draftRunnerSite)
+		r.Delete("/runners/slots/{id}", h.releaseRunnerSlot)
 		// GHCR template updates (templateupdates.go): discovery + VM import jobs.
 		h.routeTemplateUpdates(r)
 		r.Post("/durable-jobs/{id}/replay", h.durableReplay)

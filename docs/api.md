@@ -3648,6 +3648,16 @@ answer holds no credential of the provider. `400` means a missing or
 unknown field, `403` insufficient permissions, `404` an unknown provider and
 `503` a portal without a database or Proxmox support.
 
+### GitHub runner slot — `/api/v1/admin/runners/slots/{id}`
+
+`DELETE` requires both `admin:service:manage` and `admin:cloud_resource:manage`. It gives
+back a slot from `data.unproven` of `GET /api/v1/admin/runners/fleet`: its clone was asked for
+more than ten minutes ago and no VM was ever seen. Look in Proxmox first
+([how](github-runners.md#a-slot-whose-vm-was-never-seen)); nothing is changed there.
+
+`200` returns `data.id`. `403` means insufficient permissions, `404` an unknown slot, `409` a slot
+that is not in that list or that the controller works on right now, and `503` an unavailable database.
+
 ### Managed-services platform — `/api/v1/admin/platform`
 
 **BOM.** `GET /api/v1/admin/platform/bom` answers the platform bill of

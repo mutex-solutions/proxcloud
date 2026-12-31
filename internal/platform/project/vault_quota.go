@@ -58,6 +58,10 @@ type vaultSlot struct {
 	DeleteVersion uint64    `json:"deleteVersion,omitempty"`
 	ReservedAt    time.Time `json:"reservedAt,omitzero"`
 	RotatedAt     time.Time `json:"rotatedAt,omitempty"`
+	// Of a pending rotation: the version it starts from, and RotatedAt before it. A rotation that did not happen gives
+	// the time back.
+	RotateVersion uint64    `json:"rotateVersion,omitempty"`
+	RotatedBefore time.Time `json:"rotatedBefore,omitzero"`
 	CreatedAt     time.Time `json:"createdAt,omitzero"`
 	// Version is the newest one that the portal knows of. After a restore, a
 	// lower one in Vault says that later values were lost.
@@ -160,7 +164,7 @@ func (l *vaultQuota) admit(ctx context.Context, q vaultRequest, now time.Time) (
 			return slot, vault.ErrConflict
 		}
 		slot.Pending = true
-		slot.RotatedAt = now
+		slot.RotateVersion, slot.RotatedBefore, slot.RotatedAt = q.version, slot.RotatedAt, now
 	case q.action == vaultKeyConfig || q.action == vaultKeyDelete:
 		slot.Pending = true
 		if q.action == vaultKeyDelete {
@@ -178,8 +182,8 @@ func (l *vaultQuota) complete(ctx context.Context, q vaultRequest, slot vaultSlo
 		return nil
 	}
 	slot.Pending = false
-	slot.DeleteVersion = 0
-	slot.ReservedAt = time.Time{}
+	slot.DeleteVersion, slot.RotateVersion = 0, 0
+	slot.ReservedAt, slot.RotatedBefore = time.Time{}, time.Time{}
 	if q.key != "" {
 		return l.saveSlot(ctx, l.Keys, q.key, slot)
 	}

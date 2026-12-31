@@ -17,12 +17,31 @@ var ErrVMPending = errors.New("runner VM effect not yet proven")
 // There is deliberately no start, network attach, or guest-agent operation.
 type VMEffects interface {
 	PlanClone(context.Context, Pool, VM) (pve.CloneOpts, string, error)
-	Clone(context.Context, VM, pve.CloneOpts, func(context.Context) error) (pve.UPID, error)
+	// Clone chooses the VM number, hands it to the fence and sends the request right after.
+	Clone(context.Context, VM, pve.CloneOpts, func(context.Context, int) error) (pve.UPID, error)
+	// CloneRunning reports a clone of the slot's template that still runs on its node, whoever's it is.
+	CloneRunning(context.Context, VM) (bool, error)
 	TaskStatus(context.Context, pve.UPID) (*pve.TaskStatus, error)
 	Observe(context.Context, VM) (pve.RunnerObservation, error)
 	Prepare(context.Context, Pool, VM, func(context.Context) error) error
 	Stop(context.Context, VM) (pve.UPID, error)
 	Delete(context.Context, VM) (pve.UPID, error)
+}
+
+// CloneWait is how long after its request a clone that nobody saw can still appear.
+const CloneWait = 10 * time.Minute
+
+// Unproven reports a slot whose clone was asked for more than CloneWait ago and was never seen.
+func (v VM) Unproven(now time.Time) bool {
+	return v.State != Gone && v.Cluster != "" && v.UUID == "" && !v.CloneAt.IsZero() && !now.Before(v.CloneAt.Add(CloneWait))
+}
+
+// heldVM names an error of the provider, so that one VM's trouble does not end the pass of its pool.
+func heldVM(check string, err error) error {
+	if err == nil || errors.Is(err, ErrBlocked) || errors.Is(err, ErrConflict) || errors.Is(err, ErrVMPending) {
+		return err
+	}
+	return Held(check, err)
 }
 
 // ReconcileVM advances one reserved slot while the caller holds its VM work
@@ -39,6 +58,15 @@ func ReconcileVM(ctx context.Context, p Pool, v VM, pv VMEffects, write func(VM,
 		}
 		v = next
 		return nil
+	}
+	// forget ends a clone that is proven to have made nothing: the next pass plans another one.
+	forget := func() error {
+		next := v
+		next.VMID, next.Cluster, next.CloneTask, next.CloneAt = 0, "", "", time.Time{}
+		if v.State == Removing {
+			next.State = Gone
+		}
+		return commit(next)
 	}
 	next := v
 	if v.Job != nil {
@@ -68,30 +96,46 @@ func ReconcileVM(ctx context.Context, p Pool, v VM, pv VMEffects, write func(VM,
 		}
 		opts, cluster, err := pv.PlanClone(ctx, p, v)
 		if err != nil {
-			return err
+			return heldVM("plan of the clone", err)
 		}
-		if cluster == "" || opts.NewID < 100 || opts.NewID == pve.CSIControllerVMID || opts.NewID == v.Placement.TemplateID || opts.Name != v.BuildName || opts.Pool != VMGroup || opts.Target != v.Placement.Node || opts.Full || opts.Storage != "" {
+		if cluster == "" || opts.Name != v.BuildName || opts.Pool != VMGroup || opts.Target != v.Placement.Node || opts.Full || opts.Storage != "" {
 			return ErrBlocked
 		}
 		next = v
-		next.VMID, next.Cluster = opts.NewID, cluster
-		up, err := pv.Clone(ctx, next, opts, func(ctx context.Context) error {
+		next.Cluster = cluster
+		up, err := pv.Clone(ctx, next, opts, func(ctx context.Context, id int) error {
+			if id < 100 || id == pve.CSIControllerVMID || id == v.Placement.TemplateID {
+				return ErrBlocked
+			}
 			if err := admit(ctx); err != nil {
 				return err
 			}
+			next.VMID, next.CloneAt = id, now.UTC()
 			return commit(next) // durable intent is the last operation before the clone request
 		})
 		if err != nil || up == "" {
-			if v.Cluster != "" || err == nil {
-				return errors.Join(ErrVMPending, err)
+			if v.Cluster != "" && pve.CloneMadeNothing(err, v.VMID) {
+				if err := forget(); err != nil {
+					return err
+				}
 			}
-			return err
+			if v.Cluster != "" || err == nil {
+				return Held("clone request", err)
+			}
+			return heldVM("clone", err)
 		}
 		if v.Cluster == "" || up.Node() != v.Placement.Node {
 			return ErrVMPending
 		}
 		next = v
 		next.CloneTask = up
+		if err := commit(next); err != nil {
+			return err
+		}
+	}
+	if v.UUID == "" && v.CloneAt.IsZero() { // an intent of an earlier version: its wait starts now
+		next = v
+		next.CloneAt = now.UTC()
 		if err := commit(next); err != nil {
 			return err
 		}
@@ -106,15 +150,27 @@ func ReconcileVM(ctx context.Context, p Pool, v VM, pv VMEffects, write func(VM,
 			return errors.Join(ErrVMPending, err)
 		}
 		cloneFailed = !pve.TaskOK(status.ExitStatus)
+		if cloneFailed && pve.CloneMadeNothing(&pve.TaskFailedError{UPID: v.CloneTask, ExitStatus: status.ExitStatus}, v.VMID) {
+			return forget() // the number is another guest's by now
+		}
+	}
+	// Asked before the VM is looked for: a clone that ends in between is then seen.
+	lost := false
+	if v.Unproven(now) {
+		running, err := pv.CloneRunning(ctx, v)
+		lost = err == nil && !running
 	}
 	ob, err := pv.Observe(ctx, v)
 	if err != nil {
-		return err
+		return heldVM("check of the VM", err)
 	}
 	if ob.Absent {
 		// Without a known failed clone task or a previously observed generation,
 		// absence can be a lost reply to a clone that has not appeared yet.
 		if v.UUID == "" && !cloneFailed {
+			if lost {
+				return forget()
+			}
 			return ErrVMPending
 		}
 		next = v
@@ -145,7 +201,7 @@ func ReconcileVM(ctx context.Context, p Pool, v VM, pv VMEffects, write func(VM,
 			return ErrConflict
 		}
 		if err := pv.Prepare(ctx, p, v, admit); err != nil {
-			return err
+			return heldVM("setup of the VM", err)
 		}
 		next = v
 		next.Prepared = true

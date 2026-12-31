@@ -228,7 +228,7 @@ func (h *Handler) reconcileListenerVMs(ctx context.Context, s *runners.Store, p 
 		}
 		err := h.ReconcileRunnerVM(ctx, p.ProjectID, p.ID, v.ID)
 		h.logHeldRunner(ctx, p.ID, v.ID, err)
-		if errors.Is(err, runners.ErrVMPending) || errors.Is(err, runners.ErrBlocked) {
+		if errors.Is(err, runners.ErrVMPending) || errors.Is(err, runners.ErrBlocked) || errors.Is(err, runners.ErrConflict) {
 			continue // one unproven generation must not stall other VMs
 		}
 		if err != nil {
