@@ -268,6 +268,10 @@ func databaseDataWithHost(app map[string]any, host, readHost string) map[string]
 	return databaseData(app, &databaseSource{host: host, readHost: readHost})
 }
 
+// notLoadedMessage is the status_message of a database that has no server because ArgoCD cannot compare its chart.
+const notLoadedMessage = "The platform cannot load what it needs to set up this database at the moment. It tries again by itself. " +
+	"If this message stays for more than a few minutes, ask your operator."
+
 // databaseData maps an Application to the cached `data` payload. Without a
 // provider context an annotation alone can never establish a managed policy.
 func databaseData(app map[string]any, source *databaseSource) map[string]any {
@@ -302,7 +306,13 @@ func databaseData(app map[string]any, source *databaseSource) map[string]any {
 	// is the honest signal there: ArgoCD could not put the desired state on the cluster. A
 	// database whose spec never landed is not ready — PROGRESSING rather than DEGRADED, since
 	// ArgoCD retries and most OutOfSync moments are a sync still in flight.
-	if status == "READY" && digStr(app, "status", "sync", "status") == "OutOfSync" {
+	//
+	// Unknown means that ArgoCD could not compare, mostly because it cannot load the chart. An Application that was never
+	// synced then has no resources and is Healthy with nothing behind it. A database with an address does run, and does
+	// not lose READY because the chart registry is away for a moment.
+	sync := digStr(app, "status", "sync", "status")
+	notLoaded := status == "READY" && sync == "Unknown" && source.live && host == ""
+	if notLoaded || status == "READY" && sync == "OutOfSync" {
 		status = "PROGRESSING"
 	}
 
@@ -318,7 +328,7 @@ func databaseData(app map[string]any, source *databaseSource) map[string]any {
 		"version":       digStr(values, "engineVersion"),
 		"chart_version": digStr(app, "spec", "source", "targetRevision"),
 		"status":        status,
-		"sync_status":   digStr(app, "status", "sync", "status"),
+		"sync_status":   sync,
 		"created_at":    digStr(app, "metadata", "creationTimestamp"),
 		// endpoint is what the customer connects to (their domain > the LB address);
 		// endpoint_ip keeps the raw address, which is what a BYO domain's A record must target.
@@ -343,6 +353,9 @@ func databaseData(app map[string]any, source *databaseSource) map[string]any {
 		"os_roles":       osList(values, "roles"),
 		"index_policies": osList(values, "indexPolicies"),
 		"port":           Port(engine),
+	}
+	if notLoaded {
+		d["status_message"] = notLoadedMessage
 	}
 	if supportsMariaDBPlugins(engine, digStr(values, "engineVersion"), chartOf(app)) {
 		if requested, err := mariaDBPlugins(values); err == nil && requested != nil {

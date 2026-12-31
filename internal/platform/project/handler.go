@@ -21,6 +21,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/lbgw"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
@@ -986,7 +987,16 @@ func profileValidForChanging(ctx context.Context, bal *billing.BalanceService, b
 	return nil
 }
 
+var errPlatformAway = httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable,
+	"The platform behind this service does not answer right now. Check the current state and try again in a moment.")
+
+// fail answers err. A Kubernetes API that does not answer (managed databases and clusters) is a 503 to try again and not
+// an internal error. The request can have arrived although its answer was lost, so the text does not say that nothing was done.
 func (h *Handler) fail(w http.ResponseWriter, err error) {
+	var he *httpx.HTTPError
+	if errors.Is(err, kamajik8s.ErrUnreachable) && !errors.As(err, &he) {
+		err = errPlatformAway.WithCause(err)
+	}
 	httpx.WriteError(w, err)
 }
 

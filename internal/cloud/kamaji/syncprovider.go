@@ -400,6 +400,11 @@ func clusterData(app, tcp map[string]any, mds []map[string]any) map[string]any {
 		given, _ := intAt(tcp, "spec", "controlPlane", "deployment", "replicas")
 		c["cp_replicas_live"] = float64(max(min(live, given), 1))
 	}
+	// An Application ArgoCD could not compare or sync yet (the chart does not load) can be Healthy with nothing behind
+	// it. A cluster with an endpoint does run, and keeps READY while the chart registry is away for a moment.
+	if c["status"] == "READY" && c["endpoint"] == nil && (c["sync_status"] == "Unknown" || c["sync_status"] == "OutOfSync") {
+		c["status"] = "PROGRESSING"
+	}
 
 	// Desired node groups from values, live replica counts from the MachineDeployments. A group has
 	// one per PVE node (the chart labels them), so the counts add up.

@@ -1846,9 +1846,11 @@ server, `STOP` of a stopped one) is a no-op `200`.
   after its HA stack has moved it, up to a minute). The next state sample (about
   a minute) or a full sync does so as well.
 - A task that ends failed sets `data.server.fault.message` on the row, with the
-  reason: the former 409 words ("Server … did not respond in time…") when
-  Proxmox ended the task on a timeout, a busy message for a lock timeout, or a
-  general "The power action on server … did not complete" otherwise. Only the
+  reason: "Server … did not respond in time…" when Proxmox ended the task on a
+  timeout (after a soft reboot it adds that a new server installs updates in
+  its first minutes and does not restart until they are done; try again a few
+  minutes later), a busy message for a lock timeout, or a general "The power
+  action on server … did not complete" otherwise. Only the
   latest accepted power action of a server reports its outcome: a later
   accepted action supersedes an earlier one, so the earlier task's failure is
   not written on the row and its outcome is ignored (its late state refresh is
@@ -4916,7 +4918,7 @@ resource of one type" under [Route groups](#route-groups)).
 | `422` | An `Idempotency-Key` was sent again with a different request body or provider. |
 | `429` | Too many mutating requests from this principal; `Retry-After` and the message say how many seconds to wait. The resource list (`POST /api/v1/project/{id}/resource`) and a call of `/mcp` itself are not counted; an MCP tool call is counted as the request it runs, and its `429` is the tool's error text ([configuration.md](configuration.md#server)). |
 | `501` | The endpoint exists but the capability is **not enabled / not configured in this deployment** — the code path drives a subsystem (cloud orchestration, an external provider) that this deployment has not wired up. It is a deliberate "not implemented here" response, not a runtime error. |
-| `503` | Something the answer depends on does not answer now. `Your access could not be checked right now. Try again in a moment.` means that the account, the membership, the role or the project could not be read: it is no refusal, what was asked for was not done, and the same request can be sent again. An attempt that a limit counts was made all the same: after a DNS verification or a DNS zone create that ended this way the next one waits for its cooldown (`429`), and the ownership proof stays usable. |
+| `503` | Something the answer depends on does not answer now. `Your access could not be checked right now. Try again in a moment.` means that the account, the membership, the role or the project could not be read: it is no refusal, what was asked for was not done, and the same request can be sent again. An attempt that a limit counts was made all the same: after a DNS verification or a DNS zone create that ended this way the next one waits for its cooldown (`429`), and the ownership proof stays usable. `The platform behind this service does not answer right now. Check the current state and try again in a moment.` means that the cluster that runs managed databases or Kubernetes did not answer. The request can have arrived all the same, so look before you send a create or a change again; a delete can simply be sent again. |
 
 The customer API error envelope is `{"errors": {"code", "message"}}`; an error a
 client can act on may also carry `errors.details` (an object, e.g. the project

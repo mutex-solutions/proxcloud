@@ -18,10 +18,10 @@ If your operator enables disk imports for the location, choose **From a disk fil
 
 A server's page exposes the lifecycle controls:
 
-- **Reboot** — asks the guest OS to restart cleanly.
+- **Reboot** — asks the guest OS to restart cleanly. A new server installs updates in its first minutes and does not restart until they are done. If the page says that the server did not respond in time, try again a few minutes later.
 - **Stop / Start** — power the server off and on. A stopped server keeps its disks and network attachments.
 - From **More actions**: **Rename**, **Resize** (move to another flavor), **Console** for a browser console, **Hard reboot**, and **Delete**.
-- **Hard reboot** resets the server without asking the guest, like a reset button: use it when the guest hangs and **Reboot** does nothing. Data the guest had not written to disk is lost.
+- **Hard reboot** resets the server without asking the guest, like a reset button: use it when the guest hangs and **Reboot** does nothing. Data the guest had not written to disk is lost. Do not use it in the first minutes of a new server: it can interrupt the updates and leave the system's packages damaged.
 
 There is no console log: Proxmox keeps no record of what a server printed on its serial port, so the product has nothing to show after the fact. Open the console to see what the server prints now.
 

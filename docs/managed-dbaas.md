@@ -2348,6 +2348,9 @@ Application CR is readable by anyone with argocd read).
   new size means that the storage has not enlarged the volume; the claim's events say why.
 - **Database shows PROGRESSING with sync `OutOfSync` and backups on (postgresql)** — the
   `barmancloud.cnpg.io` `ObjectStore` CRD is missing: install `plugin-barman-cloud`.
+- **Database shows PROGRESSING with sync `Unknown` and no address** — ArgoCD cannot load the chart, so nothing was
+  created, and `status_message` tells the customer that the platform tries again. The reason is in the Application's
+  `status.conditions` (`ComparisonError`): mostly the chart registry does not answer or the pinned version is not in it.
 - **Application Degraded on first create (ferretdb)** — frontend crash-loops until the CNPG
   backend accepts connections; the startup probe absorbs the normal window.
 - **A backup was asked for and the history does not show it (postgresql, ferretdb, chart 0.6.1 or later)** — backups
