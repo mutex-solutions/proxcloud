@@ -489,8 +489,8 @@ own cadence). The OCI repository is `oci://ghcr.io/mutex-solutions/charts`.
 The [`release-tags` ruleset](../../docs/ci-release.md#intended-controls-and-the-current-settings) covers every prefix above,
 so no published tag can be moved or deleted.
 Use the chart's `version`, not `appVersion`, on a commit merged into `main` or `release/vX.Y`.
-Publishing either chart enables it at no site. The platform BOM pins Vault `0.5.0`. Ironic `0.1.0`
-(`sha256:a54b8cd3847c4eaee5751c3247836f334c5761269d6547fee676fee9133145c1`) is in no BOM: the operator installs it.
+Publishing either chart enables it at no site. The platform BOM pins Vault `0.5.1`. Ironic `0.1.1`
+(`sha256:e27b43964dd38e61f361f59dddccf2261dd15cdb9d1f64ef691c1719e25a3e72`) is in no BOM: the operator installs it.
 
 The app chart/BOM selects the stable release `v0.19.1` (after the first stable
 `v0.4.0`); its tag publishes the app chart and images. Local
@@ -530,7 +530,7 @@ Database `0.7.5` adds `postgresql.queryStatistics`, off by default. Set it only 
 `postgresql.osBase: trixie`; changing it on a running cluster can restart instances or remove SQL objects.
 Database `0.7.4` updates the default `mariadb.haproxy.image` from `3.0.33-alpine` to `3.0.35-alpine`, pinned by digest.
 Moving a MariaDB database from `0.7.3` replaces its TCP proxies without restarting the database instances. Clients must reconnect.
-The platform BOM pins `0.8.0`. An existing database keeps its chart until `bump-chart`.
+The platform BOM pins `0.8.1`. An existing database keeps its chart until `bump-chart`.
 Database `0.7.3` has the proxies of a MariaDB ask for little and keep to two machines, and they and the frontend of a FerretDB leave a lost machine after half a minute; a MariaDB database on it needs Kubernetes 1.31 or newer. Database `0.7.2` has a MariaDB of several instances write its binary log to the disk before it answers a commit. Database `0.7.1` lets the backup jobs of a MariaDB run on a machine whose memory databases have taken; no release pins it. Database `0.7.0` makes MariaDB ready to be sold and changes no other engine; no release pins it.
 Database `0.6.4` lets the backup schedule of a MariaDB change, limits the log that a PostgreSQL or
 FerretDB database keeps for an instance that does not read it, and lets the volumes of a MySQL database grow. Database `0.6.3` turns TCP keepalive on. Database `0.6.2` keeps the machine of a database that an eviction would stop, and restarts a PostgreSQL or

@@ -628,6 +628,19 @@ func (in *Installation) featureRows(changes []PlanChange, to *BOM) []PlanChange 
 			}
 			continue // registryChanges covers the first install
 		}
+		if row.Cluster == ClusterWorkload && row.Name == FeatureVault && row.Class == ClassChart {
+			if v := in.Spec.Vault; v.enabled() && in.Status.Vault != nil {
+				const old = "Until then the platform's record keeps the old chart and applications cannot log in through the workload edge. "
+				row.Impact = "This run restarts no voter. The one voter keeps the old chart until its pod is deleted by hand: the last stage of the run names the pod. " + old +
+					"Vault does not answer while the pod restarts, about a minute. Take a verified backup first and do all of it in one maintenance window: this upgrade, the pod, and one more apply."
+				if v.threeVoters() {
+					row.Impact = "This run restarts no voter. The three voters keep the old chart until you use Restart the voters after the run, which restarts them one at a time. " + old +
+						"Do both in one maintenance window."
+				}
+				out = append(out, row)
+			}
+			continue // no Vault runs
+		}
 		if row.Name == storeTmpRow && !stores {
 			continue
 		}

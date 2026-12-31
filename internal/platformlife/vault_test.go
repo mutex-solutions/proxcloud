@@ -12,7 +12,7 @@ import (
 func vaultBOM(t *testing.T) *BOM {
 	t.Helper()
 	b := embedded(t)
-	if c := b.Feature(FeatureVault); c == nil || c.Chart.Version != "0.5.0" || len(c.UpgradeFrom) != 0 {
+	if c := b.Feature(FeatureVault); c == nil || c.Chart.Version != "0.5.1" || !slices.Equal(c.UpgradeFrom, []string{"0.5.0"}) {
 		t.Fatalf("the Vault component: %+v", c)
 	}
 	return b
@@ -108,6 +108,108 @@ func TestVaultApplicationPreview(t *testing.T) {
 	}
 	if _, err := in.Vault.PrivateClient(nil, nil, nil); err == nil {
 		t.Fatal("accepted missing private TLS material")
+	}
+}
+
+// A move from each version of upgradeFrom to this build's chart gives the voters another configuration and nothing else:
+// the edges and the portal's listener stay as they are, with one voter and with three.
+func TestVaultChartMoveChangesOnlyTheVoters(t *testing.T) {
+	helm := helmBin(t)
+	b := vaultBOM(t).forFeatures(FeatureObjectStore, FeatureVault)
+	c := *b.Feature(FeatureVault)
+	charts := map[string]Chart{}
+	for _, old := range must(Previous()) {
+		if o := old.Feature(FeatureVault); o != nil {
+			charts[o.Chart.Version] = o.Chart
+		}
+	}
+	one, three := vaultInput(t), vaultInput(t)
+	one.Vault.Native = vaultNativeSpecFixture()
+	g := &three.Cluster.NodeGroups[0]
+	g.Nodes, g.Count = []string{"pve1", "pve2", "pve3"}, 3
+	three.Vault.Replicas, three.Vault.HAStage = 3, vaultStageThree
+	for _, from := range c.UpgradeFrom {
+		old, ok := charts[from]
+		if !ok {
+			t.Fatalf("no kept BOM pins Vault chart %s", from)
+		}
+		for voters, in := range map[int]RenderInput{1: one, 3: three} {
+			values, err := vaultChartValues(b, c, in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			was, is := byKindName(t, helm, pinnedChart(t, old), c.Name, c.Namespace, values), byKindName(t, helm, pinnedChart(t, c.Chart), c.Name, c.Namespace, values)
+			sets := 0
+			for _, name := range differing(was, is) {
+				switch {
+				case strings.HasPrefix(name, "StatefulSet/"):
+					sets++
+					if str(is[name], "spec", "updateStrategy", "type") != "OnDelete" {
+						t.Errorf("%s restarts by itself", name)
+					}
+					for _, o := range []map[string]any{was[name], is[name]} {
+						dig(o, "spec", "template", "metadata", "annotations").(map[string]any)["checksum/config"] = ""
+					}
+					if !sameJSON(was[name], is[name]) {
+						t.Errorf("%s to %s, %s changes in more than the checksum of its configuration", from, c.Chart.Version, name)
+					}
+				case strings.HasPrefix(name, "ConfigMap/") && dig(is[name], "data", "server.json") != nil:
+				default:
+					t.Errorf("%s to %s with %d voters changes %s", from, c.Chart.Version, voters, name)
+				}
+			}
+			if sets != voters || len(was) != len(is) {
+				t.Errorf("%s to %s: %d voters change, want %d (%d and %d objects)", from, c.Chart.Version, sets, voters, len(was), len(is))
+			}
+		}
+	}
+}
+
+// A platform on the BOM of 0.20.0-rc.1 moves to a release with this build's pins. Only one with a Vault has its row, which
+// says how its voters get the chart.
+func TestVaultMoveFromTheLastCandidate(t *testing.T) {
+	cur := Embedded{SHA256: "this-release", BOM: copyBOM(embedded(t))}
+	cur.Release = "0.20.0-rc.2"
+	overrideCurrent(t, cur)
+	for _, tc := range []struct {
+		voters         int
+		impact, effect string
+	}{
+		{},
+		{1, "until its pod is deleted by hand", "about a minute"},
+		{3, "Restart the voters", "one at a time"},
+	} {
+		in := vaultSpecFixture(t)
+		in.Status.BOM = &BOMRef{Release: "0.20.0-rc.1", SHA256: previousSHA256["0.20.0-rc.1"]}
+		in.Status.Vault = &VaultStatus{}
+		if in.Spec.Vault.Replicas = tc.voters; tc.voters == 0 { // asked for in the settings, and never installed
+			in.Status.Vault = nil
+		}
+		_, up, err := move(in, cur.SHA256)
+		if err != nil || !up.Allowed || hasMachines(up.Changes) || up.Confirm != "upgrade "+in.Name+" to 0.20.0-rc.2" {
+			t.Fatalf("%d voters: %+v, %v", tc.voters, up, err)
+		}
+		var rows []string
+		for _, c := range up.Changes {
+			rows = append(rows, c.Name)
+		}
+		want := []string{"release", "tenantCharts.database"}
+		i := slices.IndexFunc(up.Effects, func(e Effect) bool { return e.Service == "Vault" })
+		if tc.voters == 0 {
+			if !slices.Equal(rows, want) || i >= 0 {
+				t.Errorf("without Vault: rows %q, effects %+v", rows, up.Effects)
+			}
+			continue
+		}
+		if !slices.Equal(rows, append(want, FeatureVault)) || i < 0 {
+			t.Fatalf("%d voters: rows %q, effects %+v", tc.voters, rows, up.Effects)
+		}
+		if row := up.Changes[2]; row.From != "0.5.0" || row.To != "0.5.1" || row.Class != ClassChart || !strings.Contains(row.Impact, tc.impact) {
+			t.Errorf("%d voters: %+v", tc.voters, row)
+		}
+		if e := up.Effects[i]; !e.Interrupts || !strings.Contains(e.What, tc.effect) {
+			t.Errorf("%d voters: %+v", tc.voters, e)
+		}
 	}
 }
 

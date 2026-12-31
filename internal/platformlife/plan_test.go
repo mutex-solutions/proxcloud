@@ -139,7 +139,7 @@ func thirdPartyRefused(c PlanChange) bool {
 // both provider images, the tenant cluster chart, the platform cluster's own chart, the three platform chart rows, evictAfterSeconds, the gateway, registry and sandbox charts change, and workload/vault is added (rendered only with spec.vault).
 // From either 0.19.0 candidate, 0.19.0 or 0.19.1 the release record, images.clusterctl, images.capmox, the records of the two tenant charts, the
 // platform cluster's own chart, the platform chart's three rows, the Kamaji chart pair and the gateway, registry and sandbox charts change, and workload/vault is added.
-// From 0.20.0-rc.1 only the release record changes. None of these upgrades replaces a machine.
+// From 0.20.0-rc.1 the release record, the record of the database chart and workload/vault (0.5.0 to 0.5.1) change. None of these upgrades replaces a machine.
 // The plan of the three before 0.17.0-rc.1 is
 // the release, images.clusterctl and images.capmox (from -pc.1), the rows of the cluster and database charts, the eight rows as class chart, the platform chart's three, the services gateway, the sandbox chart, workload/registry, workload/vault and workload/mariadb-operator, which 0.17.0 added (class added from every
 // earlier BOM, rendered only with mariadb in spec.databases.engines; the pair gate holds back moves, not additions). Every
@@ -192,7 +192,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	} {
 		switch {
 		case release == "0.20.0-rc.1":
-			rows[release] = []string{"/release"}
+			rows[release] = []string{"/release", "/tenantCharts.database", vault}
 		case strings.HasPrefix(release, "0.19."):
 			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform, "/tenantCharts.database"}, withKamaji, []string{gateway, registry, vault, sandbox})
 		case strings.HasPrefix(release, "0.18."):
@@ -249,8 +249,10 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 			if row == engine && (c.Class != ClassAdded || c.Blocking != "" || c.From != "" || c.Stage != stageWorkloadPlatform || !strings.Contains(c.Impact, "feature db-mariadb, spec.databases")) {
 				t.Errorf("%s: %s is class %s from %q (%q, %q), want added, only for settings that ask for it", b.Release, row, c.Class, c.From, c.Blocking, c.Impact)
 			}
-			if row == vault && (c.Class != ClassAdded || c.Blocking != "" || c.From != "" || c.To != "0.5.0" || c.Stage != stageWorkloadPlatform || !strings.Contains(c.Impact, "feature vault, spec.vault): nothing is synced for it")) {
-				t.Errorf("%s: want vault 0.5.0 added, only for settings that ask for it: %+v", b.Release, c)
+			if had := b.Feature(FeatureVault); row == vault && (c.To != "0.5.1" || c.Blocking != "" || c.Stage != stageWorkloadPlatform ||
+				(had == nil && (c.Class != ClassAdded || c.From != "" || !strings.Contains(c.Impact, "feature vault, spec.vault): nothing is synced for it"))) ||
+				(had != nil && (c.Class != ClassChart || c.From != had.Chart.Version))) {
+				t.Errorf("%s: want vault 0.5.1 added or upgraded: %+v", b.Release, c)
 			}
 			if had := b.Feature(FeatureRegistry); row == registry && (c.To != "0.3.0" || c.Blocking != "" || c.Stage != stageWorkloadPlatform ||
 				(had == nil && (c.Class != ClassAdded || c.From != "" || !strings.Contains(c.Impact, "spec.registry): nothing is synced for it"))) ||
