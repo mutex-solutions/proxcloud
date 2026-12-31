@@ -52,7 +52,7 @@ test("the billing configuration shows the saved values before the next read answ
   await name.fill("Acme")
   await save.click()
   await answer(page, "PUT", "the save failed")
-  await expect(page.getByText("the save failed")).toBeVisible()
+  await expect(page.getByText("the save failed", { exact: true })).toBeVisible()
   await expect(name).toHaveValue("Acme")
 
   await save.click()
