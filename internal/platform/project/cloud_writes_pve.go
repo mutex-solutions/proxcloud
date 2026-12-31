@@ -504,15 +504,32 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 			return nil, nil, nil, httpx.BadRequest("Keypair not found")
 		}
 	}
-	// Security groups: the user's pick (names or ids), else the project default.
+	// Security groups: the user's pick (exact ids or names), else the project default. Exact
+	// securityGroupIds are resolved only by id (never by display name) and never fall back to
+	// the default group; securityGroupNames keeps its old name-or-id behavior.
 	var groups []string
 	var gerr error
 	if ap == nil {
-		groups, gerr = ps.ServerSecurityGroups(ctx, proj.ID, strSlice(data["securityGroupNames"]), es.PVENetworkConfig().CIDRPool)
+		ids, byIDs, herr := pveSecurityGroupIDs(data)
+		if herr != nil {
+			return nil, nil, nil, herr
+		}
+		if byIDs {
+			if ps.ServiceID != es.ID {
+				return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox client not ready")
+			}
+			groups, gerr = ps.ServerSecurityGroupIDs(ctx, proj.ID, ids)
+		} else {
+			groups, gerr = ps.ServerSecurityGroups(ctx, proj.ID, strSlice(data["securityGroupNames"]), es.PVENetworkConfig().CIDRPool)
+		}
 	}
 	var notFound *pve.SecurityGroupNotFoundError
 	if errors.As(gerr, &notFound) {
 		return nil, nil, nil, httpx.BadRequest("Security group not found: " + notFound.Ref)
+	}
+	var invalid *pve.SecurityGroupInvalidError
+	if errors.As(gerr, &invalid) {
+		return nil, nil, nil, httpx.BadRequest(invalid.Msg)
 	}
 	if gerr != nil {
 		return nil, nil, nil, upstreamErr(computeBackend, gerr)
@@ -587,6 +604,46 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	}
 	planned = true
 	return plan, ps, releaseQuota, nil
+}
+
+// pveSecurityGroupIDs parses the optional data.securityGroupIds field of a server create.
+// It returns present=false when the field is absent (the legacy securityGroupNames path). When
+// present, it must be a non-empty JSON array of strings and cannot be sent together with
+// securityGroupNames; format and uniqueness are checked once by pve.Service.ServerSecurityGroupIDs.
+func pveSecurityGroupIDs(data map[string]any) (ids []string, present bool, herr *httpx.HTTPError) {
+	v, ok := data["securityGroupIds"]
+	if !ok {
+		return nil, false, nil
+	}
+	if _, both := data["securityGroupNames"]; both {
+		return nil, true, httpx.BadRequest("Send either securityGroupIds or securityGroupNames, not both")
+	}
+	if v == nil {
+		return nil, true, httpx.BadRequest("securityGroupIds must be a non-empty array of security group IDs")
+	}
+	var vals []string
+	switch arr := v.(type) {
+	case []any:
+		if len(arr) == 0 {
+			return nil, true, httpx.BadRequest("securityGroupIds must be a non-empty array of security group IDs")
+		}
+		vals = make([]string, 0, len(arr))
+		for _, e := range arr {
+			id, ok := e.(string)
+			if !ok {
+				return nil, true, httpx.BadRequest("securityGroupIds must be an array of security group IDs")
+			}
+			vals = append(vals, id)
+		}
+	case []string:
+		if len(arr) == 0 {
+			return nil, true, httpx.BadRequest("securityGroupIds must be a non-empty array of security group IDs")
+		}
+		vals = arr
+	default:
+		return nil, true, httpx.BadRequest("securityGroupIds must be a non-empty array of security group IDs")
+	}
+	return vals, true, nil
 }
 
 func (h *Handler) serverIPPool(ctx context.Context, ps *pve.Service, bridge, subnet string) (*externalservice.PVEPublicNetwork, error) {

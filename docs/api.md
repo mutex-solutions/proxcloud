@@ -636,6 +636,13 @@ the portal's row (`data.securityGroup.description`) and is not sent to Proxmox, 
 the project and the name; every sync carries it over the fresh read. It is set at the create and there is no action
 that changes it. A group made in Proxmox itself, or before v0.14.0, has an empty description.
 
+A Proxmox server create (`POST /api/v1/project/{id}/cloud`, type `SERVER`) also accepts optional
+`data.securityGroupIds`: a non-empty JSON array of unique exact external group IDs (`g` followed by seven lowercase
+letters or digits) that the project owns on that provider and that are not Kubernetes worker groups. It cannot be
+combined with `securityGroupNames`; a `null`, malformed, missing or foreign ID is a `400`, with no fallback to a
+display name or the project's default group. `securityGroupNames` keeps its existing name-or-ID lookup and default
+fallback. The resolved group IDs are stored in the server create's durable job record.
+
 - `LIST_RULES`: the rules, from the cache row. Each has `id`, `direction`
   (`ingress` or `egress`), `protocol`, `port_range` (`22` or `8000:8100`),
   `remote_ip_prefix` (the source of an ingress rule, the destination of an egress

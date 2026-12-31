@@ -892,6 +892,11 @@ type SecurityGroupNotFoundError struct{ Ref string }
 
 func (e *SecurityGroupNotFoundError) Error() string { return "security group not found: " + e.Ref }
 
+// SecurityGroupInvalidError marks a malformed or forbidden exact group id (securityGroupIds).
+type SecurityGroupInvalidError struct{ Msg string }
+
+func (e *SecurityGroupInvalidError) Error() string { return e.Msg }
+
 // defaultGroupRules is the default group (default-deny ingress, open egress):
 // ingress from the provider CIDR pool. The cluster isolation rules already drop
 // every other tenant's pool traffic, so what is left is the project's own
@@ -970,6 +975,55 @@ func (s *Service) ServerSecurityGroups(ctx context.Context, projectID string, re
 		if !slices.Contains(out, found) {
 			out = append(out, found)
 		}
+	}
+	return out, nil
+}
+
+// ServerSecurityGroupIDs resolves a server create's exact group ids in projectID. An id must
+// be one of this cluster's tenant group ids, owned by the project, and not a Kubernetes
+// worker group. Unlike ServerSecurityGroups it never matches a display name and never falls
+// back to the default group: an empty, malformed, repeated, missing or foreign id is refused.
+func (s *Service) ServerSecurityGroupIDs(ctx context.Context, projectID string, ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		return nil, &SecurityGroupInvalidError{Msg: "securityGroupIds must be a non-empty array of security group IDs"}
+	}
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if !tenantGroupID.MatchString(id) {
+			return nil, &SecurityGroupInvalidError{Msg: "securityGroupIds must contain exact security group IDs"}
+		}
+		if seen[id] {
+			return nil, &SecurityGroupInvalidError{Msg: "securityGroupIds must be unique"}
+		}
+		seen[id] = true
+	}
+	groups, err := s.C.ListFirewallGroups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]FirewallGroup, len(groups))
+	ambiguous := map[string]bool{}
+	for _, g := range groups {
+		if _, dup := byID[g.Group]; dup {
+			ambiguous[g.Group] = true // two rows for one id: ownership cannot be proven
+			continue
+		}
+		byID[g.Group] = g
+	}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		g, ok := byID[id]
+		if !ok || ambiguous[id] {
+			return nil, &SecurityGroupNotFoundError{Ref: id}
+		}
+		pid, name, owned := aliasProject(g.Comment)
+		if !owned || pid != projectID {
+			return nil, &SecurityGroupNotFoundError{Ref: id}
+		}
+		if IsWorkerGroupName(name) {
+			return nil, &SecurityGroupInvalidError{Msg: fmt.Sprintf("security group %s is for the worker nodes of a Kubernetes cluster and cannot be attached to a server", id)}
+		}
+		out = append(out, id)
 	}
 	return out, nil
 }
