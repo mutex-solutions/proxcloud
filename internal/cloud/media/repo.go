@@ -26,6 +26,7 @@ var (
 
 type Attempt struct {
 	Name, Node, Storage, UPID, Backing string
+	TaskNodes                          string `json:"taskNodes,omitempty"` // possible API-entry nodes, distinct from the storage node
 	Size, CTime                        int64
 	StartedAt                          time.Time
 	Settled                            bool
@@ -57,6 +58,7 @@ type Row struct {
 	StagingBytes      int64              `json:"stagingBytes"`
 	Attempts          []Attempt          `json:"attempts,omitempty"`
 	StageVolume       string             `json:"stageVolume,omitempty"`
+	StageInode        string             `json:"stageInode,omitempty"`
 	StageDigest       string             `json:"stageDigest,omitempty"`
 	UploadStore       string             `json:"uploadStore,omitempty"`
 	UploadRevision    string             `json:"uploadRevision,omitempty"`
@@ -108,9 +110,17 @@ func (r *Repo) OpenUploadCount(ctx context.Context, projectID string) (int64, er
 	return r.col.Count(ctx, pgdoc.M{"projectId": projectID, "source": UploadSource, "stagingBytes": pgdoc.M{"$gt": 0}})
 }
 
-func (r *Repo) ExpiredUploads(ctx context.Context, volume string, now time.Time) ([]Row, error) {
-	rows := []Row{}
-	err := r.col.Find(ctx, pgdoc.M{"source": UploadSource, "stageVolume": volume, "uploadUntil": pgdoc.M{"$gt": 0, "$lte": now.Unix()}}, &rows)
+// RecoveryPage walks past quarantined operations instead of repeatedly
+// spending a whole pass on the same unavailable provider.
+func (r *Repo) RecoveryPage(ctx context.Context, after, volume string, now time.Time, limit int64) ([]Row, error) {
+	work := []pgdoc.M{{"state": pgdoc.M{"$in": []string{Checking, Deleting}}}}
+	if volume != "" {
+		work = append(work,
+			pgdoc.M{"stageVolume": volume, "source": UploadSource, "uploadUntil": pgdoc.M{"$gt": 0, "$lte": now.Unix()}},
+			pgdoc.M{"stageVolume": volume, "source": pgdoc.M{"$in": []string{URLSource, CatalogSource}}, "stagingBytes": pgdoc.M{"$gt": 0}})
+	}
+	var rows []Row
+	err := r.col.Find(ctx, pgdoc.M{"id": pgdoc.M{"$gt": after}, "$or": work}, &rows, pgdoc.Sort(pgdoc.Asc("id")), pgdoc.Limit(limit))
 	return rows, err
 }
 

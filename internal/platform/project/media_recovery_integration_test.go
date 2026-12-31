@@ -1,0 +1,279 @@
+//go:build integration
+
+package project
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+)
+
+func TestMediaRecovery(t *testing.T) {
+	ctx := t.Context()
+	db, jobs := serverJobDB(ctx, t, nil)
+	const up = "UPID:entry:1:2:3:imgcopy::portal@pve!media:"
+	cluster := strings.Repeat("b", 64)
+	file := ""
+	fault := ""
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("recovery repeated a provider mutation: %s %s", r.Method, r.URL.Path)
+		}
+		var data any
+		switch strings.TrimPrefix(r.URL.Path, "/api2/json") {
+		case "/nodes":
+			data = []pgdoc.M{{"node": "dest", "status": "online"}, {"node": "entry", "status": "online"}}
+		case "/cluster/status":
+			data = []pgdoc.M{{"name": "dest", "type": "node"}, {"name": "entry", "type": "node"}}
+		case "/access/permissions":
+			data = pgdoc.M{r.URL.Query().Get("path"): pgdoc.M{"Sys.Audit": 1, "Datastore.Audit": 1}}
+		case "/nodes/dest/certificates/info":
+			data = []pgdoc.M{{"filename": "pve-root-ca.pem", "fingerprint": cluster}}
+		case "/storage":
+			data = []pgdoc.M{{"storage": "iso", "type": "dir", "path": "/media"}}
+			if fault == "backing" {
+				data = []pgdoc.M{{"storage": "iso", "type": "dir", "path": "/other"}}
+			}
+		case "/nodes/entry/tasks", "/nodes/dest/tasks":
+			data = []pgdoc.M{}
+			if fault == "tasks" && strings.Contains(r.URL.Path, "entry") {
+				data = nil
+			}
+		case "/nodes/entry/tasks/" + up + "/status":
+			data = pgdoc.M{"status": "stopped", "exitstatus": "OK", "type": "imgcopy"}
+			if fault == "running" {
+				data = pgdoc.M{"status": "running"}
+			}
+		case "/nodes/dest/storage":
+			data = []pgdoc.M{{"storage": "iso", "active": 1, "enabled": 1, "content": "iso"}}
+			if fault == "inactive" {
+				data = []pgdoc.M{}
+			}
+		case "/nodes/dest/storage/iso/content":
+			data = []pgdoc.M{}
+			if file != "" {
+				data = []pgdoc.M{{"volid": "iso:iso/" + file, "content": "iso", "size": 42, "ctime": 1234}}
+			}
+			if fault == "older" {
+				data = []pgdoc.M{{"volid": "iso:iso/" + file, "content": "iso", "size": 42, "ctime": 999}}
+			}
+			if fault == "inventory" {
+				data = []pgdoc.M{{"content": "iso"}}
+			}
+		default:
+			t.Errorf("unexpected read %s", r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(pgdoc.M{"data": data})
+	}))
+	defer site.Close()
+	h := serverJobHandler(ctx, t, db, jobs, site.URL)
+	repo := media.NewRepo(db)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	h.SetPVEMedia(repo, dir)
+	es, err := h.esSvc.Get(ctx, "svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps, err := h.pveFor(es)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps.WorkLocks = db
+	ps.UploadHold = func(ctx context.Context) error { return repo.UploadHold(ctx, es.ID) }
+	backing, err := ps.C.MediaBacking(ctx, "dest", "iso")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, volume, err := media.UploadVolume(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	newStage := func(source, state, task string) media.Row {
+		t.Helper()
+		id := pgdoc.NewID()
+		name := "pc-iso-" + id
+		if err := root.WriteFile(name, []byte("partial"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		fi, err := root.Stat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := media.Row{ID: id, ServiceID: es.ID, ProjectID: "project", State: state, Source: source, Size: 42, StagingBytes: 64, StageVolume: volume, StageInode: fmt.Sprintf("%x", fi.Sys().(*syscall.Stat_t).Ino)}
+		if source == media.CatalogSource {
+			row.ProjectID = ""
+		}
+		if state == media.Checking {
+			row.ClusterKey, row.SHA256 = cluster, strings.Repeat("a", 64)
+			row.Attempts = []media.Attempt{{Name: "pc-" + id + "-1.iso", Node: "dest", Storage: "iso", Size: 42, Backing: backing, StartedAt: time.Unix(1000, 0).UTC(), UPID: task, TaskNodes: "dest,entry"}}
+		}
+		if err := repo.Insert(ctx, &row); err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	get := func(row media.Row) media.Row {
+		t.Helper()
+		got, err := repo.Get(ctx, es.ID, row.ProjectID, row.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	recover := func() { h.recoverMedia(ctx, slog.Default(), "") }
+	orphan := newStage(media.URLSource, media.Fetching, "")
+	known := newStage(media.URLSource, media.Checking, up)
+	lost := newStage(media.CatalogSource, media.Checking, "")
+	file = known.Attempts[0].Name
+	fault = "running"
+	h.mediaDir = t.TempDir()
+	if err := os.Chmod(h.mediaDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	recover()
+	if get(orphan).StagingBytes != 64 || get(lost).StagingBytes != 64 || get(known).State != media.Checking {
+		t.Fatal("other volume or running task was accepted")
+	}
+	h.mediaDir = dir
+	if err := h.withMediaLock(ctx, orphan.ID, func(context.Context) error { recover(); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if get(orphan).State != media.Fetching {
+		t.Fatal("recovery ignored the media lock")
+	}
+	t.Run("live URL fetch", func(t *testing.T) {
+		f, err := root.OpenFile("pc-iso-"+orphan.ID, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close() // simulate process loss before cleanup
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			t.Fatal(err)
+		}
+		fetch := func(ctx context.Context) (media.Staged, func(context.Context) error, error) {
+			var held int
+			if err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND granted`).Scan(&held); err != nil || held != 0 {
+				t.Fatalf("download held %d advisory locks: %v", held, err)
+			}
+			recover()
+			if err := h.removeMedia(ctx, es, orphan.ProjectID, orphan.ID); !errors.Is(err, media.ErrState) {
+				t.Fatalf("DELETE during fetch: %v", err)
+			}
+			now, err := repo.Get(ctx, es.ID, orphan.ProjectID, orphan.ID)
+			if err != nil || now.State != media.Fetching || now.StagingBytes != orphan.StagingBytes {
+				t.Fatalf("interrupted live fetch: %+v, %v", now, err)
+			}
+			return media.Staged{File: f}, nil, nil
+		}
+		err = h.stageAndPushURL(ctx, orphan.ID, fetch, func(ctx context.Context, staged media.Staged) error {
+			if err := h.withMediaLock(ctx, orphan.ID, func(context.Context) error { return nil }); !errors.Is(err, media.ErrState) {
+				t.Fatalf("provider push missing media lock: %v", err)
+			}
+			// Seven other completions took the remaining lock sessions.
+			life, stop := context.WithTimeout(ctx, 5*time.Second)
+			defer stop()
+			for i := range 7 {
+				unlock, ok, err := db.TryAdvisoryLock(life, fmt.Sprint("completion-", i))
+				if err != nil || !ok {
+					t.Fatal(ok, err)
+				}
+				defer unlock()
+			}
+			h.mediaUploadLife = life
+			defer func() { h.mediaUploadLife = nil }()
+			if _, err := h.pushMedia(ctx, ps, es, orphan, staged); err == nil || life.Err() != nil {
+				t.Fatalf("provider lock did not fail promptly: %v, %v", err, life.Err())
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	if now := get(lost); now.StagingBytes != 0 || now.QuotaBytes() != 42 || !now.InFlight() || now.State != media.Checking {
+		t.Fatalf("lost provider hold: %+v", now)
+	}
+	if _, err := root.Stat("pc-iso-" + lost.ID); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("catalog stage left: %v", err)
+	}
+	fault = ""
+	release, err := ps.LockMediaRecovery(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recover()
+	release()
+	if get(known).State != media.Checking {
+		t.Fatal("recovery did not serialize with uploads")
+	}
+	if now := get(orphan); now.State != media.Failed || now.Size != 0 || now.StagingBytes != 0 || now.QuotaBytes() != 0 {
+		t.Fatalf("orphan quota not released: %+v", now)
+	}
+	recover()
+	if now := get(known); now.State != media.Ready || now.Volume != "iso:iso/"+file || now.Attempts[0].CTime != 1234 || now.QuotaBytes() != 42 {
+		t.Fatalf("known task not recovered: %+v", now)
+	}
+	file = ""
+	in := MediaResolution{Attempt: lost.Attempts[0].Name, ClusterKey: cluster, Backing: backing, Outcome: "absent", Actor: "manager"}
+	for _, f := range []string{"tasks", "inventory", "inactive", "backing", "attempt", "present"} {
+		fault = f
+		request := in
+		if f == "attempt" {
+			request.Attempt = "stale"
+		}
+		if f == "present" {
+			file = in.Attempt
+		}
+		if _, err := h.ResolveMedia(ctx, es, lost.ID, request); !errors.Is(err, media.ErrState) || !errors.Is(repo.UploadHold(ctx, es.ID), media.ErrUploadHold) {
+			t.Fatalf("%s released fence: %v", f, err)
+		}
+	}
+	fault, file = "", ""
+	if state, err := h.ResolveMedia(ctx, es, lost.ID, in); err != nil || state != media.Failed || get(lost).QuotaBytes() != 0 || repo.UploadHold(ctx, es.ID) != nil {
+		t.Fatalf("absent not resolved: %s, %v", state, err)
+	}
+	if n, err := h.audit.Count(ctx, audit.Filter{ActorID: in.Actor, Action: "RESOLVE_ISO_COPY", ResourceID: lost.ID}); err != nil || n != 1 {
+		t.Fatalf("audit count %d: %v", n, err)
+	}
+	present := newStage(media.URLSource, media.Checking, "")
+	in.ProjectID, in.Attempt, in.Outcome = present.ProjectID, present.Attempts[0].Name, "present"
+	file = in.Attempt
+	fault = "older"
+	if _, err := h.ResolveMedia(ctx, es, present.ID, in); !errors.Is(err, media.ErrState) {
+		t.Fatalf("accepted file predating this attempt: %v", err)
+	}
+	fault = ""
+	if state, err := h.ResolveMedia(ctx, es, present.ID, in); err != nil || state != media.Ready {
+		t.Fatalf("present not verified: %s %v", state, err)
+	}
+	recover()
+	if now := get(present); now.QuotaBytes() != 42 || now.Volume != "iso:iso/"+file || now.StagingBytes != 0 {
+		t.Fatalf("provider file not retained: %+v", now)
+	}
+	// The storage delete finished, but the API died before clearing the row.
+	if _, err := repo.Edit(ctx, es.ID, present.ProjectID, present.ID, (*media.Row).BeginDelete); err != nil {
+		t.Fatal(err)
+	}
+	file = ""
+	recover()
+	if _, err := repo.Get(ctx, es.ID, present.ProjectID, present.ID); !errors.Is(err, media.ErrNotFound) {
+		t.Fatalf("delete not resumed: %v", err)
+	}
+}

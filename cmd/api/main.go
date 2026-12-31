@@ -467,7 +467,6 @@ func run() error {
 	mediaCtx, stopMedia := context.WithCancel(ctx)
 	defer stopMedia()
 	projectH.EnableMediaUploads(mediaCtx, os.Getenv("PROXCLOUD_UPLOAD_RESUMABLE") == "true")
-	go projectH.RunMediaUploadExpiry(mediaCtx, log)
 	// Public-NIC IP allocations (pgdoc `pvePublicIp`).
 	publicIPRepo := project.NewPublicIPRepo(pg)
 	// After each network apply the state sync looks whether tenants still reach the platform (syncjob/tenantpath.go).
@@ -524,6 +523,7 @@ func run() error {
 		return s, nil
 	}
 	projectH.SetProxmox(pveWithHolderLock)
+	go projectH.RunMediaRecovery(mediaCtx, log)
 	warnInsecureProxmoxTLS(esSvc, log)
 	fillProviders(esSvc, auditSvc, cfg.DefaultRegion, log)
 	stampSandboxRecords(projectH.StampSandboxRecords, log)
@@ -758,7 +758,7 @@ func run() error {
 	// answer empty — live-caught: /admin/service/{id}/gpu-info returned [] with four
 	// mapped cards present.
 	adminH.SetProxmox(pveWithHolderLock)
-	adminH.SetMediaCatalog(isoMedia)
+	adminH.SetMediaCatalog(isoMedia, projectH)
 	adminH.SetGPUHolds(projectH.GPUHolds)
 	adminH.SetServerRebuilding(projectH.ServerRebuilding)
 	adminH.SetKubernetesGPUHolds(projectH.KubernetesGPUHolds)

@@ -2,15 +2,23 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // A pass applies only to the configuration it checked. An ordinary provider
@@ -89,4 +97,71 @@ func pveMediaChecks(ctx context.Context, c *pve.Client, es *externalservice.Exte
 		}
 	}
 	return checks
+}
+
+func (h *Handler) mediaRecoveryProvider(w http.ResponseWriter, r *http.Request) *externalservice.ExternalService {
+	w.Header().Set("Cache-Control", "no-store")
+	rc := httpx.FromRequest(r)
+	if rc == nil || rc.Sub == "" || rc.PAT || rc.SigV4KeyID != "" {
+		httpx.WriteError(w, httpx.Forbidden("An operator session is required"))
+		return nil
+	}
+	return h.mediaCatalogProvider(w, r, "admin:service:manage")
+}
+
+func (h *Handler) listMediaAttempts(w http.ResponseWriter, r *http.Request) {
+	es := h.mediaRecoveryProvider(w, r)
+	if es == nil {
+		return
+	}
+	rows, err := h.mediaCatalog.List(r.Context(), pgdoc.M{"serviceId": es.ID, "state": pgdoc.M{"$in": []string{media.Checking, media.Deleting}}})
+	if httpx.WriteError(w, err) {
+		return
+	}
+	out := make([]pgdoc.M, 0, len(rows))
+	for _, row := range rows {
+		for _, a := range row.Attempts {
+			up := pve.UPID(a.UPID)
+			out = append(out, pgdoc.M{"id": row.ID, "projectId": row.ProjectID, "state": row.State, "attempt": a.Name,
+				"clusterKey": row.ClusterKey, "backing": a.Backing, "node": a.Node, "storage": a.Storage,
+				"startedAt": a.StartedAt, "sizeBytes": a.Size, "sha256": row.SHA256, "taskNodes": a.TaskNodes,
+				"taskNode": up.Node(), "taskDigest": up.Digest()})
+		}
+	}
+	httpx.OK(w, out)
+}
+
+func (h *Handler) resolveMediaAttempt(w http.ResponseWriter, r *http.Request) {
+	es := h.mediaRecoveryProvider(w, r)
+	if es == nil {
+		return
+	}
+	if h.mediaRecovery == nil {
+		httpx.Err(w, 503, 503, "ISO recovery unavailable")
+		return
+	}
+	var in project.MediaResolution
+	if !decodeStrictLimited(w, r, &in, 2048) {
+		return
+	}
+	if in.Attempt == "" || in.ClusterKey == "" || in.Backing == "" || in.Outcome != "absent" && in.Outcome != "present" {
+		httpx.WriteError(w, httpx.BadRequest("Provide the original attempt, clusterKey, backing and inspected outcome (present or absent)"))
+		return
+	}
+	in.Actor = httpx.FromRequest(r).Sub
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	id := chi.URLParam(r, "mediaId")
+	state, err := h.mediaRecovery.ResolveMedia(ctx, es, id, in)
+	switch {
+	case errors.Is(err, media.ErrNotFound):
+		err = httpx.NotFound("ISO attempt not found")
+	case errors.Is(err, media.ErrState):
+		err = httpx.NewError(409, 409, "The copy is busy, has changed or could not be verified against the original site")
+	}
+	if httpx.WriteError(w, err) {
+		return
+	}
+	audit.NoEvent(r.Context()) // the resolution and its audit are already committed
+	httpx.OK(w, pgdoc.M{"id": id, "state": state})
 }

@@ -56,14 +56,14 @@ func TestMediaPackedURLStagesOneVerifiedRawFile(t *testing.T) {
 				held, released := false, false
 				a := URLStage{Dir: dir, Filename: "iso", MaxBytes: maxBytes, Timeout: time.Second, Stall: time.Second,
 					Compression: tc.format, SHA256: rawSum, PackedSHA256: packedSum,
-					Reserve: func(_ context.Context, gotDir string, size int64) (func(context.Context) error, error) {
-						if gotDir != dir || size != maxBytes {
-							t.Fatalf("hold %s %d, want %s %d", gotDir, size, dir, maxBytes)
+					Reserve: func(_ context.Context, volume, inode string, size int64) (func(context.Context) error, error) {
+						if volume == "" || inode == "" || size != maxBytes {
+							t.Fatalf("hold %s %d, want %s %d", volume, size, dir, maxBytes)
 						}
 						held = true
 						return func(context.Context) error {
 							files, err := os.ReadDir(dir)
-							if err != nil || len(files) != 0 {
+							if err != nil || len(files) != 1 || files[0].Name() != volumeMarker {
 								t.Fatalf("staging files survived release: %v %v", files, err)
 							}
 							released = true
@@ -83,7 +83,7 @@ func TestMediaPackedURLStagesOneVerifiedRawFile(t *testing.T) {
 					t.Fatalf("stage = %+v, %v; hold released=%t", got, err, released)
 				}
 				files, err := os.ReadDir(dir)
-				if err != nil || len(files) != 1 || files[0].Name() != "iso" {
+				if err != nil || len(files) != 2 || files[0].Name() != volumeMarker || files[1].Name() != "iso" {
 					t.Fatalf("expected only the raw stage file: %v %v", files, err)
 				}
 				if data, err := io.ReadAll(got.File); err != nil || !bytes.Equal(data, raw) {
@@ -148,7 +148,7 @@ func TestMediaPackedURLRejectsWithoutPublishingPrefix(t *testing.T) {
 			released := false
 			a := URLStage{Dir: dir, Filename: "iso", MaxBytes: limit, Timeout: time.Second, Stall: time.Second,
 				Compression: tc.format, SHA256: tc.rawSum, PackedSHA256: tc.packedSum,
-				Reserve: func(context.Context, string, int64) (func(context.Context) error, error) {
+				Reserve: func(context.Context, string, string, int64) (func(context.Context) error, error) {
 					return func(context.Context) error {
 						if _, err := os.Stat(filepath.Join(dir, "iso")); !errors.Is(err, os.ErrNotExist) {
 							t.Fatalf("release before cleanup: %v", err)
@@ -167,7 +167,9 @@ func TestMediaPackedURLRejectsWithoutPublishingPrefix(t *testing.T) {
 
 func TestMediaPackedURLDeniedReservationDoesNotReadBody(t *testing.T) {
 	a := URLStage{Dir: privateStageDir(t), Filename: "iso", MaxBytes: 1 << 20, Timeout: time.Second, Stall: time.Second,
-		Compression: URLGzip, Reserve: func(context.Context, string, int64) (func(context.Context) error, error) { return nil, ErrState }}
+		Compression: URLGzip, Reserve: func(context.Context, string, string, int64) (func(context.Context) error, error) {
+			return nil, ErrState
+		}}
 	r := checkedReader{strings.NewReader("unread"), func() { t.Fatal("read source after reservation denial") }}
 	if got, cleanup, err := a.stage(t.Context(), fakePackedSource(-1, r)); !errors.Is(err, ErrState) || cleanup != nil || got.File != nil {
 		t.Fatalf("unexpected admission result: %+v, %v", got, err)
@@ -196,7 +198,7 @@ func TestMediaPackedURLUsesFetchDeadlineWhileReadingHeader(t *testing.T) {
 		t.Run(string(format), func(t *testing.T) {
 			released := false
 			a := URLStage{Dir: privateStageDir(t), Filename: "iso", MaxBytes: 1 << 20, Timeout: time.Second, Stall: 20 * time.Millisecond,
-				Compression: format, Reserve: func(context.Context, string, int64) (func(context.Context) error, error) {
+				Compression: format, Reserve: func(context.Context, string, string, int64) (func(context.Context) error, error) {
 					return func(context.Context) error { released = true; return nil }, nil
 				}}
 			_, _, err := a.stage(t.Context(), func(ctx context.Context, _ string, _ func(netip.Addr) bool) (*safeurl.Source, error) {

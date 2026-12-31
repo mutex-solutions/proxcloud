@@ -1,7 +1,6 @@
 package admin
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,19 +12,17 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
-type mediaCatalogStore interface {
-	ListCatalog(context.Context, string) ([]media.Row, error)
-	AcknowledgeCatalogLicence(context.Context, string, string, string) (media.Row, error)
-}
-
-func (h *Handler) SetMediaCatalog(repo *media.Repo) {
-	h.mediaCatalog = repo
+func (h *Handler) SetMediaCatalog(repo *media.Repo, recovery *project.Handler) {
+	h.mediaCatalog, h.mediaRecovery = repo, recovery
 }
 
 func (h *Handler) routeMediaCatalog(r chi.Router) {
+	r.Get("/service/{id}/media-attempts", h.listMediaAttempts)
+	r.Post("/service/{id}/media-attempts/{mediaId}/resolve", h.resolveMediaAttempt)
 	r.Get("/service/{id}/media-catalog", h.listMediaCatalog)
 	r.Put("/service/{id}/media-catalog/{mediaId}/licence", h.acknowledgeMediaCatalogLicence)
 }

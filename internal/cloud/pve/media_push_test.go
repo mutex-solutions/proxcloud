@@ -104,3 +104,66 @@ func TestMediaReferenceVeto(t *testing.T) {
 		})
 	}
 }
+
+func TestMediaLostTaskNeedsEveryEntryNode(t *testing.T) {
+	const up = "UPID:entry:1:2:3:imgcopy::portal@pve!media:"
+	const task = `{"node":"entry","type":"imgcopy","starttime":3,"user":"portal@pve!media","upid":"` + up + `"}`
+	for _, tc := range []struct {
+		name, page, status string
+		idle               bool
+	}{
+		{"idle", `[]`, "", true},
+		{"null", `null`, "", false},
+		{"partial", `[],"total":1`, "", false},
+		{"malformed", `[{}]`, "", false},
+		{"truncated", `[` + strings.Repeat(task+",", 499) + task + `]`, "", false},
+		{"running", `[` + task + `]`, `{"status":"running"}`, false},
+		{"unknown", `[` + task + `]`, `null`, false},
+		{"wrong worker", `[` + task + `]`, `{"status":"stopped","exitstatus":"OK","node":"destination"}`, false},
+		{"just stopped", `[` + task + `]`, `{"status":"stopped","exitstatus":"OK"}`, true},
+		{"filtered", `[]`, "", false},
+		{"offline", `[]`, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := mediaTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					t.Errorf("unexpected write: %s", r.Method)
+				}
+				var data string
+				switch strings.TrimPrefix(r.URL.Path, "/api2/json") {
+				case "/nodes":
+					data = `[{"node":"entry","status":"online"},{"node":"destination","status":"online"}]`
+					if tc.name == "offline" {
+						data = strings.Replace(data, "online", "offline", 1)
+					}
+				case "/cluster/status":
+					data = `[{"type":"node","name":"destination"},{"type":"node","name":"entry"}]`
+				case "/access/permissions":
+					path := r.URL.Query().Get("path")
+					data = fmt.Sprintf(`{%q:{"Sys.Audit":0}}`, path)
+					if tc.name == "filtered" && path == "/nodes/entry" {
+						data = `{}`
+					}
+				case "/nodes/destination/tasks":
+					data = `[]`
+				case "/nodes/entry/tasks":
+					if r.URL.Query().Get("source") != "active" || r.URL.Query().Get("typefilter") != "imgcopy" {
+						t.Error("not checking active uploads")
+					}
+					data = tc.page
+				case "/nodes/entry/tasks/" + up + "/status":
+					data = tc.status
+				default:
+					t.Errorf("unexpected read %s", r.URL.Path)
+				}
+				fmt.Fprintf(w, `{"data":%s}`, data)
+			})
+			if got := c.MediaCopiesIdle(t.Context(), "destination", "destination,entry"); got != tc.idle {
+				t.Fatalf("idle=%v", got)
+			}
+			if tc.idle && c.MediaCopiesIdle(t.Context(), "destination", "destination,entry,missing") {
+				t.Error("changed membership accepted")
+			}
+		})
+	}
+}

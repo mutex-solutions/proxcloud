@@ -85,12 +85,16 @@ type StorageContent struct {
 	Notes   string   `json:"notes"`  // backups: vzdump's notes-template, rendered
 }
 
+func storageContentPath(node, storage string) string {
+	return "/nodes/" + node + "/storage/" + url.PathEscape(storage) + "/content"
+}
+
 // StorageContents lists a storage's content, optionally filtered by content type
 // ("images", "iso", "vztmpl", ...) and owning vmid.
 func (c *Client) StorageContents(ctx context.Context, node, storage, content string, vmid int) ([]StorageContent, error) {
 	form := formVals{"content": content, "vmid": itoa(vmid)}.values()
 	var out []StorageContent
-	if err := c.get(ctx, "/nodes/"+node+"/storage/"+url.PathEscape(storage)+"/content", form, &out); err != nil {
+	if err := c.get(ctx, storageContentPath(node, storage), form, &out); err != nil {
 		return nil, err
 	}
 	return out, nil

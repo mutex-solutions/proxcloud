@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -134,11 +135,15 @@ func OpenUpload(root *os.Root, id string, create bool) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	flags := os.O_RDWR | unix.O_NOFOLLOW | unix.O_NONBLOCK
-	f, err := root.OpenFile(name, flags, 0)
+	f, err := openStageFile(root, name, 0)
 	if errors.Is(err, os.ErrNotExist) && create {
-		f, err = root.OpenFile(name, flags|os.O_CREATE|os.O_EXCL, 0600)
+		return openStageFile(root, name, os.O_CREATE|os.O_EXCL)
 	}
+	return f, err
+}
+
+func openStageFile(root *os.Root, name string, flags int) (*os.File, error) {
+	f, err := root.OpenFile(name, flags|os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -262,8 +267,26 @@ func RemoveUpload(root *os.Root, id string, locked *os.File) error {
 	if err != nil {
 		return err
 	}
+	return removeStageFile(root, name, "", locked)
+}
+
+func stageInode(fi os.FileInfo) string {
+	return fmt.Sprintf("%x", fi.Sys().(*syscall.Stat_t).Ino)
+}
+
+// A URL download creates one exclusive file. A replacement at the same
+// name, even a private regular file, isn't covered by its reservation.
+func RemoveURLStage(root *os.Root, id, inode string) error {
+	if !hexID(id, 24) || inode == "" {
+		return ErrStageVolume
+	}
+	return removeStageFile(root, "pc-iso-"+id, inode, nil)
+}
+
+func removeStageFile(root *os.Root, name, inode string, locked *os.File) error {
 	if locked == nil {
-		locked, err = OpenUpload(root, id, false)
+		var err error
+		locked, err = openStageFile(root, name, 0)
 		if errors.Is(err, os.ErrNotExist) {
 			return syncUploadDir(root)
 		}
@@ -277,13 +300,13 @@ func RemoveUpload(root *os.Root, id string, locked *os.File) error {
 		return err
 	}
 	named, err := root.Lstat(name)
-	if err != nil || !os.SameFile(fi, named) {
+	if err != nil || !os.SameFile(fi, named) || inode != "" && stageInode(fi) != inode {
 		return ErrStageVolume
 	}
 	if err := root.Remove(name); err != nil {
 		return err
 	}
 	// An unlinked but open inode still occupies space. Close it before the
-	// caller releases the hold. The database lock still covers the row.
+	// caller releases the hold.
 	return errors.Join(locked.Close(), syncUploadDir(root))
 }

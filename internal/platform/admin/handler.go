@@ -15,6 +15,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
@@ -117,9 +118,10 @@ type Handler struct {
 	// spread finds the clusters whose workers cannot all reach each other (nil → the cluster list does not say it).
 	spread SpreadFinder
 	// pveFlavors is the Proxmox flavor catalog (nil in tests → the surface 503s).
-	pveFlavors   *pveflavor.Repo
-	mediaCatalog mediaCatalogStore
-	pay          *billing.PayService // bill record-payment (nil → 501)
+	pveFlavors    *pveflavor.Repo
+	mediaCatalog  *media.Repo
+	mediaRecovery *project.Handler
+	pay           *billing.PayService // bill record-payment (nil → 501)
 	// forecaster projects the profile cost-info month-end forecast (SetForecaster; nil = the
 	// forecast stays the current cost, flagged approximate).
 	forecaster billing.Forecaster

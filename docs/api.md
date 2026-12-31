@@ -141,6 +141,13 @@ Disabling or deleting the account, moving its project to another organization, o
 They cannot be used while project deletion is scheduled. A registry pass already issued can last up to five minutes.
 Wait until every API replica is upgraded before using these logins. Older replicas do not accept them.
 
+### Operator ISO recovery
+
+Both routes require a signed-in operator with `admin:service:manage`. See [Recover an interrupted ISO copy](customer-iso.md#recover-an-interrupted-iso-copy) before resolving a lost reply.
+
+- `GET /api/v1/admin/service/{id}/media-attempts` lists pending copies and removals in `data`, including the original file, destination, task scope and storage fingerprints. It does not return source URLs or raw task IDs.
+- `POST /api/v1/admin/service/{id}/media-attempts/{mediaId}/resolve` takes `{projectId, attempt, clusterKey, backing, outcome}`. Use the exact diagnostic fields and the inspected `outcome` (`present` or `absent`). Only a `checking` row can be settled. `200` returns `{id, state}` in `data` and records the decision. Wrong scope returns `404`; busy, changed or unverified operations return `409`. No copy or deletion is submitted.
+
 ### Operator disk migrations
 
 For setup, rollback and the beta status of ESXi, see [Move a VM from another site](cloud-integration.md#move-a-vm-from-another-site).

@@ -19,6 +19,8 @@ func TestMediaCatalogRoutesDoNotReachStoreWithoutOperator(t *testing.T) {
 	r := chi.NewRouter()
 	h.routeMediaCatalog(r)
 	for _, test := range []struct{ method, path string }{
+		{"GET", "/service/site/media-attempts"},
+		{"POST", "/service/site/media-attempts/row/resolve"},
 		{"GET", "/service/site/media-catalog"},
 		{"PUT", "/service/site/media-catalog/row/licence"},
 	} {

@@ -16623,6 +16623,44 @@
     "responses": {"200": {"$ref": "#/components/responses/Success"}, "400": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
+  "/api/v1/admin/service/{id}/media-attempts": {
+   "get": {
+    "summary": "List pending ISO copies and removals (signed-in admin:service:manage)",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "responses": {
+     "200": {"description": "Journaled attempts on the original provider, without source URLs or raw task identifiers.", "content": {"application/json": {"schema": {
+      "$ref": "#/components/schemas/CustomHttpResponse",
+      "properties": {"data": {"type": "array", "items": {"type": "object", "properties": {
+       "id": {"type": "string"}, "projectId": {"type": "string"}, "state": {"enum": ["checking", "deleting"]},
+       "attempt": {"type": "string"}, "clusterKey": {"type": "string"}, "backing": {"type": "string"},
+       "node": {"type": "string"}, "storage": {"type": "string"}, "startedAt": {"type": "string", "format": "date-time"},
+       "sizeBytes": {"type": "integer"}, "sha256": {"type": "string"}, "taskNodes": {"type": "string", "description": "Comma-separated possible API-entry nodes, empty for older copies."},
+       "taskNode": {"type": "string"}, "taskDigest": {"type": "string"}
+      }}}}
+     }}}},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/admin/service/{id}/media-attempts/{mediaId}/resolve": {
+   "post": {
+    "summary": "Resolve an inspected ISO copy (signed-in admin:service:manage)",
+    "description": "Recheck a checking row on the original site and audit the outcome. Neither uploads nor deletes a file.",
+    "parameters": [
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "mediaId", "in": "path", "required": true, "schema": {"type": "string"}}
+    ],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "additionalProperties": false,
+     "required": ["attempt", "clusterKey", "backing", "outcome"],
+     "properties": {
+      "projectId": {"type": "string", "description": "Empty for a site catalog row."}, "attempt": {"type": "string"},
+      "clusterKey": {"type": "string"}, "backing": {"type": "string"}, "outcome": {"enum": ["present", "absent"]}
+     }
+    }}}},
+    "responses": {"200": {"$ref": "#/components/responses/Success"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
   "/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/bump-chart": {
    "post": {
     "summary": "Apply the provider's current chart to one cluster (admin:service:manage)",

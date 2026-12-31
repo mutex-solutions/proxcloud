@@ -24,6 +24,7 @@ const uploadOffsetHeader = "Upload-Offset"
 // EnableMediaUploads is an explicit deployment opt-in: every API replica
 // must see the same durable, private staging directory with working locks.
 func (h *Handler) EnableMediaUploads(life context.Context, enabled bool) {
+	h.mediaUploadLife = life
 	if !enabled {
 		return
 	}
@@ -34,7 +35,6 @@ func (h *Handler) EnableMediaUploads(life context.Context, enabled bool) {
 	}
 	root.Close()
 	h.mediaUploadEnabled = true
-	h.mediaUploadLife = life
 }
 
 func mediaBrowserSession(r *http.Request) bool {
@@ -100,9 +100,9 @@ func (h *Handler) createMediaUpload(w http.ResponseWriter, r *http.Request, sub 
 	httpx.Raw(w, http.StatusCreated, httpx.Response[mediaView]{Data: &view})
 }
 
-// Every filesystem mutation and journal transition for one upload shares the
-// same lock with DELETE and expiry. Queries use the owning DB session so a
-// lost lock cannot advance the journal; the file lock also fences disk I/O.
+// Browser uploads and provider pushes share this lock with DELETE and recovery.
+// Queries use the owning DB session so a lost lock cannot advance the journal.
+// URL downloads use the file lock alone until the provider push.
 func (h *Handler) withMediaLock(ctx context.Context, id string, fn func(context.Context) error) error {
 	ran := false
 	err := h.cloud.DB().WithTryAdvisoryLock(ctx, "pve-customer-media-delete-"+id, func(ctx context.Context) error {
@@ -407,54 +407,4 @@ func (h *Handler) removeUnpushedUploadLocked(ctx context.Context, row media.Row)
 		return err
 	}
 	return h.mediaRepo.Delete(ctx, row.ServiceID, row.ProjectID, row.ID)
-}
-
-// RunMediaUploadExpiry runs independently of the provider offer. It can
-// remove only staging, and never settles a Proxmox attempt by age alone.
-func (h *Handler) RunMediaUploadExpiry(ctx context.Context, log *slog.Logger) {
-	if h.mediaDir == "" || h.mediaRepo == nil {
-		return
-	}
-	ticker := time.NewTicker(10 * time.Minute)
-	defer ticker.Stop()
-	for {
-		h.expireMediaUploads(ctx, log)
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
-func (h *Handler) expireMediaUploads(ctx context.Context, log *slog.Logger) {
-	root, volume, err := media.UploadVolume(h.mediaDir)
-	if err != nil {
-		return
-	}
-	root.Close()
-	scan, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	rows, err := h.mediaRepo.ExpiredUploads(scan, volume, time.Now())
-	if err != nil {
-		log.Warn("could not scan expired ISO uploads", "err", err)
-		return
-	}
-	for _, candidate := range rows {
-		if scan.Err() != nil {
-			return
-		}
-		if err := h.withMediaLock(scan, candidate.ID, func(ctx context.Context) error {
-			row, err := h.mediaRepo.Get(ctx, candidate.ServiceID, candidate.ProjectID, candidate.ID)
-			if err != nil || row.Source != media.UploadSource || row.StageVolume != volume || row.UploadUntil == 0 || row.UploadUntil > time.Now().Unix() {
-				return err
-			}
-			if len(row.Attempts) == 0 {
-				return h.removeUnpushedUploadLocked(ctx, row)
-			}
-			return h.cleanUploadStage(ctx, row, nil)
-		}); err != nil && !errors.Is(err, media.ErrState) && !errors.Is(err, media.ErrNotFound) {
-			log.Warn("could not clean expired ISO staging", "mediaId", candidate.ID, "err", err)
-		}
-	}
 }

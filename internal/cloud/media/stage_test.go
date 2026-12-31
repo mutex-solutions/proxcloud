@@ -69,13 +69,13 @@ func TestMediaStageHoldsBeforeReadingAndRemovesBeforeReleasing(t *testing.T) {
 			max := int64(len(body) + 1)
 			file := "pc-iso-test"
 			a := URLStage{Dir: dir, Filename: file, MaxBytes: max, Timeout: time.Second, Stall: time.Second}
-			a.Reserve = func(_ context.Context, gotDir string, bytes int64) (func(context.Context) error, error) {
+			a.Reserve = func(_ context.Context, volume, inode string, bytes int64) (func(context.Context) error, error) {
 				want := size
 				if want < 0 {
 					want = max
 				}
-				if gotDir != dir || bytes != want || read {
-					t.Fatalf("reservation: %s %d, read=%v", gotDir, bytes, read)
+				if volume == "" || inode == "" || bytes != want || read {
+					t.Fatalf("reservation: %s %d, read=%v", volume, bytes, read)
 				}
 				if reject {
 					return nil, ErrState
@@ -166,7 +166,7 @@ func TestMediaFetchHasStallAndTotalDeadline(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			released := false
 			a := URLStage{Dir: privateStageDir(t), Filename: "iso", MaxBytes: 1 << 20, Timeout: 150 * time.Millisecond, Stall: tc.stall,
-				Reserve: func(context.Context, string, int64) (func(context.Context) error, error) {
+				Reserve: func(context.Context, string, string, int64) (func(context.Context) error, error) {
 					return func(ctx context.Context) error { released = true; return ctx.Err() }, nil
 				}}
 			_, _, err := a.stage(t.Context(), func(ctx context.Context, _ string, _ func(netip.Addr) bool) (*safeurl.Source, error) {
@@ -176,5 +176,60 @@ func TestMediaFetchHasStallAndTotalDeadline(t *testing.T) {
 				t.Fatalf("got %v, want %v, released=%v", err, tc.want, released)
 			}
 		})
+	}
+}
+
+func TestURLStageCleanupRequiresOriginalLockedFile(t *testing.T) {
+	dir := privateStageDir(t)
+	name := "pc-iso-" + simulatedUploadID
+	var inode, volume string
+	a := URLStage{Dir: dir, Filename: name, MaxBytes: 1 << 20, Timeout: time.Second, Stall: time.Second,
+		Reserve: func(_ context.Context, v, i string, _ int64) (func(context.Context) error, error) {
+			volume, inode = v, i
+			return func(context.Context) error { t.Fatal("unexpected request cleanup"); return nil }, nil
+		}}
+	root, v, err := UploadVolume(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	assertLocked := func() {
+		t.Helper()
+		if err := RemoveURLStage(root, simulatedUploadID, inode); !errors.Is(err, ErrState) {
+			t.Fatalf("removed active stage: %v", err)
+		}
+	}
+	body := checkedReader{bytes.NewReader(imageWith("CD001")), assertLocked}
+	s, _, err := a.stage(t.Context(), fakePackedSource(-1, body))
+	if err != nil || v != volume {
+		t.Fatal("stage or volume journal failed", err)
+	}
+	assertLocked() // the provider push still needs the staged file
+	s.File.Close() // process lost before its cleanup callback
+	if err := root.Rename(name, "original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile(name, []byte("other"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveURLStage(root, simulatedUploadID, inode); !errors.Is(err, ErrStageVolume) {
+		t.Fatalf("removed replacement: %v", err)
+	}
+	if err := root.Rename(name, "other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Rename("original", name); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := RemoveURLStage(root, simulatedUploadID, inode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := root.Stat(name); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stage not removed: %v", err)
+	}
+	if b, err := root.ReadFile("other"); err != nil || string(b) != "other" {
+		t.Fatal("other file touched", err)
 	}
 }

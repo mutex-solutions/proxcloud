@@ -12,11 +12,14 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/pkg/safeurl"
 )
+
+const URLSource = "url"
 
 var (
 	ErrSize       = errors.New("the ISO is empty, does not match its stated size, or exceeds the configured limit")
@@ -29,29 +32,16 @@ var (
 )
 
 // Staged is a private file and its measured, uncompressed identity. Its
-// reservation must remain held until Remove has closed and removed the file.
+// reservation must remain held until cleanup has closed and removed the file.
 type Staged struct {
 	File   *os.File
 	Size   int64
 	SHA256 string
 }
 
-func (s Staged) Remove() error {
-	name := s.File.Name()
-	err := s.File.Close()
-	if errors.Is(err, os.ErrClosed) {
-		err = nil
-	}
-	if removeErr := os.Remove(name); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-		return errors.Join(err, removeErr)
-	}
-	return err
-}
-
-// Reservation persists the staging and quota hold before StageURL reads any
-// body bytes. The release callback clears the hold only after cleanup. The
-// directory's path is given to the reserver for free-space accounting.
-type Reservation func(ctx context.Context, dir string, bytes int64) (release func(context.Context) error, err error)
+// Reservation records the original volume and the exclusive empty file
+// before the first body byte. Release runs only after durable removal.
+type Reservation func(ctx context.Context, volume, inode string, bytes int64) (release func(context.Context) error, err error)
 
 type URLStage struct {
 	Dir          string
@@ -86,10 +76,11 @@ func (a URLStage) stage(ctx context.Context, open openURL) (Staged, func(context
 	if err := ValidateURLCompression(a.Compression, a.PackedSHA256); err != nil {
 		return Staged{}, nil, err
 	}
-	info, err := os.Lstat(a.Dir)
-	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-		return Staged{}, nil, fmt.Errorf("the ISO staging directory must exist, be private, and not be a symlink")
+	root, volume, err := UploadVolume(a.Dir)
+	if err != nil {
+		return Staged{}, nil, err
 	}
+	defer root.Close()
 	ctx, cancel := context.WithTimeout(ctx, a.Timeout)
 	defer cancel()
 	fetchCtx, abort := context.WithCancelCause(ctx)
@@ -106,20 +97,39 @@ func (a URLStage) stage(ctx context.Context, open openURL) (Staged, func(context
 	if a.Compression == URLRaw && src.Size >= 0 {
 		held = src.Size
 	}
-	release, err := a.Reserve(ctx, a.Dir, held)
+	f, err := openStageFile(root, a.Filename, os.O_CREATE|os.O_EXCL)
 	if err != nil {
 		return Staged{}, nil, err
 	}
-	if release == nil {
-		return Staged{}, nil, fmt.Errorf("the staging reservation has no cleanup")
-	}
-	f, err := os.OpenFile(filepath.Join(a.Dir, a.Filename), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+	fi, err := f.Stat()
 	if err != nil {
-		return Staged{}, nil, errors.Join(err, releaseStaging(ctx, release))
+		f.Close()
+		return Staged{}, nil, err
+	}
+	inode := stageInode(fi)
+	release, err := a.Reserve(ctx, volume, inode, held)
+	if err == nil && release == nil {
+		err = fmt.Errorf("the staging reservation has no cleanup")
+	}
+	if err != nil {
+		defer f.Close()
+		return Staged{}, nil, errors.Join(err, removeStageFile(root, a.Filename, inode, f))
 	}
 	s := Staged{File: f}
+	remove := sync.OnceValue(func() error {
+		defer f.Close()
+		original, id, err := UploadVolume(a.Dir)
+		if err != nil {
+			return err
+		}
+		defer original.Close()
+		if id != volume {
+			return ErrStageVolume
+		}
+		return removeStageFile(original, a.Filename, inode, f)
+	})
 	cleanup := func(ctx context.Context) error {
-		if err := s.Remove(); err != nil {
+		if err := remove(); err != nil {
 			return err
 		}
 		return releaseStaging(ctx, release)

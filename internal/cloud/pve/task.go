@@ -41,6 +41,8 @@ func (u UPID) Digest() string {
 
 // TaskStatus is GET /nodes/{node}/tasks/{upid}/status.
 type TaskStatus struct {
+	UPID       string `json:"upid,omitempty"`
+	Node       string `json:"node,omitempty"`
 	Status     string `json:"status"`     // "running" | "stopped"
 	ExitStatus string `json:"exitstatus"` // "OK" or an error string, set once stopped
 	Type       string `json:"type"`
@@ -218,9 +220,16 @@ type NodeTask struct {
 // NodeTasks lists a node's tasks started at or after since, running ones included. Seeing other
 // users' tasks takes Sys.Audit on the node; without it only the token's own come back.
 func (c *Client) NodeTasks(ctx context.Context, node string, since int64, limit int) ([]NodeTask, error) {
-	form := formVals{"since": strconv.FormatInt(since, 10), "source": "all", "limit": itoa(limit)}.values()
+	return c.nodeTasks(ctx, node, formVals{"since": strconv.FormatInt(since, 10), "source": "all", "limit": itoa(limit)})
+}
+
+func (c *Client) nodeTasks(ctx context.Context, node string, form formVals) ([]NodeTask, error) {
+	path := "/nodes/" + url.PathEscape(node) + "/tasks"
+	if form["source"] == "active" {
+		return completeList[NodeTask](ctx, c, path, form.values())
+	}
 	var out []NodeTask
-	if err := c.get(ctx, "/nodes/"+url.PathEscape(node)+"/tasks", form, &out); err != nil {
+	if err := c.get(ctx, path, form.values(), &out); err != nil {
 		return nil, err
 	}
 	return out, nil

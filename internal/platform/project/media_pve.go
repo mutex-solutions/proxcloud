@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -337,52 +338,65 @@ func (h *Handler) createMedia(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err) // don't contact the source when S6 gates every node
 		return
 	}
-	row := media.Row{ID: pgdoc.NewID(), ServiceID: es.ID, ProjectID: proj.ID, State: media.Fetching, Source: "url", Name: in.Name,
+	row := media.Row{ID: pgdoc.NewID(), ServiceID: es.ID, ProjectID: proj.ID, State: media.Fetching, Source: media.URLSource, Name: in.Name,
 		AcceptedBy: u.Sub, AcceptedAt: time.Now().UTC()}
 	stage := media.URLStage{Dir: h.mediaDir, Filename: "pc-iso-" + row.ID, URL: in.URL, SHA256: in.SHA256, MaxBytes: int64(m.MaxGiB) << 30,
 		Compression: in.Compression, PackedSHA256: in.PackedSHA256,
 		Timeout: time.Duration(m.URLMaxHours) * time.Hour, Stall: time.Minute, Blocked: importAlso(es.PVENetworkConfig().BlockedCIDRs)}
-	// Cleanup must always address the original reservation, including when a
-	// later journal write fails without returning a row.
-	id := row.ID
-	var reserved bool
-	stage.Reserve = func(ctx context.Context, dir string, size int64) (func(context.Context) error, error) {
-		if err := h.reserveMedia(ctx, proj, es, &row, dir, size); err != nil {
+	stage.Reserve = func(ctx context.Context, volume, inode string, size int64) (func(context.Context) error, error) {
+		row.StageVolume, row.StageInode = volume, inode
+		if err := h.reserveMedia(ctx, proj, es, &row, stage.Dir, size); err != nil {
 			return nil, err
 		}
-		reserved = true
-		return func(ctx context.Context) error {
-			_, err := h.mediaRepo.Edit(ctx, es.ID, proj.ID, id, func(r *media.Row) error { r.StagingBytes = 0; return nil })
-			return err
-		}, nil
+		return func(ctx context.Context) error { return h.releaseURLStage(ctx, row) }, nil
 	}
-	staged, cleanup, err := stage.Stage(ctx)
+	var result media.Row
+	err = h.stageAndPushURL(ctx, row.ID, stage.Stage, func(ctx context.Context, staged media.Staged) error {
+		if !h.mediaProviderCurrent(ctx, es) {
+			return mediaUnavailable()
+		}
+		result, err = h.pushMedia(ctx, ps, es, row, staged)
+		return err
+	})
+	if err != nil {
+		h.fail(w, mediaUploadError(err))
+		return
+	}
+	writeMediaResult(w, result)
+}
+
+// How often a finished download asks for the lock of its row, and the pause between two tries: about a minute.
+const mediaLockTries, mediaLockWait = 12, 5 * time.Second
+
+// The stage file stays locked from before reservation through the push. Only
+// the provider step needs a database lock session, not the hours-long fetch.
+func (h *Handler) stageAndPushURL(ctx context.Context, id string,
+	fetch func(context.Context) (media.Staged, func(context.Context) error, error),
+	push func(context.Context, media.Staged) error) error {
+	staged, cleanup, err := fetch(ctx)
 	if cleanup != nil {
 		defer func() {
-			if cleanErr := cleanup(ctx); cleanErr != nil {
-				slog.Error("customer ISO staging cleanup", "mediaId", row.ID, "err", cleanErr)
+			if err := cleanup(ctx); err != nil {
+				slog.Warn("ISO staging cleanup did not finish", "mediaId", id)
 			}
 		}()
 	}
 	if err != nil {
-		if reserved {
-			h.mediaFail(ctx, row)
+		return mediaSourceError(err)
+	}
+	// The recovery pass or a full lock pool can hold the row for a moment: do not throw a finished download away for that.
+	for try := 1; ; try++ {
+		ran := false
+		err = h.withMediaLock(ctx, id, func(ctx context.Context) error { ran = true; return push(ctx, staged) })
+		if err == nil || ran || try == mediaLockTries {
+			return err
 		}
-		h.fail(w, mediaSourceError(err))
-		return
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(mediaLockWait):
+		}
 	}
-	if !h.mediaProviderCurrent(ctx, es) {
-		h.mediaFail(ctx, row)
-		h.fail(w, mediaUnavailable())
-		return
-	}
-	result, err := h.pushMedia(ctx, ps, es, row, staged)
-	if err != nil {
-		h.mediaFail(ctx, row)
-		h.fail(w, err)
-		return
-	}
-	writeMediaResult(w, result)
 }
 
 func writeMediaResult(w http.ResponseWriter, row media.Row) {
@@ -417,22 +431,35 @@ func mediaSourceError(err error) error {
 	return mediaUnavailable() // don't reflect URLs, local paths or database errors
 }
 
-func (h *Handler) mediaFail(ctx context.Context, row media.Row) {
-	if row.ID == "" {
-		return
+// Recovery and DELETE hold the row lock. RemoveURLStage also requires the
+// file lock, so neither can remove a live download.
+func (h *Handler) cleanURLStage(ctx context.Context, row media.Row) error {
+	if row.Source != media.URLSource && row.Source != media.CatalogSource {
+		return media.ErrState
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
+	root, err := h.openStagingVolume(row)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := media.RemoveURLStage(root, row.ID, row.StageInode); err != nil {
+		return err
+	}
+	return h.releaseURLStage(ctx, row)
+}
+
+func (h *Handler) releaseURLStage(ctx context.Context, row media.Row) error {
 	_, err := h.mediaRepo.Edit(ctx, row.ServiceID, row.ProjectID, row.ID, func(r *media.Row) error {
-		if r.InFlight() || r.State == media.Ready || r.State == media.Deleting {
-			return nil
+		if r.Source != row.Source || r.StageVolume != row.StageVolume || r.StageInode != row.StageInode || row.StageInode == "" {
+			return media.ErrState
 		}
-		r.State, r.Size = media.Failed, 0
+		r.StagingBytes = 0
+		if r.State == media.Fetching && len(r.Attempts) == 0 && r.Volume == "" {
+			r.State, r.Size = media.Failed, 0
+		}
 		return nil
 	})
-	if err != nil {
-		slog.Error("record failed customer ISO", "mediaId", row.ID, "err", err)
-	}
+	return err
 }
 
 func (h *Handler) mediaProviderCurrent(ctx context.Context, es *externalservice.ExternalService) bool {
@@ -456,7 +483,7 @@ func (h *Handler) mediaNode(ctx context.Context, c *pve.Client, store string) (s
 func (h *Handler) pushMedia(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, row media.Row, staged media.Staged) (media.Row, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pve.ImportTimeout)
 	defer cancel()
-	if row.Source == media.UploadSource && h.mediaUploadLife != nil {
+	if h.mediaUploadLife != nil {
 		// Keep the copy alive when the browser disconnects, not when the API
 		// drains. Otherwise shutdown can wait on the upload's DB lock session
 		// for the full provider timeout. A journaled POST remains checking.
@@ -466,7 +493,11 @@ func (h *Handler) pushMedia(ctx context.Context, ps *pve.Service, es *externalse
 			return row, mediaUnavailable()
 		}
 	}
-	unlock, err := ps.LockImportUpload(ctx)
+	// Simultaneous completions can take every session in the pool shared by
+	// both locks. Bound the second acquisition separately from the copy.
+	wait, stop := context.WithTimeout(ctx, time.Second)
+	unlock, err := ps.LockImportUpload(wait)
+	stop()
 	if err != nil {
 		return row, mediaConflict("A provider upload is in progress or still being checked")
 	}
@@ -497,13 +528,17 @@ func (h *Handler) pushMedia(ctx context.Context, ps *pve.Service, es *externalse
 	if cluster == "" {
 		return row, mediaConflict("The Proxmox cluster identity could not be verified")
 	}
+	taskNodes, err := ps.C.MediaTaskNodes(ctx, node)
+	if err != nil {
+		return row, mediaUnavailable()
+	}
 	row, err = h.mediaRepo.Edit(ctx, es.ID, row.ProjectID, row.ID, func(r *media.Row) error {
 		if r.State != media.Fetching || len(r.Attempts) != 0 {
 			return media.ErrState
 		}
 		r.State, r.Size, r.Offset, r.SHA256 = media.Checking, staged.Size, staged.Size, staged.SHA256
 		r.ClusterKey = cluster
-		r.Attempts = []media.Attempt{{Name: "pc-" + r.ID + "-1.iso", Node: node, Storage: store, Backing: backing, Size: staged.Size, StartedAt: time.Now().UTC()}}
+		r.Attempts = []media.Attempt{{Name: "pc-" + r.ID + "-1.iso", Node: node, Storage: store, Backing: backing, TaskNodes: taskNodes, Size: staged.Size, StartedAt: time.Now().UTC()}}
 		return nil
 	})
 	if err != nil {
@@ -525,23 +560,39 @@ func (h *Handler) pushMedia(ctx context.Context, ps *pve.Service, es *externalse
 		return row, err
 	}
 	_ = ps.C.WaitTask(ctx, up)
-	result, err := h.settleMedia(ctx, ps.C, row)
+	result, err := h.settleMedia(ctx, ps.C, row, nil)
 	if err != nil {
-		return row, nil // pending, retryable by an explicit DELETE
+		return row, nil // the recovery pass will read the task again
 	}
 	return result, nil
 }
 
-func (h *Handler) settleMedia(ctx context.Context, c *pve.Client, row media.Row) (media.Row, error) {
-	if row.State != media.Checking || len(row.Attempts) != 1 || row.Attempts[0].UPID == "" {
+func (h *Handler) settleMedia(ctx context.Context, c *pve.Client, row media.Row, resolution *MediaResolution) (media.Row, error) {
+	if row.State != media.Checking || len(row.Attempts) != 1 || row.Volume != "" || row.HasClaims() {
 		return row, media.ErrState
 	}
 	a := row.Attempts[0]
-	if row.ClusterKey == "" || row.ClusterKey != c.MediaClusterKey(ctx, a.Node) {
+	if a.Settled || a.Name != "pc-"+row.ID+"-1.iso" || a.Node == "" || a.Storage == "" || a.Backing == "" ||
+		a.StartedAt.IsZero() || a.Size <= 0 || row.Size != a.Size || len(row.SHA256) != 64 ||
+		row.ClusterKey == "" || row.ClusterKey != c.MediaClusterKey(ctx, a.Node) {
 		return row, media.ErrState
 	}
-	st, err := c.TaskStatus(ctx, pve.UPID(a.UPID))
-	if err != nil || st.Status != "stopped" || st.ExitStatus == "" {
+	if resolution != nil && (resolution.Actor == "" || h.audit == nil || resolution.Attempt != a.Name ||
+		resolution.ClusterKey != row.ClusterKey || resolution.Backing != a.Backing) {
+		return row, media.ErrState
+	}
+	copyOK := true
+	if a.UPID != "" {
+		up := pve.UPID(a.UPID)
+		if a.TaskNodes != "" && !slices.Contains(strings.Split(a.TaskNodes, ","), up.Node()) {
+			return row, media.ErrState
+		}
+		var err error
+		copyOK, err = c.MediaCopyStopped(ctx, up)
+		if err != nil {
+			return row, media.ErrState
+		}
+	} else if resolution == nil || !c.MediaCopiesIdle(ctx, a.Node, a.TaskNodes) {
 		return row, media.ErrState
 	}
 	backing, err := c.MediaBacking(ctx, a.Node, a.Storage)
@@ -549,11 +600,16 @@ func (h *Handler) settleMedia(ctx context.Context, c *pve.Client, row media.Row)
 		return row, media.ErrState
 	}
 	file, err := c.MediaFile(ctx, a.Node, a.Storage, a.Name)
-	if err != nil || file != nil && (st.ExitStatus != "OK" || file.Size != a.Size || file.SHA256 != "" && !strings.EqualFold(file.SHA256, row.SHA256)) {
-		return row, media.ErrState // keep the fence until an operator resolves the discrepancy
+	if err != nil || file != nil && (!copyOK || file.Size != a.Size || a.UPID == "" && int64(file.CTime) < a.StartedAt.Unix() ||
+		file.SHA256 != "" && !strings.EqualFold(file.SHA256, row.SHA256)) {
+		return row, media.ErrState
 	}
-	return h.mediaRepo.Edit(ctx, row.ServiceID, row.ProjectID, row.ID, func(r *media.Row) error {
-		if r.State != media.Checking || len(r.Attempts) != 1 || r.Attempts[0].UPID != a.UPID {
+	if resolution != nil && !(file == nil && resolution.Outcome == "absent" || file != nil && resolution.Outcome == "present") {
+		return row, media.ErrState
+	}
+	apply := func(r *media.Row) error {
+		if r.State != media.Checking || len(r.Attempts) != 1 || r.Attempts[0] != a || r.ClusterKey != row.ClusterKey ||
+			r.Size != row.Size || r.SHA256 != row.SHA256 || r.Volume != "" || r.HasClaims() {
 			return media.ErrState
 		}
 		r.Attempts[0].Settled = true
@@ -564,7 +620,21 @@ func (h *Handler) settleMedia(ctx context.Context, c *pve.Client, row media.Row)
 			r.State, r.Volume, r.Node, r.ReadyAt = media.Ready, file.VolID, a.Node, time.Now().UTC()
 		}
 		return nil
+	}
+	if resolution == nil {
+		return h.mediaRepo.Edit(ctx, row.ServiceID, row.ProjectID, row.ID, apply)
+	}
+	// Commit the manager's decision and the state transition together.
+	var result media.Row
+	err = h.cloud.DB().WithTx(ctx, func(ctx context.Context) error {
+		var err error
+		result, err = h.mediaRepo.Edit(ctx, row.ServiceID, row.ProjectID, row.ID, apply)
+		if err != nil {
+			return err
+		}
+		return h.auditMediaResolution(ctx, result, resolution)
 	})
+	return result, err
 }
 
 func (h *Handler) deleteMedia(w http.ResponseWriter, r *http.Request) {
@@ -590,7 +660,7 @@ func (h *Handler) deleteMedia(w http.ResponseWriter, r *http.Request) {
 			err = httpx.NotFound("ISO media not found")
 		case errors.Is(err, media.ErrInUse):
 			err = mediaConflict("The ISO is still attached to a server")
-		case errors.Is(err, media.ErrState):
+		case errors.Is(err, media.ErrState), errors.Is(err, media.ErrStageVolume):
 			err = mediaConflict("The ISO still has an active or unverified storage operation")
 		}
 		h.fail(w, err)
@@ -619,20 +689,23 @@ func (h *Handler) removeMediaLocked(ctx context.Context, es *externalservice.Ext
 	if row.Source == media.UploadSource && len(row.Attempts) == 0 {
 		return h.removeUnpushedUploadLocked(ctx, row)
 	}
-	if row.Source == media.UploadSource && row.StagingBytes != 0 {
-		if err := h.cleanUploadStage(ctx, row, nil); err != nil {
+	if row.StagingBytes != 0 {
+		if row.Source == media.UploadSource {
+			err = h.cleanUploadStage(ctx, row, nil)
+		} else {
+			err = h.cleanURLStage(ctx, row)
+		}
+		if err != nil {
 			return err
 		}
 	}
-	if h.pveFor == nil {
-		return mediaUnavailable()
+	ps, unlock, err := h.lockMediaRecovery(ctx, es)
+	if err != nil {
+		return err
 	}
-	ps, err := h.pveFor(es)
-	if err != nil || ps == nil || ps.C == nil {
-		return mediaUnavailable()
-	}
+	defer unlock()
 	if row.State == media.Checking {
-		if _, err = h.settleMedia(ctx, ps.C, row); err != nil {
+		if _, err = h.settleMedia(ctx, ps.C, row, nil); err != nil {
 			return err
 		}
 	}
@@ -649,7 +722,7 @@ func (h *Handler) removeMediaLocked(ctx context.Context, es *externalservice.Ext
 			return media.ErrState
 		}
 		backing, err := ps.C.MediaBacking(ctx, a.Node, a.Storage)
-		if err != nil || backing != a.Backing || row.Volume != a.Storage+":iso/"+a.Name {
+		if err != nil || backing != a.Backing || a.Name != "pc-"+row.ID+"-1.iso" || row.Volume != a.Storage+":iso/"+a.Name {
 			return media.ErrState
 		}
 		file, err := ps.C.MediaFile(ctx, a.Node, a.Storage, a.Name)
