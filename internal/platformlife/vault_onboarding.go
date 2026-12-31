@@ -3,6 +3,7 @@ package platformlife
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -30,12 +31,63 @@ type VaultOnboardingSpace interface {
 	CheckVaultOnboardingSpace(context.Context, *Installation, *kamajik8s.Client) error
 }
 
+// vaultStandaloneOnly refuses a distributed store: what its four drives leave to a backup is not measured.
+const vaultStandaloneOnly = VaultInstallStop("Vault keeps its backups in the internal object store and needs a store of mode standalone. The store of this site is distributed, so Vault cannot be prepared here.")
+
 const (
 	vaultNSIntent       = "creating_namespace"
 	vaultNamespaceReady = "namespace_prepared"
 )
 
+// VaultCheck is the Check row of what Vault alone needs, while this release has Vault or the settings do. guard is
+// whether the organization SSO guard is on. The row never fails, and warns only a site that has Vault.
+func (in *Installation) VaultCheck(guard bool) []Check {
+	offered, err := Current()
+	if err != nil {
+		return nil
+	}
+	installed := offered
+	if ref := in.Status.BOM; ref != nil {
+		if b, ok := Lookup(ref.SHA256); ok {
+			installed = b
+		}
+	}
+	return in.vaultCheck(offered.BOM, installed.BOM, guard)
+}
+
+func (in *Installation) vaultCheck(offered, installed *BOM, guard bool) []Check {
+	has := offered.Feature(FeatureVault) != nil
+	if !has && !in.Spec.Vault.enabled() {
+		return nil
+	}
+	var needs []string
+	if !guard {
+		needs = append(needs, "Vault needs the organization SSO guard, also when customers use only the console or application logins: without it every Vault request of a customer answers 503. Set auth.sso.enabled with its Keycloak service credential on Helm, or PROXCLOUD_SSO_KC_CLIENT_SECRET on other installs, and restart the API.")
+	}
+	if installed.Feature(FeatureVault) == nil {
+		needs = append(needs, "The platform runs release "+installed.Release+", which has no Vault. An update of the portal does not bring it: upgrade the platform too.")
+	}
+	if s := in.Spec.ObjectStore; !s.enabled() {
+		needs = append(needs, "Vault keeps its backups in the internal object store: enable the managed object store first, in mode standalone.")
+	} else if s.distributed() {
+		needs = append(needs, string(vaultStandaloneOnly))
+	}
+	c := Check{ID: "vault-site", Status: CheckOK, Message: "The SSO guard is on, and the platform's release and its object store can take Vault."}
+	if len(needs) > 0 {
+		c.Message = strings.Join(needs, "\n")
+		if in.Spec.Vault.enabled() {
+			c.Status = CheckWarn
+		} else {
+			c.Message = "Only if you want to offer Vault:\n" + c.Message
+		}
+	}
+	return []Check{c}
+}
+
 func vaultFreshSpec(in *Installation, sec *Secrets, v VaultSpec, b *BOM) error {
+	if in != nil && in.Spec.ObjectStore.distributed() {
+		return vaultStandaloneOnly
+	}
 	if in == nil || sec == nil || sec.ID != in.ID || !vaultInstallationID.MatchString(in.ID) || in.ProvisionedBy != ByPortal || !in.Installed() || in.Status.TargetBOM != nil || in.Status.Phase != PhaseReady ||
 		!in.Spec.ObjectStore.enabled() || !in.Status.StoreBootstrapDone || in.Status.Providers == nil || in.Status.Providers.ObjectStorage == "" || !v.Enabled || sec.Vault != nil || in.vaultRecorded() || in.Spec.Vault.enabled() || b == nil {
 		return ErrVaultUnavailable
@@ -141,8 +193,11 @@ func (s *Store) BeginVaultOnboarding(ctx context.Context, id string, rev int64, 
 			return ErrVaultUnavailable
 		}
 		b, ok := Lookup(in.Status.BOM.SHA256)
-		if !ok || b.Release != in.Status.BOM.Release || vaultFreshSpec(in, sec, v, b.BOM) != nil {
+		if !ok || b.Release != in.Status.BOM.Release {
 			return ErrVaultUnavailable
+		}
+		if err := vaultFreshSpec(in, sec, v, b.BOM); err != nil {
+			return err
 		}
 		old := *in
 		in.Spec.Vault = &v

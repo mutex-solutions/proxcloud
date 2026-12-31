@@ -134,6 +134,9 @@ func TestPricePreviewDetailAndBillByLocation(t *testing.T) {
 			} {
 				row := pgdoc.M{"_id": rule.id, "pricePlanId": "plan", "timeUnit": "hour", "resourceType": "instance",
 					"prices": []pgdoc.M{{"attributeName": rule.price, "tiers": []pgdoc.M{{"value": rule.rate}}}}}
+				if rule.id == "base" { // written for VMs only: the preview has to say that it rates one
+					row["filters"] = []pgdoc.M{{"attributeName": "is_bareMetal", "operator": "eq", "value": "false"}}
+				}
 				if rule.value != "" {
 					row["filters"] = []pgdoc.M{{"attributeName": rule.id, "operator": "eq", "value": rule.value}}
 				}

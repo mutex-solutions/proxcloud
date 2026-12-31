@@ -945,6 +945,7 @@ func (h *Handler) PlatformPreflight(ctx context.Context, in *platformlife.Instal
 		config, unpriced, _ := h.platformSale(ctx, in) // nil when it was not read: the row says that it was not checked
 		checks = append(checks, in.DatabaseSale(config, unpriced)...)
 	}
+	checks = append(checks, in.VaultCheck(h.keycloak != nil)...) // cmd/api sets the Keycloak client together with the Vault guard
 	return append(checks, h.platformBlockVolumesCheck(ctx, in, es)), nil
 }
 

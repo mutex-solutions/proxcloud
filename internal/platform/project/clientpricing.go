@@ -272,6 +272,9 @@ func instanceValuesFromServer(cr *cloud.CloudResource) map[string]any {
 		"vcpus":         fl["vcpus"], "ram_mb": fl["ram"], "root_disk_gb": fl["disk"],
 		"is_bareMetal": cr.Type == cloud.TypeBaremetalServer,
 	}
+	if slug := strAny(fl["slug"]); slug != "" && cr.Type == cloud.TypeBaremetalServer {
+		vals["instance_type"] = slug // the hardware class
+	}
 	if cloud.ServerIsVolumeBacked(cr.Data) {
 		vals["root_disk_gb"] = 0
 	}

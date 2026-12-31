@@ -139,7 +139,7 @@ func (x *acq) pullImages(ctx context.Context, seed *kamajik8s.Client, machines [
 	if err != nil {
 		return failed(err)
 	}
-	images := databaseImagesOn(pods, str(m, "status", "nodeRef", "name"))
+	images, mounts := databaseImagesOn(pods, str(m, "status", "nodeRef", "name"))
 	if len(images) == 0 {
 		return "", ""
 	}
@@ -161,7 +161,7 @@ func (x *acq) pullImages(ctx context.Context, seed *kamajik8s.Client, machines [
 	slices.Sort(on)
 	var missing, refused []string
 	for _, node := range on {
-		pod := imagePullPod(node, images)
+		pod := imagePullPod(node, images, mounts)
 		live, err := wl.GetCore(ctx, "pods", imagesNamespace, str(pod, "metadata", "name"))
 		if err == nil && live == nil {
 			err = wl.ApplyCore(ctx, "pods", pod)
@@ -175,7 +175,7 @@ func (x *acq) pullImages(ctx context.Context, seed *kamajik8s.Client, machines [
 			refused = append(refused, node+" refused the pull ("+why+")")
 			continue
 		}
-		missing = append(missing, imagesMissing(live, node, images)...)
+		missing = append(missing, imagesMissing(live, node, images, mounts)...)
 	}
 	if len(missing) > 0 {
 		return "pulling", strings.Join(append(refused, missing...), ", ") + "."
@@ -183,14 +183,14 @@ func (x *acq) pullImages(ctx context.Context, seed *kamajik8s.Client, machines [
 	if len(refused) > 0 {
 		return "not pulled", strings.Join(refused, ", ") + "."
 	}
-	return "pulled", fmt.Sprintf("The %d images of the databases on this machine were on %s before it was drained.", len(images), strings.Join(on, ", "))
+	return "pulled", fmt.Sprintf("The %d images of the databases on this machine were on %s before it was drained.", len(images)+len(mounts), strings.Join(on, ", "))
 }
 
 // databaseImagesOn are the images of the customers' database pods that run on node: the ones of the init containers too,
 // which carry CloudNativePG's instance manager and the backup sidecar. A pod that does not run, as for an image that
-// cannot be pulled, has nothing a drain interrupts.
-func databaseImagesOn(pods []map[string]any, node string) []string {
-	var out []string
+// cannot be pulled, has nothing a drain interrupts. mounts are the images that such a pod mounts as a volume, as the
+// PostgreSQL extensions are: they have no program, and need not be an image that a container can start.
+func databaseImagesOn(pods []map[string]any, node string) (images, mounts []string) {
 	for _, p := range pods {
 		if node == "" || str(p, "spec", "nodeName") != node || str(p, "status", "phase") != "Running" || !strings.HasPrefix(str(p, "metadata", "namespace"), dbaas.NamespaceFor("")) {
 			continue
@@ -199,28 +199,47 @@ func databaseImagesOn(pods []map[string]any, node string) []string {
 			list, _ := dig(p, "spec", kind).([]any)
 			for _, c := range list {
 				if image, _ := dig(c, "image").(string); image != "" {
-					out = append(out, image)
+					images = append(images, image)
 				}
 			}
 		}
+		volumes, _ := dig(p, "spec", "volumes").([]any)
+		for _, v := range volumes {
+			if image, _ := dig(v, "image", "reference").(string); image != "" {
+				mounts = append(mounts, image)
+			}
+		}
 	}
-	slices.Sort(out)
-	return slices.Compact(out)
+	slices.Sort(images)
+	slices.Sort(mounts)
+	return slices.Compact(images), slices.Compact(mounts)
 }
 
 // imagePullPod makes the kubelet of node pull images: one container each, with a command no image has. Nothing of an
 // image runs, so it does not matter which user or shell an image has; the container ends with StartError once the image is
-// there. The name carries the node and the images, so the next look finds the same pod.
-func imagePullPod(node string, images []string) map[string]any {
-	sum := sha256.Sum256([]byte(node + "\n" + strings.Join(images, "\n")))
-	var containers []any
-	for i, image := range images {
-		containers = append(containers, map[string]any{
-			"name": fmt.Sprintf("p%d", i), "image": image, "imagePullPolicy": "IfNotPresent", "command": []any{"/proxcloud-pull-only"},
+// there. An image of mounts is mounted into a container of its own, of the first image, as the database mounts it: that
+// container is made only once the mount is there. The name carries the node and the images, so the next look finds the
+// same pod.
+func imagePullPod(node string, images, mounts []string) map[string]any {
+	sum := sha256.Sum256([]byte(node + "\n" + strings.Join(images, "\n") + "\n\n" + strings.Join(mounts, "\n")))
+	var containers, volumes []any
+	add := func(name, image string) map[string]any {
+		c := map[string]any{
+			"name": name, "image": image, "imagePullPolicy": "IfNotPresent", "command": []any{"/proxcloud-pull-only"},
 			"securityContext": map[string]any{"runAsUser": 65534, "allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []any{"ALL"}}},
-		})
+		}
+		containers = append(containers, c)
+		return c
 	}
-	return map[string]any{
+	for i, image := range images {
+		add(fmt.Sprintf("p%d", i), image)
+	}
+	for i, image := range mounts {
+		name := fmt.Sprintf("m%d", i)
+		add(name, images[0])["volumeMounts"] = []any{map[string]any{"name": name, "mountPath": "/proxcloud-mount", "readOnly": true}}
+		volumes = append(volumes, map[string]any{"name": name, "image": map[string]any{"reference": image, "pullPolicy": "IfNotPresent"}})
+	}
+	pod := map[string]any{
 		"apiVersion": "v1", "kind": "Pod",
 		"metadata": map[string]any{"name": "database-images-" + hex.EncodeToString(sum[:5]), "namespace": imagesNamespace, "labels": map[string]any{imagesLabel: "true"}},
 		"spec": map[string]any{
@@ -228,22 +247,31 @@ func imagePullPod(node string, images []string) map[string]any {
 			"tolerations": []any{map[string]any{"operator": "Exists"}}, "containers": containers,
 		},
 	}
+	if len(volumes) > 0 {
+		pod["spec"].(map[string]any)["volumes"] = volumes
+	}
+	return pod
 }
 
 // imagesMissing names each image the pull pod live has not brought to node, with the kubelet's reason when it gives one.
-// A container that ended, or that could not be made or started, has its image.
-func imagesMissing(live map[string]any, node string, images []string) []string {
+// A container that ended, or that could not be made or started, has its image. One that could not be made does not have
+// its mount.
+func imagesMissing(live map[string]any, node string, images, mounts []string) []string {
 	var out []string
 	statuses, _ := dig(live, "status", "containerStatuses").([]any)
-	for i, image := range images {
+	for i, image := range slices.Concat(images, mounts) {
+		name, mounted := fmt.Sprintf("p%d", i), i >= len(images)
+		if mounted {
+			name = fmt.Sprintf("m%d", i-len(images))
+		}
 		why := "waiting"
 		for _, s := range statuses {
-			if dig(s, "name") != fmt.Sprintf("p%d", i) {
+			if dig(s, "name") != name {
 				continue
 			}
 			reason, _ := dig(s, "state", "waiting", "reason").(string)
 			switch {
-			case dig(s, "state", "terminated") != nil, dig(s, "state", "running") != nil, reason == "CreateContainerError", reason == "RunContainerError":
+			case dig(s, "state", "terminated") != nil, dig(s, "state", "running") != nil, reason == "CreateContainerError" && !mounted, reason == "RunContainerError":
 				why = ""
 			case reason != "" && reason != "ContainerCreating":
 				why = reason

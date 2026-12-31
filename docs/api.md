@@ -3793,7 +3793,8 @@ are several, `errors.details.problems`.
   `token-scope`, `iso-store-visibility`, `boot-iso-grant`, `boot-iso`, `placement`, `boot-store`,
   `pve-api-rule`, `seed-backup`, `argocd-access`, `images`, `vault` (present while a Vault is recorded, never a `fail`: the phase of [its status](managed-vault.md#vault-status) and what it needs, `ok` when it is ready or published), `database-price` (from v0.18.0, present while `spec.databases.offer` names an engine: a `warn` when no price
   rule matches a version of it that customers can create, or that was not checked), `database-versions` (from v0.18.0, in its place, a `warn`,
-  when the databases provider lists only versions of the engine that are out of support, so nobody can create one), `block-volumes` (always there, `ok` or `warn`: whether tenant
+  when the databases provider lists only versions of the engine that are out of support, so nobody can create one), `vault-site` (present while the release's BOM has Vault or the settings do, never a `fail`: names
+  the missing SSO guard, a platform release without Vault, and an object store that is off or distributed; `warn` only when the settings have Vault), `block-volumes` (always there, `ok` or `warn`: whether tenant
   clusters get block volumes, with the text of `GET /api/v1/admin/service/{id}/block-volumes`), and while `spec.objectStore` is enabled with the platform
   cluster readable: `object-store-copy` (always a `warn`: no copy outside the host), `object-store-address` (`fail`
   when a LoadBalancer Service other than the store gateway's own has `gatewayIP` or asks for it, `warn` when the

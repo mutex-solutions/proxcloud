@@ -2,6 +2,7 @@ package platformlife
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
@@ -54,6 +55,61 @@ func TestVaultFreshIntent(t *testing.T) {
 			if (err == nil) != (what == "valid" || what == "valid native") {
 				in.Spec.Vault = &v
 				t.Fatalf("wrong admission: %v, spec: %v", err, in.Validate())
+			}
+		})
+	}
+}
+
+// A distributed store is refused by name, before the settings and the cluster are looked at.
+func TestVaultRefusesADistributedStoreByName(t *testing.T) {
+	in := vaultSpecFixture(t)
+	v := *in.Spec.Vault
+	in.Spec.Vault = nil
+	in.Spec.ObjectStore.Mode = StoreDistributed
+	err := VaultRefusal(vaultFreshSpec(in, &Secrets{ID: in.ID}, v, vaultBOM(t)), ErrVaultUnavailable)
+	if err != vaultStandaloneOnly {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestVaultCheckRow(t *testing.T) {
+	with, without := vaultBOM(t), embedded(t)
+	const guard, store, distributed = "PROXCLOUD_SSO_KC_CLIENT_SECRET", "enable the managed object store", "is distributed"
+	for _, tc := range []struct {
+		name               string
+		offered, installed *BOM
+		guard              bool
+		change             func(*Installation)
+		status             string // "" = no row
+		want               []string
+	}{
+		{"a release without Vault", without, without, false, func(in *Installation) { in.Spec.Vault = nil }, "", nil},
+		{"nothing is missing", with, with, true, func(*Installation) {}, CheckOK, []string{"The SSO guard is on"}},
+		{"Vault without the guard", with, with, false, func(*Installation) {}, CheckWarn, []string{guard}},
+		{"a site that has no Vault", with, without, false, func(in *Installation) { in.Spec.Vault = nil }, CheckOK, []string{"Only if you want", guard, "upgrade the platform too"}},
+		{"no store", with, with, true, func(in *Installation) { in.Spec.Vault, in.Spec.ObjectStore = nil, nil }, CheckOK, []string{"Only if you want", store}},
+		{"a distributed store", with, with, true, func(in *Installation) { in.Spec.Vault, in.Spec.ObjectStore.Mode = nil, StoreDistributed }, CheckOK, []string{"Only if you want", distributed}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := vaultSpecFixture(t)
+			tc.change(in)
+			got := in.vaultCheck(tc.offered, tc.installed, tc.guard)
+			if tc.status == "" {
+				if got != nil {
+					t.Fatalf("a row: %+v", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].ID != "vault-site" || got[0].Status != tc.status {
+				t.Fatalf("%+v", got)
+			}
+			for _, text := range []string{"Only if you want", guard, "upgrade the platform too", store, distributed} {
+				if want := strings.Contains(strings.Join(tc.want, "\n"), text); strings.Contains(got[0].Message, text) != want {
+					t.Errorf("%q in the message: want %t: %s", text, want, got[0].Message)
+				}
+			}
+			if len(tc.want) > 0 && !strings.Contains(got[0].Message, tc.want[0]) {
+				t.Errorf("message: %s", got[0].Message)
 			}
 		})
 	}

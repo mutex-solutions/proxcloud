@@ -2577,6 +2577,7 @@ repeats all the checks.
 | `database-price` | Never. Present while the settings put a database engine on sale (`spec.databases.offer`). It **warns** when a version that customers can create has no rule in an enabled public price plan that covers the databases provider, or when that could not be read: usage that matches no rule is billed as zero. The plan says the same in its row `databases.<engine>` before the engine goes on sale | Add a price rule for `database_cluster`, or one at 0 to give the databases away knowingly |
 | `database-versions` | Never. In the place of `database-price` it **warns** when the settings sell an engine of which the databases provider lists only versions that are out of support. They are there for restores, and nobody can create a database | Add a current version to **Engines** on the provider's page |
 | `vault` | Never. Present while a Managed Vault is recorded. `ok` when it is ready or published, else a **warning** with its phase and what it needs ([status](managed-vault.md#vault-status)) |
+| `vault-site` | Never. Present while the release has managed Vault or the settings do. It names what Vault alone needs and the site lacks: the [organization SSO guard](auth.md#per-organization-sso-guard), a platform release with Vault, and the managed object store in mode `standalone`. A **warning** on a site that has Vault, for information on the others | Nothing when you do not offer Vault. Else what the row names, see the [Vault guide](managed-vault.md#1-check-the-site) |
 | `block-volumes` | Never. `ok` when tenant clusters get block volumes, and before the first install when the gateway listener is on (the install makes its Proxmox token). It **warns** when the listener is off, its certificate is for another host, the provider has no gateway token, Proxmox refuses it or it lacks rights, no storage profile can be a StorageClass (none holds boot disks, or none has a usable id), and when a cluster's controller has not called for 15 minutes or more. While the listener is off, before the first install and when a controller does not call, the message lists the addresses the platform's nodes call from | Nothing for the install and the databases. For block volumes: the message names the command or the button ([section 9](#9-limits-on-the-compose-install), [managed-k8s.md](managed-k8s.md#9-how-a-cluster-lands-on-proxmox)) |
 
 A check that cannot be read fails. A warning fails nothing: the page then says "No check failed" with the
@@ -6676,7 +6677,9 @@ images of the database pods on it on the machine that takes them. Then it lets t
   `pre-drain.delete.hook.machine.cluster.x-k8s.io/proxcloud-database-images` on the Machine, set when stage 7 begins.
 - **How it pulls:** a pod `database-images-<hash>` in `kube-system` of the platform cluster, with one container per image
   and a command that no image has, so nothing of an image runs. The pod ends as `Failed` (`StartError`): that is its normal
-  end. The end of the stage deletes it.
+  end. The end of the stage deletes it. An image that a database mounts as a volume, as a
+  [PostgreSQL extension](managed-dbaas.md#switch-an-option-on-for-a-database) is, is mounted by a container of its own
+  (`m0`, `m1`, …) and counts as pulled only when the mount worked.
 - **Where:** on the Ready machines of the same group on the same Proxmox node, where the volumes stay. With none there, as
   when the only machine of a unit is replaced delete-first, nothing is pulled and the drain begins at once: a database with
   one instance is away until the new machine has joined and pulled its images.

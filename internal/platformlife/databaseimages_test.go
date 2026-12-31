@@ -69,6 +69,76 @@ func (p *platform) pullPods() []map[string]any {
 	return out
 }
 
+// A PostgreSQL extension is an image that the database mounts and no container runs. The machine waits for each one once,
+// and an image that is there without a mount is not enough.
+func TestDatabaseImagesMountedByADatabase(t *testing.T) {
+	const old, postgis, cron = "pc-platform-dbaas-pve3-x", "registry.test/postgis@sha256:1", "registry.test/pg_cron@sha256:2"
+	p := resizing(t)
+	volume := func(name, image string) any {
+		return map[string]any{"name": name, "image": map[string]any{"reference": image, "pullPolicy": "IfNotPresent"}}
+	}
+	orders := p.wl.obj("/api/v1/namespaces/pc-db-p1/pods/orders-1")
+	orders["spec"].(map[string]any)["volumes"] = []any{map[string]any{"name": "pgdata", "persistentVolumeClaim": map[string]any{"claimName": "orders-1"}},
+		volume("postgis", postgis), volume("pg-cron", cron), volume("again", postgis)}
+	p.databaseMachine("new", "node-new", "new", -time.Minute)
+	p.deleted(old, time.Minute)
+	for range 2 {
+		p.once()
+	}
+	pods := p.pullPods()
+	if len(pods) != 1 {
+		t.Fatalf("pods %v", pods)
+	}
+	references := map[string]string{}
+	for _, v := range dig(pods[0], "spec", "volumes").([]any) {
+		references[dig(v, "name").(string)] = dig(v, "image", "reference").(string)
+	}
+	var got []string
+	for _, raw := range dig(pods[0], "spec", "containers").([]any) {
+		c := raw.(map[string]any)
+		row := c["name"].(string) + " " + c["image"].(string)
+		if mounts, _ := c["volumeMounts"].([]any); len(mounts) == 1 {
+			row += " " + references[dig(mounts[0], "name").(string)]
+		}
+		got = append(got, row)
+	}
+	if want := []string{"p0 registry.test/operator:1", "p1 registry.test/postgresql:17", "m0 registry.test/operator:1 " + cron, "m1 registry.test/operator:1 " + postgis}; !slices.Equal(got, want) {
+		t.Fatalf("containers %q, want %q", got, want)
+	}
+	ended := map[string]any{"terminated": map[string]any{"exitCode": 128, "reason": "StartError"}}
+	look := func(state map[string]any) *StageItem {
+		t.Helper()
+		var statuses []any
+		for _, name := range []string{"p0", "p1", "m0"} {
+			statuses = append(statuses, map[string]any{"name": name, "state": ended})
+		}
+		if state != nil {
+			statuses = append(statuses, map[string]any{"name": "m1", "state": state})
+		}
+		pods[0]["status"] = map[string]any{"containerStatuses": statuses}
+		p.once()
+		return item(p.stage(stageCluster), "images/"+old)
+	}
+	for why, state := range map[string]map[string]any{
+		"waiting":              nil,
+		"ErrImagePull":         {"waiting": map[string]any{"reason": "ErrImagePull"}},
+		"CreateContainerError": {"waiting": map[string]any{"reason": "CreateContainerError"}}, // the mount was refused
+	} {
+		if it := look(state); it == nil || it.State != "pulling" || it.Message != postgis+" on node-new ("+why+")." || !p.imageHeld(old) {
+			t.Fatalf("%s: %+v, held %t", why, it, p.imageHeld(old))
+		}
+	}
+	p.deleted(old, imagesLimit+time.Minute)
+	if it := look(nil); it == nil || it.State != "not pulled" || !strings.Contains(it.Message, postgis+" on node-new") || p.imageHeld(old) {
+		t.Fatalf("after the limit: %+v, held %t", it, p.imageHeld(old))
+	}
+	p.deleted(old, time.Minute)
+	p.seed.obj(dbMachines + old)["metadata"].(map[string]any)["annotations"] = map[string]any{imagesHook: "hold"}
+	if it := look(ended); it == nil || it.State != "pulled" || !strings.HasPrefix(it.Message, "The 4 images") || p.imageHeld(old) {
+		t.Fatalf("all are there: %+v, held %t", it, p.imageHeld(old))
+	}
+}
+
 // The old machine is drained once the images of its databases are on the new one, and only then; nothing of the pulls
 // is left at the end.
 func TestDatabaseImagesBeforeTheDrain(t *testing.T) {

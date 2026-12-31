@@ -31,6 +31,20 @@ func TestTimeUnitSizeInMonth(t *testing.T) {
 	}
 }
 
+// The preview gives the rules what the bill gives them: a VM is no physical machine, and one of those is rated by its class.
+func TestInstanceValuesTellAMachineFromAVM(t *testing.T) {
+	for kind, want := range map[string]struct {
+		metal bool
+		class string
+	}{cloud.TypeServer: {false, "Shown name"}, cloud.TypeBaremetalServer: {true, "metal-32c"}} {
+		values := instanceValuesFromServer(&cloud.CloudResource{Type: kind, Data: map[string]any{
+			"server": map[string]any{"flavor": map[string]any{"name": "Shown name", "slug": "metal-32c", "vcpus": 32}}}})
+		if values["is_bareMetal"] != want.metal || values["instance_type"] != want.class {
+			t.Errorf("%s: %v", kind, values)
+		}
+	}
+}
+
 func TestInstanceValuesFromVolumeBackedServerDoesNotPriceFlavorDisk(t *testing.T) {
 	cr := &cloud.CloudResource{Data: map[string]any{
 		"volumeBacked": true,
