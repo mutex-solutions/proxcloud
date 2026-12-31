@@ -743,6 +743,7 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 	// Before the lists: what a create that never finished left is destroyed on the word of its own mark, not of an
 	// absence, so it needs no proved inventory, and the lists below no longer see it.
 	j.removeStaleBuilds(ctx, ps, p, es)
+	j.restoreNetworkOwners(ctx, ps, p, es)
 	serverProvider := ps.ServerSyncProvider(region, p.ID, es.PVEGPUAliasOf)
 	groupProvider := ps.SecurityGroupSyncProvider(region, p.ID)
 	provs := []providers.Provider{
@@ -857,6 +858,29 @@ func (j *Job) removeStaleBuilds(ctx context.Context, ps *pve.Service, p *project
 	})
 	if err != nil {
 		j.log.Warn("syncjob: remove unfinished servers, retrying on the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
+	}
+}
+
+// restoreNetworkOwners gives the project's networks their marker back where Proxmox dropped it
+// (pve.LostNetworkOwners). Before the lists: they refuse a network without an owner. A busy lock waits for the next sync.
+func (j *Job) restoreNetworkOwners(ctx context.Context, ps *pve.Service, p *project.Project, es *externalservice.ExternalService) {
+	err := func() error {
+		rows, err := j.cloud.FindByServiceProjectAndType(ctx, es.ID, p.ID, cloud.TypeNetwork)
+		if err != nil {
+			return err
+		}
+		if lost, err := ps.LostNetworkOwners(ctx, p.ID, rows); err != nil || len(lost) == 0 {
+			return err
+		}
+		ctx, unlock, ok, err := j.lockSDN(ctx)
+		if err != nil || !ok {
+			return err
+		}
+		defer unlock()
+		return ps.RestoreNetworkOwners(ctx, p.ID, rows)
+	}()
+	if err != nil {
+		j.log.Warn("syncjob: write the owner of a network back, retried on the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
 	}
 }
 

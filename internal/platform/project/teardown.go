@@ -564,7 +564,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 				pveTeardownFailed = true
 				continue
 			}
-			if nerr := h.pveTeardownNetworks(ctx, ps, p.ID); nerr != nil {
+			if nerr := h.pveTeardownNetworks(ctx, ps, svcID, p.ID); nerr != nil {
 				slog.Error("teardown: pve networks", "project", p.ID, "serviceId", svcID, "err", nerr)
 				pveTeardownFailed = true
 				continue

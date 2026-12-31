@@ -814,6 +814,11 @@ and `true` for either is a `400` (so are the actions `ADD_SUBNET` and `SET_SNAT`
 with `snat: true`). The `gateway` of such a network is the address the site's
 router holds.
 
+`name` is one line in any language, without `:` and `;`; anything else is a
+`400`. A name of up to 40 characters always fits, a longer one as far as
+Proxmox can store it (about 220 plain letters and digits), else a `400` says it
+is too long.
+
 `enableDhcp` follows the zone as Proxmox has it, read at the create: it defaults
 to `true` only where the zone runs a DHCP server (a `simple` zone with
 `dhcp: dnsmasq`, which is how ProxCloud creates one unless its config says

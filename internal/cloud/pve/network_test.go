@@ -448,6 +448,11 @@ func isolationFakeNodes(t *testing.T, rules []FirewallRule, extra map[string]fun
 		},
 		"POST /api2/json/cluster/firewall/rules": func(w http.ResponseWriter, r *http.Request) {
 			r.ParseForm()
+			if len(r.PostFormValue("source")) > 512 || len(r.PostFormValue("dest")) > 512 {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"errors":{"source":"value may only be 512 characters long"},"data":null}`)
+				return
+			}
 			writes++
 			rules = append([]FirewallRule{{
 				Type: r.PostFormValue("type"), Action: r.PostFormValue("action"), Source: r.PostFormValue("source"),
@@ -458,7 +463,7 @@ func isolationFakeNodes(t *testing.T, rules []FirewallRule, extra map[string]fun
 			fmt.Fprint(w, `{"data":null}`)
 		},
 	}
-	for pos := 0; pos < 32; pos++ {
+	for pos := range 200 {
 		routes["DELETE /api2/json/cluster/firewall/rules/"+strconv.Itoa(pos)] = func(w http.ResponseWriter, r *http.Request) {
 			writes++
 			rules = slices.Delete(rules, pos, pos+1)

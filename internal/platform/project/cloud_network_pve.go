@@ -121,6 +121,14 @@ func (h *Handler) pveCreateNetwork(w http.ResponseWriter, r *http.Request, u *us
 		h.fail(w, httpx.BadRequest("name must not contain ':' or ';'"))
 		return
 	}
+	if herr := sgText("name", name, 256); herr != nil {
+		h.fail(w, herr)
+		return
+	}
+	if !pve.ValidNetworkName(proj.ID, name) {
+		h.fail(w, httpx.BadRequest("name is too long. A name of up to 40 characters always fits"))
+		return
+	}
 	netCfg := es.PVENetworkConfig()
 	zone, ok := netCfg.Zones[netCfg.DefaultZone]
 	if !ok {
@@ -326,13 +334,20 @@ func (h *Handler) pveDeleteNetwork(ctx context.Context, w http.ResponseWriter, e
 // cluster firewall once its VMs are gone: its vnets (+ isolation rules), its EVPN
 // zone (evpn-per-project; a no-op in shared mode) and its security groups.
 // Idempotent, so a failed teardown can simply be re-run.
-func (h *Handler) pveTeardownNetworks(ctx context.Context, ps *pve.Service, projectID string) error {
+func (h *Handler) pveTeardownNetworks(ctx context.Context, ps *pve.Service, serviceID, projectID string) error {
 	ctx = context.WithoutCancel(ctx) // see pveCreate
 	ctx, unlock, err := h.lockSDN(ctx)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	rows, err := h.cloud.FindByServiceProjectAndType(ctx, serviceID, projectID, cloud.TypeNetwork)
+	if err != nil {
+		return err
+	}
+	if err := ps.RestoreNetworkOwners(ctx, projectID, rows); err != nil {
+		return err
+	}
 	staged, err := ps.TeardownProjectNetworks(ctx, projectID)
 	if err != nil {
 		return err
@@ -681,6 +696,7 @@ func (h *Handler) pveSubnetAction(w http.ResponseWriter, r *http.Request, u *use
 			return true
 		}
 	}
+	added := ""
 	if !unchanged && !h.withSDNLock(ctx, w, ps, func(ctx context.Context) error {
 		if err := h.checkMetalVNet(ctx, es.ID, cr.ExternalID); err != nil {
 			return err
@@ -698,6 +714,7 @@ func (h *Handler) pveSubnetAction(w http.ResponseWriter, r *http.Request, u *use
 			if _, err := ps.AddSubnet(ctx, proj.ID, cr.ExternalID, picked, snat); err != nil {
 				return pveVolumeErr(err)
 			}
+			added = picked
 		case "REMOVE_SUBNET":
 			if err := h.checkRunnerNetwork(ctx, es.ID, cr.ExternalID); err != nil {
 				return err
@@ -740,6 +757,13 @@ func (h *Handler) pveSubnetAction(w http.ResponseWriter, r *http.Request, u *use
 			}
 		}
 		if err := ps.ReconcileIsolation(ctx, proj.ID, netCfg.CIDRPool, netCfg.BlockedCIDRs, netCfg.SandboxCIDRs, es.PVESandboxEndpoints()...); err != nil {
+			// The next network change of anybody would apply the subnet without its rules.
+			if added != "" {
+				if err := errors.Join(ps.RemoveSubnet(ctx, proj.ID, cr.ExternalID, added),
+					ps.ReconcileIsolation(ctx, proj.ID, netCfg.CIDRPool, netCfg.BlockedCIDRs, netCfg.SandboxCIDRs, es.PVESandboxEndpoints()...)); err != nil {
+					slog.Error("pve network: a refused subnet could not be taken back and waits for the next apply", "project", proj.ID, "vnet", cr.ExternalID, "subnet", added, "err", err)
+				}
+			}
 			return fmt.Errorf("isolation: %w", err)
 		}
 		if err := ps.ApplyAndWait(ctx); err != nil {

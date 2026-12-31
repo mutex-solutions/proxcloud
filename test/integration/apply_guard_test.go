@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve/pvetest"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/syncjob"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
@@ -49,6 +51,7 @@ type sdnSite struct {
 	onWrite    func(write string)          // called before a write is answered, with the lock held
 	writes     []string                    // every write under /cluster/sdn
 	vms        []any                       // /cluster/resources
+	noRules    bool                        // a new cluster firewall rule is refused
 }
 
 func (s *sdnSite) set(change func()) {
@@ -77,10 +80,27 @@ func (s *sdnSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p := strings.Split(sdn, "/")
 		switch {
 		case r.Method == http.MethodPut && sdn == "":
+			for _, v := range s.vnets {
+				delete(v, "aliasStaged")
+			}
 			write("UPID:pve1:00000001:00000001:00000001:reloadnetworkall::t@pve!x:")
 			return
-		case r.Method == http.MethodPost && sdn == "/vnets":
-			s.vnets = append(s.vnets, map[string]any{"vnet": r.Form.Get("vnet"), "zone": r.Form.Get("zone"), "alias": r.Form.Get("alias")})
+		case r.Method == http.MethodPost && sdn == "/vnets", r.Method == http.MethodPut && len(p) == 3:
+			alias, ok := pvetest.VnetAlias(r.Form.Get("alias"))
+			if !ok {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"errors":{"alias":"value does not match the regex pattern"},"data":null}`)
+				return
+			}
+			if r.Method == http.MethodPost {
+				s.vnets = append(s.vnets, map[string]any{"vnet": r.Form.Get("vnet"), "zone": r.Form.Get("zone"), "alias": alias})
+				break
+			}
+			for _, v := range s.vnets {
+				if v["vnet"] == p[2] {
+					v["alias"], v["aliasStaged"] = alias, true
+				}
+			}
 		case r.Method == http.MethodPost: // /vnets/{vnet}/subnets
 			s.subnets[p[2]] = append(s.subnets[p[2]], map[string]any{"subnet": strings.ReplaceAll("pcm0-"+r.Form.Get("subnet"), "/", "-"),
 				"cidr": r.Form.Get("subnet"), "gateway": r.Form.Get("gateway"), "snat": r.Form.Get("snat") == "1"})
@@ -99,6 +119,8 @@ func (s *sdnSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case r.Method == http.MethodPost && s.noRules:
+		w.WriteHeader(http.StatusBadRequest)
 	case r.Method != http.MethodGet: // the cluster firewall's rules
 		write(nil)
 	case path == "/nodes":
@@ -128,6 +150,15 @@ func (s *sdnSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		write([]any{map[string]any{"zone": "pcm0", "type": "simple"}, map[string]any{"zone": "lan", "type": "vlan"}})
 	case path == "/cluster/sdn/vnets" && s.staged && r.Form.Get("pending") == "1":
 		write(append([]map[string]any{{"vnet": "plat140", "zone": "lan", "tag": 140, "state": "changed", "pending": map[string]any{"tag": 141}}}, s.vnets[1:]...))
+	case path == "/cluster/sdn/vnets" && r.Form.Get("pending") == "1": // as applied, with the staged alias beside it
+		out := []any{}
+		for _, v := range s.vnets {
+			if v["aliasStaged"] != nil {
+				v = map[string]any{"vnet": v["vnet"], "zone": v["zone"], "state": "changed", "pending": map[string]any{"alias": v["alias"]}}
+			}
+			out = append(out, v)
+		}
+		write(out)
 	case path == "/cluster/sdn/vnets":
 		write(s.vnets)
 	case strings.HasSuffix(path, "/subnets"):
