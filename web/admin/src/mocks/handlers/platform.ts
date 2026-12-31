@@ -150,7 +150,7 @@ const INSTALLATION: Shape = {
   name: true, preset: true, serviceId: true, provisionedBy: true, layout: true, rev: true,
   registryPrice: { name: true, timeUnit: true, resourceType: true, pricePlanId: true, applyMethod: true, prices: true, filters: true, modifiers: true },
   spec: {
-    registry: { enabled: true, host: true, address: true, sizeGiB: true, defaultQuotaGiB: true, portalURL: true, portalCA: true, mirrors: { enabled: true, docker: true, github: true, quay: true, kubernetes: true, anyPublic: true, anonymous: true, max: true }, tls: { mode: true, acmeEmail: true, issuerRef: { kind: true, name: true } } },
+    registry: { enabled: true, host: true, address: true, sizeGiB: true, defaultQuotaGiB: true, imageReportClaim: true, portalURL: true, portalCA: true, mirrors: { enabled: true, docker: true, github: true, quay: true, kubernetes: true, anyPublic: true, anonymous: true, max: true }, tls: { mode: true, acmeEmail: true, issuerRef: { kind: true, name: true } } },
     objectStore: OBJECT_STORE,
     sandbox: { placement: true, nodes: true, count: true, autoscale: AUTOSCALE, cores: true, memoryMiB: true, diskGiB: true, nodeRange: true, dns: true, proxyAddress: true, domain: true,
       tls: { mode: true }, system: { nodes: true, count: true, autoscale: AUTOSCALE, cores: true, memoryMiB: true, diskGiB: true },
@@ -420,7 +420,7 @@ function ready(in_: Doc) {
       row.config.attachToNewProjects = choice !== "none"
       in_.status.registryAttach = choice
     }
-    in_.status.registry = { host: reg.host, address: reg.address, sizeGiB: reg.sizeGiB, defaultQuotaGiB: reg.defaultQuotaGiB || 10, tlsMode: reg.tls?.mode || "acme-dns-cloudflare", portalURL: reg.portalURL, applied: true }
+    in_.status.registry = { host: reg.host, address: reg.address, sizeGiB: reg.sizeGiB, defaultQuotaGiB: reg.defaultQuotaGiB || 10, tlsMode: reg.tls?.mode || "acme-dns-cloudflare", portalURL: reg.portalURL, imageReportClaim: reg.imageReportClaim, applied: true }
     in_.status.volumes = [...(in_.status.volumes ?? []).filter((v: Doc) => v.component !== "registry"), { component: "registry", pvc: "registry/registry-data", handle: "lab/pve1/local-zfs/vm-9999-pvc-9" }]
   }
   // Stage 9 records where the platform cluster's ArgoCD answers, and clears it with the block.

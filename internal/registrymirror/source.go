@@ -94,6 +94,7 @@ func (j *copyJob) login(res *http.Response) int {
 		r := &http.Request{Header: make(http.Header)}
 		r.SetBasicAuth(j.Username, j.Password)
 		j.auth = r.Header.Get("Authorization")
+		j.probeURL = "https://" + host + "/v2/"
 		return 200
 	}
 	if !strings.EqualFold(scheme, "bearer") {
@@ -112,10 +113,13 @@ func (j *copyJob) login(res *http.Response) int {
 	if j.Username != "" && realm.Hostname() != host && !(host == "registry-1.docker.io" && realm.Hostname() == "auth.docker.io") {
 		return 401
 	}
-	q := url.Values{"scope": {"repository:" + repo + ":pull"}}
+	q := url.Values{}
 	if service := fields["service"]; service != "" {
 		q.Set("service", service)
 	}
+	realm.RawQuery = q.Encode()
+	j.probeURL = realm.String()
+	q.Set("scope", "repository:"+repo+":pull")
 	realm.RawQuery = q.Encode()
 	req, err := http.NewRequestWithContext(j.ctx, "GET", realm.String(), nil)
 	if err != nil {
@@ -147,6 +151,30 @@ func (j *copyJob) login(res *http.Response) int {
 	}
 	j.auth = "Bearer " + t.Token
 	return 200
+}
+
+// Only an unscoped refusal of the login itself can stop the whole mirror.
+// No login, no trusted challenge, or a cached denial proves nothing about it.
+func (j *copyJob) denial() (status int, imageOnly bool) {
+	if j.Username == "" || j.probeURL == "" {
+		return 401, true
+	}
+	req, err := http.NewRequestWithContext(j.ctx, http.MethodGet, j.probeURL, nil)
+	if err != nil {
+		return 503, false
+	}
+	req.SetBasicAuth(j.Username, j.Password)
+	res, err := j.worker.public.Do(req)
+	if err != nil {
+		return 503, false
+	}
+	defer res.Body.Close()
+	if res.StatusCode == 200 {
+		return 401, true
+	}
+	code := j.failure(res)
+	// Redirects strip Authorization, so a refusal there isn't a login failure.
+	return code, code == 401 && res.Request.Header.Get("Authorization") == ""
 }
 
 func (j *copyJob) failure(res *http.Response) int {

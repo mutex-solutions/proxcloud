@@ -143,6 +143,10 @@ func TestValidateRegistry(t *testing.T) {
 		"a slash after the URL": {func(_ *Installation, r *RegistrySpec) { r.PortalURL += "/" }, ""},
 		"a portal of a site CA": {func(_ *Installation, r *RegistrySpec) { r.PortalCA = ca }, ""},
 		"beside a store":        {func(in *Installation, _ *RegistrySpec) { in.Spec.ObjectStore = store }, ""},
+		"report claim":          {func(_ *Installation, r *RegistrySpec) { r.ImageReportClaim = "reports-1" }, ""},
+		"image storage":         {func(_ *Installation, r *RegistrySpec) { r.ImageReportClaim = registryClaim }, "spec.registry.imageReportClaim"},
+		"not a label":           {func(_ *Installation, r *RegistrySpec) { r.ImageReportClaim = "example.org" }, "spec.registry.imageReportClaim"},
+		"long label":            {func(_ *Installation, r *RegistrySpec) { r.ImageReportClaim = strings.Repeat("a", 64) }, "spec.registry.imageReportClaim"},
 		"no host":               {func(_ *Installation, r *RegistrySpec) { r.Host = "" }, "spec.registry.host"},
 		"an upper-case host":    {func(_ *Installation, r *RegistrySpec) { r.Host = "Registry.example.org" }, "in lower case"},
 		"a host with a port":    {func(_ *Installation, r *RegistrySpec) { r.Host += ":5000" }, "spec.registry.host"},
@@ -649,6 +653,44 @@ func TestRegistryExistingIssuer(t *testing.T) {
 	in, _ = p.registryApplyEnds(t, "complete")
 	if in.Status.Registry.TLSMode != StoreTLSUpload || p.wl.obj(registryCert) != nil || p.wl.obj(registryIssuer) == nil {
 		t.Fatal("switching to upload must delete the Certificate but not the operator's Issuer")
+	}
+}
+
+func TestRegistryImageReportClaim(t *testing.T) {
+	const claim = "image-reports"
+	cur := withCurrentBOM(t, nil)
+	chart := cur.Feature(FeatureRegistry)
+	chart.Chart.Version = "0.2.0"
+	in := validInstallation(t)
+	in.Spec.Registry = withRegistry()
+	in.Spec.Registry.ImageReportClaim = claim
+	if got := in.RegistryProblems(); len(got) != 1 || !strings.Contains(got[0], "imageReportClaim needs registry chart 0.3.0") {
+		t.Fatalf("old chart: %v", got)
+	}
+	chart.Chart.Version = "0.3.0"
+	if got := in.RegistryProblems(); got != nil {
+		t.Fatalf("report-capable chart: %v", got)
+	}
+
+	p := registryPlatform(t)
+	registryAnswers(t, time.Now().AddDate(0, 2, 0), nil)
+	p.registryApplyEnds(t, "complete")
+	app := p.seed.obj(registryAppObj)
+	if dig(app, "spec", "source", "helm", "valuesObject", "imageReportClaim") != nil {
+		t.Fatal("report claim rendered without an opt-in")
+	}
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Spec.Registry.ImageReportClaim = claim })
+	in, _ = p.registryApplyEnds(t, "fail:"+CodeComponentUnhealthy)
+	if !strings.Contains(p.stage(stageWorkloadPlatform).Message, "registry/"+claim) || !reflect.DeepEqual(app, p.seed.obj(registryAppObj)) || in.Status.Registry.ImageReportClaim != "" {
+		t.Fatal("missing report claim did not stop the run before changing the registry")
+	}
+	if changes := in.registryChanges(cur.BOM); len(changes) != 1 || !strings.Contains(changes[0].To, claim) || !strings.Contains(changes[0].Impact, "pod is replaced") {
+		t.Fatalf("report mount plan: %+v", changes)
+	}
+	p.wl.put(registryPVC+claim, meta(claim, nil))
+	in, _ = p.registryApplyEnds(t, "complete")
+	if str(p.seed.obj(registryAppObj), "spec", "source", "helm", "valuesObject", "imageReportClaim") != claim || in.Status.Registry.ImageReportClaim != claim || len(in.registryChanges(cur.BOM)) != 0 {
+		t.Fatal("report claim not applied and recorded")
 	}
 }
 
@@ -1492,6 +1534,14 @@ func TestRegistryChecks(t *testing.T) {
 	}
 	free := map[string]string{"copy": "warn", "namespace": "ok", "address": "ok", "dns": "ok", "space": "ok"}
 	check("before it is built", free)
+	in.Spec.Registry.ImageReportClaim = "reports"
+	free["reports"] = CheckWarn
+	check("missing report claim", free)
+	fake.put(registryPVC+"reports", meta("reports", nil))
+	free["reports"] = CheckOK
+	check("existing report claim", free)
+	in.Spec.Registry.ImageReportClaim = ""
+	delete(free, "reports")
 	// 200 free of 400: 140 of them leave exactly 15 %, one more does not.
 	in.Spec.Registry.SizeGiB = 140
 	check("the last size that fits", free)

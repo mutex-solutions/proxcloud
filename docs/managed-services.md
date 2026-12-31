@@ -2785,6 +2785,7 @@ saved with `enabled: false` over the API stays as it is.
 | `address` | One free IPv4 address of the load balancer range | Fixed |
 | `sizeGiB` | The volume of the images, on the boot storage | Fixed in this release, from the moment the volume is there |
 | `defaultQuotaGiB` | What one project may store, 10 without the field, at most half of `sizeGiB` | Can change |
+| `imageReportClaim` | Optional name of an existing claim in `registry` with [image report files](../deploy/charts/proxcloud-registry/README.md#existing-image-reports). Use one lowercase DNS label (up to 63 characters), not `registry-data`. Requires registry chart 0.3.0 or newer | Can change; the registry restarts |
 | `portalURL`, `portalCA` | The portal's API as the registry reaches it, `https://host[:port]`, and the certificate it trusts the portal by when no public authority signed it. The save fills in `PROXCLOUD_SELF_API_BASE_URL`. The platform's machines must reach it (below) | Can change; the registry restarts |
 | `tls` | `{mode: acme-dns-cloudflare, acmeEmail}`, `{mode: upload}` or `{mode: issuer, issuerRef}` | Can change |
 
@@ -2795,6 +2796,11 @@ another size the run deletes the claim that still waits for its volume; ArgoCD m
 One host belongs to one registry. A save is refused while the registry provider of another installation has the name, also
 when a Remove left that provider disabled: delete it under Cloud providers first.
 
+- **Image reports.** Leave **Image report claim** empty on the first apply: the run creates the `registry` namespace.
+  After the registry is built, create the claim there, enter its name and apply again. ProxCloud installs no report producer.
+  Use a trusted export, never a tenant-writable volume. The claim's access mode must let the producer write while the
+  registry front mounts it read-only. A missing claim stops the apply before it replaces the registry pod. To disconnect
+  reports, clear the field and apply before removing the claim.
 - **The platform's machines must reach the portal** at `portalURL`, on port 443 unless the URL names another one. The registry
   asks the portal for a pass at every login, so without that nobody can push or pull. Look at the firewall between the
   platform network and the portal, and at the portal's name in the DNS of the machines. When it is closed, the first run ends at the stage `register`:
@@ -2889,6 +2895,7 @@ in `upload`, or an unsupported chart or invalid reference in `issuer`. Fix the s
 | `registry-ready`, `registry-tls` | Asks the registry over HTTPS. **Warns** when it does not answer, does not reach the portal, or serves a certificate that does not verify or ends within 30 days |
 | `registry-volume` | How much of the volume is in use. **Warns** with less than 20 % free, of the space or of the number of files (inodes), and says which. Below 10 % no new push begins; one that runs may finish |
 | `registry-copy` | Always a **warning**: no copy outside the host |
+| `registry-reports` | With `imageReportClaim` set, **warns** if the claim is missing, being deleted or cannot be checked. It does not verify the producer or the files |
 
 **A platform run installed the registry on two test sites**, from a test build. Push, pull, a push to another project's place
 (refused), the quota of 1 GiB and a token that may only pull worked. By hand, on a Proxmox VE 9.3 test site, a claim of `std-registry` was bound and mounted, a second pod was

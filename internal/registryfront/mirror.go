@@ -103,7 +103,7 @@ func (f *Front) resolveMirror(w http.ResponseWriter, r *http.Request, rt route, 
 	case 403:
 		refuse(w, 403, "DENIED", "registry quota reached: delete images or increase the project quota")
 	case 401:
-		refuse(w, 403, "DENIED", "the upstream registry refused the mirror login")
+		refuse(w, 403, "DENIED", "the upstream refused this image: check its name (official Docker Hub images need library/) or the rights of the mirror's login")
 	default:
 		refuse(w, 503, "UNKNOWN", "the mirror cannot fetch this image, try again")
 	}

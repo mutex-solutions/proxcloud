@@ -63,6 +63,14 @@ func (x *acq) registryPrepare(ctx context.Context, seed, wl *kamajik8s.Client) e
 		return nil
 	}
 	r := x.in.Spec.Registry
+	// Recreate stops the serving pod before its replacement can mount the claim.
+	if r.ImageReportClaim != "" {
+		if why, err := registryReportProblem(ctx, wl, r.ImageReportClaim); err != nil {
+			return classify(CodeWorkloadUnreachable, err)
+		} else if why != "" {
+			return permanent(CodeComponentUnhealthy, "%s", why)
+		}
+	}
 	if !x.in.Status.Registry.registered() {
 		svcs, err := wl.ListServicesAllNamespaces(ctx)
 		if err != nil {

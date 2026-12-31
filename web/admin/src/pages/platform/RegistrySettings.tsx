@@ -33,7 +33,7 @@ export function RegistrySettings({ value, onChange, installation, unavailable, i
   const cert = installation?.certificates?.registry
   const own = installation?.registryAcme?.stored, gateways = installation?.storeAcme?.stored
   const caProblem = problems.find((p) => p.field === "registry-ca"), tlsProblem = problems.find((p) => p.field === "registry-tls")
-  const field = (id: string, key: "host" | "address" | "sizeGiB" | "quotaGiB" | "portalURL" | "acmeEmail", label: string, hint: string, extra: { placeholder?: string; locked?: boolean; inputMode?: "numeric" } = {}) => (
+  const field = (id: string, key: "host" | "address" | "sizeGiB" | "quotaGiB" | "portalURL" | "acmeEmail" | "imageReportClaim", label: string, hint: string, extra: { placeholder?: string; locked?: boolean; inputMode?: "numeric" } = {}) => (
     <Field id={id} label={label} hint={hint} problems={problems} value={value[key]} onChange={(v) => set({ [key]: v })} readOnly={!canManage || extra.locked} placeholder={extra.placeholder} inputMode={extra.inputMode} />
   )
   const hint = fixed.on ? "A run has begun to build the registry. This release does not switch one off: its volume holds the images." : unavailable
@@ -65,6 +65,7 @@ export function RegistrySettings({ value, onChange, installation, unavailable, i
               {field("registry-size", "sizeGiB", "Registry size (GiB)", fixed.size ? "The volume is there, and this release does not change its size." : "The volume for the images of all projects, on the boot store.", { placeholder: "200", locked: fixed.size, inputMode: "numeric" })}
               {field("registry-quota", "quotaGiB", "Quota of a project (GiB)", "What one project may store, the same for all. At most half the size. It can change later.", { inputMode: "numeric" })}
             </div>
+            {field("registry-reports", "imageReportClaim", "Image report claim (optional)", "After the registry is built, enter the name of an existing claim in the registry namespace. Use only trusted reports, never registry-data. Requires chart 0.3.0 or newer. Applying this change restarts the registry.")}
             <fieldset className="grid gap-2 text-sm" disabled={!canManage}>
               <legend className="mb-1 font-medium">Pull-through mirrors</legend>
               <label className="flex items-center gap-2">

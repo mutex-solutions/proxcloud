@@ -80,7 +80,7 @@ func TestMirrorCopy(t *testing.T) {
 		quota int64
 		fail  int
 		want  int
-	}{{"success", 1 << 20, 0, 200}, {"budget", 100, 0, 403}, {"front full", 1 << 20, 403, 403}, {"rate limited", 1 << 20, 429, 429}, {"login refused", 1 << 20, 401, 401}, {"bad digest", 1 << 20, 502, 502}} {
+	}{{"success", 1 << 20, 0, 200}, {"budget", 100, 0, 403}, {"front full", 1 << 20, 403, 403}, {"rate limited", 1 << 20, 429, 429}, {"bad digest", 1 << 20, 502, 502}} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
 			var writes []string
@@ -118,12 +118,16 @@ func TestMirrorCopy(t *testing.T) {
 			w.public.Transport = handler(func(out http.ResponseWriter, r *http.Request) {
 				if r.URL.Host == "ghcr.io" && r.URL.Path == "/token" {
 					u, p, _ := r.BasicAuth()
-					if u != "robot" || p != "test-login" || r.URL.Query().Get("scope") != "repository:team/app:pull" {
-						t.Error("wrong login or scope")
+					if u != "robot" || p != "test-login" || r.URL.Query().Get("service") != "ghcr.io" {
+						t.Error("wrong login or service")
 					}
-					if tc.fail == 401 {
+					switch r.URL.Query().Get("scope") {
+					case "repository:team/hidden:pull":
 						out.WriteHeader(401)
 						return
+					case "", "repository:team/app:pull":
+					default:
+						t.Error("wrong scope")
 					}
 					fmt.Fprint(out, `{"token":"pull"}`)
 					return
@@ -171,6 +175,10 @@ func TestMirrorCopy(t *testing.T) {
 				}
 			})
 			if tc.want == 200 {
+				if got := resolve(w, "pa/mirror/ghcr.io/team/hidden"); got != 401 {
+					t.Fatalf("hidden image: %d", got)
+				}
+				// The denied repository must not stop this copy on the same mirror.
 				var wg sync.WaitGroup
 				for range 16 {
 					wg.Go(func() {
@@ -198,6 +206,99 @@ func TestMirrorCopy(t *testing.T) {
 						t.Error("did not respect Retry-After")
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestMirrorDenial(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		basic               bool
+		probe, want, report int
+	}{
+		{"anonymous", false, 0, 401, 0},
+		{"repository refused", false, 200, 401, 0},
+		{"basic repository refused", true, 200, 401, 0},
+		{"login refused", false, 401, 401, 401},
+		{"basic login refused", true, 403, 401, 401},
+		{"probe unavailable", false, 500, 503, 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := testWorker(t, 1, nil)
+			job := registry.MirrorJob{Pass: "job", QuotaBytes: 1, Expires: time.Now().Add(time.Minute), Version: "one"}
+			wantProbes := 0
+			if tc.probe != 0 {
+				wantProbes = 1
+				job.Username, job.Password = "robot", "test-login"
+			}
+			var probes, reports, calls int
+			w.trusted.Transport = handler(func(out http.ResponseWriter, r *http.Request) {
+				if r.URL.Host != "portal.example" {
+					t.Error("denied image touched the cache")
+					out.WriteHeader(404)
+					return
+				}
+				var op registry.MirrorOperation
+				if err := json.NewDecoder(r.Body).Decode(&op); err != nil {
+					t.Error(err)
+				}
+				if op.Report != nil {
+					reports++
+					if op.Report.Status != tc.report || op.Report.Retry.IsZero() {
+						t.Errorf("unexpected report: %+v", op.Report)
+					}
+					return
+				}
+				_ = json.NewEncoder(out).Encode(job)
+			})
+			w.public.Transport = handler(func(out http.ResponseWriter, r *http.Request) {
+				calls++
+				switch r.URL.RequestURI() {
+				case "/v2/team/app/manifests/v1":
+					if r.Header.Get("Authorization") != "" {
+						out.WriteHeader(403)
+						return
+					}
+					challenge := `Bearer realm="https://ghcr.io/token?scope=ignored",service="ghcr.io"`
+					if tc.basic {
+						challenge = `Basic realm="ghcr.io"`
+					}
+					out.Header().Set("WWW-Authenticate", challenge)
+					out.WriteHeader(401)
+				case "/token?scope=repository%3Ateam%2Fapp%3Apull&service=ghcr.io":
+					fmt.Fprint(out, `{"token":"pull"}`)
+				case "/token?service=ghcr.io", "/v2/":
+					probes++
+					if tc.probe == 0 {
+						t.Error("anonymous refusal triggered a login probe")
+						out.WriteHeader(500)
+						return
+					}
+					if u, p, ok := r.BasicAuth(); !ok || u != job.Username || p != job.Password || r.Method != "GET" || (r.URL.Path == "/v2/") != tc.basic {
+						t.Error("wrong unscoped probe")
+					}
+					out.WriteHeader(tc.probe)
+				default:
+					t.Errorf("unexpected path: %s", r.URL.RequestURI())
+					out.WriteHeader(500)
+				}
+			})
+			if got := resolve(w, testRepo); got != tc.want || probes != wantProbes {
+				t.Fatalf("status=%d probes=%d", got, probes)
+			}
+			key := registry.MirrorRequest{Repository: testRepo, Tag: "v1"}
+			cached := w.fresh[key]
+			before := calls
+			if got := resolve(w, testRepo); got != tc.want || calls != before || w.fresh[key] != cached {
+				t.Fatal("retry contacted upstream or extended freshness")
+			}
+			if tc.report == 0 {
+				if reports != 0 || len(w.paused) != 0 || cached.status != 401 || time.Until(cached.until) <= 0 || time.Until(cached.until) > time.Minute {
+					t.Fatalf("reports=%d paused=%v stamp=%+v", reports, w.paused, cached)
+				}
+			} else if reports != 1 || w.paused["pa/ghcr.io"].status != tc.report || len(w.fresh) != 0 {
+				t.Fatalf("reports=%d paused=%v fresh=%v", reports, w.paused, w.fresh)
 			}
 		})
 	}

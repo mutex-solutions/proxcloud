@@ -12019,7 +12019,7 @@
     "operationId": "getProjectByIdRegistryImageReport",
     "tags": ["project"],
     "summary": "Read an existing registry image report by exact digest",
-    "description": "Requires project:cloud_resource:read. This read does not trigger report generation. MISSING has no counts; STALE has the last exported counts, older than 24 hours. An invalid or unavailable export returns 503.",
+    "description": "Requires project:cloud_resource:read. This read does not trigger report generation. MISSING has no counts when the operator has not connected a report export (spec.registry.imageReportClaim) or there is no report for the exact digest; STALE has the last exported counts, older than 24 hours. An invalid or unavailable export returns 503.",
     "parameters": [
      {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
      {"name": "repository", "in": "query", "required": true, "description": "Repository name without the project prefix", "schema": {"type": "string"}},

@@ -181,6 +181,23 @@ func (j *copyJob) check() int {
 func (j *copyJob) copy(previous stamp) int {
 	j.setSource()
 	path := "manifests/" + j.req.Tag
+	status := previous.status
+	if previous.version == j.Version && time.Now().Before(previous.until) {
+		j.reused = true
+		j.digest = previous.digest
+	} else {
+		var res *http.Response
+		res, status = j.read("HEAD", path)
+		if status == 200 {
+			res.Body.Close()
+			j.digest = res.Header.Get("Docker-Content-Digest")
+		}
+	}
+	// A refusal leaves the cache alone. Only a missing tag needs the local
+	// digest for checked removal; the front handles fallback on a refusal.
+	if status != 200 && status != 404 {
+		return status
+	}
 	local, code := j.local("HEAD", path, "", nil, 0)
 	if code != 200 && code != 404 {
 		return 503
@@ -188,19 +205,8 @@ func (j *copyJob) copy(previous stamp) int {
 	if code == 200 {
 		j.cachedDigest = local.Get("Docker-Content-Digest")
 	}
-	if previous.version == j.Version && time.Now().Before(previous.until) {
-		j.reused = true
-		if previous.status == 404 {
-			return 404
-		}
-		j.digest = previous.digest
-	} else {
-		res, status := j.read("HEAD", path)
-		if status != 200 {
-			return status
-		}
-		res.Body.Close()
-		j.digest = res.Header.Get("Docker-Content-Digest")
+	if status == 404 {
+		return 404
 	}
 	if !digestRE.MatchString(j.digest) {
 		return 502

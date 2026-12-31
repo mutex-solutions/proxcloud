@@ -100,6 +100,7 @@ func (w *Worker) run(req registry.MirrorRequest, project, key string, c *call, p
 	defer cancel()
 	j := &copyJob{worker: w, ctx: ctx, req: req}
 	var status int
+	var imageOnly bool
 	if req.CheckID != "" {
 		status = j.check()
 	} else {
@@ -114,10 +115,13 @@ func (w *Worker) run(req registry.MirrorRequest, project, key string, c *call, p
 			j.Pass = "" // No upstream request: do not report or extend the pause.
 		case status == http.StatusOK:
 			status = j.copy(previous)
+			if status == 401 {
+				status, imageOnly = j.denial()
+			}
 		}
 	}
 	now := time.Now()
-	if j.Pass != "" {
+	if j.Pass != "" && !imageOnly {
 		if status == 429 || status == 503 || status == 401 {
 			if j.retry.IsZero() {
 				j.retry = now.Add(10 * time.Minute)
@@ -150,9 +154,9 @@ func (w *Worker) run(req registry.MirrorRequest, project, key string, c *call, p
 			}
 		}
 	}
-	if status == 200 || status == 404 {
+	if status == 200 || status == 404 || imageOnly {
 		// A cache hit must not extend the freshness interval indefinitely.
-		if !j.reused {
+		if !j.reused || status != previous.status {
 			w.fresh[req] = stamp{until: now.Add(time.Minute), status: status, digest: j.digest, version: j.Version}
 		}
 	}
@@ -167,6 +171,7 @@ type copyJob struct {
 	ctx                  context.Context
 	req                  registry.MirrorRequest
 	source, auth, digest string
+	probeURL             string
 	retry                time.Time
 	limit, remaining     string
 	reused               bool

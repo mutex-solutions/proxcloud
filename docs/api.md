@@ -1860,6 +1860,7 @@ is attached to none, and answers `503` while the registry does not answer (`GET 
 | `GET /registry` | `project:cloud_resource:read` | `{host, prefix, state, usedBytes, measuredAt?, quotaGiB, functions}`. `functions`: the project's functions can run its images. An image is `<host>/<prefix>/<repository>:<tag>`. `state` is `READY` or `UNAVAILABLE`, asked at each call. `usedBytes` is the last measurement, at most about 10 minutes old while the registry answers and the job scheduler runs. Without `measuredAt` the portal has no count yet and `0` is no figure: the project has stored nothing, the first count after its first push is still to come, the job could not read the registry, or the scheduler is off. The quota holds all the same, as the registry counts for itself |
 | `GET /registry/repositories?after=&limit=` | the same | The names without the prefix, sorted; `limit` 50, 200 at most. `paging.nextMarker` is the `after` of the next page and `paging.total` counts all |
 | `GET /registry/tags?repository=` | the same | Every tag of one repository: `{name, digest, sizeBytes, createdAt, usedBy?, pushedAt?, firstSeen?, lastPulledAt?, pullsSince?}`. `sizeBytes` adds up the configuration and layers of every platform, a shared layer once; `createdAt` is the date in the image, not that of the push. Either is `null` when the image does not say. `usedBy` names the project's functions that need the image |
+| `GET /registry/image-report?repository=&digest=` | the same | `{repository, digest, status, reportedAt?, counts?}` for one exact digest. `CURRENT` or `STALE` (older than 24 hours) includes the exported counts. `MISSING` has no counts: no report claim is connected or no file matches. Invalid or unreadable exports return `503`. This read never starts a scan. |
 | `DELETE /registry/tags?repository=&tag=` | `project:cloud_resource:manage` | `{imageDeleted, cleanupPending}`, below. Deletes the tag, and the image with everything inside it when no other tag names it. `400` if several registries match or if several are attached and neither `x-service-id` (or `?serviceId=`) nor `?location=` is given. Disabled registries count. `409` with the name of a function that needs the image (`usedBy`), also when another tag names it too. `403` for what the platform writes: `functions/` and tags that begin with `proxcloud-`. `404` for a repository or a tag that is not there |
 
 The usage job checks for activity every five minutes. Refresh the registry page to see updates. Dates use the database clock at collection, not the date inside the image.
@@ -3140,14 +3141,16 @@ are several, `errors.details.problems`.
   `offer` nothing but PostgreSQL is on sale after the next apply, and `{}` empties it. `status.databaseEngines` lists the engines a
   run took on; a save that drops one of them from `engines` is `409 fixed_fields`. A change of `offer` hurts no database
   ([managed-services.md](managed-services.md#database-engines-beyond-postgresql)).
-- `spec.registry {enabled, host, address, sizeGiB, defaultQuotaGiB, portalURL, portalCA, tls {mode, acmeEmail, issuerRef}}` asks for the
+- `spec.registry {enabled, host, address, sizeGiB, defaultQuotaGiB, imageReportClaim, portalURL, portalCA, tls {mode, acmeEmail, issuerRef}}` asks for the
   platform's container registry ([managed-services.md](managed-services.md#container-registry)). It is `400
   invalid_installation` while the installed release's BOM has no registry: every release before 0.18.0. `tls.mode` is
   `acme-dns-cloudflare` (also when absent), `upload` or `issuer` (registry chart 0.2.0 or newer). For `issuer`, set
   `tls.issuerRef` as below. An Issuer must be in `registry` and cannot be named `registry-acme`. Use a publicly trusted
   certificate. An empty `portalURL` is filled in with `PROXCLOUD_SELF_API_BASE_URL`.
+  Optional `imageReportClaim` (registry chart 0.3.0 or newer) names an existing claim in namespace `registry` for
+  read-only report exports. Use one DNS label other than `registry-data`. Set it after the first apply creates the namespace.
   A PUT of an installed platform without the block keeps the stored one. `status.registry {host, address, sizeGiB, storage,
-  diskMBps, diskIOPS, tlsMode, tlsIssuerRef, defaultQuotaGiB, portalURL, portalCA, applied, sandboxes}` is what a run built or began to
+  diskMBps, diskIOPS, tlsMode, tlsIssuerRef, defaultQuotaGiB, imageReportClaim, portalURL, portalCA, applied, sandboxes}` is what a run built or began to
   (`portalCA` as its sha256; `sandboxes`: the firewall of every sandbox machine opens it; `defaultQuotaGiB`: what its provider
   was given, 0 before it is registered). While it is there a save that switches the registry off is `409 fixed_fields`. So is
   another `sizeGiB` once the volume is recorded, and another `host` or `address` once the provider is registered. A `host`
@@ -3327,7 +3330,7 @@ are several, `errors.details.problems`.
   failure warns, never fails), and in `acme-dns-cloudflare` mode `object-store-tls-acme` (`warn` with the
   Certificate's Ready reason and message verbatim, pointing at `kubectl describe challenge` when empty). While
   `spec.registry` is enabled: `registry-copy`, `registry-namespace`, `registry-address`, `registry-dns`,
-  `registry-space`, `registry-tls`, `registry-ready` and `registry-volume`
+  `registry-space`, `registry-tls`, `registry-ready`, `registry-volume` and, with `imageReportClaim`, `registry-reports`
   ([managed-services.md](managed-services.md#container-registry)); only the namespace, the address and the space can be
   `fail`, and only before the registry is built. `argocd-access` is present while the spec has
   `access.argocd`: `fail` on an address or sources the spec check refuses, `warn` when a source range contains the

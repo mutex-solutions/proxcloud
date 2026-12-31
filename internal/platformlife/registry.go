@@ -90,6 +90,8 @@ type RegistrySpec struct {
 	// TLS is acme-dns-cloudflare (also without a mode), issuer or upload. There is no CA of the platform's own here: every laptop,
 	// CI machine and cluster node that pulls would need it.
 	TLS *StoreTLS `json:"tls,omitempty"`
+	// Existing claim in the registry namespace, mounted read-only by the front.
+	ImageReportClaim string `json:"imageReportClaim,omitempty"`
 }
 
 func (r *RegistrySpec) enabled() bool { return r != nil && r.Enabled }
@@ -122,7 +124,8 @@ type RegistryStatus struct {
 	// with functions or without: taking it away would refuse sandboxes until every machine had changed again.
 	Sandboxes bool `json:"sandboxes,omitempty"`
 	// TLSIssuerRef distinguishes two issuers in the plan even when TLSMode stays issuer.
-	TLSIssuerRef IssuerRef `json:"tlsIssuerRef,omitzero"`
+	TLSIssuerRef     IssuerRef `json:"tlsIssuerRef,omitzero"`
+	ImageReportClaim string    `json:"imageReportClaim,omitempty"`
 }
 
 // registered: a run has given this registry's provider its settings, and customers may use it. Not whether there is a
@@ -261,6 +264,9 @@ func (in *Installation) validateRegistry(bad func(string, ...any), stored *Spec,
 	case taken != "":
 		bad("spec.registry.address %s is already %s: the registry needs an address of its own in the load balancer range", addr, taken)
 	}
+	if r.ImageReportClaim != "" && !registryReportClaimOK(r.ImageReportClaim) {
+		bad("spec.registry.imageReportClaim must be a DNS label of at most 63 characters, not %s", registryClaim)
+	}
 	if r.Mirrors.Max < 0 || r.Mirrors.Max > 20 {
 		bad("spec.registry.mirrors.max must be from 1 to 20, or zero for the default of 5")
 	}
@@ -311,13 +317,22 @@ func KeepRegistry(old, next *Spec) {
 // Check's spec row ask here, as for DatabaseProblems.
 func (in *Installation) RegistryProblems() []string {
 	bom, err := bomOf(in)
-	if err == nil && in.Spec.Registry.enabled() && in.Spec.Registry.Mirrors.Enabled {
-		if c := bom.Feature(FeatureRegistry); c != nil && !versionAtLeast(c.Chart.Version, "0.3.0") {
-			return []string{"spec.registry.mirrors needs registry chart 0.3.0 or newer. Upgrade the platform before enabling mirrors"}
-		}
-	}
-	if err != nil || !in.Spec.Registry.enabled() || bom.Feature(FeatureRegistry) != nil {
+	r := in.Spec.Registry
+	if err != nil || !r.enabled() {
 		return nil
+	}
+	if c := bom.Feature(FeatureRegistry); c != nil {
+		if versionAtLeast(c.Chart.Version, "0.3.0") {
+			return nil
+		}
+		var problems []string
+		if r.Mirrors.Enabled {
+			problems = append(problems, "spec.registry.mirrors needs registry chart 0.3.0 or newer. Upgrade the platform before enabling mirrors")
+		}
+		if r.ImageReportClaim != "" {
+			problems = append(problems, "spec.registry.imageReportClaim needs registry chart 0.3.0 or newer. Upgrade the platform before connecting image reports")
+		}
+		return problems
 	}
 	why := fmt.Sprintf("spec.registry: the platform's BOM (release %s) has no container registry. ", bom.Release)
 	if cur, err := Current(); err == nil && cur.Release != bom.Release && cur.Feature(FeatureRegistry) != nil {
@@ -431,7 +446,7 @@ func registryProviderID(in *Installation) string {
 func (in *Installation) registryWanted() RegistryStatus {
 	r := in.Spec.Registry
 	out := RegistryStatus{Host: r.Host, Address: r.Address, SizeGiB: r.SizeGiB, Storage: in.Spec.Storage.Boot, DiskMBps: registryDiskMBps, DiskIOPS: registryDiskIOPS,
-		Mirrors: r.Mirrors,
+		Mirrors: r.Mirrors, ImageReportClaim: r.ImageReportClaim,
 		TLSMode: r.tlsMode(), TLSIssuerRef: r.TLS.issuerRef(), QuotaGiB: r.quotaGiB(), PortalURL: r.portalURL(), PortalCA: portalCASum(r.PortalCA), Applied: true}
 	if st := in.Status.Registry; st != nil {
 		out.Storage, out.DiskMBps, out.DiskIOPS, out.Sandboxes = st.Storage, st.DiskMBps, st.DiskIOPS, st.Sandboxes
@@ -472,6 +487,7 @@ func (in *Installation) registryChanges(b *BOM) []PlanChange {
 	change("address", st.Address, want.Address)
 	change("portalURL", st.PortalURL, want.PortalURL)
 	change("portalCA", shortSum(st.PortalCA), shortSum(want.PortalCA))
+	change("imageReportClaim", st.ImageReportClaim, want.ImageReportClaim)
 	if st.Mirrors != want.Mirrors {
 		a, _ := json.Marshal(st.Mirrors)
 		b, _ := json.Marshal(want.Mirrors)
@@ -536,6 +552,9 @@ func registryChartValues(r *RenderRegistry) map[string]any {
 	}
 	if r.Mirrors.Enabled {
 		values["mirrors"] = true
+	}
+	if r.ImageReportClaim != "" {
+		values["imageReportClaim"] = r.ImageReportClaim
 	}
 	return values
 }
@@ -759,6 +778,19 @@ func (p Preflight) registryChecks(ctx context.Context, in *Installation) []Check
 	}
 	built := st.registered()
 	out := []Check{{ID: "registry-copy", Status: CheckWarn, Message: "The images are on one disk of the platform's own storage. There is no copy outside the host: if that storage is lost, so are they."}}
+	if name := r.ImageReportClaim; registryReportClaimOK(name) {
+		c := Check{ID: "registry-reports", Status: CheckWarn, Message: "Cannot check the image report claim without the platform cluster. Leave spec.registry.imageReportClaim empty until the registry is built."}
+		if p.Workload != nil {
+			if why, err := registryReportProblem(ctx, p.Workload, name); err != nil {
+				c.Message = "Could not check the image report claim in namespace registry: " + err.Error()
+			} else if why != "" {
+				c.Message = why
+			} else {
+				c.Status, c.Message = CheckOK, "Image report claim registry/"+name+" exists. Its producer must be able to write while the front mounts it read-only."
+			}
+		}
+		out = append(out, c)
+	}
 	if r.Mirrors.Enabled {
 		if built && st.Mirrors.Enabled {
 			out = append(out, mirrorEgressCheck(ctx, registryClient(net.JoinHostPort(st.Address, "443"), nil), st.Host, p.Registry, st.Mirrors))
@@ -873,6 +905,21 @@ func (p Preflight) registryChecks(ctx context.Context, in *Installation) []Check
 // registryOurs: the namespace was made by a run.
 func registryOurs(ns map[string]any) bool {
 	return str(ns, "metadata", "labels", "app.kubernetes.io/managed-by") == ManagedBy
+}
+
+func registryReportClaimOK(name string) bool {
+	return name != registryClaim && len(name) <= 63 && label.MatchString(name)
+}
+
+func registryReportProblem(ctx context.Context, wl *kamajik8s.Client, name string) (string, error) {
+	claim, err := wl.GetCore(ctx, "persistentvolumeclaims", FeatureRegistry, name)
+	if err != nil {
+		return "", err
+	}
+	if claim == nil || str(claim, "metadata", "deletionTimestamp") != "" {
+		return fmt.Sprintf("Image report claim registry/%s is missing or being deleted. Clear spec.registry.imageReportClaim for the first install. After the registry is built, create the claim before setting it.", name), nil
+	}
+	return "", nil
 }
 
 // registryInTheWay is what keeps a run from taking the registry on, "" when nothing does: the record comes before the first

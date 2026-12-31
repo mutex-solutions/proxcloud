@@ -18,8 +18,11 @@ func TestMirrorFront(t *testing.T) {
 		if q.Header.Get("Authorization") != "" || q.URL.Path != "/resolve" {
 			t.Error("unexpected worker request")
 		}
-		calls.Add(1)
-		w.WriteHeader(429)
+		if calls.Add(1) == 1 {
+			w.WriteHeader(429)
+			return
+		}
+		w.WriteHeader(401)
 	}))
 	defer worker.Close()
 	r.front.MirrorURL = worker.URL
@@ -49,6 +52,9 @@ func TestMirrorFront(t *testing.T) {
 	}
 	if res, _ := r.do("GET", path+"v1", user, nil); res.StatusCode != 200 || calls.Load() != 1 {
 		t.Error("cached image unavailable on 429")
+	}
+	if res, _ := r.do("GET", path+"v1", user, nil); res.StatusCode != 200 || calls.Load() != 2 {
+		t.Error("cached image unavailable after upstream refusal")
 	}
 	worker.Close()
 	if res, _ := r.do("GET", path+"v1", user, nil); res.StatusCode != 200 {

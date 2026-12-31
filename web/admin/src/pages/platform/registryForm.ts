@@ -12,17 +12,19 @@ export type RegistrySpec = {
   enabled: boolean
   host?: string; address?: string; sizeGiB?: number; defaultQuotaGiB?: number
   portalURL?: string; portalCA?: string
+  imageReportClaim?: string
   tls?: ServiceTLS
 }
 // What a run built or began to (platformlife.RegistryStatus), as far as the page reads it. defaultQuotaGiB: 0 until the
 // registry's provider is registered.
-export type RegistryStatus = { host: string; address: string; sizeGiB: number; defaultQuotaGiB: number; applied?: boolean }
+export type RegistryStatus = { host: string; address: string; sizeGiB: number; defaultQuotaGiB: number; imageReportClaim?: string; applied?: boolean }
 
 export type RegistryForm = {
   mirrors?: MirrorSettings
   enabled: boolean
   host: string; address: string; sizeGiB: string; quotaGiB: string
   portalURL: string; portalCA: string
+  imageReportClaim: string
   tlsMode: RegistryTLSMode; acmeEmail: string; issuerRef: IssuerRef
   price?: string // per GB-month, as typed; undefined: not touched, the page shows priceShown
 }
@@ -35,6 +37,7 @@ const DEFAULT_QUOTA_GIB = 10 // platformlife.registryQuotaGiB
 export function specToRegistryForm(s?: RegistrySpec): RegistryForm {
   return {
     mirrors: s?.mirrors,
+    imageReportClaim: s?.imageReportClaim ?? "",
     enabled: s?.enabled === true,
     host: s?.host ?? "", address: s?.address ?? "", sizeGiB: s?.sizeGiB ? String(s.sizeGiB) : "", quotaGiB: String(s?.defaultQuotaGiB || DEFAULT_QUOTA_GIB),
     portalURL: s?.portalURL ?? "", portalCA: s?.portalCA ?? "",
@@ -50,6 +53,7 @@ export function registryFormToSpec(f: RegistryForm, prev?: RegistrySpec): Regist
   const gib = (s: string) => (/^\d+$/.test(s.trim()) ? Number(s.trim()) : undefined) // JSON leaves an undefined key out
   return {
     ...prev, enabled: f.enabled, mirrors: f.mirrors,
+    imageReportClaim: f.imageReportClaim.trim() || undefined,
     host: f.host.trim().toLowerCase(), address: f.address.trim(), sizeGiB: gib(f.sizeGiB), defaultQuotaGiB: gib(f.quotaGiB),
     portalURL: f.portalURL.trim(), portalCA: f.portalCA.trim(),
     tls: serviceTLS(f),
@@ -57,7 +61,7 @@ export function registryFormToSpec(f: RegistryForm, prev?: RegistrySpec): Regist
 }
 
 // Problems of the server's refusal ("spec.registry.address …") on the inputs they are about.
-const FIELD: Record<string, string> = { host: "registry-host", address: "registry-address", sizeGiB: "registry-size", defaultQuotaGiB: "registry-quota", portalURL: "registry-portal", portalCA: "registry-ca" }
+const FIELD: Record<string, string> = { host: "registry-host", address: "registry-address", sizeGiB: "registry-size", defaultQuotaGiB: "registry-quota", portalURL: "registry-portal", portalCA: "registry-ca", imageReportClaim: "registry-reports" }
 export const serverRegistryProblems = (problems: string[]) => problems.flatMap((message) => {
   const [, key, sub] = /^spec\.registry\.([a-zA-Z]+)(?:\.([a-zA-Z]+))?/.exec(message) ?? []
   return key ? [{ field: key === "tls" ? (sub === "acmeEmail" ? "registry-email" : sub === "issuerRef" ? "registry-issuer" : "registry-tls") : (FIELD[key] ?? "registry-enabled"), message }] : []
