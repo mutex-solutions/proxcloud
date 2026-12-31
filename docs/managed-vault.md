@@ -165,7 +165,7 @@ The confirmation removes the break-glass login from the portal, so from then on 
 
 Use the installation API only after the live gates above pass. The same interactive service manager submits `POST …/vault/publish` with `{"rev":9,"confirm":"PUBLISH pi-1234abcd"}`, using the current revision. It returns `data.serviceId`. Verify `data.status.providers.vault` on a fresh installation read. Publication does not mark the provider public or attach it to any project.
 
-If you intend to charge, explicitly set `PROXCLOUD_VAULT_METERING_ENABLED=true` with native billing (`PROXCLOUD_BILLING_PROVIDER=native`), platform and maintenance enabled. Scheduled charging also needs `PROXCLOUD_JOBS_SCHEDULER_ENABLED=true` (`api.jobs.schedulerEnabled`); the snapshot job does not depend on the charge scheduler. Do not enable the global charge scheduler just to take backups. On the published installation use **Managed Vault pricing** to review or add one applicable public rule. Enter both amounts in the billing currency per 730-hour month, one per secret path and one per Transit key; zero is valid. The rule uses hourly `secret_count` and `key_count`. It does not count versions, fields or rotations as more paths or keys. A missing rule does not invent a price. Resolve overlapping rates before opting in to billing.
+If you intend to charge, explicitly set `PROXCLOUD_VAULT_METERING_ENABLED=true` (`api.extraEnv` on Helm, [`portal_values`](install.md#more-portal-settings) with the installer, `VAULT_METERING_ENABLED=true` in `.env` on Compose) with native billing (`PROXCLOUD_BILLING_PROVIDER=native`), platform and maintenance enabled. Scheduled charging also needs `PROXCLOUD_JOBS_SCHEDULER_ENABLED=true` (`api.jobs.schedulerEnabled`); the snapshot job does not depend on the charge scheduler. Do not enable the global charge scheduler just to take backups. While metering is off, nothing is charged whatever the rate, and the pricing section says so (`data.metering` of [the status](#vault-status)). If it is on and cannot run, the API's log names the settings it needs. On the published installation use **Managed Vault pricing** to review or add one applicable public rule. Enter both amounts in the billing currency per 730-hour month, one per secret path and one per Transit key; zero is valid. The rule uses hourly `secret_count` and `key_count`. It does not count versions, fields or rotations as more paths or keys. A missing rule does not invent a price. Resolve overlapping rates before opting in to billing.
 
 Attach needs project-update permission as well. The enabled project and organization must match and the project must already have the installation's Proxmox location attached. Fetch the latest installation revision and call `POST …/vault/attach`:
 
@@ -248,7 +248,7 @@ The [recovery procedure](managed-vault-recovery-fence.md#restore-a-snapshot-on-a
          readOnly: true
    ```
 
-   On Docker Compose, add the same bind mount to the service `api` in an override file of your own.
+   With the installer, put these values under [`proxcloud.portal_values`](install.md#more-portal-settings). On Docker Compose, add the same bind mount to the service `api` in an override file of your own.
 3. Follow the recovery procedure and choose the snapshot of the export: `tar -xOf export.tar manifest.json | jq -r .snapshot.takenAt`.
 4. Remove the mount when the recovery is over.
 

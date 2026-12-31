@@ -39,6 +39,9 @@ FEATURES = {
 GITHUB_BUILDS = {key: "PROXCLOUD_" + key for key in (
     "GITHUB_BUILDS_LINK_PROJECTS", "GITHUB_BUILD_PROJECTS", "GITHUB_BUILD_EXECUTOR", "FUNCTION_BUILD_CANARIES")}
 
+# What is charged: optional .env keys written by hand, off when absent.
+BILLING_SWITCHES = {key: "PROXCLOUD_" + key for key in ("VAULT_METERING_ENABLED", "S3_PERIOD_POSTING_ENABLED")}
+
 # The chart values the Compose install stands for: two realms (customers in "clients", operators in
 # "master"), per-organization SSO on, PKCE required, its own Keycloak with the login theme mounted.
 # The console URLs stay placeholders that keycloak-config-cli substitutes from its environment at
@@ -1019,6 +1022,35 @@ class ScriptDryRunTests(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("invalid VAULT_NATIVE_ADDRESS '0.0.0.0'", refused.stderr)
 
+    def test_iso_staging_and_metal_files_reach_the_api_alone(self):
+        install = Install(self)
+        self.assertEqual(install.install(*BASE, "--tls", "internal").returncode, 0)
+        install.adopt()
+        env = install.dir / ".env"
+        base = env.read_text()
+        for name, lines, mount, read_only, wanted in (
+                ("compose.iso-staging.yaml", "ISO_STAGING_DIR=/srv/iso-staging\n", ("/srv/iso-staging", "/var/lib/proxcloud/iso-staging"), False,
+                 {"PROXCLOUD_UPLOAD_DIR": "/var/lib/proxcloud/iso-staging", "PROXCLOUD_UPLOAD_RESUMABLE": "true"}),
+                ("compose.metal.yaml", "METAL_SITE_DIR=/etc/proxcloud-metal\nMETAL_ORDER_ENABLED=true\n", ("/etc/proxcloud-metal", "/etc/proxcloud/metal"), True,
+                 {"PROXCLOUD_METAL_A_ENABLED": "true", "PROXCLOUD_METAL_SITE_FILE": "/etc/proxcloud/metal/site.json", "PROXCLOUD_METAL_ORDER_ENABLED": "true",
+                  **{f"PROXCLOUD_METAL_{key}_ENABLED": "false" for key in ("DELIVERY", "PROFILES", "WORKER_CHECK", "WORKER_INTENT")}})):
+            with self.subTest(name=name):
+                files = "compose.yaml:" + name
+                env.write_text(base.replace("COMPOSE_FILE=compose.yaml\n", f"COMPOSE_FILE={files}\n") + lines)
+                result = install.run("install", "--dry-run", "--operator-email", "ops@example.com")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(read_env(install.dir)["COMPOSE_FILE"], files)
+                model = self.compose_model(install, "internal")
+                if model is None:
+                    continue
+                api = model["services"]["api"]
+                self.assertEqual({k: v for k, v in api["environment"].items() if "_UPLOAD_" in k or "_METAL_" in k}, wanted)
+                volume, = [v for v in api["volumes"] if v["target"] == mount[1]]
+                self.assertEqual((volume["type"], volume["source"], volume.get("read_only", False), volume["bind"].get("create_host_path", False)),
+                                 ("bind", mount[0], read_only, False))
+                for service, spec in model["services"].items():
+                    self.assertEqual(service == "api", mount[1] in str(spec), service)
+
     def test_runner_files_reach_the_api_alone_and_stay_off(self):
         install = Install(self)
         self.assertEqual(install.install(*BASE, "--tls", "internal").returncode, 0)
@@ -1115,6 +1147,9 @@ class ScriptDryRunTests(unittest.TestCase):
         for name, service in services.items():
             self.assertEqual(service["logging"]["options"]["max-size"], "10m", name)
         self.assertNotIn("GITHUB_RUNNER", str(api))  # only compose.runners.yaml sets them
+        self.assertNotIn("_METAL_", str(api))
+        self.assertNotIn("_UPLOAD_", str(api))
+        self.assertEqual([api[v] for v in BILLING_SWITCHES.values()], ["false", "false"])
         # Without --cluster-gateway the API publishes nothing and serves no gateway.
         self.assertNotIn("ports", services["api"])
         self.assertNotIn("PROXCLOUD_CSI_GATEWAY_ADDR", api)
@@ -1790,7 +1825,7 @@ class ScriptRealRunTests(unittest.TestCase):
             if os.environ.get("CI"):
                 self.fail("the Docker Compose plugin is required in CI")
             self.skipTest("no Docker Compose plugin")
-        drop = ("COMPOSE_", "PROXCLOUD_", "TEMPLATE_", *GITHUB_BUILDS)
+        drop = ("COMPOSE_", "PROXCLOUD_", "TEMPLATE_", *GITHUB_BUILDS, *BILLING_SWITCHES)
         shell = {k: v for k, v in os.environ.items() if not k.startswith(drop)}
         result = subprocess.run(["docker", "compose", "--env-file", ".env", "--profile", "internal", "config", "--format", "json"],
                                 cwd=install.dir, capture_output=True, text=True, timeout=60, env=shell)
@@ -1820,6 +1855,15 @@ class ScriptRealRunTests(unittest.TestCase):
         script = (COMPOSE / SCRIPT).read_text()
         for key in GITHUB_BUILDS:  # an exported variable of the calling shell does not switch builds on
             self.assertRegex(script, r"\s-u %s\s" % key)
+
+    def test_the_billing_switches_come_from_env(self):
+        install = self.installed()
+        env = install.dir / ".env"
+        env.write_text(env.read_text() + "".join(key + "=true\n" for key in BILLING_SWITCHES))
+        api = self.compose_api_env(install)
+        self.assertEqual([api[v] for v in BILLING_SWITCHES.values()], ["true", "true"])
+        for key in BILLING_SWITCHES:  # an exported variable of the calling shell does not start charging
+            self.assertRegex((COMPOSE / SCRIPT).read_text(), r"\s-u %s\s" % key)
 
     def test_a_failed_first_run_does_not_disarm_the_project_guard(self):
         install = Install(self)

@@ -192,6 +192,7 @@ type Handler struct {
 	platform          *platformlife.Store
 	vaultRegistration vaultRegistrationEvidence
 	vaultSpace        *platformlife.VaultJobs
+	vaultMetering     bool // Vault usage is recorded for billing (SetVaultMetering)
 	vaultRecovery     vaultRecovery
 	// platformFunctionsExist reports whether a sandbox provider holds a function record (SetPlatformFunctions; nil =
 	// no read: functions a run built are then not switched off).

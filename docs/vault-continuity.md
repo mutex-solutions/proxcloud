@@ -45,6 +45,20 @@ that host mount and the permissions init container. During a rolling update the 
 retries the serving lock every ten seconds until the previous process exits.
 It cannot serve Vault until it holds that lock.
 
+With the installer, set the three values in the site's `group_vars` and run
+`make upgrade`. `node` is the management server with the disk, as
+`k3s kubectl get nodes` names it. The portal then runs on that server only. In
+split mode with three management servers it must be the first one, and
+`mgmt.ha: on` is refused.
+
+```yaml
+proxcloud:
+  vault_continuity:
+    host_path: /mnt/proxcloud-vault-continuity
+    domain: "<the recorded 64-character ID>"
+    node: mgmt-1
+```
+
 On Docker Compose, set `VAULT_CONTINUITY_DIR` to the exact host mount point
 and `VAULT_CONTINUITY_DOMAIN` to the independently recorded ID in `.env`.
 Append `:compose.vault.yaml` to its existing `COMPOSE_FILE` value, then rerun

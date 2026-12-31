@@ -653,13 +653,17 @@ Written by the script; change them by re-running `install` with flags.
 | `CERTIFICATES_LETSENCRYPT` | Optional, written by hand: `true` lets customers get certificates from Let's Encrypt through the portal, which renews them ([how](../../docs/configuration.md#certificates-the-portal-gets)). It accepts the subscriber agreement of Let's Encrypt. `false` when absent |
 | `CERTIFICATES_TEST_DIRECTORY` | Optional, written by hand: the directory of a test authority beside it, for example `https://acme-staging-v02.api.letsencrypt.org/directory`. No client trusts its certificates |
 | `GITHUB_BUILDS_LINK_PROJECTS`, `GITHUB_BUILD_PROJECTS`, `GITHUB_BUILD_EXECUTOR`, `FUNCTION_BUILD_CANARIES` | Optional, written by hand: functions built from GitHub, off when absent ([the steps](../../docs/github-app-registration.md#activate-builds)) |
+| `VAULT_METERING_ENABLED` | Optional, written by hand: `true` records the usage of [Managed Vault](../../docs/managed-vault.md#4-publish-price-and-attach) and charges its rate. `false` when absent: a Vault rate then charges nothing. Needs managed services, the maintenance jobs and, to charge, `--scheduler` |
+| `S3_PERIOD_POSTING_ENABLED` | Optional, written by hand: `true` lets the scheduler post the [S3 periods that you approved](../../docs/s3-verified-periods.md#approve-and-let-the-portal-post). `false` when absent. Needs `--scheduler` |
+| `ISO_STAGING_DIR` | Host directory for [customer ISO imports and uploads](../../docs/customer-iso.md#the-staging-directory-with-docker-compose) with `compose.iso-staging.yaml`: mode `0700`, owner 10001 |
+| `METAL_SITE_DIR`, `METAL_ORDER_ENABLED`, `METAL_DELIVERY_ENABLED`, `METAL_PROFILES_ENABLED`, `METAL_WORKER_CHECK_ENABLED`, `METAL_WORKER_INTENT_ENABLED` | [Physical servers](../../docs/metal-a.md#site-file-wire-and-engine) with `compose.metal.yaml`: the directory of `site.json`, and the switches (`false` when absent) |
 | `CLUSTER_GATEWAY_ADDRESS` | The address of the gateway listener (`--cluster-gateway`); absent when it is off |
 | `MIGRATION_ISO_DIR` | Host directory for verifying the repair CD (`--migration-iso-dir`); absent when not mounted |
 | `VAULT_CONTINUITY_DIR`, `VAULT_CONTINUITY_DOMAIN` | Existing independent disk mount and its recorded domain ID for `compose.vault.yaml` |
 | `VAULT_NATIVE_ADDRESS`, `VAULT_NATIVE_TLS_DIR` | Private listener address and TLS bind directory for `compose.vault-native.yaml` |
 | `VAULT_OIDC_CLIENT_SECRET`, `VAULT_OIDC_CA_FILE` | Secret of the `proxcloud-vault` client, and the path in the container of the CA of an issuer that no public CA signed |
 | `GITHUB_RUNNER_DIR`, `GITHUB_RUNNERS_LINK_PROJECTS`, `GITHUB_RUNNER_CONTROLLER` | [GitHub runner pools](../../docs/github-runners.md#settings-and-files) with `compose.runners.yaml`: the directory of the two approval files, the projects that may connect GitHub, and the controller (`false` when absent) |
-| `COMPOSE_FILE` | `compose.yaml`, plus enabled overlays for the cluster gateway, repair CD and [Vault](#managed-vault). Files of your own that you add here are kept |
+| `COMPOSE_FILE` | `compose.yaml`, plus enabled overlays for the cluster gateway, repair CD, [Vault](#managed-vault), runners, ISO staging and physical servers. Files of your own that you add here are kept |
 | `PORTAL_CERT_SHA256` | TLS mode `internal`: the fingerprint of Traefik's certificate. Derived; a new value recreates Traefik |
 | `PG_PASSWORD`, `KEYCLOAK_DB_PASSWORD`, `KC_ADMIN_PASSWORD`, `SSO_CLIENT_SECRET`, `ENCRYPTION_KEY` | Generated secrets. The two database passwords only take effect when the database is first created |
 

@@ -221,7 +221,7 @@ export function VaultSettings({ installation, canManage, held }: { installation:
   }
 
   const providerId = status.data?.providerId ?? installation.status.providers?.vault
-  const pricing = providerId ? <div className="text-sm"><VaultPricing key={providerId} providerId={providerId} canManage={canManage && !held} /></div> : null
+  const pricing = providerId ? <div className="text-sm"><VaultPricing key={providerId} providerId={providerId} canManage={canManage && !held} metering={status.data?.metering} /></div> : null
   if (!recorded && bom.isLoading) return <p role="status" className="text-sm">Reading what the release has…</p>
   if (!recorded && !bom.data) return <ErrorNote title="The contents of the installed release could not be read" error={bom.error} />
   const missing = recorded ? [] : vaultMissing(installation, bom.data)

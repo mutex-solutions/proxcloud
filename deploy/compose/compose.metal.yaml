@@ -1,0 +1,18 @@
+# Optional physical servers (docs/metal-a.md). Add this file to COMPOSE_FILE in .env.
+services:
+  api:
+    environment:
+      PROXCLOUD_METAL_A_ENABLED: "true"
+      PROXCLOUD_METAL_SITE_FILE: /etc/proxcloud/metal/site.json
+      PROXCLOUD_METAL_ORDER_ENABLED: ${METAL_ORDER_ENABLED:-false}
+      PROXCLOUD_METAL_DELIVERY_ENABLED: ${METAL_DELIVERY_ENABLED:-false}
+      PROXCLOUD_METAL_PROFILES_ENABLED: ${METAL_PROFILES_ENABLED:-false}
+      PROXCLOUD_METAL_WORKER_CHECK_ENABLED: ${METAL_WORKER_CHECK_ENABLED:-false}
+      PROXCLOUD_METAL_WORKER_INTENT_ENABLED: ${METAL_WORKER_INTENT_ENABLED:-false}
+    volumes:
+      - type: bind
+        source: ${METAL_SITE_DIR:?set the absolute host directory of site.json and the files it names}
+        target: /etc/proxcloud/metal
+        read_only: true
+        bind:
+          create_host_path: false

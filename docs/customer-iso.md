@@ -9,7 +9,7 @@ URL imports, resumable browser uploads and server installation require the `serv
 ## Set up the provider
 
 1. **Make a storage for customer ISOs only.** It needs ISO content alone and a directory and backing path of its own, distinct from `local`, Kubernetes bootstrap, server seeds, backups and image imports. A directory store must be pinned to a single node; an NFS or CephFS store is shared. Check for aliases, symlinks and differently named mounts of the same backing storage: API metadata alone cannot prove physical separation. The [installer](#the-storage-with-the-installer) or [a few commands](#the-storage-by-hand) make the directory store.
-2. **Give the API an ISO staging volume**: `api.isoStaging` in the Helm chart, as described under [staging](#project-api).
+2. **Give the API an ISO staging volume**: `customer_iso.staging_claim` [with the installer](#the-staging-volume-with-the-installer), `api.isoStaging` in the Helm chart, or `compose.iso-staging.yaml` [with Docker Compose](#the-staging-directory-with-docker-compose). What the volume must support is under [staging](#project-api).
 3. In the admin console open **System → Cloud providers**, select the Proxmox provider and open **Storage → Customer ISO settings**. Enter the storage ID, a staging budget and the secret of the Kubernetes token `capmox@pve!capi`, choose the sources and the hardware profiles, then select **Save ISO settings**. The secret proves that this token cannot see the storage. It is encrypted and never returned; leave the field blank to keep it.
 4. Select **Check ISO setup**. It reads the saved settings, writes nothing and names each [missing condition](#what-the-check-shows).
 5. Turn on **New resources → Servers from customer ISOs** and confirm the licence terms: customers can install software only under their own licence, and you must separately meet the vendor's terms for hosted use. ProxCloud repeats the store and node checks and uploads, lists and deletes a small synthetic ISO. It refuses with the reason if one fails.
@@ -29,6 +29,59 @@ proxcloud:
 ```
 
 Stage 10 then writes the permissions and makes an ISO-only directory store on that node. It never changes a storage that exists: it stops if one of that name differs from the settings. Without `customer_iso.storage` it makes nothing. For the largest ISO of 8 GiB keep at least 16 GiB free on the node during an import, and 24 GiB if the API's staging volume is on the same disk. The secret for step 3 is in `generated/token-capi` of the site directory.
+
+### The staging volume with the installer
+
+The portal keeps each ISO on a volume of its own before the copy to Proxmox. Make the claim and its private directory on a management server, with room for your staging budget:
+
+```sh
+k3s kubectl -n proxcloud apply -f - <<'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: iso-staging}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 40Gi}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: iso-staging-directory}
+spec:
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: directory
+          image: busybox:1.37
+          command: [sh, -ec, "mkdir -p /volume/proxcloud-iso; chown 10001:10001 /volume/proxcloud-iso; chmod 0700 /volume/proxcloud-iso"]
+          volumeMounts: [{name: volume, mountPath: /volume}]
+      volumes:
+        - name: volume
+          persistentVolumeClaim: {claimName: iso-staging}
+EOF
+k3s kubectl -n proxcloud wait --for=condition=complete --timeout=5m job/iso-staging-directory
+k3s kubectl -n proxcloud delete job iso-staging-directory
+```
+
+Then name the claim in the site's `group_vars` and run `make upgrade`:
+
+```yaml
+proxcloud:
+  customer_iso:
+    staging_claim: iso-staging
+```
+
+The default storage class of k3s keeps the volume on the server where the Job ran, and the portal then runs there. With several management servers in split mode, or with `vault_continuity`, that must be the server the portal is pinned to: add `nodeName: <server>` to the Job, beside `restartPolicy`. That storage class does not limit the size, so watch the free space of the disk. `mgmt.ha: on` needs an RWX volume and `staging_shared: true`.
+
+### The staging directory with Docker Compose
+
+Make a private directory on the portal's host, on a file system with room for your staging budget:
+
+```sh
+install -d -o 10001 -g 10001 -m 0700 /srv/proxcloud-iso-staging
+```
+
+Append `:compose.iso-staging.yaml` to `COMPOSE_FILE` in `deploy/compose/.env`, add `ISO_STAGING_DIR=/srv/proxcloud-iso-staging` and run `./proxcloud-up.sh install`.
 
 ### The storage by hand
 
@@ -97,7 +150,7 @@ Set `PROXCLOUD_UPLOAD_DIR` on the API to an absolute, private, operator-owned st
 
 The API checks the raw ISO/UDF descriptor and refuses disk-image headers. It does not store the source URL, mount the file or execute it. These checks are not a substitute for S6. Staging holds are returned only after the private file is removed. A failed import still reserves project disk quota for any remaining staging hold, unsettled copy or provider file. Overlapping holds for one ISO count once, at the largest reserved size. This is a quota check, not a charge.
 
-The staging filesystem must support hard links, `flock`, stable inode numbers and file/directory sync. For browser uploads, also set `PROXCLOUD_UPLOAD_RESUMABLE=true` only when every API replica sees the same durable private directory. In Helm set `api.isoStaging.existingClaim` to an existing PVC, pre-create its `api.isoStaging.subPath` (default `proxcloud-iso`) with mode `0700` owned by API UID 10001, and use a shared RWX volume with `api.isoStaging.shared=true` for more than one replica. The API refuses a staging directory whose mode is not exactly `0700` or a staged file that is not `0600`. The chart therefore sets no `fsGroup` on the API pod when this PVC is configured, also with the native Vault listener (`api.vaultNative`). If another setting or an earlier pod had a volume driver change the modes, set them back on the volume. The chart cannot verify the actual volume's locking or semantics. Size the ingress to allow up to 32 MiB per request and allow enough time for the completion request; the API still enforces the cap and journals the push independently of the connection. A different mount will not release holds for the original filesystem; do not copy or reset its hidden volume identity marker to work around that fence.
+The staging filesystem must support hard links, `flock`, stable inode numbers and file/directory sync. For browser uploads, also set `PROXCLOUD_UPLOAD_RESUMABLE=true` only when every API replica sees the same durable private directory. In Helm set `api.isoStaging.existingClaim` to an existing PVC, pre-create its `api.isoStaging.subPath` (default `proxcloud-iso`) with mode `0700` owned by API UID 10001, and use a shared RWX volume with `api.isoStaging.shared=true` for more than one replica. The installer and the Compose file set both variables for you. The API refuses a staging directory whose mode is not exactly `0700` or a staged file that is not `0600`. The chart therefore sets no `fsGroup` on the API pod when this PVC is configured, also with the native Vault listener (`api.vaultNative`). If another setting or an earlier pod had a volume driver change the modes, set them back on the volume. The chart cannot verify the actual volume's locking or semantics. Size the ingress to allow up to 32 MiB per request and allow enough time for the completion request; the API still enforces the cap and journals the push independently of the connection. A different mount will not release holds for the original filesystem; do not copy or reset its hidden volume identity marker to work around that fence.
 
 Browser upload uses the portal's login session, not API keys or project tokens. Only one browser upload may hold staging per project across providers. A session reserves the whole declared size before its first byte and expires after 24 hours without a successful append. Expiry retries local cleanup and releases the hold only on the original volume. An unsettled Proxmox task does not expire.
 

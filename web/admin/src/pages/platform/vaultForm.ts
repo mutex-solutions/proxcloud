@@ -18,6 +18,7 @@ export type VaultSiteStatus = {
   custody?: { recipient: string; kitSha256: string; issuedAt?: string; expiresAt?: string; confirmedAt?: string }
   lastExport?: { completedAt: string; bytes: number; sha256: string }
   recovery?: string; providerId?: string
+  metering?: boolean // false: this portal records no Vault usage, so no rate is charged
 }
 export type VaultProgress = { phase: string; waiting?: string }
 

@@ -47,6 +47,16 @@ spec:
             admin: {{ pc_url_admin }}
           updateCheck: {{ pc.update_check | to_json }}
           certificates: {letsencrypt: {{ pc.certificates.letsencrypt | to_json }}}
+{% if pc.customer_iso.staging_claim %}
+          isoStaging: {existingClaim: {{ pc.customer_iso.staging_claim | to_json }}, subPath: {{ pc.customer_iso.staging_sub_path | to_json }}, shared: {{ pc.customer_iso.staging_shared | to_json }}}
+{% endif %}
+{% if pc.vault_continuity.host_path %}
+          vaultContinuity: {hostPath: {{ pc.vault_continuity.host_path | to_json }}, domain: {{ pc.vault_continuity.domain | to_json }}}
+          nodeSelector: {kubernetes.io/hostname: {{ pc.vault_continuity.node | to_json }}}
+{% endif %}
+{% for key, value in (pc.portal_values.api | default({})).items() %}
+          {{ key }}: {{ value | to_json }}
+{% endfor %}
           jobs:
             schedulerEnabled: {{ pc.jobs.scheduler_enabled | to_json }}
             maintenanceEnabled: {{ pc.jobs.maintenance_enabled | to_json }}
@@ -205,6 +215,9 @@ spec:
           existingSecret: proxcloud-keycloak-admin
           sslRequired: {{ 'none' if pc.ingress.tls == 'none' else 'external' }}
           requirePkce: {{ (pc.ingress.tls != 'none') | to_json }}
+{% for key, value in (pc.portal_values.keycloakConfigCli | default({})).items() %}
+          {{ key }}: {{ value | to_json }}
+{% endfor %}
   destination:
     server: https://kubernetes.default.svc
     namespace: {{ pc.namespace }}

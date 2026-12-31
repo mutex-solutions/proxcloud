@@ -154,6 +154,8 @@ api:
       value: "false"
 ```
 
+On a site that the installer made, the same values go under [`proxcloud.portal_values`](install.md#more-portal-settings).
+
 1. **Prepare the site.** The job scheduler runs (`PROXCLOUD_JOBS_SCHEDULER_ENABLED`; Compose: `--scheduler`): it reads
    branches, starts builds and charges for them. [Managed services](managed-services.md) has sandboxes on a shared node
    group, the container registry, and [functions switched on](managed-functions.md#switching-functions-on), with both

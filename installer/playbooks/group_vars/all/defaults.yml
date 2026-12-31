@@ -51,6 +51,22 @@ pc_defaults:
     storage: ""                  # e.g. pc-media
     node: ""                     # default: the only online node of the site
     path: /var/lib/proxcloud-media # its own directory, outside every other store
+    # Where the portal keeps an ISO before the copy to Proxmox. Without it every import and upload is refused. You make the
+    # claim and its directory first (docs/customer-iso.md, "The staging volume with the installer").
+    staging_claim: ""            # an existing PersistentVolumeClaim in the portal's namespace
+    staging_sub_path: proxcloud-iso # its directory, mode 0700, owner 10001
+    staging_shared: false        # true: an RWX volume, which mgmt.ha needs
+
+  # Managed Vault stays closed without this independent disk on one management node, with its marker and lock file
+  # (docs/vault-continuity.md). The portal then runs on that node. All three or none.
+  vault_continuity:
+    host_path: ""                # its mount point, e.g. /mnt/proxcloud-vault-continuity
+    domain: ""                   # its recorded domain ID, 64 lowercase hex characters
+    node: ""                     # the node's name in `k3s kubectl get nodes`
+
+  # More settings of the portal, as values of its Helm chart: api.extraEnv, api.extraVolumes, api.extraVolumeMounts,
+  # api.vaultNative and keycloakConfigCli.vault (docs/install.md, "More portal settings"). Never a secret: name a Secret.
+  portal_values: {}
 
   preflight:
     firewall: fail               # fail | warn: datacenter firewall on, nftables on every node

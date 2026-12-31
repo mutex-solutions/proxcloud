@@ -58,6 +58,17 @@ api:
     - {name: metal-site, mountPath: /etc/proxcloud/metal, readOnly: true}
 ```
 
+On a site that the installer made, the same values go under [`proxcloud.portal_values`](install.md#more-portal-settings).
+
+With Docker Compose, make a directory for `site.json`, `ca.crt` and `password` that only the API's user (UID 10001) can read:
+
+```sh
+install -d -o 10001 -g 10001 -m 0700 /etc/proxcloud-metal
+install -o 10001 -g 10001 -m 0400 site.json ca.crt password /etc/proxcloud-metal/
+```
+
+In the file they are below `/etc/proxcloud/metal/`, as above. Append `:compose.metal.yaml` to `COMPOSE_FILE` in `deploy/compose/.env`, add `METAL_SITE_DIR=/etc/proxcloud-metal` and run `./proxcloud-up.sh install`. The other switches of these guides are the keys `METAL_ORDER_ENABLED`, `METAL_DELIVERY_ENABLED`, `METAL_PROFILES_ENABLED`, `METAL_WORKER_CHECK_ENABLED` and `METAL_WORKER_INTENT_ENABLED` in `.env`. After a change of a file alone, run `docker compose restart api`. The API container must reach the address in `engine.url`.
+
 The network policy of the Ironic package admits only `networks.portalProxy`: set it to the addresses the API pods have there. Do not set the two gateway variables together with the file; the API refuses to start.
 
 ## Set up the wire on a node

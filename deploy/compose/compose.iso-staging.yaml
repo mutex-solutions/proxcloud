@@ -1,0 +1,13 @@
+# Optional staging directory for customer ISO imports and browser uploads (docs/customer-iso.md). Add this file to
+# COMPOSE_FILE in .env. The host directory must exist with mode 0700 and belong to UID 10001.
+services:
+  api:
+    environment:
+      PROXCLOUD_UPLOAD_DIR: /var/lib/proxcloud/iso-staging
+      PROXCLOUD_UPLOAD_RESUMABLE: "true" # one API container, so every upload finds its session again
+    volumes:
+      - type: bind
+        source: ${ISO_STAGING_DIR:?set the absolute host directory for ISO staging}
+        target: /var/lib/proxcloud/iso-staging
+        bind:
+          create_host_path: false

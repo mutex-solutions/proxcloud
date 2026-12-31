@@ -1232,7 +1232,7 @@ function vaultStatus(in_: Doc): Doc {
   if (!v) return { rev: in_.rev, phase: "not_prepared", next: "Prepare the namespace with vault/prepare.", continuity: false }
   const providerId = in_.status.providers.vault, running = r.snapshotUntil > Date.now()
   if (r.snapshotUntil && !running) Object.assign(r, { lastGood: new Date(r.snapshotUntil).toISOString(), snapshotUntil: 0 })
-  const base = { rev: in_.rev, operation: v.onboarding.operation, sealId: "5e".repeat(16), snapshotBudgetGiB: in_.spec.vault.snapshotBudgetGiB, continuity: true, ...(providerId ? { providerId } : {}) }
+  const base = { rev: in_.rev, operation: v.onboarding.operation, sealId: "5e".repeat(16), snapshotBudgetGiB: in_.spec.vault.snapshotBudgetGiB, continuity: true, metering: false, ...(providerId ? { providerId } : {}) }
   if (v.onboarding.phase !== "awaiting_custody") return { ...base, phase: v.onboarding.phase, next: v.onboarding.phase === "namespace_prepared" ? "Make the disk claim with vault/prepare-claim." : "Send vault/continue with this operation until the phase is awaiting_custody." }
   const [phase, next] = r.recovery ? ["recovery", "A recovery case keeps this Vault closed. Go on with the recovery procedure; nothing here opens it again."]
     : !r.custody ? ["awaiting_custody", "Download the recovery kit with vault/custody."]
