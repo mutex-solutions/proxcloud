@@ -89,7 +89,7 @@ An order holds the machine, its private address and the installation in one tran
 | `install_first_boot` | Within 10 minutes the wire must carry frames from the leased address and an answer of its gateway. Then receipt `confirm_delivery`, and the charge starts, in one transaction. |
 | `install_gpu_check` | Only for a [machine with GPU cards](#gpu-machines), before that receipt: the job waits at most 24 hours for your comparison of every card. |
 
-**What a delivery proves:** the machine started from its disk, and its network path works both ways. The leased address is only on the config drive: the agent has another one, and no other medium was left. It does **not** prove an SSH login or any other access. The image must be a cloud image that reads an OpenStack config drive, as cloud-init does.
+**What a delivery proves:** the machine started from its disk, and its network path works both ways. The leased address is only on the config drive: the agent has another one, and no other medium was left. It does **not** prove an SSH login or any other access. The image must be a cloud image that reads a `config-2` config drive, as the ConfigDrive source of cloud-init does.
 
 The power answer comes from the BMC through the engine. The portal has no path to a BMC and does not claim one.
 
@@ -160,7 +160,7 @@ The hold ends by itself when the records agree.
 
 ### Try it in a nested lab
 
-You can run all of this without a server. The Redfish emulator of [sushy-tools](https://docs.openstack.org/sushy-tools/latest/) shows a libvirt VM as a BMC.
+You can run all of this without a server. The Redfish emulator of [sushy-tools](https://pypi.org/project/sushy-tools/) shows a libvirt VM as a BMC.
 
 1. Make a UEFI VM with two disks that have serials, one network card and an empty CD drive, on a host with libvirt. Connect the card to a VLAN port of a bridge, and carry that VLAN to the wire bridge of a nested Proxmox VE node.
 2. Run `sushy-emulator` with the libvirt driver, a login and a certificate. Put its CA into `bmc-ca/ca.crt` of the [engine package](ironic-packaging.md). The BMC side must reach the emulator, and the emulator the media listener on `8444`.
