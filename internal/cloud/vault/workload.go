@@ -16,6 +16,8 @@ const AppTokenMaxSeconds = 300
 type AppGrant struct {
 	ID, CredentialID, Path string
 	Days                   int
+	// NoSecret: the portal checks the workload itself, so nobody is given a SecretID.
+	NoSecret bool
 }
 
 func (g AppGrant) valid() bool {
@@ -112,30 +114,39 @@ func (a AppCredential) Accessor() string  { return a.accessor }
 func (a AppCredential) Expiry() time.Time { return a.expires }
 func (a AppCredential) Reveal() string    { return a.secret }
 
-// IssueApp requires a fresh grant ID and durable journal admission. It cannot
-// adopt or update an existing role. No delivery until lookup confirms the
-// accessor, credential metadata and finite lifetime on the same role.
-func (n Namespace) IssueApp(ctx context.Context, token string, g AppGrant) (AppCredential, error) {
+// CreateApp makes the policy and the role of a grant, reads both back and returns
+// the RoleID. It requires a fresh grant ID and durable journal admission, and
+// cannot adopt or update an existing role. The role admits nobody by itself.
+func (n Namespace) CreateApp(ctx context.Context, token string, g AppGrant) (string, error) {
 	if !g.valid() || n.path == "" {
-		return AppCredential{}, ErrInvalid
+		return "", ErrInvalid
 	}
 	if err := n.checkAppMount(ctx, token, true); err != nil {
-		return AppCredential{}, err
+		return "", err
 	}
 	for _, path := range []string{g.policy(), g.role()} {
 		if n.client.call(ctx, http.MethodGet, path, n.path, token, nil, nil) != ErrNotFound {
-			return AppCredential{}, ErrIdentity
+			return "", ErrIdentity
 		}
 	}
 	if err := n.client.call(ctx, http.MethodPost, g.policy(), n.path, token, map[string]string{"policy": g.acl()}, nil); err != nil {
-		return AppCredential{}, err
+		return "", err
 	}
 	yes, zero := true, 0
 	settings := appRoleSettings{Bind: &yes, NoDefault: &yes, Policies: []string{g.name()}, Type: "service", TTL: AppTokenMaxSeconds, Max: AppTokenMaxSeconds, HardMax: AppTokenMaxSeconds, Period: &zero, SecretTTL: g.ttl(), SecretUses: &zero}
 	if err := n.client.call(ctx, http.MethodPost, g.role(), n.path, token, settings, nil); err != nil {
-		return AppCredential{}, err
+		return "", err
 	}
-	role, err := n.verifyApp(ctx, token, g)
+	return n.verifyApp(ctx, token, g)
+}
+
+// IssueApp also issues the customer's SecretID. No delivery until lookup confirms
+// the accessor, credential metadata and finite lifetime on the same role.
+func (n Namespace) IssueApp(ctx context.Context, token string, g AppGrant) (AppCredential, error) {
+	if g.NoSecret {
+		return AppCredential{}, ErrInvalid
+	}
+	role, err := n.CreateApp(ctx, token, g)
 	if err != nil {
 		return AppCredential{}, err
 	}
@@ -197,10 +208,12 @@ func (n Namespace) DestroyAppSecret(ctx context.Context, token string, g AppGran
 // matched and the SecretID was destroyed before dispatching the role DELETE.
 // Without role and accessor the issuance never reached its checkpoint, so its
 // SecretID was never delivered. The unique name and the exact settings and ACL
-// identify what it left. Deleting the role also destroys its SecretIDs.
+// identify what it left. Deleting the role also destroys its SecretIDs. A
+// NoSecret grant has no accessor.
 func (n Namespace) RemoveApp(ctx context.Context, token string, g AppGrant, role, accessor string, deleting bool, checkpoint func() error) error {
 	unrecorded := role == "" && accessor == "" && !deleting
-	if !g.valid() || n.path == "" || !unrecorded && (!clusterUUID.MatchString(role) || !clusterUUID.MatchString(accessor) || role == accessor || !deleting && checkpoint == nil) {
+	handles := clusterUUID.MatchString(role) && (g.NoSecret && accessor == "" || !g.NoSecret && clusterUUID.MatchString(accessor) && role != accessor)
+	if !g.valid() || n.path == "" || !unrecorded && (!handles || !deleting && checkpoint == nil) {
 		return ErrInvalid
 	}
 	// The first issuance also creates the mount and can stop before it.
@@ -217,8 +230,10 @@ func (n Namespace) RemoveApp(ctx context.Context, token string, g AppGrant, role
 			return ErrIdentity
 		}
 		if !unrecorded && !deleting {
-			if err := n.DestroyAppSecret(ctx, token, g, accessor); err != nil && err != ErrNotFound {
-				return err
+			if !g.NoSecret {
+				if err := n.DestroyAppSecret(ctx, token, g, accessor); err != nil && err != ErrNotFound {
+					return err
+				}
 			}
 			if err := checkpoint(); err != nil {
 				return err

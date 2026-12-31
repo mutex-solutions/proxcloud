@@ -52,6 +52,42 @@ func TestVaultAppRequestAndRights(t *testing.T) {
 	}
 }
 
+func TestVaultKubernetesRequestAndRights(t *testing.T) {
+	const account = `{"clusterId":"row-1","namespace":"shop","serviceAccount":"eso"}`
+	for body, want := range map[string]bool{
+		account: true, `null`: false, `{}`: false, `"row-1"`: false,
+		`{"clusterId":"row-1","namespace":"shop"}`:                                                     false,
+		`{"clusterId":"row-1","namespace":"shop","serviceAccount":"*"}`:                                false,
+		`{"clusterId":"row-1","namespace":"../shop","serviceAccount":"eso"}`:                           false,
+		`{"clusterId":"row/1","namespace":"shop","serviceAccount":"eso"}`:                              false,
+		`{"clusterId":"row-1","namespace":"shop","serviceAccount":"eso","audience":"mine"}`:            false,
+		`{"clusterId":"row-1","namespace":"shop","serviceAccount":"eso","serviceAccount":"other"}`:     false,
+		`{"clusterId":"row-1","namespace":"shop","kubeconfig":"https://tenant.example"}`:               false,
+		`{"clusterId":"row-1","namespace":"shop","serviceAccount":{"name":"eso","uid":"uid-of-mine"}}`: false,
+	} {
+		r := httptest.NewRequest("POST", "/?serviceId=store&location=pve", strings.NewReader(`{"name":"orders","path":"shop/db","days":30,"kubernetes":`+body+`}`))
+		r.Header.Set("Content-Type", "application/json")
+		q := vaultRequest{project: vaultProjectID, action: vaultAppCreate}
+		if err := q.parse(r); (err == nil) != want || want && q.workload != (vaultWorkload{ClusterID: "row-1", Namespace: "shop", ServiceAccount: "eso"}) {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+	_, _, _, f := runtimeFixture()
+	f.Patterns = []string{rbac.VaultRead, rbac.VaultAdmin, rbac.ProjectCloudResourceAPIAcc}
+	q := vaultRequest{action: vaultAppCreate}
+	if q.rights(f) != nil {
+		t.Fatal("an AppRole needs no right on clusters")
+	}
+	q.workload.ClusterID = "row-1"
+	if q.rights(f) != vault.ErrDenied {
+		t.Fatal("a cluster was read without the right to")
+	}
+	f.Patterns = append(f.Patterns, rbac.ProjectCloudResourceManage)
+	if q.rights(f) != nil {
+		t.Fatal("enrolment refused with every right")
+	}
+}
+
 func TestVaultAppSessionCurrentGrant(t *testing.T) {
 	v, g, owner, _ := runtimeFixture()
 	now := time.Now().UTC()
@@ -88,8 +124,27 @@ func TestVaultAppSessionCurrentGrant(t *testing.T) {
 			t.Fatal("stale or blocked login revived")
 		}
 	}
+	k8s := l
+	k8s.Kind, k8s.Accessor, k8s.Audience = loginKubernetes, "", loginAudience(l.ID)
+	k8s.Workload = vaultWorkload{ClusterID: "row-1", Namespace: "shop", ServiceAccount: "eso", AccountUID: "uid-eso"}
+	if !k8s.matches(row, q) || !k8s.active(now) || !s.allows(k8s, l.Path, now) {
+		t.Fatal("Kubernetes login refused")
+	}
+	for name, mutate := range map[string]func(*vaultLogin){
+		"no account":           func(l *vaultLogin) { l.Workload = vaultWorkload{} },
+		"audience of another":  func(l *vaultLogin) { l.Audience = loginAudience(vaultRandomID()) },
+		"unknown kind":         func(l *vaultLogin) { l.Kind = "jwt" },
+		"AppRole with account": func(l *vaultLogin) { l.Kind = "" },
+		"with a SecretID":      func(l *vaultLogin) { l.Accessor = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb" },
+	} {
+		other := k8s
+		mutate(&other)
+		if other.matches(row, q) && other.active(now) {
+			t.Errorf("%s: accepted", name)
+		}
+	}
 	q.Secrets[l.Path] = vaultSlot{ID: vaultRandomID()}
-	if l.matches(row, q) {
+	if l.matches(row, q) || k8s.matches(row, q) {
 		t.Fatal("recreated path inherited grant")
 	}
 	p.BillingStoppedAt = &now

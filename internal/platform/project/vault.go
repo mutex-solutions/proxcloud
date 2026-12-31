@@ -278,13 +278,16 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 	if rbac.Decide(f, vaultPermission(q.action)).Visible {
 		a.event.ProjectID, a.event.OrganizationID = p.ID, p.OrganizationID
 	}
-	if err := vaultRights(f, q.action); err != nil {
+	if err := q.rights(f); err != nil {
 		return nil, err
 	}
 	if !p.IsEnabled() || p.Deleting() || p.DisabledByOperator || p.OrganizationID == "" {
 		return nil, vault.ErrConflict
 	}
 	q.appEpoch = appEpoch(p)
+	q.readWorkload = func(ctx context.Context) (vaultWorkload, error) {
+		return h.readVaultWorkload(ctx, p, q.location, q.workload.ClusterID, q.workload.Namespace, q.workload.ServiceAccount)
+	}
 	providersFor := h.projectProviders
 	if q.action == vaultMetadata {
 		providersFor = h.vaultMetadataProviders
@@ -327,7 +330,7 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 		return nil, vault.ErrUnavailable
 	}
 	now, err := h.policy.facts(ctx, u.Sub, current)
-	if err != nil || now.MembershipID != f.MembershipID || vaultRights(now, q.action) != nil {
+	if err != nil || now.MembershipID != f.MembershipID || q.rights(now) != nil {
 		return nil, vault.ErrUnavailable
 	}
 	providers, err = providersFor(r, current)

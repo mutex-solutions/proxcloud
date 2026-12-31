@@ -2,6 +2,7 @@ package project
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -99,6 +100,20 @@ type vaultRequest struct {
 	sessionID, loginID, appName        string
 	appEpoch                           string
 	days                               int
+	workload                           vaultWorkload // of a Kubernetes login: only the three names, until readWorkload
+	readWorkload                       func(context.Context) (vaultWorkload, error)
+}
+
+// Naming an account reads inside the cluster, which needs the same right as
+// listing its namespaces.
+func (q vaultRequest) rights(f rbac.Facts) error {
+	if err := vaultRights(f, q.action); err != nil {
+		return err
+	}
+	if q.workload != (vaultWorkload{}) && !rbac.Decide(f, rbac.ProjectCloudResourceManage).Allowed {
+		return vault.ErrDenied
+	}
+	return nil
 }
 
 func (vaultRequest) String() string   { return "[redacted]" }
@@ -184,6 +199,22 @@ func (q *vaultRequest) parse(r *http.Request) error {
 		}
 		if _, ok := obj["days"]; ok && (!read("days", &q.days) || q.days < 1 || q.days > 365) {
 			return vault.ErrInvalid
+		}
+		if raw, ok := obj["kubernetes"]; ok {
+			delete(obj, "kubernetes")
+			account, err := vaultObject(raw, 3)
+			if err != nil || len(account) != 3 {
+				return vault.ErrInvalid
+			}
+			w := &q.workload
+			for k, dst := range map[string]*string{"clusterId": &w.ClusterID, "namespace": &w.Namespace, "serviceAccount": &w.ServiceAccount} {
+				if json.Unmarshal(account[k], dst) != nil {
+					return vault.ErrInvalid
+				}
+			}
+			if !vaultSelector.MatchString(w.ClusterID) || !namespaceRe.MatchString(w.Namespace) || !namespaceRe.MatchString(w.ServiceAccount) {
+				return vault.ErrInvalid
+			}
 		}
 	case vaultSessionRevoke:
 		q.sessionID = chi.URLParam(r, "sessionId")

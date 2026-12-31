@@ -30,10 +30,13 @@ const (
 	loginActive       = "active"
 	loginBlocked      = "blocked"
 	loginRevoked      = "revoked"
+
+	loginKubernetes = "kubernetes" // the kind; an AppRole login has none
 )
 
 // No SecretID or session token is persisted. Item is the opaque inventory
-// identity, so a later incarnation of the same path needs a new grant.
+// identity, so a later incarnation of the same path needs a new grant. A
+// Kubernetes login names one account of one cluster instead of a SecretID.
 type vaultLogin struct {
 	ID           string             `json:"id"`
 	Scope        vaultBindingRecord `json:"scope"`
@@ -49,7 +52,13 @@ type vaultLogin struct {
 	Accessor     string             `json:"accessor"`
 	Expires      time.Time          `json:"expires"`
 	RoleDeleting bool               `json:"roleDeleting,omitempty"`
+	Kind         string             `json:"kind,omitempty"`
+	Workload     vaultWorkload      `json:"workload,omitzero"`
+	Audience     string             `json:"audience,omitempty"`
 }
+
+// One audience per login: a token made for one cannot be used for another.
+func loginAudience(id string) string { return "proxcloud-vault-" + id }
 
 // BillingStoppedAt is preserved across re-enable. The transfer stamp also
 // changes on a move back, so neither operation revives a workload login.
@@ -62,25 +71,44 @@ func appEpoch(p *Project) string {
 }
 
 func (l vaultLogin) grant() vault.AppGrant {
-	return vault.AppGrant{ID: l.ID, CredentialID: l.Credential, Path: l.Path, Days: l.Days}
+	return vault.AppGrant{ID: l.ID, CredentialID: l.Credential, Path: l.Path, Days: l.Days, NoSecret: l.Kind == loginKubernetes}
+}
+func (l vaultLogin) validKind() bool {
+	if l.Kind == loginKubernetes {
+		return l.Workload.AccountUID != "" && l.Audience == loginAudience(l.ID)
+	}
+	return l.Kind == "" && l.Workload == vaultWorkload{} && l.Audience == ""
 }
 func (l vaultLogin) matches(row vaultBindingRecord, quota *vaultQuota) bool {
 	slot, ok := quota.Secrets[l.Path]
-	return l.Scope == row && row.Phase == vaultReady && quota.Binding == row.Namespace && ok && !slot.Pending && slot.ID == l.Item &&
+	return l.validKind() && l.Scope == row && row.Phase == vaultReady && quota.Binding == row.Namespace && ok && !slot.Pending && slot.ID == l.Item &&
 		vaultObjectID.MatchString(l.Item) && vaultObjectID.MatchString(l.ID) && vaultObjectID.MatchString(l.Credential) && l.Credential != l.ID &&
 		l.Epoch != "" && vault.ValidKey(l.Name) && vault.ValidPath(l.Path) && l.Days >= 1 && l.Days <= 365
 }
 func (l vaultLogin) active(now time.Time) bool {
-	return l.State == loginActive && !l.RoleDeleting && appUUID.MatchString(l.Role) && appUUID.MatchString(l.Accessor) && l.Role != l.Accessor && l.Expires.After(now)
+	handles := appUUID.MatchString(l.Role) && (l.Kind == loginKubernetes && l.Accessor == "" ||
+		l.Kind == "" && appUUID.MatchString(l.Accessor) && l.Role != l.Accessor)
+	return l.State == loginActive && !l.RoleDeleting && handles && l.Expires.After(now)
 }
 
 type vaultLoginView struct {
-	ID                string    `json:"id"`
-	Name              string    `json:"name"`
-	Path              string    `json:"path"`
-	State             string    `json:"state"`
-	Expires           time.Time `json:"expiresAt,omitzero"`
-	ExpiryWarningDays int       `json:"expiryWarningDays,omitempty"`
+	ID                string               `json:"id"`
+	Name              string               `json:"name"`
+	Path              string               `json:"path"`
+	State             string               `json:"state"`
+	Expires           time.Time            `json:"expiresAt,omitzero"`
+	ExpiryWarningDays int                  `json:"expiryWarningDays,omitempty"`
+	Kubernetes        *vaultKubernetesView `json:"kubernetes,omitempty"`
+}
+
+// None of it is a credential, so the list repeats what the creation answered.
+type vaultKubernetesView struct {
+	ClusterID      string `json:"clusterId"`
+	Namespace      string `json:"namespace"`
+	ServiceAccount string `json:"serviceAccount"`
+	Role           string `json:"role"`
+	Audience       string `json:"audience"`
+	VaultNamespace string `json:"vaultNamespace"`
 }
 
 type vaultAppListView struct {
@@ -116,7 +144,12 @@ func (l vaultLogin) view(now time.Time) vaultLoginView {
 	if state == loginActive && !l.active(now) {
 		state = "expired"
 	}
-	return vaultLoginView{ID: l.ID, Name: l.Name, Path: l.Path, State: state, Expires: l.Expires}
+	view := vaultLoginView{ID: l.ID, Name: l.Name, Path: l.Path, State: state, Expires: l.Expires}
+	if l.Kind == loginKubernetes {
+		view.Kubernetes = &vaultKubernetesView{ClusterID: l.Workload.ClusterID, Namespace: l.Workload.Namespace, ServiceAccount: l.Workload.ServiceAccount,
+			Role: l.ID, Audience: l.Audience, VaultNamespace: l.Scope.Namespace.Path}
+	}
+	return view
 }
 
 // The list is a snapshot, not a notification queue. A refresh replaces the
@@ -280,6 +313,18 @@ func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRe
 			return nil, vault.ErrNotFound
 		}
 	}
+	kind, audience, workload := "", "", vaultWorkload{}
+	if creating && q.workload != (vaultWorkload{}) {
+		if q.readWorkload == nil {
+			return nil, vault.ErrUnavailable
+		}
+		// Before the regional lock: a slow cluster must not hold up a site.
+		var err error
+		if workload, err = q.readWorkload(ctx); err != nil {
+			return nil, err
+		}
+		kind, audience = loginKubernetes, loginAudience(change.SubjectID)
+	}
 	prepare := func(ctx context.Context, in *platformlife.Installation, growth bool) error {
 		scope, quota, err := v.appScope(ctx, t, org, in)
 		if err != nil {
@@ -310,7 +355,8 @@ func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRe
 				return vault.ErrConflict
 			}
 		}
-		selected = vaultLogin{ID: change.SubjectID, Scope: scope, Epoch: q.appEpoch, Name: q.appName, Path: q.path, Item: slot.ID, Credential: vaultRandomID(), Days: q.days, Creator: a.event.Actor.ID, State: loginPending}
+		selected = vaultLogin{ID: change.SubjectID, Scope: scope, Epoch: q.appEpoch, Name: q.appName, Path: q.path, Item: slot.ID, Credential: vaultRandomID(), Days: q.days, Creator: a.event.Actor.ID, State: loginPending,
+			Kind: kind, Workload: workload, Audience: audience}
 		if !selected.matches(scope, quota) {
 			return vault.ErrIdentity
 		}
@@ -388,20 +434,34 @@ func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRe
 				answer = func() any { return selected.view(time.Now()) }
 				return nil
 			}
-			credential, err := n.IssueApp(ctx, parent, selected.grant())
-			if err != nil || credential.Reveal() == "" {
-				return vault.ErrUnavailable
+			var credential vault.AppCredential
+			issued := time.Now().UTC()
+			if kind == loginKubernetes {
+				if selected.Role, err = n.CreateApp(ctx, parent, selected.grant()); err != nil {
+					return vault.ErrUnavailable
+				}
+				selected.Expires = issued.AddDate(0, 0, selected.Days)
+			} else {
+				if credential, err = n.IssueApp(ctx, parent, selected.grant()); err != nil || credential.Reveal() == "" {
+					return vault.ErrUnavailable
+				}
+				selected.Role, selected.Accessor, selected.Expires = credential.RoleID(), credential.Accessor(), credential.Expiry().UTC()
 			}
 			// A cancelled request may still have issued a credential. Preserve the
 			// lock session and record how to clean it up before leaving the site.
 			stage, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			selected.State, selected.Role, selected.Accessor, selected.Expires = loginBlocked, credential.RoleID(), credential.Accessor(), credential.Expiry().UTC()
+			selected.State = loginBlocked
 			if ok, err := table.Replace(stage, selected.ID, selected); err != nil || !ok {
 				return vault.ErrUnavailable
 			}
 			a.staged = &stagedVaultApp{row: selected, provider: v}
 			answer = func() any {
+				if kind == loginKubernetes { // released only after the commit made it active
+					made := selected
+					made.State = loginActive
+					return made.view(issued)
+				}
 				return map[string]any{"id": selected.ID, "roleId": credential.RoleID(), "secretId": credential.Reveal(), "expiresAt": credential.Expiry(), "namespace": scope.Namespace.Path}
 			}
 			return nil

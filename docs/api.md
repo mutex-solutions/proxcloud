@@ -115,6 +115,16 @@ not cached.
   at the same path. Older snapshots may still contain the secret. If the call is
   interrupted, the region refuses Vault requests until maintenance finishes the
   removal (every 15 minutes).
+### Managed Vault application logins
+
+Under `/api/v1/project/{id}/vault`, a signed-in customer with `vault:admin` manages read-only logins for workloads. The `serviceId` and `location` query parameters are required. Personal access tokens, project tokens and MCP cannot use these routes.
+
+- `GET /approles` returns `data.logins` and `data.canCreateApp`. It never returns a credential.
+- `POST /approles` takes `name`, `path` (one existing secret) and optional `days` (1 to 365, default 90). It also requires `vault:read` and `project:cloud_resource:api_access`. The answer has `roleId` and `secretId`, once.
+- `POST /approles` with `kubernetes: {clusterId, namespace, serviceAccount}` grants the secret to one service account instead and also requires `project:cloud_resource:manage`. `clusterId` is the resource ID of a managed cluster of the project in the location of the Vault. The portal records which cluster, namespace and account it found there. The answer is the login with `kubernetes.role`, `kubernetes.audience` and `kubernetes.vaultNamespace`, which are not credentials and stay in the list. The workload endpoint does not accept these logins yet.
+- `POST /approles/{loginId}/revoke` accepts `{}` and ends either kind with its sessions.
+
+A binding holds 20 logins of both kinds together. A name that is in use answers `409`; a path, cluster, namespace or account that does not exist answers `404`. A login does not pass to a secret, namespace or account that is made again under the same name.
 
 ### Managed Vault sessions
 

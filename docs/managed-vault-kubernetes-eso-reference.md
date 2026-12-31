@@ -24,6 +24,14 @@ path "secret/data/checkout/demo" {
 
 `property` chooses what ESO copies; it is not a per-field Vault capability. Anyone who can use the account's Vault role can read the full document at that path. Put unrelated fields in distinct paths. No parent list, metadata, wildcard read, write, or Transit authority belongs to this role. The offline contract itself issues no credentials and calls no `TokenReview`.
 
+## Enrol an account
+
+A Vault administrator enrols one service account for one existing secret, in the console (**Application logins → New application login… → Kubernetes service account**) or with `POST /api/v1/project/{id}/vault/approles` and `kubernetes: {clusterId, namespace, serviceAccount}` ([API](api.md#managed-vault-application-logins)). This also needs the right to manage cloud resources, because the portal reads inside the cluster. It writes nothing there.
+
+The portal goes through the same journaled steps as for an AppRole login: it creates a policy that reads this one path and a role with only that policy, and reads both back. It issues no SecretID. The answer and the login list show the role (the login ID), the audience, which is different for every login, and the Vault namespace. None of them is a secret.
+
+Revoking the login blocks it and its sessions first and then removes the role and the policy. A transfer or suspension of the project, a new Vault generation, and a secret deleted and created again at the same path end the login as well. Other logins are not affected.
+
 ## How the portal checks an account token
 
 At enrolment the portal finds the cluster among the project's own, in the location of the Vault, and records three UIDs that it reads from the cluster: the namespace `kube-system` (the cluster itself), the workload's namespace and its ServiceAccount. The location of a cluster is the Proxmox provider recorded when it was made, not the setting of its Kubernetes provider, which may serve several. A cluster from before there was such a record counts only when the project has a single Proxmox provider that it can be on. The portal does not check the ESO installation, its CRDs or its rights: when they are wrong, ESO gets no token.
@@ -35,7 +43,7 @@ The issuer is no evidence, because managed clusters can share one. Enroll again 
 ## Before offering Kubernetes login
 
 1. The portal verifies the account token, by `TokenReview` at the managed cluster's own API with the kubeconfig that the portal already holds for that cluster (see below). Bao never reaches a tenant API, and no reviewer credential is handed to it. The login route that uses this check is not there yet; do not change the existing AppRole edge as a shortcut.
-2. Specify who enrolls the cluster and creates/revokes the binding, and how the portal will recheck the project attachment, organization, item and recovery generation at login and read time. A normal Kubernetes role binds account and namespace **names**; `serviceaccount_uid` chooses the identity alias, not an allowlist of UIDs. The offline matcher does not make ESO or the auth mount enforce the recorded UIDs.
+2. Enrolment and revocation are in place (see above). The login route must recheck the project attachment, organization, item and recovery generation at login and at every read. A normal Kubernetes role binds account and namespace **names**; `serviceaccount_uid` chooses the identity alias, not an allowlist of UIDs. The offline matcher does not make ESO or the auth mount enforce the recorded UIDs.
 3. Verify the pinned ESO client against the exact edge route set and minimum policy. In addition to login and KV reads, versions may call mount discovery, health, token lookup or renewal during validation and refresh. Review each needed operation explicitly; if the strict contract is unsupported, keep 22.08 off rather than enabling generic pass-through or weakening the role.
 4. After the RC gate, prove a workload gets a fake value on a real managed cluster and repeats after an upgrade. Exercise wrong cluster, namespace, account, audience, path, role and generation; recreated objects, transfer, suspension, revocation and backend outage; and ESO refresh and expiry. An old Kubernetes Secret can remain after Vault access fails or is revoked (`Retain` in the example). Document and test cleanup and value rotation separately; revoking a read cannot recall a copied value.
 

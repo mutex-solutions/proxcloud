@@ -100,6 +100,14 @@ accessor, never the SecretID. Success audit and activation share a transaction;
 the SecretID is returned once. A failed or lost result requires inspection and
 revocation, not replay. Replacement means a separate new login in this slice.
 
+A login of the kind `kubernetes` names one service account of a managed cluster
+instead of a SecretID. Creation reads the cluster, namespace and account UIDs
+(`readVaultWorkload`) before the regional lock and also requires cloud manage.
+`Namespace.CreateApp` makes and verifies the same policy and role and issues no
+SecretID, so the record has a role and no accessor. The login ID is the role
+name and part of the audience. Limits, listing, revocation and every binding
+check are those of the other logins. The AppRole login refuses this kind.
+
 `vaultLogin.listView` computes `expiryWarningDays` on the authorized AppRole
 list only. A current active grant must still match the project epoch, namespace
 and committed inventory item. One server timestamp selects the shortest

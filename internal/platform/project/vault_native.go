@@ -191,7 +191,7 @@ func (h *Handler) VaultAppNativeLogin(ctx context.Context, installation, namespa
 		}
 		l := roles[0]
 		now := time.Now().UTC()
-		if !l.matches(row, quota) || !l.active(now) || l.Role != roleID || l.Epoch != epoch {
+		if l.Kind != "" || !l.matches(row, quota) || !l.active(now) || l.Role != roleID || l.Epoch != epoch {
 			return vault.ErrDenied
 		}
 		a.event.Actor = &audit.AuditActor{Type: "VAULT_APP", ID: l.ID}

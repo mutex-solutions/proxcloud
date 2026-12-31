@@ -253,14 +253,67 @@ func TestVaultAppGrantAndSession(t *testing.T) {
 		})
 	}
 }
+
+// The portal checks the workload itself: a role and a policy, never a SecretID.
+func TestGrantWithoutSecret(t *testing.T) {
+	g := AppGrant{ID: strings.Repeat("a", 24), CredentialID: strings.Repeat("b", 24), Path: "shop/db", Days: 90, NoSecret: true}
+	rows := map[string]map[string]any{"sys/auth": {}}
+	n := Namespace{path: "scope", client: &Client{origin: "https://fixture.invalid/v1/", http: &http.Client{Transport: historyTransport(func(r *http.Request) (*http.Response, error) {
+		p, code := strings.TrimPrefix(r.URL.RequestURI(), "/v1/"), 200
+		if r.Method != "GET" {
+			code = 204
+		}
+		var in map[string]any
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&in)
+		}
+		switch r.Method + " " + p {
+		case "GET sys/auth", "GET " + g.role(), "GET " + g.policy(), "GET " + g.role() + "/role-id":
+			if rows[p] == nil {
+				code = 404
+			}
+		case "POST sys/auth/approle":
+			rows["sys/auth"] = map[string]any{"approle/": in}
+		case "POST " + g.policy():
+			in["name"] = g.name()
+			rows[p] = in
+		case "POST " + g.role():
+			rows[p], rows[p+"/role-id"] = in, map[string]any{"role_id": fixtureRoleID}
+		case "DELETE " + g.role(), "DELETE " + g.policy():
+			delete(rows, p)
+		default:
+			t.Fatal("unexpected operation", r.Method, p)
+		}
+		b, _ := json.Marshal(map[string]any{"data": rows[p]})
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(string(b)))}, nil
+	})}}}
+	if _, err := n.IssueApp(t.Context(), "parent", g); err != ErrInvalid || len(rows["sys/auth"]) != 0 {
+		t.Fatal("issued a SecretID", err)
+	}
+	if role, err := n.CreateApp(t.Context(), "parent", g); err != nil || role != fixtureRoleID || rows[g.policy()]["policy"] != g.acl() {
+		t.Fatal("no role or another policy", role, err)
+	}
+	if _, err := n.CreateApp(t.Context(), "parent", g); err != ErrIdentity {
+		t.Fatal("adopted an existing role", err)
+	}
+	checkpoints := 0
+	checkpoint := func() error { checkpoints++; return nil }
+	if n.RemoveApp(t.Context(), "parent", g, fixtureRoleID, fixtureAppAccessor, false, checkpoint) != ErrInvalid || rows[g.role()] == nil {
+		t.Fatal("removed by the handles of another kind")
+	}
+	if err := n.RemoveApp(t.Context(), "parent", g, fixtureRoleID, "", false, checkpoint); err != nil || checkpoints != 1 || rows[g.role()] != nil || rows[g.policy()] != nil {
+		t.Fatal("role or policy left behind", err)
+	}
+}
+
 func TestVaultAppGrantShape(t *testing.T) {
 	for _, path := range []string{"", "*", "shop/*", "a/+", "../db", "a\"", "a/"} {
-		if (AppGrant{strings.Repeat("a", 24), strings.Repeat("b", 24), path, 90}).valid() {
+		if (AppGrant{ID: strings.Repeat("a", 24), CredentialID: strings.Repeat("b", 24), Path: path, Days: 90}).valid() {
 			t.Fatal("invalid grant accepted")
 		}
 	}
 	for _, days := range []int{0, -1, 366} {
-		if (AppGrant{strings.Repeat("a", 24), strings.Repeat("b", 24), "shop/db", days}).valid() {
+		if (AppGrant{ID: strings.Repeat("a", 24), CredentialID: strings.Repeat("b", 24), Path: "shop/db", Days: days}).valid() {
 			t.Fatal("invalid lifetime accepted")
 		}
 	}

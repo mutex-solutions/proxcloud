@@ -52,6 +52,14 @@ Before expiry, create a replacement under a new name, update the workload, verif
 2. Review the path, location and lifetime. Only **Confirm and issue credential** issues the login. Transfer the RoleID and SecretID to the workload’s secret store and record the namespace. The console hides them after 30 seconds or when you leave. Do not put either ID in a URL, terminal history, logs, source control or an image. Use only the native HTTPS endpoint your operator confirms for that location; do not construct one from the project API address.
 3. If the credential is lost, or creation was not confirmed, **list the logins first**. Find the affected login by name and path, choose **Revoke**, and confirm. Check the list again before issuing a replacement. There is no action to show an existing SecretID again. Revocation stops future access, not copies of values the workload already read.
 
+### Use a Kubernetes service account instead
+
+For a workload in a managed Kubernetes cluster of this project, choose **Kubernetes service account** under **The workload signs in with**. Pick the cluster and enter the namespace and the service account. The cluster must be in the location of the Vault, and the namespace and the account must exist. You also need the right to manage cloud resources.
+
+No SecretID is issued. The login list shows the role, the audience and the Vault namespace that the workload needs. Anyone who can use the account can read the secret, so give each workload its own account. If the cluster, the namespace or the account is deleted and made again, revoke the login and create a new one.
+
+This version records the access. The workload endpoint does not accept service account tokens yet.
+
 ## Revoke one native session
 
 With Vault administration access, choose **Native sessions → List native sessions**. The list shows unexpired tokens for this location by user subject or application login ID, with the session ID and expiry. It never displays tokens. Human and application sessions share 100 slots.

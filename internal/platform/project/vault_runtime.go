@@ -214,7 +214,7 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 		a.event.OrganizationID == "" || a.event.ProjectID != t.project || a.service != t.service || a.event.Action != q.action {
 		return nil, vault.ErrIdentity
 	}
-	if err := vaultRights(f, q.action); err != nil {
+	if err := q.rights(f); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)

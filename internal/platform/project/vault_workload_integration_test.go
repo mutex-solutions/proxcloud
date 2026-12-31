@@ -19,6 +19,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // workloadKube is the management cluster: it knows the kubeconfig of pc-c-1 in the namespace of project p alone.
@@ -245,6 +246,63 @@ func TestVaultWorkloadIsReviewedByItsOwnCluster(t *testing.T) {
 		}
 		if err := e.h.reviewVaultWorkload(e.ctx, p, "pve", rec, audience, jwt); err != vault.ErrUnavailable || requests != 0 {
 			t.Errorf("%s: login says %v after %d requests", name, err, requests)
+		}
+	}
+}
+
+// The route reads the account in a cluster of this project, with the rights of the caller, before it asks for a grant.
+func TestVaultKubernetesEnrolmentReadsTheOwnCluster(t *testing.T) {
+	e := newFnEnv(t)
+	v, g, _, _ := runtimeFixture()
+	journal := &fakeGrantGate{runtimeGateFixture: g}
+	v.db, v.access = e.db, journal
+	e.h.vaultProvider = &v
+	e.h.vaultGuard = func(context.Context, *httpx.RequestContext) error { return nil }
+	upsert := func(table, id string, doc any) {
+		t.Helper()
+		if err := e.db.C(table).Ensure(e.ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.db.C(table).Upsert(e.ctx, id, doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	upsert("platformInstallation", "pi-1234abcd", pgdoc.M{"serviceId": "pve"})
+	upsert("externalService", "pve", &externalservice.ExternalService{ID: "pve", Type: externalservice.TypeCloud, Status: externalservice.StatusPublic, Config: pgdoc.M{"provider": "proxmox"}})
+	upsert("externalService", "k8s", &externalservice.ExternalService{ID: "k8s", Type: externalservice.TypeCloud, Status: externalservice.StatusPublic, Config: pgdoc.M{"provider": "kamaji"}})
+	upsert("externalService", "store", &externalservice.ExternalService{ID: "store", Type: externalservice.TypeCloud, Status: externalservice.StatusPrivate, Config: pgdoc.M{
+		"provider": "vault", "platformInstallationId": "pi-1234abcd", "region": "az1", "regions": pgdoc.M{"az1": pgdoc.M{}}, "services": pgdoc.M{"vault": pgdoc.M{"az1": true}}, externalservice.AttachPolicyKey: false}})
+	upsert("project", vaultProjectID, &Project{ID: vaultProjectID, Status: StatusEnabled, OrganizationID: "org",
+		Memberships: []Membership{{Sub: "vault-admin", Role: RoleOwner}}, Services: []any{
+			map[string]any{"serviceId": "pve", "provider": "proxmox", "region": "az1"},
+			map[string]any{"serviceId": "store", "provider": "vault", "region": "az1"}}})
+	if _, err := e.db.C("organization_members").InsertOne(e.ctx, pgdoc.M{"organizationId": "org", "sub": "vault-admin", "roles": []string{"ADMIN"}}); err != nil {
+		t.Fatal(err)
+	}
+	for id, project := range map[string]string{"row-own": vaultProjectID, "row-other": "p"} {
+		upsert("cloudResource", id, &cloud.CloudResource{ID: id, ProjectID: project, ServiceID: "k8s", ExternalID: "pc-" + id, Type: cloud.TypeKubernetesCluster})
+	}
+	opened := 0
+	e.h.kamajiFor = func(*externalservice.ExternalService) (*kamaji.Service, error) {
+		opened++
+		return nil, errors.New("this cluster does not answer")
+	}
+	for _, tc := range []struct {
+		cluster      string
+		code, opened int
+	}{
+		{"row-own", 503, 1},
+		{"row-other", 404, 0},
+		{"row-none", 404, 0},
+	} {
+		opened = 0
+		r := httptest.NewRequest("POST", "/project/"+vaultProjectID+"/vault/approles?serviceId=store&location=pve",
+			strings.NewReader(`{"name":"eso","path":"orders/db","kubernetes":{"clusterId":"`+tc.cluster+`","namespace":"shop","serviceAccount":"eso"}}`))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		e.router.ServeHTTP(w, r.WithContext(httpx.WithRC(e.ctx, &httpx.RequestContext{Sub: "vault-admin"})))
+		if w.Code != tc.code || journal.entry.Action != "" || opened != tc.opened || strings.Contains(w.Body.String(), "does not answer") {
+			t.Errorf("%s: %d %s, cluster opened %d times", tc.cluster, w.Code, w.Body, opened)
 		}
 	}
 }

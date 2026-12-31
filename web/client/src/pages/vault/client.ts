@@ -6,10 +6,12 @@ export type Version = { version: number; deleted: boolean; destroyed: boolean }
 export type History = { currentVersion: number; versions: Version[]; itemId?: string }
 export type Key = { name: string; latestVersion: number; minDecryptionVersion: number }
 export type NativeSession = {id: string; kind: 'app' | 'human'; principal: string; expiresAt: string; blocked: boolean}
-export type AppLogin = {id: string; name: string; path: string; state: 'pending' | 'active' | 'expired' | 'blocked' | 'revoked'; expiresAt?: string; expiryWarningDays?: 1 | 14}
+export type AppLogin = {id: string; name: string; path: string; state: 'pending' | 'active' | 'expired' | 'blocked' | 'revoked'; expiresAt?: string; expiryWarningDays?: 1 | 14; kubernetes?: KubernetesGrant}
+export type KubernetesAccount = {clusterId: string; namespace: string; serviceAccount: string}
+export type KubernetesGrant = KubernetesAccount & {role: string; audience: string; vaultNamespace: string}
 export type AppList = Target & {logins: AppLogin[]; canCreateApp: boolean}
 export type AppCredential = {id: string; roleId: string; secretId: string; namespace: string; expiresAt: string}
-export type AppDraft = {name: string; path: string; days: number}
+export type AppDraft = {name: string; path: string; days: number; kubernetes?: KubernetesAccount}
 export class VaultError extends Error {
   status: number
   constructor(status = 0) { super('Vault request not confirmed'); this.status = status }
@@ -22,6 +24,9 @@ export const validPath = (s: unknown): s is string => typeof s === 'string' && s
 const objectID = (s: unknown): s is string => typeof s === 'string' && s.length === 24 && !/[^a-f0-9]/.test(s)
 const uuid = (s: unknown): s is string => typeof s === 'string' && s.length === 36 && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(s)
 const timestamp = (s: unknown): s is string => typeof s === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(s) && !/\s/.test(s) && Number.isFinite(Date.parse(s))
+const label = (s: unknown): s is string => typeof s === 'string' && /^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$/.test(s) && !/\s/.test(s)
+const kubernetesAccount = (v: unknown): v is KubernetesAccount & Record<string, unknown> => record(v) && typeof v.clusterId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(v.clusterId) &&
+  label(v.namespace) && label(v.serviceAccount)
 function loginMetadata(v: unknown): AppLogin {
   if (!record(v) || !objectID(v.id) || !segment(v.name) || !validPath(v.path) ||
     !(v.state === 'pending' || v.state === 'active' || v.state === 'expired' || v.state === 'blocked' || v.state === 'revoked') ||
@@ -29,6 +34,12 @@ function loginMetadata(v: unknown): AppLogin {
   const login: AppLogin = {id:v.id, name:v.name, path:v.path, state:v.state, ...(timestamp(v.expiresAt) ? {expiresAt:v.expiresAt} : {})}
   if (login.state === 'active' && login.expiresAt && (v.expiryWarningDays === 1 || v.expiryWarningDays === 14)) {
     login.expiryWarningDays = v.expiryWarningDays
+  }
+  if (v.kubernetes !== undefined) {
+    const k = v.kubernetes
+    if (!kubernetesAccount(k) || k.role !== login.id || !label(k.audience) ||
+      typeof k.vaultNamespace !== 'string' || !/^p-[a-f0-9]{24}-[a-f0-9]{24}$/.test(k.vaultNamespace)) throw new VaultError()
+    login.kubernetes = {clusterId:k.clusterId, namespace:k.namespace, serviceAccount:k.serviceAccount, role:login.id, audience:k.audience, vaultNamespace:k.vaultNamespace}
   }
   return login
 }
@@ -43,7 +54,7 @@ export function appCreateAllowed(info: Overview, list?: AppList) {
 }
 export function validAppDraft(draft: AppDraft, list: AppList, paths: string[]) {
   return segment(draft.name) && !list.logins.some(r => r.name === draft.name) && validPath(draft.path) && paths.includes(draft.path) &&
-    Number.isInteger(draft.days) && draft.days >= 1 && draft.days <= 365
+    Number.isInteger(draft.days) && draft.days >= 1 && draft.days <= 365 && (draft.kubernetes === undefined || kubernetesAccount(draft.kubernetes))
 }
 const bytes = (s: string) => new TextEncoder().encode(s).length
 const fieldsOK = (v: unknown): v is Record<string, string> => record(v) && Object.keys(v).length >= 1 && Object.keys(v).length <= 64 &&
@@ -124,12 +135,19 @@ export function vaultClient(base: string, target: Target, token: string, signal:
       const result = await call(`/sessions/${id}/revoke`, 'POST', {}, undefined, 200)
       if (result.id !== id) throw new VaultError()
     },
-    createApp: async (info: Overview, list: AppList, paths: string[], draft: AppDraft): Promise<AppCredential> => {
+    createApp: async (info: Overview, list: AppList, paths: string[], draft: AppDraft): Promise<AppCredential | AppLogin> => {
       if (!adminProof(info) || !appCreateAllowed(info,list)) throw new VaultError(403)
       if (!validAppDraft(draft,list,paths)) throw new VaultError(422)
       const fresh = await apps(info)
       if (!appCreateAllowed(info,fresh) || !validAppDraft(draft,fresh,paths)) throw new VaultError(409)
-      const r = await call('/approles','POST',{name:draft.name,path:draft.path,days:draft.days},undefined,200)
+      const {name, path, days, kubernetes} = draft
+      const r = await call('/approles','POST',{name,path,days,...(kubernetes && {kubernetes})},undefined,200)
+      if (kubernetes) {
+        const login = loginMetadata(r), k = login.kubernetes
+        if (login.name !== name || login.path !== path || login.state !== 'active' || k?.clusterId !== kubernetes.clusterId ||
+          k.namespace !== kubernetes.namespace || k.serviceAccount !== kubernetes.serviceAccount) throw new VaultError()
+        return login
+      }
       const prefix = `p-${target.pid}-`
       if (!objectID(r.id) || !uuid(r.roleId) || !uuid(r.secretId) || r.roleId === r.secretId || !timestamp(r.expiresAt) ||
         typeof r.namespace !== 'string' || !r.namespace.startsWith(prefix) || !objectID(target.pid) ||

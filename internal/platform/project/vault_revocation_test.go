@@ -128,7 +128,7 @@ func TestVaultRevocationsPostgres(t *testing.T) {
 		case r.Method == "DELETE" && strings.HasPrefix(path, role):
 			var saved vaultLogin
 			if ok, err := logins.Get(ctx, strings.TrimPrefix(path, role), &saved); err != nil || !ok || saved.State != loginBlocked ||
-				(saved.Role != "" || saved.Accessor != "" || saved.RoleDeleting) && (saved.Role != roleID || saved.Accessor != accessor || !saved.RoleDeleting) {
+				(saved.Role != "" || saved.Accessor != "" || saved.RoleDeleting) && (saved.Role != roleID || saved.Kind == "" && saved.Accessor != accessor || !saved.RoleDeleting) {
 				t.Error("role DELETE without durable ownership checkpoint")
 			}
 			delete(rows, path)
@@ -226,6 +226,76 @@ func TestVaultRevocationsPostgres(t *testing.T) {
 		var saved vaultLogin
 		if ok, err := logins.Get(ctx, a.item, &saved); err != nil || !ok || !saved.active(time.Now()) {
 			t.Fatal("audited login not active")
+		}
+	})
+
+	t.Run("Kubernetes login", func(t *testing.T) {
+		a := a
+		locked := func(q vaultRequest) (vaultAnswer, error) {
+			var answer vaultAnswer
+			err := db.WithTryAdvisoryLock(ctx, "vault:"+scope.ID, func(c context.Context) (err error) {
+				a.staged = nil
+				if answer, err = v.manageApps(c, g.target, q, f, &a); err == nil && a.staged != nil {
+					err = a.staged.commit(c, &a)
+				}
+				return err
+			})
+			return answer, err
+		}
+		account := vaultWorkload{ClusterID: "row-1", ServiceID: "k8s", ExternalID: "pc-c-1", ClusterUID: "uid-cluster", Namespace: "shop", NamespaceUID: "uid-ns", ServiceAccount: "eso", AccountUID: "uid-eso"}
+		q := vaultRequest{action: vaultAppCreate, path: "orders/db", appName: "eso", days: 30, appEpoch: "epoch",
+			workload: vaultWorkload{ClusterID: "row-1", Namespace: "shop", ServiceAccount: "eso"}}
+		for _, refused := range []error{vault.ErrNotFound, vault.ErrUnavailable} {
+			q.readWorkload = func(context.Context) (vaultWorkload, error) { return vaultWorkload{}, refused }
+			if _, err := locked(q); err != refused {
+				t.Fatal("enrolled an account that was not read", err)
+			}
+		}
+		if n, err := logins.Count(ctx, pgdoc.M{"name": "eso"}); err != nil || n != 0 {
+			t.Fatal("refused enrolment left a grant", n, err)
+		}
+		q.readWorkload = func(context.Context) (vaultWorkload, error) { return account, nil }
+		metadata = nil
+		answer, err := locked(q)
+		if err != nil || metadata != nil {
+			t.Fatal("not enrolled, or a SecretID was issued", err)
+		}
+		made, _ := json.Marshal(answer())
+		var saved vaultLogin
+		if ok, err := logins.Get(ctx, a.item, &saved); err != nil || !ok || saved.Workload != account || saved.Audience != loginAudience(saved.ID) || !saved.active(time.Now()) || !saved.matches(scope, quota) {
+			t.Fatal("wrong record", err)
+		}
+		if saved.Expires.Before(time.Now().AddDate(0, 0, 29)) || saved.Expires.After(time.Now().AddDate(0, 0, 30)) {
+			t.Fatal("wrong lifetime", saved.Expires)
+		}
+		want, _ := json.Marshal(vaultLoginView{ID: saved.ID, Name: "eso", Path: "orders/db", State: loginActive, Expires: saved.Expires, Kubernetes: &vaultKubernetesView{
+			ClusterID: "row-1", Namespace: "shop", ServiceAccount: "eso", Role: saved.ID, Audience: saved.Audience, VaultNamespace: scope.Namespace.Path}})
+		if string(made) != string(want) || strings.Contains(string(made), roleID) || strings.Contains(string(made), "uid-") {
+			t.Fatal("wrong answer", string(made))
+		}
+		list, err := locked(vaultRequest{action: vaultAppList, appEpoch: "epoch"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if listed, _ := json.Marshal(list()); !strings.Contains(string(listed), string(want)) {
+			t.Fatal("the list lost it", string(listed))
+		}
+		if _, err := locked(q); err != vault.ErrConflict {
+			t.Fatal("a repeated request made a second grant", err)
+		}
+		// The role DELETE loses its reply here; maintenance finishes the rest.
+		if _, err := locked(vaultRequest{action: vaultAppRevoke, loginID: saved.ID}); err == nil {
+			t.Fatal("revoked with an unproven role")
+		}
+		if ok, err := logins.Get(ctx, saved.ID, &saved); err != nil || !ok || saved.active(time.Now()) || saved.State != loginBlocked {
+			t.Fatal("not blocked at once", err)
+		}
+		h.RetryVaultRevocations(ctx)
+		if ok, err := logins.Get(ctx, saved.ID, &saved); err != nil || !ok || saved.State != loginRevoked || roleDeletes.Load() != 1 || policyDeletes.Load() != 1 {
+			t.Fatal("role or policy left behind", saved.State, err)
+		}
+		if n, err := logins.Count(ctx, pgdoc.M{"name": "reports", "state": loginActive}); err != nil || n != 1 {
+			t.Fatal("another login was touched", err)
 		}
 	})
 

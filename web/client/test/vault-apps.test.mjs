@@ -4,6 +4,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { runnerImport } from 'vite'
 
+globalThis.window ??= {location: {search: ''}} // the cluster picker's API client reads its settings from it
 const options = {resolve:{alias:{'@':new URL('../src',import.meta.url).pathname}}}
 const {module:{vaultClient, appCreateAllowed, validAppDraft}} = await runnerImport('./src/pages/vault/client.ts', options)
 const {module:{AppLoginsPanel, OnceOnlyCredential}} = await runnerImport('./src/pages/vault/AppLoginsPanel.tsx', options)
@@ -60,6 +61,23 @@ test('rechecks eligibility and sends one scoped create containing only metadata;
   })
   assert.deepEqual(await client().createApp(rights,empty,paths,draft),credential)
   assert.deepEqual(methods,['GET','POST'])
+})
+
+test('a Kubernetes login names one account, returns no credential and is listed with its role and audience',async t=>{
+  const account={clusterId:'row-1',namespace:'shop',serviceAccount:'eso'}
+  const granted={...login,kubernetes:{...account,role:login.id,audience:`proxcloud-vault-${login.id}`,vaultNamespace:credential.namespace}}
+  const wanted={...draft,kubernetes:account}
+  for (const change of [{clusterId:''},{namespace:'../shop'},{namespace:'Shop'},{serviceAccount:''},{serviceAccount:'*'}]) assert.equal(validAppDraft({...draft,kubernetes:{...account,...change}},empty,paths),false)
+  let response=granted
+  const mock=t.mock.method(globalThis,'fetch',async(_u,o)=>{
+    if(o.method==='GET') return answer({logins:[],canCreateApp:true})
+    assert.deepEqual(JSON.parse(o.body),wanted); return answer(response)
+  })
+  assert.deepEqual(await client().createApp(rights,empty,paths,wanted),granted)
+  const other=change=>({...granted,kubernetes:{...granted.kubernetes,...change}})
+  for(response of [credential,login,{...granted,state:'blocked'},other({serviceAccount:'web'}),other({clusterId:'row-2'}),other({role:'f'.repeat(24)}),other({vaultNamespace:'root'})]) await assert.rejects(client().createApp(rights,empty,paths,wanted))
+  mock.mock.mockImplementation(async()=>answer({logins:[{...granted,kubernetes:{...granted.kubernetes,accountUid:'private'}},{...login,id:'8'.repeat(24)}],canCreateApp:true}))
+  assert.deepEqual((await client().apps(rights)).logins,[granted,{...login,id:'8'.repeat(24)}])
 })
 
 test('revoked proof or path/name conflict aborts issue before mutation', async t=>{
