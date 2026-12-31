@@ -83,6 +83,48 @@ func TestMediaCatalogDeleteFencesAllClaimsAndUncertainWrites(t *testing.T) {
 	}
 }
 
+func TestMediaCatalogDeleteNeedsImportJournal(t *testing.T) {
+	row := func() Row {
+		return Row{ID: "row", ServiceID: "site", State: Ready, Source: CatalogSource, CatalogReleaseID: "release", AcceptedBy: "operator", AcceptedAt: time.Now(),
+			CatalogProvenance: &CatalogProvenance{ReleaseID: "release"}, SHA256: strings.Repeat("a", 64), ClusterKey: "cluster", Node: "pve1", Size: 65536, Volume: "store:iso/pc-row-1.iso",
+			Attempts: []Attempt{{Name: "pc-row-1.iso", Node: "pve1", Storage: "store", Backing: "backing", Size: 65536, CTime: 1, StartedAt: time.Now(), Settled: true}}}
+	}
+	r := row()
+	for range 2 { // a retry resumes the removal
+		if err := r.BeginCatalogDelete(); err != nil || r.State != Deleting || r.CustomerReady() {
+			t.Fatalf("settled import not removable: %+v, %v", r, err)
+		}
+	}
+	for name, change := range map[string]func(*Row){
+		"legacy row":           func(r *Row) { r.Attempts = nil },
+		"no import admission":  func(r *Row) { r.CatalogReleaseID = "" },
+		"project file":         func(r *Row) { r.ProjectID = "project" },
+		"uncertain copy":       func(r *Row) { r.Attempts[0].Settled = false },
+		"staging not released": func(r *Row) { r.StagingBytes = 1 },
+		"other file":           func(r *Row) { r.Volume = "store:iso/vendor.iso" },
+		"other node":           func(r *Row) { r.Node = "pve2" },
+		"other size":           func(r *Row) { r.Size++ },
+		"unknown file time":    func(r *Row) { r.Attempts[0].CTime = 0 },
+		"still copying":        func(r *Row) { r.State = Checking },
+	} {
+		r := row()
+		change(&r)
+		if err := r.BeginCatalogDelete(); !errors.Is(err, ErrState) || r.State == Deleting {
+			t.Errorf("%s: removal began: %v", name, err)
+		}
+	}
+	for _, claim := range []func(*Row){
+		func(r *Row) { r.UsedBy = []string{"server"} },
+		func(r *Row) { r.PendingAttach = map[string]string{"server": "nonce"} },
+	} {
+		r := row()
+		claim(&r)
+		if err := r.BeginCatalogDelete(); !errors.Is(err, ErrInUse) || r.State != Ready {
+			t.Errorf("claimed import: %v", err)
+		}
+	}
+}
+
 func TestMediaCatalogOwnerScopeIsNotAWildcard(t *testing.T) {
 	for _, test := range []struct {
 		row   Row

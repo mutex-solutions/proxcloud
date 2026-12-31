@@ -730,6 +730,9 @@ func (h *Handler) removeMediaLocked(ctx context.Context, es *externalservice.Ext
 	if row.HasClaims() {
 		return media.ErrInUse
 	}
+	if projectID == "" {
+		return h.removeCatalogMediaLocked(ctx, es, row)
+	}
 	if row.Source == media.UploadSource && len(row.Attempts) == 0 {
 		return h.removeUnpushedUploadLocked(ctx, row)
 	}
@@ -757,34 +760,42 @@ func (h *Handler) removeMediaLocked(ctx context.Context, es *externalservice.Ext
 	if err != nil {
 		return err
 	}
-	if row.Volume != "" {
-		if len(row.Attempts) != 1 {
-			return media.ErrState
-		}
-		a := row.Attempts[0]
-		if a.Name != "pc-"+row.ID+"-1.iso" || row.Volume != a.Storage+":iso/"+a.Name {
-			return media.ErrState
-		}
-		file, err := mediaOnOriginalBacking(ctx, ps.C, row, a)
-		if err != nil || file != nil && (file.Size != a.Size || int64(file.CTime) != a.CTime || file.SHA256 != "" && !strings.EqualFold(file.SHA256, row.SHA256)) {
-			return media.ErrState
-		}
-		if file != nil {
-			if err := ps.C.MediaUnreferenced(ctx, a.Name); err != nil {
-				return media.ErrState
-			}
-			if err := ps.C.DeleteStorageVolume(ctx, a.Node, a.Storage, "iso/"+a.Name); err != nil {
-				return media.ErrState
-			}
-			if file, err = ps.C.MediaFile(ctx, a.Node, a.Storage, a.Name); err != nil || file != nil {
-				return media.ErrState
-			}
-		}
-		if _, err := h.mediaRepo.Edit(ctx, es.ID, projectID, id, func(r *media.Row) error { r.Volume = ""; return nil }); err != nil {
-			return err
-		}
+	if err := h.removeMediaCopy(ctx, ps.C, row); err != nil {
+		return err
 	}
 	return h.mediaRepo.Delete(ctx, es.ID, projectID, id)
+}
+
+// removeMediaCopy runs under the operation and provider locks after the row
+// enters Deleting. A retry after a successful DELETE observes the file absent.
+func (h *Handler) removeMediaCopy(ctx context.Context, c *pve.Client, row media.Row) error {
+	if row.Volume == "" {
+		return nil
+	}
+	if len(row.Attempts) != 1 {
+		return media.ErrState
+	}
+	a := row.Attempts[0]
+	if a.Name != "pc-"+row.ID+"-1.iso" || row.Volume != a.Storage+":iso/"+a.Name {
+		return media.ErrState
+	}
+	file, err := mediaOnOriginalBacking(ctx, c, row, a)
+	if err != nil || file != nil && (file.Size != a.Size || int64(file.CTime) != a.CTime || file.SHA256 != "" && !strings.EqualFold(file.SHA256, row.SHA256)) {
+		return media.ErrState
+	}
+	if file != nil {
+		if err := c.MediaUnreferenced(ctx, a.Name); err != nil {
+			return media.ErrState
+		}
+		if err := c.DeleteStorageVolume(ctx, a.Node, a.Storage, "iso/"+a.Name); err != nil {
+			return media.ErrState
+		}
+		if file, err = mediaOnOriginalBacking(ctx, c, row, a); err != nil || file != nil {
+			return media.ErrState
+		}
+	}
+	_, err = h.mediaRepo.Edit(ctx, row.ServiceID, row.ProjectID, row.ID, func(r *media.Row) error { r.Volume = ""; return nil })
+	return err
 }
 
 func (h *Handler) removeProjectMedia(ctx context.Context, es *externalservice.ExternalService, projectID string) error {

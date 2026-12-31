@@ -34,6 +34,7 @@ import { SNAT_SOURCES_HELP, type CloudProvider } from "./CloudProvidersPage"
 import { parseSNATSources } from "./parseSNATSources"
 import { CheckRows } from "@/pages/setup/common"
 import { type PVECheck } from "@/pages/setup/shared"
+import { ProviderISOCatalog } from "./ProviderISOCatalog"
 import { ProviderProjectsTab } from "./ProviderProjectsTab"
 import { S3UsagePreview } from "./S3UsagePreview"
 import { BlockVolumesCard, ClusterStorageCell, EnableBlockVolumesDialog, type ClusterStorage } from "./BlockVolumes"
@@ -2443,8 +2444,9 @@ export default function CloudProviderDetailPage() {
         <TabsContent value="connection" className="mt-4">
           <ConnectionTab key={id} id={id} provider={p} />
         </TabsContent>
-        <TabsContent value="storage" className="mt-4">
+        <TabsContent value="storage" className="mt-4 space-y-4">
           <StorageTab id={id} provider={p} />
+          <ProviderISOCatalog key={id} id={id} />
         </TabsContent>
         <TabsContent value="offers" className="mt-4">
           <OffersTab id={id} provider={p} />

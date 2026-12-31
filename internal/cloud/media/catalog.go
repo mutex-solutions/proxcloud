@@ -176,8 +176,8 @@ func (r *Repo) FindCatalogImport(ctx context.Context, service, release string) (
 // CatalogRemovalEligible is a journal-only indication. Removal must also
 // recheck the original site, storage backing, live inventory and VM references.
 func (r Row) CatalogRemovalEligible() bool {
-	if r.ProjectID != "" || r.Source != CatalogSource || r.CatalogReleaseID == "" || r.AcceptedBy == "" || r.AcceptedAt.IsZero() ||
-		r.HasClaims() || r.StagingBytes != 0 {
+	if r.ID == "" || r.ServiceID == "" || r.ProjectID != "" || r.Source != CatalogSource || r.CatalogReleaseID == "" ||
+		r.AcceptedBy == "" || r.AcceptedAt.IsZero() || r.HasClaims() || r.StagingBytes != 0 {
 		return false
 	}
 	if len(r.Attempts) == 0 {
@@ -195,25 +195,33 @@ func (r Row) CatalogRemovalEligible() bool {
 	if r.State == Failed {
 		return r.Size == 0 && r.Volume == "" && a.CTime == 0
 	}
-	return (r.State == Ready || r.State == Deleting) && a.Size == r.Size && a.CTime > 0 &&
+	return (r.State == Ready || r.State == Deleting) && r.Node == a.Node && a.Size == r.Size && a.CTime > 0 &&
 		(r.Volume == a.Storage+":iso/"+a.Name || r.State == Deleting && r.Volume == "")
 }
 
-// DeleteFailedCatalog removes only a settled journal. The caller must hold
-// the operation lock and, for a copy attempt, prove absence on its original backing.
-func (r *Repo) DeleteFailedCatalog(ctx context.Context, service, id string) error {
-	return r.col.DB().WithTx(ctx, func(ctx context.Context) error {
-		_, err := r.Edit(ctx, service, "", id, func(row *Row) error {
-			if row.State != Failed || !row.CatalogRemovalEligible() {
-				return ErrState
-			}
-			return nil
-		})
-		if err != nil {
-			return err
+// BeginCatalogDelete fences new claims while the provider copy is checked and removed.
+func (r *Row) BeginCatalogDelete() error {
+	if r.HasClaims() {
+		return ErrInUse
+	}
+	if (r.State != Ready && r.State != Deleting) || !r.CatalogRemovalEligible() {
+		return ErrState
+	}
+	r.State = Deleting
+	return nil
+}
+
+// DeleteCatalog removes the settled journal only after the caller, holding the
+// operation lock, has verified absence or removed the original provider copy.
+func (r *Repo) DeleteCatalog(ctx context.Context, service, id string) error {
+	return r.delete(ctx, service, "", id, func(row *Row) error {
+		if row.HasClaims() {
+			return ErrInUse
 		}
-		_, err = r.col.DeleteByID(ctx, id)
-		return err
+		if (row.State != Failed && row.State != Deleting) || row.Volume != "" || !row.CatalogRemovalEligible() {
+			return ErrState
+		}
+		return nil
 	})
 }
 

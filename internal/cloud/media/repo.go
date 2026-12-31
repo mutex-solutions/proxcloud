@@ -266,18 +266,22 @@ func (r *Repo) releaseClaims(ctx context.Context, service, project, server strin
 
 func (r *Repo) Delete(ctx context.Context, serviceID, owner, id string) error {
 	if owner == "" {
-		return ErrState // no trusted catalog storage receipt yet
+		return ErrState // the project path never deletes catalog rows
 	}
+	return r.delete(ctx, serviceID, owner, id, func(row *Row) error {
+		if row.HasClaims() {
+			return ErrInUse
+		}
+		if row.State != Deleting || row.InFlight() || row.StagingBytes != 0 || row.Volume != "" {
+			return fmt.Errorf("%w: files or reservations remain", ErrState)
+		}
+		return nil
+	})
+}
+
+func (r *Repo) delete(ctx context.Context, serviceID, owner, id string, check func(*Row) error) error {
 	return r.col.DB().WithTx(ctx, func(ctx context.Context) error {
-		row, err := r.Edit(ctx, serviceID, owner, id, func(row *Row) error {
-			if row.HasClaims() {
-				return ErrInUse
-			}
-			if row.State != Deleting || row.InFlight() || row.StagingBytes != 0 || row.Volume != "" {
-				return fmt.Errorf("%w: files or reservations remain", ErrState)
-			}
-			return nil
-		})
+		row, err := r.Edit(ctx, serviceID, owner, id, check)
 		if err != nil {
 			return err
 		}

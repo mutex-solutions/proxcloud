@@ -27,7 +27,7 @@ func (h *Handler) routeMediaCatalog(r chi.Router) {
 	r.Get("/service/{id}/media-catalog", h.listMediaCatalog)
 	r.Get("/service/{id}/media-catalog/releases", h.listMediaCatalogReleases)
 	r.Post("/service/{id}/media-catalog", h.importMediaCatalog)
-	r.Delete("/service/{id}/media-catalog/{mediaId}", h.removeFailedMediaCatalog)
+	r.Delete("/service/{id}/media-catalog/{mediaId}", h.removeMediaCatalog)
 	r.Put("/service/{id}/media-catalog/{mediaId}/licence", h.acknowledgeMediaCatalogLicence)
 }
 
@@ -161,7 +161,7 @@ func (h *Handler) importMediaCatalog(w http.ResponseWriter, r *http.Request) {
 	httpx.Raw(w, status, httpx.Response[catalogMediaView]{Data: &view})
 }
 
-func (h *Handler) removeFailedMediaCatalog(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) removeMediaCatalog(w http.ResponseWriter, r *http.Request) {
 	es := h.mediaRecoveryProvider(w, r)
 	if es == nil {
 		return
@@ -170,9 +170,9 @@ func (h *Handler) removeFailedMediaCatalog(w http.ResponseWriter, r *http.Reques
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Site media catalog unavailable")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 90*time.Second)
 	defer cancel()
-	if writeCatalogError(w, h.mediaRecovery.RemoveFailedCatalogMedia(ctx, es, chi.URLParam(r, "mediaId"))) {
+	if writeCatalogError(w, h.mediaRecovery.RemoveCatalogMedia(ctx, es, chi.URLParam(r, "mediaId"))) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -218,6 +218,8 @@ func writeCatalogError(w http.ResponseWriter, err error) bool {
 		err = httpx.NotFound("Catalog ISO not found")
 	case errors.Is(err, media.ErrCatalogUnverified):
 		err = httpx.NewError(conflict, conflict, "No approved release matches this catalog ISO")
+	case errors.Is(err, media.ErrInUse):
+		err = httpx.NewError(conflict, conflict, "The catalog ISO is in use or has an unconfirmed attachment")
 	case errors.Is(err, media.ErrState):
 		err = httpx.NewError(conflict, conflict, "The catalog ISO has an active or unverified storage operation")
 	}

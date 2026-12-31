@@ -67,7 +67,7 @@ func TestMediaCatalogOperatorViewAndRefusalsDoNotExposeClaims(t *testing.T) {
 	for _, test := range []struct {
 		err  error
 		code int
-	}{{media.ErrNotFound, 404}, {media.ErrCatalogUnverified, 409}, {media.ErrState, 409}} {
+	}{{media.ErrNotFound, 404}, {media.ErrCatalogUnverified, 409}, {media.ErrState, 409}, {media.ErrInUse, 409}} {
 		w := httptest.NewRecorder()
 		if !writeCatalogError(w, test.err) || w.Code != test.code || strings.Contains(w.Body.String(), "private-") {
 			t.Fatalf("err=%v result=%d %s", test.err, w.Code, w.Body.String())

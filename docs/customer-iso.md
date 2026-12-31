@@ -60,15 +60,25 @@ The site can import the approved **OPNsense 26.7 DVD for amd64**. The API downlo
 
 Enable the provider's server-media offer and URL imports, configure private ISO staging and a dedicated ISO store, and qualify a Proxmox node as for project URL imports. Catalog imports use that same staging budget and provider capacity, but no project's ISO quota. Review the licence for the exact artifact, including bundled software notices. Acknowledgement is separate from import; it records that the operator read the licence, not that the rights holder granted permission.
 
+In the admin console, open **System → Cloud providers**, select the Proxmox provider and open **Storage → Official ISO catalog**:
+
+1. Choose a reviewed release and select **Add the official ISO**. The list shows **Downloading** or **Checking** while the site works. The import continues if you leave the page.
+2. A finished import shows **Ready · Hidden from customers**. Follow the licence link, select **I have read the licence of this file**, then **Acknowledge licence**.
+3. The entry shows **Ready · Visible to customers** when the provider's server-media offer is on. While the offer is off it stays hidden.
+
+**Remove** appears only for an import that the portal made itself and no server uses. Removing hides the ISO from new servers at once. If Proxmox cannot confirm the deletion, the entry stays at **Removing** and the API retries every ten minutes; you can also select **Remove** again.
+
+The same steps through the API:
+
 | Method and path | Permission and result |
 |---|---|
 | `GET /api/v1/admin/service/{id}/media-catalog/releases` | `admin:service:read`. Lists approved release IDs, display names, licence revisions and links to the publisher's licence. |
 | `POST /api/v1/admin/service/{id}/media-catalog` | Signed-in operator with `admin:service:manage`; send `{"releaseId":"opnsense-26.7-dvd-amd64"}`. No URL, checksum or signature assertion is accepted. Returns `201` for a new ready row or `202` while a copy is being checked. Repeating the same release ID on that provider returns the original row (`200`), never another upload, even if the first response was lost. |
 | `GET /api/v1/admin/service/{id}/media-catalog` | `admin:service:read`. Lists site-owned rows, including hidden ones, with the operation state, `inUse`, and `removalEligible`. Eligibility is based on the recorded copy identity and is not proof that a live deletion is safe. No project or server claims, source URL, or storage/task identifiers are returned. |
 | `PUT /api/v1/admin/service/{id}/media-catalog/{mediaId}/licence` | Signed-in operator with `admin:service:manage`; send `{"acceptedLicence":true}`. Only a ready row with exact approved provenance can be acknowledged. Customers can choose it on that provider only after acknowledgement and while the offer is enabled. |
-| `DELETE /api/v1/admin/service/{id}/media-catalog/{mediaId}` | Signed-in operator with `admin:service:manage`. Clears a failed import after staging is released and no copy was attempted, or after confirming the settled copy is still absent on the original backing. The release can then be imported again. This does not delete a provider file or clear an uncertain copy. |
+| `DELETE /api/v1/admin/service/{id}/media-catalog/{mediaId}` | Signed-in operator with `admin:service:manage`. `204` after removing an unused import, so the release can be imported again. For a ready import, the API first checks that the cluster, storage backing, file name, size and creation time match its own import record, and that no project claims the ISO and no current or pending VM config refers to it. It then deletes that one file and the row. For a failed import it removes only the row, after staging is released and any settled copy is confirmed absent. `409` if the ISO is in use, a check fails, or the row has no import record. |
 
-Legacy catalog rows stay hidden and cannot acquire new claims. The portal does not automatically eject them. An exact, already-mounted and claimed disc can remain attached during normal boot or recovery if the provider, node and storage checks still pass. A legacy row or a digest match alone is not proof that the portal owns the storage object.
+Legacy catalog rows stay hidden and cannot acquire new claims. The portal does not automatically eject them. An exact, already-mounted and claimed disc can remain attached during normal boot or recovery if the provider, node and storage checks still pass. A legacy row or a digest match alone is not proof that the portal owns the storage object. Such rows cannot be removed in the portal; check the file on the store yourself.
 
 ## Install a server
 

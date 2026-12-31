@@ -43,10 +43,12 @@ func TestCatalogImportJournalAndAcknowledgement(t *testing.T) {
 	for _, mode := range []string{"ready", "lost response", "stopped absent", "interrupted stage"} {
 		t.Run(mode, func(t *testing.T) {
 			loseReply := mode == "lost response"
-			var stoppedAbsent, changedBacking atomic.Bool
+			var stoppedAbsent, changedBacking, changedFile atomic.Bool
+			var currentRef, pendingRef, loseRemovalReadback atomic.Bool
 			stoppedAbsent.Store(mode == "stopped absent")
 			serviceID := pgdoc.NewID()
-			var posts, stagedCount, arrivals atomic.Int32
+			var posts, deletes, stagedCount, arrivals atomic.Int32
+			ctime := time.Now().Unix() + 1
 			admit := make(chan struct{})
 			var filename atomic.Value
 			filename.Store("")
@@ -69,7 +71,34 @@ func TestCatalogImportJournalAndAcknowledgement(t *testing.T) {
 					fmt.Fprintf(w, `{"data":[{"filename":"pve-root-ca.pem","fingerprint":%q}]}`, ca)
 				case "/nodes/pve1/storage/" + store + "/content":
 					if name := filename.Load().(string); name != "" {
-						fmt.Fprintf(w, `{"data":[{"volid":%q,"content":"iso","size":%d,"ctime":%d}]}`, store+":iso/"+name, len(payload), time.Now().Unix())
+						stamp := ctime
+						if changedFile.Load() {
+							stamp++
+						}
+						fmt.Fprintf(w, `{"data":[{"volid":%q,"content":"iso","size":%d,"ctime":%d}]}`, store+":iso/"+name, len(payload), stamp)
+					} else if loseRemovalReadback.Swap(false) {
+						fmt.Fprint(w, `{"data":null}`)
+					} else {
+						fmt.Fprint(w, `{"data":[]}`)
+					}
+				case "/nodes/pve1/storage/" + store + "/content/iso/" + filename.Load().(string):
+					if r.Method != http.MethodDelete {
+						t.Errorf("unexpected storage method %s", r.Method)
+					}
+					deletes.Add(1)
+					filename.Store("")
+					fmt.Fprintf(w, `{"data":%q}`, task)
+				case "/cluster/resources":
+					fmt.Fprint(w, `{"data":[{"type":"qemu","node":"pve1","vmid":201}]}`)
+				case "/nodes/pve1/qemu/201/config":
+					if currentRef.Load() {
+						fmt.Fprintf(w, `{"data":{"ide0":%q}}`, store+":iso/"+filename.Load().(string)+",media=cdrom")
+					} else {
+						fmt.Fprint(w, `{"data":{"name":"server"}}`)
+					}
+				case "/nodes/pve1/qemu/201/pending":
+					if pendingRef.Load() {
+						fmt.Fprintf(w, `{"data":[{"key":"ide0","pending":%q}]}`, store+":iso/"+filename.Load().(string)+",media=cdrom")
 					} else {
 						fmt.Fprint(w, `{"data":[]}`)
 					}
@@ -138,6 +167,8 @@ func TestCatalogImportJournalAndAcknowledgement(t *testing.T) {
 			}
 			h := &Handler{esSvc: esSvc, cloud: cloud.NewRepo(db), mediaRepo: repo, mediaDir: dir, audit: audit.NewService(audit.NewRepo(db), nil),
 				pveFor: func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil }}
+			run, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
 			// The media package independently tests the fetch and verification.
 			// Substitute its output here to exercise the real journal and upload.
 			stage := func(ctx context.Context, id string, a media.URLStage) (media.Staged, *media.CatalogProvenance, func(context.Context) error, error) {
@@ -150,6 +181,9 @@ func TestCatalogImportJournalAndAcknowledgement(t *testing.T) {
 				case <-admit:
 				case <-ctx.Done():
 					return media.Staged{}, nil, nil, ctx.Err()
+				}
+				if mode == "ready" {
+					cancel() // the operator left the page; the import still completes
 				}
 				root, volume, err := media.UploadVolume(a.Dir)
 				if err != nil {
@@ -228,8 +262,6 @@ func TestCatalogImportJournalAndAcknowledgement(t *testing.T) {
 				err    error
 			}
 			results := make(chan result, 2)
-			run, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
 			if mode == "interrupted stage" {
 				arrivals.Store(1) // release the test admission barrier after one request
 				row, _, err := h.importCatalogMedia(run, es, releaseID, "operator", stage, qualify)
@@ -241,7 +273,7 @@ func TestCatalogImportJournalAndAcknowledgement(t *testing.T) {
 				if err != nil || !row.CatalogRemovalEligible() || row.State != media.Failed || len(row.Attempts) != 0 {
 					t.Fatalf("interrupted reservation not recovered: %+v %v", row, err)
 				}
-				if err := h.RemoveFailedCatalogMedia(ctx, es, row.ID); err != nil || posts.Load() != 0 {
+				if err := h.RemoveCatalogMedia(ctx, es, row.ID); err != nil || posts.Load() != 0 {
 					t.Fatalf("clean interrupted import: %v", err)
 				}
 				if _, err := repo.Get(ctx, serviceID, "", row.ID); !errors.Is(err, media.ErrNotFound) {
@@ -289,7 +321,7 @@ func TestCatalogImportJournalAndAcknowledgement(t *testing.T) {
 				if err := repo.UploadHold(ctx, serviceID); !errors.Is(err, media.ErrUploadHold) {
 					t.Fatalf("missing fence after lost response: %v", err)
 				}
-				if err := h.RemoveFailedCatalogMedia(ctx, es, row.ID); !errors.Is(err, media.ErrState) {
+				if err := h.RemoveCatalogMedia(ctx, es, row.ID); !errors.Is(err, media.ErrState) {
 					t.Fatalf("removed uncertain catalog attempt: %v", err)
 				}
 				a := row.Attempts[0]
@@ -304,16 +336,16 @@ func TestCatalogImportJournalAndAcknowledgement(t *testing.T) {
 			}
 			if mode == "stopped absent" {
 				changedBacking.Store(true)
-				if err := h.RemoveFailedCatalogMedia(ctx, es, row.ID); !errors.Is(err, media.ErrState) {
+				if err := h.RemoveCatalogMedia(ctx, es, row.ID); !errors.Is(err, media.ErrState) {
 					t.Fatalf("accepted absence on changed backing: %v", err)
 				}
 				changedBacking.Store(false)
 				filename.Store(row.Attempts[0].Name)
-				if err := h.RemoveFailedCatalogMedia(ctx, es, row.ID); !errors.Is(err, media.ErrState) {
+				if err := h.RemoveCatalogMedia(ctx, es, row.ID); !errors.Is(err, media.ErrState) {
 					t.Fatalf("removed journal after file appeared: %v", err)
 				}
 				filename.Store("")
-				if err := h.RemoveFailedCatalogMedia(ctx, es, row.ID); err != nil {
+				if err := h.RemoveCatalogMedia(ctx, es, row.ID); err != nil {
 					t.Fatalf("remove settled absent import: %v", err)
 				}
 				stoppedAbsent.Store(false)
@@ -333,6 +365,62 @@ func TestCatalogImportJournalAndAcknowledgement(t *testing.T) {
 			_, _ = ps.InstallNodes(ctx, "project", "", plan) // placement subsequently checks S6
 			if plan.Discs[0].Owner != "" || plan.Discs[0].Volume != row.Volume {
 				t.Fatalf("install selector did not bind the acknowledged catalog copy: %+v", plan.Discs)
+			}
+			if mode != "ready" {
+				return
+			}
+			legacy := row
+			legacy.ID, legacy.Attempts = pgdoc.NewID(), nil // even matching provenance does not establish ownership
+			if err := repo.Insert(ctx, &legacy); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.RemoveCatalogMedia(ctx, es, legacy.ID); !errors.Is(err, media.ErrState) {
+				t.Fatalf("legacy row removal: %v", err)
+			}
+			for _, server := range []string{"project-a-server", "project-b-server"} {
+				if err := repo.Claim(ctx, serviceID, "", row.ID, server, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := repo.ReleaseExcept(ctx, serviceID, "project-a", "project-a-server", nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.RemoveCatalogMedia(ctx, es, row.ID); !errors.Is(err, media.ErrInUse) || deletes.Load() != 0 {
+				t.Fatalf("removal with another project's claim: %v, deletes=%d", err, deletes.Load())
+			}
+			const last = "project-b-server"
+			if err := repo.AttachIntent(ctx, serviceID, "", row.ID, last, "nonce", true); err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.ReleaseExcept(ctx, serviceID, "project-b", last, nil); !errors.Is(err, media.ErrState) {
+				t.Fatalf("released an uncertain attachment: %v", err)
+			}
+			if err := repo.AttachIntent(ctx, serviceID, "", row.ID, last, "nonce", false); err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.ReleaseExcept(ctx, serviceID, "project-b", last, nil); err != nil {
+				t.Fatal(err)
+			}
+			for _, block := range []*atomic.Bool{&changedBacking, &changedFile, &currentRef, &pendingRef} {
+				block.Store(true)
+				if err := h.RemoveCatalogMedia(ctx, es, row.ID); !errors.Is(err, media.ErrState) || deletes.Load() != 0 {
+					t.Fatalf("removed without proving identity and no references: %v, deletes=%d", err, deletes.Load())
+				}
+				block.Store(false)
+			}
+			loseRemovalReadback.Store(true)
+			if err := h.RemoveCatalogMedia(ctx, es, row.ID); !errors.Is(err, media.ErrState) || deletes.Load() != 1 {
+				t.Fatalf("expected delete with lost readback: %v, deletes=%d", err, deletes.Load())
+			}
+			if remaining, err := repo.Get(ctx, serviceID, "", row.ID); err != nil || remaining.State != media.Deleting || remaining.Volume == "" {
+				t.Fatalf("removal did not keep recovery journal: %+v, %v", remaining, err)
+			}
+			h.recoverMedia(ctx, slog.Default(), "")
+			if _, err := repo.Get(ctx, serviceID, "", row.ID); !errors.Is(err, media.ErrNotFound) || deletes.Load() != 1 {
+				t.Fatalf("recovery failed or repeated provider delete: %v, deletes=%d", err, deletes.Load())
+			}
+			if err := h.RemoveCatalogMedia(ctx, es, row.ID); !errors.Is(err, media.ErrNotFound) || deletes.Load() != 1 {
+				t.Fatalf("removal replay: %v, deletes=%d", err, deletes.Load())
 			}
 		})
 	}

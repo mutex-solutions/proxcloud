@@ -43,6 +43,12 @@ func (h *Handler) importCatalogMedia(ctx context.Context, es *externalservice.Ex
 	if _, err := qualifiedNode(ctx, ps.C, es.PVEMediaSettings().Storage); err != nil {
 		return row, false, err
 	}
+	// The download outlasts a closed page or a gateway timeout, but not an API drain. The stage bounds its duration.
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	if h.mediaUploadLife != nil {
+		defer context.AfterFunc(h.mediaUploadLife, cancel)()
+	}
 	row = media.Row{ID: pgdoc.NewID(), ServiceID: es.ID, Name: release.Name, State: media.Fetching, Source: media.CatalogSource,
 		CatalogReleaseID: releaseID, AcceptedBy: actor, AcceptedAt: time.Now().UTC()}
 	stage := h.mediaURLStage(nil, es, &row)
@@ -67,28 +73,39 @@ func (h *Handler) importCatalogMedia(ctx context.Context, es *externalservice.Ex
 	return row, false, err
 }
 
-// RemoveFailedCatalogMedia forgets an importer-owned failure so the release
-// can be admitted again. It never issues a provider deletion.
-func (h *Handler) RemoveFailedCatalogMedia(ctx context.Context, es *externalservice.ExternalService, id string) error {
+// RemoveCatalogMedia is operator-only; the caller authorizes provider management.
+func (h *Handler) RemoveCatalogMedia(ctx context.Context, es *externalservice.ExternalService, id string) error {
 	return h.withMediaLock(ctx, id, func(ctx context.Context) error {
-		row, err := h.mediaRepo.Get(ctx, es.ID, "", id)
+		return h.removeMediaLocked(ctx, es, "", id)
+	})
+}
+
+func (h *Handler) removeCatalogMediaLocked(ctx context.Context, es *externalservice.ExternalService, row media.Row) error {
+	if !row.CatalogRemovalEligible() {
+		return media.ErrState
+	}
+	// Either no copy was attempted, or removal already recorded its absence.
+	if len(row.Attempts) == 0 || row.State == media.Deleting && row.Volume == "" {
+		return h.mediaRepo.DeleteCatalog(ctx, es.ID, row.ID)
+	}
+	ps, unlock, err := h.lockMediaRecovery(ctx, es)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if row.State == media.Failed {
+		file, err := mediaOnOriginalBacking(ctx, ps.C, row, row.Attempts[0])
+		if err != nil || file != nil {
+			return media.ErrState
+		}
+	} else {
+		row, err = h.mediaRepo.Edit(ctx, es.ID, "", row.ID, (*media.Row).BeginCatalogDelete)
 		if err != nil {
 			return err
 		}
-		if row.State != media.Failed || !row.CatalogRemovalEligible() {
-			return media.ErrState
+		if err := h.removeMediaCopy(ctx, ps.C, row); err != nil {
+			return err
 		}
-		if len(row.Attempts) != 0 {
-			ps, unlock, err := h.lockMediaRecovery(ctx, es)
-			if err != nil {
-				return err
-			}
-			defer unlock()
-			file, err := mediaOnOriginalBacking(ctx, ps.C, row, row.Attempts[0])
-			if err != nil || file != nil {
-				return media.ErrState
-			}
-		}
-		return h.mediaRepo.DeleteFailedCatalog(ctx, es.ID, id)
-	})
+	}
+	return h.mediaRepo.DeleteCatalog(ctx, es.ID, row.ID)
 }

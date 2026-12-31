@@ -16805,13 +16805,13 @@
   },
   "/api/v1/admin/service/{id}/media-catalog/{mediaId}": {
    "delete": {
-    "summary": "Clear a failed catalog import (signed-in operator, admin:service:manage)",
-    "description": "Removes only the row after staging is released and no copy was attempted or the settled copy is still absent on the original backing. Does not remove a file. The release can then be imported again.",
+    "summary": "Remove an imported catalog ISO (signed-in operator, admin:service:manage)",
+    "description": "For a ready import, deletes the exact file recorded by the importer after checking its cluster, storage backing, size and creation time, and that no project claims it and no VM config refers to it, then removes the row. For a failed import, removes only the row after staging is released and absence of any copy is confirmed. Legacy rows without an import record are refused. If the file is already gone, a repeated call finishes the row removal. The release can then be imported again.",
     "parameters": [
      {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
      {"name": "mediaId", "in": "path", "required": true, "schema": {"type": "string"}}
     ],
-    "responses": {"204": {"description": "Failed import cleared."}, "409": {"description": "The operation is still active or its absence could not be verified."}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"204": {"description": "Catalog import removed."}, "409": {"description": "The ISO is in use, has no import record, is still being copied, or its file or references could not be verified."}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/admin/service/{id}/media-catalog/{mediaId}/licence": {
