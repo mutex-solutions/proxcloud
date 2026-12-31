@@ -24,9 +24,11 @@ const (
 var WorkerResetScript string
 
 // DetachRequest: Force is for a machine that no longer answers. It skips the drain and the reset, never the fence.
+// ClusterLost, only with Force, is for a control plane that never answers again: nothing is read or deleted in the cluster.
 type DetachRequest struct {
 	EvidenceRef string `json:"evidence_ref"`
 	Force       bool   `json:"force"`
+	ClusterLost bool   `json:"cluster_lost,omitempty"`
 }
 
 type WorkerDetach struct {
@@ -60,10 +62,13 @@ func (s *Store) lockIntent(ctx context.Context, held WorkerIntent, f func(contex
 }
 
 // DetachWorker records that a bound machine leaves its cluster, whether it joined or not. The job does the work. A
-// second request can only add force, for a machine that died during the drain.
+// second request can only add force, for a machine that died during the drain, or that the cluster is lost.
 func (s *Store) DetachWorker(ctx context.Context, leaseID, requestID string, in DetachRequest, actor string) (out WorkerIntent, changed bool, err error) {
 	if !validID(in.EvidenceRef) || actor == "" {
 		return out, false, ErrInvalid
+	}
+	if in.ClusterLost && !in.Force {
+		return out, false, fmt.Errorf("%w: cluster_lost needs force", ErrInvalid)
 	}
 	held, err := s.WorkerIntent(ctx, leaseID, requestID) // its lease and project never change
 	if err != nil {
@@ -83,6 +88,7 @@ func (s *Store) DetachWorker(ctx context.Context, leaseID, requestID string, in 
 		case now.State == WorkerJoining || now.State == WorkerActive:
 		case now.State == WorkerLeaving && now.Detach == nil: // a join that may have given access ended here
 		case now.State == WorkerLeaving && in.Force && now.Detach.Step != DetachFence:
+		case now.State == WorkerLeaving && in.ClusterLost && !now.Detach.ClusterLost:
 		default:
 			return fmt.Errorf("%w: the detach is past the drain, or was requested with other evidence", ErrConflict)
 		}
@@ -109,7 +115,8 @@ WHERE id=$1 AND state='leaving' AND detach->>'step'=$2 AND node_uid IN ('',$3)`,
 	return err
 }
 
-// ReleaseWorker frees the lease and the cluster once. The caller has read back that no Node and no rule is left.
+// ReleaseWorker frees the lease and the cluster once. The caller has read back that no rule is left, and no Node unless
+// the cluster is lost.
 func (s *Store) ReleaseWorker(ctx context.Context, held WorkerIntent) error {
 	return s.lockIntent(ctx, held, func(ctx context.Context, tx pgx.Tx, l Lease, now WorkerIntent) error {
 		if now.State == WorkerReleased {

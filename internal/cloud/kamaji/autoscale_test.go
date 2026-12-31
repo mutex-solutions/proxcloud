@@ -440,6 +440,51 @@ func TestPauseAutoscalers(t *testing.T) {
 	}
 }
 
+// A physical worker's hold lets a suspension pause the autoscaler and start it again, and nothing else of that write.
+func TestPauseUnderAWorkerHold(t *testing.T) {
+	ctx := t.Context()
+	wait, poll := pauseWait, pausePoll
+	pauseWait, pausePoll = 40*time.Millisecond, 5*time.Millisecond
+	defer func() { pauseWait, pausePoll = wait, poll }()
+	// The shares of the maximum are above what runs: without the hold a pass lowers them.
+	api, svc := asService(asApp(map[string]any{"enabled": true}, time.Now(), asGroup("pve1=1,pve2=2", 1, 2,
+		map[string]int{"pve1": 1}, map[string]int{"pve1": 2, "pve2": 2})), asMD("pve1", 1, 1), asMD("pve2", 1, 1))
+	api.onApply = func(map[string]any) { api.synced = true }
+	held := errors.New("held")
+	svc.WorkerChangeGuard = func(context.Context, string, string, string, string) error { return held }
+	other := true
+	svc.WorkerPauseGuard = func(_ context.Context, service, project, id, _ string) error {
+		if service != "svc-1" || project != asProject || id != asID {
+			t.Error("unrelated guard")
+		}
+		if other {
+			return held
+		}
+		return nil
+	}
+	if err := svc.PauseAutoscalers(ctx, asProject); err == nil || api.writes != 0 {
+		t.Fatalf("a hold of another cluster identity: %v, %d writes", err, api.writes)
+	}
+	other = false
+	groups := jsonCopy(api.values())["nodeGroups"]
+	if err := svc.PauseAutoscalers(ctx, asProject); err != nil || dig(api.values(), "autoscaler", "paused") != true {
+		t.Fatalf("%v, autoscaler %v", err, dig(api.values(), "autoscaler"))
+	}
+	svc.ProjectEnabled = func(context.Context, string) (bool, error) { return true, nil }
+	dig(api.apps["argocd/"+asID], "metadata", "annotations").(map[string]any)[AnnotationChangedAt] = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	for range 2 {
+		if _, err := svc.SyncProvider("r1", asProject).List(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if dig(api.values(), "autoscaler", "paused") != false || api.writes != 2 || !reflect.DeepEqual(jsonCopy(api.values())["nodeGroups"], groups) {
+		t.Fatalf("after the resume: %v in %d writes", api.values(), api.writes)
+	}
+	if err := svc.PatchClusterValues(ctx, asID, func(map[string]any) error { return nil }); !errors.Is(err, held) {
+		t.Fatal("an ordinary change passed", err)
+	}
+}
+
 // A group that autoscales is settled at what its MachineDeployments ask for, whatever its minimum.
 func TestAutoscaledGroupSettlesAtItsLiveSize(t *testing.T) {
 	c := func(autoscale bool) map[string]any {

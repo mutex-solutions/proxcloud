@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -167,6 +168,12 @@ func (d *metalDetach) advance(ctx context.Context) error {
 	if err := d.fence(ctx); err != nil {
 		return err
 	}
+	if d.hold.Detach.ClusterLost { // the block of the fence stays: nothing has shown that the machine's access ended
+		if err := d.takePlacement(ctx); err != nil {
+			return err
+		}
+		return d.store.ReleaseWorker(ctx, d.hold)
+	}
 	if err := connect(); err != nil {
 		return err
 	}
@@ -179,12 +186,8 @@ func (d *metalDetach) advance(ctx context.Context) error {
 			return err
 		}
 	}
-	applied, err := d.unplace(ctx)
-	if err != nil {
+	if err := d.takePlacement(ctx); err != nil {
 		return err
-	}
-	if !applied {
-		return detachWait("ArgoCD is applying the cluster without the machine's placement")
 	}
 	// The chart no longer has the policies, but nothing takes them out of the cluster.
 	for _, kind := range []string{"validatingadmissionpolicybindings", "validatingadmissionpolicies"} {
@@ -201,6 +204,18 @@ func (d *metalDetach) advance(ctx context.Context) error {
 		return detachWait("Node %s is still in the cluster", d.hold.NodeName)
 	}
 	return d.store.ReleaseWorker(ctx, d.hold)
+}
+
+// takePlacement ends without error once ArgoCD has applied the cluster without the machine.
+func (d *metalDetach) takePlacement(ctx context.Context) error {
+	applied, err := d.unplace(ctx)
+	if d.hold.Detach.ClusterLost && errors.Is(err, kamaji.ErrNoCluster) {
+		return nil // its Application is gone, too
+	}
+	if err == nil && !applied {
+		err = detachWait("ArgoCD is applying the cluster without the machine's placement")
+	}
+	return err
 }
 
 // node is the machine's Node, or nil when the cluster has none, as when it never joined. A Node whose UID was never

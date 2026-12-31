@@ -1,6 +1,7 @@
 package metal_test
 
 import (
+	"errors"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -103,6 +104,21 @@ func TestDetachWorker(t *testing.T) {
 		t.Fatal("a pass from before the force went back", err)
 	}
 	blocked("192.0.2.5")
+	lost := func(force bool) (metal.WorkerIntent, bool, error) {
+		return s.DetachWorker(ctx, l.ID, "w", metal.DetachRequest{EvidenceRef: "OPS-9", Force: force, ClusterLost: true}, "operator")
+	}
+	if _, _, err := lost(false); !errors.Is(err, metal.ErrInvalid) {
+		t.Fatal("a lost cluster cannot be drained", err)
+	}
+	if out, changed, err := lost(true); err != nil || !changed || !out.Detach.ClusterLost || out.Detach.Step != metal.DetachFence {
+		t.Fatalf("the cluster is lost during the fence: %+v %t %v", out, changed, err)
+	}
+	if _, changed, err := lost(true); err != nil || changed {
+		t.Fatal("a repeat", changed, err)
+	}
+	if _, _, err := detach("OPS-10", true); !workerConflict(err) || !read().Detach.ClusterLost {
+		t.Fatal("a later request took it back", err)
+	}
 	for range 2 {
 		if err := s.ReleaseWorker(ctx, read()); err != nil {
 			t.Fatal(err)
@@ -111,8 +127,8 @@ func TestDetachWorker(t *testing.T) {
 	if left, err := s.LeavingWorkers(ctx); err != nil || len(left) != 0 {
 		t.Fatal(left, err)
 	}
-	if now, err := s.Lease(ctx, l.ID); err != nil || now.Revision != 9 {
-		t.Fatal("bind, detach, force and release are one revision each:", now.Revision, err)
+	if now, err := s.Lease(ctx, l.ID); err != nil || now.Revision != 10 {
+		t.Fatal("bind, detach, force, lost and release are one revision each:", now.Revision, err)
 	}
 	if err := s.GuardWorkerRelease(ctx, "k8s", "p", "c", "app"); err != nil {
 		t.Fatal("the cluster stays held", err)
@@ -130,10 +146,10 @@ func TestDetachWorker(t *testing.T) {
 	blocked("192.0.2.5")
 
 	// The same cluster again: its block goes with the binding, not with the hold.
-	in.Revision, in.RequestID = 9, "w2"
+	in.Revision, in.RequestID = 10, "w2"
 	hold = recordWorker(t, ctx, s, l, in, c)
 	blocked("192.0.2.5")
-	if _, err := s.BeginWorkerBinding(ctx, hold, c, 10, netip.MustParseAddr("192.0.2.5"), "operator"); err != nil {
+	if _, err := s.BeginWorkerBinding(ctx, hold, c, 11, netip.MustParseAddr("192.0.2.5"), "operator"); err != nil {
 		t.Fatal(err)
 	}
 	blocked()

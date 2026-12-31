@@ -1,9 +1,13 @@
+{{/* Cluster API applies these objects again only when their text changed, and a detach deletes them in the cluster. The
+intent makes the text of every binding a new one, also of the same machine. */}}
 {{- define "pkc.metalWorkerAdmission" -}}
 {{- $node := required "metalWorker.nodeName is required" .Values.metalWorker.nodeName -}}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   name: proxcloud-metal-node
+  annotations:
+    proxcloud.io/worker-intent: {{ required "metalWorker.intent is required" .Values.metalWorker.intent | quote }}
 spec:
   failurePolicy: Fail
   matchConstraints:

@@ -87,6 +87,22 @@ func TestChartGolden(t *testing.T) {
 	}
 }
 
+// The same machine bound again after a detach: only the data of the ConfigMap decides whether Cluster API applies it again.
+func TestMetalAdmissionChangesWithTheBinding(t *testing.T) {
+	data := func(values string) string {
+		_, rest, ok := strings.Cut(helmTemplate(t, "pc-c-abcd1234", "pc-p1", values), "\n  metal-worker.yaml: |\n")
+		text, _, end := strings.Cut(rest, "\n---\n# Source")
+		if !ok || !end {
+			t.Fatal("no admission policies in the render")
+		}
+		return text
+	}
+	first, second := data(metalGoldenValues), data(strings.Replace(metalGoldenValues, "intent1", "intent2", 1))
+	if first == second || strings.Replace(first, "intent1", "intent2", 1) != second {
+		t.Fatal("the text of a second binding is not new, or more than its intent changed")
+	}
+}
+
 const metalGoldenValues = `metalWorker: {intent: intent1, nodeName: metal-0123456789abcdef01234567, cidr: 10.100.0.9/32}
 kamajiControlPlane: {network: {loadBalancerSourceRanges: [198.51.100.0/24]}}
 proxmox: {rwx: {server: nfs.example.com, share: /rwx, storageClassName: rwx}}

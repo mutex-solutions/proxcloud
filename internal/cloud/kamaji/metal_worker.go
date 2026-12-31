@@ -22,6 +22,22 @@ func (s *Service) guardWorkerChange(ctx context.Context, id string, app map[stri
 	return s.WorkerChangeGuard(ctx, s.serviceID, digStr(app, "metadata", "labels", LabelProject), id, digStr(app, "metadata", "uid"))
 }
 
+// pauseGuard is the guard of a write that pauses the autoscaler or starts it again. held says that an open hold of a
+// physical worker let it through: nothing else may change then.
+func (s *Service) pauseGuard(held *bool) func(context.Context, string, map[string]any) error {
+	return func(ctx context.Context, id string, app map[string]any) error {
+		err := s.guardWorkerChange(ctx, id, app)
+		if err == nil || s.WorkerPauseGuard == nil {
+			return err
+		}
+		if err := s.WorkerPauseGuard(ctx, s.serviceID, digStr(app, "metadata", "labels", LabelProject), id, digStr(app, "metadata", "uid")); err != nil {
+			return err
+		}
+		*held = true
+		return nil
+	}
+}
+
 // Unlike the advisory preflight an intent belongs only to a directly
 // acknowledged registered incarnation. Do not promote a matching name or UID
 // from a list to independent proof of the management target.

@@ -588,6 +588,7 @@ func run() error {
 			ks.WorkerBindingGuard = metalStore.GuardWorkerBinding
 			ks.WorkerDetachGuard = metalStore.GuardWorkerDetach
 			ks.WorkerChartUpgradeGuard = metalStore.GuardWorkerChartUpgrade
+			ks.WorkerPauseGuard = metalStore.GuardWorkerPause
 			// An autoscaler a suspension paused runs again only for a project that is enabled by then.
 			ks.ProjectEnabled = func(ctx context.Context, projectID string) (bool, error) {
 				p, err := projectRepo.FindByID(ctx, projectID)

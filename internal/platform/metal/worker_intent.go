@@ -98,6 +98,14 @@ func (s *Store) GuardWorkerChartUpgrade(ctx context.Context, serviceID, projectI
 	return s.guardWorkerChange(ctx, serviceID, projectID, clusterID, appUID, "", WorkerPlanned)
 }
 
+// GuardWorkerPause lets the pause of the autoscaler by a suspension, and its end, pass every hold of this cluster: they
+// change neither the placement nor the most workers that the hold was checked against.
+func (s *Store) GuardWorkerPause(ctx context.Context, serviceID, projectID, clusterID, appUID string) error {
+	return s.guardWorkerChange(ctx, serviceID, projectID, clusterID, appUID, "", anyHeldWorker)
+}
+
+const anyHeldWorker WorkerState = "any" // for guardWorkerChange alone, never stored
+
 func (s *Store) guardWorkerChange(ctx context.Context, serviceID, projectID, clusterID, appUID, requestID string, allowed WorkerState) error {
 	if serviceID == "" || clusterID == "" {
 		return fmt.Errorf("%w: cluster identity unknown", ErrConflict)
@@ -105,7 +113,8 @@ func (s *Store) guardWorkerChange(ctx context.Context, serviceID, projectID, clu
 	var heldProject, heldUID, heldID string
 	var state WorkerState
 	err := s.db.Pool.QueryRow(ctx, `SELECT project_id,app_uid,id,state FROM metal_worker_intents WHERE service_id=$1 AND cluster_id=$2 AND cancelled IS NULL AND state <> 'released'`, serviceID, clusterID).Scan(&heldProject, &heldUID, &heldID, &state)
-	if err == nil && heldProject == projectID && appUID != "" && heldUID == appUID && state == allowed && (requestID == heldID || allowed == WorkerPlanned) {
+	if err == nil && heldProject == projectID && appUID != "" && heldUID == appUID &&
+		(allowed == anyHeldWorker || state == allowed && (requestID == heldID || allowed == WorkerPlanned)) {
 		return nil
 	}
 	if requestID != "" && errors.Is(err, pgx.ErrNoRows) {

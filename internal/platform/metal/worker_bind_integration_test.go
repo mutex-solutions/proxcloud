@@ -27,8 +27,9 @@ func TestWorkerBindingStates(t *testing.T) {
 	change := func() error { return s.GuardWorkerRelease(ctx, "k8s", "p", "c", "app") }
 	writer := func(request string) error { return s.GuardWorkerBinding(ctx, "k8s", "p", "c", "app", request) }
 	chart := func() error { return s.GuardWorkerChartUpgrade(ctx, "k8s", "p", "c", "app") }
-	if !conflict(change()) || !conflict(writer("w")) || chart() != nil {
-		t.Fatal("planning hold:", change(), writer("w"), chart())
+	pause := func(uid string) error { return s.GuardWorkerPause(ctx, "k8s", "p", "c", uid) }
+	if !conflict(change()) || !conflict(writer("w")) || chart() != nil || pause("app") != nil {
+		t.Fatal("planning hold:", change(), writer("w"), chart(), pause("app"))
 	}
 	if _, err := s.BoundWorker(ctx, "k8s", "c"); !errors.Is(err, metal.ErrNotFound) {
 		t.Fatal("a planning hold is a binding", err)
@@ -64,6 +65,9 @@ func TestWorkerBindingStates(t *testing.T) {
 		exec(`UPDATE metal_worker_intents SET state=$1`, state)
 		if !conflict(change()) || !conflict(chart()) || !conflict(writer("other")) || (writer("w") == nil) != (state == metal.WorkerJoining) {
 			t.Fatal(state, change(), chart(), writer("other"), writer("w"))
+		}
+		if pause("app") != nil || !conflict(pause("other")) || !conflict(pause("")) {
+			t.Fatal(state, "pause of the autoscaler:", pause("app"), pause("other"), pause(""))
 		}
 		if _, _, err := s.CancelWorkerIntent(ctx, l.ID, cancel, "operator"); !conflict(err) {
 			t.Fatal(state, "cancelled", err)

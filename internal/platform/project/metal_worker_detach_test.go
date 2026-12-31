@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 )
@@ -27,6 +28,9 @@ type detachWorld struct {
 	claims   []any
 	kubelet  bool // answers its summary
 	policies []string
+
+	lost bool  // the control plane does not answer
+	gone error // of the cluster's Application
 
 	fenced, unplaced, applied bool
 	released                  int
@@ -56,7 +60,7 @@ func (w *detachWorld) StepWorkerDetach(_ context.Context, held metal.WorkerInten
 }
 
 func (w *detachWorld) ReleaseWorker(context.Context, metal.WorkerIntent) error {
-	if w.node != nil || !w.fenced || !w.unplaced || len(w.policies) != 0 {
+	if !w.fenced || !w.unplaced || !w.hold.Detach.ClusterLost && (w.node != nil || len(w.policies) != 0) {
 		w.t.Error("released with something left")
 	}
 	w.released++
@@ -179,9 +183,17 @@ func newDetachWorld(t *testing.T, force bool) (*detachWorld, func() error) {
 			return nil
 		}
 		d := metalDetach{hold: w.hold, store: w,
-			tenant:  func(context.Context) (*kamajik8s.Client, error) { return tenant, w.did("tenant") },
-			fence:   func(context.Context) error { w.fenced = true; return w.did("fence") },
-			unplace: func(context.Context) (bool, error) { w.unplaced = true; return w.applied, w.did("unplace") },
+			tenant: func(context.Context) (*kamajik8s.Client, error) {
+				if w.lost {
+					return nil, errors.New("no answer")
+				}
+				return tenant, w.did("tenant")
+			},
+			fence: func(context.Context) error { w.fenced = true; return w.did("fence") },
+			unplace: func(context.Context) (bool, error) {
+				w.unplaced = true
+				return w.applied, errors.Join(w.gone, w.did("unplace"))
+			},
 		}
 		return d.run(t.Context())
 	}
@@ -277,6 +289,25 @@ func TestMetalDetachForced(t *testing.T) {
 	w.node = nil // the operator looked at it and removed it
 	if err := pass(); err != nil || w.released != 1 {
 		t.Fatal(err, w.log)
+	}
+}
+
+// The control plane never answers again. Force alone waits for it; with cluster_lost the fence and the placement are enough.
+func TestMetalDetachLostCluster(t *testing.T) {
+	for _, gone := range []error{nil, kamaji.ErrNoCluster} {
+		w, pass := newDetachWorld(t, true)
+		w.lost, w.gone = true, gone
+		if err := pass(); err != nil || !w.fenced || w.released != 0 || w.hold.Detach.WaitingFor == "" {
+			t.Fatal("force:", err, w.hold.Detach, w.log)
+		}
+		w.hold.Detach.ClusterLost, w.applied = true, gone != nil
+		if err := pass(); err != nil || (w.released == 1) != (gone != nil) {
+			t.Fatal("before ArgoCD applied it:", err, w.log)
+		}
+		w.applied = true
+		if err := pass(); err != nil || w.released != 1 || w.node == nil {
+			t.Fatal(err, w.log)
+		}
 	}
 }
 

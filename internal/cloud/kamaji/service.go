@@ -91,6 +91,7 @@ type Service struct {
 	WorkerBindingGuard      func(ctx context.Context, serviceID, projectID, clusterID, appUID, requestID string) error
 	WorkerDetachGuard       func(ctx context.Context, serviceID, projectID, clusterID, appUID, requestID string) error
 	WorkerChartUpgradeGuard func(ctx context.Context, serviceID, projectID, clusterID, appUID string) error
+	WorkerPauseGuard        func(ctx context.Context, serviceID, projectID, clusterID, appUID string) error // where WorkerChangeGuard refuses, for autoscaler.paused alone
 	LifecycleStore          LifecycleStore
 	ReleaseRegistered       func(context.Context, cloud.ClusterLifecycle) error
 	CheckRegistered         func(context.Context, cloud.ClusterLifecycle) error
@@ -993,7 +994,11 @@ func (s *Service) PatchClusterChartValues(ctx context.Context, clusterID string,
 // PatchClusterChartValuesWithWork gives mutate the Application lease's work context. Use it for placement reads and
 // writes that must stop when the lease is lost, not the outer request context.
 func (s *Service) PatchClusterChartValuesWithWork(ctx context.Context, clusterID string, mutate func(work context.Context, values map[string]any, chartVersion string) error) error {
-	return s.patchClusterApp(ctx, clusterID, func(work context.Context, app map[string]any) error {
+	return s.patchClusterValuesGuarded(ctx, clusterID, s.guardWorkerChange, mutate)
+}
+
+func (s *Service) patchClusterValuesGuarded(ctx context.Context, clusterID string, guard func(context.Context, string, map[string]any) error, mutate func(work context.Context, values map[string]any, chartVersion string) error) error {
+	return s.patchClusterAppGuarded(ctx, clusterID, guard, func(work context.Context, app map[string]any) error {
 		values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
 		if values == nil {
 			return fmt.Errorf("kamaji: cluster %s: application carries no values", clusterID)
@@ -1493,15 +1498,18 @@ func (s *Service) settleAutoscale(ctx context.Context, projectID, clusterID stri
 	}
 	defer release()
 	ctx = context.WithValue(ctx, heldApp{}, s.appLockName(clusterID))
-	unpaused := false
+	unpaused, held := false, false
 	// The objects before the values, as in pruneMachineDeployments.
 	if mds, err = s.api.ListMachineDeployments(ctx, NamespaceFor(projectID), labelClusterName+"="+clusterID); err == nil {
-		err = s.PatchClusterChartValues(ctx, clusterID, func(values map[string]any, _ string) error {
-			groups, changed := settledGroups(clusterID, values, mds)
-			if changed {
-				values["nodeGroups"] = groups
+		err = s.patchClusterValuesGuarded(ctx, clusterID, s.pauseGuard(&held), func(_ context.Context, values map[string]any, _ string) error {
+			changed := false
+			if !held { // of a cluster with a physical worker only the pause may end
+				var groups []any
+				if groups, changed = settledGroups(clusterID, values, mds); changed {
+					values["nodeGroups"] = groups
+				}
+				changed = SettleAnnouncers(values, readyNodes(clusterID, mds)) || changed
 			}
-			changed = SettleAnnouncers(values, readyNodes(clusterID, mds)) || changed
 			if paused && dig(values, "autoscaler", "paused") == true && s.unpausable(ctx, projectID, clusterID, mds) {
 				autoscalerBlock(values)["paused"] = false
 				changed, unpaused = true, true
@@ -1665,7 +1673,8 @@ func (s *Service) PauseAutoscalers(ctx context.Context, projectID string) error 
 	}
 	for deadline := time.Now().Add(pauseWait); ; {
 		unwritten = slices.DeleteFunc(unwritten, func(id string) bool {
-			failed[id] = s.PatchClusterValues(ctx, id, func(values map[string]any) error {
+			var held bool
+			failed[id] = s.patchClusterValuesGuarded(ctx, id, s.pauseGuard(&held), func(_ context.Context, values map[string]any, _ string) error {
 				autoscalerBlock(values)["paused"] = true
 				return nil
 			})
