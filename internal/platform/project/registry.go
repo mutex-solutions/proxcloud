@@ -38,12 +38,14 @@ import (
 )
 
 const (
-	registryReadTimeout   = 30 * time.Second
-	registryPingTimeout   = 3 * time.Second
-	registryDeleteTimeout = time.Minute // it keeps one of the process's few lock connections
-	registryLockWait      = 15 * time.Second
-	registryAtOnce        = 8   // requests of one call that are open to the registry
-	registryMaxParts      = 100 // images below one index that are read, at any depth
+	registryReadTimeout    = 30 * time.Second
+	registryPingTimeout    = 3 * time.Second
+	registryDeleteTimeout  = time.Minute      // it keeps one of the process's few lock connections
+	registryCleanupTimeout = 10 * time.Second // bound one candidate, not the whole queue
+	registryCleanupBatch   = 128
+	registryLockWait       = 15 * time.Second
+	registryAtOnce         = 8   // requests of one call that are open to the registry
+	registryMaxParts       = 100 // images below one index that are read, at any depth
 	// registryDrain is how long after a project left ENABLED a push can still end: a pass from just before holds that long,
 	// and the minute is for the clocks and for a manifest on its way.
 	registryDrain = registry.PassLifetime + time.Minute
@@ -287,6 +289,7 @@ func (h *Handler) SyncRegistryUsage(ctx context.Context) {
 		}
 	}
 	h.releasePins(ctx) // also those of a registry whose provider is gone
+	h.retireFunctionBuildTags(ctx)
 	h.syncRegistryActivity(ctx, services)
 	h.finishMirrorRemovals(ctx, services)
 }
@@ -920,12 +923,13 @@ func (h *Handler) deleteRegistryTag(ctx context.Context, es *externalservice.Ext
 // registryCleanup is an image to delete because its last tag went. It is written before the tag goes: without a tag nothing
 // in the registry tells which image that was.
 type registryCleanup struct {
-	ID         string    `json:"id"` // <provider>/<repository>@<digest>
-	ProjectID  string    `json:"projectId"`
-	ServiceID  string    `json:"serviceId"`
-	Repository string    `json:"repository"`
-	Digests    []string  `json:"digests"` // registryImage.digests
-	CreatedAt  time.Time `json:"createdAt"`
+	ID                   string    `json:"id"` // <provider>/<repository>@<digest>
+	ProjectID            string    `json:"projectId"`
+	ServiceID            string    `json:"serviceId"`
+	Repository           string    `json:"repository"`
+	Digests              []string  `json:"digests"` // registryImage.digests
+	CreatedAt            time.Time `json:"createdAt"`
+	FunctionRegistryHost string    `json:"functionRegistryHost,omitempty"` // set only for build-owned images
 }
 
 func (h *Handler) registryCleanups() *pgdoc.Store { return h.cloud.DB().C("registry_cleanups") }
@@ -977,28 +981,56 @@ func (o *ociRegistry) removeImage(ctx context.Context, repo, digest string) (gon
 	return err == nil, err
 }
 
-// finishRegistryCleanups goes on with the deletes that failed on this registry.
+// Give both queues a share of the sweep. Older replicas only read the
+// ordinary queue and cannot discard build candidates when they see a pin.
 func (h *Handler) finishRegistryCleanups(ctx context.Context, es *externalservice.ExternalService) error {
-	ctx, cancel := context.WithTimeout(ctx, registryDeleteTimeout)
+	return errors.Join(h.sweepRegistryCleanups(ctx, es, h.registryCleanups()),
+		h.sweepRegistryCleanups(ctx, es, h.functionBuildCleanups()))
+}
+
+func (h *Handler) sweepRegistryCleanups(ctx context.Context, es *externalservice.ExternalService, queue *pgdoc.Store) error {
+	ctx, cancel := context.WithTimeout(ctx, registryDeleteTimeout/2)
 	defer cancel()
 	var left []registryCleanup
-	if err := h.registryCleanups().Find(ctx, pgdoc.M{"serviceId": es.ID}, &left); err != nil {
+	if err := queue.Find(ctx, pgdoc.M{"serviceId": es.ID}, &left, pgdoc.Limit(registryCleanupBatch),
+		pgdoc.Sort(pgdoc.SortKey{Field: "lastChecked", Kind: pgdoc.KNum, NullsFirst: true}, pgdoc.Asc("_id"))); err != nil {
 		return err
 	}
 	var errs []error
 	for i := range left {
+		if ctx.Err() != nil {
+			break
+		}
+		// Rotate even on a timeout or a busy project lock. This must commit
+		// before any network work and survive API restarts.
+		found, err := queue.SetByID(ctx, left[i].ID, pgdoc.M{"lastChecked": time.Now().UnixMilli()}, nil)
+		if err != nil {
+			return errors.Join(append(errs, err)...)
+		}
+		if !found {
+			continue
+		}
 		reg, cfg, err := h.registryClient(es, registryAccess(left[i].Repository, "pull", "delete"))
 		if err != nil {
-			return err
+			return errors.Join(append(errs, err)...)
 		}
-		errs = append(errs, h.withRegistryLock(ctx, left[i].ProjectID, func() error {
+		item, stop := context.WithTimeout(ctx, registryCleanupTimeout)
+		err = h.withRegistryLock(item, left[i].ProjectID, func() error {
 			var c registryCleanup // the delete that wrote it may have ended meanwhile
-			found, err := h.registryCleanups().Get(ctx, left[i].ID, &c)
-			if err == nil && found {
-				_, err = h.cleanRegistryImage(ctx, reg, cfg.Host, &c)
+			found, err := queue.Get(item, left[i].ID, &c)
+			if err != nil || !found {
+				return err
 			}
+			if queue.Name() == registry.FunctionBuildCleanups {
+				return h.cleanFunctionBuildImage(item, reg, es, cfg.Host, &c)
+			}
+			_, err = h.cleanRegistryImage(item, reg, cfg.Host, &c)
 			return err
-		}))
+		})
+		stop()
+		if err != nil {
+			errs = append(errs, err)
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -1021,6 +1053,7 @@ func (h *Handler) teardownRegistry(ctx context.Context, p *Project, rows []cloud
 			return fmt.Errorf("tokens: %w", err)
 		}
 	}
+	queues := []*pgdoc.Store{h.registryCleanups(), h.functionBuildCleanups()}
 	attached := false
 	for _, id := range p.ServiceIDs() {
 		es, err := h.esSvc.Get(ctx, id)
@@ -1043,18 +1076,23 @@ func (h *Handler) teardownRegistry(ctx context.Context, p *Project, rows []cloud
 				return err
 			}
 		}
-		var left []registryCleanup // images that lost their tag already, so the lists above do not name them
-		if err := h.registryCleanups().Find(ctx, pgdoc.M{"projectId": p.ID, "serviceId": es.ID}, &left); err != nil {
-			return err
-		}
-		for _, c := range left {
-			reg, _, err := h.registryClient(es, registryAccess(c.Repository, "delete"))
-			if err != nil {
+		for _, queue := range queues {
+			var left []registryCleanup // images that lost their tag already, so the lists above do not name them
+			if err := queue.Find(ctx, pgdoc.M{"projectId": p.ID, "serviceId": es.ID}, &left); err != nil {
 				return err
 			}
-			for _, digest := range c.Digests {
-				if _, err := reg.removeImage(ctx, c.Repository, digest); err != nil {
+			for _, c := range left {
+				reg, cfg, err := h.registryClient(es, registryAccess(c.Repository, "delete"))
+				if err != nil {
 					return err
+				}
+				if queue.Name() == registry.FunctionBuildCleanups && c.functionBuildScope(es, cfg.Host) == "" {
+					continue // not a candidate for this registry
+				}
+				for _, digest := range c.Digests {
+					if _, err := reg.removeImage(ctx, c.Repository, digest); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -1062,8 +1100,10 @@ func (h *Handler) teardownRegistry(ctx context.Context, p *Project, rows []cloud
 	if attached && draining {
 		return errRegistryDraining
 	}
-	if _, err := h.registryCleanups().DeleteMany(ctx, pgdoc.M{"projectId": p.ID}); err != nil {
-		return err
+	for _, queue := range queues {
+		if _, err := queue.DeleteMany(ctx, pgdoc.M{"projectId": p.ID}); err != nil {
+			return err
+		}
 	}
 	now := time.Now().UTC()
 	for i := range rows {

@@ -33,18 +33,20 @@ type buildView struct {
 }
 type buildRecord struct {
 	buildView
-	FunctionID     string         `json:"functionId"`
-	ProjectID      string         `json:"projectId"`
-	ServiceID      string         `json:"serviceId"`
-	Region         string         `json:"region"`
-	Revision       string         `json:"revision"`
-	RegistryID     string         `json:"registryId,omitempty"`
-	RegistryHost   string         `json:"registryHost,omitempty"`
-	Attempts       []buildAttempt `json:"attempts,omitempty"`
-	OpenAttempt    string         `json:"openAttempt,omitempty"`
-	LastAttempt    *time.Time     `json:"lastAttempt,omitempty"`
-	CheckedAt      int64          `json:"checkedAt"`
-	CleanupPending bool           `json:"cleanupPending,omitempty"`
+	FunctionID         string         `json:"functionId"`
+	ProjectID          string         `json:"projectId"`
+	ServiceID          string         `json:"serviceId"`
+	Region             string         `json:"region"`
+	Revision           string         `json:"revision"`
+	RegistryID         string         `json:"registryId,omitempty"`
+	RegistryHost       string         `json:"registryHost,omitempty"`
+	Attempts           []buildAttempt `json:"attempts,omitempty"`
+	OpenAttempt        string         `json:"openAttempt,omitempty"`
+	LastAttempt        *time.Time     `json:"lastAttempt,omitempty"`
+	CheckedAt          int64          `json:"checkedAt"`
+	CleanupPending     bool           `json:"cleanupPending,omitempty"`
+	AttemptTagsRetired bool           `json:"attemptTagsRetired,omitempty"`
+	AttemptTagCheck    int64          `json:"attemptTagCheck,omitempty"`
 }
 
 func (h *Handler) buildStore() *pgdoc.Store { return h.fns.DB().C("function_builds") }

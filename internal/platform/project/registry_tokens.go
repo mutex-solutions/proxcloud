@@ -139,6 +139,18 @@ func (h *Handler) newRegistryToken(ctx context.Context, t *registryToken) (strin
 				return err
 			}
 		}
+		if t.Kind == registry.KindBuild && strings.HasPrefix(t.Repository, t.ProjectID+"/"+registry.FunctionsPath) {
+			// Serialize issuance with saveAttempt's closure and revocation.
+			var b buildRecord
+			_, found, err := h.buildStore().FindOneForUpdate(ctx, pgdoc.M{"projectId": t.ProjectID, "openAttempt": t.RefID}, &b)
+			if err != nil {
+				return err
+			}
+			if !found || b.activeAttempt() == nil || b.State != functionBuildBuilding || b.RegistryID != t.RegistryID ||
+				b.repository() != t.Repository || t.Tag != functionBuildTag(t.RefID) {
+				return errBuildDeferred
+			}
+		}
 		if t.Kind == registry.KindCluster {
 			_, found, err := h.regTokens.DB().C("cloudResource").FindOneForUpdate(ctx, registryTokenCluster(t), &cloud.CloudResource{})
 			if err != nil {

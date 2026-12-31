@@ -191,7 +191,7 @@ func (h *Handler) ensurePin(ctx context.Context, dep *functionDeployment) error 
 
 // unpin takes the deployment's tag away, and then under the same lock what names it: the record of a forgotten deployment,
 // the registry in the record of a failed one, which stays in the list. A tag, an image or a registry that is gone is a
-// success. The image goes with the registry's clean-up when nothing else names it.
+// success. Function-build images enter the digest cleanup queue; other images go with the registry's own cleanup.
 func (h *Handler) unpin(ctx context.Context, dep *functionDeployment) error {
 	ctx, cancel := context.WithTimeout(ctx, registryPinTimeout)
 	defer cancel()
@@ -206,13 +206,19 @@ func (h *Handler) unpin(ctx context.Context, dep *functionDeployment) error {
 	return h.withRegistryLock(ctx, dep.ProjectID, func() error {
 		if !gone {
 			_, path, _ := strings.Cut(dep.Image, "/")
-			repo, _, _ := strings.Cut(path, "@")
+			repo, digest, _ := strings.Cut(path, "@")
 			repo, _, _ = strings.Cut(repo, ":")
-			reg, _, err := h.registryClient(es, registryAccess(repo, "delete"))
-			if err == nil {
-				err = reg.remove(ctx, repo, pinTag(dep))
-			}
+			reg, cfg, err := h.registryClient(es, registryAccess(repo, "delete"))
 			if err != nil {
+				return err
+			}
+			if n, ok := registryReference(cfg.Host, dep.Image); ok && n.repository == repo && digestRe.MatchString(digest) &&
+				es.OwningInstallation() != "" && functionBuildRepository(dep.ProjectID, repo) != "" {
+				if err := h.queueFunctionBuildImage(ctx, dep.ProjectID, dep.RegistryID, cfg.Host, repo, digest); err != nil {
+					return err
+				}
+			}
+			if err := reg.remove(ctx, repo, pinTag(dep)); err != nil {
 				return err
 			}
 		}

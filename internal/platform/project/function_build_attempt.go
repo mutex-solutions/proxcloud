@@ -47,6 +47,8 @@ func (h *Handler) buildOffer(ctx context.Context, job FunctionBuildJob) (enabled
 type buildAttempt struct {
 	ID              string     `json:"id"`
 	DispatchedAt    time.Time  `json:"dispatchedAt"`
+	RegistryID      string     `json:"registryId,omitempty"`
+	RegistryHost    string     `json:"registryHost,omitempty"`
 	PodUID          string     `json:"podUid,omitempty"`
 	RunningSince    *time.Time `json:"runningSince,omitempty"`
 	LastSeen        *time.Time `json:"lastSeen,omitempty"`
@@ -70,12 +72,14 @@ func (b *buildRecord) activeAttempt() *buildAttempt {
 	}
 	return a
 }
+func functionBuildTag(attemptID string) string { return "proxcloud-b-" + attemptID }
+
 func (b *buildRecord) job() FunctionBuildJob {
 	j := FunctionBuildJob{ProjectID: b.ProjectID, ServiceID: b.ServiceID, FunctionID: b.FunctionID, BuildID: b.ID, RegistryID: b.RegistryID, Commit: b.Commit, RootDir: b.RootDir, Dockerfile: b.Dockerfile}
 	if len(b.Attempts) != 0 {
 		a := &b.Attempts[len(b.Attempts)-1]
 		j.AttemptID, j.PodUID, j.DispatchedAt = a.ID, a.PodUID, a.DispatchedAt
-		j.Destination = b.RegistryHost + "/" + b.repository() + ":proxcloud-b-" + a.ID
+		j.Destination = b.RegistryHost + "/" + b.repository() + ":" + functionBuildTag(a.ID)
 	}
 	return j
 }

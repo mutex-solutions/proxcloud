@@ -52,8 +52,7 @@ const (
 	manifestRoom = 64 << 20 // bodies being read, queued or sent, across all projects
 	pinRoom      = 16 << 20 // keep room for the portal even when customers fill theirs
 
-	tokenWait  = 15 * time.Second // for a place among the token requests, and then for the portal
-	uploadWait = 10 * time.Minute // for the first walk and a place among the project's writes
+	tokenWait = 15 * time.Second // for a place among the token requests, and then for the portal
 )
 
 // stall is how long a client may neither send nor take a byte before its connection ends.
@@ -274,7 +273,7 @@ func (f *Front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), uploadWait)
+	ctx, cancel := context.WithTimeout(r.Context(), registry.WritePhaseTimeout)
 	defer cancel()
 	if rt.kind == "manifests" {
 		if rt.action == "delete" && !portal {
@@ -578,7 +577,7 @@ func (f *Front) writeManifest(ctx context.Context, w http.ResponseWriter, r *htt
 	}
 	// A client can leave after Zot has the body. Wait for the write's
 	// answer (and note it) before letting another writer in.
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), uploadWait)
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), registry.WritePhaseTimeout)
 	defer cancel()
 	if m != nil {
 		writeCtx = httptrace.WithClientTrace(writeCtx, &httptrace.ClientTrace{

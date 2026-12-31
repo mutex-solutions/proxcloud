@@ -53,6 +53,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
@@ -1666,8 +1667,10 @@ func (h *Handler) PlatformDataGone(ctx context.Context, installationID string, a
 }
 
 func (h *Handler) endPlatformRows(ctx context.Context, installationID, id string, at time.Time) error {
-	if err := h.forgetOf(ctx, "registry_cleanups", id); err != nil {
-		return err
+	for _, collection := range []string{"registry_cleanups", registry.FunctionBuildCleanups} {
+		if err := h.forgetOf(ctx, collection, id); err != nil {
+			return err
+		}
 	}
 	n, err := cloud.NewRepo(h.repo.db).EndRows(ctx, pgdoc.M{"serviceId": id}, at)
 	if err == nil {

@@ -22,6 +22,14 @@ const Issuer = "proxcloud"
 // PassLifetime bounds how long a revoked token or a lost right still counts.
 const PassLifetime = 5 * time.Minute
 
+// WritePhaseTimeout bounds each of the registry front's two manifest write
+// phases: waiting to write, then forwarding to the registry.
+const WritePhaseTimeout = 10 * time.Minute
+
+// FunctionBuildCleanups is separate from the legacy registry cleanup queue so
+// older API replicas cannot consume candidates that require build checks.
+const FunctionBuildCleanups = "registry_function_build_cleanups"
+
 // clockSkew is how far a pass is dated back: the registry refuses one issued in its future, and its clock is not the
 // portal's.
 const clockSkew = time.Minute

@@ -198,6 +198,11 @@ without `registryAuth`. This is for images whose host is a registry of this plat
   about 5 minutes after the deployment failed, was pushed out of the ten that are kept, or went with its function, and tries
   again for as long as the registry fails. A failed deployment stays in the list; the other two are neither listed nor
   rolled back to from that moment on. What is kept counts for the project's quota.
+- **Function build images.** A build waiting to deploy keeps its own tag until the rollout has a saved pin or the build is
+  abandoned. After the attempt closes, the registry job waits for both the writer's access and any accepted manifest
+  write to expire before removing the tag. It then reclaims untagged build images by digest once no open attempt,
+  waiting build, serving function or retained deployment needs them. Failed removals are retried without holding up
+  other repositories. This does not change retention for ordinary images or sandbox templates.
 
 **Changing between a login of the customer's and the platform's:**
 

@@ -53,6 +53,10 @@ func (h *Handler) advanceBuilds(ctx context.Context) {
 	}
 }
 
+// Kept stable across rolling upgrades: registry cleanup must serialize with
+// older replicas that can still admit build writers.
+const functionBuildAdmissionLock = "function-builds:site"
+
 // No network call to GitHub or a cluster happens under the admission locks.
 // Recheck the current choice inside the transaction, and commit a unique
 // attempt and a pending usage row *before* asking for any credentials.
@@ -87,7 +91,7 @@ func (h *Handler) launchAttempt(ctx context.Context, fn *functionDoc, b *buildRe
 		if enabled, _ := h.buildOffer(tc, proposed); !enabled {
 			return errBuildDeferred
 		}
-		if err := h.fns.DB().LockXact(tc, "function-builds:site"); err != nil {
+		if err := h.fns.DB().LockXact(tc, functionBuildAdmissionLock); err != nil {
 			return err
 		}
 		// withSource already holds the project lock; site serializes cross-project starts.
@@ -115,9 +119,17 @@ func (h *Handler) launchAttempt(ctx context.Context, fn *functionDoc, b *buildRe
 		if !current.admit(cur, rows, h.buildLimit, now) {
 			return errBuildDeferred
 		}
+		if n := len(current.Attempts); n > 1 {
+			previous := &current.Attempts[n-2]
+			if previous.RegistryID == "" && previous.RegistryHost == "" {
+				previous.RegistryID, previous.RegistryHost = current.RegistryID, current.RegistryHost
+			}
+		}
 		current.RegistryID, current.RegistryHost = reg, host
 		a := current.activeAttempt()
 		a.ID, current.OpenAttempt = proposed.AttemptID, proposed.AttemptID
+		a.RegistryID, a.RegistryHost = reg, host
+		current.AttemptTagsRetired = false
 		if err := h.saveAttempt(tc, &current, now); err != nil {
 			return err
 		}
@@ -146,10 +158,11 @@ func (h *Handler) launchAttempt(ctx context.Context, fn *functionDoc, b *buildRe
 	// The token is for one registry, repository, tag and attempt only. It
 	// commits before pod creation and is revoked on every terminal observation.
 	expires := job.DispatchedAt.Add(sandbox.BuildTimeout)
-	if !registry.InProject(b.ProjectID, b.repository()) || !registry.ValidTag("proxcloud-b-"+job.AttemptID) {
+	tag := functionBuildTag(job.AttemptID)
+	if !registry.InProject(b.ProjectID, b.repository()) || !registry.ValidTag(tag) {
 		return errBuildDeferred
 	}
-	token, err := h.newRegistryToken(network, &registryToken{ProjectID: b.ProjectID, RegistryID: b.RegistryID, Kind: registry.KindBuild, Name: job.AttemptID, Push: true, Repository: b.repository(), Tag: "proxcloud-b-" + job.AttemptID, RefID: job.AttemptID, ExpiresAt: &expires})
+	token, err := h.newRegistryToken(network, &registryToken{ProjectID: b.ProjectID, RegistryID: b.RegistryID, Kind: registry.KindBuild, Name: job.AttemptID, Push: true, Repository: b.repository(), Tag: tag, RefID: job.AttemptID, ExpiresAt: &expires})
 	if err != nil {
 		return errBuildDeferred
 	}
