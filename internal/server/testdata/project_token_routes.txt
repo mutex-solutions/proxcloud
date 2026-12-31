@@ -390,6 +390,7 @@
 /api/v1/admin/user/project/{projectId} GET
 /api/v1/admin/user/sub/{sub} GET
 /api/v1/admin/user/{id} DELETE GET PUT
+/api/v1/admin/user/{id}/credentials DELETE
 /api/v1/admin/user/{id}/impersonate POST
 /api/v1/affiliate/check GET
 /api/v1/affiliate/project/{id}/config GET

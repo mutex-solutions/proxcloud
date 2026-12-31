@@ -846,6 +846,7 @@ inferred from read/write usage.
 | `reminderNotification` | yes | Scheduled reminder (e.g. savings-contract expiry): `{targetResourceId → savingsContract, messageTemplateId → messageTemplate, resourceType, status, notifications:[{daysBefore, sentAt}]}`. |
 | `builtInInvoice` | runtime | A generated built-in invoice record: `{invoiceGatewayId → thirdPartyIntegration, createdAt, …}`. |
 | `client_api_keys` | runtime | A customer's personal access token: `{_id: "pk…", secretHash (SHA-256 of the secret half), sub → users, description, scope (full/read), expiresAt}` (`pkg/auth/clientkey.go`). Separate from `hmac_keys`. |
+| `deletedUsers` | runtime | The `sub` of each deleted user: `{_id: sub, deletedAt}`. A session token of such a sub is refused and makes no new `users` row. Creating a user with the same `sub` removes the entry. |
 | `userCredential` | runtime | Local password credential of a user (bcrypt), from the admin reset-password path; logins themselves go through Keycloak. |
 | `billingProfileValidation` | runtime | A billing profile's validation request that the admin Validations queue approves or rejects: `{billingProfileId, status (PENDING/APPROVED/REJECTED)}`. Made when a customer saves the billing details while the validation constraint is set. |
 | `counters` | runtime | Per-year sequence docs; one atomic upsert mints the next invoice number. |

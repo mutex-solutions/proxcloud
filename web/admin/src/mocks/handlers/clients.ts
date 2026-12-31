@@ -54,6 +54,8 @@ on("DELETE /admin/user/:id", ({ params }) => {
   return { data: { ok: true } }
 })
 
+on("DELETE /admin/user/:id/credentials", ({ params }) => ({ data: { id: params.id, ended: 2 } }))
+
 on("POST /admin/user/:id/impersonate", ({ params }) => {
   const u = db.users.find((x) => x.id === params.id) ?? notFound("User")
   return { data: { url: `https://console.example.com/?impersonate=${encodeURIComponent(u.sub)}` } }

@@ -139,6 +139,30 @@ func (h *Handler) createAPIKey(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// ClientKeyLookup resolves a token for pkg/auth. One whose person was deleted is no token.
+func ClientKeyLookup(pat *pgdoc.Store, users *user.Repo) auth.ClientKeyLookup {
+	return func(r *http.Request, keyID string) (auth.ClientKey, bool) {
+		var doc struct {
+			SecretHash string     `json:"secretHash"`
+			Sub        string     `json:"sub"`
+			Scope      string     `json:"scope"`
+			ExpiresAt  *time.Time `json:"expiresAt"`
+		}
+		found, err := pat.Get(r.Context(), keyID, &doc)
+		if err != nil || !found {
+			return auth.ClientKey{}, false
+		}
+		if u, err := users.Live(r.Context(), doc.Sub); err != nil || u == nil {
+			return auth.ClientKey{}, false
+		}
+		k := auth.ClientKey{SecretHash: doc.SecretHash, Sub: doc.Sub, Scope: doc.Scope}
+		if doc.ExpiresAt != nil {
+			k.ExpiresAt = *doc.ExpiresAt
+		}
+		return k, true
+	}
+}
+
 // HashStoredPATs replaces the plain secret of tokens minted before hashing, once, at boot. A row it
 // could not convert stops authenticating rather than staying in the clear, until the next boot.
 func HashStoredPATs(ctx context.Context, pat *pgdoc.Store) (int, error) {

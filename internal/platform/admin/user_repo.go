@@ -51,23 +51,6 @@ func (r *Repo) userByEmail(ctx context.Context, email string) (*user.User, error
 	return &u, nil
 }
 
-// insertUserDoc writes the user document shape (with the
-// EXPLICIT empty arrays/maps — consent [], customInfo {}, identities [], services [], metadata {})
-// keyed by a hex-string _id (the users-collection convention the adminapi create established).
-func (r *Repo) insertUserDoc(ctx context.Context, doc pgdoc.M) (pgdoc.M, error) {
-	doc["_id"] = pgdoc.NewID()
-	if _, err := r.c("users").InsertOne(ctx, doc); err != nil {
-		return nil, err
-	}
-	return doc, nil
-}
-
-// deleteUserByID removes the user doc.
-func (r *Repo) deleteUserByID(ctx context.Context, id string) error {
-	_, err := r.c("users").DeleteByID(ctx, id)
-	return err
-}
-
 // projectByID loads a project by id: the raw project
 // doc, or (nil,nil) when absent (the caller maps nil → the
 // 404 "The project with id %s was not found. ").
