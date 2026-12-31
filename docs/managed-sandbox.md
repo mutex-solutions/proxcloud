@@ -1663,7 +1663,7 @@ registry. What of E2B's build API works: [e2b-compat.md](e2b-compat.md#templates
 
 ```
 SDK ──POST /e2b/v3/templates──► portal (template + build ids, table sandbox_templates)
- ├─GET  …/files/{hash} → upload URL ─PUT …/upload?token= (streamed) ──► build bucket  <project>/<template>/<hash>.tar
+ ├─GET  …/files/{hash} → upload URL ─PUT …/upload?expires=&token= (streamed) ──► build bucket  <project>/<template>/<hash>.tar
  └─POST /e2b/v2/templates/{id}/builds/{build}  (steps, fromImage | fromTemplate | fromImageRegistry)
         portal: steps → Dockerfile, presigned GET per context, build pod in sbx-build on the sandbox cluster
           fetch  (curl, presigned GETs from the bucket)            no credential

@@ -231,6 +231,7 @@ func TestSandboxKeyStaysInItsLocation(t *testing.T) {
 	at := s.uploadURL(s.key, up)
 	s.old()
 	s.want("upload of an old template, one provider", 200, "")(s.do("", "PUT", at, "tar"))
+	s.want("the URL of one context for another", 403, "invalid upload URL")(s.do("", "PUT", strings.Replace(at, "0123456789abcdef", "fedcba9876543210", 1), "tar"))
 	for range 2 {
 		if err := s.h.StampSandboxRecords(ctx); err != nil {
 			t.Fatal(err)

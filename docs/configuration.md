@@ -43,7 +43,7 @@ Legend: **env** = environment variable, **file** = `application.yml` key, **helm
 | Log level | — | `logging.level.root` | through `api.applicationYml` | `INFO` | Root log level. |
 | CORS origins | `PROXCLOUD_CORS_ALLOWED_ORIGINS` | — | `api.corsAllowedOrigins` | the origins of the UI and admin self URLs | Extra browser origins allowed to call the API (comma list), on top of the two consoles. |
 | Project token lifetime | `PROXCLOUD_PROJECT_TOKEN_MAX_DAYS` | — (env only) | through `api.extraEnv` | `365` | Maximum lifetime in days for new [project tokens](auth.md#project-tokens), from `1` to `365`. `0` stops creation. Existing tokens still work and can be revoked. |
-| Request body cap | `PROXCLOUD_SERVER_MAX_BODY_BYTES` | — (env only) | through `api.extraEnv` | `1048576` (1 MiB) | The most a request body may hold on every route that has no cap of its own; `0` = no cap. A larger body is answered `413`. The routes with their own bound are listed below. |
+| Request body cap | `PROXCLOUD_SERVER_MAX_BODY_BYTES` | — (env only) | through `api.extraEnv` | `1048576` (1 MiB) | The most a request body may hold on every route that has no cap of its own; `0` = no cap, except 16 MiB for a request with an AWS SigV4 signature. A larger body is answered `413`. The routes with their own bound are listed below. |
 | Write rate | `PROXCLOUD_SERVER_WRITE_RATE_PER_MINUTE`, `PROXCLOUD_SERVER_WRITE_BURST` | — (env only) | through `api.extraEnv` | `600`, `300` | One principal's mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) on one API pod: a bucket of `BURST` requests that refills at `RATE` a minute. Past it the answer is `429` with `Retry-After`, and its message names the same seconds. `RATE=0` = no limit. |
 | Shutdown delay | `PROXCLOUD_SERVER_SHUTDOWN_DELAY` | — (env only) | `api.shutdown.delaySeconds` | `5s` | How long a stopping pod stays up, already not ready, before it stops taking connections. |
 | Shutdown grace | `PROXCLOUD_SERVER_SHUTDOWN_GRACE` | — (env only) | `api.shutdown.graceSeconds` | `16m` | How long a stopping pod lets the requests that run finish. Server creates, rebuilds, server images and tenant load balancer creates run as durable jobs: another process resumes them after a pod stops. Importing an image from a URL still runs inside its request for up to an hour. |
@@ -59,7 +59,9 @@ the bucket's quota, and it may take as long as it needs: it ends with `408` only
 minutes (a proxy in front of the API can have its own limit); a template build context
 (`PUT /e2b/templates/{id}/files/{hash}/upload`) has the handler's 2 GiB cap and the project's context budget; a bank transfer's proof
 (`POST /api/v1/payment/{id}/bank-transfers/{id}/submit`) has the handler's 3 MiB cap; the operator surfaces
-(`/api/v1/admin/**`, `/admin-api/v1/**`) take 16 MiB, or the configured cap when that is larger. A route added
+(`/api/v1/admin/**`, `/admin-api/v1/**`) take 16 MiB, or the configured cap when that is larger. A request with an
+AWS SigV4 signature gets none of the upload exceptions: it is held to the configured cap, or to 16 MiB when that is
+`0`, because its body is read into memory to check the signature. A route added
 later that reads more than the cap has to be added to `bodyLimits` in `internal/server/limits.go`.
 
 The write rate is per principal (the authenticated user, personal access token owner or admin key), per API pod

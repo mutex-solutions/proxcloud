@@ -162,6 +162,9 @@ func TestVerifyClientKeyScopeAndExpiry(t *testing.T) {
 		{http.MethodGet, "/api/v1/admin/platform/installations/x/platform-kubeconfig", false},
 		{http.MethodGet, "/api/v1/project/p/baremetal/m1", true},
 		{http.MethodGet, "/api/v1/project/p/cost-info", true},
+		// a GET that writes: the return from the payment page
+		{http.MethodGet, "/api/v1/callbacks/payment/stripe/funds/confirm/t", false},
+		{http.MethodGet, "/api/v1/callbacks/payment/stripe/card/confirm/t", false},
 	} {
 		if got := try(read, c.method, c.path); got != c.want {
 			t.Fatalf("read token %s %s = %v, want %v", c.method, c.path, got, c.want)

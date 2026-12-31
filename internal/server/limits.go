@@ -70,7 +70,7 @@ func mediaUploadPath(r *http.Request) bool {
 }
 
 // bodyLimits are the routes whose bodies are not held to Limits.MaxBodyBytes, first match wins. limit 0 leaves the
-// body to the handler, which streams it or has its own, larger cap. Every route that reads more than the default has
+// body to the handler, which streams it or has its own, larger cap; a signed request is still capped (bodyLimit). Every route that reads more than the default has
 // to be here: the cap is applied before the router knows the handler.
 var bodyLimits = []struct {
 	method string
@@ -80,8 +80,7 @@ var bodyLimits = []struct {
 	{http.MethodPut, mediaContentPath, media.UploadChunkSize},
 	// A bucket object is streamed to the object store with its Content-Length; the bucket's quota is its bound.
 	{http.MethodPost, regexp.MustCompile(`^/api/v1/project/[^/]+/cloud/[^/]+/upload-bucket-file$`), 0},
-	// The disk handler streams one declared file. Signed requests buffer their
-	// entire body for verification and do not get this exception (below).
+	// The disk handler streams one declared file.
 	{http.MethodPost, regexp.MustCompile(`^/api/v1/project/[^/]+/cloud/[^/]+/upload-server-disk/[0-9]+$`), 0},
 	// A template build context: the handler's own cap (2 GiB) and the project's context budget.
 	{http.MethodPut, regexp.MustCompile(`^/e2b/templates/[^/]+/files/[^/]+/upload$`), 0},
@@ -149,10 +148,11 @@ func bodyLimit(def int64) func(http.Handler) http.Handler {
 				writeLimitError(w, r, http.StatusForbidden, "FORBIDDEN", "Use a signed-in customer session for browser ISO uploads")
 				return
 			}
-			if strings.Contains(r.URL.Path, "/upload-server-disk/") && strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256") {
+			// The signature check reads the whole body into memory before it knows the caller: never without a cap.
+			if limit < 0 && strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256") {
 				limit = def
 				if limit <= 0 {
-					limit = 1 << 20
+					limit = operatorBodyBytes
 				}
 			}
 			if limit < 0 || r.Body == nil || r.Body == http.NoBody {

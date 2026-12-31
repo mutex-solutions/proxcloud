@@ -160,7 +160,10 @@ type systemImageAPI struct {
 	applied map[string]any
 }
 
-func (a *systemImageAPI) GetApplication(context.Context, string, string) (map[string]any, error) {
+func (a *systemImageAPI) GetApplication(_ context.Context, _, name string) (map[string]any, error) {
+	if meta, _ := a.app["metadata"].(map[string]any); meta["name"] != name {
+		return nil, nil
+	}
 	raw, err := json.Marshal(a.app)
 	if err != nil {
 		return nil, err

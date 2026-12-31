@@ -4,7 +4,7 @@ package project
 //
 //	POST /v3/templates                                {name, tags, cpuCount, memoryMB} → template + build ids
 //	GET  /templates/{id}/files/{hash}                 is this COPY context uploaded? else an upload URL
-//	PUT  /templates/{id}/files/{hash}/upload?token=   the SDK uploads the context tar (no API key: the token)
+//	PUT  /templates/{id}/files/{hash}/upload          the SDK uploads the context tar (no API key: a signed URL)
 //	POST /v2/templates/{id}/builds/{buildID}          steps → Dockerfile → build pod (sandbox.StartBuild)
 //	GET  /templates/{id}/builds/{buildID}/status      state + logs (logsOffset)
 //	GET|DELETE /templates/{id}, GET /templates/{id}/tags, POST|DELETE /templates/tags
@@ -19,7 +19,10 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,6 +57,7 @@ const (
 	// maxProjectContextBytes caps all of a project's stored contexts: they share the object store with the registry's
 	// blobs. Over it, contexts older than contextEvictAge go first, oldest first.
 	maxProjectContextBytes   = 10 << 30
+	contextUploadTTL         = time.Hour                             // an upload has to start within it; it may take longer
 	contextEvictAge          = sandbox.BuildTimeout + 10*time.Minute // a presigned fetch URL's lifetime
 	maxStoredLogLines        = 8000
 	maxStoredLogBytes        = 512 << 10
@@ -702,8 +706,17 @@ func (h *Handler) e2bTemplateFile(w http.ResponseWriter, r *http.Request) {
 		e2bJSON(w, http.StatusCreated, map[string]any{"present": true})
 		return
 	}
-	url := fmt.Sprintf("%s/e2b/templates/%s/files/%s/upload?token=%s", h.publicBase(r), t.ID, hash, t.UploadToken)
+	expires := time.Now().Add(contextUploadTTL).Unix()
+	url := fmt.Sprintf("%s/e2b/templates/%s/files/%s/upload?expires=%d&token=%s", h.publicBase(r), t.ID, hash, expires, uploadSignature(t, hash, expires))
 	e2bJSON(w, http.StatusCreated, map[string]any{"present": false, "url": url})
+}
+
+// uploadSignature is the token of an upload URL: good for one context of the template until expires. The template's
+// stored secret is the key and never leaves the API.
+func uploadSignature(t *sandboxTemplateDoc, hash string, expires int64) string {
+	m := hmac.New(sha256.New, []byte(t.UploadToken))
+	fmt.Fprintf(m, "%s/%s/%d", t.ID, hash, expires)
+	return hex.EncodeToString(m.Sum(nil))
 }
 
 // publicBase is where callers reach this API: the configured self URL, else the request's own host.
@@ -741,7 +754,7 @@ func (h *Handler) templateService(ctx context.Context, t *sandboxTemplateDoc) (*
 	return h.sandboxFor(es)
 }
 
-// PUT /templates/{templateID}/files/{hash}/upload?token=
+// PUT /templates/{templateID}/files/{hash}/upload?expires=&token=
 func (h *Handler) e2bTemplateUpload(w http.ResponseWriter, r *http.Request) {
 	var t sandboxTemplateDoc
 	found := false
@@ -749,7 +762,10 @@ func (h *Handler) e2bTemplateUpload(w http.ResponseWriter, r *http.Request) {
 		found, _ = h.sbTemplates.Get(r.Context(), chi.URLParam(r, "templateID"), &t)
 	}
 	hash := chi.URLParam(r, "hash")
-	if !found || t.UploadToken == "" || subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("token")), []byte(t.UploadToken)) != 1 || !filesHashRe.MatchString(hash) {
+	q := r.URL.Query()
+	expires, badExpires := strconv.ParseInt(q.Get("expires"), 10, 64)
+	if !found || t.UploadToken == "" || badExpires != nil || time.Now().Unix() > expires ||
+		subtle.ConstantTimeCompare([]byte(q.Get("token")), []byte(uploadSignature(&t, hash, expires))) != 1 || !filesHashRe.MatchString(hash) {
 		e2bErr(w, http.StatusForbidden, "invalid upload URL")
 		return
 	}

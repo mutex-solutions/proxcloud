@@ -41,6 +41,9 @@ func (noKube) ApplySecret(context.Context, string, string, map[string]string, ma
 	return nil
 }
 func (noKube) DeleteSecret(context.Context, string, string) error { return nil }
+func (noKube) GetApplication(context.Context, string, string) (map[string]any, error) {
+	return nil, nil
+}
 
 // Production, 2026-11-17 (v0.8.0): every tenant Kubernetes create answered 502 "The compute backend is unavailable.
 // Try again later." and left no audit event. PVE had refused the cluster token's ACL row on the boot store, where an

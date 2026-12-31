@@ -241,6 +241,8 @@ func TestOperatorGrantChangeRevoke(t *testing.T) {
 
 	// Nobody gives, changes or takes away more than they hold.
 	s.role("tom", "TAX_READER")
+	s.role("ada", "ADMIN")
+	s.want("ada", http.MethodGet, "/admin/me", "", 200, `"role":"ADMIN"`)
 	before := s.dump("adminPermission") + s.dump("adminRole") + s.dump("hmac_keys")
 	s.want("kim", http.MethodPut, list+"/tom", `{"role":"VIEWER"}`, 403, "no more than your own")
 	s.want("kim", http.MethodPut, list+"/root", `{"role":"TAX_READER"}`, 403, "no more than your own")
@@ -250,6 +252,7 @@ func TestOperatorGrantChangeRevoke(t *testing.T) {
 	s.want("kim", http.MethodPost, "/admin/admin-roles", `{"name":"ALL","permissions":["admin:tax:*"]}`, 403, "admin:tax:manage")
 	s.want("kim", http.MethodPost, "/admin/admin-roles", `{"name":"ALL","permissions":["*"]}`, 403, "")
 	s.want("kim", http.MethodPost, "/admin/hmac-keys", `{}`, 403, "every permission")
+	s.want("ada", http.MethodPost, "/admin/hmac-keys", `{}`, 403, "every permission")
 	if after := s.dump("adminPermission") + s.dump("adminRole") + s.dump("hmac_keys"); after != before {
 		t.Errorf("a refused change was made:\n%s\n%s", before, after)
 	}

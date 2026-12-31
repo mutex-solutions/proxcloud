@@ -315,7 +315,8 @@ func (s *Service) CreateCluster(ctx context.Context, spec ClusterSpec, sec Clust
 }
 
 // RecordCluster writes the marker before a create takes anything, so whatever it takes can be released by the sweep
-// even if the create dies halfway. CreateCluster writes the same marker again.
+// even if the create dies halfway. CreateCluster writes the same marker again. It refuses an id that has an Application:
+// CreateCluster would overwrite it, and it can be another project's.
 func (s *Service) RecordCluster(ctx context.Context, projectID, clusterID, computeServiceID string) error {
 	if s.cfg.Lifecycle != nil {
 		return cloud.ErrClusterLifecycle
@@ -324,6 +325,11 @@ func (s *Service) RecordCluster(ctx context.Context, projectID, clusterID, compu
 		if err := s.LifecycleStore.CheckClusterName(ctx, clusterID); err != nil {
 			return err
 		}
+	}
+	if app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, clusterID); err != nil {
+		return fmt.Errorf("kamaji: check that the id is free: %w", err)
+	} else if app != nil {
+		return fmt.Errorf("kamaji: the id %s is in use", clusterID)
 	}
 	if err := s.EnsureProjectNamespace(ctx, projectID); err != nil {
 		return fmt.Errorf("kamaji: ensure namespace: %w", err)

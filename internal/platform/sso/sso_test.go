@@ -99,8 +99,12 @@ func TestFetcherRefusesInternalAddresses(t *testing.T) {
 	if _, err := strict.get(ctx, "https://"+srv.Listener.Addr().String()+"/"); err == nil {
 		t.Fatal("https to loopback accepted")
 	}
-	if err := strict.checkURL(ctx, "https://127.0.0.1/token"); err == nil {
+	inside := strict.checkURL(ctx, "https://127.0.0.1/token")
+	if inside == nil {
 		t.Fatal("checkURL accepted loopback")
+	}
+	if unknown := strict.checkURL(ctx, "https://no-such-host.invalid/token"); unknown == nil || unknown.Error() != inside.Error() {
+		t.Fatalf("an unknown name and an internal address answer differently: %v / %v", unknown, inside)
 	}
 	if err := strict.checkURL(ctx, "https://user:pw@example.com/"); err == nil {
 		t.Fatal("checkURL accepted credentials in the URL")

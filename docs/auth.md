@@ -212,7 +212,8 @@ A customer mints personal access tokens on the account page (`POST /api/v1/user/
 `POST /api/v1/project/{id}/registry/lifecycle/preview` (still rate limited), and answers
 `401` on everything else: `/mcp`, because MCP tools can write, and the reads that return a live credential
 (`s3-credentials`, `s3-keys`, `baremetal/{server}/iso` with its finish URL, and the `seed-kubeconfig` and
-`platform-kubeconfig` of an installation). A token past `expiresAt` answers `401`. The list route shows scope and expiry and
+`platform-kubeconfig` of an installation). The payment confirm routes under `/api/v1/callbacks/` are `GET` but write, so they
+refuse it with `401` too. A token past `expiresAt` answers `401`. The list route shows scope and expiry and
 never the secret.
 
 The store keeps only a SHA-256 of the secret half; tokens from before that are converted at boot. A token cannot

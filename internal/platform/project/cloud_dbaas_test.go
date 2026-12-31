@@ -512,6 +512,14 @@ func (a *createStopAPI) EnsureNamespace(context.Context, string, map[string]stri
 	return errors.New("stop")
 }
 
+// GetApplication: the id of a new database is free.
+func (a *createStopAPI) GetApplication(ctx context.Context, ns, name string) (map[string]any, error) {
+	if a.app["metadata"].(map[string]any)["name"] != name {
+		return nil, nil
+	}
+	return a.readInvariantAPI.GetApplication(ctx, ns, name)
+}
+
 // ListCRs: the cluster has no database running, so a new size has no volume to grow.
 func (a *createStopAPI) ListCRs(context.Context, string, string, string, string, string) ([]map[string]any, error) {
 	return nil, nil

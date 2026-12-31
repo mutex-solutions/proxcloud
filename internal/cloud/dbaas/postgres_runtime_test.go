@@ -329,6 +329,7 @@ func TestRuntimeHistoryKnowsWhatItCovers(t *testing.T) {
 				target := testSpec(EnginePostgreSQL, "18")
 				target.RestoreFrom = &RestoreSource{SourceID: source.ID, TargetTime: targetTime}
 				api.ops = nil
+				delete(api.apps, key("argocd", target.ID)) // the last round's
 				_, err := NewWithAPI(api, cfg, "svc").CreateDatabase(t.Context(), target)
 				if want == "refused" {
 					if !isConflict(err) || len(api.ops) != 0 {
