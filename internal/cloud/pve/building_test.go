@@ -1115,3 +1115,28 @@ func TestRemoveStaleBuildsLogsALockedLeftover(t *testing.T) {
 		})
 	}
 }
+
+// The row of a new server holds the uuid of its VM, also when a second run finished the build.
+func TestCreatedServerKnowsItsUUID(t *testing.T) {
+	const id = "c6cb0655-84a6-4fa4-a2de-10594a021f15"
+	b := &buildCluster{disk: "local-zfs:vm-500-disk-0,size=10G"}
+	s := b.service(t, fakeRoutes{"GET /api2/json/nodes/pve1/qemu/500/config": func(w http.ResponseWriter, _ *http.Request) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		fmt.Fprintf(w, `{"data":{"name":%q,"scsi0":%q,"tags":"proxcloud","smbios1":"uuid=%s"}}`, b.name, b.disk, id)
+	}})
+	cr, err := s.CreateServer(context.Background(), buildReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cr.Data["pveUUID"] != id {
+		t.Errorf("create: pveUUID %v, want %s", cr.Data["pveUUID"], id)
+	}
+	cr, err = s.ResumedServer(context.Background(), buildReq, 500, id)
+	if err != nil || cr == nil {
+		t.Fatal(cr, err)
+	}
+	if cr.Data["pveUUID"] != id {
+		t.Errorf("resumed: pveUUID %v, want %s", cr.Data["pveUUID"], id)
+	}
+}

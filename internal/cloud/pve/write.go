@@ -395,7 +395,7 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 		// A VM with no row that keeps running would hold addresses the caller is about to give back.
 		return nil, undo(err)
 	}
-	if req.Install != nil || (req.LoadBalancerID != "" && req.Cloned != nil) {
+	if uuid != "" { // who the row stands for: the GPU hold, the guarded delete and the attachments are checked against it
 		cr.Data[vmUUIDKey] = uuid
 	}
 	if startErr != nil {
@@ -468,7 +468,7 @@ func (s *Service) ResumedServer(ctx context.Context, req CreateServerReq, vmid i
 			}
 		}
 		cr, err := s.readBackServer(ctx, r.Node, vmid, req)
-		if err == nil && (req.Install != nil || req.LoadBalancerID != "") {
+		if err == nil {
 			cr.Data[vmUUIDKey] = uuid
 		}
 		if err == nil && startErr != nil {
