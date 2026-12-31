@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -478,6 +479,39 @@ func TestFunctionJSONKeysWithoutName(t *testing.T) {
 	}
 	if got, want := jsonKeys(reflect.TypeFor[request]()), []string{"Count", "Name", "alias"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("request keys = %q, want %q", got, want)
+	}
+}
+
+// The route allowlists are the contract of checkKeys and badFunctionBody: the spec keys (nested Snapshot included),
+// secrets, update-only imageFollow and rollback's deploymentId/registryAuth, with no empty, unsafe or duplicate key.
+func TestFunctionKeyAllowlists(t *testing.T) {
+	wantFunction := []string{
+		"name", "image", "port", "cpuMillis", "memoryMi", "env", "command", "args",
+		"secretNames", "secretsVersion", "registryAuth", "network",
+		"minInstances", "idleSeconds", "maxInstances", "concurrency", "exposure", "auth",
+		"publicRateLimit", "gpu", "source", "secrets",
+	}
+	if got, want := slices.Sorted(slices.Values(functionKeys)), slices.Sorted(slices.Values(wantFunction)); !slices.Equal(got, want) {
+		t.Fatalf("functionKeys = %q, want %q", got, want)
+	}
+	wantUpdate := append(append([]string(nil), wantFunction...), "imageFollow")
+	if got, want := slices.Sorted(slices.Values(updateKeys)), slices.Sorted(slices.Values(wantUpdate)); !slices.Equal(got, want) {
+		t.Fatalf("updateKeys = %q, want %q", got, want)
+	}
+	if got, want := slices.Sorted(slices.Values(rollbackKeys)), []string{"deploymentId", "registryAuth"}; !slices.Equal(got, want) {
+		t.Fatalf("rollbackKeys = %q, want %q", got, want)
+	}
+	wantBody := slices.Clone(wantUpdate)
+	wantBody = append(wantBody, rollbackKeys...)
+	slices.Sort(wantBody)
+	wantBody = slices.Compact(wantBody)
+	if !slices.Equal(bodyKeys, wantBody) {
+		t.Fatalf("bodyKeys = %q, want %q", bodyKeys, wantBody)
+	}
+	for _, key := range bodyKeys {
+		if key == "" || !keyNameRe.MatchString(key) {
+			t.Errorf("body key %q is empty or not a safe name", key)
+		}
 	}
 }
 
