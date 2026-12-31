@@ -1021,37 +1021,42 @@ func (s *Service) MigrateServer(ctx context.Context, vmid int, target string) er
 			if err := s.checkStaleCloudInit(ctx, vmid, cfg, target); err != nil {
 				return err
 			}
-			up, err := s.C.MigrateVM(ctx, r.Node, vmid, target, r.Status == "running")
-			if err != nil {
-				return err
-			}
-			if err := s.C.WaitTask(ctx, up); err != nil {
-				return err
-			}
-			if !HasTag(cfg.Str("tags"), tagProtected) {
-				return nil
-			}
-			// HA runs the real migration behind a task that returns at once: report what actually happened.
-			for range 60 {
-				rows, err := s.C.ClusterResources(ctx, "vm")
-				if err != nil {
-					return err
-				}
-				for _, x := range rows {
-					if x.Type == "qemu" && x.VMID == vmid && x.Node == target {
-						return nil
-					}
-				}
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				case <-time.After(5 * time.Second):
-				}
-			}
-			return conflictf("The server did not reach node %s in five minutes. Check the migration task on the cluster", target)
+			return s.moveWithVolumes(ctx, &r, cfg, target)
 		}
 	}
 	return conflictf("Server %d not found", vmid)
+}
+
+// migrateVM sends the migration and waits until the VM is on target.
+func (s *Service) migrateVM(ctx context.Context, vm *ClusterResource, cfg VMConfig, target string) error {
+	up, err := s.C.MigrateVM(ctx, vm.Node, vm.VMID, target, vm.Status == "running")
+	if err != nil {
+		return err
+	}
+	if err := s.C.WaitTask(ctx, up); err != nil {
+		return err
+	}
+	if !HasTag(cfg.Str("tags"), tagProtected) {
+		return nil
+	}
+	// HA runs the real migration behind a task that returns at once: report what actually happened.
+	for range 60 {
+		rows, err := s.C.ClusterResources(ctx, "vm")
+		if err != nil {
+			return err
+		}
+		for _, x := range rows {
+			if x.Type == "qemu" && x.VMID == vm.VMID && x.Node == target {
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Second):
+		}
+	}
+	return conflictf("The server did not reach node %s in five minutes. Check the migration task on the cluster", target)
 }
 
 // HasTag reports a tag in PVE's semicolon-separated list.

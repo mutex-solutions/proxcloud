@@ -62,7 +62,8 @@ const (
 	TypeTrilioRestore        = "TRILIO_RESTORE"
 )
 
-// FormerID is an external id a resource had from From (nil = since it exists) until Until.
+// FormerID is an external id a resource had from From (nil = since it exists) until Until. Between Until and the From of
+// the next one, or externalIdSince, it is not known which of the two it had.
 type FormerID struct {
 	ExternalID string     `json:"externalId"`
 	From       *time.Time `json:"from,omitempty"`
@@ -120,7 +121,7 @@ type CloudResource struct {
 	// ExternalIDSince is when the resource took its current external id, on a row that followed a rename (a retyped disk).
 	// Rename and move settlement write it; a sync's update leaves it alone.
 	ExternalIDSince *time.Time `json:"externalIdSince,omitempty"`
-	// FormerIDs are the external ids a volume had before the restores of its server that gave its disk another one,
+	// FormerIDs are the external ids a volume had before the restores and moves of its server that gave its disk another one,
 	// oldest first. A backup names the disk by the id of its time.
 	FormerIDs []FormerID `json:"formerExternalIds,omitempty"`
 	// RestoringSince is set while a backup is restored over the volume's server, and stays until it is proved which disk

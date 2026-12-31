@@ -65,6 +65,11 @@ func volumeRefreshAllowed(cur, next *CloudResource) bool {
 		return false
 	}
 	a, b := volumeData(cur), volumeData(next)
+	// On another node the same name can be another volume's data. Only PlaceVolumes, which goes by the slot, moves a row there.
+	if node, _ := a["availability_zone"].(string); node != "" && node != b["availability_zone"] && fmt.Sprint(a["vmid"]) == fmt.Sprint(b["vmid"]) &&
+		(a["pveUUID"] == nil || a["pveUUID"] == b["pveUUID"]) {
+		return false
+	}
 	if cur.UID == "" && !next.VerifiedVolume {
 		return true
 	}

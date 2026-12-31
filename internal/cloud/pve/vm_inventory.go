@@ -34,7 +34,8 @@ type vmInventory struct {
 	online         map[string]bool
 	verified       bool
 	addressUnknown map[int]bool
-	wholeCluster   bool // the proof is about every VM of the cluster, not the project's alone (ProveVMAndAddressUnused)
+	held           map[int]bool // VMs whose volume rows wait for their disks to be matched (placeRows)
+	wholeCluster   bool         // the proof is about every VM of the cluster, not the project's alone (ProveVMAndAddressUnused)
 }
 
 // ErrListNameLags is the one reason a VM inventory cannot be proved that passes by itself within seconds: Proxmox
@@ -219,7 +220,7 @@ func (s *Service) readVMInventory(ctx context.Context, project, typ string, samp
 		online[n.Node] = n.Status == "online"
 		names = append(names, n.Node)
 	}
-	inv := &vmInventory{svc: s, project: project, page: page, pool: pool, configs: map[int]VMConfig{}, nodes: names, online: online, addressUnknown: map[int]bool{}}
+	inv := &vmInventory{svc: s, project: project, page: page, pool: pool, configs: map[int]VMConfig{}, nodes: names, online: online, addressUnknown: map[int]bool{}, held: map[int]bool{}}
 	members := map[int]PoolMember{}
 	for _, m := range pool.Members {
 		if m.Type == "qemu" || m.Type == "lxc" {
@@ -521,6 +522,9 @@ func (v *vmInventory) verify(ctx context.Context, typ string, cached, listed []c
 		id, err := vmRowID(cr)
 		if err != nil {
 			return bad(cr.ExternalID, "cached carrier is unknown", err)
+		}
+		if typ == cloud.TypeVolume && v.held[id] {
+			continue // not listed and not retired
 		}
 		if v.svc.SeedArtifacts != nil {
 			pending, err := v.svc.SeedArtifacts.ServerMutationUnknown(ctx, v.svc.ServiceID, strconv.Itoa(id))

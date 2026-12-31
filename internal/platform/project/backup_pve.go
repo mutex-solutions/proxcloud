@@ -256,6 +256,9 @@ func (h *Handler) pveDateRestoredVolumes(ctx context.Context, es *externalservic
 func (h *Handler) settleVolumeRestore(ctx context.Context, ps *pve.Service, server *cloud.CloudResource) error {
 	err := ps.SettleVolumeRestore(ctx, h.cloud, server)
 	if err == nil {
+		if err := ps.PlaceVolumes(ctx, server.ProjectID, server.ExternalID); err != nil {
+			return pveVolumeErr(err)
+		}
 		return nil
 	}
 	slog.Error("volume rows: a restore is not settled, see docs/vm-inventory-safety.md", "project", server.ProjectID, "server", server.ExternalID, "err", err)
@@ -268,7 +271,8 @@ func volumeRestoreHold(cause error) error {
 }
 
 // volumeHeldByRestore refuses to act on a volume whose disk is not known since a restore of its server, and on one that
-// got another disk name after the request read its row: the old name can be another volume's by now.
+// got another disk name after the request read its row: the old name can be another volume's by now. A move of the server
+// to another node gives disks other names too (pve.Service.PlaceVolumes).
 func (h *Handler) volumeHeldByRestore(ctx context.Context, ps *pve.Service, cr *cloud.CloudResource) error {
 	cur, err := h.cloud.FindByID(ctx, cr.ID)
 	if err != nil {
@@ -292,10 +296,19 @@ func (h *Handler) volumeHeldByRestore(ctx context.Context, ps *pve.Service, cr *
 		if cur != nil && cur.RestoringSince != nil {
 			return volumeRestoreHold(nil)
 		}
+	} else if cur != nil && pve.CSIClusterOf(cur.Data) == "" {
+		vol, _ := cur.Data["volume"].(map[string]any)
+		if err := ps.PlaceVolumes(ctx, cur.ProjectID, strconv.Itoa(intAny(vol["vmid"]))); err != nil {
+			return pveVolumeErr(err)
+		}
+		if cur, err = h.cloud.FindByID(ctx, cr.ID); err != nil {
+			return err
+		}
 	}
 	if cur == nil || cur.ExternalID != cr.ExternalID {
-		return httpx.NewError(http.StatusConflict, http.StatusConflict, "A backup was restored on the server of this volume meanwhile. Refresh the volumes and try again")
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, "The server of this volume was restored from a backup or moved meanwhile. Refresh the volumes and try again")
 	}
+	*cr = *cur
 	return nil
 }
 

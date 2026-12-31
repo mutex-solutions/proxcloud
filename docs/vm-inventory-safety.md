@@ -328,6 +328,36 @@ Then look in Proxmox at the last `qmrestore` task of the server, and at its conf
 
 Change all rows of the server and remove `volumeRestore` from the server's row in one transaction, while no sync runs.
 
+### Volumes held after a move
+
+Proxmox renames local disks when a server moves to another node. The portal then finds each volume by its slot and size. If that
+is not certain, changes of the server's volumes answer `409`, their rows stay as they were and are billed, and the other servers
+of the project are not affected. The API log has `the volumes of a moved server are held` with the reason, for each volume its
+row id, slot, size and former node (`volumes`), and what the server has now (`disks`). The reasons:
+
+- Disks were put in other slots, detached or replaced in Proxmox shortly before the move, before a sync saw it.
+- The server was moved away and back between two syncs, and disks of the same size have changed names.
+- A volume was being moved by the portal when the server was moved in Proxmox. This ends by itself.
+- The storage did not tell the size of a detached disk, or the task list of the node could not be read. This ends by itself.
+
+Find in the server which data each disk holds. In Proxmox, detach and reattach the disks so that each is in the slot that the
+log names for its volume (`qm set <vmid> --<slot> <volume>`), then run a sync. After a move away and back whose disks are
+already in the right slots, move the server to another node once more in Proxmox: on another node the slot decides. If a
+volume's disk was deleted on purpose, and other disks of the server have no volume in the portal, remove those from the server
+or move them to a free slot of the missing volume.
+
+A backup taken after the move and before the volumes were matched can name the disks either way. If a disk got another name, the
+portal refuses to restore that backup (`409`), also later. Backups from before the move and from after the match can be
+restored. So settle held volumes soon, and then take a new backup of the server.
+
+### Names swapped by a move
+
+Before v0.20.0 a move between nodes with local storage could leave two volumes of a server with each other's names. The portal
+cannot see this afterwards. Servers with two or more data volumes that were moved can be affected, also by Proxmox's own moves.
+The portal's audit log and the `qmigrate` tasks in Proxmox name the moves. For each such server compare the size and the content
+of the disk in each slot (`data.volume.slot`) with the volume's name, before anyone extends, detaches or deletes a volume.
+Correct swapped names as described for a restore below.
+
 ### Names swapped by a restore
 
 A restore by a version before v0.20.0 could leave two volumes of a server with each other's names. The portal cannot rename
