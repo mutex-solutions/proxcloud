@@ -89,14 +89,14 @@ func (p *Policy) RequireRoleWithinOwn(ctx context.Context, actorSub, orgID, role
 	return p.requireRoleChange(ctx, actorSub, orgID, role, false)
 }
 
-// ADMIN and * acquired iam:manage on upgrade, and ADMIN the Vault permissions (* never holds those). Keep the old
-// comparison for removals and description edits, never for grants or roles with only explicit rights.
+// ADMIN and * acquired iam:manage on upgrade, and ADMIN organization:audit and the Vault permissions (* always held the
+// first and never holds the others). Keep the old comparison for removals and description edits, never for grants or roles with only explicit rights.
 func existingRolePermissions(role string, patterns []string) []string {
 	if role != rbac.RoleAdmin && !slices.Contains(patterns, "*") {
 		return patterns
 	}
 	return slices.DeleteFunc(rbac.ExpandPatterns(patterns), func(key string) bool {
-		return key == rbac.IAMManage || role == rbac.RoleAdmin && strings.HasPrefix(key, "vault:")
+		return key == rbac.IAMManage || role == rbac.RoleAdmin && (key == rbac.OrganizationAudit || strings.HasPrefix(key, "vault:"))
 	})
 }
 

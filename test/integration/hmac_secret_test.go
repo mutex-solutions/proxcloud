@@ -4,6 +4,8 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
+	"log/slog"
 	"regexp"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/admin"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
@@ -153,5 +156,42 @@ func TestOpenHmacSecretWrongKeyNeverOpens(t *testing.T) {
 		if got, ok := admin.OpenHmacSecret(wrong, textcrypt.New("old-key").Encrypt(plain)); ok {
 			t.Fatalf("round %d opened under the wrong key: %q", i, got)
 		}
+	}
+}
+
+// An operator's delete says in the audit log what was deleted, also where the id has a form of its own or where the
+// path names the thing after what it belongs to. A delete that found nothing writes no event.
+func TestOperatorDeleteNamesWhatItDeleted(t *testing.T) {
+	db := freshPG(t)
+	const iss, cid = "https://kc/realms/master", "admin"
+	handler := admin.NewHandler(admin.NewRepo(db), nil, user.NewRepo(db), nil, nil, nil, nil, nil, audit.NewService(audit.NewRepo(db), slog.Default()), nil, "", iss, cid)
+	h := chi.NewRouter()
+	handler.Routes(h)
+	do := func(path string) {
+		t.Helper()
+		if w := doAdmin(h, &httpx.RequestContext{Sub: "op-1", Issuer: iss, Azp: cid}, "DELETE", path, ""); w.Code != 200 {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+	}
+	key := admin.NewAdminAPIKey("ci of the shop")
+	id, secret := key["_id"].(string), key["secretKey"].(string)
+	mustInsert(t, db, "hmac_keys", key)
+	orgID := mustInsertID(t, db, "organization", pgdoc.M{"name": "acme"})
+	roleID := mustInsertID(t, db, "roleDefinition", pgdoc.M{"organizationId": orgID, "name": "VIEWER", "permissions": []string{"organization:read"}})
+
+	do("/admin/hmac-keys/pkunknown") // nothing there: no event
+	do("/admin/hmac-keys/" + id)
+	do("/admin/organizations/" + orgID + "/roles/" + roleID)
+
+	role := auditEvents(t, db, pgdoc.M{"resourceType": "ORGANIZATION"})[0]
+	if role.ResourceID != orgID || role.ResourceMetadata["roleId"] != roleID {
+		t.Errorf("a role: %+v", role)
+	}
+	events := auditEvents(t, db, pgdoc.M{"resourceType": "HMAC_KEY"})
+	if len(events) != 1 || events[0].ResourceID != id || len(events[0].Changes) != 1 || events[0].Changes[0].OldValue != "ci of the shop" {
+		t.Errorf("a key: %+v", events)
+	}
+	if b, _ := json.Marshal(events); strings.Contains(string(b), secret) {
+		t.Errorf("the event holds the secret: %s", b)
 	}
 }

@@ -115,18 +115,18 @@ func TestRefusal(t *testing.T) {
 		t.Errorf("an admin: %+v", got)
 	}
 
-	// Nobody changes the role of somebody who holds more than they do: an ADMIN holds the missing key here, and not the audit.
-	auditor := Facts{OrgMember: true, Role: "AUDITOR", Patterns: []string{OrganizationAudit}}
-	got = Decide(auditor, OrganizationManageMembers).Refusal(OrganizationManageMembers, nil, organization)
+	// Nobody changes the role of somebody who holds more than they do: an ADMIN holds the missing key here, and not the deletion.
+	closer := Facts{OrgMember: true, Role: "CLOSER", Patterns: []string{OrganizationDelete}}
+	got = Decide(closer, OrganizationManageMembers).Refusal(OrganizationManageMembers, nil, organization)
 	if !reflect.DeepEqual(got.GrantedBy, []string{"OWNER"}) {
 		t.Errorf("a role outside an ADMIN's: %+v", got)
 	}
 	// Also when the role in the project decided.
-	auditor.Project = &ProjectFacts{Member: true, Owner: true}
-	if got = Decide(auditor, BillingProfileDelete).Refusal(BillingProfileDelete, project, organization); got.Code != "" {
+	closer.Project = &ProjectFacts{Member: true, Owner: true}
+	if got = Decide(closer, BillingProfileDelete).Refusal(BillingProfileDelete, project, organization); got.Code != "" {
 		t.Errorf("a project OWNER holds it: %+v", got)
 	}
-	if got = Decide(auditor, OrganizationDelete).Refusal(OrganizationDelete, project, organization); got.RoleIn != ViaProject || !reflect.DeepEqual(got.GrantedBy, []string{"OWNER"}) {
+	if got = Decide(closer, OrganizationDelete).Refusal(OrganizationDelete, project, organization); got.RoleIn != ViaProject || !reflect.DeepEqual(got.GrantedBy, []string{"OWNER"}) {
 		t.Errorf("a project OWNER: %+v", got)
 	}
 

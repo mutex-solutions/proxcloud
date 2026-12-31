@@ -102,7 +102,7 @@ var publicPrefix = []string{
 	"/api/v1/metal/iso/",       // the ISO that a physical server is installed from — the token of the installation is the auth
 	"/api/v1/metal/installed/", // that installer's word that it is done — its own token is the auth
 	"/api/v1/console/",         // VNC console WebSocket proxy — the console token is the auth
-	"/api/v1/callbacks/",
+	"/api/v1/callbacks/auth/",  // not the payment confirmations beside it: the console calls those with its bearer
 	"/api/v1/admin/onboarding/",
 	"/api/v1/internal/sandboxes/", // sandbox-proxy's wake call — a sandbox provider's proxyWakeToken is the auth
 	"/api/v1/internal/functions/", // sandbox-proxy's function wake and activity calls — a sandbox provider's functionWakeToken is the auth

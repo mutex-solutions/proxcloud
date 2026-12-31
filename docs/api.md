@@ -780,7 +780,7 @@ Each domain registers its own `Routes()` under `/api/v1` (see `AppRouter` in
 | Group | Purpose |
 |-------|---------|
 | `account` | Authenticated user's account/profile |
-| `organizations` | Organizations, custom roles, org audit log |
+| `organizations` | Organizations, custom roles, org audit log (`organization:audit`: `OWNER`, `ADMIN` or a custom role with it) |
 | `billing-profile` / `bill` | Billing summaries, bills, payments, cards |
 | `project` | Projects and their cloud resources (servers, volumes, networks, security groups, keypairs, images (project templates), buckets, public-IP attach) |
 | `platform-configuration` | Public platform config (login bootstrap) |
@@ -790,7 +790,7 @@ Each domain registers its own `Routes()` under `/api/v1` (see `AppRouter` in
 | `order` / `project-invites` | Orders and project invitations |
 | `admin/**` | Operator console surface (permission-gated) |
 | `streaming` | SSE real-time event stream (`/events/{projectId}`) |
-| `callbacks`, `payments`, `webhooks` | Inbound webhooks (public whitelist) |
+| `callbacks` | Payment confirmations of the console (customer bearer) and the Web SSO callback (public) |
 
 The portal's version: `GET /api/v1/admin/me` always answers `version` to an operator, and `maintenanceOff: true` while the
 [maintenance jobs](jobs-scheduling.md#maintenance-jobs) are switched off.

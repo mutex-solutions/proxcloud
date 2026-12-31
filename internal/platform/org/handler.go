@@ -334,9 +334,11 @@ func (h *Handler) removeMember(w http.ResponseWriter, r *http.Request) {
 		h.onMemberRemove(r.Context(), id, sub)
 	}
 	o, _ := h.svc.GetOrganization(r.Context(), id)
-	member, _ := h.users.FindBySub(r.Context(), sub)
+	// Only a member is looked up: of anybody else the organization's log holds the id that the caller sent.
+	var member *user.User
 	oldRole := ""
 	if removed != nil {
+		member, _ = h.users.FindBySub(r.Context(), sub)
 		oldRole = removed.Role()
 	}
 	h.memberAudit(u, o, id, audit.ActionRemoveMember, MemberSnapshot(sub, member, "oldRole", oldRole))

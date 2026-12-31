@@ -78,6 +78,7 @@ func newAuthzFixture(t *testing.T) *authzFixture {
 	f.router = chi.NewRouter()
 	orgH.Routes(f.router)
 	roleH.Routes(f.router)
+	org.NewAuditHandler(f.orgSvc, f.orgPolicy, users, as).Routes(f.router)
 	f.projH.Routes(f.router)
 	f.invites.Routes(f.router)
 	return f
@@ -428,7 +429,7 @@ func TestOnlyAnOwnerGrantsOrTakesTheOwnerRole(t *testing.T) {
 		o2 := f.org("roles", map[string]string{"owner": rbac.RoleOwner, "admin": rbac.RoleAdmin, "mia": rbac.RoleMember, "rex": rbac.RoleMember})
 		roles := "/organizations/" + o2 + "/roles"
 		member := "/organizations/" + o2 + "/member"
-		// An ADMIN holds neither organization:delete nor organization:audit, so cannot mint a role that does.
+		// An ADMIN does not hold organization:delete, so cannot mint a role that does.
 		f.want("admin", http.MethodPost, roles, `{"name":"ROOT","permissions":["*"]}`, 403)
 		f.want("admin", http.MethodPost, roles, `{"name":"DELETER","permissions":["organization:delete"]}`, 403)
 		f.want("admin", http.MethodPost, roles, `{"name":"ORGWIDE","permissions":["organization:*"]}`, 403)
@@ -648,4 +649,79 @@ func TestPromotionRedeemNeedsBillingProfileUpdate(t *testing.T) {
 	if n := credits(); n != 1 {
 		t.Fatalf("%d credits after the admin's redeem, want 1", n)
 	}
+}
+
+// auditEvents waits for the first event that matches filter: the handlers write them in the background.
+func auditEvents(t *testing.T, db *pgdoc.DB, filter pgdoc.M) []audit.AuditEvent {
+	t.Helper()
+	var events []audit.AuditEvent
+	waitFor(t, fmt.Sprintf("an audit event %v", filter), func() bool {
+		if err := db.C("auditEvent").Find(t.Context(), filter, &events); err != nil {
+			t.Fatal(err)
+		}
+		return len(events) > 0
+	})
+	return events
+}
+
+// The organization's log names the people it removed, and of somebody who was never a member only the id that was sent.
+func TestRemovedStrangerIsNotNamedInTheAuditLog(t *testing.T) {
+	f := newAuthzFixture(t)
+	f.org("a", map[string]string{"mia": rbac.RoleMember})
+	b := f.org("b", map[string]string{"bob": rbac.RoleOwner, "max": rbac.RoleMember})
+	c := f.org("c", map[string]string{"bob": rbac.RoleOwner, "max": rbac.RoleMember})
+
+	f.want("bob", http.MethodDelete, "/organizations/"+b+"/member/mia", "", 200)
+	got := auditEvents(t, f.db, pgdoc.M{"organizationId": b, "action": audit.ActionRemoveMember})
+	if md := got[0].ResourceMetadata; len(md) != 1 || md["memberSub"] != "mia" {
+		t.Errorf("a stranger: %v", md)
+	}
+	f.want("bob", http.MethodDelete, "/organizations/"+c+"/member/max", "", 200)
+	got = auditEvents(t, f.db, pgdoc.M{"organizationId": c, "action": audit.ActionRemoveMember})
+	if md := got[0].ResourceMetadata; md["member.email"] != "max@example.invalid" {
+		t.Errorf("a member: %v", md)
+	}
+}
+
+// The organization's audit log is for its owners, its admins and a role that holds organization:audit.
+func TestOrganizationAuditLogNeedsItsPermission(t *testing.T) {
+	f := newAuthzFixture(t)
+	o := f.org("acme", map[string]string{"olga": rbac.RoleOwner, "adam": rbac.RoleAdmin, "mia": rbac.RoleMember})
+	f.person("aud", "rea")
+	for sub, permission := range map[string]string{"aud": rbac.OrganizationAudit, "rea": rbac.OrganizationRead} {
+		role := strings.ToUpper(sub)
+		if _, err := f.orgs.InsertRole(t.Context(), &org.Role{OrganizationID: o, Name: role, Permissions: []string{permission}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.orgs.AddMember(t.Context(), o, sub, role); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{"/organizations/" + o + "/audit", "/organizations/" + o + "/audit/export"} {
+		for _, sub := range []string{"olga", "adam", "aud"} {
+			f.want(sub, http.MethodGet, path, "", 200)
+		}
+		for _, sub := range []string{"mia", "rea"} {
+			if code, body := f.do(sub, http.MethodGet, path, ""); code != http.StatusForbidden || !strings.Contains(body, `"permission":"organization:audit"`) {
+				t.Errorf("%s as %s: %d %s", path, sub, code, body)
+			}
+		}
+	}
+}
+
+// An ADMIN got organization:audit later: a manager who covers what an ADMIN held before still removes one, and makes none.
+func TestAdminIsStillRemovedByWhoCoveredThemBefore(t *testing.T) {
+	f := newAuthzFixture(t)
+	o := f.org("acme", map[string]string{"olga": rbac.RoleOwner, "adam": rbac.RoleAdmin, "mia": rbac.RoleMember})
+	f.person("lead")
+	if _, err := f.orgs.InsertRole(t.Context(), &org.Role{OrganizationID: o, Name: "LEAD", Permissions: []string{rbac.OrganizationRead,
+		rbac.OrganizationUpdate, rbac.OrganizationManageMembers, rbac.OrganizationManageRoles, "project:*", "billing_profile:*"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.orgs.AddMember(t.Context(), o, "lead", "LEAD"); err != nil {
+		t.Fatal(err)
+	}
+	member := "/organizations/" + o + "/member/"
+	f.want("lead", http.MethodPut, member+"mia/role", `{"role":"ADMIN"}`, 403)
+	f.want("lead", http.MethodDelete, member+"adam", "", 200)
 }
