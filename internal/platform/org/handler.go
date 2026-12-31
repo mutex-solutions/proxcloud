@@ -129,7 +129,9 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		Name        string `json:"name"`
 		Description string `json:"description"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !httpx.Decode(w, r, &req) {
+		return
+	}
 	o, err := h.svc.CreateOrganization(r.Context(), u, req.Name, req.Description)
 	if err != nil {
 		h.fail(w, err)
@@ -184,7 +186,9 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 		Name        string `json:"name"`
 		Description string `json:"description"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !httpx.DecodeOptional(w, r, &req) {
+		return
+	}
 	o, err := h.svc.UpdateOrganization(r.Context(), id, u.Sub, req.Name, req.Description)
 	if err != nil {
 		h.fail(w, err)

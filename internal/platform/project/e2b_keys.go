@@ -191,10 +191,12 @@ func (h *Handler) sandboxKeyCreate(w http.ResponseWriter, r *http.Request) {
 		Name string `json:"name"`
 	}
 	accountID := chi.URLParam(r, "accountId")
-	dec := json.NewDecoder(r.Body)
 	if accountID == "" {
-		_ = dec.Decode(&req)
+		if !httpx.DecodeOptional(w, r, &req) {
+			return
+		}
 	} else {
+		dec := json.NewDecoder(r.Body)
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&req); err != io.EOF && (err != nil || dec.Decode(new(any)) != io.EOF) {
 			h.fail(w, httpx.BadRequest("Expected {name?}."))

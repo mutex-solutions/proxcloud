@@ -293,7 +293,9 @@ func (h *Handler) pdfTemplateDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	// Drain/decode the body for request-shape faithfulness; unused (not wired).
 	var req downloadTemplateRequest
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !httpx.DecodeOptional(w, r, &req) {
+		return
+	}
 	httpx.WriteError(w, httpx.NewError(http.StatusNotImplemented, http.StatusNotImplemented,
 		"PDF download not implemented"))
 }

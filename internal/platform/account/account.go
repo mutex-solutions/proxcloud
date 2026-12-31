@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
@@ -154,7 +155,9 @@ func (h *Handler) issueToken(w http.ResponseWriter, r *http.Request) {
 		Scopes            []string `json:"scopes"`
 		DurationInSeconds int      `json:"durationInSeconds"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !httpx.DecodeOptional(w, r, &req) {
+		return
+	}
 	if req.Scopes == nil {
 		req.Scopes = []string{}
 	}
@@ -179,10 +182,20 @@ func (h *Handler) updateName(w http.ResponseWriter, r *http.Request) {
 		FirstName string `json:"firstName"`
 		LastName  string `json:"lastName"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !httpx.Decode(w, r, &req) {
+		return
+	}
 	if len(req.FirstName) > 100 || len(req.LastName) > 100 {
 		httpx.Err(w, http.StatusBadRequest, 400, "validation.size")
 		return
+	}
+	for _, name := range []*string{&req.FirstName, &req.LastName} {
+		if *name = strings.TrimSpace(*name); *name == "" {
+			continue // left as it is
+		}
+		if _, err := httpx.Name(*name); httpx.WriteError(w, err) {
+			return
+		}
 	}
 	updated, _, err := h.users.UpdateName(r.Context(), u.Sub, req.FirstName, req.LastName)
 	if err != nil || updated == nil {
@@ -220,8 +233,7 @@ func (h *Handler) setCustomInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	key := chi.URLParam(r, "key")
 	ci, err := h.users.SetCustomInfo(r.Context(), u.Sub, key, r.URL.Query().Get("value"))
-	if err != nil {
-		httpx.Err(w, http.StatusInternalServerError, 500, "user.update.failed")
+	if httpx.WriteError(w, err) {
 		return
 	}
 	h.customInfoAudit(u, key)
@@ -236,8 +248,7 @@ func (h *Handler) deleteCustomInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	key := chi.URLParam(r, "key")
 	ci, err := h.users.DeleteCustomInfo(r.Context(), u.Sub, key)
-	if err != nil {
-		httpx.Err(w, http.StatusInternalServerError, 500, "user.update.failed")
+	if httpx.WriteError(w, err) {
 		return
 	}
 	h.customInfoAudit(u, key)

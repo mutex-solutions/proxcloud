@@ -219,7 +219,9 @@ func (h *Handler) test(w http.ResponseWriter, r *http.Request) {
 		Protocol     string `json:"protocol"`
 		DiscoveryURL string `json:"discoveryUrl"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !httpx.Decode(w, r, &req) {
+		return
+	}
 	httpx.OK(w, h.svc.Test(r.Context(), u, id, req.Protocol, req.DiscoveryURL))
 }
 
@@ -231,7 +233,9 @@ func (h *Handler) claimDomain(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Domain string `json:"domain"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !httpx.Decode(w, r, &req) {
+		return
+	}
 	d, err := h.svc.ClaimDomain(r.Context(), u, id, req.Domain)
 	if err != nil {
 		fail(w, err)
@@ -333,7 +337,9 @@ func (h *Handler) discover(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Email string `json:"email"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !httpx.DecodeOptional(w, r, &req) {
+		return
+	}
 	httpx.OK(w, h.svc.Discover(r.Context(), req.Email))
 }
 

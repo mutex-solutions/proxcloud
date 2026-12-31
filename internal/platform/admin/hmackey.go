@@ -5,7 +5,6 @@ import (
 	"crypto/md5"
 	"crypto/sha1"
 	"encoding/hex"
-	"encoding/json"
 	"maps"
 	"net/http"
 	"regexp"
@@ -119,7 +118,9 @@ func (h *Handler) hmacKeyGenerate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Description string `json:"description"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !httpx.DecodeOptional(w, r, &req) {
+		return
+	}
 	doc := NewAdminAPIKey(req.Description)
 	if err := h.repo.InsertDocKeepID(r.Context(), hmacKeyCollection, SealHmacKey(h.hmacEnc, doc)); httpx.WriteError(w, err) {
 		return

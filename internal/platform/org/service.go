@@ -24,8 +24,9 @@ func NewService(repo *Repo, b *billing.Repo, pc *platformconfig.Repo) *Service {
 // quota gate → save org → add creator as OWNER → create a BillingProfile
 // (owner-populated) → set its id → save.
 func (s *Service) CreateOrganization(ctx context.Context, creator *user.User, name, description string) (*Organization, error) {
-	if name == "" {
-		return nil, httpx.BadRequest("Organization name must not be null")
+	name, err := httpx.Name(name)
+	if err != nil {
+		return nil, err
 	}
 	exceeded, err := s.isOrganizationsQuotaExceeded(ctx, creator.Sub)
 	if err != nil {
@@ -173,6 +174,7 @@ func (s *Service) GetOrganizationsForUser(ctx context.Context, userSub string) (
 	return s.repo.FindByIDs(ctx, ids)
 }
 
+// UpdateOrganization sets the name (httpx.Name) and the description; "" leaves either as it is.
 func (s *Service) UpdateOrganization(ctx context.Context, id, userSub, name, description string) (*Organization, error) {
 	o, err := s.GetOrganizationForUser(ctx, id, userSub)
 	if err != nil {
@@ -186,7 +188,9 @@ func (s *Service) UpdateOrganization(ctx context.Context, id, userSub, name, des
 		return nil, httpx.BadRequest("User must be an owner or admin to update organization")
 	}
 	if name != "" {
-		o.Name = name
+		if o.Name, err = httpx.Name(name); err != nil {
+			return nil, err
+		}
 	}
 	if description != "" {
 		o.Description = description

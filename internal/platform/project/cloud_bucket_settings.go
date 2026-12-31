@@ -14,6 +14,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"regexp"
@@ -471,7 +472,8 @@ func (h *Handler) s3KeyList(w http.ResponseWriter, r *http.Request) {
 }
 
 // s3KeyCreate handles POST /project/{id}/s3-keys {name} → provisions an extra RGW user and returns its
-// access/secret keys. The uid is always "<projectUid>-<name>", enforced by client.assertOwnedUID.
+// access/secret keys. A name that exists is a 409: only the rotate route replaces a secret. The uid is always
+// "<projectUid>-<name>", enforced by client.assertOwnedUID.
 func (h *Handler) s3KeyCreate(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -505,16 +507,21 @@ func (h *Handler) s3KeyCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uid := cc.ChildUID(req.Name)
-	access, secret, err := cc.CreateChildKey(r.Context(), uid, "proxcloud-"+proj.ID+"-"+req.Name)
-	if err != nil {
-		h.failBucketFeature(w, err)
+	key := &cephcred.S3Key{ProjectID: proj.ID, ServiceID: svcID, Name: req.Name, RGWUID: uid}
+	var storeErr error
+	err := h.cephKeys.Create(r.Context(), key, func(ctx context.Context) (access, secret string, err error) {
+		access, secret, storeErr = cc.CreateChildKey(ctx, uid, "proxcloud-"+proj.ID+"-"+req.Name)
+		return access, secret, storeErr
+	})
+	switch {
+	case errors.Is(err, cephcred.ErrKeyExists):
+		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict,
+			fmt.Sprintf("This project already has an S3 key named %q. Rotate that key for a new secret, or choose another name", req.Name)))
 		return
-	}
-	key := &cephcred.S3Key{
-		ProjectID: proj.ID, ServiceID: svcID, Name: req.Name, RGWUID: uid,
-		AccessKey: access, SecretKey: secret,
-	}
-	if err := h.cephKeys.Save(r.Context(), key); err != nil {
+	case storeErr != nil:
+		h.failBucketFeature(w, storeErr)
+		return
+	case err != nil:
 		h.fail(w, err)
 		return
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 type apiOrgMember struct {
@@ -131,6 +132,11 @@ func (h *Handler) orgCreate(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "name is required")
 		return
 	}
+	name, err := httpx.Name(req.Name)
+	if err != nil {
+		badRequest(w, err.Error())
+		return
+	}
 	// owner_sub must resolve to an existing user BEFORE anything persists.
 	if req.OwnerSub != "" {
 		if u, _ := h.users.FindBySub(r.Context(), req.OwnerSub); u == nil {
@@ -141,7 +147,7 @@ func (h *Handler) orgCreate(w http.ResponseWriter, r *http.Request) {
 	if req.BillingProfileID != "" && !h.billingProfileKnown(w, r, req.BillingProfileID) {
 		return
 	}
-	o := &org.Organization{Name: req.Name, Description: req.Description, CustomInfo: map[string]any{}}
+	o := &org.Organization{Name: name, Description: req.Description, CustomInfo: map[string]any{}}
 	saved, err := h.orgs.Insert(r.Context(), o)
 	if err != nil {
 		badRequest(w, err.Error())
@@ -181,7 +187,10 @@ func (h *Handler) orgUpdate(w http.ResponseWriter, r *http.Request) {
 			badRequest(w, "name is required")
 			return
 		}
-		o.Name = *req.Name
+		if o.Name, err = httpx.Name(*req.Name); err != nil {
+			badRequest(w, err.Error())
+			return
+		}
 	}
 	if req.Description != nil {
 		o.Description = *req.Description

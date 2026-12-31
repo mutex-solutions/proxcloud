@@ -68,6 +68,7 @@ func Forbidden(msg string) *HTTPError {
 // be read: 503 "try again", with err as its Cause. "I could not look" is neither the 403 nor the 404 of a refusal, and no
 // caller may take it for "this person holds nothing". An error that has its own answer keeps it.
 func AccessUnchecked(err error) error {
+	err = unstorable(err)
 	var he *HTTPError
 	if err == nil || errors.As(err, &he) {
 		return err
@@ -81,6 +82,18 @@ func AccessUnchecked(err error) error {
 func IsAccessUnchecked(err error) bool {
 	var he *HTTPError
 	return errors.As(AccessUnchecked(err), &he) && he.Status == http.StatusServiceUnavailable
+}
+
+// unstorable turns the refusal of PostgreSQL to take a text with a NUL or with bytes that are not UTF-8 (SQLSTATE 22021
+// for a parameter, 22P05 for JSON) into a 400: such a text comes from the request, and sending it again never helps. Any
+// other error, and one that has its own answer, stays as it is.
+func unstorable(err error) error {
+	var he *HTTPError
+	var pg interface{ SQLState() string }
+	if errors.As(err, &he) || !errors.As(err, &pg) || (pg.SQLState() != "22021" && pg.SQLState() != "22P05") {
+		return err
+	}
+	return BadRequest("The request holds a character that cannot be stored, for example a NUL")
 }
 
 // RequestIDHeader carries the request id on every response (set by the server's middleware), so
@@ -97,6 +110,7 @@ func WriteError(w http.ResponseWriter, err error) bool {
 	if err == nil {
 		return false
 	}
+	err = unstorable(err)
 	if o, ok := w.(interface{ Failed(error) }); ok {
 		o.Failed(err)
 	}

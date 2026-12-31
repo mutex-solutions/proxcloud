@@ -142,6 +142,10 @@ func (h *Handler) projectCreate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Project name cannot be empty"))
 		return
 	}
+	name, err := httpx.Name(req.ProjectName)
+	if httpx.WriteError(w, err) {
+		return
+	}
 	if req.OrganizationId == "" {
 		httpx.WriteError(w, httpx.BadRequest("Organization ID cannot be empty"))
 		return
@@ -239,7 +243,7 @@ func (h *Handler) projectCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	doc := pgdoc.M{
-		"name":           req.ProjectName,
+		"name":           name,
 		"organizationId": req.OrganizationId,
 		"customInfo":     pgdoc.M{},
 		"status":         "ENABLED",
@@ -509,6 +513,10 @@ func (h *Handler) projectUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Project name cannot be empty"))
 		return
 	}
+	name, err := httpx.Name(req.Name)
+	if httpx.WriteError(w, err) {
+		return
+	}
 	existing, ok := h.findWritableProject(w, r, id)
 	if !ok {
 		return
@@ -533,7 +541,6 @@ func (h *Handler) projectUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	before := maps.Clone(existing)
 	var hold bool
-	var err error
 	if h.projectCloud != nil && h.projectCloud.HoldForMove != nil {
 		hold, err = h.projectCloud.HoldForMove(r.Context(), id, req.BillingProfileId, req.OrganizationId)
 		if httpx.WriteError(w, err) {
@@ -543,7 +550,7 @@ func (h *Handler) projectUpdate(w http.ResponseWriter, r *http.Request) {
 	// Only these fields: a replace of the whole doc from this read would put back a status changed since. An omitted
 	// (null) or blank field is cleared.
 	set, unset := pgdoc.M{}, pgdoc.M{}
-	for k, v := range map[string]string{"name": req.Name, "billingProfileId": req.BillingProfileId} {
+	for k, v := range map[string]string{"name": name, "billingProfileId": req.BillingProfileId} {
 		if v != "" {
 			set[k] = v
 		} else {

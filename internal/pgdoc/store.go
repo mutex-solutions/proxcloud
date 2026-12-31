@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -332,10 +333,16 @@ func (s *Store) DeleteOne(ctx context.Context, filter M) (bool, error) {
 
 // --- reads ---
 
+// validID reports whether id can name a document: not empty, and a text PostgreSQL takes (UTF-8 without a NUL). An id
+// from a URL can hold any byte.
+func validID(id string) bool {
+	return id != "" && utf8.ValidString(id) && !strings.ContainsRune(id, 0)
+}
+
 // Get loads the document with the given id into out; false when absent.
 // A malformed/empty id is “not found” (mirrors the old id-coercion leniency).
 func (s *Store) Get(ctx context.Context, id string, out any) (bool, error) {
-	if id == "" {
+	if !validID(id) {
 		return false, nil
 	}
 	var body []byte
@@ -479,7 +486,7 @@ func (s *Store) query(ctx context.Context, filter M, o findOpts) (pgx.Rows, erro
 // GetForUpdate loads and row-locks the document (use inside WithTx — the
 // replacement for the single-document atomic claim/OCC patterns).
 func (s *Store) GetForUpdate(ctx context.Context, id string, out any) (bool, error) {
-	if id == "" {
+	if !validID(id) {
 		return false, nil
 	}
 	var body []byte

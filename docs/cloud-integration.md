@@ -2768,7 +2768,8 @@ Beyond bucket + object CRUD, buckets expose an S3 feature surface:
   and delete. Each extra key is its own RGW user (`<projectUid>-<name>`,
   `max-buckets=-1` so it cannot create unmetered buckets); it gets access only
   through explicit **bucket grants** (READ / READ_WRITE / FULL, via bucket
-  policy). These endpoints require `project:cloud_resource:api_access`, not
+  policy). A create with a name that exists is a `409`; only a rotation replaces
+  a secret. These endpoints require `project:cloud_resource:api_access`, not
   `manage` — they hand out live credentials.
 - **Bucket settings** (cloud actions on the BUCKET resource) — versioning, object
   lock (create-time, **GOVERNANCE only** so teardown can still purge), per-bucket

@@ -149,9 +149,13 @@ func (h *Handler) projectCreate(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &req) {
 		return
 	}
-	req.Name = strings.TrimSpace(req.Name)
-	if req.Name == "" {
+	if strings.TrimSpace(req.Name) == "" {
 		badRequest(w, "name is required")
+		return
+	}
+	name, err := httpx.Name(req.Name)
+	if err != nil {
+		badRequest(w, err.Error())
 		return
 	}
 	if req.OrganizationID == "" {
@@ -172,7 +176,7 @@ func (h *Handler) projectCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := project.Project{
-		ID: newID(), Name: req.Name, OrganizationID: req.OrganizationID,
+		ID: newID(), Name: name, OrganizationID: req.OrganizationID,
 		Status: project.StatusDisabled, CustomInfo: map[string]any{},
 		Memberships: []project.Membership{}, Services: []any{},
 	}

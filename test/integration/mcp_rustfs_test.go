@@ -42,7 +42,7 @@ func TestMCPManagedObjectStorage(t *testing.T) {
 	var quota int64
 	var policy string
 	var policyDown, policyStuck bool
-	var failedScannerReads, failedQuotaReads, changedSamples int
+	var failedScannerReads, failedQuotaReads, changedSamples, usersWritten int
 	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -64,7 +64,9 @@ func TestMCPManagedObjectStorage(t *testing.T) {
 				return
 			}
 			policies[r.URL.Query().Get("name")] = policy
-		case admin + "set-user-or-group-policy", admin + "add-user":
+		case admin + "add-user":
+			usersWritten++
+		case admin + "set-user-or-group-policy":
 			w.WriteHeader(http.StatusOK)
 		case admin + "datausageinfo":
 			if scannerDown {
@@ -487,6 +489,17 @@ func TestMCPManagedObjectStorage(t *testing.T) {
 		}
 		mcpSecret := checkKey(tool(t, "create_s3_key", key, false), "fixture-key")
 		restSecret := checkKey(string(rest(t, http.MethodPost, keyURL, `{"name":"rest-key"}`, 200)), "rest-key")
+		// The name is taken: the store is not asked, so the secret in use stays.
+		mu.Lock()
+		before := usersWritten
+		mu.Unlock()
+		refusedByBoth(t, http.MethodPost, keyURL, keyBody, "create_s3_key", key, 409, "fixture-key")
+		mu.Lock()
+		after := usersWritten
+		mu.Unlock()
+		if after != before {
+			t.Errorf("a refused create wrote %d users at the store", after-before)
+		}
 		setProjectStatus(t, project.StatusDisabled)
 		t.Cleanup(func() { setProjectStatus(t, project.StatusEnabled) })
 		restRefusal, mcpRefusal := refusedByBoth(t, http.MethodPost, keyURL, keyBody, "create_s3_key", key, 409, "suspended")
