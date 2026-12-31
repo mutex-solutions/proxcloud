@@ -2778,10 +2778,13 @@ func (h *Handler) pveSyncVolumes(ctx context.Context, es *externalservice.Extern
 // It reports whether the reconcile ran. It cannot while any VM of the project is locked, offline or unreadable: the
 // list of disks fails as a whole (ListReadable too, it reads the same inventory), so no row is archived, added or
 // updated in that request. The add-and-update below only helps when the list was read and the proof or a write
-// failed after it.
+// failed after it. A name that the cluster list does not show yet, as after a restore, is waited for, a minute at most.
 func (h *Handler) ReconcileVolumeRows(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project) bool {
 	prov := ps.VolumeSyncProvider(h.pveRegion(proj, es), proj.ID, es.PVEVolumeProfileFunc())
-	_, err := providers.Reconcile(ctx, prov, h.cloud, es.ID, time.Now().UTC())
+	err := awaitListName(ctx, 30, func() error {
+		_, err := providers.Reconcile(ctx, prov, h.cloud, es.ID, time.Now().UTC())
+		return err
+	})
 	if err != nil {
 		slog.Warn("volume rows: reconcile", "project", proj.ID, "err", err)
 		if rows, err := prov.ListReadable(ctx); err == nil {
@@ -2789,6 +2792,21 @@ func (h *Handler) ReconcileVolumeRows(ctx context.Context, ps *pve.Service, es *
 		}
 	}
 	return err == nil
+}
+
+// awaitListName runs read again every 2 seconds, up to tries times, while it fails for a VM's name that the cluster list
+// does not show yet (pve.ErrListNameLags). It waits for nothing else: a lock or a node that is down can last.
+func awaitListName(ctx context.Context, tries int, read func() error) error {
+	err := read()
+	for ; tries > 0 && errors.Is(err, pve.ErrListNameLags); tries-- {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+			err = read()
+		}
+	}
+	return err
 }
 
 // AttachVolumeRow attaches the detached disk of cr (on server or holder vmid) to target, "" or vmid itself for the
@@ -2867,18 +2885,13 @@ func (h *Handler) RetypeVolumeRow(ctx context.Context, ps *pve.Service, es *exte
 // bill shows two.
 func (h *Handler) pveFollowVolume(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, vmid int, slot, storage string) (moved bool) {
 	prov := ps.VolumeSyncProvider(h.pveRegion(proj, es), proj.ID, es.PVEVolumeProfileFunc())
-	rows, err := prov.ListReadable(ctx)
+	var rows []cloud.CloudResource
 	// The disks cannot be listed while /cluster/resources lags a VM's name, as it does for about 10 s after a
-	// server's create. A disk that moved loses its row if the follow gives up, so it waits for the list, and for
-	// nothing else: a lock or a node that is down can last.
-	for attempt := 0; attempt < 6 && errors.Is(err, pve.ErrListNameLags); attempt++ {
-		select {
-		case <-ctx.Done():
-			err = ctx.Err()
-		case <-time.After(2 * time.Second):
-			rows, err = prov.ListReadable(ctx)
-		}
-	}
+	// server's create. A disk that moved loses its row if the follow gives up, so it waits for the list.
+	err := awaitListName(ctx, 6, func() (err error) {
+		rows, err = prov.ListReadable(ctx)
+		return err
+	})
 	if err == nil {
 		err = fmt.Errorf("no disk in slot %s of server %d", slot, vmid)
 		for i := range rows {

@@ -411,6 +411,17 @@ func (g *AirwallexGateway) CollectPaymentIntent(ctx context.Context, in CollectI
 	return res, nil
 }
 
+// CancelPaymentIntent cancels the intent. Airwallex refuses it for one that succeeded.
+func (g *AirwallexGateway) CancelPaymentIntent(ctx context.Context, id string) error {
+	body := map[string]any{"request_id": uuid.NewString(), "cancellation_reason": "The charge was not completed"}
+	var pi awxIntent
+	err := g.call(ctx, http.MethodPost, "/api/v1/pa/payment_intents/"+url.PathEscape(id)+"/cancel", body, &pi)
+	if err == nil && awxStatus(pi.Status) != "canceled" {
+		err = fmt.Errorf("airwallex: payment %s is %s after its cancel", id, pi.Status)
+	}
+	return err
+}
+
 // airwallexAmountError turns Airwallex's answer about an amount below its limit into ErrAmountTooSmall.
 func airwallexAmountError(err error) error {
 	var ae *AirwallexError

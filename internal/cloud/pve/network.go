@@ -1296,12 +1296,13 @@ func isProjectIsolationRule(r FirewallRule) bool {
 	return strings.HasPrefix(r.Comment, isolationComment+":")
 }
 
-// sourceInPool reports whether a rule's source list starts inside the pool. A project's subnets
-// all come from one pool, so the first entry decides.
+// sourceInPool reports whether a rule's source list names a network inside the pool. Any entry counts: a project that
+// kept a network from a former cidrPool has subnets on both sides, in one rule.
 func sourceInPool(source string, pool *net.IPNet) bool {
-	first, _, _ := strings.Cut(source, ",")
-	ip, _, err := net.ParseCIDR(first)
-	return err == nil && pool.Contains(ip)
+	return slices.ContainsFunc(strings.Split(source, ","), func(c string) bool {
+		ip, _, err := net.ParseCIDR(c)
+		return err == nil && pool.Contains(ip)
+	})
 }
 
 // setProjectIsolation makes the project's rules match cidrs (none = no rules). An ACCEPT to replace that names a

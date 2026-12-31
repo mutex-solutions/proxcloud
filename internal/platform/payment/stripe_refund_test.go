@@ -60,6 +60,13 @@ func (f *fakeStripe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "payment_intents/pi_1/confirm":
 		f.intent["status"] = "succeeded"
 		answer(200, map[string]any{"id": "pi_1", "object": "payment_intent", "status": "succeeded"})
+	case p == "payment_intents/pi_1/cancel":
+		if f.intent["status"] == "succeeded" {
+			refuse("payment_intent_unexpected_state", "You cannot cancel this PaymentIntent because it has a status of succeeded.")
+			return
+		}
+		f.intent["status"] = "canceled"
+		answer(200, map[string]any{"id": "pi_1", "object": "payment_intent", "status": "canceled"})
 	case p == "setup_intents":
 		answer(200, map[string]any{"id": "seti_1", "object": "setup_intent", "status": "requires_payment_method", "client_secret": "seti_1_secret_x"})
 	case p == "setup_intents/seti_1":
@@ -141,9 +148,15 @@ func TestStripeCollectIsKnownBeforeTheCharge(t *testing.T) {
 	if pi, err := g.CollectPaymentIntent(context.Background(), in); err != lost || pi.ID != "" || f.intent["status"] != "requires_confirmation" {
 		t.Fatalf("charged without a stored id: %+v %v %v", pi, err, f.intent)
 	}
+	if err := g.CancelPaymentIntent(context.Background(), "pi_1"); err != nil || f.intent["status"] != "canceled" {
+		t.Fatalf("cancel before the confirm: %v %v", err, f.intent)
+	}
 	lost = nil
 	if pi, err := g.CollectPaymentIntent(context.Background(), in); err != nil || pi.Status != "succeeded" {
 		t.Fatalf("%+v %v", pi, err)
+	}
+	if err := g.CancelPaymentIntent(context.Background(), "pi_1"); err == nil {
+		t.Fatal("a payment that took the money reads as cancelled")
 	}
 }
 

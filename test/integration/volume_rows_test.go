@@ -72,6 +72,8 @@ type rowsPVE struct {
 	// restoreFails ends a restore's task with an error before it touched a disk; restoreLost has nobody read that task,
 	// and the restore's own list of running tasks, until it is unset.
 	restoreFails, restoreLost bool
+	// restoreLag is how many reads of the VM list still show VM 101 under another name once a restore is done.
+	restoreLag int
 }
 
 // takeBackup archives VM 101 as it is, at a time.
@@ -213,6 +215,9 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 		case r.Method == http.MethodPost && path == "/nodes/pve1/qemu" && f.backup != nil:
 			if !f.restoreFails {
 				f.restore()
+				if f.restoreLag > 0 {
+					f.listName, f.lagReads = map[int]string{101: "former"}, f.restoreLag
+				}
 			}
 			data("UPID:pve1:0:0:0:qmrestore:101:u:")
 		case strings.HasSuffix(path, "/status") && strings.Contains(path, ":qmrestore:") && f.restoreFails:

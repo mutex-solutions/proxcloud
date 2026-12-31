@@ -1321,6 +1321,10 @@ because the money may have moved. A late gateway callback or the operator's
 way a scan does. A bill charge stays in the in-flight guard for as long as it is `PENDING`, however old, so a long gateway
 outage cannot lead to a second charge for the bill; past the window a customer retry is told to contact support. The row's
 `errorMessage` says why. A gateway answer of cancelled ends the charge as `CANCELLED` by itself.
+A charge that the gateway says did not succeed (declined, or never confirmed because the process stopped before that) is
+cancelled at the gateway by the scan and then ends as `FAILED`: the customer gets the failed-payment mail and can pay the bill
+again. When the gateway does not confirm the cancel the charge stays `PENDING`, and the next pass tries again. Past the
+window a re-check does the same. A re-check in the first 20 minutes cancels nothing, since the charge may still be running.
 A deposit or charge the gateway says succeeded but whose stored amount is not above zero stays `PENDING` with
 `Amount is required and must be positive.` recorded and a warning logged, and each pass asks the gateway again until the
 window ends. To settle it, correct the amount with the record edit (`PUT /admin/collect-transactions/{id}` for a charge,
@@ -1651,7 +1655,8 @@ The review runs before the paid-bill mail and does not end with the request. Eve
 each `SUSPENDED` profile that the job itself suspended, so a review that failed or never ran is made up within 30 minutes.
 A suspension by an operator in the console or through the Admin API (`suspendedBy` on the process) is left to the operator
 or to a payment. Only a payment that settles at that moment counts: the pass, a repeated callback, the scanner's repeat of a
-deposit's bill step and a charge refused as too small leave such a suspension as it is (`WithoutNewPayment`).
+deposit's bill step and a charge refused as too small leave such a suspension as it is (`WithoutNewPayment`). The job writes
+only its own fields of a process, so a suspension that an operator makes while the job sends its warning keeps its mark.
 
 A suspend, resume or activation applies to the projects the profile pays for: attached to it directly, or in an organization
 that references it with no profile of their own. The project's status moves first, on a fresh read, with a retry when another

@@ -1057,7 +1057,9 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   names, so a disk added after another left can carry that one's name.
   The boot disk always counts when the archive holds a boot disk for the same slot, so a
   restore can roll back a rebuild; one with `backup=0` is not in the archive. A disk with no row before
-  a restore dates from that backup (`dataSince` on the row), so the same archive can restore it again. A backup
+  a restore dates from that backup (`dataSince` on the row), so the same archive can restore it again. Its row is made before
+  the restore answers: while the cluster list still shows the server's name from before the restore, the portal waits for the
+  list, a minute at most (`ReconcileVolumeRows`), and after that the next sync makes the row. A backup
   from between that one and the restore does not hold it: its name there can be another volume's. A retype keeps the
   row but dates its name from the move (`externalIdSince`), since the move can land on the name of a disk that left: a backup
   older than that does not hold it. A disk that left and came back, or was retyped and back, is refused too, though the
@@ -1757,7 +1759,8 @@ server behind (`internal/cloud/pve/building.go`):
   in the pass (volumes, images, networks, security groups, floating IPs) and its isolation and cleanup. The rows
   stay as they are, the new server's as the create wrote it, and the next pass does them. A disk the portal moved
   in those seconds (an attach to another server, a retype) waits for the list before its row follows
-  (`pveFollowVolume`, 12 seconds at most).
+  (`pveFollowVolume`, 12 seconds at most), and so do the volume rows after a restore, a rollback, a rebuild or a move of a
+  disk (`ReconcileVolumeRows`, a minute at most).
 - **The sweep.** `RemoveStaleBuilds`, at the start of each project's services sync, destroys a VM of the pool that
   has a build name, no lock, and is older than `BuildingGrace()`: the create's 15 minutes, the 5 of its rollback, and
   5 more for the clocks of two pods (25 minutes). Right after each destroy, before the sweep goes on, it frees the

@@ -756,6 +756,32 @@ func TestReconcileIsolationBuildsAndKeepsOrder(t *testing.T) {
 	}
 }
 
+// A project that kept a network from a former cidrPool names it in the same rule as its networks in the pool. When the DROPs
+// are written again the rule goes back above them, wherever in the list the pool's networks are, in a cut list too.
+func TestReconcileIsolationKeepsAProjectOnBothSidesOfThePool(t *testing.T) {
+	for _, outside := range []int{1, 20, 60} {
+		var cidrs []string
+		for i := range outside {
+			cidrs = append(cidrs, fmt.Sprintf("10.100.%d.0/24", 100+i))
+		}
+		for i := range 30 {
+			cidrs = append(cidrs, fmt.Sprintf("10.60.%d.0/24", 100+i))
+		}
+		srv, rules, _ := isolationFake(t, projectIsolationRules("p2", cidrs))
+		if err := srv.ReconcileIsolation(context.Background(), "p1", "10.60.0.0/16", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range [][2]string{{"10.60.100.10", "10.60.129.10"}, {"10.60.129.10", "10.60.100.10"}, {"10.60.110.10", "10.100.100.10"}, {"10.100.100.10", "10.60.110.10"}} {
+			if got := hostChain(*rules, "forward", packet{"", c[0], c[1], "tcp", 22}); got != "allow" {
+				t.Errorf("%d networks outside the pool: %s to %s: %s", outside, c[0], c[1], got)
+			}
+		}
+		if got := hostChain(*rules, "forward", packet{"", "10.60.100.10", "10.60.200.10", "tcp", 22}); got != "drop" {
+			t.Errorf("%d networks outside the pool: to another project's network: %s", outside, got)
+		}
+	}
+}
+
 func TestReconcileIsolationIdempotent(t *testing.T) {
 	own := "10.100.0.0/24,10.100.1.0/24"
 	current := append(projectIsolationRules("p1", strings.Split(own, ",")),

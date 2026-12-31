@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/shopspring/decimal"
@@ -43,6 +44,9 @@ func (g *fakeGW) ReleaseSetupIntent(_ context.Context, id string) error {
 	return nil
 }
 func (g *fakeGW) Ping(context.Context) error { return nil }
+func (g *fakeGW) CancelPaymentIntent(context.Context, string) error {
+	return errors.New("this payment cannot be cancelled")
+}
 func (g *fakeGW) CollectPaymentIntent(_ context.Context, in payment.CollectInput) (payment.PaymentIntentResult, error) {
 	if in.Amount.LessThan(decimal.RequireFromString("0.5")) { // Stripe's minimum for a charge in USD
 		return payment.PaymentIntentResult{}, payment.ErrAmountTooSmall

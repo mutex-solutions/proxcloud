@@ -214,6 +214,106 @@ func TestChargeSurvivesARestart(t *testing.T) {
 	}
 }
 
+// unconfirmedGW has a payment that waits for its confirm, until it is cancelled.
+type unconfirmedGW struct {
+	followGW
+	status    string
+	cancelErr error
+	cancelled int
+}
+
+func (g *unconfirmedGW) RetrievePaymentIntent(context.Context, string) (payment.PaymentIntentResult, error) {
+	return payment.PaymentIntentResult{ID: "pi_collect", Status: g.status}, nil
+}
+
+func (g *unconfirmedGW) CancelPaymentIntent(context.Context, string) error {
+	if g.cancelErr == nil {
+		g.status, g.cancelled = "canceled", g.cancelled+1
+	}
+	return g.cancelErr
+}
+
+// The process stopped after it stored the payment's id and before the confirm: nothing was charged, and the bill could not
+// be paid any more. The scan cancels the payment at the gateway, and only then frees the bill.
+func TestUnconfirmedChargeFreesItsBill(t *testing.T) {
+	ctx := context.Background()
+	for _, status := range []string{"requires_confirmation", "requires_payment_method"} { // Stripe's and Airwallex's word for it
+		t.Run(status, func(t *testing.T) {
+			f := newFollowFixture(t)
+			gw := &unconfirmedGW{status: status, cancelErr: errors.New("connection reset by peer")}
+			prices := pricing.NewRepo(f.db)
+			factory := func(*billing.Gateway) payment.Gateway { return gw }
+			f.funds, f.collect = payment.NewAddFundsService(f.repo, prices, factory), payment.NewCollectService(f.repo, prices, factory)
+			bill := f.bill("20", 0)
+			charge := mustInsertID(t, f.db, "collectTransaction", pgdoc.M{"billId": bill, "billingProfileId": f.profile.ID, "status": "PENDING",
+				"externalId": "pi_collect", "paymentGatewayId": "gw-awx", "currency": "USD", "amount": decimalOf(t, "20"), "grossAmount": decimalOf(t, "20"),
+				"exchangeRate": decimalOf(t, "1"), "creditCardId": f.card, "createdAt": time.Now().UTC()})
+			want := func(when string, status pricing.CollectTransactionStatus, cancelled int) {
+				t.Helper()
+				if row, err := f.repo.CollectTransactionByID(ctx, charge); err != nil || row.Status != status || gw.cancelled != cancelled {
+					t.Fatalf("%s: %+v %v, cancelled %d times", when, row, err, gw.cancelled)
+				}
+			}
+			f.scanIn(30 * time.Minute)
+			want("the cancel failed", pricing.CollectTransactionStatusPending, 0)
+			if paid, _ := f.collect.CollectBillingProfile(ctx, f.profile); paid != 0 || gw.charges != 0 {
+				t.Fatalf("charged beside a payment that is not cancelled: %d paid, %d charges", paid, gw.charges)
+			}
+			gw.cancelErr = nil
+			scanner := payment.NewTransactionScanner(f.repo, f.funds, f.collect, nil)
+			if _, err := scanner.RecheckCollect(ctx, charge); err != nil {
+				t.Fatal(err)
+			}
+			want("a re-check while the charge may still run", pricing.CollectTransactionStatusPending, 0)
+			f.scanIn(30 * time.Minute)
+			want("the scan", pricing.CollectTransactionStatusFailed, 1)
+			gw.status = "succeeded" // the next payment's
+			if txn, err := f.collect.CollectBill(ctx, f.profile, bill, payment.CollectBillRequest{}); err != nil || txn.Status != pricing.CollectTransactionStatusSuccess {
+				t.Fatalf("the customer pays again: %+v %v", txn, err)
+			}
+			f.wantBill("paid again", bill, pricing.BillStatusPaid)
+			if gw.charges != 1 {
+				t.Fatalf("%d charges, want 1", gw.charges)
+			}
+		})
+	}
+}
+
+// An operator suspends the customer while the job sends its warning: the job's own save took the mark away, and the next
+// pass after the payment ended the operator's suspension.
+func TestOperatorSuspensionDuringTheWarningStays(t *testing.T) {
+	ctx := context.Background()
+	f := newFollowFixture(t)
+	if _, err := f.db.C("billingConfiguration").SetFieldsOne(ctx, pgdoc.M{"baseCurrency": "USD"}, pgdoc.M{"suspensionConfiguration": pgdoc.M{
+		"enabled": true, "type": "DUE_DATE", "suspendedAt": pgdoc.M{"days": 14}, "notifications": []any{pgdoc.M{"days": 1}}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	bill := f.bill("20", 20)
+	warned := false
+	f.job.SetNotifier(mailStep(func(key string) {
+		if key != "notify_customer_before_suspension" {
+			return
+		}
+		warned = true
+		p, err := f.repo.FindByID(ctx, f.profile.ID)
+		if err == nil {
+			err = billing.NewActivationService(f.repo, nil, nil).Suspend(ctx, p, billing.SourceAdmin)
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}))
+	f.pass()
+	if proc, err := f.repo.FindFirstSuspensionByStatus(ctx, f.profile.ID, billing.SuspensionSuspended); err != nil || !warned || proc == nil || proc.SuspendedBy != billing.SourceAdmin || len(proc.Notifications) != 1 {
+		t.Fatalf("warned %v, process %+v %v", warned, proc, err)
+	}
+	if _, err := f.db.C("bill").SetByID(ctx, bill, pgdoc.M{"status": "PAID"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.pass()
+	f.wantProfile("the operator's suspension", billing.StatusSuspended)
+}
+
 // The customer pays and leaves while the mail is sent: the suspension ended only when the page stayed open.
 func TestPaidBillResumesWhenTheBrowserLeaves(t *testing.T) {
 	f := newFollowFixture(t)

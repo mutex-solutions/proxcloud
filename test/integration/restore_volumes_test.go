@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -215,6 +216,29 @@ func TestRestoreTwiceBringsBackADeletedVolume(t *testing.T) {
 				t.Fatalf("the volume's disk holds %q", s.f.holds[id])
 			}
 		})
+	}
+}
+
+// For some seconds after a restore the cluster list shows the server's former name, and no disk can be listed. The row of a
+// volume that only the backup has came with the next sync, without its date.
+func TestRestoredVolumeIsThereWhileTheListLags(t *testing.T) {
+	vm, labels := disksOf("scsi0", rootDisk, "root", "scsi1", oneDisk, "alpha")
+	s := newRestoreSite(t, vm, labels)
+	s.f.mu.Lock()
+	delete(s.f.vms[101], "scsi1")
+	s.f.restoreLag = 3
+	s.f.mu.Unlock()
+	if err := s.repo.DeleteAndArchive(t.Context(), &cloud.CloudResource{ID: s.ids["alpha"], Type: cloud.TypeVolume, ServiceID: "svc", ProjectID: "p1", ExternalID: oneDisk}, time.Now().UTC().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	s.restore(http.StatusOK, "")
+	rows, err := s.repo.FindByServiceProjectAndType(t.Context(), "svc", "p1", cloud.TypeVolume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(rows, func(r cloud.CloudResource) bool { return r.ExternalID == oneDisk })
+	if len(rows) != 2 || i < 0 || rows[i].DataSince == nil {
+		t.Fatalf("volume rows after the restore: %+v", rows)
 	}
 }
 
