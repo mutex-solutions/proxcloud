@@ -1110,7 +1110,7 @@ func (s *Service) FollowPowerTask(ctx context.Context, projectID, externalID str
 			// The provider's own words are for the log only: they can carry an internal path or a UPID, so the
 			// row gets the sanitized fault below.
 			slog.Warn("pve power: task failed", "project", projectID, "server", externalID, "upid", tf.UPID, "exitStatus", tf.ExitStatus)
-			return powerTaskFault(name, tf.ExitStatus), nil
+			return powerTaskFault(name, verb, tf.ExitStatus), nil
 		}
 		return "", werr
 	}
@@ -1122,12 +1122,17 @@ func (s *Service) FollowPowerTask(ctx context.Context, projectID, externalID str
 
 // powerTaskFault is the tenant-facing text of a power task Proxmox ended failed. The provider's own words go to the
 // log (FollowPowerTask), not the row: they can carry an internal path or a UPID.
-func powerTaskFault(name, exitStatus string) string {
+func powerTaskFault(name, verb, exitStatus string) string {
 	switch {
 	case strings.Contains(exitStatus, "can't lock file") || strings.Contains(exitStatus, "VM is locked"):
 		return fmt.Sprintf("Server %s was busy with another operation. Try again in a moment", name)
 	case strings.Contains(exitStatus, "got timeout"):
 		// The same words the request answered 409 with before power actions stopped waiting.
+		switch verb {
+		case "REBOOT_SOFT", "SOFTREBOOT", "REBOOT":
+			// cloud-init's first package upgrade: a guest refuses a shutdown while its package manager works.
+			return fmt.Sprintf("Server %s did not respond in time. A new server installs updates in its first minutes and does not restart until they are done: try again in a few minutes", name)
+		}
 		return fmt.Sprintf("Server %s did not respond in time. If it is still booting, try again when it is up", name)
 	}
 	return fmt.Sprintf("The power action on server %s did not complete. Try again, or open its console to check it", name)

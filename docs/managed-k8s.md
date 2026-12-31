@@ -587,7 +587,9 @@ kubectl get tenantcontrolplanes,machinedeployments -n pc-<projectId>
 
 ### Provisioning status: reason and "needs attention"
 
-`cluster.status` stays what ArgoCD reports (PENDING, PROGRESSING, READY, DEGRADED). Next to it the sync says why a
+`cluster.status` stays what ArgoCD reports (PENDING, PROGRESSING, READY, DEGRADED), with one exception: a cluster
+without an endpoint whose Application is `Healthy` but `Unknown` or `OutOfSync` (its chart could not be loaded or
+synced) is PROGRESSING. Next to it the sync says why a
 cluster is not there yet. While a node group is unsettled (a MachineDeployment whose `replicas`, `readyReplicas` or
 `upToDateReplicas` differ from what it asks for, or a Machine that is not Running with a Ready node), its entry in
 `cluster.node_groups` carries `progress = {code, since, machines, attention}`:

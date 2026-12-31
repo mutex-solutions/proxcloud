@@ -99,6 +99,28 @@ func TestClusterReadyPastResourceSet(t *testing.T) {
 	}
 }
 
+// Healthy says nothing about a cluster whose chart ArgoCD could not load or sync: it is not READY before it has an
+// endpoint. One that runs keeps READY while the chart registry is away.
+func TestClusterNotReadyWithNothingBehindIt(t *testing.T) {
+	up := map[string]any{"status": map[string]any{"controlPlaneEndpoint": "192.0.2.5:6443"}}
+	for _, tc := range []struct {
+		health, sync string
+		tcp          map[string]any
+		want         string
+	}{
+		{"Healthy", "Unknown", nil, "PROGRESSING"},
+		{"Healthy", "OutOfSync", nil, "PROGRESSING"},
+		{"Healthy", "Unknown", up, "READY"},
+		{"Healthy", "OutOfSync", up, "READY"},
+		{"Degraded", "Unknown", nil, "DEGRADED"},
+	} {
+		app := map[string]any{"status": map[string]any{"health": map[string]any{"status": tc.health}, "sync": map[string]any{"status": tc.sync}}}
+		if got := clusterData(app, tc.tcp, nil)["cluster"].(map[string]any)["status"]; got != tc.want {
+			t.Errorf("%s, %s, endpoint %v: status %v, want %s", tc.health, tc.sync, tc.tcp != nil, got, tc.want)
+		}
+	}
+}
+
 // SET_HA is paid for once the replicas exist, not when it was asked for: the bill of a cluster whose change never
 // arrived stays the one of one replica. During an update Kamaji runs the new pods beside the old ones.
 func TestBilledControlPlaneReplicas(t *testing.T) {

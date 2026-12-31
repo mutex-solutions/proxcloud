@@ -1159,6 +1159,38 @@ func TestSyncProviderList(t *testing.T) {
 	}
 }
 
+// ArgoCD cannot load the chart of a new database: nothing is made, the Application has no resources and reads Healthy
+// with sync Unknown. The row is not READY and says why. A database that runs keeps READY through the same outage.
+func TestSyncProviderChartNotLoaded(t *testing.T) {
+	api := newFakeAPI()
+	s := NewWithAPI(api, testConfig(), "svc-dbaas")
+	spec := testSpec(EnginePostgreSQL, "17")
+	if _, err := s.CreateDatabase(t.Context(), spec); err != nil {
+		t.Fatal(err)
+	}
+	api.apps[key("argocd", spec.ID)]["status"] = map[string]any{
+		"health":     map[string]any{"status": "Healthy"},
+		"sync":       map[string]any{"status": "Unknown"},
+		"conditions": []any{map[string]any{"type": "ComparisonError", "message": "failed to load target state"}},
+	}
+	read := func() map[string]any {
+		rows, err := s.SyncProvider("RegionOne", "p1").List(t.Context())
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("rows %v, %v", rows, err)
+		}
+		return rows[0].Data["database"].(map[string]any)
+	}
+	if d := read(); d["status"] != "PROGRESSING" || d["status_message"] != notLoadedMessage {
+		t.Fatalf("nothing behind it: status %v, message %v", d["status"], d["status_message"])
+	}
+	api.services[key("pc-db-p1", LBServiceName(spec.ID))] = map[string]any{
+		"status": map[string]any{"loadBalancer": map[string]any{"ingress": []any{map[string]any{"ip": "192.0.2.5"}}}},
+	}
+	if d := read(); d["status"] != "READY" || d["status_message"] != nil {
+		t.Fatalf("a running database: status %v, message %v", d["status"], d["status_message"])
+	}
+}
+
 // The figure is in the API reference, the guides and a tool description (what the grace does to the rows:
 // TestDatabaseRowGraceIsTwoMinutes, test/integration).
 func TestSyncProviderVanishGrace(t *testing.T) {

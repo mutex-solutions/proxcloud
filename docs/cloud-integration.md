@@ -584,9 +584,9 @@ printf '%s  %s\n' "$iso_sha" "$download/pc-migrate.iso" | sha256sum --check --st
   detach, attach, retype, delete detached), GPU slot picking, VNC/serial console.
   `PowerAction` answers once Proxmox accepted the task (its UPID) and returns it; a verb Proxmox refuses at once (not
   running, node down, lock) is still an error there. `FollowPowerTask` waits for the task (and for an HA-managed VM to
-  reach the state) and maps a failed task to the tenant-facing fault: a timeout keeps the words the request gave
-  before ("Server … did not respond in time…"), a lock answers busy, any other failure a general message (never
-  Proxmox's own words, which may hold a path or a UPID).
+  reach the state) and maps a failed task to the tenant-facing fault: a timeout says "Server … did not respond in
+  time" (and, for a soft reboot, that a new server does not restart until its first updates are done), a lock answers
+  busy, any other failure a general message (never Proxmox's own words, which may hold a path or a UPID).
 - **Networks** (`network.go`, `sdn.go`) — tenant vnets and subnets carved from
   `cidrPool`, the ownership alias, cluster firewall isolation rules, per-project
   EVPN zones, staged SDN changes plus apply (serialized platform-wide by the SDN apply

@@ -123,8 +123,18 @@ func TestFollowPowerTask(t *testing.T) {
 	t.Run("task failed: timeout maps to the old 409 words", func(t *testing.T) {
 		s := powerCluster(t, "running", "proxcloud", `{"data":{"status":"stopped","exitstatus":"got timeout"}}`, nil)
 		fault, err := s.FollowPowerTask(context.Background(), "p1", "101", up, "REBOOT")
-		if err != nil || !strings.Contains(fault, "did not respond in time") || !strings.Contains(fault, "web") {
+		if err != nil || !strings.Contains(fault, "did not respond in time") || !strings.Contains(fault, "web") ||
+			!strings.Contains(fault, "A new server installs updates in its first minutes") {
 			t.Fatalf("fault=%q err=%v", fault, err)
+		}
+	})
+	t.Run("task failed: only a soft reboot's timeout speaks of the first updates", func(t *testing.T) {
+		s := powerCluster(t, "stopped", "proxcloud", `{"data":{"status":"stopped","exitstatus":"got timeout"}}`, nil)
+		for verb, updates := range map[string]bool{"REBOOT_SOFT": true, "SOFTREBOOT": true, "START": false, "STOP": false, "REBOOT_HARD": false, "HARDREBOOT": false} {
+			fault, err := s.FollowPowerTask(context.Background(), "p1", "101", up, verb)
+			if err != nil || !strings.Contains(fault, "Server web did not respond in time") || strings.Contains(fault, "installs updates") != updates {
+				t.Errorf("%s: fault=%q err=%v, want the updates sentence: %v", verb, fault, err, updates)
+			}
 		}
 	})
 	t.Run("task failed: a lock maps to busy", func(t *testing.T) {
