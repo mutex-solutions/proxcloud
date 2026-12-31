@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { appCreateAllowed, appExpiryWarning, validAppDraft, validOverlap, type AppCredential, type AppDraft, type AppList, type AppLogin, type KubernetesAccount } from './client'
 import { RegistryClusterPicker } from '@/pages/registry/UseInCluster'
-import { useRegistryClusters } from '@/pages/registry/useRegistry'
+import { useManageRegistry, useRegistryClusters } from '@/pages/registry/useRegistry'
 import { useOperation, type PanelProps } from './operation'
 
 const empty: AppDraft = {name:'', path:'', days:90}
@@ -34,6 +34,18 @@ function KubernetesFields({pid, value, onChange}: {pid: string; value: Kubernete
     <label className="block">Kubernetes namespace<Input autoCapitalize="none" autoComplete="off" spellCheck={false} maxLength={63} value={value.namespace} onChange={e => onChange({...value,namespace:e.target.value})} /></label>
     <label className="block">Service account<Input autoCapitalize="none" autoComplete="off" spellCheck={false} maxLength={63} value={value.serviceAccount} onChange={e => onChange({...value,serviceAccount:e.target.value})} /></label>
     <p className="text-sm text-muted-foreground">The cluster must be in this Vault location, and the namespace and the account must exist. If one of them is deleted and made again, it needs a new login.</p>
+  </>
+}
+
+// Vault administration alone does not allow a grant to an account: the server also asks for the right that lists the namespaces.
+function SignInWith({pid, kubernetes, onChange}: {pid: string; kubernetes: boolean; onChange: (kubernetes: boolean) => void}) {
+  const canManage = useManageRegistry(pid), hint = useId()
+  return <>
+    <label className="block">The workload signs in with<select className="mt-1 block w-full rounded-md border bg-background p-2" value={kubernetes ? 'kubernetes' : 'approle'}
+      aria-describedby={canManage ? undefined : hint} onChange={e => onChange(e.target.value === 'kubernetes')}>
+      <option value="approle">RoleID and SecretID</option><option value="kubernetes" disabled={!canManage}>Kubernetes service account</option>
+    </select></label>
+    {!canManage && <p id={hint} className="text-sm text-muted-foreground">A Kubernetes service account needs the right to manage this project’s cloud resources.</p>}
   </>
 }
 
@@ -96,13 +108,10 @@ function ManageLogins({info,makeClient,lock}: PanelProps) {
                 <div className="flex gap-2"><Button onClick={() => {if (!validAppDraft(draft,list,paths)) return
                   clear(); setList(undefined); void run(c => c.createApp(info,list,paths,draft), made => {
                     if ('secretId' in made) setCredential(made); else setNotice('Access granted. List application logins to see the role and the audience.')
-                  })
+                  }, 'Not found. Check the names and load the current list before trying again.')
                 }}>{draft.kubernetes ? 'Confirm access' : 'Confirm and issue credential'}</Button><Button variant="outline" onClick={() => setReview(false)}>Back</Button></div></> : <>
                 <label className="block">Login name<Input autoComplete="off" spellCheck={false} maxLength={64} value={draft.name} onChange={e => setDraft({...draft,name:e.target.value})} /></label>
-                <label className="block">The workload signs in with<select className="mt-1 block w-full rounded-md border bg-background p-2" value={draft.kubernetes ? 'kubernetes' : 'approle'}
-                  onChange={e => setDraft({...draft,kubernetes:e.target.value === 'kubernetes' ? {clusterId:'',namespace:'',serviceAccount:''} : undefined})}>
-                  <option value="approle">RoleID and SecretID</option><option value="kubernetes">Kubernetes service account</option>
-                </select></label>
+                <SignInWith pid={info.pid} kubernetes={!!draft.kubernetes} onChange={k => setDraft({...draft,kubernetes:k ? {clusterId:'',namespace:'',serviceAccount:''} : undefined})} />
                 {draft.kubernetes && <KubernetesFields pid={info.pid} value={draft.kubernetes} onChange={kubernetes => setDraft({...draft,kubernetes})} />}
                 <label className="block">Exact secret path<select className="mt-1 block w-full rounded-md border bg-background p-2" value={draft.path} onChange={e => setDraft({...draft,path:e.target.value})}>
                   <option value="">Select an existing path</option>{paths.map(p => <option key={p}>{p}</option>)}

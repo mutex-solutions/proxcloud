@@ -303,7 +303,7 @@ test("an upgrade is offered though no list has the driver image, and says that G
 
   await page.getByRole("button", { name: "Apply platform update" }).click() // it replaces nodes too, where their template changed
   await expect(dialog.getByTestId("k8s-gpu-nodes-replaced")).toContainText("the old node goes first")
-  await expect(dialog).toContainText("worker nodes are replaced, those without GPUs one at a time (a new node comes up and is drained into before the old one is removed).")
+  await expect(dialog).toContainText("worker nodes are replaced, those without GPUs one at a time within each node group on each host (a new node comes up and is drained into before the old one is removed). Groups and hosts do not wait for each other, so several nodes can be replaced at the same time.")
   await expect(dialog).toContainText(DISK)
   await dialog.getByRole("button", { name: "Cancel" }).click()
 

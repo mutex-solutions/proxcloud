@@ -14,7 +14,7 @@ const attached = { mediaAttached: true, capabilities: { ejectMedia: yes, resetPa
 
 type Sent = { service: string; body: { action: string; data?: object } }
 
-async function open(page: Page, server: object, { offered = true, refusal = "" } = {}) {
+async function open(page: Page, server: object, { offered = true, refusal = "", canManage = true } = {}) {
   const sent: Sent[] = [], libraries: string[] = []
   await page.addInitScript(([key, user]) => { sessionStorage.setItem(key, user) }, [
     `oidc.user:${ISSUER}:proxcloud-ui`,
@@ -34,7 +34,7 @@ async function open(page: Page, server: object, { offered = true, refusal = "" }
     if (path === "/init/p1") return ok({ id: "p1", menu: { items: { compute: { enabled: true } } }, features: { a: ["serverRebuild"], b: ["serverRebuild"] } })
     if (path === "/project/p1/resource-types") return ok(services.map((s) => ({ ...s, provider: "proxmox", resourceTypes: ["SERVER"] })))
     if (path === "/project/p1/media/capabilities") {
-      return ok({ serviceId: service, installEnabled: offered, canManage: true, installHardware: offered ? [{ profile: "bios", compatible: false }] : [] })
+      return ok({ serviceId: service, installEnabled: offered, canManage, installHardware: offered ? [{ profile: "bios", compatible: false }] : [] })
     }
     if (path === "/project/p1/media") {
       libraries.push(service)
@@ -113,6 +113,7 @@ test("the agent switch of an ISO-installed server sends its new state once and s
   await expect(agent).not.toBeChecked()
   await agent.click()
   await expect(page.getByText(refusal)).toBeVisible()
+  await expect(page.getByText("The state on this page updates with the next check of the server.")).toBeVisible()
   await expect(agent).toBeEnabled()
   await expect(agent).not.toBeChecked()
   expect(sent.map((s) => s.body)).toEqual([{ action: "SET_GUEST_AGENT", data: { installed: true } }])
@@ -128,4 +129,13 @@ test("a running server says to stop it first", async ({ page }) => {
   await expect(panel).toContainText("Stop the server before changing its installation media or guest agent.")
   for (const name of ["Attach ISO", "Boot from ISO", "Eject ISO"]) await expect(panel.getByRole("button", { name })).toBeDisabled()
   await expect(panel.getByRole("switch")).toBeDisabled()
+})
+
+test("a reader of the project cannot eject or switch the agent, and reads why", async ({ page }) => {
+  const { sent, panel } = await open(page, { status: "SHUTOFF", ...attached, source: { type: "media", attached: true } }, { offered: false, canManage: false })
+  await expect(panel.getByText("You need permission to manage this project’s cloud resources").first()).toBeVisible()
+  await expect(panel.getByRole("button", { name: "Eject ISO" })).toBeDisabled()
+  await expect(panel.getByRole("switch", { name: "Guest agent installed" })).toBeDisabled()
+  await expect(panel.getByRole("button", { name: /Attach|Boot/ })).toHaveCount(0)
+  expect(sent).toEqual([])
 })

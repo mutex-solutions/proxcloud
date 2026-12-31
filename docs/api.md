@@ -1131,7 +1131,7 @@ At API level 4, a client with read access can compare these settings without a s
   create and action requests naming platform fields or `clientAllowedCidrs` return `400`.
   From v0.20.0 `{"action": "SET_ALLOWED_CIDRS", "data": {"allowedCidrs": ["203.0.113.0/24"]}}` on the cluster replaces the customer's
   list and answers `{"result": "UPDATING"}`. An empty list allows every source address, also where the provider has a
-  default; a missing one is `400`. It needs the same permission as the other changes of a cluster and touches no quota.
+  default; a missing one, or an entry that is empty or not a CIDR, is `400`. It needs the same permission as the other changes of a cluster and touches no quota.
   Include the address the cluster's nodes connect from ([Kubernetes API access](managed-k8s.md#kubernetes-api-access)).
 
 **Records of a DNS zone.** `GET /api/v1/project/{id}/cloud/{resourceId}/records` (from v0.18.0, the MCP tool
@@ -2546,7 +2546,7 @@ If a run changes the backup settings while `PUT /api/v1/admin/service/{id}` save
 edit keeps the run's settings. A conflicting backup edit returns `409`. Read the provider again before saving.
 
 For `DATABASE_CLUSTER`, send only the customer's `data.allowedCidrs` on create, restore or `SET_ALLOWED_CIDRS`.
-An empty list allows all sources. `data.database.allowed_cidrs` returns only customer entries (omitted when empty).
+An empty list allows all sources; an entry that is empty or not a CIDR is `400`. `data.database.allowed_cidrs` returns only customer entries (omitted when empty).
 A restore does not copy the list of its source.
 
 The read-only endpoint of a database (`SET_READ_ENDPOINT {"enabled": true}`) has three fields in `data.database`:

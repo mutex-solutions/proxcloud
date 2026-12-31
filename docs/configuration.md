@@ -258,6 +258,17 @@ All four are off when unset. Give every API replica the same values.
 | Build executor | `PROXCLOUD_GITHUB_BUILD_EXECUTOR` | through `api.extraEnv` | `false` | Exactly `true` lets queued builds start on a [qualified site](function-build-qualification.md). Off, builds that run are still followed to their end. |
 | Build isolation references | `PROXCLOUD_FUNCTION_BUILD_CANARIES` | through `api.extraEnv` | — (no site qualifies) | JSON object from installation ID to the site's seven [test listeners](function-build-qualification.md#fixed-reference-inventory), at most 64 KiB. Read where the platform runs execute; an invalid value refuses startup there. |
 
+### GitHub Actions runners
+
+All four are off when unset. Give every API replica the same values and files, and restart the API after a change.
+
+| Concern | env | Helm value | Default | Meaning |
+|---------|-----|-----------|---------|---------|
+| Organization linking | `PROXCLOUD_GITHUB_RUNNERS_LINK_PROJECTS` | through `api.extraEnv` | — (no project) | Comma-separated exact project IDs that may connect a GitHub organization ([setup](github-runners.md#connect-an-organization)). Needs the secret-encryption key. It starts no VM. |
+| Runner controller | `PROXCLOUD_GITHUB_RUNNER_CONTROLLER` | through `api.extraEnv` | `false` | Exactly `true` starts the controller of the runner pools. It makes VMs only with an approved image and site. Without them it only stops, drains and removes what exists. Keep it `true` until every pool is deleted: off, nothing enforces the host deadline. |
+| Site records | `PROXCLOUD_GITHUB_RUNNER_SITE_FILE` | through `api.extraEnv` and `api.extraVolumes` | — (no site) | Absolute path of the private site records, at most 512 KiB, writable by its owner only ([approve the image and the site](github-runners.md#approve-the-image-and-the-site)). With an unusable file the API starts, the log names the reason and no runner VM is made. |
+| Approvals | `PROXCLOUD_GITHUB_RUNNER_APPROVALS_FILE` | through `api.extraEnv` and `api.extraVolumes` | — (no image) | Absolute path of your approvals, under the same file rules: the digest of the runner image and the commitments of the site records. With an unusable file the API starts and nothing in it is approved. |
+
 ### Scheduled jobs (billing / metrics crons)
 
 The **scheduler and debug triggers are off by default**: a fresh deploy creates

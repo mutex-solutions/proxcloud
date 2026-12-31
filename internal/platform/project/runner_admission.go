@@ -355,8 +355,11 @@ func (g *qualifiedRunnerSite) checkNode(ctx context.Context, c *pve.Client, site
 		return runners.Refused("cluster has no quorum or a member is offline", err)
 	}
 	version, err := c.RunnerManagerVersion(ctx, n.Node)
-	if err != nil || version != n.ManagerVersion {
-		return runners.Refused("Proxmox version differs from the review", err)
+	if err != nil || !runnerProofRef.MatchString(version) { // only a plain version goes into the log below
+		return runners.Refused("installed Proxmox version could not be read", err)
+	}
+	if version != n.ManagerVersion {
+		return runners.Refused("Proxmox version differs from the review: installed "+version+", the site record names "+n.ManagerVersion, nil)
 	}
 	digest, err := c.RunnerTopologyEvidence(ctx, n.Node, site.Network.CIDR, site.Network.Gateway, site.Network.Deny)
 	if err != nil || digest != site.NetworkDigest {

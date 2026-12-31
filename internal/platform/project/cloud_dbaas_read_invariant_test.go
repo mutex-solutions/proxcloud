@@ -312,6 +312,9 @@ func TestDbaasSetAllowedCIDRsFollowsKubernetes136(t *testing.T) {
 	if w := set("192.0.2.0/24", "192.168.0.5/24"); w.Code != 400 || a.applies != 0 || !strings.Contains(w.Body.String(), "allowedCidrs: 192.168.0.5/24 has host bits set: use 192.168.0.0/24") {
 		t.Fatalf("a new entry with host bits: %d %s, %d applies", w.Code, w.Body, a.applies)
 	}
+	if w := set(""); w.Code != 400 || a.applies != 0 || !strings.Contains(w.Body.String(), "empty entry") {
+		t.Fatalf("an empty entry: %d %s, %d applies", w.Code, w.Body, a.applies)
+	}
 	delete(readInvariantValues(a.app)["network"].(map[string]any), "clientAllowedCidrs")
 	readInvariantValues(a.app)["network"].(map[string]any)["allowedCidrs"] = []any{"192.168.0.5/24"} // stored before the rule
 	if w := set("192.168.0.5/24"); w.Code != 200 {

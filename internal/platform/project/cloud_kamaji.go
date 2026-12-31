@@ -885,12 +885,12 @@ func kamajiSpecFromData(projectID string, d map[string]any) (kamaji.ClusterSpec,
 			}
 		}
 	}
-	if cidrs, ok := d["allowedCidrs"].([]any); ok {
-		for _, c := range cidrs {
-			if s := strAny(c); s != "" {
-				spec.AllowedCIDRs = append(spec.AllowedCIDRs, s)
-			}
+	if cidrs := d["allowedCidrs"]; cidrs != nil {
+		list, err := dbaasCIDRsStrings(cidrs)
+		if err != nil {
+			return spec, err
 		}
+		spec.AllowedCIDRs = list
 	}
 	// Curated add-on toggles ({name: bool}); Validate rejects names off the menu.
 	if raw, has := d["addons"]; has && raw != nil {

@@ -182,7 +182,15 @@ func TestDbaasSetParametersData(t *testing.T) {
 }
 
 func TestDbaasCIDRs(t *testing.T) {
-	out, err := dbaasCIDRs([]any{"10.0.0.0/8", ""}, nil)
+	for _, blank := range [][]any{{""}, {"10.0.0.0/8", ""}, {" "}} { // [""] was read as [], which opens the database to every source
+		if out, err := dbaasCIDRs(blank, nil); err == nil {
+			t.Fatalf("a blank entry passed: %q became %v", blank, out)
+		}
+	}
+	if out, err := dbaasCIDRs([]any{}, nil); err != nil || len(out) != 0 {
+		t.Fatalf("an empty list: %v %v", out, err)
+	}
+	out, err := dbaasCIDRs([]any{"10.0.0.0/8"}, nil)
 	if err != nil || len(out) != 1 || out[0] != "10.0.0.0/8" {
 		t.Fatalf("out=%v err=%v", out, err)
 	}

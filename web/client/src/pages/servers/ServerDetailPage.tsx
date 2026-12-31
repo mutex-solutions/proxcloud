@@ -150,9 +150,11 @@ export function ServerDetailPage() {
       invalidate()
     },
     onError: (e: Error, p) => {
-      toast.error(e.message)
-      // A refused or unconfirmed media change is never sent again from here: show what the server has now.
-      if (isMediaAction(p.action)) invalidate()
+      // A refused or unconfirmed media change is never sent again from here. The page reads the stored server, which holds
+      // what Proxmox has only after the next check.
+      const media = isMediaAction(p.action)
+      toast.error(e.message, media ? { description: "The state on this page updates with the next check of the server." } : undefined)
+      if (media) invalidate()
     },
     onSettled: (_d, _e, p) => {
       if (isMediaAction(p.action) && scope) void qc.invalidateQueries({ queryKey: mediaListKey(pid, scope.serviceId) })
@@ -248,8 +250,10 @@ export function ServerDetailPage() {
   const fromISO = media.source?.type === "media"
   const attachedISO = mediaIsAttached(media)
   const scoped = !!scope && !!server.serviceId && scope.serviceId === server.serviceId
-  const ejectReason = error ? "Refresh the server before ejecting its ISO." : mediaEjectReason(media, status, scoped)
-  const mediaReason = error ? "Refresh the server before changing its installation media." : mediaChangeReason(status, scoped)
+  // Unknown while the answer is missing: the API then decides.
+  const manageReason = mediaCaps.data?.canManage === false ? "You need permission to manage this project’s cloud resources to change the installation media or the guest agent." : undefined
+  const ejectReason = manageReason ?? (error ? "Refresh the server before ejecting its ISO." : mediaEjectReason(media, status, scoped))
+  const mediaReason = manageReason ?? (error ? "Refresh the server before changing its installation media." : mediaChangeReason(status, scoped))
   const canUseISO = !machineOf && mediaCaps.isSuccess && canInstallFromMedia(mediaCaps.data, mediaServiceId)
   const passwordReason = mediaActionReason(media, "resetPassword")
   const rebuildReason = mediaActionReason(media, "rebuild")

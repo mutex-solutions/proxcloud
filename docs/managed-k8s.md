@@ -166,7 +166,7 @@ They do not replace any customer entry, and Kubernetes authentication and author
 
 The customer changes the list later with **Allowed API CIDRs** on the cluster's page, or with the action
 `SET_ALLOWED_CIDRS {"allowedCidrs": [...]}`. It replaces the whole list, and an empty one opens the API to every source
-address, also where the provider has a default. Only the API Service's source ranges change: no worker is replaced and the
+address, also where the provider has a default. An entry that is empty or not a CIDR is refused (`400`), here and at creation. Only the API Service's source ranges change: no worker is replaced and the
 API server does not restart. **The workers use the same address**, for the API and for Konnectivity, so the list has to
 include the address their connections arrive from: that of the workers, or the one their network is translated to. Without it
 running workers lose the control plane and new ones cannot join. The address can still be added then, because ProxCloud

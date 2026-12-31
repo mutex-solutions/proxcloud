@@ -81,7 +81,8 @@ func TestRunnerSiteTopologyEvidence(t *testing.T) {
 }
 
 func TestRunnerSiteManagerVersionIsPerNodeAndUnique(t *testing.T) {
-	for _, body := range []string{`{"data":null}`, `{"data":[{"Package":"pve-manager","Version":"9.2.99"},{"Package":"pve-manager","Version":"9.2.99"}]}`, `{"data":[{"Package":"pve-manager","Version":"9.2.99"}]}`} {
+	for _, body := range []string{`{"data":null}`, `{"data":[{"Package":"pve-manager","Version":"9.2.99"},{"Package":"pve-manager","Version":"9.2.99"}]}`, `{"data":[{"Package":"pve-manager","Version":"9.2.99"}]}`,
+		`{"data":[{"Package":"pve-manager","OldVersion":"9.2.99","Version":"9.3.1"}]}`} { // an update waits
 		_, c := fakePVE(t, fakeRoutes{"GET /api2/json/nodes/runner1/apt/versions": say(body)})
 		version, err := c.RunnerManagerVersion(t.Context(), "runner1")
 		if strings.Count(body, "pve-manager") == 1 && (err != nil || version != "9.2.99") || strings.Count(body, "pve-manager") != 1 && err == nil {

@@ -26,6 +26,8 @@ func TestKamajiSetAllowedCIDRs(t *testing.T) {
 		"the stored list grows":   {[]any{old, "192.0.2.0/24"}, 200, "", []any{old, "192.0.2.0/24"}},
 		"no restriction":          {[]any{}, 200, "", []any{}},
 		"a new entry's host bits": {[]any{"192.0.2.7/24"}, 400, "use 192.0.2.0/24", nil},
+		"an empty entry":          {[]any{""}, 400, "empty entry", nil}, // was read as "no restriction"
+		"not a CIDR":              {[]any{"office"}, 400, "is not a CIDR", nil},
 		"not a list":              {"192.0.2.0/24", 400, "must be an array", nil},
 		"left out":                {nil, 400, "must be an array", nil}, // never read as "open the API"
 	} {

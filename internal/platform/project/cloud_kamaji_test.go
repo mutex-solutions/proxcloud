@@ -13,7 +13,7 @@ func TestKamajiSpecFromData(t *testing.T) {
 		"version":      "1.35.4",
 		"ha":           true,
 		"oidc":         map[string]any{"issuerUrl": "https://idp", "clientId": "kube", "empty": ""},
-		"allowedCidrs": []any{"10.0.0.0/8", ""},
+		"allowedCidrs": []any{"10.0.0.0/8"},
 		"nodeGroups": []any{
 			map[string]any{"name": "w", "flavorId": "m5.large", "count": 3,
 				"labels": map[string]any{"tier": "app"}, "taints": []any{"a=b:NoSchedule"}},
@@ -55,6 +55,14 @@ func TestKamajiSpecFromData(t *testing.T) {
 		"addons":     map[string]any{"metricsServer": "false"},
 	}); err == nil || !strings.Contains(err.Error(), "metricsServer") {
 		t.Errorf("non-bool addon: err = %v", err)
+	}
+	for _, bad := range []any{[]any{""}, []any{"10.0.0.0/8", 7}, "10.0.0.0/8"} { // each left a new cluster with a wider list than asked for
+		if _, err := kamajiSpecFromData("p1", map[string]any{
+			"name": "x", "version": "1.35.4", "allowedCidrs": bad,
+			"nodeGroups": []any{map[string]any{"name": "w", "flavorId": "f", "count": 1}},
+		}); err == nil || !strings.Contains(err.Error(), "allowedCidrs") {
+			t.Errorf("allowedCidrs %v: err = %v", bad, err)
+		}
 	}
 	if _, err := kamajiSpecFromData("p1", map[string]any{"name": "x", "version": "1"}); err == nil {
 		t.Error("missing nodeGroups: want error")

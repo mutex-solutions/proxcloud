@@ -342,13 +342,13 @@ approved image exist. Setting the flag alone leaves VM execution unavailable.
 
 A project manager only reads that runner admission is unavailable. The API log
 names the check that failed, for example `runner request refused` with
-`err="… admission: node pve1: Proxmox version differs from the review"`. The same
+`err="… admission: node pve1: Proxmox version differs from the review: installed 9.2.4, the site record names 9.3.1"`. The same
 text comes with `runner pool refused` and `runner VM held` from the controller, and
 with the warning at startup when the controller was requested but not started.
 `runner VM held` comes once per slot and reason: as a warning for a refusal such as a
 missing address lease, as an info line while a started VM is not proven yet (its
-firewall, its guest). The log never repeats what Proxmox or GitHub answered, only the
-HTTP status.
+firewall, its guest). Apart from that installed version, the log never repeats what
+Proxmox or GitHub answered, only the HTTP status.
 
 When the site record is missing, refused or expired at a restart, the flag still
 starts the controller if runner pools exist. It creates, boots and registers
@@ -395,6 +395,13 @@ so restart the API after a change.
    restart. A record that is not approved is refused, and the log line names its
    commitment. Any later change of the record has another commitment
    and needs a new approval.
+
+`ManagerVersion` of a node is its **installed** `pve-manager` version, as
+`pveversion` prints it between the slashes, not the one of a Proxmox update that
+waits there. Installing the update changes that version, and the node then takes
+no runner VM: record it again after the update. Repeat the review, write the new
+version into the record and approve the new commitment. Do the same when the log
+says that the Proxmox version differs from the review.
 
 An unknown field, a short digest, a tag instead of a digest or a duplicate
 refuses the approvals file: the portal starts, the log says why, and nothing in

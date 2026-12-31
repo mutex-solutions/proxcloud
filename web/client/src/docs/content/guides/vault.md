@@ -71,7 +71,7 @@ Before expiry, [replace the credential](#replace-the-credential-of-a-workload). 
 
 ### Use a Kubernetes service account instead
 
-For a workload in a managed Kubernetes cluster of this project, choose **Kubernetes service account** under **The workload signs in with**. Pick the cluster and enter the namespace and the service account. The cluster must be in the location of the Vault, and the namespace and the account must exist. You also need the right to manage cloud resources.
+For a workload in a managed Kubernetes cluster of this project, choose **Kubernetes service account** under **The workload signs in with**. Pick the cluster and enter the namespace and the service account. The cluster must be in the location of the Vault, and the namespace and the account must exist. You also need the right to manage cloud resources; without it the option is off.
 
 No SecretID is issued. The login list shows the role, the audience and the Vault namespace that the workload needs. Anyone who can use the account can read the secret, so give each workload its own account. If the cluster, the namespace or the account is deleted and made again, revoke the login and create a new one.
 

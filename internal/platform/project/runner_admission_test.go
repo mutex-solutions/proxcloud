@@ -3,6 +3,9 @@ package project
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -354,5 +357,40 @@ func TestRunnerSiteRefusesProviderNetworkOverlap(t *testing.T) {
 		if ranges, err := runnerProviderRanges(bad, settings.CIDR); err == nil && pve.RunnerDeniesRanges(settings.Deny, ranges) {
 			t.Fatalf("accepted shared or unreadable network: %+v", bad)
 		}
+	}
+}
+
+// The operator can act on a changed Proxmox version only when the refusal names both sides.
+func TestRunnerNodeVersionRefusalNamesBothVersions(t *testing.T) {
+	doc, _ := runnerEvidenceFixture(time.Now())
+	site := doc.Sites[0]
+	for _, tc := range []struct{ name, row, want string }{
+		{"record names the waiting update", `"OldVersion":"9.2.4","Version":"9.2.99"`, "Proxmox version differs from the review: installed 9.2.4, the site record names 9.2.99"},
+		{"installed is the reviewed one", `"OldVersion":"9.2.99","Version":"9.3.1"`, "runner network, SDN objects or firewall differ"},
+		{"not a version", `"Version":"secret text"`, "installed Proxmox version could not be read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api2/json/nodes/pve1/certificates/info":
+					fmt.Fprintf(w, `{"data":[{"filename":"pve-root-ca.pem","fingerprint":%q}]}`, site.Cluster)
+				case "/api2/json/cluster/status":
+					fmt.Fprint(w, `{"data":[{"type":"node","name":"pve1","online":1}]}`)
+				case "/api2/json/nodes/pve1/apt/versions":
+					fmt.Fprintf(w, `{"data":[{"Package":"pve-manager",%s}]}`, tc.row)
+				default:
+					http.Error(w, "no", http.StatusForbidden)
+				}
+			}))
+			defer srv.Close()
+			c, err := pve.New(pve.Config{APIURL: srv.URL, TokenID: "u@pve!t", Secret: "s"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = (&qualifiedRunnerSite{}).checkNode(t.Context(), c, site, site.Nodes[0], 20)
+			if !errors.Is(err, runners.ErrBlocked) || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "secret text") {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
 	}
 }

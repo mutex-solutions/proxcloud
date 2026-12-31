@@ -258,10 +258,12 @@ func TestCustomerConsoleAcceptanceDefects(t *testing.T) {
 			exit   string // the failed tasks' exit status
 			code   int
 			tries  int
+			says   string // the refusal
 		}{
-			{"lock free on the third try", 2, lockTimeout, http.StatusOK, 3},
-			{"lock held throughout", 9, lockTimeout, http.StatusConflict, 3},
-			{"another failure is not asked again", 9, "VM is locked (snapshot-delete)", http.StatusConflict, 1},
+			{"lock free on the third try", 2, lockTimeout, http.StatusOK, 3, ""},
+			{"lock held throughout", 9, lockTimeout, http.StatusConflict, 3, "busy with another operation"},
+			{"another delete is not asked again", 9, "VM is locked (snapshot-delete)", http.StatusConflict, 1, "A snapshot delete is already running"},
+			{"another failure is not asked again", 9, "VM is locked (backup)", http.StatusConflict, 1, "busy with another operation"},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				f := &consolePVE{}
@@ -283,7 +285,7 @@ func TestCustomerConsoleAcceptanceDefects(t *testing.T) {
 				if code != tt.code || deletes != tt.tries {
 					t.Fatalf("delete: %d %v after %d tries, want %d after %d", code, data, deletes, tt.code, tt.tries)
 				}
-				if msg := fmt.Sprint(data["message"]); tt.code == http.StatusConflict && !strings.Contains(msg, "busy with another operation") {
+				if msg := fmt.Sprint(data["message"]); tt.code == http.StatusConflict && !strings.Contains(msg, tt.says) {
 					t.Fatalf("refusal: %v", data)
 				}
 			})

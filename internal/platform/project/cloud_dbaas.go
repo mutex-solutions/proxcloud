@@ -1410,7 +1410,8 @@ func validateCustomDomainTLS(domain, certPEM, keyPEM string) error {
 	return nil
 }
 
-// dbaasCIDRsStrings decodes an allowedCidrs array; blanks are skipped, non-strings rejected.
+// dbaasCIDRsStrings decodes an allowedCidrs array of a database or a Kubernetes cluster. An empty entry is refused, not
+// skipped: a list that is left without entries opens the address to every source, which only an empty list may ask for.
 func dbaasCIDRsStrings(v any) ([]string, error) {
 	items, ok := v.([]any)
 	if !ok {
@@ -1422,9 +1423,10 @@ func dbaasCIDRsStrings(v any) ([]string, error) {
 		if !ok {
 			return nil, fmt.Errorf("allowedCidrs must be an array of CIDR strings")
 		}
-		if s != "" {
-			out = append(out, s)
+		if s == "" {
+			return nil, fmt.Errorf("allowedCidrs has an empty entry: leave it out, or send an empty list to allow every source address")
 		}
+		out = append(out, s)
 	}
 	return out, nil
 }

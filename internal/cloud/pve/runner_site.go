@@ -1,6 +1,7 @@
 package pve
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -56,7 +57,7 @@ func (c *Client) RunnerClusterReady(ctx context.Context, nodes ...string) error 
 // RunnerManagerVersion reads the exact installed pve-manager build on the
 // candidate node; /version on the API endpoint could describe another node.
 func (c *Client) RunnerManagerVersion(ctx context.Context, node string) (string, error) {
-	var rows []struct{ Package, Version string }
+	var rows []struct{ Package, OldVersion, Version string } // Version is the one apt would install, OldVersion the installed one
 	if err := c.get(ctx, "/nodes/"+url.PathEscape(node)+"/apt/versions", nil, &rows); err != nil {
 		return "", err
 	}
@@ -65,10 +66,12 @@ func (c *Client) RunnerManagerVersion(ctx context.Context, node string) (string,
 		if row.Package != "pve-manager" {
 			continue
 		}
-		if version != "" || row.Version == "" {
+		if version != "" {
 			return "", ErrRunnerVMIdentity
 		}
-		version = row.Version
+		if version = cmp.Or(row.OldVersion, row.Version); version == "" {
+			return "", ErrRunnerVMIdentity
+		}
 	}
 	if version == "" {
 		return "", ErrRunnerVMIdentity
