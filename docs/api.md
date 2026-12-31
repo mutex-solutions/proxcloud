@@ -548,6 +548,23 @@ hours it has not billed yet. For RustFS, `usageCountedAt` is the last `certified
 in seconds since 1970 by the store's clock. The field is absent until the portal sees a count. Neither bucket creation nor
 a sync sets an estimated time. See [sizes after a restart](cloud-integration.md#sizes-after-a-restart-of-a-rustfs-store).
 
+### Object names and bucket settings
+
+An object name has 1 to 1024 bytes of UTF-8, no line break or other control character, and no `.` or `..` between slashes.
+Spaces, plus signs and letters of any script are fine. From v0.20.0 another name answers `400` with the reason, for the upload and for the
+actions `DOWNLOAD`, `CREATE_FOLDER` and `UPDATE_OBJECT`; before, most answered `500`. `DELETE_OBJECT` refuses only an empty name, so
+an object that an S3 client stored under another name can still be deleted.
+
+What the object store itself refuses keeps its meaning from v0.20.0: `404` for an object that does not exist, also from a download link,
+`409` when the limit of the bucket or the project is reached, and `400`, `403`, `404` or `409` with the store's code and text for the rest.
+
+| Action | Data | `400` |
+|---|---|---|
+| `SET_QUOTA` | `{enabled, maxSizeBytes, maxObjects}` | With `enabled: true` neither limit is above 0, or one is below -1. `0` or `-1` next to a real limit means that this one has no limit. To remove the quota, send `enabled: false`. RustFS has no `maxObjects`. |
+| `SET_OBJECT_LOCK` | `{mode: "GOVERNANCE", days}` | `days` is below 1, or the mode is another one. `COMPLIANCE` is not offered: nobody could delete the objects, or the project, before the retention ends. |
+| `SET_LIFECYCLE` | `{rules: [{id, prefix, enabled, expirationDays, noncurrentVersionExpirationDays, abortIncompleteMultipartUploadDays}]}` | A rule has no `id`, a number of days below 0, or none of the three above 0. An empty list removes the rules. |
+| `SET_CORS` | `{rules: [{allowedMethods, allowedOrigins, allowedHeaders, exposeHeaders, maxAgeSeconds}]}` | A rule has no method or no origin, a method other than `GET`, `HEAD`, `PUT`, `POST` and `DELETE` (in capitals), or a `maxAgeSeconds` below 0. An empty list removes the rules. |
+
 ### Who can use a bucket without a key
 
 `POST /project/{id}/cloud/{resourceId}/action` with `IS_BUCKET_PUBLIC`, `MAKE_BUCKET_PUBLIC` or `MAKE_BUCKET_PRIVATE` answers
@@ -2429,6 +2446,8 @@ A node group of `SET_NODE_GROUPS` has the shape of a node group at create: `root
 Kubernetes provider has a default root disk size (`config.cluster.rootVolumeGiB`), and a new group then gets the
 larger of that default and the flavor's disk. A group that already runs keeps the root disk size it has when the
 field is left out. Without a provider default a group without it answers `400`, at create too.
+From v0.20.0 a label or a taint that Kubernetes does not take answers `400`, at create and in `SET_NODE_GROUPS`
+([managed-k8s.md](managed-k8s.md#labels-and-taints-of-a-node-group)).
 At API level 6, optionally send `data.expected.nodeGroups` as a copy of the resource row's
 `data.cluster.node_groups` from the last read. The baseline uses the **read** keys (`flavor_id`,
 `root_volume_gib`, `image_variant`); the requested replacement in `data.nodeGroups` still uses the

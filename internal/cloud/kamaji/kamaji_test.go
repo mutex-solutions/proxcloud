@@ -96,6 +96,44 @@ func TestSpecValidate(t *testing.T) {
 	if err := bad.Validate(d); err == nil {
 		t.Error("taint without an effect: want error")
 	}
+	// The kubelet does not start with a wrong label and the API server refuses a node with a wrong taint: the worker never joins.
+	for _, l := range []map[string]string{
+		{"bad key!": "v"}, {"": "v"}, {"k": "a b"}, {"k": strings.Repeat("a", 64)}, {"k": "x,node-role.kubernetes.io/control-plane="},
+		{"k": "a --max-pods=3"}, {"a..b/k": "v"}, {strings.Repeat("a", 254) + "/k": "v"}, {"node-role.kubernetes.io/worker": ""},
+		{"kubernetes.io/role": "a"}, {"x.k8s.io/a": "b"}, {"node-restriction.kubernetes.io/a": "b"},
+	} {
+		bad = testSpec()
+		bad.NodeGroups[0].Labels = l
+		if err := bad.Validate(d); err == nil || !strings.Contains(err.Error(), `node group "workers": label`) {
+			t.Errorf("label %v: %v", l, err)
+		}
+	}
+	for _, taints := range [][]string{
+		{"k v=x:NoSchedule"}, {"k={{ x }}:NoSchedule"}, {"k=a\nb:NoSchedule"}, {"k=v:NoSchedule", "k=w:NoSchedule"},
+	} {
+		bad = testSpec()
+		bad.NodeGroups[0].Taints = taints
+		if err := bad.Validate(d); err == nil || !strings.Contains(err.Error(), "taint") {
+			t.Errorf("taints %q: %v", taints, err)
+		}
+	}
+	good := testSpec()
+	good.NodeGroups[0].Labels = map[string]string{"tier": "batch", "node.kubernetes.io/pool": "a", "example.com/Team_1": "", "kubernetes.io/os": "linux"}
+	good.NodeGroups[0].Taints = []string{"tier=batch:NoSchedule", "tier=batch:NoExecute", "gpu:NoSchedule", "example.com/a=b:PreferNoSchedule"}
+	if err := good.ValidateCreate(d); err != nil {
+		t.Errorf("good labels and taints: %v", err)
+	}
+	// The platform's own labels are refused for a new cluster only: one that has them already stays editable.
+	for _, k := range []string{"proxcloud.io/node-group", "topology.kubernetes.io/region", "topology.kubernetes.io/zone"} {
+		bad = testSpec()
+		bad.NodeGroups[0].Labels = map[string]string{k: "mine"}
+		if err := bad.ValidateCreate(d); err == nil || !strings.Contains(err.Error(), "set by the platform") {
+			t.Errorf("create with label %s: %v", k, err)
+		}
+		if err := bad.Validate(d); err != nil {
+			t.Errorf("edit with label %s: %v", k, err)
+		}
+	}
 	// Every node gets a sized root disk; with no size anywhere the chart would build a machine the
 	// hypervisor refuses.
 	noDisk := d

@@ -18,7 +18,10 @@ import (
 	"net/http"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 
@@ -37,6 +40,21 @@ var bucketNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
 func bucketNameErr(name string) *httpx.HTTPError {
 	if _, err := netip.ParseAddr(name); err == nil || !bucketNameRe.MatchString(name) || strings.Contains(name, "..") {
 		return httpx.BadRequest("A bucket name uses 3 to 63 lowercase letters, digits, dots and hyphens, starts and ends with a letter or digit, and is not an IP address")
+	}
+	return nil
+}
+
+// objectNameErr refuses a name that S3 or RustFS does not take, for everything but a delete.
+// Anything else, also spaces, a plus sign and letters of any script, is a name.
+func objectNameErr(name string) *httpx.HTTPError {
+	dots := func(part string) bool { return part == "." || part == ".." }
+	switch {
+	case name == "" || len(name) > 1024:
+		return httpx.BadRequest("An object name must have 1 to 1024 bytes")
+	case !utf8.ValidString(name) || strings.ContainsFunc(name, unicode.IsControl):
+		return httpx.BadRequest("An object name must be UTF-8 text without line breaks or other control characters")
+	case slices.ContainsFunc(strings.Split(name, "/"), dots):
+		return httpx.BadRequest(`An object name must not have "." or ".." between slashes`)
 	}
 	return nil
 }
@@ -60,7 +78,7 @@ func decodeInto(data map[string]any, out any) error {
 }
 
 // failBucketFeature maps the S3-only sentinel to a 400 (asking a non-S3 bucket for it is a client mistake),
-// and a bad object-lock mode / quota argument to a 400 too.
+// a bad object-lock mode or quota to a 400 too, and what the store itself refused to its 4xx (client.StoreRefusal).
 func (h *Handler) failBucketFeature(w http.ResponseWriter, err error) {
 	if errors.Is(err, client.ErrBucketFeatureUnsupported) {
 		h.fail(w, httpx.BadRequest("This object storage does not offer this setting"))
@@ -76,12 +94,16 @@ func (h *Handler) failBucketFeature(w http.ResponseWriter, err error) {
 	}
 	// A malformed hand-edited policy is the CALLER's mistake — surface the parse detail as a 400 so the
 	// UI shows why, instead of a 500 (or worse, the old silent "saved nothing" success).
-	if errors.Is(err, client.ErrInvalidBucketPolicy) {
+	if errors.Is(err, client.ErrInvalidBucketPolicy) || errors.Is(err, client.ErrInvalidBucketSetting) {
 		h.fail(w, httpx.BadRequest(err.Error()))
 		return
 	}
 	if errors.Is(err, client.ErrBucketStillPublic) {
 		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, err.Error()))
+		return
+	}
+	if status, msg := client.StoreRefusal(err); status != 0 {
+		h.fail(w, httpx.NewError(status, status, msg).WithCause(err))
 		return
 	}
 	h.fail(w, err)

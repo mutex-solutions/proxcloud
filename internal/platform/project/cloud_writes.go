@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -154,7 +155,7 @@ func (h *Handler) failWebsite(w http.ResponseWriter, err error) {
 		h.fail(w, httpx.BadRequest("This object storage does not offer static website hosting"))
 		return
 	}
-	h.fail(w, err)
+	h.failBucketFeature(w, err)
 }
 
 // cephClientForProject builds a ceph-s3 CloudClient scoped to the project's RGW tenant-user, using the
@@ -1496,9 +1497,14 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 			h.fail(w, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "download not configured"))
 			return
 		}
+		objectName := strAny(req.Data["objectName"])
+		if herr := objectNameErr(objectName); herr != nil {
+			h.fail(w, herr)
+			return
+		}
 		tok, err := h.downloads.Create(r.Context(), &cloud.CloudDownload{
 			Type: cloud.DownloadTypeObject, ServiceID: svcID, ProjectID: proj.ID, ExternalID: externalID,
-			Metadata: map[string]string{"objectName": strAny(req.Data["objectName"])},
+			Metadata: map[string]string{"objectName": objectName},
 		})
 		if err != nil {
 			h.fail(w, err)
@@ -1510,13 +1516,18 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 	case "CREATE_FOLDER":
 		// Object-storage: create a pseudo-folder marker (createFolder). The
 		// FE sends data.folderName. noContent → empty result.
+		folderName := strings.TrimSuffix(strAny(req.Data["folderName"]), "/")
+		if herr := objectNameErr(folderName); herr != nil {
+			h.fail(w, herr)
+			return
+		}
 		cc, ok := h.tryTenantClient(r.Context(), proj, svcID)
 		if !ok {
 			httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "cloud client not ready")
 			return
 		}
-		if err := cc.CreateFolder(r.Context(), externalID, strAny(req.Data["folderName"])); err != nil {
-			h.fail(w, err)
+		if err := cc.CreateFolder(r.Context(), externalID, folderName); err != nil {
+			h.failBucketFeature(w, err)
 			return
 		}
 		httpx.OK(w, map[string]any{"result": map[string]any{}})
@@ -1556,14 +1567,15 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 		return
 	case "DELETE_OBJECT":
 		// Object-storage: delete the object with exactly this name, or with a final "/" the folder and what is
-		// under it. Then refresh the bucket's size/count cache.
+		// under it. Then refresh the bucket's size/count cache. No objectNameErr here: an object that an S3 client
+		// gave an odd name must stay deletable. The empty name is refused above.
 		cc, ok := h.tryTenantClient(r.Context(), proj, svcID)
 		if !ok {
 			httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "cloud client not ready")
 			return
 		}
 		if err := cc.DeleteBucketObject(r.Context(), externalID, strAny(req.Data["objectName"])); err != nil {
-			h.fail(w, err)
+			h.failBucketFeature(w, err)
 			return
 		}
 		h.refreshBucketCache(r.Context(), cc, cr)
@@ -1571,13 +1583,18 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 		return
 	case "UPDATE_OBJECT":
 		// Object-storage: update an object's metadata (UPDATE_OBJECT). Returns the refreshed cr.
+		objectName := strAny(req.Data["objectName"])
+		if herr := objectNameErr(objectName); herr != nil {
+			h.fail(w, herr)
+			return
+		}
 		cc, ok := h.tryTenantClient(r.Context(), proj, svcID)
 		if !ok {
 			httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "cloud client not ready")
 			return
 		}
-		if err := cc.UpdateBucketObject(r.Context(), externalID, strAny(req.Data["objectName"]), strMap(req.Data["metadata"])); err != nil {
-			h.fail(w, err)
+		if err := cc.UpdateBucketObject(r.Context(), externalID, objectName, strMap(req.Data["metadata"])); err != nil {
+			h.failBucketFeature(w, err)
 			return
 		}
 		h.refreshBucketCache(r.Context(), cc, cr)
@@ -1657,7 +1674,7 @@ func (h *Handler) cloudObjectDownload(w http.ResponseWriter, r *http.Request) {
 		objectName := tok.Metadata["objectName"]
 		obj, err := cc.OpenObject(r.Context(), tok.ExternalID, objectName)
 		if err != nil {
-			h.fail(w, err)
+			h.failBucketFeature(w, err)
 			return
 		}
 		defer obj.Body.Close()
@@ -1675,7 +1692,7 @@ func streamObject(w http.ResponseWriter, obj *client.ObjectStream, objectName st
 		fn = fn[i+1:]
 	}
 	w.Header().Set("Content-Type", obj.ContentType)
-	w.Header().Set("Content-Disposition", "attachment; filename="+fn)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": fn}))
 	if obj.Size >= 0 {
 		w.Header().Set("Content-Length", strconv.FormatInt(obj.Size, 10))
 	}
@@ -1860,8 +1877,8 @@ func (h *Handler) cloudUploadBucketFile(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	objectName := r.URL.Query().Get("objectName")
-	if objectName == "" {
-		h.fail(w, httpx.BadRequest("objectName is required"))
+	if herr := objectNameErr(objectName); herr != nil {
+		h.fail(w, herr)
 		return
 	}
 	if r.ContentLength < 0 {
@@ -1878,7 +1895,7 @@ func (h *Handler) cloudUploadBucketFile(w http.ResponseWriter, r *http.Request) 
 		if body.stalled.Load() {
 			err = httpx.NewError(http.StatusRequestTimeout, http.StatusRequestTimeout, "The upload sent no data for too long and was stopped. Nothing was stored; try again")
 		}
-		h.fail(w, err)
+		h.failBucketFeature(w, err)
 		return
 	}
 	h.refreshBucketCache(r.Context(), cc, cr)

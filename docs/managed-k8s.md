@@ -985,6 +985,25 @@ to 79 seconds while the platform's network agent was replaced beside it.
   stop serving API servers in [a platform run that replaces them](managed-services.md#what-stops-and-for-how-long) when the new ones take more than 5 minutes: the run holds the
   Deployment paused with all old and all new pods, and Kubernetes takes from a paused one what its strategy does not allow. So the chart sets no strategy.
 
+### Labels and taints of a node group
+
+Kubernetes checks the labels and taints of a node only when the worker starts, and a worker with a wrong one never joins. So from
+v0.20.0 the portal answers `400` at create and in `SET_NODE_GROUPS`, and names the label or taint, when
+
+- a key or a value is not valid: up to 63 letters, digits, dashes, underscores and dots, with a letter or digit at both ends. A key can
+  have a lowercase domain and a slash in front (`example.com/team`), a value can be empty;
+- a label key is below `kubernetes.io` or `k8s.io` and the kubelet may not set it, such as `node-role.kubernetes.io/worker`. Keys below
+  `node.kubernetes.io` and `kubelet.kubernetes.io` and the well-known ones for host name, zone, region, instance type, system and
+  architecture are allowed;
+- two taints of a group have the same key and effect.
+
+**A group that runs with such a label** is refused at its next edit until the label is corrected. A label value with a comma, such as
+`k=x,foo=bar`, worked before by accident as two labels: write two labels. A changed label replaces the workers of the group.
+
+The platform sets `proxcloud.io/node-group`, `topology.kubernetes.io/region` and `topology.kubernetes.io/zone` itself, and a create with
+one of them answers `400`. An edit still takes them, so that a cluster that has one already can be changed. **Do not add them in an
+edit:** they replace the platform's own values, the zone label then no longer names the worker's host, and volumes may not attach.
+
 ### Autoscaling a node group
 
 From cluster chart 0.2.0 a node group can have a minimum and a maximum instead of a count

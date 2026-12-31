@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	awsv2 "github.com/aws/aws-sdk-go-v2/aws"
@@ -140,13 +141,13 @@ func (b *cephBackend) SetObjectLockDefaults(ctx context.Context, bucket, mode st
 		return err
 	}
 	if strings.EqualFold(mode, ObjectLockCompliance) {
-		return fmt.Errorf("ceph-s3: COMPLIANCE retention is not offered — it would prevent the project from ever being deleted; use GOVERNANCE")
+		return fmt.Errorf("%w: COMPLIANCE retention is not offered, because nobody could delete the objects or the project before it ends; use GOVERNANCE", ErrInvalidBucketSetting)
 	}
 	if !strings.EqualFold(mode, ObjectLockGovernance) {
-		return fmt.Errorf("ceph-s3: unknown object lock mode %q", mode)
+		return fmt.Errorf("%w: object lock mode %q is not known; use GOVERNANCE", ErrInvalidBucketSetting, mode)
 	}
 	if days <= 0 {
-		return fmt.Errorf("ceph-s3: object lock retention days must be > 0")
+		return fmt.Errorf("%w: object lock days must be 1 or more, not %d", ErrInvalidBucketSetting, days)
 	}
 	_, err := b.s3.PutObjectLockConfiguration(ctx, &s3.PutObjectLockConfigurationInput{
 		Bucket: &bucket,
@@ -162,9 +163,12 @@ func (b *cephBackend) SetObjectLockDefaults(ctx context.Context, bucket, mode st
 
 // --- quota (RGW Admin Ops) ---
 
-// SetBucketQuota caps a single bucket's size and/or object count. maxSize/maxObjects <= 0 mean unlimited.
+// SetBucketQuota caps a single bucket's size and/or object count; one of them may be left without a limit (0 or -1).
 // Uses the ADMIN keys (this is not an S3 call), so it works even on a client without project data keys.
 func (b *cephBackend) SetBucketQuota(ctx context.Context, bucket string, maxSizeBytes, maxObjects int64, enabled bool) error {
+	if err := checkBucketQuota(maxSizeBytes, maxObjects, enabled); err != nil {
+		return err
+	}
 	// Admin-by-name mutation → prove ownership first (finding F3): a stale/recycled name must not let this
 	// project set a quota on another project's bucket.
 	if _, err := b.adminBucketInfo(ctx, bucket); err != nil {
@@ -203,7 +207,13 @@ func (b *cephBackend) SetBucketLifecycle(ctx context.Context, bucket string, rul
 	for i := range rules {
 		r := rules[i]
 		if r.ID == "" {
-			return fmt.Errorf("ceph-s3: lifecycle rule %d has no id", i)
+			return fmt.Errorf("%w: lifecycle rule %d has no id", ErrInvalidBucketSetting, i+1)
+		}
+		if min(r.ExpirationDays, r.NoncurrentDays, r.AbortIncompleteMultipartDays) < 0 {
+			return fmt.Errorf("%w: lifecycle rule %q has a number of days below 0", ErrInvalidBucketSetting, r.ID)
+		}
+		if max(r.ExpirationDays, r.NoncurrentDays, r.AbortIncompleteMultipartDays) == 0 {
+			return fmt.Errorf("%w: lifecycle rule %q does nothing; set expirationDays, noncurrentVersionExpirationDays or abortIncompleteMultipartUploadDays to 1 or more", ErrInvalidBucketSetting, r.ID)
 		}
 		status := s3types.ExpirationStatusDisabled
 		if r.Enabled {
@@ -234,6 +244,9 @@ func (b *cephBackend) SetBucketLifecycle(ctx context.Context, bucket string, rul
 
 // --- CORS ---
 
+// corsMethods are the methods that S3 takes in a CORS rule, in capitals only.
+var corsMethods = []string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodPost, http.MethodDelete}
+
 // SetBucketCORS replaces the bucket's CORS rules; an empty list removes the configuration.
 func (b *cephBackend) SetBucketCORS(ctx context.Context, bucket string, rules []CORSRule) error {
 	if err := b.needS3(); err != nil {
@@ -244,7 +257,18 @@ func (b *cephBackend) SetBucketCORS(ctx context.Context, bucket string, rules []
 		return err
 	}
 	out := make([]s3types.CORSRule, 0, len(rules))
-	for _, r := range rules {
+	for i, r := range rules {
+		if len(r.AllowedMethods) == 0 || len(r.AllowedOrigins) == 0 || slices.Contains(r.AllowedOrigins, "") {
+			return fmt.Errorf("%w: CORS rule %d needs at least one method and one origin, and no empty origin", ErrInvalidBucketSetting, i+1)
+		}
+		for _, m := range r.AllowedMethods {
+			if !slices.Contains(corsMethods, m) {
+				return fmt.Errorf("%w: CORS rule %d has the method %q; use %s", ErrInvalidBucketSetting, i+1, m, strings.Join(corsMethods, ", "))
+			}
+		}
+		if r.MaxAgeSeconds < 0 {
+			return fmt.Errorf("%w: CORS rule %d has a maxAgeSeconds below 0", ErrInvalidBucketSetting, i+1)
+		}
 		cr := s3types.CORSRule{
 			AllowedMethods: r.AllowedMethods, AllowedOrigins: r.AllowedOrigins,
 			AllowedHeaders: r.AllowedHeaders, ExposeHeaders: r.ExposeHeaders,
