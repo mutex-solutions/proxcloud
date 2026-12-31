@@ -198,9 +198,10 @@ func publicHandler(domain string, pub *sandboxproxy.FnPublic, env func(string) s
 
 // newProxyServer is the server of the proxy's own port, private and public. No WriteTimeout/ReadTimeout: sandbox
 // responses and WebSockets stream indefinitely. A connection with no request open is not kept: IdleTimeout ends one that
-// has had its answer (HTTP/2 too), ReadHeaderTimeout one that never asks.
+// has had its answer (HTTP/2 too), ReadHeaderTimeout one that never asks. The headers are read before any check of the
+// caller, so they have a limit.
 func newProxyServer() *http.Server {
-	return &http.Server{Addr: ":8080", ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	return &http.Server{Addr: ":8080", ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
 }
 
 // serveOn serves s on ln, at most limit connections at once (0: no cap). A connection above the cap is not accepted

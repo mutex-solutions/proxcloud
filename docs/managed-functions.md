@@ -325,7 +325,7 @@ function without the mark, a host nobody has and a sandbox host all get the same
   function's callers at `429`.
 - **Limits.** A body above `FUNCTION_PUBLIC_MAX_BODY_BYTES` (default 32 MiB) answers `413`, before the instance sees
   it when the request gives its length; a body without a length is cut at the cap. The headers of an HTTP/1
-  request must arrive within 10 s. An instance that has not started its answer 60 s after the request reached it
+  request must arrive within 10 s, and headers above 64 KiB answer `431`. An instance that has not started its answer 60 s after the request reached it
   gives `504`. An idle connection is closed after 120 s, and so is an HTTP/2 connection with no request open, which
   has no bound of its own on the headers. A replica takes at most `FUNCTION_PUBLIC_MAX_CONNECTIONS` (default 1000)
   connections at once; the next ones wait, not accepted. A cold start is held up to 50 s, as on the private proxy.

@@ -56,7 +56,7 @@ type Handler struct {
 // PVE requests of at most 30 s each, which bounds WriteTimeout; writes go on without the client (WithoutCancel).
 func NewServer(addr string, h http.Handler) *http.Server {
 	return &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
-		WriteTimeout: 3 * time.Minute, IdleTimeout: 2 * time.Minute}
+		WriteTimeout: 3 * time.Minute, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
 }
 
 const (
@@ -162,8 +162,10 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": nil, "message": msg})
 }
 
+// refused logs and audits a refusal. The path and the message can hold values of the request: both are cut.
 func (h *Handler) refused(cred *Credential, method, path string, rf *refusal) {
-	h.log().Warn("csi gateway: refused", "cluster", cred.ID, "method", method, "path", path, "reason", rf.msg)
+	path, msg := cut(path), cut(rf.msg)
+	h.log().Warn("csi gateway: refused", "cluster", cred.ID, "method", method, "path", path, "reason", msg)
 	if h.Audit == nil {
 		return
 	}
@@ -174,9 +176,14 @@ func (h *Handler) refused(cred *Credential, method, path string, rf *refusal) {
 	ev.Actor = &audit.AuditActor{Type: audit.ActorSystem, ID: TokenID(cred.ID), DisplayName: "proxmox-csi " + cred.ID}
 	ev.Action, ev.Outcome = audit.ActionDeny, audit.OutcomeFailure
 	ev.ResourceType, ev.ResourceID = audit.ResourceCSIVolume, cred.ID
-	ev.ProjectID, ev.ErrorMessage = cred.ProjectID, rf.msg
+	ev.ProjectID, ev.ErrorMessage = cred.ProjectID, msg
 	ev.ResourceMetadata = map[string]any{"clusterId": cred.ID, "method": method, "path": path, "status": rf.status}
 	h.Audit(ev)
+}
+
+// cut is s, at most 512 bytes of it.
+func cut(s string) string {
+	return strings.ToValidUTF8(s[:min(len(s), 512)], "")
 }
 
 var (

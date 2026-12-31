@@ -756,7 +756,7 @@ func (h *Handler) pricePlanRuleClone(w http.ResponseWriter, r *http.Request) {
 
 // cloneSingleRule is the plan-clone path's rule copy (always overwrite=false, blank newName → keep
 // the source name). Returns the new rule id ("" only on a logical no-op, never here).
-func (h *Handler) cloneSingleRule(r *http.Request, src pgdoc.M, targetPlanID, newName string, overwrite bool) (string, *httpx.HTTPError) {
+func (h *Handler) cloneSingleRule(r *http.Request, src pgdoc.M, targetPlanID, newName string, overwrite bool) (string, error) {
 	id, _, _, err := h.doCloneRule(r, src, targetPlanID, newName, overwrite)
 	return id, err
 }
@@ -765,7 +765,7 @@ func (h *Handler) cloneSingleRule(r *http.Request, src pgdoc.M, targetPlanID, ne
 // conflict either delete-and-overwrite or append " (Copy)", then create the copy carrying the
 // source's timeUnit/resourceType/applyMethod/prices/filters/modifiers (money copied as-is from the
 // stored decimal string — no float conversion). Returns (newRuleId, overwritten, finalName, err).
-func (h *Handler) doCloneRule(r *http.Request, src pgdoc.M, targetPlanID, newName string, overwrite bool) (string, bool, string, *httpx.HTTPError) {
+func (h *Handler) doCloneRule(r *http.Request, src pgdoc.M, targetPlanID, newName string, overwrite bool) (string, bool, string, error) {
 	srcName, _ := src["name"].(string)
 	finalName := srcName
 	if strings.TrimSpace(newName) != "" {
@@ -774,14 +774,14 @@ func (h *Handler) doCloneRule(r *http.Request, src pgdoc.M, targetPlanID, newNam
 	overwritten := false
 	existing, err := h.repo.PricePlanRuleByPlanIDAndName(r.Context(), targetPlanID, finalName)
 	if err != nil {
-		return "", false, "", httpx.NewError(http.StatusInternalServerError, http.StatusInternalServerError, err.Error())
+		return "", false, "", err
 	}
 	if existing != nil {
 		if overwrite {
 			exID, _ := pricePlanDocID(existing)
 			// TODO(audit): write an admin audit event when the overwritten rule is deleted.
 			if _, derr := h.repo.DeletePricePlanRuleDoc(r.Context(), exID); derr != nil {
-				return "", false, "", httpx.NewError(http.StatusInternalServerError, http.StatusInternalServerError, derr.Error())
+				return "", false, "", derr
 			}
 			overwritten = true
 		} else {
@@ -799,7 +799,7 @@ func (h *Handler) doCloneRule(r *http.Request, src pgdoc.M, targetPlanID, newNam
 	}
 	saved, serr := h.repo.InsertPricePlanRuleDoc(r.Context(), newDoc)
 	if serr != nil {
-		return "", false, "", httpx.NewError(http.StatusInternalServerError, http.StatusInternalServerError, serr.Error())
+		return "", false, "", serr
 	}
 	// TODO(audit): write an admin audit event when the cloned rule is created.
 	newID, _ := pricePlanDocID(saved)
