@@ -8,8 +8,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -426,6 +428,9 @@ func (s *Service) AttachVolume(ctx context.Context, projectID string, vmid int, 
 	if err := s.refuseUnreplicable(ctx, target, slotStorage(volID)); err != nil {
 		return "", err
 	}
+	if err := s.refuseSnapshotted(ctx, vm, map[string]bool{volID: false}); err != nil {
+		return "", err
+	}
 	if target.Node != vm.Node {
 		caps, err := s.C.DetectStorage(ctx)
 		if err != nil {
@@ -460,7 +465,43 @@ func (s *Service) AttachVolume(ctx context.Context, projectID string, vmid int, 
 		}
 		defer s.dropEmptyHolder(context.WithoutCancel(ctx), vm)
 	}
-	return free, s.holderMove(ctx, projectID, vm, target, slot, free)
+	return free, snapshotHolds(s.holderMove(ctx, projectID, vm, target, slot, free))
+}
+
+// refuseSnapshotted refuses to move disks (volid -> boot; a boot disk stays) to another VM while a snapshot of vm names
+// one of them: Proxmox does not reassign such a disk, not even a detached one.
+func (s *Service) refuseSnapshotted(ctx context.Context, vm *ClusterResource, disks map[string]bool) error {
+	if !slices.Contains(slices.Collect(maps.Values(disks)), false) {
+		return nil
+	}
+	snaps, err := s.C.ListSnapshots(ctx, vm.Node, vm.VMID)
+	if err != nil {
+		return err
+	}
+	for _, sn := range snaps {
+		if sn.Name == "current" {
+			continue
+		}
+		cfg, err := s.C.SnapshotConfig(ctx, vm.Node, vm.VMID, sn.Name)
+		if err != nil {
+			return err
+		}
+		for _, d := range ParseDisks(cfg) {
+			if boot, ok := disks[d.VolID]; ok && !boot {
+				return conflictf("Snapshot %s of server %s holds the volume. Delete the server's snapshots first", sn.Name, vm.Name)
+			}
+		}
+	}
+	return nil
+}
+
+// snapshotHolds gives Proxmox's own refusal of a disk that a snapshot names the text the tenant can act on: of a delete,
+// where its task ends that way, and of a move to another VM, when the snapshot came after refuseSnapshotted.
+func snapshotHolds(err error) error {
+	if err != nil && (strings.Contains(err.Error(), "volume is still in use (snapshot?)") || strings.Contains(err.Error(), "Can't move disk used by a snapshot")) {
+		return conflictf("The volume is still referenced by a snapshot of its server. Delete the snapshot first")
+	}
+	return err
 }
 
 // carryToNode brings a detached disk on shared storage to another node: onto a new holder on the disk's node, then the
@@ -535,8 +576,9 @@ func (s *Service) AttachTargets(ctx context.Context, projectID string, vmid int,
 
 // DeleteVolume destroys a detached disk: dropping its unusedN entry from the VM config
 // frees the volume on its storage. An attached disk must be detached first (ConflictError).
-// Lab-verified (PVE 9.2): delete=unusedN removes the volume physically. While a VM snapshot
-// references it, the task still succeeds with a warning and the entry stays, hence the re-read.
+// Lab-verified (PVE 9.2): delete=unusedN removes the volume physically. While a VM snapshot references it, the task
+// ends "volume is still in use (snapshot?)" and the entry stays (qemu-server try_deallocate_drive). The re-read covers
+// a task that ends well and keeps the entry.
 func (s *Service) DeleteVolume(ctx context.Context, projectID string, vmid int, volID string) error {
 	ctx, release, err := s.beginHolders(ctx, projectID)
 	if err != nil {
@@ -559,10 +601,10 @@ func (s *Service) DeleteVolume(ctx context.Context, projectID string, vmid int, 
 		if err := s.holderTask(ctx, p, s.HolderBudgets.defaults().Config, func(q context.Context) (UPID, error) {
 			return s.C.SetVMConfig(q, vm.Node, vm.VMID, map[string]string{"digest": p.Source.Digest}, slot)
 		}); err != nil {
-			return err
+			return snapshotHolds(err)
 		}
 	} else if err := s.holderConfig(ctx, projectID, vm, nil, slot); err != nil {
-		return err
+		return snapshotHolds(err)
 	}
 	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
 	if err != nil {

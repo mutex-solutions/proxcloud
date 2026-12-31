@@ -255,7 +255,7 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 			if status.Status != "stopped" || status.ExitStatus == "" {
 				return ErrRebuildUnsettled
 			}
-			if status.ExitStatus != "OK" {
+			if !TaskOK(status.ExitStatus) {
 				taskErr = &TaskFailedError{UPID: st.Task, ExitStatus: status.ExitStatus}
 			}
 		} else {

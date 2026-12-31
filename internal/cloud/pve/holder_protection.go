@@ -9,7 +9,7 @@ import (
 
 // holderSync journals only the documented synchronous HA/replication DELETEs
 // used by server retirement. A nil error is an acknowledged completed request,
-// NOT the async API's missing UPID. A lost response leaves a no-UPID operator hold.
+// NOT the async API's missing UPID. A lost response leaves a row without a UPID (settleUnstarted).
 func (s *Service) holderSync(ctx context.Context, p holderProof, dispatch func(context.Context) error) error {
 	h := holderFrom(ctx)
 	if h == nil {

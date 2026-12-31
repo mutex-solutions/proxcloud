@@ -658,6 +658,7 @@ type DeletePVE interface {
 	LifecyclePVE
 	StorageContents(ctx context.Context, node, storage, content string, vmid int) ([]pve.StorageContent, error)
 	DeleteVMConfigDisks(ctx context.Context, node string, vmid int) (pve.UPID, error)
+	WaitTaskWarned(ctx context.Context, upid pve.UPID) (bool, error)
 }
 
 // TemplateUsers names what still clones from the template vmid on node of a Proxmox provider: the node groups of
@@ -806,11 +807,15 @@ func (s *Service) Delete(ctx context.Context, pv DeletePVE, users TemplateUsers,
 	}
 	up, err := pv.DeleteVMConfigDisks(work, p.Node, rec.VMID)
 	unlock() // other placements need not wait for the task
+	warned := false
 	if err == nil {
-		err = pv.WaitTask(ctx, up)
+		warned, err = pv.WaitTaskWarned(ctx, up)
 	}
 	if err != nil && !pve.IsNotFound(err) {
 		return nil, err
+	}
+	if warned { // the template is gone, and Proxmox kept what it could not free
+		out.Warnings = []string{(&leftVolumes{node: p.Node, vmid: rec.VMID, vols: ownVolumes(cfg, rec.VMID)}).Error()}
 	}
 	out.Changed = append(out.Changed, rec.VMID)
 	if err := gone(); err != nil {

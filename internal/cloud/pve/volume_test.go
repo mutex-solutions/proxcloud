@@ -337,7 +337,8 @@ func TestWithUnusedSizes(t *testing.T) {
 
 func TestDeleteVolumeStillInSnapshot(t *testing.T) {
 	writes := map[string][]url.Values{"pinned": nil}
-	s := volCluster(t, cfgLocalUnused, writes)
+	s := volCluster(t, cfgLocalUnused, writes, fakeRoutes{"GET /api2/json/nodes/pve1/tasks/" + volUPID + "/status": say(
+		`{"data":{"status":"stopped","exitstatus":"unable to delete 'local-zfs:vm-101-disk-1' - volume is still in use (snapshot?)"}}`)})
 	var ce *ConflictError
 	if err := s.DeleteVolume(context.Background(), "p1", 101, "local-zfs:vm-101-disk-1"); !errors.As(err, &ce) {
 		t.Fatalf("err = %v, want ConflictError", err)

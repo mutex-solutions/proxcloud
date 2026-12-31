@@ -1028,14 +1028,19 @@ func (*interruptedDestroy) DeleteVMConfigDisks(context.Context, string, int) (pv
 	return "destroy", nil
 }
 
-func (p *interruptedDestroy) WaitTask(_ context.Context, up pve.UPID) error {
+func (p *interruptedDestroy) WaitTask(ctx context.Context, up pve.UPID) error {
+	_, err := p.WaitTaskWarned(ctx, up)
+	return err
+}
+
+func (p *interruptedDestroy) WaitTaskWarned(_ context.Context, up pve.UPID) (bool, error) {
 	if up == "destroy" {
 		if p.finish == nil {
-			return context.Canceled
+			return false, context.Canceled
 		}
 		p.finish()
 	}
-	return nil
+	return false, nil
 }
 
 // The image with the driver that a node group has, or is about to get, is in use: the page says so right after the group is made or

@@ -54,7 +54,7 @@ func (c *Client) MediaCopyStopped(ctx context.Context, up UPID) (bool, error) {
 		st.UPID != "" && st.UPID != string(up) || st.Node != "" && st.Node != up.Node() {
 		return false, fmt.Errorf("unverified ISO copy task")
 	}
-	return st.ExitStatus == "OK", nil
+	return TaskOK(st.ExitStatus), nil
 }
 
 // MediaCopiesIdle is only for a manager resolving a lost UPID. The active

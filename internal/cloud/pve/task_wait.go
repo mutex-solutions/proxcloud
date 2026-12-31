@@ -73,11 +73,9 @@ func (c *Client) WaitTaskBounded(ctx context.Context, up UPID, budget time.Durat
 				return r
 			}
 			r.ExitStatus = st.ExitStatus
-			if st.ExitStatus == "OK" {
-				r.Outcome = TaskSucceeded
-			} else {
+			r.Outcome = TaskSucceeded
+			if r.Err = taskEnd(up, st.ExitStatus); r.Err != nil {
 				r.Outcome = TaskFailed
-				r.Err = &TaskFailedError{UPID: up, ExitStatus: st.ExitStatus}
 			}
 			return r
 		}

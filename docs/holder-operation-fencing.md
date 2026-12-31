@@ -39,7 +39,10 @@ configuration/embedding overrides; the admin poll endpoint cannot extend them.
 Generic `WaitTask` and heavy create/clone/import/backup/retype copy budgets remain
 unchanged. Retype has a durable intent and keeps the existing caller-context wait.
 Cancellation, timeout,403,404, lost POST response, malformed/null UPID or failed
-UPID persistence leaves the project held. **No task is killed; no carrier, new
+UPID persistence leaves the project held. A refusal does not: Proxmox checks a request
+before it starts a task, and answers a failed check with one of a fixed set of texts
+(`syncRefusal` in the code: a disk in a snapshot, protection mode, a changed digest, no
+quorum and so on). Such an answer settles the row as `REFUSED` at once. **No task is killed; no carrier, new
 holder or legacy blank VM is destructively compensated.**
 
 Known UPID recovery polls only. Even a retry that successfully settles previous
@@ -55,6 +58,10 @@ New holders send an unguessable SMBIOS UUID in their first CREATE. VMID reuse an
 blankness are not identity. The normal pool-scoped Config.Options authorization
 must admit that parameter; a refusal stays safe, not an automatic permission grant.
 
+A task that ends `WARNINGS: N` did its work, as Proxmox itself counts it. A delete that
+could not free one disk settles as `SUCCEEDED`; the API log has `a task ended with
+warnings` with the UPID, and the task's log in Proxmox names the disk that is left.
+
 Delete settlement also accepts a precisely bound stopped-OK `qmdestroy` task
 (node/type/exact VMID), previously read UUID and a positively authorized fresh
 pool read omitting that VMID. Destroy removes pool-derived VM.Audit, so a subsequent
@@ -65,8 +72,23 @@ PVE has no external fencing token, and these guards do not serialize root action
 
 Synchronous HA/rule/replication DELETEs used by retirement also commit intent before
 dispatch; an acknowledged synchronous success plus fresh identity/effect readback
-can settle in that original worker. A lost response has no UPID and stays held.
-There is no guess based on TTL or absent task history.
+can settle in that original worker. A lost response has no UPID and stays held until
+the proof below. Neither age nor an absent task history settles anything alone.
+
+## Operations without a UPID
+
+A row without a UPID is a lost answer, or a refusal that an older version did not
+recognize. The next volume action of the project, or the administrator's poll, settles
+it as `REFUSED` when all of this is true:
+
+- the row is at least 15 minutes old, so no request can still be on its way;
+- the node lists no running task for the VM (an unreadable list is not an empty one);
+- the VM, and the target VM of a move, read back on their nodes and in the project's
+  pool, unlocked, with the same SMBIOS UUID and exactly the disks the row recorded. For a
+  create, the pool has no VM of that number, or another VM has it.
+
+The action that finds the row still answers 409 and asks for a refresh; nothing is sent
+again. If a disk did change, the row stays held for an operator.
 
 ## Covered entrypoints and boundaries
 
@@ -111,10 +133,10 @@ POST /api/v1/admin/service/{provider}/holder-operations/{project}/poll?operation
 
 This never dispatches a PVE mutation. A stale operation ID requires another status
 read. Known task still running/unreadable or insufficient readback remains held.
-No UPID means an operator hold, not an automatically retryable request. There is
-**no force-clear or automatic unknown-clear API**.
+A row without a UPID settles only by the proof in
+[Operations without a UPID](#operations-without-a-upid). There is **no force-clear API**.
 
-For an unknown/no-UPID hold, retire the original API worker (all replicas that could
+For a hold without a UPID that this proof does not settle, retire the original API worker (all replicas that could
 still dispatch that acquisition), inspect PVE task history on the exact nodes and
 verify UUIDs/disk ownership/effects. Preserve the journal and database backup. An
 operator with direct database authority may resolve only after documenting positive

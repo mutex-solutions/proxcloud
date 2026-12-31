@@ -39,10 +39,10 @@ var lostTaskWait = time.Minute
 func isHolder(tags string) bool { return hasTag(tags, tagHolder) }
 
 // taskRefused: PVE answered no before starting the task. Any other failure could be a lost answer to a started task.
-// PVE checks a VM's lock before it forks, and reports that as a 500.
+// PVE checks a VM's lock and more (syncRefusal) before it forks, and reports that as a 500.
 func taskRefused(err error) bool {
 	var ae *APIError
-	return errors.As(err, &ae) && (ae.Status < 500 || strings.Contains(ae.Error(), "is locked"))
+	return errors.As(err, &ae) && (ae.Status < 500 || strings.Contains(ae.Error(), "is locked") || holderRefused(err))
 }
 
 // lockHolders takes the project's holder lock and returns its release. Busy = ConflictError.
@@ -300,6 +300,11 @@ func (s *Service) keepServerVolumes(ctx context.Context, projectID, externalID s
 	if err != nil {
 		return nil, err
 	}
+	// Before the stop and the detach: Proxmox refuses the move only after both.
+	if err := s.refuseSnapshotted(ctx, vm, keepDiskRoles(data)); err != nil {
+		release()
+		return nil, err
+	}
 	moveInDoubt := false
 	defer func() {
 		if s.HolderOperations != nil || !moveInDoubt {
@@ -366,7 +371,7 @@ func (s *Service) keepServerVolumes(ctx context.Context, projectID, externalID s
 		if s.HolderOperations != nil {
 			k := KeptVolume{VolID: d.VolID, Holder: holder.VMID, Slot: free}
 			if err := s.holderKeepMove(ctx, projectID, vm, holder, slot, free, &k); err != nil {
-				return kept, err
+				return kept, snapshotHolds(err)
 			}
 			kept = append(kept, k)
 			delete(roles, d.VolID)
@@ -378,7 +383,7 @@ func (s *Service) keepServerVolumes(ctx context.Context, projectID, externalID s
 		up, err := s.C.MoveDisk(ctx, vm.Node, vm.VMID, MoveDiskOpts{Disk: slot, TargetVMID: holder.VMID, TargetDisk: free})
 		if err != nil {
 			moveInDoubt = !taskRefused(err)
-			return kept, err
+			return kept, snapshotHolds(err)
 		}
 		if err := s.C.WaitTask(ctx, up); err != nil {
 			moveInDoubt = !s.C.TaskStopped(ctx, up, lostTaskWait)

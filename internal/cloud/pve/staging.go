@@ -381,7 +381,7 @@ func (m *Staging) wait(ctx context.Context) error {
 		if st.Status != "stopped" || st.ExitStatus == "" {
 			return ErrStagingUnresolved
 		}
-		if st.ExitStatus != "OK" {
+		if !TaskOK(st.ExitStatus) {
 			return errors.Join(errors.New("staging task failed"), m.finish(ctx, "failed", nil))
 		}
 		return nil

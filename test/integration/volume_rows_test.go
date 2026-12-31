@@ -40,7 +40,7 @@ import (
 // target's next free disk name when empty), unless moveFails. It also fakes what a rebuild and a rollback do to a
 // config: a clone (VM 200 with one 20G disk, under the name asked for), a start and a stop, config writes (a deleted disk slot parks its disk as unused0, a deleted
 // unusedN destroys it, a slot set to "<storage>:<GiB>" gets a new disk of that size), a VM's delete, and a rollback
-// to the config in snap.
+// to the config in snap, which parks a disk the snapshot does not have as unusedN.
 type rowsPVE struct {
 	mu        sync.Mutex
 	vms       map[int]map[string]string
@@ -222,7 +222,15 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 		case len(parts) == 7 && parts[4] == "snapshot" && parts[6] == "config":
 			data(f.snap)
 		case r.Method == http.MethodPost && len(parts) == 7 && parts[4] == "snapshot" && parts[6] == "rollback":
-			f.vms[101] = f.snap
+			// A disk of the config that the snapshot does not have is kept, detached.
+			was, n := f.vms[101], 0
+			f.vms[101] = maps.Clone(f.snap)
+			for _, slot := range slices.Sorted(maps.Keys(was)) {
+				if v := was[slot]; strings.Contains(v, ":vm-") && !slices.Contains(slices.Collect(maps.Values(f.snap)), v) {
+					f.vms[101][fmt.Sprintf("unused%d", n)] = v
+					n++
+				}
+			}
 			data(upid)
 		case len(parts) == 5 && parts[2] == "qemu" && parts[4] == "pending":
 			data([]any{})
@@ -381,8 +389,8 @@ func TestVolumeRowsEqualDisksAfterADiskIsReplaced(t *testing.T) {
 			map[string]int{"local-zfs:vm-101-disk-2": 20, data: 30}, []string{boot}},
 		// An archive taken before the data disk was added: the restore destroyed it.
 		{"restore", map[string]string{"scsi0": boot + ",size=20G"}, map[string]int{boot: 20}, []string{data}},
-		// A snapshot taken before the data disk was added: the rollback's config no longer names it.
-		{"rollback", map[string]string{"scsi0": boot + ",size=20G"}, map[string]int{boot: 20}, []string{data}},
+		// A snapshot taken before the data disk was added: the rollback detaches it.
+		{"rollback", map[string]string{"scsi0": boot + ",size=20G", "unused0": data + ",size=30G"}, map[string]int{boot: 20, data: 30}, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			for _, c := range []string{"cloudResource", "cloudResourceHistory"} {
@@ -596,7 +604,8 @@ func TestAttachKeepsTheVolumeRow(t *testing.T) {
 
 // The handlers themselves, over POST /project/{id}/cloud/{resourceId}/action: each must end with the call that keeps
 // the rows equal to the disks. Without the ATTACH handler's AttachVolumeRow the volume's row is archived (D4); without
-// the reconcile after REBUILD and ROLLBACK_SNAPSHOT the row of the disk that is gone stays (D3).
+// the reconcile after REBUILD the row of the disk that is gone stays, and after ROLLBACK_SNAPSHOT the row keeps the slot
+// that the disk has left (D3).
 func TestVolumeActionsKeepRowsEqualDisks(t *testing.T) {
 	ctx := context.Background()
 	const sub = "owner-sub"
@@ -1028,14 +1037,21 @@ func TestVolumeActionsKeepRowsEqualDisks(t *testing.T) {
 		}
 	})
 
-	t.Run("ROLLBACK_SNAPSHOT archives the row of a disk the snapshot does not have", func(t *testing.T) {
+	t.Run("ROLLBACK_SNAPSHOT keeps the row of a disk the snapshot does not have, detached", func(t *testing.T) {
 		f := &rowsPVE{snap: map[string]string{"scsi0": boot + ",size=20G"}}
 		repo, ids, act, _ := setup(t, f, map[int]map[string]string{101: {"scsi0": boot + ",size=20G", "scsi1": vol + ",size=30G"}})
 		if w := act(ids["101"], `{"action":"ROLLBACK_SNAPSHOT","data":{"name":"s1"}}`); w.Code != http.StatusOK {
 			t.Fatalf("rollback: %d %s", w.Code, w.Body.String())
 		}
-		if got := volumes(t, repo); len(got) != 1 || got[boot] != ids[boot] {
-			t.Fatalf("rows %v: want only the boot disk's row", got)
+		if got := volumes(t, repo); len(got) != 2 || got[boot] != ids[boot] || got[vol] != ids[vol] {
+			t.Fatalf("rows %v: want the rows of both disks", got)
+		}
+		row, err := repo.FindByID(ctx, ids[vol])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v, _ := row.Data["volume"].(map[string]any); v["slot"] != "unused0" {
+			t.Fatalf("the volume is not detached: %+v", v)
 		}
 	})
 }

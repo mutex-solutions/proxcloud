@@ -23,6 +23,7 @@ type memHolderStore struct {
 	epoch                    int64
 	renews, releases, begins int
 	loseRenew, loseSave      bool
+	settled                  string // the state of the last settlement
 	renewed                  chan struct{}
 }
 
@@ -114,13 +115,13 @@ func (m *memHolderStore) RecordUPID(_ context.Context, x lock.Lease, id string, 
 	m.pending.State = "OBSERVING"
 	return nil
 }
-func (m *memHolderStore) Settle(_ context.Context, x lock.Lease, op *HolderOperation, _ string) error {
+func (m *memHolderStore) Settle(_ context.Context, x lock.Lease, op *HolderOperation, state string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.valid(x) || m.pending == nil || m.pending.ID != op.ID {
 		return lock.ErrLeaseLost
 	}
-	m.pending = nil
+	m.pending, m.settled = nil, state
 	return nil
 }
 func smallHolderBudgets() HolderBudgets {

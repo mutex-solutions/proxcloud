@@ -862,7 +862,8 @@ stop a callback. Timeout-only changes made new-holder/carrier cleanup unsafe.
 | `RetireServer`, `DeleteServer`, `DeleteProjectBackups`, `TeardownProjectPool` | Same fence before delete precursors; nested helpers retain the session. Protection tag/HA/replication mutations in this path use dispatch intent adapters. Legacy blank VM auto-destruction disabled when durability is wired. |
 | `CheckServerDeleteBackups`, `RetireServerWithoutBackupPurge` | Under rebuild admission and the provider seed lock, prove the bound VM, store backing, visibility and absence of owned archives. The guarded path never invokes archive deletion. On keep, recheck the disk roles before protection removal and before each move; the final destroy still requires the original boot disk and no data disks. |
 | `GuardedVolumeWrite`, `MarkGuardedVolume`, `FollowGuardedVolume` | Check the holder lease in the row transaction. Bind the mark to the original carrier and follow only this request's observed move without replacing a destination row. Task settlement and row follow are separate; unresolved marks require investigation. |
-| Admin holder status / poll | Admin-only evidence read, exact operation ID for poll-only recovery. No force-clear/no-UPID automatic recovery API. |
+| Admin holder status / poll | Admin-only evidence read, exact operation ID for poll-only recovery. No force-clear API. |
+| `settleUnstarted` | A row without a UPID settles as `REFUSED` only when it is at least 15 minutes old, the node runs no task for the VM, and the VMs read back with their identity and exactly the recorded disks. A changed disk stays held. |
 
 ```mermaid
 sequenceDiagram
@@ -885,8 +886,8 @@ sequenceDiagram
 ```
 
 The nonexpiring intent closes the check/POST successor gap. It does not make PVE
-exactly once, serialize external administrators or turn a TTL into proof. Unknown
-without UPID is an accepted operator-held availability tradeoff. See the
+exactly once, serialize external administrators or turn a TTL into proof. An operation
+without a UPID that changed a disk stays held for an operator. See the
 [operator contract and test evidence](../../holder-operation-fencing.md).
 
 ## VM-family inventory and orphan address proof

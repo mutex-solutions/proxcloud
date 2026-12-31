@@ -95,7 +95,8 @@ func newBackupCluster(t *testing.T) *backupCluster {
 		"GET /api2/json/nodes/pve1/qemu/101/config": func(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprintf(w, `{"data":%s}`, b.cfg)
 		},
-		"GET /api2/json/nodes/pve1/qemu/101/pending": say(`{"data":[]}`),
+		"GET /api2/json/nodes/pve1/qemu/101/pending":  say(`{"data":[]}`),
+		"GET /api2/json/nodes/pve1/qemu/101/snapshot": say(`{"data":[{"name":"current","description":"You are here!"}]}`),
 		"GET /api2/json/nodes/pve1/storage/nas-backup/content": func(w http.ResponseWriter, _ *http.Request) {
 			if b.storeDown {
 				http.Error(w, "storage 'nas-backup' is not online", http.StatusInternalServerError)

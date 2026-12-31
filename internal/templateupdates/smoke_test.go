@@ -374,23 +374,25 @@ func (f *smokePVE) TaskRunning(_ context.Context, node string, vmid int, typ str
 	return f.cloneRunning, nil
 }
 
-func (f *smokePVE) WaitTask(_ context.Context, up pve.UPID) error {
+func (f *smokePVE) WaitTask(ctx context.Context, up pve.UPID) error {
+	_, err := f.WaitTaskWarned(ctx, up)
+	return err
+}
+
+func (f *smokePVE) WaitTaskWarned(_ context.Context, up pve.UPID) (bool, error) {
 	f.mu.Lock()
 	f.read()
 	f.mu.Unlock()
 	if up == "UPID:fail" {
-		return errors.New("pve: task UPID:fail failed: boom")
+		return false, errors.New("pve: task UPID:fail failed: boom")
 	}
 	if exit := f.exit(up); exit != "" {
-		return &pve.TaskFailedError{UPID: up, ExitStatus: exit}
+		return false, &pve.TaskFailedError{UPID: up, ExitStatus: exit}
 	}
 	if up == "UPID:slow" {
-		return context.DeadlineExceeded
+		return false, context.DeadlineExceeded
 	}
-	if up == "UPID:warn" {
-		return errors.New("pve: task UPID:warn failed: WARNINGS: 2")
-	}
-	return nil
+	return up == "UPID:warn", nil
 }
 
 func (f *smokePVE) agentUp(vmid int) bool {

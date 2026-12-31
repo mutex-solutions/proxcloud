@@ -494,6 +494,8 @@ func TestCloudDeleteIfNoBackups(t *testing.T) {
 						return
 					}
 					fmt.Fprint(w, `{"data":[]}`)
+				case "GET " + p8VMPath + "/snapshot":
+					fmt.Fprint(w, `{"data":[{"name":"current","description":"You are here!"}]}`)
 				case "GET " + holderPath + "/pending":
 					fmt.Fprint(w, `{"data":[]}`)
 				case "GET /api2/json/cluster/replication", "GET /api2/json/cluster/ha/resources":
