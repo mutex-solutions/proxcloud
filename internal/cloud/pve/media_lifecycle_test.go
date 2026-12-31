@@ -156,6 +156,8 @@ func catalogMediaFake(t *testing.T, cfg VMConfig) (*Service, *discFake) {
 			body = `{"data":[{"node":"pve1","status":"online"}]}`
 		case "GET /api2/json/nodes/pve1/version":
 			body = `{"data":{"version":"test","release":"only","repoid":"fake"}}`
+		case "GET /api2/json/nodes/pve1/apt/versions":
+			body = mediaPackageRows
 		case "GET /api2/json/nodes/pve1/storage":
 			body = `{"data":[{"storage":"media","content":"iso","active":1,"enabled":1}]}`
 		case "GET /api2/json/nodes/pve1/certificates/info":
@@ -222,6 +224,11 @@ func TestMediaCatalogPreservesVerifiedLegacyMountWithoutGrantingClaims(t *testin
 			t.Fatalf("legacy mount changed: recovery=%v, cfg=%v, claims=%v, err=%v", recovery, cfg, f.row.UsedBy, err)
 		}
 	}
+	cfg["boot"] = "order=sata0;sata4"
+	if err := s.installBootOK(ctx, req, vm.Node, vm.VMID, "known-uuid"); err == nil {
+		t.Fatal("first boot accepted with the blank disk before the installer")
+	}
+	cfg["boot"] = "order=sata4;sata0"
 	f.row.UsedBy = []string{"only-another-server"}
 	if err := s.installBootOK(ctx, req, vm.Node, vm.VMID, "known-uuid"); err == nil {
 		t.Fatal("resumed installation boot used another server's claim")

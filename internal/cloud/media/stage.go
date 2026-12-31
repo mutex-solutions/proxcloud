@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sync"
 	"syscall"
 	"time"
@@ -215,6 +216,10 @@ func stageISO(f *os.File, body io.Reader, held, stated int64, digest string) (in
 	return n, sum, err
 }
 
+// vmdkDescriptor is what QEMU takes for a VMDK descriptor file: comment lines
+// and blank lines are optional before the version.
+var vmdkDescriptor = regexp.MustCompile(`^(?:#[^\n]*\n| +\r?\n|[\r\n])*version=[123]\r?\n`)
+
 func checkISO(header []byte) error {
 	for _, magic := range []string{"\x1f\x8b", "BZh", "\xfd7zXZ\x00", "PK\x03\x04", "PK\x05\x06", "PK\x07\x08"} {
 		if bytes.HasPrefix(header, []byte(magic)) {
@@ -225,6 +230,9 @@ func checkISO(header []byte) error {
 		if bytes.HasPrefix(header, []byte(magic)) {
 			return ErrDisk
 		}
+	}
+	if vmdkDescriptor.Match(header) {
+		return ErrDisk
 	}
 	if len(header) >= 68 && bytes.Equal(header[64:68], []byte{0x7f, 0x10, 0xda, 0xbe}) { // VDI binary signature
 		return ErrDisk

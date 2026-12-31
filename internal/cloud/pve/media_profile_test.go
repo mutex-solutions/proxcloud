@@ -12,9 +12,6 @@ import (
 )
 
 func TestMediaProfileQualification(t *testing.T) {
-	if len(mediaQualifiedHardware) != 0 {
-		t.Fatal("no physical profile results have been recorded")
-	}
 	s, _, req := installFake(t, &buildCluster{}, fakeRoutes{})
 	build := MediaBuild{"test", "only", "fake"}
 	checks := []MediaNodeCheck{{Node: "pve1", Build: build}}
@@ -57,7 +54,7 @@ func TestMediaProfileBlankDispatch(t *testing.T) {
 	s, _, req := installFake(t, b, fakeRoutes{"POST /api2/json/nodes/pve1/qemu": func(w http.ResponseWriter, r *http.Request) {
 		posts++
 		_ = r.ParseForm()
-		if recorded != 500 || r.PostForm.Get("bios") != "ovmf" || r.PostForm.Get("sata0") != "disk:64" || r.PostForm.Get("efidisk0") != "disk:0,efitype=4m,pre-enrolled-keys=1" || r.PostForm.Get("tpmstate0") != "disk:0,version=v2.0" || r.PostForm.Has("sata4") {
+		if recorded != 500 || r.PostForm.Get("bios") != "ovmf" || r.PostForm.Get("cpu") != "host" || r.PostForm.Get("sata0") != "disk:64" || r.PostForm.Get("efidisk0") != "disk:0,efitype=4m,pre-enrolled-keys=1" || r.PostForm.Get("tpmstate0") != "disk:0,version=v2.0" || r.PostForm.Has("sata4") {
 			t.Errorf("invalid blank create %v", r.PostForm)
 		}
 		w.WriteHeader(http.StatusBadGateway)
@@ -123,7 +120,7 @@ func TestMediaProfileStateOwnershipAndRecovery(t *testing.T) {
 		params := map[string]string{}
 		m.firmware(params, "disk")
 		m.configure(params)
-		if params["bios"] != "ovmf" || params["boot"] != "order=sata4;sata0" || params["sata5"] != "media:iso/drivers.iso,media=cdrom" || (params["tpmstate0"] != "") != (profile == MediaWindows) {
+		if params["bios"] != "ovmf" || params["boot"] != "" || m.bootOrder() != "order=sata4;sata0" || params["sata5"] != "media:iso/drivers.iso,media=cdrom" || (params["tpmstate0"] != "") != (profile == MediaWindows) {
 			t.Fatalf("%v", params)
 		}
 		cfg := mediaConfigFixture()

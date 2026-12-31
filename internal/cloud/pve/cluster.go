@@ -532,6 +532,26 @@ func (c *Client) NodesWithoutPackage(ctx context.Context, pkg string) ([]string,
 	return out, nil
 }
 
+// installedPackages is the installed version of each package in the node's list (GET /nodes/{node}/apt/versions).
+func (c *Client) installedPackages(ctx context.Context, node string) (map[string]string, error) {
+	var rows []struct {
+		Package      string `json:"Package"`
+		CurrentState string `json:"CurrentState"`
+		OldVersion   string `json:"OldVersion"` // the installed one, beside Version, the one apt would install
+		Version      string `json:"Version"`
+	}
+	if err := c.get(ctx, "/nodes/"+url.PathEscape(node)+"/apt/versions", nil, &rows); err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, r := range rows {
+		if r.CurrentState == "Installed" {
+			out[r.Package] = cmp.Or(r.OldVersion, r.Version)
+		}
+	}
+	return out, nil
+}
+
 // vmidHeld reads the vmid error of /cluster/nextid?vmid= for a held id, in the wording of either pve-manager line.
 // Nothing else counts: VMIDFree's callers delete on "free" and keep on "held", so an unknown error stays an error.
 func vmidHeld(msg string) bool {

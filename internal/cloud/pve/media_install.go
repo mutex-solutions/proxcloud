@@ -3,6 +3,7 @@ package pve
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -166,13 +167,42 @@ func (m *MediaInstall) disk() string {
 	return "scsi0"
 }
 
+// S3 is not qualified: insist on explicit, stopped eject after install.
+func (m *MediaInstall) bootOrder() string { return "order=sata4;" + m.disk() }
+
+// configure leaves the boot order to setInstallBoot.
 func (m *MediaInstall) configure(params map[string]string) {
 	params["agent"] = "0"
-	// S3 is not qualified: insist on explicit, stopped eject after install.
-	params["boot"] = "order=sata4;" + m.disk()
 	for i, d := range m.Discs {
 		params["sata"+strconv.Itoa(i+4)] = d.Volume + ",media=cdrom"
 	}
+}
+
+// setInstallBoot needs a call of its own after the CDs are attached: Proxmox
+// takes the parameters of one call in random order and appends each new CD to
+// the previous boot order, which can overwrite the order of the same call.
+func (s *Service) setInstallBoot(ctx context.Context, m *MediaInstall, node string, vmid int, uuid string) error {
+	cfg, err := s.VMConfigOf(ctx, node, vmid, uuid)
+	if err != nil {
+		return err
+	}
+	if cfg.Str("digest") == "" {
+		return ErrBuildUnproven
+	}
+	up, err := s.C.SetVMConfig(ctx, node, vmid, map[string]string{"boot": m.bootOrder(), "digest": cfg.Str("digest")})
+	if err == nil {
+		err = s.C.WaitTask(ctx, up)
+	}
+	if err != nil {
+		return err
+	}
+	if cfg, err = s.VMConfigOf(ctx, node, vmid, uuid); err != nil {
+		return err
+	}
+	if got := cfg.Str("boot"); got != m.bootOrder() {
+		return fmt.Errorf("pve stored %q, not %q", got, m.bootOrder())
+	}
+	return nil
 }
 
 // Create only the blank build here. No CD, network, automatic start or
@@ -193,8 +223,10 @@ func (s *Service) blankInstall(ctx context.Context, req CreateServerReq, o Clone
 		if err := req.SourceOK(ctx); err != nil {
 			return "", err
 		}
+		// cpu=host as in every image template. Proxmox's default, kvm64, is too
+		// old for Enterprise Linux 9 and newer: their installers panic.
 		params := map[string]string{"vmid": strconv.Itoa(id), "name": o.Name, "pool": o.Pool, "bios": "seabios", "scsihw": "virtio-scsi-pci",
-			"vga": "std", "serial0": "socket", "agent": "0", req.Install.disk(): req.Storage + ":" + strconv.Itoa(req.Spec.DiskGb), "boot": "order=" + req.Install.disk()}
+			"vga": "std", "serial0": "socket", "agent": "0", "cpu": "host", req.Install.disk(): req.Storage + ":" + strconv.Itoa(req.Spec.DiskGb), "boot": "order=" + req.Install.disk()}
 		req.Install.firmware(params, req.Storage)
 		if req.Install.Profile != MediaBIOS {
 			stores, err := s.C.NodeStorages(ctx, req.TargetNode)
@@ -244,7 +276,7 @@ func (s *Service) installBootOK(ctx context.Context, req CreateServerReq, node s
 	if err := s.verifyMediaState(ctx, node, vmid, cfg, req.Install.hardware(), req.Storage); err != nil {
 		return err
 	}
-	if len(refs) != len(req.Install.Discs) || vmConfigUUID(cfg) != uuid || cfg.Str("name") != req.Name || MediaServerID(cfg.Str("tags")) != req.Install.ServerID || bootSlot(cfg) != req.Install.disk() || cfg.Str("sata5") != "" && len(req.Install.Discs) != 2 {
+	if len(refs) != len(req.Install.Discs) || vmConfigUUID(cfg) != uuid || cfg.Str("name") != req.Name || MediaServerID(cfg.Str("tags")) != req.Install.ServerID || cfg.Str("boot") != req.Install.bootOrder() || bootSlot(cfg) != req.Install.disk() || cfg.Str("sata5") != "" && len(req.Install.Discs) != 2 {
 		return media.ErrState
 	}
 	if protected, err := s.mediaProtected(ctx, vm, cfg); err != nil || protected {

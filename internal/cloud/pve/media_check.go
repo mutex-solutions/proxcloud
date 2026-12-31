@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"golang.org/x/mod/semver"
 )
 
 // MediaBuild is the exact output of the node-local version endpoint. A patch
@@ -20,8 +21,30 @@ type MediaBuild struct {
 }
 
 // mediaQualifiedBuilds contains only builds that have passed S6, not all PVE
-// builds supported by the portal. It is intentionally empty until validated.
-var mediaQualifiedBuilds = map[MediaBuild]bool{}
+// builds supported by the portal.
+var mediaQualifiedBuilds = map[MediaBuild]bool{
+	{Version: "9.3.1", Release: "9.3", RepoID: "4cbab754a7da645d"}: true,
+}
+
+// mediaPackages attach a CD raw and read-only, and refuse disk images at the
+// upload. The build above names pve-manager only, so an older one of these can
+// be installed beside it. These are the versions S6 passed with.
+var mediaPackages = []struct{ name, least string }{{"qemu-server", "9.2.24"}, {"libpve-storage-perl", "9.1.26"}}
+
+// mediaPackageProblem needs Sys.Audit on the node, as the portal's grant on
+// /nodes has it. What is no plain version counts as too old.
+func (c *Client) mediaPackageProblem(ctx context.Context, node string) string {
+	installed, err := c.installedPackages(ctx, node)
+	if err != nil {
+		return "could not read the package versions of the node (needs Sys.Audit on /nodes)"
+	}
+	for _, p := range mediaPackages {
+		if semver.Compare("v"+installed[p.name], "v"+p.least) < 0 {
+			return fmt.Sprintf("customer ISOs need %s %s or newer on the node", p.name, p.least)
+		}
+	}
+	return ""
+}
 
 type MediaNodeCheck struct {
 	Node          string
@@ -60,7 +83,7 @@ func (c *Client) mediaNodes(ctx context.Context, store string, qualified map[Med
 				r.Problem = "customer ISO storage is not active and enabled on the node"
 				r.StoreInactive = true
 			default:
-				r.Problem = ""
+				r.Problem = c.mediaPackageProblem(ctx, n.Node)
 			}
 		}
 		out = append(out, r)

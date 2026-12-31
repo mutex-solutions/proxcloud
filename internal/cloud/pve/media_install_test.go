@@ -16,6 +16,7 @@ import (
 const testDiscID = "0123456789abcdef01234567"
 const testDisc = "media:iso/pc-" + testDiscID + "-1.iso"
 const testServerID = "abcdef0123456789abcdef01"
+const mediaPackageRows = `{"data":[{"Package":"qemu-server","CurrentState":"Installed","OldVersion":"9.2.24","Version":"9.2.24"},{"Package":"libpve-storage-perl","CurrentState":"Installed","OldVersion":"9.1.26","Version":"9.1.26"}]}`
 const mediaVM = "/api2/json/nodes/pve1/qemu/500"
 
 type discFake struct {
@@ -80,6 +81,7 @@ func installFake(t *testing.T, b *buildCluster, routes fakeRoutes) (*Service, *d
 	routes["GET /api2/json/storage"] = say(`{"data":[{"storage":"media","content":"iso","type":"dir","nodes":"pve1","path":"/mnt/iso"}]}`)
 	routes["GET /api2/json/nodes"] = say(`{"data":[{"node":"pve1","status":"online"}]}`)
 	routes["GET /api2/json/nodes/pve1/version"] = say(`{"data":{"version":"test","release":"only","repoid":"fake"}}`)
+	routes["GET /api2/json/nodes/pve1/apt/versions"] = say(mediaPackageRows)
 	routes["GET /api2/json/nodes/pve1/storage"] = say(`{"data":[{"storage":"media","content":"iso","active":1,"enabled":1},{"storage":"disk","content":"images","active":1,"enabled":1,"total":107374182400,"avail":75161927680}]}`)
 	routes["GET /api2/json/nodes/pve1/certificates/info"] = say(fmt.Sprintf(`{"data":[{"filename":"pve-root-ca.pem","fingerprint":%q}]}`, ca))
 	routes["GET /api2/json/nodes/pve1/storage/media/content"] = say(fmt.Sprintf(`{"data":[{"volid":%q,"content":"iso","size":65536,"ctime":1000}]}`, testDisc))
@@ -137,6 +139,29 @@ func TestMediaCatalogCannotBeSelectedForNewInstall(t *testing.T) {
 
 func TestMediaInstallReadbackNeverUndoesNamedVM(t *testing.T) {
 	b := &buildCluster{}
+	cfg, published, err := runMediaInstall(t, b, false)
+	var left *VMLeftError
+	if !errors.As(err, &left) || !published || b.started != 1 || b.deleted != 0 || b.stopped != 0 {
+		t.Fatalf("err=%v, published=%v, started=%d deleted=%d stopped=%d", err, published, b.started, b.deleted, b.stopped)
+	}
+	if cfg.Str("agent") != "0" || cfg.Str("cpu") != "host" || cfg.Str("ide2") != "" || cfg.Str("sata4") != testDisc+",media=cdrom" || cfg.Str("boot") != "order=sata4;scsi0" || cfg.Str("ipconfig0") != "ip=dhcp" || cfg.Str("net0") != "virtio,bridge=private,firewall=1" {
+		t.Fatalf("config: %v", cfg)
+	}
+}
+
+func TestMediaInstallNeverStartsWithAnotherBootOrder(t *testing.T) {
+	b := &buildCluster{}
+	cfg, published, err := runMediaInstall(t, b, true)
+	if err == nil || published || b.started != 0 {
+		t.Fatalf("err=%v, published=%v, started=%d, boot=%q", err, published, b.started, cfg.Str("boot"))
+	}
+}
+
+// runMediaInstall creates a server from an ISO on a node that stores the boot
+// order as Proxmox does at its worst: a new CD in a call puts the old order
+// plus that CD over the order the call asks for. ignoreBoot keeps it for ever.
+func runMediaInstall(t *testing.T, b *buildCluster, ignoreBoot bool) (VMConfig, bool, error) {
+	t.Helper()
 	cfg := VMConfig{"digest": "digest", "smbios1": "uuid=known-uuid", "scsi0": "disk:vm-500-disk-0,size=20G"}
 	var recorded, published bool
 	task := say(fmt.Sprintf(`{"data":%q}`, buildUPID))
@@ -145,7 +170,7 @@ func TestMediaInstallReadbackNeverUndoesNamedVM(t *testing.T) {
 		"GET /api2/json/cluster/replication":  say(`{"data":[]}`),
 		"POST /api2/json/nodes/pve1/qemu": func(w http.ResponseWriter, r *http.Request) {
 			_ = r.ParseForm()
-			cfg["name"] = r.PostForm.Get("name")
+			cfg["name"], cfg["cpu"], cfg["boot"] = r.PostForm.Get("name"), r.PostForm.Get("cpu"), r.PostForm.Get("boot")
 			if !IsBuildName(cfg.Str("name")) || r.PostForm.Get("scsi0") != "disk:20" || r.PostForm.Get("pool") != "tp-p1" || r.PostForm.Has("sata4") || r.PostForm.Has("start") {
 				t.Errorf("blank: %v", r.PostForm)
 			}
@@ -159,9 +184,19 @@ func TestMediaInstallReadbackNeverUndoesNamedVM(t *testing.T) {
 			if !recorded || r.PostForm.Has("name") && !published {
 				t.Error("missing durable checkpoint")
 			}
+			boot := cfg.Str("boot")
+			if r.PostForm.Has("boot") && !ignoreBoot {
+				boot = r.PostForm.Get("boot")
+			}
+			for _, slot := range []string{"sata4", "sata5"} {
+				if r.PostForm.Has(slot) && cfg.Str(slot) == "" {
+					boot = cfg.Str("boot") + ";" + slot
+				}
+			}
 			for k := range r.PostForm {
 				cfg[k] = r.PostForm.Get(k)
 			}
+			cfg["boot"] = boot
 			task(w, r)
 		},
 		"GET " + mediaVM + "/status/current": func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(403) },
@@ -172,11 +207,5 @@ func TestMediaInstallReadbackNeverUndoesNamedVM(t *testing.T) {
 	}
 	req.Publish = func(context.Context) error { published = true; return nil }
 	_, err := s.CreateServer(t.Context(), req)
-	var left *VMLeftError
-	if !errors.As(err, &left) || !published || b.started != 1 || b.deleted != 0 || b.stopped != 0 {
-		t.Fatalf("err=%v, published=%v, started=%d deleted=%d stopped=%d", err, published, b.started, b.deleted, b.stopped)
-	}
-	if cfg.Str("agent") != "0" || cfg.Str("ide2") != "" || cfg.Str("sata4") != testDisc+",media=cdrom" || cfg.Str("boot") != "order=sata4;scsi0" || cfg.Str("ipconfig0") != "ip=dhcp" || cfg.Str("net0") != "virtio,bridge=private,firewall=1" {
-		t.Fatalf("config: %v", cfg)
-	}
+	return cfg, published, err
 }

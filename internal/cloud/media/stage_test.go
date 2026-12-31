@@ -29,12 +29,15 @@ func TestMediaHeadersAndMeasuredDigest(t *testing.T) {
 	copy(disk, "QFI\xfb")
 	compressed := imageWith("CD001")
 	copy(compressed, "\x1f\x8b")
+	vmdk := func(head string) []byte { b := imageWith("CD001"); copy(b, head); return b }
 	for _, tc := range []struct {
 		name string
 		body []byte
 		want error
 	}{{"ISO9660", imageWith("CD001"), nil}, {"UDF", imageWith("BEA01", "BOOT2", "NSR03"), nil},
 		{"not UDF", imageWith("BEA01", "TEA01", "NSR03"), ErrNotISO}, {"conflicting markers", disk, ErrDisk},
+		{"bare VMDK descriptor", vmdk("version=1\nCID=1\n"), ErrDisk}, {"VMDK after comment and blank lines", vmdk("# x\r\n  \r\n\nversion=3\r\n"), ErrDisk},
+		{"text that is no VMDK", vmdk("# x\nversion=10\n"), nil},
 		{"compressed", compressed, ErrCompressed}, {"truncated", []byte("CD001"), ErrNotISO}} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, err := os.CreateTemp(t.TempDir(), "iso")

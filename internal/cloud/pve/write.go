@@ -309,6 +309,11 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 		// half-built VM into the pool (billing would meter it).
 		return nil, undo(fmt.Errorf("pve create: configure: %w", err))
 	}
+	if req.Install != nil {
+		if err := s.setInstallBoot(ctx, req.Install, node, vmid, uuid); err != nil {
+			return nil, undo(fmt.Errorf("pve create: boot order: %w", err))
+		}
+	}
 
 	// Root disk grow (PVE cannot shrink; template smaller than flavor is the norm). A disk that is already as large
 	// (a project image larger than the flavor's disk) is left. A grow that fails fails the create: the server would

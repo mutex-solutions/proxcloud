@@ -24,6 +24,9 @@ func TestMediaNodesRequireExactQualification(t *testing.T) {
 			data = `{"version":"9.2.1","release":"9.2","repoid":"untested"}`
 		case "/nodes/a/storage", "/nodes/b/storage":
 			data = `[{"storage":"media","content":"iso","active":1,"enabled":1}]`
+		case "/nodes/a/apt/versions":
+			fmt.Fprint(w, mediaPackageRows)
+			return
 		default:
 			t.Errorf("unexpected request %s", r.URL.Path)
 			http.NotFound(w, r)
@@ -41,6 +44,51 @@ func TestMediaNodesRequireExactQualification(t *testing.T) {
 	}
 	if !slices.Contains(paths, "/api2/json/nodes/b/storage") {
 		t.Fatalf("live storage not queried on b: %v", paths)
+	}
+}
+
+// The release's own maps, without a test entry: the measured build opens the
+// four Linux and BSD cells, and nothing near it does.
+func TestMediaReleaseQualification(t *testing.T) {
+	const build = `{"version":"9.3.1","release":"9.3","repoid":"4cbab754a7da645d"}`
+	for name, tc := range map[string]struct{ version, packages, problem string }{
+		"measured build":                      {build, mediaPackageRows, ""},
+		"newer packages":                      {build, strings.NewReplacer("9.2.24", "9.10.0", "9.1.26", "9.2.0").Replace(mediaPackageRows), ""},
+		"another build":                       {strings.Replace(build, "4cbab", "5cbab", 1), mediaPackageRows, "S6"},
+		"old qemu-server, newer one on offer": {build, strings.Replace(mediaPackageRows, `"OldVersion":"9.2.24"`, `"OldVersion":"9.2.9"`, 1), "qemu-server 9.2.24"},
+		"old storage library":                 {build, strings.ReplaceAll(mediaPackageRows, "9.1.26", "9.1.25"), "libpve-storage-perl 9.1.26"},
+		"package not listed":                  {build, `{"data":[]}`, "qemu-server"},
+		"packages unreadable":                 {build, "", "Sys.Audit"},
+	} {
+		c := mediaTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			switch strings.TrimPrefix(r.URL.Path, "/api2/json") {
+			case "/nodes":
+				fmt.Fprint(w, `{"data":[{"node":"a","status":"online"}]}`)
+			case "/nodes/a/version":
+				fmt.Fprintf(w, `{"data":%s}`, tc.version)
+			case "/nodes/a/storage":
+				fmt.Fprint(w, `{"data":[{"storage":"media","content":"iso","active":1,"enabled":1}]}`)
+			case "/nodes/a/apt/versions":
+				if tc.packages == "" {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				fmt.Fprint(w, tc.packages)
+			}
+		})
+		nodes, err := c.MediaNodes(t.Context(), "media")
+		if err != nil || len(nodes) != 1 || (nodes[0].Problem == "") != (tc.problem == "") || !strings.Contains(nodes[0].Problem, tc.problem) {
+			t.Errorf("%s: %+v, %v", name, nodes, err)
+			continue
+		}
+		want := []MediaHardware{}
+		if tc.problem == "" {
+			want = []MediaHardware{{MediaBIOS, false}, {MediaBIOS, true}, {MediaUEFI, false}, {MediaUEFI, true}}
+		}
+		s := &Service{MediaProfiles: MediaProfiles{BIOS: true, UEFI: true, Windows: true}}
+		if got := s.InstallHardware(nodes, map[string]bool{"a": true}); !slices.Equal(got, want) {
+			t.Errorf("%s: hardware %v", name, got)
+		}
 	}
 }
 

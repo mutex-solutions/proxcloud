@@ -1,6 +1,10 @@
 # Customer ISO media
 
-**No Proxmox build or installation profile is qualified yet.** URL imports, resumable browser uploads and server installation require the `server-media` offer. Enabling it requires S6 evidence that the Proxmox build opens customer media as raw, read-only CDs. Installation also needs S4 evidence for the exact build, firmware and device combination. A green general Proxmox connection test is not such proof.
+**One Proxmox build is qualified: 9.3.1, release 9.3, build `4cbab754a7da645d`** (`GET /nodes/{node}/version` shows all three). It is qualified for the `bios` and `uefi` profiles, each with VirtIO and with SATA/e1000 devices. `windows11` is not qualified on any build. A node with another build is left out, also after an update, until a release of ProxCloud names that build.
+
+The version endpoint names the Proxmox manager only. The portal therefore also reads the installed packages of each node and needs `qemu-server` 9.2.24 or newer, which attaches the CD raw and read-only, and `libpve-storage-perl` 9.1.26 or newer, which refuses disk images at the upload. The portal's `PVEAuditor` role on `/nodes` covers this read ([proxmox-permissions.md](proxmox-permissions.md)); there is no new permission.
+
+URL imports, resumable browser uploads and server installation require the `server-media` offer. Enabling it requires S6 evidence that the Proxmox build opens customer media as raw, read-only CDs. Installation also needs S4 evidence for the exact build, firmware and device combination. A green general Proxmox connection test is not such proof.
 
 Configure a Proxmox provider's `config.media.storage` with a dedicated ISO-only storage ID, directory and backing path, distinct from `local`, Kubernetes bootstrap, server seeds, backups and image imports. A node-local directory store must be pinned to a single node; an NFS or CephFS store is shared. Check for aliases, symlinks and differently named mounts of the same backing storage at setup: API metadata alone cannot prove physical separation. Settings reserved for the media workflow are `stagingGiB`, `maxGiB` (default 8), `maxPerProject` (10), `urlMaxHours` (6), `url` and `upload` (both default true when the source is implemented).
 
@@ -127,6 +131,18 @@ Send `{"action":"EJECT_MEDIA","data":{}}` or another action below to `POST /api/
 
 Template rebuild is unavailable on ISO-installed servers. While media is attached, migration, protection, template rebuild and image capture are refused, including for shared stores until relocation has been qualified. Snapshots and backups retain their normal storage restrictions. On rollback or restore, the server stays stopped until customer CDs have been checked and reclaimed or dead references removed. The cleaner never removes the seed drive. Eject releases claims only after verifying the configuration; deleting a server releases claims but does not delete the media files.
 
+### CPU type
+
+A server installed from an ISO has the CPU of the node it runs on (Proxmox CPU type `host`), as a server made from an image has. There is no setting for it. What a system needs is therefore a question for the node:
+
+| System | Needs |
+|---|---|
+| Debian 13, Ubuntu 26.04, OPNsense 26.7 | any x86-64 node |
+| Enterprise Linux 9 (AlmaLinux, Rocky Linux and others) | `x86-64-v2` |
+| Enterprise Linux 10 | `x86-64-v3`: a node CPU with AVX2 |
+
+On an older CPU the installer stops with a kernel panic soon after its boot menu ("Attempted to kill init"). Choose an older release of the system, or ask the operator for a newer node.
+
 ### Hardware profiles and quota
 
 Use one exact `{profile, compatible}` pair returned in `installHardware` for the selected provider. Never combine a profile from one entry with the device selection from another. A missing or empty list means no installation is available. The API and wizard recheck the selection; the list does not reserve a host or guarantee that the selected media is present on it.
@@ -139,6 +155,6 @@ Use one exact `{profile, compatible}` pair returned in `installHardware` for the
 
 `compatible: true` selects SATA (`sata0`) and e1000. `false` selects VirtIO SCSI (`scsi0`) and VirtIO networking. The default is `false` except for `windows11`, which defaults to SATA. For Windows 11 with VirtIO SCSI, supply a distinct ready `driversMediaId`; load the storage driver from the second CD during setup. The portal neither supplies drivers nor grants Windows licences. The profile switch does not restrict which software you may install using a generic profile.
 
-Operators can narrow the qualified set with `config.media.profiles` (default `["bios"]`). Windows 11 requires both `"windows11"` in this list and the separate `config.media.windows11: true` opt-in. Neither setting qualifies a build. The physical S4 and S6 lists are both empty. The installer remains CD-first with stopped eject until S3 and S8 are verified.
+Operators can narrow the qualified set with `config.media.profiles` (default `["bios"]`). Windows 11 requires both `"windows11"` in this list and the separate `config.media.windows11: true` opt-in. Neither setting qualifies a build. The S6 list has one build and the S4 list has its four `bios` and `uefi` pairs, see the top of this page; no `windows11` pair is qualified yet. The installer remains CD-first with stopped eject until S3 and S8 are verified.
 
 EFI and TPM each consume one rounded GiB of quota, separate from the requested root size. They are VM state, not detachable volumes or separate billing items. They remain after eject and are deleted with the VM. Migration, protection and image capture remain unavailable on these profiles even after eject. Recovery checks the firmware profile and required disks before replacing the VM configuration; unverified state prevents restart or cleanup and requires operator investigation.

@@ -23,7 +23,14 @@ type MediaHardware struct {
 	Compatible bool   `json:"compatible"`
 }
 
-var mediaQualifiedHardware = map[MediaBuild]map[MediaHardware]bool{}
+var mediaQualifiedHardware = map[MediaBuild]map[MediaHardware]bool{
+	{Version: "9.3.1", Release: "9.3", RepoID: "4cbab754a7da645d"}: {
+		{Profile: MediaBIOS, Compatible: false}: true,
+		{Profile: MediaBIOS, Compatible: true}:  true,
+		{Profile: MediaUEFI, Compatible: false}: true,
+		{Profile: MediaUEFI, Compatible: true}:  true,
+	},
+}
 
 type MediaProfiles struct{ BIOS, UEFI, Windows bool }
 

@@ -1,7 +1,6 @@
 package pve
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"net/url"
@@ -103,13 +102,8 @@ func (s *Service) MetalNode(ctx context.Context, node, bridge string) (MetalNode
 	if err != nil {
 		return MetalNode{}, err
 	}
-	var rows []struct {
-		Package      string `json:"Package"`
-		CurrentState string `json:"CurrentState"`
-		OldVersion   string `json:"OldVersion"` // the installed one, beside Version, the one apt would install
-		Version      string `json:"Version"`
-	}
-	if err := s.C.get(ctx, base+"/apt/versions", nil, &rows); err != nil {
+	installed, err := s.C.installedPackages(ctx, node)
+	if err != nil {
 		return MetalNode{}, err
 	}
 	var ifaces []map[string]any
@@ -121,9 +115,9 @@ func (s *Service) MetalNode(ctx context.Context, node, bridge string) (MetalNode
 		BootedAt:  booted,
 		Packages:  map[string]string{},
 	}
-	for _, r := range rows {
-		if r.CurrentState == "Installed" && slices.Contains(metalPackages, r.Package) {
-			out.Packages[r.Package] = cmp.Or(r.OldVersion, r.Version)
+	for _, p := range metalPackages {
+		if v, ok := installed[p]; ok {
+			out.Packages[p] = v
 		}
 	}
 	for _, i := range ifaces {
