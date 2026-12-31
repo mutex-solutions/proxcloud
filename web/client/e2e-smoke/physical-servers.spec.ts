@@ -174,7 +174,7 @@ test("the entry needs an offer or a rented server", async ({ page }) => {
 test("an order from the customer's own ISO, its finish and its delivery", async ({ page }) => {
   const offers = {
     ...OFFERS,
-    classes: [...OFFERS.classes, { ...OFFERS.classes[0], id: "metal-g", name: "Metal G", gpuCount: 4 }],
+    classes: [{ ...OFFERS.classes[0], gpuModel: undefined, gpuCount: undefined }, { ...OFFERS.classes[0], id: "metal-g", name: "Metal G", gpuCount: 4 }],
     images: [...OFFERS.images, { id: "iso", name: "Your own unattended ISO" }],
   }
   const site: Site = { servers: [], offers }
