@@ -6,10 +6,13 @@ default rustfs; external: ROOT_* is a plain S3 key that creates and keeps the bu
 BUCKETS = JSON {bucket: secret} or {bucket: {"secret": s, "lock": false, "rotate": true}} for user <bucket>-svc.
 A locked bucket (the default) gets versioning and Object Lock GOVERNANCE (backups). "lock": false is a plain bucket for a
 consumer that deletes what it no longer needs (the sandbox registry's garbage collection).
+"portal": secret (rustfs, locked bucket) adds the user <bucket>-portal for the portal database's own backups, which reads and
+writes only below portal/ (see portal_rules), and on a bucket without lifecycle rules one that removes what was deleted there once its lock ended.
 "rotate": true (rustfs) sets the secret of a user that is there; without it such a user keeps the one it has.
 The user of a locked bucket may do everything there but delete an object under retention.
 rustfs: the root key adds the user and a policy for its bucket. rgw: ROOT_* is an RGW user with users=* caps; the
 service user is made through the admin API and creates its own bucket, so it owns it and reaches nothing else."""
+import base64
 import datetime
 import hashlib
 import hmac
@@ -81,6 +84,50 @@ def create_bucket(bucket, lock, cred):
     return True
 
 
+def add_user(user, secret, policy, rules, rotate=False):
+    """A rustfs user with exactly this policy. True when the user or its secret was set."""
+    # Also for a user that is there: up to v0.19.0 its policy had no Deny.
+    admin("PUT", "add-canned-policy", "name=" + policy, {"Version": "2012-10-17", "Statement": rules})
+    missing = call("GET", "/rustfs/admin/v3/user-info", "accessKey=" + user)[0] != 200
+    if missing or rotate:
+        admin("PUT", "add-user", "accessKey=" + user, {"secretKey": secret, "status": "enabled"})
+    if missing:
+        admin("POST", "idp/builtin/policy/attach", doc={"policies": [policy], "user": user})
+    return missing or rotate
+
+
+def portal_rules(bucket):
+    """What the portal's backup tools need below portal/. HeadBucket, which barman-cloud sends first, is to RustFS a
+    ListBucket without a prefix, the same request as a listing without one: that shows the names of the other files in
+    the bucket, not their contents."""
+    arn = "arn:aws:s3:::" + bucket
+    return [
+        {"Effect": "Allow", "Action": ["s3:GetBucketLocation"], "Resource": [arn]},
+        {"Effect": "Allow", "Action": ["s3:ListBucket"], "Resource": [arn], "Condition": {"Null": {"s3:prefix": "true"}}},
+        {"Effect": "Allow", "Action": ["s3:ListBucket", "s3:ListBucketMultipartUploads"], "Resource": [arn],
+         "Condition": {"StringLike": {"s3:prefix": ["portal/*"]}}},
+        {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload",
+                                       "s3:ListMultipartUploadParts"], "Resource": [arn + "/portal/*"]},
+        {"Effect": "Deny", "Action": ["s3:BypassGovernanceRetention"], "Resource": [arn, arn + "/*"]},
+    ]
+
+
+def expire_portal(bucket):
+    """Barman's delete only hides a file in a versioned bucket. This rule frees it after its lock. A bucket that has
+    rules keeps them as they are: a PUT replaces all of them."""
+    status, body = call("GET", "/" + bucket, "lifecycle=")
+    if status != 404 or b"NoSuchLifecycleConfiguration" not in body:
+        must((status, body), "read lifecycle " + bucket, ok=(200,))
+        return False
+    rule = (b'<LifecycleConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Rule><ID>portal-old-versions</ID>'
+            b'<Status>Enabled</Status><Filter><Prefix>portal/</Prefix></Filter>'
+            b'<Expiration><ExpiredObjectDeleteMarker>true</ExpiredObjectDeleteMarker></Expiration>'
+            b'<NoncurrentVersionExpiration><NoncurrentDays>1</NoncurrentDays></NoncurrentVersionExpiration></Rule></LifecycleConfiguration>')
+    md5 = base64.b64encode(hashlib.md5(rule).digest()).decode()
+    must(call("PUT", "/" + bucket, "lifecycle=", rule, headers={"content-md5": md5}), "lifecycle " + bucket)
+    return True
+
+
 changed = False
 for bucket, spec in json.loads(os.environ["BUCKETS"]).items():
     if isinstance(spec, str):
@@ -105,12 +152,8 @@ for bucket, spec in json.loads(os.environ["BUCKETS"]).items():
     rules = [{"Effect": "Allow", "Action": ["s3:*"], "Resource": arns}]
     if lock:
         rules.append({"Effect": "Deny", "Action": ["s3:BypassGovernanceRetention"], "Resource": arns})
-    # Also for a user that is there: up to v0.19.0 its policy had no Deny.
-    admin("PUT", "add-canned-policy", "name=" + policy, {"Version": "2012-10-17", "Statement": rules})
-    missing = call("GET", "/rustfs/admin/v3/user-info", "accessKey=" + user)[0] != 200
-    if missing or spec.get("rotate"):
-        admin("PUT", "add-user", "accessKey=" + user, {"secretKey": secret, "status": "enabled"})
-        changed = True
-    if missing:
-        admin("POST", "idp/builtin/policy/attach", doc={"policies": [policy], "user": user})
+    changed = add_user(user, secret, policy, rules, spec.get("rotate")) or changed
+    if lock and spec.get("portal"):
+        changed = add_user(bucket + "-portal", spec["portal"], bucket + "-portal-rw", portal_rules(bucket)) or changed
+        changed = expire_portal(bucket) or changed
 print(json.dumps({"changed": changed}))

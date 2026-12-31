@@ -46,4 +46,15 @@ spec:
             cnpg_cluster: {{ $cluster | quote }}
           annotations:
             summary: "The latest portal base backup failed. Check the CNPG Backup status and events."
+        # PostgreSQL keeps every WAL file it cannot archive (16 MB each), until the volume is full and it stops.
+        - alert: ProxCloudPortalWalArchiveBehind
+          expr: |-
+            max(cnpg_collector_pg_wal_archive_status{{ printf `{namespace=%q,pod=~%q,value="ready"}` .Release.Namespace (printf "%s-[0-9]+" (regexQuoteMeta $cluster)) }}) > 32
+          for: 15m
+          labels:
+            severity: critical
+            namespace: {{ .Release.Namespace | quote }}
+            cnpg_cluster: {{ $cluster | quote }}
+          annotations:
+            summary: "Portal WAL files wait to be archived and fill the database volume. Check the S3 store, its key and the backup sidecar's log."
 {{- end }}

@@ -39,3 +39,27 @@
       settings and never put credentials in inventory.
       See docs/portal-database-backup.md.
     quiet: true
+
+# The same refusals as the chart's: Argo CD cannot render what the chart refuses, and then applies no later change either.
+- name: Require backup values that the chart renders
+  when: pc.database.backup.enabled | default(false)
+  vars:
+    backup: "{{ pc.database.backup }}"
+    s3: "{{ backup.s3 | default({}) }}"
+    alerts: "{{ backup.alerts | default({}) }}"
+    schedule: "{{ backup.schedule | default('0 0 2 * * *') | string | trim }}"
+  ansible.builtin.assert:
+    that:
+      - schedule == '' or schedule is match('^\S+(\s+\S+){5}$')
+      - backup.retentionDays | default(30) | string is match('^[1-9][0-9]*$')
+      - s3.allowInsecureEndpoint is not defined or s3.allowInsecureEndpoint is boolean
+      - not s3.endpoint | default('') is match('^http://') or s3.allowInsecureEndpoint | default(false)
+      - not s3.caCertSecret | default('') or s3.endpoint | default('') is match('^https://')
+      - alerts.enabled is not defined or alerts.enabled is boolean
+      - not alerts.enabled | default(false) or schedule != ''
+      - not alerts.enabled | default(false) or alerts.maxAgeSeconds | default(93600) | string is match('^[1-9][0-9]{0,9}$')
+    fail_msg: >-
+      The chart refuses these portal backup values. schedule has six fields, seconds first (or is empty); retentionDays is
+      a positive integer; an http:// endpoint needs s3.allowInsecureEndpoint: true; s3.caCertSecret needs an https://
+      endpoint; alerts need a schedule and a positive maxAgeSeconds. See docs/portal-database-backup.md.
+    quiet: true

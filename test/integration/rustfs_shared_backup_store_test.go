@@ -42,10 +42,102 @@ func installerStore(t *testing.T, cfg client.ObjectStoreConfig, spec map[string]
 	return answer.Changed
 }
 
+// TestRustFSPortalBackupStore: the installer's program gives the portal database a key that reads and writes only below
+// portal/ and a rule that frees what was deleted there, but nothing that is still under retention and nothing outside that folder.
+func TestRustFSPortalBackupStore(t *testing.T) {
+	forInstallerRustFS(t, fastDays, portalBackupStore)
+}
+
+func portalBackupStore(ctx context.Context, t *testing.T, cfg client.ObjectStoreConfig) {
+	spec := map[string]any{"secret": "shared-0123456789abcdef", "portal": "portal-0123456789abcdef"}
+	if !installerStore(t, cfg, spec) || installerStore(t, cfg, spec) {
+		t.Fatal("the installer's program must change the store once, and then nothing")
+	}
+	bucket := awsv2.String(installerBucket)
+	root, portal := s3Of(cfg, cfg.AdminAccessKey, cfg.AdminSecretKey), s3Of(cfg, installerBucket+"-portal", "portal-0123456789abcdef")
+	write := func(c *s3.Client, key string) error {
+		_, err := c.PutObject(ctx, &s3.PutObjectInput{Bucket: bucket, Key: &key, Body: strings.NewReader("data")})
+		return err
+	}
+	remove := func(c *s3.Client, key string) {
+		t.Helper()
+		if _, err := c.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: bucket, Key: &key}); err != nil {
+			t.Fatalf("delete %s: %v", key, err)
+		}
+	}
+	held := func(prefix string) (n int) {
+		t.Helper()
+		out, err := root.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: bucket, Prefix: &prefix})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(out.Versions) + len(out.DeleteMarkers)
+	}
+
+	// The key: what barman-cloud does below portal/, and nothing elsewhere.
+	if _, err := portal.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: bucket}); err != nil {
+		t.Fatalf("HeadBucket: %v", err)
+	}
+	if err := write(portal, "portal/site/locked"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := portal.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: bucket, Prefix: awsv2.String("portal/site/")}); err != nil {
+		t.Fatalf("list below portal/: %v", err)
+	}
+	if err := write(portal, "backups/other"); !isForbidden(err) {
+		t.Errorf("write outside portal/: %v, want forbidden", err)
+	}
+	if _, err := portal.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: bucket, Prefix: awsv2.String("backups/")}); !isForbidden(err) {
+		t.Errorf("list outside portal/: %v, want forbidden", err)
+	}
+	if err := write(root, "backups/other"); err != nil {
+		t.Fatal(err)
+	}
+	other := awsv2.String("backups/other")
+	if _, err := portal.GetObject(ctx, &s3.GetObjectInput{Bucket: bucket, Key: other}); !isForbidden(err) {
+		t.Errorf("read outside portal/: %v, want forbidden", err)
+	}
+	if _, err := portal.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: bucket, Key: other}); !isForbidden(err) {
+		t.Errorf("delete outside portal/: %v, want forbidden", err)
+	}
+	// The limit the runbook states: HeadBucket needs a ListBucket without a prefix, so names outside are listed.
+	all, err := portal.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: bucket})
+	if err != nil || !slices.ContainsFunc(all.Contents, func(o s3types.Object) bool { return awsv2.ToString(o.Key) == *other }) {
+		t.Errorf("list without a prefix: %v, want the name %s (else correct the runbook)", err, *other)
+	}
+	remove(portal, "portal/site/locked") // under retention: the rule must leave it
+
+	// Files whose lock has ended: here, written without one.
+	if _, err := root.PutObjectLockConfiguration(ctx, &s3.PutObjectLockConfigurationInput{Bucket: bucket,
+		ObjectLockConfiguration: &s3types.ObjectLockConfiguration{ObjectLockEnabled: s3types.ObjectLockEnabledEnabled}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"portal/site/free", "backups/free"} {
+		if err := write(root, key); err != nil {
+			t.Fatal(err)
+		}
+		remove(root, key)
+	}
+	for began := time.Now(); held("portal/site/free") != 0; time.Sleep(time.Second) {
+		if time.Since(began) > 90*time.Second {
+			t.Fatal("the store kept a deleted file below portal/")
+		}
+	}
+	if locked, other := held("portal/site/locked"), held("backups/free"); locked != 2 || other != 2 {
+		t.Errorf("held under retention %d and outside portal/ %d, want the version and the delete marker of each", locked, other)
+	}
+}
+
 // TestRustFSSharedBackupStore: on the installer's store each project's key reaches the folders of its own databases, as the
 // backup tools need it, and not those of another project, and it does not get past the retention. On the version the
 // installer pins and on the platform's.
 func TestRustFSSharedBackupStore(t *testing.T) {
+	forInstallerRustFS(t, nil, sharedBackupStore)
+}
+
+// forInstallerRustFS runs test on the RustFS version the installer pins and on the platform's.
+func forInstallerRustFS(t *testing.T, env map[string]string, test func(context.Context, *testing.T, client.ObjectStoreConfig)) {
+	t.Helper()
 	pins, err := os.ReadFile("../../installer/playbooks/group_vars/all/versions.yml")
 	if err != nil {
 		t.Fatal(err)
@@ -57,8 +149,8 @@ func TestRustFSSharedBackupStore(t *testing.T) {
 	}
 	for name, image := range map[string]string{"installer": "ghcr.io/rustfs/rustfs:" + string(pin[1]), "platform": bom.BOM.Images.Rustfs} {
 		t.Run(name, func(t *testing.T) {
-			ctx, cfg := runRustFS(t, image, nil)
-			sharedBackupStore(ctx, t, cfg)
+			ctx, cfg := runRustFS(t, image, env)
+			test(ctx, t, cfg)
 		})
 	}
 }

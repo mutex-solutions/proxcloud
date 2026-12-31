@@ -316,8 +316,10 @@ class PortalChart(unittest.TestCase):
         self.assertEqual(rule["metadata"]["labels"]["release"], "monitoring")
         group, = rule["spec"]["groups"]
         self.assertEqual(group["name"], "pc-test.portal-db.backups")
-        stale, failed = group["rules"]
+        stale, failed, wal = group["rules"]
         self.assertIn("> 93600", stale["expr"])
+        self.assertEqual(wal["expr"], 'max(cnpg_collector_pg_wal_archive_status'
+                         '{namespace="pc-test",pod=~"portal-db-[0-9]+",value="ready"}) > 32')
         for alert in (stale, failed):
             self.assertIn('{namespace="pc-test",pod=~"portal-db-[0-9]+"}', alert["expr"])
             self.assertEqual(alert["for"], "10m")
@@ -343,7 +345,7 @@ class PortalChart(unittest.TestCase):
         docs = yaml.safe_load_all(render(*SECRETS, "--set", BACKUP + ",cnpg.clusterName=portal-db,"
                                        "cnpg.backup.alerts.enabled=true,cnpg.backup.alerts.maxAgeSeconds=1800"))
         spec, = (d["spec"] for d in docs if d["kind"] == "PrometheusRule")
-        stale, failed = spec["groups"][0]["rules"]
+        stale, failed, wal = spec["groups"][0]["rules"]
 
         def series(value, pod="portal-db-1", namespace="pc-test", metric="available"):
             return {"series": f'barman_cloud_cloudnative_pg_io_last_{metric}_backup_timestamp'
@@ -353,12 +355,18 @@ class PortalChart(unittest.TestCase):
             return {"interval": "1m", "input_series": inputs, "alert_rule_test": [
                 {"eval_time": "60m", "alertname": rule["alert"], "exp_alerts": [
                     {"exp_labels": rule["labels"], "exp_annotations": rule["annotations"]}
-                ] if firing == rule else []} for rule in (stale, failed)]}
+                ] if firing == rule else []} for rule in (stale, failed, wal)]}
+
+        def ready(value):
+            return {"series": 'cnpg_collector_pg_wal_archive_status{namespace="pc-test",pod="portal-db-1",value="ready"}',
+                    "values": f"{value}x60"}
+
 
         tests = [case([], stale), case([series(0)], stale), case([series(600)], stale),
                  case([series(3000, namespace="other"), series(3000, pod="portal-db-2-backup")], stale),
                  case([series(3000), series(3300, metric="failed")], failed),
-                 case([series(600), series(3000, pod="portal-db-2"), series(1200, metric="failed")])]
+                 case([series(600), series(3000, pod="portal-db-2"), series(1200, metric="failed")]),
+                 case([series(3000), ready(33)], wal), case([series(3000), ready(32)])]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "rules.yaml").write_text(yaml.safe_dump(spec))

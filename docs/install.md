@@ -382,7 +382,7 @@ For `vm` and `truenas-app`, the public endpoint is `s3.<domain>` through the man
 
 [Portal database backups](portal-database-backup.md#enable-backups) are opt-in through `proxcloud.database.backup`. Use a published chart at 0.20.0 or later or a local build that includes the backup templates. Stage 40 installs Barman Cloud on the portal management cluster and keeps the backup settings on upgrade. Only the names of pre-created Secrets go in inventory.
 
-Stage 45 creates `cnpg-backups` **after** the portal is deployed. To reuse that bucket, finish installation before enabling portal backups. Give the portal its own prefix and key, and use the HTTPS endpoint `https://s3.<domain>` with `s3.pathStyle: true`. For an existing portal, first set `schedule: ""`; add the schedule only after verifying WAL archive progress.
+Stage 45 creates `cnpg-backups` **after** the portal is deployed. To reuse that bucket, finish installation before enabling portal backups. The stage also makes the [portal's key and its expiry rule](portal-database-backup.md#the-installers-bucket) for the folder `portal/`. Use the HTTPS endpoint `https://s3.<domain>` with `s3.pathStyle: true`. For an existing portal, first set `schedule: ""`; add the schedule only after verifying WAL archive progress.
 
 The off-site copy, OTLP metrics and k3s backups to the bucket are not automated.
 
