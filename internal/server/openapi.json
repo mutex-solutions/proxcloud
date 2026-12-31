@@ -3753,7 +3753,7 @@
      "provenMinutes": {
       "type": "integer",
       "minimum": 0,
-      "description": "Whole minutes supported by independent execution evidence, not an invoice. Zero when no interval can be verified."
+      "description": "Whole billable minutes from the job's start and completion events at GitHub, not an invoice. Zero when no interval can be verified."
      }
     }
    },

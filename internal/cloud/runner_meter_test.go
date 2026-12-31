@@ -24,9 +24,9 @@ func TestRunnerArchiveCorrection(t *testing.T) {
 	archiveAt := time.Date(2026, time.December, 31, 23, 55, 0, 0, time.UTC)
 	a := RunnerJobArchive{SlotID: "slot", PoolID: "pool", ProjectID: "project", ServiceID: "service", JobID: "job",
 		RunID: 1<<55 + 1, At: archiveAt, Start: archiveAt.Add(-20 * time.Minute), VCPUs: 2, RAMMiB: 8192, VerifiedStart: true,
-		ClockID: strings.Repeat("1", 64), StartDelivery: 21, RunnerID: 10, ScaleSetID: 9}
+		ClockID: strings.Repeat("1", 64), StartDelivery: 21, RunnerID: 10, ScaleSetID: 9, InstallationID: 1}
 	old := decode(a.history("original-payer"))
-	a.EndDelivery, a.RepositoryID, a.Conclusion = 22, 33, "succeeded"
+	a.EndDelivery, a.Conclusion = 22, "succeeded"
 	a.At, a.Finish, a.Minutes = archiveAt.Add(20*time.Minute), archiveAt.Add(-time.Minute), 19
 	fixed, err := a.correct(old)
 	if err != nil || fixed == nil || !fixed.DeletedAt.Equal(archiveAt) || fixed.ID != old.ID || fixed.Data["billingProfileId"] != "original-payer" || fixed.Data["verifiedMinutes"] != 19 {
@@ -63,16 +63,17 @@ func TestRunnerClockClaimsAcrossPoolsAndRegistration(t *testing.T) {
 		}
 		return ok
 	}
-	a := RunnerJobArchive{ClockID: strings.Repeat("1", 64), RepositoryID: 5, RunID: 1, JobID: "job", RunnerID: 12, SlotID: "a", PoolID: "pool-a"}
+	a := RunnerJobArchive{ClockID: strings.Repeat("1", 64), RunID: 1, JobID: "job", RunnerID: 12, InstallationID: 1, SlotID: "a", PoolID: "pool-a"}
 	if !claim(a) || !claim(a) || len(claimed) != 2 {
 		t.Fatal("selection was not replay safe")
 	}
+	// The org/repository hash (ClockID) scopes the job claim, not a mutable slug.
 	b := a
 	b.SlotID, b.PoolID, b.RunnerID = "b", "pool-b", 13
-	b.ClockID = strings.Repeat("2", 64) // repository rename does not mint a new claim
 	if claim(b) || len(claimed) != 2 {
 		t.Fatal("cross-pool job duplicate or partial claim")
 	}
+	b.ClockID = strings.Repeat("2", 64) // another repository is a different job scope
 	b.JobID, b.RunnerID = "other-job", a.RunnerID
 	if claim(b) || len(claimed) != 2 {
 		t.Fatal("one-job registration charged another interval")
@@ -80,5 +81,10 @@ func TestRunnerClockClaimsAcrossPoolsAndRegistration(t *testing.T) {
 	b.RunnerID = 13
 	if !claim(b) || len(claimed) != 4 {
 		t.Fatal("independent runner job was refused")
+	}
+	c := a // another organization has its own runner 12
+	c.SlotID, c.ClockID, c.InstallationID = "c", strings.Repeat("3", 64), 2
+	if !claim(c) || len(claimed) != 6 {
+		t.Fatal("the same runner number in another organization was refused")
 	}
 }

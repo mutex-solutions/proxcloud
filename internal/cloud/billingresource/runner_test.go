@@ -111,6 +111,12 @@ func TestRunnerCorrectionStaysInOriginalUTCMonth(t *testing.T) {
 	if b := RunnerJobTotal(h, "payer", end.AddDate(0, -1, 0), end, observed); b != nil {
 		t.Fatal("a completion from after its evidence recording was accepted")
 	}
+	for ahead, billed := range map[time.Duration]bool{cloud.RunnerClockSkew: true, cloud.RunnerClockSkew + 1: false} {
+		h.Data["evidenceRecordedAt"] = finish.Add(-ahead).Format(time.RFC3339Nano)
+		if b := RunnerJobTotal(h, "payer", end.AddDate(0, -1, 0), end, observed); (b != nil) != billed {
+			t.Fatalf("finish %s ahead of the portal's clock: %+v", ahead, b)
+		}
+	}
 	h.Data["evidenceRecordedAt"] = observed.Format(time.RFC3339Nano)
 	if b := RunnerJobTotal(h, "payer", end, end.AddDate(0, 1, 0), observed); b != nil {
 		t.Fatal("late proof moved to January")
@@ -128,7 +134,6 @@ func stampRunnerClock(h cloud.History) {
 	h.Data["conclusion"] = "succeeded"
 	h.Data["startDelivery"], h.Data["endDelivery"] = "2", "3"
 	h.Data["runnerId"], h.Data["scaleSetId"] = "4", "5"
-	h.Data["repositoryId"] = "6"
 }
 
 func rate(t *testing.T, b *billingapi.BillingResource, bill *pricing.Bill, rules []pricing.PricePlanRule, now time.Time) {

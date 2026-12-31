@@ -45,9 +45,8 @@ func RunnerJobTotal(h cloud.History, profile string, from, until, observedBy tim
 	endDelivery, ee := strconv.ParseInt(str(h.Data["endDelivery"]), 10, 64)
 	runner, re := strconv.ParseInt(str(h.Data["runnerId"]), 10, 64)
 	set, ss := strconv.ParseInt(str(h.Data["scaleSetId"]), 10, 64)
-	repo, rpe := strconv.ParseInt(str(h.Data["repositoryId"]), 10, 64)
 	result := str(h.Data["conclusion"])
-	if err != nil || len(digest) != 32 || se != nil || ee != nil || re != nil || ss != nil || rpe != nil || startDelivery <= 0 || endDelivery < startDelivery || runner <= 0 || set <= 0 || repo <= 0 ||
+	if err != nil || len(digest) != 32 || se != nil || ee != nil || re != nil || ss != nil || startDelivery <= 0 || endDelivery < startDelivery || runner <= 0 || set <= 0 ||
 		(result != "succeeded" && result != "failed") {
 		return nil
 	}
@@ -65,7 +64,7 @@ func RunnerJobTotal(h cloud.History, profile string, from, until, observedBy tim
 	if elapsed%time.Minute > 0 {
 		minutes++
 	}
-	if err != nil || endErr != nil || recordedErr != nil || start.IsZero() || end.Before(start) || end.After(recorded) || recorded.Before(*h.DeletedAt) || recorded.After(observedBy) || m > float64(max(1, minutes)) {
+	if err != nil || endErr != nil || recordedErr != nil || start.IsZero() || end.Before(start) || end.After(recorded.Add(cloud.RunnerClockSkew)) || recorded.Before(*h.DeletedAt) || recorded.After(observedBy) || m > float64(max(1, minutes)) {
 		return nil
 	}
 	b := &billingapi.BillingResource{ResourceID: h.CloudResourceID, ResourceType: RunnerType, ProjectID: h.ProjectID,

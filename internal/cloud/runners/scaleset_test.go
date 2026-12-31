@@ -141,7 +141,7 @@ func TestRunnerOpeningStatisticsSizeAnEmptyQueue(t *testing.T) {
 			SessionID: uuid.New(), MessageQueueURL: "https://queue.invalid", MessageQueueAccessToken: "fixture",
 			Statistics:     &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: tt.assigned},
 			RunnerScaleSet: &scaleset.RunnerScaleSet{ID: int(p.ScaleSetID), Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: tt.assigned + 7}},
-		}, p.ScaleSetID, time.Now().Add(time.Hour), allowRunner)
+		}, p.ScaleSetID, time.Now().Add(time.Hour), allowRunner, time.Time{})
 		if err != nil || session.observeOpening(&p) != nil {
 			t.Fatal("opening statistic was not accepted", err)
 		}

@@ -98,7 +98,7 @@ IDs, network settings other than `networkId`, and VM identities.
 | `POST /{pool}/resume` | In a qualified runtime, returns 202 and queues resume for a paused, empty pool. The controller records a new set or revalidates the owned one before activating. |
 | `POST /{pool}/drain` | Stop new reservations; a busy VM keeps its slot until removal is proven. |
 | `DELETE /{pool}` | Requires paused, no live VMs and no outstanding acknowledgement. If a set remains, returns 202; quota is released only after confirmed set removal. |
-| `GET /{pool}/vms` or `GET /{pool}/jobs` | Live slots or the latest 50 job records by VM reservation date. `job.start` is the queue assignment time. `provenMinutes` is zero without verified execution evidence; it is not an invoice. |
+| `GET /{pool}/vms` or `GET /{pool}/jobs` | Live slots or the latest 50 job records by VM reservation date. `job.start` is the time GitHub assigned the job to the runner. `provenMinutes` is the billable time of the job in whole minutes; zero does not mean that the job did not run. It is not an invoice. |
 
 A pool answer carries `vms`, its live VMs by state (`starting`, `idle`, `busy`, `removing`). While
 the pool is `ACTIVE`, `capacityReason` says why it gets no more VMs:
@@ -690,16 +690,25 @@ stored with more keeps its value until it is resized. Keep `timeout-minutes` wit
 `longestMinutes`. The ledger allows 30 minutes
 after that limit and has a separate lifetime from slot reservation of four
 hours idle + one hour contingency + the job limit + 30 minutes. An early site
-cutoff means LOST. Missing verified execution clocks and LOST jobs yield
-zero billable minutes. The pinned listener SDK gives `runnerAssignTime`, not
-an independent job start, even in an authenticated `JobStarted` delivery.
-That clock remains for lifecycle only, regardless of site approval. Billing
-would require an independently authenticated terminal job record joined to
-the exact scale set, delivery, runner, repository, run and job. The runner
-App does not have Actions read access, and no such source is configured. Before
-wiring one, review the identity join and validate it in S1(l) on the exact
-approved pin; do not add token permissions or a webhook as a fallback without
-review. Disk deltas represent logical VM bytes, not physical
+cutoff means LOST. LOST jobs and jobs without a proven interval yield zero
+billable minutes. On a site whose record carries a measured S1(l) `pass`, the
+billable interval runs from the `runnerAssignTime` of the job's start event to
+the `finishTime` of its completion event. Both come from GitHub over the pool's
+authenticated connection, in one message or in two, and must name the same
+scale set, runner, repository, run and job. A job without one of these two
+times bills zero, and so does a job whose result is not `succeeded` or
+`failed`. The `pass` must be on every node of the site: while one node is on
+trial for S1(l), every job of the site stays at zero, also a job that began in
+the trial and ends after you approved the measured record. The end of the review
+stops new work, not the bill of a job that started before it: that job is billed
+to its end, and a job that started after the review ended is not billed.
+
+The clock of the portal may differ from GitHub's by up to two minutes; the bill
+still uses GitHub's two times. A job whose times are further ahead of the portal's
+clock, or whose start is further before the handoff to its VM, bills zero for
+good, so keep NTP running on the API hosts.
+
+Disk deltas represent logical VM bytes, not physical
 wear; missing counters are unknown. Until your site is admitted, use separately
 managed runners, for example Actions Runner Controller in your own cluster.
 

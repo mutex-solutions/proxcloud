@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
 
@@ -244,7 +245,7 @@ func (p *Pool) Apply(m Message, vms []VM, now time.Time) error {
 		if i < len(m.endClocks) && label.MatchString(m.endClocks[i].result) {
 			j.Result = m.endClocks[i].result
 		}
-		if j.Finish.IsZero() && !e.At.IsZero() && !e.At.Before(j.Start) && (i >= len(m.endClocks) || !e.At.After(now)) {
+		if j.Finish.IsZero() && !e.At.IsZero() && !e.At.Before(j.Start) && (i >= len(m.endClocks) || !e.At.After(now.Add(cloud.RunnerClockSkew))) {
 			j.Finish = e.At
 			if !j.Deadline.IsZero() && !v.Deadline.IsZero() && v.Deadline.Before(j.Deadline) && e.At.After(v.Deadline) {
 				j.Lost = true

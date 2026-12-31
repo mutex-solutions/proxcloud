@@ -191,14 +191,16 @@ type ScaleSession struct {
 	set     int64
 	opening *scaleset.RunnerScaleSetStatistic
 	fence   func(context.Context) error
-	clock   jobClockLookup
 	until   time.Time // Admission.OpenUntil
+	// billUntil is RunnerClockGate's verdict: a job that starts before it may be
+	// billed, also when it completes later. Zero bills no job.
+	billUntil time.Time
 
 	// ReceiveTimeout bounds only the wait for a message, not processing or ACK.
 	ReceiveTimeout time.Duration
 }
 
-func OpenScaleSession(ctx context.Context, sdk *scaleset.Client, set int64, owner string, until time.Time, fence func(context.Context) error) (*ScaleSession, func(context.Context) error, error) {
+func OpenScaleSession(ctx context.Context, sdk *scaleset.Client, set int64, owner string, until time.Time, fence func(context.Context) error, billUntil time.Time) (*ScaleSession, func(context.Context) error, error) {
 	if sdk == nil || fence == nil || !validSDKID(set) || owner == "" {
 		return nil, nil, ErrBlocked
 	}
@@ -207,11 +209,11 @@ func OpenScaleSession(ctx context.Context, sdk *scaleset.Client, set int64, owne
 		return nil, nil, githubapp.RunnerSDKError(err)
 	}
 	closeSession := func(ctx context.Context) error { return githubapp.RunnerSDKError(s.Close(ctx)) }
-	verified, err := verifiedScaleSession(s, s.Session(), set, until, fence)
+	verified, err := verifiedScaleSession(s, s.Session(), set, until, fence, billUntil)
 	return verified, closeSession, err
 }
 
-func verifiedScaleSession(s sdkSession, session scaleset.RunnerScaleSetSession, set int64, until time.Time, fence func(context.Context) error) (*ScaleSession, error) {
+func verifiedScaleSession(s sdkSession, session scaleset.RunnerScaleSetSession, set int64, until time.Time, fence func(context.Context) error, billUntil time.Time) (*ScaleSession, error) {
 	if session.SessionID == uuid.Nil || session.RunnerScaleSet == nil || int64(session.RunnerScaleSet.ID) != set || session.MessageQueueAccessToken == "" || session.MessageQueueURL == "" {
 		return nil, ErrConflict
 	}
@@ -219,9 +221,7 @@ func verifiedScaleSession(s sdkSession, session scaleset.RunnerScaleSetSession, 
 	if opening == nil {
 		opening = session.RunnerScaleSet.Statistics
 	}
-	// Deliberately no production jobClockLookup: the approved runner App has
-	// no Actions job evidence access and its SDK exposes assignment, not start.
-	return &ScaleSession{sdk: s, set: set, opening: opening, fence: fence, until: until}, nil
+	return &ScaleSession{sdk: s, set: set, opening: opening, fence: fence, until: until, billUntil: billUntil}, nil
 }
 
 func (s *ScaleSession) observeOpening(p *Pool) error {
@@ -263,32 +263,9 @@ func (s *ScaleSession) Poll(ctx context.Context, set, cursor int64, capacity int
 	if m == nil {
 		return Message{}, ErrNoMessage
 	}
-	out, err := scaleMessage(set, cursor, m)
+	out, err := scaleMessage(set, cursor, m, s.billUntil)
 	if err != nil {
 		return Message{}, err
-	}
-	// A clock outage must not block cleanup or acknowledgements. The fetch is
-	// outside SQL and cannot affect lifecycle. Limit one terminal read per
-	// authenticated job delivery, with an independent short total deadline.
-	if s.clock != nil && len(out.endClocks) > 0 {
-		clockCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		seen := make(map[JobClockRequest]bool, len(out.endClocks))
-		for i := range out.endClocks {
-			d := &out.endClocks[i]
-			if clockCtx.Err() != nil {
-				break
-			}
-			if billableClockResult(d.result) && d.request.Org != "" && clockLabel.MatchString(d.request.Repository) {
-				if seen[d.request] {
-					continue
-				}
-				seen[d.request] = true
-				if proof, err := s.clock.TerminalJobClock(clockCtx, d.request); err == nil {
-					d.proof = proof
-				}
-			}
-		}
 	}
 	if capacity > 0 && len(m.JobAvailableMessages) > 0 {
 		ids := make([]int64, 0, len(m.JobAvailableMessages))
@@ -331,7 +308,9 @@ func (s *ScaleSession) Delete(ctx context.Context, set, id int64) error {
 	return githubapp.RunnerSDKError(err)
 }
 
-func scaleMessage(set, cursor int64, m *scaleset.RunnerScaleSetMessage) (Message, error) {
+// scaleMessage stages one authenticated delivery. Only a job that started
+// before billUntil can get a billable interval.
+func scaleMessage(set, cursor int64, m *scaleset.RunnerScaleSetMessage, billUntil time.Time) (Message, error) {
 	stats := m.Statistics
 	if int64(m.MessageID) <= cursor || stats == nil || !validDemand(stats.TotalAssignedJobs, stats.TotalRunningJobs) {
 		return Message{}, ErrInvalid
@@ -339,7 +318,7 @@ func scaleMessage(set, cursor int64, m *scaleset.RunnerScaleSetMessage) (Message
 	out := Message{ScaleSetID: set, ID: int64(m.MessageID), Assigned: stats.TotalAssignedJobs, Running: stats.TotalRunningJobs, RunnerIDs: map[string]int64{}}
 	clockOf := func(b scaleset.JobMessageBase, runner int, name, result string) clockDelivery {
 		return clockDelivery{request: JobClockRequest{Set: set, Delivery: out.ID, Runner: int64(runner), Run: b.WorkflowRunID, Request: b.RunnerRequestID,
-			RunnerName: name, Org: b.OwnerName, Repository: b.RepositoryName, JobID: b.JobID}, result: result, queued: b.QueueTime}
+			RunnerName: name, Org: b.OwnerName, Repository: repositoryName(b.OwnerName, b.RepositoryName), JobID: b.JobID}, result: result, queued: b.QueueTime}
 	}
 	identity := func(name string, id int, run int64, job string) bool {
 		if name == "" || len(name) > 128 || id <= 0 || run <= 0 || job == "" || len(job) > 256 || out.RunnerIDs[name] != 0 && out.RunnerIDs[name] != int64(id) {
@@ -353,7 +332,9 @@ func scaleMessage(set, cursor int64, m *scaleset.RunnerScaleSetMessage) (Message
 			return Message{}, ErrInvalid
 		}
 		out.Started = append(out.Started, Event{RunnerName: e.RunnerName, RunID: e.WorkflowRunID, JobID: e.JobID, At: e.RunnerAssignTime})
-		out.startClocks = append(out.startClocks, clockOf(e.JobMessageBase, e.RunnerID, e.RunnerName, ""))
+		d := clockOf(e.JobMessageBase, e.RunnerID, e.RunnerName, "")
+		d.proven = e.RunnerAssignTime.Before(billUntil)
+		out.startClocks = append(out.startClocks, d)
 	}
 	for _, e := range m.JobCompletedMessages {
 		if e == nil {
@@ -368,7 +349,5 @@ func scaleMessage(set, cursor int64, m *scaleset.RunnerScaleSetMessage) (Message
 		out.Completed = append(out.Completed, Event{RunnerName: e.RunnerName, RunID: e.WorkflowRunID, JobID: e.JobID, At: e.FinishTime})
 		out.endClocks = append(out.endClocks, clockOf(e.JobMessageBase, e.RunnerID, e.RunnerName, e.Result))
 	}
-	// Queue fields describe lifecycle; only an independently proved terminal
-	// execution interval can be recorded for billing.
 	return out, nil
 }
