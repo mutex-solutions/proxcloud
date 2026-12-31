@@ -192,7 +192,7 @@ func (v *vaultProvider) serve(ctx context.Context, s vaultSession, t vaultTarget
 	if err != nil {
 		return nil, vault.ErrUnavailable
 	}
-	site := vaultSite{binding: b, growth: growth, secretLimit: 100, keyLimit: 10}
+	site := vaultSite{binding: b, growth: growth, secretLimit: vaultSecretLimit, keyLimit: vaultKeyLimit}
 	id := t.project + ":" + t.service
 	quota, err := v.quota(ctx, id, site)
 	if err != nil || quota == nil || !quota.valid(b) {
@@ -304,12 +304,16 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 				if q.action != vaultOverview {
 					return vault.ErrConflict
 				}
-				l, err := v.quota(locked, id, vaultSite{binding: row.Namespace, secretLimit: 100, keyLimit: 10})
+				l, err := v.quota(locked, id, vaultSite{binding: row.Namespace, secretLimit: vaultSecretLimit, keyLimit: vaultKeyLimit})
 				if err != nil {
 					return vault.ErrUnavailable
 				}
 				summary := vaultSummary{State: vaultReview, Service: t.service, Location: t.location, SecretCount: len(l.Secrets), KeyCount: len(l.Keys), SecretLimit: l.secretLimit, KeyLimit: l.keyLimit,
 					CanRemove: vaultRights(f, vaultRemove) == nil}
+				// No binding row: a closed Vault has no usage, login or connection to show.
+				if err := v.describe(locked, &summary, in, t, vaultBindingRecord{}, q, f); err != nil {
+					return err
+				}
 				answer = func() any { return summary }
 				return nil
 			}
@@ -325,7 +329,7 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 				}
 			}
 			if q.action == vaultOverview && (!found || pending) {
-				summary := vaultSummary{State: "disabled", Service: t.service, Location: t.location, CanEnable: canOffer, CanRemove: vaultRights(f, vaultRemove) == nil}
+				summary := vaultSummary{State: "disabled", Service: t.service, Location: t.location, SecretLimit: vaultSecretLimit, KeyLimit: vaultKeyLimit, CanEnable: canOffer, CanRemove: vaultRights(f, vaultRemove) == nil}
 				if pending {
 					summary.State = vaultPending
 				}
@@ -334,6 +338,9 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 				// that cannot be resumed can still be removed.
 				if canOffer && row.Phase == vaultConfiguring && (v.verifyPending == nil || v.verifyPending(locked, in, row.Namespace) != nil) {
 					summary.CanEnable = false
+				}
+				if err := v.describe(locked, &summary, in, t, vaultBindingRecord{}, q, f); err != nil {
+					return err
 				}
 				answer = func() any { return summary }
 				return nil
@@ -353,7 +360,18 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 				setup := &vaultSetup{client: client, token: token, role: vaultOperationRole(q.action)}
 				var e error
 				answer, e = v.serve(locked, setup, t, owner, growth, q, f, a)
-				return e
+				if e != nil || answer == nil || q.action != vaultOverview && q.action != vaultEnable {
+					return e
+				}
+				if row, _, e = v.bindings.load(locked, id); e != nil { // enabling has just saved it
+					return vault.ErrUnavailable
+				}
+				summary := answer().(vaultSummary)
+				if e = v.describe(locked, &summary, in, t, row, q, f); e != nil {
+					return e
+				}
+				answer = func() any { return summary }
+				return nil
 			})
 		})
 		if err != nil {

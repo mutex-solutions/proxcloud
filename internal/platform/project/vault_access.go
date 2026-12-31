@@ -306,7 +306,7 @@ func (v *vaultProvider) appScope(ctx context.Context, t vaultTarget, org string,
 	if err != nil || !ok || !row.owned(t, owner) || row.Phase != vaultReady {
 		return vaultBindingRecord{}, nil, vault.ErrIdentity
 	}
-	quota, err := v.quota(ctx, id, vaultSite{binding: row.Namespace, secretLimit: 100, keyLimit: 10})
+	quota, err := v.quota(ctx, id, vaultSite{binding: row.Namespace, secretLimit: vaultSecretLimit, keyLimit: vaultKeyLimit})
 	if err != nil || quota == nil || !quota.valid(row.Namespace) {
 		return vaultBindingRecord{}, nil, vault.ErrUnavailable
 	}

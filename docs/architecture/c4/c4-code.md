@@ -55,7 +55,9 @@ attachment, and independently measured storage headroom. `GET` reports
 `canEnable` only with those checks, no existing inventory, and either no binding
 or a pending binding in this project and location. If a pending binding has an
 acknowledged ID, the overview verifies it read-only. It never creates or repairs
-a namespace. The deployment does
+a namespace. `vault_overview.go` adds the rate, the last meter observation, the
+snapshot time, the voters and, by right, the next login expiry and the verified
+workload address. The deployment does
 not supply an active provider or assume that headroom. Generic teardown has no
 way to delete a namespace and stops on a remaining Vault resource.
 

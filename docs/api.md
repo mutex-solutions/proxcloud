@@ -62,6 +62,17 @@ location from a backup and that this project's access or data is not proven: dat
 routes answer `409`, and it can only be removed. It does not expose namespace details.
 The overview does not create or configure a namespace.
 
+These fields are absent when the value is not known or not for the caller, never zero instead:
+
+| Field | Meaning |
+|---|---|
+| `price` | `secretHour` and `keyHour` per completed hour as decimals, and `currency`. Absent when no single rate applies, so nothing is charged. |
+| `measuredAt`, `measuredStale` | The last measurement of the usage for billing, and whether it is more than an hour old. |
+| `backupAt`, `backupStale` | The last verified backup of the location, and whether the next one is late or failed. |
+| `voters` | The servers that hold the data. With `1` Vault is unavailable while that server is down. |
+| `nextLoginExpiry` | Only with `vault:admin`: when the next active application login expires. |
+| `connection` | Only with `vault:read` and `project:cloud_resource:api_access`, while the workload endpoint is verified: `address`, `namespace`, `region`, `kvMount` and `transitMount`. |
+
 If `canEnable` is `true`, an eligible interactive customer may send `{}` to
 `POST /api/v1/project/{id}/vault/enable` with the same service and location.
 The server rechecks access and site readiness and resumes the saved generation

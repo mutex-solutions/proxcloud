@@ -284,6 +284,20 @@ func (r *vaultJobRecord) usageContinuity(in *Installation, location, region stri
 	return hex.EncodeToString(digest[:]), nil
 }
 
+// VaultBackupTaken is the time of the last verified snapshot and whether the
+// next one is late or failed. Call it within WithVaultAccess or WithVaultRead.
+func (j *VaultJobs) VaultBackupTaken(ctx context.Context, id string) (time.Time, bool, error) {
+	if j == nil || j.Store == nil {
+		return time.Time{}, false, ErrVaultAccessClosed
+	}
+	r, err := j.Store.vaultJob(ctx, id)
+	if err != nil || r == nil {
+		return time.Time{}, false, ErrVaultAccessClosed
+	}
+	h := r.health(time.Now().UTC(), j.Enabled)
+	return h.LastGood, h.Warn, nil
+}
+
 // WithVaultRegistrationEvidence holds the regional lock and requires actual
 // headroom before allowing the guarded publisher to write its provider. The
 // callback receives the regional lock-owning session for that commit.

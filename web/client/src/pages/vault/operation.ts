@@ -21,6 +21,7 @@ export function useOperation({makeClient, lock}: PanelProps) {
         const status = e instanceof VaultError ? e.status : 0
         if (status === 409) lock('Conflict: the Vault state changed. Check status and load the current metadata before trying again. No action was retried.')
         else if (status === 422 || status === 400) setNotice('Check the path, name, version and input limits. The request was not accepted.')
+        else if (status === 429) setNotice('Too many requests, or too many open tokens. Wait a moment and try again. Nothing was changed.')
         else if (status === 404 && notFound) setNotice(notFound)
         else lock(status === 403 || status === 401 ? 'Vault access was refused. Check your session and permissions.' :
           'The operation could not be confirmed. Check status and inspect current metadata before repeating a change.')

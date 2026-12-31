@@ -1,7 +1,12 @@
 // Vault deliberately does not use apiFetch (401 replay, raw errors), Query or mutation caches.
 export type Target = { pid: string; serviceId: string; location: string }
 export type Overview = Target & { state: 'ready' | 'disabled' | 'pending' | 'unavailable' | 'review' | 'removing'; canRead: boolean; canWrite: boolean; canAdmin: boolean; canEnable?: true; canRemove?: true;
-  secretCount: number; secretLimit: number; keyCount: number; keyLimit: number }
+  secretCount: number; secretLimit: number; keyCount: number; keyLimit: number } & OverviewDetails
+// Absent means not known, or not for this caller. It is never a zero.
+export type OverviewDetails = { price?: {secretHour: string; keyHour: string; currency?: string}; measuredAt?: string; measuredStale?: true; backupAt?: string; backupStale?: true;
+  voters?: number; nextLoginExpiry?: string; connection?: Connection }
+export type Connection = { address: string; namespace: string; region: string; kvMount: string; transitMount: string }
+export type CLIToken = { token: string; expiresAt: string; write: boolean }
 export type Version = { version: number; deleted: boolean; destroyed: boolean }
 export type History = { currentVersion: number; versions: Version[]; itemId?: string }
 export type Key = { name: string; latestVersion: number; minDecryptionVersion: number }
@@ -44,7 +49,7 @@ function loginMetadata(v: unknown): AppLogin {
   if (v.kubernetes !== undefined) {
     const k = v.kubernetes
     if (!kubernetesAccount(k) || k.role !== login.id || !label(k.audience) ||
-      typeof k.vaultNamespace !== 'string' || !/^p-[a-f0-9]{24}-[a-f0-9]{24}$/.test(k.vaultNamespace)) throw new VaultError()
+      !vaultNamespace(k.vaultNamespace)) throw new VaultError()
     login.kubernetes = {clusterId:k.clusterId, namespace:k.namespace, serviceAccount:k.serviceAccount, role:login.id, audience:k.audience, vaultNamespace:k.vaultNamespace}
   }
   return login
@@ -82,6 +87,22 @@ export function parseFields(text: string) {
   try { const v: unknown = JSON.parse(text); if (fieldsOK(v)) return v } catch { /* never propagate parser snippets */ }
   throw new VaultError(422)
 }
+const vaultNamespace = (s: unknown): s is string => typeof s === 'string' && /^p-[a-f0-9]{24}-[a-f0-9]{24}$/.test(s)
+const amount = (s: unknown): s is string => typeof s === 'string' && /^\d{1,12}(?:\.\d{1,30})?$/.test(s)
+function overviewDetails(v: Record<string, unknown>, target: Target): OverviewDetails {
+  const {price, connection, voters} = v
+  if ([v.measuredAt, v.backupAt, v.nextLoginExpiry].some(t => t !== undefined && !timestamp(t)) || (voters !== undefined && !positive(voters))) throw new VaultError()
+  if (price !== undefined && (!record(price) || !amount(price.secretHour) || !amount(price.keyHour) ||
+    (price.currency !== undefined && !(typeof price.currency === 'string' && /^[A-Z]{3}$/.test(price.currency))))) throw new VaultError()
+  if (connection !== undefined && (!record(connection) || typeof connection.address !== 'string' || !/^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(connection.address) ||
+    !vaultNamespace(connection.namespace) || !connection.namespace.startsWith(`p-${target.pid}-`) || !segment(connection.region) || !segment(connection.kvMount) || !segment(connection.transitMount))) throw new VaultError()
+  const p = price as OverviewDetails['price'], c = connection as Connection | undefined
+  return {...(p && {price: {secretHour: p.secretHour, keyHour: p.keyHour, ...(p.currency && {currency: p.currency})}}),
+    ...(timestamp(v.measuredAt) && {measuredAt: v.measuredAt}), ...(v.measuredStale === true && {measuredStale: true}),
+    ...(timestamp(v.backupAt) && {backupAt: v.backupAt}), ...(v.backupStale === true && {backupStale: true}),
+    ...(positive(voters) && {voters}), ...(timestamp(v.nextLoginExpiry) && {nextLoginExpiry: v.nextLoginExpiry}),
+    ...(c && {connection: {address: c.address, namespace: c.namespace, region: c.region, kvMount: c.kvMount, transitMount: c.transitMount}})}
+}
 export function overview(v: unknown, target: Target): Overview {
   if (!record(v) || !target.pid || !target.location || !target.serviceId || v.serviceId !== target.serviceId || v.location !== target.location ||
     (v.state !== 'ready' && v.state !== 'disabled' && v.state !== 'pending' && v.state !== 'unavailable' && v.state !== 'review' && v.state !== 'removing') || typeof v.canRead !== 'boolean' || typeof v.canWrite !== 'boolean' || typeof v.canAdmin !== 'boolean' ||
@@ -89,7 +110,7 @@ export function overview(v: unknown, target: Target): Overview {
   return { ...target, state: v.state, canRead: v.canRead, canWrite: v.canWrite, canAdmin: v.canAdmin, secretCount: v.secretCount,
     secretLimit: v.secretLimit, keyCount: v.keyCount, keyLimit: v.keyLimit,
     ...((v.state === 'disabled' || v.state === 'pending') && v.canEnable === true ? {canEnable: true} : {}),
-    ...(v.state !== 'removing' && v.canRemove === true ? {canRemove: true} : {}) }
+    ...(v.state !== 'removing' && v.canRemove === true ? {canRemove: true} : {}), ...overviewDetails(v, target) }
 }
 // This is the project API's joint authorization + readiness decision, not a local role calculation.
 export function enableOffered(info: Overview, target: Target) {
@@ -168,6 +189,14 @@ export function vaultClient(base: string, target: Target, token: string, signal:
       const {policy} = await call('/approles/preview','POST',appInput(draft),undefined,200)
       if (typeof policy !== 'string' || !policy.length) throw new VaultError()
       return policy
+    },
+    // The answer is the only copy. A lost one ends by itself and is listed under the native sessions.
+    cliToken: async (info: Overview, write: boolean): Promise<CLIToken> => {
+      if (info.state !== 'ready' || !info.connection || info.pid !== target.pid || info.serviceId !== target.serviceId || info.location !== target.location || (write && !info.canWrite)) throw new VaultError(403)
+      const r = await call('/token', 'POST', write ? {write: true} : {}, undefined, 200)
+      if (typeof r.token !== 'string' || r.token.length > 8192 || !/^[!-~]+$/.test(r.token) || r.namespace !== info.connection.namespace ||
+        !timestamp(r.expiresAt) || typeof r.write !== 'boolean' || (r.write && !write)) throw new VaultError()
+      return {token: r.token, expiresAt: r.expiresAt, write: r.write}
     },
     createApp: async (info: Overview, list: AppList, paths: string[], draft: AppDraft): Promise<AppCredential | AppLogin> => {
       if (!adminProof(info) || !appCreateAllowed(info,list)) throw new VaultError(403)

@@ -88,7 +88,7 @@ func (h *Handler) vaultRemindersDue(ctx context.Context, row vaultBindingRecord,
 	} else if err != nil {
 		return nil, err
 	}
-	quota, err := v.quota(ctx, row.ID, vaultSite{binding: row.Namespace, secretLimit: 100, keyLimit: 10})
+	quota, err := v.quota(ctx, row.ID, vaultSite{binding: row.Namespace, secretLimit: vaultSecretLimit, keyLimit: vaultKeyLimit})
 	if err != nil {
 		return nil, err
 	}

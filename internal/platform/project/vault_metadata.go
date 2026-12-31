@@ -65,7 +65,7 @@ func (v *vaultProvider) metadata(ctx context.Context, t vaultTarget, org string)
 		if row.Phase != vaultReady || !row.owned(t, owner) {
 			return vault.ErrUnavailable
 		}
-		site := vaultSite{binding: row.Namespace, secretLimit: 100, keyLimit: 10}
+		site := vaultSite{binding: row.Namespace, secretLimit: vaultSecretLimit, keyLimit: vaultKeyLimit}
 		q, err := v.quota(ctx, id, site)
 		if err != nil || q == nil || !q.valid(row.Namespace) || !vaultObjectID.MatchString(q.InventoryRevision) {
 			return vault.ErrUnavailable

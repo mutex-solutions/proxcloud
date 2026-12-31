@@ -10,6 +10,8 @@ const {module: {vaultBindings}} = await runnerImport('./src/pages/vault/bindings
 const {module: {SecretPanel, TransitPanel}} = await runnerImport('./src/pages/vault/panels.tsx', opts)
 const {module: {EnablePanel}} = await runnerImport('./src/pages/vault/EnablePanel.tsx', opts)
 const {module: {RemovePanel}} = await runnerImport('./src/pages/vault/RemovePanel.tsx', opts)
+const {module: {OverviewFacts}} = await runnerImport('./src/pages/vault/OverviewFacts.tsx', opts)
+const {module: {OnceOnlyToken}} = await runnerImport('./src/pages/vault/ConnectPanel.tsx', opts)
 const {module: {enableAttempt}} = await runnerImport('./src/pages/vault/enableAttempt.ts', opts)
 const target = {pid: 'test-project', location: 'test-location', serviceId: 'test-vault'}
 const info = {state:'ready', ...target, canRead:true, canWrite:true, canAdmin:true, secretCount:1, keyCount:2, keyLimit:4, secretLimit:6}
@@ -226,4 +228,56 @@ test('removal is offered by the project API alone, names the loss and sends the 
   await assert.rejects(client().remove(removable,'')); await assert.rejects(client().remove(info,'shop'), e => e.status === 403)
   await assert.rejects(client().remove({...removable,location:'other'},'shop'), e => e.status === 403)
   assert.deepEqual(sent,[{confirm:'shop',secretCount:1,keyCount:2},{confirm:'shop'},{confirm:'shop'}])
+})
+
+const namespace = `p-${'1'.repeat(24)}-${'2'.repeat(24)}`
+const connection = {address:'https://vault.example.test', namespace, region:'az1', kvMount:'secret', transitMount:'transit'}
+const details = {price:{secretHour:'0.000547945',keyHour:'0.001369863',currency:'EUR'}, measuredAt:'2026-01-02T03:04:05Z', measuredStale:true, backupAt:'2026-01-02T01:04:05Z', backupStale:true, voters:1, nextLoginExpiry:'2030-01-02T03:04:05Z'}
+
+test('overview details are optional, checked and stripped of anything unknown', () => {
+  const here = {...target, pid:'1'.repeat(24)}, base = {...info, ...here}
+  assert.deepEqual(overview({...base, ...details, price:{...details.price,rule:'x'}, connection:{...connection,token}}, here), {...base, ...details, connection})
+  assert.deepEqual(overview(base, here), base)
+  for (const bad of [{price:{secretHour:'-1',keyHour:'0'}}, {price:{secretHour:0,keyHour:'0'}}, {price:{...details.price,currency:'euro'}}, {backupAt:'yesterday'}, {voters:0}, {nextLoginExpiry:1},
+    ...[{address:'http://vault.example.test'},{address:'https://user@vault.example.test'},{address:'https://vault.example.test/path'},{namespace:`p-${'3'.repeat(24)}-${'2'.repeat(24)}`},{region:undefined}].map(c => ({connection:{...connection,...c}}))])
+    assert.throws(() => overview({...base, ...bad}, here), JSON.stringify(bad))
+})
+
+test('missing, zero and custom prices, late numbers and a single server stay distinct', () => {
+  const render = o => renderToStaticMarkup(createElement(OverviewFacts, {info:{...info, ...o}}))
+  assert.match(render(details), /€0\.40 per secret path and €1\.00 per Transit key.*Usage measured.*Late.*Last backup.*The next backup is late.*Next login expiry.*2030-01-02T03:04:05Z.*One server/)
+  assert.match(render({voters:3, price:{secretHour:'0',keyHour:'0'}}), /\$0\.00 per secret path/)
+  const plain = render({voters:3})
+  assert.match(plain, /No price applies here.*Not yet.*None yet/)
+  assert.doesNotMatch(plain, /One server|Late|late|Next login expiry/)
+  assert.match(render({state:'disabled', voters:1}), /6 secret paths and 4 Transit keys/)
+  assert.equal(render({state:'unavailable'}), '') // switched off: nothing is known, so no price is denied
+})
+
+test('a CLI token needs the connection of this location, is asked for once and shown without a copy action', async t => {
+  const here = {...target, pid:'1'.repeat(24)}, ready = {...info, ...here, connection}
+  const c = vaultClient(base, here, token, new AbortController().signal)
+  let calls = 0, answer
+  const issued = {token:'synthetic-cli-token', namespace, expiresAt:'2030-01-02T03:04:05Z', write:false, sessionId:'4'.repeat(24)}
+  t.mock.method(globalThis, 'fetch', async (url, o) => {
+    calls++
+    assert.equal(new URL(url).pathname, `/api/v1/project/${here.pid}/vault/token`)
+    assert.ok(!url.includes(issued.token)); assert.equal(o.method, 'POST'); assert.equal(o.cache, 'no-store')
+    return Response.json({data: answer(JSON.parse(o.body))})
+  })
+  for (const [i, write] of [[{...ready,connection:undefined},false],[{...ready,state:'pending'},false],[{...ready,location:'other'},false],[{...ready,canWrite:false},true]])
+    await assert.rejects(c.cliToken(i, write), {status:403})
+  assert.equal(calls, 0)
+  answer = body => { assert.deepEqual(body, {}); return issued }
+  assert.deepEqual(await c.cliToken(ready, false), {token:issued.token, expiresAt:issued.expiresAt, write:false})
+  answer = body => { assert.deepEqual(body, {write:true}); return {...issued, write:true} }
+  assert.equal((await c.cliToken(ready, true)).write, true)
+  for (const bad of [{namespace:'other'},{write:true},{token:''},{token:'a b'},{expiresAt:'soon'}]) {
+    answer = () => ({...issued, ...bad})
+    await assert.rejects(c.cliToken(ready, false), e => !String(e.stack).includes(issued.token))
+  }
+  assert.equal(calls, 7)
+  const markup = renderToStaticMarkup(createElement(OnceOnlyToken, {issued, dismiss:assert.fail}))
+  assert.match(markup, /data-private="true".*synthetic-cli-token.*can only read.*Hide token now/)
+  assert.doesNotMatch(markup, /Copy|Download|href/)
 })

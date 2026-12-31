@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -197,6 +198,27 @@ func TestVaultOverviewEnableEligibility(t *testing.T) {
 				t.Fatal("retained permission after reduction")
 			}
 		})
+	}
+}
+
+// Rights can shrink while the site is checked: the last read of them decides.
+func TestVaultOverviewNarrowsToCurrentRights(t *testing.T) {
+	_, _, _, f := runtimeFixture()
+	s := vaultSummary{State: vaultReady, vaultDetails: vaultDetails{NextLoginExpiry: time.Now(), Connection: &vaultConnectionView{Address: "https://vault.example.test"}}}
+	for _, tc := range []struct {
+		patterns           []string
+		connection, expiry bool
+	}{
+		{rbac.RolePermissions(rbac.RoleAdmin), true, true},
+		{[]string{rbac.VaultRead, rbac.ProjectCloudResourceRead, rbac.ProjectCloudResourceAPIAcc}, true, false},
+		{[]string{rbac.VaultRead, rbac.ProjectCloudResourceRead}, false, false},
+		{[]string{rbac.VaultAdmin, rbac.ProjectCloudResourceRead}, false, true},
+		{rbac.RolePermissions(rbac.RoleMember), false, false},
+	} {
+		f.Patterns = tc.patterns
+		if got := s.current(f); (got.Connection != nil) != tc.connection || got.NextLoginExpiry.IsZero() == tc.expiry {
+			t.Errorf("%v: %+v", tc.patterns, got)
+		}
 	}
 }
 

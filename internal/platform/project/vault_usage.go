@@ -175,39 +175,61 @@ func vaultUsageOwner(ctx context.Context, db *pgdoc.DB, row vaultBindingRecord) 
 	if err != nil {
 		return out, err
 	}
-	var org struct {
-		Payer                    string `json:"billingProfileId"`
-		VaultBillingMoveRevision string `json:"vaultBillingMoveRevision"`
-	}
-	if ok, err := db.C("organization").Get(ctx, p.OrganizationID, &org); err != nil || !ok {
-		return out, vault.ErrIdentity
-	}
-	payer := p.BillingProfileID
-	if payer == "" {
-		payer = org.Payer
-	}
-	if payer == "" {
-		return out, vault.ErrIdentity
-	}
-	var profile billing.BillingProfile
-	if ok, err := db.C("billingProfile").Get(ctx, payer, &profile); err != nil || !ok || profile.Status != billing.StatusActive {
-		return out, vault.ErrIdentity
+	payer, orgMove, profile, err := vaultPayer(ctx, db, &p.Project)
+	if err != nil {
+		return out, err
 	}
 	// Display still records proven observations without a rate. Only two
 	// matching nonempty tariff witnesses can produce a financial receipt.
-	if profile.PricePlanConfig != nil {
-		cfg := profile.PricePlanConfig
-		plans, rules, err := pricing.NewRepo(db).ChargeRules(ctx, cfg.PricePlanIDs, cfg.IncludePublicPricePlans, b.ServiceID, pricing.TimeUnitHour)
-		if err != nil {
-			return out, vault.ErrUnavailable
-		}
-		_, out.Tariff = profile.VaultPrice(plans, rules, time.Now().UTC())
+	if _, out.Tariff, err = vaultRate(ctx, db, profile, b.ServiceID); err != nil {
+		return out, err
 	}
 	out.Scope = cloud.VaultUsageScope{Project: p.ID, Service: b.ServiceID, Region: o.Region, Payer: payer, Organization: p.OrganizationID,
 		Installation: o.Installation, Generation: b.ID, Cluster: o.Cluster, Seal: o.Seal,
-		Transfer: p.VaultTransferID, ProjectMove: p.VaultBillingMoveRevision, OrgMove: org.VaultBillingMoveRevision}
+		Transfer: p.VaultTransferID, ProjectMove: p.VaultBillingMoveRevision, OrgMove: orgMove}
 	if p.BillingStoppedAt != nil {
 		out.StoppedAt = *p.BillingStoppedAt
 	}
 	return out, nil
+}
+
+// vaultPayer is the active billing profile that pays for a project. ErrIdentity
+// says that there is none.
+func vaultPayer(ctx context.Context, db *pgdoc.DB, p *Project) (payer, orgMove string, profile *billing.BillingProfile, err error) {
+	var org struct {
+		Payer                    string `json:"billingProfileId"`
+		VaultBillingMoveRevision string `json:"vaultBillingMoveRevision"`
+	}
+	if ok, err := db.C("organization").Get(ctx, p.OrganizationID, &org); err != nil {
+		return "", "", nil, vault.ErrUnavailable
+	} else if !ok {
+		return "", "", nil, vault.ErrIdentity
+	}
+	if payer = p.BillingProfileID; payer == "" {
+		payer = org.Payer
+	}
+	if payer == "" {
+		return "", "", nil, vault.ErrIdentity
+	}
+	profile = new(billing.BillingProfile)
+	if ok, err := db.C("billingProfile").Get(ctx, payer, profile); err != nil {
+		return "", "", nil, vault.ErrUnavailable
+	} else if !ok || profile.Status != billing.StatusActive {
+		return "", "", nil, vault.ErrIdentity
+	}
+	return payer, org.VaultBillingMoveRevision, profile, nil
+}
+
+// vaultRate is the hourly rule that the profile pays by now, nil without one.
+func vaultRate(ctx context.Context, db *pgdoc.DB, profile *billing.BillingProfile, service string) (*pricing.PricePlanRule, string, error) {
+	cfg := profile.PricePlanConfig
+	if cfg == nil {
+		return nil, "", nil
+	}
+	plans, rules, err := pricing.NewRepo(db).ChargeRules(ctx, cfg.PricePlanIDs, cfg.IncludePublicPricePlans, service, pricing.TimeUnitHour)
+	if err != nil {
+		return nil, "", vault.ErrUnavailable
+	}
+	rule, tariff := profile.VaultPrice(plans, rules, time.Now().UTC())
+	return rule, tariff, nil
 }

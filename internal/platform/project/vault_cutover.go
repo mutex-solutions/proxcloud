@@ -120,7 +120,7 @@ func (v *vaultProvider) restoredNamespace(ctx context.Context, in *platformlife.
 			if err := setup.verify(ctx, row.Namespace); err != nil {
 				return err
 			}
-			l, err := v.quota(ctx, row.ID, vaultSite{binding: row.Namespace, secretLimit: 100, keyLimit: 10})
+			l, err := v.quota(ctx, row.ID, vaultSite{binding: row.Namespace, secretLimit: vaultSecretLimit, keyLimit: vaultKeyLimit})
 			if err != nil {
 				return err
 			}

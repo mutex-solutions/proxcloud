@@ -8,6 +8,8 @@ import { config } from '@/lib/config'
 import { useProjectId, useProjectServices } from '@/lib/hooks'
 import { MOCK_ENABLED } from '@/mocks/enabled'
 import { vaultClient, type Overview, type Target } from './client'
+import { ConnectPanel } from './ConnectPanel'
+import { OverviewFacts } from './OverviewFacts'
 import { SecretPanel, TransitPanel } from './panels'
 import { vaultBindings } from './bindings'
 import { EnablePanel } from './EnablePanel'
@@ -64,7 +66,7 @@ function Session({target, token, onDetached}: {target: Target; token: string; on
 
 function Checked({target, token, lock, refresh, onDetached}: {target: Target; token: string; lock: (s: string) => void; refresh: () => void; onDetached: () => void}) {
   const {pid, serviceId, location} = target
-  const [tab, setTab] = useState<'secrets' | 'keys' | 'apps' | 'sessions' | 'remove'>('secrets')
+  const [tab, setTab] = useState<'secrets' | 'keys' | 'connect' | 'apps' | 'sessions' | 'remove'>('secrets')
   const makeClient = useCallback((signal: AbortSignal) => vaultClient(config.apiUrl, {pid, serviceId, location}, token, signal), [pid, serviceId, location, token])
   const [proof, setProof] = useState<{source: typeof makeClient; info: Overview}>()
   const info = proof?.source === makeClient ? proof.info : undefined
@@ -83,12 +85,12 @@ function Checked({target, token, lock, refresh, onDetached}: {target: Target; to
   </section>
   const ops = {info, makeClient, lock}
   const remove = <RemovePanel {...ops} refresh={refresh} onDetached={onDetached} />
-  if (info.state === 'review') return <div className="space-y-4"><section className="max-w-xl space-y-3 rounded-md border p-4" aria-label="Vault review">
+  if (info.state === 'review') return <div className="space-y-4"><OverviewFacts info={info} /><section className="max-w-xl space-y-3 rounded-md border p-4" aria-label="Vault review">
     <h2 className="font-semibold">Managed Vault is closed after a restore.</h2>
     <p className="text-sm">Your operator put this location back to an earlier backup. All application logins and sessions have ended. The secrets and keys of that backup are kept, but this project needs a review before they can be used again: contact your operator.</p>
     <Button variant="outline" onClick={refresh}>Check status</Button>
   </section>{info.canRemove && remove}</div>
-  if (info.state !== 'ready') return <div className="space-y-4"><EnablePanel info={info} target={target} makeClient={makeClient} lock={lock} refresh={refresh}
+  if (info.state !== 'ready') return <div className="space-y-4"><OverviewFacts info={info} /><EnablePanel info={info} target={target} makeClient={makeClient} lock={lock} refresh={refresh}
     onReady={ready => setProof({source: makeClient, info: ready})} />{info.canRemove && remove}</div>
   return <>
     <div className="flex flex-wrap items-center gap-4 rounded-md border p-4 text-sm"><strong>Vault ready</strong>
@@ -96,8 +98,9 @@ function Checked({target, token, lock, refresh, onDetached}: {target: Target; to
       <Button size="sm" variant="outline" onClick={refresh}>Refresh status</Button>
       <Button size="sm" variant="outline" onClick={() => lock('Vault closed. Drafts and results have been cleared.')}>Close Vault</Button>
     </div>
-    <div className="flex flex-wrap gap-2" aria-label="Vault section">{(['secrets','keys','apps','sessions','remove'] as const).filter(t => t === 'remove' ? info.canRemove : (t !== 'apps' && t !== 'sessions') || info.canAdmin).map(t => <Button key={t} aria-pressed={tab === t}
-      variant={tab === t ? 'default' : 'outline'} onClick={() => setTab(t)}>{t === 'remove' ? 'Remove Vault' : t === 'sessions' ? 'Native sessions' : t === 'apps' ? 'Application logins' : t === 'keys' ? 'Transit keys' : 'Secrets'}</Button>)}</div>
-    {tab === 'remove' ? remove : tab === 'sessions' ? <SessionsPanel {...ops} /> : tab === 'apps' ? <AppLoginsPanel {...ops} /> : tab === 'keys' ? <TransitPanel {...ops} /> : <SecretPanel {...ops} />}
+    <OverviewFacts info={info} />
+    <div className="flex flex-wrap gap-2" aria-label="Vault section">{(['secrets','keys','connect','apps','sessions','remove'] as const).filter(t => t === 'remove' ? info.canRemove : t === 'connect' ? info.connection : (t !== 'apps' && t !== 'sessions') || info.canAdmin).map(t => <Button key={t} aria-pressed={tab === t}
+      variant={tab === t ? 'default' : 'outline'} onClick={() => setTab(t)}>{t === 'remove' ? 'Remove Vault' : t === 'sessions' ? 'Native sessions' : t === 'apps' ? 'Application logins' : t === 'connect' ? 'Connect' : t === 'keys' ? 'Transit keys' : 'Secrets'}</Button>)}</div>
+    {tab === 'remove' ? remove : tab === 'connect' ? <ConnectPanel {...ops} /> : tab === 'sessions' ? <SessionsPanel {...ops} /> : tab === 'apps' ? <AppLoginsPanel {...ops} /> : tab === 'keys' ? <TransitPanel {...ops} /> : <SecretPanel {...ops} />}
   </>
 }

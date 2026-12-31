@@ -113,7 +113,8 @@ func vaultAttachment(p *Project, providers []projectProvider, q vaultRequest) (v
 		len(services) == 1 && len(regions) == 1 && regions[region] == true, nil
 }
 
-// A closed projection: no paths, namespace, provider configuration or values.
+// A closed projection: no paths, provider configuration or values. The address
+// and the namespace are only for a caller who may use them (see current).
 type vaultSummary struct {
 	State       string `json:"state"`
 	Service     string `json:"serviceId"`
@@ -127,6 +128,7 @@ type vaultSummary struct {
 	Admin       bool   `json:"canAdmin"`
 	CanEnable   bool   `json:"canEnable"`
 	CanRemove   bool   `json:"canRemove"`
+	vaultDetails
 }
 
 // Recheck both permissions at the final membership read. The site decision
@@ -134,6 +136,12 @@ type vaultSummary struct {
 func (s vaultSummary) current(now rbac.Facts) vaultSummary {
 	s.CanEnable = s.CanEnable && (s.State == "disabled" || s.State == vaultPending) && vaultRights(now, vaultEnable) == nil
 	s.CanRemove = s.CanRemove && vaultRights(now, vaultRemove) == nil
+	if vaultRights(now, vaultToken) != nil {
+		s.Connection = nil
+	}
+	if vaultRights(now, vaultAppList) != nil {
+		s.NextLoginExpiry = time.Time{}
+	}
 	return s
 }
 
@@ -371,8 +379,16 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 			return nil, err
 		}
 	}
-	if q.action == vaultOverview {
-		return func() any { return answer().(vaultSummary).current(now) }, nil
+	if q.action == vaultOverview || q.action == vaultEnable {
+		price, err := vaultPrice(ctx, h.cloud.DB(), current, q.service)
+		if err != nil {
+			return nil, err
+		}
+		return func() any {
+			s := answer().(vaultSummary).current(now)
+			s.Price = price
+			return s
+		}, nil
 	}
 	if q.action == vaultAppList {
 		return func() any { return answer().(vaultAppListView).current(now) }, nil

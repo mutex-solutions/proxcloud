@@ -22,7 +22,7 @@ func (v *vaultProvider) forgetItem(ctx context.Context, t vaultTarget, q vaultRe
 		row.Owner.Organization != a.event.OrganizationID || row.Owner.Installation != t.installation || row.Owner.Location != t.location || row.Owner.Region != t.region {
 		return nil, vault.ErrNotFound
 	}
-	quota, err := v.quota(ctx, id, vaultSite{binding: row.Namespace, secretLimit: 100, keyLimit: 10})
+	quota, err := v.quota(ctx, id, vaultSite{binding: row.Namespace, secretLimit: vaultSecretLimit, keyLimit: vaultKeyLimit})
 	if err != nil || quota == nil || !quota.valid(row.Namespace) {
 		return nil, vault.ErrUnavailable
 	}

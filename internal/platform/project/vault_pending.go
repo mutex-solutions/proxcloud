@@ -124,7 +124,7 @@ func (h *Handler) reconcilePendingVaultBinding(ctx context.Context, saved vaultB
 		if err != nil || !found || row != saved || row.Phase != vaultReady {
 			return vault.ErrIdentity
 		}
-		l, err := v.quota(locked, row.ID, vaultSite{binding: b, secretLimit: 100, keyLimit: 10})
+		l, err := v.quota(locked, row.ID, vaultSite{binding: b, secretLimit: vaultSecretLimit, keyLimit: vaultKeyLimit})
 		if err != nil || l == nil || !l.valid(b) {
 			return vault.ErrUnavailable
 		}

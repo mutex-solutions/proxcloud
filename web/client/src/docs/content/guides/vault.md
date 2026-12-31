@@ -8,6 +8,20 @@ Opening the page or choosing **Check status** does not create anything. **Enable
 
 Review the project, location and Vault service IDs, then choose **Confirm enable**. The console checks eligibility again before it sends one setup request. Secret and key controls stay closed until the API confirms the namespace is ready. If setup is not confirmed, select **Check Vault status** for the same location; do not assume failure or submit another request blindly. If the status is **Pending** and **Resume setup…** is offered, review the same location and choose **Confirm resume**. That continues the saved setup rather than starting a second namespace. Closing the page cannot undo a request the server has already accepted.
 
+### What the page shows
+
+Before and after you enable Vault, the page shows for the chosen location:
+
+- the price of a secret path and a Transit key, or that no price applies
+- the limits, and when your usage was last measured. **Late** means that a measurement was missed
+- the time of the last backup, and a warning if the next one is late
+- a warning if the location runs on one server. Vault is then unavailable while that server is down, and a lost disk goes back to the last backup
+- for Vault administrators, when the next application login expires
+
+People with Vault read and project cloud API access also see the address, the namespace and the mounts under **Connect**. If that button is missing although you have both rights, the endpoint for workloads is not ready in this location.
+
+**Who can read your data:** everyone with Vault read in this project, and every workload you give a login. Vault encrypts what it stores, but requests pass through this platform in plain text, and the people who run the platform must be trusted: they could obtain the data. Encrypt a value yourself before you save it if they must not read it.
+
 ## Save and recover a secret
 
 1. Under **Secrets**, enter a new path such as `shop/db`. Use labels, not confidential information, for paths, field names and key names.
@@ -44,18 +58,21 @@ If the version changed or the request was interrupted, check status and reload t
 
 Revealed values and Transit results hide after 30 seconds. Closing the Vault or hiding the browser tab clears pending drafts and results. An accepted write may still complete after you leave; inspect the history before repeating it.
 
-## Use the OpenBao command line or Agent
+## Use the OpenBao command line
 
-You need the native HTTPS endpoint that your operator confirms for the location, the Vault namespace of the project, and either a short token for a person or an application login (next section). For a person:
+Open **Connect** in the location. It shows the address and the namespace of this project. Choose **Get a CLI token** and have the terminal ready: the token is shown once, for 30 seconds. It reads every secret of this project and location, and it can write only if you ask for that and have the right. It never administers Vault. It ends after one hour or with your sign-in, whichever is first: at most five minutes unless your operator allows longer sign-ins. You can have five open tokens at a time.
 
 ```sh
 export BAO_ADDR=https://vault.example.net
 export BAO_NAMESPACE=p-0123456789abcdef01234567-0123456789abcdef01234567
-bao login                                        # paste the token at the prompt
+export BAO_TOKEN_PATH="$XDG_RUNTIME_DIR/bao-token"   # in memory, for your account only
+bao login > /dev/null                                # paste the token at the prompt
 bao kv list -mount=secret shop
 bao kv get -mount=secret -field=user shop/db
-bao token revoke -self                           # when you are done
+bao token revoke -self && rm -f "$BAO_TOKEN_PATH"    # when you are done
 ```
+
+`BAO_TOKEN_PATH` is a file name, not the token. The command line writes that file so that only you can read it, and on a Linux desktop or server with systemd it never reaches a disk. Without this line the token goes to `~/.vault-token`. Never pass a token as an argument or in `BAO_TOKEN`: other programs and the shell history can see it.
 
 `bao kv metadata get`, `bao token lookup` and `bao token capabilities` work too.
 
@@ -71,6 +88,8 @@ bao write transit/decrypt/orders ciphertext=vault:v1:…  # needs no write token
 ```
 
 Every write needs `-cas`, and every value is text. Take real values from a file with `user=@file`, so that they stay out of the shell history. The command fails if somebody else changed the secret since that version, or if your project has no place for another secret. To change one field, use `bao kv patch -method=rw`. Name one version for each deletion. A Transit key must exist: create, rotate and delete keys, and destroy versions permanently, in the console.
+
+The token appears under **Native sessions**, where a Vault administrator can revoke it. A script can ask for one with `POST /api/v1/project/{id}/vault/token` and your console session, see the API documentation. There is no native OpenBao browser session.
 
 The OpenBao Agent signs in with the `approle` method at `mount_path = "auth/approle"` and can use only the paths and capabilities of its login. Its token ends after at most five minutes, and the Agent signs in again by itself. Set `remove_secret_id_file_after_reading = false` if the file with the SecretID is mounted read-only.
 
@@ -90,8 +109,230 @@ Before expiry, [replace the credential](#replace-the-credential-of-a-workload). 
    - **Named Transit key:** encrypt or decrypt with one existing key. The grant does not allow key management.
 
    Update and encrypt require Vault write access. Updates require the current version as CAS and cannot create a secret.
-2. Review the generated read-only policy, location and lifetime. Only **Confirm and issue credential** issues the login. Transfer the RoleID and SecretID to the workload’s secret store and record the namespace. The console hides them after 30 seconds or when you leave. Do not put either ID in a URL, terminal history, logs, source control or an image. Use only the native HTTPS endpoint your operator confirms for that location; do not construct one from the project API address.
+2. Review the generated read-only policy, location and lifetime. Only **Confirm and issue credential** issues the login. Transfer the RoleID and SecretID to the workload’s secret store and record the address and the namespace. The console hides them after 30 seconds or when you leave. Do not put either ID in a URL, terminal history, logs, source control or an image. Then set up [a pod](#read-a-secret-in-a-pod) or [a Linux service](#read-a-secret-in-a-linux-service).
 3. If the credential is lost, or creation was not confirmed, **list the logins first**. Find the affected login by name and path, choose **Revoke**, and confirm. Check the list again before you issue another credential. There is no action to show an existing SecretID again. Revocation stops future access, not copies of values the workload already read.
+
+### Read a secret in a pod
+
+The OpenBao Agent runs beside your application. It signs in with the two IDs, writes the field `password` of `shop/db` to a volume in memory and keeps that file current. Your application reads only that file: it never sees the IDs or a token.
+
+1. Save the two IDs in files that only you can read. Paste each one and press Ctrl+D:
+
+   ```sh
+   umask 077 && mkdir -p "$XDG_RUNTIME_DIR/shop-vault" && cd "$XDG_RUNTIME_DIR/shop-vault"
+   cat > role_id
+   cat > secret_id
+   kubectl -n shop create secret generic shop-vault-login --from-file=role_id --from-file=secret_id
+   rm role_id secret_id
+   ```
+
+2. Replace the address, the namespace, the path and the field, then apply this manifest. It holds no credential. Kubernetes 1.29 or later is needed.
+
+   ```yaml
+   apiVersion: v1
+   kind: ConfigMap
+   metadata:
+     name: shop-vault-agent
+     namespace: shop
+   data:
+     agent.hcl: |
+       vault {
+         address = "https://vault.example.net"
+       }
+       auto_auth {
+         method "approle" {
+           mount_path = "auth/approle"
+           namespace  = "p-0123456789abcdef01234567-0123456789abcdef01234567"   # not in "vault": it is ignored there
+           config = {
+             role_id_file_path                   = "/vault/login/role_id"
+             secret_id_file_path                 = "/vault/login/secret_id"
+             remove_secret_id_file_after_reading = false
+           }
+         }
+       }
+       template_config {
+         static_secret_render_interval = "5m"
+       }
+       template {
+         contents             = "{{ with secret \"secret/data/shop/db\" }}{{ .Data.data.password }}{{ end }}"
+         destination          = "/vault/secrets/password"
+         error_on_missing_key = true
+         perms                = "0440"
+       }
+   ---
+   apiVersion: v1
+   kind: Pod
+   metadata:
+     name: shop
+     namespace: shop
+   spec:
+     automountServiceAccountToken: false
+     securityContext:
+       runAsNonRoot: true
+       fsGroup: 1000
+       seccompProfile:
+         type: RuntimeDefault
+     initContainers:
+       - name: vault-agent
+         image: docker.io/openbao/openbao:2.7.4
+         restartPolicy: Always        # keeps running beside the application
+         command: ["bao", "agent", "-config=/vault/agent/agent.hcl"]
+         startupProbe:                # the application starts once the file is there
+           exec:
+             command: ["test", "-s", "/vault/secrets/password"]
+           periodSeconds: 2
+           failureThreshold: 60
+         securityContext:
+           runAsUser: 100
+           runAsGroup: 1000
+           allowPrivilegeEscalation: false
+           readOnlyRootFilesystem: true
+           capabilities:
+             drop: ["ALL"]
+         volumeMounts:
+           - name: agent
+             mountPath: /vault/agent
+             readOnly: true
+           - name: login
+             mountPath: /vault/login
+             readOnly: true
+           - name: secrets
+             mountPath: /vault/secrets
+     containers:
+       - name: shop
+         image: registry.example.net/shop:1.0
+         securityContext:
+           runAsUser: 10001
+           allowPrivilegeEscalation: false
+           capabilities:
+             drop: ["ALL"]
+         volumeMounts:
+           - name: secrets
+             mountPath: /vault/secrets
+             readOnly: true
+     volumes:
+       - name: agent
+         configMap:
+           name: shop-vault-agent
+       - name: login
+         secret:
+           secretName: shop-vault-login
+           defaultMode: 0440
+       - name: secrets
+         emptyDir:
+           medium: Memory
+           sizeLimit: 1Mi
+   ```
+
+3. Let the application read `/vault/secrets/password` when it opens a connection, and read it again when a login fails. The file changes at most about five minutes after you save a new version. An environment variable would keep the old value until the pod restarts.
+
+After you [replace the credential](#replace-the-credential-of-a-workload), save the new IDs in files as in step 1 and update the Secret. The Agent uses them at its next sign-in, which is at most a few minutes later:
+
+```sh
+kubectl -n shop create secret generic shop-vault-login --from-file=role_id --from-file=secret_id \
+  --dry-run=client -o yaml | kubectl replace -f -
+```
+
+Do not mount the IDs with `subPath`: such a mount is never updated.
+
+### Read a secret in a Linux service
+
+For a server that you manage yourself. ProxCloud installs nothing in it. Install [OpenBao](https://openbao.org/downloads/) 2.7, then use a system account that only the Agent has:
+
+```sh
+sudo useradd --system --user-group --shell /usr/sbin/nologin shop-vault
+sudo install -d -o root -g shop-vault -m 0750 /etc/shop-vault
+sudo install -o shop-vault -g shop-vault -m 0600 /dev/null /etc/shop-vault/role_id
+sudo install -o shop-vault -g shop-vault -m 0600 /dev/null /etc/shop-vault/secret_id
+sudo tee /etc/shop-vault/role_id > /dev/null      # paste the RoleID, then Enter and Ctrl+D
+sudo tee /etc/shop-vault/secret_id > /dev/null    # paste the SecretID, then Enter and Ctrl+D
+sudo chmod 0400 /etc/shop-vault/role_id /etc/shop-vault/secret_id
+```
+
+`/etc/shop-vault/agent.hcl`, with your address, namespace, path and field:
+
+```hcl
+vault {
+  address = "https://vault.example.net"
+}
+auto_auth {
+  method "approle" {
+    mount_path = "auth/approle"
+    namespace  = "p-0123456789abcdef01234567-0123456789abcdef01234567"   # not in "vault": it is ignored there
+    config = {
+      role_id_file_path                   = "/etc/shop-vault/role_id"
+      secret_id_file_path                 = "/etc/shop-vault/secret_id"
+      remove_secret_id_file_after_reading = false
+    }
+  }
+}
+template_config {
+  static_secret_render_interval = "5m"
+}
+template {
+  contents             = "{{ with secret \"secret/data/shop/db\" }}{{ .Data.data.password }}{{ end }}"
+  destination          = "/run/shop-vault/password"
+  error_on_missing_key = true
+  perms                = "0440"
+}
+```
+
+`/etc/systemd/system/shop-vault.service` runs the Agent. `/run` is in memory, and only the group `shop`, the one of your service, can read the file there:
+
+```ini
+[Unit]
+Description=OpenBao Agent for shop
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=shop-vault
+Group=shop
+SupplementaryGroups=shop-vault
+RuntimeDirectory=shop-vault
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=restart
+UMask=0027
+ExecStart=/usr/bin/bao agent -config=/etc/shop-vault/agent.hcl
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Two more units reload your service when the file changes, so the Agent needs no right to do that. `/etc/systemd/system/shop-reload.path`:
+
+```ini
+[Path]
+PathChanged=/run/shop-vault/password
+
+[Install]
+WantedBy=multi-user.target
+```
+
+`/etc/systemd/system/shop-reload.service`:
+
+```ini
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl try-reload-or-restart shop.service
+```
+
+Start them with `sudo systemctl daemon-reload && sudo systemctl enable --now shop-reload.path shop-vault.service`. After you replace the credential, write the two files again; the Agent reads them at its next sign-in.
+
+### If the Agent cannot read
+
+- **403 at the sign-in:** the login expired, was revoked or replaced, or the namespace is wrong. Look at the login list.
+- **403 at the read:** the login does not grant reading this path. Look at its target and capabilities in the login list.
+- **404 at the read:** the current version is deleted.
+- **429 or 503:** too many requests, or Vault is unavailable for a moment. The Agent waits and tries again, and the file keeps its last value.
+
+A program can also do without the Agent: send the two IDs as `role_id` and `secret_id` in a JSON body to `POST /v1/auth/approle/login`, then the token in `X-Vault-Token` to `GET /v1/secret/data/shop/db`. Both requests need `X-Vault-Namespace`. The fields are in `data.data`. Sign in again when the token ends, wait longer after each 429 or 503, and never log a request or an answer.
 
 ### Use a Kubernetes service account instead
 
@@ -99,7 +340,7 @@ For a workload in a managed Kubernetes cluster of this project, choose **Kuberne
 
 No SecretID is issued. The login list shows the role, the audience and the Vault namespace that the workload needs. Anyone who can use the account gets the granted capabilities, so give each workload its own account. If the cluster, the namespace or the account is deleted and made again, revoke the login and create a new one.
 
-The workload logs in at the native HTTPS endpoint your operator confirms, with the Kubernetes login that Vault and OpenBao clients have:
+The workload logs in at the address under **Connect**, with the Kubernetes login that Vault and OpenBao clients have:
 
 - mount `kubernetes` and the role from the list
 - the Vault namespace from the list
@@ -123,7 +364,7 @@ ESO checks the latest version every minute. Reload your workload after changes. 
 
 In **Application logins**, choose **Replace…** beside an active login with a SecretID. Set how long the old credential continues to work, from 0 to 24 hours, then choose **Confirm and issue credential**. You receive a new RoleID and SecretID once, for the same name, path and lifetime. The replacement does not use another of the 20 logins.
 
-Save both new IDs in the workload’s secret store, restart or reload the workload, and check **Last used** on the new login. The old login shows the time when it stops. Then the old credential and its sessions stop, whether the workload changed or not. An overlap never extends the expiry that the old credential had. With 0 hours, the old credential stops immediately. To end an overlap early, revoke the old login.
+Save both new IDs in the workload’s secret store (the [pod](#read-a-secret-in-a-pod) and [Linux service](#read-a-secret-in-a-linux-service) samples read them again by themselves; restart or reload any other workload), and check **Last used** on the new login. The old login shows the time when it stops. Then the old credential and its sessions stop, whether the workload changed or not. An overlap never extends the expiry that the old credential had. With 0 hours, the old credential stops immediately. To end an overlap early, revoke the old login.
 
 You can replace a login again when its old credential has stopped. If you lose the new credential, revoke the new login and create one under another name before the old one stops.
 
@@ -132,12 +373,6 @@ You can replace a login again when its old credential has stopped. If you lose t
 With Vault administration access, choose **Native sessions → List native sessions**. The list shows unexpired tokens for this location by user subject or application login ID, with the session ID and expiry. It never displays tokens. Human and application sessions share 100 slots.
 
 Choose **Revoke…** beside the session and confirm. This stops that token, not the login or other sessions. To prevent a workload from signing in again, revoke its application login instead. If the operation is interrupted, refresh the list. **Blocked** means access has already stopped. Maintenance retries cleanup, or you can choose **Retry cleanup…**.
-
-## Use a short token on the command line
-
-The project API issues one token for a person with Vault read and project cloud API access: `POST /api/v1/project/{id}/vault/token` with your console session, see the API documentation. The token reads the secrets of this project and location. It writes only if you ask for that and have the right, and it never administers Vault. It ends after one hour or with your session’s access token, whichever is first: at most five minutes unless your operator allows longer sign-ins. You can have five open tokens at a time. The answer is the only copy. Keep the token out of command arguments, shell history and files. It appears under **Native sessions**, where a Vault administrator can revoke it.
-
-Use it with [the `bao` command](#use-the-openbao-command-line-or-agent). The console has no button for this token and does not open a native OpenBao browser session.
 
 ## Remove a Vault
 

@@ -33,7 +33,7 @@ function PolicyPreview({policy}: {policy: string}) {
 }
 
 // This view has no fetch, persistence, clipboard or re-display action. Closing it drops the only UI copy.
-export function OnceOnlyCredential({credential, dismiss}: {credential: AppCredential; dismiss: () => void}) {
+export function OnceOnlyCredential({credential, address, dismiss}: {credential: AppCredential; address?: string; dismiss: () => void}) {
   useEffect(() => {
     const timeout = window.setTimeout(dismiss, 30_000)
     return () => window.clearTimeout(timeout)
@@ -41,7 +41,7 @@ export function OnceOnlyCredential({credential, dismiss}: {credential: AppCreden
   return <section data-private="true" className="space-y-3 rounded-md border p-4" aria-label="One-time workload credential">
     <h3 className="font-semibold">Save this credential now</h3>
     <p>Store both IDs in the workload’s secret store. This display closes after 30 seconds. The SecretID cannot be retrieved later.</p>
-    <dl className="space-y-1 break-all"><dt>Namespace</dt><dd><code>{credential.namespace}</code></dd>
+    <dl className="space-y-1 break-all">{address && <><dt>Address</dt><dd><code>{address}</code></dd></>}<dt>Namespace</dt><dd><code>{credential.namespace}</code></dd>
       <dt>RoleID</dt><dd><code>{credential.roleId}</code></dd><dt>SecretID</dt><dd><code>{credential.secretId}</code></dd>
       <dt>Expires</dt><dd>{credential.expiresAt}</dd>
       {credential.previousExpiresAt && <><dt>The old credential stops</dt><dd>{credential.previousExpiresAt}</dd></>}</dl>
@@ -100,7 +100,7 @@ function ManageLogins({info,makeClient,lock}: PanelProps) {
   const load = () => {clear(); setList(undefined); void run(c => c.apps(info),setList)}
   // Closing the whole panel removes the credential and forces a fresh status/list check before another operation.
   const dismiss = useCallback(() => lock('Credential display closed. To manage the login, check status and list application logins.'), [lock])
-  if (credential) return <OnceOnlyCredential credential={credential} dismiss={dismiss} />
+  if (credential) return <OnceOnlyCredential credential={credential} address={info.connection?.address} dismiss={dismiss} />
   const canCreate = appCreateAllowed(info,list)
   return <section className="max-w-3xl space-y-4" aria-label="Application logins">
     <h2 className="text-lg font-semibold">Application logins</h2>

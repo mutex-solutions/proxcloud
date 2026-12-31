@@ -227,6 +227,22 @@ func TestVaultAdmissionDuringSnapshotAndRecovery(t *testing.T) {
 			return use(in.Status.Vault.Workload.ClusterID, in.Status.Vault.SealID)
 		})
 	}
+	t.Run("backup time for the overview", func(t *testing.T) {
+		current, err := s.vaultJob(ctx, in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if at, late, err := jobs.VaultBackupTaken(ctx, in.ID); err != nil || !at.Equal(current.LastGood.TakenAt) || late {
+			t.Fatal("backup", at, late, err)
+		}
+		off := NewVaultJobs(s, false, nil, anchor)
+		if _, late, err := off.VaultBackupTaken(ctx, in.ID); err != nil || !late {
+			t.Fatal("no job takes the next backup, and nothing says so", err)
+		}
+		if _, _, err := jobs.VaultBackupTaken(ctx, "pi-00000000"); err != ErrVaultAccessClosed {
+			t.Fatal("backup of an unknown Vault", err)
+		}
+	})
 	t.Run("proof of the site", func(t *testing.T) {
 		ok := func(string, string) error { return nil }
 		if err := dataRead(ctx, ok); err != ErrVaultAccessClosed {

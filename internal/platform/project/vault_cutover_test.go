@@ -345,7 +345,7 @@ func TestVaultCutoverPostgres(t *testing.T) {
 			t.Error(action, "during a review", err)
 		}
 	}
-	if s, err := ask(vaultOverview, nil); err != nil || s.State != vaultReview || s.SecretCount != 1 || s.CanEnable || !s.CanRemove || s.Read {
+	if s, err := ask(vaultOverview, nil); err != nil || s.State != vaultReview || s.SecretCount != 1 || s.CanEnable || !s.CanRemove || s.Read || s.Connection != nil {
 		t.Fatal("overview of a review", s, err)
 	}
 	if _, _, err := v.appTarget(ctx, owner.Installation, rows["made since"].Namespace.Path); err != vault.ErrDenied {
