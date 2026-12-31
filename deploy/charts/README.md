@@ -107,6 +107,13 @@ Published charts:
 - **`proxcloud-registry`**: the container registry of the managed platform, off by default: Zot behind ProxCloud's front,
   on a volume of its own. The platform BOM pins it from 0.18.0 on (0.3.1 after `0.20.0-rc.1`), and a platform run installs it for `spec.registry`. See
   [its README](proxcloud-registry/README.md).
+
+  Registry chart 0.3.2 changes the image of the front and of the mirror worker alone: the build of `72e78fcc`, whose sources are those
+  of `main` `09eaad6e`, by digest (`proxcloud-sandbox-proxy:dev-72e78fc@sha256:19e8109f…`). A mirror copy ends when its source sends
+  nothing for a minute, or less than 128 KiB a second on average after a grace of three minutes. The move from 0.3.1 restarts the single
+  registry pod: pushes and pulls fail until it is back, and the old pod gives open transfers up to 20 seconds to finish. Where mirrors are on,
+  their worker restarts too. Not published yet; no platform BOM pins it.
+
 - **`proxcloud-sandbox`**: the sandbox runtime of the managed platform. `mode: shared` runs it on a
   node group `sandbox` of the platform cluster, `mode: separate` on the platform-owned sandbox cluster, where cluster
   chart 0.1.18's `addons.sandbox` installs it. It carries `deploy/sandbox-cluster`'s node-setup, telemetry, guardrail,
@@ -510,9 +517,9 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.8.2`, Kubernetes `0.3.5`, platform
-`0.1.11`, sandbox `0.3.3`, services gateway `0.5.5`, registry `0.3.1`, Vault `0.5.1` and Ironic `0.1.1`.
+`0.1.11`, sandbox `0.3.3`, services gateway `0.5.5`, registry `0.3.2`, Vault `0.5.1` and Ironic `0.1.1`.
 Sandbox `0.3.3` refuses tenant and build pods that tolerate the taint of the system nodes, and has newer runtime and proxy images. Ironic `0.1.1` no longer switches a machine back to its recorded power state. Registry `0.3.1` takes the front that tells a client when its pass has ended, and whose mirror
-logs in again during a long copy. The gateway and registry can now use an existing cert-manager
+logs in again during a long copy; `0.3.2` takes the build whose mirror ends a copy from a source that is silent or too slow. The gateway and registry can now use an existing cert-manager
 Issuer or ClusterIssuer. Services gateway `0.5.5` takes object names with a percent sign and limits the connections of one source address; `0.5.4` adds an opt-in tenant metering correlation header; `0.5.3` adds the gateway event ID and request start time to the tenant usage log; `0.5.2` takes HAProxy 3.2.31; `0.5.1` retries the reads of the AWS SDKs too, which `0.4.2` left out; `0.4.2` retries an unanswered
 object read once; `0.4.1` takes a newer build of the HAProxy image, the same HAProxy 3.2.29; `0.4.0` can serve
 pages from buckets without cookies, off by default; `0.3.3` finishes the uploads and

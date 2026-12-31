@@ -12,8 +12,12 @@ imageReportClaim: "" # Optional existing claim of registry-exported reports. Mou
 
 images:
   # The front: cmd/sandbox-proxy, subcommand registry-front, built by docker.yml from main or a release branch. An enabled render and the
-  # publish job both refuse an image without a digest.
-  front: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-cb0b68e@sha256:dc765aaf74282be7064aff7fc80d548c44005dfde85c018cf2cae296a6889c11
+  # publish job both refuse an image without a digest. The mirror worker (mirrors) runs the same image.
+  # 0.3.2: the CI build of 72e78fcc, whose sources are those of main 09eaad6e. New since the build of cb0b68e5 (0.3.1): the
+  # mirror worker ends a copy whose source sends nothing for a minute, or less than 128 KiB a second on average after a
+  # grace of three minutes, so that a slow source no longer holds a slot of all projects for up to an hour (#1993). The
+  # code of the front itself is the same: it had its limits on request headers and idle connections before.
+  front: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-72e78fc@sha256:19e8109f90987352ca704376377d78f43827005fcbd82ae8d787a38db0aac0d0
   zot: ghcr.io/project-zot/zot-minimal-linux-amd64:v2.1.24@sha256:d471b023e81a1654d0c8bc85034d6424a50186af06aeb4f3ea75b69cb75d6568
 
 tls:
