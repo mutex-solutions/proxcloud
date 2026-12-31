@@ -32,6 +32,8 @@ class PVE:
         self.roles = {k: set(v) for k, v in BUILTIN.items()}
         self.users, self.groups, self.pools, self.acl = {}, {}, [], []  # users: id → token names; groups: id → members
         self.mappings = []
+        self.stores = [{"storage": "local", "type": "dir", "content": "iso,import", "path": "/var/lib/vz"},
+                       {"storage": "local-zfs", "type": "zfspool", "content": "images"}]
         self.log = []  # (write, could the portal token create a token for each service user afterwards)
 
     def privs(self, ugid, path):
@@ -51,7 +53,7 @@ class PVE:
 
     def get(self, path, q):
         if path == "storage":
-            return [{"storage": "local", "type": "dir", "content": "iso,import"}, {"storage": "local-zfs", "type": "zfspool", "content": "images"}]
+            return self.stores
         if path == "nodes":
             return [{"node": "pve1", "status": "online"}]
         if path == "access/roles":
@@ -89,6 +91,10 @@ class PVE:
         elif method == "POST" and len(seg) == 5 and seg[3] == "token":
             self.users[seg[2]].append(seg[4])
             return {"value": "secret"}
+        elif (method, path) == ("POST", "storage"):
+            for user in ("capmox@pve", "csi@pve", "images@pve"):
+                assert not self.privs(user, "/storage/" + f["storage"]), user + " would see the new store"
+            self.stores.append(f)
         elif (method, path) == ("PUT", "access/acl"):
             for kind in ("users", "tokens"):
                 for ugid in filter(None, f.get(kind, "").split(",")):
@@ -131,14 +137,14 @@ def serve(pve):
     return srv
 
 
-def stage10(pve, d):
+def stage10(pve, d, **site_settings):
     """Runs stage 10 for the site directory d, which keeps generated/ (the token secrets) between runs."""
     srv = serve(pve)
     try:
         site = Path(d)
         (site / "generated").mkdir(exist_ok=True)
         (site / "hosts.yml").write_text("all: {hosts: {localhost: {ansible_connection: local}}}\n")
-        extra = {"pc_site_dir": d, "proxcloud": {"mode": "split", "pve": {"api_url": "http://127.0.0.1:%d" % srv.server_port}},
+        extra = {"pc_site_dir": d, "proxcloud": {"mode": "split", "pve": {"api_url": "http://127.0.0.1:%d" % srv.server_port}, **site_settings},
                  "proxcloud_vault": {"pve_token_id": "root@pam!installer", "pve_token_secret": "x"}}
         return subprocess.run([str(Path(sys.executable).parent / "ansible-playbook"), "-i", str(site / "hosts.yml"),
                                "-e", json.dumps(extra), "playbooks/10-pve-identity.yml"],
@@ -181,6 +187,7 @@ class IdentityMigration(unittest.TestCase):
         self.narrow(pve)
         self.assertEqual(pve.roles["ProxCloudKubeMint"], {"Permissions.Modify"})
         self.assertFalse([x for x in pve.acl if x["path"].startswith("/mapping/pci/")])  # it has no such mapping
+        self.assertEqual([x["storage"] for x in pve.stores], ["local", "local-zfs"])  # and asked for no customer ISO store
 
         older(pve)
         self.assertTrue(pve.can_mint(TOKEN, "root@pam"))  # what the lab measured
@@ -239,6 +246,26 @@ class IdentityMigration(unittest.TestCase):
         after = list(pve.acl)
         self.assertEqual(stage10(pve, self.site).returncode, 0)
         self.assertEqual(pve.acl, after)
+
+    def test_the_customer_iso_store_and_its_fences(self):
+        want = {"storage": "pc-media", "type": "dir", "content": "iso", "path": "/var/lib/proxcloud-media", "nodes": "pve1"}
+        for mode in ("allinone", "split"):
+            pve = PVE()
+            r = stage10(pve, self.site, mode=mode, customer_iso={"storage": "pc-media"})
+            self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr)
+            self.assertEqual(pve.stores[2:], [want])
+            self.assertEqual(pve.privs(TOKEN, "/storage/pc-media"), BUILTIN["PVEDatastoreAdmin"])
+            for ugid in ("capmox@pve!capi", "csi@pve!csi", "csi@pve!gateway", "images@pve!packer"):
+                self.assertEqual(pve.privs(ugid, "/storage/pc-media"), set(), ugid)
+        # A second run changes nothing, and gives no mint role on the store.
+        pve.log = []
+        r = stage10(pve, self.site, customer_iso={"storage": "pc-media"})
+        self.assertEqual((r.returncode, pve.log), (0, []), r.stdout[-3000:] + r.stderr)
+        # A store of that name that is something else stops the run before its first write.
+        r = stage10(pve, self.site, customer_iso={"storage": "local"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("storage local exists and is not", r.stdout)
+        self.assertEqual(pve.log, [])
 
     def test_a_run_that_stops_half_way_leaves_minting_on(self):
         pve = PVE()

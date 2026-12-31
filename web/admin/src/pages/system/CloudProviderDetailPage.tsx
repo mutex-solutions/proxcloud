@@ -35,6 +35,7 @@ import { parseSNATSources } from "./parseSNATSources"
 import { CheckRows } from "@/pages/setup/common"
 import { type PVECheck } from "@/pages/setup/shared"
 import { ProviderISOCatalog } from "./ProviderISOCatalog"
+import { ProviderISOSettings } from "./ProviderISOSettings"
 import { ProviderProjectsTab } from "./ProviderProjectsTab"
 import { S3UsagePreview } from "./S3UsagePreview"
 import { BlockVolumesCard, ClusterStorageCell, EnableBlockVolumesDialog, type ClusterStorage } from "./BlockVolumes"
@@ -1312,7 +1313,7 @@ function PowerDNSTest({ id }: { id: string }) {
 }
 
 const products: Record<string, Record<string, string>> = {
-  proxmox: { compute: "Servers", "server-import": "Servers from disk files", volume: "Volumes", "load-balancer": "Load balancers" },
+  proxmox: { compute: "Servers", "server-import": "Servers from disk files", "server-media": "Servers from customer ISOs", volume: "Volumes", "load-balancer": "Load balancers" },
   kamaji: { kubernetes: "Kubernetes clusters", "kubernetes-gpu": "GPU node groups" },
   dbaas: { database: "Databases" },
   sandbox: { sandbox: "Sandboxes", functions: "Functions" },
@@ -1327,6 +1328,8 @@ const products: Record<string, Record<string, string>> = {
 function OffersTab({ id, provider }: TabProps) {
   const save = useEsSave(id)
   const kind = provider.config?.provider ?? ""
+  // Both are off until the operator turns them on, unlike the others.
+  const optIn: Record<string, boolean | undefined> = { "server-import": provider.config?.migration?.customerFiles, "server-media": provider.config?.media?.offered }
   return (
     <Card>
       <CardHeader>
@@ -1344,18 +1347,22 @@ function OffersTab({ id, provider }: TabProps) {
           <div key={service} className="flex items-center gap-3 border-b py-3 last:border-0">
             <Switch
               id={`offer-${service}`}
-              checked={service === "server-import" ? provider.config?.migration?.customerFiles === true : !provider.config?.notOffered?.includes(service)}
+              checked={service in optIn ? optIn[service] === true : !provider.config?.notOffered?.includes(service)}
               disabled={save.isPending}
               onCheckedChange={(offered) => {
                 if (!offered && !window.confirm(`Turn off “${label}” for new orders on ${provider.name ?? id}? Existing resources keep running.`)) return
-                save.mutate({ path: `/admin/service/${id}/offer`, body: { service, offered } })
+                const licence = service === "server-media" && offered
+                if (licence && !window.confirm(`Turn on “${label}” on ${provider.name ?? id}?\n\nCustomers must hold their own licence for what they install. You must separately meet each vendor's terms for hosted use; some do not allow it without an agreement. OK confirms that you have checked this.\n\nProxCloud then checks the nodes and the ISO storage, where it writes and deletes a small test ISO.`)) return
+                save.mutate({ path: `/admin/service/${id}/offer`, body: { service, offered, ...(licence ? { acceptedLicence: true } : {}) } })
               }}
             />
             <Label htmlFor={`offer-${service}`}>{label}</Label>
           </div>
         ))}
+        {save.error && <p role="alert" className="py-3 text-sm text-destructive">{save.error.message}</p>}
         {kind === "kamaji" && <Note>Turning off GPU node groups also blocks increases to their node count or autoscaling maximum. Groups can still scale within that maximum.</Note>}
         {kind === "proxmox" && <Note>Servers from disk files require an import store and the Linux repair CD with its SHA-256 on the ISO store. Turning this off does not interrupt a copy.</Note>}
+        {kind === "proxmox" && <Note>Servers from customer ISOs need the ISO settings on the Storage tab, where a check lists what is missing. Turning this off keeps the files and the servers.</Note>}
       </CardContent>
     </Card>
   )
@@ -2446,6 +2453,7 @@ export default function CloudProviderDetailPage() {
         </TabsContent>
         <TabsContent value="storage" className="mt-4 space-y-4">
           <StorageTab id={id} provider={p} />
+          <ProviderISOSettings key={`iso-${id}`} id={id} provider={p} onOffers={() => setTab("offers")} />
           <ProviderISOCatalog key={id} id={id} />
         </TabsContent>
         <TabsContent value="offers" className="mt-4">

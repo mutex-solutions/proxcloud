@@ -71,6 +71,25 @@ assert "is shared" in f.boot_iso_problem(STD + [{"storage": "d", "type": "dir", 
 assert "does not take ISO" in f.boot_iso_problem(STD, "local-zfs", "local-zfs")
 assert "does not exist" in f.boot_iso_problem(STD, "gone", "local-zfs")
 assert "on either" in f.boot_iso_problem(STD, "local", "nas-templates")
+# The customer ISO store: made only in a directory of its own on one node, and one that exists is never changed.
+WANT = {"storage": "pc-media", "node": "pve1", "path": "/var/lib/media"}
+MADE = {"storage": "pc-media", "type": "dir", "content": "iso", "path": "/var/lib/media", "nodes": "pve1"}
+LOCAL = {"storage": "local", "type": "dir", "content": "iso,import", "path": "/var/lib/vz"}
+assert f.customer_iso_problem([LOCAL], WANT, ["pve1", "pve2"]) == ""
+assert f.customer_iso_problem([LOCAL, MADE], WANT, ["pve1"]) == ""
+for rows, edit, want in [
+    ([LOCAL], {"node": ""}, "one online Proxmox node"),
+    ([LOCAL], {"node": "pve9"}, "one online Proxmox node"),
+    ([LOCAL], {"storage": "a b"}, "storage id"),
+    ([LOCAL], {"path": "media"}, "absolute directory"),
+    ([LOCAL], {"path": "/var/lib/../media"}, "absolute directory"),
+    ([LOCAL], {"path": "/var/lib/vz/media"}, "overlaps the directory of storage local"),
+    ([LOCAL], {"path": "/var/lib"}, "overlaps the directory of storage local"),
+    ([LOCAL], {"storage": "local"}, "exists and is not"),
+    ([dict(MADE, nodes="pve2")], {}, "exists and is not"),
+    ([dict(MADE, content="iso,images")], {}, "exists and is not"),
+]:
+    assert want in f.customer_iso_problem(rows, dict(WANT, **edit), ["pve1", "pve2"]), (rows, edit)
 # Stage 00 refuses a tenant network the portal's save check would refuse at stage 60, after stages 10 to 55 ran.
 import yaml  # noqa: E402
 

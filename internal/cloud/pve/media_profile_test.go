@@ -32,6 +32,9 @@ func TestMediaProfileQualification(t *testing.T) {
 	if got := s.InstallHardware(checks, boot); len(got) != 3 || !slices.Contains(got, MediaHardware{MediaUEFI, false}) {
 		t.Fatalf("%v", got)
 	}
+	if got := (MediaProfiles{UEFI: true}).Qualified(build); !slices.Equal(got, []MediaHardware{{MediaUEFI, false}}) {
+		t.Fatalf("qualified and permitted: %v", got)
+	}
 	checks[0].Build.RepoID = "upgraded"
 	if got := s.InstallHardware(checks, boot); len(got) != 0 {
 		t.Fatalf("upgraded: %v", got)

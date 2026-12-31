@@ -77,9 +77,7 @@ func (c *Client) mediaNodes(ctx context.Context, store string, qualified map[Med
 				r.Problem = fmt.Sprintf("Proxmox build %s (%s) has no S6 qualification", r.Build.Version, r.Build.RepoID)
 			case storeErr != nil || stores == nil:
 				r.Problem = "could not read storage on the node"
-			case !slices.ContainsFunc(stores, func(s NodeStorage) bool {
-				return s.Storage == store && s.Active == 1 && s.Enabled == 1 && slices.Contains(strings.Split(s.Content, ","), "iso")
-			}):
+			case !mediaStoreActive(stores, store):
 				r.Problem = "customer ISO storage is not active and enabled on the node"
 				r.StoreInactive = true
 			default:
@@ -89,6 +87,33 @@ func (c *Client) mediaNodes(ctx context.Context, store string, qualified map[Med
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+func mediaStoreActive(stores []NodeStorage, store string) bool {
+	return slices.ContainsFunc(stores, func(s NodeStorage) bool {
+		return s.Storage == store && s.Active == 1 && s.Enabled == 1 && slices.Contains(strings.Split(s.Content, ","), "iso")
+	})
+}
+
+// MediaInventory lists every ISO file of the store. The store is on one node or
+// shared, so any online node that reaches it sees all of its files.
+func (c *Client) MediaInventory(ctx context.Context, store string) ([]StorageContent, error) {
+	nodes, err := c.Nodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range nodes {
+		if n.Node == "" || n.Status != "online" {
+			continue
+		}
+		if stores, err := c.NodeStorages(ctx, n.Node); err != nil || !mediaStoreActive(stores, store) {
+			continue
+		}
+		if files, err := c.StorageContents(ctx, n.Node, store, "iso", 0); err == nil && files != nil {
+			return files, nil
+		}
+	}
+	return nil, fmt.Errorf("no online node could list storage %s", store)
 }
 
 type mediaStorageDef struct {
@@ -160,6 +185,8 @@ func sameRemoteMediaBacking(a, b mediaStorageDef) bool {
 // MediaStorePrivileges tests the actual effective grants, including a grant
 // written with propagate=0. A seed inventory or Kubernetes token is checked
 // using its own caller identity, not the portal's view of a token ACL row.
+// The seed inventory proves its view by reading every storage ACL path, this
+// store included (proveSeedVisibility), so its token may hold audit rights here.
 func (c *Client) MediaStorePrivileges(ctx context.Context, store string, kube, seed *Client) error {
 	p := "/storage/" + store
 	missing, err := c.MissingPrivileges(ctx, []PrivCheck{{Path: p, Privs: bootISOPrivs}})
@@ -167,18 +194,21 @@ func (c *Client) MediaStorePrivileges(ctx context.Context, store string, kube, s
 		return fmt.Errorf("verify PVEDatastoreAdmin for the portal on %s (upload, list and delete)", p)
 	}
 	if kube == nil {
-		return fmt.Errorf("cannot prove the Kubernetes token is fenced from %s", p)
+		return fmt.Errorf("cannot prove the Kubernetes token is fenced from %s: save the secret of %s for this check", p, CAPITokenID)
 	}
-	for _, token := range []struct {
-		name string
-		c    *Client
-	}{{"Kubernetes", kube}, {"seed inventory", seed}} {
-		if token.c == nil {
-			continue
-		}
-		perms, err := token.c.seedPermissions(ctx, p)
-		if err != nil || len(perms) != 0 {
-			return fmt.Errorf("could not prove the %s token has no privileges on %s", token.name, p)
+	if perms, err := kube.seedPermissions(ctx, p); err != nil || len(perms) != 0 {
+		return fmt.Errorf("could not prove the Kubernetes token has no privileges on %s", p)
+	}
+	if seed == nil {
+		return nil
+	}
+	perms, err := seed.seedPermissions(ctx, p)
+	if err != nil {
+		return fmt.Errorf("could not read the privileges of the seed inventory token on %s", p)
+	}
+	for priv := range perms {
+		if !strings.HasSuffix(priv, ".Audit") {
+			return fmt.Errorf("the seed inventory token holds %s on %s; it may only hold audit rights there", priv, p)
 		}
 	}
 	return nil

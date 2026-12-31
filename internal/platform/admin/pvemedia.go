@@ -69,7 +69,7 @@ func pveMediaChecks(ctx context.Context, c *pve.Client, es *externalservice.Exte
 	if err := c.MediaStorePrivileges(ctx, store, kube, seed); err != nil {
 		add("media-privileges", err.Error(), "")
 	} else {
-		add("media-privileges", "", "The portal can manage this store and the checked Kubernetes and seed tokens cannot see it.")
+		add("media-privileges", "", "The portal can manage this store. The Kubernetes token cannot see it and a seed inventory token cannot change it.")
 	}
 	nodes, err := c.MediaNodes(ctx, store)
 	if err != nil {

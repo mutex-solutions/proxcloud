@@ -288,6 +288,29 @@ def boot_iso_problem(storages, iso, boot):
     return ""
 
 
+def customer_iso_problem(storages, wanted, nodes):
+    """Why stage 10 cannot make or keep the customer ISO store `wanted` ({storage, node, path}), or "". A store that
+    exists is never changed: it must already be the one the settings describe. The portal's own check
+    (mediaStoreProblem in internal/cloud/pve/media_check.go) refuses a directory another store reaches."""
+    import re
+    name, node, path = (str(wanted.get(k) or "") for k in ("storage", "node", "path"))
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]*[A-Za-z0-9]", name):
+        return "storage must be a storage id: a letter, then letters, digits, dot, dash and underscore"
+    if node not in nodes:
+        return f"node must be one online Proxmox node ({', '.join(nodes)}): the store is a directory on that node"
+    if not re.fullmatch(r"(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+", path):
+        return "path must be an absolute directory of its own, without spaces"
+    for s in storages:
+        if s["storage"] == name:
+            if s.get("type") != "dir" or _content(s) != ["iso"] or s.get("path") != path or s.get("nodes") != node or int(s.get("shared", 0)) or int(s.get("disable", 0)):
+                return f"storage {name} exists and is not an enabled ISO-only directory store at {path} on {node} alone"
+            continue
+        other = str(s.get("path") or "").rstrip("/")
+        if other and (path + "/").startswith(other + "/") or other.startswith(path + "/"):
+            return f"path {path} overlaps the directory of storage {s['storage']} ({other})"
+    return ""
+
+
 def iso_stores(storages):
     """The enabled stores with iso content: the ones go-proxmox may pick for a bootstrap ISO."""
     return [s["storage"] for s in storages if "iso" in _content(s) and not int(s.get("disable", 0))]
@@ -790,6 +813,7 @@ class FilterModule:
             "pc_gpu_node_groups": gpu_node_groups,
             "pc_store_backup_providers": store_backup_providers,
             "pc_boot_iso_problem": boot_iso_problem,
+            "pc_customer_iso_problem": customer_iso_problem,
             "pc_iso_stores": iso_stores,
             "pc_visible_stores": visible_stores,
             "pc_ip_cidrs": ip_cidrs,

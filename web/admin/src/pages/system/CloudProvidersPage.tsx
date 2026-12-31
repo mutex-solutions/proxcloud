@@ -70,6 +70,11 @@ export type CloudProvider = {
     provider?: string
     network?: Record<string, any>
     migration?: { customerFiles?: boolean; toolISO?: string; toolISOSHA256?: string }
+    // Proxmox: installer ISOs of customers (docs/customer-iso.md). offered is set by the offer route alone.
+    media?: {
+      storage?: string; stagingGiB?: number; maxGiB?: number; maxPerProject?: number; urlMaxHours?: number
+      url?: boolean; upload?: boolean; profiles?: string[]; windows11?: boolean; offered?: boolean
+    }
     // Proxmox: what the services sync last read about the site's firewall (absent until it has). ok false = no
     // security group, address filter or isolation rule is enforced there; reason says why. warning names the product's
     // rules that Proxmox skips (they name an IP set that is gone).

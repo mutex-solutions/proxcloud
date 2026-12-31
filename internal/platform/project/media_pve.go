@@ -258,13 +258,9 @@ func (h *Handler) reserveMedia(ctx context.Context, p *Project, es *externalserv
 		} else if !errors.Is(err, media.ErrNotFound) {
 			return err
 		}
-		staged, err := h.mediaRepo.List(ctx, pgdoc.M{"stagingBytes": pgdoc.M{"$gt": 0}})
+		total, err := h.stagingHeld(ctx)
 		if err != nil {
 			return err
-		}
-		var total int64
-		for _, other := range staged {
-			total += other.StagingBytes
 		}
 		free, err := media.FreeBytes(dir)
 		if err != nil {
@@ -276,6 +272,14 @@ func (h *Handler) reserveMedia(ctx context.Context, p *Project, es *externalserv
 		row.StagingBytes, row.Size = size, size
 		return h.mediaRepo.Insert(ctx, row)
 	})
+}
+
+func (h *Handler) stagingHeld(ctx context.Context) (total int64, err error) {
+	rows, err := h.mediaRepo.List(ctx, pgdoc.M{"stagingBytes": pgdoc.M{"$gt": 0}})
+	for _, row := range rows {
+		total += row.StagingBytes
+	}
+	return total, err
 }
 
 type mediaCreateRequest struct {

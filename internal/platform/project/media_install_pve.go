@@ -123,6 +123,11 @@ func (h *Handler) mediaInstallHardware(ctx context.Context, es *externalservice.
 	if err != nil {
 		return nil
 	}
+	return ps.InstallHardware(checks, installBootNodes(es, caps, nodes))
+}
+
+// installBootNodes are those of nodes where a storage profile can hold a boot disk.
+func installBootNodes(es *externalservice.ExternalService, caps map[string]pve.StorageCapability, nodes map[string]bool) map[string]bool {
 	boot := map[string]bool{}
 	for _, profile := range es.PVEStorageProfiles() {
 		if pl, err := installPlacement(profile, caps, nodes); err == nil {
@@ -131,7 +136,7 @@ func (h *Handler) mediaInstallHardware(ctx context.Context, es *externalservice.
 			}
 		}
 	}
-	return ps.InstallHardware(checks, boot)
+	return boot
 }
 
 // Take both disc locks in the same order at admission and at job checkpoints.

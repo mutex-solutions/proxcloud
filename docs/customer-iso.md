@@ -6,11 +6,70 @@ The version endpoint names the Proxmox manager only. The portal therefore also r
 
 URL imports, resumable browser uploads and server installation require the `server-media` offer. Enabling it requires S6 evidence that the Proxmox build opens customer media as raw, read-only CDs. Installation also needs S4 evidence for the exact build, firmware and device combination. A green general Proxmox connection test is not such proof.
 
-Configure a Proxmox provider's `config.media.storage` with a dedicated ISO-only storage ID, directory and backing path, distinct from `local`, Kubernetes bootstrap, server seeds, backups and image imports. A node-local directory store must be pinned to a single node; an NFS or CephFS store is shared. Check for aliases, symlinks and differently named mounts of the same backing storage at setup: API metadata alone cannot prove physical separation. Settings reserved for the media workflow are `stagingGiB`, `maxGiB` (default 8), `maxPerProject` (10), `urlMaxHours` (6), `url` and `upload` (both default true when the source is implemented).
+## Set up the provider
 
-Grant the existing `PVEDatastoreAdmin` role on `/storage/<media ID>` only, without propagation, to the portal user and its privilege-separated token as applicable. Do not grant the role on `/storage`. The Kubernetes token and any configured seed inventory token must not have privileges on the media store. An operator can supply the existing `capmox@pve!capi` credential as `secret.mediaCAPITokenSecret` on the provider for the fence check; the secret is encrypted and is not returned by the admin API. The seed writer skips the configured customer ISO storage regardless of the offer's state.
+1. **Make a storage for customer ISOs only.** It needs ISO content alone and a directory and backing path of its own, distinct from `local`, Kubernetes bootstrap, server seeds, backups and image imports. A directory store must be pinned to a single node; an NFS or CephFS store is shared. Check for aliases, symlinks and differently named mounts of the same backing storage: API metadata alone cannot prove physical separation. The [installer](#the-storage-with-the-installer) or [a few commands](#the-storage-by-hand) make the directory store.
+2. **Give the API an ISO staging volume**: `api.isoStaging` in the Helm chart, as described under [staging](#project-api).
+3. In the admin console open **System → Cloud providers**, select the Proxmox provider and open **Storage → Customer ISO settings**. Enter the storage ID, a staging budget and the secret of the Kubernetes token `capmox@pve!capi`, choose the sources and the hardware profiles, then select **Save ISO settings**. The secret proves that this token cannot see the storage. It is encrypted and never returned; leave the field blank to keep it.
+4. Select **Check ISO setup**. It reads the saved settings, writes nothing and names each [missing condition](#what-the-check-shows).
+5. Turn on **New resources → Servers from customer ISOs** and confirm the licence terms: customers can install software only under their own licence, and you must separately meet the vendor's terms for hosted use. ProxCloud repeats the store and node checks and uploads, lists and deletes a small synthetic ISO. It refuses with the reason if one fails.
 
-Run **Test connection** as a provider manager after saving the settings. Its `media-*` rows are read-only diagnostics. Unqualified and unreachable nodes are named individually. The administrative `PUT /api/v1/admin/service/{id}/offer` with `{"service":"server-media","offered":true,"acceptedLicence":true}` requires fresh checks against the saved provider plus successful upload, inventory read-back and deletion of a small synthetic ISO. Customers can install software only under their own licence; the operator must separately meet the vendor's terms for hosted use. Changes to relevant provider settings close the offer. Closing does not require a working Proxmox connection.
+Saving settings or turning the offer on never makes a storage. A later change to the ISO settings or the connection turns the offer off; turn it on again to repeat its checks. Turning it off does not need a working Proxmox connection.
+
+### The storage with the installer
+
+Set `customer_iso.storage` in the site's `group_vars` and run `make upgrade` (or `make install`):
+
+```yaml
+proxcloud:
+  customer_iso:
+    storage: pc-media
+    # node: pve1                         # needed when more than one node is online
+    # path: /var/lib/proxcloud-media     # the default
+```
+
+Stage 10 then writes the permissions and makes an ISO-only directory store on that node. It never changes a storage that exists: it stops if one of that name differs from the settings. Without `customer_iso.storage` it makes nothing. For the largest ISO of 8 GiB keep at least 16 GiB free on the node during an import, and 24 GiB if the API's staging volume is on the same disk. The secret for step 3 is in `generated/token-capi` of the site directory.
+
+### The storage by hand
+
+As root on one node, with your own storage ID, directory and node name. Write the permissions first:
+
+```sh
+pveum acl modify /storage/pc-media --users proxcloud@pve --roles PVEDatastoreAdmin --propagate 0
+pveum acl modify /storage/pc-media --tokens 'proxcloud@pve!platform' --roles PVEDatastoreAdmin --propagate 0
+# for each of capmox@pve, csi@pve and images@pve that exists on the site
+pveum acl modify /storage/pc-media --users capmox@pve --roles NoAccess --propagate 0
+pvesm add dir pc-media --path /var/lib/proxcloud-media --content iso --nodes pve1
+```
+
+Do not grant `PVEDatastoreAdmin` on `/storage`. The check needs the token `capmox@pve!capi` also on a site without Kubernetes. If it does not exist, create it without any permission and keep the printed secret: `pveum user add capmox@pve`, then `pveum user token add capmox@pve capi --privsep 1`. Later, the managed services setup names the command that removes such a token before it makes its own.
+
+A separate [seed inventory token](server-seed-safety.md) must be able to list this storage too, or seed cleanup stops: leave it the `Datastore.Audit` it inherits from `/storage`. The check refuses a seed inventory token with more than audit rights here. The seed writer never uses the customer ISO storage, whether or not the offer is on.
+
+### The settings through the API
+
+`PUT /api/v1/admin/service/{id}` replaces `config.media` as a whole and keeps an omitted secret:
+
+```json
+{
+  "config": {"media": {"storage": "pc-media", "stagingGiB": 30, "maxGiB": 8, "maxPerProject": 10, "urlMaxHours": 6, "url": true, "upload": true, "profiles": ["bios"]}},
+  "secret": {"mediaCAPITokenSecret": "<secret of capmox@pve!capi>"}
+}
+```
+
+`stagingGiB` has no default and must be set. The other values shown are the defaults. Then send `{"service":"server-media","offered":true,"acceptedLicence":true}` to `PUT /api/v1/admin/service/{id}/offer`.
+
+### What the check shows
+
+**Check ISO setup**, and **Test connection** for a provider manager, return these rows ([API](api.md)). They change nothing.
+
+| Row | What it says |
+|---|---|
+| `media-store`, `media-privileges`, `media-nodes` | The storage is separate, the tokens have the right permissions, and which nodes have a qualified Proxmox build (S6). The offer needs all of them. |
+| `media-install` | Which node can install a server, with which hardware. For every other node: no S6 build, no S4 hardware profile, or no storage profile for a boot disk. |
+| `media-staging` | The API's staging directory, its budget, and what is free now. |
+| `media-url`, `media-upload` | Whether each source would work with the offer on, or what it lacks. |
+| `media-files` | Files on the storage that no import record names, for example left by an interrupted offer check (`pc-media-check-*.iso`). ProxCloud neither uses nor deletes them. Find out who owns a file before you remove it. Copies that ProxCloud knows but cannot confirm are listed [separately](#recover-an-interrupted-iso-copy). |
 
 ## Customer console
 

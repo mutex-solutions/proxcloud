@@ -32,7 +32,21 @@ var mediaQualifiedHardware = map[MediaBuild]map[MediaHardware]bool{
 	},
 }
 
+// Every pair a build can qualify, the default device set of a profile first.
+var mediaHardwareAll = []MediaHardware{{MediaBIOS, false}, {MediaBIOS, true}, {MediaUEFI, false}, {MediaUEFI, true}, {MediaWindows, true}, {MediaWindows, false}}
+
 type MediaProfiles struct{ BIOS, UEFI, Windows bool }
+
+// Qualified lists the S4-qualified pairs of the build that the operator's
+// settings permit. It says nothing about S6 or about storage on a node.
+func (p MediaProfiles) Qualified(b MediaBuild) (out []MediaHardware) {
+	for _, h := range mediaHardwareAll {
+		if p.permits(h) && mediaQualifiedHardware[b][h] {
+			out = append(out, h)
+		}
+	}
+	return out
+}
 
 func (p MediaProfiles) permits(h MediaHardware) bool {
 	switch h.Profile {
@@ -54,12 +68,9 @@ func (s *Service) supportsMedia(n MediaNodeCheck, h MediaHardware) bool {
 // might combine into a configuration no node can run.
 func (s *Service) InstallHardware(nodes []MediaNodeCheck, bootNodes map[string]bool) []MediaHardware {
 	out := []MediaHardware{}
-	for _, profile := range []string{MediaBIOS, MediaUEFI, MediaWindows} {
-		for _, compatible := range []bool{profile == MediaWindows, profile != MediaWindows} {
-			h := MediaHardware{profile, compatible}
-			if slices.ContainsFunc(nodes, func(n MediaNodeCheck) bool { return bootNodes[n.Node] && s.supportsMedia(n, h) }) {
-				out = append(out, h)
-			}
+	for _, h := range mediaHardwareAll {
+		if slices.ContainsFunc(nodes, func(n MediaNodeCheck) bool { return bootNodes[n.Node] && s.supportsMedia(n, h) }) {
+			out = append(out, h)
 		}
 	}
 	return out

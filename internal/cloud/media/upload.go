@@ -30,20 +30,9 @@ var ErrStageVolume = errors.New("the original private ISO staging volume is not 
 // volume, not its mount path. A different pod-local disk or an unmounted PVC
 // must never be mistaken for proof that the original staging file is gone.
 func UploadVolume(dir string) (*os.Root, string, error) {
-	if !filepath.IsAbs(dir) || filepath.Clean(dir) == "/" {
-		return nil, "", ErrStageVolume
-	}
-	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
-		return nil, "", ErrStageVolume
-	}
-	root, err := os.OpenRoot(dir)
+	root, err := openStagingDir(dir)
 	if err != nil {
-		return nil, "", ErrStageVolume
-	}
-	if opened, err := root.Stat("."); err != nil || !os.SameFile(info, opened) {
-		root.Close()
-		return nil, "", ErrStageVolume
+		return nil, "", err
 	}
 	id, err := uploadVolumeID(root)
 	if err != nil {
@@ -51,6 +40,35 @@ func UploadVolume(dir string) (*os.Root, string, error) {
 		return nil, "", err
 	}
 	return root, id, nil
+}
+
+func openStagingDir(dir string) (*os.Root, error) {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) == "/" {
+		return nil, ErrStageVolume
+	}
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+		return nil, ErrStageVolume
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, ErrStageVolume
+	}
+	if opened, err := root.Stat("."); err != nil || !os.SameFile(info, opened) {
+		root.Close()
+		return nil, ErrStageVolume
+	}
+	return root, nil
+}
+
+// CheckStagingDir reads whether dir can be the staging directory. Unlike
+// UploadVolume it writes nothing, not even the identity marker.
+func CheckStagingDir(dir string) error {
+	root, err := openStagingDir(dir)
+	if err != nil {
+		return err
+	}
+	return root.Close()
 }
 
 func uploadVolumeID(root *os.Root) (string, error) {

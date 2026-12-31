@@ -122,11 +122,50 @@ func TestMediaStorePrivilegesRejectsVisibleKubernetesToken(t *testing.T) {
 	if err := portal.MediaStorePrivileges(ctx, "media", fenced, fenced); err != nil {
 		t.Fatal(err)
 	}
+	// The seed inventory has to read every storage ACL path, so its token may see the store, but not change it.
+	if err := portal.MediaStorePrivileges(ctx, "media", fenced, visible); err != nil {
+		t.Fatal(err)
+	}
+	if err := portal.MediaStorePrivileges(ctx, "media", fenced, portal); err == nil || !strings.Contains(err.Error(), "seed inventory") {
+		t.Fatalf("writing seed inventory token not rejected: %v", err)
+	}
+	if err := portal.MediaStorePrivileges(ctx, "media", nil, nil); err == nil || !strings.Contains(err.Error(), CAPITokenID) {
+		t.Fatalf("missing Kubernetes token secret: %v", err)
+	}
 	if err := portal.MediaStorePrivileges(ctx, "media", visible, nil); err == nil || !strings.Contains(err.Error(), "Kubernetes") {
 		t.Fatalf("visible Kubernetes token not rejected: %v", err)
 	}
 	if err := fenced.MediaStorePrivileges(ctx, "media", fenced, nil); err == nil || !strings.Contains(err.Error(), "PVEDatastoreAdmin") {
 		t.Fatalf("missing platform rights not rejected: %v", err)
+	}
+}
+
+// The same reader passes both checks: the ISO store's own ACL row is one of the paths the seed inventory must see.
+func TestSeedInventoryCoexistsWithTheMediaStore(t *testing.T) {
+	granted := map[string]string{"/access": "Sys.Audit", "/": "Sys.Audit", "/nodes": "Sys.Audit", "/vms": "VM.Audit", "/pool": "VM.Audit",
+		"/storage": "Datastore.Audit", "/storage/media": "Datastore.Audit"}
+	reader := mediaTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/access/acl") {
+			fmt.Fprint(w, `{"data":[{"path":"/storage/media","type":"user","ugid":"portal@pve","roleid":"PVEDatastoreAdmin","propagate":0}]}`)
+			return
+		}
+		p := r.URL.Query().Get("path")
+		fmt.Fprintf(w, `{"data":{%q:{%q:1}}}`, p, granted[p])
+	})
+	portal := mediaTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":{"/storage/media":{"Datastore.AllocateTemplate":0,"Datastore.Audit":0,"Datastore.Allocate":0}}}`)
+	})
+	fenced := mediaTestClient(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":{}}`) })
+	if err := portal.MediaStorePrivileges(t.Context(), "media", fenced, reader); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.proveSeedVisibility(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// A hidden store still blocks seed cleanup: the inventory is never assumed complete.
+	granted["/storage/media"] = "None"
+	if _, err := reader.proveSeedVisibility(t.Context()); err == nil {
+		t.Fatal("an unreadable store passed the seed inventory")
 	}
 }
 

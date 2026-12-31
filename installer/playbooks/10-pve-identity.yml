@@ -134,9 +134,29 @@
     # On its own ISO store the user holds only ProxCloudCAPI (from /storage), which lacks Datastore.AllocateTemplate,
     # so the token could not upload the bootstrap ISO. The capi token has no row there, so it still sees one ISO store.
     sandbox_iso_user_acls: "{{ [{'path': '/storage/' ~ pc_sandbox_iso_storage, 'role': 'PVEDatastoreAdmin', 'propagate': 0, 'user': 'capmox@pve', 'token': ''}] if pc_sandbox_iso_storage != pc.services.iso_storage else [] }}"
+    # customer_iso.storage set: the store of customers' ISOs. The portal manages its files; the Kubernetes, CSI and image
+    # users, who inherit /storage, get nothing there, which caps their tokens too. The portal's own check asks PVE for
+    # the Kubernetes token (MediaStorePrivileges, internal/cloud/pve/media_check.go).
+    customer_iso_path: "/storage/{{ pc.customer_iso.storage }}"
+    customer_iso: "{{ pc.customer_iso | combine({'node': pc.customer_iso.node or (pc_nodes[0] if pc_nodes | length == 1 else '')}) }}"
+    customer_iso_acls:
+      - {path: "{{ customer_iso_path }}", role: PVEDatastoreAdmin, propagate: 0, user: proxcloud@pve, token: proxcloud@pve!platform}
+      - {path: "{{ customer_iso_path }}", role: NoAccess, propagate: 0, user: capmox@pve, token: ""}
+      - {path: "{{ customer_iso_path }}", role: NoAccess, propagate: 0, user: csi@pve, token: ""}
+      - {path: "{{ customer_iso_path }}", role: NoAccess, propagate: 0, user: images@pve, token: ""}
   tasks:
     - name: Log in
       ansible.builtin.include_tasks: tasks/pve-login.yml
+
+    # Before anything is written: a store of that name that is something else is never changed.
+    - name: Check the customer ISO store
+      when: pc.customer_iso.storage | length > 0
+      vars:
+        problem: "{{ pc_storage_rows | pc_customer_iso_problem(customer_iso, pc_nodes) }}"
+      ansible.builtin.assert:
+        that: problem == ""
+        fail_msg: "proxcloud.customer_iso: {{ problem }} (docs/customer-iso.md)."
+        success_msg: "{{ pc.customer_iso.storage }}: {{ customer_iso.path }} on {{ customer_iso.node }}"
 
     - name: Read what exists
       check_mode: false
@@ -314,8 +334,25 @@
         body_format: form-urlencoded
         body: "{{ item }}"
       changed_when: true
-      loop: "{{ pc_id.results[3].json.data | pc_acl_missing(acls + nas_acls + (split_acls + nas_mint_acls + (pc_mappings.json.data | pc_kubernetes_gpu_acls(kube_gpu_acls)) if pc.mode == 'split' else []) + (sandbox_acls + sandbox_iso_user_acls if pc_sandbox_on else []) + (sandbox_entry_acls if pc_entry_on else [])) }}"
+      loop: "{{ pc_id.results[3].json.data | pc_acl_missing(acls + nas_acls + (split_acls + nas_mint_acls + (pc_mappings.json.data | pc_kubernetes_gpu_acls(kube_gpu_acls)) if pc.mode == 'split' else []) + (sandbox_acls + sandbox_iso_user_acls if pc_sandbox_on else []) + (sandbox_entry_acls if pc_entry_on else []) + (customer_iso_acls if pc.customer_iso.storage else [])) }}"
       loop_control: {label: "{{ item.path }} {{ item.roles }}"}
+
+    # After its permissions, so no token that inherits /storage sees the new store even for a moment.
+    - name: Create the customer ISO store
+      when:
+        - pc.customer_iso.storage | length > 0
+        - pc.customer_iso.storage not in (pc_storage_rows | map(attribute='storage') | list)
+      ansible.builtin.uri:
+        url: "{{ pc_api }}/storage"
+        method: POST
+        body_format: form-urlencoded
+        body: {storage: "{{ customer_iso.storage }}", type: dir, path: "{{ customer_iso.path }}", content: iso, nodes: "{{ customer_iso.node }}"}
+      changed_when: true
+      register: pc_customer_iso_created
+
+    - name: Reread the storages
+      when: pc_customer_iso_created is changed
+      ansible.builtin.include_tasks: tasks/pve-login.yml
 
     # A row of the portal's user or token on a single store, zone or vnet replaces what /storage and /sdn/zones pass down
     # there, the mint role too, and PVE then refuses a tenant cluster's token its row on that path: every cluster create
@@ -331,6 +368,7 @@
       when:
         - pc.mode == 'split'
         - item.roleid != 'ProxCloudKubeMint'
+        - pc.customer_iso.storage == '' or item.path != customer_iso_path # no cluster token belongs there
         - (item.type == 'user' and item.ugid == 'proxcloud@pve') or (item.type == 'token' and item.ugid == 'proxcloud@pve!platform')
         - item.path is match('/storage/[^/]+$') or item.path is match('/sdn/zones/[^/]+$') or (item.path is match('/sdn/zones/[^/]+/[^/]+$') and not item.path.startswith('/sdn/zones/localnetwork/'))
         - (pc_same | selectattr('roleid', 'eq', 'ProxCloudKubeMint') | map(attribute='propagate') | map('int') | list) != [pc_want | int]

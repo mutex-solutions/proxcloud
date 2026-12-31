@@ -43,6 +43,14 @@ pc_defaults:
     pool_prefix: pc-             # one pool per project; must not match the system pool
     system_pool: proxcloud-system
 
+  # Optional: a store for customers' installer ISOs, a directory on one node. Stage 10 makes it with its permissions when
+  # storage is set. That offers nothing to customers: set the store on the provider in the admin console, then turn the
+  # offer on there (docs/customer-iso.md).
+  customer_iso:
+    storage: ""                  # e.g. pc-media
+    node: ""                     # default: the only online node of the site
+    path: /var/lib/proxcloud-media # its own directory, outside every other store
+
   preflight:
     firewall: fail               # fail | warn: datacenter firewall on, nftables on every node
     fio: auto                    # auto = when the inventory group `pve` has hosts | false

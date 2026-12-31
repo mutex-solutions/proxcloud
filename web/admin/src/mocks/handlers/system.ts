@@ -117,6 +117,10 @@ on("PUT /admin/service/:id/offer", ({ params, opts }) => {
     svc.config.migration = { ...svc.config.migration, customerFiles: offered }
     return { data: svc }
   }
+  if (service === "server-media") {
+    svc.config.media = { ...svc.config.media, offered }
+    return { data: svc }
+  }
   const closed = new Set<string>(svc.config.notOffered)
   if (offered) closed.delete(service)
   else closed.add(service)

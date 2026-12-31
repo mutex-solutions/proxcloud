@@ -106,7 +106,8 @@ Completeness proof deliberately does not use the no-path `/access/permissions` m
 NoAccess shadows there. It verifies exact `/access` Sys.Audit, reads the full `/access/acl`, then checks
 effective audit rights at **every** VM, pool, node and storage ACL path, including restrictive children.
 Pools must pass the right on to their members. Each listed VMID is checked too. Lack of any grant blocks
-cleanup. Confirm coverage against an independent root read-only manifest, including a VM outside all
+cleanup. The [customer ISO storage](customer-iso.md#set-up-the-provider) is no exception: leave the reader the
+audit right it inherits there. Confirm coverage against an independent root read-only manifest, including a VM outside all
 portal project pools, before considering this operationally enabled. No new grant is applied here.
 
 ## Operator status and recovery
