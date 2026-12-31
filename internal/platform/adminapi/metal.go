@@ -30,6 +30,11 @@ func (h *Handler) SetMetalQualify(f func(context.Context, metal.QualificationReq
 	h.metalQualify = f
 }
 
+// SetMetalWireScript needs the site file, which names the wire bridge. f takes a node and its network port.
+func (h *Handler) SetMetalWireScript(f func(node, port string) (string, error)) {
+	h.metalWireScript = f
+}
+
 func (h *Handler) SetMetalIronic(f func(context.Context, string, metal.IronicRequest, string) (metal.Receipt, bool, error)) {
 	h.metalIronic = f
 }
@@ -53,6 +58,9 @@ func (h *Handler) routeMetal(r chi.Router) {
 		if h.metalQualify != nil {
 			r.Get("/qualifications", h.metalQualifications)
 			r.Post("/qualifications", h.metalQualifyNode)
+		}
+		if h.metalWireScript != nil {
+			r.Get("/wire-script", h.metalGetWireScript)
 		}
 		if h.metalProfiles != nil {
 			h.routeMetalProfiles(r)
@@ -259,6 +267,19 @@ func (h *Handler) metalQualifyNode(w http.ResponseWriter, r *http.Request) {
 		h.logAdmin(r, "UPDATE", "METAL_NODE", q.Node, "")
 		writeCreated(w, q)
 	}
+}
+
+// metalGetWireScript answers plain text for a root shell on the node. It changes nothing and is no proof that the
+// command was run.
+func (h *Handler) metalGetWireScript(w http.ResponseWriter, r *http.Request) {
+	script, err := h.metalWireScript(r.URL.Query().Get("node"), r.URL.Query().Get("port"))
+	if err != nil {
+		badRequest(w, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	io.WriteString(w, script)
 }
 
 func (h *Handler) metalLeases(w http.ResponseWriter, r *http.Request) {

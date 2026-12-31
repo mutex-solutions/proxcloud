@@ -61,6 +61,7 @@ type Handler struct {
 	metalStock       *config.MetalSite
 	metalBind        func(context.Context, string, metal.NetworkRequest, string) (metal.NetworkBinding, bool, error)
 	metalQualify     func(context.Context, metal.QualificationRequest, string) (metal.Qualification, error)
+	metalWireScript  func(node, port string) (string, error)
 	metalIronic      func(context.Context, string, metal.IronicRequest, string) (metal.Receipt, bool, error)
 	metalDelivery    func(context.Context, string, metal.DeliveryRequest, string) (metal.Receipt, bool, error)
 	metalProfiles    *metal.Store

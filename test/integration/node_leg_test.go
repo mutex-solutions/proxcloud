@@ -57,7 +57,6 @@ done; kill $SERVER
 // node of its own (a network and mount namespace). What a container does not show is the connection-tracking fault
 // that makes the leg necessary: here there is no path without a leg because no router answers.
 func TestNodeLeg(t *testing.T) {
-	ctx := context.Background()
 	prefix, pool := netip.MustParsePrefix("192.168.140.0/24"), netip.MustParsePrefix("10.100.0.0/16")
 	gen := func(bridge string, network netip.Prefix, leg string) string {
 		t.Helper()
@@ -88,29 +87,13 @@ func TestNodeLeg(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var files []testcontainers.ContainerFile
-	for name, text := range map[string]string{
+	node := startNode(t, map[string]string{
 		"lib": string(lib), "undo": fromDocs("undo"), "connected": strings.ReplaceAll(fromDocs("a connected address in a file"), "192.0.2.", "192.168.140."), "no-ipv6": fromDocs("no IPv6 on the bridge"), "docs": legDocs, "production": legProduction,
 		"none": gen("plat140", prefix, ""), "2": gen("plat140", prefix, "192.168.140.2"),
 		"7": gen("plat140", prefix, "192.168.140.7"), "9": gen("plat140", prefix, "192.168.140.9"),
 		"vmbr0": gen("vmbr0", netip.MustParsePrefix("10.0.0.0/24"), ""),
 		"vmbr1": gen("vmbr1", netip.MustParsePrefix("192.168.141.0/24"), ""),
-	} {
-		files = append(files, testcontainers.ContainerFile{Reader: strings.NewReader(text), ContainerFilePath: "/leg/" + name, FileMode: 0o644})
-	}
-	var build strings.Builder
-	node, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{Started: true, ContainerRequest: testcontainers.ContainerRequest{
-		// the build needs the mirrors only, and a container network has no way out on a Docker host without NAT
-		FromDockerfile: testcontainers.FromDockerfile{Context: "images", Dockerfile: "node-leg.Dockerfile", BuildLogWriter: &build,
-			BuildOptionsModifier: func(o *client.ImageBuildOptions) { o.NetworkMode = "host" }},
-		Cmd:                []string{"sleep", "infinity"},
-		Files:              files,
-		HostConfigModifier: func(hc *container.HostConfig) { hc.Privileged = true },
-	}})
-	testcontainers.CleanupContainer(t, node)
-	if err != nil {
-		t.Fatalf("the node: %v\n%s", err, build.String())
-	}
+	})
 
 	for _, tc := range []struct{ name, run string }{
 		{"control: a leg made by hand is lost at every reload", `boot; pve pass
@@ -455,13 +438,42 @@ mount --bind /bin/false "$(type -P arping)"; stops 2 "iputils-arping"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			code, r, err := node.Exec(ctx, []string{"unshare", "-nm", "bash", "-c", ". /leg/lib; kernel; files\n" + tc.run}, tcexec.Multiplexed())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if out, _ := io.ReadAll(r); code != 0 {
-				t.Fatalf("exit %d\n%s", code, out)
-			}
+			runOnNode(t, node, tc.run)
 		})
+	}
+}
+
+// startNode starts a container with Proxmox's ifupdown2 and the files in /leg.
+func startNode(t *testing.T, texts map[string]string) testcontainers.Container {
+	t.Helper()
+	var files []testcontainers.ContainerFile
+	for name, text := range texts {
+		files = append(files, testcontainers.ContainerFile{Reader: strings.NewReader(text), ContainerFilePath: "/leg/" + name, FileMode: 0o644})
+	}
+	var build strings.Builder
+	node, err := testcontainers.GenericContainer(context.Background(), testcontainers.GenericContainerRequest{Started: true, ContainerRequest: testcontainers.ContainerRequest{
+		// the build needs the mirrors only, and a container network has no way out on a Docker host without NAT
+		FromDockerfile: testcontainers.FromDockerfile{Context: "images", Dockerfile: "node-leg.Dockerfile", BuildLogWriter: &build,
+			BuildOptionsModifier: func(o *client.ImageBuildOptions) { o.NetworkMode = "host" }},
+		Cmd:                []string{"sleep", "infinity"},
+		Files:              files,
+		HostConfigModifier: func(hc *container.HostConfig) { hc.Privileged = true },
+	}})
+	testcontainers.CleanupContainer(t, node)
+	if err != nil {
+		t.Fatalf("the node: %v\n%s", err, build.String())
+	}
+	return node
+}
+
+// runOnNode runs a case in a network and mount namespace of its own, which is a node of its own.
+func runOnNode(t *testing.T, node testcontainers.Container, run string) {
+	t.Helper()
+	code, r, err := node.Exec(context.Background(), []string{"unshare", "-nm", "bash", "-c", ". /leg/lib; kernel; files\n" + run}, tcexec.Multiplexed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := io.ReadAll(r); code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
 	}
 }

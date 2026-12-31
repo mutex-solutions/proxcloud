@@ -54,11 +54,79 @@ api:
 
 The network policy of the Ironic package admits only `networks.portalProxy`: set it to the addresses the API pods have there. Do not set the two gateway variables together with the file; the API refuses to start.
 
+## Set up the wire on a node
+
+Every node that carries machines needs the wire bridge of the site file and one rule: frames on that bridge are not connection-tracked. Without the rule a machine reaches closed ports of VMs of any project on the same node, because Proxmox accepts a known connection before every other firewall rule and a machine can forge the first frame of one. The machine's traffic is still tracked and filtered where it enters the network of its project.
+
+**Switch.** Do this first:
+
+- The port of a machine is an access port: one fixed VLAN, untagged. The switch refuses tagged frames on it. All other data ports of the machine are off.
+- That VLAN is the machine's `wire_vlan`: one machine, no router, no other exit, and a number outside all ranges of the site, of customers and of management.
+- The port to the Proxmox node carries only wire VLANs, all tagged, and no untagged (native) VLAN. A change of assignment needs no change on the switch.
+
+**Node.** Get the command for one node and its network card, bond or VLAN interface that leads to the switch. It needs the site file; bridge and MTU come from there. The answer is plain text:
+
+```sh
+curl -fsS -H "Authorization: Bearer $TOKEN" "$PORTAL/admin-api/v1/metal/wire-script?node=pve1&port=eno2"
+```
+
+Read it, then paste it into a root shell on that node. It is safe to run again and then interrupts nothing. It stops and changes nothing when it runs on another node, when the port has an address, belongs to a bridge, bond or VLAN interface, or is used in another network file, when its MTU is too small, or when a bridge of that name exists that the command did not make. Remove a wire bridge that you made by hand first.
+
+| File on the node | Purpose |
+| --- | --- |
+| `/etc/proxcloud-wire.nft` | The rule, in an nftables table of its own |
+| `/usr/local/sbin/proxcloud-wire-guard` | Checks the rule and loads it when it is missing. When that fails, it sets the bridge down and drops every frame of the port |
+| `/etc/network/interfaces.d/zz-proxcloud-wire` | The VLAN-aware bridge without an address. It runs the guard before and after the bridge comes up: at boot and at every network reload |
+| `proxcloud-wire.service` and `.timer` | Run the guard every 15 seconds |
+
+The timer alone is no protection: a rule that is lost can be missing for up to 15 seconds. So check at these moments too:
+
+- **Before you open a port**, run `proxcloud-wire-guard` on the node. It must print `OK` and exit with 0. A script that was generated, or run once, is no reason to open.
+- **At the start of a port VM**, let the guard refuse the start without the rule. Only `root` on the node can set this. The storage, here `local`, must allow snippets:
+
+  ```sh
+  mkdir -p /var/lib/vz/snippets && ln -sf /usr/local/sbin/proxcloud-wire-guard /var/lib/vz/snippets/proxcloud-wire-guard
+  qm set <VMID> --hookscript local:snippets/proxcloud-wire-guard
+  ```
+
+**When the wire is closed.** `proxcloud-wire.service` is failed, `journalctl -t proxcloud-wire` names the time, and the machines on the node have no network. Correct the cause (`nft -f /etc/proxcloud-wire.nft` shows it), then run the wire command again: the guard itself never brings the bridge up. The next network reload also brings it up once the rule loads.
+
+**When the rule was lost.** The journal says that it was lost and is loaded again, for example after `nft flush ruleset`. A machine can have left tracked connections behind in that time, and they stay valid while it uses them. Close the ports of the machines on this node, delete the records of each machine address with `conntrack -D -d <address>` and `conntrack -D -s <address>`, or restart the node, then test and qualify the node again.
+
+**Undo**, as root on the node, only after the last machine of the node is isolated: its port is closed and its port VM is deleted. The command stops and changes nothing while a VM is connected to the bridge or names it in its configuration. It takes the bridge away first and the rule last:
+
+<!-- metal wire: undo -->
+```sh
+bash -c "$(cat <<'NODE_WIRE'
+set -eu
+shopt -s nullglob
+F=/etc/network/interfaces.d/zz-proxcloud-wire
+stop() { echo "STOP: $*. Nothing was changed."; exit 1; }
+[ -e "$F" ] || stop "no wire of the command on this node"
+set -- $(awk '$1 == "iface" || $1 == "bridge-ports" {print $2}' "$F")
+[ $# = 2 ] || stop "$F is not as the command wrote it"
+for p in /sys/class/net/"$1"/lower_*; do [ "${p##*/lower_}" = "$2" ] || stop "${p##*/lower_} is still connected to $1"; done
+a=$(grep -lE "bridge=$1(,|$)" /dev/null /etc/pve/local/qemu-server/*.conf /etc/pve/local/lxc/*.conf || true)
+[ -z "$a" ] || stop "these machines still name $1: $(echo $a)"
+ifdown "$1" || true
+if [ -e "/sys/class/net/$1" ]; then echo "NOT COMPLETE: $1 is still there and keeps its rule. Run this again"; exit 1; fi
+rm "$F"
+systemctl disable --now proxcloud-wire.timer
+rm -f /etc/systemd/system/proxcloud-wire.service /etc/systemd/system/proxcloud-wire.timer /usr/local/sbin/proxcloud-wire-guard
+systemctl daemon-reload
+tc filter del dev "$2" ingress pref 1 protocol all matchall 2>/dev/null || true
+nft delete table bridge proxcloud-wire || true
+rm -f /etc/proxcloud-wire.nft
+echo "The wire of $2 is gone from this node."
+NODE_WIRE
+)"
+```
+
 ## Qualify a node
 
 With a site file, a machine gets a network address only on a node that you qualified. A lease on any other node, site or provider is refused with `409` and the reason.
 
-1. Prepare the wire bridge on the node and test it with a disposable machine: routing, answers from outside, and that closed ports of other servers and projects stay closed. Keep the report in your own system.
+1. [Set up the wire](#set-up-the-wire-on-a-node) on the node and test it with a disposable machine: routing, answers from outside, and that closed ports of other servers and projects stay closed. Keep the report in your own system.
 2. `POST /admin-api/v1/metal/qualifications` with `node` and `evidence_ref` (the identifier of that report). The portal reads the rest itself and saves it with your identity: a revision of the saved provider (all its addresses, the login and the trust settings), the root certificate of the cluster that answers, the `wire` settings, the wire bridge as Proxmox lists it, the start time of the node by its own clock, and the installed versions of `pve-manager`, `pve-firewall`, `proxmox-firewall`, `libpve-network-perl` and `ifupdown2`. The node must be online. The portal reads all of it twice: when the node restarts or a value changes in between, it answers `409` and saves nothing. Other lines of the bridge, such as `post-up` commands, can hold a password: only a keyed hash of them (`bridge_options_mac`) is saved and shown, so a change is still noticed.
 3. `GET /admin-api/v1/metal/qualifications` lists what is saved, with the reason in `ended` when a qualification is over.
 

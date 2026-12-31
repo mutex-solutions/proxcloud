@@ -834,6 +834,9 @@ func run() error {
 			projectH.SetMetalSite(metal.Wiring{Site: site.Site, ServiceID: site.ServiceID, Bridge: site.Wire.Bridge, MTU: site.Wire.MTU, PortTemplate: site.Wire.PortTemplate, PortStorage: site.Wire.PortStorage})
 			adminAPIH.SetMetalQualify(projectH.QualifyMetalNode)
 			adminAPIH.SetMetalStock(site)
+			adminAPIH.SetMetalWireScript(func(node, port string) (string, error) {
+				return pve.WireScript(node, site.Wire.Bridge, port, site.Wire.MTU)
+			})
 		}
 		if cfg.MetalIronicSite != "" {
 			var reader *ironic.Client

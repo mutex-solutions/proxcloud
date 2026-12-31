@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/config"
 	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -214,6 +215,33 @@ func TestMetalStockOperatorRoutes(t *testing.T) {
 			if w.Code != state.want || strings.Contains(w.Body.String(), "write-only") {
 				t.Errorf("%s %s (rental=%t operator=%t): status %d, want %d; password echoed: %t", tt.method, tt.path, state.rental, state.operator, w.Code, state.want, strings.Contains(w.Body.String(), "write-only"))
 			}
+		}
+	}
+}
+
+func TestMetalWireScriptOperatorGate(t *testing.T) {
+	for _, tc := range []struct {
+		on, op bool
+		query  string
+		want   int
+	}{{false, true, "?node=n1&port=eno2", 404}, {true, false, "?node=n1&port=eno2", 403}, {true, true, "?node=n1&port=eno2%27%3Bid", 400}, {true, true, "", 400}, {true, true, "?node=n1&port=eno2", 200}} {
+		h := NewHandler(nil, nil, nil, nil, nil, "ops", "control")
+		h.SetMetal(metal.New(nil))
+		if tc.on {
+			h.SetMetalWireScript(func(node, port string) (string, error) { return pve.WireScript(node, "vmbr9", port, 1450) })
+		}
+		router := chi.NewRouter()
+		h.Routes(router)
+		req := httptest.NewRequest("GET", "/metal/wire-script"+tc.query, nil)
+		rc := &httpx.RequestContext{Sub: "tenant", Issuer: "tenant", Azp: "web"}
+		if tc.op {
+			rc = &httpx.RequestContext{Sub: "operator", Issuer: "ops", Azp: "control"}
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), rc)))
+		script := strings.Contains(w.Body.String(), "NODE_WIRE")
+		if w.Code != tc.want || script != (tc.want == 200) || script && !strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") {
+			t.Errorf("%+v: %d %s", tc, w.Code, w.Body)
 		}
 	}
 }
