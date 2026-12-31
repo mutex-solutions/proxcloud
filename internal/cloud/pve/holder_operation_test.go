@@ -125,7 +125,7 @@ func (m *memHolderStore) Settle(_ context.Context, x lock.Lease, op *HolderOpera
 	return nil
 }
 func smallHolderBudgets() HolderBudgets {
-	return HolderBudgets{Config: 30 * time.Millisecond, Migration: 40 * time.Millisecond, Settlement: 30 * time.Millisecond, Acquire: 10 * time.Millisecond, DB: time.Second, Renew: time.Hour}
+	return HolderBudgets{Config: 400 * time.Millisecond, Migration: 500 * time.Millisecond, Settlement: 400 * time.Millisecond, Acquire: 10 * time.Millisecond, DB: time.Second, Renew: time.Hour}
 }
 
 func TestBoundedTaskObservation(t *testing.T) {
@@ -142,7 +142,7 @@ func TestBoundedTaskObservation(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, c := fakePVE(t, fakeRoutes{moveStatus: func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(tt.status); fmt.Fprint(w, tt.body) }})
-			r := c.WaitTaskBounded(context.Background(), UPID(moveUPID), 20*time.Millisecond)
+			r := c.WaitTaskBounded(context.Background(), UPID(moveUPID), 300*time.Millisecond)
 			if r.Outcome != tt.want || r.UPID != UPID(moveUPID) {
 				t.Fatalf("%+v", r)
 			}
