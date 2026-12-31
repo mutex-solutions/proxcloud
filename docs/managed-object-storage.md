@@ -97,6 +97,11 @@ that builds the pair. Use the normal gateway configuration. For example (replace
   and Remove are refused, even with approval; arrange a separate backup and decommission plan.
 - Updating the portal alone does not change the running topology. Keep a portal build that understands
   distributed mode; do not apply with an older portal. The deployed chart and image pins are unchanged.
+  Before a reapply, `object-store-claims` checks the live PVC/PV bindings against the recorded store operation.
+  Once a store has been recorded as installed, all four claims must still be bound to distinct configured local
+  hosts. A missing claim, conflicting binding or mismatched failure domain stops apply rather than treating an
+  empty replacement as healthy. Restore or recover the original storage first. The check does not authenticate
+  disk contents or stop changes made directly to Kubernetes outside the platform run.
   Before a future pin change, check upstream format compatibility, take and verify an independent backup,
   confirm all eight pods and drives are healthy, and watch the first pod rejoin before proceeding. Do not
   roll back an on-disk format change unless the upstream release documents it. Host-loss, recovery with a

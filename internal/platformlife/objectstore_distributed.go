@@ -3,6 +3,7 @@ package platformlife
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -124,35 +125,108 @@ func storeDistributedStorage(defs []pve.StorageDef, boot string) bool {
 	return count == 1
 }
 
-// The StatefulSet controller owns these PVCs, not the standalone claim journal. Do not adopt
-// a PVC without the write-ahead operation marker and the exact ordinal name, even on a retry.
-func distributedClaimNamesMatch(inv *kamajik8s.VolumeInventory, route storeGatewayRoute, in *Installation) bool {
-	wanted := map[string]string{route.Tenant: objectStoreTenant, route.Internal: objectStoreInternal}
-	for _, pvc := range inv.Claims {
-		ns, name := str(pvc, "metadata", "namespace"), str(pvc, "metadata", "name")
-		role := wanted[ns]
-		ann := dig(pvc, "metadata", "annotations")
-		if role == "" || !distributedClaimName(name, role) || str(pvc, "spec", "storageClassName") != "std" ||
-			str(pvc, "metadata", "uid") == "" || deleting(pvc) ||
-			dig(ann, "proxcloud.io/platform-installation") != in.ID || dig(ann, "proxcloud.io/component") != role ||
-			dig(ann, "proxcloud.io/store-operation") != in.Status.StoreDistributedOperation {
-			return false
-		}
+// Check live claim and volume relationships before resubmitting the Applications. The operation annotation is
+// necessary but does not attest to a binding or failure domain. No observation here authorizes deletion or repair.
+func distributedClaimProblem(inv *kamajik8s.VolumeInventory, route storeGatewayRoute, in *Installation) string {
+	if id, err := uuid.Parse(in.Status.StoreDistributedOperation); err != nil || id == uuid.Nil || id.String() != in.Status.StoreDistributedOperation {
+		return "The distributed store operation record is invalid."
 	}
-	// A retained or unattached volume must not become part of this deployment.
+	if inv == nil || !storeClass(inv, in.Spec.Storage.Boot) {
+		return "The std StorageClass no longer matches the installation's boot storage."
+	}
+	s := in.Spec.ObjectStore
+	roles := map[string]string{route.Tenant: objectStoreTenant, route.Internal: objectStoreInternal}
+	pvByName := map[string]map[string]any{}
 	for _, pv := range inv.PVs {
 		ns := str(pv, "spec", "claimRef", "namespace")
-		if wanted[ns] == "" && (ns != "" || str(pv, "spec", "storageClassName") != "std") {
-			continue
+		name := str(pv, "metadata", "name")
+		if ns == "" && str(pv, "spec", "storageClassName") == "std" {
+			return fmt.Sprintf("Unowned volume %s could bind to a distributed claim.", name)
 		}
-		if !slices.ContainsFunc(inv.Claims, func(pvc map[string]any) bool {
-			return str(pvc, "metadata", "namespace") == ns && str(pvc, "metadata", "name") == str(pv, "spec", "claimRef", "name") &&
-				str(pvc, "metadata", "uid") == str(pv, "spec", "claimRef", "uid") && str(pvc, "spec", "volumeName") == str(pv, "metadata", "name")
-		}) {
-			return false
+		if roles[ns] != "" {
+			if name == "" || pvByName[name] != nil {
+				return "The distributed volume inventory contains a missing or duplicate volume name."
+			}
+			pvByName[name] = pv
 		}
 	}
-	return true
+	seenClaims, seenHandles := map[string]bool{}, map[string]bool{}
+	zones := map[string]map[string]bool{objectStoreTenant: {}, objectStoreInternal: {}}
+	for _, pvc := range inv.Claims {
+		ns, name := str(pvc, "metadata", "namespace"), str(pvc, "metadata", "name")
+		role, key := roles[ns], ns+"/"+name
+		size := s.TenantSizeGiB
+		if role == objectStoreInternal {
+			size = s.InternalCapacityGiB
+		}
+		meta, _ := pvc["metadata"].(map[string]any)
+		spec, _ := pvc["spec"].(map[string]any)
+		uid := str(meta, "uid")
+		if role == "" || !distributedClaimName(name, role) || uid == "" || seenClaims[key] ||
+			storeFieldPresent(meta, "deletionTimestamp", "ownerReferences") || !distributedClaimTemplateMatches(pvc, role, size, in) {
+			return fmt.Sprintf("Distributed claim %s does not match the recorded operation and fixed claim template.", key)
+		}
+		seenClaims[key] = true
+		volume := str(spec, "volumeName")
+		phase := str(pvc, "status", "phase")
+		if volume == "" && (phase == "" || phase == "Pending") {
+			continue // the StatefulSet controller and CSI may still be creating the first set of claims
+		}
+		pv := pvByName[volume]
+		if pv == nil || deleting(pv) || phase != "Bound" || str(pv, "status", "phase") != "Bound" ||
+			str(pv, "spec", "claimRef", "namespace") != ns || str(pv, "spec", "claimRef", "name") != name || str(pv, "spec", "claimRef", "uid") != uid {
+			return fmt.Sprintf("Distributed claim %s does not have its own Bound volume.", key)
+		}
+		handle := str(pv, "spec", "csi", "volumeHandle")
+		zone := distributedVolumeZone(pv, handle, in.Spec.Storage.Boot, s.StorageNodes)
+		if zone == "" || zones[role][zone] || seenHandles[handle] || !storeQuantity(str(pv, "spec", "capacity", "storage"), size) {
+			return fmt.Sprintf("Distributed claim %s is not on a distinct configured node-local CSI volume.", key)
+		}
+		zones[role][zone], seenHandles[handle] = true, true
+		delete(pvByName, volume)
+	}
+	if len(pvByName) != 0 {
+		return "A volume still references a distributed store namespace without its original bound claim."
+	}
+	for _, role := range []string{objectStoreTenant, objectStoreInternal} {
+		if (in.Status.StoreBootstrapDone || slices.ContainsFunc(in.Status.Components, func(c ComponentStatus) bool { return c.Name == role })) && len(zones[role]) != storeHostCount {
+			return fmt.Sprintf("Previously installed store %s does not have all four bound drives. Restore the original claims before applying; no empty replacement is authorized.", role)
+		}
+	}
+	return ""
+}
+
+func distributedClaimTemplateMatches(claim any, role string, size int, in *Installation) bool {
+	ann := dig(claim, "metadata", "annotations")
+	spec, _ := dig(claim, "spec").(map[string]any)
+	return in.Status.StoreDistributedOperation != "" && dig(ann, "proxcloud.io/platform-installation") == in.ID &&
+		dig(ann, "proxcloud.io/component") == role && dig(ann, "proxcloud.io/store-operation") == in.Status.StoreDistributedOperation &&
+		spec["storageClassName"] == "std" && reflect.DeepEqual(spec["accessModes"], []any{"ReadWriteOnce"}) &&
+		(spec["volumeMode"] == nil || spec["volumeMode"] == "Filesystem") && storeQuantity(str(spec, "resources", "requests", "storage"), size) &&
+		!storeFieldPresent(spec, "dataSource", "dataSourceRef", "selector", "volumeAttributesClassName")
+}
+
+// A local CSI disk's handle and every alternative in its required scheduling affinity must agree on one host.
+func distributedVolumeZone(pv map[string]any, handle, storage string, nodes []string) string {
+	parts := strings.SplitN(handle, "/", 4)
+	if str(pv, "spec", "storageClassName") != "std" || str(pv, "spec", "csi", "driver") != csiDriver ||
+		len(parts) != 4 || parts[0] == "" || !slices.Contains(nodes, parts[1]) || parts[2] != storage || parts[3] == "" {
+		return ""
+	}
+	zone := parts[1]
+	terms, _ := dig(pv, "spec", "nodeAffinity", "required", "nodeSelectorTerms").([]any)
+	if len(terms) == 0 {
+		return ""
+	}
+	for _, term := range terms {
+		exprs, _ := dig(term, "matchExpressions").([]any)
+		if !slices.ContainsFunc(exprs, func(expr any) bool {
+			return dig(expr, "key") == storeZoneKey && dig(expr, "operator") == "In" && reflect.DeepEqual(dig(expr, "values"), []any{zone})
+		}) {
+			return ""
+		}
+	}
+	return zone
 }
 
 func distributedClaimName(name, role string) bool {
@@ -206,9 +280,11 @@ func (x *acq) distributedStoreClaims(ctx context.Context, wl *kamajik8s.Client, 
 		}
 	}
 	if operation := x.in.Status.StoreDistributedOperation; operation != "" {
-		if id, err := uuid.Parse(operation); err != nil || id == uuid.Nil || id.String() != operation ||
-			x.in.Status.StoreClaims != nil || !storeClass(inv, x.in.Spec.Storage.Boot) || !distributedClaimNamesMatch(inv, route, x.in) {
+		if x.in.Status.StoreClaims != nil {
 			return refuse()
+		}
+		if problem := distributedClaimProblem(inv, route, x.in); problem != "" {
+			return permanent(CodeObjectStorePreserved, "%s %s", ErrObjectStorePreserved, problem)
 		}
 		return nil
 	}
@@ -241,10 +317,18 @@ func (x *acq) distributedStoreClaims(ctx context.Context, wl *kamajik8s.Client, 
 
 func distributedStatefulSetMatches(obj map[string]any, role string, in *Installation) bool {
 	claims, _ := dig(obj, "spec", "volumeClaimTemplates").([]any)
-	if len(claims) != 1 || dig(claims[0], "metadata", "name") != "data" {
+	if deleting(obj) || len(claims) != 1 || dig(claims[0], "metadata", "name") != "data" || fmt.Sprint(dig(obj, "spec", "replicas")) != strconv.Itoa(storeHostCount) ||
+		dig(obj, "spec", "serviceName") != role+"-headless" {
 		return false
 	}
-	annotations := dig(claims[0], "metadata", "annotations")
-	return dig(annotations, "proxcloud.io/platform-installation") == in.ID && dig(annotations, "proxcloud.io/component") == role &&
-		dig(annotations, "proxcloud.io/store-operation") == in.Status.StoreDistributedOperation
+	for _, field := range []string{"whenDeleted", "whenScaled"} {
+		if p := dig(obj, "spec", "persistentVolumeClaimRetentionPolicy", field); p != nil && p != "Retain" {
+			return false
+		}
+	}
+	size := in.Spec.ObjectStore.TenantSizeGiB
+	if role == objectStoreInternal {
+		size = in.Spec.ObjectStore.InternalCapacityGiB
+	}
+	return distributedClaimTemplateMatches(claims[0], role, size, in)
 }

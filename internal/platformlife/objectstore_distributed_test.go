@@ -140,9 +140,16 @@ func TestDistributedStoreChart(t *testing.T) {
 			fmt.Sprint(dig(sts, "spec", "replicas")) != "4" || dig(sts, "spec", "podManagementPolicy") != "Parallel" {
 			t.Fatalf("unexpected workload for %s: %v", role, sts)
 		}
-		if !distributedStatefulSetMatches(sts, role, &Installation{ID: in.ID, Status: Status{StoreDistributedOperation: testDistributedOperation}}) {
+		in.Status.StoreDistributedOperation = testDistributedOperation
+		if !distributedStatefulSetMatches(sts, role, in) {
 			t.Fatalf("missing claim identity for %s: %v", role, sts)
 		}
+		spec := sts["spec"].(map[string]any)
+		spec["persistentVolumeClaimRetentionPolicy"] = map[string]any{"whenScaled": "Delete"}
+		if distributedStatefulSetMatches(sts, role, in) {
+			t.Fatalf("accepted automatic deletion for %s", role)
+		}
+		delete(spec, "persistentVolumeClaimRetentionPolicy")
 		claim := dig(sts, "spec", "volumeClaimTemplates").([]any)[0]
 		if dig(claim, "spec", "storageClassName") != "std" || dig(claim, "spec", "resources", "requests", "storage") != size {
 			t.Fatalf("unexpected claim for %s: %v", role, claim)
@@ -193,15 +200,137 @@ func TestDistributedStoreClaimIdentity(t *testing.T) {
 	claim := func(name string, operation string) map[string]any {
 		return map[string]any{"metadata": map[string]any{"name": name, "namespace": route.Tenant, "uid": "uid-1", "annotations": map[string]any{
 			"proxcloud.io/platform-installation": in.ID, "proxcloud.io/component": objectStoreTenant, "proxcloud.io/store-operation": operation,
-		}}, "spec": map[string]any{"storageClassName": "std"}}
+		}}, "spec": map[string]any{"storageClassName": "std", "accessModes": []any{"ReadWriteOnce"}, "resources": map[string]any{"requests": map[string]any{"storage": "100Gi"}}}}
 	}
 	for _, tc := range []struct {
 		name, operation string
 		want            bool
 	}{{"data-objectstore-0", testDistributedOperation, true}, {"data-objectstore-4", testDistributedOperation, false}, {"objectstore-data", testDistributedOperation, false}, {"data-objectstore-0", "", false}} {
-		inv := &kamajik8s.VolumeInventory{Claims: []map[string]any{claim(tc.name, tc.operation)}}
-		if got := distributedClaimNamesMatch(inv, route, in); got != tc.want {
-			t.Errorf("claim %s (%q): got %v, want %v", tc.name, tc.operation, got, tc.want)
+		inv := &kamajik8s.VolumeInventory{Class: distributedTestClass(), Claims: []map[string]any{claim(tc.name, tc.operation)}}
+		if why := distributedClaimProblem(inv, route, in); (why == "") != tc.want {
+			t.Errorf("claim %s (%q): want acceptance %v, got %q", tc.name, tc.operation, tc.want, why)
 		}
+	}
+}
+
+func distributedTestClass() map[string]any {
+	return map[string]any{"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "metadata": map[string]any{"name": "std", "uid": "33333333-3333-4333-8333-333333333333", "resourceVersion": "rv-1"},
+		"provisioner": csiDriver, "volumeBindingMode": "WaitForFirstConsumer", "reclaimPolicy": "Delete", "allowVolumeExpansion": true,
+		"parameters": map[string]any{"storage": "local-lvm", "csi.storage.k8s.io/fstype": "ext4"}}
+}
+
+func distributedBoundClaims(in *Installation, route storeGatewayRoute) *kamajik8s.VolumeInventory {
+	inv := &kamajik8s.VolumeInventory{Class: distributedTestClass()}
+	for i, store := range []struct{ ns, role, size string }{{route.Tenant, objectStoreTenant, "100Gi"}, {route.Internal, objectStoreInternal, "50Gi"}} {
+		for n, zone := range in.Spec.ObjectStore.StorageNodes {
+			name := fmt.Sprintf("data-%s-%d", store.role, n)
+			uid := fmt.Sprintf("aaaaaaaa-aaaa-4aaa-8aaa-%012d", 1+i*storeHostCount+n)
+			volume := "pvc-" + uid
+			pvc := object("v1", "PersistentVolumeClaim", store.ns, name)
+			m := pvc["metadata"].(map[string]any)
+			m["uid"], m["resourceVersion"] = uid, "2"
+			m["annotations"] = map[string]any{"proxcloud.io/platform-installation": in.ID, "proxcloud.io/component": store.role, "proxcloud.io/store-operation": in.Status.StoreDistributedOperation}
+			pvc["spec"] = map[string]any{"storageClassName": "std", "accessModes": []any{"ReadWriteOnce"}, "volumeName": volume,
+				"resources": map[string]any{"requests": map[string]any{"storage": store.size}}}
+			pvc["status"] = map[string]any{"phase": "Bound"}
+			pv := object("v1", "PersistentVolume", "", volume)
+			pm := pv["metadata"].(map[string]any)
+			delete(pm, "namespace")
+			pm["uid"], pm["resourceVersion"] = fmt.Sprintf("bbbbbbbb-bbbb-4bbb-8bbb-%012d", 1+i*storeHostCount+n), "3"
+			pv["spec"] = map[string]any{"storageClassName": "std", "claimRef": map[string]any{"namespace": store.ns, "uid": uid, "name": name},
+				"capacity": map[string]any{"storage": store.size}, "csi": map[string]any{"driver": csiDriver, "volumeHandle": "lab/" + zone + "/local-lvm/vm-9999-" + volume},
+				"nodeAffinity": map[string]any{"required": map[string]any{"nodeSelectorTerms": []any{storeZoneTerm(zone)}}}}
+			pv["status"] = map[string]any{"phase": "Bound"}
+			inv.Claims, inv.PVs = append(inv.Claims, pvc), append(inv.PVs, pv)
+		}
+	}
+	return inv
+}
+
+func storeZoneTerm(zone string) map[string]any {
+	return map[string]any{"matchExpressions": []any{map[string]any{"key": storeZoneKey, "operator": "In", "values": []any{zone}}}}
+}
+
+func TestDistributedStoreBoundDrift(t *testing.T) {
+	in := distributedInstallation(t)
+	in.Status.StoreDistributedOperation, in.Status.StoreBootstrapDone = testDistributedOperation, true
+	route, err := storeRunFixture(t).storeGateway()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		edit func(*kamajik8s.VolumeInventory)
+		want string
+	}{
+		"four drives per store":    {func(_ *kamajik8s.VolumeInventory) {}, ""},
+		"all absent":               {func(inv *kamajik8s.VolumeInventory) { inv.Claims, inv.PVs = nil, nil }, "does not have all four bound drives"},
+		"one absent":               {func(inv *kamajik8s.VolumeInventory) { inv.Claims, inv.PVs = inv.Claims[1:], inv.PVs[1:] }, "does not have all four bound drives"},
+		"dangling claim":           {func(inv *kamajik8s.VolumeInventory) { inv.PVs = inv.PVs[1:] }, "does not have its own Bound volume"},
+		"orphaned drive":           {func(inv *kamajik8s.VolumeInventory) { inv.Claims = inv.Claims[1:] }, "without its original bound claim"},
+		"claim cloned from source": {func(inv *kamajik8s.VolumeInventory) { inv.Claims[0]["spec"].(map[string]any)["dataSource"] = true }, "does not match"},
+		"shared handle": {func(inv *kamajik8s.VolumeInventory) {
+			dig(inv.PVs[0], "spec", "csi").(map[string]any)["volumeHandle"] = "lab//local-lvm/disk"
+		}, "distinct configured node-local"},
+		"wrong driver": {func(inv *kamajik8s.VolumeInventory) {
+			dig(inv.PVs[0], "spec", "csi").(map[string]any)["driver"] = "external"
+		}, "distinct configured node-local"},
+		"different zone": {func(inv *kamajik8s.VolumeInventory) {
+			dig(inv.PVs[0], "spec", "nodeAffinity", "required").(map[string]any)["nodeSelectorTerms"] = []any{storeZoneTerm("pve16")}
+		}, "distinct configured node-local"},
+		"same zone for two members": {func(inv *kamajik8s.VolumeInventory) {
+			dig(inv.PVs[0], "spec", "csi").(map[string]any)["volumeHandle"] = "lab/pve1/local-lvm/distinct-disk"
+			dig(inv.PVs[0], "spec", "nodeAffinity", "required").(map[string]any)["nodeSelectorTerms"] = []any{storeZoneTerm("pve1")}
+		}, "distinct configured node-local"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inv := distributedBoundClaims(in, route)
+			tc.edit(inv)
+			if problem := distributedClaimProblem(inv, route, in); (tc.want == "" && problem != "") || !strings.Contains(problem, tc.want) {
+				t.Fatalf("want %q, got %q", tc.want, problem)
+			}
+		})
+	}
+}
+
+func TestDistributedStoreMissingBoundClaimsStopReapply(t *testing.T) {
+	x, wl, p := storeClaimsFixture(t)
+	x.in.Spec.ObjectStore = distributedInstallation(t).Spec.ObjectStore
+	x.in.Status.StoreDistributedOperation = testDistributedOperation
+	route, err := x.bom.storeGateway()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := x.storeClaimsStep(t.Context(), wl); err != nil {
+		t.Fatalf("bootstrap may resume before the first PVC exists: %v", err)
+	}
+	x.in.Status.StoreBootstrapDone = true
+	if row := (Preflight{Workload: wl}).storeClaimsCheck(t.Context(), x.in, route); row == nil || row.Status != CheckFail || !strings.Contains(row.Message, "all four bound drives") {
+		t.Fatalf("missing-drive preflight row: %+v", row)
+	}
+	var refused *stageErr
+	if err := x.storeClaimsStep(t.Context(), wl); !errors.As(err, &refused) || refused.kind != kindFail || refused.code != CodeObjectStorePreserved {
+		t.Fatalf("missing-drive reapply: %v", err)
+	}
+	inv := distributedBoundClaims(x.in, route)
+	for _, pvc := range inv.Claims {
+		ns := str(pvc, "metadata", "namespace")
+		path := "/api/v1/namespaces/" + ns + "/persistentvolumeclaims"
+		list := p.wl.obj(path)
+		list["items"] = append(list["items"].([]any), pvc)
+		p.wl.put(path, list)
+	}
+	pvs := make([]any, 0, len(inv.PVs))
+	for _, pv := range inv.PVs {
+		pvs = append(pvs, pv)
+	}
+	p.wl.put("/api/v1/persistentvolumes", map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeList", "metadata": map[string]any{"resourceVersion": "rv-2"}, "items": pvs})
+	if row := (Preflight{Workload: wl}).storeClaimsCheck(t.Context(), x.in, route); row == nil || row.Status != CheckOK {
+		t.Fatalf("healthy claim preflight row: %+v", row)
+	}
+	if err := x.storeClaimsStep(t.Context(), wl); err != nil {
+		t.Fatalf("healthy claims must survive reapply: %v", err)
+	}
+	if writes := storeVolumeWrites(p.wl); len(writes) != 0 {
+		t.Fatalf("claim guard wrote storage objects: %v", writes)
 	}
 }
