@@ -22,6 +22,14 @@ the [independent continuity storage](vault-continuity.md) open in the portal. If
 the portal database or the backup bucket was put back too, first
 [fence the case by hand](vault-continuity.md#starting-a-recovery-case).
 
+In the console, open **Restore a snapshot** in the section **Managed Vault** of
+**System → Managed services**, choose the snapshot, enter the challenge and type
+the phrase. Then press **Continue the recovery**. The page repeats the request
+until the restore or the last backup goes on in the background, or until nothing
+was sent or the outcome is not known. Read what it says there, then press the
+button again. It shows the phase, what is lost, the last case and the projects in
+review. The API steps are:
+
 1. **Look.** `GET /api/v1/admin/platform/installations/{id}/vault/recovery`
    changes nothing. It returns `rev`, `clusterId`, the verified `snapshots` with
    `takenAt`, and the IDs of the affected `projects`. The loss window goes from
@@ -106,7 +114,8 @@ again, and a raised minimum version of a key is back at its old value.
 
 If you opened a case by mistake, or the old voter works after all, you can end
 the case without a restore as long as the phase is `recovery_fenced` and the old
-voter still runs on its disk. Nothing is lost, and all logins keep working. Send
+voter still runs on its disk. Nothing is lost, and all logins keep working. Use
+**Abandon the recovery** in the console, or send
 `POST .../vault/recovery/abandon`:
 
 ```json

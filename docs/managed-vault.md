@@ -17,7 +17,7 @@ Managed Vault is off by default. The operator prepares a regional OpenBao servic
 | Customer enable (`canEnable: false` or the overview fails) | The SSO guard is off, the customer lacks a permission, the backup is stale, or headroom is short. |
 | Application login | The workload edge is not enrolled, or its listener is off. |
 
-**In the console:** the section **Managed Vault** of **System → Managed services** has every action of this guide up to the export: preparation, disk claim, voter, recovery kit, snapshot, workload edge, publication, price and attachment. It shows the step that is open now, fills in the revision and the recorded IDs, and asks for a typed phrase before a step that cannot be undone. After a step, an upload or a download that failed, or a change made elsewhere, it opens the next step only when you have read the status again. While the installed release has no Vault chart, it says so. It prepares one voter. Three voters and a recovery case have no buttons there: the section shows their state and links to the procedure. The requests below are for the API.
+**In the console:** the section **Managed Vault** of **System → Managed services** has every action of this guide: preparation, disk claim, voters, recovery kit, snapshot, export, workload edge, publication, price and attachment, the [restart of three voters](#three-voters), a [recovery case](managed-vault-recovery-fence.md#restore-a-snapshot-on-a-new-disk) and the way [out of service](#remove-a-platform-that-has-a-vault) before a Remove. It shows the step that is open now, fills in the revision and the recorded IDs, and asks for a typed phrase before a step that cannot be undone. After a step, an upload or a download that failed, or a change made elsewhere, it opens the next step only when you have read the status again. While the installed release has no Vault chart, it says so. The requests below are for the API.
 
 ## 1. Check the site
 
@@ -106,7 +106,7 @@ The answer also has the seal, cluster and disk IDs, the snapshot times, sizes an
 
 Three voters protect against the loss of a voter, not of everything that a request needs. Each customer request, reads included, still checks the [revocation journal and the last snapshot](vault-continuity.md#backups-during-normal-operation) in the internal object store, which runs on one machine. The portal also serves Vault from one API process. If the lost Proxmox host has one of these, Vault access stays closed until it is back, while the other two voters keep the data. Plan which host has the store and which one the portal, and do not promise customers access through the loss of any host.
 
-After an Apply with a new Vault chart the voters keep the old one until they are restarted; the last stage of the run says so. `POST …/vault/voters/restart` does it. It needs an interactive operator. Each request makes at most one change and answers `{"phase": "restarting_voters", "waiting": ...}`. Send it again until the phase is `voters_current`:
+After an Apply with a new Vault chart the voters keep the old one until they are restarted; the last stage of the run says so. `POST …/vault/voters/restart` does it, and in the console **Restart the voters**, which repeats the request and shows what it waits for. It needs an interactive operator. Each request makes at most one change and answers `{"phase": "restarting_voters", "waiting": ...}`. Send it again until the phase is `voters_current`:
 
 1. If the last verified snapshot is older than an hour, or the object store no longer has that copy, it takes a new one first. Without it no voter is restarted.
 2. It evicts one standby, which starts again on the new chart. If a drain takes another voter at the same moment, the disruption budget refuses this and the request waits. The next change waits until all three voters are healthy again.
@@ -211,6 +211,8 @@ The console's **Export the last backup** holds the file in the browser until it 
 ### Remove a platform that has a Vault
 
 **This deletes every secret and key of every project on the platform, and the internal store with all snapshots.** What is left is the file you export and the recovery kit. A Vault that was never published needs none of these steps: start the Remove with `deleteData`.
+
+In the console: **Take this Vault out of service**, then **Export the last backup** when the status asks for it, then **Remove managed services** at the end of the page. **Publish again** undoes the first step.
 
 1. Take the Vault out of service with `POST …/vault/withdraw` and `{"rev": <current rev>, "confirm": "WITHDRAW VAULT <installation ID>"}`. It waits for the requests that run, and from then on no project can use its Vault. It then takes a snapshot, and answers like `vault/snapshot`. The data stays: `vault/publish` puts the Vault back into service.
 2. When the snapshot is verified (`backup.lastGood` in the status is later than step 1), download it with `vault/export` and check the SHA-256. Keep the file outside the site and apart from the recovery kit. The portal knows only that the download was complete, not where the file is.

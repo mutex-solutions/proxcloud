@@ -1225,21 +1225,24 @@ on("POST /admin/platform/installations/:id/seed-credential/rotate", ({ params })
 })
 
 // Managed Vault (platform_vault_*.go): the steps in their order, each refusing what the API refuses of a request. The voter
-// takes one more look to start, and a snapshot a few seconds.
+// takes one more look to start, and a snapshot a few seconds. Three voters, a restart of them and a recovery case answer
+// once with what they wait for.
+const VAULT_CASE = "55555555-5555-4555-8555-555555555555"
 const vaultRecord = (id: string): Doc => (mockPlatform.vaults[id] ??= {})
 function vaultStatus(in_: Doc): Doc {
   const v = in_.status.vault, r = vaultRecord(in_.id)
   if (!v) return { rev: in_.rev, phase: "not_prepared", next: "Prepare the namespace with vault/prepare.", continuity: false }
   const providerId = in_.status.providers.vault, running = r.snapshotUntil > Date.now()
   if (r.snapshotUntil && !running) Object.assign(r, { lastGood: new Date(r.snapshotUntil).toISOString(), snapshotUntil: 0 })
-  const base = { rev: in_.rev, operation: v.onboarding.operation, sealId: "5e".repeat(16), snapshotBudgetGiB: in_.spec.vault.snapshotBudgetGiB, continuity: true, metering: false, ...(providerId ? { providerId } : {}) }
+  const base = { rev: in_.rev, operation: v.onboarding.operation, sealId: "5e".repeat(16), snapshotBudgetGiB: in_.spec.vault.snapshotBudgetGiB, continuity: true, metering: false, ...(in_.spec.vault.replicas === 3 ? { workload: { clusterId: "", volumeHandle: "", haStage: v.onboarding.phase === "joining_voters" ? "seed" : "complete" } } : {}), ...(providerId ? { providerId } : {}) }
   if (v.onboarding.phase !== "awaiting_custody") return { ...base, phase: v.onboarding.phase, next: v.onboarding.phase === "namespace_prepared" ? "Make the disk claim with vault/prepare-claim." : "Send vault/continue with this operation until the phase is awaiting_custody." }
-  const [phase, next] = r.recovery ? ["recovery", "A recovery case keeps this Vault closed. Go on with the recovery procedure; nothing here opens it again."]
+  const [phase, next] = r.recovery ? ["recovery", "A recovery case keeps this Vault closed. Go on with vault/recovery/continue until it is finished."]
     : !r.custody ? ["awaiting_custody", "Download the recovery kit with vault/custody."]
       : !r.custody.confirmedAt ? ["awaiting_custody_answer", "Open the recovery kit outside the site and send its challenge with vault/custody/confirm."]
         : !r.lastGood ? ["awaiting_snapshot", running ? "A snapshot is running." : "The maintenance job takes the first snapshot within 15 minutes, or send vault/snapshot now."]
+          : r.withdrawn ? ["withdrawn", `${r.lastGood < r.withdrawn ? "There is no verified snapshot from after the Vault was taken out of service. Send vault/snapshot, then export it with vault/export." : (r.lastExport?.completedAt ?? "") < r.lastGood ? "The last snapshot and the journal as they are now were not exported. Download them with vault/export and keep the file outside this site." : `Start the Remove with deleteData "delete the data".`} To put the Vault back into service instead, send vault/publish.`]
           : providerId ? ["published", ""] : ["ready", "Publish it with vault/publish."]
-  return { ...base, phase, next, journalSequence: 1, workload: { clusterId: "7f3c1a52-0000-4000-8000-000000000001", volumeHandle: "lab/pve1/local-zfs/vm-9999-pvc-7" }, ...(r.recovery ? { recovery: r.recovery } : {}),
+  return { ...base, phase, next, journalSequence: 1, workload: { clusterId: "7f3c1a52-0000-4000-8000-000000000001", volumeHandle: "lab/pve1/local-zfs/vm-9999-pvc-7", ...(in_.spec.vault.replicas === 3 ? { haStage: "complete" } : {}) }, ...(r.recovery ? { recovery: r.recovery } : {}),
     backup: { warn: !r.lastGood, critical: false, running, copies: r.lastGood ? 1 : 0, retentionDays: 7, ...(r.lastGood ? { lastGood: r.lastGood, lastGoodBytes: 5 * 2 ** 20 } : { reason: "no_snapshot" }) },
     ...(r.custody ? { custody: r.custody } : {}), ...(r.lastExport ? { lastExport: r.lastExport } : {}) }
 }
@@ -1255,7 +1258,9 @@ on("POST /admin/platform/installations/:id/vault/prepare", ({ params, opts }) =>
   strict(b, { rev: true, confirm: true, vault: { enabled: true, host: true, address: true, portalSources: true, replicas: true, sizeGiB: true, snapshotBudgetGiB: true, tls: { mode: true, acmeEmail: true }, native: { publicAddress: true, portalAddress: true, portalHost: true, publicCertificateSecret: true, edgeClientTrustSecret: true, tlsSecret: true } } })
   vaultWant(b, in_.rev, `PREPARE FRESH VAULT ${in_.id}`)
   if (in_.status.vault) vaultRefuse("Vault preparation was not confirmed. Inspect installation state before retrying.")
-  const onboarding = { operation: "11111111-1111-4111-8111-111111111111", phase: "namespace_prepared", namespaceUid: "22222222-2222-4222-8222-222222222222" }
+  const system = in_.spec.clusters[0].nodeGroups.find((g: Doc) => g.name === "system")
+  if (b.vault.replicas === 3 && new Set(system.nodes.slice(0, system.count)).size < 3) vaultRefuse("Vault preparation was not confirmed. Inspect installation state before retrying.")
+  const onboarding = { ...(b.vault.replicas === 3 ? { replicas: 3 } : {}), operation: "11111111-1111-4111-8111-111111111111", phase: "namespace_prepared", namespaceUid: "22222222-2222-4222-8222-222222222222" }
   in_.spec.vault = structuredClone(b.vault)
   in_.status.vault = { sealId: "5e".repeat(16), onboarding }
   in_.rev++
@@ -1273,8 +1278,12 @@ on("POST /admin/platform/installations/:id/vault/continue", ({ params, opts }) =
   const o = find(params.id).status.vault?.onboarding
   if (!o || (opts.body as Doc)?.operation !== o.operation) vaultRefuse("This installation has no Vault onboarding with this operation ID.")
   const was = o.phase
-  o.phase = was === "raft_claim_pending" ? "starting_voter" : was === "starting_voter" ? "enrolling" : "awaiting_custody"
-  return { data: { phase: o.phase, ...(was === "raft_claim_pending" ? { waiting: "The voter's pod is not ready yet." } : was === "starting_voter" ? { waiting: "Waiting for the independent continuity storage. Prepare that scope with vault-continuity." } : {}) } }
+  if (was === "starting_voter" && o.replicas === 3) {
+    o.phase = "joining_voters"
+    return { data: { phase: o.phase, waiting: `The voter bao-${params.id}-peer-1-0 joined, but its pod is not ready.` } }
+  }
+  o.phase = was === "raft_claim_pending" ? "starting_voter" : was === "starting_voter" || was === "joining_voters" ? "enrolling" : "awaiting_custody"
+  return { data: { phase: o.phase, ...(was === "raft_claim_pending" ? { waiting: "The voter's pod is not ready yet." } : o.phase === "enrolling" ? { waiting: "Waiting for the independent continuity storage. Prepare that scope with vault-continuity." } : {}) } }
 })
 on("POST /admin/platform/installations/:id/vault/custody", ({ params, opts }) => {
   const in_ = find(params.id), b = (opts.body ?? {}) as Doc, r = vaultRecord(in_.id)
@@ -1304,12 +1313,78 @@ on("GET /admin/platform/installations/:id/vault/export", ({ params }) => {
 on("POST /admin/platform/installations/:id/vault/publish", ({ params, opts }) => {
   const in_ = find(params.id)
   vaultWant((opts.body ?? {}) as Doc, in_.rev, `PUBLISH ${in_.id}`)
+  if (vaultStatus(in_).phase === "withdrawn") {
+    delete vaultRecord(in_.id).withdrawn
+    return { data: { serviceId: in_.status.providers.vault } }
+  }
   if (vaultStatus(in_).phase !== "ready") vaultRefuse("Vault registration or attachment was not confirmed; refresh before retrying")
   const serviceId = db.nextId("svc")
   db.services.push({ id: serviceId, name: `${in_.name} Vault`, type: "CLOUD", status: "PRIVATE", config: { provider: "vault", platformInstallationId: in_.id, attachToNewProjects: false } } as any)
   in_.status.providers.vault = serviceId
   in_.rev++
   return { data: { serviceId } }
+})
+on("POST /admin/platform/installations/:id/vault/withdraw", ({ params, opts }) => {
+  const in_ = find(params.id), r = vaultRecord(in_.id)
+  vaultWant((opts.body ?? {}) as Doc, in_.rev, `WITHDRAW VAULT ${in_.id}`)
+  if (!in_.status.providers.vault) vaultRefuse("This Vault is not published. A Remove takes it away without this step.")
+  Object.assign(r, { withdrawn: now(), snapshotUntil: Date.now() + 2 * STAGE_MS })
+  return { data: { running: true } }
+})
+on("GET /admin/platform/installations/:id/vault/voters", ({ params }) => {
+  const restarting = vaultRecord(find(params.id).id).restarting
+  return { data: { voters: ["", "-peer-1", "-peer-2"].map((peer, i) => ({ name: `bao-${params.id}${peer}-0`, machine: `pc-platform-system-${i + 1}`, host: `pve${i + 1}`, leader: i === 0, ready: !(restarting && i === 1), voter: true, healthy: !(restarting && i === 1) })) } }
+})
+on("POST /admin/platform/installations/:id/vault/voters/restart", ({ params }) => {
+  const in_ = find(params.id), r = vaultRecord(in_.id)
+  if (in_.spec.vault?.replicas !== 3) vaultRefuse("This Vault has one voter, and its restart stops the service. Delete its pod in a maintenance window, then Apply again.")
+  r.restarting = !r.restarting
+  return { data: r.restarting ? { phase: "restarting_voters", waiting: `The voter bao-${in_.id}-peer-1-0 restarts on the new chart.` } : { phase: "voters_current" } }
+})
+on("GET /admin/platform/installations/:id/vault/recovery", ({ params }) => {
+  const in_ = find(params.id), r = vaultRecord(in_.id), waiting: Doc = { target_ready: "The empty voter on the new disk passed its checks. Continue to restore the snapshot.", restore_posting: "The restore runs, or its process ended. Continue to look.", taking_backup: "Every project is settled. A snapshot of the restored Vault runs, or continue to start it." }
+  return { data: { phase: r.recovery ?? "", ...(r.recovery ? { caseId: VAULT_CASE, waiting: waiting[r.recovery] } : {}), rev: in_.rev, clusterId: "7f3c1a52-0000-4000-8000-000000000001",
+    snapshots: r.lastGood ? [{ takenAt: r.lastGood, bytes: 5 * 2 ** 20 }] : [], ...(r.recovery ? { selected: { takenAt: r.selected ?? r.lastGood, bytes: 5 * 2 ** 20 }, closedAt: r.closedAt ?? now() } : {}),
+    projects: ["prj-0001", "prj-0002"], review: r.review ?? [], ...(r.last ? { last: r.last } : {}) } }
+})
+on("POST /admin/platform/installations/:id/vault/recovery", ({ params, opts }) => {
+  const in_ = find(params.id), b = (opts.body ?? {}) as Doc, r = vaultRecord(in_.id)
+  strict(b, { rev: true, confirm: true, snapshot: true, kitChallenge: true, portalUntouched: true, journalUntouched: true })
+  vaultWant(b, in_.rev, `RESTORE VAULT ${in_.id} FROM ${b.snapshot}`)
+  if (in_.spec.vault.replicas === 3) vaultRefuse("This version restores a snapshot only for a Vault with one voter, and this one has three. Nothing was closed.")
+  if (b.kitChallenge !== "mock-challenge") vaultRefuse("kitChallenge is not the challenge inside the confirmed recovery kit. Open the kit with its private key and send that value.")
+  if (b.snapshot !== r.lastGood) vaultRefuse("There is no verified snapshot of that time. Read the recovery for the ones that can be restored.")
+  Object.assign(r, { recovery: "recovery_fenced", selected: b.snapshot, closedAt: now() })
+  return { data: { phase: r.recovery, caseId: VAULT_CASE } }
+})
+const vaultCase = (id: string, caseId: unknown) => {
+  const r = vaultRecord(find(id).id)
+  if (!r.recovery || caseId !== VAULT_CASE) vaultRefuse("This installation has no open recovery case with this ID.")
+  return r
+}
+const vaultReopen = (r: Doc, abandoned: boolean) => {
+  Object.assign(r, { last: { caseId: VAULT_CASE, snapshot: r.selected, closedAt: r.closedAt, openedAt: now(), abandoned }, ...(abandoned ? {} : { review: ["prj-0002"] }) })
+  delete r.recovery
+  return { data: { phase: "finished", caseId: VAULT_CASE } }
+}
+on("POST /admin/platform/installations/:id/vault/recovery/continue", ({ params, opts }) => {
+  const r = vaultCase(params.id, (opts.body as Doc)?.caseId)
+  // The answer, and the phase that the case has afterwards: the restore goes on in the background.
+  const next: Record<string, [string, string, string]> = {
+    recovery_fenced: ["recovery_fenced", "source_stopped", "Waiting for the old voter to stop."],
+    source_stopped: ["target_ready", "restore_posting", "The empty voter on the new disk passed its checks. The restore starts now and goes on in the background: continue again to see how it ended."],
+    restore_posting: ["taking_backup", "taking_backup", "Every project is settled. A snapshot of the restored Vault starts now and goes on in the background; Vault opens when it is verified."],
+  }
+  const step = next[r.recovery]
+  if (!step) return vaultReopen(r, false)
+  r.recovery = step[1]
+  return { data: { phase: step[0], caseId: VAULT_CASE, waiting: step[2] } }
+})
+on("POST /admin/platform/installations/:id/vault/recovery/abandon", ({ params, opts }) => {
+  const b = (opts.body ?? {}) as Doc, r = vaultCase(params.id, b.caseId)
+  if (b.confirm !== `ABANDON RECOVERY OF VAULT ${params.id}` || !b.portalUntouched || !b.journalUntouched) throw new ApiError(400, 400, "caseId, confirm, portalUntouched and journalUntouched are required")
+  if (r.recovery !== "recovery_fenced") vaultRefuse("The old voter is stopped already or does not run on its recorded disk, so this case cannot be abandoned. Continue the recovery.")
+  return vaultReopen(r, true)
 })
 on("POST /admin/platform/installations/:id/vault/attach", ({ params, opts }) => {
   const in_ = find(params.id), b = (opts.body ?? {}) as Doc, serviceId = in_.status.providers.vault

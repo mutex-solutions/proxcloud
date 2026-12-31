@@ -21,15 +21,24 @@ export type VaultSiteStatus = {
   metering?: boolean // false: this portal records no Vault usage, so no rate is charged
 }
 export type VaultProgress = { phase: string; waiting?: string }
+// platformlife.VaultVoter, as the cluster and the active voter say it now.
+export type VaultVoter = { name: string; machine?: string; host?: string; leader: boolean; ready: boolean; voter: boolean; healthy: boolean }
+// platformlife.VaultRecoveryView: what a recovery would restore, the open case and the last one. phase is empty without a case.
+export type VaultRecoveryView = {
+  phase: string; caseId?: string; waiting?: string; closedAt?: string
+  snapshots: { takenAt: string; bytes: number }[]; selected?: { takenAt: string; bytes: number }
+  projects: string[]; review: string[]
+  last?: { caseId: string; snapshot: string; closedAt: string; openedAt: string; abandoned: boolean }
+}
 
 export type VaultForm = {
-  host: string; address: string; portalSources: string; sizeGiB: string; snapshotBudgetGiB: string
+  replicas: "1" | "3"; host: string; address: string; portalSources: string; sizeGiB: string; snapshotBudgetGiB: string
   native: boolean; publicAddress: string; portalAddress: string; portalHost: string
   tlsMode: "" | "upload" | "acme-dns-cloudflare"; acmeEmail: string
   publicCertificateSecret: string; edgeClientTrustSecret: string; tlsSecret: string
 }
 export const emptyVaultForm: VaultForm = {
-  host: "", address: "", portalSources: "", sizeGiB: "16", snapshotBudgetGiB: "",
+  replicas: "1", host: "", address: "", portalSources: "", sizeGiB: "16", snapshotBudgetGiB: "",
   native: false, publicAddress: "", portalAddress: "", portalHost: "", tlsMode: "upload", acmeEmail: "",
   publicCertificateSecret: "", edgeClientTrustSecret: "", tlsSecret: "vault-edge-tls-1",
 }
@@ -41,7 +50,7 @@ const sources = (s: string) => s.split(/[\s,]+/).filter(Boolean).map((a) => (a.i
 
 export function vaultFormToSpec(f: VaultForm, id: string): VaultSpec {
   return {
-    enabled: true, host: f.host.trim().toLowerCase(), address: f.address.trim(), portalSources: sources(f.portalSources), replicas: 1,
+    enabled: true, host: f.host.trim().toLowerCase(), address: f.address.trim(), portalSources: sources(f.portalSources), replicas: Number(f.replicas),
     sizeGiB: Number(f.sizeGiB), snapshotBudgetGiB: Number(f.snapshotBudgetGiB),
     ...(f.native && f.tlsMode ? { tls: { mode: f.tlsMode, ...(f.tlsMode === "upload" ? {} : { acmeEmail: f.acmeEmail.trim() }) } } : {}),
     ...(f.native ? { native: {
@@ -67,6 +76,11 @@ export function vaultProblems(f: VaultForm, installation: Pick<Installation, "id
   const [first, last] = (spec.clusters[0]?.metallbRange ?? "").split("-").map(ip4)
   const inPool = (a: number) => a >= first && a <= last
   const taken = [spec.access?.argocd?.address, store?.gatewayIP, spec.registry?.address, spec.sandbox?.proxyAddress].filter(Boolean)
+  // vaultPlacement: the machines that the group always has must be on three hosts.
+  const system = spec.clusters[0]?.nodeGroups?.find((g) => g.name === "system"), always = (system?.autoscale?.enabled ? system.autoscale.min : system?.count) ?? 0
+  if (f.replicas === "3" && new Set((system?.nodes ?? []).slice(0, always).filter(Boolean)).size < 3) {
+    bad("vault-replicas", "Three voters need three machines in the group system, on three different Proxmox hosts, also as the autoscaler's minimum. Change the group in step 1 and apply first.")
+  }
   if (!HOST.test(s.host!) || [store?.host, spec.registry?.host].includes(s.host)) bad("vault-host", "A DNS name of its own, such as vault.example.org.")
   if (!inPool(ip4(s.address!)) || taken.includes(s.address)) bad("vault-address", "One free IPv4 address inside the load balancer range.")
   const fence = (store?.adminSources?.length ? store.adminSources : spec.seed.apiSources ?? []).map((c) => cidr4(c))
@@ -107,15 +121,23 @@ export function vaultMissing(installation: Installation, bom?: BOM): string[] {
 }
 
 // Phases that vault/continue goes on from, and the ones where the voter does not run yet.
-export const CONTINUE_PHASES = ["raft_claim_pending", "starting_voter", "verifying_voter", "removing_bootstrap", "running", "enrolling"]
+export const CONTINUE_PHASES = ["raft_claim_pending", "starting_voter", "verifying_voter", "removing_bootstrap", "joining_voters", "running", "enrolling"]
 const BEFORE_VOTER = ["not_prepared", "creating_namespace", "namespace_prepared", "creating_raft_claim", "raft_claim_pending", "starting_voter", "verifying_voter", "removing_bootstrap", "abandoning", "joining_voters"]
 export const voterRuns = (phase: string) => !BEFORE_VOTER.includes(phase)
 
 export const PHASE_LABEL: Record<string, string> = {
   not_prepared: "Not prepared", creating_namespace: "Namespace uncertain", namespace_prepared: "Namespace prepared", creating_raft_claim: "Disk claim uncertain",
   raft_claim_pending: "Disk claim prepared", starting_voter: "Starting the voter", verifying_voter: "Checking the voter", removing_bootstrap: "Restarting the voter",
-  running: "Voter runs", enrolling: "Enrolling the voter", joining_voters: "First of three voters runs", abandoning: "Being abandoned",
+  running: "Voter runs", enrolling: "Enrolling the voter", joining_voters: "Starting the other voters", abandoning: "Being abandoned",
   awaiting_custody: "Recovery kit needed", awaiting_custody_answer: "Recovery kit not confirmed", awaiting_snapshot: "First snapshot needed", backup_stale: "Backup is stale",
   ready: "Ready to publish", published: "Published", journal_pending: "Journal change open", continuity_unavailable: "Continuity storage unavailable",
-  maintenance_off: "Maintenance jobs off", recovery: "In recovery", record_inconsistent: "Record inconsistent",
+  maintenance_off: "Maintenance jobs off", recovery: "In recovery", record_inconsistent: "Record inconsistent", withdrawn: "Out of service",
+  restarting_voters: "Restarting the voters", voters_current: "Every voter is current",
+  // A recovery case.
+  recovery_fenced: "Vault is closed, the old voter still runs", source_stopped: "The old voter is stopped", target_claimed: "The new disk is claimed", starting_target: "Checking the empty voter on the new disk",
+  target_ready: "Ready to restore", restore_posting: "Restoring the snapshot", restore_stopped: "Nothing was sent", restore_uncertain: "The outcome of the restore is not known",
+  rebuild_grants: "Restored, starting the voter again", replay_journal: "Restored, starting the voter again", owner_review: "Restored, starting the voter again",
+  settling_projects: "Settling the access of each project", taking_backup: "Backing up the restored Vault", releasing: "Opening Vault", finished: "Finished",
 }
+
+export const voterHealth = (v: VaultVoter) => (!v.ready ? "its pod is not ready" : !v.voter ? "not counted as a voter yet" : v.healthy ? "caught up" : "not heard from lately or not caught up")
