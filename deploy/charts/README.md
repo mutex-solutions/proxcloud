@@ -234,6 +234,15 @@ Published charts:
   and function instances stay. From 0.2.7 and older the move also makes the changes of 0.3.0. The platform BOM pins 0.3.2 from
   0.20.0 on.
 
+  Sandbox chart 0.3.3 refuses tenant and build pods that tolerate the taint of the system nodes, and changes the runtime and proxy
+  images: the builds of `72e78fcc`, whose sources are those of `main` `09eaad6e`, by digest
+  (`proxcloud-sandbox-runtime:dev-72e78fc@sha256:377d0b0c…`, `proxcloud-sandbox-proxy:dev-72e78fc@sha256:19e8109f…`). A command run
+  with `EXEC` no longer sees the sandbox's access token and the cluster's address. The proxy answers `431` to request headers above
+  64 KiB and closes a connection that has had no request for two minutes. The move from 0.3.2 replaces the `node-setup` pods, one
+  sandbox machine at a time, and the replicas of sandbox-proxy, one at a time with the drain of 0.2.1; from 0.3.0 and 0.3.1 the
+  agent-sandbox controller too (`TestSandboxChartMoveFrom030`). No other pod restarts, and running sandboxes and function instances
+  stay. Not published yet; no platform BOM pins it.
+
   0.1.18 of `proxmox-kamaji-cluster` reads three optional keys of a node group: `pool` (its Proxmox pool instead of
   `proxmox.pool`), `addresses` (its own ranges: an `InClusterIPPool` `<release>-<group>` with the network's prefix and
   gateway, and `net0` on it with `defaultIPv4: false`) and `dnsServers` (on `net0`), each part of the group's machine
@@ -502,7 +511,7 @@ For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump 
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.8.2`, Kubernetes `0.3.5`, platform
 `0.1.11`, sandbox `0.3.3`, services gateway `0.5.5`, registry `0.3.1`, Vault `0.5.1` and Ironic `0.1.1`.
-Sandbox `0.3.3` refuses tenant and build pods that tolerate the taint of the system nodes. Ironic `0.1.1` no longer switches a machine back to its recorded power state. Registry `0.3.1` takes the front that tells a client when its pass has ended, and whose mirror
+Sandbox `0.3.3` refuses tenant and build pods that tolerate the taint of the system nodes, and has newer runtime and proxy images. Ironic `0.1.1` no longer switches a machine back to its recorded power state. Registry `0.3.1` takes the front that tells a client when its pass has ended, and whose mirror
 logs in again during a long copy. The gateway and registry can now use an existing cert-manager
 Issuer or ClusterIssuer. Services gateway `0.5.5` takes object names with a percent sign and limits the connections of one source address; `0.5.4` adds an opt-in tenant metering correlation header; `0.5.3` adds the gateway event ID and request start time to the tenant usage log; `0.5.2` takes HAProxy 3.2.31; `0.5.1` retries the reads of the AWS SDKs too, which `0.4.2` left out; `0.4.2` retries an unanswered
 object read once; `0.4.1` takes a newer build of the HAProxy image, the same HAProxy 3.2.29; `0.4.0` can serve
