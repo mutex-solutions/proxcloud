@@ -323,6 +323,7 @@ compose() {
   local drop=(-u COMPOSE_FILE -u COMPOSE_ENV_FILES -u ACME_CA_SERVER -u TEMPLATE_UPDATES_VM_ENABLED
     -u JOBS_SCHEDULER_ENABLED -u JOBS_MAINTENANCE_ENABLED -u PLATFORM_ENABLED -u CLUSTER_GATEWAY_ADDRESS -u ACME_DNS_DISABLE_ANS_CHECKS
     -u CERTIFICATES_LETSENCRYPT -u CERTIFICATES_TEST_DIRECTORY -u MIGRATION_ISO_DIR \
+    -u VAULT_CONTINUITY_DIR -u VAULT_CONTINUITY_DOMAIN -u VAULT_NATIVE_ADDRESS -u VAULT_NATIVE_TLS_DIR \
     -u ACME_DNS_DELAY_BEFORE_CHECKS -u UPDATE_CHECK -u TEMPLATE_UPDATES_CATALOG -u TEMPLATE_UPDATES_CATALOG_DIGEST -u TEMPLATE_UPDATES_CATALOG_REGISTRY) key
   while IFS= read -r key; do
     drop+=(-u "$key")
@@ -672,6 +673,8 @@ cmd_install() {
       check_own_address "$CLUSTER_GATEWAY"
     fi
   fi
+  value="$(env_get VAULT_NATIVE_ADDRESS)" # written by hand (compose.vault-native.yaml)
+  [ -z "$value" ] || is_ipv4 "$value" || die "invalid VAULT_NATIVE_ADDRESS '$value' in .env (a private IPv4 address of this host, for example 10.20.0.5)"
   if [ -n "$previous_gateway" ] && [ "$CLUSTER_GATEWAY" != "$previous_gateway" ]; then
     warn "the clusters made so far keep calling https://$previous_gateway:8444, where nothing answers after this run: their volumes stay mounted, but attach, detach and delete stop${CLUSTER_GATEWAY:+ until the gateway Secret of each cluster names the new address} (docs/managed-k8s.md, \"When the gateway's address changes\")"
   fi
@@ -898,21 +901,78 @@ warn_running_builds() {
   warn "the API stops after the backup and the image download. A server that is being created then is interrupted: the new release takes it up again, unless it was on its last try. A server rebuild, an image or a load balancer that is being made holds the stop for up to 16 minutes, and the portal is away until then. Servers being created at this moment: $count; the others are not counted. To let running work finish, press Ctrl-C now and upgrade later"
 }
 
+# v0.20.0 is the first portal release that enforces the Vault access gate. A dev build is allowed, as for the cluster
+# gateway; cmd_upgrade warns, because its tag does not tell how old it is.
+has_vault_portal_gate() { # VERSION
+  is_dev_version "$1" || [ "$(printf '%s\n' v0.20.0 "${1%%-*}" | sort -V | head -n 1)" = v0.20.0 ]
+}
+
+check_no_recorded_vault() {
+  local recorded
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "+ check PostgreSQL for recorded Vault state (not checked in a dry run)"
+    return 0
+  fi
+  # Match platformlife.Installation.vaultRecorded, and also protect seal-only,
+  # job and namespace records. Older sites may not have any of these tables.
+  # Only a boolean leaves PostgreSQL; the queries never return a document.
+  recorded="$(compose exec -T postgres psql -XqAt -v ON_ERROR_STOP=1 -U proxcloud -d proxcloud 2>/dev/null <<'SQL'
+SET statement_timeout = '10s';
+SELECT 'SELECT EXISTS (' || string_agg(query, ' UNION ALL ') || ')'
+FROM (VALUES
+  ('SELECT 1 WHERE false', true),
+  ($q$SELECT 1 FROM public."platformInstallation" WHERE
+    doc #>> '{status,vault}' IS NOT NULL OR COALESCE(doc #>> '{status,providers,vault}', '') <> '' OR
+    doc @? '$.status.components[*] ? (@.name == "vault")' OR
+    doc @? '$.status.volumes[*] ? (@.component == "vault" || @.pvc starts with "vault/")'$q$,
+    to_regclass('public."platformInstallation"') IS NOT NULL),
+  ($q$SELECT 1 FROM public."platformSecret" WHERE doc ->> 'vault' IS NOT NULL$q$,
+    to_regclass('public."platformSecret"') IS NOT NULL),
+  ('SELECT 1 FROM public."platformVaultJobs"', to_regclass('public."platformVaultJobs"') IS NOT NULL),
+  ('SELECT 1 FROM public.vault_bindings', to_regclass('public.vault_bindings') IS NOT NULL)
+) AS sources(query, present) WHERE present
+\gexec
+SQL
+)" || recorded=unknown
+  case "$recorded" in
+    f) return 0 ;;
+    t) warn "Vault is recorded: the portal must keep its access gate, which needs v0.20.0 or later" ;;
+    *) warn "could not verify Vault state in PostgreSQL: start the database, or use v0.20.0 or later" ;;
+  esac
+  return 1
+}
+
 cmd_upgrade() {
-  local version=${1:-}
+  local version=${1:-} current check_vault=false
   [ -n "$version" ] || die "usage: proxcloud-up.sh upgrade <version>"
   is_version "$version" || die "invalid version '$version' $BAD_VERSION"
   warn_dev_version "$version"
   load_env
+  current="$(env_get PROXCLOUD_VERSION)"
   [ "$(env_get JOBS_SCHEDULER_ENABLED)" != true ] || check_scheduler_release "$version"
   [ "$(env_get PLATFORM_ENABLED)" != true ] || check_managed_release "$version"
+  if ! has_vault_portal_gate "$version"; then
+    check_vault=true
+    check_no_recorded_vault || die "$version is older: leaving the current API in place"
+  elif is_dev_version "$version" && [ "$version" != "$current" ]; then
+    check_no_recorded_vault \
+      || warn "$version has no release number, so this script cannot tell that it has the access gate: use only a build of main made for v0.20.0 or later"
+  fi
   # Before the backup, which then holds a CA made now (the first upgrade of an internal site to this script).
   [ "$TLS_MODE" != internal ] || internal_tls
-  echo "Upgrading $(env_get PROXCLOUD_VERSION) -> $version (read the release notes first)."
+  echo "Upgrading $current -> $version (read the release notes first)."
   warn_running_builds
   cmd_backup
   # Pull before .env changes, so a release that cannot be pulled leaves the running install as it is.
   PULL_VERSION="$version" dc pull
+  if [ "$check_vault" = true ] && has_vault_portal_gate "$current"; then
+    # No API writer may record Vault between the final check and replacement.
+    dc stop api
+    if ! check_no_recorded_vault; then
+      dc start api || die "could not restart the current API; run 'docker compose start api'"
+      die "leaving the current API in place"
+    fi
+  fi
   env_set PROXCLOUD_VERSION "$version"
   keep_do_not_track
   bring_up

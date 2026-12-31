@@ -1,0 +1,17 @@
+# Optional private mTLS listener for enrolled Vault edges, never routed by Traefik.
+services:
+  api:
+    environment:
+      PROXCLOUD_VAULT_NATIVE_ADDR: ":9446"
+      PROXCLOUD_VAULT_NATIVE_TLS_CERT: /etc/proxcloud/vault-native/tls.crt
+      PROXCLOUD_VAULT_NATIVE_TLS_KEY: /etc/proxcloud/vault-native/tls.key
+      PROXCLOUD_VAULT_NATIVE_CLIENT_CA_FILE: /etc/proxcloud/vault-native/edge-client-ca.crt
+    ports:
+      - "${VAULT_NATIVE_ADDRESS:?set a private address on the portal host}:9446:9446"
+    volumes:
+      - type: bind
+        source: ${VAULT_NATIVE_TLS_DIR:?set the dedicated host TLS directory}
+        target: /etc/proxcloud/vault-native
+        read_only: true
+        bind:
+          create_host_path: false

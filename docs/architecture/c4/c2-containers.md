@@ -304,9 +304,11 @@ flowchart LR
 
 The one-host Compose install (`deploy/compose`) runs the same released API and console
 images on a single Docker host behind Traefik, with Keycloak and PostgreSQL next to them.
-It carries the portal only: no management cluster, no ArgoCD and no managed services.
+It carries the portal only: managed workloads and ArgoCD run on a separate cluster.
 Its Keycloak realm files are generated from the chart's realm templates and a test keeps
-them equal.
+them equal. Vault can use a dedicated local continuity disk and a separate private mTLS
+listener on port 9446, outside Traefik. The Kubernetes portal can mount the same kind of
+continuity disk on a single pinned API replica.
 
 `vm-export-tools.yml` builds the image the VM export containers run from
 (`images/vm_export/tools/Containerfile`) and pushes it to GHCR under one tag it never replaces,

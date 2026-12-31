@@ -180,6 +180,13 @@ case "$*" in
   "ps -a --filter"*) [ -z "${FAKE_OTHER_DIR-}" ] || echo "$FAKE_OTHER_DIR" ;;
   "volume inspect"*) [ -n "${FAKE_VOLUME-}" ] ;;
   *" exec -T postgres pg_dumpall "*) echo "fake: dump" >&2 ;;
+  *" exec -T postgres psql -XqAt "*)
+    cat >/dev/null
+    case "${FAKE_VAULT-f}" in
+      offline) echo "unexpected database diagnostic" >&2; exit 1 ;;
+      racing) if grep -q ' stop api$' "$FAKE_LOG"; then echo t; else echo f; fi ;;
+      *) echo "${FAKE_VAULT-f}" ;;
+    esac ;;
   *" exec -T postgres psql "*) [ -n "${FAKE_BUILDS-0}" ] && echo "${FAKE_BUILDS-0}" ;;
   *" ps -q"*|*" ps -aq "*) echo c0ffee ;;
   inspect*Health*) echo healthy ;;
@@ -828,6 +835,46 @@ class ScriptDryRunTests(unittest.TestCase):
                                 env={k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "PROXCLOUD_"))})
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
+
+    def test_vault_mount_and_native_listener_are_independent_opt_ins(self):
+        install = Install(self)
+        self.assertEqual(install.install(*BASE, "--tls", "internal").returncode, 0)
+        install.adopt()
+        env = install.dir / ".env"
+        base = env.read_text()
+        for native in (False, True):
+            with self.subTest(native=native):
+                files = "compose.yaml:compose.vault.yaml" + (":compose.vault-native.yaml" if native else "")
+                env.write_text(base.replace("COMPOSE_FILE=compose.yaml\n", f"COMPOSE_FILE={files}\n") +
+                               f"VAULT_CONTINUITY_DIR=/mnt/witness\nVAULT_CONTINUITY_DOMAIN={'a' * 64}\n" +
+                               ("VAULT_NATIVE_ADDRESS=192.0.2.7\nVAULT_NATIVE_TLS_DIR=/mnt/vault-tls\n" if native else ""))
+                result = install.run("install", "--dry-run", "--operator-email", "ops@example.com")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(read_env(install.dir)["COMPOSE_FILE"], files)
+                model = self.compose_model(install, "internal")
+                if model is None:
+                    continue
+                api = model["services"]["api"]
+                mounts = {v["target"]: v for v in api["volumes"]}
+                root = api["environment"]["PROXCLOUD_VAULT_CONTINUITY_DIR"]
+                self.assertEqual(api["environment"]["PROXCLOUD_VAULT_CONTINUITY_DOMAIN"], "a" * 64)
+                witness = mounts[root]
+                self.assertEqual((witness["type"], witness["source"], witness["bind"].get("create_host_path", False)),
+                                 ("bind", "/mnt/witness", False))
+                if native:
+                    port, = api["ports"]
+                    self.assertEqual((port["host_ip"], str(port["published"]), port["target"]), ("192.0.2.7", "9446", 9446))
+                    self.assertEqual(api["environment"]["PROXCLOUD_VAULT_NATIVE_ADDR"], ":9446")
+                    tls = mounts["/etc/proxcloud/vault-native"]
+                    self.assertEqual((tls["source"], tls["read_only"], tls["bind"].get("create_host_path", False)),
+                                     ("/mnt/vault-tls", True, False))
+                    self.assertEqual(api["labels"]["traefik.http.services.api.loadbalancer.server.port"], "8080")
+                else:
+                    self.assertFalse(api.get("ports"))
+        env.write_text(env.read_text().replace("VAULT_NATIVE_ADDRESS=192.0.2.7", "VAULT_NATIVE_ADDRESS=0.0.0.0"))
+        refused = install.run("install", "--dry-run", "--operator-email", "ops@example.com")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("invalid VAULT_NATIVE_ADDRESS '0.0.0.0'", refused.stderr)
 
     def check_compose_model(self, install, mode, values):
         model = self.compose_model(install, mode)
@@ -1655,6 +1702,46 @@ class ScriptRealRunTests(unittest.TestCase):
                 self.assertIn("UPDATE durable_job j SET state='running'", store)
                 [asked] = [c for c in calls if " exec -T postgres psql " in c]
                 self.assertTrue(asked.endswith("SELECT count(*) FROM durable_job WHERE kind = '%s' AND state = 'running'" % kind), asked)
+
+    def test_a_vault_downgrade_is_refused_before_replacing_the_api(self):
+        install = self.installed()
+        # The guard depends on recorded state, not the managed-services flag or overlay.
+        self.assertEqual(install.real("upgrade", "v0.20.0-rc.1").returncode, 0)
+        original = read_env(install.dir, ".env")
+        for target, state, message in (("v0.19.9", "t", "Vault is recorded"),
+                                       ("v0.19.9", "offline", "could not verify Vault state")):
+            with self.subTest(target=target, state=state):
+                install.log.unlink()
+                refused = install.real("upgrade", target, env={"FAKE_VAULT": state})
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(message, refused.stderr)
+                self.assertNotIn("unexpected database diagnostic", refused.stderr)
+                self.assertEqual(read_env(install.dir, ".env"), original)
+                self.assertFalse(any(" pg_dumpall " in c or c.endswith((" pull", " stop api")) or " up -d " in c
+                                     for c in install.calls()))
+        install.log.unlink()
+        refused = install.real("upgrade", "v0.19.9", env={"FAKE_VAULT": "racing"})
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("Vault is recorded", refused.stderr)
+        self.assertEqual(read_env(install.dir, ".env"), original)
+        self.assertTrue(install.calls()[-1].endswith(" start api"))
+        self.assertFalse(any(" up -d " in c for c in install.calls()))
+        # No records: older releases still work. Known-compatible upgrades are not refused.
+        self.assertEqual(install.real("upgrade", "v0.19.9").returncode, 0)
+        self.assertEqual(install.real("upgrade", "v0.20.1", env={"FAKE_VAULT": "t"}).returncode, 0)
+
+    def test_a_vault_site_moves_between_dev_builds_with_a_warning(self):
+        install = self.installed()
+        said = "cannot tell that it has the access gate"
+        for target, state, warned in (("dev-0123456", "f", False), ("dev-89abcde", "t", True),
+                                      ("dev-89abcde", "t", False), ("dev-0123456", "offline", True)):
+            with self.subTest(target=target, state=state):
+                result = install.real("upgrade", target, env={"FAKE_VAULT": state})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(said in result.stderr, warned, result.stderr)
+                self.assertEqual(read_env(install.dir, ".env")["PROXCLOUD_VERSION"], target)
+        # A numbered release without the gate stays refused from a dev build.
+        self.assertNotEqual(install.real("upgrade", "v0.19.9", env={"FAKE_VAULT": "t"}).returncode, 0)
 
     def test_the_shell_environment_does_not_reach_compose(self):
         install = self.installed()

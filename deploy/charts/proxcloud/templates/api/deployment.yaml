@@ -1,6 +1,23 @@
 {{- $iso := .Values.api.isoStaging | default dict -}}
 {{- $native := .Values.api.vaultNative | default dict -}}
 {{- $isoClaim := $iso.existingClaim | default "" -}}
+{{- $continuity := .Values.api.vaultContinuity | default dict -}}
+{{- $continuityPath := $continuity.hostPath | default "" -}}
+{{- $continuityDomain := $continuity.domain | default "" -}}
+{{- $continuityMount := "/var/lib/proxcloud/vault-continuity" -}}
+{{- if or $continuityPath $continuityDomain -}}
+{{- if or (not (hasPrefix "/" $continuityPath)) (eq $continuityPath "/") (ne (clean $continuityPath) $continuityPath) (not (regexMatch "^[0-9a-f]{64}$" $continuityDomain)) -}}
+{{- fail "api.vaultContinuity requires an absolute host mount path and a 64-character lowercase hex domain ID" -}}
+{{- end -}}
+{{- if or (ne (int .Values.api.replicas) 1) (not (index (.Values.api.nodeSelector | default dict) "kubernetes.io/hostname")) -}}
+{{- fail "api.vaultContinuity requires one API replica and api.nodeSelector pinned to the disk's kubernetes.io/hostname" -}}
+{{- end -}}
+{{- $tag := .Values.api.image.tag | default .Chart.AppVersion | toString -}}
+{{- if and (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-|$)" $tag) (semverCompare "<0.20.0-0" $tag) -}}
+{{- fail "api.vaultContinuity requires an API image of v0.20.0 or later (api.image.tag, else the appVersion of the chart): older releases have no Vault access gate" -}}
+{{- end -}}
+{{- range .Values.api.extraEnv }}{{ if hasPrefix "PROXCLOUD_VAULT_CONTINUITY_" .name }}{{ fail "Vault continuity env is chart-managed; remove extraEnv override" }}{{ end }}{{ end -}}
+{{- end -}}
 {{- if and $isoClaim (gt (int .Values.api.replicas) 1) (not $iso.shared) -}}
 {{- fail "api.isoStaging with multiple API replicas requires a shared RWX PVC and api.isoStaging.shared=true" -}}
 {{- end -}}
@@ -47,6 +64,35 @@ spec:
         {{- if $native.enabled }}
         fsGroup: 10001
         {{- end }}
+      {{- if $continuityPath }}
+      initContainers:
+        - name: vault-continuity-permissions
+          image: "{{ .Values.api.image.repository }}:{{ .Values.api.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.api.image.pullPolicy }}
+          securityContext:
+            runAsNonRoot: false
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              add: [CHOWN, DAC_OVERRIDE, FOWNER]
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              marker=./proxcloud-vault-continuity-v1
+              if ! [ -f "$marker" ] || [ -L "$marker" ] || [ "$(cat "$marker")" != "$PROXCLOUD_VAULT_CONTINUITY_DOMAIN" ]; then
+                echo 'Vault continuity marker missing or does not match the recorded domain; leaving the mount unchanged' >&2
+                exit 0
+              fi
+              chmod u=rwx,go=,a-st .
+              chown 10001:10001 .
+          workingDir: {{ $continuityMount }}
+          env:
+            - {name: PROXCLOUD_VAULT_CONTINUITY_DOMAIN, value: {{ $continuityDomain | quote }}}
+          volumeMounts:
+            - {name: vault-continuity, mountPath: {{ $continuityMount }}}
+      {{- end }}
       containers:
         - name: api
           image: "{{ .Values.api.image.repository }}:{{ .Values.api.image.tag | default .Chart.AppVersion }}"
@@ -66,6 +112,10 @@ spec:
               containerPort: {{ .Values.api.csiGateway.port }}
             {{- end }}
           env:
+            {{- if $continuityPath }}
+            - {name: PROXCLOUD_VAULT_CONTINUITY_DIR, value: {{ $continuityMount }}}
+            - {name: PROXCLOUD_VAULT_CONTINUITY_DOMAIN, value: {{ $continuityDomain | quote }}}
+            {{- end }}
             {{- if $native.enabled }}
             - {name: PROXCLOUD_VAULT_NATIVE_ADDR, value: ":9446"}
             - {name: PROXCLOUD_VAULT_NATIVE_TLS_CERT, value: /etc/proxcloud/vault-native/tls.crt}
@@ -281,8 +331,11 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- if or .Values.api.applicationYml .Values.api.extraVolumeMounts .Values.api.csiGateway.enabled $isoClaim $native.enabled }}
+          {{- if or .Values.api.applicationYml .Values.api.extraVolumeMounts .Values.api.csiGateway.enabled $isoClaim $native.enabled $continuityPath }}
           volumeMounts:
+            {{- if $continuityPath }}
+            - {name: vault-continuity, mountPath: {{ $continuityMount }}}
+            {{- end }}
             {{- if $native.enabled }}
             - {name: vault-native-tls, mountPath: /etc/proxcloud/vault-native, readOnly: true}
             {{- end }}
@@ -306,8 +359,15 @@ spec:
             {{- toYaml . | nindent 12 }}
             {{- end }}
           {{- end }}
-      {{- if or .Values.api.applicationYml .Values.api.extraVolumes .Values.api.csiGateway.enabled $isoClaim $native.enabled }}
+      {{- if or .Values.api.applicationYml .Values.api.extraVolumes .Values.api.csiGateway.enabled $isoClaim $native.enabled $continuityPath }}
       volumes:
+        {{- if $continuityPath }}
+        # hostPath preserves the witness's file modes even when native TLS sets fsGroup.
+        - name: vault-continuity
+          hostPath:
+            path: {{ $continuityPath | quote }}
+            type: Directory
+        {{- end }}
         {{- if $native.enabled }}
         - name: vault-native-tls
           secret:

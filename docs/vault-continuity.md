@@ -29,15 +29,35 @@ path using `PROXCLOUD_VAULT_CONTINUITY_DOMAIN` and
 `PROXCLOUD_VAULT_CONTINUITY_DIR`. Do not back up or restore this mount as part of
 either rollback set. If the mount or marker is missing, **do not recreate it**.
 
-On Kubernetes, use `api.extraEnv`, `api.extraVolumes` and
-`api.extraVolumeMounts` to mount the dedicated disk at the configured path.
-Use a `hostPath` on the correct node or a local volume that preserves UID
-`10001`, directory mode `0700` (no setgid), and file mode `0600`. The chart
-sets `fsGroup: 10001` when the native listener is enabled. A driver that
-changes the directory or file permissions will prevent admission. Pin the pod
-to the node with the independent disk. During a rolling update the replacement
-API retries the serving lock every ten seconds until the previous process
-exits. It cannot serve Vault until it holds that lock.
+On Kubernetes, configure the portal chart with a single API replica pinned
+by `api.nodeSelector["kubernetes.io/hostname"]` to the node with the independent
+disk. Set `api.vaultContinuity.hostPath` to its existing mount point and
+`api.vaultContinuity.domain` to the independently recorded ID. The chart uses
+a `hostPath` to preserve the marker and lock modes even with native TLS
+`fsGroup` enabled. Its init container fixes the mount root to `10001:10001`
+and `0700` only if the existing marker matches. It never creates or changes
+files on that disk. If the API logs that continuity storage is unavailable,
+read the log of the init container `vault-continuity-permissions` first: it
+says when the marker is missing or does not match. Pod admission must allow
+that host mount and the permissions init container. During a rolling update the replacement API
+retries the serving lock every ten seconds until the previous process exits.
+It cannot serve Vault until it holds that lock.
+
+On Docker Compose, set `VAULT_CONTINUITY_DIR` to the exact host mount point
+and `VAULT_CONTINUITY_DOMAIN` to the independently recorded ID in `.env`.
+Append `:compose.vault.yaml` to its existing `COMPOSE_FILE` value, then rerun
+`./proxcloud-up.sh install`. Set the mount and file owners and modes on the
+host before restarting the API. Compose does not create a missing bind source.
+See the [Compose guide](../deploy/compose/README.md#managed-vault) for the
+optional native listener.
+
+On both, the API sees `/var/lib/proxcloud/vault-continuity`. Enable managed
+services and use an API image that supports Vault. Do not downgrade a portal
+with recorded Vault state to a release without its access gate. On Kubernetes,
+this includes changing `api.image.tag`, running `helm rollback`, or rerunning
+an older installer. With `api.vaultContinuity` set, the chart refuses an
+API image of a release below v0.20.0 (`api.image.tag`, else the chart's
+`appVersion`); it cannot check a `helm rollback` or a `dev-<sha>` tag.
 
 ## First enrollment only
 
@@ -69,9 +89,8 @@ of the host's disk from the independent one. The program and the API run as
 user 10001 of the image, which must own the mount. Where the API already has
 the filesystem mounted, run the same program in its container instead:
 `kubectl -n proxcloud exec deploy/proxcloud-api -c api -- vault-continuity ...`,
-or `docker compose exec api vault-continuity ...`. The chart mounts it with
-`api.extraVolumes` and `api.extraVolumeMounts` and takes the two variables in
-`api.extraEnv`.
+or `docker compose exec api vault-continuity ...`, with
+`-dir /var/lib/proxcloud/vault-continuity`.
 
 This prepares one scope. It does not initialize the voter, issue credentials,
 create a journal or expose a provider. Never repeat it to repair lost or

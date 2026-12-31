@@ -73,6 +73,33 @@ class PortalVaultNative(unittest.TestCase):
                          [{"from":[{"ipBlock":{"cidr":"192.0.2.42/32"}}],"ports":[{"port":9446,"protocol":"TCP"}]}])
         self.assertFalse(any(k in ("Certificate","Secret") for k, _ in on))
 
+    def test_independent_continuity_mount_with_native_tls(self):
+        name = "fix-proxcloud-api"
+        off = self.render()["Deployment", name]["spec"]["template"]["spec"]
+        self.assertNotIn("vault-continuity", str(off))
+        root = "/var/lib/proxcloud/vault-continuity"
+        path, domain = "/mnt/witness", "a" * 64
+        opts = {"vaultContinuity": {"hostPath": path, "domain": domain},
+                "nodeSelector": {"kubernetes.io/hostname": "portal-node"}, "image": {"tag": "v0.20.0"}}
+        pod = self.render(NATIVE, **opts)["Deployment", name]["spec"]["template"]["spec"]
+        init, = pod["initContainers"]
+        app, = pod["containers"]
+        mount = {"name": "vault-continuity", "mountPath": root}
+        self.assertEqual(init["volumeMounts"], [mount])
+        self.assertIn(mount, app["volumeMounts"])
+        self.assertIn({"name": "vault-continuity", "hostPath": {"path": path, "type": "Directory"}}, pod["volumes"])
+        self.assertEqual(init["securityContext"]["runAsUser"], 0)
+        self.assertEqual(pod["securityContext"]["runAsUser"], 10001)
+        self.assertEqual({e["name"]: e["value"] for e in app["env"] if "VAULT_CONTINUITY" in e["name"]},
+                         {"PROXCLOUD_VAULT_CONTINUITY_DIR": root, "PROXCLOUD_VAULT_CONTINUITY_DOMAIN": domain})
+        for tag in ("v0.20.0-rc.1", "v0.21.3", "dev-0123456"):
+            self.render(**(opts | {"image": {"tag": tag}}))
+        for invalid in ({"replicas": 2}, {"nodeSelector": {}}, {"image": {"tag": "v0.19.9"}}, {"image": {"tag": "0.19.0-rc.1"}},
+                        {"extraEnv": [{"name": "PROXCLOUD_VAULT_CONTINUITY_DIR", "value": "/mnt/other"}]},
+                        {"vaultContinuity": {"hostPath": path}}, {"vaultContinuity": {"hostPath": "/", "domain": domain}}):
+            with self.subTest(invalid=invalid):
+                self.render(error=True, **(opts | invalid))
+
     def test_private_load_balancer(self):
         vip = "192.0.2.80"
         docs = self.render(NATIVE | {"loadBalancerIP": vip})

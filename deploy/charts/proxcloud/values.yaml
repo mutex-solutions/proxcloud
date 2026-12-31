@@ -216,6 +216,14 @@ api:
     type: ClusterIP
     port: 8080
 
+  # Optional independent local ext4/XFS mount for one serving API replica.
+  # Pin api.nodeSelector.kubernetes\.io/hostname to the node holding the disk.
+  # The mount and its marker and lock files must already exist (docs/vault-continuity.md), both files owned by
+  # uid 10001 with mode 0600: the init step repairs the owner and mode of the mount root only.
+  vaultContinuity:
+    hostPath: ""
+    domain: "" # independently recorded 64-character lowercase hex domain ID
+
   # Dedicated portal mTLS listener for enrolled workload Vault edges. Never
   # part of the API Ingress, HTTPRoute, CSI gateway or management Service.
   # A pre-existing Secret only: tls.crt, tls.key, edge-client-ca.crt.

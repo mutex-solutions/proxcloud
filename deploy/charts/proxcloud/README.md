@@ -26,6 +26,13 @@ acceptance have not been performed for this release. Use the source-build path
 below or explicitly pin a compatible verified set of images; do not treat a
 successful render/CI run as production acceptance.
 
+### Optional Vault continuity disk
+
+Use `api.vaultContinuity.hostPath` and `api.vaultContinuity.domain` to attach an
+independent local filesystem to a single API replica. Follow the
+[continuity setup and upgrade precautions](../../../docs/vault-continuity.md#independent-online-anchor)
+before enabling Vault.
+
 ### Optional private listener for enrolled Vault edges
 
 `api.vaultNative.enabled` is off by default. On a site already running

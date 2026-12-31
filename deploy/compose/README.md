@@ -490,7 +490,33 @@ restored database before the last `install`
 `proxcloud` and databases `keycloak` and `proxcloud` "already exist" (the empty database starts
 with them). Any other error is a real one.
 
+### Managed Vault
+
+For a portal running managed services on a Vault-capable image, configure the independent disk
+with [Vault continuity](../../docs/vault-continuity.md#independent-online-anchor). The continuity
+overlay does not open a network listener.
+
+If you use enrolled native Vault edges, also append `:compose.vault-native.yaml` to the existing
+`COMPOSE_FILE` in `.env`. Set `VAULT_NATIVE_ADDRESS` to the portal host's privately routed IPv4
+address that the edges reach. Set `VAULT_NATIVE_TLS_DIR` to the absolute path of a dedicated
+host directory containing `tls.crt` (the portal server chain for the edge's pinned `portalHost`),
+`tls.key` (matching key), and `edge-client-ca.crt` (dedicated CA for edge client certificates).
+Make the directory and files readable by API UID 10001 without granting other users access to the
+key. Do not put PEM values in `.env` or reuse the web or cluster gateway certificates.
+
+Before rerunning `./proxcloud-up.sh install`, restrict TCP 9446 to the actual edge egress addresses
+using an upstream firewall or Docker's forwarding firewall, not only the host input chain. Never
+use a wildcard or public address. Docker publishes 9446 on the configured address; Traefik does not
+route it. It requires mutual TLS and enrolled edge identity. Restart the API upon TLS file rotation.
+
 ### Upgrade
+
+**If Vault is recorded, keep the Vault access gate when changing portal images.** Use a
+compatible release (v0.20.0 or later). The current `upgrade` script checks PostgreSQL before
+replacing the API with an older release, and refuses if Vault is recorded or its state cannot be
+verified. A `dev-<sha>` build has no release number to compare: the script goes on with a warning,
+so choose only a build of main made for v0.20.0 or later. `--dry-run` does not query PostgreSQL.
+Do not use older checkouts or edit `PROXCLOUD_VERSION` to bypass the guard.
 
 Read the release notes, update this checkout to the release (`git fetch --tags && git checkout
 vX.Y.Z`), then:
@@ -521,7 +547,11 @@ shows `ERROR`.
 moment. One that starts later is interrupted too, and it cannot count a rebuild, an image or a load balancer that
 is being made. It does not ask or wait: Ctrl-C during the backup or the pull leaves the running release as it is.
 
-To go back to the previous release, restore the backup the upgrade took, with its own `.env`:
+To go back to the previous release, first verify that it is compatible with every recorded Vault
+installation. A portal database backup alone cannot roll back Vault; follow the
+[Vault recovery procedure](../../docs/vault-continuity.md#starting-a-recovery-case) if Vault data or
+access state needs to be recovered. For a portal without Vault, restore the backup the upgrade took,
+with its own `.env`:
 
 1. Check out the previous release (`git checkout <previous version>`): `compose.yaml` belongs to it.
 2. Copy `backups/env-<UTC time>` of that backup over `.env`. It still names the previous release;
@@ -613,7 +643,9 @@ Written by the script; change them by re-running `install` with flags.
 | `CERTIFICATES_TEST_DIRECTORY` | Optional, written by hand: the directory of a test authority beside it, for example `https://acme-staging-v02.api.letsencrypt.org/directory`. No client trusts its certificates |
 | `CLUSTER_GATEWAY_ADDRESS` | The address of the gateway listener (`--cluster-gateway`); absent when it is off |
 | `MIGRATION_ISO_DIR` | Host directory for verifying the repair CD (`--migration-iso-dir`); absent when not mounted |
-| `COMPOSE_FILE` | `compose.yaml`, plus `compose.cluster-gateway.yaml` for the gateway and `compose.migration-iso.yaml` for the repair CD directory when enabled. Files of your own that you add here are kept |
+| `VAULT_CONTINUITY_DIR`, `VAULT_CONTINUITY_DOMAIN` | Existing independent disk mount and its recorded domain ID for `compose.vault.yaml` |
+| `VAULT_NATIVE_ADDRESS`, `VAULT_NATIVE_TLS_DIR` | Private listener address and TLS bind directory for `compose.vault-native.yaml` |
+| `COMPOSE_FILE` | `compose.yaml`, plus enabled overlays for the cluster gateway, repair CD and [Vault](#managed-vault). Files of your own that you add here are kept |
 | `PORTAL_CERT_SHA256` | TLS mode `internal`: the fingerprint of Traefik's certificate. Derived; a new value recreates Traefik |
 | `PG_PASSWORD`, `KEYCLOAK_DB_PASSWORD`, `KC_ADMIN_PASSWORD`, `SSO_CLIENT_SECRET`, `ENCRYPTION_KEY` | Generated secrets. The two database passwords only take effect when the database is first created |
 

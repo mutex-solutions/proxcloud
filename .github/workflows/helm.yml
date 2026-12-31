@@ -177,6 +177,7 @@ jobs:
           set -euo pipefail
           python3 -m venv /tmp/gwv && /tmp/gwv/bin/pip install -q pyyaml jinja2 boto3==1.45.6
           /tmp/gwv/bin/python -B "$CHART_DIR/tests/test_render.py" -v
+          /tmp/gwv/bin/python -B "$CHART_DIR/tests/test_vault_native.py" -v
           /tmp/gwv/bin/python -B "$GATEWAY_CHART_DIR/tests/test_render.py" -v
 
       # The rendered config on the chart's HAProxy image in front of the BOM's RustFS image, both pulled by digest

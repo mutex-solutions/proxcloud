@@ -1,0 +1,12 @@
+# Vault continuity on an existing independent ext4/XFS mount (see docs/vault-continuity.md).
+services:
+  api:
+    environment:
+      PROXCLOUD_VAULT_CONTINUITY_DIR: /var/lib/proxcloud/vault-continuity
+      PROXCLOUD_VAULT_CONTINUITY_DOMAIN: ${VAULT_CONTINUITY_DOMAIN:?set the independently recorded Vault domain ID}
+    volumes:
+      - type: bind
+        source: ${VAULT_CONTINUITY_DIR:?set the host mount point of the independent Vault disk}
+        target: /var/lib/proxcloud/vault-continuity
+        bind:
+          create_host_path: false
