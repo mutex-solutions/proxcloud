@@ -65,7 +65,7 @@ func TestVaultAppSessionCurrentGrant(t *testing.T) {
 	p := &Project{ID: vaultProjectID}
 	l := vaultLogin{ID: vaultRandomID(), Scope: row, Epoch: appEpoch(p), Item: q.Secrets["orders/db"].ID, Path: "orders/db", Name: "orders", Creator: "actor", Credential: vaultRandomID(), State: loginActive, Role: "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa", Accessor: "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb", Days: 90, Expires: now.Add(time.Hour)}
 	const token = "synthetic-session-token"
-	s := appSessionRow{appDigest(token), row, l.ID, l.Credential, l.Item, "synthetic-accessor", now.Add(5 * time.Minute)}
+	s := vaultSessionRow{ID: appDigest(token), PublicID: vaultRandomID(), Kind: vaultAppSession, Scope: row, LoginID: l.ID, Credential: l.Credential, Item: l.Item, Accessor: "synthetic-accessor", Expires: now.Add(5 * time.Minute)}
 	if !l.matches(row, q) || !s.allows(l, l.Path, now) || s.allows(l, "orders/cache", now) || s.allows(l, l.Path, s.Expires) {
 		t.Fatal("wrong path or expiry decision")
 	}

@@ -199,6 +199,9 @@ type VaultJobs struct {
 	Log        *slog.Logger
 	anchorMu   sync.RWMutex
 	continuity VaultContinuity
+
+	// Wired by the project service, which owns the grant and session rows.
+	BlockGrant func(context.Context, *Installation, string, VaultFenceEntry) error
 }
 
 // NewVaultJobs never synthesizes capacity or continuity observations.
@@ -430,6 +433,14 @@ func (j *VaultJobs) scan(ctx context.Context, capture bool) {
 		if err != nil || !r.matches(&in) {
 			log.Error("vault backup health unavailable", "installation", in.ID, "reason", "missing_or_inconsistent_record", "maintenance", j.Enabled)
 			continue
+		}
+		if capture && r.Pending != nil && j.resumeGrant(ctx, r) == nil {
+			// A successful repair can make an overdue snapshot runnable again.
+			r, err = j.Store.vaultJob(ctx, in.ID)
+			if err != nil || !r.matches(&in) {
+				log.Error("vault backup health unavailable", "installation", in.ID)
+				continue
+			}
 		}
 		h := r.health(now, j.Enabled)
 		if h.Critical {

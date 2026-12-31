@@ -16,8 +16,62 @@ const (
 	fixtureAppAccessor = "cccccccc-cccc-4ccc-cccc-cccccccccccc"
 )
 
+func TestRemoveUnrecordedApp(t *testing.T) {
+	for _, mode := range []string{"no mount", "nothing", "policy only", "complete", "foreign policy", "foreign role", "other mount", "unavailable"} {
+		t.Run(mode, func(t *testing.T) {
+			g := AppGrant{ID: strings.Repeat("a", 24), CredentialID: strings.Repeat("b", 24), Path: "shop/db", Days: 90}
+			settings := map[string]any{"bind_secret_id": true, "token_no_default_policy": true, "token_policies": []string{g.name()}, "token_type": "service", "token_ttl": 300,
+				"token_max_ttl": 300, "token_explicit_max_ttl": 300, "token_period": 0, "secret_id_ttl": g.ttl(), "secret_id_num_uses": 0}
+			rows := map[string]any{"sys/auth": map[string]any{"approle/": map[string]string{"type": "approle"}}, g.role() + "/role-id": map[string]string{"role_id": fixtureRoleID}}
+			policy := map[string]string{"name": g.name(), "policy": g.acl()}
+			switch mode {
+			case "no mount":
+				rows["sys/auth"] = map[string]any{}
+			case "other mount":
+				rows["sys/auth"] = map[string]any{"approle/": map[string]string{"type": "userpass"}}
+			case "policy only":
+				rows[g.policy()] = policy
+			case "complete", "unavailable":
+				rows[g.policy()], rows[g.role()] = policy, settings
+			case "foreign policy":
+				policy["policy"] = "foreign"
+				rows[g.policy()] = policy
+			case "foreign role":
+				settings["token_ttl"] = 301
+				rows[g.policy()], rows[g.role()] = policy, settings
+			}
+			deletes := 0
+			n := Namespace{path: "scope", client: &Client{origin: "https://fixture.invalid/v1/", http: &http.Client{Transport: historyTransport(func(r *http.Request) (*http.Response, error) {
+				p, code := strings.TrimPrefix(r.URL.RequestURI(), "/v1/"), 200
+				switch {
+				case mode == "unavailable" && p == g.role():
+					code = 503
+				case r.Method == "DELETE":
+					deletes++
+					delete(rows, p)
+					code = 204
+				case r.Method != "GET":
+					t.Fatal("unexpected operation")
+				case rows[p] == nil:
+					code = 404
+				}
+				b, _ := json.Marshal(map[string]any{"data": rows[p]})
+				return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(string(b)))}, nil
+			})}}}
+			want := map[string]int{"policy only": 1, "complete": 2}[mode]
+			ok := mode == "no mount" || mode == "nothing" || want > 0
+			if err := n.RemoveApp(t.Context(), "parent", g, "", "", false, nil); (err == nil) != ok || deletes != want {
+				t.Fatal("wrong decision", err, deletes)
+			}
+			if n.RemoveApp(t.Context(), "parent", g, fixtureRoleID, "", false, func() error { return nil }) != ErrInvalid {
+				t.Fatal("half a record accepted")
+			}
+		})
+	}
+}
+
 func TestVaultAppGrantAndSession(t *testing.T) {
-	for _, mode := range []string{"ok", "role drift", "wrong metadata", "foreign ID", "other policy", "long session", "wrong credential", "non-service"} {
+	for _, mode := range []string{"ok", "lost role delete", "lost policy delete", "role drift", "wrong metadata", "foreign ID", "other policy", "long session", "wrong credential", "non-service"} {
 		t.Run(mode, func(t *testing.T) {
 			g := AppGrant{ID: strings.Repeat("a", 24), CredentialID: strings.Repeat("b", 24), Path: "shop/db", Days: 90}
 			rows := map[string]map[string]any{"sys/auth": {"approle/": map[string]any{"type": "approle"}}}
@@ -114,6 +168,9 @@ func TestVaultAppGrantAndSession(t *testing.T) {
 						t.Fatal("deleted before credential invalidation")
 					}
 					delete(rows, p)
+					if mode == "lost role delete" && p == g.role() || mode == "lost policy delete" && p == g.policy() {
+						return nil, io.ErrUnexpectedEOF
+					}
 					code = 204
 				default:
 					t.Fatal("unexpected operation")
@@ -142,8 +199,34 @@ func TestVaultAppGrantAndSession(t *testing.T) {
 				t.Fatal("adopted existing role")
 			}
 			if mode == "foreign ID" {
-				if n.RemoveApp(t.Context(), "parent", g, fixtureSecretID, c.Accessor()) == nil || destroyed {
+				if n.RemoveApp(t.Context(), "parent", g, fixtureSecretID, c.Accessor(), false, func() error { return nil }) == nil || destroyed {
 					t.Fatal("deleted foreign role")
+				}
+				return
+			}
+			if strings.HasPrefix(mode, "lost ") {
+				checkpoint := false
+				remove := func() error {
+					return n.RemoveApp(t.Context(), "parent", g, c.RoleID(), c.Accessor(), checkpoint, func() error { checkpoint = true; return nil })
+				}
+				if remove() == nil || !checkpoint || rows[g.role()] != nil {
+					t.Fatal("lost delete not checkpointed")
+				}
+				if mode == "lost role delete" {
+					checkpoint = false
+					if remove() == nil || rows[g.policy()] == nil {
+						t.Fatal("unproven role absence removed policy")
+					}
+					checkpoint = true
+					rows[g.policy()]["policy"] = "foreign"
+					if remove() == nil || rows[g.policy()] == nil {
+						t.Fatal("replaced policy removed")
+					}
+					rows[g.policy()]["policy"] = g.acl()
+				}
+				mode = "retry"
+				if remove() != nil || remove() != nil || len(rows) != 1 {
+					t.Fatal("incomplete retry")
 				}
 				return
 			}
@@ -161,7 +244,10 @@ func TestVaultAppGrantAndSession(t *testing.T) {
 			if string(b) != "[{},{}]" || fmt.Sprintf("%#v %v", c, s) != "[redacted] [redacted]" {
 				t.Fatal("credential serialized")
 			}
-			if n.RevokeAppAccessor(t.Context(), "parent", s.Accessor()) != nil || !revoked || n.RemoveApp(t.Context(), "parent", g, c.RoleID(), c.Accessor()) != nil || len(rows) != 1 {
+			if n.RemoveApp(t.Context(), "parent", g, c.RoleID(), c.Accessor(), false, nil) == nil || destroyed {
+				t.Fatal("cleanup started without a checkpoint")
+			}
+			if n.RevokeAppAccessor(t.Context(), "parent", s.Accessor()) != nil || !revoked || n.RemoveApp(t.Context(), "parent", g, c.RoleID(), c.Accessor(), false, func() error { return nil }) != nil || len(rows) != 1 {
 				t.Fatal("incomplete revoke")
 			}
 		})

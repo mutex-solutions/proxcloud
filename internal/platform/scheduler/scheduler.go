@@ -118,6 +118,8 @@ const (
 	VaultSnapshotsSpec = "5 12/15 * * * *"
 	// VaultPendingSpec checks pending inventory without billing.
 	VaultPendingSpec = "20 */5 * * * *"
+	// Retry blocked accessors independently of snapshots, within the five-minute app token lifetime.
+	VaultRevocationsSpec = "25 * * * * *"
 )
 
 // Job is a lock-guarded scheduled task.

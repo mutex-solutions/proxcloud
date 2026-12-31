@@ -50,7 +50,7 @@ func (n Namespace) LoginApp(ctx context.Context, provisioner string, g AppGrant,
 	if !n.client.validToken(a.Token) || a.Token == provisioner || a.Token == secretID || a.Token == roleID {
 		return AppSession{}, ErrIdentity
 	}
-	if !n.client.validToken(a.Accessor) || a.Accessor == a.Token || a.Type != "service" || a.TTL < 1 || a.TTL > 300 || !slices.Equal(a.Policies, []string{g.name()}) || !slices.Equal(a.TokenPolicies, []string{g.name()}) || len(a.IdentityPolicies) != 0 || a.Metadata["pc_cred"] != g.CredentialID || a.Metadata["role_name"] != g.name() {
+	if !n.client.validToken(a.Accessor) || a.Accessor == a.Token || a.Type != "service" || a.TTL < 1 || a.TTL > AppTokenMaxSeconds || !slices.Equal(a.Policies, []string{g.name()}) || !slices.Equal(a.TokenPolicies, []string{g.name()}) || len(a.IdentityPolicies) != 0 || a.Metadata["pc_cred"] != g.CredentialID || a.Metadata["role_name"] != g.name() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		_ = n.RevokeAppToken(cleanup, a.Token)

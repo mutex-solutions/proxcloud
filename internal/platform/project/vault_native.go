@@ -20,22 +20,13 @@ var appNamespace = regexp.MustCompile(`^p-[a-f0-9]{24}-[a-f0-9]{24}$`)
 var appInstallation = regexp.MustCompile(`^pi-[a-f0-9]{8}$`)
 var appUUID = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
 
-type appSessionRow struct {
-	ID         string             `json:"id"` // SHA-256 digest, not the bearer
-	Scope      vaultBindingRecord `json:"scope"`
-	LoginID    string             `json:"loginId"`
-	Credential string             `json:"credential"`
-	Item       string             `json:"item"`
-	Accessor   string             `json:"accessor"`
-	Expires    time.Time          `json:"expires"`
-}
-
 func appDigest(token string) string {
 	h := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(h[:])
 }
-func (s appSessionRow) allows(l vaultLogin, path string, now time.Time) bool {
-	return s.Scope == l.Scope && s.LoginID == l.ID && s.Credential == l.Credential && s.Item == l.Item &&
+func (s vaultSessionRow) allows(l vaultLogin, path string, now time.Time) bool {
+	return !s.Blocked && s.Human == nil && (s.Kind == vaultAppSession || s.Kind == "" && s.PublicID == "") &&
+		s.Scope == l.Scope && s.LoginID == l.ID && s.Credential == l.Credential && s.Item == l.Item &&
 		s.Accessor != "" && path == l.Path && s.Expires.After(now) && !s.Expires.After(l.Expires) && l.active(now)
 }
 
@@ -46,25 +37,35 @@ func (v *vaultProvider) cleanupApp(ctx context.Context, n vault.Namespace, paren
 	// One blocked credential invalidates every one of its sessions immediately
 	// through allows(), even if the downstream cleanup is interrupted.
 	table := v.db.C(vaultSessionTable)
-	var sessions []appSessionRow
-	if err := table.Find(ctx, pgdoc.M{"loginId": l.ID, "expires": pgdoc.M{"$gt": time.Now().UTC()}}, &sessions, pgdoc.Limit(101)); err != nil || len(sessions) > 100 {
+	var sessions []vaultSessionRow
+	if err := table.Find(ctx, unexpiredSessions("loginId", l.ID), &sessions, pgdoc.Limit(vaultSessionLimit+1)); err != nil || len(sessions) > vaultSessionLimit {
 		return vault.ErrUnavailable
 	}
 	for _, s := range sessions {
-		if s.Scope != l.Scope || s.Credential != l.Credential || s.Item != l.Item || s.LoginID != l.ID {
+		if s.Human != nil || s.Kind != "" && s.Kind != vaultAppSession || s.Scope != l.Scope || s.Credential != l.Credential || s.Item != l.Item || s.LoginID != l.ID {
 			return vault.ErrIdentity
 		}
-		if err := n.RevokeAppAccessor(ctx, parent, s.Accessor); err != nil && err != vault.ErrNotFound {
-			return vault.ErrUnavailable
-		}
-		if _, err := table.DeleteByID(ctx, s.ID); err != nil {
-			return vault.ErrUnavailable
+		if err := v.cleanupSession(ctx, n, parent, s); err != nil {
+			return err
 		}
 	}
-	if l.Role == "" && l.Accessor == "" {
+	logins := v.db.C(vaultLoginTable)
+	save := func() error {
+		if ok, err := logins.Replace(ctx, l.ID, l); err != nil || !ok {
+			return vault.ErrUnavailable
+		}
 		return nil
-	} // no credential was activated
-	return n.RemoveApp(ctx, parent, l.grant(), l.Role, l.Accessor)
+	}
+	// Without saved handles an interrupted issuance may still have left a role
+	// or ACL. Never report it revoked before Vault confirms that both are gone.
+	if err := n.RemoveApp(ctx, parent, l.grant(), l.Role, l.Accessor, l.RoleDeleting, func() error {
+		l.RoleDeleting = true
+		return save()
+	}); err != nil {
+		return err
+	}
+	l.State = loginRevoked
+	return save()
 }
 
 // Resolve a single exact recorded generation. The edge's authenticated
@@ -105,8 +106,8 @@ func (h *Handler) checkAppProject(ctx context.Context, t vaultTarget, row vaultB
 }
 
 // No public route is registered here. These callbacks belong exclusively to
-// the separately authenticated installation router. A session never carries
-// a person's claims, a project token or a provisioner credential.
+// the separately authenticated installation router. Never accept a portal
+// identity from the edge; human claims come only from the stored session.
 func (h *Handler) withVaultApp(ctx context.Context, installation, namespace, action string, use func(context.Context, *vaultProvider, vaultBindingRecord, *vaultQuota, vault.Namespace, string, *vaultAudit, string) error) error {
 	v := h.vaultProvider
 	if v == nil || v.db == nil || h.audit == nil || httpx.RC(ctx) != nil || auth.IsMCPDispatch(ctx) {
@@ -129,6 +130,9 @@ func (h *Handler) withVaultApp(ctx context.Context, installation, namespace, act
 		if !h.vaultRates.allow(row.ID, time.Now()) {
 			return vault.ErrRateLimited
 		}
+		if action == "VAULT_NATIVE_READ" {
+			a.event.RequestInterface = "VAULT_NATIVE"
+		}
 		if err := a.record(locked, "INTENT"); err != nil {
 			return err
 		}
@@ -148,15 +152,10 @@ func (h *Handler) withVaultApp(ctx context.Context, installation, namespace, act
 		if action == "VAULT_APP_LOGIN" {
 			// A short-lived token still must not work on the edge before a
 			// durable audit, even if a later cleanup call fails.
-			if a.appSession == nil || time.Until(a.appSession.Expires) < time.Second {
+			if a.appSession == nil {
 				return vault.ErrUnavailable
 			}
-			return v.db.WithTx(locked, func(tx context.Context) error {
-				if _, err := v.db.C(vaultSessionTable).InsertOne(tx, *a.appSession); err != nil {
-					return vault.ErrUnavailable
-				}
-				return a.record(tx, audit.OutcomeSuccess)
-			})
+			return v.commitSession(locked, *a.appSession, &a)
 		}
 		return a.record(locked, audit.OutcomeSuccess)
 	})
@@ -197,18 +196,11 @@ func (h *Handler) VaultAppNativeLogin(ctx context.Context, installation, namespa
 		}
 		a.event.Actor = &audit.AuditActor{Type: "VAULT_APP", ID: l.ID}
 		a.item = l.Item
-		table := v.db.C(vaultSessionTable)
-		if _, err := table.DeleteMany(c, pgdoc.M{"scope.id": row.ID, "expires": pgdoc.M{"$lte": now}}); err != nil {
-			return vault.ErrUnavailable
-		}
-		count, err := table.Count(c, pgdoc.M{"scope.id": row.ID})
-		if err != nil {
-			return vault.ErrUnavailable
-		}
-		if count >= 100 {
-			return vault.ErrRateLimited
+		if err := v.sessionRoom(c, row.ID); err != nil {
+			return err
 		}
 		ns = n
+		var err error
 		session, err = n.LoginApp(c, parent, l.grant(), roleID, secretID)
 		if err != nil {
 			return vault.ErrDenied
@@ -220,7 +212,8 @@ func (h *Handler) VaultAppNativeLogin(ctx context.Context, installation, namespa
 		if !expires.After(time.Now()) {
 			return vault.ErrDenied
 		}
-		a.appSession = &appSessionRow{appDigest(session.Token()), row, l.ID, l.Credential, l.Item, session.Accessor(), expires}
+		a.appSession = &vaultSessionRow{ID: appDigest(session.Token()), PublicID: vaultRandomID(), Kind: vaultAppSession, Scope: row,
+			LoginID: l.ID, Credential: l.Credential, Item: l.Item, Accessor: session.Accessor(), Expires: expires}
 		return nil
 	})
 	ttl := int(time.Until(expires) / time.Second)
@@ -244,10 +237,27 @@ func (h *Handler) VaultAppRead(ctx context.Context, installation, namespace, tok
 	}
 	var result vault.Secret
 	var expiry time.Time
-	err := h.withVaultApp(ctx, installation, namespace, "VAULT_APP_READ", func(c context.Context, v *vaultProvider, row vaultBindingRecord, quota *vaultQuota, n vault.Namespace, parent string, a *vaultAudit, epoch string) error {
-		var s appSessionRow
+	err := h.withVaultApp(ctx, installation, namespace, "VAULT_NATIVE_READ", func(c context.Context, v *vaultProvider, row vaultBindingRecord, quota *vaultQuota, n vault.Namespace, parent string, a *vaultAudit, epoch string) error {
+		var s vaultSessionRow
 		if found, err := v.db.C(vaultSessionTable).Get(c, appDigest(token), &s); err != nil || !found || s.Scope != row || token == parent {
 			return vault.ErrDenied
+		}
+		if s.Kind == vaultHumanSession {
+			if err := h.checkHumanSession(c, s, row, epoch, vaultReveal); err != nil {
+				return err
+			}
+			slot, ok := quota.Secrets[path]
+			if !ok || slot.Pending {
+				return vault.ErrNotFound
+			}
+			a.event.Actor = &audit.AuditActor{Type: audit.ActorUser, ID: s.Human.Subject}
+			a.item, a.version, expiry = slot.ID, version, s.Expires
+			var err error
+			result, err = n.Read(c, token, path, version)
+			if err != nil {
+				return err
+			}
+			return h.checkHumanSession(c, s, row, epoch, vaultReveal)
 		}
 		var l vaultLogin
 		if found, err := v.db.C(vaultLoginTable).Get(c, s.LoginID, &l); err != nil || !found || !l.matches(row, quota) || l.Epoch != epoch || !s.allows(l, path, time.Now()) {

@@ -81,6 +81,12 @@
    "OffsetListOffset": {"name": "offset", "in": "query", "description": "Number of rows to skip.", "schema": {"type": "integer", "minimum": 0, "default": 0}}
   },
   "schemas": {
+   "VaultSession": {"type": "object", "required": ["id", "kind", "principal", "expiresAt", "blocked"], "additionalProperties": false, "properties": {
+    "id": {"type": "string", "pattern": "^[a-f0-9]{24}$", "description": "Opaque revocation handle, not the token accessor."},
+    "kind": {"type": "string", "enum": ["app", "human"]},
+    "principal": {"type": "string", "description": "Application login ID or human subject."},
+    "expiresAt": {"type": "string", "format": "date-time"}, "blocked": {"type": "boolean"}
+   }},
    "VaultAppLogin": {"type": "object", "properties": {"id": {"type": "string", "pattern": "^[a-f0-9]{24}$"}, "name": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}, "path": {"$ref": "#/components/schemas/VaultPath"}, "state": {"type": "string", "enum": ["pending", "active", "expired", "blocked", "revoked"]}, "expiresAt": {"type": "string", "format": "date-time"}, "expiryWarningDays": {"type": "integer", "enum": [1, 14], "description": "List only. The shortest active expiry window in days at list time, not an email delivery receipt."}}, "required": ["id", "name", "path", "state"], "additionalProperties": false},
    "VaultAppCredential": {"type": "object", "properties": {"id": {"type": "string", "pattern": "^[a-f0-9]{24}$"}, "roleId": {"type": "string", "format": "uuid"}, "secretId": {"type": "string", "format": "uuid", "description": "Returned only on successful creation; never cached or listed."}, "namespace": {"type": "string", "pattern": "^p-[a-f0-9]{24}-[a-f0-9]{24}$"}, "expiresAt": {"type": "string", "format": "date-time"}}, "required": ["id", "roleId", "secretId", "namespace", "expiresAt"], "additionalProperties": false},
    "VaultPath": {"type": "string", "maxLength": 256, "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7}$"},
@@ -15619,6 +15625,33 @@
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["path", "cas", "fields"], "properties": {"path": {"$ref": "#/components/schemas/VaultPath"}, "cas": {"type": "integer", "minimum": 0}, "fields": {"$ref": "#/components/schemas/VaultFields"}}, "additionalProperties": false}}}},
     "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultVersion"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/project/{id}/vault/sessions": {
+   "get": {
+    "operationId": "listProjectVaultSessions",
+    "tags": ["project"],
+    "summary": "List unexpired native Vault sessions",
+    "description": "Interactive customer with vault:admin only. Current namespace generation, including blocked sessions awaiting cleanup. No bearer, digest or accessor.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
+    "responses": {
+     "200": {"description": "Audited metadata; no-store", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["sessions"], "additionalProperties": false, "properties": {"sessions": {"type": "array", "maxItems": 100, "items": {"$ref": "#/components/schemas/VaultSession"}}}}}}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Site, policy or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/project/{id}/vault/sessions/{sessionId}/revoke": {
+   "post": {
+    "operationId": "revokeProjectVaultSession",
+    "tags": ["project"],
+    "summary": "Revoke a single native Vault session",
+    "description": "Interactive customer with vault:admin only. Blocks the session before upstream revocation. Refresh the list after an uncertain response; cleanup can be retried for a blocked session.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}, {"name": "sessionId", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false}}}},
+    "responses": {
+     "200": {"description": "Revoked session handle; no-store", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["id"], "additionalProperties": false, "properties": {"id": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}}}}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "404": {"description": "No matching unexpired session"}, "409": {"description": "State conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Site, policy, revocation or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}
+    }
    }
   },
   "/api/v1/project/{id}/vault/versions": {

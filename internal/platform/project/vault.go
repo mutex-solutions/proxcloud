@@ -140,7 +140,7 @@ type vaultAudit struct {
 	version                uint64
 	log                    func(context.Context, audit.AuditEvent) error
 	staged                 *stagedVaultApp
-	appSession             *appSessionRow
+	appSession             *vaultSessionRow
 	committed              bool
 }
 
@@ -233,7 +233,7 @@ func (h *Handler) vaultRoute(action string) http.HandlerFunc {
 				answer, e = h.runVault(r.WithContext(locked), rc, q, id, &a)
 				if a.staged != nil {
 					if e == nil && answer != nil {
-						e = a.staged.commit(locked, h.cloud.DB(), &a)
+						e = a.staged.commit(locked, &a)
 					}
 					if !a.committed {
 						a.staged.discard(locked)
@@ -323,7 +323,7 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 	if err != nil || current == nil || current.OrganizationID != p.OrganizationID || !current.IsEnabled() || current.DisabledByOperator {
 		return nil, vault.ErrUnavailable
 	}
-	if (q.action == vaultAppCreate || q.action == vaultAppList) && q.appEpoch != appEpoch(current) {
+	if (q.action == vaultAppCreate || q.action == vaultAppList || q.action == vaultSessionList || q.action == vaultSessionRevoke) && q.appEpoch != appEpoch(current) {
 		return nil, vault.ErrUnavailable
 	}
 	now, err := h.policy.facts(ctx, u.Sub, current)

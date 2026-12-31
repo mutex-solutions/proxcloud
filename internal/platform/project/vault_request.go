@@ -20,24 +20,26 @@ import (
 
 // Fixed operation names are also the only actions recorded in audit events.
 const (
-	vaultOverview  = "VAULT_OVERVIEW"
-	vaultMetadata  = "VAULT_METADATA"
-	vaultEnable    = "VAULT_ENABLE"
-	vaultAppList   = "VAULT_APP_LIST"
-	vaultAppCreate = "VAULT_APP_CREATE"
-	vaultAppRevoke = "VAULT_APP_REVOKE"
-	vaultPaths     = "VAULT_PATHS"
-	vaultVersions  = "VAULT_VERSIONS"
-	vaultReveal    = "VAULT_REVEAL"
-	vaultWrite     = "VAULT_WRITE"
-	vaultRestore   = "VAULT_RESTORE"
-	vaultDelete    = "VAULT_DELETE_VERSION"
-	vaultUndo      = "VAULT_UNDELETE_VERSION"
-	vaultKeys      = "VAULT_KEYS"
-	vaultCreate    = "VAULT_CREATE_KEY"
-	vaultRotate    = "VAULT_ROTATE_KEY"
-	vaultEncrypt   = "VAULT_ENCRYPT"
-	vaultDecrypt   = "VAULT_DECRYPT"
+	vaultOverview      = "VAULT_OVERVIEW"
+	vaultMetadata      = "VAULT_METADATA"
+	vaultEnable        = "VAULT_ENABLE"
+	vaultAppList       = "VAULT_APP_LIST"
+	vaultAppCreate     = "VAULT_APP_CREATE"
+	vaultAppRevoke     = "VAULT_APP_REVOKE"
+	vaultSessionList   = "VAULT_SESSION_LIST"
+	vaultSessionRevoke = "VAULT_SESSION_REVOKE"
+	vaultPaths         = "VAULT_PATHS"
+	vaultVersions      = "VAULT_VERSIONS"
+	vaultReveal        = "VAULT_REVEAL"
+	vaultWrite         = "VAULT_WRITE"
+	vaultRestore       = "VAULT_RESTORE"
+	vaultDelete        = "VAULT_DELETE_VERSION"
+	vaultUndo          = "VAULT_UNDELETE_VERSION"
+	vaultKeys          = "VAULT_KEYS"
+	vaultCreate        = "VAULT_CREATE_KEY"
+	vaultRotate        = "VAULT_ROTATE_KEY"
+	vaultEncrypt       = "VAULT_ENCRYPT"
+	vaultDecrypt       = "VAULT_DECRYPT"
 )
 
 func (h *Handler) vaultRoutes(r chi.Router) {
@@ -48,6 +50,8 @@ func (h *Handler) vaultRoutes(r chi.Router) {
 	r.Get(base+"/approles", h.vaultRoute(vaultAppList))
 	r.Post(base+"/approles", h.vaultRoute(vaultAppCreate))
 	r.Post(base+"/approles/{loginId}/revoke", h.vaultRoute(vaultAppRevoke))
+	r.Get(base+"/sessions", h.vaultRoute(vaultSessionList))
+	r.Post(base+"/sessions/{sessionId}/revoke", h.vaultRoute(vaultSessionRevoke))
 	r.Get(base+"/secrets", h.vaultRoute(vaultPaths))
 	r.Get(base+"/versions", h.vaultRoute(vaultVersions))
 	r.Post(base+"/reveal", h.vaultRoute(vaultReveal))
@@ -70,7 +74,7 @@ func vaultPermission(action string) string {
 		return rbac.VaultRead
 	case vaultWrite, vaultRestore, vaultDelete, vaultUndo, vaultEncrypt:
 		return rbac.VaultWrite
-	case vaultEnable, vaultCreate, vaultRotate, vaultAppList, vaultAppCreate, vaultAppRevoke:
+	case vaultEnable, vaultCreate, vaultRotate, vaultAppList, vaultAppCreate, vaultAppRevoke, vaultSessionList, vaultSessionRevoke:
 		return rbac.VaultAdmin
 	}
 	return ""
@@ -83,7 +87,7 @@ type vaultRequest struct {
 	fields                             map[string]string
 	plaintext                          []byte
 	ciphertext                         string
-	loginID, appName                   string
+	sessionID, loginID, appName        string
 	appEpoch                           string
 	days                               int
 }
@@ -170,6 +174,11 @@ func (q *vaultRequest) parse(r *http.Request) error {
 			return vault.ErrInvalid
 		}
 		if _, ok := obj["days"]; ok && (!read("days", &q.days) || q.days < 1 || q.days > 365) {
+			return vault.ErrInvalid
+		}
+	case vaultSessionRevoke:
+		q.sessionID = chi.URLParam(r, "sessionId")
+		if !vaultObjectID.MatchString(q.sessionID) {
 			return vault.ErrInvalid
 		}
 	case vaultAppRevoke:

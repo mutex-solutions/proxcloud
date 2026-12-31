@@ -96,6 +96,13 @@ on an answer that refuses the credential itself: a `401`, the `403` of an organi
 or `404` a project token gets outside its project or its routes. A change that raises the level adds its row here in
 the same pull request (`apiLevel`, `internal/server/server.go`).
 
+### Managed Vault sessions
+
+Under `/api/v1/project/{id}/vault`, both session operations require a signed-in customer with `vault:admin`, the selected `serviceId` and `location` query parameters, and a ready Vault binding. Personal access tokens, project tokens and MCP cannot manage sessions.
+
+- `GET /sessions` returns `data.sessions`: unexpired native sessions for the current namespace. Each entry includes an opaque `id`, `kind` (`app` or `human`), `principal` (application login ID or user subject), `expiresAt` and `blocked`. The two kinds share a limit of 100 per binding.
+- `POST /sessions/{sessionId}/revoke` accepts `{}` and returns `data.id` after cleanup. Use the public session ID, not a bearer or accessor. The portal blocks the session before contacting Vault. If the response is uncertain, refresh the list. A blocked session cannot be used; cleanup is retried by maintenance or by repeating the request for that ID. Revoking a session does not disable its login.
+
 ### Project tokens
 
 Use a signed-in customer session for these three routes. You must have access to the project. No API token can manage these tokens.

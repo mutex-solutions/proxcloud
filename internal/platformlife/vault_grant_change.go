@@ -14,8 +14,7 @@ import (
 // Never expose a result or credential unless the entire method succeeds.
 func (j *VaultJobs) WithVaultGrantChange(ctx context.Context, id, service, location, region string, e VaultFenceEntry,
 	prepare, use func(context.Context, *Installation, bool) error) error {
-	if j == nil || !j.Enabled || j.anchor() == nil || prepare == nil || use == nil || !e.valid() || len(e.SubjectID) != 24 ||
-		e.Action != "create_login" && e.Action != "revoke_login" || service == "" || service == location {
+	if j == nil || !j.Enabled || j.anchor() == nil || prepare == nil || use == nil || !e.loginChange() || service == "" || service == location {
 		return ErrVaultAccessClosed
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
@@ -53,4 +52,36 @@ func (r *vaultJobRecord) runGrantChange(ctx context.Context, e VaultFenceEntry, 
 	}
 	*r = next
 	return finish()
+}
+
+func (e VaultFenceEntry) loginChange() bool {
+	return (e.Action == "create_login" || e.Action == "revoke_login") && len(e.SubjectID) == 24 && e.valid()
+}
+
+// A pending grant prevents ordinary admission, including snapshots. Only the
+// saved intent may advance, and its only possible effect here is a local block.
+func (j *VaultJobs) resumeGrant(ctx context.Context, saved *vaultJobRecord) error {
+	if j.BlockGrant == nil || j.anchor() == nil || saved.Pending == nil || !saved.Pending.loginChange() {
+		return ErrVaultAccessClosed
+	}
+	e := *saved.Pending
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	return j.Store.withVaultJob(ctx, saved.ID, vaultMutation, func(locked context.Context, in *Installation, r *vaultJobRecord) error {
+		if !r.matchesSite(in) || !r.Head.valid() || r.Head != saved.Head || r.ClusterID != saved.ClusterID || r.SealID != saved.SealID ||
+			r.Pending == nil || *r.Pending != e || r.Recovery.Phase != "" || r.busy(time.Now()) || in.Status.Providers == nil || in.Status.Providers.Vault == "" {
+			return ErrVaultAccessClosed
+		}
+		rt, err := j.openVaultEvidence(locked, in, r)
+		if err != nil {
+			return ErrVaultAccessClosed
+		}
+		defer rt.close()
+		if !rt.Backup.boundTo(r.ID, r.SealID) || rt.verifyAudit(locked) != nil {
+			return ErrVaultAccessClosed
+		}
+		return j.finishFence(locked, r, rt.Backup, e, func() error {
+			return j.BlockGrant(locked, in, r.Site.Region, e)
+		})
+	})
 }

@@ -12,6 +12,7 @@ import { SecretPanel, TransitPanel } from './panels'
 import { vaultBindings } from './bindings'
 import { EnablePanel } from './EnablePanel'
 import { AppLoginsPanel } from './AppLoginsPanel'
+import { SessionsPanel } from './SessionsPanel'
 
 export default function VaultPage() {
   const pid = useProjectId()
@@ -62,7 +63,7 @@ function Session({target, token}: {target: Target; token: string}) {
 
 function Checked({target, token, lock, refresh}: {target: Target; token: string; lock: (s: string) => void; refresh: () => void}) {
   const {pid, serviceId, location} = target
-  const [tab, setTab] = useState<'secrets' | 'keys' | 'apps'>('secrets')
+  const [tab, setTab] = useState<'secrets' | 'keys' | 'apps' | 'sessions'>('secrets')
   const makeClient = useCallback((signal: AbortSignal) => vaultClient(config.apiUrl, {pid, serviceId, location}, token, signal), [pid, serviceId, location, token])
   const [proof, setProof] = useState<{source: typeof makeClient; info: Overview}>()
   const info = proof?.source === makeClient ? proof.info : undefined
@@ -83,8 +84,8 @@ function Checked({target, token, lock, refresh}: {target: Target; token: string;
       <Button size="sm" variant="outline" onClick={refresh}>Refresh status</Button>
       <Button size="sm" variant="outline" onClick={() => lock('Vault closed. Drafts and results have been cleared.')}>Close Vault</Button>
     </div>
-    <div className="flex flex-wrap gap-2" aria-label="Vault section">{(['secrets','keys','apps'] as const).filter(t => t !== 'apps' || info.canAdmin).map(t => <Button key={t} aria-pressed={tab === t}
-      variant={tab === t ? 'default' : 'outline'} onClick={() => setTab(t)}>{t === 'apps' ? 'Application logins' : t === 'keys' ? 'Transit keys' : 'Secrets'}</Button>)}</div>
-    {tab === 'apps' ? <AppLoginsPanel {...ops} /> : tab === 'keys' ? <TransitPanel {...ops} /> : <SecretPanel {...ops} />}
+    <div className="flex flex-wrap gap-2" aria-label="Vault section">{(['secrets','keys','apps','sessions'] as const).filter(t => (t !== 'apps' && t !== 'sessions') || info.canAdmin).map(t => <Button key={t} aria-pressed={tab === t}
+      variant={tab === t ? 'default' : 'outline'} onClick={() => setTab(t)}>{t === 'sessions' ? 'Native sessions' : t === 'apps' ? 'Application logins' : t === 'keys' ? 'Transit keys' : 'Secrets'}</Button>)}</div>
+    {tab === 'sessions' ? <SessionsPanel {...ops} /> : tab === 'apps' ? <AppLoginsPanel {...ops} /> : tab === 'keys' ? <TransitPanel {...ops} /> : <SecretPanel {...ops} />}
   </>
 }

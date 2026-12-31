@@ -54,6 +54,7 @@ func (h *Handler) SetVaultRuntime(jobs *platformlife.VaultJobs) {
 			return loadVaultQuota(ctx, db, id, site)
 		},
 	}
+	jobs.BlockGrant = h.vaultProvider.blockPendingGrant
 }
 
 func vaultOperationRole(action string) string {
@@ -197,6 +198,10 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 	defer cancel()
 	if q.action == vaultMetadata {
 		return a.dispatch(ctx, func() (vaultAnswer, error) { return v.metadata(ctx, t, a.event.OrganizationID) })
+	}
+	if q.action == vaultSessionList || q.action == vaultSessionRevoke {
+		a.item = q.sessionID
+		return a.dispatch(ctx, func() (vaultAnswer, error) { return v.manageSessions(ctx, t, q, a) })
 	}
 	if q.action == vaultAppList || q.action == vaultAppCreate || q.action == vaultAppRevoke {
 		return a.dispatch(ctx, func() (vaultAnswer, error) { return v.manageApps(ctx, t, q, f, a) })

@@ -4,6 +4,7 @@ export type Overview = Target & { state: 'ready' | 'disabled' | 'pending'; canRe
   secretCount: number; secretLimit: number; keyCount: number; keyLimit: number }
 export type Version = { version: number; deleted: boolean; destroyed: boolean }
 export type Key = { name: string; latestVersion: number; minDecryptionVersion: number }
+export type NativeSession = {id: string; kind: 'app' | 'human'; principal: string; expiresAt: string; blocked: boolean}
 export type AppLogin = {id: string; name: string; path: string; state: 'pending' | 'active' | 'expired' | 'blocked' | 'revoked'; expiresAt?: string; expiryWarningDays?: 1 | 14}
 export type AppList = Target & {logins: AppLogin[]; canCreateApp: boolean}
 export type AppCredential = {id: string; roleId: string; secretId: string; namespace: string; expiresAt: string}
@@ -104,6 +105,24 @@ export function vaultClient(base: string, target: Target, token: string, signal:
   return {
     info: async () => overview(await call(), target),
     apps,
+    sessions: async (info: Overview): Promise<NativeSession[]> => {
+      if (!adminProof(info)) throw new VaultError(403)
+      const {sessions} = await call('/sessions', 'GET', undefined, undefined, 200)
+      if (!Array.isArray(sessions) || sessions.length > 100) throw new VaultError()
+      const seen = new Set<string>()
+      return sessions.map((s: unknown) => {
+        if (!record(s) || !objectID(s.id) || seen.has(s.id) || (s.kind !== 'human' && s.kind !== 'app') ||
+          typeof s.principal !== 'string' || !s.principal || !timestamp(s.expiresAt) || typeof s.blocked !== 'boolean') throw new VaultError()
+        seen.add(s.id)
+        return {id:s.id, kind:s.kind, principal:s.principal, expiresAt:s.expiresAt, blocked:s.blocked}
+      })
+    },
+    revokeSession: async (info: Overview, id: string) => {
+      if (!adminProof(info)) throw new VaultError(403)
+      if (!objectID(id)) throw new VaultError(422)
+      const result = await call(`/sessions/${id}/revoke`, 'POST', {}, undefined, 200)
+      if (result.id !== id) throw new VaultError()
+    },
     createApp: async (info: Overview, list: AppList, paths: string[], draft: AppDraft): Promise<AppCredential> => {
       if (!adminProof(info) || !appCreateAllowed(info,list)) throw new VaultError(403)
       if (!validAppDraft(draft,list,paths)) throw new VaultError(422)

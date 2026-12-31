@@ -101,3 +101,31 @@ test('revocation independent of create eligibility checks selected ID, path, nam
   await assert.rejects(client().revokeApp({...rights,canAdmin:false},login)); await assert.rejects(client().revokeApp(rights,{...login,id:'../login'}))
   assert.equal(mock.mock.callCount(),5)
 })
+
+test('native sessions require admin, project metadata only, and revoke a public handle once',async t=>{
+  const {module:{SessionsPanel}} = await runnerImport('./src/pages/vault/SessionsPanel.tsx',options)
+  const render = info => renderToStaticMarkup(createElement(SessionsPanel,{info,makeClient:assert.fail,lock:assert.fail}))
+  assert.match(render(rights),/List native sessions/)
+  assert.doesNotMatch(render({...rights,canAdmin:false}),/List native sessions/)
+  const row={id:'b'.repeat(24), kind:'human',principal:'customer',expiresAt:credential.expiresAt,blocked:false}
+  let response={sessions:[{...row,accessor:'private',digest:'private',token:'private',email:'private'}]}
+  const mock=t.mock.method(globalThis,'fetch',async(url,o)=>{
+    const u = new URL(url)
+    assert.deepEqual(Object.fromEntries(u.searchParams),{serviceId:target.serviceId,location:target.location})
+    assert.equal(u.pathname,`/api/v1/project/${target.pid}/vault/sessions${o.method==='GET'?'':`/${row.id}/revoke`}`)
+    assert.equal(o.cache,'no-store')
+    if(o.method!=='GET'){assert.equal(o.method,'POST');assert.equal(o.body,'{}')}
+    return answer(response)
+  })
+  for(const stale of [{canAdmin:false},{state:'disabled'},{location:'other'}]){
+    await assert.rejects(client().sessions({...rights,...stale}))
+    await assert.rejects(client().revokeSession({...rights,...stale},row.id))
+  }
+  await assert.rejects(client().revokeSession(rights,'b'.repeat(64)))
+  assert.equal(mock.mock.callCount(),0)
+  assert.deepEqual(await client().sessions(rights),[row])
+  response={sessions:[row,row]}; await assert.rejects(client().sessions(rights))
+  response={id:row.id}; await client().revokeSession(rights,row.id)
+  response={id:'c'.repeat(24)}; await assert.rejects(client().revokeSession(rights,row.id))
+  assert.equal(mock.mock.callCount(),4)
+})

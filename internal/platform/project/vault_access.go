@@ -35,19 +35,20 @@ const (
 // No SecretID or session token is persisted. Item is the opaque inventory
 // identity, so a later incarnation of the same path needs a new grant.
 type vaultLogin struct {
-	ID         string             `json:"id"`
-	Scope      vaultBindingRecord `json:"scope"`
-	Epoch      string             `json:"epoch"`
-	Name       string             `json:"name"`
-	Path       string             `json:"path"`
-	Item       string             `json:"item"`
-	Creator    string             `json:"creator"`
-	Credential string             `json:"credential"`
-	Days       int                `json:"days"`
-	State      string             `json:"state"`
-	Role       string             `json:"role"`
-	Accessor   string             `json:"accessor"`
-	Expires    time.Time          `json:"expires"`
+	ID           string             `json:"id"`
+	Scope        vaultBindingRecord `json:"scope"`
+	Epoch        string             `json:"epoch"`
+	Name         string             `json:"name"`
+	Path         string             `json:"path"`
+	Item         string             `json:"item"`
+	Creator      string             `json:"creator"`
+	Credential   string             `json:"credential"`
+	Days         int                `json:"days"`
+	State        string             `json:"state"`
+	Role         string             `json:"role"`
+	Accessor     string             `json:"accessor"`
+	Expires      time.Time          `json:"expires"`
+	RoleDeleting bool               `json:"roleDeleting,omitempty"`
 }
 
 // BillingStoppedAt is preserved across re-enable. The transfer stamp also
@@ -70,7 +71,7 @@ func (l vaultLogin) matches(row vaultBindingRecord, quota *vaultQuota) bool {
 		l.Epoch != "" && vault.ValidKey(l.Name) && vault.ValidPath(l.Path) && l.Days >= 1 && l.Days <= 365
 }
 func (l vaultLogin) active(now time.Time) bool {
-	return l.State == loginActive && appUUID.MatchString(l.Role) && appUUID.MatchString(l.Accessor) && l.Role != l.Accessor && l.Expires.After(now)
+	return l.State == loginActive && !l.RoleDeleting && appUUID.MatchString(l.Role) && appUUID.MatchString(l.Accessor) && l.Role != l.Accessor && l.Expires.After(now)
 }
 
 type vaultLoginView struct {
@@ -140,26 +141,29 @@ func (l vaultLogin) listView(scope vaultBindingRecord, quota *vaultQuota, epoch 
 
 func vaultRandomID() string { var b [12]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
 
-// A verified portal grant and upstream SecretID exist in distinct steps. No
-// login is active until the success audit and the accessor are committed in
-// one transaction on the project lock session, after all final rechecks.
+// Issuance saves the verified revocation handles while the login is blocked.
+// Only the creating request can activate it, atomically with the success audit
+// on the project lock session after all final rechecks.
 type stagedVaultApp struct {
-	row        vaultLogin
-	credential vault.AppCredential
-	cleanup    func(context.Context)
+	row      vaultLogin
+	provider *vaultProvider
 }
 
-func (s *stagedVaultApp) commit(ctx context.Context, db *pgdoc.DB, a *vaultAudit) error {
-	if s.row.State != loginAuthorized || s.row.ID != a.item || s.credential.Reveal() == "" || !s.credential.Expiry().After(time.Now()) {
+func (s *stagedVaultApp) commit(ctx context.Context, a *vaultAudit) error {
+	if s.row.State != loginBlocked || s.row.ID != a.item {
 		return vault.ErrUnavailable
 	}
+	db := s.provider.db
 	err := db.WithTx(ctx, func(tx context.Context) error {
 		var row vaultLogin
 		table := db.C(vaultLoginTable)
 		if ok, err := table.GetForUpdate(tx, s.row.ID, &row); err != nil || !ok || row != s.row {
 			return vault.ErrIdentity
 		}
-		row.State, row.Role, row.Accessor, row.Expires = loginActive, s.credential.RoleID(), s.credential.Accessor(), s.credential.Expiry()
+		row.State = loginActive
+		if !row.active(time.Now()) {
+			return vault.ErrUnavailable
+		}
 		if ok, err := table.Replace(tx, row.ID, row); err != nil || !ok {
 			return vault.ErrUnavailable
 		}
@@ -169,12 +173,9 @@ func (s *stagedVaultApp) commit(ctx context.Context, db *pgdoc.DB, a *vaultAudit
 	return err
 }
 func (s *stagedVaultApp) discard(ctx context.Context) {
-	if s.cleanup == nil {
-		return
-	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
-	s.cleanup(cleanup)
+	_ = s.provider.cleanupBlockedLogin(cleanup, s.row)
 }
 
 func (v *vaultProvider) appScope(ctx context.Context, t vaultTarget, org string, in *platformlife.Installation) (vaultBindingRecord, *vaultQuota, error) {
@@ -270,17 +271,22 @@ func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRe
 	a.item = change.SubjectID
 	table := v.db.C(vaultLoginTable)
 	var selected vaultLogin
+	if !creating {
+		found, err := table.Get(ctx, q.loginID, &selected)
+		if err != nil {
+			return nil, vault.ErrUnavailable
+		}
+		if !found || selected.Scope.ID != t.project+":"+t.service || selected.State == loginRevoked {
+			return nil, vault.ErrNotFound
+		}
+	}
 	prepare := func(ctx context.Context, in *platformlife.Installation, growth bool) error {
 		scope, quota, err := v.appScope(ctx, t, org, in)
 		if err != nil {
 			return err
 		}
 		if !creating {
-			found, err := table.Get(ctx, q.loginID, &selected)
-			if err != nil {
-				return vault.ErrUnavailable
-			}
-			if !found || selected.Scope != scope || selected.State == loginRevoked {
+			if selected.ID != q.loginID || selected.Scope != scope {
 				return vault.ErrNotFound
 			}
 			return nil
@@ -339,14 +345,20 @@ func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRe
 			if current != selected {
 				return vault.ErrIdentity
 			}
+			if next.State == loginBlocked {
+				return v.saveBlockedLogin(tx, next)
+			}
 			if ok, err := table.Replace(tx, next.ID, next); err != nil || !ok {
 				return vault.ErrUnavailable
 			}
 			return nil
 		})
 	}
-	if err := journal.WithVaultGrantChange(ctx, t.installation, t.service, t.location, t.region, change, prepare, apply); err != nil {
-		return nil, err
+	// A retry after the local block only needs cleanup, not a second entry.
+	if selected.State != loginBlocked {
+		if err := journal.WithVaultGrantChange(ctx, t.installation, t.service, t.location, t.region, change, prepare, apply); err != nil {
+			return nil, err
+		}
 	}
 	// Never issue under an incomplete fence. A failed cleanup leaves the portal
 	// block intact and the same immutable login available for another revoke.
@@ -373,27 +385,22 @@ func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRe
 					return err
 				}
 				selected.State = loginRevoked
-				if ok, err := table.Replace(ctx, selected.ID, selected); err != nil || !ok {
-					return vault.ErrUnavailable
-				}
 				answer = func() any { return selected.view(time.Now()) }
 				return nil
 			}
 			credential, err := n.IssueApp(ctx, parent, selected.grant())
-			if err != nil {
+			if err != nil || credential.Reveal() == "" {
 				return vault.ErrUnavailable
 			}
-			a.staged = &stagedVaultApp{row: selected, credential: credential, cleanup: func(cleanup context.Context) {
-				_ = v.access.WithVaultAccess(cleanup, t.installation, t.service, t.location, t.region, func(cleanup context.Context, in *platformlife.Installation, _ bool) error {
-					checked, _, err := v.appScope(cleanup, t, org, in)
-					if err != nil || checked != scope {
-						return vault.ErrIdentity
-					}
-					return v.withAppNamespace(cleanup, in, scope, func(n vault.Namespace, p string) error {
-						return n.RemoveApp(cleanup, p, selected.grant(), credential.RoleID(), credential.Accessor())
-					})
-				})
-			}}
+			// A cancelled request may still have issued a credential. Preserve the
+			// lock session and record how to clean it up before leaving the site.
+			stage, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			selected.State, selected.Role, selected.Accessor, selected.Expires = loginBlocked, credential.RoleID(), credential.Accessor(), credential.Expiry().UTC()
+			if ok, err := table.Replace(stage, selected.ID, selected); err != nil || !ok {
+				return vault.ErrUnavailable
+			}
+			a.staged = &stagedVaultApp{row: selected, provider: v}
 			answer = func() any {
 				return map[string]any{"id": selected.ID, "roleId": credential.RoleID(), "secretId": credential.Reveal(), "expiresAt": credential.Expiry(), "namespace": scope.Namespace.Path}
 			}

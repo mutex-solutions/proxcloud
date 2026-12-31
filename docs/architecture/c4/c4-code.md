@@ -101,12 +101,18 @@ email needs recipient reauthorization and duplicate-safe delivery receipts.
 edge. No AppRouter or MCP route accepts a workload login. Both calls recheck
 the attached project, site evidence, native edge witness and namespace. Login
 also checks the live role, credential metadata and five-minute token ceiling.
-The portal stores only a session digest, accessor and grant references, with at
-most 100 live sessions per binding. Each read intersects the current login,
-credential, session and path identity before using the **original app token**.
-Revocation blocks access before upstream cleanup. Missing native evidence or
-grant journal support never falls back to direct access. The callbacks do not
-provide a public listener, CLI tokens, arbitrary policies or automatic rotation.
+`project/vault_sessions.go` stores a token digest, separate public ID, accessor,
+expiry and exact binding for up to 100 native sessions per binding. App reads
+check the login, credential and path identity. Human reads recheck the saved
+membership, project epoch, rights ceiling and strict SSO context. Both forward
+only the original tenant token. Interactive Vault admins can list metadata and
+block one session before retryable accessor cleanup. Blocking moves the row off
+its token digest and portal expiry, so older replicas refuse it and cannot prune
+its accessor. Session revocation does not
+advance the regional journal; a restored namespace requires a new generation.
+Missing native evidence or grant journal support never falls back to direct
+access. The callbacks do not provide a public listener, CLI tokens, arbitrary
+policies or automatic rotation.
 
 Loopback mTLS fixtures exercise the contract, not a deployed OpenBao version.
 
@@ -304,12 +310,23 @@ isolation and separately verified surviving history, replay or owner review.
 No implemented path reopens a restored site; these builds keep access closed.
 
 `WithVaultGrantChange` first validates current evidence and performs inert
-preparation, then durably stages the intent, verifies the bucket append and
+preparation, then durably stages the intent, appends to the bucket only from the
+exact independent head, verifies the append and
 advances the independent head before the portal can change authorization.
 The journal intent remains closed until the idempotent mutation finishes and
-the portal head is durably committed. The case must be independently fenced
-before normal isolated restore, whose posting state is written before its
-single POST. A later recovery head must match the independent witness and
+the portal head is durably committed. Maintenance can resume an identical
+pending login intent only to block the grant. Issuance saves the verified role
+ID and accessor on a blocked login before the final admission checks. Discard
+and revoke both checkpoint role deletion before dispatch. A retry can finish
+the matching ACL after confirming the role is absent. An `authorized` login
+without handles is an interrupted issuance: cleanup verifies its named role and
+ACL before removing them or confirms both absent. `vaultRevocations`
+runs every minute independently of snapshots, prioritizing the least recently
+attempted rows. Blocked accessors survive portal expiry until OpenBao confirms
+revocation or the verified hard token lifetime has elapsed.
+
+A recovery case must be independently fenced before normal isolated restore,
+whose posting state is written before its single POST. A later recovery head must match the independent witness and
 extend the protected portal prefix. An interruption, unknown history or
 even a successful restore leaves a terminal closed state, never automatic
 retry, grant activation or cutover. No export or restore route is exposed.

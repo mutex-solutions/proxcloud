@@ -125,13 +125,27 @@ func nextHead(sequence uint64, raw []byte) VaultJournalHead {
 	return VaultJournalHead{Sequence: sequence, SHA256: hex.EncodeToString(h[:])}
 }
 
+// nextFence is the only record that can follow head for this entry.
+func (b *VaultBackup) nextFence(cluster string, head VaultJournalHead, e VaultFenceEntry) ([]byte, VaultJournalHead, error) {
+	if b == nil || b.reader == nil || b.writer == nil || !vaultClusterID.MatchString(cluster) || !e.valid() || (head.Sequence == 0) != (e.Action == "genesis") || head.Sequence >= ^uint64(0)-1 ||
+		(head.Sequence == 0 && head.SHA256 != "") || (head.Sequence != 0 && !sha256Hex.MatchString(head.SHA256)) {
+		return nil, VaultJournalHead{}, ErrVaultJournal
+	}
+	n := head.Sequence + 1
+	raw, err := json.Marshal(vaultRecord{b.id, cluster, n, head.SHA256, e})
+	if err != nil {
+		return nil, VaultJournalHead{}, ErrVaultJournal
+	}
+	return raw, nextHead(n, raw), nil
+}
+
 // AppendFence runs under the regional lock. The caller stores the returned
 // head in its transaction before acknowledging a grant change. A lost response
 // can be settled only by matching the entire intended record on readback.
 func (b *VaultBackup) AppendFence(ctx context.Context, cluster string, head VaultJournalHead, e VaultFenceEntry) (VaultJournalHead, error) {
-	if b == nil || b.reader == nil || b.writer == nil || !vaultClusterID.MatchString(cluster) || !e.valid() || (head.Sequence == 0) != (e.Action == "genesis") || head.Sequence >= ^uint64(0)-1 ||
-		(head.Sequence == 0 && head.SHA256 != "") || (head.Sequence != 0 && !sha256Hex.MatchString(head.SHA256)) {
-		return VaultJournalHead{}, ErrVaultJournal
+	raw, next, err := b.nextFence(cluster, head, e)
+	if err != nil {
+		return VaultJournalHead{}, err
 	}
 	if head.Sequence != 0 {
 		previous, ok, err := b.journalRead(ctx, cluster, head.Sequence)
@@ -139,11 +153,7 @@ func (b *VaultBackup) AppendFence(ctx context.Context, cluster string, head Vaul
 			return VaultJournalHead{}, ErrVaultJournal
 		}
 	}
-	n := head.Sequence + 1
-	raw, err := json.Marshal(vaultRecord{b.id, cluster, n, head.SHA256, e})
-	if err != nil {
-		return VaultJournalHead{}, ErrVaultJournal
-	}
+	n := next.Sequence
 	_, err = b.writer.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(vaultBucket(b.id)), Key: aws.String(b.journalKey(cluster, n)),
 		Body: bytes.NewReader(raw), ContentLength: aws.Int64(int64(len(raw))), ContentType: aws.String("application/json"), IfNoneMatch: aws.String("*")})
 	// Includes an ambiguous transport failure, a previous attempt or a race.
@@ -155,7 +165,7 @@ func (b *VaultBackup) AppendFence(ctx context.Context, cluster string, head Vaul
 	if err != nil || !ok || !bytes.Equal(raw, got) {
 		return VaultJournalHead{}, ErrVaultJournal
 	}
-	return nextHead(n, raw), nil
+	return next, nil
 }
 
 // WalkFence verifies the entire prefix against the protected head. The

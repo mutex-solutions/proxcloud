@@ -576,6 +576,8 @@
 /api/v1/project/{id}/vault/metadata GET=get_vault_metadata
 /api/v1/project/{id}/vault/reveal POST
 /api/v1/project/{id}/vault/secrets GET PUT
+/api/v1/project/{id}/vault/sessions GET
+/api/v1/project/{id}/vault/sessions/{sessionId}/revoke POST
 /api/v1/project/{id}/vault/versions GET
 /api/v1/project/{id}/vault/versions/delete POST
 /api/v1/project/{id}/vault/versions/restore POST

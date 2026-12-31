@@ -87,6 +87,16 @@ data growth. Publication also waits for any active transfer. Reads still need
 current custody, workload and audit checks, the exact journal and independent
 head, and the recorded snapshot version. A recovery case closes admission.
 
+## Interrupted application login changes
+
+If an application login change stops before its journal entry is committed, the region stays closed. The scheduled Vault maintenance pass resumes only the saved create or revoke intent. It writes nothing to the journal unless the independent head equals the saved head. If the independent head already names the saved change, it only reads the journal. It then blocks the matching login before committing the portal head. It never issues a replacement credential. A disagreement about the login, namespace or history keeps access closed. Do not reset the anchor or clear the pending row.
+
+The `vaultRevocations` job retries blocked sessions and logins every minute, independently of snapshots. It tries the least recently attempted rows first. Portal expiry alone does not discard a blocked accessor: cleanup needs confirmation from OpenBao or proof that the token has reached its hard lifetime.
+
+If issuing a login stops before the portal saved its role ID and accessor, the credential was never shown. Maintenance blocks that login, then looks up its role and policy by their unique name. It removes them only if the settings and policy match exactly, and reports the login as revoked only after both are gone.
+
+A newly issued login stays blocked until the final authorization checks and success audit pass. If they fail, the portal uses the same cleanup as for an explicit revoke. It can finish removing a matching policy after a lost role deletion response only if it recorded ownership before deleting the role. Retrying these steps cannot reopen a restore case.
+
 ## Starting a recovery case
 
 1. Isolate the old and target Bao workloads from customer traffic, freeze

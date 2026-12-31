@@ -81,19 +81,46 @@ func (j *VaultJobs) AppendFence(ctx context.Context, id string, b *VaultBackup, 
 	})
 }
 
+func (j *VaultJobs) advanceFence(ctx context.Context, r *vaultJobRecord, b *VaultBackup, e VaultFenceEntry) (VaultJournalHead, error) {
+	_, head, err := b.nextFence(r.ClusterID, r.Head, e)
+	if err != nil {
+		return VaultJournalHead{}, ErrVaultJournal
+	}
+	// A stale intent must never occupy a sequence of the authoritative history.
+	// Append only from the exact independent head. If the anchor already moved to
+	// this record, the bucket must still hold it and is only read. Genesis has no
+	// anchored head yet and just one possible record.
+	written := false
+	if r.Site != nil && r.Head.valid() {
+		if j.anchor() == nil {
+			return VaultJournalHead{}, ErrVaultJournal
+		}
+		written = j.anchor().Check(ctx, r.ID, r.ClusterID, r.SealID, head) == nil
+		if !written && j.anchor().Check(ctx, r.ID, r.ClusterID, r.SealID, r.Head) != nil {
+			return VaultJournalHead{}, ErrVaultJournal
+		}
+	}
+	if !written {
+		if _, err := b.AppendFence(ctx, r.ClusterID, r.Head, e); err != nil {
+			return VaultJournalHead{}, ErrVaultJournal
+		}
+	}
+	if b.walkFence(ctx, r.ClusterID, head, r.Head, ignoreVaultFence) != nil {
+		return VaultJournalHead{}, ErrVaultJournal
+	}
+	// Stage and verify the bucket record, then advance independent
+	// authority before any live mutation. An uncertain CAS leaves the
+	// protected intent closed; never rewind the anchor on retry.
+	if r.Site != nil && (j.anchor() == nil || j.anchor().Advance(ctx, r.ID, r.ClusterID, r.SealID, r.Head, head) != nil ||
+		j.anchor().Check(ctx, r.ID, r.ClusterID, r.SealID, head) != nil) {
+		return VaultJournalHead{}, ErrVaultJournal
+	}
+	return head, nil
+}
+
 func (j *VaultJobs) finishFence(ctx context.Context, r *vaultJobRecord, b *VaultBackup, e VaultFenceEntry, apply func() error) error {
 	return r.finishFence(ctx, e, func() (VaultJournalHead, error) {
-		head, err := b.AppendFence(ctx, r.ClusterID, r.Head, e)
-		if err != nil || b.walkFence(ctx, r.ClusterID, head, r.Head, ignoreVaultFence) != nil {
-			return VaultJournalHead{}, ErrVaultJournal
-		}
-		// Stage and verify the bucket record, then advance independent
-		// authority before any live mutation. An uncertain CAS leaves the
-		// protected intent closed; never rewind the anchor on retry.
-		if a := j.anchor(); r.Site != nil && (a == nil || a.Advance(ctx, r.ID, r.ClusterID, r.SealID, r.Head, head) != nil) {
-			return VaultJournalHead{}, ErrVaultJournal
-		}
-		return head, nil
+		return j.advanceFence(ctx, r, b, e)
 	}, func() error {
 		// The read remains on the advisory lock's database session. Never
 		// start a grant change if it died during journal I/O.
