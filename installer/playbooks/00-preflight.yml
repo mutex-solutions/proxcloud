@@ -3,6 +3,7 @@
   hosts: localhost
   connection: local
   gather_facts: false
+  any_errors_fatal: true
   module_defaults: &pve
     ansible.builtin.uri: {validate_certs: false, headers: "{{ pc_pve_headers | default({}) }}", return_content: true, timeout: 60}
   tasks:
@@ -44,6 +45,9 @@
           the supported CNPG operator and a stable ingress domain. Verify that the preceding version ran
           workers that defer newer job payloads before setting mgmt.ha_predecessor_verified: true.
         quiet: true
+
+    - name: Validate portal database backups
+      ansible.builtin.include_tasks: tasks/portal-backup-check.yml
 
     - name: Check the tenant network settings
       vars:
@@ -219,7 +223,9 @@
           templates on {{ pc_template_storage }}, cloud images on {{ pc_import_storage }}.
 
 - import_playbook: mgmt-probe.yml
-  vars: {pc_mgmt_probe_optional: "{{ pc_mgmt_preflight_only | default(true) | bool }}"}
+  vars:
+    pc_mgmt_probe_optional: "{{ pc_mgmt_preflight_only | default(true) | bool }}"
+    pc_mgmt_before_create: true
 
 - name: Check the mgmt hosts
   hosts: mgmt

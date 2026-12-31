@@ -146,6 +146,9 @@ spec:
           parameters: {max_connections: "300"}
 {% endif %}
 {% endif %}
+{% if (pc.database.backup | default({})).enabled is defined %}
+          backup: {{ (pc.database.backup if pc.database.backup.enabled else {'enabled': false, 'alerts': {'enabled': false}}) | to_json }}
+{% endif %}
           statusReadReplica: {{ pc.database.status_read_replica | to_json }}
           existingSecret: proxcloud-db-owner
           keycloak: {enabled: true, existingSecret: proxcloud-keycloak-db}

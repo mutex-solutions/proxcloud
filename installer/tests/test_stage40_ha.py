@@ -50,7 +50,7 @@ class Templates(unittest.TestCase):
                      "pc_url_api": "https://api.example.test", "pc_url_admin": "https://admin.example.test",
                      "pc_url_id": "https://id.example.test", "pc_first_mgmt_ip": "192.0.2.10", "pc_gateway_node": "node-a",
                      "pc_ver": {"keycloak": "26.8.4", "cnpg_chart": "0.29.2", "cert_manager_chart": "v1.21.4",
-                                "proxcloud": "v0.20.0-rc.1"}, **kwargs}
+                                "barman_plugin_chart": "0.8.1", "proxcloud": "v0.20.0-rc.1"}, **kwargs}
         return Templar(loader=loader, variables=variables)
 
     def app(self, mode, **kwargs):
@@ -136,6 +136,89 @@ class Templates(unittest.TestCase):
             workloads = [d["spec"] for d in docs if d["kind"] in ("Deployment", "StatefulSet")]
             self.assertEqual([w["replicas"] for w in workloads], [count] * 4)
             self.assertEqual(len([d for d in docs if d["kind"] == "PodDisruptionBudget"]), 4 if count == 3 else 0)
+
+    def test_backup_in_all_portal_renders(self):
+        backup = {"enabled": True, "schedule": "0 0 2 * * *", "s3": {
+            "destinationPath": "s3://backups/portal/site", "endpoint": "https://s3.example.test",
+            "credsSecret": "portal-writer", "caCertSecret": "portal-s3-ca", "pathStyle": True}}
+        for mode, expand in (("off", False), ("database", True), ("database", False), ("on", False)):
+            with self.subTest(mode=mode, expand=expand):
+                t = self.templar(mode, pc_stage40_expand=expand)
+                operators_before = t.template(PLAY["vars"]["apps_operators"])
+                app_before = t.template(PLAY["vars"]["app_proxcloud"])
+                database = t.available_variables["pc"]["database"]
+                del database["backup"]
+                self.assertEqual(t.template(PLAY["vars"]["apps_operators"]), operators_before)
+                self.assertEqual(t.template(PLAY["vars"]["app_proxcloud"]), app_before)
+                self.assertNotIn("\n          backup:", app_before)
+                database["backup"] = {"enabled": False}
+                self.assertEqual(t.template(PLAY["vars"]["apps_operators"]), operators_before)
+                disabled = yaml.safe_load(t.template(PLAY["vars"]["app_proxcloud"]))["spec"]["source"]["helm"]["valuesObject"]
+                # Also override hand-set alerts: three-way apply can retain unmanaged fields.
+                self.assertEqual(disabled["cnpg"]["backup"], {"enabled": False, "alerts": {"enabled": False}})
+                docs = helm("proxcloud", CHART, disabled)
+                db, = (d["spec"] for d in docs if d["kind"] == "Cluster")
+                self.assertNotIn("plugins", db)
+                self.assertFalse({"ObjectStore", "ScheduledBackup"} & {d["kind"] for d in docs})
+                database["backup"] = backup
+                app_text = t.template(PLAY["vars"]["app_proxcloud"])
+                operators = list(yaml.safe_load_all(t.template(PLAY["vars"]["apps_operators"])))
+                barman = operators[-1]
+                self.assertEqual(barman["metadata"]["name"], "barman-cloud")
+                self.assertEqual(barman["spec"]["destination"]["namespace"], "cnpg-system")
+                source = barman["spec"]["source"]
+                self.assertEqual((source["chart"], source["targetRevision"]), ("plugin-barman-cloud", "0.8.1"))
+                self.assertEqual(operators[:-1], list(yaml.safe_load_all(operators_before)))
+                tolerations = source["helm"].get("valuesObject", {}).get("tolerations", [])
+                self.assertEqual(tolerations, [
+                    {"key": "node.kubernetes.io/" + key, "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": 30}
+                    for key in ("not-ready", "unreachable")
+                ] if mode != "off" else [])
+                values = yaml.safe_load(app_text)["spec"]["source"]["helm"]["valuesObject"]
+                self.assertEqual(values["cnpg"]["backup"], backup)
+                self.assertNotIn("ACCESS_SECRET_KEY", app_text)
+                docs = helm("proxcloud", CHART, values)
+                store, = (d["spec"] for d in docs if d["kind"] == "ObjectStore")
+                db, = (d["spec"] for d in docs if d["kind"] == "Cluster")
+                scheduled, = (d["spec"] for d in docs if d["kind"] == "ScheduledBackup")
+                self.assertTrue(db["plugins"][0]["isWALArchiver"])
+                self.assertEqual(scheduled["schedule"], backup["schedule"])
+                self.assertEqual(store["configuration"]["s3Credentials"]["secretAccessKey"],
+                                 {"name": "portal-writer", "key": "ACCESS_SECRET_KEY"})
+        values["cnpg"]["backup"]["schedule"] = ""
+        kinds = {d["kind"] for d in helm("proxcloud", CHART, values)}
+        self.assertIn("ObjectStore", kinds)
+        self.assertNotIn("ScheduledBackup", kinds)
+
+    def test_backup_gate_and_order(self):
+        tasks = {t["name"]: t for t in PLAY["tasks"]}
+        guard = tasks["Refuse to drop enabled backups by omission"]
+        wait = "Wait for the management Barman Cloud plugin before applying portal backup values"
+        names = list(tasks)
+        self.assertLess(names.index(guard["name"]), names.index("Install ArgoCD through the k3s helm controller"))
+        self.assertLess(names.index("Apply the operator Applications"), names.index(wait))
+        self.assertLess(names.index(wait), names.index("Grow the database before requiring synchronous replication"))
+        command = tasks[wait]["ansible.builtin.shell"]
+        self.assertIn("crd/objectstores.barmancloud.cnpg.io", command)
+        self.assertIn("rollout status deploy/barman-cloud-plugin-barman-cloud", command)
+        checks = yaml.safe_load((BOOKS / "tasks/portal-backup-check.yml").read_text())
+        t = self.templar("off", pc_migration_app={"stdout": json.dumps({"spec": {"source": {"helm": {"valuesObject": {
+            "cnpg": {"backup": {"enabled": True}}
+        }}}}})})
+
+        def evaluate(expr):
+            return t.template("{{ " + expr + " }}")
+
+        self.assertIs(evaluate(guard["when"]), True)
+        self.assertIs(evaluate(guard["ansible.builtin.assert"]["that"]), False)
+        self.assertIs(evaluate(checks[1]["when"]), True)
+        t.available_variables["pc"]["database"]["backup"] = {"enabled": False}
+        self.assertIs(evaluate(guard["ansible.builtin.assert"]["that"]), True)
+        self.assertIs(evaluate(checks[1]["ansible.builtin.assert"]["that"]), True)
+        t.available_variables["pc_chart_version"] = "0.19.1"
+        self.assertIs(evaluate(checks[1]["ansible.builtin.assert"]["that"]), False)
+        t.available_variables["pc"]["images"]["build"] = True
+        self.assertIs(evaluate(checks[1]["ansible.builtin.assert"]["that"]), True)
 
     def test_order_and_version_floor(self):
         tasks = PLAY["tasks"]

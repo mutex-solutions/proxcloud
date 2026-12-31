@@ -243,7 +243,7 @@ class ManagementHostTests(unittest.TestCase):
                 elif (hosts.startswith("mgmt") or "pc_mgmt_target" in hosts) and book not in ("00-preflight.yml", "mgmt-probe.yml"):
                     checked.add(target)
                     self.assertTrue(known, "make %s: %s" % (target, book))
-        self.assertEqual(checked, {"install", "templates", "upgrade", "services", "add-node", "mgmt-scale", "backup-key"})
+        self.assertEqual(checked, {"install", "templates", "upgrade", "services", "add-node", "mgmt-scale", "backup-key", "gateway-move"})
 
 
 if __name__ == "__main__":

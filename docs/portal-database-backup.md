@@ -4,31 +4,30 @@ Use `cnpg.backup` in the `proxcloud` chart to send physical PostgreSQL base back
 
 ## Enable backups
 
-**Check the chart before enabling backups or upgrading.** The published `proxcloud` chart 0.19.1 and the v0.19.1 tag silently ignore `cnpg.backup`. Switching to either can stop existing backups. For [installer sites](install.md#day-2), check `spec.source.repoURL` and `spec.source.targetRevision` on the `proxcloud` Application in `argocd`, not just the API image tag.
+Use a published `proxcloud` chart at 0.20.0 or later, or build from a checkout that includes `deploy/charts/proxcloud/templates/cnpg/backup.yaml`. The published 0.19.1 chart and the v0.19.1 tag silently ignore `cnpg.backup`. Render the exact target chart with your backup values before applying it. Expect an `ObjectStore`, the Barman plugin with `isWALArchiver: true` in the CNPG `Cluster`, and a `ScheduledBackup` unless `schedule` is empty.
 
-Render the exact target chart with your backup values before applying it. With `cnpg.backup.enabled: true`, expect an `ObjectStore`, the Barman plugin with `isWALArchiver: true` in the CNPG `Cluster`'s `spec.plugins`, and a `ScheduledBackup` unless `schedule` is empty. If anything is missing, stop. After each upgrade, [verify fresh WAL and a new completed base backup](#verify-the-first-backup-and-monitor-freshness).
-
-If you reuse the installer's `cnpg-backups` bucket, give the portal a separate prefix and its own key, not `cnpg-backups-svc`. If split-mode databases used that shared key in v0.19.0 or earlier, [change the old bucket key](install.md#the-key-of-the-backup-bucket) before writing portal backups there.
-
-1. On the **portal management cluster**, install the platform's Barman Cloud plugin (chart `plugin-barman-cloud` 0.8.1, plugin v0.15.1) in the CloudNativePG operator namespace. It requires cert-manager; wait until the plugin is ready and the `objectstores.barmancloud.cnpg.io` CRD is established. Use the pin in [the platform BOM](../deploy/platform/platform-bom.yaml), not a newer operator, sidecar or PostgreSQL image for this procedure.
-2. Give this portal its own bucket or prefix. Provision an S3 key that can list that location and read, write and delete its objects (Barman enforces retention). Create a Secret in the portal database namespace with keys `ACCESS_KEY_ID` and `ACCESS_SECRET_KEY` from your vault. For a private HTTPS CA, create a separate Secret with key `ca.crt` in the same namespace. The backups are not encrypted before they are sent, so the chart refuses an `http://` endpoint: anyone on the path could read the whole portal database. Only for a store on a network you trust, set `cnpg.backup.s3.allowInsecureEndpoint: true`.
-3. Add the following to your release values. **For an existing database, set `schedule: ""` on the first reconcile** (see below). Only Secret names go in values. The endpoint can be omitted for AWS S3; omit `caCertSecret` when using a public CA. Use `pathStyle` for endpoints that require it.
+1. Give this portal its own S3 bucket or prefix and a key that can list that location and read, write and delete its objects (Barman enforces retention). To use the installer's `cnpg-backups` bucket, finish the first install before configuring backups: stage 45 creates that bucket after stage 40. Use a separate key, not `cnpg-backups-svc`. If split-mode databases used the shared key in v0.19.0 or earlier, [change the old bucket key](install.md#the-key-of-the-backup-bucket) first.
+2. In the portal database namespace on the **management cluster**, pre-create a credentials Secret with keys `ACCESS_KEY_ID` and `ACCESS_SECRET_KEY`. For a private HTTPS CA, pre-create a separate Secret with key `ca.crt` in the same namespace. Only Secret names go in values. The endpoint may be omitted for AWS S3; omit `caCertSecret` if using a public CA. For an endpoint that requires path-style addressing, set `pathStyle: true`. Backups and WAL are not encrypted before transmission. Use HTTPS; opt into `s3.allowInsecureEndpoint: true` only on a trusted network if the store serves plain HTTP.
+3. For an **installer** site, put the following in the site's group variables. For a **Helm-only** site, put the same `backup` mapping under `cnpg` in the release values instead. For an existing database, set `schedule: ""` on the first reconcile. If backups are already running, copy the existing settings, including their schedule; don't start over.
 
    ```yaml
-   cnpg:
-     backup:
-       enabled: true
-       schedule: "0 0 2 * * *" # CNPG uses six fields, seconds first; 02:00 in the operator's time zone
-       retentionDays: 30
-       s3:
-         destinationPath: s3://cnpg-backups/portal/example-site
-         endpoint: https://s3.example.com
-         credsSecret: portal-backup-writer
-         caCertSecret: s3-ca
-         pathStyle: true
+   proxcloud:
+     database:
+       backup:
+         enabled: true
+         schedule: "" # Once WAL is verified, e.g. "0 0 2 * * *" for 02:00 (seconds first)
+         retentionDays: 30
+         s3:
+           destinationPath: s3://cnpg-backups/portal/example-site
+           endpoint: https://s3.example.com
+           credsSecret: portal-backup-writer
+           caCertSecret: s3-ca
+           pathStyle: true
    ```
 
-Reconcile the release. Enabling or disabling this rolls the database pods to add or remove the backup sidecar. Allow for an interruption on a single-instance database. An empty schedule keeps the old pods from receiving a backup request before the sidecar rolls out. Confirm the new primary has the sidecar and [verify WAL in the bucket](#verify-the-first-backup-and-monitor-freshness), then set the desired schedule and reconcile again. `immediate: true` schedules the first base backup when the schedule is created; don't wait for the next nightly run to check it.
+4. At an installer site, run `make upgrade` (or `make install` for a new site using an existing external bucket and Secrets). Stage 40 installs the pinned Barman Cloud chart on the management cluster and waits for its deployment and `objectstores.barmancloud.cnpg.io` before applying the portal. If you already installed Barman by hand, check ownership of its resources before adopting the installer Application. Do not uninstall a release that owns a live CRD or run two competing reconcilers. For a Helm-only release, install Barman Cloud yourself in the CloudNativePG operator namespace after cert-manager. Use the `plugin-barman-cloud` pin from the [platform BOM](../deploy/platform/platform-bom.yaml) and wait for its deployment and CRD before reconciling the portal chart.
+
+Enabling or disabling backups rolls the database pods to add or remove the backup sidecar. Allow for an interruption on a single-instance database. An empty schedule prevents new base-backup requests before the sidecar rolls out. Confirm the primary has the sidecar and [verify WAL in the bucket](#verify-the-first-backup-and-monitor-freshness), then set the schedule and reconcile again. With `immediate: true`, confirm the first base backup completes rather than waiting for the next scheduled run.
 
 Barman retains a recovery window and can keep a base backup older than the window if it is needed to recover within it. Object Lock and versioning can preserve objects longer; do not expire live base backups or WAL ahead of Barman.
 
@@ -66,6 +65,10 @@ that limit for the schedule plus grace. A failure newer than the last success
 triggers `ProxCloudPortalBackupFailed` after ten minutes. Confirm the selected
 series in Prometheus; another database must not satisfy these checks. Continue
 checking WAL progress independently. Neither alert proves PITR is possible.
+
+## Intentionally disable backups
+
+Verify the archive and preserve the restore credentials before stopping backups. On installer sites, leave `proxcloud.database.backup.enabled: false` explicitly in inventory and reconcile using the backup-capable chart. On Helm-only sites, set `cnpg.backup.enabled: false`. Check that the schedule and archiving plugin are gone from the portal database. This stops new backups and WAL archiving; it does not remove the management Barman Application or clean up historical S3 objects. Do not remove the plugin or its CRD while any database uses it. Preserve the backup archive and credentials for as long as recovery is required.
 
 ## Restore into a separate cluster
 

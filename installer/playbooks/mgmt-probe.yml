@@ -13,6 +13,16 @@
 - name: Select a management server for this run
   hosts: localhost
   gather_facts: false
+  any_errors_fatal: true
+  vars:
+    mgmt_hosts: "{{ groups['mgmt'] | default([]) }}"
+    ha: "{{ pc.mgmt.ha | string | lower in ['database', 'on', 'true'] }}"
+    join: "{{ pc_mgmt_join | default(false) | bool }}"
+    vm_precreate: "{{ ha and join and pc_mgmt_before_create | default(false) and pc.mgmt.placement == 'pve-vm' }}"
+    vm: "{{ pc.mgmt.vm }}"
+    unused_ids: "{{ range(vm.vmid_base, vm.vmid_base + vm.servers) | difference(pc_mgmt_existing) }}"
+    unused_index: "{{ (unused_ids | first) - vm.vmid_base }}"
+    unused_host: "{{ 'pc-mgmt-' ~ (unused_index | int + 1) if vm_precreate and unused_ids | length == 1 else '' }}"
   tasks:
     - name: Record the management answers
       ansible.builtin.set_fact:
@@ -23,22 +33,34 @@
         pc_mgmt_target: >-
           {{ (pc_mgmt_answers | dict2items | selectattr('value.state', 'eq', 'ready') | map(attribute='key') | first)
              | default(pc_mgmt_answers | first | default('')) }}
+    - name: Verify that Proxmox can create the planned HA replacement VM
+      when: vm_precreate
+      ansible.builtin.assert:
+        that:
+          - pc_mgmt_resources.status | default(0) == 200
+          - pc_mgmt_foreign | length == 0
+          - unused_ids | length <= 1
+          - not unused_host or pc_mgmt_domains[unused_index | int].node in pc_nodes
+        fail_msg: HA replacement requires a verified VM inventory and at most one unused slot planned on an online node.
+        quiet: true
+    - name: Require healthy HA members or an explicit join from two survivors
+      when: pc.mgmt.ha | string | lower not in ['off', 'false']
+      ansible.builtin.assert:
+        that:
+          - ha
+          - pc_mgmt_ready | length > 0
+          - mgmt_hosts | pc_mgmt_ha_members_ready(pc_mgmt_answers, join, unused_host)
+        fail_msg: >-
+          HA requires three healthy k3s members. Only make mgmt-scale can replace one with an empty server
+          while both survivors are healthy. Bootstrap or grow a new cluster with mgmt.ha off.
+        quiet: true
     - name: Compare management host clocks
       vars:
         problem: >-
           {{ 'cannot sample all management VM clocks before they are reachable' if pc.mgmt.placement == 'pve-vm'
-             and groups['mgmt'] | default([]) | length < pc.mgmt.vm.servers and pc.mgmt.vm.servers > 1 else
-             groups['mgmt'] | default([]) | pc_mgmt_clock_problem(pc_mgmt_answers) }}
+             and mgmt_hosts | length < pc.mgmt.vm.servers and pc.mgmt.vm.servers > 1 else
+             mgmt_hosts | reject('equalto', unused_host) | list | pc_mgmt_clock_problem(pc_mgmt_answers) }}
       ansible.builtin.include_tasks: tasks/mgmt-ha-check.yml
-    - name: Require three healthy existing servers before a management HA rollout
-      when: pc.mgmt.ha | string | lower not in ['off', 'false']
-      ansible.builtin.assert:
-        that:
-          - pc.mgmt.ha | string | lower in ['database', 'on', 'true']
-          - groups['mgmt'] | default([]) | length == 3
-          - pc_mgmt_answers | dict2items | selectattr('value.state', 'eq', 'ready') | list | length == 3
-        fail_msg: HA requires three healthy k3s members. Bootstrap or grow the cluster with mgmt.ha off before switching modes.
-        quiet: true
     - name: Refuse management work without an answer
       when: not pc_mgmt_probe_optional | default(false)
       ansible.builtin.assert:

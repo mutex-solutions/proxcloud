@@ -208,8 +208,8 @@ class ManagementStages(unittest.TestCase):
         with (playbooks / '30-mgmt-cluster.yml').open() as f:
             stage, edge = yaml.safe_load(f)
         guard = stage['pre_tasks'][0]['ansible.builtin.assert']
-        self.assertIn("pc_k3s_state == 'ready'", guard['that'][1])
-        self.assertIn("length == 3", guard['that'][1])
+        # The filter wants three members that answer (test_management.py holds its cases).
+        self.assertIn("pc_mgmt_ha_members_ready(lh.pc_mgmt_answers", guard['that'][1])
         self.assertEqual(edge['tasks'][0]['ansible.builtin.include_tasks'], 'tasks/mgmt-ha-edge.yml')
 
 

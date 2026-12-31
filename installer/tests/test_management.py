@@ -235,6 +235,50 @@ class Selection(unittest.TestCase):
             self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
             self.assertNotIn('ROLLOUT=', result.stdout)
 
+    def test_ha_replacement_requires_two_survivors_and_fresh_state_before_join(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            hosts = {f'pc-mgmt-{i}': {'ansible_connection': 'local'} for i in (1, 2, 3)}
+            probe = yaml.safe_load((PLAYBOOKS / 'mgmt-probe.yml').read_text().replace('tasks/', str(PLAYBOOKS) + '/tasks/'))
+            probe[0]['tasks'] = [{'ansible.builtin.set_fact': {'pc_mgmt_response': '{{ replies[inventory_hostname] | default({}) }}'}}]
+            join = yaml.safe_load((PLAYBOOKS / '30-mgmt-cluster.yml').read_text())[0]
+            join['tasks'] = [{'ansible.builtin.debug': {'msg': 'ROLLOUT={{ inventory_hostname }} seed={{ pc_k3s_seed }} join={{ pc_k3s_join }} init={{ pc_k3s_bootstrap }}'}}]
+            scenarios = [
+                # phase, placement, join opt-in, first host, second host, expected acceptance
+                ('precreate', 'pve-vm', True, None, 'ready', True),
+                ('precreate', 'pve-vm', False, None, 'ready', False),
+                ('precreate', 'pve-vm', True, 'clash', 'ready', False),
+                ('precreate', 'ssh', True, None, 'ready', False),
+                ('precreate', 'ssh', True, 'fresh', 'ready', True),
+                ('join', 'pve-vm', True, None, 'ready', False),
+                ('join', 'pve-vm', True, 'fresh', 'ready', True),
+                ('join', 'pve-vm', True, 'unsampled', 'ready', False),
+                ('join', 'ssh', False, 'fresh', 'ready', False),
+                ('join', 'ssh', True, 'configured', 'ready', False),
+                ('join', 'ssh', True, 'member', 'ready', False),
+                ('join', 'ssh', True, 'fresh', 'fresh', False),
+                ('join', 'ssh', False, 'ready', 'ready', True),
+            ]
+            for phase, placement, opt_in, first, second, accepted in scenarios:
+                with self.subTest(phase=phase, placement=placement, opt_in=opt_in, first=first, second=second):
+                    replies = {host: {'state': state, 'clock': [0, 0]} for host, state in
+                               zip(hosts, (first, second, 'ready')) if state not in (None, 'clash')}
+                    if first == 'unsampled':
+                        replies['pc-mgmt-1'] = {'state': 'fresh'}
+                    settings = dict(pc={'mgmt': {'ha': 'on', 'placement': placement, 'vm': {'servers': 3, 'vmid_base': 9001}}},
+                                    pc_gen=tmp, replies=replies, pc_mgmt_join=opt_in, pc_mgmt_before_create=(phase == 'precreate'),
+                                    pc_mgmt_resources={'status': 200}, pc_mgmt_existing={9002: 'pve2', 9003: 'pve3'},
+                                    pc_mgmt_foreign=[9001] if first == 'clash' else [], pc_nodes=['pve1', 'pve2', 'pve3'],
+                                    pc_mgmt_domains=[{'node': 'pve' + str(i)} for i in (1, 2, 3)])
+                    result = ansible(d, hosts, [*probe, *([join] if phase == 'join' else [])], **settings)
+                    out = result.stdout + result.stderr
+                    self.assertEqual(result.returncode, 0 if accepted else 2, out)
+                    self.assertNotIn('init=True', out)
+                    if accepted and phase == 'join' and first == 'fresh':
+                        self.assertIn('ROLLOUT=pc-mgmt-1 seed=pc-mgmt-2 join=True init=False', out)
+                    if not accepted:
+                        self.assertNotIn('ROLLOUT=', out)
+
 
 K3S = r'''D=$(dirname "$0")
 case "$*" in

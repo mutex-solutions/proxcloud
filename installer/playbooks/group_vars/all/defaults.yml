@@ -20,6 +20,7 @@ pc_defaults:
     lease_duration: 1m           # 10s..10m
   database:
     instances: 1
+    backup: {}                     # cnpg.backup chart values; only pre-created Secret names, no credentials
     status_read_replica: false   # history/metrics ONLY; >=2 instances; workers/billing stay on -rw
   # Sites that have or had RabbitMQ MUST complete docs/postgres-jobs-migration.md BEFORE stage 40 applies anything.
   # A site that began without it (v0.4.0 or later) leaves this empty.

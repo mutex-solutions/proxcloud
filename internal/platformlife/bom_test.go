@@ -539,6 +539,7 @@ func TestBOMMatchesInstallerVersions(t *testing.T) {
 		{"cert_manager_chart", "seed cert-manager", chart(ClusterSeed, "cert-manager")},
 		{"cert_manager_chart", "workload cert-manager", chart(ClusterWorkload, "cert-manager")},
 		{"cnpg_chart", "workload cnpg", chart(ClusterWorkload, "cnpg")},
+		{"barman_plugin_chart", "workload barman-cloud", chart(ClusterWorkload, barmanCloud)},
 		{"capi", "capi.seed.core", ver(b.CAPI.Seed.Core)},
 		{"capi", "capi.seed.bootstrap", ver(b.CAPI.Seed.Bootstrap)},
 		{"capi", "capi.seed.controlPlane", ver(b.CAPI.Seed.ControlPlane)},
@@ -674,6 +675,8 @@ func stage40(t *testing.T, name string) []map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Compare the default operator set; the installer tests render the opt-in Barman and HA branches.
+	raw = regexp.MustCompile(`(?ms)^\{% if \(pc\.database\.backup \| default\(\{\}\)\)\.enabled \| default\(false\) %\}\n.*^\{% endif %\}\n\z`).ReplaceAll(raw, nil)
 	raw = regexp.MustCompile(`(?ms)^\{% if pc is defined and pc\.mgmt\.ha .*?^\{% endif %\}\n`).ReplaceAll(raw, nil)
 	text := regexp.MustCompile(`\{\{ pc_ver\.(\w+) \}\}`).ReplaceAllStringFunc(string(raw), func(m string) string {
 		return fmt.Sprint(vf.V[m[len("{{ pc_ver."):len(m)-len(" }}")]])

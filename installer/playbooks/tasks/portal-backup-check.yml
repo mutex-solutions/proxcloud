@@ -1,0 +1,41 @@
+- name: Check that enabling or disabling backups is explicit
+  vars:
+    backup: "{{ pc.database.backup | default({}) }}"
+  ansible.builtin.assert:
+    that:
+      - backup is mapping
+      - backup.enabled is not defined or backup.enabled is boolean
+    fail_msg: proxcloud.database.backup must be a mapping with a boolean enabled setting when supplied.
+    quiet: true
+
+- name: Require a backup-capable portal chart
+  when: >-
+    pc.database.backup.enabled | default(false) or
+    pc_stage40_old_app.spec.source.helm.valuesObject.cnpg.backup.enabled | default(false) | bool
+  ansible.builtin.assert:
+    that: >-
+      pc.images.build or
+      (pc_chart_version is match('^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$') and
+       pc_chart_version.split('-')[0] is version('0.20.0', '>='))
+    fail_msg: Portal backups require a published chart 0.20.0 or later (including RCs) or a local build.
+    quiet: true
+
+- name: Require chart backup values and references to existing Secrets
+  when: pc.database.backup.enabled | default(false)
+  vars:
+    backup: "{{ pc.database.backup }}"
+    s3: "{{ backup.s3 | default({}) }}"
+    alerts: "{{ backup.alerts | default({}) }}"
+  ansible.builtin.assert:
+    that:
+      - backup.keys() | difference(['enabled', 'schedule', 'retentionDays', 's3', 'alerts']) | length == 0
+      - s3 is mapping and s3.keys() | difference(['destinationPath', 'endpoint', 'credsSecret', 'caCertSecret', 'pathStyle', 'allowInsecureEndpoint']) | length == 0
+      - alerts is mapping and alerts.keys() | difference(['enabled', 'maxAgeSeconds', 'labels']) | length == 0
+      - s3.destinationPath | default('') is match('^s3://[a-z0-9][a-z0-9.-]*(/[^?#\s]*)?$')
+      - s3.credsSecret | default('') is match('^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$')
+      - not s3.endpoint | default('') or s3.endpoint is match('^https?://[^/@?#\s]+/?$')
+    fail_msg: >-
+      Portal backups require an S3 destination and a pre-created credentials Secret. Use only cnpg.backup chart
+      settings and never put credentials in inventory.
+      See docs/portal-database-backup.md.
+    quiet: true

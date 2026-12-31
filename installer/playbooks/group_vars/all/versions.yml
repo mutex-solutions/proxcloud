@@ -10,6 +10,7 @@ pc_versions:
   k3s: v1.35.12+k3s1
   argocd_chart: 10.14.0        # argo-cd; stage 40 from oci://ghcr.io/mutex-solutions/charts-mirror, stage 50 from upstream
   cnpg_chart: 0.29.2           # https://cloudnative-pg.github.io/charts
+  barman_plugin_chart: 0.8.1   # plugin-barman-cloud; from the chart mirror
   rabbitmq_operator: v2.23.2   # historical pin only; stage 40 never installs/upgrades/removes it
   cert_manager_chart: v1.21.4  # ingress TLS and CSI gateway certificates; retained without RabbitMQ; stage 40 from the chart mirror
   keycloak: "26.8.4"

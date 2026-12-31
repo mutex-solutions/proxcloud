@@ -20,8 +20,8 @@
           - >-
             pc.mgmt.ha | string | lower in ['off', 'false'] or
             (pc.mgmt.ha | string | lower in ['database', 'on', 'true'] and
-             groups['mgmt'] | length == 3 and pc_k3s_state == 'ready' and
-             lh.pc_mgmt_answers | dict2items | selectattr('value.state', 'eq', 'ready') | list | length == 3)
+             lh.pc_mgmt_ready and pc_k3s_seed == lh.pc_mgmt_ready and
+             groups['mgmt'] | pc_mgmt_ha_members_ready(lh.pc_mgmt_answers, pc_mgmt_join | default(false) | bool))
           - >-
             lh.pc_mgmt_ready or
             (lh.pc_mgmt_answers | length == groups['mgmt'] | length and

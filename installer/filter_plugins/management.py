@@ -11,6 +11,16 @@ def answers(hosts, hostvars):
             if (reply := hostvars[host].get('pc_mgmt_response', {})).get('state')}
 
 
+def ha_members_ready(hosts, replies, join=False, unused_host=''):
+    if len(hosts) != 3:
+        return False
+    states = {host: replies.get(host, {}).get('state') for host in hosts}
+    if unused_host:  # A free VM ID can stand in for a probe only before stage 25 creates it.
+        return join and unused_host in states and states[unused_host] is None and list(states.values()).count('ready') == 2
+    return (all(state == 'ready' for state in states.values())
+            or join and Counter(states.values()) == {'ready': 2, 'fresh': 1})
+
+
 def clock_problem(hosts, replies):
     if len(hosts) < 2:
         return ''
@@ -103,6 +113,6 @@ def legacy_flags(unit):
 
 class FilterModule:
     def filters(self):
-        return {'pc_mgmt_answers': answers, 'pc_mgmt_clock_problem': clock_problem,
+        return {'pc_mgmt_answers': answers, 'pc_mgmt_ha_members_ready': ha_members_ready, 'pc_mgmt_clock_problem': clock_problem,
                 'pc_mgmt_failure_domain_problem': failure_domain_problem, 'pc_mgmt_vm_disks': vm_disks,
                 'pc_k3s_options': k3s_options, 'pc_k3s_legacy_flags': legacy_flags}

@@ -35,6 +35,17 @@
       register: pc_migration_app
       changed_when: false
       check_mode: false
+    - name: Validate portal database backups before changing any resource
+      when: pc.database.backup | default({}) != {}
+      ansible.builtin.include_tasks: tasks/portal-backup-check.yml
+    - name: Refuse to drop enabled backups by omission
+      when: pc_stage40_old_app.spec.source.helm.valuesObject.cnpg.backup.enabled | default(false) | bool
+      ansible.builtin.assert:
+        that: pc.database.backup.enabled is defined
+        fail_msg: >-
+          The live portal Application enables backups. Copy its cnpg.backup values to proxcloud.database.backup
+          in inventory before retrying. To intentionally stop backups, follow docs/portal-database-backup.md.
+        quiet: true
     - name: Read existing RabbitMQ clusters without changing them
       when: "'rabbitmqclusters.rabbitmq.com' in (pc_migration_crds.stdout | from_json)['items'] | map(attribute='metadata.name') | list"
       ansible.builtin.command: k3s kubectl -n {{ ns }} get rabbitmqclusters -o json
@@ -199,6 +210,17 @@
     - name: Protect the two CNPG controllers and verify actual placement
       when: pc_stage40_mode in ['database', 'on', 'true']
       ansible.builtin.include_tasks: tasks/stage40-operator.yml
+    - name: Wait for the management Barman Cloud plugin before applying portal backup values
+      when: pc.database.backup.enabled | default(false)
+      ansible.builtin.shell: |
+        set -e
+        k3s kubectl wait --for=condition=established --timeout=20s crd/objectstores.barmancloud.cnpg.io
+        k3s kubectl -n cnpg-system rollout status deploy/barman-cloud-plugin-barman-cloud --timeout=30s
+      changed_when: false
+      register: pc_barman
+      retries: 40
+      delay: 15
+      until: pc_barman is succeeded
     # No RabbitMQ operator install, mutation, wait or cleanup. Historical operators/brokers/PVCs stay put.
     - name: Apply the Let's Encrypt issuer
       when: pc.ingress.tls == 'acme'

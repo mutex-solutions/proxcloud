@@ -159,7 +159,7 @@ ROWS = (
     Row("cloudnative-pg", "helm:https://cloudnative-pg.github.io/charts cloudnative-pg", 1,
         (chart("cloudnative-pg"), key("cnpg_chart"),
          ("deploy/charts/proxcloud/Chart.yaml", r"- name: cloudnative-pg\n    version: " + _V)), render=""),
-    Row("barman-cloud", "helm:https://cloudnative-pg.github.io/charts plugin-barman-cloud", 1, (chart("plugin-barman-cloud"),),
+    Row("barman-cloud", "helm:https://cloudnative-pg.github.io/charts plugin-barman-cloud", 1, (chart("plugin-barman-cloud"), key("barman_plugin_chart")),
         render=""),
     Row("barman-cloud-installer", "github:cloudnative-pg/plugin-barman-cloud", 1, (key("barman_plugin"),),
         ("ghcr.io/cloudnative-pg/plugin-barman-cloud:{v}", "ghcr.io/cloudnative-pg/plugin-barman-cloud-sidecar:{v}")),

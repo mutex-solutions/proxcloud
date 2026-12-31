@@ -55,3 +55,32 @@ spec:
     automated: {prune: true, selfHeal: true}
     syncOptions: [CreateNamespace=true, ServerSideApply=true]
     retry: {limit: 10, backoff: {duration: 30s, factor: 2, maxDuration: 5m}}
+{% if (pc.database.backup | default({})).enabled | default(false) %}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: barman-cloud
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: ghcr.io/mutex-solutions/charts-mirror
+    chart: plugin-barman-cloud
+    targetRevision: {{ pc_ver.barman_plugin_chart }}
+    helm:
+      releaseName: barman-cloud
+{% if pc.mgmt.ha | string | lower in ['database', 'on', 'true'] %}
+      valuesObject:
+        tolerations:
+          - {key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute, tolerationSeconds: 30}
+          - {key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute, tolerationSeconds: 30}
+{% endif %}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: cnpg-system
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+    syncOptions: [CreateNamespace=true, ServerSideApply=true]
+    retry: {limit: 10, backoff: {duration: 30s, factor: 2, maxDuration: 5m}}
+{% endif %}
