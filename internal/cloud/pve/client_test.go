@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve/pvetest"
 )
 
 var fakeCreatePath = regexp.MustCompile(`^/api2/json/nodes/([^/]+)/qemu$`)
@@ -24,7 +26,7 @@ var fakeCreatePath = regexp.MustCompile(`^/api2/json/nodes/([^/]+)/qemu$`)
 func fakePVE(t *testing.T, routes map[string]func(w http.ResponseWriter, r *http.Request)) (*httptest.Server, *Client) {
 	t.Helper()
 	var denied sync.Map // path of a refused create's task -> how it ended
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(pvetest.ShuffleLists(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Authorization"); got != "PVEAPIToken=proxcloud@pve!t1=sec" {
 			t.Errorf("bad auth header %q", got)
 		}
@@ -49,7 +51,7 @@ func fakePVE(t *testing.T, routes map[string]func(w http.ResponseWriter, r *http
 			return
 		}
 		h(w, r)
-	}))
+	})))
 	t.Cleanup(srv.Close)
 	c, err := New(Config{APIURL: srv.URL, TokenID: "proxcloud@pve!t1", Secret: "sec"})
 	if err != nil {

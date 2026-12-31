@@ -301,6 +301,8 @@ func (c *Client) RunnerTopologyEvidence(ctx context.Context, node, cidr, gateway
 	}
 	// The PVE edit digest can cover the entire vnet configuration file.
 	n.VNet.Digest = ""
+	// Proxmox lists the nodes of a zone in another order in every answer.
+	n.Zone.Nodes = sortList(n.Zone.Nodes)
 	blob, err := json.Marshal(n)
 	if err != nil {
 		return "", err

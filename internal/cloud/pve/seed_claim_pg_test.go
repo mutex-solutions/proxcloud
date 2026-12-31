@@ -4,7 +4,9 @@ package pve
 
 import (
 	"context"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,6 +112,72 @@ func TestSyncEndsADeadSeedClaim(t *testing.T) {
 			}
 			if left, err := repo.operations.Exists(ctx, pgdoc.M{"serviceId": "svc"}); err != nil || left == tc.ends {
 				t.Fatalf("the claim is left: %v, want %v, %v", left, !tc.ends, err)
+			}
+		})
+	}
+}
+
+// The CD of a deleted server goes although Proxmox lists the content types and nodes of its store in another order than
+// when the CD was made, and its journal then holds the fingerprint that no order changes. A store that changed keeps it.
+func TestSeedCDGoesInAnyOrderOfTheStoresLists(t *testing.T) {
+	repo := NewSeedArtifactRepo(holderPG(t))
+	const made = `{"content":"vztmpl,iso,backup,snippets,images","export":"/seeds","nodes":"n2,n3,n1","server":"192.0.2.1","shared":1,"type":"nfs"}`
+	for name, tc := range map[string]struct {
+		made string
+		gone bool
+	}{
+		"same store":           {made, true},
+		"another export":       {strings.Replace(made, "/seeds", "/other", 1), false},
+		"a content type added": {strings.Replace(made, ",images", "", 1), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			c, a, done := seedInventoryFake(t, "clear")
+			defer done()
+			today := a.Backing
+			base, deleted := c.http.Transport, 0
+			c.http.Transport = observationRoundTrip(func(r *http.Request) (*http.Response, error) {
+				body := ""
+				switch {
+				case r.Method == http.MethodDelete:
+					deleted++
+					body = `{"data":"UPID:n1:0:0:0:imgdel:iso:u:"}`
+				case strings.Contains(r.URL.Path, "/tasks/"):
+					body = `{"data":{"status":"stopped","exitstatus":"OK"}}`
+				case r.URL.Query().Get("path") == "/storage/iso":
+					body = `{"data":{"/storage/iso":{"Datastore.Audit":1,"Datastore.Allocate":1}}}`
+				default:
+					return base.RoundTrip(r)
+				}
+				return &http.Response{StatusCode: 200, Status: "200 OK", Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+			})
+			_, _, owner, id, _ := ownedSeedVolume(a.Volume)
+			if err := repo.identity.Upsert(ctx, "installation", pgdoc.M{"owner": owner}); err != nil {
+				t.Fatal(err)
+			}
+			old := time.Now().UTC().Add(-25 * time.Hour)
+			a.ID, a.InstallationID, a.ServiceID, a.ServerID, a.State = id, owner, "svc", "8", "cleanup-pending"
+			a.CreatedAt, a.NoRefsAt, a.Backing = old, &old, recordedBacking(tc.made)
+			if err := repo.col.Ensure(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.col.DeleteByID(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.col.InsertOne(ctx, a); err != nil {
+				t.Fatal(err)
+			}
+			s := &Service{C: c, SeedReader: c, ServiceID: "svc", PoolPrefix: "pc-", SeedArtifacts: repo}
+			err := s.DeleteSeedVolume(ctx, a.Node, a.Volume)
+			var row SeedArtifact
+			if _, gerr := repo.col.Get(ctx, id, &row); gerr != nil {
+				t.Fatal(gerr)
+			}
+			if tc.gone && (err != nil || deleted != 1 || row.State != "deleted" || row.Backing != today) {
+				t.Fatalf("the CD stays: %v, %d deletes, %+v", err, deleted, row)
+			}
+			if !tc.gone && (err == nil || deleted != 0 || row.LastReason != "seed storage definition changed" || row.Backing != recordedBacking(tc.made)) {
+				t.Fatalf("a changed store: %v, %d deletes, %+v", err, deleted, row)
 			}
 		})
 	}

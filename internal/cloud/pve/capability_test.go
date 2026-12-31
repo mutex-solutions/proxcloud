@@ -150,7 +150,7 @@ func TestDetectStorage(t *testing.T) {
 			t.Errorf("%s nodes = %+v, want %+v", id, got[id].Nodes, nodes)
 		}
 	}
-	if !reflect.DeepEqual(got["nas"].Content, []string{"images", "iso"}) || !got["nas"].HasContent("images") {
+	if !slices.Equal(slices.Sorted(slices.Values(got["nas"].Content)), []string{"images", "iso"}) || !got["nas"].HasContent("images") {
 		t.Errorf("nas content = %v", got["nas"].Content)
 	}
 	if !got["local-zfs"].Thin || got["local-zfs"].Class != ClassPerformance {

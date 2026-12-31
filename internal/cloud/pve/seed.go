@@ -798,7 +798,13 @@ func (s *Service) checkSeedReferences(ctx context.Context, a *SeedArtifact) erro
 	if reader == nil {
 		reader, pool = s.C, s.PoolFor(a.ProjectID)
 	}
+	recorded := a.Backing
 	err := reader.SeedReferences(ctx, s.C, a, pool)
+	if a.Backing != recorded {
+		if serr := s.SeedArtifacts.backingSeen(ctx, a); serr != nil {
+			return errors.Join(err, serr)
+		}
+	}
 	if err == nil {
 		return nil
 	}

@@ -102,6 +102,7 @@ func TestCloudDeleteIfNoBackups(t *testing.T) {
 		{name: "local_directory_marked_shared", guard: true, topology: "local_flagged_shared", inventory: `{"data":[]}`, wantStatus: 503, noInventory: true},
 		{name: "unknown_backend_marked_shared", guard: true, topology: "unknown_backend", inventory: `{"data":[]}`, wantStatus: 503, noInventory: true},
 		{name: "pbs_definition_implicitly_shared", guard: true, topology: "missing_flag", inventory: `{"data":[]}`, wantStatus: 202},
+		{name: "store_with_lists_in_any_order", guard: true, topology: "lists", inventory: `{"data":[]}`, wantStatus: 202},
 		{name: "nfs_definition_implicitly_shared", guard: true, topology: "nfs", inventory: `{"data":[]}`, wantStatus: 202},
 		{name: "cephfs_definition_implicitly_shared", guard: true, topology: "cephfs", inventory: `{"data":[]}`, wantStatus: 202},
 		{name: "node_direct_inactive_despite_available_census", guard: true, topology: "direct_inactive", inventory: `{"data":[]}`, wantStatus: 503, noInventory: true, dataVolume: true},
@@ -356,6 +357,8 @@ func TestCloudDeleteIfNoBackups(t *testing.T) {
 						def = strings.Replace(def, `"type":"pbs"`, `"type":"unknown"`, 1)
 					case "missing_flag":
 						def = strings.Replace(def, `,"shared":1`, "", 1)
+					case "lists":
+						def = strings.Replace(def, `"content":"backup"`, `"content":"backup,images,iso,snippets,vztmpl","nodes":"pve1,pve2,pve3"`, 1)
 					case "restricted":
 						def = strings.TrimSuffix(def, "}") + `,"nodes":"pve2"}`
 					case "non_backup":
@@ -602,7 +605,7 @@ func TestCloudDeleteIfNoBackups(t *testing.T) {
 					http.NotFound(w, r)
 				}
 			})
-			backend := httptest.NewServer(serve)
+			backend := httptest.NewServer(pvetest.ShuffleLists(serve))
 			defer backend.Close()
 			timeout := 3
 			if tc.loseAdmission {

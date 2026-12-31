@@ -266,6 +266,11 @@ func (s *Service) observationSharedDisks(ctx context.Context, current string, cf
 	if err := s.C.inventoryRead(ctx, "/storage", nil, &after); err != nil {
 		return false
 	}
+	for _, rows := range [][]StorageDef{defs, after} {
+		for i := range rows {
+			rows[i].Content, rows[i].Nodes = sortList(rows[i].Content), sortList(rows[i].Nodes)
+		}
+	}
 	sort.Slice(defs, func(i, j int) bool { return defs[i].Storage < defs[j].Storage })
 	sort.Slice(after, func(i, j int) bool { return after[i].Storage < after[j].Storage })
 	return slices.Equal(defs, after)
