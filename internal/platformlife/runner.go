@@ -378,7 +378,7 @@ func classify(code string, err error) error {
 		return &stageErr{kindRefused, code, clip(err.Error())}
 	}
 	var pa *pve.APIError
-	if errors.As(err, &pa) && pa.Status >= 400 && pa.Status < 500 && pa.Status != 429 || refused(err) {
+	if errors.As(err, &pa) && pa.Status >= 400 && pa.Status < 500 && pa.Status != 429 || refused(err) || errors.Is(err, pve.ErrTokenPolicy) {
 		return &stageErr{kindFail, code, clip(err.Error())}
 	}
 	return transient(code, err)

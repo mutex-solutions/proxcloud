@@ -246,6 +246,10 @@ func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		data(volid)
+	case len(seg) >= 6 && seg[4] == "content" && r.Method == http.MethodPost:
+		// PVE::API2::Storage::Content copy has no permissions key: check_api2_permissions leaves it to root@pam's own login.
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": nil, "message": "Permission check failed (user != root@pam)"})
 	case len(seg) >= 6 && seg[4] == "content":
 		data(upid)
 	case len(seg) == 5 && seg[2] == "qemu" && seg[4] == "config":
@@ -453,20 +457,10 @@ func TestRoutes(t *testing.T) {
 		{name: "StorageClass on another store", method: "POST", target: j + "/nodes/pve1/storage/other-store/content?" + q("filename", "vm-9999-pvc-"+u3, "vmid", "9999", "size", "1G"), want: 403},
 		{name: "replicate StorageClass asks for a vmid", target: j + "/cluster/nextid?vmid=10000", want: 403},
 		// #6
-		{name: "snapshot copy", method: "POST", target: j + "/nodes/pve1/storage/local-zfs/content/vm-9999-pvc-" + u1 + "?" + q("target", "vm-9999-snapshot-"+u3), want: 200,
-			check: func(t *testing.T, r *rig, b string) {
-				v, _ := r.reg.Volume(context.Background(), VolumeID("svc", "local-zfs", "vm-9999-snapshot-"+u3))
-				if v == nil || v.State != StateCreating || v.SourceID != VolumeID("svc", "local-zfs", "vm-9999-pvc-"+u1) {
-					t.Fatalf("row %+v", v)
-				}
-				upid := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(b), `{"data":"`), `"}`)
-				if rec := r.do(c1, "GET", j+"/nodes/pve1/tasks/"+upid+"/status", ""); rec.Code != 200 {
-					t.Fatalf("status %d", rec.Code)
-				}
-				if v, _ = r.reg.Volume(context.Background(), v.ID); v.State != StateReady {
-					t.Fatalf("after the task: %s", v.State)
-				}
-			}},
+		{name: "snapshot copy", method: "POST", target: j + "/nodes/pve1/storage/local-zfs/content/vm-9999-pvc-" + u1 + "?" + q("target", "vm-9999-snapshot-"+u3), want: 403,
+			check: func(t *testing.T, r *rig, b string) { copyRefused(t, r, b, "vm-9999-snapshot-"+u3) }},
+		{name: "copy into a new volume", method: "POST", target: j + "/nodes/pve1/storage/local-zfs/content/vm-9999-pvc-" + u1 + "?" + q("target", "vm-9999-pvc-"+u3), want: 403,
+			check: func(t *testing.T, r *rig, b string) { copyRefused(t, r, b, "vm-9999-pvc-"+u3) }},
 		{name: "copy of another cluster's disk", method: "POST", target: j + "/nodes/pve1/storage/local-zfs/content/vm-9999-pvc-" + u2 + "?" + q("target", "vm-9999-snapshot-"+u3), want: 403},
 		{name: "copy to a foreign name", method: "POST", target: j + "/nodes/pve1/storage/local-zfs/content/vm-9999-pvc-" + u1 + "?" + q("target", "vm-103-disk-1"), want: 403},
 		{name: "copy onto another node's missing store", method: "POST", target: j + "/nodes/pve1/storage/local-zfs/content/vm-9999-pvc-" + u1 + "?" + q("target", "vm-9999-pvc-"+u3, "target_node", "pve9"), want: 403},
@@ -602,6 +596,15 @@ func TestRoutes(t *testing.T) {
 				tc.check(t, r, string(body))
 			}
 		})
+	}
+}
+
+// copyRefused: the answer says what is not offered, and the name keeps no row.
+func copyRefused(t *testing.T, r *rig, body, name string) {
+	t.Helper()
+	mustContain(t, body, "volume clones and snapshots are not available on this platform")
+	if v, _ := r.reg.Volume(context.Background(), VolumeID("svc", "local-zfs", name)); v != nil {
+		t.Fatalf("row %+v", v)
 	}
 }
 
@@ -769,22 +772,17 @@ func TestResizeCountsAtOnce(t *testing.T) {
 	}
 }
 
-// A disk PVE has under a name with no row (one from before the gateway) is never taken over by a create or a copy.
+// A disk PVE has under a name with no row (one from before the gateway) is never taken over by a create.
 func TestRowlessDiskNameRefused(t *testing.T) {
 	legacy := "vm-9999-pvc-" + u3
-	for name, target := range map[string]string{
-		"create": j + "/nodes/pve1/storage/local-zfs/content?" + q("filename", legacy, "vmid", "9999", "size", "1G"),
-		"copy":   j + "/nodes/pve1/storage/local-zfs/content/vm-9999-pvc-" + u1 + "?" + q("target", legacy),
-	} {
-		r := newRig(t)
-		r.pve.content["local-zfs"] = append(r.pve.content["local-zfs"], map[string]any{"volid": "local-zfs:" + legacy})
-		if rec := r.do(c1, "POST", target, ""); rec.Code != 409 {
-			t.Errorf("%s: %d %s", name, rec.Code, rec.Body)
-		}
-		noWrites(t, r)
-		if v, _ := r.reg.Volume(context.Background(), VolumeID("svc", "local-zfs", legacy)); v != nil {
-			t.Errorf("%s: row %+v", name, v)
-		}
+	r := newRig(t)
+	r.pve.content["local-zfs"] = append(r.pve.content["local-zfs"], map[string]any{"volid": "local-zfs:" + legacy})
+	if rec := r.do(c1, "POST", j+"/nodes/pve1/storage/local-zfs/content?"+q("filename", legacy, "vmid", "9999", "size", "1G"), ""); rec.Code != 409 {
+		t.Errorf("%d %s", rec.Code, rec.Body)
+	}
+	noWrites(t, r)
+	if v, _ := r.reg.Volume(context.Background(), VolumeID("svc", "local-zfs", legacy)); v != nil {
+		t.Errorf("row %+v", v)
 	}
 }
 

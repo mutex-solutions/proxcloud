@@ -102,6 +102,16 @@ grants. A dedicated pool does not cancel inherited `/pool` rights: fence service
 required, use storage outside those identities' grants; moving the VM to another pool alone
 does not isolate its disk.
 
+## Datacenter options
+
+Two settings under **Datacenter > Options** (`/etc/pve/datacenter.cfg`) can stop the platform although every grant on
+this page is there. Both are open by default. Read in the code of Proxmox VE, not tried on a lab.
+
+| Option | What the platform needs | What happens otherwise |
+|---|---|---|
+| `user-tag-access` and `registered-tags` | `user-allow` is `free` (the default), and `registered-tags` holds neither `proxcloud` nor a tag that begins with `pc-`. A list does not do: the tags carry the ids of clusters and platforms and the versions of images | Only a token with `Sys.Modify` on `/` may then set a tag, and of the tokens here the portal's alone has it. Managed services stop at the seed VM, workers of managed Kubernetes and image builds fail, each with `Permission check failed (/, Sys.Modify for modifying tag '...')`. Do not give those tokens `Sys.Modify`: it opens the datacenter's options and firewall |
+| `token-policy` (`libpve-access-control` 9.2.2 and later) | No `require-expiry` and no `max-lifetime` | Nothing renews the platform's tokens. With `max-lifetime` and `default-to-max-lifetime` Proxmox gives a new token an end date without a word: the portal deletes such a token and refuses, and names the policy. With `require-expiry` or `max-lifetime` alone Proxmox refuses the token itself. Managed Kubernetes clusters, sandboxes in a cluster of their own and the block volume gateway then get no token. The scripts on this page and the installer do not look: a token they make under such a policy stops on its end date (`pveum user token list <user>` shows `expire`, which must be 0) |
+
 ## ProxCloudPlatform
 
 | Privilege | Why |
@@ -354,7 +364,7 @@ Privileges: `Sys.Audit Sys.AccessNetwork Pool.Allocate Pool.Audit VM.Allocate VM
 
 On Proxmox VE 8.x the image role needs `VM.Monitor` instead of `VM.GuestAgent.Audit`: 8.x checks `VM.Monitor` for the smoke test's guest-agent read, and `VM.GuestAgent.Audit` exists only from 9.0.
 
-There is no ACL on `/vms`, so the token holds `VM.Config.*` only on VMs already in the pool. `build.py` therefore creates a VM empty, with just `pool`, and configures it in a second call.
+There is no ACL on `/vms`, so the token holds `VM.Config.*` only on VMs already in the pool. `build.py` therefore creates a VM empty, with just `pool`, and configures it in a second call. The VM that Packer creates for an ISO build (`omarchy`) carries no tags for the same reason: Proxmox checks the tags of a create on `/vms/<id>`, before the VM is in the pool. `build.py` writes them when Packer is done.
 
 ### Sites that run GitHub runners
 

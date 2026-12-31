@@ -14,7 +14,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
-// creatingGrace is how long a creating row may exist with no disk before the reconciler drops it: a create or copy
+// creatingGrace is how long a creating row may exist with no disk before the reconciler drops it: a create
 // whose answer was lost writes its disk within that, or never.
 const creatingGrace = 15 * time.Minute
 
@@ -69,7 +69,7 @@ func (p *VolumeRows) List(ctx context.Context) ([]cloud.CloudResource, error) {
 	return out, nil
 }
 
-// settle applies what PVE shows. A creating row is left to its create or copy for the grace; past it, the row of a
+// settle applies what PVE shows. A creating row is left to its create for the grace; past it, the row of a
 // disk PVE lists turns ready (a create whose answer and confirm were both lost: the name was unused, so the disk is
 // this row's), and the row of none goes. A live row whose disk is gone is deleted; a ready row takes the disk's real
 // size and volid. Disks match by name (diskBase), since a file store lists them under "<vmid>/". It returns the rows as

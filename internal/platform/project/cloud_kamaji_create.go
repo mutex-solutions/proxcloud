@@ -1520,7 +1520,7 @@ const kamajiMintRefused = "Could not mint the cluster's Proxmox tokens: the oper
 // helps, so it is a 409 and not the 502 of a backend that is down. The managed-services Check reads the same paths
 // (pve.KubeMintPrivileges).
 func kamajiMintErr(err error) *httpx.HTTPError {
-	if pve.IsForbidden(err) {
+	if pve.IsForbidden(err) || errors.Is(err, pve.ErrTokenPolicy) {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, kamajiMintRefused).WithCause(fmt.Errorf("mint cluster tokens: %w", err))
 	}
 	return upstreamErr(computeBackend, err)
@@ -1529,7 +1529,7 @@ func kamajiMintErr(err error) *httpx.HTTPError {
 // kamajiGatewayErr answers a failed grant or mint of the CSI gateway (csigw.Tokens). What Proxmox refuses, a dead
 // gateway token included, is the operator's to fix, as in kamajiMintErr.
 func kamajiGatewayErr(err error) *httpx.HTTPError {
-	if csigw.Refused(err) || errors.Is(err, csigw.ErrNoGatewayToken) {
+	if csigw.Refused(err) || errors.Is(err, csigw.ErrNoGatewayToken) || errors.Is(err, pve.ErrTokenPolicy) {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, kamajiMintRefused).WithCause(fmt.Errorf("csi gateway token: %w", err))
 	}
 	return upstreamErr(computeBackend, err)

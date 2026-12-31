@@ -390,6 +390,11 @@ def iso_login(directory):
                     PKR_VAR_build_password=password, PKR_VAR_build_password_hash=hashed.stdout.strip())
 
 
+def building_tags(os_slug, version):
+    """The tags of a template that is built and not published yet."""
+    return "proxcloud;pc-building;pc-img-%s;pc-v-%s" % (os_slug, version)
+
+
 def packer(a, base_vmid, vmid, name, version, iso=None):
     """Clone mode: the base template and the scripts of the OS. ISO mode (iso = the installer's volume): packer/iso."""
     env = dict(
@@ -400,7 +405,6 @@ def packer(a, base_vmid, vmid, name, version, iso=None):
         PKR_VAR_node=a.node,
         PKR_VAR_vmid=str(vmid),
         PKR_VAR_name=name,
-        PKR_VAR_tags="proxcloud;pc-building;pc-img-%s;pc-v-%s" % (a.os, version),
         PKR_VAR_storage=a.storage,
         PKR_VAR_bridge=a.bridge,
         PKR_VAR_vlan=str(a.vlan),
@@ -421,6 +425,7 @@ def packer(a, base_vmid, vmid, name, version, iso=None):
                                              PKR_VAR_build_mac=build_mac(a.build_ip), **iso_login(private)),
                 "-only", "proxmox-iso." + a.os)
     else:
+        env["PKR_VAR_tags"] = building_tags(a.os, version)
         if a.os == runner_profile.SLUG:
             # Only reviewed, source-controlled pins; the Packer provisioner uploads the rendered script, not credentials.
             with tempfile.NamedTemporaryFile(mode="w", suffix=".sh", prefix="runner-release-") as script:
@@ -483,14 +488,15 @@ def cmd_build(pve, a, img):
     version = now.strftime("%Y%m%d%H%M")
     # An earlier failed run must not leave its base or half-built template behind. The exact name of a build of
     # this slug (pc-<slug>-<version>), never a prefix: `pc-debian-13-` is also the start of `debian-13-desktop`.
-    # Until it is published such a VM has `pc-building` of packer(), or `pc-base` of the base it was just cloned from. One whose
-    # `pc-public` an operator took off has neither and stays.
+    # Until it is published such a VM has `pc-building` of building_tags(), or `pc-base` of the base it was just cloned from. One whose
+    # `pc-public` an operator took off has neither and stays. An ISO build has no tag at all until Packer is done.
     base_name = "pc-tmp-%s-%s" % (a.os, a.node)
     half_built = re.compile(r"pc-%s-[0-9]{12}" % re.escape(a.os))
     for v in vms:
         if v.get("pool") == POOL and v.get("node") == a.node and (
                 v.get("name") == base_name
-                or (half_built.fullmatch(str(v.get("name", ""))) and re.search(r"pc-(building|base)\b", str(v.get("tags", ""))))):
+                or (half_built.fullmatch(str(v.get("name", ""))) and (
+                    re.search(r"pc-(building|base)\b", str(v.get("tags") or "")) or img.get("iso") and not v.get("tags")))):
             pve.destroy(a.node, v["vmid"])
     name = "pc-%s-%s" % (a.os, version)
     if img.get("iso"):
@@ -505,10 +511,11 @@ def cmd_build(pve, a, img):
             packer(a, base, vmid, name, version)
         finally:
             pve.destroy(a.node, base)
-    # Packer leaves its build identity on the template; a clone must not inherit it.
+    # Packer leaves its build identity on the template; a clone must not inherit it. It tags what it clones;
+    # the VM of an ISO build gets its tags here (packer/iso).
     pve.wait(a.node, pve.call(
         "POST", "/nodes/%s/qemu/%s/config" % (a.node, vmid), agent=1,
-        delete="ipconfig0,sshkeys,ciuser,cipassword,nameserver",
+        delete="ipconfig0,sshkeys,ciuser,cipassword,nameserver", **({"tags": building_tags(a.os, version)} if img.get("iso") else {}),
     ))
     if a.os != runner_profile.SLUG:
         smoke_test(pve, a, vmid, name)

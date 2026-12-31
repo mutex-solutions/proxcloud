@@ -51,6 +51,14 @@ def building_tags(os_slug, version, packer=build.packer):  # the real one, also 
     return run.call_args.kwargs["env"]["PKR_VAR_tags"]
 
 
+def iso_source_sets(key):
+    """Whether a proxmox-iso source of ours sets key: what Packer sends in the create of the VM."""
+    sources = [source for path in (ROOT / "images/packer").rglob("*.pkr.hcl")
+               for source in re.findall(r'(?ms)^source "proxmox-iso" .*?^}', path.read_text())]
+    assert sources, "no proxmox-iso source"
+    return any(re.search(r"(?m)^  %s\s*=" % key, source) for source in sources)
+
+
 class FakePVE:
     base, auth, ctx = "https://pve.invalid/api2/json", "fake", None
 
@@ -271,6 +279,7 @@ class BuildTests(unittest.TestCase):
                 pve.rows[9302] = dict(row, name="pc-%s-202611010000" % os_slug, tags="proxcloud;pc-img-%s;pc-v-202611010000" % os_slug)
                 # Packer clones first and writes its tags after: a clone it lost has those of the base.
                 pve.rows[9303] = {"node": "test-node", "pool": build.POOL, "name": "pc-%s-202612020000" % os_slug, "tags": "proxcloud;pc-base"}
+                pve.rows[9304] = {"node": "test-node", "pool": build.POOL, "name": "pc-%s-202612030000" % os_slug}  # Not of a clone build.
 
                 def packer_stub(args, base, vmid, name, version):
                     pve.rows[vmid] = dict(pve.rows[base], name=name, tags=building_tags(args.os, version), template=1)
@@ -287,6 +296,7 @@ class BuildTests(unittest.TestCase):
                 self.assertNotIn(9301, pve.rows, "this slug's own half-built template was left behind")
                 self.assertIn(9302, pve.rows, "a template that an operator withdrew was destroyed")
                 self.assertNotIn(9303, pve.rows, "a clone that Packer lost was left behind")
+                self.assertIn(9304, pve.rows, "an untagged VM was destroyed by a build that makes none")
 
     def run_iso_build(self, pve, fail_packer=False, keep=2):
         a = arguments()
@@ -297,7 +307,11 @@ class BuildTests(unittest.TestCase):
             pve.events.append(("packer", base, vmid, iso))
             if fail_packer:
                 raise SystemExit("packer failed")
-            pve.rows[vmid] = {"node": "test-node", "pool": build.POOL, "name": name, "tags": "pc-building", "template": 1,
+            # Packer makes the VM with one POST /nodes/{node}/qemu. Proxmox (qemu-server, PVE::API2::Qemu) checks its tags on
+            # /vms/<id> before add_vm_to_pool, where the build token, with rights in the pool alone, has none.
+            if iso_source_sets("tags"):
+                raise SystemExit("Permission check failed (/vms/%s, VM.Config.Options)" % vmid)
+            pve.rows[vmid] = {"node": "test-node", "pool": build.POOL, "name": name, "template": 1,
                               "net0": "virtio,bridge=test-bridge,tag=29"}
 
         def download(method, path, **params):  # What Proxmox does with a download-url call: the volume appears.
@@ -336,6 +350,9 @@ class BuildTests(unittest.TestCase):
         smoke = next(i for i, e in enumerate(pve.events) if e[0] == "smoke-start")
         clean = next(i for i, e in enumerate(pve.events) if e[0] == "POST" and e[2].get("delete") == "net0")
         publish = next(i for i, e in enumerate(pve.events) if e[0] == "POST" and "pc-public" in e[2].get("tags", ""))
+        self.assertTrue(iso_source_sets("pool"))
+        # The tags of an unpublished build come with the first write, when the VM is a member of the pool.
+        self.assertRegex(pve.events[identity][2]["tags"], r"^proxcloud;pc-building;pc-img-omarchy;pc-v-[0-9]{12}$")
         self.assertLess(identity, smoke)
         self.assertLess(smoke, clean)
         self.assertLess(clean, publish)
@@ -354,6 +371,17 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(pve.imports, ["import-store:iso/pc-omarchy-5d6288bc57f9.iso"])
         self.assertFalse([e for e in pve.events if e[0] in ("smoke-start", "destroy", "DELETE")])
         self.assertFalse([e for e in pve.events if e[0] == "POST" and not e[1].endswith("/download-url")])
+
+    def test_iso_build_removes_the_untagged_vm_of_a_build_that_stopped(self):
+        """Packer's VM has no tags until build.py writes them. Only the exact name of an ISO build in the template pool
+        of this node is a leftover; a clone build never leaves an untagged VM."""
+        row = {"node": "test-node", "pool": build.POOL, "name": "pc-omarchy-202612010000"}
+        pve = FakePVE()
+        pve.rows = {9300: dict(row), 9301: dict(row, tags=""), 9302: dict(row, tags="proxcloud;pc-img-omarchy;pc-v-202612010000"),
+                    9303: dict(row, name="pc-omarchy-mine"), 9304: dict(row, pool="other"), 9305: dict(row, node="other-node"),
+                    9306: dict(row, name="pc-debian-13-202612010000")}
+        self.run_iso_build(pve)
+        self.assertEqual({v for v in pve.rows if v >= 9300}, {9302, 9303, 9304, 9305, 9306})
 
     def test_iso_build_that_fails_its_smoke_test_keeps_the_iso_for_the_retry(self):
         pve = FakePVE(fail_smoke=True)
@@ -398,7 +426,7 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(seen["env"]["PKR_VAR_build_password"], seen["password"])
         self.assertEqual(variables, {
             "proxmox_url": "https://pve.invalid/api2/json", "token_id": "fake", "token_secret": "fake", "node": "test-node",
-            "vmid": "9200", "name": "pc-omarchy-202612040000", "tags": "proxcloud;pc-building;pc-img-omarchy;pc-v-202612040000",
+            "vmid": "9200", "name": "pc-omarchy-202612040000",
             "storage": "disk-store", "bridge": "test-bridge", "vlan": "29", "build_ip": "192.0.2.40/24",
             "build_gateway": "192.0.2.1", "nameserver": "192.0.2.1", "iso_file": "iso-store:iso/pc-omarchy-5d6288bc57f9.iso", "iso_storage": "iso-store", "build_mac": "02:50:43:00:02:28",
             "ssh_public_key": "ssh-ed25519 AAAA proxcloud-build", "build_password_hash": "$6$salt$hash"})
