@@ -1718,7 +1718,7 @@ func run() error {
 	registerMaintenance(maintenance, maintenanceJobs(dnsCreds, projectH.DNSNames(), projectH, syncJob, lostMachines, vaultJobs), log)
 	if vaultMetering && vaultJobs != nil {
 		// Two short sampling windows bracket each completed UTC hour. Never
-		// qualify an interval across a missing sample or a changed ledger.
+		// qualify an interval across a missing sample or a changed payer.
 		registerMaintenance(maintenance, []scheduler.Job{{Name: "vaultUsage", Spec: "5 5,50 * * * *", AtMostFor: 5 * time.Minute,
 			AtLeastFor: time.Minute, Fn: projectH.ReconcileVaultUsage}}, log)
 	}

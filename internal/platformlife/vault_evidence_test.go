@@ -66,6 +66,29 @@ func TestVaultAdmissionWithVerifiedPriorCopy(t *testing.T) {
 	}
 }
 
+func TestVaultUsageContinuity(t *testing.T) {
+	in, r := vaultAdmissionFixture(t)
+	now := r.LastGood.TakenAt
+	digest := func(r vaultJobRecord) string {
+		t.Helper()
+		d, err := r.usageContinuity(in, in.ServiceID, "site", now)
+		if err != nil || len(d) != 64 {
+			t.Fatalf("continuity = %q, %v", d, err)
+		}
+		return d
+	}
+	first := digest(*r)
+	moved := *r
+	moved.Head = VaultJournalHead{Sequence: 2, SHA256: strings.Repeat("2", 64)}
+	if digest(moved) != first {
+		t.Fatal("a login change of another project broke the usage continuity")
+	}
+	moved.Recovery.Phase = vaultRecoveryFenced
+	if d, err := moved.usageContinuity(in, in.ServiceID, "site", now); err == nil || d != "" {
+		t.Fatal("usage continuity given during a recovery case")
+	}
+}
+
 func TestVaultEvidenceBindsSiteAndSecretBlob(t *testing.T) {
 	in, r := vaultAdmissionFixture(t)
 	now, w, keys := r.LastGood.TakenAt, in.Status.Vault.Workload, testCertKeys(t)

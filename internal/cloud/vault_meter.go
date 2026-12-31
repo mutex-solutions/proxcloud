@@ -73,12 +73,12 @@ func vaultCounts(secrets, keys int) bool {
 }
 
 // Qualify an hour only when an observation from just before its start and one
-// just after its end agree on generation, payer, and the immutable ledger
-// revision. Missing, failed or changed observations never extrapolate a count.
+// just after its end agree on generation, payer and tariff. Missing or failed
+// observations never extrapolate a count. When only the counts differ, the hour
+// has the lower of the two for secrets and for keys, so that a count seen at only
+// one end is never charged for the whole hour.
 func qualifyVaultHour(before, after VaultUsageObservation) *VaultUsageHour {
-	if !before.Scope.valid() || before.Scope != after.Scope || before.Revision == "" || before.Revision != after.Revision ||
-		before.Tariff != after.Tariff || !before.StoppedAt.Equal(after.StoppedAt) ||
-		before.Secrets != after.Secrets || before.Keys != after.Keys || !vaultCounts(after.Secrets, after.Keys) {
+	if !before.Scope.valid() || !sameVaultTerms(before, after) || !vaultCounts(before.Secrets, before.Keys) || !vaultCounts(after.Secrets, after.Keys) {
 		return nil
 	}
 	end := after.Observed.UTC().Truncate(time.Hour)
@@ -89,7 +89,7 @@ func qualifyVaultHour(before, after VaultUsageObservation) *VaultUsageHour {
 	if after.StoppedAt.After(start) {
 		return nil
 	}
-	h := VaultUsageHour{vaultHourID(after.Scope.Project, after.Scope.Service, start), after.Scope, start, end, after.Observed.UTC(), after.Tariff, after.Secrets, after.Keys}
+	h := VaultUsageHour{vaultHourID(after.Scope.Project, after.Scope.Service, start), after.Scope, start, end, after.Observed.UTC(), after.Tariff, min(before.Secrets, after.Secrets), min(before.Keys, after.Keys)}
 	if !h.Valid() {
 		return nil
 	}
@@ -111,8 +111,10 @@ type vaultMeterCheckpoint struct {
 	Windows   []vaultHourWindow `json:"windows"`
 }
 
-func sameVaultObservation(a, b VaultUsageObservation) bool {
-	return a.Scope == b.Scope && a.Revision == b.Revision && a.Tariff == b.Tariff && a.StoppedAt.Equal(b.StoppedAt) && a.Secrets == b.Secrets && a.Keys == b.Keys
+// sameVaultTerms leaves out the inventory revision: a key rotation and every
+// reservation change it without changing who pays for how many objects.
+func sameVaultTerms(a, b VaultUsageObservation) bool {
+	return a.Scope == b.Scope && a.Tariff == b.Tariff && a.StoppedAt.Equal(b.StoppedAt)
 }
 
 func (s *vaultMeterCheckpoint) begin(at time.Time) bool {
@@ -148,13 +150,14 @@ func (s *vaultMeterCheckpoint) finish(at time.Time, a *VaultUsageObservation) *V
 	var receipt *VaultUsageHour
 	var next []vaultHourWindow
 	for _, window := range s.Windows {
-		if !sameVaultObservation(window.Proof, *a) {
+		if !sameVaultTerms(window.Proof, *a) {
 			continue
 		}
 		if window.Start.Equal(hour.Add(-time.Hour)) {
 			receipt = qualifyVaultHour(window.Proof, *a)
 		}
 		if window.Start.Equal(hour) && len(next) == 0 {
+			// A sample inside the hour only proves the terms: the opening counts stay.
 			next = append(next, window)
 		}
 	}

@@ -244,16 +244,24 @@ func (j *VaultJobs) WithVaultAccess(ctx context.Context, id, service, location, 
 
 // VaultUsageContinuity is a receipt of the region's protected recovery fence,
 // not provider credentials or an upstream secret name. Read it from within
-// WithVaultAccess; a restore/fence advance prevents matching observations.
+// WithVaultAccess. An open recovery case refuses it. The journal head is left
+// out: a login change of any project moves it and changes nobody's usage.
 func (j *VaultJobs) VaultUsageContinuity(ctx context.Context, in *Installation, location, region string) (string, error) {
 	if j == nil || j.Store == nil || in == nil {
 		return "", ErrVaultAccessClosed
 	}
 	r, err := j.Store.vaultJob(ctx, in.ID)
-	if err != nil || !r.ready(in, location, region, time.Now().UTC()) {
+	if err != nil {
 		return "", ErrVaultAccessClosed
 	}
-	body, err := json.Marshal([]any{r.ClusterID, r.SealID, r.Head, r.Site.WorkloadDigest})
+	return r.usageContinuity(in, location, region, time.Now().UTC())
+}
+
+func (r *vaultJobRecord) usageContinuity(in *Installation, location, region string, now time.Time) (string, error) {
+	if !r.ready(in, location, region, now) {
+		return "", ErrVaultAccessClosed
+	}
+	body, err := json.Marshal([]any{r.ClusterID, r.SealID, r.Site.WorkloadDigest})
 	if err != nil {
 		return "", ErrVaultAccessClosed
 	}

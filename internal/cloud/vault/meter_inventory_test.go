@@ -1,6 +1,10 @@
 package vault
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 func TestVaultMeterExactInventory(t *testing.T) {
 	for _, tt := range []struct {
@@ -33,5 +37,24 @@ func TestVaultMeterExactInventory(t *testing.T) {
 				t.Fatalf("qualification = %v; want %v", got == nil, tt.want)
 			}
 		})
+	}
+}
+
+func TestVaultMeterEveryPathInItsOwnFolder(t *testing.T) {
+	var paths, folders []string
+	for i := range 100 {
+		folders = append(folders, fmt.Sprintf("app%d/", i))
+		paths = append(paths, folders[i]+"leaf")
+	}
+	if err := matchInventory(paths, nil, func(route string) ([]string, error) {
+		switch {
+		case route == "secret/metadata":
+			return folders, nil
+		case strings.HasPrefix(route, "secret/metadata/app"):
+			return []string{"leaf"}, nil
+		}
+		return []string{}, nil
+	}); err != nil {
+		t.Fatalf("a full project with one folder for each path is never metered: %v", err)
 	}
 }

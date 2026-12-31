@@ -58,9 +58,10 @@ func matchInventory(paths, keys []string, list func(string) ([]string, error)) e
 			dir = child
 		}
 	}
-	// Sites with wider hierarchies remain unmetered rather than exceeding the
-	// maximum request budget under the shared project lock.
-	if len(dirs) > 64 {
+	// Room for the root and one folder for each of 100 paths. Wider hierarchies
+	// remain unmetered rather than exceeding the maximum request budget under
+	// the shared project lock.
+	if len(dirs) > 101 {
 		return ErrUnavailable
 	}
 	for _, k := range keys {
