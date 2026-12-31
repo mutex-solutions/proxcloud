@@ -89,7 +89,7 @@ The operator sees these steps in [`maintenance`](metal-delivery.md#rental-stock-
 | `install_iso_insert` | The engine inserts the ISO as `cdrom`. Only a drive that the BMC reports as filled counts. At most 2 hours, three tries. |
 | `install_iso_boot` | Boot device `cdrom` for one start, then one power-on. |
 | `install_iso_run` | Waits for the finish URL or the customer's word, at most 6 hours. Fails when the project is not enabled any more. |
-| `install_iso_end`, `install_iso_eject` | Power off, eject, boot device `disk`. The drives must be empty. |
+| `install_iso_end`, `install_iso_eject` | Power off, eject, boot device `disk`. The drives must be empty. A Lenovo server gets no boot device: it follows its UEFI boot order, because its general disk entry goes past the boot loader of the installed system. |
 | `install_iso_start`, `install_iso_first_boot` | One power-on. The leased address must answer. |
 | `install_iso_adopt` | The engine takes the machine over as installed, without writing to it. Then the delivery is recorded and the charge starts. |
 

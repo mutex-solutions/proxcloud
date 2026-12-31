@@ -65,6 +65,9 @@ type fakeEngine struct {
 	login    string // the password that the BMC takes for its power; "" = any
 	drop     int    // accept this many inspections and erases without doing them
 	bios     fakeBIOS
+	vendor   string // as the BMC names it
+	loops    bool   // the machine starts from an entry that goes past its boot loader
+	clean    string // the clean that was asked for last
 	step     func() // before and after every request that changes something
 }
 
@@ -144,6 +147,8 @@ func (e *fakeEngine) serve(w http.ResponseWriter, r *http.Request) {
 		answer(200, map[string]any{"nodes": e.list(r.Context())})
 	case id == "" || !strings.HasPrefix(r.URL.Path, id):
 		answer(404, nil)
+	case path == "PUT "+id+"/states/power" && slices.Contains([]string{"clean wait", "cleaning"}, e.node["provision_state"].(string)):
+		answer(400, nil)
 	case r.Method != http.MethodGet && !strings.HasSuffix(path, "/maintenance") && e.busy():
 		answer(409, nil)
 	case path == "GET "+id && !strings.Contains(r.URL.RawQuery, "provision_state"):
@@ -163,6 +168,7 @@ func (e *fakeEngine) serve(w http.ResponseWriter, r *http.Request) {
 		if in["persistent"] != (e.boot == "disk") {
 			e.t.Errorf("boot device %v", in)
 		}
+		e.loops = e.vendor == "Lenovo" && e.boot == "disk"
 		e.calls = append(e.calls, "boot "+e.boot)
 		answer(204, nil)
 	case path == "POST "+id+"/vmedia":
@@ -282,6 +288,31 @@ func (e *fakeEngine) chassis(method string, body []byte, answer func(int, any)) 
 	}
 }
 
+// sync is the engine's own look at the power, every two minutes. By its configuration the record follows the machine, or
+// the machine is switched back to its record.
+func (e *fakeEngine) sync() {
+	e.t.Helper()
+	conf, err := os.ReadFile("../../../deploy/charts/proxcloud-ironic/files/conductor.conf")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if e.node["reservation"] != nil || e.node["maintenance"] == true || slices.Contains([]string{"wait call-back", "clean wait", "enroll", "adopt failed"}, e.node["provision_state"].(string)) {
+		return
+	}
+	e.cacheVendor()
+	if e.node["power_state"] == nil || strings.Contains(string(conf), "\nforce_power_state_during_sync = false\n") {
+		e.node["power_state"] = e.power
+	}
+	e.power = e.node["power_state"].(string)
+}
+
+// cacheVendor keeps the vendor with the properties, which the portal writes whole: the next look brings it back.
+func (e *fakeEngine) cacheVendor() {
+	if e.vendor != "" {
+		e.node["properties"].(map[string]any)["vendor"] = e.vendor
+	}
+}
+
 // busy is a node that the engine itself works on: it refuses every change.
 func (e *fakeEngine) busy() bool {
 	return e.node["reservation"] != nil || slices.Contains([]string{"verifying", "inspecting", "cleaning", "deploying", "deleting", "adopting"}, e.node["provision_state"].(string))
@@ -331,11 +362,17 @@ func (e *fakeEngine) request(target string) {
 			ok()
 		}
 	}
+	if strings.HasPrefix(target, "clean") {
+		e.clean = target
+	}
 	busy := func(state string) func() {
 		return func() { e.state(state, "manageable"); e.power, e.node["power_state"] = "power on", "power on" }
 	}
 	switch target {
 	case "abort":
+		if e.node["provision_state"] == "clean wait" && e.clean == "clean: write BIOS" { // noted for the end of this step
+			return
+		}
 		e.state(strings.Replace(e.node["provision_state"].(string), " wait", " failed", 1), "manageable")
 	case "manage":
 		if e.node["provision_state"] != "enroll" { // only a new record is verified
@@ -343,7 +380,7 @@ func (e *fakeEngine) request(target string) {
 			return
 		}
 		e.state("verifying", "manageable")
-		e.soon = []func(){end(func() {})}
+		e.soon = []func(){end(e.cacheVendor)}
 	case "inspect":
 		e.state("inspecting", "manageable")
 		e.node["inspection_finished_at"] = nil
@@ -447,7 +484,7 @@ func (p fakePort) Observe(context.Context) (pve.MetalPortObservation, error) {
 // Seen hears the installed system on the project's network, by the address of its config drive.
 func (p fakePort) Seen(context.Context) (bool, bool, error) {
 	e := p.engine
-	if e.power != "power on" || e.deploy == nil || e.media || *p.stage != pve.PortCustomer || e.silent {
+	if e.power != "power on" || e.deploy == nil || e.media || e.loops || *p.stage != pve.PortCustomer || e.silent {
 		return false, false, nil
 	}
 	up := strings.Contains(fmt.Sprint(e.deploy["configdrive"]), "ip_address:"+p.spec.IP+" ")
@@ -834,7 +871,8 @@ func TestMachineThatIsOn(t *testing.T) {
 	if _, h := b.read(); h.Step != "connect" || !strings.Contains(h.Waiting, "Switch it off") || !slices.Equal(b.engine.calls, []string{"manage"}) {
 		t.Fatalf("%+v, calls %v", h, b.engine.calls)
 	}
-	b.engine.power, b.engine.node["power_state"] = "power off", "power off"
+	b.engine.power = "power off" // by the operator, at the machine
+	b.engine.sync()
 	b.stock(b.drain())
 }
 
