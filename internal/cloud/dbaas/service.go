@@ -269,6 +269,17 @@ func (s *Service) createDatabase(ctx context.Context, spec DatabaseSpec, creatio
 			return nil, err
 		}
 	}
+	// The apply below would overwrite the Application of another project's database with the same random id. The
+	// registered path has looked already.
+	if creation == nil {
+		app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, spec.ID)
+		if err != nil {
+			return nil, fmt.Errorf("dbaas: check that the id is free: %w", err)
+		}
+		if app != nil {
+			return nil, conflict("The new database got an id that is in use. Try again")
+		}
+	}
 	// The platform's store is asked to make the project's backup user here, before anything is written: a store that is
 	// away then leaves nothing behind.
 	var backupAccess, backupSecret string

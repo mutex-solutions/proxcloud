@@ -59,7 +59,9 @@ type Refusal struct{ Msg string }
 
 func (r *Refusal) Error() string { return r.Msg }
 
-var errInternal = &Refusal{Msg: "The URL points to an internal address, which is not allowed"}
+// errNotPublic is one text for a name that does not resolve and for one with an internal address: two would tell a
+// customer which names the platform's own DNS knows.
+var errNotPublic = &Refusal{Msg: "The URL's host does not resolve to a public address"}
 
 const (
 	headerTimeout = 20 * time.Second
@@ -103,7 +105,7 @@ func open(ctx context.Context, raw string, blocked func(netip.Addr) bool, pinned
 	dialer := &net.Dialer{Timeout: 5 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
 		ap, err := netip.ParseAddrPort(address)
 		if err != nil || blocked(ap.Addr()) {
-			return errInternal
+			return errNotPublic
 		}
 		return nil
 	}}
@@ -147,11 +149,11 @@ func checkHost(ctx context.Context, u *url.URL, blocked func(netip.Addr) bool) e
 	}
 	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", u.Hostname())
 	if err != nil || len(ips) == 0 {
-		return &Refusal{Msg: "The URL's host does not resolve"}
+		return errNotPublic
 	}
 	for _, ip := range ips {
 		if blocked(ip) {
-			return errInternal
+			return errNotPublic
 		}
 	}
 	return nil

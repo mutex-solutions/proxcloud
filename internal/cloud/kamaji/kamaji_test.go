@@ -1650,3 +1650,21 @@ func TestSetHA(t *testing.T) {
 		t.Error("values without a control plane were taken")
 	}
 }
+
+// Ids are random and all projects of a provider share the Argo CD namespace: a create whose id is taken, or cannot be
+// looked up, writes nothing.
+func TestRecordClusterRefusesAnIDInUse(t *testing.T) {
+	api := newFakeAPI()
+	svc := NewWithAPI(api, testCfg(), "svc-k")
+	api.apps[testCfg().ArgoNamespace+"/pc-c-x"] = map[string]any{"metadata": map[string]any{"name": "pc-c-x", "labels": map[string]any{LabelProject: "p1"}}}
+	if err := svc.RecordCluster(t.Context(), "p2", "pc-c-x", "svc-pve"); err == nil {
+		t.Error("an id in use was accepted")
+	}
+	api.getAppErr = errors.New("no answer")
+	if err := svc.RecordCluster(t.Context(), "p2", "pc-c-y", "svc-pve"); !errors.Is(err, api.getAppErr) {
+		t.Errorf("an id that could not be looked up: %v", err)
+	}
+	if len(api.namespaces) != 0 || len(api.secrets) != 0 {
+		t.Errorf("written: %v %v", api.namespaces, api.secrets)
+	}
+}

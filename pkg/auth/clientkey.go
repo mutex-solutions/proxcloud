@@ -18,6 +18,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -126,12 +127,12 @@ func ReadOnlyPostPatterns() []*regexp.Regexp {
 var patSecretReads = regexp.MustCompile(`/(s3-credentials|s3-keys|baremetal/[^/]+/iso|seed-kubeconfig|platform-kubeconfig)(/|$)`)
 
 // patReadAllowed reports whether a read-only PAT may make this request: safe methods except the
-// credential reads, plus the POST list and registry preview routes. Everything else, /mcp included (its tools can write), is
+// credential reads and the callbacks (a payment confirm is a GET that writes), plus the POST list and registry preview routes. Everything else, /mcp included (its tools can write), is
 // refused. Matched on the exact route: a suffix would also let in a write that ends the same way.
 func patReadAllowed(r *http.Request) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
-		return !patSecretReads.MatchString(r.URL.Path)
+		return !patSecretReads.MatchString(r.URL.Path) && !strings.HasPrefix(r.URL.Path, "/api/v1/callbacks/")
 	case http.MethodPost:
 		return ReadOnlyPost(r.URL.Path) || patRegistryPreview.MatchString(r.URL.Path)
 	}

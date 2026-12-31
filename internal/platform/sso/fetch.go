@@ -62,6 +62,9 @@ func (f *fetcher) checkScheme(u *url.URL) error {
 	return errors.New("URL must use https")
 }
 
+// errNotPublic is one text for both cases, as in safeurl: two would tell which internal names exist.
+var errNotPublic = errors.New("host does not resolve to a public address")
+
 // checkURL validates a URL Keycloak will call later, when this process is not in the path: the
 // scheme, and that the host does not resolve to an internal address right now.
 func (f *fetcher) checkURL(ctx context.Context, raw string) error {
@@ -77,11 +80,11 @@ func (f *fetcher) checkURL(ctx context.Context, raw string) error {
 	}
 	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", u.Hostname())
 	if err != nil {
-		return errors.New("host does not resolve")
+		return errNotPublic
 	}
 	for _, ip := range ips {
 		if blockedIP(ip) {
-			return errors.New("host resolves to an internal address")
+			return errNotPublic
 		}
 	}
 	return nil

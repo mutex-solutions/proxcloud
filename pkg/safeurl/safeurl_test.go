@@ -68,15 +68,15 @@ func TestOpenRefusals(t *testing.T) {
 		"file:///etc/passwd":             "http or https",
 		"http://user:pw@example.com/a":   "no credentials",
 		"http://":                        "http or https",
-		"http://127.0.0.1/":              "internal",
-		"http://localhost/":              "internal",
-		"http://[::1]/":                  "internal",
-		"http://[::ffff:10.0.0.1]/":      "internal",
-		"http://10.0.0.1:8006/":          "internal",
-		"http://169.254.169.254/latest/": "internal",
-		"http://192.168.1.1/":            "internal",
-		"http://100.64.0.1/":             "internal",
-		"http://no-such-host.invalid/a":  "does not resolve",
+		"http://127.0.0.1/":              "public address",
+		"http://localhost/":              "public address",
+		"http://[::1]/":                  "public address",
+		"http://[::ffff:10.0.0.1]/":      "public address",
+		"http://10.0.0.1:8006/":          "public address",
+		"http://169.254.169.254/latest/": "public address",
+		"http://192.168.1.1/":            "public address",
+		"http://100.64.0.1/":             "public address",
+		"http://no-such-host.invalid/a":  "public address",
 		"http://2130706433/":             "",
 	} {
 		_, err := Open(ctx, raw, nil)
@@ -85,9 +85,15 @@ func TestOpenRefusals(t *testing.T) {
 		}
 		wantRefused(t, err, part)
 	}
+	// One answer, so that nobody can ask which internal names exist.
+	_, unknown := Open(ctx, "http://no-such-host.invalid/", nil)
+	_, inside := Open(ctx, "http://127.0.0.1/", nil)
+	if unknown == nil || inside == nil || unknown.Error() != inside.Error() {
+		t.Errorf("an unknown name and an internal address answer differently: %v / %v", unknown, inside)
+	}
 	// The operator's own networks count too.
 	_, err := Open(ctx, "http://8.8.8.8/", netip.MustParsePrefix("8.8.8.0/24").Contains)
-	wantRefused(t, err, "internal")
+	wantRefused(t, err, "public address")
 }
 
 // Loopback stands in for the public internet here; 127.0.0.2 is the internal network.
@@ -128,9 +134,9 @@ func TestOpenRedirects(t *testing.T) {
 	}
 	got.Body.Close()
 	_, err = open(ctx, srv.URL+"/to-inner", blocked, false)
-	wantRefused(t, err, "internal")
+	wantRefused(t, err, "public address")
 	_, err = open(ctx, innerURL, blocked, false)
-	wantRefused(t, err, "internal")
+	wantRefused(t, err, "public address")
 	_, err = open(ctx, srv.URL+"/gone", blocked, false)
 	wantRefused(t, err, "status 404")
 	_, err = open(ctx, srv.URL+"/loop", blocked, false)
@@ -144,7 +150,7 @@ func TestOpenChecksTheDialledAddress(t *testing.T) {
 	defer srv.Close()
 	calls := 0
 	_, err := open(context.Background(), srv.URL, func(netip.Addr) bool { calls++; return calls > 1 }, false)
-	wantRefused(t, err, "internal")
+	wantRefused(t, err, "public address")
 	if calls < 2 {
 		t.Fatalf("checked %d times", calls)
 	}

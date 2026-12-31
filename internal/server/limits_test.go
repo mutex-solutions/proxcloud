@@ -70,13 +70,27 @@ func TestBodyLimit(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a signed request cannot buffer the disk", func(t *testing.T) {
-		r := httptest.NewRequest("POST", "/api/v1/project/p1/cloud/r1/upload-server-disk/0", strings.NewReader(strings.Repeat("x", cap+1)))
-		r.Header.Set("Authorization", "AWS4-HMAC-SHA256")
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		if w.Code != 413 {
-			t.Fatal(w.Code)
+	t.Run("a signed request is never without a cap", func(t *testing.T) {
+		for _, c := range []struct {
+			def          int64
+			method, path string
+			size, status int
+		}{
+			{cap, "POST", "/api/v1/project/p1/cloud/r1/upload-server-disk/0", cap + 1, 413},
+			{cap, "POST", "/api/v1/project/p1/cloud/r1/upload-bucket-file", cap + 1, 413},
+			{cap, "PUT", "/e2b/templates/t1/files/abc/upload", cap + 1, 413},
+			{cap, "POST", "/api/v1/payment/bp1/bank-transfers/t1/submit", cap + 1, 413},
+			{0, "POST", "/api/v1/project/p1/cloud", operatorBodyBytes, 200},
+			{0, "POST", "/api/v1/project/p1/cloud", operatorBodyBytes + 1, 413},
+			{0, "PUT", "/admin-api/v1/external-service/x", operatorBodyBytes + 1, 413},
+		} {
+			r := httptest.NewRequest(c.method, c.path, strings.NewReader(strings.Repeat("x", c.size)))
+			r.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=pk")
+			w := httptest.NewRecorder()
+			bodyLimit(c.def)(echo).ServeHTTP(w, r)
+			if w.Code != c.status {
+				t.Errorf("cap %d, %s %s with %d bytes: %d, want %d", c.def, c.method, c.path, c.size, w.Code, c.status)
+			}
 		}
 	})
 	t.Run("no cap configured", func(t *testing.T) {

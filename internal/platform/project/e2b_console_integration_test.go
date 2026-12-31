@@ -5,6 +5,7 @@ package project
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -352,12 +353,49 @@ func TestTemplateCopyNeedsBothKeysButRunDoesNot(t *testing.T) {
 		{"COPY", h.e2bTemplateBuild, `{"steps":[{"type":"COPY","args":["file","/file"],"filesHash":"file1234"}]}`, 503},
 		{"RUN", h.e2bTemplateBuild, `{"steps":[{"type":"RUN","args":["echo hi"]}]}`, 202},
 	} {
-		req := consoleE2BRequest(httptest.NewRequest("POST", "/?token=test", nil), caller, doc.ID, "build", []byte(tc.body))
+		expires := time.Now().Add(time.Minute).Unix()
+		signed := fmt.Sprintf("/?expires=%d&token=%s", expires, uploadSignature(doc, "file1234", expires))
+		req := consoleE2BRequest(httptest.NewRequest("POST", signed, nil), caller, doc.ID, "build", []byte(tc.body))
 		chi.RouteContext(req.Context()).URLParams.Add("hash", "file1234")
 		w := httptest.NewRecorder()
 		tc.handler(w, req)
 		if w.Code != tc.status || (tc.status == 503 && !strings.Contains(w.Body.String(), buildStorageMissing.Message)) {
 			t.Errorf("%s: %d %s", tc.name, w.Code, w.Body)
+		}
+	}
+}
+
+// An upload URL is good for one context of one template and for a time; the secret it is signed with is not a token.
+func TestTemplateUploadURLIsSigned(t *testing.T) {
+	h, ctx, _ := consoleSessionFixture(t)
+	doc := &sandboxTemplateDoc{ID: "app", Name: "app", ProjectID: "p", ServiceID: "svc", UploadToken: "stored-secret"}
+	off := &sandboxTemplateDoc{ID: "off", Name: "off", ProjectID: "p", ServiceID: "svc"}
+	for _, d := range []*sandboxTemplateDoc{doc, off} {
+		if err := h.sbTemplates.Upsert(ctx, d.ID, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	soon, past := time.Now().Add(time.Minute).Unix(), time.Now().Add(-time.Minute).Unix()
+	link := func(expires int64, token string) string { return fmt.Sprintf("/?expires=%d&token=%s", expires, token) }
+	for _, tc := range []struct {
+		name, template, url string
+		refused             bool
+	}{
+		{"signed", "app", link(soon, uploadSignature(doc, "file1234", soon)), false},
+		{"the stored secret alone", "app", "/?token=stored-secret", true},
+		{"the stored secret with a time", "app", link(soon, "stored-secret"), true},
+		{"expired", "app", link(past, uploadSignature(doc, "file1234", past)), true},
+		{"a later time than the signed one", "app", link(soon+60, uploadSignature(doc, "file1234", soon)), true},
+		{"signed for another context", "app", link(soon, uploadSignature(doc, "file5678", soon)), true},
+		{"a template without a secret", "off", link(soon, uploadSignature(off, "file1234", soon)), true},
+		{"no time", "app", "/?token=" + uploadSignature(doc, "file1234", 0), true},
+	} {
+		req := consoleE2BRequest(httptest.NewRequest("PUT", tc.url, nil), nil, tc.template, "", nil)
+		chi.RouteContext(req.Context()).URLParams.Add("hash", "file1234")
+		w := httptest.NewRecorder()
+		h.e2bTemplateUpload(w, req)
+		if refused := w.Code == http.StatusForbidden && strings.Contains(w.Body.String(), "invalid upload URL"); refused != tc.refused {
+			t.Errorf("%s: %d %s, want refused = %t", tc.name, w.Code, w.Body, tc.refused)
 		}
 	}
 }

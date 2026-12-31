@@ -2221,3 +2221,21 @@ func TestValidateNamesTheCanonicalCIDR(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// Ids are random and all projects of a provider share the Argo CD namespace: a create whose id is taken writes nothing.
+func TestCreateRefusesAnIDInUse(t *testing.T) {
+	api := newFakeAPI()
+	s := NewWithAPI(api, testConfig(), "svc-dbaas")
+	spec := testSpec(EngineMariaDB, "11.8")
+	if _, err := s.CreateDatabase(t.Context(), spec); err != nil {
+		t.Fatal(err)
+	}
+	before := len(api.ops)
+	spec.ProjectID = "p2"
+	if _, err := s.CreateDatabase(t.Context(), spec); !isConflict(err) || len(api.ops) != before {
+		t.Fatalf("err %v, written %v", err, api.ops[before:])
+	}
+	if got := digStr(api.apps[key("argocd", spec.ID)], "spec", "destination", "namespace"); got != NamespaceFor("p1") {
+		t.Fatalf("the first project's Application points at %q", got)
+	}
+}
