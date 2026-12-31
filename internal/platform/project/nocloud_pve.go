@@ -482,7 +482,7 @@ func (h *Handler) staleSeedPlan(ctx context.Context, ps *pve.Service, serviceID 
 			return nil, nil, nil, err
 		}
 		a := byVolume[s.ISO]
-		if s.Mode == seedModeISO && a != nil && a.SeedID == s.ID && a.ServerID == s.ServerID && a.ProjectID == s.ProjectID && a.InstanceID == s.InstanceID && a.StandaloneCandidate(row) {
+		if s.Mode == seedModeISO && a != nil && a.SeedID == s.ID && a.ServerID == s.ServerID && a.ProjectID == s.ProjectID && a.InstanceID == s.InstanceID && a.GoneCandidate(row) {
 			checkUUID = append(checkUUID, s)
 			continue
 		}

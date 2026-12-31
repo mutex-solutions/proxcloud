@@ -837,9 +837,10 @@ DHCP on the first NIC always the node's.
 - **Removal.** Every new CD has a committed `pveSeedArtifact` journal entry before upload, with a persistent
   installation identity and an exact 128-bit random filename. Failed/superseded uploads stay accounted for independently
   of the encrypted active `pveServerSeed` source. All delete/empty paths require journal ownership, unchanged cluster and
-  storage identity, complete current/pending/snapshot references across **all** VMs/templates, and two no-reference
+  storage identity, no current/pending/snapshot reference in any VM or template of the portal's pools, proof that the
+  CD's own VM is gone from the whole cluster, and two no-reference
   observations separated by 24 hours (plus a final fresh scan). Legacy `pcseed-<vmid>-<suffix>` files are never adopted.
-  No inventory reader or incomplete visibility means retained plaintext CD + durable warning, not an empty fallback.
+  The documented grants are enough. Without the proof the plaintext CD stays with a durable warning, not an empty fallback.
   A positively deleted server's source is retired (never delivered to a reused VMID), but its ciphertext remains while
   cleanup is pending. A stale cache candidate alone cannot retire an active source. A denied DELETE may use an empty
   CD overwrite only after the same checks; an unknown async task outcome requires operator reconciliation instead.

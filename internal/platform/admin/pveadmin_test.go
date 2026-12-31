@@ -557,7 +557,7 @@ func TestPVEConnectionTestStoredProvider(t *testing.T) {
 			t.Errorf("check %s = %+v, want status %s", id, c, status)
 		}
 	}
-	if len(out.Warnings) != 1 || !strings.Contains(out.Warnings[0], "/admin/service/svc1/seed-cleanup") || !strings.Contains(out.Warnings[0], "portal token") {
+	if len(out.Warnings) != 1 || !strings.Contains(out.Warnings[0], "/admin/service/svc1/seed-cleanup") || strings.Contains(out.Warnings[0], "grant") || strings.Contains(out.Warnings[0], "reader") {
 		t.Errorf("warnings = %q", out.Warnings)
 	}
 }

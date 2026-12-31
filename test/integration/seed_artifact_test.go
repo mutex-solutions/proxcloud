@@ -31,8 +31,12 @@ type standaloneSeeds struct {
 	failRead, failWriteCheck          int32
 	reused, replaced, replaceOnDenial bool
 	denyDelete, templateOnly, noWrite bool
-	missingAudit                      bool
-	onVMList, onISORead, onDelete     func(context.Context)
+	// The rights that docs/proxmox-permissions.md gives the portal token, and no more: nothing on /access and /vms,
+	// and Datastore.AllocateTemplate, not Datastore.Allocate, on the store.
+	defaultGrants                 bool
+	cluster, held, lock           bool // a named cluster; VM 101 is there and hidden from the token; VM 100 is locked
+	configReads                   atomic.Int32
+	onVMList, onISORead, onDelete func(context.Context)
 }
 
 func artifactPVE(t *testing.T, db *pgdoc.DB, site *standaloneSeeds) (*pve.Service, *atomic.Int32, *atomic.Int32, func()) {
@@ -57,33 +61,46 @@ func artifactPVE(t *testing.T, db *pgdoc.DB, site *standaloneSeeds) (*pve.Servic
 			}
 			// Non-propagating grants still apply on this store.
 			grants = map[string]int{"Datastore.Audit": 0, "Datastore.AllocateTemplate": 0}
-			if site != nil && !site.templateOnly && !(site.denyDelete && deletes.Load() > 0) {
+			if site != nil && !site.templateOnly && !site.defaultGrants && !(site.denyDelete && deletes.Load() > 0) {
 				grants["Datastore.Allocate"] = 0
 			}
 			if site != nil && site.noWrite {
 				grants = map[string]int{"Datastore.Audit": 0}
 			}
 		}
-		if site != nil && site.missingAudit && p == "/access" {
+		if site != nil && site.defaultGrants && (p == "/access" || p == "/vms") {
 			grants = map[string]int{}
 		}
 		reply(w, map[string]any{p: grants})
 	})
 	mux.HandleFunc("/api2/json/access/acl", func(w http.ResponseWriter, r *http.Request) { reply(w, []any{}) })
 	mux.HandleFunc("GET /api2/json/cluster/nextid", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, r.URL.Query().Get("vmid"))
+		id := r.URL.Query().Get("vmid")
+		if site != nil && (site.reused && id == "100" || site.held && id == "101") {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": nil, "errors": map[string]string{"vmid": "VM " + id + " already exists"}})
+			return
+		}
+		reply(w, id)
 	})
 	mux.HandleFunc("/api2/json/cluster/resources", func(w http.ResponseWriter, r *http.Request) {
 		if site != nil && site.onVMList != nil {
 			site.onVMList(r.Context())
 		}
 		if site != nil && site.reused {
-			reply(w, []pve.ClusterResource{{VMID: 100, Node: "n1", Type: "qemu"}})
+			vm := pve.ClusterResource{VMID: 100, Node: "n1", Type: "qemu"}
+			if site.lock {
+				vm.Lock = "backup"
+			}
+			reply(w, []pve.ClusterResource{vm})
 			return
 		}
 		reply(w, []any{})
 	})
 	mux.HandleFunc("/api2/json/nodes/n1/qemu/100/config", func(w http.ResponseWriter, r *http.Request) {
+		if site != nil {
+			site.configReads.Add(1)
+		}
 		reply(w, pve.VMConfig{"smbios1": "uuid=8c2283ec-00a2-42d0-8f84-336548126b8b"})
 	})
 	for _, path := range []string{"pending", "snapshot"} {
@@ -93,7 +110,7 @@ func artifactPVE(t *testing.T, db *pgdoc.DB, site *standaloneSeeds) (*pve.Servic
 		reply(w, []map[string]string{{"filename": "pve-root-ca.pem", "fingerprint": strings.Repeat("a", 64)}})
 	})
 	mux.HandleFunc("/api2/json/cluster/status", func(w http.ResponseWriter, r *http.Request) {
-		if site != nil {
+		if site != nil && !site.cluster {
 			reply(w, []map[string]any{{"type": "node", "name": "n1", "local": 1, "online": 1, "ip": "192.0.2.10"}})
 			return
 		}
@@ -578,7 +595,7 @@ func TestStandaloneSeedBatch(t *testing.T) {
 		{"last overwrite check fails", &standaloneSeeds{templateOnly: true, failRead: 4}, 2, 0, ""},
 		{"second writer check fails", &standaloneSeeds{templateOnly: true, failWriteCheck: 2}, 2, 0, ""},
 		{"unexpected denial", &standaloneSeeds{denyDelete: true, failRead: 6}, 2, 1, "Datastore.Allocate on /storage/iso"},
-		{"filtered portal", &standaloneSeeds{missingAudit: true}, 0, 0, "Sys.Audit on /access"},
+		{"a separate reader that misses a grant", &standaloneSeeds{defaultGrants: true}, 0, 0, "Sys.Audit on /access"},
 		{"read-only writer", &standaloneSeeds{noWrite: true}, 2, 0, "Datastore.AllocateTemplate on /storage/iso"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -587,9 +604,6 @@ func TestStandaloneSeedBatch(t *testing.T) {
 			tc.site.reused = true
 			svc, deletes, uploads, done := artifactPVE(t, db, tc.site)
 			defer done()
-			if tc.site.missingAudit {
-				svc.SeedReader = nil
-			}
 			repo := cloud.NewRepo(db)
 			enc := textcrypt.New("test-key")
 			seeds := project.NewSeedRepo(db, enc)
@@ -641,6 +655,114 @@ func TestStandaloneSeedBatch(t *testing.T) {
 				if err != nil || tc.site.reads.Load() != 4 || deletes.Load() != 1 || uploads.Load() != 2 {
 					t.Fatalf("retry: %v, %d reads, %d deletes, %d uploads", err, tc.site.reads.Load(), deletes.Load(), uploads.Load())
 				}
+			}
+		})
+	}
+}
+
+// A site with the documented grants and no separate reader. The delete of a server starts the wait of its CD, also for
+// a CD that v0.19.0 or later left behind, and the sync takes its content away a day later, four in each run. A CD from
+// before that has no evidence of its VM and upload in the journal and stays for an operator.
+func TestSeedCleanupWithTheDefaultGrants(t *testing.T) {
+	for _, cluster := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cluster=%t", cluster), func(t *testing.T) {
+			ctx := t.Context()
+			db := freshPG(t)
+			site := &standaloneSeeds{defaultGrants: true, cluster: cluster, reused: true, held: true}
+			svc, deletes, uploads, done := artifactPVE(t, db, site)
+			defer done()
+			svc.SeedReader = nil
+			h := project.NewHandler(project.NewService(project.NewRepo(db), nil, nil, nil, nil), nil, nil, nil, nil, nil, cloud.NewRepo(db), nil, nil, nil, "r")
+			h.SetSeeds(project.NewSeedRepo(db, textcrypt.New("test-key")))
+			es := &externalservice.ExternalService{ID: "svc"}
+			set := func(id string, m pgdoc.M) {
+				t.Helper()
+				if _, err := db.C("pveSeedArtifact").SetByID(ctx, id, m, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			get := func(id string) (a pve.SeedArtifact) {
+				t.Helper()
+				if ok, err := db.C("pveSeedArtifact").Get(ctx, id, &a); err != nil || !ok {
+					t.Fatal(ok, err)
+				}
+				return a
+			}
+			old := time.Now().UTC().Add(-48 * time.Hour)
+			// 100: another server has the number now. 101: a guest the token cannot see has it. 106 was destroyed in
+			// Proxmox: its source is not retired, and there is no row of it. 107 is from before v0.19.0.
+			stays := map[int]string{1: "cannot see", 7: "original seed VM identity is unavailable"}
+			if !cluster {
+				stays[7] = "original cluster/storage identity was not available"
+			}
+			var cds []*pve.SeedArtifact
+			for i := range 8 {
+				id := fmt.Sprint(100 + i)
+				a, err := svc.SeedArtifacts.Prepare(ctx, svc.C, pve.SeedArtifact{ServiceID: "svc", Node: "n1", ServerID: id, SeedID: id, ProjectID: "p", InstanceID: "iid-" + id, VMUUID: "142a9407-bb39-4159-b3a1-da7c0c01a" + id}, "iso")
+				if err != nil {
+					t.Fatal(err)
+				}
+				set(a.ID, pgdoc.M{"state": "cleanup-pending", "lastReason": "cannot verify Sys.Audit on /access", "isoSize": 65536, "isoCTime": 1000, "createdAt": old})
+				if i == 7 {
+					set(a.ID, pgdoc.M{"vmUuid": "", "isoSize": 0, "isoCTime": 0})
+					if !cluster { // the identity of a standalone node was not recorded either
+						set(a.ID, pgdoc.M{"cluster": ""})
+					}
+				}
+				mustInsert(t, db, "pveServerSeed", pgdoc.M{"_id": id, "serviceId": "svc", "projectId": "p", "serverId": id, "mode": "iso", "instanceId": a.InstanceID, "iso": a.Volume, "createdAt": old, "retired": i != 6})
+				cds = append(cds, a)
+			}
+			// What the delete of a server asks for, with every other CD left to the sync.
+			if err := svc.DeleteSeedVolume(ctx, "n1", cds[2].Volume); !errors.Is(err, pve.ErrSeedCleanupPending) || get(cds[2].ID).NoRefsAt == nil {
+				t.Fatalf("the delete of the server did not start the wait: %v", err)
+			}
+			site.configReads.Store(0)
+			if err := h.DropStaleSeeds(ctx, svc, es); err != nil {
+				t.Fatal(err)
+			}
+			if n := site.configReads.Load(); n != 2 {
+				t.Fatalf("%d config reads of one VM in a run with eight CDs, want its two views once", n)
+			}
+			for i, a := range cds {
+				why, kept := stays[i]
+				if row := get(a.ID); (row.NoRefsAt == nil) != kept || !strings.Contains(row.LastReason, why) {
+					t.Fatalf("CD %d after the first run: %+v", i, row)
+				}
+				if !kept {
+					set(a.ID, pgdoc.M{"noRefsAt": old.Add(time.Hour)})
+				}
+			}
+			if ok, err := db.C("pveServerSeed").Exists(ctx, pgdoc.M{"_id": "106", "retired": true}); err != nil || !ok {
+				t.Fatalf("the source of a server destroyed in Proxmox is still offered: %v", err)
+			}
+			// A backup of any server at that moment only puts it off.
+			site.lock = true
+			if err := h.DropStaleSeeds(ctx, svc, es); err == nil || get(cds[0].ID).NoRefsAt == nil || uploads.Load() != 0 {
+				t.Fatalf("a locked guest: %v, %+v, %d emptied", err, get(cds[0].ID), uploads.Load())
+			}
+			site.lock = false
+			for _, want := range []int32{4, 6, 6} {
+				if err := h.DropStaleSeeds(ctx, svc, es); err != nil || uploads.Load() != want || deletes.Load() != 0 {
+					t.Fatalf("%v: %d emptied, want %d; %d deletes", err, uploads.Load(), want, deletes.Load())
+				}
+			}
+			for i, a := range cds {
+				_, stay := stays[i]
+				kept, err := db.C("pveServerSeed").Exists(ctx, pgdoc.M{"_id": a.SeedID})
+				if row := get(a.ID); err != nil || kept != stay || (row.State == "emptied") == stay || stay && row.NoRefsAt != nil {
+					t.Fatalf("CD %d: %+v, source kept %t, %v", i, row, kept, err)
+				}
+			}
+			// The operator removed the file of the old CD and ran the statement of docs/server-seed-safety.md.
+			if n, err := db.Pool.Exec(ctx, `UPDATE "pveSeedArtifact" SET doc = jsonb_set(doc, '{state}', '"deleted"')
+				WHERE id = $1 AND doc->>'volume' = $2 AND doc->>'state' = 'cleanup-pending'`, cds[7].ID, cds[7].Volume); err != nil || n.RowsAffected() != 1 {
+				t.Fatal(n, err)
+			}
+			if err := h.DropStaleSeeds(ctx, svc, es); err != nil || uploads.Load() != 6 || deletes.Load() != 0 {
+				t.Fatal(err, uploads.Load(), deletes.Load())
+			}
+			if kept, err := db.C("pveServerSeed").Exists(ctx, pgdoc.M{"_id": "107"}); err != nil || kept {
+				t.Fatalf("the source of the CD that the operator removed is still there: %v", err)
 			}
 		})
 	}

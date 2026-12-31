@@ -15,7 +15,7 @@ second active writer against the same cluster. Missing identity or mismatched ro
 
 The active `pveServerSeed` remains the encrypted rebuild source. Its iid changes only on explicit
 rebuild; ordinary NIC reseeding keeps it. Retiring an explicitly deleted server revokes delivery but
-preserves ciphertext until cleanup succeeds. Incomplete global visibility or a missing cache row
+preserves ciphertext until cleanup succeeds. An unproven absence or a missing cache row
 cannot strip an active source. A stale source read cannot overwrite a newer iid/ISO under the seed lock.
 
 Every delete or empty-CD fallback goes through one gate:
@@ -39,13 +39,16 @@ Every delete or empty-CD fallback goes through one gate:
    Cluster name/membership is a drift fingerprint, not a cryptographically unique cluster UUID. Replacing
    a cluster with identical names/IPs/backing under the same trusted endpoint remains coordinated operator
    work; restoring old DB/storage together must not be used to reuse a retired filename.
-4. Complete all-VM/all-template current, pending and snapshot config reference scans. Any matching random
+4. Current, pending and snapshot config reference scans of all VMs and templates that the token sees, which is every
+   one of the cluster or the [proof with the default grants](#proof-with-the-default-grants). Any matching random
    filename on **any** storage vetoes, including a physical NFS/CephFS alias. No DNS resolution or guessing
    storage aliases is needed. LXC/unknown guest types conservatively block this first implementation.
 5. Two no-reference observations separated by 24 hours and an immediate fresh recheck. Observed reference,
-   ACL change, migration, malformed/null response or failed read resets evidence and prevents erasure.
+   ACL change, malformed/null response or failed read resets evidence and prevents erasure. A guest that is locked
+   (a backup, for example), or a list of guests that changes during the scan, prevents erasure in that pass only: the
+   first observation stands.
    Each scan must find the exact ISO on its store and prove the original VM's SMBIOS UUID is gone, even
-   under another number. Earlier CDs of a rebuilt VM stay until the VM is gone. On a standalone node, a
+   under another number. Earlier CDs of a rebuilt VM stay until the VM is gone. A
    replacement VM with the old number does not keep the old CD alive. Sync retires the old rebuild source
    as soon as it proves absence, even if a later read fails. It keeps the encrypted data until every CD
    for that source has been removed or emptied. Sync can finish retirement from the exact journal entry
@@ -53,7 +56,14 @@ Every delete or empty-CD fallback goes through one gate:
 6. Sync checks the portal token's rights on each seed store and rechecks the whole batch before any write.
    `Datastore.Allocate` allows physical deletion. With only `Datastore.AllocateTemplate`, the portal replaces
    the CD with an empty one instead. An unexpected denial stops the pass. The next pass checks permissions
-   and references again. Sync removes or empties at most four CDs per provider per pass and logs each result.
+   and references again. Sync removes or empties at most four CDs per provider per pass and logs each result. All CDs
+   of a pass are judged by one read of each guest, and those to be removed by a second, fresh one.
+
+The delete of a server never removes its CD at once. It retires the source and makes the first observation; the sync
+removes the CD after the 24 hours. If the delete could not make that observation, the next sync does. CDs that v0.19.0
+or later made and left with the reason `cannot verify Sys.Audit on /access` go the same way after the upgrade to v0.20.0:
+the first sync starts their 24 hours, then four go in each sync. Nothing has to be granted or started for it. CDs made
+before v0.19.0 can have the same reason, but they stay until an operator [removes them](#cds-made-before-v0190).
 
 The PostgreSQL advisory lock serializes this provider's seed writers and cleanup across replicas.
 Scheduled cleanup looks for candidates without a lock. If it finds any, it tries the lock once and
@@ -84,14 +94,31 @@ operators must coordinate seed attachments and cluster/storage reconfiguration; 
 boundary, not an atomic global safety guarantee. Without a store digest, size and `ctime` cannot distinguish
 a replacement with identical metadata. Never attach or reuse a retired random artifact name.
 
+## Proof with the default grants
+
+The [documented grants](proxmox-permissions.md) hide every guest outside the portal's pools from its token, so it cannot
+show that it sees them all. It does not have to. The name of a CD is random and was given to one VM only, and what the
+portal clones, restores or turns into a template from that VM stays in the project's pool. Without a separate reader the
+portal token therefore proves, for each CD:
+
+- It holds `VM.Audit` on the project's pool, propagated, as `/pool` gives it.
+- No guest that it sees names the CD in its current, pending or snapshot config or has the SMBIOS UUID of the CD's VM.
+- The VMID of the CD's VM is free (`GET /cluster/nextid?vmid=<id>`, which Proxmox answers from the whole guest list for
+  every user), or a guest that the token sees has it. If a guest that the token cannot see has the VMID, for example the
+  same VM after a move to another pool, the CD stays.
+
+What this cannot see: a VM that an operator cloned by hand from a customer's server to a place outside the portal's
+pools while the CD was attached. Such a clone names the CD of the original. Take the CD out of the clone, or use the
+separate reader below. A CD in a clone holds the customer's start-up data in any case.
+
 ## Optional complete inventory reader
 
-Without a separate reader the portal checks its own token. Both paths require the same proof. A failed
-configured reader never falls back to the portal token. The standard portal role deliberately hides system
-VMs. A successful but filtered list is not proof. Keep that isolation: use a separate read-only user and
-privilege-separated token if the portal cannot see the entire inventory. No grants change automatically.
+A separate read-only user with a privilege-separated token can read every guest of the cluster, also those outside the
+portal's pools. A normal site does not need it. Once it is configured it has to prove that it sees everything, and a
+failed reader never falls back to the portal token. Do not widen the grants of the portal token for this: its role
+deliberately hides system VMs. No grants change automatically.
 
-Required effective grants on **both** the inventory user and token:
+Required effective grants on **both** the inventory user and token of the separate reader:
 
 | Path | Read privilege | Propagate |
 |---|---|---|
@@ -127,7 +154,10 @@ start/state and fixed/sanitized reasons—no seed contents, full VM config, toke
 The existing provider Test connection also directs operators to this status. Sync retries known journal
 artifacts; it never inventories/adopts arbitrary `pcseed-*` files on a shared store.
 
-- **Missing permission:** check the pending reason for the privilege and path. Configure a separate reader if needed, then sync.
+- **Missing permission:** the pending reason names the privilege and path. For the portal token compare with
+  [the documented grants](proxmox-permissions.md), for a separate reader with the table above, then sync.
+- **A guest that the portal token cannot see holds the VM number:** look at that VMID as an administrator. If it is the
+  original server in another pool, the CD is in use. If it is another guest, the CD goes once the number is free, or use the separate reader.
 - **Unknown mutation:** inspect the exact PVE task/actual+pending configs on the original cluster and all
   references. After proving every matching task finished and original ownership/backing unchanged, an
   operator may reconcile that artifact's `mutationPending` and status in the DB under the seed lock.
@@ -138,6 +168,7 @@ artifacts; it never inventories/adopts arbitrary `pcseed-*` files on a shared st
   Deleting one visible backup is insufficient. No force-clear API.
 - **Older CDs:** an entry without upload evidence, or without the original site or VM identity,
   still needs operator inspection. Changing grants or adding the reader does not recover that evidence.
+  See [CDs made before v0.19.0](#cds-made-before-v0190).
 - **Legacy files:** inventory contents/references with a trusted operator, then act on an exact named file
   only. The journal cannot retrospectively prove whose six-character legacy name it was. Do not bulk
   delete, trust only this portal DB, use VMID absence, or touch another portal's CD.
@@ -145,6 +176,39 @@ artifacts; it never inventories/adopts arbitrary `pcseed-*` files on a shared st
   `Datastore.Allocate` on that seed store alone, preserving existing child roles. No global grant.
 - **DB restore:** restore identity/journal/source together. Restored state must be reconciled with current
   PVE; a previous grace or terminal state is not permission to recreate/reuse the same filename.
+
+### CDs made before v0.19.0
+
+The journal records the UUID of a CD's VM and the size and `ctime` of its upload since v0.19.0, and the identity of a
+standalone node too. A CD made before that has none of them, so the sync never starts its 24 hours, also if its server is
+deleted after the upgrade. **It holds the customer's user-data, with password hashes and SSH keys, until you remove it.**
+The status above lists it under `pending`, after the server's delete and a sync, with one of these reasons:
+
+- `original seed VM identity is unavailable`
+- `original seed ISO identity is unavailable; operator inspection required`
+- `original cluster/storage identity was not available; operator inspection required` (a standalone node)
+
+A CD made by v0.19.0 or later whose upload or site could not be read at that time has the last two reasons as well.
+For each such entry:
+
+1. Take the exact `volume`, for example `<store>:iso/pcseed-v1-<...>.iso`, and the `serverId`, which is the VM number.
+2. As root on a node of that site, with every node online, look for the file name in all guest configs. They hold the
+   pending changes and the snapshots too. The command must print nothing:
+
+   ```sh
+   grep -rlF 'pcseed-v1-<...>.iso' /etc/pve/nodes/
+   ```
+
+   If it prints a config, the CD is in use: keep it. Keep it also if you may still restore a backup of that VM, because the
+   restored config can name the CD.
+3. Remove this one file, on the entry's `node` if the store is not shared: `pvesm free '<volume>'`.
+4. Record it in the portal's database with the `id` of the entry. The next sync then also removes the encrypted source of
+   the deleted server:
+
+   ```sql
+   UPDATE "pveSeedArtifact" SET doc = jsonb_set(doc, '{state}', '"deleted"')
+     WHERE id = '<id>' AND doc->>'volume' = '<volume>' AND doc->>'state' = 'cleanup-pending';
+   ```
 
 ## Deferred, deliberately
 

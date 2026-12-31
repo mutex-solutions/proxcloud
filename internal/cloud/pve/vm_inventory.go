@@ -71,12 +71,12 @@ func freshReads(ctx context.Context) context.Context {
 	return context.WithValue(ctx, passReadsKey{}, (*passReads)(nil))
 }
 
-// passGet is c.get into a raw message, answered from the pass's reads for a VM's config or pending list and for a
-// permission path. Only answers are kept, never errors: a failed read is read again.
+// passGet is c.get into a raw message, answered from the pass's reads for a VM's config, pending list or snapshots and
+// for a permission path. Only answers are kept, never errors: a failed read is read again.
 func (c *Client) passGet(ctx context.Context, path string, q url.Values) (json.RawMessage, error) {
 	var raw json.RawMessage
 	pr, _ := ctx.Value(passReadsKey{}).(*passReads)
-	vm := strings.Contains(path, "/qemu/") && (strings.HasSuffix(path, "/config") || strings.HasSuffix(path, "/pending"))
+	vm := strings.Contains(path, "/qemu/") && (strings.HasSuffix(path, "/config") || strings.HasSuffix(path, "/pending") || strings.HasSuffix(path, "/snapshot"))
 	if pr == nil || !vm && path != "/access/permissions" {
 		err := c.get(ctx, path, q, &raw)
 		return raw, err
