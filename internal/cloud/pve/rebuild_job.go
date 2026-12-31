@@ -23,6 +23,10 @@ var (
 
 const rebuildBoot = "configure"
 
+// maxRebuildStarts bounds the starts that Proxmox takes or refuses without the server running. The worker looks every
+// 5 seconds and sends one on every second look, so HA has about five minutes to bring a protected server up.
+const maxRebuildStarts = 30
+
 // RebuildState is the job's on-disk journal. Pending means the call may have
 // reached Proxmox, not that it did. Only a live read can advance a disk step.
 type RebuildState struct {
@@ -39,7 +43,9 @@ type RebuildState struct {
 	// DonorNode is where the donor stayed when the server moved to another node meanwhile ("" = on Node).
 	DonorNode string
 	// LeftVolumes counts the donor clones that ended on a left volume (PassOver).
-	LeftVolumes                            int
+	LeftVolumes int
+	// Starts counts the starts sent again, of the new disk and then, from 0, of the old one.
+	Starts                                 int
 	WasOn, Pending, OldRemoved, NewRemoved bool
 	Step, Fault                            string
 	Task                                   UPID
@@ -127,6 +133,15 @@ func (s *Service) PlanRebuild(ctx context.Context, req RebuildReq, vm *ClusterRe
 	uuid, stamp := vmConfigUUID(cfg), CreatedStamp(cfg.Str("tags"))
 	if uuid == "" && stamp == "" {
 		return st, conflictf("The identity of server %s could not be verified", vm.Name)
+	}
+	// The server keeps its firmware. Many images with a BIOS template start with UEFI
+	// too, so only the other way round is refused.
+	image, err := s.C.GetVMConfig(ctx, req.TemplateNode, req.TemplateVMID)
+	if err != nil {
+		return st, err
+	}
+	if image.Str("bios") == "ovmf" && cfg.Str("bios") != "ovmf" {
+		return st, conflictf("This image starts with UEFI, and server %s starts with BIOS. Create a new server from the image instead", vm.Name)
 	}
 	st = RebuildState{
 		VMID: vm.VMID, Node: vm.Node, UUID: uuid, Stamp: stamp, Step: "clone",
@@ -440,7 +455,7 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 	// rollback puts back what this job changed, and only that. Until it has parked the old disk that is the power
 	// state: the disk and the boot order are as somebody else set them since.
 	rollback := func(reason string) error {
-		st.Fault = reason
+		st.Fault, st.Starts = reason, 0
 		switch {
 		case beforeStop:
 			return next("donor-cleanup")
@@ -779,12 +794,13 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 				return next("remove-old")
 			}
 			if st.Pending {
-				if !taskFailed && HasTag(cfg.Str("tags"), tagProtected) {
+				if !taskFailed && HasTag(cfg.Str("tags"), tagProtected) && st.Starts < maxRebuildStarts {
 					if ok, err := canStart(); err != nil {
 						return err
 					} else if !ok {
 						return failed()
 					}
+					st.Starts++
 					return s.retryRebuildStep(st, next, start)
 				}
 				return failed()
@@ -891,6 +907,14 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 				return err
 			} else if !ok {
 				return next("restore-cleanup")
+			}
+			if st.Pending {
+				// The host can have no memory or card left. The old disk and its seed are back: the owner can start it.
+				if taskFailed || st.Starts >= maxRebuildStarts {
+					st.Fault += ". The server did not start again. Try to start it, or contact the operator"
+					return next("restore-cleanup")
+				}
+				st.Starts++
 			}
 			return s.retryRebuildStep(st, next, start)
 		case "restore-cleanup":

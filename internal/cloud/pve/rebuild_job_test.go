@@ -50,7 +50,9 @@ type rebuildSite struct {
 	denyHA     bool
 	noPower    bool
 	denyStop   bool
-	starting   bool // a power task visible before the QEMU process
+	noStart    string // starts have no effect: "task fails", "refused", or "no effect" for a task that ends well
+	bios       string // the image's firmware
+	starting   bool   // a power task visible before the QEMU process
 }
 
 const (
@@ -193,6 +195,8 @@ func (f *rebuildSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			st["exitstatus"] = exit
 		}
 		say(st)
+	case p == "/nodes/pve1/qemu/9000/config":
+		say(VMConfig{"template": 1, "bios": f.bios})
 	case p == "/nodes/pve1/qemu/9000/clone":
 		if f.refuse > 0 {
 			f.refuse--
@@ -270,7 +274,15 @@ func (f *rebuildSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		change(func() { f.status = "stopped" })
 	case p == vm+"/status/start":
+		if f.noStart == "refused" {
+			f.did = append(f.did, "start")
+			fail(http.StatusInternalServerError, "no")
+			return
+		}
 		change(func() {
+			if f.noStart != "" {
+				return
+			}
 			slot := bootSlot(f.cfg)
 			f.boots = append(f.boots, diskVol(f.cfg.Str(slot))+" "+f.seed)
 			if vol := diskVol(f.cfg.Str(slot)); slot == "" || f.seed != "" && (vol == siteOld && f.seed != "old" || vol == f.newVol && f.seed != "new") {
@@ -386,7 +398,7 @@ func runRebuildWithCheckpoint(ctx context.Context, s *Service, req RebuildReq, s
 	if err != nil {
 		return st, err
 	}
-	for range 60 {
+	for range 200 {
 		run := st
 		err := s.ResumeRebuild(ctx, req, &run, func(context.Context) error {
 			st = run
@@ -732,6 +744,61 @@ func TestRebuildPutsTheOldDiskBack(t *testing.T) {
 			t.Fatalf("%v: %s %v after %v", err, f.status, f.cfg, f.did)
 		}
 	})
+}
+
+// The host can have no room left for the server, even on its old disk. The rebuild ends all the same.
+func TestRebuildEndsWhenTheServerNoLongerStarts(t *testing.T) {
+	for _, tt := range []struct {
+		name, noStart string
+		protected     bool
+		starts        int
+	}{
+		{"task fails", "task fails", false, 2},
+		{"refused", "refused", false, 1 + maxRebuildStarts + 1},
+		{"HA takes the start of the new disk", "no effect", true, 2 * (maxRebuildStarts + 1)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newRebuildSite(t)
+			f.noStart = tt.noStart
+			if tt.noStart == "task fails" {
+				f.exits["start"] = "not enough memory"
+			}
+			if tt.protected {
+				f.cfg["tags"] = f.cfg.Str("tags") + ";" + tagProtected
+				f.ha = []HAResource{{SID: "vm:101", State: "stopped"}}
+			}
+			st, err := runRebuild(t.Context(), f.service(), f.request())
+			starts := 0
+			for _, change := range f.did {
+				if change == "start" {
+					starts++
+				}
+			}
+			if err == nil || st.Step != "done" || !strings.Contains(st.Fault, "did not start again") || st.OldRemoved || !st.NewRemoved || starts != tt.starts {
+				t.Fatalf("%+v, %v, %d starts", st, err, starts)
+			}
+			if f.status != "stopped" {
+				t.Fatalf("server %s", f.status)
+			}
+			f.status = "running" // settled looks at the disks, the boot order and the seed
+			f.settled(true)
+		})
+	}
+}
+
+func TestRebuildRefusesAUEFIImageOnABIOSServer(t *testing.T) {
+	for _, tt := range []struct {
+		image, server string
+		refused       bool
+	}{{"ovmf", "", true}, {"ovmf", "seabios", true}, {"ovmf", "ovmf", false}, {"", "ovmf", false}} {
+		f := newRebuildSite(t)
+		f.bios, f.cfg["bios"] = tt.image, tt.server
+		var refused *ConflictError
+		_, err := runRebuild(t.Context(), f.service(), f.request())
+		if errors.As(err, &refused) != tt.refused || !tt.refused && err != nil || tt.refused && len(f.did) != 0 {
+			t.Fatalf("image %q on server %q: %v, did %v", tt.image, tt.server, err, f.did)
+		}
+	}
 }
 
 func TestRebuildKeepsFailedSeedRestoreStopped(t *testing.T) {

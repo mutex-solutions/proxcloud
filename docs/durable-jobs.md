@@ -181,6 +181,12 @@ over the claim of a run that died, once Proxmox shows how that run's writes ende
 seed is already in place, or when the rebuild ends, is dropped. An upload whose answer was lost stays
 fenced for the operator, and the rebuild goes back to the old disk.
 
+A start that has no effect does not keep a rebuild pending. A failed start task of the new disk brings the old disk
+back. A failed start task of the old disk ends the rebuild: the new disk is removed, the server is unlocked, and its
+fault says that it did not start. Where Proxmox refuses the start of the old disk, or takes the start of a protected
+server without running it, the worker sends the start again for about five minutes first (`State.Starts`). One case still
+waits for the operator: a server that Proxmox HA has put in its error state holds the way back (`rebuild_ha_stop`, below).
+
 **If a rebuild stays pending:**
 
 - **Unproven disk move.** Proxmox can rename the volume on reassign. The worker marks the donor drive with a

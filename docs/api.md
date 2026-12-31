@@ -1107,9 +1107,12 @@ level for these options. Verify support for each one on **every** API replica be
 **Proxmox server rebuild.** `REBUILD` with `data.imageId` answers `200` with the usual `data.result` server
 resource when the request is accepted. `data.server.status` on that resource is `REBUILD`; GET and list show
 it until the job finishes. Poll the server rather than keeping the action request open. Validation errors
-still use their existing HTTP statuses. While the job runs, delete and conflicting actions answer `409`.
-After a failed job, the server's `data.server.fault.message` describes what happened. The reported power
-state is not a guest health check.
+still use their existing HTTP statuses. An image whose template uses UEFI answers `409` on a server that uses BIOS: a
+rebuild keeps the firmware. While the job runs, delete and conflicting actions answer `409`.
+A rebuild starts the server, also one that was stopped. After a failed job, the server's
+`data.server.fault.message` describes what happened, and the server is back on its old disk. If it was running
+before and does not start again, the job ends, the server is left as it is, and the message says so. The reported
+power state is not a guest health check.
 
 **A rented physical server is no virtual server.** Its row has the type `BAREMETAL_SERVER` and the shape of a `SERVER`, with
 the machine class as its flavor. It exists from the delivery to the return of the rental, or until its port was cut off after a change from outside. A

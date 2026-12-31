@@ -735,7 +735,8 @@ export function ServerDetailPage() {
           <DialogHeader>
             <DialogTitle>Rebuild server</DialogTitle>
             <DialogDescription>
-              Reinstall this server from an image. All data on the root disk will be lost.
+              Reinstall this server from an image. All data on the root disk will be lost. The server is started
+              afterwards, also if it is stopped now.
             </DialogDescription>
           </DialogHeader>
           {images.isLoading ? (

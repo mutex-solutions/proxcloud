@@ -75,6 +75,13 @@ Replaces the boot disk with a fresh copy of an image, losing everything on it. T
 firewall and data volumes. Delete its snapshots first. The dialog offers the same images as **Create server**: the
 public ones and, under **Your images**, the project's own.
 
+A rebuild starts the server, also one that was stopped. If the new disk does not start, the old disk is put back. If the
+server then does not start either, for example because its host has no memory left, it stays stopped with a message on
+its page: start it again later, or ask your operator.
+
+The server keeps its firmware. An image that starts with UEFI is refused on a server that starts with BIOS: create a new
+server from it. On a server that starts with UEFI, choose an image that can start with UEFI: the rebuild cannot check that.
+
 ## When a host fails
 
 If the host of a server goes down, the server shows **Unknown**. It keeps its addresses and volumes, you are not charged for
