@@ -39,8 +39,11 @@ frontend tenant_https
   # Only log safe fields. Never log the URI, headers or query. %trg is the
   # start of the HTTP request in UTC, not the response or log delivery time.
   log-format '{"record":"s3_usage","version":1,"host":"%[var(txn.host)]","bucket":"%[var(txn.bucket)]","method":"%[var(txn.method)]","status":%ST,"bytes_sent":%B,"event_id":"%[var(txn.meter_id)]","started_at":"%trg","scope":"%[var(txn.meter_scope)]"}'
-  stick-table type ip size 100k expire 30s store http_req_rate(1s)
-  http-request track-sc0 src
+  stick-table type ip size 100k expire 30s store http_req_rate(1s),conn_cur
+  # Count a connection before its TLS handshake, so that one address cannot hold every slot of maxsslconn.
+  # Many clients can share one address behind NAT: a quarter of the slots, not a handful.
+  tcp-request connection track-sc0 src
+  tcp-request connection reject if { sc_conn_cur(0) gt 256 }
   http-request deny deny_status 429 if { sc_http_req_rate(0) gt {{ int $s3.requestsPerSecond }} }
 
   acl tenant_sni ssl_fc_sni -m str -i {{ $s3.hostname }}
@@ -162,11 +165,11 @@ listen first_read
 # certificate and SNI host, admitted only from the configured admin sources and never otherwise.
 frontend tenant_admin_https
   bind 0.0.0.0:8444 ssl crt /etc/gateway/tls/server.pem ssl-min-ver TLSv1.2 strict-sni alpn http/1.1
+  acl admin_src src {{ $adminSrc }}
+  tcp-request connection reject unless admin_src
   log-format '{"host":"%[var(txn.host)]","port":"tenant-admin","method":"%[var(txn.method)]","status":%ST,"bytes_sent":%B}'
   acl tenant_sni ssl_fc_sni -m str -i {{ $s3.hostname }}
   acl tenant_host req.fhdr(host) -m str -i {{ $s3.hostname }}:9443
-  acl admin_src src {{ $adminSrc }}
-  http-request deny unless admin_src
   http-request deny unless tenant_sni tenant_host { req.fhdr_cnt(host) -m int eq 1 }
   http-request deny deny_status 400 unless { req.ver -m str 1.1 }
   http-request deny deny_status 400 if { req.fhdr(upgrade) -m found } or { req.fhdr(transfer-encoding) -m found }
@@ -186,11 +189,11 @@ backend tenant_admin
 
 frontend internal_admin_https
   bind 0.0.0.0:8445 ssl crt /etc/gateway/tls/server.pem ssl-min-ver TLSv1.2 strict-sni alpn http/1.1
+  acl admin_src src {{ $adminSrc }}
+  tcp-request connection reject unless admin_src
   log-format '{"host":"%[var(txn.host)]","port":"internal-admin","method":"%[var(txn.method)]","status":%ST,"bytes_sent":%B}'
   acl tenant_sni ssl_fc_sni -m str -i {{ $s3.hostname }}
   acl tenant_host req.fhdr(host) -m str -i {{ $s3.hostname }}:9444
-  acl admin_src src {{ $adminSrc }}
-  http-request deny unless admin_src
   http-request deny unless tenant_sni tenant_host { req.fhdr_cnt(host) -m int eq 1 }
   http-request deny deny_status 400 unless { req.ver -m str 1.1 }
   http-request deny deny_status 400 if { req.fhdr(upgrade) -m found } or { req.fhdr(transfer-encoding) -m found }

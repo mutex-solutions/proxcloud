@@ -60,8 +60,9 @@ provenance or availability:
   `server.pem`, `server.pem.key` and `haproxy.cfg` every 30 s and, on a change, sends `SIGUSR2` to the HAProxy master
   process (the container runs `haproxy -W`). No runtime socket and no extra capability.
 - `s3.adminSources` (required when enabled): one to 16 CIDRs allowed to reach the admin ports. The admin Service puts
-  them in `loadBalancerSourceRanges` and HAProxy denies every other source with a `src` ACL, at both layers. The
-  admin frontends speak TLS with the same certificate and SNI host as the tenant frontend.
+  them in `loadBalancerSourceRanges` and HAProxy refuses every other source with a `src` ACL, at both layers. From
+  chart 0.5.5 HAProxy closes such a connection before the TLS handshake; before, it answered 403. The admin
+  frontends speak TLS with the same certificate and SNI host as the tenant frontend.
 - `s3.pagesWithoutCookies` (`false` by default, from chart 0.4.0): pages opened from buckets run without cookies
   ([Pages from buckets](#pages-from-buckets)). While it is false, chart 0.4.0 renders what 0.3.3 rendered, byte for byte, so that
   move replaces no pod. Chart 0.4.1 has a newer image, so a move to it replaces both pods; that happens only when a platform
@@ -106,8 +107,10 @@ checks its listener, not S3 availability.
 - A PUT or POST that ends with an error closes its connection. A client that waited for `100 Continue` never sends the
   refused body, and HAProxy would take the next request on the connection for that body.
 - `s3.requestsPerSecond` (1–10,000; default 100) applies to all requests, not just signed ones. The source-IP table is
-  per replica, not a global or per-tenant quota. Each pod allows 1,024 connections. Downloads are limited to 10 MiB/s
-  per stream. JSON access logs to stdout record the validated host, bucket, method, status and bytes sent, never the
+  per replica, not a global or per-tenant quota. Each pod allows 1,024 TLS connections, on all three ports together.
+  From chart 0.5.5 one source address holds at most 256 of them on the tenant port; the pod closes a further one before
+  the TLS handshake. Clients behind one NAT address share the 256. The limit is per source: many sources together can
+  still fill a pod. Downloads are limited to 10 MiB/s per stream. JSON access logs to stdout record the validated host, bucket, method, status and bytes sent, never the
   object key, query or authorization headers. These are not billing records.
 
 ## Pages from buckets

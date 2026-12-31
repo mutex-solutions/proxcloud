@@ -35,6 +35,7 @@ HAPROXY = yaml.safe_load((CHART / "values.yaml").read_text())["image"]
 RUSTFS = yaml.safe_load((CHART.parents[1] / "platform/platform-bom.yaml").read_text())["images"]["rustfs"]
 # Playwright's image v1.66.1-noble, for its Chromium alone.
 BROWSER = "mcr.microsoft.com/playwright@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199"
+PYTHON = "python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89"
 MAX = yaml.safe_load((CHART / "values.yaml").read_text())["s3"]["maxBodyBytes"]
 HOST = "s3.example.invalid"
 KEYS = Credentials("runtime-test", "runtime-test-secret")
@@ -530,8 +531,7 @@ def start_slow_store(test, name, **s3):
     test.addCleanup(docker, "rm", "-f", "-v", f"{NAME}-{name}", store, check=False)
     docker("run", "-d", "--rm", "--name", store, "--network", NAME,
            "--network-alias", f"objectstore-svc.{name}-store.svc.cluster.local",
-           "python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89",
-           "python", "-c", SLOW_STORE)
+           PYTHON, "python", "-c", SLOW_STORE)
     start_gateway(name, f"{name}-store", **s3)
     for _ in range(60):
         try:
@@ -633,6 +633,44 @@ class StalledClient(unittest.TestCase):
         # The control: the store was asked, and not for all of it, so answers do wait in the gateway.
         asked = docker("logs", store).count("/bucket?chunked")
         self.assertTrue(16 < asked < 16 * count, asked)
+
+
+class Connections(unittest.TestCase):
+    def test_one_source_cannot_hold_every_connection(self):
+        start_slow_store(self, "crowded", requestsPerSecond=10000)
+        context = ssl.create_default_context(cafile=str(CA))
+
+        def connect(target="crowded"):
+            raw = socket.create_connection(("127.0.0.1", PORTS[target]), timeout=10)
+            self.addCleanup(raw.close)
+            client = context.wrap_socket(raw, server_hostname=HOST)
+            self.addCleanup(client.close)
+            return client
+        time.sleep(1)  # the connections that waited for the start are gone
+        held = [connect() for _ in range(256)]  # and send nothing
+        with self.assertRaises(OSError):
+            connect()
+        # Another source gets its answer meanwhile.
+        code = f"""
+import socket, ssl
+raw = socket.create_connection(("{NAME}-crowded", 8443), timeout=10)
+with ssl.create_default_context(cafile="/ca.pem").wrap_socket(raw, server_hostname="{HOST}") as s:
+    s.sendall(b"GET / HTTP/1.1\\r\\nHost: {HOST}\\r\\n\\r\\n")
+    print(s.recv(100).split()[1].decode())
+"""
+        self.assertEqual(docker("run", "--rm", "--network", NAME, "-v", f"{CA}:/ca.pem:ro", PYTHON, "python", "-c", code), "200")
+        with self.assertRaises(OSError):  # all 256 were still held
+            connect()
+        # A connection that ends makes room for the next.
+        held.pop().close()
+        time.sleep(1)
+        connect()
+
+    def test_an_admin_port_closes_other_sources_before_tls(self):
+        start_slow_store(self, "fenced")  # adminSources without this host
+        for port in (9443, 9444):
+            with self.subTest(port), self.assertRaises(OSError):
+                PagesFromBuckets.get(f"fenced:{port}", "/", host=f"{HOST}:{port}")
 
 
 class SlowBody(io.BytesIO):
