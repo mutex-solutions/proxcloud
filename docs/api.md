@@ -2111,6 +2111,25 @@ What the answer of the `DELETE` says, once the tag is gone:
 
 The bill is in [billing.md](billing.md#resource-types--billable-attributes) (`registry`).
 
+Life cycle rules and mirrors, under `/api/v1/project/{id}/registry` with the selection rules above; every route is a `404`
+for a project without a container registry, and a route that must read the registry answers `503` while it does not answer.
+Rules are off until the first save, except that adding a mirror saves a default rule for it (remove cached tags not pulled
+for 7 days), which `PUT /registry/lifecycle` can change or remove. The first run starts an hour after a change and runs
+daily after that, tags only.
+
+| Route on `/api/v1/project/{id}` | Right | Answer |
+|---|---|---|
+| `GET /registry/lifecycle` | `project:cloud_resource:read` | `{projectId, serviceId, document, revision, nextRunAt?, runId?, historySince?, lastRun?}`. An empty document is off. `document` has `policies` (up to 20, each `{repositories, protect?, rules?}`, the first matching policy wins) and `mirrors` keyed by mirror host with the same shape but no `repositories`. A rule is `{tags, olderThanDays?, notPulledDays?, keepNewest?}`; at most 10 rules and 20 protected patterns per policy, at most four `*` per pattern, days 1–3650, `keepNewest` 1–10000. `historySince` is where pull history starts after a gap |
+| `PUT /registry/lifecycle` | `project:cloud_resource:manage` | Body `{document, revision}`, `revision` the current one (`0` while nothing is saved); `409` when it changed meanwhile. Replaces the rules, cancels an unfinished run and answers the saved settings. A change schedules the next run an hour out |
+| `POST /registry/lifecycle/preview` | `project:cloud_resource:read` | Body `{document}`. Answers `{lines, kept, held}` with `paging` over the tags that would go now; `kept` and `held` count by reason across every page. Refuses with `409` when a tag changed or disappeared since the last activity report |
+| `GET /registry/lifecycle/runs` | `project:cloud_resource:read` | Runs of the last 30 days, newest first, with `paging` |
+| `GET /registry/lifecycle/runs/{run}` | `project:cloud_resource:read` | `{run, lines}` with `paging` over the run's tags and their outcome |
+| `GET /registry/mirrors` | `project:cloud_resource:read` | `{settings, mirrors}`: the operator's allowlist (`enabled`, `hosts`, `anyPublic`, `anonymous`, `max`) and each mirror of the project without its login: `{host, username?, updatedAt, state, checkedAt?, last429?, retryAt?, limit?, remaining?}` |
+| `PUT /registry/mirrors/{host}` | `project:cloud_resource:manage` | `{testImage?, username?, password?, anonymous}`. The host must be on the allowlist and not the registry itself; `registry.k8s.io` works only with `anonymous: true`; anonymous needs no login, otherwise a test image (`repository:tag` without host) plus a read-only login are required. Answers the mirror view; the password is stored sealed and never returned. Creating a mirror also saves the default rule above under `document.mirrors`, which raises the life cycle `revision`, cancels an unfinished run and schedules the next one an hour out; a later `PUT` of the same mirror leaves the rules alone. `409` at the allowlist maximum or while a mirror is being removed |
+| `DELETE /registry/mirrors/{host}?confirm={host}` | `project:cloud_resource:manage` | Stops new copies and schedules removal of the cached tags after outstanding passes expire. Idempotent; `409` while a deployment or import still needs the mirror |
+
+The image report read is in the table above with `GET /registry`.
+
 The registry's token service is `GET /api/v1/internal/registry/token?service=<registry host>&scope=repository:<project
 id>/<name>:pull,push`, the token authentication of the distribution project, called by the registry's clients and not by
 tenants or operators. The login is in the Basic header; no session is needed. It answers `{token, access_token,
@@ -3609,12 +3628,16 @@ are several, `errors.details.problems`.
   `offer` nothing but PostgreSQL is on sale after the next apply, and `{}` empties it. `status.databaseEngines` lists the engines a
   run took on; a save that drops one of them from `engines` is `409 fixed_fields`. A change of `offer` hurts no database
   ([managed-services.md](managed-services.md#database-engines-beyond-postgresql)).
-- `spec.registry {enabled, host, address, sizeGiB, defaultQuotaGiB, imageReportClaim, portalURL, portalCA, tls {mode, acmeEmail, issuerRef}}` asks for the
+- `spec.registry {enabled, host, address, sizeGiB, defaultQuotaGiB, mirrors, imageReportClaim, portalURL, portalCA, tls {mode, acmeEmail, issuerRef}}` asks for the
   platform's container registry ([managed-services.md](managed-services.md#container-registry)). It is `400
   invalid_installation` while the installed release's BOM has no registry: every release before 0.18.0. `tls.mode` is
   `acme-dns-cloudflare` (also when absent), `upload` or `issuer` (registry chart 0.2.0 or newer). For `issuer`, set
   `tls.issuerRef` as below. An Issuer must be in `registry` and cannot be named `registry-acme`. Use a publicly trusted
   certificate. An empty `portalURL` is filled in with `PROXCLOUD_SELF_API_BASE_URL`.
+  Optional `mirrors {enabled, docker, github, quay, kubernetes, anyPublic, anonymous, max}` (registry chart 0.3.0 or
+  newer) turns on [pull-through mirrors](managed-services.md#container-registry) for the projects: `max` is how many
+  mirrors one project may have, from 1 to 20, 5 without the field; `kubernetes` also needs `anonymous: true`, because
+  `registry.k8s.io` takes no login; the worker needs outbound HTTPS on port 443.
   Optional `imageReportClaim` (registry chart 0.3.0 or newer) names an existing claim in namespace `registry` for
   read-only report exports. Use one DNS label other than `registry-data`. Set it after the first apply creates the namespace.
   A PUT of an installed platform without the block keeps the stored one. `status.registry {host, address, sizeGiB, storage,
@@ -3815,7 +3838,8 @@ are several, `errors.details.problems`.
   failure warns, never fails), and in `acme-dns-cloudflare` mode `object-store-tls-acme` (`warn` with the
   Certificate's Ready reason and message verbatim, pointing at `kubectl describe challenge` when empty). While
   `spec.registry` is enabled: `registry-copy`, `registry-namespace`, `registry-address`, `registry-dns`,
-  `registry-space`, `registry-tls`, `registry-ready`, `registry-volume` and, with `imageReportClaim`, `registry-reports`
+  `registry-space`, `registry-tls`, `registry-ready`, `registry-volume`, with `imageReportClaim` `registry-reports` and,
+  with `mirrors.enabled`, `registry-mirror-egress`
   ([managed-services.md](managed-services.md#container-registry)); only the namespace, the address and the space can be
   `fail`, and only before the registry is built. `vault-tls` checks the managed certificate source before enrollment
   and the live Vault listener afterwards. It warns if verification fails or the certificate expires within 30 days.

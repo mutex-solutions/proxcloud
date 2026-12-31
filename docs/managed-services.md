@@ -2803,6 +2803,7 @@ saved with `enabled: false` over the API stays as it is.
 | `address` | One free IPv4 address of the load balancer range | Fixed |
 | `sizeGiB` | The volume of the images, on the boot storage | Fixed in this release, from the moment the volume is there |
 | `defaultQuotaGiB` | What one project may store, 10 without the field, at most half of `sizeGiB` | Can change |
+| `mirrors` | [Pull-through mirrors](registry-mirrors.md) for the project registries: `{enabled, docker, github, quay, kubernetes, anyPublic, anonymous, max}`. Off until `enabled`; each built-in host (`docker.io`, `ghcr.io`, `quay.io`, `registry.k8s.io`) needs its own switch, `anyPublic` allows other public hosts and `anonymous` pulls without a login. `kubernetes` also needs `anonymous: true`, because `registry.k8s.io` takes no login: without it no project can add that mirror. `max` is how many mirrors one project may have, from 1 to 20, 5 without the field. The worker runs on the platform's `system` machines and needs outbound HTTPS on port 443. Check Docker's terms before allowing `docker.io`. Requires registry chart 0.3.0 or newer | Can change; the registry pod is replaced |
 | `imageReportClaim` | Optional name of an existing claim in `registry` with [image report files](../deploy/charts/proxcloud-registry/README.md#existing-image-reports). Use one lowercase DNS label (up to 63 characters), not `registry-data`. Requires registry chart 0.3.0 or newer | Can change; the registry restarts |
 | `portalURL`, `portalCA` | The portal's API as the registry reaches it, `https://host[:port]`, and the certificate it trusts the portal by when no public authority signed it. The save fills in `PROXCLOUD_SELF_API_BASE_URL`. The platform's machines must reach it (below) | Can change; the registry restarts |
 | `tls` | `{mode: acme-dns-cloudflare, acmeEmail}`, `{mode: upload}` or `{mode: issuer, issuerRef}` | Can change |
@@ -2895,8 +2896,23 @@ when a Remove left that provider disabled: delete it under Cloud providers first
 **Last pulled** when the registry reports activity. It shows when pull history began and labels older tags **First seen**
 when their push date is unknown. Without a recent report, **Created** is the image's date from its config, not the push date.
 The registry can refuse to delete a tag that changed after the portal checked it, even if the same image was pushed again.
-Customers can still delete tags manually. Zot still reclaims space as described above; customers cannot set lifecycle rules,
-and no policy deletes tags automatically.
+Customers can still delete tags manually. Zot still reclaims space as described above.
+
+**Life cycle rules.** Customers set per-project rules under **Life cycle** in the console or over the API
+([api.md](api.md)): remove tags by days since push or since last pull, keep the newest tags, and protect tags by
+pattern. They are off until the customer saves rules, with one exception: adding a mirror saves a default rule for that
+mirror, which removes cached tags not pulled for 7 days. The customer can change or remove it under **Life cycle**.
+Rules apply to tags only, and never touch what the platform writes (`functions/` and `proxcloud-` tags) or what a
+deployment or import needs. The first run starts an hour after a change, then runs daily. A preview shows what a save
+would remove, and runs keep the outcome per tag for 30 days. Needs registry chart 0.3.0 or newer. The space comes back
+with the registry's own clean-up, as above.
+
+**Mirrors.** A project can [pull through a mirror](registry-mirrors.md) when you enable the worker and the upstream
+under `spec.registry.mirrors`. The Check row `registry-mirror-egress` says what the worker reached; see the table below.
+
+**Image reports.** With `imageReportClaim` connected, a customer can read the vulnerability report of one digest
+([api.md](api.md)); the console shows it beside the tag. A report older than 24 hours is labeled stale, and a missing
+report does not mean an image is clean. The Check row `registry-reports` covers the claim.
 
 **Sandbox template images.** The new front code can serve `t/<project>/<template>`, count its bytes in the project's existing registry quota, and report the template portion separately. It refuses overwriting a template tag with a different digest; retrying the same digest does not need extra quota. This is not an alternative to the [separate sandbox registry](managed-sandbox.md#6-the-sandbox-registry-sb6a) on this release's installations. The token service reserves `t/`, does not issue template logins to workers, and ordinary registry logins cannot push there. Keep custom templates on their existing registry; there is no upgrade switch or data move to undo.
 
@@ -2914,6 +2930,7 @@ in `upload`, or an unsupported chart or invalid reference in `issuer`. Fix the s
 | `registry-volume` | How much of the volume is in use. **Warns** with less than 20 % free, of the space or of the number of files (inodes), and says which. Below 10 % no new push begins; one that runs may finish |
 | `registry-copy` | Always a **warning**: no copy outside the host |
 | `registry-reports` | With `imageReportClaim` set, **warns** if the claim is missing, being deleted or cannot be checked. It does not verify the producer or the files |
+| `registry-mirror-egress` | With `mirrors.enabled`, asks the [mirror worker](registry-mirrors.md) over the registry to reach each selected built-in upstream on HTTPS 443. **Warns** when a built-in host was selected and the worker could not confirm it, when no built-in host is selected (verify custom hosts yourself), or the worker is not applied yet |
 
 **A platform run installed the registry on two test sites**, from a test build. Push, pull, a push to another project's place
 (refused), the quota of 1 GiB and a token that may only pull worked. By hand, on a Proxmox VE 9.3 test site, a claim of `std-registry` was bound and mounted, a second pod was

@@ -25,6 +25,16 @@ func TestRegistryMirrorConfiguration(t *testing.T) {
 	if !anon.valid("ghcr.io", cfg) || !(mirrorInput{Username: "robot", Password: "fake", TestImage: "team/app:v1"}).valid("images.example", cfg) || (mirrorInput{}).valid("ghcr.io", cfg) {
 		t.Error("explicit login selection")
 	}
+	// registry.k8s.io takes no login, so its switch works only together with anonymous pulls.
+	robot := mirrorInput{Username: "robot", Password: "fake", TestImage: "pause:3.10"}
+	cfg.Mirrors = externalservice.RegistryMirrors{Enabled: true, Anonymous: true, Hosts: []string{"registry.k8s.io"}}
+	if !anon.valid("registry.k8s.io", cfg) || robot.valid("registry.k8s.io", cfg) {
+		t.Error("registry.k8s.io must be anonymous")
+	}
+	cfg.Mirrors.Anonymous = false
+	if anon.valid("registry.k8s.io", cfg) || robot.valid("registry.k8s.io", cfg) {
+		t.Error("registry.k8s.io without anonymous pulls")
+	}
 	m := registryMirror{Login: &fnSecret{Sealed: "not-public"}, Version: "private"}
 	m.Host = "ghcr.io"
 	m.record(&registry.MirrorReport{Status: 429}, time.Now())

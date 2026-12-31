@@ -19,6 +19,24 @@ A token made on this page acts for the member who made it and stops when that me
 
 A managed Kubernetes cluster in your project can pull without an image pull Secret after you attach it with **Use in cluster**. Pull Secrets are still available for older workers. See [Images from your container registry](/docs/guides/kubernetes#images-from-your-container-registry).
 
+## Life cycle
+
+**Life cycle** removes tags for you. Rules are off until you save some or add a mirror; the first run starts an hour after a change, then runs about once a day. A policy names repositories, protects tags by pattern and carries rules: remove a tag when it is older than so many days, when it was not pulled for so many days, or keep only the newest so many. The first matching policy wins, so keep a catch-all `*` below the policies for specific repositories. Only tags go: the space comes back when the registry cleans up untagged images, as under **Space** below.
+
+- **Preview before Save** lists what would go now and why; the counts of kept and held tags cover every page. The scheduled run checks each tag again, so a preview does not reserve anything.
+- Tags that your project still needs are held: what a function deployment needs, what a sandbox import uses, and what the platform writes. Runs keep the outcome per tag for 30 days.
+- **We cannot see which images run in your clusters.** A pod that starts from an image on its node does not ask the registry, so such an image can look unused. Protect the tags you need for restarts and rollbacks; naming an image by digest in your YAML does not keep it here.
+
+## Mirrors
+
+Where your operator has turned mirrors on, the **Mirrors** tab pulls a public image into your project the first time you pull it by tag, for example `docker pull <host>/<project id>/mirror/ghcr.io/owner/app:v1`. The copy lands in your own quota, and anyone with pull access can read a cached image even after the upstream login is revoked. For Docker Hub official images include `library/`, as in `mirror/docker.io/library/nginx:1.27`. Pulls by digest never start a download. Only linux/amd64 is cached.
+
+The default keeps a cached tag for seven days without a pull; change that under **Life cycle**, or remove all rules there to keep cached tags for good. Removing a mirror stops new copies and clears the cached tags later.
+
+## Image reports
+
+If your operator connected a report source, every tag in **Images** can open an **Image vulnerability report** for its exact digest. A report older than 24 hours is marked **stale**. **Missing** only means no report was found for that digest — it does not mean the image is clean. Viewing a report never starts a scan.
+
 ## Space
 
 - **The quota** is one number for the project, and everything counts: images, layers and uploads that did not finish. When it is reached a push is refused with the reason. Pulls go on. **Not measured yet** on the page means that the portal has no count of what is there; the quota holds all the same. The first count comes about ten minutes after the first push: refresh the page then, and ask your operator if there is still none.
