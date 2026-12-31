@@ -403,6 +403,7 @@ The off-site copy, OTLP metrics and k3s backups to the bucket are not automated.
 | `make rustfs-upgrade VERSION=x.y.z` | Read the release notes and advisories first, and add the release digest to `versions.yml`. Stops RustFS, takes a VM snapshot, installs the pinned binary, verifies. |
 | `make rustfs-rollback` | Rolls the VM back to that snapshot, binary and data together. Anything written since is lost. |
 | `make backup-key` | Split mode, once after the first `make upgrade` to v0.19.1 or later: [changes the key of the backup bucket](#the-key-of-the-backup-bucket). |
+| `make gateway-move TO=vip` | Split mode with `mgmt.ha: "on"`: [moves the managed clusters to the gateway VIP](../installer/ha-inventory.md#move-the-managed-clusters), and with `TO=first` back to the first management server. |
 
 `add-node` needs SSH from the node to an existing member (`pvecm add --use_ssh`). On a 2-node cluster it does not set up the QDevice for you: it needs a machine outside the cluster.
 It also tries the [gateway MAC workaround](cloud-integration.md#gateway-mac-changes-on-simple-zones) on the new node when

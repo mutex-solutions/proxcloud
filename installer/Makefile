@@ -5,7 +5,7 @@ VENV      := $(CURDIR)/.venv
 PLAYBOOK  := ANSIBLE_CONFIG=$(CURDIR)/ansible.cfg $(VENV)/bin/ansible-playbook -i $(abspath $(INVENTORY))/hosts.yml -e pc_site_dir=$(abspath $(INVENTORY))
 ARGS      ?=
 
-.PHONY: deps preflight install storage-rebench templates upgrade services identity-check add-node remove-node mgmt-scale rustfs-upgrade rustfs-rollback backup-key test
+.PHONY: deps preflight install storage-rebench templates upgrade services identity-check add-node remove-node mgmt-scale rustfs-upgrade rustfs-rollback backup-key gateway-move test
 $(VENV)/bin/ansible-playbook: requirements.txt
 	python3 -m venv $(VENV)
 	$(VENV)/bin/pip install -q -r requirements.txt
@@ -43,4 +43,6 @@ rustfs-upgrade: deps  ; $(PLAYBOOK) playbooks/46-rustfs-upgrade.yml $(if $(VERSI
 rustfs-rollback: deps ; $(PLAYBOOK) playbooks/46-rustfs-upgrade.yml -e pc_rustfs_rollback=true $(ARGS)
 # mode=split: a new secret for cnpg-backups-svc, once no database holds its key any more (docs/install.md).
 backup-key: deps      ; $(PLAYBOOK) playbooks/mgmt-hosts.yml playbooks/mgmt-probe.yml playbooks/47-backup-key.yml $(ARGS)
-test: deps            ; $(VENV)/bin/python tests/test_filters.py && $(VENV)/bin/python tests/test_identity_migration.py && $(VENV)/bin/python tests/test_icmp_guard.py && $(VENV)/bin/python tests/test_postgresql_catalog.py && $(VENV)/bin/python tests/test_sandbox_mirror.py && $(VENV)/bin/python tests/test_services_argocd.py && $(VENV)/bin/python tests/test_database_stops.py && $(VENV)/bin/python tests/test_tenant_etcd.py && $(VENV)/bin/python tests/test_services_control_plane.py && $(VENV)/bin/python tests/test_sandbox_cluster.py && $(VENV)/bin/python tests/test_local_images.py && $(VENV)/bin/python tests/test_sdn_apply_check.py && $(VENV)/bin/python tests/test_gpu_scan.py && $(VENV)/bin/python tests/test_remove_node.py && $(VENV)/bin/python tests/test_programs.py && $(VENV)/bin/python tests/test_management.py
+# mode=split with mgmt.ha: make gateway-move TO=vip|first [CHECK=<cluster id>] (ha-inventory.md).
+gateway-move: deps    ; $(PLAYBOOK) playbooks/mgmt-hosts.yml playbooks/mgmt-probe.yml playbooks/48-gateway-address.yml -e pc_gateway_to=$(TO) -e pc_gateway_check=$(CHECK) $(ARGS)
+test: deps            ; $(VENV)/bin/python tests/test_filters.py && $(VENV)/bin/python tests/test_identity_migration.py && $(VENV)/bin/python tests/test_icmp_guard.py && $(VENV)/bin/python tests/test_postgresql_catalog.py && $(VENV)/bin/python tests/test_sandbox_mirror.py && $(VENV)/bin/python tests/test_services_argocd.py && $(VENV)/bin/python tests/test_database_stops.py && $(VENV)/bin/python tests/test_tenant_etcd.py && $(VENV)/bin/python tests/test_services_control_plane.py && $(VENV)/bin/python tests/test_sandbox_cluster.py && $(VENV)/bin/python tests/test_local_images.py && $(VENV)/bin/python tests/test_sdn_apply_check.py && $(VENV)/bin/python tests/test_gpu_scan.py && $(VENV)/bin/python tests/test_remove_node.py && $(VENV)/bin/python tests/test_programs.py && $(VENV)/bin/python tests/test_management.py && $(VENV)/bin/python tests/test_gateway_move.py

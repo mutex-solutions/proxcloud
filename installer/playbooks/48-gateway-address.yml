@@ -1,0 +1,51 @@
+# make gateway-move TO=vip|first [CHECK=<cluster id>] (mode split): the portal and the volume and load balancer controllers
+# of every managed cluster on the installer's services cluster go to mgmt.gateway_vip, or back to the first management
+# server. The gateway, its credentials and its authority stay the same. Safe to run again (installer/ha-inventory.md).
+- name: Move the managed clusters to another gateway address
+  hosts: "{{ hostvars.localhost.pc_mgmt_target | default('mgmt:&!mgmt', true) }}"
+  become: true
+  gather_facts: false
+  vars:
+    to: "{{ pc_gateway_to | default('') }}"
+    address: "{{ pc.mgmt.gateway_vip if to == 'vip' else pc_first_mgmt_ip }}"
+  tasks:
+    - name: Check the request
+      ansible.builtin.assert:
+        that:
+          - pc.mode == 'split'
+          - to in ['vip', 'first']
+          - to == 'first' or (pc.mgmt.ha | string | lower in ['on', 'true'] and pc.mgmt.gateway_vip | length > 0)
+        fail_msg: >-
+          Use make gateway-move TO=vip on a site with mode=split and mgmt.ha on, after its make upgrade, or TO=first to go
+          back to the address of the first management server.
+        quiet: true
+    - name: Get the kubeconfig of the services cluster
+      ansible.builtin.include_tasks: tasks/services-kubeconfig.yml
+    # In the background, as many clusters take longer than an idle SSH connection may live.
+    - name: Move the portal, then one cluster after the other
+      when: not ansible_check_mode
+      ansible.builtin.command:
+        argv:
+          - python3
+          - '-'
+          - "https://{{ address }}:8443"
+          - "--namespace={{ pc.namespace }}"
+          - "--check={{ pc_gateway_check | default('') }}"
+          - "--probe-image={{ pc_gateway_probe_image | default('') }}"
+          - "--pause-image={{ pc_ver.pause_image }}"
+        stdin: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/tasks/gateway-move.py') }}"
+      environment: {KUBECONFIG: /root/services.kubeconfig}
+      async: 43200
+      poll: 10
+      register: pc_move
+      changed_when: pc_move.stdout_lines | default([]) | select('match', 'moved ') | list | length > 0
+      failed_when: false
+    - name: Say what was done
+      when: not ansible_check_mode
+      ansible.builtin.debug: {msg: "{{ (pc_move.stdout_lines | default([]) + pc_move.stderr_lines | default([])) or pc_move.msg | default('') }}"}
+    - name: Stop when a step failed
+      when: not ansible_check_mode
+      ansible.builtin.assert:
+        that: pc_move.rc | default(1) == 0
+        fail_msg: Not every cluster is at the new address. Do not remove the old one. Fix what the list above says and run this again.
+        quiet: true

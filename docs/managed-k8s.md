@@ -1945,7 +1945,8 @@ A cluster on the older tenant-side controller is moved with `…/csi-gateway` in
 the new host and every earlier one, so what the clusters trust stays the same (from v0.17.0; before, the old
 certificate stayed and no cluster could connect). New clusters get the new address. A cluster made before keeps the old
 one in its Secret: its volumes stay mounted, and attach, detach, resize and delete stop until the Secret names the new
-address. Per cluster, on the platform cluster, in bash or zsh (the file holds the cluster's credential: it is readable by you
+address. On a split site of the installer with management HA, `make gateway-move` moves every cluster of its services cluster,
+and back ([Move the managed clusters](../installer/ha-inventory.md#move-the-managed-clusters)). Elsewhere, per cluster, on the platform cluster, in bash or zsh (the file holds the cluster's credential: it is readable by you
 alone and removed at the end):
 
 ```sh
