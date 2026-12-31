@@ -16,12 +16,12 @@ import (
 // created for that initial deployment. Never invoke this as rollback repair.
 // It neither authorizes project access nor creates custody/backup receipts.
 func (j *VaultJobs) PrepareSiteEvidence(ctx context.Context, id, region string, fresh bool, m VaultEvidenceMaterial) error {
-	if j == nil || !j.Enabled || j.continuity == nil || !fresh || !validVaultRegion(region) || !m.valid() {
+	if j == nil || !j.Enabled || j.anchor() == nil || !fresh || !validVaultRegion(region) || !m.valid() {
 		return ErrVaultRuntime
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	return j.Store.withVaultJob(ctx, id, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
+	return j.Store.withVaultJob(ctx, id, vaultMutation, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
 		if in.recordedVault() == nil || in.Status.Providers != nil && in.Status.Providers.Vault != "" ||
 			strings.SplitN(in.Status.Vault.Workload.VolumeHandle, "/", 2)[0] != region {
 			return ErrVaultAccessClosed
@@ -65,7 +65,7 @@ func (j *VaultJobs) PrepareSiteEvidence(ctx context.Context, id, region string, 
 			return err
 		}
 		if r.Pending == nil {
-			if j.continuity.Check(ctx, r.ID, r.ClusterID, r.SealID, r.Head) != nil {
+			if !j.anchored(ctx, r) {
 				return ErrVaultAccessClosed
 			}
 			return rt.Backup.WalkFence(ctx, r.ClusterID, r.Head, ignoreVaultFence)
@@ -109,8 +109,8 @@ func (j *VaultJobs) IssueVaultCustody(ctx context.Context, id string, recipient 
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	var artifact []byte
-	err := j.Store.withVaultJob(ctx, id, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
-		if !r.matchesSite(in) || r.closed() || r.Site.Custody != nil || r.Site.Challenge != nil && time.Since(r.Site.ChallengeAt) < 24*time.Hour ||
+	err := j.Store.withVaultJob(ctx, id, vaultMutation, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
+		if !r.matchesSite(in) || r.closed() || !j.anchored(ctx, r) || r.Site.Custody != nil || r.Site.Challenge != nil && time.Since(r.Site.ChallengeAt) < 24*time.Hour ||
 			in.Status.Providers != nil && in.Status.Providers.Vault != "" {
 			return ErrVaultCustody
 		}
@@ -153,8 +153,8 @@ func (j *VaultJobs) ConfirmVaultCustody(ctx context.Context, id, answer string, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	err := j.Store.withVaultJob(ctx, id, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
-		if !r.matchesSite(in) || r.closed() || r.Site.Custody != nil || r.Site.Challenge == nil || !sha256Hex.MatchString(r.Site.BreakGlassDigest) ||
+	err := j.Store.withVaultJob(ctx, id, vaultMutation, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
+		if !r.matchesSite(in) || r.closed() || !j.anchored(ctx, r) || r.Site.Custody != nil || r.Site.Challenge == nil || !sha256Hex.MatchString(r.Site.BreakGlassDigest) ||
 			r.Site.ChallengeAt.After(time.Now()) || time.Since(r.Site.ChallengeAt) >= 24*time.Hour {
 			return ErrVaultCustody
 		}

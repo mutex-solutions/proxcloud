@@ -13,8 +13,11 @@ import (
 func TestVaultJobsHealth(t *testing.T) {
 	_, _, m, head := vaultJournalFixture(t)
 	r := vaultJobRecord{ID: m.InstallationID, ClusterID: m.ClusterID, SealID: m.SealID, Head: head, LastGood: m, LastGoodHead: head}
-	if h := r.health(m.TakenAt.Add(vaultBackupInterval-time.Second), true); h.Due || h.Warn || h.Critical {
+	if h := r.health(m.TakenAt.Add(vaultBackupInterval-vaultScanInterval-time.Second), true); h.Due || h.Warn || h.Critical {
 		t.Fatalf("fresh: %+v", h)
+	}
+	if h := r.health(m.TakenAt.Add(vaultBackupInterval-vaultScanInterval), true); !h.Due || h.Warn || h.Critical || h.Reason != "" {
+		t.Fatalf("scheduled before warning: %+v", h)
 	}
 	if h := r.health(m.TakenAt.Add(vaultBackupInterval), true); !h.Due || !h.Warn || h.Critical || h.Reason != "overdue" {
 		t.Fatalf("due: %+v", h)
@@ -162,5 +165,29 @@ func TestVaultJobsRestoreNeverReopensOrRetries(t *testing.T) {
 				t.Fatal("terminal fence retried target", err, calls)
 			}
 		})
+	}
+}
+
+func TestVaultAdmissionDuringApply(t *testing.T) {
+	in, _, _, _ := vaultWorkloadFixture(t)
+	in.Status.Phase, in.LastRunID = PhaseApplying, "apply"
+	in.Status.BOM = &BOMRef{Release: "installed", SHA256: strings.Repeat("a", 64)}
+	run := Run{ID: in.LastRunID, InstallationID: in.ID, Kind: RunApply, FromPhase: PhaseReady, BOM: *in.Status.BOM}
+	if !in.vaultRunAllowsAccess(&run) || in.vaultRunAllowsAccess(nil) {
+		t.Fatal("only an identified same-release apply should allow admission")
+	}
+	for _, change := range []func(*Run){
+		func(r *Run) { r.Kind = RunRemove }, func(r *Run) { r.ID = "other" }, func(r *Run) { r.DeleteData = true },
+		func(r *Run) { r.BOM.SHA256 = "changed" }, func(r *Run) { r.FromBOM = in.Status.BOM }, func(r *Run) { r.FromPhase = PhaseFailed },
+	} {
+		unsafe := run
+		change(&unsafe)
+		if in.vaultRunAllowsAccess(&unsafe) {
+			t.Fatalf("unsafe run admitted: %+v", unsafe)
+		}
+	}
+	in.Status.TargetBOM = in.Status.BOM
+	if in.vaultRunAllowsAccess(&run) {
+		t.Fatal("upgrade admitted")
 	}
 }

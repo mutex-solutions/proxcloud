@@ -10,27 +10,76 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 )
 
-func TestVaultEvidenceBindsSiteAndSecretBlob(t *testing.T) {
-	in, _, keys, _ := vaultWorkloadFixture(t)
+func vaultAdmissionFixture(t *testing.T) (*Installation, *vaultJobRecord) {
+	t.Helper()
+	in, _, _, _ := vaultWorkloadFixture(t)
 	in.ServiceID = "loc-fixed"
 	in.Status.Providers = &ProviderIDs{Vault: "vault-fixed"}
 	in.Status.Phase, in.Status.BOM = PhaseReady, &BOMRef{}
 	now := time.Now().UTC()
 	w := in.Status.Vault.Workload
-	m := VaultEvidenceMaterial{EvidenceRoleID: w.NamespaceUID, EvidenceSecretID: w.ClaimUID, SnapshotRoleID: w.VolumeUID, SnapshotSecretID: w.SealSecretUID,
-		Writer: S3Key{AccessKey: "fixture-write", SecretKey: "sample-only-writer"}, Reader: S3Key{AccessKey: "fixture-read", SecretKey: "sample-only-reader"}}
 	r := &vaultJobRecord{ID: in.ID, ClusterID: w.ClusterID, SealID: in.Status.Vault.SealID, Head: VaultJournalHead{Sequence: 1, SHA256: strings.Repeat("0", 64)},
 		Site: &vaultSiteRecord{Location: in.ServiceID, Region: "site", WorkloadDigest: vaultWorkloadDigest(in), BreakGlassDigest: strings.Repeat("a", 64)}}
 	r.LastGoodHead = r.Head
 	r.LastGood = VaultSnapshot{InstallationID: r.ID, ClusterID: r.ClusterID, SealID: r.SealID, ServerVersion: "2.7.4", Voter: "bao-" + r.ID + "-0", TakenAt: now,
 		Object: "snapshots/" + r.ClusterID + "/" + r.SealID + "/" + now.Format("20060102T150405Z") + "-" + strings.Repeat("0", 32) + ".snap", Version: "abc", Size: 16, SHA256: strings.Repeat("1", 64)}
+	r.Site.Custody = &VaultCustodyReceipt{InstallationID: r.ID, SealID: r.SealID, Recipient: strings.Repeat("a", 40), KitSHA256: strings.Repeat("b", 64), ConfirmedAt: now}
+	return in, r
+}
+
+func TestVaultAdmissionWithVerifiedPriorCopy(t *testing.T) {
+	in, r := vaultAdmissionFixture(t)
+	now := r.LastGood.TakenAt
+	for _, tc := range []struct {
+		name            string
+		age             time.Duration
+		attempt         bool
+		failure         string
+		growth, publish bool
+	}{
+		{"current", time.Hour, false, "", true, true},
+		{"in progress", time.Hour, true, "", true, false},
+		{"late", 7 * time.Hour, false, "", false, false},
+		{"critical", 13 * time.Hour, false, "", false, false},
+		{"failed transfer", time.Hour, false, "snapshot_failed", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			copy := *r
+			at := now.Add(tc.age)
+			copy.LastAttempt, copy.Attempting, copy.Failure = at, tc.attempt, tc.failure
+			if !copy.accessMatches(in, "vault-fixed", in.ServiceID, "site", at) || !copy.sameReadyEvidence(r, in, in.ServiceID, "site", at) ||
+				copy.backupAllowsGrowth(at) != tc.growth || copy.canPublish(at) != tc.publish {
+				t.Fatal("incorrect read, growth or publication gate")
+			}
+		})
+	}
+	newer := *r
+	newer.LastGood.TakenAt = now.Add(time.Hour)
+	newer.LastGood.Object = strings.Replace(r.LastGood.Object, now.Format("20060102T150405Z"), newer.LastGood.TakenAt.Format("20060102T150405Z"), 1)
+	newer.LastGood.Version = "later"
+	if !newer.sameReadyEvidence(r, in, in.ServiceID, "site", newer.LastGood.TakenAt) || r.sameReadyEvidence(&newer, in, in.ServiceID, "site", newer.LastGood.TakenAt) {
+		t.Fatal("a completed transfer may advance the receipt but never rewind it")
+	}
+	newer.Site.Challenge = &VaultCustodyChallenge{}
+	if newer.ready(in, in.ServiceID, "site", newer.LastGood.TakenAt) {
+		t.Fatal("open custody challenge accepted")
+	}
+}
+
+func TestVaultEvidenceBindsSiteAndSecretBlob(t *testing.T) {
+	in, r := vaultAdmissionFixture(t)
+	now, w, keys := r.LastGood.TakenAt, in.Status.Vault.Workload, testCertKeys(t)
+	m := VaultEvidenceMaterial{EvidenceRoleID: w.NamespaceUID, EvidenceSecretID: w.ClaimUID, SnapshotRoleID: w.VolumeUID, SnapshotSecretID: w.SealSecretUID,
+		Writer: S3Key{AccessKey: "fixture-write", SecretKey: "sample-only-writer"}, Reader: S3Key{AccessKey: "fixture-read", SecretKey: "sample-only-reader"}}
+	custody := r.Site.Custody
+	r.Site.Custody = nil
 	if r.accessMatches(in, "vault-fixed", in.ServiceID, "site", now) {
 		t.Fatal("backup alone accepted without custody")
 	}
-	r.Site.Custody = &VaultCustodyReceipt{InstallationID: r.ID, SealID: r.SealID, Recipient: strings.Repeat("a", 40), KitSHA256: strings.Repeat("b", 64), ConfirmedAt: now}
+	r.Site.Custody = custody
 	if !r.accessMatches(in, "vault-fixed", in.ServiceID, "site", now) || r.accessMatches(in, "other", in.ServiceID, "site", now) ||
-		r.accessMatches(in, "vault-fixed", in.ServiceID, "site", now.Add(6*time.Hour)) {
-		t.Fatal("site identity or snapshot freshness not enforced")
+		r.accessMatches(in, "vault-fixed", in.ServiceID, "site", now.Add(-time.Second)) {
+		t.Fatal("site identity or receipt time not enforced")
 	}
 	if err := r.sealMaterial(keys, m); err != nil {
 		t.Fatal(err)

@@ -1,4 +1,4 @@
-# Vault: optional independent continuity and recovery fencing
+# Vault: independent continuity and recovery fencing
 
 An agreeing portal database and RustFS journal do not establish current access if
 both could have rolled back. The standard recovery boundary is operator-controlled
@@ -6,12 +6,13 @@ isolation before making any changes to the recovery sets. Reopen only after
 surviving history has been verified and reconciled, or after all affected owners
 review and reissue access. This build does not implement that final cutover.
 
-## Optional independent online anchor
+## Independent online anchor
 
-The API can use a separate local ext4 or XFS filesystem as a monotonic witness.
-It is off by default. This is a stronger alternative evidence source; the Vault
-design does not require an online witness to carry out the offline recovery
-procedure. Do not use a directory, container layer, a Proxmox disk in the same
+Vault admission in this build requires a separate local ext4 or XFS filesystem
+as a witness. With either setting missing, Vault stays closed; the rest of the
+portal can still run. Without an independent head, a joint rollback of the
+portal and bucket to matching older copies can hide later revocations. Never
+use a directory, container layer, a Proxmox disk in the same
 restore group, a network filesystem, the portal database, or the RustFS backup
 volume as the witness. A mount check and marker verify the requested device
 interface, not that the operator has actually separated its rollback domain.
@@ -28,11 +29,28 @@ path using `PROXCLOUD_VAULT_CONTINUITY_DOMAIN` and
 `PROXCLOUD_VAULT_CONTINUITY_DIR`. Do not back up or restore this mount as part of
 either rollback set. If the mount or marker is missing, **do not recreate it**.
 
-For a provably fresh, private and isolated installation, an operator runs
-`vault-continuity` once with `-confirm-fresh-isolated-site`, supplying the
-independent `-dir`, `-domain`, `-installation`, `-cluster`, and `-seal` already
-verified from the site. The program is in the `proxcloud-api` image; use the
-image of the installed version (`PROXCLOUD_API_IMAGE`,
+On Kubernetes, use `api.extraEnv`, `api.extraVolumes` and
+`api.extraVolumeMounts` to mount the dedicated disk at the configured path.
+Use a `hostPath` on the correct node or a local volume that preserves UID
+`10001`, directory mode `0700` (no setgid), and file mode `0600`. The chart
+sets `fsGroup: 10001` when the native listener is enabled. A driver that
+changes the directory or file permissions will prevent admission. Pin the pod
+to the node with the independent disk. During a rolling update the replacement
+API retries the serving lock every ten seconds until the previous process
+exits. It cannot serve Vault until it holds that lock.
+
+## First enrollment only
+
+After the private voter identity is recorded and **before** journal genesis,
+read `GET /api/v1/admin/platform/installations/{id}` with service read
+permission. Use `data.id`, `data.status.vault.workload.clusterId` and
+`data.status.vault.sealId` as the installation, cluster and seal generation
+IDs. These are identifiers, not key material. A pending PVC is not a voter.
+If any identifier is missing, stop. Verify all three independently and confirm
+this is a fresh, isolated site with no prior history.
+
+The program is in the `proxcloud-api` image; use the image of the installed
+version (`PROXCLOUD_API_IMAGE`,
 [how to read it](managed-object-storage.md#run-s3-meter)). On the host that has
 the independent filesystem, with `DIR` its exact mount path:
 
@@ -55,10 +73,19 @@ or `docker compose exec api vault-continuity ...`. The chart mounts it with
 `api.extraVolumes` and `api.extraVolumeMounts` and takes the two variables in
 `api.extraEnv`.
 
-The command only preprovisions a one-time scope; it does
-not initialize the Bao voter, issue credentials, create a journal, or expose a
-provider. A partially prepared row or missing record at an existing site needs
-investigation; a proposed replacement is not continuity evidence.
+This prepares one scope. It does not initialize the voter, issue credentials,
+create a journal or expose a provider. Never repeat it to repair lost or
+partial state, or after recovery. Investigate the original storage instead.
+
+## Backups during normal operation
+
+Maintenance schedules a snapshot one 15-minute scan before the six-hour
+warning. With an earlier verified copy, reads and existing logins can continue
+during a transfer, after a failure and past the twelve-hour critical threshold.
+A warning (including a failed or interrupted transfer) stops new enables and
+data growth. Publication also waits for any active transfer. Reads still need
+current custody, workload and audit checks, the exact journal and independent
+head, and the recorded snapshot version. A recovery case closes admission.
 
 ## Starting a recovery case
 

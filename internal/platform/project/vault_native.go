@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"regexp"
 	"time"
 
@@ -119,7 +120,7 @@ func (h *Handler) withVaultApp(ctx context.Context, installation, namespace, act
 	}
 	called := false
 	a := vaultAudit{attempt: pgdoc.NewID(), service: t.service, log: h.audit.Log, event: audit.AuditEvent{EventContext: audit.ContextProject, Action: action, RequestInterface: "VAULT_APP", ResourceType: "VAULT", ProjectID: t.project, OrganizationID: row.Owner.Organization}}
-	err = v.db.WithTryAdvisoryLock(ctx, "vault:"+row.ID, func(locked context.Context) error {
+	err = v.db.WithAdvisoryLockWait(ctx, "vault:"+row.ID, false, vaultProjectWait, func(locked context.Context) error {
 		called = true
 		epoch, err := h.checkAppProject(locked, t, row)
 		if err != nil {
@@ -166,7 +167,7 @@ func (h *Handler) withVaultApp(ctx context.Context, installation, namespace, act
 		if err == vault.ErrDenied || err == vault.ErrRateLimited || err == vault.ErrNotFound {
 			return err
 		}
-		if !called && err == nil {
+		if !called && errors.Is(err, context.DeadlineExceeded) {
 			return vault.ErrRateLimited
 		}
 		return vault.ErrUnavailable

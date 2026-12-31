@@ -21,7 +21,7 @@ func (j *VaultJobs) InitializeJournal(ctx context.Context, id, cluster string, f
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	return j.Store.withVaultJob(ctx, id, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
+	return j.Store.withVaultJob(ctx, id, vaultMutation, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
 		if !b.boundTo(id, in.Status.Vault.SealID) {
 			return ErrVaultJobsState
 		}
@@ -60,8 +60,8 @@ func (j *VaultJobs) AppendFence(ctx context.Context, id string, b *VaultBackup, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	return j.Store.withVaultJob(ctx, id, func(ctx context.Context, _ *Installation, r *vaultJobRecord) error {
-		if r == nil || !b.boundTo(id, r.SealID) || !r.Head.valid() || r.Recovery.Phase != "" || r.Site != nil && j.continuity == nil {
+	return j.Store.withVaultJob(ctx, id, vaultMutation, func(ctx context.Context, _ *Installation, r *vaultJobRecord) error {
+		if r == nil || !b.boundTo(id, r.SealID) || !r.Head.valid() || r.Recovery.Phase != "" || r.Site != nil && j.anchor() == nil {
 			return ErrVaultAccessClosed
 		}
 		if r.busy(time.Now()) {
@@ -90,7 +90,7 @@ func (j *VaultJobs) finishFence(ctx context.Context, r *vaultJobRecord, b *Vault
 		// Stage and verify the bucket record, then advance independent
 		// authority before any live mutation. An uncertain CAS leaves the
 		// protected intent closed; never rewind the anchor on retry.
-		if r.Site != nil && (j.continuity == nil || j.continuity.Advance(ctx, r.ID, r.ClusterID, r.SealID, r.Head, head) != nil) {
+		if a := j.anchor(); r.Site != nil && (a == nil || a.Advance(ctx, r.ID, r.ClusterID, r.SealID, r.Head, head) != nil) {
 			return VaultJournalHead{}, ErrVaultJournal
 		}
 		return head, nil
@@ -135,7 +135,7 @@ func (j *VaultJobs) Export(ctx context.Context, id string, b *VaultBackup, dst i
 	if j == nil || dst == nil {
 		return receipt, ErrVaultExport
 	}
-	err := j.Store.withVaultJob(ctx, id, func(ctx context.Context, _ *Installation, r *vaultJobRecord) error {
+	err := j.Store.withVaultJob(ctx, id, vaultTransfer, func(ctx context.Context, _ *Installation, r *vaultJobRecord) error {
 		if r == nil || r.closed() || !r.verifiedSnapshot() || !b.boundTo(id, r.SealID) {
 			return ErrVaultAccessClosed
 		}
@@ -202,11 +202,11 @@ func (j *VaultJobs) BeginVaultRecovery(ctx context.Context, id, caseID string) e
 	if j == nil || !vaultClusterID.MatchString(caseID) {
 		return ErrVaultRestore
 	}
-	anchor, ok := j.continuity.(vaultRecoveryAnchor)
+	anchor, ok := j.anchor().(vaultRecoveryAnchor)
 	if !ok {
 		return ErrVaultAccessClosed
 	}
-	return j.Store.withVaultJob(ctx, id, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
+	return j.Store.withVaultJob(ctx, id, vaultMutation, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
 		if !r.matchesSite(in) || r.busy(time.Now()) {
 			return ErrVaultAccessClosed
 		}
@@ -234,8 +234,8 @@ func (j *VaultJobs) Restore(ctx context.Context, id string, b *VaultBackup, p Va
 		return "", ErrVaultRestore
 	}
 	var action VaultRecoveryAction
-	err := j.Store.withVaultJob(ctx, id, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
-		anchor, anchored := j.continuity.(vaultRecoveryDispatchAnchor)
+	err := j.Store.withVaultJob(ctx, id, vaultMutation, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
+		anchor, anchored := j.anchor().(vaultRecoveryDispatchAnchor)
 		if !anchored || !r.matchesSite(in) || r.Recovery.CaseID != evidence.CaseID || r.Recovery.Phase != vaultRecoveryFenced ||
 			!r.Site.Custody.matches(id, r.SealID, time.Now().UTC()) || r.Site.Challenge != nil ||
 			p.OldVolumeUID != in.Status.Vault.Workload.VolumeUID || !r.verifiedSnapshot() || !b.boundTo(id, r.SealID) || !p.matches(r.LastGood) || target == nil || restoreToken == "" {

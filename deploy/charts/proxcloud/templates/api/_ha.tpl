@@ -35,8 +35,8 @@
       {{- fail "HA preview: api.strategy.rollingUpdate.maxSurge must be an integer or percentage" -}}
     {{- end -}}
   {{- end -}}
-  {{- /* One primary. Each API pod also has 8 ordinary, 8 DNS and 4 shared lock slots. */ -}}
-  {{- $apiDemand := mul (add $api.replicas $surge) (add $pool 20) -}}
+  {{- /* One primary. Each API pod also has 8 ordinary, 8 Vault request, 8 DNS and 4 shared lock slots. */ -}}
+  {{- $apiDemand := mul (add $api.replicas $surge) (add $pool 28) -}}
   {{- $issuer := 0 -}}
   {{- with .Values.keycloakx -}}
     {{- if .enabled -}}

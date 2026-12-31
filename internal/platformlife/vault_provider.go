@@ -5,7 +5,11 @@ import "github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 // VaultReleaseMatches requires the exact installed BOM and applied chart, not
 // the latest BOM, chart name alone or a purported digest in a request.
 func (in *Installation) VaultReleaseMatches() bool {
-	if in == nil || in.Status.BOM == nil || in.Status.TargetBOM != nil || in.Status.Phase != PhaseReady || in.recordedVault() == nil {
+	return in != nil && in.Status.Phase == PhaseReady && in.vaultRuntimeMatches()
+}
+
+func (in *Installation) vaultRuntimeMatches() bool {
+	if in == nil || in.Status.BOM == nil || in.Status.TargetBOM != nil || in.Status.Phase != PhaseReady && in.Status.Phase != PhaseApplying || in.recordedVault() == nil {
 		return false
 	}
 	b, ok := Lookup(in.Status.BOM.SHA256)

@@ -114,6 +114,12 @@ func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installat
 		if err := s.DB.LockXact(tc, "platform-run:"+installationID); err != nil {
 			return err
 		}
+		// Drain readers before the installation can enter removal or upgrade.
+		if kind == RunRemove || targetBOM != "" {
+			if err := s.DB.LockXact(tc, "vault-site:"+installationID); err != nil {
+				return err
+			}
+		}
 		var in Installation
 		if found, err := s.installations().GetForUpdate(tc, installationID, &in); err != nil {
 			return err

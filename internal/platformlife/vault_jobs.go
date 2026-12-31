@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -98,37 +99,82 @@ func (s *Store) saveVaultJob(ctx context.Context, state *vaultJobRecord) error {
 	return nil
 }
 
-// Use the same advisory key as Apply/Remove/PUT, and route durable writes
-// through the session that owns it. A disconnected session cannot publish a
-// receipt. Do not perform transfer work inside a SQL transaction.
-func (s *Store) withVaultJob(ctx context.Context, id string, fn func(context.Context, *Installation, *vaultJobRecord) error) error {
+type vaultOperation int
+
+const (
+	vaultAdmission vaultOperation = iota
+	vaultTransfer
+	vaultMutation
+	vaultPublication
+)
+
+// Generic run checkpoints preserve the recorded Vault spec, workload, seal,
+// provider, component and volumes (vaultCheckpoint). Only an ordinary Apply
+// on the same release from a ready site can coexist with data admission.
+func (in *Installation) vaultRunAllowsAccess(run *Run) bool {
+	if !in.Installed() || in.Status.TargetBOM != nil {
+		return false
+	}
+	if run == nil {
+		return in.Status.Phase == PhaseReady
+	}
+	return in.Status.Phase == PhaseApplying && run.Kind == RunApply && run.ID != "" && run.ID == in.LastRunID && run.InstallationID == in.ID &&
+		run.FromPhase == PhaseReady && run.FromBOM == nil && !run.Began && !run.DeleteData && run.Part == "" &&
+		run.BOM.Release != "" && sha256Hex.MatchString(run.BOM.SHA256) && run.BOM == *in.Status.BOM
+}
+
+func (s *Store) vaultInstallation(ctx context.Context, id string, admission bool) (*Installation, error) {
+	in, err := s.Get(ctx, id)
+	if err != nil || in.Status.Vault == nil || !vaultSealID.MatchString(in.Status.Vault.SealID) ||
+		!in.Spec.ObjectStore.enabled() || !in.Status.StoreBootstrapDone {
+		return nil, ErrVaultJobsState
+	}
+	run, err := s.ActiveRun(ctx, id)
+	if err != nil {
+		return nil, ErrVaultJobsState
+	}
+	if admission && !in.vaultRunAllowsAccess(run) || !admission && run != nil {
+		return nil, ErrVaultBusy
+	}
+	return in, nil
+}
+
+// All receipt writers serialize on platform-run. Only changes to authority
+// additionally drain site readers; streaming a backup does not block reads.
+// Nested locks and database operations use the same pinned PostgreSQL session.
+func (s *Store) withVaultJob(ctx context.Context, id string, op vaultOperation, fn func(context.Context, *Installation, *vaultJobRecord) error) error {
 	if s == nil || s.DB == nil || !vaultInstallationID.MatchString(id) {
 		return ErrVaultJobsState
 	}
 	ran := false
-	err := s.DB.WithTryAdvisoryLock(ctx, "platform-run:"+id, func(ctx context.Context) error {
+	load := func(ctx context.Context) error {
 		ran = true
-		in, err := s.Get(ctx, id)
-		if err != nil || in.Status.Vault == nil || !vaultSealID.MatchString(in.Status.Vault.SealID) ||
-			!in.Spec.ObjectStore.enabled() || !in.Status.StoreBootstrapDone {
-			return ErrVaultJobsState
-		}
-		if run, err := s.ActiveRun(ctx, id); err != nil {
-			return ErrVaultJobsState
-		} else if run != nil {
-			return ErrVaultBusy
+		in, err := s.vaultInstallation(ctx, id, op == vaultAdmission)
+		if err != nil {
+			return err
 		}
 		state, err := s.vaultJob(ctx, id)
 		if err != nil || state != nil && !state.matches(in) {
 			return ErrVaultJobsState
 		}
 		return fn(ctx, in, state)
-	})
+	}
+	var err error
+	if op == vaultAdmission {
+		err = s.DB.WithAdvisoryLockWait(ctx, "vault-site:"+id, true, 5*time.Second, load)
+	} else {
+		err = s.DB.WithJobAdvisoryLock(ctx, "platform-run:"+id, func(ctx context.Context) error {
+			if op == vaultTransfer {
+				return load(ctx)
+			}
+			return s.DB.WithAdvisoryLockWait(ctx, "vault-site:"+id, false, 90*time.Second, load)
+		})
+	}
 	if !ran {
-		if err != nil {
-			return ErrVaultJobsState
+		if errors.Is(err, context.DeadlineExceeded) {
+			return ErrVaultBusy
 		}
-		return ErrVaultBusy
+		return ErrVaultJobsState
 	}
 	return err
 }
@@ -151,6 +197,7 @@ type VaultJobs struct {
 	Store      *Store
 	Enabled    bool // maintenance timers, not billing
 	Log        *slog.Logger
+	anchorMu   sync.RWMutex
 	continuity VaultContinuity
 }
 
@@ -172,10 +219,10 @@ func (r *vaultJobRecord) health(now time.Time, enabled bool) VaultJobHealth {
 	if r != nil && r.verifiedSnapshot() && !now.IsZero() && !r.LastGood.TakenAt.After(now) {
 		h.LastGood = r.LastGood.TakenAt
 		age := now.Sub(h.LastGood)
-		h.Due, h.Critical = age >= vaultBackupInterval, age >= 2*vaultBackupInterval
-		h.Warn = h.Due || r.Failure != "" || r.Attempting && now.Sub(r.LastAttempt) >= vaultAttemptTimeout
+		h.Due, h.Critical = age >= vaultBackupInterval-vaultScanInterval, age >= 2*vaultBackupInterval
+		h.Warn = age >= vaultBackupInterval || r.Failure != "" || r.Attempting && now.Sub(r.LastAttempt) >= vaultAttemptTimeout
 		h.Reason = ""
-		if h.Due {
+		if age >= vaultBackupInterval {
 			h.Reason = "overdue"
 		} else if r.Attempting && now.Sub(r.LastAttempt) >= vaultAttemptTimeout {
 			h.Reason = "attempt_interrupted"
@@ -246,7 +293,7 @@ func (s *Store) VaultAccessFence(ctx context.Context, id, cluster string) error 
 // registration must hold the same installation lock through its commitment.
 func (s *Store) VaultBackupReadiness(ctx context.Context, id, cluster string, enabled bool) error {
 	r, err := s.readVaultFence(ctx, id, cluster)
-	if err != nil || r.health(time.Now(), enabled).Warn {
+	if err != nil || !enabled || !r.canPublish(time.Now()) {
 		return ErrVaultAccessClosed
 	}
 	return nil
@@ -258,8 +305,9 @@ func (j *VaultJobs) RunSnapshot(ctx context.Context, id string, force bool) erro
 	if j == nil || !j.Enabled {
 		return ErrVaultRuntime
 	}
-	return j.Store.withVaultJob(ctx, id, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
-		if r == nil || r.closed() || !r.matchesSite(in) || r.Site.Challenge != nil || !r.Site.Custody.matches(r.ID, r.SealID, time.Now().UTC()) {
+	return j.Store.withVaultJob(ctx, id, vaultTransfer, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
+		if r == nil || r.closed() || !r.matchesSite(in) || r.Site.Challenge != nil || !r.Site.Custody.matches(r.ID, r.SealID, time.Now().UTC()) ||
+			!j.anchored(ctx, r) {
 			return ErrVaultAccessClosed
 		}
 		timeout, cancel := context.WithTimeout(ctx, vaultAttemptTimeout)

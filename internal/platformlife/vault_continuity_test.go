@@ -1,11 +1,14 @@
 package platformlife
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -154,5 +157,60 @@ func TestVaultContinuityLocksAndConcurrentCAS(t *testing.T) {
 	close(result)
 	if len(result) != 1 || c.Check(t.Context(), id, cluster, seal, <-result) != nil {
 		t.Fatal("concurrent incompatible CAS did not produce exactly one head")
+	}
+}
+
+func TestVaultContinuityRollingHandover(t *testing.T) {
+	c := anchorFixture(t)
+	if err := os.WriteFile(filepath.Join(c.path, "vault-serving.lock"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Bypass only the production filesystem check, not the serving lock.
+	open := func() (*FileVaultContinuity, error) {
+		root, err := os.OpenRoot(c.path)
+		if err != nil {
+			return nil, err
+		}
+		return (&FileVaultContinuity{root: root, path: c.path, domain: c.domain}).acquireServingLock()
+	}
+	old, err := open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		jobs := NewVaultJobs(nil, true, nil, nil)
+		stop := jobs.startFileContinuity(open)
+		defer stop()
+		synctest.Wait()
+		if jobs.anchor() != nil {
+			t.Fatal("second process served before handover")
+		}
+		old.Close()
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		if _, ok := jobs.anchor().(vaultRecoveryDispatchAnchor); !ok {
+			t.Fatal("serving lock or dispatch capability not acquired after handover")
+		}
+	})
+	again, err := open()
+	if err != nil {
+		t.Fatal("shutdown leaked serving lock")
+	}
+	again.Close()
+}
+
+func TestVaultContinuityMissingMountStaysClosed(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	synctest.Test(t, func(t *testing.T) {
+		j := NewVaultJobs(nil, true, nil, nil)
+		stop := j.StartFileContinuity(missing, strings.Repeat("a", 64))
+		defer stop()
+		time.Sleep(21 * time.Second)
+		if j.anchor() != nil || j.WithVaultAccess(t.Context(), anchorFixtureID, "provider", "location", "site", func(context.Context, *Installation, bool) error { return nil }) != ErrVaultAccessClosed {
+			t.Fatal("missing mount admitted a request")
+		}
+	})
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatal("created a new witness")
 	}
 }

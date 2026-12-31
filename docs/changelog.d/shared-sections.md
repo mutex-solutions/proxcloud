@@ -1,6 +1,6 @@
 ### Upgrade notes
 
-- Allow up to 20 PostgreSQL connections per API replica beyond `PROXCLOUD_DB_MAX_CONNS`, up from 16. The extra sessions open on demand. During a rolling upgrade, older replicas still use only their previous guards.
+- Allow up to 28 PostgreSQL connections per API replica beyond `PROXCLOUD_DB_MAX_CONNS`, up from 16. The extra sessions open on demand: four for shared operations and eight for Vault requests. During a rolling upgrade, older replicas still use only their previous guards.
 
 ### Fixed
 

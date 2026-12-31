@@ -74,8 +74,8 @@ func (s *Store) VaultEdgeIdentity(ctx context.Context, id, pin string) error {
 	if s == nil || s.DB == nil || !vaultInstallationID.MatchString(id) || !sha256Hex.MatchString(pin) {
 		return vault.ErrDenied
 	}
-	in, err := s.Get(ctx, id)
-	if err != nil || in == nil || in.Status.Vault == nil || !in.VaultReleaseMatches() || in.Status.Providers == nil || in.Status.Providers.Vault == "" || in.Status.Vault.Native.ClientLeafSHA256 != pin {
+	in, err := s.vaultInstallation(ctx, id, true)
+	if err != nil || in == nil || in.Status.Vault == nil || !in.vaultRuntimeMatches() || in.Status.Providers == nil || in.Status.Providers.Vault == "" || in.Status.Vault.Native.ClientLeafSHA256 != pin {
 		return vault.ErrDenied
 	}
 	if _, ok := nativeConfig(in); !ok {
@@ -93,7 +93,7 @@ type nativeInventory interface {
 // VaultNativeReady is an additional gate inside WithVaultAccess. It says
 // nothing about user or application authorization, custody, or backup health.
 func (s *Store) VaultNativeReady(ctx context.Context, in *Installation) error {
-	if s == nil || s.DB == nil || s.enc == nil || in == nil || !in.VaultReleaseMatches() || in.Status.Providers == nil || in.Status.Providers.Vault == "" {
+	if s == nil || s.DB == nil || s.enc == nil || in == nil || !in.vaultRuntimeMatches() || in.Status.Providers == nil || in.Status.Providers.Vault == "" {
 		return vault.ErrUnavailable
 	}
 	if _, ok := nativeConfig(in); !ok {

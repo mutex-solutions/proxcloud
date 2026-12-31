@@ -5,7 +5,9 @@ successful restore puts bytes back. It does not reinstate a customer's right
 to use an old token, login or grant. The v0.21 design (§6.1–6.2) makes export
 the only off-host backup operation; it does not require a new online witness
 on every normal read. It does require isolation before recovery and current
-authorization before cutover.
+authorization before cutover. The serving implementation requires the
+[independent file anchor](vault-continuity.md); missing configuration never
+selects a less restrictive recovery or access mode.
 
 ## Minimum recovery procedure
 
@@ -44,7 +46,7 @@ authorization before cutover.
 | `platformlife.VaultJobs.Restore` / `vaultJobRecord.restore` | Records `restore_posting`, verifies the exact source, and consumes the independent case's one dispatch permit before the isolated POST. A portal rollback cannot restore the permit. Old cases without dispatch evidence, successful restores, ambiguous results and lost final checkpoints all remain closed; no retry or cutover. |
 | `VaultBackup.AppendFence` / `WalkFence` | Conditional append, exact readback and verification against a protected prefix. A consistent earlier prefix still verifies after both local copies roll back. |
 | `VaultFenceState.Next` | Chooses `owner_review`, `replay_journal` or `rebuild_grants`. None authorizes access. The `VaultRecoveryEvidence` argument is for a trusted recovery caller, not an HTTP request or proof that the sources were independently preserved. |
-| `Store.VaultAccessFence` / `VaultBackupReadiness` | Check local protected state only. Neither detects both local copies reverting together. No independent witness or recovery cutover producer is supplied here. |
+| `Store.VaultAccessFence` / `VaultBackupReadiness` | Check local protected state only. Neither detects both local copies reverting together. The serving gate also checks the independent file anchor; these helpers alone are not that gate. |
 
 Before supporting a cutover, test restoration of the **portal DB itself**
 while ingress stays fenced, not just Raft restore. Test a lost posting result,
@@ -52,7 +54,7 @@ shared rollback to a matching older head, a same-sequence fork, a journal
 ahead of the DB, a recreated item at the same path and an old app token. No
 read, issuance or job should resume on any replica while review is pending.
 
-## If automatic detection of out-of-band rollback is required
+## Requirements for independent rollback detection
 
 This is a stronger requirement than operator-controlled regional recovery.
 Two identical earlier local copies contain no evidence that later state ever
@@ -62,7 +64,7 @@ bucket, a key-bearing cluster backup, the portal audit table nor a signed
 but old export qualifies. Keep a continuity supplier absent rather than
 installing a callback that returns success on local equality.
 
-A future authority would need all of the following **before** use:
+Any alternative authority would need all of the following **before** use:
 
 - An independently administered rollback domain and durable authenticated
   enrollment bound to installation, cluster and seal. An absent enrollment
@@ -87,5 +89,5 @@ A future authority would need all of the following **before** use:
   rollback protection is established by that code.
 
 No provider, access switch, new endpoint or deployment requirement is added
-by this note. Out-of-band shared rollback cannot be detected by the current
-implementation; if it cannot be excluded operationally, do not open the site.
+by this note. If the independent mount can roll back with the two local copies,
+the shared rollback cannot be detected. Do not open the site.

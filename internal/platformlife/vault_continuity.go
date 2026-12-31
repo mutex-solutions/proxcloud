@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -27,6 +28,55 @@ type FileVaultContinuity struct {
 	domain string
 	path   string
 	lease  *os.File
+}
+
+func (j *VaultJobs) anchor() VaultContinuity {
+	j.anchorMu.RLock()
+	defer j.anchorMu.RUnlock()
+	return j.continuity
+}
+
+func (j *VaultJobs) anchored(ctx context.Context, r *vaultJobRecord) bool {
+	a := j.anchor()
+	return a != nil && a.Check(ctx, r.ID, r.ClusterID, r.SealID, r.Head) == nil
+}
+
+// StartFileContinuity runs once at startup. A rolling replacement may start
+// before its predecessor drains. Publish only a fully verified, leased mount
+// and hold it until shutdown, never falling back to local portal evidence.
+func (j *VaultJobs) StartFileContinuity(path, domain string) func() {
+	return j.startFileContinuity(func() (*FileVaultContinuity, error) {
+		return OpenServingFileVaultContinuity(path, domain)
+	})
+}
+
+func (j *VaultJobs) startFileContinuity(open func() (*FileVaultContinuity, error)) func() {
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for first := true; ; first = false {
+			if c, err := open(); err == nil {
+				j.anchorMu.Lock()
+				j.continuity = c
+				j.anchorMu.Unlock()
+				if !first && j.Log != nil {
+					j.Log.Info("Vault continuity serving lock acquired")
+				}
+				<-stop
+				c.Close()
+				return
+			}
+			if first && j.Log != nil {
+				j.Log.Error("Vault continuity storage unavailable; Vault remains closed while retrying")
+			}
+			select {
+			case <-stop:
+				return
+			case <-time.After(10 * time.Second):
+			}
+		}
+	}()
+	return func() { close(stop); <-done }
 }
 
 // OpenFileVaultContinuity does not create a directory, trust anchor or default
@@ -83,6 +133,10 @@ func OpenServingFileVaultContinuity(path, domain string) (*FileVaultContinuity, 
 	if err != nil {
 		return nil, err
 	}
+	return c.acquireServingLock()
+}
+
+func (c *FileVaultContinuity) acquireServingLock() (*FileVaultContinuity, error) {
 	lease, err := c.open("vault-serving.lock", os.O_RDWR)
 	if err != nil || unix.Flock(int(lease.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
 		if lease != nil {
@@ -201,7 +255,27 @@ func (c *FileVaultContinuity) withState(ctx context.Context, id, cluster, seal s
 		return ErrVaultContinuity
 	}
 	defer lock.Close()
-	if ctx.Err() != nil || unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
+	mode := unix.LOCK_SH
+	if durable {
+		mode = unix.LOCK_EX
+	}
+	wait, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	for {
+		err := unix.Flock(int(lock.Fd()), mode|unix.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) {
+			return ErrVaultContinuity
+		}
+		select {
+		case <-wait.Done():
+			return ErrVaultContinuity
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	if ctx.Err() != nil {
 		return ErrVaultContinuity
 	}
 	before, err := c.read(name + ".json")
@@ -226,7 +300,7 @@ func (c *FileVaultContinuity) withState(ctx context.Context, id, cluster, seal s
 		}
 		return nil
 	}
-	if !state.Head.valid() || c.save(name+".json", state) != nil {
+	if !durable || !state.Head.valid() || c.save(name+".json", state) != nil {
 		return ErrVaultContinuity
 	}
 	return nil

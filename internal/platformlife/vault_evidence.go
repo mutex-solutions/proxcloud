@@ -61,9 +61,19 @@ func (r *vaultJobRecord) accessMatches(in *Installation, service, location, regi
 }
 
 func (r *vaultJobRecord) ready(in *Installation, location, region string, now time.Time) bool {
-	return r.matchesSite(in) && in.Status.Phase == PhaseReady && in.Installed() && r.Site.Location == location && r.Site.Region == region &&
-		!r.closed() && !r.Attempting && r.Site.Challenge == nil && sha256Hex.MatchString(r.Site.BreakGlassDigest) &&
-		r.Site.Custody.matches(r.ID, r.SealID, now) && !r.health(now, true).Warn
+	return r.matchesSite(in) && (in.Status.Phase == PhaseReady || in.Status.Phase == PhaseApplying) && in.Installed() && in.Status.TargetBOM == nil &&
+		r.Site.Location == location && r.Site.Region == region && !r.closed() && r.Site.Challenge == nil && sha256Hex.MatchString(r.Site.BreakGlassDigest) &&
+		r.Site.Custody.matches(r.ID, r.SealID, now) && r.verifiedSnapshot() && !r.LastGood.TakenAt.After(now)
+}
+
+// A verified prior copy still protects reads during a transfer or after a
+// missed backup. Publication additionally needs a settled, healthy receipt.
+func (r *vaultJobRecord) backupAllowsGrowth(now time.Time) bool {
+	return !r.health(now, true).Warn
+}
+
+func (r *vaultJobRecord) canPublish(now time.Time) bool {
+	return !r.Attempting && r.backupAllowsGrowth(now)
 }
 
 // These are private runtime contracts. An absent implementation (including an
@@ -218,15 +228,13 @@ func (j *VaultJobs) newVaultEvidence(ctx context.Context, in *Installation, m Va
 }
 
 // WithVaultAccess is the installation-level gate for a request whose project
-// authorization and intent audit have already succeeded. Hold the same lock as
-// snapshot, journal, restore and platform mutations through the callback.
-// Return the original context to the operation so a project lock, if any,
-// remains its database session; gate reads stay on the regional session.
+// authorization and intent audit have already succeeded. Hold shared site
+// admission through the callback and the final check, not a transfer lock.
 func (j *VaultJobs) WithVaultAccess(ctx context.Context, id, service, location, region string, use func(context.Context, *Installation, bool) error) error {
-	if j == nil || !j.Enabled || j.continuity == nil || use == nil {
+	if j == nil || !j.Enabled || j.anchor() == nil || use == nil {
 		return ErrVaultAccessClosed
 	}
-	return j.withVerifiedVaultSite(ctx, id, location, region, false, func(ctx context.Context, in *Installation, growth bool) error {
+	return j.withVerifiedVaultSite(ctx, id, location, region, vaultAdmission, func(ctx context.Context, in *Installation, growth bool) error {
 		if service == "" || service == location || in.Status.Providers == nil || in.Status.Providers.Vault != service {
 			return ErrVaultAccessClosed
 		}
@@ -257,10 +265,10 @@ func (j *VaultJobs) VaultUsageContinuity(ctx context.Context, in *Installation, 
 // headroom before allowing the guarded publisher to write its provider. The
 // callback receives the regional lock-owning session for that commit.
 func (j *VaultJobs) WithVaultRegistrationEvidence(ctx context.Context, id, location, region string, use func(context.Context, *Installation) error) error {
-	if j == nil || !j.Enabled || j.continuity == nil || use == nil {
+	if j == nil || !j.Enabled || j.anchor() == nil || use == nil {
 		return ErrVaultAccessClosed
 	}
-	return j.withVerifiedVaultSite(ctx, id, location, region, true, func(ctx context.Context, in *Installation, growth bool) error {
+	return j.withVerifiedVaultSite(ctx, id, location, region, vaultPublication, func(ctx context.Context, in *Installation, growth bool) error {
 		if !growth {
 			return ErrVaultSpace
 		}
@@ -268,24 +276,26 @@ func (j *VaultJobs) WithVaultRegistrationEvidence(ctx context.Context, id, locat
 	})
 }
 
-func (j *VaultJobs) withVerifiedVaultSite(ctx context.Context, id, location, region string, publishing bool, use func(context.Context, *Installation, bool) error) error {
-	return j.withVaultSiteOperation(ctx, id, location, region, publishing,
-		func(operation, _ context.Context, in *Installation, _ *vaultJobRecord, _ vaultEvidenceRuntime, growth bool) error {
-			return use(operation, in, growth)
+func (j *VaultJobs) withVerifiedVaultSite(ctx context.Context, id, location, region string, op vaultOperation, use func(context.Context, *Installation, bool) error) error {
+	return j.withVaultSiteOperation(ctx, id, location, region, op,
+		func(locked context.Context, in *Installation, _ *vaultJobRecord, _ vaultEvidenceRuntime, growth bool) error {
+			return use(locked, in, growth)
 		})
 }
 
 // The ordinary operation leaves the expected receipt untouched. A journaled
 // grant change can replace it only after its durable commit on locked.
-func (j *VaultJobs) withVaultSiteOperation(ctx context.Context, id, location, region string, publishing bool,
-	use func(operation, locked context.Context, in *Installation, expected *vaultJobRecord, runtime vaultEvidenceRuntime, growth bool) error) error {
-	return j.Store.withVaultJob(ctx, id, func(locked context.Context, in *Installation, r *vaultJobRecord) error {
-		if !r.ready(in, location, region, time.Now().UTC()) {
+func (j *VaultJobs) withVaultSiteOperation(ctx context.Context, id, location, region string, op vaultOperation,
+	use func(locked context.Context, in *Installation, expected *vaultJobRecord, runtime vaultEvidenceRuntime, growth bool) error) error {
+	return j.Store.withVaultJob(ctx, id, op, func(locked context.Context, in *Installation, r *vaultJobRecord) error {
+		now := time.Now().UTC()
+		if !r.ready(in, location, region, now) || op != vaultAdmission && in.Status.Phase != PhaseReady ||
+			op == vaultPublication && !r.canPublish(now) || op == vaultMutation && r.busy(now) {
 			return ErrVaultAccessClosed
 		}
 		check, cancel := context.WithTimeout(locked, 30*time.Second)
 		defer cancel()
-		if j.continuity.Check(check, in.ID, r.ClusterID, r.SealID, r.Head) != nil {
+		if !j.anchored(check, r) {
 			return ErrVaultAccessClosed
 		}
 		rt, err := j.openVaultEvidence(check, in, r)
@@ -311,30 +321,40 @@ func (j *VaultJobs) withVaultSiteOperation(ctx context.Context, id, location, re
 		}
 		// Failure to measure headroom stops data growth, not reads. An old
 		// backup, successful health check or a quota cannot establish room.
-		growth := observeVaultGrowth(check, in, rt.Workload, r.LastGood.Size)
+		growth := current.backupAllowsGrowth(time.Now().UTC()) && observeVaultGrowth(check, in, rt.Workload, current.LastGood.Size)
 		if check.Err() != nil {
 			return ErrVaultAccessClosed
 		}
-		operation := ctx
-		if publishing {
-			operation = locked
-		}
-		if err := use(operation, locked, in, r, rt, growth); err != nil {
+		if err := use(locked, in, r, rt, growth); err != nil {
 			return err
 		}
-		// A session loss during the project operation suppresses the result.
-		// The project lock alone cannot prove the region did not enter restore.
-		final, err := j.Store.vaultJob(locked, id)
-		if err != nil || !final.sameReadyEvidence(r, in, location, region, time.Now().UTC()) ||
-			j.continuity.Check(locked, id, final.ClusterID, final.SealID, final.Head) != nil {
-			return ErrVaultAccessClosed
-		}
-		return nil
+		return j.checkVaultResult(locked, in, r, location, region, op)
 	})
 }
 
+// Suppress the result on lost lock session, changed authority or recovery.
+// A concurrently finished snapshot may advance only the backup receipt.
+func (j *VaultJobs) checkVaultResult(ctx context.Context, in *Installation, before *vaultJobRecord, location, region string, op vaultOperation) error {
+	if op == vaultAdmission {
+		current, err := j.Store.vaultInstallation(ctx, in.ID, true)
+		if err != nil || *current.Status.Vault != *in.Status.Vault || *current.Status.BOM != *in.Status.BOM ||
+			current.Status.Providers == nil || current.Status.Providers.Vault != in.Status.Providers.Vault {
+			return ErrVaultAccessClosed
+		}
+		in = current
+	}
+	final, err := j.Store.vaultJob(ctx, in.ID)
+	now := time.Now().UTC()
+	if err != nil || !final.sameReadyEvidence(before, in, location, region, now) || op == vaultPublication && !final.canPublish(now) ||
+		!j.anchored(ctx, final) {
+		return ErrVaultAccessClosed
+	}
+	return nil
+}
+
 func (r *vaultJobRecord) sameReadyEvidence(before *vaultJobRecord, in *Installation, location, region string, now time.Time) bool {
-	return r.ready(in, location, region, now) && r.Head == before.Head && r.LastGood == before.LastGood && r.LastGoodHead == before.LastGoodHead &&
+	return r.ready(in, location, region, now) && r.Head == before.Head &&
+		(r.LastGood == before.LastGood && r.LastGoodHead == before.LastGoodHead || r.LastGood.TakenAt.After(before.LastGood.TakenAt) && r.LastGoodHead == r.Head) &&
 		*r.Site.Custody == *before.Site.Custody && r.Site.BreakGlassDigest == before.Site.BreakGlassDigest &&
 		r.Site.RuntimeKeyID == before.Site.RuntimeKeyID && r.Site.RuntimeBlob == before.Site.RuntimeBlob
 }

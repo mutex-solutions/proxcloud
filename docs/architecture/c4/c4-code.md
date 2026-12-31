@@ -259,11 +259,16 @@ bundle. This is neither immutable storage nor proof of an off-site copy.
 `vault_jobs.go` and `vault_job_recovery.go` maintain the verified snapshot,
 journal high-water mark, pending fence and completed export receipt in the
 portal's `platformVaultJobs` collection, not in Vault, S3, the provider or
-editable settings. Scheduled and explicit operations use the installation's
-shared platform-run advisory session, not a long SQL transaction. A lost
+editable settings. Receipt writers serialize on `platform-run:<id>`. Recovery,
+publication, journal and runtime changes then drain shared `vault-site:<id>`
+readers with an exclusive lock. Transfers do not take the site lock. The
+project and site locks share one pinned PostgreSQL session per request.
+Requests use a separate pool of up to eight sessions per API pod so waiters
+cannot exhaust the ordinary locks used by snapshots and other services. A lost
 session cannot commit a receipt; a persisted attempt prevents immediate
-transfer retry. The maintenance pass warns at six hours or after a failed
-attempt, and reports critical at twelve hours or with no valid first copy.
+transfer retry. Maintenance schedules the next copy one scan before six hours,
+warns at six hours or after a failed attempt, and reports critical at twelve
+hours or with no valid first copy.
 The snapshot path leases a separate Bao snapshot token and measures the
 owned single-store disk before each part. `vault_space.go` ties fresh kubelet
 volume statistics to the installation's claim, CSI handle and bound PV. It
@@ -274,11 +279,14 @@ do not establish space. These are conservative observations, not reservations.
 
 `WithVaultAccess` and `WithVaultRegistrationEvidence` require current custody,
 protected receipt and journal, pinned live cluster and audit, and re-read the
-regional lock session before returning. Registration also requires live
-headroom. [`vault_continuity.go`](../../../internal/platformlife/vault_continuity.go)
-supplies an opt-in exact head check and compare-and-swap on a separate local
-rollback domain. It does not accept a missing scope as genesis and does not
-provide HA. See the [operator procedure](../../vault-continuity.md). The regional disaster procedure instead calls for
+regional lock session before returning. A verified prior copy keeps reads
+open during a transfer or backup warning. Growth requires a healthy backup
+and live headroom; registration also requires no in-flight attempt.
+[`vault_continuity.go`](../../../internal/platformlife/vault_continuity.go)
+checks the exact head and advances it by compare-and-swap on a separate local
+rollback domain. A replacement process retries its serving lock; a missing
+scope never counts as genesis. This is not HA. See the
+[operator procedure](../../vault-continuity.md). Regional recovery still requires
 isolation and separately verified surviving history, replay or owner review.
 No implemented path reopens a restored site; these builds keep access closed.
 

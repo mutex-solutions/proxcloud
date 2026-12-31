@@ -69,7 +69,7 @@ func (h *Handler) reconcileVaultBinding(ctx context.Context, saved vaultBindingR
 	if !ok {
 		return vault.ErrUnavailable
 	}
-	return db.WithTryAdvisoryLock(ctx, "vault:"+saved.ID, func(locked context.Context) error {
+	return db.WithAdvisoryLockWait(ctx, "vault:"+saved.ID, false, vaultProjectWait, func(locked context.Context) error {
 		attempt := time.Now().UTC()
 		started, err := store.Begin(locked, b.ProjectID, b.ServiceID, attempt)
 		if err != nil || !started {

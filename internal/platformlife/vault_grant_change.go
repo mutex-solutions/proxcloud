@@ -14,23 +14,23 @@ import (
 // Never expose a result or credential unless the entire method succeeds.
 func (j *VaultJobs) WithVaultGrantChange(ctx context.Context, id, service, location, region string, e VaultFenceEntry,
 	prepare, use func(context.Context, *Installation, bool) error) error {
-	if j == nil || !j.Enabled || j.continuity == nil || prepare == nil || use == nil || !e.valid() || len(e.SubjectID) != 24 ||
+	if j == nil || !j.Enabled || j.anchor() == nil || prepare == nil || use == nil || !e.valid() || len(e.SubjectID) != 24 ||
 		e.Action != "create_login" && e.Action != "revoke_login" || service == "" || service == location {
 		return ErrVaultAccessClosed
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	return j.withVaultSiteOperation(ctx, id, location, region, false,
-		func(operation, locked context.Context, in *Installation, r *vaultJobRecord, rt vaultEvidenceRuntime, growth bool) error {
+	return j.withVaultSiteOperation(ctx, id, location, region, vaultMutation,
+		func(locked context.Context, in *Installation, r *vaultJobRecord, rt vaultEvidenceRuntime, growth bool) error {
 			if in.Status.Providers == nil || in.Status.Providers.Vault != service {
 				return ErrVaultAccessClosed
 			}
 			if e.Action == "create_login" && !growth {
 				return ErrVaultSpace
 			}
-			return r.runGrantChange(locked, e, func() error { return prepare(operation, in, growth) }, j.Store.saveVaultJob,
+			return r.runGrantChange(locked, e, func() error { return prepare(locked, in, growth) }, j.Store.saveVaultJob,
 				func() error {
-					return j.finishFence(locked, r, rt.Backup, e, func() error { return use(operation, in, growth) })
+					return j.finishFence(locked, r, rt.Backup, e, func() error { return use(locked, in, growth) })
 				})
 		})
 }

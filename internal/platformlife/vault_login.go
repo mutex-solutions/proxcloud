@@ -108,7 +108,7 @@ func (s *Store) SaveVaultProvisioner(ctx context.Context, id string, ca, cert, k
 		return vault.ErrUnavailable
 	}
 	return s.DB.WithTx(ctx, func(tc context.Context) error {
-		if err := s.DB.LockXact(tc, "platform-run:"+id); err != nil {
+		if err := s.DB.LockXact(tc, "platform-run:"+id); err != nil || s.DB.LockXact(tc, "vault-site:"+id) != nil {
 			return vault.ErrUnavailable
 		}
 		in, err := s.Get(tc, id)

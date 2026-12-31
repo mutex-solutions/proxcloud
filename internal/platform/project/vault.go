@@ -19,6 +19,8 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
+const vaultProjectWait = 5 * time.Second
+
 type vaultTarget struct{ project, service, location, region, installation string }
 
 var errVaultAttached = httpx.NewError(http.StatusConflict, http.StatusConflict, "Managed Vault must be removed before project deletion")
@@ -225,7 +227,7 @@ func (h *Handler) vaultRoute(action string) http.HandlerFunc {
 			}
 			id := q.project + ":" + q.service
 			called := false
-			err = h.cloud.DB().WithTryAdvisoryLock(ctx, "vault:"+id, func(locked context.Context) error {
+			err = h.cloud.DB().WithAdvisoryLockWait(ctx, "vault:"+id, false, vaultProjectWait, func(locked context.Context) error {
 				called = true
 				var e error
 				answer, e = h.runVault(r.WithContext(locked), rc, q, id, &a)
@@ -240,7 +242,7 @@ func (h *Handler) vaultRoute(action string) http.HandlerFunc {
 				}
 				return e
 			})
-			if err == nil && !called {
+			if !called && errors.Is(err, context.DeadlineExceeded) {
 				err = vault.ErrConflict
 			}
 		}
