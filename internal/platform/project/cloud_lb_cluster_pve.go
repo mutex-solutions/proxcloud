@@ -743,7 +743,8 @@ func (h *Handler) lbClusterBuild(ctx context.Context, es *externalservice.Extern
 		}
 		now := time.Now().UTC()
 		failed, _ := time.Parse(time.RFC3339, lb.Cluster.BuildFailedAt)
-		if len(lb.Appliances) >= 2 || lbReplacing(lb, now) || now.Sub(failed) < lbClusterBuildRetry {
+		// A replace holds lbBuildLock to its end, so a mark of one here is from a portal that stopped (lbEndReplace).
+		if len(lb.Appliances) >= 2 || now.Sub(failed) < lbClusterBuildRetry {
 			return nil
 		}
 		app, berr := h.lbBuildAppliance(ctx, nil, proj, es, ps, lb)

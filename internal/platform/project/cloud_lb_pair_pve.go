@@ -536,6 +536,41 @@ func lbPushOrder(apps []*lbAppliance) []*lbAppliance {
 	return out
 }
 
+// lbServes ranks what an appliance does for the traffic, for a replace: 2 and more is one that is up, and one more is
+// the one that holds the address.
+func lbServes(a *lbAppliance) int {
+	n := 0
+	if a.State == lbAppUp {
+		n = 2
+	}
+	if a.HoldsVIP {
+		n++
+	}
+	return n
+}
+
+// lbReplaceOrder is the order a replace destroys the appliances in: one that is not up first, the one that holds the
+// address last. It is not lbPushOrder, which puts an appliance no configuration ever reached after the one that serves.
+func lbReplaceOrder(apps []*lbAppliance) []*lbAppliance {
+	out := lbPushOrder(apps)
+	slices.SortStableFunc(out, func(a, b *lbAppliance) int { return lbServes(a) - lbServes(b) })
+	return out
+}
+
+// lbMayDestroy says whether a replace may destroy appliance id now: another one is up to take the address, or this one
+// does no more for the traffic than another does.
+func lbMayDestroy(apps []lbAppliance, id string) bool {
+	old, peer := 0, 0
+	for _, a := range pointers(apps) {
+		if a.ServerID == id {
+			old = lbServes(a)
+		} else {
+			peer = max(peer, lbServes(a))
+		}
+	}
+	return peer >= 2 || old <= peer
+}
+
 // lbPeerOf is the other appliance of the pair, nil when it has none with a known address.
 func lbPeerOf(lb *loadBalancer, a *lbAppliance) *lbAppliance {
 	for i := range lb.Appliances {
@@ -580,6 +615,7 @@ func LBPushOrder(states []pve.VRRPState) []int {
 // read, and an appliance an earlier pass had started read down for all that time, while it served.
 func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, lb *loadBalancer) error {
 	lb.Converged = false
+	h.lbEndReplace(ctx, cr.ExternalID, lb)
 	if lb.Cluster != nil {
 		lb.Cluster.DrainAck = ""
 		lb.Cluster.DrainReadAt = time.Time{}
@@ -1666,6 +1702,80 @@ func lbHealthNotLoaded(out map[string]any, spec pve.LBSpec, notLoaded []string) 
 		" is not loaded. The platform loads it again at its next pass."
 }
 
+// lbEndReplace takes the mark of a replace off the row when no replace is at work: the portal stopped in the middle of
+// it. A replace holds lbBuildLock from before the mark is written until it is gone, and the caller has held lbLock since
+// it read lb, so with the build lock free the mark is nobody's.
+func (h *Handler) lbEndReplace(ctx context.Context, externalID string, lb *loadBalancer) {
+	if lb.Replacing == "" || h.sdnLock == nil {
+		return
+	}
+	_, release, ok, err := h.lbBuildLock(ctx, externalID)
+	if err != nil || !ok {
+		return
+	}
+	release()
+	slog.Warn("load balancer: a replace was interrupted", "lb", externalID, "started", lb.Replacing)
+	lb.Replacing, lb.ReplaceFault = "", "it was interrupted, for example by a restart of the portal"
+}
+
+// lbCanBuild refuses a replace that could take an appliance away and not build the new one: the flavor, the image or
+// the public network a build needs is not there. Quota and free capacity are not asked: the VM that goes frees its own.
+func (h *Handler) lbCanBuild(ctx context.Context, es *externalservice.ExternalService, proj *Project, lb *loadBalancer) *httpx.HTTPError {
+	unavailable := func(cause error) *httpx.HTTPError {
+		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Load balancers cannot be changed right now").WithCause(cause)
+	}
+	conflict := func(msg string) *httpx.HTTPError {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, msg+". Nothing was changed")
+	}
+	if h.pveFor == nil || h.pveFlavors == nil {
+		return unavailable(nil)
+	}
+	ps, err := h.pveFor(es)
+	if err != nil {
+		return unavailable(err)
+	}
+	fl, err := h.pveFlavors.Get(ctx, lb.FlavorID)
+	if err != nil {
+		return unavailable(err)
+	}
+	if fl == nil || !fl.Active {
+		return conflict("A new appliance cannot be built: the flavor of this load balancer, " + lb.FlavorID + ", is not active. Ask your operator to activate it")
+	}
+	if pveAllowedPublicNetwork(es, proj, lb.PublicNetworkID) == nil {
+		return conflict("A new appliance cannot be built: the public network of this load balancer is not available to this project")
+	}
+	tpl, herr := h.pveResolveTemplate(ctx, es, proj, es.PVELoadBalancerImage())
+	if herr != nil {
+		return lbImageErr(ctx, ps, es)
+	}
+	cfg, err := ps.C.GetVMConfig(ctx, tpl.Node, tpl.VMID)
+	if err != nil {
+		return imageUnavailableErr(tpl.Name, err)
+	}
+	caps, err := ps.C.DetectStorage(ctx)
+	if err != nil {
+		return unavailable(err)
+	}
+	profile := fl.StorageProfile
+	if profile == "" {
+		profile = es.PVEDefaultStorageProfile()
+	}
+	pl, herr := pvePlacement(tpl, pve.TemplateShared(cfg, caps), profile, es.PVEStorageProfiles(), caps)
+	if herr != nil {
+		return herr
+	}
+	node, err := lbApplianceNode(ctx, ps, proj, lb)
+	if he := (*httpx.HTTPError)(nil); errors.As(err, &he) {
+		return he
+	} else if err != nil {
+		return unavailable(err)
+	}
+	if node != "" && pl.allowed != nil && !pl.allowed[node] {
+		return conflict("A new appliance cannot be built: image " + tpl.Name + " cannot be used on node " + node + ", where the network of this load balancer needs it")
+	}
+	return nil
+}
+
 // pveLBReplace starts REPLACE_APPLIANCES: new VMs from the current image, one at a time, the standby first, so the
 // address keeps being served.
 func (h *Handler) pveLBReplace(ctx context.Context, u *user.User, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource) *httpx.HTTPError {
@@ -1693,6 +1803,9 @@ func (h *Handler) pveLBReplace(ctx context.Context, u *user.User, es *externalse
 	case lbReplacing(lb, time.Now().UTC()):
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "The appliances are already being replaced")
 	}
+	if herr := h.lbCanBuild(ctx, es, proj, lb); herr != nil {
+		return herr
+	}
 	work, built, ok, err := h.lbBuildLock(context.WithoutCancel(ctx), cr.ExternalID)
 	if err != nil {
 		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Load balancers cannot be changed right now")
@@ -1700,7 +1813,7 @@ func (h *Handler) pveLBReplace(ctx context.Context, u *user.User, es *externalse
 	if !ok {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "An appliance of this load balancer is being built. Try again in a few minutes")
 	}
-	lb.Replacing = time.Now().UTC().Format(time.RFC3339)
+	lb.Replacing, lb.ReplaceFault = time.Now().UTC().Format(time.RFC3339), ""
 	if err := h.lbSave(ctx, fresh, lb); err != nil {
 		built()
 		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Load balancers cannot be changed right now")
@@ -1752,7 +1865,7 @@ func (h *Handler) lbEdit(ctx context.Context, es *externalservice.ExternalServic
 	return lb, nil
 }
 
-// lbReplace is the replace: for each old appliance, the standby first, a planned switch away from it if it holds the
+// lbReplace is the replace: for each old appliance, in lbReplaceOrder, a planned switch away from it if it holds the
 // address (keepalived stopped: the peer takes over in about 0.6 s), its VM destroyed, a new one built and waited for
 // until it runs the current configs. A missing appliance is built first. It stops, with a message on the row, at the
 // first step that fails; what was replaced stays replaced. The caller holds lbBuildLock.
@@ -1764,7 +1877,7 @@ func (h *Handler) lbReplace(ctx context.Context, u *user.User, es *externalservi
 	fail := ""
 	defer func() {
 		if _, err := h.lbEdit(work, es, externalID, func(lb *loadBalancer) {
-			lb.Replacing = ""
+			lb.Replacing, lb.ReplaceFault = "", fail
 			if fail != "" {
 				lb.StatusMessage = "Replacing the appliances stopped: " + fail
 			}
@@ -1777,13 +1890,17 @@ func (h *Handler) lbReplace(ctx context.Context, u *user.User, es *externalservi
 		fail = err.Error()
 		return
 	}
+	// The row can be of a pass long ago, and the order goes by who serves now.
+	if _, err := h.pveLBApply(ctx, es, proj, externalID); err != nil {
+		slog.Warn("load balancer: apply before replace", "lb", externalID, "err", err)
+	}
 	lb, err := h.lbEdit(ctx, es, externalID, nil)
 	if err != nil {
 		fail = err.Error()
 		return
 	}
 	var olds []string
-	for _, a := range lbPushOrder(pointers(lb.Appliances)) {
+	for _, a := range lbReplaceOrder(pointers(lb.Appliances)) {
 		olds = append(olds, a.ServerID)
 	}
 	if len(lb.Appliances) < 2 {
@@ -1820,6 +1937,9 @@ func (h *Handler) lbReplaceStep(ctx context.Context, u *user.User, es *externals
 		lb, err := h.lbEdit(ctx, es, externalID, nil)
 		if err != nil {
 			return err.Error()
+		}
+		if !lbMayDestroy(lb.Appliances, old) {
+			return "appliance " + old + " carries the traffic, and the other one is not ready to take the address"
 		}
 		if vm, ok := vms[old]; ok && !vm.NodeDown && pve.LBOfTags(vm.Tags) == lb.ID && vm.Status == "running" {
 			if peer := slices.IndexFunc(lb.Appliances, func(a lbAppliance) bool { return a.ServerID != old && a.State == lbAppUp }); peer >= 0 {

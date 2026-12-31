@@ -17,6 +17,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // personLB creates a person's balancer and answers with its row's external id.
@@ -509,5 +510,135 @@ func TestLBInstallThatOutlastsItsBuild(t *testing.T) {
 				s.personLBUntil("the install ended after "+c.what, nil, active)
 			}
 		})
+	}
+}
+
+// replace asks for a replace of the person's pair as the action does.
+func (s *lbBuildSite) replace() *httpx.HTTPError {
+	s.t.Helper()
+	es, proj := s.site()
+	return s.h.pveLBReplace(context.Background(), &user.User{Sub: "u1", FirstName: "Ada"}, es, proj, s.personRow())
+}
+
+// A replace of a pair whose second appliance never got a configuration builds that one again first: the only one that
+// serves stays until the new one can take the address.
+func TestLBReplaceKeepsTheOneThatServes(t *testing.T) {
+	s := newLBBuildSite(t, 3, "net-1")
+	s.personLB(true)
+	serves, fresh := "", ""
+	for _, a := range s.personLBUntil("the create", nil, pairActive).Appliances {
+		if a.HoldsVIP {
+			serves = a.ServerID
+		} else {
+			fresh = a.ServerID
+		}
+	}
+	s.rewrite(func(lb *loadBalancer) {
+		for i, a := range lb.Appliances {
+			if a.ServerID == fresh {
+				lb.Appliances[i] = lbAppliance{ServerID: fresh, Node: a.Node, PrivateIP: a.PrivateIP, State: lbAppBuilding}
+			}
+		}
+	})
+	s.f.set(fresh, func(g *lbGuest) { *g = lbGuest{agentDown: true} })
+	var mu sync.Mutex
+	var there []bool // at each clone, whether the one that served is still there
+	s.f.vm.Lock()
+	s.f.cloning = func() {
+		_, ok := s.f.built()[serves]
+		mu.Lock()
+		defer mu.Unlock()
+		there = append(there, ok)
+	}
+	s.f.vm.Unlock()
+	if herr := s.replace(); herr != nil {
+		t.Fatal(herr.Msg)
+	}
+	lb := s.personLBUntil("the replace", nil, func(lb *loadBalancer) bool { return lb.Replacing == "" })
+	mu.Lock()
+	defer mu.Unlock()
+	if !pairActive(lb) || lb.ReplaceFault != "" || len(there) != 2 || !there[0] || there[1] {
+		t.Fatalf("%s %q, fault %q; %s was there at the clones: %v", lb.Status, lb.StatusMessage, lb.ReplaceFault, serves, there)
+	}
+}
+
+// The mark of a replace whose portal stopped goes at the next pass, and stays while the replace is at work.
+func TestLBReplaceMarkOfAStoppedPortal(t *testing.T) {
+	s := newLBBuildSite(t, 3, "net-1")
+	s.personLB(true)
+	s.personLBUntil("the create", nil, pairActive)
+	any := func(*loadBalancer) bool { return true }
+	s.rewrite(func(lb *loadBalancer) { lb.Replacing = time.Now().UTC().Format(time.RFC3339) })
+	end := s.building()
+	s.pass()
+	if lb := s.personLBUntil("", nil, any); lb.Replacing == "" || lb.ReplaceFault != "" {
+		t.Fatalf("a pass beside the replace: mark %q, fault %q", lb.Replacing, lb.ReplaceFault)
+	}
+	end()
+	s.pass()
+	if lb := s.personLBUntil("", nil, any); lb.Replacing != "" || !strings.Contains(lb.ReplaceFault, "interrupted") || !lb.Converged {
+		t.Fatalf("a pass after the portal stopped: mark %q, fault %q, converged %v", lb.Replacing, lb.ReplaceFault, lb.Converged)
+	}
+}
+
+// A replace that could not build the new appliance is refused before it takes one away, and the reason of one that
+// stopped stays on the row until the next one.
+func TestLBReplaceThatCannotBuild(t *testing.T) {
+	ctx := context.Background()
+	s := newLBBuildSite(t, 3, "net-1")
+	s.personLB(true)
+	s.personLBUntil("the create", nil, pairActive)
+	refused := func(what, says string) {
+		t.Helper()
+		herr := s.replace()
+		lb := s.personLBUntil("", nil, func(*loadBalancer) bool { return true })
+		if herr == nil || !strings.Contains(herr.Msg, says) || lb.Replacing != "" || len(s.f.built()) != 2 {
+			t.Fatalf("%s: %+v, mark %q, VMs %+v", what, herr, lb.Replacing, s.f.built())
+		}
+	}
+	flavor, err := s.h.pveFlavors.Get(ctx, "lb-small")
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := func(on bool) {
+		t.Helper()
+		flavor.Active = on
+		if err := s.h.pveFlavors.Save(ctx, flavor); err != nil {
+			t.Fatal(err)
+		}
+	}
+	active(false)
+	refused("a flavor that is off", "lb-small, is not active")
+	active(true)
+	s.f.vm.Lock()
+	s.f.before = func(r *http.Request) bool { return !strings.HasSuffix(r.URL.Path, "/qemu/9000/config") }
+	s.f.vm.Unlock()
+	refused("an image that cannot be read", "could not be read")
+	s.f.vm.Lock()
+	s.f.before = nil
+	s.f.vm.Unlock()
+
+	s.f.refuseClones("no space left")
+	if herr := s.replace(); herr != nil {
+		t.Fatal(herr.Msg)
+	}
+	stopped := func(lb *loadBalancer) bool { return lb.Replacing == "" }
+	s.personLBUntil("the replace that stops", nil, stopped)
+	s.pass()
+	if lb := s.personLBUntil("", nil, stopped); !strings.Contains(lb.ReplaceFault, "could not be built") || lb.Status != lbStatusDegraded || len(s.f.built()) != 1 {
+		t.Fatalf("a pass after the replace that stopped: %s, fault %q, VMs %+v", lb.Status, lb.ReplaceFault, s.f.built())
+	}
+	s.f.refuseClones("")
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		herr := s.replace() // the last one may hold the build lock for a moment after its mark went
+		if herr == nil {
+			break
+		}
+		if !strings.Contains(herr.Msg, "is being built") || time.Now().After(end) {
+			t.Fatal(herr.Msg)
+		}
+	}
+	if lb := s.personLBUntil("the next replace", nil, stopped); !pairActive(lb) || lb.ReplaceFault != "" {
+		t.Fatalf("the next replace: %s %q, fault %q", lb.Status, lb.StatusMessage, lb.ReplaceFault)
 	}
 }

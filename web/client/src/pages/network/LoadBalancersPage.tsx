@@ -59,6 +59,8 @@ export interface LB {
   id: string; name: string; status: string; statusMessage?: string; serverId?: string; networkId: string
   publicIp?: string; privateIp?: string; listeners?: Listener[] | null; pools?: Pool[] | null
   ha?: boolean; appliances?: Appliance[] | null; replacing?: string
+  // Why the last replace stopped before its end, until the next one starts.
+  replaceFault?: string
   // The balancer of a Kubernetes cluster's Services: made and changed by the cluster, deleted with it.
   // kept: the addresses Services left behind with proxcloud.io/lb-keep-address; no Service is on one.
   cluster?: { id: string; services?: ClusterService[] | null; kept?: string[] | null }
@@ -570,6 +572,10 @@ export function LoadBalancerDetailPage() {
             <CardContent className="grid gap-2 text-sm">
               <ApplianceList appliances={appliances} />
               {replacing && <p data-testid="lb-replacing">Replacing the appliances, one at a time, the standby first. The address keeps answering; open connections are cut at the switch.</p>}
+              {/* The status message says it too until the next check of the load balancer. */}
+              {!replacing && lb.replaceFault && !lb.statusMessage?.includes(lb.replaceFault) && (
+                <p data-testid="lb-replace-fault" className="text-destructive">The last replace stopped: {lb.replaceFault}. Replace appliances starts it again.</p>
+              )}
             </CardContent>
           </Card>
         )}

@@ -496,7 +496,7 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
         appliances: r?.data?.loadbalancer?.appliances ?? [],
       } }
     case "REPLACE_APPLIANCES":
-      if (r?.data?.loadbalancer) r.data.loadbalancer.replacing = new Date().toISOString()
+      if (r?.data?.loadbalancer) Object.assign(r.data.loadbalancer, { replacing: new Date().toISOString(), replaceFault: undefined })
       return { data: r }
     // The row then holds what was asked, as the API stores it.
     case "UPDATE_CONFIG":

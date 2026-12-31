@@ -30,7 +30,9 @@ A load balancer made before high availability existed, or with it turned off, ru
 
 ### Replace appliances
 
-**Replace appliances** builds both VMs again from the current image, one at a time, the standby first, so the address keeps answering. Traffic switches once, in about a second. Use it to get updated software, or to rebuild an appliance that is gone. It takes a few minutes per appliance, and the load balancer cannot be deleted while it runs.
+**Replace appliances** builds both VMs again from the current image, one at a time, so the address keeps answering: an appliance that is not in order goes first, and the one that carries the traffic goes last, once the other one is ready. Traffic switches once, in about a second. Use it to get updated software, or to rebuild an appliance that is gone. It takes a few minutes per appliance, and the load balancer cannot be deleted while it runs.
+
+If a new appliance cannot be built, for example because your operator turned the load balancer's flavor off, the page says why and nothing is changed. If a replace stops halfway, the reason stays under **Appliances** until you press **Replace appliances** again.
 
 ## A Kubernetes cluster's load balancer
 
