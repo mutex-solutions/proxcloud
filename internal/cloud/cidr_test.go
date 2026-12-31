@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -36,5 +37,23 @@ func TestStrictCIDRs(t *testing.T) {
 	}
 	if got := CanonicalCIDR("192.168.0.5/24") + " " + CanonicalCIDR("banana"); got != "192.168.0.0/24 banana" {
 		t.Errorf("CanonicalCIDR: %s", got)
+	}
+}
+
+// An older portal writes only the effective list: the sync must not bring back what was removed there.
+func TestClientAllowedCIDRsAfterAnOlderWriter(t *testing.T) {
+	a, b, p := any("192.0.2.1/32"), any("192.0.2.2/32"), any("198.51.100.1/32")
+	for name, c := range map[string]struct{ effective, want []any }{
+		"as written":          {[]any{a, b, p}, []any{a, b}},
+		"last one removed":    {[]any{a}, []any{a}},
+		"removed beside ours": {[]any{a, p}, []any{a, p}},
+		"first one removed":   {[]any{b, p}, []any{b, p}},
+		"replaced":            {[]any{p, b}, []any{p, b}},
+		"cleared":             {[]any{}, []any{}},
+	} {
+		network := map[string]any{"clientAllowedCidrs": []any{a, b}, "allowedCidrs": c.effective}
+		if got := ClientAllowedCIDRs(network, "allowedCidrs"); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
 	}
 }
