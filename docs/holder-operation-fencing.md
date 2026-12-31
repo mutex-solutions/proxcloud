@@ -19,7 +19,9 @@ The holder paths couple two mechanisms:
    per provider/project pool. `DISPATCHING` commits **before** the mutation request;
    the actual UPID is appended only after receiving and saving the response.
    Lease expiry never expires this row. A successor may take the lease but can
-   only observe existing work, not POST it again or execute a new request.
+   only observe existing work, not POST it again or execute a new request. The one
+   write it can make takes the operation's own change back
+   ([below](#a-change-that-the-running-server-did-not-take)).
 
 No external call runs inside a database transaction. No long-lived connection or
 ShedLock extension is used. A failed renewal cancels local work and prohibits every
@@ -51,7 +53,7 @@ the volume rows are read again in that sync. One that a request still waits for 
 open the project's servers are metered and billed; only its volume rows and address releases wait
 ([vm-inventory-safety.md](vm-inventory-safety.md#a-volume-operation-that-is-open)).
 
-Known UPID recovery polls only. Even a retry that successfully settles previous
+Recovery of a known UPID polls the task and never sends the operation again. Even a retry that successfully settles previous
 work returns409 requesting a refresh; it never falls through to allocate/move a
 second disk. Settling requires a stopped task and fresh node-scoped SMBIOS UUID,
 positive pool membership, and operation-specific disk/config/power readback.
@@ -80,6 +82,34 @@ Synchronous HA/rule/replication DELETEs used by retirement also commit intent be
 dispatch; an acknowledged synchronous success plus fresh identity/effect readback
 can settle in that original worker. A lost response has no UPID and stays held until
 the proof below. Neither age nor an absent task history settles anything alone.
+
+## A change that the running server did not take
+
+Proxmox can end the task of a config change while the change itself waits for the VM's next stop. A guest that still
+boots does not release a disk: the unplug waits about 15 seconds and the task fails. On a VM without disk hotplug the
+task ends well. In both cases `/pending` lists the slot, and no read back proves anything while it does.
+
+The outcome is known, because the task has ended. So the portal takes the change back, once per observation, with
+`revert=<slot>` on the VM's config (what **Revert** does in the Proxmox console):
+
+- only for a slot of this operation, and only when the pending change is its own: the deletion of the disk that the row
+  recorded, the disk that the attach named, or a new disk of that VM on the storage that was asked for;
+- only while the VM has the recorded SMBIOS UUID, and with the config's digest, so Proxmox refuses it after any other change.
+
+Then the VM is read back. With every attached disk in its slot and every detached disk still there, the row settles as
+`FAILED`, the lease is released and the customer gets a `409` that says to wait until the server has booted or to stop it.
+Two cases leave a detached volume behind, never a lost one: a new disk stays on the server as an unused disk, and a disk
+that was moved to another server is an unused disk of that server (the move settles as `SUCCEEDED`; the row of a volume with a stored identity follows).
+
+A request does this, and so do the sync, the next volume action and the administrator's poll, so a row that an older
+version left open ends by itself. If the revert cannot be proved, the row stays open, and the answer says what ends it:
+stop the server, then try again. The API log has `a running server did not take a volume change` with the operation ID.
+
+After a failed unplug the guest may have lost the disk already although the config has it. A second detach, or a
+restart of the server, puts both in line. A server's public network card is taken back in the same way
+(`SetLiveConfig`), without a journal row.
+
+Tests only: not run on a lab.
 
 ## Operations without a UPID
 
@@ -137,7 +167,8 @@ To observe **that exact operation**, requires `admin:service:manage`:
 POST /api/v1/admin/service/{provider}/holder-operations/{project}/poll?operationId={id}
 ```
 
-This never dispatches a PVE mutation. A stale operation ID requires another status
+This never sends the operation again. It can take back a change of the operation that is still pending
+([above](#a-change-that-the-running-server-did-not-take)). A stale operation ID requires another status
 read. Known task still running/unreadable or insufficient readback remains held.
 A row without a UPID settles only by the proof in
 [Operations without a UPID](#operations-without-a-upid). There is **no force-clear API**.

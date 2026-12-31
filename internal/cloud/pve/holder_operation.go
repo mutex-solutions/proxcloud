@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/url"
 	"regexp"
@@ -456,6 +457,7 @@ func (s *Service) holderTask(ctx context.Context, p holderProof, budget time.Dur
 	if err != nil {
 		return fmt.Errorf("%w: task reply could not be saved", holderPending(op))
 	}
+	op.State = "OBSERVING"
 	if err := s.observeHolder(ctx, op, false); err != nil {
 		return err
 	}
@@ -507,7 +509,9 @@ func (s *Service) observeHolder(ctx context.Context, op *HolderOperation, recove
 	}
 	settle, c := context.WithTimeout(ctx, h.budgets.Settlement)
 	defer c()
+	took := false // the change was found pending, and its revert was sent
 	for {
+		landed := false
 		// A create rejected before writing the destination cannot have an effect to read back.
 		ok := op.Proof.Kind == "create" && vmidTaken(r.Err, op.Proof.Source.VMID)
 		var err error
@@ -519,9 +523,36 @@ func (s *Service) observeHolder(ctx context.Context, op *HolderOperation, recove
 		if !ok && r.Outcome == TaskSucceeded && op.Proof.Kind == "delete" {
 			ok, err = s.holderDeleteEffect(settle, op)
 		}
+		if !ok && !took {
+			// The task has ended, so its change does not come any more: what is still pending waits for the VM's next stop.
+			var e error
+			if took, e = s.takeBackHolder(settle, op.Proof); took {
+				slog.Warn("pve: a running server did not take a volume change", "operation", op.ID, "vmid", op.Proof.Source.VMID, "task", r.Err, "revert", e)
+				r.Outcome, r.Err = TaskFailed, notTaken(op.Proof)
+				continue
+			}
+		}
+		if !ok && (recovery || r.Outcome == TaskFailed) {
+			// A move whose disk did leave: proved as every move is, for the slot where the disk is now.
+			var p holderProof
+			if p, landed = s.holderLanded(settle, op.Proof); landed {
+				if p.Volume != nil {
+					op.volumeResult, ok, err = s.observeVolumeMove(settle, p, false)
+				} else {
+					ok, err = s.holderEffect(settle, p, false)
+				}
+			}
+		}
+		if !ok && recovery && r.Outcome == TaskSucceeded && op.Proof.Kind == "config" {
+			// Taken back by a process that ended before it could settle.
+			if same, e := s.holderEffect(settle, op.Proof, true); e == nil && same {
+				r.Outcome, r.Err = TaskFailed, notTaken(op.Proof)
+				continue
+			}
+		}
 		if err == nil && ok {
 			state := "SUCCEEDED"
-			if r.Outcome == TaskFailed {
+			if r.Outcome == TaskFailed && !landed {
 				state = "FAILED"
 			}
 			q, c := context.WithTimeout(settle, h.budgets.DB)
@@ -530,12 +561,18 @@ func (s *Service) observeHolder(ctx context.Context, op *HolderOperation, recove
 			if err != nil {
 				return holderPending(op)
 			}
+			if recovery {
+				return nil // another request's change: the caller only hears that it is settled
+			}
 			return r.Err
 		}
 		t := time.NewTimer(200 * time.Millisecond)
 		select {
 		case <-settle.Done():
 			t.Stop()
+			if took {
+				return conflictf("Volume operation %s is unresolved (%s): the server did not take the change, and it waits for the server's next stop. Stop the server, then try again", op.ID, op.State)
+			}
 			return fmt.Errorf("%w: node identity/effect not proved", holderPending(op))
 		case <-t.C:
 		}
@@ -647,6 +684,11 @@ func (s *Service) holderEffect(ctx context.Context, p holderProof, failed bool) 
 	if failed { // before the migrate case: a failed one leaves the VM on its node, unless it failed after the move
 		if same, err := s.holderUnchanged(ctx, p); err == nil && same {
 			return true, nil
+		}
+		if p.Kind == "config" {
+			if cfg, err := s.holderIdentity(ctx, p.Pool, p.Source); err == nil && holderTakenBack(p, diskIdentity(cfg)) {
+				return true, nil
+			}
 		}
 	}
 	if p.Kind == "migrate" {

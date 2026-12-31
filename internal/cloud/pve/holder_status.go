@@ -15,7 +15,8 @@ func (s *Service) HolderOperationStatus(ctx context.Context, project string) (*H
 	return s.HolderOperations.Pending(q, s.holderScope(project))
 }
 
-// PollHolderOperation is deliberately incapable of submitting a mutation. A
+// PollHolderOperation never sends an operation again. The one write it can make takes the operation's own pending change
+// back, once its task has ended (takeBackHolder). A
 // previous status read pins the operation ID so an administrator cannot unknowingly
 // observe/clear a different operation. One without a UPID settles only by the proof of settleUnstarted.
 func (s *Service) PollHolderOperation(ctx context.Context, project, id string) error {
@@ -45,7 +46,7 @@ func (s *Service) PollHolderOperation(ctx context.Context, project, id string) e
 }
 
 // SettleHolderOperation lets the sync end what an API process left open when it died: it observes the project's open
-// operation once its task has ended, and sends nothing. nil = none is open any more. An operation that a request still
+// operation once its task has ended, and sends only what PollHolderOperation can. nil = none is open any more. An operation that a request still
 // waits for is left alone at once: its task runs, or the request holds the lease.
 func (s *Service) SettleHolderOperation(ctx context.Context, project string) error {
 	if s.HolderOperations == nil {

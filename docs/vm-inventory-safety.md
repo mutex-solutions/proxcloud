@@ -68,7 +68,9 @@ where a disk is, so the project's VOLUME rows wait, and no address is released. 
 are read as always, and the project is billed. The per-minute sampler goes on through a copy that takes hours.
 
 The 15-minute sync observes an open operation at its start and settles it once its task has ended, so one that an API
-process left behind when it died does not wait for somebody's next action. It sends nothing to Proxmox. While the
+process left behind when it died does not wait for somebody's next action. It never sends the operation again; a change
+that a running server did not take is taken back
+([holder-operation-fencing.md](holder-operation-fencing.md#a-change-that-the-running-server-did-not-take)). While the
 operation is open, the sync stops at the project's volumes, with what the table below names.
 
 A holder VM that the API created and did not get to name before it died (`VM <vmid>`, no tag, no disk) does not hold the

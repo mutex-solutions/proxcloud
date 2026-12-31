@@ -2525,6 +2525,7 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("Not enough free space for a %d GB volume on the server's storage", sizeGiB)))
 			return
 		}
+		h.pveSyncVolumes(ctx, es, proj) // a running server that did not take the disk has it as a detached volume
 		h.fail(w, pveVolumeErr(err))
 		return
 	}
