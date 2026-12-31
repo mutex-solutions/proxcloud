@@ -37,7 +37,7 @@ func TestKamajiListRefreshGate(t *testing.T) {
 			t.Fatal("another provider's refresh was throttled")
 		}
 		if g.begin("p2/k8s1") != nil {
-			t.Fatal("another project was throttled while cooling down")
+			t.Fatal("a second refresh started while the other project's pass was active")
 		}
 		g.end(key, entry)
 		if g.begin(key) != nil {
@@ -67,8 +67,11 @@ func TestKamajiListRefreshGate(t *testing.T) {
 		if entry == nil {
 			t.Fatal("reset left a cooldown")
 		}
+		// Run the older timer while the new pass is still in flight.
+		time.Sleep(kamajiListRefreshInterval)
+		synctest.Wait()
 		if g.begin(key) != nil {
-			t.Fatal("a newer pass was not protected from concurrent lists")
+			t.Fatal("a stale cooldown timer released a newer pass")
 		}
 		g.end(key, entry)
 		time.Sleep(kamajiListRefreshInterval)

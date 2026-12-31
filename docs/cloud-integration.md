@@ -34,8 +34,9 @@ cache. Three paths keep the cache honest:
   read-through of each attached provider (`refreshKamajiClusters`, best effort); on
   each API replica it skips a provider while another list refresh for that project
   and provider runs, or for two seconds after it ends, answering from the cache.
-  A successful Kamaji create or mutating action clears that cooldown so the next
-  list reconciles at once; read-only actions and refusals do not. A cluster that is
+  A successful Kamaji create or configuration change clears the cooldown on the
+  handling replica. A pass already in progress finishes without a new cooldown.
+  Read-only actions and refusals do not reset it. A cluster that is
   gone from the management cluster is archived by that read, which then answers
   `404`, once its row is two minutes old (`VanishGrace`). The same read deletes the
   MachineDeployment a kept node group no longer needs, once its workers on the
