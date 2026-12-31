@@ -150,8 +150,9 @@ Do this once for each portal, before the first enrollment. It makes the authorit
 umask 077
 PORTAL_HOST=vault-portal.example.invalid TRUST=vault-edge-trust
 new() { openssl req "$@" -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes; }
-new -x509 -days 3650 -subj "/CN=Vault edge client CA" -keyout edge-client-ca.key -out edge-client-ca.crt
-new -x509 -days 3650 -subj "/CN=Vault portal CA" -keyout portal-ca.key -out portal-ca.crt
+CA_USE='keyUsage=critical,keyCertSign,cRLSign'
+new -x509 -days 3650 -addext "$CA_USE" -subj "/CN=Vault edge client CA" -keyout edge-client-ca.key -out edge-client-ca.crt
+new -x509 -days 3650 -addext "$CA_USE" -subj "/CN=Vault portal CA" -keyout portal-ca.key -out portal-ca.crt
 new -subj "/CN=Vault portal listener" -keyout tls.key -out portal.csr
 printf 'subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\n' "$PORTAL_HOST" > portal.ext
 openssl x509 -req -in portal.csr -CA portal-ca.crt -CAkey portal-ca.key -CAcreateserial -days 730 -extfile portal.ext -out tls.crt
