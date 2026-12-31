@@ -134,6 +134,9 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 				}
 			}
 		}
+		if engine == EnginePostgreSQL && len(optionsOf(values)) > 0 {
+			data["database"].(map[string]any)["postgresql_options"] = optionRow(app, clusters[id], readPods())
+		}
 		if engine == EngineMariaDB {
 			d := data["database"].(map[string]any)
 			if info, ok := d["mariadb_plugins"].(map[string]any); ok {
@@ -343,7 +346,7 @@ func databaseData(app map[string]any, source *databaseSource) map[string]any {
 		}
 	}
 	if engine == EnginePostgreSQL && queryStatistics(values) {
-		d["query_statistics"] = true // immutable configuration, not observed installation or activity
+		d["query_statistics"] = true // what is configured, not observed installation or activity
 	}
 	for key, path := range map[string][]string{
 		"replicas":    {"instances"},

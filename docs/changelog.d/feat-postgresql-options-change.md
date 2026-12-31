@@ -1,0 +1,4 @@
+### Added
+
+- Switch query statistics, pgAudit, PostGIS and pg_cron on or off on a running PostgreSQL 18 database with the project action `SET_POSTGRESQL_OPTIONS`. All options of one request take one rolling restart, which needs `confirm: true`, a completed backup and all instances ready. A repeated request changes nothing. A package that a logical database still uses is not removed. Jobs of `pg_cron` can be paused and resumed without a restart.
+- `data.database.postgresql_options` on the database, and `options` in the list of extensions, say how far each option is: on every instance, loaded on the writer, paused or failed. The Extensions tab enables PostGIS and `pg_cron` only when the qualified package is on every instance, `pg_cron` only in its own logical database, and no other spatial package.

@@ -307,7 +307,7 @@ type DatabaseSpec struct {
 	// and mariadb route reads through the same proxy on port 3307 and get it for free.
 	ReadEndpoint bool
 	// QueryStatistics opts a new PostgreSQL 18 cluster into CNPG's managed pg_stat_statements.
-	// It is never changed on a running database. A physical restore inherits its source's choice instead.
+	// SetPostgresOptions changes it later. A physical restore inherits its source's choice instead.
 	QueryStatistics bool
 	// DashboardsEnabled deploys OpenSearch Dashboards (opensearch only) with its own
 	// tenant-facing LB (<id>-dash-lb). SET_SSO also flips this on — SSO rides Dashboards.

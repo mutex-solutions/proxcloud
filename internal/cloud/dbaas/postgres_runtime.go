@@ -177,7 +177,7 @@ func (r runtimeRecord) annotation() string {
 }
 
 // neverMounted reports that a database with this source has not had pgAudit or a package before either: its chart knows
-// neither, and a chart never goes back. The query statistics are chosen for good at the creation.
+// neither, and a chart never goes back. The query statistics change only through SetPostgresOptions, which notes them here first.
 func neverMounted(source map[string]any) bool {
 	values, _ := dig(source, "helm", "valuesObject").(map[string]any)
 	runtime, chart := postgresRuntime(values), digStr(source, "targetRevision")

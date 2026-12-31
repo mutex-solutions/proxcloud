@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"context"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -240,4 +241,162 @@ exec postgres -D /tmp/pg -c listen_addresses='*' -c unix_socket_directories=/tmp
 	if api.applied != nil {
 		t.Fatal("changed the Application")
 	}
+}
+
+// The look into the logical databases before an option goes, and the state of one that is on, on a server that has the
+// preloads of CloudNativePG.
+func TestDatabaseStartupOptions(t *testing.T) {
+	const image = "ghcr.io/cloudnative-pg/postgresql:18.7-standard-trixie@sha256:098d55e73d851849dc7eb0cc4d7f2c93c33c57696bcccccedbde746641e21b54"
+	const id = "pc-d-abc12345"
+	ctx := budgetAfterPull(t, image, 2*time.Minute)
+	ca, key := certificate(t, &x509.Certificate{IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}, nil, nil)
+	leaf, leafKey := certificate(t, &x509.Certificate{DNSNames: []string{id + "-rw"}}, ca, key)
+	der, err := x509.MarshalECPrivateKey(leafKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		ContainerRequest: testcontainers.ContainerRequest{
+			Image: image,
+			Env:   map[string]string{"CRT": certPEM(leaf), "KEY": string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}))},
+			Entrypoint: []string{"bash", "-ec", `umask 077; echo "$CRT" >/tmp/tls.crt; echo "$KEY" >/tmp/tls.key
+echo fixture >/tmp/pw; initdb -D /tmp/pg --no-sync -U postgres --auth-local=trust --auth-host=scram-sha-256 --pwfile=/tmp/pw
+echo 'hostssl all all all scram-sha-256' >> /tmp/pg/pg_hba.conf
+exec postgres -D /tmp/pg -c listen_addresses='*' -c unix_socket_directories=/tmp -c ssl=on -c ssl_cert_file=/tmp/tls.crt -c ssl_key_file=/tmp/tls.key \
+  -c shared_preload_libraries=pgaudit,pg_stat_statements -c 'extension_control_path=$system:/extensions/postgis/share' -c 'dynamic_library_path=$libdir:/extensions/postgis/lib'`},
+			// A stand-in for the package: what the portal reads of it, not PostGIS.
+			Files: []testcontainers.ContainerFile{
+				{Reader: strings.NewReader("default_version = '3.7.1'\n"), ContainerFilePath: "/extensions/postgis/share/extension/postgis.control", FileMode: 0o644},
+				{Reader: strings.NewReader("CREATE FUNCTION area() RETURNS int LANGUAGE sql AS 'SELECT 1';\n"), ContainerFilePath: "/extensions/postgis/share/extension/postgis--3.7.1.sql", FileMode: 0o644},
+			},
+			WaitingFor: wait.ForLog("database system is ready to accept connections"),
+		}, Started: true,
+	})
+	testcontainers.CleanupContainer(t, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := c.ContainerIP(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dsn := "postgres://postgres:fixture@" + host + ":5432/"
+	exec := func(database, sql string) {
+		t.Helper()
+		conn, err := pgx.Connect(ctx, dsn+database+"?sslmode=require")
+		if err == nil {
+			_, err = conn.Exec(ctx, sql)
+			conn.Close(ctx)
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	exec("postgres", "CREATE DATABASE app")
+	exec("app", "CREATE EXTENSION pg_stat_statements; CREATE EXTENSION pgaudit")
+
+	cfg := dbaas.Config{ArgoNamespace: "argocd", ChartVersion: "0.8.0"}
+	cfg.PostgresRuntime = map[string]dbaas.PostgresRuntimeOption{"pg_cron": {SQLVersion: "1.6", Image: "registry.example.org/cron@sha256:" + strings.Repeat("a", 64)}}
+	spec := dbaas.DatabaseSpec{ID: id, ProjectID: "p1", Engine: dbaas.EnginePostgreSQL, Version: "18", Replicas: 1, CPU: 1, MemoryGiB: 1, StorageGiB: 1}
+	values := dbaas.BuildValues(cfg, spec)
+	values["backup"] = map[string]any{"enabled": true}
+	pg := values["postgresql"].(map[string]any)
+	pg["queryStatistics"], pg["pgaudit"] = true, true
+	application := dbaas.BuildApplication(cfg, spec, "svc", "", values)
+	application["status"] = map[string]any{"health": map[string]any{"status": "Healthy"},
+		"sync": map[string]any{"status": "Synced", "comparedTo": map[string]any{"source": application["spec"].(map[string]any)["source"]}}}
+	api := &startupOptionsAPI{systemImageAPI{host: host, app: application, secrets: map[string]map[string][]byte{
+		id + "-superuser": {"username": []byte("postgres"), "password": []byte("fixture")},
+		id + "-ca":        {"ca.crt": []byte(certPEM(ca))},
+	}}}
+	svc := dbaas.NewWithAPI(api, cfg, "svc")
+	list, err := svc.Extensions(ctx, "p1", id, "LIST_EXTENSIONS", map[string]any{"database": "app"})
+	if err != nil || list.Options["queryStatistics"] != "available" || list.Options["pgaudit"] != "available" {
+		t.Fatalf("options %v, %v", list.Options, err)
+	}
+	set := func(data map[string]any, wantError string) {
+		t.Helper()
+		data["confirm"] = true
+		want, err := dbaas.ParsePostgresOptions(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		api.applied = nil
+		_, _, err = svc.SetPostgresOptions(ctx, "p1", id, want)
+		if wantError == "" && (err != nil || api.applied == nil) || wantError != "" && (err == nil || !strings.Contains(err.Error(), wantError) || api.applied != nil) {
+			t.Fatalf("%v: %v, want %q; wrote %v", data, err, wantError, api.applied != nil)
+		}
+	}
+	off := func() map[string]any {
+		return map[string]any{"options": map[string]any{"queryStatistics": false, "pgaudit": false}}
+	}
+	set(off(), "") // the views and event triggers of the extensions themselves do not count
+	exec("app", "CREATE VIEW slow AS SELECT queryid FROM pg_stat_statements")
+	set(off(), "query statistics in app")
+	exec("app", "DROP VIEW slow; CREATE VIEW slow AS SELECT queryid FROM pg_stat_statements(false)")
+	set(off(), "query statistics in app")
+	exec("app", "DROP VIEW slow")
+	exec("postgres", "ALTER DATABASE app ALLOW_CONNECTIONS false")
+	set(off(), "cannot be checked")
+	set(map[string]any{"options": map[string]any{"pg_cron": true}}, `there is no "app"`)
+	exec("postgres", "ALTER DATABASE app ALLOW_CONNECTIONS true")
+	set(map[string]any{"options": map[string]any{"pg_cron": true}, "cronDatabase": "template1"}, `there is no "template1"`)
+	set(map[string]any{"options": map[string]any{"pg_cron": true}}, "")
+
+	extension := func(action string) (dbaas.Extensions, error) {
+		return svc.Extensions(ctx, "p1", id, action, map[string]any{"database": "app", "name": "postgis"})
+	}
+	if _, err := extension("ENABLE_EXTENSION"); err == nil || !strings.Contains(err.Error(), "not switched on") {
+		t.Fatalf("enabled a package that the cluster does not ask for: %v", err)
+	}
+	gis := map[string]any{"sqlVersion": "3.7.1", "image": "registry.example.org/other@sha256:" + strings.Repeat("b", 64)}
+	pg["extensions"] = map[string]any{"postgis": gis, "pg_cron": map[string]any{"sqlVersion": "1.6", "image": cfg.PostgresRuntime["pg_cron"].Image}}
+	if _, err := extension("ENABLE_EXTENSION"); err == nil || !strings.Contains(err.Error(), "not on every instance") {
+		t.Fatalf("enabled a package of another image: %v", err)
+	}
+	gis["image"] = gisImage
+	list, err = extension("ENABLE_EXTENSION")
+	if err != nil || list.Options["postgis"] != "available" || list.Options["pg_cron"] != "applying" ||
+		!slices.ContainsFunc(list.Extensions, func(e dbaas.Extension) bool { return e.Name == "postgis" && e.InstalledVersion == "3.7.1" }) {
+		t.Fatalf("options %v, %v", list.Options, err)
+	}
+	packages := func() map[string]any {
+		return map[string]any{"options": map[string]any{"postgis": false, "pg_cron": false}}
+	}
+	set(packages(), "PostGIS in app")
+	if _, err := extension("DISABLE_EXTENSION"); err != nil {
+		t.Fatal(err)
+	}
+	set(packages(), "")
+	exec("template1", `CREATE FUNCTION area() RETURNS trigger LANGUAGE c AS '$libdir/refint', 'check_primary_key'; UPDATE pg_proc SET probin = '$libdir/pg_cron' WHERE proname = 'area'`)
+	set(packages(), "pg_cron in template1")
+}
+
+const gisImage = "registry.example.org/gis@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+// startupOptionsAPI adds one ready instance and a completed backup.
+type startupOptionsAPI struct{ systemImageAPI }
+
+func (a *startupOptionsAPI) ListPods(context.Context, string, string) ([]map[string]any, error) {
+	id := a.app["metadata"].(map[string]any)["name"].(string)
+	return []map[string]any{{
+		"metadata": map[string]any{"name": id + "-1", "labels": map[string]any{"cnpg.io/cluster": id, "cnpg.io/podRole": "instance", "cnpg.io/instanceRole": "primary"}},
+		"spec": map[string]any{"volumes": []any{map[string]any{"name": "ext-postgis", "image": map[string]any{"reference": gisImage}}},
+			"containers": []any{map[string]any{"name": "postgres", "image": "ghcr.io/cloudnative-pg/postgresql:18.7-standard-trixie",
+				"volumeMounts": []any{map[string]any{"name": "ext-postgis", "mountPath": "/extensions/postgis"}}}}},
+		"status": map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}},
+			"containerStatuses": []any{map[string]any{"name": "postgres", "imageID": "sha256:1", "state": map[string]any{"running": map[string]any{}}}}},
+	}}, nil
+}
+
+func (a *startupOptionsAPI) ListCRs(ctx context.Context, group, version, plural, ns, selector string) ([]map[string]any, error) {
+	out, err := a.systemImageAPI.ListCRs(ctx, group, version, plural, ns, selector)
+	if plural == "backups" {
+		id := a.app["metadata"].(map[string]any)["name"].(string)
+		return []map[string]any{{"metadata": map[string]any{"name": id + "-b"}, "spec": map[string]any{"cluster": map[string]any{"name": id}}, "status": map[string]any{"phase": "completed"}}}, nil
+	}
+	for _, c := range out {
+		c["spec"] = map[string]any{"postgresql": map[string]any{"parameters": map[string]any{"pg_stat_statements.max": "5000", "pgaudit.log": "ddl,role"}}}
+	}
+	return out, err
 }

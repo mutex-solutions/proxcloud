@@ -2,7 +2,6 @@ package dbaas
 
 import (
 	"context"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -22,10 +21,17 @@ func prewarmProfile(app map[string]any) bool {
 		digStr(values, "postgresql", "osBase") == PostgresOSBase
 }
 
-// Match the deployment cell and reject pending, mixed or ambiguous instances.
-// Kubernetes reports an image index in spec.image and a runtime-specific ID
+// Match the deployment cell. Kubernetes reports an image index in spec.image and a runtime-specific ID
 // in status; don't infer that they are the same type of digest.
 func prewarmPodsQualified(app map[string]any, pods []map[string]any) bool {
+	return postgresPodsReady(app, pods, func(pod map[string]any) bool {
+		return digStr(containerNamed(dig(pod, "spec", "containers"), "postgres"), "image") == prewarmImage
+	})
+}
+
+// postgresPodsReady reports that every instance is ready on one image of the version that the Application asks for, and
+// fits. It rejects pending, mixed or ambiguous instances.
+func postgresPodsReady(app map[string]any, pods []map[string]any, fits func(pod map[string]any) bool) bool {
 	seen := map[string]bool{}
 	for _, pod := range pods {
 		if digStr(pod, "metadata", "labels", "cnpg.io/cluster") != digStr(app, "metadata", "name") ||
@@ -33,21 +39,8 @@ func prewarmPodsQualified(app map[string]any, pods []map[string]any) bool {
 			continue
 		}
 		name := digStr(pod, "metadata", "name")
-		if name == "" || seen[name] || dig(pod, "metadata", "deletionTimestamp") != nil {
-			return false
-		}
-		conditions, _ := dig(pod, "status", "conditions").([]any)
-		if !slices.ContainsFunc(conditions, func(c any) bool {
-			row, _ := c.(map[string]any)
-			return digStr(row, "type") == "Ready" && digStr(row, "status") == "True"
-		}) {
-			return false
-		}
-		containers, _ := dig(pod, "spec", "containers").([]any)
-		if !slices.ContainsFunc(containers, func(c any) bool {
-			row, _ := c.(map[string]any)
-			return digStr(row, "name") == "postgres" && digStr(row, "image") == prewarmImage
-		}) {
+		if name == "" || seen[name] || dig(pod, "metadata", "deletionTimestamp") != nil ||
+			digStr(readyCondition(pod), "status") != "True" || !fits(pod) {
 			return false
 		}
 		seen[name] = true

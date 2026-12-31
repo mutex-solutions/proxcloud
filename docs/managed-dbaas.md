@@ -164,11 +164,11 @@ creation.
 
 | Extension | What the platform offers | What remains unverified |
 |---|---|---|
-| `pg_stat_statements` | Creation-time PostgreSQL 18 opt-in. CloudNativePG owns preload and SQL reconciliation; the portal offers an on-demand sample only after checking the native writer function and the selected database login's permissions. The sample excludes SQL text. | Metadata is not proof that sampling will work after a failover, or that the next writer has the same counters. |
+| `pg_stat_statements` | PostgreSQL 18 opt-in, at the creation or [later](#switch-an-option-on-for-a-database). CloudNativePG owns preload and SQL reconciliation; the portal offers an on-demand sample only after checking the native writer function and the selected database login's permissions. The sample excludes SQL text. | Metadata is not proof that sampling will work after a failover, or that the next writer has the same counters. |
 | `pg_prewarm` | Manual SQL use only, version 1.2 on the digest-pinned PostgreSQL 18.7 standard-trixie profile with an amd64 writer. No worker, warmup, forced restart, or CloudNativePG reconciliation is requested. | The isolated container probe installed 1.2 and warmed catalog blocks manually without preload. The provisioned app role, failover, patch targets and physical restores were not certified by that probe. Requalify a new image rather than inheriting this cell. |
 | `pgaudit` | Stock 18.1, off by default. CloudNativePG manages the preload and SQL objects for the cluster. | Verify the log destination, tenant isolation, failover and recovery with the chosen image and operator. |
-| `pg_cron` | SQL 1.6 from a separate, operator-qualified image, [mounted by the operator](#switch-an-option-on-for-a-database). FerretDB's copy is unrelated. | Verify scheduler ownership, connection limits, failover and recovery with jobs paused. |
-| PostGIS core | SQL 3.7.1 from a separate, operator-qualified image, [mounted by the operator](#switch-an-option-on-for-a-database). No raster, topology or other spatial packages are offered. | Verify the GEOS libraries and GDAL/PROJ data, application queries and indexes, cold replacement and recovery. |
+| `pg_cron` | SQL 1.6 from a separate, operator-qualified image, [switched on for a database](#switch-an-option-on-for-a-database). FerretDB's copy is unrelated. | Verify scheduler ownership, connection limits, failover and recovery with jobs paused. |
+| PostGIS core | SQL 3.7.1 from a separate, operator-qualified image, [switched on for a database](#switch-an-option-on-for-a-database). No raster, topology or other spatial packages are offered. | Verify the GEOS libraries and GDAL/PROJ data, application queries and indexes, cold replacement and recovery. |
 
 ### PostgreSQL runtime offers
 
@@ -210,8 +210,18 @@ profile offers nothing. Catalog changes do not install packages, change existing
 ### Switch an option on for a database
 
 The database must run PostgreSQL 18 on the standard-trixie image and database chart `0.8.0` or later
-(move it with `bump-chart` first and wait until it is ready). Take a backup. Then put the option into the values of its
-Application. This example mounts both packages; leave out what you do not want. Use the image references that you qualified:
+(move it with `bump-chart` first and wait until it is ready), and must have a completed backup. A project manager then sends
+[`SET_POSTGRESQL_OPTIONS`](api.md#postgresql-startup-options) with the options that the location offers:
+
+```json
+{"action":"SET_POSTGRESQL_OPTIONS","data":{"options":{"postgis":true,"pg_cron":true},"cronDatabase":"app","confirm":true}}
+```
+
+Name all options in one request: every change restarts the instances one after the other and closes open connections.
+`data.database.postgresql_options` on the database says when every instance has them.
+
+The portal refuses the change without backups. At a location that has no backup store, put the options into the values of the
+Application yourself, with the image references that you qualified. For pgAudit set `"pgaudit":true` beside `extensions`:
 
 ```bash
 kubectl -n argocd patch application <database id> --type merge -p '{"spec":{"source":{"helm":{"valuesObject":{"postgresql":{
@@ -220,21 +230,19 @@ kubectl -n argocd patch application <database id> --type merge -p '{"spec":{"sou
     "pg_cron":{"sqlVersion":"1.6","image":"<registry>/<pg_cron>@sha256:<digest>","database":"app"}}}}}}}}'
 ```
 
-For pgAudit set `"pgaudit":true` beside `extensions`. Set all options in one change: every change restarts the instances one
-after the other and closes open connections.
-
 - CloudNativePG 1.29 or later mounts each package read-only on every instance, at `/extensions/<name>`. The chart adds the
   library and data paths of PostGIS and keeps the instances on `amd64` machines. It refuses another PostgreSQL version, the
   Debian 11 images, a package it does not know and an image without a digest; ArgoCD then shows the reason and the
   database runs on unchanged.
-- **A mount installs nothing.** When all instances are ready, run `CREATE EXTENSION postgis;` in each database that needs it, with
-  the `postgres` login. The PostGIS image also holds raster, topology and SFCGAL. They are not qualified: do not use them.
-- **`pg_cron` works in one database**, the one in `database` (`app` when it is left out). It must exist. Run `CREATE EXTENSION pg_cron;`
-  there. At most five jobs run at once, as background workers without a login. The text of a job is not written to the log.
+- **A mount installs nothing.** When all instances have the package, enable `postgis` on the **Extensions** tab in each logical
+  database that needs it, or run `CREATE EXTENSION postgis;` with the `postgres` login. The PostGIS image also holds raster, topology and SFCGAL. They are not qualified: do not use them.
+- **`pg_cron` works in one database**, the one in `database` (`app` when it is left out). It must exist. Enable
+  `pg_cron` there. At most five jobs run at once, as background workers without a login. The text of a job is not written to the log.
 - The portal keeps the options through every other change of the database and refuses a chart or an image that cannot start them.
-  Taking an option out of the offer changes no database.
+  Taking an option out of the offer, or a newer image in it, changes no database.
 - **To take a package out**, first drop its extension in every database (`DROP EXTENSION postgis RESTRICT;`), `template1` included,
-  and only then set its key to `null`. Without the library every query that uses it fails. Keep the image in the registry for as long as
+  and only then set its option to `false`. The action looks into every database first and refuses while one still uses the package.
+  In a change by hand, where nothing looks, set the key to `null`. Without the library every query that uses it fails. Keep the image in the registry for as long as
   you keep backups from that time.
 
 **A restore gets what the source had at the restored time**, with the same image digests, whatever the location offers now: no
@@ -252,8 +260,8 @@ The restore answers `409` and creates nothing when:
   still has.
 
 **The jobs of `pg_cron` are paused in every restored database**, because the source may still run the same ones. Look at
-`cron.job` in the new database, remove what must not run twice, then set `pg_cron.paused` to `false` in its values as above. That
-needs no restart.
+`cron.job` in the new database, remove what must not run twice, then send `SET_POSTGRESQL_OPTIONS` with `cronPaused:false` and
+`jobsReviewed:true`. That needs no restart.
 
 ### MariaDB LOCALES operator pilot
 

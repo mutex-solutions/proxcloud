@@ -225,13 +225,15 @@ func indexName(fields map[string]any) (dbaas.IndexName, bool) {
 //   - GET_LOGS {lines?}        → tail of every pod's engine log
 //   - SET_PARAMETERS {parameters} → whole desired runtime-settings set (allowlisted)
 //   - SET_MARIADB_PLUGINS {plugins, confirm} → whole MariaDB startup profile, on all instances
+//   - SET_POSTGRESQL_OPTIONS {options?, cronDatabase?, cronPaused?, jobsReviewed?, confirm?} → the startup options of
+//     PostgreSQL 18, on all instances (dbaas/postgres_options.go)
 //   - SET_READ_ENDPOINT {enabled} → second, read-only endpoint
 //   - SET_BACKUP {enabled?,schedule,retentionDays} / CREATE_BACKUP / LIST_BACKUPS → object-store
 //     backups (create-with-restore: see dbaasSpecFromData restoreFrom)
 //   - SET_INDEX_POLICIES {policies} → OpenSearch retention (ISM)
 //   - SET_CUSTOM_DOMAIN {domain,certPem,keyPem,caPem?} → opensearch BYO domain + certificate
 //
-// RESIZE, RESTART, SET_PARAMETERS, UPGRADE and UPDATE_SYSTEM_IMAGE answer 409 while the database does not take them (dbaas/holds.go).
+// RESIZE, RESTART, SET_PARAMETERS, SET_POSTGRESQL_OPTIONS, UPGRADE and UPDATE_SYSTEM_IMAGE answer 409 while the database does not take them (dbaas/holds.go).
 func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string, data map[string]any) bool {
 	if !es.IsDbaas() || cr.Type != cloud.TypeDatabaseCluster {
 		return false
@@ -279,7 +281,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 
 	switch action {
 	case "RESIZE", "RESIZE_STORAGE", "SCALE_REPLICAS", "RESTART", "RESET_PASSWORD", "UPGRADE", "UPDATE_SYSTEM_IMAGE", "SET_SSO", "SET_CUSTOM_DOMAIN", "SET_AUTOSCALE", "MANAGE_ACCESS", "SET_INDEX_POLICIES", "SET_READ_ENDPOINT", "SET_PARAMETERS", "REBUILD_INSTANCE",
-		"LIST_EXTENSIONS", "ENABLE_EXTENSION", "DISABLE_EXTENSION", "GET_QUERY_STATISTICS", "SET_MARIADB_PLUGINS":
+		"LIST_EXTENSIONS", "ENABLE_EXTENSION", "DISABLE_EXTENSION", "GET_QUERY_STATISTICS", "SET_MARIADB_PLUGINS", "SET_POSTGRESQL_OPTIONS":
 		if msg := dbaas.ActionRefusal(engine, action); msg != "" {
 			h.fail(w, httpx.BadRequest(msg))
 			return true
@@ -736,6 +738,24 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			result = "UPDATING"
 		}
 		httpx.OK(w, map[string]any{"result": result, "restarts": changed})
+		return true
+
+	case "SET_POSTGRESQL_OPTIONS":
+		want, err := dbaas.ParsePostgresOptions(data)
+		if err != nil {
+			h.fail(w, err)
+			return true
+		}
+		changed, restarts, err := ds.SetPostgresOptions(r.Context(), proj.ID, cr.ExternalID, want)
+		if err != nil {
+			h.fail(w, err)
+			return true
+		}
+		result := "UNCHANGED"
+		if changed {
+			result = "UPDATING"
+		}
+		httpx.OK(w, map[string]any{"result": result, "restarts": restarts})
 		return true
 
 	case "SET_PARAMETERS":

@@ -220,10 +220,7 @@ func (s *Service) checkSystemImage(ctx context.Context, projectID, dbID, version
 	message := unreadableDatabase
 	if err == nil {
 		found, at, err = s.textOrder(ctx, conn, roots, dbID+"-rw", version)
-		var network *net.OpError
-		if errors.Is(err, errConnectTimeout) || errors.As(err, &network) && network.Op == "dial" {
-			message = unreachableDatabase
-		}
+		message = lookFailure(err)
 	}
 	if errors.Is(err, errOtherMajor) {
 		return nil, time.Time{}, conflict(notAppliedYet)
@@ -236,6 +233,15 @@ func (s *Service) checkSystemImage(ctx context.Context, projectID, dbID, version
 		return nil, time.Time{}, err
 	}
 	return found.indexes, at, nil
+}
+
+// lookFailure is what the customer reads when a look into the logical databases failed.
+func lookFailure(err error) string {
+	var network *net.OpError
+	if errors.Is(err, errConnectTimeout) || errors.As(err, &network) && network.Op == "dial" {
+		return unreachableDatabase
+	}
+	return unreadableDatabase
 }
 
 func (check imageCheck) refusal(approved []IndexName) error {
@@ -396,7 +402,11 @@ func imageConnection(ctx context.Context, info ConnInfo, roots *x509.CertPool, s
 		cfg.RuntimeParams["statement_timeout"] = "30min"
 		cfg.RuntimeParams["lock_timeout"] = "5s"
 	}
-	return pgx.ConnectConfig(ctx, cfg)
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil && (errors.Is(err, context.DeadlineExceeded) || pgconn.Timeout(err)) {
+		err = errors.Join(errConnectTimeout, err)
+	}
+	return conn, err
 }
 
 // pgTextOrder is the textOrderCheck of a live server. The server is the customer's: its certificate is verified, its
@@ -405,9 +415,6 @@ func pgTextOrder(ctx context.Context, info ConnInfo, roots *x509.CertPool, serve
 	query := func(database, sql string, row func(pgx.Rows) error, args ...any) error {
 		conn, err := imageConnection(ctx, info, roots, serverName, database, false)
 		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) || pgconn.Timeout(err) {
-				return errors.Join(errConnectTimeout, err)
-			}
 			return err
 		}
 		defer conn.Close(ctx)

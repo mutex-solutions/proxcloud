@@ -2354,7 +2354,8 @@ From v0.17.0 some actions of a managed database answer `409` and change nothing
 
 **PostgreSQL query statistics** (v0.20). For a new empty PostgreSQL 18 cluster, send `data.queryStatistics: true` on
 `DATABASE_CLUSTER` create if the provider's `databaseEngines.postgresql.queryStatisticsVersions` includes `"18"`.
-The option requires database chart `0.7.5` or newer, is off by default, and cannot be changed on an existing cluster.
+The option requires database chart `0.7.5` or newer and is off by default. On an existing cluster use
+[`SET_POSTGRESQL_OPTIONS`](#postgresql-startup-options); no other action changes it.
 `data.database.query_statistics: true` reports the saved configuration, not live SQL readiness. Restores inherit the setting
 from the source and reject incompatible charts. Do not set the option in a restore request. Wait until all API replicas are
 on v0.20 before sending the field: earlier versions ignore it. CloudNativePG manages `pg_stat_statements` across connectable
@@ -2367,7 +2368,40 @@ Keys are engine versions, then extension names; values are SQL versions. An abse
 change `queryStatisticsVersions`. Package images, paths and environment settings are not project inputs.
 A restore takes the options that its source had at `targetTime`, with the same package images, and needs no field for it. It
 answers `409` and creates nothing when they are not known for that time or when the location's database chart cannot start them.
-Jobs of `pg_cron` are paused in the new database until the operator resumes them. `UPGRADE` to a version without these options is `409`.
+Jobs of `pg_cron` are paused in the new database until somebody resumes them (`cronPaused` below). `UPGRADE` to a version without these options is `409`.
+
+<a id="postgresql-startup-options"></a>
+**PostgreSQL startup options.** `SET_POSTGRESQL_OPTIONS` on the project database action route
+(`project:cloud_resource:manage`) changes the options of a running PostgreSQL 18 database. Name only what should change:
+
+```json
+{"action":"SET_POSTGRESQL_OPTIONS","data":{"options":{"queryStatistics":true,"pgaudit":true,"pg_cron":true},"cronDatabase":"app","confirm":true}}
+```
+
+| Field | Meaning |
+|---|---|
+| `options` | `queryStatistics`, `pgaudit`, `postgis` and `pg_cron`, each `true` or `false`. An option that is not named stays as it is. The location must offer pgAudit and the packages (`runtimeOptions`). |
+| `cronDatabase` | The one logical database whose `pg_cron` jobs run, `app` when it is left out. It must exist. |
+| `cronPaused` | `true` stops `pg_cron` from starting jobs, `false` resumes. No restart, no `confirm`. |
+| `jobsReviewed` | Must be `true` to resume. Look at `cron.job` first: a restored database has the jobs of its source. |
+| `confirm` | Must be `true` when the instances restart, which is every change except `cronPaused`. |
+
+All changes of one request take one rolling restart. The answer is `result: "UPDATING"` with `restarts`, or
+`result: "UNCHANGED", restarts: false` when everything is as asked for already. A malformed request, or one without a
+needed `confirm` or `jobsReviewed`, is `400`. `409` changes nothing and says why:
+
+- An option is not offered here, or the database is not on PostgreSQL 18, its standard-trixie image or database chart `0.8.0` (`0.7.5` for query statistics alone).
+- An earlier change is not applied, an instance is not ready, or a backup runs.
+- Backups are off, or none is completed yet for this PostgreSQL version.
+- A logical database, `template1` included, still has the extension of a package that would go, or something depends on query
+  statistics or pgAudit. The answer names them. Moving `pg_cron` to another `cronDatabase` counts as taking it out.
+- The logical databases must be read for this, and the portal cannot reach the database.
+
+Read `data.database.postgresql_options` on the database resource. It has an entry for each option that is on, with `status`:
+`APPLYING`, `APPLIED` (every instance has it), `PAUSED` (`pg_cron` starts no jobs) or `FAILED` (the change was refused, or an
+instance cannot get an image). Packages add `sql_version`, and `pg_cron` adds `database` and `paused`. A package is only
+mounted: enable its extension in a logical database with `ENABLE_EXTENSION`. CloudNativePG creates the extensions of query
+statistics and pgAudit itself.
 
 **PostgreSQL extensions** (API level 5). Use `POST /api/v1/project/{id}/cloud/{resourceId}/action` on a running
 PostgreSQL `DATABASE_CLUSTER`. All three actions require `project:cloud_resource:manage`. Each example is a separate request:
@@ -2392,6 +2426,13 @@ The installed version is SQL catalog state, not a claim that a startup feature i
 explains this distinction for `pg_prewarm`. The per-database action offers `pg_prewarm` installation only for version 1.2 on the known stock PostgreSQL 18.7
 standard-trixie image with all instances ready and an amd64 writer. It does not change automatic startup warming or update
 existing installs. `pgaudit` and `pg_stat_statements` cannot be changed through per-database extension actions.
+`postgis` and `pg_cron` can be enabled only while their option is `available`, and `pg_cron` only in its `cronDatabase`. Other
+spatial extensions of the PostGIS image are not offered. Disabling an extension does not take its package out.
+
+`data.result.options` has the state of each startup option that is on: `applying` until every instance has it, then
+`available`, `paused`, or `unavailable` when the writer does not have the library, SQL version or `pg_cron` database that the
+cluster asks for. It is left out when none is on.
+
 An explicit `database` needs no connection to any other database. Only a list can omit `database`; it defaults to the
 connection database, normally `app`, or `postgres` if that database is gone.
 

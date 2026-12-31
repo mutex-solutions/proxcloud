@@ -319,9 +319,13 @@ func imageWaits(app map[string]any, full bool) bool {
 			}
 		}
 	}
-	failed := slices.Contains([]string{"Failed", "Error"}, digStr(app, "status", "operationState", "phase")) &&
-		reflect.DeepEqual(now, plainJSON(dig(app, "status", "operationState", "syncResult", "source")))
-	return !full || !failed
+	return !full || !syncFailed(app)
+}
+
+// syncFailed reports that ArgoCD tried the database as the Application has it now, and could not.
+func syncFailed(app map[string]any) bool {
+	return slices.Contains([]string{"Failed", "Error"}, digStr(app, "status", "operationState", "phase")) &&
+		reflect.DeepEqual(plainJSON(dig(app, "spec", "source")), plainJSON(dig(app, "status", "operationState", "syncResult", "source")))
 }
 
 // holdForImage is called before a change of app, and what it returns after it: a refusal when the change moves the limit of

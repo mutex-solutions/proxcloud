@@ -77,6 +77,7 @@ type Service struct {
 	serviceID     string
 	finalizeGrace time.Duration
 	textOrder     textOrderCheck
+	optionUse     optionUseCheck
 	rebuilds      *ImageRebuilds
 	actionDB      *pgdoc.DB
 	cleanup       CleanupStore
@@ -100,7 +101,7 @@ func New(cfg Config, serviceID string) (*Service, error) {
 
 // NewWithAPI builds a Service over a fake API (tests).
 func NewWithAPI(api K8sAPI, cfg Config, serviceID string) *Service {
-	return &Service{api: api, cfg: cfg, serviceID: serviceID, finalizeGrace: defaultFinalizeGrace, textOrder: pgTextOrder}
+	return &Service{api: api, cfg: cfg, serviceID: serviceID, finalizeGrace: defaultFinalizeGrace, textOrder: pgTextOrder, optionUse: pgOptionUse}
 }
 
 // Config exposes the provider config (read-only use: engine catalog, chart pin, limits).
@@ -427,7 +428,7 @@ func (s *Service) mariaDBRestoreSettings(ctx context.Context, spec *DatabaseSpec
 	if err != nil {
 		return "", fmt.Errorf("dbaas: read the source database: %w", err)
 	}
-	if !s.ownsMariaDBPluginApp(app, spec.ProjectID, source) {
+	if !s.ownsDatabaseApp(app, spec.ProjectID, source) {
 		return "", conflict("restore: the source database is gone or no longer belongs to this location and project")
 	}
 	values := appValues(app)
@@ -1759,7 +1760,13 @@ func (s *Service) lbHost(ctx context.Context, ns, svcName string) (string, error
 //
 // Every change that restarts a MariaDB comes through here, so the one hold that is for all of them is here
 // (holdForRepair).
+//
+// The startup options of a PostgreSQL database are not changed here: see SetPostgresOptions.
 func (s *Service) PatchDatabaseApp(ctx context.Context, dbID string, mutate func(app map[string]any) error) error {
+	return s.patchDatabaseApp(ctx, dbID, false, mutate)
+}
+
+func (s *Service) patchDatabaseApp(ctx context.Context, dbID string, options bool, mutate func(app map[string]any) error) error {
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, dbID)
 	if err != nil {
 		return err
@@ -1803,7 +1810,9 @@ func (s *Service) PatchDatabaseApp(ctx context.Context, dbID string, mutate func
 		return err
 	}
 	values := appValues(app)
-	if !reflect.DeepEqual(postgresRuntime(values), runtime) {
+	if next := postgresRuntime(values); options {
+		runtime = next
+	} else if !reflect.DeepEqual(next, runtime) {
 		return conflict("This action cannot change query statistics, pgAudit or the PostgreSQL packages of a database")
 	}
 	if !postgresRuntimeFits(runtime, digStr(values, "engineVersion"), digStr(values, "postgresql", "osBase"), chartOf(app)) {

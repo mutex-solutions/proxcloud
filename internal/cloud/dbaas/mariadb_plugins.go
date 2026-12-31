@@ -120,7 +120,7 @@ func (s *Service) SetMariaDBPlugins(ctx context.Context, projectID, dbID string,
 	}
 	defer release()
 	err = s.PatchDatabaseApp(ctx, dbID, func(app map[string]any) error {
-		if !s.ownsMariaDBPluginApp(app, projectID, dbID) {
+		if !s.ownsDatabaseApp(app, projectID, dbID) {
 			return httpx.NotFound("Database not found")
 		}
 		values := appValues(app)
@@ -176,7 +176,7 @@ func (s *Service) SetMariaDBPlugins(ctx context.Context, projectID, dbID string,
 	return err == nil, err
 }
 
-func (s *Service) ownsMariaDBPluginApp(app map[string]any, projectID, dbID string) bool {
+func (s *Service) ownsDatabaseApp(app map[string]any, projectID, dbID string) bool {
 	return projectID != "" && s.serviceID != "" && managedBy(app) && dig(app, "metadata", "deletionTimestamp") == nil &&
 		digStr(app, "metadata", "name") == dbID && digStr(app, "metadata", "labels", LabelProject) == projectID &&
 		digStr(app, "metadata", "labels", LabelService) == s.serviceID && digStr(app, "spec", "destination", "namespace") == NamespaceFor(projectID)

@@ -21,10 +21,13 @@ import (
 // Extensions belong to the logical database, not the Application. An install
 // made through SQL must show up here too, even if its package is now missing.
 type Extensions struct {
-	Database         string      `json:"database"`
-	Databases        []string    `json:"databases"`
-	Extensions       []Extension `json:"extensions"`
-	QueryStatistics  string      `json:"queryStatistics,omitempty"` // available, unavailable, or omitted if not configured
+	Database        string      `json:"database"`
+	Databases       []string    `json:"databases"`
+	Extensions      []Extension `json:"extensions"`
+	QueryStatistics string      `json:"queryStatistics,omitempty"` // available, unavailable, or omitted if not configured
+	// Options are the startup options of the cluster that are switched on, each with its state (optionStates).
+	Options          map[string]string `json:"options,omitempty"`
+	cronDatabase     string
 	prewarmQualified bool
 }
 
@@ -46,9 +49,11 @@ func extensionHold(name string) string {
 	switch name {
 	case "pgaudit":
 		return "Managed by CloudNativePG for the whole cluster. Requires a qualified audit log policy."
-	default:
-		return ""
 	}
+	if strings.HasPrefix(name, "postgis_") || strings.HasPrefix(name, "address_standardizer") {
+		return "Not qualified on this platform. Only PostGIS core is."
+	}
+	return ""
 }
 
 func (result *Extensions) changeHold(e Extension, enable bool) string {
@@ -61,6 +66,9 @@ func (result *Extensions) changeHold(e Extension, enable bool) string {
 	}
 	if enable && e.Name == prewarmName && e.InstalledVersion == "" && e.Unavailable == "" && (!result.prewarmQualified || e.DefaultVersion != prewarmVersion) {
 		return prewarmInstallHold
+	}
+	if enable && e.Unavailable == "" && postgresPackages[e.Name] != "" {
+		return result.packageHold(e.Name)
 	}
 	return e.Unavailable
 }
@@ -84,6 +92,8 @@ type extensionSession struct {
 	key                  string
 	statisticsConfigured bool
 	stockPrewarm         func(context.Context) bool
+	values               map[string]any                        // of the Application
+	optionsApplied       func(context.Context) map[string]bool // optionsApplied, read again at each call
 	refused              struct {
 		Started time.Time `json:"started"`
 		Names   []string  `json:"names"`
@@ -132,6 +142,7 @@ func (session *extensionSession) read(ctx context.Context, conn *pgx.Conn) error
 	}
 	session.result.prewarmQualified = false
 	session.result.QueryStatistics = queryStatisticsOffer(session.statisticsConfigured, session.result.Extensions)
+	session.result.Options, session.result.cronDatabase = session.options(ctx, conn), cronDatabase(session.values)
 	for i, e := range session.result.Extensions {
 		if e.Name == prewarmName && e.InstalledVersion == "" && e.DefaultVersion == prewarmVersion && e.Unavailable == "" &&
 			session.stockPrewarm != nil && session.stockPrewarm(ctx) && prewarmWriterQualified(ctx, conn) {
@@ -140,6 +151,20 @@ func (session *extensionSession) read(ctx context.Context, conn *pgx.Conn) error
 		session.result.Extensions[i].Unavailable = session.result.changeHold(e, e.InstalledVersion == "")
 	}
 	return nil
+}
+
+// options asks the instances and the writer, nil when the cluster has none switched on. Without an answer none is ready.
+func (session *extensionSession) options(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}) map[string]string {
+	if len(optionsOf(session.values)) == 0 {
+		return nil
+	}
+	var writer optionWriter
+	if err := db.QueryRow(ctx, optionWriterSQL).Scan(&writer.Audit, &writer.PostGIS, &writer.Cron, &writer.CronDatabase, &writer.CronRuns); err != nil {
+		writer = optionWriter{}
+	}
+	return optionStates(session.values, session.optionsApplied(ctx), writer, session.result.QueryStatistics, session.result.Extensions)
 }
 
 // Report metadata readiness, not a successful sample: recovery or permissions can still change before the next action.
@@ -206,6 +231,13 @@ func (s *Service) Extensions(ctx context.Context, projectID, dbID, action string
 		}
 		pods, err := s.api.ListPods(ctx, NamespaceFor(projectID), PodSelectorFor(EnginePostgreSQL, dbID))
 		return err == nil && prewarmPodsQualified(app, pods)
+	}, values: appValues(app), optionsApplied: func(ctx context.Context) map[string]bool {
+		cluster, err := s.cnpgCluster(ctx, NamespaceFor(projectID), EnginePostgreSQL, dbID)
+		pods, perr := s.api.ListPods(ctx, NamespaceFor(projectID), PodSelectorFor(EnginePostgreSQL, dbID))
+		if err != nil || perr != nil {
+			return nil
+		}
+		return optionsApplied(app, cluster, pods)
 	}}
 	conn, err := s.extensionConnection(ctx, projectID, dbID, &session, change)
 	if err == nil {
@@ -217,7 +249,7 @@ func (s *Service) Extensions(ctx context.Context, projectID, dbID, action string
 				if rerr := session.read(ctx, conn); rerr != nil {
 					slog.WarnContext(ctx, "dbaas: an extension changed, its list could not be read again", "database", dbID, "error", serverError(rerr))
 					result.Extensions = nil
-					result.QueryStatistics = ""
+					result.QueryStatistics, result.Options = "", nil
 				}
 			}
 		}
@@ -236,9 +268,13 @@ func (s *Service) extensionApp(ctx context.Context, projectID, dbID string) (map
 	if err != nil {
 		return nil, err
 	}
-	ns := NamespaceFor(projectID)
-	if !managedBy(app) || digStr(app, "metadata", "labels", LabelProject) != projectID || digStr(app, "metadata", "labels", LabelService) != s.serviceID ||
-		digStr(app, "metadata", "name") != dbID || digStr(app, "spec", "destination", "namespace") != ns || dig(app, "metadata", "deletionTimestamp") != nil {
+	_, err = s.extensionReady(ctx, app, projectID, dbID)
+	return app, err
+}
+
+// extensionReady refuses while the database of the Application is not the project's or not ready. It returns its Cluster.
+func (s *Service) extensionReady(ctx context.Context, app map[string]any, projectID, dbID string) (map[string]any, error) {
+	if !s.ownsDatabaseApp(app, projectID, dbID) {
 		return nil, httpx.NotFound("Database not found")
 	}
 	if digStr(appValues(app), "engine") != EnginePostgreSQL {
@@ -247,7 +283,7 @@ func (s *Service) extensionApp(ctx context.Context, projectID, dbID string) (map
 	if !changeApplied(app) || digStr(app, "status", "health", "status") != "Healthy" || digStr(app, "status", "sync", "status") == "OutOfSync" {
 		return nil, conflict("Wait until the database is ready, then try again")
 	}
-	cluster, err := s.cnpgCluster(ctx, ns, EnginePostgreSQL, dbID)
+	cluster, err := s.cnpgCluster(ctx, NamespaceFor(projectID), EnginePostgreSQL, dbID)
 	if err != nil {
 		return nil, err
 	}
@@ -261,7 +297,7 @@ func (s *Service) extensionApp(ctx context.Context, projectID, dbID string) (map
 	} else if updating {
 		return nil, conflict("Wait until the system image update has finished, then try again")
 	}
-	return app, nil
+	return cluster, nil
 }
 
 const extensionDatabasesSQL = `SELECT oid, pg_postmaster_start_time(),
@@ -379,6 +415,14 @@ func (session *extensionSession) change(ctx context.Context, conn *pgx.Conn, nam
 			(!session.stockPrewarm(ctx) || !prewarmWriterQualified(ctx, tx)) {
 			return conflict(prewarmInstallHold)
 		}
+		for _, n := range order {
+			if enable && postgresPackages[n] != "" {
+				session.result.Options = session.options(ctx, tx)
+				if reason := session.result.packageHold(n); reason != "" {
+					return conflict(printable(n) + ": " + reason)
+				}
+			}
+		}
 		// The image check clears the search path. Restore the PostgreSQL
 		// default only for DDL, never for reading the catalog.
 		if _, err := tx.Exec(ctx, `SET LOCAL search_path = "$user", public`); err != nil {
@@ -389,7 +433,9 @@ func (session *extensionSession) change(ctx context.Context, conn *pgx.Conn, nam
 			stmt := "DROP EXTENSION " + id + " RESTRICT"
 			if enable {
 				stmt = "CREATE EXTENSION IF NOT EXISTS " + id
-				if n == prewarmName && session.result.prewarmQualified {
+				if version := postgresPackages[n]; version != "" {
+					stmt += " VERSION '" + version + "'"
+				} else if n == prewarmName && session.result.prewarmQualified {
 					stmt += " VERSION '" + prewarmVersion + "'"
 				} else if n == prewarmName {
 					// An already installed native extension was listed outside the
