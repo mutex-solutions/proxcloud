@@ -1059,7 +1059,7 @@ func TestVMInventoryApplianceRowNeverHoldsTheBalancersAddress(t *testing.T) {
 			if err != nil || len(page) != 1 {
 				t.Fatalf("page: %v %v", page, err)
 			}
-			if got := fmt.Sprint(s.ServerAddresses(ctx, page[0])); strings.Contains(got, vip) || !strings.Contains(got, own) {
+			if got := fmt.Sprint(s.ReadServerData(ctx, page[0])); strings.Contains(got, vip) || !strings.Contains(got, own) {
 				t.Fatalf("refresh addresses %s", got)
 			}
 		})
