@@ -36,13 +36,7 @@ func (h *Handler) auditMiddleware(next http.Handler) http.Handler {
 		if cap.status < 200 || cap.status >= 300 || holder.Skipped() {
 			return // failures / 501 / 4xx → not audited (only SUCCESS is logged here); nor a repeat that wrote nothing (audit.NoEvent)
 		}
-		// Actor: the OIDC subject, else the SigV4 key id (MCP api-key principals have no Sub —
-		// without this their mutations would audit with an empty actor).
-		actor := rc.Sub
-		if actor == "" {
-			actor = rc.SigV4KeyID
-		}
-		ev := audit.AdminEvent(actor, actor)
+		ev := operatorEvent(rc)
 		ev.EventContext = audit.ContextPlatform
 		ev.Action = methodToAction(r.Method)
 		ev.ResourceType = pathResourceType(r.URL.Path)
@@ -58,6 +52,21 @@ func (h *Handler) auditMiddleware(next http.Handler) http.Handler {
 		}
 		h.audit.LogEvent(ev)
 	})
+}
+
+// operatorEvent is an ADMIN_AREA event of the caller with the role that let them in. Actor: the OIDC subject, else the SigV4
+// key id (MCP api-key principals have no Sub: without this their mutations would audit with an empty actor).
+func operatorEvent(rc *httpx.RequestContext) audit.AuditEvent {
+	if rc == nil {
+		return audit.AdminEvent("", "")
+	}
+	actor := rc.Sub
+	if actor == "" {
+		actor = rc.SigV4KeyID
+	}
+	ev := audit.AdminEvent(actor, actor)
+	ev.Actor.Role = rc.OperatorRole
+	return ev
 }
 
 func isMutation(m string) bool {

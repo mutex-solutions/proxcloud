@@ -36,8 +36,7 @@ func (h *Handler) dnsCredentialGate(w http.ResponseWriter, r *http.Request, _ bo
 }
 
 func dnsCheckEvent(r *http.Request, c *dnsnames.Credential, check *dnsnames.CheckResult) audit.AuditEvent {
-	actor := adminActor(r)
-	ev := audit.AdminEvent(actor, actor)
+	ev := operatorEvent(httpx.RC(r.Context()))
 	ev.EventContext, ev.Action = audit.ContextPlatform, "CHECK"
 	ev.ResourceType, ev.ResourceID, ev.ResourceDisplayName = "DNS_CREDENTIAL", c.ID, c.Name
 	ev.ResourceMetadata = map[string]any{"zone": check.Zone, "record": check.Record}

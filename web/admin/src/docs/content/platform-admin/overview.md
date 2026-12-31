@@ -82,7 +82,27 @@ A customer whose key leaked can have the portal revoke a certificate it got, on 
 - **System → Instances** — the flavor tiers customers pick from.
 - **System → Custom menu** — extra entries in the customer navigation.
 - **System → Message templates** — the emails ProxCloud sends.
-- **System → Admin permissions** and **System → API keys** — admin access control and the signed Admin API. An action your operator role does not allow is refused with the missing permission, your role and who can change it. Customers read the same about their projects and organizations. "Your access could not be checked right now" is no refusal: the operator list could not be read, and your role is as it was.
+- **System → Admin permissions** — who may do what in this console: the operators with their roles, and custom roles. See [Operator roles](#operator-roles).
+- **System → API keys** — keys for the signed Admin API. A key may do everything, so only an operator who holds every permission can create one.
+
+### Operator roles
+
+Everybody with an account in the operator sign-in server can sign in to this console. **System → Admin permissions → Operators** says what they may do there. An account that is not in the list holds every permission, so give a new colleague their role before you make their account.
+
+| Role | What it may do |
+|---|---|
+| Super admin | Everything |
+| Admin | Everything but changing the platform configuration, instance metadata, operator roles and organization SSO, and creating API keys |
+| Support | Read most areas, and reset a customer's sign-in |
+| Billing admin | Prices, bills, payments, credits and taxes, and read users and organizations |
+| Viewer | Read most areas, change nothing |
+| Your own | The permissions you pick on the tab **Roles** |
+
+**Give a role** takes the e-mail address or the ID of the account in the sign-in server. Nobody changes their own role, or gives, changes or revokes one that holds more than their own. A change applies from the person's next request.
+
+**Revoke access** leaves the person in the list with no access. When somebody leaves, also disable their account in the sign-in server and delete the API keys they had. If nobody is left who can manage roles, make a new account in the sign-in server, with an address that is not in the list, and sign in with it: it holds every permission. [All rules](https://github.com/mutex-solutions/proxcloud/blob/main/docs/auth.md#operator-roles).
+
+An action your operator role does not allow is refused with the missing permission, your role and who can change it. Customers read the same about their projects and organizations. "Your access could not be checked right now" is no refusal: the operator list could not be read, and your role is as it was.
 
 ### If the console asks whether this is your account
 

@@ -59,6 +59,7 @@ import {
   promotionCodes,
   availablePermissions,
   adminRoles,
+  operators,
   hmacKeys,
 } from "./fixtures/system"
 import { auditEvents } from "./fixtures/audit"
@@ -128,6 +129,7 @@ export const db = {
   promotionCodes: structuredClone(promotionCodes) as Doc[],
   availablePermissions: structuredClone(availablePermissions) as Doc[],
   adminRoles: structuredClone(adminRoles) as Doc[],
+  operators: structuredClone(operators) as Doc[],
   hmacKeys: structuredClone(hmacKeys) as Doc[],
 
   // audit + dashboard

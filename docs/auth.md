@@ -85,6 +85,51 @@ Admin API's `POST /admin-api/v1/users` does the same without a `sub` (the tempor
 response; no service account = 400), and with a `sub` stays a pre-create for integrators who manage the
 IdP themselves. Its delete also removes the Keycloak account.
 
+## Operator roles
+
+Everybody who signs in to the operator realm (`auth.admin`) through its client is an operator. What they may do is decided
+on every request by their row in the list of operators (`adminPermission`), which the console shows under
+**System → Admin permissions**:
+
+| The account | What it may do |
+|---|---|
+| has no row | Everything (`SUPER_ADMIN`). A new installation starts this way, so its first operator can set it up. |
+| has a row | What the role of the row holds. |
+| has a row with the role `REVOKED`, or with a custom role that no longer exists | Nothing: every operator route answers `403`. |
+| has a row that cannot be read now | Nothing for the moment: `503`, "Your access could not be checked right now". |
+
+The built-in roles are `SUPER_ADMIN`, `ADMIN`, `SUPPORT`, `BILLING_ADMIN` and `VIEWER` (`rolePermissions`,
+`internal/platform/admin/admin.go`). A custom role is a named list of permission patterns such as `admin:tax:*`. Every
+route below `/api/v1/admin` asks for one of these permissions, and so do the operator tools of `/mcp` and the job
+triggers, which end at the same routes. `GET /api/v1/admin/me` answers the caller's role and permissions, and the audit log
+keeps the role with the actor of each change.
+
+**Give a role.** Name the person by the e-mail address or the ID of their account in the operator realm. The account does
+not have to exist yet. An address is matched when they sign in, and from then on the row belongs to that account, also
+after its address changes. If people can change their own address in the realm, use the account ID.
+
+**Limits.** An operator gives, changes and revokes only roles that hold no more than their own, and never their own row.
+An account without a row holds everything, so only an operator who holds everything can put it in the list. The same goes
+for a new Admin API key, because a key may do everything.
+
+**Revoke, and remove somebody for good.** A revoke keeps the row and sets its role to `REVOKED`. It is not deleted, because
+the account would then count as one without a row. A revoke does not touch the account itself or the Admin API keys the
+person knows. When somebody leaves:
+
+1. Disable or delete their account in the operator realm of the sign-in server.
+2. Revoke their role in the console. The row then also covers a new account with the same address.
+3. Delete the API keys they had, under **System → API keys**.
+
+Whoever can make accounts in the operator realm can make an operator with every permission. Keep that right in the sign-in
+server to the people who may have it, and give a new colleague their role before you make their account.
+
+**Get back in.** If nobody is left who may manage operator roles, make a new account in the operator realm, with an address
+that is not in the list, and sign in to the console with it. It has no row, so it holds everything and can correct the list.
+Then give it a role, or delete it in the sign-in server.
+
+With no operator issuer (`auth.admin.oauth2.issuer-uri` is empty) there is no operator realm: only an account with a row is
+an operator.
+
 ## Credential schemes
 
 ```mermaid
@@ -675,7 +720,8 @@ vary by auth), but no credential is required.
 | `/e2b/` | E2B-compatible sandbox API (a project's `e2b_` sandbox API key is the auth, see below) |
 
 `/api/v1/admin/job/` is **not** public: it needs an admin credential (a SigV4 hmac
-key or a bearer from the admin / admin-api realm); a client-realm bearer gets `403`.
+key or a bearer from the admin / admin-api realm); a client-realm bearer gets `403`, and so
+does an operator whose [role](#operator-roles) does not hold the permission of the job.
 
 CORS preflight (`OPTIONS`) is answered `204` **before** enforcement, so it never
 `401`s (`internal/server/server.go`, `corsMiddleware`).
@@ -695,7 +741,8 @@ full by the read endpoints.
 Create a key three ways:
 
 - **Admin console** → System → API keys, which calls `POST /api/v1/admin/hmac-keys`
-  (permission `admin:hmac_key:manage`). See `internal/platform/admin/hmackey.go`.
+  (permission `admin:hmac_key:manage`, and only for an operator who holds every permission,
+  see [Operator roles](#operator-roles)). See `internal/platform/admin/hmackey.go`.
 - **Operator management port** → `POST :8081/debug/gen-hmac-key?description=...`
   (only registered when job debug triggers are enabled). See `cmd/api/main.go`.
 - **Shell in the API pod** → `proxcloud-api admin-key create -description <text>` prints

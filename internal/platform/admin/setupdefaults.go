@@ -538,10 +538,10 @@ type setupDefaultsReq struct {
 // setupDefaultsApply handles POST /admin/setup/defaults.
 func (h *Handler) setupDefaultsApply(w http.ResponseWriter, r *http.Request) {
 	// An admin first, whatever the body says; the permissions of the chosen items after it is read.
-	if _, _, ok, err := h.adminContext(r); httpx.WriteError(w, err) {
+	if role, _, ok, err := h.adminContext(r); httpx.WriteError(w, err) {
 		return
 	} else if !ok {
-		httpx.WriteError(w, refused("You do not have the required permission: ", "", externalServiceManagePerm))
+		httpx.WriteError(w, refused("You do not have the required permission: ", role, externalServiceManagePerm))
 		return
 	}
 	var req setupDefaultsReq

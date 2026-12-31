@@ -2085,6 +2085,8 @@ func run() error {
 			c, err := cloudRepo.FindByServiceIDAndExternalID(ctx, svcID, extID)
 			return c != nil, err
 		},
+	}, func(w http.ResponseWriter, r *http.Request, key string) bool {
+		return adminAPIH.Machine(httpx.RC(r.Context())) || adminH.Require(w, r, key)
 	})
 
 	appSrv := &http.Server{

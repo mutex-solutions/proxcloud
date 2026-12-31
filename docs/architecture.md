@@ -194,7 +194,7 @@ flowchart LR
 
 | Surface | Prefix | Auth scheme | Purpose |
 |---|---|---|---|
-| Client + operator API | `/api/v1/*` | OIDC bearer (client & admin realms), or a customer's `pk.sk` personal access token | The whole product: account, org, project, billing, cloud, admin. Admin endpoints live under `/api/v1/admin/**` and are gated by an `adminPermission` record, not a separate realm. |
+| Client + operator API | `/api/v1/*` | OIDC bearer (client & admin realms), or a customer's `pk.sk` personal access token | The whole product: account, org, project, billing, cloud, admin. Admin endpoints live under `/api/v1/admin/**` and need a token of the operator realm (or an Admin API key) and the permission of the caller's [operator role](auth.md#operator-roles). |
 | Public Admin API | `/admin-api/v1/*` | AWS SigV4 (hmac keys) **or** dedicated admin-api OIDC realm | Machine-to-machine integration surface with snake_case envelopes and keyset pagination. |
 | MCP | `/mcp` | Dual scheme: realm JWT **or** `Bearer pk.sk` key (a customer's personal access token → client tools, an admin hmac key → admin tools) | Model Context Protocol endpoint; tool calls dispatch back through the app router in-process. |
 | E2B-compatible sandboxes | `/e2b/*` | A project's `e2b_` sandbox API key (`X-API-Key` or bearer) | The E2B SDK's API over the platform's sandboxes ([e2b-compat.md](e2b-compat.md)). |
@@ -431,7 +431,7 @@ flowchart TB
 |---|---|
 | `platformconfig` | The single per-deployment platform config doc (branding, date format, regions, project quota, login config) the UI bootstraps from. |
 | `feature` | Feature-flag reads: the available feature set and per-feature enabled checks. |
-| `admin` | The `/api/v1/admin/**` surface + admin authorization kernel: a caller is admin iff their `sub` has an `adminPermission` record whose role resolves to a permission set. |
+| `admin` | The `/api/v1/admin/**` surface + admin authorization kernel: a caller is an operator by the operator realm, and the role in their `adminPermission` row resolves to a permission set (no row: every permission). |
 | `adminapi` | The public `/admin-api/v1` machine-to-machine API (SigV4 or admin-api realm), snake_case envelopes, keyset pagination. |
 | `mcp` | The Model Context Protocol endpoint with a client toolset and an admin toolset; tools dispatch in-process through the app router. |
 | `audit` | The audit pipeline: the `auditEvent` domain, an async writer, and cursor-paginated queries; events are emitted by handlers after a successful mutation. |
@@ -443,7 +443,7 @@ flowchart TB
 | `crm` | CRM-sync integration point (contacts/segments/user sync) with a stub provider until a CRM is connected. |
 | `scheduler` | The cron engine (seconds-enabled cron) wrapping each job in a cross-fleet lock. |
 | `lock` | The `shedLock`-backed distributed lock so a scheduled job runs once across the pod fleet. |
-| `job` | The operator job-trigger endpoints under `/api/v1/admin/job/*` (admin credential required: an hmac key or an admin-realm bearer; runs the in-process job, else returns 202). |
+| `job` | The operator job-trigger endpoints under `/api/v1/admin/job/*` (admin credential required: an hmac key or an admin-realm bearer whose operator role holds the job's permission; runs the in-process job, else returns 202). |
 | `paging` | Keyset pagination helpers shared by the list endpoints. |
 | `internal/sandboxproxy` | sandbox-proxy's routing of `https://<port>-<sandboxId>.<domain>`, the wake call and the certificate sync (`cmd/sandbox-proxy`). |
 
@@ -523,7 +523,7 @@ validates the bearer JWT against each realm's verifier and populates a
 `/admin-api/v1` surface additionally accepts **AWS SigV4** signatures verified
 against `hmac_keys` (`pkg/auth/sigv4.go`). Authorization is layered on top: the
 `rbac` kernel resolves role→permission sets for org/project actions, and admin
-access hinges on an `adminPermission` record for the caller's `sub`. Full detail
+access on the operator realm and the role in the caller's `adminPermission` row. Full detail
 in **[auth.md](auth.md)**.
 
 ### Configuration (`internal/config`)

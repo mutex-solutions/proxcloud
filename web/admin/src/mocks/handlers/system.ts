@@ -768,6 +768,31 @@ on("DELETE /admin/admin-roles/:id", ({ params }) => {
   return { data: { ok: true } }
 })
 
+// Who holds which role. The API's rules on one's own row and on roles above one's own are not mocked.
+on("GET /admin/admin-permissions", () => ({ data: db.operators }))
+
+on("POST /admin/admin-permissions", ({ opts }) => {
+  const { sub, role } = (opts.body ?? {}) as Doc
+  if (db.operators.some((o) => o.id === sub)) return { data: setOperatorRole(sub, role) }
+  const row = { id: sub, email: sub, role, pending: true }
+  db.operators = [...db.operators, row]
+  return { data: row }
+})
+
+on("PUT /admin/admin-permissions/:id", ({ params, opts }) => ({ data: setOperatorRole(params.id, ((opts.body ?? {}) as Doc).role) }))
+
+on("DELETE /admin/admin-permissions/:id", ({ params }) => {
+  setOperatorRole(params.id, "REVOKED")
+  return { data: "Successful operation" }
+})
+
+// A new object, so that the refetched list differs from the one on the page.
+function setOperatorRole(id: string, role: string): Doc {
+  const row = { ...(db.operators.find((o) => o.id === id) ?? notFound("Operator")), role }
+  db.operators = db.operators.map((o) => (o.id === id ? row : o))
+  return row
+}
+
 // ─── HMAC (SigV4) API keys ────────────────────────────────────────────────────
 
 on("GET /admin/hmac-keys", () => ({ data: db.hmacKeys }))

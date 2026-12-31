@@ -44,7 +44,7 @@ These hold across the schema; individual tables note only their departures.
   directly; cross-table references (`organizationId`, `billingProfileId`,
   `projectId`, `serviceId`, …) store that same hex string inside `doc`.
 - **A few tables key on a meaningful string id** instead of a generated one:
-  `adminPermission.id` is the user's `sub` (or email while pending),
+  `adminPermission.id` is the e-mail address or account ID an operator role was given to,
   `hmac_keys.id` is the `pk…` access-key id, `shedLock.id` is the lock name,
   `cloudDownload.id` is the **hash** of the download token, and some `pricePlan`
   ids are config slugs.
@@ -790,7 +790,7 @@ The audit log; written asynchronously after a successful mutation, and after a c
 | `action` | string | `CREATE` / `UPDATE` / `DELETE` / … |
 | `resourceType`, `resourceId`, `resourceDisplayName` | string | affected resource |
 | `changes` | array | `{field, oldValue, newValue}` diffs |
-| `actor` | object | `{type, id, displayName, ipAddress, userAgent}` |
+| `actor` | object | `{type, id, displayName, role, ipAddress, userAgent}`; `role` is the operator role an operator acted with, returned by the operator's audit routes alone |
 | `organizationId`, `projectId` | string FK | scope |
 | `outcome`, `errorMessage` | string | `SUCCESS` / `FAILURE`; for a failed create `errorMessage` is what the caller was answered |
 | `internalReason` | string | why a `FAILURE` happened, in the backend's own words (addresses, paths). Returned by the operator's audit routes alone: the organization and account readers never get it (`audit.Filter.Operator`) |
@@ -808,14 +808,16 @@ A provisioning/purchase order (paid via deposit or collect).
 | `status` | string | `CREATED` / `PAID` |
 
 ### `adminPermission`
-Grants operator (admin-console) access; the `id` is the user's `sub`.
+The role of an operator ([auth.md](auth.md#operator-roles)). An account of the operator realm without a row holds every
+permission, so a revoke keeps the row.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `_id` | string | the user `sub` (or email while pending) — the `id` column |
+| `_id` | string | what the role was given to: an e-mail address in lower case, or an account ID — the `id` column |
 | `email` | string | |
-| `role` | string FK → `adminRole.name` | granted admin role (or built-in) |
-| `pending` | bool | true until the invited email resolves to a `sub` |
+| `role` | string FK → `adminRole.name` | a built-in or custom role; `REVOKED` gives nothing |
+| `pending` | bool | true until the person signs in for the first time |
+| `operatorSubs` | array | IDs of the operator-realm accounts that signed in under this row |
 
 ---
 

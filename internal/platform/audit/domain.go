@@ -59,8 +59,10 @@ type AuditActor struct {
 	Type        string `json:"type,omitempty"`
 	ID          string `json:"id,omitempty"`
 	DisplayName string `json:"displayName,omitempty"`
-	IPAddress   string `json:"ipAddress,omitempty"`
-	UserAgent   string `json:"userAgent,omitempty"`
+	// Role is the operator role an ADMIN acted with. A query returns it to an operator's filter alone.
+	Role      string `json:"role,omitempty"`
+	IPAddress string `json:"ipAddress,omitempty"`
+	UserAgent string `json:"userAgent,omitempty"`
 }
 
 // PropertyChange is one diff entry in changes.

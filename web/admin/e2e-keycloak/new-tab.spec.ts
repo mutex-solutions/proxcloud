@@ -87,7 +87,7 @@ test("two tabs opened at once both sign in by themselves", async ({ context, bas
   const [keys, roles] = await Promise.all([context.newPage(), context.newPage()])
   await Promise.all([keys.goto("/system/hmac-keys"), roles.goto("/system/roles")])
   await expect(keys.getByRole("heading", { name: "API keys" })).toBeVisible({ timeout: 10_000 })
-  await expect(roles.getByRole("heading", { name: "Admin roles" })).toBeVisible({ timeout: 10_000 })
+  await expect(roles.getByRole("heading", { name: "Admin permissions" })).toBeVisible({ timeout: 10_000 })
 })
 
 test("a sign-in started on a page of the console ends on that page", async ({ context, baseURL }) => {
@@ -97,7 +97,7 @@ test("a sign-in started on a page of the console ends on that page", async ({ co
   await page.getByRole("button", { name: "Sign in" }).click()
   await enterPassword(page)
   await expect(page).toHaveURL(`${baseURL}/system/roles?from=bookmark#grants`)
-  await expect(page.getByRole("heading", { name: "Admin roles" })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Admin permissions" })).toBeVisible()
 })
 
 test("without a Keycloak session a page of the console shows the login page, once", async ({ context, baseURL }) => {

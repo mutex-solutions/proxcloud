@@ -43,7 +43,7 @@ func (h *Handler) platformVaultContinue(w http.ResponseWriter, r *http.Request) 
 	id := chi.URLParam(r, "id")
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
-	ev := audit.AdminEvent(rc.Sub, rc.Sub)
+	ev := operatorEvent(rc)
 	ev.Action, ev.EventContext, ev.ResourceType, ev.ResourceID = "VAULT_CONTINUE_INSTALL", audit.ContextPlatform, "PLATFORM_VAULT", id
 	ev.ResourceMetadata = map[string]any{"attemptId": pgdoc.NewID()}
 	continueVault(ctx, w, func(ctx context.Context, outcome, phase string) error {

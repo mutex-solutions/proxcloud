@@ -559,8 +559,7 @@ func (h *Handler) projectUpdate(w http.ResponseWriter, r *http.Request) {
 			if err := project.MoveVaultOwner(ctx, h.repo.db, id, existingOrg, req.OrganizationId); err != nil {
 				return err
 			}
-			actor := adminActor(r)
-			return project.DisableServiceAccounts(ctx, h.repo.db, id, existingOrg, audit.AdminEvent(actor, actor))
+			return project.DisableServiceAccounts(ctx, h.repo.db, id, existingOrg, operatorEvent(httpx.RC(ctx)))
 		}
 		return err
 	}

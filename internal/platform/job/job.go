@@ -1,5 +1,6 @@
 // Package job serves /api/v1/admin/job/* — the operator job triggers. The path needs an admin
-// credential (a SigV4 hmac key or an admin/admin-api realm bearer, see pkg/auth). Each endpoint
+// credential (a SigV4 hmac key or an admin/admin-api realm bearer, see pkg/auth), and each trigger
+// the operator permission of what its job does (Handler.require). Each endpoint
 // with an in-process job runs it directly; the gated / per-id-rabbit / not-wired ones return 202
 // Accepted (they are fanned out to RabbitMQ consumers we don't run here).
 package job
@@ -27,39 +28,62 @@ type Runners struct {
 	CloudResourceExists func(ctx context.Context, serviceID, externalID string) (bool, error)
 }
 
-type Handler struct{ r Runners }
+type Handler struct {
+	r       Runners
+	require func(w http.ResponseWriter, r *http.Request, key string) bool
+}
 
-func NewHandler(r Runners) *Handler { return &Handler{r: r} }
+// NewHandler builds the handler. require is the permission gate: it writes the refusal and answers false.
+func NewHandler(r Runners, require func(w http.ResponseWriter, r *http.Request, key string) bool) *Handler {
+	return &Handler{r: r, require: require}
+}
+
+const (
+	serviceManage     = "admin:service:manage"
+	billManage        = "admin:bill:manage"
+	transactionManage = "admin:transaction:manage"
+	savingsManage     = "admin:savings_plan:manage"
+	userUpdate        = "admin:user:update"
+)
 
 func (h *Handler) Routes(router chi.Router) {
+	post := func(path, permission string, serve http.HandlerFunc) { router.Post(path, h.gated(permission, serve)) }
 	// Ported, real runners.
-	router.Post("/admin/job/billing/rate", h.charge)
-	router.Post("/admin/job/usage/metrics", h.run(h.r.Metrics))
-	router.Post("/admin/job/external-service/sync", h.servicesSync)
-	router.Post("/admin/job/collect", h.run(h.r.Collect))
-	router.Post("/admin/job/savings-contracts/expiry-check", h.run(h.r.SavingsExpire))
+	post("/admin/job/billing/rate", billManage, h.charge)
+	post("/admin/job/usage/metrics", serviceManage, h.run(h.r.Metrics))
+	post("/admin/job/external-service/sync", serviceManage, h.servicesSync)
+	post("/admin/job/collect", transactionManage, h.run(h.r.Collect))
+	post("/admin/job/savings-contracts/expiry-check", savingsManage, h.run(h.r.SavingsExpire))
 	// Savings expiry reminders: reminder-check SCHEDULES,
 	// notifications/reminder DISPATCHES. Nil runners degrade to 202.
-	router.Post("/admin/job/savings-contracts/reminder-check", h.run(h.r.ReminderSchedule))
-	router.Post("/admin/job/notifications/reminder", h.run(h.r.ReminderDispatch))
-	router.Post("/admin/job/transactions/sync", h.run(h.r.TransactionScan))
-	router.Get("/admin/job/cloud-resource", h.cloudResource)
+	post("/admin/job/savings-contracts/reminder-check", savingsManage, h.run(h.r.ReminderSchedule))
+	post("/admin/job/notifications/reminder", savingsManage, h.run(h.r.ReminderDispatch))
+	post("/admin/job/transactions/sync", transactionManage, h.run(h.r.TransactionScan))
+	router.Get("/admin/job/cloud-resource", h.gated("admin:cloud_resource:read", h.cloudResource))
 	// Gated / per-id rabbit fan-out / not-wired subsystems → 202 Accepted (no-op). These are
 	// published to RabbitMQ consumers (send-bill, per-id collect, contacts/segments=CRM,
 	// kubernetes sync, reminders=notification, bills-recover) which the single-pod build
 	// does not run; the trigger still acknowledges.
-	for _, p := range []string{
-		"/admin/job/billing/bills-recover",
-		"/admin/job/send-bill",
-		"/admin/job/send-bill/{id}",
-		"/admin/job/collect/{id}",
-		"/admin/job/external-service/sync/{type}",
-		"/admin/job/user/sync",
-		"/admin/job/user/contacts/sync",
-		"/admin/job/user/segments/sync",
-		"/admin/job/kubernetes/cluster/sync",
+	for p, permission := range map[string]string{
+		"/admin/job/billing/bills-recover":        billManage,
+		"/admin/job/send-bill":                    billManage,
+		"/admin/job/send-bill/{id}":               billManage,
+		"/admin/job/collect/{id}":                 transactionManage,
+		"/admin/job/external-service/sync/{type}": serviceManage,
+		"/admin/job/user/sync":                    userUpdate,
+		"/admin/job/user/contacts/sync":           userUpdate,
+		"/admin/job/user/segments/sync":           userUpdate,
+		"/admin/job/kubernetes/cluster/sync":      serviceManage,
 	} {
-		router.Post(p, h.accepted)
+		post(p, permission, h.accepted)
+	}
+}
+
+func (h *Handler) gated(permission string, serve http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if h.require(w, r, permission) {
+			serve(w, r)
+		}
 	}
 }
 

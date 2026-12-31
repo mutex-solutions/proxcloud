@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,6 +30,9 @@ import (
 const adminRoleManagePerm = "admin:role:manage"
 
 const adminRoleCollection = "adminRole"
+
+// roleHoldsMore begins the 403 of withinOwn for a role.
+const roleHoldsMore = "The role holds a permission that your own role does not: "
 
 // adminRoleNamePattern is the allowed role-name pattern: "^[A-Z][A-Z0-9_]*$".
 var adminRoleNamePattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
@@ -92,6 +96,9 @@ func (h *Handler) createAdminRole(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
+	if httpx.WriteError(w, h.withinOwn(r, roleHoldsMore, req.Permissions...)) {
+		return
+	}
 	// Reject when a role with this name already exists.
 	existing, err := h.repo.FindOneBy(r.Context(), adminRoleCollection, pgdoc.M{"name": normalizedName})
 	if httpx.WriteError(w, err) {
@@ -130,15 +137,20 @@ func (h *Handler) updateAdminRole(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.NotFound("Admin role not found"))
 		return
 	}
+	held := stringSlice(existing["permissions"])
 	if req.Permissions != nil {
 		if err := validateAdminRolePermissions(*req.Permissions); err != nil {
 			httpx.WriteError(w, err)
 			return
 		}
+		held = slices.Concat(held, *req.Permissions)
 		existing["permissions"] = *req.Permissions
 	}
 	if req.Description != nil {
 		existing["description"] = *req.Description
+	}
+	if httpx.WriteError(w, h.withinOwn(r, roleHoldsMore, held...)) {
+		return
 	}
 	existing["updatedAt"] = time.Now()
 	if err := h.repo.ReplaceDoc(r.Context(), adminRoleCollection, roleID, existing); httpx.WriteError(w, err) {
@@ -161,6 +173,9 @@ func (h *Handler) deleteAdminRole(w http.ResponseWriter, r *http.Request) {
 	}
 	if existing == nil {
 		httpx.WriteError(w, httpx.NotFound("Admin role not found"))
+		return
+	}
+	if httpx.WriteError(w, h.withinOwn(r, roleHoldsMore, stringSlice(existing["permissions"])...)) {
 		return
 	}
 	name, _ := existing["name"].(string)
@@ -208,7 +223,7 @@ func validateAdminRolePermissions(permissions []string) *httpx.HTTPError {
 // isBuiltInAdminRole reports whether the role is one of the built-in roles.
 func isBuiltInAdminRole(role string) bool {
 	switch role {
-	case "SUPER_ADMIN", "ADMIN", "SUPPORT", "BILLING_ADMIN", "VIEWER":
+	case "SUPER_ADMIN", "ADMIN", "SUPPORT", "BILLING_ADMIN", "VIEWER", revokedRole:
 		return true
 	default:
 		return false

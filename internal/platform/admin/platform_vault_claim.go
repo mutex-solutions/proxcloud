@@ -85,7 +85,7 @@ func (h *Handler) platformVaultPrepareClaim(w http.ResponseWriter, r *http.Reque
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
-	ev := audit.AdminEvent(rc.Sub, rc.Sub)
+	ev := operatorEvent(rc)
 	ev.Action, ev.EventContext, ev.ResourceType, ev.ResourceID = "VAULT_PREPARE_RAFT_CLAIM", audit.ContextPlatform, "PLATFORM_VAULT", id
 	ev.ResourceMetadata = map[string]any{"attemptId": pgdoc.NewID()}
 	log := func(ctx context.Context, outcome string) error { ev.Outcome = outcome; return h.audit.Log(ctx, ev) }

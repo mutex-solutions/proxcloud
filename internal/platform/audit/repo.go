@@ -35,7 +35,7 @@ type Filter struct {
 	From             *time.Time
 	To               *time.Time
 	Search           string
-	// Operator keeps AuditEvent.InternalReason in the answer. Not a criterion: the organization and account readers
+	// Operator keeps AuditEvent.InternalReason and AuditActor.Role in the answer. Not a criterion: the organization and account readers
 	// leave it false, so a reader added later does not show a tenant a backend's error.
 	Operator bool
 }
@@ -47,6 +47,9 @@ func (f Filter) redact(docs []AuditEvent) {
 	}
 	for i := range docs {
 		docs[i].InternalReason = ""
+		if docs[i].Actor != nil {
+			docs[i].Actor.Role = ""
+		}
 	}
 }
 

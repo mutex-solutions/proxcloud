@@ -360,23 +360,24 @@ Each is `POST /debug/<name>` and returns a small JSON result:
 
 `internal/platform/job` also exposes `/api/v1/admin/job/*` on the app port,
 reusing the **same** in-process job objects. It needs an admin credential (a SigV4
-hmac key or an admin / admin-api realm bearer, see [auth.md](auth.md)) and works
+hmac key or an admin / admin-api realm bearer, see [auth.md](auth.md)); an operator's
+[role](auth.md#operator-roles) must hold the permission in the table. It works
 whatever the scheduler and debug trigger settings are. This is the supported way to
 run a job on demand on a production install. Each `POST` runs the same function as
 the trigger it replaces and returns `202` when it returned without error (for
 `billing/rate` on the native provider that means the durable charge work was
 accepted, as with `run-charge`), `500` with the error otherwise:
 
-| Endpoint | Debug trigger it replaces |
-|---|---|
-| `/api/v1/admin/job/billing/rate?timeUnit=minute\|hour\|month` | `run-charge` (`timeUnit` is required here) |
-| `/api/v1/admin/job/usage/metrics` | `run-metrics` |
-| `/api/v1/admin/job/external-service/sync` | `run-sync` |
-| `/api/v1/admin/job/collect` | `run-collect` |
-| `/api/v1/admin/job/savings-contracts/expiry-check` | `run-savings-expire` |
-| `/api/v1/admin/job/savings-contracts/reminder-check` | `run-expiry-reminders` |
-| `/api/v1/admin/job/notifications/reminder` | `run-reminders` |
-| `/api/v1/admin/job/transactions/sync` | `run-txn-scan` |
+| Endpoint | Debug trigger it replaces | Operator permission |
+|---|---|---|
+| `/api/v1/admin/job/billing/rate?timeUnit=minute\|hour\|month` | `run-charge` (`timeUnit` is required here) | `admin:bill:manage` |
+| `/api/v1/admin/job/usage/metrics` | `run-metrics` | `admin:service:manage` |
+| `/api/v1/admin/job/external-service/sync` | `run-sync` | `admin:service:manage` |
+| `/api/v1/admin/job/collect` | `run-collect` | `admin:transaction:manage` |
+| `/api/v1/admin/job/savings-contracts/expiry-check` | `run-savings-expire` | `admin:savings_plan:manage` |
+| `/api/v1/admin/job/savings-contracts/reminder-check` | `run-expiry-reminders` | `admin:savings_plan:manage` |
+| `/api/v1/admin/job/notifications/reminder` | `run-reminders` | `admin:savings_plan:manage` |
+| `/api/v1/admin/job/transactions/sync` | `run-txn-scan` | `admin:transaction:manage` |
 
 `GET /api/v1/admin/durable-jobs` (`admin:bill:read`) returns the same history as
 `jobs-status` ([durable-jobs.md](durable-jobs.md)). The other triggers

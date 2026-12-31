@@ -111,7 +111,9 @@ func (h *Handler) routeHmacKey(r chi.Router) {
 // only reachable via the operator shell command / mgmt gen-hmac-key). Returns the secret ONCE —
 // it is stored encrypted and never re-served in full by the list/get reads. Body {description?}.
 func (h *Handler) hmacKeyGenerate(w http.ResponseWriter, r *http.Request) {
-	if !h.require(w, r, hmacKeyPerm) {
+	// A key is SUPER_ADMIN (adminContext), so only somebody who holds everything makes one.
+	if !h.require(w, r, hmacKeyPerm) ||
+		httpx.WriteError(w, h.withinOwn(r, "An API key may do everything, so only an operator who holds every permission can create one. You do not have the permission: ", "admin:*")) {
 		return
 	}
 	var req struct {
