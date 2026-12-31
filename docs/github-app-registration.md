@@ -64,6 +64,13 @@ Changing the builds App registration invalidates its old grants and pending flow
 When a saved grant is read, loss of the linker's portal manage permission discards
 it. This is not a background revocation monitor.
 
+If GitHub confirms that an installation is suspended or gone while the portal
+polls a branch or prepares an attempt, only sources on that installation pause.
+Its pending builds cannot deploy, even if a running worker reports a digest later.
+Other installations and the currently serving deployment are unchanged. Connect
+again after restoring access. A delayed suspension reply from before the new
+connection does not revoke it. A network timeout alone does not revoke access.
+
 | Customer-session endpoint (under `/api/v1`) | Input and result |
 | --- | --- |
 | `GET /project/{id}/github?purpose=builds` | Read permission. Returns only saved installations and selected repository metadata. |

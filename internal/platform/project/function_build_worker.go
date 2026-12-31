@@ -3,6 +3,7 @@ package project
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -77,6 +78,7 @@ func (h *Handler) launchAttempt(ctx context.Context, fn *functionDoc, b *buildRe
 	}
 	var client *githubapp.Client
 	var installation int64
+	var grantStamp string
 	var repo githubapp.Repository
 	err = h.withSource(ctx, fn, func(tc context.Context, step ghStep, cur *functionDoc, id int64, r githubapp.Repository) error {
 		if err := h.sandboxBillingGate(tc, step.project); err != nil {
@@ -121,6 +123,7 @@ func (h *Handler) launchAttempt(ctx context.Context, fn *functionDoc, b *buildRe
 		}
 		*b = current
 		client, installation, repo = step.client, id, r
+		grantStamp = step.grantStamp
 		return nil
 	})
 	if err != nil || client == nil {
@@ -131,6 +134,9 @@ func (h *Handler) launchAttempt(ctx context.Context, fn *functionDoc, b *buildRe
 	defer cancel()
 	access, err := client.Open(network, installation, repo)
 	if err != nil {
+		if errors.Is(err, githubapp.ErrInstallation) {
+			return h.dropBuildInstallation(ctx, fn.ProjectID, grantStamp, installation)
+		}
 		return errBuildDeferred
 	}
 	archive, err := access.Archive(network, b.Commit)

@@ -109,19 +109,22 @@ type ghFlow struct {
 	Choices ghEnvelope `json:"choices,omitempty"`
 }
 type ghGrant struct {
+	Revision   string     `json:"revision,omitempty"` // changes on connect; narrowing a revoked installation preserves it
 	Generation string     `json:"generation"`
 	LinkedBy   string     `json:"linkedBy"`
 	GrantedAt  time.Time  `json:"grantedAt"`
 	Choices    ghEnvelope `json:"choices"`
 }
 type ghStep struct {
-	g       *gitHubLinks
-	scope   githubapp.LinkScope
-	client  *githubapp.Client
-	project *Project
+	g          *gitHubLinks
+	scope      githubapp.LinkScope
+	client     *githubapp.Client
+	project    *Project
+	grantStamp string // identifies the connection read before a GitHub call, not the selected branch head
 }
 
-func (s ghStep) grant(ctx context.Context, policy *Policy) (githubapp.Selection, error) {
+func (s *ghStep) grant(ctx context.Context, policy *Policy) (githubapp.Selection, error) {
+	s.grantStamp = ""
 	var row ghGrant
 	ok, err := s.g.db.C(ghGrants).Get(ctx, s.scope.Project, &row)
 	if err != nil {
@@ -140,7 +143,20 @@ func (s ghStep) grant(ctx context.Context, policy *Policy) (githubapp.Selection,
 	}
 	scope := s.scope
 	scope.Subject = row.LinkedBy
-	return s.g.open(row.Choices, ghAAD("grant", scope, ""))
+	sel, err := s.g.open(row.Choices, ghAAD("grant", scope, ""))
+	if err == nil {
+		s.grantStamp = row.stamp()
+	}
+	return sel, err
+}
+
+// A pre-revision grant uses its sealed blob as its first connection stamp.
+// Narrowing preserves that stamp; reconnecting always gives it a new revision.
+func (r *ghGrant) stamp() string {
+	if r.Revision != "" {
+		return r.Revision
+	}
+	return ghDigest(string(r.Choices.Blob))
 }
 
 // Lock the current project and registration for each local transition. No
@@ -196,7 +212,7 @@ func (g *gitHubLinks) withApp(ctx context.Context, purpose githubapp.Purpose, pr
 		if err != nil {
 			return err
 		}
-		return fn(ctx, ghStep{g, githubapp.LinkScope{Project: project, Subject: subject, Generation: generation}, client, &p})
+		return fn(ctx, ghStep{g: g, scope: githubapp.LinkScope{Project: project, Subject: subject, Generation: generation}, client: client, project: &p})
 	})
 }
 
@@ -432,7 +448,7 @@ func (h *Handler) githubCallback(w http.ResponseWriter, r *http.Request) {
 		if e != nil {
 			return e
 		}
-		if e := s.g.db.C(ghGrants).Upsert(ctx, id, ghGrant{s.scope.Generation, s.scope.Subject, time.Now().UTC(), sealed}); e != nil {
+		if e := s.g.db.C(ghGrants).Upsert(ctx, id, ghGrant{Revision: pgdoc.NewID(), Generation: s.scope.Generation, LinkedBy: s.scope.Subject, GrantedAt: time.Now().UTC(), Choices: sealed}); e != nil {
 			return e
 		}
 		if e := h.refreshBuildSources(ctx, id, selected); e != nil {

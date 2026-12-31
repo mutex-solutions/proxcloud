@@ -206,6 +206,7 @@ func (h *Handler) pollFunction(ctx context.Context, fn *functionDoc) error {
 	var inst int64
 	var repo githubapp.Repository
 	var p *Project
+	var grantStamp string
 	var observed buildSource
 	err := h.withSource(ctx, fn, func(tc context.Context, step ghStep, cur *functionDoc, id int64, r githubapp.Repository) error {
 		s := cur.SourceBuild
@@ -216,6 +217,7 @@ func (h *Handler) pollFunction(ctx context.Context, fn *functionDoc) error {
 		// response loses to a newer reservation even when the SHA has not changed.
 		s.NextPoll = time.Now().Add(time.Minute).Unix()
 		client, inst, repo, p, observed = step.client, id, r, step.project, *s
+		grantStamp = step.grantStamp
 		_, err := h.fns.SetByID(tc, cur.ID, pgdoc.M{"sourceBuild": s}, nil)
 		return err
 	})
@@ -236,6 +238,9 @@ func (h *Handler) pollFunction(ctx context.Context, fn *functionDoc) error {
 	if readErr == nil {
 		sha, etag, readErr = access.Head(network, "refs/heads/"+observed.Branch, observed.ETag)
 	}
+	if errors.Is(readErr, githubapp.ErrInstallation) {
+		return h.dropBuildInstallation(ctx, fn.ProjectID, grantStamp, inst)
+	}
 	return h.withSource(ctx, fn, func(tc context.Context, step ghStep, cur *functionDoc, _ int64, _ githubapp.Repository) error {
 		s := cur.SourceBuild
 		b, changed := s.applyHead(cur, observed, sha, etag, readErr, time.Now().UTC())
@@ -246,12 +251,6 @@ func (h *Handler) pollFunction(ctx context.Context, fn *functionDoc) error {
 			if err := h.supersedeBuilds(tc, fn.ID); err != nil {
 				return err
 			}
-		}
-		if errors.Is(readErr, githubapp.ErrInstallation) {
-			if _, err := step.g.db.C(ghGrants).DeleteByID(tc, fn.ProjectID); err != nil {
-				return err
-			}
-			return h.refreshBuildSources(tc, fn.ProjectID, githubapp.Selection{})
 		}
 		var unset []string
 		if b != nil {
