@@ -1525,10 +1525,9 @@ func (h *BillingHandler) update(w http.ResponseWriter, r *http.Request) {
 
 // create makes a fresh billing profile for an org the caller belongs to:
 // resolve the org for the caller (404 org / 400
-// non-member) → BILLING_PROFILE_CREATE (403) → create the profile for the org. The
-// profile is built from the org's OWNER (not the caller) and does NOT update
-// organization.billingProfileId (a repeat call orphans a profile). Returns the
-// new profile's summary. NOTE: a blank organizationId validation returns `errors`
+// non-member) → BILLING_PROFILE_CREATE (403) → create the profile for the org and link
+// it (409 when the org has one). The profile is built from the org's OWNER (not the
+// caller). Returns the new profile's summary. NOTE: a blank organizationId validation returns `errors`
 // as an ARRAY (not the single-object envelope) — that edge is not tested here
 // (same class as the malformed-body 500), only the valid create is.
 func (h *BillingHandler) create(w http.ResponseWriter, r *http.Request) {

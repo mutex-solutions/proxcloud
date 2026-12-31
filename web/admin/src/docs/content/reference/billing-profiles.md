@@ -120,16 +120,17 @@ With an `organization_id`, the organization's projects that have no billing prof
 Updates a billing profile. The body uses the same fields (and the same member rule) as the create request.
 
 - **Contact and company fields, full replace:** `first_name`, `last_name`, `email`, `company`, `company_name`, `tax_number`, `address`, `city`, `zip_code`, `region`, `country` and `phone` are written as sent, and one the body leaves out is cleared. The member's `sub` is written too.
-- **Written only when sent:** `currency`, and `organization_id`, which is stored as the organization the profile belongs to (the organization's own billing profile is not changed).
+- **Written only when sent:** `currency`.
+- **Not changeable:** `organization_id`. Leave it out or send the stored one. To make an organization pay with another profile, set `billing_profile_id` with `PUT /admin-api/v1/organizations/{id}`, which also moves its projects.
 - **Preserved:** every other stored field, among them `id`, `status`, `created_at`, the payment mode, the tax and suspension settings and the activation record. A PUT does not change the profile's invoice recipients either: after an email change, an old address among them keeps getting billing mail until it is removed in the **Billing contacts** card of the profile's page in the console or, by the customer, under **Invoice recipients** on their organization's billing page.
 
 Response `200`: `{ "data": { ...profile } }`.
 
-Errors: `404 NOT_FOUND` (profile, or `User not found`), `400 BAD_REQUEST` (`Only 1 billing profile member is supported.`, `currency is not a known currency code`, or `The billing profile could not be saved. Send the request again.` when reading the member fails).
+Errors: `404 NOT_FOUND` (profile, or `User not found`), `400 BAD_REQUEST` (`Only 1 billing profile member is supported.`, `currency is not a known currency code`, `organization_id cannot be changed. …`, or `The billing profile could not be saved. Send the request again.` when reading the member fails).
 
 ## POST /admin-api/v1/billing_profiles/{id}/activate
 
-Activates a `NEW` billing profile (completes the activation constraint, grants any configured sign-up credits, and enables the account). Activating a profile in any other status has no effect. No request body.
+Activates a `NEW` billing profile (completes the activation constraint, grants any configured sign-up credits the organization has not had yet, and enables the account). Activating a profile in any other status has no effect. No request body.
 
 Response `200`: `{ "data": { ...profile } }`.
 
@@ -143,16 +144,16 @@ Errors:
 
 ## POST /admin-api/v1/billing_profiles/{id}/suspend
 
-Suspends the billing profile (API suspension source): the suspension orchestration disables the account's projects, pauses their running VMs and deletes their running sandboxes. A resume brings back the VMs and no sandbox. No request body.
+Suspends an `ACTIVE` billing profile (API suspension source): the suspension orchestration disables the account's projects, pauses their running VMs and deletes their running sandboxes. A resume brings back the VMs and no sandbox. No request body.
 
 Response `200`: `{ "data": { ...profile } }`.
 
-Errors: same as activate (`400`, `404`, `501` when not configured).
+Errors: same as activate (`404`, `501` when not configured), and `400 BAD_REQUEST` when the profile is not `ACTIVE` or the suspension fails.
 
 ## POST /admin-api/v1/billing_profiles/{id}/resume
 
-Lifts the suspension, whoever made it, and re-enables the account's projects. No request body.
+Lifts the suspension of a `SUSPENDED` billing profile, whoever made it, and re-enables the account's projects. A `NEW` profile is not resumed but activated. No request body.
 
 Response `200`: `{ "data": { ...profile } }`.
 
-Errors: same as activate (`400`, `404`, `501` when not configured).
+Errors: same as activate (`404`, `501` when not configured), and `400 BAD_REQUEST` when the profile is not `SUSPENDED` or the resume fails.

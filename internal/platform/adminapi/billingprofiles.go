@@ -249,12 +249,16 @@ func (h *Handler) bpUpdate(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &req) {
 		return
 	}
+	if req.OrganizationID != "" && req.OrganizationID != existing.OrganizationID {
+		badRequest(w, "organization_id cannot be changed. To pay with another profile, set billing_profile_id of the organization.")
+		return
+	}
 	bp, ok := h.mapBPRequest(w, r, &req)
 	if !ok {
 		return
 	}
-	// The body replaces the contact and company fields as a set (one it leaves out is cleared); organization_id and
-	// currency are written only when sent, and every other stored field stays as it is.
+	// The body replaces the contact and company fields as a set (one it leaves out is cleared); currency is written only
+	// when sent, and every other stored field stays as it is.
 	set := pgdoc.M{"sub": bp.Sub, "company": bp.Company, "updatedAt": nowUTC()}
 	var unset []string
 	for k, v := range map[string]string{
@@ -267,9 +271,6 @@ func (h *Handler) bpUpdate(w http.ResponseWriter, r *http.Request) {
 		} else {
 			set[k] = v
 		}
-	}
-	if bp.OrganizationID != "" {
-		set["organizationId"] = bp.OrganizationID
 	}
 	if bp.Currency != "" {
 		set["currency"] = bp.Currency
@@ -317,10 +318,14 @@ func (h *Handler) bpActivate(w http.ResponseWriter, r *http.Request) {
 	writeEntity(w, mapBP(bp))
 }
 
-// bpSuspend suspends the profile with source API.
+// bpSuspend suspends an ACTIVE profile with source API; any other status is a 400, as in the console.
 func (h *Handler) bpSuspend(w http.ResponseWriter, r *http.Request) {
 	bp, ok := h.bpLoad(w, r)
 	if !ok {
+		return
+	}
+	if bp.Status != billing.StatusActive {
+		badRequest(w, "Only an ACTIVE billing profile can be suspended; this one is "+bp.Status+".")
 		return
 	}
 	if err := h.activation.Suspend(r.Context(), bp, "API"); err != nil {
@@ -331,10 +336,14 @@ func (h *Handler) bpSuspend(w http.ResponseWriter, r *http.Request) {
 	writeEntity(w, mapBP(bp))
 }
 
-// bpResume resumes the profile with source API.
+// bpResume resumes a SUSPENDED profile with source API; any other status is a 400: a NEW one is activated.
 func (h *Handler) bpResume(w http.ResponseWriter, r *http.Request) {
 	bp, ok := h.bpLoad(w, r)
 	if !ok {
+		return
+	}
+	if bp.Status != billing.StatusSuspended {
+		badRequest(w, "Only a SUSPENDED billing profile can be resumed; this one is "+bp.Status+".")
 		return
 	}
 	if err := h.activation.Unsuspend(r.Context(), bp, "API"); err != nil {

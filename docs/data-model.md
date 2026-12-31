@@ -917,7 +917,8 @@ inferred from read/write usage.
   `promotionCodeRedemption` = `{promotionCodeId → promotionCode, organizationId
   → organization, billingProfileId → billingProfile, source}` (dedup on
   `promotionCodeId + organizationId`). Redemption mints a `promotionalCredit`
-  carrying the code **value**.
+  carrying the code **value**. The sign-up credits of an organization are recorded here
+  too, with `promotionCodeId: SIGN_UP_CREDITS` and the owner's `sub`.
 - `identityValidation` lives in the billing domain (the KYC package holds only
   provider seams). Mail/CRM/KYC/live-chat have no own tables — their runtime
   state is a `thirdPartyIntegration` or (for KYC) `identityValidation`.

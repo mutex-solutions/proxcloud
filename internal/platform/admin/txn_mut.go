@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
@@ -23,20 +24,23 @@ import (
 // are pure record edits (the Stripe-touching one is the separate /refund/{id}, handled elsewhere). The
 // collections are empty under greenfield (every call 404s) but the surface must exist (else 405).
 //
-// MONEY SAFETY: amount/exchangeRate/accountCredit are money fields (decimal.Decimal, stored as
+// MONEY SAFETY: amount/exchangeRate are money fields (decimal.Decimal, stored as
 // decimal strings in jsonb). The request body is decoded with UseNumber() and money fields are parsed
 // into decimal.Decimal so they never round-trip through float64; the response goes through shapeDeep
-// (decimal.Decimal → unquoted json.Number).
+// (decimal.Decimal → unquoted json.Number). accountCredit, the link to the credit a deposit made, is the server's: a
+// refund finds the credit by it, so an edit leaves it as stored.
 
 const txnPerm = "admin:transaction:manage"
 
 // txnMoney is the set of money (decimal.Decimal) fields per transaction type.
 var (
-	accountCreditTxnFields = []string{"currency", "externalId", "amount", "invoiceGatewayId", "paymentGatewayId", "billingProfileId", "externalInvoiceId", "exchangeRate", "status", "gatewayMessage", "accountCredit"}
+	accountCreditTxnFields = []string{"currency", "externalId", "amount", "invoiceGatewayId", "paymentGatewayId", "billingProfileId", "externalInvoiceId", "exchangeRate", "status", "gatewayMessage"}
 	collectTxnFields       = []string{"billId", "currency", "externalId", "amount", "errorMessage", "exchangeRate", "invoiceGatewayId", "paymentGatewayId", "billingProfileId", "externalInvoiceId", "status"}
 	creditCardTxnFields    = []string{"externalId", "externalInvoiceId", "currency", "amount", "billingProfileId", "invoiceGatewayId", "paymentGatewayId", "exchangeRate", "metadata", "errorMessage", "status"}
 
-	txnMoneyFields = map[string]bool{"amount": true, "exchangeRate": true, "accountCredit": true}
+	txnMoneyFields = map[string]bool{"amount": true, "exchangeRate": true}
+
+	txnStatuses = []any{"PENDING", "PROCESSING", "SUCCESS", "FAILED", "CANCELLED", "REFUNDED"}
 )
 
 // routeTransactionMut registers the PUT/DELETE record edits for the 3 transaction collections.
@@ -80,19 +84,31 @@ func (h *Handler) txnUpdate(collection string, fields []string) http.HandlerFunc
 				continue
 			}
 			if txnMoneyFields[f] {
-				if d, ok := toDecimalVal(v); ok {
-					if collection == "accountCreditTransaction" && f == "amount" { // the credit made at the approval takes it
-						if !d.IsPositive() {
-							httpx.WriteError(w, httpx.BadRequest("Amount is required and must be positive."))
-							return
-						}
-						if httpx.WriteError(w, billing.CheckCreditDecimals(d)) {
-							return
-						}
-					}
-					existing[f] = d
+				d, ok := toDecimalVal(v)
+				if !ok {
+					httpx.WriteError(w, httpx.BadRequest("Invalid "+f+": a number is required."))
+					return
 				}
+				// The verification of a card is a transaction of 0.
+				if !d.IsPositive() && !(d.IsZero() && f == "amount" && collection == "creditCardTransaction") {
+					text := "The exchange rate must be positive."
+					if f == "amount" {
+						text = "Amount is required and must be positive."
+					}
+					httpx.WriteError(w, httpx.BadRequest(text))
+					return
+				}
+				if collection == "accountCreditTransaction" && f == "amount" { // the credit made at the approval takes it
+					if httpx.WriteError(w, billing.CheckCreditDecimals(d)) {
+						return
+					}
+				}
+				existing[f] = d
 				continue
+			}
+			if f == "status" && !slices.Contains(txnStatuses, v) {
+				httpx.WriteError(w, httpx.BadRequest("Invalid transaction status: must be one of PENDING, PROCESSING, SUCCESS, FAILED, CANCELLED, REFUNDED"))
+				return
 			}
 			existing[f] = v
 		}

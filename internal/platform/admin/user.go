@@ -149,7 +149,7 @@ func (h *Handler) userByProject(w http.ResponseWriter, r *http.Request) {
 
 // userUpdate loads the user by id (or 404) → overwrites
 // sub/firstName/lastName/email off the request body → saves → returns the saved user. Only those four
-// fields are copied; all other persisted fields are preserved.
+// fields are copied; all other persisted fields are preserved. A new email must be free (400) and is not confirmed.
 func (h *Handler) userUpdate(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, userUpdatePerm) {
 		return
@@ -174,6 +174,19 @@ func (h *Handler) userUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	before := maps.Clone(existing)
+	if was, _ := existing["email"].(string); !strings.EqualFold(was, req.Email) {
+		if req.Email != "" {
+			other, err := h.repo.userByEmail(r.Context(), req.Email)
+			if httpx.WriteError(w, err) {
+				return
+			}
+			if other != nil {
+				httpx.WriteError(w, httpx.BadRequest("User with this email already exists"))
+				return
+			}
+		}
+		delete(existing, "emailConfirmedAt") // the identity provider confirmed the old address; the next sign-in tells of this one
+	}
 	// Overwrite the four mutable fields unconditionally: a null/blank request value clears the field —
 	// set the value, and drop the key when blank so the stored doc / null-omitting JSON matches a
 	// cleared field.
