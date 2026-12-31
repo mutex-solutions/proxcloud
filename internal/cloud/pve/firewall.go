@@ -72,9 +72,10 @@ func (c *Client) ListFirewallRules(ctx context.Context, group string) ([]Firewal
 	return out, nil
 }
 
-// AddFirewallRule appends a rule to a group. The ICMP type is sent here and not by ruleForm: that body is also the
-// one of the cluster rules (tenant isolation) and of a VM's own rules, and rebuildIsolation posts cluster rules it
-// read from Proxmox back. Those bodies stay what they were, whatever a rule read from Proxmox carries.
+// AddFirewallRule puts a rule on top of a group (PVE ignores a position on a create). The ICMP type is sent here and
+// not by ruleForm: that body is also the one of the cluster rules (tenant isolation) and of a VM's own rules, and
+// rebuildIsolation posts cluster rules it read from Proxmox back. Those bodies stay what they were, whatever a rule
+// read from Proxmox carries.
 func (c *Client) AddFirewallRule(ctx context.Context, group string, r FirewallRule) error {
 	form := ruleForm(r)
 	if r.ICMPType != "" {
@@ -334,7 +335,7 @@ func (c *Client) SetVMFirewallOptions(ctx context.Context, node string, vmid int
 	return c.put(ctx, vmFirewallPath(node, vmid)+"/options", formVals(opts).values(), nil)
 }
 
-// AddVMFirewallRule appends a rule to the VM's own rules (the platform seed's ACCEPT rows).
+// AddVMFirewallRule puts a rule on top of the VM's own rules (PVE ignores a position on a create).
 func (c *Client) AddVMFirewallRule(ctx context.Context, node string, vmid int, r FirewallRule) error {
 	return c.post(ctx, vmFirewallPath(node, vmid)+"/rules", ruleForm(r), nil)
 }

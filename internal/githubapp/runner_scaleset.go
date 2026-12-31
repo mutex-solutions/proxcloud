@@ -43,6 +43,18 @@ func (c *Client) RunnerRemovalSDK(ctx context.Context, proof RunnerOrganization,
 	return c.runnerScaleSetSDK(proof)
 }
 
+// RunnerSDKRetry repeats one request only: the exchange of a new registration token, which GitHub can refuse with 401 or
+// 403 for a moment. The SDK adds these two codes to that request by itself, within Max. No other request is sent twice,
+// also not after a lost answer or a rate limit.
+func RunnerSDKRetry(cfg *scaleset.RetryConfig) {
+	*cfg = scaleset.RetryConfig{
+		Max:         3,
+		MaxElapsed:  time.Minute,
+		ShouldRetry: func(context.Context, *http.Response, error) (bool, error) { return false, nil },
+		OnRateLimit: func(context.Context, *scaleset.RateLimitError) (time.Duration, bool) { return 0, false },
+	}
+}
+
 func (c *Client) runnerScaleSetSDK(proof RunnerOrganization) (*scaleset.Client, error) {
 	httpClient := *c.http
 	httpClient.Timeout = 0 // caller and SDK bound the long poll
@@ -53,6 +65,8 @@ func (c *Client) runnerScaleSetSDK(proof RunnerOrganization) (*scaleset.Client, 
 		regPath:   "/orgs/" + proof.Organization + "/actions/runners/registration-token",
 		now:       c.now,
 	}
+	var retry scaleset.RetryConfig
+	RunnerSDKRetry(&retry)
 	client, err := scaleset.NewClientWithJWTProvider(scaleset.ClientWithJWTProviderConfig{
 		GitHubConfigURL: "https://github.com/" + proof.Organization,
 		InstallationID:  proof.InstallationID,
@@ -62,7 +76,7 @@ func (c *Client) runnerScaleSetSDK(proof RunnerOrganization) (*scaleset.Client, 
 			return "", err
 		}
 		return c.jwt()
-	}), scaleset.WithHTTPClient(&httpClient), scaleset.WithLogger(slog.New(slog.DiscardHandler)), scaleset.WithRetry(scaleset.RetryConfig{Max: 0, MaxElapsed: time.Minute}))
+	}), scaleset.WithHTTPClient(&httpClient), scaleset.WithLogger(slog.New(slog.DiscardHandler)), scaleset.WithRetry(retry))
 	if err != nil {
 		return nil, ErrConfig
 	}

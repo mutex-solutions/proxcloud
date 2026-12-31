@@ -49,13 +49,11 @@ func (x *SmokeExecutor) runnerSource(ctx context.Context, p SmokePayload, cfg pv
 	return nil
 }
 
-// A single harmless handoff to a linked smoke clone, never a github token.
-// After the write, use only host observations. The guest's deadline is 30
-// minutes; a stopped VM within this short window tests the launcher's poweroff.
+// A single harmless handoff to a linked smoke clone, never a github token. A launcher that read nothing powers off too,
+// so the launcher says that it read the canary, and waits a moment before it ends. After that only the host is asked.
+// The guest's deadline is 30 minutes; a stopped VM within this short window tests the launcher's poweroff.
 func (x *SmokeExecutor) runnerCanary(ctx context.Context, f Fence, p SmokePayload, id int) error {
-	w, ok := x.PVE.(interface {
-		GuestWriteFile(context.Context, string, int, string, string) error
-	})
+	g, ok := x.PVE.(pve.RunnerGuest)
 	if !ok {
 		return failed("runner_handoff_unavailable", "Runner smoke handoff unavailable")
 	}
@@ -72,17 +70,26 @@ func (x *SmokeExecutor) runnerCanary(ctx context.Context, f Fence, p SmokePayloa
 	if err = x.guard(ctx, f); err != nil {
 		return err
 	}
-	if err = w.GuestWriteFile(ctx, p.Node, id, "/run/pc-runner/jit", "pc-smoke-only-v1"); err != nil {
+	if err = pve.HandRunnerJob(ctx, g, p.Node, id, pve.RunnerCanary); err != nil {
 		return err
 	}
 	deadline := x.now().Add(90 * time.Second)
+	read := false
 	for {
 		st, err := x.PVE.GetVMStatus(ctx, p.Node, id)
 		if err != nil {
 			return err
 		}
 		if st != nil && st.Status == "stopped" && st.Template == 0 && st.Lock == "" {
+			if !read {
+				return failed("runner_canary_unread", "The runner powered off without reading the dummy handoff")
+			}
 			return nil
+		}
+		if !read {
+			// An error is a guest that is not there yet or is already going down: the status above decides.
+			exit, _, _, err := x.PVE.GuestRun(ctx, p.Node, id, x.ExecTimeout, "/usr/bin/test", "-e", pve.RunnerCanaryRead)
+			read = err == nil && exit == 0
 		}
 		if err = x.sleep(ctx, deadline); err != nil {
 			if ctx.Err() != nil {

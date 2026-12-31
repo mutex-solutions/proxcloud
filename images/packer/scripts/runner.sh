@@ -78,13 +78,17 @@ cat > /usr/local/libexec/pc-runner-launch <<'EOF'
 set -eu
 cd /run/pc-runner
 # A single handoff per boot. Never log, parse as shell, put in user-data, or restart on failure.
+# The writer renames the complete file to this name: what is here is never half written.
 mkdir spent
 [ -f jit ] && [ ! -L jit ] && [ "$(wc -c < jit)" -le 45000 ]
 config=$(cat jit)
 rm -f jit
 test -n "$config"
 if [ "$config" = pc-smoke-only-v1 ]; then
-  # Non-secret smoke canary. The smoke controller observes the stopped VM; no registration with GitHub.
+  # Non-secret smoke canary; no registration with GitHub. An unread file powers the VM off too, so the test looks for
+  # this file first and then for the stopped VM. The time is for its next look.
+  : > canary-read
+  sleep 30
   exit 0
 fi
 cd /opt/actions-runner

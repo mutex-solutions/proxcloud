@@ -2,11 +2,13 @@ package githubapp
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/actions/scaleset"
@@ -49,7 +51,7 @@ func TestRunnerSDKUsesScopedInstallationAndRealSessionFlow(t *testing.T) {
 	})
 	base := fakeGitHub{mux}
 	actions := "https://broker.actions.githubusercontent.com"
-	polls, acks, closes := 0, 0, 0
+	polls, acks, closes, exchanges := 0, 0, 0, 0
 	bearer := "eyJhbGciOiJSUzI1NiJ9." + base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, `{"exp":%d}`, time.Now().Add(time.Hour).Unix())) + ".fixture"
 	c.http.Transport = runnerTransportFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host == "api.github.com" {
@@ -60,6 +62,13 @@ func TestRunnerSDKUsesScopedInstallationAndRealSessionFlow(t *testing.T) {
 				return runnerResponse(r, 201, `{"token":"registration-fixture","expires_at":"2099-01-01T00:00:00Z"}`), nil
 			}
 			if r.URL.Path == "/actions/runner-registration" {
+				// GitHub may not know a registration token yet that it has just made.
+				if exchanges++; exchanges == 1 {
+					return runnerResponse(r, 401, `{"message":"Bad credentials"}`), nil
+				}
+				if body, _ := io.ReadAll(r.Body); !strings.Contains(string(body), "github.com/acme") {
+					t.Errorf("exchange repeated without its body: %q", body)
+				}
 				return runnerResponse(r, 200, fmt.Sprintf(`{"url":%q,"token":%q}`, actions, bearer)), nil
 			}
 			return base.RoundTrip(r)
@@ -101,8 +110,67 @@ func TestRunnerSDKUsesScopedInstallationAndRealSessionFlow(t *testing.T) {
 	if err := session.DeleteMessage(t.Context(), m.MessageID); err != nil {
 		t.Fatal(RunnerSDKError(err))
 	}
-	if err := session.Close(t.Context()); err != nil || polls != 1 || acks != 1 || closes != 1 {
-		t.Fatalf("session calls: poll=%d ack=%d close=%d %v", polls, acks, closes, RunnerSDKError(err))
+	if err := session.Close(t.Context()); err != nil || polls != 1 || acks != 1 || closes != 1 || exchanges != 2 {
+		t.Fatalf("session calls: poll=%d ack=%d close=%d exchange=%d %v", polls, acks, closes, exchanges, RunnerSDKError(err))
+	}
+}
+
+// Only the exchange of a new registration token is sent again. Everything else goes out once, whatever GitHub answers and
+// whatever policy the caller's context carries.
+func TestRunnerSDKRepeatsOnlyTheTokenExchange(t *testing.T) {
+	const jitPath, exchangePath = "/_apis/runtime/runnerscalesets/42/generatejitconfig", "/actions/runner-registration"
+	c, _, _ := fixture(t)
+	c.app.Purpose = Runners
+	limited := func(r *http.Request, code int) *http.Response {
+		res := runnerResponse(r, code, `{"message":"API rate limit exceeded"}`)
+		res.Header.Set("Retry-After", "0")
+		return res
+	}
+	for name, tc := range map[string]struct {
+		path          string
+		answer        func(*http.Request) (*http.Response, error)
+		sent, limited int
+	}{
+		"forbidden exchange":    {exchangePath, func(r *http.Request) (*http.Response, error) { return runnerResponse(r, 403, `{}`), nil }, 4, 0},
+		"rate limited exchange": {exchangePath, func(r *http.Request) (*http.Response, error) { return limited(r, 403), nil }, 1, 403},
+		"failed exchange":       {exchangePath, func(r *http.Request) (*http.Response, error) { return runnerResponse(r, 503, `{}`), nil }, 1, 0},
+		"failed jit":            {jitPath, func(r *http.Request) (*http.Response, error) { return runnerResponse(r, 503, `{}`), nil }, 1, 0},
+		"unauthorized jit":      {jitPath, func(r *http.Request) (*http.Response, error) { return runnerResponse(r, 401, `{}`), nil }, 1, 0},
+		"rate limited jit":      {jitPath, func(r *http.Request) (*http.Response, error) { return limited(r, 429), nil }, 1, 429},
+		"lost jit answer":       {jitPath, func(*http.Request) (*http.Response, error) { return nil, io.ErrUnexpectedEOF }, 1, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { // the waits between two exchanges take no real time
+				bearer := "eyJhbGciOiJSUzI1NiJ9." + base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, `{"exp":%d}`, time.Now().Add(time.Hour).Unix())) + ".fixture"
+				sent := 0
+				c.http.Transport = runnerTransportFunc(func(r *http.Request) (*http.Response, error) {
+					if strings.HasSuffix(r.URL.Path, tc.path) {
+						sent++
+						return tc.answer(r)
+					}
+					switch r.URL.Path {
+					case "/orgs/acme/actions/runners/registration-token":
+						return runnerResponse(r, 201, `{"token":"registration-fixture","expires_at":"2099-01-01T00:00:00Z"}`), nil
+					case "/app/installations/123/access_tokens":
+						return runnerResponse(r, 201, `{"token":"write-only","expires_at":"2099-01-01T00:00:00Z","permissions":{"metadata":"read","organization_self_hosted_runners":"write"}}`), nil
+					case exchangePath:
+						return runnerResponse(r, 200, fmt.Sprintf(`{"url":"https://broker.actions.githubusercontent.com","token":%q}`, bearer)), nil
+					}
+					t.Errorf("unexpected request: %s", r.URL)
+					return nil, ErrUnavailable
+				})
+				sdk, err := c.runnerScaleSetSDK(RunnerOrganization{Organization: "acme", InstallationID: 123})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx := scaleset.WithRequestRetry(t.Context(), func(cfg *scaleset.RetryConfig) { *cfg = scaleset.DefaultRetryConfig() })
+				_, err = sdk.GenerateJitRunnerConfig(scaleset.WithRequestRetry(ctx, RunnerSDKRetry), &scaleset.RunnerScaleSetJitRunnerSetting{Name: "runner"}, 42)
+				var status *StatusError
+				if err == nil || sent != tc.sent || errors.As(RunnerSDKError(err), &status) != (tc.limited != 0) || status != nil && status.Status != tc.limited {
+					t.Fatalf("sent %d times: %v", sent, err)
+				}
+			})
+		})
 	}
 }
 

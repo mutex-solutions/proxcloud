@@ -8,7 +8,6 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -155,6 +154,51 @@ func TestRunnerProjectNetworkAttachment(t *testing.T) {
 	}
 }
 
+// The guest starts when its job file appears. Proxmox makes an empty file first and fills it with the next command
+// (file-write in PVE/API2/Qemu/Agent.pm), so the job is complete only if the file gets its name last.
+func TestRunnerJobAppearsComplete(t *testing.T) {
+	files, started, exit := map[string]string{}, []string{}, 0
+	watch := func() { // the path unit of the image and its launcher
+		if job, ok := files["/run/pc-runner/jit"]; ok {
+			started = append(started, job)
+			delete(files, "/run/pc-runner/jit")
+		}
+	}
+	const agent = "/api2/json/nodes/pve1/qemu/150/agent/"
+	_, c := fakePVE(t, fakeRoutes{
+		"POST " + agent + "file-write": func(w http.ResponseWriter, r *http.Request) {
+			_ = r.ParseForm()
+			files[r.Form.Get("file")] = ""
+			watch()
+			files[r.Form.Get("file")] = r.Form.Get("content")
+			watch()
+			_, _ = w.Write([]byte(`{"data":null}`))
+		},
+		"POST " + agent + "exec": func(w http.ResponseWriter, r *http.Request) {
+			_ = r.ParseForm()
+			args := r.Form["command"]
+			if len(args) != 4 || args[0] != "/usr/bin/mv" || args[1] != "-T" {
+				t.Errorf("command %q", args)
+			} else if exit == 0 {
+				files[args[3]] = files[args[2]]
+				delete(files, args[2])
+				watch()
+			}
+			_, _ = w.Write([]byte(`{"data":{"pid":7}}`))
+		},
+		"GET " + agent + "exec-status": func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(w, `{"data":{"exited":1,"exitcode":%d}}`, exit)
+		},
+	})
+	if err := HandRunnerJob(t.Context(), c, "pve1", 150, "job"); err != nil || !slices.Equal(started, []string{"job"}) || len(files) != 0 {
+		t.Fatalf("%v, started with %q, left %d files", err, started, len(files))
+	}
+	exit = 1
+	if err := HandRunnerJob(t.Context(), c, "pve1", 150, "job"); err == nil || strings.Contains(err.Error(), "job") {
+		t.Fatal("a refused rename:", err)
+	}
+}
+
 // Arm, readback and detach on each of the three networks, against a Proxmox that keeps what it is sent. Any difference
 // between the lease and what Proxmox says about the network, the card, the filter or the rules prevents the boot.
 func TestRunnerBootPerNetwork(t *testing.T) {
@@ -182,12 +226,13 @@ func TestRunnerBootPerNetwork(t *testing.T) {
 			var rules []FirewallRule
 			var zones []SDNZone
 			var status, liveNIC string
-			var configured int
+			var configured, posted, refuseAfter int
 			reset := func() {
 				mu.Lock()
 				defer mu.Unlock()
 				cfg = VMConfig{"name": "pc-build-1800000000-0123456789ab", "digest": "d", "tags": "pc-runner-pool", "cores": 2, "sockets": 1, "memory": 4096, "balloon": 0, "boot": "order=scsi0", "scsi0": clone, "scsihw": "virtio-scsi-single", "ide2": "runner:vm-150-cloudinit,media=cdrom", "onboot": 0, "ciupgrade": 0, "smbios1": "uuid=owned"}
 				options, sets, entries, rules, status, liveNIC, configured = map[string]any{}, nil, nil, nil, "stopped", "", 0
+				posted, refuseAfter = 0, -1
 				zones = []SDNZone{{Zone: RunnerZone, Type: "simple", Nodes: "pve1"}, {Zone: "z", Type: "simple"}}
 				if tc.a.DHCP {
 					zones[1].DHCP = "dnsmasq"
@@ -271,14 +316,25 @@ func TestRunnerBootPerNetwork(t *testing.T) {
 					entries = append(entries, IPSet{CIDR: r.Form.Get("cidr")})
 					return nil
 				}),
-				"GET " + vm + "/firewall/rules": get(func(*http.Request) any { return rules }),
-				"POST " + vm + "/firewall/rules": get(func(r *http.Request) any {
-					if r.Form.Get("pos") != strconv.Itoa(len(rules)) {
-						t.Errorf("rule at %s of %d", r.Form.Get("pos"), len(rules))
+				"GET " + vm + "/firewall/rules": get(func(*http.Request) any {
+					for i := range rules {
+						rules[i].Pos = i
 					}
-					rules = append(rules, FirewallRule{Pos: len(rules), Type: r.Form.Get("type"), Action: r.Form.Get("action"), Dest: r.Form.Get("dest"), Proto: r.Form.Get("proto"), DPort: r.Form.Get("dport"), Enable: 1, Comment: r.Form.Get("comment")})
-					return nil
+					return rules
 				}),
+				// Proxmox takes a pos here, does not read it, and puts the rule on top (create_rule in PVE/API2/Firewall/Rules.pm).
+				"POST " + vm + "/firewall/rules": func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					defer mu.Unlock()
+					if posted == refuseAfter {
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					posted++
+					_ = r.ParseForm()
+					rules = slices.Insert(rules, 0, FirewallRule{Type: r.Form.Get("type"), Action: r.Form.Get("action"), Dest: r.Form.Get("dest"), Proto: r.Form.Get("proto"), DPort: r.Form.Get("dport"), Enable: 1, Comment: r.Form.Get("comment")})
+					_, _ = w.Write([]byte(`{"data":null}`))
+				},
 			})
 			p := RunnerBootProfile{Identity: RunnerVMIdentity{Cluster: ca, Node: "pve1", Name: "pc-build-1800000000-0123456789ab", UUID: "owned", Store: "runner", VMID: 150, TemplateID: 9010}, Slot: "slot", Tag: "pc-runner-pool", CPU: 2, Memory: 4096, Disk: 20, Version: version, Attachment: tc.a, Deadline: time.Now().Add(time.Hour)}
 			ctx := t.Context()
@@ -317,6 +373,24 @@ func TestRunnerBootPerNetwork(t *testing.T) {
 				t.Fatal("detach", err, cfg)
 			}
 
+			// A pass that stopped between two rules is finished by the next one, and no rule goes in twice.
+			reset()
+			mu.Lock()
+			refuseAfter = 3
+			mu.Unlock()
+			if err := arm(); err == nil || configured != 0 || len(rules) != 3 {
+				t.Fatal("interrupted", err, configured, len(rules))
+			}
+			mu.Lock()
+			refuseAfter = -1
+			mu.Unlock()
+			if err := arm(); err != nil || posted != len(tc.a.rules()) {
+				t.Fatal("resumed", err, posted)
+			}
+			if _, err := c.CheckRunnerBoot(ctx, p); err != nil {
+				t.Fatal("resumed:", err)
+			}
+
 			// What differs before the arming keeps the card off the VM.
 			for what, edit := range map[string]func(){
 				"mode of the network": func() {
@@ -333,6 +407,7 @@ func TestRunnerBootPerNetwork(t *testing.T) {
 				"another card": func() { cfg["net0"] = "virtio=02:11:22:33:44:55,bridge=vmbr0,firewall=1" },
 				"wider filter": func() { sets, entries = []IPSet{{Name: "ipfilter-net0"}}, []IPSet{{CIDR: "10.0.0.0/8"}} },
 				"foreign rule": func() { rules = []FirewallRule{{Type: "out", Action: "ACCEPT", Enable: 1}} },
+				"first rules":  func() { rules = tc.a.rules()[:2] },
 				"one more set": func() { sets = []IPSet{{Name: "ipfilter-net0"}, {Name: "ipfilter-net1"}} },
 			} {
 				reset()

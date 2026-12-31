@@ -357,11 +357,11 @@ func (c *Client) ArmRunnerBoot(ctx context.Context, p RunnerBootProfile, admit f
 	if err != nil {
 		return err
 	}
-	missing, ok := a.missingFilter(entries)
+	addresses, ok := a.missingFilter(entries)
 	if !ok {
 		return ErrRunnerVMIdentity
 	}
-	for _, cidr := range missing {
+	for _, cidr := range addresses {
 		if _, err = check(); err != nil {
 			return err
 		}
@@ -369,7 +369,8 @@ func (c *Client) ArmRunnerBoot(ctx context.Context, p RunnerBootProfile, admit f
 			return err
 		}
 	}
-	// Request each exact position rather than relying on provider insertion order.
+	// Proxmox ignores a position on a create and puts the new rule on top: the last rule goes in first, and what an
+	// interrupted pass left is the end of the list.
 	want := a.rules()
 	rules, err := c.ListVMFirewallRules(ctx, w.Node, w.VMID)
 	if err != nil {
@@ -378,18 +379,17 @@ func (c *Client) ArmRunnerBoot(ctx context.Context, p RunnerBootProfile, admit f
 	if len(rules) > len(want) {
 		return &RunnerCheckError{"the VM's firewall rules"}
 	}
+	missing := len(want) - len(rules)
 	for i, r := range rules {
-		if !runnerRuleMatches(r, want[i], i) {
+		if !runnerRuleMatches(r, want[missing+i], i) {
 			return &RunnerCheckError{"the VM's firewall rules"}
 		}
 	}
-	for i := len(rules); i < len(want); i++ {
+	for i := missing - 1; i >= 0; i-- {
 		if _, err = check(); err != nil {
 			return err
 		}
-		form := ruleForm(want[i])
-		form.Set("pos", strconv.Itoa(i))
-		if err = c.post(ctx, vmFirewallPath(w.Node, w.VMID)+"/rules", form, nil); err != nil {
+		if err = c.AddVMFirewallRule(ctx, w.Node, w.VMID, want[i]); err != nil {
 			return err
 		}
 	}
@@ -410,4 +410,29 @@ func (c *Client) ArmRunnerBoot(ctx context.Context, p RunnerBootProfile, admit f
 		return ErrRunnerVMIdentity
 	}
 	return c.WaitTask(ctx, up)
+}
+
+const (
+	runnerJob        = "/run/pc-runner/jit"
+	RunnerCanary     = "pc-smoke-only-v1"           // stands for a job in a test of the image
+	RunnerCanaryRead = "/run/pc-runner/canary-read" // the launcher makes it once it has read the canary
+)
+
+// RunnerGuest is what a handoff needs of the guest agent.
+type RunnerGuest interface {
+	GuestWriteFile(ctx context.Context, node string, vmid int, path, content string) error
+	GuestRun(ctx context.Context, node string, vmid int, timeout time.Duration, args ...string) (exit int, stdout, stderr string, err error)
+}
+
+// HandRunnerJob gives a runner VM its one job. The guest starts as soon as the file is there, and Proxmox opens, writes
+// and closes a file in three steps: it is written under another name, and the rename shows it complete.
+func HandRunnerJob(ctx context.Context, g RunnerGuest, node string, vmid int, content string) error {
+	if err := g.GuestWriteFile(ctx, node, vmid, runnerJob+".new", content); err != nil {
+		return err
+	}
+	exit, _, _, err := g.GuestRun(ctx, node, vmid, 10*time.Second, "/usr/bin/mv", "-T", runnerJob+".new", runnerJob)
+	if err == nil && exit != 0 {
+		err = fmt.Errorf("pve: the handoff to runner vm %d ended with code %d", vmid, exit)
+	}
+	return err
 }
