@@ -70,10 +70,20 @@ func (s *Store) BlockingNetwork(ctx context.Context, serviceID, vnet string) (st
 }
 
 func (s *Store) BlockingProvider(ctx context.Context, serviceID string) (string, error) {
-	return s.networkHold(ctx, "", serviceID)
+	id, err := s.networkHold(ctx, "", serviceID)
+	if err != nil || id != "" {
+		return id, err
+	}
+	return s.held(ctx, `SELECT machine_id FROM metal_maintenance WHERE service_id=$1 AND ended_at IS NULL
+AND (port_identity IS NOT NULL OR progress->>'step' <> '`+stepQuarantined+`') ORDER BY machine_id LIMIT 1`, serviceID)
 }
 
 func (s *Store) networkHold(ctx context.Context, scope string, args ...any) (string, error) {
+	return s.held(ctx, `SELECT b.lease_id FROM metal_network_bindings b JOIN metal_leases l ON l.id=b.lease_id
+WHERE `+activeLease+` AND b.service_id=$1 `+scope+` ORDER BY b.lease_id LIMIT 1`, args...)
+}
+
+func (s *Store) held(ctx context.Context, sql string, args ...any) (string, error) {
 	var q interface {
 		QueryRow(context.Context, string, ...any) pgx.Row
 	} = s.db.Pool
@@ -85,8 +95,7 @@ func (s *Store) networkHold(ctx context.Context, scope string, args ...any) (str
 		q = tx
 	}
 	var id string
-	err := q.QueryRow(ctx, `SELECT b.lease_id FROM metal_network_bindings b JOIN metal_leases l ON l.id=b.lease_id
-WHERE `+activeLease+` AND b.service_id=$1 `+scope+` ORDER BY b.lease_id LIMIT 1`, args...).Scan(&id)
+	err := q.QueryRow(ctx, sql, args...).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}

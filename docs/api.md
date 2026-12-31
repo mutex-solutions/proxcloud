@@ -4182,7 +4182,13 @@ When a rental site is configured, operators can set machine engine parameters
 (`PUT /metal/projects/{id}/limit`), and list stock (`GET /metal/stock`).
 These paths are relative to `/admin-api/v1`. A successful write returns `200`;
 an unknown machine or project returns `404`, and a conflicting machine state
-returns `409`. BMC credentials are write-only. See the [Metal stock
+returns `409`. BMC credentials are write-only.
+
+`POST /metal/machines/{id}/prepare` inspects an enrolled machine, erases all its disks and makes it
+stock; `POST /metal/machines/{id}/release-quarantine` with `evidence_ref` does the same for a quarantined
+one. Both answer `202` with the work under way, also to a repeat, and `409` with the reason when the
+machine is in another state or its node is not qualified. `GET /metal/machines/{id}/maintenance` shows the
+step, what it waits for, the reason of a quarantine and the proof for each disk. See the [Metal stock
 setup](metal-delivery.md#rental-stock-setup) for request fields and stock rules.
 
 ### Keyset pagination

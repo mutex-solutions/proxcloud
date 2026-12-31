@@ -29,8 +29,8 @@ func TestMalformedKnownFieldWithUnknownField(t *testing.T) {
 }
 
 // To check the next release, replace only testdata/payloads.json and run
-// go test ./internal/durablejobs ./internal/platform/project -run TestDurableJobPayloads
-// The project workers check their private payload types in the second package.
+// go test ./internal/durablejobs ./internal/platform/project ./internal/platform/metal -run TestDurableJobPayloads
+// The project and metal workers check their private payload types in their own packages.
 func TestDurableJobPayloads(t *testing.T) {
 	raw, err := os.ReadFile("testdata/payloads.json")
 	if err != nil {

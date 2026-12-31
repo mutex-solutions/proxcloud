@@ -1,13 +1,13 @@
-//go:build integration
-
 package metal_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,6 +15,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
@@ -203,6 +204,58 @@ func TestMetalNodeQualificationGate(t *testing.T) {
 	if rows, err := s.Qualifications(ctx); err != nil || len(rows) != 1 || rows[0].Setup.Bridge != "vmbr8" || rows[0].Setup.BridgeConfig != nil || rows[0].Ended != "" {
 		t.Fatalf("list: %+v %v", rows, err)
 	}
+
+	// The port of a machine in maintenance opens behind the same gate, only for that maintenance, and asks for the
+	// power last.
+	jobs := durablejobs.New(db)
+	if err := jobs.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	m2 := metalEnroll(t, ctx, s, 2)
+	if _, err := s.ConfigureEngine(ctx, "site", m2.ID, metal.EngineSettings{Class: "c", BMCAddress: "https://bmc.example", BMCUsername: "u", BMCPassword: "p", RootDisk: m2.Identity.DiskSerials[0]},
+		externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("k"))); err != nil {
+		t.Fatal(err)
+	}
+	service := metal.ServiceNetwork{Bridge: "vmbr7", CIDR: netip.MustParsePrefix("192.0.2.0/24"), Gateway: netip.MustParseAddr("192.0.2.1"), First: netip.MustParseAddr("192.0.2.20"), Last: netip.MustParseAddr("192.0.2.20")}
+	maintainer := metal.Maintainer{Store: s, Jobs: jobs, Wiring: wire, Network: service, Qualified: h.CheckMetalMachine}
+	firewall.Store("1.2.9")
+	if _, _, err := maintainer.Begin(ctx, m2.ID, "", "operator"); err == nil || !strings.Contains(err.Error(), "the Proxmox packages on the node changed") {
+		t.Fatalf("prepared on an untested node: %v", err)
+	}
+	qualify()
+	hold, created, err := maintainer.Begin(ctx, m2.ID, "", "operator")
+	if err != nil || !created {
+		t.Fatal(err)
+	}
+	opens := func(hold metal.Maintenance, want string) *pve.MetalPort {
+		t.Helper()
+		p, err := h.MetalMaintenancePort(ctx, service, m2, hold, func(context.Context) error { return errors.New("asked for the power") })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Admit(ctx); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("maintenance port: %v, want %q", err, want)
+		}
+		return p
+	}
+	port2 := opens(hold, "asked for the power")
+	if spec := port2.MetalPortSpec; spec.ProjectID != "" || spec.VNet != "vmbr7" || spec.IP != "192.0.2.20" || spec.LeaseID != m2.ID || spec.Generation != hold.Generation || port2.Maintenance == nil {
+		t.Fatalf("maintenance port %+v", spec)
+	}
+	old := hold
+	old.Generation--
+	if _, err := h.MetalMaintenancePort(ctx, service, m2, old, nil); !errors.Is(err, metal.ErrNotFound) {
+		t.Fatalf("a port for another maintenance: %v", err)
+	}
+	if err := port2.Journal.SavePortIdentity(ctx, pve.MetalPortIdentity{MetalPortSpec: port2.MetalPortSpec, Pool: pve.MetalPortPool, VMID: 210, UUID: "u", Stamp: "1", Disks: map[string]string{"scsi0": "d"}}); err != nil {
+		t.Fatal(err)
+	}
+	wire.MTU = 1400
+	h.SetMetalSite(wire)
+	if p := opens(hold, "changed after the port VM was made"); p.MTU != 1450 {
+		t.Fatal("a recorded port is not closed as it was recorded")
+	}
+
 	wire.ServiceID = "pve-2"
 	h.SetMetalSite(wire)
 	bind("not at the site and provider")

@@ -31,6 +31,7 @@ const (
 	metalTag      = "pc-metal-"
 	PortClosed    = "closed"
 	PortCustomer  = "customer"
+	PortService   = "service"
 )
 
 // A pool or tag is enough to refuse a generic write, never to grant ownership
@@ -44,6 +45,7 @@ func refuseMetalPort(pool, tags string) error {
 
 // MetalPortSpec comes from the qualified site, enrolled machine and held address,
 // not a VM request. Stage A has no install network: net0 starts down on the VNet.
+// A maintenance port has no project. Its LeaseID is the machine, its VNet the bridge of the service network.
 type MetalPortSpec struct {
 	LeaseID, ProjectID, ServiceID, ClusterCA, Node string
 	Generation                                     int64
@@ -75,7 +77,33 @@ type MetalPort struct {
 	MetalPortSpec
 	CIDRPool string // provider pool for the default group, as on a server create
 	Journal  MetalPortJournal
-	Admit    func(context.Context) error
+	// Maintenance makes this the port of a machine in the operator's hands. It opens to the service network only,
+	// never to a project.
+	Maintenance *MetalMaintenance
+	Admit       func(context.Context) error
+}
+
+// MetalMaintenance is all that a machine reaches, and is reached by, while it is inspected or erased.
+type MetalMaintenance struct {
+	Allow     []netip.AddrPort // agent API and install media
+	Conductor netip.Prefix     // from where the engine calls the agent
+}
+
+const metalAgentPort = "9999"
+
+func (m *MetalMaintenance) rules() []FirewallRule {
+	out := []FirewallRule{{Type: "in", Action: "ACCEPT", Proto: "tcp", Source: m.Conductor.String(), DPort: metalAgentPort, Enable: 1}}
+	for _, a := range m.Allow {
+		out = append(out, FirewallRule{Type: "out", Action: "ACCEPT", Proto: "tcp", Dest: a.Addr().String(), DPort: strconv.Itoa(int(a.Port())), Enable: 1})
+	}
+	return out
+}
+
+func (p MetalPort) openStage() string {
+	if p.Maintenance != nil {
+		return PortService
+	}
+	return PortCustomer
 }
 
 type MetalPortObservation struct {
@@ -101,12 +129,16 @@ func (p MetalPort) validate(ctx context.Context) error {
 	ip, _ := netip.ParseAddr(p.IP)
 	gw, _ := netip.ParseAddr(p.Gateway)
 	network, nerr := netip.ParsePrefix(p.CIDR)
+	project, bridge := p.ProjectID != "" && ip.IsPrivate(), legBridge
+	if m := p.Maintenance; m != nil {
+		project, bridge = p.ProjectID == "" && len(m.Allow) > 0 && m.Conductor.IsValid() && m.Conductor.Bits() > 0, metalWire
+	}
 	if p.Service == nil || p.Journal == nil || p.MetalPortSpec.ServiceID == "" || p.MetalPortSpec.ServiceID != p.Service.ServiceID ||
-		strings.HasPrefix(MetalPortPool, p.PoolPrefix) || !metalLease.MatchString(p.LeaseID) || p.Generation <= 0 || p.ProjectID == "" ||
+		strings.HasPrefix(MetalPortPool, p.PoolPrefix) || !metalLease.MatchString(p.LeaseID) || p.Generation <= 0 || !project ||
 		p.Node == "" || p.Template == "" || p.Storage == "" || p.ClusterCA == "" || !metalWire.MatchString(p.WireBridge) ||
-		!legBridge.MatchString(p.VNet) || p.WireBridge == p.VNet || p.WireVLAN < 1 || p.WireVLAN > 4094 || p.MTU < 1280 || p.MTU > 9216 ||
+		!bridge.MatchString(p.VNet) || p.WireBridge == p.VNet || p.WireVLAN < 1 || p.WireVLAN > 4094 || p.MTU < 1280 || p.MTU > 9216 ||
 		err != nil || len(mac) != 6 || mac[0]&1 != 0 || mac.String() != p.MAC || p.MAC == "00:00:00:00:00:00" ||
-		nerr != nil || !network.Addr().Is4() || network.Masked() != network || !ip.IsPrivate() || ip == gw || !network.Contains(ip) || !network.Contains(gw) ||
+		nerr != nil || !network.Addr().Is4() || network.Masked() != network || ip == gw || !network.Contains(ip) || !network.Contains(gw) ||
 		p.C.ClusterCAFingerprint(ctx, p.Node) != p.ClusterCA {
 		return errPortIdentity
 	}
@@ -491,13 +523,26 @@ func (p MetalPort) guest(ctx context.Context, v portVM, mode string) (string, er
 
 var metalOptions = map[string]string{"enable": "1", "ipfilter": "1", "macfilter": "1", "policy_in": "DROP", "policy_out": "ACCEPT", "dhcp": "0", "ndp": "0", "radv": "0"}
 
+// firewall is metalOptions, and for a maintenance port also closed towards the network.
+func (p MetalPort) firewall() map[string]string {
+	if p.Maintenance == nil {
+		return metalOptions
+	}
+	out := maps.Clone(metalOptions)
+	out["policy_out"] = "DROP"
+	return out
+}
+
 func (p MetalPort) policy(ctx context.Context, v portVM) error {
 	return p.fwLocked(ctx, func(ctx context.Context) error {
-		group, err := p.EnsureDefaultSecurityGroup(ctx, p.ProjectID, p.CIDRPool)
-		if err != nil {
-			return err
+		var group string
+		if p.Maintenance == nil {
+			var err error
+			if group, err = p.EnsureDefaultSecurityGroup(ctx, p.ProjectID, p.CIDRPool); err != nil {
+				return err
+			}
 		}
-		if err := p.C.SetVMFirewallOptions(ctx, p.Node, v.VMID, metalOptions); err != nil {
+		if err := p.C.SetVMFirewallOptions(ctx, p.Node, v.VMID, p.firewall()); err != nil {
 			return err
 		}
 		if err := p.setIPFilter(ctx, p.Node, v.VMID, "net0", []string{p.IP + "/32"}); err != nil {
@@ -505,6 +550,14 @@ func (p MetalPort) policy(ctx context.Context, v portVM) error {
 		}
 		if err := p.clearVMRules(ctx, p.Node, v.VMID); err != nil {
 			return err
+		}
+		if p.Maintenance != nil {
+			for _, r := range p.Maintenance.rules() {
+				if err := p.C.AddVMFirewallRule(ctx, p.Node, v.VMID, r); err != nil {
+					return err
+				}
+			}
+			return nil
 		}
 		return p.C.AddVMGroupRule(ctx, p.Node, v.VMID, group)
 	})
@@ -517,7 +570,7 @@ func (p MetalPort) verify(ctx context.Context, v portVM, opts map[string]string)
 	if !v.settled() {
 		return portDrift(checkPending)
 	}
-	if !maps.Equal(opts, metalOptions) {
+	if !maps.Equal(opts, p.firewall()) {
 		return portDrift("the VM firewall options differ")
 	}
 	entries, err := p.C.ListVMIPSetEntries(ctx, p.Node, v.VMID, "ipfilter-net0")
@@ -529,6 +582,18 @@ func (p MetalPort) verify(ctx context.Context, v portVM, opts map[string]string)
 	}
 	rules, err := p.C.ListVMFirewallRules(ctx, p.Node, v.VMID)
 	if err != nil {
+		return err
+	}
+	if p.Maintenance != nil {
+		got := make([]FirewallRule, len(rules))
+		for i, r := range rules {
+			got[i], got[i].Pos, got[i].Digest = r, 0, ""
+		}
+		want := p.Maintenance.rules()
+		if len(got) != len(want) || slices.ContainsFunc(want, func(r FirewallRule) bool { return !slices.Contains(got, r) }) {
+			return portDrift("the rules must allow the install services only")
+		}
+		_, err = p.guest(ctx, v, "check")
 		return err
 	}
 	if len(rules) != 1 || rules[0].Type != "group" || rules[0].Enable != 1 || rules[0].Iface != "" {
@@ -587,7 +652,7 @@ func (p MetalPort) Observe(ctx context.Context) (MetalPortObservation, error) {
 	if err = p.verify(ctx, v, o.Firewall); err != nil {
 		return o, err
 	}
-	o.Stage, o.Forwarding = PortCustomer, true
+	o.Stage, o.Forwarding = p.openStage(), true
 	return o, nil
 }
 
@@ -636,10 +701,24 @@ func (p MetalPort) close(ctx context.Context) (portVM, error) {
 
 func linkDown(nic string) bool { return strings.Contains(","+nic+",", ",link_down=1,") }
 
+// checkServiceBridge refuses a service network that is a network of a project.
+func (p MetalPort) checkServiceBridge(ctx context.Context) error {
+	var vnets []SDNVnet
+	if err := p.C.get(ctx, "/cluster/sdn/vnets", nil, &vnets); err != nil {
+		return err
+	}
+	for _, v := range vnets {
+		if _, _, tenant := aliasProject(v.Alias); v.Vnet == p.VNet && tenant {
+			return portDrift("the service bridge is a project's network")
+		}
+	}
+	return nil
+}
+
 // SetStage always breaks the old path before preparing a new one. Only an
 // exact readback can open, and an uncertain final write triggers isolation.
 func (p MetalPort) SetStage(ctx context.Context, stage string) (err error) {
-	if stage != PortClosed && stage != PortCustomer {
+	if stage != PortClosed && stage != p.openStage() {
 		return conflictf("Unsupported Metal port stage")
 	}
 	v, err := p.close(ctx)
@@ -674,7 +753,12 @@ func (p MetalPort) SetStage(ctx context.Context, stage string) (err error) {
 	if err = p.admit(ctx, v); err != nil {
 		return err
 	}
-	if err = p.checkMetalVNet(ctx, p.ProjectID, p.VNet, p.CIDR, p.Node, p.MTU); err != nil {
+	if p.Maintenance != nil {
+		err = p.checkServiceBridge(ctx)
+	} else {
+		err = p.checkMetalVNet(ctx, p.ProjectID, p.VNet, p.CIDR, p.Node, p.MTU)
+	}
+	if err != nil {
 		return err
 	}
 	if err = p.policy(ctx, v); err != nil {

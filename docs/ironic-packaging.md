@@ -123,8 +123,9 @@ tenants. Do not run both packages for one site.
 
 The native configuration disables debug and fast-track, enables node history, limits hardware
 to Redfish virtual media, and uses no DHCP/PXE or external control-plane services. Full-device erase
-is configured, metadata-only erase is disabled, and automatic cleaning is **off** until an
-external identity/wire/erase guard qualifies the workflow. Do not treat Ironic `available` as
+is configured, metadata-only erase is disabled, and automatic cleaning is **off**: the portal
+[starts the erase itself](metal-delivery.md#prepare-a-machine-for-stock) after it has compared the
+machine and its disks. It needs `node_history` and `record_step_flows_in_history`. Do not treat Ironic `available` as
 proof of sanitization or `active` as proof of delivery. The powered-off hand-over interlock,
 lease/wire transitions, guarded return, backups, registry scan/signature gate, supported BMC
 matrix and optional vendor ISO/console flow are not supplied by this package.

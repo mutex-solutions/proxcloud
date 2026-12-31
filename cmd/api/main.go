@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -834,7 +835,7 @@ func run() error {
 		}
 		adminAPIH.SetMetalBind(projectH.BindMetalNetwork)
 		if site := cfg.MetalSite; site != nil {
-			projectH.SetMetalSite(metal.Wiring{Site: site.Site, ServiceID: site.ServiceID, Bridge: site.Wire.Bridge, MTU: site.Wire.MTU, PortTemplate: site.Wire.PortTemplate, PortStorage: site.Wire.PortStorage})
+			projectH.SetMetalSite(metalWiring(site))
 			adminAPIH.SetMetalQualify(projectH.QualifyMetalNode)
 			adminAPIH.SetMetalStock(site)
 			adminAPIH.SetMetalWireScript(func(node, port string) (string, error) {
@@ -860,6 +861,22 @@ func run() error {
 				return fmt.Errorf("invalid Metal Ironic controller configuration: %w", err)
 			}
 			adminAPIH.SetMetalIronic(controller.Reconcile)
+			if site := cfg.MetalSite; site != nil && site.Rental != nil {
+				net := metalServiceNetwork(site.Rental.Service)
+				maintainer := &metal.Maintainer{
+					Store: metalStore, Jobs: jobStore, Engine: reader, Wiring: metalWiring(site), Network: net, Decrypt: enc.Decrypt,
+					Qualified: projectH.CheckMetalMachine,
+					Port: func(ctx context.Context, m metal.Machine, hold metal.Maintenance, off func(context.Context) error) (metal.ServicePort, error) {
+						return projectH.MetalMaintenancePort(ctx, net, m, hold, off)
+					},
+					Lease: cfg.Jobs.LeaseDuration, Poll: 5 * time.Second, Wait: 10 * time.Second, Workers: 4, Log: log,
+				}
+				adminAPIH.SetMetalMaintenance(maintainer.Begin)
+				mmCtx, stopMM := context.WithCancel(ctx)
+				mmDone := make(chan struct{})
+				go func() { defer close(mmDone); maintainer.Run(mmCtx) }()
+				defer func() { stopMM(); <-mmDone }()
+			}
 			if cfg.MetalDeliveryEnabled {
 				delivery, err := metal.NewDeliveryController(metalStore, cfg.MetalIronicSite, reader)
 				if err != nil {
@@ -2139,6 +2156,21 @@ func run() error {
 	_ = mgmtSrv.Shutdown(mctx)
 	log.Info("shutdown: drained")
 	return nil
+}
+
+func metalWiring(s *config.MetalSite) metal.Wiring {
+	return metal.Wiring{Site: s.Site, ServiceID: s.ServiceID, Bridge: s.Wire.Bridge, MTU: s.Wire.MTU, PortTemplate: s.Wire.PortTemplate, PortStorage: s.Wire.PortStorage}
+}
+
+// metalServiceNetwork parses what the site file's loader has checked.
+func metalServiceNetwork(n config.MetalServiceNetwork) metal.ServiceNetwork {
+	out := metal.ServiceNetwork{Bridge: n.Bridge, CIDR: netip.MustParsePrefix(n.CIDR), Gateway: netip.MustParseAddr(n.Gateway),
+		First: netip.MustParseAddr(n.AgentFirst), Last: netip.MustParseAddr(n.AgentLast)}
+	out.Conductor = netip.MustParsePrefix(n.ConductorCIDR).Masked()
+	for _, a := range n.Allow {
+		out.Allow = append(out.Allow, netip.MustParseAddrPort(a))
+	}
+	return out
 }
 
 // certificateEngine is what orders certificates, nil on a portal without an encryption key. Without an authority, or with the

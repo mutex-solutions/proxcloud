@@ -1,8 +1,7 @@
-//go:build integration
-
 package metal_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,7 +21,7 @@ import (
 
 func metalDB(t *testing.T) (context.Context, *pgdoc.DB) {
 	t.Helper()
-	dsn := os.Getenv("METAL_TEST_PG")
+	dsn := cmp.Or(os.Getenv("METAL_TEST_PG"), os.Getenv("TEMPLATEUPDATES_TEST_POSTGRES")) // the second is set in CI
 	if dsn == "" {
 		t.Skip("set METAL_TEST_PG to an owned disposable PostgreSQL database")
 	}

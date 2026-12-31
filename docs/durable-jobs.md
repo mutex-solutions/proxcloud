@@ -230,6 +230,12 @@ the [maintenance jobs](jobs-scheduling.md#maintenance-jobs) are off: an open ord
 `certificateOrder` ([data-model.md](data-model.md)). `Engine.Start` writes row and job in the caller's transaction, `Engine.Run` works on
 them with a lease that is renewed while the try runs.
 
+`metal.machine/v1` takes one physical machine from enrolment or quarantine to stock (`internal/platform/metal/job.go`),
+key `<machine id>/<generation>`. The row in `metal_maintenance` holds the step and, before a request to the install engine
+leaves, that it leaves. A run does one step and returns the job with `Store.Defer`; the lease is renewed while a port VM is
+cloned. It runs with a `rental` section in the Metal site file. A job whose attempts were used up by stopped processes is
+started over by the runner; an operator's replay is refused (`409`).
+
 What a try does outside is in its row before it is done: `startedAt`, each TXT value, and `finalizingAt` directly before the
 order is finalized, the only step after which the authority makes a certificate. The step is refused when the lease is
 lost. The new private key is in memory until the certificate is there; both are then handed to `Engine.Publish` in the

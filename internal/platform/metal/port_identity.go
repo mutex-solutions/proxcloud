@@ -13,7 +13,7 @@ var _ pve.MetalPortJournal = (*Store)(nil)
 func (s *Store) PortIdentity(ctx context.Context, leaseID string) (*pve.MetalPortIdentity, error) {
 	var id *pve.MetalPortIdentity
 	err := s.db.Pool.QueryRow(ctx, `SELECT b.port_identity FROM metal_network_bindings b JOIN metal_leases l ON l.id=b.lease_id
-WHERE b.lease_id=$1 AND l.state <> 'retired' AND l.generation::text=b.binding->>'generation'`, leaseID).Scan(&id)
+WHERE b.lease_id=$1 AND l.assignment_state NOT IN ('retired','returned') AND l.generation::text=b.binding->>'generation'`, leaseID).Scan(&id)
 	return id, rowError(err)
 }
 
@@ -23,7 +23,7 @@ func (s *Store) SavePortIdentity(ctx context.Context, id pve.MetalPortIdentity) 
 	if err := pgdoc.RejectInheritedTransaction(ctx); err != nil {
 		return err
 	}
-	if id.Pool != pve.MetalPortPool || id.VMID < 100 || id.ClusterCA == "" || id.UUID == "" || id.Stamp == "" || id.Disks["scsi0"] == "" {
+	if !recordablePort(id) {
 		return ErrInvalid
 	}
 	return s.db.WithTx(ctx, func(ctx context.Context) error {
@@ -63,6 +63,10 @@ AND binding->>'ip'=$5 AND binding->>'gateway'=$6 AND binding->>'cidr'=$7`, l.ID,
 		}
 		return nil
 	})
+}
+
+func recordablePort(id pve.MetalPortIdentity) bool {
+	return id.Pool == pve.MetalPortPool && id.VMID >= 100 && id.ClusterCA != "" && id.UUID != "" && id.Stamp != "" && id.Disks["scsi0"] != ""
 }
 
 // ForgetPortIdentity is called only after the destroy task and VMID readback.

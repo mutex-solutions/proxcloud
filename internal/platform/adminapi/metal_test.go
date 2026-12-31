@@ -245,3 +245,38 @@ func TestMetalWireScriptOperatorGate(t *testing.T) {
 		}
 	}
 }
+
+func TestMetalMaintenanceRoutes(t *testing.T) {
+	for _, tc := range []struct {
+		on, op           bool
+		path, body, want string
+		status           int
+	}{
+		{false, true, "prepare", "", "", 404}, {true, false, "prepare", "", "", 403}, {true, true, "prepare", "", "", 202},
+		{false, true, "release-quarantine", `{"evidence_ref":"OPS-1"}`, "", 404}, {true, false, "release-quarantine", `{"evidence_ref":"OPS-1"}`, "", 403},
+		{true, true, "release-quarantine", `{}`, "", 400}, {true, true, "release-quarantine", `{"force":true}`, "", 400}, {true, true, "release-quarantine", `{"evidence_ref":"OPS-1"}`, "OPS-1", 202},
+	} {
+		h := NewHandler(nil, nil, nil, nil, nil, "ops", "control")
+		h.SetMetal(metal.New(nil))
+		h.SetMetalStock(&config.MetalSite{Site: "site", Rental: &config.MetalRental{}})
+		called := false
+		if tc.on {
+			h.SetMetalMaintenance(func(_ context.Context, id, evidence, actor string) (metal.Maintenance, bool, error) {
+				called = id == "m1" && evidence == tc.want && actor != ""
+				return metal.Maintenance{MachineID: id}, false, nil
+			})
+		}
+		router := chi.NewRouter()
+		h.Routes(router)
+		req := httptest.NewRequest("POST", "/metal/machines/m1/"+tc.path, strings.NewReader(tc.body))
+		rc := &httpx.RequestContext{Sub: "tenant", Issuer: "tenant", Azp: "web"}
+		if tc.op {
+			rc = &httpx.RequestContext{Sub: "operator", Issuer: "ops", Azp: "control"}
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), rc)))
+		if w.Code != tc.status || called != (tc.status == 202) {
+			t.Errorf("%+v: %d %s called=%v", tc, w.Code, w.Body, called)
+		}
+	}
+}

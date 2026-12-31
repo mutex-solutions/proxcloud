@@ -67,6 +67,14 @@ func NewDirect(origin, caFile, username, passwordFile string) (*Client, error) {
 // do sends one request with the pinned API version. A status is returned only with the whole, bounded answer of an
 // engine that speaks that version. Its error holds no URL, body or credential.
 func (c *Client) do(ctx context.Context, method, path string, in any) (int, []byte, error) {
+	limit := int64(8 << 10)
+	if in != nil {
+		limit = 64 << 10 // a created node comes back whole
+	}
+	return c.send(ctx, method, path, in, limit)
+}
+
+func (c *Client) send(ctx context.Context, method, path string, in any, limit int64) (int, []byte, error) {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -92,10 +100,6 @@ func (c *Client) do(ctx context.Context, method, path string, in any) (int, []by
 		return 0, nil, ErrUncertain
 	}
 	defer r.Body.Close()
-	limit := int64(8 << 10)
-	if in != nil {
-		limit = 64 << 10 // a created node comes back whole
-	}
 	b, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil || int64(len(b)) > limit {
 		return 0, nil, ErrUncertain
@@ -120,18 +124,36 @@ type NodeSpec struct {
 	Gateway            netip.Addr   // of the service network; invalid = no route
 }
 
-// CreateNode records the machine with the drivers the packaged engine enables. deploy_forces_oob_reboot lets a
-// deploy end with the machine off and recorded off. The engine starts nothing on this call.
-func (c *Client) CreateNode(ctx context.Context, n NodeSpec) error {
+func (n NodeSpec) valid() bool {
 	bmc, err := url.Parse(n.BMC)
 	mac, macErr := net.ParseMAC(n.MAC)
-	if err != nil || bmc.Scheme != "https" || bmc.Host == "" || bmc.User != nil || macErr != nil || !ValidUUID(n.UUID) || n.MachineID == "" ||
-		!strings.HasPrefix(n.SystemID, "/") || n.Username == "" || n.Password == "" || n.RootDisk == "" || !n.Address.IsValid() || !n.Address.Addr().Is4() {
-		return fmt.Errorf("%w: incomplete node", ErrRefused)
-	}
+	return err == nil && bmc.Scheme == "https" && bmc.Host != "" && bmc.User == nil && macErr == nil && len(mac) == 6 && ValidUUID(n.UUID) && n.MachineID != "" &&
+		strings.HasPrefix(n.SystemID, "/") && n.Username != "" && n.Password != "" && n.RootDisk != "" && n.Address.IsValid() && n.Address.Addr().Is4()
+}
+
+// properties and networkData are written whole: a leftover hint such as skip_block_devices must not survive.
+func (n NodeSpec) properties() map[string]any {
+	return map[string]any{"capabilities": "boot_mode:uefi", "cpu_arch": "x86_64", "root_device": map[string]any{"serial": n.RootDisk}}
+}
+
+func (n NodeSpec) networkData() map[string]any {
 	routes := []any{}
 	if n.Gateway.IsValid() {
 		routes = append(routes, map[string]any{"network": "0.0.0.0", "netmask": "0.0.0.0", "gateway": n.Gateway.String()})
+	}
+	return map[string]any{
+		"links": []any{map[string]any{"id": "port0", "type": "phy", "ethernet_mac_address": strings.ToLower(n.MAC)}},
+		"networks": []any{map[string]any{"id": "net0", "type": "ipv4", "link": "port0", "network_id": "net0", "ip_address": n.Address.Addr().String(),
+			"netmask": net.IP(net.CIDRMask(n.Address.Bits(), 32)).String(), "routes": routes}},
+		"services": []any{},
+	}
+}
+
+// CreateNode records the machine with the drivers the packaged engine enables. deploy_forces_oob_reboot lets a
+// deploy end with the machine off and recorded off. The engine starts nothing on this call.
+func (c *Client) CreateNode(ctx context.Context, n NodeSpec) error {
+	if !n.valid() {
+		return fmt.Errorf("%w: incomplete node", ErrRefused)
 	}
 	return c.create(ctx, "/v1/nodes", n.UUID, map[string]any{
 		"uuid": n.UUID, "name": "metal-" + n.MachineID, "driver": "redfish",
@@ -142,13 +164,7 @@ func (c *Client) CreateNode(ctx context.Context, n NodeSpec) error {
 		},
 		"boot_interface": "redfish-virtual-media", "deploy_interface": "direct", "inspect_interface": "agent",
 		"management_interface": "redfish", "power_interface": "redfish", "network_interface": "noop",
-		"properties": map[string]any{"capabilities": "boot_mode:uefi", "cpu_arch": "x86_64", "root_device": map[string]any{"serial": n.RootDisk}},
-		"network_data": map[string]any{
-			"links": []any{map[string]any{"id": "port0", "type": "phy", "ethernet_mac_address": mac.String()}},
-			"networks": []any{map[string]any{"id": "net0", "type": "ipv4", "link": "port0", "network_id": "net0", "ip_address": n.Address.Addr().String(),
-				"netmask": net.IP(net.CIDRMask(n.Address.Bits(), 32)).String(), "routes": routes}},
-			"services": []any{},
-		},
+		"properties": n.properties(), "network_data": n.networkData(),
 	})
 }
 
@@ -162,19 +178,9 @@ func (c *Client) CreatePort(ctx context.Context, id, node, mac string) error {
 }
 
 func (c *Client) create(ctx context.Context, path, id string, in any) error {
-	if c.user == "" {
-		return fmt.Errorf("%w: the gateway is read-only", ErrRefused)
-	}
-	status, b, err := c.do(ctx, http.MethodPost, path, in)
-	switch {
-	case err != nil:
+	b, err := c.write(ctx, http.MethodPost, path, in, http.StatusCreated)
+	if err != nil {
 		return err
-	case status == http.StatusConflict:
-		return ErrExists
-	case status >= 400 && status < 500:
-		return fmt.Errorf("%w: status %d", ErrRefused, status)
-	case status != http.StatusCreated:
-		return ErrUncertain
 	}
 	var made struct {
 		UUID string `json:"uuid"`
@@ -183,4 +189,23 @@ func (c *Client) create(ctx context.Context, path, id string, in any) error {
 		return ErrUncertain
 	}
 	return nil
+}
+
+// write reports success only on the one status that the call answers with. A 202 says accepted, not done.
+func (c *Client) write(ctx context.Context, method, path string, in any, want int) ([]byte, error) {
+	if c.user == "" {
+		return nil, fmt.Errorf("%w: the gateway is read-only", ErrRefused)
+	}
+	status, b, err := c.do(ctx, method, path, in)
+	switch {
+	case err != nil:
+		return nil, err
+	case status == want:
+		return b, nil
+	case status == http.StatusConflict && method == http.MethodPost:
+		return nil, ErrExists
+	case status >= 400 && status < 500:
+		return nil, fmt.Errorf("%w: status %d", ErrRefused, status)
+	}
+	return nil, ErrUncertain
 }

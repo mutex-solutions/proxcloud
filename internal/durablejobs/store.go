@@ -71,6 +71,11 @@ const (
 	// what a stopped run left ends that try and queues the next one under a job of its own. It waits through Defer.
 	// An operator's replay is refused: the runner starts over with a dead one itself (acme.Engine.Sweep).
 	CertificateIssue = "certificate.issue/v1"
+	// MetalMachine takes one physical machine from enrolment or quarantine to stock (internal/platform/metal/job.go), key
+	// = machine and generation of its maintenance. External-effect kind: that row holds the step, and what was asked of
+	// the engine before the request leaves. It waits through Defer. An operator's replay is refused: the runner starts
+	// over with a dead one itself (metal.Maintainer.sweep).
+	MetalMachine = "metal.machine/v1"
 )
 
 var (
@@ -132,7 +137,7 @@ func known(kind string) bool { return kind == Billing || kind == Selftest || Ext
 // Worker refuses to register them.
 func External(kind string) bool {
 	return kind == TemplateUpdateVM || kind == ProviderAttach || kind == TemplateUpdateSmoke || kind == TemplateUpdateSandbox || kind == TemplateUpdateNvidia ||
-		kind == PlatformRun || kind == KamajiRelease || kind == ServerCreate || kind == LoadBalancerCreate || kind == ServerRebuild || kind == ImageCreate || kind == Migration || kind == ServerImport || kind == ServerPower || kind == ImageRebuild || kind == CertificateIssue
+		kind == PlatformRun || kind == KamajiRelease || kind == ServerCreate || kind == LoadBalancerCreate || kind == ServerRebuild || kind == ImageCreate || kind == Migration || kind == ServerImport || kind == ServerPower || kind == ImageRebuild || kind == CertificateIssue || kind == MetalMachine
 }
 
 // ClaimDeadKinds are the kinds ClaimDead re-acquires for a cleanup: the template update runner's

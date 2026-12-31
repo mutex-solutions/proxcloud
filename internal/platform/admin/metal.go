@@ -19,7 +19,7 @@ func (h *Handler) checkMetalProvider(ctx context.Context, id string) error {
 	}
 	l, err := h.metalProviderHold(ctx, id)
 	if err == nil && l != "" {
-		return httpx.NewError(http.StatusConflict, http.StatusConflict, "Provider change is blocked by Metal lease "+l)
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, "Provider change is blocked by Metal lease or machine "+l)
 	}
 	return err
 }

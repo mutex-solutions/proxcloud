@@ -35,6 +35,11 @@ func (h *Handler) SetMetalWireScript(f func(node, port string) (string, error)) 
 	h.metalWireScript = f
 }
 
+// SetMetalMaintenance needs an install engine. begin prepares an enrolled machine, or with evidence releases a quarantined one.
+func (h *Handler) SetMetalMaintenance(begin func(ctx context.Context, id, evidence, actor string) (metal.Maintenance, bool, error)) {
+	h.metalMaintain = begin
+}
+
 func (h *Handler) SetMetalIronic(f func(context.Context, string, metal.IronicRequest, string) (metal.Receipt, bool, error)) {
 	h.metalIronic = f
 }
@@ -54,6 +59,11 @@ func (h *Handler) routeMetal(r chi.Router) {
 			r.Put("/machines/{id}/engine", h.metalConfigureEngine)
 			r.Put("/projects/{id}/limit", h.metalProjectLimit)
 			r.Get("/stock", h.metalListStock)
+			if h.metalMaintain != nil {
+				r.Post("/machines/{id}/prepare", h.metalPrepare)
+				r.Post("/machines/{id}/release-quarantine", h.metalRelease)
+				r.Get("/machines/{id}/maintenance", h.metalMaintenance)
+			}
 		}
 		if h.metalQualify != nil {
 			r.Get("/qualifications", h.metalQualifications)
@@ -204,6 +214,41 @@ func (h *Handler) metalConfigureEngine(w http.ResponseWriter, r *http.Request) {
 	m, err := h.metal.ConfigureEngine(r.Context(), h.metalStock.Site, chi.URLParam(r, "id"), in, h.es)
 	if !metalError(w, err) {
 		h.logAdmin(r, "UPDATE", "METAL_MACHINE", m.ID, "")
+		writeEntity(w, m)
+	}
+}
+
+func (h *Handler) metalPrepare(w http.ResponseWriter, r *http.Request) { h.metalBegin(w, r, "") }
+
+func (h *Handler) metalRelease(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		EvidenceRef string `json:"evidence_ref"`
+	}
+	if !metalBody(w, r, &in) {
+		return
+	}
+	if in.EvidenceRef == "" {
+		badRequest(w, "evidence_ref is required")
+		return
+	}
+	h.metalBegin(w, r, in.EvidenceRef)
+}
+
+// metalBegin answers 202 with the work that is under way, also to a repeat.
+func (h *Handler) metalBegin(w http.ResponseWriter, r *http.Request, evidence string) {
+	m, created, err := h.metalMaintain(r.Context(), chi.URLParam(r, "id"), evidence, h.actorEvent(r).Actor.ID)
+	if metalError(w, err) {
+		return
+	}
+	if created {
+		h.logAdmin(r, "UPDATE", "METAL_MACHINE", m.MachineID, "")
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"data": m})
+}
+
+func (h *Handler) metalMaintenance(w http.ResponseWriter, r *http.Request) {
+	m, err := h.metal.Maintenance(r.Context(), chi.URLParam(r, "id"))
+	if !metalError(w, err) {
 		writeEntity(w, m)
 	}
 }

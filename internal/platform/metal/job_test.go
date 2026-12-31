@@ -1,0 +1,643 @@
+package metal_test
+
+import (
+	"context"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/ironic"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
+	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
+)
+
+const bmcPassword = "fixture-write-only"
+
+// fakeEngine is one machine behind the engine's API. A request that takes time ends at the next look but one.
+type fakeEngine struct {
+	t       *testing.T
+	node    map[string]any
+	ports   map[string]map[string]any
+	disks   []ironic.Disk
+	serial  string
+	mac     string
+	power   string // of the machine itself
+	clock   int
+	creates int
+	soon    []func() // what a request that was accepted does, one per look
+	history []map[string]any
+	calls   []string
+	fail    map[string]string // request -> the state it ends in
+	forgets bool              // keeps no history
+	drop    int               // accept this many inspections and erases without doing them
+	step    func()            // before and after every request that changes something
+}
+
+func (e *fakeEngine) now() string {
+	e.clock++
+	return time.Date(2026, 12, 1, 0, 0, e.clock, 0, time.UTC).Format(time.RFC3339)
+}
+
+func (e *fakeEngine) event(kind, severity string) {
+	at := e.now()
+	if e.forgets {
+		return
+	}
+	e.history = append([]map[string]any{{"uuid": fmt.Sprintf("event-%d", e.clock), "created_at": at, "event_type": kind, "severity": severity, "event": "login " + bmcPassword}}, e.history...)
+}
+
+func (e *fakeEngine) state(provision string, target any) {
+	e.node["provision_state"], e.node["target_provision_state"] = provision, target
+}
+
+func (e *fakeEngine) serve(w http.ResponseWriter, r *http.Request) {
+	for k := range r.Header {
+		if r.Header.Get(k) == ironic.Version { // the engine names the API version of its answer
+			w.Header().Set(k, ironic.Version)
+		}
+	}
+	b, _ := io.ReadAll(r.Body)
+	answer := func(status int, v any) {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	if r.Method != http.MethodGet {
+		e.step()
+		defer e.step()
+	}
+	var in map[string]any
+	_ = json.Unmarshal(b, &in)
+	id := ""
+	if e.node != nil {
+		id = "/v1/nodes/" + e.node["uuid"].(string)
+	}
+	switch path := r.Method + " " + r.URL.Path; {
+	case path == "POST /v1/nodes":
+		if e.node != nil {
+			answer(409, nil)
+			return
+		}
+		e.creates++
+		e.node = in
+		for _, k := range []string{"target_provision_state", "power_state", "target_power_state", "fault", "instance_uuid", "inspection_finished_at"} {
+			e.node[k] = nil
+		}
+		e.node["maintenance"] = false
+		e.state("enroll", nil)
+		answer(201, e.node)
+	case path == "POST /v1/ports":
+		e.ports[in["uuid"].(string)] = in
+		answer(201, in)
+	case strings.HasPrefix(path, "GET /v1/ports/"):
+		if p := e.ports[strings.TrimPrefix(r.URL.Path, "/v1/ports/")]; p != nil {
+			answer(200, p)
+			return
+		}
+		answer(404, nil)
+	case id == "" || !strings.HasPrefix(r.URL.Path, id):
+		answer(404, nil)
+	case path == "GET "+id:
+		if len(e.soon) > 0 {
+			e.soon[0]()
+			e.soon = e.soon[1:]
+		}
+		answer(200, e.node)
+	case path == "PATCH "+id:
+		e.calls = append(e.calls, "patch")
+		answer(200, e.node)
+	case path == "GET "+id+"/inventory":
+		answer(200, map[string]any{"plugin_data": map[string]any{}, "inventory": map[string]any{"system_vendor": map[string]any{"serial_number": e.serial},
+			"interfaces": []any{map[string]any{"mac_address": strings.ToUpper(e.mac)}}, "disks": e.disks}})
+	case path == "GET "+id+"/history":
+		answer(200, map[string]any{"history": e.history})
+	case path == "DELETE "+id+"/maintenance":
+		e.calls = append(e.calls, "end maintenance")
+		e.node["maintenance"], e.node["fault"] = false, nil
+		answer(202, nil)
+	case path == "PUT "+id+"/states/power":
+		e.calls = append(e.calls, in["target"].(string))
+		e.power = "power off"
+		e.node["power_state"] = "power off"
+		answer(202, nil)
+	case path == "PUT "+id+"/states/provision":
+		target := in["target"].(string)
+		if target == "clean" && fmt.Sprint(in["clean_steps"]) != "[map[interface:deploy step:erase_devices]]" {
+			e.t.Errorf("clean steps %v", in["clean_steps"])
+		}
+		e.calls = append(e.calls, target)
+		if e.drop > 0 && target != "manage" {
+			e.drop--
+			answer(202, nil)
+			return
+		}
+		e.request(target)
+		answer(202, nil)
+	default:
+		e.t.Errorf("unexpected %s", path)
+		answer(500, nil)
+	}
+}
+
+func (e *fakeEngine) request(target string) {
+	end := func(ok func()) func() {
+		return func() {
+			if state := e.fail[target]; state != "" {
+				e.event("cleaning", "ERROR")
+				e.state(state, "manageable") // a failed state keeps its target
+				if state == "enroll" {
+					e.state(state, nil)
+				}
+				if target == "clean" {
+					e.node["maintenance"], e.node["fault"] = true, "clean failure"
+				}
+				return // the machine stays on
+			}
+			if target != "manage" {
+				e.power = "power off"
+			}
+			e.node["power_state"] = e.power
+			e.state("manageable", nil)
+			ok()
+		}
+	}
+	busy := func(state string) func() {
+		return func() { e.state(state, "manageable"); e.power, e.node["power_state"] = "power on", "power on" }
+	}
+	switch target {
+	case "abort":
+		e.state(strings.Replace(e.node["provision_state"].(string), " wait", " failed", 1), "manageable")
+	case "manage":
+		if e.node["provision_state"] != "enroll" { // only a new record is verified
+			e.state("manageable", nil)
+			return
+		}
+		e.state("verifying", "manageable")
+		e.soon = []func(){end(func() {})}
+	case "inspect":
+		e.state("inspecting", "manageable")
+		e.node["inspection_finished_at"] = nil
+		e.soon = []func(){busy("inspect wait"), end(func() { e.node["inspection_finished_at"] = e.now() })}
+	case "clean":
+		e.state("cleaning", "manageable")
+		e.soon = []func(){busy("clean wait"), end(func() { e.event("manual_cleaning_end", "INFO") })}
+	default:
+		e.t.Errorf("unexpected target %q", target)
+	}
+}
+
+// fakePort stands in for the port VM. Its rules are tested in the provider package.
+type fakePort struct {
+	engine  *fakeEngine
+	journal pve.MetalPortJournal
+	spec    pve.MetalPortSpec
+	stage   *string
+	broken  *bool
+	off     func(context.Context) error
+}
+
+func (p fakePort) EnsurePort(ctx context.Context) error {
+	p.engine.step()
+	defer p.engine.step()
+	if id, err := p.journal.PortIdentity(ctx, p.spec.LeaseID); err != nil || id != nil {
+		return err
+	}
+	p.engine.calls = append(p.engine.calls, "clone")
+	return p.journal.SavePortIdentity(context.WithoutCancel(ctx), pve.MetalPortIdentity{MetalPortSpec: p.spec, Pool: pve.MetalPortPool, VMID: 210, UUID: "u", Stamp: "1", Disks: map[string]string{"scsi0": "d"}})
+}
+
+func (p fakePort) SetStage(ctx context.Context, stage string) error {
+	p.engine.step()
+	defer p.engine.step()
+	if stage != pve.PortClosed {
+		if err := p.off(ctx); err != nil {
+			return err
+		}
+		if p.engine.power != "power off" {
+			p.engine.t.Error("the port opened with the machine on")
+		}
+	} else if *p.broken {
+		return errors.New("no answer")
+	}
+	p.engine.calls = append(p.engine.calls, "port "+stage)
+	*p.stage = stage
+	return nil
+}
+
+func (p fakePort) Observe(context.Context) (pve.MetalPortObservation, error) {
+	open := *p.stage == pve.PortService
+	return pve.MetalPortObservation{Stage: *p.stage, Running: true, Forwarding: open}, nil
+}
+
+func (p fakePort) Delete(ctx context.Context) error {
+	p.engine.step()
+	defer p.engine.step()
+	id, err := p.journal.PortIdentity(ctx, p.spec.LeaseID)
+	if err != nil || id == nil {
+		return err
+	}
+	if *p.stage != pve.PortClosed {
+		p.engine.t.Error("deleted an open port")
+	}
+	return p.journal.ForgetPortIdentity(context.WithoutCancel(ctx), *id)
+}
+
+type bench struct {
+	t      *testing.T
+	ctx    context.Context
+	db     *pgdoc.DB
+	store  *metal.Store
+	es     *externalservice.Service
+	engine *fakeEngine
+	runner *metal.Maintainer
+	m      metal.Machine
+	stage  string
+	broken bool // Proxmox does not answer
+}
+
+// newBench is one enrolled machine with engine settings, its engine and its port VM.
+func newBench(t *testing.T, ctx context.Context, db *pgdoc.DB, store *metal.Store, n int) *bench {
+	t.Helper()
+	enc := textcrypt.New("test-key")
+	b := &bench{t: t, ctx: ctx, db: db, store: store, es: externalservice.NewService(externalservice.NewRepo(db), enc), stage: pve.PortClosed}
+	b.m = metalEnroll(t, ctx, store, n)
+	id := b.m.Identity
+	e := &fakeEngine{t: t, ports: map[string]map[string]any{}, history: []map[string]any{}, serial: id.Serial, mac: id.DataMAC, power: "power off", fail: map[string]string{}, step: func() {}}
+	for i, s := range id.DiskSerials {
+		e.disks = append(e.disks, ironic.Disk{Name: fmt.Sprintf("/dev/sd%c", 'a'+i), Serial: s, Size: 1 << 40})
+	}
+	b.engine = e
+	b.settings("https://bmc.example")
+	srv := httptest.NewTLSServer(http.HandlerFunc(e.serve))
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	ca, pass := filepath.Join(dir, "ca"), filepath.Join(dir, "pass")
+	if err := errors.Join(os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600), os.WriteFile(pass, []byte("x"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	client, err := ironic.NewDirect(srv.URL, ca, "portal", pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs := durablejobs.New(db)
+	b.runner = &metal.Maintainer{Store: store, Jobs: jobs, Engine: client, Wiring: metal.Wiring{Site: "site", ServiceID: "pve"}, Decrypt: enc.Decrypt, Lease: time.Minute, Log: slog.New(slog.DiscardHandler),
+		Network:   metal.ServiceNetwork{Bridge: "vmbr8", CIDR: netip.MustParsePrefix("192.0.2.0/24"), Gateway: netip.MustParseAddr("192.0.2.1"), First: netip.MustParseAddr("192.0.2.20"), Last: netip.MustParseAddr("192.0.2.21")},
+		Qualified: func(context.Context, metal.Machine) error { return nil },
+		Port: func(_ context.Context, m metal.Machine, h metal.Maintenance, off func(context.Context) error) (metal.ServicePort, error) {
+			return fakePort{engine: e, journal: store.MaintenanceJournal(h), stage: &b.stage, broken: &b.broken, off: off, spec: pve.MetalPortSpec{LeaseID: m.ID, Generation: h.Generation,
+				ServiceID: "pve", Node: m.Identity.ProxmoxNode, ClusterCA: "ca", MAC: m.Identity.DataMAC, WireVLAN: m.Identity.WireVLAN, IP: h.Address}}, nil
+		}}
+	return b
+}
+
+func (b *bench) settings(bmc string) {
+	b.t.Helper()
+	if _, err := b.store.ConfigureEngine(b.ctx, "site", b.m.ID, metal.EngineSettings{Class: "standard", BMCAddress: bmc, BMCUsername: "operator", BMCPassword: bmcPassword, RootDisk: b.m.Identity.DiskSerials[0]}, b.es); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
+func (b *bench) begin(evidence string) {
+	b.t.Helper()
+	if _, _, err := b.runner.Begin(b.ctx, b.m.ID, evidence, "operator"); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
+// drain runs the job to its end. A run may lose its job (the test takes the lease away); the next one goes on.
+func (b *bench) drain() (metal.Machine, metal.Maintenance) {
+	b.t.Helper()
+	for range 200 {
+		did, err := b.runner.RunOnce(b.ctx)
+		if err != nil && !errors.Is(err, durablejobs.ErrLeaseLost) && !errors.Is(err, context.Canceled) {
+			b.t.Fatal(err)
+		}
+		if !did {
+			return b.read()
+		}
+	}
+	m, h := b.read()
+	b.t.Fatalf("the job does not end: %+v %+v %v", m, h, b.engine.calls)
+	return m, h
+}
+
+func (b *bench) read() (metal.Machine, metal.Maintenance) {
+	b.t.Helper()
+	m, err := b.store.Machine(b.ctx, b.m.ID)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	h, err := b.store.Maintenance(b.ctx, b.m.ID)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return m, h
+}
+
+func (b *bench) stock(m metal.Machine, h metal.Maintenance) {
+	b.t.Helper()
+	proved := 0
+	for _, serial := range b.m.Identity.DiskSerials {
+		if d := h.Disks[serial]; d.EraseRef != "" && d.ErasedAt != "" && d.ConfirmedAt != nil && d.Device != "" {
+			proved++
+		}
+	}
+	id, err := b.store.MaintenanceJournal(h).PortIdentity(b.ctx, b.m.ID)
+	if m.StockState != metal.StockAvailable || h.Step != "available" || h.EndedAt == nil || proved != 2 || b.stage != pve.PortClosed || !errors.Is(err, metal.ErrNotFound) || id != nil ||
+		b.engine.power != "power off" || b.engine.creates != 1 || b.engine.node["uuid"] != m.NodeUUID || len(b.engine.ports) != 1 {
+		b.t.Fatalf("not stock: %+v\n%+v\nport %s, power %s, %d nodes, calls %v", m, h, b.stage, b.engine.power, b.engine.creates, b.engine.calls)
+	}
+}
+
+func jobBench(t *testing.T, n int) *bench {
+	t.Helper()
+	ctx, db, s, _, _ := metalFixture(t)
+	if err := durablejobs.New(db).Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return newBench(t, ctx, db, s, n)
+}
+
+func TestMachineBecomesStock(t *testing.T) {
+	b := jobBench(t, 1)
+	b.begin("")
+	b.begin("") // a repeat is the same work
+	if m, _ := b.read(); m.StockState != metal.StockPreparing || m.NodeUUID == "" {
+		t.Fatalf("not held: %+v", m)
+	}
+	if id, err := b.store.BlockingProvider(b.ctx, "pve"); err != nil || id != b.m.ID {
+		t.Fatalf("the provider is free while a machine uses it: %q %v", id, err)
+	}
+	b.stock(b.drain())
+	want := []string{"manage", "port closed", "clone", "port service", "inspect", "clean", "inspect", "port closed"}
+	if !slices.Equal(b.engine.calls, want) {
+		t.Fatalf("calls %v, want %v", b.engine.calls, want)
+	}
+	info := b.engine.node["driver_info"].(map[string]any)
+	if info["redfish_system_id"] != "/redfish/v1/Systems/System.Embedded.1" || info["redfish_password"] != bmcPassword || !strings.Contains(fmt.Sprint(b.engine.node["network_data"]), "ip_address:192.0.2.20") {
+		t.Fatalf("engine record %v", b.engine.node)
+	}
+	if id, err := b.store.BlockingProvider(b.ctx, "pve"); err != nil || id != "" {
+		t.Fatalf("the provider stays held: %q %v", id, err)
+	}
+	if _, _, err := b.runner.Begin(b.ctx, b.m.ID, "", "operator"); !errors.Is(err, metal.ErrConflict) {
+		t.Fatalf("prepared stock again: %v", err)
+	}
+	var saved string
+	if err := b.db.Pool.QueryRow(b.ctx, `SELECT string_agg(h::text,' ')||(SELECT string_agg(j::text,' ') FROM durable_job j) FROM metal_maintenance h`).Scan(&saved); err != nil || strings.Contains(saved, bmcPassword) {
+		t.Fatal("the BMC password is in the job's records", err)
+	}
+}
+
+// The process stops before or after every single effect: its job goes to another run, which ends the same way.
+func TestMachineJobStoppedAnywhere(t *testing.T) {
+	ctx, db, s, _, _ := metalFixture(t)
+	if err := durablejobs.New(db).Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for n := 1; ; n++ {
+		b := newBench(t, ctx, db, s, n)
+		at, stopped := 0, false
+		b.engine.step = func() {
+			if at++; at == n {
+				stopped = true
+				if _, err := db.Pool.Exec(ctx, `UPDATE durable_job SET lease_until=clock_timestamp()-interval '1 second' WHERE state='running'`); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		b.begin("")
+		b.stock(b.drain())
+		if !stopped {
+			if n < 20 {
+				t.Fatalf("only %d places", n)
+			}
+			return
+		}
+	}
+}
+
+func TestMachineGoesToQuarantine(t *testing.T) {
+	erased := func(b *bench) bool { return slices.Contains(b.engine.calls, "clean") }
+	poweredOff := func(b *bench) bool { return slices.Contains(b.engine.calls, "power off") }
+	for name, tc := range map[string]struct {
+		prepare func(*bench)
+		reason  string
+		off     bool // a power request belongs to it
+		erase   bool
+	}{
+		"extra disk": {func(b *bench) {
+			b.engine.disks = append(b.engine.disks, ironic.Disk{Name: "/dev/sdc", Serial: "other"})
+		}, `disk "other" is not enrolled`, false, false},
+		"missing disk":      {func(b *bench) { b.engine.disks = b.engine.disks[:1] }, "is missing", false, false},
+		"other chassis":     {func(b *bench) { b.engine.serial = "other" }, `the chassis has serial "other"`, false, false},
+		"other data card":   {func(b *bench) { b.engine.mac = "02:00:00:00:ff:ff" }, "the data MAC is missing", false, false},
+		"inspection failed": {func(b *bench) { b.engine.fail["inspect"] = "inspect failed" }, "the inspection failed. Entry event-", false, false},
+		"wrong login":       {func(b *bench) { b.engine.fail["manage"] = "enroll" }, "could not log in to the BMC", false, false},
+		"erase failed":      {func(b *bench) { b.engine.fail["clean"] = "clean failed" }, "the erase failed. Entry event-", true, true},
+		"disk lost in the erase": {func(b *bench) {
+			b.engine.step = func() {
+				if erased(b) {
+					b.engine.disks = b.engine.disks[:1]
+				}
+			}
+		}, "is missing", true, true},
+		"erase never confirmed": {func(b *bench) {
+			b.engine.forgets = true
+		}, "does not confirm that the disks were erased", true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := jobBench(t, 1)
+			tc.prepare(b)
+			b.begin("")
+			m, h := b.drain()
+			if m.StockState != metal.StockQuarantined || !strings.Contains(m.StockReason, tc.reason) || m.StockReason != h.Reason || h.EndedAt != nil || b.stage != pve.PortClosed {
+				t.Fatalf("%+v\n%+v\nport %s, calls %v", m, h, b.stage, b.engine.calls)
+			}
+			if erased(b) != tc.erase || poweredOff(b) != tc.off || strings.Contains(m.StockReason, bmcPassword) {
+				t.Fatalf("calls %v, reason %s", b.engine.calls, m.StockReason)
+			}
+			if tc.off {
+				off, last := slices.Index(b.engine.calls, "power off"), len(b.engine.calls)-1
+				if b.engine.power != "power off" || b.engine.calls[last] != "port closed" || off != last-1 {
+					t.Fatalf("the power off is not the first act: %v", b.engine.calls)
+				}
+			}
+			if _, _, err := b.runner.Begin(b.ctx, b.m.ID, "", "operator"); !errors.Is(err, metal.ErrConflict) {
+				t.Fatalf("prepared without a release: %v", err)
+			}
+		})
+	}
+}
+
+// Only the operator's release takes a machine out of quarantine, and every step runs again on the same engine record.
+func TestMachineReleasedFromQuarantine(t *testing.T) {
+	b := jobBench(t, 1)
+	b.engine.fail["clean"] = "clean failed"
+	b.begin("")
+	for {
+		if _, h := b.read(); h.Step == "erase" {
+			break
+		}
+		if _, err := b.runner.RunOnce(b.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.broken = true
+	for {
+		if m, _ := b.read(); m.StockState == metal.StockQuarantined {
+			break
+		}
+		if _, err := b.runner.RunOnce(b.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := b.runner.Begin(b.ctx, b.m.ID, "OPS-1", "operator"); !errors.Is(err, metal.ErrConflict) {
+		t.Fatalf("released before the port was gone: %v", err)
+	}
+	b.broken = false
+	_, first := b.drain()
+
+	b.engine.fail = map[string]string{}
+	b.settings("https://bmc2.example")
+	b.begin("OPS-1")
+	b.begin("OPS-1")
+	m, h := b.drain()
+	b.stock(m, h)
+	if h.Generation <= first.Generation || h.EvidenceRef != "OPS-1" || !slices.Contains(b.engine.calls, "end maintenance") || !slices.Contains(b.engine.calls, "patch") {
+		t.Fatalf("release: %+v, calls %v", h, b.engine.calls)
+	}
+}
+
+// The engine's record may rest in a failed inspection, or still wait for the agent of an old one.
+func TestMachineReleasedAfterAnInspection(t *testing.T) {
+	for _, state := range []string{"inspect failed", "inspect wait", "clean wait"} {
+		t.Run(state, func(t *testing.T) {
+			b := jobBench(t, 1)
+			b.engine.fail["inspect"] = "inspect failed"
+			b.begin("")
+			if m, _ := b.drain(); m.StockState != metal.StockQuarantined {
+				t.Fatalf("%+v", m)
+			}
+			b.engine.fail = map[string]string{}
+			b.engine.state(state, "manageable")
+			b.engine.power, b.engine.node["power_state"] = "power off", "power off" // by the operator
+			b.begin("OPS-1")
+			b.stock(b.drain())
+			if slices.Contains(b.engine.calls, "abort") != strings.HasSuffix(state, " wait") {
+				t.Fatalf("calls %v", b.engine.calls)
+			}
+		})
+	}
+}
+
+// A request that the engine took and forgot is sent again; what never starts is not waited for.
+func TestMachineLostRequests(t *testing.T) {
+	b := jobBench(t, 1)
+	b.engine.drop = 1
+	b.begin("")
+	b.stock(b.drain())
+	b = jobBench(t, 1)
+	b.engine.drop = 99
+	b.begin("")
+	if m, _ := b.drain(); m.StockState != metal.StockQuarantined || !strings.Contains(m.StockReason, "does not start an inspection") {
+		t.Fatalf("%+v", m)
+	}
+}
+
+// An erase never starts on an old inspection: disks may have been moved since.
+func TestMachineErasedOnlyAfterAFreshInspection(t *testing.T) {
+	b := jobBench(t, 1)
+	b.begin("")
+	for {
+		if _, h := b.read(); h.Step == "erase" {
+			break
+		}
+		if _, err := b.runner.RunOnce(b.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := b.db.Pool.Exec(b.ctx, `UPDATE metal_maintenance SET work=work||'{"inspectedAt":"2026-01-01T00:00:00Z"}'`); err != nil {
+		t.Fatal(err)
+	}
+	b.engine.disks = append(b.engine.disks, ironic.Disk{Name: "/dev/sdc", Serial: "other"})
+	if m, _ := b.drain(); m.StockState != metal.StockQuarantined || slices.Contains(b.engine.calls, "clean") {
+		t.Fatalf("%+v, calls %v", m, b.engine.calls)
+	}
+}
+
+// A machine that is on when nobody has identified it is waited for, never switched off.
+func TestMachineThatIsOn(t *testing.T) {
+	b := jobBench(t, 1)
+	b.engine.power = "power on"
+	b.begin("")
+	for range 12 {
+		if _, err := b.runner.RunOnce(b.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, h := b.read(); h.Step != "connect" || !strings.Contains(h.Waiting, "Switch it off") || !slices.Equal(b.engine.calls, []string{"manage"}) {
+		t.Fatalf("%+v, calls %v", h, b.engine.calls)
+	}
+	b.engine.power, b.engine.node["power_state"] = "power off", "power off"
+	b.stock(b.drain())
+}
+
+func TestMachineAgentAddresses(t *testing.T) {
+	ctx, db, s, _, _ := metalFixture(t)
+	if err := durablejobs.New(db).Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for n := 1; n <= 3; n++ {
+		b := newBench(t, ctx, db, s, n)
+		h, _, err := b.runner.Begin(ctx, b.m.ID, "", "operator")
+		if n == 3 {
+			if m, _ := s.Machine(ctx, b.m.ID); !errors.Is(err, metal.ErrConflict) || m.StockState != metal.StockEnrolled {
+				t.Fatalf("a third machine on two addresses: %+v %v", h, err)
+			}
+			return
+		}
+		if err != nil || seen[h.Address] {
+			t.Fatalf("address %q: %v", h.Address, err)
+		}
+		seen[h.Address] = true
+	}
+}
+
+// The job outlives more stops than it has attempts.
+func TestMachineJobStartsOver(t *testing.T) {
+	b := jobBench(t, 1)
+	b.begin("")
+	if _, err := b.db.Pool.Exec(b.ctx, `UPDATE durable_job SET state='dead',attempts=max_attempts,last_error='lease_expired'`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(b.ctx)
+	done := make(chan struct{})
+	b.runner.Poll = 5 * time.Millisecond
+	go func() { defer close(done); b.runner.Run(ctx) }()
+	for {
+		if m, _ := b.read(); m.StockState == metal.StockAvailable || b.ctx.Err() != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	stop()
+	<-done
+	b.stock(b.read())
+}

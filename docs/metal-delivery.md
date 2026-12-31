@@ -8,11 +8,44 @@ With the Metal ledger enabled and a `rental` section in the [site file](metal-a.
 
 | Route | Request and result |
 | --- | --- |
-| `PUT /admin-api/v1/metal/machines/{id}/engine` | Set `class` (a slug from the site file), `bmc_address` (the Redfish HTTPS origin), `bmc_username`, `bmc_password`, and `root_disk` (an enrolled disk serial). The machine must be enrolled and not yet mapped or assigned. The response omits the BMC login and address. |
+| `PUT /admin-api/v1/metal/machines/{id}/engine` | Set `class` (a slug from the site file), `bmc_address` (the Redfish HTTPS origin), `bmc_username`, `bmc_password`, and `root_disk` (an enrolled disk serial). The machine must be enrolled and not yet prepared or assigned, or quarantined and isolated: a wrong address or login is corrected this way. The response omits the BMC login and address. |
 | `PUT /admin-api/v1/metal/projects/{id}/limit` | Set `max_machines` to a nonnegative integer. No limit record means the project is not approved for rentals. Zero blocks new rentals; lowering a limit never cancels existing rentals. Stage A's single dedicated assignment is separate. |
+| `POST /admin-api/v1/metal/machines/{id}/prepare` | No body. [Prepare the machine](#prepare-a-machine-for-stock). `202` with the work under way, also to a repeat. |
+| `GET /admin-api/v1/metal/machines/{id}/maintenance` | The newest preparation of the machine: `step`, `since`, `waiting_for`, the `reason` of a quarantine, and the proof for each disk. |
+| `POST /admin-api/v1/metal/machines/{id}/release-quarantine` | `evidence_ref`, the identifier of your finding. The machine goes through every step again. `202`. |
 | `GET /admin-api/v1/metal/stock` | List rental-configured machines for this site, including their class, stock state, and reason when present. Uses the Admin API's `marker` and `limit` pagination. |
 
-Configuration does not make a machine available. Only a verified clean can publish stock. A returning or quarantined rental continues to count against the project limit and retains its holds. After verified cleanup, the return transaction moves the machine back to `available` and releases the lease's address and active holds. The previous assignment remains in the ledger; the next assignment receives a new generation. The Stage A operator routes cannot return a rental to stock, and a retired Stage A machine never comes back. These stock routes do not expose customer ordering or perform hardware operations.
+Configuration does not make a machine available. Only a verified clean can publish stock. A returning or quarantined rental continues to count against the project limit and retains its holds. After verified cleanup, the return transaction moves the machine back to `available` and releases the lease's address and active holds. The previous assignment remains in the ledger; the next assignment receives a new generation. The Stage A operator routes cannot return a rental to stock, and a retired Stage A machine never comes back. These stock routes do not expose customer ordering.
+
+### Prepare a machine for stock
+
+`prepare` inspects an enrolled machine through the engine, erases **every disk** and makes it `available`. Before you call it:
+
+- Set up and [qualify the Proxmox node](metal-a.md#qualify-a-node). Publish the [port VM template](metal-a.md#stage-a-port-vm-requirements) on it.
+- Send the engine settings. `system_id` in the enrolled identity is the last part of the machine's Redfish path: `System.Embedded.1` means `/redfish/v1/Systems/System.Embedded.1`. `serial` and `disk_serials` must read as the install agent reports them.
+- Switch the machine off. The portal waits for it and does not switch it off itself, because at that time nothing proves that the BMC belongs to this machine.
+- Make the engine's agent API and install media known to the agent by address: it gets no name server, so their certificates need the addresses. On the service network, give both an MTU of at most `wire.mtu`: the agent has no MTU setting, and larger packets do not cross the wire.
+
+A job of the portal then does one step at a time. It saves each request before it sends it, so it goes on after a restart without a second record, port or guess.
+
+| `step` | What happens |
+| --- | --- |
+| `enroll`, `manage` | One record `metal-<machine id>` in the engine, under a UUID that the portal saved first. The engine logs in to the BMC. |
+| `connect` | A port VM of this preparation, first closed. It opens only while the machine is off, to the service network and never to a project. The machine reaches the addresses of `rental.service.allow`; `rental.service.conductorCidr` reaches its agent on TCP 9999. Everything else is dropped both ways. |
+| `inspect` | The agent boots. Chassis serial, system ID, data MAC and the whole disk list must equal the enrolled identity. |
+| `erase` | At most 30 minutes after that inspection the disk list is compared again, then the engine erases all disks. Large disks without secure erase can take days. |
+| `verify` | A second inspection finds the same disks again. Each disk then has `erase_ref`, the entry of the engine's node history that ended the erase, and `confirmed_at`. |
+| `power_off`, `disconnect`, `publish` | The machine is off, its port VM is deleted, and stock state, agent address and hold change in one transaction. |
+
+The engine state `available` is never used and proves nothing. The erase follows the engine's and the disks' own means; check a sample of the disks of a new model independently.
+
+**Quarantine.** A difference, a failed state or a step that takes too long ends in `quarantined` with the reason. If the inspection had matched the machine, a power-off request goes out first. If not, no power request is sent, and the reason asks you to check that the machine is off. Then the port VM is closed and deleted. Until Proxmox confirms that, the step is `quarantine_isolate`, the reason is already visible and a release is refused. The agent address stays held. Nothing leaves quarantine by itself.
+
+1. Read the reason. An entry of the node history is at the engine: `baremetal node history get <node uuid> <entry>`.
+2. Remove the cause. A disk that is not enrolled must go; an enrolled one must come back. Send the engine settings again if the BMC address or login was wrong.
+3. Switch the machine off and call `release-quarantine`.
+
+While a machine is prepared or not isolated, its Proxmox provider cannot be changed or removed.
 
 **Upgrade:** Drain old API writers before applying this schema migration, even if the Metal routes are disabled. The upgrade preserves existing leases as dedicated assignments, including their generation, revision and holds. Older binaries cannot write the new lease states or recreate the old single-lease index. Do not restart old writers against the migrated database.
 

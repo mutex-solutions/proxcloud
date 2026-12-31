@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os/exec"
 	"reflect"
 	"slices"
@@ -228,6 +229,57 @@ func TestMetalPortLifecycle(t *testing.T) {
 	}
 	if err := p.Delete(ctx); err != nil || f.deletes != 1 || f.id != nil {
 		t.Fatalf("delete: %v", err)
+	}
+}
+
+// A maintenance port reaches the install services and no project, whatever a caller or a drift asks for.
+func TestMetalPortMaintenance(t *testing.T) {
+	ctx := t.Context()
+	f, p := newPortFake(t)
+	p.ProjectID, p.VNet, p.CIDR, p.IP, p.Gateway = "", "vmbr_svc", "192.0.2.0/24", "192.0.2.20", "192.0.2.1"
+	p.Maintenance = &MetalMaintenance{Allow: []netip.AddrPort{netip.MustParseAddrPort("192.0.2.5:6385"), netip.MustParseAddrPort("192.0.2.6:8443")}, Conductor: netip.MustParsePrefix("192.0.2.5/32")}
+	if err := p.EnsurePort(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SetStage(ctx, PortCustomer); err == nil || f.opens != 0 {
+		t.Fatalf("opened to a customer: %v", err)
+	}
+	if err := p.SetStage(ctx, PortService); err != nil {
+		t.Fatal(err)
+	}
+	vm := f.vms[210]
+	if !strings.Contains(vm.cfg.Str("net0"), "bridge=vmbr_svc") || vm.opts["policy_in"] != "DROP" || vm.opts["policy_out"] != "DROP" || len(vm.rules) != 3 ||
+		slices.ContainsFunc(vm.rules, func(r FirewallRule) bool { return r.Type == "group" }) {
+		t.Fatalf("wrong service port: %+v", vm)
+	}
+	if o, err := p.Observe(ctx); err != nil || o.Stage != PortService || !o.Forwarding {
+		t.Fatal(o, err)
+	}
+	vm.rules = append(vm.rules, FirewallRule{Pos: 3, Type: "out", Action: "ACCEPT", Enable: 1})
+	if _, err := p.Observe(ctx); err == nil {
+		t.Fatal("accepted an extra rule")
+	}
+	for name, change := range map[string]func(*MetalPort){
+		"project":       func(p *MetalPort) { p.ProjectID = "p" },
+		"no services":   func(p *MetalPort) { p.Maintenance = &MetalMaintenance{Conductor: p.Maintenance.Conductor} },
+		"any conductor": func(p *MetalPort) { p.Maintenance = &MetalMaintenance{Allow: p.Maintenance.Allow} },
+	} {
+		bad := p
+		change(&bad)
+		if err := bad.SetStage(ctx, PortService); err == nil || f.opens != 1 {
+			t.Errorf("%s: opened: %v", name, err)
+		}
+	}
+
+	// The project's own network under the name of the service bridge.
+	f, p = newPortFake(t)
+	p.Maintenance = &MetalMaintenance{Allow: []netip.AddrPort{netip.MustParseAddrPort("10.100.0.5:6385")}, Conductor: netip.MustParsePrefix("10.100.0.5/32")}
+	p.ProjectID = ""
+	if err := p.EnsurePort(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SetStage(ctx, PortService); err == nil || f.opens != 0 {
+		t.Fatalf("opened to a tenant network: %v", err)
 	}
 }
 

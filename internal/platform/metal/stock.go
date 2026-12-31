@@ -103,7 +103,15 @@ func (s *Store) ConfigureEngine(ctx context.Context, site, id string, in EngineS
 		if err != nil {
 			return err
 		}
-		if m.StockState != StockEnrolled || m.NodeUUID != "" {
+		if m.StockState == StockQuarantined { // a wrong address or login must not hold a machine for ever
+			held, err := scanMaintenance(tx.QueryRow(ctx, maintenances+` WHERE machine_id=$1 AND ended_at IS NULL`, id))
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				return err
+			}
+			if err := releasable(ctx, tx, m, held); err != nil {
+				return err
+			}
+		} else if m.StockState != StockEnrolled || m.NodeUUID != "" {
 			return ErrConflict
 		}
 		if !slices.Contains(m.Identity.DiskSerials, in.RootDisk) {

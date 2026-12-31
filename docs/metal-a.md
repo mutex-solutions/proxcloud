@@ -33,7 +33,7 @@ Deploy this API version on **all replicas** before enabling Metal. Set `PROXCLOU
 
 `rental` has these fields:
 
-- `service`: `bridge` (not the wire bridge), `cidr`, `gateway`, `agentFirst` and `agentLast` (addresses for the install agent), `allow` (list of `ip:port`: agent API and install media), `conductorCidr` (from where the engine calls agents)
+- `service`: `bridge` (not the wire bridge, and not a project's network), `cidr`, `gateway`, `agentFirst` and `agentLast` (addresses for the install agent), `allow` (list of `ip:port`: agent API and install media), `conductorCidr` (from where the engine calls agents)
 - `dns`: list of resolver addresses
 - `images`: `slug`, `name`, `source` (below `file:///artifacts/os-images/`), `sha256`, `format` (`qcow2` or `raw`)
 - `classes`: `slug`, `name`, `vcpus`, `ramMb`, `diskGb`
