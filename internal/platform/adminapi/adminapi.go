@@ -57,7 +57,8 @@ type Handler struct {
 	// moveOrganization wraps an organization update that changes the profile it pays with
 	// (project.Handler.MoveOrganizationBilling). nil → the write alone.
 	moveOrganization func(ctx context.Context, orgID, profileID string, write func(ctx context.Context) error) error
-	metal            *metal.Store // nil: do not expose the Metal operator routes
+	onMemberRemove   func(ctx context.Context, orgID, sub string) // may be nil
+	metal            *metal.Store                                 // nil: do not expose the Metal operator routes
 	metalStock       *config.MetalSite
 	metalBind        func(context.Context, string, metal.NetworkRequest, string) (metal.NetworkBinding, bool, error)
 	metalQualify     func(context.Context, metal.QualificationRequest, string) (metal.Qualification, error)
@@ -90,6 +91,11 @@ func (h *Handler) SetKeycloak(k identityAccounts) { h.keycloak = k }
 // SetOrganizationMove wires what a change of an organization's billing profile goes through.
 func (h *Handler) SetOrganizationMove(f func(ctx context.Context, orgID, profileID string, write func(ctx context.Context) error) error) {
 	h.moveOrganization = f
+}
+
+// SetMemberRemovedHook is called after a member was removed from an organization, as org.Handler's.
+func (h *Handler) SetMemberRemovedHook(f func(ctx context.Context, orgID, sub string)) {
+	h.onMemberRemove = f
 }
 
 // SetActivation wires the billing ActivationService.

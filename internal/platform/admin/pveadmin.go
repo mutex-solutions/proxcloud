@@ -39,6 +39,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -1107,7 +1108,7 @@ func pveAuthAuditEvent(r *http.Request, req pveAuthReq, es *externalservice.Exte
 		ev.Outcome, ev.ErrorMessage = audit.OutcomeFailure, herr.Msg
 	}
 	if ev.Actor != nil {
-		ev.Actor.IPAddress = clientIP(r)
+		ev.Actor.IPAddress = sso.ClientIP(r)
 		ev.Actor.UserAgent = r.UserAgent()
 	}
 	return ev, true

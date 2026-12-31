@@ -42,6 +42,7 @@ const (
 	ResourceProjectInvite    = "PROJECT_INVITE"
 	ResourceCSIVolume        = "CSI_VOLUME"
 	ResourceSignInMethod     = "SIGN_IN_METHOD"
+	ResourceAPIKey           = "API_KEY"
 	ResourceLoadBalancer     = "LOAD_BALANCER"
 
 	OutcomeSuccess = "SUCCESS"

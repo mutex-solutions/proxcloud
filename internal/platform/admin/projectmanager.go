@@ -168,7 +168,7 @@ func (h *Handler) projectManagerAddUser(w http.ResponseWriter, r *http.Request) 
 	if err := h.repo.addProjectMembership(r.Context(), req.ProjectID, u.Sub, role, orgRole); httpx.WriteError(w, err) {
 		return
 	}
-	recordMember(r.Context(), u.Sub, "", role)
+	recordMember(r.Context(), audit.ActionAddMember, u.Sub, "", role)
 	updated, err := h.repo.projectByID(r.Context(), req.ProjectID)
 	if httpx.WriteError(w, err) {
 		return
@@ -222,7 +222,7 @@ func (h *Handler) projectManagerRemoveUser(w http.ResponseWriter, r *http.Reques
 	if err := h.repo.removeProjectMembership(r.Context(), req.ProjectID, u.Sub); httpx.WriteError(w, err) {
 		return
 	}
-	recordMember(r.Context(), u.Sub, role, "")
+	recordMember(r.Context(), audit.ActionRemoveMember, u.Sub, role, "")
 	updated, err := h.repo.projectByID(r.Context(), req.ProjectID)
 	if httpx.WriteError(w, err) {
 		return
@@ -264,18 +264,28 @@ func (h *Handler) projectManagerInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	// newUser → UserIDs carry EMAIL addresses (invite by address); else USER IDs (resolve the user →
 	// invite by that user's email). Per-item failures are logged+skipped (best-effort): one bad invite
-	// must not abort the batch, so each is swallowed and the endpoint always returns success.
+	// must not abort the batch, so each is swallowed and the endpoint always returns success. The audit
+	// event names those that were invited.
+	invited := []string{}
 	for _, item := range req.UserIDs {
 		if req.NewUser {
-			_ = h.inviteToProject(r.Context(), &user.User{Email: item}, item, req.ProjectID)
+			if h.inviteToProject(r.Context(), &user.User{Email: item}, item, req.ProjectID) == nil {
+				invited = append(invited, item)
+			}
 			continue
 		}
 		invitee, err := h.repo.userByID(r.Context(), item)
 		if err != nil || invitee == nil || invitee.Email == "" {
 			continue
 		}
-		_ = h.inviteToProject(r.Context(), invitee, invitee.Email, req.ProjectID)
+		if h.inviteToProject(r.Context(), invitee, invitee.Email, req.ProjectID) == nil {
+			invited = append(invited, item)
+		}
 	}
-	audit.RecordSnapshots(r.Context(), nil, map[string]any{"projectId": req.ProjectID, "invited": req.UserIDs})
+	if len(invited) == 0 {
+		audit.NoEvent(r.Context())
+	}
+	audit.RecordAction(r.Context(), audit.ActionInvite)
+	audit.RecordSnapshots(r.Context(), nil, map[string]any{"projectId": req.ProjectID, "invited": invited})
 	httpx.OK(w, "Successful operation")
 }

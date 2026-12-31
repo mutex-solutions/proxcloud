@@ -1,0 +1,342 @@
+//go:build integration
+
+package integration
+
+import (
+	"context"
+	"encoding/csv"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/account"
+	"github.com/mutex-solutions/proxcloud/internal/platform/admin"
+	"github.com/mutex-solutions/proxcloud/internal/platform/adminapi"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/org"
+	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
+)
+
+// operatorLog is the operator console's API over a database, and what its audit log says.
+type operatorLog struct {
+	t      *testing.T
+	db     *pgdoc.DB
+	h      *admin.Handler
+	router *chi.Mux
+	seen   int
+}
+
+func newOperatorLog(t *testing.T, db *pgdoc.DB, funds *settlingGateway) *operatorLog {
+	t.Helper()
+	as := audit.NewService(audit.NewRepo(db), nil)
+	l := &operatorLog{t: t, db: db, router: chi.NewRouter()}
+	l.h = admin.NewHandler(admin.NewRepo(db), nil, user.NewRepo(db), funds, pricing.NewRepo(db), billing.NewRepo(db), nil, nil, as, nil, "", operatorRealm, operatorClient)
+	l.h.SetCollectChecker(funds)
+	l.h.Routes(l.router)
+	return l
+}
+
+func (l *operatorLog) request(method, path, body string) *http.Request {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	return r.WithContext(httpx.WithRC(r.Context(), &httpx.RequestContext{Sub: "ops", Issuer: operatorRealm, Azp: operatorClient}))
+}
+
+func (l *operatorLog) call(method, path, body string, code int) {
+	l.t.Helper()
+	l.serve(l.request(method, path, body), code)
+}
+
+func (l *operatorLog) serve(r *http.Request, code int) {
+	l.t.Helper()
+	w := httptest.NewRecorder()
+	l.router.ServeHTTP(w, r)
+	if w.Code != code {
+		l.t.Fatalf("%s %s: %d %s, want %d", r.Method, r.URL, w.Code, w.Body, code)
+	}
+}
+
+// next waits for the one event written since the last call.
+func (l *operatorLog) next() audit.AuditEvent {
+	l.t.Helper()
+	l.seen++
+	var events []audit.AuditEvent
+	for deadline := time.Now().Add(5 * time.Second); len(events) < l.seen && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		var err error
+		if events, err = audit.NewRepo(l.db).QueryAll(l.t.Context(), audit.Filter{RequestInterface: audit.InterfaceAdminArea, Operator: true}, 100); err != nil {
+			l.t.Fatal(err)
+		}
+	}
+	if len(events) != l.seen {
+		l.t.Fatalf("%d operator events, want %d: %+v", len(events), l.seen, events)
+	}
+	if ev := events[0]; ev.Actor == nil || ev.Actor.ID != "ops" { // newest first
+		l.t.Fatalf("actor of %+v", ev)
+	}
+	return events[0]
+}
+
+func (l *operatorLog) want(action, resource, id string) audit.AuditEvent {
+	l.t.Helper()
+	ev := l.next()
+	if ev.Action != action || ev.ResourceType != resource || ev.ResourceID != id {
+		l.t.Errorf("event %s %s %q, want %s %s %q", ev.Action, ev.ResourceType, ev.ResourceID, action, resource, id)
+	}
+	return ev
+}
+
+// settlingGateway is a gateway where every payment went through.
+type settlingGateway struct{ db *pgdoc.DB }
+
+func (g settlingGateway) settle(ctx context.Context, table, id string) error {
+	_, err := g.db.C(table).SetByID(ctx, id, pgdoc.M{"status": "SUCCESS"}, nil)
+	return err
+}
+
+func (g settlingGateway) ProcessAddFunds(ctx context.Context, id string) (*billing.AccountCreditTransaction, error) {
+	return &billing.AccountCreditTransaction{ID: id, Status: "SUCCESS"}, g.settle(ctx, "accountCreditTransaction", id)
+}
+
+func (g settlingGateway) RecheckCollect(ctx context.Context, id string) (*pricing.CollectTransaction, error) {
+	return &pricing.CollectTransaction{ID: id, Status: pricing.CollectTransactionStatusSuccess}, g.settle(ctx, "collectTransaction", id)
+}
+
+func (settlingGateway) RefundFunds(context.Context, string) (*billing.AccountCreditTransaction, error) {
+	return nil, errors.New("not here")
+}
+
+func (settlingGateway) ProcessBankTransfer(context.Context, string, string, string) (*billing.AccountCreditTransaction, error) {
+	return nil, errors.New("not here")
+}
+
+func (settlingGateway) CloseCollect(context.Context, string) (*pricing.CollectTransaction, error) {
+	return nil, errors.New("not here")
+}
+
+// Names in the log are the customers' own, and a spreadsheet runs a cell that begins like a formula.
+func TestAuditExportsHoldNoFormula(t *testing.T) {
+	f := newAuthzFixture(t)
+	orgID := f.org("o", map[string]string{"owner": rbac.RoleOwner})
+	as := audit.NewService(audit.NewRepo(f.db), nil)
+	ev := audit.ClientUserEvent("owner", "=1+1")
+	ev.OrganizationID, ev.Action, ev.ResourceDisplayName = orgID, audit.ActionUpdate, "@SUM(1),2"
+	if err := as.Log(t.Context(), ev); err != nil {
+		t.Fatal(err)
+	}
+	org.NewAuditHandler(f.orgSvc, f.orgPolicy, user.NewRepo(f.db), as).Routes(f.router)
+	_, customer := f.do("owner", http.MethodGet, "/organizations/"+orgID+"/audit/export", "")
+	w := httptest.NewRecorder()
+	l := newOperatorLog(t, f.db, &settlingGateway{f.db})
+	l.router.ServeHTTP(w, l.request(http.MethodGet, "/admin/audit/export", ""))
+	for who, body := range map[string]string{"organization": customer, "operator": w.Body.String()} {
+		rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(body, "\ufeff"))).ReadAll()
+		if err != nil || len(rows) != 2 {
+			t.Fatalf("%s: %v %q", who, err, body)
+		}
+		if rows[1][6] != "'@SUM(1),2" || rows[1][7] != "'=1+1" {
+			t.Errorf("%s: %q", who, rows[1])
+		}
+	}
+}
+
+func TestTokensAndCustomInfoAreInThePersonsSecurityLog(t *testing.T) {
+	db := freshPG(t)
+	mustInsert(t, db, "users", pgdoc.M{"_id": "user-1", "sub": "u1", "email": "a@example.invalid"})
+	r := chi.NewRouter()
+	account.NewHandler(user.NewRepo(db), audit.NewService(audit.NewRepo(db), nil), db.C("client_api_keys")).Routes(r)
+	rc := &httpx.RequestContext{Sub: "u1", Issuer: "i"}
+	call := func(method, path string) {
+		t.Helper()
+		if w := doAdmin(r, rc, method, path, ""); w.Code != http.StatusOK {
+			t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
+		}
+	}
+	call(http.MethodPost, "/user/api-keys")
+	var key struct {
+		ID string `json:"id"`
+	}
+	if found, err := db.C("client_api_keys").FindOne(t.Context(), pgdoc.M{"sub": "u1"}, &key); err != nil || !found {
+		t.Fatal(found, err)
+	}
+	call(http.MethodDelete, "/user/api-keys/"+key.ID)
+	call(http.MethodPost, "/user/custom-info/team?value=a")
+	call(http.MethodDelete, "/user/custom-info/team")
+
+	var events []audit.AuditEvent
+	for deadline := time.Now().Add(5 * time.Second); len(events) < 4 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		var err error
+		if events, err = audit.NewRepo(db).QueryAll(t.Context(), audit.Filter{ActorID: "u1", RequestInterface: audit.InterfaceUserAccount}, 10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := map[string]int{}
+	for _, ev := range events {
+		got[ev.Action+" "+ev.ResourceType+" "+ev.ResourceID]++
+	}
+	if len(events) != 4 || got["CREATE API_KEY "+key.ID] != 1 || got["DELETE API_KEY "+key.ID] != 1 || got["UPDATE USER user-1"] != 2 {
+		t.Errorf("security log: %v", got)
+	}
+}
+
+func TestOperatorEventsNameWhatWasDone(t *testing.T) {
+	db := freshPG(t)
+	l := newOperatorLog(t, db, &settlingGateway{db})
+
+	mustInsert(t, db, "users", pgdoc.M{"_id": "u-alice", "sub": "alice", "email": "alice@example.invalid"})
+	cred := pgdoc.NewID()
+	mustInsert(t, db, "userCredential", pgdoc.M{"_id": cred, "sub": "alice", "type": "OTP"})
+	l.call(http.MethodDelete, "/admin/user-management/credentials/"+cred+"?sub=alice", "", http.StatusOK)
+	if ev := l.want(audit.ActionDelete, "USER", cred); ev.ResourceMetadata["sub"] != "alice" {
+		t.Errorf("credential delete: %v", ev.ResourceMetadata)
+	}
+	l.call(http.MethodPut, "/admin/user-management/password?sub=alice", `{"newPassword":"n3w-Password"}`, http.StatusOK)
+	l.want(audit.ActionUpdate, "USER", "alice")
+
+	cat, g1, g2 := pgdoc.NewID(), pgdoc.NewID(), pgdoc.NewID()
+	mustInsert(t, db, "imageCategory", pgdoc.M{"_id": cat, "name": "Linux"})
+	mustInsert(t, db, "imageGroup", pgdoc.M{"_id": g1, "name": "Debian", "categoryId": cat})
+	mustInsert(t, db, "imageGroup", pgdoc.M{"_id": g2, "name": "Ubuntu", "categoryId": cat})
+	l.call(http.MethodDelete, "/admin/images/categories/"+cat, "", http.StatusOK)
+	gone := map[string]any{}
+	for _, c := range l.want(audit.ActionDelete, "IMAGE_CATEGORY", cat).Changes {
+		gone[c.Field] = c.OldValue
+	}
+	if len(gone) != 2 || gone["groups."+g1] != "Debian" || gone["groups."+g2] != "Ubuntu" {
+		t.Errorf("deleted groups: %v", gone)
+	}
+
+	// A re-check is a GET that can settle a payment. One that finds nothing new is no event.
+	for table, route := range map[string]string{"accountCreditTransaction": "account-credit-transactions", "collectTransaction": "collect-transactions"} {
+		id := pgdoc.NewID()
+		mustInsert(t, db, table, pgdoc.M{"_id": id, "status": "PENDING"})
+		for range 2 {
+			l.call(http.MethodGet, "/admin/"+route+"/"+id+"/sync", "", http.StatusOK)
+		}
+		ev := l.want(audit.ActionUpdate, strings.ToUpper(strings.ReplaceAll(strings.TrimSuffix(route, "s"), "-", "_")), id)
+		if len(ev.Changes) != 1 || ev.Changes[0] != (audit.PropertyChange{Field: "status", OldValue: "PENDING", NewValue: "SUCCESS"}) {
+			t.Errorf("%s: %+v", route, ev.Changes)
+		}
+	}
+}
+
+func TestOperatorEventsRecordTheAddressTheProxySaw(t *testing.T) {
+	db := freshPG(t)
+	l := newOperatorLog(t, db, &settlingGateway{db})
+	mustInsert(t, db, "users", pgdoc.M{"_id": "u-alice", "sub": "alice", "email": "alice@example.invalid"})
+	for _, c := range []struct{ peer, forwarded, want string }{
+		{"10.0.0.5:443", "1.2.3.4, 10.0.0.7", "10.0.0.7"},
+		{"203.0.113.9:443", "1.2.3.4", "203.0.113.9"},
+		{"[fd00::1]:443", "", "fd00::1"},
+	} {
+		r := l.request(http.MethodPut, "/admin/user-management/password?sub=alice", `{"newPassword":"n3w-Password"}`)
+		r.RemoteAddr = c.peer
+		if c.forwarded != "" {
+			r.Header.Set("X-Forwarded-For", c.forwarded)
+		}
+		l.serve(r, http.StatusOK)
+		if got := l.next().Actor.IPAddress; got != c.want {
+			t.Errorf("peer %s, forwarded %q: recorded %q, want %q", c.peer, c.forwarded, got, c.want)
+		}
+	}
+}
+
+func TestOperatorMemberEventsNameTheAction(t *testing.T) {
+	f := newAuthzFixture(t)
+	orgID := f.org("o", map[string]string{"owner": rbac.RoleOwner})
+	pid := f.newProject(orgID, map[string]string{"owner": "OWNER"})
+	for _, sub := range []string{"mia", "max"} {
+		mustInsert(t, f.db, "users", pgdoc.M{"_id": "u-" + sub, "sub": sub, "email": sub + "@example.invalid"})
+	}
+	l := newOperatorLog(t, f.db, &settlingGateway{f.db})
+	l.h.SetInviteToProject(func(_ context.Context, _ *user.User, email, _ string) error {
+		if strings.HasPrefix(email, "max") {
+			return errors.New("refused")
+		}
+		return nil
+	})
+	member := "/admin/organizations/" + orgID + "/member"
+	l.call(http.MethodPost, member, `{"userId":"u-mia","role":"MEMBER"}`, http.StatusOK)
+	l.want(audit.ActionAddMember, "ORGANIZATION", orgID)
+	l.call(http.MethodPut, member+"/mia/role", `{"role":"MEMBER"}`, http.StatusOK) // the role they have: no event
+	l.call(http.MethodPut, member+"/mia/role", `{"role":"ADMIN"}`, http.StatusOK)
+	l.want(audit.ActionChangeRole, "ORGANIZATION", orgID)
+	l.call(http.MethodPost, "/admin/projects/manage", `{"userId":"u-mia","projectId":"`+pid+`","role":"MEMBER"}`, http.StatusOK)
+	l.want(audit.ActionAddMember, "PROJECT", pid)
+	l.call(http.MethodPost, "/admin/projects/manage/remove", `{"projectId":"`+pid+`","sub":"mia"}`, http.StatusOK)
+	l.want(audit.ActionRemoveMember, "PROJECT", pid)
+	l.call(http.MethodDelete, member+"/owner", "", http.StatusBadRequest)
+	l.call(http.MethodDelete, member+"/mia", "", http.StatusOK)
+	l.want(audit.ActionRemoveMember, "ORGANIZATION", orgID)
+	l.call(http.MethodDelete, member+"/mia", "", http.StatusOK) // nobody left to remove: no event
+
+	invite := func(ids string) {
+		t.Helper()
+		l.call(http.MethodPost, "/admin/projects/manage/invite", `{"projectId":"`+pid+`","userIds":[`+ids+`]}`, http.StatusOK)
+	}
+	invite(`"u-max"`) // nobody invited: no event
+	invite(`"u-mia","u-max","no-such"`)
+	invited := map[string]any{}
+	for _, c := range l.want(audit.ActionInvite, "PROJECT", "").Changes {
+		invited[c.Field] = c.NewValue
+	}
+	if fmt.Sprint(invited["invited"]) != `["u-mia"]` || invited["projectId"] != pid {
+		t.Errorf("invited: %v", invited)
+	}
+}
+
+// As on the customer console, a person removed from an organization that requires single sign-on loses their tokens when
+// the rule covers them, and one it merely added keeps them.
+func TestOperatorRemovalEndsTokensUnderRequiredSSO(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx := t.Context()
+	id := e.org(t, "Acme", "owner")
+	e.verified(t, id, "acme.test")
+	e.configure(t, id, func(r *sso.PutRequest) { r.EnforceSSO, r.BreakGlassSubs = true, []string{"owner"} })
+	l := newOperatorLog(t, e.db, &settlingGateway{e.db})
+	l.h.SetMemberRemovedHook(e.svc.OnMemberRemoved)
+	api := adminapi.NewHandler(e.db, e.orgs, e.users, nil, audit.NewService(audit.NewRepo(e.db), nil), "", "")
+	api.SetMemberRemovedHook(e.svc.OnMemberRemoved)
+	apiRouter := chi.NewRouter()
+	api.Routes(apiRouter)
+
+	for route, remove := range map[string]func(sub string){
+		"operator console": func(sub string) {
+			l.call(http.MethodDelete, "/admin/organizations/"+id+"/member/"+sub, "", http.StatusOK)
+		},
+		"Admin API": func(sub string) {
+			path := "/organizations/" + id + "/members/" + sub
+			if w := doAdmin(apiRouter, &httpx.RequestContext{SigV4KeyID: "pk-test"}, http.MethodDelete, path, ""); w.Code != http.StatusNoContent {
+				t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+			}
+		},
+	} {
+		for sub, want := range map[string]int64{"staff": 0, "guest": 1} {
+			email := map[string]string{"staff": "s@acme.test", "guest": "g@other.test"}[sub]
+			if _, err := e.users.FromClaims(ctx, user.Claims{Sub: sub, Email: email, EmailVerified: true}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.orgs.AddMember(ctx, id, sub, rbac.RoleMember); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.db.C("client_api_keys").DeleteMany(ctx, pgdoc.M{"sub": sub}); err != nil {
+				t.Fatal(err)
+			}
+			mustInsert(t, e.db, "client_api_keys", pgdoc.M{"sub": sub, "secretKey": "x"})
+			remove(sub)
+			if n, err := e.db.C("client_api_keys").Count(ctx, pgdoc.M{"sub": sub}); err != nil || n != want {
+				t.Errorf("%s, %s: %d tokens left, want %d (%v)", route, sub, n, want, err)
+			}
+		}
+	}
+}

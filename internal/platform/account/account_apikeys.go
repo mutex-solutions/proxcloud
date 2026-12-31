@@ -203,11 +203,10 @@ func (h *Handler) deleteAPIKey(w http.ResponseWriter, r *http.Request) {
 
 // apiKeyAudit emits a USER_ACCOUNT event for a token create/revoke (best-effort, async).
 func (h *Handler) apiKeyAudit(u *user.User, action, keyID string) {
-	ev := audit.ClientUserEvent(u.Sub, u.FullName())
-	ev.EventContext = audit.ContextUser
+	ev := audit.UserEvent(u.Sub, u.FullName())
 	ev.Action = action
-	ev.ResourceType = audit.ResourceUser
-	ev.ResourceID = u.ID
+	ev.ResourceType = audit.ResourceAPIKey
+	ev.ResourceID = keyID
 	ev.ResourceDisplayName = u.Email
 	ev.ResourceMetadata = map[string]any{"field": "apiKey", "keyId": keyID}
 	ev.Outcome = audit.OutcomeSuccess
