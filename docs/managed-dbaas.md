@@ -2246,7 +2246,7 @@ MariaDB refuses a pin before 0.7.0: take it off sale first). Three actions of a 
 store, and [more instances](#several-instances-on-a-small-site), both for postgresql and ferretdb, and
 [**Update system image**](managed-postgresql-version-baseline.md#update-in-place-the-owner) for postgresql.
 
-A managed-services platform on a BOM that pins chart 0.8.0 or 0.8.1 gives it to new databases, and offers
+A managed-services platform on a BOM that pins chart 0.8.0 or later gives it to new databases, and offers
 [query statistics](#postgresql-extension-runtime-matrix) and [MariaDB plugins](#mariadb-startup-plugins) with it. The platform upgrade moves no
 existing database: use `bump-chart`, one database at a time or all. From 0.7.3 to 0.8.0, with no option switched on:
 
@@ -2255,10 +2255,14 @@ existing database: use `bump-chart`, one database at a time or all. From 0.7.3 t
 - **MySQL:** the load balancer finds its proxies, and the backup jobs reach the instances.
 - **Every other engine:** the objects change in the label `helm.sh/chart` alone.
 
-From 0.8.0 to 0.8.1 no instance and no proxy restarts. A backup taken by hand of a PostgreSQL, FerretDB or MySQL database then stays in the list
-when the next one is taken. The platform BOM pins 0.8.1 after `0.20.0-rc.1`.
+The platform BOM pins 0.8.2 after `0.20.0-rc.1`. From 0.8.0 or 0.8.1 to it no instance restarts. The proxies of a MariaDB are replaced, as by every
+change of its chart, and open connections close once. What the databases get:
 
-This is what the two published charts render, compared with Helm. The move was not tried on a live site.
+- **From 0.8.1:** a backup taken by hand of a PostgreSQL, FerretDB or MySQL database stays in the list when the next one is taken.
+- **From 0.8.2:** a PostgreSQL or FerretDB database that loses its backup schedule keeps its scheduled backups in the list, and the
+  ports that the pods of a Kafka or OpenSearch database use among themselves are closed to every other pod.
+
+For 0.8.0 and 0.8.1 this is what the published charts render, compared with Helm. The move was not tried on a live site.
 
 From chart 0.5.2 a PostgreSQL (or FerretDB) database of one instance has no PodDisruptionBudget
 (`enablePDB: false` on its CloudNativePG Cluster). With the budget, a drain of the database's node

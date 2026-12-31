@@ -1225,7 +1225,8 @@ func Classify(from, to *BOM) []PlanChange {
 	const tenantChart = "The run writes the chart on the provider: new tenants get it. An existing tenant keeps its chart until its own chart upgrade."
 	pin("tenantCharts.kubernetes", chart(from.TenantCharts.Kubernetes), chart(to.TenantCharts.Kubernetes), ClassRecordOnly, tenantChart)
 	pin("tenantCharts.database", chart(from.TenantCharts.Database), chart(to.TenantCharts.Database), ClassRecordOnly,
-		tenantChart+" Adding instances to a PostgreSQL or FerretDB database, or turning its backups on, can move it to this chart too.")
+		tenantChart+" Adding instances to a PostgreSQL or FerretDB database, or turning its backups on, can move it to this chart too. "+
+			"The move replaces the proxies of a MariaDB database, which closes the open connections through them once.")
 
 	find := func(b *BOM, cluster, name string) *Component {
 		for i := range b.Components {

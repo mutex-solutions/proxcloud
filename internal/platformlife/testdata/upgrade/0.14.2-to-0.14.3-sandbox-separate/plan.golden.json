@@ -41,9 +41,9 @@
     {
       "name": "tenantCharts.database",
       "from": "ghcr.io/mutex-solutions/charts/database-cluster:0.5.2@sha256:8cd4be2e57f0b548767fe8fcb802240e78d23258b78c556031d8cb63c94a939c",
-      "to": "ghcr.io/mutex-solutions/charts/database-cluster:0.8.1@sha256:8a7e1ec8863b58abf48e2ea31a37b97bc73014e2b3a6829b716683c892975ef5",
+      "to": "ghcr.io/mutex-solutions/charts/database-cluster:0.8.2@sha256:d1260bc1eb677ef0dd07cf12344f592ee2f7449323b3c048bbf24d2dcf933669",
       "class": "record only",
-      "impact": "The run writes the chart on the provider: new tenants get it. An existing tenant keeps its chart until its own chart upgrade. Adding instances to a PostgreSQL or FerretDB database, or turning its backups on, can move it to this chart too."
+      "impact": "The run writes the chart on the provider: new tenants get it. An existing tenant keeps its chart until its own chart upgrade. Adding instances to a PostgreSQL or FerretDB database, or turning its backups on, can move it to this chart too. The move replaces the proxies of a MariaDB database, which closes the open connections through them once."
     },
     {
       "cluster": "seed",
@@ -115,7 +115,7 @@
     {
       "cluster": "workload",
       "name": "services-gateway",
-      "to": "0.5.4",
+      "to": "0.5.5",
       "class": "added",
       "stage": "workload-platform",
       "wave": 3,

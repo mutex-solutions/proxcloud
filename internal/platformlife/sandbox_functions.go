@@ -586,7 +586,7 @@ func (in *Installation) functionsStop() string {
 
 // rollsGateway reports whether a chart row of the services gateway replaces its pods. From 0.3.3 to 0.4.0 it does not: with
 // pagesWithoutCookies off, which it is on 0.3.3, the two render the same. Even from 0.4.2 to 0.5.1, which use the same
-// image, the config checksum changes the pod template; from 0.5.1 to 0.5.2 the image does, and to 0.5.4 the configuration (TestServicesGatewayMoveChangesOnlyTheConfig).
+// image, the config checksum changes the pod template; from 0.5.1 to 0.5.2 the image does, and to 0.5.4 and 0.5.5 the configuration (TestServicesGatewayMoveChangesOnlyTheConfig).
 func rollsGateway(row PlanChange) bool { return row.From != "0.3.3" || row.To != storePagesChart }
 
 // The charts 0.2.7 to 0.3.2 have the same proxy image and settings, also with functions enabled. A later chart counts as one

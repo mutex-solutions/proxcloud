@@ -318,7 +318,7 @@ func TestServicesGatewayMoveInThePlan(t *testing.T) {
 	}
 	cur := copyBOM(embedded(t))
 	c := comp(t, cur, ClusterWorkload, servicesGateway)
-	if c.Chart.Version != "0.5.4" || !slices.Equal(c.UpgradeFrom, []string{"0.3.1", "0.3.2", "0.3.3", "0.4.0", "0.4.2", "0.5.1", "0.5.2"}) {
+	if c.Chart.Version != "0.5.5" || !slices.Equal(c.UpgradeFrom, []string{"0.3.1", "0.3.2", "0.3.3", "0.4.0", "0.4.2", "0.5.1", "0.5.2", "0.5.4"}) {
 		t.Fatalf("the BOM pins gateway chart %s, upgradeFrom %v", c.Chart.Version, c.UpgradeFrom)
 	}
 	row := func(in *Installation) *PlanChange {
@@ -343,6 +343,41 @@ func TestServicesGatewayMoveInThePlan(t *testing.T) {
 	c.UpgradeFrom = nil
 	if r := row(validInstallation(t)); r == nil || r.Blocking == "" {
 		t.Errorf("a move the release did not check is not refused: %+v", r)
+	}
+}
+
+// A platform on the BOM of 0.20.0-rc.1 moves to a release with this build's pins. Only one with object storage has the
+// gateway's row, and row and effects both say that the two pods are replaced one after the other.
+func TestServicesGatewayMoveFromTheLastCandidate(t *testing.T) {
+	cur := Embedded{SHA256: "this-release", BOM: copyBOM(embedded(t))}
+	cur.Release = "0.20.0-rc.2"
+	overrideCurrent(t, cur)
+	for _, stores := range []bool{false, true} {
+		in := validInstallation(t)
+		if stores {
+			in = storeRunInstallation(t)
+			storesInstalled(in)
+		}
+		in.Status.BOM = &BOMRef{Release: "0.20.0-rc.1", SHA256: previousSHA256["0.20.0-rc.1"]}
+		_, up, err := move(in, cur.SHA256)
+		if err != nil || !up.Allowed || hasMachines(up.Changes) {
+			t.Fatalf("object storage %t: %+v, %v", stores, up, err)
+		}
+		i := slices.IndexFunc(up.Changes, func(c PlanChange) bool { return c.Name == servicesGateway })
+		e := slices.IndexFunc(up.Effects, func(e Effect) bool { return e.Service == "Object storage" })
+		if (i >= 0) != stores || (e >= 0) != stores {
+			t.Fatalf("object storage %t: row %d, effect %d", stores, i, e)
+		}
+		if !stores {
+			continue
+		}
+		const roll = "replaced one after the other"
+		if row := up.Changes[i]; row.From != "0.5.4" || row.To != "0.5.5" || row.Class != ClassChart || !strings.Contains(row.Impact, roll) || !strings.Contains(row.Impact, "295 seconds") {
+			t.Errorf("%+v", row)
+		}
+		if got := up.Effects[e]; !got.Interrupts || !strings.Contains(got.What, roll) {
+			t.Errorf("%+v", got)
+		}
 	}
 }
 

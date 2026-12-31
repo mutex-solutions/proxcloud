@@ -47,7 +47,7 @@ capi:
   workload: {core: "cluster-api:v1.14.4", bootstrap: "kubeadm:v1.14.4", controlPlane: "kamaji:v0.22.0", infrastructure: "proxmox:v0.9.2", ipam: "in-cluster:v1.1.1", addon: "helm:v0.6.4"}
 tenantCharts:                      # what the providers pin for new tenant clusters and databases
   kubernetes: {repo: ghcr.io/mutex-solutions/charts, name: proxmox-kamaji-cluster, version: 0.3.5, digest: sha256:af48015b137cead31235dda6723560808f833726dff906f954f751cefd09c153}
-  database:   {repo: ghcr.io/mutex-solutions/charts, name: database-cluster, version: 0.8.1, digest: sha256:8a7e1ec8863b58abf48e2ea31a37b97bc73014e2b3a6829b716683c892975ef5}
+  database:   {repo: ghcr.io/mutex-solutions/charts, name: database-cluster, version: 0.8.2, digest: sha256:d1260bc1eb677ef0dd07cf12344f592ee2f7449323b3c048bbf24d2dcf933669}
 # Per component: cluster seed | workload; wave: applied and health-gated in ascending order per cluster (also the
 # upgrade order); install: application (default) | helmchart (the seed's ArgoCD only, the bootstrap exception);
 # group: the workload node group its pods go to ("" = system, "all" = a DaemonSet everywhere); stateful: prune off,
@@ -250,8 +250,8 @@ components:
     cluster: workload
     wave: 3
     namespace: platform-edge
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-services-gateway, version: 0.5.4, digest: "sha256:0881b382a401ee6321651e4264a18319633730720a9a38b9b4b9c5f2155c1cb7"}   # 0.3.2 is the first that takes the chunked uploads of current AWS clients (#1166); 0.3.3 the first whose pods finish what they hold when they stop (#1179); 0.4.0 the first that can serve pages from buckets (off, and then it renders as 0.3.3); 0.4.2 retries a single-object read once after 12 seconds without a first byte (#1447); 0.5.1 includes AWS SDK reads; 0.5.2 has HAProxy 3.2.31; 0.5.4 logs each request for the usage meter and can send its ID to the client (off)
-    upgradeFrom: ["0.3.1", "0.3.2", "0.3.3", "0.4.0", "0.4.2", "0.5.1", "0.5.2"]
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-services-gateway, version: 0.5.5, digest: "sha256:ec9a0769f3b2bca8c4e3dd34b8f33137ec9d975c701118320d8125a2069c89d7"}   # 0.3.2 is the first that takes the chunked uploads of current AWS clients (#1166); 0.3.3 the first whose pods finish what they hold when they stop (#1179); 0.4.0 the first that can serve pages from buckets (off, and then it renders as 0.3.3); 0.4.2 retries a single-object read once after 12 seconds without a first byte (#1447); 0.5.1 includes AWS SDK reads; 0.5.2 has HAProxy 3.2.31; 0.5.4 logs each request for the usage meter and can send its ID to the client (off); 0.5.5 takes object names with a percent sign and limits the connections of one source address
+    upgradeFrom: ["0.3.1", "0.3.2", "0.3.3", "0.4.0", "0.4.2", "0.5.1", "0.5.2", "0.5.4"]
     group: system
   - name: registry                 # the container registry of the projects, only with spec.registry (feature registry)
     cluster: workload

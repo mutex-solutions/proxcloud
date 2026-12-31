@@ -343,7 +343,7 @@ func TestRegistryAndGatewayPinnedCharts(t *testing.T) {
 		}
 		return objects
 	}
-	was, now := render(old, "0.1.0", "0.4.2"), render(nil, "0.3.1", "0.5.4")
+	was, now := render(old, "0.1.0", "0.4.2"), render(nil, "0.3.1", "0.5.5")
 	const dep = "Deployment/registry"
 	front := func(objects map[string]map[string]any) map[string]any {
 		return dig(objects[dep], "spec", "template", "spec", "containers").([]any)[0].(map[string]any)
@@ -358,7 +358,7 @@ func TestRegistryAndGatewayPinnedCharts(t *testing.T) {
 	}
 	issuer := &StoreTLS{Mode: StoreTLSIssuer, IssuerRef: IssuerRef{Kind: "ClusterIssuer", Name: "site"}}
 	in.Spec.ObjectStore.TLS, in.Spec.Registry.TLS = issuer, issuer
-	render(nil, "0.3.1", "0.5.4")
+	render(nil, "0.3.1", "0.5.5")
 }
 
 // A move from each version of upgradeFrom to this build's chart gives the registry another image of the front and nothing
