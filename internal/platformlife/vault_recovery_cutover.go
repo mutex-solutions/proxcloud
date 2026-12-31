@@ -218,7 +218,7 @@ func (x *vaultRecoveryRun) settleProjects(ctx context.Context) (string, error) {
 		return "", ErrVaultPreserved
 	}
 	defer backup.closeIdleConnections()
-	journal, err := x.settleJournal(ctx, backup)
+	journal, err := x.settleJournal(ctx, backup, material)
 	if err != nil {
 		return "", err
 	}
@@ -248,12 +248,15 @@ func (x *vaultRecoveryRun) settleProjects(ctx context.Context) (string, error) {
 // verified history. A change that was cut off before the case is completed when
 // the history ends at it. Its effect needs no replay: the cutover blocks every
 // login and applies each recorded deletion again.
-func (x *vaultRecoveryRun) settleJournal(ctx context.Context, b *VaultBackup) ([]VaultFenceEntry, error) {
-	const refused = VaultInstallStop("The journal in the backup bucket cannot be read, or it does not lead to the head in the independent continuity storage. If the bucket was put back from a copy, put the missing objects of its prefix fence/ back too, for example from the last export. Then continue again.")
+func (x *vaultRecoveryRun) settleJournal(ctx context.Context, b *VaultBackup, material VaultEvidenceMaterial) ([]VaultFenceEntry, error) {
+	const refused = errVaultJournalGone
 	r := x.r
 	best, err := x.anchor.RecoveryHead(ctx, r.ID, r.ClusterID, r.SealID, r.Recovery.CaseID)
 	if err != nil {
 		return nil, errVaultNoAnchor
+	}
+	if best, err = x.refillJournal(ctx, b, material, best); err != nil {
+		return nil, err
 	}
 	if r.Pending != nil && r.endsAt(b, best) {
 		if x.journal(ctx, b, *r.Pending) != nil {
@@ -281,6 +284,84 @@ func (x *vaultRecoveryRun) settleJournal(ctx context.Context, b *VaultBackup) ([
 	}
 	*r = next
 	return entries, nil
+}
+
+const errVaultJournalGone = VaultInstallStop("The journal in the backup bucket cannot be read, or it does not lead to the head in the independent continuity storage. If the bucket was put back from a copy, put the missing objects of its prefix fence/ back too. If the bucket or the whole store was lost, give the portal the exported copy of this snapshot as for a restore from an exported copy: it then makes the bucket again. Then continue again.")
+
+// refillJournal puts the journal of a lost bucket back from the exported copy that the operator has mounted, and returns
+// the independent head. Entries after the copy are gone for good. An entry "lost" takes the place of each, and one more
+// entry moves the independent head to the new history, which leaves every project to a review. Without a mounted copy, or
+// with a whole journal, nothing changes. All is read and checked before the first write, no object is ever replaced, and
+// the same call again goes on.
+func (x *vaultRecoveryRun) refillJournal(ctx context.Context, b *VaultBackup, material VaultEvidenceMaterial, best VaultJournalHead) (VaultJournalHead, error) {
+	r := x.r
+	copied, err := b.copiedJournal(ctx, r.Recovery.Source)
+	if err != nil {
+		return best, VaultInstallStop("The mounted copy cannot be read, or it is not an export of the snapshot of this case. Nothing was written to the backup bucket. Mount the right copy, or remove the mount if the store still has its journal. Then continue again.")
+	}
+	if copied == nil {
+		return best, nil
+	}
+	if x.bucket(ctx, material) != nil {
+		return best, VaultInstallStop("The internal object store did not answer, or it did not take the backup bucket with its two users. Repair the store, then continue again.")
+	}
+	var head VaultJournalHead
+	var missing [][]byte
+	lost := false
+	for n := uint64(1); n <= best.Sequence; n++ {
+		raw, found, err := b.journalRead(ctx, r.ClusterID, n)
+		switch {
+		case err != nil || found && missing != nil: // unreadable, or a hole: not a lost bucket
+			return best, errVaultJournalGone
+		case !found && n <= uint64(len(copied)):
+			raw = copied[n-1]
+		case !found:
+			if raw, _, err = b.nextFence(r.ClusterID, head, VaultFenceEntry{Action: vaultFenceLost}); err != nil {
+				return best, errVaultJournalGone
+			}
+		}
+		if !found {
+			missing = append(missing, raw)
+		}
+		e, ok := b.fenceEntry(raw, r.ClusterID, head)
+		if !ok {
+			return best, errVaultJournalGone
+		}
+		head = nextHead(n, raw)
+		known := n == r.Head.Sequence || n == r.LastGoodHead.Sequence
+		switch {
+		case known && (head == r.Head || head == r.LastGoodHead):
+			lost = false // what an earlier case lost is part of the history that the portal knows
+		case e.Action == vaultFenceLost:
+			lost = true
+		case known:
+			return best, errVaultJournalGone
+		}
+	}
+	if head != best && !lost {
+		return best, errVaultJournalGone
+	}
+	first := best.Sequence - uint64(len(missing)) + 1
+	for i, raw := range missing {
+		if b.putFence(ctx, r.ClusterID, first+uint64(i), raw) != nil {
+			return best, errVaultJournalGone
+		}
+	}
+	if head == best {
+		return best, nil
+	}
+	last := VaultFenceEntry{Action: vaultFenceLost}
+	if r.Pending != nil { // a change that was cut off is still known
+		last = *r.Pending
+	}
+	next, err := b.AppendFence(ctx, r.ClusterID, head, last)
+	if err != nil {
+		return best, errVaultJournalGone
+	}
+	if x.anchor.advanceCase(ctx, r.ID, r.ClusterID, r.SealID, r.Recovery.CaseID, best, next) != nil {
+		return best, errVaultNoAnchor
+	}
+	return next, nil
 }
 
 // endsAt: head is the record's own head, or the one that its pending entry makes.

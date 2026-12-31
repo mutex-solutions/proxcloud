@@ -4362,11 +4362,13 @@ are several, `errors.details.problems`.
   `PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true` too) the route answers
   `409 platform_disabled`; the reads below still work. A plain remove is
   `{"kind":"remove"}`. `confirm` is optional, belongs to a remove only and asks
-  for more: when it is sent it must be `remove <installation name>`
+  for more: when it is sent it must be `remove <installation name>`, or one of the two texts for a Vault
   (`400 invalid_confirmation` otherwise, also on an apply without `targetBom`). With it, a remove whose seed VM is gone deletes the VMs of pool
   `proxcloud-system` tagged `pc-platform-<id>` and the recorded volumes, and a
   remove whose workload cluster does not answer goes on without checking for
-  tenants. Without it the first fails `seed_lost` and the second is retried,
+  tenants. `remove <installation name> and its lost platform` asks for the same and gives up a recorded Vault without its
+  export; the run (`lostPlatform`) deletes only when the seed VM is gone and the cluster does not answer, else it fails
+  `vault_preserved` ([steps](managed-vault.md#remove-a-platform-that-is-lost)). Without a `confirm` the first fails `seed_lost` and the second is retried,
   then fails `workload_api_unreachable`. A remove started again after an
   earlier one finished the cluster part and deleted the seed VM needs no
   confirmation.

@@ -1143,6 +1143,7 @@ on("POST /admin/platform/installations/:id/runs", ({ params, opts }) => {
   // A Remove deletes whatever stores are recorded, so it needs the approval for any. The approval also opens an apply
   // whose settings switched the pair off; the console starts none, so the mock refuses it.
   if (b.kind === "remove" ? storeRecords(in_) && !b.deleteData : storeBlocked(in_)) throw fail(409, PRESERVED, STORE_MESSAGE)
+  if (b.kind === "remove" && !b.deleteData && in_.status.vault) throw fail(409, "vault_preserved", "This platform has a managed Vault with secrets and keys. Nothing was deleted.")
   if (b.kind === "remove" && !b.deleteData && (in_.status.registry || in_.status.volumes?.some((v: Doc) => v.component === "registry"))) {
     throw fail(409, "registry_preserved", `the container registry was left as it is: a Remove deletes its disk with every image of every project. Copy what is needed first, then start the Remove again with the approval (deleteData) "${DELETE_DATA}". These functions run its images: resize (project prj-0001)`)
   }
@@ -1157,7 +1158,7 @@ on("POST /admin/platform/installations/:id/runs", ({ params, opts }) => {
   // ErrSameBOM in internal/platformlife/job.go: the platform is on the target already.
   if (b.targetBom && in_.status.bom?.sha256 === bom.sha256) throw fail(409, "bom_installed", "targetBom is the BOM the platform is on: there is nothing to upgrade. An apply of the installed BOM takes neither targetBom nor confirm")
   if (up && !up.allowed) throw fail(409, "upgrade_refused", `upgrade_refused: ${up.blocking.join("; ")}`, { reasons: up.blocking })
-  if (up ? (b.confirm ?? "") !== (up.confirm ?? "") : b.confirm && (b.kind !== "remove" || b.confirm !== `remove ${in_.name}`)) throw fail(400, "invalid_confirmation", `confirm must be "remove ${in_.name}" on a remove, or the plan's phrase on an upgrade`)
+  if (up ? (b.confirm ?? "") !== (up.confirm ?? "") : b.confirm && (b.kind !== "remove" || ![`remove ${in_.name}`, `remove ${in_.name} and its lost platform`].includes(b.confirm))) throw fail(400, "invalid_confirmation", `confirm must be "remove ${in_.name}" on a remove, or the plan's phrase on an upgrade`)
   if (up?.seedBackup && !b.seedBackupTaken) throw fail(409, "seed_backup_missing", up.blocking[0])
   settleDead(in_) // a run whose job died is finished first
   if (activeRun(in_.id)) throw fail(409, "run_active", "a run of this installation is not finished")

@@ -52,6 +52,8 @@ type vaultRecoveryRun struct {
 	anchor vaultRecoveryAnchor
 	dial   func(ca, cert, key []byte) (vaultRestoreTarget, error)
 	backup func(VaultEvidenceMaterial) (*VaultBackup, error)
+	// bucket makes the backup bucket and its two users when the object store has lost them.
+	bucket func(context.Context, VaultEvidenceMaterial) error
 	// reload reads the committed record on the session that owns the locks.
 	reload     func(context.Context) (*vaultJobRecord, error)
 	save       func(context.Context, *vaultJobRecord) error

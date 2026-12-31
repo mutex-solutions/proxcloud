@@ -165,6 +165,9 @@ type Run struct {
 	// observe: the seed VM is gone, or the workload cluster does not answer whether tenants still run on it. On an apply
 	// it records the typed "upgrade <name> to <release>" of the run that started an upgrade.
 	Confirmed bool `json:"confirmed,omitempty"`
+	// LostPlatform: the Remove was started with LostPlatformConfirm. When the seed VM is gone and the platform cluster
+	// does not answer either, the recorded Vault goes too, and what is on a Proxmox node that is not online is listed.
+	LostPlatform bool `json:"lostPlatform,omitempty"`
 	// SeedBackupTaken: the apply that started an upgrade which replaces the seed's k3s said a backup of the seed VM was
 	// taken that the portal could not see (seedBackupTaken).
 	SeedBackupTaken bool `json:"seedBackupTaken,omitempty"`

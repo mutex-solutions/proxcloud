@@ -211,6 +211,130 @@ func TestRemoveKeepsAVaultItCannotProve(t *testing.T) {
 	}
 }
 
+// lostPlatform is an approved Remove with the phrase of a lost platform: no seed VM, and nothing answers at the cluster's
+// address. One machine of it is left, next to VMs and disks of others.
+func lostPlatform(t *testing.T) *vaultRemoval {
+	p := newVaultRemoval(t)
+	delete(p.pve.vms, 120)
+	for id, tags := range map[int]string{201: "proxcloud;pc-platform;pc-platform-" + inID, 202: "proxcloud;pc-platform;pc-platform-pi-ffffffff"} {
+		p.pve.vms[id] = &fakeVM{system: true, running: true, cfg: map[string]any{"name": "vm", "tags": tags}}
+	}
+	p.state.retained = []VaultWorkload{{ClaimUID: diskClass}} // of a recovery case; its volume was never recorded
+	p.pve.disks = append(p.pve.disks, vaultDiskName(diskClass), "vm-9999-pvc-old")
+	p.records.refuse = ErrVaultPreserved // nobody can export this Vault
+	p.r.Dial = func(context.Context, string) error { return errors.New("no route to host") }
+	p.mutate(func(run *Run, in *Installation, _ *Secrets) {
+		run.Confirmed, run.LostPlatform = true, true
+		run.FromPhase, in.Status.Phase = PhaseReady, PhaseRemoving // what StartRun records
+	})
+	return p
+}
+
+func TestRemoveOfALostPlatformWithAVault(t *testing.T) {
+	for _, loseCommit := range []bool{false, true} {
+		p := lostPlatform(t)
+		if loseCommit { // the lease is lost at the last commit of the Vault
+			p.jobs.loseWhen = func() bool { return !slices.Contains(p.pve.disks, vaultDiskName(diskClass)) }
+			p.once()
+			if _, in, sec := p.state.snapshot(); in.Status.Vault == nil || sec.Vault == nil || p.records.archived != 0 {
+				t.Fatal("a run without its lease cleared the records")
+			}
+			p.jobs.lost, p.jobs.loseWhen = false, nil
+		}
+		if end := p.until(12); end != "complete" {
+			t.Fatalf("%s: %+v", end, p.stage(StageRemoveCluster))
+		}
+		_, in, sec := p.state.snapshot()
+		if in.vaultRecorded() || in.Spec.Vault != nil || sec.Vault != nil || p.records.archived != 1 || !slices.Equal(p.ended, []string{in.ID + "/" + FeatureVault}) {
+			t.Fatalf("records left: %+v, ended %v, archived %d", in.Status, p.ended, p.records.archived)
+		}
+		if p.pve.vms[201] != nil || p.pve.vms[202] == nil || !slices.Equal(p.pve.disks, []string{"vm-9999-pvc-etcd", "vm-9999-pvc-tenant"}) || p.k8sWrites() != 0 {
+			t.Fatal("wrong VMs or disks left", p.pve.vms, p.pve.disks)
+		}
+	}
+}
+
+// A Proxmox host that is lost too does not keep the platform for ever: the run lists what it could not see there.
+func TestRemoveOfALostPlatformListsAnOfflineHost(t *testing.T) {
+	p := lostPlatform(t)
+	p.pve.nodesFirst = []map[string]any{{"node": "pve9", "status": "offline"}}
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) {
+		in.Status.Volumes = append(in.Status.Volumes, Volume{Handle: "lab/pve9/local-lvm/vm-9999-pvc-away", Component: "kamaji-etcd", PVC: "kamaji-system/away"})
+	})
+	if end := p.until(12); end != "complete" {
+		t.Fatalf("%s: %+v", end, p.stage(StageRemoveCluster))
+	}
+	if it := item(p.stage(StageRemoveCluster), "volume-vm-9999-pvc-away"); it == nil || it.State != "not checked" {
+		t.Fatalf("%+v", p.stage(StageRemoveCluster).Items)
+	}
+}
+
+func TestRemoveOfALostPlatformNeedsProof(t *testing.T) {
+	for name, tc := range map[string]struct {
+		says   string
+		phase  string // the installation was ready before the run
+		change func(*vaultRemoval)
+	}{
+		"cluster answers": {"still answers", PhaseReady, func(p *vaultRemoval) {
+			looks := 0
+			p.r.Dial = func(context.Context, string) error {
+				if looks++; looks < 3 {
+					return errors.New("timeout")
+				}
+				return nil
+			}
+		}},
+		"seed VM exists": {"still exists", PhaseReady, func(p *vaultRemoval) {
+			p.pve.vms[120] = newVaultRemoval(p.t).pve.vms[120]
+		}},
+		"without the phrase": {LostPlatformConfirm("lab"), PhaseFailed, func(p *vaultRemoval) {
+			p.mutate(func(run *Run, _ *Installation, _ *Secrets) { run.LostPlatform = false })
+		}},
+		"after a failed run": {"still exists", PhaseFailed, func(p *vaultRemoval) {
+			p.pve.vms[120] = newVaultRemoval(p.t).pve.vms[120]
+			p.mutate(func(run *Run, _ *Installation, _ *Secrets) { run.FromPhase = PhaseFailed })
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := lostPlatform(t)
+			tc.change(p)
+			_, was, sealed := p.state.snapshot()
+			end := p.until(4)
+			run, in, sec := p.state.snapshot()
+			if end != "fail:"+CodeVaultPreserved || !strings.Contains(run.Message, tc.says) {
+				t.Fatalf("%s: %s", end, run.Message)
+			}
+			if !reflect.DeepEqual(in.Status.Vault, was.Status.Vault) || !reflect.DeepEqual(sec.Vault, sealed.Vault) || p.k8sWrites() != 0 || len(p.pve.writes) != 0 || p.disabled != 0 || len(p.ended) != 0 {
+				t.Fatal("something was deleted or forgotten", p.pve.writes)
+			}
+			if in.Status.Phase != tc.phase { // any phase but ready closes the Vault for every project
+				t.Fatalf("phase %s, want %s", in.Status.Phase, tc.phase)
+			}
+		})
+	}
+}
+
+// A cancel before the loss is proven leaves the platform in service; after it, the provider and the Vault are closed.
+func TestCancelOfALostPlatformRemove(t *testing.T) {
+	for _, proven := range []bool{false, true} {
+		p, want := lostPlatform(t), PhaseReady
+		if proven {
+			want = PhaseFailed
+			p.r.Disable = func(context.Context, *Installation, *Secrets, ...string) (map[string]string, error) {
+				p.mutate(func(run *Run, _ *Installation, _ *Secrets) { run.CancelRequested = true })
+				return map[string]string{FeatureVault: "private"}, nil
+			}
+		} else {
+			p.mutate(func(run *Run, _ *Installation, _ *Secrets) { run.CancelRequested = true })
+		}
+		p.until(4)
+		run, in, _ := p.state.snapshot()
+		if run.State != RunCancelled || in.Status.Phase != want || len(p.pve.writes) != 0 {
+			t.Fatalf("proven %v: run %s, phase %s, want %s, writes %v", proven, run.State, in.Status.Phase, want, p.pve.writes)
+		}
+	}
+}
+
 // Three voters: the disk of each is recorded, and each has to be gone.
 func TestVaultRemovalCountsEveryVoter(t *testing.T) {
 	in := vaultSpecFixture(t)

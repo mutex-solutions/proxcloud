@@ -108,6 +108,8 @@ type Runner struct {
 	// disks are gone: the row is marked like by DataGone, every project's binding becomes a tombstone and the provider is
 	// detached from the projects. The admin handler implements it. Nil in tests: no row is written.
 	VaultGone func(ctx context.Context, installationID, serviceID, actor string, at time.Time) error
+	// Dial opens one TCP connection to the API of a platform that is said to be lost; dialTCP when nil.
+	Dial func(ctx context.Context, address string) error
 	// SandboxSite writes on the installation's Proxmox provider what makes its sync fence the sandbox machines
 	// (SandboxSite), or takes it away (a nil Config). ErrProviderConflict when the provider holds a sandbox pool or a
 	// sandbox network that is not this installation's. The same hook writes the memory held for autoscaled groups
@@ -605,11 +607,12 @@ func (x *acq) ended(ctx context.Context, err error) end {
 }
 
 // finish ends the run and sets the installation's phase: ready or removed when it succeeded, failed otherwise (a
-// cancelled run included). Two runs leave the phase the installation had when they started. The one stage validate refused
+// cancelled run included). Three runs leave the phase the installation had when they started. The one stage validate refused
 // before anything was written (x.unchanged). And the one that began an upgrade and ended in stage validate, which writes
 // nothing: status.targetBom goes too, because the upgrade has not started, and an apply on the installed release can make
 // what a refusal asks for (more machines, more memory). A run that continues an upgrade keeps both: runs before it
-// changed the platform.
+// changed the platform. And the Remove of a lost platform that ended before the loss was proven (lossUnproven), a
+// cancelled one included: StartRun takes it for a platform whose Vault still serves, which any other phase closes.
 func (x *acq) finish(ctx context.Context, state, code, msg string) end {
 	now := time.Now().UTC()
 	if state != RunSucceeded {
@@ -638,6 +641,8 @@ func (x *acq) finish(ctx context.Context, state, code, msg string) end {
 		case run.Began && run.FromPhase != "" && x.si < len(run.Stages) && run.Stages[x.si].ID == StageValidate:
 			in.Status.Phase, in.Status.TargetBOM = run.FromPhase, nil
 		case state == RunFailed && x.unchanged && run.FromBOM == nil && run.FromPhase != "":
+			in.Status.Phase = run.FromPhase
+		case run.lossUnproven(in) && run.FromPhase != "":
 			in.Status.Phase = run.FromPhase
 		default:
 			in.Status.Phase = PhaseFailed

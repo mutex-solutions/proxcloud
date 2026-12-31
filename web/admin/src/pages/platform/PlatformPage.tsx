@@ -684,17 +684,18 @@ function Ready({ installation, blocked, live, loading, error, canManage, provide
 // ask: open the field for the approval at once. Where a registry is recorded the server's refusal opens it, because that
 // answer names the functions that run its images.
 function RemoveDialog({ installation, stores: known, registry: knownRegistry, vault: knownVault, ask: askNow, open, onClose, onRemove, pending, error }: {
-  installation: Installation; stores: boolean; registry: boolean; vault: boolean; ask: boolean; open: boolean; onClose: () => void; onRemove: (force: boolean, deleteData: boolean, phrase: string) => void; pending: boolean; error: unknown
+  installation: Installation; stores: boolean; registry: boolean; vault: boolean; ask: boolean; open: boolean; onClose: () => void; onRemove: (confirm: string, deleteData: boolean) => void; pending: boolean; error: unknown
 }) {
   const [typed, setTyped] = useState("")
   const [force, setForce] = useState(false)
   const phrase = errConfirm(error)
-  const want = phrase || `remove ${installation.name}`
   // Recorded stores go with the platform, so the server wants its own approval. It also decides when this page's copy
   // knows of no store yet: its refusal opens the same field.
   const stores = known || errCode(error) === STORE_PRESERVED
   const registry = knownRegistry || errCode(error) === REGISTRY_PRESERVED
   const vault = knownVault || errCode(error) === VAULT_PRESERVED
+  const lost = vault && force // a Vault goes with a lost platform only on its own phrase
+  const want = lost ? `remove ${installation.name} and its lost platform` : phrase || `remove ${installation.name}`
   const ask = askNow || [STORE_PRESERVED, REGISTRY_PRESERVED, VAULT_PRESERVED].includes(errCode(error) ?? "")
   const [approval, setApproval] = useState("")
   return (
@@ -755,11 +756,17 @@ function RemoveDialog({ installation, stores: known, registry: knownRegistry, va
               clusters or databases still run there: any that do are deleted with the cluster's machines and volumes.
             </Label>
           </div>
+          {lost ? (
+            <p className="text-sm">
+              <strong>No export of the Vault is asked for: without one, every secret and key is lost for good.</strong> The removal goes on only
+              when the seed VM is gone from Proxmox and the platform cluster does not answer. Otherwise it stops and deletes nothing.
+            </p>
+          ) : null}
           <ErrorNote title="The removal did not start" error={error} />
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Keep it</Button>
-          <Button variant="destructive" disabled={typed !== want || (ask && approval !== DELETE_DATA) || pending} onClick={() => onRemove(force, ask, phrase)}>{pending ? "Starting…" : "Remove"}</Button>
+          <Button variant="destructive" disabled={typed !== want || (ask && approval !== DELETE_DATA) || pending} onClick={() => onRemove(phrase || force ? want : "", ask)}>{pending ? "Starting…" : "Remove"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -1136,7 +1143,7 @@ function PlatformLocation({ provider, stored, locations, providers, stale, onSel
             onClose={() => setRemoving(false)}
             pending={start.isPending}
             error={start.variables?.kind === "remove" ? start.error : null}
-            onRemove={(force, deleteData, phrase) => start.mutate({ kind: "remove", ...(phrase || force ? { confirm: phrase || `remove ${stored.name}` } : {}), ...(deleteData ? { deleteData: DELETE_DATA } : {}) })}
+            onRemove={(confirm, deleteData) => start.mutate({ kind: "remove", ...(confirm ? { confirm } : {}), ...(deleteData ? { deleteData: DELETE_DATA } : {}) })}
           />
         ) : null}
       </div>

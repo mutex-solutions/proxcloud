@@ -1,8 +1,12 @@
 package platformlife
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -218,6 +222,143 @@ func TestVaultRecoveryCutoverPortalPutBackLater(t *testing.T) {
 				t.Fatalf("lost commit %d: a portal that was put back is proven: %+v", fail, q)
 			}
 		}
+	}
+}
+
+// mountCopy gives the portal the export of the last snapshot with the journal up to head.
+func (f *recoveryFixture) mountCopy(t *testing.T, head VaultJournalHead) {
+	t.Helper()
+	r := f.record()
+	var data bytes.Buffer
+	receipt, err := f.backup().export(t.Context(), r.LastGood, head, r.LastGoodHead, 1<<20, &data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.copyDir = t.TempDir()
+	for name, raw := range map[string][]byte{"receipt.json": must(json.Marshal(receipt)), "export.tar": data.Bytes()} {
+		if err := os.WriteFile(filepath.Join(f.copyDir, name), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// lostStoreFixture is a restored case with one deletion in the exported copy and, with later, one login that was revoked
+// after the export. Then the object store is lost.
+func lostStoreFixture(t *testing.T, later, pending bool) *recoveryFixture {
+	t.Helper()
+	f := newRecoveryFixture(t)
+	ctx, r, b := t.Context(), f.record(), f.backup()
+	if err := f.anchor.endRecovery(ctx, r.ID, r.ClusterID, r.SealID, restoreFixtureCase, r.Head); err != nil {
+		t.Fatal(err)
+	}
+	r.Recovery = vaultRecovery{}
+	add := func(e VaultFenceEntry) {
+		next, err := b.AppendFence(ctx, r.ClusterID, r.Head, e)
+		if err == nil {
+			err = f.anchor.Advance(ctx, r.ID, r.ClusterID, r.SealID, r.Head, next)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Head = next
+	}
+	add(deletionEntry())
+	f.mountCopy(t, r.Head)
+	if later {
+		add(revokedLater)
+	}
+	if pending {
+		r.Pending = &pendingLater
+	}
+	f.job = must(json.Marshal(r))
+	f.open(secondCase)
+	f.changes = []VaultFenceEntry{cutoverEntry("a", "1")}
+	f.ready()
+	if _, err := f.restore(); err != nil {
+		t.Fatal(err)
+	}
+	f.lostRows, f.noBucket = maps.Clone(f.store), true
+	clear(f.store)
+	return f
+}
+
+var (
+	revokedLater = VaultFenceEntry{Action: "revoke_login", ProjectID: strings.Repeat("a", 24), SubjectID: strings.Repeat("c", 24)}
+	pendingLater = VaultFenceEntry{Action: "revoke_login", ProjectID: strings.Repeat("b", 24), SubjectID: strings.Repeat("d", 24)}
+)
+
+// The object store came back empty: the exported copy fills the bucket again, and the case ends.
+func TestVaultRecoveryWithoutTheOldStore(t *testing.T) {
+	gone := VaultFenceEntry{Action: vaultFenceLost}
+	for mode, tc := range map[string]struct {
+		later, pending, proven bool
+		journal                []VaultFenceEntry // between the first entry and the changes of the projects
+	}{
+		"all in the copy":      {proven: true, journal: []VaultFenceEntry{deletionEntry()}},
+		"entry after the copy": {later: true, journal: []VaultFenceEntry{deletionEntry(), gone, gone}},
+		"change cut off":       {later: true, pending: true, journal: []VaultFenceEntry{deletionEntry(), gone, pendingLater}},
+	} {
+		t.Run(mode, func(t *testing.T) {
+			lost := 0
+			for fail := 0; fail <= lost+1; fail++ { // each commit after the restore is lost once
+				f := lostStoreFixture(t, tc.later, tc.pending)
+				f.saves, f.failSave = 0, fail
+				if p, err := f.continued(); err != nil || p.Phase != VaultRecoveryFinished {
+					t.Fatal("lost commit", fail, p, err)
+				}
+				if fail == 0 {
+					lost = f.saves
+				}
+				f.serves(t)
+				r := f.record()
+				var journal []VaultFenceEntry
+				if err := f.backup().WalkFence(t.Context(), r.ClusterID, r.Head, func(_ uint64, e VaultFenceEntry) error { journal = append(journal, e); return nil }); err != nil || !slices.Equal(journal[1:], append(slices.Clone(tc.journal), f.changes...)) {
+					t.Fatal("wrong journal after lost commit", fail, journal, err)
+				}
+				for _, q := range f.cutovers {
+					if q.Proven != tc.proven || !slices.Contains(q.Journal, deletionEntry()) {
+						t.Fatalf("lost commit %d: wrong evidence for the projects: %+v", fail, q)
+					}
+				}
+			}
+		})
+	}
+}
+
+// Only a bucket that lost its end is filled again. Whatever else is wrong with it stays as it is, and the case stays open.
+func TestVaultRecoveryKeepsAStrangeJournal(t *testing.T) {
+	key := func(f *recoveryFixture, n uint64) string {
+		r := f.record()
+		return "/" + vaultBucket(r.ID) + "/" + f.backup().journalKey(r.ClusterID, n)
+	}
+	for mode, set := range map[string]func(*testing.T, *recoveryFixture){
+		"no mounted copy": func(t *testing.T, f *recoveryFixture) { f.copyDir = filepath.Join(t.TempDir(), "none") },
+		"hole": func(_ *testing.T, f *recoveryFixture) {
+			maps.Copy(f.store, f.lostRows)
+			delete(f.store, key(f, 2))
+		},
+		"another last entry": func(_ *testing.T, f *recoveryFixture) {
+			maps.Copy(f.store, f.lostRows)
+			f.store[key(f, 3)] = bytes.Replace(f.lostRows[key(f, 3)], []byte(revokedLater.SubjectID), []byte(pendingLater.SubjectID), 1)
+		},
+		"copy of another snapshot": func(t *testing.T, f *recoveryFixture) {
+			if err := os.WriteFile(filepath.Join(f.copyDir, "receipt.json"), []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(mode, func(t *testing.T) {
+			f := lostStoreFixture(t, true, false)
+			f.noBucket = false
+			set(t, f)
+			before := maps.Clone(f.store)
+			if p, err := f.continued(); err == nil || p.Phase != vaultRecoverySettling {
+				t.Fatal("went on", p, err)
+			}
+			if f.closed(t); !maps.EqualFunc(before, f.store, bytes.Equal) {
+				t.Fatal("something was written to the bucket")
+			}
+		})
 	}
 }
 

@@ -53,7 +53,9 @@ func (x *acq) removeCluster(ctx context.Context) error {
 	}
 	if gone {
 		if x.in.vaultRecorded() {
-			return permanent(CodeVaultPreserved, "%s", errVaultUnreached.Error())
+			if err := x.removeLostVault(ctx); err != nil {
+				return err
+			}
 		}
 		if len(x.in.Status.Clusters) == 0 && len(x.in.Status.Volumes) == 0 {
 			// An earlier Remove finished this part and then deleted the seed VM, or the apply never reached stage 7
@@ -78,6 +80,10 @@ func (x *acq) removeCluster(ctx context.Context) error {
 			return err
 		}
 		return x.clusterRemoved(ctx)
+	}
+	if x.run.LostPlatform && x.in.vaultRecorded() {
+		return permanent(CodeVaultPreserved, "The seed VM %d still exists, so this platform is not lost, and nothing was deleted. Start the Remove without that confirmation. "+
+			"If the platform cluster is beyond repair, delete the seed VM in Proxmox first.", st.VMID)
 	}
 	seed, err := x.seed()
 	if err != nil {
@@ -127,7 +133,7 @@ func (x *acq) removeCluster(ctx context.Context) error {
 	}
 	if x.in.vaultRecorded() { // before anything else is deleted, and never on the confirmation alone
 		if wl == nil {
-			return permanent(CodeVaultPreserved, "%s", errVaultUnreached.Error())
+			return permanent(CodeVaultPreserved, "%s", vaultUnreached(x.in.Name))
 		}
 		if err := x.removeVault(ctx, seed, wl); err != nil {
 			return err
@@ -347,6 +353,13 @@ func (x *acq) deleteTaggedIn(ctx context.Context, c *pve.Client, poolName string
 		if m.Type != "qemu" {
 			continue
 		}
+		if off, err := x.offNode(ctx, c, m.Node); err != nil {
+			return classify(CodeMachineDeleteStuck, err)
+		} else if off {
+			items = append(items, StageItem{ID: fmt.Sprintf("vm-%d", m.VMID), State: "not checked", Message: fmt.Sprintf("VM %d is in pool %s on node %s, which is not online: "+
+				"not deleted. If it carries the tag pc-platform-%s, delete it in Proxmox.", m.VMID, poolName, m.Node, x.in.ID)})
+			continue
+		}
 		cfg, err := c.GetVMConfig(ctx, m.Node, m.VMID)
 		if err != nil {
 			return classify(CodeMachineDeleteStuck, err)
@@ -389,6 +402,23 @@ func (x *acq) deleteTaggedIn(ctx context.Context, c *pve.Client, poolName string
 		}
 	}
 	return x.note(ctx, items...)
+}
+
+// offNode: the platform is lost for good and the Proxmox node is not online, so what is on it can neither be read nor
+// deleted: the Remove lists it instead of waiting for ever. With node "" it says whether any node is not online. Always
+// false on another run, which waits for the node.
+func (x *acq) offNode(ctx context.Context, c *pve.Client, node string) (bool, error) {
+	if !x.run.LostPlatform {
+		return false, nil
+	}
+	nodes, err := c.Nodes(ctx)
+	if err != nil {
+		return false, err
+	}
+	if node == "" {
+		return slices.ContainsFunc(nodes, func(n pve.Node) bool { return n.Status != "online" }), nil
+	}
+	return !slices.ContainsFunc(nodes, func(n pve.Node) bool { return n.Node == node && n.Status == "online" }), nil
 }
 
 // deleteVolumes deletes the recorded volumes with the CSI token, by their exact handles (region/node/storage/volume):
@@ -473,7 +503,15 @@ func (x *acq) deleteRecordedVolumes(ctx context.Context, vols []Volume) error {
 			return permanent(CodeVolumeDeleteFailed, "The recorded volume handle %q is not region/node/storage/volume.", v.Handle)
 		}
 		node, storage, vol := p[1], p[2], p[3]
-		node, err := findVolume(ctx, csi, node, storage, vol)
+		off, err := x.offNode(ctx, csi, node)
+		if err != nil {
+			return classify(CodeVolumeDeleteFailed, err)
+		}
+		if off && node != "" {
+			node = ""
+		} else {
+			node, err = findVolume(ctx, csi, node, storage, vol)
+		}
 		if err != nil && slices.ContainsFunc(x.run.Stages[x.si].Items, func(it StageItem) bool { return it.ID == "volume-"+vol && it.State == "deleted" }) {
 			continue // this run deleted it and Proxmox finished the task: a node that cannot answer now does not matter
 		}
@@ -482,6 +520,9 @@ func (x *acq) deleteRecordedVolumes(ctx context.Context, vols []Volume) error {
 		}
 		item := StageItem{ID: "volume-" + vol, State: "not found", Message: fmt.Sprintf("%s (%s, claim %s): the store no longer lists it.", v.Handle, v.Component, v.PVC)}
 		if node == "" {
+			if off {
+				item.State, item.Message = "not checked", fmt.Sprintf("%s (%s, claim %s): a Proxmox node is not online, so the volume may still be there. Delete it by hand when the node is back.", v.Handle, v.Component, v.PVC)
+			}
 			if !noted(item.ID) {
 				if err := x.note(ctx, item); err != nil {
 					return err

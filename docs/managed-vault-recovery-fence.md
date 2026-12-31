@@ -76,7 +76,7 @@ review. The API steps are:
 | `restore_uncertain` | The answer was lost. `continue` asks the new voter and never sends again. If the original cluster does not answer there, [replace the case](vault-continuity.md#starting-a-recovery-case). |
 | `rebuild_grants`, `replay_journal`, `owner_review` | The data is back on the new disk. The value says what the journal proves (see below). The voter restarts without the file that let the snapshot in, must be the original cluster, and becomes the recorded one (of three voters, only with the other two). |
 | `joining_voters` | Only with [three voters](#three-voters): the second and then the third voter start on their new disks. |
-| `settling_projects` | The journal is completed up to the independent head. Every project gets a new access generation and its entry in the journal. |
+| `settling_projects` | The journal is completed up to the independent head. If the object store lost it, it comes back from the [mounted copy](managed-vault.md#restore-from-an-exported-copy). Every project gets a new access generation and its entry in the journal. |
 | `taking_backup` | The next `continue` starts a snapshot of the restored Vault in the background. It checks the audit device, the test data and the logins again. The `GET` says why the last try failed. |
 | `releasing` | The independent storage clears the case, then the portal. |
 | `finished` | Vault is open. Runs and settings are allowed again. |
@@ -101,6 +101,8 @@ with empty disks, as at the first setup.
   voter counts all three as healthy. So all three system hosts must work. With two
   of them, repair the third one and continue.
 - The three old disks and the three new ones need space at the same time.
+- One lost voter of three cannot be replaced alone. This restore is the only way back
+  to three voters ([what to do until then](managed-vault.md#three-voters)).
 
 ### What a project finds after a restore
 
@@ -172,7 +174,8 @@ The portal never deletes a Raft claim here: the old disk and the disk of every
 replaced case stay. An Apply accepts them next to the disk in use. A machine that is lost with the old voter blocks the first
 phase, because its pod can still write. Make sure that the machine is off before
 you delete that pod by hand. A restore needs the recorded `vault` namespace with
-its TLS Secrets; it does not rebuild a lost platform cluster.
+its TLS Secrets; it does not rebuild a lost platform cluster. To give up a platform that is lost for
+good, [remove it](managed-vault.md#remove-a-platform-that-is-lost).
 
 ## Minimum recovery procedure
 

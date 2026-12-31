@@ -3689,7 +3689,7 @@ The stages of a Remove list what happened, and the list stays on the finished ru
 
 **The option "Go on even when the seed VM is gone or the platform cluster does not answer"** sends
 the typed text to the API as well: `{"kind":"remove","confirm":"remove <name>"}` (another text is
-refused with `400 invalid_confirmation`). It changes three cases:
+refused with `400 invalid_confirmation`, except the two for [a Vault](managed-vault.md#remove-a-platform-that-has-a-vault)). It changes three cases:
 
 - **The seed VM is gone** (or the VM at its VMID is no longer this installation's). Without the
   option the run fails `seed_lost`. With it, Cluster API cannot be asked, so the run deletes, with
@@ -3707,6 +3707,11 @@ refused with `400 invalid_confirmation`). It changes three cases:
 - **Function builds still run on the site or wait for their cleanup.** Without the option the Remove
   is refused `409`. With it, the Remove starts; a build that runs is lost, and is charged only
   through the last time it was seen running.
+
+A platform with a recorded Vault takes `confirm: "remove <name> and its lost platform"` in the first case, and the page
+then asks for that text. It needs the seed VM gone from Proxmox and a platform cluster that does not answer, and it lists
+what is on a Proxmox host that is offline as `not checked`
+([Remove a platform that is lost](managed-vault.md#remove-a-platform-that-is-lost)).
 
 In the first two cases ProxCloud cannot see tenant clusters or databases on the platform: any that exist lose
 their control planes and volumes with the machines. Tenant worker VMs live in the projects' pools

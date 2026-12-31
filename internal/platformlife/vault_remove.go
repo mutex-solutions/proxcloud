@@ -24,8 +24,29 @@ const vaultWithdrawnKey = "vaultWithdrawnAt"
 const (
 	errVaultRemove = VaultInstallStop("This platform has a Vault: a Remove deletes its disks with every secret and key of every project. A published Vault is first taken out of service with vault/withdraw and exported with vault/export. " +
 		"Then start the Remove with the approval (deleteData) \"" + DeleteDataApproval + "\"")
-	errVaultUnreached = VaultInstallStop("This platform has a Vault, and its cluster does not answer or is being deleted, so nothing can say which disks the Vault has. Nothing of it was deleted. Bring the seed VM and the platform cluster back, then start the Remove again.")
 )
+
+// LostPlatformConfirm is what the operator types to remove a platform whose seed VM and platform cluster are lost for
+// good, with the Vault that nothing can export any more.
+func LostPlatformConfirm(name string) string { return "remove " + name + " and its lost platform" }
+
+// lostPlatformItem is the item of a Remove that has proven the loss.
+const lostPlatformItem = "platform"
+
+// lossUnproven: a Remove of a lost platform that has not proven the loss yet, so it wrote and deleted nothing.
+func (run *Run) lossUnproven(in *Installation) bool {
+	return run.LostPlatform && in.vaultRecorded() && !slices.ContainsFunc(run.Stages, func(s Stage) bool {
+		return slices.ContainsFunc(s.Items, func(it StageItem) bool { return it.ID == lostPlatformItem })
+	})
+}
+
+func lostPlatformHint(name string) string {
+	return fmt.Sprintf("If the seed VM and the platform cluster are lost for good, delete the seed VM in Proxmox when it still exists, then start the Remove with deleteData %q and confirm %q: the Vault goes without an export.", DeleteDataApproval, LostPlatformConfirm(name))
+}
+
+func vaultUnreached(name string) string {
+	return "This platform has a Vault, and its cluster does not answer or is being deleted, so nothing can say which disks the Vault has. Nothing of it was deleted. Bring the seed VM and the platform cluster back, then start the Remove again. " + lostPlatformHint(name)
+}
 
 // VaultRemoveRefused says what a Remove of a platform with a published Vault still needs. Confirm is set when only the
 // typed confirmation is missing.
@@ -239,21 +260,9 @@ func (x *acq) removeVault(ctx context.Context, seed vaultAbandonSeed, wl vaultAb
 	if err != nil {
 		return transient(CodeVaultPreserved, err)
 	}
-	provider := ""
-	if x.in.Status.Providers != nil {
-		provider = x.in.Status.Providers.Vault
-	}
-	if provider != "" {
-		if err := x.check(ctx); err != nil {
-			return err
-		}
-		took, err := x.r.Disable(ctx, x.in, x.sec, FeatureVault)
-		if err != nil {
-			return err
-		}
-		if took[provider] == "" {
-			return permanent(CodeVaultPreserved, "The provider %s is not the one this installation published for its Vault any more. Nothing was deleted.", provider)
-		}
+	provider, err := x.takeVaultProvider(ctx)
+	if err != nil {
+		return err
 	}
 	p, err := (&vaultAbandon{in: x.in, sec: x.sec, seed: seed, wl: wl, platformGoes: true, retained: retained,
 		disk: func(ctx context.Context, volume string) (string, error) {
@@ -270,21 +279,8 @@ func (x *acq) removeVault(ctx context.Context, seed vaultAbandonSeed, wl vaultAb
 			}
 			return nil
 		},
-		begin: func(ctx context.Context) error {
-			return x.write(ctx, true, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Vault.Onboarding.Phase = vaultAbandoning })
-		},
-		clear: func(ctx context.Context) error {
-			return x.write(ctx, false, func(_ *Run, in *Installation, sec *Secrets) {
-				in.dropVaultRecords()
-				in.Rev++ // spec.vault is gone
-				sec.Vault = nil
-			}, func(tc context.Context) error { return records.archiveVaultJob(tc, x.in.ID) }, func(tc context.Context) error {
-				if provider == "" || x.r.VaultGone == nil {
-					return nil
-				}
-				return x.r.VaultGone(tc, x.in.ID, provider, x.actor(), time.Now().UTC())
-			})
-		},
+		begin: x.closeVault,
+		clear: func(ctx context.Context) error { return x.endVault(ctx, records, provider) },
 	}).run(ctx)
 	var stop VaultInstallStop
 	switch {
@@ -298,6 +294,112 @@ func (x *acq) removeVault(ctx context.Context, seed vaultAbandonSeed, wl vaultAb
 		return waiting(CodeVolumeDeleteFailed, "The Vault goes first. %s", p.Waiting)
 	}
 	return x.note(ctx, StageItem{ID: FeatureVault, State: "deleted", Message: "The Vault with its voters and recorded disks. Its snapshots go with the internal object store; the export and the recovery kit are the only copy."})
+}
+
+// takeVaultProvider disables the published provider of the Vault and returns its ID, "" when there is none.
+func (x *acq) takeVaultProvider(ctx context.Context) (string, error) {
+	if x.in.Status.Providers == nil || x.in.Status.Providers.Vault == "" {
+		return "", nil
+	}
+	provider := x.in.Status.Providers.Vault
+	if err := x.check(ctx); err != nil {
+		return "", err
+	}
+	took, err := x.r.Disable(ctx, x.in, x.sec, FeatureVault)
+	if err != nil {
+		return "", err
+	}
+	if took[provider] == "" {
+		return "", permanent(CodeVaultPreserved, "The provider %s is not the one this installation published for its Vault any more. Nothing was deleted.", provider)
+	}
+	return provider, nil
+}
+
+func (x *acq) closeVault(ctx context.Context) error {
+	return x.write(ctx, true, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Vault.Onboarding.Phase = vaultAbandoning })
+}
+
+// endVault takes every record of the Vault away in one commit.
+func (x *acq) endVault(ctx context.Context, records vaultRemovals, provider string) error {
+	return x.write(ctx, false, func(_ *Run, in *Installation, sec *Secrets) {
+		in.dropVaultRecords()
+		in.Rev++ // spec.vault is gone
+		sec.Vault = nil
+	}, func(tc context.Context) error { return records.archiveVaultJob(tc, x.in.ID) }, func(tc context.Context) error {
+		if provider == "" || x.r.VaultGone == nil {
+			return nil
+		}
+		return x.r.VaultGone(tc, x.in.ID, provider, x.actor(), time.Now().UTC())
+	})
+}
+
+// removeLostVault is removeVault for a platform that is lost for good. The caller has seen in Proxmox that the seed VM is
+// gone. It deletes the VMs with this installation's tag, which ran the voters, and then the disks that are named after
+// the claims the portal recorded. What it cannot see it lists.
+func (x *acq) removeLostVault(ctx context.Context) error {
+	records, ok := x.r.State.(vaultRemovals)
+	if !ok || x.in.Status.Vault == nil {
+		return permanent(CodeVaultPreserved, "%s", ErrVaultPreserved.Error())
+	}
+	if !x.run.LostPlatform {
+		return permanent(CodeVaultPreserved, "%s", vaultUnreached(x.in.Name))
+	}
+	if x.in.Status.Vault.Onboarding.Phase != vaultAbandoning {
+		dial, address := x.r.Dial, strings.TrimPrefix(WorkloadServer(x.renderInput().Cluster.Endpoint), "https://")
+		if dial == nil {
+			dial = dialTCP
+		}
+		for range 3 { // one lost packet is not a lost cluster
+			if dial(ctx, address) == nil {
+				return permanent(CodeVaultPreserved, "The seed VM is gone, but the platform cluster still answers at %s, so its Vault may still serve. Nothing was deleted. If the cluster is not needed any more, stop its control plane VMs in Proxmox, then start the Remove again.", address)
+			}
+		}
+	}
+	retained, err := x.r.State.RetainedVaultDisks(ctx, x.in.ID)
+	if err != nil {
+		return transient(CodeVaultPreserved, err)
+	}
+	// Before the first write anywhere: from here on the platform is not what it was (lossUnproven).
+	if err := x.note(ctx, StageItem{ID: lostPlatformItem, State: "lost", Message: "The seed VM is gone from Proxmox and the platform cluster does not answer."}); err != nil {
+		return err
+	}
+	provider, err := x.takeVaultProvider(ctx)
+	if err != nil {
+		return err
+	}
+	if err := x.closeVault(ctx); err != nil {
+		return err
+	}
+	if _, err := x.disableProviders(ctx); err != nil {
+		return err
+	}
+	if err := x.deleteTagged(ctx); err != nil {
+		return err
+	}
+	handles := map[string]string{}
+	for _, w := range append([]VaultWorkload{x.in.Status.Vault.Workload}, retained...) {
+		for _, m := range w.members() {
+			if m.VolumeHandle != "" {
+				handles[m.ClaimUID] = m.VolumeHandle
+			}
+		}
+	}
+	var disks []Volume
+	for _, uid := range (&vaultAbandon{in: x.in, retained: retained}).claims() {
+		// Without a recorded volume, and also when a record is wrong, the name decides: the driver makes it of the claim's UID.
+		handle := x.es.PVERegion() + "//" + x.in.Spec.Storage.Boot + "/" + vaultDiskName(uid)
+		if h := handles[uid]; strings.HasSuffix(h, "/"+x.in.Spec.Storage.Boot+"/"+vaultDiskName(uid)) {
+			handle = h
+		}
+		disks = append(disks, Volume{Handle: handle, Component: FeatureVault, PVC: FeatureVault + "/" + uid})
+	}
+	if err := x.deleteRecordedVolumes(ctx, disks); err != nil {
+		return err
+	}
+	if err := x.endVault(ctx, records, provider); err != nil {
+		return err
+	}
+	return x.note(ctx, StageItem{ID: FeatureVault, State: "deleted", Message: "The records of the Vault of a lost platform, with its provider and the bindings of every project. The items volume-* say which of its disks were deleted and which could not be checked."})
 }
 
 // dropVaultRecords leaves an installation without a Vault, whose settings can ask for a new one.

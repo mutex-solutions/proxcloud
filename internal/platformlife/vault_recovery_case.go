@@ -257,16 +257,7 @@ func (j *VaultJobs) beginVaultRecovery(ctx context.Context, id string, q VaultRe
 func (r *vaultJobRecord) openCase(in *Installation, caseID string, head VaultJournalHead, source VaultSnapshot, q VaultRecoveryRequest, now time.Time) {
 	old := r.Recovery
 	if old.Target.ClaimUID != "" && old.Target.ClaimUID != in.Status.Vault.Workload.ClaimUID {
-		left := old.Target
-		if in.Spec.Vault.threeVoters() { // a claim can have a disk before its voter is recorded
-			left.HAStage = vaultStageThree
-			for i := range left.Peers {
-				if left.Peers[i].ClaimUID == "" {
-					left.Peers[i].ClaimUID = old.Claim.Peers[i].ClaimUID
-				}
-			}
-		}
-		r.RetainedDisks = append(slices.Clone(r.RetainedDisks), left)
+		r.RetainedDisks = append(slices.Clone(r.RetainedDisks), old.disks())
 	}
 	r.Recovery = vaultRecovery{Phase: vaultRecoveryFenced, CaseID: caseID, IndependentlyFenced: head, StartedAt: now, Source: source, KitOpenedAt: now,
 		PortalUntouched: q.PortalUntouched, JournalUntouched: q.JournalUntouched,
@@ -275,6 +266,20 @@ func (r *vaultJobRecord) openCase(in *Installation, caseID string, head VaultJou
 	if !old.StartedAt.IsZero() {
 		r.Recovery.StartedAt = old.StartedAt // closed since then
 	}
+}
+
+// disks are the target with every claim that the case made: a claim can have a disk before its voter is recorded.
+func (c vaultRecovery) disks() VaultWorkload {
+	w := c.Target
+	if c.Claim.voters() == vaultHAVoters {
+		w.HAStage = vaultStageThree
+		for i := range w.Peers {
+			if w.Peers[i].ClaimUID == "" {
+				w.Peers[i].ClaimUID = c.Claim.Peers[i].ClaimUID
+			}
+		}
+	}
+	return w
 }
 
 const errVaultNoAnchor = VaultInstallStop("The independent continuity storage is not open in this portal, or it does not know this Vault. A recovery needs it.")
@@ -413,7 +418,18 @@ func (j *VaultJobs) recoveryRun(ctx context.Context, in *Installation, r *vaultJ
 		dial: func(ca, cert, key []byte) (vaultRestoreTarget, error) {
 			return in.newRenderVault(false).PrivateClient(ca, cert, key)
 		},
-		backup:     func(m VaultEvidenceMaterial) (*VaultBackup, error) { return in.VaultBackupStore(m.Writer, m.Reader) },
+		backup: func(m VaultEvidenceMaterial) (*VaultBackup, error) { return in.VaultBackupStore(m.Writer, m.Reader) },
+		bucket: func(ctx context.Context, m VaultEvidenceMaterial) error {
+			var root S3Key
+			if sec.StoreRoots != nil && sec.StoreRoots.Internal != nil {
+				root = *sec.StoreRoots.Internal
+			}
+			b, err := in.PrepareVaultBackupStore(ctx, root, m.Writer, m.Reader)
+			if err == nil {
+				b.closeIdleConnections()
+			}
+			return err
+		},
 		reload:     func(ctx context.Context) (*vaultJobRecord, error) { return s.vaultJob(ctx, in.ID) },
 		save:       s.saveVaultJob,
 		saveLogins: s.saveRecoveryLogins,

@@ -343,6 +343,23 @@ func TestVaultOperatorPath(t *testing.T) {
 	}
 	phase(vaultPublished)
 	refused("", "vault/withdraw")
+	// The phrase of a lost platform asks for no export. It still needs the approval to delete the data.
+	refused("remove "+in.Name, LostPlatformConfirm(in.Name))
+	{
+		was := must(s.Get(ctx, in.ID))
+		if _, err := remove(LostPlatformConfirm(in.Name), false); !errors.Is(err, ErrVaultPreserved) {
+			t.Fatal("no approval", err)
+		}
+		run, err := remove(LostPlatformConfirm(in.Name), true)
+		if err != nil || !run.LostPlatform || !run.Confirmed {
+			t.Fatal("a lost platform waits for an export", err)
+		}
+		_, gone := s.runs().DeleteByID(ctx, run.ID)
+		_, back := s.installations().Replace(ctx, in.ID, was)
+		if err := errors.Join(gone, back); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if !growth() {
 		t.Fatal("the site has no room before the test")
 	}

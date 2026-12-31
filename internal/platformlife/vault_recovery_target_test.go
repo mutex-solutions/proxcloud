@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -51,6 +52,14 @@ func (m memoryStore) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
+// emptyStore is an object store without the backup bucket.
+type emptyStore struct{}
+
+func (emptyStore) RoundTrip(r *http.Request) (*http.Response, error) {
+	body := `<Error><Code>NoSuchBucket</Code></Error>`
+	return &http.Response{StatusCode: 404, Request: r, Header: http.Header{}, ContentLength: int64(len(body)), Body: io.NopCloser(strings.NewReader(body))}, nil
+}
+
 // recoveryFixture is the site of installFixture with an enrolled Vault, one
 // verified snapshot and an open recovery case. The voter's state goes by claim.
 type recoveryFixture struct {
@@ -70,8 +79,11 @@ type recoveryFixture struct {
 	// the cutover
 	changes  []VaultFenceEntry // of the projects
 	cutovers []VaultCutover
-	saves    int // committed records
-	failSave int // the one that is lost
+	saves    int         // committed records
+	failSave int         // the one that is lost
+	copyDir  string      // where the operator mounts an exported copy
+	lostRows memoryStore // what the lost store had
+	noBucket bool        // the object store came back empty
 }
 
 // lost is a portal that ends right before one commit.
@@ -103,12 +115,16 @@ func (f *recoveryFixture) voter(name string) int {
 
 func (f *recoveryFixture) backup() *VaultBackup {
 	in, _ := f.load()
+	var store http.RoundTripper = f.store
+	if f.noBucket {
+		store = emptyStore{}
+	}
 	c := func() *s3.Client {
 		return s3.New(s3.Options{BaseEndpoint: aws.String("https://store.invalid"), Region: storeRegion, UsePathStyle: true, RetryMaxAttempts: 1,
-			HTTPClient: &http.Client{Transport: f.store}, Credentials: credentials.NewStaticCredentialsProvider("scoped", "scoped", ""),
+			HTTPClient: &http.Client{Transport: store}, Credentials: credentials.NewStaticCredentialsProvider("scoped", "scoped", ""),
 			RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired, ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired})
 	}
-	return &VaultBackup{id: in.ID, sealID: in.Status.Vault.SealID, writer: c(), reader: c()}
+	return &VaultBackup{id: in.ID, sealID: in.Status.Vault.SealID, writer: c(), reader: c(), recoveryDir: f.copyDir}
 }
 
 func newRecoveryFixture(t *testing.T) *recoveryFixture {
@@ -124,7 +140,7 @@ func recoveryFixtureOf(t *testing.T, i *installFixture) *recoveryFixture {
 	i.until(vaultAwaitingCustody)
 	in, sec = i.load()
 	m := i.made
-	f := &recoveryFixture{installFixture: i, store: memoryStore{}, original: in.Status.Vault.Workload.ClusterID, old: m.Roles, voters: map[string]string{}, ha: in.Spec.Vault.threeVoters()}
+	f := &recoveryFixture{installFixture: i, store: memoryStore{}, copyDir: filepath.Join(t.TempDir(), "none"), original: in.Status.Vault.Workload.ClusterID, old: m.Roles, voters: map[string]string{}, ha: in.Spec.Vault.threeVoters()}
 	if err := in.dropVaultBootstrap(f.keys, sec, true); err != nil {
 		t.Fatal(err)
 	}
@@ -207,6 +223,7 @@ func (f *recoveryFixture) run() *vaultRecoveryRun {
 		r: r, seed: f, wl: f, anchor: f.anchor,
 		dial:   func(_, _, _ []byte) (vaultRestoreTarget, error) { return &targetVoter{f}, nil },
 		backup: func(VaultEvidenceMaterial) (*VaultBackup, error) { return f.backup(), nil },
+		bucket: func(context.Context, VaultEvidenceMaterial) error { f.noBucket = false; return nil },
 		reload: func(context.Context) (*vaultJobRecord, error) { return f.record(), nil },
 		save: func(_ context.Context, r *vaultJobRecord) error {
 			if f.lost(r.Recovery.Phase) {

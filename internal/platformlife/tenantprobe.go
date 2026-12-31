@@ -146,15 +146,17 @@ type TenantProber struct {
 	Deadline time.Duration
 }
 
+func dialTCP(ctx context.Context, address string) error {
+	c, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "tcp", address)
+	if err == nil {
+		_ = c.Close()
+	}
+	return err
+}
+
 func (x *TenantProber) defaults() {
 	if x.Dial == nil {
-		x.Dial = func(ctx context.Context, address string) error {
-			c, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "tcp", address)
-			if err == nil {
-				_ = c.Close()
-			}
-			return err
-		}
+		x.Dial = dialTCP
 	}
 	if x.Poll <= 0 {
 		x.Poll = 3 * time.Second

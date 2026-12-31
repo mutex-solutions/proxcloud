@@ -31,7 +31,7 @@ const JobAttempts = 20
 
 var (
 	ErrBadKind     = errors.New("kind must be apply or remove")
-	ErrBadConfirm  = errors.New(`confirm must be "remove <installation name>" on a remove; "upgrade <installation name> to <release>" on an apply that starts an upgrade (targetBom); or "upgrade <installation name> to <release> and replace its machines" on the apply that begins the replacement of the platform cluster's machines, whether it starts the upgrade or continues it (GET …/plan names the phrase of each part); no other run takes one`)
+	ErrBadConfirm  = errors.New(`confirm must be "remove <installation name>" on a remove, or "remove <installation name> and its lost platform" when its seed VM and its platform cluster are lost for good; "upgrade <installation name> to <release>" on an apply that starts an upgrade (targetBom); or "upgrade <installation name> to <release> and replace its machines" on the apply that begins the replacement of the platform cluster's machines, whether it starts the upgrade or continues it (GET …/plan names the phrase of each part); no other run takes one`)
 	ErrBadPart     = errors.New(CodeBadPart + `: part must be "seed" or empty, and only an apply of an upgrade that replaces the platform cluster's machines takes "seed" (GET …/plan lists the parts)`)
 	ErrBadTarget   = errors.New("targetBom must be the sha256 of this build's own BOM (GET /admin/platform/bom), or of the target of the upgrade in progress: a platform moves to no other BOM, and only an apply takes one")
 	ErrSameBOM     = errors.New("targetBom is the BOM the platform is on: there is nothing to upgrade. An apply of the installed BOM takes neither targetBom nor confirm")
@@ -134,13 +134,21 @@ func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installat
 		if err := in.dataRefusal(kind, deleteData); err != nil {
 			return err
 		}
-		if err := s.vaultFenced(tc, &in); err != nil {
-			return err
+		// Nothing can finish a recovery or export the Vault of a lost platform. The run proves that it is lost (removeLostVault).
+		run.LostPlatform = kind == RunRemove && confirm == LostPlatformConfirm(in.Name)
+		if !run.LostPlatform {
+			if err := s.vaultFenced(tc, &in); err != nil {
+				return err
+			}
 		}
 		withVault := ""
-		if kind == RunRemove && in.vaultRecorded() {
+		if kind == RunRemove && in.vaultRecorded() && !run.LostPlatform {
 			var err error
 			if withVault, err = s.vaultRemovable(tc, &in); err != nil {
+				var refused *VaultRemoveRefused
+				if errors.As(err, &refused) {
+					refused.Reason += " " + lostPlatformHint(in.Name)
+				}
 				return err
 			}
 			if withVault != "" && confirm != withVault {
@@ -153,7 +161,7 @@ func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installat
 		}
 		// A Remove with the phrase about a cluster that does not answer does not wait for its builds: the build worker
 		// closes their attempts without it.
-		lost := kind == RunRemove && confirm == "remove "+in.Name
+		lost := run.LostPlatform || kind == RunRemove && confirm == "remove "+in.Name
 		if sb := in.Status.Sandbox; !lost && sb != nil && sb.Functions != nil && sb.Functions.BuildNamespace && (kind == RunRemove || !in.Spec.FunctionBuilds()) {
 			id := sandboxProviderID(&in)
 			if id != "" {
@@ -169,7 +177,7 @@ func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installat
 		if kind == RunRemove && targetBOM != "" {
 			return ErrBadTarget
 		}
-		if kind == RunRemove && confirm != "" && confirm != "remove "+in.Name && confirm != withVault {
+		if kind == RunRemove && confirm != "" && confirm != "remove "+in.Name && confirm != withVault && !run.LostPlatform {
 			return ErrBadConfirm
 		}
 		run.Confirmed = confirm != "" && confirm != withVault // that phrase says nothing about a cluster that does not answer

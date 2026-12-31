@@ -44,8 +44,12 @@ func ForgetReceipt(projectID, path, itemID, createdTime string) (VaultFenceEntry
 	return e, nil
 }
 
+// vaultFenceLost stands for an entry that went with a lost object store and that the exported copy does not have. Only a
+// recovery case writes it (refillJournal), and no project opens after it without a review.
+const vaultFenceLost = "lost"
+
 func (e VaultFenceEntry) valid() bool {
-	if e.Action == "genesis" {
+	if e.Action == "genesis" || e.Action == vaultFenceLost {
 		return e.ProjectID == "" && e.SubjectID == "" && e.CreatedTime == "" && e.PathSHA256 == ""
 	}
 	if len(e.ProjectID) != 24 || !opaqueVaultID.MatchString(e.ProjectID) || !opaqueVaultID.MatchString(e.SubjectID) {
@@ -153,19 +157,25 @@ func (b *VaultBackup) AppendFence(ctx context.Context, cluster string, head Vaul
 			return VaultJournalHead{}, ErrVaultJournal
 		}
 	}
-	n := next.Sequence
-	_, err = b.writer.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(vaultBucket(b.id)), Key: aws.String(b.journalKey(cluster, n)),
+	if err := b.putFence(ctx, cluster, next.Sequence, raw); err != nil {
+		return VaultJournalHead{}, err
+	}
+	return next, nil
+}
+
+func (b *VaultBackup) putFence(ctx context.Context, cluster string, n uint64, raw []byte) error {
+	_, err := b.writer.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(vaultBucket(b.id)), Key: aws.String(b.journalKey(cluster, n)),
 		Body: bytes.NewReader(raw), ContentLength: aws.Int64(int64(len(raw))), ContentType: aws.String("application/json"), IfNoneMatch: aws.String("*")})
 	// Includes an ambiguous transport failure, a previous attempt or a race.
 	// Never issue an unconditional PUT, even for a retry of the same sequence.
 	if err != nil && ctx.Err() != nil {
-		return VaultJournalHead{}, ErrVaultJournal
+		return ErrVaultJournal
 	}
 	got, ok, err := b.journalRead(ctx, cluster, n)
 	if err != nil || !ok || !bytes.Equal(raw, got) {
-		return VaultJournalHead{}, ErrVaultJournal
+		return ErrVaultJournal
 	}
-	return next, nil
+	return nil
 }
 
 // The bucket and an off-site copy must have the same canonical chain from genesis.
@@ -187,7 +197,8 @@ func (b *VaultBackup) WalkFence(ctx context.Context, cluster string, head VaultJ
 	return b.walkFence(ctx, cluster, head, VaultJournalHead{}, visit)
 }
 
-// A later head must extend the protected portal prefix, not replace it.
+// A later head must extend the protected portal prefix, not replace it. Where the entry of the prefix itself was lost,
+// only the later head, which the independent storage has, vouches for the history.
 func (b *VaultBackup) walkFence(ctx context.Context, cluster string, head, prefix VaultJournalHead, visit func(uint64, VaultFenceEntry) error) error {
 	return b.walkFenceFrom(ctx, cluster, VaultJournalHead{}, head, prefix, visit)
 }
@@ -221,7 +232,7 @@ func (b *VaultBackup) walkFenceFrom(ctx context.Context, cluster string, walked,
 			return ErrVaultJournal
 		}
 		current = nextHead(n, raw)
-		if n == prefix.Sequence && current != prefix {
+		if n == prefix.Sequence && current != prefix && entry.Action != vaultFenceLost {
 			return ErrVaultJournal
 		}
 	}

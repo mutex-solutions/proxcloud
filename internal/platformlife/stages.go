@@ -907,11 +907,15 @@ func (x *acq) removeSeed(ctx context.Context) error {
 		}
 		node = st.Node
 	}
-	if err := x.purgeCDs(ctx, node); err != nil {
-		return err
-	}
 	// What the finished run shows: the seed VM as it is now, and that no CD is left.
 	items := []StageItem{{ID: "cds", State: "gone", Message: fmt.Sprintf("No CD pcplat-%s-* is on the ISO store of %s.", x.in.ID, node)}}
+	if off, err := x.offNode(ctx, x.capi, node); err != nil {
+		return classify(CodeSeedCDNotDeleted, err)
+	} else if off {
+		items[0].State, items[0].Message = "not checked", fmt.Sprintf("Node %s is not online: delete the CDs pcplat-%s-* from its ISO store when it is back.", node, x.in.ID)
+	} else if err := x.purgeCDs(ctx, node); err != nil {
+		return err
+	}
 	if st != nil && st.VMID != 0 {
 		vm, err := x.observe(ctx, st.VMID, st.Generation)
 		if err != nil {

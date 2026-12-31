@@ -899,6 +899,27 @@ test("the forced removal carries the typed confirmation", async ({ page }) => {
   expect((await calls(page, "POST", /\/runs$/)).map((c) => c.body)).toEqual([{ kind: "remove", confirm: "remove lab" }])
 })
 
+test("a Vault goes with a lost platform only on its own phrase", async ({ page }) => {
+  await open(page, "ready")
+  await mock(page, `mockPlatform.installations[0].status.vault = { sealId: "5e", onboarding: { phase: "awaiting_custody" } }`)
+  await page.getByRole("button", { name: "Remove managed services" }).click()
+  const dialog = page.getByRole("dialog")
+  const remove = dialog.getByRole("button", { name: "Remove", exact: true })
+  await dialog.getByLabel(/Type remove lab to confirm/).fill("remove lab")
+  await remove.click()
+  await expect(dialog).toContainText("The Vault is deleted with every secret and key of every project.")
+  await dialog.getByLabel(/Type delete the data to approve it/).fill("delete the data")
+  await dialog.getByRole("checkbox", { name: /Go on even when the seed VM is gone/ }).check()
+  await expect(dialog).toContainText("No export of the Vault is asked for")
+  await expect(remove).toBeDisabled()
+  await dialog.getByLabel(/Type remove lab and its lost platform to confirm/).fill("remove lab and its lost platform")
+  await expectAccessible(page)
+  await recordCalls(page)
+  await remove.click()
+  await expect(dialog).toHaveCount(0)
+  expect((await calls(page, "POST", /\/runs$/)).map((c) => c.body)).toEqual([{ kind: "remove", confirm: "remove lab and its lost platform", deleteData: "delete the data" }])
+})
+
 test("a removal in progress and a failed run read from a fresh page load", async ({ page }) => {
   await open(page, "removing")
   await expect(page.getByText("Removal", { exact: true })).toBeVisible()

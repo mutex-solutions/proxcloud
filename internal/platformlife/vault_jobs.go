@@ -117,11 +117,14 @@ func (s *Store) saveVaultJob(ctx context.Context, state *vaultJobRecord) error {
 	return nil
 }
 
-// RetainedVaultDisks are the disks in namespace vault that recoveries left there.
+// RetainedVaultDisks are the disks in namespace vault that recoveries left there, with those of the open case.
 func (s *Store) RetainedVaultDisks(ctx context.Context, id string) ([]VaultWorkload, error) {
 	r, err := s.vaultJob(ctx, id)
 	if err != nil || r == nil {
 		return nil, err
+	}
+	if r.Recovery.Target.ClaimUID != "" {
+		return append(slices.Clone(r.RetainedDisks), r.Recovery.disks()), nil
 	}
 	return r.RetainedDisks, nil
 }
