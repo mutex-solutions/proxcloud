@@ -3,6 +3,8 @@ package cloud
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"time"
 
@@ -77,4 +79,183 @@ func (r *Repo) EndRestoredVolumes(ctx context.Context, moves []VolumeMove, at ti
 func (m VolumeMove) restoredRow(row *CloudResource) bool {
 	return m.Revision != "" && row.Type == TypeVolume && m.RowID == row.ID && m.Project == row.ProjectID && m.Service == row.ServiceID &&
 		m.UID == row.UID && m.Source == row.ExternalID && m.Stamp != nil && row.MovingSince != nil && m.Stamp.Equal(*row.MovingSince) && m.Revision == InventorySnapshotHash(row)
+}
+
+// VolumeRestore is the record of a restore over one server, kept on its SERVER row from before the restore is asked for
+// until its volume rows are settled. Proxmox gives the restored disks new names, in the order of their slots, so a
+// name that is there before and after can be another volume's data. Only the slot says which disk is which.
+type VolumeRestore struct {
+	Since time.Time `json:"since"`
+	// GenID is the server's vmgenid before the restore: a restore always writes another one.
+	GenID string `json:"vmgenid,omitempty"`
+	// Disks are the server's disks before the restore, slot to volid.
+	Disks map[string]string `json:"disks,omitempty"`
+	// Rows says for each volume row, by id, the slot its data has in the backup. "" = the backup does not hold it.
+	Rows map[string]string `json:"rows,omitempty"`
+}
+
+// RestoreEnd is how a restore ended, as far as its volumes go.
+type RestoreEnd int
+
+const (
+	RestoreUnknown   RestoreEnd = iota // nothing is settled
+	RestoreDone                        // the server has the backup's disks
+	RestoreNotBegun                    // the server has the disks it had
+	RestoreLostDisks                   // the server has no disks
+)
+
+// RestoredDisk is what a slot holds after a restore.
+type RestoredDisk struct {
+	VolID, Storage string
+	SizeGiB        int
+}
+
+// BeginVolumeRestore records rec on the server's row and holds the rows of its volumes. slotOf answers the slot a
+// volume has in the backup, by its volid. Rows with a UID are FenceRestoreVolumes'.
+func (r *Repo) BeginVolumeRestore(ctx context.Context, server *CloudResource, rec VolumeRestore, slotOf map[string]string) error {
+	return r.db.WithTx(ctx, func(tc context.Context) error {
+		if err := r.db.LockXact(tc, volumeScope(server.ServiceID, server.ProjectID)); err != nil {
+			return err
+		}
+		if pending, err := r.PendingVolumeRestore(tc, server); err != nil {
+			return err
+		} else if pending != nil {
+			return ErrVolumeIdentity
+		}
+		rows, err := r.FindByServiceProjectAndType(tc, server.ServiceID, server.ProjectID, TypeVolume)
+		if err != nil {
+			return err
+		}
+		rec.Since, rec.Rows = time.Now().UTC(), map[string]string{}
+		for i := range rows {
+			row := &rows[i]
+			v := volumeData(row)
+			if fmt.Sprint(v["vmid"]) != server.ExternalID || v["k8sCluster"] != nil || row.UID != "" || row.PendingMigration != "" {
+				continue
+			}
+			if row.Moving(rec.Since) {
+				return ErrVolumeIdentity
+			}
+			if _, err := r.resources.SetByID(tc, row.ID, pgdoc.M{"restoringSince": rec.Since}, nil); err != nil {
+				return err
+			}
+			rec.Rows[row.ID] = slotOf[row.ExternalID]
+		}
+		ok, err := r.resources.SetFieldsOne(tc, backupRestoreRow(server), pgdoc.M{"volumeRestore": rec}, nil)
+		if err == nil && !ok {
+			return ErrRowGone
+		}
+		return err
+	})
+}
+
+// PendingVolumeRestore answers the record of a restore of server whose volumes are not settled, nil = there is none.
+func (r *Repo) PendingVolumeRestore(ctx context.Context, server *CloudResource) (*VolumeRestore, error) {
+	var stored struct {
+		Restore *VolumeRestore `json:"volumeRestore"`
+	}
+	_, err := r.resources.FindOne(ctx, backupRestoreRow(server), &stored)
+	return stored.Restore, err
+}
+
+// ServersWithVolumeRestore lists a project's servers that have such a record.
+func (r *Repo) ServersWithVolumeRestore(ctx context.Context, serviceID, projectID string) ([]CloudResource, error) {
+	return r.findAll(ctx, pgdoc.M{"serviceId": serviceID, "projectId": projectID, "type": TypeServer, "volumeRestore": pgdoc.M{"$ne": nil}})
+}
+
+// FinishVolumeRestore settles the volumes of a restore that ended, all of them or none: each row goes to the disk in
+// its slot, or ends with its disk, or is as before. disks is what the server's slots hold now. With no record there is
+// nothing to do, so two callers may settle the same restore.
+func (r *Repo) FinishVolumeRestore(ctx context.Context, server *CloudResource, end RestoreEnd, disks map[string]RestoredDisk) error {
+	if end == RestoreUnknown {
+		return ErrVolumeIdentity
+	}
+	return r.db.WithTx(ctx, func(tc context.Context) error {
+		if err := r.db.LockXact(tc, volumeScope(server.ServiceID, server.ProjectID)); err != nil {
+			return err
+		}
+		rec, err := r.PendingVolumeRestore(tc, server)
+		if err != nil || rec == nil {
+			return err
+		}
+		// An upsert of a restored disk that runs now must see the row under its new name.
+		names := []string{}
+		for _, slot := range rec.Rows {
+			if slot != "" && end == RestoreDone {
+				names = append(names, disks[slot].VolID)
+			}
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			if err := r.db.LockXact(tc, externalIDLock(server.ServiceID, name)); err != nil {
+				return err
+			}
+		}
+		now := time.Now().UTC()
+		for _, id := range slices.Sorted(maps.Keys(rec.Rows)) {
+			var cur CloudResource
+			found, err := r.resources.GetForUpdate(tc, id, &cur)
+			if err != nil {
+				return err
+			}
+			if !found {
+				continue // its volume was deleted with the server
+			}
+			if cur.RestoringSince == nil || !cur.RestoringSince.Equal(rec.Since) {
+				return ErrVolumeIdentity
+			}
+			slot := rec.Rows[id]
+			switch {
+			case end == RestoreNotBegun:
+				_, err = r.resources.SetByID(tc, id, nil, []string{"restoringSince"})
+			case end == RestoreLostDisks || slot == "":
+				if err = r.archive(tc, &cur, now); err == nil {
+					_, err = r.resources.DeleteByID(tc, id)
+				}
+			default:
+				err = r.followRestored(tc, &cur, slot, disks[slot], rec, now)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		_, err = r.resources.SetFieldsOne(tc, backupRestoreRow(server), nil, []string{"volumeRestore"})
+		return err
+	})
+}
+
+func (r *Repo) followRestored(tc context.Context, cur *CloudResource, slot string, disk RestoredDisk, rec *VolumeRestore, now time.Time) error {
+	if disk.VolID == "" {
+		return ErrVolumeIdentity
+	}
+	under := pgdoc.M{"externalId": disk.VolID, "serviceId": cur.ServiceID, "_id": pgdoc.M{"$ne": cur.ID}}
+	var held []CloudResource
+	if err := r.resources.Find(tc, under, &held); err != nil {
+		return err
+	}
+	for i := range held {
+		if _, ours := rec.Rows[held[i].ID]; ours {
+			continue // it leaves this name in the same transaction
+		}
+		if held[i].ProjectID != cur.ProjectID {
+			return &ExternalIDHeldError{ExternalID: disk.VolID, ProjectID: held[i].ProjectID, RowID: held[i].ID}
+		}
+		if held[i].Type != TypeVolume || held[i].UID != "" {
+			return ErrVolumeIdentity
+		}
+		// A row that an inline list made for the restored disk meanwhile.
+		if _, err := r.resources.DeleteByID(tc, held[i].ID); err != nil {
+			return err
+		}
+	}
+	set := pgdoc.M{"data.volume.slot": slot, "data.volume.storage": disk.Storage}
+	if disk.SizeGiB > 0 {
+		set["data.volume.size"] = disk.SizeGiB
+	}
+	if disk.VolID != cur.ExternalID {
+		set["externalId"], set["externalIdSince"] = disk.VolID, now
+		set["formerExternalIds"] = append(cur.FormerIDs, FormerID{ExternalID: cur.ExternalID, From: cur.ExternalIDSince, Until: now})
+	}
+	_, err := r.resources.SetByID(tc, cur.ID, set, []string{"restoringSince", "movingSince"})
+	return err
 }

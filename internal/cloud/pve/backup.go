@@ -373,16 +373,57 @@ func (s *Service) createServerBackup(ctx context.Context, projectID, externalID,
 	if err != nil {
 		return backupDenied(err, store)
 	}
-	return s.C.WaitTask(ctx, up)
+	warned, err := s.C.WaitTaskWarned(ctx, up)
+	if err != nil || !warned {
+		return err
+	}
+	// "unable to add notes" is a warning too, and an archive without the stamp is one nobody can list or restore.
+	after, err := s.ListServerBackups(ctx, projectID, externalID, store)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(after, func(b ServerBackup) bool {
+		return !slices.ContainsFunc(existing, func(was ServerBackup) bool { return was.ID == b.ID })
+	}) {
+		slog.Error("pve backup: the task ended with warnings and left no archive with the project's notes", "project", projectID, "vmid", vm.VMID, "storage", store, "upid", up)
+		return conflictf("The backup of server %s could not be labelled, so it cannot be used. Ask your operator to check the backup storage", vm.Name)
+	}
+	return nil
 }
 
-// RestoreVolume is what the portal knows about one disk of a server: the name a tenant knows it by, and when it came to
-// this server under its current name. Since comes from the VOLUME row: a disk from elsewhere is a new row, one that stays
-// (extended, detached and attached again, recreated by a restore) keeps its row, a disk only a restore brought back dates
-// from that backup, and a retyped one from the retype, since the move can hand it the name of a disk that left.
+// RestoreVolume is what the portal knows about one disk of a server: the name a tenant knows it by, how old its data
+// is (a disk only a restore brought back dates from that backup), and which volids it had when. Since comes from the
+// VOLUME row: a disk from elsewhere is a new row, one that stays (extended, detached and attached again, recreated by a
+// restore) keeps its row. A retype dates the volid (NamedSince) and records no former one, since the move can hand it
+// the name of a disk that left. Created is the row's own age: for a disk that a restore brought back, nothing is known of
+// the time between that backup and the row, and its names can have been another disk's then.
 type RestoreVolume struct {
-	Name  string
-	Since time.Time
+	Name       string
+	Since      time.Time
+	Created    time.Time
+	NamedSince *time.Time
+	Former     []cloud.FormerID
+}
+
+// volidAt is the volid the disk had when a backup began, "" when it was not on the server or that is not known.
+func (v RestoreVolume) volidAt(now string, at int64) string {
+	if v.Since.IsZero() || v.Since.Unix() > at {
+		return ""
+	}
+	from := v.NamedSince
+	for _, f := range v.Former {
+		if at < f.Until.Unix() {
+			now, from = f.ExternalID, f.From
+			break
+		}
+	}
+	if from == nil && at != v.Since.Unix() { // Since itself is the backup it came from, which does name it
+		from = &v.Created
+	}
+	if from != nil && from.Unix() > at {
+		return ""
+	}
+	return now
 }
 
 // RestoreGuard runs right before a restore goes ahead, on what the server has now and what the archive would make of
@@ -404,7 +445,7 @@ func archivedDisks(archive VMConfig) []VMDisk {
 // of the VM first, a detached one too, and only brings back what the archive holds. NICs must match as well, or a
 // public address the portal holds would lose its NIC (or a restored NIC would keep a released address).
 //
-// A disk counts as held only if the archive names its volid and the disk was on this server when the backup started.
+// A disk counts as held only if the archive names the volid it had when the backup started (archivedSlots).
 // A slot says nothing, since the next disk takes the free one. A volid alone says nothing either: PVE names a disk with
 // the lowest free number, so a disk added after the first one left gets that one's name (lab, PVE 9.2).
 // The boot disk is the exception. It cannot leave its server, so rolling it back is what a restore is, a rebuild included:
@@ -420,22 +461,12 @@ func restoreConflict(cur, archive VMConfig, archivedAt int64, vols map[string]Re
 	if restoreCutDown(cur) {
 		return ""
 	}
-	held, boot := map[string]bool{}, ""
-	for _, d := range archivedDisks(archive) {
-		held[d.VolID] = true
-		if d.Boot {
-			boot = d.Slot
-		}
-	}
+	held := archivedSlots(cur, archive, archivedAt, vols)
 	disks := ParseDisks(cur)
 	slices.SortFunc(disks, func(a, b VMDisk) int { return strings.Compare(a.Slot, b.Slot) })
 	for _, d := range disks {
-		if d.Boot && d.Slot == boot {
-			continue
-		}
-		v := vols[d.VolID]
-		if strings.HasPrefix(d.Slot, "unused") || !held[d.VolID] || v.Since.IsZero() || v.Since.Unix() > archivedAt {
-			name := v.Name
+		if held[d.VolID] == "" {
+			name := vols[d.VolID].Name
 			if name == "" {
 				name = d.Slot
 			}
@@ -446,6 +477,33 @@ func restoreConflict(cur, archive VMConfig, archivedAt int64, vols map[string]Re
 		return "The server's network interfaces changed since this backup. Put them back first, or take a new backup"
 	}
 	return ""
+}
+
+// archivedSlots says for each disk of cur, by its volid, which slot of the archive holds an older copy of it. A disk that
+// is missing is not in the archive. After the restore the slot is all that tells the disks apart: PVE frees them and
+// names the new ones in the order of their slots, each with the lowest free number (qemu-server restore_allocate_devices),
+// so two of them can have swapped their volids.
+func archivedSlots(cur, archive VMConfig, archivedAt int64, vols map[string]RestoreVolume) map[string]string {
+	slot, boot := map[string]string{}, ""
+	for _, d := range archivedDisks(archive) {
+		slot[d.VolID] = d.Slot
+		if d.Boot {
+			boot = d.Slot
+		}
+	}
+	out, taken := map[string]string{}, map[string]bool{}
+	for _, d := range ParseDisks(cur) {
+		if d.Boot && d.Slot == boot {
+			out[d.VolID], taken[boot] = boot, true
+		}
+	}
+	for _, d := range ParseDisks(cur) {
+		at := slot[vols[d.VolID].volidAt(d.VolID, archivedAt)]
+		if out[d.VolID] == "" && at != "" && !taken[at] && !strings.HasPrefix(d.Slot, "unused") {
+			out[d.VolID], taken[at] = at, true
+		}
+	}
+	return out
 }
 
 // restoreCutDown reports the config PVE leaves a VM with while a restore runs, and for good when one fails: {memory: 128}
@@ -566,8 +624,9 @@ func nicMACs(cfg VMConfig) map[string]string {
 }
 
 // RestoreServerBackup replaces a pool VM's disks and config with an archive of it; a running VM comes back running.
-// Past the POST there is no way back: PVE has destroyed the disks, so a failed task leaves the VM cut down (restoreCutDown)
-// and only another restore helps, which restoreConflict lets through. guard runs before the server stops and again once it has, since a stop can take
+// A task that fails before PVE frees the disks changes nothing, and the server goes back to how it was. After that point
+// there is no way back: it leaves the VM cut down (restoreCutDown) and only another restore helps, which restoreConflict
+// lets through. guard runs before the server stops and again once it has, since a stop can take
 // minutes and a disk added meanwhile would go too. It answers with when the archive was taken once the server has the
 // archive's disks, also with an error of a later step, and with the zero time when it does not have them.
 func (s *Service) RestoreServerBackup(ctx context.Context, projectID, externalID, store, volid string, guard RestoreGuard) (time.Time, error) {
@@ -617,7 +676,8 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 	if err := refuseMetalPort("", backup.Str("tags")); err != nil {
 		return time.Time{}, err
 	}
-	var tagsBefore string
+	var before VMConfig
+	var slotOf map[string]string
 	check := func() error {
 		cur, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
 		if err == nil {
@@ -626,7 +686,6 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 		if err != nil {
 			return err
 		}
-		tagsBefore = cur.Str("tags")
 		vols, err := guard(ctx, cur, backup)
 		if err != nil {
 			return err
@@ -634,6 +693,7 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 		if msg := restoreConflict(cur, backup, owned.CreatedAt, vols); msg != "" {
 			return conflictf("%s", msg)
 		}
+		before, slotOf = cur, archivedSlots(cur, backup, owned.CreatedAt, vols)
 		return nil
 	}
 	if err := check(); err != nil {
@@ -701,14 +761,40 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 		}
 	}
 	if s.FenceRestoreVolumes != nil {
-		if err := s.FenceRestoreVolumes(ctx); err != nil {
+		if err := s.FenceRestoreVolumes(ctx, restoreRecord(before), slotOf); err != nil {
 			restart()
+			if errors.Is(err, cloud.ErrVolumeIdentity) {
+				err = conflictf("A volume of server %s is still moving. Try again when it is done", vm.Name)
+			}
 			return time.Time{}, err
 		}
 	}
+	// The rows are settled whatever happened to ctx meanwhile.
+	settle := func(end cloud.RestoreEnd, cfg VMConfig) error {
+		if s.FinishRestoreVolumes == nil {
+			return nil
+		}
+		work, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		err := s.FinishRestoreVolumes(work, end, cfg)
+		if err != nil {
+			slog.Error("pve restore: the volumes stay held", "project", projectID, "vmid", vm.VMID, "err", err)
+		}
+		return err
+	}
 	up, err := s.C.CreateVM(ctx, vm.Node, map[string]string{"vmid": strconv.Itoa(vm.VMID), "archive": volid, "force": "1"})
 	if err != nil {
+		var refused *APIError
+		end, cfg := cloud.RestoreNotBegun, before
+		if !errors.As(err, &refused) || transientPoll(ctx, err) { // the answer was lost, not the request
+			end, cfg = s.restoreEnd(ctx, vm, restoreRecord(before), false)
+		}
+		if end != cloud.RestoreNotBegun {
+			slog.Error("pve restore: no answer to the request", "project", projectID, "vmid", vm.VMID, "archive", volid, "err", err)
+			return time.Time{}, restoreEndUnknown(vm)
+		}
 		// Refused before it began: the disks are intact, so the server goes back to how it was.
+		_ = settle(end, cfg)
 		restart()
 		return time.Time{}, backupDenied(err, store)
 	}
@@ -719,17 +805,37 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 	}
 	if err != nil {
 		slog.Error("pve restore: task failed", "project", projectID, "vmid", vm.VMID, "archive", volid, "err", err)
-		if perr := s.purgeRestoreLeftovers(ctx, vm); perr != nil { // the retry tries again, or the server's delete takes them
-			slog.Warn("pve restore: leftovers stay", "project", projectID, "vmid", vm.VMID, "err", perr)
-		}
-		return time.Time{}, conflictf("The restore of server %s failed and its disks are gone. Restore a backup again, or delete the server", vm.Name)
+		var failed *TaskFailedError
+		known := errors.As(err, &failed)
+		after, cancel := context.WithTimeout(groupsWork, opTimeout) // the wait may have used up ctx
+		defer cancel()
+		ctx = after
+		end, cfg := s.restoreEnd(ctx, vm, restoreRecord(before), known)
+		switch end {
+		case cloud.RestoreNotBegun:
+			_ = settle(end, cfg)
+			restart()
+			return time.Time{}, conflictf("The restore of server %s failed before it changed anything. Its disks are as they were. Try again, or ask your operator to look at the failed task", vm.Name)
+		case cloud.RestoreLostDisks:
+			_ = settle(end, cfg)
+			if perr := s.purgeRestoreLeftovers(ctx, vm); perr != nil { // the retry tries again, or the server's delete takes them
+				slog.Warn("pve restore: leftovers stay", "project", projectID, "vmid", vm.VMID, "err", perr)
+			}
+			return time.Time{}, conflictf("The restore of server %s failed and its disks are gone. Restore a backup again, or delete the server", vm.Name)
+		case cloud.RestoreUnknown:
+			return time.Time{}, restoreEndUnknown(vm)
+		} // RestoreDone: the task did its work, only its answer was lost
 	}
 	if recoveryProof != "" && s.SaveBackupRestoreProof != nil {
 		if err := s.SaveBackupRestoreProof(ctx, ""); err != nil {
 			slog.Warn("pve restore: could not clear backup proof", "project", projectID, "vmid", vm.VMID, "err", err)
 		}
 	}
-	tagErr := s.keepProtectionTags(ctx, vm, tagsBefore)
+	restored, settleErr := s.C.GetVMConfigCurrent(ctx, vm.Node, vm.VMID)
+	if settleErr == nil {
+		settleErr = settle(cloud.RestoreDone, restored)
+	}
+	tagErr := s.keepProtectionTags(ctx, vm, before.Str("tags"))
 	if err := s.beforeMediaStart(ctx, projectID, vm, true); err != nil {
 		return archivedAt, err
 	}
@@ -748,7 +854,99 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 	if tagErr != nil {
 		return archivedAt, fmt.Errorf("pve restore: protection tags: %w", tagErr)
 	}
+	if settleErr != nil {
+		return archivedAt, conflictf("Server %s was restored, but the portal could not yet match its volumes to the restored disks. They cannot be changed until it has. Try again in a few minutes", vm.Name)
+	}
 	return archivedAt, nil
+}
+
+func restoreEndUnknown(vm *ClusterResource) error {
+	return conflictf("The portal does not know how the restore of server %s ended. Its volumes cannot be changed until it does. Look at the server again in a few minutes", vm.Name)
+}
+
+// restoreRecord is what tells later whether a restore over cfg took place.
+func restoreRecord(cfg VMConfig) cloud.VolumeRestore {
+	rec := cloud.VolumeRestore{GenID: cfg.Str("vmgenid"), Disks: map[string]string{}}
+	for _, d := range ParseDisks(cfg) {
+		rec.Disks[d.Slot] = d.VolID
+	}
+	return rec
+}
+
+// restoreEnd reads off the server how a restore ended. failed = its task is known to have ended with an error. The volids
+// alone cannot say it, since the restored disks can have the names of the old ones, but every restore gives the server a new
+// vmgenid (qemu-server restore_update_config_line). A server without one, whose task nobody saw end, stays unknown, unless
+// it had no attached disk, as after a failed restore: then a disk that is there now came with the restore, and there was no
+// volume that could be taken for another.
+func (s *Service) restoreEnd(ctx context.Context, vm *ClusterResource, rec cloud.VolumeRestore, failed bool) (cloud.RestoreEnd, VMConfig) {
+	if running, err := s.C.RestoreRunning(ctx, vm.Node, vm.VMID); err != nil || running {
+		return cloud.RestoreUnknown, nil
+	}
+	cfg, err := s.C.GetVMConfigCurrent(ctx, vm.Node, vm.VMID)
+	if err != nil || len(cfg) == 0 {
+		return cloud.RestoreUnknown, nil
+	}
+	now := restoreRecord(cfg)
+	empty := rec.GenID == "" && !hasAttachedDisk(rec)
+	switch {
+	case restoreCutDown(cfg):
+		return cloud.RestoreLostDisks, cfg
+	case cfg.Str("lock") != "": // something works on it
+	case now.GenID == rec.GenID && (failed || empty || rec.GenID != "") && maps.Equal(now.Disks, rec.Disks):
+		return cloud.RestoreNotBegun, cfg
+	case !failed && rec.GenID != "" && now.GenID != "" && now.GenID != rec.GenID, !failed && empty && hasAttachedDisk(now):
+		return cloud.RestoreDone, cfg
+	}
+	return cloud.RestoreUnknown, nil
+}
+
+func hasAttachedDisk(rec cloud.VolumeRestore) bool {
+	for slot := range rec.Disks {
+		if !strings.HasPrefix(slot, "unused") {
+			return true
+		}
+	}
+	return false
+}
+
+// RestoredDisks is what each slot of cfg holds, for cloud.Repo.FinishVolumeRestore.
+func RestoredDisks(cfg VMConfig) map[string]cloud.RestoredDisk {
+	out := map[string]cloud.RestoredDisk{}
+	for _, d := range ParseDisks(cfg) {
+		out[d.Slot] = cloud.RestoredDisk{VolID: d.VolID, Storage: d.Storage, SizeGiB: d.SizeGiB}
+	}
+	return out
+}
+
+// SettleVolumeRestore settles the volumes of a server whose restore nobody followed to its end: the API died, or lost
+// Proxmox. An error means that they stay held.
+func (s *Service) SettleVolumeRestore(ctx context.Context, repo *cloud.Repo, server *cloud.CloudResource) error {
+	rec, err := repo.PendingVolumeRestore(ctx, server)
+	if err != nil || rec == nil {
+		return err
+	}
+	vm, err := s.ResolveVM(ctx, server.ProjectID, server.ExternalID)
+	if err != nil {
+		return err
+	}
+	if vm == nil {
+		vmid, _ := strconv.Atoi(server.ExternalID)
+		if free, err := s.C.VMIDFree(ctx, vmid); err != nil || !free {
+			return errors.Join(cloud.ErrVolumeIdentity, err)
+		}
+		return repo.FinishVolumeRestore(ctx, server, cloud.RestoreLostDisks, nil)
+	}
+	// The restore holds this lock for as long as it runs, from before the record is written.
+	work, release, err := s.lockServerGroups(ctx, vm, 0)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if rec, err = repo.PendingVolumeRestore(work, server); err != nil || rec == nil {
+		return err
+	}
+	end, cfg := s.restoreEnd(work, vm, *rec, false)
+	return repo.FinishVolumeRestore(work, server, end, RestoredDisks(cfg))
 }
 
 // restoreGroupsEvery is how often a running restore is held to the server's groups (a variable so tests can shrink it).

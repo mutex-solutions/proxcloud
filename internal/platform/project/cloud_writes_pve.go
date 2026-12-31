@@ -1201,6 +1201,11 @@ func (h *Handler) pveDeleteServerResource(ctx context.Context, es *externalservi
 	// A reused number can already belong to a new server by the time we release its old records.
 	var began time.Time
 	retire := func(ctx context.Context) error {
+		if guard || !deleteVolumes { // what is kept is picked by the disks' names
+			if err := h.settleVolumeRestore(ctx, ps, cr); err != nil {
+				return err
+			}
+		}
 		if guard {
 			ps = h.pveBackupScope(ctx, ps)
 			if ps.CheckBackupUUID {
@@ -1426,6 +1431,9 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		// Only a detached disk (unusedN) is deleted on its own; an attached one is 409.
 		ps, err := h.pveFor(es)
 		if err != nil {
+			return err
+		}
+		if err := h.volumeHeldByRestore(ctx, ps, cr); err != nil {
 			return err
 		}
 		if (ps.VolumeIdentity || cr.UID != "") && h.verifyVolumeUID(ctx, ps, es, proj, cr) != nil {
@@ -1859,10 +1867,20 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 				h.fail(w, pveVolumeErr(err))
 				return true
 			}
+			if err := h.settleVolumeRestore(ctx, ps, cr); err != nil {
+				h.fail(w, err)
+				return true
+			}
 		}
 	}
 	if h.pvePublicNetworkAction(w, r, u, proj, es, cr, action, data) {
 		return true
+	}
+	if cr.Type == cloud.TypeVolume && action != "LIST_ATTACH_TARGETS" {
+		if err := h.volumeHeldByRestore(ctx, ps, cr); err != nil {
+			h.fail(w, err)
+			return true
+		}
 	}
 	if h.pveVolumeAction(w, r, u, proj, es, cr, action, data) {
 		return true

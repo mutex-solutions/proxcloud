@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -78,6 +79,7 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 	}
 	id := strAny(data["id"])
 	var err error
+	var archived map[string]string // slot to volid in the restored archive
 	var archivedAt time.Time
 	switch action {
 	case "CREATE_BACKUP":
@@ -106,27 +108,38 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 		request := pgdoc.NewID()
 		defer h.settleGPUHold(ctx, ps, proj, es, cr, request) // once the row says what the server has: the quota goes by one of the two
 		var replacing []cloud.VolumeMove
-		ps.FenceRestoreVolumes = func(tc context.Context) error {
+		ps.FenceRestoreVolumes = func(tc context.Context, rec cloud.VolumeRestore, slotOf map[string]string) error {
 			var err error
-			replacing, err = h.cloud.FenceRestoreVolumes(tc, cr, ps.VolumeIdentity)
-			return err
-		}
-		archivedAt, err = ps.RestoreServerBackup(ctx, proj.ID, cr.ExternalID, store, id, h.pveRestoreGuard(ps, proj, es, cr, request))
-		if !archivedAt.IsZero() && len(replacing) != 0 {
-			if endErr := h.cloud.EndRestoredVolumes(ctx, replacing, time.Now().UTC()); endErr != nil {
-				h.fail(w, volumeIdentityHold())
-				return true
+			if replacing, err = h.cloud.FenceRestoreVolumes(tc, cr, ps.VolumeIdentity); err != nil {
+				return err
 			}
+			return h.cloud.BeginVolumeRestore(tc, cr, rec, slotOf)
 		}
+		ps.FinishRestoreVolumes = func(tc context.Context, end cloud.RestoreEnd, cfg pve.VMConfig) error {
+			if end == cloud.RestoreDone && len(replacing) != 0 {
+				if err := h.cloud.EndRestoredVolumes(tc, replacing, time.Now().UTC()); err != nil {
+					return err
+				}
+			}
+			return h.cloud.FinishVolumeRestore(tc, cr, end, pve.RestoredDisks(cfg))
+		}
+		guard := h.pveRestoreGuard(ps, proj, es, cr, request)
+		archivedAt, err = ps.RestoreServerBackup(ctx, proj.ID, cr.ExternalID, store, id, func(ctx context.Context, cur, archive pve.VMConfig) (map[string]pve.RestoreVolume, error) {
+			archived = map[string]string{}
+			for slot, d := range pve.RestoredDisks(archive) {
+				archived[slot] = d.VolID
+			}
+			return guard(ctx, cur, archive)
+		})
 	case "DELETE_BACKUP":
 		err = ps.DeleteServerBackup(ctx, proj.ID, cr.ExternalID, store, id)
 	}
 	if action == "RESTORE_BACKUP" {
-		// The disks are new volumes, whatever the archive named them, and a failed restore destroyed the old ones: a row
-		// whose volid the restore did not bring back must go and stop billing.
+		// The rows went with their disks (FinishRestoreVolumes). This adds a row for a disk that only the archive had, and
+		// brings what the rows say of the disks up to date.
 		h.ReconcileVolumeRows(ctx, ps, es, proj)
 		if !archivedAt.IsZero() { // the disks are back, also when a later step failed
-			h.pveDateRestoredVolumes(ctx, es, proj, cr.ExternalID, archivedAt)
+			h.pveDateRestoredVolumes(ctx, es, proj, cr.ExternalID, archivedAt, archived)
 		}
 	}
 	if err != nil {
@@ -201,19 +214,17 @@ func pveRestoreVolumes(rows []cloud.CloudResource, serverExtID string) map[strin
 		if d := rows[i].DataSince; d != nil && d.Before(since) {
 			since = *d
 		}
-		// A retype keeps the row and its age, but the name is new: an archive older than that means another disk by it.
-		if e := rows[i].ExternalIDSince; e != nil && e.After(since) {
-			since = *e
-		}
-		out[rows[i].ExternalID] = pve.RestoreVolume{Name: strAny(vol["name"]), Since: since}
+		// A retype or a restore keeps the row and its age, but the name is new: an archive older than that means another
+		// disk by it. The names from before a restore are known.
+		out[rows[i].ExternalID] = pve.RestoreVolume{Name: strAny(vol["name"]), Since: since, Created: *rows[i].CreatedAt, NamedSince: rows[i].ExternalIDSince, Former: rows[i].FormerIDs}
 	}
 	return out
 }
 
 // pveDateRestoredVolumes dates a disk the restore just brought back, one with no row before it, from the backup: the
-// same archive can then restore it again. A row that was there stays as it is: an older backup may not hold that disk.
-// A failure costs only that: the next restore refuses the disk by name.
-func (h *Handler) pveDateRestoredVolumes(ctx context.Context, es *externalservice.ExternalService, proj *Project, serverExtID string, archivedAt time.Time) {
+// same archive can then restore it again. archived is what the archive's slots held. A row that was there stays as it is:
+// an older backup may not hold that disk. A failure costs only that: the next restore refuses the disk by name.
+func (h *Handler) pveDateRestoredVolumes(ctx context.Context, es *externalservice.ExternalService, proj *Project, serverExtID string, archivedAt time.Time, archived map[string]string) {
 	rows, err := h.cloud.FindByServiceProjectAndType(ctx, es.ID, proj.ID, cloud.TypeVolume)
 	if err != nil {
 		slog.Error("restore: date the volumes", "project", proj.ID, "server", serverExtID, "err", err)
@@ -221,12 +232,64 @@ func (h *Handler) pveDateRestoredVolumes(ctx context.Context, es *externalservic
 	}
 	for i := range rows {
 		vol, _ := rows[i].Data["volume"].(map[string]any)
+		name := archived[strAny(vol["slot"])]
+		if name == "" { // not from the archive: PVE keeps a disk on a slot that the archive does not have, detached
+			continue
+		}
 		if fmt.Sprint(intAny(vol["vmid"])) == serverExtID && rows[i].CreatedAt != nil && rows[i].CreatedAt.After(archivedAt) && rows[i].DataSince == nil {
-			if err := h.cloud.SetDataSince(ctx, &rows[i], archivedAt); err != nil {
+			if err := h.cloud.SetRestored(ctx, &rows[i], name, archivedAt); err != nil {
 				slog.Error("restore: date the volume", "project", proj.ID, "volume", rows[i].ExternalID, "err", err)
 			}
 		}
 	}
+}
+
+// settleVolumeRestore settles the volumes of an earlier restore of the server that the portal did not see end. While it
+// cannot, what the server's disks hold is not known, and nothing may be done to them by name.
+func (h *Handler) settleVolumeRestore(ctx context.Context, ps *pve.Service, server *cloud.CloudResource) error {
+	err := ps.SettleVolumeRestore(ctx, h.cloud, server)
+	if err == nil {
+		return nil
+	}
+	slog.Error("volume rows: a restore is not settled, see docs/vm-inventory-safety.md", "project", server.ProjectID, "server", server.ExternalID, "err", err)
+	return volumeRestoreHold(err)
+}
+
+func volumeRestoreHold(cause error) error {
+	return httpx.NewError(http.StatusConflict, http.StatusConflict, "A backup was restored on this server, and the portal does not know yet which disk holds which volume. "+
+		"The volumes cannot be changed until it does. Try again in a few minutes, or ask your operator").WithCause(cause)
+}
+
+// volumeHeldByRestore refuses to act on a volume whose disk is not known since a restore of its server, and on one that
+// got another disk name after the request read its row: the old name can be another volume's by now.
+func (h *Handler) volumeHeldByRestore(ctx context.Context, ps *pve.Service, cr *cloud.CloudResource) error {
+	cur, err := h.cloud.FindByID(ctx, cr.ID)
+	if err != nil {
+		return err
+	}
+	if cur != nil && cur.RestoringSince != nil {
+		vol, _ := cur.Data["volume"].(map[string]any)
+		server, err := h.cloud.FindByServiceIDAndExternalID(ctx, cur.ServiceID, strconv.Itoa(intAny(vol["vmid"])))
+		if err != nil {
+			return err
+		}
+		if server == nil || server.Type != cloud.TypeServer || server.ProjectID != cur.ProjectID {
+			return volumeRestoreHold(nil)
+		}
+		if err := h.settleVolumeRestore(ctx, ps, server); err != nil {
+			return err
+		}
+		if cur, err = h.cloud.FindByID(ctx, cr.ID); err != nil {
+			return err
+		}
+		if cur != nil && cur.RestoringSince != nil {
+			return volumeRestoreHold(nil)
+		}
+	}
+	if cur == nil || cur.ExternalID != cr.ExternalID {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, "A backup was restored on the server of this volume meanwhile. Refresh the volumes and try again")
+	}
+	return nil
 }
 
 // enforcePVEGPURestore gates the GPUs a restore of the server serverExtID would bring back. It counts them like the sync

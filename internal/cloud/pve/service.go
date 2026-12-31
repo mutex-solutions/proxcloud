@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
@@ -28,7 +29,9 @@ type Service struct {
 	SaveBackupRestoreProof func(context.Context, string) error
 	// FenceRestoreVolumes marks the old disk generations immediately before
 	// force restore. Only a successful task authorizes ending them.
-	FenceRestoreVolumes func(context.Context) error
+	FenceRestoreVolumes func(ctx context.Context, rec cloud.VolumeRestore, slotOf map[string]string) error
+	// FinishRestoreVolumes settles the volume rows once the end of the restore is known. cfg is the server's config then.
+	FinishRestoreVolumes func(ctx context.Context, end cloud.RestoreEnd, cfg VMConfig) error
 	// WorkLocks coordinates worker firewalls and supplies leases when no hook is set.
 	WorkLocks *pgdoc.DB
 	// HolderLock serialises holder use per project across API replicas (ShedLock.Wait). Nil = no lock: tools and tests.

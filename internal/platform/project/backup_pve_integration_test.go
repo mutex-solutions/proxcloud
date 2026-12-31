@@ -116,13 +116,14 @@ func TestPVERestoreDatesTheVolumesWhenALaterStepFails(t *testing.T) {
 			}
 			// The row of a disk that had none when the restore began.
 			now := time.Now().UTC()
-			volume, err := g.h.cloud.Insert(ctx, &cloud.CloudResource{CreatedAt: &now, ServiceID: g.es.ID, ProjectID: g.proj.ID, Type: cloud.TypeVolume, ExternalID: "local:vm-disk-1",
-				Data: map[string]any{"volume": map[string]any{"vmid": 101}}})
-			if err != nil {
-				t.Fatal(err)
-			}
+			var volume *cloud.CloudResource
 			fake.mu.Lock()
 			fake.posted = func() {
+				var err error
+				if volume, err = g.h.cloud.Insert(ctx, &cloud.CloudResource{CreatedAt: &now, ServiceID: g.es.ID, ProjectID: g.proj.ID, Type: cloud.TypeVolume, ExternalID: "local:vm-disk-1",
+					Data: map[string]any{"volume": map[string]any{"vmid": 101, "slot": "scsi0"}}}); err != nil {
+					t.Error(err)
+				}
 				fake.mu.Lock()
 				defer fake.mu.Unlock()
 				fake.refuse = refuse
@@ -133,8 +134,9 @@ func TestPVERestoreDatesTheVolumesWhenALaterStepFails(t *testing.T) {
 			if !g.h.pveBackupAction(w, r, &user.User{ID: "u"}, g.proj, g.es, row, "RESTORE_BACKUP", map[string]any{"id": "nas:backup/a"}) || w.Code < 400 {
 				t.Fatalf("restore: %d %s", w.Code, w.Body)
 			}
-			if volume, err = g.h.cloud.FindByID(ctx, volume.ID); err != nil || volume == nil || volume.DataSince == nil || volume.DataSince.Unix() != 10 {
-				t.Fatalf("the restored volume is %+v (%v), want it dated from the archive", volume, err)
+			if volume, err = g.h.cloud.FindByID(ctx, volume.ID); err != nil || volume == nil || volume.DataSince == nil || volume.DataSince.Unix() != 10 ||
+				len(volume.FormerIDs) != 1 || volume.FormerIDs[0].ExternalID != "local:vm-disk-0" {
+				t.Fatalf("the restored volume is %+v (%v), want it dated from the archive, with the name it has there", volume, err)
 			}
 		})
 	}

@@ -50,7 +50,7 @@ func (h *Handler) pveSnapshotAction(w http.ResponseWriter, r *http.Request, u *u
 	switch action {
 	case "CREATE_SNAPSHOT":
 		if !pve.ValidSnapshotName(name) {
-			h.fail(w, httpx.BadRequest("A snapshot name starts with a letter and uses 2 to 40 letters, digits, dashes and underscores"))
+			h.fail(w, httpx.BadRequest("A snapshot name starts with a letter and uses 2 to 40 letters, digits, dashes and underscores. The names current and pending are reserved"))
 			return true
 		}
 		caps, cerr := ps.C.DetectStorage(ctx)

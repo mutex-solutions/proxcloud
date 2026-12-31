@@ -744,6 +744,16 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 	// absence, so it needs no proved inventory, and the lists below no longer see it.
 	j.removeStaleBuilds(ctx, ps, p, es)
 	j.restoreNetworkOwners(ctx, ps, p, es)
+	// A restore that no request saw end holds the project's volume rows. Before the lists: the record is on the server's row.
+	restored, err := j.cloud.ServersWithVolumeRestore(ctx, es.ID, p.ID)
+	if err != nil {
+		j.log.Error("syncjob: list the servers with an unsettled restore", "project", p.ID, "serviceId", es.ID, "err", err)
+	}
+	for i := range restored {
+		if err := ps.SettleVolumeRestore(ctx, j.cloud, &restored[i]); err != nil {
+			j.log.Warn("syncjob: a restore is not settled, its volumes stay held (docs/vm-inventory-safety.md)", "project", p.ID, "serviceId", es.ID, "server", restored[i].ExternalID, "err", err)
+		}
+	}
 	serverProvider := ps.ServerSyncProvider(region, p.ID, es.PVEGPUAliasOf)
 	groupProvider := ps.SecurityGroupSyncProvider(region, p.ID)
 	provs := []providers.Provider{

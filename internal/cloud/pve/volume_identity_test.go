@@ -69,9 +69,11 @@ func TestVolumeUIDMoveProof(t *testing.T) {
 
 func TestVolumeUIDRestoreFence(t *testing.T) {
 	b := newBackupCluster(t)
-	b.s.FenceRestoreVolumes = func(context.Context) error { return cloud.ErrVolumeIdentity }
-	if _, err := b.s.RestoreServerBackup(t.Context(), "p1", "101", "nas-backup", "nas-backup:backup/old", heldVolumes); err != cloud.ErrVolumeIdentity || b.restored != nil {
-		t.Fatalf("restore dispatched with unverified disk: %v, %v", err, b.restored)
+	b.s.FenceRestoreVolumes = func(context.Context, cloud.VolumeRestore, map[string]string) error { return cloud.ErrVolumeIdentity }
+	_, err := b.s.RestoreServerBackup(t.Context(), "p1", "101", "nas-backup", "nas-backup:backup/old", heldVolumes)
+	wantConflict(t, err, "still moving")
+	if b.restored != nil {
+		t.Fatalf("restore dispatched with unverified disk: %v", b.restored)
 	}
 }
 

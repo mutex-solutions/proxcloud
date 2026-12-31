@@ -625,7 +625,7 @@ func (v *vmInventory) verify(ctx context.Context, typ string, cached, listed []c
 // moveUnresolved reports a row whose disk or VM the portal is moving: where it is now is not known.
 func moveUnresolved(cr *cloud.CloudResource) bool {
 	d, _ := cr.Data["volume"].(map[string]any)
-	return cr.MovingSince != nil || cr.Data["volumeMovingSince"] != nil || d["volumeMovingSince"] != nil || d["holderCarrier"] != nil
+	return cr.MovingSince != nil || cr.RestoringSince != nil || cr.Data["volumeMovingSince"] != nil || d["volumeMovingSince"] != nil || d["holderCarrier"] != nil
 }
 func strInventory(v any) string { s, _ := v.(string); return s }
 func sameVMPool(a, b *PoolInfo) bool {

@@ -240,7 +240,7 @@ func TestOpenAPICloudCoreDTOWireKeys(t *testing.T) {
 		ID: "row", UID: "uid", VolumeBillingID: "volume", VerifiedVolume: true, ProjectID: "project", UserID: "user", ExternalID: "external", ServiceID: "service", Type: cloud.TypeServer,
 		PricePlan: "price", Region: "region", AvailabilityZone: "zone", Data: map[string]any{"server": map[string]any{}}, EphemeralData: map[string]any{"example": true},
 		CreatedAt: &now, UpdatedAt: &now, Info: &cloud.Info{}, PendingMigration: "migration", HandedOverAt: &now, PausedBySuspension: true, DataSince: &now, ExternalIDSince: &now,
-		PowerTask: "digest", MovingSince: &now, DatabaseDisk: map[string]any{"size": 1}, DatabaseMeter: &cloud.DatabaseDeleteMeter{}, ClusterMeter: &cloud.DatabaseDeleteMeter{},
+		PowerTask: "digest", MovingSince: &now, RestoringSince: &now, FormerIDs: []cloud.FormerID{{ExternalID: "ext"}}, DatabaseDisk: map[string]any{"size": 1}, DatabaseMeter: &cloud.DatabaseDeleteMeter{}, ClusterMeter: &cloud.DatabaseDeleteMeter{},
 	})
 	for _, name := range []string{"CloudResource", "ProjectUsageResource"} {
 		for _, field := range []string{"databaseDeleteMeter", "clusterDeleteMeter"} {

@@ -27,7 +27,7 @@ var snapshotNameRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{1,39}$`)
 
 // ValidSnapshotName reports whether PVE accepts name, and it is not a replication snapshot's.
 func ValidSnapshotName(name string) bool {
-	return snapshotNameRe.MatchString(name) && !isPlatformSnapshot(name)
+	return snapshotNameRe.MatchString(name) && !isPlatformSnapshot(name) && !strings.EqualFold(name, "pending")
 }
 
 func isPlatformSnapshot(name string) bool {

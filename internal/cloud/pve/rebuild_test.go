@@ -114,7 +114,7 @@ func TestSnapshotGuards(t *testing.T) {
 	if err := s.RollbackServerSnapshot(ctx, "p1", "101", "gone", func(string) bool { return false }, func(context.Context, VMConfig, VMConfig) error { return nil }); !errors.As(err, &nf) {
 		t.Fatalf("rolling back to a missing snapshot: want not found, got %v", err)
 	}
-	for _, bad := range []string{"", "1a", "a", "current", "__x", "vzdump", "has space"} {
+	for _, bad := range []string{"", "1a", "a", "current", "pending", "Pending", "__x", "vzdump", "has space"} {
 		if ValidSnapshotName(bad) {
 			t.Fatalf("%q must be invalid", bad)
 		}
