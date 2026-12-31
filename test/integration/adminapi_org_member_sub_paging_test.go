@@ -4,6 +4,7 @@ package integration
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -114,6 +115,28 @@ func TestOrgListMemberSubWithMarkerListsOnlyTheMembersOrgs(t *testing.T) {
 	} {
 		if got := orgListPages(t, r, c.query, c.marker, c.limit); got != c.want {
 			t.Errorf("%s: pages %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// The Admin API's member events say who the member is, not only in which organization.
+func TestAdminAPIMemberEventsNameTheMember(t *testing.T) {
+	db := freshPG(t)
+	mustInsert(t, db, "organization", pgdoc.M{"_id": "o1", "name": "acme"})
+	mustInsert(t, db, "users", pgdoc.M{"_id": "user-bob", "sub": "bob", "email": "bob@example.com"})
+	h := adminapi.NewHandler(db, org.NewRepo(db), user.NewRepo(db), nil, audit.NewService(audit.NewRepo(db), slog.Default()), "", "")
+	r := chi.NewRouter()
+	h.Routes(r)
+	for _, c := range []struct{ method, path, body, action, want string }{
+		{"POST", "", `{"sub":"bob","role":"MEMBER"}`, audit.ActionAddMember, "[{member.bob <nil> MEMBER}]"},
+		{"PUT", "/bob/role", `{"role":"ADMIN"}`, audit.ActionChangeRole, "[{member.bob MEMBER ADMIN}]"},
+		{"DELETE", "/bob", "", audit.ActionRemoveMember, "[{member.bob ADMIN <nil>}]"},
+	} {
+		if w := doAdmin(r, &httpx.RequestContext{SigV4KeyID: "pk1"}, c.method, "/organizations/o1/members"+c.path, c.body); w.Code >= 300 {
+			t.Fatalf("%s: %d %s", c.action, w.Code, w.Body)
+		}
+		if got := fmt.Sprint(auditEvents(t, db, pgdoc.M{"action": c.action})[0].Changes); got != c.want {
+			t.Errorf("%s: %s, want %s", c.action, got, c.want)
 		}
 	}
 }

@@ -454,7 +454,7 @@ These rules keep the organization and the project role in step
   creating, editing or deleting a custom role require that the role's permissions are
   all within the caller's own (`rbac.Covers`, compared on what the patterns expand to).
   `MEMBER` stays the role every member manager (`organization:manage_members`) may give
-  and take. `ADMIN` and `*` gained `iam:manage`, and `ADMIN` the Vault permissions. A
+  and take. `ADMIN` and `*` gained `iam:manage`, and `ADMIN` `organization:audit` and the Vault permissions. A
   manager who covers their previous permissions can still revoke them, including pending
   invitations, but needs the new permissions to grant them.
 - **The project role `OWNER` takes all that it holds.** `project:manage_members` adds and
@@ -467,6 +467,9 @@ These rules keep the organization and the project role in step
   `MEMBER` only: adding a member without a role gives `MEMBER`, any other name is `400`.
 - **A project `OWNER` who left can be removed.** `DELETE /project/{id}/members` refuses
   to remove a project `OWNER`, except one who is no longer in the project's organization.
+- **The organization's audit log needs `organization:audit`.** `GET /organizations/{id}/audit`
+  and its `/export` are for `OWNER`, `ADMIN` and a custom role with that permission. A
+  `MEMBER` gets `403`: the log names people, projects and resources they may not see.
 - **Moving a project is an organization decision.** `PUT /project/{id}/organization`
   needs `project:update` and `project:delete` at the organization level in the source
   organization (a project `OWNER` role does not count) and `project:create` in the
@@ -768,7 +771,7 @@ vary by auth), but no credential is required.
 | `/api/v1/download/` | Signed download links (the token in the URL is the auth) |
 | `/api/v1/nocloud/` | Server seeds for cloud-init (the per-VM seed token in the URL is the auth) |
 | `/api/v1/console/` | VNC console WebSocket proxy (the console token is the auth) |
-| `/api/v1/callbacks/` | Third-party callbacks |
+| `/api/v1/callbacks/auth/` | Web SSO callback (not configured, answers `501`). The payment confirmations under `/api/v1/callbacks/payment/` need the customer's bearer |
 | `/api/v1/admin/onboarding/` | Onboarding **status** read (the setup mutations are not exposed) |
 | `/api/v1/internal/sandboxes/` | sandbox-proxy's wake call (a sandbox provider's `proxyWakeToken` is the auth) |
 | `/api/v1/internal/functions/` | sandbox-proxy's function wake and activity calls (a sandbox provider's `functionWakeToken` is the auth, never its `proxyWakeToken`) |

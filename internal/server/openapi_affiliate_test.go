@@ -61,7 +61,7 @@ func TestOpenAPIAffiliateAndCallbacks(t *testing.T) {
 		t.Errorf("log schema %v", log)
 	}
 	for _, kind := range []string{"card", "funds"} {
-		op, body := get("callbacks/payment/{gateway}/"+kind+"/confirm/{transactionId}", "200", "400", "403", "404", "default")
+		op, body := get("callbacks/payment/{gateway}/"+kind+"/confirm/{transactionId}", "200", "400", "401", "403", "404", "default")
 		if body["$ref"] != "#/components/schemas/EmptySuccess" || len(op["parameters"].([]any)) != 2 {
 			t.Errorf("%s confirm: %v", kind, op)
 		}

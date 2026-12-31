@@ -26,7 +26,7 @@ Where untrusted input enters:
   `/mcp`, the E2B-compatible sandbox API `/e2b`. Credentials are checked in `pkg/auth` (OIDC bearer, SigV4, `pk.sk`
   personal access tokens with a `read` scope).
 - **Paths that skip the bearer check** and authenticate themselves, or not at all: `publicExact` and `publicPrefix` in
-  `pkg/auth/auth.go`. Among them the payment and sign-in callbacks (`/api/v1/callbacks/`), the cloud-init seeds
+  `pkg/auth/auth.go`. Among them the sign-in callback (`/api/v1/callbacks/auth/`), the cloud-init seeds
   (`/api/v1/nocloud/`, a per-VM token), the VNC console WebSocket (`/api/v1/console/`, a console token), downloads
   (`/api/v1/download/`), onboarding (`/api/v1/admin/onboarding/`), and the calls of the sandbox proxy
   (`/api/v1/internal/`).

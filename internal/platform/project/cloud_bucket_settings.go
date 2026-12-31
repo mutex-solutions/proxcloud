@@ -25,7 +25,9 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/cephcred"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -471,6 +473,21 @@ func (h *Handler) s3KeyList(w http.ResponseWriter, r *http.Request) {
 	httpx.List(w, r, out)
 }
 
+// s3KeyAudit writes a project event that names the key by its id and name, never by its access or secret key.
+func (h *Handler) s3KeyAudit(u *user.User, p *Project, action string, key *cephcred.S3Key) {
+	ev := projectEvent(u)
+	ev.EventContext = audit.ContextProject
+	ev.Action = action
+	ev.ResourceType = audit.ResourceProject
+	ev.ResourceID = p.ID
+	ev.ResourceDisplayName = p.Name
+	ev.OrganizationID = p.OrganizationID
+	ev.ProjectID = p.ID
+	ev.ResourceMetadata = map[string]any{"field": "s3Key", "keyId": key.ID, "name": key.Name}
+	ev.Outcome = audit.OutcomeSuccess
+	h.audit.LogAsync(ev)
+}
+
 // s3KeyCreate handles POST /project/{id}/s3-keys {name} → provisions an extra RGW user and returns its
 // access/secret keys. A name that exists is a 409: only the rotate route replaces a secret. The uid is always
 // "<projectUid>-<name>", enforced by client.assertOwnedUID.
@@ -525,7 +542,7 @@ func (h *Handler) s3KeyCreate(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	h.projectAudit(u, proj, "CLOUD_RESOURCE_CREATE")
+	h.s3KeyAudit(u, proj, "CLOUD_RESOURCE_CREATE", key)
 	httpx.OK(w, s3KeyDTO{ID: key.ID, Name: key.Name, RGWUID: key.RGWUID,
 		AccessKey: key.AccessKey, SecretKey: key.SecretKey, CreatedAt: key.CreatedAt})
 }
@@ -624,7 +641,7 @@ func (h *Handler) s3KeyRotate(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	h.projectAudit(u, proj, "CLOUD_RESOURCE_ACTION")
+	h.s3KeyAudit(u, proj, "CLOUD_RESOURCE_ACTION", key)
 	// One stable response shape: the key DTO, with `warning` set only when the old key could not be retired.
 	dto := s3KeyDTO{ID: key.ID, Name: key.Name, RGWUID: key.RGWUID,
 		AccessKey: key.AccessKey, SecretKey: key.SecretKey, CreatedAt: key.CreatedAt}
@@ -680,6 +697,6 @@ func (h *Handler) s3KeyDelete(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	h.projectAudit(u, proj, "CLOUD_RESOURCE_DELETE")
+	h.s3KeyAudit(u, proj, "CLOUD_RESOURCE_DELETE", key)
 	httpx.Accepted(w)
 }

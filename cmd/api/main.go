@@ -196,7 +196,7 @@ func run() error {
 	// Custom org roles (roleDefinition) — completes RBAC (policy now resolves
 	// custom-role permissions; project policy inherits it via org delegation).
 	roleH := org.NewRoleHandler(org.NewRoleService(orgRepo), orgSvc, orgPolicy, users, auditSvc)
-	// Org audit log (CLIENT_AREA events, cursor-paginated, ORGANIZATION_READ).
+	// Org audit log (CLIENT_AREA events, cursor-paginated, organization:audit).
 	orgAuditH := org.NewAuditHandler(orgSvc, orgPolicy, users, auditSvc)
 	// Billing-profile read endpoints (BillingSummary) + the billing-domain list endpoints
 	// (bill/promo/savings/collect → typed DTOs; pricingRepo supplies tax rates for BillDto gross).

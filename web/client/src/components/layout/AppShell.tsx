@@ -4,7 +4,7 @@ import {
   Boxes, BarChart3, BookOpen, Camera, Check, ChevronsUpDown, Database, DatabaseZap, Disc3, FileClock, FolderKanban, HardDrive,
   Image, KeyRound, LayoutDashboard, MapPin, LogOut, Monitor, Moon, Network, Package, Scale, Workflow,
   ExternalLink, Search as SearchIcon, Server, ServerCog, Settings, Shield, ShieldCheck, SquareFunction, SquareTerminal, Sun, UserCircle, Users, Wallet, FolderTree, Globe } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import { apiFetch } from "@/lib/api"
 import { useBareMetalAccess } from "@/lib/baremetal"
 import { runnerAccess, useRunnerAccess } from "@/lib/runner-console"
@@ -14,6 +14,7 @@ import {
   useProjects, useProjectInit, useProjectServices, useUIMenu, type CloudFeature,
 } from "@/lib/hooks"
 import { EmptyState } from "@/components/empty-state"
+import { holds, useOrg } from "@/pages/org/useOrg"
 import { vaultBindings } from "@/pages/vault/bindings"
 import { useTheme, type ThemePref } from "@/lib/theme"
 import { Button } from "@/components/ui/button"
@@ -52,6 +53,8 @@ type Item = {
   bareMetal?: boolean
   // hidden also while /init loads or when it fails: an entry most sites do not have must not flash.
   waitForMenu?: boolean
+  // hidden from the menu unless the person's role in the organization holds it. The page itself shows the API's refusal.
+  permission?: string
 }
 type Group = { label: string; items: Item[] }
 
@@ -118,7 +121,7 @@ function navGroups(pid: string): Group[] {
         { to: `${p}/org/billing`, label: "Billing", icon: BarChart3 },
         { to: `${p}/org/members`, label: "Members", icon: Users },
         { to: `${p}/org/projects`, label: "Projects", icon: Boxes },
-        { to: `${p}/org/audit`, label: "Audit log", icon: FileClock },
+        { to: `${p}/org/audit`, label: "Audit log", icon: FileClock, permission: "organization:audit" },
         { to: `${p}/org/roles`, label: "Roles", icon: Shield },
         { to: `${p}/org/sso`, label: "Single sign-on", icon: KeyRound },
         { to: `${p}/org/settings`, label: "Settings", icon: Settings },
@@ -245,6 +248,12 @@ function ThemeMenu() {
   )
 }
 
+// A component of its own: the answer about the organization then renders this entry again, not the page with its open menus.
+function Permitted({ pid, permission, children }: { pid: string; permission: string; children: ReactNode }) {
+  const { org } = useOrg(pid)
+  return holds(org?.currentUserPermissions, permission) ? children : null
+}
+
 export function AppShell() {
   const { pid = "" } = useParams()
   const auth = useAuth()
@@ -364,20 +373,23 @@ export function AppShell() {
               <SidebarGroupLabel>{g.label}</SidebarGroupLabel>
               <SidebarGroupContent>
                 <SidebarMenu>
-                  {g.items.map((it) => (
-                    <SidebarMenuItem key={it.to}>
-                      <SidebarMenuButton
-                        asChild
-                        tooltip={it.label}
-                        isActive={location.pathname.startsWith(it.to)}
-                      >
-                        <NavLink to={selection && it.resourceType ? it.to + selection.search : it.to}>
-                          <it.icon className="size-4" />
-                          <span>{it.label}</span>
-                        </NavLink>
-                      </SidebarMenuButton>
-                    </SidebarMenuItem>
-                  ))}
+                  {g.items.map((it) => {
+                    const entry = (
+                      <SidebarMenuItem key={it.to}>
+                        <SidebarMenuButton
+                          asChild
+                          tooltip={it.label}
+                          isActive={location.pathname.startsWith(it.to)}
+                        >
+                          <NavLink to={selection && it.resourceType ? it.to + selection.search : it.to}>
+                            <it.icon className="size-4" />
+                            <span>{it.label}</span>
+                          </NavLink>
+                        </SidebarMenuButton>
+                      </SidebarMenuItem>
+                    )
+                    return it.permission ? <Permitted key={it.to} pid={pid} permission={it.permission}>{entry}</Permitted> : entry
+                  })}
                 </SidebarMenu>
               </SidebarGroupContent>
             </SidebarGroup>

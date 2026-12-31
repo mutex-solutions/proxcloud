@@ -37,8 +37,14 @@ func TestJobPrefixNotPublic(t *testing.T) {
 			t.Errorf("IsPublic(%s) = %v, want %v", path, !want, want)
 		}
 	}
-	if !IsPublic("/api/v1/callbacks/x") {
-		t.Error("/api/v1/callbacks/ should remain public")
+	// The console confirms a payment with its bearer: without a valid one the gate answers 401 and the console renews it.
+	for path, want := range map[string]bool{
+		"/api/v1/callbacks/auth/websso":                     true,
+		"/api/v1/callbacks/payment/stripe/funds/confirm/t1": false, "/api/v1/callbacks/payment/stripe/card/confirm/t1": false,
+	} {
+		if IsPublic(path) != want {
+			t.Errorf("IsPublic(%s) = %v, want %v", path, !want, want)
+		}
 	}
 }
 

@@ -268,7 +268,7 @@ test("giving up the project owner role hides service accounts without another pr
 })
 
 // The organization role ADMIN as GET /organizations/{id}/roles expands it.
-const adminHolds = ["read", "update", "manage_members", "manage_roles"].map((k) => `organization:${k}`).concat(
+const adminHolds = ["read", "update", "manage_members", "manage_roles", "audit"].map((k) => `organization:${k}`).concat(
   ["create", "update", "delete", "manage_members", "cloud_resource:read", "cloud_resource:manage", "cloud_resource:api_access"].map((k) => `project:${k}`),
   ["read", "create", "update", "delete", "read_invoices", "download_invoices", "manage_payment_methods", "add_funds", "read_transactions"].map((k) => `billing_profile:${k}`),
   "iam:manage")
@@ -306,5 +306,18 @@ for (const { name, permissions, role, may } of [
     await button(page, "Add to project").click()
     await page.getByRole("dialog").getByLabel("Role").click()
     await expect(owner).toHaveCount(may ? 1 : 0)
+  })
+}
+
+for (const [role, permissions, shown] of [
+  ["MEMBER", ["organization:read", "project:create"], 0],
+  ["ADMIN", ["organization:read", "organization:audit"], 1],
+  ["OWNER", ["organization:*"], 1],
+] as const) {
+  test(`the menu offers the audit log to whom the API lets read it: ${role}`, async ({ page }) => {
+    await open(page, undefined, { "/organizations": [{ id: "o1", name: "Example Ltd", currentUserPermissions: permissions }] })
+    await page.getByRole("tab", { name: "Members" }).click()
+    await expect(page.getByText("People in the Example Ltd organization.")).toBeVisible()
+    await expect(page.getByRole("link", { name: "Audit log" })).toHaveCount(shown)
   })
 }

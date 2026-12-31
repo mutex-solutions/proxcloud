@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
@@ -29,7 +30,7 @@ import (
 // "pk<md5>") in `_id` and serializes description/createdAt/updatedAt → shapeDoc (_id→id, drop
 // _class) shapes the response; secretKey is STRIPPED from the by-id read (as from the list) so the
 // secret half of the pair never reaches the browser — it is served in full only once, at generate
-// time. Audit deferred (// TODO(audit)).
+// time.
 
 const hmacKeyPerm = "admin:hmac_key:manage"
 
@@ -173,11 +174,13 @@ func (h *Handler) hmacKeyDelete(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
-	if existing != nil {
+	if existing == nil {
+		audit.NoEvent(r.Context())
+	} else {
 		if _, err := h.repo.DeleteDoc(r.Context(), hmacKeyCollection, id); httpx.WriteError(w, err) {
 			return
 		}
-		// TODO(audit): write an admin audit event when an HMAC key is deleted.
+		audit.RecordSnapshots(r.Context(), map[string]any{"description": existing["description"]}, nil)
 	}
 	w.WriteHeader(http.StatusOK) // HTTP 200, empty body (found or not)
 }

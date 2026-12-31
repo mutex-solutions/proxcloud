@@ -66,7 +66,7 @@ func TestMCPManagedObjectStorage(t *testing.T) {
 			policies[r.URL.Query().Get("name")] = policy
 		case admin + "add-user":
 			usersWritten++
-		case admin + "set-user-or-group-policy":
+		case admin + "set-user-or-group-policy", admin + "remove-user":
 			w.WriteHeader(http.StatusOK)
 		case admin + "datausageinfo":
 			if scannerDown {
@@ -532,5 +532,25 @@ func TestMCPManagedObjectStorage(t *testing.T) {
 		checkBucketExists(t, false)
 		checkList(t, "p1", "")
 		auditRows(t, db, audit.Filter{ProjectID: "p1", Action: "CLOUD_RESOURCE_DELETE", Outcome: audit.OutcomeSuccess}, 2)
+	})
+	// Each event of a key says which key, and holds neither half of its pair.
+	t.Run("key events name the key", func(t *testing.T) {
+		var made struct {
+			Data struct{ ID, AccessKey, SecretKey string }
+		}
+		if json.Unmarshal(rest(t, http.MethodPost, keyURL, `{"name":"gone-key"}`, 200), &made) != nil || made.Data.ID == "" {
+			t.Fatal("decode the key")
+		}
+		rest(t, http.MethodPost, "p1/s3-keys/"+made.Data.ID+"/rotate?serviceId=s3", "", 200)
+		rest(t, http.MethodDelete, "p1/s3-keys/"+made.Data.ID+"?serviceId=s3", "", 202)
+		for _, action := range []string{"CLOUD_RESOURCE_CREATE", "CLOUD_RESOURCE_ACTION", "CLOUD_RESOURCE_DELETE"} {
+			ev := auditEvents(t, db, pgdoc.M{"action": action, "resourceMetadata.keyId": made.Data.ID})[0]
+			if ev.ProjectID != "p1" || ev.ResourceMetadata["name"] != "gone-key" {
+				t.Errorf("%s: %+v", action, ev)
+			}
+			if b, _ := json.Marshal(ev); strings.Contains(string(b), made.Data.AccessKey) || strings.Contains(string(b), made.Data.SecretKey) {
+				t.Errorf("%s holds a part of the pair", action)
+			}
+		}
 	})
 }

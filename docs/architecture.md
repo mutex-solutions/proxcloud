@@ -203,7 +203,7 @@ flowchart LR
 `/api/v1/platform-configuration/default`, the billing config country/currency
 lists, the RFC 9728 resource-metadata doc, `/livez`) and prefixes (`/openapi.json`, `/mcp`,
 `/api/v1/auth/`, `/api/v1/download/`, `/api/v1/nocloud/`, `/api/v1/console/`,
-`/api/v1/callbacks/`, `/api/v1/admin/onboarding/`, `/api/v1/internal/sandboxes/`,
+`/api/v1/callbacks/auth/`, `/api/v1/admin/onboarding/`, `/api/v1/internal/sandboxes/`,
 `/api/v1/internal/functions/`, `/e2b/`). These authenticate by their own scheme rather than a bearer the gate
 checks: a token in the URL (download, VM seed, console), the MCP handler's own
 gate, a sandbox provider's `proxyWakeToken` (the wake call), or a project's `e2b_`

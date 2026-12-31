@@ -459,7 +459,7 @@ func TestTargetRoleThatCannotBeRead(t *testing.T) {
 	o := f.org("acme", map[string]string{"owner": rbac.RoleOwner, "ada": rbac.RoleAdmin, "mia": rbac.RoleMember})
 	f.person("kate")
 	ids := map[string]string{}
-	for role, permission := range map[string]string{"LOOKS": rbac.ProjectCloudResourceRead, "AUDITOR": rbac.OrganizationAudit} {
+	for role, permission := range map[string]string{"LOOKS": rbac.ProjectCloudResourceRead, "CLOSER": rbac.OrganizationDelete} {
 		r, err := f.orgs.InsertRole(ctx, &org.Role{OrganizationID: o, Name: role, Permissions: []string{permission}})
 		if err != nil {
 			t.Fatal(err)
@@ -486,13 +486,13 @@ func TestTargetRoleThatCannotBeRead(t *testing.T) {
 
 	fault := faultReads(t, f.db)
 	fault.during("roleDefinition", 1, func() {
-		f.want("ada", http.MethodPut, "/organizations/"+o+"/roles/"+ids["AUDITOR"], `{"permissions":["organization:read"]}`, 503)
+		f.want("ada", http.MethodPut, "/organizations/"+o+"/roles/"+ids["CLOSER"], `{"permissions":["organization:read"]}`, 503)
 	})
-	fault.during("roleDefinition", 1, func() { f.want("ada", http.MethodDelete, "/organizations/"+o+"/roles/"+ids["AUDITOR"], "", 503) })
-	if r, err := f.orgs.FindRoleByID(ctx, ids["AUDITOR"]); err != nil || r == nil || r.Permissions[0] != rbac.OrganizationAudit {
+	fault.during("roleDefinition", 1, func() { f.want("ada", http.MethodDelete, "/organizations/"+o+"/roles/"+ids["CLOSER"], "", 503) })
+	if r, err := f.orgs.FindRoleByID(ctx, ids["CLOSER"]); err != nil || r == nil || r.Permissions[0] != rbac.OrganizationDelete {
 		t.Fatalf("an ADMIN changed a role above their own: %+v %v", r, err)
 	}
-	f.want("ada", http.MethodDelete, "/organizations/"+o+"/roles/"+ids["AUDITOR"], "", 403)
+	f.want("ada", http.MethodDelete, "/organizations/"+o+"/roles/"+ids["CLOSER"], "", 403)
 }
 
 // The operator console with its own list of operators: a list that cannot be read takes nobody's permissions away, and
@@ -600,12 +600,12 @@ func TestRefusalSaysWhatIsMissing(t *testing.T) {
 	}
 	// In the organization and not in the project; a role that an ADMIN cannot change, since it holds what an ADMIN does not.
 	f.person("otto", "aud")
-	for role, permissions := range map[string][]string{"OUTSIDE": {rbac.OrganizationRead}, "AUDITOR": {rbac.OrganizationRead, rbac.OrganizationAudit}} {
+	for role, permissions := range map[string][]string{"OUTSIDE": {rbac.OrganizationRead}, "CLOSER": {rbac.OrganizationRead, rbac.OrganizationDelete}} {
 		if _, err := f.orgs.InsertRole(ctx, &org.Role{OrganizationID: o, Name: role, Permissions: permissions}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for sub, role := range map[string]string{"otto": "OUTSIDE", "aud": "AUDITOR"} {
+	for sub, role := range map[string]string{"otto": "OUTSIDE", "aud": "CLOSER"} {
 		if _, err := f.orgs.AddMember(ctx, o, sub, role); err != nil {
 			t.Fatal(err)
 		}
@@ -629,13 +629,13 @@ func TestRefusalSaysWhatIsMissing(t *testing.T) {
 		{"a member of the organization who is not in the project", "otto", http.MethodPost, "/project-invites/invite", `{"email":"x@example.invalid","projectId":"` + p.ID + `"}`,
 			outside},
 		{"somebody whose role only an owner can change", "aud", http.MethodPost, "/organizations/" + o + "/member", `{"email":"x@example.invalid","role":"MEMBER"}`,
-			`"permission":"organization:manage_members","description":"Add/remove users from organization",` + place + `,"role":"AUDITOR","roleIn":"organization","grantedBy":["OWNER"]}`},
+			`"permission":"organization:manage_members","description":"Add/remove users from organization",` + place + `,"role":"CLOSER","roleIn":"organization","grantedBy":["OWNER"]}`},
 		{"a role with more than one's own", "ada", http.MethodPost, "/organizations/" + o + "/roles", `{"name":"DELETER","permissions":["organization:read","organization:delete"]}`,
 			`"message":"A role cannot hold permissions your own role does not","details":{"code":"permission_missing","permission":"organization:delete",` +
 				`"description":"Delete organizations",` + place + `,"role":"ADMIN","roleIn":"organization","grantedBy":["OWNER"]}`},
-		{"giving a role with more than one's own", "ada", http.MethodPut, "/organizations/" + o + "/member/mia/role", `{"role":"AUDITOR"}`,
-			`so you cannot grant, change or remove it","details":{"code":"permission_missing","permission":"organization:audit",` +
-				`"description":"View audit logs",` + place + `,"role":"ADMIN","roleIn":"organization","grantedBy":["OWNER"]}`},
+		{"giving a role with more than one's own", "ada", http.MethodPut, "/organizations/" + o + "/member/mia/role", `{"role":"CLOSER"}`,
+			`so you cannot grant, change or remove it","details":{"code":"permission_missing","permission":"organization:delete",` +
+				`"description":"Delete organizations",` + place + `,"role":"ADMIN","roleIn":"organization","grantedBy":["OWNER"]}`},
 	} {
 		code, body := f.do(c.sub, c.method, c.path, c.body)
 		if code != http.StatusForbidden || !strings.Contains(body, c.want) {

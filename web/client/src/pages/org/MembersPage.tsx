@@ -30,7 +30,7 @@ import { useProjectId, useProjects } from "@/lib/hooks"
 import type { Organization, Project } from "@/lib/types"
 import { AccessTokens, type ProjectToken, type ServiceAccount } from "./AccessTokens"
 import { MemberTokens, ServiceAccounts } from "./ServiceAccounts"
-import { useOrg } from "./useOrg"
+import { holds, useOrg } from "./useOrg"
 
 type Member = { sub: string; firstName?: string; lastName?: string; email?: string; role?: string }
 
@@ -74,10 +74,6 @@ function CopyLink({ url }: { url: string }) {
 function memberName(m: { firstName?: string; lastName?: string }, fallback = "—") {
   return [m.firstName, m.lastName].filter(Boolean).join(" ") || fallback
 }
-
-// rbac.Matches of the API: whether one of the granted patterns covers the permission.
-const holds = (granted: string[] = [], key: string) =>
-  granted.some((p) => p === "*" || p === key || (p.endsWith(":*") && key.startsWith(p.slice(0, -1))))
 
 export default function MembersPage() {
   const pid = useProjectId()

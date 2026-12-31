@@ -14,7 +14,7 @@ import (
 )
 
 // AuditHandler serves the org-scoped audit log:
-// CLIENT_AREA events for the org, cursor-paginated, gated by ORGANIZATION_READ.
+// CLIENT_AREA events for the org, cursor-paginated, gated by organization:audit.
 type AuditHandler struct {
 	svc    *Service
 	policy *Policy
@@ -33,7 +33,7 @@ func (h *AuditHandler) Routes(r chi.Router) {
 
 // export streams the org's matching CLIENT_AREA audit
 // events (capped 10000) as a CSV (UTF-8 BOM + fixed header) or JSON attachment (?format=json).
-// Org-membership + ORGANIZATION_READ gated (same as list).
+// Org-membership + organization:audit gated (same as list).
 func (h *AuditHandler) export(w http.ResponseWriter, r *http.Request) {
 	u, err := h.users.Require(r.Context(), httpx.RC(r.Context()).Sub)
 	if err != nil {
@@ -45,7 +45,7 @@ func (h *AuditHandler) export(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	if err := h.policy.RequirePermission(r.Context(), u.Sub, id, rbac.OrganizationRead); err != nil {
+	if err := h.policy.RequirePermission(r.Context(), u.Sub, id, rbac.OrganizationAudit); err != nil {
 		fail(w, err)
 		return
 	}
@@ -118,7 +118,7 @@ func (h *AuditHandler) list(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	if err := h.policy.RequirePermission(r.Context(), u.Sub, id, rbac.OrganizationRead); err != nil {
+	if err := h.policy.RequirePermission(r.Context(), u.Sub, id, rbac.OrganizationAudit); err != nil {
 		fail(w, err)
 		return
 	}

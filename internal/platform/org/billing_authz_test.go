@@ -1,10 +1,35 @@
 package org
 
 import (
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/pkg/auth"
 )
+
+// The console renews a session and repeats the request on 401 only, so the confirmation after a payment answers 401 to a
+// login that is missing or no longer valid.
+func TestPaymentConfirmationsAskForALogin(t *testing.T) {
+	r := chi.NewRouter()
+	r.Use(auth.New(slog.New(slog.DiscardHandler)).Enforce)
+	r.Route("/api/v1", new(BillingHandler).Routes)
+	for _, kind := range []string{"funds", "card"} {
+		for _, login := range []string{"", "Bearer expired"} {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/callbacks/payment/stripe/"+kind+"/confirm/t1", nil)
+			req.Header.Set("Authorization", login)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != http.StatusUnauthorized {
+				t.Errorf("%s with login %q: %d %s", kind, login, w.Code, w.Body)
+			}
+		}
+	}
+}
 
 // TestInvoicePermsDistinctFromRead is the regression for findings [19]/[24]: the invoice reads
 // (bills / bill-by-id / statement download) now gate on the dedicated invoice permissions, which are

@@ -116,8 +116,8 @@ func (h *BillingHandler) Routes(r chi.Router) {
 	r.Post("/payment/deposit/{billingProfileId}/card", h.depositByCard)
 	// pay a SENT bill with a saved card (the retry after a failed automatic charge).
 	r.Post("/payment/{billingProfileId}/bill/{billId}/collect", h.collectBill)
-	// Gateway confirmations resolve a customer and check the transaction's profile permission
-	// even on the callback allowlist. The transaction selects the gateway, not the path.
+	// Gateway confirmations: the console calls them with the customer's bearer. They check the permission on the
+	// transaction's profile. The transaction selects the gateway, not the path.
 	r.Get("/callbacks/payment/{gateway}/funds/confirm/{transactionId}", h.stripeFundsConfirm)
 	// register a card (SetupIntent) + list saved cards + the card-confirm callback.
 	r.Post("/card/{billingProfileId}/add", h.addCard)
@@ -798,9 +798,7 @@ func (h *BillingHandler) depositByCard(w http.ResponseWriter, r *http.Request) {
 // would be followed cross-origin by fetch and fail CORS ("Failed to fetch").
 func (h *BillingHandler) stripeFundsConfirm(w http.ResponseWriter, r *http.Request) {
 	txnID := chi.URLParam(r, "transactionId")
-	// The path is on the auth whitelist (a bearer is still processed when present); the console
-	// always sends one, so the caller must be a member with add-funds rights on the transaction's
-	// billing profile — a stranger cannot probe transaction ids or drive gateway reads.
+	// The caller must be a member with add-funds rights on the transaction's billing profile — a stranger cannot probe transaction ids or drive gateway reads.
 	u, ok := h.principal(w, r)
 	if !ok {
 		return

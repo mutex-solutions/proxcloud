@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -44,6 +46,7 @@ func (h *Handler) auditMiddleware(next http.Handler) http.Handler {
 		if ev.ResourceID == "" {
 			ev.ResourceID = pathTailID(r.URL.Path)
 		}
+		ev.ResourceID, ev.ResourceMetadata = routeTarget(r, ev.ResourceID)
 		ev.Changes = holder.Changes() // field-level diff when the handler recorded before/after
 		ev.Outcome = audit.OutcomeSuccess
 		if ev.Actor != nil {
@@ -170,6 +173,31 @@ func pathTailID(path string) string {
 		}
 	}
 	return ""
+}
+
+// routeTarget names what the route's parameters name. id stays when it is known; else it is the first parameter, for keys
+// that do not look like an id (an API key, a flavor's slug). The others go to the metadata: without them the delete of a
+// role or of a member would name the organization alone.
+func routeTarget(r *http.Request, id string) (string, map[string]any) {
+	rctx := chi.RouteContext(r.Context())
+	if rctx == nil {
+		return id, nil
+	}
+	var rest map[string]any
+	for i, k := range rctx.URLParams.Keys {
+		v := rctx.URLParams.Values[i]
+		switch {
+		case k == "*" || v == "" || v == id: // "*" is the rest of the path at a mounted router
+		case id == "":
+			id = v
+		default:
+			if rest == nil {
+				rest = map[string]any{}
+			}
+			rest[k] = v
+		}
+	}
+	return id, rest
 }
 
 // bodyDataID extracts data.id from a CustomHttpResponse body (the created/updated doc), else "".

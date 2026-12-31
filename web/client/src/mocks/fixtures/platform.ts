@@ -46,6 +46,7 @@ export const organizations: Organization[] = [
     name: "Example Cloud",
     billingProfileId: BP_ID,
     members: [{ sub: mockProfile.sub, roles: ["OWNER"], email: mockProfile.email }],
+    currentUserPermissions: ["organization:*", "project:*", "billing_profile:*", "iam:*", "vault:*"],
   },
 ]
 

@@ -7019,7 +7019,7 @@
   "/api/v1/callbacks/payment/{gateway}/card/confirm/{transactionId}": {
    "get": {
     "operationId": "getCallbacksPaymentByGatewayCardConfirmByTransactionId",
-    "description": "Confirm card registration. The callback passes the outer gate, but the handler requires a customer bearer with permission to manage payment methods on the transaction's billing profile. The stored transaction selects the gateway, not the path segment.",
+    "description": "Confirm card registration. Requires a customer bearer with permission to manage payment methods on the transaction's billing profile. The stored transaction selects the gateway, not the path segment.",
     "parameters": [
      {
       "in": "path",
@@ -7045,6 +7045,7 @@
       "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EmptySuccess"}}}
      },
      "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
      "403": {"$ref": "#/components/responses/Error"},
      "404": {"$ref": "#/components/responses/Error"},
      "default": {
@@ -7059,7 +7060,7 @@
   "/api/v1/callbacks/payment/{gateway}/funds/confirm/{transactionId}": {
    "get": {
     "operationId": "getCallbacksPaymentByGatewayFundsConfirmByTransactionId",
-    "description": "Confirm a deposit. The callback passes the outer gate, but the handler requires a customer bearer with permission to add funds on the transaction's billing profile. The stored transaction selects the gateway, not the path segment.",
+    "description": "Confirm a deposit. Requires a customer bearer with permission to add funds on the transaction's billing profile. The stored transaction selects the gateway, not the path segment.",
     "parameters": [
      {
       "in": "path",
@@ -7085,6 +7086,7 @@
       "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EmptySuccess"}}}
      },
      "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
      "403": {"$ref": "#/components/responses/Error"},
      "404": {"$ref": "#/components/responses/Error"},
      "default": {
@@ -8252,6 +8254,7 @@
   "/api/v1/organizations/{id}/audit": {
    "get": {
     "operationId": "getOrganizationsByIdAudit",
+    "description": "The organization's audit log. Requires the permission organization:audit, which the roles OWNER and ADMIN hold.",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
      {"in": "query", "name": "limit", "required": false, "description": "Cursor page size, clamped to 1..200; defaults to 50.", "schema": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}},
@@ -8283,6 +8286,7 @@
      },
      "400": {"$ref": "#/components/responses/Error"},
      "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
      "default": {"$ref": "#/components/responses/Error"}
     },
     "tags": ["organizations"]
@@ -8291,6 +8295,7 @@
   "/api/v1/organizations/{id}/audit/export": {
    "get": {
     "operationId": "getOrganizationsByIdAuditExport",
+    "description": "The organization's audit log as a file. Requires the permission organization:audit, which the roles OWNER and ADMIN hold.",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
      {"in": "query", "name": "resourceType", "required": false, "schema": {"type": "string"}},
@@ -8318,6 +8323,7 @@
       }
      },
      "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
      "default": {"$ref": "#/components/responses/Error"}
     },
     "tags": ["organizations"]
