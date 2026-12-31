@@ -68,13 +68,17 @@ func (h *Handler) pveSnapshotAction(w http.ResponseWriter, r *http.Request, u *u
 			return true
 		}
 		request := pgdoc.NewID()
+		release := func() {} // what the rollback holds of the quota
+		defer func() { release() }()
 		defer h.settleGPUHold(ctx, ps, proj, es, cr, request) // as after a restore
 		err = ps.RollbackServerSnapshot(ctx, proj.ID, cr.ExternalID, name, func(storage string) bool {
 			return caps[storage].Type == "zfspool" || caps[storage].Type == "zfs"
 		}, func(ctx context.Context, cur, target pve.VMConfig) error {
-			if err := h.pveRollbackQuota(ctx, proj, es, cur, target); err != nil {
-				return err
+			held, herr := h.pveRollbackQuota(ctx, proj, es, cur, target)
+			if herr != nil {
+				return herr
 			}
+			release = held
 			return h.holdGPUsBack(ctx, ps, proj, es, cr, cur, target, request)
 		})
 	case "DELETE_SNAPSHOT":
@@ -102,11 +106,8 @@ func (h *Handler) pveSnapshotAction(w http.ResponseWriter, r *http.Request, u *u
 
 // pveRollbackQuota refuses a rollback that would take the project over its quota, like a restore: resize down, spend what
 // that freed, roll back. It adds no disk: a snapshot's disks are the server's own, and only one extended since gets smaller.
-// Its GPUs are checked where they are held (holdGPUsBack).
-func (h *Handler) pveRollbackQuota(ctx context.Context, proj *Project, es *externalservice.ExternalService, cur, target pve.VMConfig) error {
+// What it adds is held until release. Its GPUs are checked where they are held (holdGPUsBack).
+func (h *Handler) pveRollbackQuota(ctx context.Context, proj *Project, es *externalservice.ExternalService, cur, target pve.VMConfig) (release func(), herr *httpx.HTTPError) {
 	vcpus, ramMb, _ := pve.RestoreDemand(cur, target)
-	if err := h.enforcePVEQuota(ctx, proj, es, pveQuotaDemand{VCPUs: vcpus, RAMMb: ramMb}); err != nil {
-		return err
-	}
-	return nil
+	return h.holdPVEGrowth(ctx, proj, es, pveQuotaDemand{VCPUs: vcpus, RAMMb: ramMb})
 }

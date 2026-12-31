@@ -89,8 +89,10 @@ replace the previous selection. A new connection supersedes unfinished attempts
 for that project. A grant reflects the person's GitHub rights **at connection
 time**; remove the repository from the installation on GitHub to withdraw access.
 Changing the builds App registration invalidates its old grants and pending flows.
-When a saved grant is read, loss of the linker's portal manage permission discards
-it. This is not a background revocation monitor.
+When a saved grant is read, it is discarded if its linker is no longer in the project
+or has lost the portal's manage permission: functions that build from GitHub then pause
+with `repository no longer connected` until another manager connects GitHub.
+This is not a background revocation monitor.
 
 If GitHub confirms that an installation is suspended or gone while the portal
 polls a branch or prepares an attempt, only sources on that installation pause.

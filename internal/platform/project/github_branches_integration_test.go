@@ -3,6 +3,7 @@
 package project
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/githubapp"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
@@ -119,5 +121,41 @@ func TestGitHubBranchPicker(t *testing.T) {
 	status = 503
 	if w := consoleSessionRequest(router, ctx, "owner-p", "GET", chosen, ""); w.Code != 502 || !strings.Contains(w.Body.String(), "Could not list the branches") || strings.Contains(w.Body.String(), "repo-token") {
 		t.Fatalf("GitHub down: %d %s", w.Code, w.Body)
+	}
+
+	// The person who connected GitHub leaves the project and stays in the organization, as a member whose role manages
+	// the projects they are in: the background work has the selection until then, and the connection goes with them.
+	proj, err := h.svc.GetProjectByID(ctx, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj.Memberships = append(proj.Memberships, Membership{Sub: "bob", Role: RoleMember})
+	if _, err := db.C("organization_members").InsertOne(ctx, pgdoc.M{"organizationId": "org", "sub": "bob", "roles": []string{"MEMBER"}}); err != nil {
+		t.Fatal(err)
+	}
+	scope.Subject = "bob"
+	if sealed, err = h.github.seal(githubapp.Selection{Installations: []githubapp.Installation{{ID: 12}}}, ghAAD("grant", scope, "")); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.C(ghGrants).Upsert(ctx, "p", ghGrant{Revision: "r2", Generation: "g", LinkedBy: "bob", GrantedAt: time.Now().UTC(), Choices: sealed}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []int{1, 0} {
+		if err := db.C("project").Upsert(ctx, "p", proj); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.withBuildApp(ctx, "p", "", func(tc context.Context, step ghStep) error {
+			sel, err := step.grant(tc, h.policy)
+			if len(sel.Installations) != want {
+				t.Errorf("%d installations for the background work, want %d", len(sel.Installations), want)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if left, err := db.C(ghGrants).Get(ctx, "p", new(ghGrant)); err != nil || left != (want == 1) {
+			t.Fatalf("connection kept: %t, %v", left, err)
+		}
+		proj.Memberships = proj.Memberships[:len(proj.Memberships)-1]
 	}
 }

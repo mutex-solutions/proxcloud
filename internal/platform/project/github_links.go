@@ -136,7 +136,7 @@ func (s *ghStep) grant(ctx context.Context, policy *Policy) (githubapp.Selection
 	if !ok || row.Generation != s.scope.Generation {
 		return githubapp.Selection{Installations: []githubapp.Installation{}}, nil
 	}
-	allowed, err := policy.HasProjectPermission(ctx, row.LinkedBy, s.project, rbac.ProjectCloudResourceManage)
+	allowed, err := policy.StillManages(ctx, row.LinkedBy, s.project)
 	if err != nil {
 		return githubapp.Selection{}, err
 	}
@@ -193,7 +193,7 @@ func (h *Handler) linkStep(ctx context.Context, g *gitHubLinks, purpose githubap
 }
 
 // Background work has no user session. Its authority comes only from the
-// saved selection and its linker's current project right, checked by grant.
+// saved selection and its linker's current project membership and right, checked by grant.
 func (h *Handler) withBuildApp(ctx context.Context, project, subject string, fn func(context.Context, ghStep) error) error {
 	return h.github.withApp(ctx, githubapp.Builds, project, subject, fn)
 }

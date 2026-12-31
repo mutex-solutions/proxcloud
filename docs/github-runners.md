@@ -210,7 +210,8 @@ authority at connection time, not continuing membership. Uninstall or suspend
 the App on GitHub to stop further admissions. Replacing the local registration
 (also a rotated key or client secret) invalidates old grants and flows: the
 project's pools stop until a project manager connects the organization again. A
-linker without current project manage permission cannot authorize admission.
+linker who left the project, or has no manage permission on it any more, cannot
+authorize admission: another project manager must connect the organization.
 
 What happens to a project's pools after a new connection:
 

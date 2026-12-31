@@ -107,6 +107,8 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 		}
 		request := pgdoc.NewID()
 		defer h.settleGPUHold(ctx, ps, proj, es, cr, request) // once the row says what the server has: the quota goes by one of the two
+		release := func() {}
+		defer func() { release() }() // what the restore holds of the quota
 		var replacing []cloud.VolumeMove
 		ps.FenceRestoreVolumes = func(tc context.Context, rec cloud.VolumeRestore, slotOf map[string]string) error {
 			var err error
@@ -123,7 +125,7 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 			}
 			return h.cloud.FinishVolumeRestore(tc, cr, end, pve.RestoredDisks(cfg))
 		}
-		guard := h.pveRestoreGuard(ps, proj, es, cr, request)
+		guard := h.pveRestoreGuard(ps, proj, es, cr, request, &release)
 		archivedAt, err = ps.RestoreServerBackup(ctx, proj.ID, cr.ExternalID, store, id, func(ctx context.Context, cur, archive pve.VMConfig) (map[string]pve.RestoreVolume, error) {
 			archived = map[string]string{}
 			for slot, d := range pve.RestoredDisks(archive) {
@@ -163,7 +165,8 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 // pveRestoreGuard refuses a restore that would take the project over its quota, as a resize would, and hands the
 // provider the server's VOLUME rows. It runs on what the restore would produce, before anything is destroyed: the archive
 // can hold more vCPUs and RAM than a server resized down since, a GPU it has left, and a disk now on another server.
-func (h *Handler) pveRestoreGuard(ps *pve.Service, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, request string) pve.RestoreGuard {
+// release, never nil, gives back what it held of the quota, once the rows are written.
+func (h *Handler) pveRestoreGuard(ps *pve.Service, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, request string, release *func()) pve.RestoreGuard {
 	return func(ctx context.Context, cur, archive pve.VMConfig) (map[string]pve.RestoreVolume, error) {
 		rows, err := h.cloud.FindByServiceProjectAndType(ctx, es.ID, proj.ID, cloud.TypeVolume)
 		if err != nil {
@@ -178,9 +181,12 @@ func (h *Handler) pveRestoreGuard(ps *pve.Service, proj *Project, es *externalse
 			}
 			vcpus, ramMb, diskGb = pveRowsDemand(srv, rows, archive)
 		}
-		if err := h.enforcePVEQuota(ctx, proj, es, pveQuotaDemand{VCPUs: vcpus, RAMMb: ramMb, DiskGb: diskGb}); err != nil {
-			return nil, err
+		(*release)() // a restore of a running server asks again once it is stopped: its growth counts once
+		held, herr := h.holdPVEGrowth(ctx, proj, es, pveQuotaDemand{VCPUs: vcpus, RAMMb: ramMb, DiskGb: diskGb})
+		if herr != nil {
+			return nil, herr
 		}
+		*release = held
 		if err := h.holdGPUsBack(ctx, ps, proj, es, cr, cur, archive, request); err != nil {
 			return nil, err
 		}

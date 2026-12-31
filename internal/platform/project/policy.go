@@ -69,6 +69,14 @@ func (p *Policy) HasProjectPermission(ctx context.Context, sub string, proj *Pro
 	return d.Allowed, err
 }
 
+// StillManages reports whether sub, who is not the caller, may manage the project's resources today: what a background job
+// asks before it works on somebody's authority. HasProjectPermission is not enough there: without a caller who was let into
+// the project first, it says yes for a member of the organization who was removed from the project.
+func (p *Policy) StillManages(ctx context.Context, sub string, proj *Project) (bool, error) {
+	d, err := p.decide(ctx, sub, proj, rbac.ProjectCloudResourceManage)
+	return d.Visible && d.Allowed, err
+}
+
 // decide collects the facts about sub in the project and its organization and asks rbac.Decide.
 func (p *Policy) decide(ctx context.Context, sub string, proj *Project, permKey string) (rbac.Decision, error) {
 	f, err := p.facts(ctx, sub, proj)

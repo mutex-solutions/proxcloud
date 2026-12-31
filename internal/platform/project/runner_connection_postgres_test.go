@@ -272,6 +272,30 @@ func TestRunnerPoolResizeKeepsItsScaleSet(t *testing.T) {
 	}
 }
 
+// The person who connected the organization leaves the project and stays in its ProxCloud organization, whose members
+// manage the projects they are in: from then on their connection authorizes no runner.
+func TestRunnerLinkEndsWithTheLinkersMembership(t *testing.T) {
+	s := newRunnerSite(t)
+	s.must(s.db.C("organization_members").Upsert(t.Context(), "m", map[string]any{"organizationId": "org", "sub": "linker", "roles": []string{"MEMBER"}}))
+	p := Project{ID: "p", Name: "p", Status: StatusEnabled, OrganizationID: "org", Memberships: []Membership{{Sub: "linker", Role: RoleMember}}}
+	s.must(s.db.C("project").Upsert(t.Context(), "p", p))
+	s.register("g1")
+	revision := s.connect()
+	for _, want := range []string{revision, ""} {
+		s.must(s.db.WithTx(t.Context(), func(ctx context.Context) error {
+			_, row, _, err := s.h.runnerAuthorization(ctx, &p)
+			if row.Revision != want {
+				t.Errorf("authorized by connection %q, want %q", row.Revision, want)
+			}
+			return err
+		}))
+		if left, err := s.db.C(runnerGrants).Get(t.Context(), "p", new(runnerGrant)); err != nil || left != (want != "") {
+			t.Fatalf("connection kept: %t, %v", left, err)
+		}
+		p.Memberships = nil
+	}
+}
+
 // The network and its address mode are stored together: VMs start only while the live mode is the stored one.
 func TestRunnerPoolEditsItsNetwork(t *testing.T) {
 	s := newRunnerSite(t)

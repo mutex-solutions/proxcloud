@@ -267,15 +267,19 @@ func (h *Handler) pveImportImage(w http.ResponseWriter, r *http.Request, u *user
 		conflict(fmt.Sprintf("Storage %s has no room for this image right now", store))
 		return
 	}
+	unhold := func() {} // what the image's disk holds of the quota until its row is written
+	defer func() { unhold() }()
 	started := time.Now().UTC()
 	markCreateDispatch(ctx, es.ID, cloud.TypeImage, "")
 	vmid, disk, err := ps.ImportImage(ctx, proj.ID, pve.ImageImport{
 		Name: name, Format: format, Source: body, SourceSize: size, Checksum: checksum, ChecksumAlgorithm: algorithm,
 		Node: node, ImportStorage: store, DiskStorage: profile.StorageFor(node), HeadroomPct: es.PVEStorageHeadroomPct(),
 		CheckDisk: func(ctx context.Context, sizeBytes int64) error {
-			if herr := h.enforcePVEQuota(ctx, proj, es, pveQuotaDemand{DiskGb: gibUp(sizeBytes)}); herr != nil {
+			held, herr := h.holdPVEGrowth(ctx, proj, es, pveQuotaDemand{DiskGb: gibUp(sizeBytes)})
+			if herr != nil {
 				return herr
 			}
+			unhold = held
 			caps, err := ps.C.DetectStorage(ctx)
 			if err != nil {
 				return err

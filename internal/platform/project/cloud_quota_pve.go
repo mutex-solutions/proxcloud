@@ -238,6 +238,7 @@ func (h *Handler) pveQuotaUsageOf(ctx context.Context, projectID, svcID string, 
 		u.DiskGb += max(0, gibUp(n)-cached.DiskGb)
 	}
 	u.VCPUs, u.RAMMb, u.DiskGb, u.Servers = u.VCPUs+held.VCPUs, u.RAMMb+held.RAMMb, u.DiskGb+held.DiskGb, u.Servers+held.Servers
+	u.Networks += held.Networks
 	return u, nil
 }
 
