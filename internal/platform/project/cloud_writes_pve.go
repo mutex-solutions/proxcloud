@@ -292,7 +292,10 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	}
 	rootGiB, rootType := 0, ""
 	if rv, ok := data["rootVolume"].(map[string]any); ok {
-		rootGiB, rootType = intAny(rv["sizeGiB"]), strAny(rv["type"])
+		if rootGiB, herr = wholeField(rv["sizeGiB"], "rootVolume.sizeGiB"); herr != nil {
+			return nil, nil, nil, herr
+		}
+		rootType = strAny(rv["type"])
 	}
 	if rootGiB > 0 && rootGiB < tpl.MinDiskGb {
 		return nil, nil, nil, httpx.BadRequest(fmt.Sprintf("Root disk must be at least %d GB for this image", tpl.MinDiskGb))
@@ -2412,9 +2415,14 @@ var errPVENetworkDelete = fmt.Errorf("pve network delete needs the sdn lock")
 // value of another JSON type is refused, not read as not sent (stringOf).
 func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, data map[string]any) {
 	ctx := r.Context()
-	sizeGiB := intAny(data["sizeGiB"])
+	sizeGiB, herr := wholeField(data["sizeGiB"], "sizeGiB")
+	alias, aerr := wholeField(data["size"], "size")
+	if herr = cmp.Or(herr, aerr); herr != nil {
+		h.fail(w, herr)
+		return
+	}
 	if sizeGiB <= 0 {
-		sizeGiB = intAny(data["size"])
+		sizeGiB = alias
 	}
 	if sizeGiB <= 0 {
 		h.fail(w, httpx.BadRequest("sizeGiB is required: a whole number of at least 1"))
@@ -3081,9 +3089,14 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 	defer func() { release() }()
 	switch action {
 	case "EXTEND":
-		size := intAny(data["size"])
+		size, serr := wholeField(data["size"], "size")
+		alias, werr := wholeField(data["sizeGiB"], "sizeGiB")
+		if bad := cmp.Or(serr, werr); bad != nil {
+			h.fail(w, bad)
+			return true
+		}
 		if size <= 0 {
-			size = intAny(data["sizeGiB"])
+			size = alias
 		}
 		if size <= intAny(vol["size"]) {
 			h.fail(w, httpx.BadRequest("New size must be larger (Proxmox cannot shrink a disk)"))

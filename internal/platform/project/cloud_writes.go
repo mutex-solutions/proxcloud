@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"mime"
 	"net/http"
 	"net/http/httputil"
@@ -1976,7 +1977,23 @@ func bucketResult(cr *cloud.CloudResource) any {
 	return *cr
 }
 
-// intAny coerces a free-form JSON number/string to an int (0 when not numeric).
+// wholeField reads a whole number that a request gives: 0 when it is absent or null, else 400 with its name for
+// anything else than a whole number (1.5, "2", a value past int). 10.0 is 10. intAny is for stored values only: it cuts.
+func wholeField(v any, name string) (int, *httpx.HTTPError) {
+	switch n := v.(type) {
+	case nil:
+		return 0, nil
+	case int:
+		return n, nil
+	case float64:
+		if n == math.Trunc(n) && math.Abs(n) <= 1<<53 {
+			return int(n), nil
+		}
+	}
+	return 0, httpx.BadRequest(name + " must be a whole number")
+}
+
+// intAny coerces a stored JSON number to an int (0 when not numeric).
 func intAny(v any) int {
 	switch n := v.(type) {
 	case float64:

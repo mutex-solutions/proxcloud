@@ -503,6 +503,15 @@ func (h *Handler) sandboxAction(w http.ResponseWriter, r *http.Request, proj *Pr
 	if !es.IsSandbox() {
 		return false
 	}
+	var seconds int
+	if action == "SET_TIMEOUT" {
+		n, herr := wholeField(data["timeoutSeconds"], "timeoutSeconds")
+		if herr != nil {
+			h.fail(w, herr)
+			return true
+		}
+		seconds = n
+	}
 	switch action {
 	case "SET_TIMEOUT", "EXEC":
 		if err := h.sandboxUsageGate(r.Context(), proj, es); err != nil {
@@ -553,7 +562,7 @@ func (h *Handler) sandboxAction(w http.ResponseWriter, r *http.Request, proj *Pr
 	)
 	switch action {
 	case "SET_TIMEOUT":
-		live, err = ss.SetTimeout(r.Context(), proj.ID, cr.ExternalID, intAny(data["timeoutSeconds"]))
+		live, err = ss.SetTimeout(r.Context(), proj.ID, cr.ExternalID, seconds)
 	case "SET_NETWORK":
 		if err = ss.SetNetwork(r.Context(), proj.ID, cr.ExternalID, network); err == nil {
 			live, err = ss.GetSandbox(r.Context(), proj.ID, cr.ExternalID)
@@ -608,7 +617,12 @@ func (h *Handler) sandboxExec(w http.ResponseWriter, r *http.Request, proj *Proj
 	if in, ok := data["stdin"].(string); ok {
 		stdin = []byte(in)
 	}
-	timeout := time.Duration(intAny(data["timeoutSeconds"])) * time.Second
+	seconds, herr := wholeField(data["timeoutSeconds"], "timeoutSeconds")
+	if herr != nil {
+		h.fail(w, herr)
+		return
+	}
+	timeout := time.Duration(seconds) * time.Second
 	var res *kamajik8s.ExecResult
 	var err error
 	execFn := func(ctx context.Context) error {
@@ -661,7 +675,11 @@ func (h *Handler) sandboxLogs(w http.ResponseWriter, r *http.Request, proj *Proj
 	if !ok {
 		return
 	}
-	n := intAny(data["tailLines"])
+	n, herr := wholeField(data["tailLines"], "tailLines")
+	if herr != nil {
+		h.fail(w, herr)
+		return
+	}
 	if n <= 0 {
 		n = 200
 	}

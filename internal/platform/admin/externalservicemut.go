@@ -848,6 +848,11 @@ func (h *Handler) externalServiceUpdateQuota(w http.ResponseWriter, r *http.Requ
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			return httpx.BadRequest("Invalid request body")
 		}
+		var limits map[string]any
+		_ = json.Unmarshal(body, &limits) // not an object: stored as before, no limit is read from it
+		if key := externalservice.DefaultQuotaNotWhole(limits); key != "" {
+			return httpx.BadRequest("quota." + key + " must be a whole number")
+		}
 		cfg := ensureConfig(doc)
 		prov := ensureMap(cfg, "provisioning")
 		prov["quota"] = rawJSON(body)

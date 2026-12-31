@@ -107,7 +107,7 @@ func TestOperatorRetentionWireCompatibility(t *testing.T) {
 		want any
 	}{
 		{`{"schedule":""}`, nil}, {`{"schedule":"","retentionDays":0}`, nil}, {`{"retentionDays":30.0}`, float64(30)},
-		{`{"retentionDays":3e1}`, float64(30)}, {`{"retentionDays":14.9}`, float64(14)}, {`{"retentionDays":3650}`, float64(3650)},
+		{`{"retentionDays":3e1}`, float64(30)}, {`{"retentionDays":3650}`, float64(3650)},
 		{`{"retentionDays":14},"data":{"schedule":""}`, float64(14)},
 	} {
 		h, base, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 3, false)
@@ -125,6 +125,13 @@ func TestOperatorRetentionWireCompatibility(t *testing.T) {
 		w := callReadInvariantAction(t, h, p, es, cr, req.Action, req.Data)
 		if w.Code != 200 || api.secretWrites != 1 || api.applies != 1 || readInvariantValues(api.app)["backup"].(map[string]any)["retentionDays"] != tc.want {
 			t.Errorf("operator contract changed: %s, status %d", tc.raw, w.Code)
+		}
+		// Days that are not whole are refused, not cut, and nothing is written.
+		for _, v := range []any{14.9, json.Number("7.5"), "7"} {
+			w := callReadInvariantAction(t, h, p, es, cr, "SET_BACKUP", map[string]any{"schedule": "", "retentionDays": v})
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "retentionDays must be a whole number") || api.applies != 1 {
+				t.Errorf("%v: %d %s", v, w.Code, w.Body)
+			}
 		}
 	}
 }

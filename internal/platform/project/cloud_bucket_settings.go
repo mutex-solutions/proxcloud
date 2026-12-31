@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -193,7 +194,11 @@ func (h *Handler) bucketSettingsAction(w http.ResponseWriter, r *http.Request, p
 			Enabled      bool  `json:"enabled"`
 		}
 		if err := decodeInto(data, &req); err != nil {
-			h.fail(w, httpx.BadRequest("invalid request body"))
+			msg := "invalid request body"
+			if bad, ok := errors.AsType[*json.UnmarshalTypeError](err); ok && bad.Type.Kind() == reflect.Int64 {
+				msg = bad.Field + " must be a whole number"
+			}
+			h.fail(w, httpx.BadRequest(msg))
 			return true
 		}
 		cc, ok := needClient()
