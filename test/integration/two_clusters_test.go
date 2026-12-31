@@ -13,11 +13,13 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
@@ -38,6 +40,7 @@ type clusterSite struct {
 	repo   *cloud.Repo
 	fake   map[string]*rowsPVE
 	router http.Handler
+	runner *project.ServerJobRunner
 }
 
 const twoClustersVolume = "local-zfs:vm-101-disk-1"
@@ -52,6 +55,15 @@ func newClusterSite(t *testing.T, providers ...string) *clusterSite {
 	h := project.NewHandler(project.NewService(project.NewRepo(db), orgRepo, billingRepo, users, platformconfig.NewRepo(db)), project.NewPolicy(org.NewPolicy(orgRepo)),
 		org.NewService(orgRepo, billingRepo, nil), users, audit.NewService(audit.NewRepo(db), slog.Default()), billingRepo, s.repo, esSvc, nil, nil, "r")
 	h.SetIdempotency(db.C("cloudIdempotency"), "test-key")
+	jobs := durablejobs.New(db)
+	if err := jobs.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.SetServerJobs(ctx, jobs, db); err != nil {
+		t.Fatal(err)
+	}
+	h.SetPVEReservations(project.NewPVEReservationRepo(db))
+	s.runner = &project.ServerJobRunner{Handler: h, Jobs: jobs, Lease: time.Minute}
 	services, bindings := map[string]*pve.Service{}, []any{}
 	h.SetProxmox(func(es *externalservice.ExternalService) (*pve.Service, error) { return services[es.ID], nil })
 	router := chi.NewRouter()
@@ -109,6 +121,30 @@ func (s *clusterSite) post(path, body, service string) (int, string) {
 	w := httptest.NewRecorder()
 	s.router.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "owner-sub"})))
 	return w.Code, strings.TrimSpace(w.Body.String())
+}
+
+// Only an image is queued. Check both the provider and the source of its clone.
+func (s *clusterSite) checkWrite(t *testing.T, code int, answer, service, vm string, image bool) {
+	t.Helper()
+	if image {
+		if code != http.StatusAccepted {
+			t.Fatalf("answer = %d %s, want 202", code, answer)
+		}
+		s.wrote(t)
+		if did, err := s.runner.RunOnce(t.Context()); !did || err != nil {
+			t.Fatalf("image worker: %t %v", did, err)
+		}
+		if writes := s.fake[service].writes; !slices.Contains(writes, "POST /nodes/pve1/qemu/"+vm+"/clone") {
+			t.Fatalf("writes %v, want a clone of %s on %s", writes, vm, service)
+		}
+		rows, err := s.repo.FindByServiceProjectAndType(t.Context(), service, "p1", cloud.TypeImage)
+		if err != nil || len(rows) != 1 || rows[0].ExternalID != "200" {
+			t.Fatalf("want one published image on %s: %+v, %v", service, rows, err)
+		}
+	} else if code != http.StatusOK {
+		t.Fatalf("answer = %d %s, want 200", code, answer)
+	}
+	s.wrote(t, service)
 }
 
 // wrote fails unless exactly the clusters named got a write.
@@ -314,10 +350,10 @@ func TestTwoClustersNeverTouchEachOthersServers(t *testing.T) {
 			t.Run(name+" create for a server by its id, service "+strconv.Quote(service), func(t *testing.T) {
 				s := newClusterSite(t, "a", "b")
 				code, answer := s.post("/cloud", strings.Replace(body, "%s", s.id(t, "b", "101"), 1), service)
-				if code != http.StatusOK || !strings.Contains(answer, `"serviceId":"b"`) || !strings.Contains(answer, `"region":"r-b"`) {
-					t.Errorf("answer = %d %s, want 200 and a resource of b", code, answer)
+				if !strings.Contains(answer, `"serviceId":"b"`) || !strings.Contains(answer, `"region":"r-b"`) {
+					t.Errorf("answer = %d %s, want a resource of b", code, answer)
 				}
-				s.wrote(t, "b")
+				s.checkWrite(t, code, answer, "b", "101", name == "image")
 			})
 		}
 		t.Run(name+" create for a VM number", func(t *testing.T) {
@@ -327,10 +363,8 @@ func TestTwoClustersNeverTouchEachOthersServers(t *testing.T) {
 				t.Errorf("no service named: %d %s, want 400", code, answer)
 			}
 			s.wrote(t)
-			if code, answer := s.post("/cloud", number, "b"); code != http.StatusOK {
-				t.Errorf("service b named: %d %s, want 200", code, answer)
-			}
-			s.wrote(t, "b")
+			code, answer := s.post("/cloud", number, "b")
+			s.checkWrite(t, code, answer, "b", "101", name == "image")
 		})
 	}
 
@@ -388,14 +422,14 @@ func TestTwoClustersNeverTouchEachOthersServers(t *testing.T) {
 					s.fake["a"].set(map[int]map[string]string{101: {"scsi1": twoClustersVolume + ",size=5G"}})
 				}
 				code, answer := s.post(strings.Replace(req.path, "VOL", s.id(t, "a", twoClustersVolume), 1), req.body, "")
-				if code != tt.code || (code != http.StatusOK && !strings.Contains(answer, "locations of this project cannot be read")) {
+				if tt.code == http.StatusOK {
+					s.checkWrite(t, code, answer, "a", "101", what == "image create")
+					return
+				}
+				if code != tt.code || !strings.Contains(answer, "locations of this project cannot be read") {
 					t.Errorf("answer = %d %s, want %d", code, answer, tt.code)
 				}
-				if code == http.StatusOK {
-					s.wrote(t, "a")
-				} else {
-					s.wrote(t)
-				}
+				s.wrote(t)
 			})
 		}
 	}
@@ -453,10 +487,8 @@ func TestOneClusterNamesServersAsBefore(t *testing.T) {
 						ref = s.insert(t, "", cloud.TypeServer, "102", map[string]any{"server": map[string]any{"name": "old"}})
 					}
 					path := strings.Replace(req.path, "VOL", s.id(t, "a", twoClustersVolume), 1)
-					if code, answer := s.post(path, strings.Replace(req.body, "%s", ref, 1), service); code != http.StatusOK {
-						t.Errorf("answer = %d %s, want 200", code, answer)
-					}
-					s.wrote(t, "a")
+					code, answer := s.post(path, strings.Replace(req.body, "%s", ref, 1), service)
+					s.checkWrite(t, code, answer, "a", "102", name == "image create")
 				})
 			}
 		}

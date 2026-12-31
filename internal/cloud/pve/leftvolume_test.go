@@ -3,6 +3,7 @@ package pve
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -78,6 +79,10 @@ type leftSite struct {
 	text     string         // what the storage says of it
 	taken    int            // another VM wins this number just before the clone
 	lockRace int            // another create holds this number's lock but has no config yet: nextid still returns it
+	backup   bool           // the source is locked by a backup: no clone task is started
+	activeID string         // VM with an active task on the node
+	node2    int            // this VM is on pve2, not pve1
+	lxc      int            // this number is a container's
 	seeded   bool           // the source has no cloud-init drive, so only the config write after the clone makes one
 	cloning  time.Duration  // how long the task of a clone runs, its number held
 	running  map[int]bool   // the clones at work
@@ -91,12 +96,14 @@ type leftSite struct {
 	asked    int            // how often it was asked whether a number is free
 	clones   []int          // the number of every clone and create, in order
 	deletes  []url.Values   // every destroy's parameters, its number as "vmid"
+	configs  map[int]VMConfig
+	writes   []string
 	exits    map[string]string
 	n        int
 }
 
 func newLeftSite(left ...int) *leftSite {
-	f := &leftSite{vms: map[int]string{9000: "debian", 200: "web"}, left: map[int]bool{}, text: leftOn["files"], exits: map[string]string{}, running: map[int]bool{}, uuid: "u-web"}
+	f := &leftSite{configs: map[int]VMConfig{}, vms: map[int]string{9000: "debian", 200: "web"}, left: map[int]bool{}, text: leftOn["files"], exits: map[string]string{}, running: map[int]bool{}, uuid: "u-web"}
 	for i := 100; i < 118; i++ {
 		f.vms[i] = "someone's"
 	}
@@ -169,10 +176,19 @@ func (f *leftSite) serve(w http.ResponseWriter, r *http.Request) {
 		rows := []string{}
 		for id, name := range f.vms {
 			if name != "someone's" && !f.running[id] { // what the token has no right on is not listed
-				rows = append(rows, fmt.Sprintf(`{"type":"qemu","vmid":%d,"node":"pve1","pool":"tp-p1","name":%q}`, id, name))
+				kind, node := "qemu", "pve1"
+				if id == f.lxc {
+					kind = "lxc"
+				}
+				if id == f.node2 {
+					node = "pve2"
+				}
+				rows = append(rows, fmt.Sprintf(`{"type":%q,"vmid":%d,"node":%q,"pool":"tp-p1","name":%q}`, kind, id, node, name))
 			}
 		}
 		fmt.Fprintf(w, `{"data":[%s]}`, strings.Join(rows, ","))
+	case path == "/nodes/pve1/tasks" && f.activeID != "":
+		fmt.Fprintf(w, `{"data":[{"id":%q}]}`, f.activeID)
 	case strings.HasPrefix(path, "/nodes/pve1/tasks/"):
 		exit := f.exits[strings.TrimSuffix(strings.TrimPrefix(path, "/nodes/pve1/tasks/"), "/status")]
 		if exit == "" {
@@ -181,6 +197,10 @@ func (f *leftSite) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		fmt.Fprintf(w, `{"data":{"status":"stopped","exitstatus":%q}}`, exit)
 	case strings.HasSuffix(path, "/clone"):
+		if f.backup {
+			http.Error(w, `{"errors":{"lock":"VM is locked (backup)"}}`, http.StatusInternalServerError)
+			return
+		}
 		id, _ := strconv.Atoi(r.PostForm.Get("newid"))
 		if id == f.lockRace {
 			f.clones = append(f.clones, id)
@@ -193,6 +213,13 @@ func (f *leftSite) serve(w http.ResponseWriter, r *http.Request) {
 			up(fmt.Sprintf("VM %d already exists", id))
 			return
 		}
+		cfg := VMConfig{"name": f.vms[id], "smbios1": fmt.Sprintf("uuid=u-%d", id), "boot": "order=scsi0", "scsi0": fmt.Sprintf("tank:vm-%d-disk-0,size=4G", id), "ide2": "nas:cloudinit,media=cdrom"}
+		if f.seeded {
+			cfg["ide2"] = "iso:iso/" + testSeedName + ",media=cdrom"
+			cfg["smbios1"] = smbiosWithSerial(cfg.Str("smbios1"), "private-seed")
+			cfg["tags"] = "proxcloud;pc-c-123"
+		}
+		f.configs[id] = cfg
 		exit := "OK"
 		if f.left[id] && !f.seeded {
 			exit = "clone failed: " + drive(id)
@@ -219,10 +246,10 @@ func (f *leftSite) serve(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.Atoi(r.PostForm.Get("vmid"))
 		f.clones, f.vms[id] = append(f.clones, id), r.PostForm.Get("name")
 		up("OK")
-	case strings.HasPrefix(path, "/nodes/pve1/qemu/"):
+	case strings.HasPrefix(path, "/nodes/pve1/qemu/"), strings.HasPrefix(path, "/nodes/pve2/qemu/"):
 		parts := strings.Split(path, "/")
 		id, _ := strconv.Atoi(parts[4])
-		if f.vms[id] == "" {
+		if f.vms[id] == "" || id == f.lxc || (id == f.node2) != (parts[2] == "pve2") {
 			http.Error(w, "Configuration file does not exist", http.StatusInternalServerError)
 			return
 		}
@@ -236,6 +263,11 @@ func (f *leftSite) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		switch r.Method + " " + strings.Join(parts[5:], "/") {
 		case "GET config":
+			if cfg := f.configs[id]; cfg != nil {
+				cfg["name"] = f.vms[id]
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": cfg})
+				return
+			}
 			ci := `,"ide2":"nas:9000/vm-9000-cloudinit.qcow2,media=cdrom"`
 			if f.seeded {
 				ci = `,"ide2":"iso:iso/` + testSeedName + `,media=cdrom"`
@@ -245,10 +277,29 @@ func (f *leftSite) serve(w http.ResponseWriter, r *http.Request) {
 				uuid = f.uuid
 			}
 			fmt.Fprintf(w, `{"data":{"name":%q,"smbios1":"uuid=%s","boot":"order=scsi0","scsi0":"tank:vm-%d-disk-0,size=4G"%s}}`, f.vms[id], uuid, id, ci)
+		case "POST template":
+			f.writes = append(f.writes, "template")
+			f.configs[id]["template"] = float64(1)
+			up("OK")
 		case "POST config":
-			if strings.HasSuffix(r.PostForm.Get("ide2"), ":cloudinit") {
+			f.writes = append(f.writes, "config")
+			if strings.HasSuffix(r.PostForm.Get("ide2"), ":cloudinit") && f.left[id] {
 				up(drive(id))
 				return
+			}
+			if cfg := f.configs[id]; cfg != nil {
+				for key := range strings.SplitSeq(r.PostForm.Get("delete"), ",") {
+					delete(cfg, key)
+				}
+				for key := range r.PostForm {
+					if key != "delete" && key != "digest" {
+						cfg[key] = r.PostForm.Get(key)
+					}
+				}
+				if cfg.Str("ide2") == "tank:cloudinit" {
+					cfg["ide2"] = "tank:cloudinit,media=cdrom"
+				}
+				f.vms[id] = cfg.Str("name")
 			}
 			up("OK")
 		case "DELETE ":

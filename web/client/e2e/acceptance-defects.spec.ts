@@ -128,13 +128,21 @@ test("the first backup listing waits for the connection instead of showing an em
   await expect(tab.getByRole("row").filter({ hasText: "1 GiB" })).toBeVisible()
 })
 
-test("D14: Rebuild offers the project's own images, as Create does", async ({ page }) => {
-  await page.goto(`${P}/servers/res-server-001`)
+test("D14: Rebuild offers only usable project images, as Create does", async ({ page }) => {
+  await page.goto(`${P}/servers`)
+  await page.evaluate(async () => {
+    const { db } = await import(/* @vite-ignore */ "/src/mocks/db.ts" as string)
+    for (const status of ["pending", "error"]) {
+      db.cloud.push({ id: status, type: "IMAGE", externalId: `pc-build-${status}`, data: { image: { name: `snapshot-${status}`, status } } })
+    }
+  })
+  await page.getByRole("link", { name: "web-01" }).first().click()
   await page.getByRole("button", { name: /more actions/i }).click()
   await page.getByRole("menuitem", { name: "Rebuild" }).click()
   await page.getByRole("dialog").getByRole("combobox").click()
   await expect(page.getByText("Your images")).toBeVisible()
   await expect(page.getByRole("option", { name: "web-01-snapshot" })).toBeVisible()
+  await expect(page.getByRole("option", { name: /snapshot-(pending|error)/ })).toHaveCount(0)
 })
 
 test("D15: a page the menu hides is not reachable by its URL", async ({ page }) => {

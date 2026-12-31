@@ -145,6 +145,7 @@ type Handler struct {
 	serverJobs     *durablejobs.Store
 	serverBuilds   *pgdoc.Store
 	lbBuilds       *pgdoc.Store
+	imageBuilds    *pgdoc.Store
 	serverRebuilds *pgdoc.Store
 	migrations     *pgdoc.Store
 	fileKeys       *textcrypt.BlobKeys

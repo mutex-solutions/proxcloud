@@ -335,6 +335,9 @@ func (r *Repo) ChangeExternalID(ctx context.Context, res *CloudResource, externa
 		} else if !found {
 			return ErrRowGone
 		}
+		if res.Type == TypeImage && res.PendingCreate() && (cur.Type != res.Type || cur.ProjectID != res.ProjectID || cur.ServiceID != res.ServiceID || cur.ExternalID != res.ExternalID) {
+			return ErrRowGone
+		}
 		if cur.UID != "" {
 			return ErrVolumeIdentity
 		}
@@ -352,6 +355,14 @@ func (r *Repo) ChangeExternalID(ctx context.Context, res *CloudResource, externa
 			}
 			if held[i].Registration != nil || held[i].Cluster != nil {
 				return ErrDatabaseRegistration
+			}
+			if cur.Type == TypeImage && cur.PendingCreate() {
+				// The sampler may have seen the publication before its job. Only
+				// collapse a row of that exact template, not a reused VMID.
+				id, _ := res.Data["pveUUID"].(string)
+				if held[i].Type != TypeImage || id == "" || held[i].Data["pveUUID"] != id {
+					return ErrRowGone
+				}
 			}
 			if held[i].ProjectID != cur.ProjectID {
 				return &ExternalIDHeldError{ExternalID: externalID, ProjectID: held[i].ProjectID, RowID: held[i].ID}

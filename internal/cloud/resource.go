@@ -139,10 +139,10 @@ type CloudResource struct {
 // create that runs as a job answers with a row whose external id has this form until the server exists.
 const BuildNamePrefix = "pc-build-"
 
-// PendingCreate reports the row of a server whose create has not made it yet: no VM stands behind it, or the create
+// PendingCreate reports a server or image not yet published: no VM stands behind it, or the create
 // failed (status ERROR). Its external id is a build name, not a vmid. The sync keeps it, quota and billing skip it.
 func (r *CloudResource) PendingCreate() bool {
-	return r.Type == TypeServer && strings.HasPrefix(r.ExternalID, BuildNamePrefix)
+	return (r.Type == TypeServer || r.Type == TypeImage) && strings.HasPrefix(r.ExternalID, BuildNamePrefix)
 }
 
 // MoveKeepFor bounds legacy move handling and the wait for a heavy copy, not a UID proof's lifetime.

@@ -364,7 +364,7 @@ This read does not call the provider, return row contents or expose account keyp
 | `state` | Client action |
 |---|---|
 | `IN_PROGRESS` | Poll after `Retry-After` seconds. |
-| `DONE` | Read `resourceId` in the same project. A queued server still needs to finish building. |
+| `DONE` | Read `resourceId` in the same project. A queued server or image still needs to finish building. |
 | `UNCERTAIN` | Keep the key and identifiers, stop automation and reconcile. A returned external ID is a clue, not permission to adopt. A missing or foreign row, a rowless success or `CREATE_UNCONFIRMED` is not proof of absence. |
 | `FREE` | No retained record for this caller and project. Only within the original 24-hour window, on a fully upgraded site and with the same principal, can a client retry the same bytes, key and service. Never retry with a fresh key on that basis. |
 
@@ -377,6 +377,17 @@ the responding replica, not the writer of an earlier key. A failed lookup or a `
 The customer console sends a key with every server create: one per submission, reused while the form is unchanged
 and replaced when the form changes or a create succeeds. On a `409` with `Retry-After` it goes to Servers and says the
 server is still being created.
+
+### Create a private image from a server (Proxmox)
+
+`POST /api/v1/project/{id}/cloud` with `{"type":"IMAGE","data":{"name":"golden","serverId":"101"}}` checks the
+server and reserves disk quota, then answers `202 Accepted` with the private image row. Use an `Idempotency-Key` to
+recover the same row if the connection drops. An import with `data.url` still returns the completed image (`200`).
+
+Poll `GET /api/v1/project/{id}/cloud/{resourceId}` using the returned `id`. While `data.image.status` is `pending`,
+`data.jobId` identifies the build and `externalId` is not a template ID. Use `externalId` as `imageId` only when
+`data.image.status` is `active`. A failed request after admission shows `error` and `data.image.fault.message`;
+the failed row can be deleted. A build whose ownership cannot be verified stays pending for operator review.
 
 ### A server create answers `202` (Proxmox)
 

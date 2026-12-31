@@ -22,7 +22,7 @@ var bytesPerGiB = decimal.NewFromInt(1 << 30)
 
 func (p *ImageProvider) GetBillingInformation(_ context.Context, _ billingapi.BillingContext, cr *cloud.CloudResource) ([]*billingapi.BillingResource, error) {
 	img, ok := mapAt(cr.Data, "image")
-	if !ok {
+	if !ok || cr.PendingCreate() {
 		return []*billingapi.BillingResource{}, nil
 	}
 	values := map[string]any{"display_name": str(img["name"]), "status": str(img["status"])}

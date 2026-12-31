@@ -1874,8 +1874,10 @@ of a template, which count their IDs from 9200. An import goes on with the next 
 - **First it is proven that nothing of the failed try is under the ID**: Proxmox says that the ID is free, or the VM there has
   another name. It asks for 30 seconds, because another create can have the ID for a moment. While that is not proven, nothing is made
   under another ID: the create ends in `ERROR`, and the log says so (below).
-- An image of a server is made only of the server it was asked for: right before each clone the portal looks whether it is still
-  the same VM, and answers 409 when it is not.
+- A [private image from a server](api.md#create-a-private-image-from-a-server-proxmox) is queued after admission. Before
+  every clone the worker checks the server's pool, node, identity, media and disk eligibility again. A changed source
+  fails the build without cloning its replacement. The [image job](durable-jobs.md#private-images-from-servers) keeps
+  the same pending row and disk reservation across worker restarts.
 
 **What it does not cover**: the machines that Cluster API makes, which are the platform's own and the nodes of customers'
 clusters. Up to build `-pc.3` its Proxmox provider gives the machine up; from `-pc.4` on it goes past the volume by itself

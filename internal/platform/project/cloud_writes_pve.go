@@ -1344,6 +1344,9 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		}
 		return h.pveDeleteServerResource(ctx, es, proj, cr, deleteVolumes, false, nil)
 	case cloud.TypeImage:
+		if cr.PendingCreate() {
+			return pendingServerErr(cr, true)
+		}
 		// A project template is a qemu template VM in the pool — same destroy path.
 		if h.pveFor == nil {
 			return fmt.Errorf("proxmox service not configured")
@@ -1469,6 +1472,13 @@ func (h *Handler) bindServer(ctx context.Context, proj *Project, serverExtID str
 // pendingServerErr refuses a write on the row of a server whose create has not made it (cloud_server_job_pve.go): no
 // VM is there yet. The row of a failed create may be deleted, which removes only the row (nil).
 func pendingServerErr(cr *cloud.CloudResource, deleting bool) *httpx.HTTPError {
+	if cr.Type == cloud.TypeImage {
+		img, _ := cr.Data["image"].(map[string]any)
+		if deleting && img["status"] == "error" {
+			return nil
+		}
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, "The image is not ready")
+	}
 	switch {
 	case !serverCreateFailedRow(cr):
 		return errServerBuilding // the answer of a VM still under its build name, with its Retry-After
@@ -3236,15 +3246,12 @@ func (h *Handler) pveCreateImage(w http.ResponseWriter, r *http.Request, u *user
 		h.fail(w, herr)
 		return
 	}
-	if h.mediaRepo != nil {
-		work, release, err := h.admitRebuild(ctx, proj.ID, es.ID, serverExt)
-		if err != nil {
-			h.fail(w, err)
-			return
-		}
-		defer release()
-		ctx = work
+	ctx, release, err := h.admitRebuild(ctx, proj.ID, es.ID, serverExt)
+	if err != nil {
+		h.fail(w, err)
+		return
 	}
+	defer release()
 	ps, ok := h.pveService(w, es)
 	if !ok {
 		return
@@ -3265,21 +3272,24 @@ func (h *Handler) pveCreateImage(w http.ResponseWriter, r *http.Request, u *user
 			d.Slot, d.Storage)))
 		return
 	}
-	if herr := h.enforcePVEQuota(ctx, proj, es, pveQuotaDemand{DiskGb: gibUp(vm.MaxDisk)}); herr != nil {
-		h.fail(w, herr)
+	st, err := pve.PlanImage(vm, cfg, name)
+	if err != nil {
+		h.fail(w, pveVolumeErr(err))
 		return
 	}
-	started := time.Now().UTC()
-	markCreateDispatch(ctx, es.ID, cloud.TypeImage, "")
-	vmid, cerr := ps.CreateImage(ctx, proj.ID, serverExt, name)
-	if cerr != nil {
-		// Also what the answer does not say: a VM the image was built from that could not be removed (pve.VMLeftError).
-		slog.Warn("pve image create", "project", proj.ID, "server", serverExt, "err", cerr)
-		h.fail(w, pveVolumeErr(cerr))
+	saved, err := h.queueImage(ctx, u, proj, es, st)
+	if err != nil {
+		h.fail(w, err)
 		return
 	}
-	// The source VM's disks are what a clone of the image starts from.
-	h.pveSaveImageRow(w, r, u, proj, es, name, vmid, vm.MaxDisk, started)
+	httpx.Raw(w, http.StatusAccepted, httpx.Response[cloud.CloudResource]{Data: saved})
+}
+
+func privateImageData(name, id string, sizeBytes int64) map[string]any {
+	return map[string]any{"image": map[string]any{
+		"id": id, "name": name, "status": "active", "visibility": "private",
+		"size": sizeBytes, "min_disk": gibUp(sizeBytes),
+	}}
 }
 
 // pveSaveImageRow writes the IMAGE row of a new template and answers with it. The sampler would find it within a minute.
@@ -3289,10 +3299,7 @@ func (h *Handler) pveSaveImageRow(w http.ResponseWriter, r *http.Request, u *use
 	cr := &cloud.CloudResource{
 		ServiceID: es.ID, Region: h.pveRegion(proj, es), ProjectID: proj.ID,
 		Type: cloud.TypeImage, ExternalID: strconv.Itoa(vmid),
-		Data: map[string]any{"image": map[string]any{
-			"id": strconv.Itoa(vmid), "name": name, "status": "active", "visibility": "private",
-			"size": sizeBytes, "min_disk": (sizeBytes + 1<<30 - 1) >> 30,
-		}},
+		Data:      privateImageData(name, strconv.Itoa(vmid), sizeBytes),
 		CreatedAt: &now, UpdatedAt: &now,
 		Info: &cloud.Info{CreatedAt: &now, UpdatedAt: &now},
 	}

@@ -9355,7 +9355,7 @@
   },
   "/api/v1/project/{id}/cloud": {
    "post": {
-    "description": "For SERVER, a location offering serverImport accepts data.import instead of imageId: disks (1 to 16 items, each with format qcow2 or vmdk, url or uploadBytes, optional checksum), firmware (bios or uefi) and start (default true). Upload files to the returned server id in disk order. For DATABASE_CLUSTER create and restore, data.allowedCidrs takes only customer CIDRs. An empty list stays open; otherwise the location adds maintenance access separately. Platform fields are read-only (400). New empty PostgreSQL 18 clusters may opt into cluster-wide pg_stat_statements with data.queryStatistics: true if offered by the provider. The choice cannot be changed later; physical restores inherit it.",
+    "description": "For IMAGE on Proxmox, data.name and data.serverId queue a private template and return 202. Follow data.image.status from pending to active or error on the same resource. Imports with data.url remain synchronous. For SERVER, a location offering serverImport accepts data.import instead of imageId: disks (1 to 16 items, each with format qcow2 or vmdk, url or uploadBytes, optional checksum), firmware (bios or uefi) and start (default true). Upload files to the returned server id in disk order. For DATABASE_CLUSTER create and restore, data.allowedCidrs takes only customer CIDRs. An empty list stays open; otherwise the location adds maintenance access separately. Platform fields are read-only (400). New empty PostgreSQL 18 clusters may opt into cluster-wide pg_stat_statements with data.queryStatistics: true if offered by the provider. The choice cannot be changed later; physical restores inherit it.",
     "operationId": "postProjectByIdCloud",
     "requestBody": {
      "required": true,
@@ -9411,9 +9411,9 @@
        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/CloudResourceResponse"}}}
       },
       "202": {
-       "description": "Contains the resource row: a queued Proxmox server build/import or tenant load balancer build, or a registered database or Kubernetes cluster whose creation is not yet confirmed. Read the row by its id to follow progress; acceptance does not mean the resource is ready. A Proxmox load balancer build refusal appears in data.loadbalancer.statusMessage. Keep an unconfirmed cluster for operator reconciliation; do not repeat the create.",
+       "description": "Contains the resource row: a queued Proxmox server build/import, image from a server or tenant load balancer build, or a registered database or Kubernetes cluster whose creation is not yet confirmed. Read the row by its id to follow progress; acceptance does not mean the resource is ready. A Proxmox load balancer build refusal appears in data.loadbalancer.statusMessage. Keep an unconfirmed cluster for operator reconciliation; do not repeat the create.",
        "headers": {"X-Proxcloud-Api-Level": {"$ref":"#/components/headers/ApiLevel"}, "Idempotency-Replayed": {"schema":{"type":"string", "const":"true"}}},
-       "content": {"application/json":{"schema":{"allOf":[{"$ref":"#/components/schemas/CloudResourceResponse"}, {"properties":{"data":{"required":["id", "type"], "properties":{"type":{"enum":["SERVER", "LOAD_BALANCER", "DATABASE_CLUSTER", "KUBERNETES_CLUSTER"]}}}}}]}}}
+       "content": {"application/json":{"schema":{"allOf":[{"$ref":"#/components/schemas/CloudResourceResponse"}, {"properties":{"data":{"required":["id", "type"], "properties":{"type":{"enum":["SERVER", "IMAGE", "LOAD_BALANCER", "DATABASE_CLUSTER", "KUBERNETES_CLUSTER"]}}}}}]}}}
       },
       "400": {"$ref": "#/components/responses/Error"},
       "401": {

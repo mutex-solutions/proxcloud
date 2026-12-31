@@ -142,6 +142,29 @@ attempt) is ended by the runner's dead-job pass, once a lease: `Store.ClaimDead`
 row in `ERROR`, the reservation, record and `Idempotency-Key` released, last result
 `cleaned_up`. Never replayed (`409`): the tenant creates the server again.
 
+#### Private images from servers
+
+`pve.image.create/v1` runs on the server worker. Admission saves a `pveImageBuild` record, the pending image,
+its disk reservation, job and optional create key in one transaction. The worker records each intended write and
+returned task ID under its lease. It checks the pool, unique `pc-img-build-job-` name and clone UUID, removes
+the inherited identity and seed, verifies the cloud-init drive and converts the clone before renaming it.
+A replacement worker resumes from live state, including a completed rename. Publication, release of the reservation,
+the outcome audit and job acknowledgement commit together. Only the active image is billed.
+
+A rejected clone leaves no target. The worker retries a lock refusal for up to an hour from admission. Other
+conclusive refusals fail the image immediately and release its disk reservation.
+
+For a persistent `image_pending`, find `pve image create` in the worker log by job ID. It gives the project,
+provider, source, target VMID, step and reason. Check provider access and the task in Proxmox. If a clone is
+unrecoverable, first verify its pool, unique build name and UUID against `pveImageBuild` and confirm no task
+is running. Remove only that verified unfinished clone, not unreferenced disks. Once the VMID is confirmed
+free, or held by another guest (a container, or a VM with another name and, when the journal has the clone's
+UUID, another UUID), the worker marks the image `error` and releases its reservation. It does not touch that
+guest, and keeps waiting while the provider's token cannot read it. Never remove a guest or clear a hold
+based on VMID or age alone.
+
+#### Server rebuilds
+
 `pve.server.rebuild/v1` uses the server worker with a separate rebuild journal. The action atomically queues
 its job and records the source image and target VM identity. Before each Proxmox mutation, the worker checkpoints
 its intent under the current job lease, then records the returned task ID when present. Replacement workers

@@ -179,20 +179,7 @@ func (h *Handler) reservePVEServer(ctx context.Context, proj *Project, es *exter
 	})
 }
 
-// holdPVEQuota runs check and records d as held, in one step per project (reservePVEServer).
-func (h *Handler) holdPVEQuota(ctx context.Context, proj *Project, es *externalservice.ExternalService, d pveQuotaDemand, gpuModel string, gpuCount int, holder string, check func(context.Context) *httpx.HTTPError) (id string, release func(), herr *httpx.HTTPError) {
-	if h.pveReservations == nil {
-		return "", func() {}, check(ctx)
-	}
-	now := time.Now().UTC()
-	res := PVEReservation{
-		ID: pgdoc.NewID(), ServiceID: es.ID, ProjectID: proj.ID,
-		VCPUs: d.VCPUs, RAMMb: d.RAMMb, DiskGb: d.DiskGb, Servers: d.Servers,
-		Holder: holder, CreatedAt: now, ExpiresAt: now.Add(pveReservationTTL()),
-	}
-	if gpuCount > 0 {
-		res.GPUModel, res.GPUCount = cloud.NormalizeGPUAlias(gpuModel), gpuCount
-	}
+func (h *Handler) preparePVEQuota(ctx context.Context, proj *Project, es *externalservice.ExternalService) {
 	// The tables have to exist before the transaction: a statement that meets a missing one aborts it, where the
 	// same statement outside a transaction creates it: the reservations, the providers with autoscaled clusters, and one read of the rows and of the volumes. Until that has
 	// worked once in this process, every create tries it: one that failed (the database away for a moment, a create
@@ -214,6 +201,23 @@ func (h *Handler) holdPVEQuota(ctx context.Context, proj *Project, es *externals
 			h.pveReservations.ready.Store(true)
 		}
 	}
+}
+
+// holdPVEQuota runs check and records d as held, in one step per project (reservePVEServer).
+func (h *Handler) holdPVEQuota(ctx context.Context, proj *Project, es *externalservice.ExternalService, d pveQuotaDemand, gpuModel string, gpuCount int, holder string, check func(context.Context) *httpx.HTTPError) (id string, release func(), herr *httpx.HTTPError) {
+	if h.pveReservations == nil {
+		return "", func() {}, check(ctx)
+	}
+	now := time.Now().UTC()
+	res := PVEReservation{
+		ID: pgdoc.NewID(), ServiceID: es.ID, ProjectID: proj.ID,
+		VCPUs: d.VCPUs, RAMMb: d.RAMMb, DiskGb: d.DiskGb, Servers: d.Servers,
+		Holder: holder, CreatedAt: now, ExpiresAt: now.Add(pveReservationTTL()),
+	}
+	if gpuCount > 0 {
+		res.GPUModel, res.GPUCount = cloud.NormalizeGPUAlias(gpuModel), gpuCount
+	}
+	h.preparePVEQuota(ctx, proj, es)
 	db := h.pveReservations.col.DB()
 	err := db.WithTx(ctx, func(tc context.Context) error {
 		if err := db.LockXact(tc, pveQuotaLock(es.ID, proj.ID)); err != nil {

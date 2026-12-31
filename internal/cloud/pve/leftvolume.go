@@ -97,7 +97,7 @@ func (c *Client) PassOver(ctx context.Context, node string, src int, o CloneOpts
 		return fmt.Errorf("pve: volume %s was there before VM %d, and that this VM is gone is not proven (%w): %w", volume, o.NewID, verr, err)
 	}
 	storage := o.Storage
-	if storage == "" { // the drive goes where the source has its own, or beside the boot disk (dropSeedFromClone)
+	if storage == "" { // the drive goes where the source has its own, or beside the boot disk (cleanImage)
 		if cfg, err := c.GetVMConfig(ctx, node, src); err == nil {
 			drive := cfg.Str(cloudInitSlot(cfg))
 			if !strings.Contains(drive, "cloudinit") {
@@ -118,25 +118,9 @@ func (c *Client) PassOver(ctx context.Context, node string, src int, o CloneOpts
 // pool only when the clone ends.
 func (c *Client) vacated(ctx context.Context, vmid int, name string) error {
 	for end := time.Now().Add(LeftVolumeWait); ; {
-		free, err := c.VMIDFree(ctx, vmid)
-		if err == nil && free {
+		free, other, err := c.cloneVacancy(ctx, vmid, name, "")
+		if free || other {
 			return nil
-		}
-		var rows []ClusterResource
-		if err == nil {
-			rows, err = c.ClusterResources(ctx, "vm")
-		}
-		for _, r := range rows {
-			if r.VMID != vmid {
-				continue
-			}
-			if r.Type != "qemu" {
-				return nil
-			}
-			// The node's answer: the list shows a VM's name seconds late.
-			if cfg, err := c.GetVMConfig(ctx, r.Node, vmid); err == nil && cfg.Str("name") != "" && cfg.Str("name") != name {
-				return nil
-			}
 		}
 		if err == nil {
 			err = errors.New("a VM has the number and is not known to be another's")
@@ -145,6 +129,35 @@ func (c *Client) vacated(ctx context.Context, vmid int, name string) error {
 			return err
 		}
 	}
+}
+
+// cloneVacancy distinguishes a free ID from one proved to belong to another
+// guest. The cluster list can hide a VM or lag its name; read the current name
+// from the node, not a pending rename. A known uuid must differ as well: a VM
+// that was only renamed is still ours. Neither proof means the clone may exist.
+func (c *Client) cloneVacancy(ctx context.Context, vmid int, name, uuid string) (free, other bool, err error) {
+	if free, err = c.VMIDFree(ctx, vmid); err != nil || free {
+		return free, false, err
+	}
+	rows, err := c.ClusterResources(ctx, "vm")
+	if err != nil {
+		return false, false, err
+	}
+	for _, r := range rows {
+		if r.VMID != vmid || r.NodeDown {
+			continue
+		}
+		switch r.Type {
+		case "lxc":
+			return false, true, nil
+		case "qemu":
+			cfg, err := c.GetVMConfigCurrent(ctx, r.Node, vmid)
+			live, _ := cfg["name"].(string)
+			id := vmConfigUUID(cfg)
+			return false, err == nil && live != "" && live != name && (uuid == "" || id != "" && id != uuid), err
+		}
+	}
+	return false, false, nil
 }
 
 // PastLeftVolumes runs try, which makes a VM under a number of its own choice (NextID, FreeVMID) and answers what it

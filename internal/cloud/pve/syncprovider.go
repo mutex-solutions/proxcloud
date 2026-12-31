@@ -31,7 +31,7 @@ const vanishGrace = 2 * time.Minute
 // bill a phantom hour, disk included. Nor is a row PVE knows nothing about (rowUnread).
 func splitVMs(rows []ClusterResource, pool string) (vms, templates []ClusterResource) {
 	for _, r := range rows {
-		if r.Type != "qemu" || r.Pool != pool || rowUnread(r) {
+		if r.Type != "qemu" || r.Pool != pool || rowUnread(r) || strings.HasPrefix(r.Name, imageJobPrefix) {
 			continue
 		}
 		if r.Template == 1 {
@@ -647,6 +647,10 @@ func (p *ImageSyncProvider) Superseded(cached, fresh *cloud.CloudResource) bool 
 
 // KeepUnread: PVE does not even say a dead node's row is a template; the image is still there.
 func (p *ImageSyncProvider) KeepUnread(cached *cloud.CloudResource) (keep, changed bool) {
+	if cached.PendingCreate() {
+		// Only the job can retire an ambiguous clone and its quota hold.
+		return cached.Data["jobId"] != nil || cached.UpdatedAt != nil && nowUTC().Sub(*cached.UpdatedAt) < PendingRowKeep, false
+	}
 	id, err := strconv.Atoi(cached.ExternalID)
 	if err != nil {
 		return false, false

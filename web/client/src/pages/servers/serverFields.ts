@@ -161,6 +161,6 @@ export function pricesPending(prices: ReturnType<typeof usePricePreview>, ids: s
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function projectImages(rows: CloudResource[] | undefined): Array<Record<string, any>> {
   return (rows ?? [])
-    .filter((r) => r.externalId)
+    .filter((r) => r.externalId && !["pending", "error"].includes(r.data?.image?.status))
     .map((r) => ({ ...(r.data?.image as Record<string, unknown>), id: r.externalId }))
 }

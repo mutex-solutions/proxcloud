@@ -45,6 +45,7 @@
     }
   },
   "kamaji.release/v1": {"payload": {"serviceId": "provider-1", "projectId": "project-1", "clusterId": "cluster-1"}},
+  "pve.image.create/v1": {"payload": {"buildId": "image-1"}},
   "pve.server.create/v1": {"payload": {"buildId": "build-1"}},
   "pve.server.rebuild/v1": {"payload": {"rowId": "row-1"}},
   "pve.server.power/v1": {

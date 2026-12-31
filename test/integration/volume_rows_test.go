@@ -170,6 +170,8 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 		case path == "/cluster/nextid":
 			data("200")
 		case r.Method == http.MethodPost && len(parts) == 5 && parts[4] == "template":
+			id, _ := strconv.Atoi(parts[3])
+			f.vms[id]["template"] = "1"
 			data(upid)
 		case r.Method == http.MethodGet && path == "/nodes/pve1/qemu/9000/config":
 			template := 1
@@ -208,6 +210,9 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 					continue
 				}
 				f.vms[id][k] = v[0]
+				if strings.HasSuffix(v[0], ":cloudinit") {
+					f.vms[id][k] += ",media=cdrom"
+				}
 				// "<storage>:<GiB>" asks for a new disk: PVE allocates it under the VM's next free disk name.
 				if storage, gib, _ := strings.Cut(v[0], ":"); gib != "" && strings.Trim(gib, "0123456789") == "" {
 					f.vms[id][k] = f.freeDisk(storage, id) + ",size=" + gib + "G"

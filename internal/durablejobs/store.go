@@ -52,6 +52,8 @@ const (
 	ServerRebuild = "pve.server.rebuild/v1"
 	// LoadBalancerCreate builds a tenant load balancer (single or paired) with the server job runner.
 	LoadBalancerCreate = "pve.lb.create/v1"
+	// ImageCreate journals one full clone into a private template on the server worker.
+	ImageCreate = "pve.image.create/v1"
 	// Migration copies import volumes to a stopped VM in the staging pool.
 	Migration = "pve.migration/v1"
 	// Older migration workers cannot handle links, uploads or automatic handover.
@@ -130,7 +132,7 @@ func known(kind string) bool { return kind == Billing || kind == Selftest || Ext
 // Worker refuses to register them.
 func External(kind string) bool {
 	return kind == TemplateUpdateVM || kind == ProviderAttach || kind == TemplateUpdateSmoke || kind == TemplateUpdateSandbox || kind == TemplateUpdateNvidia ||
-		kind == PlatformRun || kind == KamajiRelease || kind == ServerCreate || kind == LoadBalancerCreate || kind == ServerRebuild || kind == Migration || kind == ServerImport || kind == ServerPower || kind == ImageRebuild || kind == CertificateIssue
+		kind == PlatformRun || kind == KamajiRelease || kind == ServerCreate || kind == LoadBalancerCreate || kind == ServerRebuild || kind == ImageCreate || kind == Migration || kind == ServerImport || kind == ServerPower || kind == ImageRebuild || kind == CertificateIssue
 }
 
 // ClaimDeadKinds are the kinds ClaimDead re-acquires for a cleanup: the template update runner's
@@ -139,7 +141,7 @@ func External(kind string) bool {
 // pass removes what was not published) and the server
 // create runner's (its dead-job pass fails the create and releases what it held). A rebuild
 // reclaims an expired last attempt so a detached disk is not abandoned. A dead bulk attach (ProviderAttach) is deliberately not one: it has no cleanup pass.
-var ClaimDeadKinds = []string{TemplateUpdateVM, TemplateUpdateSmoke, TemplateUpdateSandbox, TemplateUpdateNvidia, ServerCreate, ServerRebuild, LoadBalancerCreate}
+var ClaimDeadKinds = []string{TemplateUpdateVM, TemplateUpdateSmoke, TemplateUpdateSandbox, TemplateUpdateNvidia, ServerCreate, ServerRebuild, LoadBalancerCreate, ImageCreate}
 
 // Checkpoint commits fn (DB-only writes: a step receipt) only while j's acquisition still owns an
 // unexpired lease, exactly like Complete but without acknowledging the job. A runner calls it

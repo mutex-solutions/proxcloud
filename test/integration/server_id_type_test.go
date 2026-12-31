@@ -4,14 +4,11 @@ package integration
 
 import (
 	"context"
-	"fmt"
 	"net/http"
-	"slices"
 	"testing"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
-	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
 // A request names a server by a string: the id of its row, or its VM number written as one ("102"). A serverId of
@@ -165,40 +162,19 @@ func TestServerIDMustBeAString(t *testing.T) {
 	})
 
 	t.Run("image create", func(t *testing.T) {
-		// newImageSite has the servers 101 and 102, and what the clone of a server into an image reads: the next free
-		// VM number, 200, and the clone's config.
-		newImageSite := func(t *testing.T) (f *consolePVE, images func() int, ids map[string]string, create func(data string) (int, any)) {
-			t.Helper()
-			f = &consolePVE{routes: map[string]func(http.ResponseWriter, *http.Request){
-				"GET /cluster/nextid": func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"data":"200"}`) },
-				"GET /nodes/pve1/qemu/200/config": func(w http.ResponseWriter, _ *http.Request) {
-					fmt.Fprint(w, `{"data":{"name":"pc-img-build-img1","scsi0":"z:vm-200-disk-0,size=8G"}}`)
-				},
-			}}
-			repo, ids, call := consoleSite(t, f, pgdoc.M{})
-			images = func() int {
-				t.Helper()
-				rows, err := repo.FindByServiceProjectAndType(ctx, "svc", "p1", cloud.TypeImage)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return len(rows)
-			}
-			return f, images, ids, func(data string) (int, any) {
-				t.Helper()
-				code, answer := call("/cloud", `{"type":"IMAGE","data":`+data+`}`)
-				return code, answer["message"]
-			}
+		create := func(s *clusterSite, data string) (int, string) {
+			return s.post("/cloud", `{"type":"IMAGE","data":`+data+`}`, "")
 		}
 		for _, tt := range notStrings {
 			t.Run(tt.name, func(t *testing.T) {
-				f, images, _, create := newImageSite(t)
-				if code, msg := create(`{"name":"img1","serverId":` + tt.json + `}`); code != http.StatusBadRequest || msg != "serverId must be a string" {
-					t.Fatalf("answer = %d %v, want 400 %q", code, msg, "serverId must be a string")
+				s := newClusterSite(t, "svc")
+				if code, body := create(s, `{"name":"img1","serverId":`+tt.json+`}`); code != http.StatusBadRequest || body != refused {
+					t.Fatalf("answer = %d %s, want 400 %s", code, body, refused)
 				}
-				if n := images(); n != 0 || len(f.writes) != 0 {
-					t.Fatalf("%d images and the writes %v to Proxmox, want neither", n, f.writes)
+				if rows, err := s.repo.FindByServiceProjectAndType(ctx, "svc", "p1", cloud.TypeImage); err != nil || len(rows) != 0 {
+					t.Fatalf("images: %+v %v, want none", rows, err)
 				}
+				s.wrote(t)
 			})
 		}
 		// No server named: the field is missing, as the answer says.
@@ -206,21 +182,18 @@ func TestServerIDMustBeAString(t *testing.T) {
 			{"no serverId", `{"name":"img1"}`}, {"an empty serverId", `{"name":"img1","serverId":""}`},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
-				_, _, _, create := newImageSite(t)
-				if code, msg := create(tt.data); code != http.StatusBadRequest || msg != "name and serverId are required" {
-					t.Fatalf("answer = %d %v, want 400 %q", code, msg, "name and serverId are required")
+				s := newClusterSite(t, "svc")
+				if code, body := create(s, tt.data); code != http.StatusBadRequest || body != `{"errors":{"code":400,"message":"name and serverId are required"}}` {
+					t.Fatalf("answer = %d %s, want 400 and a missing serverId", code, body)
 				}
 			})
 		}
 		for _, tt := range byString {
 			t.Run(tt.name, func(t *testing.T) {
-				f, images, ids, create := newImageSite(t)
-				if code, msg := create(`{"name":"img1","serverId":"` + tt.serverID(ids) + `"}`); code != http.StatusOK {
-					t.Fatalf("answer = %d %v, want 200 (writes %v)", code, msg, f.writes)
-				}
-				if n := images(); n != 1 || !slices.Contains(f.writes, "POST /nodes/pve1/qemu/102/clone") {
-					t.Fatalf("%d images after the writes %v, want 1 and a clone of server 102", n, f.writes)
-				}
+				s := newClusterSite(t, "svc")
+				id := tt.serverID(map[string]string{"102": s.id(t, "svc", "102")})
+				code, answer := create(s, `{"name":"img1","serverId":"`+id+`"}`)
+				s.checkWrite(t, code, answer, "svc", "102", true)
 			})
 		}
 	})

@@ -117,7 +117,7 @@ type serverJobPayload struct {
 // record table is created here: the request writes it inside a transaction.
 func (h *Handler) SetServerJobs(ctx context.Context, jobs *durablejobs.Store, db *pgdoc.DB) error {
 	if jobs == nil {
-		h.serverJobs, h.serverBuilds, h.serverRebuilds, h.lbBuilds, h.migrations = nil, nil, nil, nil, nil
+		h.serverJobs, h.serverBuilds, h.imageBuilds, h.serverRebuilds, h.lbBuilds, h.migrations = nil, nil, nil, nil, nil, nil
 		return nil
 	}
 	builds := db.C("pveServerBuild")
@@ -134,6 +134,10 @@ func (h *Handler) SetServerJobs(ctx context.Context, jobs *durablejobs.Store, db
 		if err := db.C("auditEvent").Ensure(ctx); err != nil {
 			return err
 		}
+	}
+	h.imageBuilds = db.C("pveImageBuild")
+	if err := h.imageBuilds.Ensure(ctx); err != nil {
+		return err
 	}
 	h.serverRebuilds = db.C("pveServerRebuild")
 	if err := h.serverRebuilds.Ensure(ctx); err != nil {
@@ -442,12 +446,13 @@ func (r *ServerJobRunner) Run(ctx context.Context) {
 	workers.Wait()
 }
 
-// RunOnce claims and runs at most one server or tenant load balancer create.
+// RunOnce claims at most one create of a server, a tenant load balancer or an image and runs it; did reports whether one
+// was claimed.
 func (r *ServerJobRunner) RunOnce(ctx context.Context) (did bool, err error) {
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
-	j, err := r.Jobs.ClaimKinds(ctx, r.Lease, []string{durablejobs.ServerCreate, durablejobs.LoadBalancerCreate})
+	j, err := r.Jobs.ClaimKinds(ctx, r.Lease, []string{durablejobs.ServerCreate, durablejobs.LoadBalancerCreate, durablejobs.ImageCreate})
 	if err != nil || j == nil {
 		return false, err
 	}
@@ -455,6 +460,9 @@ func (r *ServerJobRunner) RunOnce(ctx context.Context) (did bool, err error) {
 	return true, durablejobs.WithLease(ctx, r.Lease, renew, func(work context.Context) error {
 		if j.Kind == durablejobs.LoadBalancerCreate {
 			return r.Handler.runLBCreate(work, r.Jobs, j)
+		}
+		if j.Kind == durablejobs.ImageCreate {
+			return r.Handler.runImageJob(work, j)
 		}
 		return r.Handler.runServerJob(work, r.Jobs, j)
 	})
@@ -472,8 +480,9 @@ func (r *ServerJobRunner) CleanupDead(ctx context.Context) (did bool, err error)
 		return false, nil
 	}
 	var id string
-	err = h.serverBuilds.DB().Pool.QueryRow(ctx, `SELECT j.id::text FROM durable_job j JOIN "pveServerBuild" b ON b.doc->>'jobId'=j.id::text
-	 WHERE j.kind=$1 AND j.state='dead' AND j.last_error IS DISTINCT FROM 'cleaned_up' ORDER BY j.finished_at LIMIT 1`, durablejobs.ServerCreate).Scan(&id)
+	err = h.serverBuilds.DB().Pool.QueryRow(ctx, `SELECT j.id::text FROM durable_job j WHERE j.state='dead' AND (
+	 (j.kind=$1 AND j.last_error IS DISTINCT FROM 'cleaned_up' AND EXISTS (SELECT 1 FROM "pveServerBuild" b WHERE b.doc->>'jobId'=j.id::text))
+	 OR (j.kind=$2 AND j.last_error='lease_expired')) ORDER BY j.finished_at LIMIT 1`, durablejobs.ServerCreate, durablejobs.ImageCreate).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return r.cleanupDeadLBCreate(ctx)
 	}
@@ -483,6 +492,10 @@ func (r *ServerJobRunner) CleanupDead(ctx context.Context) (did bool, err error)
 	j, err := r.Jobs.ClaimDead(ctx, id, r.Lease)
 	if err != nil || j == nil {
 		return false, err
+	}
+	if j.Kind == durablejobs.ImageCreate {
+		// No cleanup by VMID. Return the journal to the normal leased worker.
+		return true, r.Jobs.Defer(ctx, j, 0, "image_pending")
 	}
 	var p serverJobPayload
 	var b pveServerBuild

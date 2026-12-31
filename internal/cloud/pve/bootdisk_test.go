@@ -113,12 +113,14 @@ func TestBootDiskOfEveryCaller(t *testing.T) {
 			}
 		})
 		t.Run(tt.name+"/seed drive of a project image", func(t *testing.T) {
-			s, writes := cluster(t)
-			if err := s.dropSeedFromClone(ctx, "pve1", 101); err != nil {
+			var live VMConfig
+			if err := json.Unmarshal(raw, &live); err != nil {
 				t.Fatal(err)
 			}
-			if w := writes["config"]; len(w) != 1 || w[0].Get("ide2") != "local-zfs:cloudinit" {
-				t.Fatalf("writes %v, want the drive on the boot disk's storage", w)
+			delete(live, "tags")
+			step, params, _, err := new(ImageCreateState).cleanImage(live)
+			if err != nil || step != "drive" || params["ide2"] != "local-zfs:cloudinit" {
+				t.Fatalf("%s %v %v, want the drive on the boot disk's storage", step, params, err)
 			}
 		})
 	}
@@ -179,19 +181,18 @@ func TestFreeSeedSlot(t *testing.T) {
 		}
 	}
 
-	writes := map[string][]url.Values{}
-	s := volCluster(t, `{"boot":"order=ide2","ide2":"local-zfs:vm-101-disk-0,size=10G"}`, writes)
-	if err := s.dropSeedFromClone(context.Background(), "pve1", 101); err != nil {
-		t.Fatal(err)
+	st := new(ImageCreateState)
+	_, params, _, err := st.cleanImage(VMConfig{"boot": "order=ide2", "ide2": disk})
+	if err != nil || len(params) != 1 || params["ide0"] != "local-zfs:cloudinit" {
+		t.Errorf("an image that boots from ide2: %v %v, want the drive on ide0", params, err)
 	}
-	if w := writes["config"]; len(w) != 1 || w[0].Has("ide2") || w[0].Get("ide0") != "local-zfs:cloudinit" {
-		t.Errorf("an image that boots from ide2: writes %v, want the drive on ide0", w)
+	full["smbios1"] = "uuid=u-web"
+	if _, err := PlanImage(&ClusterResource{VMID: 101}, full, "golden"); !errors.Is(err, errNoSeedSlot) {
+		t.Fatalf("admitted an image with no room for its seed drive: %v", err)
 	}
-	raw, _ := json.Marshal(full)
-	writes = map[string][]url.Values{}
 	var ce *ConflictError
-	if err := volCluster(t, string(raw), writes).dropSeedFromClone(context.Background(), "pve1", 101); !errors.As(err, &ce) || len(writes) != 0 {
-		t.Errorf("no room: err = %v, writes = %v; want ConflictError and no write", err, writes)
+	if _, params, del, err := st.cleanImage(full); !errors.As(err, &ce) || len(params)+len(del) != 0 {
+		t.Errorf("no room: err = %v, writes = %v %v; want ConflictError and no write", err, params, del)
 	}
 }
 
@@ -208,24 +209,22 @@ func TestDropSeedFromClonePreservesNativeTemplateCD(t *testing.T) {
 		{"inherited legacy seed CD on dotted store", "ide0", "nas.iso:iso/pcseed-9300-a1b2c3.iso,media=cdrom", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := json.Marshal(VMConfig{"boot": "order=scsi0", "scsi0": bootDisk, tt.slot: tt.drive})
-			if err != nil {
-				t.Fatal(err)
-			}
-			writes := map[string][]url.Values{}
-			if err := volCluster(t, string(cfg), writes).dropSeedFromClone(t.Context(), "pve1", 101); err != nil {
-				t.Fatal(err)
-			}
-			w := writes["config"]
+			cfg := VMConfig{"boot": "order=scsi0", "scsi0": bootDisk, tt.slot: tt.drive}
+			st := new(ImageCreateState)
+			step, params, del, err := st.cleanImage(cfg)
 			if !tt.wantReplace {
-				if len(writes) != 0 {
-					t.Fatalf("native template CD should be kept without a config write; got %v", writes)
+				if err != nil || step != "" || len(params)+len(del) != 0 {
+					t.Fatalf("native template CD should be kept: %s %v %v %v", step, params, del, err)
 				}
 				return
 			}
-			if len(writes) != 1 || len(w) != 2 || len(w[0]) != 1 || w[0].Get("delete") != tt.slot ||
-				len(w[1]) != 1 || w[1].Get(tt.slot) != "local-zfs:cloudinit" {
-				t.Fatalf("want only detach and native recreation on %s; got %v", tt.slot, writes)
+			if err != nil || step != "clean" || len(params) != 0 || len(del) != 1 || del[0] != tt.slot {
+				t.Fatalf("want only detach on %s: %s %v %v %v", tt.slot, step, params, del, err)
+			}
+			delete(cfg, tt.slot)
+			step, params, del, err = st.cleanImage(cfg)
+			if err != nil || step != "drive" || len(del) != 0 || len(params) != 1 || params[tt.slot] != "local-zfs:cloudinit" {
+				t.Fatalf("want native recreation on %s: %s %v %v %v", tt.slot, step, params, del, err)
 			}
 		})
 	}
