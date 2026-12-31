@@ -59,5 +59,16 @@ test("the customer's list is changed, and only that is sent", async ({ page }) =
   await apply.click()
   await expect(dialog).toHaveCount(0)
   await expect(page.getByText("192.0.2.0/24, 203.0.113.0/24")).toBeVisible()
-  expect(sent).toEqual([{ allowedCidrs: ["203.0.113.7/24"] }, { allowedCidrs: ["192.0.2.0/24", "203.0.113.0/24"] }])
+
+  await page.getByRole("button", { name: "Allowed API CIDRs" }).click()
+  await field.fill("")
+  await apply.click()
+  await expect(page.getByText("Allowed API CIDRs: no restriction")).toBeVisible()
+  expect(sent).toEqual([{ allowedCidrs: ["203.0.113.7/24"] }, { allowedCidrs: ["192.0.2.0/24", "203.0.113.0/24"] }, { allowedCidrs: [] }])
+
+  // Rotation revokes nothing, so the dialog must not promise that it does.
+  await page.getByRole("button", { name: "Rotate kubeconfig" }).click()
+  const rotate = page.getByRole("dialog", { name: "Rotate kubeconfig" })
+  await expect(rotate).toContainText("keep working until the certificate in them expires")
+  await expect(rotate).not.toContainText("stops working")
 })

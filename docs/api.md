@@ -1240,6 +1240,9 @@ At API level 4, a client with read access can compare these settings without a s
   list and answers `{"result": "UPDATING"}`. An empty list allows every source address, also where the provider has a
   default; a missing one, or an entry that is empty or not a CIDR, is `400`. It needs the same permission as the other changes of a cluster and touches no quota.
   Include the address the cluster's nodes connect from ([Kubernetes API access](managed-k8s.md#kubernetes-api-access)).
+- `{"action": "ROTATE_KUBECONFIG"}` on a cluster issues a new admin kubeconfig and answers `{"result": "ROTATING"}`. It revokes
+  nothing: files from before keep working until the certificate in them expires
+  ([Downloading the kubeconfig](managed-k8s.md#downloading-the-kubeconfig)).
 
 **Records of a DNS zone.** `GET /api/v1/project/{id}/cloud/{resourceId}/records` (from v0.18.0, the MCP tool
 `list_dns_records`) reads them from the DNS server: a list of `name`, `type`, `ttl` and `records`, each with `content`

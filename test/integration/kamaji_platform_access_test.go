@@ -70,8 +70,8 @@ func TestKubernetesPlatformCIDRs(t *testing.T) {
 		!strings.Contains(string(raw), `"loadBalancerSourceRanges":["192.0.2.10/32","192.0.2.20/32"]`) {
 		t.Fatalf("edit lost the customer's list or maintenance access: %s", raw)
 	}
-	// The customer's own edit: the maintenance address goes beside a list, and an open API has no list at all.
-	for cidrs, effective := range map[string][]any{`["198.51.100.0/24"]`: {"198.51.100.0/24", "192.0.2.20/32"}, `[]`: {}} {
+	// The customer's own edit: the maintenance address goes beside a list, and a cleared one opens the API explicitly.
+	for cidrs, effective := range map[string][]any{`["198.51.100.0/24"]`: {"198.51.100.0/24", "192.0.2.20/32"}, `[]`: {"0.0.0.0/0"}} {
 		code, body := r.call(http.MethodPost, "/project/p1/cloud/"+made.Data.ID+"/action", `{"action":"SET_ALLOWED_CIDRS","data":{"allowedCidrs":`+cidrs+`}}`)
 		app, _ := r.kube.GetApplication(t.Context(), "", made.Data.ExternalID)
 		network := accessNetwork(app)

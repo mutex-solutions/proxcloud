@@ -3,10 +3,13 @@ package kamaji
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestClusterPlatformAccessSync(t *testing.T) {
@@ -159,5 +162,82 @@ func TestClusterPlatformAccessChart(t *testing.T) {
 				t.Fatal("expected only the KamajiControlPlane service source ranges to change")
 			}
 		})
+	}
+}
+
+// applyKamajiControlPlane writes the source ranges of a KamajiControlPlane to its TenantControlPlane as the Cluster API provider for
+// Kamaji v0.22.0 does (controllers/kamajicontrolplane_controller_tcp.go): a list that is not sent leaves the old one in force.
+func applyKamajiControlPlane(kcp, tcp map[string]any) {
+	if ranges, _ := dig(kcp, "spec", "network", "loadBalancerConfig", apiSourceRanges).([]any); ranges != nil {
+		dig(tcp, "spec", "networkProfile").(map[string]any)[apiSourceRanges] = ranges
+	}
+}
+
+// A customer who clears the list opens the API, through the chart and the provider as they are.
+func TestClearedCIDRsReachTheControlPlane(t *testing.T) {
+	const portal = "192.0.2.20/32"
+	ctx, cfg, spec, api := t.Context(), testCfg(), testSpec(), newFakeAPI()
+	s := NewWithAPI(api, cfg, "svc-1")
+	s.AppLock = memLock()
+	spec.AllowedCIDRs, spec.PlatformCIDRs = []string{"192.0.2.10/32"}, []string{portal}
+	app := jsonCopy(BuildApplication(cfg, spec, "svc-1", "0.3.5", BuildValues(cfg, spec)))
+	api.apps[cfg.ArgoNamespace+"/"+spec.ID] = app
+	app["metadata"].(map[string]any)["uid"], app["metadata"].(map[string]any)["resourceVersion"] = "u", "7"
+	values := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
+	tcp := map[string]any{"spec": map[string]any{"networkProfile": map[string]any{}}}
+	api.tcps[NamespaceFor(spec.ProjectID)+"/"+ControlPlaneName(spec.ID)] = tcp
+	worker := netip.MustParseAddr("10.100.0.9")
+	check := func(step string, admitted bool, want ...any) {
+		t.Helper()
+		render := helmTemplateChart(t, "../../../deploy/charts/proxmox-kamaji-cluster", spec.ID, NamespaceFor(spec.ProjectID),
+			mustJSON(map[string]any{"kamajiControlPlane": values["kamajiControlPlane"], "metalWorker": values["metalWorker"]}))
+		found := false
+		for _, doc := range strings.Split(render, "\n---\n") {
+			var obj map[string]any
+			if err := yaml.Unmarshal([]byte(doc), &obj); err != nil {
+				t.Fatal(err)
+			}
+			if obj["kind"] == "KamajiControlPlane" {
+				applyKamajiControlPlane(obj, tcp)
+				found = true
+			}
+		}
+		if got := dig(tcp, "spec", "networkProfile", apiSourceRanges); !found || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: the control plane has %v, want %v", step, got, want)
+		}
+		if err := s.CheckWorkerAdmitted(ctx, spec.ProjectID, spec.ID, worker); (err == nil) != admitted {
+			t.Errorf("%s: worker admitted %v: %v", step, !admitted, err)
+		}
+	}
+	set := func(cidrs ...any) {
+		t.Helper()
+		if err := PatchAllowedCIDRs(values, []string{portal}, func([]any) ([]any, error) { return append([]any{}, cidrs...), nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("restricted", false, "192.0.2.10/32", portal)
+	set()
+	check("cleared", true, openRange)
+
+	// The answer keeps saying "no restriction", and a sync of the platform addresses has nothing to add or take away.
+	c := clusterData(app, nil, nil)["cluster"].(map[string]any)
+	if !reflect.DeepEqual(c["allowed_cidrs"], []any{}) || !reflect.DeepEqual(dig(c, "platform_access", "cidrs"), []string{}) {
+		t.Errorf("answer after clearing: %v, %v", c["allowed_cidrs"], c["platform_access"])
+	}
+	app["status"] = map[string]any{"sync": map[string]any{"status": "Synced", "comparedTo": jsonCopy(app["spec"])}}
+	if err := s.SyncPlatformAccess(ctx, []string{portal}); err != nil || api.patch != nil {
+		t.Errorf("sync of an open cluster: %v, patch %v", err, api.patch)
+	}
+
+	values["metalWorker"] = map[string]any{"intent": "r", "nodeName": "metal-1", "cidr": "10.100.0.9/32"}
+	check("cleared, with a physical worker", true, openRange, "10.100.0.9/32")
+	delete(values, "metalWorker")
+	set("198.51.100.0/24")
+	check("restricted again", false, "198.51.100.0/24", portal)
+
+	// A customer who writes the open range gets it back as written.
+	set(openRange)
+	if got := clientAllowedCIDRs(dig(values, "kamajiControlPlane", "network").(map[string]any)); !reflect.DeepEqual(got, []any{openRange}) {
+		t.Errorf("own open range: %v", got)
 	}
 }

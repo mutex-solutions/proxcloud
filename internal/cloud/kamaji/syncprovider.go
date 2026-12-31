@@ -219,7 +219,8 @@ func (s *Service) syncPlatformAccess(ctx context.Context, app map[string]any, id
 	source := dig(app, "spec", "source")
 	network, _ := dig(app, "spec", "source", "helm", "valuesObject", "kamajiControlPlane", "network").(map[string]any)
 	stored, _ := network[apiSourceRanges].([]any)
-	if len(stored) == 0 {
+	client := clientAllowedCIDRs(network)
+	if len(stored) == 0 || len(client) == 0 {
 		return nil // never restrict an open cluster or rewrite an unreadable list
 	}
 	cidrs, err := of(ctx, app, id)
@@ -227,7 +228,7 @@ func (s *Service) syncPlatformAccess(ctx context.Context, app map[string]any, id
 		return err
 	}
 	next := map[string]any{}
-	cloud.SetAllowedCIDRs(next, apiSourceRanges, cloud.ClientAllowedCIDRs(network, apiSourceRanges), cidrs)
+	cloud.SetAllowedCIDRs(next, apiSourceRanges, client, cidrs)
 	if reflect.DeepEqual(stored, next[apiSourceRanges]) {
 		return nil
 	}
@@ -320,7 +321,7 @@ func clusterData(app, tcp map[string]any, mds []map[string]any) map[string]any {
 	}
 	// The customer's list includes a provider default applied at creation, never a newer one.
 	network, _ := dig(values, "kamajiControlPlane", "network").(map[string]any)
-	cidrs := cloud.ClientAllowedCIDRs(network, apiSourceRanges)
+	cidrs := clientAllowedCIDRs(network)
 	if cidrs == nil {
 		cidrs = []any{}
 	}
