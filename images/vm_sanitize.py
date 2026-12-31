@@ -34,7 +34,8 @@ OS = {"ubuntu-2404": ("ubuntu", 24, 4, "ubuntu"),
       # The Ubuntu server cloud images with GNOME (images/build.py): the layout and the accounts of their release.
       "ubuntu-2404-desktop": ("ubuntu", 24, 4, "ubuntu"),
       "ubuntu-2604-desktop": ("ubuntu", 26, 4, "ubuntu")}
-# The private runner is accepted here, not by the public export pipeline or catalog.
+# Every OS the export pipeline takes. OS alone is what the VM catalog may list: the GitHub runner image is published
+# like the others, but a customer never gets it as an OS.
 SANITIZE_OS = {**OS, "ubuntu-2404-runner": OS["ubuntu-2404"]}
 # Accepted template virtual disk sizes per variant: an explicit allowlist, deliberately narrower than the artifact
 # contract. First the size the builders make now (images/build.py DEFAULT_BUILD_DISK_GIB, images/k8s-build-config.py

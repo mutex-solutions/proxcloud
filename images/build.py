@@ -27,7 +27,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-# Private assembly is not part of IMAGES (the public build inventory).
+# The GitHub runner image is not part of IMAGES: it is no OS for a server.
 if __package__:
     from . import runner_profile
 else:
@@ -139,6 +139,14 @@ IMAGES = {
         "iso": True,
     },
 }
+
+
+def image_of(os_slug):
+    """The vendor image of an OS. That of the runner image is checked against the pin of its reviewed inputs."""
+    if os_slug == runner_profile.SLUG:
+        return dict(RUNNER_UBUNTU, checksum=runner_profile.reviewed_inputs()["ubuntu_sha256"])
+    return IMAGES[os_slug]
+
 
 NVIDIA_NOTICE = ("The NVIDIA driver is NVIDIA's software. NVIDIA's licence applies to you, who run this site: "
                  "https://www.nvidia.com/en-us/drivers/nvidia-license/")
@@ -319,6 +327,7 @@ def cmd_base(pve, a, img):
 # pc-src-<digest> tag was imported by the portal before the marker existed: never pruned either.
 IMPORT_MARKER = "pc-tu-import"
 IMPORT_SOURCE_PREFIX = "pc-src-"
+RUNNER_CANDIDATE = "pc-runner-candidate"  # The only tag beside `proxcloud` of a built runner image.
 
 
 def portal_import(tags):
@@ -349,6 +358,16 @@ def prune_candidates(vms, os_slug, node, keep):
     if keep < 1:
         raise SystemExit("--keep must be at least 1")
     return [vm for _, vm in versions_of(vms, os_slug, node, prunable=True)[:-keep]]
+
+
+def runner_candidates(vms, node):
+    """(version, vmid) of the runner images built on node, oldest first. Such a template has no pc-public and no
+    pc-img-*: it only waits for its export, and nothing resolves or clones it."""
+    name = re.compile(r"pc-%s-([0-9]{12})" % re.escape(runner_profile.SLUG))
+    return sorted((name.fullmatch(str(v.get("name", "")))[1], v["vmid"]) for v in vms
+                  if v.get("template") == 1 and v.get("node") == node and v.get("pool") == POOL
+                  and set(str(v.get("tags", "")).split(";")) == {"proxcloud", RUNNER_CANDIDATE}
+                  and name.fullmatch(str(v.get("name", ""))))
 
 
 def build_mac(build_ip):
@@ -455,7 +474,7 @@ def smoke_test(pve, a, vmid, name):
 def cmd_build(pve, a, img):
     if a.os == runner_profile.SLUG:
         a.runner_inputs = runner_profile.reviewed_inputs()  # before any PVE calls
-        img = dict(RUNNER_UBUNTU, checksum=a.runner_inputs["ubuntu_sha256"])
+        img = image_of(a.os)
     vms = pve.vms()
     if a.if_missing and versions_of(vms, a.os, a.node):
         print(json.dumps({"os": a.os, "node": a.node, "built": False}))
@@ -503,15 +522,19 @@ def cmd_build(pve, a, img):
     if "net0" in detached:
         raise SystemExit("template cleanup: build NIC remains; refusing publication")
     if a.os == runner_profile.SLUG:
-        # Export candidate only. Neither the public tag nor the private runner resolver marker is appropriate here.
+        # Export candidate only: customers must not find it (pc-public), and a site takes the image through Template
+        # updates, which adds the marker of the runner resolver after its smoke tests.
         if detached.get("name") != name or detached.get("template") != 1 or not detached.get("digest"):
             raise SystemExit("runner export candidate identity changed")
         expected = {"proxcloud", "pc-building", "pc-img-" + a.os, "pc-v-" + version}
         if set(detached.get("tags", "").split(";")) != expected:
             raise SystemExit("runner export candidate tags changed")
-        pve.wait(a.node, pve.call("POST", "/nodes/%s/qemu/%s/config" % (a.node, vmid), tags="proxcloud;pc-runner-candidate", digest=detached["digest"], onboot=0))
-        print(json.dumps({"os": a.os, "vmid": vmid, "node": a.node, "version": version, "published": False}))
-        return  # no generic prune: local linked clones may not appear in the storage listing
+        pve.wait(a.node, pve.call("POST", "/nodes/%s/qemu/%s/config" % (a.node, vmid), tags="proxcloud;" + RUNNER_CANDIDATE, digest=detached["digest"], onboot=0))
+        pruned = [vm for _, vm in runner_candidates(pve.vms(), a.node)[:-a.keep]]
+        for vm in pruned:
+            pve.destroy(a.node, vm)
+        print(json.dumps({"os": a.os, "node": a.node, "built": True, "vmid": vmid, "version": version, "pruned": pruned}))
+        return
     # Published only now: the portal never sees an untested template.
     pve.wait(a.node, pve.call(
         "POST", "/nodes/%s/qemu/%s/config" % (a.node, vmid),
@@ -561,7 +584,7 @@ def main():
     a = p.parse_args()
     if a.os == runner_profile.SLUG:
         if a.command != "build" or a.if_missing:
-            p.error("the runner profile only assembles a private export candidate")
+            p.error("the runner image is only built, as a template to export")
         try:
             runner_profile.reviewed_inputs()
         except (ValueError, OSError) as exc:
@@ -572,7 +595,7 @@ def main():
         if not a.accept_nvidia_licence:
             p.error("%s Build %s with --accept-nvidia-licence" % (NVIDIA_NOTICE, a.os))
         print(NVIDIA_NOTICE, file=sys.stderr)  # stdout is the JSON manifest
-    img = RUNNER_UBUNTU if a.os == runner_profile.SLUG else IMAGES[a.os]
+    img = image_of(a.os)
     if img.get("iso"):
         if a.command == "base":
             p.error("%s is installed from its ISO: it has no base template" % a.os)

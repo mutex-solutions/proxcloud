@@ -19,7 +19,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/mutex-solutions/proxcloud/images"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 )
@@ -216,8 +215,7 @@ func reviewedRunnerAddressCapacity(n RunnerNetworkSettings) (int, bool) {
 	return (1 << (32 - p.Bits())) - 3, true
 }
 
-// RunnerApprovals is what may run on this installation: the lists embedded in the release and, when there is one, the
-// operator's own approvals file. The zero value approves only the release's embedded image, if it has one.
+// RunnerApprovals combines the release's site commitments with the operator's startup approvals.
 type RunnerApprovals struct {
 	ImageDigest string          // of the operator's file; "" without one
 	Commitments []string        // of the operator's file
@@ -226,7 +224,7 @@ type RunnerApprovals struct {
 
 // ImageApproved is the one image check of the import, the publication and the site gate.
 func (a RunnerApprovals) ImageApproved(digest string) bool {
-	return digest != "" && digest == a.ImageDigest || images.ReviewedRunnerArtifact(digest)
+	return digest != "" && digest == a.ImageDigest
 }
 
 // LoadRunnerApprovals reads PROXCLOUD_GITHUB_RUNNER_APPROVALS_FILE once at startup. "" means no file. With an unusable
@@ -284,7 +282,7 @@ func readRunnerApprovals(b []byte) (runnerApprovalsDoc, error) {
 // loadRunnerSiteConfig does no I/O while nothing is approved. An approved image is enough to read the file: the refusal
 // names the commitment that the operator approves next.
 func loadRunnerSiteConfig(a RunnerApprovals, path string, now time.Time) (runnerEvidenceDoc, error) {
-	if path == "" || len(a.sites) == 0 && a.ImageDigest == "" && images.ReviewedRunnerArtifactDigest() == "" {
+	if path == "" || len(a.sites) == 0 && a.ImageDigest == "" {
 		return runnerEvidenceDoc{Schema: 1, Sites: []runnerSiteProof{}}, nil
 	}
 	b, err := readRunnerFile(path)

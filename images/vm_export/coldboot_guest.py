@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Read-only checks inside one owned cold-boot clone. vm_export.coldboot pipes this file over SSH to
+"""Read-only checks inside one owned cold-boot clone. vm_export.coldboot pipes this file over SSH (GitHub runner image:
+through the guest agent) to
 
-    sudo -n /usr/bin/python3 -I - <os|kubernetes> <ID> <VERSION_ID> <default user> <kubernetes version|-> <sha256 of the job key> [desktop]
+    sudo -n /usr/bin/python3 -I - <os|kubernetes> <ID> <VERSION_ID> <default user> <kubernetes version|-> <sha256 of the job key> [desktop | runner <version>]
 
 (ID and VERSION_ID as /etc/os-release names them, e.g. `ubuntu 26.04` or `debian 13`; CachyOS is rolling and has
 no VERSION_ID, so its BUILD_ID stands in: `cachyos rolling`. The default user is the image's cloud-init user,
-`ubuntu`, `debian` or `cachyos`. `desktop`, last, for an OS slug that ends in -desktop.)
+`ubuntu`, `debian` or `cachyos`. `desktop`, last, for an OS slug that ends in -desktop; `runner` and the
+version of GitHub's runner for the GitHub runner image.)
 
 Prints ONE line of bounded facts: booleans, counters and identities as sha256 only. No credential, raw
 log or guest text, and no package or configuration write. Stdlib only; never imported inside a guest.
@@ -34,6 +36,10 @@ PACMAN_KEYRING = "/etc/pacman.d/gnupg"
 # saw in the build VM. The display manager may still be starting when cloud-init is done: DESKTOP_WAIT seconds.
 DESKTOP = ("graphical_target_default", "display_manager_active")
 DESKTOP_WAIT = 120
+# The GitHub runner image: its build masks SSH and snapd, so the two checks that ask the daemon of snapd are replaced
+# (the snap client would wait two minutes for its socket). pc-runner-check is the image's own readiness check.
+SNAPD_DAEMON = ("snapd_active", "snapd_no_change_errors")
+RUNNER = ("runner_snapd_masked", "runner_ready", "runner_version_exact")
 K8S = ("builder_account_retained", "kubelet_enabled", "containerd_active", "k8s_binaries_exact",
        "crictl_talks_to_containerd", "container_signals_not_stacked", "image_pull_synced")
 # Ubuntu 26.04 sets this to 1. Since kernel 7.0.0-42 that forces a "//&unconfined" stack on container tasks, and
@@ -46,8 +52,10 @@ BUILD_USERS = ("builder", "packer")
 SERIAL_WAIT = 300  # snapd asks for its new serial asynchronously after first boot.
 
 
-def names(variant, os_id, desktop=False):
-    """The checks a clone reports: by variant, for a native OS by its package manager, and a desktop's."""
+def names(variant, os_id, desktop=False, runner=False):
+    """The checks a clone reports: by variant, for a native OS by its package manager, a desktop's and the runner image's."""
+    if runner:
+        return tuple(name for name in COMMON if name not in SNAPD_DAEMON) + OS_ONLY + RUNNER
     return (COMMON + (K8S if variant == "kubernetes" else PACMAN_ONLY if os_id == "cachyos" else OS_ONLY)
             + (DESKTOP if desktop else ()))
 
@@ -100,7 +108,8 @@ def snapd():
 
 def main(argv):
     variant, os_id, version_id, user, k8s_version, key_sha256, *edition = argv
-    if edition not in ([], ["desktop"]):
+    runner = edition[1] if len(edition) == 2 and edition[0] == "runner" else None
+    if edition not in ([], ["desktop"]) and not (runner and re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}", runner)):
         raise ValueError("edition")
     if re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", user) is None:  # A path part below: a plain account name only.
         raise ValueError("user")
@@ -122,7 +131,8 @@ def main(argv):
     machine_id = pathlib.Path("/etc/machine-id").read_text().strip()
     host_key = pathlib.Path("/etc/ssh/ssh_host_ed25519_key.pub").read_text().split()[1]
     snapd_present = os.path.exists("/usr/bin/snap")
-    snapd_ok, serial, device_key, snap_errors, snaps = snapd() if snapd_present else (True, None, None, 0, 0)
+    snapd_ok, serial, device_key, snap_errors, snaps = snapd() if snapd_present and not runner else (
+        True, None, None, 0, len(list(pathlib.Path("/var/lib/snapd/snaps").glob("*.snap"))) if runner else 0)
     key_dir = pathlib.Path("/var/lib/snapd/device/private-keys-v1")
     key_files = key_dir.is_dir() and any(key_dir.iterdir())
     lsblk = json.loads(run(["/usr/bin/lsblk", "-b", "-J", "-o", "NAME,TYPE,SIZE,MOUNTPOINTS"]).stdout)
@@ -175,7 +185,16 @@ def main(argv):
             "apt_metadata_available": apt.returncode == 0 and all(
                 name in apt.stdout for name in ("cloud-init:", "qemu-guest-agent:", "openssh-server:")),
         })
-    if edition:
+    if runner:
+        for name in SNAPD_DAEMON:
+            del checks[name]
+        checks.update({
+            "runner_snapd_masked": all(run(["/usr/bin/systemctl", "is-enabled", unit]).stdout.strip() == "masked"
+                                       for unit in ("snapd.service", "snapd.socket")),
+            "runner_ready": run(["/usr/local/libexec/pc-runner-check"]).returncode == 0,
+            "runner_version_exact": run(["/opt/actions-runner/bin/Runner.Listener", "--version"]).stdout.strip() == runner,
+        })
+    if edition == ["desktop"]:
         end = time.monotonic() + DESKTOP_WAIT
         while not (active("graphical.target") and active("display-manager")) and time.monotonic() < end:
             time.sleep(5)

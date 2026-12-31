@@ -173,7 +173,7 @@ func TestPGImportDuringCatalogRefresh(t *testing.T) {
 	requireWithdrawnRefusal(t, refresh(withdrawn))
 
 	// Discovery that started on the initial snapshot must see the same withdrawal.
-	rows, err := (catalogSelection{document: doc, store: store}).discoverVM(ctx, &catalogLineRegistry{}, PortalVersion)
+	rows, err := (catalogSelection{document: doc, store: store}).discoverVM(ctx, &catalogLineRegistry{}, PortalVersion, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,7 +19,7 @@ type RunnerImageEvidence struct {
 }
 
 func (s *Service) VerifyRunnerImage(ctx context.Context, w RunnerImageEvidence, cfg pve.VMConfig) error {
-	if s == nil || !s.VMEnabled || !runnerReleaseAllowed(s.RunnerApproved, w.Manifest) || !runnerConfigMatches(w, cfg) {
+	if s == nil || !s.VMEnabled || !runnerReleaseAllowed(s.RunnerImageDigest, w.Manifest) || !runnerConfigMatches(w, cfg) {
 		return ErrRunnerImageEvidence
 	}
 	if blocked, err := s.Receipts.Blocked(ctx, w.Manifest); err != nil || blocked != nil {

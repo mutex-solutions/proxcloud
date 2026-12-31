@@ -658,7 +658,7 @@ class WorkflowTests(unittest.TestCase):
     def test_os_workflow_choice_defaults_and_bounded_serial_selection(self):
         workflow = (ROOT / ".github/workflows/vm-templates.yml").read_text()
         self.assertIn("options: [debian-13, debian-12, ubuntu-2404, ubuntu-2604, debian-13-desktop, ubuntu-2404-desktop, ubuntu-2604-desktop, "
-                      "ubuntu-2604-nvidia, ubuntu-2404-nvidia, cachyos, cachyos-desktop, omarchy, all]", workflow)
+                      "ubuntu-2604-nvidia, ubuntu-2404-nvidia, ubuntu-2404-runner, cachyos, cachyos-desktop, omarchy, all]", workflow)
         self.assertIn("default: debian-13", workflow)
         with tempfile.TemporaryDirectory() as tmp:
             stub = Path(tmp) / "python3"
@@ -666,7 +666,7 @@ class WorkflowTests(unittest.TestCase):
                             'printf "%s\\n" "$4$licence" >> "$CAPTURE"\nprintf "{}\\n"\n')
             stub.chmod(0o755)
             driver = ["ubuntu-2604-nvidia licence", "ubuntu-2404-nvidia licence"]  # NVIDIA's licence, for these two alone
-            for choice, expected in (("", ["debian-13", "ubuntu-2404"] + driver), ("all", ["debian-13", "debian-12", "ubuntu-2404", "ubuntu-2604"]), ("debian-12", ["debian-12"]), ("ubuntu-2604", ["ubuntu-2604"]), ("ubuntu-2604\n", []), ("debian-12 ubuntu-2604", []),
+            for choice, expected in (("", ["debian-13", "ubuntu-2404"] + driver + ["ubuntu-2404-runner"]), ("ubuntu-2404-runner", ["ubuntu-2404-runner"]), ("all", ["debian-13", "debian-12", "ubuntu-2404", "ubuntu-2604"]), ("debian-12", ["debian-12"]), ("ubuntu-2604", ["ubuntu-2604"]), ("ubuntu-2604\n", []), ("debian-12 ubuntu-2604", []),
                                      # A desktop or CachyOS slug builds only when chosen by name: never with `all`, never on a schedule.
                                      ("debian-13-desktop", ["debian-13-desktop"]), ("cachyos", ["cachyos"]), ("cachyos-desktop", ["cachyos-desktop"]),
                                      ("cachyos cachyos-desktop", []),

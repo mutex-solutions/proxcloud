@@ -528,7 +528,7 @@ func TestPGCatalogApprovedEntryDiscoveryAndImport(t *testing.T) {
 	// Not approved yet: no line of the catalog-only entry is offered (the
 	// fixture's built-in entries are still offered, their digests are not in
 	// this registry).
-	lines, err := sel.discoverVM(ctx, reg, decisionPortal)
+	lines, err := sel.discoverVM(ctx, reg, decisionPortal, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -549,7 +549,7 @@ func TestPGCatalogApprovedEntryDiscoveryAndImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The store-backed branch offers the approved entry as a VM line.
-	lines, err = sel.discoverVM(ctx, reg, decisionPortal)
+	lines, err = sel.discoverVM(ctx, reg, decisionPortal, "")
 	if err != nil {
 		t.Fatal(err)
 	}

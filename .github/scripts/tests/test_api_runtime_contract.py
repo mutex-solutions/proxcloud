@@ -67,9 +67,8 @@ class APIRuntimeContractTests(unittest.TestCase):
             ("COPY", "deploy/dbaas-cluster/argocd-health.yaml ./deploy/dbaas-cluster/"),
             ("COPY", "deploy/templates/images.yaml ./deploy/templates/"),
             ("COPY", "deploy/charts/proxcloud-vault/files/native.cfg ./deploy/charts/proxcloud-vault/files/"),
-            # The Go files of images/ and what they embed: the scripts that the API runs in a guest, the runner release.
-            ("COPY", "images/embed.go images/runner_release.go images/k8s-node-cleanup.sh ./images/"),
-            ("COPY", "images/runner-release ./images/runner-release"),
+            # The Go files of images/ and what they embed: the scripts that the API runs in a guest.
+            ("COPY", "images/embed.go images/k8s-node-cleanup.sh ./images/"),
             ("COPY", "images/packer/scripts/nvidia.sh images/packer/scripts/nvidia-server.sh images/packer/scripts/cleanup.sh ./images/packer/scripts/"),
             # The release tag or the commit, for the version the API shows: after the downloads, so their layers stay.
             ("ARG", "REVISION="),

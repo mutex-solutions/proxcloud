@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       os:
-        description: "One OS canary; all builds the four server images, never a desktop, NVIDIA, CachyOS or Omarchy one (legacy blank builds what the schedule does)"
+        description: "One OS canary; all builds the four server images, never a desktop, NVIDIA, GitHub runner, CachyOS or Omarchy one (legacy blank builds what the schedule does)"
         type: choice
-        options: [debian-13, debian-12, ubuntu-2404, ubuntu-2604, debian-13-desktop, ubuntu-2404-desktop, ubuntu-2604-desktop, ubuntu-2604-nvidia, ubuntu-2404-nvidia, cachyos, cachyos-desktop, omarchy, all]
+        options: [debian-13, debian-12, ubuntu-2404, ubuntu-2604, debian-13-desktop, ubuntu-2404-desktop, ubuntu-2604-desktop, ubuntu-2604-nvidia, ubuntu-2404-nvidia, ubuntu-2404-runner, cachyos, cachyos-desktop, omarchy, all]
         required: false
         default: debian-13
       environment:
@@ -122,11 +122,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Schedule/push and old blank dispatches: the original two server images and the two with the NVIDIA driver.
+          # Schedule/push and old blank dispatches: the original two server images, the two with the NVIDIA driver and the GitHub runner image.
           case "$OS_CHOICE" in
-            '') OS_LIST='debian-13 ubuntu-2404 ubuntu-2604-nvidia ubuntu-2404-nvidia' ;;
+            '') OS_LIST='debian-13 ubuntu-2404 ubuntu-2604-nvidia ubuntu-2404-nvidia ubuntu-2404-runner' ;;
             all) OS_LIST='debian-13 debian-12 ubuntu-2404 ubuntu-2604' ;;
-            debian-13|debian-12|ubuntu-2404|ubuntu-2604|debian-13-desktop|ubuntu-2404-desktop|ubuntu-2604-desktop|ubuntu-2604-nvidia|ubuntu-2404-nvidia|cachyos|cachyos-desktop|omarchy) OS_LIST="$OS_CHOICE" ;;
+            debian-13|debian-12|ubuntu-2404|ubuntu-2604|debian-13-desktop|ubuntu-2404-desktop|ubuntu-2604-desktop|ubuntu-2604-nvidia|ubuntu-2404-nvidia|ubuntu-2404-runner|cachyos|cachyos-desktop|omarchy) OS_LIST="$OS_CHOICE" ;;
             *) echo '::error::Unsupported OS choice'; exit 1 ;;
           esac
           for os in $OS_LIST; do

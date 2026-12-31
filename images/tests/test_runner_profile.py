@@ -1,4 +1,4 @@
-"""Only render recipes and inspect their private image contract; never build/boot/download."""
+"""Only render recipes and inspect the image contract; never build/boot/download."""
 import argparse
 import contextlib
 import io
@@ -38,21 +38,28 @@ class RunnerImageTest(unittest.TestCase):
             build.cmd_build(api, argparse.Namespace(os=runner.SLUG, node="node", if_missing=False), build.RUNNER_UBUNTU)
         self.assertEqual((create.call_args.args[2]["checksum"], create.call_args.args[2]["url"]), (pins["ubuntu_sha256"], build.RUNNER_UBUNTU["url"]))
 
-    def test_rendered_fixture_and_private_candidate(self):
+    def test_rendered_fixture_and_export_candidate(self):
         script = runner.provisioning(self.release)
         self.assertLess(script.index("sha256sum -c"), script.index("tar --no-same-owner"))
         self.assertIn("/opt/hostedtoolcache/go/1.2.3/x64.complete", script)
         self.assertIn(self.release["images"][0], script)
-        api = Mock(); api.vms.return_value = []
+        def candidate(vmid, stamp, **other):
+            return dict({"vmid": vmid, "node": "node", "pool": build.POOL, "template": 1, "name": "pc-ubuntu-2404-runner-" + stamp,
+                         "tags": "proxcloud;pc-runner-candidate"}, **other)
+        # What a build leaves: never an import of the portal, a template of another node or one that somebody renamed.
+        others = [candidate(9101, "202601010000", tags="proxcloud;pc-runner-image;pc-tu-import"), candidate(9102, "202601010000", node="b"),
+                  candidate(9103, "202601010000", name="keep-me"), candidate(9104, "202601010000", template=0)]
+        api = Mock(); api.vms.return_value = others + [candidate(9303, "202612310000"), candidate(9302, "203001010000"), candidate(9301, "202612240000")]
         def packer(args, base, vmid, name, version):
             api.call.return_value = {"template": 1, "name": name, "digest": "fixture-config",
                                      "tags": f"proxcloud;pc-building;pc-img-{args.os};pc-v-{version}"}
-        a = argparse.Namespace(os=runner.SLUG,node="node",if_missing=False)
+        a = argparse.Namespace(os=runner.SLUG,node="node",if_missing=False,keep=2)
         with patch.object(runner,"reviewed_inputs",return_value=self.release), patch.object(build,"create_base",return_value=9201) as create, \
                 patch.object(build,"next_vmid",return_value=9202),patch.object(build,"packer", side_effect=packer), \
                 patch.object(build,"smoke_test",side_effect=AssertionError),patch.object(build,"prune_candidates",side_effect=AssertionError),contextlib.redirect_stdout(io.StringIO()):
             build.cmd_build(api,a,build.UBUNTU_2404)
         self.assertEqual(create.call_args.args[2]["checksum"], self.release["ubuntu_sha256"])
+        self.assertEqual([c.args for c in api.destroy.call_args_list], [("node", 9201), ("node", 9301)])  # The base, then the oldest.
         self.assertEqual([c.kwargs["tags"] for c in api.call.call_args_list if "tags" in c.kwargs],["proxcloud;pc-runner-candidate"])
 
     def test_boot_and_sanitizer_agree(self):

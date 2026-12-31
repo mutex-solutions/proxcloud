@@ -231,9 +231,10 @@ so restart the API after a change.
 ```
 
 1. Write the approvals file with `imageDigest` alone and restart. The runner
-   image with exactly this digest can now be imported, tested and published
-   through [Template updates](template-updates.md) (`PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true`
-   and the GitHub token of the package). No site record is needed for that.
+   image with exactly this digest is now offered on **System > Template updates**,
+   where it can be imported, tested and published ([Template updates](template-updates.md),
+   `PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true`). The [package](runner-image.md) is public:
+   no GitHub token is needed while the VM catalog is on. No site record is needed either.
    After a restart without the digest, imports, smoke tests and publication of
    the image are refused. A smoke test that was already queued fails with
    `runner_image_not_approved`; the VM of an interrupted test is still removed.
@@ -329,19 +330,15 @@ hard cutoff a GitHub outage does not extend VM life, but the slot and address
 stay held until registration and VM/disk absence are proven. These paths have
 only fake-provider evidence; no live runner is offered.
 
-### Private runner image (not released)
+### The runner image
 
-`ubuntu-2404-runner` is an explicit private assembly target, not a public OS.
-The [versioned build inputs](private-runner-release.md) pin the runner, Go, the
-Ubuntu cloud image and the preloaded Docker images. Packer checks SHA-256 before
-unpacking the runner and Go, preloads public Docker images by digest, and
-installs Git, Docker, buildx and Compose. The Docker and container-builder
-configs use `mirror.gcr.io`. A completed build is only a detached export
-candidate: it cannot set `pc-public` or `pc-runner-image`, or prune old templates.
-No weekly workflow or artifact was published by this change.
+`ubuntu-2404-runner` is built weekly, exported and published like the other VM images
+([how, and which image to use](runner-image.md)), but the VM catalog does not list it:
+it is not an OS for a server. The build checks the SHA-256 of the runner, Go and the
+Ubuntu cloud image, preloads public Docker images by digest, and installs Git, Docker,
+buildx and Compose. The Docker and container-builder configs use `mirror.gcr.io`.
 
-The template-update contract recognizes exactly this Ubuntu derivative. An
-**OCI manifest digest** must be [approved](#approve-the-image-and-the-site) before any
+An **OCI manifest digest** must be [approved](#approve-the-image-and-the-site) before any
 runner import or publication. Import is staged. On the exact staged template
 and local LVM-thin or ZFS store, the normal full-clone boot/cloud-init/growth
 smoke must pass and clean up before a second, linked clone (no target store).

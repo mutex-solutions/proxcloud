@@ -1350,7 +1350,7 @@ func run() error {
 		Token: func(ctx context.Context) (string, string, error) {
 			return tuRepo.GitHubToken(ctx, func(v any) any { return enc.DecryptObject(v) })
 		},
-		Jobs: jobStore, DB: pg, Receipts: templateupdates.PGReceipts{DB: pg}, Smokes: templateupdates.PGSmokes{DB: pg}, VMEnabled: cfg.Jobs.TemplateUpdatesVM, RunnerApproved: runnerApprovals.ImageApproved,
+		Jobs: jobStore, DB: pg, Receipts: templateupdates.PGReceipts{DB: pg}, Smokes: templateupdates.PGSmokes{DB: pg}, VMEnabled: cfg.Jobs.TemplateUpdatesVM, RunnerImageDigest: runnerApprovals.ImageDigest,
 		Nvidia:         templateupdates.PGNvidia{DB: pg},
 		SandboxEnabled: cfg.Jobs.TemplateUpdatesSandbox, Sandbox: templateupdates.PGSandbox{DB: pg},
 	}
@@ -1670,7 +1670,7 @@ func run() error {
 				if err != nil {
 					return nil, err
 				}
-				return &templateupdates.Executor{PVE: ps.C, Blobs: gh, Receipts: templateupdates.PGReceipts{DB: pg}, HeadroomPct: es.PVEStorageHeadroomPct(), UploadLock: ps.LockImportUpload, RunnerApproved: tuSvc.RunnerApproved,
+				return &templateupdates.Executor{PVE: ps.C, Blobs: gh, Receipts: templateupdates.PGReceipts{DB: pg}, HeadroomPct: es.PVEStorageHeadroomPct(), UploadLock: ps.LockImportUpload, RunnerImageDigest: tuSvc.RunnerImageDigest,
 					Refused: func(ctx context.Context, d string) (string, error) {
 						if b, err := tuSvc.Receipts.Blocked(ctx, d); err != nil || b != nil {
 							return "digest_withdrawn", err
@@ -1695,7 +1695,7 @@ func run() error {
 				if err != nil {
 					return nil, err
 				}
-				return &templateupdates.SmokeExecutor{PVE: ps.C, Receipts: tuSvc.Smokes, Others: tuSvc.SmokeVMs, RunnerApproved: tuSvc.RunnerApproved, Blocked: func(ctx context.Context, d string) (bool, error) {
+				return &templateupdates.SmokeExecutor{PVE: ps.C, Receipts: tuSvc.Smokes, Others: tuSvc.SmokeVMs, RunnerImageDigest: tuSvc.RunnerImageDigest, Blocked: func(ctx context.Context, d string) (bool, error) {
 					b, err := tuSvc.Receipts.Blocked(ctx, d)
 					return b != nil, err
 				}, Upstream: tuSvc.UpstreamWithdrawn}, nil

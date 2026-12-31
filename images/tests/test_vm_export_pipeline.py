@@ -243,7 +243,8 @@ class Lab:
         state = Path(self.option(argv, "--state-dir"))
         self.case.assertEqual((state.parent, state.stat().st_mode & 0o777, os.listdir(state)), (self.states, 0o700, []))
         run = pipeline.load(self.option(argv, "--sanitize-run"))
-        names = coldboot_guest.names("kubernetes" if self.k8s else "os", coldboot.guest_os(self.os)[0], self.os.endswith("-desktop"))
+        names = coldboot_guest.names("kubernetes" if self.k8s else "os", coldboot.guest_os(self.os)[0], self.os.endswith("-desktop"),
+                                     self.os.endswith("-runner"))
         snapd = coldboot.guest_os(self.os)[3]  # Ubuntu ships snapd, Debian does not.
 
         def clone(suffix):
@@ -301,8 +302,9 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(vm_publish_stage.selector(selected["artifact_name"]),
                              (selected["os"], "20261114120000", SHA[:12], selected["variant"]))
         self.assertEqual(pipeline.OSES, ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop",
-                                         "cachyos", "cachyos-desktop", "ubuntu-2404-desktop", "ubuntu-2604-desktop"))
-        self.assertEqual(pipeline.OSES, tuple(vm_sanitize.OS))
+                                         "cachyos", "cachyos-desktop", "ubuntu-2404-desktop", "ubuntu-2604-desktop",
+                                         "ubuntu-2404-runner"))
+        self.assertEqual(pipeline.OSES, tuple(vm_sanitize.SANITIZE_OS))
         # The capsule scripts run alone and repeat the list; the artifact contract and the cold boot take the same.
         from vm_export import inspect_os, stream_sanitized
         for oses in (inspect_os.OSES, postscan_probe.OSES, stream_sanitized.OSES, coldboot.OSES):
@@ -573,6 +575,31 @@ class SourceTests(unittest.TestCase):
                         pipeline.upstream(plan, FakePVE(name, tags, "x", held), {"node": NODE, "import_storage": "import-store"}, name)
                     self.assertEqual(str(caught.exception), "upstream_checksum_unavailable")
 
+    def test_runner_upstream_is_the_reviewed_pin_for_the_newest_candidate(self):
+        import build
+        import runner_profile
+        plan = pipeline.plan(github(EXPORT_VARIANT="os", EXPORT_OS="ubuntu-2404-runner", EXPORT_KUBERNETES_VERSION=""), NOW)
+        self.assertEqual(vm_publish_stage.selector(plan["artifact_name"])[0], "ubuntu-2404-runner")
+        pin, cfg = runner_profile.reviewed_inputs()["ubuntu_sha256"], {"node": NODE, "import_storage": "import-store"}
+        name, tags = "pc-ubuntu-2404-runner-202611140900", "proxcloud;pc-runner-candidate"
+        held = ["pc-ubuntu-2404-runner-%s.qcow2" % pin[:12], "pc-ubuntu-2404-aaaaaaaaaaaa.qcow2"]
+        newer = {"vmid": 106, "pool": "pc-templates", "template": 1, "node": NODE, "tags": tags,
+                 "name": "pc-ubuntu-2404-runner-202611150900"}
+
+        def sums(url, timeout):  # The vendor's list for the dated release: checksum_of compares it with the pin.
+            self.assertEqual(url, build.RUNNER_UBUNTU["sums"])
+            return io.BytesIO(("%s *%s\n" % (pin, build.RUNNER_UBUNTU["url"].rsplit("/", 1)[1])).encode())
+        with patch.object(build.urllib.request, "urlopen", sums):
+            api = FakePVE(name, tags.split(";"), "x", held)
+            self.assertEqual(pipeline.template_identity(plan, types.SimpleNamespace(get=lambda path: api.config), NODE),
+                             (name, tags.split(";")))
+            self.assertEqual(pipeline.upstream(plan, api, cfg, name), (pin, build.RUNNER_UBUNTU["url"]))
+            with self.assertRaises(pipeline.Refused) as caught:
+                pipeline.upstream(plan, FakePVE(name, tags.split(";"), "x", held, [newer]), cfg, name)
+            self.assertEqual(str(caught.exception), "template_not_newest")
+            with self.assertRaises(pipeline.Refused):  # A template that carries any other tag is no candidate.
+                pipeline.upstream(plan, FakePVE(name, (tags + ";pc-public").split(";"), "x", held), cfg, name)
+
     def test_os_gate_binds_inventory_run_and_receipt(self):
         data = b'{"sanitize_eligible": true}\n'
         run = {"clean": True, "accepted": True, "stop_reason": None, "cleanup_errors": [], "cgroup_empty_or_absent": True,
@@ -766,6 +793,23 @@ class ChainTests(unittest.TestCase):
                 else:
                     bad.update(change)
                 evidence.check(bad, plan)
+
+    def test_the_runner_image_goes_from_its_candidate_through_the_native_chain_to_its_own_package(self):
+        lab = Lab(self, EXPORT_VARIANT="os", EXPORT_OS="ubuntu-2404-runner", EXPORT_KUBERNETES_VERSION="")
+        lab.api.config["tags"] = "proxcloud;pc-runner-candidate"
+        lab.api.templates[0].update(name="pc-ubuntu-2404-runner-202611010900", tags="proxcloud;pc-runner-candidate")
+        lab.through("evidence")
+        record = pipeline.load(lab.work / "evidence" / pipeline.EVIDENCE)
+        self.assertRegex(record["reference"], r"^ghcr\.io/mutex-solutions/proxcloud-vm-ubuntu-2404-runner:ubuntu-2404-runner-os-")
+        self.assertTrue(set(coldboot_guest.RUNNER) <= set(record["coldboot"]["clones"][0]["checks"]))
+        self.assertEqual(record["source"]["upstream_checksum"], VENDOR)
+        # A template with the wrong tags is not copied at all.
+        for tags in ("proxcloud;pc-public;pc-img-ubuntu-2404-runner;pc-v-202611140900", "proxcloud", "proxcloud;pc-building"):
+            with self.subTest(tags=tags):
+                lab = Lab(self, EXPORT_VARIANT="os", EXPORT_OS="ubuntu-2404-runner", EXPORT_KUBERNETES_VERSION="")
+                lab.api.config["tags"] = tags
+                lab.through("tools")
+                self.assertEqual((lab.stage("copy"), os.listdir(lab.work / "private")), (2, []))
 
     def test_cachyos_is_reviewed_against_its_baseline_and_names_its_own_package(self):
         for os_name in ("cachyos", "cachyos-desktop"):

@@ -2,7 +2,10 @@ package templateupdates
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -72,10 +75,10 @@ func TestRunnerImageRequiresBothClonesAndCleanup(t *testing.T) {
 			base.cloneHook = func(id int) { base.vms[id].cfg["smbios1"] = "uuid=dc335c82-8b97-4993-8ea2-d004f7eb9acf" }
 			pv := &runnerSmokeFake{smokePVE: base, shared: tc.shared, brokenGuest: tc.bad}
 			x.PVE = pv
-			x.RunnerApproved = func(d string) bool { return d == p.Digest }
+			x.RunnerImageDigest = p.Digest
 			if tc.code == SmokeRunnerUnapproved {
 				// The job had started before the restart: its VM still goes, and no other one is made.
-				x.RunnerApproved = func(string) bool { return false }
+				x.RunnerImageDigest = ""
 				base.vms[9301] = &smokeVM{node: "pve1", running: true, cfg: pve.VMConfig{"name": SmokeVMName(smokeJob), "pool": pve.TemplatePool, "tags": "proxcloud;pc-tu-smoke;" + SmokeOwnerTag(smokeJob)}}
 				r.Step, r.VMID = SmokeBooting, 9301
 				rec.m[smokeJob] = r
@@ -124,7 +127,7 @@ func TestRunnerImagePrivateLifecycle(t *testing.T) {
 			t.Fatal(i, tags)
 		}
 	}
-	if runnerReleaseAllowed(nil, "") || runnerReleaseAllowed(nil, dg('f')) {
+	if runnerReleaseAllowed("", "") || runnerReleaseAllowed("", dg('f')) {
 		t.Fatal("unreviewed digest enabled")
 	}
 	s := Service{VMEnabled: true}
@@ -133,11 +136,10 @@ func TestRunnerImagePrivateLifecycle(t *testing.T) {
 	}
 }
 
-// The digest the operator approved, and only that one, passes the import gate and the import job of a release whose own
-// list is empty. No site record is needed for it.
+// The digest the operator approved, and only that one, passes the import gate and the import job. No site record is needed for it.
 func TestRunnerImageImportNeedsTheApprovedDigest(t *testing.T) {
-	approved := func(d string) bool { return d == dg('9') }
-	s := Service{VMEnabled: true, RunnerApproved: approved}
+	approved := dg('9')
+	s := Service{VMEnabled: true, RunnerImageDigest: approved}
 	if _, err := s.catalogGate(t.Context(), runnerPackage, dg('9')); err != nil {
 		t.Fatalf("approved runner image refused: %v", err)
 	}
@@ -153,13 +155,94 @@ func TestRunnerImageImportNeedsTheApprovedDigest(t *testing.T) {
 		r.Payload = p
 		rec.m[testJob] = r
 		if ok {
-			x.RunnerApproved = approved
+			x.RunnerImageDigest = approved
 		}
 		err := x.Run(t.Context(), testJob, p, &testFence{epoch: 1, budget: -1})
 		if (err == nil) != ok || isPermanent(err) == ok {
 			t.Fatalf("approved=%t: %v", ok, err)
 		}
 	}
+}
+
+// With a verified public catalog that does not list the runner image, a site without a GitHub token is offered exactly the
+// digest that the operator approved, by digest from the public package: never the newest tag, and no longer once the
+// publisher withdraws it. The OS lines stay what they are.
+func TestPGRunnerImageIsOfferedByItsApprovedDigestAlone(t *testing.T) {
+	db, jobs := pgFixture(t)
+	ctx := t.Context()
+	svc, _ := pgService(t, db, jobs)
+	reg := &catalogLineRegistry{}
+	publish := func(build string) string {
+		raw, sums, disk := goldenAs(t, pve.RunnerImageSlug, build, "https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-amd64.img")
+		outer := artifactManifest(raw, sums, disk, false)
+		oci, err := json.Marshal(outer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg.add(runnerPackage, catalogDigest(oci), "2026-12-31T00:00:00Z", ImageTagFor(pve.RunnerImageSlug, "os", "", build, strings.Repeat("a", 40)), outer, raw, sums)
+		return catalogDigest(oci)
+	}
+	reviewed, newer := publish("20261230120000"), publish("20261231120000")
+	store, _ := withdrawStore(t, db)
+	initial, _ := catalogExample(t, "20261212110000")
+	if _, err := store.accept(ctx, initial); err != nil {
+		t.Fatal(err)
+	}
+	svc.Catalog = noCatalogFetch(store)
+	svc.Token = func(context.Context) (string, string, error) { return "", "", nil }
+	svc.SetRegistryFactory(func(string) (Registry, error) { return reg, nil })
+	offered := func(approved string) (runner []VMLine, others int) {
+		t.Helper()
+		svc.RunnerImageDigest = approved
+		d, err := svc.Discover(ctx, nil, nil, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range d.VM {
+			if line.Package == runnerPackage {
+				runner = append(runner, line)
+			} else {
+				others++
+			}
+		}
+		if reg.listed != 0 {
+			t.Fatal("the versions of a package were listed")
+		}
+		return runner, others
+	}
+	none, before := offered("")
+	lines, others := offered(reviewed)
+	if len(none) != 0 || len(lines) != 1 || lines[0].Latest == nil || lines[0].Latest.Digest != reviewed || lines[0].Latest.Info.BuildVersion != "20261230120000" || others != before {
+		t.Fatalf("offered %+v (%d other lines, %d without the approval)", lines, others, before)
+	}
+	if lines, _ := offered(dg('e')); len(lines) != 1 || lines[0].Latest != nil || len(lines[0].Skipped) != 1 {
+		t.Fatalf("an approved digest that the package does not have: %+v", lines)
+	}
+	svc.RunnerImageDigest = reviewed
+	req := VMRequest{Package: runnerPackage, Digest: newer, ConfirmDigest: newer, ServiceID: strings.Repeat("svc", 40), Node: "pve1", ImportStorage: "nas-import", DiskStorage: "local-zfs"}
+	if _, err := svc.EnqueueVM(ctx, req, "operator"); !errors.Is(err, ErrRefused) {
+		t.Fatalf("newer digest that nobody approved: %v", err)
+	}
+	req.Digest, req.ConfirmDigest = reviewed, reviewed
+	rec, err := svc.EnqueueVM(ctx, req, "operator")
+	if err != nil || rec.Payload.OS != pve.RunnerImageSlug || rec.Payload.Digest != reviewed || rec.Payload.BuildVersion != "20261230120000" {
+		t.Fatalf("import of the approved digest: %+v, %v", rec, err)
+	}
+	withdrawn, _ := withdrawFixture(t, "20261212130000")
+	withdrawn.Document = mutate(t, withdrawn.Document, func(m map[string]any) {
+		list := m["withdrawn"].([]any)
+		w := list[len(list)-1].(map[string]any)
+		w["package"], w["digest"] = runnerPackage, reviewed
+	})
+	withdrawn.Manifest = []byte(fmt.Sprintf("fixture:%x", sha256.Sum256(withdrawn.Document)))
+	if _, err := store.accept(ctx, withdrawn); err != nil {
+		t.Fatal(err)
+	}
+	if lines, _ := offered(reviewed); len(lines) != 0 {
+		t.Fatalf("withdrawn digest still offered: %+v", lines)
+	}
+	_, err = svc.EnqueueVM(ctx, req, "operator")
+	requireWithdrawnRefusal(t, err)
 }
 
 // The smoke button follows the approval: a staged runner image that is not approved (any more) offers none.
@@ -169,7 +252,10 @@ func TestRunnerImageSmokeActionNeedsTheApproval(t *testing.T) {
 	rec := Receipt{ID: testJob, Payload: p, Step: StepSucceeded, VMID: 9300}
 	rows := map[string]ProviderRows{p.ServiceID: {readAt: time.Now(), Rows: []pve.ClusterResource{{Type: "qemu", Node: p.Node, Pool: pve.TemplatePool, VMID: 9300, Template: 1, Name: TemplateName(p), Tags: TemplateTags(p)}}}}
 	for _, ok := range []bool{true, false} {
-		s := &Service{VMEnabled: true, RunnerApproved: func(d string) bool { return ok && d == p.Digest }}
+		s := &Service{VMEnabled: true}
+		if ok {
+			s.RunnerImageDigest = p.Digest
+		}
 		if st := s.stateOf(t.Context(), rec, rows, nil); st.State != StateStaged || st.Actions.Smoke != ok || !st.Actions.Withdraw {
 			t.Errorf("approved=%t: %+v", ok, st)
 		}
@@ -182,8 +268,7 @@ func TestPGRunnerImageApprovalRemovedAfterSmokeEnqueue(t *testing.T) {
 	x, base, _, sp := smokeSetup(t, "os")
 	p := sp.importPayload()
 	p.OS, p.Package, p.Tag = pve.RunnerImageSlug, runnerPackage, pve.RunnerImageSlug+"-os-"+p.BuildVersion+"-aaaaaaaaaaaa"
-	approved := true
-	s := &Service{DB: db, Jobs: jobs, Receipts: PGReceipts{DB: db}, Smokes: PGSmokes{DB: db}, VMEnabled: true, RunnerApproved: func(d string) bool { return approved && d == p.Digest }}
+	s := &Service{DB: db, Jobs: jobs, Receipts: PGReceipts{DB: db}, Smokes: PGSmokes{DB: db}, VMEnabled: true, RunnerImageDigest: p.Digest}
 	if err := s.Smokes.Ensure(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -194,13 +279,13 @@ func TestPGRunnerImageApprovalRemovedAfterSmokeEnqueue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	approved = false
+	s.RunnerImageDigest = ""
 	var le *LifecycleError
 	if _, err := s.EnqueueSmoke(t.Context(), testJob, sp.Network, "operator", false); !errors.As(err, &le) || le.Status != 409 || le.Code != SmokeRunnerUnapproved {
 		t.Fatalf("enqueue without the approval: %v", err)
 	}
 	pv := &runnerSmokeFake{smokePVE: base}
-	x.PVE, x.Receipts, x.RunnerApproved = pv, s.Smokes, s.RunnerApproved
+	x.PVE, x.Receipts, x.RunnerImageDigest = pv, s.Smokes, s.RunnerImageDigest
 	r := &Runner{Store: jobs, Receipts: s.Receipts, Smokes: s.Smokes, Lease: 30 * time.Second, Log: slog.New(slog.DiscardHandler),
 		BuildSmoke: func(context.Context, SmokePayload) (*SmokeExecutor, error) { return x, nil }}
 	if did, err := r.RunOnce(t.Context()); !did || err != nil {

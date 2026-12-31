@@ -45,8 +45,8 @@ type Service struct {
 	Smokes    PGSmokes
 	Nvidia    PGNvidia // the images with the NVIDIA driver (nvidia_service.go)
 	VMEnabled bool     // PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED: the executor runs only when set
-	// RunnerApproved tells whether the operator approved this digest of the GitHub runner image (nil = none).
-	RunnerApproved func(digest string) bool
+	// RunnerImageDigest is the OCI digest approved by the operator at startup (empty = none).
+	RunnerImageDigest string
 	// SandboxEnabled is PROXCLOUD_TEMPLATE_UPDATES_SANDBOX_ENABLED: the sandbox mirror runner and its endpoints.
 	SandboxEnabled bool
 	Sandbox        PGSandbox
@@ -283,7 +283,7 @@ func (s *Service) Discover(ctx context.Context, providers []ProviderView, sandbo
 		if err != nil {
 			return nil, err
 		}
-		if vm, err = sel.discoverVM(ctx, reg, PortalVersion); err != nil {
+		if vm, err = sel.discoverVM(ctx, reg, PortalVersion, s.RunnerImageDigest); err != nil {
 			return nil, err
 		}
 		if tok == "" {
@@ -319,10 +319,7 @@ func (s *Service) Discover(ctx context.Context, providers []ProviderView, sandbo
 
 // refuseNonBuiltin answers 409 catalog_entry_not_approved for a package that
 // is not compiled in, nil for a built-in one.
-func (s *Service) refuseNonBuiltin(pkg, digest string) error {
-	if pkg == runnerPackage && runnerReleaseAllowed(s.RunnerApproved, digest) {
-		return nil // the runner image is in no public catalog: the approved digest itself admits it
-	}
+func refuseNonBuiltin(pkg string) error {
 	if _, builtin := builtinCatalogEntries()[pkg]; !builtin {
 		return lcErr(http.StatusConflict, "catalog_entry_not_approved", "Review and approve this package in the VM catalog before importing it")
 	}
@@ -341,9 +338,18 @@ func (s *Service) catalogGate(ctx context.Context, pkg, digest string) (*catalog
 	if w, ok := docWithdrawn(doc, digest); ok {
 		return nil, digestWithdrawnUpstreamError(w)
 	}
+	if pkg == runnerPackage {
+		if !runnerReleaseAllowed(s.RunnerImageDigest, digest) {
+			return nil, refusal(runnerUnapproved)
+		}
+		if doc != nil {
+			return &catalogLinePlan{state: stateBuiltin}, nil
+		}
+		return nil, nil
+	}
 	// No verified catalog: only the authenticated built-in listing remains.
 	if doc == nil || s.Catalog.store.db == nil {
-		return nil, s.refuseNonBuiltin(pkg, digest)
+		return nil, refuseNonBuiltin(pkg)
 	}
 	items, active, err := s.Catalog.store.inventory(ctx, PortalVersion)
 	if err != nil {
@@ -364,7 +370,7 @@ func (s *Service) catalogGate(ctx context.Context, pkg, digest string) (*catalog
 		}
 		return &item.catalogLinePlan, nil
 	}
-	return nil, s.refuseNonBuiltin(pkg, digest)
+	return nil, refuseNonBuiltin(pkg)
 }
 
 // CatalogStatus is the read-only catalog state for the admin page
@@ -632,6 +638,17 @@ func (s *Service) verifyImport(ctx context.Context, pkg, digest, checkTag string
 	if err != nil {
 		return nil, nil, err
 	}
+	if pkg == runnerPackage {
+		if tok == "" && plan == nil {
+			return nil, nil, errPublicCatalog
+		}
+		reg, _, err := s.registryFor(tok)
+		if err != nil {
+			return nil, nil, err
+		}
+		v, err := VerifyVM(ctx, reg, Candidate{Package: pkg, Digest: digest, Tag: checkTag})
+		return v, nil, err
+	}
 	if tok == "" {
 		if plan == nil {
 			return nil, nil, errPublicCatalog
@@ -711,7 +728,7 @@ func (s *Service) EnqueueVM(ctx context.Context, req VMRequest, actor string) (*
 	if req.ConfirmDigest != req.Digest || !digestRE.MatchString(req.Digest) {
 		return nil, refusal("confirm the exact digest to import")
 	}
-	if req.Package == runnerPackage && !runnerReleaseAllowed(s.RunnerApproved, req.Digest) {
+	if req.Package == runnerPackage && !runnerReleaseAllowed(s.RunnerImageDigest, req.Digest) {
 		return nil, refusal(runnerUnapproved)
 	}
 	if b, err := s.Receipts.Blocked(ctx, req.Digest); err != nil {

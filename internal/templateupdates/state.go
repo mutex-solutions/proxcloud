@@ -44,7 +44,7 @@ func (s *Service) EnqueueSmoke(ctx context.Context, id string, net SmokeNetwork,
 	if err := s.withdrawalGate(ctx, ip.Digest); err != nil {
 		return nil, err
 	}
-	if ip.OS == pve.RunnerImageSlug && !runnerReleaseAllowed(s.RunnerApproved, ip.Digest) {
+	if ip.OS == pve.RunnerImageSlug && !runnerReleaseAllowed(s.RunnerImageDigest, ip.Digest) {
 		return nil, lcErr(http.StatusConflict, SmokeRunnerUnapproved, runnerUnapproved)
 	}
 	p := SmokePayload{Version: 1, ImportID: rec.ID, Package: ip.Package, Tag: ip.Tag, Digest: ip.Digest, OS: ip.OS, Variant: ip.Variant,
@@ -363,7 +363,7 @@ func (s *Service) stateOf(ctx context.Context, rec Receipt, rows map[string]Prov
 	}
 	if p.OS == pve.RunnerImageSlug {
 		st.Actions.Delete = false
-		approved := runnerReleaseAllowed(s.RunnerApproved, p.Digest)
+		approved := runnerReleaseAllowed(s.RunnerImageDigest, p.Digest)
 		st.Actions.Smoke = st.Actions.Smoke && approved
 		st.Actions.Publish = st.Actions.Publish && approved && rec.Smoke.Step == SmokeFinished
 	}

@@ -8,6 +8,7 @@
 | Native OS `ubuntu-2604` | **6 GiB** | `BUILD_DISK_GIB_BY_OS` in the [native builder](<../images/build.py>) (see [below](#first-lab-build-of-each-image-type-must-confirm)) | 5 GiB (2026-11-14), 20 GiB before |
 | Native OS `debian-13-desktop`, `cachyos-desktop`, `ubuntu-2404-desktop`, `ubuntu-2604-desktop` | **20 GiB** | `BUILD_DISK_GIB_BY_OS` in the [native builder](<../images/build.py>) (see [desktop templates](#desktop-templates-20-gib)) | new slugs (2026-12) |
 | Native OS `ubuntu-2404-nvidia`, `ubuntu-2604-nvidia` | **10 GiB** | `BUILD_DISK_GIB_BY_OS` (see [with the NVIDIA driver](#with-the-nvidia-driver-10-gib)) | new slugs (2026-12) |
+| GitHub runner image `ubuntu-2404-runner` | **20 GiB** | `build_disk_gib` in the [native builder](<../images/build.py>) | new slug (2026-12) |
 | Native OS `cachyos` | **5 GiB** | `DEFAULT_BUILD_DISK_GIB` | new slug (2026-12) |
 | Native OS `omarchy` (installed from its ISO) | **40 GiB** | `BUILD_DISK_GIB_BY_OS`; the same size is written in the [ISO template](<../images/packer/iso/omarchy.pkr.hcl>) and in the partition table of its [installer answers](<../images/packer/iso/user_configuration.json>), and a test keeps the three equal | new slug (2026-12) |
 | Kubernetes node (`ubuntu-2404`, `ubuntu-2604`) | **8 GiB** | `K8S_BUILD_DISK_GIB` in the [Kubernetes build configuration](<../images/k8s-build-config.py>) | 20 GiB |

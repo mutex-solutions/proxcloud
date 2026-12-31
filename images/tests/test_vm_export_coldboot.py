@@ -147,17 +147,22 @@ class FakePVE:
                 raise coldboot.ApiError(403)  # Tags are checked on /vms/<id>, where the token has nothing.
             if vmid in self.vms:
                 raise coldboot.ApiError(500)
-            self.add(vmid, pool=None, **{k: params[k] for k in ("name",) if k in params})
+            self.add(vmid, pool=None, smbios1="uuid=00000000-0000-4000-8000-%012d" % vmid,
+                     **{k: params[k] for k in ("name",) if k in params})
             return self.task("qmcreate", vmid, lambda: self.vms[vmid].update(pool=params["pool"]), lambda: self.vms.pop(vmid))
         qemu = re.fullmatch(QEMU + r"/([0-9]+)(/.*)?", path)
         vmid, tail = int(qemu.group(1)), qemu.group(2) or ""
         vm = self.vm(vmid)
         config = vm["config"]
+        if (method, tail) == ("GET", "/agent/exec-status"):
+            return self.agent(vmid, vm, "exec-status", params)
         if method == "GET":
             return {"/config": lambda: dict(config, digest=self.digest(vmid)),
                     "/status/current": lambda: {"status": vm["status"]},
                     "/snapshot": lambda: [{"name": n} for n in vm.get("snapshots", ())] + [{"name": "current"}],
                     "/pending": lambda: [{"key": k, "value": v} for k, v in config.items()] + list(vm.get("pending", ()))}[tail]()
+        if tail.startswith("/agent/"):
+            return self.agent(vmid, vm, tail.removeprefix("/agent/"), params)
         if tail in ("/config", "/resize") and params.pop("digest", None) != self.digest(vmid):
             raise coldboot.ApiError(500)  # A write without the digest it read, or with a stale one.
         if (method, tail) == ("POST", "/config"):
@@ -407,7 +412,8 @@ class HappyPathTests(ColdBootCase):
         self.assertEqual([coldboot.guest_os(name) for name in coldboot.OSES], [
             ("ubuntu", "24.04", "ubuntu", True), ("ubuntu", "26.04", "ubuntu", True), ("debian", "12", "debian", False),
             ("debian", "13", "debian", False), ("debian", "13", "debian", False), ("cachyos", "rolling", "cachyos", False),
-            ("cachyos", "rolling", "cachyos", False), ("ubuntu", "24.04", "ubuntu", True), ("ubuntu", "26.04", "ubuntu", True)])
+            ("cachyos", "rolling", "cachyos", False), ("ubuntu", "24.04", "ubuntu", True), ("ubuntu", "26.04", "ubuntu", True),
+            ("ubuntu", "24.04", "ubuntu", True)])
         absent = {"snapd_present": False, "snapd_serial_sha256": None, "snapd_device_key_sha256": None, "snapd_snaps": 0}
         for os_name, version in (("debian-13-desktop", "13"), ("debian-12", "12")):
             with self.subTest(os=os_name):
@@ -480,6 +486,69 @@ class HappyPathTests(ColdBootCase):
         self.assertTrue(coldboot.guest_record(line, "os", "debian")["checks"]["apt_metadata_available"])
         with self.assertRaises(coldboot.Refused):
             coldboot.guest_record(line, "os", "cachyos")
+
+    def test_the_runner_image_is_checked_through_the_agent_and_powers_off_after_one_dummy_job(self):
+        """SSH is masked in it. The whole host side runs: serial, agent wait, script on stdin, dummy job, power-off."""
+        version = coldboot.runner_profile.reviewed_inputs()["runner"]
+        job = dict(variant="os", os="ubuntu-2404-runner", kubernetes_version=None)
+
+        def agent(checks=(), off=True, exitcode=0, refused=0):
+            waits, asked = [500, 500], []
+
+            def call(vmid, vm, verb, params):
+                asked.append(verb)
+                self.assertEqual(vm["status"], "running")
+                if verb == "ping":
+                    if waits:
+                        raise coldboot.ApiError(waits.pop())
+                    return {}
+                if verb == "exec":
+                    if refused:
+                        raise coldboot.ApiError(refused)
+                    self.assertTrue(params["input-data"].startswith("#!/usr/bin/env python3"))
+                    self.assertLess(len(params["input-data"]), 65536)
+                    self.assertEqual(params["command"][:8], ["/usr/bin/python3", "-I", "-", "os", "ubuntu", "24.04", "ubuntu", "-"])
+                    self.assertEqual(params["command"][9:], ["runner", version])
+                    return {"pid": 7}
+                if verb == "exec-status":
+                    self.assertEqual(params, {"pid": 7})
+                    if asked.count("exec-status") == 1:
+                        return {"exited": 0}
+                    names = coldboot_guest.names("os", "ubuntu", runner=True)
+                    row = dict(self.host.row("os", str(vmid)), checks=dict({n: True for n in names}, **dict(checks)),
+                               snapd_serial_sha256=None, snapd_device_key_sha256=None, snapd_snaps=0)
+                    return {"exited": 1, "exitcode": exitcode, "out-data": json.dumps(row)}
+                self.assertEqual((verb, params), ("file-write", {"file": "/run/pc-runner/jit", "content": "pc-smoke-only-v1"}))
+                if off:
+                    vm["status"] = "stopped"
+            return call
+        ok = agent()
+        for fake, reason in ((ok, None), (agent(off=False), "runner_did_not_power_off"), (agent(exitcode=1), "guest_checks_unreadable"),
+                             (agent(refused=403), "pve_http_403"), (agent(checks={"runner_ready": False}), "guest_checks_failed")):
+            with self.subTest(reason=reason), patch.object(coldboot, "RUNNER_OFF_DEADLINE", 0), patch.object(coldboot, "SSH_DEADLINE", 60):
+                self.setUp()
+                self.record(variant="os", os_name="ubuntu-2404-runner", version=None)
+                self.pve.agent = fake
+                with patch.object(coldboot, "SSH_DEADLINE", 60):
+                    result = self.run_job(**job)
+                self.assertEqual((result["accepted"], result["reason"]), (reason is None, reason))
+                self.assert_clean(result)
+                self.assertFalse([a for a in self.host.argvs if a[0] == "ssh"])
+                written = [m[2]["smbios1"] for m in self.pve.mutations if "smbios1" in m[2]]
+                self.assertEqual(len(written), 2)
+                head, serial = written[0].split(",serial=")
+                self.assertEqual((head, base64.b64decode(serial)),
+                                 ("uuid=00000000-0000-4000-8000-000000009290,base64=1", b"pc-runner-life-120"))
+                # A clone that failed a check gets no job.
+                self.assertEqual(sum(m[1].endswith("/agent/file-write") for m in self.pve.mutations),
+                                 {None: 2, "runner_did_not_power_off": 1}.get(reason, 0))
+        # The boot step of the image reads that serial and accepts that lifetime; the launcher knows that dummy job.
+        guest = (IMAGES / "packer" / "scripts" / "runner.sh").read_text()
+        self.assertIn('case "$serial" in pc-runner-life-*)', guest)
+        self.assertLessEqual(120, int(re.search(r'"\$minutes" -le ([0-9]+)', guest)[1]))
+        self.assertGreater(120 * 60, coldboot.TASK_DEADLINE + coldboot.SSH_DEADLINE + 2 * coldboot.GUEST_DEADLINE)
+        for item in ('[ "$config" = %s ]' % coldboot.RUNNER_CANARY, "PathChanged=" + coldboot.RUNNER_JOB):
+            self.assertIn(item, guest)
 
     def test_the_import_must_have_the_artifacts_own_virtual_size_then_grow_to_30g(self):
         """8 GiB Kubernetes, 5 GiB native OS and the legacy 20 GiB of both: accepted only when PVE imports exactly
@@ -1753,6 +1822,7 @@ class FakeGuest:
                       "/etc/ssh/ssh_host_ed25519_key.pub": "ssh-ed25519 AAAAhostkey root@clone\n",
                       "/proc/swaps": "Filename Type Size Used Priority\n", coldboot_guest.APPARMOR_STACK: "0\n"}
         self.dirs = {"/var/lib/snapd/device/private-keys-v1": ["newkey"]}
+        self.runner = False  # The GitHub runner image: the caller names the version of the runner.
         self.snaps = 3  # Installed snaps: a node image has some, a native cloud image has none.
 
     def run(self, args, timeout=60):
@@ -1793,9 +1863,10 @@ class FakeGuest:
                 patch.object(coldboot_guest.os.path, "exists", lambda p: self.snap and p == "/usr/bin/snap"), \
                 patch.object(coldboot_guest.os, "statvfs", return_value=types.SimpleNamespace(f_blocks=self.root_blocks, f_frsize=4096)), \
                 contextlib.redirect_stdout(out):
-            coldboot_guest.main([self.variant, *self.os, "1.37.2" if self.variant == "kubernetes" else "-", sha(self.KEY)])
+            coldboot_guest.main([self.variant, *self.os, "1.37.2" if self.variant == "kubernetes" else "-", sha(self.KEY),
+                                 *(["runner", "2.3.4"] if self.runner else [])])
         # What the guest prints passes the parent gate.
-        return coldboot.guest_record(out.getvalue().encode(), self.variant, self.os[0])
+        return coldboot.guest_record(out.getvalue().encode(), self.variant, self.os[0], runner=self.runner)
 
 
 def cachyos_guest():
@@ -1812,7 +1883,39 @@ def cachyos_guest():
     return guest
 
 
+def runner_guest():
+    """A clean clone of the GitHub runner image: SSH and snapd masked, so no call of the snap client is allowed."""
+    guest = FakeGuest("os")
+    guest.runner, guest.dirs = True, {}
+    guest.os = ("ubuntu", "24.04", "ubuntu")
+    guest.files["/etc/os-release"] = 'ID=ubuntu\nVERSION_ID="24.04"\n'
+    guest.units.update({"snapd.service": "masked", "snapd.socket": "masked", "snapd": "inactive"})
+    guest.tools.update({"/usr/local/libexec/pc-runner-check": "", "/opt/actions-runner/bin/Runner.Listener": "2.3.4\n"})
+    answer = guest.run
+
+    def run(args, timeout=60):
+        if args[0] == "/usr/bin/snap":
+            raise AssertionError(args)
+        return answer(args, timeout)
+    guest.run = run
+    return guest
+
+
 class GuestScriptTests(unittest.TestCase):
+    def test_the_runner_image_answers_for_its_own_contract_and_not_for_the_snap_daemon(self):
+        row = runner_guest().record()
+        self.assertEqual(row["checks"], dict.fromkeys(coldboot_guest.names("os", "ubuntu", runner=True), True))
+        self.assertFalse(set(coldboot_guest.SNAPD_DAEMON) & set(row["checks"]))
+        self.assertEqual((row["snapd_present"], row["snapd_serial_sha256"]), (True, None))
+        for check, defect in (("runner_snapd_masked", lambda g: g.units.update({"snapd.socket": "enabled"})),
+                              ("runner_ready", lambda g: g.rc.update({"/usr/local/libexec/pc-runner-check": 1})),
+                              ("runner_version_exact", lambda g: g.tools.update({"/opt/actions-runner/bin/Runner.Listener": "2.3.3\n"})),
+                              ("snapd_reregistered_new_key", lambda g: g.dirs.update({"/var/lib/snapd/device/private-keys-v1": ["old"]}))):
+            with self.subTest(check=check):
+                guest = runner_guest()
+                defect(guest)
+                self.assertEqual({k for k, v in guest.record()["checks"].items() if not v}, {check})
+
     def test_guest_checks_pass_on_a_clean_clone_and_report_hashes_only(self):
         row = FakeGuest().record()
         self.assertEqual(row["checks"], dict.fromkeys(coldboot_guest.COMMON + coldboot_guest.K8S, True))
@@ -1986,7 +2089,7 @@ class GuestScriptTests(unittest.TestCase):
         self.assertNotIn("from ", source.split('"""', 2)[2].split("def ", 1)[0])
         produced = set(re.findall(r'(?m)^\s+"([a-z0-9_]+)": ', source.split("checks = {", 1)[1].split("print(", 1)[0]))
         self.assertEqual(produced, set(coldboot_guest.COMMON + coldboot_guest.K8S + coldboot_guest.OS_ONLY
-                                       + coldboot_guest.PACMAN_ONLY + coldboot_guest.DESKTOP))
+                                       + coldboot_guest.PACMAN_ONLY + coldboot_guest.DESKTOP + coldboot_guest.RUNNER))
         self.assertEqual(coldboot.GUEST_KEYS, set(re.findall(r'"([a-z0-9_]+)": ', source.split("print(json.dumps({", 1)[1])) | {"checks"})
         for word in ("write_text", "write_bytes", "unlink", "open("):  # Read-only in the guest.
             self.assertNotIn(word, source)

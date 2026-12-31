@@ -110,7 +110,7 @@ func TestCatalogVMDiscoveryByDigest(t *testing.T) {
 	kube := lineExample(t, reg, "k8s")
 	rolling := lineExample(t, reg, "cachyos")
 	sel := catalogSelection{document: &catalogDocument{Entries: []catalogEntry{server, kube, rolling}}}
-	rows, err := sel.discoverVM(t.Context(), reg, "0.15.2-dev")
+	rows, err := sel.discoverVM(t.Context(), reg, "0.15.2-dev", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestCatalogVMDiscoveryByDigest(t *testing.T) {
 	// No verified catalog means the original built-in path, not a
 	// synthetic catalog made from old or unverified records.
 	fallback := catalogSelection{source: "builtin"}
-	rows, err = fallback.discoverVM(t.Context(), reg, "0.15.2-dev")
+	rows, err = fallback.discoverVM(t.Context(), reg, "0.15.2-dev", "")
 	if err != nil || len(rows) != 3 || reg.listed != len(VMPackages) {
 		t.Fatalf("fallback %v, %d rows, %d lists", err, len(rows), reg.listed)
 	}
@@ -147,7 +147,7 @@ func TestCatalogImageBinding(t *testing.T) {
 			e := lineExample(t, reg, "os")
 			change(&e.Images[0])
 			s := catalogSelection{document: &catalogDocument{Entries: []catalogEntry{e}}}
-			rows, err := s.discoverVM(t.Context(), reg, "0.15.2")
+			rows, err := s.discoverVM(t.Context(), reg, "0.15.2", "")
 			if err != nil || len(rows) != 1 || rows[0].Latest != nil || len(rows[0].Skipped) != 1 || rows[0].Skipped[0].Reason != "catalog_mismatch" || reg.listed != 0 {
 				t.Fatalf("rows=%+v err=%v lists=%d", rows, err, reg.listed)
 			}
@@ -164,7 +164,7 @@ func TestCatalogSkipWithdrawnAndInvalid(t *testing.T) {
 	bad.Digest = dg('c')
 	e.Images = []catalogImage{withdrawn, bad, valid}
 	s := catalogSelection{document: &catalogDocument{Entries: []catalogEntry{e}, Withdrawn: []catalogWithdrawal{{Digest: withdrawn.Digest}}}}
-	rows, err := s.discoverVM(t.Context(), reg, "0.15.2")
+	rows, err := s.discoverVM(t.Context(), reg, "0.15.2", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestCatalogNoImplicitOffers(t *testing.T) {
 	newOS.Images = slices.Clone(e.Images)
 	newOS.Images[0].Tag = strings.Replace(e.Images[0].Tag, "debian-13", "debian-14", 1)
 	s := catalogSelection{document: &catalogDocument{Entries: []catalogEntry{e, newOS}}}
-	rows, err := s.discoverVM(t.Context(), reg, "0.15.2")
+	rows, err := s.discoverVM(t.Context(), reg, "0.15.2", "")
 	if err != nil || len(rows) != 0 || len(reg.reads) != 0 || reg.listed != 0 {
 		t.Fatalf("rows=%+v reads=%v lists=%d err=%v", rows, reg.reads, reg.listed, err)
 	}
@@ -194,12 +194,12 @@ func TestCatalogNoImplicitOffers(t *testing.T) {
 func TestCatalogRateLimitAndCancellation(t *testing.T) {
 	reg := &catalogLineRegistry{failure: &RateLimitError{}}
 	s := catalogSelection{document: &catalogDocument{Entries: []catalogEntry{lineExample(t, reg, "os")}}}
-	if _, err := s.discoverVM(t.Context(), reg, "0.15.2"); !errors.Is(err, reg.failure) {
+	if _, err := s.discoverVM(t.Context(), reg, "0.15.2", ""); !errors.Is(err, reg.failure) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := s.discoverVM(ctx, reg, "0.15.2"); !errors.Is(err, context.Canceled) {
+	if _, err := s.discoverVM(ctx, reg, "0.15.2", ""); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }

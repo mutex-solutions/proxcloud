@@ -5,6 +5,8 @@ import (
 	"errors"
 	"sort"
 	"strings"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
 
 // Structural support alone never approves a family member the portal does not
@@ -91,9 +93,13 @@ func catalogImageMatches(e catalogEntry, img catalogImage, v *VerifiedVM) bool {
 // when a catalog exists, even if none of its images passes verification.
 // Offered lines: the built-in entries and the ones an operator approved (the
 // decisions of the same verified snapshot, design 7).
-func (s catalogSelection) discoverVM(ctx context.Context, reg Registry, portal string) ([]VMLine, error) {
+func (s catalogSelection) discoverVM(ctx context.Context, reg Registry, portal, runnerDigest string) ([]VMLine, error) {
 	if s.document == nil {
-		return DiscoverVM(ctx, reg)
+		lines, err := DiscoverVM(ctx, reg)
+		if err != nil {
+			return nil, err
+		}
+		return appendRunnerLine(ctx, reg, nil, lines, runnerDigest)
 	}
 	// With a store (the reader always carries one) the decisions of the same
 	// verified snapshot are applied and approved entries are offered too; a
@@ -111,7 +117,38 @@ func (s catalogSelection) discoverVM(ctx context.Context, reg Registry, portal s
 			plans = append(plans, item.catalogLinePlan)
 		}
 	}
-	return discoverCatalogLines(ctx, reg, s.document, plans)
+	lines, err := discoverCatalogLines(ctx, reg, s.document, plans)
+	if err != nil {
+		return nil, err
+	}
+	return appendRunnerLine(ctx, reg, s.document, lines, runnerDigest)
+}
+
+// The public package is deliberately absent from the tenant OS catalog. Never
+// list its versions: a newer release must not replace the operator's pin.
+func appendRunnerLine(ctx context.Context, reg Registry, doc *catalogDocument, lines []VMLine, digest string) ([]VMLine, error) {
+	if digest == "" {
+		return lines, nil
+	}
+	if _, withdrawn := docWithdrawn(doc, digest); withdrawn {
+		return lines, nil
+	}
+	v, err := VerifyVM(ctx, reg, Candidate{Package: runnerPackage, Digest: digest})
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	var rate *RateLimitError
+	if errors.As(err, &rate) {
+		return nil, err
+	}
+	row := VMLine{Line: (TagInfo{OS: pve.RunnerImageSlug, Variant: "os"}).Line(), Package: runnerPackage,
+		OS: pve.RunnerImageSlug, Variant: "os", Installed: []InstalledVM{}, Latest: v}
+	if err != nil {
+		row.Skipped = []SkippedTag{{Digest: digest, Reason: shortReason(err)}}
+	}
+	lines = append(lines, row)
+	sort.Slice(lines, func(i, j int) bool { return lines[i].Line < lines[j].Line })
+	return lines, nil
 }
 
 func discoverCatalogLines(ctx context.Context, reg Registry, doc *catalogDocument, plans []catalogLinePlan) ([]VMLine, error) {

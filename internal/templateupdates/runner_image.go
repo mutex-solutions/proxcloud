@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/mutex-solutions/proxcloud/images"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
 
@@ -12,10 +11,9 @@ const runnerPackage = "proxcloud-vm-" + pve.RunnerImageSlug
 
 const runnerUnapproved = "This digest of the runner image is not approved: name it in PROXCLOUD_GITHUB_RUNNER_APPROVALS_FILE and restart the API"
 
-// runnerReleaseAllowed: the image digest is embedded in this release or approved by the operator at startup (approved,
-// nil = nothing). No tag or client-provided digest opens this gate.
-func runnerReleaseAllowed(approved func(string) bool, digest string) bool {
-	return images.ReviewedRunnerArtifact(digest) || approved != nil && approved(digest)
+// No tag or client-provided digest opens this gate.
+func runnerReleaseAllowed(approved, digest string) bool {
+	return approved != "" && digest == approved
 }
 
 func importPublished(row pve.ClusterResource, p VMPayload) bool {

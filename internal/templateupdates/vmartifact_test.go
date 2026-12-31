@@ -34,6 +34,11 @@ func golden(t *testing.T, name string) (manifest, sums, disk []byte) {
 // computes them) and the matching SHA256SUMS. Any slug of a family passes the
 // contract (catalog design 5); only the approval gate decides whether it imports.
 func golden14Desktop(t *testing.T) (manifest, sums, disk []byte) {
+	return goldenAs(t, "debian-14-desktop", "20261111000000", "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2")
+}
+
+// goldenAs is the golden "os" artifact with another slug, build time and vendor image.
+func goldenAs(t *testing.T, slug, build, upstream string) (manifest, sums, disk []byte) {
 	t.Helper()
 	base, _, disk := golden(t, "os")
 	var m map[string]any
@@ -42,7 +47,7 @@ func golden14Desktop(t *testing.T) (manifest, sums, disk []byte) {
 	if err := dec.Decode(&m); err != nil {
 		t.Fatal(err)
 	}
-	const slug = "debian-14-desktop"
+	m["build_version"], m["provenance"] = build, map[string]any{"upstream_url": upstream}
 	q := map[string]any{}
 	for _, k := range []string{"kind", "os", "arch", "variant", "source_commit", "upstream_checksum", "build_version", "provenance"} {
 		if v, ok := m[k]; ok {
@@ -51,7 +56,6 @@ func golden14Desktop(t *testing.T) (manifest, sums, disk []byte) {
 	}
 	q["os"] = slug
 	m["os"] = slug
-	build, _ := strOf(m["build_version"])
 	m["image_tag"] = ImageTagFor(slug, "os", "", build, m["source_commit"].(string))
 	canon, err := canonicalRequest(q)
 	if err != nil {

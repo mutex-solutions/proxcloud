@@ -526,7 +526,8 @@ class WorkflowNameRegexTests(unittest.TestCase):
         samples = ["vm-export-%s-20261111000000-dddddddddddd" % os_name
                    for os_name in ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-14", "debian-13-desktop",
                                    "debian-12-desktop", "cachyos", "cachyos-desktop", "debian-13-desktopx", "ubuntu-2404-desktop",
-                                   "ubuntu-2604-desktop", "ubuntu-2204-desktop", "ubuntu-2404-desktopx")]
+                                   "ubuntu-2604-desktop", "ubuntu-2204-desktop", "ubuntu-2404-desktopx", "ubuntu-2404-runner",
+                                   "ubuntu-2604-runner")]
         samples += ["vm-k8s-export-%s-20261111000000-dddddddddddd" % os_name
                     for os_name in ("ubuntu-2604", "ubuntu-2404", "debian-13")]
         samples += ["vm-export-ubuntu-2604-k8s-20261111000000-dddddddddddd", "vm-k8s-export-ubuntu-2604-2026111100000-aaaaaaaaaaaa",
@@ -545,13 +546,14 @@ class WorkflowNameRegexTests(unittest.TestCase):
         text = (WORKFLOWS / "vm-artifacts.yml").read_text()
         found = re.findall(r"match\(r'([^']+)', os\.environ\['EXPORT_OS'\]\)", text)
         self.assertEqual(len(found), 1)
-        for value in (*vm_sanitize.OS, "debian-14", "omarchy", "cachyos-server", "debian-13-desktopx", "ubuntu-2604-k8s", "",
+        for value in (*vm_sanitize.SANITIZE_OS, "ubuntu-2604-runner", "debian-14", "omarchy", "cachyos-server", "debian-13-desktopx", "ubuntu-2604-k8s", "",
                       "ubuntu-2404-desktopx", "ubuntu-2204-desktop", "ubuntu-2604-desktop-k8s",
                       "debian-13\n"):
             with self.subTest(value=value):
-                self.assertEqual(re.fullmatch(found[0], value, flags=re.ASCII) is not None, value in vm_sanitize.OS)
-        self.assertEqual(tuple(vm_sanitize.OS), ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop",
-                                                 "cachyos", "cachyos-desktop", "ubuntu-2404-desktop", "ubuntu-2604-desktop"))
+                self.assertEqual(re.fullmatch(found[0], value, flags=re.ASCII) is not None, value in vm_sanitize.SANITIZE_OS)
+        self.assertEqual(tuple(vm_sanitize.SANITIZE_OS), ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop",
+                                                 "cachyos", "cachyos-desktop", "ubuntu-2404-desktop", "ubuntu-2604-desktop",
+                                                          "ubuntu-2404-runner"))
 
 
 class WorkflowSourceTests(unittest.TestCase):

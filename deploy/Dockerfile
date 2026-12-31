@@ -22,8 +22,7 @@ COPY deploy/mgmt-cluster/argocd-health.yaml ./deploy/mgmt-cluster/
 COPY deploy/dbaas-cluster/argocd-health.yaml ./deploy/dbaas-cluster/
 COPY deploy/templates/images.yaml ./deploy/templates/
 COPY deploy/charts/proxcloud-vault/files/native.cfg ./deploy/charts/proxcloud-vault/files/
-COPY images/embed.go images/runner_release.go images/k8s-node-cleanup.sh ./images/
-COPY images/runner-release ./images/runner-release
+COPY images/embed.go images/k8s-node-cleanup.sh ./images/
 COPY images/packer/scripts/nvidia.sh images/packer/scripts/nvidia-server.sh images/packer/scripts/cleanup.sh ./images/packer/scripts/
 # What the build is made from: the release tag or the commit (docker.yml). The API shows it as its version
 # (internal/version); without it the build says X.Y.Z-dev. Declared after the downloads, whose layers it must not change.

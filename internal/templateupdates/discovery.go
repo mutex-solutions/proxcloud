@@ -53,6 +53,13 @@ func VerifyVM(ctx context.Context, reg Registry, c Candidate) (*VerifiedVM, erro
 	if err != nil {
 		return nil, refusal(err.Error())
 	}
+	// For the approved runner image, its digest, not a mutable registry tag,
+	// selects the artifact. Derive its line and build time from the verified manifest.
+	if c.Package == runnerPackage && c.Tag == "" {
+		c.Tag = vm.ImageTag
+		c.Info, _ = ParseTag(c.Tag) // ParseVMManifest already validated the contract tag.
+		c.CreatedAt, _ = catalogStamp(vm.BuildVersion)
+	}
 	if vm.ImageTag != c.Tag || vm.Package() != c.Package {
 		return nil, refusal("manifest.json does not belong to this tag/package")
 	}

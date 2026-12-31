@@ -19,7 +19,7 @@ import sys
 PHASE = "os-readonly-inventory-v1"
 SOURCE = "/input/source.qcow2"
 OSES = ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop", "cachyos", "cachyos-desktop",
-        "ubuntu-2404-desktop", "ubuntu-2604-desktop")
+        "ubuntu-2404-desktop", "ubuntu-2604-desktop", "ubuntu-2404-runner")
 
 
 def marker(value):

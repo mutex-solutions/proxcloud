@@ -7,8 +7,10 @@
         --nameserver 1.1.1.1 --nameserver 8.8.8.8 --state-dir DIR
     cd images && PVE_URL=... PVE_TOKEN_ID=... PVE_TOKEN_SECRET=... python3 -m vm_export.coldboot cleanup --state-dir DIR
 
-No root, no pvesh, no SSH to the hypervisor and no guest-exec: the token reaches VMs only through the
-pool ACL, and the guest checks run over SSH from this host to each clone's test address.
+No root, no pvesh and no SSH to the hypervisor: the token reaches VMs only through the pool ACL, and the
+guest checks run over SSH from this host to each clone's test address. The GitHub runner image has SSH
+masked, so its checks go through the guest agent of the clone (runner_checks), and the token needs
+VM.GuestAgent.Unrestricted on the pool for it.
 
 run: snapshot every guest the token can see (the protected set) and the storage's volume list, upload the
 sealed disk as one new import file, create two VMs in the pool (lowest free reserved VMIDs), configure, boot
@@ -36,6 +38,7 @@ TLS: the connection is build.PVE's, which does not verify the PVE certificate to
 unverified context); the result records pve_tls_verified so that this is visible.
 """
 import argparse
+import base64
 import hashlib
 import ipaddress
 import json
@@ -55,10 +58,11 @@ import urllib.parse
 import urllib.request
 
 from vm_export import capsule, coldboot_guest
+import runner_profile
 import vm_sanitize
 
 POOL = "pc-templates"
-OSES = tuple(vm_sanitize.OS)  # Every OS the sanitizer knows; guest_os() says what a clone of it must show.
+OSES = tuple(vm_sanitize.SANITIZE_OS)  # Every OS the sanitizer knows; guest_os() says what a clone of it must show.
 STATE, RESULT, KEY = "coldboot-state.json", "coldboot-result.json", "id_ed25519"
 KEY_COMMENT = "proxcloud-export-coldboot"
 NAME = "pc-export-test-%s-%s-%s"  # sha256[:8], run token, clone suffix
@@ -84,6 +88,10 @@ UNTAGGED = ("reserved", "created")  # The window in which the run name alone, wi
 IMPORT_STATES = ("none", "sending", "task", "present", "deleted", "absent")
 SCOPE = "guests visible to the token (pool ACL) and the volume list of the one storage"
 TASK_DEADLINE, SSH_DEADLINE, GUEST_DEADLINE = 1200, 600, 1500
+# The GitHub runner image: the lifetime in minutes that its boot step reads from the SMBIOS serial (images/packer/
+# scripts/runner.sh; longer than both clones' checks), the file of the one job and what stands for a job in a test.
+RUNNER_SERIAL, RUNNER_JOB, RUNNER_CANARY = "pc-runner-life-120", "/run/pc-runner/jit", "pc-smoke-only-v1"
+RUNNER_OFF_DEADLINE = 120
 MAX_RESPONSE = 8 << 20
 MAX_DISK_BYTES = 8 << 30  # A sanitized export is about 2.5 GiB; pveproxy spools the upload on the API node's root disk.
 ROOM_MARGIN = 2 << 30
@@ -111,7 +119,7 @@ def guest_os(os_name):
     """(os-release ID, VERSION_ID, cloud-init default user, ships snapd) of a clone of this OS, from the sanitizer's
     table: Ubuntu's VERSION_ID is "26.04" and Debian's "13"; only Ubuntu ships snapd. CachyOS (Arch to libguestfs) is
     rolling: no VERSION_ID, BUILD_ID "rolling" (coldboot_guest compares that one)."""
-    distro, major, minor, user = vm_sanitize.OS[os_name]
+    distro, major, minor, user = vm_sanitize.SANITIZE_OS[os_name]
     if distro == "archlinux":
         return "cachyos", "rolling", user, False
     return distro, ("%d.%02d" % (major, minor) if distro == "ubuntu" else str(major)), user, distro == "ubuntu"
@@ -138,7 +146,7 @@ class Client:
         return json.loads(raw).get("data")
 
     def call(self, method, path, **params):
-        query = urllib.parse.urlencode(params) if params else None
+        query = urllib.parse.urlencode(params, doseq=True) if params else None  # A list repeats its key.
         if query and method in ("GET", "DELETE"):
             path, query = path + "?" + query, None
         return self._open(urllib.request.Request(self.base + path, data=query.encode() if query else None,
@@ -433,14 +441,14 @@ def ssh(sdir, suffix, user, address, remote, stdin=b"", timeout=30):
     return subprocess.run(argv, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout)
 
 
-def guest_record(raw, variant, os_id, desktop=False):
+def guest_record(raw, variant, os_id, desktop=False, runner=False):
     """Strict gate on the guest's single line: exact keys, booleans, counters and sha256 values only."""
     need(len(raw) <= 65536, "guest_output_refused")
     try:
         row = json.loads(raw.decode("ascii"))
     except (ValueError, UnicodeError):
         row = None
-    names = set(coldboot_guest.names(variant, os_id, desktop))
+    names = set(coldboot_guest.names(variant, os_id, desktop, runner))
     count = lambda v: type(v) is int and 0 <= v < 1 << 20  # noqa: E731
     sha = lambda v: type(v) is str and HEX64.fullmatch(v) is not None  # noqa: E731
     need(type(row) is dict and set(row) == GUEST_KEYS and type(row["checks"]) is dict
@@ -480,6 +488,46 @@ def guest_checks(sdir, cfg, clone, address, public):
     need(len(hosts) == 1 and len(hosts[0]) == 3 and hosts[0][1] == "ssh-ed25519"
          and hashlib.sha256(hosts[0][2].encode()).hexdigest() == row["host_key_sha256"], "host_key_mismatch")
     return dict(row, suffix=suffix, name=clone["name"], all_passed=all(row["checks"].values()))
+
+
+def runner_checks(api, cfg, clone, public):
+    """The checks of a clone of the GitHub runner image, which answers no SSH: the same script, through the guest agent
+    of exactly this VM. Then one dummy job: the launcher must take it and power the VM off, seen from the host."""
+    path = "/nodes/%s/qemu/%d" % (cfg["node"], clone["vmid"])
+    end = time.monotonic() + SSH_DEADLINE
+    while True:
+        try:
+            api.call("POST", path + "/agent/ping")
+            break
+        except (ApiError, OSError) as exc:  # 500 until the agent runs.
+            if isinstance(exc, ApiError) and exc.status < 500:
+                raise
+        need(time.monotonic() < end, "agent_unreachable")
+        time.sleep(5)
+    distro, version, user, _ = guest_os(cfg["os"])
+    command = ["/usr/bin/python3", "-I", "-", cfg["variant"], distro, version, user, "-",
+               hashlib.sha256(public.split()[1].encode()).hexdigest(), "runner", runner_profile.reviewed_inputs()["runner"]]
+    # On stdin: a program of this size as an argument kills the guest agent.
+    started = api.call("POST", path + "/agent/exec", **{
+        "command": command, "input-data": Path(coldboot_guest.__file__).read_text(encoding="ascii")})
+    end = time.monotonic() + GUEST_DEADLINE
+    while True:
+        done = api.call("GET", path + "/agent/exec-status", pid=started["pid"])
+        if done.get("exited"):
+            break
+        need(time.monotonic() < end, "guest_deadline")
+        time.sleep(2)
+    need(done.get("exitcode") == 0 and not done.get("out-truncated"), "guest_checks_unreadable")
+    row = guest_record(str(done.get("out-data")).encode(), cfg["variant"], distro, runner=True)
+    passed = all(row["checks"].values())
+    if passed:
+        owned(api, cfg, clone, "running")
+        api.call("POST", path + "/agent/file-write", file=RUNNER_JOB, content=RUNNER_CANARY)
+        end = time.monotonic() + RUNNER_OFF_DEADLINE
+        while owned(api, cfg, clone)[1] != "stopped":
+            need(time.monotonic() < end, "runner_did_not_power_off")
+            time.sleep(2)
+    return dict(row, suffix=clone["suffix"], name=clone["name"], all_passed=passed)
 
 
 SNAPD_IDENTITY = ("snapd_serial_sha256", "snapd_device_key_sha256")
@@ -532,11 +580,16 @@ def create_clone(api, cfg, sdir, state, suffix, address, public):
     config = write(tags=";".join(TAGS + (artifact_tag(cfg), run_tag(cfg))))
     need(run_tag(cfg) in tags_of(config), "tags_readback")
     mark("tagged")
+    more = {}
+    if cfg["os"] == runner_profile.SLUG:
+        smbios = str(config.get("smbios1"))
+        need(re.fullmatch(r"uuid=[0-9a-f-]{36}", smbios) is not None, "fresh_vm_smbios")
+        more["smbios1"] = "%s,base64=1,serial=%s" % (smbios, base64.b64encode(RUNNER_SERIAL.encode()).decode())
     net = "virtio,bridge=%s%s" % (cfg["bridge"], ",tag=%d" % cfg["vlan"] if cfg["vlan"] else "")
     config = write(ostype="l26", cores=2, memory=4096, cpu="host", agent=1, scsihw="virtio-scsi-single",
                    serial0="socket", vga="std", boot="order=scsi0", net0=net,
                    scsi0="%s:0,discard=on,import-from=%s" % (cfg["storage"], volid(cfg)),
-                   ide2="%s:cloudinit" % cfg["storage"])
+                   ide2="%s:cloudinit" % cfg["storage"], **more)
     # The import must have the artifact's own virtual size; the grow below then proves it can still grow.
     need("size=%dG" % (cfg["virtual_bytes"] >> 30) in str(config.get("scsi0")).split(","), "import_size_mismatch")
     need(set(net.split(",")[1:]) <= set(str(config.get("net0")).split(",")), "network_readback")
@@ -738,7 +791,8 @@ def run(api, cfg, sdir):
                   for suffix, address in zip(SUFFIXES, cfg["addresses"])]
         result["step"] = "guest_checks"
         for clone, address in zip(clones, cfg["addresses"]):
-            result["clones"].append(guest_checks(sdir, cfg, clone, address.split("/")[0], public))
+            result["clones"].append(runner_checks(api, cfg, clone, public) if cfg["os"] == runner_profile.SLUG
+                                    else guest_checks(sdir, cfg, clone, address.split("/")[0], public))
         result["distinct_identity"] = distinct(*result["clones"], snapd=guest_os(cfg["os"])[3])
         need(all(row["all_passed"] for row in result["clones"]), "guest_checks_failed")
         need(all(result["distinct_identity"].values()), "identity_not_distinct")
@@ -857,7 +911,7 @@ def main(argv=None):
         if a.command == "run":
             # Names of the guest checks that did not hold, per clone: a fixed vocabulary, no guest text.
             names = set(coldboot_guest.COMMON + coldboot_guest.OS_ONLY + coldboot_guest.PACMAN_ONLY
-                        + coldboot_guest.K8S + coldboot_guest.DESKTOP)
+                        + coldboot_guest.K8S + coldboot_guest.DESKTOP + coldboot_guest.RUNNER)
             verdict["failed_checks"] = {
                 str(row.get("suffix")): sorted(k for k, v in row.get("checks", {}).items() if v is not True and k in names)
                 for row in result.get("clones", []) if isinstance(row, dict) and row.get("suffix") in SUFFIXES}

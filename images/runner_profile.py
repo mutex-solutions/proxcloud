@@ -1,4 +1,4 @@
-"""Private runner assembly inputs. Release review fills these in; env or CLI cannot authorize them."""
+"""Build inputs of the GitHub runner image. Release review fills these in; env or CLI cannot authorize them."""
 import json
 import re
 from pathlib import Path

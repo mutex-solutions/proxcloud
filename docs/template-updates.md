@@ -83,6 +83,11 @@ The portal checks these built-in packages from `internal/templateupdates/family.
 - Debian: `proxcloud-vm-debian-12`, `proxcloud-vm-debian-13` and `proxcloud-vm-debian-13-desktop`.
 - CachyOS: `proxcloud-vm-cachyos` and `proxcloud-vm-cachyos-desktop`.
 
+The [GitHub runner image](runner-image.md) (`proxcloud-vm-ubuntu-2404-runner`) is in neither this list nor the
+catalog. When the operator has [approved its digest](github-runners.md#approve-the-image-and-the-site), the page shows
+one more line with exactly that image, read by digest; a newer version of the package is never offered. A digest that
+cannot be read or fails verification is shown as skipped with the reason, and a withdrawn one is not shown.
+
 A missing package (HTTP 404) contributes no rows. Listing a package here does not mean it has been published.
 A family owns its slug grammar, the os-release the smoke test expects, the login user, whether a Kubernetes node
 image exists (Ubuntu server slugs only), the provenance URL hosts and the template's hardware caps (8 vCPU,

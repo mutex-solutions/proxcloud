@@ -43,6 +43,7 @@ import re
 import sys
 import types
 
+import runner_profile
 import vm_artifact
 import vm_publish_stage
 import vm_sanitize
@@ -56,7 +57,7 @@ DIRS = ("private", "scratch", "docker-anonymous", "inventory", "review", "saniti
 UNRESOLVED = "unresolved-container"  # The id of a capsule container that was not proven stopped.
 FILES = ("plan.json", "stages.json", "stages.json.tmp", "tools.json", "source.json", UNRESOLVED)
 STATE_ROOT = ".proxcloud-vm-export-coldboot"
-OSES = tuple(vm_sanitize.OS)  # Every OS the sanitizer knows the layout and the accounts of.
+OSES = tuple(vm_sanitize.SANITIZE_OS)  # Every OS the sanitizer knows the layout and the accounts of.
 EVIDENCE = "vm-export-evidence.json"
 REQUIRED = ("PVE_URL", "PVE_TOKEN_ID", "PVE_TOKEN_SECRET", "PVE_NODES", "PVE_TEMPLATE_STORAGE", "PVE_BRIDGE",
             "BUILD_GATEWAY", "EXPORT_TEST_ADDRESSES")
@@ -204,6 +205,8 @@ def template_identity(selected, client, node):
     config = client.get("/nodes/%s/qemu/%d/config" % (node, selected["template_vmid"]))
     found = re.fullmatch(r"pc-%s-([0-9]{12})" % re.escape(os_name), str(config.get("name")), flags=re.ASCII)
     need(found is not None, "template_name")
+    if os_name == runner_profile.SLUG:
+        return found[0], ["proxcloud", "pc-runner-candidate"]  # Never pc-public: customers must not find it.
     return found[0], ["proxcloud", "pc-public", "pc-img-" + os_name, "pc-v-" + found[1]]
 
 
@@ -224,8 +227,8 @@ def upstream(selected, api, cfg, name):
         checksum, url, storage, content, wanted = image["iso_sha256"], image["iso_url"], cfg["iso_storage"], "iso", image["iso_name"]
     else:
         import build
-        image = build.IMAGES[os_name]
         try:
+            image = build.image_of(os_name)
             checksum = build.checksum_of(image)
         except (SystemExit, OSError, ValueError):
             raise Refused("upstream_checksum_unavailable") from None
@@ -242,7 +245,9 @@ def upstream(selected, api, cfg, name):
     need(wanted in held and (content == "iso" or [n for n in held if mine.fullmatch(n)] == [wanted]),
          "upstream_image_is_not_the_built_one")
     if content == "import":
-        versions = build.versions_of(api.call("GET", "/cluster/resources", type="vm"), os_name, node)
+        vms = api.call("GET", "/cluster/resources", type="vm")
+        versions = (build.runner_candidates(vms, node) if os_name == runner_profile.SLUG
+                    else build.versions_of(vms, os_name, node))
         need(bool(versions) and versions[-1] == (name.rsplit("-", 1)[1], vmid), "template_not_newest")
     created = re.search(r"(?:^|,)ctime=([0-9]{1,12})(?:,|$)", str(api.call("GET", "/nodes/%s/qemu/%d/config" % (node, vmid)).get("meta")))
     need(type(held[wanted]) is int and held[wanted] > 0 and created is not None, "upstream_image_time_unknown")
