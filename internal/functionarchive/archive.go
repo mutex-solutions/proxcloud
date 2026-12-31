@@ -20,6 +20,7 @@ import (
 
 const maxBytes = int64(1 << 30)
 const maxEntries = 100_000
+const maxName = 4096
 
 var invalid = errors.New("invalid or oversized source archive")
 
@@ -81,6 +82,7 @@ func extract(src io.Reader, workspace, rootDir, dockerfile string, limit int64, 
 	expanded := &io.LimitedReader{R: gz, N: limit + 1}
 	tr := tar.NewReader(expanded)
 	prefix := ""
+	var links []string
 	for count := 0; ; count++ {
 		h, err := tr.Next()
 		if err == io.EOF {
@@ -89,8 +91,12 @@ func extract(src io.Reader, workspace, rootDir, dockerfile string, limit int64, 
 		if err != nil || count >= entries {
 			return invalid
 		}
+		if h.Typeflag == tar.TypeXGlobalHeader {
+			continue // GitHub's first entry: the commit id, not a file.
+		}
 		name := strings.TrimSuffix(h.Name, "/")
-		if !ValidPath(name) {
+		// Git allows backslashes and control characters in names; os.Root confines every write.
+		if len(name) > maxName || !fs.ValidPath(name) {
 			return invalid
 		}
 		first, rel, sub := strings.Cut(name, "/")
@@ -127,13 +133,24 @@ func extract(src io.Reader, workspace, rootDir, dockerfile string, limit int64, 
 			if writeErr != nil || closeErr != nil {
 				return invalid
 			}
+		case tar.TypeSymlink:
+			if !sub || dst.MkdirAll(path.Dir(rel), 0755) != nil || dst.Symlink(h.Linkname, rel) != nil {
+				return invalid
+			}
+			links = append(links, rel)
 		default:
-			return invalid // No symlinks, hard links, devices, or FIFOs.
+			return invalid // No hard links, devices, or FIFOs.
 		}
 	}
 	// Read through the gzip checksum and final tar padding under the same limits.
 	if _, err = io.Copy(io.Discard, expanded); err != nil || compressed.N <= 0 || expanded.N <= 0 {
 		return invalid
+	}
+	// A link may dangle (into a submodule, for example), but os.Root must not see it leave the source.
+	for _, link := range links {
+		if _, err := dst.Stat(link); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return invalid
+		}
 	}
 	st, err := dst.Stat(path.Join(rootDir, dockerfile))
 	if err != nil || !st.Mode().IsRegular() {
