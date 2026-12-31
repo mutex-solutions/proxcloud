@@ -43,7 +43,7 @@ source "proxmox-iso" "omarchy" {
   proxmox_url              = var.proxmox_url
   username                 = var.token_id
   token                    = var.token_secret
-  insecure_skip_tls_verify = true
+  insecure_skip_tls_verify = false
   node                     = var.node
   vm_id                    = var.vmid
   vm_name                  = var.name

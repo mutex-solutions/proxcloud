@@ -55,6 +55,7 @@ jobs:
     # in the two steps that use it, never here, where every action and tool of the job would get it.
     env:
       PVE_URL: ${{ secrets.PVE_URL }}
+      PVE_CA_FILE: ${{ vars.PVE_CA_FILE }}
       PVE_NODES: ${{ secrets.PVE_NODES }}
       PVE_TEMPLATE_STORAGE: ${{ secrets.PVE_TEMPLATE_STORAGE }}
       PVE_IMPORT_STORAGE: ${{ secrets.PVE_IMPORT_STORAGE }}

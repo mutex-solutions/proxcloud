@@ -37,7 +37,7 @@ source "proxmox-clone" "os" {
   proxmox_url              = var.proxmox_url
   username                 = var.token_id
   token                    = var.token_secret
-  insecure_skip_tls_verify = true
+  insecure_skip_tls_verify = false
   node                     = var.node
   clone_vm_id              = var.base_vmid
   vm_id                    = var.vmid

@@ -121,7 +121,7 @@ What a run does, in order:
 - Other jobs that work in the same pool or storage while a run is alive (a portal template update, another build) change the snapshots and fail the run with `protected_set_changed` or `storage_set_changed`. Rerun it.
 - A disk that a killed import left in no config can't be removed with this token. It is reported (`volumes_remain`, `storage_set_changed`) and that VMID is not reused until an operator frees it.
 - The SSH host key is trust on first use. The check proves that the record came from the peer the job talked to for the whole session, not that this peer is the clone: the guest reports its own key. Reading the key through the hypervisor would need rights this token doesn't have.
-- The PVE connection is the one `images/build.py` uses, which doesn't verify the PVE certificate today; the result records `pve_tls_verified: false`.
+- The PVE connection is the one `images/build.py` uses, which [checks the PVE certificate](<../images/README.md#the-certificate-of-proxmox>); the result records `pve_tls_verified: true`. With `PVE_CA_FILE` set the chain is checked and the name isn't.
 - The fake-PVE tests in `images/tests/test_vm_export_coldboot.py` cover the guards, not a real boot: a real run of the export workflow on the lab is still the acceptance. Three PVE behaviours are assumed and not yet checked by a lab run of this code: a create may carry a name and an upload's task runs on the API node (both as the portal's Go client does it), and `GET .../pending` lists no pending change for a clone that was configured while stopped.
 
 ## Facts are not publication authority

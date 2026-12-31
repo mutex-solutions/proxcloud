@@ -1,0 +1,21 @@
+# Writes generated/pve-ca.pem, the PVE_CA_FILE of images/build.py (stages 25 and 20): the cluster's CA where the site
+# names one, else the very certificate that preflight pinned, as the portal does.
+- name: Read the pinned certificate
+  when: not pc.pve.cluster_ca
+  ansible.builtin.shell: |
+    set -o pipefail
+    cert="$(openssl s_client -connect {{ pc.pve.api_url | urlsplit('netloc') | quote }} </dev/null 2>/dev/null | openssl x509)"
+    if [ "$(openssl x509 -noout -fingerprint -sha256 <<<"$cert" | cut -d= -f2)" != {{ lookup('ansible.builtin.file', pc_gen ~ '/pve-fingerprint') | trim | quote }} ]; then
+      echo 'Proxmox does not present the certificate pinned in generated/pve-fingerprint' >&2
+      exit 1
+    fi
+    printf '%s\n' "$cert"
+  args: {executable: /bin/bash}
+  changed_when: false
+  register: pc_pve_cert
+
+- name: Write the certificate that Proxmox is checked against
+  ansible.builtin.copy:
+    content: "{{ pc.pve.cluster_ca or pc_pve_cert.stdout ~ '\n' }}"
+    dest: "{{ pc_gen }}/pve-ca.pem"
+    mode: "0644"

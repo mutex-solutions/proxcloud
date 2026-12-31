@@ -32,11 +32,11 @@ DOWNLOAD = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 #
 ATTESTATION = "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2"
 SECRETS = ["PVE_URL", "PVE_TOKEN_ID", "PVE_TOKEN_SECRET", "PVE_NODES", "PVE_TEMPLATE_STORAGE", "PVE_IMPORT_STORAGE",
            "PVE_ISO_STORAGE", "PVE_BRIDGE", "BUILD_GATEWAY", "BUILD_NAMESERVER", "EXPORT_TEST_ADDRESSES"]
-VARIABLES = ["vars.EXPORT_VLAN || '0'", "vars.EXPORT_SOURCE_MOUNT || '/srv/pc-ci-images'"]
+VARIABLES = ["vars.EXPORT_VLAN || '0'", "vars.EXPORT_SOURCE_MOUNT || '/srv/pc-ci-images'", "vars.PVE_CA_FILE"]
 LAB_ENV = ("".join("          %s: ${{ secrets.%s }}\n" % (key, key) for key in SECRETS)
            + "".join("          %s: ${{ %s }}\n" % (item.split(" ")[0][5:], item) for item in VARIABLES))
 TOKEN_ENV = "".join("          %s: ${{ secrets.%s }}\n" % (key, key) for key in SECRETS[:3])
-RECOVER = "        env:\n" + TOKEN_ENV + "        run: exec python3 -m vm_export.pipeline recover"
+RECOVER = "        env:\n" + TOKEN_ENV + "          PVE_CA_FILE: ${{ vars.PVE_CA_FILE }}\n        run: exec python3 -m vm_export.pipeline recover"
 DISPATCHED = ("variant", "os", "kubernetes_version")
 GUARD = "github.repository == 'mutex-solutions/proxcloud' && github.ref == 'refs/heads/main'"
 # The build target: blank is the export's own environment, and the concurrency group of the first cluster's builds.
@@ -304,7 +304,8 @@ class ExportJobTests(unittest.TestCase):
         self.assertEqual(sorted(set(re.findall(r"secrets\.([A-Z_]+)", TEXT))), sorted(SECRETS))
         # The VLAN is a short number: as a secret it would be masked, and GitHub drops a job output that contains
         # a masked value (the hashes and the name are full of digits). It is a variable, never a secret, here.
-        self.assertEqual(re.findall(r"vars\.([A-Z_]+)", TEXT), ["EXPORT_VLAN", "EXPORT_SOURCE_MOUNT"] * 3)
+        self.assertEqual(re.findall(r"vars\.([A-Z_]+)", TEXT), [
+            *(lab := ["EXPORT_VLAN", "EXPORT_SOURCE_MOUNT", "PVE_CA_FILE"]), "PVE_CA_FILE", *lab, *lab, "PVE_CA_FILE"])
         self.assertNotIn("PVE_BUILD_VLAN", TEXT)
 
     def test_cleanup_and_purge_always_run_last(self):

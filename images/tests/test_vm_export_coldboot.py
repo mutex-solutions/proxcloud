@@ -1799,7 +1799,7 @@ class ClientTests(unittest.TestCase):
         with self.assertRaises(coldboot.ApiError) as caught:
             self.client.call("GET", "/nodes/pve1/qemu/9999/config")
         self.assertEqual((caught.exception.status, str(caught.exception)), (403, "pve_http_403"))
-        self.assertFalse(self.client.tls_verified)  # build.PVE's context does not verify the certificate today.
+        self.assertFalse(self.client.tls_verified)  # Not build.PVE's context: images/tests/test_pve_tls.py.
         self.assertEqual(self.client.token_id, TOKEN)  # Tasks are pinned to this token.
 
     def test_a_response_is_read_up_to_a_bound(self):
