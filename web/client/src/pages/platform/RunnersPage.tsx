@@ -6,14 +6,13 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { apiFetch, type CloudScope } from "@/lib/api"
 import { useCloudScope, useProjectId } from "@/lib/hooks"
-import { runnerAccess, runnerError, runnerProject, useRunnerAccess, type RunnerPlan, type RunnerPool } from "@/lib/runner-console"
-import { RunnerPoolCard } from "./RunnerPoolCard"
+import { runnerAccess, runnerError, runnerProject, useRunnerAccess, type RunnerFlavor, type RunnerPlan, type RunnerPool } from "@/lib/runner-console"
+import { RunnerPoolCard, RunnerSizing } from "./RunnerPoolCard"
 
 type Preview = {
   runsOn: string; quota: { servers: number; vcpus: number; ramMb: number; diskGb: number }
   jobDeadlineMinutes: number; admissionConfigured: boolean
 }
-type Flavor = { id: string; name: string; disk: number; extra_specs?: Record<string, string> }
 
 export default function RunnersPage() {
   const pid = useProjectId()
@@ -58,7 +57,7 @@ function RunnerPools({ pid, scope, organization }: { pid: string; scope: CloudSc
   const flavors = useQuery({
     queryKey: ["runner-flavors", pid, scope.serviceId, scope.region],
     queryFn: async () => {
-      const rows = await apiFetch<{ result?: { data?: Flavor }[] }>(`${runnerProject(pid)}/cloud/action`, {
+      const rows = await apiFetch<{ result?: { data?: RunnerFlavor }[] }>(`${runnerProject(pid)}/cloud/action`, {
         method: "POST", cloud: scope, body: { type: "SERVER", action: "LIST_FLAVORS" },
       })
       return (rows.result ?? []).flatMap(({ data }) => data?.disk && !data.extra_specs?.["pci_passthrough:alias"] ? [data] : [])
@@ -86,16 +85,7 @@ function RunnerPools({ pid, scope, organization }: { pid: string; scope: CloudSc
           <div key={field} className="grid gap-2"><Label htmlFor={field}>{title}</Label>
             <Input id={field} required value={plan[field]} onChange={(e) => setPlan({ ...plan, [field]: e.target.value })} />
           </div>)}
-        <div className="grid gap-2"><Label htmlFor="runner-flavor">VM size</Label>
-          <select id="runner-flavor" required className="h-9 rounded-md border bg-background px-2 text-sm" value={plan.flavorId} onChange={(e) => setPlan({ ...plan, flavorId: e.target.value })}>
-            <option value="">Select size</option>
-            {flavors.data?.map((f) => <option key={f.id} value={f.id}>{f.name || f.id}</option>)}
-          </select>
-        </div>
-        {([ ["max", "Maximum VMs", 1, 1000], ["minIdle", "Idle target", 0, plan.max], ["longestMinutes", "Longest job (minutes)", 1, 7200] ] as const).map(([field, title, min, max]) =>
-          <div key={field} className="grid gap-2"><Label htmlFor={field}>{title}</Label>
-            <Input id={field} type="number" min={min} max={max} required value={plan[field]} onChange={(e) => setPlan({ ...plan, [field]: Number(e.target.value) })} />
-          </div>)}
+        <RunnerSizing id="runner" plan={plan} flavors={flavors.data} onChange={setPlan} />
       </div>
       <p className="text-sm text-muted-foreground">Preview checks project quota only. It neither connects to GitHub nor reserves capacity. An idle target of zero keeps no standby VM; a job may wait for a cold start. A positive target does not guarantee a spare.</p>
       <Button className="justify-self-start" disabled={!flavors.isSuccess || preview.isPending || change.isPending}>Preview quota</Button>
@@ -111,6 +101,6 @@ function RunnerPools({ pid, scope, organization }: { pid: string; scope: CloudSc
     {error && <p role="alert" className="text-sm text-destructive">{runnerError(error)}</p>}
     <div className="flex items-center justify-between"><h2 className="font-semibold">Pools in this location</h2><Button variant="outline" disabled={pools.isFetching} onClick={() => void pools.refetch()}>Refresh</Button></div>
     {pools.isSuccess && !pools.data.some((p) => p.serviceId === scope.serviceId) && <p>No pools here yet.</p>}
-    {pools.data.filter(p => p.serviceId === scope.serviceId).map(p => <RunnerPoolCard key={p.id} pid={pid} pool={p} refresh={refresh} />)}
+    {pools.data.filter(p => p.serviceId === scope.serviceId).map(p => <RunnerPoolCard key={p.id} pid={pid} pool={p} flavors={flavors.data} refresh={refresh} />)}
   </div>
 }

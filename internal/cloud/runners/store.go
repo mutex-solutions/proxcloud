@@ -151,10 +151,31 @@ func (s *Store) ConfirmSetRemoved(ctx context.Context, project, id string, set i
 		if set <= 0 || p.ScaleSetID != set || p.State != Paused || p.Control != DeletePool || live != 0 || p.Stored != p.Acknowledged {
 			return ErrConflict
 		}
-		p.ScaleSetID, p.Stored, p.Acknowledged = 0, 0, 0
-		p.Assigned, p.Running, p.Observed = 0, 0, time.Time{}
+		p.forgetSet()
 		return nil
 	})
+	return err
+}
+
+// AbandonSet pauses a drained pool without its scale set. It is called only after GitHub proves that the pool's App
+// installation is gone: nobody can remove the set, or read its queue, through that installation again.
+func (s *Store) AbandonSet(ctx context.Context, expected Pool) error {
+	_, err := s.Change(ctx, expected.ProjectID, expected.ID, func(current *Pool, live int) error {
+		if live != 0 || (current.State != Paused && current.State != Draining) || current.Binding.InstallationID != expected.Binding.InstallationID ||
+			current.ScaleSetID != expected.ScaleSetID || current.SetCreatePending != expected.SetCreatePending {
+			return ErrConflict
+		}
+		current.forgetSet()
+		current.State, current.SetCreatePending = Paused, false
+		return nil
+	})
+	return err
+}
+
+// Regrant moves a project's pools to the grant that has just proven the same installation again. An installation ID
+// belongs to one App on one organization for good, so pools of any other connection keep their old revision.
+func (s *Store) Regrant(ctx context.Context, project string, installation int64, revision string) error {
+	_, err := s.pools.SetFields(ctx, pgdoc.M{"projectId": project, "binding.installationId": installation}, pgdoc.M{"binding.grantRevision": revision}, nil)
 	return err
 }
 
@@ -202,9 +223,10 @@ func (s *Store) ClearSetCreate(ctx context.Context, expected Pool) error {
 	return s.resolveSetCreate(ctx, expected, 0)
 }
 
+// A reconnect of the same installation during the create does not make the set another pool's.
 func (s *Store) resolveSetCreate(ctx context.Context, expected Pool, set int64) error {
 	_, err := s.Change(ctx, expected.ProjectID, expected.ID, func(current *Pool, live int) error {
-		if current.Config != expected.Config || current.Size != expected.Size || current.Binding != expected.Binding || current.ScaleSetID != 0 || !current.SetCreatePending || current.State != Paused || current.Control != ResumePool || live != 0 || current.Stored != current.Acknowledged {
+		if current.Config != expected.Config || current.Size != expected.Size || !current.Binding.sameInstallation(expected.Binding) || current.ScaleSetID != 0 || !current.SetCreatePending || current.State != Paused || current.Control != ResumePool || live != 0 || current.Stored != current.Acknowledged {
 			return ErrConflict
 		}
 		current.SetCreatePending = false

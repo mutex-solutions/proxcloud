@@ -217,3 +217,24 @@ func (c *Client) runnerRemovalToken(ctx context.Context, org RunnerOrganization,
 	}
 	return token, nil
 }
+
+// RunnerInstallationGone reports that the registered App has no such installation any more: it was uninstalled, or another
+// App took the registration's place. A suspension, a refused key, a timeout or a rate limit is not that proof.
+func (c *Client) RunnerInstallationGone(ctx context.Context, installation int64) (bool, error) {
+	if c == nil || c.app.Purpose != Runners || installation <= 0 {
+		return false, ErrConfig
+	}
+	jwt, err := c.jwt()
+	if err != nil {
+		return false, err
+	}
+	_, err = c.do(ctx, request{url: fmt.Sprintf("%s/app/installations/%d", api, installation), token: jwt}, nil)
+	var status *StatusError
+	if !errors.As(err, &status) || status.Status != http.StatusNotFound || status.RetryAfter > 0 {
+		return false, err
+	}
+	if err := c.Check(ctx); err != nil { // GitHub hides what a caller may not see behind a 404 as well
+		return false, err
+	}
+	return true, nil
+}

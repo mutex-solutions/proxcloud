@@ -7,8 +7,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 globalThis.window = {}
 const config = { resolve: { alias: { '@': new URL('../src', import.meta.url).pathname } } }
-const { module: { runnerAccess, runnerProject, changePool, poolActions, runnerError, runnerHTTPError } } = await runnerImport('./src/lib/runner-console.ts', config)
-const { module: { RunnerPoolCard, RunnerRecords } } = await runnerImport('./src/pages/platform/RunnerPoolCard.tsx', config)
+const { module: { runnerAccess, runnerProject, changePool, resizePool, poolActions, runnerError, runnerHTTPError } } = await runnerImport('./src/lib/runner-console.ts', config)
+const { module: { RunnerPoolCard, RunnerRecords, RunnerSizing } } = await runnerImport('./src/pages/platform/RunnerPoolCard.tsx', config)
 
 test('only a project runners-purpose response offers linking; a missing organization does not grant pool access', () => {
   assert.equal(runnerProject('p/2'), '/project/p%2F2')
@@ -53,8 +53,25 @@ test('render the recorded state separately from pending control; never offer unk
   assert.match(card('ACTIVE'), /Active does not mean a VM is online/)
   assert.match(card('DRAINING'), /until removal is confirmed/)
   assert.match(card('BLOCKED'), /Admission is blocked/)
-  assert.deepEqual(poolActions({ state: 'future' }), { resume: false, drain: false, remove: false })
-  assert.deepEqual(poolActions({ state: 'PAUSED', operation: 'future' }), { resume: false, drain: false, remove: false })
+  assert.deepEqual(poolActions({ state: 'future' }), { resume: false, resize: false, drain: false, remove: false })
+  assert.deepEqual(poolActions({ state: 'PAUSED', operation: 'future' }), { resume: false, resize: false, drain: false, remove: false })
+  assert.match(card('PAUSED'), /Resize pool/)
+  for (const args of [['PAUSED', 'RESUME_PENDING'], ['PAUSED', 'DELETE_PENDING'], ['ACTIVE'], ['DRAINING']]) assert.doesNotMatch(card(...args), /Resize pool/)
+})
+
+test('a resize sends the sizing only, with the identity of the stored pool', async () => {
+  const calls = []
+  const next = { ...pool, id: 'other', name: 'other', organization: 'other', group: 'other', serviceId: 'other', flavorId: 'large', minIdle: 1, max: 5, longestMinutes: 1440 }
+  await resizePool('p', { ...pool, state: 'PAUSED' }, next, async (...args) => { calls.push(args) })
+  assert.deepEqual(calls, [['/project/p/runner-pools/r', { method: 'PUT', body: { name: 'build', organization: 'org', group: 'private', serviceId: 'site', flavorId: 'large', minIdle: 1, max: 5, longestMinutes: 1440 } }]])
+})
+
+test('the sizing form offers at most 24 hours and explains the cutoff before a submission', () => {
+  const html = render(RunnerSizing, { id: 'x', plan: pool, flavors: [{ id: 'small', name: 'Small', disk: 40 }], onChange: assert.fail })
+  assert.match(html, /id="x-longestMinutes"[^>]*max="1440"|max="1440"[^>]*id="x-longestMinutes"/)
+  assert.match(html, /30 more minutes/)
+  assert.match(html, /cut off/)
+  assert.match(html, /recorded as lost and is not billed/)
 })
 
 test('slot and job evidence is scoped to project and pool, escaped, and not an invoice', () => {

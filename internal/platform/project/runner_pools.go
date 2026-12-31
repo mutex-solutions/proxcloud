@@ -189,6 +189,9 @@ func runnerConfig(w http.ResponseWriter, r *http.Request) (runners.Config, error
 	if err := json.UnmarshalRead(http.MaxBytesReader(w, r.Body, 8<<10), &c, json.RejectUnknownMembers(true)); err != nil {
 		return c, runners.ErrInvalid
 	}
+	if c.LongestMinutes > runners.MaxJobMinutes {
+		return c, runners.ErrInvalid
+	}
 	return c, c.Validate()
 }
 
@@ -381,10 +384,10 @@ func runnerChange(current *runners.Pool, live int, op string, old, next runners.
 		return runners.ErrBlocked
 	}
 	if op == "edit" {
-		if current.ScaleSetID != 0 || current.Control != "" {
+		if current.Control != "" {
 			return runners.ErrConflict
 		}
-		*current = next
+		current.Config, current.Size = next.Config, next.Size // the scale set, its cursor and the grant stay
 		return nil
 	}
 	if op != "resume" || next.Size != current.Size || a.Effective < 1 || a.ScaleSetID != current.ScaleSetID {

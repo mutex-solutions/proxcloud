@@ -26,6 +26,10 @@ const (
 	Grace       = 30 * time.Minute
 	BootWait    = 5 * time.Minute
 	SurplusWait = 5 * time.Minute
+
+	// MaxJobMinutes is the longest job a new plan may ask for. Validate keeps the older bound of five days, so that a pool
+	// stored with more can still drain, resume and be deleted.
+	MaxJobMinutes = 24 * 60
 )
 
 var (
@@ -82,6 +86,12 @@ func (b Binding) valid(project string, c Config, now time.Time) bool {
 func (b Binding) refreshedBy(fresh Binding, project string, c Config, now time.Time) bool {
 	b.CheckedAt = fresh.CheckedAt
 	return b == fresh && fresh.GrantRevision != "" && fresh.valid(project, c, now)
+}
+
+// sameInstallation ignores when and by which connection the installation was proven.
+func (b Binding) sameInstallation(o Binding) bool {
+	b.CheckedAt, b.GrantRevision = o.CheckedAt, o.GrantRevision
+	return b == o
 }
 
 type Size struct {
@@ -161,14 +171,15 @@ func (p *Pool) ReplaceSet(set int64, live int) error {
 		return ErrConflict
 	}
 	if set != p.ScaleSetID {
+		p.forgetSet()
 		p.ScaleSetID = set
-		p.Stored = 0
-		p.Acknowledged = 0
-		p.Assigned = 0
-		p.Running = 0
-		p.Observed = time.Time{}
 	}
 	return nil
+}
+
+func (p *Pool) forgetSet() {
+	p.ScaleSetID, p.Stored, p.Acknowledged = 0, 0, 0
+	p.Assigned, p.Running, p.Observed = 0, 0, time.Time{}
 }
 
 func (p Pool) Want(effective int) int {

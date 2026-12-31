@@ -323,6 +323,13 @@ and the listener has read through queued job events. Read the pool to wait for
 `bootFailures` when one or more consecutive boots timed out. Neither field
 changes the routes or their permissions. See [GitHub runner pools](github-runners.md).
 
+### GitHub runner pool sizing
+
+`PUT /api/v1/project/{id}/runner-pools/{pool}` takes the same body as the create and changes `flavorId`, `max`, `minIdle`
+and `longestMinutes` of a `PAUSED` pool with no pending `operation`. The pool keeps its GitHub scale set. The project quota
+changes by the difference. A running or pending pool answers `409`. `longestMinutes` is 1 to 1440 (24 hours) in every new
+request; a larger value answers `400`.
+
 ### Bucket usage
 
 A `BUCKET` create on a provider that is `DISABLED` answers `409`; what is there can be read and deleted.

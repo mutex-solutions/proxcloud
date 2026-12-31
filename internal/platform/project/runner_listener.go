@@ -46,7 +46,9 @@ func (h *Handler) ReconcileRunnerListener(ctx context.Context, project, pool str
 		var sdk *scaleset.Client
 		var a runners.Admission
 		if p.State == runners.Draining || p.State == runners.Paused {
-			sdk, a.Binding, err = h.runnerRemovalSDK(work, p)
+			if sdk, a.Binding, err = h.runnerRemovalSDK(work, p); err != nil {
+				return h.leaveRunnerSet(work, s, p, err)
+			}
 		} else {
 			sdk, a, err = h.runnerScaleSetSDK(work, p)
 		}
@@ -348,7 +350,9 @@ func (h *Handler) ReconcileRunnerScaleSet(ctx context.Context, project, pool str
 		var a runners.Admission
 		var err error
 		if remove || p.SetCreatePending {
-			sdk, a.Binding, err = h.runnerRemovalSDK(work, p)
+			if sdk, a.Binding, err = h.runnerRemovalSDK(work, p); err != nil {
+				return h.leaveRunnerSet(work, s, p, err)
+			}
 		} else {
 			sdk, a, err = h.runnerScaleSetSDK(work, p)
 		}

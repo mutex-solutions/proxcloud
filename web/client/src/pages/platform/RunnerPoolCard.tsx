@@ -1,8 +1,10 @@
 import { useState } from "react"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { apiFetch } from "@/lib/api"
-import { changePool, poolActions, poolPath, runnerError, type RunnerJob, type RunnerPool, type RunnerSlot } from "@/lib/runner-console"
+import { changePool, poolActions, poolPath, resizePool, runnerError, type RunnerFlavor, type RunnerJob, type RunnerPlan, type RunnerPool, type RunnerSlot } from "@/lib/runner-console"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
 import { StatusBadge } from "@/components/status-badge"
 
 const stateNotes: Record<string, string> = {
@@ -38,10 +40,28 @@ export function RunnerRecords({ pid, id }: { pid: string; id: string }) {
   </div>
 }
 
-export function RunnerPoolCard({ pid, pool: p, refresh }: { pid: string; pool: RunnerPool; refresh: () => Promise<void> }) {
+export function RunnerSizing({ id, plan, flavors, onChange }: { id: string; plan: RunnerPlan; flavors?: RunnerFlavor[]; onChange: (plan: RunnerPlan) => void }) {
+  return <>
+    <div className="grid gap-2"><Label htmlFor={`${id}-flavor`}>VM size</Label>
+      <select id={`${id}-flavor`} required className="h-9 rounded-md border bg-background px-2 text-sm" value={plan.flavorId} onChange={(e) => onChange({ ...plan, flavorId: e.target.value })}>
+        <option value="">Select size</option>
+        {flavors?.map((f) => <option key={f.id} value={f.id}>{f.name || f.id}</option>)}
+      </select>
+    </div>
+    {([ ["max", "Maximum VMs", 1, 1000], ["minIdle", "Idle target", 0, plan.max], ["longestMinutes", "Longest job (minutes)", 1, 1440] ] as const).map(([field, title, min, max]) =>
+      <div key={field} className="grid gap-2"><Label htmlFor={`${id}-${field}`}>{title}</Label>
+        <Input id={`${id}-${field}`} type="number" min={min} max={max} required value={plan[field]} onChange={(e) => onChange({ ...plan, [field]: Number(e.target.value) })} />
+      </div>)}
+    <p className="col-span-full text-sm text-muted-foreground">Longest job is at most 24 hours. GitHub does not know this limit, so set <code>timeout-minutes</code> in the workflow at or below it: the job then has 30 more minutes for its <code>always()</code> steps. A job that still runs after those 30 minutes is cut off, the run fails and its <code>always()</code> steps do not run. In rare cases a VM that waited for hours takes a job late and stops it earlier. That job is recorded as lost and is not billed.</p>
+  </>
+}
+
+export function RunnerPoolCard({ pid, pool: p, flavors, refresh }: { pid: string; pool: RunnerPool; flavors?: RunnerFlavor[]; refresh: () => Promise<void> }) {
   const [records, setRecords] = useState(false)
+  const [size, setSize] = useState<RunnerPlan>()
+  const change = useMutation({ mutationFn: (plan: RunnerPlan) => resizePool(pid, p, plan), onSuccess: () => setSize(undefined), onSettled: refresh })
   const action = useMutation({ mutationFn: (op: 'resume' | 'drain' | 'delete') => changePool(pid, p.id, op), onSettled: refresh })
-  const { resume, drain, remove } = poolActions(p)
+  const { resume, resize, drain, remove } = poolActions(p)
   const note = p.operation === 'RESUME_PENDING' ? 'Resume pending. Wait for the controller to verify and activate the pool.'
     : p.operation === 'DELETE_PENDING' ? 'Delete pending. Quota is retained until cleanup is confirmed.' : p.operation
   return <section className="grid gap-2 rounded-lg border p-5 text-sm" aria-label={`Runner pool ${p.name}`}>
@@ -56,10 +76,17 @@ export function RunnerPoolCard({ pid, pool: p, refresh }: { pid: string; pool: R
     <p>Assigned and waiting: {p.assignedWaiting}. This is not the total GitHub queue.</p>
     <div className="flex flex-wrap gap-2">
       {resume && <Button variant="outline" disabled={action.isPending} onClick={() => action.mutate('resume')}>Request resume</Button>}
+      {resize && <Button variant="outline" aria-expanded={!!size} disabled={change.isPending} onClick={() => { change.reset(); setSize(size ? undefined : p) }}>Resize pool</Button>}
       {drain && <Button variant="outline" disabled={action.isPending} onClick={() => action.mutate('drain')}>Drain pool</Button>}
       {remove && <Button variant="destructive" disabled={action.isPending} onClick={() => { if (window.confirm(`Delete ${p.name} from project ${pid}? Its quota is released only after cleanup.`)) action.mutate('delete') }}>Delete pool</Button>}
       <Button variant="outline" aria-expanded={records} onClick={() => setRecords(!records)}>{records ? 'Hide' : 'View'} slots and jobs</Button>
     </div>
+    {resize && size && <form className="grid gap-4 border-t pt-3 sm:grid-cols-2 lg:grid-cols-4" onSubmit={(event) => { event.preventDefault(); change.mutate(size) }}>
+      <RunnerSizing id={`resize-${p.id}`} plan={size} flavors={flavors} onChange={setSize} />
+      <p className="col-span-full text-muted-foreground">The new maximum replaces this pool&apos;s project quota at once. The workflow label stays the same, and the pool stays paused until you resume it.</p>
+      <Button className="justify-self-start" disabled={!flavors || change.isPending || action.isPending}>Save size</Button>
+    </form>}
+    {change.isError && <p role="alert">{runnerError(change.error)}</p>}
     {action.isError && <p role="alert">{runnerError(action.error)}</p>}
     {action.isSuccess && !note && <p role="status">Request accepted. The pool state above is reported by the server.</p>}
     {records && <RunnerRecords pid={pid} id={p.id} />}

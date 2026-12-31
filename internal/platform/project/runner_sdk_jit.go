@@ -74,7 +74,7 @@ func (h *Handler) runnerRegistrarScope(ctx context.Context, p runners.Pool, v ru
 			} else {
 				app, grant, proof, err = h.runnerAuthorization(tc, &project)
 			}
-			if err != nil || app == nil || grant.Revision != a.Binding.GrantRevision || proof.InstallationID != a.Binding.InstallationID || !strings.EqualFold(proof.Organization, p.Organization) {
+			if err != nil || app == nil || p.State != runners.Draining && grant.Revision != a.Binding.GrantRevision || proof.InstallationID != a.Binding.InstallationID || !strings.EqualFold(proof.Organization, p.Organization) {
 				return runners.ErrBlocked
 			}
 			return nil

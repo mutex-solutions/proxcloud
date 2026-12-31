@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -11,6 +12,8 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 	"github.com/mutex-solutions/proxcloud/internal/githubapp"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 )
 
 // RunnerController requires both an injected site gate and a runtime adapter.
@@ -136,8 +139,8 @@ func (h *Handler) finishRunnerDelete(ctx context.Context, s *runners.Store, proj
 
 // runnerRemovalGrant only authorizes removing a ledger-owned quiescent scale
 // set. Project suspension/deletion and capacity loss are not reasons to retain
-// an otherwise removable set. It still requires the original grant/registration,
-// same App installation, organization and group ID.
+// an otherwise removable set. It still requires a current grant for the same App
+// installation and organization, and a freshly verified private group.
 func (h *Handler) runnerRemovalGrant(ctx context.Context, proj *Project) (*githubapp.Client, runnerGrant, githubapp.RunnerOrganization, error) {
 	g := h.runnerLinks
 	if g == nil || !g.projects[proj.ID] {
@@ -177,6 +180,50 @@ func (h *Handler) runnerRemovalSDK(ctx context.Context, p runners.Pool) (*scales
 	return sdk, binding, err
 }
 
+// leaveRunnerSet finishes the drain or removal of a pool whose App installation no longer exists. Nobody can remove its
+// scale set through that installation, so the operator's audit log keeps the ID. Any answer but
+// GitHub's own "not found" returns cause and changes nothing, and so does a live slot.
+func (h *Handler) leaveRunnerSet(ctx context.Context, s *runners.Store, p runners.Pool, cause error) error {
+	var status *githubapp.StatusError
+	if h.runnerLinks == nil || errors.As(cause, &status) && (status.RetryAfter > 0 || status.Status == http.StatusTooManyRequests) {
+		return cause
+	}
+	db := h.cloud.DB()
+	var app *githubapp.Client
+	if err := db.WithTx(ctx, func(tc context.Context) (err error) {
+		app, _, err = h.runnerLinks.app(tc, githubapp.Runners)
+		return err
+	}); err != nil {
+		return cause
+	}
+	if gone, err := app.RunnerInstallationGone(ctx, p.Binding.InstallationID); err != nil {
+		return err
+	} else if !gone {
+		return cause
+	}
+	err := db.WithTx(ctx, func(tc context.Context) error {
+		if err := s.AbandonSet(tc, p); err != nil {
+			return err
+		}
+		var proj Project
+		if ok, err := db.C("project").Get(tc, p.ProjectID, &proj); err != nil || !ok {
+			return errors.Join(runners.ErrBlocked, err)
+		}
+		ev := newCloudResourceEvent(&user.User{}, &proj, audit.ActionUpdate, "scale-set-left", runnerRow(p, time.Now().UTC()))
+		system := audit.SystemEvent()
+		ev.RequestInterface, ev.Actor = system.RequestInterface, system.Actor
+		ev.ResourceMetadata["scaleSetId"], ev.ResourceMetadata["organization"] = p.ScaleSetID, p.Organization
+		return h.audit.Log(tc, ev)
+	})
+	if errors.Is(err, runners.ErrConflict) {
+		return cause // a slot is still held
+	}
+	if err == nil {
+		slog.WarnContext(ctx, "GitHub App installation is gone; its runner scale set stays at GitHub", "pool", p.ID, "organization", p.Organization, "scale_set_id", p.ScaleSetID)
+	}
+	return err
+}
+
 func (h *Handler) checkRunnerRemovalRevision(ctx context.Context, proj *Project, binding runners.Binding) error {
 	_, grant, proof, err := h.runnerRemovalGrant(ctx, proj)
 	if err != nil {
@@ -186,7 +233,7 @@ func (h *Handler) checkRunnerRemovalRevision(ctx context.Context, proj *Project,
 }
 
 func runnerRemovalMatches(proj *Project, binding runners.Binding, grant runnerGrant, proof githubapp.RunnerOrganization) error {
-	if binding.ProjectID != proj.ID || binding.GrantRevision == "" || grant.Revision != binding.GrantRevision || binding.InstallationID <= 0 || proof.InstallationID != binding.InstallationID || !strings.EqualFold(proof.Organization, binding.Organization) {
+	if binding.ProjectID != proj.ID || binding.GrantRevision == "" || grant.Revision == "" || binding.InstallationID <= 0 || proof.InstallationID != binding.InstallationID || !strings.EqualFold(proof.Organization, binding.Organization) {
 		return runners.ErrBlocked
 	}
 	return nil

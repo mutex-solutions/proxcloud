@@ -95,6 +95,10 @@ func (h *Handler) runnerCallback(w http.ResponseWriter, r *http.Request, project
 	if httpx.WriteError(w, err) {
 		return
 	}
+	pools := runners.NewStore(h.runnerLinks.db)
+	if err := pools.Ensure(r.Context()); httpx.WriteError(w, err) {
+		return
+	}
 	network, cancel := context.WithTimeout(r.Context(), time.Minute)
 	defer cancel()
 	proof, err := client.ExchangeRunner(network, code, h.runnerLinks.redirect, org)
@@ -120,6 +124,9 @@ func (h *Handler) runnerCallback(w http.ResponseWriter, r *http.Request, project
 			return ghUnavailable
 		}
 		if err = s.g.db.C(runnerGrants).Upsert(ctx, project, row); err != nil {
+			return err
+		}
+		if err = pools.Regrant(ctx, project, proof.InstallationID, row.Revision); err != nil {
 			return err
 		}
 		_, err = s.g.db.C(runnerFlows).DeleteOne(ctx, pgdoc.M{"_id": project})

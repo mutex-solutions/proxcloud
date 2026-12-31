@@ -15,6 +15,7 @@ export function runnerAccess(data?: RunnerAccess) {
 }
 
 export type RunnerPlan = { name: string; organization: string; group: string; serviceId: string; flavorId: string; minIdle: number; max: number; longestMinutes: number }
+export type RunnerFlavor = { id: string; name: string; disk: number; extra_specs?: Record<string, string> }
 export type RunnerPool = RunnerPlan & { id: string; state: string; operation?: string; drainReason?: string; bootFailures?: number; runsOn: string; assignedWaiting: number; size: { vcpus: number; ramMb: number; diskGb: number } }
 export type RunnerSlot = { id: string; state: string; reservedAt: string; deadline: string }
 export type RunnerJob = { vmId: string; job: { runId: number; jobId: string; completed: boolean; lost: boolean }; provenMinutes: number }
@@ -26,9 +27,17 @@ export function changePool(pid: string, id: string, op: 'resume' | 'drain' | 'de
   return op === 'delete' ? send(base, { method: 'DELETE' }) : send(`${base}/${op}`, { method: 'POST' })
 }
 
+// Only the sizing can change. The server refuses any other difference and any unknown field.
+export function resizePool(pid: string, p: RunnerPool, size: RunnerPlan, send = apiFetch) {
+  const body: RunnerPlan = { name: p.name, organization: p.organization, group: p.group, serviceId: p.serviceId,
+    flavorId: size.flavorId, minIdle: size.minIdle, max: size.max, longestMinutes: size.longestMinutes }
+  return send(poolPath(pid, p.id), { method: 'PUT', body })
+}
+
 export function poolActions(p: RunnerPool) {
   return {
     resume: p.state === 'PAUSED' && !p.operation,
+    resize: p.state === 'PAUSED' && !p.operation,
     drain: (!p.operation && (p.state === 'ACTIVE' || p.state === 'BLOCKED')) || p.operation === 'RESUME_PENDING',
     remove: p.state === 'PAUSED' && !p.operation,
   }

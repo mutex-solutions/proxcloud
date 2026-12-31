@@ -1199,6 +1199,12 @@ set create, a scoped list with no matching name permits the pending flag to be
 cleared under the listener lease. Collisions are reported, never adopted or
 removed automatically. SDK job times are not qualified for billing.
 
+`runnerCallback` moves the project's pools of the same installation to the new
+grant revision (`Store.Regrant`) in the transaction that saves the grant. When a
+drain or removal is refused, `leaveRunnerSet` asks GitHub as the App. Only a
+confirmed missing installation and a pool without slots let `Store.AbandonSet`
+drop the set; a system audit event keeps its ID.
+
 ## C4.4 Billing rating path
 
 | Symbol | Location | Role |

@@ -36,7 +36,7 @@ IDs, project network overrides and VM identities.
 |---|---|
 | `GET` or `GET /{pool}` | Project's pools or one pool; another project's ID gives 404. |
 | `POST` | With a verified private group and site admission, reserve the maximum and create a paused pool. Otherwise 503. |
-| `PUT /{pool}` | Replace sizing while paused and fully cleaned up. Name, group, organization and provider cannot change. |
+| `PUT /{pool}` | Replace sizing while paused, fully cleaned up and with no pending operation. The pool keeps its scale set, and its quota changes by the difference. Name, group, organization and provider cannot change. |
 | `POST /{pool}/resume` | In a qualified runtime, returns 202 and queues resume for a paused, empty pool. The controller records a new set or revalidates the owned one before activating. |
 | `POST /{pool}/drain` | Stop new reservations; a busy VM keeps its slot until removal is proven. |
 | `DELETE /{pool}` | Requires paused, no live VMs and no outstanding acknowledgement. If a set remains, returns 202; quota is released only after confirmed set removal. |
@@ -78,8 +78,20 @@ time, method, and sealed GitHub user, organization and installation IDs. It
 does not persist or return an access token. The link records GitHub admin
 authority at connection time, not continuing membership. Uninstall or suspend
 the App on GitHub to stop further admissions. Replacing the local registration
-invalidates old grants and flows. A linker without current project manage
-permission cannot authorize admission.
+(also a rotated key or client secret) invalidates old grants and flows: the
+project's pools stop until a project manager connects the organization again. A
+linker without current project manage permission cannot authorize admission.
+
+What happens to a project's pools after a new connection:
+
+- **Same installation of the App:** the pools move to the new grant and continue.
+- **Another organization:** the pools of the old one keep their quota and wait. Connect the old organization again to
+  resume, drain or delete them.
+- **App uninstalled, or installed anew:** the old pools cannot resume. Drain and delete them, then create new ones. When
+  GitHub confirms that the installation is gone and no VM slot is left, the drain or delete finishes without GitHub. The
+  scale set stays at GitHub under the pool's name, and an organization administrator can remove it there. Its ID
+  (`scaleSetId`) is in the operator's audit log and in the API log. A suspended App, a refused key or an unreachable GitHub is not such a confirmation: the
+  pool then waits. If the whole App was deleted at GitHub, register a new one first.
 
 ## Prepare a runner site
 
@@ -351,7 +363,9 @@ tuning or scratch-disk reuse is enabled. Guest-root jobs can disarm this timer;
 the host deadline is still required. No real image, boot, credential or store
 qualification has been demonstrated by these source and fake-provider tests.
 
-Keep `timeout-minutes` within `longestMinutes`. The ledger allows 30 minutes
+A new or resized pool accepts a `longestMinutes` of at most 1440 (24 hours). A pool
+stored with more keeps its value until it is resized. Keep `timeout-minutes` within
+`longestMinutes`. The ledger allows 30 minutes
 after that limit and has a separate lifetime from slot reservation of four
 hours idle + one hour contingency + the job limit + 30 minutes. An early site
 cutoff means LOST. Missing verified execution clocks and LOST jobs yield

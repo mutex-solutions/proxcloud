@@ -184,3 +184,33 @@ func TestRunnerGroupResolution(t *testing.T) {
 	c.app.Purpose = Builds
 	reject()
 }
+
+func TestRunnerInstallationGone(t *testing.T) {
+	c, _, mux := fixture(t)
+	installation, app := 200, 200
+	mux.HandleFunc("GET api.github.com/app/installations/14", func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ey") {
+			t.Fatal("not asked as the App")
+		}
+		w.WriteHeader(installation)
+		io.WriteString(w, `{"id":14,"suspended_at":"2023-11-14T00:00:00Z"}`)
+	})
+	mux.HandleFunc("GET api.github.com/app", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(app)
+		io.WriteString(w, `{"id":7,"slug":"build-test","permissions":{"organization_self_hosted_runners":"write"}}`)
+	})
+	if gone, err := c.RunnerInstallationGone(t.Context(), 14); gone || err == nil {
+		t.Fatal("a builds App answered for runners")
+	}
+	c.app.Purpose = Runners
+	for _, tc := range []struct {
+		installation, app int
+		gone              bool
+	}{{200, 200, false}, {401, 200, false}, {403, 200, false}, {429, 200, false}, {503, 200, false}, {404, 401, false}, {404, 404, false}, {404, 200, true}} {
+		installation, app = tc.installation, tc.app
+		gone, err := c.RunnerInstallationGone(t.Context(), 14)
+		if gone != tc.gone || (err == nil) != (tc.gone || tc.installation == 200) {
+			t.Fatal(tc, gone, err)
+		}
+	}
+}
