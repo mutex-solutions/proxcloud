@@ -1,6 +1,7 @@
 package metal_test
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -46,6 +47,12 @@ type fakeEngine struct {
 	calls    []string
 	fail     map[string]string // request -> the state it ends in
 	media    bool              // a virtual medium is inserted
+	image    string            // its URL
+	refuses  bool              // the BMC takes no ISO
+	boot     string            // what the machine starts from next; "" = its disk
+	boots    int               // of the installer of an ISO
+	isoIP    string            // the address in its answer file
+	finished func()            // what that installer does at its end
 	deploy   map[string]any    // the request that wrote the disk; nil = empty
 	db       *pgdoc.DB         // of the portal: the machines of other tests are known to this engine
 	forgets  bool              // keeps no history
@@ -106,6 +113,9 @@ func (e *fakeEngine) serve(w http.ResponseWriter, r *http.Request) {
 	if e.node != nil {
 		id = "/v1/nodes/" + e.node["uuid"].(string)
 	}
+	if bytes.Contains(b, []byte("boot_iso")) || bytes.Contains(b, []byte("ramdisk")) {
+		e.t.Errorf("the engine is asked to boot an ISO itself: %s", b)
+	}
 	switch path := r.Method + " " + r.URL.Path; {
 	case path == "POST /v1/nodes":
 		if e.node != nil {
@@ -146,7 +156,24 @@ func (e *fakeEngine) serve(w http.ResponseWriter, r *http.Request) {
 		e.media = false
 		answer(204, nil)
 	case path == "GET "+id+"/management/boot_device":
-		answer(200, map[string]any{"boot_device": "disk", "persistent": true})
+		answer(200, map[string]any{"boot_device": cmp.Or(e.boot, "disk"), "persistent": true})
+	case path == "PUT "+id+"/management/boot_device":
+		e.boot = in["boot_device"].(string)
+		if in["persistent"] != (e.boot == "disk") {
+			e.t.Errorf("boot device %v", in)
+		}
+		e.calls = append(e.calls, "boot "+e.boot)
+		answer(204, nil)
+	case path == "POST "+id+"/vmedia":
+		if in["device_type"] != "cdrom" || in["image_download_source"] != "http" {
+			e.t.Errorf("attached %v", in)
+		}
+		e.calls = append(e.calls, "insert")
+		e.node["reservation"] = "conductor"
+		e.soon = []func(){func() {}, func() {
+			e.media, e.image, e.node["reservation"] = !e.refuses, in["image_url"].(string), nil
+		}}
+		answer(204, nil)
 	case path == "GET "+id:
 		if len(e.soon) > 0 {
 			e.soon[0]()
@@ -189,6 +216,12 @@ func (e *fakeEngine) serve(w http.ResponseWriter, r *http.Request) {
 		e.soon = []func(){func() {}, func() {
 			e.power, e.node["reservation"] = strings.TrimPrefix(target, "soft "), nil
 			e.node["power_state"] = e.power
+			if e.power == "power on" && e.media && e.boot == "cdrom" { // once: the installer writes the disk
+				e.boot, e.deploy = "", map[string]any{"configdrive": "ip_address:" + e.isoIP + " "}
+				if e.boots++; e.finished != nil {
+					e.finished()
+				}
+			}
 		}}
 		answer(202, nil)
 	case path == "PUT "+id+"/states/provision":

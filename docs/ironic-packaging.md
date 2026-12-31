@@ -52,7 +52,7 @@ combined API or media listeners.
   artifact volume. The package has no default IPA URL or hash; the conductor refuses to start
   if either SHA-256 differs from the operator-supplied value. Stage only approved/checksummed
   OS images under `os-images/` on that volume. This package does not implement an OS artifact
-  pipeline or accept customer media.
+  pipeline. Customer ISOs do not belong here: the [portal serves them](metal-iso.md).
 - Provide a separate **encrypted** MariaDB filesystem and separate private working-media
   filesystem. Encrypt the media and its backups too. Back up the DB independently of the portal
   PostgreSQL; it can contain BMC logins. Do not share any database, credentials, artifact mounts
@@ -123,7 +123,8 @@ media name must resolve to its ClusterIP from the Pod and to the private route f
 If node-local DNS, secondary interfaces or node-originated traffic escape standard NetworkPolicy,
 enforce the same allowlist outside it or do not enable the site. NetworkPolicies are additive;
 never grant a wider exception via another policy. Use a dedicated namespace inaccessible to
-tenants. Do not run both packages for one site.
+tenants. For [customers' own ISOs](metal-iso.md#allow-it-for-operators) the conductor also downloads from the
+portal: `isoServer.cidr` and `isoServer.port` allow exactly that address, and are empty by default. Do not run both packages for one site.
 
 ## Qualification and lifecycle
 
@@ -138,8 +139,8 @@ transitions and the guarded return are the [portal's](metal-delivery.md#installa
 they need `deploy_forces_oob_reboot`, which the portal sets on each node, and `fast_track` off. The
 portal also asks for the first boot step (`boot_instance`) with priority 0. That a deploy then ends
 powered off is measured for the pinned image and is not a documented promise: repeat that test before
-you change the image. Backups, registry scan/signature gate, supported BMC matrix and optional vendor
-ISO/console flow are not supplied by this package.
+you change the image. Backups, registry scan/signature gate, supported BMC matrix and a
+console are not supplied by this package.
 
 Before any live use, verify negative connectivity tests from tenant/peer networks, both TLS
 API paths, BMC media and IPA action TLS, per-device cleaning evidence, powered-off hand-over

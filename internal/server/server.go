@@ -37,7 +37,7 @@ import (
 )
 
 // Redact path credentials and any project bearer pasted in place of an ID, even on an unmatched route.
-var tokenPaths = regexp.MustCompile(`(/(?:nocloud|download|console|(?:project|organization)-invites(?:/accept|/decline)?)/)[^/]+|pct_[^/]+`)
+var tokenPaths = regexp.MustCompile(`(/(?:nocloud|download|console|metal/iso|metal/installed|(?:project|organization)-invites(?:/accept|/decline)?)/)[^/]+|pct_[^/]+`)
 
 // redactPath is the path as the access log may show it.
 func redactPath(p string) string {

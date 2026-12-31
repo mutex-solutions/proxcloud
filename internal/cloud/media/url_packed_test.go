@@ -211,7 +211,7 @@ func TestMediaPackedURLUsesFetchDeadlineWhileReadingHeader(t *testing.T) {
 	}
 }
 
-func fakePackedSource(size int64, r io.Reader) openURL {
+func fakePackedSource(size int64, r io.Reader) OpenURL {
 	return func(context.Context, string, func(netip.Addr) bool) (*safeurl.Source, error) {
 		return &safeurl.Source{Size: size, Body: io.NopCloser(r)}, nil
 	}

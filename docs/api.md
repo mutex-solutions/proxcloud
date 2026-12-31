@@ -460,9 +460,12 @@ A [project token](#project-tokens) of level `read` or `manage` works too.
 | Route | Request and result |
 |---|---|
 | `GET /baremetal/offers` | `classes` with size, `gpuModel` and `gpuCount` where a server has GPUs, `monthlyPrice` and `available`, `images`, the project's `networks` that a server can join, `limit` and `used`. `403`: the project is not approved. `404`: nothing can be ordered here |
-| `POST /baremetal` | `name` (host name), `class`, `image`, `networkId`, and `keyName` or `sshPublicKey`. Needs the header `Idempotency-Key`. `202` with the server |
+| `POST /baremetal` | `name` (host name), `class`, `image`, `networkId`, and `keyName` or `sshPublicKey`. Needs the header `Idempotency-Key`. `202` with the server. The image `iso` takes no key and no class with GPUs |
 | `GET /baremetal` | The rented servers, newest first |
 | `GET /baremetal/{server}` | One server, also after its return |
+| `GET /baremetal/{server}/iso` | For the image `iso`: `finishUrl`, `ip`, `gateway`, `cidr`, `dns` and `mtu` for the answer file. Needs `manage` |
+| `POST /baremetal/{server}/iso` | `mediaId`, or `url` with `sha256`. Starts the installation. `202` with the server, after the download of a `url` |
+| `POST /baremetal/{server}/installed` | The installer is done, when it cannot call `finishUrl` itself. `202` with the server |
 | `POST /baremetal/{server}/power` | `action`: `on`, `off` or `reboot`. `202` with `operation`. A repeat is the same request |
 | `DELETE /baremetal/{server}?name=<name>` | Returns the server, or cancels its installation. `202`, also to a repeat |
 
@@ -474,6 +477,9 @@ A [project token](#project-tokens) of level `read` or `manage` works too.
   class, no free address, the GPU quota, or a busy location (with `Retry-After`). While work at the location is on hold, an
   order is `409`, too, and so can be a power request. A return is always taken.
 - **GPUs.** They count in the project's [GPU quota](gpu-quota-claims.md) from the order until the returned server is erased.
+- **Own ISO.** Projects that the operator allows also see the image `iso`: an [unattended installation from their own ISO](metal-iso.md),
+  without a console. The order waits at most 24 hours (`step` `waiting_for_iso`) for it.
+  A class with GPUs cannot be ordered with it (`400`).
 - **Retry.** A repeat with the same key and body answers the first order and `Idempotency-Replayed: true`, also after its return.
   Another body under that key is `422`. The key belongs to the caller and the project and does not expire.
 - **Charge.** From `deliveredAt` to `returnedAt`. Power does not change it. A failed installation is not charged.
@@ -4512,7 +4518,7 @@ also needs the site file. See the [Metal guide](metal-a.md#attach-and-detach-the
 
 When a rental site is configured, operators can set machine engine parameters
 (`PUT /metal/machines/{id}/engine`), set a project's rental limit
-(`PUT /metal/projects/{id}/limit`), and list stock (`GET /metal/stock`).
+(`PUT /metal/projects/{id}/limit`, with `iso` to allow [its own ISOs](metal-iso.md)), and list stock (`GET /metal/stock`).
 These paths are relative to `/admin-api/v1`. A successful write returns `200`;
 an unknown machine or project returns `404`, and a conflicting machine state
 returns `409`. BMC credentials are write-only.

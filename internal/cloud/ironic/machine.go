@@ -308,6 +308,26 @@ func (c *Client) EjectMedia(ctx context.Context, id string) error {
 	return err
 }
 
+// AttachISO asks the engine to put the image at url into the virtual CD drive. The engine or the BMC reads it there: which
+// one depends on the engine's release. The answer only says accepted; MediaInserted says what became of it.
+func (c *Client) AttachISO(ctx context.Context, id, url string) error {
+	if !ValidUUID(id) || url == "" {
+		return ErrRefused
+	}
+	_, err := c.write(ctx, http.MethodPost, "/v1/nodes/"+id+"/vmedia",
+		map[string]any{"device_type": "cdrom", "image_url": url, "image_download_source": "http"}, http.StatusNoContent)
+	return err
+}
+
+// SetBootDevice makes the machine start from device, "cdrom" or "disk": the next time only, or from now on.
+func (c *Client) SetBootDevice(ctx context.Context, id, device string, always bool) error {
+	if !ValidUUID(id) {
+		return ErrRefused
+	}
+	_, err := c.write(ctx, http.MethodPut, "/v1/nodes/"+id+"/management/boot_device", map[string]any{"boot_device": device, "persistent": always}, http.StatusNoContent)
+	return err
+}
+
 // BootDevice asks the BMC what the machine starts from next, "" when the BMC names nothing.
 func (c *Client) BootDevice(ctx context.Context, id string) (string, error) {
 	if !ValidUUID(id) {

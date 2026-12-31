@@ -356,6 +356,9 @@ func (h *Handler) completeMediaUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		clean, cancelClean := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancelClean()
+		if result.State != media.Failed && h.keepsStagedISO(clean, p, es) {
+			return nil // UploadUntil ends it
+		}
 		if err := h.cleanUploadStage(clean, result, f); err != nil {
 			slog.Warn("browser ISO staging cleanup did not finish", "mediaId", id, "err", err)
 		}

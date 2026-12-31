@@ -148,7 +148,7 @@ func (h *Handler) listMedia(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	rows, err := h.mediaRepo.List(r.Context(), pgdoc.M{"serviceId": es.ID, "projectId": proj.ID})
+	rows, err := h.mediaRepo.List(r.Context(), pgdoc.M{"serviceId": es.ID, "projectId": proj.ID, "source": pgdoc.M{"$ne": media.MetalSource}})
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -407,10 +407,14 @@ func (h *Handler) stageAndPushURL(ctx context.Context, id string,
 	if err != nil {
 		return err
 	}
-	// The recovery pass or a full lock pool can hold the row for a moment: do not throw a finished download away for that.
+	return h.awaitMediaLock(ctx, id, func(ctx context.Context) error { return push(ctx, staged) })
+}
+
+// The recovery pass or a full lock pool can hold the row for a moment: do not throw a finished download away for that.
+func (h *Handler) awaitMediaLock(ctx context.Context, id string, fn func(context.Context) error) error {
 	for try := 1; ; try++ {
 		ran := false
-		err = h.withMediaLock(ctx, id, func(ctx context.Context) error { ran = true; return push(ctx, staged) })
+		err := h.withMediaLock(ctx, id, func(ctx context.Context) error { ran = true; return fn(ctx) })
 		if err == nil || ran || try == mediaLockTries {
 			return err
 		}
@@ -738,11 +742,17 @@ func (h *Handler) removeMedia(ctx context.Context, es *externalservice.ExternalS
 
 func (h *Handler) removeMediaLocked(ctx context.Context, es *externalservice.ExternalService, projectID, id string) error {
 	row, err := h.mediaRepo.Get(ctx, es.ID, projectID, id)
+	if err == nil {
+		row, err = h.settleStagedFor(ctx, row)
+	}
 	if err != nil {
 		return err
 	}
-	if row.HasClaims() {
+	if row.HasClaims() || len(row.StagedFor) != 0 {
 		return media.ErrInUse
+	}
+	if row.Source == media.MetalSource {
+		return nil // gone with its last use
 	}
 	if projectID == "" {
 		return h.removeCatalogMediaLocked(ctx, es, row)

@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS metal_maintenance (
   CHECK (ended_at IS NULL OR port_identity IS NULL)
 );
 ALTER TABLE metal_maintenance ADD COLUMN IF NOT EXISTS lease_id text REFERENCES metal_leases(id);
+ALTER TABLE metal_maintenance ADD COLUMN IF NOT EXISTS iso_finished_at timestamptz;
 ALTER TABLE metal_machines ADD COLUMN IF NOT EXISTS baseline jsonb;
 CREATE UNIQUE INDEX IF NOT EXISTS metal_maintenance_machine ON metal_maintenance (machine_id) WHERE ended_at IS NULL;
 DROP INDEX IF EXISTS metal_maintenance_address;
@@ -76,6 +77,7 @@ type maintenanceWork struct {
 	Inspected   string     `json:"inspected,omitempty"`  // that inspection, by the engine's clock
 	InspectedAt time.Time  `json:"inspectedAt,omitzero"` // and by ours
 	BIOS        *biosOrder `json:"bios,omitempty"`       // what the operator asked for, nil = nothing
+	ISO         string     `json:"iso,omitempty"`        // the customer's media that is installed instead of an image
 	OffRef      string     `json:"offRef,omitempty"`     // the BMC said off, after a request of ours
 	WireRef     string     `json:"wireRef,omitempty"`    // the last wire that was closed or opened, and read back
 	Machine     bool       `json:"machine,omitempty"`    // the installed system used its address on the wire

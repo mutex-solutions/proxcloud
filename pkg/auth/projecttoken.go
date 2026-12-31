@@ -123,6 +123,7 @@ func projectTokenRoute(r *http.Request, match *chi.Context) (string, string) {
 		"POST /sandbox-templates/builds", "POST /sandbox-templates/{templateId}/builds", "GET /sandbox-templates/{templateId}/builds/{buildId}/logs", "DELETE /sandbox-templates/{templateId}",
 		"POST /dns-ownership", "GET /dns-ownership/{ownershipId}", "POST /dns-ownership/{ownershipId}/verify", "DELETE /dns-ownership/{ownershipId}",
 		"POST /baremetal", "POST /baremetal/{server}/power", "DELETE /baremetal/{server}",
+		"GET /baremetal/{server}/iso", "POST /baremetal/{server}/iso", "POST /baremetal/{server}/installed",
 		"POST /dns-lookup", "POST /dns-names/{nameId}/put-back", "POST /media", "DELETE /media/{mediaId}":
 		return id, rbac.ProjectCloudResourceManage
 	case "GET /s3-credentials", "GET /s3-keys", "DELETE /s3-keys/{keyId}", "POST /dns-credentials", "PUT /dns-credentials/{credId}",

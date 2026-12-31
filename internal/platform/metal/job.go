@@ -58,6 +58,7 @@ type Maintainer struct {
 	Customer func(ctx context.Context, m Machine, b NetworkBinding, off func(context.Context) error) (CustomerPort, error)
 	Rows     RentalRows
 	Images   map[string]ironic.Image // by slug, as approved in the site file
+	ISO      *ISO                    // nil: no installation from a customer's ISO
 	DNS      []string
 
 	Check       time.Duration // how old a comparison of the engine's records may be when a request leaves
@@ -120,7 +121,7 @@ func (r *Maintainer) Run(ctx context.Context) {
 	}
 	group.Go(func() {
 		for ctx.Err() == nil {
-			if err := errors.Join(r.sweep(ctx), r.sweepReturns(ctx), r.sweepRentals(ctx), r.compareRecords(ctx, time.Minute/2)); err != nil && ctx.Err() == nil {
+			if err := errors.Join(r.sweep(ctx), r.sweepReturns(ctx), r.sweepRentals(ctx), r.sweepISOOrders(ctx), r.compareRecords(ctx, time.Minute/2)); err != nil && ctx.Err() == nil {
 				r.Log.Warn("metal machine jobs: look for work that stopped", "err", err)
 			}
 			pause(time.Minute)

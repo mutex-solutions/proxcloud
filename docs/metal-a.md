@@ -35,7 +35,7 @@ The console of a signed-in operator has the page **System > Physical servers** w
 | `site`, `serviceId` | The region of the machines, as in their enrolled `site`, and the provider their nodes belong to |
 | `wire` | The bridge that carries the machine wires on every eligible node, the path MTU (1280 to 9216), and the image slug and storage for port VMs. Always required |
 | `engine` | Optional. The portal API of the [Ironic site package](ironic-packaging.md): an `https://` origin, the CA that signs its certificate, and the basic-auth login of its `portal/htpasswd`. It turns on the [record comparison](#optional-compare-an-offline-lease-to-an-ironic-node-record) and replaces the gateway socket |
-| `rental` | Optional, needs `engine`. Settings for installs by the engine; opens the [rental stock routes](metal-delivery.md#rental-stock-setup) and supplies the class slugs. All of it is required once it is there |
+| `rental` | Optional, needs `engine`. Settings for installs by the engine; opens the [rental stock routes](metal-delivery.md#rental-stock-setup) and supplies the class slugs. All of it but `isoBaseURL` is required once it is there |
 
 `rental` has these fields:
 
@@ -43,6 +43,7 @@ The console of a signed-in operator has the page **System > Physical servers** w
 - `dns`: list of resolver addresses
 - `images`: `slug`, `name`, `source` (below `file:///artifacts/os-images/`), `sha256`, `format` (`qcow2` or `raw`), and optional `gpu`. `gpu: true` approves the image for machines with GPU cards, see [GPU machines](metal-delivery.md#gpu-machines)
 - `classes`: `slug`, `name`, `vcpus`, `ramMb`, `diskGb`. For [machines with GPUs](metal-gpu-profiles.md#rent-out-machines-with-gpus) also `gpuModel` and `gpuCount` (1 to 64), and optionally `gpuProfile` with `gpuProfileVersion`
+- `isoBaseURL`, optional: the `http://` or `https://` origin, without a path, where the engine reaches this API. It turns on [installations from a customer's own ISO](metal-iso.md#allow-it-for-operators). The image slug `iso` is reserved for them
 
 With the Helm chart, mount one existing Secret that holds the three files and set the variable through the values the chart already has:
 

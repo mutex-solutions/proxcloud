@@ -16,7 +16,7 @@ With the Metal ledger enabled and a `rental` section in the [site file](metal-a.
 | `GET /admin-api/v1/metal/projects` | The projects with a limit: `project_id`, `max_machines` and `rentals`, the rentals that count against it now. Pages like the stock. |
 | `GET /admin-api/v1/metal/site` | The site file as the API read it, of the engine only its `url`. It needs only a site file, no `rental` section. |
 | `PUT /admin-api/v1/metal/machines/{id}/engine` | Set `class` (a slug from the site file), `bmc_address` (the Redfish HTTPS origin), `bmc_username`, `bmc_password`, and `root_disk` (an enrolled disk serial). The machine must be enrolled and not yet prepared or assigned, or quarantined and isolated: a wrong address or login is corrected this way. The response omits the BMC login and address. |
-| `PUT /admin-api/v1/metal/projects/{id}/limit` | Set `max_machines` to a nonnegative integer. No limit record means the project is not approved for rentals. Zero blocks new rentals; lowering a limit never cancels existing rentals. Stage A's single dedicated assignment is separate. |
+| `PUT /admin-api/v1/metal/projects/{id}/limit` | Set `max_machines` to a nonnegative integer. No limit record means the project is not approved for rentals. Zero blocks new rentals; lowering a limit never cancels existing rentals. Optional `iso`: `true` allows [installations from the customer's own ISO](metal-iso.md); left out, it stays as it is. Stage A's single dedicated assignment is separate. |
 | `POST /admin-api/v1/metal/machines/{id}/prepare` | No body. [Prepare the machine](#prepare-a-machine-for-stock). `202` with the work under way, also to a repeat. |
 | `GET /admin-api/v1/metal/machines/{id}/maintenance` | The newest preparation of the machine: `step`, `since`, `waiting_for`, the `reason` of a quarantine, and the proof for each disk. |
 | `POST /admin-api/v1/metal/machines/{id}/release-quarantine` | `evidence_ref`, the identifier of your finding. The machine goes through every step again. Also takes an `available` machine out of stock and prepares it again. `202`. |
@@ -87,6 +87,8 @@ The project's members use the [customer routes](api.md#physical-servers): offers
 
 **How much runs at one time** is bounded twice. `max_machines` counts every rental of a project until its machine is erased, so a project that orders and cancels waits for the erase. `agentFirst` to `agentLast` bounds the installations, returns and preparations of the whole site: with every address in use an order is refused, takes nothing and can be tried again. Keep that range as small as the number of machines that your engine and network can install at once. Power requests need none of these addresses.
 
+A project can also be allowed to [install from its own unattended ISO](metal-iso.md).
+
 Without the setting nothing new is offered. Customers still see, switch and return what they rent.
 
 ### Installation and delivery of a rental
@@ -104,6 +106,8 @@ An order holds the machine, its private address and the installation in one tran
 | `install_start` | One power-on. |
 | `install_first_boot` | Within 10 minutes the wire must carry frames from the leased address and an answer of its gateway. Then receipt `confirm_delivery`, and the charge starts, in one transaction. |
 | `install_gpu_check` | Only for a [machine with GPU cards](#gpu-machines), before that receipt: the job waits at most 24 hours for your comparison of every card. |
+
+An order for the customer's own ISO waits for the ISO first and has [other steps](metal-iso.md#steps-of-the-job) after `install_inspect`.
 
 **What a delivery proves:** the machine started from its disk, and its network path works both ways. The leased address is only on the config drive: the agent has another one, and no other medium was left. It does **not** prove an SSH login or any other access. The image must be a cloud image that reads a `config-2` config drive, as the ConfigDrive source of cloud-init does.
 

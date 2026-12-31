@@ -56,6 +56,9 @@ func (h *Handler) recoverMedia(ctx context.Context, log *slog.Logger, after stri
 				return err
 			}
 			if volume != "" && row.StageVolume == volume && row.StagingBytes > 0 {
+				if row, err = h.settleStagedFor(ctx, row); err != nil || len(row.StagedFor) != 0 || row.Source == media.MetalSource {
+					return err
+				}
 				switch row.Source {
 				case media.URLSource, media.CatalogSource:
 					err = h.cleanURLStage(ctx, row)

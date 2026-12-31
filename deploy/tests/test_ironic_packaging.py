@@ -103,6 +103,9 @@ class IronicPackagingTest(unittest.TestCase):
         self.assertNotIn(6189, {p['port'] for rule in policy['ingress'] for p in rule['ports']})
         db_policy = rendered['NetworkPolicy', 'example-ironic-db']['spec']
         self.assertEqual([], db_policy['egress'])
+        with_iso = helm('-f', FIXTURE, '--set-string', 'isoServer.cidr=192.0.2.20/32', '--set', 'isoServer.port=3000')
+        added = [rule for rule in with_iso['NetworkPolicy', 'example-ironic-engine']['spec']['egress'] if rule not in policy['egress']]
+        self.assertEqual([{'to': [{'ipBlock': {'cidr': '192.0.2.20/32'}}], 'ports': [{'protocol': 'TCP', 'port': 3000}]}], added)
         self.assertEqual('engine', db_policy['ingress'][0]['from'][0]['podSelector']['matchLabels']['app.kubernetes.io/component'])
 
     def test_helm_requires_safe_inputs(self):
@@ -111,6 +114,7 @@ class IronicPackagingTest(unittest.TestCase):
             ('existingClaims.artifacts=fake-ironic-media', 'separate existing PVCs'),
             ('endpoints.agent=http://x.example.invalid', 'HTTPS origin'),
             ('networks.install=0.0.0.0/0', 'non-/0 IPv4 CIDR'),
+            ('isoServer.cidr=0.0.0.0/0', 'non-/0 IPv4 CIDR'),
             ('networks.bmc=198.51.100.8/32', 'non-overlapping'),
             ('ipa.kernelSHA256=not-a-hash', 'verified SHA-256'),
         )

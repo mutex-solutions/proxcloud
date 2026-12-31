@@ -1724,7 +1724,7 @@
     "properties": {
      "id": {
       "type": "string",
-      "description": "The `image` of an order."
+      "description": "The `image` of an order. `iso` is the customer's own unattended ISO, offered to projects that the operator allows: after the order, read and send `/iso` of the server."
      },
      "name": {
       "type": "string"
@@ -1800,7 +1800,7 @@
      "image",
      "networkId"
     ],
-    "description": "Exactly one of keyName and sshPublicKey is needed.",
+    "description": "Exactly one of keyName and sshPublicKey is needed; with the image `iso`, neither. A class with GPUs cannot be ordered with `iso`.",
     "properties": {
      "name": {
       "type": "string",
@@ -1823,6 +1823,61 @@
      "sshPublicKey": {
       "type": "string",
       "description": "One public key in the authorized_keys format."
+     }
+    }
+   },
+   "BareMetalISO": {
+    "type": "object",
+    "required": [
+     "finishUrl",
+     "ip",
+     "gateway",
+     "cidr",
+     "dns",
+     "mtu"
+    ],
+    "properties": {
+     "finishUrl": {
+      "type": "string",
+      "description": "POST to it once when the installation is done, then wait. Do not reboot or switch off. No login and no body are needed."
+     },
+     "ip": {
+      "type": "string"
+     },
+     "gateway": {
+      "type": "string"
+     },
+     "cidr": {
+      "type": "string",
+      "description": "The subnet of the address. There is no DHCP."
+     },
+     "dns": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "mtu": {
+      "type": "integer"
+     }
+    }
+   },
+   "BareMetalISORequest": {
+    "type": "object",
+    "additionalProperties": false,
+    "description": "Either mediaId, or url with sha256.",
+    "properties": {
+     "mediaId": {
+      "type": "string",
+      "description": "An ISO that was uploaded to the project's library in the last 24 hours."
+     },
+     "url": {
+      "type": "string",
+      "description": "Public HTTP or HTTPS address of the ISO. It is not stored."
+     },
+     "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{64}$"
      }
     }
    },
@@ -1858,7 +1913,7 @@
      },
      "step": {
       "type": "string",
-      "description": "Of an installation (checking, writing_image, connecting, starting) or a return (disconnecting, erasing)."
+      "description": "Of an installation (checking, writing_image, connecting, starting; from an own ISO also waiting_for_iso, inserting_iso, running_installer) or a return (disconnecting, erasing)."
      },
      "power": {
       "type": "string",
@@ -7713,6 +7768,147 @@
     ]
    }
   },
+  "/api/v1/metal/installed/{token}": {
+   "post": {
+    "operationId": "postMetalInstalledByToken",
+    "description": "Public with a token of one installation: the finish URL that the customer's installer calls once when it is done. It then waits for the server to be switched off. 404 before the installer has started and after the call was taken into account.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "token",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Token of the installation; this path token is the credential."
+     }
+    ],
+    "requestBody": {
+     "$ref": "#/components/requestBodies/NoRequestBody"
+    },
+    "responses": {
+     "204": {
+      "description": "Recorded, also for a repeat. No response body."
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [],
+    "tags": [
+     "metal"
+    ]
+   }
+  },
+  "/api/v1/metal/iso/{token}": {
+   "get": {
+    "operationId": "getMetalIsoByToken",
+    "description": "Public with a token of one installation. Serves its ISO to the provisioning engine and the management controller of the server, also by Range. The token works only while the ISO is inserted; otherwise 404.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "token",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Token of the installation, with the ending .iso; this path token is the credential."
+     },
+     {
+      "in": "header",
+      "name": "Range",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The ISO.",
+      "content": {
+       "application/octet-stream": {
+        "schema": {
+         "type": "string",
+         "format": "binary"
+        }
+       }
+      }
+     },
+     "206": {
+      "description": "The part of the ISO that Range asks for.",
+      "content": {
+       "application/octet-stream": {
+        "schema": {
+         "type": "string",
+         "format": "binary"
+        }
+       }
+      }
+     },
+     "416": {
+      "description": "The range is outside the ISO."
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [],
+    "tags": [
+     "metal"
+    ]
+   },
+   "head": {
+    "operationId": "headMetalIsoByToken",
+    "description": "Public with a token of one installation. Serves its ISO to the provisioning engine and the management controller of the server, also by Range. The token works only while the ISO is inserted; otherwise 404.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "token",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Token of the installation, with the ending .iso; this path token is the credential."
+     },
+     {
+      "in": "header",
+      "name": "Range",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The ISO can be read. No response body."
+     },
+     "206": {
+      "description": "The part that Range asks for can be read. No response body."
+     },
+     "416": {
+      "description": "The range is outside the ISO."
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [],
+    "tags": [
+     "metal"
+    ]
+   }
+  },
   "/api/v1/nocloud/{token}/{file}": {
    "get": {
     "operationId": "getNocloudByTokenByFile",
@@ -9820,6 +10016,191 @@
     "tags": [
      "project"
     ]
+   }
+  },
+  "/api/v1/project/{id}/baremetal/{server}/installed": {
+   "post": {
+    "operationId": "postProjectByIdBaremetalByServerInstalled",
+    "description": "Report that the customer's own installer is done, when it cannot call the finish URL itself. The server is then switched off, starts from its disk and is delivered. 409: no installer is running. Project tokens need manage level.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "server",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "$ref": "#/components/requestBodies/NoRequestBody"
+    },
+    "responses": {
+     "202": {
+      "description": "The server.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/BareMetalServer"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
+  "/api/v1/project/{id}/baremetal/{server}/iso": {
+   "get": {
+    "operationId": "getProjectByIdBaremetalByServerIso",
+    "description": "What the answer file of the customer's own installer needs: the finish URL and the static address. Only for an order with the image `iso`. The finish URL is a credential. Project tokens need manage level.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "server",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The finish URL and the address.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/BareMetalISO"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   },
+   "post": {
+    "operationId": "postProjectByIdBaremetalByServerIso",
+    "description": "Start the installation of an order with the image `iso`. A URL is downloaded before the answer, so the request can stay open for a long time; a digest that does not match is 400 and the server is not touched. 409: the server has its ISO already, the portal keeps no copy of the media, or the location is busy. Project tokens need manage level.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "server",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "202": {
+      "description": "The server, with its installation under way.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/BareMetalServer"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/BareMetalISORequest"
+       }
+      }
+     }
+    }
    }
   },
   "/api/v1/project/{id}/baremetal/{server}/power": {
@@ -17651,6 +18032,9 @@
   },
   {
    "name": "kyc"
+  },
+  {
+   "name": "metal"
   },
   {
    "name": "nocloud"

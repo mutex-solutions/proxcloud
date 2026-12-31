@@ -83,6 +83,8 @@ func TestAccessLogRedactsPathTokens(t *testing.T) {
 	for in, want := range map[string]string{
 		"/api/v1/nocloud/abc123/user-data":              "/api/v1/nocloud/REDACTED/user-data",
 		"/api/v1/download/abc123":                       "/api/v1/download/REDACTED",
+		"/api/v1/metal/iso/abc123.iso":                  "/api/v1/metal/iso/REDACTED",
+		"/api/v1/metal/installed/abc123":                "/api/v1/metal/installed/REDACTED",
 		"/api/v1/console/abc123/websockify":             "/api/v1/console/REDACTED/websockify",
 		"/api/v1/project-invites/abc123":                "/api/v1/project-invites/REDACTED",
 		"/api/v1/project-invites/accept/abc123":         "/api/v1/project-invites/accept/REDACTED",
