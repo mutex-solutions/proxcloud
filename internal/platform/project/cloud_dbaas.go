@@ -1400,11 +1400,26 @@ func dbaasCIDRs(v, stored any) ([]any, error) {
 	return out, nil
 }
 
+const dbaasListRefreshInterval = 2 * time.Second
+
 // refreshDbaasClusters live-reconciles the project's DATABASE_CLUSTER cache off the DB cluster —
 // the client list's read-through (refreshKamajiClusters precedent). Best-effort.
-func (h *Handler) refreshDbaasClusters(ctx context.Context, p *Project) {
+func (h *Handler) refreshDbaasClusters(ctx context.Context, p *Project, get func(context.Context, string) (*externalservice.ExternalService, error)) {
+	if h.dbaasFor == nil {
+		return
+	}
+	// Repeated lists (including subsequent pages) still read the cache. Only the first
+	// reconciles the project; a slow or failing provider must not queue more passes, as
+	// refreshSandboxes keeps its lists to one pass per interval (sandboxListRefreshes).
+	projectID := p.ID
+	if _, held := h.dbaasListRefreshes.LoadOrStore(projectID, struct{}{}); held {
+		return
+	}
+	defer func() {
+		time.AfterFunc(dbaasListRefreshInterval, func() { h.dbaasListRefreshes.Delete(projectID) })
+	}()
 	for _, svcID := range p.ServiceIDs() {
-		es, err := h.esSvc.Get(ctx, svcID)
+		es, err := get(ctx, svcID)
 		if err != nil || es == nil || !es.IsDbaas() {
 			continue
 		}

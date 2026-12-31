@@ -168,6 +168,8 @@ type Handler struct {
 	sandboxFor func(es *externalservice.ExternalService) (*sandbox.Service, error)
 	// sandboxListRefreshes holds project ids during a list refresh and its short cooldown.
 	sandboxListRefreshes sync.Map
+	// dbaasListRefreshes holds project ids during a database list refresh and its short cooldown, as the sandbox's.
+	dbaasListRefreshes sync.Map
 	// sandboxGates checks a sandbox provider's release gates (SetSandboxGates; nil = every sandbox
 	// usage is refused). gateCache holds the last verdict per provider (sandboxReleaseGate).
 	sandboxGates func(ctx context.Context, es *externalservice.ExternalService) []sandbox.Gate

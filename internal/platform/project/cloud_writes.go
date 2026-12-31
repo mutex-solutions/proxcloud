@@ -201,7 +201,7 @@ func (h *Handler) cloudResourceList(w http.ResponseWriter, r *http.Request) {
 		h.refreshKamajiClusters(r.Context(), proj)
 	case cloud.TypeDatabaseCluster:
 		// Same read-through for provisioning databases (endpoint appears minutes after create).
-		h.refreshDbaasClusters(r.Context(), proj)
+		h.refreshDbaasClusters(r.Context(), proj, h.esSvc.Get)
 	case cloud.TypeSandbox:
 		// Sandboxes start in seconds and end at their timeout: the cache must follow live.
 		h.refreshSandboxes(r.Context(), proj, h.esSvc.Get)
