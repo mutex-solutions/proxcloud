@@ -317,9 +317,12 @@ mysql:
     memoryGi: 1
 
 mariadb:
-  # -- Operator-only pilot: load the bundled LOCALES plugin on all instances.
-  # Only supported by this chart with its tested MariaDB 11.8.10 image on amd64.
+  # -- Legacy spelling for adding locales to the profile below.
   localesPlugin: false
+  # -- Startup-only profiles on every instance: locales, metadata_lock_info, query_response_time.
+  # Requires the pinned MariaDB 11.8.10 image on amd64. Null leaves plugins unmanaged;
+  # [] removes all requested plugins and keeps verifying their absence.
+  plugins: null
   # -- my.cnf [mariadb] parameters (string map), rendered into MariaDB spec.myCnf
   # over the chart's own: a buffer pool of half the memory and, with several
   # instances and backups, limits for the binary log

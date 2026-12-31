@@ -28,6 +28,7 @@ import (
 // label selector — a typo'd sweep selector must fail tests, not silently no-op in prod.
 type fakeAPI struct {
 	namespaces  map[string]map[string]any
+	nodes       map[string]map[string]any
 	secrets     map[string]map[string]any // key ns/name → full object
 	secretData  map[string]map[string][]byte
 	secretTypes map[string]string // key ns/name → Secret.type
@@ -53,6 +54,7 @@ type fakeAPI struct {
 func newFakeAPI() *fakeAPI {
 	return &fakeAPI{
 		namespaces:  map[string]map[string]any{},
+		nodes:       map[string]map[string]any{},
 		secrets:     map[string]map[string]any{},
 		secretData:  map[string]map[string][]byte{},
 		secretTypes: map[string]string{},
@@ -334,6 +336,9 @@ func (f *fakeAPI) PodLogs(_ context.Context, ns, pod, container string, tail int
 }
 
 func (f *fakeAPI) GetCore(_ context.Context, plural, ns, name string) (map[string]any, error) {
+	if plural == "nodes" && ns == "" {
+		return f.nodes[name], nil
+	}
 	if plural == "secrets" {
 		return f.secrets[key(ns, name)], nil
 	}

@@ -2,9 +2,32 @@
 {{- if not (kindIs "bool" $locales) }}
 {{- fail "mariadb.localesPlugin must be true or false" }}
 {{- end }}
-{{- if and $locales (ne .Values.engine "mariadb") }}
-{{- fail "mariadb.localesPlugin requires the MariaDB engine" }}
+{{- $rawPlugins := .Values.mariadb.plugins }}
+{{- $managedPlugins := kindIs "slice" $rawPlugins }}
+{{- if and (not (kindIs "invalid" $rawPlugins)) (not $managedPlugins) }}
+{{- fail "mariadb.plugins must be a list" }}
 {{- end }}
+{{- $checkPlugins := or $managedPlugins $locales }}
+{{- if and $checkPlugins (ne .Values.engine "mariadb") }}
+{{- fail "MariaDB plugins require the MariaDB engine" }}
+{{- end }}
+{{- $profiles := dict "locales" (list "LOCALES")
+    "metadata_lock_info" (list "METADATA_LOCK_INFO")
+    "query_response_time" (list "QUERY_RESPONSE_TIME" "QUERY_RESPONSE_TIME_AUDIT" "QUERY_RESPONSE_TIME_READ" "QUERY_RESPONSE_TIME_READ_WRITE" "QUERY_RESPONSE_TIME_WRITE") }}
+{{- $selected := dict }}
+{{- range $plugin := $rawPlugins }}
+{{- if or (not (kindIs "string" $plugin)) (not (hasKey $profiles $plugin)) }}
+{{- fail "mariadb.plugins contains an unsupported plugin profile" }}
+{{- end }}
+{{- if hasKey $selected $plugin }}
+{{- fail "mariadb.plugins contains a duplicate plugin profile" }}
+{{- end }}
+{{- $_ := set $selected $plugin true }}
+{{- end }}
+{{- if $locales }}
+{{- $_ := set $selected "locales" true }}
+{{- end }}
+{{- $plugins := keys $selected | sortAlpha }}
 {{- if eq .Values.engine "mariadb" }}
 {{/*
 mariadb-operator MariaDB (operator 26.x, pinned in
@@ -16,15 +39,15 @@ by the LB).
 {{- $name := include "database-cluster.name" . }}
 {{- $image := include "database-cluster.image" . }}
 {{- $placement := . }}
-{{- if $locales }}
-{{- /* Re-qualify LOCALES before admitting a different artifact, even on the same server series. */}}
+{{- if $checkPlugins }}
+{{- /* Re-qualify the profiles before admitting a different artifact, even on the same server series. */}}
 {{- if or (ne (toString .Values.engineVersion) "11.8") (ne $image "docker.io/library/mariadb:11.8.10@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8") }}
-{{- fail "mariadb.localesPlugin requires the chart's verified MariaDB 11.8.10 image" }}
+{{- fail "MariaDB plugins require the chart's verified MariaDB 11.8.10 image" }}
 {{- end }}
 {{- $scheduling := deepCopy .Values.scheduling }}
 {{- $selector := $scheduling.nodeSelector | default dict }}
 {{- if and (hasKey $selector "kubernetes.io/arch") (ne (get $selector "kubernetes.io/arch") "amd64") }}
-{{- fail "mariadb.localesPlugin requires kubernetes.io/arch=amd64" }}
+{{- fail "MariaDB plugins require kubernetes.io/arch=amd64" }}
 {{- end }}
 {{- $_ := set $selector "kubernetes.io/arch" "amd64" }}
 {{- $_ := set $scheduling "nodeSelector" $selector }}
@@ -182,23 +205,62 @@ spec:
   {{- $_ := set $parameters "loose_max_binlog_total_size" (printf "%dM" (div (mul (int .Values.storage.sizeGi) 1024) 5)) }}
   {{- end }}
   {{- range $k, $v := .Values.mariadb.parameters }}
-  {{- if $locales }}
+  {{- if $checkPlugins }}
   {{- /* Do not combine two owners for plugin startup settings (including MariaDB's aliases). */}}
   {{- $option := regexReplaceAll "^(?:(?:loose|skip|disable|enable)-)+" ($k | lower | replace "_" "-") "" }}
-  {{- if or (not (regexMatch "^[a-zA-Z0-9_-]+$" $k)) (regexMatch "[\r\n]" (toString $v)) (has $option (list "plugin-load" "plugin-load-add" "plugin-dir" "plugin-maturity" "locales")) }}
-  {{- fail "mariadb.localesPlugin cannot be combined with plugin startup settings or non-single-line mariadb.parameters" }}
+  {{- if or (not (regexMatch "^[a-zA-Z0-9_-]+$" $k)) (regexMatch "[\r\n]" (toString $v)) (regexMatch "^(plugin-|locales$|metadata-lock-info$|query-response-time($|-))" $option) }}
+  {{- fail "MariaDB plugins cannot be combined with plugin startup settings or non-single-line mariadb.parameters" }}
   {{- end }}
   {{- end }}
   {{- $_ := set $parameters $k $v }}
   {{- end }}
-  {{- if $locales }}
-  {{- $_ := set $parameters "plugin_load_add" "locales" }}
+  {{- if $plugins }}
+  {{- $_ := set $parameters "plugin_load_add" (join ";" $plugins) }}
+  {{- end }}
+  {{- if hasKey $selected "query_response_time" }}
+  {{- $_ := set $parameters "query_response_time_stats" "ON" }}
   {{- end }}
   myCnf: |
     [mariadb]
     {{- range $k, $v := $parameters }}
     {{ $k }}={{ $v }}
     {{- end }}
+  {{- if $checkPlugins }}
+  {{- $expected := list }}
+  {{- range $profile := $plugins }}
+  {{- $expected = concat $expected (get $profiles $profile) }}
+  {{- end }}
+  # The HA operator owns the server's readiness probe. Check local SQL independently,
+  # without changing that probe or granting the platform pods/exec or database access.
+  sidecarContainers:
+    - name: plugin-check
+      image: {{ $image }}
+      command: ["/bin/sh", "-ec"]
+      args:
+        - |
+          while true; do
+            if actual=$(MYSQL_PWD="${MARIADB_ROOT_PASSWORD:?}" timeout 4s mariadb --no-defaults \
+              --protocol=tcp --host=127.0.0.1 --connect-timeout=2 --user=root --batch --skip-column-names \
+              --execute="SELECT COALESCE(GROUP_CONCAT(UPPER(PLUGIN_NAME) ORDER BY BINARY UPPER(PLUGIN_NAME)), '')
+              FROM information_schema.PLUGINS WHERE PLUGIN_STATUS = 'ACTIVE'
+              AND PLUGIN_LIBRARY IN ('locales.so','metadata_lock_info.so','query_response_time.so');
+              {{- if hasKey $selected "query_response_time" }}
+              SELECT @@GLOBAL.query_response_time_stats;
+              {{- end }}" 2>/dev/null) && [ "$actual" = {{ if hasKey $selected "query_response_time" }}"$2
+          1"{{ else }}"$2"{{ end }} ]; then
+              printf 'verified:%s\n' "$1"
+            else
+              echo pending
+            fi
+            sleep 10
+          done
+        - plugin-check
+        - {{ join "," $plugins | quote }}
+        - {{ join "," (sortAlpha $expected) | quote }}
+      resources:
+        requests: {cpu: 10m, memory: 32Mi}
+        limits: {memory: 32Mi}
+  {{- end }}
   resources:
     {{- include "database-cluster.resources" . | nindent 4 }}
 {{- end }}

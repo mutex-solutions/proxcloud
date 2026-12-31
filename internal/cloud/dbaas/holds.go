@@ -233,7 +233,7 @@ const repairAfter = 5*time.Minute + 30*time.Second
 func (s *Service) holdForRepair(ctx context.Context, app map[string]any) func() error {
 	restarts := func() string {
 		values := appValues(app)
-		raw, _ := json.Marshal([]any{dig(app, "spec", "source", "targetRevision"), values["resources"], values["storage"], values["restartedAt"], dig(values, "mariadb", "parameters")})
+		raw, _ := json.Marshal([]any{dig(app, "spec", "source", "targetRevision"), values["resources"], values["storage"], values["restartedAt"], dig(values, "mariadb", "parameters"), dig(values, "mariadb", "plugins"), dig(values, "mariadb", "localesPlugin")})
 		return string(raw)
 	}
 	was := restarts()

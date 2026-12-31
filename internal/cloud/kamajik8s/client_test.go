@@ -895,6 +895,20 @@ func TestGetAbsentOnA404Alone(t *testing.T) {
 	}
 }
 
+func TestGetCoreNode(t *testing.T) {
+	c := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/nodes/db-1" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = io.WriteString(w, `{"kind":"Node","metadata":{"name":"db-1"}}`)
+	})
+	if node, err := c.GetCore(t.Context(), "nodes", "", "db-1"); err != nil || node["kind"] != "Node" {
+		t.Fatalf("GetCore node = %v, %v", node, err)
+	}
+}
+
 // The pods of one node are asked for by the field the API server filters by: a site can have more pods than one answer
 // of this client holds.
 func TestListPodsOnNode(t *testing.T) {

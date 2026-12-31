@@ -845,10 +845,17 @@ func externalServiceDto(es *externalservice.ExternalService) map[string]any {
 				entry["closed"] = true
 			} else {
 				var statsVersions []string
+				pluginProfiles := map[string][]string{}
 				for _, version := range versions {
+					if choices := dcfg.MariaDBPluginChoices(name, version); len(choices) > 0 {
+						pluginProfiles[version] = choices
+					}
 					if dbaas.SupportsQueryStatistics(name, version, dcfg.ChartVersion) {
 						statsVersions = append(statsVersions, version)
 					}
+				}
+				if len(pluginProfiles) > 0 {
+					entry["pluginProfiles"] = pluginProfiles
 				}
 				if len(statsVersions) > 0 {
 					entry["queryStatisticsVersions"] = statsVersions

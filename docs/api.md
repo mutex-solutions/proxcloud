@@ -2367,6 +2367,29 @@ query text, role identifiers, or data from other logical databases. Counters are
 a restart, failover or reset. `409` means disabled, not ready, or not accessible with the existing database login;
 `503` means the writer could not be sampled. An empty array means no eligible counters were visible at sampling time.
 
+#### MariaDB startup plugins
+
+On the existing project database action route (`POST /api/v1/project/{id}/cloud/{resourceId}/action`,
+`project:cloud_resource:manage`), send the complete desired set and confirm the operator's rolling restart:
+
+```json
+{"action":"SET_MARIADB_PLUGINS","data":{"plugins":["locales","metadata_lock_info"],"confirm":true}}
+```
+
+The service catalog lists available profiles by engine version in `databaseEngines.mariadb.pluginProfiles`.
+The field is omitted if the provider's chart or namespace placement explicitly excludes amd64.
+The action is for MariaDB 11.8 on its pinned 11.8.10 amd64 image and database chart 0.8.0 or later only.
+An omitted array, duplicate or unknown name, or missing confirmation returns `400`. An unsupported pin or
+placement, unsafe restart or unfinished rollout returns `409` without changing the Application. An identical
+request returns `result: "UNCHANGED", restarts: false`; a change returns `result: "UPDATING", restarts: true`.
+An empty array removes all managed plugins. On a database that never had a profile it changes nothing: the answer is
+`UNCHANGED` and the resource gets no `mariadb_plugins` block. There is no SQL registration.
+
+Read `data.database.mariadb_plugins` on the database resource for `requested`, `verified`, `instances`,
+`verified_instances` and `status`. `verified` is `null` while status is `PENDING`, even if some instances
+already match, and equals the requested array when the status is `VERIFIED`. A matching physical restore
+inherits the source profile; a target without support for the profile is refused before provisioning.
+
 From v0.18.0 the portal writes the provider's `config.database.mariadbStagingGi` (GiB, for the copies of one MariaDB backup or
 restore on a machine's disk) into a MariaDB database at create, with `SET_BACKUP`, `CREATE_BACKUP` and `bump-chart`. The runs of a
 managed-services platform keep the key at half of the disk of its machines. To change it by hand, send the whole `config.database` back

@@ -211,6 +211,28 @@ func TestDatabaseExtensionCreateOffersDoNotSellOperatorPilot(t *testing.T) {
 			t.Errorf("unexpected create offer for %s: %q, %v", engine, encoded, err)
 		}
 	}
+	es.Config["argocd"].(map[string]any)["chartVersion"] = "0.8.0"
+	maria["versions"] = []any{"11.4", "11.8"}
+	want := map[string][]string{"11.8": {"locales", "metadata_lock_info", "query_response_time"}}
+	if got := entries()["mariadb"].(map[string]any)["pluginProfiles"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("MariaDB plugin profiles = %v, want %v", got, want)
+	}
+	placement := map[string]any{"nodeSelector": map[string]any{"kubernetes.io/arch": "arm64"}}
+	for _, target := range []struct {
+		block map[string]any
+		key   string
+	}{{es.Config, "namespacePlacement"}, {es.Config["database"].(map[string]any), "scheduling"}} {
+		target.block[target.key] = placement
+		if got := entries()["mariadb"].(map[string]any)["pluginProfiles"]; got != nil {
+			t.Errorf("%s on arm64 advertises profiles: %v", target.key, got)
+		}
+		delete(target.block, target.key)
+	}
+	maria["closed"] = true
+	if got := entries()["mariadb"].(map[string]any)["pluginProfiles"]; got != nil {
+		t.Fatalf("closed MariaDB advertises profiles: %v", got)
+	}
+
 	postgres["closed"] = true
 	if offer := entries()["postgresql"].(map[string]any); offer["closed"] != true || offer["queryStatisticsVersions"] != nil {
 		t.Errorf("closed PostgreSQL must not offer query statistics at create: %v", offer)

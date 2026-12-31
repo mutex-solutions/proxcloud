@@ -19,8 +19,7 @@ type: application
 # ProxCloud never templates this chart itself: BuildValues produces the values
 # document and writes it into an ArgoCD Application (spec.source.helm.valuesObject)
 # pointing at the published chart. TestBuildValues pins the provider values;
-# update BuildValues and its test with any provider contract change. Operator-only
-# pilot values such as mariadb.localesPlugin are not part of that contract.
+# update BuildValues and its test with any provider contract change.
 # Release a new chart version for either change; move the provider pin
 # (config.argocd.chartVersion) only once the chart is published. Secrets NEVER travel through values: the
 # Application CR is readable by anyone with argocd access.

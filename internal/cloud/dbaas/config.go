@@ -317,6 +317,8 @@ type DatabaseSpec struct {
 	// only be laid down on a fresh data directory, so recovery produces a NEW database and the
 	// damaged one stays untouched until the customer is satisfied.
 	RestoreFrom *RestoreSource
+	// mariaDBRestorePlugins is the source's startup profile, not a create or restore input.
+	mariaDBRestorePlugins []string
 	// SSO is the Dashboards OIDC block, accepted at create so a customer does not have to
 	// create the database and then immediately reconfigure it. Same shape SET_SSO patches
 	// later (values.opensearch.sso); empty = off. Setting it implies DashboardsEnabled.

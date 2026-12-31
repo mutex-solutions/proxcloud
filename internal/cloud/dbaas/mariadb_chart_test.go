@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os/exec"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -105,70 +106,92 @@ func TestChartMariaDBSettings(t *testing.T) {
 	}
 }
 
-func TestChartMariaDBLocalesPlugin(t *testing.T) {
+func TestChartMariaDBPlugins(t *testing.T) {
 	for _, instances := range []int{1, 3} {
 		t.Run(fmt.Sprint(instances), func(t *testing.T) {
-			configure := func(enabled bool) func(*Config, map[string]any) {
+			configure := func(legacy bool, plugins []string) func(*Config, map[string]any) {
 				return func(_ *Config, values map[string]any) {
-					values["mariadb"] = map[string]any{
-						"localesPlugin": enabled,
-						"parameters":    map[string]string{"max_connections": "300"},
+					block := map[string]any{"localesPlugin": legacy, "parameters": map[string]string{"max_connections": "300"}}
+					if plugins != nil {
+						block["plugins"] = plugins
 					}
-					values["scheduling"] = map[string]any{
-						"nodeSelector": map[string]string{"env": "database"},
-						"tolerations": []map[string]string{
-							{"key": "dedicated", "operator": "Equal", "value": "database", "effect": "NoSchedule"},
-						},
-					}
+					values["mariadb"] = block
+					values["scheduling"] = map[string]any{"nodeSelector": map[string]string{"env": "database"}}
 				}
 			}
-			before := mariaDBChart(t, "11.8", instances, configure(false))
-			after := mariaDBChart(t, "11.8", instances, configure(true))
+			render := func(legacy bool, plugins []string) map[string]map[string]any {
+				return mariaDBChart(t, "11.8", instances, configure(legacy, plugins))
+			}
+			before := render(false, nil)
+			legacy := render(true, nil)
+			if !reflect.DeepEqual(legacy, render(false, []string{"locales"})) {
+				t.Fatal("legacy setting and locales profile disagree")
+			}
+			if got := myCnf(t, legacy["MariaDB "])["plugin_load_add"]; got != "locales" {
+				t.Fatalf("legacy startup option = %q", got)
+			}
+			after := render(true, []string{"query_response_time", "metadata_lock_info"})
 			db := after["MariaDB "]
 			params := myCnf(t, db)
-			if params["plugin_load_add"] != "locales" || params["max_connections"] != "300" || dig(db, "spec", "replicas") != instances {
-				t.Fatalf("locales config: %v; replicas: %v", params, dig(db, "spec", "replicas"))
-			}
-			const testedImage = "docker.io/library/mariadb:11.8.10@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8"
-			if got := digStr(db, "spec", "image"); got != testedImage {
-				t.Errorf("image = %q, want the previously tested artifact", got)
+			if params["plugin_load_add"] != "locales;metadata_lock_info;query_response_time" || params["max_connections"] != "300" ||
+				params["query_response_time_stats"] != "ON" || dig(db, "spec", "replicas") != instances || digStr(db, "spec", "image") != mariaDBPluginImage {
+				t.Fatalf("plugin config: %v; replicas: %v", params, dig(db, "spec", "replicas"))
 			}
 			selector := dig(db, "spec", "nodeSelector").(map[string]any)
 			if selector["kubernetes.io/arch"] != "amd64" || selector["env"] != "database" || len(selector) != 2 {
 				t.Fatalf("nodeSelector = %v", selector)
 			}
+			check := dig(db, "spec", "sidecarContainers").([]any)[0].(map[string]any)
+			args := check["args"].([]any)
+			if check["name"] != "plugin-check" || args[2] != "locales,metadata_lock_info,query_response_time" ||
+				args[3] != "LOCALES,METADATA_LOCK_INFO,QUERY_RESPONSE_TIME,QUERY_RESPONSE_TIME_AUDIT,QUERY_RESPONSE_TIME_READ,QUERY_RESPONSE_TIME_READ_WRITE,QUERY_RESPONSE_TIME_WRITE" {
+				t.Fatalf("probe profile: %v", args[1:])
+			}
+			removed := render(false, []string{})["MariaDB "]
+			removedArgs := dig(removed, "spec", "sidecarContainers").([]any)[0].(map[string]any)["args"].([]any)
+			if removedArgs[2] != "" || removedArgs[3] != "" || !reflect.DeepEqual(myCnf(t, removed), myCnf(t, before["MariaDB "])) {
+				t.Fatal("empty profile must remove startup options but still verify removal")
+			}
 			delete(selector, "kubernetes.io/arch")
 			spec := db["spec"].(map[string]any)
-			myCnf, _ := spec["myCnf"].(string)
-			spec["myCnf"] = strings.Replace(myCnf, "plugin_load_add=locales\n", "", 1)
+			delete(spec, "sidecarContainers")
+			spec["myCnf"] = dig(before["MariaDB "], "spec", "myCnf")
 			if asJSON(t, after) != asJSON(t, before) {
-				t.Fatal("opt-in changed resources beyond the instance selector and one startup option")
+				t.Fatal("opt-in changed resources beyond the selector, startup options and per-instance check")
 			}
 		})
 	}
 }
 
-func TestChartMariaDBLocalesPluginRejectsUnsupportedValues(t *testing.T) {
+func TestChartMariaDBPluginsRejectUnsupportedValues(t *testing.T) {
 	helm, err := exec.LookPath("helm")
 	if err != nil {
 		t.Skip("helm not installed")
 	}
 	for _, tc := range []struct {
 		name, engine, version, arch, want string
-		enabled                           any
+		legacy, plugins                   any
 		parameters                        map[string]string
 	}{
-		{name: "other engine", engine: EnginePostgreSQL, version: "18", enabled: true, want: "requires the MariaDB engine"},
-		{name: "other series", engine: EngineMariaDB, version: "11.4", enabled: true, want: "requires the chart's verified MariaDB 11.8.10 image"},
-		{name: "other architecture", engine: EngineMariaDB, version: "11.8", arch: "arm64", enabled: true, want: "requires kubernetes.io/arch=amd64"},
-		{name: "nonboolean", engine: EngineMariaDB, version: "11.8", enabled: "true", want: "must be true or false"},
-		{name: "load reset", engine: EngineMariaDB, version: "11.8", enabled: true, parameters: map[string]string{"plugin-load": "auth_ed25519"}, want: "cannot be combined with plugin startup settings"},
-		{name: "disable alias", engine: EngineMariaDB, version: "11.8", enabled: true, parameters: map[string]string{"loose_skip_locales": "1"}, want: "cannot be combined with plugin startup settings"},
-		{name: "extra line", engine: EngineMariaDB, version: "11.8", enabled: true, parameters: map[string]string{"max_connections": "300\nplugin_load=auth_ed25519"}, want: "cannot be combined with plugin startup settings"},
+		{name: "other engine", engine: EnginePostgreSQL, version: "18", legacy: true, want: "require the MariaDB engine"},
+		{name: "other series", engine: EngineMariaDB, version: "11.4", legacy: true, want: "require the chart's verified MariaDB 11.8.10 image"},
+		{name: "other architecture", engine: EngineMariaDB, version: "11.8", arch: "arm64", legacy: true, want: "require kubernetes.io/arch=amd64"},
+		{name: "nonboolean legacy", engine: EngineMariaDB, version: "11.8", legacy: "true", want: "must be true or false"},
+		{name: "arbitrary plugin", engine: EngineMariaDB, version: "11.8", plugins: []string{"auth_ed25519"}, want: "unsupported plugin profile"},
+		{name: "non-list", engine: EngineMariaDB, version: "11.8", plugins: "locales", want: "must be a list"},
+		{name: "duplicates", engine: EngineMariaDB, version: "11.8", plugins: []string{"locales", "locales"}, want: "duplicate plugin profile"},
+		{name: "load reset", engine: EngineMariaDB, version: "11.8", legacy: true, parameters: map[string]string{"plugin-load": "auth_ed25519"}, want: "cannot be combined with plugin startup settings"},
+		{name: "disable alias", engine: EngineMariaDB, version: "11.8", legacy: true, parameters: map[string]string{"loose_skip_locales": "1"}, want: "cannot be combined with plugin startup settings"},
+		{name: "statistics alias", engine: EngineMariaDB, version: "11.8", plugins: []string{"query_response_time"}, parameters: map[string]string{"loose-query_response_time_stats": "OFF"}, want: "cannot be combined with plugin startup settings"},
+		{name: "extra line", engine: EngineMariaDB, version: "11.8", legacy: true, parameters: map[string]string{"max_connections": "300\nplugin_load=auth_ed25519"}, want: "cannot be combined with plugin startup settings"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := BuildValues(testConfig(), testSpec(tc.engine, tc.version))
-			values["mariadb"] = map[string]any{"localesPlugin": tc.enabled, "parameters": tc.parameters}
+			block := map[string]any{"plugins": tc.plugins, "parameters": tc.parameters}
+			if tc.legacy != nil {
+				block["localesPlugin"] = tc.legacy
+			}
+			values["mariadb"] = block
 			if tc.arch != "" {
 				values["scheduling"] = map[string]any{"nodeSelector": map[string]string{"kubernetes.io/arch": tc.arch}}
 			}

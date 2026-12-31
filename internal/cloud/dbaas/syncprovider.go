@@ -136,6 +136,14 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 		}
 		if engine == EngineMariaDB {
 			d := data["database"].(map[string]any)
+			if info, ok := d["mariadb_plugins"].(map[string]any); ok {
+				profile := info["requested"].([]string)
+				verified := s.verifiedMariaDBPluginInstances(ctx, app, readPods(), profile)
+				info["verified_instances"] = verified
+				if verified > 0 && verified == intAt(values, "instances") {
+					info["status"], info["verified"] = "VERIFIED", profile
+				}
+			}
 			if dig(values, "backup", "enabled") == true {
 				last := s.syncedMariaDBBackup(ctx, p.projectID, id, wiredStore(app), time.Now())
 				d["last_backup"] = last
@@ -325,6 +333,14 @@ func databaseData(app map[string]any, source *databaseSource) map[string]any {
 		"os_roles":       osList(values, "roles"),
 		"index_policies": osList(values, "indexPolicies"),
 		"port":           Port(engine),
+	}
+	if supportsMariaDBPlugins(engine, digStr(values, "engineVersion"), chartOf(app)) {
+		if requested, err := mariaDBPlugins(values); err == nil && requested != nil {
+			d["mariadb_plugins"] = map[string]any{
+				"requested": requested, "verified": nil, "verified_instances": 0,
+				"instances": intAt(values, "instances"), "status": "PENDING",
+			}
+		}
 	}
 	if engine == EnginePostgreSQL && queryStatistics(values) {
 		d["query_statistics"] = true // immutable configuration, not observed installation or activity

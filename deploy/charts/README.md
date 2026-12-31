@@ -485,13 +485,14 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.8.0`, Kubernetes `0.3.5`, platform
-`0.1.10`, sandbox `0.3.1`, services gateway `0.5.4`, registry `0.3.0`, Vault `0.5.0` and Ironic `0.1.0`.
+`0.1.11`, sandbox `0.3.1`, services gateway `0.5.4`, registry `0.3.0`, Vault `0.5.0` and Ironic `0.1.0`.
 The gateway and registry can now use an existing cert-manager
 Issuer or ClusterIssuer. Services gateway `0.5.4` adds an opt-in tenant metering correlation header; `0.5.3` adds the gateway event ID and request start time to the tenant usage log; `0.5.2` takes HAProxy 3.2.31; `0.5.1` retries the reads of the AWS SDKs too, which `0.4.2` left out; `0.4.2` retries an unanswered
 object read once; `0.4.1` takes a newer build of the HAProxy image, the same HAProxy 3.2.29; `0.4.0` can serve
 pages from buckets without cookies, off by default; `0.3.3` finishes the uploads and
 downloads it holds when a pod is replaced, for up to 295 seconds; `0.3.2` takes the chunked uploads of current AWS
-clients. Platform `0.1.10` lets the portal list MachineSets and ProxmoxMachineTemplates to check which node images are in use.
+clients. Platform `0.1.11` lets the Database provider read the architecture of a Node, which the check of
+MariaDB startup plugins needs. Platform `0.1.10` lets the portal list MachineSets and ProxmoxMachineTemplates to check which node images are in use.
 Platform `0.1.9` lets the Database provider delete the object of a database's operator, which the removal of a
 database that is not ready needs; `0.1.8` lets the Database provider make a Connection of mariadb-operator, with which it checks a new
 password of a MariaDB database; `0.1.7` lets the Database provider enlarge a volume claim, which the growth of a full database disk
@@ -504,6 +505,8 @@ It also has the load balancer of a MySQL database select the proxies of its oper
 of MySQL and MariaDB. The backup jobs of a MySQL database reach its instances. Existing databases take it with `bump-chart` once the provider pins it.
 Database `0.7.6` adds the default-off [`mariadb.localesPlugin` operator pilot](../../docs/managed-dbaas.md#mariadb-locales-operator-pilot)
 for the stock MariaDB 11.8.10 image on amd64. It does not enable the plugin on existing databases or move any published pins.
+Database `0.8.0` replaces the pilot with [`mariadb.plugins`](../../docs/managed-dbaas.md#mariadb-startup-plugins), startup profiles
+that the project API manages and that each instance checks. Off by default; `mariadb.localesPlugin` still works.
 If you later re-pin an existing MariaDB cluster, the chart version change replaces its HAProxy pods as usual, even with the pilot off.
 Database `0.7.5` adds `postgresql.queryStatistics`, off by default. Set it only at creation with PostgreSQL 18 and
 `postgresql.osBase: trixie`; changing it on a running cluster can restart instances or remove SQL objects.

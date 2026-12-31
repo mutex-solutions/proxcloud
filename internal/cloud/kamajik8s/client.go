@@ -1052,8 +1052,11 @@ func (c *Client) ReplaceCore(ctx context.Context, plural string, obj map[string]
 	return err
 }
 
-// GetCore returns a namespaced core/v1 object, or nil when absent.
+// GetCore returns a core/v1 object (cluster-scoped when ns is empty), or nil when absent.
 func (c *Client) GetCore(ctx context.Context, plural, ns, name string) (map[string]any, error) {
+	if ns == "" {
+		return c.get(ctx, "/api/v1/"+plural, url.PathEscape(name))
+	}
 	return c.get(ctx, corePath(plural, ns), name)
 }
 

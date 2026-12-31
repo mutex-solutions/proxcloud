@@ -18,6 +18,7 @@
 #   ListPods / PodLogs               pods: get/list, pods/log: get (GET_LOGS, why an instance
 #                                    does not follow its primary, the last backup run of a
 #                                    MariaDB database, and whether a deleted one still has a pod)
+#   GetCore                          nodes: get (verify the architecture of a MariaDB instance)
 #   GetCore / DeleteCoreUID          persistentvolumeclaims: get/delete, pods: delete
 #                                    (REBUILD_INSTANCE of a CloudNativePG database; the volumes
 #                                    of a MariaDB database that was deleted)
@@ -91,6 +92,9 @@ rules:
     verbs: ["get", "patch", "delete"]
   - apiGroups: [""]
     resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["nodes"]
     verbs: ["get"]
   # LB Service IP read-back (<id>-lb status.loadBalancer.ingress) — read-only; the chart
   # (via ArgoCD) owns the Service itself.

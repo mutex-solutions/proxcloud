@@ -612,6 +612,32 @@ func TestDbaasUpdateSystemImageRoute(t *testing.T) {
 	}
 }
 
+func TestDbaasMariaDBPluginsRequireConfirmedWholeProfile(t *testing.T) {
+	for _, engine := range []string{dbaas.EngineMariaDB, dbaas.EnginePostgreSQL} {
+		h, api, p, es, cr := readInvariantFixture(engine, 3, false)
+		readInvariantValues(api.app)["engineVersion"] = "11.8"
+		for _, tc := range []struct {
+			data        map[string]any
+			mariaStatus int
+		}{
+			{map[string]any{"plugins": []any{"locales"}}, 400},
+			{map[string]any{"plugins": []any{"locales"}, "confirm": false}, 400},
+			{map[string]any{"plugins": nil, "confirm": true}, 400},
+			{map[string]any{"plugins": []any{"auth_ed25519"}, "confirm": true}, 400},
+			{map[string]any{"plugins": []any{"locales"}, "confirm": true}, 409}, // existing chart has no profiles
+		} {
+			want := 400
+			if engine == dbaas.EngineMariaDB {
+				want = tc.mariaStatus
+			}
+			w := callReadInvariantAction(t, h, p, es, cr, "SET_MARIADB_PLUGINS", tc.data)
+			if w.Code != want || api.applies != 0 {
+				t.Errorf("%s with %v: status=%d, want %d, writes=%d: %s", engine, tc.data, w.Code, want, api.applies, w.Body)
+			}
+		}
+	}
+}
+
 // The route passes each action's own name to the holds (dbaas/holds.go).
 func TestDbaasActionsAreHeld(t *testing.T) {
 	for action, data := range map[string]map[string]any{

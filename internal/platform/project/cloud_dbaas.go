@@ -224,6 +224,7 @@ func indexName(fields map[string]any) (dbaas.IndexName, bool) {
 //   - LIST_EXTENSIONS / ENABLE_EXTENSION / DISABLE_EXTENSION → one logical PostgreSQL database
 //   - GET_LOGS {lines?}        → tail of every pod's engine log
 //   - SET_PARAMETERS {parameters} → whole desired runtime-settings set (allowlisted)
+//   - SET_MARIADB_PLUGINS {plugins, confirm} → whole MariaDB startup profile, on all instances
 //   - SET_READ_ENDPOINT {enabled} → second, read-only endpoint
 //   - SET_BACKUP {enabled?,schedule,retentionDays} / CREATE_BACKUP / LIST_BACKUPS → object-store
 //     backups (create-with-restore: see dbaasSpecFromData restoreFrom)
@@ -278,7 +279,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 
 	switch action {
 	case "RESIZE", "RESIZE_STORAGE", "SCALE_REPLICAS", "RESTART", "RESET_PASSWORD", "UPGRADE", "UPDATE_SYSTEM_IMAGE", "SET_SSO", "SET_CUSTOM_DOMAIN", "SET_AUTOSCALE", "MANAGE_ACCESS", "SET_INDEX_POLICIES", "SET_READ_ENDPOINT", "SET_PARAMETERS", "REBUILD_INSTANCE",
-		"LIST_EXTENSIONS", "ENABLE_EXTENSION", "DISABLE_EXTENSION", "GET_QUERY_STATISTICS":
+		"LIST_EXTENSIONS", "ENABLE_EXTENSION", "DISABLE_EXTENSION", "GET_QUERY_STATISTICS", "SET_MARIADB_PLUGINS":
 		if msg := dbaas.ActionRefusal(engine, action); msg != "" {
 			h.fail(w, httpx.BadRequest(msg))
 			return true
@@ -708,6 +709,33 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			return true
 		}
 		httpx.OK(w, map[string]any{"result": logs})
+		return true
+
+	case "SET_MARIADB_PLUGINS":
+		raw, ok := data["plugins"].([]any)
+		if !ok || len(data) != 2 || data["confirm"] != true {
+			h.fail(w, httpx.BadRequest("SET_MARIADB_PLUGINS needs plugins (the whole list) and confirm:true for the all-instance restart"))
+			return true
+		}
+		names := make([]string, 0, len(raw))
+		for _, item := range raw {
+			name, ok := item.(string)
+			if !ok {
+				h.fail(w, httpx.BadRequest("plugins must contain supported MariaDB plugin profile names"))
+				return true
+			}
+			names = append(names, name)
+		}
+		changed, err := ds.SetMariaDBPlugins(r.Context(), proj.ID, cr.ExternalID, names)
+		if err != nil {
+			h.fail(w, err)
+			return true
+		}
+		result := "UNCHANGED"
+		if changed {
+			result = "UPDATING"
+		}
+		httpx.OK(w, map[string]any{"result": result, "restarts": changed})
 		return true
 
 	case "SET_PARAMETERS":

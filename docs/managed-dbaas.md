@@ -257,33 +257,39 @@ needs no restart.
 
 ### MariaDB LOCALES operator pilot
 
-Database chart `0.7.6` can load MariaDB’s bundled [LOCALES plugin](https://mariadb.com/docs/server/reference/data-types/string-data-types/character-sets/internationalization-and-localization/locales-plugin)
-at startup on **all instances**. It exposes the server’s compiled-in locales in `information_schema.LOCALES`;
-it does not change locale defaults or log SQL. This is an operator-only chart setting, not a project API, console,
-or Terraform feature. Leave it off on existing managed databases.
+<a id="mariadb-locales-operator-pilot"></a>
+### MariaDB startup plugins
 
-For a fresh, disposable operator pilot, use the pinned MariaDB 11.8.10 image and an amd64 node pool:
+Database chart `0.8.0` offers these **all-instance** profiles on the chart's pinned MariaDB `11.8.10` image on Linux amd64. They are off by default.
+
+| Profile | Bundled library | What it enables |
+|---|---|---|
+| `locales` | `locales.so` | Compiled-in locales in `information_schema.LOCALES`; does not change locale defaults |
+| `metadata_lock_info` | `metadata_lock_info.so` | `information_schema.METADATA_LOCK_INFO` for inspecting metadata locks |
+| `query_response_time` | `query_response_time.so` | The five response-time plugins and local response-time histograms; no query text |
+
+The managed service needs read access to individual Kubernetes Nodes when the runtime reports the multi-architecture
+image index instead of the amd64 image digest. Upgrade the managed platform to platform chart `0.1.11` or later, or
+reapply [the DBaaS RBAC manifest](../deploy/dbaas-cluster/rbac.yaml) on a cluster you run yourself. Neither
+`config.database.scheduling.nodeSelector` nor `config.namespacePlacement.nodeSelector` may rule out amd64.
+
+For a managed database, re-pin the database to chart `0.8.0` or later first. Then use
+[`SET_MARIADB_PLUGINS`](api.md#mariadb-startup-plugins) with the whole list and `confirm:true`. Plan for connections to be interrupted while the operator rolls the instances. An unchanged request does not restart them. Wait for `data.database.mariadb_plugins.status` to be `VERIFIED`; `verified_instances` counts the instances seen running the requested profile. An unavailable instance or an old or failed probe leaves the rollout pending. The writer endpoint alone is not proof.
+
+For a chart-managed installation, set the same startup intent as Helm values:
 
 ```yaml
 engine: mariadb
 engineVersion: "11.8"
 mariadb:
-  localesPlugin: true
+  plugins: [locales, metadata_lock_info]
 ```
 
-This is a values excerpt, not a standalone install. The chart adds `plugin_load_add=locales` to the operator’s shared
-`spec.myCnf` and restricts the MariaDB pods to `amd64`, preserving other placement settings. It rejects other image
-pins and conflicting plugin parameters. Do not also register LOCALES through SQL: the
-[startup option does not write `mysql.plugin`](https://mariadb.com/docs/server/reference/plugins/plugin-overview#installing-a-plugin-with-plugin-load-options).
-For a cluster using only the chart's startup option, removing `mariadb.localesPlugin` removes the request on the
-next operator rollout; expect instances to restart. Do not downgrade to an older chart to disable it.
+The legacy `mariadb.localesPlugin: true` setting still adds `locales`. The chart preserves other node selectors but requires amd64 for the database pods. It rejects unsupported images, unknown profiles and conflicting `mariadb.parameters`. The operator applies one startup configuration to all instances. A local SQL check on each instance verifies the active plugin entries and, for `query_response_time`, that collection is on. The check uses the operator's local login and reports only the profile check result; it does not change grants, register plugins in SQL or return query data.
 
-Verify `LOCALES` is `ACTIVE` in `information_schema.PLUGINS` and `SELECT NAME FROM information_schema.LOCALES WHERE NAME = 'en_US'`
-returns `en_US` on **each instance**; the writer endpoint alone is not enough. Prior isolated amd64 testing verified
-that the pinned image contains and can load `locales.so`. The chart tests only verify the generated configuration.
-Restart, replica replacement, failover and restore have not been certified. Do not offer this on managed clusters until
-those paths are verified, including restoring with matching chart values and the same image. Portal-driven backup and
-restore do not carry this operator-only setting.
+To remove a plugin, stop any application use of it, remove it from the list and repeat the confirmed change. To remove all, set `plugins: []` and remove or turn off the legacy flag if using Helm directly. Wait for all instances to verify removal. Do not use `INSTALL SONAME`, uninstall through SQL or downgrade the chart to change the profile. If a plugin was separately registered through SQL, review that registration with the operator before using managed profiles.
+
+A physical restore inherits the source's configured profile, not the currently advertised choices. The profile is a server startup setting, not part of the backup data. A profiled source therefore needs a compatible target chart, version and amd64 placement. An incompatible restore is refused before provisioning the target; a matching restore runs the same all-instance checks.
 
 ### What was tried of the other engines
 

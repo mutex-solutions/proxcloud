@@ -262,7 +262,7 @@ func (s *Service) createDatabase(ctx context.Context, spec DatabaseSpec, creatio
 	var rootPassword string
 	if spec.Engine == EngineMariaDB {
 		var err error
-		if rootPassword, err = s.mariaDBRootPassword(ctx, spec); err != nil {
+		if rootPassword, err = s.mariaDBRestoreSettings(ctx, &spec); err != nil {
 			return nil, err
 		}
 	}
@@ -416,15 +416,29 @@ func (s *Service) restoreOSBase(ctx context.Context, source map[string]any, from
 	return base, nil
 }
 
-// mariaDBRootPassword is what a new MariaDB database gets as root password: its own, or for a restore the one of its
-// source. The backup is a copy of the source's data directory and brings the accounts along, and the server restarts for
-// ever when the operator signs in with another password. Refused before anything is written: without that password, and
-// into more instances than the source's backups can start.
-func (s *Service) mariaDBRootPassword(ctx context.Context, spec DatabaseSpec) (string, error) {
+// mariaDBRestoreSettings reads the source's profile and root login before provisioning anything.
+// A physical backup brings its accounts, but not the server's startup settings.
+func (s *Service) mariaDBRestoreSettings(ctx context.Context, spec *DatabaseSpec) (string, error) {
 	if spec.RestoreFrom == nil {
 		return generatePassword()
 	}
 	source := spec.RestoreFrom.SourceID
+	app, err := s.restoreSource(ctx, spec.Engine, spec.ProjectID, source)
+	if err != nil {
+		return "", fmt.Errorf("dbaas: read the source database: %w", err)
+	}
+	if !s.ownsMariaDBPluginApp(app, spec.ProjectID, source) {
+		return "", conflict("restore: the source database is gone or no longer belongs to this location and project")
+	}
+	values := appValues(app)
+	if digStr(values, "engine") != spec.Engine || digStr(values, "engineVersion") != spec.Version {
+		return "", conflict("restore: the MariaDB source version does not match the target")
+	}
+	profile, err := mariaDBPlugins(values)
+	if err != nil || profile != nil && (s.cfg.MariaDBPluginChoices(spec.Engine, spec.Version) == nil || mariaDBPluginParameterConflict(values)) {
+		return "", conflict("restore: the target must support the source's MariaDB plugin profile on the pinned 11.8.10 amd64 image and database chart 0.8.0 or later")
+	}
+	spec.mariaDBRestorePlugins = profile
 	data, err := s.api.GetSecretData(ctx, NamespaceFor(spec.ProjectID), RootSecretName(source))
 	if err != nil {
 		return "", fmt.Errorf("dbaas: read the source database: %w", err)
@@ -434,13 +448,6 @@ func (s *Service) mariaDBRootPassword(ctx context.Context, spec DatabaseSpec) (s
 		return "", conflict("restore: the root password of the source database is not there, and its backups work only with it, so nothing was created. A backup can be restored only while the database it was taken from exists")
 	}
 	if spec.Replicas > 1 {
-		app, err := s.restoreSource(ctx, spec.Engine, spec.ProjectID, source)
-		if err != nil {
-			return "", fmt.Errorf("dbaas: read the source database: %w", err)
-		}
-		if app == nil {
-			return "", conflict("restore: the source database is gone")
-		}
 		at, ok := mariaDBFileTime(spec.RestoreFrom.BackupName)
 		if !ok {
 			at = time.Now()

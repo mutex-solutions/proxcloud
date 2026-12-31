@@ -117,6 +117,9 @@ func BuildValues(cfg Config, spec DatabaseSpec) map[string]any {
 		})
 	}
 	cfg.setStaging(values)
+	if spec.Engine == EngineMariaDB && spec.RestoreFrom != nil && spec.mariaDBRestorePlugins != nil {
+		setMariaDBPlugins(values, spec.mariaDBRestorePlugins)
+	}
 	return values
 }
 
@@ -151,6 +154,17 @@ func restoreValues(cfg Config, dbID, projectID string, src RestoreSource) map[st
 		out["backupName"] = src.BackupName
 	}
 	return out
+}
+
+// setMariaDBPlugins preserves an explicit empty list so removal can be verified on every instance.
+func setMariaDBPlugins(values map[string]any, plugins []string) {
+	block, _ := values["mariadb"].(map[string]any)
+	if block == nil {
+		block = map[string]any{}
+		values["mariadb"] = block
+	}
+	delete(block, "localesPlugin") // legacy intent was folded into the profile before replacing it
+	block["plugins"] = append([]string{}, plugins...)
 }
 
 // setStaging writes what the location's machines leave a MariaDB backup or restore for its copies (mariadb.stagingGi):

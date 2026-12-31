@@ -85,16 +85,18 @@ func TestMariaDBRestoreTakesTheRootPassword(t *testing.T) {
 		}
 	}
 
-	// The source goes between the check and the create. One instance needs its password only.
-	delete(api.apps, key("argocd", spec.ID))
-	next.ID, next.Replicas = "pc-d-abc12349", 1
-	if code, text := restore(); code != 0 || password(next.ID) != own {
-		t.Errorf("from a source that is just gone: %d %s", code, text)
+	// Without either a live source or a snapshot kept by deletion, even a single-instance
+	// restore cannot tell which startup profile it needs. A password alone is not enough.
+	sourceKey := key("argocd", spec.ID)
+	app := api.apps[sourceKey]
+	delete(api.apps, sourceKey)
+	for _, replicas := range []int{1, 3} {
+		next.ID, next.Replicas = "pc-d-abc12349", replicas
+		if code, text := restore(); code != http.StatusConflict || !strings.Contains(text, "gone") {
+			t.Errorf("%d instances from a source that is just gone: %d %s", replicas, code, text)
+		}
 	}
-	next.ID, next.Replicas = "pc-d-abc1234a", 3
-	if code, text := restore(); code != http.StatusConflict || !strings.Contains(text, "gone") {
-		t.Errorf("three instances from a source that is just gone: %d %s", code, text)
-	}
+	api.apps[sourceKey] = app
 	for _, data := range []map[string][]byte{{}, nil} {
 		if api.secretData[key("pc-db-p1", RootSecretName(spec.ID))] = data; data == nil {
 			delete(api.secretData, key("pc-db-p1", RootSecretName(spec.ID)))

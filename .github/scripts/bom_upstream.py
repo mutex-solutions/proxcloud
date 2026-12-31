@@ -209,6 +209,7 @@ ROWS = (
         (image("docker.io/percona/haproxy", "deploy/charts/database-cluster/templates/mysql/perconaservermysql.yaml"),)),
     Row("mariadb", "oci:" + MARIADB, 2,
         (image(MARIADB, DATABASE), image(MARIADB, "deploy/charts/database-cluster/templates/mariadb/mariadb.yaml"),
+         image(MARIADB, "internal/cloud/dbaas/mariadb_plugins.go"),
          digest_image(MARIADB, IRONIC_CHART + "database.yaml"), digest_image(MARIADB, IRONIC_COMPOSE),
          digest_image(MARIADB, IRONIC_DOC, r"` \(registry tag `" + _V + r"`\)")), match=r"\d+\.\d+\.\d+"),
     Row("valkey", "oci:docker.io/valkey/valkey", 2, (image("docker.io/valkey/valkey", DATABASE),), match=r"\d+\.\d+\.\d+"),

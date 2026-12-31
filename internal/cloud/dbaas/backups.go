@@ -272,7 +272,7 @@ func (s *Service) mariaDBRestorable(ctx context.Context, projectID, dbID, versio
 	if !ok || err != nil {
 		return false, err
 	}
-	_, err = s.mariaDBRootPassword(ctx, next)
+	_, err = s.mariaDBRestoreSettings(ctx, &next)
 	if refused := (*httpx.HTTPError)(nil); errors.As(err, &refused) {
 		return false, nil
 	}
