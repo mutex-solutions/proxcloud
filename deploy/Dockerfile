@@ -9,8 +9,9 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download || { sleep 10; go mod download; } || { sleep 20; go mod download; }
 # Only the Go source the binary needs. deploy/seed is seed.go and the JSON it embeds (.dockerignore keeps the rest out);
-# deploy/embed.go embeds the platform BOM in deploy/platform, the two argocd-health.yaml files and the pinned sandbox
-# template images; images/embed.go the scripts that the API runs to add the NVIDIA driver to an image.
+# deploy/embed.go embeds the platform BOM in deploy/platform, the two argocd-health.yaml files, the pinned sandbox
+# template images and the native Vault edge configuration; images/ the scripts that the API runs to add the NVIDIA driver
+# to an image and the reviewed runner image release. test_api_runtime_contract.py fails when an embedded file is missing here.
 COPY cmd ./cmd
 COPY internal ./internal
 COPY pkg ./pkg
@@ -20,7 +21,9 @@ COPY deploy/platform ./deploy/platform
 COPY deploy/mgmt-cluster/argocd-health.yaml ./deploy/mgmt-cluster/
 COPY deploy/dbaas-cluster/argocd-health.yaml ./deploy/dbaas-cluster/
 COPY deploy/templates/images.yaml ./deploy/templates/
-COPY images/embed.go images/k8s-node-cleanup.sh ./images/
+COPY deploy/charts/proxcloud-vault/files/native.cfg ./deploy/charts/proxcloud-vault/files/
+COPY images/embed.go images/runner_release.go images/k8s-node-cleanup.sh ./images/
+COPY images/runner-release ./images/runner-release
 COPY images/packer/scripts/nvidia.sh images/packer/scripts/nvidia-server.sh images/packer/scripts/cleanup.sh ./images/packer/scripts/
 # What the build is made from: the release tag or the commit (docker.yml). The API shows it as its version
 # (internal/version); without it the build says X.Y.Z-dev. Declared after the downloads, whose layers it must not change.
@@ -34,6 +37,10 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X github.com/mu
 # The load balancer controller of the managed clusters (cmd/lb-controller): a second binary of this image, so it has no
 # image, tag or workflow of its own and runs the portal's version. The cluster chart starts it by its command.
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/lb-controller ./cmd/lb-controller
+# Two programs that an operator runs by hand from this image (docs/managed-object-storage.md, docs/vault-continuity.md):
+# they write the portal's records, so they have to be of its version.
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/s3-meter ./cmd/s3-meter
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/vault-continuity ./cmd/vault-continuity
 
 # CGO_ENABLED=0 keeps the Go binary independent of the runtime's libc. This
 # changes the API container only, not database/server major versions or data.
@@ -51,6 +58,8 @@ RUN mkdir -p /opt/proxcloud/api
 
 COPY --from=build /out/proxcloud-api /usr/local/bin/proxcloud-api
 COPY --from=build /out/lb-controller /usr/local/bin/lb-controller
+COPY --from=build /out/s3-meter /usr/local/bin/s3-meter
+COPY --from=build /out/vault-continuity /usr/local/bin/vault-continuity
 
 # Non-root. /var/lib/proxcloud/gateway is where the Compose stack mounts the gateway volume, in which the API makes its own
 # gateway certificate (--cluster-gateway): a new named volume takes the owner of the image's directory.

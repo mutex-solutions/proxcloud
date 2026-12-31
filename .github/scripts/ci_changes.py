@@ -85,7 +85,7 @@ RULES = (
     # fails when a Dockerfile copies a path that does not select its image) and the Dockerfile itself,
     # with a <Dockerfile>.dockerignore next to it.
     ("deploy", r"deploy/", TESTS),
-    ("deploy", r"deploy/(seed/|platform/|embed\.go$|(mgmt|dbaas)-cluster/argocd-health\.yaml$|templates/images\.yaml$|Dockerfile[^/]*$)", ("api",)),
+    ("deploy", r"deploy/(seed/|platform/|embed\.go$|(mgmt|dbaas)-cluster/argocd-health\.yaml$|templates/images\.yaml$|charts/proxcloud-vault/files/native\.cfg$|Dockerfile[^/]*$)", ("api",)),
     ("deploy", r"deploy/sandbox-proxy\.Dockerfile[^/]*$", ("sandbox-proxy",)),
     ("deploy", r"deploy/sandbox-runtime\.Dockerfile[^/]*$", ("sandbox-runtime",)),
     ("deploy", r"deploy/sandbox-import\.Dockerfile[^/]*$", ("sandbox-import",)),
@@ -106,9 +106,10 @@ RULES = (
             r"|internal/platform/(sso|user|org|projectinvite|account)/|pkg/auth/", ("sso_drill",)),
     ("installer", r"installer/", TESTS),
     ("images", r"images/", ("installer", "filesystem")),
-    # The scripts that the API runs to add the NVIDIA driver to an image (images/embed.go), and what its test compares.
-    ("images", r"images/(embed\.go|k8s-node-cleanup\.sh|packer/scripts/(nvidia|nvidia-server|cleanup)\.sh)$", ("go_test", "api")),
-    ("images", r"images/(embed_test\.go|packer/os/ubuntu-[0-9]+-nvidia\.pkrvars\.hcl)$", ("go_test",)),
+    # The scripts that the API runs to add the NVIDIA driver to an image (images/embed.go), the runner image release that it
+    # accepts (images/runner_release.go), and what their tests compare.
+    ("images", r"images/((embed|runner_release)\.go$|runner-release/|k8s-node-cleanup\.sh$|packer/scripts/(nvidia|nvidia-server|cleanup)\.sh$)", ("go_test", "api")),
+    ("images", r"images/((embed|runner_release)_test\.go|packer/os/ubuntu-[0-9]+-nvidia\.pkrvars\.hcl)$", ("go_test",)),
     ("web_client", r"web/client/", ("spa:client", "web-client", "filesystem")),
     # Read by TestMenuURLPlaceholders (internal/platform/admin): the API offers what the client portal fills.
     ("web_client", r"web/client/src/lib/menu-url-placeholders\.json$", ("go_test",)),

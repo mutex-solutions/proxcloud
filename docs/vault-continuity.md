@@ -28,10 +28,34 @@ path using `PROXCLOUD_VAULT_CONTINUITY_DOMAIN` and
 `PROXCLOUD_VAULT_CONTINUITY_DIR`. Do not back up or restore this mount as part of
 either rollback set. If the mount or marker is missing, **do not recreate it**.
 
-For a provably fresh, private and isolated installation, an operator can build
-`./cmd/vault-continuity` and use `-confirm-fresh-isolated-site`, supplying the
+For a provably fresh, private and isolated installation, an operator runs
+`vault-continuity` once with `-confirm-fresh-isolated-site`, supplying the
 independent `-dir`, `-domain`, `-installation`, `-cluster`, and `-seal` already
-verified from the site. The command only preprovisions a one-time scope; it does
+verified from the site. The program is in the `proxcloud-api` image; use the
+image of the installed version (`PROXCLOUD_API_IMAGE`,
+[how to read it](managed-object-storage.md#run-s3-meter)). On the host that has
+the independent filesystem, with `DIR` its exact mount path:
+
+```sh
+DIR=/mnt/proxcloud-vault-continuity
+mountpoint "$DIR" && findmnt -no SOURCE,FSTYPE "$DIR"   # must be a mount point, the independent device, ext4 or xfs
+stat -c '%u %a %n' "$DIR" "$DIR"/proxcloud-vault-continuity-v1 "$DIR"/vault-serving.lock   # 10001 700, 10001 600, 10001 600
+docker run --rm --network none --mount type=bind,source="$DIR",target="$DIR" \
+  --entrypoint vault-continuity "$PROXCLOUD_API_IMAGE" -confirm-fresh-isolated-site \
+  -dir "$DIR" -domain DOMAIN_ID -installation INSTALLATION_ID -cluster CLUSTER_ID -seal SEAL_ID
+```
+
+**Do the check on the host.** Inside a container every bind mount looks like a
+filesystem of its own, so there the program cannot tell an ordinary directory
+of the host's disk from the independent one. The program and the API run as
+user 10001 of the image, which must own the mount. Where the API already has
+the filesystem mounted, run the same program in its container instead:
+`kubectl -n proxcloud exec deploy/proxcloud-api -c api -- vault-continuity ...`,
+or `docker compose exec api vault-continuity ...`. The chart mounts it with
+`api.extraVolumes` and `api.extraVolumeMounts` and takes the two variables in
+`api.extraEnv`.
+
+The command only preprovisions a one-time scope; it does
 not initialize the Bao voter, issue credentials, create a journal, or expose a
 provider. A partially prepared row or missing record at an existing site needs
 investigation; a proposed replacement is not continuity evidence.

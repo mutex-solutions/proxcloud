@@ -8,6 +8,7 @@ Run explicitly with: python3 -m unittest discover -s .github/scripts/tests
 """
 import json
 from pathlib import Path
+import re
 import shlex
 import unittest
 
@@ -58,14 +59,17 @@ class APIRuntimeContractTests(unittest.TestCase):
             ("COPY", "pkg ./pkg"),
             # seed.go and the default documents it embeds; .dockerignore drops the rest.
             ("COPY", "deploy/seed ./deploy/seed"),
-            # deploy/embed.go, the platform BOM, the two ArgoCD health files and the sandbox image pins it embeds.
+            # deploy/embed.go, the platform BOM, the two ArgoCD health files, the sandbox image pins and the native
+            # Vault edge configuration it embeds.
             ("COPY", "deploy/embed.go ./deploy/"),
             ("COPY", "deploy/platform ./deploy/platform"),
             ("COPY", "deploy/mgmt-cluster/argocd-health.yaml ./deploy/mgmt-cluster/"),
             ("COPY", "deploy/dbaas-cluster/argocd-health.yaml ./deploy/dbaas-cluster/"),
             ("COPY", "deploy/templates/images.yaml ./deploy/templates/"),
-            # images/embed.go and the scripts it embeds: the ones that the API runs in a guest.
-            ("COPY", "images/embed.go images/k8s-node-cleanup.sh ./images/"),
+            ("COPY", "deploy/charts/proxcloud-vault/files/native.cfg ./deploy/charts/proxcloud-vault/files/"),
+            # The Go files of images/ and what they embed: the scripts that the API runs in a guest, the runner release.
+            ("COPY", "images/embed.go images/runner_release.go images/k8s-node-cleanup.sh ./images/"),
+            ("COPY", "images/runner-release ./images/runner-release"),
             ("COPY", "images/packer/scripts/nvidia.sh images/packer/scripts/nvidia-server.sh images/packer/scripts/cleanup.sh ./images/packer/scripts/"),
             # The release tag or the commit, for the version the API shows: after the downloads, so their layers stay.
             ("ARG", "REVISION="),
@@ -78,7 +82,28 @@ class APIRuntimeContractTests(unittest.TestCase):
             # The managed clusters' load balancer controller, the same way: a second binary, no image of its own.
             ("RUN", 'CGO_ENABLED=0 GOOS=linux go build -trimpath '
              '-ldflags="-s -w" -o /out/lb-controller ./cmd/lb-controller'),
+            # The operator's programs, which write the portal's records and so must be of its version.
+            ("RUN", 'CGO_ENABLED=0 GOOS=linux go build -trimpath '
+             '-ldflags="-s -w" -o /out/s3-meter ./cmd/s3-meter'),
+            ("RUN", 'CGO_ENABLED=0 GOOS=linux go build -trimpath '
+             '-ldflags="-s -w" -o /out/vault-continuity ./cmd/vault-continuity'),
         ])
+
+    def test_every_embedded_file_is_copied_and_starts_an_image_build(self):
+        # deploy/ and images/ are copied file by file: a Go file or a go:embed that nobody adds to the Dockerfile
+        # breaks the image and no Go test, and one that docker.yml does not name builds no image on main.
+        copied = [source for op, value in self.build if op == "COPY" for source in value.split()[:-1]]
+        workflow = (ROOT / ".github/workflows/docker.yml").read_text(encoding="utf-8")
+        built = re.compile(re.search(r"grep -qE '([^']+)'", workflow).group(1))
+        for folder in ("deploy", "images"):
+            for file in sorted((ROOT / folder).glob("*.go")):
+                if file.name.endswith("_test.go"):
+                    continue
+                patterns = re.findall(r"(?m)^\s*//go:embed (.+)$", file.read_text(encoding="utf-8"))
+                for path in [file.name] + " ".join(patterns).split():
+                    path = f"{folder}/{path}"
+                    self.assertTrue(any(path == c or path.startswith(c + "/") for c in copied), f"deploy/Dockerfile does not copy {path}")
+                    self.assertRegex(path, built, "docker.yml, step filter")
 
     def test_runtime_is_exact_alpine_release(self):
         self.assertEqual(self.runtime[0], ("FROM", "alpine:3.24.4 AS runtime"))
@@ -103,6 +128,8 @@ class APIRuntimeContractTests(unittest.TestCase):
             ("FROM", "alpine:3.24.4 AS runtime"),
             ("COPY", "--from=build /out/proxcloud-api /usr/local/bin/proxcloud-api"),
             ("COPY", "--from=build /out/lb-controller /usr/local/bin/lb-controller"),
+            ("COPY", "--from=build /out/s3-meter /usr/local/bin/s3-meter"),
+            ("COPY", "--from=build /out/vault-continuity /usr/local/bin/vault-continuity"),
             ("USER", "10001"),
             ("EXPOSE", "8080 8081"),
             # What the Compose install leaves to the image (deploy/tests/test_compose_production.py). Kubernetes ignores it.

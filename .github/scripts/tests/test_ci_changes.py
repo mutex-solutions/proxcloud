@@ -174,7 +174,8 @@ class ClassifyTests(unittest.TestCase):
                          ({"go_test", "go_guest", "installer"}, ["filesystem"], [], []))
         for path in ("deploy/embed.go", "deploy/platform/platform-bom.yaml", "deploy/seed/flavors.json",
                      "deploy/mgmt-cluster/argocd-health.yaml", "deploy/templates/images.yaml", "deploy/Dockerfile",
-                     "images/embed.go", "images/k8s-node-cleanup.sh", "images/packer/scripts/nvidia.sh"):
+                     "deploy/charts/proxcloud-vault/files/native.cfg", "images/embed.go", "images/k8s-node-cleanup.sh",
+                     "images/packer/scripts/nvidia.sh", "images/runner_release.go", "images/runner-release/inputs-v1.json"):
             self.assertEqual(run(path)["images"], ["proxcloud-api"], path)
         self.assertEqual(run("deploy/sandbox-runtime.Dockerfile")["scan"], ["filesystem", "sandbox-runtime"])
         # A <Dockerfile>.dockerignore replaces the root .dockerignore for that image only.

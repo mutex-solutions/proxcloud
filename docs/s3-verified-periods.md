@@ -4,7 +4,7 @@
 
 ## 1. Authorize rates before the UTC month starts
 
-Use this only on a site running **native** billing. On the protected operator host supply `S3_METER_POSTGRES_DSN` for the primary through the usual secret mechanism. `authorize` and `post` also require `PROXCLOUD_BILLING_PROVIDER=native` explicitly; do not override an external site's setting. No external rating or currency conversion is supported here.
+Use this only on a site running **native** billing. `s3-meter` is in the `proxcloud-api` image of the installed version: [Run s3-meter](managed-object-storage.md#run-s3-meter) shows how to start it and where `S3_METER_POSTGRES_DSN` comes from. `authorize` and `post` also require `PROXCLOUD_BILLING_PROVIDER=native` explicitly. In the API's container it is the installation's own setting; with `docker run` pass it with `-e PROXCLOUD_BILLING_PROVIDER=native`, only for a site that runs native billing. Do not override an external site's setting. No external rating or currency conversion is supported here.
 
 In the portal, enable a **SCOPED** price plan with one service provider (the managed RustFS provider ID, no region restriction) and explicitly assign it to the paying profile. Plan activation and assignment must have recorded start dates no later than the first day of the usage month. Create one `s3_verified_period` rule, `month`, `ADD_TO_TOTAL`, with no filters/modifiers. Give all three attributes one open-ended tier starting at zero. Supply explicit zero rates for free dimensions. Each rate is in base currency, between 0 and 1,000,000 inclusive, with at most seven fractional places:
 
@@ -24,7 +24,7 @@ The primary records the exact rule fingerprint and currency once. There is no ba
 
 ## 2. Seal a complete month with independent evidence
 
-After the UTC month ends and every trusted source has drained, obtain independent evidence covering **every eligible event ID**, not just selected customers or a sample. One independent authority must verify request classification, the successful GET `%B` counter and actual GET body bytes delivered (including partial ranges); another must verify the bucket generation, project and billing profile **at the event time**. Both attest to the same complete provider-month. They must control separate signing keys; pin their raw Ed25519 public keys (hex) in `S3_METER_COUNTER_PUBLIC_KEY` and `S3_METER_OWNERSHIP_PUBLIC_KEY` outside the input. Never accept a key in the upload or give either signing key to the collector. Archive the source records and signed envelope independently.
+After the UTC month ends and every trusted source has drained, obtain independent evidence covering **every eligible event ID**, not just selected customers or a sample. One independent authority must verify request classification, the successful GET `%B` counter and actual GET body bytes delivered (including partial ranges); another must verify the bucket generation, project and billing profile **at the event time**. Both attest to the same complete provider-month. They must control separate signing keys; pin their raw Ed25519 public keys (hex) in `S3_METER_COUNTER_PUBLIC_KEY` and `S3_METER_OWNERSHIP_PUBLIC_KEY` outside the input. `seal` reads both from its environment: set them on the API (`api.extraEnv` of the chart, or `environment` of the service `api` in a Compose override), or pass them with `-e` to `docker run`. Never accept a key in the upload or give either signing key to the collector. Archive the source records and signed envelope independently.
 
 The shipper and independent evidence producers are **not installed by ProxCloud**. An ordinary gateway archive or a set of client download lengths does not meet this contract. In particular a site that cannot correlate its independent observations to gateway event IDs cannot enable this billing path. Two signatures authenticate attestations; they cannot detect colluding authorities or prove that the independent archive actually covered a silent source.
 
@@ -51,10 +51,15 @@ Use private regular input files (`0400` or `0600`), under operator-controlled pa
 ```sh
 umask 077
 mkdir -m 700 /private/operator/s3-review-2027-01
-s3-meter draft -provider SITE -month 2027-01 \
-  -counters /private/counters/january.ndjson -owners /private/owners/january.ndjson \
-  -out /private/operator/s3-review-2027-01/draft.json
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+  --mount type=bind,source=/private/counters/january.ndjson,target=/in/counters.ndjson,readonly \
+  --mount type=bind,source=/private/owners/january.ndjson,target=/in/owners.ndjson,readonly \
+  --mount type=bind,source=/private/operator/s3-review-2027-01,target=/out \
+  --entrypoint s3-meter "$PROXCLOUD_API_IMAGE" draft -provider SITE -month 2027-01 \
+  -counters /in/counters.ndjson -owners /in/owners.ndjson -out /out/draft.json
 ```
+
+It needs no database and no network. Run it as the account that owns the two private files and the new directory.
 
 The join refuses duplicate or missing events, identity/time/ownership conflicts, malformed rows and partial final lines. It computes each archive SHA-256 over its exact bytes and writes a new private file atomically; an existing output is never replaced. An interrupted invocation can leave a private `.s3-draft-*` file: check whether the intended output exists and validate it before retrying or disposing of any file. Only the count and `complete:false` are printed. An identical retry on the same immutable inputs to a **new** name yields the same content. Retain the original two archives, reviewed material and signatures for disputes; remove discarded drafts and abandoned temporaries only after confirming they are no longer needed. The publisher deletes no source archive.
 

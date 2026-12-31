@@ -216,12 +216,39 @@ To stop new buckets without losing usage updates, use [New resources](cloud-inte
 
 The services gateway chart source from 0.5.3 emits `s3_usage` records on the tenant frontend. An operator can archive raw HAProxy stdout from **both replicas** and replay an export for one specific managed RustFS provider. Use only trusted exports; do not accept uploads from customers. Strip any log-collector envelope before replay. Records contain no object key, client IP, headers or signed query parameters. Earlier gateway versions lack the required ID and timestamp and cannot be backfilled from their access logs. Publishing and pinning the new chart is separate from this preview.
 
-With `S3_METER_POSTGRES_DSN` supplied through the operator's secret mechanism for the portal primary (initialization creates the ledger and its index):
+#### Run s3-meter
+
+`s3-meter` is in the `proxcloud-api` image, next to the API. It writes the portal's records, so run it from the image of the installed version and never from another one. It needs `S3_METER_POSTGRES_DSN`, the connection to the portal's primary database. In the API's container that is the value of `PROXCLOUD_DB_URL`. Define this function in Bash for the installation you have; the commands of this page and of [Verified S3 periods](s3-verified-periods.md) then work as they are written, except `collect` and `draft`, which read files and are started with `docker run` (below).
 
 ```sh
-go build -o ./s3-meter ./cmd/s3-meter
-./s3-meter replay -provider PROVIDER_ID < gateway.ndjson
-./s3-meter report -provider PROVIDER_ID -month 2026-12
+# Kubernetes
+s3-meter() {
+  kubectl -n proxcloud exec -i deploy/proxcloud-api -c api -- \
+    sh -c 'export S3_METER_POSTGRES_DSN="$PROXCLOUD_DB_URL"; exec s3-meter "$@"' s3-meter "$@"
+}
+# Docker Compose, in deploy/compose
+s3-meter() {
+  docker compose exec -T api \
+    sh -c 'export S3_METER_POSTGRES_DSN="$PROXCLOUD_DB_URL"; exec s3-meter "$@"' s3-meter "$@"
+}
+```
+
+On another host that reaches the primary, supply `S3_METER_POSTGRES_DSN` in the environment through your secret mechanism, never on the command line, and start the image's program with it. `PROXCLOUD_API_IMAGE` is the image that the API runs:
+
+```sh
+# Kubernetes
+PROXCLOUD_API_IMAGE="$(kubectl -n proxcloud get deploy proxcloud-api -o jsonpath='{.spec.template.spec.containers[?(@.name=="api")].image}')"
+# Docker Compose, in deploy/compose
+PROXCLOUD_API_IMAGE="$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q api)")"
+
+docker run --rm -i -e S3_METER_POSTGRES_DSN --entrypoint s3-meter "$PROXCLOUD_API_IMAGE" report -provider PROVIDER_ID -month 2026-12
+```
+
+Replay an export and read a month (the first command creates the ledger and its index):
+
+```sh
+s3-meter replay -provider PROVIDER_ID < gateway.ndjson
+s3-meter report -provider PROVIDER_ID -month 2026-12
 ```
 
 Only successful bucket-scoped requests count. Class A is PUT, POST and bucket-path GET (including lists); class B is the other eligible requests. Service-root, OPTIONS, non-2xx and the admin/internal frontends are excluded. The egress figure sums HAProxy's `%B` response bytes for successful GETs, including range responses. It is not object size or TLS wire bytes. One GB is 1,000,000,000 bytes; the report also gives the integer counter total.
@@ -235,8 +262,12 @@ The ledger deduplicates by gateway-generated event ID and uses the UTC month of 
 For each independent sequence, assign a stable source name unique within this provider, a private directory and **one** collector. Keep the same name, sequence and directory across restarts. Have the shipper write a temporary file, finish and flush it, then atomically rename it **on the same filesystem** to `000000000001.ndjson`, `000000000002.ndjson`, and so on, in order. Persist the publisher's sequence; do not reuse a name, modify a published segment, or restart numbering when a pod restarts. Only publish whole newline-terminated records; each segment is at most 16 MiB and each record must fit the 64 KiB parser limit. The spool and all its parent directories must be controlled by trusted operators. The collector rejects a symlink as the spool or a segment and refuses group/other-writable directories (spool) and files (segments).
 
 ```sh
-./s3-meter collect -provider PROVIDER_ID -source tenant-gateway-a -spool /var/lib/s3-meter/gateway-a
+docker run -d --name s3-meter-gateway-a --user "$(id -u):$(id -g)" -e S3_METER_POSTGRES_DSN \
+  --mount type=bind,source=/var/lib/s3-meter/gateway-a,target=/spool,readonly \
+  --entrypoint s3-meter "$PROXCLOUD_API_IMAGE" collect -provider PROVIDER_ID -source tenant-gateway-a -spool /spool
 ```
+
+`--user` is the operator account that may read the spool; the collector only reads it. After an upgrade of the portal, remove the container and start it again with the new image and the same arguments.
 
 The process holds a PostgreSQL advisory lock for its provider and source, and waits five seconds between empty polls. It emits JSON after each segment: source, sequence, SHA-256 of the raw file and replay counters for **that segment attempt**, not lifetime totals. The cursor lives in the portal primary keyed by provider and source. It advances only after all eligible events commit; if the process stops earlier, restart it with the same arguments. Committed IDs replay as duplicates.
 
@@ -249,7 +280,7 @@ Open the managed RustFS provider’s **Sync and metering → Gateway usage previ
 To compare the ledger with an independently counted provider-wide UTC month, supply all three counters (example values below). Count the same successful requests, including retries that reached the gateway, using the classes above. For the third counter use an independent sum of successful GET **gateway response bytes** under HAProxy `%B` semantics, **not** application download sizes or a TLS/network counter. If you have only client payload lengths, you cannot use them to validate this byte counter.
 
 ```sh
-./s3-meter reconcile -provider PROVIDER_ID -month 2026-12 \
+s3-meter reconcile -provider PROVIDER_ID -month 2026-12 \
   -requests-a 41 -requests-b 73 -gateway-response-bytes 450121
 ```
 
