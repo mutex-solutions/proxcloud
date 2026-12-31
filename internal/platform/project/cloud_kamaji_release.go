@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 )
 
@@ -55,18 +56,30 @@ func (h *Handler) kamajiQueueRelease(ctx context.Context, serviceID, projectID, 
 // KamajiFinalizeCluster is the release job's step: done when nothing of the cluster is left to release. A provider
 // that no longer exists cannot prove cleanup. Keep the original claims for reconciliation.
 func (h *Handler) KamajiFinalizeCluster(ctx context.Context, serviceID, projectID, clusterID string) (bool, error) {
+	ks, err := h.kamajiByID(ctx, serviceID)
+	if err != nil {
+		return false, err
+	}
+	done, err := ks.FinalizeCluster(ctx, projectID, clusterID)
+	if err != nil || !done {
+		return false, err
+	}
+	// A cluster that the sync found after a lost answer may still have the hold of its create.
+	if err := h.settleClusterClaims(ctx, ks, projectID, clusterID); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (h *Handler) kamajiByID(ctx context.Context, serviceID string) (*kamaji.Service, error) {
 	es, err := h.esSvc.Get(ctx, serviceID)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if es == nil || !es.IsKamaji() || es.ID != serviceID || h.kamajiFor == nil {
-		return false, errors.New("managed kubernetes is not configured")
+		return nil, errors.New("managed kubernetes is not configured")
 	}
-	ks, err := h.kamajiFor(es)
-	if err != nil {
-		return false, err
-	}
-	return ks.FinalizeCluster(ctx, projectID, clusterID)
+	return h.kamajiFor(es)
 }
 
 // KamajiReleaseJobs is the subset of *durablejobs.Store the runner uses.

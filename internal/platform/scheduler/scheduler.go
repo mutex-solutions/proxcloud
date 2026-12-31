@@ -118,6 +118,8 @@ const (
 	DatabaseSweepSpec = "5 4/15 * * * *"
 	// BackupExpirySpec: every 15 minutes, a maintenance job: the lifecycle rules of the backup buckets on the platform's store.
 	BackupExpirySpec = "5 9/15 * * * *"
+	// GPUQuotaHoldsSpec: every five minutes, a maintenance job: the GPUs that a failed create of a cluster still holds.
+	GPUQuotaHoldsSpec = "40 3/5 * * * *"
 	// VaultSnapshotsSpec checks six-hour due times and age alarms every 15 minutes.
 	VaultSnapshotsSpec = "5 12/15 * * * *"
 	// VaultRemovalsSpec goes on with the confirmed removals of project Vaults.

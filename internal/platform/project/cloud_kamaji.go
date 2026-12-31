@@ -112,6 +112,16 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 	}
 	defer releaseName()
 	ctx, gpuClaims := newGPUCreateClaims(ctx, proj.ID, compute.ID, es.ID, spec.ID)
+	defer func() { // after unhold: what is still held then was marked for a cluster that was not published
+		if len(gpuClaims.ids) == 0 {
+			return
+		}
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		if err := h.settleClusterClaims(sctx, ks, proj.ID, spec.ID); err != nil {
+			slog.Warn("gpu quota: a failed create still holds GPUs, the maintenance job looks again", "project", proj.ID, "cluster", spec.ID, "err", err)
+		}
+	}()
 	unhold, err := h.kamajiAdmitCluster(ctx, proj, compute, ks, &spec)
 	defer unhold() // once the row is there: the quota finds the cluster by it
 	if err != nil {

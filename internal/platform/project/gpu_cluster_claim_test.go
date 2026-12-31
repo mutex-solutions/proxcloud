@@ -18,20 +18,24 @@ func TestGPUClusterClaimHandoff(t *testing.T) {
 	if b.matches(foreign) {
 		t.Fatal("mixed owner")
 	}
-	observed := cloud.CloudResource{Type: cloud.TypeKubernetesCluster, ServiceID: "kube", ProjectID: "project", ExternalID: "cluster", Data: map[string]any{"gpuClaimGeneration": b.owner.Generation}}
-	for _, tc := range []struct {
-		rows []cloud.CloudResource
+	status := func(s string) map[string]any { return map[string]any{"cluster": map[string]any{"status": s}} }
+	for name, tc := range map[string]struct {
+		data map[string]any
 		want int
-		ok   bool
-	}{{nil, 3, true}, {[]cloud.CloudResource{observed}, 0, true}} {
-		got, err := missingVMGPUs([]PVEReservation{r}, tc.rows)
-		if (err == nil) != tc.ok || got[r.GPUModel] != tc.want {
-			t.Fatal(got, err)
+	}{
+		"published":             {map[string]any{"gpuClaimGeneration": b.owner.Generation}, 0},
+		"another generation":    {map[string]any{"gpuClaimGeneration": "other"}, 3},
+		"adopted by the sync":   {status("PROGRESSING"), 0}, // counts by its live values
+		"registered, no answer": {status("CREATE_UNCONFIRMED"), 3},
+		"no row":                {nil, 3},
+	} {
+		var rows []cloud.CloudResource
+		if tc.data != nil {
+			rows = []cloud.CloudResource{{Type: cloud.TypeKubernetesCluster, ServiceID: "kube", ProjectID: "project", ExternalID: "cluster", Data: tc.data}}
 		}
-	}
-	observed.Data = map[string]any{"gpuClaimGeneration": "other"}
-	if _, err := missingVMGPUs([]PVEReservation{r}, []cloud.CloudResource{observed}); err == nil {
-		t.Fatal("free from unrelated cluster generation")
+		if got, err := missingVMGPUs([]PVEReservation{r}, rows); err != nil || got[r.GPUModel] != tc.want {
+			t.Errorf("%s: %v %v, want %d", name, got, err, tc.want)
+		}
 	}
 }
 

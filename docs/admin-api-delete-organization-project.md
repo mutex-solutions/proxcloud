@@ -133,7 +133,8 @@ Project-scoped rows the teardown did **not** remove (the first five below are wh
 
 Rows that go without teardown, or are provider- or cluster-scoped: `pveQuotaReservation` (expires
 by itself; `active` drops expired rows; the GPU hold of a failed restore, a row with `vmid`, does not expire and goes with
-its server's delete), `pveServerBuild` (removed when the create
+its server's delete; the GPU hold of a cluster's create, a row with `clusterClaim` and `dispatched`, does not expire either
+and goes with the maintenance job `gpuQuotaHolds`), `pveServerBuild` (removed when the create
 ends, `endServerBuild`, or by the runner's `CleanupDead`), `providerAttachItem`
 (pruned after `ItemRetention` by the `providerattach` runner), `vmTaskEvent` (pruned
 after 90 days, `PruneTaskEvents`), `pveServerSeed` (retired and dropped by
