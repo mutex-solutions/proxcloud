@@ -490,7 +490,7 @@ A [project token](#project-tokens) of level `read` or `manage` works too.
 | `POST /baremetal` | `name` (host name), `class`, `image`, `networkId`, and `keyName` or `sshPublicKey`. Needs the header `Idempotency-Key`. `202` with the server. The image `iso` takes no key and no class with GPUs |
 | `GET /baremetal` | The rented servers, newest first |
 | `GET /baremetal/{server}` | One server, also after its return |
-| `GET /baremetal/{server}/iso` | For the image `iso`: `finishUrl`, `ip`, `gateway`, `cidr`, `dns` and `mtu` for the answer file, the `serviceId` of the ISO library, and the `deadline` while the portal waits for the ISO or the installer. Needs `manage` |
+| `GET /baremetal/{server}/iso` | For the image `iso`: `finishUrl`, `ip`, `gateway`, `cidr`, `dns` and `mtu` for the answer file, the `serviceId` of the ISO library, and the `deadline` while the portal waits for the ISO or the installer. Needs `manage`; a read-only personal token gets `401`, because `finishUrl` works without a login |
 | `POST /baremetal/{server}/iso` | `mediaId`, or `url` with `sha256`. Starts the installation. `202` with the server, after the download of a `url` |
 | `POST /baremetal/{server}/installed` | The installer is done, when it cannot call `finishUrl` itself. `202` with the server |
 | `POST /baremetal/{server}/power` | `action`: `on`, `off` or `reboot`. `202` with `operation`. A repeat is the same request |

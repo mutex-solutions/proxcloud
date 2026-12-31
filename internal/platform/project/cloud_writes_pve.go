@@ -1951,10 +1951,23 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 				return true
 			}
 		}
-		if err := h.enforcePVEQuota(ctx, proj, es, pveResizeDemand(cr, fl)); err != nil {
-			h.fail(w, err)
+		// Read again now that this request has the server: a resize that ended meanwhile changed what this one adds.
+		fresh, err := h.cloud.FindByID(ctx, cr.ID)
+		if err != nil {
+			h.fail(w, errQuotaUsageUnavailable())
 			return true
 		}
+		if fresh == nil {
+			h.fail(w, serverLookupErr(nil))
+			return true
+		}
+		cr = fresh
+		release, herr := h.holdPVEGrowth(ctx, proj, es, pveResizeDemand(cr, fl))
+		if herr != nil {
+			h.fail(w, herr)
+			return true
+		}
+		defer release()
 		if err := ps.ResizeServer(ctx, proj.ID, cr.ExternalID, pve.ServerSpec{
 			Slug: fl.Slug, VCPUs: fl.VCPUs, RAMMb: fl.RAMMb, DiskGb: fl.DiskGb,
 			StorageProfile: fl.StorageProfile, GPUModel: fl.GPUModel, GPUCount: fl.GPUCount,
@@ -1964,6 +1977,7 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		}
 		h.pveRefreshServerRow(ctx, ps, proj, cr)
 		h.pveSyncVolumes(ctx, es, proj) // a larger flavor grew the boot disk: its row holds the size the quota counts
+		release()
 		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
 		httpx.OK(w, map[string]any{"result": *cr})
 		return true
@@ -2436,10 +2450,12 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		defer release()
 		ctx = work
 	}
-	if err := h.enforcePVEQuota(ctx, proj, es, pveQuotaDemand{DiskGb: sizeGiB}); err != nil {
-		h.fail(w, err)
+	release, herr := h.holdPVEGrowth(ctx, proj, es, pveQuotaDemand{DiskGb: sizeGiB})
+	if herr != nil {
+		h.fail(w, herr)
 		return
 	}
+	defer release()
 	profiles := es.PVEStorageProfiles()
 	if slug == "" {
 		slug = es.PVEDefaultStorageProfile()
@@ -2466,6 +2482,7 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		}
 		h.pveSyncVolumes(ctx, es, proj)
 		created := h.pveCreatedVolume(ctx, es, proj, name, func(cr *cloud.CloudResource, _ map[string]any) bool { return volID != "" && cr.ExternalID == volID })
+		release()
 		if created != nil && (ps.VolumeIdentity || created.UID != "") && h.verifyVolumeUID(ctx, ps, es, proj, created) != nil {
 			omitVolumeUID(created)
 		}
@@ -2505,6 +2522,7 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 	created := h.pveCreatedVolume(ctx, es, proj, name, func(cr *cloud.CloudResource, vol map[string]any) bool {
 		return (volID == "" || cr.ExternalID == volID) && intAny(vol["vmid"]) == vm.VMID && strAny(vol["slot"]) == slot
 	})
+	release()
 	if created != nil && (ps.VolumeIdentity || created.UID != "") && h.verifyVolumeUID(ctx, ps, es, proj, created) != nil {
 		omitVolumeUID(created)
 	}
@@ -3042,6 +3060,8 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 		return true
 	}
 	renamed := false
+	release := func() {} // what an extend holds of the quota
+	defer func() { release() }()
 	switch action {
 	case "EXTEND":
 		size := intAny(data["size"])
@@ -3052,10 +3072,12 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 			h.fail(w, httpx.BadRequest("New size must be larger (Proxmox cannot shrink a disk)"))
 			return true
 		}
-		if e := h.enforcePVEQuota(ctx, proj, es, pveQuotaDemand{DiskGb: size - intAny(vol["size"])}); e != nil {
-			h.fail(w, e)
+		held, herr := h.holdPVEGrowth(ctx, proj, es, pveQuotaDemand{DiskGb: size - intAny(vol["size"])})
+		if herr != nil {
+			h.fail(w, herr)
 			return true
 		}
+		release = held
 		aerr = ps.ExtendVolume(ctx, proj.ID, vmid, cr.ExternalID, size, es.PVEStorageHeadroomPct())
 	case "DETACH":
 		// The volume's row says which server has it. A server the request names must be of the same cluster.
@@ -3176,6 +3198,7 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 	} else {
 		h.pveSyncVolumes(ctx, es, proj)
 	}
+	release()
 	h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
 	httpx.OK(w, map[string]any{"result": map[string]any{}})
 	return true

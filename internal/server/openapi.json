@@ -10109,7 +10109,7 @@
   "/api/v1/project/{id}/baremetal/{server}/iso": {
    "get": {
     "operationId": "getProjectByIdBaremetalByServerIso",
-    "description": "What the answer file of the customer's own installer needs: the finish URL and the static address. Only for an order with the image `iso`. The finish URL is a credential. Project tokens need manage level.",
+    "description": "What the answer file of the customer's own installer needs: the finish URL and the static address. Only for an order with the image `iso`. The finish URL is a credential. Read-scoped personal API tokens receive 401. Project tokens need manage level.",
     "parameters": [
      {
       "in": "path",

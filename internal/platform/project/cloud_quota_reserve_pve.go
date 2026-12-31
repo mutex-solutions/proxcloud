@@ -1,6 +1,6 @@
 package project
 
-// cloud_quota_reserve_pve.go — what a server create holds of its project's quota while it builds.
+// cloud_quota_reserve_pve.go — what a server create, and any other growth, holds of its project's quota while it runs.
 //
 // The quota counts cached rows, and a server's row exists only once its build is done, minutes after the check. Fifty
 // creates sent together all read the same usage and all passed. A create now takes the project's quota lock, checks
@@ -11,16 +11,19 @@ package project
 //
 // A cluster's create and node group edit hold theirs the same way (kamajiHoldQuota), their GPUs in reservations of
 // their own (kamajiHoldGPUs), and a cluster's own volume is
-// checked and registered under the same lock (CSIDiskQuota). Every other check of the same quota (a volume, a resize)
-// reads the reservations too, without taking the lock: it sees a building server, and is itself still check-then-act.
+// checked and registered under the same lock (CSIDiskQuota). What else grows a project (a volume's create and extend, a
+// server's resize, restore and rollback, a network, an imported image) holds what it adds until its row is written
+// (holdPVEGrowth).
 // A public address is checked and taken in one step (pveTakePublicIP).
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -31,8 +34,9 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
-// PVEReservation is one hold on a project's quota (collection pveQuotaReservation): a building server's, or what an edit
-// adds to a cluster's node groups until its values are written (kamajiHoldQuota).
+// PVEReservation is one hold on a project's quota (collection pveQuotaReservation): a building server's, what an edit
+// adds to a cluster's node groups until its values are written (kamajiHoldQuota), or what another request adds until its
+// row is (holdPVEGrowth).
 type PVEReservation struct {
 	ID           string           `json:"id"`
 	ServiceID    string           `json:"serviceId"`
@@ -41,6 +45,7 @@ type PVEReservation struct {
 	RAMMb        int              `json:"ramMb"`
 	DiskGb       int              `json:"diskGb"`
 	Servers      int              `json:"servers"`
+	Networks     int              `json:"networks,omitempty"`
 	GPUModel     string           `json:"gpuModel,omitempty"` // normalized alias
 	GPUCount     int              `json:"gpuCount,omitempty"`
 	GPUClaim     *vmGPUClaim      `json:"gpuClaim,omitempty"` // bound atomically with queue ownership, never aged out
@@ -105,8 +110,8 @@ func (r *PVEReservationRepo) active(ctx context.Context, filter pgdoc.M, now tim
 }
 
 func (r *PVEReservationRepo) release(ctx context.Context, id string) {
-	// The create's own context may be over; the reservation must still go.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	// The create's own context may be over, and a lock session it ran on; the reservation must still go.
+	ctx, cancel := context.WithTimeout(pgdoc.WithoutAdvisoryLockSession(context.WithoutCancel(ctx)), 15*time.Second)
 	defer cancel()
 	// A lost enqueue response must not release a claim already owned by a job.
 	if _, err := r.col.DeleteOne(ctx, pgdoc.M{"_id": id, "gpuClaim": nil, "dispatched": nil}); err != nil {
@@ -133,6 +138,7 @@ func (h *Handler) pveReserved(ctx context.Context, projectID, svcID string) (pve
 	var u pveQuotaDemand
 	for _, r := range rows {
 		u.VCPUs, u.RAMMb, u.DiskGb, u.Servers = u.VCPUs+r.VCPUs, u.RAMMb+r.RAMMb, u.DiskGb+r.DiskGb, u.Servers+r.Servers
+		u.Networks += r.Networks
 	}
 	// Unlike a server build, a migration does not expire while waiting for its owner.
 	if h.migrations != nil {
@@ -222,7 +228,7 @@ func (h *Handler) holdPVEQuota(ctx context.Context, proj *Project, es *externals
 	now := time.Now().UTC()
 	res := PVEReservation{
 		ID: pgdoc.NewID(), ServiceID: es.ID, ProjectID: proj.ID,
-		VCPUs: d.VCPUs, RAMMb: d.RAMMb, DiskGb: d.DiskGb, Servers: d.Servers,
+		VCPUs: d.VCPUs, RAMMb: d.RAMMb, DiskGb: d.DiskGb, Servers: d.Servers, Networks: d.Networks,
 		Holder: holder, CreatedAt: now, ExpiresAt: now.Add(pveReservationTTL()),
 	}
 	if gpuCount > 0 {
@@ -255,6 +261,45 @@ func (h *Handler) holdPVEQuota(ctx context.Context, proj *Project, es *externals
 		return "", nil, herr
 	}
 	return res.ID, func() { h.pveReservations.release(ctx, res.ID) }, nil
+}
+
+// holdPVEGrowth is the quota gate of a request that grows what the project has: it checks d and holds it in one step, or
+// requests sent together would each see the usage from before the others. Call release as soon as the rows that count d
+// are written, and on every other way out; a second call does nothing. What d takes away is not held: the rows give it
+// back once it is gone.
+// ponytail: a request that runs longer than pveReservationTTL (a restore of many disks) is not held for the rest of it.
+func (h *Handler) holdPVEGrowth(ctx context.Context, proj *Project, es *externalservice.ExternalService, d pveQuotaDemand) (release func(), herr *httpx.HTTPError) {
+	d = pveMissing(d, pveQuotaDemand{})
+	if !pveQuotaAsks(pveQuotaLimits(proj, es), d) {
+		return func() {}, nil
+	}
+	// As in a server create: the management clusters of a project that may grow are read under the place lock and before the
+	// quota's, which one that does not answer would hold.
+	reads, err := h.kamajiQuotaReads(ctx, proj, es)
+	if err != nil {
+		return nil, errQuotaUsageUnavailable()
+	}
+	if reads {
+		work, unlock, err := h.placeLockRequest(ctx, es.ID)
+		if err != nil {
+			if errors.As(err, &herr) {
+				return nil, herr
+			}
+			return nil, errQuotaUsageUnavailable()
+		}
+		defer unlock()
+		ctx = kamajiReadOnce(work)
+		if _, err := h.pveQuotaUsage(ctx, proj.ID, es.ID); err != nil {
+			return nil, errQuotaUsageUnavailable()
+		}
+	}
+	_, release, herr = h.holdPVEQuota(ctx, proj, es, d, "", 0, "", func(ctx context.Context) *httpx.HTTPError {
+		return h.enforcePVEQuota(ctx, proj, es, d)
+	})
+	if herr != nil {
+		return nil, herr
+	}
+	return sync.OnceFunc(release), nil
 }
 
 // pvePlaced records on a create's reservation the node it was placed on and the GPU mappings it takes there, before the

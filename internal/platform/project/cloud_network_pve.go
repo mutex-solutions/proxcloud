@@ -135,10 +135,12 @@ func (h *Handler) pveCreateNetwork(w http.ResponseWriter, r *http.Request, u *us
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "No network zone is configured on this provider")
 		return
 	}
-	if herr := h.enforcePVEQuota(ctx, proj, es, pveQuotaDemand{Networks: 1}); herr != nil {
+	release, herr := h.holdPVEGrowth(ctx, proj, es, pveQuotaDemand{Networks: 1})
+	if herr != nil {
 		h.fail(w, herr)
 		return
 	}
+	defer release()
 	ps, ok2 := h.pveService(w, es)
 	if !ok2 {
 		return
@@ -225,6 +227,7 @@ func (h *Handler) pveCreateNetwork(w http.ResponseWriter, r *http.Request, u *us
 	if err != nil {
 		saved = cr
 	}
+	release()
 	h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_CREATE", "", saved)
 	httpx.OK(w, *saved)
 }

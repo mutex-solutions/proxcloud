@@ -373,7 +373,8 @@ func TestServerCreatePlacesGPUs(t *testing.T) {
 	fake.mu.Unlock()
 	target := pve.VMConfig{"hostpci0": "mapping=" + mine}
 	guard := func(cr *cloud.CloudResource) error {
-		_, err := h.pveRestoreGuard(ps, proj, es, cr, "r")(ctx, pve.VMConfig{"name": "g", "memory": "512"}, target)
+		release := func() {}
+		_, err := h.pveRestoreGuard(ps, proj, es, cr, "r", &release)(ctx, pve.VMConfig{"name": "g", "memory": "512"}, target)
 		return err
 	}
 	if err := h.holdGPUsBack(ctx, ps, proj, es, other, nil, target, "r"); status(err) != http.StatusConflict {

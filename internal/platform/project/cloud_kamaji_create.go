@@ -570,10 +570,10 @@ func kamajiSiblingGap(proj *Project, compute *externalservice.ExternalService, c
 	return gap
 }
 
-// pveMissing is what desired holds more than recorded, per worker key and never below 0.
+// pveMissing is what desired holds more than recorded, per key and never below 0.
 func pveMissing(desired, recorded pveQuotaDemand) pveQuotaDemand {
 	return pveQuotaDemand{Servers: max(0, desired.Servers-recorded.Servers), VCPUs: max(0, desired.VCPUs-recorded.VCPUs),
-		RAMMb: max(0, desired.RAMMb-recorded.RAMMb), DiskGb: max(0, desired.DiskGb-recorded.DiskGb)}
+		RAMMb: max(0, desired.RAMMb-recorded.RAMMb), DiskGb: max(0, desired.DiskGb-recorded.DiskGb), Networks: max(0, desired.Networks-recorded.Networks)}
 }
 
 // kamajiReserve is the room the project's clusters with a node group that autoscales may still grow into on the Proxmox

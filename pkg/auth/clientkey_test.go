@@ -157,6 +157,8 @@ func TestVerifyClientKeyScopeAndExpiry(t *testing.T) {
 		{http.MethodGet, "/api/v1/project/p/s3-credentials", false},
 		{http.MethodGet, "/api/v1/project/p/s3-keys", false},
 		{http.MethodHead, "/api/v1/project/p/s3-credentials", false},
+		{http.MethodGet, "/api/v1/project/p/baremetal/m1/iso", false},
+		{http.MethodGet, "/api/v1/project/p/baremetal/m1", true},
 		{http.MethodGet, "/api/v1/project/p/cost-info", true},
 	} {
 		if got := try(read, c.method, c.path); got != c.want {
