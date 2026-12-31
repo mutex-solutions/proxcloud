@@ -92,13 +92,22 @@
       loop: "{{ names }}"
     - name: Copy the chart
       ansible.builtin.copy: {src: "{{ work }}/proxcloud-{{ pc_chart_version }}.tgz", dest: "{{ tmp }}/chart.tgz", mode: "0600"}
-    - name: Push an image
-      ansible.builtin.command: skopeo copy --dest-tls-verify=false docker-archive:{{ tmp }}/{{ item }}.tar docker://{{ pc_local_registry }}/{{ item }}:{{ pc_build_tag }}
+    # The registry takes a push on the loopback of its pod only (templates/registry.yml.j2).
+    - name: Push the images and the chart
+      ansible.builtin.shell: |
+        set -eu
+        k3s kubectl -n proxcloud-registry port-forward deploy/pc-registry 15000:5001 >/dev/null 2>&1 &
+        trap "kill $! 2>/dev/null || true" EXIT
+        sleep 3
+        for name in {{ names | join(' ') }}; do
+          skopeo copy --dest-tls-verify=false "docker-archive:{{ tmp }}/$name.tar" "docker://127.0.0.1:15000/$name:{{ pc_build_tag }}"
+        done
+        helm push {{ tmp }}/chart.tgz oci://127.0.0.1:15000/charts --plain-http
       changed_when: true
-      loop: "{{ names }}"
-    - name: Push the chart
-      ansible.builtin.command: helm push {{ tmp }}/chart.tgz oci://{{ pc_local_registry }}/charts --plain-http
-      changed_when: true
+      register: pc_push
+      retries: 3
+      delay: 5
+      until: pc_push is succeeded
     - name: Remove the transfer directory
       ansible.builtin.file: {path: "{{ tmp }}", state: absent}
     - name: Remove the build output on the installer host

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline check of the ArgoCD projects stage 50 leaves on the services cluster: `default` locked, every Application the
 installer puts there (and the providers it registers for the portal) in a named project that the same bundle creates,
-and stage 50 stopping while an Application there is still in `default`. No cluster.
+stage 50 stopping while an Application there is still in `default`, and who may read and write its chart registry. No cluster.
 
 Run with the installer venv: python installer/tests/test_services_argocd.py
 """
@@ -101,6 +101,41 @@ class ServicesArgoCDTests(unittest.TestCase):
             env = dict(os.environ, PATH=d + ":" + os.environ["PATH"], APPS=apps, CRD=crd)
             r = subprocess.run(["bash", "-c", task["ansible.builtin.shell"]], env=env, capture_output=True, text=True)
             return r.stdout.split() if r.returncode == 0 else None
+
+
+class ChartRegistryTests(unittest.TestCase):
+    """The installer's own chart registry: the network reads, only the installer writes."""
+    DOCS = {d["kind"]: d for d in yaml.safe_load_all((PLAYBOOKS / "templates/registry.yml.j2").read_text())}
+    SCRIPT = (PLAYBOOKS / "files/services-platform.sh").read_text()
+
+    def test_what_the_network_reaches_is_read_only(self):
+        read, push = self.DOCS["Deployment"]["spec"]["template"]["spec"]["containers"]
+        self.assertIn({"name": "REGISTRY_STORAGE_MAINTENANCE_READONLY", "value": '{"enabled": true}'}, read["env"])
+        self.assertEqual([(p["containerPort"], p["hostIP"]) for p in read["ports"]], [(5000, "127.0.0.1")])
+        self.assertEqual([p["targetPort"] for p in self.DOCS["Service"]["spec"]["ports"]], [5000])
+        self.assertEqual(push["env"], [{"name": "REGISTRY_HTTP_ADDR", "value": "127.0.0.1:5001"}])
+        self.assertNotIn("ports", push)
+        self.assertEqual(read["volumeMounts"], push["volumeMounts"])
+
+    def test_only_argocd_reads(self):
+        policy = self.DOCS["NetworkPolicy"]
+        self.assertEqual(policy["metadata"]["namespace"], self.DOCS["Deployment"]["metadata"]["namespace"])
+        self.assertEqual(policy["spec"], {
+            "podSelector": {"matchLabels": self.DOCS["Deployment"]["spec"]["template"]["metadata"]["labels"]}, "policyTypes": ["Ingress"],
+            "ingress": [{"from": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "argocd"}}}], "ports": [{"port": 5000}]}]})
+
+    def test_both_stages_push_to_the_write_side(self):
+        stage35 = yaml.safe_load((PLAYBOOKS / "35-local-images.yml").read_text())[2]["tasks"]
+        push = next(t for t in stage35 if t["name"] == "Push the images and the chart")["ansible.builtin.shell"]
+        for text in (push, self.SCRIPT):
+            self.assertIn("kubectl -n proxcloud-registry port-forward deploy/pc-registry 15000:5001 ", text)
+            self.assertIn("oci://127.0.0.1:15000/charts --plain-http", text)
+        self.assertNotIn("pc_local_registry", push)
+
+    def test_argocd_forgets_a_chart_that_is_pushed_again(self):
+        steps = [self.SCRIPT.index(s) for s in ("helm push ", "rollout restart deploy/argocd-repo-server", "rollout status deploy/argocd-repo-server",
+                                                "rollout restart deploy/argocd-redis", "rollout restart statefulset ")]
+        self.assertEqual(steps, sorted(steps))
 
 
 if __name__ == "__main__":

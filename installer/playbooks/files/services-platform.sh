@@ -144,7 +144,8 @@ kubectl apply --server-side -f "https://github.com/cloudnative-pg/plugin-barman-
 log registry and charts
 kubectl apply -f "$BUNDLE/registry.yml"
 kubectl -n proxcloud-registry rollout status deploy/pc-registry --timeout=180s
-kubectl -n proxcloud-registry port-forward svc/pc-registry 15000:5000 >/dev/null 2>&1 &
+# The registry takes a push on the loopback of its pod only (registry.yml).
+kubectl -n proxcloud-registry port-forward deploy/pc-registry 15000:5001 >/dev/null 2>&1 &
 pf=$!
 trap 'kill $pf 2>/dev/null || true' EXIT
 sleep 3
@@ -177,4 +178,8 @@ stringData:
   enableOCI: "true"
   insecureOCIForceHttp: "true"
 EOF
+# ArgoCD keeps a chart and what it rendered for a day, also when the same version is pushed again: start it without either.
+kubectl -n argocd rollout restart deploy/argocd-repo-server
+kubectl -n argocd rollout status deploy/argocd-repo-server --timeout=300s
+kubectl -n argocd rollout restart deploy/argocd-redis
 kubectl -n argocd rollout restart statefulset -l app.kubernetes.io/name=argocd-application-controller

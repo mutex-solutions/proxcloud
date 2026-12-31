@@ -437,7 +437,7 @@ one). Do not use `make upgrade` of an older checkout to go back: it is not teste
 
 | Command | What it does |
 |---|---|
-| `make upgrade` | After bumping `versions.yml`: stages 00, 10 (Proxmox identity), 30 (k3s), 35 (images), 40 (chart, operators), 55 (registry: copies the newly pinned sandbox images in), 56 (sandbox edge) and 60, and with a sandbox cluster stage 55 (cluster), which takes gVisor and the rest of `deploy/sandbox-cluster` to this release. It does not run stage 50. In split mode run `make services` yourself, and **before** `make upgrade`, when a pin it uses changed (CAPI, CAPMOX, kamaji) or when this checkout has another version of `deploy/charts/proxmox-kamaji-cluster`: stage 55 points the sandbox cluster at that version, and only stage 50 puts it into the site's own chart registry (`services.chart_repo`). Until it is there, that cluster keeps running and none of its machines can be changed. The same order serves a site first installed with v0.16.1 or older: its database provider pins a chart before 0.6.0, with which the portal makes no new PostgreSQL database, and stage 60 moves it to `deploy/charts/database-cluster` of this checkout once stage 50 has put that chart into the registry ([chart pin](managed-dbaas.md#chart-pin--platform-update)). In split mode stage 10 also moves the portal's mint grant of an install from before 2026-11-16 ([an existing site](proxmox-permissions.md#an-existing-site)); a task that fails with `NOT FINISHED` and is ignored means another portal token of the Proxmox cluster still needs its own script run. |
+| `make upgrade` | After bumping `versions.yml`: stages 00, 10 (Proxmox identity), 30 (k3s), 35 (images), 40 (chart, operators), 55 (registry: copies the newly pinned sandbox images in), 56 (sandbox edge) and 60, and with a sandbox cluster stage 55 (cluster), which takes gVisor and the rest of `deploy/sandbox-cluster` to this release. It does not run stage 50. In split mode run `make services` yourself, and **before** `make upgrade`, when a pin it uses changed (CAPI, CAPMOX, kamaji) or when this checkout has another version of `deploy/charts/proxmox-kamaji-cluster`: stage 55 points the sandbox cluster at that version, and only stage 50 puts it into the site's own chart registry (`services.chart_repo`). Until it is there, that cluster keeps running and none of its machines can be changed. Run it once for v0.20.0 in any case: it [closes that registry to other pods](#the-sites-own-chart-registry). The same order serves a site first installed with v0.16.1 or older: its database provider pins a chart before 0.6.0, with which the portal makes no new PostgreSQL database, and stage 60 moves it to `deploy/charts/database-cluster` of this checkout once stage 50 has put that chart into the registry ([chart pin](managed-dbaas.md#chart-pin--platform-update)). In split mode stage 10 also moves the portal's mint grant of an install from before 2026-11-16 ([an existing site](proxmox-permissions.md#an-existing-site)); a task that fails with `NOT FINISHED` and is ignored means another portal token of the Proxmox cluster still needs its own script run. |
 | `make services` | Split mode: stages 00, 10 and 50, the part that `make upgrade` leaves alone, and the [clean-up of leftover SNAT rules](cloud-integration.md#leftover-snat-rules). It can replace machines of the services cluster: read [Split mode](#split-mode-managed-kubernetes-and-databases) first. |
 | `make identity-check` | What stage 10 would grant, align and take away, writing nothing. Run it before an upgrade that changes grants. |
 | `make templates` | Build new template versions now. Keeps two per OS and node. |
@@ -541,6 +541,41 @@ Stage 50 cannot change the machines of a running cluster: a `ProxmoxMachineTempl
 From v0.20.0 stage 60 sets `config.database.egressFence: "public"` on the database provider of the site and applies the right for it on the
 services cluster. The databases then reach public addresses and the backup store, and no longer the site's private network. This happens
 at the first provider sync after `make upgrade`, without a restart. [What that closes, and how to keep it off](managed-dbaas.md#where-a-database-may-connect-to).
+
+### The site's own chart registry
+
+Stage 50 puts the charts of Kubernetes clusters and databases into a registry on the services cluster (`services.chart_repo`), and ArgoCD
+installs them from there. Before v0.20.0 every pod of that cluster could write to it. Now only ArgoCD reaches it, and what it reaches
+only reads: a push needs a `kubectl port-forward` to the pod, which takes the admin kubeconfig of the cluster. With `images.build: true` the
+registry on the management cluster is the same, and stage 35 changes it at `make upgrade`.
+
+`make upgrade` does not run stage 50, so a site in split mode gets this with:
+
+```bash
+cd installer
+make services INVENTORY=inventory/mysite   # read the notes on stage 50 above first: it can replace machines
+```
+
+It also pushes both charts of this checkout again, over whatever the registry has under their versions, and restarts ArgoCD's
+repository server and cache, so that ArgoCD fetches them again. **It does not push older versions**, and a cluster or database keeps the version it was
+made with. Compare those with the published charts once, on the management server as root:
+
+```bash
+export KUBECONFIG=/root/services.kubeconfig
+kubectl -n argocd get applications.argoproj.io -o jsonpath='{range .items[*]}{.spec.source.chart} {.spec.source.targetRevision}{"\n"}{end}' | sort -u
+kubectl -n proxcloud-registry port-forward deploy/pc-registry 15000:5001 &
+# for each line that the first command prints:
+chart=database-cluster version=0.7.3 work=$(mktemp -d)
+helm pull oci://127.0.0.1:15000/charts/$chart --plain-http --version $version --untar -d $work/site
+helm pull oci://ghcr.io/mutex-solutions/charts/$chart --version $version --untar -d $work/published
+diff -r $work/site $work/published && echo same
+# at the end, stop the port-forward: stages 35 and 50 use the same port
+kill $!
+```
+
+A version that was installed from a checkout between two releases can differ from the published one, or have no published one at all, for that reason. If you cannot explain a difference,
+treat the clusters and databases on that version as changed by somebody else: look at what ArgoCD applied to them, then push the published
+chart (`helm pull` without `--untar`, `helm push <file> oci://127.0.0.1:15000/charts --plain-http`) and run `make services` again.
 
 ### The key of the backup bucket
 
