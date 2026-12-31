@@ -94,6 +94,41 @@ type VolumeRestore struct {
 	Rows map[string]string `json:"rows,omitempty"`
 }
 
+// StartAgain is the record on a SERVER row that a restore, a rollback or a resize stopped a running server and has to start
+// it again. It is there from before the stop until the start, and a power action of the customer ends it too (SetPowerTask).
+type StartAgain struct {
+	// Groups are the security group rules the server had before a restore, which brings back those of the backup: with
+	// other ones it is not started. "" = the action does not touch them.
+	Groups string `json:"groups,omitempty"`
+}
+
+// SetStartAgain writes the record, or removes it (nil).
+func (r *Repo) SetStartAgain(ctx context.Context, server *CloudResource, rec *StartAgain) error {
+	set, unset := pgdoc.M{"startAgain": rec}, []string(nil)
+	if rec == nil {
+		set, unset = nil, []string{"startAgain"}
+	}
+	ok, err := r.resources.SetFieldsOne(ctx, backupRestoreRow(server), set, unset)
+	if err == nil && !ok {
+		return ErrRowGone
+	}
+	return err
+}
+
+// StartAgainOf answers the record of server, nil = there is none.
+func (r *Repo) StartAgainOf(ctx context.Context, server *CloudResource) (*StartAgain, error) {
+	var stored struct {
+		Start *StartAgain `json:"startAgain"`
+	}
+	_, err := r.resources.FindOne(ctx, backupRestoreRow(server), &stored)
+	return stored.Start, err
+}
+
+// ServersToStartAgain lists a project's servers that have such a record.
+func (r *Repo) ServersToStartAgain(ctx context.Context, serviceID, projectID string) ([]CloudResource, error) {
+	return r.findAll(ctx, pgdoc.M{"serviceId": serviceID, "projectId": projectID, "type": TypeServer, "startAgain": pgdoc.M{"$ne": nil}})
+}
+
 // RestoreEnd is how a restore ended, as far as its volumes go.
 type RestoreEnd int
 

@@ -1,0 +1,92 @@
+package pve
+
+// startagain.go: a restore, a rollback and a resize stop a running server and start it again at their end. The API can end
+// in between, so the server's row keeps from before the stop that the start is still to come, and the sync makes up for it.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
+)
+
+// groupsKey is what cloud.StartAgain keeps of a server's group rules.
+func groupsKey(groups []FirewallRule) string {
+	raw, _ := json.Marshal(groups)
+	return string(raw)
+}
+
+// keepStartAgain writes the record. The server is not stopped without it.
+func (s *Service) keepStartAgain(ctx context.Context, rec *cloud.StartAgain) error {
+	if s.StartAgain == nil {
+		return nil
+	}
+	return s.StartAgain(ctx, rec)
+}
+
+// dropStartAgain ends the record. One that stays costs nothing: the sync looks at the server first.
+func (s *Service) dropStartAgain(ctx context.Context) {
+	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := s.keepStartAgain(work, nil); err != nil {
+		slog.Warn("pve: the record of a server to start again stays for the sync", "err", err)
+	}
+}
+
+// startAgain starts the server that the caller stopped, and ends the record once Proxmox started it or refused to.
+func (s *Service) startAgain(ctx context.Context, vm *ClusterResource) error {
+	up, err := s.C.StartVM(ctx, vm.Node, vm.VMID)
+	if err == nil {
+		err = s.C.WaitTask(ctx, up)
+	}
+	if startAnswered(ctx, err) {
+		s.dropStartAgain(ctx)
+	}
+	return err
+}
+
+// startAnswered: err is the last word on a start. After any other error the server can be on or off.
+func startAnswered(ctx context.Context, err error) bool {
+	var failed *TaskFailedError
+	var refused *ConflictError
+	var answer *APIError
+	return err == nil || errors.As(err, &failed) || errors.As(err, &refused) ||
+		errors.As(err, &answer) && !transientPoll(context.WithoutCancel(ctx), err)
+}
+
+// StartStopped starts the server of a record that no action is left to serve. The caller has the server's admission. done =
+// the record has served: the server runs, or the start was asked for (up, its task) or refused. Not done = ask again later.
+func (s *Service) StartStopped(ctx context.Context, projectID, externalID string, rec cloud.StartAgain) (up UPID, done bool, err error) {
+	vm, err := s.ResolveVM(ctx, projectID, externalID)
+	if err != nil || vm == nil || vm.NodeDown || vm.StatusErr != nil {
+		return "", false, err
+	}
+	// The stop, the restore or the change of the action that is gone can still run.
+	if busy, err := s.C.TaskRunning(ctx, vm.Node, vm.VMID, ""); err != nil || busy {
+		return "", false, err
+	}
+	if vm.PoweredOn() {
+		return "", true, nil
+	}
+	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+	if err != nil || len(cfg) == 0 || cfg.Str("lock") != "" {
+		return "", false, err
+	}
+	if restoreCutDown(cfg) {
+		return "", true, conflictf("The restore of server %s failed and its disks are gone", vm.Name)
+	}
+	if rec.Groups != "" {
+		rules, err := s.C.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
+		if err != nil {
+			return "", false, err
+		}
+		if groupsKey(groupRules(rules)) != rec.Groups {
+			return "", true, conflictf("The security groups of server %s are not those from before its restore. Check them, then start it", vm.Name)
+		}
+	}
+	up, err = s.PowerAction(ctx, projectID, externalID, "START")
+	return up, startAnswered(ctx, err), err
+}

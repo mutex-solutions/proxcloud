@@ -71,6 +71,7 @@ func (h *Handler) pveSnapshotAction(w http.ResponseWriter, r *http.Request, u *u
 		release := func() {} // what the rollback holds of the quota
 		defer func() { release() }()
 		defer h.settleGPUHold(ctx, ps, proj, es, cr, request) // as after a restore
+		ps.StartAgain = h.keepStartAgain(cr)
 		err = ps.RollbackServerSnapshot(ctx, proj.ID, cr.ExternalID, name, func(storage string) bool {
 			return caps[storage].Type == "zfspool" || caps[storage].Type == "zfs"
 		}, func(ctx context.Context, cur, target pve.VMConfig) error {

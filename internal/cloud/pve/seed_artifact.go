@@ -333,6 +333,45 @@ func (r *SeedArtifactRepo) mutation(ctx context.Context, a *SeedArtifact, pendin
 	})
 }
 
+// deadClaimAfter is how long a claim is left alone before EndDeadClaim looks at it: longer than one seed takes.
+const deadClaimAfter = createTimeout
+
+// EndDeadClaim ends the claim that a process left when it died, so that the provider's seeds do not wait for an operator.
+// The claim is dead when nobody holds the provider's lock, it is older than a seed write takes, and no write to a CD that
+// it began is without a known end: settle ends that one with its write, or an operator does. A holder that lost the lock
+// but still runs begins no write from then on (mutation). Versions before v0.20.0 held a claim during a complete backup,
+// restore or server delete. Such a claim ends here too: a backup or restore had its recovery pin before it began, and
+// Proxmox and the server's own admission guard the VM. The claim of a durable operation (LockedBy) waits for its next run.
+func (r *SeedArtifactRepo) EndDeadClaim(ctx context.Context, service string) error {
+	if err := r.operations.Ensure(ctx); err != nil {
+		return err
+	}
+	_, err := r.db.WithAdvisoryLock(ctx, "pve-seed:"+service, true, func() error {
+		return r.db.WithTx(ctx, func(ctx context.Context) error {
+			if err := r.db.LockXact(ctx, "pve-seed-claim:"+service); err != nil {
+				return err
+			}
+			var row struct {
+				Claim     string    `json:"claim"`
+				Owner     string    `json:"owner"`
+				StartedAt time.Time `json:"startedAt"`
+			}
+			found, err := r.operations.Get(ctx, service, &row)
+			if err != nil || !found || row.Owner != "" || time.Since(row.StartedAt) < deadClaimAfter {
+				return err
+			}
+			var a SeedArtifact
+			if open, err := r.col.FindOne(ctx, pgdoc.M{"serviceId": service, "mutationPending": true, "claim": row.Claim}, &a); err != nil || open {
+				return err
+			}
+			slog.Warn("seed artifact: ended the claim of an operation whose process is gone", "service", service, "startedAt", row.StartedAt)
+			_, err = r.operations.DeleteByID(ctx, service)
+			return err
+		})
+	})
+	return err
+}
+
 // settle records that the write a names is over, which the caller proved, and ends the claim of the operation that began
 // it. A holder that still runs without its lock begins no write from then on (mutation); one that began another write
 // since the proof keeps both. A durable operation (LockedBy) keeps its claim, which its next run takes over.
@@ -437,11 +476,14 @@ func (r *SeedArtifactRepo) ServerMutationUnknown(ctx context.Context, service, s
 	return r.col.FindOne(ctx, pgdoc.M{"serviceId": service, "serverId": server, "mutationPending": true, "state": pgdoc.M{"$nin": []string{"deleted", "emptied"}}}, &a)
 }
 
-// PinRecovery commits before a backup or restore can resurrect an older CD.
+// PinRecovery commits before a backup or restore can resurrect an older CD. It waits for a cleanup under way, which
+// asked for the pin before it, and holds the provider's lock for this row alone: the backup itself runs without it.
 // Intentionally persists across VMID reuse and DELETE_BACKUP: clearing requires
 // operator proof that all archives and in-flight tasks are gone, not a local list.
 func (r *SeedArtifactRepo) PinRecovery(ctx context.Context, service, server string) error {
-	return r.pins.Upsert(ctx, service+":"+server, pgdoc.M{"serviceId": service, "serverId": server, "reason": "backup/restore may reference a previous seed; operator archive/task reconciliation required"})
+	return r.LockedRows(ctx, service, func(ctx context.Context) error {
+		return r.pins.Upsert(ctx, service+":"+server, pgdoc.M{"serviceId": service, "serverId": server, "reason": "backup/restore may reference a previous seed; operator archive/task reconciliation required"})
+	})
 }
 func (r *SeedArtifactRepo) recoveryPinned(ctx context.Context, service, server string) (bool, error) {
 	var pin pgdoc.M

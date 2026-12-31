@@ -171,13 +171,19 @@ var (
 	ErrGuardedDestroyUncertain = errors.New("pve: guarded server destruction requires reconciliation")
 )
 
+// destroyRecorded: a guarded destroy whose end nobody saw stays on record, in the holder journal or, without one (tools
+// and tests), in the claim that the caller holds.
+func (s *Service) destroyRecorded(ctx context.Context) bool {
+	return s.HolderOperations != nil || s.ServiceID != "" && ctx.Value(seedLockKey{}) == s.ServiceID
+}
+
 // CheckServerDeleteBackups is a read-only, fail-closed preflight for guarded
-// retirement. Call it with the server binding and the same provider lock as
-// backup creation, held through retirement. It is not a fence against PVE
-// writers that do not use that lock.
+// retirement. Call it with the server binding and the server's admission, which
+// backup creation takes too, held through retirement. It is not a fence against
+// PVE writers that do not use that admission.
 func (s *Service) CheckServerDeleteBackups(ctx context.Context, server *cloud.CloudResource, store string) error {
 	projectID, externalID := server.ProjectID, server.ExternalID
-	if store == "" || s.ServiceID == "" || ctx.Value(seedLockKey{}) != s.ServiceID {
+	if store == "" || s.ServiceID == "" || !s.destroyRecorded(ctx) {
 		return ErrBackupInventoryUnknown
 	}
 	vm, err := s.ResolveVM(ctx, projectID, externalID)
@@ -328,17 +334,11 @@ func (s *Service) CheckServerDeleteBackups(ctx context.Context, server *cloud.Cl
 // CreateServerBackup archives a pool VM to the store and waits for it. A store that is not shared would
 // leave the archives behind when the VM migrates, so it is refused rather than half working.
 func (s *Service) CreateServerBackup(ctx context.Context, projectID, externalID, store string, capability StorageCapability, headroomPct float64) error {
-	if s.SeedArtifacts == nil {
-		return s.createServerBackup(ctx, projectID, externalID, store, capability, headroomPct)
-	}
-	return s.SeedArtifacts.Locked(ctx, s.ServiceID, func(ctx context.Context) error {
+	if s.SeedArtifacts != nil {
 		if err := s.SeedArtifacts.PinRecovery(ctx, s.ServiceID, externalID); err != nil {
 			return err
 		}
-		return s.createServerBackup(ctx, projectID, externalID, store, capability, headroomPct)
-	})
-}
-func (s *Service) createServerBackup(ctx context.Context, projectID, externalID, store string, capability StorageCapability, headroomPct float64) error {
+	}
 	ctx, cancel := context.WithTimeout(ctx, backupTimeout)
 	defer cancel()
 	vm, err := s.resolveOwned(ctx, projectID, externalID)
@@ -630,21 +630,11 @@ func nicMACs(cfg VMConfig) map[string]string {
 // minutes and a disk added meanwhile would go too. It answers with when the archive was taken once the server has the
 // archive's disks, also with an error of a later step, and with the zero time when it does not have them.
 func (s *Service) RestoreServerBackup(ctx context.Context, projectID, externalID, store, volid string, guard RestoreGuard) (time.Time, error) {
-	if s.SeedArtifacts == nil {
-		return s.restoreServerBackup(ctx, projectID, externalID, store, volid, guard)
-	}
-	var restoredAt time.Time
-	err := s.SeedArtifacts.Locked(ctx, s.ServiceID, func(ctx context.Context) error {
+	if s.SeedArtifacts != nil {
 		if err := s.SeedArtifacts.PinRecovery(ctx, s.ServiceID, externalID); err != nil {
-			return err
+			return time.Time{}, err
 		}
-		var err error
-		restoredAt, err = s.restoreServerBackup(ctx, projectID, externalID, store, volid, guard)
-		return err
-	})
-	return restoredAt, err
-}
-func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID, store, volid string, guard RestoreGuard) (time.Time, error) {
+	}
 	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, backupTimeout)
 	defer cancel()
@@ -702,9 +692,18 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 	running := vm.Status == "running"
 	restart := func() {
 		if running && s.beforeMediaStart(ctx, projectID, vm, false) == nil {
-			if su, serr := s.C.StartVM(ctx, vm.Node, vm.VMID); serr == nil {
-				_ = s.C.WaitTask(ctx, su)
-			}
+			_ = s.startAgain(ctx, vm)
+		}
+	}
+	// Which groups a server is in stands in its firewall file alone, and the restore replaces that file.
+	rules, err := s.C.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
+	if err != nil {
+		return time.Time{}, err
+	}
+	groups := groupRules(rules)
+	if running {
+		if err := s.keepStartAgain(ctx, &cloud.StartAgain{Groups: groupsKey(groups)}); err != nil {
+			return time.Time{}, err
 		}
 	}
 	if vm.PoweredOn() {
@@ -724,13 +723,6 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 		restart()
 		return time.Time{}, err
 	}
-	// Which groups a server is in stands in its firewall file alone, and the restore replaces that file.
-	rules, err := s.C.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
-	if err != nil {
-		restart()
-		return time.Time{}, err
-	}
-	groups := groupRules(rules)
 	recoveryProof := s.BackupRestoreProof
 	if owned.proof != "" || s.BackupRestoreProof != "" {
 		cur, err := s.C.GetVMConfigCurrent(ctx, vm.Node, vm.VMID)
@@ -818,6 +810,7 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 			return time.Time{}, conflictf("The restore of server %s failed before it changed anything. Its disks are as they were. Try again, or ask your operator to look at the failed task", vm.Name)
 		case cloud.RestoreLostDisks:
 			_ = settle(end, cfg)
+			s.dropStartAgain(ctx)
 			if perr := s.purgeRestoreLeftovers(ctx, vm); perr != nil { // the retry tries again, or the server's delete takes them
 				slog.Warn("pve restore: leftovers stay", "project", projectID, "vmid", vm.VMID, "err", perr)
 			}
@@ -840,14 +833,11 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 		return archivedAt, err
 	}
 	if groupsErr != nil {
+		s.dropStartAgain(ctx)
 		return archivedAt, conflictf("Server %s was restored, but its security groups could not be set, so it is stopped. Check its security groups, then start it", vm.Name)
 	}
 	if running {
-		su, err := s.C.StartVM(ctx, vm.Node, vm.VMID)
-		if err == nil {
-			err = s.C.WaitTask(ctx, su)
-		}
-		if err != nil {
+		if err := s.startAgain(ctx, vm); err != nil {
 			return archivedAt, fmt.Errorf("pve restore: restart: %w", err)
 		}
 	}
@@ -1080,13 +1070,13 @@ func (s *Service) RetireServer(ctx context.Context, projectID, externalID, backu
 }
 
 // RetireServerWithoutBackupPurge completes a guarded delete after successful
-// preflight under the backup-creation lock. A pending operation is observed
+// preflight under the server's admission. A pending operation is observed
 // before prepare; losing the holder lease or leaving an unresolved intent
 // suppresses finish even when the caller's VM admission is still live.
 func (s *Service) RetireServerWithoutBackupPurge(ctx context.Context, projectID, externalID string, keepVolumes bool,
 	prepare func(context.Context, []VMDisk) error, finish func(context.Context, []KeptVolume, []VMDisk) error) error {
 	vmid, _ := strconv.Atoi(externalID)
-	if b := boundTo(ctx, vmid); b == nil || !b.backupDeleteChecked || b.backupDeleteProject != projectID || ctx.Value(seedLockKey{}) != s.ServiceID {
+	if b := boundTo(ctx, vmid); b == nil || !b.backupDeleteChecked || b.backupDeleteProject != projectID || !s.destroyRecorded(ctx) {
 		return ErrBackupInventoryUnknown
 	}
 	if s.HolderOperations != nil {

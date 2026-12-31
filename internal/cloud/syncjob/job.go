@@ -73,6 +73,7 @@ type Job struct {
 	shareAccess   func(ctx context.Context, projectID string) error
 	hostedZones   func(ctx context.Context, projectID, serviceID string) (int, error)
 	staleSeeds    func(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) error
+	stopped       func(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, projectID string) error
 	loadBalancers func(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) error
 	workerFW      func(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) error
 	nodeTemplates func(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) error
@@ -203,6 +204,12 @@ func (j *Job) SyncOne(ctx context.Context, projectID, serviceID string) error {
 // WithStaleSeeds wires the cleanup of seeds whose VM is gone (nil = none).
 func (j *Job) WithStaleSeeds(f func(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) error) *Job {
 	j.staleSeeds = f
+	return j
+}
+
+// WithStoppedServers wires the start of a project's servers that an interrupted action left off (nil = none).
+func (j *Job) WithStoppedServers(f func(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, projectID string) error) *Job {
+	j.stopped = f
 	return j
 }
 
@@ -752,6 +759,11 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 	for i := range restored {
 		if err := ps.SettleVolumeRestore(ctx, j.cloud, &restored[i]); err != nil {
 			j.log.Warn("syncjob: a restore is not settled, its volumes stay held (docs/vm-inventory-safety.md)", "project", p.ID, "serviceId", es.ID, "server", restored[i].ExternalID, "err", err)
+		}
+	}
+	if j.stopped != nil {
+		if err := j.stopped(ctx, ps, es, p.ID); err != nil {
+			j.log.Warn("syncjob: start the servers that an interrupted action left off, retrying on the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
 		}
 	}
 	serverProvider := ps.ServerSyncProvider(region, p.ID, es.PVEGPUAliasOf)

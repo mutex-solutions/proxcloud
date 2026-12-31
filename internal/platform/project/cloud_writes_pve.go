@@ -1131,7 +1131,7 @@ func (h *Handler) pveCreateKeypair(w http.ResponseWriter, r *http.Request, u *us
 // --- delete ---
 
 // pveDeleteServerResource leaves the legacy retirement and cleanup ordering alone.
-// Guarded deletion takes the same provider lock as CREATE_BACKUP, but remains
+// Guarded deletion takes the same admission as CREATE_BACKUP, but remains
 // cancellable through preflight and cannot select the archive-purging path.
 func (h *Handler) pveDeleteServerResource(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, deleteVolumes, guard bool, archive func(context.Context) error) error {
 	unavailable := func(msg string) error {
@@ -1309,7 +1309,9 @@ func (h *Handler) pveDeleteServerResource(ctx context.Context, es *externalservi
 		}
 		return nil
 	}
-	if h.seeds != nil {
+	if guard && ps.HolderOperations == nil {
+		// Without the holder journal (tools and tests) only the claim keeps a destroy whose end nobody saw from being sent
+		// again. With it, the provider's seeds do not wait for a delete: pveReleaseSeed takes the claim for the CD alone.
 		err = h.seeds.artifacts.Locked(ctx, es.ID, retire)
 	} else {
 		err = retire(ctx)
@@ -1968,6 +1970,7 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 			return true
 		}
 		defer release()
+		ps.StartAgain = h.keepStartAgain(cr)
 		if err := ps.ResizeServer(ctx, proj.ID, cr.ExternalID, pve.ServerSpec{
 			Slug: fl.Slug, VCPUs: fl.VCPUs, RAMMb: fl.RAMMb, DiskGb: fl.DiskGb,
 			StorageProfile: fl.StorageProfile, GPUModel: fl.GPUModel, GPUCount: fl.GPUCount,

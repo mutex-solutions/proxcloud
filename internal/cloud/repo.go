@@ -555,11 +555,11 @@ func (r *Repo) SetServerFault(ctx context.Context, id, task, message string) (bo
 }
 
 // SetPowerTask records task ("" for a no-op: unset) as the last accepted power task of a server row, by its id, and
-// drops data.server.fault: a new power action took over, so an older task's late fault is dropped by the filter in
-// SetServerFault and the old fault goes with its task. ErrRowGone when no row took it: the caller must then not leave
+// drops data.server.fault and the record of a start that is still to come (StartAgain): a new power action took over, so
+// an older task's late fault is dropped by the filter in SetServerFault and the old fault goes with its task. ErrRowGone when no row took it: the caller must then not leave
 // the task to a job, whose fault would be dropped as stale.
 func (r *Repo) SetPowerTask(ctx context.Context, id, task string) error {
-	set, unset := pgdoc.M(nil), []string{"data.server.fault"}
+	set, unset := pgdoc.M(nil), []string{"data.server.fault", "startAgain"}
 	if task == "" {
 		unset = append(unset, "powerTask")
 	} else {

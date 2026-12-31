@@ -601,7 +601,7 @@ func (s *Service) SetSeedURL(ctx context.Context, node string, vmid int, uuid, s
 }
 
 // ReconcileSeedUploads lifts the fences of interrupted uploads and attachments without changing any VM or stored CD, and
-// with them the claim that a dead holder of such a write left.
+// with them the claim that a dead holder of such a write left. A dead claim without such a write ends too.
 // Without a recorded task (including older journal entries), there is no proof
 // the write stopped. The regular cleanup proof and grace still apply.
 func (s *Service) ReconcileSeedUploads(ctx context.Context) error {
@@ -612,10 +612,13 @@ func (s *Service) ReconcileSeedUploads(ctx context.Context) error {
 	filter := pgdoc.M{"serviceId": s.ServiceID, "mutationPending": true, "$or": []pgdoc.M{
 		{"uploadTask": pgdoc.M{"$exists": true}}, {"configTask": pgdoc.M{"$exists": true}},
 	}}
-	if err := s.SeedArtifacts.col.Find(ctx, filter, &rows); err != nil || len(rows) == 0 {
+	if err := s.SeedArtifacts.col.Find(ctx, filter, &rows); err != nil {
 		return err
 	}
-	return s.SeedArtifacts.LockedRows(ctx, s.ServiceID, func(ctx context.Context) error {
+	if len(rows) == 0 {
+		return s.SeedArtifacts.EndDeadClaim(ctx, s.ServiceID)
+	}
+	err := s.SeedArtifacts.LockedRows(ctx, s.ServiceID, func(ctx context.Context) error {
 		var result error
 		for _, row := range rows {
 			if err := s.reconcileSeedUpload(ctx, row.Volume); err != nil {
@@ -624,6 +627,7 @@ func (s *Service) ReconcileSeedUploads(ctx context.Context) error {
 		}
 		return result
 	})
+	return errors.Join(err, s.SeedArtifacts.EndDeadClaim(ctx, s.ServiceID))
 }
 
 func (s *Service) reconcileSeedUpload(ctx context.Context, volume string) error {

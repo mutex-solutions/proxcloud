@@ -1207,6 +1207,11 @@ func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string
 		}
 	}
 	wasRunning := vm.Status == "running"
+	if wasRunning {
+		if err := s.keepStartAgain(ctx, &cloud.StartAgain{}); err != nil {
+			return err
+		}
+	}
 	if vm.PoweredOn() {
 		if up, err := s.C.ShutdownVM(ctx, vm.Node, vm.VMID, 120); err == nil {
 			if werr := s.C.WaitTask(ctx, up); werr != nil {
@@ -1221,36 +1226,41 @@ func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string
 	}
 	// Swap the flavor tag in place; other tags survive.
 	cfg, err = s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
-	if err != nil {
-		return err
-	}
-	var tags []string
-	for _, t := range strings.Split(cfg.Str("tags"), ";") {
-		if t != "" && !strings.HasPrefix(t, tagFlavorPref) {
-			tags = append(tags, t)
+	if err == nil {
+		var tags []string
+		for _, t := range strings.Split(cfg.Str("tags"), ";") {
+			if t != "" && !strings.HasPrefix(t, tagFlavorPref) {
+				tags = append(tags, t)
+			}
+		}
+		tags = append(tags, FlavorTag(spec.Slug))
+		var up UPID
+		up, err = s.C.SetVMConfig(ctx, vm.Node, vm.VMID, map[string]string{
+			"cores":  strconv.Itoa(spec.VCPUs),
+			"memory": strconv.Itoa(spec.RAMMb),
+			"tags":   JoinTags(tags...),
+		})
+		if err == nil {
+			err = s.C.WaitTask(ctx, up)
 		}
 	}
-	tags = append(tags, FlavorTag(spec.Slug))
-	up, err := s.C.SetVMConfig(ctx, vm.Node, vm.VMID, map[string]string{
-		"cores":  strconv.Itoa(spec.VCPUs),
-		"memory": strconv.Itoa(spec.RAMMb),
-		"tags":   JoinTags(tags...),
-	})
-	if err == nil {
-		err = s.C.WaitTask(ctx, up)
-	}
 	if err != nil {
+		if wasRunning { // it goes back to how it was
+			serr := s.beforeMediaStart(ctx, projectID, vm, false)
+			if serr == nil {
+				serr = s.startAgain(ctx, vm)
+			}
+			if serr != nil {
+				slog.Error("pve resize: the server is still off after a refused change", "project", projectID, "vmid", vm.VMID, "err", serr)
+			}
+		}
 		return fmt.Errorf("pve resize: configure: %w", err)
 	}
 	if wasRunning {
 		if err := s.beforeMediaStart(ctx, projectID, vm, false); err != nil {
 			return err
 		}
-		up, err := s.C.StartVM(ctx, vm.Node, vm.VMID)
-		if err == nil {
-			err = s.C.WaitTask(ctx, up)
-		}
-		if err != nil {
+		if err := s.startAgain(ctx, vm); err != nil {
 			return fmt.Errorf("pve resize: start: %w", err)
 		}
 		if !s.waitUnderHA(ctx, vm, "START") {

@@ -1006,6 +1006,7 @@ func run() error {
 		WithShareAccess(projectH.ReconcileShareAccess).
 		WithHostedZones(projectH.RefreshHostedZones).
 		WithStaleSeeds(projectH.DropStaleSeeds).
+		WithStoppedServers(projectH.StartStoppedServers).
 		WithLoadBalancers(projectH.ReconcileLoadBalancers).
 		WithWorkerFirewalls(projectH.ReconcileWorkerFirewalls).
 		WithCSIVolumes(func(region, projectID string, es *externalservice.ExternalService) providers.Provider {
