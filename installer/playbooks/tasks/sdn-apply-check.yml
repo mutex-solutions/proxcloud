@@ -4,7 +4,7 @@
 # applies (internal/cloud/pve/applyguard.go). Reads only. A node that cannot be read fails its read here.
 - name: Read the nodes and the SDN configuration
   check_mode: false
-  ansible.builtin.uri: {url: "{{ pc_api }}/{{ item }}"}
+  pinned_uri: {url: "{{ pc_api }}/{{ item }}"}
   loop: [nodes, "cluster/sdn/zones?pending=1", "cluster/sdn/vnets?pending=1"]
   register: pc_chk
 - name: Note what to ask
@@ -13,13 +13,13 @@
     pc_chk_zone: "{{ pc_chk.results[1].json.data | pc_leg_zone(pc_chk.results[2].json.data, pc.services.network.bridge, pc.network.default_zone) }}"
 - name: Read the networks of the nodes
   check_mode: false
-  ansible.builtin.uri: {url: "{{ pc_api }}/nodes/{{ item }}/network"}
+  pinned_uri: {url: "{{ pc_api }}/nodes/{{ item }}/network"}
   loop: "{{ pc_chk_nodes }}"
   loop_control: {label: "{{ item }}"}
   register: pc_chk_net
 - name: Read what Proxmox says of the platform bridge
   check_mode: false
-  ansible.builtin.uri: {url: "{{ pc_api }}/nodes/{{ item }}/sdn/zones/{{ pc_chk_zone }}/content"}
+  pinned_uri: {url: "{{ pc_api }}/nodes/{{ item }}/sdn/zones/{{ pc_chk_zone }}/content"}
   loop: "{{ pc_chk_nodes if pc_chk_zone else [] }}"
   loop_control: {label: "{{ item }}"}
   register: pc_chk_leg

@@ -6,6 +6,7 @@ finds the management VMs of mgmt.placement=pve-vm. No cluster, no network.
 Run with the installer venv: python installer/tests/test_programs.py
 """
 import configparser
+import hashlib
 import io
 import json
 import os
@@ -39,16 +40,20 @@ def script(path, body):
     path.chmod(0o755)
 
 
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
 class K3sTests(unittest.TestCase):
     def setUp(self):
         self.play = play("30-mgmt-cluster.yml")
         self.tasks = {t["name"]: t for t in self.play["tasks"]}
 
-    def install(self, curl):
+    def install(self, curl, script_sha256=sha256(b'echo "$INSTALL_K3S_VERSION $*" > "$OUT"\n')):
         """(exit code, what the installed script wrote) of the install task, with this body as curl."""
         with tempfile.TemporaryDirectory() as d:
             script(Path(d, "curl"), curl)
-            variables = {"pc_ver": {"k3s": NEW}, "inventory_hostname": "a"}
+            variables = {"pc_ver": {"k3s": NEW, "k3s_install_sha256": script_sha256}, "inventory_hostname": "a"}
             shell = Templar(loader=DataLoader(), variables=variables).template(self.tasks["Install or upgrade k3s"]["ansible.builtin.shell"])
             self.assertIn("/var/lib/rancher/", shell)  # the machine that runs this test keeps its own
             env = dict(os.environ, PATH=d + ":" + os.environ["PATH"], OUT=d + "/out", TMPDIR=d)
@@ -98,6 +103,9 @@ class K3sTests(unittest.TestCase):
     def test_the_script_gets_only_the_version_and_the_server_command(self):
         fetch = 'while [ "$1" != -o ]; do shift; done\necho \'echo "$INSTALL_K3S_VERSION $*" > "$OUT"\' > "$2"\n'
         self.assertEqual(self.install(fetch), (0, NEW + " server\n"))
+        # The script of that version, and only the pinned one: another is not run.
+        self.assertEqual(self.install('[ "$4" = https://raw.githubusercontent.com/k3s-io/k3s/v1.35.12%2Bk3s1/install.sh ] || exit 3\n' + fetch)[0], 0)
+        self.assertEqual(self.install(fetch, script_sha256="0" * 64), (1, ""))
 
     def test_an_old_server_that_is_ready_does_not_pass(self):
         self.assertEqual(self.play["serial"], 1)
@@ -167,7 +175,8 @@ class ProgramTests(unittest.TestCase):
                         script(d / "fake/curl", 'out=/dev/stdout\nwhile [ $# -gt 0 ]; do [ "$1" != -o ] || out=$2; shift; done\n'
                                                 '[ ! -e "$D/cut" ] || { head -c 500000 "$D/archive" > "$out"; exit 18; }\ncat "$D/archive" > "$out"\n')
                         script(d / "fake/unzip", '[ "$1 $3" = "-q packer" ] && exec python3 -m zipfile -e "$2" .\n')
-                        variables = {"pc_ver": {"helm": "v1", "packer": "1", "capi": "v1"}, **task["vars"]}
+                        pins = {"helm": "v1", "packer": "1", "capi": "v1", **{n + "_sha256": sha256(b) for n, b in downloads.items()}}
+                        variables = {"pc_ver": pins, **task["vars"]}
                         templar = Templar(loader=DataLoader(), variables=variables)
                         self.assertEqual(templar.template(shell["args"]["creates"]), "/usr/local/bin/" + name)
                         run = templar.template(shell["ansible.builtin.shell"]).replace("/usr/local/bin/", str(d / "bin") + "/")
@@ -175,6 +184,10 @@ class ProgramTests(unittest.TestCase):
                         self.assertNotEqual(subprocess.run(["/bin/sh", "-c", run], env=env, capture_output=True).returncode, 0)
                         self.assertEqual(list((d / "bin").iterdir()), [])  # so the next run does it again
                         (d / "cut").unlink()
+                        pins[name + "_sha256"] = "0" * 64  # another file than the pinned one
+                        other = templar.template(shell["ansible.builtin.shell"]).replace("/usr/local/bin/", str(d / "bin") + "/")
+                        self.assertNotEqual(subprocess.run(["/bin/sh", "-c", other], env=env, capture_output=True).returncode, 0)
+                        self.assertEqual(list((d / "bin").iterdir()), [])
                         again = subprocess.run(["/bin/sh", "-c", run], env=env, capture_output=True, text=True)
                         self.assertEqual(again.returncode, 0, again.stderr)
                         self.assertEqual([p.name for p in (d / "bin").iterdir()], [name])
@@ -182,6 +195,20 @@ class ProgramTests(unittest.TestCase):
                         self.assertTrue(os.access(d / "bin" / name, os.X_OK))
         self.assertEqual(seen, [("20-templates.yml", "packer"), ("35-local-images.yml", "helm"),
                                 ("50-services-cluster.yml", "clusterctl"), ("50-services-cluster.yml", "helm")])
+
+
+    def test_the_barman_manifest_is_the_pinned_one(self):
+        text = (PLAYBOOKS / "files/services-platform.sh").read_text()
+        step = text[text.index("barman=$(mktemp)"):text.index("\nlog registry and charts")]
+        for pin, applied in ((sha256(b"manifest\n"), "apply --server-side -f"), ("0" * 64, "")):
+            with tempfile.TemporaryDirectory() as d:
+                script(Path(d, "curl"), 'while [ "$1" != -o ]; do shift; done\necho manifest > "$2"\n')
+                script(Path(d, "kubectl"), 'echo "$*" >> "$OUT"\n')
+                env = dict(os.environ, PATH=d + ":" + os.environ["PATH"], OUT=d + "/out", TMPDIR=d, BARMAN_PLUGIN_VERSION="v1", BARMAN_PLUGIN_SHA256=pin)
+                run = subprocess.run(["bash", "-c", "set -euo pipefail\n" + step], env=env, capture_output=True)
+                self.assertEqual(run.returncode == 0, bool(applied))
+                self.assertIn(applied, Path(d, "out").read_text() if applied else "")
+                self.assertEqual(Path(d, "out").exists(), bool(applied))
 
 
 class ManagementHostTests(unittest.TestCase):

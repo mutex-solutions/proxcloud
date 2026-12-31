@@ -47,6 +47,16 @@ class ServicesArgoCDTests(unittest.TestCase):
         for key in ("sourceRepos", "destinations", "clusterResourceWhitelist"):
             self.assertEqual(default["spec"][key], [], key)
 
+    def test_a_cluster_set_up_by_hand_locks_it_too(self):
+        for cluster in ("mgmt-cluster", "dbaas-cluster"):
+            folder = REPO / "deploy" / cluster
+            steps = re.search(r"(?ms)^## Apply order\n\n```sh\n(.*?)^```", (folder / "README.md").read_text()).group(1)
+            applied = [(m.start(), doc) for m in re.finditer(r"(?m)^kubectl apply -f (\S+)$", steps)
+                       for doc in yaml.safe_load_all((folder / m.group(1)).read_text()) if doc]
+            (at, lock), = [(at, doc) for at, doc in applied if doc["kind"] == "AppProject" and doc["metadata"]["name"] == "default"]
+            self.assertEqual(lock, applied_appprojects()["default"])
+            self.assertLess(steps.index("kubectl get applications.argoproj.io -A"), at)  # what the lock would stop is listed first
+
     def test_no_application_there_uses_default(self):
         named = set(applied_appprojects()) - {"default"}
         # Stage 55's pc-sandbox Application.

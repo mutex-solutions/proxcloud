@@ -35,3 +35,16 @@ func TestValidateRedeemable_stringWindowEnforced(t *testing.T) {
 		t.Errorf("in-window string bounds: got %v, want nil", e)
 	}
 }
+
+func TestValidateRedeemable_unreadableWindowRefused(t *testing.T) {
+	for _, k := range []string{"validFrom", "validUntil"} {
+		for _, v := range []any{"not-a-date", "2027-01-01T23:59", pgdoc.M{"at": "2027-01-01"}} {
+			if e := validateRedeemable("X", pgdoc.M{k: v}, "org"); e == nil || e.Status != http.StatusBadRequest {
+				t.Errorf("%s %v: got %v, want a 400", k, v, e)
+			}
+		}
+		if e := validateRedeemable("X", pgdoc.M{k: ""}, "org"); e != nil {
+			t.Errorf("empty %s means no bound: %v", k, e)
+		}
+	}
+}

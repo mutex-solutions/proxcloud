@@ -6,11 +6,10 @@
   hosts: "{{ hostvars.localhost.pc_mgmt_target | default('mgmt:&!mgmt', true) }}"
   gather_facts: false
   module_defaults:
-    ansible.builtin.uri:
-      validate_certs: false
+    pinned_uri:
       headers: {Authorization: "Bearer {{ pc_vault.truenas_api_key | default('') }}"}
-      return_content: true
       timeout: 120
+      fingerprint: "{{ pc.nas.fingerprint or lookup('ansible.builtin.file', pc_gen ~ '/nas-fingerprint', errors='ignore') or '' }}"
   vars:
     app: "{{ pc.object_store.truenas_app }}"
     nas_api: "{{ pc.nas.api_url or ('https://' ~ pc.nas.host) }}/api/v2.0"
@@ -18,13 +17,17 @@
     - name: Skip unless the mode is truenas-app
       ansible.builtin.meta: end_play
       when: pc.object_store.mode != 'truenas-app'
+    - name: Pin the certificate on first contact
+      when: not pc.nas.fingerprint and (pc_gen ~ '/nas-fingerprint') is not file
+      ansible.builtin.include_tasks: tasks/pin-certificate.yml
+      vars: {pin_url: "{{ nas_api }}", pin_file: "{{ pc_gen }}/nas-fingerprint"}
     - name: Read the Docker service and the apps
-      ansible.builtin.uri: {url: "{{ nas_api }}/{{ item }}"}
+      pinned_uri: {url: "{{ nas_api }}/{{ item }}"}
       loop: [docker, app]
       register: pc_nas
     - name: Give Docker a pool
       when: not pc_nas.results[0].json.pool
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ nas_api }}/docker"
         method: PUT
         body_format: json
@@ -33,7 +36,7 @@
       register: pc_docker
     - name: Wait for Docker
       when: pc_docker is changed
-      ansible.builtin.uri: {url: "{{ nas_api }}/core/get_jobs?id={{ pc_docker.json }}"}
+      pinned_uri: {url: "{{ nas_api }}/core/get_jobs?id={{ pc_docker.json }}"}
       register: pc_job
       until: pc_job.json[0].state in ['SUCCESS', 'FAILED']
       retries: 60
@@ -41,7 +44,7 @@
       failed_when: pc_job.json[0].state == 'FAILED'
     - name: Create the app
       when: app.name not in (pc_nas.results[1].json | map(attribute='name') | list)
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ nas_api }}/app"
         method: POST
         body_format: json
@@ -65,7 +68,7 @@
       register: pc_app
     - name: Wait for the app
       when: pc_app is changed
-      ansible.builtin.uri: {url: "{{ nas_api }}/core/get_jobs?id={{ pc_app.json }}"}
+      pinned_uri: {url: "{{ nas_api }}/core/get_jobs?id={{ pc_app.json }}"}
       register: pc_job
       until: pc_job.json[0].state in ['SUCCESS', 'FAILED']
       retries: 60

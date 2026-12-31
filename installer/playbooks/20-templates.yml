@@ -6,7 +6,7 @@
   connection: local
   gather_facts: false
   module_defaults:
-    ansible.builtin.uri: {validate_certs: false, headers: "{{ pc_pve_headers | default({}) }}", return_content: true, timeout: 60}
+    pinned_uri: "{{ pc_pve_uri }}"
   tasks:
     # images/build.py refuses these OSes without its flag; said here, no other template is built first.
     - name: Check whose licence applies to the NVIDIA driver
@@ -42,6 +42,7 @@
       vars:
         program: packer
         program_url: "https://releases.hashicorp.com/packer/{{ pc_ver.packer }}/packer_{{ pc_ver.packer }}_linux_amd64.zip"
+        program_sha256: "{{ pc_ver.packer_sha256 }}"
         program_unpack: unzip -q download packer
     - name: Copy the image pipeline
       ansible.builtin.copy:

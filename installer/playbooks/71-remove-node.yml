@@ -6,7 +6,7 @@
   connection: local
   gather_facts: false
   module_defaults:
-    ansible.builtin.uri: {validate_certs: false, headers: "{{ pc_pve_headers | default({}) }}", return_content: true, timeout: 60}
+    pinned_uri: "{{ pc_pve_uri }}"
   tasks:
     - name: Log in
       ansible.builtin.include_tasks: tasks/pve-login.yml
@@ -23,7 +23,7 @@
         fail_msg: "The inventory group `pve` needs root SSH to another member than {{ pc_node }}, one that is online, under its name in Proxmox: that member removes it."
     - name: Read the guests
       check_mode: false
-      ansible.builtin.uri: {url: "{{ pc_api }}/cluster/resources?type=vm"}
+      pinned_uri: {url: "{{ pc_api }}/cluster/resources?type=vm"}
       register: pc_vms
 
 - name: Delete the member

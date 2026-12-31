@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline management preflight, inventory election, bootstrap, and k3s unit migration."""
+import hashlib
 import json
 import os
 import re
@@ -138,7 +139,7 @@ class Preflight(unittest.TestCase):
             try:
                 vm = dict(servers=1, vmid_base=9001, nodes=['pve1'], ips=['192.0.2.30/24'], gateway='192.0.2.1', nameserver='', user='debian',
                           storage='local-lvm', cores=2, memory=4096, disk=60, bridge='vmbr0', vlan=0, os='debian-13')
-                variables = dict(pc_api='http://127.0.0.1:' + str(server.server_port), pc_nodes=['pve1', 'pve2'], pc_ssh_public_key='ssh-ed25519 AAAA',
+                variables = dict(pc_pve_uri={}, pc_api='http://127.0.0.1:' + str(server.server_port), pc_nodes=['pve1', 'pve2'], pc_ssh_public_key='ssh-ed25519 AAAA',
                                  pc={'pve': {'system_pool': 'system'}, 'mgmt': {'placement': 'pve-vm', 'ssh_common_args': '', 'vm': vm}})
                 for pool, name, said in [('customer', 'pc-mgmt-1', 'taken by a guest outside the pool'), ('system', 'other', 'is named other, not pc-mgmt-1'),
                                          ('system', 'pc-mgmt-1', '')]:
@@ -213,7 +214,7 @@ class Preflight(unittest.TestCase):
                     (d / 'pve-fingerprint').write_text(pinned)
                     (d / 'pve-ca.pem').unlink(missing_ok=True)
                     seen.clear()
-                    result = ansible(d, {}, [stage], pc_gen=tmp, pc_repo_root=str(INSTALLER.parent), pc_nodes=['pve1'], pc_import_storage='local',
+                    result = ansible(d, {}, [stage], pc_gen=tmp, pc_pve_uri={'fingerprint': pinned}, pc_repo_root=str(INSTALLER.parent), pc_nodes=['pve1'], pc_import_storage='local',
                                      pc_mgmt_existing={}, pc={'pve': {'api_url': 'https://127.0.0.1:%d' % server.server_port, 'cluster_ca': ca},
                                                               'mgmt': {'placement': 'pve-vm', 'vm': vm}})
                     out = result.stdout + result.stderr
@@ -347,13 +348,13 @@ esac
 CURL = r'''D=$(dirname "$0")
 while [ "$1" != -o ]; do shift; done
 cat > "$2" <<EOF
-echo "$HOST" >> "$D/installed"
-echo "\$INSTALL_K3S_VERSION" > "$D/version-$HOST"
-touch "$D/up-$HOST" "$D/up-"
-grep -qs "^$HOST " "$D/nodes" || echo "$HOST $HOST" >> "$D/nodes"
-mkdir -p "$D/$HOST/etc/systemd/system" "$D/$HOST/var/lib/rancher/k3s/server/db/etcd/member"
-echo secret > "$D/$HOST/var/lib/rancher/k3s/server/node-token"
-printf '[Service]\nExecStart=/usr/local/bin/k3s server\n' > "$D/$HOST/etc/systemd/system/k3s.service"
+echo "\$HOST" >> "$D/installed"
+echo "\$INSTALL_K3S_VERSION" > "$D/version-\$HOST"
+touch "$D/up-\$HOST" "$D/up-"
+grep -qs "^\$HOST " "$D/nodes" || echo "\$HOST \$HOST" >> "$D/nodes"
+mkdir -p "$D/\$HOST/etc/systemd/system" "$D/\$HOST/var/lib/rancher/k3s/server/db/etcd/member"
+echo secret > "$D/\$HOST/var/lib/rancher/k3s/server/node-token"
+printf '[Service]\nExecStart=/usr/local/bin/k3s server\n' > "$D/\$HOST/etc/systemd/system/k3s.service"
 EOF
 '''
 
@@ -380,13 +381,15 @@ class Rollout(unittest.TestCase):
             probe = yaml.safe_load((PLAYBOOKS / 'mgmt-probe.yml').read_text().replace('tasks/', str(PLAYBOOKS) + '/tasks/'))
             script(d / 'k3s', K3S)
             script(d / 'curl', CURL)
+            subprocess.run([d / 'curl', '-o', d / 'install.sh'], check=True)
+            digest = hashlib.sha256((d / 'install.sh').read_bytes()).hexdigest()
 
             def run(version, args='', down=(), **more):
                 (d / 'installed').write_text('')
                 for h in down:
                     (d / ('up-' + h)).unlink()
                 result = ansible(d, {h: lost if h in down else local for h in ('one', 'two', 'three')}, [*probe, stage], pc_gen=tmp,
-                                 pc_ver={'k3s': version}, pc_local_registry='',
+                                 pc_ver={'k3s': version, 'k3s_install_sha256': digest}, pc_local_registry='',
                                  pc={'images': {'build': False}, 'mgmt': {'ha': 'off', 'placement': 'ssh', 'k3s_extra_args': args}}, **more)
                 for h in down:
                     (d / ('up-' + h)).touch()

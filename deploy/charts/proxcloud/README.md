@@ -415,7 +415,18 @@ writes the customer realm's sign-in rules from `files/keycloak-sso.json` (the
 flows `proxcloud first login`, `proxcloud post login` and `proxcloud reset
 password`, a fixed address, optional names) and never deletes an identity
 provider or an authentication flow. `realmImport.json` is the
-alternative: your own realm export in a ConfigMap.
+alternative: your own realm export, in the Secret `<fullname>-realm-import`.
+
+The bundled Keycloak writes one public address into its links, that of a password
+reset mail too, whatever host a request names. The chart takes it from
+`auth.*.issuer` and hands it over in the ConfigMap `<release>-keycloak-hostname`
+(`keycloakx.extraEnvFrom`; keep that entry in your own list). A `--hostname` in
+`keycloakx.command` or `args`, or a `KC_HOSTNAME` in `extraEnv`, takes its place.
+Without any of them the render stops. So it does when the issuers name different
+hosts: pin one with `--hostname=https://<issuer host>` and
+`--hostname-backchannel-dynamic=true`. Two public hosts for one Keycloak need
+`--hostname-strict=false` in your own `keycloakx.command`, and then an edge that
+sets `X-Forwarded-Host` itself and never passes on what a client sent.
 
 With `keycloakx.enabled`, the chart mounts the `proxcloud` login theme
 (`files/keycloak-theme`, ConfigMap `<release>-keycloak-theme`) into Keycloak and

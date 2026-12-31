@@ -6,6 +6,12 @@ pc_repo_root: "{{ playbook_dir }}/../.."
 pc_gen: "{{ pc_site_dir }}/generated"
 
 pc_api: "{{ pc.pve.api_url | regex_replace('/+$', '') }}/api2/json"
+# The defaults of pinned_uri (library/) for every request to the Proxmox API.
+pc_pve_uri:
+  headers: "{{ pc_pve_headers | default({}) }}"
+  timeout: 60
+  fingerprint: "{{ pc.pve.fingerprint or lookup('ansible.builtin.file', pc_gen ~ '/pve-fingerprint', errors='ignore') or '' }}"
+  ca: "{{ pc.pve.cluster_ca or '' }}"
 pc_portal_pve_url: "{{ pc.pve.portal_api_url or pc.pve.api_url }}"
 
 # Generated once, kept in generated/, never regenerated (the password lookup persists the file).

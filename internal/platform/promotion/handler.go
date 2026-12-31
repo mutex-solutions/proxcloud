@@ -137,6 +137,11 @@ func validateRedeemable(code string, pc pgdoc.M, organizationID string) *httpx.H
 	if status, _ := pc["status"].(string); strings.EqualFold(status, "DISABLED") {
 		return httpx.BadRequest("This promotion code is disabled")
 	}
+	for _, k := range []string{"validFrom", "validUntil"} { // stored before CheckTerms: an unreadable bound is not "no bound"
+		if v := pc[k]; v != nil && v != "" && promoTime(v) == nil {
+			return httpx.BadRequest("This promotion code has an invalid validity period")
+		}
+	}
 	now := time.Now().UTC()
 	if from := promoTime(pc["validFrom"]); from != nil && now.Before(*from) {
 		return httpx.BadRequest("This promotion code is not yet active")
@@ -155,6 +160,33 @@ func validateRedeemable(code string, pc pgdoc.M, organizationID string) *httpx.H
 		if !found {
 			return httpx.BadRequest("This promotion code cannot be redeemed by your organization")
 		}
+	}
+	return nil
+}
+
+// CheckTerms refuses the terms of a promotion code that redeeming could not apply as written: a bound that is no RFC 3339
+// time, a window that ends before it starts, a credit duration that is not positive. nil is "not set".
+func CheckTerms(from, until, duration any) *httpx.HTTPError {
+	var bounds [2]time.Time
+	for i, b := range []struct {
+		name string
+		v    any
+	}{{"validFrom", from}, {"validUntil", until}} {
+		if b.v == nil {
+			continue
+		}
+		s, _ := b.v.(string)
+		t, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			return httpx.BadRequest(b.name + " must be a time with its zone, for example 2027-01-31T23:59:59Z")
+		}
+		bounds[i] = t
+	}
+	if from != nil && until != nil && bounds[0].After(bounds[1]) {
+		return httpx.BadRequest("validFrom must not be after validUntil")
+	}
+	if duration != nil && promoExpiry(pgdoc.M{"creditValidityDuration": duration}, time.Now()) == &noExpiration {
+		return httpx.BadRequest("creditValidityDuration must be a positive duration of days, hours, minutes and seconds, for example P30D")
 	}
 	return nil
 }

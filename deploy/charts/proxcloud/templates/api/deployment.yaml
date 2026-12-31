@@ -54,6 +54,11 @@ spec:
         {{- include "proxcloud.selector" (dict "ctx" $ "component" "api") | nindent 8 }}
       annotations:
         checksum/api-secret: {{ include (print $.Template.BasePath "/api/secret.yaml") . | sha256sum }}
+        {{- with .Values.api.billing }}
+        {{- if or .token .callbackToken }}
+        checksum/api-billing: {{ include (print $.Template.BasePath "/api/billing-secret.yaml") $ | sha256sum }}
+        {{- end }}
+        {{- end }}
         checksum/api-config: {{ include (print $.Template.BasePath "/api/configmap.yaml") . | sha256sum }}
         {{- with .Values.api.podAnnotations }}
         {{- toYaml . | nindent 8 }}
@@ -294,7 +299,10 @@ spec:
             {{- end }}
             {{- if .Values.api.billing.token }}
             - name: PROXCLOUD_BILLING_TOKEN
-              value: {{ .Values.api.billing.token | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "proxcloud.fullname" . }}-api-billing
+                  key: token
             {{- end }}
             {{- if .Values.api.billing.timeout }}
             - name: PROXCLOUD_BILLING_TIMEOUT
@@ -302,7 +310,10 @@ spec:
             {{- end }}
             {{- if .Values.api.billing.callbackToken }}
             - name: PROXCLOUD_BILLING_CALLBACK_TOKEN
-              value: {{ .Values.api.billing.callbackToken | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "proxcloud.fullname" . }}-api-billing
+                  key: callback-token
             {{- end }}
             {{- end }}
             {{- if .Values.api.mail.smtp.host }}

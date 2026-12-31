@@ -413,7 +413,9 @@ def uncovered(root, rows):
         copied = re.findall(_REF, source.read_text(encoding="utf-8")) if source.is_file() else []
         things = [(m.start(), m.end(), m.group(m.lastindex or 0)) for p in _PINS for m in p.finditer(text)]
         if path == INSTALLER:
-            things += [(m.start(), m.end(), m.group(1)) for m in re.finditer(r'^  (\w+): "?[\w./-]*\d\S*', text, re.M)]
+            # The digest of a download is no version: the row is the one of the version beside it.
+            things += [(m.start(), m.end(), m.group(1)) for m in
+                       re.finditer(r'^  (?!\w+_sha256: [0-9a-f]{64}\b)(\w+): "?[\w./-]*\d\S*', text, re.M)]
         if path == BOM:
             things += [(m.start(), m.end(), m.group()) for m in re.finditer(r'"[\w-]+:v\d[^"]*"', text)]
             starts = [0] + [m.end() for m in re.finditer("\n", text)]

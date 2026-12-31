@@ -8,7 +8,7 @@
   connection: local
   gather_facts: false
   module_defaults:
-    ansible.builtin.uri: {validate_certs: false, headers: "{{ pc_pve_headers | default({}) }}", return_content: true, timeout: 60}
+    pinned_uri: "{{ pc_pve_uri }}"
   vars:
     v: "{{ pc.object_store.vm }}"
     node: "{{ v.node or pc_nodes[0] }}"
@@ -22,7 +22,7 @@
     - name: Log in
       ansible.builtin.include_tasks: tasks/pve-login.yml
     - name: Find the newest template on the node
-      ansible.builtin.uri: {url: "{{ pc_api }}/cluster/resources?type=vm"}
+      pinned_uri: {url: "{{ pc_api }}/cluster/resources?type=vm"}
       register: pc_vms
     - name: Pick the template
       vars:

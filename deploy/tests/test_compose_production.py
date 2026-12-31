@@ -12,6 +12,7 @@ After a change to the chart's realm or seed templates, regenerate the committed 
 
   UPDATE_COMPOSE_GENERATED=1 python3 deploy/tests/test_compose_production.py
 """
+import base64
 import json
 import os
 from pathlib import Path
@@ -58,7 +59,7 @@ CHART_VALUES = {
     "api": {"selfUrls": {"ui": "$(env:PROXCLOUD_SELF_UI_BASE_URL)",
                          "admin": "$(env:PROXCLOUD_SELF_ADMIN_BASE_URL)"}},
 }
-# committed file -> (chart template, ConfigMap key)
+# committed file -> (chart template, key of its Secret or ConfigMap)
 GENERATED = {
     "keycloak-config/clients.json": ("templates/keycloak/config-cli.yaml", "clients.json"),
     "keycloak-config/master.json": ("templates/keycloak/config-cli.yaml", "master.json"),
@@ -94,7 +95,9 @@ def render_templates(values, templates, included=(), flags=()):
 
 
 def configmap_value(rendered, key):
-    """One key of a rendered ConfigMap: "  <key>: |" then its lines, indented by four."""
+    """One key of a rendered Secret (data): "  <key>: <base64>", or of a ConfigMap: "  <key>: |" then its lines, indented by four."""
+    if encoded := re.search(r'^  %s: "(.*)"$' % re.escape(key), rendered, re.M):
+        return base64.b64decode(encoded[1], validate=True).decode() + "\n"
     block = re.search(r"^  %s: \|\n((?:    .*\n|\n)*)" % re.escape(key), rendered, re.M)
     assert block, "%s not rendered" % key
     return "".join(line[4:] if line.strip() else "\n" for line in block.group(1).splitlines(True))
@@ -383,7 +386,7 @@ class SignInFlowTests(unittest.TestCase):
             with self.subTest(bundled=bundled):
                 rendered = render_templates(dict(values, keycloakx={"enabled": bundled}), [realm_file, api_file],
                                             included=["templates/api/secret.yaml", "templates/api/configmap.yaml"])
-                realm, api = rendered[realm_file], rendered[api_file]
+                realm, api = configmap_value(rendered[realm_file], "clients.json"), rendered[api_file]
                 self.assertEqual("PROXCLOUD_SSO_KC_MANAGE_MAIL" in api, bundled)
                 self.assertEqual('"manage-realm"' in realm, bundled)
                 self.assertEqual('"resetCredentialsFlow": "proxcloud reset password"' in realm, bundled)
@@ -638,9 +641,11 @@ class LoginThemeTests(unittest.TestCase):
         need_helm(self)
         # An external Keycloak has no copy of the theme: the job leaves its login theme alone.
         external = dict(CHART_VALUES, keycloakx={"enabled": False})
-        rendered = render_templates(external, ["templates/keycloak/config-cli.yaml"])
-        self.assertIn('"realm": "clients"', rendered["templates/keycloak/config-cli.yaml"])
-        self.assertNotIn("loginTheme", rendered["templates/keycloak/config-cli.yaml"])
+        rendered = render_templates(external, ["templates/keycloak/config-cli.yaml"])["templates/keycloak/config-cli.yaml"]
+        for name in ("clients", "master"):
+            realm = json.loads(configmap_value(rendered, name + ".json"))
+            self.assertEqual(realm["realm"], name)
+            self.assertNotIn("loginTheme", realm)
 
     def test_the_screenshot_check_runs_the_pinned_keycloak(self):
         check = (ROOT / "web/client/e2e-keycloak/compose.yaml").read_text()

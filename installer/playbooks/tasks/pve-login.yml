@@ -1,15 +1,28 @@
 # Sets pc_pve_headers from the install credential in the vault (token, else user + password) and the
-# facts the stages share. The uri defaults live in each play's module_defaults.
+# facts the stages share. pinned_uri checks the certificate on every connection before it sends anything; what it trusts
+# is pc_pve_uri (computed.yml), which each play that asks Proxmox has in its module_defaults.
 # Logging in and reading change nothing, so they also run under --check (make identity-check).
+- name: Pin the certificate on first contact
+  when: >-
+    pc_api is match('https:') and not pc.pve.fingerprint and not pc.pve.cluster_ca
+    and (pc_gen ~ '/pve-fingerprint') is not file
+  ansible.builtin.include_tasks: pin-certificate.yml
+  vars: {pin_url: "{{ pc_api }}", pin_file: "{{ pc_gen }}/pve-fingerprint"}
+
+# The login below hides its output, so a certificate that is not trusted is reported here.
+- name: Check the certificate before the password is sent
+  when: not pc_vault.pve_token_id | default('')
+  check_mode: false
+  pinned_uri: {url: "{{ pc_api }}/version", headers: {}, status_code: [200, 401]}
+
 - name: Log in to Proxmox with a password
   when: not pc_vault.pve_token_id | default('')
   check_mode: false
-  ansible.builtin.uri:
+  pinned_uri:
     url: "{{ pc_api }}/access/ticket"
     method: POST
     body_format: form-urlencoded
     body: {username: "{{ pc_vault.pve_user | default('root@pam') }}", password: "{{ pc_vault.pve_password }}"}
-    validate_certs: false
     headers: {}
   no_log: true
   register: pc_ticket
@@ -25,7 +38,7 @@
 
 - name: Read storages and nodes
   check_mode: false
-  ansible.builtin.uri: {url: "{{ pc_api }}/{{ item }}"}
+  pinned_uri: {url: "{{ pc_api }}/{{ item }}"}
   loop: [storage, nodes]
   register: pc_reads
 

@@ -7,7 +7,7 @@ set -euo pipefail
 : "${CSI_TOKEN_ID:?}" "${CSI_TOKEN_SECRET:?}" "${REGION:?}" "${STORAGE:?}"
 : "${CILIUM_VERSION:?}" "${CERT_MANAGER_VERSION:?}" "${METALLB_VERSION:?}" "${CSI_VERSION:?}" "${ARGOCD_VERSION:?}" "${CNPG_VERSION:?}"
 : "${CAPI_VERSION:?}" "${CAPMOX_VERSION:?}" "${CAPMOX_IMAGE:?}" "${IPAM_VERSION:?}" "${KAMAJI_CP_VERSION:?}" "${CAAPH_VERSION:?}"
-: "${KAMAJI_IMAGE_TAG:?}" "${KAMAJI_ETCD_VERSION:?}" "${KAMAJI_ETCD_IMAGE_TAG:?}" "${ETCD_DEFRAG_IMAGE:?}" "${KAMAJI_ETCD_HOLD:?}" "${KAMAJI_ETCD_CPU?}" "${BARMAN_PLUGIN_VERSION:?}"
+: "${KAMAJI_IMAGE_TAG:?}" "${KAMAJI_ETCD_VERSION:?}" "${KAMAJI_ETCD_IMAGE_TAG:?}" "${ETCD_DEFRAG_IMAGE:?}" "${KAMAJI_ETCD_HOLD:?}" "${KAMAJI_ETCD_CPU?}" "${BARMAN_PLUGIN_VERSION:?}" "${BARMAN_PLUGIN_SHA256:?}"
 BUNDLE="$(cd "$(dirname "$0")" && pwd)"
 : "${CHART_REPO:?}"
 
@@ -139,7 +139,11 @@ fi
 # value must be a string: a boolean in the ConfigMap is refused, and the operator then restarts every database.
 up cnpg cloudnative-pg --repo https://cloudnative-pg.github.io/charts --version "$CNPG_VERSION" -n cnpg-system --create-namespace \
   --set-string config.data.ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES=true
-kubectl apply --server-side -f "https://github.com/cloudnative-pg/plugin-barman-cloud/releases/download/$BARMAN_PLUGIN_VERSION/manifest.yaml"
+barman=$(mktemp)
+curl -fsSL -o "$barman" "https://github.com/cloudnative-pg/plugin-barman-cloud/releases/download/$BARMAN_PLUGIN_VERSION/manifest.yaml"
+echo "$BARMAN_PLUGIN_SHA256  $barman" | sha256sum -c -
+kubectl apply --server-side -f "$barman"
+rm -f "$barman"
 
 log registry and charts
 kubectl apply -f "$BUNDLE/registry.yml"

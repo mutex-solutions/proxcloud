@@ -44,6 +44,7 @@ admin:
 
 # External issuers stay external. If the site enables the bundled issuer, keycloakx
 # supplies required hostname anti-affinity and JDBC discovery via the shared database.
+# It takes its public address from auth.main.issuer and auth.admin.issuer: set both.
 keycloakx:
   replicas: 3
   podDisruptionBudget: {maxUnavailable: 1}

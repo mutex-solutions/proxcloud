@@ -1,0 +1,35 @@
+{{- /*
+The bundled Keycloak's public address. Without one it builds its links, the one in a password reset mail too, from the
+request's headers. It comes from the issuer the site sets anyway; keycloakx.extraEnvFrom hands it over, and a --hostname in
+keycloakx.command or args, or a KC_HOSTNAME in extraEnv, wins over it.
+*/ -}}
+{{- $kc := .Values.keycloakx }}
+{{- if $kc.enabled }}
+{{- $start := printf "%s %s" (toJson ($kc.command | default list)) (toJson ($kc.args | default list)) }}
+{{- if not (or (regexMatch `--hostname[= "]` $start) (regexMatch `KC_HOSTNAME\b` (toString $kc.extraEnv))) }}
+{{- $bases := list }}
+{{- range list .Values.auth.main.issuer .Values.auth.admin.issuer .Values.auth.adminApi.issuer }}
+{{- if . }}{{- $bases = append $bases (regexReplaceAll "/realms/.*$" . "") }}{{- end }}
+{{- end }}
+{{- $bases = uniq $bases }}
+{{- $fix := "or pin it with --hostname=https://<issuer host> and --hostname-backchannel-dynamic=true in keycloakx.command (deploy/charts/proxcloud/README.md, Identity)" }}
+{{- if eq (len $bases) 1 }}
+{{- if not (contains "-keycloak-hostname" (toString $kc.extraEnvFrom)) }}
+{{- fail (printf "the bundled Keycloak has no fixed public address: your keycloakx.extraEnvFrom replaced the chart's. Add its entry <release>-keycloak-hostname, %s" $fix) }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-keycloak-hostname
+  labels:
+    {{- include "proxcloud.labels" . | nindent 4 }}
+    app.kubernetes.io/component: keycloak
+data:
+  KC_HOSTNAME: {{ first $bases | quote }}
+  KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+{{- else if not (and $bases (contains "--hostname-strict=false" $start)) }}
+{{- /* Two issuer hosts on one Keycloak: only the operator can say that the edge sets X-Forwarded-Host itself. */}}
+{{- fail (printf "the bundled Keycloak has no fixed public address: set auth.main.issuer and auth.admin.issuer to its public URL, the same host in each, %s" $fix) }}
+{{- end }}
+{{- end }}
+{{- end }}

@@ -1,9 +1,12 @@
 # ArgoCD AppProject `proxcloud-dbaas` — the guardrail around every proxcloud-created database
 # Application (byte-level mirror of deploy/mgmt-cluster/appproject.yaml). Every customer-database
 # Application proxcloud applies carries `spec.project: proxcloud-dbaas`
-# (internal/cloud/dbaas/application.go), so even a compromised proxcloud credential can only:
+# (internal/cloud/dbaas/application.go), so such an Application can only:
 #   * source charts from OUR pinned OCI registry (never an arbitrary git/helm repo),
 #   * deploy into in-cluster pc-* namespaces (never argocd/kube-system/operator namespaces).
+# It limits the Applications, not the credential: that one may read and write Secrets in every namespace of this
+# cluster (rbac.yaml says why), so guard it like the cluster's own admin. ArgoCD's `default` project is open until
+# the README's step locks it.
 #
 # The project name and the argocd namespace must match the provider config
 # (config.argocd.project / config.argocd.namespace — deploy/seed/external-service-dev.json).

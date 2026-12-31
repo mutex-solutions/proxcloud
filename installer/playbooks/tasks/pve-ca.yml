@@ -5,8 +5,8 @@
   ansible.builtin.shell: |
     set -o pipefail
     cert="$(openssl s_client -connect {{ pc.pve.api_url | urlsplit('netloc') | quote }} </dev/null 2>/dev/null | openssl x509)"
-    if [ "$(openssl x509 -noout -fingerprint -sha256 <<<"$cert" | cut -d= -f2)" != {{ lookup('ansible.builtin.file', pc_gen ~ '/pve-fingerprint') | trim | quote }} ]; then
-      echo 'Proxmox does not present the certificate pinned in generated/pve-fingerprint' >&2
+    if [ "$(openssl x509 -noout -fingerprint -sha256 <<<"$cert" | cut -d= -f2 | tr -d :)" != {{ pc_pve_uri.fingerprint | replace(':', '') | trim | upper | quote }} ]; then
+      echo 'Proxmox does not present the pinned certificate (pve.fingerprint, else generated/pve-fingerprint)' >&2
       exit 1
     fi
     printf '%s\n' "$cert"

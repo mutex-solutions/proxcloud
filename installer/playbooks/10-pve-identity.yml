@@ -6,7 +6,7 @@
   connection: local
   gather_facts: false
   module_defaults:
-    ansible.builtin.uri: {validate_certs: false, headers: "{{ pc_pve_headers | default({}) }}", return_content: true, timeout: 60}
+    pinned_uri: "{{ pc_pve_uri }}"
   vars:
     vm_config: "VM.Config.CDROM VM.Config.CPU VM.Config.Cloudinit VM.Config.Disk VM.Config.HWType VM.Config.Memory VM.Config.Network VM.Config.Options"
     roles:
@@ -160,7 +160,7 @@
 
     - name: Read what exists
       check_mode: false
-      ansible.builtin.uri: {url: "{{ pc_api }}/{{ item }}"}
+      pinned_uri: {url: "{{ pc_api }}/{{ item }}"}
       loop: [access/roles, "access/users?full=1", pools, access/acl, access/groups]
       register: pc_id
 
@@ -172,7 +172,7 @@
 
     - name: Create a role
       when: item.key not in have_roles
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/access/roles"
         method: POST
         body_format: form-urlencoded
@@ -187,7 +187,7 @@
       when:
         - item.key in have_roles
         - (have_roles[item.key] | split(',') | sort) != (item.value | split | sort)
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/access/roles/{{ item.key }}"
         method: PUT
         body_format: form-urlencoded
@@ -198,7 +198,7 @@
 
     - name: Create a pool
       when: item.key not in have_pools
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/pools"
         method: POST
         body_format: form-urlencoded
@@ -209,7 +209,7 @@
 
     - name: Create a user
       when: item.key not in have_users
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/access/users"
         method: POST
         body_format: form-urlencoded
@@ -222,7 +222,7 @@
       when:
         - pc.mode == 'split'
         - mint_group not in (pc_id.results[4].json.data | map(attribute='groupid') | list)
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/access/groups"
         method: POST
         body_format: form-urlencoded
@@ -234,7 +234,7 @@
       when:
         - pc.mode == 'split'
         - mint_group not in (pc_id.results[1].json.data | selectattr('userid', 'eq', item) | map(attribute='groups', default='') | join(',') | split(','))
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/access/users/{{ item }}"
         method: PUT
         body_format: form-urlencoded
@@ -244,7 +244,7 @@
 
     - name: Create a token
       when: item.value.token not in (have_users[item.key] | default([], true) | map(attribute='tokenid') | list)
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/access/users/{{ item.key }}/token/{{ item.value.token }}"
         method: POST
         body_format: form-urlencoded
@@ -268,7 +268,7 @@
       when:
         - pc.mode == 'split'
         - "'gateway' not in (have_users['csi@pve'] | default([], true) | map(attribute='tokenid') | list)"
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/access/users/csi@pve/token/gateway"
         method: POST
         body_format: form-urlencoded
@@ -289,7 +289,7 @@
       when:
         - pc_sandbox_on
         - pc.sandbox.token not in (have_users['capmox@pve'] | default([], true) | map(attribute='tokenid') | list)
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/access/users/capmox@pve/token/{{ pc.sandbox.token }}"
         method: POST
         body_format: form-urlencoded
@@ -324,11 +324,11 @@
     - name: Read the PCI mappings
       when: pc.mode == 'split'
       check_mode: false
-      ansible.builtin.uri: {url: "{{ pc_api }}/cluster/mapping/pci"}
+      pinned_uri: {url: "{{ pc_api }}/cluster/mapping/pci"}
       register: pc_mappings
 
     - name: Grant the missing ACLs
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/access/acl"
         method: PUT
         body_format: form-urlencoded
@@ -342,7 +342,7 @@
       when:
         - pc.customer_iso.storage | length > 0
         - pc.customer_iso.storage not in (pc_storage_rows | map(attribute='storage') | list)
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/storage"
         method: POST
         body_format: form-urlencoded
@@ -372,7 +372,7 @@
         - (item.type == 'user' and item.ugid == 'proxcloud@pve') or (item.type == 'token' and item.ugid == 'proxcloud@pve!platform')
         - item.path is match('/storage/[^/]+$') or item.path is match('/sdn/zones/[^/]+$') or (item.path is match('/sdn/zones/[^/]+/[^/]+$') and not item.path.startswith('/sdn/zones/localnetwork/'))
         - (pc_same | selectattr('roleid', 'eq', 'ProxCloudKubeMint') | map(attribute='propagate') | map('int') | list) != [pc_want | int]
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/access/acl"
         method: PUT
         body_format: form-urlencoded
@@ -391,7 +391,7 @@
         - item.path in mint_old_paths
         - item.roleid == 'ProxCloudKubeMint'
         - item.ugid in ['proxcloud@pve', 'proxcloud@pve!platform']
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/access/acl"
         method: PUT
         body_format: form-urlencoded
@@ -410,7 +410,7 @@
         - "'ProxCloudKubeMint' in have_roles"
         - (have_roles['ProxCloudKubeMint'] | split(',') | sort) != (split_roles.ProxCloudKubeMint | split | sort)
         - mint_others | length == 0
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/access/roles/ProxCloudKubeMint"
         method: PUT
         body_format: form-urlencoded
@@ -438,7 +438,7 @@
     - name: Read what the portal token may do on /access/groups and /pool
       when: pc.mode == 'split'
       check_mode: false
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/access/permissions?{{ {'userid': 'proxcloud@pve!platform', 'path': item} | urlencode }}"
       loop: "{{ mint_old_paths }}"
       register: pc_mint_reach
@@ -466,7 +466,7 @@
         - pc.mode == 'split'
         - (item.path == '/storage' and item.roleid == 'ProxCloudCAPI') or
           (item.path == '/storage/' ~ pc.nas.names.templates and item.roleid == 'PVEDatastoreAdmin' and pc.nas.names.templates != pc.services.iso_storage)
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/access/acl"
         method: PUT
         body_format: form-urlencoded
@@ -480,7 +480,7 @@
     - name: Read what the services cluster token may do on each ISO store
       when: pc.mode == 'split'
       check_mode: false
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/access/permissions?{{ {'userid': pc.services.capi_token_id, 'path': '/storage/' ~ item} | urlencode }}"
       loop: "{{ pc_storage_rows | pc_iso_stores }}"
       register: pc_capi_iso
@@ -501,7 +501,7 @@
     - name: Read what the sandbox cluster token may do on each ISO store
       when: pc_sandbox_on
       check_mode: false
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/access/permissions?{{ {'userid': pc_sandbox_token_id, 'path': '/storage/' ~ item} | urlencode }}"
       loop: "{{ pc_storage_rows | pc_iso_stores }}"
       register: pc_sandbox_iso
@@ -522,7 +522,7 @@
     - name: Read the sandbox pool members
       when: pc_sandbox_on
       check_mode: false
-      ansible.builtin.uri: {url: "{{ pc_api }}/pools/{{ pc.sandbox.pool }}", status_code: [200, 404]}
+      pinned_uri: {url: "{{ pc_api }}/pools/{{ pc.sandbox.pool }}", status_code: [200, 404]}
       register: pc_sandbox_pool
     - name: List the tokens to check and the paths to check them on
       when: pc_sandbox_on
@@ -536,7 +536,7 @@
     - name: Read each token's effective rights on the pool and every worker
       when: pc_sandbox_on
       check_mode: false
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/access/permissions?{{ {'userid': item.0.id, 'path': item.1} | urlencode }}"
       register: pc_sandbox_rights
       loop: "{{ pc_sandbox_checks | product(pc_sandbox_paths) | list }}"
