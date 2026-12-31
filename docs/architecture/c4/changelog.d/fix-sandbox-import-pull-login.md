@@ -1,0 +1,3 @@
+## 2026-12-31: Registry account sync supplies the import worker's pull login
+
+On installer-built sites the sandbox registry's account sync writes each project's read-only account into `sbx-build` as `registry-import-pull-<project>`, next to its build account. The portal no longer reads `sandbox-template-pull` to copy it, a read that no shipped Role grants. The admission policy of the sync's identity allows the new name in `sbx-build` only; its RBAC is unchanged. A project's first import waits on the Secret volume until the sync has written it. Managed sites keep their pod-owned credentials per attempt, and image warming keeps its operator-granted read.

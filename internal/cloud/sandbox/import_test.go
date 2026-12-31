@@ -19,7 +19,6 @@ func importFixture() (Config, *fakeAPI, ImportRequest) {
 	cfg := testConfig()
 	cfg.TemplateRegistry = warmRegistry
 	cfg.Import.SourceRepositories = map[string][]string{"https://source.example.test": {"migration/app"}}
-	f.secrets[NamespaceFor(warmProject)+"/"+TemplatePullSecret] = map[string][]byte{".dockerconfigjson": warmAuthDocument()}
 	f.secrets[PrepullNamespace+"/sandbox-import-worker"] = map[string][]byte{"image": []byte("registry.example.test/library/proxcloud-sandbox-import@" + importDigest)}
 	return cfg, f, ImportRequest{ProjectID: warmProject, TemplateID: importTemplateID, BuildID: "b1", Source: warmRegistry + "/" + warmProject + "/" + importTemplateID + "@" + importDigest, Destination: warmRegistry + "/" + warmProject + "/" + importTemplateID}
 }
@@ -51,6 +50,15 @@ func TestImportDispatchScopeAndCredentialSeparation(t *testing.T) {
 	}
 	if strings.Contains(string(mustJSON(pod)), "push-secret") || strings.Contains(string(mustJSON(pod)), "source-secret") {
 		t.Fatal("managed verification received push or source credentials")
+	}
+	// The account sync writes the pull login; the pod waits for it (a volume that is not optional) and the portal
+	// writes nothing in its place.
+	pull := dig(pod, "spec", "volumes").([]any)[1].(map[string]any)["secret"].(map[string]any)
+	if pull["secretName"] != "registry-import-pull-"+warmProject || pull["optional"] != nil || f.core["secrets/"+BuildNamespace+"/registry-import-pull-"+warmProject] != nil {
+		t.Fatal("import pull login", pull)
+	}
+	if f.namespaces[NamespaceFor(warmProject)] == nil {
+		t.Fatal("no project namespace: the account sync would never write the pull login")
 	}
 	if _, err := s.ImportPodState(context.Background(), "other", req.BuildID); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)

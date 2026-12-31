@@ -7,7 +7,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
 
 	"golang.org/x/crypto/bcrypt"
@@ -38,10 +40,22 @@ func (f *fakeRegistryAPI) GetSecretData(_ context.Context, ns, name string) (map
 	return nil, nil
 }
 
+// The names the shipped admission policy lets the sync write per project in sbx-build.
+var admittedBuildSecret = sync.OnceValue(func() *regexp.Regexp {
+	raw, err := os.ReadFile("../../deploy/sandbox-cluster/registry.yaml")
+	if err != nil {
+		panic(err)
+	}
+	return regexp.MustCompile(regexp.MustCompile(`object\.metadata\.name\.matches\("([^"]+)"\)`).FindStringSubmatch(string(raw))[1])
+})
+
 func (f *fakeRegistryAPI) ApplyCore(_ context.Context, _ string, obj map[string]any) error {
 	meta := obj["metadata"].(map[string]any)
 	if obj["type"] != "kubernetes.io/dockerconfigjson" {
 		return errors.New("wrong type")
+	}
+	if name := meta["name"].(string); meta["namespace"] == "sbx-build" && name != RegistryNodeSecret && !admittedBuildSecret().MatchString(name) {
+		return errors.New("denied by sandbox-registry-users-pull-secrets-only: " + name)
 	}
 	data := obj["data"].(map[string]any)[".dockerconfigjson"].(string)
 	b, _ := base64.StdEncoding.DecodeString(data)
@@ -210,6 +224,10 @@ func TestRegistryUsersPass(t *testing.T) {
 	_ = json.Unmarshal(api.secrets["sb-a1/sandbox-template-pull"], &dc)
 	if dc["auths"]["192.0.2.10"]["password"] != pw || dc["auths"]["192.0.2.10"]["username"] != "pull-a1" {
 		t.Fatalf("project secret %s", api.secrets["sb-a1/sandbox-template-pull"])
+	}
+	// The import worker's copy: the read-only account, never the build account, written blind.
+	if got := api.secrets["sbx-build/registry-import-pull-a1"]; string(got) != string(api.secrets["sb-a1/sandbox-template-pull"]) || api.gets["sbx-build/registry-import-pull-a1"] {
+		t.Fatalf("import pull secret %s (read: %v)", got, api.gets["sbx-build/registry-import-pull-a1"])
 	}
 	if !strings.Contains(string(api.secrets["sandbox-system/sandbox-registry-nodes"]), `"pull-nodes"`) {
 		t.Fatalf("nodes secret %s", api.secrets["sandbox-system/sandbox-registry-nodes"])

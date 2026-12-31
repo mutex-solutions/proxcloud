@@ -27,6 +27,7 @@ type fakeAPI struct {
 	core       map[string]map[string]any // "plural/ns/name"
 	secrets    map[string]map[string][]byte
 	secretErr  error            // GetSecretData fails with this (e.g. RBAC 403)
+	pullRead   bool             // the operator granted the read of sb-<project>/sandbox-template-pull (warming-rbac.yaml)
 	nodes      []map[string]any // nil = no GPU check data (ListNodes returns none)
 	extraPods  []map[string]any
 }
@@ -107,6 +108,10 @@ func (f *fakeAPI) ListPodsAllNamespaces(_ context.Context, _ string) ([]map[stri
 func (f *fakeAPI) GetSecretData(_ context.Context, ns, name string) (map[string][]byte, error) {
 	if f.secretErr != nil {
 		return nil, f.secretErr
+	}
+	// The shipped Roles let the portal read one Secret; every other read is a 403.
+	if ns+"/"+name != PrepullNamespace+"/sandbox-import-worker" && !(f.pullRead && name == TemplatePullSecret) {
+		return nil, fmt.Errorf("secrets %q is forbidden in namespace %q", name, ns)
 	}
 	return f.secrets[ns+"/"+name], nil
 }
