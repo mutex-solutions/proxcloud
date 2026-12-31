@@ -47,7 +47,7 @@ security tracker was not consulted directly.
   `function-fetch`, added after the measurements below), the eleven
   non-GPU sandbox templates, the controlled-base prototype, and the VM export tool image (same CLI, in
   `vm-export-tools.yml`).
-- **Report-only**: the thirteen raw upstream bases (`scan_base_images.py`). One of them,
+- **Report-only**: the raw upstream bases of `scan_base_images.py` (thirteen at the time of this review; the list now also carries the two pinned digests of the standalone site package). One of them,
   `external-python`, is not only a base: it is the exact digest of the default `python` sandbox
   template, which sites run as is (see [Default `python` template](#default-python-template)). None of
   its findings blocks, with or without a fixed version, before or after 2027-03-12.

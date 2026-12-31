@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Fixed PR209 upstream-base registry/blob scans, never image execution/build/push.
 
-Hosted CI only. Owner decision (raw-base-gate-scope): these 13 raw upstream/
-builder/donor bases are REPORT-ONLY. Every one must still be completely scanned
+Hosted CI only. Owner decision (raw-base-gate-scope): these raw upstream/
+builder/donor/site-package images (TARGETS) are REPORT-ONLY. Every one must still be completely scanned
 with a fresh DB and valid evidence; their HIGH/CRITICAL findings and EOL never
-fail this job. Exit 0: all 13 completely scanned (findings, if any, reported);
+fail this job. Exit 0: all completely scanned (findings, if any, reported);
 2: any scan missing, stale, invalid or incomplete. Exit 1 is never returned.
 Per-target status.txt: 0 nothing the final-image gate would block, 1 valid
 evidence with report-only findings/EOL, 2 incomplete.
@@ -23,6 +23,9 @@ import time
 
 # Source-owned allowlist, transcribed from the PR209 remaining-base inventory.
 # Never load refs, target paths or commands from a downloaded/user-supplied JSON.
+# The last two entries are the pinned engine images of the standalone site package (docs/ironic-packaging.md,
+# "Inputs and provenance"): the chart and the Compose file pin them by digest, and the pin must keep naming the
+# same linux/amd64 image. Their digest is the provenance record; nothing copies the image anywhere.
 TARGETS = (
     ("go-builder", "docker.io/library/golang:1.27.5-alpine", "builder", ("deploy/Dockerfile:6", "deploy/sandbox-proxy.Dockerfile:5", "deploy/sandbox-import.Dockerfile:4", "deploy/function-fetch.Dockerfile:2", "deploy/sandbox-runtime.Dockerfile:6,16", "deploy/templates/mcp-gateway/Dockerfile:9")),
     ("web-builder", "docker.io/library/node:24.22.2-alpine", "builder", ("web/Dockerfile:2; APP=client|admin",)),
@@ -37,7 +40,12 @@ TARGETS = (
     ("template-playwright-python", "mcr.microsoft.com/playwright/python@sha256:7d030ac0638b279ecc72493f8b6706fecef80a893679a23b02f912905c4915c0", "upstream runtime", ("deploy/templates/browser/Dockerfile:4",)),
     ("mcp-node-donor", "docker.io/library/node:22-bookworm-slim@sha256:47725aca53d3295ec2d3be8f62726599b3033cc262edc2c7e429909b3ac599fc", "binary/npm donor (not shipped donor OS)", ("deploy/templates/base/Dockerfile node-toolchain; canonical node/npm", "deploy/templates/mcp-gateway/Dockerfile node; /opt/mcp/node/bin/node")),
     ("external-python", "docker.io/library/python:3.12-slim@sha256:05a994d2344eb364cc186910f4fc8786a38215f39f00d0acc25bff33a08f4177", "external runtime (not PR rebuild)", ("deploy/templates/images.yaml:9",)),
+    ("metal3-ironic", "quay.io/metal3-io/ironic@sha256:90ca9694f1eecd085bf7765a23e0fc8f014477cefc7f0b70d8da20d4dd408ca7", "standalone site package engine, pinned upstream build", ("deploy/charts/proxcloud-ironic/templates/_helpers.tpl; deploy/compose/compose.ironic.yaml:5",)),
+    ("package-mariadb", "docker.io/library/mariadb@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8", "standalone site package database", ("deploy/charts/proxcloud-ironic/templates/database.yaml:25; deploy/compose/compose.ironic.yaml:41",)),
 )
+# Trivy 0.76.2 names the OS of this image (CentOS Stream 9) but does not read its RPM packages: only the language
+# packages are scanned, and their list is the evidence. render_security_comment.py has the same entry.
+LANG_ONLY_OS = {"metal3-ironic": "centos-stream"}
 BUDGET = 5100
 INDEX_TYPES = {"application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"}
 IMAGE_TYPES = {"application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"}
@@ -182,7 +190,8 @@ def scan_image(root, target_spec, sha, deadline):
             gated = run_command([
                 sys.executable, str(root / ".github/scripts/check_scan_report.py"),
                 "--db-metadata", str(root / "result/db-metadata.json"),
-                "--expected-image-id", provenance["config_digest"], str(target / "scan.json"),
+                "--expected-image-id", provenance["config_digest"],
+                *(["--lang-only-os", LANG_ONLY_OS[name]] if name in LANG_ONLY_OS else []), str(target / "scan.json"),
             ], deadline, 30, stdout=log, stderr=subprocess.STDOUT)
         # Gate exit 1 (findings/EOL) is still recorded per target, as report-only;
         # gate exit 2 or an unexplained scanner error remains incomplete evidence.

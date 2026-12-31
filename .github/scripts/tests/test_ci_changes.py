@@ -186,6 +186,11 @@ class ClassifyTests(unittest.TestCase):
             self.assertIn(image, run(path)["scan"], path)
             self.assertIn("base_images", run(path)["jobs"], path)
         self.assertIn("base_images", run("deploy/sandbox-proxy.Dockerfile")["jobs"])
+        # The standalone site package pins two images by digest: a change of them must scan the pins
+        # (docs/ironic-packaging.md, "Inputs and provenance").
+        for path in ("deploy/charts/proxcloud-ironic/templates/_helpers.tpl",
+                     "deploy/compose/compose.ironic.yaml"):
+            self.assertIn("base_images", run(path)["jobs"], path)
 
     def test_the_sign_in_drill_follows_keycloak_and_the_sign_in_code(self):
         # A change of the Keycloak pin runs the drill (a Keycloak release can change what its first-login flow does), and

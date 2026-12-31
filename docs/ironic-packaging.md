@@ -40,7 +40,13 @@ combined API or media listeners.
 - The [official Docker Hub MariaDB 11.8 index](https://hub.docker.com/v2/repositories/library/mariadb/tags/11.8)
   returned `docker.io/library/mariadb@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8` (registry tag `11.8.10`).
   These are provenance checks of the registry references, not image signature verification,
-  scans, publication, mirroring or runtime qualification.
+  runtime qualification, publication or mirroring. The CI security scan (`security-scan.yml`, job
+  `base-images`) scans both pinned digests with Trivy on every pull request that touches them and
+  in the daily run, and reports a pin that stops naming a linux/amd64 image and the high and
+  critical findings. **The OS (RPM) packages of the engine image are not scanned**: it is built on
+  CentOS Stream 9, which Trivy names but does not read, so its result covers only the Python
+  packages. The MariaDB image is scanned with its OS packages. The scan never rebuilds, copies or
+  republishes an image.
 - Stage operator-verified and mirrored [upstream IPA files](https://tarballs.opendev.org/openstack/ironic-python-agent/dib/files/)
   as `ipa/ironic-python-agent.kernel` and `ipa/ironic-python-agent.initramfs` on the read-only source
   artifact volume. The package has no default IPA URL or hash; the conductor refuses to start

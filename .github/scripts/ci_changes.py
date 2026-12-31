@@ -96,7 +96,9 @@ RULES = (
     ("templates", TEMPLATES + r"|cmd/mcp-gateway/|go\.(mod|sum)$", ("template_images",)),
     ("templates", TEMPLATES, ("controlled-base-prototype",)),
     # The upstream bases are the FROM lines of these files, and images.yaml names the external Python image.
-    ("bases", r"deploy/templates/|deploy/[^/]*Dockerfile[^/]*$|web/Dockerfile[^/]*$", ("base_images",)),
+    # The standalone site package pins two images by digest (docs/ironic-packaging.md): a change of the pin, the
+    # chart or the Compose file must scan them too.
+    ("bases", r"deploy/templates/|deploy/[^/]*Dockerfile[^/]*$|web/Dockerfile[^/]*$|deploy/charts/proxcloud-ironic/|deploy/compose/compose\.ironic\.yaml$", ("base_images",)),
     # The sign-in drill (test/sso-drill, job sso-drill of test.yml): the Keycloak and realm job pins (Compose, chart,
     # installer, the theme test), the realm files and the realm job's settings, the API's sign-in code and the drill.
     # test_keycloak_pins_run_the_sign_in_drill fails when a file that pins Keycloak is not here.

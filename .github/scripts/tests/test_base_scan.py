@@ -31,14 +31,26 @@ def entry(os="linux", arch="amd64", variant="", digest=CHILD):
 
 
 class BaseTests(unittest.TestCase):
-    def test_fixed_thirteen_source_refs_and_scope_exclusions(self):
-        self.assertEqual(len(SCAN.TARGETS), 13)
-        self.assertEqual(len({x[0] for x in SCAN.TARGETS}), 13)
-        self.assertEqual(len({x[1] for x in SCAN.TARGETS}), 13)
+    def test_fixed_source_refs_and_scope_exclusions(self):
+        self.assertEqual(len(SCAN.TARGETS), 15)
+        self.assertEqual(len({x[0] for x in SCAN.TARGETS}), 15)
+        self.assertEqual(len({x[1] for x in SCAN.TARGETS}), 15)
         refs = dict((x[0], x[1]) for x in SCAN.TARGETS)
         self.assertEqual(refs["go-builder"], "docker.io/library/golang:1.27.5-alpine")
         self.assertEqual(refs["external-python"], "docker.io/library/python:3.12-slim@sha256:05a994d2344eb364cc186910f4fc8786a38215f39f00d0acc25bff33a08f4177")
-        self.assertEqual(sum("@sha256:" in x for x in refs.values()), 7)
+        self.assertEqual(refs["metal3-ironic"], "quay.io/metal3-io/ironic@sha256:90ca9694f1eecd085bf7765a23e0fc8f014477cefc7f0b70d8da20d4dd408ca7")
+        self.assertEqual(refs["package-mariadb"], "docker.io/library/mariadb@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8")
+        # The standalone site package pins these two images by digest; the scanner must name exactly what the
+        # chart and the Compose file pin (docs/ironic-packaging.md, "Inputs and provenance").
+        root = SCRIPT.parents[2]
+        helpers = (root / "deploy/charts/proxcloud-ironic/templates/_helpers.tpl").read_text(encoding="utf-8")
+        compose = (root / "deploy/compose/compose.ironic.yaml").read_text(encoding="utf-8")
+        self.assertIn("quay.io/metal3-io/ironic@" + refs["metal3-ironic"].split("@")[1], helpers)
+        self.assertIn("quay.io/metal3-io/ironic@" + refs["metal3-ironic"].split("@")[1], compose)
+        database = (root / "deploy/charts/proxcloud-ironic/templates/database.yaml").read_text(encoding="utf-8")
+        self.assertIn(refs["package-mariadb"], database)
+        self.assertIn(refs["package-mariadb"], compose)
+        self.assertEqual(sum("@sha256:" in x for x in refs.values()), 9)
         for name, ref, role, scopes in SCAN.TARGETS:
             self.assertNotIn("gpu", name)
             self.assertNotIn("pytorch", ref)
@@ -102,9 +114,9 @@ class BaseTests(unittest.TestCase):
     SUMMARY = ("Blocking HIGH/CRITICAL: 1; tracked without fix (non-blocking until 2027-03-12): 0; "
                "image OS EOL: False\n")
 
-    def scan_fixture(self, scan_rc=0, gate_rc=0, timeout=False, gate_output=SUMMARY):
+    def scan_fixture(self, scan_rc=0, gate_rc=0, timeout=False, gate_output=SUMMARY, spec=SCAN.TARGETS[0]):
         calls = []
-        resolved = {"ref": SCAN.TARGETS[0][1], "config_digest": CONFIG,
+        resolved = {"ref": spec[1], "config_digest": CONFIG,
                     "immutable_ref": "docker.io/library/golang@" + CHILD}
         def fake_run(argv, deadline, limit, **kwargs):
             calls.append((argv, limit))
@@ -117,8 +129,8 @@ class BaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             with patch.object(SCAN, "resolve_image", return_value=resolved), patch.object(SCAN, "run_command", side_effect=fake_run):
-                status = SCAN.scan_image(root, SCAN.TARGETS[0], SHA, 999999999)
-            target = root / "result/bases/go-builder"
+                status = SCAN.scan_image(root, spec, SHA, 999999999)
+            target = root / "result/bases" / spec[0]
             self.assertEqual((target / "status.txt").read_text().strip(), str(status))
             self.assertEqual(json.loads((target / "source.json").read_text())["source_sha"], SHA)
             self.assertTrue((target / "gate.txt").exists())
@@ -139,6 +151,14 @@ class BaseTests(unittest.TestCase):
                 self.assertIn(CONFIG, calls[1][0])
         self.assertEqual(self.scan_fixture(timeout=True)[0], 2)
 
+    def test_only_the_ironic_engine_may_pass_without_os_packages(self):
+        for spec in SCAN.TARGETS:
+            gate = self.scan_fixture(spec=spec)[1][1][0]
+            if spec[0] == "metal3-ironic":
+                self.assertEqual(gate[gate.index("--lang-only-os") + 1], "centos-stream")
+            else:
+                self.assertNotIn("--lang-only-os", gate)
+
     def test_gate_exit_without_completed_summary_is_incomplete_not_report_only(self):
         # A crashed gate (e.g. traceback, exit 1) must never become a report-only success.
         for gate_rc in (0, 1):
@@ -147,7 +167,7 @@ class BaseTests(unittest.TestCase):
                 with self.subTest(gate_rc=gate_rc, output=output[:30]):
                     self.assertEqual(self.scan_fixture(0, gate_rc, gate_output=output)[0], 2)
         crashed, _ = self.scan_fixture(0, 1, gate_output="Traceback\n")
-        final, _ = self.run_main([0] * 12 + [crashed])
+        final, _ = self.run_main([0] * (len(SCAN.TARGETS) - 1) + [crashed])
         self.assertEqual(final, 2)
 
     def test_source_allowlist_cannot_be_overridden(self):
@@ -157,20 +177,21 @@ class BaseTests(unittest.TestCase):
     def run_main(self, side_effect):
         with tempfile.TemporaryDirectory() as directory, patch.object(SCAN.Path, "cwd", return_value=Path(directory)), patch.dict(SCAN.os.environ, SOURCE_SHA=SHA), patch.object(SCAN, "scan_image", side_effect=side_effect) as scan:
             final = SCAN.main()
-            self.assertEqual(scan.call_count, 13)
+            self.assertEqual(scan.call_count, len(SCAN.TARGETS))
             summary = json.loads((Path(directory) / "result/base-status.json").read_text())
         self.assertEqual(summary["status"], final)
         return final, summary
 
-    def test_main_collects_all_thirteen_even_after_failures(self):
-        final, summary = self.run_main([2, 1] + [0] * 11)
+    def test_main_collects_every_target_even_after_failures(self):
+        final, summary = self.run_main([2, 1] + [0] * (len(SCAN.TARGETS) - 2))
         self.assertEqual(final, 2)
-        self.assertEqual(len(summary["targets"]), 13)
+        self.assertEqual(len(summary["targets"]), len(SCAN.TARGETS))
         self.assertEqual(summary["missing"], [])
         self.assertEqual(summary["report_only_findings"], ["web-builder"])
 
     def test_report_only_findings_and_eol_exit_zero(self):
-        for statuses in ([1] * 13, [1] + [0] * 12, [0] * 13):
+        total = len(SCAN.TARGETS)
+        for statuses in ([1] * total, [1] + [0] * (total - 1), [0] * total):
             with self.subTest(statuses=statuses):
                 final, summary = self.run_main(statuses)
                 self.assertEqual(final, 0)
@@ -179,20 +200,21 @@ class BaseTests(unittest.TestCase):
                 self.assertIn("report-only", summary["policy"])
 
     def test_incomplete_or_missing_base_scan_still_fails(self):
-        final, summary = self.run_main([1] * 12 + [2])
+        total = len(SCAN.TARGETS)
+        final, summary = self.run_main([1] * (total - 1) + [2])
         self.assertEqual(final, 2)
-        final, summary = self.run_main([1] * 12 + [OSError("disk full")])
+        final, summary = self.run_main([1] * (total - 1) + [OSError("disk full")])
         self.assertEqual(final, 2)
-        self.assertEqual(summary["missing"], ["external-python"])
-        self.assertEqual(summary["errors"][0]["targetid"], "external-python")
+        self.assertEqual(summary["missing"], ["package-mariadb"])
+        self.assertEqual(summary["errors"][0]["targetid"], "package-mariadb")
 
     def test_gate_findings_recorded_per_target_but_job_report_only(self):
         # Gate exit 1 (findings/EOL) keeps per-target status/evidence; main exits 0.
         status, _ = self.scan_fixture(scan_rc=1, gate_rc=1)
         self.assertEqual(status, 1)
-        final, summary = self.run_main([status] * 13)
+        final, summary = self.run_main([status] * len(SCAN.TARGETS))
         self.assertEqual(final, 0)
-        self.assertEqual(len(summary["report_only_findings"]), 13)
+        self.assertEqual(len(summary["report_only_findings"]), len(SCAN.TARGETS))
 
     def test_wall_budget_and_source_sha_fail_closed(self):
         with patch.object(SCAN.time, "monotonic", return_value=100), patch.object(SCAN.subprocess, "run") as run:

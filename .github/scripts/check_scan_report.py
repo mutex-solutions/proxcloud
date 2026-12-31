@@ -93,11 +93,13 @@ def validate_db(metadata, now=None):
     return metadata
 
 
-def validate_report(report, expected_image_id=None, now=None, os_required=True):
+def validate_report(report, expected_image_id=None, now=None, os_required=True, lang_only_os=None):
     """Validate evidence before deciding severity; return a classified GateResult.
 
     os_required=False (bom_upstream.py, third-party images) also takes an image built from nothing, which has no OS:
-    the program's own package list must then be there as the evidence that the scanner read it."""
+    the program's own package list must then be there as the evidence that the scanner read it.
+    lang_only_os names one OS family that Trivy identifies but whose OS packages it does not read: a report of exactly
+    that family without an OS-package result needs a language package list instead. Its OS packages are NOT scanned."""
     today = utc_today(now)
     report = _object(report, "report")
     if type(report.get("SchemaVersion")) is not int or report["SchemaVersion"] != 2:
@@ -135,9 +137,10 @@ def validate_report(report, expected_image_id=None, now=None, os_required=True):
     if expected_image_id is not None:
         # OS identity alone is not evidence that the package scanner ran.
         os_results = [r for r in results if isinstance(r, dict) and r.get("Class") == "os-pkgs"]
-        if bare:
+        lang_only = not os_results and lang_only_os is not None and os_info.get("Family") == lang_only_os
+        if bare or lang_only:
             if not any(isinstance(r, dict) and r.get("Class") == "lang-pkgs" and r.get("Packages") for r in results):
-                raise InvalidReport("neither an image OS nor a package list")
+                raise InvalidReport("neither an OS-package result nor a package list")
         elif not os_results or not any(r.get("Type") == metadata["OS"]["Family"] for r in os_results):
             raise InvalidReport("missing OS-package result for the identified image OS")
     review_due = today >= UNFIXED_REVIEW_BY
@@ -186,6 +189,8 @@ def main(argv=None, now=None):
     parser.add_argument("report", nargs="?", help="Trivy JSON report; omit for DB-only check")
     parser.add_argument("--db-metadata", required=True)
     parser.add_argument("--expected-image-id")
+    parser.add_argument("--lang-only-os", metavar="FAMILY",
+                        help="accept language packages as evidence for this OS family, whose OS packages Trivy cannot read")
     args = parser.parse_args(argv)
     try:
         now = _now(now)
@@ -195,7 +200,7 @@ def main(argv=None, now=None):
                 raise InvalidReport("--expected-image-id requires a report")
             print("Database publication and download timestamps are fresh.")
             return 0
-        gate = validate_report(load_json(args.report), args.expected_image_id, now)
+        gate = validate_report(load_json(args.report), args.expected_image_id, now, lang_only_os=args.lang_only_os)
         for finding in (*gate.blocking, *gate.tracked):
             # JSON escaping keeps arbitrary package/target strings from becoming
             # workflow commands or injecting additional log lines.

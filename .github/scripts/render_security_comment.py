@@ -20,7 +20,9 @@ from check_scan_report import UNFIXED_REVIEW_BY, utc_today, validate_db, validat
 
 PRODUCTS = ("filesystem", "api", "web-client", "web-admin", "sandbox-proxy", "sandbox-runtime", "sandbox-import", "function-fetch", "controlled-base-prototype")
 TEMPLATES = ("base", "mcp-gateway", "code-interpreter", "node", "browser", "desktop", "codex", "opencode", "claude", "amp", "gemini")
-BASES = ("go-builder", "web-builder", "web-runtime", "alpine-runtime-donor", "proxy-distroless", "import-distroless", "template-e2b-base", "template-cpu-python", "template-node", "template-desktop-ubuntu", "template-playwright-python", "mcp-node-donor", "external-python")
+BASES = ("go-builder", "web-builder", "web-runtime", "alpine-runtime-donor", "proxy-distroless", "import-distroless", "template-e2b-base", "template-cpu-python", "template-node", "template-desktop-ubuntu", "template-playwright-python", "mcp-node-donor", "external-python", "metal3-ironic", "package-mariadb")
+# Same as in scan_base_images.py: Trivy does not read the OS packages of these images.
+LANG_ONLY_OS = {"metal3-ironic": "centos-stream"}
 STATES = ("success", "failure", "cancelled", "skipped")
 LIMIT = 55000
 # Display order: what blocks the required gate first. Raw bases are report-only.
@@ -137,8 +139,9 @@ def render(reports_dir, source_sha, run_url, scan_result, template_result, gate_
             if image_id is not None and not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
                 raise ValueError("invalid image ID")
             report = evidence.document(base + nested + "scan.json")
-            gate = validate_report(report, image_id, now)
             raw_base = target.startswith("base/")
+            lang_only_os = LANG_ONLY_OS.get(target.removeprefix("base/")) if raw_base else None
+            gate = validate_report(report, image_id, now, lang_only_os=lang_only_os)
             local = {}
             for finding in (*gate.blocking, *gate.tracked):
                 # Raw bases are report-only: their findings never block the gate.
@@ -163,6 +166,8 @@ def render(reports_dir, source_sha, run_url, scan_result, template_result, gate_
                 state = "⚪ Scanned; gate separate"
             if gate.eol:
                 state += "; OS EOL (report-only)" if raw_base else "; OS EOL"
+            if lang_only_os:
+                state += "; OS packages NOT scanned"
             rows.append(f"| {target} | {critical} | {high} | {fixed} / {len(local) - fixed} | {state} |")
         except FileNotFoundError:
             if artifact in not_run:
@@ -189,7 +194,7 @@ def render(reports_dir, source_sha, run_url, scan_result, template_result, gate_
              f"Source: [`{source_sha[:12]}`]({repo_url}/commit/{source_sha}) · [Workflow run & full JSON reports]({run_url})",
              f"Jobs: scan **{scan_result}** · templates **{template_result}** · upstream bases **{base_result}** · required gate **{gate_result}**", "",
              "**Policy (owner-approved):** final shipped targets (lockfiles, product images, controlled prototype, template outputs) block on any HIGH/CRITICAL with a fixed version and on an EOL OS. "
-             + unfixed + " The thirteen raw upstream/builder/donor bases are report-only: their findings and EOL never block, but a missing, stale or incomplete base scan does. "
+             + unfixed + f" The {len(BASES)} raw upstream/builder/donor/site-package bases are report-only: their findings and EOL never block, but a missing, stale or incomplete base scan does. "
              + "There is no exception for any finding: no ignore, allowlist, VEX or severity change. Missing/invalid reports, stale DB and scanner failures block the required gate.",
              "Counts are deduplicated package findings (advisory + package + installed version per target), not unique CVEs or repeated binary occurrences. The same dependency inherited by multiple targets is counted in each target. Critical/High and fix counts include tracked and report-only findings. Totals cover only valid evidence below; N/A never means zero.", "",
              "| Source / target | 🔴 Critical | 🟠 High | Fix available / no fix | Evidence status |", "|---|---:|---:|---:|---|", *rows, "",
@@ -208,7 +213,7 @@ def render(reports_dir, source_sha, run_url, scan_result, template_result, gate_
     if shown > 80:
         lines += ["", "</details>"]
     lines += ["", f"Showing {shown}/{len(ordered)} package findings; {len(ordered) - shown} omitted. Full JSON reports remain available from the workflow run.", "",
-              "Coverage: source lockfiles + seven product final images + one NONDEFAULT controlled-base prototype + eleven non-GPU template outputs + thirteen upstream/builder/donor/external-Python registry targets. The controlled prototype is evaluation only and does not change the selected SDK base. Raw base findings are not automatically shipped-final vulnerabilities; keep their role/target separate. GPU/CUDA image remains deferred, and this is not an all-clear for the whole supply chain."]
+              f"Coverage: source lockfiles + seven product final images + one NONDEFAULT controlled-base prototype + eleven non-GPU template outputs + {len(BASES)} upstream/builder/donor/external-Python/site-package registry targets. The controlled prototype is evaluation only and does not change the selected SDK base. Raw base findings are not automatically shipped-final vulnerabilities; keep their role/target separate. GPU/CUDA image remains deferred, and this is not an all-clear for the whole supply chain."]
     return "\n".join(lines) + "\n"
 
 

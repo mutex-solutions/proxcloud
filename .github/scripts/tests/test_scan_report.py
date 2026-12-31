@@ -206,6 +206,27 @@ class ReportTests(unittest.TestCase):
         with self.assertRaises(GATE.InvalidReport):
             GATE.validate_report(data, IMAGE_ID, NOW, os_required=False)
 
+    def test_an_os_without_package_support_needs_its_family_named_and_a_package_list(self):
+        # Shape of the real Trivy 0.76.2 report of the Metal3 Ironic image: the OS is named, only python-pkg is read.
+        data = report(True)
+        data["Metadata"]["OS"] = {"Family": "centos-stream", "Name": "9"}
+        data["Results"] = [{"Target": "Python", "Class": "lang-pkgs", "Type": "python-pkg",
+                            "Packages": [{"Name": "ironic"}], "Vulnerabilities": [finding()]}]
+        gate = GATE.validate_report(data, IMAGE_ID, NOW, lang_only_os="centos-stream")
+        self.assertEqual(len(gate.blocking), 1)
+        for family in (None, "debian"):  # strict by default, and for any other family
+            with self.subTest(family=family), self.assertRaises(GATE.InvalidReport):
+                GATE.validate_report(data, IMAGE_ID, NOW, lang_only_os=family)
+        with tempfile.TemporaryDirectory() as temp, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            db, scan = write(Path(temp), data)
+            args = ["--db-metadata", str(db), "--expected-image-id", IMAGE_ID, str(scan)]
+            self.assertEqual(GATE.main(args, now=NOW), 2)
+            self.assertEqual(GATE.main(["--lang-only-os", "centos-stream", *args], now=NOW), 1)
+        for results in ([], [{"Target": "Python", "Class": "lang-pkgs", "Type": "python-pkg", "Packages": []}],
+                        [{"Target": "other OS", "Class": "os-pkgs", "Type": "alpine"}, data["Results"][0]]):
+            with self.subTest(results=results), self.assertRaises(GATE.InvalidReport):
+                GATE.validate_report(dict(data, Results=results), IMAGE_ID, NOW, lang_only_os="centos-stream")
+
 
 class NoExceptionTests(unittest.TestCase):
     def test_every_finding_is_blocking_or_tracked(self):

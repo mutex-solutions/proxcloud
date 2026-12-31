@@ -59,18 +59,33 @@ class CommentTests(unittest.TestCase):
         self.assertIn("| api | 0 | 0", body)  # a report that exists is shown, whatever the list says
         self.assertIn("| filesystem | N/A | N/A | N/A | ⚠️ Missing / incomplete |", body)  # not listed: still missing
         self.assertIn("| base/go-builder | N/A | N/A | N/A | ⚠️ Missing", body)
-        self.assertIn("Coverage: 1/33 targets · 12 not scanned in this run", body)
+        total = len(R.PRODUCTS) + len(R.TEMPLATES) + len(R.BASES)
+        # 12 not scanned = web-client (the only product in not_run without a report) + the eleven templates.
+        self.assertIn(f"Coverage: 1/{total} targets · 12 not scanned in this run", body)
         self.assertNotIn("not scanned in this run", self.render())
 
     def test_all_outputs_and_nested_template_paths(self):
         for name in (*R.PRODUCTS, *("template/" + n for n in R.TEMPLATES), *("base/" + n for n in R.BASES)):
             self.fixture(name)
         body = self.render()
-        self.assertIn("Coverage: 33/33", body)
+        self.assertIn(f"Coverage: {len(R.PRODUCTS) + len(R.TEMPLATES) + len(R.BASES)}/"
+                    f"{len(R.PRODUCTS) + len(R.TEMPLATES) + len(R.BASES)}", body)
         self.assertIn("| function-fetch | 0 | 0", body)
         self.assertIn("| template/gemini | 0 | 0", body)
         self.assertIn("| base/external-python | 0 | 0", body)
+        self.assertIn("| base/metal3-ironic | 0 | 0", body)
+        self.assertIn("| base/package-mariadb | 0 | 0", body)
         self.assertNotIn("all-clear for the whole supply chain.\n0", body)
+
+    def test_the_ironic_engine_row_says_its_os_packages_are_not_scanned(self):
+        for name in ("base/metal3-ironic", "base/go-builder"):
+            folder, data = self.fixture(name)
+            data["Metadata"]["OS"] = {"Family": "centos-stream", "Name": "9"}
+            data["Results"] = [{"Target": "Python", "Class": "lang-pkgs", "Type": "python-pkg", "Packages": [{"Name": "ironic"}]}]
+            (folder / "scan.json").write_text(json.dumps(data))
+        body = self.render()
+        self.assertIn("| base/metal3-ironic | 0 | 0 | 0 / 0 | ⚪ Scanned; gate separate; OS packages NOT scanned |", body)
+        self.assertIn("| base/go-builder | N/A | N/A | N/A | ⚠️ INVALID evidence |", body)
 
     def test_dedup_and_critical_first_deterministic(self):
         high, critical = self.vuln(), self.vuln("CVE-2026-1002", "CRITICAL")
@@ -129,7 +144,7 @@ class CommentTests(unittest.TestCase):
         body = self.render()
         self.assertNotIn("including unfixed findings", body)
         for text in ("block on any HIGH/CRITICAL with a fixed version", "tracked", "until 2027-03-12 (UTC)",
-                     "raw upstream/builder/donor bases are report-only", "missing, stale or incomplete base scan does",
+                     "raw upstream/builder/donor/site-package bases are report-only", "missing, stale or incomplete base scan does",
                      "There is no exception for any finding", "Missing/invalid reports, stale DB and scanner failures block"):
             self.assertIn(text, body)
         # Until 2027-03-11 unfixed findings are still tracked.
