@@ -1094,8 +1094,7 @@ func pveAuthAuditEvent(r *http.Request, req pveAuthReq, es *externalservice.Exte
 	if len(changes) == 0 {
 		return audit.AuditEvent{}, false
 	}
-	actor := adminActor(r)
-	ev := audit.AdminEvent(actor, actor)
+	ev := operatorEvent(httpx.RC(r.Context()))
 	ev.EventContext = audit.ContextPlatform
 	ev.Action = ActionConnectionTest
 	ev.ResourceType = "EXTERNAL_SERVICE"

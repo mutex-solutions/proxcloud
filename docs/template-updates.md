@@ -1420,13 +1420,13 @@ hand-over = first install: nothing to read.
 
 | Action | Permission | Built-in roles |
 |---|---|---|
-| See the page, discovery, placement, history, template states, blocklist, the publish-on-all-nodes report | `admin:service:read` | SUPER_ADMIN, ADMIN, SUPPORT |
+| See the page, discovery, placement, history, template states, blocklist, the publish-on-all-nodes report | `admin:service:read` | SUPER_ADMIN, ADMIN, SUPPORT, VIEWER |
 | Start a VM import, run a smoke test, publish, publish on all nodes, withdraw, delete a withdrawn template | `admin:service:manage` | SUPER_ADMIN, ADMIN |
-| See the images with the NVIDIA driver and their jobs | `admin:service:read` | SUPER_ADMIN, ADMIN, SUPPORT |
+| See the images with the NVIDIA driver and their jobs | `admin:service:read` | SUPER_ADMIN, ADMIN, SUPPORT, VIEWER |
 | Add the NVIDIA driver to an image (with the licence and the GeForce switch), delete such an image | `admin:service:manage` | SUPER_ADMIN, ADMIN |
 | Approve / reject / reset a catalog entry, reset the catalog serial (§2a) | `admin:service:manage` | SUPER_ADMIN, ADMIN |
 | Start a sandbox mirror or rollback, delete a sandbox pin | `admin:service:manage` | SUPER_ADMIN, ADMIN |
-| Sandbox state, pin list (installer stage 55) | `admin:service:read` | SUPER_ADMIN, ADMIN, SUPPORT |
+| Sandbox state, pin list (installer stage 55) | `admin:service:read` | SUPER_ADMIN, ADMIN, SUPPORT, VIEWER |
 | Save the GitHub integration | `admin:integration:manage` | SUPER_ADMIN, ADMIN |
 
 Proxmox rights of the portal token for the smoke test, on `/pool/pc-templates` (already in

@@ -25,7 +25,10 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { apiFetch } from "@/lib/api"
+import { useAdminMe } from "@/lib/auth"
 import { useAdminList } from "@/lib/hooks"
+import { hasPermission } from "@/lib/permissions"
+import { OperatorsTab } from "./OperatorsTab"
 
 type AdminRole = {
   id: string
@@ -45,7 +48,7 @@ const ROLES_PATH = "/admin/admin-roles"
 //   PUT    /admin/admin-roles/{id}    { description, permissions[] }        name is immutable — not accepted
 //   DELETE /admin/admin-roles/{id}    refused while any admin user still holds the role
 const NAME_RE = /^[A-Z][A-Z0-9_]*$/
-const BUILT_IN = new Set(["SUPER_ADMIN", "ADMIN", "SUPPORT", "BILLING_ADMIN", "VIEWER"])
+const BUILT_IN = new Set(["SUPER_ADMIN", "ADMIN", "SUPPORT", "BILLING_ADMIN", "VIEWER", "REVOKED"])
 
 // area = the segment between admin: and the trailing :action (admin:billing_config:update → billing_config).
 function areaOf(key: string) {
@@ -155,6 +158,8 @@ function PermissionPicker({
 
 export default function RolesPage() {
   const qc = useQueryClient()
+  const { data: me } = useAdminMe()
+  const canManage = hasPermission(me?.permissions, "admin:role:manage")
   const rolesQ = useAdminList<AdminRole>(ROLES_PATH)
   const permsQ = useAdminList<PermissionMeta>("/admin/admin-permissions/available-permissions")
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
@@ -226,9 +231,9 @@ export default function RolesPage() {
   return (
     <>
       <PageHeader
-        title="Admin roles"
+        title="Admin permissions"
         eyebrow="System"
-        description="Built-in operator roles plus custom roles you define, and the permission catalog."
+        description="Who may do what in this console: the operators and their roles, custom roles you define, and the permission catalog."
         actions={
           <>
             <Button
@@ -240,17 +245,24 @@ export default function RolesPage() {
             >
               <RefreshCw className={rolesQ.isFetching ? "size-4 animate-spin" : "size-4"} />
             </Button>
-            <Button size="sm" onClick={openCreate} disabled={permsQ.isLoading}>
-              <Plus className="size-4" /> Create role
-            </Button>
+            {canManage ? (
+              <Button size="sm" onClick={openCreate} disabled={permsQ.isLoading}>
+                <Plus className="size-4" /> Create role
+              </Button>
+            ) : null}
           </>
         }
       />
-      <Tabs defaultValue="roles">
+      <Tabs defaultValue="operators">
         <TabsList>
+          <TabsTrigger value="operators">Operators</TabsTrigger>
           <TabsTrigger value="roles">Roles</TabsTrigger>
           <TabsTrigger value="permissions">Permission catalog</TabsTrigger>
         </TabsList>
+
+        <TabsContent value="operators" className="mt-4">
+          <OperatorsTab roles={roles} />
+        </TabsContent>
 
         <TabsContent value="roles" className="mt-4">
           {rolesQ.isLoading ? (
@@ -264,9 +276,11 @@ export default function RolesPage() {
               icon={ShieldCheck}
               title="No admin roles"
               action={
-                <Button onClick={openCreate}>
-                  <Plus className="size-4" /> Create role
-                </Button>
+                canManage ? (
+                  <Button onClick={openCreate}>
+                    <Plus className="size-4" /> Create role
+                  </Button>
+                ) : undefined
               }
             />
           ) : (
@@ -295,7 +309,7 @@ export default function RolesPage() {
                           </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
-                          {!role.builtIn && (
+                          {!role.builtIn && canManage && (
                             <>
                               <Button
                                 variant="ghost"
@@ -413,7 +427,7 @@ export default function RolesPage() {
           <DialogHeader>
             <DialogTitle>Delete role</DialogTitle>
             <DialogDescription>
-              Delete "{toDelete?.name}"? A role still assigned to any admin user will refuse to delete.
+              Delete "{toDelete?.name}"? A role that an operator still holds cannot be deleted.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

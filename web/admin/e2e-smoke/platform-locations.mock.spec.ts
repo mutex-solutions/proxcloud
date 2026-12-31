@@ -9,7 +9,7 @@ const button = (page: Page, name: string) => page.getByRole("button", { name, ex
 
 async function open(page: Page, preset: string, url = "/platform") {
   await page.goto(`/system/roles?mock-platform=${preset}`)
-  await page.getByRole("heading", { name: "Admin roles", exact: true }).waitFor()
+  await page.getByRole("heading", { name: "Admin permissions", exact: true }).waitFor()
   await recordCalls(page)
   await navigate(page, url)
 }
@@ -71,7 +71,7 @@ test("choose a location before reading its platform, keep the choice on reload",
 
 test("a split installer owns its location; an ingress alone leaves creation available", async ({ page }) => {
   await page.goto("/system/roles")
-  await page.getByRole("heading", { name: "Admin roles" }).waitFor()
+  await page.getByRole("heading", { name: "Admin permissions" }).waitFor()
   await recordCalls(page, {
     [`GET ${installations}`]: [],
     "GET /admin/service": [
@@ -100,7 +100,7 @@ test("a split installer owns its location; an ingress alone leaves creation avai
 
 test("an older split installer is identified by its linked provider without network data", async ({ page }) => {
   await page.goto("/system/roles")
-  await page.getByRole("heading", { name: "Admin roles" }).waitFor()
+  await page.getByRole("heading", { name: "Admin permissions" }).waitFor()
   await recordCalls(page, {
     [`GET ${installations}`]: [],
     "GET /admin/service": [
@@ -175,7 +175,7 @@ for (const [list, path] of [["provider", "/admin/service"], ["installation", ins
 
 test("an unavailable provider list still opens the only saved installation, never a different location", async ({ page }) => {
   await page.goto("/system/roles?mock-platform=draft")
-  await page.getByRole("heading", { name: "Admin roles" }).waitFor()
+  await page.getByRole("heading", { name: "Admin permissions" }).waitFor()
   await recordCalls(page, { "GET /admin/service": { apiError: { status: 503, message: "Provider list unavailable" } } })
   await navigate(page, "/platform")
   await expect(page.getByRole("alert").filter({ hasText: "Provider list unavailable" })).toBeVisible()
@@ -322,7 +322,7 @@ test("correct a location conflict, create a draft and manage only the second ins
 for (const action of ["upgrade", "remove"]) {
   test(`${action} targets the chosen installation, not the first row`, async ({ page }) => {
     await page.goto("/system/roles?mock-platform=locations")
-    await page.getByRole("heading", { name: "Admin roles" }).waitFor()
+    await page.getByRole("heading", { name: "Admin permissions" }).waitFor()
     await page.evaluate(async (id) => {
       const { mockPlatform, mockSpec } = await import(/* @vite-ignore */ "/src/mocks/handlers/platform.ts" as string)
       mockPlatform.installations.unshift({ id: "pi-00000002", name: "east", serviceId: id, spec: mockSpec, status: { phase: "draft" }, rev: 1 })

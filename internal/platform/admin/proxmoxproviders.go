@@ -445,13 +445,7 @@ func (h *Handler) logAnswer(ctx context.Context, doc pgdoc.M, answer string, abo
 	if h.audit == nil {
 		return nil
 	}
-	actor := ""
-	if rc := httpx.RC(ctx); rc != nil {
-		if actor = rc.Sub; actor == "" {
-			actor = rc.SigV4KeyID
-		}
-	}
-	ev := audit.AdminEvent(actor, actor)
+	ev := operatorEvent(httpx.RC(ctx))
 	ev.EventContext, ev.Action, ev.Outcome = audit.ContextPlatform, audit.ActionUpdate, audit.OutcomeSuccess
 	ev.ResourceType, ev.ResourceMetadata = "EXTERNAL_SERVICE", map[string]any{"operation": answer}
 	ev.ResourceID, _ = doc["_id"].(string)

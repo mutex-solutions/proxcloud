@@ -172,7 +172,7 @@ export default function HmacKeysPage() {
       <PageHeader
         title="API keys"
         eyebrow="System"
-        description="SigV4 access-key pairs for the machine-to-machine admin API (/admin-api/v1). The secret is shown once at creation and never again."
+        description="SigV4 access-key pairs for the machine-to-machine admin API (/admin-api/v1). A key may do everything, so only an operator who holds every permission can create one. The secret is shown once at creation and never again."
         actions={
           <Button size="sm" onClick={() => setGenOpen(true)}>
             <Plus className="size-4" /> Generate key

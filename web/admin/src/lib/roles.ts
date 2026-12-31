@@ -7,6 +7,7 @@ const BUILT_IN_LABELS: Record<string, string> = {
   SUPPORT: "Support",
   BILLING_ADMIN: "Billing admin",
   VIEWER: "Viewer",
+  REVOKED: "No access",
 }
 
 export function adminRoleLabel(role: string): string

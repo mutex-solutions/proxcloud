@@ -27,7 +27,7 @@ func TestAdminJobEndpointsRunTheirJob(t *testing.T) {
 		ReminderSchedule: runner("reminder-schedule"),
 		ReminderDispatch: runner("reminder-dispatch"),
 		TransactionScan:  runner("txn-scan"),
-	})
+	}, func(http.ResponseWriter, *http.Request, string) bool { return true })
 	r := chi.NewRouter()
 	r.Route("/api/v1", h.Routes)
 
@@ -64,7 +64,7 @@ func TestSyncReportsOnlyTheRequestedProvider(t *testing.T) {
 	r := chi.NewRouter()
 	NewHandler(Runners{ServicesSync: func(_ context.Context, id string) (int, bool, error) {
 		return 12, id == "first", nil // the job synced resources even when it skipped the second provider
-	}}).Routes(r)
+	}}, func(http.ResponseWriter, *http.Request, string) bool { return true }).Routes(r)
 	for _, id := range []string{"first", "second"} {
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/admin/job/external-service/sync?serviceId="+id, nil))
@@ -72,5 +72,37 @@ func TestSyncReportsOnlyTheRequestedProvider(t *testing.T) {
 		if rec.Code != http.StatusAccepted || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body.Data["serviceId"] != id || body.Data["ready"] != (id == "first") {
 			t.Errorf("sync %s: %d %s", id, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+// A trigger that the operator's role does not allow runs nothing.
+func TestAdminJobEndpointsAskForAPermission(t *testing.T) {
+	ran := false
+	run := func(context.Context) error { ran = true; return nil }
+	asked := ""
+	r := chi.NewRouter()
+	NewHandler(Runners{
+		Charge: func(context.Context, string) error { ran = true; return nil }, Metrics: run, Collect: run, SavingsExpire: run,
+		ReminderSchedule: run, ReminderDispatch: run, TransactionScan: run,
+		ServicesSync:        func(context.Context, string) (int, bool, error) { ran = true; return 0, false, nil },
+		CloudResourceExists: func(context.Context, string, string) (bool, error) { ran = true; return true, nil },
+	}, func(w http.ResponseWriter, _ *http.Request, key string) bool {
+		asked = key
+		w.WriteHeader(http.StatusForbidden)
+		return false
+	}).Routes(r)
+	n := 0
+	err := chi.Walk(r, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		n++
+		asked = ""
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(method, route+"?timeUnit=hour", nil))
+		if rec.Code != http.StatusForbidden || asked == "" || ran {
+			t.Errorf("%s %s = %d, asked for %q, ran %t", method, route, rec.Code, asked, ran)
+		}
+		return nil
+	})
+	if err != nil || n < 18 {
+		t.Fatalf("walked %d routes: %v", n, err)
 	}
 }

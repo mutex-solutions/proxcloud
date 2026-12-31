@@ -732,8 +732,10 @@ export const availablePermissions: Doc[] = [
   { key: "admin:service:manage", description: "Connect and configure cloud providers" },
   { key: "admin:integration:read", description: "List integrations" },
   { key: "admin:integration:manage", description: "Install and configure integrations" },
-  { key: "admin:permission:read", description: "List admin roles" },
-  { key: "admin:permission:manage", description: "Edit admin roles" },
+  { key: "admin:permission:read", description: "List the operators and their roles" },
+  { key: "admin:permission:manage", description: "Give, change and revoke operator roles" },
+  { key: "admin:role:read", description: "List admin roles" },
+  { key: "admin:role:manage", description: "Edit admin roles" },
   { key: "admin:hmac_key:manage", description: "Manage machine API keys" },
   { key: "admin:audit:read", description: "Read the audit log" },
 ]
@@ -829,6 +831,12 @@ export const adminRoles: Doc[] = [
     ],
     builtIn: false,
   },
+]
+
+export const operators: Doc[] = [
+  { id: "admin@example.com", email: "admin@example.com", role: "SUPER_ADMIN", pending: false, operatorSubs: ["mock-admin-0001"] },
+  { id: "billing@example.com", email: "billing@example.com", role: "BILLING_ADMIN", pending: false, operatorSubs: ["mock-admin-0002"] },
+  { id: "new.colleague@example.com", email: "new.colleague@example.com", role: "VIEWER", pending: true },
 ]
 
 // ─── HMAC (SigV4) API keys ────────────────────────────────────────────────────

@@ -139,18 +139,17 @@ func (h *Handler) Routes(r chi.Router) {
 // OIDC provider). Everything else → 403.
 func (h *Handler) gate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rc := httpx.RC(r.Context())
-		switch {
-		case rc == nil:
+		if !h.Machine(httpx.RC(r.Context())) {
 			w.WriteHeader(http.StatusForbidden)
-		case rc.SigV4KeyID != "":
-			next.ServeHTTP(w, r)
-		case h.apiIssuer != "" && rc.Issuer == h.apiIssuer && rc.Azp == h.apiClientID:
-			next.ServeHTTP(w, r)
-		default:
-			w.WriteHeader(http.StatusForbidden)
+			return
 		}
+		next.ServeHTTP(w, r)
 	})
+}
+
+// Machine reports whether the credential is one of the Admin API: a SigV4 key, or a token of its realm and client.
+func (h *Handler) Machine(rc *httpx.RequestContext) bool {
+	return rc != nil && (rc.SigV4KeyID != "" || h.apiIssuer != "" && rc.Issuer == h.apiIssuer && rc.Azp == h.apiClientID)
 }
 
 // actorEvent presets the ADMIN_AREA audit event for the calling credential (the SigV4 key id
@@ -166,7 +165,11 @@ func (h *Handler) actorEvent(r *http.Request) audit.AuditEvent {
 			name = actor
 		}
 	}
-	return audit.AdminEvent(actor, name)
+	ev := audit.AdminEvent(actor, name)
+	if rc != nil {
+		ev.Actor.Role = rc.OperatorRole // "" for a machine credential
+	}
+	return ev
 }
 
 // logAdmin emits a PLATFORM admin event (best-effort).

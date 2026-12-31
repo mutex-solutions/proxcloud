@@ -43,7 +43,7 @@ func (h *Handler) platformVaultPrepare(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
-	ev := audit.AdminEvent(rc.Sub, rc.Sub)
+	ev := operatorEvent(rc)
 	ev.Action, ev.EventContext, ev.ResourceType, ev.ResourceID, ev.Outcome = "VAULT_PREPARE_NAMESPACE", audit.ContextPlatform, "PLATFORM_VAULT", id, "INTENT"
 	ev.ResourceMetadata = map[string]any{"attemptId": pgdoc.NewID()}
 	if h.audit.Log(ctx, ev) != nil {
@@ -91,7 +91,7 @@ func (h *Handler) platformVaultEnrollNative(w http.ResponseWriter, r *http.Reque
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
-	ev := audit.AdminEvent(rc.Sub, rc.Sub)
+	ev := operatorEvent(rc)
 	ev.Action, ev.EventContext, ev.ResourceType, ev.ResourceID = "VAULT_ENROLL_NATIVE", audit.ContextPlatform, "PLATFORM_VAULT", id
 	ev.ResourceMetadata = map[string]any{"attemptId": pgdoc.NewID()}
 	if q.UI != nil {

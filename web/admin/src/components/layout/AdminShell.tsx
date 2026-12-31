@@ -10,6 +10,7 @@ import { ApiError, apiFetch } from "@/lib/api"
 import { useAdminMe, useAuth } from "@/lib/auth"
 import { useAdminGet } from "@/lib/hooks"
 import { useTheme, type ThemePref } from "@/lib/theme"
+import { EmptyState } from "@/components/empty-state"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import {
@@ -127,7 +128,7 @@ function ThemeMenu() {
 export function AdminShell() {
   const auth = useAuth()
   const location = useLocation()
-  const { data: me } = useAdminMe()
+  const { data: me, error: meError } = useAdminMe()
   // Validations visibility follows the old app: hidden unless the billing
   // configuration enables billing-profile validation in its activation flow.
   const { data: billingCfg } = useAdminGet<Record<string, any>>("/admin/billing/configuration/current")
@@ -166,6 +167,20 @@ export function AdminShell() {
 
   const email = me?.email ?? auth.user?.profile.preferred_username
   const initial = (email ?? "?").slice(0, 1).toUpperCase()
+
+  // The account signed in, but its role gives nothing (revoked, or a custom role that was deleted): no page would load.
+  if (meError instanceof ApiError && meError.status === 403) {
+    return (
+      <main className="flex min-h-screen items-center justify-center p-4">
+        <EmptyState
+          icon={Shield}
+          title="This account has no access"
+          hint={`${email ?? "The account"} is signed in, but its operator role gives no permission. An operator who may manage admin permissions can give it one.`}
+          action={<Button onClick={() => void auth.signoutRedirect()}><LogOut className="size-4" /> Sign out</Button>}
+        />
+      </main>
+    )
+  }
 
   return (
     <SidebarProvider style={{ "--sidebar-width": "16rem" } as React.CSSProperties}>

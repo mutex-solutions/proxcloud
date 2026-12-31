@@ -1025,6 +1025,9 @@ func (s *Service) OperatorSetDisabled(ctx context.Context, actorSub, orgID strin
 		action = actionOperatorDisabled
 	}
 	ev := audit.AdminEvent(actorSub, "")
+	if rc := httpx.RC(ctx); rc != nil {
+		ev.Actor.Role = rc.OperatorRole
+	}
 	ev.EventContext, ev.Action, ev.ResourceType, ev.ResourceID = audit.ContextOrganization, action, resourceSSO, p.Alias
 	ev.OrganizationID, ev.Outcome = orgID, audit.OutcomeSuccess
 	s.audit.LogAsync(ev)
@@ -1050,6 +1053,9 @@ func (s *Service) OperatorReleaseDomain(ctx context.Context, actorSub, raw strin
 	}
 	s.invalidate()
 	ev := audit.AdminEvent(actorSub, "")
+	if rc := httpx.RC(ctx); rc != nil {
+		ev.Actor.Role = rc.OperatorRole
+	}
 	ev.EventContext, ev.Action, ev.ResourceType, ev.ResourceID = audit.ContextOrganization, actionDomainRemoved, resourceSSO, domain
 	ev.OrganizationID, ev.Outcome = owner, audit.OutcomeSuccess
 	s.audit.LogAsync(ev)

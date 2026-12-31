@@ -103,6 +103,8 @@ function GpuCapacityCard() {
       <CardContent className="space-y-4">
         {services.isLoading ? (
           <Skeleton className="h-16" />
+        ) : services.error ? (
+          <p className="py-4 text-center text-sm text-muted-foreground">{services.error.message}</p>
         ) : list.length === 0 ? (
           <p className="py-4 text-center text-sm text-muted-foreground">No cloud providers configured.</p>
         ) : (
@@ -165,7 +167,7 @@ const signupConfig = {
 } satisfies ChartConfig
 
 export function DashboardPage() {
-  const { data, isLoading } = useAdminStats()
+  const { data, isLoading, error } = useAdminStats()
   const { data: me } = useAdminMe()
   const canSetup = SETUP_READ_PERMS.every((p) => hasPermission(me?.permissions, p))
   const resources = useAdminList<{ id?: string; type?: string }>("/admin/cloud-resource")
@@ -250,6 +252,8 @@ export function DashboardPage() {
             <Skeleton key={i} className="h-28" />
           ))}
         </div>
+      ) : error ? (
+        <p className="border bg-muted/40 p-4 text-sm text-muted-foreground">{error.message}</p>
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <StatCard label="Users" numericValue={data?.users ?? 0} icon={Users} hint="Registered accounts" />
@@ -353,6 +357,8 @@ export function DashboardPage() {
           <CardContent>
             {resources.isLoading ? (
               <Skeleton className="h-44" />
+            ) : resources.error ? (
+              <p className="py-16 text-center text-sm text-muted-foreground">{resources.error.message}</p>
             ) : byType.length ? (
               <div className="flex flex-col items-center gap-4 sm:flex-row sm:gap-6">
                 <div className="relative">

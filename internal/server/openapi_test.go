@@ -910,7 +910,7 @@ func TestOpenAPIOrgAuditRoleSSOShapes(t *testing.T) {
 		schema       string
 		zero, filled any
 	}{
-		{"AuditActor", audit.AuditActor{}, audit.AuditActor{Credential: "bearer", Type: audit.ActorUser, ID: "sub1", DisplayName: "Ada", IPAddress: "192.0.2.1", UserAgent: "test"}},
+		{"AuditActor", audit.AuditActor{}, audit.AuditActor{Credential: "bearer", Type: audit.ActorUser, ID: "sub1", DisplayName: "Ada", Role: "SUPPORT", IPAddress: "192.0.2.1", UserAgent: "test"}},
 		{"AuditPropertyChange", audit.PropertyChange{}, audit.PropertyChange{Field: "name", OldValue: "a", NewValue: "b"}},
 		{"AuditEvent", audit.AuditEvent{}, audit.AuditEvent{
 			ID: "e1", Timestamp: &now, RequestInterface: audit.InterfaceClientArea, EventContext: audit.ContextOrganization,

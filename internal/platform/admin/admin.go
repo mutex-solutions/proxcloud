@@ -1,19 +1,19 @@
 // Package admin is the admin-API authorization kernel + the /api/v1/admin/** surface.
-// Admin auth reuses the SAME OIDC token as the client API (no separate realm): a request is
-// "admin" iff the authenticated sub has an `adminPermission` document. The doc's role resolves
-// to a granted permission-pattern set (built-in roles below, or a custom adminRole — deferred);
-// endpoints gate on an admin-permission key via the shared wildcard matcher (`admin:*` etc.).
+// Handler.adminContext decides who is an operator. The `adminPermission` document of the caller names their role, and
+// the role resolves to a granted permission-pattern set (a built-in role below, or a custom one of the adminRole
+// collection); endpoints gate on an admin-permission key via the shared wildcard matcher (`admin:*` etc.).
 package admin
 
 import (
 	"context"
+	"slices"
+	"strings"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/paging"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
-	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // AdminPermission — the adminPermission collection; looked up by sub, where _id == sub.
@@ -22,6 +22,9 @@ type AdminPermission struct {
 	Email   string `json:"email,omitempty"`
 	Role    string `json:"role,omitempty"`
 	Pending bool   `json:"pending"`
+	// Accounts are the accounts of the operator realm that signed in under this row (Repo.Operator): it stays theirs when
+	// they change their e-mail address.
+	Accounts []string `json:"operatorSubs,omitempty"`
 }
 
 type Repo struct {
@@ -63,8 +66,75 @@ func (r *Repo) FindBySub(ctx context.Context, sub string) (*AdminPermission, err
 	return &ap, nil
 }
 
-// rolePermissions returns the granted patterns for a built-in role. A custom role
-// (not built-in) resolves via the adminRole collection — deferred → empty (no admin access).
+// revokedRole is the role of somebody whose access was revoked. It gives nothing. Their row has to stay: with an operator
+// issuer an account without a row is SUPER_ADMIN.
+const revokedRole = "REVOKED"
+
+// Operator returns the row of an account of the operator realm: the one it signed in under before, else the one granted to
+// its e-mail address, which is then tied to the account; nil when it has none.
+// ponytail: reads the whole list, which is as long as a site has operators.
+func (r *Repo) Operator(ctx context.Context, sub, email string) (*AdminPermission, error) {
+	if r == nil { // a Handler without a database: unit tests
+		return nil, nil
+	}
+	rows, err := r.operators(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ap := findOperator(rows, sub, email)
+	if ap == nil || sub == "" || !ap.Pending && slices.Contains(ap.Accounts, sub) {
+		return ap, nil
+	}
+	ap.Pending = false
+	if !slices.Contains(ap.Accounts, sub) {
+		ap.Accounts = append(ap.Accounts, sub)
+	}
+	set := pgdoc.M{"pending": false, "operatorSubs": ap.Accounts}
+	if email != "" && !strings.Contains(ap.Email, "@") { // granted by account ID: show who it is
+		ap.Email, set["email"] = email, email
+	}
+	_, err = r.col.SetByID(ctx, ap.Sub, set, nil)
+	return ap, err
+}
+
+func (r *Repo) operators(ctx context.Context) ([]AdminPermission, error) {
+	var rows []AdminPermission
+	err := r.col.Find(ctx, nil, &rows, pgdoc.Sort(pgdoc.Asc("_id")))
+	return rows, err
+}
+
+// findOperator picks the row of an account by its ID, else by its e-mail address (which may be "").
+func findOperator(rows []AdminPermission, sub, email string) *AdminPermission {
+	for i := range rows {
+		if sub != "" && (rows[i].Sub == sub || slices.Contains(rows[i].Accounts, sub)) {
+			return &rows[i]
+		}
+	}
+	for i := range rows {
+		if email != "" && (strings.EqualFold(rows[i].Email, email) || strings.EqualFold(rows[i].Sub, email)) {
+			return &rows[i]
+		}
+	}
+	return nil
+}
+
+// RolePermissions returns the granted patterns of a built-in or custom role, and whether there is such a role: one that was
+// deleted gives nothing. An empty role is SUPER_ADMIN.
+func (r *Repo) RolePermissions(ctx context.Context, role string) (patterns []string, known bool, err error) {
+	if role == "" {
+		role = "SUPER_ADMIN"
+	}
+	if isBuiltInAdminRole(role) {
+		return rolePermissions(role), true, nil
+	}
+	doc, err := r.FindOneBy(ctx, adminRoleCollection, pgdoc.M{"name": role})
+	if err != nil || doc == nil {
+		return nil, false, err
+	}
+	return stringSlice(doc["permissions"]), true, nil
+}
+
+// rolePermissions returns the granted patterns of a built-in role; Repo.RolePermissions knows the custom ones too.
 func rolePermissions(role string) []string {
 	switch role {
 	case "SUPER_ADMIN":
@@ -106,20 +176,6 @@ func rolePermissions(role string) []string {
 	default:
 		return nil
 	}
-}
-
-// Permissions resolves the granted pattern set for a sub (empty when the sub has no
-// adminPermission). A doc with a null role defaults to SUPER_ADMIN.
-func (r *Repo) Permissions(ctx context.Context, sub string) ([]string, error) {
-	ap, err := r.FindBySub(ctx, sub)
-	if err != nil || ap == nil {
-		return nil, err
-	}
-	role := ap.Role
-	if role == "" {
-		role = "SUPER_ADMIN"
-	}
-	return rolePermissions(role), nil
 }
 
 // AllPermissionKeys is the full admin-permission key set; the
@@ -360,17 +416,4 @@ func ExpandPatterns(patterns []string) []string {
 		}
 	}
 	return out
-}
-
-// RequirePermission gates an admin endpoint on an admin-permission key (e.g.
-// "admin:flavor_category:manage"): 403 unless the sub's granted patterns match.
-func (r *Repo) RequirePermission(ctx context.Context, sub, key string) error {
-	perms, err := r.Permissions(ctx, sub)
-	if err != nil {
-		return err
-	}
-	if !rbac.Matches(perms, key) {
-		return httpx.Forbidden("You do not have the required permission: " + key)
-	}
-	return nil
 }

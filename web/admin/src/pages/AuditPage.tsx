@@ -20,6 +20,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { apiFetchEnvelope } from "@/lib/api"
 import { fmtDateTime } from "@/lib/format"
+import { adminRoleLabel } from "@/lib/roles"
 import { cn } from "@/lib/utils"
 
 type PropertyChange = { field?: string; oldValue?: unknown; newValue?: unknown }
@@ -37,7 +38,7 @@ type AuditRow = {
     resourceDisplayName?: string
     resourceMetadata?: Record<string, unknown>
     changes?: PropertyChange[]
-    actor?: { type?: string; id?: string; displayName?: string }
+    actor?: { type?: string; id?: string; displayName?: string; role?: string }
     outcome?: string
     errorMessage?: string
     internalReason?: string
@@ -170,6 +171,7 @@ export default function AuditPage() {
                       </TableCell>
                       <TableCell>
                         <ActorChip id={e.actor?.id} name={actorOf(r)} />
+                        {e.actor?.role && <p className="text-xs text-muted-foreground">{adminRoleLabel(e.actor.role)}</p>}
                       </TableCell>
                       <TableCell>
                         <Badge variant="secondary">{e.requestInterface ?? "—"}</Badge>

@@ -394,8 +394,7 @@ func (h *Handler) bulkAttachAudit(r *http.Request, run *providerattach.Run, op s
 	if h.audit == nil || run == nil {
 		return
 	}
-	actor := adminActor(r)
-	ev := audit.AdminEvent(actor, actor)
+	ev := operatorEvent(httpx.RC(r.Context()))
 	ev.EventContext = audit.ContextPlatform
 	ev.Action = ActionBulkAttach
 	ev.ResourceType = "EXTERNAL_SERVICE"

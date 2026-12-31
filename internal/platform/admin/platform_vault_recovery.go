@@ -43,7 +43,7 @@ func (h *Handler) vaultRecoveryGate(w http.ResponseWriter, r *http.Request) *htt
 }
 
 func (h *Handler) vaultRecoveryAudit(rc *httpx.RequestContext, action, id string, meta map[string]any) func(ctx context.Context, outcome, phase string) error {
-	ev := audit.AdminEvent(rc.Sub, rc.Sub)
+	ev := operatorEvent(rc)
 	ev.Action, ev.EventContext, ev.ResourceType, ev.ResourceID = action, audit.ContextPlatform, "PLATFORM_VAULT", id
 	meta["attemptId"] = pgdoc.NewID()
 	return func(ctx context.Context, outcome, phase string) error {

@@ -73,7 +73,7 @@ func (h *Handler) platformVaultRestartVoters(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	id := chi.URLParam(r, "id")
-	log := h.vaultAudit(rc.Sub, id, "VAULT_RESTART_VOTERS")
+	log := h.vaultAudit(rc, id, "VAULT_RESTART_VOTERS")
 	continueVault(r.Context(), w, func(ctx context.Context, outcome, _ string) error { return log(ctx, outcome) }, func() (platformlife.VaultInstallProgress, error) {
 		p, err := h.vaultSpace.RestartVoters(r.Context(), id)
 		if err != nil {
@@ -90,7 +90,7 @@ func (h *Handler) platformVaultRenewCertificates(w http.ResponseWriter, r *http.
 		return
 	}
 	id := chi.URLParam(r, "id")
-	log := h.vaultAudit(rc.Sub, id, "VAULT_RENEW_CERTIFICATES")
+	log := h.vaultAudit(rc, id, "VAULT_RENEW_CERTIFICATES")
 	continueVault(r.Context(), w, func(ctx context.Context, outcome, _ string) error { return log(ctx, outcome) }, func() (platformlife.VaultInstallProgress, error) {
 		p, err := h.vaultSpace.RenewCertificates(r.Context(), id)
 		if err != nil {
@@ -122,8 +122,8 @@ func (h *Handler) vaultOperator(w http.ResponseWriter, r *http.Request) *httpx.R
 }
 
 // vaultAudit writes the rows of one attempt: INTENT, then the outcome.
-func (h *Handler) vaultAudit(sub, id, action string) func(ctx context.Context, outcome string) error {
-	ev := audit.AdminEvent(sub, sub)
+func (h *Handler) vaultAudit(rc *httpx.RequestContext, id, action string) func(ctx context.Context, outcome string) error {
+	ev := operatorEvent(rc)
 	ev.Action, ev.EventContext, ev.ResourceType, ev.ResourceID = action, audit.ContextPlatform, "PLATFORM_VAULT", id
 	ev.ResourceMetadata = map[string]any{"attemptId": pgdoc.NewID()}
 	return func(ctx context.Context, outcome string) error {
@@ -184,7 +184,7 @@ func (h *Handler) platformVaultCustody(w http.ResponseWriter, r *http.Request) {
 		httpx.Err(w, 400, 400, "recipient (an armored OpenPGP public key) and its full fingerprint are required. confirm is only for the replacement of a kit: "+replace)
 		return
 	}
-	log := h.vaultAudit(rc.Sub, id, "VAULT_ISSUE_RECOVERY_KIT")
+	log := h.vaultAudit(rc, id, "VAULT_ISSUE_RECOVERY_KIT")
 	issueVaultKit(r.Context(), w, id, log, func(ctx context.Context) ([]byte, error) {
 		return h.vaultSpace.IssueVaultCustody(ctx, id, []byte(req.Recipient), req.Fingerprint, req.Confirm == replace, vaultPhases(log))
 	})
@@ -212,7 +212,7 @@ func (h *Handler) platformVaultCustodyConfirm(w http.ResponseWriter, r *http.Req
 	if !decodeStrictLimited(w, r, &req, 1024) {
 		return
 	}
-	log := h.vaultAudit(rc.Sub, id, "VAULT_CONFIRM_RECOVERY_KIT")
+	log := h.vaultAudit(rc, id, "VAULT_CONFIRM_RECOVERY_KIT")
 	receipt, err := h.vaultSpace.ConfirmVaultCustody(r.Context(), id, strings.TrimSpace(req.Answer), vaultPhases(log))
 	if err != nil {
 		vaultRefused(r.Context(), w, log, err, "The recovery kit was not confirmed. Read the Vault status, then try again.")
@@ -231,7 +231,7 @@ func (h *Handler) platformVaultSnapshot(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	id := chi.URLParam(r, "id")
-	snapshotVault(r.Context(), w, vaultSnapshotAnswer, h.vaultAudit(rc.Sub, id, "VAULT_SNAPSHOT"), func(ctx context.Context) error {
+	snapshotVault(r.Context(), w, vaultSnapshotAnswer, h.vaultAudit(rc, id, "VAULT_SNAPSHOT"), func(ctx context.Context) error {
 		return h.vaultSpace.RunSnapshot(ctx, id, true)
 	})
 }
@@ -273,7 +273,7 @@ func (h *Handler) platformVaultExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	log := h.vaultAudit(rc.Sub, id, "VAULT_EXPORT")
+	log := h.vaultAudit(rc, id, "VAULT_EXPORT")
 	exportVault(r.Context(), w, id, vaultExportStall, log, func(dst *vaultExportBody) (platformlife.VaultExportReceipt, error) {
 		return h.vaultSpace.Export(r.Context(), id, dst, vaultPhases(log))
 	})

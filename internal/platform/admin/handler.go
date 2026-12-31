@@ -65,9 +65,9 @@ type txnRefunder interface {
 // Handler serves the /api/v1/admin/** surface. Authorization follows the composite
 // admin-dashboard authorization strategy:
 //   - REMOTE_OIDC (adminIssuer set, the deployed posture): the token MUST come from the admin
-//     issuer (Keycloak master) AND carry the admin client id in azp; such a user is
-//     auto-provisioned SUPER_ADMIN → all admin permissions. Anything else → 403.
-//   - LOCAL_IDP (adminIssuer empty): fall back to the adminPermission-doc role/permission check.
+//     issuer (Keycloak master) AND carry the admin client id in azp. Anything else → 403. The role of the caller's
+//     adminPermission row decides what they may do; without a row they are SUPER_ADMIN, so that a new site has one.
+//   - LOCAL_IDP (adminIssuer empty): only a caller with an adminPermission row is an operator.
 type Handler struct {
 	repo          *Repo
 	catalog       *catalog.Repo
@@ -353,8 +353,7 @@ func (h *Handler) Routes(r chi.Router) {
 		// request interfaces; the org/account readers are scoped). Gated ADMIN_AUDIT_READ.
 		r.Get("/audit", h.auditList)
 		r.Get("/audit/export", h.auditExport)
-		// Empty-state admin list reads (populated DTO shaping deferred). The key matters only on
-		// the LOCAL_IDP path (REMOTE_OIDC auto-grants SUPER_ADMIN).
+		// Empty-state admin list reads (populated DTO shaping deferred).
 		r.Get("/promotion-codes", h.listRaw("admin:promotional_credit:manage", "promotionCode"))
 		// integrations + hmac-keys lists go through secret-stripping handlers (NEVER leak credentials).
 		r.Get("/integrations", h.integrationsList)
@@ -752,25 +751,45 @@ func (h *Handler) adminContext(r *http.Request) (role string, granted []string, 
 	// whole /admin-api/v1 surface and the operator job triggers. Granting SUPER_ADMIN here
 	// lets the MCP admin toolset (Bearer pk.sk) drive the full admin surface too.
 	if rc.SigV4KeyID != "" {
+		rc.OperatorRole = "SUPER_ADMIN"
 		return "SUPER_ADMIN", []string{"admin:*"}, true, nil
 	}
+	var ap *AdminPermission
 	if h.adminIssuer != "" {
-		// REMOTE_OIDC: admin issuer + admin client in azp → auto-provisioned SUPER_ADMIN.
 		if rc.Issuer != h.adminIssuer || (h.adminClientID != "" && rc.Azp != h.adminClientID) {
 			return "", nil, false, nil
 		}
-		return "SUPER_ADMIN", []string{"admin:*"}, true, nil
+		ap, err = h.repo.Operator(r.Context(), rc.Sub, rc.Email)
+		if err == nil && ap == nil {
+			ap = &AdminPermission{} // the operator realm let them in, and no role was given to them
+		}
+	} else {
+		ap, err = h.repo.FindBySub(r.Context(), rc.Sub)
 	}
-	// LOCAL_IDP: adminPermission doc → role → patterns.
-	ap, err := h.repo.FindBySub(r.Context(), rc.Sub)
 	if err != nil || ap == nil {
 		return "", nil, false, httpx.AccessUnchecked(err)
 	}
-	role = ap.Role
-	if role == "" {
+	if role = ap.Role; role == "" {
 		role = "SUPER_ADMIN"
 	}
-	return role, rolePermissions(role), true, nil
+	granted, _, err = h.repo.RolePermissions(r.Context(), role)
+	if err != nil {
+		return "", nil, false, httpx.AccessUnchecked(err)
+	}
+	rc.OperatorRole = role
+	return role, granted, len(granted) > 0, nil
+}
+
+// withinOwn refuses permissions the caller does not hold: nobody gives, changes or takes away more than their own role.
+func (h *Handler) withinOwn(r *http.Request, text string, patterns ...string) error {
+	role, granted, _, err := h.adminContext(r)
+	if err != nil {
+		return err
+	}
+	if missing := missingPerm(granted, ExpandPatterns(patterns)); missing != "" {
+		return refused(text, role, missing)
+	}
+	return nil
 }
 
 // require gates on an admin permission key; returns false (and writes a 403) if denied.

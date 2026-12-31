@@ -96,7 +96,7 @@ func (h *Handler) changeVaultProvider(w http.ResponseWriter, r *http.Request, at
 		return
 	}
 	region := loc.PVERegion()
-	ev := audit.AdminEvent(rc.Sub, rc.Sub)
+	ev := operatorEvent(rc)
 	ev.EventContext = audit.ContextPlatform
 	ev.ResourceType = "PLATFORM_VAULT"
 	ev.ResourceID = id

@@ -26,6 +26,8 @@ type RequestContext struct {
 	IdP           string        // alias of the org IdP this session came through; "" for a local login
 	IdPGroups     []string
 	SSOScope      bool // the token carries the proxcloud-sso scope, so an empty IdP really means local
+	// OperatorRole is the role the operator gate found for this request (admin.Handler), for the audit log. It grants nothing.
+	OperatorRole string `json:"-"`
 	// Roles/permissions populate in later slices (Org/Project).
 }
 

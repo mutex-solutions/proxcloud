@@ -1,6 +1,6 @@
 // OIDC auth for the admin console — Keycloak master realm, client
-// `proxcloud-admin`. Any master-realm user is auto-provisioned SUPER_ADMIN by
-// the API; /admin/me returns role + granted permissions.
+// `proxcloud-admin`. /admin/me returns the operator role and what it grants
+// (docs/auth.md, "Operator roles").
 // The sign-in itself mirrors web/client/src/lib/auth.tsx (useSigninWithoutInteraction, signinFailed); the callback is in lib/auth-provider.tsx.
 import { useAuth as useOidcAuth } from "react-oidc-context"
 import { ErrorResponse, UserManager, WebStorageStateStore } from "oidc-client-ts"

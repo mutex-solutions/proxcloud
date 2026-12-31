@@ -247,6 +247,7 @@
      "type": {"type": "string"},
      "id": {"type": "string"},
      "displayName": {"type": "string"},
+     "role": {"type": "string", "description": "Role of the operator who acted; only included for operator filters."},
      "ipAddress": {"type": "string"},
      "userAgent": {"type": "string"}
     }

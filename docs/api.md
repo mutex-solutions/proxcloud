@@ -4818,7 +4818,7 @@ A `403` for a missing permission keeps its message and carries in `errors.detail
 The details say which roles can help and never who holds them. The name of a project or an organization is the one its
 members read everywhere, whatever its owner called it. A caller who may not see the project gets the same `404` as for one that does not exist; on
 the few routes that answer such a caller `403`, only `code`, `permission` and `description` are there. MCP tools return
-the same body as their error text. An SSO refusal (`sso_*`), a refused operator job, the E2B API and a caller of
+the same body as their error text. An SSO refusal (`sso_*`), the E2B API and a caller of
 `/api/v1/admin/**` who is no operator get no such details.
 
 Unmatched routes and disallowed methods on the customer API still return the

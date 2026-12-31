@@ -1342,8 +1342,7 @@ func seedRotateUnfinishedEvent(r *http.Request, before, after *platformlife.Inst
 }
 
 func seedEvent(r *http.Request, in *platformlife.Installation, action string, meta map[string]any) audit.AuditEvent {
-	actor := adminActor(r)
-	ev := audit.AdminEvent(actor, actor)
+	ev := operatorEvent(httpx.RC(r.Context()))
 	ev.EventContext = audit.ContextPlatform
 	ev.Action, ev.ResourceType, ev.ResourceID, ev.ResourceDisplayName = action, "PLATFORM_INSTALLATION", in.ID, in.Name
 	ev.ResourceMetadata = meta
