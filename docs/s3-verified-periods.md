@@ -62,6 +62,16 @@ The join refuses duplicate or missing events, identity/time/ownership conflicts,
 
 ### Submit an independently reviewed envelope
 
+**Before signing**, compare the unsigned `complete:false` draft with the raw eligible-event ledger for the same provider and closed request-start UTC month. `reconcile` compares totals: one extra request can cancel one missing request. `check-draft` compares event IDs instead. It reads the existing ledger in one SELECT, installs no schema, and does not take the seal's writer-blocking lock.
+
+```sh
+s3-meter check-draft -provider SITE -month 2027-01 < /private/operator/s3-review-2027-01/draft.json
+```
+
+`ledgerOnly` counts observed events absent from the draft; `draftOnly` counts draft events absent from the ledger. `conflicting` counts shared IDs with different request seconds, bucket generations, projects, classes or response-byte counts, including ledger rows without an attributed owner. Each ID counts once. The report prints at most ten example UUIDs with reason codes, not customer details. A discrepancy prints the report and exits nonzero. Check source archives for missing, delayed or replayed segments; never manufacture rows to make the report pass. Duplicate IDs or out-of-month timestamps in the draft are input errors, not usage to add together.
+
+`ledgerFieldsMatch: true` describes only that snapshot. The ledger can cross-check GET response bytes and reject an impossible payload count, **not** verify delivered payload bytes, historical payer, or whether both sources missed the same traffic. This command neither changes the draft nor signs, seals, posts or reserves a period. Late arrivals can change a subsequent comparison; the signed seal still performs its own locked verification.
+
 Supply a single JSON envelope: `evidence` is an object; `countersSignature` and `ownershipSignature` are standard base64 signatures. Example **inner value only**, with placeholder digests:
 
 ```json

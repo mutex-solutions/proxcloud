@@ -126,7 +126,17 @@ func (l *Ledger) snapshot(ctx context.Context, tx pgx.Tx, month string) ([]obser
 	if _, err = tx.Exec(ctx, `LOCK TABLE s3_gateway_usage IN SHARE MODE`); err != nil {
 		return nil, "", err
 	}
-	rows, err := tx.Query(ctx, `SELECT event_id::text,bucket,COALESCE(resource_id,''),COALESCE(project_id,''),CASE WHEN `+classAExpr+` THEN 'A' ELSE 'B' END,started_at,method='GET',`+responseBytesExpr+` FROM s3_gateway_usage WHERE service_id=$1 AND started_at >= $2 AND started_at < $3 ORDER BY event_id LIMIT $4`, l.serviceID, start, start.AddDate(0, 1, 0), maxMonthEvents+1)
+	return l.readObservations(ctx, tx, start)
+}
+
+type observationReader interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
+// A single SELECT is a consistent point-in-time view for unsigned preflight.
+// Seal/post still hold their existing table lock through the subsequent writes.
+func (l *Ledger) readObservations(ctx context.Context, q observationReader, start time.Time) ([]observation, string, error) {
+	rows, err := q.Query(ctx, `SELECT event_id::text,bucket,COALESCE(resource_id,''),COALESCE(project_id,''),CASE WHEN `+classAExpr+` THEN 'A' ELSE 'B' END,started_at,method='GET',`+responseBytesExpr+` FROM s3_gateway_usage WHERE service_id=$1 AND started_at >= $2 AND started_at < $3 ORDER BY event_id LIMIT $4`, l.serviceID, start, start.AddDate(0, 1, 0), maxMonthEvents+1)
 	if err != nil {
 		return nil, "", err
 	}

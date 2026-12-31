@@ -31,8 +31,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	if len(args) > 0 && args[0] == "draft" {
 		return draft(ctx, args[1:], out)
 	}
-	const usage = "usage: s3-meter replay -provider ID < gateway.ndjson | collect -provider ID -source NAME -spool DIR | report -provider ID -month YYYY-MM | reconcile -provider ID -month YYYY-MM -requests-a N -requests-b N -gateway-response-bytes N | draft -provider ID -month YYYY-MM -counters FILE -owners FILE -out NEW_FILE | authorize -provider ID -month YYYY-MM -payer ID -plan ID | seal -provider ID < signed-envelope.json | post -provider ID -month YYYY-MM -seal SHA256 -payer ID -plan ID"
-	if len(args) == 0 || (args[0] != "replay" && args[0] != "report" && args[0] != "collect" && args[0] != "reconcile" && args[0] != "seal" && args[0] != "post" && args[0] != "authorize") {
+	const usage = "usage: s3-meter replay -provider ID < gateway.ndjson | collect -provider ID -source NAME -spool DIR | report -provider ID -month YYYY-MM | reconcile -provider ID -month YYYY-MM -requests-a N -requests-b N -gateway-response-bytes N | draft -provider ID -month YYYY-MM -counters FILE -owners FILE -out NEW_FILE | check-draft -provider ID -month YYYY-MM < draft.json | authorize -provider ID -month YYYY-MM -payer ID -plan ID | seal -provider ID < signed-envelope.json | post -provider ID -month YYYY-MM -seal SHA256 -payer ID -plan ID"
+	if len(args) == 0 || (args[0] != "replay" && args[0] != "report" && args[0] != "collect" && args[0] != "reconcile" && args[0] != "seal" && args[0] != "post" && args[0] != "authorize" && args[0] != "check-draft") {
 		return errors.New(usage)
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
@@ -58,7 +58,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		flags.StringVar(&payer, "payer", "", "billing profile")
 		flags.StringVar(&plan, "plan", "", "explicit assigned S3 plan")
 	}
-	if args[0] == "report" || args[0] == "reconcile" || args[0] == "post" || args[0] == "authorize" {
+	if args[0] == "report" || args[0] == "reconcile" || args[0] == "post" || args[0] == "authorize" || args[0] == "check-draft" {
 		month = flags.String("month", "", "UTC usage month in YYYY-MM")
 	}
 	if err := flags.Parse(args[1:]); err != nil || *provider == "" || flags.NArg() != 0 || (args[0] == "collect" && (spool == "" || source == "")) {
@@ -90,6 +90,23 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	}
 	defer db.Close(ctx)
 	enc := json.NewEncoder(out)
+	if args[0] == "check-draft" {
+		l, err := s3meter.ForProvider(ctx, db, *provider)
+		if err != nil {
+			return err
+		}
+		report, err := l.CheckDraft(ctx, *month, in)
+		if err != nil {
+			return err
+		}
+		if err := enc.Encode(report); err != nil {
+			return err
+		}
+		if !report.LedgerFieldsMatch {
+			return errors.New("draft differs from eligible ledger events")
+		}
+		return nil
+	}
 	if args[0] == "post" {
 		l, err := s3meter.ForProvider(ctx, db, *provider)
 		if err != nil {

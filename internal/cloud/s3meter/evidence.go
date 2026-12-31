@@ -92,7 +92,7 @@ func verifyMonth(provider string, e MonthEvidence, now time.Time, rows []observa
 			return Period{}, errors.New("event identity, time, class or ownership evidence differs")
 		}
 		delete(events, r.id)
-		if v.GatewayGETBytes == nil || v.PayloadGETBytes == nil || *v.GatewayGETBytes != r.response || *v.PayloadGETBytes < 0 || *v.PayloadGETBytes > *v.GatewayGETBytes || (!r.get && (*v.GatewayGETBytes != 0 || *v.PayloadGETBytes != 0)) {
+		if !bytesConsistent(v, r) {
 			return Period{}, errors.New("independent byte measurements missing or inconsistent")
 		}
 		g := groups[v.Generation]
@@ -125,4 +125,9 @@ func verifyMonth(provider string, e MonthEvidence, now time.Time, rows []observa
 	}
 	sort.Slice(p.Lines, func(i, j int) bool { return p.Lines[i].Generation < p.Lines[j].Generation })
 	return p, nil
+}
+
+// The ledger can check response bytes and bound payload bytes, not measure payload.
+func bytesConsistent(v IndependentEvent, r observation) bool {
+	return v.GatewayGETBytes != nil && v.PayloadGETBytes != nil && *v.GatewayGETBytes == r.response && *v.PayloadGETBytes >= 0 && *v.PayloadGETBytes <= *v.GatewayGETBytes && (r.get || (*v.GatewayGETBytes == 0 && *v.PayloadGETBytes == 0))
 }
