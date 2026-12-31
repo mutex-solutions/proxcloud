@@ -187,6 +187,7 @@ func TestReplicatedMariaDBIsNotRestarted(t *testing.T) {
 			dig(app, "status", "sync").(map[string]any)["comparedTo"] = map[string]any{"source": source}
 			history := dig(app, "status", "history").([]any)
 			history[len(history)-1] = map[string]any{"source": source}
+			bindVolumes(api, spec.ID, "20Gi")
 			if tc.change != nil {
 				tc.change(app)
 			}

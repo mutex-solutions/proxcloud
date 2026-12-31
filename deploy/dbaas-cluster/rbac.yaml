@@ -21,7 +21,8 @@
 #   GetCore                          nodes: get (verify the architecture of a MariaDB instance)
 #   GetCore / DeleteCoreUID          persistentvolumeclaims: get/delete, pods: delete
 #                                    (REBUILD_INSTANCE of a CloudNativePG database; the volumes
-#                                    of a MariaDB database that was deleted)
+#                                    of a MariaDB database that was deleted), get also for
+#                                    the disk leg of autoscale
 #   MergePatchCore                   persistentvolumeclaims: patch (RESIZE_STORAGE of a
 #                                    CloudNativePG database whose disk is full); secrets: patch
 #                                    (RESET_PASSWORD of a MariaDB database, the note of a delete)

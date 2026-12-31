@@ -1062,10 +1062,12 @@ func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, com
 	}
 
 	// The marker goes first: nothing else records this cluster until CreateCluster, and a rollback can fail too.
-	if ks.Config().Lifecycle != nil {
-		if d.Shared != nil || nas != nil {
-			return sec, httpx.BadRequest("Registered cluster release requires dedicated workers and no external RWX dataset")
-		}
+	registers := ks.Config().Lifecycle != nil
+	if registers && (d.Shared != nil || nas != nil) {
+		return sec, httpx.BadRequest("Registered cluster release requires dedicated workers and no external RWX dataset")
+	}
+	markCreateDispatch(ctx, ks.ServiceID(), cloud.TypeKubernetesCluster, spec.ID) // what was refused above made nothing
+	if registers {
 		region := proj.ServiceRegion(ks.ServiceID())
 		if region == "" {
 			region = ks.Config().Region

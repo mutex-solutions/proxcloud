@@ -2,6 +2,7 @@ package dbaas
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -130,35 +131,57 @@ func (s *Service) DiskUse(ctx context.Context, projectID string, dbs []DiskDatab
 	pods := sync.OnceValues(func() ([]map[string]any, error) { return s.api.ListPods(ctx, ns, "") })
 	out := make([]map[string]any, 0, len(dbs))
 	for _, db := range dbs {
-		engine, of := digStr(db.Data, "database", "engine"), diskInstances{claims: map[string]string{}}
-		if !MeasuresDisk(engine) {
-			if list, err := pods(); err == nil {
-				of.claims = podClaims(list, engine, db.ID)
-			}
-		} else if engine == EngineMariaDB {
-			if c := object("k8s.mariadb.com", "v1alpha1", "mariadbs", db.ID); c != nil {
-				want, _ := dig(c, "spec", "replicas").(float64)
-				for i := range int(want) {
-					name := fmt.Sprintf("%s-%d", db.ID, i)
-					of.claims[name] = "storage-" + name
-				}
-				of.primary = digStr(c, "status", "currentPrimary")
-				if to, ok := dig(c, "spec", "replication", "primary", "podIndex").(float64); ok && of.primary != fmt.Sprintf("%s-%d", db.ID, int(to)) {
-					of.primary = "" // it moves
-				}
-				if want == 1 {
-					of.primary = db.ID + "-0"
-				}
-			}
-		} else if c := object("postgresql.cnpg.io", "v1", "clusters", cnpgClusterName(engine, db.ID)); c != nil {
-			for _, name := range instanceNames(c) {
-				of.claims[name] = name
-			}
-			of.primary, of.stopped = steadyPrimary(c), diskFull(c)
-		}
+		engine := digStr(db.Data, "database", "engine")
+		of := instancesOf(engine, db.ID, object, pods)
 		out = append(out, s.diskUse(ctx, ns, db, engine, of, volumes, now))
 	}
 	return out
+}
+
+// instancesOf finds the instances of one database with their claims. object reads an operator's object by its name.
+func instancesOf(engine, id string, object func(group, version, plural, name string) map[string]any, pods func() ([]map[string]any, error)) diskInstances {
+	of := diskInstances{claims: map[string]string{}}
+	if !MeasuresDisk(engine) {
+		if list, err := pods(); err == nil {
+			of.claims = podClaims(list, engine, id)
+		}
+	} else if engine == EngineMariaDB {
+		if c := object("k8s.mariadb.com", "v1alpha1", "mariadbs", id); c != nil {
+			want, _ := dig(c, "spec", "replicas").(float64)
+			for i := range int(want) {
+				name := fmt.Sprintf("%s-%d", id, i)
+				of.claims[name] = "storage-" + name
+			}
+			of.primary = digStr(c, "status", "currentPrimary")
+			if to, ok := dig(c, "spec", "replication", "primary", "podIndex").(float64); ok && of.primary != fmt.Sprintf("%s-%d", id, int(to)) {
+				of.primary = "" // it moves
+			}
+			if want == 1 {
+				of.primary = id + "-0"
+			}
+		}
+	} else if c := object("postgresql.cnpg.io", "v1", "clusters", cnpgClusterName(engine, id)); c != nil {
+		for _, name := range instanceNames(c) {
+			of.claims[name] = name
+		}
+		of.primary, of.stopped = steadyPrimary(c), diskFull(c)
+	}
+	return of
+}
+
+// volumesHave reports whether the volume of every instance has sizeGi. One that is missing or cannot be read is an error.
+// There can be more than were asked for, while a smaller number waits to be applied.
+func (s *Service) volumesHave(ctx context.Context, ns, engine, id string, instances, sizeGi int) (bool, error) {
+	of := instancesOf(engine, id, func(group, version, plural, name string) map[string]any {
+		return s.crsByName(ctx, group, version, plural, ns)[name]
+	}, func() ([]map[string]any, error) { return s.api.ListPods(ctx, ns, "") })
+	d := map[string]any{"storage_gib": sizeGi, "replicas": max(instances, len(of.claims))}
+	s.readCapacity(ctx, ns, engine, DiskDatabase{ID: id}, of.claims, d, time.Now())
+	has, ok := dig(d, "capacity", "actual_gib").(float64)
+	if !ok {
+		return false, errors.New("the volume claims of its instances cannot all be read")
+	}
+	return has >= float64(sizeGi), nil
 }
 
 // podClaims reads the single data claim of each instance on engines without a Cluster or MariaDB object. Ignore

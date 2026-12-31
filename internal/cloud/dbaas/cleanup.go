@@ -3,6 +3,7 @@ package dbaas
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -113,6 +114,17 @@ func (s *Service) bindCleanup(ctx context.Context, projectID, dbID, rowID string
 	sec, err := s.api.GetCore(ctx, "secrets", ns, MarkerSecretName(dbID))
 	if err != nil {
 		return nil, "", err
+	}
+	if sec == nil && s.cleanupApplicationMatches(app, projectID, dbID) && digStr(app, "metadata", "annotations", createOperation) == "" {
+		// Only a create writes the marker, so one that was removed by hand would block every delete from then on. The
+		// Application is this row's. A registered database is not touched: its record names the first marker's UID.
+		slog.WarnContext(ctx, "dbaas: the marker Secret of a database was gone and is made again for its delete", "database", dbID, "namespace", ns)
+		if err := s.applyMarker(ctx, projectID, dbID, digStr(appValues(app), "engine")); err != nil {
+			return nil, "", err
+		}
+		if sec, err = s.api.GetCore(ctx, "secrets", ns, MarkerSecretName(dbID)); err != nil {
+			return nil, "", err
+		}
 	}
 	old, err := s.markerCleanup(sec, ns, projectID, dbID)
 	if err != nil || old != nil && old.RowID != rowID {

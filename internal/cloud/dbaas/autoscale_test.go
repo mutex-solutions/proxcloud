@@ -39,6 +39,7 @@ func TestAutoscaleTick(t *testing.T) {
 			values := dig(api.apps[key("argocd", id)], "spec", "source", "helm", "valuesObject").(map[string]any)
 			values["autoscale"] = autoscale
 		}
+		bindVolumes(api, id, "20Gi")
 	}
 	vpaRec := func(cpu, mem string) map[string]any {
 		return map[string]any{"status": map[string]any{"recommendation": map[string]any{
@@ -168,6 +169,7 @@ func TestMySQLAutoscaleRechecksLiveChartBeforeGrowth(t *testing.T) {
 					"containerRecommendations": []any{map[string]any{"target": map[string]any{"cpu": "3"}}},
 				}}}
 			}
+			bindVolumes(api, spec.ID, "20Gi")
 			api.ops = nil
 			bumped, err := s.AutoscaleTick(ctx, spec.ProjectID, func(context.Context, string) (map[string]float64, error) {
 				// The list returned a growth-capable pin, but an operator restored the Application to an older
@@ -243,5 +245,45 @@ func TestAutoscaleTickOptOutSkipsFullClaims(t *testing.T) {
 	storedValues(api, spec.ID)["autoscale"] = auto
 	if n, err := s.AutoscaleTick(ctx, spec.ProjectID, usage); err != nil || n != 0 || claimSizes(api, c) != "20Gi 20Gi 20Gi" {
 		t.Errorf("after opting in again: changed=%d error=%v, claims=%s", n, err, claimSizes(api, c))
+	}
+}
+
+// Every GiB that is stored is billed and storage never shrinks: while a volume of any instance has less than the size
+// stored before, or cannot be read, no tick stores a larger one. Once the volumes have it, the disk grows again.
+func TestAutoscaleWaitsForTheVolumes(t *testing.T) {
+	for _, engine := range []string{EnginePostgreSQL, EngineFerretDB, EngineMySQL, EngineMariaDB, EngineKafka} {
+		t.Run(engine, func(t *testing.T) {
+			api, cfg := newFakeAPI(), testConfig()
+			cfg.ChartVersion = "0.8.0"
+			s, spec := NewWithAPI(api, cfg, "svc-dbaas"), testSpec(engine, cfg.Engines[engine].Default)
+			if _, err := s.CreateDatabase(t.Context(), spec); err != nil {
+				t.Fatal(err)
+			}
+			values := storedValues(api, spec.ID)
+			values["instances"], values["autoscale"] = 3, map[string]any{"enabled": true, "maxStorageGi": 100}
+			tick := func(what string, want int, fails bool) {
+				t.Helper()
+				_, err := s.AutoscaleTick(t.Context(), spec.ProjectID, func(context.Context, string) (map[string]float64, error) {
+					return map[string]float64{"data-" + spec.ID + "-0": 0.9}, nil
+				})
+				if got := intAt(storedValues(api, spec.ID)["storage"].(map[string]any), "sizeGi"); got != want || (err != nil) != fails {
+					t.Errorf("%s: %d GiB stored, error %v, want %d GiB, error %t", what, got, err, want, fails)
+				}
+			}
+			bindVolumes(api, spec.ID, "20Gi")
+			tick("first growth", 24, false)
+			tick("the volumes did not grow", 24, false)
+			tick("they still did not", 24, false)
+			bindVolumes(api, spec.ID, "24Gi")
+			for name, claim := range api.pvcs {
+				claim["status"].(map[string]any)["capacity"] = map[string]any{"storage": "20Gi"}
+				tick("one volume is behind", 24, false)
+				delete(api.pvcs, name)
+				tick("one volume cannot be read", 24, true)
+				break
+			}
+			bindVolumes(api, spec.ID, "24Gi")
+			tick("all volumes grew", 29, false)
+		})
 	}
 }

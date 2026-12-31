@@ -147,6 +147,40 @@ func TestDatabaseCleanupFences(t *testing.T) {
 	}
 }
 
+// A marker that was removed by hand is made again for the delete of the row's own Application, and of no other one.
+func TestDeleteWithoutAMarker(t *testing.T) {
+	for _, mode := range []string{"", "another project's application", "registered"} {
+		t.Run(mode, func(t *testing.T) {
+			f, s, store, row := cleanupFixture(t, EnginePostgreSQL)
+			name := key(NamespaceFor(p8Project), MarkerSecretName(p8ID))
+			delete(f.secrets, name)
+			app := f.apps[key(s.cfg.ArgoNamespace, p8ID)]
+			switch mode {
+			case "another project's application":
+				appValues(app)["proxcloud"].(map[string]any)["projectId"] = "other"
+			case "registered":
+				app["metadata"].(map[string]any)["annotations"] = map[string]any{createOperation: "operation"}
+			}
+			err := s.DeleteDatabaseRow(t.Context(), p8Project, row)
+			if mode != "" {
+				if err == nil || f.secrets[name] != nil || slices.Contains(f.ops, "delapp:"+p8ID) {
+					t.Fatalf("not refused: %v %v", err, f.ops)
+				}
+				return
+			}
+			marker := f.secrets[name]
+			if err != nil || !slices.Contains(f.ops, "delapp:"+p8ID) || digStr(marker, "metadata", "annotations", AnnotationEngine) != EnginePostgreSQL ||
+				digStr(marker, "metadata", "annotations", AnnotationDeleteRequested) == "" || store.bound.MarkerUID != digStr(marker, "metadata", "uid") {
+				t.Fatalf("delete: %v, marker %v, did %v", err, marker, f.ops)
+			}
+			// The sweep finishes it like every other delete.
+			if n, err := s.FinalizeAllOrphans(t.Context()); err != nil || n != 0 || f.secrets[name] != nil || len(store.checks) != 1 {
+				t.Fatalf("sweep: %d pending, %v, marker %v", n, err, f.secrets[name])
+			}
+		})
+	}
+}
+
 type delayedMarker struct{ *p8Inventory }
 
 func (d delayedMarker) DeleteCoreRevision(context.Context, string, string, string, string) error {

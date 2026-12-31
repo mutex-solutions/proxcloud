@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -97,6 +99,32 @@ func TestCreateRecoveryPreflight(t *testing.T) {
 		securityGroupCreateRefusal(ctx, tc.err)
 		if released := settleCreate("p", 409, nil, a, time.Now()) == nil; released != tc.free {
 			t.Errorf("%s %v released=%t", tc.kind, tc.err, released)
+		}
+	}
+}
+
+// A database create that is refused before its first write frees its key, so the same request can be sent again. From the
+// first write on the key stays.
+func TestCreateRecoveryDatabaseBeforeItsFirstWrite(t *testing.T) {
+	for _, storeAway := range []bool{true, false} {
+		h, a, p, es, _ := readInvariantFixture(dbaas.EnginePostgreSQL, 1, false)
+		old, _ := h.dbaasFor(es)
+		cfg := old.Config()
+		cfg.Limits, cfg.ChartVersion = dbaas.Limits{MaxCPU: 32, MaxMemoryGiB: 128, MaxStorageGiB: 2048}, "0.8.0"
+		if storeAway {
+			cfg.Backup = dbaas.BackupConfig{Endpoint: "https://store.example", Bucket: "backups", PlatformManaged: true}
+			cfg.BackupKey = func(context.Context, string) (string, string, error) { return "", "", errors.New("no answer") }
+		}
+		api := &createStopAPI{readInvariantAPI: a}
+		svc := dbaas.NewWithAPI(api, cfg, es.ID)
+		h.dbaasFor = func(*externalservice.ExternalService) (*dbaas.Service, error) { return svc, nil }
+		attempt, w := &createAttempt{}, httptest.NewRecorder()
+		r := httptest.NewRequest("POST", "/fixture", nil)
+		h.dbaasCreate(w, r.WithContext(context.WithValue(r.Context(), createAttemptKey{}, attempt)), nil, p, es, providers.CreateRequest{Type: cloud.TypeDatabaseCluster, Data: map[string]any{
+			"name": "fixture", "engine": "postgresql", "version": "fixture", "replicas": float64(1), "cpu": float64(2), "memoryGiB": float64(4), "storageGiB": float64(20)}})
+		freed := settleCreate("p1", w.Code, w.Body.Bytes(), attempt, time.Now()) == nil
+		if w.Code < 400 || freed != storeAway || (api.writes == 0) != storeAway {
+			t.Errorf("store away %t: %d %s, %d writes, key freed %t", storeAway, w.Code, w.Body, api.writes, freed)
 		}
 	}
 }

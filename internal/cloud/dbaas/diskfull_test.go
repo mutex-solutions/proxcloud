@@ -610,6 +610,7 @@ func TestMySQLStorageGrowsOnlyWhereTheVolumesDo(t *testing.T) {
 			}
 			dig(api.apps[key("argocd", spec.ID)], "spec", "source").(map[string]any)["targetRevision"] = chart
 			storedValues(api, spec.ID)["autoscale"] = map[string]any{"enabled": true, "maxCpu": 2, "maxMemoryGi": 4, "maxStorageGi": 100}
+			bindVolumes(api, spec.ID, "20Gi")
 			api.ops = nil
 			return api, s, spec.ID, func() int { return intAt(storedValues(api, spec.ID)["storage"].(map[string]any), "sizeGi") }
 		}
