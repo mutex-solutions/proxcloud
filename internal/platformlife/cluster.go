@@ -1476,20 +1476,15 @@ func (x *acq) seedPlatform(ctx context.Context) error {
 	if err := x.check(ctx); err != nil {
 		return err
 	}
-	// A rotation that died between storing the new credential and deleting the old Secrets left a token Secret that
-	// nothing stores: every one but the stored credential's goes.
-	if stored := x.in.Status.Seed.TokenSecret; stored != "" {
-		all, err := seed.ListSecrets(ctx, SeedPortalNamespace, "")
-		if err != nil {
-			return classify(CodeSeedAPIUnreachable, err)
+	// A rotation that died halfway left a token Secret that nothing stores: every one but the stored credential's goes.
+	// x.check reads the record again.
+	if err := sweepSeedTokens(ctx, seed, math.MaxInt, func(ctx context.Context) (string, error) {
+		if err := x.check(ctx); err != nil {
+			return "", err
 		}
-		for _, s := range all {
-			if name := str(s, "metadata", "name"); strings.HasPrefix(name, strings.TrimSuffix(SeedPortalTokenSecret, "1")) && name != stored {
-				if err := seed.DeleteSecret(ctx, SeedPortalNamespace, name); err != nil {
-					return classify(CodeSeedAPIUnreachable, err)
-				}
-			}
-		}
+		return x.in.Status.Seed.TokenSecret, nil
+	}); err != nil {
+		return classify(CodeSeedAPIUnreachable, err)
 	}
 	if err := seed.ApplyCR(ctx, "helm.cattle.io", "v1", "helmcharts", chart); err != nil {
 		return classify(CodeComponentUnhealthy, err)
