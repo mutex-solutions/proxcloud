@@ -258,6 +258,7 @@ func TestVaultAppGrantAndSession(t *testing.T) {
 func TestGrantWithoutSecret(t *testing.T) {
 	g := AppGrant{ID: strings.Repeat("a", 24), CredentialID: strings.Repeat("b", 24), Path: "shop/db", Days: 90, NoSecret: true}
 	rows := map[string]map[string]any{"sys/auth": {}}
+	secrets, logins := 0, 0
 	n := Namespace{path: "scope", client: &Client{origin: "https://fixture.invalid/v1/", http: &http.Client{Transport: historyTransport(func(r *http.Request) (*http.Response, error) {
 		p, code := strings.TrimPrefix(r.URL.RequestURI(), "/v1/"), 200
 		if r.Method != "GET" {
@@ -281,6 +282,22 @@ func TestGrantWithoutSecret(t *testing.T) {
 			rows[p], rows[p+"/role-id"] = in, map[string]any{"role_id": fixtureRoleID}
 		case "DELETE " + g.role(), "DELETE " + g.policy():
 			delete(rows, p)
+		case "POST " + g.role() + "/secret-id":
+			if in["metadata"] != `{"pc_cred":"`+g.CredentialID+`"}` || in["ttl"] != float64(60) || in["num_uses"] != float64(1) || r.Header.Get("X-Vault-Token") != "parent" {
+				t.Error("SecretID for more than one login", in)
+			}
+			secrets++
+			b, _ := json.Marshal(map[string]any{"data": map[string]any{"secret_id": fixtureSecretID, "secret_id_accessor": fixtureAppAccessor, "secret_id_ttl": 60}})
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(b)))}, nil
+		case "POST auth/approle/login":
+			if in["role_id"] != fixtureRoleID || in["secret_id"] != fixtureSecretID || r.Header.Get("X-Vault-Token") != "" {
+				t.Error("wrong login", in)
+			}
+			logins++
+			a := authGrant("workload", g.name(), 300)
+			a["metadata"] = map[string]string{"pc_cred": g.CredentialID, "role_name": g.name()}
+			b, _ := json.Marshal(map[string]any{"auth": a})
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(b)))}, nil
 		default:
 			t.Fatal("unexpected operation", r.Method, p)
 		}
@@ -295,6 +312,14 @@ func TestGrantWithoutSecret(t *testing.T) {
 	}
 	if _, err := n.CreateApp(t.Context(), "parent", g); err != ErrIdentity {
 		t.Fatal("adopted an existing role", err)
+	}
+	if s, err := n.LoginWorkload(t.Context(), "parent", g, fixtureRoleID); err != nil || s.Token() != "workload" || s.TTL() != 300 || secrets != 1 || logins != 1 {
+		t.Fatal("no session for a checked workload", err, secrets, logins)
+	}
+	withSecret := g
+	withSecret.NoSecret = false
+	if _, err := n.LoginWorkload(t.Context(), "parent", withSecret, fixtureRoleID); err != ErrInvalid || secrets != 1 {
+		t.Fatal("made a SecretID for a grant that has one", err)
 	}
 	checkpoints := 0
 	checkpoint := func() error { checkpoints++; return nil }

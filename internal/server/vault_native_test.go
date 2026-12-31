@@ -22,6 +22,8 @@ import (
 const nativeTestNS = "p-111111111111111111111111-222222222222222222222222"
 const nativeBody = `{"role_id":"aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa","secret_id":"bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"}`
 
+const nativeAccount = `{"jwt":"head.claims.signature","role":"333333333333333333333333"}`
+
 type nativeStub struct {
 	pin             string
 	calls           int
@@ -43,6 +45,13 @@ func (s *nativeStub) VaultAppNativeLogin(_ context.Context, id, ns, role, secret
 		return "", vault.NativeSession{}, vault.ErrDenied
 	}
 	return "opaque-test-token", vault.NativeSession{Policy: "pc-app-test", Expires: time.Now().Add(300 * time.Second)}, nil
+}
+func (s *nativeStub) VaultKubernetesLogin(ctx context.Context, id, ns, role, jwt string) (string, vault.NativeSession, error) {
+	if role != "333333333333333333333333" || jwt != "head.claims.signature" {
+		return "", vault.NativeSession{}, vault.ErrInvalid
+	}
+	s.op = "account"
+	return s.VaultAppNativeLogin(ctx, id, ns, role, jwt)
 }
 func (s *nativeStub) session(op, id, ns, token, path string) error {
 	s.calls++
@@ -210,6 +219,9 @@ func TestVaultNativeClientRequests(t *testing.T) {
 	for _, tc := range []struct{ name, method, uri, body, route, op, path, answer string }{
 		{"agent login", "PUT", "/v1/auth/approle/login", nativeBody, "login", "", "", `"metadata":{"role_name":"pc-app-test"},"orphan":true,"policies":["pc-app-test"],"renewable":false`},
 		{"direct login", "POST", "/v1/auth/approle/login", nativeBody, "login", "", "", `"client_token":"opaque-test-token"`},
+		// External Secrets Operator uses the same client. An ended token of its own goes with the next login.
+		{"account login", "PUT", "/v1/auth/kubernetes/login", nativeAccount, "kubernetes-login", "account", "", `"client_token":"opaque-test-token","lease_duration":299,"metadata":{"role_name":"pc-app-test"},"orphan":true,"policies":["pc-app-test"],"renewable":false`},
+		{"account direct login", "POST", "/v1/auth/kubernetes/login", nativeAccount, "kubernetes-login", "account", "", `"client_token":"opaque-test-token"`},
 		{"agent template", "GET", "/v1/sys/internal/ui/mounts/secret/data/shop/db", "", "mount", "lookup", "", `{"data":{"options":{"version":"2"},"path":"secret/","type":"kv"}}`},
 		{"login", "GET", "/v1/auth/token/lookup-self", "", "lookup-self", "lookup", "", `"id":"opaque-test-token","meta":null,"num_uses":0,"orphan":true,"policies":["pc-kv-cli-read"],"renewable":false,"ttl":3599,"type":"service"`},
 		{"kv get -mount", "GET", "/v1/sys/internal/ui/mounts/secret", "", "mount", "lookup", "", `"version":"2"`},
@@ -234,6 +246,10 @@ func TestVaultNativeClientRequests(t *testing.T) {
 
 		{name: "too deep", method: "GET", uri: "/v1/secret/metadata/a/" + deep},
 		{name: "mount too deep", method: "GET", uri: "/v1/sys/internal/ui/mounts/secret/a/" + deep},
+		{name: "account login by GET", method: "GET", uri: "/v1/auth/kubernetes/login"},
+		{name: "account login on another mount", method: "PUT", uri: "/v1/auth/kubernetes-2/login", body: nativeAccount},
+		{name: "account mount config", method: "PUT", uri: "/v1/auth/kubernetes/config", body: `{}`},
+		{name: "account role", method: "GET", uri: "/v1/auth/kubernetes/role/333333333333333333333333"},
 		{name: "renew", method: "PUT", uri: "/v1/auth/token/renew-self", body: `{}`},
 		{name: "lookup of another token", method: "POST", uri: "/v1/auth/token/lookup", body: `{"token":"other"}`},
 		{name: "revoke another token", method: "PUT", uri: "/v1/auth/token/revoke", body: `{"token":"other"}`},
@@ -314,6 +330,25 @@ func TestVaultNativeCapabilityBody(t *testing.T) {
 		if paths, ok := nativeCapabilityPaths(strings.NewReader(body), "mine"); ok != (want > 0) || ok && len(paths) != want {
 			t.Errorf("%.40s: %v %v", body, paths, ok)
 		}
+	}
+}
+
+func TestVaultNativeAccountBody(t *testing.T) {
+	const role = "333333333333333333333333"
+	for body, want := range map[string]bool{
+		nativeAccount: true, `{}`: false, `{"role":"` + role + `"}`: false, `{"jwt":"a.b.c"}`: false, nativeAccount + `{}`: false,
+		`{"role":"eso","jwt":"a.b.c"}`: false, `{"role":"` + role + `","jwt":"a b"}`: false, `{"role":"` + role + `","jwt":7}`: false, `{"role":"` + role + `","jwt":"a.b.c","token":"x"}`: false,
+	} {
+		if _, _, ok := nativeAccountToken(strings.NewReader(body)); ok != want {
+			t.Error(body, ok)
+		}
+	}
+	r, s := nativeRequest()
+	r.RequestURI, r.URL.Path, r.ContentLength = "/v1/auth/kubernetes/login", "/v1/auth/kubernetes/login", nativeAccountBody+1
+	w := httptest.NewRecorder()
+	(vaultNativeHandler{s, s}).ServeHTTP(w, r)
+	if route := edgeRoute(t, r); w.Code != 400 || s.calls != 0 || route != "refused" {
+		t.Error("body over the limit", w.Code, s.calls, route)
 	}
 }
 

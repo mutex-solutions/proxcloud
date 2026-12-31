@@ -2,6 +2,7 @@ package vault
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"time"
@@ -23,6 +24,27 @@ func (s AppSession) TTL() int         { return s.ttl }
 type NativeSession struct {
 	Policy  string
 	Expires time.Time
+}
+
+// workloadSecretSeconds is the life of a SecretID that the portal uses at once.
+const workloadSecretSeconds = 60
+
+// LoginWorkload opens a session for a workload that the portal has checked
+// itself. Its SecretID works for this one login and never leaves the portal.
+func (n Namespace) LoginWorkload(ctx context.Context, provisioner string, g AppGrant, roleID string) (AppSession, error) {
+	if !g.valid() || !g.NoSecret || n.path == "" {
+		return AppSession{}, ErrInvalid
+	}
+	meta, _ := json.Marshal(map[string]string{"pc_cred": g.CredentialID})
+	var issued struct {
+		Data struct {
+			Secret string `json:"secret_id"`
+		}
+	}
+	if err := n.client.call(ctx, http.MethodPost, g.role()+"/secret-id", n.path, provisioner, map[string]any{"metadata": string(meta), "ttl": workloadSecretSeconds, "num_uses": 1}, &issued); err != nil {
+		return AppSession{}, err
+	}
+	return n.LoginApp(ctx, provisioner, g, roleID, issued.Data.Secret)
 }
 
 // LoginApp returns only a checked service token. The portal must durably record

@@ -22,9 +22,10 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
-// workloadKube is the management cluster: it knows the kubeconfig of pc-c-1 in the namespace of project p alone.
+// workloadKube is the management cluster: it knows the kubeconfig of pc-c-1 in the namespace of one project alone.
 type workloadKube struct {
 	kamaji.K8sAPI
+	project    string
 	kubeconfig string
 	app        map[string]any
 	recorded   string // the Proxmox provider that the cluster was made on
@@ -36,14 +37,14 @@ func (k *workloadKube) GetApplication(context.Context, string, string) (map[stri
 }
 
 func (k *workloadKube) SecretAnnotations(_ context.Context, ns, name string) (map[string]string, error) {
-	if ns != kamaji.NamespaceFor("p") || name != kamaji.CloudSecretName("pc-c-1") {
+	if ns != kamaji.NamespaceFor(k.project) || name != kamaji.CloudSecretName("pc-c-1") {
 		return nil, k.recordErr
 	}
 	return map[string]string{"proxcloud.io/compute-service": k.recorded}, k.recordErr
 }
 
 func (k *workloadKube) GetTenantControlPlane(_ context.Context, ns, name string) (map[string]any, error) {
-	if ns != kamaji.NamespaceFor("p") || name != kamaji.ControlPlaneName("pc-c-1") {
+	if ns != kamaji.NamespaceFor(k.project) || name != kamaji.ControlPlaneName("pc-c-1") {
 		return nil, errors.New("another control plane")
 	}
 	return map[string]any{"metadata": map[string]any{"name": name}}, nil
@@ -86,7 +87,7 @@ func TestVaultWorkloadIsReviewedByItsOwnCluster(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kube := &workloadKube{}
+	kube := &workloadKube{project: "p"}
 	e.h.kamajiFor = func(es *externalservice.ExternalService) (*kamaji.Service, error) {
 		kube.kubeconfig = kc
 		return kamaji.NewWithAPI(kube, es.KamajiConfig(), es.ID), nil

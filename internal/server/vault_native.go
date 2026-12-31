@@ -25,6 +25,7 @@ import (
 // The arguments start with the installation and the namespace.
 type VaultNativeService interface {
 	VaultAppNativeLogin(ctx context.Context, installation, namespace, role, secret string) (string, vault.NativeSession, error)
+	VaultKubernetesLogin(ctx context.Context, installation, namespace, role, jwt string) (string, vault.NativeSession, error)
 	VaultAppRead(ctx context.Context, installation, namespace, token, path string, version uint64) (vault.Secret, error)
 	VaultNativeSession(ctx context.Context, installation, namespace, token string) (vault.NativeSession, error)
 	VaultNativeRevoke(ctx context.Context, installation, namespace, token string) error
@@ -40,6 +41,7 @@ type VaultEdgeAuthority interface {
 
 var edgeURI = regexp.MustCompile(`^spiffe://proxcloud/vault-edge/(pi-[0-9a-f]{8})$`)
 var nativeNamespace = regexp.MustCompile(`^p-[0-9a-f]{24}-[0-9a-f]{24}$`)
+var nativeLoginID = regexp.MustCompile(`^[0-9a-f]{24}$`)
 var nativeUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // NewVaultNativeServer is deliberately not mounted on the app, MCP, management
@@ -141,6 +143,20 @@ func nativeCredentials(r io.Reader) (string, string, bool) {
 	return role, secret, true
 }
 
+// nativeAccountToken reads the login of a Kubernetes service account.
+func nativeAccountToken(r io.Reader) (string, string, bool) {
+	var in struct {
+		Role string `json:"role"`
+		JWT  string `json:"jwt"`
+	}
+	d := json.NewDecoder(io.LimitReader(r, nativeAccountBody+1))
+	d.DisallowUnknownFields()
+	if d.Decode(&in) != nil || d.Decode(new(any)) != io.EOF || !nativeLoginID.MatchString(in.Role) || !nativeBearer(in.JWT) {
+		return "", "", false
+	}
+	return in.Role, in.JWT, true
+}
+
 // nativePaths accepts one path or a list, as OpenBao does.
 type nativePaths []string
 
@@ -173,7 +189,10 @@ func nativeCapabilityPaths(r io.Reader, token string) ([]string, bool) {
 	return paths, len(paths) > 0 && len(paths) <= 32 && !slices.ContainsFunc(paths, func(s string) bool { return s == "" || len(s) > 512 })
 }
 
-const nativeCapabilityBody = 12 << 10
+const (
+	nativeCapabilityBody = 12 << 10
+	nativeAccountBody    = 8 << 10
+)
 
 // As large as a request of the console.
 const nativeChangeBody = 64 << 10
@@ -187,6 +206,7 @@ var nativeRoutes = []struct {
 	uri   *regexp.Regexp
 }{
 	{"login", true, regexp.MustCompile(`^/v1/auth/approle/login$`)},
+	{"kubernetes-login", true, regexp.MustCompile(`^/v1/auth/kubernetes/login$`)},
 	{"revoke-self", true, regexp.MustCompile(`^/v1/auth/token/revoke-self$`)},
 	{"capabilities-self", true, regexp.MustCompile(`^/v1/sys/capabilities-self$`)},
 	{"lookup-self", false, regexp.MustCompile(`^/v1/auth/token/lookup-self$`)},
@@ -288,6 +308,8 @@ func (h vaultNativeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch route {
 	case "login":
 		limit = 1024
+	case "kubernetes-login":
+		limit = nativeAccountBody
 	case "capabilities-self":
 		limit = nativeCapabilityBody
 	case "write", "delete", "undelete", "encrypt", "decrypt":
@@ -299,13 +321,18 @@ func (h vaultNativeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		nativeFailure(w, 400)
 		return
 	}
-	if route == "login" {
-		role, secret, ok := nativeCredentials(r.Body)
-		if len(r.Header.Values("X-Vault-Token")) != 0 || !ok {
+	if route == "login" || route == "kubernetes-login" {
+		read, login := nativeCredentials, h.ops.VaultAppNativeLogin
+		if route == "kubernetes-login" {
+			read, login = nativeAccountToken, h.ops.VaultKubernetesLogin
+		}
+		role, secret, ok := read(r.Body)
+		// External Secrets Operator sends its ended token with the next login. It is never read.
+		if route == "login" && len(r.Header.Values("X-Vault-Token")) != 0 || !ok {
 			nativeFailure(w, 400)
 			return
 		}
-		token, session, err := h.ops.VaultAppNativeLogin(ctx, id, ns, role, secret)
+		token, session, err := login(ctx, id, ns, role, secret)
 		if err != nil {
 			nativeError(w, err)
 			return

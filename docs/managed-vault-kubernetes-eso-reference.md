@@ -1,6 +1,6 @@
 # Managed Vault and External Secrets Operator: offline reference
 
-**22.08 is on hold. Do not deploy this reference to a managed Vault installation.** The [example](examples/vault-kubernetes-eso.yaml) is rendered from synthetic data and uses `vault.example.invalid`. It installs neither ESO nor a Vault authentication mount, and it contains no value or credential. The current Managed Vault edge accepts AppRole login and exact KV reads; it does not accept Kubernetes login. Do not point ESO at Bao's private listener, proxy generic Vault paths, or use a static token or a SecretID to fill the gap.
+**Do not deploy the example to a managed Vault installation.** The endpoint accepts the [login of an enrolled account](#log-in-with-an-account-token), but the [example](examples/vault-kubernetes-eso.yaml) is rendered from synthetic data and uses `vault.example.invalid`. It installs neither ESO nor a Vault authentication mount, and it contains no value or credential. Do not point ESO at Bao's private listener, proxy generic Vault paths, or use a static token or a SecretID to fill the gap.
 
 ## What the contract checks
 
@@ -32,6 +32,17 @@ The portal goes through the same journaled steps as for an AppRole login: it cre
 
 Revoking the login blocks it and its sessions first and then removes the role and the policy. A transfer or suspension of the project, a new Vault generation, and a secret deleted and created again at the same path end the login as well. Other logins are not affected.
 
+## Log in with an account token
+
+Clients use the workload endpoint `https://<vault.host>`, the Vault namespace of the login, the mount `kubernetes` and the role of the login. The service account token must have exactly the audience of the login. The [request](api.md#managed-vault-workload-endpoint) is the Kubernetes login of OpenBao and Vault clients; other mount names answer `404`.
+
+1. The portal finds the login by its role and checks the project, the attachment, the Vault generation and the expiry of the login.
+2. The enrolled cluster reviews the token, as described below.
+3. The portal makes a SecretID for the role of this login, valid for one use and one minute, and signs in at Vault with it. The SecretID never leaves the portal, and the account token is never sent to Vault.
+4. The answer is a token for at most five minutes with the one policy of the login. It cannot be renewed: when it ends, the client logs in again. It counts against the 100 native sessions of the binding until it ends or the client revokes it.
+
+Each read checks the project, the attachment, the Vault generation, the login and the secret again. The cluster and the account are checked at login only, so an account that was deleted can read for at most five more minutes. Revoke the login to stop it at once.
+
 ## How the portal checks an account token
 
 At enrolment the portal finds the cluster among the project's own, in the location of the Vault, and records three UIDs that it reads from the cluster: the namespace `kube-system` (the cluster itself), the workload's namespace and its ServiceAccount. The location of a cluster is the Proxmox provider recorded when it was made, not the setting of its Kubernetes provider, which may serve several. A cluster from before there was such a record counts only when the project has a single Proxmox provider that it can be on. The portal does not check the ESO installation, its CRDs or its rights: when they are wrong, ESO gets no token.
@@ -40,11 +51,11 @@ At login the portal reads the same three UIDs again, and only when none has chan
 
 The issuer is no evidence, because managed clusters can share one. Enroll again after a cluster, a namespace or an account was made again.
 
-## Before offering Kubernetes login
+## Before deploying the operator
 
-1. The portal verifies the account token, by `TokenReview` at the managed cluster's own API with the kubeconfig that the portal already holds for that cluster (see below). Bao never reaches a tenant API, and no reviewer credential is handed to it. The login route that uses this check is not there yet; do not change the existing AppRole edge as a shortcut.
-2. Enrolment and revocation are in place (see above). The login route must recheck the project attachment, organization, item and recovery generation at login and at every read. A normal Kubernetes role binds account and namespace **names**; `serviceaccount_uid` chooses the identity alias, not an allowlist of UIDs. The offline matcher does not make ESO or the auth mount enforce the recorded UIDs.
-3. Verify the pinned ESO client against the exact edge route set and minimum policy. In addition to login and KV reads, versions may call mount discovery, health, token lookup or renewal during validation and refresh. Review each needed operation explicitly; if the strict contract is unsupported, keep 22.08 off rather than enabling generic pass-through or weakening the role.
+1. The portal verifies the account token, by `TokenReview` at the managed cluster's own API with the kubeconfig that the portal already holds for that cluster (see below). Bao never reaches a tenant API, and no reviewer credential is handed to it.
+2. Enrolment, login and revocation are in place (see above). A normal Kubernetes role binds account and namespace **names**; `serviceaccount_uid` chooses the identity alias, not an allowlist of UIDs. The portal compares the UIDs itself, and Bao has no Kubernetes auth mount.
+3. Verify the pinned ESO client against the exact edge route set and minimum policy. In addition to login and KV reads, versions may call mount discovery, health, token lookup or renewal during validation and refresh. Review each needed operation explicitly; if the strict contract is unsupported, do not deploy the operator rather than enabling generic pass-through or weakening the role.
 4. After the RC gate, prove a workload gets a fake value on a real managed cluster and repeats after an upgrade. Exercise wrong cluster, namespace, account, audience, path, role and generation; recreated objects, transfer, suspension, revocation and backend outage; and ESO refresh and expiry. An old Kubernetes Secret can remain after Vault access fails or is revoked (`Retain` in the example). Document and test cleanup and value rotation separately; revoking a read cannot recall a copied value.
 
-The fixture proves only binding comparison and manifest shape. It is not evidence of a working auth path, deployable ESO integration, or release readiness.
+The fixture proves only binding comparison and manifest shape. It is not evidence of a deployable ESO integration or release readiness.

@@ -88,7 +88,13 @@ For a workload in a managed Kubernetes cluster of this project, choose **Kuberne
 
 No SecretID is issued. The login list shows the role, the audience and the Vault namespace that the workload needs. Anyone who can use the account can read the secret, so give each workload its own account. If the cluster, the namespace or the account is deleted and made again, revoke the login and create a new one.
 
-This version records the access. The workload endpoint does not accept service account tokens yet.
+The workload logs in at the native HTTPS endpoint your operator confirms, with the Kubernetes login that Vault and OpenBao clients have:
+
+- mount `kubernetes` and the role from the list
+- the Vault namespace from the list
+- a token of the service account whose only audience is the one from the list. Request it through a projected volume or the TokenRequest API. The default token of a pod is refused
+
+The answer is a token for at most five minutes that reads this one secret. It cannot be renewed, so the client logs in again when it ends. Each login asks your cluster whether the service account token is still valid. A deleted service account stops at the next login; to stop access at once, revoke the login.
 
 ## Replace the credential of a workload
 

@@ -114,7 +114,8 @@ func (h *Handler) checkAppProject(ctx context.Context, t vaultTarget, row vaultB
 // No public route is registered here. These callbacks belong exclusively to
 // the separately authenticated installation router. Never accept a portal
 // identity from the edge; human claims come only from the stored session.
-func (h *Handler) withVaultApp(ctx context.Context, installation, namespace, action string, use func(context.Context, *vaultProvider, vaultBindingRecord, *vaultQuota, vault.Namespace, string, *vaultAudit, string) error) error {
+// review, if any, runs before the site is locked: it may wait for a cluster.
+func (h *Handler) withVaultApp(ctx context.Context, installation, namespace, action string, review func(context.Context, vaultTarget, vaultBindingRecord, *vaultAudit, string) error, use func(context.Context, *vaultProvider, vaultBindingRecord, *vaultQuota, vault.Namespace, string, *vaultAudit, string) error) error {
 	v := h.vaultProvider
 	if v == nil || v.db == nil || h.audit == nil || httpx.RC(ctx) != nil || auth.IsMCPDispatch(ctx) {
 		return vault.ErrDenied
@@ -141,6 +142,11 @@ func (h *Handler) withVaultApp(ctx context.Context, installation, namespace, act
 		}
 		if err := a.record(locked, "INTENT"); err != nil {
 			return err
+		}
+		if review != nil {
+			if err := review(locked, t, row, &a, epoch); err != nil {
+				return err
+			}
 		}
 		err = v.admit(locked, t, action, func(c context.Context, in *platformlife.Installation, growth bool) error {
 			current, quota, err := v.appScope(c, t, row.Owner.Organization, in)
@@ -185,32 +191,75 @@ func (h *Handler) VaultAppNativeLogin(ctx context.Context, installation, namespa
 	if !appUUID.MatchString(roleID) || !appUUID.MatchString(secretID) || roleID == secretID {
 		return "", vault.NativeSession{}, vault.ErrDenied
 	}
+	return h.nativeLogin(ctx, installation, namespace, "", roleID, secretID)
+}
+
+// VaultKubernetesLogin takes the login ID as the role. The enrolled cluster
+// itself reviews the account token, which goes nowhere else.
+func (h *Handler) VaultKubernetesLogin(ctx context.Context, installation, namespace, role, jwt string) (string, vault.NativeSession, error) {
+	if !vaultObjectID.MatchString(role) || jwt == "" {
+		return "", vault.NativeSession{}, vault.ErrDenied
+	}
+	return h.nativeLogin(ctx, installation, namespace, loginKubernetes, role, jwt)
+}
+
+// recordedLogin finds the one login that a workload names. The caller also
+// checks it against the inventory.
+func (v *vaultProvider) recordedLogin(ctx context.Context, row vaultBindingRecord, kind, role, epoch string, a *vaultAudit) (vaultLogin, error) {
+	field := "role"
+	if kind == loginKubernetes {
+		field = "_id"
+	}
+	var rows []vaultLogin
+	if err := v.db.C(vaultLoginTable).Find(ctx, pgdoc.M{"scope.id": row.ID, field: role}, &rows, pgdoc.Limit(2)); err != nil {
+		return vaultLogin{}, vault.ErrUnavailable
+	}
+	if len(rows) != 1 || rows[0].Kind != kind || rows[0].Scope != row || !rows[0].validKind() || !rows[0].active(time.Now()) || rows[0].Epoch != epoch {
+		return vaultLogin{}, vault.ErrDenied
+	}
+	a.event.Actor = &audit.AuditActor{Type: "VAULT_APP", ID: rows[0].ID}
+	a.item = rows[0].Item
+	return rows[0], nil
+}
+
+// secret is the SecretID, or the token of the account.
+func (h *Handler) nativeLogin(ctx context.Context, installation, namespace, kind, role, secret string) (string, vault.NativeSession, error) {
+	var review func(context.Context, vaultTarget, vaultBindingRecord, *vaultAudit, string) error
+	if kind == loginKubernetes {
+		review = func(c context.Context, t vaultTarget, row vaultBindingRecord, a *vaultAudit, epoch string) error {
+			l, err := h.vaultProvider.recordedLogin(c, row, kind, role, epoch, a)
+			if err != nil {
+				return err
+			}
+			p, err := h.svc.GetProjectByID(c, t.project)
+			if err != nil || p == nil {
+				return vault.ErrUnavailable
+			}
+			return h.reviewVaultWorkload(c, p, t.location, l.Workload, l.Audience, secret)
+		}
+	}
 	var session vault.AppSession
 	var ns vault.Namespace
 	var policy string
 	var expires time.Time
-	err := h.withVaultApp(ctx, installation, namespace, vaultNativeLogin, func(c context.Context, v *vaultProvider, row vaultBindingRecord, quota *vaultQuota, n vault.Namespace, parent string, a *vaultAudit, epoch string) error {
-		var roles []vaultLogin
-		if err := v.db.C(vaultLoginTable).Find(c, pgdoc.M{"scope.id": row.ID, "role": roleID}, &roles, pgdoc.Limit(2)); err != nil {
-			return vault.ErrUnavailable
-		}
-		if len(roles) != 1 {
-			return vault.ErrDenied
-		}
-		l := roles[0]
+	err := h.withVaultApp(ctx, installation, namespace, vaultNativeLogin, review, func(c context.Context, v *vaultProvider, row vaultBindingRecord, quota *vaultQuota, n vault.Namespace, parent string, a *vaultAudit, epoch string) error {
 		now := time.Now().UTC()
-		if l.Kind != "" || !l.matches(row, quota) || !l.active(now) || l.Role != roleID || l.Epoch != epoch {
+		l, err := v.recordedLogin(c, row, kind, role, epoch, a)
+		if err != nil {
+			return err
+		}
+		if !l.matches(row, quota) {
 			return vault.ErrDenied
 		}
-		a.event.Actor = &audit.AuditActor{Type: "VAULT_APP", ID: l.ID}
-		a.item = l.Item
 		if err := v.sessionRoom(c, row.ID, ""); err != nil {
 			return err
 		}
 		ns = n
-		var err error
-		session, err = n.LoginApp(c, parent, l.grant(), roleID, secretID)
-		if err != nil {
+		if kind == loginKubernetes {
+			if session, err = n.LoginWorkload(c, parent, l.grant(), l.Role); err != nil {
+				return vault.ErrUnavailable // not the fault of the reviewed account
+			}
+		} else if session, err = n.LoginApp(c, parent, l.grant(), role, secret); err != nil {
 			return vault.ErrDenied
 		}
 		expires = now.Add(time.Duration(session.TTL()) * time.Second)
@@ -282,7 +331,7 @@ func (h *Handler) withNativeSession(ctx context.Context, installation, namespace
 		right = action
 	}
 	var expiry time.Time
-	err := h.withVaultApp(ctx, installation, namespace, action, func(c context.Context, v *vaultProvider, row vaultBindingRecord, quota *vaultQuota, n vault.Namespace, parent string, a *vaultAudit, epoch string) error {
+	err := h.withVaultApp(ctx, installation, namespace, action, nil, func(c context.Context, v *vaultProvider, row vaultBindingRecord, quota *vaultQuota, n vault.Namespace, parent string, a *vaultAudit, epoch string) error {
 		s := vaultHolder{provider: v, quota: quota, ns: n, parent: parent, audit: a}
 		if found, err := v.db.C(vaultSessionTable).Get(c, appDigest(token), &s.session); err != nil || !found || s.session.Scope != row || token == parent {
 			return vault.ErrDenied

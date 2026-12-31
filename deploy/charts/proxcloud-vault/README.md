@@ -176,8 +176,8 @@ The portal listener uses `PROXCLOUD_VAULT_NATIVE_ADDR` and file paths
 restrict network access to edge sources, and restart for TLS file changes.
 Do not expose this port as the general portal API. It has no UI, health,
 admin, MCP, token-renewal, or generic proxy routes. Workloads send an AppRole
-login and read KV data using the bound `X-Vault-Namespace` and original
-short-lived token. The edge and the portal keep the same closed
+login or the token of an enrolled Kubernetes service account, and read KV
+data using the bound `X-Vault-Namespace` and original short-lived token. The edge and the portal keep the same closed
 [list of requests](../../../docs/api.md#managed-vault-workload-endpoint),
 which also has the lookups that the OpenBao Agent and command line make.
 Switching the chart or listener on does not activate the

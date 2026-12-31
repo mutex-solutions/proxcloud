@@ -136,6 +136,10 @@ instead of a SecretID. Creation reads the cluster, namespace and account UIDs
 SecretID, so the record has a role and no accessor. The login ID is the role
 name and part of the audience. Limits, listing, revocation and every binding
 check are those of the other logins. The AppRole login refuses this kind.
+`VaultKubernetesLogin` finds the login by its ID and calls `reviewVaultWorkload`
+under the project lock, before the regional one. `Namespace.LoginWorkload` then
+makes a SecretID for one use within a minute and opens the session with it. The
+session, audit and reads are those of an AppRole login.
 
 `vaultLogin.listView` computes `expiryWarningDays` on the authorized AppRole
 list only. A current active grant must still match the project epoch, namespace
