@@ -225,6 +225,8 @@ func indexName(fields map[string]any) (dbaas.IndexName, bool) {
 //   - MANAGE_ACCESS {databases,users,roles?,expected?} → declarative logical databases / users (new
 //     passwords returned once)
 //   - RESET_USER_PASSWORD {username} → rotates a customer-created user's password, returned once
+//   - LIST_UNMANAGED_USERS {} / REMOVE_UNMANAGED_USER {username} → postgresql only: the roles that can sign in and are not in
+//     the list of MANAGE_ACCESS (dbaas/postgres_users.go)
 //   - LIST_EXTENSIONS / ENABLE_EXTENSION / DISABLE_EXTENSION → one logical PostgreSQL database
 //   - GET_LOGS {lines?}        → tail of every pod's engine log
 //   - SET_PARAMETERS {parameters} → whole desired runtime-settings set (allowlisted)
@@ -285,7 +287,8 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 
 	switch action {
 	case "RESIZE", "RESIZE_STORAGE", "SCALE_REPLICAS", "RESTART", "RESET_PASSWORD", "UPGRADE", "UPDATE_SYSTEM_IMAGE", "SET_SSO", "SET_CUSTOM_DOMAIN", "SET_AUTOSCALE", "MANAGE_ACCESS", "SET_INDEX_POLICIES", "SET_READ_ENDPOINT", "SET_PARAMETERS", "REBUILD_INSTANCE",
-		"LIST_EXTENSIONS", "ENABLE_EXTENSION", "DISABLE_EXTENSION", "GET_QUERY_STATISTICS", "SET_MARIADB_PLUGINS", "SET_POSTGRESQL_OPTIONS":
+		"LIST_EXTENSIONS", "ENABLE_EXTENSION", "DISABLE_EXTENSION", "GET_QUERY_STATISTICS", "SET_MARIADB_PLUGINS", "SET_POSTGRESQL_OPTIONS",
+		"LIST_UNMANAGED_USERS", "REMOVE_UNMANAGED_USER":
 		if msg := dbaas.ActionRefusal(engine, action); msg != "" {
 			h.fail(w, httpx.BadRequest(msg))
 			return true
@@ -685,6 +688,24 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			return true
 		}
 		httpx.OK(w, map[string]any{"result": "UPDATING", "credentials": created, "backupStarted": backedUp})
+		return true
+
+	case "LIST_UNMANAGED_USERS":
+		users, err := ds.UnmanagedUsers(r.Context(), proj.ID, cr.ExternalID)
+		if err != nil {
+			h.fail(w, err)
+			return true
+		}
+		httpx.OK(w, map[string]any{"result": map[string]any{"users": users}})
+		return true
+
+	case "REMOVE_UNMANAGED_USER":
+		username, _ := data["username"].(string)
+		if err := ds.RemoveUnmanagedUser(r.Context(), proj.ID, cr.ExternalID, username); err != nil {
+			h.fail(w, err)
+			return true
+		}
+		httpx.OK(w, map[string]any{"result": "REMOVED"})
 		return true
 
 	case "LIST_EXTENSIONS", "ENABLE_EXTENSION", "DISABLE_EXTENSION":

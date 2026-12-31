@@ -116,6 +116,8 @@ const (
 
 	// DatabaseSweepSpec: every 15 minutes, a maintenance job: what a deleted managed database leaves on its cluster.
 	DatabaseSweepSpec = "5 4/15 * * * *"
+	// DatabaseUsersSpec: every minute at :50, a maintenance job: users that were removed from managed PostgreSQL databases.
+	DatabaseUsersSpec = "50 * * * * *"
 	// BackupExpirySpec: every 15 minutes, a maintenance job: the lifecycle rules of the backup buckets on the platform's store.
 	BackupExpirySpec = "5 9/15 * * * *"
 	// GPUQuotaHoldsSpec: every five minutes, a maintenance job: the GPUs that a failed create of a cluster still holds.

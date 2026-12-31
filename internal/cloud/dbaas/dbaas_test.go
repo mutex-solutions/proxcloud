@@ -119,6 +119,9 @@ func (f *fakeAPI) ApplySecret(_ context.Context, ns, name string, stringData map
 		obj = map[string]any{"metadata": meta}
 		f.secrets[k] = obj
 		f.secretData[k] = map[string][]byte{}
+	} else {
+		meta := obj["metadata"].(map[string]any)
+		meta["resourceVersion"] = digStr(meta, "resourceVersion") + "1"
 	}
 	f.secretTypes[k] = "Opaque"
 	meta := obj["metadata"].(map[string]any)

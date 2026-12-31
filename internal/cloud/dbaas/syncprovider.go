@@ -119,6 +119,9 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 			}
 			if c := clusters[cnpgClusterName(engine, id)]; c != nil {
 				d := data["database"].(map[string]any)
+				if out := removingUsers(values, c); len(out) > 0 {
+					d["removing_users"] = out
+				}
 				if v := dig(c, "spec", "smartShutdownTimeout"); v != nil {
 					d["shutdown_wait_seconds"] = v
 				}
@@ -349,6 +352,9 @@ func databaseData(app map[string]any, source *databaseSource) map[string]any {
 			}
 		}
 	}
+	if out := removingUsers(values, nil); len(out) > 0 {
+		d["removing_users"] = out
+	}
 	if engine == EnginePostgreSQL && queryStatistics(values) {
 		d["query_statistics"] = true // what is configured, not observed installation or activity
 	}
@@ -480,7 +486,7 @@ func accessNames(values map[string]any, key string) []any {
 	out := make([]any, 0, len(list))
 	for _, raw := range list {
 		item, ok := raw.(map[string]any)
-		if !ok {
+		if !ok || item[userRemoved] == true { // removingUsers has those
 			continue
 		}
 		name := digStr(item, "name")

@@ -363,7 +363,7 @@ func (h *Handler) cloudResourceAudit(u *user.User, p *Project, action, verb stri
 
 // unauditedActions change nothing and hand out no credential. GET_KUBECONFIG and GET_CONNECTION_INFO are reads too, but
 // who took a credential is what an audit trail is for.
-var unauditedActions = map[string]bool{"GET_SETTINGS": true, "GET_POLICY": true, "GET_LOGS": true, "LIST_BACKUPS": true, "LIST_EXTENSIONS": true, "GET_QUERY_STATISTICS": true, "REFRESH": true}
+var unauditedActions = map[string]bool{"GET_SETTINGS": true, "GET_POLICY": true, "GET_LOGS": true, "LIST_BACKUPS": true, "LIST_EXTENSIONS": true, "GET_QUERY_STATISTICS": true, "LIST_UNMANAGED_USERS": true, "REFRESH": true}
 
 // runAudited runs a provider's action handler and logs once it handled the action and succeeded, so a handler with many
 // actions needs no audit call on each success path. The event never carries the action's data: much of it is secret.

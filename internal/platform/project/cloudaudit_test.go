@@ -93,6 +93,8 @@ func TestRunAudited(t *testing.T) {
 		{"another handler's action", "SET_QUOTA", notMine, false, false},
 		{"extension list", "LIST_EXTENSIONS", answer(http.StatusOK), true, false},
 		{"query statistics", "GET_QUERY_STATISTICS", answer(http.StatusOK), true, false},
+		{"users that are not managed", "LIST_UNMANAGED_USERS", answer(http.StatusOK), true, false},
+		{"one of them removed", "REMOVE_UNMANAGED_USER", answer(http.StatusOK), true, true},
 		{"extension enabled", "ENABLE_EXTENSION", answer(http.StatusOK), true, true},
 		{"extension disabled", "DISABLE_EXTENSION", answer(http.StatusOK), true, true},
 		{"a plain read", "GET_SETTINGS", answer(http.StatusOK), true, false},
