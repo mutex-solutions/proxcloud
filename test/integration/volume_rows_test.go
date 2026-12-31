@@ -59,6 +59,7 @@ type rowsPVE struct {
 	// status broadcast, about every 10 s); unset: srv<vmid>. With lagReads set, that many more reads of the VM list
 	// show it, and the list has caught up from the read after them.
 	listName  map[int]string
+	liveName  map[int]string // optional node status override, independent of the cluster list
 	lagReads  int
 	listReads int      // how often the VM list was read
 	writes    []string // every request that is not a read, in order
@@ -154,7 +155,7 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			data([]map[string]any{{"storage": "local-zfs", "type": "zfspool", "content": "images"}, {"storage": "nas", "type": "zfspool", "content": "images"}})
 		case r.Method == http.MethodGet && len(parts) == 6 && parts[2] == "qemu" && parts[4] == "status":
 			id, _ := strconv.Atoi(parts[3])
-			data(map[string]any{"status": f.status(id), "name": "srv" + parts[3], "maxdisk": 10239 << 20})
+			data(map[string]any{"status": f.status(id), "name": cmp.Or(f.liveName[id], "srv"+parts[3]), "maxdisk": 10239 << 20})
 		case r.Method == http.MethodPost && len(parts) == 6 && parts[2] == "qemu" && parts[4] == "status":
 			id, _ := strconv.Atoi(parts[3])
 			if f.on == nil {
@@ -282,6 +283,15 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 // number or its volid. post sends a POST below /project/p1 as the owner and answers the status and the body.
 func rowsSite(t *testing.T, f *rowsPVE, vms map[int]map[string]string) (repo *cloud.Repo, ids map[string]string, post func(path, body string) (int, string)) {
 	t.Helper()
+	repo, ids, send := rowsRouter(t, f, vms)
+	return repo, ids, func(path, body string) (int, string) {
+		w := send(path, body)
+		return w.Code, strings.TrimSpace(w.Body.String())
+	}
+}
+
+func rowsRouter(t *testing.T, f *rowsPVE, vms map[int]map[string]string) (repo *cloud.Repo, ids map[string]string, post func(path, body string) *httptest.ResponseRecorder) {
+	t.Helper()
 	ctx := context.Background()
 	const sub = "owner-sub"
 	db := freshPG(t)
@@ -325,12 +335,12 @@ func rowsSite(t *testing.T, f *rowsPVE, vms map[int]map[string]string) (repo *cl
 	for _, r := range rows {
 		ids[r.ExternalID] = r.ID
 	}
-	return repo, ids, func(path, body string) (int, string) {
+	return repo, ids, func(path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/project/p1"+path, strings.NewReader(body))
 		req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: sub}))
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
-		return w.Code, strings.TrimSpace(w.Body.String())
+		return w
 	}
 }
 
