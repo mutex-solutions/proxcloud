@@ -3100,6 +3100,22 @@
       "type": "integer",
       "minimum": 0
      },
+     "bootFailures": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Consecutive boot timeouts. At three, new reservations back off; a ready runner clears the count."
+     },
+     "drainReason": {
+      "type": "string",
+      "enum": [
+       "github_public_group",
+       "github_installation_lost",
+       "github_installation_disconnected",
+       "project_disabled",
+       "billing_suspended"
+      ],
+      "description": "Automatic drain reason; absent for normal operation. Resume is manual."
+     },
      "operation": {
       "type": "string",
       "enum": [

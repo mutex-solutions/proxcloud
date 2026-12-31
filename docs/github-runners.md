@@ -116,6 +116,25 @@ an empty poll, so queued terminal events are processed before it pauses. A
 stopped guest is not by itself proof of site loss. Matching delayed events can
 settle its job without reviving the VM or reversing a confirmed site loss.
 
+A VM that has not come online five minutes after boot intent begins retirement;
+its slot is held until both registration and VM cleanup are verified. An already
+busy runner is not a failed boot. After three consecutive boot timeouts, the
+pool card shows degraded capacity and the controller backs off new reservations,
+up to five minutes. A successful boot clears the streak. When idle capacity
+has exceeded current demand and the idle target for five minutes, the listener
+checks fresh GitHub statistics before retiring one spare at GitHub first.
+
+A public-group policy, GitHub App suspension or removal, project disable, or
+billing suspension drains the pool and shows the reason on its card. Temporary
+GitHub errors and rate limits refuse new work during the failed check but do
+not change pool state. Drain checks the original installation and group IDs;
+the group does not have to be private to remove its runners. After two confirmed
+installation losses, owned idle VMs may be removed without GitHub confirmation.
+Busy jobs are left to finish or reach their existing deadline. If registration
+cleanup was unavailable, check GitHub for leftovers. Restore access to the
+bound installation to let the listener finish the drain, and request resume
+only after the pool is paused and the group is private again.
+
 The controller scans bounded pool pages, lets other organizations proceed when
 one installation rate limits, and cancels its passes on shutdown. Pending
 resume and delete appear as `operation` on a pool read; ordinary drain does not

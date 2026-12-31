@@ -182,3 +182,30 @@ func TestDeadlineAndAtomicity(t *testing.T) {
 		}
 	}
 }
+
+func TestRunnerBootFailureBackoffClearsOnJobStart(t *testing.T) {
+	p := fixture(t)
+	p.noteBootFailure(now)
+	p.noteBootFailure(now)
+	if _, err := p.Reserve("next", 0, p.Max, now); err != nil {
+		t.Fatal("backed off before three failures", err)
+	}
+	p.noteBootFailure(now)
+	if p.BootFailures != 3 || p.ReserveAfter.Sub(now) != 2*ControllerInterval {
+		t.Fatal("third failure did not record the first retry delay", p.BootFailures, p.ReserveAfter)
+	}
+	if _, err := p.Reserve("next", 0, p.Max, now); err != ErrBlocked {
+		t.Fatal("new reservation bypassed retry delay", err)
+	}
+	for range 12 {
+		p.noteBootFailure(now)
+	}
+	if p.ReserveAfter.Sub(now) != 5*time.Minute {
+		t.Fatal("backoff never capped", p.ReserveAfter)
+	}
+	vms := []VM{{PoolID: p.ID, RunnerName: "next", State: Starting, Runtime: HandoffIntent, RunnerID: 42, ScaleSetID: p.ScaleSetID}}
+	m := Message{ID: 1, ScaleSetID: p.ScaleSetID, Started: []Event{{RunnerName: "next", JobID: "job", RunID: 2}}, RunnerIDs: map[string]int64{"next": 42}}
+	if err := p.Apply(m, vms, now); err != nil || p.BootFailures != 0 || !p.ReserveAfter.IsZero() {
+		t.Fatal("a ready runner did not clear boot backoff", err)
+	}
+}

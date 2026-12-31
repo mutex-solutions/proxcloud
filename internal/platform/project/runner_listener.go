@@ -6,9 +6,11 @@ import (
 	"time"
 
 	"github.com/actions/scaleset"
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 	"github.com/mutex-solutions/proxcloud/internal/githubapp"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
@@ -49,7 +51,18 @@ func (h *Handler) ReconcileRunnerListener(ctx context.Context, project, pool str
 			sdk, a, err = h.runnerScaleSetSDK(work, p)
 		}
 		if err != nil {
+			if reason := runnerDrainVerdict(p, a.Binding, err); reason != "" && (p.State == runners.Active || p.State == runners.Draining) {
+				if p.InstallationLosses == 2 && reason == runners.DrainInstallationLost {
+					return err // continue checking, with the controller's normal backoff
+				}
+				return h.recordRunnerDrain(work, s, p, reason)
+			}
 			return err
+		}
+		if p.State == runners.Draining && p.InstallationLosses != 0 {
+			if err := h.recordRunnerDrain(work, s, p, ""); err != nil {
+				return err
+			}
 		}
 		set, err := runners.NewScaleSet(sdk, p, a.Binding)
 		if err != nil {
@@ -105,9 +118,51 @@ func (h *Handler) ReconcileRunnerListener(ctx context.Context, project, pool str
 	})
 }
 
+// Only the stored grant can give a definitive verdict about this pool.
+func runnerDrainVerdict(p runners.Pool, b runners.Binding, err error) runners.DrainReason {
+	var policy runnerPolicyError
+	if errors.As(err, &policy) {
+		return runners.DrainReason(policy)
+	}
+	if p.Binding.InstallationID != b.InstallationID || b.GrantRevision == "" || p.Binding.GrantRevision != b.GrantRevision {
+		return ""
+	}
+	if errors.Is(err, githubapp.ErrRunnerInstallationLost) {
+		return runners.DrainInstallationLost
+	}
+	var public *githubapp.PublicRunnerGroupError
+	if errors.As(err, &public) && p.Binding.GroupID == public.GroupID {
+		return runners.DrainPublicGroup
+	}
+	return ""
+}
+
+func (h *Handler) recordRunnerDrain(ctx context.Context, s *runners.Store, p runners.Pool, reason runners.DrainReason) error {
+	return h.cloud.DB().WithTx(ctx, func(tc context.Context) error {
+		_, err := s.Change(tc, p.ProjectID, p.ID, func(current *runners.Pool, live int) error {
+			if current.Binding != p.Binding || current.Config != p.Config || current.State != p.State || current.ScaleSetID != p.ScaleSetID || current.Control != p.Control {
+				return runners.ErrConflict
+			}
+			current.ObserveDrainPolicy(live, reason)
+			if h.audit == nil || current.DrainReason == p.DrainReason && current.State == p.State {
+				return nil
+			}
+			ev := audit.SystemEvent()
+			ev.EventContext, ev.Action, ev.Outcome = audit.ContextProject, audit.ActionUpdate, audit.OutcomeSuccess
+			ev.ProjectID, ev.ResourceID, ev.ResourceType, ev.ResourceDisplayName = p.ProjectID, p.ID, cloudAuditKind(cloud.TypeRunnerPool), p.Name
+			ev.ResourceMetadata = map[string]any{"verb": "drain", "reason": current.DrainReason}
+			return h.audit.Log(tc, ev)
+		})
+		return err
+	})
+}
+
 func runnerReceiveTimeout(p runners.Pool, vms []runners.VM, effective int) time.Duration {
 	if runners.Live(vms) < p.Want(effective) {
 		return 5 * time.Second
+	}
+	if runnerSurplusSlot(p, vms, effective) != "" {
+		return 15 * time.Second
 	}
 	for _, v := range vms {
 		if v.State == runners.Starting || v.State == runners.Removing {
@@ -147,6 +202,9 @@ func (h *Handler) reconcileListenerVMs(ctx context.Context, s *runners.Store, p 
 }
 
 func runnerListenerVMWork(p runners.Pool, v runners.VM, prepare bool, now time.Time) bool {
+	if v.BootExpired(now) || p.State == runners.Draining && p.InstallationLosses == 2 && v.State == runners.Idle {
+		return true
+	}
 	if v.State == runners.Removing || v.State == runners.Starting && (p.State == runners.Draining || prepare && !v.Prepared) {
 		return true
 	}
@@ -159,6 +217,57 @@ func runnerListenerVMWork(p runners.Pool, v runners.VM, prepare bool, now time.T
 	return v.Expire(now)
 }
 
+// Count inevitable removals as already gone. The idle floor does not shrink
+// merely because capacity is constrained or GitHub reports fewer jobs.
+func runnerSurplusSlot(p runners.Pool, vms []runners.VM, effective int) string {
+	if p.State != runners.Active {
+		return ""
+	}
+	remaining, idle := 0, 0
+	var candidate string
+	for _, v := range vms {
+		if v.State == runners.Removing || v.State == runners.Gone || v.RemoveIntent {
+			continue
+		}
+		remaining++
+		if v.State == runners.Idle && v.Job == nil {
+			idle++
+			if runnerRuntimeOwnsVM(v) {
+				candidate = v.ID
+			}
+		}
+	}
+	if idle > p.MinIdle && remaining > p.Want(effective) {
+		return candidate
+	}
+	return ""
+}
+
+func runnerSurplusDecision(ctx context.Context, p runners.Pool, vms []runners.VM, effective int, now time.Time, read func(context.Context) (*scaleset.RunnerScaleSet, error)) (string, time.Time, error) {
+	candidate := runnerSurplusSlot(p, vms, effective)
+	if candidate == "" {
+		return "", time.Time{}, nil
+	}
+	if p.SurplusSince.IsZero() {
+		return "", now, nil
+	}
+	if now.Before(p.SurplusSince.Add(runners.SurplusWait)) {
+		return "", p.SurplusSince, nil
+	}
+	fresh, err := read(ctx)
+	if err != nil {
+		return "", p.SurplusSince, err
+	}
+	if fresh.Statistics == nil || fresh.Statistics.TotalRunningJobs < 0 || fresh.Statistics.TotalAssignedJobs < fresh.Statistics.TotalRunningJobs {
+		return "", p.SurplusSince, runners.ErrVMPending
+	}
+	p.Assigned = fresh.Statistics.TotalAssignedJobs
+	if runnerSurplusSlot(p, vms, effective) == "" {
+		return "", time.Time{}, nil
+	}
+	return candidate, p.SurplusSince, nil
+}
+
 func (h *Handler) dispatchRunnerSlot(ctx context.Context, s *runners.Store, p runners.Pool, a runners.Admission, set runners.ScaleSet) error {
 	vms, err := s.VMs(ctx, p.ProjectID, p.ID, false)
 	if err != nil {
@@ -166,12 +275,35 @@ func (h *Handler) dispatchRunnerSlot(ctx context.Context, s *runners.Store, p ru
 	}
 	switch p.State {
 	case runners.Active:
-		if runners.Live(vms) >= p.Want(a.Effective) {
+		now := time.Now().UTC()
+		candidate, since, err := runnerSurplusDecision(ctx, p, vms, a.Effective, now, set.Read)
+		if err != nil {
+			return err
+		}
+		if candidate != "" {
+			err := h.reconcileRunnerVM(pgdoc.WithoutAdvisoryLockSession(ctx), p.ProjectID, p.ID, candidate, true)
+			if errors.Is(err, runners.ErrVMPending) || errors.Is(err, runners.ErrBlocked) {
+				return nil
+			}
+			return err
+		}
+		if since != p.SurplusSince {
+			if _, err := s.Change(ctx, p.ProjectID, p.ID, func(current *runners.Pool, _ int) error {
+				if current.State != p.State || current.Config != p.Config || current.ScaleSetID != p.ScaleSetID {
+					return runners.ErrConflict
+				}
+				current.SurplusSince = since
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		if now.Before(p.ReserveAfter) || runners.Live(vms) >= p.Want(a.Effective) {
 			return nil
 		}
 		// One reservation per pass; admission and pool-site caps are re-read
 		// by ReserveRunner, not inferred from GitHub's assigned-job statistic.
-		_, err := h.ReserveRunner(pgdoc.WithoutAdvisoryLockSession(ctx), p.ProjectID, p.ID)
+		_, err = h.ReserveRunner(pgdoc.WithoutAdvisoryLockSession(ctx), p.ProjectID, p.ID)
 		return err
 	case runners.Draining:
 		for _, v := range vms {

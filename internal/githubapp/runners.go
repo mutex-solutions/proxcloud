@@ -3,11 +3,23 @@ package githubapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
 )
+
+// ErrRunnerInstallationLost is returned only by the App-authenticated lookup
+// of the original installation, not a later token, group or runner request.
+var ErrRunnerInstallationLost = errors.New("GitHub runner installation suspended or removed")
+
+type PublicRunnerGroupError struct{ GroupID int64 }
+
+func (*PublicRunnerGroupError) Error() string {
+	return "GitHub runner group allows public repositories"
+}
 
 const runnerPermission = "organization_self_hosted_runners"
 
@@ -86,38 +98,15 @@ func (c *Client) PrivateRunnerGroup(ctx context.Context, org RunnerOrganization,
 // A detail read can reuse this exact scoped read grant only after the owner
 // and effective private policy are known. No token leaves this package.
 func (c *Client) privateRunnerGroup(ctx context.Context, org RunnerOrganization, name string, detailRead func(int64, string) error) (int64, error) {
-	if c == nil || c.app.Purpose != Runners || org.InstallationID <= 0 || org.OrganizationID <= 0 || org.GitHubUserID <= 0 || !ValidOrganization(org.Organization) || name == "" || len(name) > 100 {
+	if name == "" || len(name) > 100 {
 		return 0, ErrConfig
 	}
-	jwt, err := c.jwt()
+	token, err := c.runnerReadToken(ctx, org)
 	if err != nil {
 		return 0, err
 	}
-	base := fmt.Sprintf("%s/app/installations/%d", api, org.InstallationID)
-	var ins installationRow
-	if _, err = c.do(ctx, request{url: base, token: jwt}, &ins); err != nil {
-		return 0, err
-	}
-	if ins.ID != org.InstallationID || ins.AppID != c.app.AppID || ins.SuspendedAt != nil || ins.Account.Type != "Organization" || ins.Account.ID != org.OrganizationID || !strings.EqualFold(ins.Account.Login, org.Organization) {
-		return 0, ErrInstallation
-	}
-	var grant struct {
-		Token       string
-		Expires     time.Time `json:"expires_at"`
-		Permissions map[string]string
-	}
-	scope := map[string]any{"permissions": map[string]string{runnerPermission: "read"}}
-	if _, err = c.do(ctx, request{url: base + "/access_tokens", token: jwt, post: scope, status: 201}, &grant); err != nil {
-		return 0, err
-	}
-	if grant.Permissions["metadata"] == "read" {
-		delete(grant.Permissions, "metadata")
-	}
-	if grant.Token == "" || !grant.Expires.After(c.now()) || len(grant.Permissions) != 1 || grant.Permissions[runnerPermission] != "read" {
-		return 0, ErrResponse
-	}
 	path := "/orgs/" + org.Organization + "/actions/runner-groups"
-	groups, err := pages[runnerGroup](ctx, c, grant.Token, path, maxList)
+	groups, err := pages[runnerGroup](ctx, c, token, path, maxList)
 	if err != nil {
 		return 0, err
 	}
@@ -139,17 +128,92 @@ func (c *Client) privateRunnerGroup(ctx context.Context, org RunnerOrganization,
 	if id == 0 {
 		return 0, ErrInstallation
 	}
-	var detail runnerGroup
-	if _, err = c.do(ctx, request{url: fmt.Sprintf("%s%s/%d", api, path, id), token: grant.Token}, &detail); err != nil {
+	detail, err := c.runnerGroupByID(ctx, org, token, id)
+	if err != nil {
 		return 0, err
 	}
-	if detail.ID != id || detail.Name != name || !detail.private() {
-		return 0, ErrInstallation
+	if detail.Name != name {
+		return 0, ErrResponse
+	}
+	if detail.Public != nil && *detail.Public || detail.InheritedPublic != nil && *detail.InheritedPublic {
+		return 0, &PublicRunnerGroupError{GroupID: id}
+	}
+	if !detail.private() {
+		return 0, ErrResponse
 	}
 	if detailRead != nil {
-		if err := detailRead(id, grant.Token); err != nil {
+		if err := detailRead(id, token); err != nil {
 			return 0, err
 		}
 	}
 	return id, nil
+}
+
+func (c *Client) runnerReadToken(ctx context.Context, org RunnerOrganization) (string, error) {
+	if c == nil || c.app.Purpose != Runners || org.InstallationID <= 0 || org.OrganizationID <= 0 || org.GitHubUserID <= 0 || !ValidOrganization(org.Organization) {
+		return "", ErrConfig
+	}
+	jwt, err := c.jwt()
+	if err != nil {
+		return "", err
+	}
+	base := fmt.Sprintf("%s/app/installations/%d", api, org.InstallationID)
+	var ins installationRow
+	headers, err := c.do(ctx, request{url: base, token: jwt}, &ins)
+	if err != nil {
+		var status *StatusError
+		if errors.As(err, &status) && status.Status == http.StatusNotFound && headers.Get("Retry-After") == "" && headers.Get("X-RateLimit-Remaining") != "0" {
+			return "", ErrRunnerInstallationLost
+		}
+		return "", err
+	}
+	if ins.ID != org.InstallationID || ins.AppID != c.app.AppID || ins.Account.Type != "Organization" || ins.Account.ID != org.OrganizationID || !strings.EqualFold(ins.Account.Login, org.Organization) {
+		return "", ErrResponse
+	}
+	if ins.SuspendedAt != nil {
+		return "", ErrRunnerInstallationLost
+	}
+	var grant struct {
+		Token       string
+		Expires     time.Time `json:"expires_at"`
+		Permissions map[string]string
+	}
+	scope := map[string]any{"permissions": map[string]string{runnerPermission: "read"}}
+	if _, err = c.do(ctx, request{url: base + "/access_tokens", token: jwt, post: scope, status: 201}, &grant); err != nil {
+		return "", err
+	}
+	if grant.Permissions["metadata"] == "read" {
+		delete(grant.Permissions, "metadata")
+	}
+	if grant.Token == "" || !grant.Expires.After(c.now()) || len(grant.Permissions) != 1 || grant.Permissions[runnerPermission] != "read" {
+		return "", ErrResponse
+	}
+	return grant.Token, nil
+}
+
+func (c *Client) runnerGroupByID(ctx context.Context, org RunnerOrganization, token string, id int64) (runnerGroup, error) {
+	var group runnerGroup
+	path := fmt.Sprintf("%s/orgs/%s/actions/runner-groups/%d", api, org.Organization, id)
+	if _, err := c.do(ctx, request{url: path, token: token}, &group); err != nil {
+		return group, err
+	}
+	if id <= 0 || group.ID != id || group.Name == "" {
+		return group, ErrResponse
+	}
+	return group, nil
+}
+
+// Removal needs the bound installation and group, not a private policy verdict.
+func (c *Client) runnerRemovalToken(ctx context.Context, org RunnerOrganization, group int64) (string, error) {
+	if group <= 0 {
+		return "", ErrConfig
+	}
+	token, err := c.runnerReadToken(ctx, org)
+	if err != nil {
+		return "", err
+	}
+	if _, err := c.runnerGroupByID(ctx, org, token, group); err != nil {
+		return "", err
+	}
+	return token, nil
 }

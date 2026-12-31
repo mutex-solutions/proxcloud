@@ -12,18 +12,20 @@ import (
 )
 
 const (
-	VMGroup  = pve.RunnerVMPool
-	Active   = "ACTIVE"
-	Draining = "DRAINING"
-	Paused   = "PAUSED"
-	Blocked  = "BLOCKED"
-	Starting = "STARTING"
-	Idle     = "IDLE"
-	Busy     = "BUSY"
-	Removing = "REMOVING"
-	Gone     = "GONE"
-	IdleLife = 4 * time.Hour
-	Grace    = 30 * time.Minute
+	VMGroup     = pve.RunnerVMPool
+	Active      = "ACTIVE"
+	Draining    = "DRAINING"
+	Paused      = "PAUSED"
+	Blocked     = "BLOCKED"
+	Starting    = "STARTING"
+	Idle        = "IDLE"
+	Busy        = "BUSY"
+	Removing    = "REMOVING"
+	Gone        = "GONE"
+	IdleLife    = 4 * time.Hour
+	Grace       = 30 * time.Minute
+	BootWait    = 5 * time.Minute
+	SurplusWait = 5 * time.Minute
 )
 
 var (
@@ -92,17 +94,22 @@ type Pool struct {
 	ID        string `json:"id"`
 	ProjectID string `json:"projectId"`
 	Config
-	Size             Size        `json:"size"`
-	Binding          Binding     `json:"binding"`
-	State            string      `json:"state"`
-	Control          PoolControl `json:"control,omitempty"`
-	ScaleSetID       int64       `json:"scaleSetId"`
-	SetCreatePending bool        `json:"setCreatePending,omitempty"`
-	Stored           int64       `json:"stored"`
-	Acknowledged     int64       `json:"acknowledged"`
-	Assigned         int         `json:"assigned"`
-	Running          int         `json:"running"`
-	Observed         time.Time   `json:"observed"`
+	Size               Size        `json:"size"`
+	Binding            Binding     `json:"binding"`
+	State              string      `json:"state"`
+	Control            PoolControl `json:"control,omitempty"`
+	ScaleSetID         int64       `json:"scaleSetId"`
+	SetCreatePending   bool        `json:"setCreatePending,omitempty"`
+	Stored             int64       `json:"stored"`
+	Acknowledged       int64       `json:"acknowledged"`
+	Assigned           int         `json:"assigned"`
+	Running            int         `json:"running"`
+	Observed           time.Time   `json:"observed"`
+	BootFailures       int         `json:"bootFailures,omitempty"`
+	ReserveAfter       time.Time   `json:"reserveAfter,omitzero"`
+	SurplusSince       time.Time   `json:"surplusSince,omitzero"`
+	DrainReason        DrainReason `json:"drainReason,omitempty"`
+	InstallationLosses int         `json:"installationLosses,omitempty"`
 }
 
 func NewPool(id, project string, c Config, size Size, b Binding, limit int, now time.Time) (Pool, error) {
@@ -130,6 +137,7 @@ func (p *Pool) Activate(b Binding, limit int, now time.Time) error {
 }
 
 func (p *Pool) Drain(live int) {
+	p.SurplusSince = time.Time{}
 	if live == 0 && (p.State == Paused || p.ScaleSetID == 0) {
 		p.State = Paused
 		return
@@ -205,7 +213,9 @@ type VM struct {
 	Attachment       pve.RunnerAttachment `json:"attachment,omitzero"`
 	RunnerID         int64                `json:"runnerId"`
 	ScaleSetID       int64                `json:"scaleSetId,omitempty"` // immutable set that owns this slot, including after cleanup
-	HandoffAt        time.Time            `json:"handoffAt,omitzero"`   // persisted intent, not execution time
+	BootAt           time.Time            `json:"bootAt,omitzero"`
+	RetireReason     string               `json:"retireReason,omitempty"`
+	HandoffAt        time.Time            `json:"handoffAt,omitzero"` // persisted intent, not execution time
 	ReservedAt       time.Time            `json:"reservedAt"`
 	Deadline         time.Time            `json:"deadline"`
 	Job              *Job                 `json:"job,omitempty"`
@@ -214,10 +224,22 @@ type VM struct {
 // Reserve is called under the site admission and pool locks, with a fresh
 // policy verdict and the count INCLUDING all earlier reservations in this pass.
 func (p Pool) Reserve(id string, live, effective int, now time.Time) (VM, error) {
-	if id == "" || live < 0 || live >= p.Want(effective) || !p.Binding.valid(p.ProjectID, p.Config, now) {
+	if id == "" || live < 0 || now.Before(p.ReserveAfter) || live >= p.Want(effective) || !p.Binding.valid(p.ProjectID, p.Config, now) {
 		return VM{}, ErrBlocked
 	}
 	return VM{ID: id, PoolID: p.ID, State: Starting, ScaleSetID: p.ScaleSetID, BuildName: pve.NewBuildName(), RunnerName: "pc-runner-" + id, ReservedAt: now, Deadline: now.Add(IdleLife + time.Hour + p.jobLife())}, nil
+}
+
+func (p *Pool) noteBootFailure(now time.Time) {
+	p.BootFailures++
+	if p.BootFailures >= 3 {
+		p.ReserveAfter = now.Add(min(5*time.Minute, ControllerInterval<<min(p.BootFailures-2, 6)))
+	}
+}
+
+func (p *Pool) noteBootReady() {
+	p.BootFailures = 0
+	p.ReserveAfter = time.Time{}
 }
 
 func (p Pool) jobLife() time.Duration { return time.Duration(p.LongestMinutes)*time.Minute + Grace }

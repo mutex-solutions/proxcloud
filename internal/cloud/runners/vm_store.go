@@ -53,7 +53,7 @@ func (s *Store) WithVMWork(ctx context.Context, project, pool, id string, fn fun
 
 func (s *Store) writeVM(ctx context.Context, p Pool, owner, old, next VM) error {
 	if old.ID != owner.ID || next.ID != owner.ID || old.PoolID != p.ID || next.PoolID != p.ID ||
-		old.Placement != owner.Placement || next.Placement != owner.Placement || old.BuildName != owner.BuildName || next.BuildName != owner.BuildName || next.ScaleSetID != owner.ScaleSetID {
+		old.Placement != owner.Placement || next.Placement != owner.Placement || old.BuildName != owner.BuildName || next.BuildName != owner.BuildName || next.ScaleSetID != owner.ScaleSetID || next.Deadline != old.Deadline || !old.BootAt.IsZero() && next.BootAt != old.BootAt {
 		return ErrConflict
 	}
 	return s.locked(ctx, p.ProjectID, p.ID, func(tc context.Context, fresh *Pool) error {
@@ -63,6 +63,10 @@ func (s *Store) writeVM(ctx context.Context, p Pool, owner, old, next VM) error 
 			return err
 		}
 		if !ok || !reflect.DeepEqual(current, old) || fresh.ServiceID != p.ServiceID {
+			return ErrConflict
+		}
+		if next.RetireReason == UnconfirmedRemoval && old.RetireReason != UnconfirmedRemoval &&
+			(fresh.State != Draining || fresh.InstallationLosses != 2 || old.State != Idle || old.Job != nil || next.State != Removing) {
 			return ErrConflict
 		}
 		if next.Runtime != "" && next.State == Starting && (fresh.State != Active || fresh.Config != p.Config || fresh.ScaleSetID != p.ScaleSetID || fresh.Binding.InstallationID != p.Binding.InstallationID || fresh.Binding.GroupID != p.Binding.GroupID || fresh.Binding.GrantRevision != p.Binding.GrantRevision) {
@@ -84,16 +88,22 @@ func (s *Store) writeVM(ctx context.Context, p Pool, owner, old, next VM) error 
 		if err := s.archiveJob(tc, *fresh, next, time.Now().UTC()); err != nil {
 			return err
 		}
-		if fresh.State == Draining && fresh.ScaleSetID == 0 && next.State == Gone {
+		switch {
+		case fresh.State == Active && old.RetireReason != BootFailed && next.State == Removing && next.RetireReason == BootFailed:
+			fresh.noteBootFailure(time.Now().UTC())
+		case old.State == Starting && next.State == Idle && next.Runtime == Registered && fresh.BootFailures > 0:
+			fresh.noteBootReady()
+		case fresh.State == Draining && fresh.ScaleSetID == 0 && next.State == Gone:
 			n, err := s.live(tc, fresh.ID)
 			if err != nil {
 				return err
 			}
 			fresh.Drain(n)
-			_, err = s.pools.Replace(tc, fresh.ID, fresh)
-			return err
+		default:
+			return nil
 		}
-		return nil
+		_, err = s.pools.Replace(tc, fresh.ID, fresh)
+		return err
 	})
 }
 

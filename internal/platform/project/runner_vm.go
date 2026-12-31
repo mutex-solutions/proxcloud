@@ -16,6 +16,10 @@ import (
 // caller may still reconcile removals after admission, billing, or attachment
 // has been revoked; an unidentifiable provider, node or guest stays held.
 func (h *Handler) ReconcileRunnerVM(ctx context.Context, projectID, poolID, vmID string) error {
+	return h.reconcileRunnerVM(ctx, projectID, poolID, vmID, false)
+}
+
+func (h *Handler) reconcileRunnerVM(ctx context.Context, projectID, poolID, vmID string, surplus bool) error {
 	if h.cloud == nil || h.esSvc == nil || h.pveFor == nil {
 		return runners.ErrBlocked
 	}
@@ -88,7 +92,15 @@ func (h *Handler) ReconcileRunnerVM(ctx context.Context, projectID, poolID, vmID
 				return runners.ErrBlocked
 			} // never hand a runtime-owned slot to detached cleanup
 			rt := runnerBootEffects{provider, h.runnerRuntime.leases}
-			return runners.ReconcileRuntime(work, p, v, rt, h.runnerRuntime.registrar, write, admit, func() time.Time { return time.Now().UTC() })
+			return runners.ReconcileRuntime(work, p, v, rt, h.runnerRuntime.registrar, write, admit, func() time.Time { return time.Now().UTC() }, surplus)
+		}
+		if v.State == runners.Idle && v.Job == nil && p.State == runners.Draining && p.InstallationLosses == 2 {
+			next := v
+			next.State, next.RetireReason = runners.Removing, runners.UnconfirmedRemoval
+			if err := write(v, next); err != nil {
+				return err
+			}
+			v = next
 		}
 		if v.Cluster == "" && v.State == runners.Starting && v.ProviderRevision == "" {
 			next := v

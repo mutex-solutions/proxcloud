@@ -10,13 +10,16 @@ import (
 )
 
 const (
-	LeaseIntent   = "lease-intent"
-	NetworkIntent = "network-intent"
-	BootIntent    = "boot-intent"
-	MintIntent    = "mint-intent"
-	HandoffIntent = "handoff-intent"
-	Registered    = "registered"
-	MintReview    = "mint-review"
+	LeaseIntent        = "lease-intent"
+	NetworkIntent      = "network-intent"
+	BootIntent         = "boot-intent"
+	MintIntent         = "mint-intent"
+	HandoffIntent      = "handoff-intent"
+	Registered         = "registered"
+	MintReview         = "mint-review"
+	BootFailed         = "boot_timeout"
+	IdleSurplus        = "idle_surplus"
+	UnconfirmedRemoval = "removed_without_github_confirmation"
 )
 
 type RuntimeEffects interface {
@@ -42,10 +45,16 @@ func registrationMatches(v VM, r Registration) bool {
 	return !r.Absent && r.ID > 0 && r.Name == v.RunnerName && (v.RunnerID == 0 || v.RunnerID == r.ID)
 }
 
+// BootExpired uses the persisted boot intent, not the reservation or VM deadline.
+func (v VM) BootExpired(now time.Time) bool {
+	return v.State == Starting && v.Job == nil && (v.Runtime == BootIntent || v.Runtime == HandoffIntent) &&
+		!v.BootAt.IsZero() && !now.Before(v.BootAt.Add(BootWait))
+}
+
 // ReconcileRuntime runs under the slot's VM lock. Never replay a start, mint,
 // or guest write with an uncertain outcome. The listener may observe BUSY before
 // online polling; neither event nor offline observation authorizes a second JIT.
-func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh RunnerRegistrar, write func(VM, VM) error, admit func(context.Context) error, now func() time.Time) error {
+func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh RunnerRegistrar, write func(VM, VM) error, admit func(context.Context) error, now func() time.Time, surplus bool) error {
 	if pv == nil || gh == nil || write == nil || admit == nil || now == nil || !v.Prepared || p.ID == "" || p.ID != v.PoolID || v.ID == "" || v.RunnerName != "pc-runner-"+v.ID || v.VMID < 100 || v.UUID == "" || v.Cluster == "" || p.ServiceID != v.Placement.ServiceID || p.Binding.InstallationID <= 0 || p.Binding.GroupID <= 0 || p.ScaleSetID <= 0 {
 		return ErrBlocked
 	}
@@ -61,7 +70,13 @@ func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh R
 		j := *x.Job
 		x.Job = &j
 	}
-	if x.Expire(now()) || (p.State != Active && v.State == Starting) {
+	if p.State == Draining && p.InstallationLosses == 2 && v.Job == nil && v.State == Idle && v.RunnerID > 0 {
+		x.State, x.RetireReason = Removing, UnconfirmedRemoval
+		if e := commit(x); e != nil {
+			return e
+		}
+	}
+	if x.Expire(now()) || (p.State != Active && v.State == Starting && v.Runtime != HandoffIntent) {
 		x.State = Removing
 		if e := commit(x); e != nil {
 			return e
@@ -84,7 +99,7 @@ func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh R
 			x.State = Removing
 			return commit(x)
 		}
-		if v.State == Idle && (p.State == Draining || !now().Before(v.ReservedAt.Add(IdleLife))) {
+		if v.State == Idle && (p.State == Draining || surplus || v.RemoveIntent || !now().Before(v.ReservedAt.Add(IdleLife))) {
 			r, e := gh.Observed(ctx, p, v)
 			if e != nil {
 				return ErrVMPending
@@ -97,6 +112,9 @@ func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh R
 				return ErrVMPending
 			}
 			x.RemoveIntent = true
+			if surplus {
+				x.RetireReason = IdleSurplus
+			}
 			if e = commit(x); e != nil {
 				return e
 			}
@@ -108,11 +126,45 @@ func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh R
 		}
 		return nil
 	}
+	if v.State == Starting && (v.Runtime == BootIntent || v.Runtime == HandoffIntent) && v.BootAt.IsZero() && p.State == Active {
+		// Older records lacked a boot timestamp. Do not infer one from clone time.
+		x.BootAt = now().UTC()
+		return commit(x)
+	}
+	if v.State == Starting && (v.Runtime == HandoffIntent || v.BootExpired(now())) {
+		if v.Runtime == HandoffIntent {
+			r, e := gh.Observed(ctx, p, v)
+			if e == nil && registrationMatches(v, r) && r.StatusKnown {
+				if r.Busy {
+					return ErrVMPending // let the listener apply the job start
+				}
+				if r.Online && p.State == Active {
+					if e = x.Online(r.ID); e != nil {
+						return e
+					}
+					x.Runtime = Registered
+					return commit(x)
+				}
+			}
+			if !v.BootExpired(now()) && p.State == Active {
+				return ErrVMPending
+			}
+		}
+		x.State = Removing
+		if p.State == Active {
+			x.RetireReason = BootFailed
+		}
+		if e := commit(x); e != nil {
+			return e
+		}
+		return retireRuntime(ctx, p, v, pv, gh, write, now())
+	}
+
 	if v.State != Starting || p.State != Active || v.Deadline.IsZero() {
 		return ErrBlocked
 	}
 	guard := func(c context.Context) error {
-		if !now().Before(v.Deadline) {
+		if !now().Before(v.Deadline) || v.BootExpired(now()) {
 			return ErrBlocked
 		}
 		if e := admit(c); e != nil {
@@ -151,7 +203,7 @@ func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh R
 			return e
 		}
 		x = v
-		x.Runtime = BootIntent
+		x.Runtime, x.BootAt = BootIntent, now().UTC()
 		if e := commit(x); e != nil {
 			return e
 		}
@@ -216,17 +268,6 @@ func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh R
 		x = v
 		x.State = Removing
 		return commit(x)
-	case HandoffIntent:
-		ob, e := gh.Observed(ctx, p, v)
-		if e != nil || !registrationMatches(v, ob) || !ob.StatusKnown || !ob.Online || ob.Busy {
-			return ErrVMPending
-		}
-		x = v
-		if e = x.Online(ob.ID); e != nil {
-			return e
-		}
-		x.Runtime = Registered
-		return commit(x)
 	default:
 		return ErrConflict
 	}
@@ -260,7 +301,7 @@ func retireRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh Runn
 	}
 	// For other registrations, detach first unless the host deadline requires
 	// immediate cleanup. Hold the slot until both sides are confirmed gone.
-	clean := v.Runtime == NetworkIntent || v.Runtime == BootIntent || v.Runtime == MintReview
+	clean := v.Runtime == NetworkIntent || v.Runtime == BootIntent || v.Runtime == MintReview || v.RetireReason == UnconfirmedRemoval
 	if !clean {
 		r, e := gh.Observed(ctx, p, v)
 		if e == nil && r == (Registration{Absent: true}) && (v.RunnerID > 0 || mint) {

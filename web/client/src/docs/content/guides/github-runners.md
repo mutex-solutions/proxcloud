@@ -17,4 +17,6 @@ An idle target of zero keeps no warm standby. The next assigned job may wait for
 - **Drain pool** stops new reservations. A **DRAINING** pool keeps existing slots until removal is confirmed. Wait for **PAUSED**. **BLOCKED** means admission is blocked; check the project connection and ask your operator about the site. Do not change workflow labels to work around it.
 - **Delete pool** is available on paused pools with no pending operation. An accepted deletion can remain pending. The quota is released only after confirmed cleanup, not when you click the button. Refresh the list after an error or an interrupted request before trying again.
 
+If policy or billing changes, the pool drains automatically and shows why. After fixing the cause, wait for **PAUSED** and request resume. If GitHub confirmed the App installation was suspended or removed twice, idle VMs may have been removed without deregistration; check GitHub for leftover registrations. Three consecutive boot timeouts put new reservations on a delay until a runner boots successfully. Surplus spares are retired after five minutes only if a fresh GitHub demand check still shows excess capacity.
+
 The pool list refreshes while open. Refresh expanded slot and job records separately. Missing evidence is not proof that a job ran, did not run, or incurred a charge. Reported minutes are not an invoice.

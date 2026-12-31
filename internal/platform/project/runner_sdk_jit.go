@@ -82,6 +82,9 @@ func (h *Handler) runnerRegistrarScope(ctx context.Context, p runners.Pool, v ru
 		if err != nil {
 			return githubapp.RunnerStatus{}, err
 		}
+		if p.State == runners.Draining {
+			return app.RunnerRemovalStatus(ctx, proof, p.Binding.GroupID, id, name)
+		}
 		return app.PrivateRunnerStatus(ctx, proof, p.Group, p.Binding.GroupID, id, name)
 	}
 	if err := verify(ctx); err != nil {

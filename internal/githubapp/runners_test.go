@@ -2,6 +2,7 @@ package githubapp
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -87,7 +88,12 @@ func TestRunnerGroupResolution(t *testing.T) {
 	c.app.Purpose = Runners
 	proof := RunnerOrganization{"example", 9, 14, 5}
 	ownerID, suspended := 9, "null"
+	installationStatus, limited := http.StatusOK, false
 	mux.HandleFunc("GET api.github.com/app/installations/14", func(w http.ResponseWriter, r *http.Request) {
+		if limited {
+			w.Header().Set("Retry-After", "60")
+		}
+		w.WriteHeader(installationStatus)
 		fmt.Fprintf(w, `{"id":14,"app_id":7,"account":{"type":"Organization","id":%d,"login":"example"},"suspended_at":%s}`, ownerID, suspended)
 	})
 	granted := "read"
@@ -107,10 +113,12 @@ func TestRunnerGroupResolution(t *testing.T) {
 		io.WriteString(w, list)
 	})
 	var detail string
+	detailStatus := http.StatusOK
 	mux.HandleFunc("GET api.github.com/orgs/example/actions/runner-groups/8", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer fixture-installation" {
 			t.Fatal("wrong group detail principal")
 		}
+		w.WriteHeader(detailStatus)
 		io.WriteString(w, detail)
 	})
 	const private = `{"id":8,"name":"Default","inherited":false,"allows_public_repositories":false}`
@@ -124,6 +132,33 @@ func TestRunnerGroupResolution(t *testing.T) {
 			t.Fatal(tc, id, err)
 		}
 	}
+	detail = `{"id":8,"name":"Default","inherited":false,"allows_public_repositories":true}`
+	var public *PublicRunnerGroupError
+	if _, err := c.PrivateRunnerGroup(t.Context(), proof, "Default"); !errors.As(err, &public) || public.GroupID != 8 {
+		t.Fatal("public group verdict was not definitive", err)
+	}
+	if _, err := c.RunnerRemovalSDK(t.Context(), proof, 8); err != nil {
+		t.Fatal("public group could not be drained", err)
+	}
+	if _, err := c.RunnerRemovalSDK(t.Context(), proof, 9); err == nil {
+		t.Fatal("removal accepted another group")
+	}
+	detailStatus = http.StatusNotFound
+	if _, err := c.PrivateRunnerGroup(t.Context(), proof, "Default"); err == nil || errors.Is(err, ErrRunnerInstallationLost) {
+		t.Fatal("group 404 was confused with uninstall", err)
+	}
+	detailStatus = http.StatusOK
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusForbidden, http.StatusServiceUnavailable, http.StatusNotFound} {
+		installationStatus = status
+		if _, err := c.PrivateRunnerGroup(t.Context(), proof, "Default"); errors.Is(err, ErrRunnerInstallationLost) != (status == http.StatusNotFound) {
+			t.Fatal("wrong installation loss classification", status, err)
+		}
+	}
+	limited = true
+	if _, err := c.PrivateRunnerGroup(t.Context(), proof, "Default"); errors.Is(err, ErrRunnerInstallationLost) {
+		t.Fatal("rate-limited lookup was confused with uninstall", err)
+	}
+	installationStatus, limited = http.StatusOK, false
 	detail = private
 	reject := func() {
 		t.Helper()
@@ -135,7 +170,9 @@ func TestRunnerGroupResolution(t *testing.T) {
 	reject()
 	ownerID = 9
 	suspended = `"2023-11-14T00:00:00Z"`
-	reject()
+	if _, err := c.PrivateRunnerGroup(t.Context(), proof, "Default"); !errors.Is(err, ErrRunnerInstallationLost) {
+		t.Fatal("suspension was not a confirmed installation loss", err)
+	}
 	suspended = "null"
 	granted = "write"
 	reject()

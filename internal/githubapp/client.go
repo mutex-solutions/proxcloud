@@ -175,7 +175,7 @@ func (c *Client) do(ctx context.Context, q request, out any) (http.Header, error
 				e.RetryAfter = max(0, time.Unix(reset, 0).Sub(c.now()))
 			}
 		}
-		return nil, e
+		return resp.Header, e
 	}
 	if out != nil {
 		data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))

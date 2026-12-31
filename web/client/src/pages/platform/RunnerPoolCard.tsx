@@ -12,6 +12,14 @@ const stateNotes: Record<string, string> = {
   BLOCKED: "Admission is blocked. Check the organization connection and contact your operator if it persists.",
 }
 
+const drainNotes: Record<string, string> = {
+  github_public_group: "The GitHub runner group allows public repositories. Make it private before resuming.",
+  github_installation_lost: "GitHub reports that the runner App installation is suspended or removed.",
+  github_installation_disconnected: "The runner App installation is unavailable. Idle VMs can be removed without GitHub confirmation; check GitHub for leftover registrations.",
+  project_disabled: "The project is disabled. Ask your operator to enable it before resuming.",
+  billing_suspended: "Project billing is suspended. Restore billing before resuming.",
+}
+
 export function RunnerRecords({ pid, id }: { pid: string; id: string }) {
   const base = poolPath(pid, id)
   const slots = useQuery({ queryKey: ["runner-pools", pid, id, "vms"], queryFn: () => apiFetch<RunnerSlot[]>(`${base}/vms`), retry: false })
@@ -39,6 +47,8 @@ export function RunnerPoolCard({ pid, pool: p, refresh }: { pid: string; pool: R
   return <section className="grid gap-2 rounded-lg border p-5 text-sm" aria-label={`Runner pool ${p.name}`}>
     <div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{p.organization} / {p.name}</h3><StatusBadge status={p.state} /></div>
     {note && <p role="status">{note}</p>}
+    {p.drainReason && <p role="status">{drainNotes[p.drainReason] ?? "The pool was drained automatically."}</p>}
+    {!!p.bootFailures && <p role="status">{p.bootFailures >= 3 && "Degraded: new VM reservations are delayed. "}Consecutive boot timeouts: {p.bootFailures}.</p>}
     <p>{stateNotes[p.state] ?? "Unknown pool state. Refresh before making changes."}</p>
     <p>Private group: {p.group} · Workflow label: <code>{p.runsOn}</code></p>
     <p>Size per VM: {p.size.vcpus} vCPUs · {p.size.ramMb} MiB RAM · {p.size.diskGb} GiB disk</p>

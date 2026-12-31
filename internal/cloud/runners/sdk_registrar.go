@@ -96,7 +96,7 @@ func (r sdkRegistrar) open(ctx context.Context, p Pool, v VM) (registrationCall,
 	if err != nil {
 		return registrationCall{}, githubapp.RunnerSDKError(err)
 	}
-	if !(ScaleSet{pool: p}).matches(set, p.ScaleSetID) || (set.RunnerGroupName != "" && set.RunnerGroupName != p.Group) {
+	if !(ScaleSet{pool: p}).matches(set, p.ScaleSetID) || (p.State == Active && set.RunnerGroupName != "" && set.RunnerGroupName != p.Group) {
 		return registrationCall{}, ErrBlocked
 	}
 	return registrationCall{scope, sdk, p, v}, nil
@@ -255,7 +255,7 @@ func (r sdkRegistrar) Remove(ctx context.Context, p Pool, v VM) error {
 	defer cancel()
 	if !v.RemoveIntent || !validSDKID(v.RunnerID) || (v.Runtime == MintIntent && !v.unhandedMint()) || (v.State != Removing && v.State != Idle) ||
 		(v.State == Idle && (v.Job != nil || v.Runtime != Registered)) ||
-		(v.State == Idle && p.State != Draining && (v.ReservedAt.IsZero() || time.Now().Before(v.ReservedAt.Add(IdleLife)))) {
+		(v.State == Idle && p.State != Draining && v.RetireReason != IdleSurplus && (v.ReservedAt.IsZero() || time.Now().Before(v.ReservedAt.Add(IdleLife)))) {
 		return ErrBlocked
 	}
 	c, err := r.open(ctx, p, v)

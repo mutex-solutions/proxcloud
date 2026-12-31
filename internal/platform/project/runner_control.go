@@ -137,7 +137,7 @@ func (h *Handler) finishRunnerDelete(ctx context.Context, s *runners.Store, proj
 // runnerRemovalGrant only authorizes removing a ledger-owned quiescent scale
 // set. Project suspension/deletion and capacity loss are not reasons to retain
 // an otherwise removable set. It still requires the original grant/registration,
-// same App installation and organization, and a freshly verified private group.
+// same App installation, organization and group ID.
 func (h *Handler) runnerRemovalGrant(ctx context.Context, proj *Project) (*githubapp.Client, runnerGrant, githubapp.RunnerOrganization, error) {
 	g := h.runnerLinks
 	if g == nil || !g.projects[proj.ID] {
@@ -173,7 +173,7 @@ func (h *Handler) runnerRemovalSDK(ctx context.Context, p runners.Pool) (*scales
 	if err != nil {
 		return nil, binding, err
 	}
-	sdk, err := app.RunnerScaleSetSDK(ctx, proof, p.Group, p.Binding.GroupID)
+	sdk, err := app.RunnerRemovalSDK(ctx, proof, p.Binding.GroupID)
 	return sdk, binding, err
 }
 

@@ -47,6 +47,8 @@ func (h *Handler) sandboxService(w http.ResponseWriter, es *externalservice.Exte
 // suspension alike), then the billing profile (own, or the org's) must not be SUSPENDED, which
 // covers the moment between a profile's suspension and the walk that disables its projects.
 // Sandboxes start in seconds and an agent can start many, so this sits on the request itself.
+const errBillingSuspended = sandboxForbidden("the billing profile is suspended")
+
 func (h *Handler) sandboxBillingGate(ctx context.Context, proj *Project) error {
 	if err := refuseNewUsage(proj); err != nil {
 		return err
@@ -69,7 +71,7 @@ func (h *Handler) sandboxBillingGate(ctx context.Context, proj *Project) error {
 		return err
 	}
 	if profile != nil && profile.Status == billing.StatusSuspended {
-		return errSandboxForbidden("the billing profile is suspended")
+		return errBillingSuspended
 	}
 	return nil
 }

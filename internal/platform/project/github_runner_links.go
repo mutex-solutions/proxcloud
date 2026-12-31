@@ -3,7 +3,6 @@ package project
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -194,6 +193,28 @@ func (h *Handler) resolveRunner(ctx context.Context, project, pool string, confi
 	return h.resolveRunnerPlacement(ctx, project, pool, config, nil)
 }
 
+// runnerProjectPolicy returns a definite drain reason, or the original error
+// for unverified billing. It never treats a storage outage as suspension.
+func (h *Handler) runnerProjectPolicy(ctx context.Context, p *Project) error {
+	if p.IsDisabled() {
+		if p.DisabledByOperator {
+			return runnerPolicyError(runners.DrainProjectDisabled)
+		}
+		return runnerPolicyError(runners.DrainBillingSuspended)
+	}
+	if err := h.sandboxBillingGate(ctx, p); err != nil {
+		if err == errBillingSuspended {
+			return runnerPolicyError(runners.DrainBillingSuspended)
+		}
+		return err
+	}
+	return nil
+}
+
+type runnerPolicyError runners.DrainReason
+
+func (e runnerPolicyError) Error() string { return string(e) }
+
 func (h *Handler) resolveRunnerPlacement(ctx context.Context, project, pool string, config runners.Config, placed *runners.VM) (runners.Admission, error) {
 	var a runners.Admission
 	if h.runnerGate == nil || h.runnerLinks == nil || !h.runnerLinks.projects[project] {
@@ -209,22 +230,25 @@ func (h *Handler) resolveRunnerPlacement(ctx context.Context, project, pool stri
 		if err != nil || !ok {
 			return runners.ErrBlocked
 		}
+		if err := h.runnerProjectPolicy(tc, &p); err != nil {
+			return err
+		}
 		c, row, proof, err = h.runnerAuthorization(tc, &p)
 		return err
 	})
-	if err != nil || row.Revision == "" || !strings.EqualFold(proof.Organization, config.Organization) {
-		return a, runners.ErrBlocked
-	}
-	checked := time.Now().UTC()
-	group, err := c.PrivateRunnerGroup(ctx, proof, config.Group)
 	if err != nil {
-		var status *githubapp.StatusError
-		if errors.As(err, &status) && (status.Status == http.StatusTooManyRequests || status.RetryAfter > 0) {
-			return a, status
-		}
+		return a, err
+	}
+	if row.Revision == "" || !strings.EqualFold(proof.Organization, config.Organization) {
 		return a, runners.ErrBlocked
 	}
-	b := runners.Binding{ProjectID: project, Organization: proof.Organization, Group: config.Group, GroupID: group, InstallationID: proof.InstallationID, AdminVerified: true, PrivateOnly: true, CheckedAt: checked, GrantRevision: row.Revision}
+	b := runners.Binding{ProjectID: project, Organization: proof.Organization, Group: config.Group, InstallationID: proof.InstallationID, AdminVerified: true, CheckedAt: time.Now().UTC(), GrantRevision: row.Revision}
+	b.GroupID, err = c.PrivateRunnerGroup(ctx, proof, config.Group)
+	if err != nil {
+		a.Binding = b // carries identity, not authorization, to the listener
+		return a, err
+	}
+	b.PrivateOnly = true
 	if gate, ok := h.runnerGate.(*qualifiedRunnerSite); ok && placed != nil {
 		a, err = gate.resolve(ctx, project, pool, config, b, placed)
 	} else {

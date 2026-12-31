@@ -148,16 +148,18 @@ func (h *Handler) runnerAPI(op string) http.HandlerFunc {
 
 type runnerView struct {
 	runners.Config
-	ID        string              `json:"id"`
-	State     string              `json:"state"`
-	Size      runners.Size        `json:"size"`
-	RunsOn    string              `json:"runsOn"`
-	Waiting   int                 `json:"assignedWaiting"`
-	Operation runners.PoolControl `json:"operation,omitempty"`
+	ID           string              `json:"id"`
+	State        string              `json:"state"`
+	Size         runners.Size        `json:"size"`
+	RunsOn       string              `json:"runsOn"`
+	Waiting      int                 `json:"assignedWaiting"`
+	Operation    runners.PoolControl `json:"operation,omitempty"`
+	DrainReason  runners.DrainReason `json:"drainReason,omitempty"`
+	BootFailures int                 `json:"bootFailures,omitempty"`
 }
 
 func runnerSummary(p runners.Pool) runnerView {
-	return runnerView{p.Config, p.ID, p.State, p.Size, "runs-on: " + p.Name, p.Waiting(), p.Control}
+	return runnerView{p.Config, p.ID, p.State, p.Size, "runs-on: " + p.Name, p.Waiting(), p.Control, p.DrainReason, p.BootFailures}
 }
 
 // RunnerJobView is the customer record, not the stored slot. Lifecycle

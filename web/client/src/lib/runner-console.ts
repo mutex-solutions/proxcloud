@@ -15,7 +15,7 @@ export function runnerAccess(data?: RunnerAccess) {
 }
 
 export type RunnerPlan = { name: string; organization: string; group: string; serviceId: string; flavorId: string; minIdle: number; max: number; longestMinutes: number }
-export type RunnerPool = RunnerPlan & { id: string; state: string; operation?: string; runsOn: string; assignedWaiting: number; size: { vcpus: number; ramMb: number; diskGb: number } }
+export type RunnerPool = RunnerPlan & { id: string; state: string; operation?: string; drainReason?: string; bootFailures?: number; runsOn: string; assignedWaiting: number; size: { vcpus: number; ramMb: number; diskGb: number } }
 export type RunnerSlot = { id: string; state: string; reservedAt: string; deadline: string }
 export type RunnerJob = { vmId: string; job: { runId: number; jobId: string; completed: boolean; lost: boolean }; provenMinutes: number }
 

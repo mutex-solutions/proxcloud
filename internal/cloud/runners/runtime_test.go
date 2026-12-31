@@ -42,7 +42,7 @@ func (f *runtimeFake) pass(ctx context.Context) error {
 			return ErrBlocked
 		}
 		return nil
-	}, func() time.Time { return f.clock })
+	}, func() time.Time { return f.clock }, false)
 }
 func (f *runtimeFake) Plan(context.Context, Pool, VM) (pve.RunnerAttachment, error) { return f.a, nil }
 func (f *runtimeFake) Arm(ctx context.Context, _ Pool, _ VM, check func(context.Context) error) error {
@@ -329,5 +329,77 @@ func TestRunnerRuntimeReconcilesLateEventsAfterShutdown(t *testing.T) {
 				t.Fatalf("late event reversed site loss or fabricated usage: %+v", a)
 			}
 		})
+	}
+}
+
+func TestRunnerRuntimeBootTimeoutReleasesOnlyAfterProof(t *testing.T) {
+	for _, handedOff := range []bool{false, true} {
+		f := runtimeFixture(t)
+		f.v.Runtime, f.v.Attachment, f.v.BootAt = BootIntent, f.a, f.clock
+		f.notReady = true
+		if handedOff {
+			f.v.Runtime, f.v.RunnerID = HandoffIntent, 42
+			f.status = Registration{ID: 42, Name: f.v.RunnerName, StatusKnown: true, Busy: true}
+		}
+		f.clock = f.v.BootAt.Add(BootWait - time.Nanosecond)
+		if err := f.pass(t.Context()); err != ErrVMPending || f.v.State != Starting || f.clean != 0 {
+			t.Fatal("boot window ended too soon", err)
+		}
+		f.clock = f.v.BootAt.Add(BootWait)
+		if handedOff {
+			if err := f.pass(t.Context()); err != ErrVMPending || f.v.State != Starting || f.clean != 0 {
+				t.Fatal("busy registration was retired", err)
+			}
+			f.status.Busy = false
+			if err := f.pass(t.Context()); err != ErrVMPending || f.v.State != Removing || f.remove != 1 || f.clean != 0 {
+				t.Fatal("registration cleanup was not attempted first", err)
+			}
+			f.status = Registration{Absent: true}
+		}
+		if err := f.pass(t.Context()); err != nil || f.v.State != Gone || f.v.RetireReason != BootFailed || f.releases != 1 || f.v.Deadline != now.Add(time.Hour) {
+			t.Fatal("timed out slot was not released after proof", err, f.v)
+		}
+	}
+}
+
+func TestRunnerRuntimeSurplusRespectsConcurrentPickup(t *testing.T) {
+	f := runtimeFixture(t)
+	f.v.State, f.v.Runtime, f.v.RunnerID, f.v.Attachment = Idle, Registered, 42, f.a
+	f.status = Registration{ID: 42, Name: f.v.RunnerName, StatusKnown: true, Online: true}
+	err := ReconcileRuntime(t.Context(), f.p, f.v, f, f, func(old, next VM) error {
+		if !reflect.DeepEqual(f.v, old) {
+			return ErrConflict
+		}
+		f.v = next
+		return nil
+	}, allowRunner, func() time.Time { return f.clock }, true)
+	// The registrar refused after the observation. An earlier idle observation
+	// must never permit the worker to stop the VM following that refusal.
+	if !errors.Is(err, ErrVMPending) || f.remove != 1 || f.clean != 0 || f.v.State != Idle || f.v.RetireReason != IdleSurplus {
+		t.Fatal("surplus cleanup bypassed registration removal", err, f.v)
+	}
+	f.status.Busy = true
+	if err := f.pass(t.Context()); err != ErrVMPending || f.remove != 1 || f.clean != 0 {
+		t.Fatal("busy runner was touched after removal failure", err)
+	}
+}
+
+func TestRunnerRuntimeDisconnectedLeavesBusyAndLosesLatePickup(t *testing.T) {
+	f := runtimeFixture(t)
+	f.v.State, f.v.Runtime, f.v.RunnerID, f.v.Attachment = Busy, Registered, 42, f.a
+	f.v.HandoffAt, f.v.ScaleSetID = now, f.p.ScaleSetID
+	f.p.ObserveDrainPolicy(1, DrainInstallationLost)
+	f.p.ObserveDrainPolicy(1, DrainInstallationLost)
+	if err := f.pass(t.Context()); err != nil || f.v.State != Busy || f.clean != 0 {
+		t.Fatal("busy runner did not keep running", err)
+	}
+	f.v.State = Idle
+	if err := f.pass(t.Context()); err != nil || f.v.State != Gone || f.v.RetireReason != UnconfirmedRemoval || f.clean != 1 || f.remove != 0 || f.releases != 1 {
+		t.Fatal("owned disconnected idle runner was not reclaimed", err, f.v)
+	}
+	vms := []VM{f.v}
+	m := Message{ID: 1, ScaleSetID: f.p.ScaleSetID, Started: []Event{{RunnerName: f.v.RunnerName, JobID: "job", RunID: 2, At: now}}, RunnerIDs: map[string]int64{f.v.RunnerName: 42}}
+	if err := f.p.Apply(m, vms, now); err != nil || vms[0].Job == nil || !vms[0].Job.Lost || vms[0].State != Gone {
+		t.Fatal("job discovered after unconfirmed cleanup was not lost", err)
 	}
 }

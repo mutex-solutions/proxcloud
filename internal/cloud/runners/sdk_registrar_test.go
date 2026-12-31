@@ -308,3 +308,22 @@ func TestSDKRegistrarUncertainIdentity(t *testing.T) {
 		t.Fatal("bare 404 accepted")
 	}
 }
+
+func TestSDKRegistrarEarlyRemovalRequiresSurplusDecision(t *testing.T) {
+	f := registrarFixture(t)
+	f.registered()
+	f.pool.State, f.vm.ReservedAt = Active, time.Now()
+	r := f.registrar()
+	if err := r.Remove(t.Context(), f.pool, f.vm); !errors.Is(err, ErrBlocked) || f.removes != 0 {
+		t.Fatal("normal idle runner was removed early", err)
+	}
+	f.vm.RetireReason = IdleSurplus
+	f.status.Busy = true
+	if err := r.Remove(t.Context(), f.pool, f.vm); !errors.Is(err, ErrConflict) || f.removes != 0 {
+		t.Fatal("surplus bypassed busy verification", err)
+	}
+	f.status.Busy = false
+	if err := r.Remove(t.Context(), f.pool, f.vm); err != nil || f.removes != 1 {
+		t.Fatal("verified surplus was held to the ordinary idle lifetime", err)
+	}
+}

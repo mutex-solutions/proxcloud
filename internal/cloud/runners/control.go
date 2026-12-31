@@ -7,6 +7,38 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
+type DrainReason string
+
+const (
+	DrainPublicGroup              DrainReason = "github_public_group"
+	DrainInstallationLost         DrainReason = "github_installation_lost"
+	DrainInstallationDisconnected DrainReason = "github_installation_disconnected"
+	DrainProjectDisabled          DrainReason = "project_disabled"
+	DrainBillingSuspended         DrainReason = "billing_suspended"
+)
+
+// ObserveDrainPolicy changes state only for a confirmed observation. The
+// caller never feeds it network errors or rate limits. Resume stays manual.
+func (p *Pool) ObserveDrainPolicy(live int, reason DrainReason) {
+	if p.State != Active && p.State != Draining {
+		return
+	}
+	if reason == "" {
+		p.InstallationLosses = 0
+		return
+	}
+	if reason == DrainInstallationLost {
+		p.InstallationLosses = min(p.InstallationLosses+1, 2)
+		if p.InstallationLosses == 2 {
+			reason = DrainInstallationDisconnected
+		}
+	} else {
+		p.InstallationLosses = 0
+	}
+	p.Drain(live)
+	p.DrainReason = reason
+}
+
 type PoolControl string
 
 const (
@@ -50,6 +82,8 @@ func (p *Pool) FinishResume(live int, a Admission, now time.Time) error {
 		return err
 	}
 	p.Control = ""
+	p.DrainReason = ""
+	p.InstallationLosses = 0
 	return nil
 }
 

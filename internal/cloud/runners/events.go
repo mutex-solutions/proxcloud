@@ -116,6 +116,7 @@ func (p *Pool) Apply(m Message, vms []VM, now time.Time) error {
 			owners[key{j.RunID, j.JobID}] = v.RunnerName
 		}
 	}
+	bootReady := false
 	for i, e := range m.Started {
 		v := byName[e.RunnerName]
 		k := key{e.RunID, e.JobID}
@@ -142,7 +143,7 @@ func (p *Pool) Apply(m Message, vms []VM, now time.Time) error {
 		if v.State != Idle && !(exactRunner && (v.State == Starting && v.Runtime == HandoffIntent || retired && handedOff)) {
 			return ErrConflict
 		}
-		j := &Job{RunID: e.RunID, JobID: e.JobID, Start: e.At}
+		j := &Job{RunID: e.RunID, JobID: e.JobID, Start: e.At, Lost: v.RetireReason == UnconfirmedRemoval}
 		if !e.At.IsZero() {
 			j.Deadline = e.At.Add(p.jobLife())
 			if i < len(m.startClocks) {
@@ -150,6 +151,7 @@ func (p *Pool) Apply(m Message, vms []VM, now time.Time) error {
 			}
 		}
 		if !retired {
+			bootReady = bootReady || v.State == Starting
 			v.State = Busy
 		}
 		v.Job = j
@@ -182,6 +184,9 @@ func (p *Pool) Apply(m Message, vms []VM, now time.Time) error {
 		if v.State == Busy {
 			v.State = Removing
 		}
+	}
+	if bootReady {
+		p.noteBootReady()
 	}
 	copy(vms, next)
 	p.Stored = m.ID

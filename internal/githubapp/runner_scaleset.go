@@ -31,6 +31,19 @@ func (c *Client) RunnerScaleSetSDK(ctx context.Context, proof RunnerOrganization
 	if actual != group {
 		return nil, ErrInstallation
 	}
+	return c.runnerScaleSetSDK(proof)
+}
+
+// RunnerRemovalSDK verifies the original installation and group by ID even
+// when public repositories are now allowed. Callers only use it for drain.
+func (c *Client) RunnerRemovalSDK(ctx context.Context, proof RunnerOrganization, group int64) (*scaleset.Client, error) {
+	if _, err := c.runnerRemovalToken(ctx, proof, group); err != nil {
+		return nil, err
+	}
+	return c.runnerScaleSetSDK(proof)
+}
+
+func (c *Client) runnerScaleSetSDK(proof RunnerOrganization) (*scaleset.Client, error) {
 	httpClient := *c.http
 	httpClient.Timeout = 0 // caller and SDK bound the long poll
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

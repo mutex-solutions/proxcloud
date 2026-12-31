@@ -319,7 +319,9 @@ An unresolved deletion still occupies a slot. Encrypting never creates a missing
 `POST /api/v1/project/{id}/runner-pools/{pool}/drain` stops new VM reservations.
 If the pool owns a GitHub scale set, it stays `DRAINING` until the last VM is gone
 and the listener has read through queued job events. Read the pool to wait for
-`PAUSED`. See [GitHub runner pools](github-runners.md) for the other routes.
+`PAUSED`. Pool reads include `drainReason` after an automatic drain and
+`bootFailures` when one or more consecutive boots timed out. Neither field
+changes the routes or their permissions. See [GitHub runner pools](github-runners.md).
 
 ### Bucket usage
 
