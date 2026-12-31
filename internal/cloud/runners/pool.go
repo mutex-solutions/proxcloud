@@ -130,10 +130,20 @@ func (p *Pool) Activate(b Binding, limit int, now time.Time) error {
 }
 
 func (p *Pool) Drain(live int) {
-	p.State = Draining
-	if live == 0 {
+	if live == 0 && (p.State == Paused || p.ScaleSetID == 0) {
 		p.State = Paused
+		return
 	}
+	// A set can still have terminal job deliveries after the last VM is gone.
+	p.State = Draining
+}
+
+func (p *Pool) finishDrain(live int) error {
+	if p.State != Draining || live != 0 || p.Stored != p.Acknowledged {
+		return ErrConflict
+	}
+	p.State = Paused
+	return nil
 }
 
 // ReplaceSet requires a quiescent pool. Message numbers belong to a scale
@@ -194,7 +204,8 @@ type VM struct {
 	RemoveIntent     bool                 `json:"removeIntent,omitempty"` // ambiguous GitHub removal must never be replayed
 	Attachment       pve.RunnerAttachment `json:"attachment,omitzero"`
 	RunnerID         int64                `json:"runnerId"`
-	HandoffAt        time.Time            `json:"handoffAt,omitzero"` // persisted intent, not execution time
+	ScaleSetID       int64                `json:"scaleSetId,omitempty"` // immutable set that owns this slot, including after cleanup
+	HandoffAt        time.Time            `json:"handoffAt,omitzero"`   // persisted intent, not execution time
 	ReservedAt       time.Time            `json:"reservedAt"`
 	Deadline         time.Time            `json:"deadline"`
 	Job              *Job                 `json:"job,omitempty"`
@@ -206,7 +217,7 @@ func (p Pool) Reserve(id string, live, effective int, now time.Time) (VM, error)
 	if id == "" || live < 0 || live >= p.Want(effective) || !p.Binding.valid(p.ProjectID, p.Config, now) {
 		return VM{}, ErrBlocked
 	}
-	return VM{ID: id, PoolID: p.ID, State: Starting, BuildName: pve.NewBuildName(), RunnerName: "pc-runner-" + id, ReservedAt: now, Deadline: now.Add(IdleLife + time.Hour + p.jobLife())}, nil
+	return VM{ID: id, PoolID: p.ID, State: Starting, ScaleSetID: p.ScaleSetID, BuildName: pve.NewBuildName(), RunnerName: "pc-runner-" + id, ReservedAt: now, Deadline: now.Add(IdleLife + time.Hour + p.jobLife())}, nil
 }
 
 func (p Pool) jobLife() time.Duration { return time.Duration(p.LongestMinutes)*time.Minute + Grace }

@@ -7,6 +7,33 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 )
 
+func TestRunnerListenerShortensReceiveForPendingWork(t *testing.T) {
+	p, a, _ := runnerFixture(t)
+	p.State, p.ScaleSetID = runners.Active, 42
+	for _, tt := range []struct {
+		name, state string
+		floor, jobs int
+		want        time.Duration
+	}{
+		{"opening demand", "", 0, 1, 5 * time.Second},
+		{"idle floor", "", 1, 0, 5 * time.Second},
+		{"boot", runners.Starting, 1, 0, 5 * time.Second},
+		{"cleanup", runners.Removing, 0, 0, 5 * time.Second},
+		{"quiet", runners.Idle, 1, 0, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p.MinIdle, p.Assigned = tt.floor, tt.jobs
+			var vms []runners.VM
+			if tt.state != "" {
+				vms = append(vms, runners.VM{State: tt.state})
+			}
+			if got := runnerReceiveTimeout(p, vms, a.Effective); got != tt.want {
+				t.Fatalf("receive timeout = %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestRunnerListenerCleanupIsIndependentOfAdmission(t *testing.T) {
 	p, _, now := runnerFixture(t)
 	p.State = runners.Active

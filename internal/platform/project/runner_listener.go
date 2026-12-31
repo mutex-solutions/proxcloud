@@ -73,8 +73,26 @@ func (h *Handler) ReconcileRunnerListener(ctx context.Context, project, pool str
 		if err != nil {
 			return err
 		}
-		if err := s.PollLocked(work, p, session); err != nil {
+		if p.State != runners.Paused {
+			p, err = s.ObserveSession(work, p, session)
+			if err != nil {
+				return err
+			}
+		}
+		vms, err := s.VMs(work, project, pool, false)
+		if err != nil {
 			return err
+		}
+		session.ReceiveTimeout = runnerReceiveTimeout(p, vms, a.Effective)
+		if err := s.PollLocked(work, p, session); err != nil {
+			if !errors.Is(err, runners.ErrNoMessage) {
+				return err
+			}
+			// Only an unshortened, empty receive can finish a drain. A local
+			// timeout or an ACK is not proof the queue has been read through.
+			if p.State == runners.Draining && len(vms) == 0 && session.ReceiveTimeout == 0 {
+				return s.FinishDrain(work, p)
+			}
 		}
 		p, err = s.Get(work, project, pool)
 		if err != nil {
@@ -85,6 +103,18 @@ func (h *Handler) ReconcileRunnerListener(ctx context.Context, project, pool str
 		}
 		return h.dispatchRunnerSlot(work, s, p, a, set)
 	})
+}
+
+func runnerReceiveTimeout(p runners.Pool, vms []runners.VM, effective int) time.Duration {
+	if runners.Live(vms) < p.Want(effective) {
+		return 5 * time.Second
+	}
+	for _, v := range vms {
+		if v.State == runners.Starting || v.State == runners.Removing {
+			return 5 * time.Second
+		}
+	}
+	return 0
 }
 
 func (h *Handler) reconcileListenerVMs(ctx context.Context, s *runners.Store, p runners.Pool, prepare bool) error {
@@ -111,9 +141,6 @@ func (h *Handler) reconcileListenerVMs(ctx context.Context, s *runners.Store, p 
 				first = err
 			}
 			continue
-		}
-		if v.State == runners.Starting || v.State == runners.Removing {
-			break // at most one completed allocating/removing transition in this phase
 		}
 	}
 	return first

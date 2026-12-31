@@ -94,8 +94,11 @@ group; a policy change could allow a public job in that interval. Fork approval
 settings are not checked. Only run trusted workflows: jobs have guest root.
 
 The internal listener uses the pinned GitHub Actions scale-set SDK. It stores
-events before acknowledging their message, retains the cursor on an empty
-poll, and dispatches only through the existing project quota and slot checks.
+events before acknowledging their message. Opening a session refreshes demand
+without moving the cursor; an empty poll changes neither. While a pool needs
+slots or has VMs starting or removing, the listener waits at most five seconds
+for a message before continuing VM work. Reservations still go through the
+project quota and slot checks.
 Each pass rechecks the private group and uses the fresh proof only if it
 matches the stored binding. Quiet pools do not need a new VM reservation to
 keep polling, resuming, or draining. The bridge never adopts an unrecorded
@@ -104,7 +107,11 @@ is unused, the controller clears the pending create so it can retry with fresh
 admission. If the name is taken, the controller logs the pool and GitHub scale
 set ID and keeps the reservation. A GitHub administrator should verify that
 the set is an unused remnant of this pool before removing it in GitHub. Drain
-normally requires confirmed deregistration before the VM can be removed.
+normally requires confirmed deregistration before the VM can be removed. A
+set-backed pool stays `DRAINING` until its last slot is gone and GitHub returns
+an empty poll, so queued terminal events are processed before it pauses. A
+stopped guest is not by itself proof of site loss. Matching delayed events can
+settle its job without reviving the VM or reversing a confirmed site loss.
 
 The controller scans bounded pool pages, lets other organizations proceed when
 one installation rate limits, and cancels its passes on shutdown. Pending

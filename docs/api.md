@@ -272,6 +272,13 @@ An object store entry also carries, for a caller who may read the project's API 
 
 Both are left out when the provider lists several regions and this location is not the signing one.
 
+### GitHub runner pool drain
+
+`POST /api/v1/project/{id}/runner-pools/{pool}/drain` stops new VM reservations.
+If the pool owns a GitHub scale set, it stays `DRAINING` until the last VM is gone
+and the listener has read through queued job events. Read the pool to wait for
+`PAUSED`. See [GitHub runner pools](github-runners.md) for the other routes.
+
 ### Bucket usage
 
 A `BUCKET` create on a provider that is `DISABLED` answers `409`; what is there can be read and deleted.

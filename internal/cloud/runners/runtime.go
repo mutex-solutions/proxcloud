@@ -79,10 +79,9 @@ func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh R
 			return ErrVMPending
 		}
 		if ob.Absent || ob.Stopped {
+			// The one-job guest powers itself off. Host status cannot tell us
+			// whether a matching GitHub completion is still in the queue.
 			x.State = Removing
-			if x.Job != nil && !x.Job.Completed {
-				x.Job.Lost = true
-			}
 			return commit(x)
 		}
 		if v.State == Idle && (p.State == Draining || !now().Before(v.ReservedAt.Add(IdleLife))) {

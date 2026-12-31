@@ -53,7 +53,7 @@ func (s *Store) WithVMWork(ctx context.Context, project, pool, id string, fn fun
 
 func (s *Store) writeVM(ctx context.Context, p Pool, owner, old, next VM) error {
 	if old.ID != owner.ID || next.ID != owner.ID || old.PoolID != p.ID || next.PoolID != p.ID ||
-		old.Placement != owner.Placement || next.Placement != owner.Placement || old.BuildName != owner.BuildName || next.BuildName != owner.BuildName {
+		old.Placement != owner.Placement || next.Placement != owner.Placement || old.BuildName != owner.BuildName || next.BuildName != owner.BuildName || next.ScaleSetID != owner.ScaleSetID {
 		return ErrConflict
 	}
 	return s.locked(ctx, p.ProjectID, p.ID, func(tc context.Context, fresh *Pool) error {
@@ -84,7 +84,7 @@ func (s *Store) writeVM(ctx context.Context, p Pool, owner, old, next VM) error 
 		if err := s.archiveJob(tc, *fresh, next, time.Now().UTC()); err != nil {
 			return err
 		}
-		if fresh.State == Draining && next.State == Gone {
+		if fresh.State == Draining && fresh.ScaleSetID == 0 && next.State == Gone {
 			n, err := s.live(tc, fresh.ID)
 			if err != nil {
 				return err

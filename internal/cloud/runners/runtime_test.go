@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/actions/scaleset"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
 
 type runtimeFake struct {
@@ -17,7 +19,7 @@ type runtimeFake struct {
 	v                                                                      VM
 	a                                                                      pve.RunnerAttachment
 	status                                                                 Registration
-	refuse, notReady, unproved, undelivered                                bool
+	refuse, notReady, unproved, undelivered, hostStopped                   bool
 	writes, boots, mints, guest, deliver, observe, remove, clean, releases int
 	clock                                                                  time.Time
 }
@@ -60,7 +62,9 @@ func (f *runtimeFake) Verify(context.Context, Pool, VM) (pve.RunnerObservation, 
 	return pve.RunnerObservation{UUID: f.v.UUID}, nil
 }
 func (f *runtimeFake) ObserveHost(ctx context.Context, p Pool, v VM) (pve.RunnerObservation, error) {
-	return f.Verify(ctx, p, v)
+	ob, err := f.Verify(ctx, p, v)
+	ob.Stopped = f.hostStopped
+	return ob, err
 }
 func (f *runtimeFake) GuestReady(context.Context, Pool, VM) error {
 	f.guest++
@@ -226,5 +230,104 @@ func TestRunnerRuntimeEarlyJob(t *testing.T) {
 	m.RunnerIDs[f.v.RunnerName] = 42
 	if f.p.Apply(m, v, now) != nil || v[0].State != Busy {
 		t.Fatal("exact early start not reconciled")
+	}
+}
+
+func TestRunnerRuntimeReconcilesLateEventsAfterShutdown(t *testing.T) {
+	for _, tt := range []struct {
+		name                string
+		busy, cleanup, lost bool
+	}{
+		{"combined while removing", false, false, false},
+		{"combined after cleanup", false, true, false},
+		{"completion after cleanup", true, true, false},
+		{"completion after site cutoff", true, true, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := runtimeFixture(t)
+			f.v.State, f.v.Runtime, f.v.RunnerID = Idle, Registered, 42
+			f.v.Attachment, f.v.ScaleSetID, f.v.HandoffAt = f.a, f.p.ScaleSetID, f.clock
+			f.p.MinIdle = 0
+			start := &scaleset.JobStarted{JobMessageBase: scaleset.JobMessageBase{JobID: "job", WorkflowRunID: 7, RunnerAssignTime: now}, RunnerID: 42, RunnerName: f.v.RunnerName}
+			end := &scaleset.JobCompleted{JobMessageBase: start.JobMessageBase, RunnerID: 42, RunnerName: f.v.RunnerName}
+			end.FinishTime = now.Add(time.Second)
+			api := &runnerSessionFake{}
+			session := &ScaleSession{sdk: api, set: f.p.ScaleSetID, fence: allowRunner}
+			commits, acks := 0, 0
+			poll := func() error {
+				return pollMessage(t.Context(), f.p, session, func(_ context.Context, _ Pool, m Message) error {
+					vms := []VM{f.v}
+					if err := f.p.Apply(m, vms, f.clock); err != nil {
+						return err
+					}
+					f.v = vms[0]
+					commits++
+					return nil
+				}, func(_ context.Context, p Pool) error {
+					if int64(api.deleted) != p.Stored || commits != acks+1 {
+						t.Fatal("acknowledgement out of order")
+					}
+					acks++
+					return f.p.Acknowledge(p.ScaleSetID, p.Stored)
+				})
+			}
+			delivery := &scaleset.RunnerScaleSetMessage{MessageID: 1, Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 1, TotalRunningJobs: 1}, JobStartedMessages: []*scaleset.JobStarted{start}}
+			api.out = delivery
+			if tt.busy {
+				if err := poll(); err != nil || f.v.State != Busy {
+					t.Fatal("initial start", err)
+				}
+				delivery.JobStartedMessages = nil
+				delivery.MessageID++
+			}
+			f.hostStopped, f.status, f.clock = true, Registration{Absent: true}, now.Add(time.Minute)
+			if tt.lost {
+				f.v.Deadline = f.clock // an explicit site cutoff, not inferred from host status
+			}
+			if err := f.pass(t.Context()); err != nil || !tt.lost && f.v.State != Removing {
+				t.Fatal("host stop was not reconciled", f.v.State, err)
+			}
+			if tt.cleanup && f.v.State != Gone {
+				if err := f.pass(t.Context()); err != nil || f.v.State != Gone {
+					t.Fatal("cleanup", err)
+				}
+			}
+			if tt.busy {
+				if a := jobArchive(f.p, f.v, f.clock); a == nil || a.Minutes != 0 || a.Lost != tt.lost {
+					t.Fatalf("wrong zero before completion: %+v", a)
+				}
+			}
+			delivery.Statistics = &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 1} // a subsequent job is waiting
+			delivery.JobCompletedMessages = []*scaleset.JobCompleted{end}
+			before := f.v
+			start.RunnerID, end.RunnerID = 43, 43
+			if err := poll(); err != ErrConflict || f.p.Stored == int64(delivery.MessageID) || !reflect.DeepEqual(f.v, before) {
+				t.Fatal("foreign runner changed the ledger", err)
+			}
+			start.RunnerID, end.RunnerID = 42, 42
+			f.v.ScaleSetID++
+			if err := poll(); err != ErrConflict || f.p.Stored == int64(delivery.MessageID) {
+				t.Fatal("foreign set changed the ledger", err)
+			}
+			f.v.ScaleSetID--
+			if err := poll(); err != nil || f.v.State != before.State || f.v.Job == nil || !f.v.Job.Completed || f.v.Job.Lost != tt.lost || !f.v.Job.Finish.Equal(end.FinishTime) {
+				t.Fatal("late delivery did not settle the same job", f.v.Job, err)
+			}
+			api.out = nil
+			if err := poll(); err != ErrNoMessage || commits != delivery.MessageID || acks != commits {
+				t.Fatal("delivery did not commit and acknowledge once", commits, acks, err)
+			}
+			if f.v.State != Gone {
+				if err := f.pass(t.Context()); err != nil || f.v.State != Gone {
+					t.Fatal("completed VM remained live", err)
+				}
+			}
+			if _, err := f.p.Reserve("next", Live([]VM{f.v}), f.p.Max, now); err != nil {
+				t.Fatal("late delivery blocked the next job", err)
+			}
+			if a := jobArchive(f.p, f.v, f.clock); a == nil || a.Lost != tt.lost || a.Minutes != 0 {
+				t.Fatalf("late event reversed site loss or fabricated usage: %+v", a)
+			}
+		})
 	}
 }

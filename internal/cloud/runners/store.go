@@ -361,7 +361,7 @@ func (s *Store) Checkpoint(ctx context.Context, project, pool, id string, c Chec
 		if err := s.archiveJob(tc, *p, v, time.Now().UTC()); err != nil {
 			return err
 		}
-		if p.State == Draining && v.State == Gone {
+		if p.State == Draining && p.ScaleSetID == 0 && v.State == Gone {
 			n, err := s.live(tc, pool)
 			if err != nil {
 				return err
@@ -386,7 +386,11 @@ type Session interface {
 // that ACK from Stored, then advances the durable cursor in a separate commit.
 func (s *Store) PollOnce(ctx context.Context, project, id string, session Session) error {
 	return s.WithListener(ctx, project, id, func(work context.Context, p Pool) error {
-		return s.PollLocked(work, p, session)
+		err := s.PollLocked(work, p, session)
+		if errors.Is(err, ErrNoMessage) {
+			return nil
+		}
+		return err
 	})
 }
 
@@ -420,10 +424,60 @@ func (s *Store) WithListener(ctx context.Context, project, id string, fn func(co
 	return err
 }
 
+func (s *Store) hasListener(ctx context.Context, p Pool) bool {
+	return ctx.Value(listenerLockKey{}) == (listenerLockScope{s, p.ID, p.ProjectID})
+}
+
+func samePollSnapshot(current, expected Pool) bool {
+	return current.ScaleSetID == expected.ScaleSetID && current.Stored == expected.Stored && current.Acknowledged == expected.Acknowledged &&
+		current.Binding == expected.Binding && current.Config == expected.Config && current.State == expected.State && current.Control == expected.Control
+}
+
+// ObserveSession applies the verified opening statistic, independently of the message cursor.
+func (s *Store) ObserveSession(ctx context.Context, p Pool, session *ScaleSession) (Pool, error) {
+	if !s.hasListener(ctx, p) || session == nil {
+		return Pool{}, ErrConflict
+	}
+	err := s.locked(ctx, p.ProjectID, p.ID, func(tc context.Context, current *Pool) error {
+		if !samePollSnapshot(*current, p) {
+			return ErrConflict
+		}
+		if err := session.observeOpening(current); err != nil {
+			return err
+		}
+		if *current != p {
+			saved, err := s.pools.Replace(tc, p.ID, current)
+			if err != nil {
+				return err
+			}
+			if !saved {
+				return ErrConflict
+			}
+		}
+		p = *current
+		return nil
+	})
+	return p, err
+}
+
+// FinishDrain is called after the last VM is gone and GitHub returns an empty poll.
+func (s *Store) FinishDrain(ctx context.Context, p Pool) error {
+	if !s.hasListener(ctx, p) {
+		return ErrConflict
+	}
+	_, err := s.Change(ctx, p.ProjectID, p.ID, func(current *Pool, live int) error {
+		if !samePollSnapshot(*current, p) {
+			return ErrConflict
+		}
+		return current.finishDrain(live)
+	})
+	return err
+}
+
 // PollLocked is for a caller that opened a remote session inside WithListener.
+// It returns ErrNoMessage when no delivery was processed.
 func (s *Store) PollLocked(ctx context.Context, p Pool, session Session) error {
-	key := listenerLockScope{s, p.ID, p.ProjectID}
-	if ctx.Value(listenerLockKey{}) != key {
+	if !s.hasListener(ctx, p) {
 		return ErrConflict
 	}
 	return pollMessage(ctx, p, session, s.persistMessage, func(ctx context.Context, p Pool) error {
@@ -445,9 +499,6 @@ func pollMessage(ctx context.Context, p Pool, session Session, store func(contex
 			capacity = 0
 		}
 		m, err := session.Poll(ctx, p.ScaleSetID, p.Acknowledged, capacity)
-		if errors.Is(err, ErrNoMessage) {
-			return nil
-		}
 		if err != nil {
 			return err
 		}
@@ -467,7 +518,7 @@ func pollMessage(ctx context.Context, p Pool, session Session, store func(contex
 
 func (s *Store) persistMessage(ctx context.Context, p Pool, m Message) error {
 	return s.locked(ctx, p.ProjectID, p.ID, func(tc context.Context, current *Pool) error {
-		if current.ScaleSetID != p.ScaleSetID || current.Stored != p.Stored || current.Acknowledged != p.Acknowledged || current.Binding != p.Binding || current.Config != p.Config || current.State != p.State || current.Control != p.Control {
+		if !samePollSnapshot(*current, p) {
 			return ErrConflict
 		}
 		// Only load records named by events and previous owners of started jobs.

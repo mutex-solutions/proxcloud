@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/actions/scaleset"
+	"github.com/google/uuid"
 )
 
 type runnerSessionFake struct {
@@ -121,8 +122,71 @@ func TestRunnerPollCommitsBeforeAckAndRecovers(t *testing.T) {
 		t.Fatalf("pending ACK re-polled or applied twice: %+v %v", p, err)
 	}
 	f.out = nil
-	if err := pollMessage(t.Context(), p, &session, commit, ack); err != nil || acks != 1 || writes != 1 || f.cursor != 7 {
+	if err := pollMessage(t.Context(), p, &session, commit, ack); !errors.Is(err, ErrNoMessage) || acks != 1 || writes != 1 || f.cursor != 7 {
 		t.Fatalf("empty poll changed cursor: %+v %v", p, err)
+	}
+}
+
+func TestRunnerOpeningStatisticsSizeAnEmptyQueue(t *testing.T) {
+	for _, tt := range []struct{ floor, assigned, want int }{{0, 1, 1}, {1, 0, 1}, {0, 5, 4}, {1, 20, 4}} {
+		p := fixture(t)
+		p.MinIdle, p.Stored, p.Acknowledged = tt.floor, 7, 7
+		p.Assigned, p.Running = 2, 1 // the verified opening snapshot can also replace stale demand with zero
+		api := &runnerSessionFake{}
+		session, err := verifiedScaleSession(api, scaleset.RunnerScaleSetSession{
+			SessionID: uuid.New(), MessageQueueURL: "https://queue.invalid", MessageQueueAccessToken: "fixture",
+			Statistics:     &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: tt.assigned},
+			RunnerScaleSet: &scaleset.RunnerScaleSet{ID: int(p.ScaleSetID), Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: tt.assigned + 7}},
+		}, p.ScaleSetID, allowRunner)
+		if err != nil || session.observeOpening(&p) != nil {
+			t.Fatal("opening statistic was not accepted", err)
+		}
+		if err := pollMessage(t.Context(), p, session, nil, nil); !errors.Is(err, ErrNoMessage) || api.cursor != 7 || p.Stored != 7 || p.Acknowledged != 7 {
+			t.Fatalf("empty receive disturbed the cursor: pool=%+v err=%v", p, err)
+		}
+		for live := 0; live <= tt.want; live++ {
+			if _, err := p.Reserve("slot", live, p.Max, now); (err == nil) != (live < tt.want) {
+				t.Fatalf("floor %d, assigned %d, live %d: reservation error %v", tt.floor, tt.assigned, live, err)
+			}
+		}
+		session.opening.TotalRunningJobs = tt.assigned + 1
+		if err := session.observeOpening(&p); !errors.Is(err, ErrInvalid) || p.Assigned != tt.assigned || p.Running != 0 {
+			t.Fatal("invalid statistics changed demand", err)
+		}
+	}
+}
+
+type waitingRunnerSession struct{ runnerSessionFake }
+
+func (f *waitingRunnerSession) GetMessage(ctx context.Context, _, _ int) (*scaleset.RunnerScaleSetMessage, error) {
+	<-ctx.Done()
+	if f.out != nil {
+		return f.out, nil // delivery won the race; processing still has the parent context
+	}
+	return nil, ctx.Err()
+}
+
+func TestRunnerShortReceiveDoesNotCancelWorkOrAck(t *testing.T) {
+	p := fixture(t)
+	api := &waitingRunnerSession{}
+	session := &ScaleSession{sdk: api, set: p.ScaleSetID, fence: allowRunner, ReceiveTimeout: time.Millisecond}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := pollMessage(ctx, p, session, nil, nil); err != ErrNoMessage || ctx.Err() != nil || api.deleted != 0 {
+		t.Fatalf("receive timeout interrupted work or acknowledged a message: %v", err)
+	}
+	canceled, stop := context.WithCancel(ctx)
+	stop()
+	if err := pollMessage(canceled, p, session, nil, nil); !errors.Is(err, context.Canceled) {
+		t.Fatal("parent cancellation was swallowed", err)
+	}
+	api.out = &scaleset.RunnerScaleSetMessage{MessageID: 7, Statistics: &scaleset.RunnerScaleSetStatistic{}}
+	if err := pollMessage(ctx, p, session, func(ctx context.Context, _ Pool, _ Message) error {
+		return ctx.Err()
+	}, func(ctx context.Context, _ Pool) error {
+		return ctx.Err()
+	}); err != nil || api.deleted != 7 {
+		t.Fatal("received message not stored and acknowledged", err)
 	}
 }
 

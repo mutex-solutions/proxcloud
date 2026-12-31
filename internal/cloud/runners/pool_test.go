@@ -54,7 +54,10 @@ func TestAdmission(t *testing.T) {
 		t.Fatal("resumed during drain")
 	}
 	p.Drain(0)
-	if p.State != Paused || p.Activate(p.Binding, 3, now) == nil {
+	if p.State != Draining || p.finishDrain(1) == nil {
+		t.Fatal("paused before the queue and VM ledger were drained")
+	}
+	if p.finishDrain(0) != nil || p.State != Paused || p.Activate(p.Binding, 3, now) == nil {
 		t.Fatal("site cap")
 	}
 }
@@ -139,7 +142,7 @@ func TestEvidenceAndRedelivery(t *testing.T) {
 		t.Fatal("duplicate changed total")
 	}
 	p.Drain(0)
-	if p.ReplaceSet(43, 0) == nil || p.Acknowledge(42, m.ID) != nil || p.ReplaceSet(43, 0) != nil || p.Stored != 0 || p.Acknowledged != 0 || p.Apply(m, vms, now) == nil {
+	if p.finishDrain(0) == nil || p.Acknowledge(42, m.ID) != nil || p.finishDrain(0) != nil || p.ReplaceSet(43, 0) != nil || p.Stored != 0 || p.Acknowledged != 0 || p.Apply(m, vms, now) == nil {
 		t.Fatal("set reset")
 	}
 }

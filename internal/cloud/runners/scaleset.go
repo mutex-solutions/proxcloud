@@ -166,10 +166,14 @@ type sdkSession interface {
 }
 
 type ScaleSession struct {
-	sdk   sdkSession
-	set   int64
-	fence func(context.Context) error
-	clock jobClockLookup
+	sdk     sdkSession
+	set     int64
+	opening *scaleset.RunnerScaleSetStatistic
+	fence   func(context.Context) error
+	clock   jobClockLookup
+
+	// ReceiveTimeout bounds only the wait for a message, not processing or ACK.
+	ReceiveTimeout time.Duration
 }
 
 func OpenScaleSession(ctx context.Context, sdk *scaleset.Client, set int64, owner string, fence func(context.Context) error) (*ScaleSession, func(context.Context) error, error) {
@@ -181,13 +185,34 @@ func OpenScaleSession(ctx context.Context, sdk *scaleset.Client, set int64, owne
 		return nil, nil, githubapp.RunnerSDKError(err)
 	}
 	closeSession := func(ctx context.Context) error { return githubapp.RunnerSDKError(s.Close(ctx)) }
-	session := s.Session()
+	verified, err := verifiedScaleSession(s, s.Session(), set, fence)
+	return verified, closeSession, err
+}
+
+func verifiedScaleSession(s sdkSession, session scaleset.RunnerScaleSetSession, set int64, fence func(context.Context) error) (*ScaleSession, error) {
 	if session.SessionID == uuid.Nil || session.RunnerScaleSet == nil || int64(session.RunnerScaleSet.ID) != set || session.MessageQueueAccessToken == "" || session.MessageQueueURL == "" {
-		return nil, closeSession, ErrConflict
+		return nil, ErrConflict
+	}
+	opening := session.Statistics // what the SDK's own listener starts from; the copy inside the set only when it is missing
+	if opening == nil {
+		opening = session.RunnerScaleSet.Statistics
 	}
 	// Deliberately no production jobClockLookup: the approved runner App has
 	// no Actions job evidence access and its SDK exposes assignment, not start.
-	return &ScaleSession{sdk: s, set: set, fence: fence}, closeSession, nil
+	return &ScaleSession{sdk: s, set: set, opening: opening, fence: fence}, nil
+}
+
+func (s *ScaleSession) observeOpening(p *Pool) error {
+	if s.set != p.ScaleSetID {
+		return ErrConflict
+	}
+	if n := s.opening; n != nil {
+		if !validDemand(n.TotalAssignedJobs, n.TotalRunningJobs) {
+			return ErrInvalid
+		}
+		p.Assigned, p.Running = n.TotalAssignedJobs, n.TotalRunningJobs
+	}
+	return nil
 }
 
 func (s *ScaleSession) Poll(ctx context.Context, set, cursor int64, capacity int) (Message, error) {
@@ -197,8 +222,17 @@ func (s *ScaleSession) Poll(ctx context.Context, set, cursor int64, capacity int
 	if err := s.fence(ctx); err != nil {
 		return Message{}, err
 	}
-	m, err := s.sdk.GetMessage(ctx, int(cursor), capacity)
+	receive := ctx
+	if s.ReceiveTimeout > 0 {
+		var cancel context.CancelFunc
+		receive, cancel = context.WithTimeout(ctx, s.ReceiveTimeout)
+		defer cancel()
+	}
+	m, err := s.sdk.GetMessage(receive, int(cursor), capacity)
 	if err != nil {
+		if ctx.Err() == nil && receive.Err() == context.DeadlineExceeded && errors.Is(err, context.DeadlineExceeded) {
+			return Message{}, ErrNoMessage
+		}
 		return Message{}, githubapp.RunnerSDKError(err)
 	}
 	if m == nil {
@@ -270,7 +304,7 @@ func (s *ScaleSession) Delete(ctx context.Context, set, id int64) error {
 
 func scaleMessage(set, cursor int64, m *scaleset.RunnerScaleSetMessage) (Message, error) {
 	stats := m.Statistics
-	if int64(m.MessageID) <= cursor || stats == nil || stats.TotalAssignedJobs < 0 || stats.TotalRunningJobs < 0 || stats.TotalRunningJobs > stats.TotalAssignedJobs {
+	if int64(m.MessageID) <= cursor || stats == nil || !validDemand(stats.TotalAssignedJobs, stats.TotalRunningJobs) {
 		return Message{}, ErrInvalid
 	}
 	out := Message{ScaleSetID: set, ID: int64(m.MessageID), Assigned: stats.TotalAssignedJobs, Running: stats.TotalRunningJobs, RunnerIDs: map[string]int64{}}

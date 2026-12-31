@@ -77,11 +77,15 @@ type Message struct {
 	endClocks          []clockDelivery
 }
 
+func validDemand(assigned, running int) bool {
+	return assigned >= 0 && running >= 0 && running <= assigned
+}
+
 // Apply stages the entire message before replacing the caller's records.
 // Assignment is already authoritative in the statistic; there is no accept
 // operation. A retry before ACK changes neither job data nor the statistic.
 func (p *Pool) Apply(m Message, vms []VM, now time.Time) error {
-	if m.ID <= 0 || m.ScaleSetID <= 0 || m.ScaleSetID != p.ScaleSetID || m.Assigned < 0 || m.Running < 0 || m.Running > m.Assigned {
+	if m.ID <= 0 || m.ScaleSetID <= 0 || m.ScaleSetID != p.ScaleSetID || !validDemand(m.Assigned, m.Running) {
 		return ErrInvalid
 	}
 	if m.ID <= p.Stored {
@@ -118,7 +122,8 @@ func (p *Pool) Apply(m Message, vms []VM, now time.Time) error {
 		if v == nil || e.RunID <= 0 || e.JobID == "" {
 			return ErrInvalid
 		}
-		if m.RunnerIDs != nil && (v.RunnerID <= 0 || m.RunnerIDs[e.RunnerName] != v.RunnerID) {
+		exactRunner := v.RunnerID > 0 && m.RunnerIDs[e.RunnerName] == v.RunnerID
+		if (v.ScaleSetID != 0 && v.ScaleSetID != m.ScaleSetID) || (m.RunnerIDs != nil && !exactRunner) {
 			return ErrConflict
 		}
 		if name := owners[k]; name != "" && name != v.RunnerName {
@@ -130,9 +135,11 @@ func (p *Pool) Apply(m Message, vms []VM, now time.Time) error {
 			}
 			continue
 		}
-		// A job can start before a status poll confirms online. Only the exact
-		// immutable runner ID in an SDK event can establish this transition.
-		if v.State != Idle && !(v.State == Starting && v.Runtime == HandoffIntent && v.RunnerID > 0 && m.RunnerIDs[e.RunnerName] == v.RunnerID) {
+		// An exact event can precede the online observation or arrive after
+		// the one-job VM has already shut down. Never revive a retiring slot.
+		retired := v.State == Removing || v.State == Gone
+		handedOff := !v.HandoffAt.IsZero() && (v.Runtime == HandoffIntent || v.Runtime == Registered)
+		if v.State != Idle && !(exactRunner && (v.State == Starting && v.Runtime == HandoffIntent || retired && handedOff)) {
 			return ErrConflict
 		}
 		j := &Job{RunID: e.RunID, JobID: e.JobID, Start: e.At}
@@ -142,16 +149,18 @@ func (p *Pool) Apply(m Message, vms []VM, now time.Time) error {
 				j.ClockStart = startClock(m.startClocks[i], e, m, *v, *p, now)
 			}
 		}
-		v.State = Busy
+		if !retired {
+			v.State = Busy
+		}
 		v.Job = j
 		owners[k] = v.RunnerName
 	}
 	for i, e := range m.Completed {
 		v := byName[e.RunnerName]
 		if v == nil || v.Job == nil {
-			continue
-		} // no proven start: no charge or forced removal
-		if m.RunnerIDs != nil && (v.RunnerID <= 0 || m.RunnerIDs[e.RunnerName] != v.RunnerID) {
+			continue // no proven start: no charge or forced removal
+		}
+		if (v.ScaleSetID != 0 && v.ScaleSetID != m.ScaleSetID) || (m.RunnerIDs != nil && (v.RunnerID <= 0 || m.RunnerIDs[e.RunnerName] != v.RunnerID)) {
 			return ErrConflict
 		}
 		j := v.Job

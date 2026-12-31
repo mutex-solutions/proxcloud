@@ -13166,7 +13166,7 @@
   "/api/v1/project/{id}/runner-pools/{pool}/drain": {
    "post": {
     "operationId": "postProjectByIdRunnerPoolsByPoolDrain",
-    "description": "Stop starting runners and drain the pool. Project tokens cannot call this route.",
+    "description": "Stop reserving runners and drain the pool. A set-backed pool stays DRAINING until its last VM is gone and the listener has read through queued job events. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",
