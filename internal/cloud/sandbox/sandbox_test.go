@@ -271,6 +271,10 @@ func TestSpecValidate(t *testing.T) {
 		{"too many gpus", Spec{Template: "pytorch", GPU: &GPURequest{Model: "nvidia-3090", Count: 2}}, "gpu.count"},
 		{"timeout too short", Spec{Template: "python", TimeoutSeconds: -1}, "timeoutSeconds"},
 		{"bad env", Spec{Template: "python", Env: map[string]string{"1BAD": "x"}}, "invalid environment"},
+		{"control character in the name", Spec{Template: "python", Name: "a\x00b"}, "control characters"},
+		{"NUL in a metadata key", Spec{Template: "python", Metadata: map[string]string{"a\x00": "b"}}, "NUL"},
+		{"NUL in a metadata value", Spec{Template: "python", Metadata: map[string]string{"a": "b\x00"}}, "NUL"},
+		{"lines in a metadata value", Spec{Template: "python", Metadata: map[string]string{"a": "b\nc"}}, ""},
 		{"ok", Spec{Template: "python"}, ""},
 	}
 	for _, c := range cases {

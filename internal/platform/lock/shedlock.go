@@ -276,6 +276,15 @@ func (l *ShedLock) HoldWork(ctx context.Context, name string, lease, wait time.D
 	}, true, nil
 }
 
+// Forget removes the row of a lock that nobody holds, for names that are not used again.
+func (l *ShedLock) Forget(ctx context.Context, name string) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if _, err := l.col.DeleteOne(ctx, pgdoc.M{"_id": name, "lockUntil": pgdoc.M{"$lte": l.Now(ctx)}}); err != nil {
+		slog.Warn("lock: remove the row of a released lock", "lock", name, "err", err)
+	}
+}
+
 // HeldSince reports whether anyone held the lock at since (a time of Now) or later. A holder's work ends before its
 // lease does, so false says that nothing done under the lock is newer than since.
 func (l *ShedLock) HeldSince(ctx context.Context, name string, since time.Time) (bool, error) {

@@ -1350,11 +1350,11 @@ func TestTheListSaysWhatIsInTheWay(t *testing.T) {
 	}
 }
 
-// Long commands in sandboxes hold the lock connections that a replica shares. An edit does not wait for them.
+// Long work can hold all the lock connections that a replica shares. An edit does not wait for them.
 func TestAnEditNeedsNoSharedLockConnection(t *testing.T) {
 	w := newWorld(t)
 	for i := range 8 {
-		free, ok, err := w.Store.DB().TryAdvisoryLock(t.Context(), fmt.Sprintf("sandbox %d", i))
+		free, ok, err := w.Store.DB().TryAdvisoryLock(t.Context(), fmt.Sprintf("long work %d", i))
 		if err != nil || !ok {
 			t.Fatal(err)
 		}

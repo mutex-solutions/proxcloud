@@ -229,6 +229,7 @@ type Handler struct {
 	// sbPaused holds the paused sandboxes (SetSandboxPaused; nil = pause and resume off).
 	sbPaused   *pgdoc.Store
 	sbSafety   *pgdoc.Store
+	sbCaptures sync.Map // the sandboxes this process holds, or asks for, the capture lock of (underCaptureLock)
 	sbNotifier sandboxNotifier
 	// dnsOwnership holds short-lived, nonexclusive TXT proofs for new zones only.
 	dnsOwnership *pgdoc.Store

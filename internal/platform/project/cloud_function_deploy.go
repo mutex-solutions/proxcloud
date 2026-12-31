@@ -529,8 +529,8 @@ func (h *Handler) closeDeployment(ctx context.Context, fs *function.Service, dep
 // next deployment, would hit that one. The caller marks the record (finishingUntil), and its calls end before the mark
 // does. The mark is set and compared on the database's clock: those of two replicas may differ. Whoever finds a mark
 // leaves the function to its writer. If that one fails, or dies, the deploy sync settles the deployment again. No lock of
-// the database is held meanwhile: sandbox commands can hold every connection that such locks have for minutes, and a slow
-// cluster would hold them here.
+// the database is held meanwhile: such locks have eight connections for the whole process, and a slow cluster would hold
+// them here.
 func (h *Handler) finishDeployment(ctx context.Context, fs *function.Service, dep *functionDeployment) {
 	l := slog.With("function", dep.FunctionID, "deployment", dep.ID)
 	work, cancel := context.WithTimeout(ctx, functionFinishBound) // counts from before the mark, so it ends before the mark does

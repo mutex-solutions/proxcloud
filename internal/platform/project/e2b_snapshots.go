@@ -111,7 +111,7 @@ type e2bStatusErr struct {
 func (e e2bStatusErr) Error() string { return e.msg }
 
 var (
-	errSandboxBusy      = e2bStatusErr{http.StatusConflict, "the sandbox is being paused or resumed; retry in a few seconds"}
+	errSandboxBusy      = e2bStatusErr{http.StatusConflict, "the sandbox is busy with another command, a pause or a resume; retry in a few seconds"}
 	errAlreadyRunning   = e2bStatusErr{http.StatusConflict, "the sandbox is already running"}
 	errAlreadyPaused    = e2bStatusErr{http.StatusConflict, "the sandbox is already paused"}
 	errMemorySnapshot   = e2bStatusErr{http.StatusBadRequest, "memory snapshots (mode \"full\") are not supported: pause or snapshot with mode \"filesystem\"; running processes are not kept"}
@@ -259,7 +259,7 @@ func (h *Handler) snapshotSandbox(ctx context.Context, c *e2bCaller, id, name st
 	if h.sbSafety == nil || ctx.Value(captureLockKey{}) == id {
 		return h.snapshotSandboxWork(ctx, c, id, name, internal, forkUntil)
 	}
-	_, err = h.sbSafety.DB().WithAdvisoryLock(ctx, "sandbox-capture:"+c.es.ID+":"+c.proj.ID+":"+id, false, func() error {
+	err = h.underCaptureLock(ctx, c.es.ID, c.proj.ID, id, captureLockWait, func(ctx context.Context) error {
 		var e error
 		out, e = h.snapshotSandboxWork(ctx, c, id, name, internal, forkUntil)
 		return e
@@ -656,8 +656,9 @@ func (h *Handler) pauseSandbox(ctx context.Context, c *e2bCaller, id string) err
 		return err
 	}
 	if h.sbSafety != nil && ctx.Value(captureLockKey{}) != id {
-		_, err := h.sbSafety.DB().WithAdvisoryLock(ctx, "sandbox-capture:"+c.es.ID+":"+c.proj.ID+":"+id, false, func() error { return h.pauseSandbox(context.WithValue(ctx, captureLockKey{}, id), c, id) })
-		return err
+		return h.underCaptureLock(ctx, c.es.ID, c.proj.ID, id, captureLockWait, func(ctx context.Context) error {
+			return h.pauseSandbox(context.WithValue(ctx, captureLockKey{}, id), c, id)
+		})
 	}
 	if err := h.snapshotsOn(c); err != nil {
 		return err
@@ -882,7 +883,7 @@ func (h *Handler) finishPause(c *e2bCaller, d *pauseDrive) {
 	// Automatic pauses release their capture lock while assembling the image.
 	// Reacquire it before the final authorization and deletion so a native exec
 	// cannot begin between those two steps. Manual/E2B pauses retain their behavior.
-	finish := func() error { return h.stopPausedSource(ctx, c, d) }
+	finish := func(ctx context.Context) error { return h.stopPausedSource(ctx, c, d) }
 	var p pausedSandbox
 	found, readErr := h.sbPaused.Get(ctx, id, &p)
 	if readErr != nil {
@@ -893,19 +894,19 @@ func (h *Handler) finishPause(c *e2bCaller, d *pauseDrive) {
 		return
 	}
 	if p.AbuseGuard != nil {
-		_, err = h.sbSafety.DB().WithAdvisoryLock(ctx, "sandbox-capture:"+c.es.ID+":"+c.proj.ID+":"+id, false, func() error {
+		err = h.underCaptureLock(ctx, c.es.ID, c.proj.ID, id, captureLockWait, func(ctx context.Context) error {
 			// If the source already expired, the usable image is the only copy;
 			// no destructive action remains to authorize. Never discard that copy.
 			if err := c.ss.Alive(ctx, c.proj.ID, id); errors.Is(err, sandbox.ErrNotFound) {
-				return finish()
+				return finish(ctx)
 			}
 			if err := h.authorizeAbuseAction(ctx, c.es.ID, p.AbuseGuard); err != nil {
 				return err
 			}
-			return finish()
+			return finish(ctx)
 		})
 	} else {
-		err = finish()
+		err = finish(ctx)
 	}
 	if err != nil && !errors.Is(err, errPauseMoved) && !errors.Is(err, errPauseTaken) {
 		h.abandonPause(ctx, c, d, err)

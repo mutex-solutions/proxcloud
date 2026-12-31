@@ -2211,10 +2211,10 @@ observations and authorize no action. Missing nodes/stats, invalid serving CA or
 **Evasion:** periodic native exec, padded traffic, CPU below threshold, short-lived sandboxes, missing telemetry or a
 compromised node can evade it. It is not executable classification, malware scanning or a complete mining detector.
 
-Capture/native-exec session locks use a separate lazy PostgreSQL connection pool (MinConns0, MaxConns8 in addition
-to the primary pool). Lock waiters cannot consume the primary connections needed to commit snapshot progress; plan
-for those extra connections. A lock acquisition/read error fails the automatic action closed. The MaxConns1 primary
-integration regression executes Store.Get and independent WithTx while holding a capture lock.
+The capture/native-exec lock is a lease row in `shedLock`, renewed while the work runs. It pins no database connection,
+so long commands do not hold up other work of the portal. Commands on one sandbox run one after the other. When an API
+pod dies during a command or capture, the sandbox accepts the next one after at most a minute. A command or capture whose
+pod cannot renew the lease for 50 seconds is ended. A lock acquisition/read error fails the automatic action closed.
 
 `action: alert` is the default: only durable audit/admin evidence. Mail needs explicit operator `notifyEmails`, a mail
 gateway and enabled `sandbox_abuse_alert` template; no recipient means no email. SMTP failure is logged, audit remains.

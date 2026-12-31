@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/mutex-solutions/proxcloud/internal/registrypins"
 	"github.com/mutex-solutions/proxcloud/internal/sandboxenv"
@@ -120,6 +121,9 @@ func (s *Spec) Validate(cfg Config) error {
 	if len(s.Name) > maxNameLen {
 		return fmt.Errorf("name must be at most %d characters", maxNameLen)
 	}
+	if strings.IndexFunc(s.Name, unicode.IsControl) >= 0 {
+		return errors.New("name must not contain control characters")
+	}
 	t, ok := s.template(cfg)
 	if !ok {
 		return fmt.Errorf("unknown template %q (available: %s)", s.Template, strings.Join(cfg.TemplateNames(), ", "))
@@ -166,6 +170,9 @@ func (s *Spec) Validate(cfg Config) error {
 	for k, v := range s.Metadata {
 		if k == "" || len(k) > maxMetadataKey || len(v) > maxMetadataVal {
 			return fmt.Errorf("metadata keys must be 1-%d bytes and values at most %d bytes", maxMetadataKey, maxMetadataVal)
+		}
+		if strings.IndexByte(k, 0) >= 0 || strings.IndexByte(v, 0) >= 0 { // the row's jsonb cannot hold it
+			return errors.New("metadata must not contain NUL")
 		}
 	}
 	return s.Network.Validate()

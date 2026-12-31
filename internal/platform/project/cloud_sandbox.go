@@ -611,18 +611,18 @@ func (h *Handler) sandboxExec(w http.ResponseWriter, r *http.Request, proj *Proj
 	timeout := time.Duration(intAny(data["timeoutSeconds"])) * time.Second
 	var res *kamajik8s.ExecResult
 	var err error
-	execFn := func() error {
-		if h.loadPaused(r.Context(), proj.ID, cr.ExternalID) != nil {
+	execFn := func(ctx context.Context) error {
+		if h.loadPaused(ctx, proj.ID, cr.ExternalID) != nil {
 			return errSandboxBusy
 		}
 		var e error
-		res, e = ss.Exec(r.Context(), proj.ID, cr.ExternalID, argv, stdin, timeout)
+		res, e = ss.Exec(ctx, proj.ID, cr.ExternalID, argv, stdin, timeout)
 		return e
 	}
 	if h.sbSafety == nil {
-		err = execFn()
+		err = execFn(r.Context())
 	} else {
-		_, err = h.sbSafety.DB().WithAdvisoryLock(r.Context(), "sandbox-capture:"+es.ID+":"+proj.ID+":"+cr.ExternalID, false, execFn)
+		err = h.underCaptureLock(r.Context(), es.ID, proj.ID, cr.ExternalID, captureLockWait, execFn)
 	}
 	switch {
 	case errors.Is(err, sandbox.ErrBadExec):
