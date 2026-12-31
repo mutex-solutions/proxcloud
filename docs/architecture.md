@@ -591,7 +591,9 @@ a cloud resource create (`POST /project/{id}/cloud`, every resource type) that i
 fails writes `CLOUD_RESOURCE_CREATE` with outcome `FAILURE`, the answer the caller got and,
 for the operator's reader alone, the backend's own reason (`internalReason`). The `auditEvent`
 table is queried by the client org/account audit-log endpoints with cursor
-pagination.
+pagination. In the organization's log are also the customer's changes of billing: savings contracts
+(create, extend, cancel, with the old and new value), the billing profile, saved cards, a bill paid from
+credit, and the report or cancel of a bank transfer. Card numbers and addresses are not in them.
 
 ### Money & serialization (`pkg/money`, `pkg/httpx`)
 

@@ -28,18 +28,26 @@ func (s *Service) CreateOrganization(ctx context.Context, creator *user.User, na
 	if err != nil {
 		return nil, err
 	}
-	exceeded, err := s.isOrganizationsQuotaExceeded(ctx, creator.Sub)
+	quota, err := s.organizationsQuota(ctx) // before the transaction, which a missing table would abort
 	if err != nil {
 		return nil, err
 	}
-	if exceeded {
-		return nil, httpx.BadRequest("Your organizations limit has been reached")
-	}
-	o, err := s.repo.Insert(ctx, &Organization{Name: name, Description: description, CustomInfo: map[string]any{}})
+	o := &Organization{Name: name, Description: description, CustomInfo: map[string]any{}}
+	err = s.repo.createFor(ctx, creator.Sub, func(ctx context.Context) error {
+		exceeded, err := s.quotaReached(ctx, creator.Sub, quota)
+		if err != nil {
+			return err
+		}
+		if exceeded {
+			return httpx.BadRequest("Your organizations limit has been reached")
+		}
+		if _, err := s.repo.Insert(ctx, o); err != nil {
+			return err
+		}
+		_, err = s.repo.AddMember(ctx, o.ID, creator.Sub, rbac.RoleOwner)
+		return err
+	})
 	if err != nil {
-		return nil, err
-	}
-	if _, err := s.repo.AddMember(ctx, o.ID, creator.Sub, rbac.RoleOwner); err != nil {
 		return nil, err
 	}
 	bpID, err := s.billing.CreateForOrganization(ctx, o.ID, billing.Owner{
@@ -60,24 +68,33 @@ func (s *Service) CreateOrganization(ctx context.Context, creator *user.User, na
 // under the platform org-provisioning quota — the read the client onboarding/UI gates on
 // (same check CreateOrganization enforces, so the form and the API can't disagree).
 func (s *Service) CanCreateOrganization(ctx context.Context, sub string) (bool, error) {
-	exceeded, err := s.isOrganizationsQuotaExceeded(ctx, sub)
-	return !exceeded, err
-}
-
-// isOrganizationsQuotaExceeded gates self-service org creation on the platform
-// default config's organizationProvisioningQuota: when enabled, a user may OWN
-// at most `limit` organizations (0 = self-service creation off — operators
-// create orgs and assign members). Disabled/absent = unlimited (the default).
-// Memberships in orgs the user does not own never count against the quota.
-func (s *Service) isOrganizationsQuotaExceeded(ctx context.Context, sub string) (bool, error) {
-	if s.platformcfg == nil {
-		return false, nil
-	}
-	cfg, err := s.platformcfg.FindDefault(ctx)
+	quota, err := s.organizationsQuota(ctx)
 	if err != nil {
 		return false, err
 	}
-	if cfg == nil || cfg.OrganizationProvisioningQuota == nil || !cfg.OrganizationProvisioningQuota.Enabled {
+	exceeded, err := s.quotaReached(ctx, sub, quota)
+	return !exceeded, err
+}
+
+// organizationsQuota gates self-service org creation on the platform
+// default config's organizationProvisioningQuota: when enabled, a user may OWN
+// at most `limit` organizations (0 = self-service creation off — operators
+// create orgs and assign members). Disabled/absent = nil, unlimited (the default).
+func (s *Service) organizationsQuota(ctx context.Context) (*platformconfig.ProvisioningQuota, error) {
+	if s.platformcfg == nil {
+		return nil, nil
+	}
+	cfg, err := s.platformcfg.FindDefault(ctx)
+	if err != nil || cfg == nil || cfg.OrganizationProvisioningQuota == nil || !cfg.OrganizationProvisioningQuota.Enabled {
+		return nil, err
+	}
+	return cfg.OrganizationProvisioningQuota, nil
+}
+
+// quotaReached reports whether sub has used up the quota (nil = unlimited). Memberships in orgs the
+// user does not own never count against it.
+func (s *Service) quotaReached(ctx context.Context, sub string, quota *platformconfig.ProvisioningQuota) (bool, error) {
+	if quota == nil {
 		return false, nil
 	}
 	ms, err := s.repo.MembersForSub(ctx, sub)
@@ -90,7 +107,7 @@ func (s *Service) isOrganizationsQuotaExceeded(ctx context.Context, sub string) 
 			owned++
 		}
 	}
-	return owned >= cfg.OrganizationProvisioningQuota.Limit, nil
+	return owned >= quota.Limit, nil
 }
 
 func (s *Service) GetOrganization(ctx context.Context, id string) (*Organization, error) {

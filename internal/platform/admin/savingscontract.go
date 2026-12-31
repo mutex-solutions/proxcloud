@@ -98,16 +98,6 @@ func (h *Handler) savingsContractCreate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Reject a second ACTIVE contract for the same (plan, billing profile) → 400.
-	exists, err := h.repo.savingsContractActiveExists(r.Context(), plan.ID, billingProfileID)
-	if httpx.WriteError(w, err) {
-		return
-	}
-	if exists {
-		httpx.WriteError(w, httpx.BadRequest("You already have a savings contract for this savings plan"))
-		return
-	}
-
 	startDate, perr := savingsContractStartDate(req.StartDate)
 	if perr != nil {
 		httpx.WriteError(w, perr)
@@ -166,7 +156,12 @@ func (h *Handler) savingsContractCreate(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	saved, err := h.repo.InsertDoc(r.Context(), savingsContractCollection, doc)
+	// A second contract for the same (plan, billing profile) → 400.
+	var saved pgdoc.M
+	err = h.billing.WithNewSavingsContract(r.Context(), plan.ID, billingProfileID, func(ctx context.Context) (err error) {
+		saved, err = h.repo.InsertDoc(ctx, savingsContractCollection, doc)
+		return err
+	})
 	if httpx.WriteError(w, err) {
 		return
 	}

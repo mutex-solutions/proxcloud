@@ -30,6 +30,8 @@ The same page lists your contracts with their plan name, duration, monthly commi
 - **Extend contract** — pushes the end date out by the contract's own duration (a 12-month contract gains another 12 months). Upfront contracts can't be extended, since the extra months would not be paid for: buy a new one when the term ends.
 - **Cancel contract** — offered for **non-upfront** active contracts, and for an upfront contract not paid yet. Cancelling stops the discount from applying going forward; a paid upfront contract always runs to its end date.
 
+You can hold one contract per plan at a time, active or waiting for payment. Who bought, extended or cancelled a contract is in **Organization → Audit log**.
+
 ## What happens at expiry
 
 A contract stops on its end date, and so does the discount — nothing renews on its own. To keep the savings, extend before it lapses or buy a new plan. It's worth a look near the end of a term: your usage may have grown enough to justify a bigger commitment, and a better tier, than when you first signed up.

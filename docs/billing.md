@@ -1212,7 +1212,9 @@ credit, bill issue, refund, an operator's edit or delete of an account credit) r
 transaction under `Repo.WithProfileLock`, a per-profile advisory lock.
 
 **Bank transfers** leave `PENDING` once: approve, reject and the customer's cancel race on
-a conditional update, and the loser gets a 409 naming the state.
+a conditional update, and the loser gets a 409 naming the state. The customer's report and
+cancel need a transfer that is not reported yet: a second report, or a cancel after the report,
+gets a 409 and changes nothing.
 
 ### Amounts and currencies
 
@@ -1477,7 +1479,9 @@ A **savings contract** (`billing.SavingsContract`, table **`savingsContract`**)
 is a profile's accepted commitment. `CreateSavingsContract`:
 
 1. Resolve the available plan; reject a duplicate contract for the same plan,
-   **`ACTIVE`** or **`PENDING_PAYMENT`**. The commitment must be positive.
+   **`ACTIVE`** or **`PENDING_PAYMENT`**. The commitment must be positive. The check and the
+   insert run under one lock (`WithNewSavingsContract`), for the operator's create too, so
+   requests that arrive together make one contract.
 2. Match the schedule by `durationMonths`.
 3. Pick the discount from the upfront-or-no-upfront tiers: the **max** discount
    among tiers whose `startAmount ≤ monthlyCommittedAmount`.
@@ -1512,6 +1516,16 @@ enforced are in that state as `ACTIVE`: `HoldUnpaidUpfrontContracts` moves them 
 `PENDING_PAYMENT`, priced, at every API start and logs their ids. It is idempotent, and leaves
 alone what they already discounted and contracts past their `endDate`. An admin edit cannot set
 one back to `ACTIVE`.
+
+To find a profile with two contracts of one plan (versions before 0.20 could create them when
+requests arrived together; each discounts the bill), run this on the portal's database. The customer cancels the
+one too many in their console, unless it was paid upfront; an operator removes it with `DELETE /admin/savings-contracts/{id}`:
+
+```sql
+SELECT doc->>'billingProfileId' AS profile, doc->>'savingsPlanId' AS plan, array_agg(id) AS contracts
+FROM "savingsContract" WHERE doc->>'status' IN ('ACTIVE', 'PENDING_PAYMENT')
+GROUP BY 1, 2 HAVING count(*) > 1;
+```
 
 **Expiry** — `SavingsService.ExpireContracts` (daily `0 0 0 * * *`) flips every
 `ACTIVE` contract past its `endDate` to `EXPIRED`, cancels its reminders, and sends

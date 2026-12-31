@@ -47,7 +47,7 @@ func (s *AddFundsService) SetAdminURL(u string) { s.adminURL = strings.TrimRight
 
 // SubmitBankTransfer validates + stores the customer's submission on the PENDING transfer `id`
 // owned by profile, then notifies the finance mailbox. Returns the public (proof-stripped) doc.
-// 404 when the transfer is missing or belongs to another profile, 409 when not PENDING,
+// 404 when the transfer is missing or belongs to another profile, 409 when not PENDING or already reported,
 // 413 when the proof exceeds the cap, 400 on any other invalid field.
 func (s *AddFundsService) SubmitBankTransfer(ctx context.Context, profile *billing.BillingProfile, id string, req BankTransferSubmitRequest) (pgdoc.M, error) {
 	bt, err := s.billing.BankTransferByID(ctx, id)
@@ -95,8 +95,12 @@ func (s *AddFundsService) SubmitBankTransfer(ctx context.Context, profile *billi
 		}
 		set["proof"] = pgdoc.M{"fileName": p.FileName, "contentType": p.ContentType, "dataBase64": p.DataBase64, "size": len(raw)}
 	}
-	if err := s.billing.UpdateBankTransfer(ctx, id, set); err != nil {
+	won, err := s.billing.UpdateUnreportedBankTransfer(ctx, id, set)
+	if err != nil {
 		return nil, err
+	}
+	if !won {
+		return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, "Bank transfer was already reported as made or is no longer pending")
 	}
 	for k, v := range set {
 		bt[k] = v
@@ -186,12 +190,12 @@ func (s *AddFundsService) CancelBankTransfer(ctx context.Context, profile *billi
 	}
 	now := time.Now().UTC()
 	set := pgdoc.M{"status": "CANCELLED", "cancelledAt": now}
-	won, err := s.billing.ResolveBankTransfer(ctx, id, set)
+	won, err := s.billing.UpdateUnreportedBankTransfer(ctx, id, set)
 	if err != nil {
 		return nil, err
 	}
-	if !won { // an operator resolved it since the read above
-		return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, "Bank transfer is no longer pending")
+	if !won { // reported, or resolved by an operator, since the read above
+		return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, "Bank transfer was already reported as made or is no longer pending")
 	}
 	if txnID, _ := bt["accountCreditTransactionId"].(string); txnID != "" {
 		txn, err := s.billing.AccountCreditTransactionByID(ctx, txnID)

@@ -4,11 +4,14 @@ package integration
 
 import (
 	"context"
+	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // TestExpireSavingsContracts exercises expiring savings contracts: only ACTIVE
@@ -68,5 +71,67 @@ func TestExpireSavingsContracts(t *testing.T) {
 	// idempotent: a second run flips nothing.
 	if n2, err := svc.ExpireContracts(ctx); err != nil || n2 != 0 {
 		t.Fatalf("second run = %d (err %v), want 0", n2, err)
+	}
+}
+
+func savingsPlanDoc(t *testing.T) pgdoc.M {
+	return pgdoc.M{"name": "Saver", "available": true, "accessMode": "PUBLIC", "savingSchedule": []any{pgdoc.M{"durationMonths": 12,
+		"noUpfrontTiers": []any{pgdoc.M{"startAmount": decimalOf(t, "1"), "discount": decimalOf(t, "10")}},
+		"upfrontTiers":   []any{pgdoc.M{"startAmount": decimalOf(t, "1"), "discount": decimalOf(t, "20")}},
+	}}}
+}
+
+// Two contracts of one plan would add up their discounts: of creates that arrive together, the customer's and the
+// operator's, one makes a contract and the others are told that there is one.
+func TestSavingsContractsCreatedTogetherAreOne(t *testing.T) {
+	db := freshPG(t)
+	repo := billing.NewRepo(db)
+	planID := mustInsertID(t, db, "savingsPlan", savingsPlanDoc(t))
+	const iss, cid = "https://kc/realms/master", "admin"
+	h := newAdminRouter(db, iss, cid, nil)
+	op := &httpx.RequestContext{Sub: "op-1", Issuer: iss, Azp: cid}
+
+	for _, bp := range []string{"bp-1", "bp-2", "bp-3"} {
+		mustInsert(t, db, "billingProfile", pgdoc.M{"_id": bp, "currency": "USD"})
+		var created, refused atomic.Int32
+		count := func(status int) {
+			switch status {
+			case http.StatusOK:
+				created.Add(1)
+			case http.StatusBadRequest:
+				refused.Add(1)
+			default:
+				t.Errorf("status %d", status)
+			}
+		}
+		var fns []func()
+		for range 9 {
+			fns = append(fns, func() {
+				_, err := repo.CreateSavingsContract(context.Background(), bp, billing.CreateSavingsContractInput{
+					SavingsPlanID: planID, DurationMonths: 12, MonthlyCommittedAmount: decimalOf(t, "100"),
+				}, time.Now().UTC())
+				if he, ok := err.(*httpx.HTTPError); ok {
+					count(he.Status)
+				} else if err != nil {
+					t.Error(err)
+				} else {
+					count(http.StatusOK)
+				}
+			})
+		}
+		fns = append(fns, func() {
+			count(doAdmin(h, op, http.MethodPost, "/admin/savings-contracts/"+bp,
+				`{"savingsPlanId":"`+planID+`","durationMonths":12,"monthlyCommittedAmount":100,"startDate":"CURRENT_MONTH"}`).Code)
+		})
+		together(fns...)
+		stored, err := db.C("savingsContract").Count(context.Background(), pgdoc.M{"billingProfileId": bp})
+		if err != nil || stored != 1 || created.Load() != 1 || refused.Load() != 9 {
+			t.Fatalf("%s: %d contracts stored, %d created, %d refused (%v), want 1, 1 and 9", bp, stored, created.Load(), refused.Load(), err)
+		}
+	}
+	// The operator's create alone is refused too.
+	if w := doAdmin(h, op, http.MethodPost, "/admin/savings-contracts/bp-1",
+		`{"savingsPlanId":"`+planID+`","durationMonths":12,"monthlyCommittedAmount":100,"startDate":"CURRENT_MONTH"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("operator's second contract: %d %s", w.Code, w.Body)
 	}
 }
