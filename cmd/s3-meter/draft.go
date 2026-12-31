@@ -14,47 +14,63 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// draft opens local operator files only. It never opens a DB, signs, marks a
-// period complete or overwrites an earlier draft. Publish atomically via link.
-func draft(ctx context.Context, args []string, out io.Writer) error {
-	f := flag.NewFlagSet("draft", flag.ContinueOnError)
+// Only capture-owners connects to the primary. The two exports and draft
+// consume private, independently retained files and cannot sign or seal.
+func archiveCommand(ctx context.Context, command string, args []string, out io.Writer) error {
+	f := flag.NewFlagSet(command, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	provider := f.String("provider", "", "")
 	month := f.String("month", "", "")
-	counter := f.String("counters", "", "")
-	owner := f.String("owners", "", "")
 	dest := f.String("out", "", "")
-	if err := f.Parse(args); err != nil || f.NArg() != 0 || *provider == "" || *month == "" || *counter == "" || *owner == "" || *dest == "" {
-		return errors.New("usage: s3-meter draft -provider ID -month YYYY-MM -counters FILE -owners FILE -out NEW_FILE")
+	var source, usage string
+	var names []string
+	switch command {
+	case "draft":
+		names = []string{"counters", "owners"}
+	case "export-counters":
+		f.StringVar(&source, "source", "", "")
+		usage = " -source NAME"
+		names = []string{"requests", "deliveries"}
+	case "export-owners":
+		names = []string{"counters", "before", "after"}
+	case "capture-owners":
+		if os.Getenv("PROXCLOUD_BILLING_PROVIDER") != "native" {
+			return errors.New("capture-owners requires an explicit native billing provider")
+		}
 	}
-	open := func(path string) (*os.File, os.FileInfo, error) {
+	paths := make([]string, len(names))
+	for i, name := range names {
+		f.StringVar(&paths[i], name, "", "")
+		usage += " -" + name + " FILE"
+	}
+	badArgs := errors.New("usage: s3-meter " + command + " -provider ID -month YYYY-MM" + usage + " -out NEW_FILE")
+	if err := f.Parse(args); err != nil || f.NArg() != 0 || *provider == "" || *month == "" || *dest == "" || (command == "export-counters" && source == "") {
+		return badArgs
+	}
+	files := make([]*os.File, len(paths))
+	stats := make([]os.FileInfo, len(paths))
+	for i, path := range paths {
+		if path == "" {
+			return badArgs
+		}
 		file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 		if err != nil {
-			return nil, nil, err
+			return err
 		}
+		defer file.Close()
 		st, err := file.Stat()
 		if err != nil {
-			file.Close()
-			return nil, nil, err
+			return err
 		}
 		if !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || st.Size() > 32<<20 {
-			file.Close()
-			return nil, nil, errors.New("archives must be private regular files of at most 32 MiB")
+			return errors.New("archives must be private regular files of at most 32 MiB")
 		}
-		return file, st, nil
-	}
-	cf, cs, err := open(*counter)
-	if err != nil {
-		return err
-	}
-	defer cf.Close()
-	of, ownerStat, err := open(*owner)
-	if err != nil {
-		return err
-	}
-	defer of.Close()
-	if os.SameFile(cs, ownerStat) {
-		return errors.New("archives must be different files")
+		for _, other := range stats[:i] {
+			if os.SameFile(st, other) {
+				return errors.New("archives must be different files")
+			}
+		}
+		files[i], stats[i] = file, st
 	}
 	dir := filepath.Dir(*dest)
 	st, err := os.Lstat(dir)
@@ -64,36 +80,68 @@ func draft(ctx context.Context, args []string, out io.Writer) error {
 	if !st.IsDir() || st.Mode().Perm()&0077 != 0 {
 		return errors.New("output requires an operator-private directory")
 	}
-	e, err := s3meter.DraftMonth(ctx, *provider, *month, time.Now().UTC(), cf, of)
-	if err != nil {
-		return err
-	}
-	for _, v := range []struct {
-		f *os.File
-		s os.FileInfo
-	}{{cf, cs}, {of, ownerStat}} {
-		s, err := v.f.Stat()
-		if err != nil {
-			return err
-		}
-		if s.Size() != v.s.Size() || !s.ModTime().Equal(v.s.ModTime()) {
-			return errors.New("archive changed while reading")
-		}
-	}
 	tmp, err := os.CreateTemp(dir, ".s3-draft-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
-	if err := json.NewEncoder(tmp).Encode(e); err != nil {
+	now := time.Now().UTC()
+	limit := int64(32 << 20)
+	type matchReport struct {
+		Count    int  `json:"matchedEvents"`
+		Complete bool `json:"complete"`
+	}
+	var report any
+	switch command {
+	case "capture-owners":
+		db, err := openPrimary(ctx)
+		if err != nil {
+			return err
+		}
+		defer db.Close(ctx)
+		l, err := s3meter.ForProvider(ctx, db, *provider)
+		if err != nil {
+			return err
+		}
+		observed, err := l.CaptureOwners(ctx, *month, tmp)
+		if err != nil {
+			return err
+		}
+		report = map[string]any{"observedAt": observed, "complete": false}
+	case "export-counters":
+		report, err = s3meter.ExportCounters(ctx, *provider, *month, source, now, files[0], files[1], tmp)
+	case "export-owners":
+		var count int
+		count, err = s3meter.ExportOwners(ctx, *provider, *month, now, files[0], files[1], files[2], tmp)
+		report = matchReport{Count: count}
+	case "draft":
+		e, err := s3meter.DraftMonth(ctx, *provider, *month, now, files[0], files[1])
+		if err != nil {
+			return err
+		}
+		if err := json.NewEncoder(tmp).Encode(e); err != nil {
+			return err
+		}
+		limit -= 1024 // Leave space for the signatures and envelope.
+		report = matchReport{Count: len(e.Events)}
+	}
+	if err != nil {
 		return err
 	}
-	// Leave space for the two signatures and their envelope in the seal reader.
+	for i, file := range files {
+		s, err := file.Stat()
+		if err != nil {
+			return err
+		}
+		if s.Size() != stats[i].Size() || !s.ModTime().Equal(stats[i].ModTime()) {
+			return errors.New("archive changed while reading")
+		}
+	}
 	if st, err := tmp.Stat(); err != nil {
 		return err
-	} else if st.Size() > (32<<20)-1024 {
-		return errors.New("draft exceeds the signed envelope size limit")
+	} else if st.Size() > limit {
+		return errors.New("output exceeds archive size limit")
 	}
 	if err := tmp.Sync(); err != nil {
 		return err
@@ -112,8 +160,5 @@ func draft(ctx context.Context, args []string, out io.Writer) error {
 	if err := d.Sync(); err != nil {
 		return err
 	}
-	return json.NewEncoder(out).Encode(struct {
-		Count    int  `json:"matchedEvents"`
-		Complete bool `json:"complete"`
-	}{len(e.Events), false})
+	return json.NewEncoder(out).Encode(report)
 }

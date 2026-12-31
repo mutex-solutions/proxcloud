@@ -27,9 +27,24 @@ func main() {
 	}
 }
 
+func openPrimary(ctx context.Context) (*pgdoc.DB, error) {
+	dsn := os.Getenv("S3_METER_POSTGRES_DSN")
+	if dsn == "" {
+		return nil, errors.New("S3_METER_POSTGRES_DSN is required")
+	}
+	db, err := pgdoc.ConnectWith(ctx, dsn, pgdoc.PoolOptions{MaxConns: 2})
+	if err != nil {
+		return nil, errors.New("could not connect to the portal PostgreSQL primary")
+	}
+	return db, nil
+}
+
 func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
-	if len(args) > 0 && args[0] == "draft" {
-		return draft(ctx, args[1:], out)
+	if len(args) > 0 {
+		switch args[0] {
+		case "draft", "capture-owners", "export-counters", "export-owners":
+			return archiveCommand(ctx, args[0], args[1:], out)
+		}
 	}
 	if len(args) > 0 && args[0] == "publish" {
 		flags := flag.NewFlagSet("publish", flag.ContinueOnError)
@@ -51,7 +66,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		_, err = fmt.Fprintln(out, next)
 		return err
 	}
-	const usage = "usage: s3-meter publish -topic NAME -archive DIR -spool DIR [-offset] | replay -provider ID < gateway.ndjson | collect -provider ID -source NAME -spool DIR | report -provider ID -month YYYY-MM | reconcile -provider ID -month YYYY-MM -requests-a N -requests-b N -gateway-response-bytes N | draft -provider ID -month YYYY-MM -counters FILE -owners FILE -out NEW_FILE | check-draft -provider ID -month YYYY-MM < draft.json | authorize -provider ID -month YYYY-MM -payer ID -plan ID | seal -provider ID < signed-envelope.json | post -provider ID -month YYYY-MM -seal SHA256 -payer ID -plan ID"
+	const usage = "usage: s3-meter publish -topic NAME -archive DIR -spool DIR [-offset] | replay -provider ID < gateway.ndjson | collect -provider ID -source NAME -spool DIR | report -provider ID -month YYYY-MM | reconcile -provider ID -month YYYY-MM -requests-a N -requests-b N -gateway-response-bytes N | capture-owners -provider ID -month YYYY-MM -out NEW_FILE | export-counters -provider ID -month YYYY-MM -source NAME -requests FILE -deliveries FILE -out NEW_FILE | export-owners -provider ID -month YYYY-MM -counters FILE -before FILE -after FILE -out NEW_FILE | draft -provider ID -month YYYY-MM -counters FILE -owners FILE -out NEW_FILE | check-draft -provider ID -month YYYY-MM < draft.json | authorize -provider ID -month YYYY-MM -payer ID -plan ID | seal -provider ID < signed-envelope.json | post -provider ID -month YYYY-MM -seal SHA256 -payer ID -plan ID"
 	if len(args) == 0 || (args[0] != "replay" && args[0] != "report" && args[0] != "collect" && args[0] != "reconcile" && args[0] != "seal" && args[0] != "post" && args[0] != "authorize" && args[0] != "check-draft") {
 		return errors.New(usage)
 	}
@@ -100,13 +115,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	if args[0] == "authorize" && (payer == "" || plan == "" || os.Getenv("PROXCLOUD_BILLING_PROVIDER") != "native") {
 		return errors.New("authorize requires an explicit native billing provider, payer and plan")
 	}
-	dsn := os.Getenv("S3_METER_POSTGRES_DSN")
-	if dsn == "" {
-		return errors.New("S3_METER_POSTGRES_DSN is required")
-	}
-	db, err := pgdoc.ConnectWith(ctx, dsn, pgdoc.PoolOptions{MaxConns: 2})
+	db, err := openPrimary(ctx)
 	if err != nil {
-		return errors.New("could not connect to the portal PostgreSQL primary")
+		return err
 	}
 	defer db.Close(ctx)
 	enc := json.NewEncoder(out)

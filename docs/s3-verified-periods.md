@@ -53,17 +53,74 @@ s3-meter authorize -provider SITE -month 2027-01 -payer PROFILE -plan PLAN
 
 The primary records the exact rule fingerprint and currency once. There is no backdating or overwrite. A competing applicable monthly S3 rule, public or global-only plan, changed rule or currency cannot silently substitute a new price. If a contract changes, leave the affected month unposted and authorize the next month separately. Authorization neither creates nor sends a bill.
 
+### Capture funding before the month starts
+
+For the reference ownership export, the ownership authority must also run this **before midnight UTC**, after attaching the provider to each funded project. Use a private directory, the primary DSN and explicit native billing as above. Keep the file immutable outside the portal database.
+
+```sh
+umask 077
+mkdir -m 700 /private/owners/2027-01
+s3-meter capture-owners -provider SITE -month 2027-01 -out /private/owners/2027-01/open.json
+```
+
+The database clock determines which snapshot is possible. Before the month, `capture-owners` records each attached project's effective payer (direct profile first, otherwise the organization's) and funding revisions. During the month it refuses. After the month it can produce only a closing snapshot, never replace missing opening evidence. Keep the same native billing configuration, run the version that records funding moves on **every** writer throughout the interval, and retain bucket creation and deletion history. If retention or move tracking lapses, do not sign.
+
 ## 2. Seal a complete month with independent evidence
 
 After the UTC month ends and every trusted source has drained, obtain independent evidence covering **every eligible event ID**, not just selected customers or a sample. One independent authority must verify request classification, the successful GET `%B` counter and actual GET body bytes delivered (including partial ranges); another must verify the bucket generation, project and billing profile **at the event time**. Both attest to the same complete provider-month. They must control separate signing keys; pin their raw Ed25519 public keys (hex) in `S3_METER_COUNTER_PUBLIC_KEY` and `S3_METER_OWNERSHIP_PUBLIC_KEY` outside the input. `seal` reads both from its environment: set them on the API (`api.extraEnv` of the chart, or `environment` of the service `api` in a Compose override), or pass them with `-e` to `docker run`. Never accept a key in the upload or give either signing key to the collector. Archive the source records and signed envelope independently.
 
-The site operates the shipper and the independent evidence producers. The [gateway spool publisher](managed-object-storage.md#continuous-collection-from-a-trusted-spool) archives the same gateway records that feed the ledger. That archive, a second copy of it, or a set of client download lengths does not meet this contract. In particular a site that cannot correlate its independent observations to gateway event IDs cannot enable this billing path. Two signatures authenticate attestations; they cannot detect colluding authorities or prove that the independent archive actually covered a silent source.
+The site operates the shipper and the observers. The reference exporters below do not install or qualify an observer. The [gateway spool publisher](managed-object-storage.md#continuous-collection-from-a-trusted-spool) archives the same gateway records that feed the ledger. That archive, a second copy of it, or a set of client download lengths does not meet this contract. In particular a site that cannot correlate its independent observations to gateway event IDs cannot enable this billing path. Two signatures authenticate attestations; they cannot detect colluding authorities or prove that the independent archive actually covered a silent source.
 
 ### Prepare a draft from two site archives
 
 Gateway chart source 0.5.4 adds an optional correlation header. On a platform **whose BOM actually ships that chart or newer**, set `spec.objectStore.meterEventHeader: true` via the installation API and apply. It is off by default. On the tenant listener, HAProxy removes any upstream `X-ProxCloud-S3-Event-Id`, then sets its own transaction UUID on admitted bucket-scoped, non-OPTIONS 2xx responses. An internal backend retry retains the transaction ID; another client request gets another ID. The admin listeners are unchanged. The ID is observable to the caller and is **not** authentication. Accept it only as seen by the qualified observer directly on the authenticated tenant gateway response, never from customer reports or from caches replaying a header. This change neither publishes nor pins the chart.
 
 **Qualify the site first.** Before relying on a complete period, independently demonstrate coverage of both replicas and replacements, all client paths, and clock alignment with request start (not response completion). Use known empty and nonempty objects, bodyless methods, range GETs, lists, multipart operations, retries, interrupted deliveries, and requests spanning midnight UTC. Verify independently counted GET body bytes and the applicable HAProxy GET response-counter semantics separately. A body accepted by a backend socket, `Content-Length`, requested range size, TLS wire length, or a second copy of the original access log is not proof. Check that headers are absent outside the eligible tenant path and no observer receives signed URLs, keys, credentials, or object contents in its archive. If an operation, cached response, delivery failure or missing source cannot be accounted for, stay on preview. No such site qualification has been run by this change.
+
+#### Export counters from a site HTTP observer
+
+`export-counters` is an offline adapter for **one site-controlled HTTP/1.1 observer** with two independently recorded journals. Use one logical source covering all paths and replicas, not a separate invocation per pod. The site operates and qualifies the observer; the command does not intercept traffic. At the observer:
+
+- In the exchange journal, record each eligible request's gateway UUID, UTC start second, bucket, method, scope, final status and measured HTTP response counter. Classify the request directly from the observed method and path, then discard the target. A bucket GET, PUT or POST counts as A; object GET, DELETE and HEAD count as B. Measure `responseBytes` at the gateway's HTTP accounting boundary with a separate transaction tap qualified against `%B`, **not** a copy of the access log or the TLS socket byte count.
+- In the delivery journal, count actual downstream GET body bytes, excluding headers, trailers and transfer framing. For example, at a qualified receiver sum the byte counts returned by body reads, including the last read even when it also returns an error. Record `finished` or `interrupted` with the actual total, **including an explicit zero** for a measured empty body. Do not infer bytes from the request range, declared length or response counter. A new client attempt gets a new ID. If delivery cannot be measured, leave the journal undrained.
+- Allocate contiguous `seq` values at the source starting at 1 per journal, provider and request-start month. Persist them across restarts. Only after accounting for **all** starts in `[from, until)`, including runs finishing in the next month, append the next numbered record with that exact UTC month's watermark. A GET-free delivery journal still needs its watermark. Never renumber surviving rows or reconstruct watermarks from file length. Keep only the fields below, never URLs, request headers, object keys, payloads or credentials.
+
+Example `requests.ndjson` for a single range GET:
+
+```json
+{"provider":"SITE","source":"edge","seq":1,"entry":{"eventId":"01234567-1234-4000-8000-123456789012","startedAt":"2027-01-31T23:59:59Z","bucket":"sample-bucket","method":"GET","scope":"object","status":206,"responseBytes":519}}
+{"provider":"SITE","source":"edge","seq":2,"watermark":{"from":"2027-01-01T00:00:00Z","until":"2027-02-01T00:00:00Z"}}
+```
+
+Matching `deliveries.ndjson`:
+
+```json
+{"provider":"SITE","source":"edge","seq":1,"entry":{"eventId":"01234567-1234-4000-8000-123456789012","startedAt":"2027-01-31T23:59:59Z","outcome":"finished","bodyBytes":410}}
+{"provider":"SITE","source":"edge","seq":2,"watermark":{"from":"2027-01-01T00:00:00Z","until":"2027-02-01T00:00:00Z"}}
+```
+
+```sh
+s3-meter export-counters -provider SITE -month 2027-01 -source edge \
+  -requests /private/counters/requests.ndjson -deliveries /private/counters/deliveries.ndjson \
+  -out /private/counters/january.ndjson
+```
+
+The exporter matches deliveries by event ID and start second, not finish order. Missing or duplicate observations, impossible counts, a different source, sequence gaps or missing watermarks fail without publishing a file. The report identifies the source and month, counts measured and interrupted GETs, and separates class counts, GET response bytes and GET payload bytes. Only GETs contribute to either byte total. The journals have the same private file and size limits as the archives below, plus one terminal record each within the size limit.
+
+#### Export event-time ownership
+
+After month-end, the ownership authority captures the closing inventory on the primary, then joins the two retained snapshots with event IDs, request seconds and bucket names from the counter archive **offline**:
+
+```sh
+s3-meter capture-owners -provider SITE -month 2027-01 -out /private/owners/2027-01/close.json
+s3-meter export-owners -provider SITE -month 2027-01 \
+  -before /private/owners/2027-01/open.json -after /private/owners/2027-01/close.json \
+  -counters /private/counters/january.ndjson -out /private/owners/january.ndjson
+```
+
+The closing snapshot reads live and archived RustFS bucket generations and funding together, not the S3 usage ledger. Each snapshot is a private JSON file limited to 32 MiB, 50,000 projects and 50,000 generations. A reused name resolves only if a single generation covers the **whole** request second. Missing or overlapping history, a project absent from either funding snapshot, or a changed funding source, payer or move revision blocks the export. This includes a move away and back between captures even without intervening usage. An organization payer change does not affect a directly funded project. This path cannot split charges or establish funding for a project added after the opening capture. Keep the originals for independent review; neither export certifies coverage.
+
+#### Join the archives
 
 The `draft` command is an offline **publisher**, not either measurement authority. It joins two independent, immutable, sanitized NDJSON files supplied by the site. Each contains only eligible events for one provider and closed UTC month. Example counter row (separate measured integer strings):
 
@@ -94,7 +151,7 @@ It needs no database and no network. Run it as the account that owns the two pri
 
 The join refuses duplicate or missing events, identity/time/ownership conflicts, malformed rows and partial final lines. It computes each archive SHA-256 over its exact bytes and writes a new private file atomically; an existing output is never replaced. An interrupted invocation can leave a private `.s3-draft-*` file: check whether the intended output exists and validate it before retrying or disposing of any file. Only the count and `complete:false` are printed. An identical retry on the same immutable inputs to a **new** name yields the same content. Retain the original two archives, reviewed material and signatures for disputes; remove discarded drafts and abandoned temporaries only after confirming they are no longer needed. The publisher deletes no source archive.
 
-**Every draft has `complete:false`.** Even two matching archives can be missing the same traffic. There is no override, signature generation, DB access, seal, rate authorization or posting step in `draft`. The independent authorities must separately verify full coverage, measured bytes, ownership and archive digests before issuing a *new* jointly attested `complete:true` envelope as below. If they cannot establish completeness, do not change the flag or sign. Empty archives cannot produce a draft. The product does not supply either independent observer, signing keys or a historical ownership service.
+**Every draft has `complete:false`.** Even two matching archives can be missing the same traffic. There is no override, signature generation, DB access, seal, rate authorization or posting step in `draft`. The independent authorities must separately verify full coverage, measured bytes, ownership and archive digests before issuing a *new* jointly attested `complete:true` envelope as below. If they cannot establish completeness, do not change the flag or sign. Empty archives cannot produce a draft. The site must operate its observer, retain ownership snapshots and manage both signing keys.
 
 ### Submit an independently reviewed envelope
 

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
@@ -235,6 +236,21 @@ func (s *Service) chargeProjectAt(ctx context.Context, profile *billing.BillingP
 	return nil
 }
 
+// Keep a revision on the funding source, in the move's own transaction. Two
+// equal payer IDs alone cannot distinguish stable funding from A -> B -> A.
+func (s *Service) markPayerMove(ctx context.Context, table, id string, changedPayer bool) error {
+	revision := pgdoc.NewID()
+	set := pgdoc.M{"billingMoveRevision": revision}
+	if changedPayer && s.d.VaultMetering {
+		set["vaultBillingMoveRevision"] = revision
+	}
+	ok, err := s.d.DB.C(table).SetByID(ctx, id, set, nil)
+	if err == nil && !ok {
+		return errors.New("billing move could not be recorded")
+	}
+	return err
+}
+
 // MoveProject runs `write`, the change of the profile or organization that pays for a project, and in
 // the same transaction, under both profiles' locks (taken in sorted order), settles the two sides:
 //
@@ -281,13 +297,18 @@ func (s *Service) MoveProject(ctx context.Context, projectID string, write func(
 			return err
 		}
 		toID, err := s.payingProfileID(ctx, after)
-		if err != nil || toID == fromID {
+		if err != nil {
 			return err
 		}
-		if s.d.VaultMetering {
-			if err := s.markVaultPayerMove(ctx, "project", projectID); err != nil {
+		// Switching the funding source can hide an intervening organization
+		// move even when both routes currently resolve to the same payer.
+		if toID != fromID || before.BillingProfileID != after.BillingProfileID || (after.BillingProfileID == "" && before.OrganizationID != after.OrganizationID) {
+			if err := s.markPayerMove(ctx, "project", projectID, toID != fromID); err != nil {
 				return err
 			}
+		}
+		if toID == fromID {
+			return nil
 		}
 		return s.settleMove(ctx, at, fromID, toID, []project.Project{*before})
 	})
@@ -330,10 +351,8 @@ func (s *Service) MoveOrganization(ctx context.Context, orgID string, write func
 		if err != nil || after == nil || after.BillingProfileID == before.BillingProfileID {
 			return err
 		}
-		if s.d.VaultMetering {
-			if err := s.markVaultPayerMove(ctx, "organization", orgID); err != nil {
-				return err
-			}
+		if err := s.markPayerMove(ctx, "organization", orgID, true); err != nil {
+			return err
 		}
 		moved := all[:0]
 		for _, p := range all {

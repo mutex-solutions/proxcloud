@@ -7,20 +7,11 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
-	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
 )
-
-func (s *Service) markVaultPayerMove(ctx context.Context, table, id string) error {
-	ok, err := s.d.DB.C(table).SetByID(ctx, id, pgdoc.M{"vaultBillingMoveRevision": pgdoc.NewID()}, nil)
-	if err == nil && !ok {
-		return errors.New("Vault payer transfer could not be fenced")
-	}
-	return err
-}
 
 // vaultCharges runs off the minute pass so samples recorded after the hourly
 // cutoff can still be settled, including the last hour of an open prior month.

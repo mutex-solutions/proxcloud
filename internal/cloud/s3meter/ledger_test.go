@@ -65,7 +65,7 @@ func TestReplayInput(t *testing.T) {
 	}
 }
 
-func postgresFixture(t *testing.T) *pgdoc.DB {
+func PostgresFixture(t *testing.T) *pgdoc.DB {
 	t.Helper()
 	dsn := os.Getenv("S3_METER_TEST_POSTGRES")
 	if dsn == "" {
@@ -101,7 +101,7 @@ func postgresFixture(t *testing.T) *pgdoc.DB {
 }
 
 func TestPostgresReplayAndLateMonth(t *testing.T) {
-	db := postgresFixture(t)
+	db := PostgresFixture(t)
 	ctx := t.Context()
 	provider := db.C("externalService")
 	for id, host := range map[string]string{"site-a": testHost, "site-b": "s3.other.invalid"} {

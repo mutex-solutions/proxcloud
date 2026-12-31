@@ -43,7 +43,7 @@ var archiveID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$`)
 
 // scanArchive hashes the exact archive bytes, including line terminators.
 // All error messages exclude row contents; rejected input can contain secrets.
-func scanArchive[T any](ctx context.Context, input io.Reader, visit func(T) error) (string, error) {
+func scanArchive[T any](ctx context.Context, input io.Reader, limit int, visit func(T) error) (string, error) {
 	limited := &io.LimitedReader{R: input, N: maxEnvelopeBytes + 1}
 	h := sha256.New()
 	r := bufio.NewReaderSize(io.TeeReader(limited, h), 4096)
@@ -55,8 +55,8 @@ func scanArchive[T any](ctx context.Context, input io.Reader, visit func(T) erro
 		if err == io.EOF && len(line) == 0 {
 			break
 		}
-		if n > maxMonthEvents {
-			return "", errors.New("archive exceeds 50,000 rows")
+		if n > limit {
+			return "", fmt.Errorf("archive exceeds %d rows", limit)
 		}
 		if err != nil || len(line) == 0 {
 			return "", fmt.Errorf("row %d is unreadable, over 4 KiB, or missing its newline", n)
@@ -78,55 +78,80 @@ func scanArchive[T any](ctx context.Context, input io.Reader, visit func(T) erro
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// DraftMonth emits an INCOMPLETE, unsigned MonthEvidence with exactly the
-// seal command's inner schema. Even equal, nonempty input sets cannot prove
-// a closed period is complete. Only the independent authorities can assert it.
-func DraftMonth(ctx context.Context, provider, month string, now time.Time, counters, owners io.Reader) (MonthEvidence, error) {
+func closedMonth(provider, month string, now time.Time) (time.Time, error) {
 	start, err := ParseMonth(month)
 	if err != nil {
-		return MonthEvidence{}, err
+		return time.Time{}, err
 	}
-	end := start.AddDate(0, 1, 0)
-	if !archiveID.MatchString(provider) || now.Before(end) {
-		return MonthEvidence{}, errors.New("need a valid provider and closed UTC month")
+	if !archiveID.MatchString(provider) || now.Before(start.AddDate(0, 1, 0)) {
+		return time.Time{}, errors.New("need a valid provider and closed UTC month")
 	}
-	valid := func(site, id, bucket string, ts time.Time) bool {
-		return site == provider && eventIDPattern.MatchString(id) && bucketPattern.MatchString(bucket) && !ts.Before(start) && ts.Before(end) && ts.Nanosecond() == 0
+	return start, nil
+}
+
+func (c counterRow) event(provider string, start time.Time) (IndependentEvent, error) {
+	if c.Provider != provider || !eventIDPattern.MatchString(c.ID) || !bucketPattern.MatchString(c.Bucket) ||
+		c.Started.Before(start) || !c.Started.Before(start.AddDate(0, 1, 0)) || c.Started.Nanosecond() != 0 ||
+		c.Status < 200 || c.Status >= 300 || (c.Scope != "bucket" && c.Scope != "object") {
+		return IndependentEvent{}, errors.New("invalid counter identity, eligibility or period")
 	}
+	class := "B"
+	switch c.Method {
+	case "PUT", "POST":
+		class = "A"
+	case "GET":
+		if c.Scope == "bucket" {
+			class = "A"
+		}
+	case "DELETE", "HEAD":
+	default:
+		return IndependentEvent{}, errors.New("not an eligible method")
+	}
+	if c.Response == nil || c.Payload == nil || *c.Payload < 0 || *c.Response < *c.Payload || (c.Method != "GET" && *c.Response != 0) {
+		return IndependentEvent{}, errors.New("invalid or missing independent byte counter")
+	}
+	return IndependentEvent{ID: c.ID, Bucket: c.Bucket, Started: c.Started.UTC(), Class: class, GatewayGETBytes: c.Response, PayloadGETBytes: c.Payload}, nil
+}
+
+func readCounters(ctx context.Context, counters io.Reader, provider string, start time.Time) (map[string]IndependentEvent, string, error) {
 	events := map[string]IndependentEvent{}
-	e := MonthEvidence{Version: 1, Provider: provider, Month: month, Events: []IndependentEvent{}, Complete: false}
-	e.CounterArchive, err = scanArchive(ctx, counters, func(c counterRow) error {
-		if !valid(c.Provider, c.ID, c.Bucket, c.Started) || c.Status < 200 || c.Status >= 300 || (c.Scope != "bucket" && c.Scope != "object") {
-			return errors.New("invalid counter identity, eligibility or period")
+	digest, err := scanArchive(ctx, counters, maxMonthEvents, func(c counterRow) error {
+		v, err := c.event(provider, start)
+		if err != nil {
+			return err
 		}
 		if _, ok := events[c.ID]; ok {
 			return errors.New("duplicate counter event")
 		}
-		class := "B"
-		switch c.Method {
-		case "PUT", "POST":
-			class = "A"
-		case "GET":
-			if c.Scope == "bucket" {
-				class = "A"
-			}
-		case "DELETE", "HEAD":
-		default:
-			return errors.New("not an eligible method")
-		}
-		if c.Response == nil || c.Payload == nil || *c.Payload < 0 || *c.Response < *c.Payload || (c.Method != "GET" && *c.Response != 0) {
-			return errors.New("invalid or missing independent byte counter")
-		}
-		events[c.ID] = IndependentEvent{ID: c.ID, Bucket: c.Bucket, Started: c.Started.UTC(), Class: class, GatewayGETBytes: c.Response, PayloadGETBytes: c.Payload}
+		events[c.ID] = v
 		return nil
 	})
 	if err != nil {
-		return MonthEvidence{}, fmt.Errorf("counter archive: %w", err)
+		return nil, "", fmt.Errorf("counter archive: %w", err)
 	}
+	if len(events) == 0 {
+		return nil, "", errors.New("empty counter archive provides no independent evidence")
+	}
+	return events, digest, nil
+}
+
+// DraftMonth emits an INCOMPLETE, unsigned MonthEvidence with exactly the
+// seal command's inner schema. Even equal, nonempty input sets cannot prove
+// a closed period is complete. Only the independent authorities can assert it.
+func DraftMonth(ctx context.Context, provider, month string, now time.Time, counters, owners io.Reader) (MonthEvidence, error) {
+	start, err := closedMonth(provider, month, now)
+	if err != nil {
+		return MonthEvidence{}, err
+	}
+	events, digest, err := readCounters(ctx, counters, provider, start)
+	if err != nil {
+		return MonthEvidence{}, err
+	}
+	e := MonthEvidence{Version: 1, Provider: provider, Month: month, CounterArchive: digest, Complete: false}
 	byGeneration := map[string][3]string{}
-	e.OwnershipArchive, err = scanArchive(ctx, owners, func(o ownershipRow) error {
+	e.OwnershipArchive, err = scanArchive(ctx, owners, maxMonthEvents, func(o ownershipRow) error {
 		v, ok := events[o.ID]
-		if !ok || !valid(o.Provider, o.ID, o.Bucket, o.Started) || !v.Started.Equal(o.Started) || v.Bucket != o.Bucket {
+		if !ok || o.Provider != provider || !v.Started.Equal(o.Started) || v.Bucket != o.Bucket {
 			return errors.New("no unique matching counter identity, bucket and second")
 		}
 		if !archiveID.MatchString(o.Project) || !archiveID.MatchString(o.Payer) || !archiveID.MatchString(o.Generation) {
@@ -149,9 +174,6 @@ func DraftMonth(ctx context.Context, provider, month string, now time.Time, coun
 	}
 	if len(events) != 0 {
 		return MonthEvidence{}, errors.New("missing independent ownership events")
-	}
-	if len(e.Events) == 0 {
-		return MonthEvidence{}, errors.New("two empty archives provide no independent evidence")
 	}
 	sort.Slice(e.Events, func(i, j int) bool { return e.Events[i].ID < e.Events[j].ID })
 	return e, nil
