@@ -70,20 +70,10 @@ func (g *Gateway) SecretString(key string) string {
 // ConfigString reads a config field (e.g. "publicKey").
 func (g *Gateway) ConfigString(key string) string { return strVal(g.Config, key) }
 
-// MinDeposit reads config.minDeposit as a decimal-ish float (0 if absent).
+// MinDeposit is the smallest deposit the gateway takes, the same config.minDeposit the customer is shown (0 if absent).
 func (g *Gateway) MinDeposit() float64 {
-	if g.Config == nil {
-		return 0
-	}
-	switch v := g.Config["minDeposit"].(type) {
-	case float64:
-		return v
-	case int32:
-		return float64(v)
-	case int64:
-		return float64(v)
-	}
-	return 0
+	v, _ := minDeposit(g.Config).Float64()
+	return v
 }
 
 // PaymentGatewayDTO is the payment-gateway DTO (field set: id/name/addCard/

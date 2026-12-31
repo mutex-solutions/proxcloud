@@ -56,7 +56,7 @@ func (h *Handler) deposit(w http.ResponseWriter, r *http.Request) {
 // redeem redeems a promo code:
 // membership-resolve the bp + its org (the authz gate) → promo-codes-enabled guard →
 // getRedeemableByCode (case-insensitive + ACTIVE/not-DISABLED + in-window + org-targeted) →
-// record the redemption (refused when the org has one) and mint its PromotionalCredit, in one transaction →
+// amount above 0 → record the redemption (refused when the org has one) and mint its PromotionalCredit, in one transaction →
 // single(credit).
 func (h *Handler) redeem(w http.ResponseWriter, r *http.Request) {
 	bpID := chi.URLParam(r, "billingProfileId")
@@ -97,6 +97,10 @@ func (h *Handler) redeem(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now().UTC()
 	amount := promoAmount(pc)
+	if !amount.IsPositive() { // refused before the redemption is recorded: the organization has only one
+		httpx.WriteError(w, httpx.BadRequest("This promotion code has no valid amount"))
+		return
+	}
 	credit := &pricing.PromotionalCredit{
 		BillingProfileID: resolvedBPID,
 		Code:             code,
@@ -155,12 +159,16 @@ func validateRedeemable(code string, pc pgdoc.M, organizationID string) *httpx.H
 	return nil
 }
 
-// promoAmount reads the code's amount (a decimal string in jsonb) as a decimal.Decimal (0 on absence).
+// promoAmount reads the code's amount (a decimal string in jsonb) as a decimal.Decimal (0 when absent or unreadable).
 func promoAmount(pc pgdoc.M) decimal.Decimal {
 	switch v := pc["amount"].(type) {
 	case decimal.Decimal:
 		d, err := decimal.NewFromString(v.String())
 		if err == nil {
+			return d
+		}
+	case string:
+		if d, err := decimal.NewFromString(v); err == nil {
 			return d
 		}
 	case float64:

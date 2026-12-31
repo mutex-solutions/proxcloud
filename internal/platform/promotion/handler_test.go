@@ -5,8 +5,33 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shopspring/decimal"
+
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
+
+// The amount is read from the stored document, where the operator's decimal is a quoted string.
+func TestPromoAmountFromStoredCode(t *testing.T) {
+	want := decimal.RequireFromString("12.5")
+	for name, amount := range map[string]any{"decimal": want, "number": 12.5} {
+		body, id, err := pgdoc.Marshal(pgdoc.M{"code": "X", "amount": amount})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stored pgdoc.M
+		if err := pgdoc.Unmarshal(body, id, &stored); err != nil {
+			t.Fatal(err)
+		}
+		if got := promoAmount(stored); !got.Equal(want) {
+			t.Errorf("%s stored as %s: amount %s, want %s", name, body, got, want)
+		}
+	}
+	for _, amount := range []any{nil, "", "ten"} {
+		if got := promoAmount(pgdoc.M{"amount": amount}); !got.IsZero() {
+			t.Errorf("amount %v = %s, want 0", amount, got)
+		}
+	}
+}
 
 func TestParseISO8601Duration(t *testing.T) {
 	cases := []struct {
