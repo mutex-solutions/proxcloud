@@ -589,9 +589,10 @@ func (in *Installation) functionsStop() string {
 // image, the config checksum changes the pod template; from 0.5.1 to 0.5.2 the image does (TestServicesGatewayMoveChangesOnlyTheConfig).
 func rollsGateway(row PlanChange) bool { return row.From != "0.3.3" || row.To != storePagesChart }
 
-// Both charts keep the proxy image and settings of 0.2.7, also with functions enabled.
+// The charts 0.2.7 to 0.3.2 have the same proxy image and settings, also with functions enabled. A later chart counts as one
+// that replaces the proxy until TestSandboxChartMoveFrom030 or one like it has compared it.
 func rollsSandboxProxy(row PlanChange) bool {
-	return row.From != "0.2.7" || (row.To != "0.2.8" && row.To != "0.3.0")
+	return !versionAtLeast(row.From, "0.2.7") || versionAtLeast(row.To, "0.3.3")
 }
 
 // featureRows makes the rows Classify gave for the components of a feature say what the move does to this
@@ -645,7 +646,11 @@ func (in *Installation) featureRows(changes []PlanChange, to *BOM) []PlanChange 
 		switch {
 		case row.From == "0.2.6" && row.To == "0.2.7":
 			after = proxyOnly
-		case row.To == "0.3.0" || row.To == "0.2.8":
+		case row.To == "0.3.2" && versionAtLeast(row.From, "0.2.8"): // the runtime image alone, the same gVisor
+			after = " This move changes only the image that brings the sandbox runtime to the machines: the node-setup pods are replaced, one sandbox machine at a time. " +
+				"No other pod is restarted: the proxy stays up and keeps its connections. Running sandboxes and function instances stay. " +
+				"gVisor and containerd are not touched, and no machine is replaced."
+		case row.To == "0.3.2" || row.To == "0.3.0" || row.To == "0.2.8":
 			after = " The node-setup pods update gVisor on every sandbox machine, one at a time. The telemetry and template prepull pods restart. " +
 				"Running sandboxes and function instances keep their old gVisor until they end. New ones use the new version. No machine is replaced."
 			if rollsSandboxProxy(row) {

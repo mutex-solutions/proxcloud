@@ -1108,6 +1108,20 @@ creates the `sbx-build` namespace or grants build permissions. Leave builds off 
   and make a template build and an image import on an installer site that has a sandbox registry with build storage. On a managed platform
   with functions, start a function too (placement `shared`).
 
+**The move to chart 0.3.2.** 0.3.2 changes the runtime image alone: the build of `main` `a77da904` (`dev-a77da90`, by digest). The
+build that 0.2.5 to 0.3.1 pin has six findings of high severity with a fix, two each in the Alpine packages `busybox`,
+`busybox-binsh` and `ssl_client` (CVE-2026-38754, CVE-2026-124747). The new one has none (Trivy 0.76.2, 2026-12-31). `envd` is the
+same version, and `sandbox-init` and `sandbox-netguard` do the same as before.
+
+- **From 0.3.0 or 0.3.1 only the `node-setup` pods restart**, one sandbox machine at a time. `sandbox-proxy`, `sandbox-telemetry`,
+  the template prepull and the agent-sandbox controller do not, and neither does containerd. gVisor stays at 20261225.0.
+- **Sandboxes and functions that run stay.** New ones take the new runtime files. No machine is replaced.
+- **With function builds on, the move from 0.3.0** also adds the rule of 0.3.1 that refuses all traffic to the build pods. No pod
+  restarts for it.
+- **From 0.2.7 or older** the move also makes the changes above it in this section.
+
+`TestSandboxChartMoveFrom030` compares the published charts with this one. Not run on a cluster. No platform BOM pins it yet.
+
 A site of the installer gets gVisor and busybox with `make upgrade` (stage 55 applies `deploy/sandbox-cluster`), and pause when it has a
 sandbox registry.
 

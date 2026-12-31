@@ -220,6 +220,16 @@ Published charts:
   on a separate site installed this way; turning them off removes the build namespace and scoped tenant permissions.
   Helm needs cluster access to verify that build RBAC is already installed when upgrading such a release.
 
+  Sandbox chart 0.3.1 adds one rule: with `builds.enabled` and `functions.builds.enabled`, the policy `build-egress` of the
+  build namespace refuses all traffic to the build pods. Published; no platform BOM pins it.
+
+  Sandbox chart 0.3.2 changes the runtime image and nothing else: the build of `main` `a77da904`, by digest
+  (`proxcloud-sandbox-runtime:dev-a77da90@sha256:81c78fc1…`). Its Alpine packages have the fixes of busybox that the build in
+  0.2.5 to 0.3.1 lacks (CVE-2026-38754 and CVE-2026-124747, both high); the sandbox programs in it do the same as before. The move
+  from 0.3.0 or 0.3.1 replaces the `node-setup` pods, one sandbox machine at a time, and restarts no other pod: not
+  sandbox-proxy, not the telemetry, not the template prepull, and not containerd (`TestSandboxChartMoveFrom030`). Running sandboxes
+  and function instances stay. From 0.2.7 and older the move also makes the changes of 0.3.0.
+
   0.1.18 of `proxmox-kamaji-cluster` reads three optional keys of a node group: `pool` (its Proxmox pool instead of
   `proxmox.pool`), `addresses` (its own ranges: an `InClusterIPPool` `<release>-<group>` with the network's prefix and
   gateway, and `net0` on it with `defaultIPv4: false`) and `dnsServers` (on `net0`), each part of the group's machine
@@ -485,7 +495,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.8.0`, Kubernetes `0.3.5`, platform
-`0.1.11`, sandbox `0.3.1`, services gateway `0.5.4`, registry `0.3.0`, Vault `0.5.0` and Ironic `0.1.0`.
+`0.1.11`, sandbox `0.3.2`, services gateway `0.5.4`, registry `0.3.0`, Vault `0.5.0` and Ironic `0.1.0`.
 The gateway and registry can now use an existing cert-manager
 Issuer or ClusterIssuer. Services gateway `0.5.4` adds an opt-in tenant metering correlation header; `0.5.3` adds the gateway event ID and request start time to the tenant usage log; `0.5.2` takes HAProxy 3.2.31; `0.5.1` retries the reads of the AWS SDKs too, which `0.4.2` left out; `0.4.2` retries an unanswered
 object read once; `0.4.1` takes a newer build of the HAProxy image, the same HAProxy 3.2.29; `0.4.0` can serve
