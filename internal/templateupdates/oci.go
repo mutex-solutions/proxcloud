@@ -54,7 +54,7 @@ type Manifest struct {
 // repoForPackage is the registry repository of a package owned by Owner.
 func repoForPackage(pkg string) (string, error) {
 	if !packageNameRE.MatchString(pkg) {
-		return "", errors.New("ghcr: invalid package name")
+		return "", registryErr("ghcr: invalid package name")
 	}
 	return Owner + "/" + pkg, nil
 }
@@ -71,7 +71,7 @@ func (c *Client) registryToken(ctx context.Context, challenge, repo string) (str
 	realm := params["realm"]
 	ru, err := url.Parse(realm)
 	if err != nil || ru.Host != c.registry || (ru.Scheme != c.scheme) {
-		return "", errors.New("ghcr: refusing a token realm outside the registry host")
+		return "", registryErr("ghcr: refusing a token realm outside the registry host")
 	}
 	q := ru.Query()
 	if s := params["service"]; s != "" {
@@ -79,7 +79,7 @@ func (c *Client) registryToken(ctx context.Context, challenge, repo string) (str
 	}
 	if s := params["scope"]; s != "" {
 		if !strings.HasPrefix(s, "repository:"+Owner+"/") || !strings.HasSuffix(s, ":pull") {
-			return "", errors.New("ghcr: unexpected token scope")
+			return "", registryErr("ghcr: unexpected token scope")
 		}
 		q.Set("scope", s)
 	}
@@ -105,13 +105,13 @@ func (c *Client) registryToken(ctx context.Context, challenge, repo string) (str
 		AccessToken string `json:"access_token"`
 	}
 	if json.Unmarshal(body, &tok) != nil {
-		return "", errors.New("ghcr: malformed token response")
+		return "", registryErr("ghcr: malformed token response")
 	}
 	if tok.Token == "" {
 		tok.Token = tok.AccessToken
 	}
 	if tok.Token == "" {
-		return "", errors.New("ghcr: empty registry token")
+		return "", registryErr("ghcr: empty registry token")
 	}
 	if c.token == "" {
 		if err := CheckPullToken(tok.Token, ""); err != nil {
@@ -158,7 +158,7 @@ const (
 func (c *Client) PullToken(ctx context.Context, pkg string) (string, error) {
 	repo, err := repoForPackage(pkg)
 	if err != nil || !strings.HasPrefix(pkg, "sandbox-") {
-		return "", errors.New("ghcr: invalid sandbox package name")
+		return "", registryErr("ghcr: invalid sandbox package name")
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.requestTimeout)
 	defer cancel()
@@ -445,7 +445,7 @@ func (c *Client) manifest(ctx context.Context, pkg, ref, digest string) (*Manife
 		return nil, nil, err
 	}
 	if !digestRE.MatchString(digest) {
-		return nil, nil, errors.New("ghcr: digest must be sha256:<64 lowercase hex>")
+		return nil, nil, registryErr("ghcr: digest must be sha256:<64 lowercase hex>")
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.requestTimeout)
 	defer cancel()
@@ -463,18 +463,18 @@ func (c *Client) manifest(ctx context.Context, pkg, ref, digest string) (*Manife
 		return nil, nil, c.registryError(res, body)
 	}
 	if len(body) > maxManifestBytes {
-		return nil, nil, errors.New("ghcr: manifest too large")
+		return nil, nil, registryErr("ghcr: manifest too large")
 	}
 	if served := res.Header.Get("Docker-Content-Digest"); ref != digest && served != "" && served != digest {
 		return nil, nil, refusal("the published tag no longer points to the requested digest")
 	}
 	sum := sha256.Sum256(body)
 	if "sha256:"+hex.EncodeToString(sum[:]) != digest {
-		return nil, nil, errors.New("ghcr: manifest bytes do not match the requested digest")
+		return nil, nil, registryErr("ghcr: manifest bytes do not match the requested digest")
 	}
 	var m Manifest
 	if err := json.Unmarshal(body, &m); err != nil {
-		return nil, nil, errors.New("ghcr: malformed manifest")
+		return nil, nil, registryErr("ghcr: malformed manifest")
 	}
 	if m.MediaType == "" {
 		m.MediaType = res.Header.Get("Content-Type")
@@ -485,7 +485,7 @@ func (c *Client) manifest(ctx context.Context, pkg, ref, digest string) (*Manife
 // FetchBlob reads a small blob (≤ limit bytes) and verifies its digest and descriptor size.
 func (c *Client) FetchBlob(ctx context.Context, pkg string, d Descriptor, limit int64) ([]byte, error) {
 	if d.Size <= 0 || d.Size > limit {
-		return nil, fmt.Errorf("ghcr: blob size %d outside 1..%d", d.Size, limit)
+		return nil, registryErr(fmt.Sprintf("ghcr: blob size %d outside 1..%d", d.Size, limit))
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.requestTimeout)
 	defer cancel()
@@ -497,13 +497,13 @@ func (c *Client) FetchBlob(ctx context.Context, pkg string, d Descriptor, limit 
 	vr := NewVerifyingReader(rc, d.Digest, d.Size)
 	body, err := io.ReadAll(vr)
 	if err != nil {
-		return nil, err
+		return nil, scrub(err)
 	}
 	return body, nil
 }
 
 // ErrBlobStalled is returned when a blob stream delivers no byte for the idle timeout.
-var ErrBlobStalled = errors.New("ghcr: blob transfer stalled")
+var ErrBlobStalled = registryErr("ghcr: blob transfer stalled")
 
 // OpenBlob streams a blob by digest. GHCR redirects to a short-lived signed storage URL; the
 // Authorization header is never forwarded there (see NewClient's CheckRedirect). The stream has no
@@ -515,7 +515,7 @@ func (c *Client) OpenBlob(ctx context.Context, pkg, digest string) (io.ReadClose
 		return nil, err
 	}
 	if !digestRE.MatchString(digest) {
-		return nil, errors.New("ghcr: invalid blob digest")
+		return nil, registryErr("ghcr: invalid blob digest")
 	}
 	sctx, cancel := context.WithCancelCause(ctx)
 	timer := time.AfterFunc(c.blobIdle, func() { cancel(ErrBlobStalled) })
@@ -577,10 +577,10 @@ type VerifyingReader struct {
 }
 
 // ErrDigestMismatch is returned when streamed bytes do not hash to the expected digest.
-var ErrDigestMismatch = errors.New("content does not match its expected sha256 digest")
+var ErrDigestMismatch = registryErr("content does not match its expected sha256 digest")
 
 // ErrSizeMismatch is returned when streamed bytes are longer or shorter than expected.
-var ErrSizeMismatch = errors.New("content length does not match its expected size")
+var ErrSizeMismatch = registryErr("content length does not match its expected size")
 
 func NewVerifyingReader(r io.Reader, digest string, size int64) *VerifyingReader {
 	return &VerifyingReader{r: r, h: sha256.New(), digest: strings.TrimPrefix(digest, "sha256:"), size: size}

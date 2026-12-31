@@ -123,7 +123,7 @@ func NewClient(token string, o Options) (*Client, error) {
 		return nil, ErrNoToken
 	}
 	if strings.ContainsAny(token, " \t\r\n") || len(token) > 512 {
-		return nil, errors.New("github token is malformed")
+		return nil, refusal("github token is malformed")
 	}
 	return newRegistryClient(token, o), nil
 }
@@ -294,24 +294,69 @@ func (c *Client) restGet(ctx context.Context, path string, q url.Values, out any
 		return res.Header, classify(res, body)
 	}
 	if len(body) > maxJSONBytes {
-		return nil, errors.New("github: response too large")
+		return nil, registryErr("github: response too large")
 	}
 	if out != nil {
 		if err := json.Unmarshal(body, out); err != nil {
-			return nil, fmt.Errorf("github: decode %s: %w", path, err)
+			return nil, &RegistryError{Message: "github: the answer is not the expected JSON", Cause: err}
 		}
 	}
 	return res.Header, nil
 }
 
+// RegistryError is an answer of GitHub or its container registry that cannot be used, or none at all. Message is fixed
+// text that may be shown; Cause (the transport's own error, with addresses) is for the log and the job.
+type RegistryError struct {
+	Message string
+	Cause   error
+}
+
+func (e *RegistryError) Error() string {
+	if e.Cause != nil {
+		return e.Message + ": " + e.Cause.Error()
+	}
+	return e.Message
+}
+
+func (e *RegistryError) Unwrap() error { return e.Cause }
+
+func registryErr(msg string) error { return &RegistryError{Message: msg} }
+
 // scrub drops anything from a transport error that could carry the request URL with a token in
 // it. Tokens are only ever sent in headers, but a URL error stays cheap to sanitize.
 func scrub(err error) error {
 	var ue *url.Error
-	if errors.As(err, &ue) {
-		return fmt.Errorf("github: %s request failed: %w", ue.Op, ue.Err)
+	var known *RegistryError
+	switch {
+	case errors.As(err, &known):
+		return err
+	case errors.As(err, &ue):
+		return &RegistryError{Message: "github: " + ue.Op + " request failed", Cause: ue.Err}
 	}
-	return err
+	return &RegistryError{Message: "github: the answer could not be read", Cause: err}
+}
+
+// PublicText is err as an operator may read it: the texts this package writes. Any other error (the database's, a
+// cluster's) goes to the log and is named by one fixed sentence.
+func PublicText(err error) string {
+	var re *RegistryError
+	var le *LifecycleError
+	var rl *RateLimitError
+	var he *HTTPError
+	switch {
+	case errors.As(err, &re):
+		if re.Cause != nil {
+			slog.Warn("template updates: registry", "err", err)
+		}
+		return re.Message
+	case errors.As(err, &le), errors.As(err, &rl), errors.As(err, &he), errors.Is(err, ErrRefused),
+		errors.Is(err, ErrNotConfigured), errors.Is(err, ErrNoToken), errors.Is(err, ErrDuplicate):
+		return err.Error()
+	case CatalogCode(err) != "":
+		return CatalogCode(err)
+	}
+	slog.Error("template updates: internal error", "err", err)
+	return "An internal error stopped this step; the API log has the reason"
 }
 
 // User is the authenticated identity (Validate).
@@ -333,7 +378,7 @@ func (c *Client) Validate(ctx context.Context) (*User, error) {
 	// Classic tokens report their scopes in X-OAuth-Scopes; fine-grained and app tokens send no
 	// such header at all, and GitHub Packages does not accept them.
 	if len(h.Values("X-OAuth-Scopes")) == 0 {
-		return nil, errors.New("github: this token type cannot read GitHub Packages; use a personal access token (classic) with read:packages")
+		return nil, registryErr("github: this token type cannot read GitHub Packages; use a personal access token (classic) with read:packages")
 	}
 	for _, s := range strings.Split(h.Get("X-OAuth-Scopes"), ",") {
 		if s = strings.TrimSpace(s); s != "" {
@@ -341,7 +386,7 @@ func (c *Client) Validate(ctx context.Context) (*User, error) {
 		}
 	}
 	if !hasPackagesRead(u.Scopes) {
-		return nil, errors.New("github: the token lacks the read:packages scope")
+		return nil, registryErr("github: the token lacks the read:packages scope")
 	}
 	if c.last != nil {
 		u.Rate = *c.last
@@ -395,7 +440,7 @@ func linkNext(h http.Header) string {
 // GET /orgs/{org}/packages/container/{package_name}/versions
 func (c *Client) ListVersions(ctx context.Context, pkg string) ([]PackageVersion, error) {
 	if !packageNameRE.MatchString(pkg) {
-		return nil, errors.New("github: invalid package name")
+		return nil, registryErr("github: invalid package name")
 	}
 	path := "/orgs/" + Owner + "/packages/container/" + url.PathEscape(pkg) + "/versions"
 	q := url.Values{"per_page": {"100"}, "state": {"active"}}

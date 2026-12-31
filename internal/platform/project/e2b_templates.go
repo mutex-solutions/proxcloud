@@ -124,8 +124,8 @@ type sandboxTemplateDoc struct {
 	Aliases       []string          `json:"aliases,omitempty"`
 	CPU           int               `json:"cpu"`
 	MemoryGiB     int               `json:"memoryGiB"`
-	Tags          map[string]string `json:"tags"` // tag → buildID
-	UploadToken   string            `json:"uploadToken"`
+	Tags          map[string]string `json:"tags"`                // tag → buildID
+	UploadKey     string            `json:"uploadKey,omitempty"` // signs upload URLs, made for the first one; never answered
 	Builds        []templateBuild   `json:"builds"`
 	RetiredBuilds []templateBuild   `json:"retiredBuilds,omitempty"`
 	// Compact durable identities survive receipt cleanup: a stale pre-prepare
@@ -250,7 +250,7 @@ func (h *Handler) saveTemplate(ctx context.Context, t *sandboxTemplateDoc) error
 				return errBuildPinState
 			}
 			mergeConcurrent(t, &cur)
-			t.Aliases = cur.Aliases
+			t.Aliases, t.UploadKey = cur.Aliases, cur.UploadKey
 		}
 		now := time.Now().UTC()
 		t.UpdatedAt = &now
@@ -462,8 +462,7 @@ func (h *Handler) e2bTemplateRequest(w http.ResponseWriter, r *http.Request) {
 			e2bErr(w, http.StatusTooManyRequests, fmt.Sprintf("at most %d templates per project in one sandbox location", maxTemplatesPerProject))
 			return
 		}
-		t = &sandboxTemplateDoc{ID: newTemplateID(), ProjectID: c.proj.ID, ServiceID: c.es.ID, Name: name, Tags: map[string]string{},
-			UploadToken: newToken(24), CreatedAt: &now}
+		t = &sandboxTemplateDoc{ID: newTemplateID(), ProjectID: c.proj.ID, ServiceID: c.es.ID, Name: name, Tags: map[string]string{}, CreatedAt: &now}
 		if _, err := h.sbTemplates.InsertOne(ctx, pgdoc.M{"_id": t.ID, "projectId": t.ProjectID, "name": name}); err != nil {
 			e2bFail(w, err)
 			return
@@ -472,7 +471,6 @@ func (h *Handler) e2bTemplateRequest(w http.ResponseWriter, r *http.Request) {
 	t.CPU, t.MemoryGiB = cpu, mem
 	if c.ss.Config().Import.Managed {
 		t.ManagedBuild = true
-		t.UploadToken = ""
 	}
 	if len(b.Tags) == 0 {
 		b.Tags = []string{"default"}
@@ -795,15 +793,30 @@ func (h *Handler) e2bTemplateFile(w http.ResponseWriter, r *http.Request) {
 		e2bJSON(w, http.StatusCreated, map[string]any{"present": true})
 		return
 	}
+	if t.UploadKey == "" { // two first calls at once: one key is stored, both sign with it
+		_, err := h.sbTemplates.SetFieldsOne(r.Context(), pgdoc.M{"_id": t.ID, "uploadKey": pgdoc.M{"$exists": false}}, pgdoc.M{"uploadKey": newToken(24)}, nil)
+		if err == nil {
+			t, err = h.loadTemplate(r.Context(), c.templates(), t.ID)
+		}
+		if err != nil {
+			e2bFail(w, err)
+			return
+		}
+		if t == nil {
+			e2bErr(w, http.StatusNotFound, "template not found")
+			return
+		}
+	}
 	expires := time.Now().Add(contextUploadTTL).Unix()
 	url := fmt.Sprintf("%s/e2b/templates/%s/files/%s/upload?expires=%d&token=%s", h.publicBase(r), t.ID, hash, expires, uploadSignature(t, hash, expires))
+	w.Header().Set("Cache-Control", "no-store")
 	e2bJSON(w, http.StatusCreated, map[string]any{"present": false, "url": url})
 }
 
 // uploadSignature is the token of an upload URL: good for one context of the template until expires. The template's
-// stored secret is the key and never leaves the API.
+// UploadKey never leaves the API. The older field uploadToken did, inside upload URLs: it signs nothing.
 func uploadSignature(t *sandboxTemplateDoc, hash string, expires int64) string {
-	m := hmac.New(sha256.New, []byte(t.UploadToken))
+	m := hmac.New(sha256.New, []byte(t.UploadKey))
 	fmt.Fprintf(m, "%s/%s/%d", t.ID, hash, expires)
 	return hex.EncodeToString(m.Sum(nil))
 }
@@ -853,7 +866,7 @@ func (h *Handler) e2bTemplateUpload(w http.ResponseWriter, r *http.Request) {
 	hash := chi.URLParam(r, "hash")
 	q := r.URL.Query()
 	expires, badExpires := strconv.ParseInt(q.Get("expires"), 10, 64)
-	if !found || t.UploadToken == "" || badExpires != nil || time.Now().Unix() > expires ||
+	if !found || t.UploadKey == "" || badExpires != nil || time.Now().Unix() > expires ||
 		subtle.ConstantTimeCompare([]byte(q.Get("token")), []byte(uploadSignature(&t, hash, expires))) != 1 || !filesHashRe.MatchString(hash) {
 		e2bErr(w, http.StatusForbidden, "invalid upload URL")
 		return

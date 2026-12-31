@@ -32,6 +32,9 @@ func catalogCodeOf(err error) catalogCode {
 	return code
 }
 
+// CatalogCode is the fixed refusal code of a catalog error, "" when err carries none.
+func CatalogCode(err error) string { return string(catalogCodeOf(err)) }
+
 // catalogRefusal is the code to show and to audit for err: its own, or
 // catalog_check_failed, so no internal error text leaves the package.
 func catalogRefusal(err error) string {

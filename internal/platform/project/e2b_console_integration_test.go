@@ -338,7 +338,7 @@ func TestTemplateCopyNeedsBothKeysButRunDoesNot(t *testing.T) {
 	ss := sandbox.NewWithAPI(api, cfg, "svc")
 	h.sandboxFor = func(*externalservice.ExternalService) (*sandbox.Service, error) { return ss, nil }
 	caller := &e2bCaller{proj: &Project{ID: "p", Status: StatusEnabled}, es: &externalservice.ExternalService{ID: "svc"}, ss: ss}
-	doc := &sandboxTemplateDoc{ID: "app", Name: "app", ProjectID: "p", ServiceID: "svc", UploadToken: "test", Builds: []templateBuild{{BuildID: "build", Status: sandbox.BuildWaiting}}}
+	doc := &sandboxTemplateDoc{ID: "app", Name: "app", ProjectID: "p", ServiceID: "svc", UploadKey: "test", Builds: []templateBuild{{BuildID: "build", Status: sandbox.BuildWaiting}}}
 	if err := h.sbTemplates.Upsert(ctx, doc.ID, doc); err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +368,7 @@ func TestTemplateCopyNeedsBothKeysButRunDoesNot(t *testing.T) {
 // An upload URL is good for one context of one template and for a time; the secret it is signed with is not a token.
 func TestTemplateUploadURLIsSigned(t *testing.T) {
 	h, ctx, _ := consoleSessionFixture(t)
-	doc := &sandboxTemplateDoc{ID: "app", Name: "app", ProjectID: "p", ServiceID: "svc", UploadToken: "stored-secret"}
+	doc := &sandboxTemplateDoc{ID: "app", Name: "app", ProjectID: "p", ServiceID: "svc", UploadKey: "stored-secret"}
 	off := &sandboxTemplateDoc{ID: "off", Name: "off", ProjectID: "p", ServiceID: "svc"}
 	for _, d := range []*sandboxTemplateDoc{doc, off} {
 		if err := h.sbTemplates.Upsert(ctx, d.ID, d); err != nil {
@@ -397,5 +397,73 @@ func TestTemplateUploadURLIsSigned(t *testing.T) {
 		if refused := w.Code == http.StatusForbidden && strings.Contains(w.Body.String(), "invalid upload URL"); refused != tc.refused {
 			t.Errorf("%s: %d %s, want refused = %t", tc.name, w.Code, w.Body, tc.refused)
 		}
+	}
+}
+
+// A template of an earlier version holds an uploadToken that its upload URLs carried. It signs nothing: the first new
+// URL gets a key of its own, which the next one and a later save of the template keep.
+func TestTemplateUploadKeyIsNotTheOldToken(t *testing.T) {
+	h, ctx, _ := consoleSessionFixture(t)
+	h.sandboxGates = func(context.Context, *externalservice.ExternalService) []sandbox.Gate {
+		return []sandbox.Gate{{Name: "fixture", OK: true}}
+	}
+	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer store.Close()
+	ss := sandbox.NewWithAPI(&portImportAPI{pods: map[string]map[string]any{}}, sandbox.Config{TemplateRegistry: "registry.example.org/t",
+		BuildStorage: sandbox.BuildStorage{Endpoint: store.URL, Bucket: "b", AccessKey: "a", SecretKey: "s"}}, "svc")
+	caller := &e2bCaller{proj: &Project{ID: "p", Status: StatusEnabled}, es: &externalservice.ExternalService{ID: "svc"}, ss: ss}
+	if err := h.sbTemplates.Upsert(ctx, "app", pgdoc.M{"id": "app", "name": "app", "projectId": "p", "serviceId": "svc", "uploadToken": "old-token"}); err != nil {
+		t.Fatal(err)
+	}
+	loaded := func() *sandboxTemplateDoc {
+		var d sandboxTemplateDoc
+		if found, err := h.sbTemplates.Get(ctx, "app", &d); err != nil || !found {
+			t.Fatal(found, err)
+		}
+		return &d
+	}
+	call := func(handler http.HandlerFunc, target string) *httptest.ResponseRecorder {
+		req := consoleE2BRequest(httptest.NewRequest("PUT", target, nil), caller, "app", "", nil)
+		chi.RouteContext(req.Context()).URLParams.Add("hash", "file1234")
+		w := httptest.NewRecorder()
+		handler(w, req)
+		return w
+	}
+	refused := func(target string) bool {
+		w := call(h.e2bTemplateUpload, target)
+		return w.Code == http.StatusForbidden && strings.Contains(w.Body.String(), "invalid upload URL")
+	}
+	expires := time.Now().Add(time.Minute).Unix()
+	forged := fmt.Sprintf("/?expires=%d&token=%s", expires, uploadSignature(&sandboxTemplateDoc{ID: "app", UploadKey: "old-token"}, "file1234", expires))
+	before := loaded()
+	if !refused(forged) {
+		t.Error("a URL signed with the old token was accepted before the first new URL")
+	}
+	var urls []string
+	for range 2 {
+		w := call(h.e2bTemplateFile, "/")
+		var v struct{ URL string }
+		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || w.Code != http.StatusCreated || v.URL == "" || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("file URL: %d %s", w.Code, w.Body)
+		}
+		urls = append(urls, v.URL)
+		if err := h.saveTemplate(ctx, before); err != nil { // read before the key was made
+			t.Fatal(err)
+		}
+	}
+	if key := loaded().UploadKey; key == "" || key == "old-token" {
+		t.Errorf("upload key = %q", key)
+	}
+	for _, u := range urls {
+		if refused(u) {
+			t.Errorf("a URL that was just handed out is refused: %s", u)
+		}
+	}
+	if !refused(forged) {
+		t.Error("a URL signed with the old token was accepted")
 	}
 }

@@ -124,7 +124,7 @@ func (s *Service) FindOrganization(ctx context.Context, id string) (*Organizatio
 	return s.repo.FindByID(ctx, id)
 }
 
-// GetOrganizationForUser: 404 if missing, 400 if the user is not a member.
+// GetOrganizationForUser: the same 404 if missing and if the user is not a member.
 func (s *Service) GetOrganizationForUser(ctx context.Context, id, userSub string) (*Organization, error) {
 	o, err := s.GetOrganization(ctx, id)
 	if err != nil {
@@ -135,7 +135,7 @@ func (s *Service) GetOrganizationForUser(ctx context.Context, id, userSub string
 		return nil, httpx.AccessUnchecked(err)
 	}
 	if m == nil {
-		return nil, httpx.BadRequest("User is not a member of this organization")
+		return nil, httpx.NotFound("Organization not found")
 	}
 	return o, nil
 }

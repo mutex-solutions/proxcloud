@@ -536,8 +536,9 @@ func (s *Service) push(ctx context.Context, p, stored *Provider, imported map[st
 	return !found, nil
 }
 
+// keycloakError hides what Keycloak or the transport said: it names internal addresses. The log has it.
 func keycloakError(err error) error {
-	return httpx.NewError(http.StatusBadGateway, http.StatusBadGateway, "The identity service refused the change: "+err.Error())
+	return httpx.NewError(http.StatusBadGateway, http.StatusBadGateway, "The identity service did not complete the request. Check the settings and try again. If it goes on, ask your operator: the API log has the reason.").WithCause(err)
 }
 
 // orgFirstLogin names the first-login flow of an organization's provider: the realm job's, which links an

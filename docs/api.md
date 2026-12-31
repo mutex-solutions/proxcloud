@@ -258,7 +258,8 @@ Example request body for `POST`:
 
 `name` is 1 to 100 characters. `level` is `read`, `manage` or `full`. You must hold all the cloud resource permissions
 of that level. Optional `expiresAt` is a future RFC 3339 timestamp within the operator's limit (default 365 days).
-Without it, the token lasts 90 days or the operator's limit, whichever is shorter. The details are `id`, `name`, `hint`,
+Without it, the token lasts 90 days or the operator's limit, whichever is shorter. You, or a service account, can have
+at most 50 valid tokens in a project; another one answers `409` until one is revoked or expires. The details are `id`, `name`, `hint`,
 `projectId`, `level`, `principal` (`type: user` and `id`), `madeBy`, `source` (`session`), `createdAt`, `expiresAt` and,
 after a successful project request, `lastUsedAt` (updated at most once a minute). Refused requests and listing MCP tools do not count.
 
@@ -373,10 +374,11 @@ zero is `0`; so is every amount of a project with no paying billing profile.
 
 | Fields of `data` | Left out when |
 |---|---|
-| `balance`, `accountCredit`, `promotionalCredits`, `dueAmount` | the caller lacks `billing_profile:read`, the organization lookup for the paying profile fails, or that amount cannot be read (`balance` needs the credits and the bills) |
-| `currentMonthCosts`, `lastMonthCosts`, `forecastedMonthEndCosts`, `proratedMonthEndCosts`, `forecastApproximate`, `forecastApproximateReasons`, `forecastUnratedTypes`, and the breakdowns `projects` and `billingProfileCostInfo` | as above, or the bills cannot be read |
-| `payableAmount` | as above, or the profile or the tax rates cannot be read, or something is payable and there is no exchange rate from `currency` to `payableCurrency` |
-| `payableCurrency` | as above, or the profile cannot be read; it is sent when only the exchange rate or the tax rates are missing |
+| `balance`, `accountCredit`, `promotionalCredits`, `dueAmount` | the caller lacks `billing_profile:read` (in the organization that owns the profile, when that is not the project's), the organization lookup for the paying profile fails, or that amount cannot be read (`balance` needs the credits and the bills) |
+| `billingProfileCostInfo` | as above, or the bills cannot be read |
+| `currentMonthCosts`, `lastMonthCosts`, `forecastedMonthEndCosts`, `proratedMonthEndCosts`, `forecastApproximate`, `forecastApproximateReasons`, `forecastUnratedTypes`, and the breakdown `projects` | the caller lacks `billing_profile:read` in the project, the organization lookup fails, or the bills cannot be read |
+| `payableAmount` | as for `balance`, or the profile or the tax rates cannot be read, or something is payable and there is no exchange rate from `currency` to `payableCurrency` |
+| `payableCurrency` | as for `balance`, or the profile cannot be read; it is sent when only the exchange rate or the tax rates are missing |
 | `currency` | the installation has no base currency, or it cannot be read; it needs no permission |
 
 Two amounts say what is owed:
@@ -1808,7 +1810,7 @@ Organization invitations (customer realm):
 | Call | Who | Answer |
 |---|---|---|
 | `POST /organizations/{id}/member` `{email, role, projectIds}` | `organization:manage_members`; for a role other than `MEMBER` also `organization:manage_roles` and a role within the caller's own (`OWNER` from an `OWNER` only) | `202` with the invitation: `id`, `email`, `role`, `expiresAt` (7 days), `mailConfigured`, `inviteUrl`. The same answer whether or not an account has the address. `projectIds` omitted: every project of the organization; listed: those, each a project of the organization (`400` otherwise) |
-| `GET /organizations/{id}/invites` | `organization:manage_members` (`400` for a caller outside the organization) | the organization's pending invitations, oldest first: `id`, `email`, `role`, `projectIds` (`null`: every project), `invitedBy`, `expiresAt`, `mailConfigured`, `inviteUrl`; `Cache-Control: no-store` |
+| `GET /organizations/{id}/invites` | `organization:manage_members` (`404` for a caller outside the organization) | the organization's pending invitations, oldest first: `id`, `email`, `role`, `projectIds` (`null`: every project), `invitedBy`, `expiresAt`, `mailConfigured`, `inviteUrl`; `Cache-Control: no-store` |
 | `DELETE /organizations/{id}/invites/{inviteId}` | `organization:manage_members` and a role within the caller's own for the invitation's role (`OWNER` from an `OWNER` only), the rule of removing a member | `200 {}`; the token then admits nobody (accept `404`). `404` for an id that is not a pending invitation of this organization. Audit `REVOKE_INVITE` |
 | `GET /organization-invites/mine` | the invitee | the pending invitations of the caller's verified email: `token`, `organizationId`, `organizationName`, `role`, `expiresAt` |
 | `GET /organization-invites/{token}`, `POST /organization-invites/accept/{token}`, `POST /organization-invites/decline/{token}` | the invitee | an account whose email the identity provider has verified as the invited one; otherwise `403`, as for project invitations (masked address, `{}` / `404` / `202` when there is none, `429` past 30 lookups a minute). Accept is `403` when the sender can no longer give the role, and keeps the role of someone who is already a member |
@@ -2187,7 +2189,8 @@ such a function), the quota (`429`) and the off states are in
 optional, at most 10000, 100000 and 1073741824 (`400` above); an empty body removes it; `ADMIN_PROJECT_UPDATE`). It is a document of its own:
 `PUT /api/v1/admin/project/{id}/quota` refuses the keys `functions`, `functionVcpus`, `functionRamMb` and
 `functionQuota` (`400`), because a key there that is not a sandbox key turns the project's quota into a Proxmox
-quota in which every absent key is unlimited. A save of a sandbox provider with
+quota in which every absent key is unlimited. Any other key that is not a quota key, a misspelt one too, is also a `400`
+and nothing is saved. A save of a sandbox provider with
 `config.sandbox.functions.enabled: true` is accepted only through the functions gate, whatever its status: the
 job scheduler on, a sealing key, a `sandbox-proxy` of the provider that reported to this portal in the last 90
 seconds (asked at the save that switches the block on), billing not the external provider; otherwise `409`

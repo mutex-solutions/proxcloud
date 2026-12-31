@@ -287,8 +287,8 @@ func (h *Handler) projectServiceByID(w http.ResponseWriter, r *http.Request) {
 
 // projectCostInfo handles GET /{id}/cost-info: the project's billing-usage overview.
 // The paying billing profile is the project's, else the organization's. A figure nobody could read is left out, never
-// sent as 0: all of them without billing_profile:read or when the paying profile is unknown, and each one whose own
-// read failed. A project that nobody pays for owes nothing, so its figures are zeros.
+// sent as 0: all of them without billing_profile:read or when the paying profile is unknown, each one whose own
+// read failed, and those of the whole profile when another organization owns it and the caller may not read it there. A project that nobody pays for owes nothing, so its figures are zeros.
 func (h *Handler) projectCostInfo(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -352,15 +352,22 @@ func (h *Handler) projectCostInfo(w http.ResponseWriter, r *http.Request) {
 		data[key] = jsonNum(v.String())
 	}
 	// Balance, credits and due stay org-level: funds are pooled at the billing profile, not per project.
-	bal := billing.NewBalanceService(h.billing)
-	credit, err := h.billing.AccountCreditTotal(ctx, bpID)
-	put("accountCredit", "account credit", credit, err)
-	promo, err := h.billing.AvailablePromotionalTotal(ctx, bpID, now)
-	put("promotionalCredits", "promotional credit", promo, err)
-	balance, err := bal.CurrentBalance(ctx, bpID, now)
-	put("balance", "balance", balance, err)
-	due, err := bal.CurrentDue(ctx, bpID)
-	put("dueAmount", "outstanding amount", due, err)
+	// A profile that another organization owns shows them only to who may read it there.
+	funds, err := h.mayReadPayer(ctx, u.Sub, p, bpID, rbac.BillingProfileRead)
+	if err != nil {
+		unread("the owner of the paying profile", err)
+	}
+	if funds {
+		bal := billing.NewBalanceService(h.billing)
+		credit, err := h.billing.AccountCreditTotal(ctx, bpID)
+		put("accountCredit", "account credit", credit, err)
+		promo, err := h.billing.AvailablePromotionalTotal(ctx, bpID, now)
+		put("promotionalCredits", "promotional credit", promo, err)
+		balance, err := bal.CurrentBalance(ctx, bpID, now)
+		put("balance", "balance", balance, err)
+		due, err := bal.CurrentDue(ctx, bpID)
+		put("dueAmount", "outstanding amount", due, err)
+	}
 
 	bills, err := h.billing.BillsByBillingProfile(ctx, bpID)
 	if err != nil {
@@ -368,10 +375,12 @@ func (h *Handler) projectCostInfo(w http.ResponseWriter, r *http.Request) {
 		httpx.OK(w, data)
 		return
 	}
-	payable, payableCcy, err := h.payableAmount(ctx, bpID, bills, baseCcy, now)
-	put("payableAmount", "payable amount", payable, err)
-	if payableCcy != "" {
-		data["payableCurrency"] = payableCcy
+	if funds {
+		payable, payableCcy, err := h.payableAmount(ctx, bpID, bills, baseCcy, now)
+		put("payableAmount", "payable amount", payable, err)
+		if payableCcy != "" {
+			data["payableCurrency"] = payableCcy
+		}
 	}
 	// Cost overview from the profile's bills, split by scope so a project dashboard isn't shown the
 	// whole org's cost:
@@ -401,7 +410,24 @@ func (h *Handler) projectCostInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	billing.ApplyForecast(projCostInfo, fc, p.ID)
 	putCosts(data, p.ID, projCostInfo, bpCostInfo)
+	if !funds {
+		delete(data, "billingProfileCostInfo")
+	}
 	httpx.OK(w, data)
+}
+
+// mayReadPayer reports whether sub, who holds perm on the project, may also see what the paying profile holds beyond
+// this project. An operator can let a profile of another organization pay: then its owner's roles decide, as on the
+// profile's own routes.
+func (h *Handler) mayReadPayer(ctx context.Context, sub string, p *Project, bpID, perm string) (bool, error) {
+	bp, err := h.billing.FindByIDReadOnly(ctx, bpID)
+	if err != nil {
+		return false, err
+	}
+	if bp == nil || bp.OrganizationID == "" || sameOrgBillingProfile(bp, p) {
+		return true, nil
+	}
+	return h.policy.org.HasPermission(ctx, sub, bp.OrganizationID, perm)
 }
 
 // putCosts adds the bill-derived costs. The FE dashboard reads the per-project cost from `projects[projectId]`
@@ -477,16 +503,22 @@ func (h *Handler) projectLocations(w http.ResponseWriter, r *http.Request) {
 
 // instanceMetadataOptions returns the admin-configured metadata options the client create-form
 // metadata panel renders, scoped by the x-service-id / x-region-id headers (global options apply
-// regardless). Member-gated.
+// regardless). Member-gated; a service the project is not attached to is refused.
 func (h *Handler) instanceMetadataOptions(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := h.resolveForMember(w, r); !ok {
+	_, p, ok := h.resolveForMember(w, r)
+	if !ok {
+		return
+	}
+	svcID, err := namedService(r, p)
+	if err != nil {
+		h.fail(w, err)
 		return
 	}
 	if h.metadata == nil {
 		httpx.List(w, r, []any{})
 		return
 	}
-	opts, err := h.metadata.AvailableOptions(r.Context(), r.Header.Get("x-service-id"), r.Header.Get("x-region-id"))
+	opts, err := h.metadata.AvailableOptions(r.Context(), svcID, r.Header.Get("x-region-id"))
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -603,6 +635,12 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if bpID != "" {
+				if bills, err = h.mayReadPayer(r.Context(), u.Sub, p, bpID, rbac.BillingProfileReadInvoices); err != nil {
+					h.fail(w, httpx.AccessUnchecked(err))
+					return
+				}
+			}
+			if bills && bpID != "" {
 				if bills, err := h.billing.BillsByBillingProfile(r.Context(), bpID); err == nil {
 					for i := range bills {
 						items = append(items, map[string]any{

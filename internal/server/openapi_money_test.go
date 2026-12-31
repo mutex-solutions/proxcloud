@@ -106,9 +106,10 @@ func TestOpenAPIMoneyShapes(t *testing.T) {
 			InvoiceDetails: map[string]any{"k": "v"}, Metadata: map[string]any{"k": "v"},
 			AccountCredit: map[string]any{"k": "v"}, CreatedAt: &now, UpdatedAt: &now,
 		}},
+		// The list route leaves TokenID and Metadata out.
 		{"CreditCard", billing.CreditCard{}, billing.CreditCard{
-			ID: "c1", BillingProfileID: "bp1", TokenID: "pm_1", TokenExpirationDate: &now,
-			PanMasked: "**** 4242", PaymentGatewayID: "gw1", Metadata: map[string]any{},
+			ID: "c1", BillingProfileID: "bp1", TokenExpirationDate: &now,
+			PanMasked: "**** 4242", PaymentGatewayID: "gw1",
 			CreatedAt: &now, UpdatedAt: &now,
 		}},
 		{"CreditCardTransaction", billing.CreditCardTransaction{}, billing.CreditCardTransaction{

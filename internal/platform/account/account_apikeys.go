@@ -19,6 +19,7 @@ import (
 	"crypto/md5"
 	"crypto/sha1"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -37,6 +38,7 @@ import (
 const (
 	maxPATDescription = 200
 	maxPATDays        = 3650
+	maxLivePATs       = 50
 )
 
 // apiKeyView is the safe projection returned by list/create — the secret half is NEVER included
@@ -124,7 +126,24 @@ func (h *Handler) createAPIKey(w http.ResponseWriter, r *http.Request) {
 		expiresAt = &e
 		doc["expiresAt"] = e
 	}
-	if _, err := h.pat.InsertOne(r.Context(), doc); httpx.WriteError(w, err) {
+	if err := h.pat.Ensure(r.Context()); httpx.WriteError(w, err) { // a transaction cannot make a missing table
+		return
+	}
+	err := h.pat.DB().WithTx(r.Context(), func(ctx context.Context) error {
+		if err := h.pat.DB().LockXact(ctx, "client-api-keys:"+u.Sub); err != nil {
+			return err
+		}
+		n, err := h.pat.Count(ctx, pgdoc.M{"sub": u.Sub, "$or": []pgdoc.M{{"expiresAt": pgdoc.M{"$exists": false}}, {"expiresAt": pgdoc.M{"$gt": now}}}})
+		if err != nil {
+			return err
+		}
+		if n >= maxLivePATs {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("You already have %d valid API tokens. Revoke one that is no longer used.", maxLivePATs))
+		}
+		_, err = h.pat.InsertOne(ctx, doc)
+		return err
+	})
+	if httpx.WriteError(w, err) {
 		return
 	}
 	h.apiKeyAudit(u, audit.ActionCreate, pk)

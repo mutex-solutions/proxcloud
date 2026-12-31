@@ -660,7 +660,7 @@ func TestRefusalSaysWhatIsMissing(t *testing.T) {
 	if !strings.Contains(list, named) || !strings.Contains(refusal, `"organization":{`+named+`}`) || strings.Contains(refusal, `"olga"`) || strings.Contains(refusal, "@") {
 		t.Errorf("an organization with a person's name:\n%s\n%s", list, refusal)
 	}
-	if code, body := f.do("stranger", http.MethodDelete, "/organizations/"+o2, ""); code != http.StatusBadRequest || strings.Contains(body, "Olga") {
+	if code, body := f.do("stranger", http.MethodDelete, "/organizations/"+o2, ""); code != http.StatusNotFound || strings.Contains(body, "Olga") {
 		t.Errorf("a stranger reads the name: %d %s", code, body)
 	}
 

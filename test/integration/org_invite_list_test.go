@@ -91,8 +91,8 @@ func TestOrganizationInvitationsListAndRevoke(t *testing.T) {
 		}
 		f.want("member", http.MethodGet, list, "", http.StatusForbidden)
 		f.want("member", http.MethodDelete, list+"/"+kate.ID, "", http.StatusForbidden)
-		f.want("owner2", http.MethodGet, list, "", http.StatusBadRequest) // not in the organization
-		f.want("owner2", http.MethodDelete, list+"/"+kate.ID, "", http.StatusBadRequest)
+		f.want("owner2", http.MethodGet, list, "", http.StatusNotFound) // not in the organization
+		f.want("owner2", http.MethodDelete, list+"/"+kate.ID, "", http.StatusNotFound)
 		// Another organization's path does not reach this organization's invitation.
 		f.want("owner2", http.MethodDelete, "/organizations/"+o2+"/invites/"+kate.ID, "", http.StatusNotFound)
 		// Nobody revokes an invitation to a role above their own, as nobody removes such a member.

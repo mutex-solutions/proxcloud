@@ -528,11 +528,9 @@
     "properties": {
      "id": {"type": "string"},
      "billingProfileId": {"type": "string"},
-     "tokenId": {"type": "string"},
      "tokenExpirationDate": {"type": "string", "format": "date-time"},
      "panMasked": {"type": "string"},
      "paymentGatewayId": {"type": "string"},
-     "metadata": {"type": "object", "additionalProperties": true},
      "createdAt": {"type": "string", "format": "date-time"},
      "updatedAt": {"type": "string", "format": "date-time"}
     }
@@ -9697,6 +9695,7 @@
      "401": {
       "$ref": "#/components/responses/Unauthorized"
      },
+     "409": {"$ref": "#/components/responses/Error", "description": "You already have 50 valid tokens; revoke one first."},
      "default": {
       "$ref": "#/components/responses/Error"
      }
@@ -12531,7 +12530,7 @@
     "operationId": "getProjectByIdInstanceMetadataOptions",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
-     {"name": "x-service-id", "in": "header", "description": "Include options offered by this service as well as global options.", "schema": {"type": "string"}},
+     {"name": "x-service-id", "in": "header", "description": "Include options offered by this service as well as global options. A service that is not attached to the project answers 400.", "schema": {"type": "string"}},
      {"name": "x-region-id", "in": "header", "description": "Region for service-specific metadata options.", "schema": {"type": "string"}},
      {"$ref": "#/components/parameters/OffsetListLimit"},
      {"$ref": "#/components/parameters/OffsetListOffset"}
@@ -16518,6 +16517,7 @@
       }
      },
      "401": {"$ref": "#/components/responses/Unauthorized"},
+     "409": {"$ref": "#/components/responses/Error", "description": "You already have 50 valid tokens; revoke one first."},
      "default": {"$ref": "#/components/responses/Error"}
     },
     "requestBody": {
@@ -17813,6 +17813,7 @@
      "403": {
       "$ref": "#/components/responses/Error"
      },
+     "409": {"$ref": "#/components/responses/Error", "description": "You already have 50 valid tokens; revoke one first."},
      "default": {
       "$ref": "#/components/responses/Error"
      }

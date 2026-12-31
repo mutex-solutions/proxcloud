@@ -156,8 +156,11 @@ func TestProjectTokenLifecycle(t *testing.T) {
 			if bearer == "" {
 				req.URL.Path = path
 				f.router.ServeHTTP(w, req.WithContext(httpx.WithRC(ctx, &httpx.RequestContext{Sub: "reader"})))
-				if w.Code != 200 || !strings.Contains(w.Body.String(), `"global"`) || !strings.Contains(w.Body.String(), `"restricted"`) {
-					t.Fatalf("session: %d %s", w.Code, w.Body)
+				if w.Code != 400 || strings.Contains(w.Body.String(), `"restricted"`) {
+					t.Fatalf("session, a provider that is not the project's: %d %s", w.Code, w.Body)
+				}
+				if code, body := f.do("reader", "GET", path, ""); code != 200 || !strings.Contains(body, `"global"`) || strings.Contains(body, `"restricted"`) {
+					t.Fatalf("session: %d %s", code, body)
 				}
 				continue
 			}

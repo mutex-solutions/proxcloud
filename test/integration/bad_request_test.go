@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -134,6 +135,12 @@ func TestAccountRefusesBadRequests(t *testing.T) {
 	}
 	f.want("owner", http.MethodPost, "/user/api-keys", `{"description":"k","scope":"read","expiresInDays":1}`, 200)
 	f.want("owner", http.MethodPost, "/user/api-keys", ``, 200) // every field may be left out
+	// 50 valid tokens, with or without an end, are the most; an expired one does not count.
+	mustInsert(t, f.db, "client_api_keys", pgdoc.M{"_id": "expired", "sub": "owner", "expiresAt": time.Now().UTC().Add(-time.Hour)})
+	for range 48 {
+		f.want("owner", http.MethodPost, "/user/api-keys", ``, 200)
+	}
+	f.want("owner", http.MethodPost, "/user/api-keys", ``, 409)
 
 	f.want("owner", http.MethodPost, "/account/name", `{"firstName":"Ada","lastName":"L"}`, 200)
 	for _, body := range []string{`{"firstName":"a\u0000b","lastName":"x"}`, `{"firstName":1}`, `[]`} {

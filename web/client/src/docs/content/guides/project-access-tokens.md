@@ -15,6 +15,7 @@ No level gives access to your account, your organization, other projects, member
 1. Choose **New access token**. Name it after the job, then choose a level you hold.
 2. Choose **30 days**, **90 days** or **Choose a date**. A date ends at 23:59:59 UTC. If the site allows less time, the message tells you the limit. Pick an earlier date and try again.
 3. Select **Create token**. Copy the token into your secret store before closing the dialog. You cannot display it again.
+   You can have 50 valid tokens in a project. Revoke one you no longer use to make room.
 4. Have your secret store set `PROJECT_TOKEN` in the job’s environment. The dialog shows a curl command to count resources and an MCP configuration for clients that expand environment variables. Both send the token as a bearer, not in the URL.
 
 For MCP, give the tool the project ID. A project token cannot list your projects. A tool appearing in the list does not mean the token can run it.

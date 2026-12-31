@@ -64,7 +64,7 @@ type ProjectDoc = {
   // false/absent = the client dashboard does not show the region GPU capacity; true = it does.
   gpuCapacityVisible?: boolean
   // Admin-managed per-project quota; gpu = {model alias (or "*") → device limit}, plus the
-  // Proxmox resource keys (RESOURCE_QUOTA_KEYS). Other stored keys are preserved on save.
+  // Proxmox resource keys (RESOURCE_QUOTA_KEYS).
   quota?: { gpu?: Record<string, number> } & Record<string, unknown>
   // What the project's functions may hold (FUNCTION_QUOTA_KEYS). A field of its own, never a key of quota: any key
   // there but the sandbox ones makes quota a Proxmox quota, where an absent key is unlimited.
@@ -566,18 +566,14 @@ export default function ProjectDetailPage() {
   })
 
   // PUT /admin/project/{id}/quota (projectquota.go) — replaces the whole quota doc: resource keys +
-  // {gpu:{model→limit}} (other stored keys preserved). Enforcement is the cloud create/resize gate.
+  // {gpu:{model→limit}} (a stored key of neither kind is dropped: the API refuses it). Enforcement is the cloud create/resize gate.
   // An empty object clears the quota; a Proxmox project then uses its provider's default quota.
   const saveQuota = useMutation({
     mutationFn: () => {
-      const body: Record<string, unknown> = { ...(project?.quota ?? {}) }
-      delete body.gpu
+      const body: Record<string, unknown> = {}
       for (const { key, label } of RESOURCE_QUOTA_KEYS) {
         const raw = (resourceQuota[key] ?? "").trim()
-        if (!raw) {
-          delete body[key]
-          continue
-        }
+        if (!raw) continue
         const limit = parseGPUQuotaLimit(raw)
         if (limit === undefined) throw new Error(`${label} limit must be a non-negative whole number`)
         body[key] = limit

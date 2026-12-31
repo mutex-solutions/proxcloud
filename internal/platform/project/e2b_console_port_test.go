@@ -64,7 +64,7 @@ func TestConsolePortView(t *testing.T) {
 func TestConsoleProjectionExcludesStoredCapabilities(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("a", 64)
 	source := "source.example.org/approved/app@" + digest
-	doc := &sandboxTemplateDoc{ID: "t", Name: "app", Aliases: []string{"alias"}, UploadToken: "upload-secret", Builds: []templateBuild{{
+	doc := &sandboxTemplateDoc{ID: "t", Name: "app", Aliases: []string{"alias"}, UploadKey: "upload-secret", Builds: []templateBuild{{
 		BuildID: "b", Status: sandbox.BuildReady, From: source, Image: source,
 		Import: &templateImport{Source: source, Destination: "private-destination", Key: "import-key-secret", Result: &sandboximport.Result{ConfigDigest: "config-digest-secret"}},
 		Diagnostics: &buildDiagnostics{Revision: 7, TerminalSignature: "signature-secret", Cursors: map[string]buildLogCursor{"base": {Hash: "cursor-secret"}}, TerminalTail: []string{"password=tail-secret"},
@@ -78,7 +78,7 @@ func TestConsoleProjectionExcludesStoredCapabilities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, forbidden := range []string{"uploadToken", "fetchToken", "import-key-secret", "private-destination", "config-digest-secret", "signature-secret", "cursor-secret", "tail-secret", "stage-secret", "pod-secret", "warning-secret", `"import":`, `"registry":`, `"env":`} {
+	for _, forbidden := range []string{"uploadKey", "upload-secret", "fetchToken", "import-key-secret", "private-destination", "config-digest-secret", "signature-secret", "cursor-secret", "tail-secret", "stage-secret", "pod-secret", "warning-secret", `"import":`, `"registry":`, `"env":`} {
 		if strings.Contains(string(encoded), forbidden) {
 			t.Errorf("projection leaked %q: %s", forbidden, encoded)
 		}

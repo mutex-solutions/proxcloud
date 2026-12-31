@@ -260,9 +260,7 @@ func (h *Handler) sandboxKeyCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.sandboxKeyAudit(u, p, audit.ActionCreate, id, req.Name, u.Sub, accountID)
-	if accountID != "" {
-		w.Header().Set("Cache-Control", "no-store")
-	}
+	w.Header().Set("Cache-Control", "no-store")
 	httpx.OK(w, out)
 }
 
