@@ -254,7 +254,8 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	}
 
 	remaining := resources
-	for sweep := 0; sweep < teardownSweeps && len(remaining) > 0; sweep++ {
+	tried := true // a row whose provider has no client here is not waited for: its own leg below deletes it
+	for sweep := 0; sweep < teardownSweeps && len(remaining) > 0 && tried; sweep++ {
 		if sweep > 0 {
 			// Provider deletes complete asynchronously (routinely 10-30s);
 			// back-to-back sweeps would burn every retry inside that window.
@@ -264,6 +265,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 			case <-time.After(20 * time.Second):
 			}
 		}
+		tried = false
 		var stillLeft []cloud.CloudResource
 		for i := range remaining {
 			res := &remaining[i]
@@ -272,6 +274,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 				stillLeft = append(stillLeft, *res)
 				continue
 			}
+			tried = true
 			ws := providers.NewWriteService(cc, h.cloud)
 			if err := ws.Delete(ctx, res.ServiceID, res.ExternalID); err != nil {
 				stillLeft = append(stillLeft, *res)
@@ -385,6 +388,8 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	cephRevokeFailed := false // pveTeardownFailed records that a Proxmox pool could not be fully torn down (VMs left) —
 	// teardown reports incomplete so a re-run retries (all pve teardown legs are idempotent).
 	pveTeardownFailed := false
+	// networksWait: only the site's network lock was in the way, which is no failure.
+	networksWait := false
 
 	// File shares go first: the project's addresses return to the pools below, and an export still
 	// listing one would hand this project's data to whoever gets it next. Shares left behind therefore
@@ -564,7 +569,14 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 				pveTeardownFailed = true
 				continue
 			}
-			if nerr := h.pveTeardownNetworks(ctx, ps, svcID, p.ID); nerr != nil {
+			if nerr := h.pveTeardownNetworks(ctx, ps, svcID, p.ID); errors.Is(nerr, errNetworkBusy) {
+				slog.Info("teardown: the project's networks wait for the next sweep", "project", p.ID, "serviceId", svcID, "reason", nerr)
+				if ctx.Err() != nil { // the sweep ended while it waited: no later leg can do anything
+					return nerr
+				}
+				networksWait = true
+				continue
+			} else if nerr != nil {
 				slog.Error("teardown: pve networks", "project", p.ID, "serviceId", svcID, "err", nerr)
 				pveTeardownFailed = true
 				continue
@@ -655,7 +667,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	}
 	p = stored
 	expect := p.Status
-	teardownOutcome(p, invitesLeft || registryErr != nil || certsLeft || dnsTokensLeft || cephRevokeFailed || dbaasCredFailed || pveTeardownFailed || zonesLeft || sandboxesLeft || functionsLeft || dbaasPending > 0)
+	teardownOutcome(p, invitesLeft || registryErr != nil || certsLeft || dnsTokensLeft || cephRevokeFailed || dbaasCredFailed || pveTeardownFailed || networksWait || zonesLeft || sandboxesLeft || functionsLeft || dbaasPending > 0)
 	if _, err := h.svc.SaveIfStatus(ctx, p, expect); err != nil {
 		return err
 	}
@@ -691,6 +703,9 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	}
 	if pveTeardownFailed {
 		return fmt.Errorf("teardown could not fully tear down the project's cloud resources; re-run teardown to retry")
+	}
+	if networksWait {
+		return fmt.Errorf("teardown has not removed the project's networks yet; the deletion job retries: %w", errNetworkBusy)
 	}
 	if len(remaining) > 0 {
 		return fmt.Errorf("teardown left %d resource(s) undeleted; re-run teardown to retry", len(remaining))

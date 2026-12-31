@@ -223,7 +223,7 @@ func TestPVECreateNetworkAsksTheLiveZoneForDHCP(t *testing.T) {
 			h := &Handler{pveFor: func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil }}
 			es := &externalservice.ExternalService{ID: "svc", Config: map[string]any{"network": tt.network}}
 			w := httptest.NewRecorder()
-			h.pveCreateNetwork(w, httptest.NewRequest(http.MethodPost, "/", nil), nil, &Project{ID: "p1"}, es, map[string]any{"name": "web", "enableDhcp": true})
+			h.pveCreateNetwork(t.Context(), w, httptest.NewRequest(http.MethodPost, "/", nil), nil, &Project{ID: "p1"}, es, map[string]any{"name": "web", "enableDhcp": true})
 			if w.Code != tt.status || (tt.status == http.StatusBadRequest) != strings.Contains(w.Body.String(), "no DHCP server") {
 				t.Fatalf("status %d, want %d: %s", w.Code, tt.status, w.Body.String())
 			}

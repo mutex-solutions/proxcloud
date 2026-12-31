@@ -597,7 +597,7 @@ func (h *Handler) saveFileDisk(ctx context.Context, m *Migration, j *durablejobs
 // The repair command and final hardware must use exactly the same allocation.
 // Commit the address and network plan together before letting a copy begin.
 func (h *Handler) reserveFileNetwork(ctx context.Context, j *durablejobs.Job, m *Migration, stage *pve.Staging, es *externalservice.ExternalService, proj *Project) error {
-	ctx, unlock, err := h.lockSDN(ctx)
+	ctx, unlock, err := h.lockSDN(ctx, ctx, SDNRequestWait) // busy: the job comes back for it
 	if err != nil {
 		return err
 	}

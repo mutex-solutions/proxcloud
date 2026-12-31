@@ -1263,7 +1263,7 @@ func TestMigrationJob(t *testing.T) {
 			t.Fatal(w.Code, w.Body.String())
 		}
 		w = httptest.NewRecorder()
-		if !h.pveSubnetAction(w, httptest.NewRequest("POST", "/", nil), nil, &Project{ID: "p"}, es, cr, "REMOVE_SUBNET", map[string]any{"cidr": "192.0.2.0/24"}) || w.Code != 409 {
+		if !h.pveSubnetAction(t.Context(), w, httptest.NewRequest("POST", "/", nil), nil, &Project{ID: "p"}, es, cr, "REMOVE_SUBNET", map[string]any{"cidr": "192.0.2.0/24"}) || w.Code != 409 {
 			t.Fatal(w.Code, w.Body.String())
 		}
 		live(t, 1)

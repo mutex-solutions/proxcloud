@@ -139,7 +139,7 @@ func (h *Handler) GoLiveMigration(ctx context.Context, req GoLiveRequest) (*Migr
 	if _, err := stage.CheckStopped(ctx); err != nil {
 		return nil, conflict
 	}
-	ctx, unlock, err := h.lockSDN(ctx)
+	ctx, unlock, err := h.lockSDN(ctx, ctx, SDNRequestWait)
 	if err != nil {
 		return nil, err
 	}

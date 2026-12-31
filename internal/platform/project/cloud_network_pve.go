@@ -37,17 +37,49 @@ const SDNApplyLockName = "sdn-apply"
 // (ShedLock.HoldWork), and after a crashed one the next apply waits this long at most.
 const SDNApplyMaxFor = 3 * time.Minute
 
-// errNetworkBusy answers a network change that found the sdn-apply lock taken. Every request takes the lock before it
-// stages anything, so nothing was changed and the same request can be sent again: Retry-After says when. An apply takes
-// seconds; a caller that meets the lock again gets the same answer.
+const (
+	// SDNRequestWait is how long a request waits for the sdn-apply lock before its 409: an apply takes 10 to 40 seconds,
+	// and a proxy in front commonly ends an answer after 60.
+	SDNRequestWait = 20 * time.Second
+	// SDNJobWait is the same for work nobody waits for. Longer than the lease, so a holder that crashed is outlasted.
+	SDNJobWait = 4 * time.Minute
+
+	sdnLockPoll = 250 * time.Millisecond
+)
+
+// HoldSDN takes the sdn-apply lock, for every caller there is. It waits for at most wait, and no longer than asker lasts;
+// ok is false when the lock stayed taken. Nothing is staged and no database connection is held meanwhile. ctx is the
+// work's: it carries the statement that takes the lock too, so an asker that leaves at that moment leaves no lock behind.
+//
+// There is no queue. Everyone who waits, on any replica, asks four times a second, and the first to ask after a release
+// gets the lock: chance decides, not who came first. All ask equally often, so a request and a project's deletion have the
+// same chance each time and nobody is passed over for ever; who runs out of time tries again (Retry-After, the next sweep).
+func HoldSDN(ctx, asker context.Context, l *lock.ShedLock, wait time.Duration) (work context.Context, release func(), ok bool, err error) {
+	for end := time.Now().Add(wait); ; {
+		work, release, ok, err = l.HoldWork(ctx, SDNApplyLockName, SDNApplyMaxFor, 0)
+		if err != nil || ok || !time.Now().Before(end) {
+			return work, release, ok, err
+		}
+		select {
+		case <-asker.Done():
+		case <-time.After(sdnLockPoll):
+		}
+		if asker.Err() != nil {
+			return nil, nil, false, nil
+		}
+	}
+}
+
+// errNetworkBusy answers a network change that found the sdn-apply lock taken for all of its wait. Every request takes the
+// lock before it stages anything, so nothing was changed and the same request can be sent again: Retry-After says when.
 var errNetworkBusy = httpx.NewError(http.StatusConflict, http.StatusConflict, "Another network change is being applied — retry in a moment").WithRetryAfter(5)
 
-// lockSDN takes the sdn-apply lock and returns its work context and release; busy → 409 (errNetworkBusy).
-func (h *Handler) lockSDN(ctx context.Context) (context.Context, func(), error) {
+// lockSDN is HoldSDN with the answer of a request: still busy after wait → 409 (errNetworkBusy).
+func (h *Handler) lockSDN(ctx, asker context.Context, wait time.Duration) (context.Context, func(), error) {
 	if h.sdnLock == nil {
 		return nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "network service not configured")
 	}
-	work, release, ok, err := h.sdnLock.HoldWork(ctx, SDNApplyLockName, SDNApplyMaxFor, 0)
+	work, release, ok, err := HoldSDN(ctx, asker, h.sdnLock, wait)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -58,9 +90,10 @@ func (h *Handler) lockSDN(ctx context.Context) (context.Context, func(), error) 
 }
 
 // withSDNLock runs fn, which stages a change on ps and applies it, under the sdn-apply lock; busy → 409. While the
-// site's network changes are paused (pve.BeforeApply) fn does not run: nothing is staged, 409.
-func (h *Handler) withSDNLock(ctx context.Context, w http.ResponseWriter, ps *pve.Service, fn func(context.Context) error) bool {
-	ctx, unlock, err := h.lockSDN(ctx)
+// site's network changes are paused (pve.BeforeApply) fn does not run: nothing is staged, 409. client is the request's own
+// context: it ends the wait and not the work. What the caller read before may have changed while it waited.
+func (h *Handler) withSDNLock(ctx, client context.Context, w http.ResponseWriter, ps *pve.Service, fn func(context.Context) error) bool {
+	ctx, unlock, err := h.lockSDN(ctx, client, SDNRequestWait)
 	if err != nil {
 		h.fail(w, err)
 		return false
@@ -109,8 +142,8 @@ func pveNetFlags(zoneKind string, zoneDHCP bool, data map[string]any) (dhcp, sna
 // pveCreateNetwork handles POST /project/{id}/cloud {type:NETWORK} on a proxmox
 // provider. Body: {name, cidr?, enableDhcp?, snat?} — cidr blank auto-carves a
 // /24 from the provider's cidrPool; a given cidr must sit inside the pool and
-// overlap no subnet on the cluster (any project).
-func (h *Handler) pveCreateNetwork(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, data map[string]any) {
+// overlap no subnet on the cluster (any project). client: see withSDNLock.
+func (h *Handler) pveCreateNetwork(client context.Context, w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, data map[string]any) {
 	ctx := context.WithoutCancel(r.Context()) // see pveCreate
 	name := strAny(data["name"])
 	if name == "" {
@@ -162,7 +195,14 @@ func (h *Handler) pveCreateNetwork(w http.ResponseWriter, r *http.Request, u *us
 		return
 	}
 	var result *pve.NetworkResult
-	okRun := h.withSDNLock(ctx, w, ps, func(ctx context.Context) error {
+	stillWanted := h.stillWanted(proj.ID)
+	okRun := h.withSDNLock(ctx, client, w, ps, func(ctx context.Context) error {
+		// The project's teardown may have had the lock before: nothing would remove a network made after it.
+		if stillWanted != nil {
+			if err := stillWanted(ctx); err != nil {
+				return err
+			}
+		}
 		// CIDR pick under the lock: the live subnet list then includes every staged
 		// network, so two concurrent creates cannot land on the same range.
 		used, err := ps.SubnetCIDRs(ctx)
@@ -249,30 +289,38 @@ func liveClusterOn(rows []PublicIP, clusters []cloud.CloudResource) string {
 
 // pveDeleteNetwork removes a vnet (guarded: no pool VM NIC and no live cluster may sit on it).
 func (h *Handler) pveDeleteNetwork(ctx context.Context, w http.ResponseWriter, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource) bool {
+	client := ctx
 	ctx = context.WithoutCancel(ctx) // see pveCreate
 	ps, err := h.pveFor(es)
 	if err != nil {
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox client not ready")
 		return false
 	}
-	if h.publicIPs != nil {
-		rows, err := h.publicIPs.InNetwork(ctx, es.ID, cr.ExternalID)
-		if err != nil {
-			h.fail(w, err)
-			return false
-		}
-		clusters, err := h.cloud.FindByProjectAndType(ctx, proj.ID, cloud.TypeKubernetesCluster)
-		if err != nil {
-			h.fail(w, err)
-			return false
-		}
-		if id := liveClusterOn(rows, clusters); id != "" {
-			httpx.Err(w, http.StatusConflict, http.StatusConflict, "Network is in use by cluster "+id)
-			return false
-		}
-	}
 	netCfg := es.PVENetworkConfig()
-	return h.withSDNLock(ctx, w, ps, func(ctx context.Context) error {
+	return h.withSDNLock(ctx, client, w, ps, func(ctx context.Context) error {
+		// The change before this one may have deleted the network, or added a subnet whose range has to go too. Every check
+		// is made here: a cluster may have taken addresses on the network while this waited.
+		now, err := h.cloud.FindByID(ctx, cr.ID)
+		if err != nil {
+			return err
+		}
+		if now == nil {
+			return httpx.NotFound("Resource not found")
+		}
+		*cr = *now
+		if h.publicIPs != nil {
+			rows, err := h.publicIPs.InNetwork(ctx, es.ID, cr.ExternalID)
+			if err != nil {
+				return err
+			}
+			clusters, err := h.cloud.FindByProjectAndType(ctx, proj.ID, cloud.TypeKubernetesCluster)
+			if err != nil {
+				return err
+			}
+			if id := liveClusterOn(rows, clusters); id != "" {
+				return httpx.NewError(http.StatusConflict, http.StatusConflict, "Network is in use by cluster "+id)
+			}
+		}
 		if held, err := h.cloud.ClusterNetworkHeld(ctx, proj.ID, es.ID, cr.ExternalID); err != nil {
 			return err
 		} else if held {
@@ -336,10 +384,9 @@ func (h *Handler) pveDeleteNetwork(ctx context.Context, w http.ResponseWriter, e
 // pveTeardownNetworks removes what a torn-down project leaves on the SDN and the
 // cluster firewall once its VMs are gone: its vnets (+ isolation rules), its EVPN
 // zone (evpn-per-project; a no-op in shared mode) and its security groups.
-// Idempotent, so a failed teardown can simply be re-run.
+// Idempotent, so a failed teardown can simply be re-run. One lock and one apply for all of it.
 func (h *Handler) pveTeardownNetworks(ctx context.Context, ps *pve.Service, serviceID, projectID string) error {
-	ctx = context.WithoutCancel(ctx) // see pveCreate
-	ctx, unlock, err := h.lockSDN(ctx)
+	ctx, unlock, err := h.lockSDN(context.WithoutCancel(ctx), ctx, SDNJobWait) // see pveCreate
 	if err != nil {
 		return err
 	}
@@ -667,7 +714,7 @@ func (h *Handler) pveNetworkServers(w http.ResponseWriter, r *http.Request, proj
 	return true
 }
 
-func (h *Handler) pveSubnetAction(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string, data map[string]any) bool {
+func (h *Handler) pveSubnetAction(client context.Context, w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string, data map[string]any) bool {
 	if cr.Type != cloud.TypeNetwork || (action != "ADD_SUBNET" && action != "REMOVE_SUBNET" && action != "SET_SNAT") {
 		return false
 	}
@@ -700,7 +747,7 @@ func (h *Handler) pveSubnetAction(w http.ResponseWriter, r *http.Request, u *use
 		}
 	}
 	added := ""
-	if !unchanged && !h.withSDNLock(ctx, w, ps, func(ctx context.Context) error {
+	if !unchanged && !h.withSDNLock(ctx, client, w, ps, func(ctx context.Context) error {
 		if err := h.checkMetalVNet(ctx, es.ID, cr.ExternalID); err != nil {
 			return err
 		}

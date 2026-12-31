@@ -83,7 +83,9 @@ func TestPrepareRunnerSiteGate(t *testing.T) {
 	if w := tuDo(r, "POST", path, body, operator); w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("unwired: %d", w.Code)
 	}
-	h.SetPlatformSDNLock(func(context.Context) (context.Context, func(), bool, error) { return nil, nil, false, nil })
+	h.SetPlatformSDNLock(func(context.Context, context.Context, time.Duration) (context.Context, func(), bool, error) {
+		return nil, nil, false, nil
+	})
 	h.cloud, h.esSvc = &cloud.Repo{}, &externalservice.Service{}
 	h.SetProxmox(func(*externalservice.ExternalService) (*pve.Service, error) {
 		t.Fatal("reached provider without the SDN lock")

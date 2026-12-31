@@ -388,6 +388,28 @@ func TestTenantProbeCleanupGuards(t *testing.T) {
 	}
 }
 
+// Another network change holds the lock when the test cleans up: the verdict is still stored, and the network that stays
+// is named.
+func TestTenantProbeCleanupWithoutTheLock(t *testing.T) {
+	e := newProbeEnv(t)
+	calls := 0
+	e.x.SDNLock = func(ctx context.Context) (context.Context, func(), bool, error) {
+		calls++
+		return ctx, func() {}, calls == 1, nil
+	}
+	save := e.x.Save
+	e.x.Save = func(ctx context.Context, p *TenantProbe) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return save(ctx, p)
+	}
+	p, err := e.run("pve1")
+	if err != nil || calls != 2 || p.State != ProbePassed || p.FinishedAt == nil || len(p.Left) != 1 || !strings.Contains(p.Left[0], "another network change is being applied") {
+		t.Fatalf("probe %+v %v, the lock was asked for %d times", p, err, calls)
+	}
+}
+
 // The test has a limit: a guest agent that never answers ends it as an error, and the VM and network still go.
 func TestTenantProbeDeadline(t *testing.T) {
 	e := newProbeEnv(t)

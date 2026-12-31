@@ -70,8 +70,9 @@ func (h *Handler) SetPlatform(s *platformlife.Store) { h.platform = s }
 // SetPlatformRuns lets POST …/runs enqueue on jobs; cmd/api calls it only where the platform runner runs.
 func (h *Handler) SetPlatformRuns(jobs *durablejobs.Store) { h.platformJobs = jobs }
 
-// SetPlatformSDNLock wires the site's SDN apply lock for runner preparation and the tenant path test's throwaway network.
-func (h *Handler) SetPlatformSDNLock(l func(ctx context.Context) (work context.Context, release func(), acquired bool, err error)) {
+// SetPlatformSDNLock wires the site's SDN apply lock for runner preparation and the tenant path test's throwaway network
+// (project.HoldSDN: client ends the wait, not the work).
+func (h *Handler) SetPlatformSDNLock(l func(ctx, client context.Context, wait time.Duration) (work context.Context, release func(), acquired bool, err error)) {
 	h.platformSDNLock = l
 }
 
@@ -844,11 +845,17 @@ func (h *Handler) platformTenantProbeStart(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	// The image and the store are a tenant server create's: the provider's catalog, and its default storage profile.
-	prober := &platformlife.TenantProber{Portal: portal, Net: es.PVENetworkConfig(), SDNLock: h.platformSDNLock, Load: h.platform.Probe, Save: h.platform.SaveProbe,
+	prober := &platformlife.TenantProber{Portal: portal, Net: es.PVENetworkConfig(), Load: h.platform.Probe, Save: h.platform.SaveProbe,
 		Catalog: es.PVEImageCatalog, Imported: imported,
 		DiskStore: func(node string) string {
 			return es.PVEStorageProfiles()[es.PVEDefaultStorageProfile()].StorageFor(node)
 		}}
+	if lock := h.platformSDNLock; lock != nil {
+		prober.SDNLock = func(ctx context.Context) (context.Context, func(), bool, error) {
+			// Not SDNJobWait: the cleanup takes the lock too, and must still have time to remove the network and store the result.
+			return lock(ctx, ctx, 30*time.Second)
+		}
+	}
 	p, err := prober.Start(ctx, in, req.Node, adminActor(r))
 	var refused *platformlife.ProbeRefused
 	if errors.As(err, &refused) {

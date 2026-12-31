@@ -4,7 +4,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"runtime/debug"
+	"sync/atomic"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 )
@@ -45,6 +49,12 @@ func NewDeletionJob(repo *Repo, deleter ResourceDeleter, log *slog.Logger) *Dele
 	return &DeletionJob{repo: repo, deleter: deleter, log: log, now: func() time.Time { return time.Now().UTC() }}
 }
 
+// deletionsAtOnce is how many projects one sweep tears down side by side. A teardown waits for minutes, for machines to
+// stop and for the site's network lock, and one after another each project would wait for all of those before it. It is safe
+// on several replicas: the job's lock lets one of them sweep at a time, each project is in a sweep once, a leg touches its
+// own project only, and what projects share (network applies, the firewall, a payer's bill) has locks of its own.
+const deletionsAtOnce = 4
+
 // ExecuteAll deletes every project past its grace window. Best-effort
 // per project (a single failure doesn't abort the batch). Returns the number deleted.
 func (j *DeletionJob) ExecuteAll(ctx context.Context) (int, error) {
@@ -52,13 +62,25 @@ func (j *DeletionJob) ExecuteAll(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	deleted := 0
+	var deleted atomic.Int64
+	var g errgroup.Group
+	g.SetLimit(deletionsAtOnce)
 	for i := range projects {
-		if j.deleteProject(ctx, &projects[i]) {
-			deleted++
-		}
+		p := &projects[i]
+		g.Go(func() error {
+			defer func() { // the scheduler's own recover does not reach this goroutine
+				if r := recover(); r != nil {
+					j.log.Error("project deletion: panic, retrying on the next sweep", "id", p.ID, "panic", r, "stack", string(debug.Stack()))
+				}
+			}()
+			if ctx.Err() == nil && j.deleteProject(ctx, p) {
+				deleted.Add(1)
+			}
+			return nil
+		})
 	}
-	return deleted, nil
+	_ = g.Wait()
+	return int(deleted.Load()), nil
 }
 
 // deleteProject: ENABLED → skip (deletion was canceled);
@@ -119,7 +141,7 @@ func (j *DeletionJob) deleteProject(ctx context.Context, p *Project) bool {
 				"alert", "project_final_charge_unbilled", "id", p.ID, "billingStoppedAt", p.BillingStoppedAt, "err", err)
 		}
 	}
-	if err := j.deleter.DeleteProjectResources(ctx, p.ID); errors.Is(err, errRegistryDraining) || errors.Is(err, errVaultRemoving) {
+	if err := j.deleter.DeleteProjectResources(ctx, p.ID); errors.Is(err, errRegistryDraining) || errors.Is(err, errVaultRemoving) || errors.Is(err, errNetworkBusy) {
 		j.log.Info("project deletion: waits for the next sweep", "id", p.ID, "reason", err)
 		return false
 	} else if err != nil {

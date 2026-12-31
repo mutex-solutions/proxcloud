@@ -29,10 +29,19 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
-// A network keeps the name its customer typed, whatever Proxmox keeps of an alias, and stays the project's. One that lost
-// its marker before gets it back from the sync, or from the teardown of its project, and nothing else gets one.
-func TestNetworkNamesInEveryLanguage(t *testing.T) {
-	ctx := context.Background()
+// networkRig is a portal with one Proxmox (sdnSite) and one project, p1.
+type networkRig struct {
+	db     *pgdoc.DB
+	site   *sdnSite
+	h      *project.Handler
+	rows   *cloud.Repo
+	ps     *pve.Service
+	router chi.Router
+	job    *syncjob.Job
+}
+
+func newNetworkRig(t *testing.T) *networkRig {
+	t.Helper()
 	db := freshPG(t)
 	site := &sdnSite{subnets: map[string][]map[string]any{}}
 	srv := httptest.NewServer(site)
@@ -61,11 +70,26 @@ func TestNetworkNamesInEveryLanguage(t *testing.T) {
 	h.SetPublicIPs(project.NewPublicIPRepo(db))
 	router := chi.NewRouter()
 	h.Routes(router)
+	job := syncjob.New(project.NewRepo(db), esSvc, rows, nil).WithProxmoxFactory(pveFor).WithSDNLock(lock.New(db))
+	return &networkRig{db: db, site: site, h: h, rows: rows, ps: ps, router: router, job: job}
+}
+
+func (n *networkRig) call(ctx context.Context, method, path string, body any) *httptest.ResponseRecorder {
+	raw, _ := json.Marshal(body)
+	req := httptest.NewRequest(method, "/project/p1/cloud"+path, bytes.NewReader(raw))
+	w := httptest.NewRecorder()
+	n.router.ServeHTTP(w, req.WithContext(httpx.WithRC(ctx, &httpx.RequestContext{Sub: "owner-sub"})))
+	return w
+}
+
+// A network keeps the name its customer typed, whatever Proxmox keeps of an alias, and stays the project's. One that lost
+// its marker before gets it back from the sync, or from the teardown of its project, and nothing else gets one.
+func TestNetworkNamesInEveryLanguage(t *testing.T) {
+	ctx := context.Background()
+	rig := newNetworkRig(t)
+	db, site, h, rows, ps, job := rig.db, rig.site, rig.h, rig.rows, rig.ps, rig.job
 	call := func(method, path string, body any) (int, string) {
-		raw, _ := json.Marshal(body)
-		req := httptest.NewRequest(method, "/project/p1/cloud"+path, bytes.NewReader(raw))
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, req.WithContext(httpx.WithRC(ctx, &httpx.RequestContext{Sub: sub})))
+		w := rig.call(ctx, method, path, body)
 		return w.Code, w.Body.String()
 	}
 	create := func(name string) (int, string) {
@@ -129,7 +153,6 @@ func TestNetworkNamesInEveryLanguage(t *testing.T) {
 	if code, _ := addSubnet(row.ID); code < 500 {
 		t.Fatalf("a network without a marker took a subnet: %d", code)
 	}
-	job := syncjob.New(project.NewRepo(db), esSvc, rows, nil).WithProxmoxFactory(pveFor).WithSDNLock(lock.New(db))
 	if err := job.SyncOne(ctx, "p1", ""); err != nil {
 		t.Fatal(err)
 	}
