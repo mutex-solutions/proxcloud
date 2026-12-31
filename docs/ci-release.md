@@ -888,8 +888,10 @@ is, with `images.functionFetch`, what function builds ask for. Its `proxcloud-va
 `sha256:e8be2c30729224193e69d4272756767aa38dfded586b44bff1bcba848d6bffe1`), the component `vault` with no `upgradeFrom`: it is
 only added, and rendered only with `spec.vault`.
 
-After `0.20.0-rc.1` the BOM moves four pins: `database-cluster` to `0.8.1` (digest
-`sha256:8a7e1ec8863b58abf48e2ea31a37b97bc73014e2b3a6829b716683c892975ef5`), still record only; `proxcloud-vault` to `0.5.1`, with `upgradeFrom` `0.5.0`
+After `0.20.0-rc.1` the BOM moves five pins: `database-cluster` to `0.8.2` (digest
+`sha256:d1260bc1eb677ef0dd07cf12344f592ee2f7449323b3c048bbf24d2dcf933669`), still record only;
+`proxcloud-services-gateway` to `0.5.5`, with `0.5.4` added to `upgradeFrom` (digest
+`sha256:ec9a0769f3b2bca8c4e3dd34b8f33137ec9d975c701118320d8125a2069c89d7`), which changes the configuration alone (`TestServicesGatewayMoveChangesOnlyTheConfig`); `proxcloud-vault` to `0.5.1`, with `upgradeFrom` `0.5.0`
 (digest `sha256:1be41c85cb390c315f68f617f0eca0e8541111c1a1bb98021c5f1139f4d15d11`), which `TestVaultChartMoveChangesOnlyTheVoters` compared;
 `proxcloud-registry` to `0.3.1`, with `0.3.0` added to `upgradeFrom` (digest `sha256:dba2cda04523155b40d3c603935067b4e4611f8c2e6c9d1715b9aa743afb30c4`), which has a newer front
 image alone (`TestRegistryChartMoveChangesOnlyTheFront`); and
@@ -3877,7 +3879,7 @@ image. `go test
   (`TestServicesGatewayMoveChangesOnlyTheConfig`, `services_gateway_test.go`). The test renders the gateway chart of
   every previous BOM and of this one, as published, and the chart in the tree with the values a run writes. Only the pods' image,
   the ConfigMap and its `checksum/config` annotation may differ, and from a chart before 0.3.3 also how a pod stops. The Services with the
-  site's address, the certificates and the issuers stay. From 0.4.2 to 0.5.1 only the config and checksum change, from 0.5.1 to 0.5.2 only the image, from 0.5.2 to 0.5.4 only the config and checksum:
+  site's address, the certificates and the issuers stay. From 0.4.2 to 0.5.1 only the config and checksum change, from 0.5.1 to 0.5.2 only the image, from 0.5.2 to 0.5.4 and to 0.5.5 only the config and checksum:
   `rollsGateway` must still report a rollout. List a version in `upgradeFrom` of `services-gateway` only while this holds for it. Without the entry every
   platform of a release with that version is refused the move, also one without object storage.
 - **A third-party chart move was read (`TestThirdPartyMoveRenders`).** Every
@@ -3987,8 +3989,8 @@ After the `v0.20.0-rc.1` tag, `release/v0.20` keeps 58 previous BOMs. From `0.20
 pins, `Classify` lists only the release record. There is no seed step or machine replacement. The other thirteen allowed
 plans are unchanged apart from the release name. `0.20.0-dev` is not an upgrade target. `TestUpgradeRollsNoMachine`
 compared all fourteen allowed pairs without a machine roll.
-The branch BOM has since moved [four pins](#container-images-and-chart-versions). From `0.20.0-rc.1` to a release with them `Classify` lists the release
-record, `tenantCharts.database`, `workload/registry` and `workload/vault`, the last two in the plan only of a platform that has that service. The other thirteen plans
+The branch BOM has since moved [five pins](#container-images-and-chart-versions). From `0.20.0-rc.1` to a release with them `Classify` lists the release
+record, `tenantCharts.database`, `workload/services-gateway`, `workload/registry` and `workload/vault`, the last three in the plan only of a platform that has that service. The other thirteen plans
 have the same rows with the new versions. The new `images.functionFetch` has no row in any plan: no pod runs it between builds.
 
 The candidate `v0.20.0-rc.1` keeps 57 previous BOMs, through `0.19.1`. Thirteen allow a direct upgrade: the releases of

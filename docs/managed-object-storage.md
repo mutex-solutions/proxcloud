@@ -229,7 +229,7 @@ To stop new buckets without losing usage updates, use [New resources](cloud-inte
 
 ### Request and egress metering preview
 
-The services gateway chart from 0.5.3 on emits `s3_usage` records on the tenant frontend. An operator can archive raw HAProxy stdout from **both replicas** and replay an export for one specific managed RustFS provider. Use only trusted exports; do not accept uploads from customers. Strip any log-collector envelope before replay. Records contain no object key, client IP, headers or signed query parameters. Earlier gateway versions lack the required ID and timestamp and cannot be backfilled from their access logs. The BOM of `main` pins 0.5.4; a platform gets it with its upgrade to a release that has this pin.
+The services gateway chart from 0.5.3 on emits `s3_usage` records on the tenant frontend. An operator can archive raw HAProxy stdout from **both replicas** and replay an export for one specific managed RustFS provider. Use only trusted exports; do not accept uploads from customers. Strip any log-collector envelope before replay. Records contain no object key, client IP, headers or signed query parameters. Earlier gateway versions lack the required ID and timestamp and cannot be backfilled from their access logs. The BOM of `0.20.0-rc.1` pins 0.5.4, and the one after it 0.5.5; a platform gets it with its upgrade to a release that has such a pin.
 
 #### Run s3-meter
 
@@ -613,7 +613,7 @@ none.
   keep`). From gateway chart 0.3.3 to 0.4.0 no gateway pod is replaced: the two render the same. The BOMs from `0.19.0-rc.1` to `0.19.0` pin
   0.5.1, which also retries AWS SDK reads. Even from 0.4.2, with the same image, the configuration change replaces
   the two gateway pods one after the other. The `0.19.1` BOM pins 0.5.2 with HAProxy 3.2.31, so from `0.19.0` the pods are
-  replaced once more. The `0.20.0-rc.1` BOM pins 0.5.4, which logs customer requests, and replaces them from every earlier release. New requests can fail for some seconds. A pod of chart 0.3.3 or later finishes the transfers
+  replaced once more. The `0.20.0-rc.1` BOM pins 0.5.4, which logs customer requests, and replaces them from every earlier release. The BOM after it pins 0.5.5, which takes object names with a percent sign and limits the connections of one source address, and replaces them from the candidate too. New requests can fail for some seconds. A pod of chart 0.3.3 or later finishes the transfers
   it holds for up to 295 seconds, one of an older chart for 30; what runs longer is cut, and the client repeats it.
   From 0.18.x and 0.19.0 the stores keep running. From 0.17.x both [restart first](managed-services.md#what-stops-and-for-how-long)
   for their temporary files. An update of the portal alone replaces no pod.
