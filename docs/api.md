@@ -12,9 +12,12 @@ and schema rather than assuming a `data` envelope. Cloud resource and action pay
 vary by provider. `TestOpenAPIParity` checks the router in both directions, unique JSON keys
 and operation IDs, path parameters, references and generated response placeholders. Run
 `go test ./internal/server -run TestOpenAPIParity -update` to add or drop operations, then
-describe the actual inputs and replace each generated `Success` response before rerunning
-the test without `-update`. The E2B API
-publishes its own document at `/e2b/openapi.json`.
+describe the actual inputs and replace each generated `Success` response. Run
+`go test ./internal/server -run TestOpenAPI` to check route and body coverage.
+Omit the payload for writes marked `NoRequestBody`; do not send `{}`. A successful response
+with no `content` has no HTTP body, which is different from an empty JSON object. The console's
+`101` response switches to WebSocket frames rather than carrying an HTTP body.
+The E2B API publishes its own document at `/e2b/openapi.json`.
 
 ProxCloud exposes three HTTP surfaces, all mounted on the same router
 (`internal/server/server.go`):

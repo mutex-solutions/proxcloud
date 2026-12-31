@@ -414,7 +414,9 @@ func checkMoneyOpCases(t *testing.T, doc, paths map[string]any, cases []moneyOpC
 				}
 			}
 		}
-		if tc.bodyRef != "" || tc.bodyProps != nil {
+		if tc.method == "POST" && tc.bodyRef == "" && tc.bodyProps == nil {
+			checkOpenAPINoRequestBody(t, tc.method, tc.path, op["requestBody"])
+		} else if tc.bodyRef != "" || tc.bodyProps != nil {
 			rb, ok := op["requestBody"].(map[string]any)
 			if !ok {
 				t.Errorf("%s %s: requestBody is not documented", tc.method, tc.path)

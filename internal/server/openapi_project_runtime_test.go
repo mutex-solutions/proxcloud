@@ -432,9 +432,11 @@ func TestOpenAPIProjectRuntimeOperations(t *testing.T) {
 		}
 		rb, hasBody := op["requestBody"].(map[string]any)
 		wantBody := tc.bodyRef != "" || tc.bodyProps != nil
-		if wantBody != hasBody {
-			t.Errorf("%s %s: requestBody present = %v, want %v", tc.method, tc.path, hasBody, wantBody)
-		} else if hasBody {
+		if !wantBody {
+			checkOpenAPINoRequestBody(t, tc.method, tc.path, op["requestBody"])
+		} else if !hasBody {
+			t.Errorf("%s %s: requestBody is not documented", tc.method, tc.path)
+		} else {
 			bodySchema := rb["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)
 			if tc.bodyRef != "" {
 				if bodySchema["$ref"] != tc.bodyRef {

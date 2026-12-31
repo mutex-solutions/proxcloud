@@ -16,6 +16,13 @@
     }
    }
   },
+  "requestBodies": {
+   "NoRequestBody": {
+    "description": "This operation takes no request body. Omit the payload.",
+    "required": false,
+    "content": {}
+   }
+  },
   "responses": {
    "Error": {
     "content": {
@@ -6440,6 +6447,7 @@
    "post": {
     "operationId": "postBillingProfileByBillingProfileIdValidation",
     "parameters": [{"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "501": {
       "description": "Identity-validation provider is not configured; refusal is written after the profile access check.",
@@ -6456,6 +6464,7 @@
    "post": {
     "operationId": "postCallbacksAuthWebsso",
     "description": "The external Web SSO callback is not configured. It does not issue a session or redirect.",
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "501": {
       "$ref": "#/components/responses/Error"
@@ -6645,6 +6654,7 @@
      {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
      {"in": "path", "name": "cardId", "required": true, "schema": {"type": "string"}}
     ],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "200": {
       "description": "Updated billing-profile summary with defaultCardId.",
@@ -6778,7 +6788,7 @@
     ],
     "responses": {
      "101": {
-      "description": "WebSocket upgrade proxied to the project server's console backend; the console token in the path is the credential."
+      "description": "WebSocket upgrade proxied to the project server's console backend; the console token in the path is the credential. No response body. WebSocket frames follow the upgrade."
      },
      "404": {
       "$ref": "#/components/responses/Error"
@@ -7232,6 +7242,7 @@
       }
      }
     ],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -7351,6 +7362,7 @@
    "post": {
     "operationId": "postOrganizationInvitesAcceptByToken",
     "parameters": [{"in": "path", "name": "token", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "202": {"description": "Invitation accepted. No response body.", "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}}},
      "401": {"$ref": "#/components/responses/Unauthorized"},
@@ -7363,6 +7375,7 @@
    "post": {
     "operationId": "postOrganizationInvitesDeclineByToken",
     "parameters": [{"in": "path", "name": "token", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "202": {
       "description": "Invitation declined, or already absent. No response body.",
@@ -8073,6 +8086,7 @@
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
      {"in": "path", "name": "domain", "required": true, "schema": {"type": "string"}}
     ],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "200": {
       "description": "Verified domain, or the already-verified domain.",
@@ -8205,6 +8219,7 @@
      {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
      {"in": "path", "name": "transferId", "required": true, "schema": {"type": "string"}}
     ],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "200": {
       "description": "Cancelled bank transfer with its linked deposit transaction cancelled.",
@@ -8309,6 +8324,7 @@
      {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
      {"in": "path", "name": "billId", "required": true, "schema": {"type": "string"}}
     ],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "200": {
       "description": "Bill after paying it from the profile's credit balance.",
@@ -8575,6 +8591,7 @@
    "post": {
     "operationId": "postProjectInvitesAcceptByToken",
     "parameters": [{"in": "path", "name": "token", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "202": {
       "description": "Invitation accepted; the caller joined the project and, if needed, its organization. No response body.",
@@ -8594,6 +8611,7 @@
    "post": {
     "operationId": "postProjectInvitesDeclineByToken",
     "parameters": [{"in": "path", "name": "token", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "202": {
       "description": "Invitation declined, or already absent. No response body.",
@@ -9067,6 +9085,7 @@
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
      {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}}
     ],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "200": {
       "description": "Success.",
@@ -10046,6 +10065,7 @@
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
      {"in": "path", "name": "nameId", "required": true, "schema": {"type": "string"}}
     ],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "200": {
       "description": "The requested managed name after restoration.",
@@ -10330,7 +10350,7 @@
     ],
     "responses": {
      "202": {
-      "description": "Function deleted; no response body.",
+      "description": "Function deleted. No response body.",
       "headers": {
        "X-Proxcloud-Api-Level": {
         "$ref": "#/components/headers/ApiLevel"
@@ -10622,6 +10642,7 @@
       }
      }
     ],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "200": {
       "description": "Build requested.",
@@ -10945,6 +10966,7 @@
       }
      }
     ],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "200": {
       "description": "Minted caller token and when it was set.",
@@ -11143,6 +11165,7 @@
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}
     ],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "200": {
       "description": "Project opened. The response is an empty JSON object.",
@@ -11261,7 +11284,7 @@
      {"in": "header", "name": "x-service-id", "schema": {"type": "string"}},
      {"in": "query", "name": "serviceId", "schema": {"type": "string", "minLength": 1}}
     ],
-    "responses": {"204": {"description": "Removed; no response body."}, "401": {"$ref": "#/components/responses/Unauthorized"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"204": {"description": "Removed. No response body."}, "401": {"$ref": "#/components/responses/Unauthorized"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/project/{id}/media/{mediaId}/content": {
@@ -11275,7 +11298,7 @@
      {"in": "query", "name": "serviceId", "schema": {"type": "string", "minLength": 1}}
     ],
     "responses": {
-     "204": {"description": "Committed offset.", "headers": {"Upload-Offset": {"schema": {"type": "integer", "minimum": 0}}}},
+     "204": {"description": "Committed offset. No response body.", "headers": {"Upload-Offset": {"schema": {"type": "integer", "minimum": 0}}}},
      "default": {"$ref": "#/components/responses/Error"}
     }
    },
@@ -11291,7 +11314,7 @@
     ],
     "requestBody": {"required": true, "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}},
     "responses": {
-     "204": {"description": "Chunk synced and offset committed.", "headers": {"Upload-Offset": {"schema": {"type": "integer", "minimum": 1}}}},
+     "204": {"description": "Chunk synced and offset committed. No response body.", "headers": {"Upload-Offset": {"schema": {"type": "integer", "minimum": 1}}}},
      "409": {"$ref": "#/components/responses/Error"}, "413": {"$ref": "#/components/responses/Error"},
      "429": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}
     }
@@ -11307,6 +11330,7 @@
      {"in": "header", "name": "x-service-id", "schema": {"type": "string"}},
      {"in": "query", "name": "serviceId", "schema": {"type": "string", "minLength": 1}}
     ],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "201": {"description": "Ready; an exact storage listing was verified.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProjectMediaResult"}}}},
      "202": {"description": "Checking; do not send the file again.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProjectMediaResult"}}}},
@@ -11829,6 +11853,7 @@
      {"name": "serviceId", "in": "query", "schema": {"type": "string"}},
      {"name": "location", "in": "query", "schema": {"type": "string"}}
     ],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "200": {"description": "Rule restored", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"type": "object", "properties": {"repaired": {"type": "boolean"}}}}}}}},
      "401": {"$ref": "#/components/responses/Unauthorized"},
@@ -12715,6 +12740,7 @@
      {"name": "before", "in": "query", "description": "Return the page before this resource ID (prevMarker). Takes precedence over after.", "schema": {"type": "string"}},
      {"name": "offset", "in": "query", "description": "Activates cursor paging but does not skip rows. Use after or before to move between pages.", "schema": {"type": "integer", "minimum": 0}}
     ],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "200": {
       "description": "Resource list and paging.",
@@ -13022,7 +13048,7 @@
       }
      },
      "202": {
-      "description": "Deletion is pending on the controller; no response body.",
+      "description": "Deletion is pending on the controller. No response body.",
       "headers": {
        "X-Proxcloud-Api-Level": {
         "$ref": "#/components/headers/ApiLevel"
@@ -13185,6 +13211,7 @@
       }
      }
     ],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "200": {
       "description": "Runner pool after drain request.",
@@ -13304,6 +13331,7 @@
       }
      }
     ],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "200": {
       "description": "Runner pool, or the pending operation acknowledged.",
@@ -13329,7 +13357,7 @@
       }
      },
      "202": {
-      "description": "Resume is pending on the controller; no response body.",
+      "description": "Resume is pending on the controller. No response body.",
       "headers": {
        "X-Proxcloud-Api-Level": {
         "$ref": "#/components/headers/ApiLevel"
@@ -13466,6 +13494,7 @@
       "description": "Provider ID attached to the project; an empty value is a 400."
      }
     ],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "200": {
       "description": "Rotated S3 credentials; warning present when the old key may still work.",
@@ -13638,7 +13667,7 @@
      }
     ],
     "responses": {
-     "202": {"description": "Extra S3 key revoked; no response body.", "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}}},
+     "202": {"description": "Extra S3 key revoked. No response body.", "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}}},
      "400": {"description": "Invalid serviceId, no object storage service, or the object store refused the key removal."},
      "401": {"$ref": "#/components/responses/Unauthorized"},
      "403": {"description": "Missing project:cloud_resource:api_access."},
@@ -13670,6 +13699,7 @@
       "description": "Provider ID attached to the project; an empty value is a 400."
      }
     ],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "200": {
       "description": "Rotated S3 key; secretKey returned once and warning present when the old key may still work.",
@@ -13967,7 +13997,7 @@
     ],
     "responses": {
      "204": {
-      "description": "Paused sandbox removed; no response body.",
+      "description": "Paused sandbox removed. No response body.",
       "headers": {
        "X-Proxcloud-Api-Level": {
         "$ref": "#/components/headers/ApiLevel"
@@ -14899,6 +14929,7 @@
       }
      }
     ],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "200": {
       "description": "Warm coverage after preparing a ready project template.",
@@ -15808,6 +15839,7 @@
      {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
      {"in": "query", "name": "code", "required": true, "schema": {"type": "string"}, "description": "Promotion code to redeem."}
     ],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "200": {
       "description": "The promotional credit minted by the redeemed code.",
@@ -15927,6 +15959,7 @@
      {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
      {"in": "path", "name": "savingsContractId", "required": true, "schema": {"type": "string"}}
     ],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "200": {
       "description": "The cancelled savings contract.",
@@ -15966,6 +15999,7 @@
      {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
      {"in": "path", "name": "savingsContractId", "required": true, "schema": {"type": "string"}}
     ],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "200": {
       "description": "The extended savings contract.",
@@ -16386,6 +16420,7 @@
       "description": "String value stored under the key; absent stores an empty string."
      }
     ],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
     "responses": {
      "200": {
       "description": "The caller's whole custom-info map after setting the key.",

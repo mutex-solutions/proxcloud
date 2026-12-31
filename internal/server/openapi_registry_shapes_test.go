@@ -133,11 +133,12 @@ func TestOpenAPIRegistryAndS3Shapes(t *testing.T) {
 		if !registryOps[key] && params["query:location"] != nil {
 			t.Errorf("%s: unexpected location query", key)
 		}
-		if _, ok := op["requestBody"]; ok != bodyOps[key] {
-			t.Errorf("%s: requestBody present=%v, want %v", key, ok, bodyOps[key])
-		}
-		if bodyOps[key] {
-			body := op["requestBody"].(map[string]any)
+		body, hasBody := op["requestBody"].(map[string]any)
+		if !bodyOps[key] {
+			checkOpenAPINoRequestBody(t, method, path, op["requestBody"])
+		} else if !hasBody {
+			t.Errorf("%s: requestBody is not documented", key)
+		} else {
 			if body["required"] != true {
 				t.Errorf("%s: requestBody not required", key)
 			}

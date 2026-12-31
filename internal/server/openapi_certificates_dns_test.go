@@ -127,9 +127,7 @@ func TestOpenAPIProjectCertificateDNSOperations(t *testing.T) {
 			}
 			body := op["requestBody"]
 			if tc.request == "" {
-				if body != nil {
-					t.Error("unexpected request body")
-				}
+				checkOpenAPINoRequestBody(t, tc.method, path, body)
 			} else if projectCertDNSOpenAPIGet(body, "required") != !tc.optional || projectCertDNSOpenAPIGet(body, "content", "application/json", "schema", "$ref") != schema+tc.request {
 				t.Errorf("request body = %v, want %s (optional = %t)", body, tc.request, tc.optional)
 			}

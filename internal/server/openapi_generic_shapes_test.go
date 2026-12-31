@@ -414,8 +414,12 @@ func TestOpenAPIGenericOperations(t *testing.T) {
 		}
 
 		rb, hasBody := op["requestBody"].(map[string]any)
-		if (tc.bodyType != "") != hasBody {
-			t.Errorf("%s: requestBody present = %v, want %v", key, hasBody, tc.bodyType != "")
+		if tc.bodyType == "" {
+			checkOpenAPINoRequestBody(t, tc.method, tc.path, op["requestBody"])
+			continue
+		}
+		if !hasBody {
+			t.Errorf("%s: requestBody is not documented", key)
 			continue
 		}
 		if hasBody {

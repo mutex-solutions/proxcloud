@@ -291,6 +291,74 @@ func TestOpenAPIParity(t *testing.T) {
 	}
 }
 
+const openAPINoRequestBodyRef = "#/components/requestBodies/NoRequestBody"
+
+func checkOpenAPINoRequestBody(t *testing.T, method, path string, raw any) {
+	t.Helper()
+	switch strings.ToLower(method) {
+	case "post", "put", "patch":
+		body, _ := raw.(map[string]any)
+		if body["$ref"] != openAPINoRequestBodyRef {
+			t.Errorf("%s %s: must explicitly document no request body", method, path)
+		}
+	default:
+		if raw != nil {
+			t.Errorf("%s %s: unexpected request body", method, path)
+		}
+	}
+}
+
+func TestOpenAPIBodyCoverage(t *testing.T) {
+	doc := cloudCoreDocument(t)
+	noBody := cloudCoreObject(t, doc, "components", "requestBodies", "NoRequestBody")
+	if content, ok := noBody["content"].(map[string]any); !ok || len(content) != 0 || noBody["required"] != false {
+		t.Errorf("NoRequestBody must be optional and declare no request media types: %v", noBody)
+	}
+	checkContent := func(where string, content map[string]any) {
+		t.Helper()
+		if len(content) == 0 {
+			t.Errorf("%s: no media types declared", where)
+		}
+		for mime, raw := range content {
+			media, _ := raw.(map[string]any)
+			schema, _ := media["schema"].(map[string]any)
+			if len(schema) == 0 {
+				t.Errorf("%s: %s has no explicit schema", where, mime)
+			}
+		}
+	}
+	for p, item := range doc["paths"].(map[string]any) {
+		for m, raw := range item.(map[string]any) {
+			op := raw.(map[string]any)
+			where := m + " " + p
+			switch m {
+			case "post", "put", "patch":
+				rb, _ := op["requestBody"].(map[string]any)
+				if rb["$ref"] != openAPINoRequestBodyRef {
+					content, _ := rb["content"].(map[string]any)
+					checkContent(where+" request", content)
+				}
+			}
+			for status, raw := range op["responses"].(map[string]any) {
+				if status != "101" && !strings.HasPrefix(status, "2") {
+					continue
+				}
+				resp := raw.(map[string]any)
+				desc, _ := resp["description"].(string)
+				content, hasContent := resp["content"]
+				if status == "101" || status == "204" || m == "head" || strings.Contains(desc, "No response body.") {
+					if hasContent || !strings.Contains(desc, "No response body.") {
+						t.Errorf("%s %s: document the absence of a body without a content type", where, status)
+					}
+					continue
+				}
+				media, _ := content.(map[string]any)
+				checkContent(where+" "+status+" response", media)
+			}
+		}
+	}
+}
+
 // TestOpenAPIPermissionRefusal: the details of a 403 are documented field for field.
 func TestOpenAPIPermissionRefusal(t *testing.T) {
 	var doc struct {

@@ -92,9 +92,7 @@ func TestOpenAPIProjectUsageOperations(t *testing.T) {
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			op := paths["/api/v1/project/"+tc.path].(map[string]any)[tc.method].(map[string]any)
-			if _, body := op["requestBody"]; body {
-				t.Error("handler reads no body")
-			}
+			checkOpenAPINoRequestBody(t, tc.method, tc.path, op["requestBody"])
 			params := map[string][]string{}
 			for _, raw := range op["parameters"].([]any) {
 				p := raw.(map[string]any)
