@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/url"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -58,51 +57,15 @@ func (v *vmInventory) disks(ctx context.Context, r ClusterResource) ([]VMDisk, e
 // holds on top is the balancer's. A pair's public addresses move between its two VMs with keepalived and are owned by
 // the balancer ("lb:<id>"), never by a VM, so a row that cached one named an address its VM loses at the next switch,
 // stop or pause. Its row is its configuration, and that is known (v0.11.0 drill, N2-1).
-func (v *vmInventory) addresses(ctx context.Context, r ClusterResource) (map[string]any, bool) {
-	cfg := v.configs[r.VMID]
-	public := map[string]bool{}
-	configured := []string{}
-	for _, key := range nicKeys(cfg) {
-		if addr := ipconfigAddr(cfg.Str("ipconfig" + key[3:])); addr != "" {
-			configured = append(configured, addr)
-			public[addr] = key != "net0"
-		}
+func (v *vmInventory) serverData(ctx context.Context, r ClusterResource, gpu map[string]any, bridgeMTUs func() map[string]int) (map[string]any, bool) {
+	var ifaces []AgentInterface
+	agentOK := LBOfTags(r.Tags) != ""
+	if shouldReadServerAgent(r) {
+		var err error
+		ifaces, err = v.svc.C.inventoryAgentInterfaces(ctx, r.Node, r.VMID)
+		agentOK = err == nil
 	}
-	var entries []any
-	appliance := LBOfTags(r.Tags) != ""
-	agentOK := appliance
-	if r.Status == "running" && !appliance && (MediaServerID(r.Tags) == "" || HasTag(r.Tags, mediaAgentTag)) {
-		if ifaces, err := v.svc.C.inventoryAgentInterfaces(ctx, r.Node, r.VMID); err == nil {
-			agentOK = true
-			entries, _ = AgentAddresses(ifaces)["private"].([]any)
-		}
-	}
-	if len(entries) == 0 {
-		slices.Sort(configured)
-		for _, addr := range configured {
-			entries = append(entries, map[string]any{"addr": addr, "version": 4})
-		}
-	}
-	out := map[string]any{}
-	seen := map[string]bool{}
-	for _, e := range entries {
-		a := e.(map[string]any)
-		addr := a["addr"].(string)
-		seen[addr] = true
-		group := "private"
-		if public[addr] {
-			group = "public"
-		}
-		list, _ := out[group].([]any)
-		out[group] = append(list, e)
-	}
-	for _, addr := range configured {
-		if public[addr] && !seen[addr] {
-			list, _ := out["public"].([]any)
-			out["public"] = append(list, map[string]any{"addr": addr, "version": 4})
-		}
-	}
-	return out, agentOK
+	return v.svc.observedServerData(ctx, r, v.configs[r.VMID], ifaces, gpu, bridgeMTUs), agentOK
 }
 
 func (v *vmInventory) snapshots(ctx context.Context, r ClusterResource) (map[string]any, error) {
@@ -275,8 +238,8 @@ func numberedConfigKey(key, prefix string) bool {
 }
 
 // The legacy agent convenience method accepts absent/null result as nil,nil.
-// Here only an explicit array with valid interface/address identities can prove
-// that an old dynamic address disappeared. No guest write/exec is performed.
+// Require an explicit result array and validate fields the agent supplies.
+// QEMU allows an interface to omit its MAC and IP address list.
 func (c *Client) inventoryAgentInterfaces(ctx context.Context, node string, id int) ([]AgentInterface, error) {
 	var envelope map[string]json.RawMessage
 	if err := c.inventoryRead(ctx, qemuPath(node, id)+"/agent/network-get-interfaces", nil, &envelope); err != nil {
@@ -292,20 +255,22 @@ func (c *Client) inventoryAgentInterfaces(ctx context.Context, node string, id i
 	}
 	seen := map[string]bool{}
 	for _, entry := range entries {
-		var name, mac string
+		var name string
 		if json.Unmarshal(entry["name"], &name) != nil || name == "" || seen[name] {
 			return nil, errors.New("guest interface identity unknown")
 		}
 		seen[name] = true
-		if json.Unmarshal(entry["hardware-address"], &mac) != nil {
-			return nil, errors.New("guest interface MAC unknown")
-		}
-		if _, err := net.ParseMAC(mac); err != nil {
-			return nil, errors.New("guest interface MAC malformed")
+		if raw, ok := entry["hardware-address"]; ok {
+			var mac string
+			if json.Unmarshal(raw, &mac) != nil {
+				return nil, errors.New("guest interface MAC unknown")
+			}
+			if _, err := net.ParseMAC(mac); err != nil {
+				return nil, errors.New("guest interface MAC malformed")
+			}
 		}
 		var addresses []map[string]json.RawMessage
-		raw, ok := entry["ip-addresses"]
-		if !ok || string(raw) == "null" || json.Unmarshal(raw, &addresses) != nil || addresses == nil {
+		if raw, ok := entry["ip-addresses"]; ok && (json.Unmarshal(raw, &addresses) != nil || addresses == nil) {
 			return nil, errors.New("guest interface addresses unknown")
 		}
 		for _, address := range addresses {

@@ -233,7 +233,6 @@ export function ServerDetailPage() {
   const status = serverStatus(server)
   const media = s as ServerMediaView
   const fromISO = media.source?.type === "media"
-  const reservedAddresses = fromISO && media.addressMode === "reserved"
   const attachedISO = fromISO && media.source?.attached === true
   const ejectReason = error ? "Refresh the server before ejecting its ISO."
     : mediaEjectReason(media, status, !!scope && !!server.serviceId && scope.serviceId === server.serviceId)
@@ -418,7 +417,7 @@ export function ServerDetailPage() {
         {features.has("serverPassword") && passwordReason && <p className="text-muted-foreground">Set password: {passwordReason}</p>}
         {attachedISO && migrateReason && <p className="text-muted-foreground">Move server: {migrateReason}</p>}
       </section>}
-      {reservedAddresses && <div className="mb-4"><GuestInstallNetwork server={server} /></div>}
+      {fromISO && <div className="mb-4"><GuestInstallNetwork server={server} /></div>}
 
       {machineOf ? (
         <p className="mb-4 border border-border bg-muted p-3 text-sm">
@@ -507,11 +506,11 @@ export function ServerDetailPage() {
                   </DetailItem>
                 ) : null}
                 {imageName ? <DetailItem label="Image">{imageName}</DetailItem> : null}
-                <DetailItem label={reservedAddresses ? "Reserved private IP" : privateAddrs.length > 1 ? "Private IPs" : "Private IP"} mono={privateAddrs.length > 0}>
+                <DetailItem label={privateAddrs.length > 1 ? "Private IPs" : "Private IP"} mono={privateAddrs.length > 0}>
                   <AddressLines addrs={privateAddrs} />
                 </DetailItem>
                 {publicAddrs.length > 0 ? (
-                  <DetailItem label={reservedAddresses ? "Reserved public IP" : publicAddrs.length > 1 ? "Public IPs" : "Public IP"} mono>
+                  <DetailItem label={publicAddrs.length > 1 ? "Public IPs" : "Public IP"} mono>
                     <AddressLines addrs={publicAddrs} />
                   </DetailItem>
                 ) : null}
@@ -848,15 +847,20 @@ function Panel({
   )
 }
 
-// Addresses one a line, each with its copy button.
+function AddressOrigin({ source }: { source: NonNullable<ServerAddress["source"]> }) {
+  return <span className="font-sans text-xs text-muted-foreground">{source === "reserved" ? "Reserved" : "Reported by guest"}</span>
+}
+
+// Addresses one to a line, each with its copy button.
 function AddressLines({ addrs }: { addrs: ServerAddress[] }) {
   if (!addrs.length) return <span className="text-muted-foreground">None yet</span>
   return (
     <span className="grid gap-0.5">
       {addrs.map((a) => (
-        <span key={`${a.network}-${a.addr}`} className="flex items-center gap-1.5">
+        <span key={`${a.network}-${a.addr}`} className="flex flex-wrap items-center gap-1.5">
           {a.addr}
           <CopyButton value={a.addr} label={a.addr} />
+          {a.source && <AddressOrigin source={a.source} />}
         </span>
       ))}
     </span>
@@ -895,7 +899,7 @@ function ServerCost({ price }: { price?: PricePreview }) {
   )
 }
 
-// ── Addresses (NIC/IP) panel: the guest-reported addresses from the server row, grouped by
+// ── Addresses (NIC/IP) panel: the reserved and guest-reported addresses from the server row, grouped by
 // network. Shown instead of the ports tab on providers without ports (Proxmox). ──
 function AddressesTab({ server }: { server: CloudResource }) {
   const rows = serverAddresses(server)
@@ -920,6 +924,7 @@ function AddressesTab({ server }: { server: CloudResource }) {
                 <span className="font-mono text-sm font-medium">{r.addr}</span>
                 <CopyButton value={r.addr} label={r.addr} />
                 <Badge variant={r.public ? "default" : "secondary"}>{r.public ? "Public" : "Private"}</Badge>
+                {r.source && <AddressOrigin source={r.source} />}
               </div>
               <div className="text-xs text-muted-foreground">
                 {r.public ? "Public network" : `Network ${r.network}`}
@@ -1421,8 +1426,7 @@ function ServerAccess({
   )
 }
 
-// ── Public IP: a second NIC on an operator-designated public network with one address from its pool.
-// It reaches the guest at the next boot (rebootRequired). ──
+// ── Public IP: a second NIC with an address from an operator-designated public network. ──
 function PublicIpCard({
   pid, resourceId, server, scope,
 }: { pid: string; resourceId: string; server: CloudResource; scope?: CloudScope }) {
@@ -1430,15 +1434,15 @@ function PublicIpCard({
   const networks = usePublicNetworks(pid, scope)
   const [networkId, setNetworkId] = useState("")
   useLocationForm(!!networkId)
-  const [reboot, setReboot] = useState(false)
+  const [rebootRequired, setRebootRequired] = useState<boolean>()
   const publicIps = serverAddresses(server).filter((a) => a.public).map((a) => a.addr)
   const change = useMutation({
     mutationFn: (p: { action: string; networkId?: string }) =>
-      actionFetch(pid, resourceId, scope, p.action, p.networkId ? { networkId: p.networkId } : {}),
-    onSuccess: (_d, p) => {
+      actionFetch<{ rebootRequired?: boolean }>(pid, resourceId, scope, p.action, p.networkId ? { networkId: p.networkId } : {}),
+    onSuccess: (response, p) => {
       toast.success(p.action === "ATTACH_PUBLIC_NETWORK" ? "Public IP attached" : "Public IP detached")
       setNetworkId("")
-      setReboot(true)
+      setRebootRequired(response?.result?.rebootRequired)
       void qc.invalidateQueries({ queryKey: ["cloud-resource", pid, resourceId] })
       void qc.invalidateQueries({ queryKey: ["cloud", pid, "FLOATING_IP"] })
     },
@@ -1495,10 +1499,11 @@ function PublicIpCard({
             </Button>
           </div>
         )}
-        {reboot && (
-          <p className="text-muted-foreground">
-            Reboot the server for the guest to pick up the change. The public NIC takes the default route.
-          </p>
+        {rebootRequired === true && (
+          <p className="text-muted-foreground">Reboot the server for the guest to pick up the change.</p>
+        )}
+        {rebootRequired === false && server.data?.server?.source?.type === "media" && (
+          <p className="text-muted-foreground">Apply the change in the guest yourself. See <a className="underline" href="#guest-install-network">guest network setup</a> for the current settings.</p>
         )}
       </div>
     </Panel>

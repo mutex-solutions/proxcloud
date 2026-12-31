@@ -17,6 +17,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -222,6 +223,7 @@ func (p *ServerSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, e
 		return nil, err
 	}
 	now := nowUTC()
+	bridgeMTUs := sync.OnceValue(func() map[string]int { return p.svc.installBridgeMTUs(ctx) })
 	out := make([]cloud.CloudResource, 0, len(vms))
 	for _, r := range vms {
 		var data map[string]any
@@ -254,12 +256,12 @@ func (p *ServerSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, e
 			if st.QMPStatus == "paused" {
 				r.Status = "paused"
 			}
-			addrs, agentOK := p.inventory.addresses(ctx, r)
+			var agentOK bool
+			data, agentOK = p.inventory.serverData(ctx, r, GPUSpecsFromConfig(cfg, p.gpuAlias), bridgeMTUs)
 			// Only a running VM has an agent to ask. One that Proxmox reports stopped or paused is known to have
-			// none: its row holds its configured addresses, as after a stop through the portal (ServerAddresses), and
+			// none: its row holds its configured addresses, as after a stop through the portal (ReadServerData), and
 			// that is no reason to distrust the project's inventory for as long as it stays down.
 			p.inventory.addressUnknown[r.VMID] = !agentOK && r.Status == "running"
-			data = ServerData(r, addrs, GPUSpecsFromConfig(cfg, p.gpuAlias))
 			p.stampGPU(ctx, r, cfg, data)
 			protection, err := p.svc.inventoryProtection(ctx, r, cfg)
 			if err != nil {
@@ -356,7 +358,7 @@ func (p *ServerSyncProvider) sampledData(r ClusterResource) map[string]any {
 					specs = m
 				}
 			}
-			for _, k := range []string{"protection", "snapshots", "fault", "gpu"} {
+			for _, k := range []string{"protection", "snapshots", "fault", "gpu", "guestInstallNetwork"} {
 				if v, ok := srv[k]; ok {
 					carried[k] = v
 				}

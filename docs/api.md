@@ -105,6 +105,12 @@ Under `/api/v1/project/{id}/vault`, both session operations require a signed-in 
 - `GET /sessions` returns `data.sessions`: unexpired native sessions for the current namespace. Each entry includes an opaque `id`, `kind` (`app` or `human`), `principal` (application login ID or user subject), `expiresAt` and `blocked`. The two kinds share a limit of 100 per binding.
 - `POST /sessions/{sessionId}/revoke` accepts `{}` and returns `data.id` after cleanup. Use the public session ID, not a bearer or accessor. The portal blocks the session before contacting Vault. If the response is uncertain, refresh the list. A blocked session cannot be used; cleanup is retried by maintenance or by repeating the request for that ID. Revoking a session does not disable its login.
 
+### ISO server networking
+
+An ISO server's `data.server.guestInstallNetwork`, when available, lists its adapters by slot (`net0`, `net1`, …). Each item has `slot`, `role` (`private` or `public`) and `mode` (`dhcp`, `static` or `unknown`), plus `mac` when known. Static settings include `address` and the integer `prefix`, and may include `gateway` and a `dns` array. `mtu` is present only when known. A missing gateway is not a default route. These are manual settings, not a report of guest state.
+
+The entries in `data.server.addresses` on an ISO server have `source: "reserved"` for configuration fallback or `source: "guest"` for an address reported by the guest agent. Both can appear on the same server. A guest report replaces a reservation only when the address and the adapter's MAC both match. `addressMode: "reserved"` means no guest-reported addresses are shown, even if the agent device has been enabled. `ATTACH_PUBLIC_NETWORK` and `DETACH_PUBLIC_NETWORK` return `data.result.rebootRequired: false` for ISO servers; apply the network change in the guest manually.
+
 ### Project tokens
 
 Use a signed-in customer session for these three routes. You must have access to the project. No API token can manage these tokens.

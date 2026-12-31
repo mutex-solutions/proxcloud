@@ -60,7 +60,10 @@ type MediaCapability = { available?: boolean; reason?: string }
 type MediaAction = "ejectMedia" | "resetPassword" | "rebuild" | "protect" | "migrate" | "createImage"
 export type ServerMediaView = {
   source?: { type?: string; attached?: boolean; profile?: MediaHardware["profile"]; compatible?: boolean }
-  addressMode?: string
+  guestInstallNetwork?: Array<{
+    slot: string; role: "private" | "public"; mode: "dhcp" | "static" | "unknown"
+    mac?: string; address?: string; prefix?: number; gateway?: string; dns?: string[]; mtu?: number
+  }>
   capabilities?: Partial<Record<MediaAction, MediaCapability>>
 }
 

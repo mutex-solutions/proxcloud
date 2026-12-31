@@ -1943,6 +1943,22 @@
     ],
     "type": "object"
    },
+    "GuestInstallNIC": {
+     "type": "object",
+     "description": "Manual IPv4 installer settings from the VM and provider configuration, not guest-reported state.",
+     "required": ["slot", "role", "mode"],
+     "properties": {
+      "slot": {"type": "string", "pattern": "^net[0-9]+$"},
+      "role": {"enum": ["private", "public"]},
+      "mode": {"enum": ["dhcp", "static", "unknown"]},
+      "mac": {"type": "string"},
+      "address": {"type": "string", "format": "ipv4"},
+      "prefix": {"type": "integer", "minimum": 0, "maximum": 32},
+      "gateway": {"type": "string", "format": "ipv4"},
+      "dns": {"type": "array", "items": {"type": "string"}},
+      "mtu": {"type": "integer", "minimum": 2}
+     }
+    },
     "CloudResource": {
      "type": "object",
      "description": "Cloud resource projection. Fields may be omitted; in particular a freshly created volume may not have a row ID yet, and an account SSH key does not have a project ID. Data varies by resource type and provider.",
@@ -1958,7 +1974,13 @@
       "uid": {"type": "string"},
       "volumeBillingId": {"type": "string"},
       "pricePlan": {},
-      "data": {"type": "object", "additionalProperties": true},
+      "data": {"type": "object", "additionalProperties": true, "properties": {
+       "server": {"type": "object", "additionalProperties": true, "properties": {
+        "guestInstallNetwork": {"type": "array", "items": {"$ref": "#/components/schemas/GuestInstallNIC"}, "description": "Optional installer settings for a server created from ISO."},
+        "addressMode": {"type": "string", "description": "Reserved on ISO servers when no guest-reported address is shown, even when the agent is enabled."},
+        "addresses": {"type": "object", "description": "Addresses grouped by network. On ISO servers, each entry's source is reserved (VM configuration fallback) or guest (reported by the guest agent). A guest report replaces a reservation only when both the address and adapter MAC match."}
+       }}
+      }},
       "ephemeralData": {"type": "object", "description": "One-time values, when returned by an applicable create; not stored or replayed.", "additionalProperties": true},
       "createdAt": {"type": "string", "format": "date-time"},
       "updatedAt": {"type": "string", "format": "date-time"},

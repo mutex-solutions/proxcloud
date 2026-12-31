@@ -82,10 +82,12 @@ test("eject remains independent of the offer but requires an attached ISO, expli
 })
 
 test("the guest panel displays reservations without inferring missing network settings", () => {
-  const server = { data: { server: { addressMode: "reserved", addresses: { private: [{ addr: "192.0.2.10" }] } } } }
-  const html = renderToStaticMarkup(createElement(GuestInstallNetwork, { server }))
-  assert.match(html, /not configured automatically/)
-  assert.match(html, /192\.0\.2\.10/)
-  assert.doesNotMatch(html, /Gateway|MTU|DHCP|DNS/)
-  assert.equal(renderToStaticMarkup(createElement(GuestInstallNetwork, { server: { data: { server: { addresses: server.data.server.addresses } } } })), "")
+  const render = (server) => renderToStaticMarkup(createElement(GuestInstallNetwork, { server: { data: { server } } }))
+  const source = { type: "media" }
+  const html = render({ source, guestInstallNetwork: [{ slot: "net0", role: "private", mode: "static", address: "192.0.2.10", prefix: 24 }] })
+  assert.match(html, /192\.0\.2\.10\/24/)
+  assert.match(html, /Gateway<\/dt><dd>None configured/)
+  assert.doesNotMatch(html, />MTU<|>DHCP<|>DNS</)
+  assert.match(render({ source }), /Network settings are not available yet/)
+  assert.equal(render({ source: { type: "image" } }), "")
 })

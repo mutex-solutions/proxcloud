@@ -34,7 +34,7 @@ func mediaServerData(server map[string]any, r ClusterResource) {
 	}
 	if installed {
 		server["source"] = map[string]any{"type": "media", "profile": mediaHardwareOf(r.Tags).Profile, "compatible": MediaNIC(r.Tags) == "e1000", "attached": attached}
-		if !HasTag(r.Tags, mediaAgentTag) {
+		if !hasGuestAddresses(server["addresses"].(map[string]any)) {
 			server["addressMode"] = "reserved"
 		}
 	}
@@ -55,6 +55,19 @@ func mediaServerData(server map[string]any, r ClusterResource) {
 		"rebuild":       capability(!installed && !attached, "Use installation media to reinstall this server"),
 		"protect":       eject, "migrate": eject, "createImage": eject,
 	}
+}
+
+func hasGuestAddresses(addresses map[string]any) bool {
+	for _, group := range addresses {
+		rows, _ := group.([]any)
+		for _, entry := range rows {
+			row, _ := entry.(map[string]any)
+			if row["source"] == "guest" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // A slot is never identified by its number alone. An ambiguous reference or

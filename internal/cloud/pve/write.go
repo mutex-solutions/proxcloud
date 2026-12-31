@@ -609,7 +609,7 @@ func (s *Service) readBackServer(ctx context.Context, node string, vmid int, req
 		r.Name = req.Name
 	}
 	now := nowUTC()
-	data := ServerData(r, s.ServerAddresses(ctx, r), nil)
+	data := s.ReadServerData(ctx, r)
 	if req.GPU != nil {
 		data["server"].(map[string]any)["gpu"] = req.GPU
 	}
@@ -838,59 +838,21 @@ func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (
 	return nil, nil // vanished — caller archives the row
 }
 
-// ServerAddresses is the VM's addresses in the API shape: what the guest agent reports, or
-// failing that (stopped, still booting, no agent) the static ipconfigN of its config. An
-// address on ipconfig1+ is a public-NIC address, the rest are private. A load balancer's
-// appliance is never asked: a pair's public addresses are the balancer's (vmInventory.addresses).
-func (s *Service) ServerAddresses(ctx context.Context, r ClusterResource) map[string]any {
+// ReadServerData projects the node's current VM config and any available guest addresses.
+func (s *Service) ReadServerData(ctx context.Context, r ClusterResource) map[string]any {
 	cfg, err := s.C.GetVMConfig(ctx, r.Node, r.VMID)
 	if err != nil {
-		return map[string]any{}
+		return ServerData(r, nil, nil)
 	}
-	public := map[string]bool{}
-	var configured []any
-	for _, key := range nicKeys(cfg) {
-		addr := ipconfigAddr(cfg.Str("ipconfig" + key[3:]))
-		if addr == "" {
-			continue
-		}
-		configured = append(configured, addr)
-		public[addr] = key != "net0"
-	}
-	var addrs []any
-	if r.Status == "running" && LBOfTags(r.Tags) == "" && (MediaServerID(r.Tags) == "" || HasTag(r.Tags, mediaAgentTag)) {
-		if ifaces, err := s.C.AgentNetworkInterfaces(ctx, r.Node, r.VMID); err == nil {
-			if private, ok := AgentAddresses(ifaces)["private"].([]any); ok {
-				addrs = private
-			}
+	var ifaces []AgentInterface
+	if shouldReadServerAgent(r) {
+		if MediaServerID(r.Tags) != "" {
+			ifaces, _ = s.C.inventoryAgentInterfaces(ctx, r.Node, r.VMID)
+		} else {
+			ifaces, _ = s.C.AgentNetworkInterfaces(ctx, r.Node, r.VMID)
 		}
 	}
-	if len(addrs) == 0 {
-		slices.SortFunc(configured, func(a, b any) int { return cmp.Compare(a.(string), b.(string)) })
-		for _, a := range configured {
-			addrs = append(addrs, map[string]any{"addr": a, "version": 4})
-		}
-	}
-	out := map[string]any{}
-	seen := map[string]bool{}
-	for _, a := range addrs {
-		addr := a.(map[string]any)["addr"].(string)
-		seen[addr] = true
-		group := "private"
-		if public[addr] {
-			group = "public"
-		}
-		list, _ := out[group].([]any)
-		out[group] = append(list, a)
-	}
-	// A public address the guest has not brought up yet (it needs a reboot) is still its address.
-	for _, a := range configured {
-		if addr := a.(string); public[addr] && !seen[addr] {
-			list, _ := out["public"].([]any)
-			out["public"] = append(list, map[string]any{"addr": addr, "version": 4})
-		}
-	}
-	return out
+	return s.observedServerData(ctx, r, cfg, ifaces, nil, func() map[string]int { return s.installBridgeMTUs(ctx) })
 }
 
 // ipconfigAddr extracts the static address of an ipconfigN value ("" for dhcp or none).

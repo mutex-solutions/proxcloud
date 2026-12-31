@@ -56,15 +56,18 @@ export function serverIPs(r: CloudResource): string[] {
 
 // A server's addresses, private ones first. `addresses` is keyed by network; the key "public" holds
 // the address on an operator's public network (the Public IP card attaches and detaches it).
-export type ServerAddress = { addr: string; network: string; public: boolean; version?: number }
+export type ServerAddress = { addr: string; network: string; public: boolean; version?: number; source?: "guest" | "reserved" }
 export function serverAddresses(r: CloudResource): ServerAddress[] {
-  const addrs = r.data?.server?.addresses as Record<string, Array<{ addr?: string; version?: number }>> | undefined
+  const server = r.data?.server
+  const addrs = server?.addresses as Record<string, Array<Pick<ServerAddress, "addr" | "version" | "source">>> | undefined
   if (!addrs) return []
   return Object.entries(addrs)
     .flatMap(([network, list]) =>
       (Array.isArray(list) ? list : [])
         .filter((a) => !!a?.addr)
-        .map((a) => ({ addr: a.addr as string, network, public: network === "public", version: a.version })),
+        .map((a) => ({ ...a, network, public: network === "public",
+          source: a.source ?? (server?.addressMode === "reserved" ? "reserved" as const : undefined),
+        })),
     )
     .sort((a, b) => Number(a.public) - Number(b.public))
 }
