@@ -190,7 +190,7 @@ func (s *Service) ObserveNodes(ctx context.Context) NodeObservation {
 // Every current disk/CD dependency must positively name enabled shared storage
 // visible on the current cluster nodes, and definitions must stay unchanged.
 func (s *Service) observationSharedDisks(ctx context.Context, current string, cfg VMConfig, nodes []string) bool {
-	if refuseAttachedMedia(cfg) != nil {
+	if _, err := customerSlots(cfg); err != nil {
 		return false
 	}
 	var defs []StorageDef

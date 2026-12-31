@@ -220,10 +220,11 @@ func (s *Service) ProtectableDisks(ctx context.Context, vm *ClusterResource, cfg
 	if err := refuseMetalPort(vm.Pool, cfg.Str("tags")); err != nil {
 		return nil, false, err
 	}
-	if mediaStateOf(cfg) > 0 {
-		return nil, false, conflictf("Protection is not qualified for servers with ISO firmware state")
+	if _, err := customerSlots(cfg); err != nil {
+		return nil, false, err
 	}
-	if err := refuseAttachedMedia(cfg); err != nil {
+	// EFI and TPM state has to follow the server too, and only as the exact disks it was installed with.
+	if err := s.verifyInstalledState(ctx, vm.Node, vm.VMID, cfg); err != nil {
 		return nil, false, err
 	}
 	caps, err := s.C.DetectStorage(ctx)
@@ -250,7 +251,15 @@ func (s *Service) ProtectableDisks(ctx context.Context, vm *ClusterResource, cfg
 	storages = map[string]bool{}
 	var local int
 	// ParseDisks excludes CD media, so every disk it returns counts regardless of its name.
-	for _, d := range ParseDisks(cfg) {
+	disks := ParseDisks(cfg)
+	if len(disks) > 0 && mediaStateOf(cfg) > 0 {
+		for _, slot := range []string{"efidisk0", "tpmstate0"} {
+			if vol := diskVol(cfg.Str(slot)); vol != "" {
+				disks = append(disks, VMDisk{VolID: vol, Storage: slotStorage(vol)})
+			}
+		}
+	}
+	for _, d := range disks {
 		c, ok := caps[d.Storage]
 		switch {
 		case ok && c.Type == "zfspool":
@@ -267,6 +276,12 @@ func (s *Service) ProtectableDisks(ctx context.Context, vm *ClusterResource, cfg
 	}
 	if shared && local > 0 {
 		return nil, false, conflictf("This server has disks on both local ZFS and shared storage. Move them to one kind first")
+	}
+	// On local ZFS the replica's node is not chosen yet: pickProtectionTarget asks for it.
+	if shared {
+		if err := s.mediaMayFailOver(ctx, vm, cfg); err != nil {
+			return nil, false, err
+		}
 	}
 	return storages, shared, nil
 }
@@ -336,10 +351,10 @@ func (s *Service) ReserveMem(ctx context.Context, vms []ClusterResource) (map[st
 // PickProtectionTarget picks the replica node: PickNode over the nodes holding the VM's storages, minus its own. Memory
 // held for clusters (HeldMem) is no room: once their nodes run there, the failover would find none.
 func (s *Service) PickProtectionTarget(ctx context.Context, vm *ClusterResource, storages map[string]bool, diskBytes int64, headroomPct, overcommit float64) (string, error) {
-	return s.pickProtectionTarget(ctx, vm, storages, nil, diskBytes, headroomPct, overcommit)
+	return s.pickProtectionTarget(ctx, vm, nil, storages, nil, diskBytes, headroomPct, overcommit)
 }
 
-func (s *Service) pickProtectionTarget(ctx context.Context, vm *ClusterResource, storages, seedStores map[string]bool, diskBytes int64, headroomPct, overcommit float64) (string, error) {
+func (s *Service) pickProtectionTarget(ctx context.Context, vm *ClusterResource, cfg VMConfig, storages, seedStores map[string]bool, diskBytes int64, headroomPct, overcommit float64) (string, error) {
 	nodes, err := s.C.Nodes(ctx)
 	if err != nil {
 		return "", err
@@ -378,6 +393,13 @@ func (s *Service) pickProtectionTarget(ctx context.Context, vm *ClusterResource,
 			return "", err
 		}
 	}
+	for n := range allowed {
+		if err := s.mediaMayRunOn(ctx, vm, cfg, vm.Node, n); err != nil {
+			if delete(allowed, n); len(allowed) == 0 {
+				return "", err
+			}
+		}
+	}
 	target, err := PickNode(nodes, vms, SchedReq{
 		VCPUs: int(vm.MaxCPU), RAMMb: vm.MaxMem >> 20, OvercommitCPU: overcommit, AllowedNodes: allowed, ReserveMem: held,
 	})
@@ -400,8 +422,9 @@ func (s *Service) protectionTarget(ctx context.Context, vm *ClusterResource, cfg
 		for _, d := range ParseDisks(cfg) {
 			diskBytes += int64(d.SizeGiB) << 30
 		}
+		diskBytes += int64(mediaStateOf(cfg)) << 30
 	}
-	target, err := s.pickProtectionTarget(ctx, vm, storages, seedStores, diskBytes, headroomPct, overcommit)
+	target, err := s.pickProtectionTarget(ctx, vm, cfg, storages, seedStores, diskBytes, headroomPct, overcommit)
 	return target, shared, err
 }
 
@@ -723,8 +746,11 @@ func (s *Service) reconcileProtection(ctx context.Context, r ClusterResource) (p
 	if synced && !managed {
 		if s.Media != nil {
 			cfg, err := s.C.GetVMConfig(ctx, r.Node, r.VMID)
-			if err != nil || len(cfg) == 0 || refuseAttachedMedia(cfg) != nil {
-				return nil, false, conflictf("Could not verify a media-free VM before protection")
+			if err != nil || len(cfg) == 0 {
+				return nil, false, conflictf("Could not verify the server's installation media before protection")
+			}
+			if err := s.mediaMayFailOver(ctx, &r, cfg); err != nil {
+				return nil, false, err
 			}
 		}
 		if err := s.C.AddHAResource(ctx, r.VMID); err != nil {
@@ -897,7 +923,7 @@ func (s *Service) waitStopped(ctx context.Context, vm *ClusterResource) error {
 		select {
 		case <-wait.Done():
 			rctx := context.WithoutCancel(ctx)
-			if cfg, err := s.C.GetVMConfig(rctx, vm.Node, vm.VMID); err != nil || refuseAttachedMedia(cfg) != nil {
+			if cfg, err := s.C.GetVMConfig(rctx, vm.Node, vm.VMID); err != nil || s.mediaMayFailOver(rctx, vm, cfg) != nil {
 				return conflictf("Could not safely restart this protected server")
 			}
 			if up, err := s.C.StartVM(rctx, vm.Node, vm.VMID); err == nil {
@@ -965,11 +991,11 @@ func (s *Service) MigrateServer(ctx context.Context, vmid int, target string) er
 			if err := refuseMetalPort(r.Pool, cfg.Str("tags")); err != nil {
 				return err
 			}
-			if err := refuseAttachedMedia(cfg); err != nil {
+			if err := s.mediaMayRunOn(ctx, &r, cfg, target); err != nil {
 				return err
 			}
-			if mediaStateOf(cfg) > 0 {
-				return conflictf("Migration is not qualified for servers with ISO firmware state")
+			if err := s.verifyInstalledState(ctx, r.Node, vmid, cfg); err != nil {
+				return err
 			}
 			if IsBuildName(cfg.Str("name")) {
 				return conflictf("A server being built cannot be moved")

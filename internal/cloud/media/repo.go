@@ -121,6 +121,19 @@ func (r *Repo) Ensure(ctx context.Context) error {
 	return cloud.NewRepo(r.col.DB()).Ensure(ctx)
 }
 
+// AdmissionLock is held by the transaction that adds a row: all rows share one staging budget. The removal of a provider
+// takes it too (ProviderHeld), so no row appears for a provider that is being removed.
+const AdmissionLock = "pve-customer-media-staging"
+
+// ProviderHeld reports whether the provider still owns a row, project or catalog, in any state: its cleanup needs the
+// provider. Call it in the transaction that removes the provider.
+func (r *Repo) ProviderHeld(ctx context.Context, serviceID string) (bool, error) {
+	if err := r.col.DB().LockXact(ctx, AdmissionLock); err != nil {
+		return false, err
+	}
+	return r.col.Exists(ctx, pgdoc.M{"serviceId": serviceID})
+}
+
 func (r *Repo) List(ctx context.Context, filter pgdoc.M) ([]Row, error) {
 	rows := []Row{}
 	err := r.col.Find(ctx, filter, &rows)

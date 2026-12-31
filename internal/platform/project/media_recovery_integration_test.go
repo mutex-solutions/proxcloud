@@ -287,3 +287,38 @@ func TestMediaRecovery(t *testing.T) {
 		t.Fatalf("final storage charge recorded %d times: %v", n, err)
 	}
 }
+
+// The import read its provider before the lock that the provider's removal takes too.
+func TestMediaIsNotAdmittedForARemovedProvider(t *testing.T) {
+	ctx := t.Context()
+	db, jobs := serverJobDB(ctx, t, nil)
+	h := serverJobHandler(ctx, t, db, jobs, "http://127.0.0.1:1")
+	repo := media.NewRepo(db)
+	if err := repo.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.SetPVEMedia(repo, t.TempDir())
+	services := db.C("externalService")
+	if err := services.Upsert(ctx, "iso", pgdoc.M{"type": "CLOUD", "config": pgdoc.M{"provider": "proxmox", "media": pgdoc.M{"offered": true, "storage": "iso", "stagingGiB": 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	es, err := h.esSvc.Get(ctx, "iso")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admit := func(release string) error {
+		return h.reserveMedia(ctx, nil, es, &media.Row{ID: pgdoc.NewID(), ServiceID: "iso", Source: media.CatalogSource, CatalogReleaseID: release, State: media.Fetching}, h.mediaDir, 42)
+	}
+	if err := admit("one"); err != nil {
+		t.Fatalf("a provider that is there: %v", err)
+	}
+	if _, err := services.DeleteByID(ctx, "iso"); err != nil {
+		t.Fatal(err)
+	}
+	if err := admit("two"); err == nil {
+		t.Fatal("an ISO row for a removed provider")
+	}
+	if rows, err := repo.ListCatalog(ctx, "iso"); err != nil || len(rows) != 1 {
+		t.Fatalf("%d rows, %v", len(rows), err)
+	}
+}

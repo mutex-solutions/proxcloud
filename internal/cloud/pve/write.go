@@ -615,6 +615,7 @@ func (s *Service) readBackServer(ctx context.Context, node string, vmid int, req
 	}
 	now := nowUTC()
 	data := s.ReadServerData(ctx, r)
+	s.StampMedia(ctx, r, data)
 	if req.GPU != nil {
 		data["server"].(map[string]any)["gpu"] = req.GPU
 	}

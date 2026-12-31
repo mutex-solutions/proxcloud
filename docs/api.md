@@ -3053,7 +3053,8 @@ cannot include them. Sites without `ingressAddresses` still use the legacy `ingr
 to; an id that is no Proxmox provider is a `400`.
 
 `config.platformInstallationId` is set by managed-services runs: a create with it is a `400`, an update ignores it.
-`DELETE /api/v1/admin/service/{id}` of a Proxmox provider that another provider names is a `400`.
+`DELETE /api/v1/admin/service/{id}` of a Proxmox provider that another provider names is a `400`, and so is one that
+still has [ISO files](customer-iso.md#operator-site-catalog), the official catalog included.
 
 ### Managed Vault preparation
 

@@ -61,7 +61,9 @@ spec:
         # The image runs as uid 10001 (see deploy/Dockerfile).
         runAsNonRoot: true
         runAsUser: 10001
-        {{- if $native.enabled }}
+        {{- /* Only for the group that reads vault-native-tls. A volume driver applies it to every PVC of the pod, and ISO
+        staging refuses a directory or file whose private mode was changed: with that PVC the key's own mode does it. */}}
+        {{- if and $native.enabled (not $isoClaim) }}
         fsGroup: 10001
         {{- end }}
       {{- if $continuityPath }}
@@ -373,7 +375,7 @@ spec:
           secret:
             secretName: {{ $native.existingSecret | quote }}
             optional: false
-            defaultMode: 0440
+            defaultMode: {{ ternary "0444" "0440" (ne $isoClaim "") }}
             items:
               - {key: tls.crt, path: tls.crt}
               - {key: tls.key, path: tls.key}

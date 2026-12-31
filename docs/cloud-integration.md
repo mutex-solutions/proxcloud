@@ -1976,7 +1976,9 @@ Actions on a server: `GET_PROTECTION`, `ENABLE_PROTECTION`, `DISABLE_PROTECTION`
 - **Availability.** The cluster needs quorum and three nodes, or two with a QDevice. Every disk must be on `zfspool`
   storage, or every disk on shared storage (RBD, NFS, shared LVM), not a mix. The VM must have no passthrough device, and
   another node must have room for its memory, and for its disks on ZFS. Memory held for Kubernetes clusters and for the
-  platform's node groups is not room (`HeldMem`).
+  platform's node groups is not room (`HeldMem`). An attached customer ISO must be on a shared store that every node HA can
+  use is qualified to open, and EFI and TPM disks of an ISO server count as disks (`media_move.go`,
+  [rules](customer-iso.md#moves-and-protection-with-an-iso-attached)).
 - **Shared storage.** No job, no replica, `mode: shared` on the state, so it takes `Sys.Console` and not `VM.Replicate`. HA is
   added at enable and the state is `active` from there. Measured on RBD: back up on another node about 2.5 minutes after a
   hard power-off. A failover loses what the guest had not flushed, as a power cut does. Not billed: `server_protection` rates a

@@ -46,8 +46,9 @@ func mediaServerData(server map[string]any, r ClusterResource) {
 		return map[string]any{"available": false, "reason": reason}
 	}
 	eject := capability(!attached, "Eject the installation media first")
+	image := eject
 	if installed && MediaStateGiB(mediaHardwareOf(r.Tags).Profile) > 0 {
-		eject = capability(false, "This operation is not qualified for servers with firmware state")
+		image = capability(false, "An ISO server with firmware state cannot be made into a template")
 	}
 	rebuild := capability(!attached, "Eject the installation media first")
 	if installed {
@@ -57,7 +58,7 @@ func mediaServerData(server map[string]any, r ClusterResource) {
 		"ejectMedia":    capability(attached && r.Status == "stopped" && r.Lock == "", "Stop the server with installation media attached"),
 		"resetPassword": capability(!installed || HasTag(r.Tags, mediaAgentTag), "Install and enable the guest agent or use the console"),
 		"rebuild":       rebuild,
-		"protect":       eject, "migrate": eject, "createImage": eject,
+		"protect":       eject, "migrate": eject, "createImage": image, // StampMedia: also with an ISO on shared storage
 	}
 }
 
@@ -283,10 +284,16 @@ func (s *Service) reconcileMedia(ctx context.Context, project string, vm *Cluste
 		if err != nil {
 			return err
 		}
-		if protected && change.Action != "recover" {
-			return conflictf("Remove server protection before using installation media")
+		if protected {
+			nodes, err := s.haNodes(ctx, vm)
+			if err == nil {
+				err = s.mediaOpensOn(ctx, project, cfg, refs, nodes)
+			}
+			if err != nil && change.Action != "recover" {
+				return conflictf("Remove server protection before using installation media, or use an ISO on shared storage that every host this server can run on is online and qualified to open")
+			}
+			eject = err != nil
 		}
-		eject = protected
 	}
 	if !eject && len(refs) > 0 {
 		if s.MediaOpen == nil || !s.MediaOpen(ctx) || s.MediaStore == "" || s.C.MediaStoreProblem(ctx, s.MediaStore) != "" {
@@ -297,19 +304,7 @@ func (s *Service) reconcileMedia(ctx context.Context, project string, vm *Cluste
 			if n.Node != vm.Node || n.Problem != "" {
 				return false
 			}
-			hardware := mediaHardwareOf(tags)
-			if MediaServerID(tags) == "" {
-				// Rescue never changes the existing VM's firmware. It cannot
-				// bypass the S4 check just because it came from a template.
-				hardware.Compatible = disk == "sata0"
-				if cfg.Str("bios") == "ovmf" {
-					hardware.Profile = MediaUEFI
-				}
-				if cfg.Str("tpmstate0") != "" {
-					hardware.Profile = MediaWindows
-				}
-			}
-			return s.supportsMedia(n, hardware)
+			return s.supportsMedia(n, mediaBootHardware(cfg))
 		}) {
 			if change.Action != "recover" {
 				return conflictf("This node is not qualified for ISO boot; eject the media first")

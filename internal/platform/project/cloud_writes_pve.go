@@ -2145,6 +2145,7 @@ func (h *Handler) pveRefreshServerRow(ctx context.Context, ps *pve.Service, proj
 	}
 	stored := cr.Data
 	cr.Data = ps.ReadServerData(ctx, *vm)
+	ps.StampMedia(ctx, *vm, cr.Data)
 	pve.KeepRowIdentity(stored, cr.Data)
 	cloud.CopyServerAddons(stored, cr.Data)
 	ps.StampProtection(ctx, *vm, cr.Data)

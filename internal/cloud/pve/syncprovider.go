@@ -279,6 +279,7 @@ func (p *ServerSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, e
 				data["server"].(map[string]any)["snapshots"] = snaps
 			}
 		}
+		p.svc.StampMedia(ctx, r, data)
 		data[vmUUIDKey] = vmConfigUUID(cfg)
 		if _, tagged := data[dataIdentity]; !tagged && cfg != nil {
 			if id := metaIdentity(cfg); id != "" {

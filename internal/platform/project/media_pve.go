@@ -216,8 +216,11 @@ func (h *Handler) reserveMedia(ctx context.Context, p *Project, es *externalserv
 	return db.WithTx(ctx, func(ctx context.Context) error {
 		// All project/provider ISO reservations conservatively share one disk
 		// budget, even on clusters where different pods have separate volumes.
-		if err := db.LockXact(ctx, "pve-customer-media-staging"); err != nil {
+		if err := db.LockXact(ctx, media.AdmissionLock); err != nil {
 			return err
+		}
+		if !h.mediaProviderCurrent(ctx, es) { // also: removed since the request began
+			return mediaUnavailable()
 		}
 		settings := es.PVEMediaSettings()
 		if p != nil {

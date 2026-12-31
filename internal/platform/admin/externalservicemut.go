@@ -740,8 +740,8 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 }
 
 // externalServiceDelete runs the three in-use guards (exact 400 strings, in order: projects →
-// users → cloud resources), then looks up by id (404 if absent) and deletes. The deletion is pure
-// datastore (delete has NO live cloud teardown) → faithful. Returns a 200 with an empty body on
+// users → cloud resources), then looks up by id (404 if absent), refuses while ISO files are left, and deletes. The
+// deletion is pure datastore (delete has NO live cloud teardown) → faithful. Returns a 200 with an empty body on
 // success.
 func (h *Handler) externalServiceDelete(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, externalServiceManagePerm) {
@@ -797,6 +797,14 @@ func (h *Handler) externalServiceDelete(w http.ResponseWriter, r *http.Request) 
 		}
 		if existing == nil {
 			return serviceNotFoundErr(id)
+		}
+		// In use if an ISO row is left, also a catalog import that no project owns: only this provider can settle and remove its copy.
+		if h.mediaCatalog != nil {
+			if held, err := h.mediaCatalog.ProviderHeld(ctx, id); err != nil {
+				return err
+			} else if held {
+				return httpx.BadRequest("External service is in use for some ISO files. Settle unfinished copies and remove the files, the official ISO catalog included, first")
+			}
 		}
 		stored, _ := existing["config"].(map[string]any)
 		if herr := vaultProviderEditErr(nil, stored); herr != nil {
