@@ -2,12 +2,14 @@ package platformlife
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"strings"
 	"testing"
@@ -270,5 +272,37 @@ func TestVaultNativeEnrollment(t *testing.T) {
 				t.Fatal("same Secret re-enrolled drift")
 			}
 		})
+	}
+}
+
+// The signing CA is made by the operator. The plain openssl req -x509 states no
+// key usage, which limits nothing; one that states another use may not sign.
+func TestVaultNativeOperatorCA(t *testing.T) {
+	in, sec, _, _ := nativeSite(t)
+	s, w := RollClients(t.Context(), in, sec)
+	n := in.Spec.Vault.Native
+	public, err := w.GetSecretData(t.Context(), FeatureVault, n.PublicCertificateSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust, err := s.GetSecretData(t.Context(), ClusterName, n.EdgeClientTrustSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair, err := tls.X509KeyPair(trust["edge-client-ca.crt"], trust["edge-client-ca.key"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for usage, ok := range map[x509.KeyUsage]bool{0: true, x509.KeyUsageCertSign: true, x509.KeyUsageCRLSign: false} {
+		ca := *pair.Leaf
+		ca.KeyUsage, ca.ExtraExtensions = usage, nil
+		der, err := x509.CreateCertificate(rand.Reader, &ca, &ca, pair.Leaf.PublicKey, pair.PrivateKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		trust["edge-client-ca.crt"] = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+		if _, pin, err := nativeBundle(in, public, trust, time.Now()); (err == nil && pin != "") != ok {
+			t.Error("key usage", usage, err)
+		}
 	}
 }

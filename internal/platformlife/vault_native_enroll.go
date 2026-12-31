@@ -25,7 +25,8 @@ func nativeBundle(in *Installation, public, trust map[string][]byte, now time.Ti
 	portal, ok := certificatesPEM(string(trust["portal-ca.crt"]))
 	ca := vaultKeyPair{Cert: trust["edge-client-ca.crt"], Key: trust["edge-client-ca.key"]}
 	signer, err := tls.X509KeyPair(ca.Cert, ca.Key)
-	if refused != "" || !ok || err != nil || len(signer.Certificate) != 1 || !signer.Leaf.IsCA || signer.Leaf.KeyUsage&x509.KeyUsageCertSign == 0 {
+	if refused != "" || !ok || err != nil || len(signer.Certificate) != 1 || !signer.Leaf.IsCA ||
+		signer.Leaf.KeyUsage != 0 && signer.Leaf.KeyUsage&x509.KeyUsageCertSign == 0 { // absent, as openssl leaves it, is no limit
 		return nil, "", ErrVaultPreserved
 	}
 	for rest := []byte(portal); len(rest) > 0; {

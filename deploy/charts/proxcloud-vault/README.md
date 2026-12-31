@@ -140,7 +140,8 @@ when the config changes.
 3. In the **seed** cluster's `pc-platform` namespace, provision
    `edgeClientTrustSecret` with the dedicated signing CA pair
    `edge-client-ca.crt` and `edge-client-ca.key`, and `portal-ca.crt` for the
-   separate portal server CA. Restrict access to the signing key. Give the
+   separate portal server CA ([commands](../../../docs/managed-vault.md#make-the-edge-identity)).
+   Restrict access to the signing key. Give the
    [portal listener](../proxcloud/README.md#optional-private-listener-for-enrolled-vault-edges)
    only the client CA certificate, not its key. The portal issues a client
    leaf valid for up to two years, no later than the signing CA's expiry.
