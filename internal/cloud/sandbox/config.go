@@ -183,8 +183,8 @@ type Config struct {
 	// Domain is the E2B_DOMAIN of this provider: sandboxes are reached at
 	// <port>-<sandboxID>.<Domain> through sandbox-proxy.
 	Domain string
-	// RegistryPrune turns on deleting unreferenced images from the template registry:
-	// "" or "off", "dry-run" (log only), "on". RegistryGC holds the registry account it uses
+	// RegistryPrune looks for unreferenced images in the template registry: "" or "off",
+	// "dry-run" (log only), "on" (held: deletes nothing). RegistryGC holds the registry account it uses
 	// (secret.registryGcUser / registryGcPassword: artifact list/read/delete only).
 	RegistryPrune string
 	RegistryGC    RegistryCredential

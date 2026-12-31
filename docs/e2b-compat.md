@@ -114,6 +114,13 @@ served, answers 404 with E2B's error body (or 400 for a refused field).
 
 ### Templates
 
+The table describes a site from the installer. On a managed platform (the platform cluster runs the builds) these limits apply:
+
+- A build takes `RUN`, `ENV`, `WORKDIR` and `USER` steps. `COPY` and file uploads are refused, and with them a `from_dockerfile` that copies files.
+- The base is the SDK's default (`e2bdev/base:latest`, or no `fromImage`), a built-in template pinned by digest, or a ready template of the project (`fromTemplate`). Any other `fromImage` and every `fromImageRegistry` is refused.
+- No build bucket is needed.
+- One build or import runs at a time in the whole installation, not two per project. The next one gets 429 until it ends.
+
 | Endpoint | Status | Notes |
 |---|---|---|
 | `GET /templates`, `GET /templates/{id}`, `GET /templates/aliases/{alias}` | yes | The project's own templates (`public: false`), then the location's built-in ones (`public: true`) |
@@ -176,6 +183,8 @@ dashboard APIs. They answer 404 with E2B's error body.
    worker; there is no ambient/default AWS credential fallback. The existing `registry`
    type with username `AWS` and an already obtained ECR password also works.
    Successful/tagged build history is retained; moving a tag is not artifact deletion.
+   On a managed platform `COPY`, other base images and registry credentials (ECR too) are
+   refused; see the limits under [Templates](#templates).
 
 6. **Desktop and GPU templates** are not part of the console's default catalog. Desktop needs its own startup commands
    and the GPU template needs a sandbox GPU group.
@@ -345,8 +354,9 @@ Unknown-template errors list a bounded ready-only current-project catalog and li
 the configured customer console's `/docs/api/e2b` page, never an untrusted Host header.
 
 **Safety scope:** BUILD and IMPORT retain distinct one-shot durable operation proofs.
-An ambiguous apply/cancellation, timeout or missing pod retains UNKNOWN and cannot be
-cleared by cleanup. Both physical registry manifest-delete paths remain unconditional
+An ambiguous apply/cancellation, timeout or missing pod retains UNKNOWN, and its image
+pins cannot be cleared by cleanup. The template can be deleted once no worker of the
+attempt can be left, at most about 31 minutes after its start. Both physical registry manifest-delete paths remain unconditional
 HOLD until all writer/adoption coverage is proven. Snapshot producers and other existing
 writers are not claimed as universally integrated by import support. See the
 [C4 API contract](architecture/c4/sandbox-api-port.md) for the inherited provider-wide

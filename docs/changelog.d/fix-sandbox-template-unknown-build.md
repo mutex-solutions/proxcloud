@@ -1,0 +1,5 @@
+### Fixed
+
+- **Sandboxes: a lost build or import no longer blocks its template and its project for ever.** When the worker of a template build or import disappeared, or ended without a usable result, the template could never be deleted, and the deletion of the project stopped. Both now work once no worker of that attempt can be left, about 31 minutes after its start at the latest. The image stays held in the registry. On an installer-built site such a build also gives its place back to the next one.
+- **Sandboxes: "Prune unused template images: On" no longer blocks the deletion of projects.** No image is deleted from the template registry yet, and with this value, the default of the installer, the deletion of every project with sandboxes was tried again for ever. The project is now deleted and its images stay in the registry. The installer sets `off`, and the console offers "Off" and "Dry run". A site that has `on` needs no change.
+- The E2B compatibility page lists the limits of template builds on a managed platform.

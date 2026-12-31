@@ -47,8 +47,9 @@ Named snapshot capture/export and ordinary sandbox CREATE—including a pinned C
 
 See [saved-runtime admission and C4 safety guide](saved-runtime-admission.md) for exact ordering, truthful capability fields, compatibility limits, test transitions and the still-unimplemented source-lineage/old-Apply exclusion prerequisites. Dormant SnapshotProof correlations do not enable a restore or authorize registry GC.
 
-**Registry deletion is also held.** `registryPrune: on` returns an operator HOLD before either scheduled prune or
-project-teardown physical DELETE. `dry-run` may report candidates, but counts are previews, not reclaimed storage.
+**Registry deletion is also held.** Neither the scheduled prune nor the deletion of a project deletes an image.
+`registryPrune: on` does the same as `off` and writes a warning to the log; it never stops the deletion of a project.
+`dry-run` may report candidates, but counts are previews, not reclaimed storage.
 Deleting a template/alias record or moving a tag is not evidence that blobs/manifests were deleted. Historical
 sections describing automatic physical prune must not be used as a current cleanup runbook.
 
@@ -1750,7 +1751,8 @@ Crane in the base and push containers trusts the registry's CA (`ConfigMap regis
 
 **Current behavior:** physical registry deletion is disabled by a code-level HOLD, not an operator flag.
 `sandboxRegistryPrune` is registered hourly at :17, but `registryPrune: on` refuses real deletion before HTTP DELETE.
-The same HOLD applies to project teardown; teardown can remain incomplete rather than falsely report cleaned images.
+The same HOLD applies when a project is deleted: the project goes, its images stay in the registry, and the log says so.
+The installer sets `off`, and the console offers `off` and `dry-run`. A site that still has `on` needs no change.
 Do not bypass that boundary with a registry UI or manual wildcard cleanup while live references may exist.
 
 `registryPrune: dry-run` can inspect the OCI catalog and report preview candidates. It considers only known-project
@@ -1768,7 +1770,7 @@ Stage 55 (registry) creates the build bucket and its user next to the registry's
 policy, the registry CA and both Roles, and records the bucket (endpoint, address, port) and the CA for stage 60. Stage
 60 gives the Proxmox provider `buildStorage` and, when it first registers the sandbox provider, `buildStorage`,
 `registryCa`, `registryPrune` and the `gc` and bucket keys. An existing sandbox provider keeps its settings: set
-"Custom template builds", "Prune unused template images", the gc account and the registry CA in the console.
+"Custom template builds", "Unused template images", the gc account and the registry CA in the console.
 
 ### 7.6 Measured on the lab (2026-11-08)
 

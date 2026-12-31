@@ -21,7 +21,7 @@ package externalservice
 //	      "envd":      true,                           // run E2B's envd (E2B-compatible API)
 //	      "domain":    "sbx.example.org",              // E2B_DOMAIN served by sandbox-proxy
 //	      "templateRegistry": "registry.example.org/t",  // custom templates + snapshots (t/<project>/<template>)
-//	      "registryPrune":    "on",                      // "dry-run" logs, "" off (secret.registryGcUser/Password)
+//	      "registryPrune":    "dry-run",                 // logs only; "" off; "on" is held and deletes nothing (secret.registryGcUser/Password)
 //	      "buildStorage": {"endpoint": "http://s3.internal:9000", "bucket": "pc-sandbox-builds", "region": "us-east-1",
 //	                       "podEndpoint": ""},           // contexts of template builds (secret.buildStorageAccessKey/SecretKey)
 //	      "functions": {"enabled": false, "minInstances": 0, "maxMinInstances": 0, "idleSeconds": 300,
