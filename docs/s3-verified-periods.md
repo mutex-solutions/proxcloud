@@ -65,6 +65,24 @@ s3-meter capture-owners -provider SITE -month 2027-01 -out /private/owners/2027-
 
 The database clock determines which snapshot is possible. Before the month, `capture-owners` records each attached project's effective payer (direct profile first, otherwise the organization's) and funding revisions. During the month it refuses. After the month it can produce only a closing snapshot, never replace missing opening evidence. Keep the same native billing configuration, run the version that records funding moves on **every** writer throughout the interval, and retain bucket creation and deletion history. If retention or move tracking lapses, do not sign.
 
+### The invoice waits
+
+From the authorization on, the payer's invoice **of that month** is not issued until its period is posted (section 3) or you record that nothing is charged for it. The daily issuer and every other issuer call check it, log `invoice not issued: its S3 period is neither posted nor recorded as no charge` with the billing profile, month and provider, and try again on the next run. Nothing else waits: not the payer's other months, not other payers. An issued invoice is never opened again and a charge is never moved to another month. Setting the status of that open bill to `SENT` or `PAID` by hand (`PUT /api/v1/admin/bill/{id}`) is refused with `409` for the same reason, and so is a change of its billing profile, or a move of another bill of that month to this payer. Once the period is posted, its bill can be issued but not moved to another billing profile. Other edits of the bill are not refused.
+
+```sh
+s3-meter settlements -provider SITE
+```
+
+It lists every authorized payer and month with the sealed evidence, whether the payer has usage in it, the approval, the reason for no charge or the bill, and `holdsInvoice`.
+
+When nothing is to be charged, because the sealed month has no usage of this payer, the evidence never came, or you waive it, record it with the reason:
+
+```sh
+s3-meter no-charge -provider SITE -month 2027-01 -payer PROFILE -reason "gateway logs of 12 January lost"
+```
+
+The next issuer run sends the invoice without an S3 charge. The record is final: the period can no longer be posted, and a posted period cannot be recorded as no charge. It works on stored records only, so also after the provider is gone.
+
 ## 2. Seal a complete month with independent evidence
 
 After the UTC month ends and every trusted source has drained, obtain independent evidence covering **every eligible event ID**, not just selected customers or a sample. One independent authority must verify request classification, the successful GET `%B` counter and actual GET body bytes delivered (including partial ranges); another must verify the bucket generation, project and billing profile **at the event time**. Both attest to the same complete provider-month. They must control separate signing keys; pin their raw Ed25519 public keys (hex) in `S3_METER_COUNTER_PUBLIC_KEY` and `S3_METER_OWNERSHIP_PUBLIC_KEY` outside the input. `seal` reads both from its environment: set them on the API (`api.extraEnv` of the chart, or `environment` of the service `api` in a Compose override), or pass them with `-e` to `docker run`. Never accept a key in the upload or give either signing key to the collector. Archive the source records and signed envelope independently.
@@ -185,6 +203,16 @@ The seal refuses an open month, more than 50,000 eligible events, envelopes over
 s3-meter post -provider SITE -month 2027-01 -payer PROFILE -plan PLAN -seal EXACT_EVIDENCE_SHA256
 ```
 
-Post after month-end **before the normal issuer finalizes that month**. The command verifies the sealed ledger snapshot again. It checks active billing, the current payer and enabled projects against the historical attestations, the authorized tariff against the current rule, and the exact UTC month of the payer's single open bill. It requires invoice currency to equal the site's base currency. Missing, ambiguous, closed, paid or wrong-month bills are refused. No bill is opened or issued; it never moves a late charge to the following month. Existing bill-wide adjustments are recomputed. The bill line and payer receipt commit in the same primary transaction under the normal billing-profile lock. An identical retry returns the original bill ID; a different plan cannot charge that payer-month again.
+Post after month-end; the [invoice waits](#the-invoice-waits) for it. The command verifies the sealed ledger snapshot again. It checks active billing, the current payer and enabled projects against the historical attestations, the authorized tariff against the current rule, and the exact UTC month of the payer's single open bill. It requires invoice currency to equal the site's base currency. Missing, ambiguous, closed, paid or wrong-month bills are refused. No bill is opened or issued; it never moves a late charge to the following month. Existing bill-wide adjustments are recomputed. The bill line and payer receipt commit in the same primary transaction under the normal billing-profile lock. An identical retry returns the original bill ID; a different plan cannot charge that payer-month again.
 
-Sealing and posting briefly take a **table-wide shared lock** on the gateway ledger, blocking concurrent replay commits across providers while the month is checked. Schedule accordingly. If late events arrive before the first posting, reconciliation is required; after posting, retain the original bill and use the established manual correction process. The command does not amend an issued bill, cancel prior items or send payments. Back up tariff authorizations, seals and receipts together with usage and bills. Synthetic unit tests cover these gates and pricing calculations; no live gateway producer, end-to-end SQL posting or invoice delivery is certified here.
+### Approve and let the portal post
+
+Instead of `post` you can approve the exact sealed evidence for a payer on the authorized plan, and let the portal's scheduler post it:
+
+```sh
+s3-meter approve -provider SITE -month 2027-01 -payer PROFILE -plan PLAN -seal EXACT_EVIDENCE_SHA256
+```
+
+This is off by default. Turn it on with `PROXCLOUD_S3_PERIOD_POSTING_ENABLED=true` in the API's environment (`api.extraEnv` of the chart); it needs native billing and the scheduler. Every hour at :10 the job `s3PeriodPosting` posts the approved periods with the same checks and the same receipt as `post`, so a period is charged once. It never signs, seals or approves, and a period that is only sealed is not touched. A period it cannot post, for example because an event arrived after the seal, is logged as `approved S3 periods not posted` with the cause and tried again; its invoice keeps waiting. Settle it with `post` once the cause is gone, or with `no-charge`.
+
+Sealing and posting briefly take a **table-wide shared lock** on the gateway ledger, blocking concurrent replay commits across providers while the month is checked. Schedule accordingly. If late events arrive before the first posting, reconciliation is required; after posting, retain the original bill and use the established manual correction process. The command does not amend an issued bill, cancel prior items or send payments. Back up tariff authorizations, seals and receipts together with usage and bills. Tests with synthetic evidence cover these gates, the pricing, the posting and the held invoice on PostgreSQL; no live gateway producer is certified here.

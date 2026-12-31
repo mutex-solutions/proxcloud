@@ -307,8 +307,13 @@ func (s *AddFundsService) AddFunds(ctx context.Context, profile *billing.Billing
 		ExchangeRate:     &rate,
 		Metadata:         orderCreditMetadata(amount, credit),
 	}
-	txn, err = s.billing.SaveAccountCreditTransaction(ctx, txn)
-	if err != nil {
+	if err := s.billing.WithBaseCurrency(ctx, func(ctx context.Context, base string) (err error) {
+		if base != baseCcy {
+			return billing.ErrBaseCurrencyChanged
+		}
+		txn, err = s.billing.SaveAccountCreditTransaction(ctx, txn)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 

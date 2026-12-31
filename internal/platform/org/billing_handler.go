@@ -1114,7 +1114,23 @@ func (h *BillingHandler) createOrder(w http.ResponseWriter, r *http.Request) {
 		BillingProfileID: bp.ID, NetAmount: &totalNet, TaxAmount: &totalTax,
 		Items: req.Items, Status: order.OrderStatusCreated,
 	}
-	created, err := h.orders.Create(r.Context(), o)
+	if err := h.orders.Ensure(r.Context()); err != nil {
+		fail(w, err)
+		return
+	}
+	var created *order.Order
+	err = h.billing.WithBaseCurrency(r.Context(), func(ctx context.Context, _ string) error {
+		// The tax above is rounded to the profile's currency, which a change of the base currency moves.
+		cur, err := h.billing.FindByIDReadOnly(ctx, bp.ID)
+		if err != nil {
+			return err
+		}
+		if cur == nil || cur.Currency != bp.Currency {
+			return billing.ErrBaseCurrencyChanged
+		}
+		created, err = h.orders.Create(ctx, o)
+		return err
+	})
 	if err != nil {
 		fail(w, err)
 		return

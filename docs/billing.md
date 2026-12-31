@@ -948,7 +948,11 @@ run that finds it free; it used to stay `OPEN` for good. The running month's bil
 Per bill:
 
 1. Held back, and tried again by the next run, while durable charge work for its cycle is pending,
-   running or dead (`docs/durable-jobs.md`). Nothing else holds a bill.
+   running or dead (`docs/durable-jobs.md`), and while a verified S3 period that was authorized for this payer
+   and month is neither posted nor recorded as no charge (`billingjob.WithS3Hold`,
+   [s3-verified-periods.md](s3-verified-periods.md#the-invoice-waits)). Nothing else holds a bill. An operator who
+   sets the status or changes the customer by hand (`PUT /admin/bill/{id}`) gets a `409` while the S3 period
+   holds it, and a bill with a posted S3 period stays with its customer for good.
 2. **Delete-if-zero** — a bill with zero total and no positive item is deleted.
 3. Skip `SKIP` profiles.
 4. `ScaleUpItems` — re-round every item net from scale 16 to scale 2 — then `ClampAdjustments`.
@@ -1809,6 +1813,7 @@ separate HTTP dispatch and owns its billing-only jobs.
 | `hourlyCharge` | `0 0 * * * *` | accrue `hour`-cadence rules |
 | `monthlyCharge` | `0 0 * * * *` | accrue `month`-cadence rules |
 | `monthlyBill` | `0 30 0 * * *` | finalize every OPEN bill whose cycle has ended → SENT/PAID, after the passes closing the month |
+| `s3PeriodPosting` | `0 10 * * * *` | only with `PROXCLOUD_S3_PERIOD_POSTING_ENABLED=true`: post the S3 periods an operator approved |
 | `monthlyCollect` | `0 0 7 1,5,9,13,16 * *` | collect SENT bills via card |
 | `autoSuspensionJob` | `0 */30 * * * *` | dunning + auto-suspend |
 | `paymentGatewayTransactionScanning` | `0 */20 * * * *` | re-drive stuck PENDING transactions |
@@ -1848,7 +1853,12 @@ runs each tick.
   `Repo.currentConfig`. The base currency is the exception: it stays the first configuration's, because stored prices,
   credits and bills are in it and nothing converts them.
 - **`billingConfiguration.baseCurrency`** — the product/base currency all bills
-  accrue in.
+  accrue in. Once an active customer, a bill, a payment, a credit, a savings contract or an order exists, a create,
+  update or delete of a configuration (`/api/v1/admin/billing/configuration`) that would change or remove the
+  currency in effect answers `409` and stores nothing (`admin.Repo.changeBillingConfig`). Before that it is free, and
+  the profiles that are still `NEW` move to the new currency. Prices do not count and are not converted. A credit,
+  deposit, card payment or order made at the same moment is checked against the change (`billing.Repo.WithBaseCurrency`): one
+  of the two answers `409`.
 - **`billingConfiguration.settings.timeUnitLimits`** — the units of each cadence in a month: the
   charge's cap and the price display's multiplier (else the 30-day-month defaults; see *Time units
   and their divisors*). The operator's create and update (`POST` / `PUT

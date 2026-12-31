@@ -54,7 +54,15 @@ func Open(ctx context.Context, db *pgdoc.DB, serviceID string) (*Ledger, error) 
 	if err := cloud.NewRepo(db).Ensure(ctx); err != nil {
 		return nil, err
 	}
-	if err := db.WithTx(ctx, func(ctx context.Context) error {
+	if err := Install(ctx, db); err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+
+// Install creates the tables. The records of a provider that is gone still need them.
+func Install(ctx context.Context, db *pgdoc.DB) error {
+	return db.WithTx(ctx, func(ctx context.Context) error {
 		if err := db.LockXact(ctx, "s3-usage-schema"); err != nil {
 			return err
 		}
@@ -93,11 +101,12 @@ func Open(ctx context.Context, db *pgdoc.DB, serviceID string) (*Ledger, error) 
 			return err
 		}
 		_, err = tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS s3_period_tariff(service_id text NOT NULL,month text NOT NULL,payer text NOT NULL,plan text NOT NULL,rule_digest text NOT NULL,currency text NOT NULL,authorized_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(service_id,month,payer))`)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `ALTER TABLE s3_period_tariff ADD COLUMN IF NOT EXISTS approved_evidence text, ADD COLUMN IF NOT EXISTS no_charge_reason text`)
 		return err
-	}); err != nil {
-		return nil, err
-	}
-	return l, nil
+	})
 }
 
 // Replay commits each eligible event separately; rerun the same export after

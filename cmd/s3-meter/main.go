@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -66,8 +67,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		_, err = fmt.Fprintln(out, next)
 		return err
 	}
-	const usage = "usage: s3-meter publish -topic NAME -archive DIR -spool DIR [-offset] | replay -provider ID < gateway.ndjson | collect -provider ID -source NAME -spool DIR | report -provider ID -month YYYY-MM | reconcile -provider ID -month YYYY-MM -requests-a N -requests-b N -gateway-response-bytes N | capture-owners -provider ID -month YYYY-MM -out NEW_FILE | export-counters -provider ID -month YYYY-MM -source NAME -requests FILE -deliveries FILE -out NEW_FILE | export-owners -provider ID -month YYYY-MM -counters FILE -before FILE -after FILE -out NEW_FILE | draft -provider ID -month YYYY-MM -counters FILE -owners FILE -out NEW_FILE | check-draft -provider ID -month YYYY-MM < draft.json | authorize -provider ID -month YYYY-MM -payer ID -plan ID | seal -provider ID < signed-envelope.json | post -provider ID -month YYYY-MM -seal SHA256 -payer ID -plan ID"
-	if len(args) == 0 || (args[0] != "replay" && args[0] != "report" && args[0] != "collect" && args[0] != "reconcile" && args[0] != "seal" && args[0] != "post" && args[0] != "authorize" && args[0] != "check-draft") {
+	const usage = "usage: s3-meter publish -topic NAME -archive DIR -spool DIR [-offset] | replay -provider ID < gateway.ndjson | collect -provider ID -source NAME -spool DIR | report -provider ID -month YYYY-MM | reconcile -provider ID -month YYYY-MM -requests-a N -requests-b N -gateway-response-bytes N | capture-owners -provider ID -month YYYY-MM -out NEW_FILE | export-counters -provider ID -month YYYY-MM -source NAME -requests FILE -deliveries FILE -out NEW_FILE | export-owners -provider ID -month YYYY-MM -counters FILE -before FILE -after FILE -out NEW_FILE | draft -provider ID -month YYYY-MM -counters FILE -owners FILE -out NEW_FILE | check-draft -provider ID -month YYYY-MM < draft.json | authorize -provider ID -month YYYY-MM -payer ID -plan ID | seal -provider ID < signed-envelope.json | post -provider ID -month YYYY-MM -seal SHA256 -payer ID -plan ID | approve -provider ID -month YYYY-MM -seal SHA256 -payer ID -plan ID | no-charge -provider ID -month YYYY-MM -payer ID -reason TEXT | settlements -provider ID"
+	if len(args) == 0 || (args[0] != "replay" && args[0] != "report" && args[0] != "collect" && args[0] != "reconcile" && args[0] != "seal" && args[0] != "post" && args[0] != "authorize" && args[0] != "check-draft" && args[0] != "approve" && args[0] != "no-charge" && args[0] != "settlements") {
 		return errors.New(usage)
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
@@ -85,15 +86,19 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		flags.Int64Var(&expected.RequestsB, "requests-b", -1, "independent class B count")
 		flags.Int64Var(&expected.GatewayResponseBytes, "gateway-response-bytes", -1, "independent successful GET HAProxy %B sum, not payload bytes")
 	}
-	var digest, payer, plan string
-	if args[0] == "post" {
+	var digest, payer, plan, reason string
+	if args[0] == "post" || args[0] == "approve" {
 		flags.StringVar(&digest, "seal", "", "exact confirmed month evidence digest")
 	}
-	if args[0] == "post" || args[0] == "authorize" {
+	if args[0] == "no-charge" {
+		flags.StringVar(&payer, "payer", "", "billing profile")
+		flags.StringVar(&reason, "reason", "", "why nothing is charged for the month")
+	}
+	if args[0] == "post" || args[0] == "authorize" || args[0] == "approve" {
 		flags.StringVar(&payer, "payer", "", "billing profile")
 		flags.StringVar(&plan, "plan", "", "explicit assigned S3 plan")
 	}
-	if args[0] == "report" || args[0] == "reconcile" || args[0] == "post" || args[0] == "authorize" || args[0] == "check-draft" {
+	if args[0] == "report" || args[0] == "reconcile" || args[0] == "post" || args[0] == "authorize" || args[0] == "check-draft" || args[0] == "approve" || args[0] == "no-charge" {
 		month = flags.String("month", "", "UTC usage month in YYYY-MM")
 	}
 	if err := flags.Parse(args[1:]); err != nil || *provider == "" || flags.NArg() != 0 || (args[0] == "collect" && (spool == "" || source == "")) {
@@ -109,6 +114,12 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	if args[0] == "reconcile" && (expected.RequestsA < 0 || expected.RequestsB < 0 || expected.GatewayResponseBytes < 0) {
 		return errors.New("all three independent nonnegative counters are required")
 	}
+	if args[0] == "approve" && (digest == "" || payer == "" || plan == "") {
+		return errors.New("approve requires a confirmed seal, payer and plan")
+	}
+	if args[0] == "no-charge" && (payer == "" || strings.TrimSpace(reason) == "") {
+		return errors.New("no-charge requires a payer and a reason")
+	}
 	if args[0] == "post" && (digest == "" || payer == "" || plan == "" || os.Getenv("PROXCLOUD_BILLING_PROVIDER") != "native") {
 		return errors.New("post requires an explicit native billing provider, confirmed seal, payer and plan")
 	}
@@ -121,6 +132,25 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	}
 	defer db.Close(ctx)
 	enc := json.NewEncoder(out)
+	// These work on stored records only, also when the provider is gone.
+	switch args[0] {
+	case "settlements":
+		all, err := billingjob.S3Settlements(ctx, db, *provider, "", "")
+		if err != nil {
+			return err
+		}
+		return enc.Encode(all)
+	case "approve":
+		if err := billingjob.ApproveS3Period(ctx, db, *provider, *month, digest, payer, plan); err != nil {
+			return err
+		}
+		return enc.Encode(map[string]string{"month": *month, "payer": payer, "approvedEvidenceSHA256": digest})
+	case "no-charge":
+		if err := billingjob.WaiveS3Period(ctx, db, *provider, *month, payer, reason); err != nil {
+			return err
+		}
+		return enc.Encode(map[string]string{"month": *month, "payer": payer, "noChargeReason": strings.TrimSpace(reason)})
+	}
 	if args[0] == "check-draft" {
 		l, err := s3meter.ForProvider(ctx, db, *provider)
 		if err != nil {

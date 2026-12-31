@@ -365,6 +365,7 @@ resource cache and nothing else can.
 | Service token | `PROXCLOUD_BILLING_TOKEN` | `proxcloud.billing.token` | — | External only. Bearer token for that service's internal API. **Required** when provider is `external`. |
 | Call timeout | `PROXCLOUD_BILLING_TIMEOUT` | — | `60s` | External only. Bounds one charge call, which carries every billable resource for a profile. |
 | Callback token | `PROXCLOUD_BILLING_CALLBACK_TOKEN` | `proxcloud.billing.callback-token` | — | Shared secret the billing service presents when calling **back** into proxcloud to suspend/resume clouds, activate projects or send mail. Empty → those callbacks are not mounted at all. |
+| S3 period posting | `PROXCLOUD_S3_PERIOD_POSTING_ENABLED` | — (env only) | `false` | Native only. `true` lets the scheduler post the verified S3 periods an operator approved ([s3-verified-periods.md](s3-verified-periods.md#approve-and-let-the-portal-post)). Set it with `api.extraEnv`; the scheduler must be on. |
 
 **What changes between the two.** Only the charge step. Every other billing
 surface — the client REST API, the admin API, project cost reads, the billing

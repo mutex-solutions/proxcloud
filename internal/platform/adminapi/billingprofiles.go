@@ -179,9 +179,6 @@ func (h *Handler) bpCreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if strings.TrimSpace(bp.Currency) == "" { // the base currency, as the profile an organization gets in the consoles ("" when unconfigured)
-		bp.Currency, _ = billing.NewRepo(h.db).BaseCurrency(r.Context())
-	}
 	now := nowUTC()
 	bp.ID, bp.Status, bp.CreatedAt, bp.UpdatedAt = newID(), billing.StatusNew, &now, &now
 	newOrg := o == nil
@@ -193,7 +190,13 @@ func (h *Handler) bpCreate(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		bp.OrganizationID = o.ID
-		if _, err := h.db.C("billingProfile").InsertOne(ctx, bp); err != nil {
+		if err := billing.NewRepo(h.db).WithBaseCurrency(ctx, func(ctx context.Context, base string) error {
+			if strings.TrimSpace(bp.Currency) == "" { // the base currency, as the profile an organization gets in the consoles ("" when unconfigured)
+				bp.Currency = base
+			}
+			_, err := h.db.C("billingProfile").InsertOne(ctx, bp)
+			return err
+		}); err != nil {
 			return err
 		}
 		o.BillingProfileID = bp.ID

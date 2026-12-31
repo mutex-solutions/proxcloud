@@ -1143,7 +1143,7 @@ func run() error {
 	// Monthly bill finalization: finalize each profile's previous-month OPEN bill (OPEN→SENT/PAID) so
 	// the collect + dunning crons have SENT bills to act on.
 	billSendSvc := billing.NewBillSendService(billingRepo, pricingRepo)
-	billSendSvc.SetChargeBacklog(jobStore.BillingBacklogTx)
+	billSendSvc.SetChargeBacklog(billingjob.WithS3Hold(pg, jobStore.BillingBacklogTx))
 	billSendSvc.SetNotifier(attachingNotifier{mailSvc})
 	// {{billUrl}} in the bill mails: the bill page of the profile's first ENABLED project; the
 	// console root when nothing resolves so the link still opens.
@@ -1207,6 +1207,19 @@ func run() error {
 		return billingProv.Charge(ctx, timeUnit, time.Now().UTC())
 	}
 	registerJobs(sched, billingProv.Name(), chargeDispatch, metricsJob, syncJob, savingsSvc, suspensionJob, collectSvc, txnScanner, deletionJob, billSendSvc, projectH, log)
+	if os.Getenv("PROXCLOUD_S3_PERIOD_POSTING_ENABLED") == "true" && billingProv.Name() == billingprovider.Native {
+		if err := sched.Register(scheduler.Job{Name: "s3PeriodPosting", Spec: scheduler.S3PeriodPostingSpec, AtMostFor: 50 * time.Minute, AtLeastFor: 30 * time.Second, Fn: func(ctx context.Context) {
+			n, err := billingjob.PostApprovedS3Periods(ctx, pg)
+			if err != nil {
+				log.Error("approved S3 periods not posted", "err", err)
+			}
+			if n > 0 {
+				log.Info("approved S3 periods posted", "count", n)
+			}
+		}}); err != nil {
+			return fmt.Errorf("s3 period posting: %w", err)
+		}
+	}
 	// Workers process only accepted durable jobs, never create timed billing work.
 	// Keep the scheduler OFF by default. The external provider is not registered as
 	// an automatically retried handler: its HTTP side effects are not our transaction.

@@ -240,6 +240,12 @@ func (d *DB) LockXact(ctx context.Context, key string) error {
 	return err
 }
 
+// LockXactShared is LockXact for holders that may run side by side: they wait only for a LockXact on the key, and it for them.
+func (d *DB) LockXactShared(ctx context.Context, key string) error {
+	_, err := d.q(ctx).Exec(ctx, "SELECT pg_advisory_xact_lock_shared(hashtext($1))", key)
+	return err
+}
+
 // WithAdvisoryLock holds a connection-level lock without wrapping fn in a SQL
 // transaction. Long capture operations must commit their progress independently.
 // A nonblocking loser returns acquired=false and never calls fn.

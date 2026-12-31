@@ -51,9 +51,11 @@ func (r *Repo) PopulateBillingData(ctx context.Context, profile, input *BillingP
 		profile.Contacts = contacts
 	}
 
+	currency := "" // the one this save chooses; the stored one stays, which an operator may have set or a change of the base currency moved
 	if validInput {
-		currency, _ := r.getCurrency(ctx, profile, input)
-		profile.Currency = currency
+		if strings.TrimSpace(input.Currency) != "" && input.Currency != profile.Currency {
+			currency = input.Currency
+		}
 		profile.Address = input.Address
 		profile.City = input.City
 		profile.County = input.County
@@ -79,7 +81,7 @@ func (r *Repo) PopulateBillingData(ctx context.Context, profile, input *BillingP
 				return nil, err
 			}
 		}
-		saved, err := r.saveDetails(ctx, profile, input.Contacts != nil, activated)
+		saved, err := r.saveDetails(ctx, profile, currency, input.Contacts != nil, activated)
 		if err != nil {
 			return nil, err
 		}
@@ -100,7 +102,7 @@ func (r *Repo) PopulateBillingData(ctx context.Context, profile, input *BillingP
 // saveDetails writes the billing details of profile and returns the stored profile. Nothing else of the document is
 // written: a card, a deposit, an operator or the suspension job may change the status at the same moment, and a save
 // that put the status it read back would let the activation mint its credits again, or lift a suspension.
-func (r *Repo) saveDetails(ctx context.Context, profile *BillingProfile, contacts, activated bool) (*BillingProfile, error) {
+func (r *Repo) saveDetails(ctx context.Context, profile *BillingProfile, currency string, contacts, activated bool) (*BillingProfile, error) {
 	set, unset := pgdoc.M{"company": profile.Company, "updatedAt": time.Now().UTC()}, []string{}
 	for field, v := range map[string]string{
 		"address": profile.Address, "city": profile.City, "county": profile.County, "country": profile.Country,
@@ -113,9 +115,6 @@ func (r *Repo) saveDetails(ctx context.Context, profile *BillingProfile, contact
 			set[field] = v
 		}
 	}
-	if profile.Currency != "" {
-		set["currency"] = profile.Currency
-	}
 	if contacts && len(profile.Contacts) == 0 {
 		unset = append(unset, "contacts")
 	} else if contacts {
@@ -124,7 +123,16 @@ func (r *Repo) saveDetails(ctx context.Context, profile *BillingProfile, contact
 	if activated {
 		set["activationConstraints"] = profile.ActivationConstraints
 	}
-	if _, err := r.profiles.SetByID(ctx, profile.ID, set, unset); err != nil {
+	if err := r.WithBaseCurrency(ctx, func(ctx context.Context, base string) error {
+		if currency == "" && strings.TrimSpace(profile.Currency) == "" {
+			currency = base
+		}
+		if currency != "" {
+			set["currency"] = currency
+		}
+		_, err := r.profiles.SetByID(ctx, profile.ID, set, unset)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	saved, err := r.FindByIDReadOnly(ctx, profile.ID)
@@ -159,19 +167,6 @@ func (r *Repo) processConstraints(_ context.Context, profile, input *BillingProf
 		return httpx.BadRequest(MsgImpossibleChange)
 	}
 	return nil
-}
-
-// getCurrency resolves the currency: the input currency if non-blank, else the profile's
-// current currency (an admin-set non-base currency must survive a details save), else the
-// configured base currency ("" when unconfigured).
-func (r *Repo) getCurrency(ctx context.Context, profile, input *BillingProfile) (string, error) {
-	if strings.TrimSpace(input.Currency) != "" {
-		return input.Currency, nil
-	}
-	if profile != nil && strings.TrimSpace(profile.Currency) != "" {
-		return profile.Currency, nil
-	}
-	return r.BaseCurrency(ctx)
 }
 
 // UpdateContacts replaces ONLY the profile's billing contacts (validated, de-duplicated) with a

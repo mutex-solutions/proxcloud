@@ -163,7 +163,14 @@ func (h *Handler) accountCreditCreate(w http.ResponseWriter, r *http.Request) {
 	// the credit is orphaned: excluded from the per-profile credit list + the balance/account-credit total.
 	doc["billingProfileId"] = billingProfileID
 
-	saved, err := h.repo.InsertDoc(r.Context(), accountCreditCollection, doc)
+	var saved pgdoc.M
+	err = billing.NewRepo(h.repo.db).WithBaseCurrency(r.Context(), func(ctx context.Context, base string) (err error) {
+		if base != baseCurrency {
+			return billing.ErrBaseCurrencyChanged
+		}
+		saved, err = h.repo.InsertDoc(ctx, accountCreditCollection, doc)
+		return err
+	})
 	if httpx.WriteError(w, err) {
 		return
 	}

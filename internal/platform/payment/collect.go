@@ -112,7 +112,8 @@ func (s *CollectService) CollectByCard(ctx context.Context, profile *billing.Bil
 	}
 
 	now := time.Now().UTC()
-	amount, gross, credit, rate, err := s.fxTax(ctx, profile, *req.Amount, order, now)
+	baseCcy, _ := s.billing.BaseCurrency(ctx)
+	amount, gross, credit, rate, err := s.fxTax(ctx, profile, baseCcy, *req.Amount, order, now)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +133,13 @@ func (s *CollectService) CollectByCard(ctx context.Context, profile *billing.Bil
 		GrossAmount:      &gross,
 		Metadata:         orderCreditMetadata(amount, credit),
 	}
-	if txn, err = s.billing.SaveCollectTransaction(ctx, txn); err != nil {
+	if err := s.billing.WithBaseCurrency(ctx, func(ctx context.Context, base string) (err error) {
+		if base != baseCcy {
+			return billing.ErrBaseCurrencyChanged
+		}
+		txn, err = s.billing.SaveCollectTransaction(ctx, txn)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	return s.runCollect(ctx, txn, card.TokenID)
@@ -699,8 +706,7 @@ func billHolds(bill *pricing.Bill, txnID string) bool {
 
 // fxTax converts a requested amount to the profile currency (rate) + computes the tax-gross; an order is charged at the
 // price it was made with. credit is what the payment is worth as account credit (see orderPrice.charge).
-func (s *CollectService) fxTax(ctx context.Context, profile *billing.BillingProfile, requested decimal.Decimal, order *orderPrice, now time.Time) (amount, gross, credit, rate decimal.Decimal, err error) {
-	baseCcy, _ := s.billing.BaseCurrency(ctx)
+func (s *CollectService) fxTax(ctx context.Context, profile *billing.BillingProfile, baseCcy string, requested decimal.Decimal, order *orderPrice, now time.Time) (amount, gross, credit, rate decimal.Decimal, err error) {
 	x := pricing.NewExchanger(nil)
 	rate, err = x.GetExchangeRate(baseCcy, profile.Currency, now)
 	if err != nil {

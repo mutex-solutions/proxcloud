@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -12,6 +13,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/paging"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
@@ -478,7 +480,6 @@ func (r *Repo) GetIdentityValidationByID(ctx context.Context, id string) (*Ident
 // pricePlanConfig, and the base currency. Returns the new profile id.
 func (r *Repo) CreateForOrganization(ctx context.Context, orgID string, owner Owner) (string, error) {
 	now := time.Now().UTC()
-	currency, _ := r.BaseCurrency(ctx) // null/"" when unconfigured
 	bp := &BillingProfile{
 		OrganizationID:  orgID,
 		Sub:             owner.Sub,
@@ -486,7 +487,6 @@ func (r *Repo) CreateForOrganization(ctx context.Context, orgID string, owner Ow
 		Email:           owner.Email,
 		FirstName:       owner.FirstName,
 		LastName:        owner.LastName,
-		Currency:        currency,
 		CustomInfo:      map[string]any{},
 		Verifications:   []any{},
 		PricePlanConfig: &PricePlanConfiguration{PricePlanIDs: []string{}, IncludePublicPricePlans: true},
@@ -494,7 +494,13 @@ func (r *Repo) CreateForOrganization(ctx context.Context, orgID string, owner Ow
 		CreatedAt:       &now,
 		UpdatedAt:       &now,
 	}
-	return r.profiles.InsertOne(ctx, bp)
+	var id string
+	err := r.WithBaseCurrency(ctx, func(ctx context.Context, base string) (err error) {
+		bp.Currency = base // "" when unconfigured
+		id, err = r.profiles.InsertOne(ctx, bp)
+		return err
+	})
+	return id, err
 }
 
 // Delete removes a billing profile by id. No-op if absent.
@@ -603,24 +609,25 @@ func (r *Repo) FindByStatusOverridingSuspension(ctx context.Context, status stri
 // It gets the base currency, as saving its details would have set, filled in memory and written once
 // where the stored currency is still blank. A failed write only leaves the fill to the next read.
 func (r *Repo) fillCurrency(ctx context.Context, bps []BillingProfile) {
-	base := ""
 	for i := range bps {
 		bp := &bps[i]
 		if bp.Currency != "" || (bp.Status != StatusActive && (bp.Status != StatusNew || !validateBillingDetails(bp))) {
 			continue
 		}
-		if base == "" {
-			b, err := r.BaseCurrency(ctx)
-			if err != nil || b == "" {
-				return
+		if err := r.WithBaseCurrency(ctx, func(ctx context.Context, base string) error {
+			if base == "" {
+				return nil
 			}
-			base = b
-		}
-		bp.Currency = base
-		if _, err := r.profiles.SetFieldsOne(ctx, pgdoc.M{"_id": bp.ID, "status": bp.Status,
-			"$or": []pgdoc.M{{"currency": pgdoc.M{"$exists": false}}, {"currency": ""}}},
-			pgdoc.M{"currency": base}, nil); err != nil {
+			bp.Currency = base
+			_, err := r.profiles.SetFieldsOne(ctx, pgdoc.M{"_id": bp.ID, "status": bp.Status,
+				"$or": []pgdoc.M{{"currency": pgdoc.M{"$exists": false}}, {"currency": ""}}},
+				pgdoc.M{"currency": base}, nil)
+			return err
+		}); err != nil {
 			slog.Warn("billing profile currency backfill", "billingProfile", bp.ID, "err", err)
+		}
+		if bp.Currency == "" { // no base currency, or it could not be read
+			return
 		}
 	}
 }
@@ -661,6 +668,35 @@ func (r *Repo) BaseCurrency(ctx context.Context) (string, error) {
 	}
 	_, err := r.configs.FindOne(ctx, pgdoc.M{}, &cfg)
 	return cfg.BaseCurrency, err
+}
+
+// BaseCurrencyLock is what a write of a billing configuration takes alone and WithBaseCurrency shares.
+const BaseCurrencyLock = "billing-configuration"
+
+// ErrBaseCurrencyChanged: the amounts of the request were worked out in a base currency that is no longer in effect.
+var ErrBaseCurrencyChanged = httpx.NewError(http.StatusConflict, http.StatusConflict, "The base currency was changed a moment ago. Reload the page and try again.")
+
+// WithBaseCurrency runs a write that stores the base currency, or an amount in it, and tells it the currency in effect,
+// which stays the one in effect until the write is committed. So a change of the base currency either sees what was
+// written, and is refused, or was there before it.
+func (r *Repo) WithBaseCurrency(ctx context.Context, write func(ctx context.Context, base string) error) error {
+	// A missing table would abort the transaction.
+	for _, t := range []*pgdoc.Store{r.configs, r.profiles, r.credits, r.acctCredits, r.collects} {
+		if err := t.Ensure(ctx); err != nil {
+			return err
+		}
+	}
+	db := r.configs.DB()
+	return db.WithTx(ctx, func(ctx context.Context) error {
+		if err := db.LockXactShared(ctx, BaseCurrencyLock); err != nil {
+			return err
+		}
+		base, err := r.BaseCurrency(ctx)
+		if err != nil {
+			return err
+		}
+		return write(ctx, base)
+	})
 }
 
 // TimeUnitLimits reads billingConfiguration.settings.timeUnitLimits —

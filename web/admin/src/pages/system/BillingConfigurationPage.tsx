@@ -439,6 +439,11 @@ export default function BillingConfigurationPage() {
             The configuration could not be read again: {cfgQ.error.message}. The form shows what was last read or saved.
           </p>
         ) : null}
+        {save.error ? (
+          <p role="alert" className="border border-destructive/40 p-3 text-sm text-destructive">
+            The configuration was not saved: {save.error.message}
+          </p>
+        ) : null}
         <Alert>
           <TriangleAlert className="size-4" />
           <AlertTitle>Changes apply platform-wide.</AlertTitle>
@@ -480,8 +485,8 @@ export default function BillingConfigurationPage() {
                     </Select>
                     {cfg.baseCurrency && cfg.baseCurrency !== form.baseCurrency ? (
                       <p role="alert" className="text-sm text-destructive">
-                        Changing the base currency does not convert prices, bills or credits. Existing billing profiles
-                        keep their currency; card collection fails if it differs from the new base currency.
+                        The save is refused once there are active customers, bills, payments or credits in{" "}
+                        {cfg.baseCurrency}. Before that, prices keep their amounts and are read in the new currency.
                       </p>
                     ) : null}
                   </Field>

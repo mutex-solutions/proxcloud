@@ -6,6 +6,7 @@ package adminapi
 // needs the external ExchangeClient (not wired) → 501.
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -132,8 +133,16 @@ func (h *Handler) creditCreate(w http.ResponseWriter, r *http.Request) {
 		Currency: cfg.BaseCurrency, InvoiceCurrency: bp.Currency, InvoiceRate: &one,
 		CreatedAt: &now, UpdatedAt: &now,
 	}
-	if _, err := h.db.C("accountCredit").InsertOne(r.Context(), &c); err != nil {
-		badRequest(w, err.Error())
+	if err := billing.NewRepo(h.db).WithBaseCurrency(r.Context(), func(ctx context.Context, base string) error {
+		if base != cfg.BaseCurrency {
+			return billing.ErrBaseCurrencyChanged
+		}
+		_, err := h.db.C("accountCredit").InsertOne(ctx, &c)
+		return err
+	}); err != nil {
+		if !refused(w, err) {
+			badRequest(w, err.Error())
+		}
 		return
 	}
 	// Audit with EventContext ORGANIZATION for account credits.

@@ -5,9 +5,12 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/shopspring/decimal"
@@ -15,6 +18,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/admin"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/order"
 	"github.com/mutex-solutions/proxcloud/internal/platform/payment"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
@@ -494,5 +498,330 @@ func TestActivationByValidation(t *testing.T) {
 	saveDetails(t, repo, id)
 	if len(pending()) != 0 {
 		t.Error("an active profile's save queued a validation")
+	}
+}
+
+// Once a customer, a bill or a payment is in the base currency, no write of a configuration changes or removes the one in
+// effect, which is the first configuration's and not the default one the console shows. Everything else stays free.
+func TestBaseCurrencyInUseIsKept(t *testing.T) {
+	ctx := context.Background()
+	const path = "/admin/billing/configuration"
+	setup := func(t *testing.T) (*pgdoc.DB, func(method, path, body string, want int)) {
+		db := freshPG(t)
+		mustInsert(t, db, "billingConfiguration", pgdoc.M{"_id": "a-first", "baseCurrency": "USD", "name": "first"})
+		mustInsert(t, db, "billingConfiguration", pgdoc.M{"_id": "b-default", "baseCurrency": "EUR", "defaultConfiguration": true})
+		mustInsert(t, db, "billingProfile", pgdoc.M{"_id": "new", "status": "NEW", "currency": "USD"})
+		h := newAdminRouter(db, "test-iss", "test-cid", nil)
+		return db, func(method, path, body string, want int) {
+			t.Helper()
+			if w := doAdmin(h, billingConfigOperator, method, path, body); w.Code != want {
+				t.Fatalf("%s %s %s: %d %s, want %d", method, path, body, w.Code, w.Body, want)
+			}
+		}
+	}
+	for name, used := range map[string]struct {
+		collection string
+		doc        pgdoc.M
+	}{
+		"active customer": {"billingProfile", pgdoc.M{"status": "ACTIVE", "currency": "USD"}},
+		"bill":            {"bill", pgdoc.M{"status": "PAID", "invoiceCurrency": "USD"}},
+		"deposit":         {"accountCreditTransaction", pgdoc.M{"status": "PENDING"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, call := setup(t)
+			mustInsert(t, db, used.collection, used.doc)
+			call(http.MethodPut, path+"/a-first", `{"baseCurrency":"EUR","name":"changed"}`, http.StatusConflict)
+			call(http.MethodDelete, path+"/a-first", "", http.StatusConflict)
+			var first pgdoc.M
+			if found, err := db.C("billingConfiguration").Get(ctx, "a-first", &first); err != nil || !found || first["baseCurrency"] != "USD" || first["name"] != "first" {
+				t.Fatalf("after the refusals the first configuration is %v found=%v %v", first, found, err)
+			}
+			// The same currency, another configuration, and a removal that leaves the currency.
+			call(http.MethodPut, path+"/a-first", `{"baseCurrency":"USD","name":"renamed"}`, http.StatusOK)
+			call(http.MethodPut, path+"/b-default", `{"baseCurrency":"USD","defaultConfiguration":true}`, http.StatusOK)
+			call(http.MethodDelete, path+"/a-first", "", http.StatusOK)
+			call(http.MethodDelete, path+"/b-default", "", http.StatusConflict)
+		})
+	}
+	t.Run("nothing stored yet", func(t *testing.T) {
+		db, call := setup(t)
+		call(http.MethodPut, path+"/a-first", `{"baseCurrency":"GBP"}`, http.StatusOK)
+		var p struct {
+			Currency string `json:"currency"`
+		}
+		if _, err := db.C("billingProfile").Get(ctx, "new", &p); err != nil || p.Currency != "GBP" {
+			t.Fatalf("a customer who has not started is in %q %v, want the new base currency", p.Currency, err)
+		}
+		call(http.MethodDelete, path+"/a-first", "", http.StatusOK)
+		call(http.MethodDelete, path+"/b-default", "", http.StatusOK)
+		call(http.MethodPost, path, `{"baseCurrency":"SGD"}`, http.StatusOK)
+	})
+}
+
+// A change of the base currency at the same moment as the first amount in it: one of the two is refused, and what is stored
+// is in the currency in effect.
+func TestBaseCurrencyChangeRacesTheFirstAmount(t *testing.T) {
+	ctx := context.Background()
+	const change = "/admin/billing/configuration/first"
+	setup := func(t *testing.T) (*pgdoc.DB, http.Handler) {
+		db := freshPG(t)
+		mustInsert(t, db, "billingConfiguration", pgdoc.M{"_id": "first", "baseCurrency": "USD"})
+		mustInsert(t, db, "billingProfile", pgdoc.M{"_id": "new", "status": "NEW", "currency": "USD"})
+		mustInsert(t, db, "thirdPartyIntegration", pgdoc.M{"_id": "bank", "thirdParty": "BankTransfer"})
+		mustInsert(t, db, "thirdPartyIntegration", pgdoc.M{"_id": "gw", "thirdParty": "Stripe"})
+		mustInsert(t, db, "creditCard", pgdoc.M{"_id": "card", "billingProfileId": "new", "paymentGatewayId": "gw", "tokenId": "tok"})
+		for _, c := range []string{"accountCredit", "accountCreditTransaction", "collectTransaction", "taxRate"} {
+			if err := db.C(c).Ensure(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return db, newAdminRouter(db, "test-iss", "test-cid", nil)
+	}
+	// hold runs lock in a transaction that stays open until the release.
+	hold := func(t *testing.T, db *pgdoc.DB, lock string) (release func()) {
+		tx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(ctx) })
+		if _, err := tx.Exec(ctx, lock); err != nil {
+			t.Fatal(err)
+		}
+		return func() { _ = tx.Rollback(ctx) }
+	}
+	// waiting returns once n statements of this database wait for a lock.
+	waiting := func(t *testing.T, db *pgdoc.DB, n int) {
+		t.Helper()
+		for end := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			var got int
+			if err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got >= n {
+				return
+			}
+			if time.Now().After(end) {
+				t.Fatalf("%d statements wait for a lock, want %d", got, n)
+			}
+		}
+	}
+	ten := decimalOf(t, "10")
+	httpErr := func(err error) int {
+		var he *httpx.HTTPError
+		switch {
+		case err == nil:
+			return http.StatusOK
+		case errors.As(err, &he):
+			return he.Status
+		}
+		return http.StatusInternalServerError
+	}
+	for name, c := range map[string]struct {
+		table string
+		write func(db *pgdoc.DB, h http.Handler, profile *billing.BillingProfile) int
+	}{
+		"console credit": {"accountCredit", func(_ *pgdoc.DB, h http.Handler, _ *billing.BillingProfile) int {
+			return doAdmin(h, billingConfigOperator, http.MethodPost, "/admin/account-credit/new", `{"amount":10}`).Code
+		}},
+		"admin API credit": {"accountCredit", func(db *pgdoc.DB, _ http.Handler, _ *billing.BillingProfile) int {
+			code, _ := creditAdminAPICall(t, db, http.MethodPost, "/account_credits", `{"billing_profile_id":"new","amount":10}`)
+			return code
+		}},
+		"deposit": {"accountCreditTransaction", func(db *pgdoc.DB, _ http.Handler, bp *billing.BillingProfile) int {
+			_, err := payment.NewAddFundsService(billing.NewRepo(db), pricing.NewRepo(db), nil).AddFunds(ctx, bp, payment.AddFundsRequest{PaymentGatewayID: "bank", Amount: &ten})
+			return httpErr(err)
+		}},
+		"card": {"collectTransaction", func(db *pgdoc.DB, _ http.Handler, bp *billing.BillingProfile) int {
+			svc := payment.NewCollectService(billing.NewRepo(db), pricing.NewRepo(db), func(*billing.Gateway) payment.Gateway { return &fakeGW{} })
+			_, err := svc.CollectByCard(ctx, bp, payment.CollectRequest{CardID: "card", Amount: &ten})
+			return httpErr(err)
+		}},
+	} {
+		for _, first := range []string{"change", "amount"} {
+			t.Run(name+", "+first+" first", func(t *testing.T) {
+				db, h := setup(t)
+				profile, err := billing.NewRepo(db).FindByID(ctx, "new")
+				if err != nil {
+					t.Fatal(err)
+				}
+				changed, written := make(chan int, 1), make(chan int, 1)
+				doChange := func() {
+					changed <- doAdmin(h, billingConfigOperator, http.MethodPut, change, `{"baseCurrency":"EUR"}`).Code
+				}
+				doWrite := func() { written <- c.write(db, h, profile) }
+				// The first one is stopped inside its transaction, before it commits; the other one starts then.
+				var release func()
+				wantChange, wantWrite, wantCurrency, wantRows := http.StatusOK, http.StatusConflict, "EUR", int64(0)
+				if first == "change" {
+					release = hold(t, db, `SELECT 1 FROM "billingProfile" FOR UPDATE`)
+					go doChange()
+					waiting(t, db, 1)
+					go doWrite()
+				} else {
+					wantChange, wantWrite, wantCurrency, wantRows = http.StatusConflict, http.StatusOK, "USD", 1
+					release = hold(t, db, `LOCK TABLE "`+c.table+`" IN SHARE MODE`)
+					go doWrite()
+					waiting(t, db, 1)
+					go doChange()
+				}
+				waiting(t, db, 2)
+				release()
+				if got, wrote := <-changed, <-written; got != wantChange || wrote != wantWrite {
+					t.Fatalf("change %d, amount %d, want %d and %d", got, wrote, wantChange, wantWrite)
+				}
+				base, err := billing.NewRepo(db).BaseCurrency(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rows, err := db.C(c.table).Count(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				after, err := billing.NewRepo(db).FindByID(ctx, "new")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if base != wantCurrency || after.Currency != wantCurrency || rows != wantRows {
+					t.Fatalf("base %s, profile %s, %d rows, want %s with %d", base, after.Currency, rows, wantCurrency, wantRows)
+				}
+			})
+		}
+	}
+}
+
+// The billing details a customer saves with a profile read before a change of the base currency do not put the old one back.
+func TestDetailsSavedAcrossACurrencyChange(t *testing.T) {
+	ctx := context.Background()
+	db, repo, id := activationFixture(t, nil)
+	if _, err := db.C("billingProfile").SetByID(ctx, id, pgdoc.M{"currency": "USD"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	bp, err := repo.FindByID(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := pgdoc.M{}
+	if _, err := db.C("billingConfiguration").FindOne(ctx, nil, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	h := newAdminRouter(db, "test-iss", "test-cid", nil)
+	if w := doAdmin(h, billingConfigOperator, http.MethodPut, "/admin/billing/configuration/"+cfg["_id"].(string), `{"baseCurrency":"EUR"}`); w.Code != http.StatusOK {
+		t.Fatalf("change: %d %s", w.Code, w.Body)
+	}
+	saved, err := repo.PopulateBillingData(ctx, bp, autoActivateInput())
+	if err != nil || saved.Status != "ACTIVE" || saved.Currency != "EUR" {
+		t.Fatalf("saved %+v %v, want ACTIVE in EUR", saved, err)
+	}
+}
+
+// The gateway is saved into the configuration as it is then, not as the request read it.
+func TestInvoiceGatewayKeepsACurrencyChange(t *testing.T) {
+	ctx := context.Background()
+	db := freshPG(t)
+	mustInsert(t, db, "billingConfiguration", pgdoc.M{"_id": "first", "baseCurrency": "USD", "invoiceGatewayId": "old"})
+	h := newAdminRouter(db, "test-iss", "test-cid", nil)
+	for _, c := range []struct{ gateway, currency string }{{"gw", "EUR"}, {"", "GBP"}} {
+		tx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE "billingConfiguration" SET doc = doc || jsonb_build_object('baseCurrency', $1::text)`, c.currency); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			done <- doAdmin(h, billingConfigOperator, http.MethodPut, "/admin/billing/configuration/invoice-gateway", `{"invoiceGatewayId":"`+c.gateway+`"}`)
+		}()
+		for n, end := 0, time.Now().Add(20*time.Second); n == 0; time.Sleep(10 * time.Millisecond) {
+			if err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`).Scan(&n); err != nil || time.Now().After(end) {
+				t.Fatalf("the save does not wait for the row: %v", err)
+			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if w := <-done; w.Code != http.StatusOK || !strings.Contains(w.Body.String(), c.currency) {
+			t.Fatalf("gateway %q: %d %s", c.gateway, w.Code, w.Body)
+		}
+		var stored pgdoc.M
+		if _, err := db.C("billingConfiguration").Get(ctx, "first", &stored); err != nil {
+			t.Fatal(err)
+		}
+		if id, _ := stored["invoiceGatewayId"].(string); id != c.gateway || stored["baseCurrency"] != c.currency {
+			t.Fatalf("stored %v, want gateway %q and %s", stored, c.gateway, c.currency)
+		}
+	}
+}
+
+// The first order at the same moment as a change of the base currency: its tax is 0.5 dollars but 1 yen, so
+// an order made in the one currency is never stored in the other.
+func TestBaseCurrencyChangeRacesTheFirstOrder(t *testing.T) {
+	ctx := context.Background()
+	for _, first := range []string{"change", "order"} {
+		t.Run(first+" first", func(t *testing.T) {
+			r := newTaxRig(t, nil)
+			r.currency("JPY")
+			if _, err := r.db.C("billingProfile").SetByID(ctx, taxCustomer, pgdoc.M{"status": billing.StatusNew}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.db.C("order").Ensure(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var cfg pgdoc.M
+			if _, err := r.db.C("billingConfiguration").FindOne(ctx, nil, &cfg); err != nil {
+				t.Fatal(err)
+			}
+			var changed, ordered int
+			change := func() {
+				changed = doAdmin(r.admin, &httpx.RequestContext{Sub: "op", Issuer: "iss", Azp: "cid"}, http.MethodPut, "/admin/billing/configuration/"+cfg["_id"].(string), `{"baseCurrency":"USD"}`).Code
+			}
+			makeOrder := func() {
+				ordered = doAdmin(r.router, &httpx.RequestContext{Sub: "owner"}, http.MethodPost, "/orders/"+taxCustomer, `{"items":[{"name":"x","netAmount":"5"}]}`).Code
+			}
+			wantChange, wantOrder, wantCurrency, wantTax := http.StatusOK, http.StatusConflict, "USD", "0.5"
+			if first == "change" {
+				whileLocked(t, r.db, "billingProfile", taxCustomer, change, makeOrder)
+			} else {
+				wantChange, wantOrder, wantCurrency, wantTax = http.StatusConflict, http.StatusOK, "JPY", "1"
+				// The order is stopped at its insert, inside its transaction.
+				tx, err := r.db.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = tx.Rollback(ctx) }()
+				if _, err := tx.Exec(ctx, `LOCK TABLE "order" IN SHARE MODE`); err != nil {
+					t.Fatal(err)
+				}
+				done := make(chan struct{}, 2)
+				for i, call := range []func(){makeOrder, change} {
+					go func() { call(); done <- struct{}{} }()
+					for n, end := 0, time.Now().Add(20*time.Second); n <= i; time.Sleep(10 * time.Millisecond) {
+						if err := r.db.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`).Scan(&n); err != nil || time.Now().After(end) {
+							t.Fatalf("call %d does not wait: %v", i, err)
+						}
+					}
+				}
+				if err := tx.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+				<-done
+				<-done
+			}
+			if changed != wantChange || ordered != wantOrder {
+				t.Fatalf("change %d, order %d, want %d and %d", changed, ordered, wantChange, wantOrder)
+			}
+			if ordered == http.StatusConflict { // asked again, it is made in the new currency
+				if makeOrder(); ordered != http.StatusOK {
+					t.Fatalf("the order asked again: %d", ordered)
+				}
+			}
+			var orders []order.Order
+			if err := r.db.C("order").Find(ctx, pgdoc.M{}, &orders); err != nil || len(orders) != 1 || !orders[0].TaxAmount.Equal(decimalOf(t, wantTax)) {
+				t.Fatalf("orders %+v %v, want one with a tax of %s", orders, err, wantTax)
+			}
+			if got := r.customer().Currency; got != wantCurrency {
+				t.Fatalf("the customer is in %s, want %s", got, wantCurrency)
+			}
+		})
 	}
 }

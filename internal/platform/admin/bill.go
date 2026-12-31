@@ -18,6 +18,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/billingjob"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -154,6 +155,9 @@ func (h *Handler) billUpdate(w http.ResponseWriter, r *http.Request) {
 		if existing == nil {
 			return billNotFound(id)
 		}
+		if billProfileID(existing) != billProfileID(found) { // the lock held is the previous customer's
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, "The bill was moved to another customer a moment ago. Reload the page and try again.")
+		}
 		before = maps.Clone(existing) // snapshot the pre-mutation state for the audit field-diff
 		// Overwrite exactly the four editable fields (drop-first so an omitted/null body
 		// field is cleared rather than left at its old value).
@@ -163,7 +167,14 @@ func (h *Handler) billUpdate(w http.ResponseWriter, r *http.Request) {
 		for k, v := range req.setMap() {
 			existing[k] = v
 		}
-		if was, _ := before["status"].(string); pricing.IsIssued(pricing.BillStatus(req.Status)) && !pricing.IsIssued(pricing.BillStatus(was)) {
+		was, _ := before["status"].(string)
+		issued := pricing.IsIssued(pricing.BillStatus(req.Status)) && !pricing.IsIssued(pricing.BillStatus(was))
+		if moved := req.BillingProfileID != billProfileID(before); issued || moved {
+			if err := h.refuseS3Bill(ctx, id, req.BillingProfileID, moved); err != nil {
+				return err
+			}
+		}
+		if issued {
 			bp, err := h.billing.FindByIDReadOnly(ctx, cmp.Or(req.BillingProfileID, billProfileID(before)))
 			if err != nil {
 				return err
@@ -187,6 +198,33 @@ func (h *Handler) billUpdate(w http.ResponseWriter, r *http.Request) {
 	after, _ := h.repo.FindDoc(r.Context(), billCollection, id)
 	audit.RecordSnapshots(r.Context(), before, after)
 	httpx.OK(w, shapeDoc(existing))
+}
+
+// refuseS3Bill refuses to issue or move a bill whose month has an unsettled verified S3 period, of its customer or of the
+// one it goes to, and to move a bill that carries a posted one: the hold and the receipt belong to the customer. The
+// caller holds both profile locks and has not written the bill yet.
+func (h *Handler) refuseS3Bill(ctx context.Context, id, payer string, moved bool) error {
+	stored, err := h.billing.BillByID(ctx, id)
+	if err != nil || stored == nil || stored.BillingCycle == nil || stored.BillingCycle.StartDate == nil {
+		return err
+	}
+	start := *stored.BillingCycle.StartDate
+	for _, p := range []string{stored.BillingProfileID, payer} {
+		if held, err := billingjob.S3HoldsInvoice(ctx, h.repo.db, p, start); err != nil {
+			return err
+		} else if held {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict,
+				"The bill waits for the customer's verified S3 period of that month and cannot be issued or moved to another customer: post the period, or record that nothing is charged for it (s3-meter settlements)")
+		}
+	}
+	if !moved {
+		return nil
+	}
+	posted, err := billingjob.S3PostedToBill(ctx, h.repo.db, stored.BillingProfileID, start, id)
+	if err == nil && posted {
+		err = httpx.NewError(http.StatusConflict, http.StatusConflict, "The bill carries the customer's posted S3 period and cannot be moved to another customer")
+	}
+	return err
 }
 
 func billProfileID(doc pgdoc.M) string {

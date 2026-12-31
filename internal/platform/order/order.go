@@ -50,6 +50,9 @@ type Order struct {
 	UpdatedAt           *time.Time `json:"updatedAt,omitempty"`
 }
 
+// Ensure creates the table, for a Create inside a transaction.
+func (r *Repo) Ensure(ctx context.Context) error { return r.orders.Ensure(ctx) }
+
 // Create inserts a new order.
 func (r *Repo) Create(ctx context.Context, o *Order) (*Order, error) {
 	now := time.Now().UTC()

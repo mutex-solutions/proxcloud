@@ -76,8 +76,9 @@ func checkTariff(ctx context.Context, db *pgdoc.DB, provider, month, payer, plan
 	return err
 }
 
-// PostS3Period is operator initiated only. Normal cadences, forecasts, and
-// external billing never see the sealed resource as a recurring quantity.
+// PostS3Period posts what an operator named: by hand, or through his stored approval
+// (PostApprovedS3Periods). Normal cadences, forecasts, and external billing never see
+// the sealed resource as a recurring quantity.
 func PostS3Period(ctx context.Context, db *pgdoc.DB, l *s3meter.Ledger, month, digest, payer, planID string) (string, error) {
 	s := s3Service(db)
 	return l.PostVerified(ctx, month, digest, payer, planID, func(ctx context.Context, p s3meter.Period) (string, error) {
@@ -114,6 +115,13 @@ func PostS3Period(ctx context.Context, db *pgdoc.DB, l *s3meter.Ledger, month, d
 		}
 		if err := checkTariff(ctx, db, p.Provider, month, payer, planID, tariff, profile.Currency, start); err != nil {
 			return "", err
+		}
+		settlement, err := s3Settlement(ctx, db, p.Provider, month, payer)
+		if err != nil {
+			return "", err
+		}
+		if settlement.NoCharge != "" {
+			return "", errors.New("the period is recorded as no charge")
 		}
 		checked := map[string]bool{}
 		for _, g := range p.Lines {

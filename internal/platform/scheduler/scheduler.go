@@ -42,6 +42,10 @@ const (
 	// 00:00 and 00:00:30 on the 1st still bill the month's last hour and minute onto that bill.
 	MonthlyBillSpec = "0 30 0 * * *"
 
+	// S3PeriodPostingSpec — hourly at :10 (off by default): posts the S3 periods an operator approved, so one approved
+	// by midnight is on the invoice that is sent at 00:30.
+	S3PeriodPostingSpec = "0 10 * * * *"
+
 	// AutoSuspensionSpec — every 30 minutes (auto-suspension job).
 	AutoSuspensionSpec = "0 */30 * * * *"
 

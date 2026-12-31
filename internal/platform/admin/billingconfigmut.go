@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -145,7 +146,11 @@ func (h *Handler) billingConfigCreate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	saved, err := h.repo.InsertDoc(r.Context(), billingConfigCollection, req.doc())
+	var saved pgdoc.M
+	err := h.repo.changeBillingConfig(r.Context(), func(ctx context.Context) (err error) {
+		saved, err = h.repo.InsertDoc(ctx, billingConfigCollection, req.doc())
+		return err
+	})
 	if httpx.WriteError(w, err) {
 		return
 	}
@@ -188,7 +193,9 @@ func (h *Handler) billingConfigUpdate(w http.ResponseWriter, r *http.Request) {
 	for k, v := range d {
 		existing[k] = v
 	}
-	if err := h.repo.ReplaceDoc(r.Context(), billingConfigCollection, id, existing); httpx.WriteError(w, err) {
+	if err := h.repo.changeBillingConfig(r.Context(), func(ctx context.Context) error {
+		return h.repo.ReplaceDoc(ctx, billingConfigCollection, id, existing)
+	}); httpx.WriteError(w, err) {
 		return
 	}
 	// UPDATE audit: field-level diff (middleware computes diffSnapshots(before, after)).
@@ -212,11 +219,68 @@ func (h *Handler) billingConfigDelete(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest(msgBillingConfigNotFound))
 		return
 	}
-	if _, err := h.repo.DeleteDoc(r.Context(), billingConfigCollection, id); httpx.WriteError(w, err) {
+	if err := h.repo.changeBillingConfig(r.Context(), func(ctx context.Context) error {
+		_, err := h.repo.DeleteDoc(ctx, billingConfigCollection, id)
+		return err
+	}); httpx.WriteError(w, err) {
 		return
 	}
 	// TODO(audit): auditAdmin(existing, DELETE, PLATFORM)
 	httpx.OK(w, "Successful operation")
+}
+
+// currencyRecords are the documents that hold an amount in the base currency. Prices are not among them: they are the
+// operator's own settings, which he can still correct.
+var currencyRecords = []string{"bill", "accountCredit", "accountCreditTransaction", "promotionalCredit", "collectTransaction", "savingsContract", "order"}
+
+// changeBillingConfig runs one write of a billing configuration and takes it back when it changes or removes the base
+// currency while something is stored in it: nothing converts those amounts, and a card is not collected across
+// currencies. Compared is the currency in effect (billing.Repo.BaseCurrency, the first configuration's), so a write
+// that puts another configuration first counts too. While nothing is stored the currency is free, and the customers
+// who have not started yet follow it. A write that puts the currency into use shares the lock
+// (billing.Repo.WithBaseCurrency), so it is either seen here or made in the new currency.
+func (r *Repo) changeBillingConfig(ctx context.Context, write func(ctx context.Context) error) error {
+	// A missing table would abort the transaction.
+	for _, c := range append([]string{billingConfigCollection, "billingProfile"}, currencyRecords...) {
+		if err := r.c(c).Ensure(ctx); err != nil {
+			return err
+		}
+	}
+	return r.db.WithTx(ctx, func(ctx context.Context) error {
+		if err := r.db.LockXact(ctx, billing.BaseCurrencyLock); err != nil {
+			return err
+		}
+		before, err := r.AccountCreditBaseCurrency(ctx)
+		if err != nil {
+			return err
+		}
+		if err := write(ctx); err != nil {
+			return err
+		}
+		after, err := r.AccountCreditBaseCurrency(ctx)
+		if err != nil || before == "" || after == before {
+			return err
+		}
+		// Moved first: this locks their rows, so one that is activated meanwhile is either counted below or already moved.
+		if _, err := r.c("billingProfile").SetFields(ctx, pgdoc.M{"status": billing.StatusNew, "currency": before}, pgdoc.M{"currency": after}, nil); err != nil {
+			return err
+		}
+		used, err := r.c("billingProfile").Exists(ctx, pgdoc.M{"status": pgdoc.M{"$ne": billing.StatusNew}, "currency": before})
+		for _, c := range currencyRecords {
+			if err != nil || used {
+				break
+			}
+			used, err = r.c(c).Exists(ctx, nil)
+		}
+		if err != nil {
+			return err
+		}
+		if used {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf(
+				"The base currency %s is in use and cannot be changed or removed: there are active customers, bills, payments or credits in it, and nothing converts them", before))
+		}
+		return nil
+	})
 }
 
 // updateInvoiceGatewayReq is the updateInvoiceGateway request body (single field).
@@ -249,12 +313,20 @@ func (h *Handler) billingConfigUpdateInvoiceGateway(w http.ResponseWriter, r *ht
 		httpx.WriteError(w, httpx.BadRequest(msgBillingNotConfigured))
 		return
 	}
-	// setInvoiceGatewayId then save: a blank id sets it to null (omit from the doc → dropped).
-	delete(existing, "invoiceGatewayId")
+	// Only this field is written: the rest of the configuration may have been changed since the read above. A blank id
+	// drops it from the doc.
+	set, unset := pgdoc.M{}, pgdoc.M{"invoiceGatewayId": true}
 	if req.InvoiceGatewayID != "" {
-		existing["invoiceGatewayId"] = req.InvoiceGatewayID
+		set, unset = pgdoc.M{"invoiceGatewayId": req.InvoiceGatewayID}, nil
 	}
-	if err := h.repo.ReplaceDoc(r.Context(), billingConfigCollection, id, existing); httpx.WriteError(w, err) {
+	if _, err := h.repo.SetAndUnsetFields(r.Context(), billingConfigCollection, id, set, unset); httpx.WriteError(w, err) {
+		return
+	}
+	existing, err = h.repo.FindDoc(r.Context(), billingConfigCollection, id)
+	if err == nil && existing == nil { // deleted meanwhile
+		err = httpx.BadRequest(msgBillingNotConfigured)
+	}
+	if httpx.WriteError(w, err) {
 		return
 	}
 	// TODO(audit): CONFIGURE audit event
