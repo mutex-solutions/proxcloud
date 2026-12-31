@@ -263,8 +263,10 @@ func (h *Handler) removeMirrorTag(ctx context.Context, service, repo string, tag
 	return err
 }
 
+// ready: cleanup may remove cached tags, as the mirror can fetch them again. A
+// full quota is no failure of the source, and removing old tags frees it.
 func (m registryMirror) ready(cfg externalservice.RegistryConfig) bool {
-	return m.State == "ready" && cfg.Mirrors.Allows(m.Host, m.Username == "")
+	return (m.State == "ready" || m.State == "quota reached") && cfg.Mirrors.Allows(m.Host, m.Username == "")
 }
 
 func (m *registryMirror) record(report *registry.MirrorReport, now time.Time) {

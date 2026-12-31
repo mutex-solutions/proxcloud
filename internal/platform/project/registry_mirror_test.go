@@ -60,7 +60,8 @@ func TestMirrorDefaultAndPausedCleanup(t *testing.T) {
 	cfg := externalservice.RegistryConfig{Mirrors: externalservice.RegistryMirrors{Enabled: true, Anonymous: true, Hosts: []string{m.Host}}}
 	for _, status := range []int{200, 401, 403, 429, 503} {
 		m.record(&registry.MirrorReport{Status: status}, lifeNow)
-		if m.ready(cfg) != (status == 200) {
+		cleans := status == 200 || status == 403 // 403: only the quota refused
+		if m.ready(cfg) != cleans {
 			t.Error(status)
 		}
 		s := lifeSnapshot(lifeTag("old", 8*lifeDay), lifeTag("new", lifeDay))
@@ -70,7 +71,7 @@ func TestMirrorDefaultAndPausedCleanup(t *testing.T) {
 		s.repositories = map[string]lifecycleRepository{"p/mirror/ghcr.io/app": r}
 		doc := registryLifecycle{Mirrors: map[string]lifecyclePolicy{m.Host: defaultMirrorPolicy()}}
 		plan := lifePlan(t, doc, s)
-		if (len(plan.remove) == 1) != (status == 200) {
+		if (len(plan.remove) == 1) != cleans {
 			t.Fatalf("status %d: %+v", status, plan)
 		}
 		if len(plan.remove) > 0 {

@@ -3,6 +3,10 @@
 package project
 
 import (
+	"crypto/ed25519"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -158,6 +162,37 @@ func TestRegistryWritesRequireATarget(t *testing.T) {
 		}
 		if code, body := e.raw("owner-p", http.MethodDelete, base+"/tokens/"+id+q, ""); code != http.StatusOK {
 			t.Errorf("single registry token deletion ignored selectors before: %d %s", code, body)
+		}
+	}
+}
+
+// With mirrors switched off, a project that still has one keeps the tab to remove it.
+func TestRegistryShowsMirrorsLeftBehind(t *testing.T) {
+	e := newFnEnv(t)
+	es := &externalservice.ExternalService{ID: "reg", Type: externalservice.TypeCloud, Status: externalservice.StatusPublic,
+		Config: pgdoc.M{"provider": "registry", "registry": map[string]any{"host": "registry.invalid"}}}
+	_, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	es.Secret = e.h.esSvc.EncryptSecret(map[string]any{"signingKey": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})), "pullKey": base64.StdEncoding.EncodeToString(make([]byte, 32))})
+	if err := e.db.C("externalService").Upsert(e.ctx, es.ID, es); err != nil {
+		t.Fatal(err)
+	}
+	e.project(pgdoc.M{"services": []any{pgdoc.M{"serviceId": es.ID}}})
+	for _, want := range []bool{false, true} {
+		if want {
+			if err := e.db.C("registry_mirrors").Upsert(e.ctx, "reg/p/ghcr.io", &registryMirror{ProjectID: "p", ServiceID: es.ID, mirrorView: mirrorView{Host: "ghcr.io"}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		code, view := e.call("owner-p", http.MethodGet, "/project/p/registry", "")
+		if code != http.StatusOK || (view["mirrors"] == true) != want {
+			t.Errorf("mirror left %v: %d %v", want, code, view)
 		}
 	}
 }

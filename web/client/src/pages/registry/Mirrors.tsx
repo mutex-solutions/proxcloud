@@ -54,6 +54,7 @@ export function Mirrors({ pid, target, prefix }: { pid: string; target: Registry
   if (list.error) return <LoadError subject="mirrors" error={list.error} retry={() => void list.refetch()} />
   if (!list.data) return <p role="status">Loading mirrors…</p>
   const { settings, mirrors } = list.data
+  const off = (m: Mirror) => !settings.enabled || (!settings.anyPublic && !settings.hosts.includes(m.host))
   return (
     <div className="grid gap-4 text-sm">
       <p>Pull a tag to cache the linux/amd64 image. Storage counts toward the project quota and bill. Everyone with project pull access can use these images, even after the upstream login expires.</p>
@@ -66,8 +67,9 @@ export function Mirrors({ pid, target, prefix }: { pid: string; target: Registry
           {m.checkedAt && <p>Checked {fmtDateTime(m.checkedAt)}{m.limit && ` · ${m.remaining ?? "?"} of ${m.limit} remaining`}</p>}
           {m.last429 && <p>Last rate limit (429): {fmtDateTime(m.last429)}</p>}
           {m.retryAt && <p>Retry after {fmtDateTime(m.retryAt)}</p>}
+          {off(m) && m.state !== "removing" && <p>The operator has switched this mirror off. Automatic cleanup is paused: cached images stay and are billed until you delete them or remove the mirror.</p>}
           {manage && m.state !== "removing" && <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outline" disabled={save.isPending || remove.isPending} onClick={() => edit(m)}>Change login</Button>
+            {!off(m) && <Button variant="outline" disabled={save.isPending || remove.isPending} onClick={() => edit(m)}>Change login</Button>}
             {confirm !== m.host ? <Button variant="ghost" disabled={save.isPending || remove.isPending} onClick={() => setConfirm(m.host)}>Remove mirror</Button> : <>
               <p>Remove this mirror and all cached tags? Storage remains billed until untagged images are reclaimed.</p>
               <Button variant="destructive" disabled={remove.isPending} onClick={() => remove.mutate(m.host)}>Remove mirror and cache</Button>

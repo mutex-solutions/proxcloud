@@ -233,6 +233,17 @@ func (h *Handler) registryGet(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
+	// A mirror left from before the operator switched mirrors off must stay
+	// removable: its cache is still stored and billed.
+	mirrors := cfg.Mirrors.Enabled
+	if !mirrors {
+		rows, err := projectMirrors(ctx, h.cloud.DB(), es.ID, p.ID)
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
+		mirrors = len(rows) > 0
+	}
 	view := struct {
 		Host                  string `json:"host"`
 		Prefix                string `json:"prefix"`
@@ -245,7 +256,7 @@ func (h *Handler) registryGet(w http.ResponseWriter, r *http.Request) {
 		QuotaGiB              int64  `json:"quotaGiB"`
 		Functions             bool   `json:"functions"` // the project's functions can run its images
 		Mirrors               bool   `json:"mirrors,omitempty"`
-	}{Host: cfg.Host, Prefix: p.ID, State: "READY", QuotaGiB: cfg.QuotaBytes >> 30, Functions: cfg.Functions, Mirrors: cfg.Mirrors.Enabled}
+	}{Host: cfg.Host, Prefix: p.ID, State: "READY", QuotaGiB: cfg.QuotaBytes >> 30, Functions: cfg.Functions, Mirrors: mirrors}
 	if row != nil {
 		view.UsedBytes, view.MeasuredAt = registryUsedBytes(row), row.Data["measuredAt"]
 		view.TemplateBytes, view.RetainedTemplateBytes = row.Data["templateBytes"], row.Data["retainedTemplateBytes"]

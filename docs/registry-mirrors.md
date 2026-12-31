@@ -15,4 +15,8 @@ Before publishing a tag, the worker asks the portal for a fresh pass for the sam
 
 **Images** shows cached tags and pull history. Use **Life cycle** to preview or change the mirror's rules. The default removes tags unused for seven days. Remove all its rules and save to switch this off. Protect tags needed for restarts: a running node may use an image without asking the registry. A mirror-wide failure pauses automatic cleanup; a refusal of one image does not. Removing the mirror stops new jobs and schedules removal of cached tags after outstanding passes expire. A deployment or import can hold up removal. Untagged images still count until registry garbage collection releases their storage.
 
+A full quota does not pause cleanup: the rules go on removing old cached tags, which makes room for new ones.
+
+If the operator switches mirrors off, or takes a host off the allowlist, automatic cleanup of those mirrors pauses, because a removed tag could not be fetched again. Their cached images stay and are billed. The **Mirrors** tab remains as long as the project has a mirror: use **Remove mirror** there, or delete single tags under **Images**. After the operator switches mirrors off, the next platform apply removes the worker.
+
 Each preview page checks the listed tags against the local registry without contacting the upstream or counting a pull. If a tag disappeared or now points to a different digest, wait for the next activity update and preview again. A preview does not reserve a tag: the scheduled run checks it again before removal.

@@ -5872,7 +5872,7 @@
      "measuredAt": {"type": "string", "format": "date-time", "description": "Time of the last measurement; absent when no count is recorded."},
      "quotaGiB": {"type": "integer", "minimum": 0},
      "functions": {"type": "boolean", "description": "The project's functions can run images in this registry."},
-     "mirrors": {"type": "boolean", "description": "Present and true when project registry mirrors are enabled."}
+     "mirrors": {"type": "boolean", "description": "Present and true when project registry mirrors are enabled, or the project still has a mirror."}
     }
    },
    "RegistryMirrorSettings": {

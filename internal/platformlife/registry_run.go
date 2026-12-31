@@ -105,12 +105,67 @@ func (x *acq) registryPrepare(ctx context.Context, seed, wl *kamajik8s.Client) e
 		if err := x.registrySecret(ctx, wl, "registry-mirror", "Opaque", map[string]any{"token": x.sec.Registry.MirrorKey}); err != nil {
 			return err
 		}
-	} else if x.in.Status.Registry.Mirrors.Enabled {
-		if err := wl.DeleteSecret(ctx, FeatureRegistry, "registry-mirror"); err != nil {
+	} else if err := x.registryMirrorOff(ctx, seed, wl); err != nil {
+		return err
+	}
+	return x.registryCertificate(ctx, seed, wl)
+}
+
+// registryMirrorOff takes away the mirror worker once the Application stops rendering it: ArgoCD never prunes it, and
+// its pod goes on with the old key. Only what this Application tracks goes, as it was read. It looks at the cluster and
+// not at the record, so a later apply also removes what an earlier one left.
+func (x *acq) registryMirrorOff(ctx context.Context, seed, wl *kamajik8s.Client) error {
+	const name = "registry-mirror"
+	if x.in.Status.Registry.Mirrors.Enabled {
+		if err := wl.DeleteSecret(ctx, FeatureRegistry, name); err != nil {
 			return classify(CodeWorkloadUnreachable, err)
 		}
 	}
-	return x.registryCertificate(ctx, seed, wl)
+	var left []func(context.Context) error
+	for _, o := range []struct{ group, version, plural, kind string }{
+		{"apps", "v1", "deployments", "Deployment"},
+		{"", "v1", "services", "Service"},
+		{"cilium.io", "v2", "ciliumnetworkpolicies", "CiliumNetworkPolicy"},
+	} {
+		var obj map[string]any
+		var err error
+		if o.group == "" {
+			obj, err = wl.GetCore(ctx, o.plural, FeatureRegistry, name)
+		} else {
+			obj, err = wl.GetCR(ctx, o.group, o.version, o.plural, FeatureRegistry, name)
+		}
+		if err != nil {
+			return classify(CodeWorkloadUnreachable, err)
+		}
+		if str(obj, "metadata", "annotations", "argocd.argoproj.io/tracking-id") != fmt.Sprintf("%s:%s/%s:%s/%s", registryApp, o.group, o.kind, FeatureRegistry, name) {
+			continue
+		}
+		revision := str(obj, "metadata", "resourceVersion")
+		left = append(left, func(ctx context.Context) error {
+			if o.group == "" {
+				return wl.DeleteCoreRevision(ctx, o.plural, FeatureRegistry, name, revision)
+			}
+			return wl.DeleteCRRevision(ctx, o.group, o.version, o.plural, FeatureRegistry, name, revision)
+		})
+	}
+	if len(left) > 0 {
+		app, err := seed.GetApplication(ctx, argoNamespace, registryApp)
+		if err != nil {
+			return classify(CodeSeedAPIUnreachable, err)
+		}
+		if on, _ := dig(app, "spec", "source", "helm", "valuesObject", "mirrors").(bool); on {
+			return nil // ArgoCD would make them again: the next look comes back here
+		}
+		if err := x.check(ctx); err != nil {
+			return err
+		}
+		for _, remove := range left {
+			if err := remove(ctx); err != nil {
+				return classify(CodeWorkloadUnreachable, err)
+			}
+		}
+	}
+	return nil
 }
 
 // registryResize follows a size that was changed while no volume was there (registryFixed). The size of a claim that waits
