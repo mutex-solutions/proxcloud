@@ -669,7 +669,8 @@ Steps (each PVE mutation right after a successful fence check; the template itse
    `TemplateName(payload)`, tagged `pc-src-<digest prefix>`; else FAIL `template_mismatch`. A
    Kubernetes node template with a Proxmox cloud-init drive on another slot than `ide0` is FAIL
    `template_mismatch` too, with the command that removes the drive (below); nothing is cloned. A
-   withdrawn digest is FAIL `digest_withdrawn`. The template's **config digest** is recorded in the
+   withdrawn digest is FAIL `digest_withdrawn`, a GitHub runner image whose approval is gone FAIL
+   `runner_image_not_approved`. The template's **config digest** is recorded in the
    receipt with the clone's VMID: a PASS vouches for exactly that configuration.
 2. **Clone** (full, VMID recorded in the receipt *before* the call, lowest free id ≥ 9200) into pool
    **`pc-templates`** on the template's node and disk storage, named `pc-tu-smoke-<16 hex of job id>`.
@@ -720,7 +721,7 @@ Steps (each PVE mutation right after a successful fence check; the template itse
    token `Datastore.Allocate` on the template disk storage (in Proxmox that right opens every volume
    on the store). Without `Datastore.Audit` nothing is checked unless the task itself warned.
 
-FAIL codes: `template_mismatch`, `digest_withdrawn`, `digest_withdrawn_upstream`, `clone_failed`, `configure_failed`,
+FAIL codes: `template_mismatch`, `digest_withdrawn`, `digest_withdrawn_upstream`, `runner_image_not_approved`, `clone_failed`, `configure_failed`,
 `resize_failed`, `start_failed`, `agent_timeout`, `osinfo_failed`, `osinfo_mismatch`,
 `cloudinit_timeout`, `cloudinit_failed`, `cloudinit_unreadable`, `disk_not_grown`,
 `disk_unverifiable`, `k8s_components_missing`, `k8s_version_mismatch`; terminal infrastructure codes

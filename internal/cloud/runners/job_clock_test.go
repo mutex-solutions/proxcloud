@@ -55,7 +55,7 @@ func TestRunnerTerminalClockThroughDelivery(t *testing.T) {
 			if tc.mode != "no-start" {
 				f.out.JobStartedMessages = []*scaleset.JobStarted{{JobMessageBase: base, RunnerName: v.RunnerName, RunnerID: int(v.RunnerID)}}
 			}
-			session := ScaleSession{sdk: f, set: p.ScaleSetID, fence: allowRunner}
+			session := ScaleSession{sdk: f, set: p.ScaleSetID, fence: allowRunner, until: time.Now().Add(time.Hour)}
 			if tc.mode != "absent" {
 				session.clock = fakeJobClock(func(_ context.Context, req JobClockRequest) (JobClockProof, error) {
 					if tc.mode == "error" {

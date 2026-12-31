@@ -10,6 +10,9 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
+// SetRunnerSites records what startup admitted: provider -> end of its trial, zero when every case is measured.
+func (h *Handler) SetRunnerSites(sites map[string]time.Time) { h.runnerSites = sites }
+
 // The fleet is an operator observation, not an admission decision. Never
 // serialize installation details, VM identities or individual job data here.
 func (h *Handler) runnerFleet(w http.ResponseWriter, r *http.Request) {
@@ -54,5 +57,18 @@ func (h *Handler) runnerFleet(w http.ResponseWriter, r *http.Request) {
 	for _, p := range pools {
 		out = append(out, map[string]any{"id": p.ID, "name": p.Name, "projectId": p.ProjectID, "serviceId": p.ServiceID, "state": p.State, "minIdle": p.MinIdle, "max": p.Max, "assignedWaiting": p.Waiting(), "observedAt": p.Observed, "counts": counts[p.ID]})
 	}
-	httpx.OK(w, map[string]any{"pools": out, "nodesByService": nodes, "live": len(vms)})
+	httpx.OK(w, map[string]any{"pools": out, "nodesByService": nodes, "live": len(vms), "sites": runnerSiteViews(h.runnerSites)})
+}
+
+// runnerSiteViews names each admitted site as measured or on trial.
+func runnerSiteViews(sites map[string]time.Time) map[string]map[string]any {
+	out := map[string]map[string]any{}
+	for id, until := range sites {
+		if until.IsZero() {
+			out[id] = map[string]any{"evidence": "pass"}
+		} else {
+			out[id] = map[string]any{"evidence": "trial", "trialUntil": until}
+		}
+	}
+	return out
 }

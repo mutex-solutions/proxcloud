@@ -308,6 +308,8 @@ type Executor struct {
 	// Refused reports a digest that may no longer be imported (blocklisted or withdrawn upstream),
 	// checked before the first external step of a queued, retried or replayed job (nil = never).
 	Refused func(ctx context.Context, digest string) (code string, err error)
+	// RunnerApproved is Service.RunnerApproved.
+	RunnerApproved func(digest string) bool
 }
 
 // checkpoint persists r through the fence. Any error (lease lost included) stops the executor.
@@ -340,7 +342,7 @@ func (x *Executor) Run(ctx context.Context, jobID string, p VMPayload, f Fence) 
 	if err := p.Validate(); err != nil {
 		return permanent("invalid_payload", "the job payload failed validation")
 	}
-	if p.OS == pve.RunnerImageSlug && !runnerReleaseAllowed(p.Digest) {
+	if p.OS == pve.RunnerImageSlug && !runnerReleaseAllowed(x.RunnerApproved, p.Digest) {
 		return permanent("runner_release_unreviewed", "No reviewed runner image matches this import")
 	}
 	r, err := x.Receipts.Load(ctx, jobID)

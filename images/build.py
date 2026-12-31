@@ -81,6 +81,11 @@ UBUNTU_2404 = {
     "algorithm": "sha256",
     "user": "ubuntu",
 }
+# The runner image pins the checksum (runner-release/inputs-v1.json), so it needs a source that does not move:
+# change this dated release and `ubuntu_sha256` together.
+RUNNER_UBUNTU = dict(UBUNTU_2404,
+    url="https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-amd64.img",
+    sums="https://cloud-images.ubuntu.com/releases/noble/release-20261213/SHA256SUMS")
 UBUNTU_2604 = {
     "url": "https://cloud-images.ubuntu.com/releases/resolute/release-20261016/ubuntu-26.04-server-cloudimg-amd64.img",
     "sums": "https://cloud-images.ubuntu.com/releases/resolute/release-20261016/SHA256SUMS",
@@ -450,7 +455,7 @@ def smoke_test(pve, a, vmid, name):
 def cmd_build(pve, a, img):
     if a.os == runner_profile.SLUG:
         a.runner_inputs = runner_profile.reviewed_inputs()  # before any PVE calls
-        img = dict(UBUNTU_2404, checksum=a.runner_inputs["ubuntu_sha256"])
+        img = dict(RUNNER_UBUNTU, checksum=a.runner_inputs["ubuntu_sha256"])
     vms = pve.vms()
     if a.if_missing and versions_of(vms, a.os, a.node):
         print(json.dumps({"os": a.os, "node": a.node, "built": False}))
@@ -567,7 +572,7 @@ def main():
         if not a.accept_nvidia_licence:
             p.error("%s Build %s with --accept-nvidia-licence" % (NVIDIA_NOTICE, a.os))
         print(NVIDIA_NOTICE, file=sys.stderr)  # stdout is the JSON manifest
-    img = UBUNTU_2404 if a.os == runner_profile.SLUG else IMAGES[a.os]
+    img = RUNNER_UBUNTU if a.os == runner_profile.SLUG else IMAGES[a.os]
     if img.get("iso"):
         if a.command == "base":
             p.error("%s is installed from its ISO: it has no base template" % a.os)

@@ -65,6 +65,7 @@ const (
 	SmokeTemplateMismatch  = "template_mismatch"
 	SmokeDigestWithdrawn   = "digest_withdrawn"
 	SmokeDigestUpstream    = "digest_withdrawn_upstream"
+	SmokeRunnerUnapproved  = "runner_image_not_approved"
 	SmokeCloneFailed       = "clone_failed"
 	SmokeConfigureFailed   = "configure_failed"
 	SmokeResizeFailed      = "resize_failed"
@@ -365,6 +366,8 @@ type SmokeExecutor struct {
 	Blocked func(ctx context.Context, digest string) (bool, error)
 	// Upstream reports whether the current verified catalog withdrew the digest (nil = never).
 	Upstream func(ctx context.Context, digest string) (bool, error)
+	// RunnerApproved is Service.RunnerApproved.
+	RunnerApproved func(digest string) bool
 	// Others lists the VMs that other jobs of the provider have on its smoke-test network (Service.SmokeVMs; nil = none).
 	Others func(ctx context.Context, jobID string, p SmokePayload) ([]SmokeVM, error)
 	// Bounds (defaults: clone task 30m, boot 5m, cloud-init 10m, guest command 60s, poll 5s).
@@ -668,6 +671,9 @@ func (x *SmokeExecutor) test(ctx context.Context, f Fence, jobID string, p Smoke
 		} else if b {
 			return checks, failed(SmokeDigestUpstream, "the publisher withdrew this digest upstream; it is not smoke-tested any more")
 		}
+	}
+	if p.OS == pve.RunnerImageSlug && !runnerReleaseAllowed(x.RunnerApproved, p.Digest) {
+		return checks, failed(SmokeRunnerUnapproved, runnerUnapproved)
 	}
 	// The template must still be exactly this import (read only, never changed).
 	read := x.Template

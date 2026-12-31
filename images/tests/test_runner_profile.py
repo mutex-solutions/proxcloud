@@ -16,7 +16,7 @@ class RunnerImageTest(unittest.TestCase):
 
     def test_unreviewed_inputs_never_contact_provider(self):
         api = Mock()
-        with self.assertRaisesRegex(ValueError, "not reviewed"):
+        with patch.object(runner, "reviewed_inputs", side_effect=ValueError("not reviewed")), self.assertRaisesRegex(ValueError, "not reviewed"):
             build.cmd_build(api, argparse.Namespace(os=runner.SLUG), build.UBUNTU_2404)
         self.assertEqual(api.mock_calls, [])
         self.assertNotIn(runner.SLUG, build.IMAGES)
@@ -26,6 +26,17 @@ class RunnerImageTest(unittest.TestCase):
         for key, value in [("runner", "latest"), ("runner_sha256", ""), ("go", "2.0;no"), ("images", []), ("images", ["ubuntu:latest"])]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 runner.provisioning(dict(self.release, **{key: value}))
+
+    def test_committed_pins_can_build(self):
+        pins = runner.reviewed_inputs()
+        self.assertIn("docker pull --platform linux/amd64 '%s'" % pins["images"][0], runner.provisioning(pins))
+        # A pinned checksum needs a source that does not move: the dated release, never `current`.
+        for key in ("url", "sums"):
+            self.assertRegex(build.RUNNER_UBUNTU[key], r"/releases/noble/release-[0-9]{8}/")
+        api = Mock(); api.vms.return_value = []
+        with patch.object(build, "create_base", side_effect=SystemExit("stop")) as create, self.assertRaises(SystemExit):
+            build.cmd_build(api, argparse.Namespace(os=runner.SLUG, node="node", if_missing=False), build.RUNNER_UBUNTU)
+        self.assertEqual((create.call_args.args[2]["checksum"], create.call_args.args[2]["url"]), (pins["ubuntu_sha256"], build.RUNNER_UBUNTU["url"]))
 
     def test_rendered_fixture_and_private_candidate(self):
         script = runner.provisioning(self.release)

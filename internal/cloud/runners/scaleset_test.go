@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/actions/scaleset"
@@ -45,7 +46,7 @@ func TestRunnerScaleSetSessionPreservesCursorAndTimes(t *testing.T) {
 		JobStartedMessages:   []*scaleset.JobStarted{{JobMessageBase: base, RunnerID: 9, RunnerName: v.RunnerName}},
 		JobCompletedMessages: []*scaleset.JobCompleted{{JobMessageBase: base, RunnerID: 9, RunnerName: v.RunnerName}, {Result: "canceled"}},
 	}}
-	session := ScaleSession{sdk: f, set: p.ScaleSetID, fence: allowRunner}
+	session := ScaleSession{sdk: f, set: p.ScaleSetID, fence: allowRunner, until: time.Now().Add(time.Hour)}
 	m, err := session.Poll(t.Context(), p.ScaleSetID, 100000002, p.Max)
 	if err != nil || f.cursor != 100000002 || f.setCapacity != p.Max || m.Assigned != 5 || len(m.Started) != 1 || len(m.Completed) != 1 || !m.Started[0].At.Equal(now) || !m.Completed[0].At.IsZero() || len(f.acquired) != 0 {
 		t.Fatalf("unexpected transition %+v fake=%+v err=%v", m, f, err)
@@ -69,7 +70,7 @@ func TestRunnerScaleSetLegacyOffersAndEmptyPoll(t *testing.T) {
 		{AcquireJobURL: "https://untrusted.invalid/", JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: 5}},
 		{JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: 5}},
 	}}}
-	session := ScaleSession{sdk: f, set: 10, fence: allowRunner}
+	session := ScaleSession{sdk: f, set: 10, fence: allowRunner, until: time.Now().Add(time.Hour)}
 	if _, err := session.Poll(t.Context(), 10, 0, 0); err != nil || len(f.acquired) != 0 {
 		t.Fatalf("draining accepted legacy jobs: %v %+v", err, f)
 	}
@@ -90,7 +91,7 @@ func TestRunnerPollCommitsBeforeAckAndRecovers(t *testing.T) {
 	p := fixture(t)
 	p.Acknowledged, p.Stored = 6, 6
 	f := &runnerSessionFake{out: &scaleset.RunnerScaleSetMessage{MessageID: 7, Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 1}}}
-	session := ScaleSession{sdk: f, set: p.ScaleSetID, fence: allowRunner}
+	session := ScaleSession{sdk: f, set: p.ScaleSetID, fence: allowRunner, until: time.Now().Add(time.Hour)}
 	writes, acks := 0, 0
 	commit := func(_ context.Context, before Pool, m Message) error {
 		if f.deleted != 0 || before != p || m.ID != 7 {
@@ -137,7 +138,7 @@ func TestRunnerOpeningStatisticsSizeAnEmptyQueue(t *testing.T) {
 			SessionID: uuid.New(), MessageQueueURL: "https://queue.invalid", MessageQueueAccessToken: "fixture",
 			Statistics:     &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: tt.assigned},
 			RunnerScaleSet: &scaleset.RunnerScaleSet{ID: int(p.ScaleSetID), Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: tt.assigned + 7}},
-		}, p.ScaleSetID, allowRunner)
+		}, p.ScaleSetID, time.Now().Add(time.Hour), allowRunner)
 		if err != nil || session.observeOpening(&p) != nil {
 			t.Fatal("opening statistic was not accepted", err)
 		}
@@ -187,6 +188,42 @@ func TestRunnerShortReceiveDoesNotCancelWorkOrAck(t *testing.T) {
 		return ctx.Err()
 	}); err != nil || api.deleted != 7 {
 		t.Fatal("received message not stored and acknowledged", err)
+// A closed site asks for no jobs and accepts none, also when it closes during the long poll. Its running jobs still end
+// in the ledger and at GitHub, against the unchanged pool record.
+func TestRunnerPollAfterSiteCloses(t *testing.T) {
+	for name, tc := range map[string]struct {
+		until    time.Duration
+		capacity int
+	}{"before the poll": {0, 0}, "during the poll": {time.Minute, 4}} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := fixture(t)
+				v := online(t, p, 9)
+				base := scaleset.JobMessageBase{JobID: "job-A", WorkflowRunID: 44, RunnerRequestID: 5}
+				f := &runnerSessionFake{setCapacity: -1, out: &scaleset.RunnerScaleSetMessage{
+					MessageID: 7, Statistics: &scaleset.RunnerScaleSetStatistic{TotalAvailableJobs: 1},
+					JobAvailableMessages: []*scaleset.JobAvailable{{JobMessageBase: base}},
+					JobStartedMessages:   []*scaleset.JobStarted{{JobMessageBase: base, RunnerID: 9, RunnerName: v.RunnerName}},
+					JobCompletedMessages: []*scaleset.JobCompleted{{JobMessageBase: base, RunnerID: 9, RunnerName: v.RunnerName}},
+				}}
+				session := ScaleSession{sdk: f, set: p.ScaleSetID, until: time.Now().Add(tc.until), fence: func(context.Context) error {
+					if f.setCapacity >= 0 { // the message is here, the site closes before it is answered
+						time.Sleep(tc.until)
+					}
+					return nil
+				}}
+				acks, vms := 0, []VM{v}
+				err := pollMessage(t.Context(), p, &session, func(_ context.Context, before Pool, m Message) error {
+					if before != p {
+						t.Errorf("pool snapshot changed: %+v", before)
+					}
+					return before.Apply(m, vms, now)
+				}, func(context.Context, Pool) error { acks++; return nil })
+				if err != nil || f.setCapacity != tc.capacity || len(f.acquired) != 0 || vms[0].State != Removing || f.deleted != 7 || acks != 1 {
+					t.Fatalf("%v, fake %+v, VM %s, %d acknowledgments", err, f, vms[0].State, acks)
+				}
+			})
+		})
 	}
 }
 

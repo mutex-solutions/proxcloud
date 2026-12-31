@@ -883,7 +883,7 @@ func (s *Service) publishCatalog(ctx context.Context, pv LifecyclePVE, id, confi
 	case smoke.Result != SmokePass:
 		return nil, lcErr(http.StatusConflict, "smoke_not_passed", "The latest smoke test of this template did not pass ("+smoke.Code+"); fix the cause and run it again")
 	}
-	if p.OS == pve.RunnerImageSlug && (!runnerReleaseAllowed(p.Digest) || !runnerSmokePassed(smoke)) {
+	if p.OS == pve.RunnerImageSlug && (!runnerReleaseAllowed(s.RunnerApproved, p.Digest) || !runnerSmokePassed(smoke)) {
 		return nil, lcErr(409, "runner_smoke_required", "A reviewed digest and completed private linked runner check are required")
 	}
 	cfg, err := importTemplate(ctx, pv, p, p.Node, rec.VMID)

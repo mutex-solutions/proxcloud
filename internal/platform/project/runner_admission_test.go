@@ -5,7 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -66,12 +69,16 @@ func TestRunnerEvidenceRequiresEveryCaseAndExactPin(t *testing.T) {
 }
 
 func TestRunnerAdmissionShipsWithoutApprovalsAndMakesNoReads(t *testing.T) {
-	doc, err := reviewedRunnerSiteConfig("/intentionally/missing/private/site.json", time.Now().UTC())
+	approvals, err := LoadRunnerApprovals("")
+	if err != nil || approvals.ImageApproved("") || approvals.ImageApproved("sha256:"+strings.Repeat("4", 64)) {
+		t.Fatalf("release approves an image: %v", err)
+	}
+	doc, err := loadRunnerSiteConfig(approvals, "/intentionally/missing/private/site.json", time.Now().UTC())
 	if err != nil || len(doc.Sites) != 0 {
 		t.Fatalf("release evidence not empty: %+v %v", doc, err)
 	}
 	var h Handler // any provider or database call would be an invalid nil dependency
-	ready, err := h.ConfigureProductionRunnerSite(nil, "/intentionally/missing/private/site.json")
+	ready, err := h.ConfigureProductionRunnerSite(nil, approvals, "/intentionally/missing/private/site.json")
 	if ready || err != nil || h.RunnerRuntimeConfigured() || h.runnerGate != nil {
 		t.Fatalf("default runtime activated: %t %v", ready, err)
 	}
@@ -82,43 +89,201 @@ func TestRunnerAdmissionShipsWithoutApprovalsAndMakesNoReads(t *testing.T) {
 	}
 }
 
-func TestRunnerAdmissionPrivateCommitmentRejectsDriftAndExpiry(t *testing.T) {
+// One operator file approves the image first and the site later. Everything that does not match it exactly stays closed.
+func TestRunnerApprovalsFile(t *testing.T) {
 	now := time.Now().UTC()
 	doc, manifest := runnerEvidenceFixture(now)
-	commitment := runnerSiteCommitment(doc.Sites[0])
-	public, _ := json.Marshal(runnerCommitments{Schema: 1, Commitments: []string{commitment}})
-	private, _ := json.Marshal(doc)
-	path := filepath.Join(t.TempDir(), "site.json")
-	if err := os.WriteFile(path, private, 0o600); err != nil {
-		t.Fatal(err)
+	dir := t.TempDir()
+	file := func(name string, v any) string {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
 	}
-	pin := func(d string) bool { return d == manifest }
-	loaded, err := loadRunnerSiteConfig(public, path, pin, now)
-	if err != nil || len(loaded.Sites) != 1 || !loaded.Sites[0].Nodes[0].valid(pin, now) {
-		t.Fatalf("valid private commitment refused: %v", err)
+	site := filepath.Join(dir, "site.json")
+	load := func(v any) (RunnerApprovals, runnerEvidenceDoc, error) {
+		t.Helper()
+		a, err := LoadRunnerApprovals(file("approvals.json", v))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := loadRunnerSiteConfig(a, site, now)
+		return a, got, err
 	}
-	if loaded.Sites[0].Nodes[0].valid(pin, now.Add(2*time.Hour)) {
+
+	// Restart 1: the image alone, no site file is configured.
+	imageOnly := map[string]any{"schema": 1, "imageDigest": manifest}
+	path := site
+	site = ""
+	a, got, err := load(imageOnly)
+	if err != nil || !a.ImageApproved(manifest) || a.ImageApproved("sha256:"+strings.Repeat("9", 64)) || len(got.Sites) != 0 {
+		t.Fatalf("image-only approval: %+v %v", got, err)
+	}
+	// Restart 2: the first site record is refused, and the startup error names the commitment to approve.
+	site = path
+	file("site.json", doc)
+	var h Handler
+	ready, err := h.ConfigureProductionRunnerSite(nil, a, site)
+	if ready || !errors.Is(err, runners.ErrBlocked) {
+		t.Fatalf("first site record: %t %v", ready, err)
+	}
+	reported := regexp.MustCompile(`sha256:[0-9a-f]{64}`).FindString(err.Error())
+	// Restart 3: with exactly the reported commitment.
+	full := map[string]any{"schema": 1, "imageDigest": manifest, "commitments": []string{reported}}
+	a, got, err = load(full)
+	if err != nil || len(got.Sites) != 1 || !got.Sites[0].Nodes[0].valid(a.ImageApproved, now) {
+		t.Fatalf("approved site refused: %v", err)
+	}
+	if got.Sites[0].Nodes[0].valid(a.ImageApproved, now.Add(2*time.Hour)) {
 		t.Fatal("loaded proof survived its runtime expiry")
 	}
-	if strings.Contains(string(public), doc.Sites[0].Service) || strings.Contains(string(public), doc.Sites[0].Network.CIDR) || strings.Contains(string(public), doc.Sites[0].Nonce) {
-		t.Fatal("public commitment exposed private fields")
+	// The site is approved, its image is not.
+	if _, _, err := load(map[string]any{"schema": 1, "commitments": full["commitments"]}); !errors.Is(err, runners.ErrBlocked) {
+		t.Fatalf("site without an approved image: %v", err)
 	}
+	// Another record than the approved one: refused, and the log names the commitment to approve and nothing private.
 	doc.Sites[0].AllowedOrganizations[0] = "other-org"
-	changed, _ := json.Marshal(doc)
-	if err := os.WriteFile(path, changed, 0o600); err != nil {
+	file("site.json", doc)
+	if _, _, err := load(full); !errors.Is(err, runners.ErrBlocked) || !strings.Contains(err.Error(), runnerSiteCommitment(doc.Sites[0])) || strings.Contains(err.Error(), "other-org") || strings.Contains(err.Error(), doc.Sites[0].Nonce) {
+		t.Fatalf("changed site record: %v", err)
+	}
+
+	for name, body := range map[string]string{
+		"unknown field":     `{"schema":1,"imageDigest":"` + manifest + `","trust":true}`,
+		"duplicate field":   `{"schema":1,"schema":1}`,
+		"short digest":      `{"schema":1,"imageDigest":"sha256:44"}`,
+		"tag":               `{"schema":1,"imageDigest":"latest"}`,
+		"other schema":      `{"schema":2,"imageDigest":"` + manifest + `"}`,
+		"listed twice":      `{"schema":1,"commitments":["` + manifest + `","` + manifest + `"]}`,
+		"trailing document": `{"schema":1}{}`,
+		"empty":             ``,
+		"too large":         `{"schema":1}` + strings.Repeat(" ", maxRunnerFile),
+	} {
+		path := filepath.Join(dir, "bad.json")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if a, err := LoadRunnerApprovals(path); !errors.Is(err, runners.ErrBlocked) || a.ImageApproved(manifest) || len(a.sites) != 0 {
+			t.Errorf("%s: %+v %v", name, a, err)
+		}
+	}
+}
+
+// A mounted Kubernetes Secret: ..data/<key> behind two symlinks, readable by everyone in the container.
+func TestRunnerFilePermissions(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "v1"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadRunnerSiteConfig(public, path, pin, now); !errors.Is(err, runners.ErrBlocked) {
-		t.Fatalf("unreviewed private data accepted: %v", err)
-	}
-	if err := os.WriteFile(path, private, 0o600); err != nil {
+	real, link := filepath.Join(dir, "v1", "site.json"), filepath.Join(dir, "site.json")
+	if err := errors.Join(os.WriteFile(real, []byte("{}"), 0o600), os.Symlink("v1", filepath.Join(dir, "..data")), os.Symlink("..data/site.json", link)); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(path, 0o644); err != nil {
+	for mode, ok := range map[os.FileMode]bool{0o600: true, 0o400: true, 0o440: true, 0o644: true, 0o664: false, 0o602: false} {
+		if err := os.Chmod(real, mode); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readRunnerFile(link); (err == nil) != ok {
+			t.Errorf("mode %o: %v", mode, err)
+		}
+	}
+	pipe := filepath.Join(dir, "pipe")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadRunnerSiteConfig(public, path, pin, now); !errors.Is(err, runners.ErrBlocked) {
-		t.Fatalf("publicly readable site input accepted: %v", err)
+	for _, path := range []string{dir, pipe, "site.json", filepath.Join(dir, "missing")} {
+		if _, err := readRunnerFile(path); !errors.Is(err, runners.ErrBlocked) {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+}
+
+// "trial" lets the product measure what only runner VMs can show: for 14 days, by the operator's own approval.
+func TestRunnerTrial(t *testing.T) {
+	now := time.Now().UTC()
+	doc, manifest := runnerEvidenceFixture(now)
+	pin := func(d string) bool { return d == manifest }
+	admit := func(mine bool, days time.Duration) (runnerEvidenceDoc, error) {
+		for i, g := range doc.Sites[0].Nodes[0].Gates {
+			if g.ID == "S1(k)" || g.ID == "S4" {
+				doc.Sites[0].Nodes[0].Gates[i].Result = "trial"
+				doc.Sites[0].Nodes[0].Gates[i].ValidUntil = g.MeasuredAt.Add(days * 24 * time.Hour)
+			}
+		}
+		raw, _ := json.Marshal(doc)
+		return readRunnerEvidence(raw, map[string]bool{runnerSiteCommitment(doc.Sites[0]): mine}, pin, now)
+	}
+	got, err := admit(true, 14)
+	if err != nil {
+		t.Fatalf("trial refused: %v", err)
+	}
+	h := Handler{runnerGate: &qualifiedRunnerSite{proof: got}}
+	if until := h.RunnerSites()["pve-test"]; !until.Equal(now.Add(-time.Hour).Add(14 * 24 * time.Hour)) {
+		t.Fatalf("trial end: %v", until)
+	}
+	if got.Sites[0].Nodes[0].valid(pin, now.Add(14*24*time.Hour)) {
+		t.Fatal("trial outlived its 14 days")
+	}
+	if _, err := admit(true, 15); !errors.Is(err, runners.ErrBlocked) {
+		t.Fatalf("15 days: %v", err)
+	}
+	if _, err := admit(false, 14); !errors.Is(err, runners.ErrBlocked) {
+		t.Fatalf("trial from a list that ships with the release: %v", err)
+	}
+	h.runnerGate.(*qualifiedRunnerSite).proof, _ = runnerEvidenceFixture(now)
+	if until, ok := h.RunnerSites()["pve-test"]; !ok || !until.IsZero() {
+		t.Fatalf("measured site shown as trial: %v", until)
+	}
+	if until := h.runnerGate.(*qualifiedRunnerSite).proof.Sites[0].openUntil(); !until.Equal(now.Add(time.Hour)) {
+		t.Fatalf("a measured site takes jobs until %v", until)
+	}
+}
+
+// The earliest trial ends new work on every node, in a running replica as in one that loads the same record then.
+func TestRunnerTrialCutoffIsTheSites(t *testing.T) {
+	now := time.Now().UTC()
+	doc, manifest := runnerEvidenceFixture(now)
+	pin := func(d string) bool { return d == manifest }
+	site := &doc.Sites[0]
+	second := site.Nodes[0]
+	second.Node, second.Template, second.Gates = "pve2", 9201, slices.Clone(second.Gates)
+	site.Nodes = append(site.Nodes, second)
+	for i, end := range []time.Duration{time.Minute, 7 * 24 * time.Hour} {
+		g := site.Nodes[i].Gates
+		for j := range g {
+			g[j].ValidUntil = now.Add(30 * 24 * time.Hour)
+		}
+		g[len(g)-1].Result, g[len(g)-1].ValidUntil = "trial", now.Add(end)
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved := map[string]bool{runnerSiteCommitment(*site): true}
+	cutoff := site.trialUntil()
+	if !cutoff.Equal(now.Add(time.Minute)) || !site.openUntil().Equal(cutoff) {
+		t.Fatalf("reported cutoff: %v, listener cutoff: %v", cutoff, site.openUntil())
+	}
+	for at, open := range map[time.Time]bool{now: true, cutoff.Add(-time.Second): true, cutoff: false, cutoff.Add(time.Hour): false} {
+		_, err := readRunnerEvidence(raw, approved, pin, at)
+		if slots := site.slots(8, pin, at); (err == nil) != open || (slots == 8) != open || (slots == 0) == open {
+			t.Errorf("%s after the cutoff: reload %v, live slots %d", at.Sub(cutoff), err, slots)
+		}
+	}
+	// A VM on the second node gets no network once the first node's trial is over: refused before any provider call, which
+	// this empty handler could not make.
+	site.Nodes[0].Gates[len(requiredRunnerGateCases)-1].ValidUntil = now.Add(-time.Second)
+	g := qualifiedRunnerSite{h: &Handler{}, proof: doc, pin: pin}
+	p := runners.Pool{ID: "pool", State: runners.Active, Config: runners.Config{ServiceID: site.Service, Organization: "org-test"}}
+	v := runners.VM{PoolID: "pool", ProviderRevision: site.ProviderGeneration, Cluster: site.Cluster, Placement: runners.Placement{ServiceID: site.Service, Node: "pve2"}}
+	if _, err := g.Settings(t.Context(), p, v); !errors.Is(err, runners.ErrBlocked) {
+		t.Fatalf("network after the cutoff: %v", err)
 	}
 }
 

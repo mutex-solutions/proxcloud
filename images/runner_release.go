@@ -11,8 +11,9 @@ import (
 
 // Reviewed release commitments are included in the binary. A new build input set invalidates
 // an older output even when an operator supplies its exact old OCI digest.
-// Nothing in the network, an environment variable, a PVE tag or a project request
-// can add a production pin. Release reviewers own the three versioned files.
+// Nothing in the network, a PVE tag or a project request can add to it. Release reviewers
+// own the three versioned files; an operator approves an image for the own site only, in
+// PROXCLOUD_GITHUB_RUNNER_APPROVALS_FILE.
 //
 //go:embed runner-release/inputs-v1.json
 var runnerInputs []byte

@@ -10,10 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -1313,6 +1315,10 @@ func run() error {
 			log.Warn("shutdown: power task runner did not return; its jobs resume elsewhere")
 		}
 	}()
+	runnerApprovals, err := project.LoadRunnerApprovals(cfg.Server.GitHubRunnerApprovalsFile)
+	if err != nil {
+		log.Error("GitHub runner approvals file refused; nothing in it is approved", "err", err)
+	}
 	// GHCR template updates (docs/template-updates.md): discovery always; the VM import runner only
 	// when PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true. Every GitHub call uses the GitHub
 	// integration's token (decrypted per call, never logged).
@@ -1321,7 +1327,7 @@ func run() error {
 		Token: func(ctx context.Context) (string, string, error) {
 			return tuRepo.GitHubToken(ctx, func(v any) any { return enc.DecryptObject(v) })
 		},
-		Jobs: jobStore, DB: pg, Receipts: templateupdates.PGReceipts{DB: pg}, Smokes: templateupdates.PGSmokes{DB: pg}, VMEnabled: cfg.Jobs.TemplateUpdatesVM,
+		Jobs: jobStore, DB: pg, Receipts: templateupdates.PGReceipts{DB: pg}, Smokes: templateupdates.PGSmokes{DB: pg}, VMEnabled: cfg.Jobs.TemplateUpdatesVM, RunnerApproved: runnerApprovals.ImageApproved,
 		Nvidia:         templateupdates.PGNvidia{DB: pg},
 		SandboxEnabled: cfg.Jobs.TemplateUpdatesSandbox, Sandbox: templateupdates.PGSandbox{DB: pg},
 	}
@@ -1358,17 +1364,28 @@ func run() error {
 	}
 	adminH.SetTemplateUpdates(tuSvc)
 	if cfg.Server.GitHubRunnerController {
-		// Site and image release evidence are compiled independently of this
-		// switch. Do not partially start or make startup depend on a live API.
-		ready, err := projectH.ConfigureProductionRunnerSite(tuSvc, cfg.Server.GitHubRunnerSiteFile)
-		if err != nil || !ready {
-			log.Warn("GitHub runner controller requested but release evidence or site wiring is unavailable")
+		// Site and image approvals are independent of this switch. Do not
+		// partially start or make startup depend on a live API.
+		ready, err := projectH.ConfigureProductionRunnerSite(tuSvc, runnerApprovals, cfg.Server.GitHubRunnerSiteFile)
+		if err != nil {
+			log.Warn("GitHub runner controller requested but the site is not admitted", "err", err)
+		} else if !ready {
+			log.Warn("GitHub runner controller requested but no site record is approved")
 		} else if stop, wait, err := startManagedRunnerController(ctx, projectH, projectH.RunnerRuntimeConfigured, log); err != nil {
 			log.Warn("GitHub runner controller requested but no qualified runtime is configured")
 		} else {
 			stopRunnerController = stop
 			defer func() { stop(); wait() }()
 		}
+	}
+	runnerSites := projectH.RunnerSites()
+	adminH.SetRunnerSites(runnerSites)
+	if a := runnerApprovals; a.ImageDigest != "" || len(a.Commitments) > 0 {
+		log.Info("GitHub runner approvals of the operator", "imageDigest", a.ImageDigest, "commitments", a.Commitments, "sites", runnerSites)
+		ev := audit.SystemEvent()
+		ev.Action, ev.ResourceType, ev.ResourceID, ev.Outcome = audit.ActionUpdate, "GITHUB_RUNNER_APPROVALS", "startup", audit.OutcomeSuccess
+		ev.Changes = []audit.PropertyChange{{Field: "imageDigest", NewValue: a.ImageDigest}, {Field: "commitments", NewValue: a.Commitments}, {Field: "sites", NewValue: slices.Sorted(maps.Keys(runnerSites))}}
+		auditSvc.LogAsync(ev)
 	}
 	// ponytail: reads the newest 500 receipts at each sync; a query by provider and variant when a site has more.
 	syncJob.WithNodeTemplates(func(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) error {
@@ -1634,7 +1651,7 @@ func run() error {
 				if err != nil {
 					return nil, err
 				}
-				return &templateupdates.Executor{PVE: ps.C, Blobs: gh, Receipts: templateupdates.PGReceipts{DB: pg}, HeadroomPct: es.PVEStorageHeadroomPct(), UploadLock: ps.LockImportUpload,
+				return &templateupdates.Executor{PVE: ps.C, Blobs: gh, Receipts: templateupdates.PGReceipts{DB: pg}, HeadroomPct: es.PVEStorageHeadroomPct(), UploadLock: ps.LockImportUpload, RunnerApproved: tuSvc.RunnerApproved,
 					Refused: func(ctx context.Context, d string) (string, error) {
 						if b, err := tuSvc.Receipts.Blocked(ctx, d); err != nil || b != nil {
 							return "digest_withdrawn", err
@@ -1659,7 +1676,7 @@ func run() error {
 				if err != nil {
 					return nil, err
 				}
-				return &templateupdates.SmokeExecutor{PVE: ps.C, Receipts: tuSvc.Smokes, Others: tuSvc.SmokeVMs, Blocked: func(ctx context.Context, d string) (bool, error) {
+				return &templateupdates.SmokeExecutor{PVE: ps.C, Receipts: tuSvc.Smokes, Others: tuSvc.SmokeVMs, RunnerApproved: tuSvc.RunnerApproved, Blocked: func(ctx context.Context, d string) (bool, error) {
 					b, err := tuSvc.Receipts.Blocked(ctx, d)
 					return b != nil, err
 				}, Upstream: tuSvc.UpstreamWithdrawn}, nil

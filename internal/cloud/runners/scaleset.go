@@ -171,12 +171,13 @@ type ScaleSession struct {
 	opening *scaleset.RunnerScaleSetStatistic
 	fence   func(context.Context) error
 	clock   jobClockLookup
+	until   time.Time // Admission.OpenUntil
 
 	// ReceiveTimeout bounds only the wait for a message, not processing or ACK.
 	ReceiveTimeout time.Duration
 }
 
-func OpenScaleSession(ctx context.Context, sdk *scaleset.Client, set int64, owner string, fence func(context.Context) error) (*ScaleSession, func(context.Context) error, error) {
+func OpenScaleSession(ctx context.Context, sdk *scaleset.Client, set int64, owner string, until time.Time, fence func(context.Context) error) (*ScaleSession, func(context.Context) error, error) {
 	if sdk == nil || fence == nil || !validSDKID(set) || owner == "" {
 		return nil, nil, ErrBlocked
 	}
@@ -185,11 +186,11 @@ func OpenScaleSession(ctx context.Context, sdk *scaleset.Client, set int64, owne
 		return nil, nil, githubapp.RunnerSDKError(err)
 	}
 	closeSession := func(ctx context.Context) error { return githubapp.RunnerSDKError(s.Close(ctx)) }
-	verified, err := verifiedScaleSession(s, s.Session(), set, fence)
+	verified, err := verifiedScaleSession(s, s.Session(), set, until, fence)
 	return verified, closeSession, err
 }
 
-func verifiedScaleSession(s sdkSession, session scaleset.RunnerScaleSetSession, set int64, fence func(context.Context) error) (*ScaleSession, error) {
+func verifiedScaleSession(s sdkSession, session scaleset.RunnerScaleSetSession, set int64, until time.Time, fence func(context.Context) error) (*ScaleSession, error) {
 	if session.SessionID == uuid.Nil || session.RunnerScaleSet == nil || int64(session.RunnerScaleSet.ID) != set || session.MessageQueueAccessToken == "" || session.MessageQueueURL == "" {
 		return nil, ErrConflict
 	}
@@ -199,7 +200,7 @@ func verifiedScaleSession(s sdkSession, session scaleset.RunnerScaleSetSession, 
 	}
 	// Deliberately no production jobClockLookup: the approved runner App has
 	// no Actions job evidence access and its SDK exposes assignment, not start.
-	return &ScaleSession{sdk: s, set: set, opening: opening, fence: fence}, nil
+	return &ScaleSession{sdk: s, set: set, opening: opening, fence: fence, until: until}, nil
 }
 
 func (s *ScaleSession) observeOpening(p *Pool) error {
@@ -221,6 +222,9 @@ func (s *ScaleSession) Poll(ctx context.Context, set, cursor int64, capacity int
 	}
 	if err := s.fence(ctx); err != nil {
 		return Message{}, err
+	}
+	if !time.Now().Before(s.until) {
+		capacity = 0
 	}
 	receive := ctx
 	if s.ReceiveTimeout > 0 {
@@ -280,6 +284,10 @@ func (s *ScaleSession) Poll(ctx context.Context, set, cursor int64, capacity int
 		// Ignore event URLs: the SDK calls the current session's typed route.
 		if err := s.fence(ctx); err != nil {
 			return Message{}, err
+		}
+		// The site may have closed during the long poll or the fence.
+		if !time.Now().Before(s.until) {
+			return out, nil
 		}
 		if _, err := s.sdk.AcquireJobs(ctx, ids); err != nil {
 			return Message{}, githubapp.RunnerSDKError(err)

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/mutex-solutions/proxcloud/images"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
 
@@ -113,7 +114,7 @@ func builtinLines() (oses, packages []string) {
 		}
 	}
 	// A reviewed release also offers its private runner line to Template updates. No unpinned package lookups.
-	if runnerReleaseAllowed(reviewedRunnerArtifact) {
+	if images.ReviewedRunnerArtifactDigest() != "" {
 		oses = append(oses, pve.RunnerImageSlug)
 	}
 	for _, s := range oses {

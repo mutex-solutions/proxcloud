@@ -3,6 +3,7 @@ package templateupdates
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -52,7 +53,8 @@ func TestRunnerImageRequiresBothClonesAndCleanup(t *testing.T) {
 		shared, bad, foreign bool
 		clones               int
 		pass                 bool
-	}{{"qualified fixture", false, false, false, 2, true}, {"shared storage", true, false, false, 0, false}, {"missing timer or launcher", false, true, false, 2, false}, {"inherited NIC", false, false, true, 0, false}} {
+		code                 string
+	}{{"approval removed after enqueue", false, false, false, 0, false, SmokeRunnerUnapproved}, {"qualified fixture", false, false, false, 2, true, ""}, {"shared storage", true, false, false, 0, false, "runner_store_unsupported"}, {"missing timer or launcher", false, true, false, 2, false, "runner_guest_check"}, {"inherited NIC", false, false, true, 0, false, "runner_template_shape"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			x, base, rec, p := smokeSetup(t, "os")
 			p.OS = pve.RunnerImageSlug
@@ -70,11 +72,19 @@ func TestRunnerImageRequiresBothClonesAndCleanup(t *testing.T) {
 			base.cloneHook = func(id int) { base.vms[id].cfg["smbios1"] = "uuid=dc335c82-8b97-4993-8ea2-d004f7eb9acf" }
 			pv := &runnerSmokeFake{smokePVE: base, shared: tc.shared, brokenGuest: tc.bad}
 			x.PVE = pv
+			x.RunnerApproved = func(d string) bool { return d == p.Digest }
+			if tc.code == SmokeRunnerUnapproved {
+				// The job had started before the restart: its VM still goes, and no other one is made.
+				x.RunnerApproved = func(string) bool { return false }
+				base.vms[9301] = &smokeVM{node: "pve1", running: true, cfg: pve.VMConfig{"name": SmokeVMName(smokeJob), "pool": pve.TemplatePool, "tags": "proxcloud;pc-tu-smoke;" + SmokeOwnerTag(smokeJob)}}
+				r.Step, r.VMID = SmokeBooting, 9301
+				rec.m[smokeJob] = r
+			}
 			if err := x.Run(t.Context(), smokeJob, p, &testFence{epoch: 1, budget: -1}); err != nil {
 				t.Fatal(err)
 			}
 			got, _ := rec.LoadSmoke(t.Context(), smokeJob)
-			if runnerSmokePassed(got) != tc.pass || len(pv.clones) != tc.clones || len(testVMsLeft(base)) != 0 || (pv.handoffs == 1) != tc.pass {
+			if runnerSmokePassed(got) != tc.pass || got.Code != tc.code || !got.Cleaned || len(pv.clones) != tc.clones || len(testVMsLeft(base)) != 0 || (pv.handoffs == 1) != tc.pass {
 				t.Fatalf("receipt=%+v clones=%v handoffs=%d", got, pv.clones, pv.handoffs)
 			}
 			if len(pv.clones) == 2 && (!pv.clones[0].Full || pv.clones[0].Storage != p.DiskStorage || pv.clones[1].Full || pv.clones[1].Storage != "" || base.lastConfig["sshkeys"] != "" || !strings.Contains(base.lastConfig["smbios1"], "uuid=dc335c82")) {
@@ -114,11 +124,90 @@ func TestRunnerImagePrivateLifecycle(t *testing.T) {
 			t.Fatal(i, tags)
 		}
 	}
-	if runnerReleaseAllowed("") || runnerReleaseAllowed(dg('f')) {
+	if runnerReleaseAllowed(nil, "") || runnerReleaseAllowed(nil, dg('f')) {
 		t.Fatal("unreviewed digest enabled")
 	}
 	s := Service{VMEnabled: true}
 	if _, err := s.EnqueueVM(t.Context(), VMRequest{Package: "proxcloud-vm-" + p.OS, Digest: dg('f'), ConfirmDigest: dg('f')}, "operator"); err == nil {
 		t.Fatal("unreviewed image enqueued")
+	}
+}
+
+// The digest the operator approved, and only that one, passes the import gate and the import job of a release whose own
+// list is empty. No site record is needed for it.
+func TestRunnerImageImportNeedsTheApprovedDigest(t *testing.T) {
+	approved := func(d string) bool { return d == dg('9') }
+	s := Service{VMEnabled: true, RunnerApproved: approved}
+	if _, err := s.catalogGate(t.Context(), runnerPackage, dg('9')); err != nil {
+		t.Fatalf("approved runner image refused: %v", err)
+	}
+	for pkg, d := range map[string]string{runnerPackage: dg('8'), "proxcloud-vm-unknown": dg('9')} {
+		if _, err := s.catalogGate(t.Context(), pkg, d); err == nil {
+			t.Fatalf("%s %s passed", pkg, d)
+		}
+	}
+	for _, ok := range []bool{true, false} {
+		x, _, _, rec, p := setup(t)
+		p.OS, p.Package, p.Tag = pve.RunnerImageSlug, runnerPackage, pve.RunnerImageSlug+"-os-20261111000000-aaaaaaaaaaaa"
+		r := rec.m[testJob]
+		r.Payload = p
+		rec.m[testJob] = r
+		if ok {
+			x.RunnerApproved = approved
+		}
+		err := x.Run(t.Context(), testJob, p, &testFence{epoch: 1, budget: -1})
+		if (err == nil) != ok || isPermanent(err) == ok {
+			t.Fatalf("approved=%t: %v", ok, err)
+		}
+	}
+}
+
+// The smoke button follows the approval: a staged runner image that is not approved (any more) offers none.
+func TestRunnerImageSmokeActionNeedsTheApproval(t *testing.T) {
+	p := smokePayloadFor("os").importPayload()
+	p.OS, p.Package, p.Tag = pve.RunnerImageSlug, runnerPackage, pve.RunnerImageSlug+"-os-"+p.BuildVersion+"-aaaaaaaaaaaa"
+	rec := Receipt{ID: testJob, Payload: p, Step: StepSucceeded, VMID: 9300}
+	rows := map[string]ProviderRows{p.ServiceID: {readAt: time.Now(), Rows: []pve.ClusterResource{{Type: "qemu", Node: p.Node, Pool: pve.TemplatePool, VMID: 9300, Template: 1, Name: TemplateName(p), Tags: TemplateTags(p)}}}}
+	for _, ok := range []bool{true, false} {
+		s := &Service{VMEnabled: true, RunnerApproved: func(d string) bool { return ok && d == p.Digest }}
+		if st := s.stateOf(t.Context(), rec, rows, nil); st.State != StateStaged || st.Actions.Smoke != ok || !st.Actions.Withdraw {
+			t.Errorf("approved=%t: %+v", ok, st)
+		}
+	}
+}
+
+// The operator removes the approval between the click and the job: a new test is refused, and the queued one ends without a clone.
+func TestPGRunnerImageApprovalRemovedAfterSmokeEnqueue(t *testing.T) {
+	db, jobs := pgFixture(t)
+	x, base, _, sp := smokeSetup(t, "os")
+	p := sp.importPayload()
+	p.OS, p.Package, p.Tag = pve.RunnerImageSlug, runnerPackage, pve.RunnerImageSlug+"-os-"+p.BuildVersion+"-aaaaaaaaaaaa"
+	approved := true
+	s := &Service{DB: db, Jobs: jobs, Receipts: PGReceipts{DB: db}, Smokes: PGSmokes{DB: db}, VMEnabled: true, RunnerApproved: func(d string) bool { return approved && d == p.Digest }}
+	if err := s.Smokes.Ensure(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Receipts.Save(t.Context(), &Receipt{ID: testJob, Kind: "vm", Payload: p, Step: StepSucceeded, VMID: 9300, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	queued, err := s.EnqueueSmoke(t.Context(), testJob, sp.Network, "operator", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved = false
+	var le *LifecycleError
+	if _, err := s.EnqueueSmoke(t.Context(), testJob, sp.Network, "operator", false); !errors.As(err, &le) || le.Status != 409 || le.Code != SmokeRunnerUnapproved {
+		t.Fatalf("enqueue without the approval: %v", err)
+	}
+	pv := &runnerSmokeFake{smokePVE: base}
+	x.PVE, x.Receipts, x.RunnerApproved = pv, s.Smokes, s.RunnerApproved
+	r := &Runner{Store: jobs, Receipts: s.Receipts, Smokes: s.Smokes, Lease: 30 * time.Second, Log: slog.New(slog.DiscardHandler),
+		BuildSmoke: func(context.Context, SmokePayload) (*SmokeExecutor, error) { return x, nil }}
+	if did, err := r.RunOnce(t.Context()); !did || err != nil {
+		t.Fatalf("did %v err %v", did, err)
+	}
+	got, err := s.Smokes.LoadSmoke(t.Context(), queued.ID)
+	if err != nil || got == nil || got.Code != SmokeRunnerUnapproved || got.Result != SmokeFail || !got.Cleaned || len(pv.clones) != 0 || base.mutations != 0 {
+		t.Fatalf("receipt %+v clones %v calls %v err %v", got, pv.clones, base.calls, err)
 	}
 }

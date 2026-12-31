@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mutex-solutions/proxcloud/images"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -19,6 +18,7 @@ type qualifiedRunnerSite struct {
 	h      *Handler
 	proof  runnerEvidenceDoc
 	images *templateupdates.Service
+	pin    func(string) bool // RunnerApprovals.ImageApproved
 }
 
 var _ RunnerGate = (*qualifiedRunnerSite)(nil)
@@ -26,16 +26,16 @@ var _ RunnerNetworkQualification = (*qualifiedRunnerSite)(nil)
 
 // ConfigureProductionRunnerSite is startup-only composition. A request flag,
 // the App connection and a published VM tag cannot populate reviewed evidence.
-// Return disabled on the release's intentional empty set, without any I/O.
-func (h *Handler) ConfigureProductionRunnerSite(templates *templateupdates.Service, privateSiteFile string) (bool, error) {
-	proof, err := reviewedRunnerSiteConfig(privateSiteFile, time.Now().UTC())
+// Without an approved site it returns disabled, without any I/O.
+func (h *Handler) ConfigureProductionRunnerSite(templates *templateupdates.Service, approvals RunnerApprovals, privateSiteFile string) (bool, error) {
+	proof, err := loadRunnerSiteConfig(approvals, privateSiteFile, time.Now().UTC())
 	if err != nil || len(proof.Sites) == 0 {
 		return false, err
 	}
 	if h.cloud == nil || h.esSvc == nil || h.pveFor == nil || h.runnerLinks == nil || h.sdnLock == nil || h.pveReservations == nil || templates == nil || !templates.VMEnabled {
 		return false, runners.ErrBlocked
 	}
-	site := &qualifiedRunnerSite{h: h, proof: proof, images: templates}
+	site := &qualifiedRunnerSite{h: h, proof: proof, images: templates, pin: approvals.ImageApproved}
 	registrar := h.SDKRunnerRegistrar()
 	leases := NewRunnerSiteLeases(h.cloud.DB(), site)
 	if registrar == nil || leases == nil {
@@ -44,6 +44,17 @@ func (h *Handler) ConfigureProductionRunnerSite(templates *templateupdates.Servi
 	h.SetRunnerGate(site)
 	h.SetRunnerRuntime(leases, registrar)
 	return true, nil
+}
+
+// RunnerSites names the admitted providers, each with the end of its trial (zero: every case is measured).
+func (h *Handler) RunnerSites() map[string]time.Time {
+	out := map[string]time.Time{}
+	if g, ok := h.runnerGate.(*qualifiedRunnerSite); ok {
+		for _, s := range g.proof.Sites {
+			out[s.Service] = s.trialUntil()
+		}
+	}
+	return out
 }
 
 func (g *qualifiedRunnerSite) reviewed(service, organization string) (runnerSiteProof, bool) {
@@ -153,9 +164,9 @@ func (g *qualifiedRunnerSite) resolve(ctx context.Context, project, poolID strin
 	} else {
 		node, err = pve.PickNode(nodes, vms, pve.SchedReq{VCPUs: size.VCPUs, RAMMb: int64(size.RAMMiB), OvercommitCPU: es.PVEOvercommitCPU(), AllowedNodes: allowed, ReserveMem: reserve})
 	}
-	effective := min(config.Max, site.SiteLimit)
-	if err != nil || !allowed[node] {
-		// A full qualified site may still process events and clean VMs. An
+	effective := site.slots(config.Max, g.pin, time.Now().UTC())
+	if err != nil || !allowed[node] || placed == nil && effective == 0 {
+		// A full or expired site may still process events and clean VMs. An
 		// effective cap of zero blocks boot/resume/ReserveOne but must not be
 		// mistaken for a lost private group or pause completions and ACKs.
 		if placed != nil || p.State != runners.Active || p.ScaleSetID == 0 || len(eligible) == 0 {
@@ -169,22 +180,9 @@ func (g *qualifiedRunnerSite) resolve(ctx context.Context, project, poolID strin
 		}
 		effective = 0
 	}
-	if !g.nodeStillQualified(site, node) {
-		return runners.Admission{}, runners.ErrBlocked
-	}
 	// Per-reservation PickNode is authoritative. Effective is an upper bound,
 	// not a promise that every site slot currently fits the sampled host.
-	return runners.Admission{Binding: binding, PoolLimit: site.PoolLimit, SiteLimit: site.SiteLimit, Effective: effective, ScaleSetID: p.ScaleSetID, Candidate: choices[node], VMQualified: true}, nil
-}
-
-func (g *qualifiedRunnerSite) nodeStillQualified(site runnerSiteProof, node string) bool {
-	now := time.Now().UTC()
-	for _, n := range site.Nodes {
-		if n.Node == node {
-			return n.valid(g.imagePin(), now)
-		}
-	}
-	return false
+	return runners.Admission{Binding: binding, PoolLimit: site.PoolLimit, SiteLimit: site.SiteLimit, Effective: effective, ScaleSetID: p.ScaleSetID, Candidate: choices[node], VMQualified: true, OpenUntil: site.openUntil()}, nil
 }
 
 func (g *qualifiedRunnerSite) provider(ctx context.Context, site runnerSiteProof) (*externalservice.ExternalService, *pve.Service, error) {
@@ -281,8 +279,9 @@ func runnerProviderNetworks(n externalservice.PVENetwork, settings RunnerNetwork
 	return pve.RunnerDeniesRanges(settings.Deny, other)
 }
 
+// checkNode compares the live node with its record. The dates are the callers' check: removals go on after them.
 func (g *qualifiedRunnerSite) checkNode(ctx context.Context, c *pve.Client, site runnerSiteProof, n runnerNodeProof, disk int) error {
-	if !n.valid(g.imagePin(), time.Now().UTC()) || c.ClusterCAFingerprint(ctx, n.Node) != site.Cluster || c.RunnerClusterReady(ctx, n.Node) != nil {
+	if c.ClusterCAFingerprint(ctx, n.Node) != site.Cluster || c.RunnerClusterReady(ctx, n.Node) != nil {
 		return runners.ErrBlocked
 	}
 	version, err := c.RunnerManagerVersion(ctx, n.Node)
@@ -303,11 +302,9 @@ func (g *qualifiedRunnerSite) checkNode(ctx context.Context, c *pve.Client, site
 	return g.images.VerifyRunnerImage(ctx, templateupdates.RunnerImageEvidence{Service: site.Service, Node: n.Node, Store: n.Store, Manifest: n.Manifest, Version: n.Version, SmokeConfigDigest: n.SmokeConfigDigest, ConfigDigest: n.ConfigDigest, Template: n.Template}, cfg)
 }
 
-func (g *qualifiedRunnerSite) imagePin() func(string) bool { return images.ReviewedRunnerArtifact }
-
 func (g *qualifiedRunnerSite) Settings(ctx context.Context, p runners.Pool, v runners.VM) (RunnerNetworkSettings, error) {
 	site, ok := g.reviewed(p.ServiceID, p.Organization)
-	if !ok || p.State != runners.Active || v.PoolID != p.ID || v.ProviderRevision != site.ProviderGeneration || v.Cluster != site.Cluster || v.Placement.ServiceID != p.ServiceID || v.Placement.DiskGiB != p.Size.DiskGiB {
+	if !ok || !site.valid(g.pin, time.Now().UTC()) || p.State != runners.Active || v.PoolID != p.ID || v.ProviderRevision != site.ProviderGeneration || v.Cluster != site.Cluster || v.Placement.ServiceID != p.ServiceID || v.Placement.DiskGiB != p.Size.DiskGiB {
 		return RunnerNetworkSettings{}, runners.ErrBlocked
 	}
 	_, ps, err := g.provider(ctx, site)
@@ -316,7 +313,7 @@ func (g *qualifiedRunnerSite) Settings(ctx context.Context, p runners.Pool, v ru
 	}
 	for _, n := range site.Nodes {
 		if n.Node == v.Placement.Node && n.Store == v.Placement.Storage && n.Version == v.Placement.Version && n.Template == v.Placement.TemplateID {
-			if err := g.checkNode(ctx, ps.C, site, n, v.Placement.DiskGiB); err == nil && g.nodeStillQualified(site, n.Node) {
+			if err := g.checkNode(ctx, ps.C, site, n, v.Placement.DiskGiB); err == nil && site.valid(g.pin, time.Now().UTC()) {
 				return site.Network, nil
 			}
 			break

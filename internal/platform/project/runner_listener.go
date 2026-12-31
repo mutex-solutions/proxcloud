@@ -62,7 +62,7 @@ func (h *Handler) ReconcileRunnerListener(ctx context.Context, project, pool str
 		if err := fence(work); err != nil {
 			return err
 		}
-		session, closeSession, err := runners.OpenScaleSession(work, sdk, p.ScaleSetID, "proxcloud-"+p.ID, fence)
+		session, closeSession, err := runners.OpenScaleSession(work, sdk, p.ScaleSetID, "proxcloud-"+p.ID, a.OpenUntil, fence)
 		if closeSession != nil {
 			defer func() {
 				closeCtx, done := context.WithTimeout(context.WithoutCancel(work), 5*time.Second)

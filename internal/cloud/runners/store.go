@@ -260,6 +260,9 @@ type Admission struct {
 	// VMQualified is the site's S-gate verdict for this provider and candidate.
 	// A published tag, GitHub proof, or adequate quota alone cannot set it.
 	VMQualified bool
+	// OpenUntil ends new work: from then on (or when zero) the listener asks
+	// for no jobs and accepts none, but still completes and acknowledges.
+	OpenUntil time.Time
 }
 
 // ReserveOne serializes site-wide headroom, then rechecks the current pool

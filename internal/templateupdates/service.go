@@ -45,6 +45,8 @@ type Service struct {
 	Smokes    PGSmokes
 	Nvidia    PGNvidia // the images with the NVIDIA driver (nvidia_service.go)
 	VMEnabled bool     // PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED: the executor runs only when set
+	// RunnerApproved tells whether the operator approved this digest of the GitHub runner image (nil = none).
+	RunnerApproved func(digest string) bool
 	// SandboxEnabled is PROXCLOUD_TEMPLATE_UPDATES_SANDBOX_ENABLED: the sandbox mirror runner and its endpoints.
 	SandboxEnabled bool
 	Sandbox        PGSandbox
@@ -317,7 +319,10 @@ func (s *Service) Discover(ctx context.Context, providers []ProviderView, sandbo
 
 // refuseNonBuiltin answers 409 catalog_entry_not_approved for a package that
 // is not compiled in, nil for a built-in one.
-func refuseNonBuiltin(pkg string) error {
+func (s *Service) refuseNonBuiltin(pkg, digest string) error {
+	if pkg == runnerPackage && runnerReleaseAllowed(s.RunnerApproved, digest) {
+		return nil // the runner image is in no public catalog: the approved digest itself admits it
+	}
 	if _, builtin := builtinCatalogEntries()[pkg]; !builtin {
 		return lcErr(http.StatusConflict, "catalog_entry_not_approved", "Review and approve this package in the VM catalog before importing it")
 	}
@@ -338,7 +343,7 @@ func (s *Service) catalogGate(ctx context.Context, pkg, digest string) (*catalog
 	}
 	// No verified catalog: only the authenticated built-in listing remains.
 	if doc == nil || s.Catalog.store.db == nil {
-		return nil, refuseNonBuiltin(pkg)
+		return nil, s.refuseNonBuiltin(pkg, digest)
 	}
 	items, active, err := s.Catalog.store.inventory(ctx, PortalVersion)
 	if err != nil {
@@ -359,7 +364,7 @@ func (s *Service) catalogGate(ctx context.Context, pkg, digest string) (*catalog
 		}
 		return &item.catalogLinePlan, nil
 	}
-	return nil, refuseNonBuiltin(pkg)
+	return nil, s.refuseNonBuiltin(pkg, digest)
 }
 
 // CatalogStatus is the read-only catalog state for the admin page
@@ -706,8 +711,8 @@ func (s *Service) EnqueueVM(ctx context.Context, req VMRequest, actor string) (*
 	if req.ConfirmDigest != req.Digest || !digestRE.MatchString(req.Digest) {
 		return nil, refusal("confirm the exact digest to import")
 	}
-	if req.Package == "proxcloud-vm-"+pve.RunnerImageSlug && !runnerReleaseAllowed(req.Digest) {
-		return nil, refusal("No reviewed runner artifact digest is available for this release")
+	if req.Package == runnerPackage && !runnerReleaseAllowed(s.RunnerApproved, req.Digest) {
+		return nil, refusal(runnerUnapproved)
 	}
 	if b, err := s.Receipts.Blocked(ctx, req.Digest); err != nil {
 		return nil, err

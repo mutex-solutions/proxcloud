@@ -44,6 +44,9 @@ IDs, project network overrides and VM identities.
 
 `GET /api/v1/admin/runners/fleet` requires both `admin:service:read` and
 `admin:cloud_resource:read`. Counts are observations, never admission decisions.
+`sites` names every provider admitted at startup: `{"evidence": "pass"}` when all
+cases are measured, `{"evidence": "trial", "trialUntil": "..."}` while some are
+[on trial](#approve-the-image-and-the-site).
 
 ## Connect an organization
 
@@ -80,9 +83,9 @@ permission cannot authorize admission.
 
 ## Before enabling execution
 
-There is deliberately no operator switch to bypass the unresolved gates.
-After the portal checks the runner grant, the site gate checks the independent
-source-reviewed site matrix and image pin. The shipped matrix is empty.
+A release approves no image and no site: until you [approve both](#approve-the-image-and-the-site),
+every request for a VM is refused. After the portal checks the runner grant,
+the site gate checks the approved site record and image digest.
 For pool creation, edits, resume and each slot reservation the portal rechecks
 the bound installation owner, requests only a runner-read installation token,
 looks up the group by exact name and reads its [current policy](https://docs.github.com/en/rest/actions/self-hosted-runner-groups#get-a-self-hosted-runner-group-for-an-organization).
@@ -118,22 +121,85 @@ one installation rate limits, and cancels its passes on shutdown. Pending
 resume and delete appear as `operation` on a pool read; ordinary drain does not
 automatically resume. `PROXCLOUD_GITHUB_RUNNER_CONTROLLER=true` requests the
 controller but does not qualify a site. Startup attaches the gate, runner
-address allocator and SDK registrar only when reviewed site data and a reviewed
-image pin exist. Setting the flag alone leaves VM execution unavailable.
+address allocator and SDK registrar only when an approved site record and an
+approved image exist. Setting the flag alone leaves VM execution unavailable.
 
-The public `internal/platform/project/runner-site-evidence-v1.json` holds only
-approved salted SHA-256 commitments. As a separate operator step, set
-`PROXCLOUD_GITHUB_RUNNER_SITE_FILE` to the absolute path of a private regular
-file readable only by the API user; keep it out of Git and deployment logs.
-The file is read at startup, and each site record needs an independent 256-bit
-random nonce. Its content cannot authorize itself: the runtime compares the
-versioned canonical record commitment against the compiled list before using
-any of its fields. Dates are rechecked even in a process started before expiry.
+### Approve the image and the site
+
+Two files of yours decide, on every API replica. Both are read once at startup,
+so restart the API after a change.
+
+| Variable | File |
+|---|---|
+| `PROXCLOUD_GITHUB_RUNNER_APPROVALS_FILE` | What you approve: the image digest and the site records. |
+| `PROXCLOUD_GITHUB_RUNNER_SITE_FILE` | The private site records themselves. |
+
+```json
+{
+  "schema": 1,
+  "imageDigest": "sha256:<64 hex digits of the image's OCI manifest>",
+  "commitments": ["sha256:<64 hex digits of an approved site record>"]
+}
+```
+
+1. Write the approvals file with `imageDigest` alone and restart. The runner
+   image with exactly this digest can now be imported, tested and published
+   through [Template updates](template-updates.md) (`PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true`
+   and the GitHub token of the package). No site record is needed for that.
+   After a restart without the digest, imports, smoke tests and publication of
+   the image are refused. A smoke test that was already queued fails with
+   `runner_image_not_approved`; the VM of an interrupted test is still removed.
+2. Write the site file, set `PROXCLOUD_GITHUB_RUNNER_CONTROLLER=true` and restart.
+   A record that is not approved is refused, and the log line names its
+   commitment. Check the record, add that commitment to `commitments` and
+   restart once more. Any later change of the record has another commitment
+   and needs a new approval.
+
+An unknown field, a short digest, a tag instead of a digest or a duplicate
+refuses the approvals file: the portal starts, the log says why, and nothing in
+the file is approved. The digest and commitments in force go to the log and to
+the audit trail at every start (`GITHUB_RUNNER_APPROVALS`). No API request,
+image tag or project setting can approve anything.
+
+Each path is absolute and leads to a regular file of at most 512 KiB that only
+its owner may write; read permission and symbolic links do not matter. A mounted
+Kubernetes Secret fits as it is:
+
+```yaml
+api:
+  extraEnv:
+    - {name: PROXCLOUD_GITHUB_RUNNER_APPROVALS_FILE, value: /etc/proxcloud/runners/approvals.json}
+    - {name: PROXCLOUD_GITHUB_RUNNER_SITE_FILE, value: /etc/proxcloud/runners/site.json}
+  extraVolumes:
+    - name: runners
+      secret: {secretName: proxcloud-runners}
+  extraVolumeMounts:
+    - {name: runners, mountPath: /etc/proxcloud/runners, readOnly: true}
+```
+
+**Trial.** Some cases can only be measured with runner VMs that the portal itself
+makes: S1(k), S1(l), S2 and S4. Give a case that you have not measured yet the
+result `trial` instead of `pass`, with the day the trial starts as `MeasuredAt` and an end at most 14 days
+later. Only your own approvals file admits a site on trial. All other checks stay
+as they are, and the site closes by itself when the first trial on any of its
+nodes ends: no new runner VM starts on any node and the pools ask GitHub for no
+more jobs, while running jobs finish and their VMs are removed. The fleet view shows that time. Run only your own
+test workflows meanwhile: with S4 on trial nobody has shown yet that a job cannot
+reach your network. Afterwards replace each `trial` with the measured `pass` and
+approve the new record.
+
+Keep the site file out of Git and deployment logs. Each site record needs an
+independent 256-bit random nonce. Its content cannot authorize itself: the
+runtime compares the versioned canonical record commitment against the approved
+list before using any of its fields. The list that ships with a release,
+`internal/platform/project/runner-site-evidence-v1.json`, is empty. Dates are
+rechecked even in a process started before expiry: one expired case on any node
+ends new work on the whole site, as it would after a restart.
 Each record binds the provider revision and cluster, the
 exact node and installed Proxmox manager, local store type, full OCI manifest
 digest, pre-publication smoke and published config digests, and dedicated
 `pcrunzon`/`pcrunnet` topology fingerprint. It needs dated, expiring evidence
-for S0, all S1 cases (a)–(l), S2, S3 and S4. An old partial S1 result, fake
+for S0, all S1 cases (a)–(l), S2, S3 and S4, each valid for at most 90 days. An old partial S1 result, fake
 test, public image tag or unverified digest is not approval. The site supplies
 the pre-existing `proxcloud-runners` pool (comment `proxcloud: managed runner VMs`)
 and dedicated SDN objects; qualification never creates or changes them. Provider
@@ -143,9 +209,8 @@ require review before new work can use them. The template version is the
 14-digit build timestamp and full manifest digest. Live readback is not a packet test.
 
 The stopped, detached linked clone in `proxcloud-runners` is not a job-ready
-guest. Execution still requires an independently qualified site, private image,
-the full S0–S4 evidence, and an explicitly injected runtime registrar and
-runner address provider. None are enabled by registration or by default.
+guest. Execution still requires an approved site record with every case S0–S4
+and an approved image. None are enabled by registration or by default.
 
 For a qualified site, `ReconcileRunnerVM` reserves a runner-only IPv4 lease
 for the exact slot, provider generation, cluster, VMID and SMBIOS UUID. The
@@ -179,8 +244,8 @@ only fake-provider evidence; no live runner is offered.
 ### Private runner image (not released)
 
 `ubuntu-2404-runner` is an explicit private assembly target, not a public OS.
-The [versioned release records](private-runner-release.md) have **no reviewed pins**: the builder refuses before
-contacting Proxmox. When reviewed pins exist, Packer checks SHA-256 before
+The [versioned build inputs](private-runner-release.md) pin the runner, Go, the
+Ubuntu cloud image and the preloaded Docker images. Packer checks SHA-256 before
 unpacking the runner and Go, preloads public Docker images by digest, and
 installs Git, Docker, buildx and Compose. The Docker and container-builder
 configs use `mirror.gcr.io`. A completed build is only a detached export
@@ -188,7 +253,7 @@ candidate: it cannot set `pc-public` or `pc-runner-image`, or prune old template
 No weekly workflow or artifact was published by this change.
 
 The template-update contract recognizes exactly this Ubuntu derivative. An
-independently reviewed **OCI manifest digest** must be compiled in before any
+**OCI manifest digest** must be [approved](#approve-the-image-and-the-site) before any
 runner import or publication. Import is staged. On the exact staged template
 and local LVM-thin or ZFS store, the normal full-clone boot/cloud-init/growth
 smoke must pass and clean up before a second, linked clone (no target store).

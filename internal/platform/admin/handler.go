@@ -151,6 +151,8 @@ type Handler struct {
 	durableValidate      func(*durablejobs.Job) error
 	// templateUpdates is the GHCR template update service (SetTemplateUpdates; nil → 503).
 	templateUpdates *templateupdates.Service
+	// runnerSites are the providers admitted for GitHub runners, each with the end of its trial (SetRunnerSites).
+	runnerSites map[string]time.Time
 	// updateCheck is the daily update check (SetUpdateCheck, which may come after the API listens; nil → 503).
 	updateCheck atomic.Pointer[updatecheck.Checker]
 	// dnsCreds keeps the site's own DNS tokens (SetDNSCredentials; nil → 503).

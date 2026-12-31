@@ -51,7 +51,8 @@ type Config struct {
 		GitHubBuildProjects       string // subset also allowed to queue builds
 		GitHubRunnersLinkProjects string // separate organization-admin flow; never enables VM execution
 		GitHubRunnerController    bool   // accepts requests only when a qualified runtime is wired separately
-		GitHubRunnerSiteFile      string // private details; source-reviewed salted commitments authorize content
+		GitHubRunnerSiteFile      string // private details; an approved salted commitment authorizes the content
+		GitHubRunnerApprovalsFile string // the operator's approved image digest and site commitments
 		GitHubBuildExecutor       bool   // admit new attempts only on separately qualified sites
 		// ShutdownDelay is how long the pod stays up, already not ready, before it stops taking connections: the
 		// time the endpoint removal needs to reach every proxy.
@@ -459,6 +460,7 @@ func Load() (*Config, error) {
 	c.Server.GitHubRunnersLinkProjects = os.Getenv("PROXCLOUD_GITHUB_RUNNERS_LINK_PROJECTS")
 	c.Server.GitHubRunnerController = os.Getenv("PROXCLOUD_GITHUB_RUNNER_CONTROLLER") == "true"
 	c.Server.GitHubRunnerSiteFile = os.Getenv("PROXCLOUD_GITHUB_RUNNER_SITE_FILE")
+	c.Server.GitHubRunnerApprovalsFile = os.Getenv("PROXCLOUD_GITHUB_RUNNER_APPROVALS_FILE")
 	c.Server.GitHubBuildExecutor = os.Getenv("PROXCLOUD_GITHUB_BUILD_EXECUTOR") == "true"
 	if raw := os.Getenv("PROXCLOUD_PROJECT_TOKEN_MAX_DAYS"); raw != "" {
 		days, err := strconv.Atoi(raw)
