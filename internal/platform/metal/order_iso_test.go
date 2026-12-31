@@ -141,7 +141,7 @@ func TestBareMetalISOFromURL(t *testing.T) {
 	f.refused(409, "not running", "owner", "POST", at+"/installed", "", "")
 	info, _ := f.call(200, "owner", "GET", at+"/iso", "", "")
 	finish, _ := info["finishUrl"].(string)
-	if !strings.HasPrefix(finish, "https://api.example/api/v1/metal/installed/") || info["ip"] != "10.2.3.10" || info["gateway"] != "10.2.3.1" || info["cidr"] != "10.2.3.0/24" || info["mtu"] != 1430.0 || fmt.Sprint(info["dns"]) != "[192.0.2.53]" {
+	if !strings.HasPrefix(finish, "https://api.example/api/v1/metal/installed/") || info["ip"] != "10.2.3.10" || info["gateway"] != "10.2.3.1" || info["cidr"] != "10.2.3.0/24" || info["mtu"] != 1430.0 || fmt.Sprint(info["dns"]) != "[192.0.2.53]" || info["serviceId"] != "pve-1" || info["deadline"] == nil {
 		t.Fatalf("%v", info)
 	}
 

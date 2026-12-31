@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -94,6 +95,9 @@ func TestISOInstalledAndReturned(t *testing.T) {
 	b := isoBench(t)
 	b.engine.calls = nil
 	l := b.waits("order")
+	if at, err := b.runner.ISODeadline(b.ctx, l.ID); err != nil || at == nil || time.Until(*at) < 23*time.Hour || time.Until(*at) > 24*time.Hour {
+		t.Fatalf("the ISO's deadline: %v %v", at, err)
+	}
 	if _, _, err := b.runner.Install(b.ctx, l.ID, "customer"); !errors.Is(err, metal.ErrInvalid) {
 		t.Fatalf("installed without its ISO: %v", err)
 	}
@@ -104,6 +108,9 @@ func TestISOInstalledAndReturned(t *testing.T) {
 		t.Fatalf("a second ISO: %t %v", created, err)
 	}
 	finish := b.runner.ISO.FinishURL(l.ID)
+	if at, err := b.runner.ISODeadline(b.ctx, l.ID); err != nil || at != nil {
+		t.Fatalf("a deadline before the installer runs: %v %v", at, err)
+	}
 
 	// The URL of the ISO is known from the attach on; it is the same for the whole life of the lease.
 	b.until("install_iso_run")
@@ -144,6 +151,9 @@ func TestISOInstalledAndReturned(t *testing.T) {
 	}
 	if _, h := b.read(); h.Step != "install_iso_run" || !strings.Contains(h.Waiting, "report the end") {
 		t.Fatalf("%+v", h)
+	}
+	if at, err := b.runner.ISODeadline(b.ctx, l.ID); err != nil || at == nil || time.Until(*at) < 5*time.Hour || time.Until(*at) > 6*time.Hour {
+		t.Fatalf("the installer's deadline: %v %v", at, err)
 	}
 	b.answers(204, "POST", finish, "")
 	b.answers(204, "POST", finish, "")

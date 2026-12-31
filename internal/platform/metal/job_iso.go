@@ -2,6 +2,7 @@ package metal
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -37,6 +38,17 @@ var (
 
 // isoOrderHolds is how long an order may keep a machine out of stock without its ISO.
 const isoOrderHolds = "24 hours"
+
+// ISODeadline is when the portal stops waiting: for the ISO of an order that has none, then for the end of its
+// installer. Nil at every other step.
+func (r *Maintainer) ISODeadline(ctx context.Context, leaseID string) (at *time.Time, err error) {
+	err = r.Store.db.Pool.QueryRow(ctx, `SELECT CASE WHEN h.step IS NULL AND l.assignment_state=$2 THEN l.created_at+$3::text::interval
+WHEN h.step=$4 AND h.ended_at IS NULL THEN h.since+make_interval(secs => $5) END
+FROM metal_leases l LEFT JOIN LATERAL (SELECT ended_at, progress->>'step' AS step, (progress->>'since')::timestamptz AS since
+FROM metal_maintenance w WHERE w.lease_id=l.id ORDER BY generation DESC LIMIT 1) h ON true WHERE l.id=$1`,
+		leaseID, Reserved, isoOrderHolds, stepISORun, machineSteps[stepISORun].limit.Seconds()).Scan(&at)
+	return at, err
+}
 
 // InstallISO queues the installation of an order for an ISO from the project's media. Like Install it joins the
 // transaction in ctx. created is false when the order has its ISO already.

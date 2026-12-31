@@ -35,18 +35,24 @@ async function open(page: Page, site: Site, path: string) {
     const ok = (data: unknown, status = 200) => route.fulfill({ status, headers: CORS, json: { data } })
     const no = (code: number, message: string) => route.fulfill({ status: code, headers: CORS, json: { errors: { code, message } } })
     if (method === "OPTIONS") return route.fulfill({ status: 204, headers: CORS })
+    if (at === "/project/p1/media/capabilities") return ok({ serviceId: "pve-a", importEnabled: true, canManage: true, maxGiB: 8, maxPerProject: 5, urlMaxHours: 1, projectCount: 0 })
+    if (at === "/project/p1/media") return ok([])
     if (at.startsWith("/project/p1/baremetal")) {
       if (method !== "GET") sent.push({ method, url: at + url.search, body: request.postDataJSON(), key: request.headers()["idempotency-key"] })
       if (at.endsWith("/offers")) return site.offers ? ok(site.offers) : no(404, "Physical servers cannot be ordered here now")
       const server = site.servers.find((s) => at.startsWith(`/project/p1/baremetal/${s.id}`))
       if (method === "GET" && at === "/project/p1/baremetal") return ok(site.servers)
+      if (method === "GET" && at.endsWith("/iso")) return ok({ finishUrl: `${API}/metal/installed/tok`, ip: "10.0.0.40", gateway: "10.0.0.1", cidr: "10.0.0.0/24", dns: ["192.0.2.53"], mtu: 1450, serviceId: "pve-a", deadline: "2026-12-02T10:00:00Z" })
       if (method === "GET") return server ? ok(server) : no(404, "The physical server was not found")
       if (method === "POST" && at === "/project/p1/baremetal") {
         if (site.refuse) return no(409, site.refuse)
-        site.servers = [{ ...DELIVERED, state: "installing", step: "writing_image", power: undefined, deliveredAt: undefined }]
+        const image = (request.postDataJSON() as { image: string }).image
+        site.servers = [{ ...DELIVERED, image, state: "installing", step: image === "iso" ? "waiting_for_iso" : "writing_image", power: undefined, deliveredAt: undefined }]
         return ok(site.servers[0], 202)
       }
-      if (at.endsWith("/power")) Object.assign(server!, { operation: (request.postDataJSON() as { action: string }).action })
+      if (at.endsWith("/iso")) Object.assign(server!, { step: "running_installer" })
+      else if (at.endsWith("/installed")) Object.assign(server!, { step: "starting" })
+      else if (at.endsWith("/power")) Object.assign(server!, { operation: (request.postDataJSON() as { action: string }).action })
       else Object.assign(server!, { state: "returning", step: "erasing", returnedAt: "2026-12-02T10:00:00Z" })
       return ok(server, 202)
     }
@@ -161,4 +167,51 @@ test("the entry needs an offer or a rented server", async ({ page }) => {
   await expect(page.getByRole("link", { name: "db-01" })).toBeVisible()
   await expect(page.getByText("No new orders: Physical servers cannot be ordered here now")).toBeVisible()
   await expect(page.getByRole("link", { name: "Order server" })).toHaveCount(0)
+})
+
+test("an order from the customer's own ISO, its finish and its delivery", async ({ page }) => {
+  const offers = {
+    ...OFFERS,
+    classes: [...OFFERS.classes, { ...OFFERS.classes[0], id: "metal-g", name: "Metal G", gpuCount: 4 }],
+    images: [...OFFERS.images, { id: "iso", name: "Your own unattended ISO" }],
+  }
+  const site: Site = { servers: [], offers }
+  const sent = await open(page, site, "/p/p1/physical-servers/new")
+
+  await page.getByRole("radio", { name: /Metal G/ }).check()
+  await page.getByRole("combobox", { name: "Image" }).click()
+  await expect(page.getByRole("option", { name: "Ubuntu 24.04" })).toBeVisible()
+  await expect(page.getByRole("option", { name: "Your own unattended ISO" })).toHaveCount(0)
+  await page.keyboard.press("Escape")
+  await page.getByRole("radio", { name: /Metal M/ }).check()
+  await page.getByRole("combobox", { name: "Image" }).click()
+  await page.getByRole("option", { name: "Your own unattended ISO" }).click()
+  await expect(page.getByRole("combobox", { name: "SSH key" })).toHaveCount(0)
+  await page.getByRole("textbox", { name: "Host name" }).fill("db-01")
+  await button(page, "Order server").click()
+
+  const panel = page.getByRole("region", { name: "Install from your ISO" })
+  await expect(panel).toContainText("10.0.0.40")
+  await expect(panel).toContainText("/24")
+  await expect(panel).toContainText("192.0.2.53")
+  await expect(panel).toContainText("1450")
+  await expect(panel).toContainText(`${API}/metal/installed/tok`)
+  await expect(panel).toContainText("Send the ISO before")
+  expect(sent[0].body).toEqual({ name: "db-01", class: "metal-m", image: "iso", networkId: "net-1" })
+
+  await expect(button(page, "Send ISO")).toBeDisabled()
+  await page.getByRole("textbox", { name: "ISO URL" }).fill("https://files.example.com/my.iso")
+  await page.getByRole("textbox", { name: "SHA-256" }).fill("a".repeat(64))
+  await button(page, "Send ISO").click()
+  await expect(page.locator("[aria-current=step]")).toContainText("Running your installer")
+  expect(sent.at(-1)).toMatchObject({ method: "POST", url: "/project/p1/baremetal/bm-1/iso", body: { url: "https://files.example.com/my.iso", sha256: "a".repeat(64) } })
+  await expect(panel).toContainText("The installer has until")
+
+  await button(page, "Installation finished").click()
+  await page.getByRole("dialog").getByRole("button", { name: "It is finished" }).click()
+  await expect(page.locator("[aria-current=step]")).toContainText("Starting it")
+  expect(sent.at(-1)).toMatchObject({ method: "POST", url: "/project/p1/baremetal/bm-1/installed" })
+  site.servers = [{ ...DELIVERED, image: "iso", keyName: undefined }]
+  await expect(page.getByText("Delivered", { exact: true }).first()).toBeVisible()
+  await expect(panel).toHaveCount(0)
 })

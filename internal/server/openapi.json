@@ -1846,7 +1846,8 @@
      "gateway",
      "cidr",
      "dns",
-     "mtu"
+     "mtu",
+     "serviceId"
     ],
     "properties": {
      "finishUrl": {
@@ -1871,6 +1872,15 @@
      },
      "mtu": {
       "type": "integer"
+     },
+     "serviceId": {
+      "type": "string",
+      "description": "The provider whose ISO library mediaId names."
+     },
+     "deadline": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the portal stops waiting for the ISO, or for the end of the running installer. Absent at every other step."
      }
     }
    },

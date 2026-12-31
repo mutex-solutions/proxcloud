@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query"
 import { ApiError, apiFetch } from "@/lib/api"
 
-export type BareMetalClass = { id: string; name: string; vcpus: number; ramMb: number; diskGb: number; available: boolean; currency?: string; monthlyPrice?: number }
+export type BareMetalClass = { id: string; name: string; vcpus: number; ramMb: number; diskGb: number; gpuCount?: number; available: boolean; currency?: string; monthlyPrice?: number }
 export type BareMetalOffers = {
   classes: BareMetalClass[]
   images: { id: string; name: string }[]
@@ -31,6 +31,18 @@ export type BareMetalServer = {
 }
 export type BareMetalOrder = { name: string; class: string; image: string; networkId: string; keyName?: string; sshPublicKey?: string }
 
+// The image of an order that is installed from the customer's own ISO.
+export const IMAGE_ISO = "iso"
+export type BareMetalISO = {
+  finishUrl: string
+  ip: string
+  gateway: string
+  cidr: string
+  dns: string[] | null
+  mtu: number
+  serviceId: string
+  deadline?: string
+}
 export const bareMetalPath = (pid: string, id?: string) =>
   `/project/${encodeURIComponent(pid)}/baremetal${id ? `/${encodeURIComponent(id)}` : ""}`
 export const bareMetalKey = (pid: string) => ["baremetal", pid]
@@ -69,6 +81,15 @@ export function useBareMetalOffers(pid: string, enabled = true) {
   })
 }
 
+// Under the server's key, so that whatever refreshes the server reads its ISO values again.
+export function useBareMetalISO(pid: string, s: BareMetalServer) {
+  return useQuery({
+    queryKey: [...bareMetalKey(pid), "server", s.id, "iso", s.step],
+    queryFn: () => apiFetch<BareMetalISO>(`${bareMetalPath(pid, s.id)}/iso`),
+    retry,
+  })
+}
+
 // The page is there while something can be ordered. A project that still rents a server keeps it when the operator stops
 // the orders: it is where the server is returned, and until then it is charged.
 export function useBareMetalAccess(pid: string) {
@@ -81,12 +102,13 @@ export function useBareMetalAccess(pid: string) {
 
 const STEPS = {
   installing: [["checking", "Checking the server"], ["writing_image", "Writing the image"], ["connecting", "Connecting it to your network"], ["starting", "Starting it"]],
+  iso: [["waiting_for_iso", "Waiting for your ISO"], ["checking", "Checking the server"], ["connecting", "Connecting it to your network"], ["inserting_iso", "Inserting your ISO"], ["running_installer", "Running your installer"], ["starting", "Starting it"]],
   returning: [["disconnecting", "Disconnecting it from your network"], ["erasing", "Erasing every disk"]],
 } as const
 
 // The steps of the work under way, with the one it is at. None for a server at rest.
 export function bareMetalSteps(s: BareMetalServer) {
-  const steps = s.state === "installing" || s.state === "returning" ? STEPS[s.state] : []
+  const steps = s.state === "installing" ? STEPS[s.image === IMAGE_ISO ? "iso" : "installing"] : s.state === "returning" ? STEPS.returning : []
   return steps.map(([id, label]) => ({ label, current: id === s.step }))
 }
 

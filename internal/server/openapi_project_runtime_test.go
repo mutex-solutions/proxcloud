@@ -76,7 +76,7 @@ func TestOpenAPIProjectRuntimeShapes(t *testing.T) {
 		{"BareMetalNetwork", project.BareMetalNetwork{}, project.BareMetalNetwork{CIDR: "10.0.0.0/24"}},
 		{"BareMetalServer", project.BareMetalServer{}, project.BareMetalServer{Step: "checking", Power: "on", Operation: "off", Fault: "x", KeyName: "k", IP: "10.0.0.10", Gateway: "10.0.0.1",
 			CIDR: "10.0.0.0/24", CreatedAt: now, DeliveredAt: &now, ReturnedAt: &now}},
-		{"BareMetalISO", project.BareMetalISO{}, project.BareMetalISO{DNS: []string{"192.0.2.53"}}},
+		{"BareMetalISO", project.BareMetalISO{}, project.BareMetalISO{DNS: []string{"192.0.2.53"}, Deadline: &now}},
 		{"FunctionRegistryAuth", function.RegistryAuth{}, function.RegistryAuth{Server: "ghcr.io", Username: "u", Version: "v1"}},
 		{"FunctionRegistryAuthRequest", zeroMap("username", "password"), map[string]any{"server": "ghcr.io", "username": "u", "password": "p"}},
 		{"FunctionRegistryAuthView", zeroMap("server", "username", "setAt"), map[string]any{"server": "ghcr.io", "username": "u", "setAt": now}},

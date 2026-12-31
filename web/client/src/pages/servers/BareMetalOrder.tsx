@@ -15,7 +15,7 @@ import {
 } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 import { apiFetch, newIdempotencyKey } from "@/lib/api"
-import { bareMetalKey, bareMetalPath, useBareMetalOffers, type BareMetalOrder, type BareMetalServer } from "@/lib/baremetal"
+import { IMAGE_ISO, bareMetalKey, bareMetalPath, useBareMetalOffers, type BareMetalOrder, type BareMetalServer } from "@/lib/baremetal"
 import { fmtGiB, fmtMiB, fmtMoney } from "@/lib/format"
 import { useCloudList, useProjectId } from "@/lib/hooks"
 import { BareMetalCrumbs } from "./BareMetalPage"
@@ -89,19 +89,22 @@ export default function BareMetalOrderPage() {
     )
   }
 
-  const image = imageId || only(o.images)
+  const chosen = o.classes.find((c) => c.id === classId && c.available)
+  // A class with GPU cards takes no ISO of the customer's own: the API refuses it.
+  const images = chosen?.gpuCount ? o.images.filter((i) => i.id !== IMAGE_ISO) : o.images
+  const image = images.some((i) => i.id === imageId) ? imageId : only(images)
+  const ownISO = image === IMAGE_ISO
   const network = networkId || only(o.networks)
   const login = key || (!keypairs.isLoading && !keyNames.length ? PASTE : "")
-  const chosen = o.classes.find((c) => c.id === classId && c.available)
   const full = o.used >= o.limit
   const badName = !!name && !HOST_NAME.test(name)
-  const ready = HOST_NAME.test(name) && chosen && image && network && (login === PASTE ? publicKey.trim() : login) && !full
+  const ready = HOST_NAME.test(name) && chosen && image && network && (ownISO || (login === PASTE ? publicKey.trim() : login)) && !full
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (!ready || order.isPending) return
     order.mutate({
       name, class: chosen.id, image, networkId: network,
-      ...(login === PASTE ? { sshPublicKey: publicKey.trim() } : { keyName: login }),
+      ...(ownISO ? {} : login === PASTE ? { sshPublicKey: publicKey.trim() } : { keyName: login }),
     })
   }
 
@@ -130,7 +133,7 @@ export default function BareMetalOrderPage() {
           ))}
         </fieldset>
         <div className="grid gap-4 sm:grid-cols-2">
-          <Choice id="metal-image" label="Image" value={image} options={o.images} onChange={setImageId} />
+          <Choice id="metal-image" label="Image" value={image} options={images} onChange={setImageId} />
           <div className="grid content-start gap-2">
             <Choice
               id="metal-network" label="Network" value={network} onChange={setNetworkId}
@@ -143,16 +146,22 @@ export default function BareMetalOrderPage() {
             )}
           </div>
         </div>
-        <div className="grid gap-2">
-          <Choice
-            id="metal-key" label="SSH key" value={login} onChange={setKey}
-            options={[...keyNames.map((k) => ({ id: k, name: k })), { id: PASTE, name: "Paste a public key" }]}
-          />
-          {login === PASTE && (
-            <Textarea aria-label="Public key" className="font-mono text-xs" spellCheck={false} placeholder="ssh-ed25519 AAAA…" value={publicKey} onChange={(e) => setPublicKey(e.target.value)} />
-          )}
-          <p className="text-xs text-muted-foreground">It is the only way to log in, and it cannot be changed here later. There is no console and no password.</p>
-        </div>
+        {ownISO ? (
+          <p className="text-sm text-muted-foreground">
+            The order holds a server and its address, and nothing is charged yet. The server's page then shows the values for your answer file and takes the ISO, as a URL with its SHA-256 or from your ISO library. The installer must run unattended: there is no console. An order without its ISO is returned after 24 hours.
+          </p>
+        ) : (
+          <div className="grid gap-2">
+            <Choice
+              id="metal-key" label="SSH key" value={login} onChange={setKey}
+              options={[...keyNames.map((k) => ({ id: k, name: k })), { id: PASTE, name: "Paste a public key" }]}
+            />
+            {login === PASTE && (
+              <Textarea aria-label="Public key" className="font-mono text-xs" spellCheck={false} placeholder="ssh-ed25519 AAAA…" value={publicKey} onChange={(e) => setPublicKey(e.target.value)} />
+            )}
+            <p className="text-xs text-muted-foreground">It is the only way to log in, and it cannot be changed here later. There is no console and no password.</p>
+          </div>
+        )}
         <div className="grid gap-2">
           <Label htmlFor="metal-name">Host name</Label>
           <Input id="metal-name" autoComplete="off" spellCheck={false} maxLength={63} value={name} aria-invalid={badName} aria-describedby="metal-name-rule" onChange={(e) => setName(e.target.value)} />

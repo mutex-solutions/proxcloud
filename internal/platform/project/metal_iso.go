@@ -83,6 +83,9 @@ type BareMetalISO struct {
 	CIDR      string   `json:"cidr"`
 	DNS       []string `json:"dns"`
 	MTU       int      `json:"mtu"`
+	ServiceID string   `json:"serviceId"` // of the ISO library that mediaId names
+	// Deadline is when the portal stops waiting for the ISO, or for the end of the running installer.
+	Deadline *time.Time `json:"deadline,omitempty"`
 }
 
 func (h *Handler) isoRental(ctx context.Context, proj *Project, r *http.Request) (metal.RentalView, error) {
@@ -100,7 +103,12 @@ func (h *Handler) bareMetalISOInfo(w http.ResponseWriter, r *http.Request, _ *us
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	run := h.metalRentals.Runner
-	httpx.OK(w, BareMetalISO{FinishURL: run.ISO.FinishURL(x.ID), IP: x.IP, Gateway: x.Gateway, CIDR: x.CIDR, DNS: run.DNS, MTU: run.Wiring.MTU})
+	deadline, err := run.ISODeadline(r.Context(), x.ID)
+	if err != nil {
+		return err
+	}
+	httpx.OK(w, BareMetalISO{FinishURL: run.ISO.FinishURL(x.ID), IP: x.IP, Gateway: x.Gateway, CIDR: x.CIDR, DNS: run.DNS, MTU: run.Wiring.MTU,
+		ServiceID: h.metalSite.ServiceID, Deadline: deadline})
 	return nil
 }
 

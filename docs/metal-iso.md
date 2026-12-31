@@ -6,11 +6,15 @@ Tested with a simulated engine and database only. No model of a real management 
 
 ## Install a server
 
+**In the portal:** on **Physical servers → Order server** choose the image **Your own unattended ISO**. The server's page then shows the values for the answer file and the finish URL, takes the ISO (a URL with its SHA-256, or a library upload) with **Send ISO**, shows until when the portal waits, and has the button **Installation finished**. It needs the permission to manage cloud resources.
+
+The same with the API:
+
 1. **Order** with the image `iso` (`POST /baremetal`, [API](api.md#physical-servers)) and without an SSH key. The server and its address are held, `step` is `waiting_for_iso`, and nothing is charged. An order whose ISO does not come within 24 hours is returned. A class with GPUs is refused: its cards are checked before the delivery, which needs an [approved image](metal-delivery.md#gpu-machines).
 2. **Read** `GET /baremetal/{server}/iso`:
 
    ```json
-   {"data": {"finishUrl": "https://api.example.com/api/v1/metal/installed/…", "ip": "10.0.0.10", "gateway": "10.0.0.1", "cidr": "10.0.0.0/24", "dns": ["192.0.2.53"], "mtu": 1450}}
+   {"data": {"finishUrl": "https://api.example.com/api/v1/metal/installed/…", "ip": "10.0.0.10", "gateway": "10.0.0.1", "cidr": "10.0.0.0/24", "dns": ["192.0.2.53"], "mtu": 1450, "serviceId": "…", "deadline": "2026-12-31T18:00:00Z"}}
    ```
 
 3. **Build the ISO** with an answer file that follows the [rules below](#rules-for-the-answer-file).

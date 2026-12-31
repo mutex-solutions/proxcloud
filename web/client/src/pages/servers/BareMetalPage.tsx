@@ -24,9 +24,10 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { ApiError, apiFetch } from "@/lib/api"
 import {
-  bareMetalKey, bareMetalPath, bareMetalSteps, powerActions, powerText, useBareMetalOffers, useBareMetalServer,
+  IMAGE_ISO, bareMetalKey, bareMetalPath, bareMetalSteps, powerActions, powerText, useBareMetalOffers, useBareMetalServer,
   useBareMetalServers, type BareMetalServer, type PowerAction,
 } from "@/lib/baremetal"
+import { BareMetalISOPanel } from "./BareMetalISOPanel"
 import { fmtDateTime, timeAgo } from "@/lib/format"
 import { useProjectId } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
@@ -240,6 +241,7 @@ export function BareMetalDetailPage() {
           ))}
         </ol>
       )}
+      {s.state === "installing" && s.image === IMAGE_ISO && <BareMetalISOPanel pid={pid} server={s} />}
       <DetailList>
         <DetailItem label="IP address" mono copy={s.ip}>{s.ip ?? "—"}</DetailItem>
         <DetailItem label="Gateway" mono>{s.gateway ?? "—"}</DetailItem>
