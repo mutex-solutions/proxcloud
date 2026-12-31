@@ -9336,6 +9336,13 @@
      "content": {"application/json": {"schema": {
       "type": "object", "required": ["type"],
       "properties": {"type": {"type": "string"}, "data": {"type": "object"}},
+      "allOf": [{
+       "if": {"properties": {"type": {"const": "SERVER"}}},
+       "then": {"properties": {"data": {
+        "properties": {"securityGroupIds": {"type":"array", "minItems":1, "uniqueItems":true, "items":{"type":"string","pattern":"^g[0-9a-z]{7}$"}, "description":"Exact project-owned external group IDs on the selected Proxmox service. No name or default fallback. Verify support on every replica before use."}},
+        "not": {"required":["securityGroupIds"], "anyOf":[{"required":["securityGroupNames"]},{"required":["import"]}]}
+       }}}
+      }],
       "if": {"required": ["data"], "properties": {"type": {"const": "SERVER"}, "data": {"required": ["source"]}}},
       "then": {"properties": {"data": {
        "description": "Proxmox only. Requires the server-media offer, S6-qualified node, exact S4-qualified installHardware entry and bootable storage. Returns a durable BUILD row (202). Install via console, then stop and EJECT_MEDIA. No credentials or cloud-init. UEFI reserves 1 GiB extra quota; Windows 11 reserves 2 GiB and requires 2 CPUs, 4096 MiB RAM and a 64 GiB disk.",

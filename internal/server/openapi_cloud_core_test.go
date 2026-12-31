@@ -159,6 +159,33 @@ func TestOpenAPICloudCoreWireShapes(t *testing.T) {
 	}
 }
 
+func TestOpenAPICloudServerExactGroups(t *testing.T) {
+	doc := cloudCoreDocument(t)
+	request := cloudCoreObject(t, doc, "paths", cloudCorePath, "post", "requestBody", "content", "application/json", "schema")
+	schema := cloudCoreSchema(t, doc, request)
+	for _, tc := range []struct {
+		data string
+		ok   bool
+	}{
+		{`{"securityGroupIds":["gweb0002","gdb00001"]}`, true},
+		{`{"securityGroupNames":["web"]}`, true},
+		{`{"securityGroupIds":[]}`, false},
+		{`{"securityGroupIds":null}`, false},
+		{`{"securityGroupIds":["web"]}`, false},
+		{`{"securityGroupIds":["gweb0002","gweb0002"]}`, false},
+		{`{"securityGroupIds":["gweb0002"],"securityGroupNames":[]}`, false},
+		{`{"securityGroupIds":["gweb0002"],"import":{}}`, false},
+	} {
+		var data map[string]any
+		if err := json.Unmarshal([]byte(tc.data), &data); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Validate(map[string]any{"type": "SERVER", "data": data}); (err == nil) != tc.ok {
+			t.Errorf("%s: valid=%t, want %t (%v)", tc.data, err == nil, tc.ok, err)
+		}
+	}
+}
+
 func TestOpenAPICloudCoreUploadRequests(t *testing.T) {
 	doc := cloudCoreDocument(t)
 	for _, tc := range []struct {

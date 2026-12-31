@@ -38,6 +38,7 @@ func exactGroupService(t *testing.T, groups string, calls *[]string) *Service {
 
 func TestServerSecurityGroupIDsExactSelection(t *testing.T) {
 	const groups = `{"data":[
+		{"group":"gshadow1","comment":"st:p1:gweb0002"},
 		{"group":"gweba001","comment":"st:p1:web"},
 		{"group":"gweb0002","comment":"st:p1:web"},
 		{"group":"gdb00001","comment":"st:p1:db"},
@@ -77,7 +78,7 @@ func TestServerSecurityGroupIDsRefusesWithoutFallback(t *testing.T) {
 		{"malformed id", []string{"g123"}, "", true},
 		{"long malformed id is not echoed", []string{longBad}, "", true},
 		{"repeated id", []string{"gweba001", "gweba001"}, "", true},
-		{"missing id", []string{"gmiss001"}, "gmiss001", false},
+		{"missing id", []string{"gabsent1"}, "gabsent1", false},
 		{"missing id not matched by group name", []string{"gmiss001"}, "gmiss001", false},
 		{"another project's id", []string{"gfor0001"}, "gfor0001", false},
 		{"unmanaged id", []string{"gunm0001"}, "gunm0001", false},

@@ -52,7 +52,7 @@ func TestFileServerInputs(t *testing.T) {
 		t.Fatal("accepted more than 16 disks")
 	}
 	request["disks"] = []serverDisk{d}
-	for _, key := range []string{"imageId", "networkIds", "storage", "projectId", "serverId", "keyName", "userData", "securityGroupNames", "node", "publicNetworkId"} {
+	for _, key := range []string{"imageId", "networkIds", "storage", "projectId", "serverId", "keyName", "userData", "securityGroupNames", "securityGroupIds", "node", "publicNetworkId"} {
 		data[key] = "other"
 		if _, err := m.planFiles(keys, data); err == nil {
 			t.Fatal("accepted", key)
