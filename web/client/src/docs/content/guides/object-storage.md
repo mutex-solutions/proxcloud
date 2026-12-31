@@ -10,6 +10,8 @@ Buckets are stored on S3-compatible object storage (Ceph RGW or RustFS) that you
 
 The size and the number of objects shown for a bucket follow the store with a delay. The platform normally reads them every 15 minutes, and some stores count new uploads later than that. After a restart of the store the last size can stay for some minutes, on a large store for hours, until the store has counted its buckets again. Storage is billed by this size.
 
+Your operator may also charge for requests and for data downloaded from your buckets. Such a charge is added once a month, after the month has ended, as a line for each bucket on that month's bill. Ask your operator whether it applies to you and at which rates.
+
 > **Bucket names are globally unique.** A name is shared across the whole platform (just like Amazon S3), so if a name is already taken you'll need to choose another.
 
 ## Working with objects

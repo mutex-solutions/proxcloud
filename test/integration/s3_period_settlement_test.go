@@ -119,6 +119,15 @@ func (f *s3Fixture) authorize(payers ...string) {
 
 func (f *s3Fixture) seal() string {
 	f.t.Helper()
+	digest, err := f.trySeal()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return digest
+}
+
+func (f *s3Fixture) trySeal() (string, error) {
+	f.t.Helper()
 	evidence, err := json.Marshal(s3meter.MonthEvidence{Version: 1, Provider: s3Site, Month: s3Month, Complete: true,
 		CounterArchive: strings.Repeat("a", 64), OwnershipArchive: strings.Repeat("b", 64), Events: f.events})
 	if err != nil {
@@ -136,10 +145,7 @@ func (f *s3Fixture) seal() string {
 		f.t.Fatal(err)
 	}
 	p, err := f.ledger.Seal(context.Background(), bytes.NewReader(body), public["counters"], public["ownership"])
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	return p.EvidenceSHA256
+	return p.EvidenceSHA256, err
 }
 
 // issue runs the scheduled issuer and the one for a single profile, and checks what every payer's bill became.
@@ -312,7 +318,8 @@ func TestInvoiceWaitsOnTheOlderS3Tables(t *testing.T) {
 	f.issue(map[string]pricing.BillStatus{"charged": pricing.BillStatusSent})
 }
 
-// The worker charges what the operator approved, once, and nothing that is only sealed or that changed after the seal.
+// The worker charges what the operator approved, once, and nothing that is only sealed. A request that reaches the ledger
+// after the seal is not charged and does not hold the invoice.
 func TestApprovedS3PeriodsArePostedOnce(t *testing.T) {
 	ctx := context.Background()
 	f := newS3Fixture(t, "approved", "sealed")
@@ -331,17 +338,7 @@ func TestApprovedS3PeriodsArePostedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A request that reaches the ledger after the seal: nothing is posted, the invoice keeps waiting.
-	const late = "00000000-0000-4000-8000-000000000099"
-	f.replay(s3LogLine(late, "bucket-approved", month(time.January).Add(2*time.Hour)))
-	if n, err := billingjob.PostApprovedS3Periods(ctx, f.db); n != 0 || err == nil || !strings.Contains(err.Error(), "ledger changed after seal") {
-		t.Fatalf("after a late event: posted %d %v", n, err)
-	}
-	f.wantTotal("approved", "10", 0)
-	if _, err := f.db.Pool.Exec(ctx, `DELETE FROM s3_gateway_usage WHERE event_id=$1`, late); err != nil {
-		t.Fatal(err)
-	}
-
+	f.replay(s3LogLine("00000000-0000-4000-8000-000000000099", "bucket-approved", month(time.January).Add(2*time.Hour)))
 	for i, want := range []int{1, 0} {
 		if n, err := billingjob.PostApprovedS3Periods(ctx, f.db); err != nil || n != want {
 			t.Fatalf("run %d: posted %d %v, want %d", i+1, n, err, want)
@@ -354,4 +351,141 @@ func TestApprovedS3PeriodsArePostedOnce(t *testing.T) {
 		t.Fatalf("settlements %+v %v", all, err)
 	}
 	f.issue(map[string]pricing.BillStatus{"approved": pricing.BillStatusSent, "sealed": pricing.BillStatusOpen})
+}
+
+// Until a payer is charged, newly signed evidence replaces the seal. An approval of the earlier evidence charges nothing.
+func TestS3MonthIsSealedAgainUntilItIsPosted(t *testing.T) {
+	ctx := context.Background()
+	f := newS3Fixture(t, "payer")
+	f.authorize("payer")
+	first := f.seal()
+	if err := billingjob.ApproveS3Period(ctx, f.db, s3Site, s3Month, first, "payer", "s3"); err != nil {
+		t.Fatal(err)
+	}
+	late := f.events[0]
+	late.ID, late.Started = "00000000-0000-4000-8000-000000000099", late.Started.Add(time.Hour)
+	f.replay(s3LogLine(late.ID, late.Bucket, late.Started))
+	f.events = append(f.events, late)
+	second := f.seal()
+	if again := f.seal(); second == first || again != second {
+		t.Fatalf("seals %s %s %s", first, second, again)
+	}
+	if n, err := billingjob.PostApprovedS3Periods(ctx, f.db); n != 0 || err == nil || !strings.Contains(err.Error(), "seal digest differs") {
+		t.Fatalf("the earlier approval posted %d %v", n, err)
+	}
+	if _, err := billingjob.PostS3Period(ctx, f.db, f.ledger, s3Month, second, "payer", "s3"); err != nil {
+		t.Fatal(err)
+	}
+	f.wantTotal("payer", "14", 1)
+	late.ID = "00000000-0000-4000-8000-000000000100"
+	f.replay(s3LogLine(late.ID, late.Bucket, late.Started))
+	f.events = append(f.events, late)
+	if _, err := f.trySeal(); err == nil || !strings.Contains(err.Error(), "already posted") {
+		t.Fatalf("replaced the evidence of a posted month: %v", err)
+	}
+	if id, err := billingjob.PostS3Period(ctx, f.db, f.ledger, s3Month, second, "payer", "s3"); err != nil || id != f.bills["payer"] {
+		t.Fatalf("retry %s %v", id, err)
+	}
+	f.wantTotal("payer", "14", 1)
+}
+
+// The signed ownership names who pays for the month. What happens to the project or its payer afterwards does not take the
+// charge away, does not move it, and does not hold the payer's other projects.
+func TestS3PeriodIsPostedAfterTheProjectChanged(t *testing.T) {
+	ctx := context.Background()
+	f := newS3Fixture(t, "disabled", "deleted", "moved", "suspended")
+	f.authorize("disabled", "deleted", "moved", "suspended")
+	digest := f.seal()
+	set := func(table, id string, fields pgdoc.M) {
+		t.Helper()
+		if ok, err := f.db.C(table).SetByID(ctx, id, fields, nil); err != nil || !ok {
+			t.Fatalf("%s %s: %v %v", table, id, ok, err)
+		}
+	}
+	set("project", "project-disabled", pgdoc.M{"status": "DISABLED", "billingStoppedAt": month(time.January).Add(48 * time.Hour)})
+	set("project", "project-moved", pgdoc.M{"billingProfileId": "suspended", "services": []any{}})
+	set("billingProfile", "suspended", pgdoc.M{"status": billing.StatusSuspended})
+	if _, err := f.db.Pool.Exec(ctx, `DELETE FROM project WHERE id='project-deleted'`); err != nil {
+		t.Fatal(err)
+	}
+	for payer, bill := range f.bills {
+		if id, err := billingjob.PostS3Period(ctx, f.db, f.ledger, s3Month, digest, payer, "s3"); err != nil || id != bill {
+			t.Fatalf("%s: %s %v", payer, id, err)
+		}
+		f.wantTotal(payer, "12", 1)
+	}
+}
+
+// A request in the second in which its bucket was created has no proven owner. The month is sealed with it, unbilled. The
+// seal and the comparison also take a month of more requests than an earlier limit of 50,000 allowed.
+func TestS3MonthWithManyRequestsAndOneWithoutOwner(t *testing.T) {
+	ctx := context.Background()
+	f := newS3Fixture(t, "payer")
+	f.authorize("payer")
+	const more = 60_000
+	at := month(time.January).Add(2 * time.Hour)
+	if _, err := f.db.Pool.Exec(ctx, `INSERT INTO s3_gateway_usage(event_id,service_id,host,bucket,started_at,method,scope,status,bytes_sent,resource_id,project_id)
+		SELECT ('00000000-0000-4000-9000-'||lpad(n::text,12,'0'))::uuid,$1,'s3.example.invalid','bucket-payer',$2,'GET','object',200,600,$3,'project-payer' FROM generate_series(1,$4::int) n`,
+		s3Site, at, f.events[0].Generation, more); err != nil {
+		t.Fatal(err)
+	}
+	for n := 1; n <= more; n++ {
+		e := f.events[0]
+		e.ID, e.Started = fmt.Sprintf("00000000-0000-4000-9000-%012d", n), at
+		f.events = append(f.events, e)
+	}
+	created := at.Add(300 * time.Millisecond)
+	if _, err := cloud.NewRepo(f.db).Insert(ctx, &cloud.CloudResource{Type: cloud.TypeBucket, ServiceID: s3Site, ExternalID: "new-bucket",
+		ProjectID: "project-payer", CreatedAt: &created, Data: map[string]any{"storageBackend": "RUSTFS"}}); err != nil {
+		t.Fatal(err)
+	}
+	e := f.events[0]
+	e.ID, e.Bucket, e.Started = "00000000-0000-4000-a000-000000000000", "new-bucket", at
+	f.replay(s3LogLine(e.ID, e.Bucket, e.Started))
+	f.events = append(f.events, e)
+	if _, err := f.trySeal(); err == nil || !strings.Contains(err.Error(), e.ID) {
+		t.Fatalf("an owner that the ledger does not know: %v", err)
+	}
+	last := &f.events[len(f.events)-1]
+	last.Generation, last.Project, last.Payer = "", "", ""
+	draft, err := json.Marshal(s3meter.MonthEvidence{Version: 1, Provider: s3Site, Month: s3Month,
+		CounterArchive: strings.Repeat("a", 64), OwnershipArchive: strings.Repeat("b", 64), Events: f.events})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := f.ledger.CheckDraft(ctx, s3Month, bytes.NewReader(draft)); err != nil || !r.LedgerFieldsMatch || r.MatchedEvents != more+2 || r.Unbilled != 1 {
+		t.Fatalf("check %+v %v", r, err)
+	}
+	if _, err := billingjob.PostS3Period(ctx, f.db, f.ledger, s3Month, f.seal(), "payer", "s3"); err != nil {
+		t.Fatal(err)
+	}
+	f.wantTotal("payer", "120012", 1) // 10 and 2 for each of the 60,001 requests with an owner
+}
+
+// The evidence is in byte order of the event IDs. Danish sorts "aa" after every other letter, and the ledger must not.
+func TestS3MonthOnADatabaseWithAnotherCollation(t *testing.T) {
+	ctx := context.Background()
+	db := freshPG(t, `TEMPLATE template0 LOCALE_PROVIDER icu ICU_LOCALE 'da-DK'`)
+	var danish bool
+	if err := db.Pool.QueryRow(ctx, `SELECT 'aa' > 'bb'`).Scan(&danish); err != nil || !danish {
+		t.Fatalf("the database does not sort as Danish: %v", err)
+	}
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": s3Site, "type": "CLOUD", "config": pgdoc.M{
+		"provider": "rustfs", "platformInstallationId": "p", "s3Endpoint": "https://s3.example.invalid"}})
+	ledger, err := s3meter.Open(ctx, db, s3Site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &s3Fixture{sendFixture: &sendFixture{t: t, db: db}, ledger: ledger}
+	for _, id := range []string{"aa000000-0000-4000-8000-000000000000", "bb000000-0000-4000-8000-000000000000"} {
+		e := s3meter.IndependentEvent{ID: id, Started: month(time.January).Add(time.Hour), Bucket: "bucket",
+			Generation: "generation", Project: "project", Payer: "payer", Class: "B", GatewayGETBytes: new(int64), PayloadGETBytes: new(int64)}
+		*e.GatewayGETBytes, *e.PayloadGETBytes = 600, 500
+		f.events = append(f.events, e)
+		if _, err := db.Pool.Exec(ctx, `INSERT INTO s3_gateway_usage(event_id,service_id,host,bucket,started_at,method,scope,status,bytes_sent,resource_id,project_id)
+			VALUES($1,$2,'s3.example.invalid',$3,$4,'GET','object',200,600,$5,$6)`, id, s3Site, e.Bucket, e.Started, e.Generation, e.Project); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.seal()
 }

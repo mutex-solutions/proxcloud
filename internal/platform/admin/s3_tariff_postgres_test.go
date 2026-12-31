@@ -62,8 +62,24 @@ func TestPGAuthorizeDocumentedS3Tariff(t *testing.T) {
 	}
 	send(http.MethodPost, "/price-plan/rule", body(2, "PLAN", plan.Data.ID))
 	send(http.MethodPut, "/billing-profile/billingProfile", body(3, "PLAN", plan.Data.ID))
+	put := func(name string, doc pgdoc.M) {
+		t.Helper()
+		if err := db.C(name).Upsert(ctx, name, doc); err != nil {
+			t.Fatal(err)
+		}
+	}
 	now := time.Now().UTC()
 	nextMonth := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC).Format("2006-01")
+	// What the posting would refuse is refused here, before the invoice waits for it.
+	for _, base := range []string{"", "EUR"} {
+		if base != "" {
+			put("billingConfiguration", pgdoc.M{"baseCurrency": base})
+		}
+		if _, err := billingjob.AuthorizeS3Tariff(ctx, db, "externalService", nextMonth, "billingProfile", plan.Data.ID); err == nil || !strings.Contains(err.Error(), "base currency") {
+			t.Fatalf("base currency %q: %v", base, err)
+		}
+	}
+	put("billingConfiguration", pgdoc.M{"baseCurrency": "USD"})
 	if digest, err := billingjob.AuthorizeS3Tariff(ctx, db, "externalService", nextMonth, "billingProfile", plan.Data.ID); err != nil || len(digest) != 64 {
 		t.Fatalf("documented tariff failed authorization: %v", err)
 	}

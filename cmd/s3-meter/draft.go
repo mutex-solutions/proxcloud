@@ -62,8 +62,8 @@ func archiveCommand(ctx context.Context, command string, args []string, out io.W
 		if err != nil {
 			return err
 		}
-		if !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || st.Size() > 32<<20 {
-			return errors.New("archives must be private regular files of at most 32 MiB")
+		if !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
+			return errors.New("archives must be private regular files")
 		}
 		for _, other := range stats[:i] {
 			if os.SameFile(st, other) {
@@ -87,11 +87,6 @@ func archiveCommand(ctx context.Context, command string, args []string, out io.W
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
 	now := time.Now().UTC()
-	limit := int64(32 << 20)
-	type matchReport struct {
-		Count    int  `json:"matchedEvents"`
-		Complete bool `json:"complete"`
-	}
 	var report any
 	switch command {
 	case "capture-owners":
@@ -110,21 +105,11 @@ func archiveCommand(ctx context.Context, command string, args []string, out io.W
 		}
 		report = map[string]any{"observedAt": observed, "complete": false}
 	case "export-counters":
-		report, err = s3meter.ExportCounters(ctx, *provider, *month, source, now, files[0], files[1], tmp)
+		report, err = s3meter.ExportCounters(ctx, *provider, *month, source, now, files[0], files[1], dir, tmp)
 	case "export-owners":
-		var count int
-		count, err = s3meter.ExportOwners(ctx, *provider, *month, now, files[0], files[1], files[2], tmp)
-		report = matchReport{Count: count}
+		report, err = s3meter.ExportOwners(ctx, *provider, *month, now, files[0], files[1], files[2], tmp)
 	case "draft":
-		e, err := s3meter.DraftMonth(ctx, *provider, *month, now, files[0], files[1])
-		if err != nil {
-			return err
-		}
-		if err := json.NewEncoder(tmp).Encode(e); err != nil {
-			return err
-		}
-		limit -= 1024 // Leave space for the signatures and envelope.
-		report = matchReport{Count: len(e.Events)}
+		report, err = s3meter.DraftMonth(ctx, *provider, *month, now, files[0], files[1], dir, tmp)
 	}
 	if err != nil {
 		return err
@@ -137,11 +122,6 @@ func archiveCommand(ctx context.Context, command string, args []string, out io.W
 		if s.Size() != stats[i].Size() || !s.ModTime().Equal(stats[i].ModTime()) {
 			return errors.New("archive changed while reading")
 		}
-	}
-	if st, err := tmp.Stat(); err != nil {
-		return err
-	} else if st.Size() > limit {
-		return errors.New("output exceeds archive size limit")
 	}
 	if err := tmp.Sync(); err != nil {
 		return err
