@@ -7,7 +7,24 @@ import (
 	"time"
 )
 
-const provisionerPolicy = "pc-vault-provisioner"
+const (
+	provisionerPolicy = "pc-vault-provisioner"
+	evidencePolicy    = "pc-vault-evidence"
+	snapshotPolicy    = "pc-vault-snapshot-reader"
+	provisionerTTL    = 300
+	evidenceTTL       = 300
+	snapshotTTL       = 2700
+)
+
+// AppRole is one login of the installation, never a value for a status or log.
+type AppRole struct{ RoleID, SecretID string }
+
+func (AppRole) String() string     { return "[private Vault AppRole]" }
+func (a AppRole) GoString() string { return a.String() }
+
+func (a AppRole) valid() bool {
+	return clusterUUID.MatchString(a.RoleID) && clusterUUID.MatchString(a.SecretID) && a.RoleID != a.SecretID
+}
 
 // Only roles installed and checked by the project lifecycle are eligible.
 // Even a valid path segment from a caller is not a token role selector.
@@ -58,20 +75,20 @@ func (c *Client) withIssued(ctx context.Context, namespace, issuer, policy strin
 // The role must have a hard 300s explicit maximum, only its named policy,
 // no default policy and no renewal ACL. Tokens are never cached.
 func (c *Client) WithProvisioner(ctx context.Context, roleID, secretID string, use func(string) error) error {
-	return c.withRole(ctx, roleID, secretID, provisionerPolicy, 300, use)
+	return c.withRole(ctx, roleID, secretID, provisionerPolicy, provisionerTTL, use)
 }
 
 // WithVaultEvidence and WithVaultSnapshot are distinct fixed-purpose AppRoles.
 // Neither accepts an arbitrary role policy, shares the provisioner token, or
 // grants restore authority. The snapshot TTL accommodates the backup budget.
 func (c *Client) WithVaultEvidence(ctx context.Context, roleID, secretID string, use func(string) error) error {
-	return c.withRole(ctx, roleID, secretID, "pc-vault-evidence", 300, use)
+	return c.withRole(ctx, roleID, secretID, evidencePolicy, evidenceTTL, use)
 }
 func (c *Client) WithVaultSnapshot(ctx context.Context, roleID, secretID string, use func(string) error) error {
-	return c.withRole(ctx, roleID, secretID, "pc-vault-snapshot-reader", 2700, use)
+	return c.withRole(ctx, roleID, secretID, snapshotPolicy, snapshotTTL, use)
 }
 func (c *Client) withRole(ctx context.Context, roleID, secretID, policy string, maxTTL int, use func(string) error) error {
-	if use == nil || !clusterUUID.MatchString(roleID) || !clusterUUID.MatchString(secretID) || roleID == secretID {
+	if use == nil || !(AppRole{roleID, secretID}).valid() {
 		return ErrInvalid
 	}
 	var grant issuedToken
@@ -82,7 +99,7 @@ func (c *Client) withRole(ctx context.Context, roleID, secretID, policy string, 
 }
 
 // WithProjectToken takes its only namespace selector from a verified handle.
-// Request a non-orphan, non-renewable 60s service token of one fixed role.
+// Request an orphan, non-renewable 60s service token of one fixed role.
 // Both this callback and its parent are internal: never return either token.
 func (n Namespace) WithProjectToken(ctx context.Context, provisioner, role string, use func(string) error) error {
 	if n.client == nil || n.path == "" || !projectTokenRole(role) || !n.client.validToken(provisioner) || use == nil {

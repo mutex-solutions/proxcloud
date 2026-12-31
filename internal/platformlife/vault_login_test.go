@@ -39,7 +39,7 @@ func loginFixture(t *testing.T, in *Installation) (vaultTLSIdentity, vaultAppRol
 	sum := func(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 	in.Status.Vault.Workload.ServerCASum = sum(m.CA)
 	in.Status.Vault.Workload.ClientCertSum = sum(m.Cert)
-	return m, vaultAppRole{"aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa", "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"}
+	return m, vaultAppRole{RoleID: "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa", SecretID: "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"}
 }
 
 func TestVaultProvisionerEnrollment(t *testing.T) {

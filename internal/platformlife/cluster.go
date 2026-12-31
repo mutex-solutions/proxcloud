@@ -2894,9 +2894,10 @@ func platformVolumes(ctx context.Context, b *BOM, in *Installation, wl *kamajik8
 		return nil, err
 	}
 	// The active BOM deliberately does not select Vault. Its chart's PVC
-	// prefix is a stop signal, never evidence that a volume can be adopted.
+	// name is a stop signal, never evidence that a volume can be adopted. A
+	// data slot stands between the two parts: raft-r2-bao-pi-…
 	for _, pv := range pvs {
-		if str(pv, "spec", "claimRef", "namespace") == FeatureVault && strings.HasPrefix(str(pv, "spec", "claimRef", "name"), "raft-bao-pi-") {
+		if claim := str(pv, "spec", "claimRef", "name"); str(pv, "spec", "claimRef", "namespace") == FeatureVault && strings.HasPrefix(claim, "raft-") && strings.Contains(claim, "bao-pi-") {
 			return nil, ErrVaultPreserved
 		}
 	}

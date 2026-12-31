@@ -115,7 +115,9 @@ active OpenBao cluster before posting to the fixed AppRole login path.
 The portal mTLS key and provisioner AppRole are separately blob-sealed to
 this workload. TLS-only maintenance need not decrypt the AppRole. A verified
 namespace may request one of six fixed operation roles with a 60-second
-ceiling and no default or identity policies. Both child and parent tokens
+ceiling and no default or identity policies. The operation token is an orphan:
+OpenBao denies a project namespace token that carries the identity of a login
+in the root namespace. Both child and parent tokens
 are revoked when their callbacks finish. A lost issuance response still
 depends on the configured role's hard TTL. These are credential checks,
 not a substitute for custody, current backup, quota or project authorization.
@@ -208,6 +210,16 @@ policy and AppRole and the selected SecretID. The evidence producer stores only
 the challenge digest until confirmed; the protected receipt and challenge
 consumption are one write. The receipt proves access to the decrypted kit,
 not off-site storage or backup readiness. No admin issuance route ships here.
+
+`platformlife/vault_bootstrap.go` makes what a new installation needs before
+its first voter runs: a server authority for the voter and the private edge, a
+separate client authority for the portal, their leaves, four AppRoles and the
+two backup store keys. The set is sealed with `BlobKeys` under the
+installation, seal generation and onboarding operation, so a retry gets the
+same identities. `dropVaultBootstrap` keeps only the authorities (they sign
+renewed leaves) and, until custody is confirmed, the break-glass login.
+`vault.BootstrapRoles.SelfInit` renders `initialize.json` with the root
+policies next to the client calls that need them. Neither has a caller yet.
 
 `VaultMaintenanceClient` is a read-only integration for a **previously
 witnessed** workload. It compares live Kubernetes namespace, claim, PV and

@@ -46,6 +46,8 @@ func projectPolicyFixture(t *testing.T, drift string) (Namespace, *int) {
 				if drift == "policy" {
 					data["policy"] = "foreign"
 				}
+			} else if data["orphan"] != true {
+				t.Fatal("OpenBao denies a project token that is a child of the provisioner token")
 			} else if drift != "" {
 				if drift == "allowed_policies_glob" || drift == "allowed_entity_aliases" || drift == "allowed_policies" {
 					data[drift] = []string{"*"}

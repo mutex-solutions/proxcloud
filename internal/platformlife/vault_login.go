@@ -23,12 +23,10 @@ type vaultCredentialBlob struct {
 	Ciphertext string `json:"ciphertext"`
 }
 type vaultTLSIdentity struct{ CA, Cert, Key []byte }
-type vaultAppRole struct{ RoleID, SecretID string }
+type vaultAppRole = vault.AppRole
 
 func (vaultTLSIdentity) String() string     { return "[private Vault TLS identity]" }
 func (v vaultTLSIdentity) GoString() string { return v.String() }
-func (vaultAppRole) String() string         { return "[private Vault AppRole]" }
-func (v vaultAppRole) GoString() string     { return v.String() }
 
 const (
 	vaultTLSPurpose    = "vault-private-tls-v1"
@@ -40,6 +38,9 @@ const (
 // provider document. Changing the endpoint, cluster, seal or workload disk
 // invalidates the ciphertext. TLS-only callers never open AppRole credentials.
 func (in *Installation) vaultCredentialAAD(purpose string) ([]byte, error) {
+	if purpose == vaultBootstrapPurpose {
+		return in.vaultBootstrapAAD()
+	}
 	if in == nil || in.recordedVault() == nil || (purpose != vaultTLSPurpose && purpose != vaultLoginPurpose) {
 		return nil, vault.ErrIdentity
 	}
@@ -122,7 +123,7 @@ func (s *Store) SaveVaultProvisioner(ctx context.Context, id string, ca, cert, k
 		if err != nil || !found {
 			return vault.ErrUnavailable
 		}
-		if err := in.enrollVaultProvisioner(s.Keys, &sec, vaultTLSIdentity{ca, cert, key}, vaultAppRole{roleID, secretID}); err != nil {
+		if err := in.enrollVaultProvisioner(s.Keys, &sec, vaultTLSIdentity{ca, cert, key}, vaultAppRole{RoleID: roleID, SecretID: secretID}); err != nil {
 			return err
 		}
 		ok, err := s.secrets().SetByID(tc, id, pgdoc.M{

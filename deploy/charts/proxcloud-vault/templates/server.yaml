@@ -37,7 +37,7 @@ data:
         "current_key_id": {{ $.Values.sealID | toJson }},
         "current_key": "file:///seal/current.key"
       }}],
-      "audit": [{"file": {"to-stdout": {"options": {"file_path": "stdout", "log_raw": "false"}}}}]
+      "audit": [{"file": {"to-stdout": {"description": "container log", "options": {"file_path": "stdout", "log_raw": "false"}}}}]
     }
 {{- if eq $i 0 }}
 ---
@@ -70,7 +70,7 @@ spec:
   selector: {matchLabels: {{ $labels | toJson }}}
   volumeClaimTemplates:
     - metadata:
-        name: {{ if $ha }}raft-bao-{{ $id }}-ha{{ else }}raft{{ end }}
+        name: {{ include "vault.dataName" $ }}
         labels: {{ $labels | toJson }}
         annotations: {argocd.argoproj.io/sync-options: Prune=false, helm.sh/resource-policy: keep}
       spec:
@@ -96,6 +96,9 @@ spec:
       containers:
         - name: openbao
           image: docker.io/openbao/openbao@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908
+          # A restore first writes the snapshot to a temporary file. Keep it on the
+          # Raft disk: the root filesystem is read-only.
+          env: [{name: TMPDIR, value: /data}]
           command: [bao, server, -config=/config/server.json{{ if and (eq $i 0) $.Values.bootstrap }}, -config=/bootstrap/initialize.json{{ end }}]
           securityContext:
             allowPrivilegeEscalation: false
@@ -112,7 +115,7 @@ spec:
             requests: {cpu: 500m, memory: 1Gi}
             limits: {memory: 1Gi}
           volumeMounts:
-            - {name: {{ if $ha }}raft-bao-{{ $id }}-ha{{ else }}raft{{ end }}, mountPath: /data}
+            - {name: {{ include "vault.dataName" $ }}, mountPath: /data}
             - {name: config, mountPath: /config, readOnly: true}
             - {name: tls, mountPath: /tls, readOnly: true}
             - {name: seal, mountPath: /seal, readOnly: true}

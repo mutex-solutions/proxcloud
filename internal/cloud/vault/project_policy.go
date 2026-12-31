@@ -37,6 +37,9 @@ path "transit/keys/+/rotate" { capabilities = ["update"] }`},
 const revokeOwnToken = `
 path "auth/token/revoke-self" { capabilities = ["update"] }`
 
+// The token must be an orphan: a child of the provisioner token carries that
+// login's identity from the root namespace, and OpenBao then denies every
+// request of it in the project namespace. The hard 60s limit replaces the parent.
 type projectRoleSettings struct {
 	Allowed   []string `json:"allowed_policies"`
 	Globs     []string `json:"allowed_policies_glob"`
@@ -51,7 +54,7 @@ type projectRoleSettings struct {
 
 func (r projectRoleSettings) matches(name string) bool {
 	return slices.Equal(r.Allowed, []string{name}) && len(r.Globs) == 0 && len(r.Aliases) == 0 && r.NoDefault != nil && *r.NoDefault &&
-		r.Renewable != nil && !*r.Renewable && r.Orphan != nil && !*r.Orphan && r.Type == "service" && r.Max == 60 && r.Period != nil && *r.Period == 0
+		r.Renewable != nil && !*r.Renewable && r.Orphan != nil && *r.Orphan && r.Type == "service" && r.Max == 60 && r.Period != nil && *r.Period == 0
 }
 
 func (n Namespace) projectPolicy(ctx context.Context, token, name, acl string, create bool) error {
@@ -74,7 +77,7 @@ func (n Namespace) projectPolicy(ctx context.Context, token, name, acl string, c
 	var role struct{ Data projectRoleSettings }
 	err = n.client.call(ctx, http.MethodGet, rolePath, n.path, token, nil, &role)
 	if err == ErrNotFound && create {
-		body := map[string]any{"allowed_policies": []string{name}, "orphan": false, "renewable": false, "token_type": "service", "token_no_default_policy": true, "token_period": 0, "token_explicit_max_ttl": 60}
+		body := map[string]any{"allowed_policies": []string{name}, "orphan": true, "renewable": false, "token_type": "service", "token_no_default_policy": true, "token_period": 0, "token_explicit_max_ttl": 60}
 		if err = n.client.call(ctx, http.MethodPost, rolePath, n.path, token, body, nil); err != nil {
 			return err
 		}

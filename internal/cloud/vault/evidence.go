@@ -10,6 +10,7 @@ import (
 
 const (
 	BreakGlassRole = "pc-vault-break-glass"
+	breakGlassTTL  = 300
 	// Deliberately compare the entire fixed policy, not snippets. A different
 	// serialization requires rehearing bootstrap rather than accepting unknown
 	// paths, capability order or policy text as proof of equivalence.
@@ -65,7 +66,7 @@ func (c *Client) VerifyBreakGlass(ctx context.Context, token, roleID, secretID s
 	}
 	r := role.Data
 	if r.BindSecretID == nil || !*r.BindSecretID || r.NoDefaultPolicy == nil || !*r.NoDefaultPolicy || !slices.Equal(r.TokenPolicies, []string{BreakGlassRole}) ||
-		r.TokenType != "service" || r.TokenTTL <= 0 || r.TokenTTL > 300 || r.TokenMaxTTL < r.TokenTTL || r.TokenMaxTTL > 300 || r.TokenPeriod == nil || *r.TokenPeriod != 0 {
+		r.TokenType != "service" || r.TokenTTL <= 0 || r.TokenTTL > breakGlassTTL || r.TokenMaxTTL < r.TokenTTL || r.TokenMaxTTL > breakGlassTTL || r.TokenPeriod == nil || *r.TokenPeriod != 0 {
 		return ErrIdentity
 	}
 	var id struct {

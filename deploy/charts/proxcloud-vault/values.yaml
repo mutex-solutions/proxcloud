@@ -7,6 +7,9 @@ installationID: ""
 sealID: ""
 storageClass: ""
 sizeGiB: 16
+# Which retained disk the voter mounts. The installation raises it only to put
+# a restore on a new disk; never change it by hand on a running installation.
+dataSlot: 0
 bootstrap: false
 privateHost: ""
 address: ""

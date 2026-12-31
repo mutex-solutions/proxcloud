@@ -7,6 +7,11 @@
 bao-{{ .id }}{{ if .index }}-peer-{{ .index }}{{ end }}
 {{- end -}}
 
+{{/* Raft claim template and mount. Slot 0 keeps the first names. */}}
+{{- define "vault.dataName" -}}
+raft{{ if eq (int .Values.replicas) 3 }}-bao-{{ .Values.installationID }}-ha{{ end }}{{ with int64 .Values.dataSlot }}-r{{ . }}{{ end }}
+{{- end -}}
+
 {{- define "vault.serverLabels" -}}
 {{- dict "app" (ternary "proxcloud-vault-ha" "proxcloud-vault" (eq (int .Values.replicas) 3)) "installation" .Values.installationID | toJson -}}
 {{- end -}}

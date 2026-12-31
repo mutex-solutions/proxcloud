@@ -76,6 +76,7 @@ frontend private
   acl namespaces url_reg ^/v1/sys/namespaces/p-[0-9a-f]{24}-[0-9a-f]{24}$
   acl evidence_read url -m str /v1/sys/audit /v1/sys/policies/acl/pc-vault-break-glass /v1/auth/approle/role/pc-vault-break-glass /v1/auth/approle/role/pc-vault-break-glass/role-id
   acl evidence_lookup url -m str /v1/auth/approle/role/pc-vault-break-glass/secret-id/lookup
+  acl membership url -m str /v1/sys/storage/raft/configuration /v1/sys/storage/raft/autopilot/state
   acl engine url_reg ^/v1/(sys/mounts/(secret|transit)|secret/config|transit/config/keys)$
   acl empty_inventory url -m str /v1/secret/metadata?list=true /v1/transit/keys?list=true
   acl nested_inventory url_reg ^/v1/secret/metadata/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,6}[?]list=true$
@@ -89,6 +90,7 @@ frontend private
   http-request set-var(txn.route) str(health) if root_scope health { method GET }
   http-request set-var(txn.route) str(evidence) if root_scope evidence_read { method GET }
   http-request set-var(txn.route) str(evidence) if root_scope evidence_lookup { method POST }
+  http-request set-var(txn.route) str(membership) if root_scope membership { method GET }
   http-request set-var(txn.route) str(namespace) if root_scope namespaces { method GET POST }
   http-request set-var(txn.route) str(snapshot) if root_scope snapshot { method GET }
   http-request set-var(txn.route) str(restore) if root_scope snapshot { method POST }

@@ -30,6 +30,14 @@ must verify ownership and supply these existing Secrets out of band:
 | `N-seal-<sealID>` | Immutable Opaque Secret with one entry, `current.key`: exactly 32 binary bytes bound to one permanent [static seal](https://openbao.org/docs/configuration/seal/static/) generation. |
 | `N-bootstrap` | Only on first initialization: `initialize.json` with the installation's one-use [initialization](https://openbao.org/docs/configuration/self-init/) steps. Never create a second audit device at `to-stdout`. |
 
+The portal makes this material once per onboarding operation and keeps it
+sealed (`internal/platformlife/vault_bootstrap.go`): one authority for the
+voter and the private edge, another one only for the portal's client
+certificate, and four AppRoles in `initialize.json`. Certificates last two
+years; the kept authorities (ten years) sign the next ones, so the CA files
+do not change on renewal. The four root policies cannot be changed after the
+first start, because no login may write them.
+
 The private edge accepts only portal IPv4 `/32` sources, the recorded SNI
 and Host on port 9445, a verified client certificate and the method/path
 shapes implemented by `internal/cloud/vault`. The exact `GET /v1/sys/health`
@@ -38,6 +46,9 @@ It checks active status, the version and the recorded cluster ID, not custody
 or backup readiness. The edge logs route labels, not
 URLs. The root-scoped Raft route accepts a snapshot GET and ordinary restore
 POST, never forced restore. A snapshot reader must not have restore permission.
+Two more exact root-scoped GETs, `raft/configuration` and
+`raft/autopilot/state`, show the voters and how far each one has caught up.
+Every other `sys/storage` path answers 404.
 This private edge never serves a public client, UI or OIDC callback.
 The server's [declarative file audit device](https://openbao.org/docs/configuration/audit/)
 writes to stdout, with retention controlled by the site's kubelet and log
@@ -52,9 +63,11 @@ Never bootstrap a replacement for a missing disk. Retain the claim, server and
 its network fence until an approved data-removal flow confirms ownership.
 Coordinate TLS renewals with an edge rollout and a controlled voter restart.
 
-Give the fixed `pc-vault-provisioner` role `read` and `update` on
-`secret/metadata/*` and `read` on `transit/keys/+`, scoped to the managed
-project namespaces. The portal uses these permissions to stamp a new KV path
+Give the fixed `pc-vault-provisioner` role `list`, `read` and `update` on
+`secret/metadata/*`, and `list` and `read` in **one** rule for
+`transit/keys/+`, scoped to the managed project namespaces. (OpenBao denies the
+list when a second rule names `transit/keys` alone.) The bootstrap file that the
+portal generates contains these rules. The portal uses these permissions to stamp a new KV path
 with its opaque item ID and recover pending quota entries from metadata. Do
 not grant metadata updates to console or workload roles. Recovery never
 resubmits the secret write or key rotation. Keep portal and OpenBao clocks
@@ -62,6 +75,14 @@ synchronized: recovery leaves an unstamped item pending if OpenBao reports it
 was created more than five minutes before the reservation. Inspect the
 `vault: inventory repair incomplete` warning for identity mismatches without
 logging the underlying paths, keys, or secret values.
+
+`dataSlot` selects the retained disk. Slot 0 uses the claim `raft-N-0`, slot
+2 uses `raft-r2-N-0` (with three voters, `raft-N-ha-r2-<set>-<i>`). It exists
+so that a restore gets a new disk and the old one stays as it was. Only the
+installation's restore may raise it, after the old StatefulSet is gone: claim
+templates cannot be changed in place. OpenBao writes a snapshot to a
+temporary file before it restores it. `TMPDIR` puts that file on the Raft
+disk, so a restore target needs free space for one more copy of the snapshot.
 
 ## Separate workload edge (off by default)
 

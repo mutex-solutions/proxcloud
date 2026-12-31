@@ -143,11 +143,13 @@ func TestVaultRecordedStateStopsLifecycle(t *testing.T) {
 	if isStoreComponent(FeatureVault) || !asksForDeleteData(FeatureVault) {
 		t.Error("Vault cannot follow store-off cleanup")
 	}
-	p := removal(t)
-	p.mutate(func(r *Run, _ *Installation, _ *Secrets) { r.DeleteData = true })
-	p.wl.put("/api/v1/persistentvolumes/pvc-vault", map[string]any{"spec": map[string]any{"claimRef": map[string]any{"namespace": "vault", "name": "raft-bao-pi-0123abcd-0"}}})
-	if end := p.until(4); end != "fail:"+CodeVaultPreserved || p.disabled != 0 {
-		t.Error("Remove ignored a discovered Vault claim")
+	for _, claim := range []string{"raft-bao-pi-0123abcd-0", "raft-r2-bao-pi-0123abcd-0", "raft-bao-pi-0123abcd-ha-r2-bao-pi-0123abcd-peer-1-1"} {
+		p := removal(t)
+		p.mutate(func(r *Run, _ *Installation, _ *Secrets) { r.DeleteData = true })
+		p.wl.put("/api/v1/persistentvolumes/pvc-vault", map[string]any{"spec": map[string]any{"claimRef": map[string]any{"namespace": "vault", "name": claim}}})
+		if end := p.until(4); end != "fail:"+CodeVaultPreserved || p.disabled != 0 {
+			t.Error("Remove ignored a discovered Vault claim", claim)
+		}
 	}
 	for _, orphan := range []bool{false, true} {
 		p := removal(t)

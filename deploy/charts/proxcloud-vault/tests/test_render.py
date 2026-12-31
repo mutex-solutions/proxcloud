@@ -57,7 +57,7 @@ class VaultChart(unittest.TestCase):
                         {"storageClass": ""}, {"sizeGiB": 1}, {"address": "999.9.9.9"},
                         {"privateHost": "host.invalid\nbind :443"}, {"portalSources": []},
                         {"portalSources": ["0.0.0.0/0"]}, {"portalSources": ["192.0.2.999/32"]},
-                        {"sealID": "../foo"}, {"installationID": "other"}):
+                        {"sealID": "../foo"}, {"installationID": "other"}, {"dataSlot": -1}, {"dataSlot": "1"}):
             with self.subTest(changes=changes):
                 self.assertNotEqual(helm(EXAMPLE | changes).returncode, 0)
 
@@ -71,7 +71,7 @@ class VaultChart(unittest.TestCase):
             self.assertTrue(pod["securityContext"]["runAsNonRoot"])
             self.assertEqual(pod["nodeSelector"], {"node-restriction.kubernetes.io/proxcloud-node-group": "system"})
             container, = pod["containers"]
-            self.assertNotIn("env", container)
+            self.assertEqual(container.get("env"), [{"name": "TMPDIR", "value": "/data"}] if pod is self.server else None)
             self.assertRegex(container["image"], r"@sha256:[0-9a-f]{64}$")
             self.assertEqual(container["securityContext"], {
                 "allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}})
@@ -95,10 +95,25 @@ class VaultChart(unittest.TestCase):
         self.assertEqual(conf["storage"], {"raft": {"node_id": self.name + "-0", "path": "/data"}})
         self.assertEqual(conf["seal"], [{"static": {"current_key_id": EXAMPLE["sealID"], "current_key": "file:///seal/current.key"}}])
         self.assertFalse(conf["ui"])
-        self.assertEqual(conf["audit"][0]["file"]["to-stdout"]["options"], {"file_path": "stdout", "log_raw": "false"})
+        # OpenBao reads "options" as a third block label, and does not start, when it is the only field.
+        self.assertEqual(conf["audit"], [{"file": {"to-stdout": {"description": "container log", "options": {"file_path": "stdout", "log_raw": "false"}}}}])
         self.assertEqual(self.docs["Service", self.name]["spec"]["clusterIP"], "None")
         self.assertEqual(self.sts["serviceName"], self.name)
         self.assertIn(f"verifyhost {self.name}-0.{self.name}.vault.svc ", self.cfg)
+
+    def test_data_slot_selects_another_disk(self):
+        first = self.docs["StatefulSet", self.name]
+        self.assertEqual(render(dataSlot=0), self.docs)
+        for slot, name in ((0, "raft"), (2, "raft-r2"), (12345678, "raft-r12345678")):
+            docs = render(dataSlot=slot)
+            spec = docs["StatefulSet", self.name]["spec"]
+            claim, = spec["volumeClaimTemplates"]
+            self.assertEqual(claim["metadata"]["name"], name)
+            mounts = {m["mountPath"]: m["name"] for m in spec["template"]["spec"]["containers"][0]["volumeMounts"]}
+            self.assertEqual(mounts["/data"], name)
+            claim["metadata"]["name"] = "raft"
+            next(m for m in spec["template"]["spec"]["containers"][0]["volumeMounts"] if m["mountPath"] == "/data")["name"] = "raft"
+            self.assertEqual(docs["StatefulSet", self.name], first)
 
     def test_init_material_is_only_a_bootstrap_mount(self):
         self.assertNotIn("bootstrap", str(self.docs))
@@ -132,6 +147,10 @@ class VaultChart(unittest.TestCase):
         self.assertIn("if health { req.fhdr_cnt(X-Vault-Token) gt 0 }", self.cfg)
         self.assertIn("acl snapshot url -m str /v1/sys/storage/raft/snapshot\n", self.cfg)
         self.assertNotIn("snapshot-force", self.cfg)
+        self.assertIn("str(membership) if root_scope membership { method GET }\n", self.cfg)
+        self.assertEqual(self.cfg.count("acl membership "), 1)
+        self.assertEqual(set(re.findall(r"/v1/sys/storage\S*", self.cfg)), {
+            "/v1/sys/storage/raft/snapshot", "/v1/sys/storage/raft/configuration", "/v1/sys/storage/raft/autopilot/state"})
         self.assertIn("str(snapshot) if root_scope snapshot { method GET }", self.cfg)
         self.assertIn("str(restore) if root_scope snapshot { method POST }", self.cfg)
         self.assertIn("if snapshot { req.hdr_val(content-length) gt 17179869184 }", self.cfg)

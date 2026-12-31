@@ -69,6 +69,9 @@ class ThreeVoters(unittest.TestCase):
                     peers = [f'{BASE if j == 0 else f"{BASE}-peer-{j}"}-{j}.{SERVICE}.vault.svc' for j in range(3) if j != i]
                     self.assertEqual(raft["retry_join"], [dict(leader_api_addr=f"https://{h}:8200", leader_tls_servername=h,
                                                               leader_ca_cert_file="/tls/ca.crt") for h in peers])
+        for s in objects(render(**(HA | {"dataSlot": 2})), "StatefulSet").values():
+            self.assertEqual(s["spec"]["volumeClaimTemplates"][0]["metadata"]["name"], f"raft-{BASE}-ha-r2")
+            self.assertIn({"name": f"raft-{BASE}-ha-r2", "mountPath": "/data"}, s["spec"]["template"]["spec"]["containers"][0]["volumeMounts"])
         single = render()["StatefulSet", BASE]["spec"]
         seed = previous[BASE]["spec"]
         # K8s rejects patching these immutable fields; there is no PVC-name overlap either.
