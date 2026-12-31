@@ -63,8 +63,10 @@ func (j *copyJob) manifest(d descriptor) (manifest, int) {
 // Do not follow a Location with a signed write pass. Only the upload id
 // returned by our own front is used to construct the next request.
 func (j *copyJob) local(method, path, typ string, body io.Reader, size int64) (http.Header, int) {
-	if time.Until(j.Expires) < 15*time.Second && !j.portal(nil) {
-		return nil, 503
+	if time.Until(j.Expires) < 15*time.Second {
+		if status := j.portal(nil); status != http.StatusOK {
+			return nil, status
+		}
 	}
 	req, err := http.NewRequestWithContext(j.ctx, method, "https://"+j.worker.host+"/v2/"+j.req.Repository+"/"+path, body)
 	if err != nil {
@@ -159,8 +161,8 @@ func (j *copyJob) check() int {
 	defer cancel()
 	j.ctx = ctx
 	j.setSource()
-	if !j.portal(nil) {
-		return 503
+	if status := j.portal(nil); status != http.StatusOK {
+		return status
 	}
 	res, status := j.read("HEAD", "manifests/"+j.req.Tag)
 	if status != 200 {
@@ -178,9 +180,6 @@ func (j *copyJob) check() int {
 
 func (j *copyJob) copy(previous stamp) int {
 	j.setSource()
-	if !j.portal(nil) {
-		return 503
-	}
 	path := "manifests/" + j.req.Tag
 	local, code := j.local("HEAD", path, "", nil, 0)
 	if code != 200 && code != 404 {
@@ -189,7 +188,7 @@ func (j *copyJob) copy(previous stamp) int {
 	if code == 200 {
 		j.cachedDigest = local.Get("Docker-Content-Digest")
 	}
-	if time.Now().Before(previous.until) {
+	if previous.version == j.Version && time.Now().Before(previous.until) {
 		j.reused = true
 		if previous.status == 404 {
 			return 404
@@ -254,6 +253,12 @@ func (j *copyJob) copy(previous stamp) int {
 		if code := j.putManifest(child, image); code != 200 {
 			return code
 		}
+	}
+	// The portal can start draining this mirror or rotate its login while
+	// layers are in flight. Recheck before the only user-visible write,
+	// even when the original pass still has several minutes left.
+	if status := j.portal(nil); status != http.StatusOK {
+		return status
 	}
 	return j.putManifest(j.req.Tag, root)
 }

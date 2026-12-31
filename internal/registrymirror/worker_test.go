@@ -59,7 +59,7 @@ func testWorker(t *testing.T, quota int64, dest handler) *Worker {
 				_ = json.NewEncoder(out).Encode(registry.MirrorJob{Version: op.CheckID, Username: "robot", Password: "test-login"})
 				return
 			}
-			_ = json.NewEncoder(out).Encode(registry.MirrorJob{Pass: "job", QuotaBytes: quota, Expires: time.Now().Add(time.Minute), Username: "robot", Password: "test-login"})
+			_ = json.NewEncoder(out).Encode(registry.MirrorJob{Version: "one", Pass: "job", QuotaBytes: quota, Expires: time.Now().Add(time.Minute), Username: "robot", Password: "test-login"})
 			return
 		}
 		if r.URL.Host != "cache.example" || r.Header.Get("Authorization") != "Bearer job" {

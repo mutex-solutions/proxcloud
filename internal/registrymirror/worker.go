@@ -22,9 +22,10 @@ type call struct {
 	status int
 }
 type stamp struct {
-	until  time.Time
-	status int
-	digest string
+	until   time.Time
+	status  int
+	digest  string
+	version string
 }
 
 // A single worker owns the site's eight slots. Concurrent readers join the
@@ -69,11 +70,6 @@ func (w *Worker) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	w.mu.Lock()
 	c := w.running[req]
 	if c == nil {
-		if p := w.paused[key]; req.CheckID == "" && time.Now().Before(p.until) {
-			w.mu.Unlock()
-			out.WriteHeader(p.status)
-			return
-		}
 		if len(w.running) >= 8 || w.projects[project] >= 2 {
 			w.mu.Unlock()
 			out.WriteHeader(429)
@@ -82,7 +78,7 @@ func (w *Worker) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 		c = &call{done: make(chan struct{})}
 		w.running[req] = c
 		w.projects[project]++
-		go w.run(req, project, key, c, w.fresh[req])
+		go w.run(req, project, key, c, w.fresh[req], w.paused[key])
 	}
 	w.mu.Unlock()
 	timer := time.NewTimer(time.Minute)
@@ -99,7 +95,7 @@ func (w *Worker) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (w *Worker) run(req registry.MirrorRequest, project, key string, c *call, previous stamp) {
+func (w *Worker) run(req registry.MirrorRequest, project, key string, c *call, previous, paused stamp) {
 	ctx, cancel := context.WithTimeout(w.ctx, time.Hour)
 	defer cancel()
 	j := &copyJob{worker: w, ctx: ctx, req: req}
@@ -107,7 +103,18 @@ func (w *Worker) run(req registry.MirrorRequest, project, key string, c *call, p
 	if req.CheckID != "" {
 		status = j.check()
 	} else {
-		status = j.copy(previous)
+		// Backoff belongs to the login that failed. A replacement may be
+		// anonymous and have no explicit check to clear the old result.
+		status = j.portal(nil)
+		switch {
+		case time.Now().Before(paused.until) && (status == http.StatusTooManyRequests || paused.version == j.Version):
+			// The portal uses 429 for every active pause. Preserve the
+			// original denial or outage while the worker knows the cause.
+			status = paused.status
+			j.Pass = "" // No upstream request: do not report or extend the pause.
+		case status == http.StatusOK:
+			status = j.copy(previous)
+		}
 	}
 	now := time.Now()
 	if j.Pass != "" {
@@ -116,7 +123,7 @@ func (w *Worker) run(req registry.MirrorRequest, project, key string, c *call, p
 				j.retry = now.Add(10 * time.Minute)
 			}
 		}
-		if !j.reused || status != 200 {
+		if !j.reused || status != 200 && status != 404 {
 			j.report(status)
 		}
 	}
@@ -129,10 +136,7 @@ func (w *Worker) run(req registry.MirrorRequest, project, key string, c *call, p
 	}
 	c.status = status
 	defer close(c.done)
-	if req.CheckID != "" {
-		if status == 200 {
-			delete(w.paused, key)
-		}
+	if j.Pass == "" {
 		return
 	}
 	// Bound the cardinality independently of the number of tags customers try.
@@ -149,11 +153,11 @@ func (w *Worker) run(req registry.MirrorRequest, project, key string, c *call, p
 	if status == 200 || status == 404 {
 		// A cache hit must not extend the freshness interval indefinitely.
 		if !j.reused {
-			w.fresh[req] = stamp{until: now.Add(time.Minute), status: status, digest: j.digest}
+			w.fresh[req] = stamp{until: now.Add(time.Minute), status: status, digest: j.digest, version: j.Version}
 		}
 	}
 	if j.retry.After(now) && len(w.paused) < 4096 {
-		w.paused[key] = stamp{until: j.retry, status: status}
+		w.paused[key] = stamp{until: j.retry, status: status, version: j.Version}
 	}
 }
 
@@ -169,41 +173,49 @@ type copyJob struct {
 	cachedDigest         string
 }
 
-func (j *copyJob) portal(report *registry.MirrorReport) bool {
+func (j *copyJob) portal(report *registry.MirrorReport) int {
+	// A failed renewal must not leave the previous pass available to the
+	// write or report paths. In particular it is not an upstream failure.
+	if report == nil {
+		j.Pass = ""
+	}
 	ctx, cancel := context.WithTimeout(j.ctx, 10*time.Second)
 	defer cancel()
 	body, _ := json.Marshal(registry.MirrorOperation{MirrorRequest: j.req, Report: report})
 	req, err := http.NewRequestWithContext(ctx, "POST", j.worker.portal+"/api/v1/internal/registry/mirror", bytes.NewReader(body))
 	if err != nil {
-		return false
+		return http.StatusServiceUnavailable
 	}
 	req.SetBasicAuth("registry-mirror", j.worker.key)
 	req.Header.Set("X-Registry-Host", j.worker.host)
 	req.Header.Set("Content-Type", "application/json")
 	res, err := j.worker.trusted.Do(req)
 	if err != nil {
-		return false
+		return http.StatusServiceUnavailable
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusTooManyRequests {
+		return http.StatusTooManyRequests
+	}
 	if res.StatusCode != 200 {
-		return false
+		return http.StatusServiceUnavailable
 	}
 	if report != nil {
-		return true
+		return http.StatusOK
 	}
 	var job registry.MirrorJob
 	if json.NewDecoder(io.LimitReader(res.Body, 32<<10)).Decode(&job) != nil {
-		return false
+		return http.StatusServiceUnavailable
 	}
 	if j.req.CheckID != "" {
 		if job.Version != j.req.CheckID || job.Pass != "" {
-			return false
+			return http.StatusServiceUnavailable
 		}
-	} else if job.Pass == "" || job.QuotaBytes < 1 || j.Pass != "" && job.Version != j.Version {
-		return false
+	} else if job.Pass == "" || job.Version == "" || job.QuotaBytes < 1 || j.Version != "" && job.Version != j.Version {
+		return http.StatusServiceUnavailable
 	}
 	j.MirrorJob = job
-	return true
+	return http.StatusOK
 }
 
 func (j *copyJob) report(status int) {
