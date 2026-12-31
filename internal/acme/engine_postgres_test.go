@@ -241,7 +241,8 @@ func TestWriteThatFailedIsRemovedTwice(t *testing.T) {
 	var limited atomic.Bool
 	s.TXT = writerFunc{s.dns, func(ctx context.Context) error {
 		end, ok := ctx.Deadline()
-		limited.Store(ok && time.Until(end) <= addLimit)
+		// Long enough to wait for a DNS provider that takes a number of writes in a minute.
+		limited.Store(ok && time.Until(end) <= addLimit && time.Until(end) > 2*time.Minute)
 		return context.DeadlineExceeded
 	}}
 	s.ask("p1", "c1", false, "example.org")
@@ -939,6 +940,24 @@ func TestExempt(t *testing.T) {
 	look("after an upload", true, "", false)
 }
 
+// An authority refuses an order for names of which the certificate it replaces has none.
+func TestOtherNames(t *testing.T) {
+	s := newSite(t, 0)
+	s.ask("p1", "c1", false, "example.org")
+	s.drain()
+	made := s.last("c1").ID
+	for i, names := range [][]string{{"www.example.org"}, {"*.example.org"}, {"*.example.org", "example.net"}} {
+		o := s.ask("p1", "c1", true, names...)
+		if shares := i == 2; (o.Replaces != "") != shares || o.Exempt != shares || o.Replaces == made {
+			t.Fatalf("%v: replaces %q, exempt %t", names, o.Replaces, o.Exempt)
+		}
+		s.drain()
+		if o := s.last("c1"); o.Result != Issued || o.Try != 1 || s.certificate("c1").Generation != int64(i+2) {
+			t.Fatalf("%v: %+v", names, o)
+		}
+	}
+}
+
 // A renewal that waited until it is none any more is counted like a new certificate: when it starts, the window has to be open
 // and the certificate it replaces has to be there and not ended.
 func TestExemptEndsWhileWaiting(t *testing.T) {
@@ -1601,7 +1620,7 @@ func TestTXTProviderSettlement(t *testing.T) {
 					s.dns.txt[name] = append(s.dns.txt[name], v.Value)
 				}
 			})
-			s.pass(2 * time.Minute)
+			s.pass(addLimit)
 			s.drain()
 			if left := s.rows("c1")[0].TXT; len(left) != 0 || !slices.Equal(s.dns.values(name), []string{theirs}) {
 				t.Fatalf("after settlement: journal %+v, values %v", left, s.dns.values(name))

@@ -30,9 +30,9 @@ const (
 	limitedFor  = time.Hour        // when the authority names no time
 	elsewhere   = 15 * time.Second // until a replica that offers the order's authority may take it
 	cleanTries  = 5
-	addLimit    = time.Minute  // of one AddTXT
-	landsFor    = 2 * addLimit // after that a DNS server has done or dropped what it was sent in time
-	removesFor  = 2 * dbLimit  // the same for one RemoveTXT, which has dbLimit
+	addLimit    = 3 * time.Minute // of one AddTXT, which may have to wait for a provider's limit of one minute
+	landsFor    = 2 * addLimit    // after that a DNS server has done or dropped what it was sent in time
+	removesFor  = 2 * dbLimit     // the same for one RemoveTXT, which has dbLimit
 	reasonLimit = "authority_limit"
 )
 

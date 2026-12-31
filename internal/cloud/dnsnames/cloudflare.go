@@ -111,9 +111,18 @@ func (c cloudflare) Zones(ctx context.Context) ([]Zone, error) {
 	}
 	zones := make([]Zone, len(list))
 	for i, z := range list {
-		zones[i] = Zone{Name: strings.ToLower(z.Name), ZoneID: z.ID, Active: z.Status == "active", NameServers: z.NameServers}
+		zones[i] = Zone{Name: cfName(z.Name), ZoneID: z.ID, Active: z.Status == "active", NameServers: z.NameServers}
 	}
 	return zones, nil
+}
+
+// cfName is a name of Cloudflare's as the portal writes names. Cloudflare takes a name with other letters than ASCII in
+// Punycode and answers it in Unicode. An odd name stays as it is: it must not hide the others of its list.
+func cfName(name string) string {
+	if ascii, err := cleanName(name); err == nil {
+		return ascii
+	}
+	return strings.ToLower(name)
 }
 
 // zones lists every domain the token sees. Seeing one says nothing about writing to it.
@@ -173,7 +182,7 @@ func (c cloudflare) txt(ctx context.Context, zoneID, name, value string) (ids []
 		return nil, err
 	}
 	for _, r := range recs {
-		if r.Type == "TXT" && strings.EqualFold(r.Name, name) && strings.Trim(r.Content, `"`) == value {
+		if r.Type == "TXT" && cfName(r.Name) == cfName(name) && strings.Trim(r.Content, `"`) == value {
 			ids = append(ids, r.ID)
 		}
 	}
@@ -305,6 +314,9 @@ func (z CloudflareZone) read(ctx context.Context, name string) ([]cfRecord, erro
 	recs, err := cfList[cfRecord](ctx, z.api, "/zones/"+url.PathEscape(z.id)+"/dns_records", query, cfPerPageRecs)
 	if no := (*refusal)(nil); errors.As(err, &no) && no.lost() {
 		return nil, fmt.Errorf("%w (%w)", ErrToken, err)
+	}
+	for i := range recs {
+		recs[i].Name = cfName(recs[i].Name)
 	}
 	return recs, err
 }
@@ -486,7 +498,7 @@ func (z CloudflareZone) write(ctx context.Context, live, sets []powerdns.RRSet) 
 	}
 	for _, p := range posted {
 		i := slices.IndexFunc(done.Posts, func(r cfRecord) bool {
-			return r.Type == p.typ && powerdns.NormalizeZone(r.Name) == p.name && powerdns.Canonical(r.Type, r.value()) == powerdns.Canonical(p.typ, p.record.Content)
+			return r.Type == p.typ && powerdns.NormalizeZone(cfName(r.Name)) == p.name && powerdns.Canonical(r.Type, r.value()) == powerdns.Canonical(p.typ, p.record.Content)
 		})
 		if i < 0 || done.Posts[i].ID == "" {
 			return nil, fmt.Errorf("%w: an answer without the new records", ErrUnavailable) // the next look finds them

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -116,8 +117,10 @@ func desecFake(t *testing.T, fields map[string]string) providerFake {
 		switch path {
 		case "example.org/rrsets/_acme-challenge/TXT/", "example.org/rrsets/_acme-challenge.shop/TXT/", "example.org/rrsets/_acme-challenge.api/TXT/", "example.net/rrsets/@/TXT/":
 		default:
-			w.WriteHeader(http.StatusForbidden)
-			return
+			if !strings.HasPrefix(path, "example.org/rrsets/_acme-challenge.n") {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 		}
 		for _, v := range set.Records {
 			if !strings.HasPrefix(v, `"`) || !strings.HasSuffix(v, `"`) {
@@ -407,7 +410,149 @@ func TestDeSECRetryAfter(t *testing.T) {
 	}
 	_, err := d.AddTXT(t.Context(), "example.org", proofName, "one")
 	var no *refusal
-	if !errors.Is(err, ErrUnavailable) || errors.As(err, &no) || writes.Load() != 1 {
+	var slow *throttled
+	if !errors.Is(err, ErrUnavailable) || errors.As(err, &no) || !errors.As(err, &slow) || slow.after != time.Second || writes.Load() != 1 {
 		t.Fatalf("throttled write: %d calls, %v", writes.Load(), err)
+	}
+}
+
+// desecLimits puts deSEC's limits for an account with one domain before a fake: 15 writes and 50 reads in each window, which
+// is a minute there. A request above them gets 429 with whole seconds to wait, and is not done.
+type desecLimits struct {
+	next   http.Handler
+	window time.Duration
+
+	mu        sync.Mutex
+	past      map[bool][]time.Time // by whether it writes
+	throttled map[bool]int
+	hook      func(w http.ResponseWriter, r *http.Request) bool // true: answered
+}
+
+func (l *desecLimits) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.hook != nil && l.hook(w, r) {
+		return
+	}
+	write, most, now := r.Method != http.MethodGet, 50, time.Now()
+	if write {
+		most = 15
+	}
+	past := slices.DeleteFunc(l.past[write], func(at time.Time) bool { return now.Sub(at) >= l.window })
+	if l.past[write] = past; len(past) >= most {
+		l.throttled[write]++
+		w.Header().Set("Retry-After", fmt.Sprint(int(math.Ceil((l.window - now.Sub(past[0])).Seconds()))))
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
+	l.past[write] = append(past, now)
+	l.next.ServeHTTP(w, r)
+}
+
+func (l *desecLimits) set(hook func(http.ResponseWriter, *http.Request) bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.hook = hook
+}
+
+// A certificate of 20 names in one domain needs more writes and reads than deSEC takes in a minute.
+func TestDeSECOrderAboveTheLimit(t *testing.T) {
+	ctx := t.Context()
+	fields := map[string]string{"token": "fake-deSEC-token"}
+	f := desecFake(t, fields)
+	limits := &desecLimits{next: f.server.Config.Handler, window: 4 * time.Second, past: map[bool][]time.Time{}, throttled: map[bool]int{}}
+	srv := httptest.NewServer(limits)
+	defer srv.Close()
+	keys, err := textcrypt.NewBlobKeys("v1", map[string]string{"v1": strings.Repeat("k", 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewCredentials(pgFixture(t).C("dnsCredential"), keys)
+	s.Endpoint = srv.URL
+	if err := s.Store.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c, err := s.create(ctx, "owner", "", credentialInput{name: "main", provider: "desec", fields: fields}, func(context.Context) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := c.ID + "/desec/example.org"
+	stands := func(name string) bool {
+		t.Helper()
+		ok, err := desec{f.server.URL, fields["token"]}.hasTXT(ctx, "example.org", name, "proof")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	markers := func(what string) {
+		t.Helper()
+		if n, err := s.Store.DB().C("dnsTXTChange").Count(ctx, nil); err != nil || n != 0 {
+			t.Fatalf("%s: %d names wait for a write that is not on its way, %v", what, n, err)
+		}
+	}
+	limited, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	for _, add := range []bool{true, false} {
+		for i := range 20 {
+			name := fmt.Sprintf("_acme-challenge.n%d.example.org", i)
+			change := s.RemoveTXT
+			if add {
+				change = s.AddTXT
+			}
+			if err := change(limited, "owner", by, name, "proof"); err != nil || stands(name) != add {
+				t.Fatalf("add %t, value %d: %v", add, i+1, err)
+			}
+		}
+	}
+	if limits.throttled[true] == 0 {
+		t.Fatal("the fake throttled no write")
+	}
+	markers("after the order")
+
+	// A wait that is longer than the order has is not begun, and holds up nobody.
+	const name = "_acme-challenge.n0.example.org"
+	throttle := func(only func(*http.Request) bool, after string) {
+		limits.set(func(w http.ResponseWriter, r *http.Request) bool {
+			if !only(r) {
+				limits.next.ServeHTTP(w, r)
+				return true
+			}
+			w.Header().Set("Retry-After", after)
+			w.WriteHeader(http.StatusTooManyRequests)
+			return true
+		})
+	}
+	writes := func(r *http.Request) bool { return r.Method != http.MethodGet }
+	throttle(writes, "3600")
+	start := time.Now()
+	if err := s.AddTXT(limited, "owner", by, name, "proof"); !errors.Is(err, ErrUnavailable) || time.Since(start) > 10*time.Second {
+		t.Fatalf("an hour to wait: %v after %v", err, time.Since(start))
+	}
+	markers("after a throttled write")
+	// The check of a token wrote nothing either, so it leaves nothing to clean up and proves nothing about the token.
+	if _, _, err := s.Check(ctx, "owner", c.ID, "n0.example.org"); err == nil || !strings.Contains(err.Error(), "Nothing was changed") {
+		t.Fatalf("a throttled check: %v", err)
+	}
+	if rows, err := s.List(ctx, "owner"); err != nil || len(rows[0].Pending) != 0 || rows[0].Problem != "" {
+		t.Fatalf("after a throttled check: %+v, %v", rows, err)
+	}
+
+	// The write is done and only the look at it is throttled: nothing is on its way, and the value is not forgotten.
+	wrote := false
+	throttle(func(r *http.Request) bool {
+		wrote = wrote || writes(r)
+		return wrote && !writes(r)
+	}, "3600")
+	if err := s.AddTXT(limited, "owner", by, name, "proof"); !errors.Is(err, ErrUnavailable) || !stands(name) {
+		t.Fatalf("a throttled look: %v", err)
+	}
+	markers("after a throttled look")
+	wrote = false
+	if _, _, err := s.Check(ctx, "owner", c.ID, "n1.example.org"); err == nil {
+		t.Fatal("a check whose look was throttled proves nothing")
+	}
+	if rows, err := s.List(ctx, "owner"); err != nil || len(rows[0].Pending) != 1 {
+		t.Fatalf("the test record that was written is forgotten: %+v, %v", rows, err)
 	}
 }

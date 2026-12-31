@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"golang.org/x/net/idna"
 )
 
 // Record is a DNS record as the API answers it.
@@ -31,7 +32,7 @@ type Record struct {
 	Comment  string         `json:"comment,omitempty"`
 }
 
-// Zone is a domain in the account.
+// Zone is a domain in the account. Name is in Punycode here, as requests have it. Answers have names in Unicode.
 type Zone struct {
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
@@ -73,6 +74,7 @@ func New(t testing.TB) *Server {
 		var seen []Zone
 		for _, z := range s.Zones {
 			if slices.Contains(tok.Zones, z.ID) {
+				z.Name = unicode(z.Name)
 				seen = append(seen, z)
 			}
 		}
@@ -95,6 +97,9 @@ func New(t testing.TB) *Server {
 				}
 			}
 			out, in := page(r, recs, 5000000)
+			for i := range out {
+				out[i].Name = unicode(out[i].Name)
+			}
 			if s.Short && len(out) > 0 {
 				out = out[:len(out)-1]
 			}
@@ -109,6 +114,7 @@ func New(t testing.TB) *Server {
 				return nil, nil, &Fault{400, 9207}
 			}
 			added, f := s.add(zone, rec)
+			added.Name = unicode(added.Name)
 			if s.Lose && f == nil {
 				panic(http.ErrAbortHandler)
 			}
@@ -123,6 +129,13 @@ func New(t testing.TB) *Server {
 	s.Server = httptest.NewServer(r)
 	t.Cleanup(s.Close)
 	return s
+}
+
+func unicode(name string) string {
+	if u, err := idna.ToUnicode(name); err == nil {
+		return u
+	}
+	return name
 }
 
 // Set changes the server between requests.
@@ -258,6 +271,7 @@ func (s *Server) batch(zone string, r *http.Request) (any, *info, *Fault) {
 		if f != nil {
 			return undo(f)
 		}
+		rec.Name = unicode(rec.Name)
 		added = append(added, rec)
 	}
 	if s.Lose {

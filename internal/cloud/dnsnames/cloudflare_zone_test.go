@@ -1123,3 +1123,27 @@ func TestAFailedWriteForgetsNoRecord(t *testing.T) {
 	}
 	same(t, "his record", s.Dump("z1"), strings.Split(his, "\n")...)
 }
+
+// A change that Cloudflare refuses for its rate limit is not on its way: nobody has to wait until it can no longer arrive.
+func TestAThrottledChangeIsNotOnItsWay(t *testing.T) {
+	w, s := sharedZone(t)
+	before, lists := s.Dump("z1"), 0
+	s.Set(func(s *cftest.Server) {
+		s.OnList = func(s *cftest.Server) {
+			if lists++; lists == 2 { // the look right before the write
+				s.Fault = &cftest.Fault{Status: http.StatusTooManyRequests, Code: 10000}
+			}
+		}
+	})
+	if got := states(w.as("p1", "app/1", Want{FQDN: "new.example.org", Type: "TXT", Values: []string{"token"}, TTL: 60})); got != string(Failed) || lists != 2 {
+		t.Fatalf("%s after %d lists", got, lists)
+	}
+	s.Set(func(s *cftest.Server) { s.Fault, s.OnList = nil, nil })
+	if err := w.Release(t.Context(), "p1", "app/1"); err != nil {
+		t.Fatal(err)
+	}
+	if rows := w.rows(); len(rows) != 0 {
+		t.Errorf("still waits: %+v", rows[0])
+	}
+	same(t, "after a throttled change", s.Dump("z1"), before)
+}

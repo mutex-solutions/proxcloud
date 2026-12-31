@@ -728,8 +728,11 @@ func (e *Engine) step(ctx context.Context, a *area, n *Name, ready bool) error {
 				return err
 			}
 			slog.Warn("dns names: a record is not written", "zone", a.Key, "record", n.FQDN, "type", n.Type, "owner", n.Owner, "err", err)
-			if errors.Is(err, powerdns.ErrZone) { // a clear no
+			var slow *throttled
+			if errors.Is(err, powerdns.ErrZone) || errors.As(err, &slow) { // nothing was written, and nothing will be
 				n.Writing, n.IDs, n.Added, n.Replaced = before.Writing, before.IDs, before.Added, before.Replaced
+			}
+			if errors.Is(err, powerdns.ErrZone) { // a clear no
 				if errors.Is(err, errChanged) { // the sweep decides again, by what stands there then
 					return end(verdict{state: Failed, message: "Somebody changed this name at the same moment. The portal looks again in a minute"})
 				}
@@ -839,7 +842,8 @@ func (e *Engine) write(ctx context.Context, a *area, n *Name, v verdict) error {
 
 // answered says whether nothing of a write is on its way any more, by the error of the write.
 func answered(err error) bool {
-	return err == nil || errors.Is(err, powerdns.ErrZone) || errors.Is(err, powerdns.ErrNotSent)
+	var slow *throttled
+	return err == nil || errors.As(err, &slow) || errors.Is(err, powerdns.ErrZone) || errors.Is(err, powerdns.ErrNotSent)
 }
 
 // after is what a zone holds after changes.

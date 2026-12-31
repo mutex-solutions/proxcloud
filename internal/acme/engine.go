@@ -274,7 +274,9 @@ func (e *Engine) Start(ctx context.Context, ask Ask) (*Order, error) {
 		if err != nil {
 			return err
 		}
-		if found && old.NotAfter != nil && o.CreatedAt.Before(*old.NotAfter) {
+		// An authority refuses an order that shares no name with the certificate it is said to replace.
+		shares := slices.ContainsFunc(o.Names, func(n string) bool { return slices.Contains(old.Names, n) })
+		if found && shares && old.NotAfter != nil && o.CreatedAt.Before(*old.NotAfter) {
 			o.Replaces = old.ID
 			tried, err := e.orders().Exists(tc, pgdoc.M{"certificateId": o.CertificateID, "baseGeneration": o.BaseGeneration,
 				"startedAt": pgdoc.M{"$exists": true}})
