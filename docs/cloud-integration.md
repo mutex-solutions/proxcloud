@@ -28,13 +28,18 @@ cache. Three paths keep the cache honest:
   Proxmox appears after the next sync.
 - **Live refresh** — a server GET does a best-effort refresh of that one row
   (`pveRefreshServerRow` in `cloud_writes_pve.go`), and a bucket GET of its size and
-  object count (`refreshBucketCache`). A GET of a Kubernetes cluster runs
-  the read-through of the cluster list (`refreshKamajiClusters`), which reconciles
-  the project's clusters, best effort as well. A cluster that is gone from the
-  management cluster is archived by that read, which then answers `404`, once its
-  row is two minutes old (`VanishGrace`). The same
-  read deletes the MachineDeployment a kept node group no longer needs, once its
-  workers on the other nodes are ready
+  object count (`refreshBucketCache`). A GET of a Kubernetes cluster reconciles
+  that cluster's own provider (`refreshKamajiService`), unthrottled, so the detail
+  row is current, best effort as well. A project Kubernetes cluster list runs the
+  read-through of each attached provider (`refreshKamajiClusters`, best effort); on
+  each API replica it skips a provider while another list refresh for that project
+  and provider runs, or for two seconds after it ends, answering from the cache.
+  A successful Kamaji create or mutating action clears that cooldown so the next
+  list reconciles at once; read-only actions and refusals do not. A cluster that is
+  gone from the management cluster is archived by that read, which then answers
+  `404`, once its row is two minutes old (`VanishGrace`). The same read deletes the
+  MachineDeployment a kept node group no longer needs, once its workers on the
+  other nodes are ready
   ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)). A GET of a
   managed database runs the read-through of the database list for the database's
   own service (`refreshDbaasService`): it reconciles the project's databases on

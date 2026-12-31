@@ -68,6 +68,7 @@ func (h *Handler) kamajiSetHA(w http.ResponseWriter, r *http.Request, es *extern
 		h.fail(w, err)
 		return
 	}
+	h.kamajiListRefreshReset(cr.ProjectID, es.ID)
 	out := map[string]any{"result": "UPDATING"}
 	if msg, ok := ha["message"]; ok {
 		out["warning"] = msg

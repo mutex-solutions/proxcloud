@@ -196,6 +196,7 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 		h.fail(w, err)
 		return
 	}
+	h.kamajiListRefreshReset(proj.ID, es.ID)
 	h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_CREATE", "", saved)
 	httpx.OK(w, *saved)
 }
@@ -370,6 +371,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			release()
 			refreshGroups()
 		}
+		h.kamajiListRefreshReset(proj.ID, es.ID)
 		httpx.OK(w, map[string]any{"result": "UPGRADING"})
 		return true
 
@@ -469,6 +471,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			release()
 			refreshGroups()
 		}
+		h.kamajiListRefreshReset(proj.ID, es.ID)
 		httpx.OK(w, map[string]any{"result": "UPDATING"})
 		return true
 
@@ -486,7 +489,8 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
-		h.refreshKamajiClusters(context.WithoutCancel(r.Context()), proj) // the page says which node groups answer now
+		h.refreshKamajiProvider(context.WithoutCancel(r.Context()), proj.ID, es, ks) // the page says which node groups answer now
+		h.kamajiListRefreshReset(proj.ID, es.ID)
 		httpx.OK(w, map[string]any{"result": "UPDATING"})
 		return true
 
@@ -508,6 +512,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
+		h.kamajiListRefreshReset(proj.ID, es.ID)
 		httpx.OK(w, map[string]any{"result": "UPDATING"})
 		return true
 
@@ -534,6 +539,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
+		h.kamajiListRefreshReset(proj.ID, es.ID)
 		httpx.OK(w, map[string]any{"result": "UPDATING"})
 		return true
 
@@ -550,6 +556,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, kamaji.ReplaceMachineError(err))
 			return true
 		}
+		h.kamajiListRefreshReset(proj.ID, es.ID)
 		httpx.OK(w, map[string]any{"result": "REPLACING"})
 		return true
 
@@ -574,6 +581,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
+		h.kamajiListRefreshReset(proj.ID, es.ID)
 		httpx.OK(w, map[string]any{"result": "RELEASING"})
 		return true
 
@@ -584,6 +592,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
+		h.kamajiListRefreshReset(proj.ID, es.ID)
 		httpx.OK(w, map[string]any{"result": map[string]any{"storageClasses": rep.StorageClasses, "defaultClass": rep.DefaultClass}})
 		return true
 
@@ -601,6 +610,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
+		h.kamajiListRefreshReset(proj.ID, es.ID)
 		httpx.OK(w, map[string]any{"result": "UPDATING"})
 		return true
 	}
@@ -800,28 +810,8 @@ func nodeGroupsOf(groups []map[string]any, live bool) []kamaji.NodeGroup {
 	return out
 }
 
-// refreshKamajiClusters live-reconciles the project's KUBERNETES_CLUSTER cache off the
-// management cluster — the client list's read-through, so a provisioning cluster's
-// status/replica counts are current instead of up to 15 minutes stale (the services-sync
-// cadence). Same Reconcile the sync job runs (project-label leak-guard included); best-effort,
-// every failure just leaves the cache as the answer.
-func (h *Handler) refreshKamajiClusters(ctx context.Context, p *Project) {
-	if h.kamajiFor == nil {
-		return
-	}
-	for _, svcID := range p.ServiceIDs() {
-		es, err := h.esSvc.Get(ctx, svcID)
-		if err != nil || es == nil || !es.IsKamaji() {
-			continue
-		}
-		ks, err := h.kamajiFor(es)
-		if err != nil {
-			continue
-		}
-		h.refreshKamajiProvider(ctx, p.ID, es, ks)
-	}
-}
-
+// refreshKamajiProvider runs one live reconcile of a provider's clusters for a project, best effort: every failure
+// just leaves the cache as the answer. The callers decide whether their path is throttled by the list gate.
 func (h *Handler) refreshKamajiProvider(ctx context.Context, projectID string, es *externalservice.ExternalService, ks *kamaji.Service) {
 	if _, err := providers.Reconcile(ctx, ks.SyncProvider(es.KamajiRegion(), projectID), h.cloud, es.ID, time.Now().UTC()); err != nil {
 		slog.Warn("kamaji: live cluster list refresh", "project", projectID, "service", es.ID, "err", err)

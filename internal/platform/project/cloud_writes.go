@@ -198,7 +198,7 @@ func (h *Handler) cloudResourceList(w http.ResponseWriter, r *http.Request) {
 		// Read-through refresh: the services-sync cron runs every 15 minutes, far too stale for
 		// a provisioning cluster (ArgoCD already Healthy while the UI still shows Degraded /
 		// 0 ready nodes). Best-effort — the cache below is the answer either way.
-		h.refreshKamajiClusters(r.Context(), proj)
+		h.refreshKamajiClusters(r.Context(), proj, h.esSvc.Get)
 	case cloud.TypeDatabaseCluster:
 		// Same read-through for provisioning databases (endpoint appears minutes after create).
 		h.refreshDbaasClusters(r.Context(), proj, h.esSvc.Get)
@@ -404,7 +404,7 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) readListedResource(ctx context.Context, p *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, find func(context.Context, string) (*cloud.CloudResource, error)) *cloud.CloudResource {
 	switch {
 	case es.IsKamaji() && cr.Type == cloud.TypeKubernetesCluster:
-		h.refreshKamajiClusters(ctx, p)
+		h.refreshKamajiService(ctx, p.ID, es)
 	case es.IsDbaas() && cr.Type == cloud.TypeDatabaseCluster:
 		h.refreshDbaasService(ctx, p, es)
 	case es.IsSandbox() && cr.Type == cloud.TypeSandbox:

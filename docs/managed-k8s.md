@@ -590,7 +590,9 @@ does); the admin cluster list has no attention badge.
 **While a change of a node group runs.** `SET_NODE_GROUPS` writes the new groups to the cluster's Application before
 it answers, and `node_groups` is read from there: the next list of the clusters, or read of the one cluster, shows the
 new `count` and a new group at once, with `ready_replicas` behind it and, where the Machines can be read, a
-`progress`. That refresh is best effort: when the management cluster cannot be read, the cached row answers, as old
+`progress`. The write clears the list refresh cooldown, so that next list does not wait it out; an ordinary list
+repeat of one project/provider within two seconds of a finished list refresh reads the cache without starting another.
+That refresh is best effort: when the management cluster cannot be read, the cached row answers, as old
 as the last refresh or services sync, and the API log has the warning `kamaji: live cluster list refresh` (a provider
 whose configuration or kubeconfig does not load is skipped without that line). `cluster.status` does not say that
 the change runs: it is ArgoCD's, and ArgoCD calls a MachineDeployment healthy as soon as it has its Machines, so a

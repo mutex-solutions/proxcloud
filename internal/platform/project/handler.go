@@ -98,6 +98,8 @@ type Handler struct {
 	// client from the provider's kubeconfig). Set via SetKamaji (nil = kamaji provisioning +
 	// cluster writes are unavailable).
 	kamajiFor func(es *externalservice.ExternalService) (*kamaji.Service, error)
+	// kamajiListRefreshes holds each project/provider's running list refresh and its short cooldown.
+	kamajiListRefreshes kamajiListRefreshGate
 	// nodesGetGPUs says whether the Cluster API provider for Proxmox that makes the nodes of a Kubernetes provider attaches GPUs;
 	// installationID is its managed-services installation, "" without one. Set via SetNodesGetGPUs (nil = it does not).
 	nodesGetGPUs func(ctx context.Context, installationID string) (bool, error)
