@@ -32,8 +32,8 @@ func MonthlyBillCosts(bills []pricing.Bill, now time.Time) (current, last decima
 	current, last = decimal.Zero, decimal.Zero
 	now = now.UTC() // billing months are UTC (the cycle starts compared below are UTC)
 	curYear, curMonth, _ := now.Date()
-	lastT := now.AddDate(0, -1, 0)
-	lastYear, lastMonth, _ := lastT.Date()
+	start, _ := billingMonth(now) // from the 1st: a month back from the 31st can land in this month again
+	lastYear, lastMonth, _ := start.AddDate(0, -1, 0).Date()
 	for i := range bills {
 		b := &bills[i]
 		cycleStart := now
@@ -74,8 +74,8 @@ func BillCostBreakdown(bills []pricing.Bill, now time.Time, createdAt CreatedAtL
 	order := []string{}
 	now = now.UTC() // billing months are UTC (the cycle starts compared below are UTC)
 	curYear, curMonth, _ := now.Date()
-	lastMonthTime := now.AddDate(0, -1, 0)
-	lastYear, lastMonth, _ := lastMonthTime.Date()
+	start, _ := billingMonth(now)
+	lastYear, lastMonth, _ := start.AddDate(0, -1, 0).Date()
 	for i := range bills {
 		b := &bills[i]
 		cycleStart := now

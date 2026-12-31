@@ -50,3 +50,22 @@ func TestBillCostBreakdown_TopMergedAndSorted(t *testing.T) {
 		t.Errorf("sort order should be by cost desc, got %v", names)
 	}
 }
+
+// A month back from the 31st is no day of a shorter month: Go turns "31 November" into 1 December.
+func TestLastMonthCostsOnTheLastDays(t *testing.T) {
+	for _, day := range []string{"2026-12-31", "2026-05-31", "2026-03-29", "2026-03-31", "2027-01-31", "2026-06-15"} {
+		now, _ := time.Parse(time.DateOnly, day)
+		this := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+		last := this.AddDate(0, -1, 0)
+		bills := []pricing.Bill{
+			{BillingCycle: &pricing.BillBillingCycle{StartDate: &this}, Items: []pricing.BillItem{{ResourceType: "instance", NetAmount: mustDec("3")}}},
+			{BillingCycle: &pricing.BillBillingCycle{StartDate: &last}, Items: []pricing.BillItem{{ResourceType: "instance", NetAmount: mustDec("7")}}},
+		}
+		if cur, prev := MonthlyBillCosts(bills, now); !cur.Equal(mustDec("3")) || !prev.Equal(mustDec("7")) {
+			t.Errorf("%s: MonthlyBillCosts = %s, %s; want 3, 7", day, cur, prev)
+		}
+		if cur, prev, _, _, _ := BillCostBreakdown(bills, now, nil); !cur.Equal(mustDec("3")) || !prev.Equal(mustDec("7")) {
+			t.Errorf("%s: BillCostBreakdown = %s, %s; want 3, 7", day, cur, prev)
+		}
+	}
+}

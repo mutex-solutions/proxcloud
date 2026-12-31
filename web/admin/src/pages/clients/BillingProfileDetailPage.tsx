@@ -1754,9 +1754,13 @@ function TransactionsTab({ bpId }: { bpId: string }) {
 
   const refund = useMutation({
     mutationFn: (txnId: string) =>
-      apiFetch(`/admin/account-credit-transactions/refund/${txnId}`, { method: "POST" }),
-    onSuccess: () => {
-      toast.success("Transaction refunded")
+      apiFetch<{ metadata?: { refund?: { status?: string } } }>(`/admin/account-credit-transactions/refund/${txnId}`, { method: "POST" }),
+    onSuccess: (txn) => {
+      toast.success(
+        txn?.metadata?.refund?.status === "PENDING"
+          ? "Refund requested. The payment provider has not confirmed it yet; it is checked again automatically."
+          : "Transaction refunded",
+      )
       invalidate()
     },
     onError: (e: Error) => toast.error(e.message),

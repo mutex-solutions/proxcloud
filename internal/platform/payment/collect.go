@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -168,7 +169,7 @@ func (s *CollectService) CollectBill(ctx context.Context, profile *billing.Billi
 		if card, err = s.billing.CreditCardByIDAndBillingProfile(ctx, req.CardID, profile.ID); err != nil {
 			return nil, err
 		}
-	} else if card, err = s.billing.CurrentCreditCard(ctx, profile.ID, profile.DefaultCardID, now); err != nil {
+	} else if card, err = s.currentCard(ctx, profile, now); err != nil {
 		return nil, err
 	}
 	if card == nil {
@@ -231,7 +232,7 @@ func (s *CollectService) CollectBillingProfile(ctx context.Context, profile *bil
 		return 0, nil
 	}
 	now := time.Now().UTC()
-	card, err := s.billing.CurrentCreditCard(ctx, profile.ID, profile.DefaultCardID, now)
+	card, err := s.currentCard(ctx, profile, now)
 	if err != nil {
 		return 0, err
 	}
@@ -252,6 +253,43 @@ func (s *CollectService) CollectBillingProfile(ctx context.Context, profile *bil
 		}
 	}
 	return paid, nil
+}
+
+// currentCard is the profile's current card. An expired one is read again at its gateway first: a bank's replacement keeps
+// the saved card working there, with a new expiry this portal is not told about. Best-effort per card.
+func (s *CollectService) currentCard(ctx context.Context, profile *billing.BillingProfile, now time.Time) (*billing.CreditCard, error) {
+	cards, err := s.billing.CreditCardsByBillingProfile(ctx, profile.ID)
+	if err != nil {
+		return nil, err
+	}
+	thisMonth := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	for i := range cards {
+		c := &cards[i]
+		if c.TokenExpirationDate == nil || !c.TokenExpirationDate.Before(thisMonth) {
+			continue
+		}
+		if err := s.renewCard(ctx, c, thisMonth); err != nil {
+			slog.Warn("payment: expired card could not be read again at its gateway", "card", c.ID, "err", err)
+		}
+	}
+	return s.billing.CurrentCreditCard(ctx, profile.ID, profile.DefaultCardID, now)
+}
+
+// renewCard stores the card's new expiry and number when its gateway has renewed it.
+func (s *CollectService) renewCard(ctx context.Context, c *billing.CreditCard, thisMonth time.Time) error {
+	gw, err := s.billing.GetGateway(ctx, c.PaymentGatewayID)
+	if err != nil || gw == nil {
+		return err
+	}
+	g, err := cardGateway(s.gatewayFor, gw)
+	if err != nil {
+		return err
+	}
+	fresh, err := g.RetrieveCard(ctx, c.TokenID)
+	if err != nil || fresh.expires().Before(thisMonth) {
+		return err
+	}
+	return s.billing.UpdateCardDetails(ctx, c.ID, fresh.PanMasked, fresh.expires())
 }
 
 // ErrCollectInFlight is returned when a charge for the bill is still being processed (a PENDING
@@ -294,6 +332,17 @@ func (s *CollectService) collectBill(ctx context.Context, profile *billing.Billi
 		return nil, err
 	}
 	gross := ChargeableAmount(pricing.CalculateGrossAmount(amount, taxes.ForBill(profile, bill, now)), profile.Currency)
+	// A bill the gateway called too small stays open and is not asked about again by itself: every try would only add a
+	// failed payment to the customer's history. The customer can still try.
+	if manual, _ := ctx.Value(ctxKeyManual{}).(bool); !manual {
+		small, err := s.billing.BelowMinimumCollect(ctx, bill.ID)
+		if err != nil {
+			return nil, err
+		}
+		if small != nil && small.PaymentGatewayID == card.PaymentGatewayID && small.Currency == profile.Currency && !gross.GreaterThan(grossOrZero(small.GrossAmount)) {
+			return nil, ErrAmountTooSmall
+		}
+	}
 	txn := &pricing.CollectTransaction{
 		BillID:           bill.ID,
 		Currency:         profile.Currency,
@@ -352,6 +401,12 @@ func (s *CollectService) runCollect(ctx context.Context, txn *pricing.CollectTra
 		Currency:    txn.Currency,
 		Reference:   txn.ID,
 	})
+	if errors.Is(err, ErrAmountTooSmall) {
+		// The bill's size, not the card: no failure mail, and no suspension for it (BalanceService.DueBills).
+		txn.ExternalID = pi.ID
+		billing.MarkCollectBelowMinimum(txn)
+		return s.failCollect(ctx, txn, err.Error(), false)
+	}
 	if err != nil {
 		if pi.ID == "" {
 			// Nothing was charged (the consent lookup / intent creation failed): terminal FAILED.

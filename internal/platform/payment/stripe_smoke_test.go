@@ -83,13 +83,13 @@ func TestStripeCardSmoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("customer: %v", err)
 	}
-	si, err := g.CreateSetupIntent(ctx, SetupIntentInput{CustomerID: cust, Description: "Card verification", Amount: CardVerificationAmount("usd"), Currency: "usd"})
+	si, err := g.CreateSetupIntent(ctx, SetupIntentInput{CustomerID: cust, Description: "Card verification", Currency: "hkd"})
 	if err != nil {
 		t.Fatalf("create verification intent: %v", err)
 	}
 	t.Logf("verification intent %s status=%s", si.ID, si.Status)
-	// confirm with a test card (authorizes the 1.00 hold + attaches the card pm to the customer).
-	if _, err := g.sc.PaymentIntents.Confirm(si.ID, &stripe.PaymentIntentConfirmParams{PaymentMethod: stripe.String("pm_card_visa"), ReturnURL: stripe.String("https://example.com/return")}); err != nil {
+	// confirm with a test card (attaches the card pm to the customer).
+	if _, err := g.sc.SetupIntents.Confirm(si.ID, &stripe.SetupIntentConfirmParams{PaymentMethod: stripe.String("pm_card_visa"), ReturnURL: stripe.String("https://example.com/return")}); err != nil {
 		t.Fatalf("confirm verification intent: %v", err)
 	}
 	got, err := g.RetrieveSetupIntent(ctx, si.ID)
@@ -101,15 +101,8 @@ func TestStripeCardSmoke(t *testing.T) {
 		t.Fatalf("card details empty: %+v", card)
 	}
 	t.Logf("stored card token=%s pan=%s exp=%d/%d", card.TokenID, card.PanMasked, card.ExpMonth, card.ExpYear)
-	// release the hold → the intent is canceled.
-	if err := g.ReleaseSetupIntent(ctx, si.ID); err != nil {
-		t.Fatalf("release hold: %v", err)
-	}
-	if after, err := g.RetrievePaymentIntent(ctx, si.ID); err != nil || after.Status != "canceled" {
-		t.Fatalf("hold not released: %v status=%s", err, after.Status)
-	}
-	if err := g.ReleaseSetupIntent(ctx, si.ID); err != nil { // idempotent
-		t.Fatalf("second release: %v", err)
+	if again, err := g.RetrieveCard(ctx, card.TokenID); err != nil || again != card {
+		t.Fatalf("read the saved card again: %+v %v", again, err)
 	}
 	if _, err := g.sc.Customers.Del(cust, nil); err == nil {
 		t.Logf("cleaned customer %s", cust)
@@ -130,11 +123,11 @@ func TestStripeCollectRefundSmoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("customer: %v", err)
 	}
-	si, err := g.CreateSetupIntent(ctx, SetupIntentInput{CustomerID: cust, Description: "Card verification", Amount: CardVerificationAmount("usd"), Currency: "usd"})
+	si, err := g.CreateSetupIntent(ctx, SetupIntentInput{CustomerID: cust, Description: "Card verification", Currency: "hkd"})
 	if err != nil {
 		t.Fatalf("verification intent: %v", err)
 	}
-	if _, err := g.sc.PaymentIntents.Confirm(si.ID, &stripe.PaymentIntentConfirmParams{PaymentMethod: stripe.String("pm_card_visa"), ReturnURL: stripe.String("https://example.com/return")}); err != nil {
+	if _, err := g.sc.SetupIntents.Confirm(si.ID, &stripe.SetupIntentConfirmParams{PaymentMethod: stripe.String("pm_card_visa"), ReturnURL: stripe.String("https://example.com/return")}); err != nil {
 		t.Fatalf("confirm verification intent: %v", err)
 	}
 	verified, err := g.RetrieveSetupIntent(ctx, si.ID)
@@ -142,9 +135,6 @@ func TestStripeCollectRefundSmoke(t *testing.T) {
 		t.Fatalf("verification: %v status=%s", err, verified.Status)
 	}
 	card := verified.Card
-	if err := g.ReleaseSetupIntent(ctx, si.ID); err != nil {
-		t.Fatalf("release hold: %v", err)
-	}
 
 	// collect: charge the saved card immediately.
 	pi, err := g.CollectPaymentIntent(ctx, CollectInput{CardTokenID: card.TokenID, Amount: decimal.NewFromInt(12), Currency: "usd"})
@@ -156,13 +146,22 @@ func TestStripeCollectRefundSmoke(t *testing.T) {
 	}
 	t.Logf("collected %s status=%s", pi.ID, pi.Status)
 
-	// refund it.
-	rf, err := g.Refund(ctx, pi.ID)
+	if _, err := g.CollectPaymentIntent(ctx, CollectInput{CardTokenID: card.TokenID, Amount: decimal.RequireFromString("0.30"), Currency: "usd"}); err != ErrAmountTooSmall {
+		t.Fatalf("0.30 USD: %v, want ErrAmountTooSmall", err)
+	}
+
+	// refund it, and ask again: with the same reference (a lost answer) and with another one (refunded elsewhere).
+	rf, err := g.Refund(ctx, pi.ID, "smoke-"+pi.ID)
 	if err != nil {
 		t.Fatalf("refund: %v", err)
 	}
 	if rf.Status != "succeeded" {
 		t.Fatalf("refund status=%s err=%s", rf.Status, rf.ErrorMessage)
+	}
+	for _, ref := range []string{"smoke-" + pi.ID, "smoke-again-" + pi.ID} {
+		if again, err := g.Refund(ctx, pi.ID, ref); err != nil || again.ID != rf.ID {
+			t.Fatalf("refund asked again as %s: %+v %v, want %s", ref, again, err, rf.ID)
+		}
 	}
 	t.Logf("refunded %s status=%s", pi.ID, rf.Status)
 

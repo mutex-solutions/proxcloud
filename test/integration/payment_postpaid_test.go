@@ -617,7 +617,7 @@ type pendingRefundGW struct {
 	final string
 }
 
-func (g *pendingRefundGW) Refund(context.Context, string) (payment.RefundResult, error) {
+func (g *pendingRefundGW) Refund(context.Context, string, string) (payment.RefundResult, error) {
 	return payment.RefundResult{ID: "rf_async", Status: "pending"}, nil
 }
 
@@ -744,6 +744,6 @@ func TestRefundPendingReconcile(t *testing.T) {
 
 type refusingRefundGW struct{ fakeGW }
 
-func (g *refusingRefundGW) Refund(context.Context, string) (payment.RefundResult, error) {
+func (g *refusingRefundGW) Refund(context.Context, string, string) (payment.RefundResult, error) {
 	return payment.RefundResult{Status: "failed", ErrorMessage: "charge already refunded"}, nil
 }

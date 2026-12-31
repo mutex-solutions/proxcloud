@@ -305,7 +305,7 @@ func (g *AirwallexGateway) createIntent(ctx context.Context, customerID string, 
 func (g *AirwallexGateway) CreatePaymentIntent(ctx context.Context, in PaymentIntentInput) (PaymentIntentResult, error) {
 	pi, err := g.createIntent(ctx, in.CustomerID, in.Amount, in.Currency, in.Description, map[string]any{"purpose": "add_funds"}, "")
 	if err != nil {
-		return PaymentIntentResult{}, err
+		return PaymentIntentResult{}, airwallexAmountError(err)
 	}
 	return PaymentIntentResult{ID: pi.ID, ClientSecret: pi.ClientSecret, Status: awxStatus(pi.Status)}, nil
 }
@@ -367,7 +367,7 @@ func (g *AirwallexGateway) CollectPaymentIntent(ctx context.Context, in CollectI
 	}
 	pi, err := g.createIntent(ctx, c.CustomerID, in.Amount, in.Currency, "ProxCloud bill", map[string]any{"purpose": "collect"}, createID)
 	if err != nil {
-		return PaymentIntentResult{}, err
+		return PaymentIntentResult{}, airwallexAmountError(err)
 	}
 	if confirmID == "" {
 		confirmID = uuid.NewString()
@@ -381,6 +381,9 @@ func (g *AirwallexGateway) CollectPaymentIntent(ctx context.Context, in CollectI
 	}
 	var confirmed awxIntent
 	if err := g.call(ctx, http.MethodPost, "/api/v1/pa/payment_intents/"+url.PathEscape(pi.ID)+"/confirm", body, &confirmed); err != nil {
+		if err = airwallexAmountError(err); err == ErrAmountTooSmall {
+			return PaymentIntentResult{ID: pi.ID, Status: "pending"}, err
+		}
 		var ae *AirwallexError
 		if errors.As(err, &ae) && ae.isDecline() {
 			return PaymentIntentResult{ID: pi.ID, Status: "failed", ErrorMessage: ae.Message, ErrorCode: ae.Code}, nil
@@ -405,6 +408,15 @@ func (g *AirwallexGateway) CollectPaymentIntent(ctx context.Context, in CollectI
 	return res, nil
 }
 
+// airwallexAmountError turns Airwallex's answer about an amount below its limit into ErrAmountTooSmall.
+func airwallexAmountError(err error) error {
+	var ae *AirwallexError
+	if errors.As(err, &ae) && ae.Code == "amount_below_limit" {
+		return ErrAmountTooSmall
+	}
+	return err
+}
+
 // isDecline reports whether a 4xx from /confirm is the card being refused (a terminal decline
 // the customer must act on) rather than a problem on our side (credentials, rate limit, a request
 // Airwallex could not validate, a vanished resource) — those are surfaced as errors.
@@ -422,12 +434,27 @@ func (e *AirwallexError) isDecline() bool {
 // Refund refunds the full intent. Airwallex processes refunds asynchronously (RECEIVED → ACCEPTED
 // → SUCCEEDED | FAILED): the call waits a few seconds for a terminal state and otherwise reports
 // the refund as `pending` with its id, which the stuck-transaction scanner keeps polling
-// (RetrieveRefund) until it settles or fails.
-func (g *AirwallexGateway) Refund(ctx context.Context, paymentIntentID string) (RefundResult, error) {
-	body := map[string]any{"request_id": uuid.NewString(), "payment_intent_id": paymentIntentID, "reason": "Refund requested by the operator"}
+// (RetrieveRefund) until it settles or fails. The reference is the request_id: a repeated request is refused, and the
+// refund it made is looked up.
+func (g *AirwallexGateway) Refund(ctx context.Context, paymentIntentID, reference string) (RefundResult, error) {
+	body := map[string]any{"request_id": reference, "payment_intent_id": paymentIntentID, "reason": "Refund requested by the operator"}
 	var out awxRefund
 	if err := g.call(ctx, http.MethodPost, "/api/v1/pa/refunds/create", body, &out); err != nil {
-		return RefundResult{}, err
+		var ae *AirwallexError
+		if !errors.As(err, &ae) || !refusedRequest(ae.HTTPStatus) {
+			return RefundResult{}, err
+		}
+		made, lerr := g.findRefund(ctx, paymentIntentID, reference)
+		switch {
+		case lerr != nil:
+			return RefundResult{}, lerr
+		case made != nil:
+			out = *made
+		case ae.Code == "duplicate_request":
+			return RefundResult{}, err // it was asked for, and is not listed yet
+		default:
+			return RefundResult{Status: "failed", ErrorMessage: ae.Message}, nil
+		}
 	}
 	for i := 0; i < 5 && out.ID != "" && !isTerminalRefund(out.Status); i++ {
 		if !g.sleep(ctx, time.Second) {
@@ -442,6 +469,45 @@ func (g *AirwallexGateway) Refund(ctx context.Context, paymentIntentID string) (
 	return out.result(), nil
 }
 
+// findRefund looks up the refund made with the reference, else the newest of the refunds that together gave the whole
+// payment back (made in the Airwallex web app). Nil when there is neither: part of a payment is no refund of it.
+func (g *AirwallexGateway) findRefund(ctx context.Context, paymentIntentID, reference string) (*awxRefund, error) {
+	var list struct {
+		Items []awxRefund `json:"items"`
+	}
+	if err := g.call(ctx, http.MethodGet, "/api/v1/pa/refunds?page_size=100&payment_intent_id="+url.QueryEscape(paymentIntentID), nil, &list); err != nil {
+		return nil, err
+	}
+	var newest *awxRefund
+	returned := decimal.Zero
+	for i := range list.Items {
+		rf := &list.Items[i]
+		if rf.PaymentIntentID != paymentIntentID {
+			continue
+		}
+		if rf.RequestID == reference {
+			return rf, nil
+		}
+		if !strings.EqualFold(rf.Status, "FAILED") {
+			returned = returned.Add(rf.Amount)
+			if newest == nil {
+				newest = rf
+			}
+		}
+	}
+	if newest == nil {
+		return nil, nil
+	}
+	var pi awxIntent
+	if err := g.call(ctx, http.MethodGet, "/api/v1/pa/payment_intents/"+url.PathEscape(paymentIntentID), nil, &pi); err != nil {
+		return nil, err
+	}
+	if !pi.CapturedAmount.IsPositive() || returned.LessThan(pi.CapturedAmount) {
+		return nil, nil
+	}
+	return newest, nil
+}
+
 // RetrieveRefund re-reads a refund by id.
 func (g *AirwallexGateway) RetrieveRefund(ctx context.Context, refundID string) (RefundResult, error) {
 	rf, err := g.refund(ctx, refundID)
@@ -452,9 +518,15 @@ func (g *AirwallexGateway) RetrieveRefund(ctx context.Context, refundID string) 
 }
 
 type awxRefund struct {
-	ID            string `json:"id"`
-	Status        string `json:"status"`
-	FailureReason string `json:"failure_reason"`
+	ID              string          `json:"id"`
+	RequestID       string          `json:"request_id"`
+	PaymentIntentID string          `json:"payment_intent_id"`
+	Amount          decimal.Decimal `json:"amount"`
+	Status          string          `json:"status"`
+	FailureReason   string          `json:"failure_reason"` // older API versions
+	FailureDetails  struct {
+		Message string `json:"message"`
+	} `json:"failure_details"`
 }
 
 // result normalizes an Airwallex refund: RECEIVED / ACCEPTED are queued (pending), SUCCEEDED is
@@ -462,6 +534,9 @@ type awxRefund struct {
 // reports SETTLED about 25 minutes after acceptance), FAILED is failed.
 func (r awxRefund) result() RefundResult {
 	res := RefundResult{ID: r.ID, Status: "pending", ErrorMessage: r.FailureReason}
+	if res.ErrorMessage == "" {
+		res.ErrorMessage = r.FailureDetails.Message
+	}
 	switch strings.ToUpper(r.Status) {
 	case "SUCCEEDED", "SETTLED":
 		res.Status = "succeeded"
@@ -506,7 +581,23 @@ func (g *AirwallexGateway) CreateSetupIntent(ctx context.Context, in SetupIntent
 	if err != nil {
 		return SetupIntentResult{}, err
 	}
-	return SetupIntentResult{ID: pi.ID, ClientSecret: pi.ClientSecret, Status: awxStatus(pi.Status)}, nil
+	return SetupIntentResult{ID: pi.ID, ClientSecret: pi.ClientSecret, Status: awxStatus(pi.Status), Hold: in.Amount}, nil
+}
+
+// RetrieveCard re-reads the card of a saved consent.
+func (g *AirwallexGateway) RetrieveCard(ctx context.Context, tokenID string) (CardDetails, error) {
+	c, err := g.consent(ctx, tokenID)
+	if err != nil {
+		return CardDetails{}, err
+	}
+	if c.PaymentMethod == nil || c.PaymentMethod.Card == nil {
+		return CardDetails{}, fmt.Errorf("airwallex: consent %s has no card", tokenID)
+	}
+	return c.PaymentMethod.Card.details(c.ID), nil
+}
+
+func (c *awxCard) details(tokenID string) CardDetails {
+	return CardDetails{TokenID: tokenID, PanMasked: "*." + c.Last4, ExpMonth: atoi(c.ExpiryMonth), ExpYear: atoi(c.ExpiryYear)}
 }
 
 // RetrieveSetupIntent reads the verification intent: authorized (REQUIRES_CAPTURE, or SUCCEEDED
@@ -535,13 +626,9 @@ func (g *AirwallexGateway) RetrieveSetupIntent(ctx context.Context, id string) (
 		}
 		card := CardDetails{TokenID: c.ID, PanMasked: "*.????"}
 		if c.PaymentMethod != nil && c.PaymentMethod.Card != nil {
-			card.PanMasked = "*." + c.PaymentMethod.Card.Last4
-			card.ExpMonth = atoi(c.PaymentMethod.Card.ExpiryMonth)
-			card.ExpYear = atoi(c.PaymentMethod.Card.ExpiryYear)
+			card = c.PaymentMethod.Card.details(c.ID)
 		} else if a := pi.LatestPaymentAttempt; a != nil && a.PaymentMethod != nil && a.PaymentMethod.Card != nil {
-			card.PanMasked = "*." + a.PaymentMethod.Card.Last4
-			card.ExpMonth = atoi(a.PaymentMethod.Card.ExpiryMonth)
-			card.ExpYear = atoi(a.PaymentMethod.Card.ExpiryYear)
+			card = a.PaymentMethod.Card.details(c.ID)
 		}
 		res.Status = "succeeded"
 		res.Card = card
@@ -572,7 +659,10 @@ func (g *AirwallexGateway) ReleaseSetupIntent(ctx context.Context, id string) er
 		body := map[string]any{"request_id": uuid.NewString(), "cancellation_reason": "Card verification hold released"}
 		return g.call(ctx, http.MethodPost, "/api/v1/pa/payment_intents/"+url.PathEscape(id)+"/cancel", body, nil)
 	case "succeeded":
-		_, err := g.Refund(ctx, id)
+		rf, err := g.Refund(ctx, id, "release-"+id)
+		if err == nil && rf.Status == "failed" {
+			err = fmt.Errorf("airwallex: the captured verification %s was not refunded: %s", id, rf.ErrorMessage)
+		}
 		return err
 	}
 	return nil
