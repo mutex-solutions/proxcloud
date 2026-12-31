@@ -254,4 +254,22 @@ func TestKubernetesCreateRefusedMint(t *testing.T) {
 	if raw, _ := json.Marshal(odd); len(odd.ResourceDisplayName) != 255 || len(raw) > 2500 || odd.ResourceMetadata["resourceType"] != "" {
 		t.Errorf("the event of a create with a 4000 byte type and name is %d bytes, name %d: %s", len(raw), len(odd.ResourceDisplayName), raw)
 	}
+
+	// A create that is refused before its first write frees its Idempotency-Key: the same request is looked at again. One
+	// that had begun keeps it.
+	h.SetIdempotency(db.C("cloudIdempotency"), "a-fixture-key")
+	for network, want := range map[string][2]int{"not-mine": {http.StatusBadRequest, http.StatusBadRequest}, "v1": {http.StatusBadGateway, http.StatusConflict}} {
+		for i, code := range want {
+			req := httptest.NewRequest(http.MethodPost, "/project/p1/cloud", strings.NewReader(`{"type":"KUBERNETES_CLUSTER","data":{"name":"keyed","version":"1.35.10","ha":false,
+				"nodeGroups":[{"name":"workers","flavorId":"s2-medium","count":2,"rootVolumeGiB":30}],"networkId":"`+network+`"}}`))
+			req.Header.Set("x-service-id", "k8s")
+			req.Header.Set("x-region-id", "r1")
+			req.Header.Set(project.IdempotencyKeyHeader, "key-"+network)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: sub})))
+			if w.Code != code {
+				t.Errorf("network %s, try %d: %d %s, want %d", network, i+1, w.Code, w.Body, code)
+			}
+		}
+	}
 }

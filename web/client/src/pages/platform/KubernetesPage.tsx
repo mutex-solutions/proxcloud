@@ -6,7 +6,7 @@
 // allowlist. A flavor with a GPU is offered when the site has cards for the nodes of clusters (gpuFor), and gated by
 // those: servers get others. Actions map to Go cloud_kamaji.go: create/delete + GET_KUBECONFIG / UPGRADE /
 // SET_NODE_GROUPS / SET_HA / SET_FIXED_NODES_ANNOUNCE / SET_OIDC / SET_ALLOWED_CIDRS / GET_LOAD_BALANCER / RELEASE_LOAD_BALANCER_ADDRESS / ENABLE_BLOCK_VOLUMES.
-import { type ReactNode, useCallback, useContext, useMemo, useState } from "react"
+import { type ReactNode, useCallback, useContext, useMemo, useRef, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
@@ -35,6 +35,7 @@ import {
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
+import { firstTry, submissionFor, uncertainCreate, type Submission } from "@/lib/create-key"
 import { fmtMiB, fmtMoney, timeAgo } from "@/lib/format"
 import {
   LocationContext, locationName, sameService, useCloudList, useCloudScope, useDialogChange, useListLocation, useLocations, useProject,
@@ -592,6 +593,7 @@ export default function KubernetesPage() {
 
   // Pin the provider and its worker binding when opening. A refresh must not retarget an open form.
   const [createOpen, setCreateOpen] = useState(false)
+  const submission = useRef<Submission | null>(null)
   const [createLocKey, setCreateLocKey] = useState("")
   const createLoc = kLocs.find((l) => locKeyOf(l) === createLocKey) ?? (createOpen ? undefined : kLocs[0])
   const openCreate = () => {
@@ -794,17 +796,31 @@ export default function KubernetesPage() {
           workersHere={!!createLoc?.location && createLoc.computeServiceId === createLoc.location}
           locKey={createLoc && (!selection || computeScope) ? locKeyOf(createLoc) : ""}
           onLocKey={setCreateLocKey}
-          onClose={() => setCreateOpen(false)}
+          onClose={() => {
+            setCreateOpen(false)
+            if (submission.current) invalidate() // sent and not confirmed: it can be in the list by now
+            submission.current = null
+          }}
           onSubmit={async (body) => {
             // Target the CHOSEN location explicitly — with several kamaji locations the first
             // one in the API array is not necessarily the one the user picked.
             if (!createScope || (selection && !computeScope)) throw new Error("Select a provider first")
-            await apiFetch(`/project/${pid}/cloud`, {
-              method: "POST",
-              body: { type: "KUBERNETES_CLUSTER", data: body },
-              cloud: createScope,
-            })
-            toast.success(`Cluster "${body.name}" is being created`)
+            const sent = submission.current = submissionFor(submission.current, [createScope, body])
+            try {
+              await apiFetch(`/project/${pid}/cloud`, {
+                method: "POST",
+                body: { type: "KUBERNETES_CLUSTER", data: body },
+                cloud: createScope,
+                headers: { "Idempotency-Key": sent.key },
+              })
+              toast.success(`Cluster "${body.name}" is being created`)
+            } catch (e) {
+              const first = firstTry(e)
+              if (first === "uncertain") throw new Error(uncertainCreate(body.name))
+              if (first !== "running") throw e
+              toast.info(`Cluster "${body.name}" is still being created`)
+            }
+            if (submission.current === sent) submission.current = null // not the next form's
             setCreateOpen(false)
             invalidate()
           }}

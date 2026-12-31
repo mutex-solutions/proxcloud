@@ -45,6 +45,7 @@ import {
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
+import { firstTry, submissionFor, uncertainCreate, type Submission } from "@/lib/create-key"
 import { fmtDateTime, timeAgo } from "@/lib/format"
 import { DatabaseBackups, LastGoodBackup } from "./DatabaseBackups"
 import { DatabaseExtensions } from "./DatabaseExtensions"
@@ -337,6 +338,7 @@ function ProjectDatabases({ pid }: { pid: string }) {
   const { data, isLoading, isError, error, refetch, isFetching } = clusters
 
   const [create, setCreate] = useState<{ restore?: InitialRestore; key?: string } | null>(null)
+  const submission = useRef<Submission | null>(null)
   const initialRestore = create?.restore
   const [createLocKey, setCreateLocKey] = useState("")
   const serviceRows = services.data
@@ -571,16 +573,30 @@ function ProjectDatabases({ pid }: { pid: string }) {
           locations={dLocs}
           locKey={createLoc ? locKeyOf(createLoc) : ""}
           onLocKey={setCreateLocKey}
-          onClose={() => setCreate(null)}
+          onClose={() => {
+            setCreate(null)
+            if (submission.current) invalidate() // sent and not confirmed: it can be in the list by now
+            submission.current = null
+          }}
           onSubmit={async (body) => {
             if (!createScope) throw new Error("Select a location first")
-            const saved = await apiFetch<CloudResource>(`/project/${pid}/cloud`, {
-              method: "POST",
-              body: { type: "DATABASE_CLUSTER", data: body },
-              cloud: createScope,
-            })
-            if (!saved?.id) throw new Error("Creation could not be confirmed. Refresh the list before trying again.")
-            toast.success(`Database "${body.name}" is being created`)
+            const sent = submission.current = submissionFor(submission.current, [createScope, body])
+            try {
+              const saved = await apiFetch<CloudResource>(`/project/${pid}/cloud`, {
+                method: "POST",
+                body: { type: "DATABASE_CLUSTER", data: body },
+                cloud: createScope,
+                headers: { "Idempotency-Key": sent.key },
+              })
+              if (!saved?.id) throw new Error("Creation could not be confirmed. Refresh the list before trying again.")
+              toast.success(`Database "${body.name}" is being created`)
+            } catch (e) {
+              const first = firstTry(e)
+              if (first === "uncertain") throw new Error(uncertainCreate(body.name))
+              if (first !== "running") throw e
+              toast.info(`Database "${body.name}" is still being created`)
+            }
+            if (submission.current === sent) submission.current = null // not the next form's
             setCreate((current) => current === create ? null : current)
             invalidate()
           }}

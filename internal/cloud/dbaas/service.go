@@ -283,6 +283,9 @@ func (s *Service) createDatabase(ctx context.Context, spec DatabaseSpec, creatio
 		}
 	}
 	ns := NamespaceFor(spec.ProjectID)
+	if spec.BeforeWrite != nil {
+		spec.BeforeWrite()
+	}
 	if err := s.EnsureProjectNamespace(ctx, spec.ProjectID); err != nil {
 		return nil, fmt.Errorf("dbaas: ensure namespace: %w", err)
 	}
@@ -292,10 +295,8 @@ func (s *Service) createDatabase(ctx context.Context, spec DatabaseSpec, creatio
 		if err := creation.start(ctx, s, spec); err != nil {
 			return nil, err
 		}
-	} else if err := s.api.ApplySecret(ctx, ns, MarkerSecretName(spec.ID), nil,
-		map[string]string{LabelProject: spec.ProjectID, LabelService: s.serviceID, LabelManagedBy: ManagedByValue},
-		map[string]string{AnnotationEngine: spec.Engine}); err != nil {
-		return nil, fmt.Errorf("dbaas: apply marker: %w", err)
+	} else if err := s.applyMarker(ctx, spec.ProjectID, spec.ID, spec.Engine); err != nil {
+		return nil, err
 	}
 	// App-credential secret for engines whose operator does not mint one (mariadb, valkey).
 	// ProxCloud-owned and OUTSIDE the Application: a chart-generated password would re-roll on
@@ -338,6 +339,15 @@ func (s *Service) createDatabase(ctx context.Context, spec DatabaseSpec, creatio
 		return nil, fmt.Errorf("dbaas: apply application: %w", err)
 	}
 	return databaseData(app, &databaseSource{svc: s, projectID: spec.ProjectID, dbID: spec.ID}), nil
+}
+
+func (s *Service) applyMarker(ctx context.Context, projectID, dbID, engine string) error {
+	if err := s.api.ApplySecret(ctx, NamespaceFor(projectID), MarkerSecretName(dbID), nil,
+		map[string]string{LabelProject: projectID, LabelService: s.serviceID, LabelManagedBy: ManagedByValue},
+		map[string]string{AnnotationEngine: engine}); err != nil {
+		return fmt.Errorf("dbaas: apply marker: %w", err)
+	}
+	return nil
 }
 
 // restoreSourceSettings reads what a restored database must share with its source: the OS base (PostgresOSBase),

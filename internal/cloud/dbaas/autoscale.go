@@ -67,7 +67,7 @@ func (s *Service) AutoscaleTick(ctx context.Context, projectID string, diskUsage
 			}
 		}
 		// claims is only of a database that waits with a full disk, whose volumes its operator does not enlarge.
-		// askedGi is the size the cluster was asked about for them, when fromGi was stored.
+		// askedGi is the size that the volumes were looked at for, when fromGi was stored.
 		newDiskGi, diskGi, fromGi, askedGi, claims := 0, 0, 0, 0, []volumeClaim(nil)
 		if caps["RESIZE_STORAGE"] && volumesStay(app) == nil && diskUsage != nil && intAt(auto, "maxStorageGi") > 0 {
 			ratios, derr := diskUsage(ctx, ns)
@@ -87,13 +87,18 @@ func (s *Service) AutoscaleTick(ctx context.Context, projectID string, diskUsage
 					storage, _ := values["storage"].(map[string]any)
 					diskGi = intAt(storage, "sizeGi")
 					next := max(diskGi, s.nextDisk(auto, diskGi))
+					fromGi, askedGi = diskGi, next
+					// The size is billed: it does not grow again before the volumes have the one before.
 					var ferr error
-					if claims, ferr = s.fullClaims(ctx, projectID, dbID, engine); ferr == nil && claims != nil {
-						// The size is billed: it does not grow again before the volumes have the one before.
-						if slices.ContainsFunc(claims, func(c volumeClaim) bool { return min(c.asked, c.has) < diskGi }) {
-							newDiskGi, next = 0, diskGi
+					if claims, ferr = s.fullClaims(ctx, projectID, dbID, engine); ferr == nil && claims == nil && next > diskGi {
+						var have bool
+						if have, ferr = s.volumesHave(ctx, ns, engine, dbID, intAt(values, "instances"), diskGi); !have {
+							newDiskGi = 0
 						}
-						fromGi, askedGi = diskGi, next
+					} else if ferr == nil && claims != nil {
+						if slices.ContainsFunc(claims, func(c volumeClaim) bool { return min(c.asked, c.has) < diskGi }) {
+							newDiskGi, askedGi = 0, diskGi
+						}
 						ferr = s.growClaims(ctx, ns, cnpgClusterName(engine, dbID), claims, askedGi, true)
 					}
 					if ferr != nil {
@@ -141,7 +146,7 @@ func (s *Service) AutoscaleTick(ctx context.Context, projectID string, diskUsage
 					diskGi = cur
 					// After a resize or with a new ceiling since, nothing is stored, because it would be billed: the cluster
 					// may refuse that size, and the volumes may not have the one of the resize yet. The next tick looks first.
-					if next := s.nextDisk(auto, cur); next > cur && (claims == nil || cur == fromGi && next == askedGi) {
+					if next := s.nextDisk(auto, cur); next > cur && cur == fromGi && next == askedGi {
 						held := holdForImage(app, claims != nil)
 						if storage["sizeGi"] = next; held() == nil {
 							diskGi, changed = next, true

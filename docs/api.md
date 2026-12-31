@@ -584,14 +584,18 @@ This read does not call the provider, return row contents or expose account keyp
 | `FREE` | No retained record for this caller and project. Only within the original 24-hour window, on a fully upgraded site and with the same principal, can a client retry the same bytes, key and service. Never retry with a fresh key on that basis. |
 
 An unfinished or explicitly uncertain record has no automatic expiry. Validation before dispatch and a known
-first-write firewall lock refusal release the key. A provider's `Retry-After` alone does not release it. Provider
+first-write firewall lock refusal release the key. So does every refusal of a database or Kubernetes cluster create
+before its first write, for example a restore while the backup store does not answer, or a cluster that no machine has
+room for: repeat the request with the same key. A provider's `Retry-After` alone does not release it. Provider
 failures without positive refusal evidence can therefore require operator review. Wait for every API replica to
 reach level 7 or later and for all job workers to upgrade before relying on recovery. The header identifies only
 the responding replica, not the writer of an earlier key. A failed lookup or a `404` is not `FREE`.
 
-The customer console sends a key with every server create: one per submission, reused while the form is unchanged
-and replaced when the form changes or a create succeeds. On a `409` with `Retry-After` it goes to Servers and says the
-server is still being created.
+The customer console sends a key with every create of a server, a database (a restore included) and a Kubernetes
+cluster: one per submission, reused while the form is unchanged and replaced when the form changes or a create
+succeeds. While the first try still runs it goes to the list and says that the resource is still being created. When
+the result of a database or cluster create is uncertain, the form stays open and says to look for it in the list first.
+Closing that form and opening it again starts a new submission with a new key.
 
 ### Create a private image from a server (Proxmox)
 

@@ -114,7 +114,7 @@ func (f *fakeAPI) ApplySecret(_ context.Context, ns, name string, stringData map
 	}
 	obj := f.secrets[k]
 	if obj == nil {
-		meta := map[string]any{"name": name, "namespace": ns, "resourceVersion": "1",
+		meta := map[string]any{"name": name, "namespace": ns, "uid": "secret-" + name, "resourceVersion": "1",
 			"creationTimestamp": time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)}
 		obj = map[string]any{"metadata": meta}
 		f.secrets[k] = obj
@@ -462,6 +462,41 @@ func sizedClaim(name, cluster, size, revision string) map[string]any {
 	return map[string]any{
 		"metadata": map[string]any{"name": name, "uid": "pvc-" + name, "resourceVersion": revision, "labels": map[string]any{"cnpg.io/cluster": cluster}},
 		"spec":     map[string]any{"resources": map[string]any{"requests": map[string]any{"storage": size}}},
+		"status":   map[string]any{"phase": "Bound", "capacity": map[string]any{"storage": size}},
+	}
+}
+
+// bindVolumes gives every instance of a database a bound volume of that size, with the objects that name the instances.
+func bindVolumes(api *fakeAPI, id, size string) {
+	values, ns := storedValues(api, id), "pc-db-p1"
+	engine, cluster := digStr(values, "engine"), cnpgClusterName(digStr(values, "engine"), id)
+	if api.pvcs == nil {
+		api.pvcs = map[string]map[string]any{}
+	}
+	n, _ := positiveWholeNumber(values["instances"])
+	var names []any
+	for i := range n {
+		pod := fmt.Sprintf("%s-%d", id, i)
+		claim := "data-" + pod
+		switch engine {
+		case EnginePostgreSQL, EngineFerretDB:
+			claim = fmt.Sprintf("%s-%d", cluster, i+1)
+			names = append(names, claim)
+		case EngineMariaDB:
+			claim = "storage-" + pod
+		default:
+			label, _, _ := strings.Cut(PodSelectorFor(engine, id), "=")
+			api.pods[key(ns, pod)] = map[string]any{"metadata": map[string]any{"name": pod, "namespace": ns, "labels": map[string]any{label: id}},
+				"spec": map[string]any{"containers": []any{map[string]any{"name": LogContainerFor(engine)}},
+					"volumes": []any{map[string]any{"persistentVolumeClaim": map[string]any{"claimName": claim}}}}}
+		}
+		api.pvcs[key(ns, claim)] = sizedClaim(claim, cluster, size, "7")
+	}
+	switch engine {
+	case EnginePostgreSQL, EngineFerretDB:
+		api.crs["clusters"] = map[string]map[string]any{key(ns, cluster): {"metadata": map[string]any{"name": cluster}, "status": map[string]any{"instanceNames": names}}}
+	case EngineMariaDB:
+		api.crs["mariadbs"] = map[string]map[string]any{key(ns, id): {"metadata": map[string]any{"name": id}, "spec": map[string]any{"replicas": float64(n)}}}
 	}
 }
 

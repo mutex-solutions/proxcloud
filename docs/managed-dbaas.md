@@ -632,7 +632,8 @@ sequenceDiagram
   ([below](#the-volumes-of-a-deleted-mariadb-database)). The
   periodic sweep (the [maintenance job](jobs-scheduling.md#maintenance-jobs) `databaseSweep`, every 15 minutes) then, once the last pod has stopped, sets the day on which the database's backups leave the platform's own store
   ([when](#when-backup-files-leave-the-store)), reaps the marker, auth, backup-credential and customer-user secrets and
-  GCs the emptied namespace. Project teardown also removes the namespace of a project that never had a database, once nothing is pending and no Application of the project is left.
+  GCs the emptied namespace. When the marker Secret was removed by hand, the delete makes it again first, if the Application is
+  the one of this database. A database of a [registered lifecycle](#database-lifecycle-registration) still needs the operator then. Project teardown also removes the namespace of a project that never had a database, once nothing is pending and no Application of the project is left.
 
 ### Where a database's disk is, and VM id 9999
 
@@ -2021,7 +2022,11 @@ pods on its own schedule is a data-safety hazard); each sync cycle ProxCloud rea
 recommendation, clamps it into the customer's ceilings and applies it through the SAME values
 patch RESIZE uses, so the operator performs its own safe rolling change. Disk rides the same
 tick: when any of the database's PVCs passes 80% full (kubelet volume-stats via the provider's
-Prometheus metrics config), the volume grows 20% (grow-only), up to `maxStorageGiB`. A postgresql or ferretdb database
+Prometheus metrics config), the volume grows 20% (grow-only), up to `maxStorageGiB`. The size is billed, so for every
+engine the tick first reads the volume claim of each instance. It stores no larger size while one of them has less than the size
+stored before, for example because the storage class does not allow expansion or a quota refuses it, and none while a claim
+is missing or cannot be read, which the log of the sync says. The provider's credential needs `get` on volume claims for
+this ([rbac.yaml](../deploy/dbaas-cluster/rbac.yaml)); without it the disk does not grow by itself. A postgresql or ferretdb database
 whose [disk is full](#when-the-disk-is-full) already is grown too. A mysql database grows from
 [chart 0.6.4](#a-larger-disk-for-mysql) on.
 `maxCpu` and `maxMemoryGiB` are whole numbers from 1, `maxStorageGiB` from 0 (0 turns the disk leg

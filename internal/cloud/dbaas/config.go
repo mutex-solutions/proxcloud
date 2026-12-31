@@ -321,6 +321,9 @@ type DatabaseSpec struct {
 	RestoreFrom *RestoreSource
 	// mariaDBRestorePlugins is the source's startup profile, not a create or restore input.
 	mariaDBRestorePlugins []string
+	// BeforeWrite, when set, is called once, directly before the create writes anything on the cluster. A create that
+	// fails without that call made nothing, so its Idempotency-Key can be used again.
+	BeforeWrite func() `json:"-"`
 	// SSO is the Dashboards OIDC block, accepted at create so a customer does not have to
 	// create the database and then immediately reconfigure it. Same shape SET_SSO patches
 	// later (values.opensearch.sso); empty = off. Setting it implies DashboardsEnabled.
