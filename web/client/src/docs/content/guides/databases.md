@@ -76,17 +76,29 @@ Open the PostgreSQL cluster, choose **Extensions**, then choose the **logical da
 - **Enable** installs the version and schema PostgreSQL chooses. For example, look for `vector` for vector search or `pg_trgm` for text similarity. The list depends on the running image. If `earthdistance` needs `cube`, select the checkbox to install both, or cancel and enable `cube` separately.
 - **Disable** removes the extension’s functions, types and operators. Applications that use them will break. Check your application first and make a backup. PostgreSQL refuses to remove an extension if other objects depend on it. For example, a column of type `vector` must be migrated before you can disable `vector`. The message names the objects PostgreSQL found. It cannot identify queries in your application.
 
-These changes need no restart. Replicas follow the writer, and restoring a backup brings back the database’s installed extensions. If the source uses `pg_cron`, its jobs are paused in the new database until you have reviewed and resumed them, so that they do not run twice. With the `app` login only trusted extensions are available, and you cannot remove one owned by another role. Extensions that need preload are not controlled by these buttons.
+These changes need no restart. Replicas follow the writer, and restoring a backup brings back the database’s installed extensions. If the source uses `pg_cron`, its jobs are paused in the new database until you have reviewed and resumed them, so that they do not run twice. With the `app` login only trusted extensions are available, and you cannot remove one owned by another role. Extensions that need preload are not controlled by these buttons, but by **Cluster settings**.
 
-Where your location offers them, a project manager can switch query statistics, pgAudit, PostGIS and `pg_cron` on for a running PostgreSQL 18 cluster with the API action `SET_POSTGRESQL_OPTIONS`. It restarts all instances one after the other and needs a completed backup. PostGIS and `pg_cron` can be enabled here once every instance has the package, `pg_cron` only in the logical database it was set up for.
+### PostgreSQL cluster settings
+
+**Cluster settings**, above the list of extensions, covers all instances and all logical databases. A project manager can switch query statistics, pgAudit, PostGIS and `pg_cron` on or off there for a running PostgreSQL 18 cluster. Only what your location offers for the cluster can be switched on. An option that is on and no longer offered can still be switched off. The API action is `SET_POSTGRESQL_OPTIONS`.
+
+1. Turn on backups and wait until one is completed.
+2. Choose **Edit cluster settings** and select everything you want to change. One request takes one restart of all instances, one after the other, and open connections close.
+3. For `pg_cron`, choose the **Scheduler database**. Jobs run only from this logical database.
+4. Choose **Apply and restart**. **Pending** means that not every instance has the setting yet, **Applied** that all have it and the writer can use it in the selected logical database. After **Failed** or **Unavailable**, ask your operator.
+5. PostGIS and `pg_cron` are only packages at this point. Enable the extension in the list below, `pg_cron` in its scheduler database.
+
+Before you switch PostGIS or `pg_cron` off, or choose another scheduler database, disable the extension in every logical database that has it. The change is refused while one still uses it, and the message names it.
+
+**Pause scheduled jobs** stops `pg_cron` from starting jobs, without a restart. In a restored database the jobs are paused. Look at `cron.job` there and remove what must not run twice, then clear the checkbox and confirm that you reviewed the jobs. Pausing and resuming also work while the database is not ready, as long as an earlier change is applied.
 
 An **Installed** version shows SQL objects in this database, not a running startup feature. On the supported stock PostgreSQL 18.7 image with an amd64 writer, a login with sufficient privileges can install `pg_prewarm` 1.2 for manual cache warming. Installing it does not run a cache warmup or enable automatic startup warming. No database restart is requested.
 
 ### PostgreSQL query statistics
 
-If your location offers **PostgreSQL query statistics**, turn it on when creating an empty PostgreSQL 18 cluster, or later with `SET_POSTGRESQL_OPTIONS`. It is off by default. CloudNativePG preloads `pg_stat_statements` on every instance and manages its SQL objects in connectable databases, including `template1`. The Extensions tab shows the selected database’s installed version when it is ready.
+If your location offers **PostgreSQL query statistics**, turn it on when creating an empty PostgreSQL 18 cluster, or later under **Cluster settings**. It is off by default. CloudNativePG preloads `pg_stat_statements` on every instance and manages its SQL objects in connectable databases, including `template1`. The Extensions tab shows the selected database’s installed version when it is ready.
 
-In **Extensions**, select a logical database. **Read statistics** appears when the writer has loaded the extension and the console's database login can use the installed function. If it is still unavailable, refresh the list to check again. The console shows up to ten query IDs ranked by total execution time on the writer, with calls and mean execution time. It does not read query text. To inspect query text directly in PostgreSQL, use the `pg_stat_statements` view; privileged database roles can see other users’ statements. Statistics are local to each instance, not replicated. The counts can change after failover and are not recovered as database data. A physical restore inherits the configuration; it does not let you enable statistics on a previously opted-out source.
+In **Extensions**, select a logical database. **Read statistics** appears when the writer has loaded the extension and the console's database login can use the installed function. If it is still unavailable, refresh the list to check again. The console shows up to ten query IDs ranked by total execution time on the writer, with calls and mean execution time. It does not read query text. To inspect query text directly in PostgreSQL, use the `pg_stat_statements` view; privileged database roles can see other users’ statements. Statistics are local to each instance, not replicated. The counts can change after failover and are not recovered as database data. A physical restore inherits the configuration; it does not let you choose another one while restoring.
 
 If the platform cannot reach the database, ask your operator to check **Platform addresses**. You can also connect to the writer under **Connection**, select the right database in your SQL client and check its current state:
 
@@ -98,6 +110,8 @@ FROM pg_available_extensions ORDER BY name;
 To enable `pg_trgm`, run `CREATE EXTENSION IF NOT EXISTS "pg_trgm";`. To disable it after checking your application, run `DROP EXTENSION "pg_trgm" RESTRICT;`. If PostgreSQL refuses, resolve the dependency instead of forcing removal.
 
 ## MariaDB
+
+Where your location offers startup plugins for your MariaDB 11.8 cluster, the **Plugins** tab shows them for **all instances**: `locales`, `metadata_lock_info` and `query_response_time`. Choose **Edit cluster settings**, select the whole set you want and choose **Apply and restart**. All instances restart one after the other and open connections close. A plugin that you clear is removed, also one that your location no longer offers. The status is **Pending**, with the number of instances checked so far, until every instance runs the requested set. Then it is **Verified**.
 
 Some things work differently for a MariaDB database:
 

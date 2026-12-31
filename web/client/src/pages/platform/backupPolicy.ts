@@ -22,7 +22,7 @@ export const scheduleAllowed = (engine: string | undefined, managed: boolean, cr
 export const backupCeiling = (offer?: DatabaseEngineOffer) => offer?.backupDataGiB
   ? `Backups work up to about ${offer.backupDataGiB} GiB of data in one database at this location. With more, a backup can fail; the database itself goes on.` : undefined
 
-const chartAtLeast = (chart: string | undefined, release: string) => (chart ?? "").localeCompare(release, undefined, { numeric: true }) >= 0
+export const chartAtLeast = (chart: string | undefined, release: string) => (chart ?? "").localeCompare(release, undefined, { numeric: true }) >= 0
 // From database chart 0.6.1 on, the first backup of an engine on CloudNativePG waits for the restart that adds the backup
 // sidecar. On an older chart it starts before it and fails.
 export const firstBackupWaits = (engine?: string, chart?: string) =>

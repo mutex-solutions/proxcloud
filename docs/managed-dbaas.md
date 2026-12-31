@@ -210,7 +210,8 @@ profile offers nothing. Catalog changes do not install packages, change existing
 ### Switch an option on for a database
 
 The database must run PostgreSQL 18 on the standard-trixie image and database chart `0.8.0` or later
-(move it with `bump-chart` first and wait until it is ready), and must have a completed backup. A project manager then sends
+(move it with `bump-chart` first and wait until it is ready), and must have a completed backup. A project manager then uses
+**Cluster settings** on the **Extensions** tab of the database, or sends
 [`SET_POSTGRESQL_OPTIONS`](api.md#postgresql-startup-options) with the options that the location offers:
 
 ```json
@@ -260,8 +261,8 @@ The restore answers `409` and creates nothing when:
   still has.
 
 **The jobs of `pg_cron` are paused in every restored database**, because the source may still run the same ones. Look at
-`cron.job` in the new database, remove what must not run twice, then send `SET_POSTGRESQL_OPTIONS` with `cronPaused:false` and
-`jobsReviewed:true`. That needs no restart.
+`cron.job` in the new database, remove what must not run twice, then clear **Pause scheduled jobs** under **Cluster settings**, or send
+`SET_POSTGRESQL_OPTIONS` with `cronPaused:false` and `jobsReviewed:true`. That needs no restart.
 
 ### MariaDB LOCALES operator pilot
 
@@ -281,7 +282,7 @@ image index instead of the amd64 image digest. Upgrade the managed platform to p
 reapply [the DBaaS RBAC manifest](../deploy/dbaas-cluster/rbac.yaml) on a cluster you run yourself. Neither
 `config.database.scheduling.nodeSelector` nor `config.namespacePlacement.nodeSelector` may rule out amd64.
 
-For a managed database, re-pin the database to chart `0.8.0` or later first. Then use
+For a managed database, re-pin the database to chart `0.8.0` or later first. Then use the **Plugins** tab of the database, or
 [`SET_MARIADB_PLUGINS`](api.md#mariadb-startup-plugins) with the whole list and `confirm:true`. Plan for connections to be interrupted while the operator rolls the instances. An unchanged request does not restart them. Wait for `data.database.mariadb_plugins.status` to be `VERIFIED`; `verified_instances` counts the instances seen running the requested profile. An unavailable instance or an old or failed probe leaves the rollout pending. The writer endpoint alone is not proof.
 
 For a chart-managed installation, set the same startup intent as Helm values:

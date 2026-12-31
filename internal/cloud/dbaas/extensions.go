@@ -107,7 +107,7 @@ SELECT coalesce(a.name, e.extname), coalesce(a.default_version, ''), coalesce(e.
              WHERE e.oid IS NULL AND NOT EXISTS (SELECT FROM pg_extension WHERE extname = r)),
        CASE WHEN coalesce(a.name, e.extname) = 'pg_stat_statements' THEN
               CASE WHEN NOT $2::boolean
-                     THEN 'Not available yet on this cluster. Managed query statistics can be enabled when creating a supported PostgreSQL cluster.'
+                     THEN 'Not available yet on this cluster. Query statistics is a setting of the whole cluster, where the location offers it.'
                    WHEN NOT EXISTS (SELECT FROM pg_catalog.pg_settings WHERE name = 'pg_stat_statements.track')
                      THEN 'Query statistics is configured but not loaded on this writer.'
                    WHEN e.oid IS NULL THEN 'Loaded, but not installed in this database yet. CloudNativePG manages this extension.'

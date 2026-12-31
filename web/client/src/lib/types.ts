@@ -171,8 +171,10 @@ export type DatabaseEngineOffer = {
   // Not for a new database (out of support, or no longer offered), but an existing one still takes backups and restores
   // into a new one.
   retiredVersions?: string[]
-  // PostgreSQL versions offering cluster-wide pg_stat_statements at create.
+  // Cluster settings by engine version. Offers are not installation or readiness reports.
   queryStatisticsVersions?: string[]
+  runtimeOptions?: Record<string, Record<string, string>>
+  pluginProfiles?: Record<string, string[]>
   default?: string
   // Allowed replica counts (e.g. [1, 3]); absent = 1 or 3.
   replicas?: number[]

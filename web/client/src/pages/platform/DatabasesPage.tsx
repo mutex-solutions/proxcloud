@@ -7,7 +7,7 @@
 // RESIZE / RESIZE_STORAGE / SCALE_REPLICAS / RESTART / RESET_PASSWORD / SET_ALLOWED_CIDRS /
 // UPGRADE / UPDATE_SYSTEM_IMAGE / SET_AUTOSCALE / SET_SSO / SET_CUSTOM_DOMAIN / MANAGE_ACCESS / RESET_USER_PASSWORD /
 // GET_LOGS / SET_PARAMETERS / SET_READ_ENDPOINT / SET_BACKUP / CREATE_BACKUP / LIST_BACKUPS /
-// SET_INDEX_POLICIES / LIST_EXTENSIONS / ENABLE_EXTENSION / DISABLE_EXTENSION.
+// SET_INDEX_POLICIES / LIST_EXTENSIONS / ENABLE_EXTENSION / DISABLE_EXTENSION / SET_POSTGRESQL_OPTIONS / SET_MARIADB_PLUGINS.
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import {
@@ -48,6 +48,7 @@ import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { fmtDateTime, timeAgo } from "@/lib/format"
 import { DatabaseBackups, LastGoodBackup } from "./DatabaseBackups"
 import { DatabaseExtensions } from "./DatabaseExtensions"
+import { IDENT_RE, runtimeChoices } from "./runtimePolicy"
 import { backupCeiling, backupLocation, closesConnections } from "./backupPolicy"
 import { backUpFirst } from "./backupRuns"
 import { LocationContext, locationName, useListLocation, useLocations, useProjectId, useProjectServices } from "@/lib/hooks"
@@ -299,7 +300,8 @@ function useDatabasesData(pid: string) {
     // the first warning. Poll at the job's interval while the page is visible.
     refetchInterval: (query) => {
       const rows = (query.state.data ?? []).map(database)
-      if (rows.some((d) => !dbSettled(d) || fewerReady(d) != null || d.system_image_updating === true || d.index_rebuild === true)) return 15000
+      if (rows.some((d) => !dbSettled(d) || fewerReady(d) != null || d.system_image_updating === true || d.index_rebuild === true ||
+        d.mariadb_plugins?.status === "PENDING" || Object.values<{ status: string }>(d.postgresql_options ?? {}).some((o) => o.status === "APPLYING"))) return 15000
       return rows.length ? DISK_READ_MS : false
     },
   })
@@ -702,6 +704,10 @@ export function DatabaseClusterDetailPage() {
           paramCatalog={serviceFor(rowServiceId(resource))?.databaseParameters}
           onDeleted={() => setDeleteOpen(true)}
           onPatch={(patch) => patchDatabase(resource.id, patch)}
+          onRuntimeChange={(updating) => {
+            if (updating) patchDatabase(resource.id, { status: "PROGRESSING" })
+            invalidate()
+          }}
         />
       )}
 
@@ -1322,7 +1328,7 @@ type ConnectionInfo = {
 }
 
 function DatabaseDetail({
-  pid, scope, locationLabel, resource, engines, limits, maxNewReplicas, placementNote, autoscaleRefusal, platformVersion, platformAccess, locationUnknown, backupService, backupScope, backupOffered, paramCatalog, onDeleted, onPatch,
+  pid, scope, locationLabel, resource, engines, limits, maxNewReplicas, placementNote, autoscaleRefusal, platformVersion, platformAccess, locationUnknown, backupService, backupScope, backupOffered, paramCatalog, onDeleted, onPatch, onRuntimeChange,
 }: {
   pid: string
   locationLabel?: string
@@ -1346,6 +1352,7 @@ function DatabaseDetail({
   // this, so it can never offer a setting the server allowlist would reject.
   paramCatalog?: Record<string, unknown[]>
   onDeleted: () => void
+  onRuntimeChange: (updating: boolean) => void
   // Optimistically applies a partial data.database patch to the cached row — called after
   // every successful mutating action so the sheet reflects the request immediately.
   onPatch: (patch: Record<string, any>) => void
@@ -1385,6 +1392,10 @@ function DatabaseDetail({
   const autoscaleOn = Number(d.autoscale_enabled) === 1
   const [accessOpen, setAccessOpen] = useState(false)
   const extensionKey = JSON.stringify([pid, resource.id, resource.externalId, resource.serviceId, resource.region, d.created_at])
+  // As for backups, never borrow an offer from the first location for an ambiguous legacy row.
+  const manage = !!backupScope && backupService?.status !== "DISABLED" && backupService?.provider === "dbaas"
+  const choices = runtimeChoices(d, manage ? backupService.databaseEngines?.[engine] : undefined)
+  const extensionTab = engine === "postgresql" ? "Extensions" : engine === "mariadb" && (choices.length || d.mariadb_plugins) ? "Plugins" : null
   const backupConfigured = backupService?.databaseBackupConfigured === true
   const [paramsOpen, setParamsOpen] = useState(false)
   const backupsOn = d.backup?.enabled === true
@@ -1575,7 +1586,7 @@ function DatabaseDetail({
               {supports(engine, "MANAGE_ACCESS") && (
                 <TabsTrigger value="access">{accessLabel(engine)}</TabsTrigger>
               )}
-              {engine === "postgresql" && <TabsTrigger value="extensions">Extensions</TabsTrigger>}
+              {extensionTab && <TabsTrigger value="extensions">{extensionTab}</TabsTrigger>}
               {supports(engine, "BACKUP") && backupConfigured && <TabsTrigger value="backups">Backups</TabsTrigger>}
               {paramDefs.length > 0 && <TabsTrigger value="config">Configuration</TabsTrigger>}
               <TabsTrigger value="logs">Logs</TabsTrigger>
@@ -1778,12 +1789,10 @@ function DatabaseDetail({
             </TabsContent>
           )}
 
-          {engine === "postgresql" && (
-            <TabsContent value="extensions" className="mt-4">
-              {d.status === "READY" && !d.system_image_updating
-                ? <DatabaseExtensions key={extensionKey} identity={extensionKey} act={act}
-                  readStatistics={async (database) => (await act("GET_QUERY_STATISTICS", { database })).result} />
-                : <p role="status" className="text-sm">Extensions are available when the database is ready.</p>}
+          {extensionTab && (
+            <TabsContent value="extensions" className="mt-4 space-y-4">
+              <DatabaseExtensions key={extensionKey} identity={extensionKey} act={act} db={d} choices={choices} manage={manage} onUpdated={onRuntimeChange}
+                readStatistics={async (database) => (await act("GET_QUERY_STATISTICS", { database })).result} />
             </TabsContent>
           )}
 
@@ -2712,8 +2721,6 @@ const OPENSEARCH_ROLES = [
 // AccessDialog edits the WHOLE desired access list — the request is declarative, so anything
 // removed here is removed on the database. Names are validated client-side with the same rule
 // the server enforces (it is a SQL-safety gate there, not a nicety, so the message matches).
-const IDENT_RE = /^[a-z][a-z0-9_]{0,30}$/
-
 function AccessDialog({
   pid, scope, resource, engine, databases, users, roles, backupsOn, onClose, onSubmit, onRotate,
 }: {

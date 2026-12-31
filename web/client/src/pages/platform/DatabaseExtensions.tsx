@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -8,6 +8,8 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { ApiError } from "@/lib/api"
 import { fmtDateTime } from "@/lib/format"
+import { DatabaseRuntime } from "./DatabaseRuntime"
+import { postgresStatus, type RuntimeCatalog, type RuntimeProps } from "./runtimePolicy"
 
 type Extension = {
   name: string
@@ -19,10 +21,9 @@ type Extension = {
   runtimeNote?: string
 }
 
-type Catalog = { database: string; databases: string[]; extensions: Extension[]; queryStatistics?: "available" | "unavailable" }
-type Props = {
+type Catalog = RuntimeCatalog & { extensions: Extension[] }
+type Props = RuntimeProps & {
   identity: string
-  act: (action: string, data: Record<string, unknown>) => Promise<{ result?: Catalog }>
   readStatistics?: (database: string) => Promise<unknown>
 }
 
@@ -43,25 +44,44 @@ function ExtensionError({ error }: { error: Error }) {
   )
 }
 
-export function DatabaseExtensions({ identity, act, readStatistics }: Props) {
+export function DatabaseExtensions({ identity, readStatistics, ...runtime }: Props) {
+  const { db, act } = runtime
+  const canList = db.engine === "postgresql" && db.status === "READY" && !db.system_image_updating
   const qc = useQueryClient()
   const [database, setDatabase] = useState("")
   const [target, setTarget] = useState<Extension & { database: string }>()
   const [approved, setApproved] = useState<string[]>([])
   const key = ["database-extensions", identity, database]
+  // Read again when the cluster changes under the list, without losing the chosen database or an open dialog.
+  const revision = JSON.stringify([db.version, db.postgresql_options, db.query_statistics])
+  const seen = useRef(revision)
+  useEffect(() => {
+    if (seen.current === revision) return
+    seen.current = revision
+    void qc.invalidateQueries({ queryKey: ["database-extensions", identity] })
+    void qc.invalidateQueries({ queryKey: ["database-query-statistics", identity] })
+  }, [qc, identity, revision])
   async function request(action: string, data: Record<string, unknown>) {
-    const { result } = await act(action, data)
-    if (!result?.database || (data.database && result.database !== data.database) || !Array.isArray(result.extensions)) {
+    const result = (await act(action, data)).result as Catalog | undefined
+    if (!result?.database || (data.database && result.database !== data.database) || !Array.isArray(result.databases) || !Array.isArray(result.extensions)) {
       throw new Error("Could not confirm the list of extensions. Refresh before trying again.")
     }
     return result
   }
   const list = useQuery({
-    queryKey: key, retry: false, staleTime: 0, gcTime: 0,
+    queryKey: key, enabled: canList, retry: false, staleTime: 0, gcTime: 0,
     queryFn: () => request("LIST_EXTENSIONS", database ? { database } : {}),
+    refetchInterval: ({ state }) => Object.values(state.data?.options ?? {}).includes("applying") ? 15_000 : false,
   })
   const catalog = list.data
-  const unavailable = catalog?.extensions.filter((item) => item.unavailable).map((item) => item.name) ?? []
+  function hold(item: Extension) {
+    if (item.unavailable || item.installedVersion) return item.unavailable
+    if ((item.name === "postgis" || item.name === "pg_cron") && postgresStatus(item.name, db, catalog) !== "Applied") {
+      return "The cluster package is not ready. Check Cluster settings."
+    }
+    if (item.name === "pg_cron" && db.postgresql_options?.pg_cron?.database !== catalog?.database) return "Choose the scheduler database first."
+  }
+  const unavailable = catalog?.extensions.filter(hold).map((item) => item.name) ?? []
   const change = useMutation({
     retry: false,
     mutationFn: (item: Extension & { database: string }) => {
@@ -84,12 +104,18 @@ export function DatabaseExtensions({ identity, act, readStatistics }: Props) {
     setTarget(item && catalog ? { ...item, database: catalog.database } : undefined)
   }
   const busy = list.isFetching || change.isPending
+  // A new dialog only when the requested settings change, never for a change of their status.
+  const settings = <DatabaseRuntime {...runtime} key={JSON.stringify([db.replicas, db.mariadb_plugins?.requested, db.query_statistics,
+    Object.entries(db.postgresql_options ?? {}).map(([name, option]) => [name, option.database, option.paused])])}
+    catalog={canList && !list.isError ? catalog : undefined} busy={busy} />
+  if (!canList) return <>{settings}{db.engine === "postgresql" && <p role="status" className="text-sm">Extensions are available when the database is ready.</p>}</>
   const verb = target?.installedVersion ? "Disable" : "Enable"
   const currentTarget = target && catalog?.extensions.find((item) => item.name === target.name)
-  const targetChanged = !!target && (!currentTarget || !!currentTarget.unavailable || currentTarget.installedVersion !== target.installedVersion ||
+  const targetChanged = !!target && (!currentTarget || !!hold(currentTarget) || currentTarget.installedVersion !== target.installedVersion ||
     currentTarget.defaultVersion !== target.defaultVersion || currentTarget.missing.length !== target.missing.length ||
     target.missing.some((name) => !currentTarget.missing.includes(name) || unavailable.includes(name)))
-  return (
+  return <>
+    {settings}
     <Card>
       <CardHeader><CardTitle className="text-base">Extensions</CardTitle></CardHeader>
       <CardContent className="grid min-w-0 gap-3 text-sm">
@@ -117,7 +143,7 @@ export function DatabaseExtensions({ identity, act, readStatistics }: Props) {
           <ul className="divide-y">
             {catalog.extensions.map((item) => {
               const enabled = !!item.installedVersion
-              const reason = item.unavailable
+              const reason = hold(item)
               return (
                 <li key={item.name} className="flex flex-wrap items-center justify-between gap-2 py-3">
                   <div className="min-w-0 flex-1 basis-52 [overflow-wrap:anywhere]">
@@ -165,7 +191,7 @@ export function DatabaseExtensions({ identity, act, readStatistics }: Props) {
         </Dialog>}
       </CardContent>
     </Card>
-  )
+  </>
 }
 
 type StatementStatistic = { queryId: string; calls: string; totalExecMs: number; meanExecMs: number }
