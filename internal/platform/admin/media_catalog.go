@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -16,35 +17,43 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
-func (h *Handler) SetMediaCatalog(repo *media.Repo, recovery *project.Handler) {
-	h.mediaCatalog, h.mediaRecovery = repo, recovery
+func (h *Handler) SetMediaCatalog(repo *media.Repo, mediaOps *project.Handler) {
+	h.mediaCatalog, h.mediaRecovery = repo, mediaOps
 }
 
 func (h *Handler) routeMediaCatalog(r chi.Router) {
 	r.Get("/service/{id}/media-attempts", h.listMediaAttempts)
 	r.Post("/service/{id}/media-attempts/{mediaId}/resolve", h.resolveMediaAttempt)
 	r.Get("/service/{id}/media-catalog", h.listMediaCatalog)
+	r.Get("/service/{id}/media-catalog/releases", h.listMediaCatalogReleases)
+	r.Post("/service/{id}/media-catalog", h.importMediaCatalog)
+	r.Delete("/service/{id}/media-catalog/{mediaId}", h.removeFailedMediaCatalog)
 	r.Put("/service/{id}/media-catalog/{mediaId}/licence", h.acknowledgeMediaCatalogLicence)
 }
 
 type catalogMediaView struct {
-	ID             string    `json:"id"`
-	Name           string    `json:"name"`
-	State          string    `json:"state"`
-	Size           int64     `json:"sizeBytes"`
-	SHA256         string    `json:"sha256,omitempty"`
-	ReleaseID      string    `json:"releaseId,omitempty"`
-	Licence        string    `json:"licenceRevision,omitempty"`
-	Approved       bool      `json:"provenanceApproved"`
-	AcknowledgedBy string    `json:"acknowledgedBy,omitempty"`
-	AcknowledgedAt time.Time `json:"acknowledgedAt,omitzero"`
-	InUse          bool      `json:"inUse"`
-	Visible        bool      `json:"customerVisible"`
+	ID              string    `json:"id"`
+	Name            string    `json:"name"`
+	State           string    `json:"state"`
+	Size            int64     `json:"sizeBytes"`
+	SHA256          string    `json:"sha256,omitempty"`
+	ReleaseID       string    `json:"releaseId,omitempty"`
+	Licence         string    `json:"licenceRevision,omitempty"`
+	Approved        bool      `json:"provenanceApproved"`
+	AcknowledgedBy  string    `json:"acknowledgedBy,omitempty"`
+	AcknowledgedAt  time.Time `json:"acknowledgedAt,omitzero"`
+	InUse           bool      `json:"inUse"`
+	RemovalEligible bool      `json:"removalEligible"`
+	Visible         bool      `json:"customerVisible"`
 }
 
 func viewCatalogMedia(row media.Row, offerOpen bool) catalogMediaView {
 	v := catalogMediaView{ID: row.ID, Name: row.Name, State: row.State, Size: row.Size, SHA256: row.SHA256,
-		Approved: row.CatalogVerified(), InUse: row.HasClaims(), Visible: offerOpen && row.CustomerReady()}
+		Approved: row.CatalogVerified(), InUse: row.HasClaims(), Visible: offerOpen && row.CustomerReady(), RemovalEligible: row.CatalogRemovalEligible(),
+		ReleaseID: row.CatalogReleaseID}
+	if release, ok := media.ApprovedCatalogRelease(v.ReleaseID); ok {
+		v.Licence = release.LicenceRevision
+	}
 	if row.CatalogProvenance != nil {
 		v.ReleaseID, v.Licence = row.CatalogProvenance.ReleaseID, row.CatalogProvenance.LicenceRevision
 	}
@@ -97,6 +106,76 @@ func (h *Handler) listMediaCatalog(w http.ResponseWriter, r *http.Request) {
 	sort.Slice(views, func(i, j int) bool { return views[i].ID < views[j].ID })
 	w.Header().Set("Cache-Control", "no-store")
 	httpx.OK(w, views)
+}
+
+func (h *Handler) listMediaCatalogReleases(w http.ResponseWriter, r *http.Request) {
+	if h.mediaCatalogProvider(w, r, "admin:service:read") == nil {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.OK(w, media.ApprovedCatalogReleases())
+}
+
+func readCatalogRelease(w http.ResponseWriter, r *http.Request) (string, error) {
+	var request struct {
+		ReleaseID string `json:"releaseId"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&request); err != nil || dec.Decode(new(any)) != io.EOF || request.ReleaseID == "" {
+		return "", httpx.BadRequest("Provide an approved catalog releaseId")
+	}
+	return request.ReleaseID, nil
+}
+
+func (h *Handler) importMediaCatalog(w http.ResponseWriter, r *http.Request) {
+	es := h.mediaRecoveryProvider(w, r)
+	if es == nil {
+		return
+	}
+	id, err := readCatalogRelease(w, r)
+	if writeCatalogError(w, err) {
+		return
+	}
+	if h.mediaRecovery == nil {
+		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Site media catalog import unavailable")
+		return
+	}
+	row, reused, err := h.mediaRecovery.ImportCatalogMedia(r.Context(), es, id, httpx.FromRequest(r).Sub)
+	if writeCatalogError(w, err) {
+		return
+	}
+	status := http.StatusOK
+	if !reused {
+		switch row.State {
+		case media.Ready:
+			status = http.StatusCreated
+		case media.Failed:
+			status = http.StatusUnprocessableEntity
+		default:
+			status = http.StatusAccepted
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	view := viewCatalogMedia(row, !es.IsDisabled() && es.Offered(externalservice.OfferServerMedia))
+	httpx.Raw(w, status, httpx.Response[catalogMediaView]{Data: &view})
+}
+
+func (h *Handler) removeFailedMediaCatalog(w http.ResponseWriter, r *http.Request) {
+	es := h.mediaRecoveryProvider(w, r)
+	if es == nil {
+		return
+	}
+	if h.mediaRecovery == nil {
+		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Site media catalog unavailable")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	if writeCatalogError(w, h.mediaRecovery.RemoveFailedCatalogMedia(ctx, es, chi.URLParam(r, "mediaId"))) {
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func readCatalogLicence(w http.ResponseWriter, r *http.Request) error {

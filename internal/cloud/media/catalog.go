@@ -3,6 +3,7 @@ package media
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,12 +33,67 @@ type CatalogLicence struct {
 type catalogRelease struct {
 	Name, SourceURL, PackedSHA256, RawSHA256, LicenceRevision string
 	SignatureRequired                                         bool
+	Compression                                               URLCompression
+	RawBytes                                                  int64
+	SignatureURL, PublicKey, LicenceURL                       string
 }
 
-// No official artifact has been reviewed and pinned in this increment. Site
-// configuration and request input cannot add entries. Do not publish a pin
-// without a verified import path and the corresponding upstream evidence.
-var catalogReleases = map[string]catalogRelease{}
+// The publisher's 26.7 announcement provides the packed checksum and key:
+// https://github.com/opnsense/changelog/blob/master/community/26.7/26.7
+// The raw checksum was measured after verification of the same unpacked file
+// against the official mirror's detached signature.
+var catalogReleases = map[string]catalogRelease{
+	"opnsense-26.7-dvd-amd64": {
+		Name:              "OPNsense-26.7-dvd-amd64.iso",
+		SourceURL:         "https://pkg.opnsense.org/releases/26.7/OPNsense-26.7-dvd-amd64.iso.bz2",
+		SignatureURL:      "https://pkg.opnsense.org/releases/26.7/OPNsense-26.7-dvd-amd64.iso.sig",
+		PackedSHA256:      "95cafedda6d5b22ce832e249dc2309110fbee19f813ad78cf28bb3d387186bfb",
+		RawSHA256:         "1efd5dc9fa12a1f93571183fe5e3823e22e332872de8417fafb5e4e4d48d5dcd",
+		LicenceRevision:   "opnsense-core-26.7",
+		LicenceURL:        "https://github.com/opnsense/core/blob/26.7/LICENSE",
+		Compression:       URLBzip2,
+		RawBytes:          2101714944,
+		SignatureRequired: true,
+		PublicKey: `-----BEGIN PUBLIC KEY-----
+MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAziSNKuzrL2cwLx5LXmLn
+cWS5Lk+i9CzRMXO/4xQYBQCaSnd8GBg/HA/g4aPoTUa6ovAI0AHfW8KQJQyBkFzn
+pi6MLZJ9tEaFcn0CiV+tSTJd1RV4bB8jtpKl5oTkgFrPsyaB7iBlG5Cd49VCW19h
+DxClQ24lkWkVoYfsfCQEt4ADNGLygWCPyf4bxGD/t6/tiW9SsOs2+gfOZ9C/G2d/
+EBhJFoBEoz5lvULVxTdfY5PScYrHD/waZnk3rGc2A+9pI/SM2JAwKqsgZ6MSFbXO
+DNocSjqFUUkdqhty+Qcc0OJ+hMbKKVE+f3QJBQIwT3ayys8QK0m5CCo91/f+DjoN
+noj+t5YN9x8GREkF0wrdIi7hevkwrL2/SJQbq1bL1BLB+mMSXYR611lgT8YfYjyZ
+7tmpNVC3O5Pj7l20snm1lVUSqS0PsFBvh6HQtBRwQDGppaIIhH1Nt9yIatmSiGZt
+2YrMVNBzbQrJzSX+vWcAulkaPIt4t+XxmpO5IDNZ+4uMZ7XyJq1lAhIeyXx+Falf
+v7S+ZpJWFVNz0/N5z6lBbADD855i+gFY6B5209xGyhd6FwaPOjISgQKkgBwF1AiW
+MDuTuP9lkh/U5gGBZIFTnbdEMgOAL4P+Hsw9Nozav+3QIpiU3Pv9F29a1erCkq09
+rpQyNglY7Jqme/RipzbYia8CAwEAAQ==
+-----END PUBLIC KEY-----
+`,
+	},
+}
+
+// CatalogRelease describes an approved artifact without exposing fetch inputs.
+type CatalogRelease struct {
+	ID              string `json:"releaseId"`
+	Name            string `json:"name"`
+	LicenceRevision string `json:"licenceRevision"`
+	LicenceURL      string `json:"licenceUrl"`
+}
+
+func ApprovedCatalogRelease(id string) (CatalogRelease, bool) {
+	pin, ok := catalogReleases[id]
+	return CatalogRelease{id, pin.Name, pin.LicenceRevision, pin.LicenceURL}, ok
+}
+
+func ApprovedCatalogReleases() []CatalogRelease {
+	out := make([]CatalogRelease, 0, len(catalogReleases))
+	for id := range catalogReleases {
+		release, _ := ApprovedCatalogRelease(id)
+		out = append(out, release)
+	}
+	slices.SortFunc(out, func(a, b CatalogRelease) int { return strings.Compare(a.ID, b.ID) })
+	return out
+}
 
 var ErrCatalogUnverified = errors.New("the ISO has no approved catalog provenance")
 
@@ -95,6 +151,70 @@ func (r *Repo) ListCatalog(ctx context.Context, service string) ([]Row, error) {
 		return nil, ErrState
 	}
 	return r.List(ctx, pgdoc.M{"serviceId": service, "projectId": ""})
+}
+
+// FindCatalogImport identifies a single admitted operation, including one
+// still staging or with an uncertain PVE outcome. Its caller serializes inserts.
+func (r *Repo) FindCatalogImport(ctx context.Context, service, release string) (Row, error) {
+	if service == "" || release == "" {
+		return Row{}, ErrState
+	}
+	rows, err := r.List(ctx, pgdoc.M{"serviceId": service, "projectId": "", "source": CatalogSource, "catalogReleaseId": release})
+	if err != nil {
+		return Row{}, err
+	}
+	switch len(rows) {
+	case 0:
+		return Row{}, ErrNotFound
+	case 1:
+		return rows[0], nil
+	default:
+		return Row{}, ErrState
+	}
+}
+
+// CatalogRemovalEligible is a journal-only indication. Removal must also
+// recheck the original site, storage backing, live inventory and VM references.
+func (r Row) CatalogRemovalEligible() bool {
+	if r.ProjectID != "" || r.Source != CatalogSource || r.CatalogReleaseID == "" || r.AcceptedBy == "" || r.AcceptedAt.IsZero() ||
+		r.HasClaims() || r.StagingBytes != 0 {
+		return false
+	}
+	if len(r.Attempts) == 0 {
+		return r.State == Failed && r.Size == 0 && r.Volume == "" && r.StageVolume != "" && r.StageInode != ""
+	}
+	if len(r.Attempts) != 1 || r.ClusterKey == "" || !validISODigest(r.SHA256) ||
+		r.CatalogProvenance == nil || r.CatalogProvenance.ReleaseID != r.CatalogReleaseID {
+		return false
+	}
+	a := r.Attempts[0]
+	if !a.Settled || a.Node == "" || a.Storage == "" || a.Backing == "" || a.StartedAt.IsZero() ||
+		a.Size <= 0 || a.Name != "pc-"+r.ID+"-1.iso" {
+		return false
+	}
+	if r.State == Failed {
+		return r.Size == 0 && r.Volume == "" && a.CTime == 0
+	}
+	return (r.State == Ready || r.State == Deleting) && a.Size == r.Size && a.CTime > 0 &&
+		(r.Volume == a.Storage+":iso/"+a.Name || r.State == Deleting && r.Volume == "")
+}
+
+// DeleteFailedCatalog removes only a settled journal. The caller must hold
+// the operation lock and, for a copy attempt, prove absence on its original backing.
+func (r *Repo) DeleteFailedCatalog(ctx context.Context, service, id string) error {
+	return r.col.DB().WithTx(ctx, func(ctx context.Context) error {
+		_, err := r.Edit(ctx, service, "", id, func(row *Row) error {
+			if row.State != Failed || !row.CatalogRemovalEligible() {
+				return ErrState
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		_, err = r.col.DeleteByID(ctx, id)
+		return err
+	})
 }
 
 func (r Row) HasClaims() bool { return len(r.UsedBy) != 0 || len(r.PendingAttach) != 0 }

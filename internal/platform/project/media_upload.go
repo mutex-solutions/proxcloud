@@ -350,7 +350,7 @@ func (h *Handler) completeMediaUpload(w http.ResponseWriter, r *http.Request) {
 		// Once the POST is journaled, this path cannot be retried even if the
 		// caller loses its response. A pre-journal conflict leaves a resumable
 		// session; pushMedia rereads qualification and the provider under lock.
-		result, err = h.pushMedia(ctx, ps, es, row, staged)
+		result, err = h.pushMedia(ctx, ps, es, row, staged, h.mediaNode)
 		if err != nil {
 			return err
 		}

@@ -77,13 +77,22 @@ type Source struct {
 // That holds only for this process's own fetch. A URL handed to another host, once checked, can answer that host
 // differently, so never pass one on: stream the bytes instead.
 func Open(ctx context.Context, raw string, also func(netip.Addr) bool) (*Source, error) {
-	return open(ctx, raw, func(ip netip.Addr) bool { return Blocked(ip) || (also != nil && also(ip)) })
+	return open(ctx, raw, func(ip netip.Addr) bool { return Blocked(ip) || (also != nil && also(ip)) }, false)
 }
 
-func open(ctx context.Context, raw string, blocked func(netip.Addr) bool) (*Source, error) {
+// OpenPinnedHTTPS uses the same address checks as Open, but only contacts the
+// exact HTTPS endpoint. A mirror that redirects is not a pinned source.
+func OpenPinnedHTTPS(ctx context.Context, raw string, also func(netip.Addr) bool) (*Source, error) {
+	return open(ctx, raw, func(ip netip.Addr) bool { return Blocked(ip) || (also != nil && also(ip)) }, true)
+}
+
+func open(ctx context.Context, raw string, blocked func(netip.Addr) bool, pinned bool) (*Source, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return nil, &Refusal{Msg: "The URL is not valid"}
+	}
+	if pinned && u.Scheme != "https" {
+		return nil, &Refusal{Msg: "The pinned source must use HTTPS"}
 	}
 	if err := checkHost(ctx, u, blocked); err != nil {
 		return nil, err
@@ -101,6 +110,9 @@ func open(ctx context.Context, raw string, blocked func(netip.Addr) bool) (*Sour
 		Transport: &http.Transport{DialContext: dialer.DialContext, TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: headerTimeout,
 			DisableKeepAlives: true, DisableCompression: true},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if pinned {
+				return http.ErrUseLastResponse
+			}
 			if len(via) >= maxRedirects {
 				return &Refusal{Msg: "The URL redirects too many times"}
 			}

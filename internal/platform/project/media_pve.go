@@ -190,21 +190,28 @@ func (h *Handler) mediaQuota(ctx context.Context, projectID, serviceID string) (
 
 func (h *Handler) reserveMedia(ctx context.Context, p *Project, es *externalservice.ExternalService, row *media.Row, dir string, size int64) error {
 	db := h.cloud.DB()
-	if h.pveReservations == nil {
-		return mediaUnavailable()
-	}
-	for _, c := range []*pgdoc.Store{h.pveReservations.col, kamajiScaled(db)} {
-		if err := c.Ensure(ctx); err != nil {
+	if p != nil {
+		if h.pveReservations == nil {
+			return mediaUnavailable()
+		}
+		if p.ID == "" || row.ProjectID != p.ID || row.Source == media.CatalogSource {
+			return media.ErrState
+		}
+		for _, c := range []*pgdoc.Store{h.pveReservations.col, kamajiScaled(db)} {
+			if err := c.Ensure(ctx); err != nil {
+				return err
+			}
+		}
+		if err := h.cloud.Ensure(ctx); err != nil {
 			return err
 		}
-	}
-	if err := h.cloud.Ensure(ctx); err != nil {
-		return err
-	}
-	if h.csiGW != nil && h.csiGW.Reg != nil {
-		if _, err := h.csiGW.Reg.ProjectBytes(ctx, p.ID, es.ID); err != nil {
-			return err
+		if h.csiGW != nil && h.csiGW.Reg != nil {
+			if _, err := h.csiGW.Reg.ProjectBytes(ctx, p.ID, es.ID); err != nil {
+				return err
+			}
 		}
+	} else if row.ProjectID != "" || row.Source != media.CatalogSource || row.CatalogReleaseID == "" {
+		return media.ErrState
 	}
 	return db.WithTx(ctx, func(ctx context.Context) error {
 		// All project/provider ISO reservations conservatively share one disk
@@ -212,37 +219,44 @@ func (h *Handler) reserveMedia(ctx context.Context, p *Project, es *externalserv
 		if err := db.LockXact(ctx, "pve-customer-media-staging"); err != nil {
 			return err
 		}
-		if err := db.LockXact(ctx, pveQuotaLock(es.ID, p.ID)); err != nil {
-			return err
-		}
-		// Serialize admission with the project status write. Teardown must either
-		// see this row, or have already closed admission before its scan.
-		live, err := h.svc.repo.findForUpdate(ctx, p.ID)
-		if err != nil {
-			return err
-		}
-		if live == nil || !live.HasService(es.ID) || refuseNewUsage(live) != nil {
-			return mediaConflict("The project cannot create new media on this provider")
-		}
-		if herr := h.enforcePVEQuota(ctx, live, es, pveQuotaDemand{DiskGb: gibUp(size)}); herr != nil {
-			return herr
-		}
 		settings := es.PVEMediaSettings()
-		if row.Source == media.UploadSource {
-			n, err := h.mediaRepo.OpenUploadCount(ctx, p.ID)
+		if p != nil {
+			if err := db.LockXact(ctx, pveQuotaLock(es.ID, p.ID)); err != nil {
+				return err
+			}
+			// Serialize admission with the project status write. Teardown must either
+			// see this row, or have already closed admission before its scan.
+			live, err := h.svc.repo.findForUpdate(ctx, p.ID)
 			if err != nil {
 				return err
 			}
-			if n != 0 {
-				return mediaConflict("This project already has a staged browser ISO; resume or remove it first")
+			if live == nil || !live.HasService(es.ID) || refuseNewUsage(live) != nil {
+				return mediaConflict("The project cannot create new media on this provider")
 			}
-		}
-		count, err := h.mediaRepo.ProjectCount(ctx, p.ID)
-		if err != nil {
+			if herr := h.enforcePVEQuota(ctx, live, es, pveQuotaDemand{DiskGb: gibUp(size)}); herr != nil {
+				return herr
+			}
+			if row.Source == media.UploadSource {
+				n, err := h.mediaRepo.OpenUploadCount(ctx, p.ID)
+				if err != nil {
+					return err
+				}
+				if n != 0 {
+					return mediaConflict("This project already has a staged browser ISO; resume or remove it first")
+				}
+			}
+			count, err := h.mediaRepo.ProjectCount(ctx, p.ID)
+			if err != nil {
+				return err
+			}
+			if count >= int64(settings.MaxPerProject) {
+				return mediaConflict("This project has reached its limit of customer ISO files")
+			}
+		} else if existing, err := h.mediaRepo.FindCatalogImport(ctx, es.ID, row.CatalogReleaseID); err == nil {
+			*row = existing
+			return errCatalogAdmitted
+		} else if !errors.Is(err, media.ErrNotFound) {
 			return err
-		}
-		if count >= int64(settings.MaxPerProject) {
-			return mediaConflict("This project has reached its limit of customer ISO files")
 		}
 		staged, err := h.mediaRepo.List(ctx, pgdoc.M{"stagingBytes": pgdoc.M{"$gt": 0}})
 		if err != nil {
@@ -340,22 +354,12 @@ func (h *Handler) createMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	row := media.Row{ID: pgdoc.NewID(), ServiceID: es.ID, ProjectID: proj.ID, State: media.Fetching, Source: media.URLSource, Name: in.Name,
 		AcceptedBy: u.Sub, AcceptedAt: time.Now().UTC()}
-	stage := media.URLStage{Dir: h.mediaDir, Filename: "pc-iso-" + row.ID, URL: in.URL, SHA256: in.SHA256, MaxBytes: int64(m.MaxGiB) << 30,
-		Compression: in.Compression, PackedSHA256: in.PackedSHA256,
-		Timeout: time.Duration(m.URLMaxHours) * time.Hour, Stall: time.Minute, Blocked: importAlso(es.PVENetworkConfig().BlockedCIDRs)}
-	stage.Reserve = func(ctx context.Context, volume, inode string, size int64) (func(context.Context) error, error) {
-		row.StageVolume, row.StageInode = volume, inode
-		if err := h.reserveMedia(ctx, proj, es, &row, stage.Dir, size); err != nil {
-			return nil, err
-		}
-		return func(ctx context.Context) error { return h.releaseURLStage(ctx, row) }, nil
-	}
+	stage := h.mediaURLStage(proj, es, &row)
+	stage.URL, stage.SHA256, stage.Compression, stage.PackedSHA256 = in.URL, in.SHA256, in.Compression, in.PackedSHA256
 	var result media.Row
 	err = h.stageAndPushURL(ctx, row.ID, stage.Stage, func(ctx context.Context, staged media.Staged) error {
-		if !h.mediaProviderCurrent(ctx, es) {
-			return mediaUnavailable()
-		}
-		result, err = h.pushMedia(ctx, ps, es, row, staged)
+		var err error
+		result, err = h.pushMedia(ctx, ps, es, row, staged, h.mediaNode)
 		return err
 	})
 	if err != nil {
@@ -382,7 +386,7 @@ func (h *Handler) stageAndPushURL(ctx context.Context, id string,
 		}()
 	}
 	if err != nil {
-		return mediaSourceError(err)
+		return err
 	}
 	// The recovery pass or a full lock pool can hold the row for a moment: do not throw a finished download away for that.
 	for try := 1; ; try++ {
@@ -397,6 +401,22 @@ func (h *Handler) stageAndPushURL(ctx context.Context, id string,
 		case <-time.After(mediaLockWait):
 		}
 	}
+}
+
+// All URL imports reserve the same bounded staging budget. A nil project is
+// reserved for the pinned catalog importer; customer paths always pass a project.
+func (h *Handler) mediaURLStage(proj *Project, es *externalservice.ExternalService, row *media.Row) media.URLStage {
+	m := es.PVEMediaSettings()
+	return media.URLStage{Dir: h.mediaDir, Filename: "pc-iso-" + row.ID, MaxBytes: int64(m.MaxGiB) << 30,
+		Timeout: time.Duration(m.URLMaxHours) * time.Hour, Stall: time.Minute, Blocked: importAlso(es.PVENetworkConfig().BlockedCIDRs),
+		Reserve: func(ctx context.Context, volume, inode string, size int64) (func(context.Context) error, error) {
+			row.StageVolume, row.StageInode = volume, inode
+			if err := h.reserveMedia(ctx, proj, es, row, h.mediaDir, size); err != nil {
+				return nil, err
+			}
+			reservation := *row
+			return func(ctx context.Context) error { return h.releaseURLStage(ctx, reservation) }, nil
+		}}
 }
 
 func writeMediaResult(w http.ResponseWriter, row media.Row) {
@@ -423,7 +443,7 @@ func mediaSourceError(err error) error {
 		return httpx.BadRequest(safe.Msg)
 	}
 	for _, validation := range []error{media.ErrCompressed, media.ErrDisk, media.ErrNotISO, media.ErrSize, media.ErrStalled, media.ErrDigest, media.ErrBadDigest,
-		media.ErrURLCompression, media.ErrBadPackedDigest, media.ErrPackedDigest, media.ErrPackedStream, context.DeadlineExceeded} {
+		media.ErrURLCompression, media.ErrBadPackedDigest, media.ErrPackedDigest, media.ErrPackedStream, media.ErrCatalogSignature, context.DeadlineExceeded} {
 		if errors.Is(err, validation) {
 			return httpx.BadRequest(validation.Error())
 		}
@@ -480,7 +500,9 @@ func (h *Handler) mediaNode(ctx context.Context, c *pve.Client, store string) (s
 	return "", mediaConflict("No Proxmox node is qualified for this customer ISO store")
 }
 
-func (h *Handler) pushMedia(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, row media.Row, staged media.Staged) (media.Row, error) {
+func (h *Handler) pushMedia(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, row media.Row, staged media.Staged,
+	qualifiedNode func(context.Context, *pve.Client, string) (string, error),
+) (media.Row, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pve.ImportTimeout)
 	defer cancel()
 	if h.mediaUploadLife != nil {
@@ -505,12 +527,19 @@ func (h *Handler) pushMedia(ctx context.Context, ps *pve.Service, es *externalse
 	if !h.mediaProviderCurrent(ctx, es) {
 		return row, mediaUnavailable()
 	}
-	project, err := h.svc.GetProjectByID(ctx, row.ProjectID)
-	if err != nil || !project.HasService(es.ID) || refuseNewUsage(project) != nil {
-		return row, mediaConflict("The project cannot create new media on this provider")
+	if row.ProjectID != "" {
+		project, err := h.svc.GetProjectByID(ctx, row.ProjectID)
+		if err != nil || !project.HasService(es.ID) || refuseNewUsage(project) != nil {
+			return row, mediaConflict("The project cannot create new media on this provider")
+		}
+	} else {
+		row.Size, row.SHA256 = staged.Size, staged.SHA256
+		if row.CatalogProvenance == nil || row.CatalogReleaseID != row.CatalogProvenance.ReleaseID || !row.CatalogVerified() {
+			return row, media.ErrCatalogUnverified
+		}
 	}
 	store := es.PVEMediaSettings().Storage
-	node, err := h.mediaNode(ctx, ps.C, store)
+	node, err := qualifiedNode(ctx, ps.C, store)
 	if err != nil {
 		return row, err
 	}
@@ -532,13 +561,17 @@ func (h *Handler) pushMedia(ctx context.Context, ps *pve.Service, es *externalse
 	if err != nil {
 		return row, mediaUnavailable()
 	}
+	name := "pc-" + row.ID + "-1.iso"
+	if file, err := ps.C.MediaFile(ctx, node, store, name); err != nil || file != nil {
+		return row, mediaConflict("The intended ISO storage name could not be verified as unused")
+	}
 	row, err = h.mediaRepo.Edit(ctx, es.ID, row.ProjectID, row.ID, func(r *media.Row) error {
-		if r.State != media.Fetching || len(r.Attempts) != 0 {
+		if r.CatalogReleaseID != row.CatalogReleaseID || r.State != media.Fetching || len(r.Attempts) != 0 {
 			return media.ErrState
 		}
 		r.State, r.Size, r.Offset, r.SHA256 = media.Checking, staged.Size, staged.Size, staged.SHA256
-		r.ClusterKey = cluster
-		r.Attempts = []media.Attempt{{Name: "pc-" + r.ID + "-1.iso", Node: node, Storage: store, Backing: backing, TaskNodes: taskNodes, Size: staged.Size, StartedAt: time.Now().UTC()}}
+		r.ClusterKey, r.CatalogProvenance = cluster, row.CatalogProvenance
+		r.Attempts = []media.Attempt{{Name: name, Node: node, Storage: store, Backing: backing, TaskNodes: taskNodes, Size: staged.Size, StartedAt: time.Now().UTC()}}
 		return nil
 	})
 	if err != nil {
@@ -549,7 +582,7 @@ func (h *Handler) pushMedia(ctx context.Context, ps *pve.Service, es *externalse
 	if err != nil {
 		// No reply is not proof the copy never began. No second POST or
 		// delete is safe; checking keeps its disk quota and provider fence.
-		slog.Warn("customer ISO copy outcome unknown", "mediaId", row.ID, "err", err)
+		slog.Warn("ISO copy outcome unknown", "mediaId", row.ID)
 		return row, nil
 	}
 	row, err = h.mediaRepo.Edit(ctx, es.ID, row.ProjectID, row.ID, func(r *media.Row) error {
@@ -565,6 +598,17 @@ func (h *Handler) pushMedia(ctx context.Context, ps *pve.Service, es *externalse
 		return row, nil // the recovery pass will read the task again
 	}
 	return result, nil
+}
+
+func mediaOnOriginalBacking(ctx context.Context, c *pve.Client, row media.Row, a media.Attempt) (*pve.StorageContent, error) {
+	if row.ClusterKey == "" || row.ClusterKey != c.MediaClusterKey(ctx, a.Node) {
+		return nil, media.ErrState
+	}
+	backing, err := c.MediaBacking(ctx, a.Node, a.Storage)
+	if err != nil || backing != a.Backing {
+		return nil, media.ErrState
+	}
+	return c.MediaFile(ctx, a.Node, a.Storage, a.Name)
 }
 
 func (h *Handler) settleMedia(ctx context.Context, c *pve.Client, row media.Row, resolution *MediaResolution) (media.Row, error) {
@@ -718,14 +762,10 @@ func (h *Handler) removeMediaLocked(ctx context.Context, es *externalservice.Ext
 			return media.ErrState
 		}
 		a := row.Attempts[0]
-		if row.ClusterKey == "" || row.ClusterKey != ps.C.MediaClusterKey(ctx, a.Node) {
+		if a.Name != "pc-"+row.ID+"-1.iso" || row.Volume != a.Storage+":iso/"+a.Name {
 			return media.ErrState
 		}
-		backing, err := ps.C.MediaBacking(ctx, a.Node, a.Storage)
-		if err != nil || backing != a.Backing || a.Name != "pc-"+row.ID+"-1.iso" || row.Volume != a.Storage+":iso/"+a.Name {
-			return media.ErrState
-		}
-		file, err := ps.C.MediaFile(ctx, a.Node, a.Storage, a.Name)
+		file, err := mediaOnOriginalBacking(ctx, ps.C, row, a)
 		if err != nil || file != nil && (file.Size != a.Size || int64(file.CTime) != a.CTime || file.SHA256 != "" && !strings.EqualFold(file.SHA256, row.SHA256)) {
 			return media.ErrState
 		}

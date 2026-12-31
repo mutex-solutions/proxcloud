@@ -16731,6 +16731,63 @@
     "responses": {"200": {"$ref": "#/components/responses/Success"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
+  "/api/v1/admin/service/{id}/media-catalog": {
+   "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+   "get": {
+    "summary": "List site ISO catalog operations (admin:service:read)",
+    "description": "Includes hidden rows with operation state, claim presence and receipt-based removal eligibility, without storage, task or project claim identifiers.",
+    "responses": {"200": {"$ref": "#/components/responses/Success"}, "default": {"$ref": "#/components/responses/Error"}}
+   },
+   "post": {
+    "summary": "Import an approved ISO release (signed-in operator, admin:service:manage)",
+    "description": "The site verifies the pinned official artifact before upload. Repeating a release on the same provider returns its existing row and never replays an upload. A ready catalog row remains private until separately acknowledged.",
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "required": ["releaseId"], "additionalProperties": false,
+     "properties": {"releaseId": {"type": "string", "minLength": 1}}
+    }}}},
+    "responses": {
+     "200": {"description": "Existing catalog operation."}, "201": {"description": "New ready catalog ISO."},
+     "202": {"description": "New catalog operation being checked."}, "422": {"description": "Copy settled without an ISO."},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/admin/service/{id}/media-catalog/releases": {
+   "get": {
+    "summary": "List approved catalog releases and licences (admin:service:read)",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "responses": {"200": {"description": "Reviewed releases.", "content": {"application/json": {"schema": {
+     "type": "object", "required": ["data"], "properties": {"data": {"type": "array", "items": {
+      "type": "object", "required": ["releaseId", "name", "licenceRevision", "licenceUrl"],
+      "properties": {"releaseId": {"type": "string"}, "name": {"type": "string"}, "licenceRevision": {"type": "string"}, "licenceUrl": {"type": "string", "format": "uri"}}
+     }}}
+    }}}}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/admin/service/{id}/media-catalog/{mediaId}": {
+   "delete": {
+    "summary": "Clear a failed catalog import (signed-in operator, admin:service:manage)",
+    "description": "Removes only the row after staging is released and no copy was attempted or the settled copy is still absent on the original backing. Does not remove a file. The release can then be imported again.",
+    "parameters": [
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "mediaId", "in": "path", "required": true, "schema": {"type": "string"}}
+    ],
+    "responses": {"204": {"description": "Failed import cleared."}, "409": {"description": "The operation is still active or its absence could not be verified."}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/admin/service/{id}/media-catalog/{mediaId}/licence": {
+   "put": {
+    "summary": "Acknowledge the licence for a ready catalog ISO (signed-in operator, admin:service:manage)",
+    "parameters": [
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "mediaId", "in": "path", "required": true, "schema": {"type": "string"}}
+    ],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "required": ["acceptedLicence"], "additionalProperties": false, "properties": {"acceptedLicence": {"const": true}}
+    }}}},
+    "responses": {"200": {"$ref": "#/components/responses/Success"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
   "/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/bump-chart": {
    "post": {
     "summary": "Apply the provider's current chart to one cluster (admin:service:manage)",

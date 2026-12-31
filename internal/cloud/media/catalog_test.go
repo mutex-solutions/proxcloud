@@ -12,12 +12,12 @@ func TestMediaCatalogRequiresExactApprovedArtifactAndAcknowledgement(t *testing.
 	const source = "https://example.invalid/test.iso.bz2"
 	const terms = "test-license-v1"
 	packed, raw := strings.Repeat("a", 64), strings.Repeat("b", 64)
-	approved := map[string]catalogRelease{release: {"Test ISO", source, packed, raw, terms, true}}
+	approved := map[string]catalogRelease{release: {Name: "Test ISO", SourceURL: source, PackedSHA256: packed, RawSHA256: raw, LicenceRevision: terms, SignatureRequired: true}}
 	r := Row{ID: "row", ServiceID: "a", State: Ready, Size: 65536, Name: "Test ISO", SHA256: raw, Source: CatalogSource,
 		AcceptedBy: "old actor", AcceptedAt: time.Now(),
 		CatalogProvenance: &CatalogProvenance{ReleaseID: release, SourceURL: source, PackedSHA256: packed, LicenceRevision: terms, SignatureVerified: true}}
 	if r.CustomerReady() || r.customerReady(approved) || !r.verifiedCatalogRelease(approved) {
-		t.Fatal("unacknowledged catalog row or empty production matrix admitted")
+		t.Fatal("unacknowledged catalog row or unknown release admitted")
 	}
 	if err := r.acknowledgeCatalogue(nil, "operator", time.Now()); !errors.Is(err, ErrCatalogUnverified) || r.CatalogLicence != nil {
 		t.Fatalf("unapproved release acknowledgement: %v", err)

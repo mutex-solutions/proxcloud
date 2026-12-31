@@ -294,7 +294,9 @@
 /api/v1/admin/service/{id}/k8s-clusters/{clusterId}/worker-firewall DELETE GET POST
 /api/v1/admin/service/{id}/media-attempts GET
 /api/v1/admin/service/{id}/media-attempts/{mediaId}/resolve POST
-/api/v1/admin/service/{id}/media-catalog GET
+/api/v1/admin/service/{id}/media-catalog GET POST
+/api/v1/admin/service/{id}/media-catalog/releases GET
+/api/v1/admin/service/{id}/media-catalog/{mediaId} DELETE
 /api/v1/admin/service/{id}/media-catalog/{mediaId}/licence PUT
 /api/v1/admin/service/{id}/metrics-config PUT=set_metrics_config
 /api/v1/admin/service/{id}/metrics-test POST=test_metrics_config

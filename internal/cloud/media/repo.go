@@ -62,7 +62,8 @@ type Row struct {
 	StageDigest       string             `json:"stageDigest,omitempty"`
 	UploadStore       string             `json:"uploadStore,omitempty"`
 	UploadRevision    string             `json:"uploadRevision,omitempty"`
-	UploadUntil       int64              `json:"uploadUntil,omitempty"` // Unix seconds, advanced only by committed appends
+	UploadUntil       int64              `json:"uploadUntil,omitempty"`      // Unix seconds, advanced only by committed appends
+	CatalogReleaseID  string             `json:"catalogReleaseId,omitempty"` // identifies admission, not verified provenance
 	CatalogProvenance *CatalogProvenance `json:"catalogProvenance,omitempty"`
 	CatalogLicence    *CatalogLicence    `json:"catalogLicence,omitempty"`
 }

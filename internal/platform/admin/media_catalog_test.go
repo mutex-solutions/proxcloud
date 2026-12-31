@@ -22,7 +22,10 @@ func TestMediaCatalogRoutesDoNotReachStoreWithoutOperator(t *testing.T) {
 		{"GET", "/service/site/media-attempts"},
 		{"POST", "/service/site/media-attempts/row/resolve"},
 		{"GET", "/service/site/media-catalog"},
+		{"GET", "/service/site/media-catalog/releases"},
+		{"POST", "/service/site/media-catalog"},
 		{"PUT", "/service/site/media-catalog/row/licence"},
+		{"DELETE", "/service/site/media-catalog/row"},
 	} {
 		for _, rc := range []*httpx.RequestContext{nil, {Sub: "tenant", Issuer: "tenant-issuer"},
 			{Sub: "tenant", Issuer: "operator-issuer", Azp: "operator-client", ProjectToken: &httpx.ProjectToken{ProjectID: "tenant"}}} {
@@ -36,16 +39,6 @@ func TestMediaCatalogRoutesDoNotReachStoreWithoutOperator(t *testing.T) {
 				t.Fatalf("%s %s: unauthorized status %d", test.method, test.path, w.Code)
 			}
 		}
-	}
-}
-
-func TestMediaCatalogNoRemovalWithoutTrustedImportReceipt(t *testing.T) {
-	r := chi.NewRouter()
-	(&Handler{}).routeMediaCatalog(r)
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/service/site/media-catalog/row", nil))
-	if w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("unexpected catalog deletion route: %d", w.Code)
 	}
 }
 
@@ -68,7 +61,7 @@ func TestMediaCatalogOperatorViewAndRefusalsDoNotExposeClaims(t *testing.T) {
 		CatalogProvenance: &p, CatalogLicence: &media.CatalogLicence{By: "operator-sub", At: time.Now(), Provenance: p, ISOSHA256: "sum"}}
 	view := viewCatalogMedia(row, true)
 	b, err := json.Marshal(view)
-	if err != nil || !view.InUse || view.Visible || view.Approved || view.AcknowledgedBy != "operator-sub" || strings.Contains(string(b), "private-") {
+	if err != nil || !view.InUse || view.Visible || view.Approved || view.RemovalEligible || view.AcknowledgedBy != "operator-sub" || strings.Contains(string(b), "private-") {
 		t.Fatalf("unexpected operator view: %s (%v)", b, err)
 	}
 	for _, test := range []struct {
@@ -79,5 +72,17 @@ func TestMediaCatalogOperatorViewAndRefusalsDoNotExposeClaims(t *testing.T) {
 		if !writeCatalogError(w, test.err) || w.Code != test.code || strings.Contains(w.Body.String(), "private-") {
 			t.Fatalf("err=%v result=%d %s", test.err, w.Code, w.Body.String())
 		}
+	}
+}
+
+func TestMediaCatalogImportAcceptsOnlyReleaseID(t *testing.T) {
+	for _, body := range []string{`{}`, `{"releaseId":""}`, `{"releaseId":"test","sourceUrl":"https://example.invalid"}`,
+		`{"releaseId":"test","sha256":"forged"}`, `{"releaseId":"test","signatureVerified":true}`, `{"releaseId":"test"} {}`} {
+		if _, err := readCatalogRelease(httptest.NewRecorder(), httptest.NewRequest("POST", "/", strings.NewReader(body))); err == nil {
+			t.Fatalf("unsupported import body: %s", body)
+		}
+	}
+	if id, err := readCatalogRelease(httptest.NewRecorder(), httptest.NewRequest("POST", "/", strings.NewReader(`{"releaseId":"test"}`))); err != nil || id != "test" {
+		t.Fatalf("valid release request: %q %v", id, err)
 	}
 }

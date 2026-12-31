@@ -198,7 +198,7 @@ func TestMediaRecovery(t *testing.T) {
 			}
 			h.mediaUploadLife = life
 			defer func() { h.mediaUploadLife = nil }()
-			if _, err := h.pushMedia(ctx, ps, es, orphan, staged); err == nil || life.Err() != nil {
+			if _, err := h.pushMedia(ctx, ps, es, orphan, staged, h.mediaNode); err == nil || life.Err() != nil {
 				t.Fatalf("provider lock did not fail promptly: %v, %v", err, life.Err())
 			}
 			return nil

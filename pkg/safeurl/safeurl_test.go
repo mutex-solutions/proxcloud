@@ -114,7 +114,7 @@ func TestOpenRedirects(t *testing.T) {
 	defer srv.Close()
 	innerURL = strings.Replace(srv.URL, "127.0.0.1", "127.0.0.2", 1) + "/img"
 
-	got, err := open(ctx, srv.URL+"/to-img", blocked)
+	got, err := open(ctx, srv.URL+"/to-img", blocked, false)
 	if err != nil || got.Size != 7 {
 		t.Fatalf("the size: %+v %v", got, err)
 	}
@@ -123,17 +123,17 @@ func TestOpenRedirects(t *testing.T) {
 	if string(body) != "qcowfmt" {
 		t.Fatalf("the body stays readable after open: %q", body)
 	}
-	if got, err = open(ctx, srv.URL+"/chunked", blocked); err != nil || got.Size != -1 {
+	if got, err = open(ctx, srv.URL+"/chunked", blocked, false); err != nil || got.Size != -1 {
 		t.Fatalf("an unstated size: %+v %v", got, err)
 	}
 	got.Body.Close()
-	_, err = open(ctx, srv.URL+"/to-inner", blocked)
+	_, err = open(ctx, srv.URL+"/to-inner", blocked, false)
 	wantRefused(t, err, "internal")
-	_, err = open(ctx, innerURL, blocked)
+	_, err = open(ctx, innerURL, blocked, false)
 	wantRefused(t, err, "internal")
-	_, err = open(ctx, srv.URL+"/gone", blocked)
+	_, err = open(ctx, srv.URL+"/gone", blocked, false)
 	wantRefused(t, err, "status 404")
-	_, err = open(ctx, srv.URL+"/loop", blocked)
+	_, err = open(ctx, srv.URL+"/loop", blocked, false)
 	wantRefused(t, err, "too many")
 }
 
@@ -143,7 +143,7 @@ func TestOpenChecksTheDialledAddress(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer srv.Close()
 	calls := 0
-	_, err := open(context.Background(), srv.URL, func(netip.Addr) bool { calls++; return calls > 1 })
+	_, err := open(context.Background(), srv.URL, func(netip.Addr) bool { calls++; return calls > 1 }, false)
 	wantRefused(t, err, "internal")
 	if calls < 2 {
 		t.Fatalf("checked %d times", calls)
