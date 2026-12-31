@@ -244,7 +244,7 @@ func setupScript(tokenID string, gpu bool, importStorage string, managed []Manag
 	if importStorage != "" && !setupStorageID.MatchString(importStorage) {
 		return "", fmt.Errorf("importStorage must be a storage id: a letter, then letters, digits, dot, dash and underscore")
 	}
-	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+	q := shellQuote
 	var b strings.Builder
 	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
 	line("# ProxCloud: the Proxmox VE identity of the portal token.")
@@ -465,3 +465,5 @@ func setupScript(tokenID string, gpu bool, importStorage string, managed []Manag
 	line(")")
 	return b.String(), nil
 }
+
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

@@ -67,9 +67,10 @@ type Config struct {
 
 // Client is a thin transport over one PVE cluster's API.
 type Client struct {
-	bases []string // ".../api2/json", the configured order
-	token string   // "PVEAPIToken=user@realm!tokenid=secret"
-	http  *http.Client
+	bases   []string // ".../api2/json", the configured order
+	token   string   // "PVEAPIToken=user@realm!tokenid=secret"
+	tokenID string   // "user@realm!tokenid", for the commands an error names
+	http    *http.Client
 }
 
 // ProviderAddress is the configured primary, not the last node that answered. Two API
@@ -172,8 +173,9 @@ func New(cfg Config) (*Client, error) {
 		timeout = 30 * time.Second
 	}
 	return &Client{
-		bases: bases,
-		token: AuthHeaderFor(cfg),
+		bases:   bases,
+		token:   AuthHeaderFor(cfg),
+		tokenID: cfg.TokenID,
 		http: &http.Client{
 			Timeout: timeout,
 			Transport: &http.Transport{

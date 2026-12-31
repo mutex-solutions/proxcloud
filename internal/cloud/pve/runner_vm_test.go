@@ -62,7 +62,7 @@ func TestRunnerSourcePrivateLocalAndDetached(t *testing.T) {
 func TestRunnerVMProviderPreparationAndGuardedCleanup(t *testing.T) {
 	const name = "pc-build-1800000000-0123456789ab"
 	ca := strings.Repeat("a", 64)
-	identity := RunnerVMIdentity{Cluster: ca, Node: "pve1", Name: name, UUID: "owned", Store: "runner", VMID: 150}
+	identity := RunnerVMIdentity{Cluster: ca, Node: "pve1", Name: name, UUID: "owned", Store: "runner", VMID: 150, TemplateID: 9010}
 	var state sync.Mutex
 	cfg := VMConfig{"name": name, "smbios1": "uuid=owned", "scsihw": "virtio-scsi-single", "scsi0": "runner:vm-150-disk-0,size=8G", "digest": "config-generation"}
 	status, member, left, unknown := "stopped", true, false, false
@@ -171,6 +171,14 @@ func TestRunnerVMProviderPreparationAndGuardedCleanup(t *testing.T) {
 	foreign.UUID = "reused"
 	if _, err := c.DeleteRunnerVM(ctx, foreign, "runner"); !errors.Is(err, ErrRunnerVMIdentity) {
 		t.Fatalf("reused ID was not refused: %v", err)
+	}
+	state.Lock()
+	cfg["scsi0"] = "runner:base-9010-disk-0/vm-150-disk-0,size=20G"
+	state.Unlock()
+	foreign = identity
+	foreign.TemplateID++
+	if _, err := c.DeleteRunnerVM(ctx, foreign, "runner"); !errors.Is(err, ErrRunnerVMIdentity) {
+		t.Fatalf("wrong linked parent was not refused: %v", err)
 	}
 	if _, err := c.DeleteRunnerVM(ctx, identity, "runner"); err != nil {
 		t.Fatal(err)

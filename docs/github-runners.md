@@ -81,6 +81,63 @@ the App on GitHub to stop further admissions. Replacing the local registration
 invalidates old grants and flows. A linker without current project manage
 permission cannot authorize admission.
 
+## Prepare a runner site
+
+Before qualification, an operator with `admin:service:manage` and
+`admin:cloud_resource:manage` can send `POST /api/v1/admin/runners/prepare`:
+
+```json
+{"serviceId":"compute","nodes":["pve1"],"cidr":"10.35.2.0/24","gateway":"10.35.2.1"}
+```
+
+Use the complete list of runner nodes and a free private IPv4 range (/16–/30)
+outside the provider's tenant pool, blocked, public, sandbox and management
+networks, all existing SDN subnets and the network of every interface of every
+node, storage and other VLANs included. ProxCloud reads the saved network
+configuration of the nodes, not routes added by hand. Select a usable gateway in
+that range.
+
+The provider's token needs one right that the default grants leave out: `Sys.Audit`
+on `/access` ([details](proxmox-permissions.md#sites-that-run-github-runners)). Without it Proxmox hides ACL rows, and ProxCloud
+cannot prove that it sees every network before it applies one. Grant it once, as root
+on one cluster node, to the user and token of the provider:
+
+```sh
+pveum acl modify /access --users 'proxcloud@pve' --tokens 'proxcloud@pve!platform' --roles PVEAuditor --propagate 0
+```
+
+Keep the grant while the site runs runners: admission checks the same visibility.
+
+Keep TLS verification and the SDN apply guard on. An SDN apply reloads networking
+cluster-wide. Preparation takes the Proxmox SDN lock and checks for unrelated
+pending edits, including controllers, fabrics and their nodes, prefix lists and
+route maps. Resolve those edits in Proxmox first. If preparation stops, check
+for a remaining lock and confirm the previous operation has ended before retrying.
+
+The portal creates `proxcloud-runners`, a simple zone `pcrunzon` scoped to those
+nodes without IPAM, DHCP or a dedicated VRF, and an untagged `pcrunnet` with
+one SNAT subnet. The pool
+comment and vnet alias are `proxcloud: managed runner VMs`. Repeating the same
+request resumes interrupted work without rewriting existing objects. A conflict
+returns 409; check the names, ranges and pending edits rather than changing
+ownership. Success does not approve S4, create a project runner pool or start VMs.
+
+A refused or failed preparation is also in the API log (`backend request failed`). A
+`503` names the step that failed and what Proxmox answered. Three answers need work on a node:
+
+- **Runners need another grant in Proxmox.** The answer lists each missing right and
+  the `pveum` commands for this provider's token. Run them as root on one cluster
+  node, then retry.
+- **No SDN configuration directory.** A cluster that never had an SDN object lacks
+  `/etc/pve/sdn`, and Proxmox cannot take its SDN lock without it. Run
+  `mkdir /etc/pve/sdn` once on one cluster node, then retry.
+- **The runner network is not available on a node.** Proxmox ends the apply also
+  when the network reload of a node failed. Preparation waits up to a minute for
+  `pcrunnet` on every listed node, and a retry checks it again without another
+  apply. Read the log of the network reload task on the named node and fix its
+  error. Check that the node has no other saved network edit, because the next
+  step activates it, then run `pvesh set /nodes/<node>/network` there and retry.
+
 ## Before enabling execution
 
 A release approves no image and no site: until you [approve both](#approve-the-image-and-the-site),
@@ -219,12 +276,12 @@ exact node and installed Proxmox manager, local store type, full OCI manifest
 digest, pre-publication smoke and published config digests, and dedicated
 `pcrunzon`/`pcrunnet` topology fingerprint. It needs dated, expiring evidence
 for S0, all S1 cases (a)–(l), S2, S3 and S4, each valid for at most 90 days. An old partial S1 result, fake
-test, public image tag or unverified digest is not approval. The site supplies
-the pre-existing `proxcloud-runners` pool (comment `proxcloud: managed runner VMs`)
-and dedicated SDN objects; qualification never creates or changes them. Provider
-updates, firewall/topology drift and changes to the published template digest
-require review before new work can use them. The template version is the
-12-digit PVE `pc-v-` timestamp, while the managed import retains the full
+test, public image tag or unverified digest is not approval. Qualification only
+reads the prepared pool and network. The topology digest covers the runner zone, vnet and
+subnet, not other tenants' ACLs, firewall rules or networks. Visibility, subnet
+separation, deny coverage and firewall enforcement are checked live. Review a
+changed runner network, provider or published template digest before new work.
+The template version is the 12-digit PVE `pc-v-` timestamp, while the managed import retains the full
 14-digit build timestamp and full manifest digest. Live readback is not a packet test.
 
 The stopped, detached linked clone in `proxcloud-runners` is not a job-ready
@@ -233,8 +290,8 @@ and an approved image. None are enabled by registration or by default.
 
 For a qualified site, `ReconcileRunnerVM` reserves a runner-only IPv4 lease
 for the exact slot, provider generation, cluster, VMID and SMBIOS UUID. The
-site must separately provision and qualify `pcrunnet` in `pcrunzon` (simple,
-SNAT, no DHCP). This is not a project network. Before boot and handoff the
+site must qualify the prepared `pcrunnet` in `pcrunzon` (simple, SNAT, no DHCP).
+This is not a project network. Before boot and handoff the
 reconciler checks the current image, store, VM config, firewall state and the
 lease. Only one firewall-enabled NIC and its pinned /32 are accepted. Rules
 must match the fixed ordered drops for IPv6, non-public and site addresses,

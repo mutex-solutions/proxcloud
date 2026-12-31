@@ -3114,6 +3114,22 @@ does not block go-live.
   (`PROXCLOUD_SELF_API_BASE_URL`); `""` means none, so every seed goes on an ISO
   ([Server seeds](cloud-integration.md#server-seeds)).
 
+### GitHub runner site preparation — `/api/v1/admin/runners/prepare`
+
+`POST` requires both `admin:service:manage` and `admin:cloud_resource:manage`.
+Send `serviceId` (Proxmox provider), `nodes` (1–64 distinct online node names),
+`cidr` (a dedicated private IPv4 network, /16 through /30) and `gateway` (a
+usable address within it). See [runner preparation](github-runners.md#prepare-a-runner-site).
+
+`200` returns `data` with the provider `id`, `pool`, `zone` and `vnet`. It
+confirms the objects and the runner network on every listed node, not
+qualification. `400` means a missing or unknown field, `403` insufficient
+permissions, `404` unknown provider, `409` a busy lock, unsafe apply, conflicting
+or unverifiable configuration, a missing Proxmox right (with the command that
+grants it), a missing SDN directory or a node without the runner network, and
+`503` an unavailable service or a failed step, which the message names. Retry
+the same request after correcting the cause.
+
 ### Managed-services platform — `/api/v1/admin/platform`
 
 **BOM.** `GET /api/v1/admin/platform/bom` answers the platform bill of

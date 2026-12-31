@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -13,7 +15,7 @@ import (
 
 // RunnerClusterReady requires a complete online member view and quorum when
 // clustered. A standalone online member is allowed by the reviewed S-gates.
-func (c *Client) RunnerClusterReady(ctx context.Context, node string) error {
+func (c *Client) RunnerClusterReady(ctx context.Context, nodes ...string) error {
 	var rows []struct {
 		Type    string `json:"type"`
 		Name    string `json:"name"`
@@ -40,8 +42,13 @@ func (c *Client) RunnerClusterReady(ctx context.Context, node string) error {
 			seen[r.Name] = true
 		}
 	}
-	if !seen[node] || (cluster && count != len(seen)) || (!cluster && len(seen) != 1) {
+	if len(nodes) == 0 || (cluster && count != len(seen)) || (!cluster && len(seen) != 1) {
 		return ErrRunnerVMIdentity
+	}
+	for _, node := range nodes {
+		if !seen[node] {
+			return ErrRunnerVMIdentity
+		}
 	}
 	return nil
 }
@@ -69,92 +76,174 @@ func (c *Client) RunnerManagerVersion(ctx context.Context, node string) (string,
 	return version, nil
 }
 
-// RunnerTopologyEvidence verifies the pre-existing dedicated namespace,
-// complete SDN inventory, known deny coverage and nftables configuration,
-// without creating a pool, touching networking, or running probes. The hash
-// binds the independently reviewed packet-test record to the applied objects
-// and operator-owned local routes. It does not prove packet enforcement.
-func (c *Client) RunnerTopologyEvidence(ctx context.Context, node, cidr, gateway, deny string) (string, error) {
-	acl, err := c.verifyGlobalSDNVisibility(ctx)
+const RunnerPoolComment = "proxcloud: managed runner VMs"
+
+type runnerNetwork struct {
+	Zone   SDNZone
+	VNet   SDNVnet
+	Subnet SDNSubnet
+}
+
+func validRunnerZone(z SDNZone) bool {
+	return z.Zone == RunnerZone && z.Type == "simple" && z.Nodes != "" && z.Bridge == "" && z.Peers == "" &&
+		z.ExitNodes == "" && z.VRFVxlan == 0 && z.DedicatedVRF == 0 && z.DHCP == "" && z.IPAM == ""
+}
+
+func (n *runnerNetwork) applied() bool {
+	// Proxmox builds pending=1 rows without the config file's edit digest.
+	return n.Zone.Zone == RunnerZone && n.VNet.Vnet == RunnerVNet && n.Subnet.Subnet != "" &&
+		n.Zone.State == "" && n.VNet.State == "" && n.Subnet.State == "" &&
+		n.Zone.Pending == nil && n.VNet.Pending == nil && n.Subnet.Pending == nil
+}
+
+// A new object can have its staged fields under pending rather than alongside
+// its ID. Check the values that would be applied, never resume an edit/delete.
+func runnerSDNCreation(state string, pending, row any) bool {
+	if state != "new" {
+		return state == "" && pending == nil
+	}
+	if pending == nil {
+		return true
+	}
+	b, err := json.Marshal(pending)
+	return err == nil && json.Unmarshal(b, row) == nil
+}
+
+// runnerRightsErr names the missing rights and the commands that grant them to
+// the user and its privilege-separated token. The default grants leave out
+// Sys.Audit on /access, and ProxCloud never grants a right to itself.
+func (c *Client) runnerRightsErr(missing sdnRightsMissing) error {
+	user, _, _ := strings.Cut(c.tokenID, "!")
+	var grants []string
+	for _, m := range missing {
+		role, propagate := "PVEAuditor", "1"
+		if m.Path == "/access" {
+			propagate = "0"
+		} else if strings.HasPrefix(m.Path, "/sdn/") { // a row replaces what /sdn passes down
+			role = PlatformRole
+		}
+		grants = append(grants, fmt.Sprintf("pveum acl modify %s --users %s --tokens %s --roles %s --propagate %s", m.Path, shellQuote(user), shellQuote(c.tokenID), role, propagate))
+	}
+	return conflictf("Runners need another grant in Proxmox: %s. Run as root on one cluster node, then retry: %s (delete a NoAccess row on the same path first)", missing, strings.Join(grants, " && "))
+}
+
+// readRunnerNetwork accepts missing objects and exact, newly staged creations so
+// preparation can resume. Admission requires all three applied. Always ask for
+// pending status: ordinary list calls can hide a change awaiting an SDN apply.
+func (c *Client) readRunnerNetwork(ctx context.Context, cidr, gateway string, deny []netip.Prefix) (*runnerNetwork, error) {
+	prefix, _, ok := runnerSubnet(cidr, gateway)
+	if !ok {
+		return nil, ErrRunnerVMIdentity
+	}
+	var extraRoots []string
+	if ctx.Value(sdnLockKey{}) != nil {
+		extraRoots = []string{"/sdn/controllers", "/sdn/fabrics", "/nodes", "/sdn/prefix-lists", "/sdn/route-maps"}
+	}
+	acl, err := c.verifyGlobalSDNVisibility(ctx, extraRoots...)
+	var missing sdnRightsMissing
+	if errors.As(err, &missing) {
+		return nil, c.runnerRightsErr(missing)
+	}
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if acl == nil {
-		return "", ErrRunnerVMIdentity
-	}
-	zones, err := c.ListSDNZones(ctx)
-	if err != nil || zones == nil {
-		return "", ErrRunnerVMIdentity
-	}
-	var zone SDNZone
-	for _, z := range zones {
-		if z.Zone == RunnerZone {
-			if zone.Zone != "" {
-				return "", ErrRunnerVMIdentity
-			}
-			zone = z
-		}
-	}
-	if zone.Zone == "" || zone.Type != "simple" || zone.Bridge != "" || zone.Peers != "" || zone.ExitNodes != "" || zone.VRFVxlan != 0 || zone.DHCP != "" || zone.IPAM != "" || zone.State != "" || zone.Pending != nil || zone.Nodes == "" || !slices.Contains(strings.Split(zone.Nodes, ","), node) {
-		return "", ErrRunnerVMIdentity
-	}
-	// Read all vnets, not just a targeted successful read: another vnet in the
-	// zone or another subnet using this range is not an isolated allocation.
-	vnets, err := c.ListSDNVnets(ctx)
-	if err != nil || vnets == nil || len(vnets) > 1024 {
-		return "", ErrRunnerVMIdentity
-	}
-	rangeOfRunner, err := netip.ParsePrefix(cidr)
-	if err != nil || !rangeOfRunner.Addr().Is4() || rangeOfRunner.Masked() != rangeOfRunner {
-		return "", ErrRunnerVMIdentity
-	}
-	denyPrefixes, ok := runnerParseDeny(deny)
-	if !ok {
-		return "", ErrRunnerVMIdentity
+		return nil, ErrRunnerVMIdentity
 	}
 	physical, err := c.NodesWithIface(ctx, RunnerVNet)
-	if err != nil || len(physical) > 0 {
-		return "", ErrRunnerVMIdentity
+	if err != nil {
+		return nil, fmt.Errorf("read the node networks: %w", err)
 	}
-	addresses, complete, err := c.NodeAddresses(ctx)
-	if err != nil || !complete || len(addresses) == 0 || !RunnerDeniesRanges(deny, addresses) {
-		return "", ErrRunnerVMIdentity
+	if len(physical) > 0 {
+		return nil, ErrRunnerVMIdentity
 	}
-	var vnet SDNVnet
-	var subnet SDNSubnet
-	var destinationRanges []string
+	n := &runnerNetwork{}
+	pending := url.Values{"pending": {"1"}}
+	var zones []SDNZone
+	if err := c.get(ctx, "/cluster/sdn/zones", pending, &zones); err != nil {
+		return nil, fmt.Errorf("read the SDN zones: %w", err)
+	}
+	if zones == nil {
+		return nil, ErrRunnerVMIdentity
+	}
+	for _, z := range zones {
+		if z.Zone != RunnerZone {
+			if deny == nil && (z.State != "" || z.Pending != nil) {
+				return nil, ErrRunnerVMIdentity
+			}
+			continue
+		}
+		if !runnerSDNCreation(z.State, z.Pending, &z) || !validRunnerZone(z) || n.Zone.Zone != "" {
+			return nil, ErrRunnerVMIdentity
+		}
+		n.Zone = z
+	}
+	var vnets []SDNVnet
+	if err := c.get(ctx, "/cluster/sdn/vnets", pending, &vnets); err != nil {
+		return nil, fmt.Errorf("read the SDN vnets: %w", err)
+	}
+	if vnets == nil || len(vnets) > 1024 {
+		return nil, ErrRunnerVMIdentity
+	}
 	seen := map[string]bool{}
 	for _, v := range vnets {
-		if v.Vnet == "" || seen[v.Vnet] || v.Zone == "" || v.State != "" || v.Pending != nil {
-			return "", ErrRunnerVMIdentity
+		if v.Vnet == RunnerVNet {
+			if !runnerSDNCreation(v.State, v.Pending, &v) || v.Vnet != RunnerVNet {
+				return nil, ErrRunnerVMIdentity
+			}
+		} else if v.State != "" || v.Pending != nil {
+			return nil, ErrRunnerVMIdentity
+		}
+		if v.Vnet == "" || seen[v.Vnet] || v.Zone == "" {
+			return nil, ErrRunnerVMIdentity
 		}
 		seen[v.Vnet] = true
-		subs, err := c.ListSDNSubnets(ctx, v.Vnet)
-		if err != nil || subs == nil || len(subs) > 1024 {
-			return "", ErrRunnerVMIdentity
+		var subs []SDNSubnet
+		if err := c.get(ctx, "/cluster/sdn/vnets/"+url.PathEscape(v.Vnet)+"/subnets", pending, &subs); err != nil {
+			return nil, fmt.Errorf("read the subnets of vnet %s: %w", v.Vnet, err)
+		}
+		if subs == nil || len(subs) > 1024 {
+			return nil, ErrRunnerVMIdentity
 		}
 		if v.Zone == RunnerZone || v.Vnet == RunnerVNet {
-			if v.Zone != RunnerZone || v.Vnet != RunnerVNet || len(subs) != 1 || v.VlanAware != 0 || v.Tag != 0 || v.Digest == "" {
-				return "", ErrRunnerVMIdentity
+			if n.Zone.Zone == "" || v.Zone != RunnerZone || v.Vnet != RunnerVNet || len(subs) > 1 || v.VlanAware != 0 || v.Tag != 0 {
+				return nil, ErrRunnerVMIdentity
 			}
-			vnet, subnet = v, subs[0]
-			if subnet.Subnet == "" || subnet.CIDR != cidr || subnet.Gateway != gateway || subnet.SNAT != 1 || subnet.State != "" || subnet.Pending != nil || len(subnet.DHCPRange) != 0 {
-				return "", ErrRunnerVMIdentity
+			n.VNet = v
+			if len(subs) == 1 {
+				sub := subs[0]
+				wantID := RunnerZone + "-" + strings.ReplaceAll(cidr, "/", "-")
+				if !runnerSDNCreation(sub.State, sub.Pending, &sub) || sub.Subnet != wantID || sub.CIDR != cidr || sub.Gateway != gateway || sub.SNAT != 1 || len(sub.DHCPRange) != 0 {
+					return nil, ErrRunnerVMIdentity
+				}
+				n.Subnet = sub
 			}
 			continue
 		}
 		for _, sub := range subs {
 			p, err := netip.ParsePrefix(sub.CIDR)
-			if err != nil || sub.State != "" || sub.Pending != nil || p.Masked() != p || p.Overlaps(rangeOfRunner) {
-				return "", ErrRunnerVMIdentity
+			if err != nil || sub.State != "" || sub.Pending != nil || p.Masked() != p || p.Overlaps(prefix) || deny != nil && p.Addr().Is4() && !runnerPrefixDenied(p, deny) {
+				return nil, ErrRunnerVMIdentity
 			}
-			if p.Addr().Is4() && !runnerPrefixDenied(p, denyPrefixes) {
-				return "", ErrRunnerVMIdentity
-			}
-			destinationRanges = append(destinationRanges, p.String())
 		}
 	}
-	if vnet.Vnet == "" {
+	return n, nil
+}
+
+// RunnerTopologyEvidence binds the reviewed packet tests to the dedicated
+// network. Visibility, deny coverage and firewall enforcement are live checks,
+// not fingerprints of unrelated tenant resources. This does not test packets.
+func (c *Client) RunnerTopologyEvidence(ctx context.Context, node, cidr, gateway, deny string) (string, error) {
+	denies, ok := runnerParseDeny(deny)
+	if !ok {
+		return "", ErrRunnerVMIdentity
+	}
+	n, err := c.readRunnerNetwork(ctx, cidr, gateway, denies)
+	if err != nil || !n.applied() || !slices.Contains(ParseNodeList(n.Zone.Nodes), node) {
+		return "", ErrRunnerVMIdentity
+	}
+	addresses, complete, err := c.NodeAddresses(ctx)
+	if err != nil || !complete || len(addresses) == 0 || !RunnerDeniesRanges(deny, addresses) {
 		return "", ErrRunnerVMIdentity
 	}
 	why, warn, err := c.FirewallNotEnforcing(ctx)
@@ -171,20 +260,9 @@ func (c *Client) RunnerTopologyEvidence(ctx context.Context, node, cidr, gateway
 	if err != nil || rules == nil {
 		return "", ErrRunnerVMIdentity
 	}
-	for i := range rules {
-		rules[i].Digest = ""
-	}
-	slices.SortFunc(rules, func(a, b FirewallRule) int { return a.Pos - b.Pos })
-	slices.Sort(destinationRanges)
-	blob, err := json.Marshal(struct {
-		Zone      SDNZone
-		VNet      SDNVnet
-		Subnet    SDNSubnet
-		Ranges    []string
-		Addresses []string
-		Rules     []FirewallRule
-		ACL       []ACLEntry
-	}{zone, vnet, subnet, destinationRanges, addresses, rules, acl})
+	// The PVE edit digest can cover the entire vnet configuration file.
+	n.VNet.Digest = ""
+	blob, err := json.Marshal(n)
 	if err != nil {
 		return "", err
 	}

@@ -1165,6 +1165,8 @@ flowchart LR
   api["Project manager"]:::impl --> preview["preview: flavor and quota only"]:::impl
   api --> gate["RunnerGate: fail closed when absent"]:::impl
   reviewed["Reviewed S0–S4, OCI pin, import + linked smoke"]:::impl --> gate
+  operator["Admin runner preparation"]:::impl --> prepare["SDN lock and apply guard: create missing runner pool and network"]:::impl
+  prepare --> provider
   provider["Current PVE identity, store, firewall and SDN"]:::impl --> gate
   app["Dedicated organization proof and private group"]:::impl --> gate
   gate --> pool["runnerWrite: pool, quota row and audit in one commit"]:::impl

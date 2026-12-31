@@ -23,7 +23,7 @@ type RunnerObservation struct {
 
 type RunnerVMIdentity struct {
 	Cluster, Node, Name, UUID, Store string
-	VMID                             int
+	VMID, TemplateID                 int
 }
 
 // RunnerSource checks the current private template, the single root disk and
@@ -67,7 +67,7 @@ func RunnerTemplateRoot(cfg VMConfig, storage string, id int) (int64, bool) {
 	if cfg.Str("template") != "1" || cfg.Str("lock") != "" || (cfg.Str("onboot") != "" && cfg.Str("onboot") != "0") || !runnerIsolatedConfig(cfg) {
 		return 0, false
 	}
-	return runnerRoot(cfg, storage, id, true)
+	return runnerRoot(cfg, storage, id, 0, true)
 }
 
 func RunnerLinkedStore(s StorageCapability, node string) bool {
@@ -100,7 +100,12 @@ func runnerIsolatedConfig(cfg VMConfig) bool {
 	return true
 }
 
-func runnerRoot(cfg VMConfig, store string, id int, template bool) (int64, bool) {
+func runnerDisk(name, kind string, id int) bool {
+	suffix, ok := strings.CutPrefix(name, kind+"-"+strconv.Itoa(id)+"-disk-")
+	return ok && suffix != "" && strings.Trim(suffix, "0123456789") == ""
+}
+
+func runnerRoot(cfg VMConfig, store string, id, templateID int, template bool) (int64, bool) {
 	if store == "" || bootSlot(cfg) != "scsi0" || cfg.Str("scsihw") != "virtio-scsi-single" {
 		return 0, false
 	}
@@ -118,12 +123,21 @@ func runnerRoot(cfg VMConfig, store string, id int, template bool) (int64, bool)
 			}
 			continue
 		}
-		prefix := "vm-"
-		if template {
-			prefix = "base-"
+		name, ok := strings.CutPrefix(vol, store+":")
+		if slot != "scsi0" || !ok {
+			return 0, false
 		}
-		suffix, ok := strings.CutPrefix(vol, store+":"+prefix+strconv.Itoa(id)+"-disk-")
-		if slot != "scsi0" || !ok || suffix == "" || strings.Trim(suffix, "0123456789") != "" {
+		kind := "vm"
+		if template {
+			kind = "base"
+		} else if base, child, linked := strings.Cut(name, "/"); linked {
+			// ZFS includes the parent in a linked volume ID; LVM-thin does not.
+			if templateID <= 0 || !runnerDisk(base, "base", templateID) {
+				return 0, false
+			}
+			name = child
+		}
+		if !runnerDisk(name, kind, id) {
 			return 0, false
 		}
 	}
@@ -199,7 +213,7 @@ func (c *Client) PrepareRunnerVM(ctx context.Context, want RunnerVMIdentity, poo
 		if err != nil {
 			return nil, 0, err
 		}
-		root, ok := runnerRoot(cfg, store, want.VMID, false)
+		root, ok := runnerRoot(cfg, store, want.VMID, want.TemplateID, false)
 		if want.UUID == "" || !ob.Stopped || !ok || !runnerIsolatedConfig(cfg) {
 			return nil, 0, ErrRunnerVMIdentity
 		}
@@ -278,7 +292,7 @@ func (c *Client) DeleteRunnerVM(ctx context.Context, want RunnerVMIdentity, stor
 	if err != nil || want.UUID == "" || !ob.Stopped || !runnerIsolatedConfig(cfg) {
 		return "", errors.Join(ErrRunnerVMIdentity, err)
 	}
-	if _, ok := runnerRoot(cfg, store, want.VMID, false); !ok {
+	if _, ok := runnerRoot(cfg, store, want.VMID, want.TemplateID, false); !ok {
 		return "", ErrRunnerVMIdentity
 	}
 	return c.DeleteVMConfigDisks(ctx, want.Node, want.VMID)

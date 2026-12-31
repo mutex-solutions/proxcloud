@@ -2,11 +2,14 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -71,4 +74,82 @@ func runnerSiteViews(sites map[string]time.Time) map[string]map[string]any {
 		}
 	}
 	return out
+}
+
+// Preparation is available without a controller or a qualified site. It never
+// writes admission evidence, creates a project pool or starts a runner.
+func (h *Handler) prepareRunnerSite(w http.ResponseWriter, r *http.Request) {
+	if !h.gate(w, r, "You do not have the required permission: ", externalServiceManagePerm, "admin:cloud_resource:manage") {
+		return
+	}
+	var req struct {
+		ServiceID string   `json:"serviceId"`
+		Nodes     []string `json:"nodes"`
+		CIDR      string   `json:"cidr"`
+		Gateway   string   `json:"gateway"`
+	}
+	if !decodeStrictBody(w, r, &req) {
+		return
+	}
+	if req.ServiceID == "" || len(req.Nodes) == 0 || len(req.Nodes) > 64 || req.CIDR == "" || req.Gateway == "" {
+		httpx.WriteError(w, httpx.BadRequest("Specify serviceId, nodes, cidr and gateway"))
+		return
+	}
+	unavailable := func(reason string, err error) {
+		httpx.WriteError(w, httpx.NewError(503, 503, "Runner preparation unavailable: "+reason).WithCause(err))
+	}
+	if h.platformSDNLock == nil || h.cloud == nil || h.pveFor == nil || h.esSvc == nil {
+		unavailable("this portal runs without a database or Proxmox support", nil)
+		return
+	}
+	// A client disconnect must not release the lock during a cluster reload.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 12*time.Minute)
+	defer cancel()
+	release, acquired, err := h.platformSDNLock(ctx)
+	if err != nil {
+		unavailable("the lock for network changes could not be read from the portal database. Retry", err)
+		return
+	}
+	if !acquired {
+		httpx.WriteError(w, httpx.NewError(409, 409, "Another network change is in progress").WithRetryAfter(5))
+		return
+	}
+	defer release()
+	es, ok := h.loadServiceOr(w, r.WithContext(ctx), req.ServiceID)
+	if !ok {
+		return
+	}
+	if _, err := project.RunnerSiteRanges(ctx, h.cloud, es, req.CIDR); err != nil {
+		httpx.Err(w, 409, 409, "Check Proxmox provider status, TLS, SDN guard, dedicated names and network ranges")
+		return
+	}
+	ps, err := h.pveFor(es)
+	if err != nil || ps == nil || ps.C == nil {
+		unavailable("the saved connection of this Proxmox provider cannot be used. Test the connection and save it again", err)
+		return
+	}
+	if err := ps.PrepareRunnerSite(ctx, req.Nodes, req.CIDR, req.Gateway); err != nil {
+		httpx.WriteError(w, runnerPrepareErr(err))
+		return
+	}
+	httpx.OK(w, map[string]any{"id": es.ID, "pool": pve.RunnerVMPool, "zone": pve.RunnerZone, "vnet": pve.RunnerVNet})
+}
+
+// runnerPrepareErr answers the operator with the reason and has it logged. The
+// error of a failed step names the step and what Proxmox said, never a token.
+func runnerPrepareErr(err error) *httpx.HTTPError {
+	status, msg := http.StatusConflict, ""
+	var conflict *pve.ConflictError
+	var refused *pve.ApplyRefused
+	switch {
+	case errors.As(err, &conflict):
+		msg = conflict.Error()
+	case errors.As(err, &refused):
+		msg = refused.Error()
+	case errors.Is(err, pve.ErrRunnerVMIdentity):
+		msg = "Cannot verify dedicated runner pool, online nodes or nonoverlapping SDN configuration"
+	default:
+		status, msg = http.StatusServiceUnavailable, "Runner preparation stopped: "+err.Error()
+	}
+	return httpx.NewError(status, status, msg).WithCause(err)
 }

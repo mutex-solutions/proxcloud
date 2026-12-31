@@ -16706,6 +16706,27 @@
   }
  ],
  "x-admin-paths": {
+  "/api/v1/admin/runners/prepare": {
+   "post": {
+    "summary": "Prepare the dedicated runner pool and network (admin:service:manage and admin:cloud_resource:manage)",
+    "description": "Create missing Proxmox objects under the SDN lock and verify readback. Does not qualify a site, enable execution or create a project pool.",
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "additionalProperties": false, "required": ["serviceId", "nodes", "cidr", "gateway"],
+     "properties": {
+      "serviceId": {"type": "string", "minLength": 1},
+      "nodes": {"type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+      "cidr": {"type": "string", "description": "Dedicated private IPv4 subnet, /16 through /30."},
+      "gateway": {"type": "string", "format": "ipv4", "description": "Usable address in the runner subnet."}
+     }
+    }}}},
+    "responses": {
+     "200": {"description": "Prepared or already present. Data contains the provider id, pool, zone and vnet names."},
+     "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"},
+     "503": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/api/v1/admin/service/{id}": {
    "put": {
     "summary": "Update a provider (admin:service:manage)",

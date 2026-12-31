@@ -291,7 +291,7 @@ func TestRunnerSiteRefusesProviderNetworkOverlap(t *testing.T) {
 	doc, _ := runnerEvidenceFixture(time.Now())
 	settings := doc.Sites[0].Network
 	n := externalservice.PVENetwork{CIDRPool: "10.100.0.0/16", BlockedCIDRs: []string{"8.8.4.8/32"}}
-	if !runnerProviderNetworks(n, settings) {
+	if ranges, err := runnerProviderRanges(n, settings.CIDR); err != nil || !pve.RunnerDeniesRanges(settings.Deny, ranges) {
 		t.Fatal("separate covered network rejected")
 	}
 	for _, edit := range []func(*externalservice.PVENetwork){
@@ -305,7 +305,7 @@ func TestRunnerSiteRefusesProviderNetworkOverlap(t *testing.T) {
 	} {
 		bad := n
 		edit(&bad)
-		if runnerProviderNetworks(bad, settings) {
+		if ranges, err := runnerProviderRanges(bad, settings.CIDR); err == nil && pve.RunnerDeniesRanges(settings.Deny, ranges) {
 			t.Fatalf("accepted shared or unreadable network: %+v", bad)
 		}
 	}

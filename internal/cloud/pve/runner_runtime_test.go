@@ -56,8 +56,8 @@ func TestRunnerAttachmentPolicy(t *testing.T) {
 }
 func TestRunnerBootProfileExact(t *testing.T) {
 	a := testRunnerAttachment()
-	p := RunnerBootProfile{Identity: RunnerVMIdentity{Cluster: a.Cluster, UUID: a.UUID, VMID: 110, Store: "local-zfs"}, Slot: a.Slot, Tag: "pc-runner-pool", CPU: 2, Memory: 4096, Disk: 20, TemplateID: 9001, Version: "202612300000", Attachment: a}
-	cfg := VMConfig{"digest": "generation", "tags": p.Tag, "cores": 2.0, "sockets": 1.0, "memory": 4096.0, "balloon": 0.0, "boot": "order=scsi0", "scsi0": "local-zfs:vm-110-disk-0,size=20G", "scsihw": "virtio-scsi-single", "ide2": "local-zfs:vm-110-cloudinit,media=cdrom", "onboot": "0", "ciupgrade": "0", "smbios1": "uuid=generation"}
+	p := RunnerBootProfile{Identity: RunnerVMIdentity{Cluster: a.Cluster, UUID: a.UUID, VMID: 110, TemplateID: 9001, Store: "local-zfs"}, Slot: a.Slot, Tag: "pc-runner-pool", CPU: 2, Memory: 4096, Disk: 20, Version: "202612300000", Attachment: a}
+	cfg := VMConfig{"digest": "generation", "tags": p.Tag, "cores": 2.0, "sockets": 1.0, "memory": 4096.0, "balloon": 0.0, "boot": "order=scsi0", "scsi0": "local-zfs:base-9001-disk-0/vm-110-disk-1,size=20G", "scsihw": "virtio-scsi-single", "ide2": "local-zfs:vm-110-cloudinit,media=cdrom", "onboot": "0", "ciupgrade": "0", "smbios1": "uuid=generation"}
 	if !p.config(cfg, false) || p.config(cfg, true) {
 		t.Fatal("detached validation")
 	}
@@ -70,6 +70,13 @@ func TestRunnerBootProfileExact(t *testing.T) {
 		x[k] = v
 		if p.config(x, true) {
 			t.Fatal(k)
+		}
+	}
+	for _, vol := range []string{"base-9002-disk-0/vm-110-disk-1", "base-9001-disk-/vm-110-disk-1", "base-9001-disk-0/vm-111-disk-1", "base-9001-disk-0/x/vm-110-disk-1"} {
+		x := maps.Clone(cfg)
+		x["scsi0"] = "local-zfs:" + vol + ",size=20G"
+		if p.config(x, true) {
+			t.Fatalf("accepted foreign or malformed clone %s", vol)
 		}
 	}
 	now := time.Now()

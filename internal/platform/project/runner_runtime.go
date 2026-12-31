@@ -37,7 +37,7 @@ type runnerBootEffects struct {
 
 func runnerBoot(p runners.Pool, v runners.VM) pve.RunnerBootProfile {
 	r := v.Placement
-	return pve.RunnerBootProfile{Identity: runnerIdentity(v), Slot: v.ID, Tag: "pc-runner-" + p.ID, CPU: r.VCPUs, Memory: r.RAMMiB, Disk: r.DiskGiB, TemplateID: r.TemplateID, Version: r.Version, Attachment: v.Attachment, Deadline: v.Deadline}
+	return pve.RunnerBootProfile{Identity: runnerIdentity(v), Slot: v.ID, Tag: "pc-runner-" + p.ID, CPU: r.VCPUs, Memory: r.RAMMiB, Disk: r.DiskGiB, Version: r.Version, Attachment: v.Attachment, Deadline: v.Deadline}
 }
 func (b runnerBootEffects) Plan(ctx context.Context, p runners.Pool, v runners.VM) (pve.RunnerAttachment, error) {
 	return b.leases.Resolve(ctx, p, v)

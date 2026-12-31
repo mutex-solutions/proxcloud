@@ -28,16 +28,22 @@ const RunnerZone = "pcrunzon"
 
 var runnerDeny = []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4"}
 
+func runnerSubnet(cidr, gateway string) (netip.Prefix, netip.Addr, bool) {
+	p, err := netip.ParsePrefix(cidr)
+	gw, gwErr := netip.ParseAddr(gateway)
+	return p, gw, err == nil && gwErr == nil && p.Addr().Is4() && p == p.Masked() && p.Addr().IsPrivate() &&
+		p.Bits() >= 16 && p.Bits() <= 30 && p.Contains(gw) && gw != p.Addr() && p.Contains(gw.Next())
+}
+
 func (a RunnerAttachment) Valid(slot, cluster, uuid string) bool {
 	if slot == "" || cluster == "" || uuid == "" || a.Slot != slot || a.Cluster != cluster || a.UUID != uuid || a.Lease == "" || len(a.Lease) > 128 || a.Deny == "" || len(a.Deny) > 4096 {
 		return false
 	}
-	s, e := netip.ParsePrefix(a.CIDR)
+	s, gw, ok := runnerSubnet(a.CIDR, a.Gateway)
 	ip, e1 := netip.ParseAddr(a.IP)
-	gw, e2 := netip.ParseAddr(a.Gateway)
 	dns, e3 := netip.ParseAddr(a.Resolver)
 	mac, e4 := net.ParseMAC(a.MAC)
-	if e != nil || e1 != nil || e2 != nil || e3 != nil || e4 != nil || !ip.Is4() || !gw.Is4() || !dns.Is4() || !dns.IsGlobalUnicast() || !s.Addr().Is4() || s != s.Masked() || !s.Addr().IsPrivate() || s.Bits() < 16 || s.Bits() > 30 || !s.Contains(ip) || !s.Contains(gw) || ip == gw || ip == s.Addr() || gw == s.Addr() || !s.Contains(ip.Next()) || !s.Contains(gw.Next()) || len(mac) != 6 || mac[0]&3 != 2 {
+	if !ok || e1 != nil || e3 != nil || e4 != nil || !ip.Is4() || !dns.Is4() || !dns.IsGlobalUnicast() || !s.Contains(ip) || ip == gw || ip == s.Addr() || !s.Contains(ip.Next()) || len(mac) != 6 || mac[0]&3 != 2 {
 		return false
 	}
 	for _, x := range append(slices.Clone(runnerDeny), strings.Split(a.Deny, ",")...) {
@@ -86,7 +92,7 @@ func (c *Client) runnerTopology(ctx context.Context, a RunnerAttachment, node st
 	found := false
 	for _, v := range z {
 		if v.Zone == RunnerZone {
-			if found || v.Type != "simple" || v.DHCP != "" || v.State != "" || v.Pending != nil || v.Nodes != "" && !slices.Contains(strings.Split(v.Nodes, ","), node) {
+			if found || !validRunnerZone(v) || v.State != "" || v.Pending != nil || !slices.Contains(ParseNodeList(v.Nodes), node) {
 				return ErrRunnerVMIdentity
 			}
 			found = true
@@ -137,21 +143,21 @@ func sameComponents(value, want string) bool {
 // RunnerBootProfile checks exact inherited hardware, then (if attached) only
 // the single assigned NIC, generated cloud-init drive and fixed boot contract.
 type RunnerBootProfile struct {
-	Identity                      RunnerVMIdentity
-	Slot, Tag                     string
-	CPU, Memory, Disk, TemplateID int
-	Version                       string
-	Attachment                    RunnerAttachment
-	Deadline                      time.Time
+	Identity          RunnerVMIdentity
+	Slot, Tag         string
+	CPU, Memory, Disk int
+	Version           string
+	Attachment        RunnerAttachment
+	Deadline          time.Time
 }
 
 func (p RunnerBootProfile) config(cfg VMConfig, attached bool) bool {
 	a := p.Attachment
 	w := p.Identity
-	if !a.Valid(p.Slot, w.Cluster, w.UUID) || !runnerPoolTag.MatchString(p.Tag) || p.CPU < 1 || p.Memory < 1 || p.Disk < 1 || p.Disk > 1<<20 || p.TemplateID <= 0 || p.Version == "" || cfg.Str("digest") == "" || cfg.Str("tags") != p.Tag || cfg.Int("cores") != p.CPU || cfg.Int("sockets") != 1 || cfg.Int("memory") != p.Memory || cfg.Str("balloon") != "0" || cfg.Str("onboot") != "0" || cfg.Str("ciupgrade") != "0" || cfg.Str("boot") != "order=scsi0" {
+	if !a.Valid(p.Slot, w.Cluster, w.UUID) || !runnerPoolTag.MatchString(p.Tag) || p.CPU < 1 || p.Memory < 1 || p.Disk < 1 || p.Disk > 1<<20 || w.TemplateID <= 0 || p.Version == "" || cfg.Str("digest") == "" || cfg.Str("tags") != p.Tag || cfg.Int("cores") != p.CPU || cfg.Int("sockets") != 1 || cfg.Int("memory") != p.Memory || cfg.Str("balloon") != "0" || cfg.Str("onboot") != "0" || cfg.Str("ciupgrade") != "0" || cfg.Str("boot") != "order=scsi0" {
 		return false
 	}
-	root, ok := runnerRoot(cfg, w.Store, w.VMID, false)
+	root, ok := runnerRoot(cfg, w.Store, w.VMID, w.TemplateID, false)
 	if !ok || root != int64(p.Disk)<<30 {
 		return false
 	}
@@ -213,7 +219,7 @@ func (c *Client) CheckRunnerBoot(ctx context.Context, p RunnerBootProfile) (Runn
 			return ob, ErrRunnerVMIdentity
 		}
 	}
-	if err = c.RunnerSource(ctx, w.Node, p.TemplateID, p.Version, w.Store, p.Disk); err != nil {
+	if err = c.RunnerSource(ctx, w.Node, w.TemplateID, p.Version, w.Store, p.Disk); err != nil {
 		return ob, err
 	}
 	if err = c.runnerTopology(ctx, p.Attachment, w.Node); err != nil {
@@ -283,7 +289,7 @@ func (c *Client) ArmRunnerBoot(ctx context.Context, p RunnerBootProfile, admit f
 	if err := c.runnerTopology(ctx, a, w.Node); err != nil {
 		return err
 	}
-	if err := c.RunnerSource(ctx, w.Node, p.TemplateID, p.Version, w.Store, p.Disk); err != nil {
+	if err := c.RunnerSource(ctx, w.Node, w.TemplateID, p.Version, w.Store, p.Disk); err != nil {
 		return err
 	}
 	if _, err := check(); err != nil {

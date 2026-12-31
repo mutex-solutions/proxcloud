@@ -1,11 +1,18 @@
 package admin
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -29,5 +36,51 @@ func TestRunnerSiteViews(t *testing.T) {
 	got := runnerSiteViews(h.runnerSites)
 	if got["lab"]["evidence"] != "trial" || got["lab"]["trialUntil"] != until || got["measured"]["evidence"] != "pass" || len(got["measured"]) != 1 {
 		t.Fatalf("%v", got)
+	}
+}
+
+func TestPrepareRunnerSiteGate(t *testing.T) {
+	h := &Handler{adminIssuer: "operator-realm"}
+	r := chi.NewRouter()
+	h.Routes(r)
+	const path = "/admin/runners/prepare"
+	const body = `{"serviceId":"compute","nodes":["pve1"],"cidr":"10.35.2.0/24","gateway":"10.35.2.1"}`
+	operator := &httpx.RequestContext{Issuer: "operator-realm"}
+	if w := tuDo(r, "POST", path, body, &httpx.RequestContext{Sub: "tenant", Issuer: "tenant-realm"}); w.Code != http.StatusForbidden {
+		t.Fatalf("tenant: %d", w.Code)
+	}
+	if w := tuDo(r, "POST", path, body[:len(body)-1]+`,"qualified":true}`, operator); w.Code != http.StatusBadRequest {
+		t.Fatalf("unexpected approval input: %d", w.Code)
+	}
+	if w := tuDo(r, "POST", path, body, operator); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unwired: %d", w.Code)
+	}
+	h.SetPlatformSDNLock(func(context.Context) (func(), bool, error) { return nil, false, nil })
+	h.cloud, h.esSvc = &cloud.Repo{}, &externalservice.Service{}
+	h.SetProxmox(func(*externalservice.ExternalService) (*pve.Service, error) {
+		t.Fatal("reached provider without the SDN lock")
+		return nil, nil
+	})
+	if w := tuDo(r, "POST", path, body, operator); w.Code != http.StatusConflict || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("busy SDN lock: %d %v", w.Code, w.Header())
+	}
+}
+
+func TestRunnerPrepareErrKeepsReason(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+		want   string
+	}{
+		{&pve.ConflictError{Msg: "grant Sys.Audit"}, http.StatusConflict, "grant Sys.Audit"},
+		{errors.Join(pve.ErrRunnerVMIdentity, &pve.ConflictError{Msg: "the pool changed"}), http.StatusConflict, "the pool changed"},
+		{fmt.Errorf("apply: %w", &pve.ApplyRefused{Reason: "node pve1 has a network edit"}), http.StatusConflict, "node pve1 has a network edit"},
+		{pve.ErrRunnerVMIdentity, http.StatusConflict, "Cannot verify"},
+		{fmt.Errorf("create the runner zone: %w", &pve.APIError{Status: 403, Message: "Permission check failed"}), http.StatusServiceUnavailable, "create the runner zone: pve: 403 Permission check failed"},
+	} {
+		got := runnerPrepareErr(tc.err)
+		if got.Status != tc.status || !strings.Contains(got.Msg, tc.want) || got.Cause != tc.err { // the cause is what gets logged
+			t.Errorf("%v: %+v", tc.err, got)
+		}
 	}
 }

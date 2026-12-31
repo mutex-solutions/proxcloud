@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -161,35 +162,64 @@ func inventoryObjectAbsent(err error, kind, id string) bool {
 	return ae.Status == http.StatusBadRequest && len(ae.Errors) == 1 && ae.Errors[kind] == "could not find "+kind+" '"+id+"'"
 }
 
+// sdnRightsMissing is what the configured token lacks for verifyGlobalSDNVisibility.
+type sdnRightsMissing []PrivCheck
+
+func (e sdnRightsMissing) Error() string {
+	var rights []string
+	for _, r := range e {
+		rights = append(rights, r.String())
+	}
+	return "the provider's token cannot prove that it sees every SDN object: it lacks " + strings.Join(rights, "; ")
+}
+
 // verifyGlobalSDNVisibility proves there is no hidden destination for a moved
 // vnet/subnet. Self Sys.Audit on /access makes ListACL COMPLETE (otherwise PVE
 // filters it). Effective privileges at every ACL boundary avoid a role/group
 // translator and catch NoAccess shadows, including for other users/groups.
 // Require propagation for children not represented by an explicit ACL.
-func (c *Client) verifyGlobalSDNVisibility(ctx context.Context) ([]ACLEntry, error) {
+func (c *Client) verifyGlobalSDNVisibility(ctx context.Context, extraRoots ...string) ([]ACLEntry, error) {
 	audit, err := c.Permissions(ctx, "/access")
-	if err != nil || !audit["Sys.Audit"] {
-		return nil, fmt.Errorf("complete SDN ACL proof requires existing self Sys.Audit on /access (no automatic grant)")
+	if err != nil {
+		return nil, fmt.Errorf("read the token's rights on /access: %w", err)
+	}
+	if !audit["Sys.Audit"] { // never granted by ProxCloud itself
+		return nil, sdnRightsMissing{{Path: "/access", Privs: []string{"Sys.Audit"}}}
 	}
 	before, err := c.ListACL(ctx)
 	if err != nil {
 		return nil, err
 	}
-	paths := map[string]bool{"/sdn/zones": true}
-	for _, acl := range before {
-		if strings.HasPrefix(acl.Path, "/sdn/zones/") {
-			paths[acl.Path] = true
+	paths := map[string]bool{}
+	for _, root := range append([]string{"/sdn/zones"}, extraRoots...) {
+		paths[root] = true
+		for _, acl := range before {
+			if strings.HasPrefix(acl.Path, root+"/") {
+				paths[acl.Path] = true
+			}
 		}
 	}
-	for path := range paths {
+	var missing sdnRightsMissing
+	for _, path := range slices.Sorted(maps.Keys(paths)) {
+		// The grant that repairs a parent can repair this path too.
+		if slices.ContainsFunc(missing, func(m PrivCheck) bool { return strings.HasPrefix(path, m.Path+"/") }) {
+			continue
+		}
 		var out map[string]map[string]json.RawMessage
 		if err := c.get(ctx, "/access/permissions", formVals{"path": path}.values(), &out); err != nil {
 			return nil, err
 		}
 		propagates := func(priv string) bool { return string(out[path][priv]) == "1" || string(out[path][priv]) == "true" }
-		if !propagates("SDN.Audit") && !propagates("SDN.Allocate") {
-			return nil, fmt.Errorf("token cannot prove propagated SDN visibility at %s", path)
+		auditPriv, writePriv := "SDN.Audit", "SDN.Allocate"
+		if path == "/nodes" || strings.HasPrefix(path, "/nodes/") { // fabric node lists also filter by node
+			auditPriv, writePriv = "Sys.Audit", "Sys.Modify"
 		}
+		if !propagates(auditPriv) && !propagates(writePriv) {
+			missing = append(missing, PrivCheck{Path: path, Privs: []string{"propagated " + auditPriv}})
+		}
+	}
+	if len(missing) > 0 {
+		return nil, missing
 	}
 	after, err := c.ListACL(ctx)
 	if err != nil {

@@ -189,7 +189,7 @@ type Handler struct {
 	registryFunctions func(ctx context.Context, host string) ([]string, error)
 	// platformForgetFunctionTokens drops the function wake tokens the project handler keeps in memory (SetPlatformFunctions).
 	platformForgetFunctionTokens func()
-	// platformSDNLock is the SDN apply lock the tenant path test takes (SetPlatformSDNLock; nil in tests).
+	// platformSDNLock is the SDN apply lock for runner preparation and tenant path tests (SetPlatformSDNLock; nil in tests).
 	platformSDNLock func(ctx context.Context) (release func(), acquired bool, err error)
 	// platformJobs is the durable job store runs are enqueued on (SetPlatformRuns: only when the runner runs; nil →
 	// POST …/runs answers 409 platform_disabled).
@@ -318,6 +318,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.Get("/mail-outbox/{id}", h.mailOutboxStatus)
 		r.Get("/durable-jobs", h.durableStatus)
 		r.Get("/runners/fleet", h.runnerFleet)
+		r.Post("/runners/prepare", h.prepareRunnerSite)
 		// GHCR template updates (templateupdates.go): discovery + VM import jobs.
 		h.routeTemplateUpdates(r)
 		r.Post("/durable-jobs/{id}/replay", h.durableReplay)

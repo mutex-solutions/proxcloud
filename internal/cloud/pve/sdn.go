@@ -12,6 +12,18 @@ import (
 // nodes: of two at once on a node the second fails. The platform serializes its own
 // applies with a pgdoc lock (key "sdn-apply").
 
+// A native lock keeps other Proxmox API writers out between inventory and
+// commit. Bind it only to this operation's SDN creates and apply, never reads.
+type sdnLockKey struct{}
+
+func (f formVals) sdnValues(ctx context.Context) url.Values {
+	form := f.values()
+	if token, ok := ctx.Value(sdnLockKey{}).(string); ok {
+		form.Set("lock-token", token)
+	}
+	return form
+}
+
 // SDNZone is one row of GET /cluster/sdn/zones.
 type SDNZone struct {
 	Zone     string `json:"zone"`
@@ -22,11 +34,12 @@ type SDNZone struct {
 	VRFVxlan int    `json:"vrf-vxlan"` // evpn: the zone's VRF VNI (unique per zone)
 	Nodes    string `json:"nodes"`
 	// ExitNodes (evpn): the nodes that route the zone to the outside and, for a subnet with snat, translate it.
-	ExitNodes string `json:"exitnodes"`
-	IPAM      string `json:"ipam"`
-	DHCP      string `json:"dhcp"`
-	Pending   any    `json:"pending"` // set when the zone has uncommitted changes
-	State     string `json:"state"`   // "new" | "deleted" | "changed" when pending
+	ExitNodes    string `json:"exitnodes"`
+	DedicatedVRF int    `json:"dedicated-vrf,omitempty"`
+	IPAM         string `json:"ipam"`
+	DHCP         string `json:"dhcp"`
+	Pending      any    `json:"pending"` // set when the zone has uncommitted changes
+	State        string `json:"state"`   // "new" | "deleted" | "changed" when pending
 }
 
 func (c *Client) ListSDNZones(ctx context.Context) ([]SDNZone, error) {
@@ -42,7 +55,7 @@ func (c *Client) ListSDNZones(ctx context.Context) ([]SDNZone, error) {
 //   - vlan:   {bridge}
 //   - evpn:   {controller, "vrf-vxlan": tag, exitnodes, mtu, ...}
 func (c *Client) CreateSDNZone(ctx context.Context, zone, kind string, params map[string]string) error {
-	form := formVals(params).values()
+	form := formVals(params).sdnValues(ctx)
 	form.Set("zone", zone)
 	form.Set("type", kind)
 	return c.post(ctx, "/cluster/sdn/zones", form, nil)
@@ -112,7 +125,7 @@ func (c *Client) GetSDNVnet(ctx context.Context, vnet string) (*SDNVnet, error) 
 
 // CreateSDNVnet stages a vnet. tag: VLAN id (vlan zone) / VNI (vxlan+evpn); 0 = auto/none.
 func (c *Client) CreateSDNVnet(ctx context.Context, vnet, zone, alias string, tag int) error {
-	form := formVals{"vnet": vnet, "zone": zone, "alias": alias, "tag": itoa(tag)}.values()
+	form := formVals{"vnet": vnet, "zone": zone, "alias": alias, "tag": itoa(tag)}.sdnValues(ctx)
 	return c.post(ctx, "/cluster/sdn/vnets", form, nil)
 }
 
@@ -171,7 +184,7 @@ func (c *Client) CreateSDNSubnet(ctx context.Context, vnet string, o SubnetOpts)
 		"type":    "subnet",
 		"gateway": o.Gateway,
 		"snat":    pbool(o.SNAT),
-	}.values()
+	}.sdnValues(ctx)
 	if o.DHCPStart != "" && o.DHCPEnd != "" {
 		form.Set("dhcp-range", "start-address="+o.DHCPStart+",end-address="+o.DHCPEnd)
 	}
@@ -203,7 +216,11 @@ func (c *Client) DeleteSDNSubnet(ctx context.Context, vnet, subnetID string) err
 // failed: that is a warning in its log. Call Service.ApplyAndWait, never this alone.
 func (c *Client) ApplySDN(ctx context.Context) (UPID, error) {
 	var upid UPID
-	if err := c.put(ctx, "/cluster/sdn", nil, &upid); err != nil {
+	var form url.Values
+	if token, ok := ctx.Value(sdnLockKey{}).(string); ok {
+		form = url.Values{"lock-token": {token}, "release-lock": {"1"}}
+	}
+	if err := c.put(ctx, "/cluster/sdn", form, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil

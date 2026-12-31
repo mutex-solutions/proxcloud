@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/images"
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -191,26 +193,31 @@ func (g *qualifiedRunnerSite) provider(ctx context.Context, site runnerSiteProof
 		return nil, nil, runners.ErrBlocked
 	}
 	es, err := g.h.esSvc.Get(ctx, site.Service)
-	if err != nil || es == nil || !es.IsProxmox() || es.IsDisabled() || strings.HasPrefix(runners.VMGroup, es.PVEPoolPrefix()) || es.PVEConfig().InsecureTLS {
+	if err != nil || es == nil || es.ID != site.Service {
 		return nil, nil, runners.ErrBlocked
 	}
-	if err := g.dedicatedProjectResources(ctx, site); err != nil {
-		return nil, nil, err
+	ranges, err := RunnerSiteRanges(ctx, g.h.cloud, es, site.Network.CIDR)
+	if err != nil || !pve.RunnerDeniesRanges(site.Network.Deny, ranges) {
+		return nil, nil, runners.ErrBlocked
 	}
 	ps, err := g.h.pveFor(es)
-	if err != nil || ps == nil || ps.C == nil || !runnerProviderNetworks(es.PVENetworkConfig(), site.Network) {
+	if err != nil || ps == nil || ps.C == nil {
 		return nil, nil, runners.ErrBlocked
 	}
 	pool, err := ps.C.GetPool(ctx, runners.VMGroup)
-	if err != nil || pool == nil || pool.PoolID != runners.VMGroup || pool.Comment != "proxcloud: managed runner VMs" {
+	if err != nil || pool == nil || pool.PoolID != runners.VMGroup || pool.Comment != pve.RunnerPoolComment {
 		return nil, nil, runners.ErrBlocked
 	}
 	return es, ps, nil
 }
 
-// Names can outlive provider prefix settings. Refuse even one persisted
-// project binding or tenant network row claiming the dedicated namespace.
-func (g *qualifiedRunnerSite) dedicatedProjectResources(ctx context.Context, site runnerSiteProof) error {
+// RunnerSiteRanges checks provider and tenant conflicts before preparation or
+// admission. Names can outlive prefix settings. Admission additionally requires
+// deny coverage of all the returned ranges.
+func RunnerSiteRanges(ctx context.Context, repo *cloud.Repo, es *externalservice.ExternalService, cidr string) ([]string, error) {
+	if !es.IsProxmox() || es.IsDisabled() || strings.HasPrefix(runners.VMGroup, es.PVEPoolPrefix()) || es.PVEConfig().InsecureTLS {
+		return nil, runners.ErrBlocked
+	}
 	const pageSize = 256
 	for after := ""; ; {
 		var projects []struct {
@@ -221,16 +228,16 @@ func (g *qualifiedRunnerSite) dedicatedProjectResources(ctx context.Context, sit
 		if after != "" {
 			filter["_id"] = pgdoc.M{"$gt": after}
 		}
-		if err := g.h.cloud.DB().C("project").Find(ctx, filter, &projects, pgdoc.Sort(pgdoc.Asc("_id")), pgdoc.Limit(pageSize)); err != nil {
-			return runners.ErrBlocked
+		if err := repo.DB().C("project").Find(ctx, filter, &projects, pgdoc.Sort(pgdoc.Asc("_id")), pgdoc.Limit(pageSize)); err != nil {
+			return nil, runners.ErrBlocked
 		}
 		for _, row := range projects {
 			if row.ID <= after {
-				return runners.ErrBlocked
+				return nil, runners.ErrBlocked
 			}
 			proj := Project{Services: row.Services}
-			if proj.ServicePool(site.Service) == runners.VMGroup {
-				return runners.ErrBlocked
+			if proj.ServicePool(es.ID) == runners.VMGroup {
+				return nil, runners.ErrBlocked
 			}
 			after = row.ID
 		}
@@ -239,24 +246,24 @@ func (g *qualifiedRunnerSite) dedicatedProjectResources(ctx context.Context, sit
 		}
 	}
 	for _, id := range []string{pve.RunnerVNet, pve.RunnerZone} {
-		row, err := g.h.cloud.FindByServiceIDAndExternalID(ctx, site.Service, id)
+		row, err := repo.FindByServiceIDAndExternalID(ctx, es.ID, id)
 		if err != nil || row != nil {
-			return runners.ErrBlocked
+			return nil, runners.ErrBlocked
 		}
 	}
-	return nil
+	return runnerProviderRanges(es.PVENetworkConfig(), cidr)
 }
 
-func runnerProviderNetworks(n externalservice.PVENetwork, settings RunnerNetworkSettings) bool {
+func runnerProviderRanges(n externalservice.PVENetwork, cidr string) ([]string, error) {
 	if n.DefaultZone == pve.RunnerZone || n.ApplyGuardOff {
-		return false
+		return nil, runners.ErrBlocked
 	}
 	if _, exists := n.Zones[pve.RunnerZone]; exists {
-		return false
+		return nil, runners.ErrBlocked
 	}
-	prefix, err := netip.ParsePrefix(settings.CIDR)
+	prefix, err := netip.ParsePrefix(cidr)
 	if err != nil {
-		return false
+		return nil, runners.ErrBlocked
 	}
 	var other []string
 	for _, raw := range append(append(slices.Clone(n.BlockedCIDRs), n.SandboxCIDRs...), n.CIDRPool) {
@@ -266,17 +273,17 @@ func runnerProviderNetworks(n externalservice.PVENetwork, settings RunnerNetwork
 	}
 	for _, network := range n.PublicNetworks {
 		if network.ID == pve.RunnerVNet || network.CIDR == "" {
-			return false
+			return nil, runners.ErrBlocked
 		}
 		other = append(other, network.CIDR)
 	}
 	for _, raw := range other {
 		p, err := netip.ParsePrefix(raw)
 		if err != nil || p.Overlaps(prefix) {
-			return false
+			return nil, runners.ErrBlocked
 		}
 	}
-	return pve.RunnerDeniesRanges(settings.Deny, other)
+	return other, nil
 }
 
 // checkNode compares the live node with its record. The dates are the callers' check: removals go on after them.

@@ -760,6 +760,11 @@ func run() error {
 	// answer empty — live-caught: /admin/service/{id}/gpu-info returned [] with four
 	// mapped cards present.
 	adminH.SetProxmox(pveWithHolderLock)
+	// Runner site preparation also needs the SDN lock without managed services.
+	sdnLock := func(ctx context.Context) (func(), bool, error) {
+		return lock.New(pg).Hold(ctx, project.SDNApplyLockName, project.SDNApplyMaxFor, 30*time.Second)
+	}
+	adminH.SetPlatformSDNLock(sdnLock)
 	adminH.SetMediaCatalog(isoMedia, projectH)
 	adminH.SetGPUHolds(projectH.GPUHolds)
 	adminH.SetServerRebuilding(projectH.ServerRebuilding)
@@ -1426,10 +1431,6 @@ func run() error {
 		if _, err := adminH.PlatformSandboxOffRepair(ctx); err != nil {
 			log.Error("platform: the sandbox providers of switched-off sandboxes could not be checked; the next start tries again", "err", err)
 		}
-		sdnLock := func(ctx context.Context) (func(), bool, error) {
-			return lock.New(pg).Hold(ctx, project.SDNApplyLockName, project.SDNApplyMaxFor, 30*time.Second)
-		}
-		adminH.SetPlatformSDNLock(sdnLock)
 		// The sync writes a provider's isolation rules without a project only where an installation is saved.
 		syncJob.WithPlatformInstallations(platformStore.HasInstallation)
 		// A sync that meets a provider whose sandboxes a run is still building says so quietly.

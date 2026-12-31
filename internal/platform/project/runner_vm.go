@@ -158,7 +158,7 @@ func (e runnerPVEffects) Clone(ctx context.Context, v runners.VM, o pve.CloneOpt
 }
 
 func runnerIdentity(v runners.VM) pve.RunnerVMIdentity {
-	return pve.RunnerVMIdentity{Cluster: v.Cluster, Node: v.Placement.Node, Name: v.BuildName, UUID: v.UUID, VMID: v.VMID, Store: v.Placement.Storage}
+	return pve.RunnerVMIdentity{Cluster: v.Cluster, Node: v.Placement.Node, Name: v.BuildName, UUID: v.UUID, VMID: v.VMID, TemplateID: v.Placement.TemplateID, Store: v.Placement.Storage}
 }
 
 func (e runnerPVEffects) Observe(ctx context.Context, v runners.VM) (pve.RunnerObservation, error) {

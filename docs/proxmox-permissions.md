@@ -39,7 +39,7 @@ accepted as evidence. A token lacking this existing audit/read evidence retains
 rows with a warning; portal-requested explicit deletion remains available. An
 operator can repair intended read privileges deliberately, never via auto-grant.
 
-**SERVER, VOLUME and IMAGE rows need no such visibility.** The grants on this page give the portal token no ACL on
+**SERVER, VOLUME and IMAGE rows need no such visibility.** The default grants on this page give the portal token no ACL on
 `/vms` or `/access` and `NoAccess` on the fenced pools, so it can never show that it sees every guest. A cached row
 whose VM is no longer in its project pool is retired when `GET /cluster/nextid?vmid=<id>` says the VMID is free:
 Proxmox answers that from the cluster's whole guest list for any authenticated user, so no grant is needed and a VM
@@ -354,6 +354,20 @@ Privileges: `Sys.Audit Sys.AccessNetwork Pool.Allocate Pool.Audit VM.Allocate VM
 On Proxmox VE 8.x the image role needs `VM.Monitor` instead of `VM.GuestAgent.Audit`: 8.x checks `VM.Monitor` for the smoke test's guest-agent read, and `VM.GuestAgent.Audit` exists only from 9.0.
 
 There is no ACL on `/vms`, so the token holds `VM.Config.*` only on VMs already in the pool. `build.py` therefore creates a VM empty, with just `pool`, and configures it in a second call.
+
+### Sites that run GitHub runners
+
+An extra grant, only for a site where an operator [prepares GitHub runners](github-runners.md#prepare-a-runner-site). The installer and the script below do not write it, and **Test connection** does not ask for it.
+
+| Path | Role | Propagate | Why |
+|---|---|---|---|
+| `/access` | `PVEAuditor` | 0 | `Sys.Audit` there makes `GET /access/acl` complete. Preparation and admission of runners need it to prove that no SDN zone is hidden from the token |
+
+```sh
+pveum acl modify /access --users 'proxcloud@pve' --tokens 'proxcloud@pve!platform' --roles PVEAuditor --propagate 0
+```
+
+It is read-only: the token can then read every ACL row, but change none. It does not reach `/access/groups` or `/access/realm`. The [network inventory check](#inventory-visibility-repair) uses the same right when it is there. Runner preparation also reads the propagated `SDN.Audit` on `/sdn/zones`, `/sdn/controllers`, `/sdn/fabrics`, `/sdn/prefix-lists` and `/sdn/route-maps`, and `Sys.Audit` on `/nodes`: the default grants on `/sdn` and `/nodes` cover them, unless a narrower row replaces them. A refusal names each missing right and the command for it.
 
 ## Portal token script
 
