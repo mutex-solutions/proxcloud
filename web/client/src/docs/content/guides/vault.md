@@ -38,6 +38,23 @@ If the version changed or the request was interrupted, check status and reload t
 
 Revealed values and Transit results hide after 30 seconds. Closing the Vault or hiding the browser tab clears pending drafts and results. An accepted write may still complete after you leave; inspect the history before repeating it.
 
+## Read secrets with the OpenBao command line or Agent
+
+You need the native HTTPS endpoint that your operator confirms for the location, the Vault namespace of the project, and either a short token for a person or an application login (next section). For a person:
+
+```sh
+export BAO_ADDR=https://vault.example.net
+export BAO_NAMESPACE=p-0123456789abcdef01234567-0123456789abcdef01234567
+bao login                                        # paste the token at the prompt
+bao kv list -mount=secret shop
+bao kv get -mount=secret -field=user shop/db
+bao token revoke -self                           # when you are done
+```
+
+`bao kv metadata get`, `bao token lookup` and `bao token capabilities` work too. The endpoint only reads: change secrets in the console.
+
+The OpenBao Agent signs in with the `approle` method at `mount_path = "auth/approle"` and can read the one path of its login. Its token ends after at most five minutes, and the Agent signs in again by itself. Set `remove_secret_id_file_after_reading = false` if the file with the SecretID is mounted read-only.
+
 ## Grant a workload read access to one path
 
 In **Application logins**, choose **List application logins**. The list shows names, exact paths, states and expiry, not passwords or SecretIDs. Vault administrators can inspect and revoke logins even when creation is unavailable. A new grant also requires Vault read and project cloud API access, a verified workload endpoint, and permission to issue new logins in this location. If the API cannot confirm those conditions, the console offers no create action.

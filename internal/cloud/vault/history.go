@@ -26,6 +26,9 @@ type Version struct {
 	Number    uint64 `json:"version"`
 	Deleted   bool   `json:"deleted"`
 	Destroyed bool   `json:"destroyed"`
+
+	CreatedAt time.Time `json:"-"`
+	DeletedAt time.Time `json:"-"`
 }
 
 type historyResponse struct {
@@ -34,8 +37,9 @@ type historyResponse struct {
 		CreatedAt      time.Time         `json:"created_time"`
 		CustomMetadata map[string]string `json:"custom_metadata"`
 		Versions       map[string]struct {
-			Deletion  *string `json:"deletion_time"`
-			Destroyed *bool   `json:"destroyed"`
+			CreatedAt time.Time `json:"created_time"`
+			Deletion  *string   `json:"deletion_time"`
+			Destroyed *bool     `json:"destroyed"`
 		} `json:"versions"`
 	} `json:"data"`
 }
@@ -56,12 +60,14 @@ func (r historyResponse) history() (History, error) {
 		if v.Deletion == nil || v.Destroyed == nil {
 			return History{}, ErrUnavailable
 		}
+		var deleted time.Time
 		if *v.Deletion != "" {
-			if _, err := time.Parse(time.RFC3339Nano, *v.Deletion); err != nil {
+			var err error
+			if deleted, err = time.Parse(time.RFC3339Nano, *v.Deletion); err != nil {
 				return History{}, ErrUnavailable
 			}
 		}
-		h.Versions = append(h.Versions, Version{n, *v.Deletion != "", *v.Destroyed})
+		h.Versions = append(h.Versions, Version{n, *v.Deletion != "", *v.Destroyed, v.CreatedAt, deleted})
 	}
 	return h, nil
 }

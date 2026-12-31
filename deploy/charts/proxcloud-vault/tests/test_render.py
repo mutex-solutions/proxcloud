@@ -235,7 +235,7 @@ class VaultChart(unittest.TestCase):
         self.assertIn("verify required verifyhost portal.example.invalid", cfg)
         self.assertNotIn(":8200", cfg)
         self.assertNotIn(":9445", cfg)
-        self.assertNotIn("/ui/", cfg)
+        self.assertEqual(re.findall(r"\S+/ui/\S{0,13}", cfg), ["^/v1/sys/internal/ui/mounts/secret"])  # no browser UI
         self.assertNotIn("%HP", cfg)
         spec = docs["Service", name]["spec"]
         self.assertEqual(spec["ports"], [{"name":"https", "port":443, "targetPort":"public"}])

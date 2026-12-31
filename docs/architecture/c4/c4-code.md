@@ -145,9 +145,10 @@ each login with a warning and each project member with `vault:admin`.
 `vault-login-expiry/v1`), and `DeliverVaultReminders`, the only production
 dispatch, asks `vaultReminderStands` right before each intent.
 
-`project/vault_native.go` supplies two callbacks for an independently authenticated
-edge. No AppRouter or MCP route accepts a workload login. Both calls recheck
-the attached project, site evidence, native edge witness and namespace. Login
+`project/vault_native.go` supplies the callbacks for an independently authenticated
+edge. No AppRouter or MCP route accepts a workload login. All calls recheck
+the attached project, site evidence, native edge witness and namespace. All but
+the login go through `withNativeSession`, which checks the token record. Login
 also checks the live role, credential metadata and five-minute token ceiling.
 `project/vault_sessions.go` stores a token digest, separate public ID, accessor,
 expiry and exact binding for up to 100 native sessions per binding. App reads
@@ -197,8 +198,12 @@ listener, BOM selection, automatic initialization or proven HA is implied.
 `internal/server/vault_native.go` is a separate, optional TLS 1.3 listener,
 not a route under the app, MCP, management or CSI handlers. The edge client
 certificate must have exactly one installation URI SAN and match the recorded
-SHA-256 leaf fingerprint. AppRole login and KV data reads are dispatched to
-typed project operations. The raw request never becomes an upstream URL.
+SHA-256 leaf fingerprint. `nativeRoute` names the closed list of requests, the
+same as the rules of the edge's `files/native.cfg`; a test replays the requests
+of the pinned OpenBao clients through both. Each goes to a typed project
+operation. Reads use the caller's token at Vault. The portal itself answers
+token lookup, capabilities, the mount and directory names, from its session
+record and inventory. The raw request never becomes an upstream URL.
 The separate edge Deployment has neither a private backend nor store or
 provisioner credentials. `Store.EnrollVaultNative` holds the installation
 and site locks while it issues a client leaf from the seed's dedicated CA,

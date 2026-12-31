@@ -160,6 +160,23 @@ Under `/api/v1/project/{id}/vault`, both session operations require a signed-in 
 - `GET /sessions` returns `data.sessions`: unexpired native sessions for the current namespace. Each entry includes an opaque `id`, `kind` (`app` or `human`), `principal` (application login ID or user subject), `expiresAt` and `blocked`. The two kinds share a limit of 100 per binding.
 - `POST /sessions/{sessionId}/revoke` accepts `{}` and returns `data.id` after cleanup. Use the public session ID, not a bearer or accessor. The portal blocks the session before contacting Vault. If the response is uncertain, refresh the list. A blocked session cannot be used; cleanup is retried by maintenance or by repeating the request for that ID. Revoking a session does not disable its login.
 
+### Managed Vault workload endpoint
+
+The address of `vault.host` serves OpenBao clients: the Agent, the `bao` command line and libraries with the same HTTP API. It is not part of the project API and takes no portal credential. Every request needs `X-Vault-Namespace` with the namespace of the project, with or without a final slash. All but the login need `X-Vault-Token`. Each request checks the current login, or the current rights and sign-in rules of the person, again.
+
+| Request | Answer |
+|---|---|
+| `POST` or `PUT /v1/auth/approle/login` with `role_id` and `secret_id` | A token for at most five minutes. It cannot be renewed: log in again. |
+| `GET /v1/secret/data/{path}`, optionally `?version=N` | One live version. An application token reads only the path of its login. |
+| `GET /v1/secret/metadata/{path}` | Versions with their times and state, for the token of a person only |
+| `GET /v1/secret/metadata?list=true` or `/v1/secret/metadata/{directory}?list=true` | Names in one directory, for the token of a person only |
+| `GET /v1/sys/internal/ui/mounts/secret` or a path below it | The KV version 2 mount, which clients ask for before they read |
+| `GET /v1/auth/token/lookup-self` | The policy name and the end of the token |
+| `POST` or `PUT /v1/sys/capabilities-self` with `path` or `paths` (at most 32) | What the token can do at each path through this endpoint |
+| `POST` or `PUT /v1/auth/token/revoke-self` | `204`. Ends this token, not its login |
+
+A body is JSON, with `Content-Type: application/json` or none. Any other route, method or query answers `404`: no writes, token renewal, wrapping, leases, other mounts or namespaces. `403` covers an unknown, ended or revoked token and a path outside its grant. Retry `429` and `503` with a delay.
+
 ### ISO server networking
 
 An ISO server's `data.server.guestInstallNetwork`, when available, lists its adapters by slot (`net0`, `net1`, …). Each item has `slot`, `role` (`private` or `public`) and `mode` (`dhcp`, `static` or `unknown`), plus `mac` when known. Static settings include `address` and the integer `prefix`, and may include `gateway` and a `dns` array. `mtu` is present only when known. A missing gateway is not a default route. These are manual settings, not a report of guest state.

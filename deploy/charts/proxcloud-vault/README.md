@@ -175,9 +175,12 @@ The portal listener uses `PROXCLOUD_VAULT_NATIVE_ADDR` and file paths
 `PROXCLOUD_VAULT_NATIVE_CLIENT_CA_FILE`. Use a dedicated edge client CA,
 restrict network access to edge sources, and restart for TLS file changes.
 Do not expose this port as the general portal API. It has no UI, health,
-admin, MCP, token-renewal, or generic proxy routes. Workloads post an AppRole
+admin, MCP, token-renewal, or generic proxy routes. Workloads send an AppRole
 login and read KV data using the bound `X-Vault-Namespace` and original
-short-lived token. Switching the chart or listener on does not activate the
+short-lived token. The edge and the portal keep the same closed
+[list of requests](../../../docs/api.md#managed-vault-workload-endpoint),
+which also has the lookups that the OpenBao Agent and command line make.
+Switching the chart or listener on does not activate the
 service: verified installation receipts, project adapters and live recovery
 and grant checks are required. Only the four stateless Argo CD objects can be
 recorded from verified reads during enrollment, never a Secret or Raft disk.

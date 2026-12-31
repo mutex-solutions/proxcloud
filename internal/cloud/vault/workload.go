@@ -31,6 +31,9 @@ func (g AppGrant) acl() string {
 }
 func (g AppGrant) ttl() int { return g.Days * 86400 }
 
+// PolicyName is what a client shows as the policy of its token.
+func (g AppGrant) PolicyName() string { return g.name() }
+
 // Only explicit, journalled setup can initialize the auth mount. An existing
 // backend is never replaced, tuned or disabled to make room for an app.
 func (n Namespace) checkAppMount(ctx context.Context, token string, create bool) error {

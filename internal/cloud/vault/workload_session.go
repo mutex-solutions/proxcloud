@@ -18,6 +18,13 @@ func (s AppSession) Token() string    { return s.token }
 func (s AppSession) Accessor() string { return s.accessor }
 func (s AppSession) TTL() int         { return s.ttl }
 
+// NativeSession is what the holder of a recorded token may learn about it.
+// The accessor is absent: only the portal revokes by accessor.
+type NativeSession struct {
+	Policy  string
+	Expires time.Time
+}
+
 // LoginApp returns only a checked service token. The portal must durably record
 // its hash and accessor, audit the result and recheck admission before delivery.
 func (n Namespace) LoginApp(ctx context.Context, provisioner string, g AppGrant, roleID, secretID string) (AppSession, error) {

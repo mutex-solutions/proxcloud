@@ -4,13 +4,19 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/deploy"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 )
 
 const nativeTestNS = "p-111111111111111111111111-222222222222222222222222"
@@ -22,6 +28,7 @@ type nativeStub struct {
 	readToken, path string
 	version         uint64
 	denied          bool
+	op              string // the last operation with a session
 }
 
 func (s *nativeStub) VaultEdgeIdentity(_ context.Context, id, pin string) error {
@@ -30,12 +37,40 @@ func (s *nativeStub) VaultEdgeIdentity(_ context.Context, id, pin string) error 
 	}
 	return nil
 }
-func (s *nativeStub) VaultAppNativeLogin(_ context.Context, id, ns, role, secret string) (string, int, error) {
+func (s *nativeStub) VaultAppNativeLogin(_ context.Context, id, ns, role, secret string) (string, vault.NativeSession, error) {
 	s.calls++
 	if s.denied || id != "pi-0123abcd" || ns != nativeTestNS {
-		return "", 0, vault.ErrDenied
+		return "", vault.NativeSession{}, vault.ErrDenied
 	}
-	return "opaque-test-token", 300, nil
+	return "opaque-test-token", vault.NativeSession{Policy: "pc-app-test", Expires: time.Now().Add(300 * time.Second)}, nil
+}
+func (s *nativeStub) session(op, id, ns, token, path string) error {
+	s.calls++
+	s.op, s.readToken, s.path = op, token, path
+	if id != "pi-0123abcd" || ns != nativeTestNS || token != "opaque-test-token" {
+		return vault.ErrDenied
+	}
+	return nil
+}
+func (s *nativeStub) VaultNativeSession(_ context.Context, id, ns, token string) (vault.NativeSession, error) {
+	return vault.NativeSession{Policy: "pc-kv-cli-read", Expires: time.Now().Add(time.Hour)}, s.session("lookup", id, ns, token, "")
+}
+func (s *nativeStub) VaultNativeRevoke(_ context.Context, id, ns, token string) error {
+	return s.session("revoke", id, ns, token, "")
+}
+func (s *nativeStub) VaultNativeHistory(_ context.Context, id, ns, token, path string) (vault.History, error) {
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	return vault.History{Current: 2, CreatedAt: at, ItemID: "private-item", Versions: []vault.Version{{Number: 2, CreatedAt: at}, {Number: 1, CreatedAt: at, Deleted: true, DeletedAt: at}}}, s.session("history", id, ns, token, path)
+}
+func (s *nativeStub) VaultNativeList(_ context.Context, id, ns, token, dir string) ([]string, error) {
+	return []string{"api/", "db"}, s.session("list", id, ns, token, dir)
+}
+func (s *nativeStub) VaultNativeCapabilities(_ context.Context, id, ns, token string, paths []string) (map[string][]string, error) {
+	out := map[string][]string{}
+	for _, p := range paths {
+		out[p] = []string{"read"}
+	}
+	return out, s.session("capabilities", id, ns, token, strings.Join(paths, " "))
 }
 func (s *nativeStub) VaultAppRead(_ context.Context, id, ns, token, path string, v uint64) (vault.Secret, error) {
 	s.calls++
@@ -104,6 +139,159 @@ func TestVaultNativeDispatch(t *testing.T) {
 		t.Fatal("read lost checked namespace or original app token")
 	}
 }
+
+// edgeRoute decides as the HAProxy of the workload edge does, from the rules in
+// its configuration. Only the tests that these rules use are known here.
+func edgeRoute(t *testing.T, r *http.Request) string {
+	t.Helper()
+	acls := map[string]func(string) bool{}
+	route := "refused"
+	for line := range strings.Lines(deploy.VaultNativeConfig) {
+		words := strings.Fields(line)
+		switch {
+		case len(words) > 3 && words[0] == "acl" && words[2] == "url_reg":
+			acls[words[1]] = regexp.MustCompile(words[3]).MatchString
+		case len(words) > 4 && words[0] == "acl" && strings.Join(words[2:4], " ") == "url -m":
+			acls[words[1]] = func(url string) bool { return url == words[5] }
+		case strings.HasPrefix(strings.TrimSpace(line), "http-request set-var(txn.route) str(") && !strings.Contains(line, "str(refused)"):
+			name, rest, _ := strings.Cut(strings.SplitN(line, "str(", 2)[1], ") if ")
+			acl, rest, _ := strings.Cut(rest, " ")
+			if acls[acl] == nil {
+				t.Fatal("rule without its acl", acl)
+			}
+			ok := acls[acl](r.RequestURI)
+			for _, m := range regexp.MustCompile(`(!?)\{ ([^}]+) \}`).FindAllStringSubmatch(rest, -1) {
+				var match bool
+				test := strings.Fields(m[2])
+				n, _ := strconv.ParseInt(test[len(test)-1], 10, 64)
+				switch strings.Join(test[:len(test)-1], " ") {
+				case "method", "method POST":
+					match = slices.Contains(test[1:], r.Method)
+				case "req.fhdr_cnt(X-Vault-Token) eq":
+					match = int64(len(r.Header.Values("X-Vault-Token"))) == n
+				case "req.hdr_val(content-length) gt":
+					match = r.ContentLength > n
+				case "req.hdr_val(content-length) le":
+					match = r.ContentLength <= n
+				default:
+					t.Fatal("unknown edge test", m[2])
+				}
+				ok = ok && match == (m[1] == "")
+			}
+			if ok {
+				route = name
+			}
+		}
+	}
+	return route
+}
+
+// The requests of the pinned OpenBao 2.7.4 clients, as its sources send them:
+// writes are PUT without a content type, a list is a GET, the namespace ends
+// with a slash, and each KV command first asks for the mount of its path. The
+// Agent does so for a template.
+func TestVaultNativeClientRequests(t *testing.T) {
+	const bearer = "opaque-test-token"
+	self := `{"path":"secret/data/shop/db","token":"` + bearer + `"}`
+	deep := strings.Repeat("a/", 7) + "a"
+	namespace := regexp.MustCompile(regexp.MustCompile(`X-Vault-Namespace\) -m reg (\S+)`).FindStringSubmatch(deploy.VaultNativeConfig)[1])
+	if !namespace.MatchString(nativeTestNS) || !namespace.MatchString(nativeTestNS+"/") || namespace.MatchString(nativeTestNS+"//") || namespace.MatchString(nativeTestNS+"/a") {
+		t.Error("wrong namespaces at the edge")
+	}
+	if b, _ := json.Marshal(nativeSecret(7, map[string]string{"user": "demo"})); string(b) != `{"data":{"user":"demo"},"metadata":{"deletion_time":"","destroyed":false,"version":7}}` {
+		t.Error("the Agent takes this secret for a deleted one", string(b))
+	}
+	for _, tc := range []struct{ name, method, uri, body, route, op, path, answer string }{
+		{"agent login", "PUT", "/v1/auth/approle/login", nativeBody, "login", "", "", `"metadata":{"role_name":"pc-app-test"},"orphan":true,"policies":["pc-app-test"],"renewable":false`},
+		{"direct login", "POST", "/v1/auth/approle/login", nativeBody, "login", "", "", `"client_token":"opaque-test-token"`},
+		{"agent template", "GET", "/v1/sys/internal/ui/mounts/secret/data/shop/db", "", "mount", "lookup", "", `{"data":{"options":{"version":"2"},"path":"secret/","type":"kv"}}`},
+		{"login", "GET", "/v1/auth/token/lookup-self", "", "lookup-self", "lookup", "", `"id":"opaque-test-token","meta":null,"num_uses":0,"orphan":true,"policies":["pc-kv-cli-read"],"renewable":false,"ttl":3599,"type":"service"`},
+		{"kv get -mount", "GET", "/v1/sys/internal/ui/mounts/secret", "", "mount", "lookup", "", `"version":"2"`},
+		{"kv get", "GET", "/v1/sys/internal/ui/mounts/secret/shop/db", "", "mount", "lookup", "", `"version":"2"`},
+		{"kv get data", "GET", "/v1/secret/data/shop/db", "", "read", "", "shop/db", "request refused"},
+		{"kv get -version", "GET", "/v1/secret/data/shop/db?version=3", "", "read", "", "shop/db", "request refused"},
+		{"kv list", "GET", "/v1/secret/metadata?list=true", "", "list", "list", "", `{"data":{"keys":["api/","db"]}}`},
+		{"kv list shop", "GET", "/v1/secret/metadata/shop?list=true", "", "list", "list", "shop", `"api/"`},
+		{"kv metadata get", "GET", "/v1/secret/metadata/shop/db", "", "metadata", "history", "shop/db", `{"data":{"created_time":"2026-01-02T03:04:05Z","current_version":2,"versions":{"1":{"created_time":"2026-01-02T03:04:05Z","deletion_time":"2026-01-02T03:04:05Z","destroyed":false},"2":{"created_time":"2026-01-02T03:04:05Z","deletion_time":"","destroyed":false}}}}`},
+		{"token capabilities", "POST", "/v1/sys/capabilities-self", self, "capabilities-self", "capabilities", "secret/data/shop/db", `{"data":{"capabilities":["read"],"secret/data/shop/db":["read"]}}`},
+		{"write capabilities", "PUT", "/v1/sys/capabilities-self", `{"paths":["a","b"]}`, "capabilities-self", "capabilities", "a b", `{"data":{"a":["read"],"b":["read"]}}`},
+		{"token revoke -self", "PUT", "/v1/auth/token/revoke-self", "", "revoke-self", "revoke", "", ""},
+		{"deepest path", "GET", "/v1/secret/metadata/" + deep, "", "metadata", "history", deep, `"current_version":2`},
+		{"deepest mount path", "GET", "/v1/sys/internal/ui/mounts/secret/data/" + deep, "", "mount", "lookup", "", `"version":"2"`},
+
+		{name: "too deep", method: "GET", uri: "/v1/secret/metadata/a/" + deep},
+		{name: "mount too deep", method: "GET", uri: "/v1/sys/internal/ui/mounts/secret/a/" + deep},
+		{name: "renew", method: "PUT", uri: "/v1/auth/token/renew-self", body: `{}`},
+		{name: "lookup of another token", method: "POST", uri: "/v1/auth/token/lookup", body: `{"token":"other"}`},
+		{name: "revoke another token", method: "PUT", uri: "/v1/auth/token/revoke", body: `{"token":"other"}`},
+		{name: "revoke by GET", method: "GET", uri: "/v1/auth/token/revoke-self"},
+		{name: "token create", method: "POST", uri: "/v1/auth/token/create", body: `{}`},
+		{name: "capabilities of another", method: "POST", uri: "/v1/sys/capabilities", body: `{}`},
+		{name: "all mounts", method: "GET", uri: "/v1/sys/internal/ui/mounts"},
+		{name: "another mount", method: "GET", uri: "/v1/sys/internal/ui/mounts/transit"},
+		{name: "mount prefix", method: "GET", uri: "/v1/sys/internal/ui/mounts/secrets"},
+		{name: "mount with a slash", method: "GET", uri: "/v1/sys/internal/ui/mounts/secret/"},
+		{name: "namespaces", method: "GET", uri: "/v1/sys/internal/ui/namespaces"},
+		{name: "wrapping", method: "PUT", uri: "/v1/sys/wrapping/unwrap", body: `{}`},
+		{name: "leases", method: "PUT", uri: "/v1/sys/leases/renew", body: `{}`},
+		{name: "health", method: "GET", uri: "/v1/sys/health"},
+		{name: "metadata write", method: "PUT", uri: "/v1/secret/metadata/shop/db", body: `{}`},
+		{name: "forget", method: "DELETE", uri: "/v1/secret/metadata/shop/db"},
+		{name: "list false", method: "GET", uri: "/v1/secret/metadata/shop?list=false"},
+		{name: "list after", method: "GET", uri: "/v1/secret/metadata/shop?after=a&list=true"},
+		{name: "list data", method: "GET", uri: "/v1/secret/data/shop?list=true"},
+		{name: "version of another", method: "GET", uri: "/v1/secret/metadata/shop/db?version=1"},
+		{name: "version 0", method: "GET", uri: "/v1/secret/data/shop/db?version=0"},
+		{name: "traversal", method: "GET", uri: "/v1/secret/metadata/../data"},
+		{name: "wildcard", method: "GET", uri: "/v1/secret/metadata/shop/*"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			peer, s := nativeRequest()
+			r := httptest.NewRequest(tc.method, tc.uri, strings.NewReader(tc.body))
+			r.TLS = peer.TLS
+			r.Header.Set("X-Vault-Namespace", nativeTestNS+"/")
+			r.Header.Set("X-Vault-Request", "true")
+			if tc.route != "login" {
+				r.Header.Set("X-Vault-Token", bearer)
+			}
+			want := tc.route
+			if want == "" {
+				want = "refused"
+			}
+			if got := edgeRoute(t, r); got != want {
+				t.Errorf("edge route %s, want %s", got, want)
+			}
+			if got, _, _ := nativeRoute(r); got != tc.route {
+				t.Errorf("portal route %q, want %q", got, tc.route)
+			}
+			w := httptest.NewRecorder()
+			(vaultNativeHandler{s, s}).ServeHTTP(w, r)
+			status := map[string]int{"": 404, "read": 404, "revoke-self": 204}[tc.route] // the stub has no secret
+			if status == 0 {
+				status = 200
+			}
+			if w.Code != status || !strings.Contains(w.Body.String(), tc.answer) || strings.Contains(w.Body.String(), "private-item") {
+				t.Error(w.Code, w.Body.String())
+			}
+			if tc.route == "" && s.calls != 0 || tc.route != "" && (s.calls != 1 || s.op != tc.op || s.path != tc.path) {
+				t.Error("dispatched to", s.calls, s.op, s.path)
+			}
+		})
+	}
+}
+
+func TestVaultNativeCapabilityBody(t *testing.T) {
+	for body, want := range map[string]int{
+		`{"path":"a"}`: 1, `{"path":["a","b"]}`: 2, `{"paths":["a"],"path":"b"}`: 1, `{"path":"a","token":"mine"}`: 1,
+		`{}`: 0, `{"path":""}`: 0, `{"path":"a","token":"other"}`: 0, `{"path":"a","accessor":"x"}`: 0, `{"path":7}`: 0, `{"path":"a"}{}`: 0,
+		`{"paths":["` + strings.Repeat(`a","`, 32) + `a"]}`: 0, `{"path":"` + strings.Repeat("a", 513) + `"}`: 0,
+	} {
+		if paths, ok := nativeCapabilityPaths(strings.NewReader(body), "mine"); ok != (want > 0) || ok && len(paths) != want {
+			t.Errorf("%.40s: %v %v", body, paths, ok)
+		}
+	}
+}
+
 func TestVaultNativeRejectsHeaderNames(t *testing.T) {
 	for _, name := range []string{"Cookie", "cOoKiE", "Authorization", "Upgrade", "Content-Encoding"} {
 		for _, values := range [][]string{nil, {""}, {"ignored", "also ignored"}} {
@@ -119,7 +307,7 @@ func TestVaultNativeRejectsHeaderNames(t *testing.T) {
 }
 
 func TestVaultNativeClosed(t *testing.T) {
-	for _, test := range []string{"unverified", "pin", "duplicate namespace", "wrong namespace", "wrap", "spoof", "authorization", "body", "role duplicate", "url namespace", "encoded", "query", "absolute", "ui", "admin", "token", "chunked"} {
+	for _, test := range []string{"unverified", "pin", "duplicate namespace", "wrong namespace", "namespace path", "wrap", "spoof", "authorization", "body", "role duplicate", "url namespace", "encoded", "query", "absolute", "ui", "admin", "token", "chunked", "content type", "body on a lookup", "no token"} {
 		t.Run(test, func(t *testing.T) {
 			r, s := nativeRequest()
 			switch test {
@@ -131,6 +319,8 @@ func TestVaultNativeClosed(t *testing.T) {
 				r.Header.Add("X-Vault-Namespace", nativeTestNS)
 			case "wrong namespace":
 				r.Header.Set("X-Vault-Namespace", "root")
+			case "namespace path":
+				r.Header.Set("X-Vault-Namespace", nativeTestNS+"//")
 			case "wrap":
 				r.Header.Set("X-Vault-Wrap-TTL", "60s")
 			case "spoof":
@@ -159,6 +349,13 @@ func TestVaultNativeClosed(t *testing.T) {
 				r.URL.Path = "/api/v1/admin/platform"
 			case "token":
 				r.Header.Set("X-Vault-Token", "some-token")
+			case "content type":
+				r.Header.Set("Content-Type", "text/plain")
+			case "body on a lookup":
+				r.Method, r.URL.Path = "GET", "/v1/auth/token/lookup-self"
+				r.Header.Set("X-Vault-Token", "opaque-test-token")
+			case "no token":
+				r.Method, r.URL.Path, r.ContentLength = "GET", "/v1/auth/token/lookup-self", 0
 			case "chunked":
 				r.TransferEncoding = []string{"chunked"}
 			}

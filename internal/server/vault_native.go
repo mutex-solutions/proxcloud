@@ -20,11 +20,17 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 )
 
-// VaultNativeService is not a proxy. Both operations must resolve the current
-// binding, site evidence, session and exact app grant before returning data.
+// VaultNativeService is not a proxy. Every operation must resolve the current
+// binding, site evidence, session and its login or person before it answers.
+// The arguments start with the installation and the namespace.
 type VaultNativeService interface {
-	VaultAppNativeLogin(context.Context, string, string, string, string) (string, int, error)
-	VaultAppRead(context.Context, string, string, string, string, uint64) (vault.Secret, error)
+	VaultAppNativeLogin(ctx context.Context, installation, namespace, role, secret string) (string, vault.NativeSession, error)
+	VaultAppRead(ctx context.Context, installation, namespace, token, path string, version uint64) (vault.Secret, error)
+	VaultNativeSession(ctx context.Context, installation, namespace, token string) (vault.NativeSession, error)
+	VaultNativeRevoke(ctx context.Context, installation, namespace, token string) error
+	VaultNativeHistory(ctx context.Context, installation, namespace, token, path string) (vault.History, error)
+	VaultNativeList(ctx context.Context, installation, namespace, token, dir string) ([]string, error)
+	VaultNativeCapabilities(ctx context.Context, installation, namespace, token string, paths []string) (map[string][]string, error)
 }
 type VaultEdgeAuthority interface {
 	VaultEdgeIdentity(context.Context, string, string) error
@@ -133,6 +139,92 @@ func nativeCredentials(r io.Reader) (string, string, bool) {
 	return role, secret, true
 }
 
+// nativePaths accepts one path or a list, as OpenBao does.
+type nativePaths []string
+
+func (p *nativePaths) UnmarshalJSON(b []byte) error {
+	var one string
+	if json.Unmarshal(b, &one) == nil {
+		*p = nativePaths{one}
+		return nil
+	}
+	return json.Unmarshal(b, (*[]string)(p))
+}
+
+// The command line repeats its own token in the body. No other token has an
+// answer here.
+func nativeCapabilityPaths(r io.Reader, token string) ([]string, bool) {
+	var in struct {
+		Token *string     `json:"token"`
+		Path  nativePaths `json:"path"`
+		Paths nativePaths `json:"paths"`
+	}
+	d := json.NewDecoder(io.LimitReader(r, nativeCapabilityBody+1))
+	d.DisallowUnknownFields()
+	if d.Decode(&in) != nil || d.Decode(new(any)) != io.EOF || in.Token != nil && *in.Token != token {
+		return nil, false
+	}
+	paths := in.Paths
+	if len(paths) == 0 {
+		paths = in.Path
+	}
+	return paths, len(paths) > 0 && len(paths) <= 32 && !slices.ContainsFunc(paths, func(s string) bool { return s == "" || len(s) > 512 })
+}
+
+const nativeCapabilityBody = 12 << 10
+
+// nativeRoutes is the closed list of requests, by the names that the edge logs.
+// files/native.cfg of the edge chart accepts the same list. The first group is
+// a secret path or, for a list, a directory.
+var nativeRoutes = []struct {
+	name  string
+	write bool // POST, or PUT as the OpenBao client sends every write
+	uri   *regexp.Regexp
+}{
+	{"login", true, regexp.MustCompile(`^/v1/auth/approle/login$`)},
+	{"revoke-self", true, regexp.MustCompile(`^/v1/auth/token/revoke-self$`)},
+	{"capabilities-self", true, regexp.MustCompile(`^/v1/sys/capabilities-self$`)},
+	{"lookup-self", false, regexp.MustCompile(`^/v1/auth/token/lookup-self$`)},
+	{"read", false, regexp.MustCompile(`^/v1/secret/data/([^?]+)(?:[?]version=([1-9][0-9]*))?$`)},
+	{"metadata", false, regexp.MustCompile(`^/v1/secret/metadata/([^?]+)$`)},
+	{"list", false, regexp.MustCompile(`^/v1/secret/metadata(?:/([^?]+))?[?]list=true$`)},
+	// The clients ask for the mount of the whole path that they want to read.
+	{"mount", false, regexp.MustCompile(`^/v1/sys/internal/ui/mounts/secret(?:/(?:data|metadata))?(?:/([^?]+))?$`)},
+}
+
+func nativeRoute(r *http.Request) (route, path string, version uint64) {
+	for _, n := range nativeRoutes {
+		m := n.uri.FindStringSubmatch(r.RequestURI)
+		if m == nil || n.write != (r.Method == http.MethodPost || r.Method == http.MethodPut) || !n.write && r.Method != http.MethodGet {
+			continue
+		}
+		if len(m) > 1 && m[1] != "" && !vault.ValidPath(m[1]) {
+			return "", "", 0
+		}
+		if len(m) > 2 && m[2] != "" {
+			var err error
+			if version, err = strconv.ParseUint(m[2], 10, 64); err != nil {
+				return "", "", 0
+			}
+		}
+		if len(m) > 1 {
+			path = m[1]
+		}
+		return n.name, path, version
+	}
+	return "", "", 0
+}
+
+func nativeAnswer(w http.ResponseWriter, data any) {
+	_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+}
+
+// nativeSecret is a live version: Vault gives no value of another one. The
+// Agent takes a secret without a deletion_time for a deleted one.
+func nativeSecret(version uint64, fields map[string]string) map[string]any {
+	return map[string]any{"data": fields, "metadata": map[string]any{"version": version, "deletion_time": "", "destroyed": false}}
+}
+
 func (h vaultNativeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
@@ -143,22 +235,10 @@ func (h vaultNativeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		nativeFailure(w, 404)
 		return
 	}
-	login := r.Method == http.MethodPost && r.URL.Path == "/v1/auth/approle/login" && r.URL.RawQuery == ""
-	path, has := strings.CutPrefix(r.URL.Path, "/v1/secret/data/")
-	read := r.Method == http.MethodGet && has && vault.ValidPath(path)
-	if !login && !read {
+	route, path, version := nativeRoute(r)
+	if route == "" {
 		nativeFailure(w, 404)
 		return
-	}
-	var version uint64
-	if r.URL.RawQuery != "" {
-		v, ok := strings.CutPrefix(r.URL.RawQuery, "version=")
-		n, err := strconv.ParseUint(v, 10, 64)
-		if !read || !ok || err != nil || n == 0 || strconv.FormatUint(n, 10) != v {
-			nativeFailure(w, 400)
-			return
-		}
-		version = n
 	}
 	if len(r.TransferEncoding) > 0 || len(r.Trailer) > 0 {
 		nativeFailure(w, 400)
@@ -177,7 +257,8 @@ func (h vaultNativeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	ns := oneHeader(r.Header, "X-Vault-Namespace")
+	// The OpenBao command line and Agent end every namespace with a slash.
+	ns := strings.TrimSuffix(oneHeader(r.Header, "X-Vault-Namespace"), "/")
 	if !nativeNamespace.MatchString(ns) {
 		nativeFailure(w, 400)
 		return
@@ -193,43 +274,114 @@ func (h vaultNativeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		nativeError(w, err)
 		return
 	}
-	if login {
-		ct := oneHeader(r.Header, "Content-Type")
-		if len(r.Header.Values("X-Vault-Token")) != 0 || r.ContentLength < 1 || r.ContentLength > 1024 || ct != "application/json" {
-			nativeFailure(w, 400)
-			return
-		}
+	limit := int64(0)
+	switch route {
+	case "login":
+		limit = 1024
+	case "capabilities-self":
+		limit = nativeCapabilityBody
+	}
+	// The OpenBao client sends JSON without a content type.
+	ct := r.Header.Values("Content-Type")
+	if limit == 0 && r.ContentLength != 0 || limit > 0 && (r.ContentLength < 1 || r.ContentLength > limit || len(ct) > 0 && !slices.Equal(ct, []string{"application/json"})) {
+		nativeFailure(w, 400)
+		return
+	}
+	if route == "login" {
 		role, secret, ok := nativeCredentials(r.Body)
-		if !ok {
+		if len(r.Header.Values("X-Vault-Token")) != 0 || !ok {
 			nativeFailure(w, 400)
 			return
 		}
-		token, ttl, err := h.ops.VaultAppNativeLogin(ctx, id, ns, role, secret)
+		token, session, err := h.ops.VaultAppNativeLogin(ctx, id, ns, role, secret)
 		if err != nil {
 			nativeError(w, err)
 			return
 		}
+		ttl := nativeTTL(session)
 		if !nativeBearer(token) || ttl < 1 || ttl > 300 || token == secret || token == role {
 			nativeFailure(w, 503)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{"client_token": token, "lease_duration": ttl, "renewable": false, "token_type": "service"}})
+		policies := []string{session.Policy}
+		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{"client_token": token, "lease_duration": ttl, "renewable": false, "token_type": "service", "orphan": true,
+			"policies": policies, "token_policies": policies, "metadata": map[string]string{"role_name": session.Policy}}})
 		return
 	}
 	token := oneHeader(r.Header, "X-Vault-Token")
-	if !nativeBearer(token) || r.ContentLength != 0 {
+	if !nativeBearer(token) {
 		nativeFailure(w, 400)
 		return
 	}
-	s, err := h.ops.VaultAppRead(ctx, id, ns, token, path, version)
-	if err != nil {
-		nativeError(w, err)
-		return
+	switch route {
+	case "read":
+		s, err := h.ops.VaultAppRead(ctx, id, ns, token, path, version)
+		if err != nil {
+			nativeError(w, err)
+			return
+		}
+		fields := s.Reveal()
+		if s.Version == 0 || (version != 0 && s.Version != version) || !vault.ValidFields(fields) {
+			nativeFailure(w, 503)
+			return
+		}
+		nativeAnswer(w, nativeSecret(s.Version, fields))
+	case "metadata":
+		history, err := h.ops.VaultNativeHistory(ctx, id, ns, token, path)
+		if err != nil {
+			nativeError(w, err)
+			return
+		}
+		versions := map[string]any{}
+		for _, v := range history.Versions {
+			deleted := ""
+			if v.Deleted {
+				deleted = v.DeletedAt.Format(time.RFC3339Nano)
+			}
+			versions[strconv.FormatUint(v.Number, 10)] = map[string]any{"created_time": v.CreatedAt, "deletion_time": deleted, "destroyed": v.Destroyed}
+		}
+		nativeAnswer(w, map[string]any{"current_version": history.Current, "created_time": history.CreatedAt, "versions": versions})
+	case "list":
+		keys, err := h.ops.VaultNativeList(ctx, id, ns, token, path)
+		if err != nil {
+			nativeError(w, err)
+			return
+		}
+		nativeAnswer(w, map[string]any{"keys": keys})
+	case "capabilities-self":
+		paths, ok := nativeCapabilityPaths(r.Body, token)
+		if !ok {
+			nativeFailure(w, 400)
+			return
+		}
+		granted, err := h.ops.VaultNativeCapabilities(ctx, id, ns, token, paths)
+		if err != nil {
+			nativeError(w, err)
+			return
+		}
+		if len(paths) == 1 {
+			granted["capabilities"] = granted[paths[0]]
+		}
+		nativeAnswer(w, granted)
+	case "revoke-self":
+		if err := h.ops.VaultNativeRevoke(ctx, id, ns, token); err != nil {
+			nativeError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	default: // lookup-self and mount
+		session, err := h.ops.VaultNativeSession(ctx, id, ns, token)
+		if err != nil {
+			nativeError(w, err)
+			return
+		}
+		if route == "mount" {
+			nativeAnswer(w, map[string]any{"path": "secret/", "type": "kv", "options": map[string]string{"version": "2"}})
+			return
+		}
+		nativeAnswer(w, map[string]any{"id": token, "type": "service", "policies": []string{session.Policy}, "ttl": nativeTTL(session), "expire_time": session.Expires,
+			"renewable": false, "orphan": true, "num_uses": 0, "meta": nil})
 	}
-	fields := s.Reveal()
-	if s.Version == 0 || (version != 0 && s.Version != version) || !vault.ValidFields(fields) {
-		nativeFailure(w, 503)
-		return
-	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"data": fields, "metadata": map[string]uint64{"version": s.Version}}})
 }
+
+func nativeTTL(s vault.NativeSession) int { return int(time.Until(s.Expires) / time.Second) }

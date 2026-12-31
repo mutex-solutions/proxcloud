@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
@@ -130,7 +132,7 @@ func (h *Handler) withVaultApp(ctx context.Context, installation, namespace, act
 		if !h.vaultRates.allow(row.ID, time.Now()) {
 			return vault.ErrRateLimited
 		}
-		if action == "VAULT_NATIVE_READ" {
+		if action != "VAULT_APP_LOGIN" {
 			a.event.RequestInterface = "VAULT_NATIVE"
 		}
 		if err := a.record(locked, "INTENT"); err != nil {
@@ -174,12 +176,13 @@ func (h *Handler) withVaultApp(ctx context.Context, installation, namespace, act
 	return nil
 }
 
-func (h *Handler) VaultAppNativeLogin(ctx context.Context, installation, namespace, roleID, secretID string) (string, int, error) {
+func (h *Handler) VaultAppNativeLogin(ctx context.Context, installation, namespace, roleID, secretID string) (string, vault.NativeSession, error) {
 	if !appUUID.MatchString(roleID) || !appUUID.MatchString(secretID) || roleID == secretID {
-		return "", 0, vault.ErrDenied
+		return "", vault.NativeSession{}, vault.ErrDenied
 	}
 	var session vault.AppSession
 	var ns vault.Namespace
+	var policy string
 	var expires time.Time
 	err := h.withVaultApp(ctx, installation, namespace, "VAULT_APP_LOGIN", func(c context.Context, v *vaultProvider, row vaultBindingRecord, quota *vaultQuota, n vault.Namespace, parent string, a *vaultAudit, epoch string) error {
 		var roles []vaultLogin
@@ -212,12 +215,12 @@ func (h *Handler) VaultAppNativeLogin(ctx context.Context, installation, namespa
 		if !expires.After(time.Now()) {
 			return vault.ErrDenied
 		}
+		policy = l.grant().PolicyName()
 		a.appSession = &vaultSessionRow{ID: appDigest(session.Token()), PublicID: vaultRandomID(), Kind: vaultAppSession, Scope: row,
 			LoginID: l.ID, Credential: l.Credential, Item: l.Item, Accessor: session.Accessor(), Expires: expires}
 		return nil
 	})
-	ttl := int(time.Until(expires) / time.Second)
-	if err != nil || ttl < 1 || session.Token() == "" {
+	if err != nil || time.Until(expires) < time.Second || session.Token() == "" {
 		if session.Token() != "" {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
@@ -226,56 +229,213 @@ func (h *Handler) VaultAppNativeLogin(ctx context.Context, installation, namespa
 		if err == nil {
 			err = vault.ErrUnavailable
 		}
-		return "", 0, err
+		return "", vault.NativeSession{}, err
 	}
-	return session.Token(), ttl, nil
+	return session.Token(), vault.NativeSession{Policy: policy, Expires: expires}, nil
 }
 
-func (h *Handler) VaultAppRead(ctx context.Context, installation, namespace, token, path string, version uint64) (vault.Secret, error) {
-	if token == "" || len(token) > 8192 || !vault.ValidPath(path) {
-		return vault.Secret{}, vault.ErrDenied
+// vaultHolder is the checked holder of one recorded token: a person, or an
+// application with the login that its one path comes from.
+type vaultHolder struct {
+	provider *vaultProvider
+	quota    *vaultQuota
+	ns       vault.Namespace
+	parent   string
+	audit    *vaultAudit
+	session  vaultSessionRow
+	login    vaultLogin
+}
+
+// person tells the two kinds apart. withNativeSession has checked the kind.
+func (s *vaultHolder) person() bool { return s.session.Human != nil }
+
+// item is the inventory item that the holder may read at this path.
+func (s *vaultHolder) item(path string) (string, error) {
+	if !s.person() {
+		if path != s.login.Path {
+			return "", vault.ErrDenied
+		}
+		return s.login.Item, nil
 	}
-	var result vault.Secret
+	slot, ok := s.quota.Secrets[path]
+	if !ok || slot.Pending {
+		return "", vault.ErrNotFound
+	}
+	return slot.ID, nil
+}
+
+// withNativeSession checks the record of the token, then the current login or
+// the current rights of the person. Everything but a login goes through here.
+func (h *Handler) withNativeSession(ctx context.Context, installation, namespace, action, token string, use func(context.Context, *vaultHolder) error) error {
+	if token == "" || len(token) > 8192 {
+		return vault.ErrDenied
+	}
 	var expiry time.Time
-	err := h.withVaultApp(ctx, installation, namespace, "VAULT_NATIVE_READ", func(c context.Context, v *vaultProvider, row vaultBindingRecord, quota *vaultQuota, n vault.Namespace, parent string, a *vaultAudit, epoch string) error {
-		var s vaultSessionRow
-		if found, err := v.db.C(vaultSessionTable).Get(c, appDigest(token), &s); err != nil || !found || s.Scope != row || token == parent {
+	err := h.withVaultApp(ctx, installation, namespace, action, func(c context.Context, v *vaultProvider, row vaultBindingRecord, quota *vaultQuota, n vault.Namespace, parent string, a *vaultAudit, epoch string) error {
+		s := vaultHolder{provider: v, quota: quota, ns: n, parent: parent, audit: a}
+		if found, err := v.db.C(vaultSessionTable).Get(c, appDigest(token), &s.session); err != nil || !found || s.session.Scope != row || token == parent {
 			return vault.ErrDenied
 		}
-		if s.Kind == vaultHumanSession {
-			if err := h.checkHumanSession(c, s, row, epoch, vaultReveal); err != nil {
+		expiry = s.session.Expires
+		if s.session.Kind == vaultHumanSession {
+			if err := h.checkHumanSession(c, s.session, row, epoch, vaultReveal); err != nil {
 				return err
 			}
-			slot, ok := quota.Secrets[path]
-			if !ok || slot.Pending {
-				return vault.ErrNotFound
-			}
-			a.event.Actor = &audit.AuditActor{Type: audit.ActorUser, ID: s.Human.Subject}
-			a.item, a.version, expiry = slot.ID, version, s.Expires
-			var err error
-			result, err = a.readSecret(c, n, token, path, version)
-			if err != nil {
+			a.event.Actor = &audit.AuditActor{Type: audit.ActorUser, ID: s.session.Human.Subject}
+			if err := use(c, &s); err != nil {
 				return err
 			}
-			return h.checkHumanSession(c, s, row, epoch, vaultReveal)
+			return h.checkHumanSession(c, s.session, row, epoch, vaultReveal)
 		}
-		var l vaultLogin
-		if found, err := v.db.C(vaultLoginTable).Get(c, s.LoginID, &l); err != nil || !found || !l.matches(row, quota) || l.Epoch != epoch || !s.allows(l, path, time.Now()) {
+		l := &s.login
+		if found, err := v.db.C(vaultLoginTable).Get(c, s.session.LoginID, l); err != nil || !found || !l.matches(row, quota) || l.Epoch != epoch || !s.session.allows(*l, l.Path, time.Now()) {
 			return vault.ErrDenied
 		}
 		a.event.Actor = &audit.AuditActor{Type: "VAULT_APP", ID: l.ID}
-		a.item = l.Item
-		a.version = version
-		expiry = s.Expires
+		return use(c, &s)
+	})
+	if err == nil && !expiry.After(time.Now()) {
+		return vault.ErrDenied
+	}
+	return err
+}
+
+func (h *Handler) VaultAppRead(ctx context.Context, installation, namespace, token, path string, version uint64) (vault.Secret, error) {
+	if !vault.ValidPath(path) {
+		return vault.Secret{}, vault.ErrDenied
+	}
+	var result vault.Secret
+	err := h.withNativeSession(ctx, installation, namespace, "VAULT_NATIVE_READ", token, func(c context.Context, s *vaultHolder) error {
 		var err error
-		result, err = a.readSecret(c, n, token, path, version) // always the app's own token
+		if s.audit.item, err = s.item(path); err != nil {
+			return err
+		}
+		s.audit.version = version
+		result, err = s.audit.readSecret(c, s.ns, token, path, version) // always the holder's own token
 		return err
 	})
 	if err != nil {
 		return vault.Secret{}, err
 	}
-	if !expiry.After(time.Now()) {
-		return vault.Secret{}, vault.ErrDenied
-	}
 	return result, nil
+}
+
+// VaultNativeSession answers for the token itself. Its generated policy has no
+// default policy, so Vault would refuse to look it up.
+func (h *Handler) VaultNativeSession(ctx context.Context, installation, namespace, token string) (vault.NativeSession, error) {
+	var out vault.NativeSession
+	err := h.withNativeSession(ctx, installation, namespace, "VAULT_NATIVE_LOOKUP", token, func(_ context.Context, s *vaultHolder) error {
+		out.Expires = s.session.Expires
+		switch {
+		case !s.person():
+			out.Policy = s.login.grant().PolicyName()
+		case s.session.Human.Write:
+			out.Policy = "pc-kv-cli-write"
+		default:
+			out.Policy = "pc-kv-cli-read"
+		}
+		return nil
+	})
+	return out, err
+}
+
+// VaultNativeRevoke ends the session here before Vault is asked. If the cleanup
+// fails, the blocked row stays for the maintenance job.
+func (h *Handler) VaultNativeRevoke(ctx context.Context, installation, namespace, token string) error {
+	return h.withNativeSession(ctx, installation, namespace, "VAULT_NATIVE_REVOKE", token, func(c context.Context, s *vaultHolder) error {
+		s.audit.item = s.session.PublicID
+		blocked, err := s.provider.blockSession(c, s.session)
+		if err != nil {
+			return err
+		}
+		return s.provider.cleanupSession(c, s.ns, s.parent, blocked)
+	})
+}
+
+// VaultNativeHistory and VaultNativeList are for persons only: a login covers
+// the value at one path, not its history or its siblings.
+func (h *Handler) VaultNativeHistory(ctx context.Context, installation, namespace, token, path string) (vault.History, error) {
+	if !vault.ValidPath(path) {
+		return vault.History{}, vault.ErrDenied
+	}
+	var out vault.History
+	err := h.withNativeSession(ctx, installation, namespace, "VAULT_NATIVE_METADATA", token, func(c context.Context, s *vaultHolder) error {
+		if !s.person() {
+			return vault.ErrDenied
+		}
+		var err error
+		if s.audit.item, err = s.item(path); err != nil {
+			return err
+		}
+		out, err = s.ns.History(c, token, path)
+		return err
+	})
+	if err != nil {
+		return vault.History{}, err
+	}
+	return out, nil
+}
+
+// VaultNativeList names the direct children of a directory, "" for the root,
+// from the same inventory as the console. A directory ends with a slash.
+func (h *Handler) VaultNativeList(ctx context.Context, installation, namespace, token, dir string) ([]string, error) {
+	var out []string
+	err := h.withNativeSession(ctx, installation, namespace, "VAULT_NATIVE_LIST", token, func(_ context.Context, s *vaultHolder) error {
+		if !s.person() {
+			return vault.ErrDenied
+		}
+		if out = vaultChildren(s.quota.Secrets, dir); len(out) == 0 {
+			return vault.ErrNotFound
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func vaultChildren(slots map[string]vaultSlot, dir string) []string {
+	if dir != "" {
+		dir += "/"
+	}
+	var out []string
+	for _, name := range vaultNames(slots) {
+		rest, ok := strings.CutPrefix(name, dir)
+		if !ok {
+			continue
+		}
+		if first, _, deeper := strings.Cut(rest, "/"); deeper {
+			rest = first + "/"
+		}
+		out = append(out, rest)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// VaultNativeCapabilities tells what the token can do on the routes that the
+// native endpoint serves. A new route there needs its answer here.
+func (h *Handler) VaultNativeCapabilities(ctx context.Context, installation, namespace, token string, paths []string) (map[string][]string, error) {
+	out := make(map[string][]string, len(paths))
+	err := h.withNativeSession(ctx, installation, namespace, "VAULT_NATIVE_CAPABILITIES", token, func(_ context.Context, s *vaultHolder) error {
+		for _, path := range paths {
+			out[path] = s.capabilities(path)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *vaultHolder) capabilities(path string) []string {
+	if name, ok := strings.CutPrefix(path, "secret/data/"); ok && vault.ValidPath(name) && (s.person() || name == s.login.Path) {
+		return []string{"read"}
+	}
+	if name, ok := strings.CutPrefix(strings.TrimSuffix(path, "/")+"/", "secret/metadata/"); ok && s.person() && (name == "" || vault.ValidPath(strings.TrimSuffix(name, "/"))) {
+		return []string{"list", "read"}
+	}
+	return []string{"deny"}
 }
