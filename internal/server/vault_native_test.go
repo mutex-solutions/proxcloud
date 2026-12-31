@@ -72,6 +72,12 @@ func (s *nativeStub) VaultNativeCapabilities(_ context.Context, id, ns, token st
 	}
 	return out, s.session("capabilities", id, ns, token, strings.Join(paths, " "))
 }
+func (s *nativeStub) VaultNativeChange(_ context.Context, id, ns, token, op, name string, body []byte) (any, error) {
+	if err := s.session(op, id, ns, token, name); err != nil || strings.HasSuffix(op, "delete") {
+		return nil, err
+	}
+	return map[string]string{"got": string(body)}, nil
+}
 func (s *nativeStub) VaultAppRead(_ context.Context, id, ns, token, path string, v uint64) (vault.Secret, error) {
 	s.calls++
 	s.readToken, s.path, s.version = token, path, v
@@ -215,6 +221,13 @@ func TestVaultNativeClientRequests(t *testing.T) {
 		{"kv metadata get", "GET", "/v1/secret/metadata/shop/db", "", "metadata", "history", "shop/db", `{"data":{"created_time":"2026-01-02T03:04:05Z","current_version":2,"versions":{"1":{"created_time":"2026-01-02T03:04:05Z","deletion_time":"2026-01-02T03:04:05Z","destroyed":false},"2":{"created_time":"2026-01-02T03:04:05Z","deletion_time":"","destroyed":false}}}}`},
 		{"token capabilities", "POST", "/v1/sys/capabilities-self", self, "capabilities-self", "capabilities", "secret/data/shop/db", `{"data":{"capabilities":["read"],"secret/data/shop/db":["read"]}}`},
 		{"write capabilities", "PUT", "/v1/sys/capabilities-self", `{"paths":["a","b"]}`, "capabilities-self", "capabilities", "a b", `{"data":{"a":["read"],"b":["read"]}}`},
+		{"kv put -cas=0", "PUT", "/v1/secret/data/shop/db", "{}", "write", "write", "shop/db", `{"data":{"got":"{}"}}`},
+		{"direct write", "POST", "/v1/secret/data/" + deep, "{}", "write", "write", deep, `"got"`},
+		{"largest write", "PUT", "/v1/secret/data/shop/db", strings.Repeat("a", 64<<10), "write", "write", "shop/db", `a"}`},
+		{"kv delete -versions", "PUT", "/v1/secret/delete/shop/db", "{}", "delete", "delete", "shop/db", ""},
+		{"kv undelete", "PUT", "/v1/secret/undelete/shop/db", "{}", "undelete", "undelete", "shop/db", ""},
+		{"write transit encrypt", "PUT", "/v1/transit/encrypt/orders", "{}", "encrypt", "encrypt", "orders", `"got"`},
+		{"write transit decrypt", "PUT", "/v1/transit/decrypt/orders", "{}", "decrypt", "decrypt", "orders", `"got"`},
 		{"token revoke -self", "PUT", "/v1/auth/token/revoke-self", "", "revoke-self", "revoke", "", ""},
 		{"deepest path", "GET", "/v1/secret/metadata/" + deep, "", "metadata", "history", deep, `"current_version":2`},
 		{"deepest mount path", "GET", "/v1/sys/internal/ui/mounts/secret/data/" + deep, "", "mount", "lookup", "", `"version":"2"`},
@@ -236,6 +249,18 @@ func TestVaultNativeClientRequests(t *testing.T) {
 		{name: "leases", method: "PUT", uri: "/v1/sys/leases/renew", body: `{}`},
 		{name: "health", method: "GET", uri: "/v1/sys/health"},
 		{name: "metadata write", method: "PUT", uri: "/v1/secret/metadata/shop/db", body: `{}`},
+		{name: "write to a version", method: "PUT", uri: "/v1/secret/data/shop/db?version=1", body: `{}`},
+		{name: "write without a path", method: "PUT", uri: "/v1/secret/data/", body: `{}`},
+		{name: "write too deep", method: "PUT", uri: "/v1/secret/data/a/" + deep, body: `{}`},
+		{name: "patch", method: "PATCH", uri: "/v1/secret/data/shop/db", body: `{}`},
+		{name: "delete the latest version", method: "DELETE", uri: "/v1/secret/data/shop/db"},
+		{name: "delete by GET", method: "GET", uri: "/v1/secret/delete/shop/db"},
+		{name: "destroy", method: "PUT", uri: "/v1/secret/destroy/shop/db", body: `{}`},
+		{name: "engine settings", method: "PUT", uri: "/v1/secret/config", body: `{}`},
+		{name: "create a key", method: "PUT", uri: "/v1/transit/keys/orders", body: `{}`},
+		{name: "rotate a key", method: "PUT", uri: "/v1/transit/keys/orders/rotate", body: `{}`},
+		{name: "export a key", method: "GET", uri: "/v1/transit/export/encryption-key/orders"},
+		{name: "encrypt below a key", method: "PUT", uri: "/v1/transit/encrypt/orders/other", body: `{}`},
 		{name: "forget", method: "DELETE", uri: "/v1/secret/metadata/shop/db"},
 		{name: "list false", method: "GET", uri: "/v1/secret/metadata/shop?list=false"},
 		{name: "list after", method: "GET", uri: "/v1/secret/metadata/shop?after=a&list=true"},
@@ -266,7 +291,7 @@ func TestVaultNativeClientRequests(t *testing.T) {
 			}
 			w := httptest.NewRecorder()
 			(vaultNativeHandler{s, s}).ServeHTTP(w, r)
-			status := map[string]int{"": 404, "read": 404, "revoke-self": 204}[tc.route] // the stub has no secret
+			status := map[string]int{"": 404, "read": 404, "revoke-self": 204, "delete": 204, "undelete": 204}[tc.route] // the stub has no secret
 			if status == 0 {
 				status = 200
 			}
@@ -307,7 +332,7 @@ func TestVaultNativeRejectsHeaderNames(t *testing.T) {
 }
 
 func TestVaultNativeClosed(t *testing.T) {
-	for _, test := range []string{"unverified", "pin", "duplicate namespace", "wrong namespace", "namespace path", "wrap", "spoof", "authorization", "body", "role duplicate", "url namespace", "encoded", "query", "absolute", "ui", "admin", "token", "chunked", "content type", "body on a lookup", "no token"} {
+	for _, test := range []string{"unverified", "pin", "duplicate namespace", "wrong namespace", "namespace path", "wrap", "spoof", "authorization", "body", "role duplicate", "url namespace", "encoded", "query", "absolute", "ui", "admin", "token", "chunked", "content type", "body on a lookup", "no token", "large write"} {
 		t.Run(test, func(t *testing.T) {
 			r, s := nativeRequest()
 			switch test {
@@ -356,6 +381,13 @@ func TestVaultNativeClosed(t *testing.T) {
 				r.Header.Set("X-Vault-Token", "opaque-test-token")
 			case "no token":
 				r.Method, r.URL.Path, r.ContentLength = "GET", "/v1/auth/token/lookup-self", 0
+			case "large write":
+				r.Method, r.URL.Path, r.ContentLength = "PUT", "/v1/secret/data/shop/db", nativeChangeBody+1
+				r.Header.Set("X-Vault-Token", "opaque-test-token")
+				r.RequestURI = r.URL.RequestURI()
+				if got := edgeRoute(t, r); got != "refused" {
+					t.Error("large write passes the edge")
+				}
 			case "chunked":
 				r.TransferEncoding = []string{"chunked"}
 			}

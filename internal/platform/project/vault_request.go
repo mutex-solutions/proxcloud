@@ -159,6 +159,37 @@ func vaultObject(data []byte, limit int) (map[string]json.RawMessage, error) {
 	return obj, nil
 }
 
+func vaultFields(raw json.RawMessage) (map[string]string, error) {
+	values, err := vaultObject(raw, 64)
+	if err != nil {
+		return nil, err
+	}
+	fields := make(map[string]string, len(values))
+	for k, v := range values {
+		var s string
+		if json.Unmarshal(v, &s) != nil {
+			return nil, vault.ErrInvalid
+		}
+		fields[k] = s
+	}
+	if !vault.ValidFields(fields) {
+		return nil, vault.ErrInvalid
+	}
+	return fields, nil
+}
+
+func vaultPlaintext(raw json.RawMessage) ([]byte, error) {
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return nil, vault.ErrInvalid
+	}
+	b, err := base64.StdEncoding.Strict().DecodeString(s)
+	if err != nil || len(b) == 0 || len(b) > 32<<10 || strings.ContainsAny(s, "\r\n") {
+		return nil, vault.ErrInvalid
+	}
+	return b, nil
+}
+
 func (q *vaultRequest) parse(r *http.Request) error {
 	params, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil || !vaultObjectID.MatchString(q.project) || r.Header.Values("X-Service-Id") != nil {
@@ -286,22 +317,10 @@ func (q *vaultRequest) parse(r *http.Request) error {
 			}
 		}
 		if q.action == vaultWrite {
-			values, err := vaultObject(obj["fields"], 64)
-			delete(obj, "fields")
-			if err != nil {
+			if q.fields, err = vaultFields(obj["fields"]); err != nil {
 				return err
 			}
-			q.fields = make(map[string]string, len(values))
-			for k, v := range values {
-				var s string
-				if json.Unmarshal(v, &s) != nil {
-					return vault.ErrInvalid
-				}
-				q.fields[k] = s
-			}
-			if !vault.ValidFields(q.fields) {
-				return vault.ErrInvalid
-			}
+			delete(obj, "fields")
 		}
 	case vaultCreate:
 		if !read("name", &q.key) || !vault.ValidKey(q.key) {
@@ -324,14 +343,10 @@ func (q *vaultRequest) parse(r *http.Request) error {
 				return vault.ErrInvalid
 			}
 		case vaultEncrypt:
-			var s string
-			if !read("plaintext", &s) {
-				return vault.ErrInvalid
+			if q.plaintext, err = vaultPlaintext(obj["plaintext"]); err != nil {
+				return err
 			}
-			q.plaintext, err = base64.StdEncoding.Strict().DecodeString(s)
-			if err != nil || len(q.plaintext) == 0 || len(q.plaintext) > 32<<10 || strings.ContainsAny(s, "\r\n") {
-				return vault.ErrInvalid
-			}
+			delete(obj, "plaintext")
 		case vaultDecrypt:
 			if !read("ciphertext", &q.ciphertext) || !vault.ValidCiphertext(q.ciphertext) {
 				return vault.ErrInvalid

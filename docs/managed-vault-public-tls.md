@@ -1,6 +1,6 @@
 # Managed Vault: public TLS and sign-in
 
-This page belongs to the [Managed Vault operator guide](managed-vault.md). It prepares the public certificate source and the sign-in client. Neither publishes a Vault, enables a listener or grants project access. In this build the public edge accepts AppRole logins and KV reads only: it refuses the OpenBao UI and OIDC callbacks, so browser and CLI sign-in through it do not work yet.
+This page belongs to the [Managed Vault operator guide](managed-vault.md). It prepares the public certificate source and the sign-in client. Neither publishes a Vault, enables a listener or grants project access. In this build the public edge accepts only the [listed requests](api.md#managed-vault-workload-endpoint): it refuses the OpenBao UI and OIDC callbacks, so browser and CLI sign-in through it do not work yet.
 
 ## Public certificate
 

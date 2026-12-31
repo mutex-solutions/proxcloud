@@ -1,14 +1,18 @@
 package project
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -138,11 +142,12 @@ func (h *Handler) withVaultApp(ctx context.Context, installation, namespace, act
 		if err := a.record(locked, "INTENT"); err != nil {
 			return err
 		}
-		err = v.admit(locked, t, action, func(c context.Context, in *platformlife.Installation, _ bool) error {
+		err = v.admit(locked, t, action, func(c context.Context, in *platformlife.Installation, growth bool) error {
 			current, quota, err := v.appScope(c, t, row.Owner.Organization, in)
 			if err != nil || current != row || !v.nativeReady(c, in) {
 				return vault.ErrUnavailable
 			}
+			quota.growth = growth
 			return v.withAppNamespace(c, in, row, func(n vault.Namespace, parent string) error { return use(c, v, row, quota, n, parent, &a, epoch) })
 		})
 		if err != nil {
@@ -165,7 +170,7 @@ func (h *Handler) withVaultApp(ctx context.Context, installation, namespace, act
 		if a.record(ctx, audit.OutcomeFailure) != nil {
 			return vault.ErrUnavailable
 		}
-		if err == vault.ErrDenied || err == vault.ErrRateLimited || err == vault.ErrNotFound {
+		if err == vault.ErrDenied || err == vault.ErrRateLimited || err == vault.ErrNotFound || err == vault.ErrConflict || err == vault.ErrInvalid {
 			return err
 		}
 		if !called && errors.Is(err, context.DeadlineExceeded) {
@@ -244,6 +249,7 @@ type vaultHolder struct {
 	audit    *vaultAudit
 	session  vaultSessionRow
 	login    vaultLogin
+	write    bool // only for capabilities
 }
 
 // person tells the two kinds apart. withNativeSession has checked the kind.
@@ -266,9 +272,14 @@ func (s *vaultHolder) item(path string) (string, error) {
 
 // withNativeSession checks the record of the token, then the current login or
 // the current rights of the person. Everything but a login goes through here.
+// An action of the console needs its own right, any other one the right to read.
 func (h *Handler) withNativeSession(ctx context.Context, installation, namespace, action, token string, use func(context.Context, *vaultHolder) error) error {
 	if token == "" || len(token) > 8192 {
 		return vault.ErrDenied
+	}
+	right := vaultReveal
+	if vaultPermission(action) != "" {
+		right = action
 	}
 	var expiry time.Time
 	err := h.withVaultApp(ctx, installation, namespace, action, func(c context.Context, v *vaultProvider, row vaultBindingRecord, quota *vaultQuota, n vault.Namespace, parent string, a *vaultAudit, epoch string) error {
@@ -278,14 +289,14 @@ func (h *Handler) withNativeSession(ctx context.Context, installation, namespace
 		}
 		expiry = s.session.Expires
 		if s.session.Kind == vaultHumanSession {
-			if err := h.checkHumanSession(c, s.session, row, epoch, vaultReveal); err != nil {
+			if err := h.checkHumanSession(c, s.session, row, epoch, right); err != nil {
 				return err
 			}
 			a.event.Actor = &audit.AuditActor{Type: audit.ActorUser, ID: s.session.Human.Subject}
 			if err := use(c, &s); err != nil {
 				return err
 			}
-			return h.checkHumanSession(c, s.session, row, epoch, vaultReveal)
+			return h.checkHumanSession(c, s.session, row, epoch, right)
 		}
 		l := &s.login
 		if found, err := v.db.C(vaultLoginTable).Get(c, s.session.LoginID, l); err != nil || !found || !l.matches(row, quota) || l.Epoch != epoch || !s.session.allows(*l, l.Path, time.Now()) {
@@ -395,6 +406,82 @@ func (h *Handler) VaultNativeList(ctx context.Context, installation, namespace, 
 	return out, nil
 }
 
+// VaultNativeChange runs a write or a Transit request as the same operation of
+// the console: one lock, rate, inventory and audit action for both, but the
+// caller's own token at Vault. It is for persons only: a login covers no more
+// than the value at one path. The answer is the data of the reply, or nil.
+func (h *Handler) VaultNativeChange(ctx context.Context, installation, namespace, token, operation, name string, body []byte) (any, error) {
+	q, err := nativeChange(operation, name, body)
+	if err != nil {
+		return nil, err
+	}
+	var answer vaultAnswer
+	err = h.withNativeSession(ctx, installation, namespace, q.action, token, func(c context.Context, s *vaultHolder) error {
+		if !s.person() {
+			return vault.ErrDenied
+		}
+		s.audit.item, s.audit.version = cmp.Or(s.quota.Secrets[q.path].ID, s.quota.Keys[q.key].ID), q.version
+		var err error
+		answer, err = s.quota.execute(c, s.ns, token, s.parent, q, s.audit)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	switch q.action {
+	case vaultDelete, vaultUndo:
+		return nil, nil
+	case vaultWrite:
+		return map[string]any{"version": answer().(map[string]uint64)["version"], "deletion_time": "", "destroyed": false}, nil
+	}
+	return answer(), nil
+}
+
+// nativeChange reads the body of an OpenBao client. As in the console, a write
+// needs its check-and-set version and a deletion names one version.
+func nativeChange(operation, name string, body []byte) (vaultRequest, error) {
+	obj, err := vaultObject(body, 2)
+	if err != nil || !utf8.Valid(body) {
+		return vaultRequest{}, vault.ErrInvalid
+	}
+	q, members, valid := vaultRequest{path: name}, 1, vault.ValidPath(name)
+	switch operation {
+	case "write":
+		q.action, members = vaultWrite, 2
+		var options map[string]json.RawMessage
+		if options, err = vaultObject(obj["options"], 1); err == nil {
+			valid = valid && json.Unmarshal(options["cas"], &q.cas) == nil && q.cas != ^uint64(0)
+			q.fields, err = vaultFields(obj["data"])
+		}
+	case "delete", "undelete":
+		q.action = vaultDelete
+		if operation == "undelete" {
+			q.action = vaultUndo
+		}
+		var versions []json.Number // the command line sends strings
+		if err = json.Unmarshal(obj["versions"], &versions); err == nil && len(versions) == 1 {
+			q.version, err = strconv.ParseUint(string(versions[0]), 10, 64)
+		}
+		valid = valid && q.version != 0
+	case "encrypt", "decrypt":
+		q.path, q.key, valid = "", name, vault.ValidKey(name)
+		if operation == "encrypt" {
+			q.action = vaultEncrypt
+			q.plaintext, err = vaultPlaintext(obj["plaintext"])
+			break
+		}
+		q.action = vaultDecrypt
+		err = json.Unmarshal(obj["ciphertext"], &q.ciphertext)
+		valid = valid && vault.ValidCiphertext(q.ciphertext)
+	default:
+		valid = false
+	}
+	if err != nil || !valid || len(obj) != members {
+		return vaultRequest{}, vault.ErrInvalid
+	}
+	return q, nil
+}
+
 func vaultChildren(slots map[string]vaultSlot, dir string) []string {
 	if dir != "" {
 		dir += "/"
@@ -418,7 +505,8 @@ func vaultChildren(slots map[string]vaultSlot, dir string) []string {
 // native endpoint serves. A new route there needs its answer here.
 func (h *Handler) VaultNativeCapabilities(ctx context.Context, installation, namespace, token string, paths []string) (map[string][]string, error) {
 	out := make(map[string][]string, len(paths))
-	err := h.withNativeSession(ctx, installation, namespace, vaultNativeCaps, token, func(_ context.Context, s *vaultHolder) error {
+	err := h.withNativeSession(ctx, installation, namespace, vaultNativeCaps, token, func(c context.Context, s *vaultHolder) error {
+		s.write = s.person() && h.checkHumanSession(c, s.session, s.session.Scope, s.session.Human.Epoch, vaultWrite) == nil
 		for _, path := range paths {
 			out[path] = s.capabilities(path)
 		}
@@ -432,10 +520,22 @@ func (h *Handler) VaultNativeCapabilities(ctx context.Context, installation, nam
 
 func (s *vaultHolder) capabilities(path string) []string {
 	if name, ok := strings.CutPrefix(path, "secret/data/"); ok && vault.ValidPath(name) && (s.person() || name == s.login.Path) {
+		if s.write {
+			return []string{"create", "read", "update"}
+		}
 		return []string{"read"}
 	}
 	if name, ok := strings.CutPrefix(strings.TrimSuffix(path, "/")+"/", "secret/metadata/"); ok && s.person() && (name == "" || vault.ValidPath(strings.TrimSuffix(name, "/"))) {
 		return []string{"list", "read"}
+	}
+	for _, change := range []struct {
+		prefix  string
+		granted bool
+		valid   func(string) bool
+	}{{"secret/delete/", s.write, vault.ValidPath}, {"secret/undelete/", s.write, vault.ValidPath}, {"transit/encrypt/", s.write, vault.ValidKey}, {"transit/decrypt/", s.person(), vault.ValidKey}} {
+		if name, ok := strings.CutPrefix(path, change.prefix); ok && change.granted && change.valid(name) {
+			return []string{"update"}
+		}
 	}
 	return []string{"deny"}
 }

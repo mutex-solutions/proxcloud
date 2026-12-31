@@ -158,7 +158,11 @@ also checks the live role, credential metadata and five-minute token ceiling.
 expiry and exact binding for up to 100 native sessions per binding. App reads
 check the login, credential and path identity. Human reads recheck the saved
 membership, project epoch, rights ceiling and strict SSO context. Both forward
-only the original tenant token. Interactive Vault admins can list metadata and
+only the original tenant token. `VaultNativeChange` turns a client's KV write,
+version deletion or Transit request into the console's `vaultRequest` and runs
+`vaultQuota.execute` under the same project lock, rate, inventory and audit
+action, for a person with the right to that action. Only the settlement of a new
+secret uses the provisioner. Interactive Vault admins can list metadata and
 block one session before retryable accessor cleanup. Blocking moves the row off
 its token digest and portal expiry, so older replicas refuse it and cannot prune
 its accessor. Session revocation does not
@@ -205,7 +209,7 @@ certificate must have exactly one installation URI SAN and match the recorded
 SHA-256 leaf fingerprint. `nativeRoute` names the closed list of requests, the
 same as the rules of the edge's `files/native.cfg`; a test replays the requests
 of the pinned OpenBao clients through both. Each goes to a typed project
-operation. Reads use the caller's token at Vault. The portal itself answers
+operation. Reads and changes use the caller's token at Vault. The portal itself answers
 token lookup, capabilities, the mount and directory names, from its session
 record and inventory. The raw request never becomes an upstream URL.
 The separate edge Deployment has neither a private backend nor store or

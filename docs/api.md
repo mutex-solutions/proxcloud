@@ -170,12 +170,18 @@ The address of `vault.host` serves OpenBao clients: the Agent, the `bao` command
 | `GET /v1/secret/data/{path}`, optionally `?version=N` | One live version. An application token reads only the path of its login. |
 | `GET /v1/secret/metadata/{path}` | Versions with their times and state, for the token of a person only |
 | `GET /v1/secret/metadata?list=true` or `/v1/secret/metadata/{directory}?list=true` | Names in one directory, for the token of a person only |
-| `GET /v1/sys/internal/ui/mounts/secret` or a path below it | The KV version 2 mount, which clients ask for before they read |
+| `POST` or `PUT /v1/secret/data/{path}` with `data` and `options.cas` | `version`, the new one. `data` holds strings only. `cas` is required: `0` creates the secret, else it is the current version. |
+| `POST` or `PUT /v1/secret/delete/{path}` or `/v1/secret/undelete/{path}` with `versions` | `204`. The list names one version. |
+| `POST` or `PUT /v1/transit/encrypt/{key}` with `plaintext` in base64 | `ciphertext`. The key must exist: this request never creates one. |
+| `POST` or `PUT /v1/transit/decrypt/{key}` with `ciphertext` | `plaintext` in base64 |
+| `GET /v1/sys/internal/ui/mounts/secret` or a path below it | The KV version 2 mount, which clients ask for before they use it |
 | `GET /v1/auth/token/lookup-self` | The policy name and the end of the token |
 | `POST` or `PUT /v1/sys/capabilities-self` with `path` or `paths` (at most 32) | What the token can do at each path through this endpoint |
 | `POST` or `PUT /v1/auth/token/revoke-self` | `204`. Ends this token, not its login |
 
-A body is JSON, with `Content-Type: application/json` or none. Any other route, method or query answers `404`: no writes, token renewal, wrapping, leases, other mounts or namespaces. `403` covers an unknown, ended or revoked token and a path outside its grant. Retry `429` and `503` with a delay.
+Changes and Transit requests are for the token of a person only. All but decryption need a token issued with `write`, and the person must still have `vault:write`. They share the rate, the limits of the project and the audit log with the console. Two writers with the same `cas`, or for the last free secret, have one winner; the other one gets `409`. When the location is short of space, a write answers `503`.
+
+A body is JSON of at most 64 KiB, with `Content-Type: application/json` or none; unknown members answer `400`. Any other route, method or query answers `404`: no `PATCH`, permanent deletion, key management, token renewal, wrapping, leases, other mounts or namespaces. `403` covers an unknown, ended or revoked token and a path or change outside its grant. Retry `429` and `503` with a delay. After an unclear answer to a write, read the version history first.
 
 ### ISO server networking
 

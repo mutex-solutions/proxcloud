@@ -33,22 +33,39 @@ func TestVaultChildren(t *testing.T) {
 }
 
 func TestVaultNativeCapabilities(t *testing.T) {
-	person := vaultHolder{session: vaultSessionRow{Human: &vaultHuman{Write: true}}}
+	person := vaultHolder{session: vaultSessionRow{Human: &vaultHuman{}}}
+	writer := vaultHolder{session: person.session, write: true}
 	app := vaultHolder{login: vaultLogin{Path: "shop/db"}}
-	for path, want := range map[string][2]string{
-		"secret/data/shop/db": {"read", "read"}, "secret/data/shop/api": {"read", "deny"}, "secret/data/shop": {"read", "deny"}, "secret/data/shop/*": {"deny", "deny"}, "secret/data/": {"deny", "deny"},
-		"secret/metadata": {"list read", "deny"}, "secret/metadata/shop/db": {"list read", "deny"}, "secret/metadata/shop/": {"list read", "deny"}, "secret/metadatas": {"deny", "deny"},
-		"transit/encrypt/key": {"deny", "deny"}, "sys/mounts": {"deny", "deny"}, "/": {"deny", "deny"},
+	const write = "create read update"
+	for path, want := range map[string][3]string{
+		"secret/data/shop/db": {"read", write, "read"}, "secret/data/shop/api": {"read", write, "deny"}, "secret/data/shop": {"read", write, "deny"}, "secret/data/shop/*": {"deny", "deny", "deny"}, "secret/data/": {"deny", "deny", "deny"},
+		"secret/metadata": {"list read", "list read", "deny"}, "secret/metadata/shop/db": {"list read", "list read", "deny"}, "secret/metadata/shop/": {"list read", "list read", "deny"}, "secret/metadatas": {"deny", "deny", "deny"},
+		"secret/delete/shop/db": {"deny", "update", "deny"}, "secret/undelete/shop/db": {"deny", "update", "deny"}, "secret/destroy/shop/db": {"deny", "deny", "deny"},
+		"transit/encrypt/key": {"deny", "update", "deny"}, "transit/decrypt/key": {"update", "update", "deny"}, "transit/encrypt/a/b": {"deny", "deny", "deny"}, "transit/keys/key": {"deny", "deny", "deny"},
+		"sys/mounts": {"deny", "deny", "deny"}, "/": {"deny", "deny", "deny"},
 	} {
-		if got := [2]string{strings.Join(person.capabilities(path), " "), strings.Join(app.capabilities(path), " ")}; got != want {
+		if got := [3]string{strings.Join(person.capabilities(path), " "), strings.Join(writer.capabilities(path), " "), strings.Join(app.capabilities(path), " ")}; got != want {
 			t.Errorf("%s: %v, want %v", path, got, want)
 		}
 	}
 }
 
-// Every native operation with a person's and an application's token, with the
-// pinned client against a loopback server.
-func TestVaultNativeSessionsPostgres(t *testing.T) {
+const personToken, appToken = "synthetic-person-token", "synthetic-app-token"
+
+type nativeFixture struct {
+	db          *pgdoc.DB
+	v           *vaultProvider
+	g           *runtimeGateFixture
+	scope       vaultBindingRecord
+	member      org.Member
+	login       vaultLogin
+	person, app vaultSessionRow
+}
+
+// vaultNativeFixture is a project with a ready Vault, one login and the
+// sessions of a person and of that login.
+func vaultNativeFixture(t *testing.T) nativeFixture {
+	t.Helper()
 	db := kamajiGroupsLeaseDB(t)
 	ctx := t.Context()
 	v, g, owner, f := runtimeFixture()
@@ -77,7 +94,6 @@ func TestVaultNativeSessionsPostgres(t *testing.T) {
 	member := org.Member{ID: f.MembershipID, OrganizationID: owner.Organization, Sub: "customer", Roles: []string{rbac.RoleAdmin}}
 	login := vaultLogin{ID: vaultRandomID(), Scope: scope, Epoch: appEpoch(&p), Item: items["orders/db"].ID, Path: "orders/db", Name: "orders", Creator: "actor", Credential: vaultRandomID(),
 		State: loginActive, Role: "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa", Accessor: "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb", Days: 90, Expires: time.Now().Add(time.Hour)}
-	const personToken, appToken = "synthetic-person-token", "synthetic-app-token"
 	person := vaultSessionRow{ID: appDigest(personToken), PublicID: vaultRandomID(), Kind: vaultHumanSession, Scope: scope, Accessor: "person-accessor", Expires: time.Now().Add(time.Hour),
 		Human: &vaultHuman{Subject: "customer", MembershipID: f.MembershipID, Epoch: appEpoch(&p)}}
 	app := vaultSessionRow{ID: appDigest(appToken), PublicID: vaultRandomID(), Kind: vaultAppSession, Scope: scope, Accessor: "app-accessor", Expires: time.Now().Add(5 * time.Minute),
@@ -93,7 +109,23 @@ func TestVaultNativeSessionsPostgres(t *testing.T) {
 			t.Fatal(row.table, err)
 		}
 	}
+	return nativeFixture{db, &v, g, scope, member, login, person, app}
+}
 
+// handler uses the pinned client against a loopback server.
+func (f nativeFixture) handler(client *vault.Client) *Handler {
+	gate := revocationGate{f.g, client}
+	f.v.access, f.v.login = gate, gate
+	users, orgs := user.NewRepo(f.db), org.NewRepo(f.db)
+	return &Handler{svc: NewService(NewRepo(f.db), orgs, nil, users, nil), policy: NewPolicy(org.NewPolicy(orgs)), users: users, cloud: cloud.NewRepo(f.db), audit: audit.NewService(audit.NewRepo(f.db), slog.Default()),
+		esSvc: externalservice.NewService(externalservice.NewRepo(f.db), textcrypt.New("")), vaultProvider: f.v, vaultGuard: func(context.Context, *httpx.RequestContext) error { return nil }}
+}
+
+// Every native read with a person's and an application's token.
+func TestVaultNativeSessionsPostgres(t *testing.T) {
+	ctx := t.Context()
+	f := vaultNativeFixture(t)
+	db, g, scope, member, person, app := f.db, f.g, f.scope, f.member, f.person, f.app
 	var mu sync.Mutex
 	var token string // whose request may reach the KV mount now
 	var revoked []string
@@ -133,11 +165,7 @@ func TestVaultNativeSessionsPostgres(t *testing.T) {
 		}
 		json.NewEncoder(w).Encode(map[string]any{"data": rows[path]})
 	}))
-	gate := revocationGate{g, client}
-	v.access, v.login = gate, gate
-	users, orgs := user.NewRepo(db), org.NewRepo(db)
-	h := &Handler{svc: NewService(NewRepo(db), orgs, nil, users, nil), policy: NewPolicy(org.NewPolicy(orgs)), users: users, cloud: cloud.NewRepo(db), audit: audit.NewService(audit.NewRepo(db), slog.Default()),
-		esSvc: externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("")), vaultProvider: &v, vaultGuard: func(context.Context, *httpx.RequestContext) error { return nil }}
+	h := f.handler(client)
 
 	// One line per operation: its answer, or the refusal.
 	use := func(namespace, bearer string) map[string]string {
@@ -200,7 +228,7 @@ func TestVaultNativeSessionsPostgres(t *testing.T) {
 		"capabilities": `{"secret/data/*":["deny"],"secret/data/orders/cache":["read"],"secret/data/orders/db":["read"],"secret/metadata/":["list","read"],"secret/metadata/orders":["list","read"],"sys/mounts":["deny"]}`,
 	})
 	expect(use(scope.Namespace.Path, appToken), map[string]string{
-		"policy": `"pc-app-` + login.ID + `"`, "read orders/db": demo, "read orders/cache": refused, "read orders/none": refused, "list ": refused, "list orders": refused, "history": refused,
+		"policy": `"pc-app-` + f.login.ID + `"`, "read orders/db": demo, "read orders/cache": refused, "read orders/none": refused, "list ": refused, "list orders": refused, "history": refused,
 		"capabilities": `{"secret/data/*":["deny"],"secret/data/orders/cache":["deny"],"secret/data/orders/db":["read"],"secret/metadata/":["deny"],"secret/metadata/orders":["deny"],"sys/mounts":["deny"]}`,
 	})
 	denied(use("p-"+vaultProjectID+"-"+vaultRandomID(), personToken))

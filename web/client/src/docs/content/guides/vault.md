@@ -38,7 +38,7 @@ If the version changed or the request was interrupted, check status and reload t
 
 Revealed values and Transit results hide after 30 seconds. Closing the Vault or hiding the browser tab clears pending drafts and results. An accepted write may still complete after you leave; inspect the history before repeating it.
 
-## Read secrets with the OpenBao command line or Agent
+## Use the OpenBao command line or Agent
 
 You need the native HTTPS endpoint that your operator confirms for the location, the Vault namespace of the project, and either a short token for a person or an application login (next section). For a person:
 
@@ -51,7 +51,20 @@ bao kv get -mount=secret -field=user shop/db
 bao token revoke -self                           # when you are done
 ```
 
-`bao kv metadata get`, `bao token lookup` and `bao token capabilities` work too. The endpoint only reads: change secrets in the console.
+`bao kv metadata get`, `bao token lookup` and `bao token capabilities` work too.
+
+A token that was issued for writing can also change secrets and encrypt:
+
+```sh
+bao kv put -mount=secret -cas=0 shop/api user=demo      # 0 creates the secret
+bao kv put -mount=secret -cas=1 shop/api user=other     # else the current version
+bao kv delete -mount=secret -versions=2 shop/api
+bao kv undelete -mount=secret -versions=2 shop/api
+bao write transit/encrypt/orders plaintext="$(printf demo | base64)"
+bao write transit/decrypt/orders ciphertext=vault:v1:…  # needs no write token
+```
+
+Every write needs `-cas`, and every value is text. Take real values from a file with `user=@file`, so that they stay out of the shell history. The command fails if somebody else changed the secret since that version, or if your project has no place for another secret. To change one field, use `bao kv patch -method=rw`. Name one version for each deletion. A Transit key must exist: create, rotate and delete keys, and destroy versions permanently, in the console.
 
 The OpenBao Agent signs in with the `approle` method at `mount_path = "auth/approle"` and can read the one path of its login. Its token ends after at most five minutes, and the Agent signs in again by itself. Set `remove_secret_id_file_after_reading = false` if the file with the SecretID is mounted read-only.
 
@@ -95,7 +108,7 @@ Choose **Revoke…** beside the session and confirm. This stops that token, not 
 
 The project API issues one token for a person with Vault read and project cloud API access: `POST /api/v1/project/{id}/vault/token` with your console session, see the API documentation. The token reads the secrets of this project and location. It writes only if you ask for that and have the right, and it never administers Vault. It ends after one hour or with your session’s access token, whichever is first: at most five minutes unless your operator allows longer sign-ins. You can have five open tokens at a time. The answer is the only copy. Keep the token out of command arguments, shell history and files. It appears under **Native sessions**, where a Vault administrator can revoke it.
 
-The workload endpoint serves one request with this token: reading the secret at an exact path over HTTPS. Listing, writing and the `bao` command do not work there yet. The console has no button for this token and does not open a native OpenBao browser session.
+Use it with [the `bao` command](#use-the-openbao-command-line-or-agent). The console has no button for this token and does not open a native OpenBao browser session.
 
 ## Remove a Vault
 

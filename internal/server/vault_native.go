@@ -31,6 +31,8 @@ type VaultNativeService interface {
 	VaultNativeHistory(ctx context.Context, installation, namespace, token, path string) (vault.History, error)
 	VaultNativeList(ctx context.Context, installation, namespace, token, dir string) ([]string, error)
 	VaultNativeCapabilities(ctx context.Context, installation, namespace, token string, paths []string) (map[string][]string, error)
+	// VaultNativeChange answers nil when the reply has no body.
+	VaultNativeChange(ctx context.Context, installation, namespace, token, operation, name string, body []byte) (any, error)
 }
 type VaultEdgeAuthority interface {
 	VaultEdgeIdentity(context.Context, string, string) error
@@ -173,9 +175,12 @@ func nativeCapabilityPaths(r io.Reader, token string) ([]string, bool) {
 
 const nativeCapabilityBody = 12 << 10
 
+// As large as a request of the console.
+const nativeChangeBody = 64 << 10
+
 // nativeRoutes is the closed list of requests, by the names that the edge logs.
 // files/native.cfg of the edge chart accepts the same list. The first group is
-// a secret path or, for a list, a directory.
+// a secret path, a Transit key or, for a list, a directory.
 var nativeRoutes = []struct {
 	name  string
 	write bool // POST, or PUT as the OpenBao client sends every write
@@ -188,7 +193,12 @@ var nativeRoutes = []struct {
 	{"read", false, regexp.MustCompile(`^/v1/secret/data/([^?]+)(?:[?]version=([1-9][0-9]*))?$`)},
 	{"metadata", false, regexp.MustCompile(`^/v1/secret/metadata/([^?]+)$`)},
 	{"list", false, regexp.MustCompile(`^/v1/secret/metadata(?:/([^?]+))?[?]list=true$`)},
-	// The clients ask for the mount of the whole path that they want to read.
+	{"write", true, regexp.MustCompile(`^/v1/secret/data/([^?]+)$`)},
+	{"delete", true, regexp.MustCompile(`^/v1/secret/delete/([^?]+)$`)},
+	{"undelete", true, regexp.MustCompile(`^/v1/secret/undelete/([^?]+)$`)},
+	{"encrypt", true, regexp.MustCompile(`^/v1/transit/encrypt/([^/?]+)$`)},
+	{"decrypt", true, regexp.MustCompile(`^/v1/transit/decrypt/([^/?]+)$`)},
+	// The clients ask for the mount of the whole path that they want to use.
 	{"mount", false, regexp.MustCompile(`^/v1/sys/internal/ui/mounts/secret(?:/(?:data|metadata))?(?:/([^?]+))?$`)},
 }
 
@@ -280,6 +290,8 @@ func (h vaultNativeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		limit = 1024
 	case "capabilities-self":
 		limit = nativeCapabilityBody
+	case "write", "delete", "undelete", "encrypt", "decrypt":
+		limit = nativeChangeBody
 	}
 	// The OpenBao client sends JSON without a content type.
 	ct := r.Header.Values("Content-Type")
@@ -363,6 +375,22 @@ func (h vaultNativeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			granted["capabilities"] = granted[paths[0]]
 		}
 		nativeAnswer(w, granted)
+	case "write", "delete", "undelete", "encrypt", "decrypt":
+		body, err := io.ReadAll(io.LimitReader(r.Body, limit))
+		if err != nil {
+			nativeFailure(w, 400)
+			return
+		}
+		data, err := h.ops.VaultNativeChange(ctx, id, ns, token, route, path, body)
+		if err != nil {
+			nativeError(w, err)
+			return
+		}
+		if data == nil {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		nativeAnswer(w, data)
 	case "revoke-self":
 		if err := h.ops.VaultNativeRevoke(ctx, id, ns, token); err != nil {
 			nativeError(w, err)
