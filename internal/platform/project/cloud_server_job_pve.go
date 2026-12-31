@@ -117,7 +117,7 @@ type serverJobPayload struct {
 // record table is created here: the request writes it inside a transaction.
 func (h *Handler) SetServerJobs(ctx context.Context, jobs *durablejobs.Store, db *pgdoc.DB) error {
 	if jobs == nil {
-		h.serverJobs, h.serverBuilds, h.serverRebuilds, h.migrations = nil, nil, nil, nil
+		h.serverJobs, h.serverBuilds, h.serverRebuilds, h.lbBuilds, h.migrations = nil, nil, nil, nil, nil
 		return nil
 	}
 	builds := db.C("pveServerBuild")
@@ -137,6 +137,10 @@ func (h *Handler) SetServerJobs(ctx context.Context, jobs *durablejobs.Store, db
 	}
 	h.serverRebuilds = db.C("pveServerRebuild")
 	if err := h.serverRebuilds.Ensure(ctx); err != nil {
+		return err
+	}
+	h.lbBuilds = db.C("pveLBCreate")
+	if err := h.lbBuilds.Ensure(ctx); err != nil {
 		return err
 	}
 	h.serverJobs, h.serverBuilds = jobs, builds
@@ -358,7 +362,7 @@ func serverCreateFailedRow(cr *cloud.CloudResource) bool {
 	return strAny(srv["status"]) == "ERROR"
 }
 
-// ServerJobRunner runs the server create jobs, Workers at a time. Always on, like the job worker.
+// ServerJobRunner runs server and tenant load balancer creates, Workers at a time.
 type ServerJobRunner struct {
 	Jobs    *durablejobs.Store
 	Handler *Handler
@@ -438,17 +442,22 @@ func (r *ServerJobRunner) Run(ctx context.Context) {
 	workers.Wait()
 }
 
-// RunOnce claims at most one server create and runs it; did reports whether one was claimed.
+// RunOnce claims and runs at most one server or tenant load balancer create.
 func (r *ServerJobRunner) RunOnce(ctx context.Context) (did bool, err error) {
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
-	j, err := r.Jobs.ClaimKinds(ctx, r.Lease, []string{durablejobs.ServerCreate})
+	j, err := r.Jobs.ClaimKinds(ctx, r.Lease, []string{durablejobs.ServerCreate, durablejobs.LoadBalancerCreate})
 	if err != nil || j == nil {
 		return false, err
 	}
 	renew := func(ctx context.Context) error { return r.Jobs.Renew(ctx, j, r.Lease) }
-	return true, durablejobs.WithLease(ctx, r.Lease, renew, func(work context.Context) error { return r.Handler.runServerJob(work, r.Jobs, j) })
+	return true, durablejobs.WithLease(ctx, r.Lease, renew, func(work context.Context) error {
+		if j.Kind == durablejobs.LoadBalancerCreate {
+			return r.Handler.runLBCreate(work, r.Jobs, j)
+		}
+		return r.Handler.runServerJob(work, r.Jobs, j)
+	})
 }
 
 // CleanupDead ends one create whose job died before it ended the create: its last run's process stopped, so the job
@@ -466,7 +475,7 @@ func (r *ServerJobRunner) CleanupDead(ctx context.Context) (did bool, err error)
 	err = h.serverBuilds.DB().Pool.QueryRow(ctx, `SELECT j.id::text FROM durable_job j JOIN "pveServerBuild" b ON b.doc->>'jobId'=j.id::text
 	 WHERE j.kind=$1 AND j.state='dead' AND j.last_error IS DISTINCT FROM 'cleaned_up' ORDER BY j.finished_at LIMIT 1`, durablejobs.ServerCreate).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return r.cleanupDeadLBCreate(ctx)
 	}
 	if err != nil {
 		return false, err

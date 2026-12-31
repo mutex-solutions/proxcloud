@@ -78,6 +78,8 @@ type CreateServerReq struct {
 	// for the next one. Then once the clone's task is done, with the SMBIOS uuid PVE gave the VM: only that says which
 	// VM is this create's, should the job's run stop later. An error undoes the clone.
 	Cloned func(ctx context.Context, vmid int, uuid string) error `json:"-"`
+	// CloneIntent fences each dispatch, including a clone whose UPID reply is lost.
+	CloneIntent func(ctx context.Context, vmid int) error `json:"-"`
 	// SourceOK is asked right before each clone (nil = not asked): the wait for a vmid and the retries can take minutes,
 	// in which the template can go and its vmid become another VM's. An error ends the create and is its answer.
 	SourceOK func(ctx context.Context) error `json:"-"`
@@ -163,7 +165,7 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 	if req.Cloned != nil {
 		accepted = func(id int) error { return req.Cloned(ctx, id, "") }
 	}
-	clone := CloneOpts{Name: buildName, Pool: pool, Target: req.TargetNode, Storage: req.Storage, Full: !req.Linked}
+	clone := CloneOpts{Name: buildName, Pool: pool, Target: req.TargetNode, Storage: req.Storage, Full: !req.Linked, beforeClone: req.CloneIntent}
 	sourceOK := req.SourceOK
 	if req.Linked {
 		clone.Storage = ""
@@ -353,6 +355,8 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 			return nil, &VMLeftError{VMID: vmid, Err: err}
 		}
 		rename["digest"] = cfg.Str("digest")
+	}
+	if req.Install != nil || req.Publish != nil {
 		if err := req.Publish(ctx); err != nil {
 			return nil, &VMLeftError{VMID: vmid, Err: err}
 		}
@@ -383,7 +387,7 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 		// A VM with no row that keeps running would hold addresses the caller is about to give back.
 		return nil, undo(err)
 	}
-	if req.Install != nil {
+	if req.Install != nil || (req.LoadBalancerID != "" && req.Cloned != nil) {
 		cr.Data[vmUUIDKey] = uuid
 	}
 	if startErr != nil {
@@ -430,7 +434,8 @@ func (s *Service) ResumedServer(ctx context.Context, req CreateServerReq, vmid i
 		if cfg.Str("lock") != "" {
 			return nil, ErrBuildBusy
 		}
-		if cfg.Str("name") != req.Name || !hasTag(cfg.Str("tags"), TagManaged) || (uuid != "" && vmConfigUUID(cfg) != uuid) {
+		if cfg.Str("name") != req.Name || !hasTag(cfg.Str("tags"), TagManaged) || (uuid != "" && vmConfigUUID(cfg) != uuid) ||
+			(req.LoadBalancerID != "" && LBOfTags(cfg.Str("tags")) != req.LoadBalancerID) {
 			return nil, nil
 		}
 		if uuid == "" {
@@ -455,7 +460,7 @@ func (s *Service) ResumedServer(ctx context.Context, req CreateServerReq, vmid i
 			}
 		}
 		cr, err := s.readBackServer(ctx, r.Node, vmid, req)
-		if err == nil && req.Install != nil {
+		if err == nil && (req.Install != nil || req.LoadBalancerID != "") {
 			cr.Data[vmUUIDKey] = uuid
 		}
 		if err == nil && startErr != nil {
@@ -1622,6 +1627,11 @@ func (s *Service) cloneRetry(ctx context.Context, node string, vmid int, o Clone
 		id, up, err := s.takeVMID(ctx, func(id int) (UPID, error) {
 			if sourceOK != nil {
 				if gone = sourceOK(ctx); gone != nil {
+					return "", gone
+				}
+			}
+			if o.beforeClone != nil {
+				if gone = o.beforeClone(ctx, id); gone != nil {
 					return "", gone
 				}
 			}

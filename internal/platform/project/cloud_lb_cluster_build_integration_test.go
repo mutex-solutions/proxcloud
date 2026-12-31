@@ -55,6 +55,7 @@ type lbBuildWire struct {
 	listsImage bool
 	// cloning, while set, runs as a clone is asked for, before the VM is there.
 	cloning func()
+	before  func(*http.Request) bool // false interrupts a request before it reaches fake PVE
 	// destroyed, while set, runs once a VM is gone, before its delete is answered.
 	destroyed func()
 	workers   []string // the node of each worker of cluster c1
@@ -109,6 +110,13 @@ func (f *lbBuildWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": nil, "errors": map[string]string{"error": msg}})
 	}
 	path := strings.TrimPrefix(r.URL.Path, "/api2/json")
+	f.vm.Lock()
+	before := f.before
+	f.vm.Unlock()
+	if before != nil && !before(r) {
+		fail("interrupted")
+		return
+	}
 	f.vm.Lock()
 	defer f.vm.Unlock()
 	if cloning := f.cloning; cloning != nil && strings.HasSuffix(path, "/9000/clone") {
@@ -219,7 +227,7 @@ func (f *lbBuildWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.clones++
 		f.vms[id] = &lbBuiltVM{node: node, pool: r.PostForm.Get("pool"), sets: map[string][]string{},
-			cfg: map[string]string{"name": r.PostForm.Get("name"), "scsi0": fmt.Sprintf("shared:vm-%s-disk-0,size=%dG", id, f.imageGb), "net0": "virtio=BC:24:11:AA:AA:AA,bridge=vmbr0"}}
+			cfg: map[string]string{"name": r.PostForm.Get("name"), "smbios1": fmt.Sprintf("uuid=11111111-1111-4111-8111-%012d", f.clones), "scsi0": fmt.Sprintf("shared:vm-%s-disk-0,size=%dG", id, f.imageGb), "net0": "virtio=BC:24:11:AA:AA:AA,bridge=vmbr0"}}
 		f.mu.Lock()
 		f.guests[id] = &lbGuest{stopped: true, agentDown: f.booting, packages: "installed", haproxy: true} // fresh from its image: no keepalived, no role
 		f.mu.Unlock()

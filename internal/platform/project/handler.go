@@ -144,6 +144,7 @@ type Handler struct {
 	// nil: a create builds its server inside the request.
 	serverJobs     *durablejobs.Store
 	serverBuilds   *pgdoc.Store
+	lbBuilds       *pgdoc.Store
 	serverRebuilds *pgdoc.Store
 	migrations     *pgdoc.Store
 	fileKeys       *textcrypt.BlobKeys

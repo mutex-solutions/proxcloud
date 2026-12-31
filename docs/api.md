@@ -1109,8 +1109,11 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
 
 - **Create** `POST /api/v1/project/{id}/cloud`, data `name`, `networkId`, `publicNetworkId`, `flavorId`, `ha`
   (boolean, **default true**: two appliances sharing the address; `false`: one VM, as before v0.11.0). With `ha`
-  the public network must not be an SDN vnet (`400`), and the quota is checked for two servers of the flavor and
-  one public address before anything is built.
+  the public network must not be an SDN vnet (`400`). The request checks quota for the chosen flavor, one or two
+  appliances, and one public address. An accepted request returns `202 Accepted` with a `BUILD` row.
+  Poll that row by ID for progress; `data.loadbalancer.jobId` is present while the create job owns appliance
+  attachment. A build refusal appears in `data.loadbalancer.statusMessage`. Keep the same `Idempotency-Key`
+  when retrying a request whose response was lost.
 - **Row** `data.loadbalancer`: as before, plus for a pair `ha: true`, `vips` (its public addresses; `publicIp` is
   the first), `appliances` (each `serverId`, `node`, `privateIp`, `role` as keepalived last said it, `holdsVip`,
   `state`: `up`, `down`, `building` or `gone`, and `reason` when not up) and `replacing` (when a replace started,

@@ -1,0 +1,3 @@
+## 2026-12-31: Resume tenant load balancer creation
+
+The API writes the build row, create receipt and durable job together. The worker records the next appliance identity and IP allocations before configuring it. A takeover adopts a verified appliance or removes an unfinished clone before trying again. Attaching each appliance advances the build. A verified VMID reuse does not block takeover. Terminal cleanup proves the unfinished appliance is gone before returning its address allocations and quota. The final audit commits with the job outcome. Kubernetes Service load balancer creation and appliance replacement are unchanged.

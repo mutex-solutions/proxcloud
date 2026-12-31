@@ -110,7 +110,8 @@ type loadBalancer struct {
 	HA         bool          `json:"ha,omitempty"`
 	NetworkRef string        `json:"networkRef,omitempty"` // the NETWORK the tenant picked, for a rebuild
 	FlavorID   string        `json:"flavorId,omitempty"`
-	VIPs       []string      `json:"vips,omitempty"` // public addresses, owned by the balancer (LBAddressOwner)
+	CreateJob  string        `json:"jobId,omitempty"` // only while the durable create owns attachment
+	VIPs       []string      `json:"vips,omitempty"`  // public addresses, owned by the balancer (LBAddressOwner)
 	Appliances []lbAppliance `json:"appliances,omitempty"`
 	Replacing  string        `json:"replacing,omitempty"` // when REPLACE_APPLIANCES started, RFC 3339
 	// Cluster: the balancer of a Kubernetes cluster's Services (cloud_lb_cluster_pve.go). Its spec is the platform's,
@@ -262,7 +263,7 @@ func (h *Handler) pveCreateLoadBalancer(w http.ResponseWriter, r *http.Request, 
 		h.fail(w, httpx.BadRequest("Load balancer names "+pve.LBNameRule))
 		return
 	}
-	if h.publicIPs == nil || h.sdnLock == nil {
+	if h.publicIPs == nil || h.sdnLock == nil || (h.serverJobs != nil && (h.pveFor == nil || h.pveFlavors == nil)) {
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Load balancers are not configured")
 		return
 	}
@@ -288,13 +289,28 @@ func (h *Handler) pveCreateLoadBalancer(w http.ResponseWriter, r *http.Request, 
 		h.pveCreateLBPair(w, r, u, proj, es, data, pn, bridge)
 		return
 	}
-	if herr := h.enforcePVEQuota(ctx, proj, es, pveQuotaDemand{FloatingIPs: 1}); herr != nil {
+	flavorID := strAny(data["flavorId"])
+	demand := pveQuotaDemand{FloatingIPs: 1}
+	if h.serverJobs != nil {
+		flavor, err := h.pveFlavors.Get(ctx, flavorID)
+		if err != nil || flavor == nil || !flavor.Active {
+			h.fail(w, httpx.BadRequest("Unknown flavor"))
+			return
+		}
+		flavorID, demand = flavor.ID, lbDemand(flavor, 1)
+	}
+	if herr := h.enforcePVEQuota(ctx, proj, es, demand); herr != nil {
 		h.fail(w, herr)
 		return
 	}
 	id, err := randomHex(6)
 	if err != nil {
 		h.fail(w, err)
+		return
+	}
+	if h.serverJobs != nil {
+		h.answerLBCreate(w, ctx, u, proj, es, &loadBalancer{ID: id, Name: name, Status: lbStatusBuild,
+			NetworkID: bridge, NetworkRef: strAny(data["networkId"]), PublicNetworkID: pn.ID, FlavorID: flavorID})
 		return
 	}
 	// Held until the row names the VM: a VM that no row names is a stopped create's otherwise (lbTakeBack).
@@ -375,12 +391,8 @@ func (h *Handler) pveCreateLoadBalancer(w http.ResponseWriter, r *http.Request, 
 // server's public NIC does. Same rules as pvePublicNetworkAction: pinned before it is plugged, and the
 // public side takes the default route.
 func (h *Handler) lbPlugPublic(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, pn *externalservice.PVEPublicNetwork, lb *loadBalancer, node string, vmid int) error {
-	mgmt, err := ps.C.ManagementBridges(ctx, node)
-	if err != nil {
+	if err := lbCheckPublicBridge(ctx, ps, pn, node); err != nil {
 		return err
-	}
-	if _, bad := mgmt[pn.ID]; bad {
-		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Public network "+pn.ID+" is the Proxmox management bridge")
 	}
 	id := strconv.Itoa(vmid)
 	lb.ServerID = id
@@ -401,6 +413,21 @@ func (h *Handler) lbPlugPublic(ctx context.Context, ps *pve.Service, es *externa
 	if lb.PrivateIP == "" {
 		return fmt.Errorf("load balancer: vm %d has no address on its network", vmid)
 	}
+	return lbConfigurePublic(ctx, ps, pn, lb, node, vmid, ip)
+}
+
+func lbCheckPublicBridge(ctx context.Context, ps *pve.Service, pn *externalservice.PVEPublicNetwork, node string) error {
+	mgmt, err := ps.C.ManagementBridges(ctx, node)
+	if err != nil {
+		return err
+	}
+	if _, bad := mgmt[pn.ID]; bad {
+		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Public network "+pn.ID+" is the Proxmox management bridge")
+	}
+	return nil
+}
+
+func lbConfigurePublic(ctx context.Context, ps *pve.Service, pn *externalservice.PVEPublicNetwork, lb *loadBalancer, node string, vmid int, ip *PublicIP) error {
 	if err := ps.SetIPFilter(ctx, node, vmid, "net1", []string{ip.IP + "/32"}); err != nil {
 		return err
 	}
@@ -722,6 +749,9 @@ func (h *Handler) lbApplyWhen(ctx context.Context, es *externalservice.ExternalS
 }
 
 func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, lb *loadBalancer) error {
+	if lb.ServerID == "" && (lb.CreateJob != "" || (lb.Cluster == nil && lb.Status == lbStatusError && lb.Left == "")) {
+		return nil // no appliance to converge; keep the create worker's outcome intact
+	}
 	if lb.HA {
 		return h.lbApplyPair(ctx, es, proj, cr, lb)
 	}
@@ -1198,6 +1228,17 @@ func (h *Handler) pveDeleteLoadBalancer(ctx context.Context, es *externalservice
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "This load balancer is being changed. Try again in a moment")
 	}
 	defer release()
+	fresh, err := h.cloud.FindByID(ctx, cr.ID)
+	if err != nil || fresh == nil {
+		return err
+	}
+	lb, err = lbOfRow(fresh)
+	if err != nil {
+		return err
+	}
+	if lb.CreateJob != "" {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, "This load balancer is still being created. Try again when it has its VM")
+	}
 	return h.lbDestroyIdle(ctx, ps, es, proj, cr.ExternalID, lb)
 }
 

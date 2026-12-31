@@ -93,12 +93,13 @@ func (c *Client) CreateVM(ctx context.Context, node string, params map[string]st
 
 // CloneOpts drives CloneVM.
 type CloneOpts struct {
-	NewID   int
-	Name    string
-	Pool    string // put the clone straight into this pool — atomic vs a later pool update
-	Target  string // target node (defaults to the template's node)
-	Storage string // target storage for a full clone; ignored for a linked clone
-	Full    bool   // false requests a linked clone, not Proxmox's default mode
+	NewID       int
+	Name        string
+	Pool        string                           // put the clone straight into this pool — atomic vs a later pool update
+	Target      string                           // target node (defaults to the template's node)
+	Storage     string                           // target storage for a full clone; ignored for a linked clone
+	Full        bool                             // false requests a linked clone, not Proxmox's default mode
+	beforeClone func(context.Context, int) error // durable create intent before PVE can take the VMID
 }
 
 // CloneVM clones vmid (usually a template) into a new VM. Concurrent clones can be refused on a lock.

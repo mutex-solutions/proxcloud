@@ -94,11 +94,16 @@ func TestLBPushOrder(t *testing.T) {
 	}
 }
 
-// A pair asks the quota for two servers of its size and one address, checked before anything is built.
-func TestLBPairDemand(t *testing.T) {
-	d := lbPairDemand(&pveflavor.Flavor{VCPUs: 1, RAMMb: 1024, DiskGb: 10})
-	if d != (pveQuotaDemand{VCPUs: 2, RAMMb: 2048, Servers: 2, DiskGb: 20, FloatingIPs: 1}) {
-		t.Fatalf("demand = %+v", d)
+// Each balancer needs one public address; the remaining quota follows its appliance count.
+func TestLBDemand(t *testing.T) {
+	fl := &pveflavor.Flavor{VCPUs: 1, RAMMb: 1024, DiskGb: 10}
+	for i, want := range []pveQuotaDemand{
+		{VCPUs: 1, RAMMb: 1024, Servers: 1, DiskGb: 10, FloatingIPs: 1},
+		{VCPUs: 2, RAMMb: 2048, Servers: 2, DiskGb: 20, FloatingIPs: 1},
+	} {
+		if got := lbDemand(fl, i+1); got != want {
+			t.Errorf("%d appliances: got %+v, want %+v", i+1, got, want)
+		}
 	}
 }
 

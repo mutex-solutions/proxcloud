@@ -118,6 +118,53 @@ func (s *Service) RemoveBuildInPool(ctx context.Context, pool, buildName string,
 	return 0, nil
 }
 
+// RemoveLBCreateSlot settles a recorded appliance without touching a different VM that reused its ID.
+// On a dead job it may also remove a fully configured appliance that was never attached to the balancer.
+func (s *Service) RemoveLBCreateSlot(ctx context.Context, req CreateServerReq, buildName string, vmid int, uuid string, dead bool) error {
+	if req.LoadBalancerID == "" {
+		return ErrBuildUnproven
+	}
+	removed, err := s.RemoveBuild(ctx, req.ProjectID, buildName, vmid)
+	if err != nil || vmid == 0 || removed == vmid {
+		return err
+	}
+	free, err := s.C.VMIDFree(ctx, vmid)
+	if err != nil || free {
+		return err
+	}
+	rows, err := s.C.ClusterResources(ctx, "vm")
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if r.VMID != vmid || r.NodeDown {
+			continue
+		}
+		if r.Type != "qemu" { // a container took the number: our clone is gone
+			return nil
+		}
+		cfg, err := s.C.GetVMConfigCurrent(ctx, r.Node, vmid)
+		if err != nil {
+			return err
+		}
+		name, liveUUID := cfg.Str("name"), vmConfigUUID(cfg)
+		if name == "" || name == buildName {
+			break
+		}
+		tagged := LBOfTags(cfg.Str("tags")) == req.LoadBalancerID
+		// Before the UUID checkpoint our clone cannot have been renamed. After it,
+		// a missing tag alone is not proof that a still-live UUID lost its addresses.
+		if (uuid == "" && !tagged) || (uuid != "" && liveUUID != "" && liveUUID != uuid) {
+			return nil
+		}
+		if dead && tagged && uuid != "" && liveUUID == uuid && name == req.Name && r.Pool == s.PoolFor(req.ProjectID) && r.Template != 1 && r.Lock == "" && cfg.Str("lock") == "" {
+			return s.undoBuild(ctx, r.Node, vmid, buildName, uuid, nil)
+		}
+		break
+	}
+	return ErrBuildBusy
+}
+
 // IsBuildName reports the name of a server whose create has not finished. No tenant's server may carry one: the
 // platform refuses it at create and rename.
 func IsBuildName(name string) bool { return buildNameRe.MatchString(name) }

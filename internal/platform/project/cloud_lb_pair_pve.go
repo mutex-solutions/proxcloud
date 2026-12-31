@@ -81,9 +81,9 @@ type lbAppliance struct {
 	Reason   string `json:"reason,omitempty"`
 }
 
-// lbPairDemand is what a pair asks of the quota at create: two servers of the flavor and the address.
-func lbPairDemand(fl *pveflavor.Flavor) pveQuotaDemand {
-	return pveQuotaDemand{VCPUs: 2 * fl.VCPUs, RAMMb: 2 * fl.RAMMb, Servers: 2, DiskGb: 2 * fl.DiskGb, FloatingIPs: 1}
+// lbDemand counts the appliances of the chosen flavor and their single public address.
+func lbDemand(fl *pveflavor.Flavor, servers int) pveQuotaDemand {
+	return pveQuotaDemand{VCPUs: servers * fl.VCPUs, RAMMb: servers * fl.RAMMb, Servers: servers, DiskGb: servers * fl.DiskGb, FloatingIPs: 1}
 }
 
 // lbRouterID is the pair's virtual_router_id. Adverts go unicast to the peer only, so two pairs on one network do not
@@ -125,13 +125,18 @@ func (h *Handler) pveCreateLBPair(w http.ResponseWriter, r *http.Request, u *use
 		h.fail(w, httpx.BadRequest("Unknown flavor"))
 		return
 	}
-	if herr := h.enforcePVEQuota(ctx, proj, es, lbPairDemand(fl)); herr != nil {
+	if herr := h.enforcePVEQuota(ctx, proj, es, lbDemand(fl, 2)); herr != nil {
 		h.fail(w, herr)
 		return
 	}
 	id, err := randomHex(6)
 	if err != nil {
 		h.fail(w, err)
+		return
+	}
+	if h.serverJobs != nil {
+		h.answerLBCreate(w, ctx, u, proj, es, &loadBalancer{ID: id, Name: name, Status: lbStatusBuild, HA: true,
+			NetworkID: bridge, NetworkRef: strAny(data["networkId"]), PublicNetworkID: pn.ID, FlavorID: fl.ID})
 		return
 	}
 	// The first appliance may serve before the second is built, and the row then takes a replace.
@@ -219,21 +224,9 @@ func (h *Handler) lbBuildAppliance(ctx context.Context, u *user.User, proj *Proj
 	if pn == nil {
 		return nil, httpx.BadRequest("Public network is not available")
 	}
-	pin := ""
-	if len(lb.Appliances) > 0 || lb.Cluster != nil {
-		zone, _, err := ps.SDNZoneOf(ctx, lb.NetworkID)
-		if err != nil {
-			return nil, upstreamErr(computeBackend, err)
-		}
-		switch {
-		case zone != "simple":
-		case len(lb.Appliances) > 0:
-			pin = lb.Appliances[0].Node
-		default:
-			if pin, err = lbWorkersNode(ctx, ps, proj, lb.Cluster.ID); err != nil {
-				return nil, err
-			}
-		}
+	pin, err := lbApplianceNode(ctx, ps, proj, lb)
+	if err != nil {
+		return nil, err
 	}
 	app := &lbAppliance{State: lbAppBuilding}
 	ap := &pveAppliance{
@@ -244,13 +237,7 @@ func (h *Handler) lbBuildAppliance(ctx context.Context, u *user.User, proj *Proj
 			return h.lbPlugPairPublic(ctx, ps, es, proj, pn, lb, app, node, vmid)
 		},
 	}
-	if _, err := h.pveBuildServer(ctx, u, proj, es, map[string]any{
-		"name":        "lb-" + lb.Name,
-		"flavorId":    lb.FlavorID,
-		"imageId":     es.PVELoadBalancerImage(),
-		"networkIds":  []any{lb.NetworkRef},
-		"spreadGroup": "lb-" + lb.ID,
-	}, ap); err != nil {
+	if _, err := h.pveBuildServer(ctx, u, proj, es, lbApplianceInput(es, lb), ap); err != nil {
 		if ap.left != nil { // a VM the failed build could not remove: no pair has a use for it
 			id, wctx := strconv.Itoa(ap.left.VMID), context.WithoutCancel(ctx)
 			vms, derr := lbAwaitListed(wctx, ps, id)
@@ -278,6 +265,37 @@ func (h *Handler) lbBuildAppliance(ctx context.Context, u *user.User, proj *Proj
 	}
 	slog.Info("load balancer: appliance built", "project", proj.ID, "lb", lb.ID, "vm", app.ServerID, "node", app.Node, "took", time.Since(started).Round(time.Second).String())
 	return app, nil
+}
+
+func lbApplianceNode(ctx context.Context, ps *pve.Service, proj *Project, lb *loadBalancer) (string, error) {
+	pin := ""
+	if len(lb.Appliances) > 0 || lb.Cluster != nil {
+		zone, _, err := ps.SDNZoneOf(ctx, lb.NetworkID)
+		if err != nil {
+			return "", upstreamErr(computeBackend, err)
+		}
+		switch {
+		case zone != "simple":
+		case len(lb.Appliances) > 0:
+			pin = lb.Appliances[0].Node
+		default:
+			if pin, err = lbWorkersNode(ctx, ps, proj, lb.Cluster.ID); err != nil {
+				return "", err
+			}
+		}
+	}
+	return pin, nil
+}
+
+func lbApplianceInput(es *externalservice.ExternalService, lb *loadBalancer) map[string]any {
+	data := map[string]any{
+		"name": "lb-" + lb.Name, "flavorId": lb.FlavorID,
+		"imageId": es.PVELoadBalancerImage(), "networkIds": []any{lb.NetworkRef},
+	}
+	if lb.HA {
+		data["spreadGroup"] = "lb-" + lb.ID
+	}
+	return data
 }
 
 // lbWorkersNode is the node most of a cluster's running workers are on, the first by name of equals: on a simple zone
@@ -456,12 +474,8 @@ func (h *Handler) lbDropHold(ctx context.Context, es *externalservice.ExternalSe
 // config of its own (keepalived adds the VIPs), the VIPs in its ip filter set, and net0 keeps the tenant network's
 // gateway for the appliance's own traffic.
 func (h *Handler) lbPlugPairPublic(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, pn *externalservice.PVEPublicNetwork, lb *loadBalancer, app *lbAppliance, node string, vmid int) error {
-	mgmt, err := ps.C.ManagementBridges(ctx, node)
-	if err != nil {
+	if err := lbCheckPublicBridge(ctx, ps, pn, node); err != nil {
 		return err
-	}
-	if _, bad := mgmt[pn.ID]; bad {
-		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Public network "+pn.ID+" is the Proxmox management bridge")
 	}
 	held, err := h.publicIPs.ForServer(ctx, es.ID, strconv.Itoa(vmid))
 	if err != nil {
@@ -591,7 +605,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	}
 	lbLeftUnseen(ctx, ps, vms, lb)
 	pool := ps.PoolFor(proj.ID)
-	if slices.ContainsFunc(lbLeft(vms, pool, lb), func(id string) bool { return !vms[id].NodeDown }) {
+	if lb.CreateJob == "" && slices.ContainsFunc(lbLeft(vms, pool, lb), func(id string) bool { return !vms[id].NodeDown }) {
 		if len(lb.Appliances) >= 2 {
 			defer func() { // after the appliances that serve
 				if err := h.lbSweepLeft(ctx, es, proj, ps, cr.ExternalID); err != nil {
@@ -1685,7 +1699,7 @@ func (h *Handler) pveLBReplace(ctx context.Context, u *user.User, es *externalse
 	switch {
 	case !lb.HA:
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "A load balancer on one VM has no appliances to replace. Create a new load balancer and delete this one")
-	case lb.Status == lbStatusBuild:
+	case lb.CreateJob != "" || lb.Status == lbStatusBuild:
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "This load balancer is still being created")
 	case lbReplacing(lb, time.Now().UTC()):
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "The appliances are already being replaced")

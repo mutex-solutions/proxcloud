@@ -141,6 +141,8 @@ type pveAppliance struct {
 	// node pins the VM to one node ("" = the scheduler's pick): a pair on a simple zone.
 	node       string
 	beforeBoot func(ctx context.Context, ps *pve.Service, node string, vmid int) error
+	// A durable appliance holds its addresses in a fenced job checkpoint, before VM configuration.
+	assignIP func(context.Context, int, externalservice.PVEPublicNetwork) (*PublicIP, error)
 	// left is set when the build failed and its VM may still exist: the answer to the tenant cannot say so.
 	left *pve.VMLeftError
 	// releaseLeft, when set with left, gives back the quota that is held for that VM: for whoever removes it after all.
@@ -693,7 +695,13 @@ func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externals
 		req.AssignIP = func(ctx context.Context, vmid int) (string, int, string, error) {
 			holder = vmid
 			defer held()
-			a, err := h.publicIPs.Allocate(ctx, es.ID, proj.ID, strconv.Itoa(vmid), "net0", pool)
+			var a *PublicIP
+			var err error
+			if ap != nil && ap.assignIP != nil {
+				a, err = ap.assignIP(ctx, vmid, pool)
+			} else {
+				a, err = h.publicIPs.Allocate(ctx, es.ID, proj.ID, strconv.Itoa(vmid), "net0", pool)
+			}
 			if err != nil {
 				return "", 0, "", err
 			}
@@ -733,7 +741,7 @@ func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externals
 			if ap != nil {
 				ap.left = left
 			}
-		} else if holder != 0 {
+		} else if holder != 0 && (ap == nil || ap.assignIP == nil) {
 			h.releaseBuild(context.WithoutCancel(ctx), ps, es, proj.ID, plan, holder, last)
 		}
 		var he *httpx.HTTPError
