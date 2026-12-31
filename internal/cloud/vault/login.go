@@ -44,14 +44,15 @@ func projectTokenRole(s string) bool {
 
 type issuedToken struct {
 	Auth struct {
-		Token            string   `json:"client_token"`
-		Accessor         string   `json:"accessor"`
-		Policies         []string `json:"policies"`
-		TokenPolicies    []string `json:"token_policies"`
-		IdentityPolicies []string `json:"identity_policies"`
-		Type             string   `json:"token_type"`
-		TTL              int      `json:"lease_duration"`
-		Renewable        *bool    `json:"renewable"`
+		Token            string            `json:"client_token"`
+		Accessor         string            `json:"accessor"`
+		Policies         []string          `json:"policies"`
+		TokenPolicies    []string          `json:"token_policies"`
+		IdentityPolicies []string          `json:"identity_policies"`
+		Type             string            `json:"token_type"`
+		TTL              int               `json:"lease_duration"`
+		Renewable        *bool             `json:"renewable"`
+		Metadata         map[string]string `json:"metadata"`
 	} `json:"auth"`
 }
 

@@ -52,6 +52,11 @@ func (h *Handler) SetVaultGuard(s *sso.Service, client string) {
 		if mcp.VaultMetadataCaller(ctx, rc) {
 			expected = mcp.VaultMetadataClient
 		}
+		// Only the native edge has no portal request in its context. Its claims come
+		// from a stored session or a sign-in there, never from a portal bearer.
+		if httpx.RC(ctx) == nil && h.vaultSignIn != (vault.SignIn{}) && rc != nil && rc.Azp == vault.SignInClient {
+			expected = vault.SignInClient
+		}
 		switch s.GuardVault(ctx, rc, expected) {
 		case "":
 			return nil

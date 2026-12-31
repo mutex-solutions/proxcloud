@@ -18,9 +18,12 @@ const (
 	// SignInClient is the confidential client of the customer realm.
 	SignInClient = "proxcloud-vault"
 
-	signInMount = "auth/oidc/"
-	signInCLI   = "http://localhost:8250/oidc/callback"
+	signInMount    = "auth/oidc/"
+	signInCallback = signInMount + "oidc/callback?"
+	signInCLI      = "http://localhost:8250/oidc/callback"
 )
+
+var signInPolicies = map[string]string{SignInReader: cliRead, SignInWriter: cliWrite}
 
 // SignIn is the operator's one client for all project namespaces. No request,
 // project or provider document supplies any of it. CA is empty for an issuer
@@ -71,7 +74,7 @@ func (n Namespace) browserCallback() string {
 // ponytail: OpenBao takes at most 1000 strings in a request, so a namespace with
 // more than about 950 readers has no sign-in; raise the listener's limit then.
 func (n Namespace) PrepareSignIn(ctx context.Context, provisioner string, s SignIn, role string, subjects []string) error {
-	policy := map[string]string{SignInReader: cliRead, SignInWriter: cliWrite}[role]
+	policy := signInPolicies[role]
 	if n.client == nil || n.path == "" || policy == "" || s.Issuer == "" || s.ClientSecret == "" || slices.Contains(subjects, "") {
 		return ErrInvalid
 	}
@@ -97,7 +100,7 @@ func (n Namespace) PrepareSignIn(ctx context.Context, provisioner string, s Sign
 	}
 	return n.writeSignIn(ctx, provisioner, path, signInRole{Type: "oidc", UserClaim: "sub", Audiences: []string{SignInClient}, ClaimsType: "string",
 		Claims:    map[string]any{"sub": subjects, "azp": SignInClient, "email_verified": true, "proxcloud_sso": "true"},
-		Mappings:  map[string]string{"sub": "sub", "email": "email", "idp": "idp"},
+		Mappings:  map[string]string{"sub": "sub", "email": "email", "idp": "idp", "proxcloud_sso": "proxcloud_sso"},
 		Redirects: []string{n.browserCallback(), signInCLI}, Policies: []string{policy}, NoDefault: true, TokenType: "service",
 		TTL: cliMaxSeconds, Max: cliMaxSeconds, HardMax: cliMaxSeconds}, nil)
 }

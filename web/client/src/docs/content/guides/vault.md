@@ -79,8 +79,6 @@ bao kv get -mount=secret -field=user shop/db
 bao token revoke -self && rm -f "$BAO_TOKEN_PATH"    # when you are done
 ```
 
-`BAO_TOKEN_PATH` is a file name, not the token. The command line writes that file so that only you can read it, and on a Linux desktop or server with systemd it never reaches a disk. Without this line the token goes to `~/.vault-token`. Never pass a token as an argument or in `BAO_TOKEN`: other programs and the shell history can see it.
-
 `bao kv metadata get`, `bao token lookup` and `bao token capabilities` work too.
 
 A token that was issued for writing can also change secrets and encrypt:

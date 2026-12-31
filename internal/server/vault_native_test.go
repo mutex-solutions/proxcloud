@@ -53,6 +53,22 @@ func (s *nativeStub) VaultKubernetesLogin(ctx context.Context, id, ns, role, jwt
 	s.op = "account"
 	return s.VaultAppNativeLogin(ctx, id, ns, role, jwt)
 }
+func (s *nativeStub) VaultNativeSignIn(_ context.Context, id, ns, role, redirect, nonce string) (string, error) {
+	s.calls++
+	s.op, s.path = "sign-in", strings.Join([]string{role, redirect, nonce}, " ")
+	if id != "pi-0123abcd" || ns != nativeTestNS {
+		return "", vault.ErrDenied
+	}
+	return "https://id.example.org/auth?state=st_x", nil
+}
+func (s *nativeStub) VaultNativeSignInFinish(_ context.Context, id, ns, state, code, nonce string) (string, vault.NativeSession, error) {
+	s.calls++
+	s.op, s.path = "signed-in", strings.Join([]string{state, code, nonce}, " ")
+	if s.denied || id != "pi-0123abcd" || ns != nativeTestNS {
+		return "", vault.NativeSession{}, vault.ErrDenied
+	}
+	return "opaque-test-token", vault.NativeSession{Policy: "pc-kv-cli-read", Expires: time.Now().Add(time.Hour)}, nil
+}
 func (s *nativeStub) session(op, id, ns, token, path string) error {
 	s.calls++
 	s.op, s.readToken, s.path = op, token, path
@@ -222,6 +238,10 @@ func TestVaultNativeClientRequests(t *testing.T) {
 		// External Secrets Operator uses the same client. An ended token of its own goes with the next login.
 		{"account login", "PUT", "/v1/auth/kubernetes/login", nativeAccount, "kubernetes-login", "account", "", `"client_token":"opaque-test-token","lease_duration":299,"metadata":{"role_name":"pc-app-test"},"orphan":true,"policies":["pc-app-test"],"renewable":false`},
 		{"account direct login", "POST", "/v1/auth/kubernetes/login", nativeAccount, "kubernetes-login", "account", "", `"client_token":"opaque-test-token"`},
+		{"login -method=oidc", "PUT", "/v1/auth/oidc/oidc/auth_url", `{"client_nonce":"n1","redirect_uri":"http://localhost:8250/oidc/callback","role":""}`, "signin-start", "sign-in", " http://localhost:8250/oidc/callback n1", `{"data":{"auth_url":"https://id.example.org/auth?state=st_x"}}`},
+		{"browser sign-in", "POST", "/v1/auth/oidc/oidc/auth_url", `{"redirect_uri":"https://vault.example.org/ui/vault/auth/oidc/oidc/callback?namespace=` + nativeTestNS + `"}`, "signin-start", "sign-in", " https://vault.example.org/ui/vault/auth/oidc/oidc/callback?namespace=" + nativeTestNS + " ", `"auth_url"`},
+		{"login callback", "GET", "/v1/auth/oidc/oidc/callback?client_nonce=n1&code=a.b-c.d&id_token=&state=st_x", "", "signin-callback", "signed-in", "st_x a.b-c.d n1", `{"auth":{"client_token":"opaque-test-token","lease_duration":3599,"metadata":{"role_name":"pc-kv-cli-read"},"orphan":true,"policies":["pc-kv-cli-read"],"renewable":false`},
+		{"browser callback", "GET", "/v1/auth/oidc/oidc/callback?state=st_x&code=a.b-c.d", "", "signin-callback", "signed-in", "st_x a.b-c.d ", `"client_token":"opaque-test-token"`},
 		{"agent template", "GET", "/v1/sys/internal/ui/mounts/secret/data/shop/db", "", "mount", "lookup", "", `{"data":{"options":{"version":"2"},"path":"secret/","type":"kv"}}`},
 		{"login", "GET", "/v1/auth/token/lookup-self", "", "lookup-self", "lookup", "", `"id":"opaque-test-token","meta":null,"num_uses":0,"orphan":true,"policies":["pc-kv-cli-read"],"renewable":false,"ttl":3599,"type":"service"`},
 		{"kv get -mount", "GET", "/v1/sys/internal/ui/mounts/secret", "", "mount", "lookup", "", `"version":"2"`},
@@ -250,6 +270,14 @@ func TestVaultNativeClientRequests(t *testing.T) {
 		{name: "account login on another mount", method: "PUT", uri: "/v1/auth/kubernetes-2/login", body: nativeAccount},
 		{name: "account mount config", method: "PUT", uri: "/v1/auth/kubernetes/config", body: `{}`},
 		{name: "account role", method: "GET", uri: "/v1/auth/kubernetes/role/333333333333333333333333"},
+		{name: "sign-in by GET", method: "GET", uri: "/v1/auth/oidc/oidc/auth_url"},
+		{name: "sign-in on another mount", method: "PUT", uri: "/v1/auth/oidc-2/oidc/auth_url", body: `{}`},
+		{name: "callback without an answer", method: "GET", uri: "/v1/auth/oidc/oidc/callback"},
+		{name: "callback by a form", method: "POST", uri: "/v1/auth/oidc/oidc/callback", body: "{}"},
+		{name: "namespace in the state", method: "GET", uri: "/v1/auth/oidc/oidc/callback?state=st_x,ns=" + nativeTestNS + "&code=a"},
+		{name: "sign-in poll", method: "PUT", uri: "/v1/auth/oidc/oidc/poll", body: `{}`},
+		{name: "sign-in config", method: "GET", uri: "/v1/auth/oidc/config"},
+		{name: "sign-in role", method: "PUT", uri: "/v1/auth/oidc/role/reader", body: `{}`},
 		{name: "renew", method: "PUT", uri: "/v1/auth/token/renew-self", body: `{}`},
 		{name: "lookup of another token", method: "POST", uri: "/v1/auth/token/lookup", body: `{"token":"other"}`},
 		{name: "revoke another token", method: "PUT", uri: "/v1/auth/token/revoke", body: `{"token":"other"}`},
@@ -292,7 +320,10 @@ func TestVaultNativeClientRequests(t *testing.T) {
 			r.TLS = peer.TLS
 			r.Header.Set("X-Vault-Namespace", nativeTestNS+"/")
 			r.Header.Set("X-Vault-Request", "true")
-			if tc.route != "login" {
+			if tc.name == "browser sign-in" {
+				r.Header.Set("Content-Type", "application/json; charset=utf-8")
+			}
+			if tc.route != "login" && !strings.HasPrefix(tc.route, "signin-") {
 				r.Header.Set("X-Vault-Token", bearer)
 			}
 			want := tc.route
@@ -311,7 +342,7 @@ func TestVaultNativeClientRequests(t *testing.T) {
 			if status == 0 {
 				status = 200
 			}
-			if w.Code != status || !strings.Contains(w.Body.String(), tc.answer) || strings.Contains(w.Body.String(), "private-item") {
+			if w.Code != status || w.Header().Get("Location") != "" || !strings.Contains(w.Body.String(), tc.answer) || strings.Contains(w.Body.String(), "private-item") {
 				t.Error(w.Code, w.Body.String())
 			}
 			if tc.route == "" && s.calls != 0 || tc.route != "" && (s.calls != 1 || s.op != tc.op || s.path != tc.path) {
@@ -349,6 +380,52 @@ func TestVaultNativeAccountBody(t *testing.T) {
 	(vaultNativeHandler{s, s}).ServeHTTP(w, r)
 	if route := edgeRoute(t, r); w.Code != 400 || s.calls != 0 || route != "refused" {
 		t.Error("body over the limit", w.Code, s.calls, route)
+	}
+}
+
+func TestVaultNativeSignInClosed(t *testing.T) {
+	const start, callback = "/v1/auth/oidc/oidc/auth_url", "/v1/auth/oidc/oidc/callback?"
+	for _, tc := range []struct{ name, uri, body, header, value string }{
+		{name: "namespace", uri: callback + "state=st_x&code=a&namespace=" + nativeTestNS},
+		{name: "second state", uri: callback + "state=st_x&state=st_y&code=a"},
+		{name: "ID token", uri: callback + "state=st_x&code=a&id_token=head.claims.signature"},
+		{name: "refused at the issuer", uri: callback + "state=st_x&error=access_denied"},
+		{name: "no code", uri: callback + "state=st_x&code="},
+		{name: "no state", uri: callback + "code=a"},
+		{name: "callback with a token", uri: callback + "state=st_x&code=a", header: "X-Vault-Token", value: "other"},
+		{name: "callback of a proxy", uri: callback + "state=st_x&code=a", header: "X-Forwarded-Host", value: "other"},
+		{name: "start with a token", uri: start, body: `{"redirect_uri":"x"}`, header: "X-Vault-Token", value: "other"},
+		{name: "start without a callback", uri: start, body: `{"role":"reader"}`},
+		{name: "start with a namespace", uri: start, body: `{"redirect_uri":"x","namespace":"root"}`},
+		{name: "start twice", uri: start, body: `{"redirect_uri":"x"}{}`},
+		{name: "long start", uri: start, body: `{"redirect_uri":"` + strings.Repeat("x", 1024) + `"}`},
+	} {
+		peer, s := nativeRequest()
+		method := "GET"
+		if tc.body != "" {
+			method = "PUT"
+		}
+		r := httptest.NewRequest(method, tc.uri, strings.NewReader(tc.body))
+		r.TLS = peer.TLS
+		r.Header.Set("X-Vault-Namespace", nativeTestNS)
+		if tc.header != "" {
+			r.Header.Set(tc.header, tc.value)
+		}
+		w := httptest.NewRecorder()
+		(vaultNativeHandler{s, s}).ServeHTTP(w, r)
+		if w.Code != 400 || s.calls != 0 || w.Body.String() != `{"errors":["request refused"]}` {
+			t.Error(tc.name, w.Code, s.calls, w.Body.String())
+		}
+	}
+	peer, s := nativeRequest()
+	s.denied = true
+	r := httptest.NewRequest("GET", callback+"state=st_x&code=private-code", nil)
+	r.TLS = peer.TLS
+	r.Header.Set("X-Vault-Namespace", nativeTestNS)
+	w := httptest.NewRecorder()
+	(vaultNativeHandler{s, s}).ServeHTTP(w, r)
+	if w.Code != 403 || strings.Contains(w.Body.String(), "private-code") {
+		t.Error("refusal", w.Code, w.Body.String())
 	}
 }
 
