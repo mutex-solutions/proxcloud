@@ -226,6 +226,9 @@ type Config struct {
 	}
 	// VaultNative is a separate mTLS server solely for enrolled native edges.
 	VaultNative struct{ Addr, TLSCert, TLSKey, ClientCAFile string }
+	// VaultOIDC is the confidential proxcloud-vault client of the customer realm.
+	// CAFile: PEM certificates for an issuer with no publicly trusted one.
+	VaultOIDC struct{ ClientSecret, CAFile string }
 	// CSIGateway is the listener proxmox-csi controllers of tenant clusters call instead of PVE (internal/cloud/csigw).
 	// Empty Addr: not served. TLS only, so a cert and key are required with an address.
 	CSIGateway struct {
@@ -535,6 +538,8 @@ func Load() (*Config, error) {
 	c.VaultNative.TLSCert = envOr("PROXCLOUD_VAULT_NATIVE_TLS_CERT", k.String("proxcloud.vault-native.tls-cert"))
 	c.VaultNative.TLSKey = envOr("PROXCLOUD_VAULT_NATIVE_TLS_KEY", k.String("proxcloud.vault-native.tls-key"))
 	c.VaultNative.ClientCAFile = envOr("PROXCLOUD_VAULT_NATIVE_CLIENT_CA_FILE", k.String("proxcloud.vault-native.client-ca-file"))
+	c.VaultOIDC.ClientSecret = envOr("PROXCLOUD_VAULT_OIDC_CLIENT_SECRET", k.String("proxcloud.vault-oidc.client-secret"))
+	c.VaultOIDC.CAFile = envOr("PROXCLOUD_VAULT_OIDC_CA_FILE", k.String("proxcloud.vault-oidc.ca-file"))
 	c.CSIGateway.TLSCert = envOr("PROXCLOUD_CSI_GATEWAY_TLS_CERT", k.String("proxcloud.csi-gateway.tls-cert"))
 	c.CSIGateway.TLSKey = envOr("PROXCLOUD_CSI_GATEWAY_TLS_KEY", k.String("proxcloud.csi-gateway.tls-key"))
 	c.CSIGateway.URL = envOr("PROXCLOUD_CSI_GATEWAY_URL", k.String("proxcloud.csi-gateway.url"))
@@ -622,6 +627,9 @@ func (c *Config) Validate() error {
 	}
 	if c.VaultNative.Addr != "" && (!c.Jobs.PlatformEnabled || c.VaultNative.TLSCert == "" || c.VaultNative.TLSKey == "" || c.VaultNative.ClientCAFile == "") {
 		missing = append(missing, "native Vault listener requires managed services and separate certificate, key and edge client CA files")
+	}
+	if c.VaultOIDC.ClientSecret != "" && (c.VaultNative.Addr == "" || c.SSO.ClientSecret == "" || c.Auth.Main.IssuerURI == "") {
+		missing = append(missing, "the native Vault listener, organization SSO and the customer issuer (required with PROXCLOUD_VAULT_OIDC_CLIENT_SECRET)")
 	}
 	if c.CSIGateway.SelfSigned && (c.CSIGateway.URL == "" || c.CSIGateway.TLSCert == "" || c.CSIGateway.TLSKey == "") {
 		missing = append(missing, "PROXCLOUD_CSI_GATEWAY_URL, PROXCLOUD_CSI_GATEWAY_TLS_CERT and PROXCLOUD_CSI_GATEWAY_TLS_KEY (required with PROXCLOUD_CSI_GATEWAY_SELF_SIGNED)")

@@ -36,8 +36,12 @@ frontend private
   http-request deny deny_status 400 if snapshot { method GET } { req.hdr_val(content-length) gt 0 }
   acl health url -m str /v1/sys/health
   acl role_login url -m str /v1/auth/approle/login
-  http-request deny deny_status 400 unless health or role_login or { req.fhdr_cnt(X-Vault-Token) eq 1 }
+  acl signin_start url -m str /v1/auth/oidc/oidc/auth_url
+  acl signin_callback url_reg ^/v1/auth/oidc/oidc/callback[?][A-Za-z0-9._~%=&+-]+$
+  http-request deny deny_status 400 unless health or role_login or signin_start or signin_callback or { req.fhdr_cnt(X-Vault-Token) eq 1 }
   http-request deny deny_status 400 if role_login { req.fhdr_cnt(X-Vault-Token) gt 0 }
+  http-request deny deny_status 400 if signin_start { req.fhdr_cnt(X-Vault-Token) gt 0 }
+  http-request deny deny_status 400 if signin_callback { req.fhdr_cnt(X-Vault-Token) gt 0 }
   http-request deny deny_status 400 if role_login !{ req.hdr_val(content-length) gt 0 }
   http-request deny deny_status 400 if health { req.fhdr_cnt(X-Vault-Token) gt 0 }
   http-request deny deny_status 400 if health { req.hdr_val(content-length) gt 0 }
@@ -59,10 +63,12 @@ frontend private
   http-request set-var(txn.route) str(scope-role) if child_scope child_name scope_role { method GET POST }
   http-request set-var(txn.route) str(scope-issue) if child_scope child_name scope_issue { method POST }
   acl app_mount url -m str /v1/sys/auth
-  acl app_enable url -m str /v1/sys/auth/approle
+  acl app_enable url -m str /v1/sys/auth/approle /v1/sys/auth/oidc
   acl app_config url_reg ^/v1/(sys/policies/acl|auth/approle/role)/pc-app-[0-9a-f]{24}$
   acl app_id url_reg ^/v1/auth/approle/role/pc-app-[0-9a-f]{24}/role-id$
   acl app_credential url_reg ^/v1/auth/approle/role/pc-app-[0-9a-f]{24}/(secret-id|secret-id-accessor/(lookup|destroy))$
+  acl signin_config url -m str /v1/auth/oidc/config
+  acl signin_role url -m str /v1/auth/oidc/role/reader /v1/auth/oidc/role/writer
   acl app_revoke url -m str /v1/auth/token/revoke-accessor
   http-request set-var(txn.route) str(app-mount) if child_scope child_name app_mount { method GET }
   http-request set-var(txn.route) str(app-enable) if child_scope child_name app_enable { method POST }
@@ -70,6 +76,10 @@ frontend private
   http-request set-var(txn.route) str(app-id) if child_scope child_name app_id { method GET }
   http-request set-var(txn.route) str(app-credential) if child_scope child_name app_credential { method POST }
   http-request set-var(txn.route) str(app-login) if child_scope child_name role_login { method POST }
+  http-request set-var(txn.route) str(signin-config) if child_scope child_name signin_config { method GET POST }
+  http-request set-var(txn.route) str(signin-role) if child_scope child_name signin_role { method GET POST DELETE }
+  http-request set-var(txn.route) str(signin-start) if child_scope child_name signin_start { method POST }
+  http-request set-var(txn.route) str(signin-callback) if child_scope child_name signin_callback { method GET }
   http-request set-var(txn.route) str(app-revoke) if child_scope child_name app_revoke { method POST }
   http-request set-var(txn.route) str(revoke-self) if root_scope revoke_self { method POST }
   http-request set-var(txn.route) str(revoke-self) if child_scope child_name revoke_self { method POST }

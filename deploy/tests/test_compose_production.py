@@ -459,7 +459,7 @@ class VaultClientTests(unittest.TestCase):
         client = json.loads(self.compose("--client", *self.hosts).stdout)
         issuer = "https://id.example.org/realms/customers"
         claims = dict(iss=issuer, aud="proxcloud-vault", azp="proxcloud-vault", idp="work", email_verified=True,
-                      sub="user-1", email="user@example.org", scope="openid proxcloud-sso email")
+                      sub="user-1", email="user@example.org", proxcloud_sso="true")
 
         def check(fields):
             return self.compose("--check", issuer, "work", *self.hosts, check={"client": client, "claims": fields}).returncode
@@ -469,7 +469,7 @@ class VaultClientTests(unittest.TestCase):
             with self.subTest(missing=field):
                 self.assertNotEqual(check({k: v for k, v in claims.items() if k != field}), 0)
                 self.assertNotEqual(check(dict(claims, **{field: None})), 0)
-        for fields in (dict(sub=" "), dict(email="invalid"), dict(scope="openid not-proxcloud-sso")):
+        for fields in (dict(sub=" "), dict(email="invalid"), dict(proxcloud_sso="false")):
             self.assertNotEqual(check(dict(claims, **fields)), 0)
         mappers = client.pop("protocolMappers")
         self.assertNotEqual(check(claims), 0)
@@ -986,7 +986,7 @@ class ScriptDryRunTests(unittest.TestCase):
                 files = "compose.yaml:compose.vault.yaml" + (":compose.vault-native.yaml" if native else "")
                 env.write_text(base.replace("COMPOSE_FILE=compose.yaml\n", f"COMPOSE_FILE={files}\n") +
                                f"VAULT_CONTINUITY_DIR=/mnt/witness\nVAULT_CONTINUITY_DOMAIN={'a' * 64}\n" +
-                               ("VAULT_NATIVE_ADDRESS=192.0.2.7\nVAULT_NATIVE_TLS_DIR=/mnt/vault-tls\n" if native else ""))
+                               ("VAULT_NATIVE_ADDRESS=192.0.2.7\nVAULT_NATIVE_TLS_DIR=/mnt/vault-tls\nVAULT_OIDC_CLIENT_SECRET=synthetic\n" if native else ""))
                 result = install.run("install", "--dry-run", "--operator-email", "ops@example.com")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(read_env(install.dir)["COMPOSE_FILE"], files)
@@ -1004,6 +1004,7 @@ class ScriptDryRunTests(unittest.TestCase):
                     port, = api["ports"]
                     self.assertEqual((port["host_ip"], str(port["published"]), port["target"]), ("192.0.2.7", "9446", 9446))
                     self.assertEqual(api["environment"]["PROXCLOUD_VAULT_NATIVE_ADDR"], ":9446")
+                    self.assertEqual((api["environment"]["PROXCLOUD_VAULT_OIDC_CLIENT_SECRET"], api["environment"]["PROXCLOUD_VAULT_OIDC_CA_FILE"]), ("synthetic", ""))
                     tls = mounts["/etc/proxcloud/vault-native"]
                     self.assertEqual((tls["source"], tls["read_only"], tls["bind"].get("create_host_path", False)),
                                      ("/mnt/vault-tls", True, False))

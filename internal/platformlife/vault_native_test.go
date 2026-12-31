@@ -177,7 +177,8 @@ func syncNativeApp(app map[string]any) {
 }
 
 func TestVaultNativeEnrollment(t *testing.T) {
-	for _, tc := range []string{"ok", "foreign namespace", "lost receipt", "private identity", "wrong public key", "shared signer", "wrong source", "wrong revision", "wrong config", "unapproved template", "unknown policy", "wrong service"} {
+	const signIn = "https://id.example.invalid"
+	for _, tc := range []string{"ok", "foreign namespace", "lost receipt", "private identity", "wrong public key", "shared signer", "wrong source", "wrong revision", "wrong config", "unapproved template", "unknown policy", "wrong service", "other sign-in"} {
 		t.Run(tc, func(t *testing.T) {
 			ctx := t.Context()
 			in, sec, seed, wl := nativeSite(t)
@@ -221,17 +222,20 @@ func TestVaultNativeEnrollment(t *testing.T) {
 			if dig(app, "spec", "source", "helm", "valuesObject", "native") != nil {
 				t.Fatal("edge rendered without its TLS Secret")
 			}
-			ready, err := enrollNativeEdge(ctx, in, b.BOM, s, w, n.TLSSecret, checkpoint)
+			ready, err := enrollNativeEdge(ctx, in, b.BOM, s, w, n.TLSSecret, signIn, checkpoint)
 			if ready {
 				t.Fatal("ready before Argo CD synced the edge")
 			}
 			if err == nil {
 				app = seed.obj(appsPath + applicationName(*b.Feature(FeatureVault)))
-				if v := in.recordedVault(); v == nil || !sameJSON(dig(app, "spec", "source", "helm", "valuesObject", "native"), v.Native.values()) {
+				if v := in.recordedVault(); v == nil || !sameJSON(dig(app, "spec", "source", "helm", "valuesObject", "native"), v.Native.values(signIn)) {
 					t.Fatal("the next run would render another edge")
 				}
 				syncNativeApp(app)
-				ready, err = enrollNativeEdge(ctx, in, b.BOM, s, w, n.TLSSecret, checkpoint)
+				if tc == "other sign-in" {
+					dig(app, "spec", "source", "helm", "valuesObject", "native").(map[string]any)["signInOrigin"] = "https://other.invalid"
+				}
+				ready, err = enrollNativeEdge(ctx, in, b.BOM, s, w, n.TLSSecret, signIn, checkpoint)
 			}
 			if tc != "ok" {
 				if ready || err == nil || verifyNativeEdge(ctx, in, w) == nil {
@@ -239,7 +243,7 @@ func TestVaultNativeEnrollment(t *testing.T) {
 				}
 				if tc == "lost receipt" {
 					in.Status.Vault.Native = VaultNativeRecord{}
-					if _, err := enrollNativeEdge(ctx, in, b.BOM, s, w, n.TLSSecret, func() error { return nil }); err == nil {
+					if _, err := enrollNativeEdge(ctx, in, b.BOM, s, w, n.TLSSecret, signIn, func() error { return nil }); err == nil {
 						t.Fatal("adopted Secret after ambiguous create")
 					}
 				}
@@ -268,7 +272,7 @@ func TestVaultNativeEnrollment(t *testing.T) {
 			if verifyNativeEdge(ctx, in, w) == nil {
 				t.Fatal("admission accepted drift")
 			}
-			if _, err := enrollNativeEdge(ctx, in, b.BOM, s, w, n.TLSSecret, checkpoint); err == nil {
+			if _, err := enrollNativeEdge(ctx, in, b.BOM, s, w, n.TLSSecret, signIn, checkpoint); err == nil {
 				t.Fatal("same Secret re-enrolled drift")
 			}
 		})

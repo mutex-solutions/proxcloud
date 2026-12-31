@@ -32,7 +32,10 @@ path "+/auth/token/create/pc-transit-*" { capabilities = ["create", "update", "s
 path "+/auth/token/revoke-accessor" { capabilities = ["update"] }
 path "+/sys/auth" { capabilities = ["read"] }
 path "+/sys/auth/approle" { capabilities = ["create", "update", "sudo"] }
-path "+/auth/approle/role/pc-app-*" { capabilities = ["create", "read", "update", "delete"] }` + revokeOwnToken
+path "+/auth/approle/role/pc-app-*" { capabilities = ["create", "read", "update", "delete"] }
+path "+/sys/auth/oidc" { capabilities = ["create", "update", "sudo"] }
+path "+/auth/oidc/config" { capabilities = ["create", "read", "update"] }
+path "+/auth/oidc/role/+" { capabilities = ["create", "read", "update", "delete"] }` + revokeOwnToken
 
 	// The two Raft reads are the voter list and how far each voter is behind.
 	evidenceACL = `path "` + controlData + `" { capabilities = ["read"] }

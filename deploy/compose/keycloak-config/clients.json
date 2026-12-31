@@ -222,6 +222,19 @@
         },
         {
           "config": {
+            "access.token.claim": "false",
+            "claim.name": "proxcloud_sso",
+            "claim.value": "true",
+            "id.token.claim": "true",
+            "jsonType.label": "String",
+            "userinfo.token.claim": "false"
+          },
+          "name": "proxcloud_sso",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper"
+        },
+        {
+          "config": {
             "access.token.claim": "true",
             "claim.name": "idp_groups",
             "id.token.claim": "true",

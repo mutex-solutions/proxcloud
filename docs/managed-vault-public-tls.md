@@ -55,15 +55,30 @@ docker compose run --rm --env-from-file /run/secrets/vault-oidc.env \
 
 The output contains substitution references, not credentials. Do not place it or the secret file under `keycloak-config`. The default import there stays unchanged. Repeat the command for host changes; disabling the last host requires disabling the client in Keycloak.
 
+### Connect the portal
+
+The portal configures `auth/oidc` in the namespace of a project when a person starts a sign-in there. Give it the same client secret. It needs the enabled [private listener](../deploy/charts/proxcloud/README.md#optional-private-listener-for-enrolled-vault-edges), organization SSO, and a customer issuer at `https://` with a lower-case DNS name or an IPv4 address. All endpoints in the issuer's discovery document must be on that host.
+
+| Install | Client secret | CA of an issuer that no public CA signed |
+| --- | --- | --- |
+| Helm | `api.vaultNative.oidcSecret`: a Secret with the key `client-secret`, for example `vault-oidc` | `api.vaultNative.oidcCASecret`: a Secret with the key `ca.crt` |
+| Compose with `compose.vault-native.yaml` | `VAULT_OIDC_CLIENT_SECRET` in `.env` | `VAULT_OIDC_CA_FILE=/etc/proxcloud/vault-native/issuer-ca.crt`, with that file in `VAULT_NATIVE_TLS_DIR` |
+
+After you turn this on or change the issuer, **Apply** each platform with Vault. The Apply lets its voters reach the host and port of the issuer, and nothing else outside the cluster. Then the portal restarts with the new secret, and the next sign-in in each namespace uses it.
+
+- **Roles:** `reader` (the default) and `writer` hold exactly the people who may have a CLI token with these rights at that moment. The portal computes them for every sign-in, so there is no membership to synchronize. If nobody has the right, the role is removed. If membership cannot be read, there is no sign-in.
+- **Limits:** A token lives at most one hour, has no default policy and no administrator rights. A namespace with more than about 950 readers cannot use sign-in; [short CLI tokens](managed-vault.md#5-customer-enable-and-clients) still work there.
+- **A Vault that was started with an earlier build** has no right to `auth/oidc` in its provisioner policy, and no login of the installation can change that policy. Sign-in needs a Vault that this build started.
+
 ### External realm template and Check
 
 For a separately managed customer realm, run `python3 vault-oidc.py --client vault.east.example.org vault.west.example.org` in `deploy/compose` for the [client template](../deploy/compose/keycloak-config/vault-client.json.tmpl) with your hosts and **without** the import placeholder. Import that output as a client and generate a confidential secret in Keycloak. Do not import the `.tmpl` file directly.
 
 - `proxcloud-vault` uses OpenID Connect authorization code flow only, with client authentication on. No implicit flow, password grant or service account. The audience mapper names `proxcloud-vault` in both ID and access tokens.
-- Set default scopes `basic` and `email` for `sub`, `email` and `email_verified`, plus [the `proxcloud-sso` scope](../deploy/charts/proxcloud/files/keycloak-sso.json). Its `idp` mapper reads the `identity_provider` session note into the ID and access tokens, not UserInfo. Keep the scope in the token scope list.
+- Set default scopes `basic` and `email` for `sub`, `email` and `email_verified`, plus [the `proxcloud-sso` scope](../deploy/charts/proxcloud/files/keycloak-sso.json). Its `idp` mapper reads the `identity_provider` session note into the ID and access tokens, not UserInfo. Its `proxcloud_sso` mapper puts the text `true` into the ID token: OpenBao refuses a sign-in without it, because a missing `idp` then says nothing. Keep the scope in the token scope list. In a realm that already has the scope, add the `proxcloud_sso` mapper by hand.
 - In Keycloak and the OpenBao role allow only `https://<host>/ui/vault/auth/oidc/oidc/callback` per host and `http://localhost:8250/oidc/callback`. No wildcard, namespace query or extra port. Use `namespace_in_state=true`.
 
-**Check (`vault-oidc`, offline):** compare the expected customer issuer and broker alias with the actual client settings and fields from a verified brokered ID token. Pass JSON on stdin with `client` (the non-secret fields shown by `--client`, including the audience mapper) and `claims` (`iss`, `azp`, `aud`, `sub`, `email`, `email_verified`, `idp` and `scope`). Use the space-separated `scope` actually granted in the same login’s token response or verified access token, not the configured defaults. After confirming the account, you can redact nonempty subject and email values to `user-1` and `user@example.org`. Leave missing fields absent. Never supply raw tokens, a client secret or a full realm export.
+**Check (`vault-oidc`, offline):** compare the expected customer issuer and broker alias with the actual client settings and fields from a verified brokered ID token. Pass JSON on stdin with `client` (the non-secret fields shown by `--client`, including the audience mapper) and `claims` (`iss`, `azp`, `aud`, `sub`, `email`, `email_verified`, `idp` and `proxcloud_sso`), all from the ID token. After confirming the account, you can redact nonempty subject and email values to `user-1` and `user@example.org`. Leave missing fields absent. Never supply raw tokens, a client secret or a full realm export.
 
 ```sh
 python3 vault-oidc.py --check https://id.example.org/realms/customers work \

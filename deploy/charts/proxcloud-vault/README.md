@@ -126,6 +126,26 @@ bootstrap Secret names are reserved for both topologies. The immutable
 ConfigMap is named from its content; the Deployment mounts the new name
 when the config changes.
 
+#### Sign in with OIDC
+
+`native.signInOrigin` is `https://host[:port]` of the customer issuer. The portal
+sets it when an operator [connects the sign-in client](../../../docs/managed-vault-public-tls.md#connect-the-portal);
+never set it by hand. It adds one egress rule to the voters: TCP to that host and
+port. Cilium learns the addresses from the DNS answers, so its DNS proxy must be
+on (the default). An issuer in the same cluster is not reached this way.
+
+The private edge lets the portal enable `auth/oidc` in a project namespace, write
+its configuration and the roles `reader` and `writer`, and pass on the start and
+the callback of a sign-in. It logs route names only, never a query. The
+provisioner needs these rights. The generated bootstrap file has them, and no
+login can add them to a running Vault:
+
+```hcl
+path "+/sys/auth/oidc" { capabilities = ["create", "update", "sudo"] }
+path "+/auth/oidc/config" { capabilities = ["create", "read", "update"] }
+path "+/auth/oidc/role/+" { capabilities = ["create", "read", "update", "delete"] }
+```
+
 #### Enroll or renew the native edge
 
 1. Prepare Vault with `vault.native` set. Use a release with a pinned Vault

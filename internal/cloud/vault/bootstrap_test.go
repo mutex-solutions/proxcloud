@@ -154,6 +154,9 @@ func TestVaultBootstrapPoliciesCoverTheClient(t *testing.T) {
 			ns + "transit/keys/demo":                        {"read"},
 			ns + "sys/auth":                                 {"read"},
 			ns + "sys/auth/approle":                         {"update", "sudo"},
+			ns + "sys/auth/oidc":                            {"update", "sudo"},
+			ns + "auth/oidc/config":                         {"read", "update"},
+			ns + "auth/oidc/role/reader":                    {"read", "update", "delete"},
 			ns + app.policy():                               {"read", "update", "delete"},
 			ns + app.role():                                 {"read", "update", "delete"},
 			ns + app.role() + "/role-id":                    {"read"},
@@ -196,7 +199,7 @@ func TestVaultBootstrapPoliciesCoverTheClient(t *testing.T) {
 	}
 	denied := map[string][]string{
 		provisionerACL: {snapshotPath, "sys/audit", "sys/policies/acl/" + provisionerPolicy, "sys/policies/acl/pc-app-x", bg, bg + "/secret-id", "auth/token/create", "sys/auth/approle",
-			"secret/metadata/shop/db", ns + ns + "secret/metadata/shop/db", ns + "secret/data/shop/db", ns + "secret/delete/shop/db", ns + "secret/destroy/shop/db", ns + "transit/decrypt/x", ns + "transit/keys/demo/rotate", ns + "transit/keys/demo/config", ns + "sys/policies/acl/other", ns + "auth/token/create", ns + "auth/token/create/root", ns + ns + "secret/config"},
+			"secret/metadata/shop/db", ns + ns + "secret/metadata/shop/db", ns + "secret/data/shop/db", ns + "secret/delete/shop/db", ns + "secret/destroy/shop/db", ns + "transit/decrypt/x", ns + "transit/keys/demo/rotate", ns + "transit/keys/demo/config", ns + "sys/policies/acl/other", "sys/auth/oidc", "auth/oidc/config", "auth/oidc/role/reader", ns + "auth/oidc/oidc/callback", ns + "auth/token/create", ns + "auth/token/create/root", ns + ns + "secret/config"},
 		evidenceACL: {snapshotPath, controlKey, controlKV + "/metadata/canary", bg + "/secret-id", "sys/namespaces/x", ns + "secret/config", "sys/storage/raft/remove-peer"},
 		snapshotACL: {snapshotPath + "-force", "sys/audit", "sys/storage/raft/configuration"},
 		recoveryACL(): {snapshotPath, controlData, "sys/audit", "sys/policies/acl/" + provisionerPolicy, "auth/approle/role/" + provisionerPolicy, "auth/approle/role/" + provisionerPolicy + "/role-id",

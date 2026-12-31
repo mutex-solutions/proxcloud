@@ -33,6 +33,19 @@
           }
         },
         {
+          "name": "proxcloud_sso",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": {
+            "claim.name": "proxcloud_sso",
+            "claim.value": "true",
+            "jsonType.label": "String",
+            "access.token.claim": "false",
+            "id.token.claim": "true",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
           "name": "idp_groups",
           "protocol": "openid-connect",
           "protocolMapper": "oidc-usermodel-attribute-mapper",

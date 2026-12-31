@@ -26,6 +26,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
@@ -46,7 +47,8 @@ type Handler struct {
 	vaultGuard    func(context.Context, *httpx.RequestContext) error
 	vaultProvider *vaultProvider // nil without managed services
 	vaultRates    vaultRates
-	vaultMail     *vaultMail // SetVaultReminders; nil = no reminders
+	vaultSignIn   vault.SignIn // SetVaultSignIn; zero = no sign-in with OIDC
+	vaultMail     *vaultMail   // SetVaultReminders; nil = no reminders
 
 	github        *gitHubLinks    // nil until explicitly enabled for named projects
 	buildProjects map[string]bool // additional opt-in; linking alone never polls

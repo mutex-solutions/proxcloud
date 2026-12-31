@@ -90,8 +90,9 @@ func createNativeSecret(ctx context.Context, in *Installation, seed, wl *kamajik
 
 // Compare the installed Application to the same post-bootstrap renderer as
 // Apply and return the bundle it mounts, "" before the first enrollment. Only
-// its current or checkpointed bundle name may differ on a retry.
-func nativeApplication(in *Installation, b *BOM, app map[string]any) (string, error) {
+// its current or checkpointed bundle name may differ on a retry, and it may not
+// have the sign-in origin yet: a new bundle or the next Apply adds that.
+func nativeApplication(in *Installation, b *BOM, app map[string]any, signIn string) (string, error) {
 	c := b.Feature(FeatureVault)
 	cluster := in.Spec.platformCluster()
 	ri := RenderInput{ID: in.ID, NetworkPrefix: in.Spec.Network.Prefix, SeedAPISources: in.Spec.Seed.APISources, ObjectStore: in.Spec.ObjectStore, Vault: in.completeVault(), Cluster: RenderCluster{Endpoint: cluster.Endpoint, MetalLBRange: cluster.MetalLBRange}}
@@ -109,6 +110,9 @@ func nativeApplication(in *Installation, b *BOM, app map[string]any) (string, er
 			return "", ErrVaultPreserved
 		}
 		n.TLSSecret, ri.Vault.Native = name, &n
+		if ri.Vault.SignInOrigin = str(app, "spec", "source", "helm", "valuesObject", "native", "signInOrigin"); ri.Vault.SignInOrigin != "" && ri.Vault.SignInOrigin != signIn {
+			return "", ErrVaultPreserved
+		}
 	}
 	part, err := componentPart(b, *c, ri)
 	if err != nil {
@@ -130,7 +134,7 @@ func nativeApplication(in *Installation, b *BOM, app map[string]any) (string, er
 
 // A retry after the create checkpoint uses that UID, never the identity of a
 // Secret found by name. A replacement always needs a fresh immutable object.
-func enrollNativeEdge(ctx context.Context, in *Installation, b *BOM, seed, wl *kamajik8s.Client, name string, checkpoint func() error) (bool, error) {
+func enrollNativeEdge(ctx context.Context, in *Installation, b *BOM, seed, wl *kamajik8s.Client, name, signIn string, checkpoint func() error) (bool, error) {
 	v := in.Spec.Vault
 	if v.Native == nil || b.Feature(FeatureVault) == nil || !nativeNamespace(ctx, in, wl) {
 		return false, ErrVaultPreserved
@@ -145,7 +149,7 @@ func enrollNativeEdge(ctx context.Context, in *Installation, b *BOM, seed, wl *k
 	if err != nil {
 		return false, ErrVaultPreserved
 	}
-	current, err := nativeApplication(in, b, app)
+	current, err := nativeApplication(in, b, app, signIn)
 	if err != nil {
 		return false, err
 	}
@@ -167,7 +171,7 @@ func enrollNativeEdge(ctx context.Context, in *Installation, b *BOM, seed, wl *k
 			return false, ErrVaultPreserved
 		}
 		// A narrow, version-conditional merge; never apply over an unknown app.
-		patch := map[string]any{"metadata": map[string]any{"resourceVersion": rv}, "spec": map[string]any{"source": map[string]any{"helm": map[string]any{"valuesObject": map[string]any{"native": target.values()}}}}}
+		patch := map[string]any{"metadata": map[string]any{"resourceVersion": rv}, "spec": map[string]any{"source": map[string]any{"helm": map[string]any{"valuesObject": map[string]any{"native": target.values(signIn)}}}}}
 		if _, err := seed.MergePatchCR(ctx, "argoproj.io", "v1alpha1", "applications", argoNamespace, applicationName(c), patch); err != nil {
 			return false, ErrVaultPreserved
 		}
@@ -176,7 +180,7 @@ func enrollNativeEdge(ctx context.Context, in *Installation, b *BOM, seed, wl *k
 	if err != nil {
 		return false, ErrVaultPreserved
 	}
-	if live, err := nativeApplication(in, b, app); err != nil || live != name {
+	if live, err := nativeApplication(in, b, app, signIn); err != nil || live != name {
 		return false, ErrVaultPreserved
 	}
 	if _, _, synced := appState(app); !synced {
@@ -232,7 +236,7 @@ func (s *Store) EnrollVaultNative(ctx context.Context, id string, rev int64, nam
 			in.Rev++
 			return nil
 		}
-		ready, err = enrollNativeEdge(lc, in, b.BOM, seed, wl, name, func() error { return save(lc) })
+		ready, err = enrollNativeEdge(lc, in, b.BOM, seed, wl, name, s.VaultSignIn, func() error { return save(lc) })
 		if err != nil {
 			return err
 		}

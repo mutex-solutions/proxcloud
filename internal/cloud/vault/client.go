@@ -97,9 +97,9 @@ func (c *Client) validToken(token string) bool {
 }
 
 func (c *Client) call(ctx context.Context, method, path, namespace, token string, in, out any) error {
-	// The single token-free POST is an AppRole login on pinned mTLS. Child
-	// login is only called on the namespace returned by VerifyNamespace.
-	login := method == http.MethodPost && path == "auth/approle/login" && token == ""
+	// The only token-free POSTs are an AppRole login and the start of a sign-in,
+	// on pinned mTLS. A child namespace is always one that VerifyNamespace returned.
+	login := method == http.MethodPost && token == "" && (path == "auth/approle/login" || path == signInMount+"oidc/auth_url" && namespace != "")
 	if c == nil || c.http == nil || (!login && !c.validToken(token)) {
 		return ErrInvalid
 	}

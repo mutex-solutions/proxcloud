@@ -2,6 +2,7 @@
 {{- $service := include "vault.service" . }}
 {{- $server := include "vault.serverLabels" . }}
 {{- $edge := include "vault.edgeLabels" . }}
+{{- $signIn := and .Values.native.enabled .Values.native.signInOrigin }}
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -23,7 +24,18 @@ spec:
       toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8201", protocol: TCP}]}]
     {{- end }}
     - toEndpoints: [{matchLabels: {"k8s:io.kubernetes.pod.namespace": kube-system, "k8s:k8s-app": kube-dns}}]
-      toPorts: [{ports: [{port: "53", protocol: ANY}]}]
+      toPorts:
+        - ports: [{port: "53", protocol: ANY}]
+    {{- if $signIn }}
+          rules: {dns: [{matchPattern: "*"}]}  # toFQDNs below learns the issuer's addresses from these answers.
+    {{- $issuer := split ":" (trimPrefix "https://" $signIn) }}
+    {{- if regexMatch `^[0-9.]+$` $issuer._0 }}
+    - toCIDR: [{{ $issuer._0 }}/32]
+    {{- else }}
+    - toFQDNs: [{matchName: {{ $issuer._0 | quote }}}]
+    {{- end }}
+      toPorts: [{ports: [{port: {{ $issuer._1 | default "443" | quote }}, protocol: TCP}]}]
+    {{- end }}
 ---
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy

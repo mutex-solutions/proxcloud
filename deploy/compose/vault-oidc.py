@@ -35,7 +35,7 @@ if args.check:
               and claims["iss"] == issuer and broker and claims["idp"] == broker and claims["email_verified"] is True
               and isinstance(claims["sub"], str) and claims["sub"].strip()
               and re.fullmatch(r"[^@\s]+@[^@\s]+", claims["email"])
-              and isinstance(claims["scope"], str) and "proxcloud-sso" in claims["scope"].split()
+              and claims["proxcloud_sso"] == "true"
               and isinstance(audience, list) and client["clientId"] in audience and claims["azp"] == client["clientId"]
               and sorted(actual["redirectUris"]) == sorted(client["redirectUris"])
               and set(client["defaultClientScopes"]) <= set(actual["defaultClientScopes"])

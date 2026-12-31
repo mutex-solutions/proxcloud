@@ -166,7 +166,7 @@ class VaultChart(unittest.TestCase):
 
     def test_private_route_shapes(self):
         allowed = dict(re.findall(r"acl (\w+) url_reg (.+)", self.cfg))
-        self.assertEqual(set(allowed), {"namespaces", "engine", "kv", "kv_history", "kv_metadata", "kv_visibility", "kv_destroy", "nested_inventory", "key", "key_action", "operation", "scope_policy", "scope_role", "scope_issue", "app_config", "app_id", "app_credential", "service_ids", "service_rotate"})
+        self.assertEqual(set(allowed), {"namespaces", "engine", "kv", "kv_history", "kv_metadata", "kv_visibility", "kv_destroy", "nested_inventory", "key", "key_action", "operation", "scope_policy", "scope_role", "scope_issue", "app_config", "app_id", "app_credential", "service_ids", "service_rotate", "signin_callback"})
         self.assertIn("if child_scope child_name role_login { method POST }", self.cfg)
         self.assertIn("if child_scope child_name app_credential { method POST }", self.cfg)
         base = "/v1/auth/approle/role/pc-app-" + "a" * 24
@@ -211,6 +211,40 @@ class VaultChart(unittest.TestCase):
                     "/v1/secret/metadata/shop/db?list=true", "/v1/secret/destroy/shop/db",
                     "/v1/sys/namespaces/p-" + "a" * 24 + "-" + "b" * 24):
             self.assertEqual(sum(bool(re.fullmatch(pattern, uri)) for pattern in allowed.values()), 1)
+
+    def test_sign_in_routes_and_issuer_egress(self):
+        for line in ("acl signin_config url -m str /v1/auth/oidc/config\n",
+                     "acl signin_role url -m str /v1/auth/oidc/role/reader /v1/auth/oidc/role/writer\n",
+                     "acl signin_start url -m str /v1/auth/oidc/oidc/auth_url\n",
+                     "acl app_enable url -m str /v1/sys/auth/approle /v1/sys/auth/oidc\n",
+                     "str(signin-config) if child_scope child_name signin_config { method GET POST }\n",
+                     "str(signin-role) if child_scope child_name signin_role { method GET POST DELETE }\n",
+                     "str(signin-start) if child_scope child_name signin_start { method POST }\n",
+                     "str(signin-callback) if child_scope child_name signin_callback { method GET }\n",
+                     "deny deny_status 400 if signin_start { req.fhdr_cnt(X-Vault-Token) gt 0 }\n",
+                     "deny deny_status 400 if signin_callback { req.fhdr_cnt(X-Vault-Token) gt 0 }\n"):
+            self.assertIn(line, self.cfg)
+        callback, = re.findall(r"acl signin_callback url_reg (.+)", self.cfg)
+        self.assertRegex("/v1/auth/oidc/oidc/callback?client_nonce=n-_~&code=a.b%2Fc&state=st_x%2Cns%3Dp", callback)
+        for query in ("", "?", "?code=a b", "?code=a#b", "?code=a/../b"):
+            self.assertNotRegex("/v1/auth/oidc/oidc/callback" + query, callback)
+
+        def egress(**native):
+            docs = render(native=NATIVE | native)
+            self.assertEqual(docs["ConfigMap", self.edge], self.docs["ConfigMap", self.edge])
+            return docs["CiliumNetworkPolicy", self.name]["spec"]["egress"]
+        off = self.docs["CiliumNetworkPolicy", self.name]["spec"]["egress"]
+        self.assertEqual(egress(), off)
+        self.assertEqual(render(native={"signInOrigin": "https://id.example.invalid"}), self.docs)
+        for origin, to, port in (("https://id.example.invalid", {"toFQDNs": [{"matchName": "id.example.invalid"}]}, "443"),
+                                 ("https://id.example.invalid:8443", {"toFQDNs": [{"matchName": "id.example.invalid"}]}, "8443"),
+                                 ("https://192.0.2.8", {"toCIDR": ["192.0.2.8/32"]}, "443")):
+            dns, issuer = egress(signInOrigin=origin)
+            self.assertEqual(dns["toPorts"][0].pop("rules"), {"dns": [{"matchPattern": "*"}]})
+            self.assertEqual([dns], off)
+            self.assertEqual(issuer, to | {"toPorts": [{"ports": [{"port": port, "protocol": "TCP"}]}]})
+        for origin in ("http://id.example.invalid", "https://*.example.invalid", "https://id.example.invalid/realms/x", "https://id.example.invalid:8443,x"):
+            self.assertNotEqual(helm(EXAMPLE | {"native": NATIVE | {"signInOrigin": origin}}).returncode, 0)
 
     def test_native_portal_only_edge(self):
         native = NATIVE

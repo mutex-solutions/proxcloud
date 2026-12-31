@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The product BOM stays untouched. Simulate a future digest-pinned chart to
@@ -160,7 +161,7 @@ func TestVaultNativeApplication(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := vaultInput(t)
-			in.Vault.Native = vaultNativeSpecFixture()
+			in.Vault.Native, in.Vault.SignInOrigin = vaultNativeSpecFixture(), "https://id.example.invalid:8443"
 			tc.mutate(&in)
 			values, err := vaultChartValues(b, *b.Feature(FeatureVault), in)
 			if (err == nil) != tc.wantNative {
@@ -170,7 +171,7 @@ func TestVaultNativeApplication(t *testing.T) {
 				return
 			}
 			n := in.Vault.Native
-			want := map[string]any{"enabled": true, "publicAddress": n.PublicAddress, "portalAddress": n.PortalAddress, "portalHost": n.PortalHost, "tlsSecret": n.TLSSecret}
+			want := map[string]any{"enabled": true, "publicAddress": n.PublicAddress, "portalAddress": n.PortalAddress, "portalHost": n.PortalHost, "tlsSecret": n.TLSSecret, "signInOrigin": "https://id.example.invalid:8443"}
 			if !reflect.DeepEqual(values["native"], want) {
 				t.Fatalf("unexpected native chart values: %v", values["native"])
 			}
@@ -201,5 +202,24 @@ func TestVaultNativeApplication(t *testing.T) {
 				t.Fatalf("expected one native Service and ConfigMap, got %d and %d", services, configs)
 			}
 		})
+	}
+}
+
+func TestVaultSignIn(t *testing.T) {
+	for issuer, want := range map[string]string{
+		"https://id.example.org/realms/customers": "https://id.example.org", "https://id.example.org:8443/realms/customers": "https://id.example.org:8443", "https://192.0.2.8/realms/x": "https://192.0.2.8",
+		"http://id.example.org/realms/customers": "", "https://*.example.org/realms/x": "", "https://user@id.example.org/realms/x": "", "https://id.example.org/?x=1": "", "https://[2001:db8::1]/realms/x": "", "": "",
+	} {
+		s, origin, err := VaultSignIn(issuer, "secret", "")
+		if origin != want || (err == nil) != (want != "") || err == nil && (s.Issuer != issuer || s.ClientSecret != "secret") {
+			t.Errorf("%q: %q %v", issuer, origin, err)
+		}
+	}
+	cert, key := rc2Certificate(t, "id.example.org", time.Now())
+	if s, _, err := VaultSignIn("https://id.example.org", "secret", cert); err != nil || s.CA != cert {
+		t.Error("CA refused", err)
+	}
+	if _, _, err := VaultSignIn("https://id.example.org", "secret", cert+key); err == nil {
+		t.Error("a private key would reach the voters")
 	}
 }

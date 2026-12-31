@@ -418,7 +418,7 @@ func TestVaultInstallReachesCustody(t *testing.T) {
 			if spec := string(must(json.Marshal(f.app))); strings.Contains(spec, login.SecretID) || strings.Contains(spec, "PRIVATE KEY") {
 				t.Fatal("key in the Argo CD application")
 			}
-			if _, err := nativeApplication(in, f.bom, f.app); err != nil {
+			if _, err := nativeApplication(in, f.bom, f.app, ""); err != nil {
 				t.Fatal("the edge cannot enroll on the application this left")
 			}
 			before, applied := [2]string{string(f.in), string(f.sec)}, len(f.applied)

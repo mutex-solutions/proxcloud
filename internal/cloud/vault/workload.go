@@ -136,17 +136,21 @@ func (g AppGrant) ttl() int       { return g.Days * 86400 }
 // PolicyName is what a client shows as the policy of its token.
 func (g AppGrant) PolicyName() string { return g.name() }
 
-// Only explicit, journalled setup can initialize the auth mount. An existing
-// backend is never replaced, tuned or disabled to make room for an app.
+// Only an explicit, journalled grant or a sign-in makes an auth mount. An existing
+// backend is never replaced, tuned or disabled to make room for a login method.
 func (n Namespace) checkAppMount(ctx context.Context, token string, create bool) error {
+	return n.checkAuthMount(ctx, token, "approle", create)
+}
+
+func (n Namespace) checkAuthMount(ctx context.Context, token, kind string, create bool) error {
 	var result struct {
 		Data map[string]struct{ Type string }
 	}
 	if err := n.client.call(ctx, http.MethodGet, "sys/auth", n.path, token, nil, &result); err != nil || result.Data == nil {
 		return ErrUnavailable
 	}
-	if m, ok := result.Data["approle/"]; ok {
-		if m.Type != "approle" {
+	if m, ok := result.Data[kind+"/"]; ok {
+		if m.Type != kind {
 			return ErrConfiguration
 		}
 		return nil
@@ -154,10 +158,10 @@ func (n Namespace) checkAppMount(ctx context.Context, token string, create bool)
 	if !create {
 		return ErrNotFound
 	}
-	if err := n.client.call(ctx, http.MethodPost, "sys/auth/approle", n.path, token, map[string]string{"type": "approle"}, nil); err != nil {
+	if err := n.client.call(ctx, http.MethodPost, "sys/auth/"+kind, n.path, token, map[string]string{"type": kind}, nil); err != nil {
 		return err
 	}
-	return n.checkAppMount(ctx, token, false)
+	return n.checkAuthMount(ctx, token, kind, false)
 }
 
 type appRoleSettings struct {

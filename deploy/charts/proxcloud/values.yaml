@@ -232,6 +232,11 @@ api:
     existingSecret: ""
     allowedSources: [] # exact IPv4 /32 edge egress addresses seen by portal pods
     loadBalancerIP: "" # free private IPv4 VIP for a LoadBalancer; empty keeps ClusterIP
+    # OIDC sign-in to project Vaults, off while oidcSecret is empty. The Secret has the client-secret of the
+    # proxcloud-vault client (the one keycloakConfigCli.vault.existingSecret names). oidcCASecret has ca.crt, only
+    # for an issuer whose certificate no public CA signed. See docs/managed-vault-public-tls.md.
+    oidcSecret: ""
+    oidcCASecret: ""
 
   # CSI gateway: the listener tenant clusters' proxmox-csi controllers on the services cluster call instead of PVE
   # (docs/managed-k8s.md). Without it no Kubernetes cluster gets block volumes. Off by default, because two things are

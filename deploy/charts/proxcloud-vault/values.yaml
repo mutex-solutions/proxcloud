@@ -25,3 +25,6 @@ native:
   portalAddress: ""
   portalHost: ""
   tlsSecret: ""
+  # Issuer of the portal's customers, https://host[:port]. The voters may reach
+  # only this address outside the cluster. Empty: no sign-in with OIDC.
+  signInOrigin: ""

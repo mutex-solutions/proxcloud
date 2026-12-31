@@ -6,6 +6,8 @@ services:
       PROXCLOUD_VAULT_NATIVE_TLS_CERT: /etc/proxcloud/vault-native/tls.crt
       PROXCLOUD_VAULT_NATIVE_TLS_KEY: /etc/proxcloud/vault-native/tls.key
       PROXCLOUD_VAULT_NATIVE_CLIENT_CA_FILE: /etc/proxcloud/vault-native/edge-client-ca.crt
+      PROXCLOUD_VAULT_OIDC_CLIENT_SECRET: ${VAULT_OIDC_CLIENT_SECRET:-}
+      PROXCLOUD_VAULT_OIDC_CA_FILE: ${VAULT_OIDC_CA_FILE:-}
     ports:
       - "${VAULT_NATIVE_ADDRESS:?set a private address on the portal host}:9446:9446"
     volumes:

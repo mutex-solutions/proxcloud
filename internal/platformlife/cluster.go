@@ -222,6 +222,9 @@ func (x *acq) renderInput() RenderInput {
 			ControlPlane:         RenderMachine{Node: c.ControlPlane.Node, Cores: c.ControlPlane.Cores, MemoryMiB: c.ControlPlane.MemoryMiB, DiskGiB: c.ControlPlane.DiskGiB},
 			ControlPlaneNodes:    c.ControlPlane.Nodes,
 			ControlPlaneReplicas: c.ControlPlane.Count()}}
+	if in.Vault != nil && x.r != nil { // no runner: an onboarding renders it, before there is a workload edge
+		in.Vault.SignInOrigin = x.r.VaultSignIn
+	}
 	if store != nil && x.sec != nil && x.sec.StoreRoots != nil {
 		in.StoreRootSums = map[string]string{objectStoreTenant: storeRootSum(x.sec.StoreRoots.Tenant), objectStoreInternal: storeRootSum(x.sec.StoreRoots.Internal)}
 	}

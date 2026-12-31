@@ -73,6 +73,7 @@ const (
 // Runner claims PlatformRun jobs. It runs only with PROXCLOUD_PLATFORM_ENABLED and PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED.
 type Runner struct {
 	FunctionBuildCanaries FunctionBuildCanaryInventory // fixed process configuration; nil qualifies no sites
+	VaultSignIn           string                       // RenderVault.SignInOrigin of every installation
 	Jobs                  JobStore
 	State                 RunState
 	// CertificateKeys open the operator's stored certificates (certificate.go); nil: tls.mode secret stops the run.

@@ -503,6 +503,8 @@ host directory containing `tls.crt` (the portal server chain for the edge's pinn
 `tls.key` (matching key), and `edge-client-ca.crt` (dedicated CA for edge client certificates).
 Make the directory and files readable by API UID 10001 without granting other users access to the
 key. Do not put PEM values in `.env` or reuse the web or cluster gateway certificates.
+`VAULT_OIDC_CLIENT_SECRET` and `VAULT_OIDC_CA_FILE` connect the
+[sign-in client](../../docs/managed-vault-public-tls.md#connect-the-portal); leave them out otherwise.
 
 Before rerunning `./proxcloud-up.sh install`, restrict TCP 9446 to the actual edge egress addresses
 using an upstream firewall or Docker's forwarding firewall, not only the host input chain. Never
@@ -646,6 +648,7 @@ Written by the script; change them by re-running `install` with flags.
 | `MIGRATION_ISO_DIR` | Host directory for verifying the repair CD (`--migration-iso-dir`); absent when not mounted |
 | `VAULT_CONTINUITY_DIR`, `VAULT_CONTINUITY_DOMAIN` | Existing independent disk mount and its recorded domain ID for `compose.vault.yaml` |
 | `VAULT_NATIVE_ADDRESS`, `VAULT_NATIVE_TLS_DIR` | Private listener address and TLS bind directory for `compose.vault-native.yaml` |
+| `VAULT_OIDC_CLIENT_SECRET`, `VAULT_OIDC_CA_FILE` | Secret of the `proxcloud-vault` client, and the path in the container of the CA of an issuer that no public CA signed |
 | `GITHUB_RUNNER_DIR`, `GITHUB_RUNNERS_LINK_PROJECTS`, `GITHUB_RUNNER_CONTROLLER` | [GitHub runner pools](../../docs/github-runners.md#settings-and-files) with `compose.runners.yaml`: the directory of the two approval files, the projects that may connect GitHub, and the controller (`false` when absent) |
 | `COMPOSE_FILE` | `compose.yaml`, plus enabled overlays for the cluster gateway, repair CD and [Vault](#managed-vault). Files of your own that you add here are kept |
 | `PORTAL_CERT_SHA256` | TLS mode `internal`: the fingerprint of Traefik's certificate. Derived; a new value recreates Traefik |

@@ -67,6 +67,11 @@ pods: Kubernetes NetworkPolicy grants are additive. Do not advertise this VIP
 on a public network or publish it through public ingress. Enabling it neither
 enrolls an edge nor makes Vault ready.
 
+`api.vaultNative.oidcSecret` names the Secret with the `client-secret` of the
+`proxcloud-vault` client, and `api.vaultNative.oidcCASecret` one with the `ca.crt`
+of an issuer that no public CA signed. See
+[Connect the portal](../../../docs/managed-vault-public-tls.md#connect-the-portal).
+
 ## Quick start (one command)
 
 Brings up api, ui, admin, PostgreSQL durable jobs and Keycloak with its realms on a

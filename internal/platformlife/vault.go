@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -37,6 +38,24 @@ type RenderVault struct {
 	Replicas              int // 0/1: single voter; 3: with HAStage
 	HAStage               string
 	Native                *VaultNativeSpec
+	// SignInOrigin is where the voters reach the issuer of the portal's
+	// customers, https://host[:port]. Empty without sign-in at the native edge.
+	SignInOrigin string
+}
+
+// VaultSignIn checks the operator's OIDC client and names the origin that the
+// voters' network policy opens for its issuer. ca is empty for an issuer with a
+// publicly trusted certificate.
+func VaultSignIn(issuer, secret, ca string) (vault.SignIn, string, error) {
+	u, err := url.Parse(issuer)
+	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || !registryPortalRE.MatchString(u.Scheme+"://"+u.Host) {
+		return vault.SignIn{}, "", errors.New("vault: sign-in needs a customer issuer at https:// with a lower-case DNS name or an IPv4 address")
+	}
+	certs, ok := certificatesPEM(ca)
+	if ca != "" && !ok {
+		return vault.SignIn{}, "", errors.New("vault: the CA file of the customer issuer must hold PEM certificates and nothing else")
+	}
+	return vault.SignIn{Issuer: issuer, ClientSecret: secret, CA: certs}, u.Scheme + "://" + u.Host, nil
 }
 
 // vaultPlacement checks desired capacity, not live schedulability or storage
@@ -97,8 +116,8 @@ func (n *VaultNativeSpec) memoryMiB() int {
 	return 0
 }
 
-func (n *VaultNativeSpec) values() map[string]any {
-	return map[string]any{"enabled": true, "publicAddress": n.PublicAddress, "portalAddress": n.PortalAddress, "portalHost": n.PortalHost, "tlsSecret": n.TLSSecret}
+func (n *VaultNativeSpec) values(signInOrigin string) map[string]any {
+	return map[string]any{"enabled": true, "publicAddress": n.PublicAddress, "portalAddress": n.PortalAddress, "portalHost": n.PortalHost, "tlsSecret": n.TLSSecret, "signInOrigin": signInOrigin}
 }
 
 func (n *VaultNativeSpec) endpoints(id, host, private string) (netip.Addr, bool) {
@@ -221,7 +240,7 @@ func vaultChartValues(b *BOM, c Component, in RenderInput) (map[string]any, erro
 		if public, ok := n.endpoints(in.ID, v.Host, v.Address); !ok || !pool.contains(public) || taken(n.PublicAddress) || taken(n.PortalAddress) {
 			return nil, errors.New("platform: invalid or occupied vault native endpoints or TLS references")
 		}
-		values["native"] = n.values()
+		values["native"] = n.values(v.SignInOrigin)
 	}
 	return values, nil
 }

@@ -7,6 +7,7 @@
     "native": {"type":"object","additionalProperties":false,"required":["enabled","publicAddress","portalAddress","portalHost","tlsSecret"],"properties":{
       "enabled":{"type":"boolean"}, "publicAddress":{"type":"string","anyOf":[{"const":""},{"format":"ipv4"}]},"portalAddress":{"type":"string","anyOf":[{"const":""},{"format":"ipv4"}]},
       "portalHost":{"type":"string","maxLength":253,"pattern":"^($|([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\.)+[a-z]([-a-z0-9]{0,61}[a-z0-9])?)$"},
+      "signInOrigin":{"type":"string","pattern":"^($|https://(([0-9]{1,3}\\.){3}[0-9]{1,3}|([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\.)*[a-z]([-a-z0-9]{0,61}[a-z0-9])?)(:[1-9][0-9]{0,4})?$)"},
       "tlsSecret":{"type":"string","maxLength":253,"pattern":"^($|([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\.)*[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)$"}},
       "if":{"properties":{"enabled":{"const":true}}},"then":{"properties":{"publicAddress":{"minLength":1},"portalAddress":{"minLength":1},"portalHost":{"minLength":1},"tlsSecret":{"minLength":1}}}},
     "enabled": {"type": "boolean"},

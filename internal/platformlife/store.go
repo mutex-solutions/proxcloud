@@ -96,6 +96,8 @@ type Store struct {
 	enc *textcrypt.Encryptor
 	// Keys seal operator certificates and Vault generations; nil: no new blobs.
 	Keys *textcrypt.BlobKeys
+	// VaultSignIn is RenderVault.SignInOrigin of every installation.
+	VaultSignIn string
 }
 
 // NewStore returns a store sealing secrets with enc (the shared data key, as cephcred).

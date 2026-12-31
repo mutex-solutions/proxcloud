@@ -275,3 +275,23 @@ func TestMaintenanceSwitch(t *testing.T) {
 		t.Error("a word that is neither true nor false was taken")
 	}
 }
+
+func TestVaultOIDCNeedsItsListenerAndIssuer(t *testing.T) {
+	t.Setenv("PROXCLOUD_CONFIG_FILE", t.TempDir()+"/absent")
+	t.Setenv("PROXCLOUD_DB_URL", "postgres://primary/db")
+	t.Setenv("PROXCLOUD_JOBS_RABBIT_FANOUT", "")
+	t.Setenv("PROXCLOUD_VAULT_OIDC_CLIENT_SECRET", "synthetic-secret")
+	t.Setenv("PROXCLOUD_VAULT_OIDC_CA_FILE", "/ca.crt")
+	c, err := Load()
+	if err != nil || c.VaultOIDC.CAFile != "/ca.crt" {
+		t.Fatal(err)
+	}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "PROXCLOUD_VAULT_OIDC_CLIENT_SECRET") || strings.Contains(err.Error(), "synthetic-secret") {
+		t.Fatalf("sign-in without a listener: %v", err)
+	}
+	c.Jobs.PlatformEnabled, c.VaultNative.Addr, c.VaultNative.TLSCert, c.VaultNative.TLSKey, c.VaultNative.ClientCAFile = true, ":9446", "c", "k", "a"
+	c.SSO.ClientSecret, c.Auth.Main.IssuerURI = "s", "https://id.example.org/realms/customers"
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}

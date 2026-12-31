@@ -1,9 +1,11 @@
 {{- $v := .Values.api.vaultNative | default dict -}}
 {{- if and (hasKey $v "enabled") (not (kindIs "bool" $v.enabled)) }}{{ fail "api.vaultNative.enabled must be a boolean" }}{{ end -}}
 {{- if $v.enabled -}}
-{{- range $k := keys $v }}{{ if not (has $k (list "enabled" "existingSecret" "allowedSources" "loadBalancerIP")) }}{{ fail "unsupported api.vaultNative field" }}{{ end }}{{ end -}}
+{{- range $k := keys $v }}{{ if not (has $k (list "enabled" "existingSecret" "allowedSources" "loadBalancerIP" "oidcSecret" "oidcCASecret")) }}{{ fail "unsupported api.vaultNative field" }}{{ end }}{{ end -}}
 {{- $secret := required "api.vaultNative.existingSecret is required" $v.existingSecret -}}
 {{- if or (not (kindIs "string" $secret)) (gt (len $secret) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $secret)) (eq $secret (include "proxcloud.apiSecretName" .)) (eq $secret (printf "%s-csi-gateway-tls" (include "proxcloud.fullname" .))) }}{{ fail "native Vault requires its own pre-existing Secret" }}{{ end -}}
+{{- if and $v.oidcSecret (not (and .Values.auth.sso.enabled .Values.auth.main.issuer)) }}{{ fail "api.vaultNative.oidcSecret needs auth.sso.enabled and auth.main.issuer" }}{{ end -}}
+{{- if and $v.oidcCASecret (not $v.oidcSecret) }}{{ fail "api.vaultNative.oidcCASecret needs api.vaultNative.oidcSecret" }}{{ end -}}
 {{- if or (not (kindIs "slice" $v.allowedSources)) (lt (len $v.allowedSources) 1) (gt (len $v.allowedSources) 32) }}{{ fail "api.vaultNative.allowedSources requires 1 to 32 edge IPv4 /32s" }}{{ end -}}
 {{- $oct := "(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]?|0)" -}}
 {{- $ip := printf "^%s(\\.%s){3}$" $oct $oct -}}
@@ -19,7 +21,7 @@
 {{- $_ := set $seen $s true -}}
 {{- end -}}
 {{- if or (eq (int .Values.api.port) 9446) (eq (int .Values.api.managementPort) 9446) (and .Values.api.csiGateway.enabled (eq (int .Values.api.csiGateway.port) 9446)) }}{{ fail "native Vault port 9446 must not overlap an existing listener" }}{{ end -}}
-{{- range .Values.api.extraEnv }}{{ if hasPrefix "PROXCLOUD_VAULT_NATIVE_" .name }}{{ fail "native Vault env is chart-managed; remove extraEnv override" }}{{ end }}{{ end -}}
+{{- range .Values.api.extraEnv }}{{ if or (hasPrefix "PROXCLOUD_VAULT_NATIVE_" .name) (hasPrefix "PROXCLOUD_VAULT_OIDC_" .name) }}{{ fail "native Vault env is chart-managed; remove extraEnv override" }}{{ end }}{{ end -}}
 {{- range .Values.api.extraVolumeMounts }}{{ $p := clean .mountPath }}{{ if or (eq .name "vault-native-tls") (eq $p "/") (eq $p "/etc/proxcloud/vault-native") (hasPrefix (printf "%s/" $p) "/etc/proxcloud/vault-native/") (hasPrefix "/etc/proxcloud/vault-native/" $p) }}{{ fail "extraVolumeMounts must not shadow native Vault TLS files" }}{{ end }}{{ end -}}
 {{- range .Values.api.extraVolumes }}{{ if eq .name "vault-native-tls" }}{{ fail "reserved native Vault volume name" }}{{ end }}{{ end -}}
 {{- if eq (dig "type" "RollingUpdate" (.Values.api.strategy | default dict)) "Recreate" }}{{ fail "native Vault requires a rolling API deployment" }}{{ end -}}

@@ -255,6 +255,17 @@ optional `proxcloud-vault` client is provisioned by the realm job, not the
 portal, using the customer `proxcloud-sso` scope. See
 [Managed Vault public TLS](../../managed-vault-public-tls.md) for the external realm check.
 
+`project/vault_signin.go` (`VaultNativeSignIn`) starts an OIDC sign-in for the
+native endpoint; no route calls it yet. Under the project lock it reads the
+organization's members, asks `rbac.Decide` who may have a CLI token, and
+`cloud/vault/signin.go` writes the client configuration and one role with exactly
+these subjects, reads both back and asks OpenBao for the address at the issuer. No
+job keeps roles up to date: only the portal can start a sign-in. No subjects
+remove the role, and a failed read refuses. The role also demands a verified email
+address and the `proxcloud_sso` claim of the scope, which prove what OpenBao
+cannot pass on. `platformlife.VaultSignIn` checks the portal's issuer, and
+`RenderVault.SignInOrigin` opens the voters' egress to its host alone.
+
 The portal chart's `api.vaultNative` opt-in mounts only the three named TLS
 files and binds port 9446 on a separate ClusterIP Service or fixed private
 LoadBalancer VIP. The load balancer preserves source IPs via

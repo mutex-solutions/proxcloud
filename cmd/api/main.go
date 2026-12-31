@@ -43,6 +43,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/syncjob"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 	"github.com/mutex-solutions/proxcloud/internal/config"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/health"
@@ -1503,6 +1504,12 @@ func run() error {
 		// The operator's certificates (sandbox-proxy's with tls.mode secret), sealed with the portal's blob key; nil
 		// when the key is missing or short: an upload answers 409 no_encryption_key.
 		platformStore.Keys = blobKeys
+		signIn, origin, err := vaultSignIn(cfg)
+		if err != nil {
+			return err
+		}
+		platformStore.VaultSignIn = origin
+		projectH.SetVaultSignIn(signIn)
 		if err := platformStore.Ensure(ctx); err != nil {
 			return fmt.Errorf("platform store: %w", err)
 		}
@@ -1547,8 +1554,8 @@ func run() error {
 				return err
 			}
 			prRunner := &platformlife.Runner{
-				FunctionBuildCanaries: buildCanaries,
-				Jobs:                  jobStore, State: platformStore, CertificateKeys: blobKeys, Log: log, Preflight: adminH.PlatformPreflight, SkipRolloutGate: cfg.Jobs.PlatformSkipRolloutGate,
+				FunctionBuildCanaries: buildCanaries, VaultSignIn: origin,
+				Jobs: jobStore, State: platformStore, CertificateKeys: blobKeys, Log: log, Preflight: adminH.PlatformPreflight, SkipRolloutGate: cfg.Jobs.PlatformSkipRolloutGate,
 				Imports:  platformlife.TemplateUpdates{Service: tuSvc},
 				Register: adminH.PlatformRegister, Disable: adminH.PlatformDisable, DataGone: adminH.PlatformDataGone, VaultGone: adminH.PlatformVaultGone, Attach: adminH.PlatformAttach,
 				SandboxSite: adminH.PlatformSandboxSite, BlockVolumes: adminH.PlatformBlockVolumes,
@@ -2337,6 +2344,23 @@ func drainTimers(ctx context.Context, log *slog.Logger, timers ...*scheduler.Sch
 		})
 	}
 	wg.Wait()
+}
+
+// vaultSignIn is the operator's OIDC client for project Vaults and the address that the voters may reach for it. Both
+// are empty when it is off. A file or issuer that cannot work stops the start instead of failing each sign-in.
+func vaultSignIn(cfg *config.Config) (vault.SignIn, string, error) {
+	c := cfg.VaultOIDC
+	if c.ClientSecret == "" {
+		return vault.SignIn{}, "", nil
+	}
+	var ca []byte
+	if c.CAFile != "" {
+		var err error
+		if ca, err = os.ReadFile(c.CAFile); err != nil || len(ca) == 0 {
+			return vault.SignIn{}, "", errors.New("vault: PROXCLOUD_VAULT_OIDC_CA_FILE cannot be read or is empty")
+		}
+	}
+	return platformlife.VaultSignIn(cfg.Auth.Main.IssuerURI, c.ClientSecret, string(ca))
 }
 
 // registerMaintenance puts the maintenance jobs on their scheduler.

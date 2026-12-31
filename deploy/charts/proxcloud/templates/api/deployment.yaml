@@ -123,6 +123,13 @@ spec:
             - {name: PROXCLOUD_VAULT_NATIVE_TLS_CERT, value: /etc/proxcloud/vault-native/tls.crt}
             - {name: PROXCLOUD_VAULT_NATIVE_TLS_KEY, value: /etc/proxcloud/vault-native/tls.key}
             - {name: PROXCLOUD_VAULT_NATIVE_CLIENT_CA_FILE, value: /etc/proxcloud/vault-native/edge-client-ca.crt}
+            {{- with $native.oidcSecret }}
+            - name: PROXCLOUD_VAULT_OIDC_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: {{ . | quote }}, key: client-secret}}
+            {{- end }}
+            {{- if $native.oidcCASecret }}
+            - {name: PROXCLOUD_VAULT_OIDC_CA_FILE, value: /etc/proxcloud/vault-oidc/ca.crt}
+            {{- end }}
             {{- end }}
             {{- if $isoClaim }}
             - name: PROXCLOUD_UPLOAD_DIR
@@ -340,6 +347,9 @@ spec:
             {{- end }}
             {{- if $native.enabled }}
             - {name: vault-native-tls, mountPath: /etc/proxcloud/vault-native, readOnly: true}
+            {{- if $native.oidcCASecret }}
+            - {name: vault-oidc-ca, mountPath: /etc/proxcloud/vault-oidc, readOnly: true}
+            {{- end }}
             {{- end }}
             {{- if $isoClaim }}
             - name: iso-staging
@@ -380,6 +390,13 @@ spec:
               - {key: tls.crt, path: tls.crt}
               - {key: tls.key, path: tls.key}
               - {key: edge-client-ca.crt, path: edge-client-ca.crt}
+        {{- with $native.oidcCASecret }}
+        - name: vault-oidc-ca
+          secret:
+            secretName: {{ . | quote }}
+            defaultMode: 0444
+            items: [{key: ca.crt, path: ca.crt}]
+        {{- end }}
         {{- end }}
         {{- if $isoClaim }}
         - name: iso-staging

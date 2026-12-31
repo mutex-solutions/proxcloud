@@ -31,11 +31,11 @@ class PortalVaultNative(unittest.TestCase):
             out.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(CHART / "templates" / rel, out)
 
-    def render(self, native=None, error=False, **extra):
+    def render(self, native=None, error=False, root=None, **extra):
         api = {"existingSecret": "fixture-api", "ingress": {"enabled": True, "host": "api.invalid"}, **extra}
         if native is not None:
             api["vaultNative"] = native
-        values = {"api": api, "gateway": {"enabled": True, "parentRefs": [{"name": "public"}], "hostnames": {"api": "api.invalid"}}}
+        values = {"api": api, "gateway": {"enabled": True, "parentRefs": [{"name": "public"}], "hostnames": {"api": "api.invalid"}}, **(root or {})}
         p = subprocess.run(["helm", "template", "fix", str(self.chart), "-f", "-"], input=yaml.safe_dump(values),
                            capture_output=True, text=True, timeout=30)
         if error:
@@ -72,6 +72,22 @@ class PortalVaultNative(unittest.TestCase):
         self.assertEqual([r for r in rules if any(p["port"]==9446 for p in r["ports"])],
                          [{"from":[{"ipBlock":{"cidr":"192.0.2.42/32"}}],"ports":[{"port":9446,"protocol":"TCP"}]}])
         self.assertFalse(any(k in ("Certificate","Secret") for k, _ in on))
+
+    def test_sign_in_client(self):
+        name = "fix-proxcloud-api"
+        self.assertNotIn("VAULT_OIDC", str(self.render(NATIVE)))
+        auth = {"auth": {"main": {"issuer": "https://id.invalid/realms/clients"}, "sso": {"enabled": True, "clientSecret": "fixture"}}}
+        native = NATIVE | {"oidcSecret": "vault-oidc"}
+        pod = self.render(native, root=auth)["Deployment", name]["spec"]["template"]["spec"]
+        env = {e["name"]: e for e in pod["containers"][0]["env"]}
+        self.assertEqual(env["PROXCLOUD_VAULT_OIDC_CLIENT_SECRET"]["valueFrom"], {"secretKeyRef": {"name": "vault-oidc", "key": "client-secret"}})
+        self.assertNotIn("PROXCLOUD_VAULT_OIDC_CA_FILE", env)
+        pod = self.render(native | {"oidcCASecret": "issuer-ca"}, root=auth)["Deployment", name]["spec"]["template"]["spec"]
+        self.assertIn({"name": "PROXCLOUD_VAULT_OIDC_CA_FILE", "value": "/etc/proxcloud/vault-oidc/ca.crt"}, pod["containers"][0]["env"])
+        self.assertIn({"name": "vault-oidc-ca", "mountPath": "/etc/proxcloud/vault-oidc", "readOnly": True}, pod["containers"][0]["volumeMounts"])
+        self.assertIn({"name": "vault-oidc-ca", "secret": {"secretName": "issuer-ca", "defaultMode": 0o444, "items": [{"key": "ca.crt", "path": "ca.crt"}]}}, pod["volumes"])
+        self.render(native, error=True)
+        self.render(NATIVE | {"oidcCASecret": "issuer-ca"}, error=True, root=auth)
 
     def test_independent_continuity_mount_with_native_tls(self):
         name = "fix-proxcloud-api"
@@ -131,6 +147,7 @@ class PortalVaultNative(unittest.TestCase):
             with self.subTest(opts=opts): self.render(NATIVE | opts, error=True)
         for extra in ({"port":9446}, {"managementPort":9446}, {"strategy":{"type":"Recreate"}},
                       {"extraEnv":[{"name":"PROXCLOUD_VAULT_NATIVE_TLS_KEY", "value":"override"}]},
+                      {"extraEnv":[{"name":"PROXCLOUD_VAULT_OIDC_CLIENT_SECRET", "value":"override"}]},
                       {"extraVolumeMounts":[{"name":"other","mountPath":"/etc/proxcloud"}]}):
             with self.subTest(extra=extra): self.render(NATIVE, error=True, **extra)
 
