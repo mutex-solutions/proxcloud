@@ -314,8 +314,54 @@ func TestBIOSChangeTakesTooLong(t *testing.T) {
 	if _, err := b.db.Pool.Exec(b.ctx, `UPDATE metal_maintenance SET progress=progress||jsonb_build_object('since',clock_timestamp()-interval '46 minutes') WHERE ended_at IS NULL`); err != nil {
 		t.Fatal(err)
 	}
-	if m, _ := b.drain(); m.StockState != metal.StockQuarantined || !strings.Contains(m.StockReason, "bios_apply took longer than 45m") {
+	// The engine refuses the power-off and cannot stop the step, so the reason names the way out.
+	b.until("quarantine_power_off")
+	for range 3 {
+		if _, err := b.runner.RunOnce(b.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, h := b.read(); h.Step != "quarantine_power_off" || count(b.engine.calls, "abort") != 1 || slices.Contains(b.engine.calls, "power off") {
+		t.Fatalf("%+v, calls %v", h, b.engine.calls)
+	}
+	late := func(minutes int) {
+		b.exec(`UPDATE metal_maintenance SET progress=progress||jsonb_build_object('since',clock_timestamp()-make_interval(mins => $1)) WHERE ended_at IS NULL`, minutes)
+	}
+	late(6)
+	const wayOut = "delete the engine's node of this machine, then release the machine"
+	if m, _ := b.drain(); m.StockState != metal.StockQuarantined || !strings.Contains(m.StockReason, "bios_apply took longer than 45m") || !strings.Contains(m.StockReason, wayOut) {
 		t.Fatalf("%+v", m)
+	}
+	// A release alone does not help, and says so.
+	b.begin("OPS-2")
+	if _, err := b.runner.RunOnce(b.ctx); err != nil {
+		t.Fatal(err)
+	}
+	late(46)
+	if m, _ := b.drain(); m.StockState != metal.StockQuarantined || !strings.Contains(m.StockReason, "enroll took longer than 45m") || !strings.Contains(m.StockReason, wayOut) {
+		t.Fatalf("%+v", m)
+	}
+	// The operator does what the reason says.
+	b.engine.node, b.engine.ports, b.engine.power, b.engine.creates = nil, map[string]map[string]any{}, "power off", 0
+	b.begin("OPS-3")
+	b.stock(b.drain())
+}
+
+// A clean that the engine can stop ends with the abort, and then the machine is switched off.
+func TestMachineOffAfterAStoppedClean(t *testing.T) {
+	b := jobBench(t, 1)
+	b.begin("")
+	b.until("erase")
+	for b.engine.node["provision_state"] != "clean wait" {
+		if _, err := b.runner.RunOnce(b.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.engine.soon = nil
+	b.exec(`UPDATE metal_maintenance SET progress=progress||'{"since":"2026-01-01T00:00:00Z"}' WHERE ended_at IS NULL`)
+	m, _ := b.drain()
+	if calls := b.engine.calls; m.StockState != metal.StockQuarantined || strings.Contains(m.StockReason, "by hand") || b.engine.power != "power off" || !slices.Equal(calls[len(calls)-3:], []string{"abort", "power off", "port closed"}) {
+		t.Fatalf("%+v, power %s, calls %v", m, b.engine.power, calls)
 	}
 }
 

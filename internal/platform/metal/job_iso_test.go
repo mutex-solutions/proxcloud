@@ -174,6 +174,20 @@ func TestISOInstalledAndReturned(t *testing.T) {
 	b.back(l, b.giveBack(l), 1)
 }
 
+// A Lenovo machine with UEFI follows its own boot order: the general entry for a disk goes past the system's boot loader.
+func TestISOOnLenovo(t *testing.T) {
+	b := isoBench(t)
+	b.engine.vendor, b.engine.calls = "Lenovo", nil
+	l := b.orderISO("order")
+	b.until("install_iso_run")
+	b.engine.sync()
+	b.answers(204, "POST", b.runner.ISO.FinishURL(l.ID), "")
+	b.delivered(l)
+	if slices.Contains(b.engine.calls, "boot disk") {
+		t.Fatalf("calls %v", b.engine.calls)
+	}
+}
+
 // The process stops at the next of all its places, before or after an effect. The installer still runs once and the
 // rental is delivered once.
 func TestISOJobStoppedAnywhere(t *testing.T) {

@@ -219,8 +219,8 @@ func (r *machineRun) mark(ctx context.Context, mark string) error {
 }
 
 // suspend asks the system on the machine to shut down, and no more: its data stay as they are.
-// ponytail: the engine reads the power every minute, so a machine that its customer shut down from inside within that
-// minute is started again when the project is enabled. Asking the BMC first would close that.
+// ponytail: the engine reads the power every two minutes, so a machine that its customer shut down from inside within
+// that time is started again when the project is enabled. Asking the BMC first would close that.
 func (r *machineRun) suspend(ctx context.Context) error {
 	if r.m.work.Sent == nil {
 		enabled, err := r.Store.projectEnabled(ctx, r.l.ProjectID)

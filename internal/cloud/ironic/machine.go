@@ -30,6 +30,7 @@ type Record struct {
 	Switching                         bool   // of the power state, or the engine works on the node: its power state may be old
 	Inspected                         string // when the last inspection succeeded, by the engine's clock; "" = never or running
 	SkipsDisks                        bool   // an erase would leave disks out
+	Vendor                            string // as the BMC names it; "" = the engine has not read it yet
 }
 
 // Record reads a node by its UUID. ErrNoRecord is the engine's own answer, ErrRead anything uncertain.
@@ -65,6 +66,7 @@ func (c *Client) Record(ctx context.Context, id string) (Record, error) {
 		return Record{}, ErrRead
 	}
 	_, skips := w.Properties["skip_block_devices"]
+	vendor, _ := w.Properties["vendor"].(string)
 	// A power request holds the node from the engine's 202 until the BMC was read or switched. The target shows later.
 	switching := string(w.TargetPower) != "null" || string(w.Reservation) != "null"
 	// A failed state keeps the target it did not reach: the engine has stopped there and waits for a request.
@@ -72,7 +74,7 @@ func (c *Client) Record(ctx context.Context, id string) (Record, error) {
 	return Record{UUID: w.UUID, Name: w.Name, Driver: w.Driver, BMC: w.DriverInfo.Address, SystemID: w.DriverInfo.System,
 		Provision: w.Provision, Power: w.Power, Fault: w.Fault, Maintenance: *w.Maintenance,
 		Pending: moving || switching, Switching: switching,
-		Instance: instance, Inspected: w.Inspected, SkipsDisks: skips}, nil
+		Instance: instance, Inspected: w.Inspected, SkipsDisks: skips, Vendor: vendor}, nil
 }
 
 func (c *Client) fetch(ctx context.Context, path string, limit int64, out any) error {

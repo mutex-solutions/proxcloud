@@ -36,7 +36,7 @@ Configuration does not make a machine available. Only a verified clean can publi
 
 - Set up and [qualify the Proxmox node](metal-a.md#qualify-a-node). Publish the [port VM template](metal-a.md#stage-a-port-vm-requirements) on it.
 - Send the engine settings. `system_id` in the enrolled identity is the last part of the machine's Redfish path: `System.Embedded.1` means `/redfish/v1/Systems/System.Embedded.1`. `serial` and `disk_serials` must read as the install agent reports them.
-- Switch the machine off. The portal waits for it and does not switch it off itself, because at that time nothing proves that the BMC belongs to this machine.
+- Switch the machine off. The portal waits for it and does not switch it off itself, because at that time nothing proves that the BMC belongs to this machine. The engine reads the power every two minutes.
 - Make the engine's agent API and install media known to the agent by address: it gets no name server, so their certificates need the addresses. On the service network, give both an MTU of at most `wire.mtu`: the agent has no MTU setting, and larger packets do not cross the wire.
 
 A job of the portal then does one step at a time. It saves each request before it sends it, so it goes on after a restart without a second record, port or guess.
@@ -60,6 +60,8 @@ After `verify`, the portal saves the machine's boot mode, secure boot state and 
 1. Read the reason. An entry of the node history is at the engine: `baremetal node history get <node uuid> <entry>`.
 2. Remove the cause. A disk that is not enrolled must go; an enrolled one must come back. If the hardware changed for good, [correct the record](#a-machine-that-was-repaired-or-cannot-be-repaired). Send the engine settings again if the BMC address or login was wrong.
 3. Switch the machine off and call `release-quarantine`.
+
+**A machine that hangs in its start after a BIOS change.** The engine ends the change only when the machine has started again. Until then its node stays in `clean wait`, takes no power request and only notes an abort, also when the machine is off. The reason of the quarantine then says that the engine is still in a clean step. Look at the machine's screen. If it gets past its start, release it. If not, switch it off by hand, delete the engine's record (`baremetal node maintenance set <node_uuid>`, then `baremetal node delete <node_uuid>`), correct the BIOS at the machine and release it: the portal makes a new record. This way follows the engine's source and is not tested on hardware.
 
 While a machine is prepared or not isolated, its Proxmox provider cannot be changed or removed.
 
@@ -128,7 +130,7 @@ A comparison from before the step does not count, and neither does a repeat of i
 
 The portal has no login to the installed system, so the image must bring you the results, for example on the serial console. The system is on the project's network in this time and has the customer's key: do the test soon. The portal cannot see a restart from inside the system, so test after the last one. It checks what you recorded and when, not the measurement itself.
 
-**When an installation fails,** the first thing that leaves is a power-off, whatever the engine's record says. An engine that stopped in the middle can hold a wrong record and would switch the machine on. Then the port VMs are closed and deleted, and machine and lease are quarantined. Nothing was charged. The address and the project's place stay held until the [return](#return-of-a-rental) is authorized and you release the machine.
+**When an installation fails,** the first thing that leaves is a power-off, whatever the engine's record says. An engine that stopped in the middle can hold a wrong record. Then the port VMs are closed and deleted, and machine and lease are quarantined. Nothing was charged. The address and the project's place stay held until the [return](#return-of-a-rental) is authorized and you release the machine.
 
 ### Power and suspension
 
@@ -138,10 +140,11 @@ The portal has no login to the installed system, so the image must bring you the
 - `on` waits until the port of the rental was read back open.
 - A failed request ends as `switching_failed` with the reason. It changes neither the port nor the lease, and nothing is quarantined.
 - Power never changes the charge.
+- The engine never switches a server by itself. One that is shut down from inside, or that loses its power, stays off until its customer or its own BIOS setting starts it. The portal shows that within about two minutes. This needs version `0.1.1` of the [engine package](ironic-packaging.md#qualification-and-lifecycle).
 
 **From the delivery to the return the port controller watches the port of the rental**, as it does for a [Stage A lease](metal-a.md#attach-and-detach-the-machine). A change made in Proxmox closes the port and quarantines the rental. Its charge ends at that moment. A return leads on, or [the way back](#after-a-port-fault). A port VM that only stopped is no such change: see [when a Proxmox node restarts](#when-a-proxmox-node-restarts).
 
-**When a project is not enabled any more,** the port closes within a pass and the machine gets one graceful shutdown request, never a hard one. Disks, address and lease stay. When the project is enabled again, the port opens after its checks. Then the portal starts the machine, but only if it was on when the portal asked it to shut down. A machine that its customer had switched off stays off. The engine reads the power about every minute: a customer who shuts the system down from inside less than a minute before the suspension gets a machine that runs again.
+**When a project is not enabled any more,** the port closes within a pass and the machine gets one graceful shutdown request, never a hard one. Disks, address and lease stay. When the project is enabled again, the port opens after its checks. Then the portal starts the machine, but only if it was on when the portal asked it to shut down. A machine that its customer had switched off stays off. The engine reads the power every two minutes: a customer who shuts the system down from inside less than two minutes before the suspension gets a machine that runs again.
 
 ### When the BMC login or address of a rented machine changes
 
@@ -219,7 +222,7 @@ After a start of the API the marks are compared before the first change. If the 
 | `work` | The jobs that go on when you open it, with their step |
 
 1. If the portal's database was restored, bring back a newer backup if you can. That is the only way to get lost orders and returns back.
-2. If the engine lost its database, start it with an **empty** one, not with an old backup: it enforces the power state of its records, and an old one can switch a running rental off.
+2. If the engine lost its database, start it with an **empty** one, not with an old backup: its records can show installations and work that have ended since. Version `0.1.0` of the engine package also switches each machine to the power state of its record, so an old one can switch a running rental off.
 3. Settle each line of `engine_disagreements`:
    - *No record of a running rental:* call `adopt` for the machine. The portal makes a new record from the saved identity and settings, lets the engine read the power state and take over the installation. It sends no power request and lets nothing clean. If this fails, `maintenance` shows `adoption_failed` with the reason and the rental runs on.
    - *No record of stock:* call `release-quarantine` for the machine. It is prepared again.

@@ -12,13 +12,13 @@ import (
 
 const nodeJSON = `{"uuid":"` + nodeID + `","name":"metal-m1","driver":"redfish","driver_info":{"redfish_system_id":"/redfish/v1/Systems/1","redfish_password":"******"},
 "provision_state":"clean failed","target_provision_state":"manageable","power_state":null,"target_power_state":null,"maintenance":true,"fault":"clean failure","reservation":null,
-"instance_uuid":null,"inspection_finished_at":"2026-12-01T00:00:00+00:00","properties":{"skip_block_devices":[]}}`
+"instance_uuid":null,"inspection_finished_at":"2026-12-01T00:00:00+00:00","properties":{"skip_block_devices":[],"vendor":"Lenovo"}}`
 
 func TestRecord(t *testing.T) {
 	status, body := 200, nodeJSON
 	c, _, _ := direct(t, func(w http.ResponseWriter, _ *http.Request, _ []byte) { w.WriteHeader(status); io.WriteString(w, body) })
 	n, err := c.Record(t.Context(), nodeID)
-	if err != nil || n.Provision != "clean failed" || n.Pending || n.Switching || !n.Maintenance || n.Fault != "clean failure" || n.Instance != "" || !n.SkipsDisks || n.Power != "" || n.SystemID != "/redfish/v1/Systems/1" || n.Inspected == "" {
+	if err != nil || n.Provision != "clean failed" || n.Pending || n.Switching || !n.Maintenance || n.Fault != "clean failure" || n.Instance != "" || !n.SkipsDisks || n.Vendor != "Lenovo" || n.Power != "" || n.SystemID != "/redfish/v1/Systems/1" || n.Inspected == "" {
 		t.Fatalf("%+v %v", n, err)
 	}
 	body = strings.Replace(nodeJSON, `"reservation":null`, `"reservation":"conductor"`, 1)

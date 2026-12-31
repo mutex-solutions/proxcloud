@@ -96,6 +96,40 @@ func TestRentalPower(t *testing.T) {
 	}
 }
 
+// A system that is shut down from inside stays off. One that goes down later than the engine waits for it stays off as
+// well while its project is suspended, and starts again with it.
+func TestRentalSwitchedOffFromInside(t *testing.T) {
+	b := rentalBench(t)
+	l := b.order("order")
+	b.delivered(l)
+	b.engine.power = "power off"
+	b.engine.sync()
+	x, err := b.store.Rental(b.ctx, "p", l.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := b.runner.PowerStates(b.ctx, x); err != nil || p[l.ID] != metal.PowerOff || b.engine.power != "power off" {
+		t.Fatalf("shown as %v %v, power %s", p, err, b.engine.power)
+	}
+	b.power(l, metal.PowerOn)
+	b.project(project.StatusDisabled)
+	b.exec(`UPDATE metal_ports SET seen='closed'`)
+	b.sweep()
+	b.switched(l, "switched")
+	b.engine.node["power_state"] = "power on" // the minute of the request was over first
+	b.engine.sync()
+	if b.engine.power != "power off" {
+		t.Fatal("started while its project is suspended")
+	}
+	b.project(project.StatusEnabled)
+	b.exec(`UPDATE metal_ports SET seen='customer'`)
+	b.engine.calls = nil
+	b.sweep()
+	if calls := b.switched(l, "switched"); !slices.Equal(calls, []string{"power on"}) {
+		t.Fatalf("resumed with %v", calls)
+	}
+}
+
 // The process stops at every place of a restart: the machine ends on, whatever was sent twice.
 func TestRentalPowerStoppedAnywhere(t *testing.T) {
 	b := rentalBench(t)

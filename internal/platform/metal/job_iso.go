@@ -2,6 +2,7 @@ package metal
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -176,7 +177,18 @@ func (r *machineRun) ejectISO(ctx context.Context) error {
 	if err := r.eject(ctx); err != nil {
 		return err
 	}
-	if err := r.Engine.SetBootDevice(ctx, r.mc.NodeUUID, "disk", true); err != nil {
+	n, err := r.record(ctx)
+	if err != nil {
+		return err
+	}
+	// Lenovo's generic "Hard Disk" entry goes past the boot loader (shim) of the installed system, and the machine restarts
+	// for ever. The engine leaves this request out in its own installations, too: the machine then follows its UEFI boot
+	// order. Every record of the portal is for UEFI, and the start from the ISO was for one time. A BMC may go on naming
+	// the target of that one start, so there is nothing to wait for either.
+	if strings.EqualFold(n.Vendor, "lenovo") {
+		return nil
+	}
+	if err := r.Engine.SetBootDevice(ctx, n.UUID, "disk", true); err != nil {
 		return err
 	}
 	device, err := r.Engine.BootDevice(ctx, r.mc.NodeUUID)

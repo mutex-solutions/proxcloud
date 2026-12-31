@@ -107,6 +107,10 @@ const (
 	powerOffPatience = 5 * time.Minute  // on the way to quarantine
 )
 
+// cleanHangs: the engine ends a change of the BIOS only when the machine has started again. Until then it notes an abort
+// and refuses every power request, also when the machine is off.
+const cleanHangs = "the engine is still in a clean step and switches nothing until that ends. If the machine does not get past its start, switch it off by hand and delete the engine's node of this machine, then release the machine: it gets a new record"
+
 func (r *machineRun) systemPath() string { return "/redfish/v1/Systems/" + r.mc.Identity.SystemID }
 
 func (r *machineRun) sendLogin(ctx context.Context) error {
@@ -198,6 +202,9 @@ func (r *machineRun) enroll(ctx context.Context) error {
 	case "clean wait", "inspect wait":
 		if err := r.Engine.Abort(ctx, n.UUID); err != nil && !errors.Is(err, ironic.ErrRefused) {
 			return err
+		}
+		if n.Provision == "clean wait" {
+			return waiting(cleanHangs)
 		}
 		return waiting("the engine is ending earlier work on this machine")
 	case "verifying", "cleaning", "inspecting":
@@ -699,33 +706,46 @@ func (r *machineRun) publish(ctx context.Context) error {
 // failOff switches the machine off before anything else, whatever the engine's record says of its power: after a
 // failure that record can be wrong. A BMC that no inspection has matched to this machine gets no request.
 func (r *machineRun) failOff(ctx context.Context) error {
-	if !r.m.work.Identified {
-		if r.m.work.Port { // the engine may have started it for the inspection
+	w := &r.m.work
+	if !w.Identified {
+		if w.Port { // the engine may have started it for the inspection
 			r.m.Reason += ". No inspection has matched this BMC to the machine, so no power request was sent: check that the machine is off"
 		}
 		return nil
 	}
+	n, err := r.Engine.Record(ctx, r.mc.NodeUUID)
 	if time.Since(r.m.Since) > powerOffPatience {
-		r.m.Reason += ". The machine was not confirmed off: switch it off by hand"
+		if err == nil && n.Provision == "clean wait" {
+			r.m.Reason += ". The machine was not switched off: " + cleanHangs
+		} else {
+			r.m.Reason += ". The machine was not confirmed off: switch it off by hand"
+		}
 		return nil
 	}
-	if r.m.work.Sent != nil {
-		n, err := r.Engine.Record(ctx, r.mc.NodeUUID)
-		if err != nil {
+	switch {
+	case err != nil:
+		return err
+	case n.SystemID != r.systemPath():
+		r.m.Reason += ". The engine's record points to another machine, so this one was not switched off"
+		return nil
+	case w.Sent != nil && n.Power == isOff && !n.Switching:
+		return nil
+	case n.Provision == "clean wait" && w.Tries == 0: // it takes a power request only after the clean
+		if err := r.Engine.Abort(ctx, n.UUID); err != nil {
 			return err
 		}
-		if n.SystemID != r.systemPath() {
-			r.m.Reason += ". The engine's record points to another machine, so this one was not switched off"
-			return nil
+		w.Tries++
+		if err := r.save(ctx); err != nil {
+			return err
 		}
-		if n.Power == isOff && !n.Switching {
-			return nil
-		}
+		return waiting("the engine to end its clean")
+	case n.Provision == "clean wait" || n.Provision == "cleaning":
+		return waiting("the engine to end its clean")
 	}
-	if err := r.Engine.PowerOff(ctx, r.mc.NodeUUID); err != nil {
+	if err := r.Engine.PowerOff(ctx, n.UUID); err != nil {
 		return err
 	}
-	if r.m.work.Sent == nil { // once the engine took it: only then does its record count
+	if w.Sent == nil { // once the engine took it: only then does its record count
 		if err := r.ask(ctx, ""); err != nil {
 			return err
 		}

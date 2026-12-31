@@ -138,7 +138,11 @@ to Redfish virtual media, reads firmware versions through Redfish (it never upda
 is configured, metadata-only erase is disabled, and automatic cleaning is **off**: the portal
 [starts the erase itself](metal-delivery.md#prepare-a-machine-for-stock) after it has compared the
 machine and its disks. It needs `node_history` and `record_step_flows_in_history`. The agent also collects the PCI devices
-(`ipa-inspection-collectors`), which the [BIOS profiles](metal-gpu-profiles.md) need. Do not treat Ironic `available` as
+(`ipa-inspection-collectors`), which the [BIOS profiles](metal-gpu-profiles.md) need. The engine's
+record of the power follows the machine (`force_power_state_during_sync` is off, since chart `0.1.1`).
+Chart `0.1.0` and the Compose files of that time switch a machine back to the recorded state within
+two minutes, also one that an operator or its customer has switched off: move to the newer chart, or
+take the newer files and start the conductor again. Do not treat Ironic `available` as
 proof of sanitization or `active` as proof of delivery. The powered-off hand-over, the wire
 transitions and the guarded return are the [portal's](metal-delivery.md#installation-and-delivery-of-a-rental);
 they need `deploy_forces_oob_reboot`, which the portal sets on each node, and `fast_track` off. The
