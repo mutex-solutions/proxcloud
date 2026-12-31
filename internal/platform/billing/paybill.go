@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/shopspring/decimal"
 
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // PayService pays a SENT bill from the profile's
@@ -53,6 +55,8 @@ var (
 	ErrNotEnoughCredit   = errors.New("Not enough credit")
 	ErrBillNotIssued     = errors.New("bill is not issued yet")
 	ErrInvalidAmount     = errors.New("amount must be positive")
+	// ErrBillMoved: the bill went to another customer while its writer waited for the lock, which is the previous one's.
+	ErrBillMoved = httpx.NewError(http.StatusConflict, http.StatusConflict, "The bill was moved to another customer a moment ago. Reload the page and try again.")
 )
 
 // PayBillWithCredits pays a bill from the credit balance:
@@ -244,6 +248,9 @@ func (s *PayService) RecordManualPayment(ctx context.Context, billID string, p M
 		}
 		if bill == nil {
 			return ErrBillNotFound
+		}
+		if bill.BillingProfileID != found.BillingProfileID {
+			return ErrBillMoved
 		}
 		switch bill.Status {
 		case pricing.BillStatusPaid:

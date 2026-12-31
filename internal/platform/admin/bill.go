@@ -156,7 +156,7 @@ func (h *Handler) billUpdate(w http.ResponseWriter, r *http.Request) {
 			return billNotFound(id)
 		}
 		if billProfileID(existing) != billProfileID(found) { // the lock held is the previous customer's
-			return httpx.NewError(http.StatusConflict, http.StatusConflict, "The bill was moved to another customer a moment ago. Reload the page and try again.")
+			return billing.ErrBillMoved
 		}
 		before = maps.Clone(existing) // snapshot the pre-mutation state for the audit field-diff
 		// Overwrite exactly the four editable fields (drop-first so an omitted/null body
@@ -363,7 +363,14 @@ func (h *Handler) billDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	if found != nil {
 		err = h.withBillLocks(r.Context(), []string{billProfileID(found)}, func(ctx context.Context) error {
-			_, err := h.repo.DeleteDoc(ctx, billCollection, id)
+			bill, err := h.repo.FindDoc(ctx, billCollection, id)
+			if err != nil {
+				return err
+			}
+			if bill != nil && billProfileID(bill) != billProfileID(found) {
+				return billing.ErrBillMoved
+			}
+			_, err = h.repo.DeleteDoc(ctx, billCollection, id)
 			return err
 		})
 		if httpx.WriteError(w, err) {

@@ -137,7 +137,7 @@ func (h *Handler) promoCreditList(w http.ResponseWriter, r *http.Request) {
 // promoCreditUpdate updates a promotional credit: looks the credit
 // up by (id, request.billingProfileId); if present, conditionally mutates fields and saves. The
 // handler ALWAYS returns null (even when found), so the response is an empty {}
-// envelope (httpx.Empty) in BOTH the found and not-found cases.
+// envelope (httpx.Empty) in BOTH the found and not-found cases. A negative amount or validity is a 400.
 func (h *Handler) promoCreditUpdate(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, promoCreditManagePerm) {
 		return
@@ -148,25 +148,41 @@ func (h *Handler) promoCreditUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
+	amt, amtSet, err := req.amountDecimal()
+	if err != nil {
+		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
+		return
+	}
+	if amt.IsNegative() { // 0 empties the credit
+		httpx.WriteError(w, httpx.BadRequest("Amount must not be negative"))
+		return
+	}
+	if req.DaysValidity < 0 {
+		httpx.WriteError(w, httpx.BadRequest("Days validity must not be negative"))
+		return
+	}
 	before, _ := h.repo.FindDoc(r.Context(), promotionalCreditColl, id) // raw pre-mutation snapshot for the audit diff
 	existing, err := h.repo.PromotionalCreditByIDAndBillingProfile(r.Context(), id, req.BillingProfileID)
 	if httpx.WriteError(w, err) {
 		return
 	}
-	if existing != nil {
-		set := pgdoc.M{}
-		if amt, ok, perr := req.amountDecimal(); perr == nil && ok {
-			set["initialAmount"] = amt
-			set["remainingAmount"] = amt
-		}
-		if req.DaysValidity != 0 {
-			set["expirationDate"] = addDays(time.Now().UTC(), req.DaysValidity)
-		}
-		// code is always null on this path → never set.
-		if len(set) > 0 {
-			if _, err := h.repo.SetFields(r.Context(), promotionalCreditColl, id, set); httpx.WriteError(w, err) {
-				return
-			}
+	if existing == nil {
+		audit.NoEvent(r.Context())
+		httpx.Empty(w)
+		return
+	}
+	set := pgdoc.M{}
+	if amtSet {
+		set["initialAmount"] = amt
+		set["remainingAmount"] = amt
+	}
+	if req.DaysValidity != 0 {
+		set["expirationDate"] = addDays(time.Now().UTC(), req.DaysValidity)
+	}
+	// code is always null on this path → never set.
+	if len(set) > 0 {
+		if _, err := h.repo.SetFields(r.Context(), promotionalCreditColl, id, set); httpx.WriteError(w, err) {
+			return
 		}
 	}
 	// UPDATE audit: field-level diff (the middleware diffs before vs after).

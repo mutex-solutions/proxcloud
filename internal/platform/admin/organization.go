@@ -131,9 +131,6 @@ func (h *Handler) organizationCreateBillingProfile(w http.ResponseWriter, r *htt
 	if httpx.WriteError(w, err) {
 		return
 	}
-	if _, err := h.repo.SetFields(r.Context(), "organization", id, pgdoc.M{"billingProfileId": bpID}); httpx.WriteError(w, err) {
-		return
-	}
 	org["billingProfileId"] = bpID
 	dto, err := h.orgToDto(r.Context(), org)
 	if httpx.WriteError(w, err) {
@@ -327,9 +324,6 @@ func (h *Handler) organizationCreate(w http.ResponseWriter, r *http.Request) {
 			Sub: owner.Sub, Email: owner.Email, FirstName: owner.FirstName, LastName: owner.LastName, FullName: owner.FullName(),
 		})
 		if httpx.WriteError(w, err) {
-			return
-		}
-		if _, err := h.repo.SetFields(r.Context(), "organization", orgID, pgdoc.M{"billingProfileId": bpID}); httpx.WriteError(w, err) {
 			return
 		}
 		saved["billingProfileId"] = bpID

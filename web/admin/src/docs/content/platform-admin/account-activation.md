@@ -51,6 +51,8 @@ Filling in the billing details is always part of the flow: ProxCloud never activ
 
 A profile that the customer's own details, card or deposit activated gets its sign-up credits at once. Its projects are set up on the provider when a member opens them.
 
+An organization gets the sign-up credits once, with the first of its billing profiles that is activated. A profile that replaces a deleted one brings none, and neither does a new organization of an owner who had the credits with an organization that was deleted since. To give such a customer credit, use **Grant credit** on the billing profile.
+
 ## The validation queue
 
 If **Billing profile validation** is `REQUIRED` or `ALTERNATIVE`, a new customer who saves the billing details and is not activated by that arrives in **Client area → Validations** as a `PENDING` entry. An entry can stay in the queue after the customer is active: when you activated the profile by hand, or when both constraints are `ALTERNATIVE` and a card or a deposit was enough. Approving or rejecting it then changes nothing on the profile.

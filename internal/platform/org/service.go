@@ -22,7 +22,7 @@ func NewService(repo *Repo, b *billing.Repo, pc *platformconfig.Repo) *Service {
 
 // CreateOrganization:
 // quota gate → save org → add creator as OWNER → create a BillingProfile
-// (owner-populated) → set its id → save.
+// (owner-populated), which links it to the org.
 func (s *Service) CreateOrganization(ctx context.Context, creator *user.User, name, description string) (*Organization, error) {
 	name, err := httpx.Name(name)
 	if err != nil {
@@ -58,9 +58,6 @@ func (s *Service) CreateOrganization(ctx context.Context, creator *user.User, na
 		return nil, err
 	}
 	o.BillingProfileID = bpID
-	if err := s.repo.Save(ctx, o); err != nil {
-		return nil, err
-	}
 	return o, nil
 }
 

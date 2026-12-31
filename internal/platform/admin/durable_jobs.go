@@ -47,6 +47,13 @@ func (h *Handler) durableReplay(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	// Somebody who is no operator is refused before the job is read: the 403 must not depend on it.
+	if role, _, ok, err := h.adminContext(r); httpx.WriteError(w, err) {
+		return
+	} else if !ok {
+		httpx.WriteError(w, refused("You do not have the required permission: ", role, "admin:bill:manage"))
+		return
+	}
 	// The permission follows the job's kind: a template update (Proxmox effects) needs
 	// admin:service:manage, not the billing key. Only a definite "no such job" falls back to the
 	// billing key; a lookup error fails closed so a billing admin can never replay an external job.

@@ -1,6 +1,7 @@
 package billing
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"strings"
@@ -246,18 +247,77 @@ func (r *Repo) signUpBonus(ctx context.Context, bp *BillingProfile) {
 
 // provisionPromotionalCredits mints the provisioning promotional credits:
 // billingConfiguration.provisioningSettings.promotionals[{amount,daysValidity}] each mint a
-// promotional credit for the newly-activated profile. Best-effort.
+// promotional credit for the newly-activated profile, once per organization. Best-effort.
 func (r *Repo) provisionPromotionalCredits(ctx context.Context, bp *BillingProfile) {
 	promos, err := r.ProvisioningPromotionals(ctx)
 	if err != nil {
 		slog.Error("provisioning promotionals read", "err", err)
 		return
 	}
-	for _, p := range promos {
-		if err := r.createPromoCredit(ctx, bp.ID, p.Amount, p.DaysValidity); err != nil {
-			slog.Error("provisioning promotional credit", "billingProfile", bp.ID, "err", err)
+	if len(promos) == 0 {
+		return
+	}
+	if err := r.mintSignUpCredits(ctx, bp, promos); err != nil {
+		slog.Error("provisioning promotional credit", "billingProfile", bp.ID, "err", err)
+	}
+}
+
+// signUpCredits stands in for the promotionCodeId in the redemption record of the provisioning credits.
+const signUpCredits = "SIGN_UP_CREDITS"
+
+// mintSignUpCredits mints promos for the profile and records that its organization had them, in one transaction. The
+// record outlives the profile and the organization, as every redemption does. Nothing is minted when the organization had
+// them, when another profile of it was activated before, or when the owner had them with an organization that is gone.
+func (r *Repo) mintSignUpCredits(ctx context.Context, bp *BillingProfile, promos []ProvisioningPromotional) error {
+	db := r.promoRedeem.DB()
+	orgs := db.C("organization")
+	for _, t := range []*pgdoc.Store{r.promoRedeem, r.promoCredit, orgs} { // a missing table would abort the transaction
+		if err := t.Ensure(ctx); err != nil {
+			return err
 		}
 	}
+	orgID := cmp.Or(bp.OrganizationID, bp.ID) // an old profile can have no organization
+	return db.WithTx(ctx, func(ctx context.Context) error {
+		if err := db.LockXact(ctx, "promotionRedemption:"+signUpCredits); err != nil { // one for all: an activation is rare
+			return err
+		}
+		of := []pgdoc.M{{"organizationId": orgID}}
+		if bp.Sub != "" {
+			of = append(of, pgdoc.M{"sub": bp.Sub})
+		}
+		var had []struct {
+			OrganizationID string `json:"organizationId"`
+		}
+		if err := r.promoRedeem.Find(ctx, pgdoc.M{"promotionCodeId": signUpCredits, "$or": of}, &had); err != nil {
+			return err
+		}
+		for _, h := range had {
+			if h.OrganizationID == orgID {
+				return nil
+			}
+			if exists, err := orgs.Exists(ctx, pgdoc.M{"_id": h.OrganizationID}); err != nil || !exists {
+				return err
+			}
+		}
+		// Credits from before these records were kept.
+		if other, err := r.profiles.Exists(ctx, pgdoc.M{
+			"organizationId": orgID, "_id": pgdoc.M{"$ne": bp.ID}, "activatedAt": pgdoc.M{"$ne": nil},
+		}); err != nil || other {
+			return err
+		}
+		if _, err := r.promoRedeem.InsertOne(ctx, pgdoc.M{
+			"promotionCodeId": signUpCredits, "organizationId": orgID, "sub": bp.Sub, "billingProfileId": bp.ID,
+			"source": "ACTIVATION", "createdAt": time.Now().UTC(),
+		}); err != nil {
+			return err
+		}
+		for _, p := range promos {
+			if err := r.createPromoCredit(ctx, bp.ID, p.Amount, p.DaysValidity); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // createPromoCredit creates a promotional credit (bpId, amount, daysValid, nil):

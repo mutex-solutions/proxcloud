@@ -475,10 +475,15 @@ func (r *Repo) GetIdentityValidationByID(ctx context.Context, id string) (*Ident
 	return &v, nil
 }
 
+// ErrOrganizationHasProfile refuses a second billing profile for an organization.
+var ErrOrganizationHasProfile = httpx.NewError(http.StatusConflict, http.StatusConflict, "The organization already has a billing profile.")
+
 // CreateForOrganization creates a fresh BillingProfile for an org:
 // status NEW, owner email/name, a
 // single contact (full name), empty customInfo/verifications, a default
-// pricePlanConfig, and the base currency. Returns the new profile id.
+// pricePlanConfig, and the base currency. The organization pays with it from then on: the profile and the link go in one
+// transaction, and an organization that has a profile already is refused (ErrOrganizationHasProfile). A link to a profile
+// that was deleted is replaced. Returns the new profile id.
 func (r *Repo) CreateForOrganization(ctx context.Context, orgID string, owner Owner) (string, error) {
 	now := time.Now().UTC()
 	bp := &BillingProfile{
@@ -497,8 +502,29 @@ func (r *Repo) CreateForOrganization(ctx context.Context, orgID string, owner Ow
 	}
 	var id string
 	err := r.WithBaseCurrency(ctx, func(ctx context.Context, base string) (err error) {
+		orgs := r.profiles.DB().C("organization")
+		var o struct {
+			BillingProfileID string `json:"billingProfileId"`
+		}
+		found, err := orgs.GetForUpdate(ctx, orgID, &o)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return httpx.NotFound("Organization not found")
+		}
+		if o.BillingProfileID != "" {
+			if has, err := r.profiles.Exists(ctx, pgdoc.M{"_id": o.BillingProfileID}); err != nil {
+				return err
+			} else if has {
+				return ErrOrganizationHasProfile
+			}
+		}
 		bp.Currency = base // "" when unconfigured
-		id, err = r.profiles.InsertOne(ctx, bp)
+		if id, err = r.profiles.InsertOne(ctx, bp); err != nil {
+			return err
+		}
+		_, err = orgs.SetByID(ctx, orgID, pgdoc.M{"billingProfileId": id, "updatedAt": now}, nil)
 		return err
 	})
 	return id, err

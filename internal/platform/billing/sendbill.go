@@ -122,7 +122,8 @@ func (s *BillSendService) sendBill(ctx context.Context, profile *BillingProfile,
 	sent, settled := false, false
 	err := s.repo.WithProfileLock(ctx, profile.ID, func(ctx context.Context) error {
 		var err error
-		if bill, err = s.repo.BillByID(ctx, billID); err != nil || bill == nil || bill.Status != pricing.BillStatusOpen {
+		// A bill moved to another customer meanwhile is sent with that one's bills.
+		if bill, err = s.repo.BillByID(ctx, billID); err != nil || bill == nil || bill.Status != pricing.BillStatusOpen || bill.BillingProfileID != profile.ID {
 			return err
 		}
 		fresh, err := s.repo.FindByIDReadOnly(ctx, profile.ID)

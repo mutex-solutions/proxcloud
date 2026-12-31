@@ -203,7 +203,7 @@ var adminTools = []toolDef{
 	},
 	{
 		name:   "suspend_billing_profile",
-		desc:   "Suspend a billing profile (disables its projects, pauses their running servers and deletes their running sandboxes; a resume brings back the servers and no sandbox).",
+		desc:   "Suspend an ACTIVE billing profile (400 for any other status; disables its projects, pauses their running servers and deletes their running sandboxes; a resume brings back the servers and no sandbox).",
 		method: "POST",
 		path:   "/admin-api/v1/billing_profiles/{id}/suspend",
 		params: []param{
@@ -212,7 +212,7 @@ var adminTools = []toolDef{
 	},
 	{
 		name:   "resume_billing_profile",
-		desc:   "Resume (unsuspend) a billing profile; cloud unpause runs asynchronously.",
+		desc:   "Resume (unsuspend) a SUSPENDED billing profile (400 for any other status; a NEW one is activated instead); cloud unpause runs asynchronously.",
 		method: "POST",
 		path:   "/admin-api/v1/billing_profiles/{id}/resume",
 		params: []param{

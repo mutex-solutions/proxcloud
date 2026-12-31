@@ -165,6 +165,7 @@ func (h *Handler) promotionCodeUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
+	req.Code = strings.TrimSpace(req.Code) // as it is stored
 	existing, err := h.repo.FindDoc(r.Context(), promotionCodeCollection, id)
 	if httpx.WriteError(w, err) {
 		return
@@ -175,7 +176,7 @@ func (h *Handler) promotionCodeUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	before := maps.Clone(existing)
 	// A blank code → "Code is required" (checked before the dup check).
-	if strings.TrimSpace(req.Code) == "" {
+	if req.Code == "" {
 		httpx.WriteError(w, httpx.BadRequest("Code is required"))
 		return
 	}
@@ -203,7 +204,7 @@ func (h *Handler) promotionCodeUpdate(w http.ResponseWriter, r *http.Request) {
 	for _, k := range []string{"code", "description", "amount", "creditValidityDuration", "validFrom", "validUntil", "targetOrganizationIds"} {
 		delete(existing, k)
 	}
-	for k, v := range req.doc(strings.TrimSpace(req.Code), amount, amountSet) {
+	for k, v := range req.doc(req.Code, amount, amountSet) {
 		existing[k] = v
 	}
 	// status: only overwritten when the request supplies a non-null value.
@@ -211,7 +212,7 @@ func (h *Handler) promotionCodeUpdate(w http.ResponseWriter, r *http.Request) {
 		existing["status"] = *req.Status
 	}
 	// Re-validate the merged doc — code is non-blank here; amount must still be > 0.
-	if verr := validatePromotionCode(strings.TrimSpace(req.Code), amountSet, decimalIsPositive(amount)); verr != nil {
+	if verr := validatePromotionCode(req.Code, amountSet, decimalIsPositive(amount)); verr != nil {
 		httpx.WriteError(w, verr)
 		return
 	}

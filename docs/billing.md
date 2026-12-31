@@ -1290,9 +1290,10 @@ comments, else no-op. The admin approve/reject endpoints
 (`admin/banktransfer.go`) flip the transfer doc and call through to this settle.
 Before the flip, the approve refuses a pending deposit whose amount is not above zero (zero, below zero or missing) with
 `400 Amount is required and must be positive.` and writes nothing. The record edit,
-`PUT /admin/account-credit-transactions/{id}` (an API route; the console has none), accepts any amount and clears every
-field it is not sent: correct the amount by sending the record's fields as stored with the amount changed, then approve
-again.
+`PUT /admin/account-credit-transactions/{id}` (an API route; the console has none), clears every field it is not sent:
+correct the amount by sending the record's fields as stored with the amount changed, then approve again. An amount or an
+exchange rate that is no positive number, or an unknown status, is a `400` (only a card transaction can be 0). The link to
+the credit a deposit made (`accountCredit`) is not a field of the edit and stays as stored: the refund finds the credit by it.
 A transfer already `APPROVED` whose deposit is still pending (a settle that failed after the flip) answers another
 approve with that `400` while the amount is not above zero, then with `409` once it is corrected: re-check the deposit
 instead (`GET /admin/account-credit-transactions/{id}/sync`).
@@ -1609,7 +1610,16 @@ and the other stops:
   stamped in `customInfo` so it never re-applies.
 - **Provisioning credits** (`provisionPromotionalCredits`) — each entry of
   `billingConfiguration.provisioningSettings.promotionals[{amount, daysValidity}]`
-  mints a promotional credit for the newly-activated profile.
+  mints a promotional credit for the newly-activated profile, once per organization
+  (`mintSignUpCredits`). A `promotionCodeRedemption` with `promotionCodeId: SIGN_UP_CREDITS`,
+  the `organizationId` and the owner's `sub` records it and stays when the profile or the
+  organization is deleted. No credit is minted when the organization has a record, when
+  another profile of it was activated before, or when the owner has a record of an
+  organization that no longer exists. A second organization next to the first one gets its own.
+
+An organization has one billing profile of its own: `Repo.CreateForOrganization` makes it and
+sets `organization.billingProfileId` in one transaction, and answers `409` when the
+organization has one (`POST /api/v1/billing-profile`).
 
 ---
 
