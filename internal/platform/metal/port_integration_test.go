@@ -567,6 +567,59 @@ func TestMetalPortOfDeliveredMachine(t *testing.T) {
 	}
 }
 
+// The port of a rental passes the checks of an attach, only while the rental waits for its first boot, and asks for the
+// power last.
+func TestMetalRentalPort(t *testing.T) {
+	f := newPortFixture(t)
+	f.exec(`UPDATE metal_leases SET assignment_mode='rental',rental_order='{}' WHERE id=$1`, f.l.ID)
+	b, err := f.s.Network(f.ctx, f.l.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	power := errors.New("asked for the power")
+	port := func() *pve.MetalPort {
+		t.Helper()
+		p, err := f.h.MetalRentalPort(f.ctx, b, func(context.Context) error { return power })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	refused := func(want string) {
+		t.Helper()
+		if err := port().EnsurePort(f.ctx); err == nil || !strings.Contains(err.Error(), want) || f.pve.cfg != nil {
+			t.Fatalf("rental port: %v, want %q", err, want)
+		}
+	}
+	refused("not waiting for its first boot")
+	f.exec(`INSERT INTO metal_deliveries (lease_id,site,node_uuid,instance_uuid,phase) VALUES ($1,'site','n','i','awaiting_boot_proof')`, f.l.ID)
+	refused("asked for the power")
+	f.project(project.StatusDisabled)
+	refused("not waiting for its first boot")
+	f.project(project.StatusEnabled)
+	var rules []pve.FirewallRule
+	f.pve.do(func() { rules, f.pve.cluster = f.pve.cluster, nil })
+	refused("isolation rules")
+	f.pve.do(func() { f.pve.cluster = rules })
+	f.exec(`UPDATE metal_qualifications SET record=record||'{"ended":"fixture"}'`)
+	refused("fixture")
+	if _, err := f.h.QualifyMetalNode(f.ctx, metal.QualificationRequest{Node: "node", EvidenceRef: "OPS-Q"}, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	power = nil
+	p := port()
+	if err := errors.Join(p.SetStage(f.ctx, pve.PortClosed), p.EnsurePort(f.ctx), p.SetStage(f.ctx, pve.PortCustomer)); err != nil || f.pve.closed() {
+		t.Fatalf("not open: %v %v", err, f.pve.cfg)
+	}
+	if ids, err := f.s.PortLeases(f.ctx); err != nil || len(ids) != 0 {
+		t.Fatalf("the port controller works on a rental: %v %v", ids, err)
+	}
+	p = port() // as recorded
+	if err := errors.Join(p.SetStage(f.ctx, pve.PortClosed), p.Delete(f.ctx)); err != nil || f.pve.cfg != nil {
+		t.Fatalf("not deleted: %v", err)
+	}
+}
+
 // The port of a lease and the port of a maintenance use the same wire of a machine, so only one of the two may exist.
 func TestMetalWireHasOneOwner(t *testing.T) {
 	f := newPortFixture(t)

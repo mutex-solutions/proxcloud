@@ -35,10 +35,17 @@ func (h *Handler) SetMetalWireScript(f func(node, port string) (string, error)) 
 	h.metalWireScript = f
 }
 
-// SetMetalMaintenance needs an install engine. begin prepares an enrolled machine, or with evidence releases a quarantined one.
-func (h *Handler) SetMetalMaintenance(begin func(ctx context.Context, id, evidence, actor string) (metal.Maintenance, bool, error)) {
-	h.metalMaintain = begin
+// MetalMaintainer is the machine job (metal.Maintainer).
+type MetalMaintainer interface {
+	// Begin prepares an enrolled machine, or with evidence releases a quarantined one.
+	Begin(ctx context.Context, id, evidence, actor string) (metal.Maintenance, bool, error)
+	Adopt(ctx context.Context, id, evidence, actor string) (metal.Maintenance, bool, error)
+	Return(ctx context.Context, leaseID, projectID, evidence, actor string) (metal.Receipt, bool, error)
+	Disagreements() []string
 }
+
+// SetMetalMaintenance needs an install engine.
+func (h *Handler) SetMetalMaintenance(m MetalMaintainer) { h.metalMaintain = m }
 
 func (h *Handler) SetMetalIronic(f func(context.Context, string, metal.IronicRequest, string) (metal.Receipt, bool, error)) {
 	h.metalIronic = f
@@ -76,6 +83,8 @@ func (h *Handler) routeMetal(r chi.Router) {
 			if h.metalMaintain != nil {
 				r.Post("/machines/{id}/prepare", h.metalPrepare)
 				r.Post("/machines/{id}/release-quarantine", h.metalRelease)
+				r.Post("/machines/{id}/adopt", h.metalAdopt)
+				r.Post("/leases/{id}/return", h.metalReturn)
 				r.Get("/machines/{id}/maintenance", h.metalMaintenance)
 			}
 		}
@@ -267,9 +276,21 @@ func (h *Handler) metalConfigureEngine(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handler) metalPrepare(w http.ResponseWriter, r *http.Request) { h.metalBegin(w, r, "") }
+func (h *Handler) metalPrepare(w http.ResponseWriter, r *http.Request) {
+	h.metalBegin(w, r, "", h.metalMaintain.Begin)
+}
 
 func (h *Handler) metalRelease(w http.ResponseWriter, r *http.Request) {
+	h.metalEvidence(w, r, h.metalMaintain.Begin)
+}
+
+func (h *Handler) metalAdopt(w http.ResponseWriter, r *http.Request) {
+	h.metalEvidence(w, r, h.metalMaintain.Adopt)
+}
+
+type metalWork func(ctx context.Context, id, evidence, actor string) (metal.Maintenance, bool, error)
+
+func (h *Handler) metalEvidence(w http.ResponseWriter, r *http.Request, begin metalWork) {
 	var in struct {
 		EvidenceRef string `json:"evidence_ref"`
 	}
@@ -280,12 +301,36 @@ func (h *Handler) metalRelease(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "evidence_ref is required")
 		return
 	}
-	h.metalBegin(w, r, in.EvidenceRef)
+	h.metalBegin(w, r, in.EvidenceRef, begin)
+}
+
+// metalReturn records the authorized return of a rental. The answer is that record, also to a repeat; the erase follows.
+func (h *Handler) metalReturn(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ProjectID   string `json:"project_id"`
+		EvidenceRef string `json:"evidence_ref"`
+	}
+	if !metalBody(w, r, &in) {
+		return
+	}
+	if in.EvidenceRef == "" {
+		badRequest(w, "evidence_ref is required")
+		return
+	}
+	id := chi.URLParam(r, "id")
+	out, created, err := h.metalMaintain.Return(r.Context(), id, in.ProjectID, in.EvidenceRef, h.actorEvent(r).Actor.ID)
+	if metalError(w, err) {
+		return
+	}
+	if created {
+		h.logAdmin(r, "UPDATE", "METAL_LEASE", id, "")
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"data": out})
 }
 
 // metalBegin answers 202 with the work that is under way, also to a repeat.
-func (h *Handler) metalBegin(w http.ResponseWriter, r *http.Request, evidence string) {
-	m, created, err := h.metalMaintain(r.Context(), chi.URLParam(r, "id"), evidence, h.actorEvent(r).Actor.ID)
+func (h *Handler) metalBegin(w http.ResponseWriter, r *http.Request, evidence string, begin metalWork) {
+	m, created, err := begin(r.Context(), chi.URLParam(r, "id"), evidence, h.actorEvent(r).Actor.ID)
 	if metalError(w, err) {
 		return
 	}
@@ -328,7 +373,16 @@ func (h *Handler) metalListStock(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.metal.Stock(r.Context(), h.metalStock.Site, p.Marker, p.Limit+1)
 	if !metalError(w, err) {
 		items, next := pageOut(p, rows, func(m metal.Machine) string { return m.ID })
-		writeList(w, items, next)
+		body := map[string]any{"data": items}
+		if next != "" {
+			body["next_marker"] = next
+		}
+		if h.metalMaintain != nil {
+			if wrong := h.metalMaintain.Disagreements(); len(wrong) > 0 {
+				body["engine_disagreements"] = wrong
+			}
+		}
+		writeJSON(w, http.StatusOK, body)
 	}
 }
 

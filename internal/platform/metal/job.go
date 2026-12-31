@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -12,14 +14,29 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
-// ServicePort is the port VM of a machine in maintenance (pve.MetalPort).
+// ServicePort is the port VM of a machine (pve.MetalPort) on the service network.
 type ServicePort interface {
 	EnsurePort(context.Context) error
 	SetStage(context.Context, string) error
 	Observe(context.Context) (pve.MetalPortObservation, error)
 	Delete(context.Context) error
+}
+
+// CustomerPort is the port VM of a rental, on its project's network.
+type CustomerPort interface {
+	ServicePort
+	// Seen samples the wire for a moment: the machine used the leased address, and its gateway answered it.
+	Seen(context.Context) (machine, gateway bool, err error)
+}
+
+// RentalRows is what makes a delivered rental count and cost. Both calls join the transaction in ctx, so the row and the
+// checkpoint that starts or ends it are one. EndRow does nothing for a rental that was never delivered.
+type RentalRows interface {
+	WriteRow(ctx context.Context, l Lease, m Machine, b NetworkBinding, at time.Time) error
+	EndRow(ctx context.Context, l Lease, at time.Time) error
 }
 
 // Maintainer runs the machine jobs (durablejobs.MetalMachine): one job per maintenance, one step per run. A step is
@@ -37,14 +54,23 @@ type Maintainer struct {
 	// Port is the machine's port VM in this maintenance. off is asked again right before the port opens.
 	Port func(ctx context.Context, m Machine, h Maintenance, off func(context.Context) error) (ServicePort, error)
 
+	// For rentals. Customer is the port VM of the lease. off is asked again right before it opens.
+	Customer func(ctx context.Context, m Machine, b NetworkBinding, off func(context.Context) error) (CustomerPort, error)
+	Rows     RentalRows
+	Images   map[string]ironic.Image // by slug, as approved in the site file
+	DNS      []string
+
+	Check       time.Duration // how old a comparison of the engine's records may be when a request leaves
+	records     records
 	Lease, Poll time.Duration
 	Wait        time.Duration // between two looks at work that is under way
 	Workers     int
 	Log         *slog.Logger
 }
 
-// Begin prepares an enrolled machine (no evidence) or releases a quarantined one, which then goes through every step
-// again. It answers before any of them.
+// Begin prepares an enrolled machine (no evidence). With evidence it releases a quarantined one, or takes one out of
+// stock: that one goes through every step again. The machine of a rental whose return was authorized goes on with that
+// return. It answers before any step.
 func (r *Maintainer) Begin(ctx context.Context, id, evidence, actor string) (Maintenance, bool, error) {
 	if err := pgdoc.RejectInheritedTransaction(ctx); err != nil {
 		return Maintenance{}, false, err
@@ -55,6 +81,15 @@ func (r *Maintainer) Begin(ctx context.Context, id, evidence, actor string) (Mai
 	}
 	if m.StockState != StockPreparing {
 		if err := r.Qualified(ctx, m); err != nil {
+			return Maintenance{}, false, err
+		}
+	}
+	if evidence != "" {
+		l, err := lease(r.Store.db.Pool.QueryRow(ctx, leases+` WHERE machine_id=$1 AND assignment_mode='rental' AND `+activeLease, id))
+		if err == nil {
+			return r.takeBack(ctx, l.ID, evidence, actor)
+		}
+		if !errors.Is(err, ErrNotFound) {
 			return Maintenance{}, false, err
 		}
 	}
@@ -85,8 +120,8 @@ func (r *Maintainer) Run(ctx context.Context) {
 	}
 	group.Go(func() {
 		for ctx.Err() == nil {
-			if err := r.sweep(ctx); err != nil && ctx.Err() == nil {
-				r.Log.Warn("metal machine jobs: look for dead ones", "err", err)
+			if err := errors.Join(r.sweep(ctx), r.sweepReturns(ctx), r.compareRecords(ctx, time.Minute/2)); err != nil && ctx.Err() == nil {
+				r.Log.Warn("metal machine jobs: look for work that stopped", "err", err)
 			}
 			pause(time.Minute)
 		}
@@ -140,13 +175,30 @@ type machineRun struct {
 	job *durablejobs.Job
 	m   *Maintenance
 	mc  Machine
+	l   Lease // of m.LeaseID
 }
 
 type machineStep struct {
 	run   func(*machineRun, context.Context) error
 	next  string
 	limit time.Duration // 0: no end, the step ends by itself or waits for the operator
+	opt   stepOpt
+	// commit joins the transaction that saves the end of the step.
+	commit func(*machineRun, context.Context) error
 }
+
+type stepOpt int
+
+const (
+	// always: the step only switches off, isolates, watches or repairs the engine's record. It also runs while the records
+	// of the engine and the portal disagree.
+	always stepOpt = 1 << iota
+	// enabled: the step waits while the project is not enabled.
+	enabled
+)
+
+// ended are the steps after the last one. The job is done and the maintenance says how.
+var ended = []string{stepAvailable, stepQuarantined, stepDelivered, stepAdopted, stepAdoptFailed}
 
 // RunOnce claims at most one job and runs one step of it.
 func (r *Maintainer) RunOnce(ctx context.Context) (bool, error) {
@@ -178,9 +230,30 @@ func (r *Maintainer) step(ctx context.Context, j *durablejobs.Job, p machinePayl
 	if !ok { // of a newer release
 		return r.Jobs.Defer(ctx, j, time.Minute, "unknown_step")
 	}
-	run := &machineRun{r, j, &m, mc}
-	err = def.run(run, ctx)
+	run := &machineRun{Maintainer: r, job: j, m: &m, mc: mc}
 	ack := context.WithoutCancel(ctx)
+	if m.LeaseID != "" {
+		if run.l, err = r.Store.Lease(ctx, m.LeaseID); err != nil {
+			return err
+		}
+		if run.l.State == Returning && strings.HasPrefix(m.Step, installing) {
+			m.enter(stepReturnClose) // cancelled: nothing of the installation goes on
+			if err := run.save(ack); err != nil {
+				return err
+			}
+			return r.Jobs.Defer(ack, j, 0, "next_step")
+		}
+	}
+	why, err := run.held(ctx, def)
+	if err == nil && why != "" {
+		return run.hold(ack, why)
+	}
+	if strings.HasPrefix(m.Waiting, heldBecause) { // the step's time starts now
+		m.Since, m.Waiting = time.Now().UTC(), ""
+	}
+	if err == nil {
+		err = def.run(run, ctx)
+	}
 	if durablejobs.LeaseLost(ctx) {
 		return durablejobs.ErrLeaseLost
 	}
@@ -190,14 +263,8 @@ func (r *Maintainer) step(ctx context.Context, j *durablejobs.Job, p machinePayl
 	var to goTo
 	var no refusal
 	switch {
-	case err == nil && def.next == stepAvailable:
-		r.Log.Info("metal machine is stock", "machine", m.MachineID, "generation", m.Generation)
-		return r.Jobs.Complete(ack, j, func(ctx context.Context) error { return r.Store.publishStock(ctx, m) })
-	case err == nil && def.next == stepQuarantined:
-		m.enter(def.next)
-		return r.Jobs.Complete(ack, j, func(ctx context.Context) error { return r.Store.saveMaintenance(ctx, m) })
 	case err == nil:
-		m.enter(def.next)
+		return run.finish(ack, def)
 	case errors.As(err, &to):
 		m.enter(string(to))
 	case errors.As(err, &no):
@@ -214,10 +281,81 @@ func (r *Maintainer) step(ctx context.Context, j *durablejobs.Job, p machinePayl
 	return r.Jobs.Defer(ack, j, 0, "next_step")
 }
 
+// finish saves the end of a step together with what the step commits.
+func (r *machineRun) finish(ctx context.Context, def machineStep) error {
+	next := *r.m
+	next.enter(def.next)
+	last := slices.Contains(ended, def.next)
+	save := r.Jobs.Checkpoint
+	if last {
+		save = r.Jobs.Complete
+	}
+	err := save(ctx, r.job, func(ctx context.Context) error {
+		if def.commit != nil {
+			if err := def.commit(r, ctx); err != nil {
+				return err
+			}
+		}
+		if err := r.Store.saveMaintenance(ctx, next); err != nil || !last || def.next == stepQuarantined {
+			return err
+		}
+		return r.Store.endMaintenance(ctx, next)
+	})
+	if errors.Is(err, ErrConflict) { // a return came first, or the project is not enabled: the next run sees it
+		if why, _ := r.held(ctx, def); why != "" {
+			return r.hold(ctx, why)
+		}
+		return r.later(ctx, def, err)
+	}
+	if err != nil {
+		return err
+	}
+	if last {
+		r.Log.Info("metal machine job is done", "machine", r.m.MachineID, "generation", r.m.Generation, "result", def.next)
+		return nil
+	}
+	return r.Jobs.Defer(ctx, r.job, 0, "next_step")
+}
+
+const heldBecause = "on hold: "
+
+// hold waits without an end: the step's time starts when the hold is over.
+func (r *machineRun) hold(ctx context.Context, why string) error {
+	r.m.Since = time.Now().UTC()
+	return r.later(ctx, machineStep{}, waiting(heldBecause+why))
+}
+
+// held says why a request must not leave now. One that has left is followed to its end.
+func (r *machineRun) held(ctx context.Context, def machineStep) (string, error) {
+	if r.m.work.Sent != nil {
+		return "", nil
+	}
+	if def.opt&enabled != 0 {
+		on, err := r.Store.projectEnabled(ctx, r.l.ProjectID)
+		if err != nil {
+			return "", err
+		}
+		if !on {
+			return "the project is not enabled", nil
+		}
+	}
+	if def.opt&always != 0 {
+		return "", nil
+	}
+	if err := r.compareRecords(ctx, r.Check); err != nil {
+		return "", err
+	}
+	if len(r.Disagreements()) > 0 {
+		return "the records of the engine and the portal disagree. GET /metal/stock names the machines", nil
+	}
+	return "", nil
+}
+
 // later saves what the step waits for and looks again, until the step's time is over.
 func (r *machineRun) later(ctx context.Context, def machineStep, err error) error {
 	var w waiting
 	var conflict *pve.ConflictError
+	var refused *httpx.HTTPError
 	why := "the engine or Proxmox did not answer as expected; the log of the API has the error"
 	switch {
 	case errors.As(err, &w):
@@ -226,6 +364,8 @@ func (r *machineRun) later(ctx context.Context, def machineStep, err error) erro
 		why = err.Error()
 	case errors.As(err, &conflict):
 		why = conflict.Error()
+	case errors.As(err, &refused): // the checks before a port opens
+		why = refused.Msg
 	}
 	if why != string(w) {
 		r.Log.Warn("metal machine step, will retry", "machine", r.m.MachineID, "step", r.m.Step, "err", err)
@@ -246,17 +386,19 @@ func (r *machineRun) later(ctx context.Context, def machineStep, err error) erro
 	return r.Jobs.Defer(ctx, r.job, r.Wait, "waiting")
 }
 
-// save commits the maintenance while this run still owns the job. Quarantine shows from the moment the machine's power
-// was dealt with, not only once its port is gone.
+// save commits the maintenance while this run still owns the job.
 func (r *machineRun) save(ctx context.Context) error {
-	return r.Jobs.Checkpoint(ctx, r.job, func(ctx context.Context) error {
-		if r.m.Step == stepFailPort {
-			if err := r.Store.quarantineMaintenance(ctx, *r.m); err != nil {
-				return err
-			}
+	return r.Jobs.Checkpoint(ctx, r.job, func(ctx context.Context) error { return r.Store.saveMaintenance(ctx, *r.m) })
+}
+
+// quarantine shows from the moment the machine's power was dealt with, not only once its port is gone.
+func (r *machineRun) quarantine(ctx context.Context) error {
+	if r.m.LeaseID != "" {
+		if err := r.Store.quarantineRental(ctx, r.m.LeaseID, r.ref("quarantine")); err != nil {
+			return err
 		}
-		return r.Store.saveMaintenance(ctx, *r.m)
-	})
+	}
+	return r.Store.quarantineMaintenance(ctx, *r.m)
 }
 
 func (m *Maintenance) enter(step string) {
@@ -266,7 +408,16 @@ func (m *Maintenance) enter(step string) {
 
 func (m *Maintenance) fail(reason string) {
 	m.Reason = reason
+	if strings.HasPrefix(m.Step, adopting) { // a running rental: its power and its wire are left alone
+		m.enter(stepAdoptFail)
+		return
+	}
 	m.enter(stepFailOff)
+}
+
+// ref names what this job did or read back at this moment, for a receipt.
+func (r *machineRun) ref(what string) string {
+	return fmt.Sprintf("job-%d.%s.%s", r.m.Generation, what, time.Now().UTC().Format("20060102T150405Z"))
 }
 
 // ask saves that a request is about to leave. mark is what tells its result from an older one.

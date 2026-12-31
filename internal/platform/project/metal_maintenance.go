@@ -71,3 +71,22 @@ func (h *Handler) MetalMaintenancePort(ctx context.Context, n metal.ServiceNetwo
 	}
 	return p, nil
 }
+
+// MetalRentalPort is the port VM of a rental, between its machine and the network of its project. The machine job opens
+// it with the checks of an operator's attach, once the machine is installed and off.
+func (h *Handler) MetalRentalPort(ctx context.Context, b metal.NetworkBinding, off func(context.Context) error) (*pve.MetalPort, error) {
+	p, err := h.metalPort(ctx, b.LeaseID)
+	if err != nil {
+		return nil, err
+	}
+	p.Admit = func(ctx context.Context) error {
+		if err := h.metalNetwork.CheckRental(ctx, b); err != nil {
+			return err
+		}
+		if err := h.checkMetalPort(ctx, p); err != nil {
+			return err
+		}
+		return off(ctx)
+	}
+	return p, nil
+}

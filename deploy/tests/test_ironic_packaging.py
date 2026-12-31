@@ -133,6 +133,7 @@ class IronicPackagingTest(unittest.TestCase):
         self.assertTrue(conductor.getboolean('conductor', 'node_history'))
         self.assertTrue(conductor.getboolean('conductor', 'record_step_flows_in_history'))
         self.assertFalse(conductor.getboolean('conductor', 'automated_clean'))
+        self.assertIn('redfish', conductor['DEFAULT']['enabled_firmware_interfaces'].split(','))
         self.assertFalse(conductor.getboolean('deploy', 'fast_track'))
         self.assertGreater(conductor.getint('deploy', 'erase_devices_priority'), 0)
         self.assertEqual(0, conductor.getint('deploy', 'erase_devices_metadata_priority'))

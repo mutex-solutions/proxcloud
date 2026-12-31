@@ -18,6 +18,8 @@ const (
 	RequestReturn    DeliveryStep = "request_return"
 	ConfirmIsolation DeliveryStep = "confirm_isolation"
 	RetireDelivery   DeliveryStep = "retire_delivery"
+	// ReturnToStock ends a rental. Only the machine job records it.
+	ReturnToStock DeliveryStep = "return_to_stock"
 )
 
 type DeliveryPhase string
@@ -33,6 +35,7 @@ const (
 )
 
 // These are independent operator evidence references, not engine assertions.
+// In a rental they name what the machine job read back itself.
 type DeliveryProof struct {
 	Identity         Identity          `json:"identity"`
 	PowerOffRef      string            `json:"power_off_ref,omitempty"`
@@ -148,6 +151,25 @@ func nextDelivery(phase DeliveryPhase, lease State, step DeliveryStep) (Delivery
 	case RetireDelivery:
 		if phase == Isolated && (lease == Returning || lease == Quarantined) {
 			return DeliveryRetired, nil
+		}
+	}
+	return "", ErrConflict
+}
+
+// nextRental is nextDelivery for a rental, which has no offline handover by an
+// operator before it: the machine job starts from the reservation.
+func nextRental(phase DeliveryPhase, lease State, step DeliveryStep) (DeliveryPhase, error) {
+	if phase != "" {
+		return nextDelivery(phase, lease, step)
+	}
+	if lease == Reserved {
+		switch step {
+		case PrepareHandoff:
+			return AwaitingBoot, nil
+		case ReportDrift:
+			return DeliveryHeld, nil
+		case RequestReturn:
+			return ReturnHeld, nil
 		}
 	}
 	return "", ErrConflict

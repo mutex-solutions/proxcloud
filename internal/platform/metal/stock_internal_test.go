@@ -1,6 +1,7 @@
 package metal
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"testing"
@@ -8,7 +9,9 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 )
 
-var FinishRentalReturnForTest = (*Store).finishRentalReturn
+func FinishRentalReturnForTest(s *Store, ctx context.Context, l Lease) error {
+	return s.finishRentalReturn(ctx, l, "returned-"+l.ID, DeliveryProof{}, "job")
+}
 
 func TestDurableJobPayloads(t *testing.T) {
 	raw, err := os.ReadFile("../../durablejobs/testdata/payloads.json")
@@ -24,3 +27,9 @@ func TestDurableJobPayloads(t *testing.T) {
 		t.Fatal(p, err)
 	}
 }
+
+// SweepForTest is one look of Run for returns that could not start.
+func (r *Maintainer) SweepForTest(ctx context.Context) error { return r.sweepReturns(ctx) }
+
+// CompareForTest is one look of Run at the engine's records.
+func (r *Maintainer) CompareForTest(ctx context.Context) error { return r.compareRecords(ctx, 0) }

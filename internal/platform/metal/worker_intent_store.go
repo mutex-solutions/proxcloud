@@ -119,7 +119,11 @@ func (s *Store) CancelWorkerIntent(ctx context.Context, id string, in CancelWork
 			return err
 		}
 		held.Revision -= detached
-		if err := checkWorkerCancellation(held, out, in); err != nil {
+		var returning bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM metal_deliveries WHERE lease_id=$1 AND phase IN ($2,$3))`, id, ReturnHeld, Isolated).Scan(&returning); err != nil {
+			return err
+		}
+		if err := checkWorkerCancellation(held, out, in, returning); err != nil {
 			return err
 		}
 		if out.Cancellation != nil {
@@ -146,7 +150,7 @@ func (s *Store) CancelWorkerIntent(ctx context.Context, id string, in CancelWork
 	return out, applied, nil
 }
 
-func checkWorkerCancellation(l Lease, hold WorkerIntent, in CancelWorkerIntent) error {
+func checkWorkerCancellation(l Lease, hold WorkerIntent, in CancelWorkerIntent, returning bool) error {
 	if l.Mode != Dedicated || hold.WorkerIntentRequest != in.WorkerIntentRequest || hold.LeaseID != l.ID || hold.ProjectID != l.ProjectID || hold.MachineID != l.MachineID || hold.Generation != l.Generation {
 		return ErrConflict
 	}
@@ -158,6 +162,10 @@ func checkWorkerCancellation(l Lease, hold WorkerIntent, in CancelWorkerIntent) 
 	}
 	// The create advanced the lease exactly once. A delayed competing create
 	// with the old revision can never reopen a hold after its cancellation.
+	// An authorized return came after it and waits for this cancellation.
+	if returning && l.Revision > in.Revision+1 {
+		return nil
+	}
 	if l.Revision != in.Revision+1 || l.State != HandoverVerified {
 		return ErrConflict
 	}

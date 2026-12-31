@@ -128,13 +128,17 @@ tenants. Do not run both packages for one site.
 ## Qualification and lifecycle
 
 The native configuration disables debug and fast-track, enables node history, limits hardware
-to Redfish virtual media, and uses no DHCP/PXE or external control-plane services. Full-device erase
+to Redfish virtual media, reads firmware versions through Redfish (it never updates any), and uses no DHCP/PXE or external control-plane services. Full-device erase
 is configured, metadata-only erase is disabled, and automatic cleaning is **off**: the portal
 [starts the erase itself](metal-delivery.md#prepare-a-machine-for-stock) after it has compared the
 machine and its disks. It needs `node_history` and `record_step_flows_in_history`. Do not treat Ironic `available` as
-proof of sanitization or `active` as proof of delivery. The powered-off hand-over interlock,
-lease/wire transitions, guarded return, backups, registry scan/signature gate, supported BMC
-matrix and optional vendor ISO/console flow are not supplied by this package.
+proof of sanitization or `active` as proof of delivery. The powered-off hand-over, the wire
+transitions and the guarded return are the [portal's](metal-delivery.md#installation-and-delivery-of-a-rental);
+they need `deploy_forces_oob_reboot`, which the portal sets on each node, and `fast_track` off. The
+portal also asks for the first boot step (`boot_instance`) with priority 0. That a deploy then ends
+powered off is measured for the pinned image and is not a documented promise: repeat that test before
+you change the image. Backups, registry scan/signature gate, supported BMC matrix and optional vendor
+ISO/console flow are not supplied by this package.
 
 Before any live use, verify negative connectivity tests from tenant/peer networks, both TLS
 API paths, BMC media and IPA action TLS, per-device cleaning evidence, powered-off hand-over
@@ -144,4 +148,5 @@ one schema runner upgrade the DB before starting the new engine. Do not use roll
 concurrent conductors. A Helm rollback or older digest does not undo a DB migration; rehearse
 restore with the proper matching versions while hardware traffic is fenced, then reconcile live
 state before releasing the fence. Turning the package off or removing its release must not
-remove the externally managed data.
+remove the externally managed data. If the database is lost, see
+[the way back](metal-delivery.md#when-the-engine-or-the-portal-lost-its-database).

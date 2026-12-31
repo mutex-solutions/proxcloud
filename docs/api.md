@@ -4384,7 +4384,15 @@ returns `409`. BMC credentials are write-only.
 stock; `POST /metal/machines/{id}/release-quarantine` with `evidence_ref` does the same for a quarantined
 one. Both answer `202` with the work under way, also to a repeat, and `409` with the reason when the
 machine is in another state or its node is not qualified. `GET /metal/machines/{id}/maintenance` shows the
-step, what it waits for, the reason of a quarantine and the proof for each disk. See the [Metal stock
+step, what it waits for, the reason of a quarantine and the proof for each disk.
+
+`POST /metal/leases/{id}/return` with `project_id` and `evidence_ref` records the authorized return of a
+rental, or cancels its installation. It answers `202` with the receipt of the first return, also to a repeat;
+the charge ends at its `recorded_at` and the erase follows. `POST /metal/machines/{id}/adopt` with
+`evidence_ref` gives the install engine a new record of a running rental after it lost its database. It
+answers `202` with the work, and `409` when no delivered rental is on the machine. While the records of the
+engine and the portal differ, `GET /metal/stock` carries the differences in `engine_disagreements` (a list of
+sentences) beside `data`, and new work of the site waits. See the [Metal stock
 setup](metal-delivery.md#rental-stock-setup) for request fields and stock rules.
 
 ### Keyset pagination

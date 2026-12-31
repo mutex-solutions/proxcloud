@@ -105,6 +105,7 @@ func (s *Store) held(ctx context.Context, sql string, args ...any) (string, erro
 // BindNetwork commits the checked offline network binding with the same IPAM
 // key used by VMs and clusters. The caller holds the portal SDN lock and must
 // read the live VNet before arriving here. No remote I/O runs in this tx.
+// The order of a rental calls it in the transaction that reserved the machine.
 func (s *Store) BindNetwork(ctx context.Context, id string, in NetworkRequest, gateway, actor string, stillCurrent func(context.Context) error) (NetworkBinding, bool, error) {
 	if err := in.Validate(); err != nil || !validID(id) || actor == "" || stillCurrent == nil {
 		return NetworkBinding{}, false, ErrInvalid
@@ -137,9 +138,6 @@ func (s *Store) BindNetwork(ctx context.Context, id string, in NetworkRequest, g
 		l, err := lease(tx.QueryRow(ctx, leases+` WHERE id=$1 AND project_id=$2 FOR UPDATE`, id, in.ProjectID))
 		if err != nil {
 			return err
-		}
-		if l.Mode != Dedicated {
-			return ErrConflict
 		}
 		out, err = scanBinding(tx.QueryRow(ctx, `SELECT binding FROM metal_network_bindings WHERE lease_id=$1`, id))
 		if err == nil {

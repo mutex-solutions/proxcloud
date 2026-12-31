@@ -246,6 +246,28 @@ func TestMetalWireScriptOperatorGate(t *testing.T) {
 	}
 }
 
+// metalMaintainer answers every call like begin, which sees the evidence.
+type metalMaintainer struct {
+	begin func(id, evidence, actor string)
+	wrong []string
+}
+
+func (m metalMaintainer) Begin(_ context.Context, id, evidence, actor string) (metal.Maintenance, bool, error) {
+	m.begin(id, evidence, actor)
+	return metal.Maintenance{MachineID: id}, false, nil
+}
+
+func (m metalMaintainer) Adopt(ctx context.Context, id, evidence, actor string) (metal.Maintenance, bool, error) {
+	return m.Begin(ctx, id, "adopt "+evidence, actor)
+}
+
+func (m metalMaintainer) Return(_ context.Context, id, project, evidence, actor string) (metal.Receipt, bool, error) {
+	m.begin(id, project+" "+evidence, actor)
+	return metal.Receipt{}, false, nil
+}
+
+func (m metalMaintainer) Disagreements() []string { return m.wrong }
+
 func TestMetalMaintenanceRoutes(t *testing.T) {
 	for _, tc := range []struct {
 		on, op           bool
@@ -254,6 +276,9 @@ func TestMetalMaintenanceRoutes(t *testing.T) {
 	}{
 		{false, true, "prepare", "", "", 404}, {true, false, "prepare", "", "", 403}, {true, true, "prepare", "", "", 202},
 		{false, true, "release-quarantine", `{"evidence_ref":"OPS-1"}`, "", 404}, {true, false, "release-quarantine", `{"evidence_ref":"OPS-1"}`, "", 403},
+		{false, true, "adopt", `{"evidence_ref":"OPS-1"}`, "", 404}, {true, false, "adopt", `{"evidence_ref":"OPS-1"}`, "", 403}, {true, true, "adopt", `{}`, "", 400}, {true, true, "adopt", `{"evidence_ref":"OPS-1"}`, "adopt OPS-1", 202},
+		{false, true, "return", `{"project_id":"p","evidence_ref":"OPS-1"}`, "", 404}, {true, false, "return", `{"project_id":"p","evidence_ref":"OPS-1"}`, "", 403}, {true, true, "return", `{"project_id":"p"}`, "", 400},
+		{true, true, "return", `{"project_id":"p","evidence_ref":"OPS-1"}`, "p OPS-1", 202},
 		{true, true, "release-quarantine", `{}`, "", 400}, {true, true, "release-quarantine", `{"force":true}`, "", 400}, {true, true, "release-quarantine", `{"evidence_ref":"OPS-1"}`, "OPS-1", 202},
 	} {
 		h := NewHandler(nil, nil, nil, nil, nil, "ops", "control")
@@ -261,14 +286,17 @@ func TestMetalMaintenanceRoutes(t *testing.T) {
 		h.SetMetalStock(&config.MetalSite{Site: "site", Rental: &config.MetalRental{}})
 		called := false
 		if tc.on {
-			h.SetMetalMaintenance(func(_ context.Context, id, evidence, actor string) (metal.Maintenance, bool, error) {
+			h.SetMetalMaintenance(metalMaintainer{begin: func(id, evidence, actor string) {
 				called = id == "m1" && evidence == tc.want && actor != ""
-				return metal.Maintenance{MachineID: id}, false, nil
-			})
+			}})
 		}
 		router := chi.NewRouter()
 		h.Routes(router)
-		req := httptest.NewRequest("POST", "/metal/machines/m1/"+tc.path, strings.NewReader(tc.body))
+		of := "machines"
+		if tc.path == "return" {
+			of = "leases"
+		}
+		req := httptest.NewRequest("POST", "/metal/"+of+"/m1/"+tc.path, strings.NewReader(tc.body))
 		rc := &httpx.RequestContext{Sub: "tenant", Issuer: "tenant", Azp: "web"}
 		if tc.op {
 			rc = &httpx.RequestContext{Sub: "operator", Issuer: "ops", Azp: "control"}

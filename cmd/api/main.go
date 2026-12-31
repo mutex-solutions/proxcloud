@@ -871,12 +871,17 @@ func run() error {
 				maintainer := &metal.Maintainer{
 					Store: metalStore, Jobs: jobStore, Engine: reader, Wiring: metalWiring(site), Network: net, Decrypt: enc.Decrypt,
 					Qualified: projectH.CheckMetalMachine,
+					Rows:      metal.CloudRows{Cloud: cloudRepo, Classes: metalClasses(site.Rental.Classes)},
 					Port: func(ctx context.Context, m metal.Machine, hold metal.Maintenance, off func(context.Context) error) (metal.ServicePort, error) {
 						return projectH.MetalMaintenancePort(ctx, net, m, hold, off)
 					},
+					Customer: func(ctx context.Context, _ metal.Machine, b metal.NetworkBinding, off func(context.Context) error) (metal.CustomerPort, error) {
+						return projectH.MetalRentalPort(ctx, b, off)
+					},
+					Images: metalImages(site.Rental.Images), DNS: site.Rental.DNS, Check: time.Minute,
 					Lease: cfg.Jobs.LeaseDuration, Poll: 5 * time.Second, Wait: 10 * time.Second, Workers: 4, Log: log,
 				}
-				adminAPIH.SetMetalMaintenance(maintainer.Begin)
+				adminAPIH.SetMetalMaintenance(maintainer)
 				mmCtx, stopMM := context.WithCancel(ctx)
 				mmDone := make(chan struct{})
 				go func() { defer close(mmDone); maintainer.Run(mmCtx) }()
@@ -2211,6 +2216,14 @@ func metalServiceNetwork(n config.MetalServiceNetwork) metal.ServiceNetwork {
 	out.Conductor = netip.MustParsePrefix(n.ConductorCIDR).Masked()
 	for _, a := range n.Allow {
 		out.Allow = append(out.Allow, netip.MustParseAddrPort(a))
+	}
+	return out
+}
+
+func metalImages(list []config.MetalImage) map[string]ironic.Image {
+	out := map[string]ironic.Image{}
+	for _, i := range list {
+		out[i.Slug] = ironic.Image{Source: i.Source, SHA256: i.SHA256, Format: i.Format}
 	}
 	return out
 }

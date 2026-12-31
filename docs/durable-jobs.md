@@ -230,7 +230,8 @@ the [maintenance jobs](jobs-scheduling.md#maintenance-jobs) are off: an open ord
 `certificateOrder` ([data-model.md](data-model.md)). `Engine.Start` writes row and job in the caller's transaction, `Engine.Run` works on
 them with a lease that is renewed while the try runs.
 
-`metal.machine/v1` takes one physical machine from enrolment or quarantine to stock (`internal/platform/metal/job.go`),
+`metal.machine/v1` takes one physical machine from enrolment or quarantine to stock, installs and delivers a rental, takes
+it back, or gives the install engine its record of one again (`internal/platform/metal/job.go`),
 key `<machine id>/<generation>`. The row in `metal_maintenance` holds the step and, before a request to the install engine
 leaves, that it leaves. A run does one step and returns the job with `Store.Defer`; the lease is renewed while a port VM is
 cloned. It runs with a `rental` section in the Metal site file. A job whose attempts were used up by stopped processes is

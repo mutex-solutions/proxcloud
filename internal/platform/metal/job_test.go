@@ -1,6 +1,7 @@
 package metal_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"encoding/pem"
@@ -31,22 +32,29 @@ const bmcPassword = "fixture-write-only"
 
 // fakeEngine is one machine behind the engine's API. A request that takes time ends at the next look but one.
 type fakeEngine struct {
-	t       *testing.T
-	node    map[string]any
-	ports   map[string]map[string]any
-	disks   []ironic.Disk
-	serial  string
-	mac     string
-	power   string // of the machine itself
-	clock   int
-	creates int
-	soon    []func() // what a request that was accepted does, one per look
-	history []map[string]any
-	calls   []string
-	fail    map[string]string // request -> the state it ends in
-	forgets bool              // keeps no history
-	drop    int               // accept this many inspections and erases without doing them
-	step    func()            // before and after every request that changes something
+	t        *testing.T
+	node     map[string]any
+	ports    map[string]map[string]any
+	disks    []ironic.Disk
+	serial   string
+	mac      string
+	power    string // of the machine itself
+	clock    int
+	creates  int
+	soon     []func() // what a request that was accepted does, one per look
+	history  []map[string]any
+	calls    []string
+	fail     map[string]string // request -> the state it ends in
+	media    bool              // a virtual medium is inserted
+	deploy   map[string]any    // the request that wrote the disk; nil = empty
+	db       *pgdoc.DB         // of the portal: the machines of other tests are known to this engine
+	forgets  bool              // keeps no history
+	silent   bool              // the installed system does not use its network
+	named    string            // an operator's name for the nodes of other machines; "" = the portal's
+	ordered  map[string]any    // the last request to install
+	firmware string
+	drop     int    // accept this many inspections and erases without doing them
+	step     func() // before and after every request that changes something
 }
 
 func (e *fakeEngine) now() string {
@@ -95,10 +103,10 @@ func (e *fakeEngine) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		e.creates++
 		e.node = in
-		for _, k := range []string{"target_provision_state", "power_state", "target_power_state", "fault", "instance_uuid", "inspection_finished_at"} {
+		for _, k := range []string{"target_provision_state", "power_state", "target_power_state", "fault", "reservation", "instance_uuid", "inspection_finished_at"} {
 			e.node[k] = nil
 		}
-		e.node["maintenance"] = false
+		e.node["maintenance"], e.node["boot_mode"], e.node["secure_boot"] = false, "uefi", false
 		e.state("enroll", nil)
 		answer(201, e.node)
 	case path == "POST /v1/ports":
@@ -110,8 +118,24 @@ func (e *fakeEngine) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		answer(404, nil)
+	case path == "GET /v1/nodes":
+		answer(200, map[string]any{"nodes": e.list(r.Context())})
 	case id == "" || !strings.HasPrefix(r.URL.Path, id):
 		answer(404, nil)
+	case r.Method != http.MethodGet && !strings.HasSuffix(path, "/maintenance") && e.busy():
+		answer(409, nil)
+	case path == "GET "+id && !strings.Contains(r.URL.RawQuery, "provision_state"):
+		answer(200, e.node)
+	case path == "GET "+id+"/firmware":
+		answer(200, map[string]any{"firmware": []any{map[string]any{"component": "bios", "current_version": e.firmware}}})
+	case path == "GET "+id+"/vmedia":
+		answer(200, []any{map[string]any{"media_types": []string{"CD"}, "inserted": e.media}})
+	case path == "DELETE "+id+"/vmedia":
+		e.calls = append(e.calls, "eject")
+		e.media = false
+		answer(204, nil)
+	case path == "GET "+id+"/management/boot_device":
+		answer(200, map[string]any{"boot_device": "disk", "persistent": true})
 	case path == "GET "+id:
 		if len(e.soon) > 0 {
 			e.soon[0]()
@@ -119,7 +143,21 @@ func (e *fakeEngine) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		answer(200, e.node)
 	case path == "PATCH "+id:
-		e.calls = append(e.calls, "patch")
+		var ops []struct {
+			Op, Path string
+			Value    any
+		}
+		_ = json.Unmarshal(b, &ops)
+		call := "patch"
+		for _, o := range ops {
+			if o.Path == "/instance_uuid" {
+				call = map[string]string{"add": "assign", "remove": "unassign"}[o.Op]
+			}
+			if key := strings.TrimPrefix(o.Path, "/"); !strings.Contains(key, "/") {
+				e.node[key] = o.Value // nil for a removal
+			}
+		}
+		e.calls = append(e.calls, call)
 		answer(200, e.node)
 	case path == "GET "+id+"/inventory":
 		answer(200, map[string]any{"plugin_data": map[string]any{}, "inventory": map[string]any{"system_vendor": map[string]any{"serial_number": e.serial},
@@ -131,9 +169,14 @@ func (e *fakeEngine) serve(w http.ResponseWriter, r *http.Request) {
 		e.node["maintenance"], e.node["fault"] = false, nil
 		answer(202, nil)
 	case path == "PUT "+id+"/states/power":
-		e.calls = append(e.calls, in["target"].(string))
-		e.power = "power off"
-		e.node["power_state"] = "power off"
+		target := in["target"].(string)
+		e.calls = append(e.calls, target)
+		// The node is held until the BMC has answered; its record is as old as before. An agent that was running is gone.
+		e.node["reservation"] = "conductor"
+		e.soon = []func(){func() {}, func() {
+			e.power, e.node["reservation"] = strings.TrimPrefix(target, "soft "), nil
+			e.node["power_state"] = e.power
+		}}
 		answer(202, nil)
 	case path == "PUT "+id+"/states/provision":
 		target := in["target"].(string)
@@ -146,12 +189,45 @@ func (e *fakeEngine) serve(w http.ResponseWriter, r *http.Request) {
 			answer(202, nil)
 			return
 		}
+		if target == "active" {
+			if s := fmt.Sprint(in["deploy_steps"]); s != "[map[args:map[] interface:deploy priority:0 step:boot_instance]]" {
+				e.t.Errorf("deploy steps %s", s)
+			}
+			e.ordered = in
+		}
 		e.request(target)
 		answer(202, nil)
 	default:
 		e.t.Errorf("unexpected %s", path)
 		answer(500, nil)
 	}
+}
+
+// busy is a node that the engine itself works on: it refuses every change.
+func (e *fakeEngine) busy() bool {
+	return e.node["reservation"] != nil || slices.Contains([]string{"verifying", "inspecting", "cleaning", "deploying", "deleting", "adopting"}, e.node["provision_state"].(string))
+}
+
+func (e *fakeEngine) list(ctx context.Context) []any {
+	out := []any{}
+	own := ""
+	if e.node != nil {
+		out = append(out, e.node)
+		own = e.node["uuid"].(string)
+	}
+	rows, err := e.db.Pool.Query(ctx, `SELECT id,node_uuid FROM metal_machines WHERE node_uuid<>'' AND node_uuid<>$1 AND identity->>'serial'<>$2`, own, e.serial)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, node string
+		if err := rows.Scan(&id, &node); err != nil {
+			e.t.Error(err)
+		}
+		out = append(out, map[string]any{"uuid": node, "name": cmp.Or(e.named, "metal-"+id), "provision_state": "manageable", "instance_uuid": nil})
+	}
+	return out
 }
 
 func (e *fakeEngine) request(target string) {
@@ -195,7 +271,45 @@ func (e *fakeEngine) request(target string) {
 		e.soon = []func(){busy("inspect wait"), end(func() { e.node["inspection_finished_at"] = e.now() })}
 	case "clean":
 		e.state("cleaning", "manageable")
-		e.soon = []func(){busy("clean wait"), end(func() { e.event("manual_cleaning_end", "INFO") })}
+		e.soon = []func(){busy("clean wait"), end(func() { e.event("manual_cleaning_end", "INFO"); e.deploy = nil })}
+	case "provide":
+		e.state("cleaning", "available")
+		e.soon = []func(){func() { e.state("available", nil) }}
+	case "active":
+		if e.node["provision_state"] != "available" || e.node["instance_uuid"] == nil {
+			e.t.Errorf("deployed a node in state %v", e.node["provision_state"])
+		}
+		e.state("deploying", "active")
+		e.soon = []func(){
+			func() { busy("wait call-back")(); e.node["target_provision_state"] = "active" },
+			func() { e.state("deploying", "active"); e.deploy = e.ordered },
+			func() {
+				e.power = "power off"
+				if state := e.fail["active"]; state != "" { // stopped before it recorded the power-off
+					e.event("deploying", "ERROR")
+					e.state(state, "active")
+					return
+				}
+				e.node["power_state"] = "power off"
+				e.state("active", nil)
+			},
+		}
+	case "deleted":
+		e.state("deleting", "available")
+		e.soon = []func(){func() {
+			e.power, e.node["power_state"], e.node["instance_uuid"] = "power off", "power off", nil
+			e.state("available", nil)
+		}}
+	case "adopt":
+		e.state("adopting", "active")
+		e.soon = []func(){func() {
+			if state := e.fail[target]; state != "" {
+				e.event("adopting", "ERROR")
+				e.state(state, "active")
+				return
+			}
+			e.state("active", nil)
+		}}
 	default:
 		e.t.Errorf("unexpected target %q", target)
 	}
@@ -207,6 +321,7 @@ type fakePort struct {
 	journal pve.MetalPortJournal
 	spec    pve.MetalPortSpec
 	stage   *string
+	open    string // what the port opens to
 	broken  *bool
 	off     func(context.Context) error
 }
@@ -240,8 +355,18 @@ func (p fakePort) SetStage(ctx context.Context, stage string) error {
 }
 
 func (p fakePort) Observe(context.Context) (pve.MetalPortObservation, error) {
-	open := *p.stage == pve.PortService
+	open := *p.stage == p.open
 	return pve.MetalPortObservation{Stage: *p.stage, Running: true, Forwarding: open}, nil
+}
+
+// Seen hears the installed system on the project's network, by the address of its config drive.
+func (p fakePort) Seen(context.Context) (bool, bool, error) {
+	e := p.engine
+	if e.power != "power on" || e.deploy == nil || e.media || *p.stage != pve.PortCustomer || e.silent {
+		return false, false, nil
+	}
+	up := strings.Contains(fmt.Sprint(e.deploy["configdrive"]), "ip_address:"+p.spec.IP+" ")
+	return up, up, nil
 }
 
 func (p fakePort) Delete(ctx context.Context) error {
@@ -266,18 +391,19 @@ type bench struct {
 	engine *fakeEngine
 	runner *metal.Maintainer
 	m      metal.Machine
-	stage  string
-	broken bool // Proxmox does not answer
+	stage  string // of the port VM on the service network
+	rental string // of the one on the project's network
+	broken bool   // Proxmox does not answer
 }
 
 // newBench is one enrolled machine with engine settings, its engine and its port VM.
 func newBench(t *testing.T, ctx context.Context, db *pgdoc.DB, store *metal.Store, n int) *bench {
 	t.Helper()
 	enc := textcrypt.New("test-key")
-	b := &bench{t: t, ctx: ctx, db: db, store: store, es: externalservice.NewService(externalservice.NewRepo(db), enc), stage: pve.PortClosed}
+	b := &bench{t: t, ctx: ctx, db: db, store: store, es: externalservice.NewService(externalservice.NewRepo(db), enc), stage: pve.PortClosed, rental: pve.PortClosed}
 	b.m = metalEnroll(t, ctx, store, n)
 	id := b.m.Identity
-	e := &fakeEngine{t: t, ports: map[string]map[string]any{}, history: []map[string]any{}, serial: id.Serial, mac: id.DataMAC, power: "power off", fail: map[string]string{}, step: func() {}}
+	e := &fakeEngine{t: t, db: db, firmware: "1.0", ports: map[string]map[string]any{}, history: []map[string]any{}, serial: id.Serial, mac: id.DataMAC, power: "power off", fail: map[string]string{}, step: func() {}}
 	for i, s := range id.DiskSerials {
 		e.disks = append(e.disks, ironic.Disk{Name: fmt.Sprintf("/dev/sd%c", 'a'+i), Serial: s, Size: 1 << 40})
 	}
@@ -299,7 +425,7 @@ func newBench(t *testing.T, ctx context.Context, db *pgdoc.DB, store *metal.Stor
 		Network:   metal.ServiceNetwork{Bridge: "vmbr8", CIDR: netip.MustParsePrefix("192.0.2.0/24"), Gateway: netip.MustParseAddr("192.0.2.1"), First: netip.MustParseAddr("192.0.2.20"), Last: netip.MustParseAddr("192.0.2.21")},
 		Qualified: func(context.Context, metal.Machine) error { return nil },
 		Port: func(_ context.Context, m metal.Machine, h metal.Maintenance, off func(context.Context) error) (metal.ServicePort, error) {
-			return fakePort{engine: e, journal: store.MaintenanceJournal(h), stage: &b.stage, broken: &b.broken, off: off, spec: pve.MetalPortSpec{LeaseID: m.ID, Generation: h.Generation,
+			return fakePort{engine: e, journal: store.MaintenanceJournal(h), stage: &b.stage, open: pve.PortService, broken: &b.broken, off: off, spec: pve.MetalPortSpec{LeaseID: m.ID, Generation: h.Generation,
 				ServiceID: "pve", Node: m.Identity.ProxmoxNode, ClusterCA: "ca", MAC: m.Identity.DataMAC, WireVLAN: m.Identity.WireVLAN, IP: h.Address}}, nil
 		}}
 	return b

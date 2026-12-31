@@ -2,6 +2,7 @@ package ironic
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -9,15 +10,23 @@ import (
 )
 
 const nodeJSON = `{"uuid":"` + nodeID + `","name":"metal-m1","driver":"redfish","driver_info":{"redfish_system_id":"/redfish/v1/Systems/1","redfish_password":"******"},
-"provision_state":"clean failed","target_provision_state":"manageable","power_state":null,"target_power_state":null,"maintenance":true,"fault":"clean failure",
+"provision_state":"clean failed","target_provision_state":"manageable","power_state":null,"target_power_state":null,"maintenance":true,"fault":"clean failure","reservation":null,
 "instance_uuid":null,"inspection_finished_at":"2026-12-01T00:00:00+00:00","properties":{"skip_block_devices":[]}}`
 
 func TestRecord(t *testing.T) {
 	status, body := 200, nodeJSON
 	c, _, _ := direct(t, func(w http.ResponseWriter, _ *http.Request, _ []byte) { w.WriteHeader(status); io.WriteString(w, body) })
 	n, err := c.Record(t.Context(), nodeID)
-	if err != nil || n.Provision != "clean failed" || n.Pending || n.Switching || !n.Maintenance || n.Fault != "clean failure" || n.Assigned || !n.SkipsDisks || n.Power != "" || n.SystemID != "/redfish/v1/Systems/1" || n.Inspected == "" {
+	if err != nil || n.Provision != "clean failed" || n.Pending || n.Switching || !n.Maintenance || n.Fault != "clean failure" || n.Instance != "" || !n.SkipsDisks || n.Power != "" || n.SystemID != "/redfish/v1/Systems/1" || n.Inspected == "" {
 		t.Fatalf("%+v %v", n, err)
+	}
+	body = strings.Replace(nodeJSON, `"reservation":null`, `"reservation":"conductor"`, 1)
+	if n, err := c.Record(t.Context(), nodeID); err != nil || !n.Switching || !n.Pending {
+		t.Errorf("a node that the engine works on: %+v %v", n, err)
+	}
+	body = strings.Replace(nodeJSON, `"instance_uuid":null`, `"instance_uuid":"`+portID+`"`, 1)
+	if n, err := c.Record(t.Context(), nodeID); err != nil || n.Instance != portID {
+		t.Errorf("assigned: %+v %v", n, err)
 	}
 	for old, now := range map[string]string{`"clean failed"`: `"cleaning"`, `"target_power_state":null`: `"target_power_state":"power off"`} {
 		body = strings.Replace(nodeJSON, old, now, 1)
@@ -26,7 +35,7 @@ func TestRecord(t *testing.T) {
 		}
 	}
 	// Only the engine's own "not found" says that there is no record. A field it leaves out is not an answer.
-	for _, field := range []string{`"maintenance"`, `"instance_uuid"`, `"target_power_state"`, `"properties"`} {
+	for _, field := range []string{`"maintenance"`, `"instance_uuid"`, `"target_power_state"`, `"reservation"`, `"properties"`} {
 		body = strings.Replace(nodeJSON, field, `"other"`, 1)
 		if _, err := c.Record(t.Context(), nodeID); !errors.Is(err, ErrRead) {
 			t.Errorf("without %s: %v", field, err)
@@ -61,6 +70,42 @@ func TestMachineRequests(t *testing.T) {
 	if s := strings.Join(got, "\n"); s != want {
 		t.Fatalf("requests:\n%s", s)
 	}
+	got = nil
+	for _, call := range []func() error{
+		func() error { return c.Provide(ctx, nodeID) }, func() error { return c.Undeploy(ctx, nodeID) }, func() error { return c.Adopt(ctx, nodeID) }, func() error { return c.PowerOn(ctx, nodeID) },
+		func() error { return c.SoftPowerOff(ctx, nodeID) }, func() error { return c.Deploy(ctx, nodeID, map[string]any{"meta_data": map[string]any{}}) },
+	} {
+		if err := call(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want = `PUT /states/provision {"target":"provide"}` + "\n" + `PUT /states/provision {"target":"deleted"}` + "\n" + `PUT /states/provision {"target":"adopt"}` + "\n" +
+		`PUT /states/power {"target":"power on"}` + "\n" + `PUT /states/power {"target":"soft power off","timeout":60}` + "\n" +
+		`PUT /states/provision {"configdrive":{"meta_data":{}},"deploy_steps":[{"args":{},"interface":"deploy","priority":0,"step":"boot_instance"}],"target":"active"}`
+	if s := strings.Join(got, "\n"); s != want {
+		t.Fatalf("requests:\n%s", s)
+	}
+	status = 204
+	if err := c.EjectMedia(ctx, nodeID); err != nil {
+		t.Fatal(err)
+	}
+	got, status = nil, 200
+	for _, call := range []func() error{
+		func() error {
+			return c.Assign(ctx, nodeID, portID, Image{Source: "file:///i", SHA256: "aa", Format: "raw", RootDisk: "d1"})
+		},
+		func() error { return c.Assign(ctx, nodeID, portID, Image{}) }, func() error { return c.Unassign(ctx, nodeID) },
+	} {
+		if err := call(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want = `PATCH  [{"op":"add","path":"/instance_uuid","value":"` + portID + `"},{"op":"add","path":"/instance_info","value":{"image_checksum":"aa","image_disk_format":"raw","image_source":"file:///i","root_device":{"serial":"d1"}}}]` + "\n" +
+		`PATCH  [{"op":"add","path":"/instance_uuid","value":"` + portID + `"},{"op":"add","path":"/instance_info","value":{}}]` + "\n" +
+		`PATCH  [{"op":"remove","path":"/instance_uuid"},{"op":"add","path":"/instance_info","value":{}}]`
+	if s := strings.Join(got, "\n"); s != want {
+		t.Fatalf("requests:\n%s", s)
+	}
 	for s, sentinel := range map[int]error{409: ErrRefused, 400: ErrRefused, 503: ErrUncertain, 200: ErrUncertain} {
 		status = s
 		if err := c.EraseDisks(ctx, nodeID); !errors.Is(err, sentinel) || strings.Contains(err.Error(), bmcLogin) {
@@ -73,5 +118,49 @@ func TestMachineRequests(t *testing.T) {
 	}
 	if s := got[len(got)-1]; !strings.HasPrefix(s, "PATCH ") || !strings.Contains(s, `{"op":"add","path":"/driver_info/redfish_password","value":"`+bmcLogin+`"}`) || !strings.Contains(s, `"path":"/properties"`) {
 		t.Fatal(s)
+	}
+}
+
+func TestMachineReads(t *testing.T) {
+	answers := map[string]string{}
+	c, _, _ := direct(t, func(w http.ResponseWriter, r *http.Request, _ []byte) {
+		key := strings.TrimPrefix(r.URL.Path, "/v1/nodes")
+		if m := r.URL.Query().Get("marker"); m != "" {
+			key += "?" + m
+		}
+		io.WriteString(w, answers[key])
+	})
+	ctx := t.Context()
+	at := "/" + nodeID
+	for body, want := range map[string]string{`[]`: "false", `[{"inserted":false}]`: "false", `[{"inserted":false},{"inserted":true}]`: "true", `[{}]`: "error", `null`: "error", `{}`: "error"} {
+		answers[at+"/vmedia"] = body
+		got, err := c.MediaInserted(ctx, nodeID)
+		if (err != nil) != (want == "error") || err == nil && got != (want == "true") {
+			t.Errorf("media %s: %t %v", body, got, err)
+		}
+	}
+	for body, want := range map[string]string{`{"boot_device":"disk","persistent":true}`: "disk", `{"boot_device":null}`: "", `{}`: "error"} {
+		answers[at+"/management/boot_device"] = body
+		got, err := c.BootDevice(ctx, nodeID)
+		if (err != nil) != (want == "error") || err == nil && got != want {
+			t.Errorf("boot device %s: %q %v", body, got, err)
+		}
+	}
+	answers[at], answers[at+"/firmware"] = `{"boot_mode":"uefi","secure_boot":false}`, `{"firmware":[{"component":"bios","current_version":"1.2"},{"component":"bmc","current_version":null}]}`
+	if got, err := c.Baseline(ctx, nodeID); err != nil || fmt.Sprint(got) != "map[boot mode:uefi firmware bios:1.2 firmware bmc: secure boot:false]" {
+		t.Errorf("baseline %v %v", got, err)
+	}
+	answers[""] = `{"nodes":[{"uuid":"` + nodeID + `","name":null,"provision_state":"active","instance_uuid":"` + portID + `"}],"next":"https://elsewhere.example/v1/nodes"}`
+	answers["?"+nodeID] = `{"nodes":[{"uuid":"` + portID + `","name":"metal-m","provision_state":"enroll","instance_uuid":null}]}`
+	if got, err := c.Assignments(ctx); err != nil || len(got) != 2 || got[nodeID].Instance != portID || got[portID].Name != "metal-m" || got[portID].Instance != "" {
+		t.Errorf("assignments %+v %v", got, err)
+	}
+	answers["?"+nodeID] = answers[""] // a list that turns in a circle, or leaves a field out, is no answer
+	if _, err := c.Assignments(ctx); !errors.Is(err, ErrRead) {
+		t.Error(err)
+	}
+	answers[""] = `{"nodes":[{"uuid":"` + nodeID + `","provision_state":"active"}]}`
+	if _, err := c.Assignments(ctx); !errors.Is(err, ErrRead) {
+		t.Error(err)
 	}
 }

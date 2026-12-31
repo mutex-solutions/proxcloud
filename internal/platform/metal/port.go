@@ -280,7 +280,7 @@ func quarantinePort(ctx context.Context, tx pgx.Tx, l Lease) error {
 			return err
 		}
 	}
-	return recordPort(ctx, tx, l, Quarantined, PortFault, ref, evidence, "system:metal")
+	return recordPort(ctx, tx, l, Quarantined, PortFault, ref, evidence, systemActor)
 }
 
 // portClosed refuses while a port of this lease is not confirmed closed. A lease that never had one passes: its wire is

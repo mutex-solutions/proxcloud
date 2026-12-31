@@ -245,8 +245,9 @@ func (s *Store) retireDedicated(ctx context.Context, tx pgx.Tx, l Lease) error {
 
 // finishRentalReturn is the clean worker's commit step, not an operator
 // transition. The worker must already have verified the exact generation's
-// isolation, full-device erase and restored baseline before calling it.
-func (s *Store) finishRentalReturn(ctx context.Context, expected Lease) error {
+// isolation, full-device erase and restored baseline before calling it. proof
+// names that evidence for the last receipt.
+func (s *Store) finishRentalReturn(ctx context.Context, expected Lease, ref string, proof DeliveryProof, actor string) error {
 	return s.db.WithTx(ctx, func(ctx context.Context) error {
 		if _, err := s.lockProject(ctx, expected.ProjectID); err != nil {
 			return err
@@ -281,21 +282,19 @@ func (s *Store) finishRentalReturn(ctx context.Context, expected Lease) error {
 		}
 		var phase DeliveryPhase
 		var site, node string
-		err = tx.QueryRow(ctx, `SELECT phase,site,node_uuid FROM metal_deliveries WHERE lease_id=$1`, l.ID).Scan(&phase, &site, &node)
-		if err == nil {
-			if phase != Isolated || site != m.Identity.Site || node != m.NodeUUID {
-				return ErrConflict
-			}
-			if _, err := tx.Exec(ctx, `UPDATE metal_deliveries SET phase=$2 WHERE lease_id=$1`, l.ID, DeliveryReturned); err != nil {
-				return err
-			}
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		} // An install cancelled before any delivery checkpoint may have no row.
+		// The authorized return made this row, also for an install that was cancelled before any other checkpoint.
+		if err := tx.QueryRow(ctx, `SELECT phase,site,node_uuid FROM metal_deliveries WHERE lease_id=$1`, l.ID).Scan(&phase, &site, &node); err != nil {
+			return rowError(err)
+		}
+		if phase != Isolated || site != m.Identity.Site || node != m.NodeUUID {
+			return ErrConflict
+		}
 		if err := s.releaseNetwork(ctx, tx, l); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE metal_leases SET assignment_state=$2,revision=revision+1 WHERE id=$1`, l.ID, Returned); err != nil {
+		e := rentalEvidence(l, m, ReturnToStock, ref, &proof)
+		e.Phase, e.Outcome = DeliveryReturned, "verified"
+		if _, err := recordDelivery(ctx, tx, l, Returned, e, actor); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `UPDATE metal_machines SET stock_state=$2,stock_reason='' WHERE id=$1`, m.ID, StockAvailable)

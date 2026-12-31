@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// The calls that enrol, inspect and erase one machine. Each answers once the engine accepted it; what became of it is
+// The calls that enrol, inspect, erase, install and release one machine. Each answers once the engine accepted it; what became of it is
 // read from Record, Inventory and History, never from the answer or from the node's last_error, which the engine empties.
 
 // ErrNoRecord: the engine answered and holds no such record.
@@ -18,15 +18,16 @@ var ErrNoRecord = errors.New("Ironic holds no such record")
 // ManualCleanEnd is the event the engine writes when every step of a clean on request succeeded.
 const ManualCleanEnd = "manual_cleaning_end"
 
-const recordFields = "uuid,name,driver,driver_info,provision_state,target_provision_state,power_state,target_power_state,maintenance,fault,instance_uuid,inspection_finished_at,properties"
+const recordFields = "uuid,name,driver,driver_info,provision_state,target_provision_state,power_state,target_power_state,maintenance,fault,reservation,instance_uuid,inspection_finished_at,properties"
 
 // Record is what the engine says of a node. BMC and SystemID are what it talks to; the login is never read.
 type Record struct {
 	UUID, Name, Driver, BMC, SystemID string
 	Provision, Power, Fault           string
-	Maintenance, Assigned             bool
+	Maintenance                       bool
+	Instance                          string // the assignment that the machine is installed for; "" = none
 	Pending                           bool   // a change of the provision or power state is under way
-	Switching                         bool   // of the power state
+	Switching                         bool   // of the power state, or the engine works on the node: its power state may be old
 	Inspected                         string // when the last inspection succeeded, by the engine's clock; "" = never or running
 	SkipsDisks                        bool   // an erase would leave disks out
 }
@@ -45,6 +46,7 @@ func (c *Client) Record(ctx context.Context, id string) (Record, error) {
 		TargetPower     json.RawMessage `json:"target_power_state"`
 		Maintenance     *bool           `json:"maintenance"`
 		Fault           string          `json:"fault"`
+		Reservation     json.RawMessage `json:"reservation"`
 		Instance        json.RawMessage `json:"instance_uuid"`
 		Inspected       string          `json:"inspection_finished_at"`
 		Properties      map[string]any  `json:"properties"`
@@ -55,17 +57,22 @@ func (c *Client) Record(ctx context.Context, id string) (Record, error) {
 	if err := c.fetch(ctx, "/v1/nodes/"+id+"?fields="+recordFields, 256<<10, &w); err != nil {
 		return Record{}, err
 	}
-	if w.UUID != id || w.Name == "" || w.Provision == "" || w.Maintenance == nil || w.TargetProvision == nil || w.TargetPower == nil || w.Instance == nil || w.Properties == nil {
+	if w.UUID != id || w.Name == "" || w.Provision == "" || w.Maintenance == nil || w.TargetProvision == nil || w.TargetPower == nil || w.Reservation == nil || w.Properties == nil {
+		return Record{}, ErrRead
+	}
+	instance, ok := assignment(w.Instance)
+	if !ok {
 		return Record{}, ErrRead
 	}
 	_, skips := w.Properties["skip_block_devices"]
-	switching := string(w.TargetPower) != "null"
+	// A power request holds the node from the engine's 202 until the BMC was read or switched. The target shows later.
+	switching := string(w.TargetPower) != "null" || string(w.Reservation) != "null"
 	// A failed state keeps the target it did not reach: the engine has stopped there and waits for a request.
 	moving := string(w.TargetProvision) != "null" && !strings.HasSuffix(w.Provision, " failed")
 	return Record{UUID: w.UUID, Name: w.Name, Driver: w.Driver, BMC: w.DriverInfo.Address, SystemID: w.DriverInfo.System,
 		Provision: w.Provision, Power: w.Power, Fault: w.Fault, Maintenance: *w.Maintenance,
 		Pending: moving || switching, Switching: switching,
-		Assigned: string(w.Instance) != "null", Inspected: w.Inspected, SkipsDisks: skips}, nil
+		Instance: instance, Inspected: w.Inspected, SkipsDisks: skips}, nil
 }
 
 func (c *Client) fetch(ctx context.Context, path string, limit int64, out any) error {
@@ -77,6 +84,47 @@ func (c *Client) fetch(ctx context.Context, path string, limit int64, out any) e
 		return ErrRead
 	}
 	return nil
+}
+
+// Assignments lists the name and the assignment of every node of the engine, by UUID.
+func (c *Client) Assignments(ctx context.Context) (map[string]Record, error) {
+	out := map[string]Record{}
+	for marker := ""; ; {
+		var w struct {
+			Nodes []struct {
+				UUID, Name string
+				Provision  string          `json:"provision_state"`
+				Instance   json.RawMessage `json:"instance_uuid"`
+			}
+			Next string
+		}
+		if err := c.fetch(ctx, "/v1/nodes?fields=uuid,name,provision_state,instance_uuid&sort_key=uuid&limit=500"+marker, 4<<20, &w); err != nil {
+			return nil, err
+		}
+		if w.Nodes == nil {
+			return nil, ErrRead
+		}
+		for _, n := range w.Nodes {
+			instance, ok := assignment(n.Instance)
+			if _, twice := out[n.UUID]; twice || !ok || !ValidUUID(n.UUID) || n.Provision == "" {
+				return nil, ErrRead
+			}
+			out[n.UUID] = Record{UUID: n.UUID, Name: n.Name, Provision: n.Provision, Instance: instance}
+			marker = "&marker=" + n.UUID
+		}
+		if w.Next == "" || len(w.Nodes) == 0 {
+			return out, nil
+		}
+	}
+}
+
+// assignment reads an instance_uuid. null means none; a value that is left out or malformed is no answer.
+func assignment(raw json.RawMessage) (id string, ok bool) {
+	if string(raw) == "null" {
+		return "", true
+	}
+	err := json.Unmarshal(raw, &id)
+	return id, err == nil && ValidUUID(id)
 }
 
 // PatchNode brings the record of an enrolled machine to n: the login, the address of the agent, the root disk.
@@ -121,12 +169,21 @@ func (c *Client) put(ctx context.Context, id, path string, in any) error {
 	return err
 }
 
-// Manage, Inspect and Abort ask for a change of the provision state.
+// Each of these asks for a change of the provision state. Provide makes a node ready for Deploy; the package keeps the
+// clean that it would run switched off. Undeploy ends an installation. Adopt takes over one that the engine did not make
+// and does not touch the machine's power.
 func (c *Client) Manage(ctx context.Context, id string) error { return c.provision(ctx, id, "manage") }
 func (c *Client) Inspect(ctx context.Context, id string) error {
 	return c.provision(ctx, id, "inspect")
 }
 func (c *Client) Abort(ctx context.Context, id string) error { return c.provision(ctx, id, "abort") }
+func (c *Client) Provide(ctx context.Context, id string) error {
+	return c.provision(ctx, id, "provide")
+}
+func (c *Client) Undeploy(ctx context.Context, id string) error {
+	return c.provision(ctx, id, "deleted")
+}
+func (c *Client) Adopt(ctx context.Context, id string) error { return c.provision(ctx, id, "adopt") }
 
 func (c *Client) provision(ctx context.Context, id, target string) error {
 	return c.put(ctx, id, "/states/provision", map[string]any{"target": target})
@@ -139,8 +196,140 @@ func (c *Client) EraseDisks(ctx context.Context, id string) error {
 		"clean_steps": []any{map[string]any{"interface": "deploy", "step": "erase_devices"}}})
 }
 
+// PowerOff makes the engine read the BMC again, also when its record already says off. SoftPowerOff asks the system on
+// the machine to shut down and gives up after a minute.
 func (c *Client) PowerOff(ctx context.Context, id string) error {
 	return c.put(ctx, id, "/states/power", map[string]any{"target": "power off"})
+}
+func (c *Client) PowerOn(ctx context.Context, id string) error {
+	return c.put(ctx, id, "/states/power", map[string]any{"target": "power on"})
+}
+func (c *Client) SoftPowerOff(ctx context.Context, id string) error {
+	return c.put(ctx, id, "/states/power", map[string]any{"target": "soft power off", "timeout": 60})
+}
+
+// Image is what an installation writes to the root disk.
+type Image struct{ Source, SHA256, Format, RootDisk string }
+
+// Assign ties the node to one assignment. The zero Image is for an installation that is already there.
+func (c *Client) Assign(ctx context.Context, id, instance string, i Image) error {
+	if !ValidUUID(id) || !ValidUUID(instance) {
+		return ErrRefused
+	}
+	info := map[string]any{}
+	if i != (Image{}) {
+		info = map[string]any{"image_source": i.Source, "image_checksum": i.SHA256, "image_disk_format": i.Format, "root_device": map[string]any{"serial": i.RootDisk}}
+	}
+	return c.assign(ctx, id, []any{map[string]any{"op": "add", "path": "/instance_uuid", "value": instance}, map[string]any{"op": "add", "path": "/instance_info", "value": info}})
+}
+
+// Unassign is for a node that was assigned and never deployed. Undeploy does the same for any other.
+func (c *Client) Unassign(ctx context.Context, id string) error {
+	if !ValidUUID(id) {
+		return ErrRefused
+	}
+	return c.assign(ctx, id, []any{map[string]any{"op": "remove", "path": "/instance_uuid"}, map[string]any{"op": "add", "path": "/instance_info", "value": map[string]any{}}})
+}
+
+func (c *Client) assign(ctx context.Context, id string, patch []any) error {
+	_, err := c.write(ctx, http.MethodPatch, "/v1/nodes/"+id, patch, http.StatusOK)
+	return err
+}
+
+// Deploy writes the assigned image and the config drive. Priority 0 drops the engine's last step, the first boot: with
+// deploy_forces_oob_reboot the machine is then off, and recorded off, when the node gets active.
+func (c *Client) Deploy(ctx context.Context, id string, configDrive any) error {
+	return c.put(ctx, id, "/states/provision", map[string]any{"target": "active", "configdrive": configDrive,
+		"deploy_steps": []any{map[string]any{"interface": "deploy", "step": "boot_instance", "priority": 0, "args": map[string]any{}}}})
+}
+
+// MediaInserted asks the BMC whether any virtual medium is in a drive.
+func (c *Client) MediaInserted(ctx context.Context, id string) (bool, error) {
+	if !ValidUUID(id) {
+		return false, ErrRead
+	}
+	var drives []struct {
+		Inserted *bool `json:"inserted"`
+	}
+	if err := c.fetch(ctx, "/v1/nodes/"+id+"/vmedia", 256<<10, &drives); err != nil {
+		return false, err
+	}
+	if drives == nil {
+		return false, ErrRead
+	}
+	inserted := false
+	for _, d := range drives {
+		if d.Inserted == nil {
+			return false, ErrRead
+		}
+		inserted = inserted || *d.Inserted
+	}
+	return inserted, nil
+}
+
+// EjectMedia empties every virtual drive.
+func (c *Client) EjectMedia(ctx context.Context, id string) error {
+	if !ValidUUID(id) {
+		return ErrRefused
+	}
+	_, err := c.write(ctx, http.MethodDelete, "/v1/nodes/"+id+"/vmedia", nil, http.StatusNoContent)
+	return err
+}
+
+// BootDevice asks the BMC what the machine starts from next, "" when the BMC names nothing.
+func (c *Client) BootDevice(ctx context.Context, id string) (string, error) {
+	if !ValidUUID(id) {
+		return "", ErrRead
+	}
+	var w struct {
+		Device json.RawMessage `json:"boot_device"`
+	}
+	if err := c.fetch(ctx, "/v1/nodes/"+id+"/management/boot_device", 8<<10, &w); err != nil {
+		return "", err
+	}
+	var device string
+	if w.Device == nil || json.Unmarshal(w.Device, &device) != nil {
+		return "", ErrRead
+	}
+	return device, nil
+}
+
+// Baseline is the boot mode, the secure boot state and the firmware versions that the engine read from the machine. What
+// a BMC does not show is not in it.
+func (c *Client) Baseline(ctx context.Context, id string) (map[string]string, error) {
+	if !ValidUUID(id) {
+		return nil, ErrRead
+	}
+	var node struct {
+		BootMode   string `json:"boot_mode"`
+		SecureBoot *bool  `json:"secure_boot"`
+	}
+	if err := c.fetch(ctx, "/v1/nodes/"+id+"?fields=boot_mode,secure_boot", 8<<10, &node); err != nil {
+		return nil, err
+	}
+	var fw struct {
+		Firmware []struct {
+			Component string `json:"component"`
+			Version   string `json:"current_version"`
+		} `json:"firmware"`
+	}
+	if err := c.fetch(ctx, "/v1/nodes/"+id+"/firmware", 256<<10, &fw); err != nil {
+		return nil, err
+	}
+	if fw.Firmware == nil {
+		return nil, ErrRead
+	}
+	out := map[string]string{}
+	if node.BootMode != "" {
+		out["boot mode"] = node.BootMode
+	}
+	if node.SecureBoot != nil {
+		out["secure boot"] = fmt.Sprint(*node.SecureBoot)
+	}
+	for _, f := range fw.Firmware {
+		out["firmware "+f.Component] = f.Version
+	}
+	return out, nil
 }
 
 // EndMaintenance lifts the hold that the engine itself sets on a node whose clean failed.

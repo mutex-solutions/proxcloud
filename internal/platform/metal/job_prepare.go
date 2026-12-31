@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -34,17 +35,45 @@ const (
 )
 
 var machineSteps = map[string]machineStep{
-	stepEnroll:     {(*machineRun).enroll, stepManage, 45 * time.Minute}, // earlier work of the engine may have to end first
-	stepManage:     {(*machineRun).manage, stepConnect, 15 * time.Minute},
-	stepConnect:    {(*machineRun).connect, stepInspect, 30 * time.Minute},
-	stepInspect:    {(*machineRun).inspect, stepErase, 90 * time.Minute},
-	stepErase:      {(*machineRun).erase, stepVerify, 7 * 24 * time.Hour}, // big disks without secure erase take days
-	stepVerify:     {(*machineRun).verify, stepOff, 90 * time.Minute},
-	stepOff:        {(*machineRun).powerOff, stepDisconnect, 15 * time.Minute},
-	stepDisconnect: {(*machineRun).disconnect, stepPublish, 30 * time.Minute},
-	stepPublish:    {(*machineRun).publish, stepAvailable, 15 * time.Minute},
-	stepFailOff:    {(*machineRun).failOff, stepFailPort, 0},
-	stepFailPort:   {(*machineRun).failPort, stepQuarantined, 0},
+	stepEnroll:     {run: (*machineRun).enroll, next: stepManage, limit: 45 * time.Minute}, // earlier work of the engine may have to end first
+	stepManage:     {run: (*machineRun).manage, next: stepConnect, limit: 15 * time.Minute},
+	stepConnect:    {run: (*machineRun).connect, next: stepInspect, limit: 30 * time.Minute},
+	stepInspect:    {run: (*machineRun).inspect, next: stepErase, limit: 90 * time.Minute},
+	stepErase:      {run: (*machineRun).erase, next: stepVerify, limit: 7 * 24 * time.Hour}, // big disks without secure erase take days
+	stepVerify:     {run: (*machineRun).verify, next: stepOff, limit: 90 * time.Minute},
+	stepOff:        {run: (*machineRun).powerOff, next: stepDisconnect, limit: 15 * time.Minute, opt: always},
+	stepDisconnect: {run: (*machineRun).disconnect, next: stepPublish, limit: 30 * time.Minute, opt: always},
+	stepPublish:    {run: (*machineRun).publish, next: stepAvailable, limit: 15 * time.Minute, commit: (*machineRun).toStock},
+	stepFailOff:    {run: (*machineRun).failOff, next: stepFailPort, opt: always, commit: (*machineRun).quarantine},
+	stepFailPort:   {run: (*machineRun).failPort, next: stepQuarantined, opt: always},
+
+	stepInstallEnroll:  {run: (*machineRun).enroll, next: stepInstallManage, limit: 45 * time.Minute},
+	stepInstallManage:  {run: (*machineRun).manage, next: stepInstallConnect, limit: 15 * time.Minute},
+	stepInstallConnect: {run: (*machineRun).connect, next: stepInstallInspect, limit: 30 * time.Minute},
+	stepInstallInspect: {run: (*machineRun).inspect, next: stepInstallProvide, limit: 90 * time.Minute},
+	stepInstallProvide: {run: (*machineRun).provide, next: stepInstallDeploy, limit: 15 * time.Minute},
+	stepInstallDeploy:  {run: (*machineRun).deploy, next: stepInstallOff, limit: 2 * time.Hour},
+	stepInstallOff:     {run: (*machineRun).installOff, next: stepInstallEject, limit: 15 * time.Minute, opt: always},
+	stepInstallEject:   {run: (*machineRun).ejectInstall, next: stepInstallDisconnect, limit: 15 * time.Minute, opt: always},
+	// The checkpoints of a delivery refuse a project that is not enabled: the machine waits, off and without a wire. Once it
+	// is on, only its delivery waits.
+	stepInstallDisconnect: {run: (*machineRun).disconnect, next: stepInstallAttach, limit: 30 * time.Minute, opt: enabled, commit: (*machineRun).handOver},
+	stepInstallAttach:     {run: (*machineRun).attach, next: stepInstallStart, limit: 30 * time.Minute, opt: enabled},
+	stepInstallStart:      {run: (*machineRun).start, next: stepInstallBoot, limit: 15 * time.Minute, opt: enabled},
+	stepInstallBoot:       {run: (*machineRun).firstBoot, next: stepDelivered, limit: 10 * time.Minute, opt: always | enabled, commit: (*machineRun).deliver},
+
+	// A return goes on with the steps of a preparation, from its first one.
+	stepReturnClose:    {run: (*machineRun).close, next: stepReturnShutDown, limit: 15 * time.Minute, opt: always},
+	stepReturnShutDown: {run: (*machineRun).shutDown, next: stepReturnOff, limit: 5 * time.Minute, opt: always},
+	stepReturnOff:      {run: (*machineRun).returnOff, next: stepReturnIsolate, limit: 15 * time.Minute, opt: always},
+	stepReturnIsolate:  {run: (*machineRun).isolate, next: stepReturnEject, limit: 30 * time.Minute, opt: always, commit: (*machineRun).isolated},
+	stepReturnEject:    {run: (*machineRun).returnEject, next: stepReturnUndeploy, limit: 15 * time.Minute, opt: always},
+	stepReturnUndeploy: {run: (*machineRun).undeploy, next: stepEnroll, limit: time.Hour},
+
+	stepAdoptRecord: {run: (*machineRun).adoptRecord, next: stepAdoptManage, limit: 15 * time.Minute, opt: always},
+	stepAdoptManage: {run: (*machineRun).adoptManage, next: stepAdoptTake, limit: 15 * time.Minute, opt: always},
+	stepAdoptTake:   {run: (*machineRun).adoptTake, next: stepAdopted, limit: 15 * time.Minute, opt: always},
+	stepAdoptFail:   {run: func(*machineRun, context.Context) error { return nil }, next: stepAdoptFailed, opt: always},
 }
 
 const (
@@ -79,24 +108,12 @@ func (r *machineRun) enroll(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	n, err := r.Engine.Record(ctx, want.UUID)
-	made := false
-	if errors.Is(err, ironic.ErrNoRecord) {
-		made = true
-		err = r.Engine.CreateNode(ctx, want)
-		if err != nil && !errors.Is(err, ironic.ErrExists) {
-			return err
-		}
-		n, err = r.Engine.Record(ctx, want.UUID)
-		if errors.Is(err, ironic.ErrNoRecord) {
-			return refuse("the engine has another record named metal-%s. Find out whose it is and remove it there", r.mc.ID)
-		}
-	}
+	n, made, err := r.ensureRecord(ctx, want)
 	if err != nil {
 		return err
 	}
-	if n.Name != "metal-"+r.mc.ID || n.Driver != "redfish" || n.Assigned {
-		return refusal("the engine's record of this machine has another name or driver, or belongs to an installation")
+	if n.Instance != "" {
+		return refusal("the engine's record of this machine belongs to an installation")
 	}
 	switch n.Provision {
 	case "enroll", "manageable", "available", "clean failed", "inspect failed":
@@ -118,10 +135,34 @@ func (r *machineRun) enroll(ctx context.Context) error {
 			return err
 		}
 	}
-	id := uuid.NewSHA1(uuid.MustParse(n.UUID), []byte("data port")).String()
+	return r.ensurePort(ctx, want)
+}
+
+// ensureRecord finds the engine's record of this machine by the saved UUID, or makes it.
+func (r *machineRun) ensureRecord(ctx context.Context, want ironic.NodeSpec) (n ironic.Record, made bool, err error) {
+	n, err = r.Engine.Record(ctx, want.UUID)
+	if errors.Is(err, ironic.ErrNoRecord) {
+		made = true
+		if err = r.Engine.CreateNode(ctx, want); err != nil && !errors.Is(err, ironic.ErrExists) {
+			return n, made, err
+		}
+		n, err = r.Engine.Record(ctx, want.UUID)
+		if errors.Is(err, ironic.ErrNoRecord) {
+			return n, made, refuse("the engine has another record named metal-%s. Find out whose it is and remove it there", r.mc.ID)
+		}
+	}
+	if err == nil && (n.Name != "metal-"+r.mc.ID || n.Driver != "redfish") {
+		err = refusal("the engine's record of this machine has another name or driver")
+	}
+	return n, made, err
+}
+
+// ensurePort is the engine's record of the machine's data card.
+func (r *machineRun) ensurePort(ctx context.Context, want ironic.NodeSpec) error {
+	id := uuid.NewSHA1(uuid.MustParse(want.UUID), []byte("data port")).String()
 	node, mac, err := r.Engine.PortNode(ctx, id)
 	if errors.Is(err, ironic.ErrNoRecord) {
-		if err = r.Engine.CreatePort(ctx, id, n.UUID, want.MAC); err != nil && !errors.Is(err, ironic.ErrExists) {
+		if err = r.Engine.CreatePort(ctx, id, want.UUID, want.MAC); err != nil && !errors.Is(err, ironic.ErrExists) {
 			return err
 		}
 		node, mac, err = r.Engine.PortNode(ctx, id)
@@ -132,13 +173,21 @@ func (r *machineRun) enroll(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if node != n.UUID || mac != want.MAC {
+	if node != want.UUID || mac != want.MAC {
 		return refusal("the engine's port record of this machine was changed")
 	}
 	return nil
 }
 
-// record reads the engine's node and refuses one that no longer points to this machine.
+// instance is the only assignment that the engine's record may name.
+func (r *machineRun) instance() string {
+	if r.m.LeaseID == "" {
+		return ""
+	}
+	return DeliveryInstance(r.l.ID, r.l.Generation)
+}
+
+// record reads the engine's node and refuses one that no longer points to this machine, or serves another rental.
 func (r *machineRun) record(ctx context.Context) (ironic.Record, error) {
 	n, err := r.Engine.Record(ctx, r.mc.NodeUUID)
 	if errors.Is(err, ironic.ErrNoRecord) {
@@ -147,7 +196,7 @@ func (r *machineRun) record(ctx context.Context) (ironic.Record, error) {
 	if err != nil {
 		return n, err
 	}
-	if n.Name != "metal-"+r.mc.ID || n.SystemID != r.systemPath() || n.Assigned {
+	if n.Name != "metal-"+r.mc.ID || n.SystemID != r.systemPath() || n.Instance != "" && n.Instance != r.instance() {
 		return n, refusal("the engine's record of this machine was changed")
 	}
 	return n, nil
@@ -269,8 +318,11 @@ func (r *machineRun) inspect(ctx context.Context) error {
 
 // verify finds every erased disk again. A disk that dropped out while it was erased ends here, not in stock.
 func (r *machineRun) verify(ctx context.Context) error {
-	inv, _, err := r.look(ctx)
+	inv, n, err := r.look(ctx)
 	if err != nil {
+		return err
+	}
+	if err := r.baseline(ctx, n.UUID); err != nil {
 		return err
 	}
 	now := time.Now().UTC()
@@ -282,6 +334,35 @@ func (r *machineRun) verify(ctx context.Context) error {
 		proof.ConfirmedAt = &now
 		r.m.Disks[d.Serial] = proof
 	}
+	return nil
+}
+
+// baseline compares boot mode, secure boot and firmware versions with those from before the rental: a tenant has had the
+// machine. An operator who releases it from quarantine accepts what it has now.
+func (r *machineRun) baseline(ctx context.Context, node string) error {
+	now, err := r.Engine.Baseline(ctx, node)
+	if err != nil {
+		return err
+	}
+	var before map[string]string
+	if err := r.Store.db.Pool.QueryRow(ctx, `SELECT baseline FROM metal_machines WHERE id=$1`, r.mc.ID).Scan(&before); err != nil {
+		return err
+	}
+	if r.m.LeaseID != "" && r.m.EvidenceRef == "" && before != nil && !maps.Equal(before, now) {
+		var wrong []string
+		for _, k := range slices.Sorted(maps.Keys(before)) {
+			if now[k] != before[k] {
+				wrong = append(wrong, fmt.Sprintf("%.64s was %.64q and is %.64q", k, before[k], now[k]))
+			}
+		}
+		for _, k := range slices.Sorted(maps.Keys(now)) {
+			if _, ok := before[k]; !ok {
+				wrong = append(wrong, fmt.Sprintf("%.64s is new", k))
+			}
+		}
+		return refuse("the machine changed during the rental: %s", strings.Join(wrong[:min(len(wrong), 8)], "; "))
+	}
+	r.m.work.Baseline = now
 	return nil
 }
 
@@ -471,6 +552,7 @@ func (r *machineRun) powerOff(ctx context.Context) error {
 		return err
 	}
 	if n.Power == isOff && !n.Switching {
+		r.m.work.OffRef = r.ref("bmc_off")
 		return nil
 	}
 	if err := r.Engine.PowerOff(ctx, n.UUID); err != nil {
@@ -487,7 +569,28 @@ func (r *machineRun) disconnect(ctx context.Context) error {
 	if err := p.SetStage(ctx, pve.PortClosed); err != nil {
 		return err
 	}
-	return p.Delete(ctx)
+	if err := p.Delete(ctx); err != nil {
+		return err
+	}
+	r.m.work.WireRef = r.ref("service_port_deleted")
+	return nil
+}
+
+// toStock offers the machine again and, for a rental, frees its address and ends its lease in the same transaction.
+func (r *machineRun) toStock(ctx context.Context) error {
+	s, w := r.Store, r.m.work
+	if r.m.LeaseID != "" {
+		proof := DeliveryProof{PowerOffRef: w.OffRef, IsolationRef: w.WireRef, WirePolicyRef: w.WireRef, BaselineRef: r.ref("baseline"), SanitizationRefs: map[string]string{}}
+		for serial, d := range r.m.Disks {
+			proof.SanitizationRefs[serial] = d.EraseRef
+		}
+		if err := s.finishRentalReturn(ctx, r.l, r.ref("returned"), proof, systemActor); err != nil {
+			return err
+		}
+	} else if err := s.maintenanceExec(ctx, `UPDATE metal_machines SET stock_state='available',stock_reason='' WHERE id=$1 AND stock_state='preparing' AND node_uuid <> ''`, r.m.MachineID); err != nil {
+		return err
+	}
+	return s.maintenanceExec(ctx, `UPDATE metal_machines SET baseline=$2 WHERE id=$1`, r.m.MachineID, w.Baseline)
 }
 
 func (r *machineRun) publish(ctx context.Context) error {
@@ -520,11 +623,7 @@ func (r *machineRun) failOff(ctx context.Context) error {
 		r.m.Reason += ". The machine was not confirmed off: switch it off by hand"
 		return nil
 	}
-	if r.m.work.Sent == nil {
-		if err := r.ask(ctx, ""); err != nil {
-			return err
-		}
-	} else {
+	if r.m.work.Sent != nil {
 		n, err := r.Engine.Record(ctx, r.mc.NodeUUID)
 		if err != nil {
 			return err
@@ -540,13 +639,13 @@ func (r *machineRun) failOff(ctx context.Context) error {
 	if err := r.Engine.PowerOff(ctx, r.mc.NodeUUID); err != nil {
 		return err
 	}
+	if r.m.work.Sent == nil { // once the engine took it: only then does its record count
+		if err := r.ask(ctx, ""); err != nil {
+			return err
+		}
+	}
 	return waiting("the machine to switch off")
 }
 
-// failPort takes the wire away and goes on until that is proved. The machine and its agent address stay held.
-func (r *machineRun) failPort(ctx context.Context) error {
-	if !r.m.work.Port {
-		return nil
-	}
-	return r.disconnect(ctx)
-}
+// failPort takes the wire away and goes on until that is proved. The machine and its addresses stay held.
+func (r *machineRun) failPort(ctx context.Context) error { return r.isolate(ctx) }

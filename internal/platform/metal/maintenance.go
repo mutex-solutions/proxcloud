@@ -17,8 +17,10 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
-// A maintenance is the time in which the portal itself holds a machine: no project has it. The generation fences its
-// port VM, its agent address and its job. The row stays held until the machine is stock or an operator releases it.
+// A maintenance is the time in which the portal itself works on a machine. The generation fences its port VM on the
+// service network, its agent address and its job. Without a lease no project has the machine. With one, the job installs
+// it, takes it back, or gives a lost engine its record again. The row stays held until the work is done or an operator
+// releases the machine.
 const maintenanceSchema = `
 CREATE TABLE IF NOT EXISTS metal_maintenance (
   generation bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -28,6 +30,8 @@ CREATE TABLE IF NOT EXISTS metal_maintenance (
   progress jsonb NOT NULL, work jsonb NOT NULL, port_identity jsonb, ended_at timestamptz,
   CHECK (ended_at IS NULL OR port_identity IS NULL)
 );
+ALTER TABLE metal_maintenance ADD COLUMN IF NOT EXISTS lease_id text REFERENCES metal_leases(id);
+ALTER TABLE metal_machines ADD COLUMN IF NOT EXISTS baseline jsonb;
 CREATE UNIQUE INDEX IF NOT EXISTS metal_maintenance_machine ON metal_maintenance (machine_id) WHERE ended_at IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS metal_maintenance_address ON metal_maintenance (site,address) WHERE ended_at IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS metal_maintenance_port_vm ON metal_maintenance (service_id,(port_identity->>'VMID')) WHERE port_identity IS NOT NULL;`
@@ -69,10 +73,17 @@ type maintenanceWork struct {
 	Identified  bool       `json:"identified,omitempty"` // an inspection found the enrolled machine behind this BMC
 	Inspected   string     `json:"inspected,omitempty"`  // that inspection, by the engine's clock
 	InspectedAt time.Time  `json:"inspectedAt,omitzero"` // and by ours
+	OffRef      string     `json:"offRef,omitempty"`     // the BMC said off, after a request of ours
+	WireRef     string     `json:"wireRef,omitempty"`    // the last wire that was closed or opened, and read back
+	Machine     bool       `json:"machine,omitempty"`    // the installed system used its address on the wire
+	Gateway     bool       `json:"gateway,omitempty"`    // and its gateway answered it
+	// Baseline is the machine's boot mode, secure boot state and firmware versions, as read after the erase.
+	Baseline map[string]string `json:"baseline,omitempty"`
 }
 
 type Maintenance struct {
 	MachineID   string     `json:"machine_id"`
+	LeaseID     string     `json:"lease_id,omitempty"` // of the rental that is installed or taken back
 	Generation  int64      `json:"generation"`
 	Address     string     `json:"agent_address"`
 	StartedAt   time.Time  `json:"started_at"`
@@ -84,10 +95,10 @@ type Maintenance struct {
 	port bool
 }
 
-const maintenances = `SELECT machine_id,generation,address,started_at,started_by,evidence_ref,ended_at,progress,work,port_identity IS NOT NULL FROM metal_maintenance`
+const maintenances = `SELECT machine_id,coalesce(lease_id,''),generation,address,started_at,started_by,evidence_ref,ended_at,progress,work,port_identity IS NOT NULL FROM metal_maintenance`
 
 func scanMaintenance(row row) (m Maintenance, err error) {
-	err = row.Scan(&m.MachineID, &m.Generation, &m.Address, &m.StartedAt, &m.StartedBy, &m.EvidenceRef, &m.EndedAt, &m.Progress, &m.work, &m.port)
+	err = row.Scan(&m.MachineID, &m.LeaseID, &m.Generation, &m.Address, &m.StartedAt, &m.StartedBy, &m.EvidenceRef, &m.EndedAt, &m.Progress, &m.work, &m.port)
 	return m, rowError(err)
 }
 
@@ -110,9 +121,6 @@ func (s *Store) beginMaintenance(ctx context.Context, jobs *durablejobs.Store, w
 		return m, false, ErrInvalid
 	}
 	err = s.db.WithTx(ctx, func(ctx context.Context) error {
-		if err := s.db.LockXact(ctx, "metal-agent-address:"+w.Site); err != nil {
-			return err
-		}
 		tx, err := s.db.Tx(ctx)
 		if err != nil {
 			return err
@@ -133,33 +141,16 @@ func (s *Store) beginMaintenance(ctx context.Context, jobs *durablejobs.Store, w
 			if mc.StockState != StockEnrolled || mc.Class == "" {
 				return fmt.Errorf("%w: only an enrolled machine with engine settings can be prepared, this one is %s", ErrConflict, mc.StockState)
 			}
-		} else if err := releasable(ctx, tx, mc, held); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `UPDATE metal_maintenance SET ended_at=clock_timestamp() WHERE machine_id=$1 AND ended_at IS NULL`, id); err != nil {
-			return err
-		}
-		address, err := freeAgentAddress(ctx, tx, w.Site, net)
-		if err != nil {
-			return err
-		}
-		now := time.Now().UTC()
-		m, err = scanMaintenance(tx.QueryRow(ctx, `WITH m AS (INSERT INTO metal_maintenance
-(machine_id,site,service_id,address,started_at,started_by,evidence_ref,progress,work) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'{}') RETURNING *)
-SELECT machine_id,generation,address,started_at,started_by,evidence_ref,ended_at,progress,work,false FROM m`,
-			id, w.Site, w.ServiceID, address, now, actor, evidence, Progress{Step: stepEnroll, Since: now}))
-		if err != nil {
-			return err
+		} else if mc.StockState != StockAvailable { // stock may go through every step again: the engine may have lost its record
+			if err := releasable(ctx, tx, mc, held); err != nil {
+				return err
+			}
 		}
 		// The engine's record gets this UUID. It is saved before the first request, so a repeat never makes a second record.
 		if _, err := tx.Exec(ctx, `UPDATE metal_machines SET stock_state=$2,stock_reason='',node_uuid=$3 WHERE id=$1`, id, StockPreparing, cmp.Or(mc.NodeUUID, uuid.NewString())); err != nil {
 			return err
 		}
-		payload, err := json.Marshal(machinePayload{id, m.Generation})
-		if err != nil {
-			return err
-		}
-		_, err = jobs.EnqueueTx(ctx, durablejobs.MetalMachine, machineJobKey(m), payload, 20)
+		m, err = s.hold(ctx, tx, jobs, w, net, Maintenance{MachineID: id, EvidenceRef: evidence, StartedBy: actor, Progress: Progress{Step: stepEnroll}})
 		created = err == nil
 		return err
 	})
@@ -167,6 +158,36 @@ SELECT machine_id,generation,address,started_at,started_by,evidence_ref,ended_at
 		return Maintenance{}, false, writeError(err)
 	}
 	return m, created, nil
+}
+
+// hold ends what is left of an older maintenance, takes an agent address and queues the job. The caller has locked the
+// machine and, for a rental, its project and lease before it.
+func (s *Store) hold(ctx context.Context, tx pgx.Tx, jobs *durablejobs.Store, w Wiring, net ServiceNetwork, m Maintenance) (Maintenance, error) {
+	if _, err := tx.Exec(ctx, `UPDATE metal_maintenance SET ended_at=clock_timestamp() WHERE machine_id=$1 AND ended_at IS NULL`, m.MachineID); err != nil {
+		return m, err
+	}
+	if err := s.db.LockXact(ctx, "metal-agent-address:"+w.Site); err != nil {
+		return m, err
+	}
+	address, err := freeAgentAddress(ctx, tx, w.Site, net)
+	if err != nil {
+		return m, err
+	}
+	// A leased machine was stock: an inspection has matched it behind this BMC, whose settings were fixed since then.
+	m.work.Identified = m.LeaseID != ""
+	m.Since = time.Now().UTC()
+	m, err = scanMaintenance(tx.QueryRow(ctx, `WITH m AS (INSERT INTO metal_maintenance
+(machine_id,lease_id,site,service_id,address,started_at,started_by,evidence_ref,progress,work) VALUES ($1,nullif($2,''),$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *)
+SELECT machine_id,coalesce(lease_id,''),generation,address,started_at,started_by,evidence_ref,ended_at,progress,work,false FROM m`,
+		m.MachineID, m.LeaseID, w.Site, w.ServiceID, address, m.Since, m.StartedBy, m.EvidenceRef, m.Progress, m.work))
+	if err != nil {
+		return m, err
+	}
+	payload, err := json.Marshal(machinePayload{m.MachineID, m.Generation})
+	if err == nil {
+		_, err = jobs.EnqueueTx(ctx, durablejobs.MetalMachine, machineJobKey(m), payload, 20)
+	}
+	return m, err
 }
 
 func releasable(ctx context.Context, tx pgx.Tx, mc Machine, held Maintenance) error {
@@ -212,21 +233,15 @@ func (s *Store) saveMaintenance(ctx context.Context, m Maintenance) error {
 	return s.maintenanceExec(ctx, `UPDATE metal_maintenance SET progress=$2,work=$3 WHERE generation=$1 AND ended_at IS NULL`, m.Generation, m.Progress, m.work)
 }
 
-// quarantineMaintenance takes the machine out of preparation. Only an operator's release brings it back.
+// quarantineMaintenance takes the machine out of preparation or of its rental's way. Only an operator's release brings it
+// back. The lease stays held.
 func (s *Store) quarantineMaintenance(ctx context.Context, m Maintenance) error {
-	return s.maintenanceExec(ctx, `UPDATE metal_machines SET stock_state='quarantined',stock_reason=$2 WHERE id=$1 AND stock_state IN ('preparing','quarantined')`, m.MachineID, m.Reason)
+	return s.maintenanceExec(ctx, `UPDATE metal_machines SET stock_state='quarantined',stock_reason=$2 WHERE id=$1 AND stock_state IN ('preparing','leased','cleaning','quarantined')`, m.MachineID, m.Reason)
 }
 
-// publishStock ends the maintenance and offers the machine in one transaction.
-func (s *Store) publishStock(ctx context.Context, m Maintenance) error {
-	m.Step, m.Since, m.Waiting = stepAvailable, time.Now().UTC(), ""
-	if err := s.saveMaintenance(ctx, m); err != nil {
-		return err
-	}
-	if err := s.maintenanceExec(ctx, `UPDATE metal_maintenance SET ended_at=clock_timestamp() WHERE generation=$1 AND ended_at IS NULL AND port_identity IS NULL`, m.Generation); err != nil {
-		return err
-	}
-	return s.maintenanceExec(ctx, `UPDATE metal_machines SET stock_state='available',stock_reason='' WHERE id=$1 AND stock_state='preparing' AND node_uuid <> ''`, m.MachineID)
+// endMaintenance gives the agent address back. The port VM on the service network must be gone.
+func (s *Store) endMaintenance(ctx context.Context, m Maintenance) error {
+	return s.maintenanceExec(ctx, `UPDATE metal_maintenance SET ended_at=clock_timestamp() WHERE generation=$1 AND ended_at IS NULL AND port_identity IS NULL`, m.Generation)
 }
 
 func (s *Store) maintenanceExec(ctx context.Context, sql string, args ...any) error {
@@ -241,17 +256,21 @@ func (s *Store) maintenanceExec(ctx context.Context, sql string, args ...any) er
 	return err
 }
 
-// CheckMaintenance says that the machine is still in this maintenance and in nobody's hands. Ask before its port opens.
+// CheckMaintenance says that the machine is still in this maintenance, and in nobody's hands or in those of the rental
+// that is installed or taken back. Ask before its port opens to the service network.
 func (s *Store) CheckMaintenance(ctx context.Context, m Maintenance) error {
 	var ok bool
 	err := s.db.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM metal_maintenance h JOIN metal_machines m ON m.id=h.machine_id
-WHERE h.machine_id=$1 AND h.generation=$2 AND h.ended_at IS NULL AND m.stock_state='preparing'
-AND NOT EXISTS (SELECT 1 FROM metal_leases WHERE machine_id=$1 AND `+activeLease+`))`, m.MachineID, m.Generation).Scan(&ok)
+WHERE h.machine_id=$1 AND h.generation=$2 AND h.ended_at IS NULL AND `+maintained+`
+AND h.lease_id IS NOT DISTINCT FROM (SELECT id FROM metal_leases WHERE machine_id=$1 AND `+activeLease+`))`, m.MachineID, m.Generation).Scan(&ok)
 	if err == nil && !ok {
 		return fmt.Errorf("%w: the machine is no longer in this maintenance", ErrConflict)
 	}
 	return err
 }
+
+// maintained is the stock state of a machine (m) that the maintenance (h) may connect to the service network.
+const maintained = `(h.lease_id IS NULL AND m.stock_state='preparing' OR h.lease_id IS NOT NULL AND m.stock_state IN ('leased','cleaning'))`
 
 // MaintenanceJournal keeps the identity of the port VM that belongs to one maintenance.
 func (s *Store) MaintenanceJournal(m Maintenance) pve.MetalPortJournal {
@@ -278,7 +297,7 @@ func (j maintenanceJournal) SavePortIdentity(ctx context.Context, id pve.MetalPo
 	}
 	return j.exec(ctx, `UPDATE metal_maintenance h SET port_identity=$3 FROM metal_machines m
 WHERE h.machine_id=$1 AND h.generation=$2 AND h.ended_at IS NULL AND h.port_identity IS NULL AND h.address=$4 AND h.service_id=$5
-AND m.id=h.machine_id AND m.stock_state='preparing' AND m.identity->>'proxmox_node'=$6 AND m.identity->>'data_mac'=$7 AND m.identity->>'wire_vlan'=$8::int::text`,
+AND m.id=h.machine_id AND `+maintained+` AND m.identity->>'proxmox_node'=$6 AND m.identity->>'data_mac'=$7 AND m.identity->>'wire_vlan'=$8::int::text`,
 		id.LeaseID, j.generation, id, id.IP, id.ServiceID, id.Node, id.MAC, id.WireVLAN)
 }
 

@@ -30,23 +30,32 @@ func TestWorkerIntentCancelExactGeneration(t *testing.T) {
 	l := Lease{Mode: Dedicated, ID: "l", Reservation: Reservation{ProjectID: "p", MachineID: "m"}, Generation: 3, Revision: 5, State: HandoverVerified}
 	h := WorkerIntent{WorkerIntentRequest: r, MachineID: "m", LeaseID: "l"}
 	in := CancelWorkerIntent{WorkerIntentRequest: r, NeverJoinedRef: "independent-1", NoAccessRef: "independent-2"}
-	if err := checkWorkerCancellation(l, h, in); err != nil {
+	if err := checkWorkerCancellation(l, h, in, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, alter := range []func(*Lease, *WorkerIntent, *CancelWorkerIntent){func(l *Lease, _ *WorkerIntent, _ *CancelWorkerIntent) { l.Revision++ }, func(l *Lease, _ *WorkerIntent, _ *CancelWorkerIntent) { l.State = Returning }, func(l *Lease, _ *WorkerIntent, _ *CancelWorkerIntent) { l.Generation++ }, func(_ *Lease, h *WorkerIntent, _ *CancelWorkerIntent) { h.MachineID = "other" }, func(_ *Lease, _ *WorkerIntent, i *CancelWorkerIntent) { i.RequestID = "later" }, func(_ *Lease, _ *WorkerIntent, i *CancelWorkerIntent) { i.ApplicationUID = "new-app" }, func(_ *Lease, _ *WorkerIntent, i *CancelWorkerIntent) { i.ClusterRowID = "reused" }} {
 		l, h, i := l, h, in
 		alter(&l, &h, &i)
-		if err := checkWorkerCancellation(l, h, i); !errors.Is(err, ErrConflict) {
+		if err := checkWorkerCancellation(l, h, i, false); !errors.Is(err, ErrConflict) {
 			t.Fatal("stale cancel passed")
 		}
 	}
+	// An authorized return came after the hold and must not keep it for ever.
+	back := l
+	back.Revision, back.State = 7, Returning
+	if err := checkWorkerCancellation(back, h, in, true); err != nil {
+		t.Fatal("cancellation after the authorized return", err)
+	}
+	if err := checkWorkerCancellation(back, h, in, false); !errors.Is(err, ErrConflict) {
+		t.Fatal("cancellation without a return", err)
+	}
 	h.Cancellation = &WorkerCancellation{CancelWorkerIntent: in}
 	l.Revision++
-	if err := checkWorkerCancellation(l, h, in); err != nil {
+	if err := checkWorkerCancellation(l, h, in, false); err != nil {
 		t.Fatal("exact replay", err)
 	}
 	in.NoAccessRef = "different"
-	if err := checkWorkerCancellation(l, h, in); !errors.Is(err, ErrConflict) {
+	if err := checkWorkerCancellation(l, h, in, false); !errors.Is(err, ErrConflict) {
 		t.Fatal("changed retry", err)
 	}
 }
