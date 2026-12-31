@@ -1053,6 +1053,10 @@ At API level 4, a client with read access can compare these settings without a s
   shows the configured maintenance addresses separately as `{cidrs, reason}`. It is not a live connection check.
   The project's service list includes `platform_access` for the create form. Send only the customer's `data.allowedCidrs`;
   create and action requests naming platform fields or `clientAllowedCidrs` return `400`.
+  From v0.20.0 `{"action": "SET_ALLOWED_CIDRS", "data": {"allowedCidrs": ["203.0.113.0/24"]}}` on the cluster replaces the customer's
+  list and answers `{"result": "UPDATING"}`. An empty list allows every source address, also where the provider has a
+  default; a missing one is `400`. It needs the same permission as the other changes of a cluster and touches no quota.
+  Include the address the cluster's nodes connect from ([Kubernetes API access](managed-k8s.md#kubernetes-api-access)).
 
 **Records of a DNS zone.** `GET /api/v1/project/{id}/cloud/{resourceId}/records` (from v0.18.0, the MCP tool
 `list_dns_records`) reads them from the DNS server: a list of `name`, `type`, `ttl` and `records`, each with `content`
@@ -2373,6 +2377,13 @@ For `DATABASE_CLUSTER`, send only the customer's `data.allowedCidrs` on create, 
 An empty list allows all sources. `data.database.allowed_cidrs` returns only customer entries (omitted when empty).
 A restore does not copy the list of its source.
 
+The read-only endpoint of a database (`SET_READ_ENDPOINT {"enabled": true}`) has three fields in `data.database`:
+
+- `read_endpoint`: `true` when it is on. Always `false` for one instance and for an engine that has none.
+- `read_endpoint_host`: the address to read from, empty until there is one. The port is the database's `port` for postgresql and
+  `3307` for mysql and mariadb, which use the address of the writer.
+- `read_endpoint_lb`: `true` when the endpoint has a load balancer of its own (postgresql), which the price plan can bill.
+
 `data.database.platform_access` shows the configured maintenance addresses, not a live connection check. For example:
 `{"cidrs":["192.0.2.20/32"],"reason":"Configured for updates and checks. Changes may take time to apply."}`.
 The project's service list includes `platform_access` for the create form. Writes naming platform fields or `clientAllowedCidrs` return `400`.
@@ -2542,7 +2553,7 @@ the ones that were measured. `grown_at` is there for 25 minutes after the storag
 20 minutes, or of another storage size or number of instances than the row has now, is answered as `unknown`. A row that was not read yet has no `disk`: take that as `unknown`
 ([managed-dbaas.md](managed-dbaas.md#how-full-the-disk-is)).
 
-From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_HA` (v0.17.0), `SET_FIXED_NODES_ANNOUNCE` (v0.18.0), `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
+From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_HA` (v0.17.0), `SET_FIXED_NODES_ANNOUNCE` (v0.18.0), `SET_OIDC`, `SET_ALLOWED_CIDRS` (v0.20.0), `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
 and the operator's) run one at a time: a change waits up to 30 s for another change of the same cluster, then answers
 `409 Another change of this cluster is running. Try again in a moment.` and changes nothing (the load balancer
 controller enable, the CSI gateway switch and the block volumes action below take the lock before their first write).

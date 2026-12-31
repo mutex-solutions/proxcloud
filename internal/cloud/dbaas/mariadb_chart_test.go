@@ -395,10 +395,10 @@ func TestChartMariaDBImages(t *testing.T) {
 // Chart 0.7.0 is MariaDB's: every other engine renders the objects of 0.6.4, so that nothing of theirs restarts with it. A
 // later chart that means to change one replaces its sum here, which is printed. FerretDB's is that of 0.7.3, where its
 // frontend leaves a lost machine early; its instances are as before. MySQL's is 0.8.0: its LB Service now selects the
-// operator's proxies (component=proxy) instead of pods that do not exist, so its endpoints come up.
+// operator's proxies (component=proxy) instead of pods that do not exist, and its policy admits the backup Jobs.
 func TestChartOtherEnginesRenderAsOn064(t *testing.T) {
 	for engine, want := range map[string]string{
-		EnginePostgreSQL: "e42696c3f32fbf8d", EngineMySQL: "0a1c97a2c34c9f57", EngineValkey: "5d2032c7e4abad51",
+		EnginePostgreSQL: "e42696c3f32fbf8d", EngineMySQL: "148a6563053eb2b9", EngineValkey: "5d2032c7e4abad51",
 		EngineFerretDB: "831ffa6696bc3648", EngineOpenSearch: "b0ada482ab0d323d", EngineKafka: "65266530c12d91f9",
 	} {
 		raw := ""

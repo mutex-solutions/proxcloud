@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -750,6 +751,47 @@ func TestChartMySQLServiceSelectsTheProxies(t *testing.T) {
 			}
 			if got != pod.want {
 				t.Errorf("%d instances: selector %v takes pod %v: %t, want %t", instances, selector, labels, got, pod.want)
+			}
+		}
+	}
+}
+
+// The pod of a Percona backup Job carries the name of the backup as its instance, so the policy has to know it by the label that
+// the chart puts on the storage. It gets the sidecar's port of this database and nothing more.
+func TestChartMySQLBackupJobReachesTheSidecar(t *testing.T) {
+	const label = "proxcloud.io/backup-of"
+	for _, engine := range []string{EngineMySQL, EngineMariaDB} {
+		for _, store := range []bool{true, false} {
+			cfg, spec := testConfig(), chartSpec(engine, 3)
+			if store {
+				cfg = platformRetentionFixture()
+			}
+			var onJob any
+			var rules []any
+			for _, d := range renderChart(t, BuildValues(cfg, spec)) {
+				switch d["kind"] {
+				case "PerconaServerMySQL":
+					onJob = dig(d, "spec", "backup", "storages", "proxcloud", "labels", label)
+				case "NetworkPolicy":
+					for _, r := range dig(d, "spec", "ingress").([]any) {
+						if from, _ := r.(map[string]any)["from"].([]any); len(from) == 1 && dig(from[0].(map[string]any), "podSelector", "matchLabels", label) != nil {
+							rules = append(rules, r)
+						}
+					}
+				}
+			}
+			if engine != EngineMySQL || !store {
+				if onJob != nil || rules != nil {
+					t.Errorf("%s, store %t: label %v, rules %v", engine, store, onJob, rules)
+				}
+				continue
+			}
+			want := []any{map[string]any{
+				"from":  []any{map[string]any{"podSelector": map[string]any{"matchLabels": map[string]any{label: spec.ID}}}},
+				"ports": []any{map[string]any{"port": 6450, "protocol": "TCP"}},
+			}}
+			if onJob != spec.ID || !reflect.DeepEqual(rules, want) {
+				t.Errorf("label %v, rules %v, want %v", onJob, rules, want)
 			}
 		}
 	}

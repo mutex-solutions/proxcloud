@@ -1126,16 +1126,17 @@ The policy, the project's bucket, the limited user and its S3 permissions are in
 seen on [a local cluster](#what-was-tried-of-the-other-engines); **do not offer mysql while they are open.** The one of mariadb
 was found in the operator's source and the chart, and matters only for a recovery to an exact time.
 
-- **mysql backups, on any store:** the Percona backup Job calls the database pod on port 6450. Its pod carries the backup's
-  name in `app.kubernetes.io/instance`, not the database id, so the namespace's default deny and the chart's NetworkPolicy
-  block the call. The backup fails.
+- **mysql backups, on any store, before chart 0.8.0:** the Percona backup Job calls the database pod on port 6450. Its pod
+  carries the backup's name in `app.kubernetes.io/instance`, not the database id, so the namespace's default deny and the
+  chart's NetworkPolicy block the call. The backup fails. Chart 0.8.0 puts the label `proxcloud.io/backup-of: <database id>` on
+  the Job and admits it to that port. Read in the source of operator 1.3.1 and rendered, not run on a cluster yet.
 - **mysql on the platform-managed store:** the Percona operator talks to the store from its own namespace, which the store's
   ingress fence does not admit. A backup then has no state at all, and the list shows `UNKNOWN` without an error. No restore
   starts either.
-- **mysql backups once these two are open:** with the weekly schedule a new database has none until the first Sunday,
+- **mysql backups once both work:** with the weekly schedule a new database has none until the first Sunday,
   because the daily incrementals fail without a full one. Each `CREATE_BACKUP` takes the one before it off the list, and
   its files stay in the store: nothing expires them.
-- **mysql restores once these two are open:** the operator looks in the new database's own empty folder, so the new database
+- **mysql restores once both work:** the operator looks in the new database's own empty folder, so the new database
   is `READY` and empty, and nothing in the portal says that the restore failed. With the right folder it never becomes
   ready, because the backup has the passwords of its source.
 - **mariadb binlogs:** nothing archives them, so a restore lands on a backup. mariadb-operator does it only from a database

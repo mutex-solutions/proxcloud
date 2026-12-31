@@ -30,16 +30,21 @@ const (
 type rebuildAPI struct {
 	*systemImageAPI
 	image, replica string
+	running        string // the image the containers still run, on a runtime that reports a digest only
 }
 
 func (a *rebuildAPI) ListPods(context.Context, string, string) ([]map[string]any, error) {
 	var pods []map[string]any
 	for role, image := range map[string]string{"primary": a.image, "replica": a.replica} {
 		if image != "" {
+			status, id := image, image
+			if a.running != "" {
+				status, id = "sha256:"+strings.Split(a.running, "sha256:")[1], a.running
+			}
 			pods = append(pods, map[string]any{
 				"metadata": map[string]any{"labels": map[string]any{"cnpg.io/cluster": rebuildID, "cnpg.io/podRole": "instance", "cnpg.io/instanceRole": role}},
 				"spec":     map[string]any{"containers": []any{map[string]any{"name": "postgres", "image": image}}},
-				"status":   map[string]any{"containerStatuses": []any{map[string]any{"name": "postgres", "imageID": image, "image": image, "state": map[string]any{"running": map[string]any{}}}}},
+				"status":   map[string]any{"containerStatuses": []any{map[string]any{"name": "postgres", "imageID": id, "image": status, "state": map[string]any{"running": map[string]any{}}}}},
 			})
 		}
 	}
@@ -489,6 +494,29 @@ func TestImageRebuildLateImage(t *testing.T) {
 	if r.indexes("postgres", "w") != "0" {
 		t.Fatal("old index survived until the create phase")
 	}
+	r.until("done", r.crash)
+	r.sound(true)
+}
+
+// The pods name the new image already, their containers run the old one, and the runtime reports only a digest. Nothing may be
+// built, and the restore cutoff stays, until the server is another one than before the change.
+func TestImageRebuildPodAheadOfItsContainer(t *testing.T) {
+	r := newRebuildRig(t)
+	r.sql("postgres", orders+ordersIndex)
+	r.approve()
+	r.until("wait", r.step)
+	since := func() any {
+		return r.api.app["metadata"].(map[string]any)["annotations"].(map[string]any)["proxcloud.io/os-base-since"]
+	}
+	cutoff := since()
+	r.api.image, r.api.running = rebuildNew, rebuildOld
+	for range 3 {
+		if row := r.crash(); !strings.HasPrefix(row, "wait") || r.indexes("postgres", "w") != "0" || since() != cutoff {
+			t.Fatalf("went on with the old image: %s, cutoff %v, was %v", row, since(), cutoff)
+		}
+	}
+	r.api.running = ""
+	r.move(rebuildNew)
 	r.until("done", r.crash)
 	r.sound(true)
 }

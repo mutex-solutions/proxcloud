@@ -121,6 +121,18 @@ spec:
               {{- else }}
               app.kubernetes.io/instance: {{ $name }}
               {{- end }}
+    {{- if and (eq .Values.engine "mysql") (include "database-cluster.backupEnabled" .) }}
+    # The Percona backup Job starts the backup through the sidecar of a database
+    # pod. Rule 2 does not admit it: its instance label is the backup's name. The
+    # label is the one perconaservermysql.yaml gives the storage.
+    - from:
+        - podSelector:
+            matchLabels:
+              proxcloud.io/backup-of: {{ $name }}
+      ports:
+        - port: 6450
+          protocol: TCP
+    {{- end }}
     # 3. Operator + monitoring namespaces: reconciliation probes (e.g. CNPG
     #    instance manager on 8000) and metrics scrapes. Names must match the
     #    operator install in deploy/dbaas-cluster/README.md — adjust there and

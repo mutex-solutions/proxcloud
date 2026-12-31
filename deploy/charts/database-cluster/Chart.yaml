@@ -151,5 +151,5 @@ type: application
 # 0.8.0 adds opt-in PostgreSQL 18 pgAudit alongside query statistics in one CNPG configuration, and mounts the PostGIS
 # core and pg_cron packages named in postgresql.extensions. Existing values render unchanged.
 # It also has the load balancer of a mysql select the proxies that the operator makes, and lets clients reach the read port 3307 of a
-# mysql or mariadb. With one instance that port is no longer offered. No instance restarts; a bump replaces a mariadb's proxies as usual.
+# mysql or mariadb. With one instance that port is no longer offered. The backup jobs of a mysql reach the database. No instance restarts; a bump replaces a mariadb's proxies as usual.
 version: 0.8.0

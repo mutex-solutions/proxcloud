@@ -29,6 +29,7 @@ type imageRebuild struct {
 	Phase    string // drop, switch, wait (the image part), create, done
 	Reason   string
 	Switched time.Time // when the Application got the new image
+	Before   string    `json:",omitempty"` // what runningImage said before the change
 	Next     int
 	Retries  int
 	Indexes  []imageIndex
@@ -125,12 +126,13 @@ func (s *Service) queueRebuild(ctx context.Context, projectID, dbID string, app 
 		digStr(app, "metadata", "labels", LabelProject) != projectID || digStr(app, "metadata", "labels", LabelService) != s.serviceID {
 		return conflict("ProxCloud cannot start an index rebuild for this database")
 	}
-	if _, _, err := s.runningImage(ctx, app, projectID, dbID); err != nil {
+	before, _, err := s.runningImage(ctx, app, projectID, dbID)
+	if err != nil {
 		return conflict(imageNotReady)
 	}
 	// Those that cannot come back stay on the page, and are not touched.
 	r := imageRebuild{ID: s.rebuildKey(dbID), ServiceID: s.serviceID, ProjectID: projectID, Database: dbID, UID: uid, Version: digStr(appValues(app), "engineVersion"),
-		Phase: "drop", Next: len(gone), Indexes: append(gone, indexes...)}
+		Phase: "drop", Before: before, Next: len(gone), Indexes: append(gone, indexes...)}
 	payload, _ := json.Marshal(r.ID)
 	return s.rebuilds.rows.DB().WithTx(ctx, func(tc context.Context) error {
 		if earlier.JobID != "" {
@@ -409,7 +411,9 @@ func (r *imageRebuild) step(ctx context.Context, s *Service, app map[string]any)
 		}
 		r.Phase, r.Switched = "wait", time.Now()
 	case "wait":
-		if imageErr != nil {
+		// A pod can name the new image while its container still runs the old one, and a runtime that reports only a
+		// digest does not show it.
+		if imageErr != nil || postgresOSBase(app) != "" && image == r.Before {
 			return imagePoll
 		}
 		// Clear every name before starting even one potentially long build, also when the change was taken back: the

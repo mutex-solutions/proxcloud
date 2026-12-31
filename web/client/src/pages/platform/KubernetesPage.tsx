@@ -5,13 +5,14 @@
 // quota + region GPU capacity + no ephemeral/swap flavors + the admin's kubernetesFlavorIds
 // allowlist. A flavor with a GPU is offered when the site has cards for the nodes of clusters (gpuFor), and gated by
 // those: servers get others. Actions map to Go cloud_kamaji.go: create/delete + GET_KUBECONFIG / UPGRADE /
-// SET_NODE_GROUPS / SET_HA / SET_FIXED_NODES_ANNOUNCE / SET_OIDC / GET_LOAD_BALANCER / RELEASE_LOAD_BALANCER_ADDRESS / ENABLE_BLOCK_VOLUMES.
+// SET_NODE_GROUPS / SET_HA / SET_FIXED_NODES_ANNOUNCE / SET_OIDC / SET_ALLOWED_CIDRS / GET_LOAD_BALANCER / RELEASE_LOAD_BALANCER_ADDRESS / ENABLE_BLOCK_VOLUMES.
 import { type ReactNode, useCallback, useContext, useMemo, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { AlertTriangle, ArrowLeft, Boxes, CheckCircle2, Circle, Download, Loader2, MoreHorizontal, Plus, RefreshCw, Settings2, Trash2 } from "lucide-react"
+import { CidrsDialog } from "@/components/cidrs-dialog"
 import { MaintenanceAccess } from "@/components/maintenance-access"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable } from "@/components/data-table"
@@ -838,7 +839,7 @@ export function KubernetesClusterDetailPage() {
   const navigate = useNavigate()
   const { resourceId = "" } = useParams()
   const {
-    kLocs, clusters, versionsFor, variantsFor, platformVersionFor, blockVolumesFor, haFor, rowServiceId, rowScope, invalidate, patchCluster,
+    kLocs, clusters, services, versionsFor, variantsFor, platformVersionFor, blockVolumesFor, haFor, rowServiceId, rowScope, invalidate, patchCluster,
   } = useKubernetesData(pid)
   // A load balancer's page links to its cluster by the cluster's id.
   const resource = (clusters.data ?? []).find((r) => r.id === resourceId || r.externalId === resourceId)
@@ -928,6 +929,7 @@ export function KubernetesClusterDetailPage() {
           platformVersion={platformVersionFor(rowServiceId(resource))}
           blockVolumes={blockVolumesFor(rowServiceId(resource))}
           haOffer={haFor(rowServiceId(resource))}
+          platformAccess={services.data?.find((s) => s.id === rowServiceId(resource))?.platform_access}
           flavors={flavors}
          
           onDeleted={() => setDeleteOpen(true)}
@@ -1584,10 +1586,17 @@ function NodeGroupsEditor({
   )
 }
 
+const API_CIDRS_HELP =
+  "Restricts which source addresses may reach the cluster's API. Empty = no restriction. Your nodes use the same address: " +
+  "include the address their connections arrive from, or running nodes lose the control plane and new ones cannot join. " +
+  "Your operator can tell you which address that is."
+
 // ── cluster detail body (the manage surface, rendered by the detail page) ────
 function ClusterDetail({
-  pid, scope, computeScope, workers, workersHere, locationLabel, resource, versions, variantsForVersion, platformVersion, blockVolumes, haOffer, flavors, onDeleted, onPatch,
+  pid, scope, computeScope, workers, workersHere, locationLabel, resource, versions, variantsForVersion, platformVersion, blockVolumes, haOffer, platformAccess, flavors, onDeleted, onPatch,
 }: {
+  // The maintenance addresses that a save of the API's source ranges adds.
+  platformAccess?: ProjectService["platform_access"]
   pid: string
   computeScope?: CloudScope
   workers?: CloudResource[]
@@ -1720,6 +1729,7 @@ function ClusterDetail({
     setEditOpen(true)
   }
   const [oidcEditOpen, setOidcEditOpen] = useState(false)
+  const [cidrsOpen, setCidrsOpen] = useState(false)
   const [addonsOpen, setAddonsOpen] = useState(false)
   const [blockOpen, setBlockOpen] = useState(false)
   const [haOpen, setHaOpen] = useState(false)
@@ -1889,6 +1899,9 @@ function ClusterDetail({
             ) : null}
             <Button size="sm" variant="outline" onClick={() => setOidcEditOpen(true)}>
               Configure OIDC
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => setCidrsOpen(true)}>
+              Allowed API CIDRs
             </Button>
             <Button size="sm" variant="outline" onClick={() => {
               setAddonsDraft({})
@@ -2441,6 +2454,22 @@ function ClusterDetail({
               onPatch({ node_groups: rowsToSyncGroups(rows) })
               toast.success("Node groups update started")
               setEditOpen(false)
+            }}
+          />
+        )}
+
+        {cidrsOpen && (
+          <CidrsDialog
+            title="Allowed API CIDRs"
+            help={API_CIDRS_HELP}
+            initial={(c.allowed_cidrs as string[]) ?? []}
+            platformAccess={platformAccess}
+            onClose={() => setCidrsOpen(false)}
+            onSubmit={async (allowedCidrs) => {
+              await act("SET_ALLOWED_CIDRS", { allowedCidrs })
+              onPatch({ allowed_cidrs: allowedCidrs })
+              toast.success("Allowed API CIDRs updated")
+              setCidrsOpen(false)
             }}
           />
         )}

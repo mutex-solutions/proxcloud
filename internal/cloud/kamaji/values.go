@@ -22,6 +22,21 @@ import (
 
 const apiSourceRanges = "loadBalancerSourceRanges"
 
+// PatchAllowedCIDRs replaces the customer's source ranges of the API server in live values. next gets the stored ones. The
+// location's platform addresses go beside a list that is not empty; an empty one opens the API to every address.
+func PatchAllowedCIDRs(values map[string]any, platform []string, next func(stored []any) ([]any, error)) error {
+	network, _ := dig(values, "kamajiControlPlane", "network").(map[string]any)
+	if network == nil {
+		return fmt.Errorf("kamaji: the values carry no network block of the control plane")
+	}
+	cidrs, err := next(cloud.ClientAllowedCIDRs(network, apiSourceRanges))
+	if err != nil {
+		return err
+	}
+	cloud.SetAllowedCIDRs(network, apiSourceRanges, cidrs, platform)
+	return nil
+}
+
 // BuildValues renders the full chart values for a cluster. Full values (not a delta) by design:
 // chart-default changes must never silently mutate a customer cluster (plan §9).
 func BuildValues(cfg Config, spec ClusterSpec) map[string]any {

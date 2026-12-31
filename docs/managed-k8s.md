@@ -164,6 +164,14 @@ Seed-file twin of the form: `deploy/seed/external-service-dev.json`
 ProxCloud also allows the location's [Platform addresses](configuration.md#cloud-providers) for updates and checks.
 They do not replace any customer entry, and Kubernetes authentication and authorization still apply.
 
+The customer changes the list later with **Allowed API CIDRs** on the cluster's page, or with the action
+`SET_ALLOWED_CIDRS {"allowedCidrs": [...]}`. It replaces the whole list, and an empty one opens the API to every source
+address, also where the provider has a default. Only the API Service's source ranges change: no worker is replaced and the
+API server does not restart. **The workers use the same address**, for the API and for Konnectivity, so the list has to
+include the address their connections arrive from: that of the workers, or the one their network is translated to. Without it
+running workers lose the control plane and new ones cannot join. The address can still be added then, because ProxCloud
+makes the change through the management cluster, not through the tenant's API.
+
 Existing clusters, also those of disabled projects, pick up changes, including removals, on the next services sync after
 an ongoing operation or earlier change finishes. The sync changes only the API Service's source ranges. It does not change the chart pin, replace a
 worker or restart the API server. An open cluster stays open. If the portal cannot reach a restricted cluster, check
@@ -1347,7 +1355,7 @@ A cluster that has another value keeps it and runs on; the check is made at the 
 
 **Two changes of one cluster.** Every change of a cluster reads its Application and writes all of it back. From
 v0.15.0 the read and the write are one step under a lock of the cluster (`k8s-app-<provider id>-<cluster id>`, a row of
-the `shedLock` table, so it holds across API replicas): `UPGRADE`, `SET_NODE_GROUPS`, `SET_HA`, `SET_OIDC`, `SET_ADDONS`,
+the `shedLock` table, so it holds across API replicas): `UPGRADE`, `SET_NODE_GROUPS`, `SET_HA`, `SET_OIDC`, `SET_ALLOWED_CIDRS`, `SET_ADDONS`,
 `SET_FIXED_NODES_ANNOUNCE`,
 `APPLY_PLATFORM_UPDATE`, the operator's bump of the chart, the switch to the CSI gateway and the load balancer
 controller's enable of one cluster run one after the other, and none writes back values that another one changed after its read. A change waits up to 30 s

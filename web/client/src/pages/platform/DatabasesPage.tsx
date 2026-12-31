@@ -20,6 +20,7 @@ import { toast } from "sonner"
 import {
   ArrowLeft, Check, Copy, DatabaseZap, Eye, EyeOff, Loader2, MoreHorizontal, Plus, RefreshCw, Settings2, Trash2,
 } from "lucide-react"
+import { CidrsDialog } from "@/components/cidrs-dialog"
 import { MaintenanceAccess } from "@/components/maintenance-access"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable } from "@/components/data-table"
@@ -2052,9 +2053,11 @@ function DatabaseDetail({
 
       {cidrsOpen && (
         <CidrsDialog
-          initial={((d.allowed_cidrs as string[]) ?? []).join(", ")}
+          title="Allowed CIDRs"
+          help={ALLOWED_CIDRS_HELP}
+          initial={(d.allowed_cidrs as string[]) ?? []}
           platformAccess={platformAccess}
-          locationUnknown={locationUnknown}
+          refusal={locationUnknown && "The location of this database could not be determined, so its allowed CIDRs cannot be changed here. Ask your operator."}
           onClose={() => setCidrsOpen(false)}
           onSubmit={async (allowedCidrs) => {
             await act("SET_ALLOWED_CIDRS", { allowedCidrs })
@@ -2534,56 +2537,6 @@ function ScaleReplicasDialog({
                 .finally(() => setPending(false))
             }}
             disabled={Number(sel) === current || pending}
-          >
-            {pending ? "Applying…" : "Apply"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-function CidrsDialog({
-  initial, platformAccess, locationUnknown, onClose, onSubmit,
-}: {
-  initial: string
-  platformAccess?: ProjectService["platform_access"]
-  locationUnknown: boolean
-  onClose: () => void
-  onSubmit: (allowedCidrs: string[]) => Promise<void>
-}) {
-  const [cidrs, setCidrs] = useState(initial)
-  const [pending, setPending] = useState(false)
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Allowed CIDRs</DialogTitle>
-          <DialogDescription>
-            Enter comma-separated CIDRs. {ALLOWED_CIDRS_HELP}
-          </DialogDescription>
-        </DialogHeader>
-        <div className="grid gap-2 py-2">
-          <Input
-            className="font-mono"
-            value={cidrs}
-            onChange={(e) => setCidrs(e.target.value)}
-            placeholder="192.0.2.0/24, 198.51.100.7/32"
-            aria-label="Allowed CIDRs"
-          />
-          <MaintenanceAccess access={platformAccess} />
-          {locationUnknown && <p role="alert" className="text-xs text-destructive">The location of this database could not be determined, so its allowed CIDRs cannot be changed here. Ask your operator.</p>}
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button
-            onClick={() => {
-              setPending(true)
-              onSubmit(cidrs.split(",").map((c) => c.trim()).filter(Boolean))
-                .catch((e: Error) => toast.error(e.message))
-                .finally(() => setPending(false))
-            }}
-            disabled={pending || locationUnknown}
           >
             {pending ? "Applying…" : "Apply"}
           </Button>

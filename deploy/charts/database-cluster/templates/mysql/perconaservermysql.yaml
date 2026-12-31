@@ -65,6 +65,10 @@ spec:
       proxcloud:
         type: s3
         verifyTLS: {{ include "database-cluster.backupTLS" . }}
+        {{/* On the pod of every backup Job. Its instance label is the name of the
+             backup, so networkpolicy.yaml knows the Job by this one. */}}
+        labels:
+          proxcloud.io/backup-of: {{ include "database-cluster.name" . }}
         s3:
           bucket: {{ .Values.backup.s3.bucket | quote }}
           prefix: {{ printf "%s/%s" (.Values.backup.s3.prefix | default "proxcloud") (include "database-cluster.name" .) | quote }}

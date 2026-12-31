@@ -15,6 +15,7 @@ A first cluster needs two things from you: a **name** and, for its node group, a
 - **Add-ons, Allowed API CIDRs and OIDC** are optional. Leave the source ranges blank to use the location's default.
   If it has none, any source address can reach the API, but Kubernetes still checks who you are and what you can do.
   On restricted clusters, your operator's maintenance addresses are allowed separately from your list.
+  Change the list later with **Allowed API CIDRs** on the cluster's page. Your nodes reach the API at the same address: include the address their connections arrive from, or they lose the control plane. Ask your operator which one that is. If you left it out, you can still add it here.
 
 The network needs a way to the internet (the default of a new network), and the nodes must reach the cluster's own API address, which your operator provides.
 

@@ -289,6 +289,7 @@ const clusterAccessHint = "Your operator can add the portal's address under Plat
 //   - SET_FIXED_NODES_ANNOUNCE {enabled} → only nodes of fixed node groups announce the addresses of the cluster's own
 //     MetalLB (kamaji.Announcers), or all nodes again
 //   - SET_OIDC {oidc}         → replaces the customer OIDC block; empty issuerUrl disables
+//   - SET_ALLOWED_CIDRS {allowedCidrs} → replaces the customer's source ranges of the API server; empty = no restriction
 //   - REPLACE_MACHINE {machine, confirm} → deletes one worker Machine; Cluster API makes a new one. confirm is
 //     needed for the last Ready node of a group
 //   - GET_LOAD_BALANCER → the cluster's load balancer (LBClusterView); null when the cluster has no controller
@@ -507,6 +508,33 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 		}
 		err := ks.PatchClusterValues(r.Context(), cr.ExternalID, func(values map[string]any) error {
 			return kamaji.SetOIDC(values, oidc)
+		})
+		if err != nil {
+			h.fail(w, err)
+			return true
+		}
+		h.kamajiListRefreshReset(proj.ID, es.ID)
+		httpx.OK(w, map[string]any{"result": "UPDATING"})
+		return true
+
+	case "SET_ALLOWED_CIDRS":
+		if _, err := dbaasCIDRsStrings(data["allowedCidrs"]); err != nil { // the shape, before the cluster is read
+			h.fail(w, httpx.BadRequest(err.Error()))
+			return true
+		}
+		platform, err := h.esSvc.PlatformCIDRs(r.Context(), es)
+		if err != nil {
+			h.fail(w, err)
+			return true
+		}
+		err = ks.PatchClusterValues(r.Context(), cr.ExternalID, func(values map[string]any) error {
+			return kamaji.PatchAllowedCIDRs(values, platform, func(stored []any) ([]any, error) {
+				cidrs, err := dbaasCIDRs(data["allowedCidrs"], stored)
+				if err != nil {
+					return nil, httpx.BadRequest(err.Error())
+				}
+				return cidrs, nil
+			})
 		})
 		if err != nil {
 			h.fail(w, err)
