@@ -25,7 +25,9 @@ export function DatabaseRuntime(props: Props) {
   const pending = maria ? plugins && !verified : names.some((name) => postgresStatus(name, db, catalog) === "Pending")
   // A rollout needs a whole database. Pausing or resuming pg_cron is a reload, which the API also takes without one.
   const blocked = !!pending || db.status !== "READY" || !!db.system_image_updating
-  const disabled = busy || (blocked && !db.postgresql_options?.pg_cron)
+  // What did not come up can itself keep the database from being ready, so the API takes it out without a ready one.
+  const removable = maria ? (pending ? requested : []) : requested.filter((name) => postgresStatus(name, db, catalog) === "Failed")
+  const disabled = busy || (blocked && !db.postgresql_options?.pg_cron && !removable.length)
   return (
     <Card>
       <CardHeader><CardTitle className="text-base">Cluster settings</CardTitle></CardHeader>
@@ -33,7 +35,7 @@ export function DatabaseRuntime(props: Props) {
         <p className="font-medium">All instances ({db.replicas})</p>
         {maria ? <>
           <p>Requested plugins: {requested.join(", ") || "None"}</p>
-          {plugins && <p role="status">{verified ? "Verified" : "Pending"} · {plugins.verified_instances} of {plugins.instances} instances verified</p>}
+          {plugins && <p role="status">{verified ? "Verified" : plugins.status === "FAILED" ? "Failed" : "Pending"} · {plugins.verified_instances} of {plugins.instances} instances verified</p>}
         </> : <>
           <dl className="divide-y">{names.map((name) => {
             const option = db.postgresql_options?.[name]
@@ -45,14 +47,14 @@ export function DatabaseRuntime(props: Props) {
           {catalog && <p className="text-muted-foreground">Applied means all instances have the setting and the writer is ready for <bdi>{catalog.database}</bdi>. Install PostGIS and pg_cron separately below.</p>}
         </>}
         {editable && <div><Button size="sm" variant="outline" disabled={disabled} onClick={() => setEditing(true)}>Edit cluster settings</Button></div>}
-        {editable && editing && <RuntimeDialog {...props} busy={busy} blocked={blocked} requested={requested} onClose={() => setEditing(false)} />}
+        {editable && editing && <RuntimeDialog {...props} busy={busy} blocked={blocked} removable={removable} requested={requested} onClose={() => setEditing(false)} />}
       </CardContent>
     </Card>
   )
 }
 
-function RuntimeDialog({ db, choices, catalog, requested, busy, blocked, act, onUpdated, onClose }: Props & {
-  requested: string[]; blocked: boolean; onClose: () => void
+function RuntimeDialog({ db, choices, catalog, requested, removable, busy, blocked, act, onUpdated, onClose }: Props & {
+  requested: string[]; removable: string[]; blocked: boolean; onClose: () => void
 }) {
   const maria = db.engine === "mariadb"
   // What is on but no longer offered stays listed, so that it can be switched off.
@@ -70,6 +72,7 @@ function RuntimeDialog({ db, choices, catalog, requested, busy, blocked, act, on
   const resume = pauseChange && !paused
   const changed = names.filter((name) => selected.includes(name) !== requested.includes(name))
   const restart = changed.length > 0 || move
+  const wayBack = !move && changed.every((name) => removable.includes(name))
   const valid = (restart || pauseChange) && (!move || databases.includes(database)) && (!resume || reviewed)
   const save = useMutation({
     retry: false,
@@ -96,9 +99,9 @@ function RuntimeDialog({ db, choices, catalog, requested, busy, blocked, act, on
             ? "This replaces the entire profile, including removals."
             : "Query statistics and pgAudit manage SQL objects in all connectable databases, including template1. PostGIS and pg_cron add packages only."}</DialogDescription>
         </DialogHeader>
-        {blocked && <p role="status">The database is not ready for a restart.{cron && " You can still pause or resume scheduled jobs."}</p>}
+        {blocked && <p role="status">The database is not ready for a restart.{removable.length > 0 && ` You can still switch off ${maria ? "plugins" : "what failed"}.`}{cron && " You can still pause or resume scheduled jobs."}</p>}
         {names.map((name) => <Label key={name}>
-          <Checkbox disabled={blocked || save.isPending} checked={selected.includes(name)} onCheckedChange={(checked) => {
+          <Checkbox disabled={(blocked && !removable.includes(name)) || save.isPending} checked={selected.includes(name)} onCheckedChange={(checked) => {
             setSelected(checked ? [...selected, name] : selected.filter((n) => n !== name))
           }} />{postgres[name] ?? name}{!choices.includes(name) && " (not offered here any more: you can only switch it off)"}
         </Label>)}
@@ -120,7 +123,7 @@ function RuntimeDialog({ db, choices, catalog, requested, busy, blocked, act, on
         {save.error && <p role="alert" className="text-sm text-destructive"><bdi>{save.error.message}</bdi></p>}
         <DialogFooter>
           <Button variant="outline" disabled={save.isPending} onClick={onClose}>Cancel</Button>
-          <Button disabled={busy || (restart && blocked) || !valid || save.isPending} onClick={() => save.mutate()}>
+          <Button disabled={busy || (restart && blocked && !wayBack) || !valid || save.isPending} onClick={() => save.mutate()}>
             {save.isPending ? "Requesting…" : restart ? "Apply and restart" : "Apply changes"}
           </Button>
         </DialogFooter>

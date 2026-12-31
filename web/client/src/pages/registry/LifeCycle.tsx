@@ -113,6 +113,9 @@ function PolicyEditor({ title, policy, onChange, onRemove, onMoveUp, onMoveDown,
   const id = useId()
   const rules = policy.rules ?? []
   const problem = policyProblem(policy)
+  // The text as typed: written back from the list, a comma that ends it would disappear. It counts only while it says what the policy says.
+  const [typed, setTyped] = useState("")
+  const protectText = listText(splitList(typed)) === listText(policy.protect) ? typed : listText(policy.protect)
   return (
     <section className="space-y-4 border bg-card p-4" aria-label={title}>
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -137,8 +140,8 @@ function PolicyEditor({ title, policy, onChange, onRemove, onMoveUp, onMoveDown,
       <div className="grid gap-2 sm:max-w-xl">
         <Label htmlFor={`${id}-protect`}>Protected tags</Label>
         <Input
-          id={`${id}-protect`} value={listText(policy.protect)} placeholder="latest, v*"
-          onChange={(e) => onChange({ ...policy, protect: splitList(e.target.value) })} readOnly={readOnly} className="font-mono" autoComplete="off"
+          id={`${id}-protect`} value={protectText} placeholder="latest, v*"
+          onChange={(e) => { setTyped(e.target.value); onChange({ ...policy, protect: splitList(e.target.value) }) }} readOnly={readOnly} className="font-mono" autoComplete="off"
         />
         <p className="text-xs text-muted-foreground">Tags that this policy never deletes. Separate them with commas.</p>
       </div>

@@ -25,7 +25,8 @@ export default function RunnersPage() {
     <p className="mb-4 text-sm text-muted-foreground">Project: <code>{pid}</code> · Requires permission to manage this project's cloud resources. <a className="underline" href="/docs/guides/github-runners">Runner pool guide</a></p>
     {access ? <>
       <RunnerConnection key={pid} pid={pid} linked={access.organization} />
-      {access.organization ? scope ? <RunnerPools key={`${pid}/${scope.serviceId}/${scope.region}/${access.organization}`} pid={pid} scope={scope} organization={access.organization} modes={access.networkModes?.[scope.serviceId] ?? []} /> : <p>Select a compute location to plan a pool.</p> : <p>Connect a GitHub organization to this project to manage its runner pools.</p>}
+      {!access.organization && <p>Connect a GitHub organization to this project to create, resize or resume runner pools.</p>}
+      {scope ? <RunnerPools key={`${pid}/${scope.serviceId}/${scope.region}/${access.organization}`} pid={pid} scope={scope} organization={access.organization} modes={access.networkModes?.[scope.serviceId] ?? []} /> : <p>Select a compute location to see its pools.</p>}
     </> : <p role="status">{status.isPending ? "Checking project access…" : "Runner management is not available for this project or sign-in."}</p>}
   </>
 }
@@ -56,7 +57,7 @@ function RunnerPools({ pid, scope, organization, modes }: { pid: string; scope: 
     await Promise.all([qc.invalidateQueries({ queryKey: key }), qc.invalidateQueries({ queryKey: ["project-quota", pid] })])
   }
   const flavors = useQuery({
-    queryKey: ["runner-flavors", pid, scope.serviceId, scope.region],
+    queryKey: ["runner-flavors", pid, scope.serviceId, scope.region], enabled: !!organization,
     queryFn: async () => {
       const rows = await apiFetch<{ result?: { data?: RunnerFlavor }[] }>(`${runnerProject(pid)}/cloud/action`, {
         method: "POST", cloud: scope, body: { type: "SERVER", action: "LIST_FLAVORS" },
@@ -80,7 +81,7 @@ function RunnerPools({ pid, scope, organization, modes }: { pid: string; scope: 
   if (!pools.isSuccess) return <p role="status">Loading project pools…</p>
   const error = flavors.error ?? change.error ?? preview.error
   return <div className="grid gap-5">
-    <form className="grid gap-4 rounded-lg border p-5" onSubmit={(event) => { event.preventDefault(); preview.mutate(plan) }}>
+    {organization && <form className="grid gap-4 rounded-lg border p-5" onSubmit={(event) => { event.preventDefault(); preview.mutate(plan) }}>
       <h2 className="font-semibold">Check capacity</h2>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="grid gap-2"><Label htmlFor="runner-linked-org">Linked GitHub organization</Label><Input id="runner-linked-org" value={organization} readOnly /></div>
@@ -101,10 +102,10 @@ function RunnerPools({ pid, scope, organization, modes }: { pid: string; scope: 
           <Button type="button" className="justify-self-start" disabled={!flavors.isSuccess || networkGone || preview.isPending || change.isPending} onClick={() => change.mutate(plan)}>Reserve paused pool</Button>
         </> : <p>Preview only. This site has not enabled runner provisioning.</p>}
       </div>}
-    </form>
+    </form>}
     {error && <p role="alert" className="text-sm text-destructive">{runnerError(error)}</p>}
     <div className="flex items-center justify-between"><h2 className="font-semibold">Pools in this location</h2><Button variant="outline" disabled={pools.isFetching} onClick={() => void pools.refetch()}>Refresh</Button></div>
     {pools.isSuccess && !pools.data.some((p) => p.serviceId === scope.serviceId) && <p>No pools here yet.</p>}
-    {pools.data.filter(p => p.serviceId === scope.serviceId).map(p => <RunnerPoolCard key={p.id} pid={pid} pool={p} flavors={flavors.data} refresh={refresh} />)}
+    {pools.data.filter(p => p.serviceId === scope.serviceId).map(p => <RunnerPoolCard key={p.id} pid={pid} pool={p} linked={!!organization} flavors={flavors.data} refresh={refresh} />)}
   </div>
 }

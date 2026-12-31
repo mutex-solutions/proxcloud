@@ -166,3 +166,35 @@ test("scheduled jobs can be paused while the database is not ready", async ({ pa
   await expect(dialog).toHaveCount(0)
   expect(actions).toEqual([{ action: "SET_POSTGRESQL_OPTIONS", data: { cronPaused: true } }])
 })
+
+for (const status of ["PENDING", "FAILED"]) {
+  test(`a MariaDB plugin can be taken out while the profile is ${status}, none can be added`, async ({ page }) => {
+    const { actions, edit, dialog } = await open(page, "mariadb", {
+      status: "DEGRADED", mariadb_plugins: { requested: ["locales"], verified: null, instances: 3, verified_instances: 0, status },
+    })
+    await expect(page.getByText(`${status === "FAILED" ? "Failed" : "Pending"} · 0 of 3 instances verified`)).toBeVisible()
+    await edit.click()
+    await expect(dialog.getByRole("checkbox", { name: "metadata_lock_info" })).toBeDisabled()
+    await dialog.getByRole("checkbox", { name: "locales" }).click()
+    await dialog.getByRole("button", { name: "Apply and restart" }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(actions).toEqual([{ action: "SET_MARIADB_PLUGINS", data: { plugins: [], confirm: true } }])
+  })
+}
+
+test("a PostgreSQL option that failed can be switched off while the database is not ready, nothing else", async ({ page }) => {
+  const { actions, edit, dialog } = await open(page, "postgresql", {
+    status: "DEGRADED", postgresql_options: { postgis: { status: "FAILED" }, queryStatistics: { status: "APPLIED" } },
+  })
+  await edit.click()
+  for (const name of ["Query statistics", "pg_cron"]) await expect(dialog.getByRole("checkbox", { name })).toBeDisabled()
+  await dialog.getByRole("checkbox", { name: "PostGIS" }).click()
+  await dialog.getByRole("button", { name: "Apply and restart" }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(actions).toEqual([{ action: "SET_POSTGRESQL_OPTIONS", data: { options: { postgis: false }, confirm: true } }])
+})
+
+test("nothing can be switched off while an option is still being applied", async ({ page }) => {
+  const { edit } = await open(page, "postgresql", { status: "PROGRESSING", postgresql_options: { postgis: { status: "APPLYING" } } })
+  await expect(edit).toBeDisabled()
+})

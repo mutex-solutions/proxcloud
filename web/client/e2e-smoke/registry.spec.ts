@@ -329,3 +329,21 @@ test("anonymous pulls turned off: a mirror without a login says so and takes one
   expect((await request).postDataJSON()).toEqual({ username: "octo", password: "example", testImage: "owner/app:v1" })
   await expect(page.getByText("Mirror saved")).toBeVisible()
 })
+
+test("protected tags are typed key by key, commas included", async ({ page }) => {
+  const document = { policies: [{ repositories: "*", protect: ["latest", "v*"], rules: [{ tags: "*", olderThanDays: 30 }] }] }
+  await open(page, { enabled: true, newMenuItem: false }, "/p/p1/registry", undefined, {
+    "GET /project/p1": { id: "p1", name: "p1", status: "ENABLED", services: [at], memberships: [{ sub: "u-1", role: "OWNER" }] },
+    "GET /project": [{ id: "p1", name: "p1", status: "ENABLED", services: [at], memberships: [{ sub: "u-1", role: "OWNER" }] }],
+    "GET /project/p1/registry/lifecycle": { document, revision: 1 },
+    "GET /project/p1/registry/lifecycle/runs": [],
+  })
+  await page.getByRole("tab", { name: "Life cycle", exact: true }).click()
+  const field = page.getByRole("textbox", { name: "Protected tags", exact: true })
+  await field.press("End")
+  await field.pressSequentially(", stable")
+  await expect(field).toHaveValue("latest, v*, stable")
+  const preview = page.waitForRequest((request) => request.method() === "POST" && request.url().includes("/registry/lifecycle/preview"))
+  await page.getByRole("button", { name: /^Preview/ }).click()
+  expect((await preview).postDataJSON().document.policies[0].protect).toEqual(["latest", "v*", "stable"])
+})

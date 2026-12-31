@@ -85,7 +85,7 @@ These changes need no restart. Replicas follow the writer, and restoring a backu
 1. Turn on backups and wait until one is completed.
 2. Choose **Edit cluster settings** and select everything you want to change. One request takes one restart of all instances, one after the other, and open connections close.
 3. For `pg_cron`, choose the **Scheduler database**. Jobs run only from this logical database.
-4. Choose **Apply and restart**. **Pending** means that not every instance has the setting yet, **Applied** that all have it and the writer can use it in the selected logical database. After **Failed** or **Unavailable**, ask your operator.
+4. Choose **Apply and restart**. **Pending** means that not every instance has the setting yet, **Applied** that all have it and the writer can use it in the selected logical database. After **Failed**, clear the option again under **Edit cluster settings**: that works while the database is not ready and needs no backup. After **Unavailable**, or when clearing it is refused, ask your operator.
 5. PostGIS and `pg_cron` are only packages at this point. Enable the extension in the list below, `pg_cron` in its scheduler database.
 
 Before you switch PostGIS or `pg_cron` off, or choose another scheduler database, disable the extension in every logical database that has it. The change is refused while one still uses it, and the message names it.
@@ -111,7 +111,7 @@ To enable `pg_trgm`, run `CREATE EXTENSION IF NOT EXISTS "pg_trgm";`. To disable
 
 ## MariaDB
 
-Where your location offers startup plugins for your MariaDB 11.8 cluster, the **Plugins** tab shows them for **all instances**: `locales`, `metadata_lock_info` and `query_response_time`. Choose **Edit cluster settings**, select the whole set you want and choose **Apply and restart**. All instances restart one after the other and open connections close. A plugin that you clear is removed, also one that your location no longer offers. The status is **Pending**, with the number of instances checked so far, until every instance runs the requested set. Then it is **Verified**.
+Where your location offers startup plugins for your MariaDB 11.8 cluster, the **Plugins** tab shows them for **all instances**: `locales`, `metadata_lock_info` and `query_response_time`. Choose **Edit cluster settings**, select the whole set you want and choose **Apply and restart**. All instances restart one after the other and open connections close. A plugin that you clear is removed, also one that your location no longer offers. The status is **Pending**, with the number of instances checked so far, until every instance runs the requested set. Then it is **Verified**. **Failed** means that an instance cannot start with it. While the status is **Pending** or **Failed** you can clear plugins, also when the database is not ready, but not add any.
 
 Some things work differently for a MariaDB database:
 

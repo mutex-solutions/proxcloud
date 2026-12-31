@@ -62,6 +62,13 @@ test('render the recorded state separately from pending control; never offer unk
   for (const args of [['PAUSED', 'RESUME_PENDING'], ['PAUSED', 'DELETE_PENDING'], ['ACTIVE'], ['DRAINING']]) assert.doesNotMatch(card(...args), /Resize pool/)
 })
 
+test('without a connected organization a pool can be drained and deleted, not resumed or resized', () => {
+  const card = (state) => render(RunnerPoolCard, { pid: 'p', pool: { ...pool, state }, linked: false, refresh: assert.fail })
+  assert.match(card('ACTIVE'), /Drain pool/)
+  assert.match(card('PAUSED'), /Delete pool/)
+  assert.doesNotMatch(card('PAUSED'), /Request resume|Resize pool/)
+})
+
 test('a resize sends the sizing only, with the identity of the stored pool', async () => {
   const calls = []
   const next = { ...pool, id: 'other', name: 'other', organization: 'other', group: 'other', serviceId: 'other', flavorId: 'large', minIdle: 1, max: 5, longestMinutes: 1440 }

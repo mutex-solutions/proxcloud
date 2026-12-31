@@ -94,7 +94,8 @@ export function RunnerNetworkField({ value, networks, onChange }: { value?: stri
   </>
 }
 
-export function RunnerPoolCard({ pid, pool: p, flavors, refresh }: { pid: string; pool: RunnerPool; flavors?: RunnerFlavor[]; refresh: () => Promise<void> }) {
+// Without a connected organization the server refuses to resume or resize a pool. Draining and deleting need none.
+export function RunnerPoolCard({ pid, pool: p, linked = true, flavors, refresh }: { pid: string; pool: RunnerPool; linked?: boolean; flavors?: RunnerFlavor[]; refresh: () => Promise<void> }) {
   const [records, setRecords] = useState(false)
   const [size, setSize] = useState<RunnerPlan>()
   const change = useMutation({ mutationFn: (plan: RunnerPlan) => resizePool(pid, p, plan), onSuccess: () => setSize(undefined), onSettled: refresh })
@@ -117,13 +118,13 @@ export function RunnerPoolCard({ pid, pool: p, flavors, refresh }: { pid: string
     <p>Assigned and waiting: {p.assignedWaiting}. This is not the total GitHub queue.</p>
     <p><a className="underline" href={`/p/${encodeURIComponent(pid)}/billing/history`}>Spend of this project</a>: job minutes and standby are separate lines on the bill.</p>
     <div className="flex flex-wrap gap-2">
-      {resume && <Button variant="outline" disabled={action.isPending} onClick={() => action.mutate('resume')}>Request resume</Button>}
-      {resize && <Button variant="outline" aria-expanded={!!size} disabled={change.isPending} onClick={() => { change.reset(); setSize(size ? undefined : p) }}>Resize pool</Button>}
+      {linked && resume && <Button variant="outline" disabled={action.isPending} onClick={() => action.mutate('resume')}>Request resume</Button>}
+      {linked && resize && <Button variant="outline" aria-expanded={!!size} disabled={change.isPending} onClick={() => { change.reset(); setSize(size ? undefined : p) }}>Resize pool</Button>}
       {drain && <Button variant="outline" disabled={action.isPending} onClick={() => action.mutate('drain')}>Drain pool</Button>}
       {remove && <Button variant="destructive" disabled={action.isPending} onClick={() => { if (window.confirm(`Delete ${p.name} from project ${pid}? Its quota is released only after cleanup.`)) action.mutate('delete') }}>Delete pool</Button>}
       <Button variant="outline" aria-expanded={records} onClick={() => setRecords(!records)}>{records ? 'Hide' : 'View'} slots and jobs</Button>
     </div>
-    {resize && size && <form className="grid gap-4 border-t pt-3 sm:grid-cols-2 lg:grid-cols-4" onSubmit={(event) => { event.preventDefault(); change.mutate(size) }}>
+    {linked && resize && size && <form className="grid gap-4 border-t pt-3 sm:grid-cols-2 lg:grid-cols-4" onSubmit={(event) => { event.preventDefault(); change.mutate(size) }}>
       <RunnerSizing id={`resize-${p.id}`} plan={size} flavors={flavors} onChange={setSize} />
       <p className="col-span-full text-muted-foreground">The new maximum replaces this pool&apos;s project quota at once. The workflow label stays the same, and the pool stays paused until you resume it.</p>
       <Button className="justify-self-start" disabled={!flavors || change.isPending || action.isPending}>Save size</Button>

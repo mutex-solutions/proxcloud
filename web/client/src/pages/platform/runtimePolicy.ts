@@ -6,7 +6,7 @@ export const postgres: Record<string, string> = { queryStatistics: "Query statis
 export const profiles = ["locales", "metadata_lock_info", "query_response_time"]
 
 type Option = { status: "APPLYING" | "APPLIED" | "FAILED" | "PAUSED"; database?: string; paused?: boolean; sql_version?: string }
-type Plugins = { requested: string[]; verified: string[] | null; instances: number; verified_instances: number; status: "PENDING" | "VERIFIED" }
+type Plugins = { requested: string[]; verified: string[] | null; instances: number; verified_instances: number; status: "PENDING" | "FAILED" | "VERIFIED" }
 type RuntimeDatabase = {
   engine?: string; version?: string; chart_version?: string; replicas?: number; status?: string; system_image_updating?: boolean
   postgresql_options?: Record<string, Option>; query_statistics?: boolean; mariadb_plugins?: Plugins

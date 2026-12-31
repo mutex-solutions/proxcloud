@@ -190,7 +190,7 @@ func (s *Service) SetPostgresOptions(ctx context.Context, projectID, dbID string
 			return conflict("PostGIS and pg_cron need amd64 database nodes")
 		}
 		var gone []string
-		moved := cronDatabase(before) != cronDatabase(values)
+		moved := next[cronOption] != nil && cronDatabase(before) != cronDatabase(values) // without pg_cron the name falls back to "app"
 		for name := range had {
 			if next[name] == nil || name == cronOption && moved {
 				gone = append(gone, name)

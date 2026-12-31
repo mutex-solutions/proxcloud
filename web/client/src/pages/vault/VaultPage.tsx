@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Link } from 'react-router-dom'
 import { PageHeader } from '@/components/layout/PageHeader'
@@ -68,12 +68,14 @@ function Session({target, token, onDetached}: {target: Target; token: string; on
 function Checked({target, token, lock, refresh, onDetached}: {target: Target; token: string; lock: (s: string) => void; refresh: () => void; onDetached: () => void}) {
   const {pid, serviceId, location} = target
   const [tab, setTab] = useState<'secrets' | 'keys' | 'connect' | 'apps' | 'sessions' | 'remove'>('secrets')
-  const makeClient = useCallback((signal: AbortSignal) => vaultClient(config.apiUrl, {pid, serviceId, location}, token, signal), [pid, serviceId, location, token])
-  const [proof, setProof] = useState<{source: typeof makeClient; info: Overview}>()
-  const info = proof?.source === makeClient ? proof.info : undefined
+  // The sign-in renews its token every few minutes. The next call takes the new one; what is open here stays. Session's key ends it for another user or session.
+  const current = useRef(token)
+  useLayoutEffect(() => {current.current = token}, [token])
+  const makeClient = useCallback((signal: AbortSignal) => vaultClient(config.apiUrl, {pid, serviceId, location}, current.current, signal), [pid, serviceId, location])
+  const [info, setInfo] = useState<Overview>()
   useEffect(() => {
     const controller = new AbortController()
-    void makeClient(controller.signal).info().then(v => { if (!controller.signal.aborted) setProof({source: makeClient, info: v}) }, () => {
+    void makeClient(controller.signal).info().then(v => { if (!controller.signal.aborted) setInfo(v) }, () => {
       if (!controller.signal.aborted) lock('The project API could not verify Vault readiness for this location. No data is available.')
     })
     return () => controller.abort()
@@ -88,7 +90,7 @@ function Checked({target, token, lock, refresh, onDetached}: {target: Target; to
   const remove = <RemovePanel {...ops} refresh={refresh} onDetached={onDetached} />
   if (info.state === 'review') return <div className="space-y-4"><OverviewFacts info={info} /><ReviewPanel {...ops} refresh={refresh} />{info.canRemove && remove}</div>
   if (info.state !== 'ready') return <div className="space-y-4"><OverviewFacts info={info} /><EnablePanel info={info} target={target} makeClient={makeClient} lock={lock} refresh={refresh}
-    onReady={ready => setProof({source: makeClient, info: ready})} />{info.canRemove && remove}</div>
+    onReady={setInfo} />{info.canRemove && remove}</div>
   return <>
     <div className="flex flex-wrap items-center gap-4 rounded-md border p-4 text-sm"><strong>Vault ready</strong>
       <span>{info.secretCount} / {info.secretLimit} secret paths</span><span>{info.keyCount} / {info.keyLimit} Transit keys</span>
