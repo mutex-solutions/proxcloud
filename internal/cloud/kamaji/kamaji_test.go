@@ -518,6 +518,38 @@ type fakeAPI struct {
 	patchErr    error
 	beforeApply func() // runs once, when an Application apply arrives
 	getAppErr   error  // an Application cannot be read
+
+	pods     []map[string]any          // ListPodsAllNamespaces
+	podsErr  error                     // its answer
+	policies map[string]map[string]any // ns/name → NetworkPolicy
+	npErr    map[string]error          // namespace → what an apply there answers
+}
+
+func (f *fakeAPI) ListPodsAllNamespaces(_ context.Context, selector string) ([]map[string]any, error) {
+	key, value, equals := strings.Cut(selector, "=")
+	var out []map[string]any
+	for _, p := range f.pods {
+		if v, has := dig(p, "metadata", "labels", key).(string); has && (!equals || v == value) {
+			out = append(out, p)
+		}
+	}
+	return out, f.podsErr
+}
+
+func (f *fakeAPI) ApplyNetworkPolicy(_ context.Context, np map[string]any) error {
+	ns := digStr(np, "metadata", "namespace")
+	if err := f.npErr[ns]; err != nil {
+		return err
+	}
+	if f.policies == nil {
+		f.policies = map[string]map[string]any{}
+	}
+	f.policies[ns+"/"+digStr(np, "metadata", "name")] = np
+	return nil
+}
+
+func (f *fakeAPI) GetCR(_ context.Context, _, _, _, ns, name string) (map[string]any, error) {
+	return f.policies[ns+"/"+name], f.npErr[ns]
 }
 
 func (f *fakeAPI) ListCRs(_ context.Context, _, _, plural, _, _ string) ([]map[string]any, error) {

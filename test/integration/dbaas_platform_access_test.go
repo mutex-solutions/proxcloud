@@ -47,9 +47,10 @@ func TestScheduledDatabasePlatformAccess(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, db := t.Context(), freshPG(t)
 			mustInsert(t, db, "externalService", pgdoc.M{"_id": "pve", "type": externalservice.TypeCloud, "status": externalservice.StatusDisabled,
-				"config": pgdoc.M{"provider": "proxmox", "platformAccess": pgdoc.M{"enabled": true, "cidrs": []string{after}}}})
+				"config": pgdoc.M{"provider": "proxmox", "platformAccess": pgdoc.M{"enabled": true, "cidrs": []string{after}},
+					"network": pgdoc.M{"blockedCidrs": []string{"9.9.9.0/24"}}}})
 			mustInsert(t, db, "externalService", pgdoc.M{"_id": "db", "type": externalservice.TypeCloud, "status": tt.serviceStatus,
-				"config": pgdoc.M{"provider": "dbaas", "region": "r1", "proxmoxServiceId": "pve",
+				"config": pgdoc.M{"provider": "dbaas", "region": "r1", "proxmoxServiceId": "pve", "database": pgdoc.M{"egressFence": "public"},
 					"services": pgdoc.M{"database": pgdoc.M{"r1": tt.offered}}}})
 			mustInsert(t, db, "project", pgdoc.M{"_id": "p1", "status": tt.projectStatus, "services": []pgdoc.M{{"serviceId": "db"}}})
 			services := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key"))
@@ -58,7 +59,7 @@ func TestScheduledDatabasePlatformAccess(t *testing.T) {
 				t.Fatalf("get database provider: %v", err)
 			}
 			cfg := es.DbaasConfig()
-			kube := scheduledAccessDB{&dbKube{apps: map[string]map[string]any{}}}
+			kube := scheduledAccessDB{dbKube: &dbKube{apps: map[string]map[string]any{}}}
 			add := func(engine string, allowed ...string) {
 				spec := dbaas.DatabaseSpec{ID: "pc-d-" + engine, ProjectID: "p1", Engine: engine, Replicas: 1, AllowedCIDRs: allowed, PlatformCIDRs: []string{before}}
 				if len(allowed) == 0 {
@@ -80,7 +81,9 @@ func TestScheduledDatabasePlatformAccess(t *testing.T) {
 			}
 			rows := cloud.NewRepo(db)
 			job := syncjob.New(project.NewRepo(db), services, rows, nil).WithDbaasFactory(func(es *externalservice.ExternalService) (*dbaas.Service, error) {
-				return dbaas.NewWithAPI(&kube, es.DbaasConfig(), es.ID), nil
+				ds := dbaas.NewWithAPI(&kube, es.DbaasConfig(), es.ID)
+				ds.SetBlockedRanges(services.BlockedRanges)
+				return ds, nil
 			})
 			run := func(want ...any) {
 				t.Helper()
@@ -103,6 +106,10 @@ func TestScheduledDatabasePlatformAccess(t *testing.T) {
 				}
 			}
 			run(customer, after)
+			// The databases that are there are fenced by the same pass, with the operator's blocked ranges.
+			if fence, _ := json.Marshal(kube.fence); !strings.Contains(string(fence), `"namespace":"pc-db-p1"`) || !strings.Contains(string(fence), `"9.9.9.0/24"`) {
+				t.Errorf("egress fence after the sync = %s", fence)
+			}
 			if _, err := db.C("externalService").SetByID(ctx, "pve", pgdoc.M{"config.platformAccess.enabled": false}, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -116,7 +123,15 @@ func TestScheduledDatabasePlatformAccess(t *testing.T) {
 }
 
 // scheduledAccessDB lists the Applications of all projects too, and takes the patch of the lists.
-type scheduledAccessDB struct{ *dbKube }
+type scheduledAccessDB struct {
+	*dbKube
+	fence map[string]any
+}
+
+func (k *scheduledAccessDB) ApplyCR(_ context.Context, _, _, _ string, obj map[string]any) error {
+	k.fence = obj
+	return nil
+}
 
 func (k *scheduledAccessDB) ListApplications(ctx context.Context, ns, selector string) ([]map[string]any, error) {
 	if !strings.Contains(selector, dbaas.LabelProject+"=") {
@@ -175,7 +190,7 @@ func TestPlatformAccessPassIsBounded(t *testing.T) {
 	meta := app["metadata"].(map[string]any)
 	meta["uid"], meta["resourceVersion"] = "uid", "1"
 	app["status"] = map[string]any{"sync": map[string]any{"status": "Synced", "comparedTo": plainCopy(t, app["spec"])}}
-	kube := scheduledAccessDB{&dbKube{apps: map[string]map[string]any{spec.ID: app}}}
+	kube := scheduledAccessDB{dbKube: &dbKube{apps: map[string]map[string]any{spec.ID: app}}}
 	rows := cloud.NewRepo(db)
 	hanging := map[string]*hangingDB{
 		"a-hangs": {scheduledAccessDB: &kube},

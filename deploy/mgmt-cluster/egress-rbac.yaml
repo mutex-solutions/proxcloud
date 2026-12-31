@@ -1,0 +1,34 @@
+# For a Kamaji management cluster that does NOT also run the managed databases: what the portal needs to keep customers'
+# hosted control planes off the site's private network (docs/managed-k8s.md, "Where a control plane may connect to").
+#
+# The services cluster of the installer and a managed-services platform need none of this: there the same ServiceAccount
+# has these rights already, from deploy/dbaas-cluster/rbac.yaml. Kept apart from rbac.yaml, whose objects chart
+# proxcloud-platform renders one for one.
+#
+#   ListPodsAllNamespaces            pods: list (the data store in the API servers' arguments)
+#   ApplyNetworkPolicy (SSA PATCH)   networkpolicies: create+patch
+#   GetCR (note on the provider)     networkpolicies: get
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: proxcloud-mgmt-egress
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: proxcloud-mgmt-egress
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: proxcloud-mgmt-egress
+subjects:
+  - kind: ServiceAccount
+    name: proxcloud
+    namespace: proxcloud-system

@@ -193,6 +193,15 @@ Your location has these only when its operator added them. Each was tried on a t
 
 If you have one of these with another number of instances, ask your operator before you change it.
 
+## Connections from a database to other systems
+
+A database can connect out itself, for example with `postgres_fdw`, `dblink` or a subscription. Your operator can limit this to public IPv4 addresses and the other databases of the same project. Then:
+
+- **A server in your project's private network cannot be reached from the database.** Let an application or a scheduled job in your project copy the data.
+- **Another database of the same project** is reached at the name `<id>-lb` with its usual port, not at the address on its page. The ID is on the page of that database.
+
+Connections from your applications to the database are not affected.
+
 ## Connections that are silent for long
 
 A connection on which your application sends nothing does not notice when the database's machine is gone or its address has moved. The database's side checks a silent connection after a minute and closes a dead one after about 90 seconds (PostgreSQL and MariaDB, from version 0.6.3 in the row **Platform**). Your application's side has to check as well. Turn on TCP keepalive in your driver or pool: for PostgreSQL clients add `keepalives_idle=60 keepalives_interval=10 keepalives_count=3` to the connection string. Without it a waiting client can take hours to notice.

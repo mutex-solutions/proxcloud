@@ -180,6 +180,40 @@ an ongoing operation or earlier change finishes. The sync changes only the API S
 worker or restart the API server. An open cluster stays open. If the portal cannot reach a restricted cluster, check
 routing and **Platform setup → Network → Platform addresses**, not the customer's list.
 
+### Where a control plane may connect to
+
+The administrator of a cluster can make its API server open a connection itself: to the `url` of an admission webhook, or
+to the issuer of the cluster's sign-in. That server is a pod of the management cluster. So the portal writes the
+NetworkPolicy `proxcloud-control-plane-egress` into every `pc-<projectId>` namespace, before the first control plane starts
+there and again at every provider sync. An upgrade of the portal thus reaches the clusters that exist, without a chart bump
+and without a restart. It selects the control plane pods alone (label `kamaji.clastix.io/name`) and says nothing about
+connections to them. They may reach:
+
+- their data store: the namespace and port, or the address, in `--etcd-servers` of the API servers that run;
+- the DNS of the management cluster (`k8s-app: kube-dns` in `kube-system`);
+- the API servers of the same project, port 6443;
+- the issuer the portal's customers sign in with, where its name resolves to a private or blocked address for the portal;
+- every public IPv4 address, except `config.network.blockedCidrs` and `peerBlockedCidrs` of all Proxmox providers.
+
+Everything else is refused: private, loopback, link-local (the metadata address), shared (`100.64.0.0/10`) and multicast
+ranges, all IPv6, and with Cilium the machines, pods and Services of the management cluster whatever their addresses are.
+List public management addresses in `blockedCidrs`. `kubectl logs`, `exec`, port-forward, the metrics API, aggregated APIs
+and webhooks that name a Service go through the tunnel the workers open (konnectivity) and are not affected.
+
+An issuer (`oidc`) at another private address does not work: the cluster runs on, and sign-in with it fails.
+
+The installer's services cluster and a managed-services platform run Cilium, which enforces the policy, and give the portal
+the rights already. On a management cluster you built yourself:
+
+- the network plugin must enforce egress of NetworkPolicies. The portal cannot check that. A plugin that does not (Flannel
+  alone) leaves the connections open;
+- apply `deploy/mgmt-cluster/egress-rbac.yaml` once, unless the managed databases run on the same cluster;
+- a data store that is not an etcd in the cluster or at an IP address (a SQL database through kine, an outside name) gets no
+  policy, because it would cut the control planes off from their data. Write one yourself with the list above.
+
+The page of the Kubernetes provider (**Cloud providers**) names what is missing, and the log of the provider sync has the
+error. To look by hand: `kubectl -n pc-<projectId> get networkpolicy proxcloud-control-plane-egress -o yaml`.
+
 ### Which Proxmox a cluster is on
 
 A Kubernetes provider with `config.cluster.pveApiUrl` holds one Proxmox API address, so its clusters have their workers on

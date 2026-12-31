@@ -448,6 +448,37 @@ class BackupKeyTests(unittest.TestCase):
         code, puts, _, _, output, _ = self.run_tasks(task, [self.row(adminApiUrl="http://192.0.2.5:9000")])
         self.assertEqual((code, puts), (0, []), output)
 
+    def test_an_upgraded_site_fences_its_databases_once(self):
+        """Before v0.20.0 nothing kept a database of an installer's site off its private network."""
+        self.assertEqual(self.CREATED["config"]["database"]["egressFence"], "public")
+        names = [t["name"] for t in PLAY["tasks"]]
+        task = TASKS["Keep the databases off the site's private network"]
+        # The PUT replaces the whole block, so it follows a read that is newer than the other writes of it.
+        self.assertGreater(names.index(task["name"]), names.index("Read the providers with the Kubernetes one"))
+        self.assertGreater(names.index(task["name"]), names.index("Let the portal write the egress policy of databases"))
+        row = self.pinned("0.8.0")
+        code, puts, _, _, output, url = self.run_tasks([task], [row, self.row("other", endpoint="https://s3.other.test")])
+        self.assertEqual(code, 0, output)
+        self.assertEqual(puts, [("/api/v1/admin/service/db-1", {"config": {"database": {
+            "lbAddressPool": "services", "engines": {"postgresql": {"versions": ["17"], "default": "17"}}, "egressFence": "public",
+            "backup": {"endpoint": url, "bucket": "cnpg-backups", "prefix": "backups", "adminApiUrl": url}}}})])
+
+        def fence(*rows):
+            return [r["id"] for r in f.unfenced_database_providers(rows, self.STORE, self.REPO)]
+        self.assertEqual(fence(self.pinned("0.8.0")), ["db-1"])
+        for said in (False, True, "public"):
+            row = self.pinned("0.8.0")
+            row["config"]["database"]["egressFence"] = said
+            self.assertEqual(fence(row), [], said)
+        self.assertEqual(fence(self.pinned("0.8.0"), self.pinned("0.8.0", id="db-2")), [])
+        self.assertEqual(fence(self.pinned("0.8.0", repo="registry.example.test/charts"), self.pinned("0.8.0", id="p", platformInstallationId="pi-1")), [])
+
+    def test_the_right_to_fence_databases(self):
+        role = next(yaml.safe_load_all((INSTALLER.parent / "deploy/dbaas-cluster/egress-rbac.yaml").read_text()))
+        self.assertEqual(role["rules"], [{"apiGroups": ["cilium.io"], "resources": ["ciliumnetworkpolicies"], "verbs": ["get", "create", "patch"]}])
+        self.assertIn("deploy/dbaas-cluster/egress-rbac.yaml", TASKS["Let the portal write the egress policy of databases"]["ansible.builtin.command"]["stdin"])
+        self.assertIn("deploy/dbaas-cluster/egress-rbac.yaml", (INSTALLER / "playbooks/50-services-cluster.yml").read_text())
+
     CHART_STEPS = ["Read which database charts the services cluster's registry has", "Find the database provider with a chart that makes no new PostgreSQL database",
                    "Give new databases the chart of this release", "Report a database provider that makes no new PostgreSQL database"]
     CHARTS = '{"name": "charts/database-cluster", "tags": ["0.5.3", "0.8.0"]}'

@@ -33,6 +33,8 @@ var ErrNotFound = errors.New("externalservice: service not found")
 type Service struct {
 	repo *Repo
 	enc  *textcrypt.Encryptor
+	// SignInIssuer is the customers' sign-in issuer of this portal (ControlPlaneEgress).
+	SignInIssuer string
 }
 
 func NewService(repo *Repo, enc *textcrypt.Encryptor) *Service {

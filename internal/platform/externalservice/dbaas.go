@@ -31,7 +31,8 @@ package externalservice
 //	        "tolerations":  [{"key": "dedicated", "operator": "Equal", "value": "database", "effect": "NoSchedule"}]
 //	      },
 //	      "egressFence": true,               // optional: pc-db-* pods reach only their namespace, kube-dns and
-//	                                         // the API server (CiliumNetworkPolicy proxcloud-default-egress)
+//	                                         // the API server (CiliumNetworkPolicy proxcloud-default-egress);
+//	                                         // "public": also public IPv4 and the operator's backup store
 //	      "backup": {                        // optional S3 object store; absent = backups off.
 //	        "endpoint":     "http://s3.example.com:9000",  // WITH scheme; plain http works
 //	        "bucket":       "dbaas-backups",
@@ -271,7 +272,8 @@ func (e *ExternalService) DbaasConfig() dbaas.Config {
 		Limits:             dbaasLimits(limits),
 		Engines:            engines,
 		NamespacePlacement: namespacePlacement(e.Config),
-		EgressFence:        db["egressFence"] == true, // a JSON bool only
+		EgressFence:        db["egressFence"] == true || db["egressFence"] == dbaas.EgressPublic, // a JSON bool, or this word
+		EgressPublic:       db["egressFence"] == dbaas.EgressPublic,
 		MariaDBStagingGi:   intOf(db["mariadbStagingGi"]),
 	}
 	if raw, present := db["lifecycle"]; present {
@@ -337,14 +339,22 @@ func DbaasConfigNotes(cfg map[string]any) []string {
 	db, _ := cfg["database"].(map[string]any)
 	backup := dbaasBackupConfig(db, cfg, nil)
 	var notes []string
-	if p := (dbaas.Config{EgressFence: db["egressFence"] == true, Backup: backup}).BackupFenceProblem(); p != "" {
+	public := db["egressFence"] == dbaas.EgressPublic
+	fence := dbaas.Config{EgressFence: db["egressFence"] == true || public, EgressPublic: public, Backup: backup}
+	if p := fence.BackupFenceProblem(); p != "" {
 		notes = append(notes, p)
+	}
+	if !fence.EgressFence {
+		notes = append(notes, noEgressFenceNote)
 	}
 	if b, _ := db["backup"].(map[string]any); backup.Enabled() && !backup.LimitedKeys && b["platformManaged"] != true {
 		notes = append(notes, sharedBackupKeyNote)
 	}
 	return notes
 }
+
+const noEgressFenceNote = "config.database.egressFence is off or not set, so whoever administers a database here can reach the site's private network from it. " +
+	"On a database cluster with Cilium apply deploy/dbaas-cluster/egress-rbac.yaml, then set it to \"public\" (docs/managed-dbaas.md)"
 
 const sharedBackupKeyNote = "config.database.backup has no adminApiUrl, so the databases of all projects hold the same backup key, and it reaches the backups of every project. " +
 	"On a RustFS store set adminApiUrl with secret.backupAdminAccessKey and secret.backupAdminSecretKey, and each project gets a key of its own. " +

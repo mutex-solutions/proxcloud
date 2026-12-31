@@ -679,6 +679,7 @@
               chartVersion: "{{ pc_chart_database }}"
             database:
               lbAddressPool: services
+              egressFence: public  # databases reach public addresses and the backup store, not the site's network
               storageClasses: [std]
               backup:
                 endpoint: "{{ object_store.internalEndpoint | default(object_store.endpoint) }}"
@@ -767,6 +768,29 @@
       when: pc.mode == 'split'
       proxcloud_api: *api
       register: pc_services
+    # Before v0.20.0 a database of this site could connect to every private address the services cluster reaches. The portal writes
+    # the policy into the projects that are there at its next provider sync. A key that is there is the operator's word and stays.
+    # The right is applied here too, because make upgrade does not run stage 50.
+    - name: Let the portal write the egress policy of databases
+      when: pc.mode == 'split'
+      ansible.builtin.command:
+        cmd: kubectl apply -f -
+        stdin: "{{ lookup('ansible.builtin.file', pc_repo_root ~ '/deploy/dbaas-cluster/egress-rbac.yaml') }}"
+      environment: {KUBECONFIG: /root/services.kubeconfig}
+      register: pc_database_egress
+      changed_when: pc_database_egress.stdout is search('created|configured')
+    - name: Keep the databases off the site's private network
+      when: pc.mode == 'split'
+      proxcloud_api:
+        access_key: "{{ api_key.id }}"
+        secret_key: "{{ api_key.secretKey }}"
+        url: "{{ pc_svc_api }}/admin/service/{{ item.id }}"
+        method: PUT
+        body: {config: {database: "{{ item.config.database | combine({'egressFence': 'public'}) }}"}}
+      loop: >-
+        {{ pc_services.json.data | pc_unfenced_database_providers(lookup('ansible.builtin.file', pc_gen ~ '/object-store.json') | from_json,
+           pc.services.chart_repo) if pc.mode == 'split' else [] }}
+      loop_control: {label: "{{ item.name }}"}
     - name: Find the Kubernetes provider whose nodes can have GPUs
       when: pc.mode == 'split'
       ansible.builtin.set_fact:

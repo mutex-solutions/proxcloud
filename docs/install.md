@@ -536,6 +536,12 @@ A re-run of stage 50 from a release that changed the control plane's kubeadm con
 
 Stage 50 cannot change the machines of a running cluster: a `ProxmoxMachineTemplate` is immutable, so a changed size, template or pool in `proxcloud.services` fails the apply. The default memory of the control plane machine is 6 GiB (4 GiB before release 0.17.0); a cluster that was built with 4 GiB keeps it, and the stage says so. A re-run of stage 50 that moves Cilium can take more memory than such a machine has ([measured on platform clusters of that size](managed-services.md#memory-of-the-control-plane)), and the stage does not check it. Moving an `allinone` site with a hand-built services cluster onto this stage means rebuilding that cluster.
 
+### Where databases may connect to
+
+From v0.20.0 stage 60 sets `config.database.egressFence: "public"` on the database provider of the site and applies the right for it on the
+services cluster. The databases then reach public addresses and the backup store, and no longer the site's private network. This happens
+at the first provider sync after `make upgrade`, without a restart. [What that closes, and how to keep it off](managed-dbaas.md#where-a-database-may-connect-to).
+
 ### The key of the backup bucket
 
 Up to v0.19.0 every database on the services cluster held one key, that of `cnpg-backups-svc`, and it reaches the backups of

@@ -235,6 +235,15 @@ def store_backup_providers(services, store):
     return rows
 
 
+def unfenced_database_providers(services, store, repo):
+    """The row of GET /admin/service that has this site's databases and says nothing about config.database.egressFence. store and repo: as
+    in database_chart_pins. None when there are several: another database cluster may run no Cilium, and the page of each provider says
+    that the fence is missing."""
+    ours = [r for r in store_backup_providers(services, store)
+            if (r["config"].get("argocd") or {}).get("chartRepo") == repo and not r["config"].get("platformInstallationId")]
+    return [r for r in ours if len(ours) == 1 and r["config"]["database"].get("egressFence") is None]
+
+
 def database_chart_pins(services, store, repo, version, tags):
     """The rows of GET /admin/service that pin a database chart before 0.6.0 from the chart registry of this site (repo): the portal makes
     no new PostgreSQL database there (NewSystemImageRefusal of internal/cloud/dbaas). A row with "argocd", its own block with the chart
@@ -846,6 +855,7 @@ class FilterModule:
             "pc_kubernetes_gpu_acls": kubernetes_gpu_acls,
             "pc_gpu_node_groups": gpu_node_groups,
             "pc_store_backup_providers": store_backup_providers,
+            "pc_unfenced_database_providers": unfenced_database_providers,
             "pc_database_chart_pins": database_chart_pins,
             "pc_boot_iso_problem": boot_iso_problem,
             "pc_customer_iso_problem": customer_iso_problem,

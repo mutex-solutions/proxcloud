@@ -503,26 +503,59 @@ Admin UI → System → Cloud providers → Add provider → **Database (DBaaS)*
   namespace, kube-dns on 53 and the API server on 6443 (what CloudNativePG needs), so a tenant with a
   shell in its database pod cannot reach etcd, the kubelets, the Proxmox API or ArgoCD. It needs
   Cilium and `get`, `create` and `patch` on `ciliumnetworkpolicies` for the provider ServiceAccount,
-  which `deploy/dbaas-cluster/rbac.yaml` does not grant: without them attaching a project and every
-  database create fail with 403. Setting the key back to false leaves the policies in place; delete
+  from `deploy/dbaas-cluster/egress-rbac.yaml`: without them attaching a project and every
+  database create fail with 403. The API server of the database cluster has to listen on 6443. Setting the key back to false leaves the policies in place; delete
   them by hand. With the platform-managed backup store (`platformManaged` and `platformInstallationId` on the
   provider) the fence admits the internal store's namespace (`config.database.backup.storeNamespace`, from the
   BOM's `objectstore-internal` component — not a hard-coded name) on 9000/TCP, and the CloudNativePG
   barman-cloud plugin server in `cnpg-system` on 9090/TCP (the CNPG-I lifecycle endpoint the operator calls; the
   instance-side barman-cloud sidecar in the database pod uploads directly, so the database-pod rule is kept until
-  the lab drill traces the path). Any other object store is not admitted, so a provider
+  the lab drill traces the path). Any other object store is not admitted by `true`, so a provider
   that sets it together with
   `config.database.backup` is refused when it is built: behind the fence every PostgreSQL pod's WAL
-  archiving would fail until `pg_wal` fills its volume.
-- Both keys are stamped on a namespace when it is next ensured: a project's first attach to the
+  archiving would fail until `pg_wal` fills its volume. Use `"public"` there.
+- `config.database.egressFence: "public"` — the same fence with two things open, and what the installer sets
+  ([below](#where-a-database-may-connect-to)).
+- The placement is stamped on a namespace when it is next ensured: a project's first attach to the
   provider, a new database create, or backups turned on for an older database (see Backups and
-  restore). Nothing in the sync ensures a namespace again, so a project attached before the key was
-  set keeps its namespace as it is until then, and pods already running are not moved.
+  restore). A project attached before the key was set keeps its namespace as it is until then, and pods
+  already running are not moved. The fence is also written at every provider sync, into the namespace of every project
+  that has a database.
 - `config.services.database.<region> = true` — un-hides the client Databases surface and
   enables the sync.
 
 Seed example: `deploy/seed/external-service-dev.json` (`svc-dbaas-dev`). It is for development and lists every engine: take
 the offers from [the table above](#what-was-tried-of-the-other-engines), not from there.
+
+### Where a database may connect to
+
+The administrator of a database can make it open connections: with foreign data wrappers, `dblink`, a subscription or
+`COPY … FROM PROGRAM`. Its pod runs on the database cluster. With `config.database.egressFence: "public"` the pods of a
+`pc-db-<projectId>` namespace reach only:
+
+- the other pods of the same project's databases;
+- the DNS (kube-dns) and the API server (port 6443) of the database cluster;
+- the address and port of `config.database.backup.endpoint`, also where it is private, and the barman-cloud plugin server;
+- every public IPv4 address, except `config.network.blockedCidrs` and `peerBlockedCidrs` of all Proxmox providers.
+
+Private, loopback, link-local (the metadata address), shared and multicast ranges, all IPv6 and the machines and other
+Services of the database cluster are refused. Connections **to** a database are not affected, and no database restarts.
+The load balancer address of another database is private as a rule, so it is refused too: a database reaches another one of the
+**same project** at the name `<id>-lb` and its usual port.
+
+The installer sets the key and the right for it: on a new site, and on an existing one with `make upgrade`, where the provider has no
+`egressFence` yet. `false` there is your word and stays. With several database providers on the site's backup store it sets none.
+On a database cluster you run yourself, which needs Cilium and an API server on port 6443:
+
+1. Apply `deploy/dbaas-cluster/egress-rbac.yaml`.
+2. Set the key ([the whole block has to be sent](#one-key-of-the-database-block)). The next provider sync fences the projects that exist.
+
+The backup store must have an address outside the database cluster. The name of a Service there is refused when the provider is built.
+An address that MetalLB announces **from the database cluster itself** cannot be checked by the portal, and backups to it would
+stop: leave the key out on such a site. The portal looks the store's name up at every sync. When it has no address the policy stays as it was.
+
+The page of the provider (**Cloud providers**) says when the key is not set. When a policy could not be written, the log of the
+provider sync has the error. To look by hand: `kubectl -n pc-db-<projectId> get ciliumnetworkpolicy proxcloud-default-egress -o yaml`.
 
 ### One key of the database block
 

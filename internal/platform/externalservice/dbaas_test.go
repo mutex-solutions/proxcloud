@@ -220,6 +220,7 @@ func TestNamespacePlacementAndEgressFence(t *testing.T) {
 		"absent":         {map[string]any{"database": map[string]any{}}, 0, false},
 		"configured":     {map[string]any{"namespacePlacement": placement, "database": map[string]any{"egressFence": true}}, 1, true},
 		"fence not bool": {map[string]any{"database": map[string]any{"egressFence": "true"}}, 0, false},
+		"public":         {map[string]any{"database": map[string]any{"egressFence": "public"}}, 0, true},
 	} {
 		es := &ExternalService{Config: tc.config}
 		d, k := es.DbaasConfig(), es.KamajiConfig()
@@ -232,7 +233,7 @@ func TestNamespacePlacementAndEgressFence(t *testing.T) {
 		if tc.selectors > 0 && (len(d.NamespacePlacement.Tolerations) != 1 || len(k.NamespacePlacement.Tolerations) != 1) {
 			t.Errorf("%s: tolerations %v %v", name, d.NamespacePlacement.Tolerations, k.NamespacePlacement.Tolerations)
 		}
-		if d.EgressFence != tc.fence {
+		if d.EgressFence != tc.fence || d.EgressPublic != (name == "public") {
 			t.Errorf("%s: EgressFence = %v", name, d.EgressFence)
 		}
 	}
@@ -283,7 +284,7 @@ func TestDbaasServiceListsTheBackupStore(t *testing.T) {
 // The provider says when all its databases hold one backup key, and stops saying it once the portal can make one for each project.
 func TestDbaasNotesTheSharedBackupKey(t *testing.T) {
 	backup := map[string]any{"endpoint": "http://192.0.2.5:9000", "bucket": "cnpg-backups", "prefix": "backups"}
-	cfg := map[string]any{"provider": "dbaas", "database": map[string]any{"backup": backup}}
+	cfg := map[string]any{"provider": "dbaas", "database": map[string]any{"egressFence": "public", "backup": backup}}
 	if notes := DbaasConfigNotes(cfg); len(notes) != 1 || !strings.Contains(notes[0], "the databases of all projects hold the same backup key") {
 		t.Errorf("one key for all: %v", notes)
 	}
@@ -291,7 +292,13 @@ func TestDbaasNotesTheSharedBackupKey(t *testing.T) {
 	if notes := DbaasConfigNotes(cfg); notes != nil {
 		t.Errorf("a key for each project: %v", notes)
 	}
-	if notes := DbaasConfigNotes(map[string]any{"provider": "dbaas", "database": map[string]any{}}); notes != nil {
+	if notes := DbaasConfigNotes(map[string]any{"provider": "dbaas", "database": map[string]any{"egressFence": true}}); notes != nil {
 		t.Errorf("no backups: %v", notes)
+	}
+	// Whoever runs the provider hears that its databases reach the site's network, also when the value is a mistake.
+	for _, v := range []any{nil, false, "true"} {
+		if notes := DbaasConfigNotes(map[string]any{"database": map[string]any{"egressFence": v}}); len(notes) != 1 || !strings.Contains(notes[0], "deploy/dbaas-cluster/egress-rbac.yaml") {
+			t.Errorf("egressFence %v: %v", v, notes)
+		}
 	}
 }

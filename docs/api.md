@@ -2397,7 +2397,8 @@ On a Kubernetes provider (from v0.18.0) `POST /api/v1/admin/service` and `PUT /a
 `config.cluster.proxmoxServiceId` is anything but `""` or the id of a Proxmox provider. A `PUT` that leaves the key out or sends the
 stored value keeps what is stored, unless it changes `config.cluster.pveApiUrl`: then the key becomes the Proxmox provider that has the
 new address, or `""` when that cannot be told, and the answer has it. `configNotes` of `GET /api/v1/admin/service/{id}` says when
-another Proxmox provider than the named one has the address, or none of several has it.
+another Proxmox provider than the named one has the address, or none of several has it. It also says when the control planes of
+customers' clusters can reach the site's private network ([managed-k8s.md](managed-k8s.md#where-a-control-plane-may-connect-to)).
 
 Opening a project: `POST /api/v1/project/{id}/init` provisions an ENABLED
 project on its services, and enables a DISABLED one nothing holds any more.

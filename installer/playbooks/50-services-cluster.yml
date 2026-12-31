@@ -105,6 +105,7 @@
         - {src: "{{ pc_repo_root }}/deploy/mgmt-cluster/appproject.yaml", dest: manifests/mgmt-appproject.yaml}
         - {src: "{{ pc_repo_root }}/deploy/mgmt-cluster/argocd-health.yaml", dest: manifests/mgmt-health.yaml}
         - {src: "{{ pc_repo_root }}/deploy/dbaas-cluster/rbac.yaml", dest: manifests/dbaas-rbac.yaml}
+        - {src: "{{ pc_repo_root }}/deploy/dbaas-cluster/egress-rbac.yaml", dest: manifests/dbaas-egress-rbac.yaml}
         - {src: "{{ pc_repo_root }}/deploy/dbaas-cluster/appproject.yaml", dest: manifests/dbaas-appproject.yaml}
         - {src: "{{ pc_repo_root }}/deploy/dbaas-cluster/argocd-health.yaml", dest: manifests/dbaas-health.yaml}
         - {src: files/argocd-default-project.yaml, dest: manifests/default-appproject.yaml}

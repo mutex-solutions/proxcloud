@@ -97,7 +97,8 @@ func TestScheduledKubernetesPlatformAccessRemoval(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, db := t.Context(), freshPG(t)
 			mustInsert(t, db, "externalService", pgdoc.M{"_id": "pve", "type": externalservice.TypeCloud, "status": externalservice.StatusDisabled,
-				"config": pgdoc.M{"provider": "proxmox", "platformAccess": pgdoc.M{"enabled": true, "cidrs": []string{}}}})
+				"config": pgdoc.M{"provider": "proxmox", "platformAccess": pgdoc.M{"enabled": true, "cidrs": []string{}},
+					"network": pgdoc.M{"blockedCidrs": []string{"9.9.9.0/24"}}}})
 			mustInsert(t, db, "externalService", pgdoc.M{"_id": "k8s", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
 				"config": pgdoc.M{"provider": "kamaji", "region": "r1", "cluster": pgdoc.M{"proxmoxServiceId": "pve"},
 					"services": pgdoc.M{"kubernetes": pgdoc.M{"r1": tt.offered}}}})
@@ -134,7 +135,7 @@ func TestScheduledKubernetesPlatformAccessRemoval(t *testing.T) {
 			job := syncjob.New(project.NewRepo(db), services, rows, nil).WithProjectTimeout(time.Second).
 				WithKamajiFactory(func(es *externalservice.ExternalService) (*kamaji.Service, error) {
 					svc := kamaji.NewWithAPI(&kube, es.KamajiConfig(), es.ID)
-					svc.AppLock = locks.HoldWork
+					svc.AppLock, svc.EgressSite = locks.HoldWork, services.ControlPlaneEgress
 					return svc, nil
 				})
 			run, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -148,6 +149,11 @@ func TestScheduledKubernetesPlatformAccessRemoval(t *testing.T) {
 				locks.Now(ctx), "k8s-app-k8s-"+id).Scan(&held)
 			if err != nil || held != tt.slowUnlock {
 				t.Errorf("application lock held = %v, want %v: %v", held, tt.slowUnlock, err)
+			}
+			// The control planes of a cluster that exists are fenced by the same pass, with the operator's blocked ranges.
+			if fence, _ := json.Marshal(kube.policy); !strings.Contains(string(fence), kamaji.ControlPlaneFenceName) ||
+				!strings.Contains(string(fence), `"namespace":"pc-p1"`) || !strings.Contains(string(fence), `"9.9.9.0/24"`) {
+				t.Errorf("control plane fence after the sync = %s", fence)
 			}
 			got := accessNetwork(kube.apps[id])
 			if want := []any{customer}; !reflect.DeepEqual(got["loadBalancerSourceRanges"], want) || !reflect.DeepEqual(got["clientAllowedCidrs"], want) {
@@ -168,6 +174,16 @@ func TestScheduledKubernetesPlatformAccessRemoval(t *testing.T) {
 type scheduledAccessKube struct {
 	*quotaKube
 	slowReply bool
+	policy    map[string]any
+}
+
+func (*scheduledAccessKube) ListPodsAllNamespaces(context.Context, string) ([]map[string]any, error) {
+	return []map[string]any{{"metadata": map[string]any{"namespace": "kamaji-system"}}}, nil
+}
+
+func (k *scheduledAccessKube) ApplyNetworkPolicy(_ context.Context, np map[string]any) error {
+	k.policy = np
+	return nil
 }
 
 func (*scheduledAccessKube) ListSecretsAllNamespaces(context.Context, string) ([]map[string]any, error) {

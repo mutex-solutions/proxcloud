@@ -333,6 +333,7 @@ func run() error {
 	// endpoints (init menu / project services) can resolve external services too. It shares `enc`
 	// (declared above, near the mail gateway) so write-encrypt and read-decrypt use the same key.
 	esSvc := externalservice.NewService(externalservice.NewRepo(pg), enc)
+	esSvc.SignInIssuer = cfg.Auth.Main.IssuerURI
 	projectH := project.NewHandler(
 		projectSvc,
 		project.NewPolicy(orgPolicy),
@@ -395,6 +396,7 @@ func run() error {
 		if err == nil {
 			ds.SetImageRebuilds(imageRebuilds)
 			ds.SetCleanupStore(cloudRepo)
+			ds.SetBlockedRanges(esSvc.BlockedRanges)
 		}
 		return ds, err
 	}
