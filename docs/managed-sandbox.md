@@ -1159,7 +1159,7 @@ it inherits from `/pool` (no power, disk, console or clone on a VM that faces th
 Limits, as for every P8-1 appliance: one VM, no standby (a single point of failure for every sandbox's ports), security
 updates by hand, and no client address at the proxy (TCP passthrough without the PROXY protocol). Idle connections
 stay open for an hour (P8-1's 60 s would cut a quiet WebSocket or SSE stream); sandbox-proxy closes a connection that
-sends no request headers within 10 s. Without
+sends no request headers within 10 s, and one with no request open after 120 s (an open WebSocket or stream stays). Without
 `sandbox.entry.public.bridge` there is no appliance: forward TCP 443 to `sandbox.proxy.address` yourself (a site that
 publishes sandboxes over a VPN only does that, D4).
 

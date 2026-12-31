@@ -196,6 +196,13 @@ func publicHandler(domain string, pub *sandboxproxy.FnPublic, env func(string) s
 	return sandboxproxy.PublicFunctionHandler(domain, pub, sandboxproxy.K8sFnPublicLookup(k), sandboxproxy.K8sFnPods(k), waker, act, log), drain
 }
 
+// newProxyServer is the server of the proxy's own port, private and public. No WriteTimeout/ReadTimeout: sandbox
+// responses and WebSockets stream indefinitely. A connection with no request open is not kept: IdleTimeout ends one that
+// has had its answer (HTTP/2 too), ReadHeaderTimeout one that never asks.
+func newProxyServer() *http.Server {
+	return &http.Server{Addr: ":8080", ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+}
+
 // serveOn serves s on ln, at most limit connections at once (0: no cap). A connection above the cap is not accepted
 // until one ends: it waits in the kernel's queue and holds nothing of this process.
 func serveOn(s *http.Server, ln net.Listener, limit int) error {
@@ -277,11 +284,10 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	health := &http.Server{Addr: ":8081", Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go listen(health, 0)
 
-	// No WriteTimeout/ReadTimeout: sandbox responses and WebSockets stream indefinitely.
-	proxy := &http.Server{Addr: ":8080", ReadHeaderTimeout: 10 * time.Second}
-	maxConns := 0
-	if pub != nil { // anyone can open a connection: one that sends nothing more is not kept, and they are counted
-		proxy.IdleTimeout, maxConns = 2*time.Minute, pub.MaxConnections
+	proxy := newProxyServer()
+	maxConns := 0 // the private proxy holds sandboxes' long streams: a cap shared by all of them would let one caller stop the rest
+	if pub != nil {
+		maxConns = pub.MaxConnections
 	}
 	if dir := os.Getenv("SANDBOX_TLS_DIR"); dir != "" {
 		// The Secret is empty until cert-sync's first copy: wait for it rather than crash-loop into a long backoff.

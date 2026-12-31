@@ -185,6 +185,8 @@ The **Metrics** tab chooses where the traffic-billing job reads per-VM network u
 - `none` turns traffic metering off.
 - `prometheus` reads a Prometheus-compatible endpoint (Prometheus, Mimir, VictoriaMetrics or Thanos). Set the endpoint URL and the metric schema, plus headers, credentials or a custom CA if needed. The only schema today is `libvirt-exporter`, a legacy layout that doesn't match Proxmox VMs yet.
 
+Put a password or token in its own field, not in the URL or the headers: every operator who can open the provider sees those, so ProxCloud refuses a header such as `Authorization`, `Cookie` or `X-Api-Key`. When you change the endpoint to another server, enter the password or token again. The stored one is sent only to the server you entered it for.
+
 Always run **Test** after you change the source. A misconfigured source doesn't fail loudly; ingestion stops and traffic goes unbilled. The same settings are available through `PUT /api/v1/admin/service/{id}/metrics-config`, `POST /api/v1/admin/service/{id}/metrics-test`, and the admin MCP tools `set_metrics_config` and `test_metrics_config`.
 
 ## After the provider is saved

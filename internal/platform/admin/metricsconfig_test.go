@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -59,6 +60,9 @@ func TestMetricsConfigValidationMatrix(t *testing.T) {
 		{"non-http-url", `{"source":"prometheus","prometheus":{"url":"mimir.example"}}`, "http(s)"},
 		{"userinfo-url", `{"source":"prometheus","prometheus":{"url":"https://u:p@mimir.example"}}`, "prometheusAuth"},
 		{"authorization-header", `{"source":"prometheus","prometheus":{"url":"https://m.example","headers":{"authorization":"Bearer x"}}}`, "prometheusAuth"},
+		{"key-header", `{"source":"prometheus","prometheus":{"url":"https://m.example","headers":{"X-Api-Key":"s3cret"}}}`, "prometheusAuth"},
+		{"cookie-header", `{"source":"prometheus","prometheus":{"url":"https://m.example","headers":{"Cookie":"a=b"}}}`, "prometheusAuth"},
+		{"unreadable-url", `{"source":"prometheus","prometheus":{"url":"https://u:p%@mimir.example"}}`, "http(s)"},
 		{"bad-schema", `{"source":"prometheus","prometheus":{"url":"https://m.example","schema":"nope"}}`, "schema must be one of"},
 	}
 	for _, c := range cases {
@@ -112,5 +116,63 @@ func TestMetricsConfigSecretLeaves(t *testing.T) {
 	}
 	if _, ok := secret["prometheusBearerToken"]; ok {
 		t.Fatalf("\"-\" must clear the stored token: %#v", secret)
+	}
+}
+
+// The connection save and the create take the whole config.metrics block, so they hold it to the same rule. A block that
+// comes back as it is stored passes: a row from before the rule keeps working.
+func TestMetricsBlockCarriesNoCredential(t *testing.T) {
+	save := func(doc pgdoc.M, metrics string) *httpx.HTTPError {
+		req := httptest.NewRequest("PUT", "/service/svc-1", strings.NewReader(`{"config":{"metrics":`+metrics+`}}`))
+		return (&Handler{}).applyServiceConnectionBody(req, doc)
+	}
+	old := `{"source":"prometheus","prometheus":{"url":"https://m.example","headers":{"Authorization":"Bearer x"}}}`
+	for metrics, refused := range map[string]bool{
+		old: true,
+		`{"source":"prometheus","prometheus":{"url":"https://u:p@m.example"}}`:                                  true,
+		`{"source":"prometheus","prometheus":{"url":"https://m.example","headers":{"X-Scope-OrgID":"tenant"}}}`: false,
+	} {
+		if err := save(pgdoc.M{"config": pgdoc.M{"provider": "powerdns"}}, metrics); (err != nil) != refused {
+			t.Errorf("connection save of %s: %v", metrics, err)
+		}
+		if !refused {
+			continue
+		}
+		var block map[string]any
+		_ = json.Unmarshal([]byte(metrics), &block)
+		if _, err := (&Handler{}).createExternalService(t.Context(), map[string]any{"name": "p", "config": map[string]any{"provider": "powerdns", "metrics": block}}); err == nil || !strings.Contains(err.Error(), "prometheusAuth") {
+			t.Errorf("create with %s: %v", metrics, err)
+		}
+		if err := save(pgdoc.M{"config": pgdoc.M{"provider": "powerdns", "metrics": block}}, metrics); err != nil {
+			t.Errorf("a stored block sent back unchanged: %v", err)
+		}
+	}
+}
+
+// What counts as another server for a stored credential.
+func TestMovedCredential(t *testing.T) {
+	for _, tc := range []struct {
+		was, now string
+		refused  bool
+	}{
+		{"https://m.example", "https://M.example:443/prometheus", false},
+		{"https://m.example", "", false},
+		{"https://m.example", "https://other.example", true},
+		{"https://m.example", "http://m.example", true},
+		{"https://m.example", "https://m.example:8443", true},
+		{"https://m.example", "https://m.example@other.example", true},
+		{"", "https://other.example", true},
+	} {
+		row := func(address, secret string) pgdoc.M {
+			return pgdoc.M{"config": pgdoc.M{"apiUrl": address}, "secret": pgdoc.M{"apiKey": secret}}
+		}
+		if err := movedCredentialErr(sentCredentials(row(tc.was, "a")), sentCredentials(row(tc.now, "a"))); (err != nil) != tc.refused {
+			t.Errorf("%q to %q: %v", tc.was, tc.now, err)
+		}
+		for _, secret := range []string{"", "b"} {
+			if err := movedCredentialErr(sentCredentials(row(tc.was, "a")), sentCredentials(row(tc.now, secret))); err != nil {
+				t.Errorf("%q to %q with the secret %q: %v", tc.was, tc.now, secret, err)
+			}
+		}
 	}
 }

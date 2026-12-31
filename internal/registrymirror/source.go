@@ -128,7 +128,7 @@ func (j *copyJob) login(res *http.Response) int {
 	if j.Username != "" {
 		req.SetBasicAuth(j.Username, j.Password)
 	}
-	token, err := j.worker.public.Do(req)
+	token, err := j.fetch(req)
 	if err != nil {
 		return 503
 	}
@@ -164,7 +164,7 @@ func (j *copyJob) denial() (status int, imageOnly bool) {
 		return 503, false
 	}
 	req.SetBasicAuth(j.Username, j.Password)
-	res, err := j.worker.public.Do(req)
+	res, err := j.fetch(req)
 	if err != nil {
 		return 503, false
 	}
@@ -202,6 +202,66 @@ func rate(s string) string {
 	return n
 }
 
+// A copy holds one of the site's few slots, so its source must not get to hold it for the whole hour: one that goes
+// silent, or falls behind a floor, ends the copy.
+// ponytail: a source just above the floor still holds its slot until the hour ends, at the price of really sending that
+// much.
+var (
+	sourceStall = time.Minute     // nothing received for this long
+	sourceGrace = 3 * time.Minute // what a copy's source gets on top of sourceMinRate
+)
+
+// sourceMinRate is what the source has to average, in bytes a second. A layer that is cut starts again from zero, so the
+// floor has to stay under what a slow uplink shared by all copies gives each of them, or a large layer never arrives.
+const sourceMinRate = 128 << 10
+
+// fetch sends req to the source. What it waits for the answer and for its body counts against the job: many small
+// answers must not each start with a new grace. The time a slow registry of ours takes to store the body does not count.
+func (j *copyJob) fetch(req *http.Request) (*http.Response, error) {
+	ctx, cancel := context.WithCancel(req.Context())
+	b := &sourceBody{j: j, cancel: cancel}
+	var res *http.Response
+	_, err := b.timed(func() (_ int, err error) {
+		res, err = j.worker.public.Do(req.WithContext(ctx))
+		return 0, err
+	})
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	b.ReadCloser, res.Body = res.Body, b
+	return res, nil
+}
+
+type sourceBody struct {
+	io.ReadCloser
+	j      *copyJob
+	cancel context.CancelFunc
+}
+
+func (b *sourceBody) timed(wait func() (int, error)) (int, error) {
+	earned := time.Duration(b.j.received.Load()/sourceMinRate) * time.Second
+	timer := time.AfterFunc(min(sourceStall, sourceGrace+earned-time.Duration(b.j.waited.Load())), func() {
+		b.j.slow.Store(true)
+		b.cancel()
+	})
+	defer timer.Stop()
+	start := time.Now()
+	n, err := wait()
+	b.j.received.Add(int64(n))
+	b.j.waited.Add(int64(time.Since(start)))
+	return n, err
+}
+
+func (b *sourceBody) Read(p []byte) (int, error) {
+	return b.timed(func() (int, error) { return b.ReadCloser.Read(p) })
+}
+
+func (b *sourceBody) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
+}
+
 func (j *copyJob) read(method, path string) (*http.Response, int) {
 	return j.readOnce(method, path, true)
 }
@@ -217,7 +277,7 @@ func (j *copyJob) readOnce(method, path string, login bool) (*http.Response, int
 	if j.auth != "" {
 		req.Header.Set("Authorization", j.auth)
 	}
-	res, err := j.worker.public.Do(req)
+	res, err := j.fetch(req)
 	if err != nil {
 		return nil, 503
 	}

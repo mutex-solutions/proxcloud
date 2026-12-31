@@ -205,14 +205,14 @@ func TestPrometheusAuthHeaders(t *testing.T) {
 // errors (they must NOT read as "0 usage").
 func TestPrometheusErrors(t *testing.T) {
 	t.Run("http-401", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusUnauthorized)
-			fmt.Fprint(w, "no org id")
+			fmt.Fprint(w, r.Header.Get("Authorization"))
 		}))
 		defer srv.Close()
-		p, _ := NewPrometheus(PrometheusConfig{URL: srv.URL})
-		if err := p.Ping(context.Background()); err == nil || !strings.Contains(err.Error(), "401") {
-			t.Fatalf("expected 401 error, got %v", err)
+		p, _ := NewPrometheus(PrometheusConfig{URL: srv.URL, BearerToken: "s3cret"})
+		if err := p.Ping(context.Background()); err == nil || !strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), "s3cret") {
+			t.Fatalf("expected a 401 error without the reply, got %v", err)
 		}
 	})
 	t.Run("promql-error-envelope", func(t *testing.T) {

@@ -355,3 +355,10 @@ func TestStopServingEndsAtTheDeadline(t *testing.T) {
 		t.Errorf("%d requests counted open, want the one left", n.Load())
 	}
 }
+
+// Both modes close a connection that has no request open: the private proxy serves every sandbox.
+func TestProxyServerEndsIdleConnections(t *testing.T) {
+	if s := newProxyServer(); s.IdleTimeout <= 0 || s.ReadHeaderTimeout <= 0 || s.ReadTimeout != 0 || s.WriteTimeout != 0 {
+		t.Errorf("idle %v, header %v, read %v, write %v", s.IdleTimeout, s.ReadHeaderTimeout, s.ReadTimeout, s.WriteTimeout)
+	}
+}
