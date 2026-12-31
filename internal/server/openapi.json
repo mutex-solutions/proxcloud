@@ -18163,8 +18163,8 @@
     "responses": {
      "200": {"description": "Limits by project ID.", "content": {"application/json": {"schema": {
       "type": "object", "required": ["data"], "properties": {"next_marker": {"type": "string"}, "data": {"type": "array", "items": {
-       "type": "object", "required": ["project_id", "max_machines", "rentals"],
-       "properties": {"project_id": {"type": "string"}, "max_machines": {"type": "integer"}, "rentals": {"type": "integer", "description": "Rentals that count against the limit now."}}
+       "type": "object", "required": ["project_id", "max_machines", "rentals", "iso"],
+       "properties": {"project_id": {"type": "string"}, "max_machines": {"type": "integer"}, "rentals": {"type": "integer", "description": "Rentals that count against the limit now."}, "iso": {"type": "boolean", "description": "The project may install from its own ISO."}}
       }}}
      }}}},
      "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}

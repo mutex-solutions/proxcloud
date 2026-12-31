@@ -171,6 +171,19 @@ func (c *Client) PatchNode(ctx context.Context, n NodeSpec) error {
 	return err
 }
 
+// PatchLogin gives a node another address or login of its BMC. Everything else of its record, also of one that is installed,
+// stays as it is.
+func (c *Client) PatchLogin(ctx context.Context, id, bmc, username, password string) error {
+	if !ValidUUID(id) || bmc == "" || username == "" || password == "" {
+		return fmt.Errorf("%w: incomplete login", ErrRefused)
+	}
+	set := func(key, v string) map[string]any {
+		return map[string]any{"op": "add", "path": "/driver_info/" + key, "value": v}
+	}
+	_, err := c.write(ctx, http.MethodPatch, "/v1/nodes/"+id, []any{set("redfish_address", bmc), set("redfish_username", username), set("redfish_password", password)}, http.StatusOK)
+	return err
+}
+
 // PortNode is the node that a port belongs to, and its hardware address.
 func (c *Client) PortNode(ctx context.Context, id string) (node, mac string, err error) {
 	if !ValidUUID(id) {

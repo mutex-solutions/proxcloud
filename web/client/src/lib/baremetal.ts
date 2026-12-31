@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query"
 import { ApiError, apiFetch } from "@/lib/api"
 
-export type BareMetalClass = { id: string; name: string; vcpus: number; ramMb: number; diskGb: number; gpuCount?: number; available: boolean; currency?: string; monthlyPrice?: number }
+export type BareMetalClass = { id: string; name: string; vcpus: number; ramMb: number; diskGb: number; gpuModel?: string; gpuCount?: number; available: boolean; currency?: string; monthlyPrice?: number }
 export type BareMetalOffers = {
   classes: BareMetalClass[]
   images: { id: string; name: string }[]
@@ -121,6 +121,9 @@ export function powerActions(s: BareMetalServer): Record<PowerAction, boolean> {
     reboot: delivered && s.power !== "off",
   }
 }
+
+// The cards of a class, "" for one without.
+export const gpuText = (c?: BareMetalClass) => (c?.gpuCount ? `${c.gpuCount} × ${c.gpuModel ?? "GPU"}` : "")
 
 const OPERATION = { on: "Switching on…", off: "Switching off…", reboot: "Rebooting…" }
 export const powerText = (s: BareMetalServer) =>

@@ -24,7 +24,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { ApiError, apiFetch } from "@/lib/api"
 import {
-  IMAGE_ISO, bareMetalKey, bareMetalPath, bareMetalSteps, powerActions, powerText, useBareMetalOffers, useBareMetalServer,
+  IMAGE_ISO, bareMetalKey, bareMetalPath, bareMetalSteps, gpuText, powerActions, powerText, useBareMetalOffers, useBareMetalServer,
   useBareMetalServers, type BareMetalServer, type PowerAction,
 } from "@/lib/baremetal"
 import { BareMetalISOPanel } from "./BareMetalISOPanel"
@@ -198,6 +198,7 @@ export function BareMetalDetailPage() {
   const steps = bareMetalSteps(s)
   const at = steps.findIndex((step) => step.current)
   const can = powerActions(s)
+  const rentedClass = offers?.classes.find((c) => c.id === s.class)
   const network = offers?.networks.find((n) => n.id === s.networkId)
   const rented = s.state !== "returning" && s.state !== "returned"
   const confirm = dialog && dialog !== "return" ? CONFIRM[dialog] : undefined
@@ -247,7 +248,8 @@ export function BareMetalDetailPage() {
         <DetailItem label="Gateway" mono>{s.gateway ?? "—"}</DetailItem>
         <DetailItem label="Network">{network?.name ?? s.networkId}{s.cidr ? ` (${s.cidr})` : ""}</DetailItem>
         <DetailItem label="Power">{powerText(s)}</DetailItem>
-        <DetailItem label="Class">{offers?.classes.find((c) => c.id === s.class)?.name ?? s.class}</DetailItem>
+        <DetailItem label="Class">{rentedClass?.name ?? s.class}</DetailItem>
+        {gpuText(rentedClass) && <DetailItem label="GPUs">{gpuText(rentedClass)}</DetailItem>}
         <DetailItem label="Image">{offers?.images.find((i) => i.id === s.image)?.name ?? s.image}</DetailItem>
         {s.keyName && <DetailItem label="Key pair">{s.keyName}</DetailItem>}
         <DetailItem label="Ordered">{fmtDateTime(s.createdAt)}</DetailItem>

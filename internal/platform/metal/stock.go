@@ -82,6 +82,8 @@ type EngineSettings struct {
 	RootDisk    string `json:"root_disk"`
 }
 
+// ConfigureEngine saves the class, the system disk and the BMC login of a machine that nobody uses. For a rental it takes
+// another address or login of the same BMC, while no job works on the machine: Maintainer.SendLogin then tells the engine.
 func (s *Store) ConfigureEngine(ctx context.Context, site, id string, in EngineSettings, es *externalservice.Service) (Machine, error) {
 	u, err := url.Parse(in.BMCAddress)
 	if !validID(id) || !validID(site) || !validID(in.Class) || !validID(in.RootDisk) ||
@@ -106,20 +108,34 @@ func (s *Store) ConfigureEngine(ctx context.Context, site, id string, in EngineS
 		if err != nil {
 			return err
 		}
-		m, err = machine(tx.QueryRow(ctx, machines+` WHERE id=$1 AND identity->>'site'=$2 FOR UPDATE`, id, site))
+		var l Lease
+		m, l, err = s.lockUnused(ctx, tx, id)
+		rented := l.Mode == Rental && m.StockState == StockLeased
+		if rented && errors.Is(err, ErrConflict) { // its customer keeps it: only the login may change
+			var busy bool
+			if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM metal_maintenance WHERE machine_id=$1 AND ended_at IS NULL)`, id).Scan(&busy); err == nil && busy {
+				err = ErrBusy
+			}
+		}
 		if err != nil {
 			return err
 		}
-		if m.StockState == StockQuarantined { // a wrong address or login must not hold a machine for ever
-			held, err := scanMaintenance(tx.QueryRow(ctx, maintenances+` WHERE machine_id=$1 AND ended_at IS NULL`, id))
-			if err != nil && !errors.Is(err, ErrNotFound) {
+		if m.Identity.Site != site {
+			return ErrNotFound
+		}
+		if l.ID != "" {
+			if in.Class != m.Class || rented && in.RootDisk != m.RootDisk {
+				return fmt.Errorf("%w: the machine is rented. Only the address and the login of its BMC can change, not its class or system disk", ErrConflict)
+			}
+			// A rental gets power requests before the next inspection could tell that the BMC is another machine's.
+			var other bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM metal_machines WHERE id<>$1 AND rtrim(bmc_address,'/')=rtrim($2,'/') AND identity->>'system_id'=$3)`,
+				id, in.BMCAddress, m.Identity.SystemID).Scan(&other); err != nil {
 				return err
 			}
-			if err := releasable(ctx, tx, m, held); err != nil {
-				return err
+			if other {
+				return fmt.Errorf("%w: another machine has this BMC address and system ID", ErrConflict)
 			}
-		} else if m.StockState != StockEnrolled || m.NodeUUID != "" {
-			return ErrConflict
 		}
 		if !slices.Contains(m.Identity.DiskSerials, in.RootDisk) {
 			return fmt.Errorf("%w: root disk was not enrolled", ErrInvalid)
@@ -148,11 +164,12 @@ type ProjectLimit struct {
 	ProjectID   string `json:"project_id"`
 	MaxMachines int32  `json:"max_machines"`
 	Rentals     int64  `json:"rentals"`
+	ISO         bool   `json:"iso"` // may install its own ISO
 }
 
 func (s *Store) ProjectLimits(ctx context.Context, marker string, limit int) ([]ProjectLimit, error) {
 	rows, err := s.db.Pool.Query(ctx, `SELECT project_id, max_machines, (SELECT count(*) FROM metal_leases l
-WHERE l.project_id=p.project_id AND assignment_mode='rental' AND `+activeLease+`)
+WHERE l.project_id=p.project_id AND assignment_mode='rental' AND `+activeLease+`), iso
 FROM metal_project_limits p WHERE project_id >= $1 ORDER BY project_id LIMIT $2`, marker, limit)
 	if err != nil {
 		return nil, err

@@ -111,6 +111,59 @@ func TestRentalReturnedAfterACorrection(t *testing.T) {
 	}
 }
 
+// The password of the BMC is changed while a customer has the machine, and again during its return. The new login reaches
+// the engine at once, so the customer can switch the machine and its return ends with a proven erase.
+func TestRentedMachineGetsANewLogin(t *testing.T) {
+	b := rentalBench(t)
+	other := metalEnroll(t, b.ctx, b.store, 2)
+	b.exec(`UPDATE metal_machines SET bmc_address='https://other.example/' WHERE id=$1`, other.ID)
+	l := b.order("order")
+	same := func(*metal.EngineSettings) {}
+	send := func(password string) {
+		t.Helper()
+		if err := errors.Join(b.configure("https://moved.example", password, same), b.runner.SendLogin(b.ctx, b.m.ID)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.refuse("while it is installed", b.configure("https://bmc.example", "second", same), "not finished")
+	b.delivered(l)
+	b.engine.login = "second"
+	b.refuse("another class", b.configure("https://bmc.example", "second", func(in *metal.EngineSettings) { in.Class = "big" }), "not its class")
+	b.refuse("another system disk", b.configure("https://bmc.example", "second", func(in *metal.EngineSettings) { in.RootDisk = b.m.Identity.DiskSerials[1] }), "system disk")
+	b.refuse("another machine's BMC", b.configure("https://other.example", "second", same), "another machine")
+	b.engine.away = true
+	if err := b.configure("https://moved.example", "second", same); err != nil {
+		t.Fatal(err)
+	}
+	b.refuse("the engine is away", b.runner.SendLogin(b.ctx, b.m.ID), "saved, but the engine did not take it")
+	b.engine.away = false
+	send("second")
+	if info := b.engine.node["driver_info"].(map[string]any); info["redfish_address"] != "https://moved.example" || b.engine.node["provision_state"] != "active" || b.engine.deploy == nil {
+		t.Fatalf("%v", b.engine.node)
+	}
+	if b.power(l, metal.PowerOff); b.engine.power != "power off" {
+		t.Fatalf("not switched: %v", b.engine.calls)
+	}
+	b.power(l, metal.PowerOn)
+
+	b.engine.login = "third"
+	r := b.giveBack(l)
+	for _, step := range []string{"return_power_off", "quarantine_power_off"} {
+		b.until(step)
+		b.exec(`UPDATE metal_maintenance SET progress=jsonb_set(progress,'{since}',to_jsonb(now()-interval '1 hour')) WHERE ended_at IS NULL`)
+	}
+	if m, h := b.drain(); m.StockState != metal.StockQuarantined || h.Step != "quarantined" || b.engine.power != "power on" {
+		t.Fatalf("%+v\n%+v", m, h)
+	}
+	b.refuse("another class during the return", b.configure("https://moved.example", "third", func(in *metal.EngineSettings) { in.Class = "big" }), "not its class")
+	send("third")
+	b.begin("OPS-1")
+	b.back(l, r, 1)
+	if err := b.runner.SendLogin(b.ctx, b.m.ID); err != nil { // nobody rents it: its next preparation tells the engine
+		t.Fatal(err)
+	}
+}
+
 // Writing a machine off ends the rental that waits for it and leaves no hold, and its place can be used again.
 func TestMachineRetired(t *testing.T) {
 	b, l, _ := brokenReturn(t)

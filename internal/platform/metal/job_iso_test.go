@@ -14,8 +14,11 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 )
 
 const isoBytes = "0123456789"
@@ -247,6 +250,10 @@ func TestISOInstallFails(t *testing.T) {
 			b.until("install_iso_run")
 			b.exec(`UPDATE metal_maintenance SET progress=jsonb_set(progress,'{since}',to_jsonb(now()-interval '6 hours 1 minute')) WHERE ended_at IS NULL`)
 		}, "install_iso_run took longer than 6h0m0s: the installer or its customer to report"},
+		"suspended": {func(b *bench) {
+			b.until("install_iso_run")
+			b.project(project.StatusDisabled)
+		}, "the project is not enabled any more"},
 		"not inserted": {func(b *bench) { b.engine.refuses = true }, "the BMC does not insert the ISO"},
 		"switched off": {func(b *bench) {
 			b.until("install_iso_insert")
@@ -257,7 +264,7 @@ func TestISOInstallFails(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			b := isoBench(t)
 			l := b.orderISO("order")
-			if name != "no end" {
+			if name != "no end" && name != "suspended" {
 				b.engine.finished = func() { b.answers(204, "POST", b.runner.ISO.FinishURL(l.ID), "") }
 			}
 			tc.prepare(b)
@@ -270,6 +277,7 @@ func TestISOInstallFails(t *testing.T) {
 				b.answers(404, "GET", b.engine.image, "")
 			}
 			b.engine.fail, b.engine.refuses = map[string]string{}, false
+			b.project(project.StatusEnabled)
 			r := b.giveBack(l)
 			b.begin("OPS-1")
 			b.back(l, r, 0)
@@ -280,17 +288,62 @@ func TestISOInstallFails(t *testing.T) {
 	}
 }
 
-// An order whose ISO never comes gives its machine back by itself, and one that is younger waits.
+// The engine still copies the ISO when its customer cancels: the return waits for it and needs no operator.
+func TestISOCancelledWhileTheEngineCopiesIt(t *testing.T) {
+	b := isoBench(t)
+	l := b.orderISO("order")
+	b.until("install_iso_insert")
+	for b.engine.node["reservation"] == nil {
+		if _, err := b.runner.RunOnce(b.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	copied := b.engine.soon
+	b.engine.soon = nil
+	r := b.giveBack(l)
+	b.until("return_shut_down")
+	b.exec(`UPDATE metal_maintenance SET progress=jsonb_set(progress,'{since}',to_jsonb(now()-interval '100 minutes')) WHERE ended_at IS NULL`)
+	for range 3 {
+		if _, err := b.runner.RunOnce(b.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, h := b.read(); h.Step != "return_shut_down" || b.rental != pve.PortClosed {
+		t.Fatalf("%+v, port %s", h, b.rental)
+	}
+	b.engine.soon = copied
+	b.back(l, r, 0)
+	if b.engine.media {
+		t.Fatal("the ISO is still inserted")
+	}
+}
+
+// An order whose ISO never comes gives its machine back by itself. One that is younger waits, and so does one whose ISO is
+// being downloaded.
 func TestISOOrderIsNotKeptForEver(t *testing.T) {
 	b := isoBench(t)
+	repo := media.NewRepo(b.db)
+	if err := repo.Ensure(b.ctx); err != nil {
+		t.Fatal(err)
+	}
 	l := b.waits("order")
-	for _, age := range []string{"23 hours", "25 hours"} {
-		b.exec(`UPDATE metal_leases SET created_at=now()-$2::text::interval WHERE id=$1`, l.ID, age)
+	row := media.Row{ID: pgdoc.NewID(), ServiceID: "pve", ProjectID: "p", Name: "disc", State: media.Fetching, Source: media.MetalSource, StagedFor: []string{l.ID}}
+	if err := repo.Insert(b.ctx, &row); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		age     string
+		fetched bool
+	}{{"23 hours", true}, {"25 hours", true}, {"23 hours", false}, {"25 hours", false}} {
+		if !tc.fetched {
+			b.exec(`DELETE FROM "pveCustomerMedia"`)
+		}
+		b.exec(`UPDATE metal_leases SET created_at=now()-$2::text::interval WHERE id=$1`, l.ID, tc.age)
 		if err := b.runner.SweepISOOrdersForTest(b.ctx); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := b.store.Lease(b.ctx, l.ID); err != nil || (got.State == metal.Returning) != (age == "25 hours") {
-			t.Fatalf("after %s: %+v %v", age, got, err)
+		if got, err := b.store.Lease(b.ctx, l.ID); err != nil || (got.State == metal.Returning) != (tc.age == "25 hours" && !tc.fetched) {
+			t.Fatalf("%+v: %+v %v", tc, got, err)
 		}
 	}
 	b.stock(b.drain())

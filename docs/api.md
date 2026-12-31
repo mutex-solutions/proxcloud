@@ -4565,8 +4565,9 @@ response and error formats. With Metal off, both return `404`.
 
 - `GET /metal/site` returns the site settings, including only the URL of the install
   engine. Without a site file, it returns `404`.
-- `GET /metal/projects` lists each rental limit (`project_id`, `max_machines`) and
-  the current number of `rentals` that count against it.
+- `GET /metal/projects` lists each rental limit (`project_id`, `max_machines`),
+  the current number of `rentals` that count against it, and in `iso` whether the
+  project may install its own ISO.
 
 `POST /metal/machines/{id}/prepare` inspects an enrolled machine, erases all its disks and makes it
 stock; `POST /metal/machines/{id}/release-quarantine` with `evidence_ref` does the same for a quarantined

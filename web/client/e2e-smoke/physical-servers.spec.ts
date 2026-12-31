@@ -11,7 +11,7 @@ const DELIVERED = {
 }
 const OFFERS = {
   classes: [
-    { id: "metal-m", name: "Metal M", vcpus: 32, ramMb: 131072, diskGb: 1920, available: true, currency: "EUR", monthlyPrice: 249 },
+    { id: "metal-m", name: "Metal M", vcpus: 32, ramMb: 131072, diskGb: 1920, gpuModel: "nvidia-h100", gpuCount: 8, available: true, currency: "EUR", monthlyPrice: 249 },
     { id: "metal-l", name: "Metal L", vcpus: 64, ramMb: 262144, diskGb: 3840, available: false, currency: "EUR", monthlyPrice: 459 },
   ],
   images: [{ id: "ubuntu", name: "Ubuntu 24.04" }, { id: "debian", name: "Debian 13" }],
@@ -79,7 +79,8 @@ test("order, delivery, power off, and a return that needs the name", async ({ pa
 
   await expect(page.getByRole("radio", { name: /Metal L/ })).toBeDisabled()
   await expect(page.getByText("€459.00 /mo")).toBeVisible()
-  await page.getByRole("radio", { name: /Metal M/ }).check()
+  await expect(page.getByRole("radio", { name: /Metal L/ })).not.toHaveAccessibleName(/×/)
+  await page.getByRole("radio", { name: /Metal M.*8 × nvidia-h100/ }).check()
   await expect(page.getByText("€249.00 a month")).toBeVisible()
   await page.getByRole("combobox", { name: "Image" }).click()
   await page.getByRole("option", { name: "Ubuntu 24.04" }).click()
@@ -106,6 +107,7 @@ test("order, delivery, power off, and a return that needs the name", async ({ pa
   await expect(page.getByText("Delivered", { exact: true }).first()).toBeVisible()
   await expect(page.getByRole("list", { name: "Installation" })).toHaveCount(0)
   await expect(page.getByText("10.0.0.40")).toBeVisible()
+  await expect(page.getByText("8 × nvidia-h100")).toBeVisible()
 
   await expect(button(page, "Switch on")).toBeDisabled()
   await button(page, "Switch off").click()

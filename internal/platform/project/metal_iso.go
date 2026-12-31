@@ -192,6 +192,8 @@ func (h *Handler) installFetchedISO(ctx context.Context, u *user.User, proj *Pro
 		Name: x.Order.Name, AcceptedBy: cmp.Or(u.ID, u.Sub), AcceptedAt: time.Now().UTC(), StagedFor: []string{x.ID}}
 	stage := h.mediaURLStage(proj, es, &row)
 	stage.URL, stage.SHA256, stage.Open = url, sum, h.metalRentals.OpenURL
+	ctx, cancel := h.detachedMedia(ctx)
+	defer cancel()
 	staged, cleanup, err := stage.Stage(ctx)
 	if err == nil {
 		row.Size, row.SHA256 = staged.Size, staged.SHA256
@@ -202,8 +204,8 @@ func (h *Handler) installFetchedISO(ctx context.Context, u *user.User, proj *Pro
 		}
 	}
 	// A file or row that cannot be removed now is left to the recovery pass.
-	clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
+	clean, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer stop()
 	if cleanup != nil {
 		if cerr := cleanup(clean); cerr != nil {
 			slog.Warn("ISO staging cleanup did not finish", "mediaId", row.ID)

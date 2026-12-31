@@ -272,6 +272,8 @@ func (m metalMaintainer) Restore(ctx context.Context, id, project, evidence, act
 
 func (m metalMaintainer) Disagreements() []string { return m.wrong }
 
+func (metalMaintainer) SendLogin(context.Context, string) error { return nil }
+
 func TestMetalMaintenanceRoutes(t *testing.T) {
 	for _, tc := range []struct {
 		on, op           bool

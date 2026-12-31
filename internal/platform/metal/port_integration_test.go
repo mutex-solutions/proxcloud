@@ -765,7 +765,14 @@ func TestMetalWireHasOneOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	noMaintenance("rented", b.m)
+	if err := configure(b.m); err != nil { // its login may change, see TestRentedMachineGetsANewLogin
+		t.Fatalf("rented: %v", err)
+	}
+	for _, evidence := range []string{"", "OPS-W"} {
+		if _, _, err := b.runner.Begin(f.ctx, b.m.ID, evidence, "operator"); !errors.Is(err, metal.ErrConflict) {
+			t.Fatalf("rented: maintenance with evidence %q: %v", evidence, err)
+		}
+	}
 	in := metal.PortRequest{ProjectID: "rental", Generation: l.Generation, Revision: l.Revision, Action: "attach", EvidenceRef: "OPS-RENT"}
 	if _, _, err := f.s.ChangePort(f.ctx, l.ID, in, "operator"); !errors.Is(err, metal.ErrConflict) {
 		t.Fatalf("attached a rental: %v", err)

@@ -44,6 +44,11 @@ func (consoleMaintenance) Restore(context.Context, string, string, string, strin
 
 func (consoleMaintenance) Disagreements() []string { return nil }
 
+func (m consoleMaintenance) SendLogin(ctx context.Context, id string) error {
+	_, _, err := m(ctx, id, "login", "manager")
+	return err
+}
+
 // A signed-in operator works with the Metal routes under /admin/metal: the role decides, no answer carries a login, and
 // each change is one audit event of that operator.
 func TestMetalConsoleRoutes(t *testing.T) {
@@ -64,7 +69,11 @@ func TestMetalConsoleRoutes(t *testing.T) {
 		Engine: &config.MetalEngine{URL: "https://engine.example", CAFile: "/etc/" + login, Username: login, PasswordFile: "/etc/" + login},
 		Rental: &config.MetalRental{Classes: []config.MetalClass{{Slug: "standard", Name: "Standard"}}},
 	})
+	logins := 0
 	api.SetMetalMaintenance(consoleMaintenance(func(_ context.Context, id, evidence, actor string) (metal.Maintenance, bool, error) {
+		if evidence == "login" {
+			logins++
+		}
 		if actor != "manager" {
 			t.Fatalf("maintenance requested by %q", actor)
 		}
@@ -124,11 +133,15 @@ func TestMetalConsoleRoutes(t *testing.T) {
 		}
 		answer := do("manager", tc.method, tc.path, tc.body, tc.want)
 		if want := map[string]string{
-			"/projects": `{"data":[{"project_id":"p1","max_machines":2,"rentals":0}]}`,
+			"/projects": `{"data":[{"project_id":"p1","max_machines":2,"rentals":0,"iso":false}]}`,
 			"/site":     `"engine":{"url":"https://engine.example"}`,
 		}[tc.path]; !strings.Contains(answer, want) {
 			t.Errorf("%s: %s, want %s", tc.path, answer, want)
 		}
+	}
+
+	if logins != 1 {
+		t.Fatalf("the engine got the saved login %d times", logins)
 	}
 
 	// The events are written in the background.

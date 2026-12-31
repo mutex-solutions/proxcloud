@@ -107,6 +107,7 @@ func TestMachineRequests(t *testing.T) {
 			return c.Assign(ctx, nodeID, portID, Image{Source: "file:///i", SHA256: "aa", Format: "raw", RootDisk: "d1"})
 		},
 		func() error { return c.Assign(ctx, nodeID, portID, Image{}) }, func() error { return c.Unassign(ctx, nodeID) },
+		func() error { return c.PatchLogin(ctx, nodeID, "https://bmc.example", "u", "p") },
 	} {
 		if err := call(); err != nil {
 			t.Fatal(err)
@@ -114,7 +115,8 @@ func TestMachineRequests(t *testing.T) {
 	}
 	want = `PATCH  [{"op":"add","path":"/instance_uuid","value":"` + portID + `"},{"op":"add","path":"/instance_info","value":{"image_checksum":"aa","image_disk_format":"raw","image_source":"file:///i","root_device":{"serial":"d1"}}}]` + "\n" +
 		`PATCH  [{"op":"add","path":"/instance_uuid","value":"` + portID + `"},{"op":"add","path":"/instance_info","value":{}}]` + "\n" +
-		`PATCH  [{"op":"remove","path":"/instance_uuid"},{"op":"add","path":"/instance_info","value":{}}]`
+		`PATCH  [{"op":"remove","path":"/instance_uuid"},{"op":"add","path":"/instance_info","value":{}}]` + "\n" +
+		`PATCH  [{"op":"add","path":"/driver_info/redfish_address","value":"https://bmc.example"},{"op":"add","path":"/driver_info/redfish_username","value":"u"},{"op":"add","path":"/driver_info/redfish_password","value":"p"}]`
 	if s := strings.Join(got, "\n"); s != want {
 		t.Fatalf("requests:\n%s", s)
 	}

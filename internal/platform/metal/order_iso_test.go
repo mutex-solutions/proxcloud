@@ -21,6 +21,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/safeurl"
 )
 
@@ -193,6 +194,27 @@ func TestBareMetalISOFromURL(t *testing.T) {
 	if files, rows := f.held(); files != 0 || rows != 0 {
 		t.Fatalf("%d files and %d rows are left", files, rows)
 	}
+}
+
+// A gateway that gives up on the request while the ISO is downloaded does not stop the installation.
+func TestBareMetalISODownloadOutlastsItsRequest(t *testing.T) {
+	f := newISOFixture(t)
+	f.allow()
+	ctx, leave := context.WithCancel(f.ctx)
+	defer leave()
+	f.h.SetMetalRentals(project.MetalRentals{Runner: f.b.runner, Classes: []metal.Class{{Slug: "standard", Name: "Standard", VCPUs: 16, RAMMB: 65536, DiskGB: 960}}, Orders: true,
+		OpenURL: func(context.Context, string, func(netip.Addr) bool) (*safeurl.Source, error) {
+			leave()
+			return &safeurl.Source{Body: io.NopCloser(bytes.NewReader(f.disc)), Size: int64(len(f.disc))}, nil
+		}})
+	x, _ := f.call(202, "owner", "POST", "p/baremetal", isoOrder, "k")
+	id := x["id"].(string)
+	r := httptest.NewRequest("POST", "/project/p/baremetal/"+id+"/iso", strings.NewReader(fmt.Sprintf(`{"url":"https://example.org/x.iso","sha256":"%s"}`, f.sum)))
+	f.router.ServeHTTP(httptest.NewRecorder(), r.WithContext(httpx.WithRC(ctx, &httpx.RequestContext{Sub: "owner", Email: "owner@example.org"})))
+	if ctx.Err() == nil {
+		t.Fatal("the ISO was not asked for")
+	}
+	f.shows(id, map[string]any{"state": "installing", "step": "checking"})
 }
 
 // The ISO is offered beside a class with GPUs, but not for it.

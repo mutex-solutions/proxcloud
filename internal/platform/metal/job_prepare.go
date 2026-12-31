@@ -80,7 +80,7 @@ var machineSteps = map[string]machineStep{
 
 	// A return goes on with the steps of a preparation, from its first one.
 	stepReturnClose:    {run: (*machineRun).close, next: stepReturnShutDown, limit: 15 * time.Minute, opt: always},
-	stepReturnShutDown: {run: (*machineRun).shutDown, next: stepReturnOff, limit: 5 * time.Minute, opt: always},
+	stepReturnShutDown: {run: (*machineRun).shutDown, next: stepReturnOff, limit: 2 * time.Hour, opt: always}, // the engine may still copy the ISO of a cancelled installation
 	stepReturnOff:      {run: (*machineRun).returnOff, next: stepReturnIsolate, limit: 15 * time.Minute, opt: always},
 	stepReturnIsolate:  {run: (*machineRun).isolate, next: stepReturnEject, limit: 30 * time.Minute, opt: always, commit: (*machineRun).isolated},
 	stepReturnEject:    {run: (*machineRun).returnEject, next: stepReturnUndeploy, limit: 15 * time.Minute, opt: always},
@@ -109,14 +109,64 @@ const (
 
 func (r *machineRun) systemPath() string { return "/redfish/v1/Systems/" + r.mc.Identity.SystemID }
 
+func (r *machineRun) sendLogin(ctx context.Context) error {
+	if _, err := r.record(ctx); err != nil { // of this machine and this rental
+		return err
+	}
+	bmc, username, password, err := r.login(ctx, r.mc.ID)
+	if err != nil {
+		return err
+	}
+	return r.Engine.PatchLogin(ctx, r.mc.NodeUUID, bmc, username, password)
+}
+
+// login reads what the operator saved for the BMC of a machine.
+func (r *Maintainer) login(ctx context.Context, id string) (bmc, username, password string, err error) {
+	var secret string
+	if err = r.Store.db.Pool.QueryRow(ctx, `SELECT bmc_address,bmc_username,bmc_secret FROM metal_machines WHERE id=$1`, id).Scan(&bmc, &username, &secret); err != nil {
+		return
+	}
+	if password = r.Decrypt(secret); password == "" || password == secret {
+		err = refusal("the saved BMC password cannot be decrypted. Send the engine settings of the machine again")
+	}
+	return
+}
+
+// SendLogin gives the engine the saved login of a rented machine now: the power requests of its customer and of its return
+// leave with what the engine holds. Any other machine, and one without a record, gets it with its next preparation.
+func (r *Maintainer) SendLogin(ctx context.Context, id string) error {
+	l, err := lease(r.Store.db.Pool.QueryRow(ctx, leases+` WHERE machine_id=$1 AND assignment_mode='rental' AND `+activeLease, id))
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	mc, err := r.Store.Machine(ctx, id)
+	if err != nil {
+		return err
+	}
+	if _, err = r.Engine.Record(ctx, mc.NodeUUID); errors.Is(err, ironic.ErrNoRecord) {
+		return nil
+	}
+	run := &machineRun{Maintainer: r, m: &Maintenance{MachineID: id, LeaseID: l.ID}, mc: mc, l: l}
+	err = run.sendLogin(ctx)
+	var no refusal
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &no):
+		return fmt.Errorf("%w: the login is saved, but the engine did not get it: %s", ErrConflict, no)
+	}
+	r.Log.Warn("metal: the engine did not take the BMC login", "machine", id, "err", err)
+	return fmt.Errorf("%w: the login is saved, but the engine did not take it: it does not answer, or is busy with the machine. Send the settings again in a minute", ErrConflict)
+}
+
 func (r *machineRun) spec(ctx context.Context) (ironic.NodeSpec, error) {
 	n := ironic.NodeSpec{UUID: r.mc.NodeUUID, MachineID: r.mc.ID, SystemID: r.systemPath(), RootDisk: r.mc.RootDisk, MAC: r.mc.Identity.DataMAC, Gateway: r.Network.Gateway}
-	var secret string
-	if err := r.Store.db.Pool.QueryRow(ctx, `SELECT bmc_address,bmc_username,bmc_secret FROM metal_machines WHERE id=$1`, r.mc.ID).Scan(&n.BMC, &n.Username, &secret); err != nil {
+	var err error
+	if n.BMC, n.Username, n.Password, err = r.login(ctx, r.mc.ID); err != nil {
 		return n, err
-	}
-	if n.Password = r.Decrypt(secret); n.Password == "" || n.Password == secret {
-		return n, refusal("the saved BMC password cannot be decrypted. Send the engine settings of the machine again")
 	}
 	a, err := netip.ParseAddr(r.m.Address)
 	if err != nil || !r.Network.CIDR.Contains(a) {

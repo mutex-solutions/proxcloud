@@ -15,7 +15,7 @@ import {
 } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 import { apiFetch, newIdempotencyKey } from "@/lib/api"
-import { IMAGE_ISO, bareMetalKey, bareMetalPath, useBareMetalOffers, type BareMetalOrder, type BareMetalServer } from "@/lib/baremetal"
+import { IMAGE_ISO, bareMetalKey, bareMetalPath, gpuText, useBareMetalOffers, type BareMetalOrder, type BareMetalServer } from "@/lib/baremetal"
 import { fmtGiB, fmtMiB, fmtMoney } from "@/lib/format"
 import { useCloudList, useProjectId } from "@/lib/hooks"
 import { BareMetalCrumbs } from "./BareMetalPage"
@@ -125,7 +125,7 @@ export default function BareMetalOrderPage() {
               <span className="grid flex-1 gap-0.5">
                 <span className="font-medium">{c.name}</span>
                 <span className="text-xs text-muted-foreground">
-                  {c.vcpus} vCPUs · {fmtMiB(c.ramMb)} RAM · {fmtGiB(c.diskGb)} disk{c.available ? "" : " · none free now"}
+                  {c.vcpus} vCPUs · {fmtMiB(c.ramMb)} RAM · {fmtGiB(c.diskGb)} disk{gpuText(c) && ` · ${gpuText(c)}`}{c.available ? "" : " · none free now"}
                 </span>
               </span>
               {c.monthlyPrice !== undefined && <span className="font-mono text-[0.8125rem]">{fmtMoney(c.monthlyPrice, c.currency)} /mo</span>}

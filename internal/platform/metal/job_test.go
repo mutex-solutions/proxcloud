@@ -62,6 +62,7 @@ type fakeEngine struct {
 	firmware string
 	mark     string // of the portal
 	away     bool   // does not answer
+	login    string // the password that the BMC takes for its power; "" = any
 	drop     int    // accept this many inspections and erases without doing them
 	bios     fakeBIOS
 	step     func() // before and after every request that changes something
@@ -193,6 +194,8 @@ func (e *fakeEngine) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			if key := strings.TrimPrefix(o.Path, "/"); !strings.Contains(key, "/") {
 				e.node[key] = o.Value // nil for a removal
+			} else if key, ok := strings.CutPrefix(key, "driver_info/"); ok {
+				e.node["driver_info"].(map[string]any)[key] = o.Value
 			}
 		}
 		e.calls = append(e.calls, call)
@@ -214,6 +217,11 @@ func (e *fakeEngine) serve(w http.ResponseWriter, r *http.Request) {
 		// The node is held until the BMC has answered; its record is as old as before. An agent that was running is gone.
 		e.node["reservation"] = "conductor"
 		e.soon = []func(){func() {}, func() {
+			if e.login != "" && e.node["driver_info"].(map[string]any)["redfish_password"] != e.login {
+				e.node["reservation"] = nil
+				e.event("power", "ERROR")
+				return
+			}
 			e.power, e.node["reservation"] = strings.TrimPrefix(target, "soft "), nil
 			e.node["power_state"] = e.power
 			if e.power == "power on" && e.media && e.boot == "cdrom" { // once: the installer writes the disk
@@ -532,9 +540,16 @@ func newBench(t *testing.T, ctx context.Context, db *pgdoc.DB, store *metal.Stor
 
 func (b *bench) settings(bmc string) {
 	b.t.Helper()
-	if _, err := b.store.ConfigureEngine(b.ctx, "site", b.m.ID, metal.EngineSettings{Class: "standard", BMCAddress: bmc, BMCUsername: "operator", BMCPassword: bmcPassword, RootDisk: b.m.Identity.DiskSerials[0]}, b.es); err != nil {
+	if err := b.configure(bmc, bmcPassword, func(*metal.EngineSettings) {}); err != nil {
 		b.t.Fatal(err)
 	}
+}
+
+func (b *bench) configure(bmc, password string, change func(*metal.EngineSettings)) error {
+	in := metal.EngineSettings{Class: "standard", BMCAddress: bmc, BMCUsername: "operator", BMCPassword: password, RootDisk: b.m.Identity.DiskSerials[0]}
+	change(&in)
+	_, err := b.store.ConfigureEngine(b.ctx, "site", b.m.ID, in, b.es)
+	return err
 }
 
 func (b *bench) begin(evidence string) {

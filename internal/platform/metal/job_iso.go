@@ -67,14 +67,16 @@ func (s *Store) ISOInUse(ctx context.Context, leaseID, mediaID string) (used boo
 	return used, err
 }
 
-// sweepISOOrders returns the machines of orders whose ISO never came.
+// sweepISOOrders returns the machines of orders whose ISO never came. One that is still downloaded has its media row from
+// the start (project/metal_iso.go): the recovery pass removes the row of a download that broke off.
 func (r *Maintainer) sweepISOOrders(ctx context.Context) error {
 	if r.Rows == nil {
 		return nil
 	}
 	rows, err := r.Store.db.Pool.Query(ctx, `SELECT l.id,l.project_id FROM metal_leases l JOIN metal_machines m ON m.id=l.machine_id
 WHERE l.assignment_mode='rental' AND l.assignment_state='reserved' AND l.rental_order->>'image'=$1 AND m.identity->>'site'=$2
-AND l.created_at < now()-$3::text::interval AND NOT EXISTS (SELECT 1 FROM metal_maintenance h WHERE h.lease_id=l.id) LIMIT 100`, ImageISO, r.Wiring.Site, isoOrderHolds)
+AND l.created_at < now()-$3::text::interval AND NOT EXISTS (SELECT 1 FROM metal_maintenance h WHERE h.lease_id=l.id)
+AND NOT EXISTS (SELECT 1 FROM "pveCustomerMedia" f WHERE f.doc->'stagedFor' ? l.id) LIMIT 100`, ImageISO, r.Wiring.Site, isoOrderHolds)
 	if err != nil {
 		return err
 	}
@@ -153,11 +155,17 @@ func (r *machineRun) bootISO(ctx context.Context) error {
 }
 
 // runISO waits for the word of the installer or of its customer. Nothing else tells an installation that ended from one
-// that hangs: the portal does not look into the machine.
+// that hangs: the portal does not look into the machine. The customer's code does not go on for a project that is not
+// enabled, and an installer that was cut off cannot be continued.
 func (r *machineRun) runISO(ctx context.Context) error {
 	var done bool
 	if err := r.Store.db.Pool.QueryRow(ctx, `SELECT iso_finished_at IS NOT NULL FROM metal_maintenance WHERE generation=$1`, r.m.Generation).Scan(&done); err != nil || done {
 		return err
+	}
+	if on, err := r.Store.projectEnabled(ctx, r.l.ProjectID); err != nil {
+		return err
+	} else if !on {
+		return refusal("the project is not enabled any more, so its installer was stopped")
 	}
 	return waiting("the installer or its customer to report the end of the installation")
 }

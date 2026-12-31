@@ -179,6 +179,42 @@ test("a rental is restored after a port fault, and shows when its network is dow
   expect(await sent(page, "POST")).toEqual([{ path: `${base}/leases/lease-1/restore`, body: { project_id: "prj-0001", evidence_ref: "OPS-90" } }])
 })
 
+test("a rented server shows the work of the portal, and takes a new login", async ({ page }) => {
+  await open(page, "?tab=settings") // which reads no server yet
+  const machine = (n: number, stock_state: string) => ({
+    id: `m-${n}`, class: "m1", root_disk: "DISK-A", node_uuid: `uuid-${n}`, stock_state, qualification_ref: "OPS-1", enrolled_at: "2026-05-01T12:00:00Z",
+    identity: { site: "default", serial: `RENTED-${n}`, system_id: "1", data_mac: "02:00:00:00:00:09", disk_serials: ["DISK-A"], switch: "leaf-1", switch_port: "Ethernet9", wire_vlan: 3009, proxmox_node: "pve1" },
+  })
+  const since = "2026-05-01T12:00:00Z"
+  await recordCalls(page, {
+    [`GET ${base}/machines`]: [machine(1, "cleaning"), machine(2, "leased"), machine(3, "leased")],
+    [`GET ${base}/machines/m-1/maintenance`]: { step: "return_power_off", since, waiting_for: "the machine to switch off" },
+    [`GET ${base}/machines/m-2/maintenance`]: { step: "install_gpu_check", since, waiting_for: "a comparison of card 1" },
+    [`GET ${base}/machines/m-3/maintenance`]: { step: "delivered", since, ended_at: since },
+    [`PUT ${base}/machines/m-3/engine`]: {},
+  })
+  await page.getByRole("tab", { name: "Servers" }).click()
+  const row = (n: number) => page.getByRole("row").filter({ hasText: `RENTED-${n}` })
+  await expect(row(1)).toContainText("Step return power off")
+  await expect(row(1)).toContainText("waiting for the machine to switch off")
+  await expect(row(2)).toContainText("waiting for a comparison of card 1")
+  await expect(row(3)).toContainText("leased")
+  await expect(row(3)).not.toContainText("Step")
+
+  await row(3).getByRole("button", { name: "Engine login" }).click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog).toContainText("only the address and the login can change")
+  await dialog.getByLabel("BMC address").fill("https://192.0.2.8")
+  await dialog.getByLabel("User name").fill("engine")
+  await dialog.getByLabel("Password").fill("rotated")
+  await dialog.getByRole("button", { name: "Save login" }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(await sent(page, "PUT")).toEqual([{
+    path: `${base}/machines/m-3/engine`,
+    body: { class: "m1", root_disk: "DISK-A", bmc_address: "https://192.0.2.8", bmc_username: "engine", bmc_password: "rotated" },
+  }])
+})
+
 test("settings show the site file, the wire script, and the reason of a refusal", async ({ page }) => {
   await open(page, "?tab=settings")
   await expect(page.getByText("vmbr9, MTU 1450")).toBeVisible()
@@ -187,7 +223,7 @@ test("settings show the site file, the wire script, and the reason of a refusal"
   await page.getByRole("button", { name: "Show script" }).click()
   await expect(page.getByLabel("wire script of pve1", { exact: true })).toContainText("# wire of pve1 on eno2")
   await expect(page.getByRole("button", { name: "Copy wire script of pve1" })).toBeVisible()
-  await expect(page.getByRole("table", { name: "Project limits" })).toContainText("acme-production")
+  await expect(page.getByRole("table", { name: "Project limits" }).getByRole("row").filter({ hasText: "acme-production" })).toContainText("Allowed")
 
   // The Metal routes answer errors in the shape of the Admin API. Here through the real client, not the mock.
   await page.route("**/admin/metal/probe", (route) => route.fulfill({ status: 409, json: { error: { code: "CONFLICT", message: "node pve1 is not qualified for Metal" } } }))

@@ -26,7 +26,7 @@ const receipts: Doc[] = [
   { revision: 2, state: "reserved", action: "reconcile_ironic", evidence_ref: "OPS-10", recorded_at: at, recorded_by: "operator", ironic: { outcome: "engine_record_only" } },
   { revision: 3, state: "offline_handover_verified", action: "verify_offline_handover", evidence_ref: "OPS-11", recorded_at: at, recorded_by: "operator" },
 ]
-const limits: Doc[] = [{ project_id: "prj-0001", max_machines: 2, rentals: 0 }]
+const limits: Doc[] = [{ project_id: "prj-0001", max_machines: 2, rentals: 0, iso: true }]
 const nodes: Doc[] = [{ node: "pve1", evidence_ref: "WIRE-1", qualified_at: at, qualified_by: "operator" }]
 const site = {
   site: "default", serviceId: "svc-proxmox-01", wire: { bridge: "vmbr9", mtu: 1450, portTemplate: "debian-13", portStorage: "local-lvm" },
@@ -82,7 +82,7 @@ on(`PUT ${base}/projects/:id/limit`, ({ params, opts }) => {
   const { max_machines } = opts.body as Doc
   const row = limits.find((l) => l.project_id === params.id)
   if (row) row.max_machines = max_machines
-  else limits.push({ project_id: params.id, max_machines, rentals: 0 })
+  else limits.push({ project_id: params.id, max_machines, rentals: 0, iso: false })
   return { data: opts.body }
 })
 on(`GET ${base}/qualifications`, () => ({ data: structuredClone(nodes) }))

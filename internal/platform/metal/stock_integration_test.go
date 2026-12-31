@@ -163,8 +163,11 @@ func TestMetalStockConcurrentOrdersAndReturn(t *testing.T) {
 	if len(winners) != 3 {
 		t.Fatalf("concurrent assignments = %d, want 3", len(winners))
 	}
+	if err := s.SetProjectISO(ctx, "p1", true); err != nil {
+		t.Fatal(err)
+	}
 	limits, err := s.ProjectLimits(ctx, "p1", 1) // one page from this marker
-	if err != nil || len(limits) != 1 || limits[0].ProjectID != "p1" || limits[0].MaxMachines != 3 {
+	if err != nil || len(limits) != 1 || !limits[0].ISO || limits[0].ProjectID != "p1" || limits[0].MaxMachines != 3 {
 		t.Fatalf("project limits = %+v, %v", limits, err)
 	}
 	var held int64

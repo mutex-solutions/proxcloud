@@ -10,7 +10,7 @@ A physical server is a whole machine that only your project uses. Order it under
 ## Order a server
 
 1. Choose **Order server**. The page shows how many servers your project rents and how many it may rent.
-2. Choose a **class**. Each one shows its size and its price a month, before tax. A class that says **none free now** cannot be ordered until a machine is free.
+2. Choose a **class**. Each one shows its size, its GPUs if it has any, and its price a month, before tax. A class that says **none free now** cannot be ordered until a machine is free.
 3. Choose the **image**, the **network** and the **SSH key**, and enter a **host name**.
 4. Choose **Order server**. If the answer does not arrive, choose it again without changing the form: the same order never takes a second machine.
 

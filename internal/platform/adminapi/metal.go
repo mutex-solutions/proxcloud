@@ -44,6 +44,8 @@ type MetalMaintainer interface {
 	Return(ctx context.Context, leaseID, projectID, evidence, actor string) (metal.Receipt, bool, error)
 	// Restore takes a rental that a port fault has quarantined back to its customer.
 	Restore(ctx context.Context, leaseID, projectID, evidence, actor string) (metal.Receipt, bool, error)
+	// SendLogin gives the engine the saved BMC login of a rented machine.
+	SendLogin(ctx context.Context, id string) error
 	Disagreements() []string
 }
 
@@ -329,8 +331,14 @@ func (h *Handler) metalConfigureEngine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m, err := h.metal.ConfigureEngine(r.Context(), h.metalStock.Site, chi.URLParam(r, "id"), in, h.es)
+	if metalError(w, err) {
+		return
+	}
+	h.logAdmin(r, "UPDATE", "METAL_MACHINE", m.ID, "")
+	if h.metalMaintain != nil {
+		err = h.metalMaintain.SendLogin(r.Context(), m.ID)
+	}
 	if !metalError(w, err) {
-		h.logAdmin(r, "UPDATE", "METAL_MACHINE", m.ID, "")
 		writeEntity(w, m)
 	}
 }

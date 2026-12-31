@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react"
 import { Link } from "react-router-dom"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient, type Query } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { DataTable } from "@/components/data-table"
@@ -31,7 +31,7 @@ type Machine = {
   id: string; identity: Identity; qualification_ref: string; enrolled_at: string
   class?: string; node_uuid?: string; root_disk?: string; stock_state: string; stock_reason?: string
 }
-type Maintenance = { step: string; since: string; waiting_for?: string; reason?: string }
+type Maintenance = { step: string; since: string; ended_at?: string; waiting_for?: string; reason?: string }
 type Lease = {
   id: string; project_id: string; machine_id: string; generation: number; revision: number
   state: string; assignment_mode: "dedicated" | "rental"; created_at: string
@@ -42,7 +42,7 @@ type Receipt = {
 }
 type Port = { stage_wanted: string; stage_seen: string; verified: boolean; fault?: string; check_error?: string; checked_at?: string; network_down?: boolean }
 type Qualification = { node: string; evidence_ref: string; qualified_at: string; qualified_by: string; ended?: string }
-type Limit = { project_id: string; max_machines: number; rentals: number }
+type Limit = { project_id: string; max_machines: number; rentals: number; iso: boolean }
 // The site file as it is, without the login of the engine.
 type Site = {
   site: string; serviceId: string
@@ -81,7 +81,7 @@ const useRows = <T,>(path: string, enabled = true) =>
   useQuery({ queryKey: ["metal", path], queryFn: () => readAll<T>(path), enabled })
 
 // useOne reads a record that may not be there: a 404 is an answer.
-const useOne = <T,>(path: string, enabled = true, refetchInterval: number | false = false) =>
+const useOne = <T,>(path: string, enabled = true, refetchInterval: number | false | ((q: Query<T | null>) => number | false) = false) =>
   useQuery({
     queryKey: ["metal", path], enabled, refetchInterval,
     queryFn: () => apiFetch<T>(base + path).catch((e) => { if (notFound(e)) return null; throw e }),
@@ -167,7 +167,7 @@ const enrol = (site?: Site | null, m?: Machine): Step => ({
 
 const engineLogin = (m: Machine, site: Site): Step => ({
   title: `Engine login of ${m.identity.serial}`,
-  text: "The install engine uses this login at the management controller (BMC). It is stored encrypted and never shown again.",
+  text: `The install engine uses this login at the management controller (BMC). It is stored encrypted and never shown again.${m.stock_state === "leased" ? " This server is rented: only the address and the login can change." : ""}`,
   action: "Save login",
   fields: (
     <div className="grid gap-3 sm:grid-cols-2">
@@ -216,9 +216,12 @@ const retire = (m: Machine): Step => ({
 })
 
 function MachineState({ m, rental }: { m: Machine; rental: boolean }) {
-  const busy = m.stock_state === "preparing"
-  const { data } = useOne<Maintenance>(`/machines/${m.id}/maintenance`, rental && (busy || m.stock_state === "quarantined"), busy ? 10_000 : false)
-  const reason = m.stock_reason || data?.reason
+  // A rented server has work of the portal while it is installed, switched or returned. Between that its record has ended.
+  const works = ["preparing", "cleaning", "leased"].includes(m.stock_state)
+  const { data } = useOne<Maintenance>(`/machines/${m.id}/maintenance`, rental && !!m.class && (works || m.stock_state === "quarantined"),
+    ({ state: { data } }) => works && data !== null && !data?.ended_at ? 10_000 : false)
+  const busy = works && !data?.ended_at
+  const reason = m.stock_reason || (!data?.ended_at && data?.reason)
   return (
     <div className="grid gap-1">
       <StatusBadge status={m.stock_state} />
@@ -255,7 +258,7 @@ function Machines({ site, open }: { site?: Site | null; open: (s: Step) => void 
         const rental = site?.rental && m.identity.site === site.site
         return (
           <div className="flex flex-wrap justify-end gap-2">
-            {rental && (quarantined || (enrolled && !m.node_uuid)) && <Button size="sm" variant="outline" onClick={() => open(engineLogin(m, site))}>Engine login</Button>}
+            {rental && (quarantined || (enrolled && !m.node_uuid) || (m.stock_state === "leased" && m.class)) && <Button size="sm" variant="outline" onClick={() => open(engineLogin(m, site))}>Engine login</Button>}
             {rental && enrolled && m.class && <Button size="sm" variant="outline" onClick={() => open(prepare(m))}>Prepare</Button>}
             {rental && quarantined && m.class && <Button size="sm" variant="outline" onClick={() => open(release(m))}>Release</Button>}
             {(quarantined || enrolled) && <Button size="sm" variant="outline" onClick={() => open(enrol(site, m))}>Correct</Button>}
@@ -474,10 +477,10 @@ function Settings({ site, open }: { site: Site; open: (s: Step) => void }) {
           <CardContent>
             <ErrorNote title="Could not read the limits" error={limits.error} />
             <Table aria-label="Project limits">
-              <TableHeader><TableRow><TableHead>Project</TableHead><TableHead>Rented now</TableHead><TableHead>At most</TableHead></TableRow></TableHeader>
+              <TableHeader><TableRow><TableHead>Project</TableHead><TableHead>Rented now</TableHead><TableHead>At most</TableHead><TableHead>Own ISO</TableHead></TableRow></TableHeader>
               <TableBody>
-                {limits.data?.map((p) => <TableRow key={p.project_id}><TableCell>{project(p.project_id)}</TableCell><TableCell>{p.rentals}</TableCell><TableCell>{p.max_machines}</TableCell></TableRow>)}
-                {limits.data?.length === 0 && <TableRow><TableCell colSpan={3}>No project may rent servers yet.</TableCell></TableRow>}
+                {limits.data?.map((p) => <TableRow key={p.project_id}><TableCell>{project(p.project_id)}</TableCell><TableCell>{p.rentals}</TableCell><TableCell>{p.max_machines}</TableCell><TableCell>{p.iso ? "Allowed" : "No"}</TableCell></TableRow>)}
+                {limits.data?.length === 0 && <TableRow><TableCell colSpan={4}>No project may rent servers yet.</TableCell></TableRow>}
               </TableBody>
             </Table>
           </CardContent>

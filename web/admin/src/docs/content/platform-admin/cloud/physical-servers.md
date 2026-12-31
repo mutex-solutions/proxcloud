@@ -22,11 +22,13 @@ A server that differs from what you enrolled, or a step that fails, ends in **Qu
 - **Correct** changes the record after a repair, for example a replaced disk, or after a typing error. Choose **Release** afterwards. After a new network card, first delete the server's old record at the install engine, as the [Metal guide](https://github.com/mutex-solutions/proxcloud/blob/main/docs/metal-delivery.md#a-machine-that-was-repaired-or-cannot-be-repaired) describes.
 - **Retire** writes off a server that never comes back. It cannot be undone. A return that waits for the server ends, and its project gets the address and its place back. The portal has no proof then that the disks were erased: erase or destroy them yourself.
 
-Both are refused while a customer has the server. Record the return of its lease first.
+**Engine login** also works for a rented server when the address or the password of its BMC has changed. Keep the class and the system disk. The install engine gets the new login at once, and the customer keeps the server. While the portal works on the server it is refused: try again when the step has ended.
+
+**Correct** and **Retire** are refused while a customer has the server. Record the return of its lease first.
 
 ## Let a project rent
 
-A project can rent only when it has a limit. On **Settings**, choose **Set a limit** and enter the project ID. `0` stops new rentals. A lower limit does not end a rental.
+A project can rent only when it has a limit. On **Settings**, choose **Set a limit** and enter the project ID. `0` stops new rentals. A lower limit does not end a rental. The table also shows which projects may install from [their own ISO](https://github.com/mutex-solutions/proxcloud/blob/main/docs/metal-iso.md#allow-it-for-operators).
 
 ## Leases
 

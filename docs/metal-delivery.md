@@ -13,9 +13,9 @@ With the Metal ledger enabled and a `rental` section in the [site file](metal-a.
 
 | Route | Request and result |
 | --- | --- |
-| `GET /admin-api/v1/metal/projects` | The projects with a limit: `project_id`, `max_machines` and `rentals`, the rentals that count against it now. Pages like the stock. |
+| `GET /admin-api/v1/metal/projects` | The projects with a limit: `project_id`, `max_machines`, `rentals`, the rentals that count against it now, and `iso`, whether it may [install its own ISO](metal-iso.md). Pages like the stock. |
 | `GET /admin-api/v1/metal/site` | The site file as the API read it, of the engine only its `url`. It needs only a site file, no `rental` section. |
-| `PUT /admin-api/v1/metal/machines/{id}/engine` | Set `class` (a slug from the site file), `bmc_address` (the Redfish HTTPS origin), `bmc_username`, `bmc_password`, and `root_disk` (an enrolled disk serial). The machine must be enrolled and not yet prepared or assigned, or quarantined and isolated: a wrong address or login is corrected this way. The response omits the BMC login and address. |
+| `PUT /admin-api/v1/metal/machines/{id}/engine` | Set `class` (a slug from the site file), `bmc_address` (the Redfish HTTPS origin), `bmc_username`, `bmc_password`, and `root_disk` (an enrolled disk serial). The machine must be enrolled and not yet prepared or assigned, or quarantined and isolated: a wrong address or login is corrected this way. For a rented machine, [only the BMC address and login](#when-the-bmc-login-or-address-of-a-rented-machine-changes) can change. The response omits the BMC login and address. |
 | `PUT /admin-api/v1/metal/projects/{id}/limit` | Set `max_machines` to a nonnegative integer. No limit record means the project is not approved for rentals. Zero blocks new rentals; lowering a limit never cancels existing rentals. Optional `iso`: `true` allows [installations from the customer's own ISO](metal-iso.md); left out, it stays as it is. Stage A's single dedicated assignment is separate. |
 | `POST /admin-api/v1/metal/machines/{id}/prepare` | No body. [Prepare the machine](#prepare-a-machine-for-stock). `202` with the work under way, also to a repeat. |
 | `GET /admin-api/v1/metal/machines/{id}/maintenance` | The newest preparation of the machine: `step`, `since`, `waiting_for`, the `reason` of a quarantine, and the proof for each disk. |
@@ -143,6 +143,16 @@ The portal has no login to the installed system, so the image must bring you the
 
 **When a project is not enabled any more,** the port closes within a pass and the machine gets one graceful shutdown request, never a hard one. Disks, address and lease stay. When the project is enabled again, the port opens after its checks. Then the portal starts the machine, but only if it was on when the portal asked it to shut down. A machine that its customer had switched off stays off. The engine reads the power about every minute: a customer who shuts the system down from inside less than a minute before the suspension gets a machine that runs again.
 
+### When the BMC login or address of a rented machine changes
+
+Send the engine settings again with the new address or login, and the same class and system disk. The portal saves them and gives them to the engine at once, so the next power request or return uses them. Nothing happens to the machine.
+
+- It works while a customer has the machine and no job of the portal works on it, and while its return is quarantined and isolated. During an installation or another job it is a `409`: wait until that has ended.
+- The address must be that of the same machine: power requests go there before anything can compare the hardware. An address that another machine has with the same system ID is refused.
+- A `409` that says **the login is saved** means that the engine did not take it. Send the settings again.
+
+A return that went to quarantine because of an old login goes on after that: call `release-quarantine`. The disks are then erased as in every return.
+
 ### When a Proxmox node restarts
 
 The physical servers keep running, but their network goes through the port VMs of that node. A restart or a power cut stops all of them, and they do not start by themselves. For each delivered rental the portal does the following:
@@ -175,7 +185,7 @@ The job starts at once. It starts later, and is tried every minute, while a work
 | `step` | What happens |
 | --- | --- |
 | `return_close` | The machine's port is closed first. |
-| `return_shut_down`, `return_power_off` | The system gets a minute to shut down, then comes a hard power-off that the BMC must confirm. |
+| `return_shut_down`, `return_power_off` | The system gets a minute to shut down, then comes a hard power-off that the BMC must confirm. After a cancelled [installation from an ISO](metal-iso.md) the first step waits until the engine has stopped copying the file, at most 2 hours. |
 | `return_isolate` | The port VMs are deleted. Receipt `confirm_isolation`. |
 | `return_eject`, `return_undeploy` | Every virtual medium is ejected and the engine ends the installation. |
 | `enroll` to `disconnect` | The steps of a [preparation](#prepare-a-machine-for-stock): the same machine and disks, every disk erased, the same disks found again. |
