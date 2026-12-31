@@ -62,7 +62,7 @@ func (s *Store) EnqueueTx(ctx context.Context, r Reminder) (QueueResult, error) 
 	return s.persistPrepared(ctx, ps)
 }
 
-// persistPrepared is private: only the four typed fixed constructors can reach it.
+// persistPrepared is private: only the typed fixed constructors can reach it.
 func (s *Store) persistPrepared(ctx context.Context, ps []prepared) (QueueResult, error) {
 	tx, err := s.db.Tx(ctx)
 	if err != nil {
@@ -176,6 +176,11 @@ func sweep(ctx context.Context, tx pgx.Tx) error {
 // Claim uses DB-clock leases, fresh UUID ownership, monotonic epochs and SKIP
 // LOCKED. Only pre-intent claimed leases can be rescued after a crash.
 func (s *Store) Claim(ctx context.Context, ttl time.Duration) (*Claim, error) {
+	return s.claim(ctx, ttl, "")
+}
+
+// claim takes rows of one kind only, or of every kind when it is empty.
+func (s *Store) claim(ctx context.Context, ttl time.Duration, kind string) (*Claim, error) {
 	if !validTTL(ttl) {
 		return nil, ErrInvalid
 	}
@@ -187,10 +192,10 @@ func (s *Store) Claim(ctx context.Context, ttl time.Duration) (*Claim, error) {
 		v := &Claim{Owner: uuid.NewString()}
 		err := tx.QueryRow(ctx, `WITH candidate AS (
 		 SELECT id FROM mail_outbox WHERE (state='pending' AND next_at<=clock_timestamp() OR state='claimed' AND lease_until<=clock_timestamp())
-		 AND expires_at>clock_timestamp() AND attempts<8 ORDER BY next_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+		 AND expires_at>clock_timestamp() AND attempts<8 AND ($3='' OR kind=$3) ORDER BY next_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
 		) UPDATE mail_outbox o SET state='claimed',owner=$1,epoch=epoch+1,lease_until=clock_timestamp()+$2*interval '1 microsecond'
 		 FROM candidate WHERE o.id=candidate.id AND o.expires_at>clock_timestamp()
-		 RETURNING o.id::text,o.epoch,o.attempts`, v.Owner, ttl.Microseconds()).Scan(&v.ID, &v.Epoch, &v.Attempts)
+		 RETURNING o.id::text,o.epoch,o.attempts`, v.Owner, ttl.Microseconds(), kind).Scan(&v.ID, &v.Epoch, &v.Attempts)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -249,47 +254,60 @@ func (s *Store) Renew(ctx context.Context, c *Claim, ttl time.Duration) error {
 	})
 }
 
+// openClaim locks a claimed row and returns its authenticated payload.
+func (s *Store) openClaim(ctx context.Context, tx pgx.Tx, c *Claim) ([]byte, error) {
+	if err := locked(ctx, tx, c, Claimed); err != nil {
+		return nil, err
+	}
+	var key, kind, event, recipient string
+	var version int
+	var expiry time.Time
+	var sealed, fp []byte
+	if err := tx.QueryRow(ctx, `SELECT kind,version,event_key,recipient_key,expires_at,key_id,sealed,fingerprint FROM mail_outbox WHERE id=$1`, c.ID).Scan(&kind, &version, &event, &recipient, &expiry, &key, &sealed, &fp); err != nil {
+		return nil, err
+	}
+	// Validate the persisted pair BEFORE Open; never guess/fallback to savings.
+	aad, err := payloadAAD(c.ID, kind, version)
+	if err != nil || s.keys == nil {
+		return nil, ErrPayload
+	}
+	pt, err := s.keys.Open(key, sealed, aad)
+	if err != nil {
+		return nil, ErrPayload
+	}
+	actual, err := s.keys.Fingerprint(key, pt)
+	if err != nil || !hmac.Equal(actual, fp) {
+		return nil, ErrPayload
+	}
+	switch kind {
+	case InviteKind:
+		if !validInvitePayload(pt, event, recipient, expiry) {
+			return nil, ErrPayload
+		}
+	case ValidationApprovedKind:
+		if !validValidationPayload(pt, event, recipient, expiry) {
+			return nil, ErrPayload
+		}
+	case SavingsExpiredKind:
+		if !validSavingsExpiredPayload(pt, event, recipient, expiry) {
+			return nil, ErrPayload
+		}
+	case VaultReminderKind:
+		if !validVaultReminderPayload(pt, event, recipient, expiry) {
+			return nil, ErrPayload
+		}
+	}
+	return pt, nil
+}
+
 // BeginDispatch decrypts/authenticates the selected immutable envelope, appends
 // intent and COMMITs T2. Only then may the caller open an SMTP connection.
 func (s *Store) BeginDispatch(ctx context.Context, c *Claim) (Envelope, error) {
 	var e Envelope
 	err := s.workerTx(ctx, func(tx pgx.Tx) error {
-		if err := locked(ctx, tx, c, Claimed); err != nil {
-			return err
-		}
-		var key, kind, event, recipient string
-		var version int
-		var expiry time.Time
-		var sealed, fp []byte
-		if err := tx.QueryRow(ctx, `SELECT kind,version,event_key,recipient_key,expires_at,key_id,sealed,fingerprint FROM mail_outbox WHERE id=$1`, c.ID).Scan(&kind, &version, &event, &recipient, &expiry, &key, &sealed, &fp); err != nil {
-			return err
-		}
-		// Validate the persisted pair BEFORE Open; never guess/fallback to savings.
-		aad, err := payloadAAD(c.ID, kind, version)
-		if err != nil || s.keys == nil {
-			return ErrPayload
-		}
-		pt, err := s.keys.Open(key, sealed, aad)
+		pt, err := s.openClaim(ctx, tx, c)
 		if err != nil {
-			return ErrPayload
-		}
-		actual, err := s.keys.Fingerprint(key, pt)
-		if err != nil || !hmac.Equal(actual, fp) {
-			return ErrPayload
-		}
-		switch kind {
-		case InviteKind:
-			if !validInvitePayload(pt, event, recipient, expiry) {
-				return ErrPayload
-			}
-		case ValidationApprovedKind:
-			if !validValidationPayload(pt, event, recipient, expiry) {
-				return ErrPayload
-			}
-		case SavingsExpiredKind:
-			if !validSavingsExpiredPayload(pt, event, recipient, expiry) {
-				return ErrPayload
-			}
+			return err
 		}
 		var f struct {
 			Payload frozen `json:"payload"`
@@ -344,11 +362,16 @@ func (s *Store) BlockClaim(ctx context.Context, c *Claim, reason SafeClass) erro
 	if reason != ClassPayload && reason != ClassConfig {
 		return ErrInvalid
 	}
+	return s.settleClaim(ctx, c, Blocked, string(reason))
+}
+
+// settleClaim ends a claim that never became an intent.
+func (s *Store) settleClaim(ctx context.Context, c *Claim, state, reason string) error {
 	return s.workerTx(ctx, func(tx pgx.Tx) error {
 		if err := locked(ctx, tx, c, Claimed); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `UPDATE mail_outbox SET state='blocked_config',reason=$4,owner=NULL,lease_until=NULL WHERE id=$1 AND owner=$2 AND epoch=$3 AND state='claimed' AND lease_until>clock_timestamp() AND expires_at>clock_timestamp()`, c.ID, c.Owner, c.Epoch, string(reason))
+		tag, err := tx.Exec(ctx, `UPDATE mail_outbox SET state=$5,reason=$4,owner=NULL,lease_until=NULL WHERE id=$1 AND owner=$2 AND epoch=$3 AND state='claimed' AND lease_until>clock_timestamp() AND expires_at>clock_timestamp()`, c.ID, c.Owner, c.Epoch, reason, state)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrLeaseLost
 		}

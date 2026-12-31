@@ -206,6 +206,26 @@ func TestDurableSMTPRequiresTLSAndExplicitLoopback(t *testing.T) {
 		t.Fatal("production test capability")
 	}
 }
+
+// A reminder takes the way of the portal's other mails: a relay without STARTTLS only when it needs no login.
+func TestReminderSMTPWithoutSTARTTLS(t *testing.T) {
+	for user, want := range map[string]mailoutbox.SafeClass{"": mailoutbox.ClassOK, "portal": mailoutbox.ClassTLS} {
+		cfg, s := newSMTPPeer(t, "tlsMissing")
+		cfg.Username, cfg.Password = user, "private-password"
+		r := NewReminderSMTP(func(context.Context) (Config, error) { return cfg, nil }).Deliver(context.Background(), testEnvelope(t))
+		<-s.done
+		lines, eod := s.snapshot()
+		if r.Class != want || eod != (want == mailoutbox.ClassOK) {
+			t.Errorf("user %q: %+v", user, r)
+		}
+		for _, line := range lines {
+			if strings.HasPrefix(line, "AUTH") {
+				t.Error("login over plain text")
+			}
+		}
+	}
+}
+
 func TestDurableSMTPCancellationClosesSocketBeforeDATA(t *testing.T) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

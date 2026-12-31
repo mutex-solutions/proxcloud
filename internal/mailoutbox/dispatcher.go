@@ -4,14 +4,16 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"log/slog"
 	"sync"
 	"time"
 )
 
 // FakeTransport is an explicit local-test capability, not a feature checkbox.
-// The production SMTP adapter does NOT assert LoopbackTestOnly. This PR has no
-// production activation API; enabling live delivery needs a separately reviewed
-// business-coupling/rollout change, not the presence of a configured SMTP relay.
+// The production SMTP adapter does NOT assert LoopbackTestOnly. Only Vault login
+// reminders are delivered in production (DeliverVaultReminders). Enabling another
+// kind needs a separately reviewed business-coupling/rollout change, not the
+// presence of a configured SMTP relay.
 type FakeTransport interface {
 	Transport
 	LoopbackTestOnly() bool
@@ -21,6 +23,10 @@ type Dispatcher struct {
 	transport Transport
 	enabled   bool
 	ttl       time.Duration
+	// Set by DeliverVaultReminders alone: the one kind to claim, and the check
+	// that a notice still stands.
+	kind   string
+	stands func(context.Context, VaultReminder) (bool, error)
 }
 
 func NewDispatcher(s *Store) *Dispatcher { return &Dispatcher{store: s, ttl: time.Minute} }
@@ -44,9 +50,24 @@ func (d *Dispatcher) RunOnce(ctx context.Context) (bool, error) {
 	if !d.Enabled() {
 		return false, ErrDisabled
 	}
-	c, err := d.store.Claim(ctx, d.ttl)
+	c, err := d.store.claim(ctx, d.ttl, d.kind)
 	if err != nil || c == nil {
 		return false, err
+	}
+	if d.stands != nil {
+		n, err := d.store.claimedVaultReminder(ctx, c)
+		if err == ErrPayload {
+			return true, d.store.BlockClaim(ctx, c, ClassPayload)
+		}
+		if err != nil {
+			return true, err
+		}
+		// No answer is not a no: the claim lapses and a later pass asks again.
+		if ok, err := d.stands(ctx, n); err != nil {
+			return true, err
+		} else if !ok {
+			return true, d.store.settleClaim(ctx, c, Suppressed, Suppressed)
+		}
 	}
 	e, err := d.store.BeginDispatch(ctx, c)
 	if err != nil {
@@ -85,6 +106,9 @@ func (d *Dispatcher) RunOnce(ctx context.Context) (bool, error) {
 	wg.Wait()
 	if !r.valid() {
 		r = Receipt{Delivery: Indeterminate, Stage: StageReply, Class: ClassUncertain}
+	}
+	if r.Delivery != RelayAccepted {
+		slog.Warn("mail outbox: message not accepted", "id", c.ID, "stage", r.Stage, "class", r.Class)
 	}
 	// Cancellation of the network request must not discard its known receipt.
 	ackCtx, ackCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

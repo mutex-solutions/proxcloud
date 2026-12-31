@@ -1,7 +1,7 @@
 package mail
 
 // This bounded adapter is additive: SMTPMailer.Send and all legacy business
-// callers keep their historical behavior. Only the dormant mail outbox uses
+// callers keep their historical behavior. Only the mail outbox uses
 // typed receipts. No raw server reply/error ever leaves this file.
 import (
 	"context"
@@ -22,6 +22,7 @@ type DurableConfigResolver func(context.Context) (Config, error)
 type DurableSMTP struct {
 	resolve      DurableConfigResolver
 	loopbackTest bool
+	openRelay    bool // NewReminderSMTP
 	timeout      time.Duration
 	// Only package tests can trust an ephemeral local TLS certificate.
 	tlsConfig *tls.Config
@@ -33,7 +34,16 @@ func NewDurableSMTP(resolve DurableConfigResolver) *DurableSMTP {
 	return &DurableSMTP{resolve: resolve, timeout: 30 * time.Second}
 }
 
-// NewLoopbackSMTPForTest is the ONLY plaintext allowance and test-dispatch
+// NewReminderSMTP is for reminders that hold no secret. Like the portal's other
+// mails they may go to a relay that needs no login and offers no STARTTLS. With a
+// login, or where STARTTLS is offered, verified TLS stays mandatory.
+func NewReminderSMTP(resolve DurableConfigResolver) *DurableSMTP {
+	t := NewDurableSMTP(resolve)
+	t.openRelay = true
+	return t
+}
+
+// NewLoopbackSMTPForTest is the other plaintext allowance and the test-dispatch
 // capability. Resolve must still return a literal loopback IP on every send.
 // DNS names, non-loopback IPs and production adapter instances cannot bypass TLS.
 func NewLoopbackSMTPForTest(resolve DurableConfigResolver) *DurableSMTP {
@@ -144,7 +154,8 @@ func (t *DurableSMTP) Deliver(ctx context.Context, e mailoutbox.Envelope) mailou
 	if err != nil {
 		return unsent(mailoutbox.StageConnect, err)
 	}
-	if !secure && !t.loopbackTest {
+	plain := t.loopbackTest || t.openRelay && cfg.Username == "" && !hasSMTPFeature(ehlo, "STARTTLS")
+	if !secure && !plain {
 		if !hasSMTPFeature(ehlo, "STARTTLS") {
 			return smtpReceipt(mailoutbox.NotAccepted, mailoutbox.StageTLS, mailoutbox.ClassTLS, true)
 		}

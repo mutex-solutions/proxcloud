@@ -123,7 +123,7 @@ selling, billing, and operating Proxmox VE private-cloud capacity (a Go backend,
 
 - [mail-outbox-safety-limits.md](mail-outbox-safety-limits.md) — dormant primary mail
   infrastructure, frozen encrypted envelopes, typed SMTP receipts and UNKNOWN holds;
-  no business activation or resend API.
+  only Vault login reminders are delivered; no resend API.
 
 - [auth.md](auth.md) — the OAuth2/OIDC resource server, realms per audience, and
   SigV4 keys for the public admin API.

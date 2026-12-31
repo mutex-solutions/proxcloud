@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// Only these four typed families are allowed. No caller-selected kind API.
+// Only these typed families are allowed. No caller-selected kind API.
 // Keep savings' original aad() bytes and canonical plaintext completely intact.
 func payloadAAD(id, kind string, version int) ([]byte, error) {
 	if version != Version {
@@ -21,6 +21,8 @@ func payloadAAD(id, kind string, version int) ([]byte, error) {
 		return []byte(id + "\x00" + ValidationApprovedKind + "\x001"), nil
 	case SavingsExpiredKind:
 		return []byte(id + "\x00" + SavingsExpiredKind + "\x001"), nil
+	case VaultReminderKind:
+		return []byte(id + "\x00" + VaultReminderKind + "\x001"), nil
 	default:
 		return nil, ErrPayload
 	}

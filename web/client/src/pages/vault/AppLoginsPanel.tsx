@@ -79,7 +79,7 @@ function ManageLogins({info,makeClient,lock}: PanelProps) {
       </>}
     </fieldset>
     <p role="status">{busy ? 'Contacting Vault…' : notice}</p>
-    <p className="text-sm text-muted-foreground">Refresh the list to check expiry warnings. Vault does not send reminder emails.</p>
+    <p className="text-sm text-muted-foreground">Refresh the list to check expiry warnings. If your operator has set up a mail server, Vault administrators of the project also get a mail 14 days and 1 day before a login expires.</p>
     <p className="text-sm text-muted-foreground">Lost the creation response? Inspect the login list and revoke the affected login before issuing a replacement.</p>
   </section>
 }

@@ -24,7 +24,7 @@ func TestMaintenanceJobs(t *testing.T) {
 		t.Errorf("without managed services: %v", got)
 	}
 	jobs := maintenanceJobs(nil, nil, nil, nil, &platformlife.LostMachines{}, &platformlife.VaultJobs{})
-	if got := names(jobs); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "dnsNamesPowerDNS", "certificates", "certificatePlaces", "databaseSweep", "backupExpiry", "platformLostMachines", "vaultSnapshots", "vaultPending", "vaultRevocations"}) {
+	if got := names(jobs); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "dnsNamesPowerDNS", "certificates", "certificatePlaces", "databaseSweep", "backupExpiry", "platformLostMachines", "vaultSnapshots", "vaultPending", "vaultRevocations", "vaultReminders"}) {
 		t.Fatalf("with managed services: %v", got)
 	}
 	if j := jobs[7]; j.Spec != scheduler.LostMachinesSpec || j.AtMostFor != time.Minute || j.AtLeastFor != 10*time.Second || j.Fn == nil {
@@ -35,6 +35,9 @@ func TestMaintenanceJobs(t *testing.T) {
 	}
 	if j := jobs[9]; j.Spec != scheduler.VaultPendingSpec || j.AtMostFor != 4*time.Minute || j.AtLeastFor != 10*time.Second || j.Fn == nil {
 		t.Errorf("vaultPending = %+v", j)
+	}
+	if j := jobs[11]; j.Spec != scheduler.VaultRemindersSpec || j.AtMostFor != 10*time.Minute || j.AtLeastFor != 30*time.Second || j.Fn == nil {
+		t.Errorf("vaultReminders = %+v", j)
 	}
 	if j := jobs[10]; j.Spec != "25 * * * * *" || j.AtMostFor != time.Minute || j.AtLeastFor != 10*time.Second || j.Fn == nil {
 		t.Errorf("%+v", j)

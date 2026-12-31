@@ -121,7 +121,7 @@ func TestSavingsExpiredV3PopulatedThreeFamilyCipherPlainAADWireUnchangedConcurre
 		t.Fatal(e)
 	}
 	var family string
-	if e := db.Pool.QueryRow(ctx, `SELECT conname FROM pg_constraint WHERE conrelid='mail_outbox'::regclass AND conname LIKE 'mail_outbox_family_%'`).Scan(&family); e != nil || family != "mail_outbox_family_v3" {
+	if e := db.Pool.QueryRow(ctx, `SELECT conname FROM pg_constraint WHERE conrelid='mail_outbox'::regclass AND conname LIKE 'mail_outbox_family_%'`).Scan(&family); e != nil || family != "mail_outbox_family_v4" {
 		t.Fatal("latest exact family", e)
 	}
 	for _, v := range snaps {
@@ -155,7 +155,7 @@ func TestSavingsExpiredV3PopulatedThreeFamilyCipherPlainAADWireUnchangedConcurre
 	}
 }
 func TestSavingsExpiredV3ExactConstraintDriftFailsRollback(t *testing.T) {
-	for _, version := range []string{"v2", "v3"} {
+	for _, version := range []string{"v2", "v4"} {
 		for _, drift := range []string{"missing", "weak", "not-validated", "wrong-type"} {
 			t.Run(version+"/"+drift, func(t *testing.T) {
 				db := expiredCorePG(t)
@@ -163,7 +163,7 @@ func TestSavingsExpiredV3ExactConstraintDriftFailsRollback(t *testing.T) {
 					t.Fatal(e)
 				}
 				s := New(db, validationPGKeys(t))
-				if version == "v3" {
+				if version == "v4" {
 					if e := s.Ensure(t.Context()); e != nil {
 						t.Fatal(e)
 					}
@@ -175,8 +175,8 @@ func TestSavingsExpiredV3ExactConstraintDriftFailsRollback(t *testing.T) {
 					setup += `ALTER TABLE mail_outbox ADD CONSTRAINT ` + name + ` CHECK(version=1)`
 				case "not-validated":
 					kinds := `'savings-reminder/v1','project-invite/v1','validation-approved/v1'`
-					if version == "v3" {
-						kinds += `,'savings-contract-expired/v1'`
+					if version == "v4" {
+						kinds += `,'savings-contract-expired/v1','vault-login-expiry/v1'`
 					}
 					setup += `ALTER TABLE mail_outbox ADD CONSTRAINT ` + name + ` CHECK(kind IN (` + kinds + `) AND version=1) NOT VALID`
 				case "wrong-type":
@@ -215,7 +215,7 @@ func TestSavingsExpiredV3TamperBeforeIntentAndEventDrift(t *testing.T) {
 			if e != nil || cl == nil {
 				t.Fatal(e)
 			}
-			if _, e = db.Pool.Exec(t.Context(), `DROP TRIGGER mail_outbox_immutable_payload ON mail_outbox; ALTER TABLE mail_outbox DROP CONSTRAINT mail_outbox_family_v3; ALTER TABLE mail_outbox DROP CONSTRAINT mail_outbox_version_check`); e != nil {
+			if _, e = db.Pool.Exec(t.Context(), `DROP TRIGGER mail_outbox_immutable_payload ON mail_outbox; ALTER TABLE mail_outbox DROP CONSTRAINT mail_outbox_family_v4; ALTER TABLE mail_outbox DROP CONSTRAINT mail_outbox_version_check`); e != nil {
 				t.Fatal(e)
 			}
 			sql := ""

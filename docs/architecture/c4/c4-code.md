@@ -104,9 +104,13 @@ revocation, not replay. Replacement means a separate new login in this slice.
 list only. A current active grant must still match the project epoch, namespace
 and committed inventory item. One server timestamp selects the shortest
 applicable window (14 days or 24 hours). Refresh replaces the snapshot. No
-reminder is added to the overview or MCP, and no email is queued or sent.
-The existing outbox has no Vault delivery contract or production dispatcher;
-email needs recipient reauthorization and duplicate-safe delivery receipts.
+reminder is added to the overview or MCP.
+`project/vault_reminders.go` turns the same decision into mail, every hour:
+`vaultRemindersDue` reads the portal database alone and answers one notice for
+each login with a warning and each project member with `vault:admin`.
+`mailoutbox.EnqueueVaultReminder` stores each notice once (kind
+`vault-login-expiry/v1`), and `DeliverVaultReminders`, the only production
+dispatch, asks `vaultReminderStands` right before each intent.
 
 `project/vault_native.go` supplies two callbacks for an independently authenticated
 edge. No AppRouter or MCP route accepts a workload login. Both calls recheck

@@ -46,6 +46,7 @@ type Handler struct {
 	vaultGuard    func(context.Context, *httpx.RequestContext) error
 	vaultProvider *vaultProvider // nil without managed services
 	vaultRates    vaultRates
+	vaultMail     *vaultMail // SetVaultReminders; nil = no reminders
 
 	github        *gitHubLinks    // nil until explicitly enabled for named projects
 	buildProjects map[string]bool // additional opt-in; linking alone never polls

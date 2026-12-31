@@ -21,6 +21,10 @@ func SystemTemplates() []MessageTemplate {
 <p>The certificate is valid for {{names}}.</p>
 <p>Its state and what can be done are on the page Certificates of the project: <a href="{{certificatesUrl}}">{{certificatesUrl}}</a></p>
 <p>{{businessName}}</p>`),
+		t("vault_login_expiry", "VAULT", "Application login {{loginName}} of project {{projectName}} expires soon",
+			`<p>The Managed Vault application login {{loginName}} of project {{projectName}} expires on {{expiresAt}}. From then on, a workload that uses it cannot read its secret any more.</p>
+<p>If the workload still needs it, create a new login before that day, update the workload, check that it can read the secret, and revoke the old login. This is done on the page Managed Vault of the project: <a href="{{vaultUrl}}">{{vaultUrl}}</a></p>
+<p>{{businessName}}</p>`),
 		t("send_refunded_invoice", "INVOICE", "Your payment has been refunded",
 			`<p>Dear {{firstName}} {{lastName}},</p>
 <p>We would like to inform you that your payment of {{amount}} {{currency}} has been refunded to your original payment method.</p>

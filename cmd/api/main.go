@@ -204,7 +204,7 @@ func run() error {
 	} else if n > 0 {
 		log.Info("stored the tax rates of bills issued before 0.17", "bills", n)
 	}
-	// mail + message templates: seed the 18 system templates (idempotent) + build the mail.Service.
+	// mail + message templates: seed the system templates (idempotent) + build the mail.Service.
 	// The gateway is resolved per-send: the admin-configured SMTP integration (DB) wins, else the
 	// PROXCLOUD_MAIL_* env gateway; NoopMailer when neither is configured → email side-effects no-op.
 	// This lets an operator configure mail from Admin → Integrations without a restart.
@@ -220,11 +220,11 @@ func run() error {
 	enc := textcrypt.New(cfg.Encryption.DefaultKey)
 	// Provision the dedicated outbox and opaque read-only metadata. PR B's
 	// default-false producer opts only savings reminders into atomic enqueue;
-	// NO dispatcher/background worker is registered. Missing/short legacy keys
+	// only Vault login reminders are delivered (vaultReminders job). Missing/short keys
 	// keep default-OFF deployments compatible; opt-in validation fails closed.
 	blobKeys, blobErr := textcrypt.NewBlobKeys("default-v1", map[string]string{"default-v1": cfg.Encryption.DefaultKey})
 	if blobErr != nil {
-		log.Warn("mail outbox payload key unavailable; dispatch remains disabled")
+		log.Warn("mail outbox payload key unavailable: nothing is queued, and no Vault login reminder is sent")
 	}
 	mailOutbox := mailoutbox.New(pg, blobKeys)
 	billingRepo.SetReminderCanceler(mailOutbox) // cancellation never needs keys/producer opt-in
@@ -415,6 +415,7 @@ func run() error {
 	// missing or shorter than 32 characters: uploads then answer 503 and nothing is stored in clear.
 	projectH.SetLBCertificates(pg.C("lb_certificates"), blobKeys)
 	projectH.SetCertificateMail(mailSvc)
+	projectH.SetVaultReminders(mailOutbox, mailSvc, mail.DurableConfigFromStore(integrationStore, enc))
 	certEngine, err := certificateEngine(ctx, cfg, pg, jobStore, blobKeys, projectH, dnsCreds)
 	if err != nil {
 		return fmt.Errorf("certificates: %w", err)
@@ -2274,6 +2275,7 @@ func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, 
 			scheduler.Job{Name: "vaultSnapshots", Spec: scheduler.VaultSnapshotsSpec, AtMostFor: 50 * time.Minute, AtLeastFor: 30 * time.Second, Fn: vaultJobs.Pass},
 			scheduler.Job{Name: "vaultPending", Spec: scheduler.VaultPendingSpec, AtMostFor: 4 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.ReconcilePendingVault},
 			scheduler.Job{Name: "vaultRevocations", Spec: scheduler.VaultRevocationsSpec, AtMostFor: time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.RetryVaultRevocations},
+			scheduler.Job{Name: "vaultReminders", Spec: scheduler.VaultRemindersSpec, AtMostFor: 10 * time.Minute, AtLeastFor: 30 * time.Second, Fn: projectH.RemindVaultLogins},
 		)
 	}
 	return jobs

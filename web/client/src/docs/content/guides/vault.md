@@ -42,7 +42,11 @@ Revealed values and Transit results hide after 30 seconds. Closing the Vault or 
 
 In **Application logins**, choose **List application logins**. The list shows names, exact paths, states and expiry, not passwords or SecretIDs. Vault administrators can inspect and revoke logins even when creation is unavailable. A new grant also requires Vault read and project cloud API access, a verified workload endpoint, and permission to issue new logins in this location. If the API cannot confirm those conditions, the console offers no create action.
 
-Choose **Refresh logins** to check expiry. The list flags active logins with 14 days or less remaining, then shows a single urgent warning during the last 24 hours. Vault does not send reminder emails. Set a separate reminder if you do not check the console regularly. Before expiry, create a replacement under a new name, update the workload, verify that it can read the secret, then revoke the old login.
+Choose **Refresh logins** to check expiry. The list flags active logins with 14 days or less remaining, then shows a single urgent warning during the last 24 hours.
+
+If your operator has set up a mail server, every project member who administers Vault also gets a mail 14 days and again 1 day before a login expires. The mail names the project, the login and its expiry, never the secret path or a credential. A login issued for 14 days or less is announced within the hour. No mail is sent about a login you revoked before then, or one that a project transfer blocked. Without a mail server, set a reminder of your own.
+
+Before expiry, create a replacement under a new name, update the workload, verify that it can read the secret, then revoke the old login.
 
 1. Have the workload’s secret store ready. Choose **New application login…**, enter a unique name and select one existing path. The grant is read-only: it covers the fields at that path, not a directory, a wildcard, or Transit keys. Choose an expiry in days (90 by default, 1–365).
 2. Review the path, location and lifetime. Only **Confirm and issue credential** issues the login. Transfer the RoleID and SecretID to the workload’s secret store and record the namespace. The console hides them after 30 seconds or when you leave. Do not put either ID in a URL, terminal history, logs, source control or an image. Use only the native HTTPS endpoint your operator confirms for that location; do not construct one from the project API address.

@@ -69,7 +69,7 @@ func TestSavingsExpiredCanonicalTermRecipientsWireAndRedaction(t *testing.T) {
 			}
 		}
 	}
-	for _, kind := range []string{Kind, InviteKind, ValidationApprovedKind, SavingsExpiredKind} {
+	for _, kind := range []string{Kind, InviteKind, ValidationApprovedKind, SavingsExpiredKind, VaultReminderKind} {
 		a, e := payloadAAD("id", kind, Version)
 		if e != nil || !bytes.Equal(a, []byte("id\x00"+kind+"\x001")) {
 			t.Fatal("legacy AAD changed")

@@ -124,6 +124,8 @@ const (
 	VaultPendingSpec = "20 */5 * * * *"
 	// Retry blocked accessors independently of snapshots, within the five-minute app token lifetime.
 	VaultRevocationsSpec = "25 * * * * *"
+	// VaultRemindersSpec: every hour at :08, mails about application logins that expire soon.
+	VaultRemindersSpec = "15 8 * * * *"
 )
 
 // Job is a lock-guarded scheduled task.

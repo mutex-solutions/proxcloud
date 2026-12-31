@@ -2,7 +2,8 @@
 
 ## Status and non-goals
 
-**Production dispatch remains disabled.** PR A supplies the primary tables,
+**Production dispatch remains disabled for every kind but one**, the
+[Vault login reminders](#vault-login-reminders). PR A supplies the primary tables,
 read-only admin metadata and explicit local-test dispatcher; PR B adds an **opt-in,
 enqueue-only savings-expiry reminder producer**. `PROXCLOUD_MAIL_REMINDER_OUTBOX_ENABLED`
 defaults **false**. When true it requires a >=32-byte `PROXCLOUD_ENCRYPTION_DEFAULT_KEY`
@@ -15,6 +16,30 @@ instances do not grant that capability. `PROXCLOUD_MAIL_PROJECT_INVITE_OUTBOX_EN
 also defaults **false** and opts only new project invitations into atomic enqueue,
 with the same strict key requirement. Invoice/payment, activation/dunning and
 contract-expired mail remain legacy best-effort; there is no historical backfill.
+
+## Vault login reminders
+
+- `vault-login-expiry/v1`, version 1, is the only kind that production delivers. There is no
+  flag: the `vaultReminders` maintenance job ([jobs-scheduling.md](jobs-scheduling.md#maintenance-jobs))
+  queues and delivers it on every managed-services portal that has a mail server and an
+  encryption key of at least 32 characters. The dispatcher claims this kind alone: queued savings
+  reminders, invitations and approvals stay where they are.
+- One event is one login credential, one threshold (14 days or 1 day) and one project member with
+  `vault:admin`. Later passes and restarts queue no second mail. A new credential starts again.
+  The mail comes from the message template `vault_login_expiry`; switching that off stops new ones.
+- Before each intent the job reads the login, its namespace, the project and the membership again.
+  A login that was revoked or replaced, a transferred or suspended project, a passed threshold or a
+  recipient who lost the permission or changed address makes the row `suppressed`. A failed read is
+  no answer: the row is left for the next pass.
+- The 14-day mail expires when the last day starts, the 1-day mail with the login.
+- The sealed row holds the login, credential and user IDs and the address; the mail names the
+  project, the login and the expiry. Neither holds a secret path, a value, a RoleID or a SecretID.
+- The relay rules below apply, with the one exception all other portal mail has too: a relay that needs
+  no login and does not offer STARTTLS is used without TLS. A relay with a login must offer TLS; if it
+  does not, the row becomes `blocked_config`, the log says `mail outbox: message not accepted`
+  with the class `tls_required`, and that notice is not sent later.
+- The new kind replaces the table's constraint `mail_outbox_family_v3` with `mail_outbox_family_v4`.
+  An API of an older release does not start on the changed table.
 
 ## Atomic savings reminder producer (PR B)
 
@@ -129,8 +154,8 @@ contract-expired mail remain legacy best-effort; there is no historical backfill
   means rejection, not an independent enqueue. A wrong-DB context is rejected.
   Worker/status/schema boundaries reject **any** inherited transaction, so an
   intent cannot accidentally remain uncommitted while SMTP runs.
-- The fixed allowlist is exactly `savings-reminder/v1` and `project-invite/v1`,
-  both version 1. Savings identity still derives from contract ID, expiry generation
+- The fixed allowlist is `savings-reminder/v1`, `project-invite/v1`, `validation-approved/v1`,
+  `savings-contract-expired/v1` and `vault-login-expiry/v1`, all version 1. Savings identity still derives from contract ID, expiry generation
   and reminder-window days; invitation identity uses its persistent document ID.
   Recipient keys are opaque. There is no arbitrary destination/job/function HTTP API.
 - Startup Ensure upgrades the original existing-table single-kind CHECK inside
@@ -251,8 +276,8 @@ SMTP relays and recipients do not promise exactly-once delivery from it.
 `GET /api/v1/admin/mail-outbox` and `GET /api/v1/admin/mail-outbox/{opaque-uuid}`
 require existing primary admin RBAC `admin:bill:read` before querying metadata.
 Responses contain state counts, fixed reasons, attempts, opaque IDs and times,
-never recipient/subject/body/blob/key/fingerprint/SMTP reply. Dispatch is reported
-false. Status uses the existing primary only; no new replica connection/pool.
+never recipient/subject/body/blob/key/fingerprint/SMTP reply. `dispatchEnabled` is
+false: it stands for the kinds that wait for a rollout, not for Vault login reminders. Status uses the existing primary only; no new replica connection/pool.
 There are no mutation routes.
 
 Targeted local tests use Docker PostgreSQL and loopback SMTP only. They cover
