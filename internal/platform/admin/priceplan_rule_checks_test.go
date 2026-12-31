@@ -26,7 +26,8 @@ func TestPricePlanRuleChecksRefuseUnknownTimeUnit(t *testing.T) {
 }
 
 const pricePlanRuleChecksTypes = "Resource type must be one of instance, instance_traffic, volume, floating_ip, image, " +
-	"kubernetes_cluster, database_cluster, bucket, share, server_protection, server_snapshot, sandbox, sandbox_snapshot, function, registry"
+	"kubernetes_cluster, database_cluster, bucket, s3_verified_period, share, server_protection, server_snapshot, sandbox, runner, " +
+	"sandbox_snapshot, function, registry, vault"
 
 // The charge matches a rule's resource type to the resource's ignoring letter case: a type that is no catalog type in
 // any letter case (a plural, a name an earlier release used) is refused with 400 naming the types of the catalog.

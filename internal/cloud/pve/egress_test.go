@@ -296,13 +296,15 @@ func TestCreateServerWritesItsOutboundPolicy(t *testing.T) {
 }
 
 // Rule A11 by construction: no Go file but egress.go names a tenant server's policy_out. The others are the platform's
-// own VMs (Kubernetes workers, the sandbox workers and their entry), which are never a tenant's server.
+// own VMs (Kubernetes workers, the sandbox workers and their entry, the GitHub runners), which are never a tenant's
+// server.
 func TestOnlyEgressNamesPolicyOut(t *testing.T) {
 	allowed := map[string]bool{
-		"internal/cloud/pve/egress.go":       true,
-		"internal/cloud/pve/workerfw.go":     true,
-		"internal/cloud/pve/sandboxfw.go":    true,
-		"internal/cloud/pve/sandboxentry.go": true,
+		"internal/cloud/pve/egress.go":         true,
+		"internal/cloud/pve/workerfw.go":       true,
+		"internal/cloud/pve/sandboxfw.go":      true,
+		"internal/cloud/pve/sandboxentry.go":   true,
+		"internal/cloud/pve/runner_runtime.go": true,
 	}
 	root := filepath.Join("..", "..", "..")
 	for _, dir := range []string{"internal", "cmd"} {

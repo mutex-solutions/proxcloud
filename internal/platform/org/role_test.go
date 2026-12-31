@@ -85,8 +85,8 @@ func TestRoleDtoStaticShape(t *testing.T) {
 		}
 	}
 	perms, _ := m["permissions"].([]any)
-	if len(perms) != 4 {
-		t.Errorf("OWNER permissions = %v, want 4 patterns", m["permissions"])
+	if len(perms) != 5 {
+		t.Errorf("OWNER permissions = %v, want 5 patterns", m["permissions"])
 	}
 	if _, ok := m["expandedPermissions"].([]any); !ok {
 		t.Errorf("expandedPermissions missing/!array: %v", m["expandedPermissions"])

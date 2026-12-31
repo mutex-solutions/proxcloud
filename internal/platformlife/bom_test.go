@@ -662,7 +662,8 @@ func installerBehind(installer, bom string) string {
 	return ""
 }
 
-// stage40 renders a stage 40 template with the installer's versions: the templates only substitute pc_ver keys.
+// stage40 renders a stage 40 template with the installer's versions as a single-host install does: the templates
+// substitute pc_ver keys, and an {% if %} block holds what only the HA mode (pc.mgmt.ha, off by default) adds.
 func stage40(t *testing.T, name string) []map[string]any {
 	t.Helper()
 	var vf struct {
@@ -673,10 +674,11 @@ func stage40(t *testing.T, name string) []map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
+	raw = regexp.MustCompile(`(?ms)^\{% if pc is defined and pc\.mgmt\.ha .*?^\{% endif %\}\n`).ReplaceAll(raw, nil)
 	text := regexp.MustCompile(`\{\{ pc_ver\.(\w+) \}\}`).ReplaceAllStringFunc(string(raw), func(m string) string {
 		return fmt.Sprint(vf.V[m[len("{{ pc_ver."):len(m)-len(" }}")]])
 	})
-	if strings.Contains(text, "{{") {
+	if strings.Contains(text, "{{") || strings.Contains(text, "{%") {
 		t.Fatalf("%s has template expressions this test does not render", name)
 	}
 	var docs []map[string]any

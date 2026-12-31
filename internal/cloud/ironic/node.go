@@ -39,7 +39,7 @@ func NewGateway(socket string) (*Client, error) {
 	}
 	t := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-	}, DisableCompression: true, MaxResponseHeaderBytes: 16 << 10}
+	}, DisableCompression: true, MaxResponseHeaderBytes: 16 << 10, IdleConnTimeout: 90 * time.Second}
 	return &Client{newClient(t)}, nil
 }
 
