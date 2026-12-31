@@ -121,3 +121,27 @@ func TestRunnerSDKDeniesUntrustedBrokerAndRedactsErrors(t *testing.T) {
 		t.Fatalf("wrapped provider content escaped: %v", got)
 	}
 }
+
+func TestRunnerSDKAbsenceRequiresCompleteList(t *testing.T) {
+	for _, route := range []string{
+		"/_apis/distributedtask/pools/0/agents?agentName=pc-runner-slot",
+		"/_apis/runtime/runnerscalesets?runnerGroupId=2",
+	} {
+		for _, body := range []string{`{"count":0,"value":[]}`, `{}`, `{"count":0,"value":[{}]}`, `{"count":1,"value":[]}`} {
+			tr := runnerSDKTransport{next: runnerTransportFunc(func(r *http.Request) (*http.Response, error) {
+				return runnerResponse(r, http.StatusOK, body), nil
+			})}
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://broker.actions.githubusercontent.com"+route, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := tr.RoundTrip(req)
+			if res != nil {
+				_ = res.Body.Close()
+			}
+			if (err == nil) != (body == `{"count":0,"value":[]}`) {
+				t.Fatalf("unexpected lookup result for %s: %v", body, err)
+			}
+		}
+	}
+}

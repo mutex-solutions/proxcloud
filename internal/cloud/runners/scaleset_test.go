@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -130,6 +131,7 @@ type fakeScaleSetAPI struct {
 	set       *scaleset.RunnerScaleSet
 	list      []scaleset.RunnerScaleSet
 	removeErr error
+	listErr   error
 	removed   int64
 	deleted   int
 	created   *scaleset.RunnerScaleSet
@@ -139,7 +141,7 @@ func (f *fakeScaleSetAPI) GetRunnerScaleSetByID(context.Context, int) (*scaleset
 	return f.set, nil
 }
 func (f *fakeScaleSetAPI) ListRunnerScaleSets(context.Context, int) ([]scaleset.RunnerScaleSet, error) {
-	return f.list, nil
+	return f.list, f.listErr
 }
 func (f *fakeScaleSetAPI) CreateRunnerScaleSet(_ context.Context, in *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error) {
 	f.created = in
@@ -204,5 +206,89 @@ func TestRunnerScaleSetIdleCleanupRequiresIdentityAndDeregistration(t *testing.T
 	f.removed, f.removeErr = 0, nil
 	if err := s.RemoveIdle(t.Context(), v, func(context.Context) error { return ErrBlocked }); !errors.Is(err, ErrBlocked) || f.removed != 0 {
 		t.Fatalf("deregistered after fence refused: %v", err)
+	}
+}
+
+func TestRunnerScaleSetUsesFreshMatchingBinding(t *testing.T) {
+	p := fixture(t)
+	p.Binding.CheckedAt = time.Now().Add(-time.Hour)
+	p.Binding.GrantRevision = "grant"
+	fresh := p.Binding
+	fresh.CheckedAt = time.Now()
+	sdk := new(scaleset.Client)
+	for _, change := range []func(*Binding){
+		func(b *Binding) { b.CheckedAt = p.Binding.CheckedAt },
+		func(b *Binding) { b.CheckedAt = time.Now().Add(time.Minute) },
+		func(b *Binding) { b.InstallationID++ },
+		func(b *Binding) { b.GroupID++ },
+		func(b *Binding) { b.ProjectID = "another-project" },
+		func(b *Binding) { b.GrantRevision = "replacement" },
+		func(b *Binding) { b.Organization = "another-org" },
+		func(b *Binding) { b.Group = "another-group" },
+		func(b *Binding) { b.PrivateOnly = false },
+		func(b *Binding) { b.AdminVerified = false },
+	} {
+		bad := fresh
+		change(&bad)
+		if _, err := NewScaleSet(sdk, p, bad); !errors.Is(err, ErrBlocked) {
+			t.Fatal("changed or expired binding accepted", bad)
+		}
+	}
+	remote := &scaleset.RunnerScaleSet{ID: 42, Name: p.Name, RunnerGroupID: int(p.Binding.GroupID), Labels: []scaleset.Label{{Name: p.Name}}, RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true}, Statistics: &scaleset.RunnerScaleSetStatistic{}}
+	f := &fakeScaleSetAPI{set: remote}
+	for _, state := range []string{Paused, Active, Draining} {
+		p.State = state
+		s, err := NewScaleSet(sdk, p, fresh)
+		if err != nil || s.pool.Binding != fresh || s.pool.Binding == p.Binding {
+			t.Fatalf("%s with old stored binding: %v", state, err)
+		}
+		s.sdk = f
+		if _, err := s.Read(t.Context()); err != nil {
+			t.Fatal(state, err)
+		}
+		switch state {
+		case Paused:
+			if err := s.Remove(t.Context(), allowRunner); err != nil || f.deleted != 42 {
+				t.Fatal("quiescent set removal failed", err)
+			}
+			s.pool.ScaleSetID = 0
+			if id, err := s.Create(t.Context(), allowRunner); err != nil || id != 42 {
+				t.Fatal("resume setup failed", err)
+			}
+		case Active:
+			session := ScaleSession{sdk: &runnerSessionFake{}, set: p.ScaleSetID, fence: allowRunner}
+			if _, err := session.Poll(t.Context(), p.ScaleSetID, 0, 0); !errors.Is(err, ErrNoMessage) {
+				t.Fatal("quiet poll failed", err)
+			}
+		case Draining:
+			v := online(t, fixture(t), 22)
+			v.Placement.ServiceID = p.ServiceID
+			f.ref = &scaleset.RunnerReference{ID: 22, Name: v.RunnerName, RunnerScaleSetID: 42}
+			if err := s.RemoveIdle(t.Context(), v, allowRunner); err != nil || f.removed != 22 {
+				t.Fatal("drain failed", err)
+			}
+		}
+	}
+}
+
+func TestRunnerScaleSetPendingCreateRecovery(t *testing.T) {
+	p := fixture(t)
+	p.State, p.Control, p.ScaleSetID, p.SetCreatePending = Paused, ResumePool, 0, true
+	api := &fakeScaleSetAPI{list: []scaleset.RunnerScaleSet{{ID: 73, Name: strings.ToUpper(p.Name)}}}
+	s := ScaleSet{sdk: api, pool: p}
+	cleared := false
+	clear := func(context.Context) error { cleared = true; return nil }
+	var collision *scaleSetNameConflict
+	if err := s.RecoverCreate(t.Context(), clear); !errors.As(err, &collision) || collision.id != 73 || cleared {
+		t.Fatal("collision did not retain intent or report the set ID", err)
+	}
+	api.list = nil
+	api.listErr = scaleset.NotFoundError
+	if err := s.RecoverCreate(t.Context(), clear); err == nil || cleared {
+		t.Fatal("list failure treated as absence", err)
+	}
+	api.listErr = nil
+	if err := s.RecoverCreate(t.Context(), clear); err != nil || !cleared || api.created != nil || api.deleted != 0 {
+		t.Fatal("empty list did not clear the intent without a provider write", err)
 	}
 }

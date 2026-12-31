@@ -30,10 +30,12 @@ type scaleSetAPI interface {
 	RemoveRunner(context.Context, int64) error
 }
 
-func NewScaleSet(sdk *scaleset.Client, pool Pool) (ScaleSet, error) {
-	if sdk == nil || pool.ID == "" || pool.Validate() != nil || !pool.Binding.valid(pool.ProjectID, pool.Config, time.Now().UTC()) || !validSDKID(pool.Binding.GroupID) {
+func NewScaleSet(sdk *scaleset.Client, pool Pool, fresh Binding) (ScaleSet, error) {
+	if sdk == nil || pool.ID == "" || pool.Validate() != nil || !pool.Binding.refreshedBy(fresh, pool.ProjectID, pool.Config, time.Now()) || !validSDKID(fresh.GroupID) {
 		return ScaleSet{}, ErrBlocked
 	}
+	// Update only the adapter's copy; fences still compare the original snapshot.
+	pool.Binding = fresh
 	return ScaleSet{sdk: sdk, pool: pool}, nil
 }
 
@@ -58,20 +60,47 @@ func (s ScaleSet) Read(ctx context.Context) (*scaleset.RunnerScaleSet, error) {
 	return set, nil
 }
 
-// Create does not adopt an unrecorded set even if the label and group match.
-// A lost create response intentionally leaves a collision for operator review.
+// scaleSetNameConflict carries only the ID returned by the scoped list.
+type scaleSetNameConflict struct{ id int }
+
+func (e *scaleSetNameConflict) Error() string { return "runner scale set name is already in use" }
+func (e *scaleSetNameConflict) Unwrap() error { return ErrConflict }
+
+func (s ScaleSet) verifyNameAvailable(ctx context.Context) error {
+	sets, err := s.sdk.ListRunnerScaleSets(ctx, int(s.pool.Binding.GroupID))
+	if err != nil {
+		return githubapp.RunnerSDKError(err)
+	}
+	for _, set := range sets {
+		if set.ID <= 0 || set.Name == "" {
+			return ErrConflict
+		}
+		if strings.EqualFold(set.Name, s.pool.Name) {
+			return &scaleSetNameConflict{id: set.ID}
+		}
+	}
+	return ctx.Err()
+}
+
+// RecoverCreate permits clearing the pending intent only after a successful
+// list shows no collision. The caller fences and clears in one transaction.
+func (s ScaleSet) RecoverCreate(ctx context.Context, clear func(context.Context) error) error {
+	if s.sdk == nil || clear == nil || s.pool.State != Paused || !s.pool.SetCreatePending || s.pool.ScaleSetID != 0 || s.pool.Stored != s.pool.Acknowledged {
+		return ErrBlocked
+	}
+	if err := s.verifyNameAvailable(ctx); err != nil {
+		return err
+	}
+	return clear(ctx)
+}
+
+// Create never adopts or overwrites an unrecorded set, even if the name and group match.
 func (s ScaleSet) Create(ctx context.Context, fence func(context.Context) error) (int64, error) {
 	if s.sdk == nil || fence == nil || s.pool.State != Paused || s.pool.SetCreatePending || s.pool.ScaleSetID != 0 || s.pool.Stored != s.pool.Acknowledged {
 		return 0, ErrBlocked
 	}
-	sets, err := s.sdk.ListRunnerScaleSets(ctx, int(s.pool.Binding.GroupID))
-	if err != nil {
-		return 0, githubapp.RunnerSDKError(err)
-	}
-	for _, set := range sets {
-		if strings.EqualFold(set.Name, s.pool.Name) {
-			return 0, ErrConflict
-		}
+	if err := s.verifyNameAvailable(ctx); err != nil {
+		return 0, err
 	}
 	if err := fence(ctx); err != nil {
 		return 0, err

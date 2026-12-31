@@ -260,12 +260,26 @@ func TestSDKRegistrarCancellation(t *testing.T) {
 func TestSDKRegistrarUncertainIdentity(t *testing.T) {
 	f := registrarFixture(t)
 	r := f.registrar()
-	f.vm.State = Removing
 	if got, err := r.Observed(t.Context(), f.pool, f.vm); err == nil || got.Absent {
-		t.Fatal("lost mint inferred absent from name")
+		t.Fatal("absence inferred for a VM that is not retiring")
 	}
+	f.vm.State, f.pool.State = Removing, Draining
+	f.scope.Admission.VMQualified = false // no placement admission needed for drain
+	if got, err := r.Observed(t.Context(), f.pool, f.vm); err != nil || got != (Registration{Absent: true}) {
+		t.Fatal("successful empty name lookup did not establish absence")
+	}
+	f.nameErr = scaleset.NotFoundError
+	if got, err := r.Observed(t.Context(), f.pool, f.vm); err == nil || got.Absent {
+		t.Fatal("bare 404 accepted as absence for an unhanded mint")
+	}
+	f.nameErr = nil
 	f.nameRef = f.jit.Runner
 	f.idRef = f.jit.Runner
+	f.jit.Runner.RunnerScaleSetID++
+	if _, err := r.Observed(t.Context(), f.pool, f.vm); !errors.Is(err, ErrConflict) {
+		t.Fatal("accepted same name in a different set")
+	}
+	f.jit.Runner.RunnerScaleSetID--
 	if got, err := r.Observed(t.Context(), f.pool, f.vm); err != nil || got.ID != 73 || got.Name != f.vm.RunnerName {
 		t.Fatal("exact lookup failed")
 	}
@@ -274,8 +288,13 @@ func TestSDKRegistrarUncertainIdentity(t *testing.T) {
 		t.Fatal("deleted by name alone")
 	}
 	f.vm.RunnerID = 73
+	f.status.Online = true
 	if err := r.Remove(t.Context(), f.pool, f.vm); err == nil || f.removes != 0 {
-		t.Fatal("adopted identity from an uncertain mint")
+		t.Fatal("removed an unexpected online registration")
+	}
+	f.status.Online = false
+	if err := r.Remove(t.Context(), f.pool, f.vm); err != nil || f.removes != 1 {
+		t.Fatal("did not remove the checkpointed offline registration", err)
 	}
 	f.registered()
 	f.statusErr = errors.New("untrusted provider message")

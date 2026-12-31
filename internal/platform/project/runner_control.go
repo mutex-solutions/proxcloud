@@ -49,11 +49,16 @@ func (h *Handler) reconcileRunnerControl(ctx context.Context, work runners.PoolW
 	}
 	switch p.Control {
 	case runners.ResumePool:
-		if !h.managedRunnersEnabled() {
+		if !h.managedRunnersEnabled() && !p.SetCreatePending {
 			return runners.ErrBlocked
 		}
 		if err := h.ReconcileRunnerScaleSet(ctx, p.ProjectID, p.ID, false); err != nil {
 			return err
+		}
+		if p.SetCreatePending {
+			// Recovery only clears the intent: a new pass must reauthorize the create. Pending, so that a create GitHub
+			// keeps refusing is tried again more and more slowly instead of using up the installation's rate limit.
+			return runners.ErrVMPending
 		}
 		return h.finishRunnerResume(ctx, s, p.ProjectID, p.ID)
 	case runners.DeletePool:
@@ -82,7 +87,7 @@ func (h *Handler) finishRunnerResume(ctx context.Context, s *runners.Store, proj
 		if err != nil {
 			return err
 		}
-		set, err := runners.NewScaleSet(sdk, p)
+		set, err := runners.NewScaleSet(sdk, p, a.Binding)
 		if err != nil {
 			return err
 		}

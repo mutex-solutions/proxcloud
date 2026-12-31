@@ -160,7 +160,7 @@ func (s *Store) ConfirmSetRemoved(ctx context.Context, project, id string, set i
 
 func (s *Store) VerifySetQuiescent(ctx context.Context, expected Pool) error {
 	return s.locked(ctx, expected.ProjectID, expected.ID, func(tc context.Context, current *Pool) error {
-		if current.Config != expected.Config || current.Size != expected.Size || current.Binding != expected.Binding || current.ScaleSetID != expected.ScaleSetID || current.Control != expected.Control || current.State != Paused || current.Stored != current.Acknowledged {
+		if current.Config != expected.Config || current.Size != expected.Size || current.Binding != expected.Binding || current.ScaleSetID != expected.ScaleSetID || current.SetCreatePending != expected.SetCreatePending || current.Control != expected.Control || current.State != Paused || current.Stored != current.Acknowledged {
 			return ErrConflict
 		}
 		n, err := s.live(tc, current.ID)
@@ -174,9 +174,8 @@ func (s *Store) VerifySetQuiescent(ctx context.Context, expected Pool) error {
 	})
 }
 
-// BeginSetCreate is the durable, one-shot intent. If the process goes away
-// before recording a receipt, no automated caller reissues the POST or frees
-// the local reservation. A same-name remote set does not prove its owner.
+// BeginSetCreate is the durable, one-shot intent. Without a receipt, the
+// controller must prove the name is unused before clearing it or retrying.
 func (s *Store) BeginSetCreate(ctx context.Context, expected Pool) error {
 	_, err := s.Change(ctx, expected.ProjectID, expected.ID, func(current *Pool, live int) error {
 		if current.Config != expected.Config || current.Size != expected.Size || current.Binding != expected.Binding || current.ScaleSetID != 0 || current.SetCreatePending || current.State != Paused || current.Control != ResumePool || live != 0 || current.Stored != current.Acknowledged {
@@ -192,11 +191,26 @@ func (s *Store) BeginSetCreate(ctx context.Context, expected Pool) error {
 // create without activating the pool. A different or reconfigured pool must
 // never adopt this set; no cursor may carry over to a new remote set.
 func (s *Store) RecordSetCreated(ctx context.Context, expected Pool, set int64) error {
+	if set <= 0 {
+		return ErrConflict
+	}
+	return s.resolveSetCreate(ctx, expected, set)
+}
+
+// ClearSetCreate requires a fresh, authorized absence check under the listener lease.
+func (s *Store) ClearSetCreate(ctx context.Context, expected Pool) error {
+	return s.resolveSetCreate(ctx, expected, 0)
+}
+
+func (s *Store) resolveSetCreate(ctx context.Context, expected Pool, set int64) error {
 	_, err := s.Change(ctx, expected.ProjectID, expected.ID, func(current *Pool, live int) error {
 		if current.Config != expected.Config || current.Size != expected.Size || current.Binding != expected.Binding || current.ScaleSetID != 0 || !current.SetCreatePending || current.State != Paused || current.Control != ResumePool || live != 0 || current.Stored != current.Acknowledged {
 			return ErrConflict
 		}
 		current.SetCreatePending = false
+		if set == 0 {
+			return nil
+		}
 		return current.ReplaceSet(set, live)
 	})
 	return err

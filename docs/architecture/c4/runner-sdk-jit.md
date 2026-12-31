@@ -2,7 +2,7 @@
 
 | Component | Responsibility | Status |
 |---|---|---|
-| `project.Handler.SDKRunnerRegistrar` | Resolve the project's current runners-purpose App grant and site qualification, pin the selected set, and recheck the durable VM intent. | Implemented, not an activation switch |
+| `project.Handler.SDKRunnerRegistrar` | Resolve the project's current runners-purpose App grant and site qualification for minting. Pin the selected set and recheck the durable VM intent; draining uses the original grant and fresh group proof without placement admission. | Implemented, not an activation switch |
 | `runners.NewSDKRegistrar` | Call the pinned Actions scale-set SDK for JIT, identity reads and deregistration. | Implemented against fakes |
 | `githubapp.Client.PrivateRunnerStatus` | Check installation owner, private group and exact runner detail using the existing scoped read grant. | Implemented; scale-set visibility requires S1 |
 
@@ -20,7 +20,7 @@ sequenceDiagram
   A->>GH: GenerateJitRunnerConfig once
   A->>DB: Recheck before returning
   A->>VM: Matching ID, name and memory-only configuration
-  VM->>A: Observe or remove after durable remove intent
+  VM->>A: Observe, or remove after durable remove intent
   A->>GH: Recheck grant, set, name, immutable ID and organization detail
   A->>DB: Recheck exact slot and grant
   alt Known non-busy runner and authorized removal
@@ -40,5 +40,9 @@ Without those observations the site must not qualify execution. Aggregate
 counts, a bare 404, a name collision or an unconfirmed write are not proof.
 
 The registrar never persists or logs the JIT configuration. The runtime owns
-durable one-shot intents and the guest handoff. Reconciliation after a lost
-response must not repeat the effect or adopt an unrecorded identity by name.
+durable one-shot intents and the guest handoff. After an interrupted mint with
+no handoff, it confirms the VM and disks are gone before checking the reserved
+name in the recorded set. It either observes an empty result or matches both
+name and ID lookups, records the ID, and removes the offline, non-busy runner.
+An ID, once recorded, also needs runner-specific absence evidence. Recovery
+never repeats the mint or hands over a credential.

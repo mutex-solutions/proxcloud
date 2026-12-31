@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/actions/scaleset"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 	"github.com/mutex-solutions/proxcloud/internal/githubapp"
 )
@@ -20,7 +21,15 @@ func (h *Handler) runnerRegistrarScope(ctx context.Context, p runners.Pool, v ru
 	if h == nil || h.cloud == nil || h.runnerLinks == nil || h.runnerGate == nil {
 		return runners.RegistrarScope{}, runners.ErrBlocked
 	}
-	sdk, a, err := h.runnerScaleSetSDKForVM(ctx, p, &v)
+	var sdk *scaleset.Client
+	var a runners.Admission
+	var err error
+	if p.State == runners.Draining {
+		sdk, a.Binding, err = h.runnerRemovalSDK(ctx, p)
+		a.ScaleSetID = p.ScaleSetID
+	} else {
+		sdk, a, err = h.runnerScaleSetSDKForVM(ctx, p, &v)
+	}
 	if err != nil || sdk == nil {
 		return runners.RegistrarScope{}, runners.ErrBlocked
 	}
@@ -60,7 +69,11 @@ func (h *Handler) runnerRegistrarScope(ctx context.Context, p runners.Pool, v ru
 				return runners.ErrBlocked
 			}
 			var grant runnerGrant
-			app, grant, proof, err = h.runnerAuthorization(tc, &project)
+			if p.State == runners.Draining {
+				app, grant, proof, err = h.runnerRemovalGrant(tc, &project)
+			} else {
+				app, grant, proof, err = h.runnerAuthorization(tc, &project)
+			}
 			if err != nil || app == nil || grant.Revision != a.Binding.GrantRevision || proof.InstallationID != a.Binding.InstallationID || !strings.EqualFold(proof.Organization, p.Organization) {
 				return runners.ErrBlocked
 			}

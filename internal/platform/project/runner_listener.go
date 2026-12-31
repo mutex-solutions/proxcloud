@@ -51,7 +51,7 @@ func (h *Handler) ReconcileRunnerListener(ctx context.Context, project, pool str
 		if err != nil {
 			return err
 		}
-		set, err := runners.NewScaleSet(sdk, p)
+		set, err := runners.NewScaleSet(sdk, p, a.Binding)
 		if err != nil {
 			return err
 		}
@@ -164,7 +164,7 @@ func (h *Handler) dispatchRunnerSlot(ctx context.Context, s *runners.Store, p ru
 
 // ReconcileRunnerScaleSet creates a set for a quiescent paused pool, or removes
 // the exact stored set after drain. No set activation or cursor reuse occurs.
-// Unproven creates/deletes are left for operator review; nothing is adopted by name.
+// An interrupted create is retried only after proving the name is unused.
 func (h *Handler) ReconcileRunnerScaleSet(ctx context.Context, project, pool string, remove bool) error {
 	if h.cloud == nil || h.runnerGate == nil || h.runnerLinks == nil {
 		return runners.ErrBlocked
@@ -176,16 +176,19 @@ func (h *Handler) ReconcileRunnerScaleSet(ctx context.Context, project, pool str
 		if err := s.VerifySetQuiescent(work, p); err != nil {
 			return err
 		}
-		if p.SetCreatePending || remove && p.Control != runners.DeletePool || !remove && p.Control != runners.ResumePool {
+		if (remove && (p.SetCreatePending || p.Control != runners.DeletePool)) || (!remove && p.Control != runners.ResumePool) {
 			return runners.ErrConflict
 		}
 		if remove && p.ScaleSetID == 0 {
 			return nil
 		}
+		if !remove && !p.SetCreatePending && !h.managedRunnersEnabled() {
+			return runners.ErrBlocked
+		}
 		var sdk *scaleset.Client
 		var a runners.Admission
 		var err error
-		if remove {
+		if remove || p.SetCreatePending {
 			sdk, a.Binding, err = h.runnerRemovalSDK(work, p)
 		} else {
 			sdk, a, err = h.runnerScaleSetSDK(work, p)
@@ -193,7 +196,7 @@ func (h *Handler) ReconcileRunnerScaleSet(ctx context.Context, project, pool str
 		if err != nil {
 			return err
 		}
-		set, err := runners.NewScaleSet(sdk, p)
+		set, err := runners.NewScaleSet(sdk, p, a.Binding)
 		if err != nil {
 			return err
 		}
@@ -203,6 +206,16 @@ func (h *Handler) ReconcileRunnerScaleSet(ctx context.Context, project, pool str
 				return err
 			}
 			return s.ConfirmSetRemoved(work, project, pool, p.ScaleSetID)
+		}
+		if p.SetCreatePending {
+			return set.RecoverCreate(work, func(ctx context.Context) error {
+				return h.cloud.DB().WithTx(ctx, func(tc context.Context) error {
+					if err := fence(tc); err != nil {
+						return err
+					}
+					return s.ClearSetCreate(tc, p)
+				})
+			})
 		}
 		if p.ScaleSetID != 0 {
 			_, err := set.Read(work)
@@ -269,7 +282,7 @@ func (h *Handler) fenceRunnerSet(ctx context.Context, expected runners.Pool, bin
 		if ok, err := db.C("project").GetForUpdate(tc, expected.ProjectID, &proj); err != nil || !ok {
 			return runners.ErrBlocked
 		}
-		if (quiescent && expected.Control == runners.DeletePool) || expected.State == runners.Draining || (expected.State == runners.Paused && expected.Stored > expected.Acknowledged) {
+		if (quiescent && (expected.Control == runners.DeletePool || expected.SetCreatePending)) || expected.State == runners.Draining || (expected.State == runners.Paused && expected.Stored > expected.Acknowledged) {
 			if err := h.checkRunnerRemovalRevision(tc, &proj, binding); err != nil {
 				return err
 			}

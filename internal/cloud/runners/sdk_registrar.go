@@ -86,11 +86,7 @@ func (r sdkRegistrar) open(ctx context.Context, p Pool, v VM) (registrationCall,
 		return registrationCall{}, ErrBlocked
 	}
 	a := scope.Admission
-	// The stored check may be old. Only its timestamp may change; the entire
-	// identity, authority, revision and exact selected set must still agree.
-	expected := p.Binding
-	expected.CheckedAt = a.Binding.CheckedAt
-	if !a.VMQualified || a.ScaleSetID != p.ScaleSetID || expected != a.Binding || !a.Binding.valid(p.ProjectID, p.Config, time.Now()) {
+	if (!a.VMQualified && p.State != Draining) || a.ScaleSetID != p.ScaleSetID || !p.Binding.refreshedBy(a.Binding, p.ProjectID, p.Config, time.Now()) {
 		return registrationCall{}, ErrBlocked
 	}
 	set, err := sdk.GetRunnerScaleSetByID(ctx, int(p.ScaleSetID))
@@ -187,9 +183,9 @@ func (r sdkRegistrar) Mint(ctx context.Context, p Pool, v VM) (JIT, error) {
 	return JIT{ID: int64(out.Runner.ID), Name: v.RunnerName, Encoded: out.EncodedJITConfig}, nil
 }
 
-// Observe both indexes. Only an empty, successful exact-name lookup plus a
-// runner-specific not-found on the known ID proves deletion. A bare HTTP 404,
-// ambiguous name, disagreement, or missing organization detail is not idle.
+// Observe both indexes. A known ID also needs a runner-specific not-found
+// before reporting absence. For an unhanded mint without an ID, a successful
+// empty exact-name lookup is sufficient. A bare HTTP 404 is not proof.
 func (c registrationCall) observe(ctx context.Context) (Registration, error) {
 	named, err := c.byName(ctx)
 	if err != nil {
@@ -201,6 +197,9 @@ func (c registrationCall) observe(ctx context.Context) (Registration, error) {
 	id := c.vm.RunnerID
 	if id == 0 {
 		if named == nil {
+			if c.vm.unhandedMint() && !c.vm.RemoveIntent {
+				return Registration{Absent: true}, nil
+			}
 			return Registration{}, ErrVMPending
 		}
 		id = int64(named.ID)
@@ -254,7 +253,7 @@ func (r sdkRegistrar) Observed(ctx context.Context, p Pool, v VM) (Registration,
 func (r sdkRegistrar) Remove(ctx context.Context, p Pool, v VM) error {
 	ctx, cancel := registrationContext(ctx)
 	defer cancel()
-	if !v.RemoveIntent || !validSDKID(v.RunnerID) || v.Runtime == MintIntent || (v.State != Removing && v.State != Idle) ||
+	if !v.RemoveIntent || !validSDKID(v.RunnerID) || (v.Runtime == MintIntent && !v.unhandedMint()) || (v.State != Removing && v.State != Idle) ||
 		(v.State == Idle && (v.Job != nil || v.Runtime != Registered)) ||
 		(v.State == Idle && p.State != Draining && (v.ReservedAt.IsZero() || time.Now().Before(v.ReservedAt.Add(IdleLife)))) {
 		return ErrBlocked
@@ -267,7 +266,7 @@ func (r sdkRegistrar) Remove(ctx context.Context, p Pool, v VM) error {
 	if err != nil {
 		return err
 	}
-	if !registrationMatches(v, result) || !result.StatusKnown || result.Busy {
+	if !registrationMatches(v, result) || !result.StatusKnown || result.Busy || (v.unhandedMint() && result.Online) {
 		return ErrConflict
 	}
 	if err := c.fence(ctx); err != nil {

@@ -96,9 +96,15 @@ settings are not checked. Only run trusted workflows: jobs have guest root.
 The internal listener uses the pinned GitHub Actions scale-set SDK. It stores
 events before acknowledging their message, retains the cursor on an empty
 poll, and dispatches only through the existing project quota and slot checks.
-The scale-set bridge does not adopt an unrecorded set by name. An ambiguous
-create retains the pool reservation for operator review. Drain requires GitHub
-to confirm an idle runner's deregistration before the VM can be removed.
+Each pass rechecks the private group and uses the fresh proof only if it
+matches the stored binding. Quiet pools do not need a new VM reservation to
+keep polling, resuming, or draining. The bridge never adopts an unrecorded
+scale set. After an interrupted create it checks the bound group: if the name
+is unused, the controller clears the pending create so it can retry with fresh
+admission. If the name is taken, the controller logs the pool and GitHub scale
+set ID and keeps the reservation. A GitHub administrator should verify that
+the set is an unused remnant of this pool before removing it in GitHub. Drain
+normally requires confirmed deregistration before the VM can be removed.
 
 The controller scans bounded pool pages, lets other organizations proceed when
 one installation rate limits, and cancels its passes on shutdown. Pending
@@ -153,11 +159,15 @@ permitted guest write. No further guest-agent call, restart, retry of mint,
 or replay of that handoff is allowed. The blob is neither returned nor stored
 in project documents. GitHub registration alone does not mean online; an
 exact runner ID and verified status (or an ID-matched job-start event) are
-needed. An uncertain mint without an immutable ID requires manual review:
-do not adopt or remove a registration by name. An ambiguous removal is also
-not replayed. At the hard cutoff a GitHub outage does not extend VM life, but
-the slot and address stay held until registration and VM/disk absence are
-proven. These paths have only local fake evidence; no live runner is offered.
+needed. If a mint was interrupted before handoff, the controller removes the
+unused VM first, then looks up the exact reserved runner name in the recorded
+scale set. An empty lookup releases the slot and address. If the registration
+exists, the controller records its matching ID before attempting to remove it;
+only a verified offline, non-busy registration is eligible. Lookups that fail
+or disagree keep the reservation. An ambiguous removal is not replayed. At the
+hard cutoff a GitHub outage does not extend VM life, but the slot and address
+stay held until registration and VM/disk absence are proven. These paths have
+only fake-provider evidence; no live runner is offered.
 
 ### Private runner image (not released)
 

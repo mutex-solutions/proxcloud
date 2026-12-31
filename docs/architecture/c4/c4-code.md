@@ -1119,7 +1119,11 @@ flowchart LR
 `Store.persistMessage` stores the message ID and job events in one transaction
 before acknowledging the message. A pending acknowledgement is retried before
 polling again. Empty polls leave the existing statistic and cursor unchanged.
-SDK job times are not qualified for billing.
+The SDK adapter uses a freshly verified binding matching every stored authority
+field; database fences still use the original snapshot. After an interrupted
+set create, a scoped list with no matching name permits the pending flag to be
+cleared under the listener lease. Collisions are reported, never adopted or
+removed automatically. SDK job times are not qualified for billing.
 
 ## C4.4 Billing rating path
 

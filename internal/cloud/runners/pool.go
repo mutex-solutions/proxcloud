@@ -76,6 +76,12 @@ func (b Binding) valid(project string, c Config, now time.Time) bool {
 	return project != "" && b.ProjectID == project && strings.EqualFold(c.Organization, b.Organization) && c.Group == b.Group && b.InstallationID > 0 && b.GroupID > 0 && b.AdminVerified && b.PrivateOnly && !b.CheckedAt.IsZero() && !now.Before(b.CheckedAt) && now.Sub(b.CheckedAt) < 5*time.Minute
 }
 
+// refreshedBy accepts a new observation, never a new identity or authority.
+func (b Binding) refreshedBy(fresh Binding, project string, c Config, now time.Time) bool {
+	b.CheckedAt = fresh.CheckedAt
+	return b == fresh && fresh.GrantRevision != "" && fresh.valid(project, c, now)
+}
+
 type Size struct {
 	VCPUs   int `json:"vcpus"`
 	RAMMiB  int `json:"ramMb"`

@@ -118,6 +118,21 @@ func (tr runnerSDKTransport) RoundTrip(req *http.Request) (*http.Response, error
 			return nil, ErrResponse
 		}
 		res.Body = io.NopCloser(bytes.NewReader(data))
+	} else if res.StatusCode == http.StatusOK && req.Method == http.MethodGet &&
+		(strings.HasSuffix(u.Path, "/_apis/runtime/runnerscalesets") && u.Query().Has("runnerGroupId") ||
+			strings.HasSuffix(u.Path, "/_apis/distributedtask/pools/0/agents") && u.Query().Has("agentName")) {
+		// The SDK can treat a missing or inconsistent list as empty. These
+		// scoped reads must establish absence before releasing an intent.
+		data, err := io.ReadAll(io.LimitReader(res.Body, 4*maxResponse+1))
+		_ = res.Body.Close()
+		var list struct {
+			Count *int              `json:"count"`
+			Value []json.RawMessage `json:"value"`
+		}
+		if err != nil || len(data) > 4*maxResponse || json.Unmarshal(data, &list) != nil || list.Count == nil || list.Value == nil || *list.Count != len(list.Value) {
+			return nil, ErrResponse
+		}
+		res.Body = io.NopCloser(bytes.NewReader(data))
 	} else {
 		res.Body = &boundedRunnerResponse{ReadCloser: res.Body, reader: io.LimitReader(res.Body, 4*maxResponse)}
 	}

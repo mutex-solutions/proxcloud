@@ -13,13 +13,13 @@ import (
 )
 
 type runtimeFake struct {
-	p                                                             Pool
-	v                                                             VM
-	a                                                             pve.RunnerAttachment
-	status                                                        Registration
-	refuse, notReady, unproved, undelivered                       bool
-	writes, boots, mints, guest, deliver, remove, clean, releases int
-	clock                                                         time.Time
+	p                                                                      Pool
+	v                                                                      VM
+	a                                                                      pve.RunnerAttachment
+	status                                                                 Registration
+	refuse, notReady, unproved, undelivered                                bool
+	writes, boots, mints, guest, deliver, observe, remove, clean, releases int
+	clock                                                                  time.Time
 }
 
 func runtimeFixture(t *testing.T) *runtimeFake {
@@ -83,8 +83,14 @@ func (f *runtimeFake) Deliver(_ context.Context, _ Pool, v VM, s string) error {
 	}
 	return nil
 }
-func (f *runtimeFake) Observed(context.Context, Pool, VM) (Registration, error) { return f.status, nil }
-func (f *runtimeFake) Remove(context.Context, Pool, VM) error {
+func (f *runtimeFake) Observed(context.Context, Pool, VM) (Registration, error) {
+	f.observe++
+	return f.status, nil
+}
+func (f *runtimeFake) Remove(_ context.Context, _ Pool, v VM) error {
+	if !reflect.DeepEqual(v, f.v) || !v.RemoveIntent || v.RunnerID == 0 {
+		panic("missing durable removal identity")
+	}
 	f.remove++
 	return errors.New("ambiguous removal")
 }
@@ -135,22 +141,49 @@ func TestRunnerRuntimeAtMostOnce(t *testing.T) {
 		t.Fatal("credential in receipt or diagnostics")
 	}
 }
+func TestRunnerRuntimeUncertainMint(t *testing.T) {
+	for _, found := range []bool{false, true} {
+		f := runtimeFixture(t)
+		f.v.Runtime = MintIntent
+		f.v.Attachment = f.a
+		if e := f.pass(t.Context()); e != nil || f.v.State != Removing || f.mints != 0 {
+			t.Fatal(e)
+		}
+		f.unproved = true
+		if f.pass(t.Context()) != ErrVMPending || f.observe != 0 || f.releases != 0 {
+			t.Fatal("looked up a mint before confirming VM cleanup")
+		}
+		f.unproved = false
+		if found {
+			for _, status := range []Registration{
+				{ID: 42, Name: "other", StatusKnown: true},
+				{ID: 42, Name: f.v.RunnerName, StatusKnown: true, Online: true},
+				{ID: 42, Name: f.v.RunnerName, StatusKnown: true, Busy: true},
+			} {
+				f.status = status
+				if f.pass(t.Context()) != ErrVMPending || f.v.RunnerID != 0 || f.remove != 0 || f.releases != 0 {
+					t.Fatal("unproven or in-use registration was touched", status)
+				}
+			}
+			f.status = Registration{ID: 42, Name: f.v.RunnerName, StatusKnown: true}
+			for range 2 {
+				if f.pass(t.Context()) != ErrVMPending || f.v.RunnerID != 42 || f.remove != 1 || f.releases != 0 {
+					t.Fatal("did not record exact ID and attempt removal once")
+				}
+			}
+		}
+		f.status = Registration{Absent: true}
+		if f.pass(t.Context()) != nil || f.v.State != Gone || f.releases != 1 || f.mints != 0 || f.deliver != 0 {
+			t.Fatal("unused slot not released after absence proof")
+		}
+	}
+}
+
 func TestRunnerRuntimeUncertainRemoval(t *testing.T) {
 	f := runtimeFixture(t)
-	f.v.Runtime = MintIntent
 	f.v.Attachment = f.a
-	if e := f.pass(t.Context()); e != nil || f.v.State != Removing || f.mints != 0 {
-		t.Fatal(e)
-	}
-	f.status = Registration{Absent: true}
-	if f.pass(t.Context()) != ErrVMPending || f.releases != 0 {
-		t.Fatal("unproven mint released")
-	}
+	f.v.State, f.v.RunnerID, f.v.Runtime = Removing, 42, HandoffIntent
 	f.status = Registration{ID: 42, Name: f.v.RunnerName, StatusKnown: true}
-	if f.pass(t.Context()) != ErrVMPending || f.v.RunnerID != 0 || f.remove != 0 {
-		t.Fatal("adopted a registration by name after an uncertain mint")
-	}
-	f.v.RunnerID, f.v.Runtime = 42, HandoffIntent // independent recovery case: immutable ID was committed
 	for i := 0; i < 2; i++ {
 		if f.pass(t.Context()) != ErrVMPending {
 			t.Fatal(i)

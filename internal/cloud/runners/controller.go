@@ -127,6 +127,10 @@ func (c Controller) Run(ctx context.Context) error {
 		case <-ctx.Done():
 		case <-tick.C:
 		case result := <-done:
+			var conflict *scaleSetNameConflict
+			if errors.As(result.err, &conflict) {
+				c.Log.Warn("runner scale set name is in use; verify the set in GitHub and remove it if unused", "pool", result.work.PoolID, "scale_set_id", conflict.id)
+			}
 			state.finish(time.Now(), c.Interval, result)
 		}
 	}
