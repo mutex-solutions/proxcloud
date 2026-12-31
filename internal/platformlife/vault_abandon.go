@@ -342,14 +342,17 @@ func (a *vaultAbandon) ourClaim(ctx context.Context, name, uid, volume string) b
 	if recorded := a.claims(); len(recorded) != 0 {
 		return slices.Contains(recorded, uid) && (volume == "" || volume == "pvc-"+uid)
 	}
-	if o.ClassUID == "" || volume != "" || a.started() || name != "raft-bao-"+a.in.ID+"-0" {
+	i := slices.IndexFunc([]int{0, 1, 2}[:o.voters()], func(i int) bool { return a.in.vaultNames().claim(i).Name() == name })
+	if o.ClassUID == "" || volume != "" || a.started() || i < 0 {
 		return false
 	}
 	live, err := a.wl.GetCore(ctx, "persistentvolumeclaims", FeatureVault, name)
 	if err != nil {
 		return false
 	}
-	got, err := kamajik8s.VaultClaimRequest{InstallationID: a.in.ID, Operation: o.Operation, NamespaceUID: o.NamespaceUID, SizeGiB: o.ClaimGiB}.ConfirmPending(live)
+	sent := a.in.vaultNames().claim(i)
+	sent.Operation, sent.NamespaceUID, sent.SizeGiB = o.Operation, o.NamespaceUID, o.ClaimGiB
+	got, err := sent.ConfirmPending(live)
 	return err == nil && got.UID == uid
 }
 

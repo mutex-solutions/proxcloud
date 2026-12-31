@@ -243,7 +243,7 @@ func TestVaultSettledGate(t *testing.T) {
 	}
 	// Until the voter runs, each refusal names the step that goes on.
 	for phase, step := range map[string]string{vaultNSIntent: "answer to a create was lost", vaultNamespaceReady: "vault/prepare-claim", vaultClaimIntent: "answer to a create was lost",
-		vaultClaimPending: "vault/continue", vaultStarting: "vault/continue", vaultVerifying: "vault/continue", vaultRemovingBootstrap: "vault/continue"} {
+		vaultJoining: "vault/continue", vaultClaimPending: "vault/continue", vaultStarting: "vault/continue", vaultVerifying: "vault/continue", vaultRemovingBootstrap: "vault/continue"} {
 		in.Status.Vault.Onboarding.Phase = phase
 		err := in.dataRefusal(RunApply, false)
 		if err == nil || !errors.Is(err, ErrVaultPreserved) || dataRefusalCode(err) != CodeVaultPreserved || !strings.Contains(err.Error(), step) || !slices.Equal(in.VaultProblems(), []string{err.Error()}) {

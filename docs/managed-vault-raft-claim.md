@@ -97,6 +97,7 @@ request may be sent again after the cause is removed.
 | `starting_voter` | Create the Secrets for the seal, the voter, the edge and the first start, or confirm that the ones there are ours byte for byte. Apply only the Vault application; no platform run starts. |
 | `verifying_voter` | Check the disk (below), read the cluster ID, wait until the first start has written its control data and record the workload. |
 | `removing_bootstrap` | Render without the first-start file, delete its Secret, restart the voter once and check that it is the same cluster. Record the component. |
+| `joining_voters` | Only with [three voters](#three-voters): start the second and the third voter, one after the other. |
 | `running` | Check that the internal object store has no user `pc-vault-write-<installation>` or `pc-vault-read-<installation>` yet. A `409` names the one that is there; nothing was changed then. |
 | `enrolling` | [Enroll the voter](#enroll-the-voter): store the portal's login, make the backup bucket and write the first journal record. |
 | `awaiting_custody` | Nothing more to do here. Settings can be saved and an Apply can start again. The operator [takes the recovery kit](managed-vault.md#take-the-recovery-kit) next. The Vault is not published and takes no customers yet. |
@@ -166,17 +167,36 @@ and three voters are never reduced to one.
   `bao-<installation>-peer-2` and `<n>` is 0, 1 or 2. If one of the three is
   uncertain, the phase stays `creating_raft_claim`.
 - `vault/continue` makes a certificate for each voter and starts the first one
-  as described above. Then the phase is `joining_voters` and the call answers
-  `409`: this version does not start the other two. Such a Vault cannot be
-  published and takes no logins, and the platform saves no settings and starts
-  no Apply in this phase. **Do not choose three voters for a site that
-  needs a Vault now.**
+  as described above. In the phase `joining_voters` it starts the second and then
+  the third. Send the same request until the phase is `awaiting_custody`.
+- Before a voter starts, its disk must exist. The portal picks a Ready system
+  machine with 500m CPU and 1 GiB of memory left, on a Proxmox host without a
+  voter, and names it in the recorded claim, as the scheduler does. Then it
+  checks that the claim is the recorded one, that the disk is the one made for
+  that claim and that no other voter is on its Proxmox host. Only then the voter
+  is rendered, so it never starts on another disk.
+- A voter is recorded, and the next one started, only when all of this is true:
+  its pod has been ready, so unsealed, for 30 seconds; the active voter has the
+  recorded cluster ID, counts the new one as a voter, hears from it and says that
+  it follows the log; and it is on a machine of its own. The voters before it must
+  be healthy too.
+- While one of these is missing, the phase stays `joining_voters` and `waiting`
+  names the voter and the reason. A `409` means that waiting does not help, for
+  example another cluster ID or two voters on one host. Two voters need each
+  other: if one of them stops in this phase, Vault does not answer until it is back.
+- Until the third voter is recorded, such a Vault takes no logins and cannot be
+  published, and the platform saves no settings and starts no Apply.
 - The disks of the voters must be on three different Proxmox hosts. The chart
   keeps the voters apart by the node label `topology.kubernetes.io/zone`. The
   workload record, the stored logins and the site evidence name all three.
 - A snapshot records the three voters and which of them was active. A
   [restore](managed-vault-recovery-fence.md#restore-a-snapshot-on-a-new-disk)
   is refused with three voters in this version.
+- The `system` group must keep three machines on three Proxmox hosts, also as the
+  autoscaler's minimum, and one on each host that has a voter's disk. A change
+  that breaks this is refused.
+- [Restart the voters](managed-vault.md#three-voters) after an Apply with a new
+  Vault chart.
 
 ## Abandon an onboarding
 
@@ -195,6 +215,8 @@ first entry, or a recovery was started: that Vault can hold customer data.
 Each call goes as far as it can and answers `{"phase": ..., "waiting": ...}`.
 Send the same request again until the phase is `abandoned`. From the phase
 `abandoning` on, the onboarding cannot continue or be published.
+
+With three voters all three claims and disks go the same way.
 
 1. Read the Argo CD application, the namespace `vault` with its objects, and
    every volume of the platform cluster. Whatever this onboarding did not make

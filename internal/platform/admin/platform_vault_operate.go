@@ -43,6 +43,45 @@ func (h *Handler) platformVaultStatus(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, s)
 }
 
+// platformVaultVoters asks the platform cluster and the active voter now, unlike the status.
+func (h *Handler) platformVaultVoters(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !h.platformGate(w, r, serviceReadPerm) {
+		return
+	}
+	if h.vaultSpace == nil {
+		httpx.Err(w, 503, 503, "Vault status unavailable")
+		return
+	}
+	voters, err := h.vaultSpace.Voters(r.Context(), chi.URLParam(r, "id"))
+	if errors.Is(err, platformlife.ErrNotFound) {
+		platformStoreErr(w, err)
+		return
+	}
+	if err != nil {
+		httpx.Err(w, 409, 409, vaultReason(err, "The voters could not be read. Read the Vault status."))
+		return
+	}
+	httpx.OK(w, map[string]any{"voters": voters})
+}
+
+// platformVaultRestartVoters makes at most one change to the voters and says what it waits for.
+func (h *Handler) platformVaultRestartVoters(w http.ResponseWriter, r *http.Request) {
+	rc := h.vaultOperator(w, r)
+	if rc == nil {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	log := h.vaultAudit(rc.Sub, id, "VAULT_RESTART_VOTERS")
+	continueVault(r.Context(), w, func(ctx context.Context, outcome, _ string) error { return log(ctx, outcome) }, func() (platformlife.VaultInstallProgress, error) {
+		p, err := h.vaultSpace.RestartVoters(r.Context(), id)
+		if err != nil {
+			err = platformlife.VaultRefusal(err, platformlife.VaultInstallStop("No voter was restarted by this request. Read the Vault status, then try again."))
+		}
+		return p, err
+	})
+}
+
 // vaultOperator admits an interactive operator who may manage services; nil = the answer went out.
 func (h *Handler) vaultOperator(w http.ResponseWriter, r *http.Request) *httpx.RequestContext {
 	w.Header().Set("Cache-Control", "no-store")

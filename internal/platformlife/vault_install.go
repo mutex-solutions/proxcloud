@@ -31,7 +31,7 @@ const (
 	vaultRunning           = "running"
 	vaultEnrolling         = "enrolling"
 	vaultAwaitingCustody   = "awaiting_custody"
-	// Three voters: the first one runs, the other two have only their claims.
+	// Three voters: the first one runs, the other two join one after the other.
 	vaultJoining = "joining_voters"
 )
 
@@ -69,6 +69,9 @@ type vaultInstallCluster interface {
 	vaultWorkloadReader
 	GetCR(context.Context, string, string, string, string, string) (map[string]any, error)
 	CreateCoreUID(context.Context, string, map[string]any) (string, error)
+	ReplaceCore(context.Context, string, map[string]any) error
+	ListNodes(context.Context) ([]map[string]any, error)
+	ListPodsAllNamespaces(context.Context, string) ([]map[string]any, error)
 	DeleteCoreUID(context.Context, string, string, string, string) error
 	DryRunCreatePod(context.Context, string, map[string]any) error
 }
@@ -85,6 +88,7 @@ type vaultVoter interface {
 	WithProvisioner(context.Context, string, string, func(string) error) error
 	WithVaultEvidence(context.Context, string, string, func(string) error) error
 	CaptureRecoveryControl(context.Context, string, vault.RecoveryControl) (vault.RecoveryControl, error)
+	vaultRaft
 	CloseIdleConnections()
 }
 
@@ -289,7 +293,7 @@ func (v *vaultInstall) run(ctx context.Context) (VaultInstallProgress, error) {
 		case vaultAwaitingCustody:
 			return p, nil
 		case vaultJoining:
-			return p, VaultInstallStop("The first of the three voters runs. This version cannot start the other two, so this Vault is not ready. Keep the namespace and its claims.")
+			step = v.join
 		case vaultAbandoning:
 			return p, VaultInstallStop("This onboarding is being abandoned. Send vault/abandon again until it is done.")
 		default:
@@ -391,12 +395,17 @@ func (v *vaultInstall) start(ctx context.Context) (string, error) {
 }
 
 func (v *vaultInstall) apply(ctx context.Context, bootstrap bool) error {
-	in := (&acq{in: v.in, sec: v.sec, es: v.es, bom: v.bom, run: &Run{}}).renderInput()
-	in.Vault = v.in.newRenderVault(bootstrap)
-	in.Vault.DataSlot = v.slot
+	r := v.in.newRenderVault(bootstrap)
+	r.DataSlot = v.slot
 	if !bootstrap && v.in.Status.Vault.Native.TLSSecretUID != "" { // only a restored voter has had its edge before
-		in.Vault.Native = v.in.Spec.Vault.Native
+		r.Native = v.in.Spec.Vault.Native
 	}
+	return v.applyVault(ctx, r)
+}
+
+func (v *vaultInstall) applyVault(ctx context.Context, r *RenderVault) error {
+	in := (&acq{in: v.in, sec: v.sec, es: v.es, bom: v.bom, run: &Run{}}).renderInput()
+	in.Vault = r
 	c := *v.bom.Feature(FeatureVault)
 	p, err := componentPart(v.bom, c, in)
 	if err != nil {
@@ -604,8 +613,7 @@ func (v *vaultInstall) removeBootstrap(ctx context.Context) (string, error) {
 	if v.in.vaultNames().ha {
 		return "", v.enter(ctx, vaultJoining, pgdoc.M{})
 	}
-	chart, now := v.bom.Feature(FeatureVault), time.Now().UTC()
-	components := append(slices.Clone(v.in.Status.Components), ComponentStatus{Name: FeatureVault, Cluster: ClusterWorkload, Version: chart.Chart.Version, Digest: chart.Chart.Digest, AppliedAt: &now, Managed: true})
+	components := v.withComponent()
 	if err := v.enter(ctx, vaultRunning, pgdoc.M{"status.components": components}); err != nil {
 		return "", err
 	}
@@ -655,6 +663,12 @@ func (v *vaultInstall) withoutBootstrap(ctx context.Context) (waiting string, er
 		return v.waiting(ctx, "Waiting for the voter to restart without its first-start file."), nil
 	}
 	return "", nil
+}
+
+// withComponent is the components of the platform with Vault, as it was applied now.
+func (v *vaultInstall) withComponent() []ComponentStatus {
+	chart, now := v.bom.Feature(FeatureVault), time.Now().UTC()
+	return append(slices.Clone(v.in.Status.Components), ComponentStatus{Name: FeatureVault, Cluster: ClusterWorkload, Version: chart.Chart.Version, Digest: chart.Chart.Digest, AppliedAt: &now, Managed: true})
 }
 
 // claimStore checks that the two users of the backup bucket are still free.
@@ -718,15 +732,20 @@ func mountsBootstrap(pod any) bool {
 	return slices.ContainsFunc(volumes, func(vol any) bool { return dig(vol, "name") == "bootstrap" })
 }
 
-// waiting adds to what it waits for why that may take long: what Argo CD or the scheduler says.
 func (v *vaultInstall) waiting(ctx context.Context, what string) string {
+	return v.waitingFor(ctx, 0, what)
+}
+
+// waitingFor adds to what it waits for why that may take long: what Argo CD
+// says, or the scheduler of the pod of voter i.
+func (v *vaultInstall) waitingFor(ctx context.Context, i int, what string) string {
 	app, err := v.seed.GetApplication(ctx, argoNamespace, applicationName(*v.bom.Feature(FeatureVault)))
 	if err == nil && app != nil {
 		if state, detail, ok := appState(app); !ok {
 			what += " Argo CD: " + clip(strings.TrimSpace(state+" "+detail))
 		}
 	}
-	if pod, err := v.wl.GetCore(ctx, "pods", FeatureVault, v.in.vaultNames().pod(0)); err == nil {
+	if pod, err := v.wl.GetCore(ctx, "pods", FeatureVault, v.in.vaultNames().pod(i)); err == nil {
 		if c := cond(pod, "PodScheduled"); str(c, "status") == "False" {
 			what += " Kubernetes: " + clip(str(c, "message"))
 		}

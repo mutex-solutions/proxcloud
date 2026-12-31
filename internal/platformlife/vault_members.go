@@ -42,6 +42,8 @@ func (o VaultOnboarding) claim(i int) VaultClaimReceipt {
 	return o.Peers[i-1]
 }
 
+func (o VaultOnboarding) voters() int { return max(o.Replicas, 1) }
+
 // members are the voters that the recorded stage has, in the order of their ordinals.
 func (w VaultWorkload) members() []VaultMember {
 	peers := max(slices.Index(vaultStages, w.HAStage), 0)

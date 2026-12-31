@@ -218,7 +218,13 @@ edges. Both voter and edge scheduling require separate hostnames and separate
 Proxmox hosts (the zone label) within each role. This is a render boundary, not a live topology switch: the retained
 single-voter workload identity cannot authorize three claims.
 `platformlife/vault_members.go` has the names of these objects, compared with
-the rendered chart in a test, and the record of each member's disk. No public
+the rendered chart in a test, and the record of each member's disk.
+`platformlife/vault_ha.go` starts the second and third voter in the phase
+`joining_voters` and restarts three voters after a chart change
+(`VaultJobs.RestartVoters`, admin `vault/voters/restart`). `readVaultVoters` joins
+the Raft configuration, the autopilot health and the pod of each voter; every
+change waits until all recorded voters pass it. `peerDisk` gets and checks a
+voter's disk before the stage that starts it is rendered. No public
 listener, BOM selection, automatic initialization or proven HA is implied.
 
 `internal/server/vault_native.go` is a separate, optional TLS 1.3 listener,
@@ -370,7 +376,7 @@ data, the last request of `SelfInit`. Then it removes the first-start file,
 restarts the voter and requires the same cluster ID. Before it makes any key it
 repeats `vaultDiskPreflight`. `vault_space.go` reads whether a system machine has
 the CPU and memory for the voter, here and in both preparation steps. Of three
-voters it starts only the first and stops at `joining_voters`; `completeVault`
+voters it starts the first this way and the others in `joining_voters`; `completeVault`
 keeps logins, evidence and the provider closed until all three disks are recorded.
 Then it enrolls the voter from the sealed set and ends in `awaiting_custody`:
 `SaveVaultProvisioner` stores the portal's TLS identity and login,

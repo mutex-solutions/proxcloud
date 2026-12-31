@@ -19,14 +19,14 @@ NATIVE = {"enabled": True, "publicAddress": "192.0.2.15", "portalAddress": "192.
           "portalHost": "portal.example.invalid", "tlsSecret": "vault-native-tls-1"}
 
 
-def helm(values, namespace="vault", lint=False):
+def helm(values, namespace="vault", lint=False, chart=CHART):
     args = ["lint", "--strict"] if lint else ["template", "vault"]
-    return subprocess.run(["helm", *args, str(CHART), "-n", namespace, "-f", "-"],
+    return subprocess.run(["helm", *args, str(chart), "-n", namespace, "-f", "-"],
                           input=yaml.safe_dump(values), capture_output=True, text=True)
 
 
-def render(**changes):
-    result = helm(EXAMPLE | changes)
+def render(chart=CHART, **changes):
+    result = helm(EXAMPLE | changes, chart=chart)
     if result.returncode:
         raise AssertionError(result.stderr)
     return {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(result.stdout)}
@@ -155,6 +155,8 @@ class VaultChart(unittest.TestCase):
         self.assertIn("str(recovery-login) if root_scope service_ids { method GET }\n", self.cfg)
         self.assertIn("str(recovery-login) if root_scope service_rotate { method POST }\n", self.cfg)
         self.assertEqual(self.cfg.count("acl membership "), 1)
+        self.assertIn("acl step_down url -m str /v1/sys/step-down\n", self.cfg)
+        self.assertEqual(re.findall(r".*step_down \{.*", self.cfg), ["  http-request set-var(txn.route) str(step-down) if root_scope step_down { method POST }"])
         self.assertEqual(set(re.findall(r"/v1/sys/storage\S*", self.cfg)), {
             "/v1/sys/storage/raft/snapshot", "/v1/sys/storage/raft/configuration", "/v1/sys/storage/raft/autopilot/state"})
         self.assertIn("str(snapshot) if root_scope snapshot { method GET }", self.cfg)

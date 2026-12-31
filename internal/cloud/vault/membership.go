@@ -24,3 +24,31 @@ func (c *Client) RaftServers(ctx context.Context, token string) ([]RaftServer, e
 	}
 	return r.Data.Config.Servers, nil
 }
+
+// RaftHealth reads from the active voter which members it has heard from in the
+// last seconds and that follow its log closely, by node ID. ErrUnavailable
+// also means that it has not looked yet, as after a change of the active voter.
+func (c *Client) RaftHealth(ctx context.Context, token string) (map[string]bool, error) {
+	var r struct {
+		Data struct {
+			Servers map[string]struct{ Healthy bool }
+		}
+	}
+	if err := c.call(ctx, http.MethodGet, "sys/storage/raft/autopilot/state", "", token, nil, &r); err != nil {
+		return nil, err
+	}
+	if len(r.Data.Servers) == 0 {
+		return nil, ErrUnavailable
+	}
+	healthy := map[string]bool{}
+	for id, s := range r.Data.Servers {
+		healthy[id] = s.Healthy
+	}
+	return healthy, nil
+}
+
+// StepDown asks the active voter to give up its role to another one. The answer
+// does not say that another one took it.
+func (c *Client) StepDown(ctx context.Context, token string) error {
+	return c.call(ctx, http.MethodPost, "sys/step-down", "", token, nil, nil)
+}

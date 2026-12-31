@@ -65,9 +65,26 @@ func checkRaftRoom(ctx context.Context, in *Installation, wl *kamajik8s.Client) 
 	return nil
 }
 
-// raftMemberProblem says why no system machine takes the voter with its edge:
-// counted is what the pods there request, as the scheduler does. Three voters
-// need such a machine on each of three hosts.
+// systemRoom is the CPU, in thousandths, and the memory that the pods on n leave,
+// counted by their requests as the scheduler does. Only a system machine that is
+// Ready and takes pods has room.
+func systemRoom(n map[string]any, pods []map[string]any) (cpu, memory int64, ok bool) {
+	cpu, okCPU := sandbox.ParseCPUMilli(dig(n, "status", "allocatable", "cpu"))
+	memory, okMemory := sandbox.ParseMemBytes(dig(n, "status", "allocatable", "memory"))
+	if !okCPU || !okMemory || !freshSystemNode([]map[string]any{n}) {
+		return 0, 0, false
+	}
+	for _, p := range pods {
+		if phase := str(p, "status", "phase"); str(p, "spec", "nodeName") == str(n, "metadata", "name") && phase != "Succeeded" && phase != "Failed" {
+			c, m := sandbox.PodRequests(p)
+			cpu, memory = cpu-c, memory-m
+		}
+	}
+	return cpu, memory, true
+}
+
+// raftMemberProblem says why no system machine takes the voter with its edge.
+// Three voters need such a machine on each of three hosts.
 func raftMemberProblem(v *VaultSpec, nodes, pods []map[string]any) string {
 	needCPU, needMemory := int64(vaultMemberMilliCPU+vaultEdgeMilliCPU), int64(vaultMemberMiB+vaultEdgeMiB+v.Native.memoryMiB())<<20
 	if v.Native != nil {
@@ -76,20 +93,9 @@ func raftMemberProblem(v *VaultSpec, nodes, pods []map[string]any) string {
 	var left []string
 	hosts := map[string]bool{}
 	for _, n := range nodes {
-		if !freshSystemNode([]map[string]any{n}) {
+		cpu, memory, ok := systemRoom(n, pods)
+		if !ok {
 			continue
-		}
-		name := str(n, "metadata", "name")
-		cpu, okCPU := sandbox.ParseCPUMilli(dig(n, "status", "allocatable", "cpu"))
-		memory, okMemory := sandbox.ParseMemBytes(dig(n, "status", "allocatable", "memory"))
-		if !okCPU || !okMemory {
-			continue
-		}
-		for _, p := range pods {
-			if phase := str(p, "status", "phase"); str(p, "spec", "nodeName") == name && phase != "Succeeded" && phase != "Failed" {
-				c, m := sandbox.PodRequests(p)
-				cpu, memory = cpu-c, memory-m
-			}
 		}
 		if cpu >= needCPU && memory >= needMemory {
 			if hosts[str(n, "metadata", "labels", storeZoneKey)] = true; len(hosts) == v.voters() {
@@ -97,7 +103,7 @@ func raftMemberProblem(v *VaultSpec, nodes, pods []map[string]any) string {
 			}
 			continue
 		}
-		left = append(left, fmt.Sprintf("%s has %dm and %d MiB", name, max(cpu, 0), max(memory, 0)>>20))
+		left = append(left, fmt.Sprintf("%s has %dm and %d MiB", str(n, "metadata", "name"), max(cpu, 0), max(memory, 0)>>20))
 	}
 	if v.threeVoters() {
 		problem := fmt.Sprintf("Each of the three voters with an edge requests %dm of CPU and %d MiB of memory on a system machine of its own Proxmox host. Hosts with such a machine that is Ready and takes pods: %d.", needCPU, needMemory>>20, len(hosts))

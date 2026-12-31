@@ -62,7 +62,11 @@ func (operateVoter) CaptureRecoveryControl(context.Context, string, vault.Recove
 func (v operateVoter) Snapshot(ctx context.Context, token string, max int64, consume func(io.Reader) error) error {
 	return v.archive.Snapshot(ctx, token, max, consume)
 }
-func (operateVoter) CloseIdleConnections() {}
+func (operateVoter) RaftHealth(context.Context, string) (map[string]bool, error) {
+	return nil, vault.ErrUnavailable
+}
+func (operateVoter) StepDown(context.Context, string) error { return vault.ErrDenied }
+func (operateVoter) CloseIdleConnections()                  {}
 
 // operateCluster has the disk of the internal store and that of the voter, each mounted by one pod.
 func operateCluster(in *Installation, store string) vaultSpaceFixture {

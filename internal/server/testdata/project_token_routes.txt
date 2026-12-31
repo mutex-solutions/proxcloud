@@ -219,6 +219,8 @@
 /api/v1/admin/platform/installations/{id}/vault/recovery/abandon POST
 /api/v1/admin/platform/installations/{id}/vault/recovery/continue POST
 /api/v1/admin/platform/installations/{id}/vault/snapshot POST
+/api/v1/admin/platform/installations/{id}/vault/voters GET
+/api/v1/admin/platform/installations/{id}/vault/voters/restart POST
 /api/v1/admin/platform/installations/{id}/vault/withdraw POST
 /api/v1/admin/price-adjustment-rules POST=create_price_adjustment_rule
 /api/v1/admin/price-adjustment-rules/price-plan/{pricePlanId} GET=list_price_adjustment_rules

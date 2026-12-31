@@ -193,7 +193,25 @@ func TestVaultThreeVotersHeld(t *testing.T) {
 			t.Error("lost disk of voter", i, err)
 		}
 	}
-	in.group(GroupSystem).Nodes = []string{"pve1", "pve2", "pve4"}
+	// Fewer machines, or two on one host, also when only the autoscaler may take one away.
+	g := in.group(GroupSystem)
+	for what, change := range map[string]func(){
+		"two machines":       func() { g.Count, g.Nodes = 2, []string{"pve1", "pve2"} },
+		"two hosts":          func() { g.Nodes = []string{"pve1", "pve2", "pve2"} },
+		"a floor of two":     func() { g.Autoscale = scale(2, 5) },
+		"an autoscaler of 3": nil,
+	} {
+		kept := *g
+		if g.Autoscale = scale(3, 5); change != nil {
+			g.Autoscale = nil
+			change()
+		}
+		if err := in.Validate(); (err == nil) != (change == nil) || err != nil && !strings.Contains(err.Error(), "three distinct system host placements") {
+			t.Error(what, err)
+		}
+		*g = kept
+	}
+	g.Nodes = []string{"pve1", "pve2", "pve4"}
 	if err := in.Validate(); err == nil || !strings.Contains(err.Error(), "the Vault disk is on node pve3") {
 		t.Error("the group may leave a disk:", err)
 	}
@@ -203,7 +221,7 @@ func TestVaultThreeVotersHeld(t *testing.T) {
 		t.Error("not held with one of three voters recorded")
 	}
 	*w, in.Status.Vault.Onboarding.Phase = full, vaultJoining
-	if err := in.dataRefusal(RunApply, false); !errors.Is(err, ErrVaultPreserved) || !strings.Contains(err.Error(), "cannot start the other two") || in.vaultVolumes(pvs, nil) == nil {
+	if err := in.dataRefusal(RunApply, false); !errors.Is(err, ErrVaultPreserved) || !strings.Contains(err.Error(), "vault/continue until every voter runs") || in.vaultVolumes(pvs, nil) == nil {
 		t.Error("not held while the voters join", err)
 	}
 }
@@ -400,62 +418,6 @@ func TestVaultThreeVoterCertificates(t *testing.T) {
 		if _, err := pair.Leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: in.vaultNames().host(i)}); err != nil || len(pair.Leaf.DNSNames) != 1 {
 			t.Error("certificate of voter", i, err)
 		}
-	}
-}
-
-func TestVaultInstallSeedsThreeVoters(t *testing.T) {
-	f := newInstallFixture(t, "")
-	in, sec := f.load()
-	threeHosts(in)
-	in.Status.Vault.Onboarding.Replicas = 3
-	in.Status.Vault.Onboarding.Peers = [2]VaultClaimReceipt{{memberUID(1, 1), "rv-1"}, {memberUID(1, 2), "rv-2"}}
-	f.commit(in, sec)
-	names := in.vaultNames()
-	meta := f.disk.pvc["metadata"].(map[string]any)
-	meta["name"], meta["labels"] = names.claim(0).Name(), names.claim(0).Labels()
-	f.core = map[string]map[string]any{"persistentvolumeclaims/" + names.claim(0).Name(): f.disk.pvc}
-
-	p, err := f.call()
-	for range 3 {
-		if err == nil {
-			p, err = f.call()
-		}
-	}
-	var stop VaultInstallStop
-	if p.Phase != vaultJoining || !errors.As(err, &stop) || !strings.Contains(stop.Error(), "not ready") {
-		t.Fatal("first of three voters", p, err)
-	}
-	if f.logins != 0 || f.buckets != 0 || f.heads != 0 {
-		t.Fatal("enrolled before the other voters joined")
-	}
-	in, _ = f.load()
-	r := in.recordedVault()
-	if r == nil || r.Replicas != 3 || r.HAStage != vaultStageSeed || in.completeVault() != nil {
-		t.Fatalf("seed not recorded %+v", r)
-	}
-	if slices.ContainsFunc(in.Status.Components, func(c ComponentStatus) bool { return c.Name == FeatureVault }) {
-		t.Fatal("one of three voters recorded as installed")
-	}
-	want := []string{names.bootstrap(), names.edgeTLS(), names.seal(in.Status.Vault.SealID), names.tls(0), names.tls(1), names.tls(2)}
-	for i := range want {
-		want[i] = "secrets/" + want[i]
-	}
-	slices.Sort(want)
-	if slices.Sort(f.created); !slices.Equal(f.created, want) {
-		t.Fatal("Secrets", f.created)
-	}
-	for i := range vaultHAVoters {
-		if data, _ := f.core["secrets/"+names.tls(i)]["data"].(map[string]any); len(data) != 3 || data["ca.crt"] == nil {
-			t.Error("voter", i, "cannot check the one it joins")
-		}
-	}
-	values := dig(f.app, "spec", "source", "helm", "valuesObject")
-	if fmt.Sprintf("%v %v %v", dig(values, "replicas"), dig(values, "haStage"), dig(values, "bootstrap")) != "3 seed false" || f.core["secrets/"+names.bootstrap()] != nil {
-		t.Fatal("first-start file left or wrong stage", values)
-	}
-	applied := len(f.applied)
-	if _, err := f.call(); err == nil || len(f.applied) != applied {
-		t.Fatal("went on without the other voters")
 	}
 }
 

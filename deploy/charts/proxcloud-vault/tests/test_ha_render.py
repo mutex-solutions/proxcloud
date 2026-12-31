@@ -1,7 +1,10 @@
 """Offline W2 profile; these assertions do not exercise OpenBao or the scheduler."""
 
 import json
+from pathlib import Path
+import shutil
 import subprocess
+import tempfile
 import unittest
 
 from test_render import CHART, EXAMPLE, helm, render, yaml
@@ -38,6 +41,8 @@ class ThreeVoters(unittest.TestCase):
             docs = render(**(HA | {"haStage": stage}))
             sets = objects(docs, "StatefulSet")
             self.assertEqual(len(sets), count)
+            # With fewer than three pods it would refuse every eviction.
+            self.assertEqual(len(objects(docs, "PodDisruptionBudget")), int(stage == "complete"))
             # Moving forward cannot roll, resize or replace a running member.
             self.assertEqual({n: sets[n] for n in previous}, previous)
             previous = sets
@@ -81,6 +86,21 @@ class ThreeVoters(unittest.TestCase):
         first = render(**(HA | {"haStage": "seed", "bootstrap": True}))
         only, = objects(first, "StatefulSet").values()
         self.assertIn("-config=/bootstrap/initialize.json", only["spec"]["template"]["spec"]["containers"][0]["command"])
+
+    def test_config_change_replaces_voters(self):
+        # The server reads its file at the start only, so a new file needs a new pod.
+        with tempfile.TemporaryDirectory() as tmp:
+            chart = Path(shutil.copytree(CHART, Path(tmp) / "chart"))
+            template = chart / "templates/_topology.tpl"
+            text = template.read_text()
+            self.assertEqual(text.count('"disable_mlock": true,'), 1)
+            template.write_text(text.replace('"disable_mlock": true,', '"disable_mlock": true, "log_level": "debug",'))
+            for values in (EXAMPLE, EXAMPLE | HA):
+                old = objects(render(**values), "StatefulSet")
+                new = objects(render(chart=chart, **values), "StatefulSet")
+                self.assertEqual(old.keys(), new.keys())
+                for name in old:
+                    self.assertNotEqual(old[name]["spec"]["template"], new[name]["spec"]["template"])
 
     def test_quorum_and_network(self):
         docs = render(**HA)

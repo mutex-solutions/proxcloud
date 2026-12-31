@@ -181,8 +181,7 @@ func (x *acq) vaultDiskKept(ctx context.Context) error {
 // still runs a chart before the BOM's, and the pod of that voter, else nil. A sync proves nothing: the
 // chart updates OnDelete, so the voter takes it only when its pod is made again.
 //
-// Only the pod template is compared: a chart that changes just the voter's
-// ConfigMap needs a checksum of it in the template to be seen here.
+// Only the pod template is compared. It has a checksum of the voter's ConfigMap.
 func (x *acq) vaultChartBefore(ctx context.Context) (before *ComponentStatus, oldPod string, err error) {
 	c := x.bom.Feature(FeatureVault)
 	i := slices.IndexFunc(x.in.Status.Components, func(s ComponentStatus) bool { return s.Name == FeatureVault })
@@ -197,23 +196,33 @@ func (x *acq) vaultChartBefore(ctx context.Context) (before *ComponentStatus, ol
 	if err != nil {
 		return nil, "", err
 	}
-	names := x.in.vaultNames()
-	for i := range x.in.Spec.Vault.voters() {
+	if oldPod, err = oldVaultPod(ctx, x.in, wl); err != nil || oldPod == "" {
+		return nil, "", err
+	}
+	return &row, oldPod, nil
+}
+
+// oldVaultPod is the first voter whose pod is not a ready one of the template
+// that Kubernetes has now, empty when there is none.
+func oldVaultPod(ctx context.Context, in *Installation, wl interface {
+	vaultPodReader
+	GetCR(context.Context, string, string, string, string, string) (map[string]any, error)
+}) (string, error) {
+	names := in.vaultNames()
+	for i := range in.Spec.Vault.voters() {
 		set, err := wl.GetCR(ctx, "apps", "v1", "statefulsets", FeatureVault, names.set(i))
 		if err != nil {
-			return nil, "", classify(CodeWorkloadUnreachable, err)
+			return "", classify(CodeWorkloadUnreachable, err)
 		}
 		pod, err := wl.GetCore(ctx, "pods", FeatureVault, names.pod(i))
 		if err != nil {
-			return nil, "", classify(CodeWorkloadUnreachable, err)
+			return "", classify(CodeWorkloadUnreachable, err)
 		}
-		revision := str(set, "status", "updateRevision")
-		if revision == "" || dig(set, "metadata", "generation") != dig(set, "status", "observedGeneration") || str(pod, "metadata", "labels", "controller-revision-hash") != revision ||
-			dig(pod, "metadata", "deletionTimestamp") != nil || condition(pod, "Ready") != "True" {
-			return &row, names.pod(i), nil
+		if !vaultSetObserved(set) || !vaultPodCurrent(set, pod) || dig(pod, "metadata", "deletionTimestamp") != nil || condition(pod, "Ready") != "True" {
+			return names.pod(i), nil
 		}
 	}
-	return nil, "", nil
+	return "", nil
 }
 
 // VaultMaintenanceClient establishes private mTLS for maintenance, not tenant

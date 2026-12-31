@@ -1,4 +1,6 @@
-{{- if and .Values.enabled (eq (int .Values.replicas) 3) }}
+{{- /* Only with all three voters. Before that it would allow no eviction at all,
+     and the drain of a machine would wait for as long as the set is unfinished. */}}
+{{- if and .Values.enabled (eq .Values.haStage "complete") }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata: {name: bao-{{ .Values.installationID }}, namespace: vault}

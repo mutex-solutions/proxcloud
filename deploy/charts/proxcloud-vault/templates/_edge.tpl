@@ -91,6 +91,7 @@ frontend private
   acl service_ids url_reg ^/v1/auth/approle/role/pc-vault-(provisioner|evidence|snapshot-reader)/secret-id[?]list=true$
   acl service_rotate url_reg ^/v1/auth/approle/role/pc-vault-(provisioner|evidence|snapshot-reader)/(custom-secret-id|secret-id/lookup|secret-id-accessor/destroy)$
   acl membership url -m str /v1/sys/storage/raft/configuration /v1/sys/storage/raft/autopilot/state
+  acl step_down url -m str /v1/sys/step-down
   acl engine url_reg ^/v1/(sys/mounts/(secret|transit)|secret/config|transit/config/keys)$
   acl empty_inventory url -m str /v1/secret/metadata?list=true /v1/transit/keys?list=true
   acl nested_inventory url_reg ^/v1/secret/metadata/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,6}[?]list=true$
@@ -110,6 +111,7 @@ frontend private
   http-request set-var(txn.route) str(recovery-login) if root_scope service_ids { method GET }
   http-request set-var(txn.route) str(recovery-login) if root_scope service_rotate { method POST }
   http-request set-var(txn.route) str(membership) if root_scope membership { method GET }
+  http-request set-var(txn.route) str(step-down) if root_scope step_down { method POST }
   http-request set-var(txn.route) str(namespace) if root_scope namespaces { method GET POST DELETE }
   http-request set-var(txn.route) str(snapshot) if root_scope snapshot { method GET }
   http-request set-var(txn.route) str(restore) if root_scope snapshot { method POST }

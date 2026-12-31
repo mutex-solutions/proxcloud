@@ -96,8 +96,9 @@ type vaultSiteClient interface {
 	VerifyAudit(ctx context.Context, token string) error
 	VerifyBreakGlass(ctx context.Context, token, roleID, secretID string) error
 	CaptureRecoveryControl(context.Context, string, vault.RecoveryControl) (vault.RecoveryControl, error)
-	RaftServers(ctx context.Context, token string) ([]vault.RaftServer, error)
 	Snapshot(ctx context.Context, token string, max int64, consume func(io.Reader) error) error
+	StepDown(ctx context.Context, token string) error
+	vaultRaft
 	CloseIdleConnections()
 }
 
@@ -376,11 +377,7 @@ func (j *VaultJobs) checkVaultSite(ctx context.Context, in *Installation, r *vau
 	}
 	// Match the exact version and length now; Save verified the full
 	// bytes. Restore and export fully verify again before use.
-	data, err := rt.Backup.storedVersion(ctx, r.LastGood)
-	if err != nil {
-		return rt, nil, ErrVaultAccessClosed
-	}
-	if data.Close() != nil {
+	if !rt.Backup.holds(ctx, r.LastGood) {
 		return rt, nil, ErrVaultAccessClosed
 	}
 	current, err = j.Store.vaultJob(ctx, in.ID)

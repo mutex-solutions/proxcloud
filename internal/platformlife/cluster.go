@@ -3131,6 +3131,9 @@ func (x *acq) done(ctx context.Context) error {
 	}
 	if before != nil {
 		x.doneNote = "The Vault voter still runs chart " + before.Version + ", so its record stays and applications cannot log in through the workload edge. Delete the pod vault/" + oldPod + " in a maintenance window and apply again."
+		if x.in.Spec.Vault.threeVoters() {
+			x.doneNote = "The Vault voter " + oldPod + " still runs chart " + before.Version + ", so the record stays and applications cannot log in through the workload edge. Send vault/voters/restart until all three run the new one: it restarts them one at a time."
+		}
 	}
 	return x.save(ctx, func(run *Run, in *Installation, _ *Secrets) {
 		now := time.Now().UTC()

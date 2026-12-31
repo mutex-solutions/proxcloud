@@ -40,6 +40,9 @@ type installFixture struct {
 	created   []string
 	applied   []any  // the bootstrap value of each apply
 	mode      string // what is wrong on this site
+	voters    int    // that Argo CD has rendered
+	placed    string // the claim whose disk is being made
+	saved     []VaultStatus
 	lose      string // the checkpoint into this phase is lost
 	uids      int
 	cluster   string
@@ -159,6 +162,10 @@ func (f *installFixture) call() (VaultInstallProgress, error) {
 				saved.Status.Components = c
 			}
 			f.commit(saved, sec)
+			f.saved = append(f.saved, *saved.Status.Vault)
+			if open := saved.vaultHeld() == nil; open != slices.Contains([]string{vaultRunning, vaultEnrolling, vaultAwaitingCustody}, next.Phase) {
+				f.t.Error("settings and runs open at", next.Phase, open)
+			}
 			if next.Phase == vaultStarting {
 				return saved.openVaultCredential(f.keys, vaultBootstrapPurpose, sec.Vault.Bootstrap, &f.made)
 			}
@@ -192,6 +199,7 @@ func (f *installFixture) GetNamespace(context.Context, string) (map[string]any, 
 	return f.disk.ns, nil
 }
 func (f *installFixture) GetCore(_ context.Context, plural, _, name string) (map[string]any, error) {
+	f.provision(name)
 	return f.core[plural+"/"+name], nil
 }
 func (f *installFixture) GetClusterScoped(_ context.Context, _, _, plural, name string) (map[string]any, error) {
@@ -256,7 +264,8 @@ func (f *installFixture) ApplyApplication(_ context.Context, app map[string]any)
 		volumes = append(volumes, map[string]any{"name": "bootstrap"})
 	}
 	f.core["statefulsets/"+name] = map[string]any{"metadata": map[string]any{"generation": 1.0}, "status": map[string]any{"observedGeneration": 1.0},
-		"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"volumes": volumes}}}}
+		"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"volumes": volumes, "nodeName": "machine-0"}}}}
+	f.peers(dig(values, "haStage"))
 	if f.core["pods/"+name+"-0"] != nil {
 		return nil // OnDelete
 	}
@@ -268,12 +277,14 @@ func (f *installFixture) ApplyApplication(_ context.Context, app map[string]any)
 func (f *installFixture) pod() {
 	name := "bao-" + f.disk.in.ID
 	f.core["pods/"+name+"-0"] = map[string]any{"metadata": map[string]any{"uid": f.uid()}, "spec": dig(f.core["statefulsets/"+name], "spec", "template", "spec"),
-		"status": map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}}
+		"status": map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True", "lastTransitionTime": "2026-01-02T03:04:05Z"}}}}
 }
 
-func (f *installFixture) bind() {
-	pvc, name := f.disk.pvc, "pvc-"+diskPVC
-	meta, handle := pvc["metadata"].(map[string]any), "az1/pve1/local-lvm/vm-9999-"+name
+func (f *installFixture) bind() { f.bindTo(f.disk.pvc, installVolume, "pve1") }
+
+func (f *installFixture) bindTo(pvc map[string]any, volume, host string) {
+	name := "pvc-" + str(pvc, "metadata", "uid")
+	meta, handle := pvc["metadata"].(map[string]any), "az1/"+host+"/local-lvm/vm-9999-"+name
 	meta["resourceVersion"] = "bound-rv"
 	meta["annotations"].(map[string]any)["volume.kubernetes.io/selected-node"] = "node-1"
 	pvc["spec"].(map[string]any)["volumeName"] = name
@@ -281,8 +292,8 @@ func (f *installFixture) bind() {
 	if f.mode == "other handle" {
 		handle = "az1/pve1/local-lvm/vm-100-disk-0"
 	}
-	pv := boundStorePV(meta, name, installVolume, handle, "16Gi")
-	pv["kind"], pv["apiVersion"] = "PersistentVolume", "v1"
+	pv := boundStorePV(meta, name, volume, handle, "16Gi")
+	pv["kind"], pv["apiVersion"], pv["spec"].(map[string]any)["nodeAffinity"] = "PersistentVolume", "v1", storeAffinity(host)
 	switch f.mode {
 	case "other claimRef":
 		dig(pv, "spec", "claimRef").(map[string]any)["uid"] = diskClass

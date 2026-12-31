@@ -37,3 +37,35 @@ podAntiAffinity:
     - labelSelector: {matchLabels: {{ . }}}
       topologyKey: topology.kubernetes.io/zone
 {{- end -}}
+
+{{/* server.json of one voter. The pod template has its checksum: a change of it needs a restart. */}}
+{{- define "vault.serverConfig" -}}
+{{- $id := .root.Values.installationID }}
+{{- $i := .index }}
+{{- $service := include "vault.service" .root }}
+{{- $name := include "vault.memberName" (dict "id" $id "index" $i) }}
+{{- $host := include "vault.memberHost" (dict "id" $id "index" $i "service" $service) }}
+{
+  "ui": false,
+  "disable_mlock": true,
+  "api_addr": "https://{{ $host }}:8200",
+  "cluster_addr": "https://{{ $host }}:8201",
+  "storage": {"raft": {"path": "/data", "node_id": "{{ $name }}-{{ $i }}"{{ if gt $i 0 }},
+    {{- $join := list }}
+    {{- range $j := until 3 }}{{ if ne $j $i }}
+      {{- $h := include "vault.memberHost" (dict "id" $id "index" $j "service" $service) }}
+      {{- $join = append $join (dict "leader_api_addr" (printf "https://%s:8200" $h) "leader_tls_servername" $h "leader_ca_cert_file" "/tls/ca.crt") }}
+    {{- end }}{{ end }}
+    "retry_join": {{ $join | toJson }}{{ end }}}},
+  "listener": [{"tcp": {
+    "address": "0.0.0.0:8200", "cluster_address": "0.0.0.0:8201",
+    "tls_min_version": "tls12",
+    "tls_cert_file": "/tls/tls.crt", "tls_key_file": "/tls/tls.key"
+  }}],
+  "seal": [{"static": {
+    "current_key_id": {{ .root.Values.sealID | toJson }},
+    "current_key": "file:///seal/current.key"
+  }}],
+  "audit": [{"file": {"to-stdout": {"description": "container log", "options": {"file_path": "stdout", "log_raw": "false"}}}}]
+}
+{{- end -}}

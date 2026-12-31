@@ -243,6 +243,12 @@ func (b *VaultBackup) storedVersion(ctx context.Context, m VaultSnapshot) (io.Re
 	return get.Body, nil
 }
 
+// holds: the store still has exactly this copy, by version and length.
+func (b *VaultBackup) holds(ctx context.Context, m VaultSnapshot) bool {
+	data, err := b.storedVersion(ctx, m)
+	return err == nil && data.Close() == nil
+}
+
 func (b *VaultBackup) verifyStored(ctx context.Context, m VaultSnapshot, maxBytes int64) error {
 	data, err := b.storedVersion(ctx, m)
 	if err != nil {

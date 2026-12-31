@@ -37,13 +37,15 @@ path "+/sys/auth/oidc" { capabilities = ["create", "update", "sudo"] }
 path "+/auth/oidc/config" { capabilities = ["create", "read", "update"] }
 path "+/auth/oidc/role/+" { capabilities = ["create", "read", "update", "delete"] }` + revokeOwnToken
 
-	// The two Raft reads are the voter list and how far each voter is behind.
+	// The two Raft reads are the voter list and how far each voter is behind. A
+	// voter steps down before its pod is replaced; OpenBao wants sudo for that.
 	evidenceACL = `path "` + controlData + `" { capabilities = ["read"] }
 path "` + controlEncrypt + `" { capabilities = ["update"] }
 path "` + controlDecrypt + `" { capabilities = ["update"] }
 path "sys/audit" { capabilities = ["read", "sudo"] }
 path "sys/storage/raft/configuration" { capabilities = ["read"] }
 path "sys/storage/raft/autopilot/state" { capabilities = ["read"] }
+path "sys/step-down" { capabilities = ["update", "sudo"] }
 path "sys/policies/acl/` + BreakGlassRole + `" { capabilities = ["read"] }
 path "auth/approle/role/` + BreakGlassRole + `" { capabilities = ["read"] }
 path "auth/approle/role/` + BreakGlassRole + `/role-id" { capabilities = ["read"] }

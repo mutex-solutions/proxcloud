@@ -53,7 +53,9 @@ or backup readiness. The edge logs route labels, not
 URLs. The root-scoped Raft route accepts a snapshot GET and ordinary restore
 POST, never forced restore. A snapshot reader must not have restore permission.
 Two more exact root-scoped GETs, `raft/configuration` and
-`raft/autopilot/state`, show the voters and how far each one has caught up.
+`raft/autopilot/state`, show the voters and how far each one has caught up. A
+root-scoped POST to `sys/step-down` lets the portal move the active role before
+it restarts that voter; only the evidence login may use it.
 Every other `sys/storage` path answers 404.
 This private edge never serves a public client, UI or OIDC callback.
 The server's [declarative file audit device](https://openbao.org/docs/configuration/audit/)
@@ -212,14 +214,14 @@ Chart source keeps `enabled: false`; enabling the example alone
 still selects one voter. `replicas: 3` selects a **fresh topology**, not a
 scale operation. It requires an explicit `haStage`. Kubernetes 1.31 or newer
 supports the StatefulSet start ordinals used here. The portal makes the claims
-and certificates of all three members and runs the `seed` stage
-([Three voters](../../../docs/managed-vault-raft-claim.md#three-voters)); the
-other stages are not automated.
+and certificates of all three members and runs the three stages
+([Three voters](../../../docs/managed-vault-raft-claim.md#three-voters)). Do not
+change `haStage` by hand.
 
-| Stage | What renders | What a future lifecycle owner must verify before advancing |
+| Stage | What renders | What must be verified before advancing |
 | --- | --- | --- |
 | `seed` | Ordinal 0 only. This is the only HA stage allowed to mount the one-use bootstrap file. | Prove the installation, namespace, new volume and seal identity before initializing. Record cluster ID; verify audit and custody. Remove bootstrap privileges, unmount the file, replace the seed under `OnDelete`, and verify the same cluster ID. |
-| `join-one` | Add ordinal 1 with its own retained RWO claim, member cert and TLS-verified `retry_join`; no initialization file. | Record claim UID, PV UID and CSI handle per ordinal. Check unseal, cluster ID, actual voter membership and catch-up. Two voters need both: this is a transition, not a supported two-voter topology. |
+| `join-one` | Add ordinal 1 with its own retained RWO claim, member cert and TLS-verified `retry_join`; no initialization file. | Before rendering: the claim is bound to its own disk, on a host without a voter. After: record claim UID, PV UID and CSI handle per ordinal. Check unseal, cluster ID, actual voter membership and catch-up. Two voters need both: this is a transition, not a supported two-voter topology. |
 | `complete` | Add ordinal 2 on the same terms. Two private edges select the active via verified TLS and exact HTTP 200 health (never `standbyok`). | Require exactly three healthy voters, verified backup and a tested restore. A ready pod, a healthy active or a rendered PDB proves none of these. |
 
 For `N = bao-<installationID>`, the headless service is `N-ha`. Member
@@ -241,7 +243,11 @@ three system VMs at the autoscaler floor on at least three configured PVE
 hosts. Desired placements and anti-affinity are **not** evidence of
 actual host or storage independence. Verify both plus free space before any
 availability claim. The voter PDB (`minAvailable: 2`) constrains voluntary
-evictions, not crashes, node loss or direct Pod deletion.
+evictions, not crashes, node loss or direct Pod deletion. It renders only at
+`complete`: with fewer voters it would refuse every drain. The portal restarts a
+voter by an eviction, so this budget counts it together with a drain. The pod
+template has a checksum of `server.json`: the server reads that file only at its
+start, so a change of it needs new pods.
 
 **Do not upgrade an existing one-voter release to three, reverse stages,
 force-replace a StatefulSet or adopt a retained PVC.** The seed has the same
@@ -257,8 +263,8 @@ stop; don't bootstrap a replacement.
 
 **Release gates still open:** prove the three-member S1 resource marks,
 join/failover under load and no customer path around the portal. Rehearse
-standby-first `OnDelete` upgrades (one caught-up voter at a time; active last;
-no failback to an older binary). Rehearse isolated restore with the matching
+the standby-first `OnDelete` restart that the portal does (one caught-up voter at
+a time; active last) with two server versions; there is no failback to an older binary. Rehearse isolated restore with the matching
 seal: fence old voters, restore one target from a verified snapshot, rebuild
 empty peers sequentially, and verify voter/namespace identity, revocation
 fence and audit before reopening. These are required drills, not tested

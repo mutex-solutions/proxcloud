@@ -100,6 +100,8 @@ func (h *Handler) routePlatform(r chi.Router) {
 	r.Post("/platform/installations/{id}/seed-credential/rotate", h.platformSeedRotate)
 	r.Post("/platform/installations/{id}/kubernetes-version", h.platformOfferVersion)
 	r.Get("/platform/installations/{id}/vault", h.platformVaultStatus)
+	r.Get("/platform/installations/{id}/vault/voters", h.platformVaultVoters)
+	r.Post("/platform/installations/{id}/vault/voters/restart", h.platformVaultRestartVoters)
 	r.Post("/platform/installations/{id}/vault/custody", h.platformVaultCustody)
 	r.Post("/platform/installations/{id}/vault/custody/confirm", h.platformVaultCustodyConfirm)
 	r.Post("/platform/installations/{id}/vault/snapshot", h.platformVaultSnapshot)

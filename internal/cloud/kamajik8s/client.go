@@ -127,6 +127,12 @@ func Conflict(err error) bool {
 	return errors.As(err, &ae) && ae.Status == http.StatusConflict
 }
 
+// DisruptionRefused reports whether err is a Kubernetes 429: to an eviction, that the disruption budget allows none now.
+func DisruptionRefused(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.Status == http.StatusTooManyRequests
+}
+
 // APIError is a non-2xx Kubernetes API response.
 type APIError struct {
 	Status  int
@@ -1079,6 +1085,19 @@ func (c *Client) DeleteCoreUID(ctx context.Context, plural, ns, name, uid string
 		return errors.New("delete core requires UID")
 	}
 	return c.deleteIf(ctx, corePath(plural, ns), name, map[string]any{"uid": uid})
+}
+
+// EvictPod asks for the deletion of exactly this pod within its disruption
+// budget. DisruptionRefused tells a budget that allows none now from an error.
+func (c *Client) EvictPod(ctx context.Context, ns, name, uid string) error {
+	if uid == "" {
+		return errors.New("evict pod requires UID")
+	}
+	_, err := c.do(ctx, http.MethodPost, corePath("pods", ns)+"/"+url.PathEscape(name)+"/eviction", nil, map[string]any{
+		"apiVersion": "policy/v1", "kind": "Eviction", "metadata": map[string]any{"name": name, "namespace": ns},
+		"deleteOptions": map[string]any{"preconditions": map[string]any{"uid": uid}},
+	}, "")
+	return err
 }
 
 // DeleteUnscheduledPod must win against scheduling. Unlike normal cleanup, a

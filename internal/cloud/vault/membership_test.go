@@ -28,3 +28,32 @@ func TestRaftServers(t *testing.T) {
 		t.Fatal("refused read gave members", got, err)
 	}
 }
+
+func TestRaftHealthAndStepDown(t *testing.T) {
+	status, body := http.StatusOK, `{"data":{"healthy":false,"leader":"bao-a-0","servers":{
+		"bao-a-0":{"id":"bao-a-0","last_contact":"0s","last_index":87,"healthy":true,"status":"leader"},
+		"bao-a-peer-1-1":{"id":"bao-a-peer-1-1","last_contact":"12.2s","last_index":87,"healthy":false,"status":"voter"}}}}`
+	var sent string
+	c := &Client{origin: "https://fixture.invalid/v1/", http: &http.Client{Transport: evidenceTransport(func(req *http.Request) (*http.Response, error) {
+		sent = req.Method + " " + req.URL.Path + " " + req.Header.Get("X-Vault-Token")
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}}
+	got, err := c.RaftHealth(t.Context(), "evidence")
+	if err != nil || len(got) != 2 || !got["bao-a-0"] || got["bao-a-peer-1-1"] || sent != "GET /v1/sys/storage/raft/autopilot/state evidence" {
+		t.Fatal(got, err, sent)
+	}
+	// A voter that has just become active has no state yet.
+	for _, body = range []string{"", `{"data":{}}`} {
+		if got, err := c.RaftHealth(t.Context(), "evidence"); err != ErrUnavailable || got != nil {
+			t.Fatal("no state read as health", got, err)
+		}
+	}
+	status, body = http.StatusNoContent, ""
+	if err := c.StepDown(t.Context(), "evidence"); err != nil || sent != "POST /v1/sys/step-down evidence" {
+		t.Fatal(err, sent)
+	}
+	status = http.StatusForbidden
+	if err := c.StepDown(t.Context(), "evidence"); err != ErrDenied {
+		t.Fatal(err)
+	}
+}

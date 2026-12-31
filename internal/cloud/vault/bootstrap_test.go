@@ -171,6 +171,7 @@ func TestVaultBootstrapPoliciesCoverTheClient(t *testing.T) {
 			controlData: {"read"}, controlEncrypt: {"update"}, controlDecrypt: {"update"},
 			bg: {"read"}, bg + "/role-id": {"read"}, bg + "/secret-id/lookup": {"update"},
 			"sys/storage/raft/configuration": {"read"}, "sys/storage/raft/autopilot/state": {"read"},
+			"sys/step-down":          {"update", "sudo"},
 			"auth/token/revoke-self": {"update"},
 		},
 		snapshotACL:   {snapshotPath: {"read"}, "auth/token/revoke-self": {"update"}},
@@ -199,8 +200,8 @@ func TestVaultBootstrapPoliciesCoverTheClient(t *testing.T) {
 	}
 	denied := map[string][]string{
 		provisionerACL: {snapshotPath, "sys/audit", "sys/policies/acl/" + provisionerPolicy, "sys/policies/acl/pc-app-x", bg, bg + "/secret-id", "auth/token/create", "sys/auth/approle",
-			"secret/metadata/shop/db", ns + ns + "secret/metadata/shop/db", ns + "secret/data/shop/db", ns + "secret/delete/shop/db", ns + "secret/destroy/shop/db", ns + "transit/decrypt/x", ns + "transit/keys/demo/rotate", ns + "transit/keys/demo/config", ns + "sys/policies/acl/other", "sys/auth/oidc", "auth/oidc/config", "auth/oidc/role/reader", ns + "auth/oidc/oidc/callback", ns + "auth/token/create", ns + "auth/token/create/root", ns + ns + "secret/config"},
-		evidenceACL: {snapshotPath, controlKey, controlKV + "/metadata/canary", bg + "/secret-id", "sys/namespaces/x", ns + "secret/config", "sys/storage/raft/remove-peer"},
+			"secret/metadata/shop/db", ns + ns + "secret/metadata/shop/db", ns + "secret/data/shop/db", ns + "secret/delete/shop/db", ns + "secret/destroy/shop/db", ns + "transit/decrypt/x", ns + "transit/keys/demo/rotate", ns + "transit/keys/demo/config", ns + "sys/policies/acl/other", "sys/auth/oidc", "auth/oidc/config", "auth/oidc/role/reader", ns + "auth/oidc/oidc/callback", ns + "auth/token/create", ns + "auth/token/create/root", ns + ns + "secret/config", "sys/step-down"},
+		evidenceACL: {snapshotPath, "sys/seal", controlKey, controlKV + "/metadata/canary", bg + "/secret-id", "sys/namespaces/x", ns + "secret/config", "sys/storage/raft/remove-peer"},
 		snapshotACL: {snapshotPath + "-force", "sys/audit", "sys/storage/raft/configuration"},
 		recoveryACL(): {snapshotPath, controlData, "sys/audit", "sys/policies/acl/" + provisionerPolicy, "auth/approle/role/" + provisionerPolicy, "auth/approle/role/" + provisionerPolicy + "/role-id",
 			bg + "/secret-id", bg + "/custom-secret-id", "auth/approle/role/" + recoveryPolicy + "/custom-secret-id", "auth/token/create", ns + "secret/config"},

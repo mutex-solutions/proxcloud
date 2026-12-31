@@ -3250,9 +3250,8 @@ requires an interactive operator session with service management permission.
 It prepares a fresh namespace; it does not bootstrap Vault or activate a
 listener. `POST .../vault/prepare-claim` then makes the disk claim of each voter.
 `vault.replicas` is `1` or `3` and cannot change later. With `3` the answer has
-`replicas: 3`, and `continue` stops with a `409` at the phase `joining_voters`:
-this version does not start the second and third voter, and settings and an Apply
-stay refused ([Three voters](managed-vault-raft-claim.md#three-voters)).
+`replicas: 3`, and `continue` starts the second and the third voter in the phase
+`joining_voters` ([Three voters](managed-vault-raft-claim.md#three-voters)).
 
 `POST /api/v1/admin/platform/installations/{id}/vault/continue` takes
 `operation`, the ID from the answer of `prepare`, starts the voter and enrolls it. It
@@ -3280,13 +3279,15 @@ Under `/api/v1/admin/platform/installations/{id}/vault` the operator goes on fro
 | Request | Body and answer |
 |---|---|
 | `GET` | Service read permission. `phase`, `next` (what the phase needs), `rev`, `operation`, `sealId`, `workload`, `continuity`, `backup`, `custody`, `lastExport`, `recovery` and `providerId`. No key, login or challenge. |
+| `GET /voters` | Service read permission. `voters`: for each one `name`, `machine`, `host`, `leader`, `ready`, `voter` and `healthy`, read from the cluster and the active voter now. `409` when the active voter does not answer. |
+| `POST /voters/restart` | No body. Three voters only: brings them to the applied chart, one at a time. `200` with `phase` and `waiting`; send it again until `phase` is `voters_current` ([Three voters](managed-vault.md#three-voters)). |
 | `POST /custody` | `recipient` (one armored OpenPGP public key) and `fingerprint` (its full one). `200` is the encrypted recovery kit as a file. While a kit waits for its answer, a new one needs `confirm`: `REPLACE RECOVERY KIT <installation ID>`. |
 | `POST /custody/confirm` | `answer`, the challenge inside the kit. `200` has `recipient`, `kitSha256` and `confirmedAt`. |
 | `POST /snapshot` | No body. `200` with `running: false` when the snapshot is verified, `202` with `running: true` while it goes on. |
 | `GET /export` | `200` is a tar stream with the trailer `X-Checksum-Sha256`: the journal, `sealed.snap` and `manifest.json` with `snapshot`, `snapshotJournal` (the journal head at the time of the snapshot) and `journal` (the head at the export). A stream that is cut off leaves no receipt. |
 | `POST /withdraw` | `rev` and `confirm` (`WITHDRAW VAULT <installation ID>`). Takes a published Vault out of service for a Remove, then answers like `/snapshot`. `/publish` undoes it. |
 
-All but the first need an interactive operator session with service management
+All but the two reads of the status and the voters need an interactive operator session with service management
 permission, maintenance and the audit log, and write their own audit events. A
 `409` carries the reason. See [the operator guide](managed-vault.md#vault-status).
 

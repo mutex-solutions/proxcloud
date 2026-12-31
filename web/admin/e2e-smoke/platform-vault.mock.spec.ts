@@ -236,9 +236,9 @@ test("a recovery case and three voters show their state and no step", async ({ p
   await expect(page.getByLabel("Vault backup")).toContainText("Last good backup")
   await expectStateOnly(page)
 
-  for (const phase of ["namespace_prepared", "raft_claim_pending", "joining_voters"]) {
+  for (const [phase, next] of [["namespace_prepared", "vault/prepare-claim"], ["raft_claim_pending", "vault/continue"], ["joining_voters", "vault/continue"]]) {
     await open(page, { phase, replicas: 3, native: NATIVE, tls })
-    await expect(status(page)).toContainText("This version cannot start the other two voters")
+    await expect(status(page)).toContainText(next)
     await expect(page.getByRole("link", { name: "abandoned through the API" })).toHaveAttribute("href", /managed-vault-raft-claim\.md#abandon-an-onboarding$/)
     await expectStateOnly(page)
   }

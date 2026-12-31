@@ -2,7 +2,7 @@
 
 Managed Vault is off by default. The operator prepares a regional OpenBao service, publishes a **private** provider, and attaches it explicitly to each project. The customer then enables a namespace in that location. These are separate actions; attaching a provider does not create data or start billing.
 
-**Availability:** The platform BOM of this release does not pin Vault, so the first action below answers `409`. On an installation whose BOM pins it, the actions below lead from the preparation to the publication, and [the status](#vault-status) tells where a site stands. A rendered chart, a Pending PVC or a successful Bao health check is not a ready Vault. Three voters cannot be completed in this version and are not an upgrade path from one ([details](managed-vault-raft-claim.md#three-voters)). A one-voter deployment has no failover: restarting the voter interrupts service. New secret reads also stop if the portal is unavailable, even if Bao is healthy.
+**Availability:** The platform BOM of this release does not pin Vault, so the first action below answers `409`. On an installation whose BOM pins it, the actions below lead from the preparation to the publication, and [the status](#vault-status) tells where a site stands. A rendered chart, a Pending PVC or a successful Bao health check is not a ready Vault. Three voters are only for a new installation on three Proxmox hosts, never an upgrade path from one ([details](managed-vault-raft-claim.md#three-voters)). A one-voter deployment has no failover: restarting the voter interrupts service. New secret reads also stop if the portal is unavailable, even if Bao is healthy.
 
 | Action | Stays unavailable while |
 | --- | --- |
@@ -70,12 +70,12 @@ The [Raft claim procedure](managed-vault-raft-claim.md) explains what the two ch
 
 ### Settings and Apply with a recorded Vault
 
-From the first action above until the onboarding phase is `running` or later, no settings are saved and no **Apply** starts, apart from the [placement repair](managed-vault-raft-claim.md). The `409 vault_preserved` names the phase and the action that goes on. The phase `joining_voters` ([three voters](managed-vault-raft-claim.md#three-voters)) holds the platform too. Once the voter runs, both work again, also after an Apply that failed. The run renders Vault from its record and keeps its seal, provider and disk. These limits stay:
+From the first action above until the onboarding phase is `running` or later, no settings are saved and no **Apply** starts, apart from the [placement repair](managed-vault-raft-claim.md). The `409 vault_preserved` names the phase and the action that goes on. With [three voters](managed-vault-raft-claim.md#three-voters) the phase `joining_voters` holds the platform too, until the third one is recorded. Once every voter runs, both work again, also after an Apply that failed. The run renders Vault from its record and keeps its seal, provider and disk. These limits stay:
 
 - `spec.vault` cannot change. A save that leaves the block out keeps it.
-- The `system` group must keep a machine on the node that holds the Vault disk.
+- The `system` group must keep a machine on each node that holds a Vault disk. With three voters it must keep three machines on three Proxmox hosts, also as the autoscaler's minimum.
 - A save or an Apply with `deleteData` is refused, and so is any save or run while a recovery case is open. A **Remove** needs [the steps below](#remove-a-platform-that-has-a-vault).
-- Each Apply first compares the volumes in the namespace `vault` with the record. A second volume, a replaced one or a missing one stops the run before it changes anything. Only the disks that [recoveries](managed-vault-recovery-fence.md#restore-a-snapshot-on-a-new-disk) left there may stay next to the recorded one. Do not delete the recorded volume to clear this.
+- Each Apply first compares the volumes in the namespace `vault` with the record. A second volume, a replaced one or a missing one stops the run before it changes anything. Only the disks that [recoveries](managed-vault-recovery-fence.md#restore-a-snapshot-on-a-new-disk) left there may stay next to the recorded ones. Do not delete the recorded volume to clear this.
 
 Vault access for customers stays open during an Apply that stays on the installed release. It is closed during an upgrade, and after an Apply that failed until one succeeds.
 
@@ -99,6 +99,21 @@ Vault access for customers stays open during an Apply that stays on the installe
 | `record_inconsistent` | Keep the disk. The saved record is missing or belongs to another voter, seal or disk. |
 
 The answer also has the seal, cluster and disk IDs, the snapshot times, sizes and copies, the recipient of the recovery kit and the size and SHA-256 of the last complete export. It has no key, login or challenge.
+
+### Three voters
+
+`GET …/vault/voters` asks the platform cluster and the active voter now. For each voter it shows the machine, the Proxmox host of its disk, whether its pod is ready and it counts as a voter, whether the active one hears from it and it has caught up (`healthy`), and which one is active (`leader`). One of three voters may be down. If two are down, nothing answers: look at the pods in the namespace `vault`.
+
+Three voters protect against the loss of a voter, not of everything that a request needs. Each customer request, reads included, still checks the [revocation journal and the last snapshot](vault-continuity.md#backups-during-normal-operation) in the internal object store, which runs on one machine. The portal also serves Vault from one API process. If the lost Proxmox host has one of these, Vault access stays closed until it is back, while the other two voters keep the data. Plan which host has the store and which one the portal, and do not promise customers access through the loss of any host.
+
+After an Apply with a new Vault chart the voters keep the old one until they are restarted; the last stage of the run says so. `POST …/vault/voters/restart` does it. It needs an interactive operator. Each request makes at most one change and answers `{"phase": "restarting_voters", "waiting": ...}`. Send it again until the phase is `voters_current`:
+
+1. If the last verified snapshot is older than an hour, or the object store no longer has that copy, it takes a new one first. Without it no voter is restarted.
+2. It evicts one standby, which starts again on the new chart. If a drain takes another voter at the same moment, the disruption budget refuses this and the request waits. The next change waits until all three voters are healthy again.
+3. When only the active voter is left, it hands over its role. It is restarted once another voter is active. During the handover Vault does not answer for a few seconds.
+4. When all three run the new chart, it records the chart version, and applications can log in through the workload edge again.
+
+If the first restarted voter does not come back, the other two go on serving and nothing more is restarted. Look at its pod and log. After an Apply that repairs the cause, delete only the pod of that voter, then go on with the requests.
 
 ## 3. Verify custody, continuity, backup and workload access
 
@@ -191,7 +206,7 @@ The console's **Export the last backup** holds the file in the browser until it 
 
 **Recovery.** Follow [the regional recovery fence](managed-vault-recovery-fence.md#minimum-recovery-procedure) and [the independent recovery case procedure](vault-continuity.md#starting-a-recovery-case). Isolate all old and target workloads and freeze writes, credential issuance, billing and jobs **before** rolling back anything. Keep the old disks. Verify the exact source, seal generation and a distinct isolated target. Do not force a restore or retry an uncertain dispatch. Restored bytes do not restore authorization; unknown lineage requires owner review and old sessions must stay blocked. An operator can [restore a snapshot on a new disk](managed-vault-recovery-fence.md#restore-a-snapshot-on-a-new-disk); it asks for the challenge inside the recovery kit. The same procedure opens Vault again after its checks. A project whose access or data is not proven stays closed, and this build has no page to review it.
 
-**Patch and removal.** Do not upgrade a recorded Vault by replacing the image, reusing its claim or reinitializing from an empty disk. A safe one-voter patch needs a maintenance window, paused writes and issuance, a verified pre-change snapshot and independent export, checks of the original cluster and audit plus a known KV and Transit result, and an isolated rollback plan. These are required checks, not an available upgrade action. A platform upgrade can carry a new Vault chart only when that release lists the installed chart version as tested. It then restarts the private edge but never the voter, which takes the new chart when its pod is made again. Until then the platform record keeps the old chart version and application login through the workload edge stays closed: the last stage of the run names the pod to delete, and the next Apply records the new version. A project's Vault is removed by its administrators or with the project ([API](api.md#managed-vault-removal), [interrupted removals](vault-continuity.md#interrupted-removals)). A published platform Vault goes only [with its platform](#remove-a-platform-that-has-a-vault); an unpublished one can also be [abandoned](managed-vault-raft-claim.md#abandon-an-onboarding). Keep the provider record, seal, claims and backup store intact until then.
+**Patch and removal.** Do not upgrade a recorded Vault by replacing the image, reusing its claim or reinitializing from an empty disk. A safe one-voter patch needs a maintenance window, paused writes and issuance, a verified pre-change snapshot and independent export, checks of the original cluster and audit plus a known KV and Transit result, and an isolated rollback plan. These are required checks, not an available upgrade action. A platform upgrade can carry a new Vault chart only when that release lists the installed chart version as tested. It then restarts the private edge but never the voter, which takes the new chart when its pod is made again. Until then the platform record keeps the old chart version and application login through the workload edge stays closed: the last stage of the run names the pod to delete, and the next Apply records the new version. With three voters use [the restart of the voters](#three-voters) instead. A project's Vault is removed by its administrators or with the project ([API](api.md#managed-vault-removal), [interrupted removals](vault-continuity.md#interrupted-removals)). A published platform Vault goes only [with its platform](#remove-a-platform-that-has-a-vault); an unpublished one can also be [abandoned](managed-vault-raft-claim.md#abandon-an-onboarding). Keep the provider record, seal, claims and backup store intact until then.
 
 ### Remove a platform that has a Vault
 

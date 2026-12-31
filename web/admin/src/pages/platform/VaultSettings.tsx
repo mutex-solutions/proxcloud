@@ -286,7 +286,7 @@ export function VaultSettings({ installation, canManage, held }: { installation:
 
       <Rows label="Vault status" rows={[
         ["State", <span key="s">{PHASE_LABEL[phase] ?? phase}</span>],
-        ["Next", three && !b ? "This version cannot start the other two voters, so this Vault cannot be used. Keep it, or abandon it and begin with one voter." : s.next],
+        ["Next", s.next],
         ["Recovery", s.recovery && <span className="font-mono">{s.recovery}</span>],
         ["Name", spec?.host && <span className="font-mono">{spec.host}, {spec.address}</span>],
         ["Installed chart", chart && <span className="font-mono">{chart}</span>],
