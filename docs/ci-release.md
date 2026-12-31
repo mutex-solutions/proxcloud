@@ -1544,7 +1544,8 @@ from `main` at `37d2f5ec` with that BOM, and `main` moved to `0.17.0-dev` after 
 was cut from `main` at `f664a70b` with that BOM, and the pull request after the cut set the BOM on `main` to
 `0.18.0-dev`. `release/v0.18` was cut from `main` at `f73983b2` with that BOM, and the pull request after that cut set `main` to
 `0.19.0-dev`. `release/v0.19` was cut from `main` at `3f188996` with that BOM, and the pull request after that cut set `main` to
-`0.20.0-dev`, so `main` cannot be tagged until the next release commit drops `-dev`. The release branch `release/v0.14`, cut at
+`0.20.0-dev`. `release/v0.20` was cut from `main` at `55cf54fc` with that BOM, and the pull request after that cut set `main` to
+`0.21.0-dev`, so `main` cannot be tagged until the next release commit drops `-dev`. The release branch `release/v0.14`, cut at
 the tag `v0.14.0`, was set to `0.14.1-dev` with the same kept BOM (#702), so it could not be tagged
 either: the commit of the candidate `v0.14.1-rc.1` sets its release to `0.14.1-rc.1` (checked on
 2026-12-05 on that commit: `--release` prints `all pins match`, on the BOM and on the thirty-two
@@ -3949,7 +3950,7 @@ with its pins, `Classify` lists the release record and the services gateway. The
 the release name and the gateway's version. Confirm with `upgrade <name> to 0.19.1`. `0.19.1-dev` is not an upgrade target. `TestUpgradeRollsNoMachine` compared all twelve allowed
 pairs without a machine roll.
 
-`main` (`0.20.0-dev`) keeps 57 previous BOMs and pins Kamaji 26.12.5-edge. From `0.19.x` to a release with `main`'s
+`main` (`0.21.0-dev`) keeps 57 previous BOMs and pins Kamaji 26.12.5-edge. From `0.19.x` to a release with `main`'s
 pins, `Classify` lists the release record, `images.clusterctl`, `images.capmox`, both tenant charts, `seed/pc-platform`, the three `proxcloud-platform`
 rows, `workload/kamaji-crds`, `workload/kamaji`, `workload/services-gateway`, `workload/registry`, `workload/sandbox` and
 `workload/vault` (added). The registry and sandbox rows are in the plan only where those services run. From `0.17.x` and `0.18.x` the Kamaji
