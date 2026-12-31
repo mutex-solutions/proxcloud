@@ -66,10 +66,14 @@ type Row struct {
 }
 
 func (r Row) QuotaBytes() int64 {
-	if r.State == Failed {
-		return 0
+	// A failed row normally holds nothing, but it can still own an unsettled
+	// provider attempt, a provider volume, or staging bytes whose cleanup has
+	// not finished. Release quota only after every such hold is gone.
+	held := max(r.StagingBytes, int64(0))
+	if r.State != Failed || r.InFlight() || r.Volume != "" {
+		held = max(held, r.Size)
 	}
-	return r.Size
+	return held
 }
 
 func (r Row) InFlight() bool {
