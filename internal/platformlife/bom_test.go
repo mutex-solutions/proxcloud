@@ -573,8 +573,17 @@ func TestBOMMatchesInstallerVersions(t *testing.T) {
 		{"kamaji_image", "workload kamaji", chart(ClusterWorkload, "kamaji")},
 		{"kamaji_image", "workload kamaji-crds", chart(ClusterWorkload, "kamaji-crds")},
 	} {
-		if got := fmt.Sprint(vf.V[p.key]); got != p.bom {
+		got := fmt.Sprint(vf.V[p.key])
+		if p.key == "kamaji_image" { // the version of the chart and, behind it, the digest
+			got, _, _ = strings.Cut(got, "@")
+		}
+		if got != p.bom {
 			t.Errorf("versions.yml %s = %s, BOM %s = %q", p.key, got, p.field, p.bom)
+		}
+	}
+	for key, v := range vf.V {
+		if (strings.HasSuffix(key, "_image") || strings.HasSuffix(key, "_image_tag")) && !strings.Contains(fmt.Sprint(v), "@sha256:") {
+			t.Errorf("versions.yml %s = %v names no digest", key, v)
 		}
 	}
 	// The installer gives the two Kamaji charts the BOM's values, every leaf a --set of services-platform.sh, and an

@@ -35,6 +35,20 @@ func withController109(t *testing.T, out []byte) []byte {
 	return out
 }
 
+// withTolerations032 takes the taint of the system nodes, which chart 0.3.3 refuses to tenant and build pods, out of the
+// policies of a render again.
+func withTolerations032(t *testing.T, out []byte) []byte {
+	t.Helper()
+	const rule = ` && t.key != "proxcloud.io/sandbox-system"`
+	if !bytes.Contains(out, []byte(rule)) {
+		t.Fatal("no policy of the render refuses the taint of the system nodes")
+	}
+	return []byte(strings.NewReplacer(rule, "",
+		"yet), proxcloud.io/sandbox-system (the nodes of the platform's own pods) or every taint\n  # at once.", "yet) or every taint at once.",
+		"tolerate proxcloud.io/unsecured, proxcloud.io/sandbox-system or every taint", "tolerate proxcloud.io/unsecured or every taint",
+		"tolerate unsecured nodes, system nodes or every taint", "tolerate unsecured nodes or every taint").Replace(string(out)))
+}
+
 const sandboxGraceField = `              readinessGracePeriodSeconds:
                 format: int32
                 minimum: 30
@@ -43,7 +57,7 @@ const sandboxGraceField = `              readinessGracePeriodSeconds:
 
 func TestSandboxBuildChartOff(t *testing.T) {
 	helm := helmBin(t)
-	// Raw 0.2.8 renders (Helm v3.21.4). Only the runtime image and agent-sandbox differ since (0.3.2).
+	// Raw 0.2.8 renders (Helm v3.21.4). Only the runtime image and agent-sandbox differ since (0.3.2), and the taint of the system nodes (0.3.3).
 	for example, want := range map[string]string{
 		"separate-functions": "865627474b4e6545eb71704c0c6b7c941d2aae90e3b5857da8fcda0d149e59dc",
 		"separate":           "e35040de0164d7f19e827be3e90b07b573b560ae3c864d74380bb6777cdc45ee",
@@ -56,7 +70,7 @@ func TestSandboxBuildChartOff(t *testing.T) {
 				if err != nil {
 					t.Fatalf("helm template: %v\n%s", err, out)
 				}
-				out = bytes.ReplaceAll(withController109(t, out), []byte(runtime032), []byte(runtime025))
+				out = bytes.ReplaceAll(withTolerations032(t, withController109(t, out)), []byte(runtime032), []byte(runtime025))
 				if got := fmt.Sprintf("%x", sha256.Sum256(out)); got != want {
 					t.Errorf("disabled render differs from 0.2.8: got %s, want %s", got, want)
 				}
@@ -65,9 +79,9 @@ func TestSandboxBuildChartOff(t *testing.T) {
 	}
 }
 
-// The moves from the published 0.3.0 and 0.3.1 to the chart in the tree (0.3.2): node-setup's runtime image, so its pods are
+// The moves from the published 0.3.0 and 0.3.1 to the chart in the tree (0.3.3): node-setup's runtime image, so its pods are
 // replaced one machine at a time, and the agent-sandbox controller. No other pod is replaced. From 0.3.0, with builds on, the build namespace's policy
-// gains its deny too. The plan says the same.
+// gains its deny too. The policies refuse the taint of the system nodes (0.3.3). The plan says the same of the pods.
 func TestSandboxChartMoveFrom030(t *testing.T) {
 	helm := helmBin(t)
 	on := []string{"--set", "builds.enabled=true,builds.registryAddress=192.0.2.40,functions.builds.enabled=true," +
@@ -86,7 +100,7 @@ func TestSandboxChartMoveFrom030(t *testing.T) {
 						t.Fatalf("%s: helm template: %v\n%s", name, err, out)
 					}
 					if chart == sandboxBuildChart {
-						out = withController109(t, out)
+						out = withTolerations032(t, withController109(t, out))
 					}
 					objects := map[string]map[string]any{}
 					for _, o := range yamlObjects(t, out) {
@@ -104,7 +118,7 @@ func TestSandboxChartMoveFrom030(t *testing.T) {
 					delete(specs[0].(map[string]any), "ingressDeny")
 				}
 				if diff := differing(was, is); len(diff) != 0 {
-					t.Errorf("%s: the move to 0.3.2 also changes %v", name, diff)
+					t.Errorf("%s: the move to 0.3.3 also changes %v", name, diff)
 				}
 			}
 		}

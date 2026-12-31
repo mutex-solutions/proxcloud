@@ -119,7 +119,7 @@ class PortalVaultNative(unittest.TestCase):
     def test_iso_staging_keeps_its_private_modes(self):
         # A driver applies fsGroup to every PVC of the pod: 0700 becomes 02770 and 0600 becomes 0660, which staging refuses.
         pod = self.render(NATIVE, isoStaging={"existingClaim": "iso"})["Deployment", "fix-proxcloud-api"]["spec"]["template"]["spec"]
-        self.assertEqual(pod["securityContext"], {"runAsNonRoot": True, "runAsUser": 10001})
+        self.assertEqual(pod["securityContext"], {"runAsNonRoot": True, "runAsUser": 10001, "seccompProfile": {"type": "RuntimeDefault"}})
         self.assertIn({"name": "iso-staging", "persistentVolumeClaim": {"claimName": "iso"}}, pod["volumes"])
         # The listener's key stays readable for the API's user without the group.
         vol, = [v["secret"] for v in pod["volumes"] if v["name"] == "vault-native-tls"]

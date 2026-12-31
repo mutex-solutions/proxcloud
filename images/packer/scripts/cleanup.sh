@@ -31,6 +31,10 @@ if [ -d /var/lib/docker ]; then
 fi
 truncate -s 0 /etc/machine-id
 rm -f /var/lib/dbus/machine-id
+# The random seed, systemd's credential secret and the login records of the build's SSH sessions (the runner's address).
+# The seed's unit is stopped first: it writes a new seed when it stops, else at the power-off, after this script.
+systemctl stop systemd-random-seed.service || true
+rm -f /var/lib/systemd/random-seed /var/lib/systemd/credential.secret /var/lib/lastlog/* /var/lib/wtmpdb/*
 find /var/log -type f -exec truncate -s 0 {} +
 rm -f /home/*/.bash_history /root/.bash_history
 rm -rf /home/*/.ssh /root/.ssh

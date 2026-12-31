@@ -31,7 +31,8 @@ token keeps the current one.
 
 Results are cached for two minutes. Replacing the GitHub integration or its token makes the next
 check fetch a fresh list. *Checked …* under the list says when GitHub was last asked (up to two
-minutes ago); **Check now** asks GitHub again. The remaining GitHub API quota is shown at the bottom.
+minutes ago); **Check now** asks GitHub again and is there for roles that can manage services.
+The remaining GitHub API quota is shown at the bottom.
 
 ## Importing a VM template
 

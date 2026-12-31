@@ -1224,7 +1224,8 @@ that reach it, and ask the portal to wake sandboxes. So the proxy never shares a
   Machines carry `node-restriction.kubernetes.io/proxcloud-system` (chart value `machineLabels`), which CAPI copies
   onto the Node from the management side; NodeRestriction keeps any kubelet from setting it, so a compromised worker
   cannot pass itself off as a system node. Its taint
-  `proxcloud.io/sandbox-system:NoSchedule` keeps sandboxes off (they tolerate nothing but the GPU taint), and MetalLB's
+  `proxcloud.io/sandbox-system:NoSchedule` keeps sandboxes off (they tolerate nothing but the GPU taint; from sandbox
+  chart 0.3.3 the pod policies of a managed platform also refuse a tenant or build pod that tolerates it), and MetalLB's
   speaker tolerates it (chart value `proxmox.metallb.speakerTolerations`) so the proxy's address is announced there.
 - The proxy requires that label (required node affinity, no preferred fallback) and tolerates that taint alone. With no
   system node it stays Pending; it never lands on a sandbox worker.

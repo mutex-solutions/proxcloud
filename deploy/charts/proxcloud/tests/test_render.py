@@ -58,6 +58,21 @@ class PortalChart(unittest.TestCase):
             if comp == "api":
                 self.assertIn({"name": "PROXCLOUD_DB_PEER_TIMEOUT", "value": "10s"}, pod["containers"][0]["env"])
 
+    def test_the_charts_own_pods_hold_no_more_than_they_need(self):
+        docs = yaml.safe_load_all(render(*SECRETS, "-f", CHART / "values-quickstart.yaml", "--set", "keycloakConfigCli.adminPassword=validation-only",
+                                         "--set", "seed.billingConfiguration.baseCurrency=EUR"))
+        pods = {d["metadata"]["name"]: d["spec"]["template"]["spec"] for d in docs if d and d["kind"] in ("Deployment", "Job", "CronJob", "StatefulSet")
+                and d["metadata"]["labels"].get("helm.sh/chart", "").startswith("proxcloud-")}
+        self.assertGreaterEqual(len(pods), 5, sorted(pods))  # api, ui, admin and the two jobs
+        for name, pod in pods.items():
+            with self.subTest(name):
+                self.assertIs(pod["automountServiceAccountToken"], False)
+                self.assertEqual(pod["securityContext"]["seccompProfile"], {"type": "RuntimeDefault"})
+                for c in pod["containers"] + pod.get("initContainers", []):
+                    self.assertIs(c["securityContext"]["allowPrivilegeEscalation"], False)
+                    if not name.endswith(("-ui", "-admin")):  # nginx starts as root on port 80
+                        self.assertEqual(c["securityContext"]["capabilities"], {"drop": ["ALL"]})
+
     def test_uploads_pass_ingress_nginx(self):
         def annotations(*args):
             return yaml.safe_load(render(*SECRETS, "--set", "api.ingress.enabled=true,api.ingress.host=api.example.org", *args,

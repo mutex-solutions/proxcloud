@@ -68,6 +68,46 @@ func TestValidateSendsBearerAndChecksScopes(t *testing.T) {
 	}
 }
 
+// Every operator role may read the status, so reading it again asks GitHub once a minute; another token is asked at once.
+func TestStatusAsksGitHubOnceAMinute(t *testing.T) {
+	var asked atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		w.Header().Set("X-OAuth-Scopes", "read:packages")
+		fmt.Fprint(w, `{"login":"octo"}`)
+	}))
+	defer srv.Close()
+	tok, now := testPAT, time.Now()
+	s := &Service{Token: func(context.Context) (string, string, error) { return tok, "i", nil }, Options: Options{APIBase: srv.URL},
+		now: func() time.Time { return now }}
+	read := func(want int64) {
+		t.Helper()
+		var wg sync.WaitGroup
+		for range 5 {
+			wg.Go(func() {
+				if st := s.GetStatus(context.Background()); !st.Configured || st.Login != "octo" || st.IntegrationID != "i" || st.Error != "" {
+					t.Errorf("status: %+v", st)
+				}
+			})
+		}
+		wg.Wait()
+		if n := asked.Load(); n != want {
+			t.Fatalf("GitHub was asked %d times, want %d", n, want)
+		}
+	}
+	read(1)
+	now = now.Add(statusTTL)
+	read(2)
+	tok += "x"
+	read(3)
+	// A caller who left leaves no failure behind for the next one.
+	now = now.Add(statusTTL)
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	s.GetStatus(gone)
+	read(4)
+}
+
 func TestRateLimitIsSurfaced(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

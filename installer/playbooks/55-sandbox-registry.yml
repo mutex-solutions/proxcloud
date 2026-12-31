@@ -255,10 +255,14 @@
     - name: Copy the pinned images in
       ansible.builtin.shell: |
         set -euo pipefail
-        if skopeo inspect --raw --cert-dir "$CERTS" --creds "admin:$ADMIN" "docker://$TARGET" >/dev/null 2>&1; then echo present; exit 0; fi
-        skopeo copy --all --preserve-digests --retry-times 3 --dest-cert-dir "$CERTS" --dest-creds "admin:$ADMIN" \
-          ${SRC_CREDS:+--src-creds "$SRC_CREDS"} "docker://$SOURCE" "docker://$TAGGED"
-        skopeo inspect --raw --cert-dir "$CERTS" --creds "admin:$ADMIN" "docker://$TARGET" >/dev/null
+        # The logins go to skopeo in a private file: its arguments are readable by every user of this machine.
+        auth=$(mktemp); trap 'rm -f "$auth"' EXIT
+        login() { printf '"%s":{"auth":"%s"}' "$1" "$(printf '%s' "$2" | base64 -w0)"; }
+        printf '{"auths":{ %s%s} }' "$(login "${TARGET%%/*}" "admin:$ADMIN")" "${SRC_CREDS:+,$(login "${SOURCE%%/*}" "$SRC_CREDS")}" >"$auth"
+        if skopeo inspect --raw --cert-dir "$CERTS" --authfile "$auth" "docker://$TARGET" >/dev/null 2>&1; then echo present; exit 0; fi
+        skopeo copy --all --preserve-digests --retry-times 3 --dest-cert-dir "$CERTS" --dest-authfile "$auth" \
+          ${SRC_CREDS:+--src-authfile "$auth"} "docker://$SOURCE" "docker://$TAGGED"
+        skopeo inspect --raw --cert-dir "$CERTS" --authfile "$auth" "docker://$TARGET" >/dev/null
         echo copied
       args: {executable: /bin/bash}
       environment:
@@ -276,10 +280,14 @@
     - name: Copy the release's sandbox-proxy in
       ansible.builtin.shell: |
         set -euo pipefail
+        # The logins go to skopeo in a private file: its arguments are readable by every user of this machine.
+        auth=$(mktemp); trap 'rm -f "$auth"' EXIT
+        login() { printf '"%s":{"auth":"%s"}' "$1" "$(printf '%s' "$2" | base64 -w0)"; }
+        printf '{"auths":{ %s%s} }' "$(login "$HOST" "admin:$ADMIN")" "${SRC_CREDS:+,$(login "${SOURCE%%/*}" "$SRC_CREDS")}" >"$auth"
         dst="$HOST/library/proxcloud-sandbox-proxy:${SOURCE##*:}"
-        skopeo copy --all --retry-times 3 --dest-cert-dir "$CERTS" --dest-creds "admin:$ADMIN" \
-          ${SRC_CREDS:+--src-creds "$SRC_CREDS"} "docker://$SOURCE" "docker://$dst" >&2
-        echo "$dst@$(skopeo inspect --raw --cert-dir "$CERTS" --creds "admin:$ADMIN" "docker://$dst" | sha256sum | cut -d' ' -f1 | sed 's/^/sha256:/')"
+        skopeo copy --all --retry-times 3 --dest-cert-dir "$CERTS" --dest-authfile "$auth" \
+          ${SRC_CREDS:+--src-authfile "$auth"} "docker://$SOURCE" "docker://$dst" >&2
+        echo "$dst@$(skopeo inspect --raw --cert-dir "$CERTS" --authfile "$auth" "docker://$dst" | sha256sum | cut -d' ' -f1 | sed 's/^/sha256:/')"
       args: {executable: /bin/bash}
       environment:
         SOURCE: "{{ pc_sbx_proxy_source }}"

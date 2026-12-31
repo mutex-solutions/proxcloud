@@ -6,7 +6,7 @@ package admin
 //	POST /admin/template-updates/catalog/serial/reset   audited return to a verified catalog (admin:service:manage; templatecatalog.go)
 //	POST /admin/template-updates/catalog/entries/{package}/approve|reject|reset   the approval decision (admin:service:manage; templatecatalog.go)
 //	GET  /admin/template-updates/status      GitHub integration state   (admin:service:read)
-//	GET  /admin/template-updates             discovery (?refresh=1)     (admin:service:read)
+//	GET  /admin/template-updates             discovery                  (admin:service:read; ?refresh=1 admin:service:manage)
 //	GET  /admin/template-updates/history     job receipts               (admin:service:read)
 //	GET  /admin/template-updates/placement/{serviceId}  node/storage choices (admin:service:read)
 //	POST /admin/template-updates/vm          enqueue a VM template import (admin:service:manage);
@@ -86,6 +86,16 @@ func (h *Handler) routeTemplateUpdates(r chi.Router) {
 	r.Delete("/template-updates/nvidia/{id}", h.templateUpdatesNvidiaDelete)
 }
 
+// templateUpdatesRead gates a read that ?refresh=1 sends past the cache to the registry: that spends the site's GitHub
+// rate limit, so it takes the manage permission.
+func (h *Handler) templateUpdatesRead(w http.ResponseWriter, r *http.Request) (refresh, ok bool) {
+	perm := templateUpdatesReadPerm
+	if refresh = r.URL.Query().Get("refresh") == "1"; refresh {
+		perm = templateUpdatesManagePerm
+	}
+	return refresh, h.require(w, r, perm) && h.templateUpdatesReady(w)
+}
+
 func (h *Handler) templateUpdatesReady(w http.ResponseWriter) bool {
 	if h.templateUpdates == nil {
 		httpx.Err(w, 503, 503, "Template updates are not configured")
@@ -125,12 +135,14 @@ func templateUpdatesErr(w http.ResponseWriter, err error) {
 
 // templateUpdatesCatalog is the read-only signed-catalog panel state
 // (docs/template-updates.md "Catalog reader"): it works without the GitHub
-// integration and never changes anything. ?refresh=1 forces a pointer read.
+// integration and never changes anything. ?refresh=1 forces a pointer read
+// (admin:service:manage).
 func (h *Handler) templateUpdatesCatalog(w http.ResponseWriter, r *http.Request) {
-	if !h.require(w, r, templateUpdatesReadPerm) || !h.templateUpdatesReady(w) {
+	refresh, ok := h.templateUpdatesRead(w, r)
+	if !ok {
 		return
 	}
-	st, err := h.templateUpdates.CatalogStatus(r.Context(), r.URL.Query().Get("refresh") == "1")
+	st, err := h.templateUpdates.CatalogStatus(r.Context(), refresh)
 	if err != nil {
 		templateUpdatesErr(w, err)
 		return
@@ -201,11 +213,12 @@ func (h *Handler) providerViews(ctx context.Context) ([]templateupdates.Provider
 }
 
 func (h *Handler) templateUpdatesDiscover(w http.ResponseWriter, r *http.Request) {
-	if !h.require(w, r, templateUpdatesReadPerm) || !h.templateUpdatesReady(w) {
+	refresh, ok := h.templateUpdatesRead(w, r)
+	if !ok {
 		return
 	}
 	providers, names := h.providerViews(r.Context())
-	d, err := h.templateUpdates.Discover(r.Context(), providers, names, r.URL.Query().Get("refresh") == "1")
+	d, err := h.templateUpdates.Discover(r.Context(), providers, names, refresh)
 	if err != nil {
 		templateUpdatesErr(w, err)
 		return

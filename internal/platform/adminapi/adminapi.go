@@ -142,7 +142,7 @@ func (h *Handler) Routes(r chi.Router) {
 
 // gate authorizes /admin-api/v1: a SigV4-authenticated request passes; a bearer passes only
 // when it comes from the admin-api realm (issuer) with the admin-api client (azp set by the
-// OIDC provider). Everything else → 403.
+// OIDC provider); without a configured client id no bearer passes. Everything else → 403.
 func (h *Handler) gate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !h.Machine(httpx.RC(r.Context())) {
@@ -155,7 +155,7 @@ func (h *Handler) gate(next http.Handler) http.Handler {
 
 // Machine reports whether the credential is one of the Admin API: a SigV4 key, or a token of its realm and client.
 func (h *Handler) Machine(rc *httpx.RequestContext) bool {
-	return rc != nil && (rc.SigV4KeyID != "" || h.apiIssuer != "" && rc.Issuer == h.apiIssuer && rc.Azp == h.apiClientID)
+	return rc != nil && (rc.SigV4KeyID != "" || h.apiIssuer != "" && rc.Issuer == h.apiIssuer && h.apiClientID != "" && rc.Azp == h.apiClientID)
 }
 
 // actorEvent presets the ADMIN_AREA audit event for the calling credential (the SigV4 key id

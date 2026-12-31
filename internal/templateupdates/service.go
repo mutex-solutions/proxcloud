@@ -60,8 +60,10 @@ type Service struct {
 	PlaceLock   func(ctx context.Context, serviceID string) (work context.Context, release func(), acquired bool, err error)
 	mu          sync.Mutex
 	cache       *discoveryCache
-	lookup      uint64 // sequence assigned before reading the integration
-	writer      uint64 // newest miss or invalidation; cache hits never supersede a refresh
+	lookup      uint64     // sequence assigned before reading the integration
+	writer      uint64     // newest miss or invalidation; cache hits never supersede a refresh
+	statusMu    sync.Mutex // held over the GET /user, so requests at once ask GitHub once
+	status      statusCache
 	newRegistry func(token string) (Registry, error)
 	now         func() time.Time // nil = time.Now (tests step it)
 }
@@ -168,7 +170,16 @@ type Status struct {
 	SandboxMirror bool       `json:"sandboxMirrorEnabled"`
 }
 
-// GetStatus validates the stored token live (one GET /user).
+// statusTTL keeps page loads, which every operator role may make, from spending the token's rate limit.
+const statusTTL = time.Minute
+
+type statusCache struct {
+	at     time.Time
+	key    discoveryKey // the integration and the token's hash: an edit is checked at once
+	status Status
+}
+
+// GetStatus validates the stored token with one GET /user, and answers from that for statusTTL.
 func (s *Service) GetStatus(ctx context.Context) Status {
 	st := Status{VMEnabled: s.VMEnabled, SandboxMirror: s.SandboxEnabled}
 	tok, id, err := s.Token(ctx)
@@ -180,6 +191,24 @@ func (s *Service) GetStatus(ctx context.Context) Status {
 	if tok == "" {
 		return st
 	}
+	key := discoveryKey{integrationID: id, fingerprint: sha256.Sum256([]byte(tok))}
+	now := time.Now
+	if s.now != nil {
+		now = s.now
+	}
+	s.statusMu.Lock()
+	defer s.statusMu.Unlock()
+	if s.status.key == key && now().Sub(s.status.at) < statusTTL {
+		return s.status.status
+	}
+	st = s.validateStatus(ctx, tok, st)
+	if ctx.Err() == nil { // a caller who left says nothing about the token
+		s.status = statusCache{at: now(), key: key, status: st}
+	}
+	return st
+}
+
+func (s *Service) validateStatus(ctx context.Context, tok string, st Status) Status {
 	st.Configured = true
 	c, err := NewClient(tok, s.Options)
 	if err != nil {

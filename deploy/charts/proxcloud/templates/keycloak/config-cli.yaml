@@ -192,9 +192,17 @@ spec:
         app.kubernetes.io/component: keycloak-config-cli
     spec:
       restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: keycloak-config-cli
           image: {{ $cli.image }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
           env:
             - name: KEYCLOAK_URL
               value: {{ include "proxcloud.kcConfigCliURL" . | quote }}

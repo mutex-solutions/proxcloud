@@ -65,10 +65,14 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      # The API never calls the cluster it runs in: its clusters come from the providers' own kubeconfigs.
+      automountServiceAccountToken: false
       securityContext:
         # The image runs as uid 10001 (see deploy/Dockerfile).
         runAsNonRoot: true
         runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
         {{- /* Only for the group that reads vault-native-tls. A volume driver applies it to every PVC of the pod, and ISO
         staging refuses a directory or file whose private mode was changed: with that PVC the key's own mode does it. */}}
         {{- if and $native.enabled (not $isoClaim) }}
@@ -107,6 +111,10 @@ spec:
         - name: api
           image: "{{ .Values.api.image.repository }}:{{ .Values.api.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.api.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
           ports:
             - name: http
               containerPort: {{ .Values.api.port }}

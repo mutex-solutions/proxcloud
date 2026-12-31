@@ -15,6 +15,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/registrypins"
 )
@@ -117,6 +118,35 @@ func TestTemplateTaggedBuildSurvivesTrim(t *testing.T) {
 	if code, body := f.e2b(key, http.MethodPost, "/sandboxes", `{"templateID":"app","timeout":60}`); code != http.StatusCreated {
 		t.Fatalf("after 10 more build requests the tagged ready build is gone: %d %s", code, body)
 	}
+}
+
+// Preparing a template puts its image on the sandbox nodes: a suspended project is refused, as at a create. The coverage stays readable.
+func TestTemplatePrepareNeedsUsage(t *testing.T) {
+	f, _, key := newTemplateFixture(t)
+	tid, bid := requestBuild(t, f, key, "app")
+	ctx := context.Background()
+	var doc map[string]any
+	if _, err := f.db.C("sandbox_templates").Get(ctx, tid, &doc); err != nil {
+		t.Fatal(err)
+	}
+	b := doc["builds"].([]any)[0].(map[string]any)
+	b["status"], b["image"] = sandbox.BuildReady, "192.0.2.226/t/pa/"+tid+"@sha256:"+strings.Repeat("a", 64)
+	b["finishedAt"], doc["tags"] = time.Now().UTC(), map[string]any{"default": bid}
+	if _, err := f.db.C("sandbox_templates").Replace(ctx, tid, doc); err != nil {
+		t.Fatal(err)
+	}
+	prepare := func(method string, want int) {
+		t.Helper()
+		if code, body := f.e2b(key, method, "/templates/"+tid+"/prepare", ""); code != want {
+			t.Fatalf("%s prepare: %d %s, want %d", method, code, body, want)
+		}
+	}
+	prepare(http.MethodPost, http.StatusOK)
+	if _, err := f.db.C("billingProfile").SetByID(ctx, "bpa", pgdoc.M{"status": billing.StatusSuspended}, nil); err != nil {
+		t.Fatal(err)
+	}
+	prepare(http.MethodPost, http.StatusForbidden)
+	prepare(http.MethodGet, http.StatusOK)
 }
 
 // maxConcurrentBuilds (2) must hold under concurrent starts, not only sequential ones: the count and the start are not

@@ -37,6 +37,12 @@ def render(root):
     return tuple(templar.template(v) for v in (COMPUTED["pc_build_revision"], COMPUTED["pc_build_tag"], BUILDS))
 
 
+class LocalRegistryTests(unittest.TestCase):
+    def test_the_image_is_named_by_digest(self):
+        docs = (PLAYBOOKS / "templates/registry.yml.j2").read_text()
+        self.assertRegex(docs, r"image: docker\.io/library/registry:[\d.]+@sha256:[0-9a-f]{64}\s")
+
+
 class BrokerDecisionTests(unittest.TestCase):
     """Stage 40 wants the decision about RabbitMQ from a site that has or had one, and from no other."""
 

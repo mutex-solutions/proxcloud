@@ -34,7 +34,7 @@ spec:
       containers:
         # Everything the network reaches only reads.
         - name: registry
-          image: docker.io/library/registry:2.8.3
+          image: docker.io/library/registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
           env:
             - {name: REGISTRY_STORAGE_MAINTENANCE_READONLY, value: '{"enabled": true}'}
           ports:
@@ -47,7 +47,7 @@ spec:
               mountPath: /var/lib/registry
         # Takes the pushes of stages 35 and 50, on the pod's own loopback: only a port-forward gets there.
         - name: push
-          image: docker.io/library/registry:2.8.3
+          image: docker.io/library/registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
           env:
             - {name: REGISTRY_HTTP_ADDR, value: "127.0.0.1:5001"}
           volumeMounts:

@@ -36,15 +36,18 @@ UI_CLIENT="${UI_CLIENT:-proxcloud-ui}"
 ADMIN_CLIENT="${ADMIN_CLIENT:-proxcloud-admin}"
 
 PW=$(kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" get secret "$KC_SECRET" -o "jsonpath={.data.${KC_SECRET_KEY}}" | base64 -d)
-TOK=$(curl -s "$KC_URL/realms/master/protocol/openid-connect/token" \
+# The password and the token go to curl on its standard input: its arguments are readable by every user of this machine.
+TOK=$(printf '%s' "$PW" | curl -s "$KC_URL/realms/master/protocol/openid-connect/token" \
   -d grant_type=password -d client_id=admin-cli -d "username=$KC_ADMIN_USER" \
-  --data-urlencode "password=$PW" | jq -r .access_token)
+  --data-urlencode password@- | jq -r .access_token)
 if [ -z "$TOK" ] || [ "$TOK" = null ]; then echo "TOKEN FAIL"; exit 1; fi
 echo "admin token acquired: ${#TOK} chars"
 
+kc() { printf 'Authorization: Bearer %s\n' "$TOK" | curl -s -H @- "$@"; }
+
 patch_client() {
   local realm=$1 clientId=$2 host=$3 cj uuid updated
-  cj=$(curl -s -H "Authorization: Bearer $TOK" "$KC_URL/admin/realms/$realm/clients?clientId=$clientId")
+  cj=$(kc "$KC_URL/admin/realms/$realm/clients?clientId=$clientId")
   uuid=$(echo "$cj" | jq -r '.[0].id')
   if [ -z "$uuid" ] || [ "$uuid" = null ]; then echo "$realm/$clientId NOT FOUND"; return 1; fi
   echo "== $realm/$clientId (uuid=$uuid) =="
@@ -53,11 +56,11 @@ patch_client() {
     | .redirectUris = ((.redirectUris // []) + [$r] | unique)
     | .webOrigins   = ((.webOrigins   // []) + [$o] | unique)
     | .attributes = ((.attributes // {}) + {"post.logout.redirect.uris":
-        (((.attributes."post.logout.redirect.uris" // "") | split("##") | map(select(length>0))) + [$r] | unique | join("##")))}')
-  curl -s -o /dev/null -w "PUT status: %{http_code}\n" -X PUT \
-    -H "Authorization: Bearer $TOK" -H "Content-Type: application/json" \
+        (((.attributes."post.logout.redirect.uris" // "") | split("##") | map(select(length>0))) + [$r] | unique | join("##"))})')
+  kc -o /dev/null -w "PUT status: %{http_code}\n" -X PUT \
+    -H "Content-Type: application/json" \
     "$KC_URL/admin/realms/$realm/clients/$uuid" -d "$updated"
-  echo "after:  $(curl -s -H "Authorization: Bearer $TOK" "$KC_URL/admin/realms/$realm/clients/$uuid" | jq -c '{redirectUris, webOrigins}')"
+  echo "after:  $(kc "$KC_URL/admin/realms/$realm/clients/$uuid" | jq -c '{redirectUris, webOrigins}')"
 }
 
 patch_client "$UI_REALM"    "$UI_CLIENT"    "$UI_HOST"

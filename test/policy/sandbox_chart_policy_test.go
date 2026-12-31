@@ -214,6 +214,9 @@ func TestSandboxTenantPodPolicy(t *testing.T) {
 		{"tolerates proxcloud.io/unsecured", func(p *corev1.Pod) {
 			p.Spec.Tolerations = append(p.Spec.Tolerations, corev1.Toleration{Key: "proxcloud.io/unsecured", Operator: corev1.TolerationOpExists})
 		}},
+		{"tolerates proxcloud.io/sandbox-system", func(p *corev1.Pod) {
+			p.Spec.Tolerations = append(p.Spec.Tolerations, corev1.Toleration{Key: "proxcloud.io/sandbox-system", Operator: corev1.TolerationOpExists})
+		}},
 		{"tolerates every taint", func(p *corev1.Pod) {
 			p.Spec.Tolerations = append(p.Spec.Tolerations, corev1.Toleration{Operator: corev1.TolerationOpExists})
 		}},
@@ -442,6 +445,9 @@ func TestFunctionPodPolicy(t *testing.T) {
 			{"nodeName at create", func(p *corev1.Pod) { p.Spec.NodeName = "pc-platform-kamaji-pve1-abc" }},
 			{"tolerates proxcloud.io/unsecured", func(p *corev1.Pod) {
 				p.Spec.Tolerations = []corev1.Toleration{{Key: "proxcloud.io/unsecured", Operator: corev1.TolerationOpExists}}
+			}},
+			{"tolerates proxcloud.io/sandbox-system", func(p *corev1.Pod) {
+				p.Spec.Tolerations = []corev1.Toleration{{Key: "proxcloud.io/sandbox-system", Operator: corev1.TolerationOpExists}}
 			}},
 		} {
 			pod := base.DeepCopy()

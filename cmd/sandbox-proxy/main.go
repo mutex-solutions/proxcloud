@@ -217,7 +217,7 @@ func serveOn(s *http.Server, ln net.Listener, limit int) error {
 }
 
 // internalSources reads FUNCTION_INTERNAL_SOURCES: address ranges in CIDR form, separated by commas. Empty: no list,
-// every caller is served.
+// every caller is served. A value without a range in it is an error: it was set to close function hosts.
 func internalSources(s string) ([]netip.Prefix, error) {
 	var out []netip.Prefix
 	for _, f := range strings.Split(s, ",") {
@@ -229,6 +229,9 @@ func internalSources(s string) ([]netip.Prefix, error) {
 			return nil, err
 		}
 		out = append(out, p.Masked())
+	}
+	if s != "" && len(out) == 0 {
+		return nil, errors.New("it is set and names no address range")
 	}
 	return out, nil
 }

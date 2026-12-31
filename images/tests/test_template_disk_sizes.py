@@ -6,7 +6,9 @@ import ast
 import importlib.util
 from pathlib import Path
 import re
+import subprocess
 import sys
+import tempfile
 import unittest
 
 IMAGES = Path(__file__).resolve().parents[1]
@@ -50,6 +52,22 @@ class TemplateDiskSizeTests(unittest.TestCase):
         self.assertEqual(k8s_config.K8S_BUILD_DISK_GIB << 30, vm_sanitize.VIRTUAL_BYTES["kubernetes"][0])
         self.assertEqual(k8s_copy_policy.VIRTUAL_BYTES, vm_sanitize.VIRTUAL_BYTES["kubernetes"])
         self.assertEqual(stream_sanitized.VIRTUAL_BYTES, vm_sanitize.VIRTUAL_BYTES)
+
+    def test_a_template_keeps_no_seed_and_no_logins_of_its_build(self):
+        """Both cleanups remove what systemd and the build's SSH sessions left. The seed's unit writes a new seed when it
+        stops, so it stops before the removal and not at the power-off."""
+        for script in ("packer/scripts/cleanup.sh", "k8s-node-cleanup.sh"):
+            with self.subTest(script), tempfile.TemporaryDirectory() as root:
+                text = (IMAGES / script).read_text()
+                block = re.search(r"^systemctl stop systemd-random-seed.*\n(rm -f .*)$", text, re.M)
+                state = Path(root) / "var/lib"
+                for file in ("systemd/random-seed", "systemd/credential.secret", "lastlog/lastlog2.db", "wtmpdb/wtmp.db"):
+                    (state / file).parent.mkdir(parents=True, exist_ok=True)
+                    (state / file).write_text("of the build")
+                fake = 'systemctl() { [ "$*" = "stop systemd-random-seed.service" ] && echo new >"%s/systemd/random-seed"; }\n' % state
+                subprocess.run(["sh", "-euc", fake + block[0].replace("/var/lib", str(state))], check=True)
+                self.assertEqual([p for p in state.rglob("*") if p.is_file()], [])
+                self.assertEqual({p.name for p in state.iterdir()}, {"systemd", "lastlog", "wtmpdb"})
 
     def test_no_consumer_uses_the_sizes_as_one_number(self):
         """VIRTUAL_BYTES was one int until 2026-11. Code written against that still imports and merges cleanly, then

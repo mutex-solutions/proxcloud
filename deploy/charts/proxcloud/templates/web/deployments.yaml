@@ -35,10 +35,17 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: {{ $comp }}
           image: "{{ $v.image.repository }}:{{ $v.image.tag | default $.Chart.AppVersion }}"
           imagePullPolicy: {{ $v.image.pullPolicy }}
+          # nginx starts as root, binds port 80 and gives its workers a user of their own: it keeps those capabilities.
+          securityContext:
+            allowPrivilegeEscalation: false
           ports:
             - name: http
               containerPort: {{ $v.port }}

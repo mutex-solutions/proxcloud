@@ -100,8 +100,8 @@ spec:
       message: build pods may not use host namespaces
     - expression: 'request.operation != "CREATE" || !has(object.spec.nodeName) || object.spec.nodeName == ""'
       message: build pods may not set nodeName
-    - expression: '!has(object.spec.tolerations) || object.spec.tolerations.all(t, has(t.key) && t.key != "" && t.key != "proxcloud.io/unsecured")'
-      message: build pods may not tolerate unsecured nodes or every taint
+    - expression: '!has(object.spec.tolerations) || object.spec.tolerations.all(t, has(t.key) && t.key != "" && t.key != "proxcloud.io/unsecured" && t.key != "proxcloud.io/sandbox-system")'
+      message: build pods may not tolerate unsecured nodes, system nodes or every taint
     - expression: 'has(object.spec.automountServiceAccountToken) && !object.spec.automountServiceAccountToken'
       message: build pods must disable service account token mounting
     - expression: '!has(object.spec.volumes) || object.spec.volumes.all(v, has(v.emptyDir) || has(v.configMap) || has(v.secret))'
