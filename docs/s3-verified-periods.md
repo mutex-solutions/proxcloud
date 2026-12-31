@@ -6,7 +6,38 @@
 
 Use this only on a site running **native** billing. `s3-meter` is in the `proxcloud-api` image of the installed version: [Run s3-meter](managed-object-storage.md#run-s3-meter) shows how to start it and where `S3_METER_POSTGRES_DSN` comes from. `authorize` and `post` also require `PROXCLOUD_BILLING_PROVIDER=native` explicitly. In the API's container it is the installation's own setting; with `docker run` pass it with `-e PROXCLOUD_BILLING_PROVIDER=native`, only for a site that runs native billing. Do not override an external site's setting. No external rating or currency conversion is supported here.
 
-In the portal, enable a **SCOPED** price plan with one service provider (the managed RustFS provider ID, no region restriction) and explicitly assign it to the paying profile. Plan activation and assignment must have recorded start dates no later than the first day of the usage month. Create one `s3_verified_period` rule, `month`, `ADD_TO_TOTAL`, with no filters/modifiers. Give all three attributes one open-ended tier starting at zero. Supply explicit zero rates for free dimensions. Each rate is in base currency, between 0 and 1,000,000 inclusive, with at most seven fractional places:
+Use the existing Admin API with an authenticated principal authorized to manage price plans and update the paying profile. Send the following bodies as `application/json`. The plan activation and assignment timestamps are recorded by the server; finish all three requests before the usage month starts.
+
+1. **`POST /api/v1/admin/price-plan`** — set `SITE` to the managed RustFS external service ID. Use the returned plan `id` as `PLAN`.
+
+   ```json
+   {"name":"Verified S3 usage","enabled":true,"accessMode":"SCOPED","serviceProviders":[{"serviceId":"SITE"}]}
+   ```
+
+2. **`POST /api/v1/admin/price-plan/rule`** — add the one monthly rule to `PLAN`. The values below are examples, not default prices. Omit `to` for an open-ended tier and set free dimensions explicitly to zero. Each rate is in base currency, between 0 and 1,000,000 inclusive, with at most seven fractional places.
+
+   ```json
+   {
+     "name":"Verified S3 requests and egress",
+     "pricePlanId":"PLAN",
+     "resourceType":"s3_verified_period",
+     "timeUnit":"month",
+     "applyMethod":"ADD_TO_TOTAL",
+     "prices":[
+       {"attributeName":"requests_a","tiers":[{"from":0,"value":0.000005}]},
+       {"attributeName":"requests_b","tiers":[{"from":0,"value":0.0000004}]},
+       {"attributeName":"payload_egress_gb","tiers":[{"from":0,"value":0.01}]}
+     ]
+   }
+   ```
+
+3. **`PUT /api/v1/admin/billing-profile/PROFILE`** — assign the plan to the active payer. First read `GET /api/v1/admin/billing-profile/PROFILE`. `pricePlanIds` replaces the entire list: append `PLAN` to any existing IDs and preserve the effective public-price setting (`true` if the old list was empty, otherwise preserve `includePublicPricePlans`). Example for a payer previously using only public plans:
+
+   ```json
+   {"pricePlanConfig":{"pricePlanIds":["PLAN"],"includePublicPricePlans":true}}
+   ```
+
+The payer must have a currency and must not have another applicable S3 period rule. Do not change unrelated rates or assignments to force authorization through.
 
 | Attribute | Unit billed once per bucket generation per period |
 |---|---|
@@ -26,7 +57,7 @@ The primary records the exact rule fingerprint and currency once. There is no ba
 
 After the UTC month ends and every trusted source has drained, obtain independent evidence covering **every eligible event ID**, not just selected customers or a sample. One independent authority must verify request classification, the successful GET `%B` counter and actual GET body bytes delivered (including partial ranges); another must verify the bucket generation, project and billing profile **at the event time**. Both attest to the same complete provider-month. They must control separate signing keys; pin their raw Ed25519 public keys (hex) in `S3_METER_COUNTER_PUBLIC_KEY` and `S3_METER_OWNERSHIP_PUBLIC_KEY` outside the input. `seal` reads both from its environment: set them on the API (`api.extraEnv` of the chart, or `environment` of the service `api` in a Compose override), or pass them with `-e` to `docker run`. Never accept a key in the upload or give either signing key to the collector. Archive the source records and signed envelope independently.
 
-The shipper and independent evidence producers are **not installed by ProxCloud**. An ordinary gateway archive or a set of client download lengths does not meet this contract. In particular a site that cannot correlate its independent observations to gateway event IDs cannot enable this billing path. Two signatures authenticate attestations; they cannot detect colluding authorities or prove that the independent archive actually covered a silent source.
+The site operates the shipper and the independent evidence producers. The [gateway spool publisher](managed-object-storage.md#continuous-collection-from-a-trusted-spool) archives the same gateway records that feed the ledger. That archive, a second copy of it, or a set of client download lengths does not meet this contract. In particular a site that cannot correlate its independent observations to gateway event IDs cannot enable this billing path. Two signatures authenticate attestations; they cannot detect colluding authorities or prove that the independent archive actually covered a silent source.
 
 ### Prepare a draft from two site archives
 

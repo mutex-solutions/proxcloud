@@ -31,7 +31,27 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	if len(args) > 0 && args[0] == "draft" {
 		return draft(ctx, args[1:], out)
 	}
-	const usage = "usage: s3-meter replay -provider ID < gateway.ndjson | collect -provider ID -source NAME -spool DIR | report -provider ID -month YYYY-MM | reconcile -provider ID -month YYYY-MM -requests-a N -requests-b N -gateway-response-bytes N | draft -provider ID -month YYYY-MM -counters FILE -owners FILE -out NEW_FILE | check-draft -provider ID -month YYYY-MM < draft.json | authorize -provider ID -month YYYY-MM -payer ID -plan ID | seal -provider ID < signed-envelope.json | post -provider ID -month YYYY-MM -seal SHA256 -payer ID -plan ID"
+	if len(args) > 0 && args[0] == "publish" {
+		flags := flag.NewFlagSet("publish", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
+		topic := flags.String("topic", "", "dedicated metering topic (partition 0)")
+		archive := flags.String("archive", "", "private archive directory")
+		spool := flags.String("spool", "", "private collector spool on the same filesystem")
+		resume := flags.Bool("offset", false, "recover and print the next broker offset without reading stdin")
+		if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 || *topic == "" || *archive == "" || *spool == "" {
+			return errors.New("usage: s3-meter publish -topic NAME -archive DIR -spool DIR [-offset]")
+		}
+		if *resume {
+			in = nil
+		}
+		next, err := s3meter.Publish(ctx, *topic, *archive, *spool, in)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(out, next)
+		return err
+	}
+	const usage = "usage: s3-meter publish -topic NAME -archive DIR -spool DIR [-offset] | replay -provider ID < gateway.ndjson | collect -provider ID -source NAME -spool DIR | report -provider ID -month YYYY-MM | reconcile -provider ID -month YYYY-MM -requests-a N -requests-b N -gateway-response-bytes N | draft -provider ID -month YYYY-MM -counters FILE -owners FILE -out NEW_FILE | check-draft -provider ID -month YYYY-MM < draft.json | authorize -provider ID -month YYYY-MM -payer ID -plan ID | seal -provider ID < signed-envelope.json | post -provider ID -month YYYY-MM -seal SHA256 -payer ID -plan ID"
 	if len(args) == 0 || (args[0] != "replay" && args[0] != "report" && args[0] != "collect" && args[0] != "reconcile" && args[0] != "seal" && args[0] != "post" && args[0] != "authorize" && args[0] != "check-draft") {
 		return errors.New(usage)
 	}

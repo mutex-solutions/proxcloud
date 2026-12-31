@@ -251,23 +251,45 @@ s3-meter replay -provider PROVIDER_ID < gateway.ndjson
 s3-meter report -provider PROVIDER_ID -month 2026-12
 ```
 
+Use the separate container commands below for `publish` and `collect` and in [Verified S3 periods](s3-verified-periods.md#prepare-a-draft-from-two-site-archives) for `draft`. Mount input files read-only and grant filesystem writes only to the publisher's private directories or the draft output directory. Never mount the container engine socket.
+
 Only successful bucket-scoped requests count. Class A is PUT, POST and bucket-path GET (including lists); class B is the other eligible requests. Service-root, OPTIONS, non-2xx and the admin/internal frontends are excluded. The egress figure sums HAProxy's `%B` response bytes for successful GETs, including range responses. It is not object size or TLS wire bytes. One GB is 1,000,000,000 bytes; the report also gives the integer counter total.
 
 The ledger deduplicates by gateway-generated event ID and uses the UTC month of request start, even for delayed input. A bucket is matched to the portal inventory generation active over the logged second, including archived generations. Events without a unique match are listed separately, not added to project totals. A malformed record or conflicting duplicate stops the replay; accepted rows up to that point are committed, and the corrected export can be replayed. `skipped` is an input count, not an estimate of missing records.
 
 #### Continuous collection from a trusted spool
 
-`s3-meter collect` is an opt-in process on the operator's Linux host. It consumes files from an existing trusted log shipper; it does **not** install a Kubernetes agent, fetch pod logs, or expose an upload endpoint. Configure the shipper to authenticate its source, select only the intended gateway's HAProxy container stdout from both replicas (including replacements), strip its envelope, and keep the original archives. The `host` field is checked on eligible events but does not authenticate a producer. Never let tenants or another provider write the spool.
+`s3-meter publish` adapts a trusted Kafka log stream to the existing `s3-meter collect` spool. Neither command installs an agent, polls pod logs, or exposes an upload endpoint. Configure a node log shipper to read container-runtime files on every node that can run the gateway. Select the installation's gateway namespace and both Deployment labels (`app.kubernetes.io/name=proxcloud-services-gateway`, `app.kubernetes.io/instance=<gateway Helm release>`), and the `haproxy` container's stdout. This follows both replicas and replacements; do not match a fixed pod name. Use trusted runtime/Kubernetes metadata, not fields asserted in a log message. Persist the shipper's file positions and outbound buffer, retain rotated input until it drains, and forward each `{"record":"s3_usage",` line unmodified as the Kafka message value. Archive the raw originals under the site's retention policy. The ledger checks the `host` on eligible events, but a hostname cannot authenticate the source.
 
-For each independent sequence, assign a stable source name unique within this provider, a private directory and **one** collector. Keep the same name, sequence and directory across restarts. Have the shipper write a temporary file, finish and flush it, then atomically rename it **on the same filesystem** to `000000000001.ndjson`, `000000000002.ndjson`, and so on, in order. Persist the publisher's sequence; do not reuse a name, modify a published segment, or restart numbering when a pod restarts. Only publish whole newline-terminated records; each segment is at most 16 MiB and each record must fit the 64 KiB parser limit. The spool and all its parent directories must be controlled by trusted operators. The collector rejects a symlink as the spool or a segment and refuses group/other-writable directories (spool) and files (segments).
+Use a **new, dedicated Kafka topic per provider**, one partition, with no compaction or transactional writes (offsets must be contiguous from zero). Use trusted producer identities with TLS and broker ACLs, all-replica acknowledgments, and retention longer than the maximum outage and drain time. Permit only the selected log shippers to write; give the operator reader no write access. Neither the topic nor the spool accepts customer uploads. Never recreate a topic under the same name or reset offsets to skip a gap.
 
-```sh
-docker run -d --name s3-meter-gateway-a --user "$(id -u):$(id -g)" -e S3_METER_POSTGRES_DSN \
-  --mount type=bind,source=/var/lib/s3-meter/gateway-a,target=/spool,readonly \
-  --entrypoint s3-meter "$PROXCLOUD_API_IMAGE" collect -provider PROVIDER_ID -source tenant-gateway-a -spool /spool
+Run this Bash batch pass on a timer with only one instance at a time. Set `topic` to the provider's topic and `meter_dir` to a private absolute path with operator-controlled parents. Create distinct `archive` and `spool` subdirectories (`0700`) on the same durable filesystem, owned by the account running the command. Mount their common parent once: a hard link cannot cross separate bind mounts. The private kcat configuration must set the verified TLS broker connection and reader credentials. The publisher itself needs neither the network nor the database.
+
+```bash
+set -euo pipefail
+publish() {
+  docker run --rm -i --network none --read-only --user "$(id -u):$(id -g)" \
+    --mount "type=bind,source=$meter_dir,target=/meter" \
+    --entrypoint /usr/local/bin/s3-meter "$PROXCLOUD_API_IMAGE" \
+    publish -topic "$topic" -archive /meter/archive -spool /meter/spool "$@"
+}
+next=$(publish -offset </dev/null)
+kcat -F /private/s3-reader.conf -X auto.offset.reset=error \
+  -C -J -e -t "$topic" -p 0 -o "$next" | publish
 ```
 
-`--user` is the operator account that may read the spool; the collector only reads it. After an upgrade of the portal, remove the container and start it again with the new image and the same arguments.
+The archive keeps the exact original metering lines in private, immutable NDJSON segments. An archive filename records the topic, sequence, first offset and next offset; retain these files in place for restart, and back them up independently of the hot spool. The publisher flushes the archive before publishing each numbered spool file atomically without replacing existing data. On restart it finishes publishing the last committed archive if interrupted. A topic/partition mismatch or missing broker offset stops the publisher; restore the original input rather than resetting the cursor. A temporary `.s3-publish-*` left by an interrupted process is not a segment; remove it only after confirming the publisher is stopped and the archive is intact.
+
+Run one collector per stable source within each provider, using the same private spool and source name across replica and publisher restarts. Run it as the operator account that can read the spool:
+
+```sh
+docker run --rm --read-only --no-healthcheck --user "$(id -u):$(id -g)" -e S3_METER_POSTGRES_DSN \
+  --mount "type=bind,source=$meter_dir/spool,target=/spool,readonly" \
+  --entrypoint /usr/local/bin/s3-meter "$PROXCLOUD_API_IMAGE" \
+  collect -provider PROVIDER_ID -source tenant-gateway -spool /spool
+```
+
+Monitor node and shipper coverage, drops, broker lag, retention and batch failures. An offset gap shows loss after the broker assigned offsets; it cannot show a silent replica or a line lost before Kafka. Any unknown coverage leaves the period incomplete. The broker, archive and spool are copies of the same observations, not independent evidence.
 
 The process holds a PostgreSQL advisory lock for its provider and source, and waits five seconds between empty polls. It emits JSON after each segment: source, sequence, SHA-256 of the raw file and replay counters for **that segment attempt**, not lifetime totals. The cursor lives in the portal primary keyed by provider and source. It advances only after all eligible events commit; if the process stops earlier, restart it with the same arguments. Committed IDs replay as duplicates.
 
