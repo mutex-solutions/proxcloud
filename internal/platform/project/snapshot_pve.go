@@ -53,12 +53,18 @@ func (h *Handler) pveSnapshotAction(w http.ResponseWriter, r *http.Request, u *u
 			h.fail(w, httpx.BadRequest("A snapshot name starts with a letter and uses 2 to 40 letters, digits, dashes and underscores. The names current and pending are reserved"))
 			return true
 		}
+		// Proxmox keeps the description in the server's configuration file.
+		description := strAny(data["description"])
+		if herr := sgText("description", description, sgDescriptionMax); herr != nil {
+			h.fail(w, herr)
+			return true
+		}
 		caps, cerr := ps.C.DetectStorage(ctx)
 		if cerr != nil {
 			h.fail(w, upstreamErr(computeBackend, cerr))
 			return true
 		}
-		err = ps.CreateServerSnapshot(ctx, proj.ID, cr.ExternalID, name, strAny(data["description"]), func(storage string) bool {
+		err = ps.CreateServerSnapshot(ctx, proj.ID, cr.ExternalID, name, description, func(storage string) bool {
 			return caps[storage].Snapshots && es.PVEEffectiveStorageClass(storage) != pve.ClassCapacity
 		})
 	case "ROLLBACK_SNAPSHOT":

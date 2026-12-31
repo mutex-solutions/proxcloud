@@ -1682,7 +1682,8 @@ Sandbox.create("<name>[:tag]") → <registry>/t/<project>/<template>@<digest>, p
   the same object store as the registry's blobs, its own service user). The portal streams a context into it: up to
   16 MiB as one PUT, a larger one as a multipart upload in 16 MiB parts, both with `UNSIGNED-PAYLOAD` (the portal reads
   the body once as it arrives and does not hash it first); at most 2 GiB per context and 10 GiB for all of a
-  project's contexts. Over that cap an upload first deletes the project's contexts older than the presigned URL's
+  project's contexts; what its running uploads may still store counts too. A project uploads at most 16 contexts at once
+  (then 429), and an upload that sends nothing for two minutes ends with 408; both hold per API pod. Over that cap an upload first deletes the project's contexts older than the presigned URL's
   lifetime (build deadline plus 10 minutes), oldest first, and is refused with 507 if it still does not fit (an SDK
   whose cached context was deleted uploads it again). The upload URL and the upload pass the same usage gate as a
   build, so a suspended project stores nothing. A failed multipart upload is aborted. A deleted template's contexts

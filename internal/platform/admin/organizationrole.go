@@ -247,21 +247,33 @@ func (h *Handler) organizationRoleUpdate(w http.ResponseWriter, r *http.Request)
 		httpx.WriteError(w, httpx.NotFound("Organization role not found"))
 		return
 	}
-	before := maps.Clone(existing)
 	// permissions: only when non-null, and validated (an empty set → "Permissions must not be empty").
 	if req.Permissions != nil {
-		perms, verr := validateRolePermissions(req.Permissions)
-		if verr != nil {
+		if _, verr := validateRolePermissions(req.Permissions); verr != nil {
 			httpx.WriteError(w, verr)
 			return
 		}
-		existing["permissions"] = perms
 	}
-	// description: only when non-null (a present value, even "", is applied).
-	if req.Description != nil {
-		existing["description"] = *req.Description
-	}
-	if err := h.repo.ReplaceDoc(r.Context(), organizationRoleCollection, roleID, existing); httpx.WriteError(w, err) {
+	var before pgdoc.M
+	err = h.repo.orgs.ChangeRole(r.Context(), orgIDOf(existing), roleID, func(ctx context.Context) (err error) {
+		// Read again under the lock: the whole document is written, and must not bring back what another change took away.
+		if existing, err = h.repo.FindDoc(ctx, organizationRoleCollection, roleID); err != nil {
+			return err
+		}
+		if existing == nil {
+			return httpx.NotFound("Organization role not found")
+		}
+		before = maps.Clone(existing)
+		if req.Permissions != nil {
+			existing["permissions"] = *req.Permissions
+		}
+		// description: only when non-null (a present value, even "", is applied).
+		if req.Description != nil {
+			existing["description"] = *req.Description
+		}
+		return h.repo.ReplaceDoc(ctx, organizationRoleCollection, roleID, existing)
+	})
+	if httpx.WriteError(w, err) {
 		return
 	}
 	// UPDATE ORGANIZATION_ROLE: record a field-level diff of the before/after snapshots.
@@ -292,7 +304,11 @@ func (h *Handler) organizationRoleDelete(w http.ResponseWriter, r *http.Request)
 		httpx.WriteError(w, httpx.NotFound("Organization role not found"))
 		return
 	}
-	if _, err := h.repo.DeleteDoc(r.Context(), organizationRoleCollection, roleID); httpx.WriteError(w, err) {
+	err = h.repo.orgs.ChangeRole(r.Context(), orgID, roleID, func(ctx context.Context) error {
+		_, err := h.repo.DeleteDoc(ctx, organizationRoleCollection, roleID)
+		return err
+	})
+	if httpx.WriteError(w, err) {
 		return
 	}
 	recordRole(r.Context(), roleID, existing, nil)

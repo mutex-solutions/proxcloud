@@ -28,17 +28,25 @@ type subscriber struct {
 	ch        chan SseData
 }
 
+// maxPerUser is how many streams one user may hold open on one API pod, over all their tabs and projects. The pool as
+// a whole has no limit: with one, a few users could keep everybody else out.
+const maxPerUser = 20
+
 // Pool is the in-memory subscriber registry.
 type Pool struct {
-	mu    sync.RWMutex
-	subs  map[string]*subscriber
-	seqno atomic.Uint64
+	mu      sync.RWMutex
+	subs    map[string]*subscriber
+	perUser map[string]int // open streams by user id
+	seqno   atomic.Uint64
 }
 
-func NewPool() *Pool { return &Pool{subs: make(map[string]*subscriber)} }
+func NewPool() *Pool {
+	return &Pool{subs: make(map[string]*subscriber), perUser: make(map[string]int)}
+}
 
 // add registers a new subscriber for (projectID, userID) and returns it (with a unique id + a
-// buffered channel). The caller streams from sub.ch until the client disconnects, then calls remove.
+// buffered channel), or nil when the user already has maxPerUser streams open. The caller streams from sub.ch until the
+// client disconnects, then calls remove.
 func (p *Pool) add(projectID, userID string) *subscriber {
 	s := &subscriber{
 		id:        projectID + "|" + userID + "|" + strconv.FormatUint(p.seqno.Add(1), 10),
@@ -47,8 +55,12 @@ func (p *Pool) add(projectID, userID string) *subscriber {
 		ch:        make(chan SseData, 32),
 	}
 	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.perUser[userID] >= maxPerUser {
+		return nil
+	}
+	p.perUser[userID]++
 	p.subs[s.id] = s
-	p.mu.Unlock()
 	return s
 }
 
@@ -57,6 +69,9 @@ func (p *Pool) remove(id string) {
 	p.mu.Lock()
 	if s, ok := p.subs[id]; ok {
 		delete(p.subs, id)
+		if p.perUser[s.userID]--; p.perUser[s.userID] == 0 {
+			delete(p.perUser, s.userID)
+		}
 		close(s.ch)
 	}
 	p.mu.Unlock()

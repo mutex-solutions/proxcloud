@@ -69,30 +69,18 @@ spec:
     # 1. Client traffic on the engine port(s), arriving via the LB
     #    (node SNAT source). Source-open by design —
     #    see header.
-    #    opensearch: 9200 client HTTPS, 9300 transport, 5601 Dashboards (via
-    #    the <id>-dash-lb). kafka: 9092 internal listener, 9093 (reserved,
-    #    Strimzi's conventional TLS listener port), 9094 external listener
-    #    (per-broker + bootstrap LBs), 9090/9091 control-plane/replication.
-    #    ponytail: intra-cluster ports (9300, 9090/9091) ride this source-open
-    #    rule too instead of a tighter peer-only rule — rule 2 already allows
-    #    them peer-to-peer; listing them here only widens to in-cluster
-    #    sources, same known ceiling as the header describes.
+    #    opensearch: 9200 client HTTPS, 5601 Dashboards (via the
+    #    <id>-dash-lb). kafka: 9092 internal listener, 9094 external listener
+    #    (per-broker + bootstrap LBs). The ports that only the database's own
+    #    pods and its operator need (9300, 9090/9091) are left to rules 2 and 3.
     - ports:
         {{- if eq .Values.engine "opensearch" }}
         - port: 9200
           protocol: TCP
-        - port: 9300
-          protocol: TCP
         - port: 5601
           protocol: TCP
         {{- else if eq .Values.engine "kafka" }}
-        - port: 9090
-          protocol: TCP
-        - port: 9091
-          protocol: TCP
         - port: 9092
-          protocol: TCP
-        - port: 9093
           protocol: TCP
         - port: 9094
           protocol: TCP

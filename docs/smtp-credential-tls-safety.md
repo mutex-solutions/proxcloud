@@ -77,5 +77,5 @@ host test execution or live SMTP smoke send is an acceptable substitute. A
 focused stdlib-only fixture can compile the exact whole mail transport and
 message files plus the new tests; that does not replace the normal package and
 repository gates. Synthetic success does not prove a deployed relay, real mail
-acceptance, production credentials, or published-release readiness. This patch
-adds no timeout/context transport redesign and does not claim one.
+acceptance, production credentials, or published-release readiness. The whole
+exchange with the relay, from the connection to `QUIT`, has 30 seconds.

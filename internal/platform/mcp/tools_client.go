@@ -289,7 +289,7 @@ var clientComputeTools = []toolDef{
 	// Snapshots: point-in-time states of a server's disks, kept on the server.
 	action("list_server_snapshots", "List a server's snapshots (name, description, createdAt, latest).", "LIST_SNAPSHOTS", "Server resource id."),
 	action("create_server_snapshot", "Take a snapshot of a server.", "CREATE_SNAPSHOT", "Server resource id.",
-		dataParam("{\"name\": string (required: 2 to 40 characters, a letter first, then letters, digits, dashes, underscores), \"description\": string}.", true)),
+		dataParam("{\"name\": string (required: 2 to 40 characters, a letter first, then letters, digits, dashes, underscores), \"description\": string (one line, at most 255 characters)}.", true)),
 	destructive(action("rollback_server_snapshot", "Roll a server back to one of its snapshots. Anything written since the snapshot is lost. Refused on a machine of a Kubernetes cluster (409).", "ROLLBACK_SNAPSHOT",
 		"Server resource id.", dataParam("{\"name\": string} (from list_server_snapshots).", true))),
 	action("delete_server_snapshot", "Delete one snapshot of a server. Irreversible.", "DELETE_SNAPSHOT", "Server resource id.",

@@ -314,13 +314,13 @@ func TestContextBudgetEvictsOldest(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 10 GiB used of 10: a 2 GiB upload needs old1 (3 GiB) gone, not old2 nor new.
-	n, err := bs.contextBudget(context.Background(), "p", 2<<30)
+	n, err := bs.contextBudget(context.Background(), "p", 2<<30, 0)
 	if err != nil || n != 2<<30 || len(deleted) != 1 || deleted[0] != "p/t/old1.tar" {
 		t.Fatalf("budget %d %v deleted %v", n, err, deleted)
 	}
 	// Only recent contexts over the cap: nothing is evicted and nothing fits.
 	deleted, objs = nil, []obj{{"p/t/a.tar", 6 << 30, time.Minute}, {"p/t/b.tar", 5 << 30, time.Minute}}
-	if n, err := bs.contextBudget(context.Background(), "p", 0); err != nil || n > 0 || len(deleted) != 0 {
+	if n, err := bs.contextBudget(context.Background(), "p", 0, 0); err != nil || n > 0 || len(deleted) != 0 {
 		t.Fatalf("budget %d %v deleted %v", n, err, deleted)
 	}
 }

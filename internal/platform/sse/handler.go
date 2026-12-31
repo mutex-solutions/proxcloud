@@ -64,6 +64,11 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sub := h.pool.add(projectID, userID)
+	if sub == nil {
+		httpx.WriteError(w, httpx.NewError(http.StatusTooManyRequests, http.StatusTooManyRequests,
+			"Too many open event streams: close one and try again"))
+		return
+	}
 	defer h.pool.remove(sub.id)
 
 	w.Header().Set("Content-Type", "text/event-stream")

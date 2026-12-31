@@ -1,0 +1,8 @@
+### Fixed
+
+- **Taking permissions out of a custom organization role, or deleting it, now also ends project ownership.** Members who hold the role and are `OWNER` of a project in that organization become `MEMBER` there, as they already did when their own role was changed to a smaller one. Before, they kept every permission on the project. An owner or admin can make them project `OWNER` again. A change of the description, or an added permission, resets nothing.
+- **Mail: a mail server that stops answering no longer holds up the portal.** Sending had no time limit, so an invitation or a payment run could wait for ever. A mail that the server has not taken after 30 seconds has failed now.
+- **Build contexts of sandbox templates: uploads that run at the same time share the project's 10 GiB.** Before, each of them saw the same free space. A project uploads at most 16 contexts at once (`429` above that), and an upload that sends nothing for two minutes ends with `408`.
+- One user can hold at most 20 project event streams (`/api/v1/events/{projectId}`, then `429`) and 20 `subscriptions/listen` streams of `/mcp` (then an error) open on one API pod. There was no limit.
+- The description of a server snapshot must be one line of at most 255 characters. Anything else is refused with `400`.
+- **Database chart 0.8.2:** the ports that only the pods of a Kafka or OpenSearch database use among themselves (9090, 9091, 9300) are no longer open to other pods of the database cluster, and the unused port 9093 is closed. An existing database gets this with its next chart update; no database instance restarts for it.

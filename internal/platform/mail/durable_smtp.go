@@ -1,7 +1,7 @@
 package mail
 
 // This bounded adapter is additive: SMTPMailer.Send and all legacy business
-// callers keep their historical behavior. Only the mail outbox uses
+// callers stay as they are. Only the mail outbox uses
 // typed receipts. No raw server reply/error ever leaves this file.
 import (
 	"context"

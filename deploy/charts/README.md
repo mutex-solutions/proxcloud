@@ -500,7 +500,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.8.1`, Kubernetes `0.3.5`, platform
+the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.8.2`, Kubernetes `0.3.5`, platform
 `0.1.11`, sandbox `0.3.2`, services gateway `0.5.4`, registry `0.3.1`, Vault `0.5.1` and Ironic `0.1.1`.
 Ironic `0.1.1` no longer switches a machine back to its recorded power state. Registry `0.3.1` takes the front that tells a client when its pass has ended, and whose mirror
 logs in again during a long copy. The gateway and registry can now use an existing cert-manager
@@ -516,6 +516,7 @@ password of a MariaDB database; `0.1.7` lets the Database provider enlarge a vol
 needs; `0.1.6` lets the Database provider delete a pod and a volume claim, which the rebuild of a database
 instance needs; `0.1.5` names the machines that answer for the load balancer addresses
 (`platform.metallb.nodeSelectors`; empty renders what `0.1.4` rendered).
+Database `0.8.2` opens the ports between the pods of a Kafka or OpenSearch database only to those pods and the operators. No database instance restarts.
 Database `0.8.1` keeps the backup objects of earlier runs by hand of a PostgreSQL, FerretDB or MySQL database, which the next run
 removed from its list. No database instance restarts.
 Database `0.8.0` adds opt-in [`postgresql.pgaudit`](../../docs/managed-dbaas.md#postgresql-runtime-offers) alongside query statistics on PostgreSQL 18 standard-trixie, and mounts the

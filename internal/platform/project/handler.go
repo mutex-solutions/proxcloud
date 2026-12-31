@@ -223,9 +223,10 @@ type Handler struct {
 	regHTTP    *http.Client     // SetRegistryHTTPForTest; nil outside tests
 	regNow     func() time.Time // SetRegistryClockForTest; nil outside tests
 	// sbTemplates holds the projects' custom templates and their builds (SetSandboxTemplates; nil = off).
-	sbTemplates   *pgdoc.Store
-	sbBuildPinsDB *pgdoc.DB
-	sbRuntimeDB   *pgdoc.DB // standalone CREATE owner and runtime pins on PRIMARY
+	sbTemplates    *pgdoc.Store
+	contextUploads contextUploads
+	sbBuildPinsDB  *pgdoc.DB
+	sbRuntimeDB    *pgdoc.DB // standalone CREATE owner and runtime pins on PRIMARY
 	// sbPaused holds the paused sandboxes (SetSandboxPaused; nil = pause and resume off).
 	sbPaused   *pgdoc.Store
 	sbSafety   *pgdoc.Store
