@@ -55,6 +55,9 @@ type lbGuest struct {
 	noNft    bool
 	lvs      bool
 	lvsFails string
+	// A reload interrupted after replacing the file can leave the old members
+	// in memory while every listener is still bound.
+	runtimeHA, runtimeLVS string
 	// staleLimit: the connection limit the kernel's table holds on every UDP member where the config has none, as
 	// keepalived's reload left it until v0.11.1-rc.2 (drill R3-F2). 0: the table is as the config has it. A UDP
 	// apply that is taken puts it right; that the product's edit does is the real-guest test's
@@ -152,6 +155,9 @@ func (g *lbGuest) lvsSum() string {
 
 // ipvs is /proc/net/ip_vs: the servers of the config the UDP service runs, without the members no check reaches.
 func (g *lbGuest) ipvs() string {
+	if g.runtimeLVS != "" {
+		return g.runtimeLVS
+	}
 	out := "IP Virtual Server version 1.2.1 (size=4096)\nProt LocalAddress:Port Scheduler Flags\n  -> RemoteAddress:Port Forward Weight ActiveConn InActConn\n"
 	if !g.lvs {
 		return out
@@ -533,8 +539,12 @@ func (f *pairWire) stateRead(g *lbGuest, cmd string) lbRun {
 			l = 2
 		}
 		// The files as they are on the guest, which is not always what the product wrote last.
+		proof := ""
+		if strings.Contains(cmd, "drain-current") && g.runtimeHA == "" && g.runtimeLVS == "" {
+			proof = "\ndrain-current"
+		}
 		return lbRun{out: fmt.Sprintf("%s %d %d %d %s %s %s %d", role, n[g.haproxy], n[holds], n[g.serving()], lbHash(g.file),
-			g.sum("/etc/keepalived/keepalived.conf"), g.lvsSum(), l) + certs}
+			g.sum("/etc/keepalived/keepalived.conf"), g.lvsSum(), l) + proof + certs}
 	}
 	if g.box == nil {
 		g.box = lbguesttest.New(f.t)
@@ -551,6 +561,19 @@ func (f *pairWire) stateRead(g *lbGuest, cmd string) lbRun {
 	b.Unstub("socat")
 	if g.haproxy {
 		b.Stub("socat", "7 master 0 [failed: 0] 0d00h01m00s 3.2.4\n# workers\n9 worker 0 0d00h01m00s 3.2.4\n")
+	}
+	if g.haproxy && strings.Contains(cmd, "show servers state") {
+		config := g.runtimeHA
+		if config == "" {
+			config = g.loaded
+		}
+		state := "1\n# be_id be_name srv_id srv_name srv_addr srv_port\n"
+		for key, addr := range lbConfigMembers(config) {
+			backend, server, _ := strings.Cut(key, "/")
+			ip, port, _ := strings.Cut(addr, ":")
+			state += "1 " + backend + " 1 " + server + " " + ip + " " + port + "\n"
+		}
+		b.Stub("servers", state)
 	}
 	addrs := "2: ens18    inet 10.0.0.31/24 brd 10.0.0.255 scope global ens18\n"
 	if m := lbHoldsRe.FindStringSubmatch(cmd); m != nil && holds {

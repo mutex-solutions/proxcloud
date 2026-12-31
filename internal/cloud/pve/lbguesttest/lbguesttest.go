@@ -103,7 +103,8 @@ head -n1 "$f" | tr -d '\n'
 	"ip":      `cat "$R/stub/ip" 2>/dev/null`,
 	"nft":     `cat "$R/stub/nft" 2>/dev/null`,
 	// HAProxy's master socket. stub/socat-refuses holds how many more connections it refuses first: a reload.
-	"socat": `cat >/dev/null
+	"socat": `request=$(cat)
+if [ "$request" = "show servers state" ] && [ -f "$R/stub/servers" ]; then cat "$R/stub/servers"; exit; fi
 n=$(cat "$R/stub/socat-refuses" 2>/dev/null || echo 0)
 if [ "$n" -gt 0 ]; then echo $((n-1)) > "$R/stub/socat-refuses"; exit 1; fi
 echo x >> "$R/stub/socat-calls"

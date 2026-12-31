@@ -381,6 +381,7 @@ type VRRPState struct {
 	HAProxy         bool   // HAProxy's master has a worker
 	HoldsVIP        bool   // the public NIC carries a VIP
 	Serving         bool   // HAProxy listens on every bind of its config (lbServingFn)
+	DrainCurrent    bool   // only a drain read compares live backends with the files
 	KeepalivedStale bool   // the VRRP or UDP service still runs a replaced binary or library
 	// What the appliance's files hash to, "" when the guest did not say (sha256, "-" for a missing file): the
 	// HAProxy config, the VRRP keepalived's config, and the LVS files as LVSHash sums them. A pass compares them
@@ -402,6 +403,16 @@ type VRRPState struct {
 // With certs, the certificate files HAProxy's config names, the same command says whether each is on the appliance
 // as a push leaves it (HAProxyServing has why); without, the command is the one of before.
 func (s *Service) ReadVRRPState(ctx context.Context, node string, vmid int, vip string, certs ...LBCertFile) (VRRPState, error) {
+	return s.readVRRPState(ctx, node, vmid, vip, false, certs...)
+}
+
+// ReadVRRPDrainState checks the running backends in the same guest command.
+// A failed or interrupted check withholds only the optional acknowledgment.
+func (s *Service) ReadVRRPDrainState(ctx context.Context, node string, vmid int, vip string, certs ...LBCertFile) (VRRPState, error) {
+	return s.readVRRPState(ctx, node, vmid, vip, true, certs...)
+}
+
+func (s *Service) readVRRPState(ctx context.Context, node string, vmid int, vip string, drain bool, certs ...LBCertFile) (VRRPState, error) {
 	holds := "v=0"
 	if a, err := netip.ParseAddr(vip); err == nil && a.Is4() {
 		holds = "ip -o -4 addr show | grep -qF ' " + a.String() + "/' && v=1 || v=0"
@@ -412,6 +423,9 @@ func (s *Service) ReadVRRPState(ctx context.Context, node string, vmid int, vip 
 		// which is the answer to "holds the address" here (with a UDP listener the holder read as holding nothing).
 		"worker && h=1 || h=0; " + holds + "; (serving) >/dev/null 2>&1 && c=1 || c=0; (lvsserving) >/dev/null 2>&1; case $? in 0) l=1 ;; 2) l=2 ;; *) l=0 ;; esac; " +
 		"old=$(stale); echo \"${s:-UNKNOWN} $h $v $c $(sum " + haproxyConfig + ") $(sum /etc/keepalived/keepalived.conf) $(lvssum) $l${old:+ stale}\""
+	if drain {
+		script += lbDrainRead
+	}
 	if len(certs) > 0 {
 		script = lbCertStateFn + script + "; certstate"
 	}
@@ -424,6 +438,11 @@ func (s *Service) ReadVRRPState(ctx context.Context, node string, vmid int, vip 
 	}
 	line, files, _ := strings.Cut(strings.TrimSpace(out), "\n")
 	st := ParseVRRPState(line)
+	if drain {
+		if proof, rest, _ := strings.Cut(files, "\n"); proof == "drain-current" {
+			st.DrainCurrent, files = true, rest
+		}
+	}
 	_, st.CertFiles = lbCertFaults(files, certs)
 	return st, nil
 }

@@ -56,3 +56,28 @@ func TestDrainWebhookOnlyFirstDelete(t *testing.T) {
 	check(firstDelete, 1)
 	check(firstDelete, 2) // confirmed and unconfirmed both allow
 }
+
+func TestDrainWebhookInterruptionAllowsRetry(t *testing.T) {
+	h := &drainWebhook{cluster: "pc-c-1", ns: "pc-p1", user: "system:serviceaccount:capi-system:capi-manager", log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	h.wait = func(wait context.Context, _ string, _ lbgw.DrainIdentity) bool {
+		calls++
+		if calls == 1 {
+			cancel()
+			if wait.Err() == nil {
+				t.Fatal("the wait outlived its request")
+			}
+			return false
+		}
+		return wait.Err() == nil
+	}
+	for i, parent := range []context.Context{ctx, t.Context()} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequestWithContext(parent, http.MethodPost, "/drain", strings.NewReader(firstDelete)))
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"allowed":true`) || calls != i+1 || h.busy.Load() {
+			t.Fatalf("attempt %d: response %s, waits %d, busy %t", i+1, w.Body, calls, h.busy.Load())
+		}
+	}
+}

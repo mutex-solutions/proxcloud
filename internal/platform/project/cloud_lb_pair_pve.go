@@ -727,6 +727,10 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	// A pass may reuse either of its initial reads. Bound the age of both
 	// observations conservatively, including any time spent pushing changes.
 	drainReadAt := time.Now().UTC()
+	readState := ps.ReadVRRPState
+	if lb.Cluster != nil && lb.Cluster.applying != nil && len(lb.Cluster.applying.DrainTargets) > 0 {
+		readState = ps.ReadVRRPDrainState
+	}
 	seen := map[*lbAppliance]pve.VRRPState{} // as read before the pushes
 	started := map[*lbAppliance]string{}     // what this pass found not running and pushed again
 	// The appliances are asked at once: each read is one command in one guest, and neither waits for the other's
@@ -748,7 +752,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		}
 		reads.Go(func() {
 			defer lbRecover("state read", lb.ID, nil)
-			if st, err := ps.ReadVRRPState(ctx, a.Node, vmid, vip, named...); err == nil {
+			if st, err := readState(ctx, a.Node, vmid, vip, named...); err == nil {
 				read[i] = &st
 			}
 		})
@@ -1102,7 +1106,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		vmid, _ := strconv.Atoi(a.ServerID)
 		reads.Go(func() {
 			defer lbRecover("state read", lb.ID, nil)
-			if st, err := ps.ReadVRRPState(ctx, a.Node, vmid, vip); err == nil {
+			if st, err := readState(ctx, a.Node, vmid, vip); err == nil {
 				again[i] = &st
 			}
 		})
@@ -1124,7 +1128,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			st = *again[i]
 		}
 		a.Role, a.HoldsVIP = st.State, st.HoldsVIP
-		if st.HAProxySum == hhash && st.KeepalivedSum != "" && st.KeepalivedSum == a.KeepalivedConfHash &&
+		if st.DrainCurrent && st.HAProxySum == hhash && st.KeepalivedSum != "" && st.KeepalivedSum == a.KeepalivedConfHash &&
 			((lvs == "" && st.LVSSum == "-") || (lvs != "" && st.LVSSum == lvsWant(a) && st.LVS && !st.LVSDiffers)) {
 			drainReads++
 		}

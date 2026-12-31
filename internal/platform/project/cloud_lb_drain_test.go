@@ -2,6 +2,7 @@ package project
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -51,6 +52,7 @@ func TestLBDrainWaitBothAppliances(t *testing.T) {
 		}
 	}
 	apply(st.Nodes)
+	oldHA, oldLVS := f.guests["301"].loaded, f.guests["302"].ipvs()
 	id := st.DrainTargets[0].DrainIdentity
 	read := func(context.Context) (*lbgw.State, *loadBalancer) { return st, lb }
 	if waitForDrain(ctx, id, time.Millisecond, read) {
@@ -66,12 +68,35 @@ func TestLBDrainWaitBothAppliances(t *testing.T) {
 	if lb.Cluster.DrainAck == "" {
 		t.Fatalf("missing acknowledgment: %s %q %+v", lb.Status, lb.StatusMessage, lb.Appliances)
 	}
+	// A file rename can precede the reload. Same binds and current file
+	// hashes must not confirm the old worker out of either running service.
+	for _, proto := range []string{"HAProxy", "IPVS"} {
+		if proto == "HAProxy" {
+			f.set("301", func(g *lbGuest) { g.runtimeHA = oldHA })
+		} else {
+			f.set("302", func(g *lbGuest) { g.runtimeLVS = oldLVS })
+		}
+		apply(st.DrainMembers["web"])
+		if lb.Cluster.DrainAck != "" || !lb.Cluster.DrainReadAt.IsZero() {
+			t.Errorf("confirmed while %s still has the departing worker", proto)
+		}
+		f.set("301", func(g *lbGuest) { g.runtimeHA = "" })
+		f.set("302", func(g *lbGuest) { g.runtimeLVS = "" })
+		apply(st.DrainMembers["web"])
+		if lb.Cluster.DrainAck == "" {
+			t.Fatalf("missing confirmation after %s caught up", proto)
+		}
+	}
 	for _, g := range f.guests {
 		if strings.Contains(g.loaded, st.Nodes[0]) || !strings.Contains(g.loaded, st.Nodes[1]) || strings.Contains(g.disk[lbGuestLVSFiles[0]], st.Nodes[0]) || !strings.Contains(g.disk[lbGuestLVSFiles[0]], st.Nodes[1]) {
 			t.Fatal("worker still in TCP/UDP or the staying worker was lost")
 		}
 	}
 	ack := lb.Cluster.DrainAck
+	legacy, _ := json.Marshal([]any{lbStateDigest(st), lb.AppliedHash, lb.Appliances, lb.Cluster.DrainReadAt})
+	if lbHash(string(legacy)) == ack {
+		t.Fatal("a file-only receipt can still confirm runtime membership")
+	}
 	if !lbDrainPools(lb, st, st.Nodes[0]) {
 		t.Fatal("expected both rendered pools")
 	}
@@ -161,6 +186,16 @@ func TestLBDrainDeadlineAndWithdrawal(t *testing.T) {
 	lbDrainEpoch(next, st)
 	if next.DrainEpoch == last.DrainEpoch {
 		t.Fatal("old receipt reusable after withdrawal")
+	}
+	reads = 0
+	interrupted, stop := context.WithCancel(t.Context())
+	defer stop()
+	if waitForDrain(interrupted, id, time.Millisecond, func(context.Context) (*lbgw.State, *loadBalancer) {
+		reads++
+		stop()
+		return next, lb
+	}) || reads != 1 {
+		t.Fatal("interrupted admission retried or confirmed")
 	}
 }
 

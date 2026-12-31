@@ -135,7 +135,9 @@ func lbDrainReceipt(lb *loadBalancer, st *lbgw.State) string {
 			return ""
 		}
 	}
-	raw, _ := json.Marshal([]any{lbStateDigest(st), lb.AppliedHash, lb.Appliances, lb.Cluster.DrainReadAt})
+	// A receipt from a replica that checked only files and listeners cannot
+	// attest to the running backends during a rolling upgrade.
+	raw, _ := json.Marshal([]any{"runtime-v1", lbStateDigest(st), lb.AppliedHash, lb.Appliances, lb.Cluster.DrainReadAt})
 	return lbHash(string(raw))
 }
 
