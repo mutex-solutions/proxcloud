@@ -28,6 +28,7 @@ func jobArchive(p Pool, v VM, at time.Time) *cloud.RunnerJobArchive {
 		archive.VerifiedStart = !j.ClockRejected // preserve payer for a zero/late correction; not a verified execution timestamp yet
 		archive.ClockID = start.Repository
 		archive.StartDelivery, archive.RunnerID, archive.ScaleSetID = start.Delivery, start.Runner, start.Set
+		archive.InstallationID = start.Installation
 		if end := j.ClockEnd; validSize && archive.VerifiedStart && !archive.Lost && j.Completed && terminalClockOrder(start, end, v, j, at) {
 			// Preserve the existing configured cutoff from the actual start.
 			// If this site's planned stop came before that limit and before the
@@ -43,7 +44,7 @@ func jobArchive(p Pool, v VM, at time.Time) *cloud.RunnerJobArchive {
 			} else if life > 0 && life <= 5*24*time.Hour+Grace {
 				archive.Start, archive.Finish = end.Started, end.Finished
 				archive.Minutes = (Job{Start: end.Started, Finish: end.Finished, Completed: true, Deadline: limit}).Minutes()
-				archive.EndDelivery, archive.RepositoryID, archive.Conclusion = end.Delivery, end.RepositoryID, end.Result
+				archive.EndDelivery, archive.Conclusion = end.Delivery, end.Result
 			}
 		}
 	}
@@ -74,7 +75,7 @@ func (s *Store) archiveJob(ctx context.Context, p Pool, v VM, at time.Time) erro
 			// provider. Keep the terminal usage zero; do not stall its ACK.
 			archive.Minutes, archive.VerifiedStart, archive.Lost = 0, false, true
 			archive.Start, archive.Finish = v.Job.Start, time.Time{}
-			archive.EndDelivery, archive.RepositoryID, archive.Conclusion = 0, 0, ""
+			archive.EndDelivery, archive.Conclusion = 0, ""
 		}
 		// RecordRunnerJob joins this transaction. A successful no-op (e.g.
 		// another slot owns the job) is not an accepted execution interval.

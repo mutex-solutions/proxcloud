@@ -19,7 +19,8 @@ func TestRunnerJobMeter(t *testing.T) {
 		{"whole minute", 0, time.Minute, time.Minute, true, false, 1, false},
 		{"fractional minute", 0, time.Minute + 1, 2 * time.Minute, true, false, 2, false},
 		{"late delivery", 0, 20 * time.Minute, 40 * time.Minute, true, false, 20, false},
-		{"future finish", 0, 20 * time.Minute, 19 * time.Minute, true, false, 0, false},
+		{"finish two minutes ahead", 0, 20 * time.Minute, 18 * time.Minute, true, false, 20, false},
+		{"future finish", 0, 20 * time.Minute, 17 * time.Minute, true, false, 0, false},
 		{"unqualified source", 0, 20 * time.Minute, 40 * time.Minute, false, false, 0, false},
 		{"missing slot reservation", 0, 20 * time.Minute, 40 * time.Minute, true, false, 0, false},
 		{"customer deadline", 0, 12 * time.Hour, 13 * time.Hour, true, true, 390, false},
@@ -39,7 +40,7 @@ func TestRunnerJobMeter(t *testing.T) {
 			end.At = now.Add(tt.finish)
 			msg := Message{ScaleSetID: p.ScaleSetID, ID: 1, Started: []Event{start}, RunnerIDs: map[string]int64{v.RunnerName: v.RunnerID}}
 			request := JobClockRequest{Set: p.ScaleSetID, Delivery: msg.ID, Runner: v.RunnerID, Run: start.RunID, RunnerName: v.RunnerName, Org: p.Organization, Repository: "repo", JobID: start.JobID}
-			msg.startClocks = []clockDelivery{{request: request}}
+			msg.startClocks = []clockDelivery{{request: request, proven: tt.verified}}
 			if err := p.Apply(msg, vms, start.At); err != nil {
 				t.Fatal(err)
 			}
@@ -58,9 +59,6 @@ func TestRunnerJobMeter(t *testing.T) {
 			msg.startClocks = nil
 			request.Delivery++
 			msg.endClocks = []clockDelivery{{request: request, result: "succeeded"}}
-			if tt.verified {
-				msg.endClocks[0].proof = JobClockProof{JobClockRequest: request, RepositoryID: 88, Result: "succeeded", Started: start.At, Finished: end.At}
-			}
 			if err := p.Apply(msg, vms, now.Add(tt.seen)); err != nil {
 				t.Fatal(err)
 			}

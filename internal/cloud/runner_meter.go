@@ -13,17 +13,20 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
+// RunnerClockSkew is how far GitHub's clock may differ from the portal's. A bill uses only GitHub's two times.
+const RunnerClockSkew = 2 * time.Minute
+
 // RunnerJobArchive is written only by the locked runner slot transaction.
 // At is for invoice attribution, never evidence of time spent running.
 type RunnerJobArchive struct {
-	SlotID, PoolID, ProjectID, ServiceID, JobID      string
-	RunID                                            int64
-	At, Start, Finish                                time.Time
-	Minutes, VCPUs, RAMMiB                           int
-	Lost, VerifiedStart                              bool
-	ClockID, Conclusion                              string
-	StartDelivery, EndDelivery, RunnerID, ScaleSetID int64
-	RepositoryID                                     int64
+	SlotID, PoolID, ProjectID, ServiceID, JobID string
+	RunID                                       int64
+	At, Start, Finish                           time.Time
+	Minutes, VCPUs, RAMMiB                      int
+	Lost, VerifiedStart                         bool
+	ClockID, Conclusion                         string
+	StartDelivery, EndDelivery, RunnerID        int64
+	ScaleSetID, InstallationID                  int64
 }
 
 func (a RunnerJobArchive) history(profileID string) History {
@@ -36,7 +39,6 @@ func (a RunnerJobArchive) history(profileID string) History {
 			"clockId": a.ClockID, "conclusion": a.Conclusion,
 			"startDelivery": strconv.FormatInt(a.StartDelivery, 10), "endDelivery": strconv.FormatInt(a.EndDelivery, 10),
 			"runnerId": strconv.FormatInt(a.RunnerID, 10), "scaleSetId": strconv.FormatInt(a.ScaleSetID, 10),
-			"repositoryId": strconv.FormatInt(a.RepositoryID, 10),
 		}}
 }
 
@@ -49,7 +51,7 @@ func (r *Repo) RecordRunnerJob(ctx context.Context, a RunnerJobArchive) (int, er
 	if a.SlotID == "" || a.PoolID == "" || a.ProjectID == "" || a.ServiceID == "" || a.JobID == "" || a.RunID <= 0 || a.At.IsZero() {
 		return 0, errors.New("invalid runner archive identity")
 	}
-	if a.Minutes < 0 || a.Minutes > 7230 || a.Minutes > 0 && (!a.VerifiedStart || a.Lost || a.Start.IsZero() || a.Finish.Before(a.Start) || a.Finish.After(a.At) || a.VCPUs < 1 || a.VCPUs > 1024 || a.RAMMiB < 1 || a.RAMMiB > 1<<24 || !a.clockValid()) {
+	if a.Minutes < 0 || a.Minutes > 7230 || a.Minutes > 0 && (!a.VerifiedStart || a.Lost || a.Start.IsZero() || a.Finish.Before(a.Start) || a.Finish.After(a.At.Add(RunnerClockSkew)) || a.VCPUs < 1 || a.VCPUs > 1024 || a.RAMMiB < 1 || a.RAMMiB > 1<<24 || !a.clockValid()) {
 		return 0, errors.New("invalid runner archive total")
 	}
 	h := a.history("")
@@ -224,17 +226,18 @@ func (a RunnerJobArchive) correct(old History) (*History, error) {
 
 func (a RunnerJobArchive) clockValid() bool {
 	digest, err := hex.DecodeString(a.ClockID)
-	return err == nil && len(digest) == 32 && a.StartDelivery > 0 && a.EndDelivery >= a.StartDelivery && a.RepositoryID > 0 && a.RunnerID > 0 && a.ScaleSetID > 0 &&
+	return err == nil && len(digest) == 32 && a.StartDelivery > 0 && a.EndDelivery >= a.StartDelivery && a.RunnerID > 0 && a.ScaleSetID > 0 && a.InstallationID > 0 &&
 		(a.Conclusion == "succeeded" || a.Conclusion == "failed")
 }
 
 // Claim both identities in the archive transaction, across pools, payers,
 // and invoice cycles. A registration is one-job-only; never bill a second
-// interval on it, overlapping or not. GitHub repository scope separates jobs
-// that share display names or a runner request ID of zero.
+// interval on it, overlapping or not. The org/repository hash (ClockID)
+// separates jobs that share display names or a runner request ID of zero.
+// GitHub numbers runners per organization, so the App's installation there scopes the number.
 func (a RunnerJobArchive) clockClaims() [2]string {
-	job := fmt.Sprintf("runner-clock-job:%x", sha256.Sum256(fmt.Appendf(nil, "%d\x00%d\x00%s", a.RepositoryID, a.RunID, a.JobID)))
-	runner := fmt.Sprintf("runner-clock-runner:%d", a.RunnerID)
+	job := fmt.Sprintf("runner-clock-job:%x", sha256.Sum256(fmt.Appendf(nil, "%s\x00%d\x00%s", a.ClockID, a.RunID, a.JobID)))
+	runner := fmt.Sprintf("runner-clock-runner:%d:%d", a.InstallationID, a.RunnerID)
 	return [2]string{job, runner}
 }
 

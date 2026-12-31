@@ -1452,7 +1452,14 @@ The SDK adapter uses a freshly verified binding matching every stored authority
 field; database fences still use the original snapshot. After an interrupted
 set create, a scoped list with no matching name permits the pending flag to be
 cleared under the listener lease. Collisions are reported, never adopted or
-removed automatically. SDK job times are not qualified for billing.
+removed automatically.
+
+A job's bill needs two times from GitHub's events: `runnerAssignTime` at the
+start, `finishTime` at the completion. `startClock` keeps the start only if it
+lies before `ClockProvenUntil`, the end of a review that measured S1(l) on every
+node; `endClock` joins the completion to it, also after that end or a restart.
+Both accept GitHub's clock up to two minutes away from the portal's.
+`Store.archiveJob` writes the total in the transaction of the message.
 
 For display only, `Pool.Apply` keeps the repository, result and wait of a job, and
 `ReconcileRuntime` adds the disk counters of each status that proved the VM's identity

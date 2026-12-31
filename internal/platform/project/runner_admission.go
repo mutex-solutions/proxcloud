@@ -244,6 +244,28 @@ func runnerShortage(effective, eligible, allowed int, storage runners.Shortage) 
 	return storage // empty while only the limit of VMs being created is in the way
 }
 
+// runnerClockProven reads the site record's S1(l) case. Only a measured pass on
+// every node accepts the times of GitHub's job events as the billable interval;
+// a trial or a missing case on any node keeps the job meter at zero.
+func runnerClockProven(site runnerSiteProof) bool {
+	for _, n := range site.Nodes {
+		if !slices.ContainsFunc(n.Gates, func(g runnerGateProof) bool { return g.ID == "S1(l)" && g.Result == "pass" }) {
+			return false
+		}
+	}
+	return len(site.Nodes) > 0
+}
+
+// ClockProvenUntil implements runners.RunnerClockGate. The end of the review
+// stops new work, not the bill of a job that started before it: this process
+// may outlive the review, and a job that starts after it is not billed.
+func (g *qualifiedRunnerSite) ClockProvenUntil(service, organization string) time.Time {
+	if site, ok := g.reviewed(service, organization); ok && runnerClockProven(site) {
+		return site.openUntil()
+	}
+	return time.Time{}
+}
+
 func (g *qualifiedRunnerSite) provider(ctx context.Context, site runnerSiteProof) (*externalservice.ExternalService, *pve.Service, error) {
 	var raw externalservice.ExternalService
 	if ok, err := g.h.cloud.DB().C("externalService").Get(ctx, site.Service, &raw); err != nil || !ok || raw.ID != site.Service || !raw.IsProxmox() || raw.IsDisabled() || externalservice.RawPVEObservationGeneration(&raw) != site.ProviderGeneration {

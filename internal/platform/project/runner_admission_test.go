@@ -334,6 +334,48 @@ func TestRunnerTrial(t *testing.T) {
 	}
 }
 
+// Only a measured S1(l) case on every node admits the times of the job events
+// as a billable interval.
+func TestRunnerClockNeedsMeasuredS1l(t *testing.T) {
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name string
+		edit func(second *runnerNodeProof, s1l int)
+		want bool
+	}{
+		{"measured on both nodes", func(*runnerNodeProof, int) {}, true},
+		{"trial on one node", func(n *runnerNodeProof, i int) { n.Gates[i].Result = "trial" }, false},
+		{"missing on one node", func(n *runnerNodeProof, i int) { n.Gates = slices.Delete(n.Gates, i, i+1) }, false},
+		{"another case on trial", func(n *runnerNodeProof, _ int) { n.Gates[0].Result = "trial" }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, manifest := runnerEvidenceFixture(now)
+			site := &doc.Sites[0]
+			second := site.Nodes[0]
+			second.Node, second.Template, second.Gates = "pve2", second.Template+1, slices.Clone(second.Gates)
+			tc.edit(&second, slices.IndexFunc(second.Gates, func(g runnerGateProof) bool { return g.ID == "S1(l)" }))
+			site.Nodes = append(site.Nodes, second)
+			if tc.name != "missing on one node" && !site.valid(func(d string) bool { return d == manifest }, now) {
+				t.Fatal("the fixture is not an admissible site")
+			}
+			g := &qualifiedRunnerSite{proof: doc}
+			var want time.Time
+			if tc.want {
+				want = now.Add(time.Hour) // the first case that ends
+			}
+			if got := g.ClockProvenUntil("pve-test", "org-test"); !got.Equal(want) {
+				t.Fatalf("proven until %v, want %v", got, want)
+			}
+			if !g.ClockProvenUntil("pve-test", "other-org").IsZero() {
+				t.Fatal("an organization outside the record was billed")
+			}
+		})
+	}
+	if runnerClockProven(runnerSiteProof{}) {
+		t.Fatal("a record without nodes was billed")
+	}
+}
+
 // The earliest trial ends new work on every node, in a running replica as in one that loads the same record then.
 func TestRunnerTrialCutoffIsTheSites(t *testing.T) {
 	now := time.Now().UTC()
