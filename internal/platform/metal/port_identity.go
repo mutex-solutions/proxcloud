@@ -42,8 +42,8 @@ func (s *Store) SavePortIdentity(ctx context.Context, id pve.MetalPortIdentity) 
 		if status != "ENABLED" || l.State != HandoverVerified || l.Generation != id.Generation || l.ProjectID != id.ProjectID {
 			return ErrConflict
 		}
-		if err := stageAOnly(ctx, tx, l.ID); err != nil {
-			return err
+		if l.Mode != Dedicated {
+			return ErrConflict
 		}
 		m, err := machine(tx.QueryRow(ctx, machines+` WHERE id=$1`, l.MachineID))
 		if err != nil {
