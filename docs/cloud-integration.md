@@ -1024,7 +1024,9 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   acceptance the socket of a session stayed open after the server restarted. Why the socket did not close was not
   found (the proxy closes the browser's side when Proxmox closes its side); not tried on a lab.
 - **Backup id**: `CREATE_BACKUP` answers `{id}`, the new archive's volid, from v0.8.2. vzdump reports none, so it is
-  the newest archive of this server and project on the store after the task; before, the id was empty.
+  the newest archive of this server and project on the store after the task; before, the id was empty. When the task
+  ended with warnings and no new archive carries the project's notes, the answer is 409: such an archive cannot be listed or
+  restored.
 - **Backups** (`LIST_BACKUPS`, `CREATE_BACKUP`, `RESTORE_BACKUP {id}`, `DELETE_BACKUP {id}`): the console offers
   creation only when `config.backupStorage` names a store last detected as shared, accepting `backup` content
   (NFS, CephFS or PBS), and active on at least one node. Backups the console can list still have restore and delete
@@ -1050,17 +1052,36 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   stopped. The file's other rules are the archive's. 409 up front, with nothing stopped, on a protected server, when the token lacks the privilege, when a
   volume (a detached one too) is not in the archive, when what the restore would produce breaks the project's quota
   (vCPUs, RAM, disk, GPUs), when another server has a GPU of the archive by now, or when the NICs changed since the backup. A volume counts as in the archive when the archive
-  names its volid and its VOLUME row is older than the backup: PVE reuses disk names, so a disk added after another left
-  can carry that one's name. The boot disk always counts when the archive holds a boot disk for the same slot, so a
+  names the volid that the volume had at the time of the backup, and its VOLUME row is older than the backup: PVE reuses disk
+  names, so a disk added after another left can carry that one's name.
+  The boot disk always counts when the archive holds a boot disk for the same slot, so a
   restore can roll back a rebuild; one with `backup=0` is not in the archive. A disk with no row before
-  a restore dates from that backup (`dataSince` on the row), so the same archive can restore it again. A retype keeps the
+  a restore dates from that backup (`dataSince` on the row), so the same archive can restore it again. A backup
+  from between that one and the restore does not hold it: its name there can be another volume's. A retype keeps the
   row but dates its name from the move (`externalIdSince`), since the move can land on the name of a disk that left: a backup
   older than that does not hold it. A disk that left and came back, or was retyped and back, is refused too, though the
-  archive has an older copy: move it away or take a new backup. The checks run again once the server has stopped. VOLUME rows
-  wait out a restore (PVE cuts the config to `{memory: 128}` while its task runs), so the bill and the row's age carry on. A
-  failed restore task after that point leaves the VM with that cut-down config and its disks destroyed: their rows are
-  archived and the bill for them stops, the task's answer says so (409), and another restore brings the server back (it
-  stays stopped). With several Proxmox providers that retry needs a backup that names its provider (made by v0.17.1 or later):
+  archive has an older copy: move it away or take a new backup. The checks run again once the server has stopped.
+  **A restore can give the disks other names.** PVE frees the old disks and names the new ones in the order of their slots,
+  each with the lowest free number, so two volumes can swap their names. The portal therefore finds each volume by the slot
+  its data has in the archive. Before it sends the restore it writes this to the server's row (`volumeRestore`) and marks the
+  VOLUME rows (`restoringSince`). At the end every row gets the new volid of its slot in one transaction, and keeps its id, name and
+  bill. The old volid stays in `formerExternalIds`, so an older backup can be restored again.
+  A restore by a version before v0.20.0 left no such record, and the portal takes the volid that a row has now for the one it
+  had before that restore. If it swapped two names, the portal cannot rename a volume: an operator corrects them in the
+  database ([vm-inventory-safety.md](vm-inventory-safety.md#names-swapped-by-a-restore)). After the names are
+  corrected, a backup older than that restore swaps them again. Take a new backup after the correction. After a restore
+  of such an older backup, check the names again before a detach or delete, and have them corrected once more if needed:
+  from then on the record is there. While the names are not corrected, a restore of a backup older than that restore
+  puts each name back on its own data, and everything written since that backup is lost.
+  A restore task that failed is judged by the server's config. If nothing changed, the answer (409) says so and a
+  server that ran is started again. If the config is cut down to `{memory: 128}`, the disks are destroyed: their rows are
+  archived and the bill for them stops, the answer says so (409), and another restore brings the server back (it
+  stays stopped). If the end is not known (no answer from Proxmox, or the API stopped), the volumes stay held: detach,
+  attach, resize, type change and delete answer 409, and so do another restore, a rollback and a rebuild of the server. The next
+  sync or action settles it from the server's `vmgenid`, which every restore changes. A server that had no
+  disks, as after a failed restore, is settled by the disks it has now. Any other server without a `vmgenid` needs the
+  operator ([vm-inventory-safety.md](vm-inventory-safety.md#volumes-held-after-a-restore)).
+  With several Proxmox providers a restore after lost disks needs a backup that names its provider (made by v0.17.1 or later):
   the cut-down config has no UUID that could prove an older one, so the older ones are left out of the list, stay on the
   store when the server is deleted, and are named in the log. What a killed task had already written is freed right after, and by that retry or the server's delete if
   that fails. Such a retry skips the volume and NIC checks, and its quota check counts the server by its rows. Backups go with their

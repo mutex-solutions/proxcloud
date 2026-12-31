@@ -18,7 +18,7 @@ func (r *Repo) SetVolumeName(ctx context.Context, expected *CloudResource, label
 		}
 		volume, _ := cur.Data["volume"].(map[string]any)
 		if !found || cur.Type != TypeVolume || cur.ProjectID != expected.ProjectID ||
-			cur.ServiceID != expected.ServiceID || cur.ExternalID != expected.ExternalID || volume == nil ||
+			cur.ServiceID != expected.ServiceID || cur.ExternalID != expected.ExternalID || volume == nil || cur.RestoringSince != nil ||
 			cur.UID != "" && (cur.MovingSince != nil || expected.UID != "" && cur.UID != expected.UID) {
 			return ErrRowGone
 		}

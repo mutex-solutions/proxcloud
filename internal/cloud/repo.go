@@ -592,12 +592,18 @@ func (r *Repo) SetDatabaseDisk(ctx context.Context, res *CloudResource, disk map
 	return err
 }
 
-// SetDataSince records how old the resource's data is (CloudResource.DataSince).
-func (r *Repo) SetDataSince(ctx context.Context, res *CloudResource, t time.Time) error {
-	if _, err := r.resources.SetByID(ctx, res.ID, pgdoc.M{"dataSince": t}, nil); err != nil {
+// SetRestored dates a volume that a restore brought back, one with no row before: its data is as old as the backup, and
+// the backup names it name. That is proved for the moment of the backup only: a later one can mean another disk by it.
+func (r *Repo) SetRestored(ctx context.Context, res *CloudResource, name string, at time.Time) error {
+	set := pgdoc.M{"dataSince": at}
+	if name != "" && name != res.ExternalID {
+		res.FormerIDs = append([]FormerID{{ExternalID: name, Until: at.Add(time.Second)}}, res.FormerIDs...)
+		set["formerExternalIds"] = res.FormerIDs
+	}
+	if _, err := r.resources.SetByID(ctx, res.ID, set, nil); err != nil {
 		return err
 	}
-	res.DataSince = &t
+	res.DataSince = &at
 	return nil
 }
 

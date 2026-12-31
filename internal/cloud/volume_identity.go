@@ -47,7 +47,7 @@ func eligibleVolume(cr *CloudResource) bool {
 	v := volumeData(cr)
 	u, _ := v["pveUUID"].(string)
 	return cr.Type == TypeVolume && cr.ServiceID != "" && cr.ProjectID != "" && cr.ExternalID != "" &&
-		cr.PendingMigration == "" && cr.MovingSince == nil && cr.Data["volumeMovingSince"] == nil &&
+		cr.PendingMigration == "" && cr.MovingSince == nil && cr.RestoringSince == nil && cr.Data["volumeMovingSince"] == nil &&
 		v["volumeMovingSince"] == nil && v["holderCarrier"] == nil && v["k8sCluster"] == nil &&
 		!strings.Contains(cr.ExternalID, "-pvc-") && u != "" && v["vmid"] != nil
 }
@@ -59,6 +59,9 @@ func volumeRefreshAllowed(cur, next *CloudResource) bool {
 		return true
 	}
 	if cur.Type != next.Type || cur.ProjectID != next.ProjectID || cur.ServiceID != next.ServiceID || cur.ExternalID != next.ExternalID {
+		return false
+	}
+	if cur.RestoringSince != nil {
 		return false
 	}
 	a, b := volumeData(cur), volumeData(next)

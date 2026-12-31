@@ -24,7 +24,7 @@ func TestOpenAPIProjectUsageShapes(t *testing.T) {
 		ExternalID: "ext", ServiceID: "svc", Type: cloud.TypeVolume, PricePlan: "price", Region: "eu", AvailabilityZone: "az",
 		Data: map[string]any{"volume": map[string]any{}}, CreatedAt: &now, UpdatedAt: &now, Info: &cloud.Info{CreatedAt: &now},
 		PendingMigration: "m", HandedOverAt: &now, PausedBySuspension: true, DataSince: &now, ExternalIDSince: &now,
-		PowerTask: "digest", MovingSince: &now, DatabaseMeter: &cloud.DatabaseDeleteMeter{PriorStatus: "READY"},
+		PowerTask: "digest", MovingSince: &now, RestoringSince: &now, FormerIDs: []cloud.FormerID{{ExternalID: "ext"}}, DatabaseMeter: &cloud.DatabaseDeleteMeter{PriorStatus: "READY"},
 		ClusterMeter: &cloud.DatabaseDeleteMeter{PriorStatus: "READY", AcceptedAt: &now},
 		DatabaseDisk: map[string]any{"usage": 1},
 	}

@@ -264,6 +264,58 @@ A row whose disk is where it says stays.
 
 Read from the code and run against a fake Proxmox API with PostgreSQL. Not verified on a lab.
 
+### Volumes held after a restore
+
+A VOLUME warning with `resource move is unresolved` can also name a row with `restoringSince`. A restore of a backup sets it
+on the server's volumes, because Proxmox can give the restored disks each other's names. The API log has
+a line with `a restore is not settled`, the project and the server. The sync and the next action on the server or its
+volumes settle it by themselves as soon as Proxmox shows how the restore ended. It stays only when that cannot be read:
+
+- The server had disks but no `vmgenid` before the restore, or the backup has none, and nobody saw the task end.
+- The disks of the server were changed in Proxmox after the restore.
+- A restored disk's name belongs to a row of another project.
+- The server's row is gone. The log line above is then missing.
+
+Do not remove the mark alone: the next sync would match the rows by name, and a volume's name could then stand on another
+volume's data. Read the record first. `rows` says for each volume row the slot that its data has in the backup, and `disks`
+the names from before:
+
+```sql
+SELECT id, doc->>'externalId', doc->'volumeRestore' FROM "cloudResource" WHERE doc->'volumeRestore' IS NOT NULL;
+```
+
+Then look in Proxmox at the last `qmrestore` task of the server, and at its config:
+
+- **The restore never changed the server** (the task failed at its start, the config has the old disks). Remove `restoringSince`
+  from the rows named in `rows`.
+- **The restore succeeded.** For each row set `externalId` to the volume that the config has in the row's slot, and
+  `data.volume.slot` to that slot. Remove `restoringSince`. If another row of the project, not named in `rows`, already has that
+  `externalId`, delete it: a sync made it for the restored disk. A row with an empty slot has no data any more.
+- **Anything else.** Leave the rows held. No data is at risk: changes of these volumes are refused, and the project's volumes
+  are not synced.
+
+Change all rows of the server and remove `volumeRestore` from the server's row in one transaction, while no sync runs.
+
+### Names swapped by a restore
+
+A restore by a version before v0.20.0 could leave two volumes of a server with each other's names. The portal cannot rename
+a volume. Until the names are corrected, go by the slot (`data.volume.slot`) and not by the name when you detach or delete.
+
+An operator can correct them in the database. Find in the server which data each slot holds, then set on each of the two
+`VOLUME` rows both `data.volume.label` and `data.volume.name` to the right name. Change both rows in one transaction, while
+no sync runs. The row id is the volume's `id` in the API:
+
+```sql
+BEGIN;
+UPDATE "cloudResource"
+  SET doc = jsonb_set(jsonb_set(doc, '{data,volume,label}', to_jsonb('<name A>'::text)), '{data,volume,name}', to_jsonb('<name A>'::text))
+  WHERE id = '<id of the volume that holds the data of A>';
+UPDATE "cloudResource"
+  SET doc = jsonb_set(jsonb_set(doc, '{data,volume,label}', to_jsonb('<name B>'::text)), '{data,volume,name}', to_jsonb('<name B>'::text))
+  WHERE id = '<id of the volume that holds the data of B>';
+COMMIT;
+```
+
 ## Local evidence
 
 Go1.25 focused tests use a disposable Docker PostgreSQL17 and loopback PVE wire

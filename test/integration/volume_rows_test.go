@@ -23,6 +23,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve/pvetest"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
@@ -63,6 +64,39 @@ type rowsPVE struct {
 	lagReads  int
 	listReads int      // how often the VM list was read
 	writes    []string // every request that is not a read, in order
+	// backup is an archive of VM 101 on the store nas, taken at backupAt (nil: the site has no backup store). holds is
+	// what is written on each disk, by volid, and the archive has the content of its slots in backupHolds.
+	backup, holds, backupHolds map[string]string
+	backupAt                   time.Time
+	// restoreFails ends a restore's task with an error before it touched a disk; restoreLost has nobody read that task,
+	// and the restore's own list of running tasks, until it is unset.
+	restoreFails, restoreLost bool
+}
+
+// takeBackup archives VM 101 as it is, at a time.
+func (f *rowsPVE) takeBackup(at time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.backup, f.backupAt, f.backupHolds = maps.Clone(f.vms[101]), at, map[string]string{}
+	for slot, v := range f.backup {
+		id, _, _ := strings.Cut(v, ",")
+		f.backupHolds[slot] = f.holds[id]
+	}
+}
+
+// restore does what Proxmox does with the disks (pvetest.Restore), and moves what is written on them. The caller holds mu.
+func (f *rowsPVE) restore() {
+	was := maps.Clone(f.holds)
+	f.vms[101] = pvetest.Restore(101, f.vms[101], f.backup)
+	f.holds = map[string]string{}
+	for slot, v := range f.vms[101] {
+		id, _, _ := strings.Cut(v, ",")
+		if has := f.backupHolds[slot]; has != "" {
+			f.holds[id] = has
+		} else if was[id] != "" {
+			f.holds[id] = was[id]
+		}
+	}
 }
 
 func (f *rowsPVE) set(vms map[int]map[string]string) {
@@ -163,7 +197,26 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			}
 			f.on[id] = parts[5] == "start"
 			data(upid)
+		case path == "/nodes/pve1/tasks" && f.restoreLost, strings.HasSuffix(path, "/status") && strings.Contains(path, ":qmrestore:") && f.restoreLost:
+			http.Error(w, "no answer", http.StatusInternalServerError)
 		case path == "/nodes/pve1/tasks":
+			data([]any{})
+		case path == "/nodes/pve1/storage/nas/content" && r.URL.Query().Get("content") == "backup":
+			data([]map[string]any{{"volid": "nas:backup/a", "content": "backup", "vmid": 101, "ctime": f.backupAt.Unix(), "size": 5, "notes": "proxcloud project=p1 service=svc server=srv101"}})
+		case path == "/nodes/pve1/vzdump/extractconfig":
+			raw := "name: srv101\nboot: order=scsi0\n"
+			for k, v := range f.backup {
+				raw += k + ": " + v + "\n"
+			}
+			data(raw)
+		case r.Method == http.MethodPost && path == "/nodes/pve1/qemu" && f.backup != nil:
+			if !f.restoreFails {
+				f.restore()
+			}
+			data("UPID:pve1:0:0:0:qmrestore:101:u:")
+		case strings.HasSuffix(path, "/status") && strings.Contains(path, ":qmrestore:") && f.restoreFails:
+			data(map[string]any{"status": "stopped", "exitstatus": "storage 'old' does not exist"})
+		case strings.HasPrefix(path, "/nodes/pve1/qemu/101/firewall/"), strings.HasPrefix(path, "/cluster/firewall/"):
 			data([]any{})
 		case path == "/cluster/replication":
 			data([]any{})
@@ -330,6 +383,11 @@ func rowsRouter(t *testing.T, f *rowsPVE, vms map[int]map[string]string) (repo *
 			"services":    []any{pgdoc.M{"serviceId": "svc", "provider": "proxmox", "region": "r", "pool": "pc-p1"}}},
 	} {
 		mustInsert(t, db, coll, doc)
+	}
+	if f.backup != nil {
+		if _, err := db.C("externalService").SetByID(ctx, "svc", pgdoc.M{"config.backupStorage": "nas"}, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 	h.ReconcileVolumeRows(ctx, ps, &externalservice.ExternalService{ID: "svc"}, &project.Project{ID: "p1"})
 	ids = map[string]string{}

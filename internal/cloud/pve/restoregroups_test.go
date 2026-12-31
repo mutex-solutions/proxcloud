@@ -62,7 +62,7 @@ func TestFailedRestoreKeepsTheGroupsOfTheServer(t *testing.T) {
 	b := restoreGroupsRig(t)
 	b.requestHook = func(_ http.ResponseWriter, _ *http.Request) bool {
 		if b.restored != nil {
-			b.taskErr = "command failed"
+			b.taskErr, b.cfg = "command failed", `{"memory":"128"}`
 		}
 		return false
 	}

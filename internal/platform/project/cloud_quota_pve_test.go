@@ -26,8 +26,8 @@ func TestRestoreVolumesOfOneServer(t *testing.T) {
 		{ExternalID: "z:f", CreatedAt: &at, DataSince: &older, ExternalIDSince: &later, Data: map[string]any{"volume": map[string]any{"vmid": 101, "name": "both"}}},
 	}
 	got := pveRestoreVolumes(rows, "101")
-	if len(got) != 4 || got["z:a"].Name != "web-data" || !got["z:a"].Since.Equal(at) || !got["z:d"].Since.Equal(older) ||
-		!got["z:e"].Since.Equal(later) || !got["z:f"].Since.Equal(later) {
+	if len(got) != 4 || got["z:a"].Name != "web-data" || !got["z:a"].Since.Equal(at) || !got["z:d"].Since.Equal(older) || !got["z:d"].Created.Equal(at) ||
+		!got["z:e"].Since.Equal(older) || !got["z:e"].NamedSince.Equal(later) || !got["z:f"].Since.Equal(older) || !got["z:f"].NamedSince.Equal(later) {
 		t.Fatalf("%+v", got)
 	}
 }

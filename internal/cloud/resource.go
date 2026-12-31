@@ -62,6 +62,13 @@ const (
 	TypeTrilioRestore        = "TRILIO_RESTORE"
 )
 
+// FormerID is an external id a resource had from From (nil = since it exists) until Until.
+type FormerID struct {
+	ExternalID string     `json:"externalId"`
+	From       *time.Time `json:"from,omitempty"`
+	Until      time.Time  `json:"until"`
+}
+
 // Info is the nested CloudResource.info.
 type Info struct {
 	CreatedAt *time.Time `json:"createdAt,omitempty"`
@@ -108,11 +115,17 @@ type CloudResource struct {
 	// that pause from any other. Only MarkPausedBySuspension writes it: toDbRecord leaves it out, so a sync keeps it.
 	PausedBySuspension bool `json:"pausedBySuspension,omitempty"`
 	// DataSince is how old a resource's data is when that is older than its row: a disk a restore brought back dates
-	// from the backup. Only SetDataSince writes it, so a sync's update leaves it alone.
+	// from the backup. Only SetRestored writes it, so a sync's update leaves it alone.
 	DataSince *time.Time `json:"dataSince,omitempty"`
 	// ExternalIDSince is when the resource took its current external id, on a row that followed a rename (a retyped disk).
 	// Rename and move settlement write it; a sync's update leaves it alone.
 	ExternalIDSince *time.Time `json:"externalIdSince,omitempty"`
+	// FormerIDs are the external ids a volume had before the restores of its server that gave its disk another one,
+	// oldest first. A backup names the disk by the id of its time.
+	FormerIDs []FormerID `json:"formerExternalIds,omitempty"`
+	// RestoringSince is set while a backup is restored over the volume's server, and stays until it is proved which disk
+	// holds the volume's data (Repo.FinishVolumeRestore). Until then nothing may write the row or act on its external id.
+	RestoringSince *time.Time `json:"restoringSince,omitempty"`
 	// PowerTask is the digest (pve.UPID.Digest) of the last power task Proxmox accepted for a SERVER row: a power
 	// job writes its fault only while the row still carries its own task's digest, so a task from an earlier action
 	// that ends later cannot overwrite the row after a newer action went through. A digest, not the UPID: a UPID
@@ -152,7 +165,7 @@ const MoveKeepFor = 3 * time.Hour
 
 // Moving reports whether the portal is moving the resource to a new external id (see MovingSince).
 func (r *CloudResource) Moving(now time.Time) bool {
-	return r.MovingSince != nil && (r.UID != "" || now.Sub(*r.MovingSince) < MoveKeepFor)
+	return r.RestoringSince != nil || r.MovingSince != nil && (r.UID != "" || now.Sub(*r.MovingSince) < MoveKeepFor)
 }
 
 // ServerIsVolumeBacked recognizes both the platform marker and the legacy

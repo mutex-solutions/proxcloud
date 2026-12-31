@@ -2,8 +2,10 @@ package pve
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -11,6 +13,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve/pvetest"
 )
 
 // heldVolumes is a guard over the fake VM's volumes: on the server since before any archive.
@@ -40,7 +45,9 @@ type backupCluster struct {
 	qmp       string // qmpstatus the VM reports, running when empty
 	storeDown bool   // the backup store answers its listing with an error
 	replica   int    // how many more listings still show job 101-0 being removed
-	afterCfg  string // the config a restore leaves, when it differs
+	afterCfg  string // the config a restore leaves, when it is not what Proxmox makes of the archive (pvetest.Restore)
+	backups   string // the archives vzdump made, as JSON rows with a leading comma
+	noNotes   bool   // vzdump cannot write the notes, which is a warning of its task
 	// groups are the security groups the cluster holds, fw the rules of VM 101's firewall file as it is now, archiveFW
 	// the file a restore writes (nil = the archive has none), and startFW what the file said at the last start.
 	groups                 []string
@@ -106,11 +113,16 @@ func newBackupCluster(t *testing.T) *backupCluster {
 				{"volid":"nas-backup:backup/old","ctime":10,"size":5,"notes":"proxcloud project=p1 server=web"},
 				{"volid":"nas-backup:backup/new","ctime":20,"size":6,"notes":"proxcloud project=p1 server=web"},
 				{"volid":"nas-backup:backup/theirs","ctime":30,"size":7,"notes":"proxcloud project=p11 server=web"},
-				{"volid":"nas-backup:backup/manual","ctime":40,"size":8}]}`)
+				{"volid":"nas-backup:backup/manual","ctime":40,"size":8}`+b.backups+`]}`)
 		},
 		"POST /api2/json/nodes/pve1/vzdump": guard("vzdump", func(w http.ResponseWriter, r *http.Request) {
 			_ = r.ParseForm()
 			b.vzdump = r.PostForm
+			notes := strings.ReplaceAll(r.PostForm.Get("notes-template"), "{{guestname}}", "web")
+			if b.noNotes {
+				notes = ""
+			}
+			b.backups += fmt.Sprintf(`,{"volid":"nas-backup:backup/made","ctime":50,"size":9,"notes":%q}`, notes)
 			task(w, r)
 		}),
 		"GET /api2/json/nodes/pve1/vzdump/extractconfig": guard("extract", func(w http.ResponseWriter, _ *http.Request) {
@@ -122,6 +134,9 @@ func newBackupCluster(t *testing.T) *backupCluster {
 			b.order = append(b.order, "restore")
 			if b.afterCfg != "" {
 				b.cfg = b.afterCfg
+			} else if b.taskErr == "" {
+				raw, _ := json.Marshal(pvetest.Restore(101, stringConfig(VMConfig(configOf(b.cfg))), stringConfig(parseVMConf(b.archive))))
+				b.cfg = string(raw)
 			}
 			if b.archiveFW != nil {
 				b.fw = slices.Clone(b.archiveFW)
@@ -221,6 +236,20 @@ func newBackupCluster(t *testing.T) *backupCluster {
 	_, c := fakePVE(t, routes)
 	b.s = &Service{C: c, ServiceID: "svc", PoolPrefix: "tp-"}
 	return b
+}
+
+func configOf(raw string) VMConfig {
+	cfg := VMConfig{}
+	_ = json.Unmarshal([]byte(raw), &cfg)
+	return cfg
+}
+
+func stringConfig(cfg VMConfig) map[string]string {
+	out := map[string]string{}
+	for k := range cfg {
+		out[k] = cfg.Str(k)
+	}
+	return out
 }
 
 func wantConflict(t *testing.T, err error, part string) {
@@ -592,7 +621,7 @@ func TestRestoreServerBackup(t *testing.T) {
 // The archive has scsi1=V1. V1 left, and V2 took its slot: all the forms of that must refuse by name.
 func TestRestoreConflictVolumeIdentity(t *testing.T) {
 	const archivedAt = 1000
-	before, after := time.Unix(archivedAt-5, 0), time.Unix(archivedAt+5, 0)
+	before, after, later := time.Unix(archivedAt-5, 0), time.Unix(archivedAt+5, 0), time.Unix(archivedAt+9, 0)
 	archive := parseVMConf("scsi0: z:vm-101-disk-0,size=8G\nscsi1: z:vm-101-disk-1,size=4G\nscsi2: z:vm-101-disk-2,backup=0,size=4G\n")
 	boot := map[string]any{"scsi0": "z:vm-101-disk-0,size=8G"}
 	with := func(kv ...string) VMConfig {
@@ -629,7 +658,26 @@ func TestRestoreConflictVolumeIdentity(t *testing.T) {
 		// V1 left after the backup, and a disk retyped onto this storage took its name: the row follows the disk and is old,
 		// so only the time it took the name tells them apart (pveRestoreVolumes dates it from the retype).
 		{"a disk retyped into a name the archive holds", with("scsi1", "z:vm-101-disk-1,size=4G"),
-			map[string]RestoreVolume{"z:vm-101-disk-1": {Name: "moved-in", Since: after}}, "moved-in"},
+			map[string]RestoreVolume{"z:vm-101-disk-1": {Name: "moved-in", Since: before, NamedSince: &after}}, "moved-in"},
+		// An earlier restore gave V1 another name. The backup is from before it, and names V1 as it was called then.
+		{"a disk that a restore renamed", with("scsi1", "z:vm-101-disk-5,size=4G"),
+			map[string]RestoreVolume{"z:vm-101-disk-5": {Name: "web-data", Since: before, NamedSince: &after,
+				Former: []cloud.FormerID{{ExternalID: "z:vm-101-disk-1", Until: after}}}}, ""},
+		{"a disk that a restore gave the name of another one in the archive", with("scsi1", "z:vm-101-disk-1,size=4G"),
+			map[string]RestoreVolume{"z:vm-101-disk-1": {Name: "web-other", Since: before, NamedSince: &after,
+				Former: []cloud.FormerID{{ExternalID: "z:vm-101-disk-7", Until: after}}}}, "web-other"},
+		{"a disk that was retyped after the backup and then renamed", with("scsi1", "z:vm-101-disk-5,size=4G"),
+			map[string]RestoreVolume{"z:vm-101-disk-5": {Name: "moved-in", Since: before, NamedSince: &later,
+				Former: []cloud.FormerID{{ExternalID: "z:vm-101-disk-1", From: &after, Until: later}}}}, "moved-in"},
+		// A restore brought V1 back from this backup, or from an older one: of the time between that one and its row nothing
+		// is known, and another disk can have had its name.
+		{"a disk that a restore brought back from this backup", with("scsi1", "z:vm-101-disk-1,size=4G"),
+			map[string]RestoreVolume{"z:vm-101-disk-1": {Name: "web-data", Since: time.Unix(archivedAt, 0), Created: after}}, ""},
+		{"a disk that a restore brought back from an older backup", with("scsi1", "z:vm-101-disk-1,size=4G"),
+			map[string]RestoreVolume{"z:vm-101-disk-1": {Name: "web-back", Since: before, Created: after}}, "web-back"},
+		{"and that a later restore renamed", with("scsi1", "z:vm-101-disk-5,size=4G"),
+			map[string]RestoreVolume{"z:vm-101-disk-5": {Name: "web-back", Since: before, Created: after, NamedSince: &later,
+				Former: []cloud.FormerID{{ExternalID: "z:vm-101-disk-1", Until: later}}}}, "web-back"},
 		{"what a failed restore left: no NICs to compare, nothing to lose", VMConfig{"memory": "128"}, nil, ""},
 		{"and with its leftovers listed", VMConfig{"memory": "128", "unused0": "z:vm-101-disk-0"}, nil, ""},
 	} {
@@ -743,20 +791,124 @@ func TestRestoreDemandOver(t *testing.T) {
 	}
 }
 
-// A task that fails after PVE destroyed the disks tells the tenant what is left and what to do.
+// How a restore ended is read off the server. A task can fail before Proxmox touches a disk, and then the server is whole.
 func TestRestoreTaskFails(t *testing.T) {
-	b := newBackupCluster(t)
-	calls := 0
-	_, err := b.s.RestoreServerBackup(context.Background(), "p1", "101", "nas-backup", "nas-backup:backup/old", func(ctx context.Context, cur, a VMConfig) (map[string]RestoreVolume, error) {
-		if calls++; calls == 2 { // past the stop, right before the POST
-			b.taskErr = "command failed"
-		}
-		return heldVolumes(ctx, cur, a)
-	})
-	wantConflict(t, err, "Restore a backup again")
-	if b.started != 0 {
-		t.Fatalf("no disks to start on: %d", b.started)
+	const cutDown, noDisk = `{"memory":"128"}`, `{"name":"web","net0":"virtio=AA:BB,bridge=v1,firewall=1"}`
+	config := func(gen, disk string) string {
+		return `{"name":"web","vmgenid":"` + gen + `","scsi0":"z:vm-101-` + disk + `,size=8G","net0":"virtio=AA:BB,bridge=v1,firewall=1"}`
 	}
+	for _, tt := range []struct {
+		name     string
+		cfg      string // before
+		after    string // what the restore left
+		taskErr  string
+		lost     bool // nobody can read the task any more
+		running  bool // and it is still in the list of the tasks that run
+		end      cloud.RestoreEnd
+		message  string
+		restarts bool
+	}{
+		{name: "before it touched a disk", cfg: config("g1", "disk-0"), taskErr: "storage 'old' does not exist", end: cloud.RestoreNotBegun, message: "failed before it changed anything", restarts: true},
+		{name: "the same without a vmgenid", taskErr: "storage 'old' does not exist", end: cloud.RestoreNotBegun, message: "failed before it changed anything", restarts: true},
+		{name: "after it freed the disks", cfg: config("g1", "disk-0"), after: cutDown, taskErr: "no space left", end: cloud.RestoreLostDisks, message: "Restore a backup again"},
+		{name: "with other disks", cfg: config("g1", "disk-0"), after: config("g2", "disk-1"), taskErr: "interrupted by signal", message: "does not know how the restore"},
+		{name: "the answer lost, restored", cfg: config("g1", "disk-0"), after: config("g2", "disk-0"), lost: true, end: cloud.RestoreDone, restarts: true},
+		{name: "the answer lost, nothing done", cfg: config("g1", "disk-0"), after: config("g1", "disk-0"), lost: true, end: cloud.RestoreNotBegun, message: "failed before it changed anything", restarts: true},
+		{name: "the answer lost, no vmgenid to tell", after: config("", "disk-0"), lost: true, message: "does not know how the restore"},
+		{name: "a retry with no disks, the answer lost, restored", cfg: cutDown, after: config("g2", "disk-0"), lost: true, end: cloud.RestoreDone, restarts: true},
+		{name: "the same from a backup without a vmgenid", cfg: cutDown, after: config("", "disk-0"), lost: true, end: cloud.RestoreDone, restarts: true},
+		{name: "a retry with no disks, the answer lost, nothing done", cfg: cutDown, after: cutDown, lost: true, end: cloud.RestoreLostDisks, message: "Restore a backup again"},
+		{name: "no disk before, the answer lost, nothing done", cfg: noDisk, after: noDisk, lost: true, end: cloud.RestoreNotBegun, message: "failed before it changed anything", restarts: true},
+		{name: "the answer lost, still running", cfg: config("g1", "disk-0"), after: cutDown, lost: true, running: true, message: "does not know how the restore"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := newBackupCluster(t)
+			if tt.cfg != "" {
+				b.cfg = tt.cfg
+			}
+			if tt.name == "the answer lost, no vmgenid to tell" {
+				b.cfg = config("", "disk-0")
+			}
+			b.afterCfg = tt.after
+			posted := false
+			b.requestHook = func(w http.ResponseWriter, r *http.Request) bool {
+				switch {
+				case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/nodes/pve1/qemu"):
+					posted = true
+					b.taskErr = tt.taskErr
+					if tt.running {
+						b.active = `[{"upid":"u","type":"qmrestore","id":"101","status":"running"}]`
+					}
+				case posted && tt.lost && strings.Contains(r.URL.Path, "/tasks/UPID"):
+					posted = false
+					http.Error(w, "no such task", http.StatusInternalServerError)
+					return true
+				case strings.HasSuffix(r.URL.Path, "/status/start"):
+					b.taskErr = ""
+				}
+				return false
+			}
+			end := cloud.RestoreUnknown
+			b.s.FinishRestoreVolumes = func(_ context.Context, how cloud.RestoreEnd, _ VMConfig) error {
+				end = how
+				return nil
+			}
+			at, err := b.s.RestoreServerBackup(context.Background(), "p1", "101", "nas-backup", "nas-backup:backup/old", heldVolumes)
+			if tt.message != "" {
+				wantConflict(t, err, tt.message)
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if at.IsZero() != (tt.end != cloud.RestoreDone) || end != tt.end || (b.started == 1) != tt.restarts {
+				t.Fatalf("restored at %v, volumes settled as %v (want %v), started %d", at, end, tt.end, b.started)
+			}
+		})
+	}
+}
+
+// What the portal hands on before the restore: where each volume is in the archive. The disks have other names after it.
+func TestRestoreSaysWhichSlotAVolumeHas(t *testing.T) {
+	b := newBackupCluster(t)
+	// Attached in the other order than they were made: disk-2 on scsi1, disk-1 on scsi2.
+	b.cfg = `{"name":"web","vmgenid":"g1","scsi0":"z:vm-101-disk-0,size=8G","scsi1":"z:vm-101-disk-2,size=4G","scsi2":"z:vm-101-disk-1,size=4G","net0":"virtio=AA:BB,bridge=v1"}`
+	b.archive = "name: web\nvmgenid: g0\nscsi0: z:vm-101-disk-0,size=8G\nscsi1: z:vm-101-disk-2,size=4G\nscsi2: z:vm-101-disk-1,size=4G\nnet0: virtio=AA:BB,bridge=v1\n"
+	var slots map[string]string
+	var after map[string]cloud.RestoredDisk
+	b.s.FenceRestoreVolumes = func(_ context.Context, rec cloud.VolumeRestore, slotOf map[string]string) error {
+		if b.restored != nil || rec.GenID != "g1" || rec.Disks["scsi1"] != "z:vm-101-disk-2" {
+			t.Errorf("recorded %+v, after the restore: %v", rec, b.restored != nil)
+		}
+		slots = slotOf
+		return nil
+	}
+	b.s.FinishRestoreVolumes = func(_ context.Context, _ cloud.RestoreEnd, cfg VMConfig) error {
+		after = RestoredDisks(cfg)
+		return nil
+	}
+	old := time.Unix(1, 0)
+	if _, err := b.s.RestoreServerBackup(t.Context(), "p1", "101", "nas-backup", "nas-backup:backup/old", func(context.Context, VMConfig, VMConfig) (map[string]RestoreVolume, error) {
+		return map[string]RestoreVolume{"z:vm-101-disk-1": {Name: "a", Since: old}, "z:vm-101-disk-2": {Name: "b", Since: old}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(slots, map[string]string{"z:vm-101-disk-0": "scsi0", "z:vm-101-disk-2": "scsi1", "z:vm-101-disk-1": "scsi2"}) {
+		t.Fatalf("slots %v", slots)
+	}
+	if after["scsi1"].VolID != "z:vm-101-disk-1" || after["scsi2"].VolID != "z:vm-101-disk-2" {
+		t.Fatalf("the fake must name the disks in slot order: %v", after)
+	}
+}
+
+// A backup whose task only warned is a backup, if its archive carries the project's notes: writing them is what warned.
+func TestCreateServerBackupWithWarnings(t *testing.T) {
+	b := newBackupCluster(t)
+	b.taskErr = "WARNINGS: 1"
+	if err := b.s.CreateServerBackup(t.Context(), "p1", "101", "nas-backup", goodStore, 10); err != nil {
+		t.Fatal(err)
+	}
+	b = newBackupCluster(t)
+	b.taskErr, b.noNotes = "WARNINGS: 1", true
+	wantConflict(t, b.s.CreateServerBackup(t.Context(), "p1", "101", "nas-backup", goodStore, 10), "could not be labelled")
 }
 
 // Whatever refuses leaves the archives in place, and the destroy comes after the last of them.
