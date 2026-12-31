@@ -892,6 +892,9 @@ func (h *BillingHandler) listCards(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	for i := range cards { // the payment provider's reference and its extra data stay with the platform
+		cards[i].TokenID, cards[i].Metadata = "", nil
+	}
 	httpx.List(w, r, cards)
 }
 

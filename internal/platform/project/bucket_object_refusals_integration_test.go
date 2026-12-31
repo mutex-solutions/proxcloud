@@ -17,6 +17,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/cephcred"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
@@ -61,6 +62,7 @@ func TestBucketObjectRefusals(t *testing.T) {
 		esSvc:     externalservice.NewService(externalservice.NewRepo(db), enc),
 		cephCreds: creds,
 		downloads: cloud.NewDownloadRepo(db),
+		audit:     audit.NewService(audit.NewRepo(db), nil),
 	}
 	powerReadHandler(t, ctx, db, h)
 	row, err := h.cloud.Insert(ctx, &cloud.CloudResource{

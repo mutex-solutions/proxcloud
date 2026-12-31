@@ -140,6 +140,9 @@ func (h *Handler) accessTokenList(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, tokens)
 }
 
+// maxLiveTokens is how many tokens that have not expired one owner, a person or a service account, has in a project.
+const maxLiveTokens = 50
+
 func (h *Handler) accessTokenCreate(w http.ResponseWriter, r *http.Request) {
 	accountID := chi.URLParam(r, "accountId")
 	p, u, ok := h.accessOwner(w, r, accountID != "")
@@ -205,6 +208,14 @@ func (h *Handler) accessTokenCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := canGrantLevel(f, p, keys); err != nil {
 			return err
+		}
+		// The project row is locked here: two creates cannot both take the last place.
+		live := t.Principal.tokens(p.ID)
+		live["expiresAt"] = pgdoc.M{"$gt": now}
+		if n, err := h.accessTokens.Count(ctx, live); err != nil {
+			return err
+		} else if n >= maxLiveTokens {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("There are already %d valid project tokens of this owner in the project. Revoke one that is no longer used.", maxLiveTokens))
 		}
 		_, err := h.accessTokens.InsertOne(ctx, storedAccessToken{t, membership})
 		return err

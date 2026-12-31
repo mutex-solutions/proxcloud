@@ -376,3 +376,25 @@ func TestTemplateUpdatesPublishAllNeedsParameters(t *testing.T) {
 		t.Errorf("an id that is not well-formed: %d %s", w.Code, w.Body.String())
 	}
 }
+
+// The text of a database or network error stays in the log; what the service itself says is answered as before.
+func TestTemplateUpdatesErrHidesInternalErrors(t *testing.T) {
+	const inner = "dial tcp 192.0.2.5:5432"
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		want   string
+	}{
+		{"database", errors.New(inner), http.StatusInternalServerError, "internal.error"},
+		{"registry", &templateupdates.RegistryError{Message: "github: Get request failed", Cause: errors.New(inner)}, http.StatusBadGateway, "github: Get request failed"},
+		{"a refused image", fmt.Errorf("the image failed verification: %w", templateupdates.CheckSandboxImageManifest(nil)), http.StatusBadRequest, "not a schema 2 manifest"},
+		{"an answer of the handler", httpx.BadRequest("not a Proxmox provider"), http.StatusBadRequest, "not a Proxmox provider"},
+	} {
+		w := httptest.NewRecorder()
+		templateUpdatesErr(w, tc.err)
+		if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.want) || strings.Contains(w.Body.String(), "192.0.2.5") {
+			t.Errorf("%s: %d %s, want %d %q", tc.name, w.Code, w.Body, tc.status, tc.want)
+		}
+	}
+}

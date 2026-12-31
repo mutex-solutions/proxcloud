@@ -116,7 +116,7 @@ func (r *PublishAllReport) stop(err error) error {
 	if len(r.Actions) == 0 {
 		return err
 	}
-	r.Error = &PublishAllError{Code: "next_step_failed", Message: err.Error()}
+	r.Error = &PublishAllError{Code: "next_step_failed", Message: PublicText(err)}
 	var le *LifecycleError
 	var rl *RateLimitError
 	switch {
@@ -188,7 +188,7 @@ func (s *Service) PublishAll(ctx context.Context, pv LifecyclePVE, in PublishAll
 				continue
 			}
 			if _, err := s.PublishPreview(ctx, pv, n.importID, in.Digest, actor, in.AcknowledgePreview); err != nil {
-				n.State, n.Code, n.Message = NodePublishFailed, "publish_failed", err.Error()
+				n.State, n.Code, n.Message = NodePublishFailed, "publish_failed", PublicText(err)
 				var le *LifecycleError
 				if errors.As(err, &le) {
 					n.Code = le.Code
@@ -219,7 +219,7 @@ func (s *Service) PublishAll(ctx context.Context, pv LifecyclePVE, in PublishAll
 				continue
 			}
 			if err := s.AutoSmoke(ctx, n.importID, in.SmokeNet); err != nil {
-				n.State, n.Code, n.Message = NodeSmokeNotStarted, "smoke_not_started", err.Error()
+				n.State, n.Code, n.Message = NodeSmokeNotStarted, "smoke_not_started", PublicText(err)
 				var le *LifecycleError
 				if errors.As(err, &le) {
 					n.Code = le.Code

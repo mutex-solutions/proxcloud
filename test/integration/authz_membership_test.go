@@ -485,7 +485,7 @@ func TestProjectMoveIsDecidedByBothOrganizations(t *testing.T) {
 		t.Fatalf("a refused move changed the project: %+v", got)
 	}
 	// The source's owner cannot push it into an organization they are not in,
-	f.want("owner", http.MethodPut, move, to(dst), 400)
+	f.want("owner", http.MethodPut, move, to(dst), 404)
 	// nor into one where they may not create projects.
 	if _, err := f.orgs.InsertRole(ctx, &org.Role{OrganizationID: dst, Name: "VIEWER", Permissions: []string{rbac.OrganizationRead}}); err != nil {
 		t.Fatal(err)

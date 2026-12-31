@@ -428,9 +428,7 @@ func (h *Handler) registryTokenCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.registryTokenAudit(u, p, audit.ActionCreate, t)
-	if t.ServiceAccountID != "" {
-		w.Header().Set("Cache-Control", "no-store")
-	}
+	w.Header().Set("Cache-Control", "no-store")
 	httpx.OK(w, struct {
 		registryToken
 		Token string `json:"token"`

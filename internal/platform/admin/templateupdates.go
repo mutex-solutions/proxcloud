@@ -105,11 +105,13 @@ func (h *Handler) templateUpdatesReady(w http.ResponseWriter) bool {
 }
 
 // templateUpdatesErr maps service errors: missing integration → 409 with the fixed instruction,
-// rate limits → 429 with the reset time, GitHub auth refusals → 502.
+// rate limits → 429 with the reset time, GitHub auth refusals and a registry without a usable answer → 502, a request or
+// image that fails a check → 400.
 func templateUpdatesErr(w http.ResponseWriter, err error) {
 	var rl *templateupdates.RateLimitError
 	var he *templateupdates.HTTPError
 	var le *templateupdates.LifecycleError
+	var re *templateupdates.RegistryError
 	switch {
 	case errors.As(err, &le):
 		e := httpx.NewError(le.Status, le.Status, le.Message)
@@ -128,8 +130,14 @@ func templateUpdatesErr(w http.ResponseWriter, err error) {
 		httpx.Err(w, http.StatusBadGateway, http.StatusBadGateway, he.Error())
 	case errors.Is(err, templateupdates.ErrDuplicate):
 		httpx.Err(w, http.StatusConflict, http.StatusConflict, err.Error())
-	default:
+	case errors.As(err, &re):
+		httpx.WriteError(w, httpx.NewError(http.StatusBadGateway, http.StatusBadGateway, re.Message).WithCause(err))
+	case errors.Is(err, templateupdates.ErrRefused):
 		httpx.WriteError(w, httpx.BadRequest(err.Error()))
+	case templateupdates.CatalogCode(err) != "":
+		httpx.WriteError(w, httpx.BadRequest(templateupdates.CatalogCode(err)))
+	default: // an answer of our own (httpx.HTTPError) as it is; the text of a database or cluster only goes to the log
+		httpx.WriteError(w, err)
 	}
 }
 
@@ -266,15 +274,15 @@ func (h *Handler) templateUpdatesPlacement(w http.ResponseWriter, r *http.Reques
 
 func (h *Handler) placementOptions(ctx context.Context, es *externalservice.ExternalService) ([]templateupdates.PlacementOption, error) {
 	if !es.IsProxmox() || h.pveFor == nil {
-		return nil, errors.New("not a Proxmox provider")
+		return nil, httpx.BadRequest("not a Proxmox provider")
 	}
 	ps, err := h.pveFor(es)
 	if err != nil {
-		return nil, errors.New("provider configuration is incomplete")
+		return nil, httpx.BadRequest("provider configuration is incomplete")
 	}
 	caps, err := ps.C.DetectStorage(ctx)
 	if err != nil {
-		return nil, errors.New("the cluster's storage could not be read")
+		return nil, httpx.BadRequest("the cluster's storage could not be read").WithCause(err)
 	}
 	return templateupdates.PlacementOptions(caps, es.PVEImportStorage()), nil
 }
@@ -361,7 +369,7 @@ func (h *Handler) githubIntegrationCheck(ctx context.Context, secret any, requir
 		if errors.As(err, &rl) {
 			return httpx.NewError(http.StatusTooManyRequests, http.StatusTooManyRequests, "GitHub token check: "+rl.Error())
 		}
-		return httpx.BadRequest("GitHub token check failed: " + strings.TrimPrefix(err.Error(), "github: "))
+		return httpx.BadRequest("GitHub token check failed: " + strings.TrimPrefix(templateupdates.PublicText(err), "github: "))
 	}
 	return nil
 }

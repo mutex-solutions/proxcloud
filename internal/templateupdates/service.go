@@ -212,12 +212,12 @@ func (s *Service) validateStatus(ctx context.Context, tok string, st Status) Sta
 	st.Configured = true
 	c, err := NewClient(tok, s.Options)
 	if err != nil {
-		st.Error = err.Error()
+		st.Error = PublicText(err)
 		return st
 	}
 	u, err := c.Validate(ctx)
 	if err != nil {
-		st.Error = err.Error()
+		st.Error = PublicText(err)
 		st.RateLimit = c.LastRateLimit()
 		return st
 	}
@@ -752,7 +752,7 @@ func (c *Client) verifyPublicVM(ctx context.Context, entry catalogEntry, img cat
 // commits the receipt and the durable job in one transaction.
 func (s *Service) EnqueueVM(ctx context.Context, req VMRequest, actor string) (*Receipt, error) {
 	if !s.VMEnabled {
-		return nil, errors.New("VM template updates are not enabled on this site (PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED)")
+		return nil, errVMDisabled
 	}
 	if req.Publish {
 		return nil, ErrPublishAtImport

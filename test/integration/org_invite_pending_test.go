@@ -127,8 +127,8 @@ func TestOrganizationPendingInvitationsAreListed(t *testing.T) {
 		f.want("member", http.MethodGet, list, "", http.StatusForbidden)
 	})
 
-	t.Run("a caller outside the organization gets 400", func(t *testing.T) {
-		f.want("owner2", http.MethodGet, list, "", http.StatusBadRequest)
+	t.Run("a caller outside the organization gets 404", func(t *testing.T) {
+		f.want("owner2", http.MethodGet, list, "", http.StatusNotFound)
 	})
 
 	t.Run("another organization's invitations are not in the list", func(t *testing.T) {

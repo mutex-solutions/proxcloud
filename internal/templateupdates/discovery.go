@@ -155,7 +155,7 @@ func DiscoverVM(ctx context.Context, reg Registry) ([]VMLine, error) {
 }
 
 func shortReason(err error) string {
-	s := err.Error()
+	s := PublicText(err)
 	if len(s) > 160 {
 		s = s[:160]
 	}
@@ -223,10 +223,10 @@ func NewestSandbox(name string, versions []PackageVersion) []SandboxCandidate {
 // set / non-image config) are refused.
 func CheckSandboxImageManifest(m *Manifest) error {
 	if m == nil || m.SchemaVersion != 2 {
-		return errors.New("not a schema 2 manifest")
+		return refusal("not a schema 2 manifest")
 	}
 	if m.ArtifactType != "" {
-		return errors.New("an OCI artifact is not a container image")
+		return refusal("an OCI artifact is not a container image")
 	}
 	switch m.MediaType {
 	case MediaOCIIndex, MediaDockerList:
@@ -235,17 +235,17 @@ func CheckSandboxImageManifest(m *Manifest) error {
 				return nil
 			}
 		}
-		return errors.New("the index has no linux/amd64 image")
+		return refusal("the index has no linux/amd64 image")
 	case MediaOCIManifest, MediaDockerManifest, "":
 		if m.Config == nil || (m.Config.MediaType != "application/vnd.oci.image.config.v1+json" && m.Config.MediaType != "application/vnd.docker.container.image.v1+json") {
-			return errors.New("not a container image config")
+			return refusal("not a container image config")
 		}
 		if len(m.Layers) == 0 {
-			return errors.New("image has no layers")
+			return refusal("image has no layers")
 		}
 		return nil
 	}
-	return errors.New("unsupported manifest media type")
+	return refusal("unsupported manifest media type")
 }
 
 // SandboxRow is one sandbox template's discovery row.

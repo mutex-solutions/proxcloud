@@ -173,7 +173,13 @@ func normalizeProjectQuota(body pgdoc.M) (pgdoc.M, *httpx.HTTPError) {
 			return nil, httpx.BadRequest(fmt.Sprintf("quota.%s is not a key of the project quota: function limits are set with PUT /project/{id}/function-quota (functions, vcpus, ramMb)", key))
 		}
 	}
-	for _, key := range slices.Concat(externalservice.PVEQuotaKeys, externalservice.SandboxQuotaKeys, externalservice.SecurityGroupQuotaKeys) {
+	known := slices.Concat(externalservice.PVEQuotaKeys, externalservice.SandboxQuotaKeys, externalservice.SecurityGroupQuotaKeys)
+	for key := range body { // a stored key that nothing knows would lift every Proxmox limit that is not set next to it
+		if key != "gpu" && !slices.Contains(known, key) {
+			return nil, httpx.BadRequest(fmt.Sprintf("quota.%s is not a quota key (gpu, %s)", key, strings.Join(known, ", ")))
+		}
+	}
+	for _, key := range known {
 		v, ok := body[key]
 		if !ok {
 			continue

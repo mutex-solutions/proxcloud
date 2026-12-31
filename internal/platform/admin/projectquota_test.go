@@ -14,7 +14,7 @@ func TestValidateProjectQuota(t *testing.T) {
 		ok   bool
 	}{
 		{"empty", pgdoc.M{}, true},
-		{"no gpu key", pgdoc.M{"cores": float64(10)}, true},
+		{"no gpu key", pgdoc.M{"servers": float64(10)}, true},
 		{"valid gpu", pgdoc.M{"gpu": map[string]any{"a100-80gb": float64(4), "*": float64(8)}}, true},
 		{"gpu not object", pgdoc.M{"gpu": "x"}, false},
 		{"negative", pgdoc.M{"gpu": map[string]any{"h100": float64(-1)}}, false},
@@ -29,6 +29,8 @@ func TestValidateProjectQuota(t *testing.T) {
 		{"resource negative", pgdoc.M{"vcpus": float64(-1)}, false},
 		{"resource non integer", pgdoc.M{"diskGb": 10.5}, false},
 		{"resource non numeric", pgdoc.M{"networks": "3"}, false},
+		{"misspelt key", pgdoc.M{"vcpu": float64(1)}, false},
+		{"unknown key next to a known one", pgdoc.M{"servers": float64(1), "volumes": float64(1)}, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

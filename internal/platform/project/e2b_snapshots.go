@@ -426,7 +426,7 @@ func (h *Handler) reserveSnapshot(ctx context.Context, c *e2bCaller, id, name st
 			if !internal && count >= maxTemplatesPerProject {
 				return sandbox.ErrQuotaExceeded
 			}
-			current = &sandboxTemplateDoc{ID: newTemplateID(), ProjectID: c.proj.ID, ServiceID: c.es.ID, Name: name, Tags: map[string]string{}, UploadToken: newToken(24), CreatedAt: &now, Kind: "snapshot", Internal: internal, SourceSandbox: id, ForkUntil: forkUntil}
+			current = &sandboxTemplateDoc{ID: newTemplateID(), ProjectID: c.proj.ID, ServiceID: c.es.ID, Name: name, Tags: map[string]string{}, CreatedAt: &now, Kind: "snapshot", Internal: internal, SourceSandbox: id, ForkUntil: forkUntil}
 			created = true
 		}
 		if err := h.workerAdmission(tc, c, "", active); err != nil {

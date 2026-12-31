@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"reflect"
@@ -648,9 +649,16 @@ func (h *Handler) s3CredentialsRotate(w http.ResponseWriter, r *http.Request) {
 		"s3Endpoint": s3Endpoint, "websiteEndpoint": websiteEndpoint, "region": region,
 	}
 	if rotErr != nil {
-		out["warning"] = rotErr.Error() // new key works; the old one is still live
+		out["warning"] = oldKeyKept(proj, rotErr)
 	}
 	httpx.OK(w, out)
+}
+
+// oldKeyKept is the warning of a rotation whose new key works while the old one is still live. The store's own answer
+// names its admin address, so it goes to the log only.
+func oldKeyKept(proj *Project, err error) string {
+	slog.Warn("s3 key rotation: remove the old key", "project", proj.ID, "err", err)
+	return "The new key works, but the old key could not be removed and still works. Rotate again or contact your operator."
 }
 
 // s3KeyRotate handles POST /project/{id}/s3-keys/{keyId}/rotate for an EXTRA key. Grants are attached to
@@ -702,7 +710,7 @@ func (h *Handler) s3KeyRotate(w http.ResponseWriter, r *http.Request) {
 	dto := s3KeyDTO{ID: key.ID, Name: key.Name, RGWUID: key.RGWUID,
 		AccessKey: key.AccessKey, SecretKey: key.SecretKey, CreatedAt: key.CreatedAt}
 	if rotErr != nil {
-		dto.Warning = rotErr.Error()
+		dto.Warning = oldKeyKept(proj, rotErr)
 	}
 	httpx.OK(w, dto)
 }

@@ -54,10 +54,10 @@ func (s *Service) EnqueueSandbox(ctx context.Context, req SandboxRequest, t Sand
 		return nil, ErrSandboxDisabled
 	}
 	if req.ConfirmDigest != req.Digest || !digestRE.MatchString(req.Digest) {
-		return nil, errors.New("confirm the exact digest to mirror")
+		return nil, refusal("confirm the exact digest to mirror")
 	}
 	if !sandboxNameRE.MatchString(req.Name) {
-		return nil, errors.New("invalid sandbox image name")
+		return nil, refusal("invalid sandbox image name")
 	}
 	reg, _, err := s.registry(ctx)
 	if err != nil {
@@ -76,7 +76,7 @@ func (s *Service) EnqueueSandbox(ctx context.Context, req SandboxRequest, t Sand
 		}
 	}
 	if cand == nil {
-		return nil, errors.New("that digest is not a published version of the image with a contract tag")
+		return nil, refusal("that digest is not a published version of the image with a contract tag")
 	}
 	m, _, err := reg.GetManifest(ctx, cand.Package, cand.Digest)
 	if err == nil {
@@ -84,14 +84,14 @@ func (s *Service) EnqueueSandbox(ctx context.Context, req SandboxRequest, t Sand
 	}
 	if err == nil && m.MediaType != MediaOCIManifest && m.MediaType != MediaDockerManifest {
 		// The mirror copies one linux/amd64 image manifest by its own digest; an index digest cannot be preserved.
-		err = errors.New("the published digest is a multi-platform index, not a linux/amd64 image manifest")
+		err = refusal("the published digest is a multi-platform index, not a linux/amd64 image manifest")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("the image failed verification: %w", err)
 	}
 	p := SandboxPayload{Version: 1, Action: SandboxMirror, ServiceID: t.ServiceID, Name: req.Name, Registry: t.Registry, Tag: cand.Tag, Digest: cand.Digest}
 	if err := p.Validate(); err != nil {
-		return nil, err
+		return nil, refusal(err.Error())
 	}
 	for _, cur := range t.Current {
 		if _, d, _ := strings.Cut(cur, "@"); d == p.Digest {
@@ -117,7 +117,7 @@ func (s *Service) EnqueueSandboxRollback(ctx context.Context, req SandboxRollbac
 		return nil, ErrSandboxDisabled
 	}
 	if !sandboxNameRE.MatchString(req.Name) {
-		return nil, errors.New("invalid sandbox image name")
+		return nil, refusal("invalid sandbox image name")
 	}
 	repo := t.Registry + "/library/sandbox-" + req.Name
 	pin, err := s.Sandbox.GetPin(ctx, repo)
@@ -129,14 +129,14 @@ func (s *Service) EnqueueSandboxRollback(ctx context.Context, req SandboxRollbac
 	}
 	prevRepo, tag, digest, ok := splitPinnedRef(pin.Previous)
 	if !ok || prevRepo != repo || !sandboximport.MirrorTagRE.MatchString(tag) {
-		return nil, errors.New("the previous pin is not a <registry>/library/sandbox-<name>:<YYYYMMDD>-<sha7>@<digest> ref; roll back through images.yaml and make upgrade")
+		return nil, refusal("the previous pin is not a <registry>/library/sandbox-<name>:<YYYYMMDD>-<sha7>@<digest> ref; roll back through images.yaml and make upgrade")
 	}
 	if req.ConfirmDigest != digest {
-		return nil, errors.New("confirm the exact digest to roll back to")
+		return nil, refusal("confirm the exact digest to roll back to")
 	}
 	p := SandboxPayload{Version: 1, Action: SandboxRollback, ServiceID: t.ServiceID, Name: req.Name, Registry: t.Registry, Tag: tag, Digest: digest}
 	if err := p.Validate(); err != nil {
-		return nil, err
+		return nil, refusal(err.Error())
 	}
 	for _, cur := range t.Current {
 		if cur == p.Ref() {
@@ -149,7 +149,7 @@ func (s *Service) EnqueueSandboxRollback(ctx context.Context, req SandboxRollbac
 			return err
 		}
 		if again == nil || again.Previous != pin.Previous {
-			return errors.New("the pin changed meanwhile; reload the page")
+			return refusal("the pin changed meanwhile; reload the page")
 		}
 		return nil
 	})

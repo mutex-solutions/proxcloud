@@ -214,7 +214,7 @@ A customer mints personal access tokens on the account page (`POST /api/v1/user/
 (`s3-credentials`, `s3-keys`, `baremetal/{server}/iso` with its finish URL, and the `seed-kubeconfig` and
 `platform-kubeconfig` of an installation). The payment confirm routes under `/api/v1/callbacks/` are `GET` but write, so they
 refuse it with `401` too. A token past `expiresAt` answers `401`. The list route shows scope and expiry and
-never the secret.
+never the secret. A person has at most 50 valid tokens (`409` above); an expired or revoked one does not count.
 
 The store keeps only a SHA-256 of the secret half; tokens from before that are converted at boot. A token cannot
 mint another: `POST /user/api-keys` needs a signed-in session, so a token cannot outlive its own expiry.
@@ -489,7 +489,11 @@ The cloud read routes of a project (`POST /project/{id}/resource`,
 membership alone; `MEMBER`, `ADMIN`, `OWNER` and a project `OWNER` all hold it. In
 `cost-info` the balance, credits, amounts owed and bill-derived costs need `billing_profile:read`
 and are left out without it, never sent as zero. In search, bills need
-`billing_profile:read_invoices`. The member list of a project needs
+`billing_profile:read_invoices`. Where another organization owns the paying profile, both are asked in that
+organization: without them `cost-info` still shows the project's own costs, and nothing of the profile's.
+The project's billing summary and the `unpaidBills` count do not ask there; they stay open as described below.
+The list of a project's providers (`GET /project/{id}/service`, one of them by id, and its locations) is open to
+everyone who can open the project: the console builds its menus from it. The member list of a project needs
 `project:cloud_resource:read` or `project:manage_members`.
 Redeeming a promotion code needs `billing_profile:update` on the profile's organization.
 
@@ -526,7 +530,7 @@ whatever their role. The project's resource statistics (`GET /project/{id}/resou
 only for `project:cloud_resource:read`, and their `unpaidBills` field is the number of `SENT`
 bills of the paying profile: such a member reads how many bills are unpaid, not the bills. And a
 project `OWNER` holds ADMIN-level permissions on that project, so `cost-info` and search there
-still show them the balance and the bills of the profile that pays for it.
+still show them the balance and the bills of the profile that pays for it, if the project's own organization owns that profile.
 
 Joining an organization takes the person's consent (`internal/platform/org/invite.go`).
 `POST /organizations/{id}/member` stores an invitation bound to the email address, with the

@@ -41,7 +41,7 @@ func TestContextUploadsShareTheProjectsRoom(t *testing.T) {
 		BuildStorage: sandbox.BuildStorage{Endpoint: store.URL, Bucket: "b", AccessKey: "a", SecretKey: "s"}}, "svc")
 	h.sandboxFor = func(*externalservice.ExternalService) (*sandbox.Service, error) { return ss, nil }
 	for _, project := range []string{"p", "foreign"} {
-		if err := h.sbTemplates.Upsert(ctx, "of-"+project, &sandboxTemplateDoc{ID: "of-" + project, Name: "app", ProjectID: project, ServiceID: "svc", UploadToken: "test"}); err != nil {
+		if err := h.sbTemplates.Upsert(ctx, "of-"+project, &sandboxTemplateDoc{ID: "of-" + project, Name: "app", ProjectID: project, ServiceID: "svc", UploadKey: "test"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -54,7 +54,7 @@ func TestContextUploadsShareTheProjectsRoom(t *testing.T) {
 
 	upload := func(project string, size int64, body io.Reader) (int, string) {
 		expires := time.Now().Add(time.Minute).Unix()
-		token := uploadSignature(&sandboxTemplateDoc{ID: "of-" + project, UploadToken: "test"}, "0123456789", expires)
+		token := uploadSignature(&sandboxTemplateDoc{ID: "of-" + project, UploadKey: "test"}, "0123456789", expires)
 		req, _ := http.NewRequest(http.MethodPut, fmt.Sprintf("%s/templates/of-%s/files/0123456789/upload?expires=%d&token=%s", api.URL, project, expires, token), body)
 		req.ContentLength = size
 		res, err := http.DefaultClient.Do(req)
