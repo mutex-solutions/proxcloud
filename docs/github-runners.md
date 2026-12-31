@@ -56,6 +56,8 @@ manager steps 6 to 9 per project.
 new jobs. Draft the record again with the new results, replace the record in the site file and its
 commitment in the approvals file, and restart the API. Pools stay as they are. A saved change of the provider's
 connection, an upgrade of Proxmox and a new image on a node also need a new record.
+After a change of the connection (its token, CA certificate or address) the portal still stops and deletes the runner
+VMs that exist, as long as the connection leads to the same Proxmox cluster. A VM that was not registered yet is removed, not finished.
 
 **Take runners off a site in this order:** drain and delete every pool; set the controller to `false`; empty
 `commitments` and remove the site file; restart the API; withdraw the image under **Template updates**; delete the
@@ -325,12 +327,20 @@ A public-group policy, GitHub App suspension or removal, project disable, or
 billing suspension drains the pool and shows the reason on its card. Temporary
 GitHub errors and rate limits refuse new work during the failed check but do
 not change pool state. Drain checks the original installation and group IDs;
-the group does not have to be private to remove its runners. After two confirmed
-installation losses, owned idle VMs may be removed without GitHub confirmation.
-Busy jobs are left to finish or reach their existing deadline. If registration
-cleanup was unavailable, check GitHub for leftovers. Restore access to the
-bound installation to let the listener finish the drain, and request resume
-only after the pool is paused and the group is private again.
+the group does not have to be private to remove its runners. After GitHub has
+confirmed twice that the App was uninstalled, owned idle VMs are removed without
+GitHub confirmation. Busy jobs are left to finish or reach their existing deadline.
+Each slot is free as soon as Proxmox proves that its VM is gone, and the pool pauses
+after the last one. Check GitHub for leftover registrations. A suspended App is
+not a removed one: lift the suspension to let the listener finish the drain, and
+request resume only after the pool is paused and the group is private again.
+
+A pool whose scale set was deleted at GitHub (an organization administrator can do that)
+drains too, with the reason `github_scale_set_removed`, and pauses in the same way. Standby
+ends with the drain. Resume makes a new scale set, and delete needs no set. The
+portal takes a set as deleted only when GitHub neither finds its ID nor lists it in
+the runner group. A set that was changed or moved to another group is not deleted: the
+pool then waits.
 
 The controller scans bounded pool pages, lets other organizations proceed when
 one installation rate limits, and cancels its passes on shutdown. Pending
@@ -514,6 +524,8 @@ jq -r .data.commitment draft.json
 Let someone other than the person who measured compare the record with the results before the commitment is added. Every
 draft has a new random nonce, so a second one has another commitment. The record holds no credentials, but it does describe your
 site: keep the answer as private as the site file. For a second provider, append its record to `Sites`.
+A record that is expired, not approved or incomplete closes only its own provider at the next start. The log names it by its
+position (`GitHub runner site record refused`), and the other providers keep working. Two valid records for one provider or cluster refuse the whole file.
 
 ### What each case asks
 

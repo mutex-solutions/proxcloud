@@ -21,6 +21,7 @@ const drainNotes: Record<string, string> = {
   github_public_group: "The GitHub runner group allows public repositories. Make it private before resuming.",
   github_installation_lost: "GitHub reports that the runner App installation is suspended or removed.",
   github_installation_disconnected: "The runner App installation is unavailable. Idle VMs can be removed without GitHub confirmation; check GitHub for leftover registrations.",
+  github_scale_set_removed: "The runner scale set of this pool was deleted at GitHub. Wait until the pool is paused, then resume it to create a new one.",
   project_disabled: "The project is disabled. Ask your operator to enable it before resuming.",
   billing_suspended: "Project billing is suspended. Restore billing before resuming.",
 }

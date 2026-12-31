@@ -222,7 +222,7 @@ func (s *Store) ConfirmSetRemoved(ctx context.Context, project, id string, set i
 }
 
 // AbandonSet pauses a drained pool without its scale set. It is called only after GitHub proves that the pool's App
-// installation is gone: nobody can remove the set, or read its queue, through that installation again.
+// installation or the set itself is gone: nobody can remove the set, or read its queue, again.
 func (s *Store) AbandonSet(ctx context.Context, expected Pool) error {
 	_, err := s.Change(ctx, expected.ProjectID, expected.ID, func(current *Pool, live int) error {
 		if live != 0 || (current.State != Paused && current.State != Draining) || current.Binding.InstallationID != expected.Binding.InstallationID ||

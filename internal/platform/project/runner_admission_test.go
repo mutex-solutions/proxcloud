@@ -74,6 +74,46 @@ func TestRunnerEvidenceRequiresEveryCaseAndExactPin(t *testing.T) {
 	}
 }
 
+// A record that ended, or is not approved yet, closes its own provider only. Its renewal in the same file counts.
+func TestRunnerEvidenceRefusesOneProviderAlone(t *testing.T) {
+	now := time.Now().UTC()
+	doc, manifest := runnerEvidenceFixture(now)
+	ended := doc.Sites[0]
+	ended.Service, ended.Cluster, ended.Nodes = "pve-old", strings.Repeat("7", 64), slices.Clone(ended.Nodes)
+	ended.Nodes[0].Gates = slices.Clone(ended.Nodes[0].Gates)
+	ended.Nodes[0].Gates[0].ValidUntil = now
+	fresh := doc.Sites[0]
+	fresh.Service, fresh.Cluster = "pve-new", strings.Repeat("8", 64)
+	doc.Sites = []runnerSiteProof{ended, fresh, doc.Sites[0]}
+	approved := map[string]bool{runnerSiteCommitment(ended): true, runnerSiteCommitment(doc.Sites[2]): true}
+	read := func() []string {
+		t.Helper()
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := readRunnerEvidence(raw, approved, func(d string) bool { return d == manifest }, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, s := range got.Sites {
+			names = append(names, s.Service)
+		}
+		return names
+	}
+	if got := read(); !slices.Equal(got, []string{"pve-test"}) {
+		t.Fatalf("admitted %v", got)
+	}
+	renewed := fresh
+	renewed.Service, renewed.Cluster = ended.Service, ended.Cluster
+	approved[runnerSiteCommitment(renewed)] = true
+	doc.Sites = append(doc.Sites, renewed)
+	if got := read(); !slices.Equal(got, []string{"pve-test", "pve-old"}) {
+		t.Fatalf("admitted after the renewal %v", got)
+	}
+}
+
 func TestRunnerAdmissionShipsWithoutApprovalsAndMakesNoReads(t *testing.T) {
 	approvals, err := LoadRunnerApprovals("")
 	if err != nil || approvals.ImageApproved("") || approvals.ImageApproved("sha256:"+strings.Repeat("4", 64)) {

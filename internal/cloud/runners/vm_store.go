@@ -66,7 +66,7 @@ func (s *Store) writeVM(ctx context.Context, p Pool, owner, old, next VM) error 
 			return ErrConflict
 		}
 		if next.RetireReason == UnconfirmedRemoval && old.RetireReason != UnconfirmedRemoval &&
-			(fresh.State != Draining || fresh.InstallationLosses != 2 || old.State != Idle || old.Job != nil || next.State != Removing) {
+			(!fresh.unreachable() || old.State != Idle || old.Job != nil || next.State != Removing) {
 			return ErrConflict
 		}
 		if next.Runtime != "" && next.State == Starting && (fresh.State != Active || fresh.Config != p.Config || fresh.ScaleSetID != p.ScaleSetID || fresh.Binding.InstallationID != p.Binding.InstallationID || fresh.Binding.GroupID != p.Binding.GroupID || fresh.Binding.GrantRevision != p.Binding.GrantRevision) {

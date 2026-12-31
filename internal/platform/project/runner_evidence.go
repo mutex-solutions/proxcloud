@@ -9,6 +9,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/netip"
 	"os"
@@ -82,7 +83,8 @@ var (
 	runnerProofVersion = regexp.MustCompile(`^[0-9]{12}$`)
 )
 
-// readRunnerEvidence admits the record's sites. approved holds the commitments; true = this site may be on trial.
+// readRunnerEvidence admits the record's sites. approved holds the commitments; true = this site may be on trial. A
+// record that is refused closes only its own provider: the log names it, and without another site the error does.
 func readRunnerEvidence(raw []byte, approved map[string]bool, pin func(string) bool, now time.Time) (runnerEvidenceDoc, error) {
 	var doc runnerEvidenceDoc
 	if pin == nil || len(raw) > maxRunnerFile {
@@ -95,21 +97,34 @@ func readRunnerEvidence(raw []byte, approved map[string]bool, pin func(string) b
 	}
 	services := map[string]bool{}
 	clusters := map[string]bool{} // avoids two allocations/caps on the same physical cluster
+	admitted := []runnerSiteProof{}
+	var refused []error
 	for i, site := range doc.Sites {
 		commitment := runnerSiteCommitment(site)
 		mayTry, ok := approved[commitment]
 		switch {
 		case !ok:
-			return runnerEvidenceDoc{}, runners.Refused(fmt.Sprintf("site record %d is not approved, its commitment is %s", i+1, commitment), nil)
+			refused = append(refused, runners.Refused(fmt.Sprintf("site record %d is not approved, its commitment is %s", i+1, commitment), nil))
+			continue
 		case (!site.trialUntil().IsZero() || site.networkTrial()) && !mayTry:
-			return runnerEvidenceDoc{}, runners.Refused(fmt.Sprintf("site record %d has trial results, which only the operator's approvals file admits", i+1), nil)
+			refused = append(refused, runners.Refused(fmt.Sprintf("site record %d has trial results, which only the operator's approvals file admits", i+1), nil))
+			continue
+		case !site.valid(pin, now):
+			refused = append(refused, runners.Refused(fmt.Sprintf("site record %d is incomplete, expired or names another image", i+1), nil))
+			continue
 		case services[site.Service] || clusters[site.Cluster]:
 			return runnerEvidenceDoc{}, runners.Refused(fmt.Sprintf("site record %d repeats a provider or cluster", i+1), nil)
-		case !site.valid(pin, now):
-			return runnerEvidenceDoc{}, runners.Refused(fmt.Sprintf("site record %d is incomplete, expired or names another image", i+1), nil)
 		}
 		services[site.Service], clusters[site.Cluster] = true, true
+		admitted = append(admitted, site)
 	}
+	if len(admitted) == 0 && len(refused) > 0 {
+		return runnerEvidenceDoc{}, refused[0]
+	}
+	for _, err := range refused {
+		slog.Warn("GitHub runner site record refused; the other providers of the file are not affected", "err", runners.Reason(err))
+	}
+	doc.Sites = admitted
 	return doc, nil
 }
 

@@ -183,7 +183,7 @@ func (h *Handler) runnerRemovalSDK(ctx context.Context, p runners.Pool) (*scales
 
 // leaveRunnerSet finishes the drain or removal of a pool whose App installation no longer exists. Nobody can remove its
 // scale set through that installation, so the operator's audit log keeps the ID. Any answer but
-// GitHub's own "not found" returns cause and changes nothing, and so does a live slot.
+// GitHub's own "not found" returns cause and changes nothing. While a slot is live it counts the loss and returns cause.
 func (h *Handler) leaveRunnerSet(ctx context.Context, s *runners.Store, p runners.Pool, cause error) error {
 	var status *githubapp.StatusError
 	if h.runnerLinks == nil || errors.As(cause, &status) && (status.RetryAfter > 0 || status.Status == http.StatusTooManyRequests) {
@@ -216,8 +216,13 @@ func (h *Handler) leaveRunnerSet(ctx context.Context, s *runners.Store, p runner
 		ev.ResourceMetadata["scaleSetId"], ev.ResourceMetadata["organization"] = p.ScaleSetID, p.Organization
 		return h.audit.Log(tc, ev)
 	})
-	if errors.Is(err, runners.ErrConflict) {
-		return cause // a slot is still held
+	if errors.Is(err, runners.ErrConflict) { // a slot is still held
+		if p.State == runners.Draining && p.InstallationLosses < 2 {
+			if err := h.recordRunnerDrain(ctx, s, p, runners.DrainInstallationLost); err != nil {
+				return err
+			}
+		}
+		return cause
 	}
 	if err == nil {
 		slog.WarnContext(ctx, "GitHub App installation is gone; its runner scale set stays at GitHub", "pool", p.ID, "organization", p.Organization, "scale_set_id", p.ScaleSetID)

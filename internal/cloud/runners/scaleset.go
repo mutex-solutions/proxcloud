@@ -14,6 +14,9 @@ import (
 // ErrNoMessage is an empty long poll, not statistics reporting zero demand.
 var ErrNoMessage = errors.New("no runner scale-set message")
 
+// ErrSetGone means that GitHub proved the pool's own scale set deleted.
+var ErrSetGone = errors.New("runner scale set was deleted at GitHub")
+
 // ScaleSet owns operations for one verified project binding only. The caller
 // must serialize mutations under the pool's listener lease and recheck grants.
 type ScaleSet struct {
@@ -52,12 +55,30 @@ func (s ScaleSet) Read(ctx context.Context) (*scaleset.RunnerScaleSet, error) {
 	}
 	set, err := s.sdk.GetRunnerScaleSetByID(ctx, int(s.pool.ScaleSetID))
 	if err != nil {
-		return nil, githubapp.RunnerSDKError(err)
+		return nil, s.gone(ctx, githubapp.RunnerSDKError(err))
 	}
 	if !s.matches(set, s.pool.ScaleSetID) {
 		return nil, ErrConflict
 	}
 	return set, nil
+}
+
+// gone turns a "not found" of the pool's set into ErrSetGone when the list of its group, read with the same authority,
+// lacks the set as well. Alone, a 404 can also mean that the set is hidden from the caller.
+func (s ScaleSet) gone(ctx context.Context, cause error) error {
+	if !errors.Is(cause, scaleset.NotFoundError) {
+		return cause
+	}
+	sets, err := s.sdk.ListRunnerScaleSets(ctx, int(s.pool.Binding.GroupID))
+	if err != nil {
+		return githubapp.RunnerSDKError(err)
+	}
+	for _, set := range sets {
+		if set.ID <= 0 || int64(set.ID) == s.pool.ScaleSetID {
+			return cause
+		}
+	}
+	return ErrSetGone
 }
 
 // scaleSetNameConflict carries only the ID returned by the scoped list.
@@ -120,7 +141,7 @@ func (s ScaleSet) Create(ctx context.Context, fence func(context.Context) error)
 
 // Remove deletes only the exact ledger-owned set and requires an empty
 // provider-side registration/assignment view as well as a quiescent ledger.
-// Treat a bare 404 as uncertainty about scope/visibility, not proof of deletion.
+// Treat a bare 404 as uncertainty about scope/visibility, not proof of deletion: see ErrSetGone.
 func (s ScaleSet) Remove(ctx context.Context, fence func(context.Context) error) error {
 	if fence == nil || s.pool.State != Paused || s.pool.Stored != s.pool.Acknowledged {
 		return ErrBlocked

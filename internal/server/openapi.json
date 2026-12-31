@@ -3438,6 +3438,7 @@
        "github_public_group",
        "github_installation_lost",
        "github_installation_disconnected",
+       "github_scale_set_removed",
        "project_disabled",
        "billing_suspended"
       ],

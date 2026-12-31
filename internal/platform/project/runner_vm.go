@@ -37,9 +37,9 @@ func (h *Handler) reconcileRunnerVM(ctx context.Context, projectID, poolID, vmID
 			return runners.Refused("provider could not be read", err)
 		}
 		revision := externalservice.RawPVEObservationGeneration(&raw)
-		if v.ProviderRevision != "" && v.ProviderRevision != revision {
-			return runners.Refused("provider changed since the VM was reserved", nil)
-		}
+		// A saved change of the connection ends what makes a VM. Stop and delete go on: each proves the cluster's root
+		// certificate, the build name and the UUID through the connection that is stored now.
+		changed := v.ProviderRevision != "" && v.ProviderRevision != revision
 		es, err := h.esSvc.Get(work, p.ServiceID)
 		if err != nil {
 			return err
@@ -52,7 +52,18 @@ func (h *Handler) reconcileRunnerVM(ctx context.Context, projectID, poolID, vmID
 			return runners.Refused("provider has no usable Proxmox connection", nil)
 		}
 		provider := runnerPVEffects{ps.C}
+		if changed && v.State == runners.Starting && v.RunnerID == 0 { // it can never boot or register
+			next := v
+			next.State = runners.Removing
+			if err := write(v, next); err != nil {
+				return err
+			}
+			v = next
+		}
 		admit := func(ctx context.Context) error {
+			if changed {
+				return runners.Refused("provider changed since the VM was reserved", nil)
+			}
 			if h.runnerGate == nil || h.pveReservations == nil || h.sdnLock == nil {
 				return runners.Refused("runner controller is not running", nil)
 			}

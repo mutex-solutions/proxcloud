@@ -70,7 +70,7 @@ func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh R
 		j := *x.Job
 		x.Job = &j
 	}
-	if p.State == Draining && p.InstallationLosses == 2 && v.Job == nil && v.State == Idle && v.RunnerID > 0 {
+	if p.unreachable() && v.Job == nil && v.State == Idle && v.RunnerID > 0 {
 		x.State, x.RetireReason = Removing, UnconfirmedRemoval
 		if e := commit(x); e != nil {
 			return e
@@ -337,6 +337,11 @@ func retireRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh Runn
 			return ErrVMPending // a later read proves removal; a 404 alone is not proof
 		}
 	}
+	if !clean && p.unreachable() {
+		// Nobody will confirm this registration. A one-job guest that is off or gone has no job left to wait for.
+		ob, e := pv.ObserveHost(ctx, p, v)
+		clean = e == nil && (ob.Absent || ob.UUID == v.UUID && ob.Stopped)
+	}
 	if !mint {
 		cutoff := v.Deadline
 		if v.Job != nil && !v.Job.Deadline.IsZero() && v.Job.Deadline.Before(cutoff) {
@@ -349,7 +354,7 @@ func retireRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh Runn
 			return e
 		}
 	}
-	if !clean {
+	if !clean && !p.unreachable() {
 		return ErrVMPending
 	}
 	if e := write(v, v); e != nil {

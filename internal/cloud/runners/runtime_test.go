@@ -428,6 +428,41 @@ func TestRunnerRuntimeDisconnectedLeavesBusyAndLosesLatePickup(t *testing.T) {
 	}
 }
 
+// Without the installation or the set nobody confirms a registration: the proof of the host alone frees the slot.
+func TestRunnerRuntimeReleasesUnreachableRunner(t *testing.T) {
+	for _, tc := range []struct {
+		name, state, runtime string
+		stopped, overdue     bool
+		losses               int
+		want                 string
+	}{
+		{"one loss, overdue", Busy, Registered, true, true, 1, Removing},
+		{"job ended", Removing, Registered, true, false, 2, Gone},
+		{"job may still run", Removing, Registered, false, false, 2, Removing},
+		{"busy and overdue", Busy, Registered, false, true, 2, Gone},
+		{"handed over and overdue", Starting, HandoffIntent, false, true, 2, Gone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := runtimeFixture(t)
+			f.v.State, f.v.Runtime, f.v.RunnerID, f.v.Attachment, f.hostStopped = tc.state, tc.runtime, 42, f.a, tc.stopped
+			for range tc.losses {
+				f.p.ObserveDrainPolicy(1, DrainSetRemoved)
+			}
+			if tc.overdue {
+				f.clock = f.v.Deadline
+			}
+			f.unproved = true
+			if _ = f.pass(t.Context()); f.v.State == Gone || f.releases != 0 {
+				t.Fatal("released a slot whose VM is not proven gone")
+			}
+			f.unproved = false
+			if _ = f.pass(t.Context()); f.v.State != tc.want || (f.releases == 1) != (tc.want == Gone) {
+				t.Fatalf("%s after %d releases, want %s", f.v.State, f.releases, tc.want)
+			}
+		})
+	}
+}
+
 func TestRunnerRuntimeSamplesDiskOfItsJob(t *testing.T) {
 	disk := func(uptime, read, write int64) *pve.VMStatus {
 		return &pve.VMStatus{Uptime: uptime, DiskRead: &read, DiskWrite: &write}

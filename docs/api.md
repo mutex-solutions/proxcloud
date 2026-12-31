@@ -416,7 +416,8 @@ An unresolved deletion still occupies a slot. Encrypting never creates a missing
 `POST /api/v1/project/{id}/runner-pools/{pool}/drain` stops new VM reservations.
 If the pool owns a GitHub scale set, it stays `DRAINING` until the last VM is gone
 and the listener has read through queued job events. Read the pool to wait for
-`PAUSED`. Pool reads include `drainReason` after an automatic drain and
+`PAUSED`. Pool reads include `drainReason` after an automatic drain (`github_scale_set_removed`: somebody
+deleted the scale set at GitHub, and a resume makes a new one) and
 `bootFailures` when one or more consecutive boots timed out. They also include `vms`, the live
 VMs by state, and `capacityReason` (`max`, `node`, `storage` or `site`) when an active pool gets no more VMs.
 Job reads include `repository`, `result`, `waitSeconds` and `io` when they are known. No field

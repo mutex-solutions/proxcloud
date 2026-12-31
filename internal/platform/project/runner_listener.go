@@ -68,29 +68,25 @@ func (h *Handler) ReconcileRunnerListener(ctx context.Context, project, pool str
 			if sdk, a.Binding, err = h.runnerRemovalSDK(work, p); err != nil {
 				return h.leaveRunnerSet(work, s, p, err)
 			}
-		} else {
-			sdk, a, err = h.runnerScaleSetSDK(work, p)
-		}
-		if err != nil {
-			if reason := runnerDrainVerdict(p, a.Binding, err); reason != "" && (p.State == runners.Active || p.State == runners.Draining) {
-				if p.InstallationLosses == 2 && reason == runners.DrainInstallationLost {
-					return err // continue checking, with the controller's normal backoff
-				}
+		} else if sdk, a, err = h.runnerScaleSetSDK(work, p); err != nil {
+			if reason := runnerDrainVerdict(p, a.Binding, err); reason != "" {
 				return h.recordRunnerDrain(work, s, p, reason)
 			}
+			return err
+		}
+		set, err := runners.NewScaleSet(sdk, p, a.Binding)
+		if err != nil {
+			return err
+		}
+		if _, err := set.Read(work); errors.Is(err, runners.ErrSetGone) {
+			return h.leaveRemovedSet(work, s, p, err)
+		} else if err != nil {
 			return err
 		}
 		if p.State == runners.Draining && p.InstallationLosses != 0 {
 			if err := h.recordRunnerDrain(work, s, p, ""); err != nil {
 				return err
 			}
-		}
-		set, err := runners.NewScaleSet(sdk, p, a.Binding)
-		if err != nil {
-			return err
-		}
-		if _, err := set.Read(work); err != nil {
-			return err
 		}
 		fence := func(ctx context.Context) error { return h.fenceRunnerSet(ctx, p, a.Binding, s, false, nil) }
 		if err := fence(work); err != nil {
@@ -137,6 +133,20 @@ func (h *Handler) ReconcileRunnerListener(ctx context.Context, project, pool str
 		}
 		return h.dispatchRunnerSlot(work, s, p, a, set)
 	})
+}
+
+// leaveRemovedSet drains a pool whose scale set was deleted at GitHub: no job comes to it again, and its queue is gone
+// as well. The drain ends once no slot is left; a later resume makes a new set.
+func (h *Handler) leaveRemovedSet(ctx context.Context, s *runners.Store, p runners.Pool, cause error) error {
+	if p.State != runners.Active {
+		if err := s.AbandonSet(ctx, p); !errors.Is(err, runners.ErrConflict) {
+			return err
+		}
+		if p.State != runners.Draining || p.InstallationLosses == 2 {
+			return cause // a slot is still held
+		}
+	}
+	return h.recordRunnerDrain(ctx, s, p, runners.DrainSetRemoved)
 }
 
 // Only the stored grant can give a definitive verdict about this pool.
@@ -404,7 +414,7 @@ func (h *Handler) ReconcileRunnerScaleSet(ctx context.Context, project, pool str
 		}
 		fence := func(ctx context.Context) error { return h.fenceRunnerSet(ctx, p, a.Binding, s, true, nil) }
 		if remove {
-			if err := set.Remove(work, fence); err != nil {
+			if err := set.Remove(work, fence); err != nil && !errors.Is(err, runners.ErrSetGone) {
 				return err
 			}
 			return s.ConfirmSetRemoved(work, project, pool, p.ScaleSetID)
@@ -421,6 +431,12 @@ func (h *Handler) ReconcileRunnerScaleSet(ctx context.Context, project, pool str
 		}
 		if p.ScaleSetID != 0 {
 			_, err := set.Read(work)
+			if errors.Is(err, runners.ErrSetGone) {
+				if err := s.AbandonSet(work, p); err != nil {
+					return err
+				}
+				return runners.ErrVMPending // the next pass makes a new set with a fresh admission
+			}
 			return err
 		}
 		id, err := set.Create(work, func(ctx context.Context) error {

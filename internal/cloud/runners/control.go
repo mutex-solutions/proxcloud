@@ -13,6 +13,7 @@ const (
 	DrainPublicGroup              DrainReason = "github_public_group"
 	DrainInstallationLost         DrainReason = "github_installation_lost"
 	DrainInstallationDisconnected DrainReason = "github_installation_disconnected"
+	DrainSetRemoved               DrainReason = "github_scale_set_removed"
 	DrainProjectDisabled          DrainReason = "project_disabled"
 	DrainBillingSuspended         DrainReason = "billing_suspended"
 )
@@ -27,9 +28,9 @@ func (p *Pool) ObserveDrainPolicy(live int, reason DrainReason) {
 		p.InstallationLosses = 0
 		return
 	}
-	if reason == DrainInstallationLost {
+	if reason == DrainInstallationLost || reason == DrainSetRemoved {
 		p.InstallationLosses = min(p.InstallationLosses+1, 2)
-		if p.InstallationLosses == 2 {
+		if p.InstallationLosses == 2 && reason == DrainInstallationLost {
 			reason = DrainInstallationDisconnected
 		}
 	} else {
@@ -38,6 +39,10 @@ func (p *Pool) ObserveDrainPolicy(live int, reason DrainReason) {
 	p.Drain(live)
 	p.DrainReason = reason
 }
+
+// unreachable reports that GitHub has confirmed twice that the pool's registrations cannot be reached again: its App
+// installation or its scale set is gone. Its VMs are then removed on the proof of the host alone.
+func (p Pool) unreachable() bool { return p.State == Draining && p.InstallationLosses == 2 }
 
 type PoolControl string
 

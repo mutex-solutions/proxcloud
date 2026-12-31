@@ -214,7 +214,7 @@ type Pool struct {
 	SurplusSince       time.Time   `json:"surplusSince,omitzero"`
 	UnplacedSince      time.Time   `json:"unplacedSince,omitzero"` // no VM, and no room for one, since then
 	DrainReason        DrainReason `json:"drainReason,omitempty"`
-	InstallationLosses int         `json:"installationLosses,omitempty"`
+	InstallationLosses int         `json:"installationLosses,omitempty"` // confirmations in a row that the installation or the scale set is gone
 }
 
 func NewPool(id, project string, c Config, size Size, b Binding, limit int, now time.Time) (Pool, error) {

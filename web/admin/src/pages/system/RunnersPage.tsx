@@ -39,6 +39,7 @@ const DRAINED: Record<string, string> = {
   github_public_group: "The runner group allows public repositories.",
   github_installation_lost: "The App installation is suspended or removed.",
   github_installation_disconnected: "The App installation is unavailable.",
+  github_scale_set_removed: "The scale set was deleted at GitHub.",
   project_disabled: "The project is disabled.",
   billing_suspended: "The project's billing is suspended.",
 }

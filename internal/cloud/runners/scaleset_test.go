@@ -242,13 +242,14 @@ type fakeScaleSetAPI struct {
 	list      []scaleset.RunnerScaleSet
 	removeErr error
 	listErr   error
+	readErr   error
 	removed   int64
 	deleted   int
 	created   *scaleset.RunnerScaleSet
 }
 
 func (f *fakeScaleSetAPI) GetRunnerScaleSetByID(context.Context, int) (*scaleset.RunnerScaleSet, error) {
-	return f.set, nil
+	return f.set, f.readErr
 }
 func (f *fakeScaleSetAPI) ListRunnerScaleSets(context.Context, int) ([]scaleset.RunnerScaleSet, error) {
 	return f.list, f.listErr
@@ -295,6 +296,30 @@ func TestRunnerScaleSetDoesNotAdoptOrDeleteForeign(t *testing.T) {
 	remote.Statistics.TotalRegisteredRunners = 0
 	if err := s.Remove(t.Context(), allowRunner); err != nil || f.deleted != 42 {
 		t.Fatalf("quiescent owned set was not removed: %v", err)
+	}
+}
+
+// Only a "not found" together with a list that lacks the set proves that it was deleted.
+func TestRunnerScaleSetGone(t *testing.T) {
+	p := fixture(t)
+	limited := &scaleset.RateLimitError{StatusCode: 404}
+	for _, tc := range []struct {
+		name          string
+		read, listErr error
+		list          []scaleset.RunnerScaleSet
+		gone          bool
+	}{
+		{name: "deleted", read: scaleset.NotFoundError, list: []scaleset.RunnerScaleSet{{ID: 7, Name: "other"}}, gone: true},
+		{name: "still listed", read: scaleset.NotFoundError, list: []scaleset.RunnerScaleSet{{ID: int(p.ScaleSetID), Name: "renamed"}}},
+		{name: "list refused", read: scaleset.NotFoundError, listErr: scaleset.NotFoundError},
+		{name: "list unreadable", read: scaleset.NotFoundError, list: []scaleset.RunnerScaleSet{{}}},
+		{name: "rate limit", read: limited},
+		{name: "outage", read: errors.New("unavailable")},
+	} {
+		s := ScaleSet{sdk: &fakeScaleSetAPI{readErr: tc.read, list: tc.list, listErr: tc.listErr}, pool: p}
+		if _, err := s.Read(t.Context()); err == nil || errors.Is(err, ErrSetGone) != tc.gone {
+			t.Errorf("%s: %v", tc.name, err)
+		}
 	}
 }
 
