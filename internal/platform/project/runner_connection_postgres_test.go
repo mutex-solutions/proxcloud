@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -21,10 +22,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -131,7 +134,16 @@ func (s *runnerSite) fakeGitHub() {
 	})
 	say("GET api.github.com/orgs/acme/actions/runners", ok(`{"total_count":0,"runners":[]}`))
 	say("GET api.github.com/app", ok(`{"id":7,"slug":"pool-app","client_id":"client","permissions":{"organization_self_hosted_runners":"write"}}`))
-	say("GET api.github.com/app/installations/14", func() (int, string) { return s.installed, `{}` })
+	say("GET api.github.com/app/installations/14", func() (int, string) {
+		return s.installed, `{"id":14,"app_id":7,"account":{"id":9,"type":"Organization","login":"acme"}}`
+	})
+	say("POST api.github.com/app/installations/14/access_tokens", func() (int, string) {
+		return 201, `{"token":"fixture","expires_at":"2099-01-01T00:00:00Z","permissions":{"organization_self_hosted_runners":"read"}}`
+	})
+	group := `{"id":99,"name":"Default","inherited":false,"allows_public_repositories":false}`
+	say("GET api.github.com/orgs/acme/actions/runner-groups", ok(`{"total_count":1,"runner_groups":[`+group+`]}`))
+	say("GET api.github.com/orgs/acme/actions/runner-groups/99", ok(group))
+	say("GET api.github.com/orgs/acme/actions/runners/73", ok(`{"id":73,"name":"pc-runner-slot","status":"online","busy":false}`))
 	real := http.DefaultTransport
 	http.DefaultTransport = roundTrip(func(r *http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
@@ -374,5 +386,196 @@ func TestRunnerAdmissionNamesTheCheckAndKeepsTheVerdict(t *testing.T) {
 	s.must(s.db.C("project").Upsert(t.Context(), "p", Project{Name: "p", Status: StatusDisabled}))
 	if a, err := resolve("project is disabled"); runnerDrainVerdict(p, a.Binding, err) != runners.DrainBillingSuspended {
 		t.Fatal("a suspended project gives no drain verdict:", err)
+	}
+}
+
+// slot is a registered runner VM of the pool, with its address held.
+func (s *runnerSite) slot(p runners.Pool, state string, deadline time.Time) runners.VM {
+	s.Helper()
+	var es externalservice.ExternalService
+	if ok, err := s.db.C("externalService").Get(s.Context(), p.ServiceID, &es); err != nil || !ok {
+		s.Fatal("no provider", err)
+	}
+	cluster := strings.Repeat("a", 64)
+	v := runners.VM{ID: "slot", PoolID: p.ID, State: state, Runtime: runners.Registered, Prepared: true, VMID: 150, UUID: "owned", Cluster: cluster, RunnerID: 73, ScaleSetID: p.ScaleSetID,
+		BuildName: "pc-build-1800000000-0123456789ab", RunnerName: "pc-runner-slot", ProviderRevision: externalservice.RawPVEObservationGeneration(&es), ReservedAt: time.Now().UTC(), Deadline: deadline.UTC(),
+		Placement:  runners.Placement{ServiceID: p.ServiceID, Node: "pve1", Storage: "runner", TemplateID: 9010},
+		Attachment: pve.RunnerAttachment{Slot: "slot", Cluster: cluster, UUID: "owned", Lease: "lease", CIDR: "10.55.0.0/24", IP: "10.55.0.3", Gateway: "10.55.0.1", Resolver: "1.1.1.1", Deny: "192.0.2.0/24", MAC: "02:00:00:00:00:01"}}
+	s.must(s.db.C("runner_vm").Upsert(s.Context(), v.ID, v))
+	row := runnerLeaseOwner(p, v)
+	row.Attachment = v.Attachment
+	s.must(s.db.C("runner_address").Ensure(s.Context()))
+	s.must(s.db.C("runner_address").Upsert(s.Context(), v.ID, row))
+	return s.vm()
+}
+
+func (s *runnerSite) vm() (v runners.VM) {
+	s.Helper()
+	if ok, err := s.db.C("runner_vm").Get(s.Context(), "slot", &v); err != nil || !ok {
+		s.Fatal("no runner VM", err)
+	}
+	return v
+}
+
+func (s *runnerSite) active(id string, installation int64, revision string) runners.Pool {
+	s.Helper()
+	s.used(id, installation, revision)
+	p, err := runners.NewStore(s.db).Change(s.Context(), "p", id, func(p *runners.Pool, _ int) error {
+		p.State = runners.Active
+		return nil
+	})
+	s.must(err)
+	return p
+}
+
+// The registration of a VM on its way out is reached with the grant alone, whatever became of the project and the site.
+func TestRunnerRemovalNeedsNoAdmission(t *testing.T) {
+	s := newRunnerSite(t)
+	s.register("g1")
+	revision := s.connect()
+	for _, status := range []string{StatusEnabled, StatusDisabled, StatusDeleteInProgress} {
+		_, err := s.db.C("project").SetFields(t.Context(), pgdoc.M{"_id": "p"}, pgdoc.M{"status": status}, nil)
+		s.must(err)
+		for _, state := range []string{runners.Active, runners.Draining} {
+			p := s.active(status+state, 14, revision)
+			if state == runners.Draining {
+				p, err = runners.NewStore(s.db).Change(t.Context(), "p", p.ID, func(p *runners.Pool, _ int) error { p.State = state; return nil })
+				s.must(err)
+			}
+			v := s.slot(p, runners.Removing, time.Now().Add(time.Hour))
+			scope, err := s.h.runnerRegistrarScope(t.Context(), p, v)
+			if err != nil || scope.Admission.VMQualified || scope.Admission.ScaleSetID != 42 {
+				t.Fatalf("%s project, %s pool: %+v %v", status, state, scope.Admission, err)
+			}
+			if got, err := scope.Status(t.Context(), 73, v.RunnerName); err != nil || !got.Online || got.Busy {
+				t.Fatalf("%s project, %s pool: status %+v %v", status, state, got, err)
+			}
+			mint := v
+			mint.State, mint.Runtime, mint.RunnerID = runners.Starting, runners.MintIntent, 0
+			if _, err := s.h.SDKRunnerRegistrar().Mint(t.Context(), p, mint); !errors.Is(err, runners.ErrBlocked) {
+				t.Fatalf("%s project, %s pool: mint %v", status, state, err)
+			}
+			changed := v
+			changed.UUID = "reused"
+			s.must(s.db.C("runner_vm").Upsert(t.Context(), v.ID, changed))
+			if scope.Verify(t.Context()) == nil {
+				t.Fatal("the scope outlived its VM record")
+			}
+			_, err = s.db.C("runner_pool").DeleteByID(t.Context(), p.ID)
+			s.must(err)
+		}
+	}
+	foreign := s.active("foreign", 15, revision)
+	if _, err := s.h.runnerRegistrarScope(t.Context(), foreign, s.slot(foreign, runners.Removing, time.Now())); !errors.Is(err, runners.ErrBlocked) {
+		t.Fatal("removed through another installation:", err)
+	}
+}
+
+type absentRunner struct{ runners.RunnerRegistrar }
+
+func (absentRunner) Observed(context.Context, runners.Pool, runners.VM) (runners.Registration, error) {
+	return runners.Registration{Absent: true}, nil
+}
+
+// A start without an admitted site, and here even without GitHub links, still ends the VMs past their deadline.
+func TestRunnerCleanupWithoutSite(t *testing.T) {
+	s := newRunnerSite(t)
+	s.register("g1")
+	revision := s.connect()
+	uuid, gone, stops := "owned", false, 0
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + strings.TrimPrefix(r.URL.Path, "/api2/json") {
+		case "GET /nodes/pve1/certificates/info":
+			fmt.Fprintf(w, `{"data":[{"filename":"pve-root-ca.pem","fingerprint":%q}]}`, strings.Repeat("a", 64))
+		case "GET /nodes":
+			fmt.Fprint(w, `{"data":[{"node":"pve1","status":"online"}]}`)
+		case "GET /pools/proxcloud-runners":
+			members := `{"type":"qemu","node":"pve1","vmid":150}`
+			if gone {
+				members = ""
+			}
+			fmt.Fprintf(w, `{"data":{"poolid":"proxcloud-runners","members":[%s]}}`, members)
+		case "GET /cluster/nextid":
+			fmt.Fprint(w, `{"data":"150"}`)
+		case "GET /nodes/pve1/storage/runner/content":
+			fmt.Fprint(w, `{"data":[]}`)
+		case "GET /nodes/pve1/qemu/150/config":
+			fmt.Fprintf(w, `{"data":{"name":"pc-build-1800000000-0123456789ab","smbios1":"uuid=%s"}}`, uuid)
+		case "GET /nodes/pve1/qemu/150/status/current":
+			fmt.Fprint(w, `{"data":{"status":"running"}}`)
+		case "POST /nodes/pve1/qemu/150/status/stop":
+			stops++
+			fmt.Fprint(w, `{"data":"UPID:pve1:stop"}`)
+		default:
+			t.Errorf("unexpected call to the provider: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(backend.Close)
+	ps, err := pve.NewService(pve.Config{APIURL: backend.URL, TokenID: "t", Secret: "s"}, "compute", "pc-")
+	s.must(err)
+	h := s.h
+	h.runnerGate, h.sdnLock = nil, lock.New(s.db)
+	h.esSvc = externalservice.NewService(externalservice.NewRepo(s.db), s.enc)
+	h.pveFor = func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil }
+	s.must(s.db.C("externalService").Upsert(t.Context(), "compute", externalservice.ExternalService{Type: externalservice.TypeCloud, Status: externalservice.StatusPublic, Config: map[string]any{"provider": "proxmox", "poolPrefix": "pc-"}}))
+
+	if on, err := h.ConfigureRunnerCleanup(t.Context()); on || err != nil || h.runnerGate != nil {
+		t.Fatal("cleanup without a pool:", on, err)
+	}
+	p := s.active("pool", 14, revision)
+	if on, err := h.ConfigureRunnerCleanup(t.Context()); !on || err != nil || len(h.RunnerSites()) != 0 {
+		t.Fatal("no cleanup of an existing pool:", on, err)
+	}
+	links := h.runnerLinks
+	h.runnerLinks = nil
+	s.must(h.ConfigureRunnerController(true, h.RunnerRuntimeConfigured))
+	controller, err := h.ActiveRunnerController(nil)
+	s.must(err)
+	pass := func() {
+		_ = controller.Pass(t.Context(), runners.PoolWork{PoolID: "pool", ProjectID: "p", InstallationID: 14})
+	}
+
+	for _, busy := range []bool{false, true} {
+		v := s.slot(p, runners.Idle, time.Now().Add(time.Hour))
+		if busy {
+			v.State, v.Job = runners.Busy, &runners.Job{}
+			s.must(s.db.C("runner_vm").Upsert(t.Context(), v.ID, v))
+		}
+		if pass(); stops != 0 || s.vm().State != v.State {
+			t.Fatalf("a runner before its deadline was stopped: %+v", s.vm())
+		}
+	}
+	v := s.slot(p, runners.Idle, time.Now().Add(-time.Minute))
+	uuid = "reused"
+	if pass(); stops != 0 {
+		t.Fatal("stopped a VM with another UUID")
+	}
+	uuid, v.ProviderRevision = "owned", "another"
+	s.must(s.db.C("runner_vm").Upsert(t.Context(), v.ID, v))
+	if pass(); stops != 0 {
+		t.Fatal("stopped a VM through another provider connection")
+	}
+	s.slot(p, runners.Idle, time.Now().Add(-time.Minute))
+	if pass(); stops != 1 || s.vm().State != runners.Removing || s.vm().StopTask == "" {
+		t.Fatalf("overdue VM after a pass with %d stops: %+v", stops, s.vm())
+	}
+	h.runnerLinks = links
+	if _, err := h.ReserveRunner(t.Context(), "p", "pool"); !errors.Is(err, runners.ErrBlocked) {
+		t.Fatal("a new runner without a site:", err)
+	}
+
+	held := func() bool {
+		ok, err := s.db.C("runner_address").Exists(t.Context(), pgdoc.M{"_id": "slot"})
+		s.must(err)
+		return ok
+	}
+	gone = true
+	if pass(); s.vm().State != runners.Removing || !held() {
+		t.Fatal("the address was released before GitHub confirmed the removal")
+	}
+	h.runnerRuntime.registrar = absentRunner{}
+	if pass(); s.vm().State != runners.Gone || held() || stops != 1 {
+		t.Fatalf("finished removal: %+v, address held %t, %d stops", s.vm(), held(), stops)
 	}
 }

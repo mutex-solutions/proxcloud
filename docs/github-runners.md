@@ -222,6 +222,20 @@ missing address lease, as an info line while a started VM is not proven yet (its
 firewall, its guest). The log never repeats what Proxmox or GitHub answered, only the
 HTTP status.
 
+When the site record is missing, refused or expired at a restart, the flag still
+starts the controller if runner pools exist. It creates, boots and registers
+nothing. It stops VMs that reach their host deadline and finishes drains,
+deletions and project removals. A pool that keeps failing its site check is
+visited about every five minutes: a stop can come that long after the deadline,
+and removing the VM takes several visits. The log says
+`GitHub runner controller starts no runner VMs`. Keep the flag set until
+every pool is deleted: without it nothing enforces the host deadline.
+
+Removing a registration needs the project's GitHub connection to the same App
+installation, but neither an approved site nor an enabled project. Without that
+connection an overdue VM is still stopped and deleted; its slot and address stay
+held until GitHub confirms that the registration is gone.
+
 ### Approve the image and the site
 
 Two files of yours decide, on every API replica. Both are read once at startup,
@@ -293,7 +307,8 @@ runtime compares the versioned canonical record commitment against the approved
 list before using any of its fields. The list that ships with a release,
 `internal/platform/project/runner-site-evidence-v1.json`, is empty. Dates are
 rechecked even in a process started before expiry: one expired case on any node
-ends new work on the whole site, as it would after a restart.
+ends new work on the whole site, as it would after a restart. Deadlines and
+removals go on in both cases.
 Each record binds the provider revision and cluster, the
 exact node and installed Proxmox manager, local store type, full OCI manifest
 digest, pre-publication smoke and published config digests, and dedicated

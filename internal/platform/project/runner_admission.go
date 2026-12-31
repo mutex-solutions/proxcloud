@@ -50,6 +50,20 @@ func (h *Handler) ConfigureProductionRunnerSite(templates *templateupdates.Servi
 	return true, nil
 }
 
+// ConfigureRunnerCleanup is the composition without an admitted site, while pools exist. Its gate knows no site, so
+// every new VM, boot and registration is refused; host deadlines, drains and removals of the VMs that exist go on.
+func (h *Handler) ConfigureRunnerCleanup(ctx context.Context) (bool, error) {
+	db := h.cloud.DB()
+	held, err := db.C("runner_pool").Exists(ctx, pgdoc.M{}) // a pool outlives its VMs and its scale set
+	if err != nil || !held {
+		return false, err
+	}
+	site := &qualifiedRunnerSite{h: h}
+	h.SetRunnerGate(site)
+	h.SetRunnerRuntime(NewRunnerSiteLeases(db, site), h.SDKRunnerRegistrar())
+	return true, nil
+}
+
 // RunnerSites names the admitted providers, each with the end of its trial (zero: every case is measured).
 func (h *Handler) RunnerSites() map[string]time.Time {
 	out := map[string]time.Time{}

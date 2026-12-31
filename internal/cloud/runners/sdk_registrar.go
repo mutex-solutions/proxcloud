@@ -86,7 +86,8 @@ func (r sdkRegistrar) open(ctx context.Context, p Pool, v VM) (registrationCall,
 		return registrationCall{}, ErrBlocked
 	}
 	a := scope.Admission
-	if (!a.VMQualified && p.State != Draining) || a.ScaleSetID != p.ScaleSetID || !p.Binding.refreshedBy(a.Binding, p.ProjectID, p.Config, time.Now()) {
+	removal := p.State == Draining || v.State == Removing // Mint accepts neither
+	if (!a.VMQualified && !removal) || a.ScaleSetID != p.ScaleSetID || !p.Binding.refreshedBy(a.Binding, p.ProjectID, p.Config, time.Now()) {
 		return registrationCall{}, ErrBlocked
 	}
 	set, err := sdk.GetRunnerScaleSetByID(ctx, int(p.ScaleSetID))
@@ -96,7 +97,7 @@ func (r sdkRegistrar) open(ctx context.Context, p Pool, v VM) (registrationCall,
 	if err != nil {
 		return registrationCall{}, githubapp.RunnerSDKError(err)
 	}
-	if !(ScaleSet{pool: p}).matches(set, p.ScaleSetID) || (p.State == Active && set.RunnerGroupName != "" && set.RunnerGroupName != p.Group) {
+	if !(ScaleSet{pool: p}).matches(set, p.ScaleSetID) || (!removal && set.RunnerGroupName != "" && set.RunnerGroupName != p.Group) {
 		return registrationCall{}, ErrBlocked
 	}
 	return registrationCall{scope, sdk, p, v}, nil

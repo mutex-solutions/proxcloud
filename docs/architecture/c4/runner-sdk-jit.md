@@ -2,7 +2,7 @@
 
 | Component | Responsibility | Status |
 |---|---|---|
-| `project.Handler.SDKRunnerRegistrar` | Resolve the project's current runners-purpose App grant and site qualification for minting. Pin the selected set and recheck the durable VM intent; draining uses the original grant and fresh group proof without placement admission. | Implemented, not an activation switch |
+| `project.Handler.SDKRunnerRegistrar` | Resolve the project's current runners-purpose App grant and site qualification for minting. Pin the selected set and recheck the durable VM intent; a draining pool or a VM in `REMOVING` uses the current grant of the original installation and a fresh group read, without site, project or placement admission. | Implemented, not an activation switch |
 | `runners.NewSDKRegistrar` | Call the pinned Actions scale-set SDK for JIT, identity reads and deregistration. | Implemented against fakes |
 | `githubapp.Client.PrivateRunnerStatus` | Check installation owner, private group and exact runner detail using the existing scoped read grant. | Implemented; scale-set visibility requires S1 |
 

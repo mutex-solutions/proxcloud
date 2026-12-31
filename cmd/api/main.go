@@ -1415,11 +1415,21 @@ func run() error {
 		}
 		if err != nil {
 			log.Warn("GitHub runner controller requested but the site is not admitted", "err", runners.Reason(err))
-		} else if stop, wait, err := startManagedRunnerController(ctx, projectH, projectH.RunnerRuntimeConfigured, log); err != nil {
-			log.Warn("GitHub runner controller requested but no qualified runtime is configured", "err", runners.Reason(err))
-		} else {
-			stopRunnerController = stop
-			defer func() { stop(); wait() }()
+		}
+		if !ready {
+			if ready, err = projectH.ConfigureRunnerCleanup(ctx); err != nil {
+				return fmt.Errorf("GitHub runner cleanup: %w", err)
+			} else if ready {
+				log.Warn("GitHub runner controller starts no runner VMs; it only drains and removes what exists")
+			}
+		}
+		if ready {
+			if stop, wait, err := startManagedRunnerController(ctx, projectH, projectH.RunnerRuntimeConfigured, log); err != nil {
+				log.Warn("GitHub runner controller requested but no qualified runtime is configured", "err", runners.Reason(err))
+			} else {
+				stopRunnerController = stop
+				defer func() { stop(); wait() }()
+			}
 		}
 	}
 	runnerSites := projectH.RunnerSites()

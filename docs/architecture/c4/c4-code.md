@@ -1245,6 +1245,11 @@ drain or removal is refused, `leaveRunnerSet` asks GitHub as the App. Only a
 confirmed missing installation and a pool without slots let `Store.AbandonSet`
 drop the set; a system audit event keeps its ID.
 
+With the controller switch on, pools in the ledger and no admitted site,
+`ConfigureRunnerCleanup` attaches a gate without sites. The same controller then
+enforces host deadlines and finishes drains and removals; every reservation,
+boot and mint is refused.
+
 ## C4.4 Billing rating path
 
 | Symbol | Location | Role |

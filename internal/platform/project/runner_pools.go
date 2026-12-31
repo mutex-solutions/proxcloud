@@ -280,7 +280,7 @@ func (h *Handler) runnerRequest(w http.ResponseWriter, r *http.Request, u *user.
 		if err := h.enforcePVEQuota(ctx, proj, es, d); err != nil {
 			return nil, err
 		}
-		return map[string]any{"runsOn": "runs-on: " + c.Name, "quota": d.byKey(), "standby": c.MinIdle, "jobDeadlineMinutes": c.LongestMinutes + 30, "admissionConfigured": h.managedRunnersEnabled() && h.runnerLinks != nil && h.runnerLinks.projects[proj.ID] && h.runnerGate != nil && h.pveReservations != nil && h.sdnLock != nil}, nil
+		return map[string]any{"runsOn": "runs-on: " + c.Name, "quota": d.byKey(), "standby": c.MinIdle, "jobDeadlineMinutes": c.LongestMinutes + 30, "admissionConfigured": h.managedRunnersEnabled() && h.runnerLinks != nil && h.runnerLinks.projects[proj.ID] && len(h.RunnerSites()) > 0 && h.pveReservations != nil && h.sdnLock != nil}, nil
 	}
 	if !h.managedRunnersEnabled() || h.runnerGate == nil || h.pveReservations == nil || h.sdnLock == nil {
 		return nil, runners.Refused("runner controller is not running", nil)

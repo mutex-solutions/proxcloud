@@ -327,3 +327,26 @@ func TestSDKRegistrarEarlyRemovalRequiresSurplusDecision(t *testing.T) {
 		t.Fatal("verified surplus was held to the ordinary idle lifetime", err)
 	}
 }
+
+func TestSDKRegistrarRemovesWithoutAdmission(t *testing.T) {
+	f := registrarFixture(t)
+	f.registered()
+	f.pool.State, f.vm.State, f.set.RunnerGroupName = Active, Removing, "renamed"
+	f.scope.Admission.VMQualified = false
+	r := f.registrar()
+	if got, err := r.Observed(t.Context(), f.pool, f.vm); err != nil || got.ID != 73 {
+		t.Fatal("removal waits for an open site", got, err)
+	}
+	if err := r.Remove(t.Context(), f.pool, f.vm); err != nil || f.removes != 1 {
+		t.Fatal(err)
+	}
+	f.vm.State = Idle
+	if _, err := r.Observed(t.Context(), f.pool, f.vm); !errors.Is(err, ErrBlocked) {
+		t.Fatal("a runner in service needs an open site", err)
+	}
+	f = registrarFixture(t)
+	f.scope.Admission.VMQualified = false
+	if _, err := f.registrar().Mint(t.Context(), f.pool, f.vm); !errors.Is(err, ErrBlocked) || f.mints != 0 {
+		t.Fatal("minted without admission", err)
+	}
+}

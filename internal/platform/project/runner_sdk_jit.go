@@ -17,6 +17,22 @@ func (h *Handler) SDKRunnerRegistrar() runners.RunnerRegistrar {
 	return runners.NewSDKRegistrar(h.runnerRegistrarScope)
 }
 
+// fenceRunnerRemoval is fenceRunnerSet for the registration of a VM that is on its way out, in a pool of any state.
+func (h *Handler) fenceRunnerRemoval(ctx context.Context, p runners.Pool, binding runners.Binding, s *runners.Store) error {
+	db := h.cloud.DB()
+	if err := db.LockXact(ctx, pveQuotaLock(p.ServiceID, p.ProjectID)); err != nil {
+		return err
+	}
+	var proj Project
+	if ok, err := db.C("project").GetForUpdate(ctx, p.ProjectID, &proj); err != nil || !ok {
+		return runners.ErrBlocked
+	}
+	if err := h.checkRunnerRemovalRevision(ctx, &proj, binding); err != nil {
+		return err
+	}
+	return verifyRunnerPollScope(ctx, s, p)
+}
+
 func (h *Handler) runnerRegistrarScope(ctx context.Context, p runners.Pool, v runners.VM) (runners.RegistrarScope, error) {
 	if h == nil || h.cloud == nil || h.runnerLinks == nil || h.runnerGate == nil {
 		return runners.RegistrarScope{}, runners.ErrBlocked
@@ -24,7 +40,10 @@ func (h *Handler) runnerRegistrarScope(ctx context.Context, p runners.Pool, v ru
 	var sdk *scaleset.Client
 	var a runners.Admission
 	var err error
-	if p.State == runners.Draining {
+	// Removing what is already ours needs only the grant of the same installation: neither an open site nor an
+	// enabled project. Everything else, minting above all, needs the full admission.
+	removal := p.State == runners.Draining || v.State == runners.Removing
+	if removal {
 		sdk, a.Binding, err = h.runnerRemovalSDK(ctx, p)
 		a.ScaleSetID = p.ScaleSetID
 	} else {
@@ -37,7 +56,11 @@ func (h *Handler) runnerRegistrarScope(ctx context.Context, p runners.Pool, v ru
 	store := runners.NewStore(db)
 	verify := func(ctx context.Context) error {
 		return db.WithTx(ctx, func(tc context.Context) error {
-			if err := h.fenceRunnerSet(tc, p, a.Binding, store, false, nil); err != nil {
+			if removal {
+				if err := h.fenceRunnerRemoval(tc, p, a.Binding, store); err != nil {
+					return err
+				}
+			} else if err := h.fenceRunnerSet(tc, p, a.Binding, store, false, nil); err != nil {
 				return err
 			}
 			if v.Runtime == runners.MintIntent && v.State == runners.Starting && v.RunnerID == 0 {
@@ -69,12 +92,12 @@ func (h *Handler) runnerRegistrarScope(ctx context.Context, p runners.Pool, v ru
 				return runners.ErrBlocked
 			}
 			var grant runnerGrant
-			if p.State == runners.Draining {
+			if removal {
 				app, grant, proof, err = h.runnerRemovalGrant(tc, &project)
 			} else {
 				app, grant, proof, err = h.runnerAuthorization(tc, &project)
 			}
-			if err != nil || app == nil || p.State != runners.Draining && grant.Revision != a.Binding.GrantRevision || proof.InstallationID != a.Binding.InstallationID || !strings.EqualFold(proof.Organization, p.Organization) {
+			if err != nil || app == nil || !removal && grant.Revision != a.Binding.GrantRevision || proof.InstallationID != a.Binding.InstallationID || !strings.EqualFold(proof.Organization, p.Organization) {
 				return runners.ErrBlocked
 			}
 			return nil
@@ -82,7 +105,7 @@ func (h *Handler) runnerRegistrarScope(ctx context.Context, p runners.Pool, v ru
 		if err != nil {
 			return githubapp.RunnerStatus{}, err
 		}
-		if p.State == runners.Draining {
+		if removal {
 			return app.RunnerRemovalStatus(ctx, proof, p.Binding.GroupID, id, name)
 		}
 		return app.PrivateRunnerStatus(ctx, proof, p.Group, p.Binding.GroupID, id, name)

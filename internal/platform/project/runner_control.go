@@ -19,8 +19,9 @@ import (
 // RunnerController requires both an injected site gate and a runtime adapter.
 // The runtime check only proves wiring, never image/network release evidence;
 // each resume, set and VM write independently obtains an admission verdict.
+// Without GitHub links it still enforces the host deadline of owned VMs.
 func (h *Handler) RunnerController(runtimeReady func() bool, log *slog.Logger) (*runners.Controller, error) {
-	if h.cloud == nil || h.runnerGate == nil || h.runnerLinks == nil || h.pveFor == nil || h.pveReservations == nil || h.sdnLock == nil || runtimeReady == nil || !runtimeReady() {
+	if h.cloud == nil || h.runnerGate == nil || h.pveFor == nil || h.pveReservations == nil || h.sdnLock == nil || runtimeReady == nil || !runtimeReady() {
 		return nil, runners.ErrBlocked
 	}
 	return &runners.Controller{
