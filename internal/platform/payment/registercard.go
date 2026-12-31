@@ -12,10 +12,10 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
-// registercard.go registers a card the way the big clouds do: a 1.00 authorization hold on the
-// new card (which also saves it at the gateway for later merchant-initiated charges), confirmed in
-// the browser, then — in the confirm callback — the card is stored and the hold is released. The
-// customer sees a pending 1.00 that disappears; nothing is captured.
+// registercard.go registers a card: a verification of the new card (which also saves it at the gateway for later
+// merchant-initiated charges), confirmed in the browser, then — in the confirm callback — the card is stored. Stripe
+// verifies it without an amount; Airwallex places a 1.00 authorization hold, which the callback releases, so the
+// customer sees a pending 1.00 that disappears. Nothing is captured.
 //
 // RegisterCard creates a PENDING CreditCardTransaction + the verification intent and returns its
 // client secret; ProcessRegisterCard (the card-confirm callback) retrieves the intent and, on
@@ -28,7 +28,7 @@ type RegisterCardRequest struct {
 
 // RegisterCardResponse is the register-card response. Metadata carries what the browser needs
 // to confirm the verification: client_secret (Stripe + Airwallex), customerId + currency
-// (Airwallex Elements) and the hold amount for the UI copy.
+// (Airwallex Elements) and, where the gateway places a hold, its amount for the UI copy.
 type RegisterCardResponse struct {
 	TransactionID     string `json:"transactionId,omitempty"`
 	ExternalPaymentID string `json:"externalPaymentId,omitempty"`
@@ -92,12 +92,11 @@ func (s *RegisterCardService) RegisterCard(ctx context.Context, profile *billing
 		return nil, err
 	}
 	// The FE reads metadata.client_secret to confirm the verification intent with the card element.
-	return &RegisterCardResponse{TransactionID: txn.ID, ExternalPaymentID: si.ID, ThirdParty: gw.ThirdParty, Metadata: map[string]any{
-		"client_secret":      si.ClientSecret,
-		"customerId":         cust,
-		"currency":           profile.Currency,
-		"verificationAmount": CardVerificationAmount(profile.Currency).StringFixed(ChargeExponent(profile.Currency)),
-	}}, nil
+	md := map[string]any{"client_secret": si.ClientSecret, "customerId": cust, "currency": profile.Currency}
+	if si.Hold.IsPositive() {
+		md["verificationAmount"] = si.Hold.StringFixed(ChargeExponent(profile.Currency))
+	}
+	return &RegisterCardResponse{TransactionID: txn.ID, ExternalPaymentID: si.ID, ThirdParty: gw.ThirdParty, Metadata: md}, nil
 }
 
 // ProcessRegisterCard handles the card-confirm callback: retrieve the verification intent and, on
@@ -140,7 +139,7 @@ func (s *RegisterCardService) processRegisterCard(ctx context.Context, txnID str
 	}
 	switch mapStatus(si.Status) {
 	case "SUCCESS":
-		exp := time.Date(int(si.Card.ExpYear), time.Month(si.Card.ExpMonth), 1, 0, 0, 0, 0, time.UTC)
+		exp := si.Card.expires()
 		// Duplicate guard for a repeated / concurrent callback: the same gateway token is stored once.
 		if existing, err := s.billing.CreditCardByToken(ctx, txn.BillingProfileID, si.Card.TokenID); err != nil {
 			return nil, err
@@ -179,6 +178,11 @@ func (s *RegisterCardService) processRegisterCard(ctx context.Context, txnID str
 		return txn, nil
 	}
 	return s.billing.SaveCreditCardTransaction(ctx, txn)
+}
+
+// expires is the card's expiry as it is stored: the first day of its printed month, which it is good to the end of.
+func (c CardDetails) expires() time.Time {
+	return time.Date(int(c.ExpYear), time.Month(c.ExpMonth), 1, 0, 0, 0, 0, time.UTC)
 }
 
 func customerInput(p *billing.BillingProfile) CustomerInput {

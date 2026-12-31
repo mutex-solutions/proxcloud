@@ -49,11 +49,8 @@ func TestStripeGatewaySendsTheCurrencysUnits(t *testing.T) {
 		if _, err := g.CollectPaymentIntent(ctx, CollectInput{CardTokenID: "pm_1", Amount: dec(c.amount), Currency: c.currency}); err != nil {
 			t.Fatalf("collect %s %s: %v", c.amount, c.currency, err)
 		}
-		if _, err := g.CreateSetupIntent(ctx, SetupIntentInput{CustomerID: "cus_1", Amount: dec(c.amount), Currency: c.currency}); err != nil {
-			t.Fatalf("verification %s %s: %v", c.amount, c.currency, err)
-		}
-		if len(amounts) != 3 {
-			t.Fatalf("%s %s: %d amounts on the wire, want 3: %v", c.amount, c.currency, len(amounts), amounts)
+		if len(amounts) != 2 {
+			t.Fatalf("%s %s: %d amounts on the wire, want 2: %v", c.amount, c.currency, len(amounts), amounts)
 		}
 		for _, got := range amounts {
 			if got != c.want {

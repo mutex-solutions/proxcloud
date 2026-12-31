@@ -104,18 +104,17 @@ func (s *TransactionScanner) Scan(ctx context.Context) (int, error) {
 	from, to := now.Add(-scanMaxAge), now.Add(-scanMinAge)
 	n1, err1 := s.scanAccountCredits(ctx, from, to)
 	n2, err2 := s.scanCollects(ctx, from, to)
-	n3 := s.scanRefunds(ctx, now.AddDate(0, 0, -30))
+	n3 := s.scanRefunds(ctx, now)
 	if err1 != nil {
 		return n1 + n2 + n3, err1
 	}
 	return n1 + n2 + n3, err2
 }
 
-// scanRefunds polls the refunds that were still processing at the gateway when the operator
-// requested them (REFUNDED deposits with metadata.refund.status PENDING, up to 30 days back) —
-// see AddFundsService.ReconcileRefund for what a settled / failed refund does.
-func (s *TransactionScanner) scanRefunds(ctx context.Context, since time.Time) int {
-	txns, err := s.billing.RefundedAccountCreditTransactions(ctx, since)
+// scanRefunds asks the gateway about the refunds that are due (refundDue): the ones it has not settled, or not answered
+// about, and the ones a bank can still return. See AddFundsService.recordRefund for what the answer does.
+func (s *TransactionScanner) scanRefunds(ctx context.Context, now time.Time) int {
+	txns, err := s.billing.RefundedAccountCreditTransactions(ctx, now.Add(-refundFollowed))
 	if err != nil {
 		s.log.Error("txn-scan: list refunded txns", "err", err)
 		return 0
@@ -123,7 +122,7 @@ func (s *TransactionScanner) scanRefunds(ctx context.Context, since time.Time) i
 	n := 0
 	for i := range txns {
 		t := &txns[i]
-		if st := refundState(t); st == nil || st["status"] != "PENDING" {
+		if !refundDue(refundState(t), now) {
 			continue
 		}
 		n++

@@ -32,7 +32,7 @@ func (g *refundCountingGW) CollectPaymentIntent(ctx context.Context, in payment.
 	return g.fakeGW.CollectPaymentIntent(ctx, in)
 }
 
-func (g *refundCountingGW) Refund(context.Context, string) (payment.RefundResult, error) {
+func (g *refundCountingGW) Refund(context.Context, string, string) (payment.RefundResult, error) {
 	g.refunds.Add(1)
 	return payment.RefundResult{ID: "rf_fake", Status: "succeeded"}, nil
 }

@@ -27,8 +27,9 @@ export const errMsg = (e: unknown) =>
 type AirwallexConfirm = Parameters<AirwallexCard["confirm"]>[0]
 type ConfirmArgs = { clientSecret: string; intentId: string; airwallex?: Partial<AirwallexConfirm> }
 
-// Mounts the gateway's hosted card input into `mountRef` while `active`, and confirms a
-// PaymentIntent with it: Stripe → confirmCardPayment(client_secret), Airwallex → card.confirm
+// Mounts the gateway's hosted card input into `mountRef` while `active`, and confirms an intent
+// with it: Stripe → confirmCardPayment(client_secret), or confirmCardSetup for a card check, which
+// has no amount (client secret seti_…); Airwallex → card.confirm
 // ({intent_id, client_secret, ...airwallex}). Card data never touches ProxCloud either way.
 export function useCardElement(gateway: Gateway | undefined, active: boolean) {
   const mountRef = useRef<HTMLDivElement>(null)
@@ -65,7 +66,10 @@ export function useCardElement(gateway: Gateway | undefined, active: boolean) {
           card.mount(el)
           cleanup = () => card.unmount()
           confirmRef.current = async ({ clientSecret }) => {
-            const res = await stripe.confirmCardPayment(clientSecret, { payment_method: { card } })
+            const data = { payment_method: { card } }
+            const res = clientSecret.startsWith("seti_")
+              ? await stripe.confirmCardSetup(clientSecret, data)
+              : await stripe.confirmCardPayment(clientSecret, data)
             if (res.error) throw new Error(res.error.message ?? "Card confirmation failed")
           }
         } else if (kind === "Airwallex") {

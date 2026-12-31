@@ -150,14 +150,15 @@ func (r *Repo) CreditCardTransactionByIDAndBillingProfile(ctx context.Context, i
 }
 
 // CurrentCreditCard returns the profile's non-expired card
-// (tokenExpirationDate after the first of this month), preferring the profile's defaultCardId,
+// (a card is good to the end of its printed month, which tokenExpirationDate holds as its first day),
+// preferring the profile's defaultCardId,
 // else the first. nil if none. (CreditCard has no status field — validity is by expiry.)
 func (r *Repo) CurrentCreditCard(ctx context.Context, bpID, defaultCardID string, now time.Time) (*CreditCard, error) {
 	firstOfMonth := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 	var cards []CreditCard
 	err := r.cards.Find(ctx, pgdoc.M{
 		"billingProfileId":    bpID,
-		"tokenExpirationDate": pgdoc.M{"$gt": firstOfMonth},
+		"tokenExpirationDate": pgdoc.M{"$gte": firstOfMonth},
 	}, &cards)
 	if err != nil {
 		return nil, err
@@ -173,6 +174,12 @@ func (r *Repo) CurrentCreditCard(ctx context.Context, bpID, defaultCardID string
 		}
 	}
 	return &cards[0], nil
+}
+
+// UpdateCardDetails stores what the gateway says about a card it renewed.
+func (r *Repo) UpdateCardDetails(ctx context.Context, id, panMasked string, expires time.Time) error {
+	_, err := r.cards.SetByID(ctx, id, pgdoc.M{"panMasked": panMasked, "tokenExpirationDate": expires, "updatedAt": time.Now().UTC()}, nil)
+	return err
 }
 
 // SetDefaultCard stores the profile's default card and nothing else: the card itself may be activating the profile at

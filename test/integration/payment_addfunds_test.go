@@ -31,8 +31,8 @@ func (g *fakeGW) CreatePaymentIntent(_ context.Context, in payment.PaymentIntent
 func (g *fakeGW) RetrievePaymentIntent(context.Context, string) (payment.PaymentIntentResult, error) {
 	return payment.PaymentIntentResult{ID: "pi_fake", Status: "succeeded"}, nil
 }
-func (g *fakeGW) CreateSetupIntent(context.Context, payment.SetupIntentInput) (payment.SetupIntentResult, error) {
-	return payment.SetupIntentResult{ID: "seti_fake", ClientSecret: "seti_cs", Status: "requires_payment_method"}, nil
+func (g *fakeGW) CreateSetupIntent(_ context.Context, in payment.SetupIntentInput) (payment.SetupIntentResult, error) {
+	return payment.SetupIntentResult{ID: "seti_fake", ClientSecret: "seti_cs", Status: "requires_payment_method", Hold: in.Amount}, nil
 }
 func (g *fakeGW) RetrieveSetupIntent(context.Context, string) (payment.SetupIntentResult, error) {
 	return payment.SetupIntentResult{ID: "seti_fake", Status: "succeeded",
@@ -44,10 +44,18 @@ func (g *fakeGW) ReleaseSetupIntent(_ context.Context, id string) error {
 }
 func (g *fakeGW) Ping(context.Context) error { return nil }
 func (g *fakeGW) CollectPaymentIntent(_ context.Context, in payment.CollectInput) (payment.PaymentIntentResult, error) {
+	if in.Amount.LessThan(decimal.RequireFromString("0.5")) { // Stripe's minimum for a charge in USD
+		return payment.PaymentIntentResult{}, payment.ErrAmountTooSmall
+	}
 	g.lastAmountCents = in.Amount.Shift(2).IntPart()
 	return payment.PaymentIntentResult{ID: "pi_collect", Status: "succeeded"}, nil
 }
-func (g *fakeGW) Refund(context.Context, string) (payment.RefundResult, error) {
+
+// RetrieveCard answers for a card the bank did not renew.
+func (g *fakeGW) RetrieveCard(_ context.Context, token string) (payment.CardDetails, error) {
+	return payment.CardDetails{TokenID: token, PanMasked: "*.4242", ExpMonth: 1, ExpYear: 2020}, nil
+}
+func (g *fakeGW) Refund(context.Context, string, string) (payment.RefundResult, error) {
 	return payment.RefundResult{ID: "rf_fake", Status: "succeeded"}, nil
 }
 func (g *fakeGW) RetrieveRefund(context.Context, string) (payment.RefundResult, error) {

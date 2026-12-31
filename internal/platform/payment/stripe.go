@@ -12,6 +12,8 @@ import (
 	"github.com/shopspring/decimal"
 	stripe "github.com/stripe/stripe-go/v82"
 	scl "github.com/stripe/stripe-go/v82/client"
+
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // CustomerInput resolves/creates the Stripe Customer for a billing profile
@@ -67,11 +69,14 @@ type RefundResult struct {
 	ErrorMessage string
 }
 
-// SetupIntentInput / Result carry the register-card verification: a small authorization hold
-// (Amount in major units of Currency, CardVerificationAmount) on the new card that also saves it for future
-// off-session (merchant-initiated) charges. The hold is released (ReleaseSetupIntent) as soon as
-// the card is stored, so the customer only ever sees a pending 1.00 that disappears — the same
-// verification the big clouds run when a card is added.
+// ErrAmountTooSmall is a gateway refusing an amount below the smallest charge it takes. Only the gateway knows that
+// minimum: Stripe's depends on the currency its account settles in. Nothing was charged, and no other card would help.
+var ErrAmountTooSmall = httpx.BadRequest("Nothing was charged: the amount is below the smallest charge the payment provider takes. A bill this small can be paid from account credit.")
+
+// SetupIntentInput / Result carry the register-card verification, which also saves the card for future off-session
+// (merchant-initiated) charges. A gateway that can only check a card with an authorization holds Amount (major units of
+// Currency, CardVerificationAmount) and releases it (ReleaseSetupIntent) as soon as the card is stored; Stripe checks it
+// without an amount.
 type SetupIntentInput struct {
 	CustomerID  string
 	Description string
@@ -86,7 +91,8 @@ type SetupIntentResult struct {
 	ClientSecret string
 	Status       string // succeeded | failed | canceled | anything else = still pending
 	ErrorMessage string
-	Card         CardDetails // set on succeeded — the exact card the customer just verified
+	Hold         decimal.Decimal // what is held on the card meanwhile; zero when nothing is
+	Card         CardDetails     // set on succeeded — the exact card the customer just verified
 }
 
 // CardDetails is the stored-card info: TokenID = the gateway's reusable token (Stripe pm_…,
@@ -105,9 +111,13 @@ type Gateway interface {
 	CreatePaymentIntent(ctx context.Context, in PaymentIntentInput) (PaymentIntentResult, error)
 	RetrievePaymentIntent(ctx context.Context, id string) (PaymentIntentResult, error)
 	CollectPaymentIntent(ctx context.Context, in CollectInput) (PaymentIntentResult, error)
-	Refund(ctx context.Context, paymentIntentID string) (RefundResult, error)
-	// RetrieveRefund re-reads a refund that was still pending when created (the scanner's poll).
+	// Refund refunds the rest of the payment, once per reference: asked again with the same reference it answers with the
+	// refund that exists. "failed" is a refusal, which moved no money. An error says nothing: the refund may exist.
+	Refund(ctx context.Context, paymentIntentID, reference string) (RefundResult, error)
+	// RetrieveRefund re-reads a refund (the scanner's poll).
 	RetrieveRefund(ctx context.Context, refundID string) (RefundResult, error)
+	// RetrieveCard re-reads a saved card: a renewed one keeps its token and gets a new expiry.
+	RetrieveCard(ctx context.Context, tokenID string) (CardDetails, error)
 	CreateSetupIntent(ctx context.Context, in SetupIntentInput) (SetupIntentResult, error)
 	RetrieveSetupIntent(ctx context.Context, id string) (SetupIntentResult, error)
 	// ReleaseSetupIntent voids the verification hold: cancels the uncaptured authorization, or
@@ -204,7 +214,7 @@ func (g *StripeGateway) CreatePaymentIntent(_ context.Context, in PaymentIntentI
 	}
 	pi, err := g.sc.PaymentIntents.New(params)
 	if err != nil {
-		return PaymentIntentResult{}, err
+		return PaymentIntentResult{}, stripeAmountError(err)
 	}
 	return PaymentIntentResult{ID: pi.ID, ClientSecret: pi.ClientSecret, Status: string(pi.Status)}, nil
 }
@@ -260,7 +270,7 @@ func (g *StripeGateway) CollectPaymentIntent(_ context.Context, in CollectInput)
 	}
 	pi, err := g.sc.PaymentIntents.New(params)
 	if err != nil {
-		return PaymentIntentResult{}, err
+		return PaymentIntentResult{}, stripeAmountError(err)
 	}
 	confirm := &stripe.PaymentIntentConfirmParams{OffSession: stripe.Bool(true)}
 	if in.Reference != "" {
@@ -279,7 +289,7 @@ func (g *StripeGateway) CollectPaymentIntent(_ context.Context, in CollectInput)
 			}
 			return res, nil
 		}
-		return PaymentIntentResult{ID: pi.ID, Status: "pending"}, err
+		return PaymentIntentResult{ID: pi.ID, Status: "pending"}, stripeAmountError(err)
 	}
 	res := PaymentIntentResult{ID: done.ID, ClientSecret: done.ClientSecret, Status: string(done.Status)}
 	if e := done.LastPaymentError; e != nil {
@@ -300,14 +310,53 @@ func (g *StripeGateway) CollectPaymentIntent(_ context.Context, in CollectInput)
 	return res, nil
 }
 
-// Refund issues a full refund of the original PaymentIntent (the gateway
-// status + failure reason are mapped by the caller).
-func (g *StripeGateway) Refund(_ context.Context, paymentIntentID string) (RefundResult, error) {
-	rf, err := g.sc.Refunds.New(&stripe.RefundParams{PaymentIntent: stripe.String(paymentIntentID)})
-	if err != nil {
+// stripeAmountError turns Stripe's answer about an amount below its minimum into ErrAmountTooSmall.
+func stripeAmountError(err error) error {
+	var se *stripe.Error
+	if errors.As(err, &se) && se.Code == stripe.ErrorCodeAmountTooSmall {
+		return ErrAmountTooSmall
+	}
+	return err
+}
+
+// refusedRequest reports an HTTP status with which a gateway turned the request itself down. Every other failure
+// (credentials, a conflict, a rate limit, 5xx) says nothing about an earlier request with the same reference.
+func refusedRequest(status int) bool { return status == 400 || status == 402 || status == 404 }
+
+// Refund issues a full refund of the original PaymentIntent. The key makes a repeated request answer with the first
+// refund for a day; after that Stripe refuses it (charge_already_refunded) and the refund is looked up.
+func (g *StripeGateway) Refund(_ context.Context, paymentIntentID, reference string) (RefundResult, error) {
+	params := &stripe.RefundParams{PaymentIntent: stripe.String(paymentIntentID), Metadata: map[string]string{"reference": reference}}
+	params.SetIdempotencyKey("refund-" + reference)
+	rf, err := g.sc.Refunds.New(params)
+	if err == nil {
+		return stripeRefundResult(rf), nil
+	}
+	var se *stripe.Error
+	if !errors.As(err, &se) || !refusedRequest(se.HTTPStatusCode) || se.Type == stripe.ErrorTypeIdempotency {
 		return RefundResult{}, err
 	}
-	return stripeRefundResult(rf), nil
+	var made RefundResult // newest first: the refund that gave the money back, when it was not ours (the Stripe dashboard)
+	iter := g.sc.Refunds.List(&stripe.RefundListParams{PaymentIntent: stripe.String(paymentIntentID)})
+	for iter.Next() {
+		res := stripeRefundResult(iter.Refund())
+		if iter.Refund().Metadata["reference"] == reference {
+			return res, nil
+		}
+		if made.ID == "" && res.Status != "failed" {
+			made = res
+		}
+	}
+	if lerr := iter.Err(); lerr != nil {
+		return RefundResult{}, lerr
+	}
+	if se.Code != stripe.ErrorCodeChargeAlreadyRefunded {
+		return RefundResult{Status: "failed", ErrorMessage: se.Msg}, nil
+	}
+	if made.ID == "" {
+		return RefundResult{}, err
+	}
+	return made, nil
 }
 
 // RetrieveRefund re-reads a refund (a `pending` one the scanner keeps polling).
@@ -334,34 +383,43 @@ func stripeRefundResult(rf *stripe.Refund) RefundResult {
 	return res
 }
 
-// CreateSetupIntent creates the register-card verification: a manual-capture PaymentIntent for the
-// hold amount with setup_future_usage=off_session, so confirming it with the card both authorizes
-// the hold and attaches the card to the customer for later merchant-initiated charges.
+// CreateSetupIntent creates the register-card verification: a SetupIntent, which checks the card with its bank and
+// attaches it to the customer for later merchant-initiated charges. It has no amount, so no currency's minimum charge
+// can refuse it.
 func (g *StripeGateway) CreateSetupIntent(_ context.Context, in SetupIntentInput) (SetupIntentResult, error) {
-	units, err := StripeAmount(in.Amount, in.Currency)
-	if err != nil {
-		return SetupIntentResult{}, err
-	}
-	pi, err := g.sc.PaymentIntents.New(&stripe.PaymentIntentParams{
+	si, err := g.sc.SetupIntents.New(&stripe.SetupIntentParams{
 		Customer:           stripe.String(in.CustomerID),
-		Amount:             stripe.Int64(units),
-		Currency:           stripe.String(in.Currency),
 		Description:        stripe.String(in.Description),
-		CaptureMethod:      stripe.String(string(stripe.PaymentIntentCaptureMethodManual)),
-		SetupFutureUsage:   stripe.String(string(stripe.PaymentIntentSetupFutureUsageOffSession)),
+		Usage:              stripe.String(string(stripe.SetupIntentUsageOffSession)),
 		PaymentMethodTypes: stripe.StringSlice([]string{"card"}),
 	})
 	if err != nil {
 		return SetupIntentResult{}, err
 	}
-	return SetupIntentResult{ID: pi.ID, ClientSecret: pi.ClientSecret, Status: string(pi.Status)}, nil
+	return SetupIntentResult{ID: si.ID, ClientSecret: si.ClientSecret, Status: string(si.Status)}, nil
 }
 
-// RetrieveSetupIntent re-reads the verification PaymentIntent (the card-confirm callback) with its
-// PaymentMethod expanded: requires_capture (authorized) or succeeded → "succeeded" + the card.
+// RetrieveCard re-reads a saved card. Stripe puts the new expiry and number of a renewed card on the same PaymentMethod.
+func (g *StripeGateway) RetrieveCard(_ context.Context, tokenID string) (CardDetails, error) {
+	pm, err := g.sc.PaymentMethods.Get(tokenID, nil)
+	if err != nil {
+		return CardDetails{}, err
+	}
+	if pm.Card == nil {
+		return CardDetails{}, fmt.Errorf("stripe: payment method %s has no card", tokenID)
+	}
+	return stripeCard(pm), nil
+}
+
+func stripeCard(pm *stripe.PaymentMethod) CardDetails {
+	return CardDetails{TokenID: pm.ID, PanMasked: "*." + pm.Card.Last4, ExpMonth: pm.Card.ExpMonth, ExpYear: pm.Card.ExpYear}
+}
+
+// RetrieveSetupIntent re-reads the verification (the card-confirm callback). A pi_ id is a registration started when the
+// card was still checked with a hold: requires_capture (authorized) or succeeded → "succeeded" + the card.
 func (g *StripeGateway) RetrieveSetupIntent(_ context.Context, id string) (SetupIntentResult, error) {
 	if strings.HasPrefix(id, "seti_") {
-		return g.retrieveLegacySetupIntent(id)
+		return g.retrieveSetupIntent(id)
 	}
 	params := &stripe.PaymentIntentParams{}
 	params.AddExpand("payment_method")
@@ -380,16 +438,15 @@ func (g *StripeGateway) RetrieveSetupIntent(_ context.Context, id string) (Setup
 			return res, fmt.Errorf("stripe: verification %s has no card payment method", id)
 		}
 		res.Status = "succeeded"
-		res.Card = CardDetails{TokenID: pm.ID, PanMasked: "*." + pm.Card.Last4, ExpMonth: pm.Card.ExpMonth, ExpYear: pm.Card.ExpYear}
+		res.Card = stripeCard(pm)
 	case stripe.PaymentIntentStatusCanceled:
 		res.Status = "canceled"
 	}
 	return res, nil
 }
 
-// retrieveLegacySetupIntent finishes a card registration started before the verification hold
-// existed (a 0-amount SetupIntent, seti_…): succeeded → the attached PaymentMethod is the card.
-func (g *StripeGateway) retrieveLegacySetupIntent(id string) (SetupIntentResult, error) {
+// retrieveSetupIntent reads a SetupIntent: succeeded → the attached PaymentMethod is the card.
+func (g *StripeGateway) retrieveSetupIntent(id string) (SetupIntentResult, error) {
 	params := &stripe.SetupIntentParams{}
 	params.AddExpand("payment_method")
 	si, err := g.sc.SetupIntents.Get(id, params)
@@ -397,15 +454,20 @@ func (g *StripeGateway) retrieveLegacySetupIntent(id string) (SetupIntentResult,
 		return SetupIntentResult{}, err
 	}
 	res := SetupIntentResult{ID: si.ID, ClientSecret: si.ClientSecret, Status: string(si.Status)}
-	if si.Status == stripe.SetupIntentStatusSucceeded && si.PaymentMethod != nil && si.PaymentMethod.Card != nil {
-		pm := si.PaymentMethod
-		res.Card = CardDetails{TokenID: pm.ID, PanMasked: "*." + pm.Card.Last4, ExpMonth: pm.Card.ExpMonth, ExpYear: pm.Card.ExpYear}
+	if e := si.LastSetupError; e != nil {
+		res.ErrorMessage = gatewayErrorMessage(e.Msg, string(e.DeclineCode))
+	}
+	if si.Status == stripe.SetupIntentStatusSucceeded {
+		if si.PaymentMethod == nil || si.PaymentMethod.Card == nil {
+			return res, fmt.Errorf("stripe: verification %s has no card payment method", id)
+		}
+		res.Card = stripeCard(si.PaymentMethod)
 	}
 	return res, nil
 }
 
 // ReleaseSetupIntent voids the verification hold: cancel the uncaptured authorization; refund it
-// when it was captured; nothing to do otherwise (a legacy seti_ SetupIntent has no hold).
+// when it was captured; nothing to do otherwise (a seti_ SetupIntent has no hold).
 func (g *StripeGateway) ReleaseSetupIntent(_ context.Context, id string) error {
 	if strings.HasPrefix(id, "seti_") {
 		return nil

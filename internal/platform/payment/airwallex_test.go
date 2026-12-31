@@ -28,7 +28,10 @@ type fakeAirwallex struct {
 	byRequest   map[string]string
 	seq         int
 	refundPolls int
-	refundFinal string // terminal status the refund poll reports (default SUCCEEDED)
+	refundFinal string           // terminal status the refund poll reports (default SETTLED)
+	refunds     []map[string]any // newest first
+	tooSmall    bool             // the next confirm answers amount_below_limit
+	loseRefund  bool             // the next refund is made and its answer lost
 	requests    []string
 }
 
@@ -37,6 +40,11 @@ func newFakeAirwallex(t *testing.T) (*fakeAirwallex, *httptest.Server) {
 	srv := httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(srv.Close)
 	return f, srv
+}
+
+func (f *fakeAirwallex) captured(intentID string) float64 {
+	v, _ := f.intents[intentID]["amount"].(float64)
+	return v
 }
 
 func (f *fakeAirwallex) handle(w http.ResponseWriter, r *http.Request) {
@@ -100,6 +108,11 @@ func (f *fakeAirwallex) handle(w http.ResponseWriter, r *http.Request) {
 			writeJSON(400, map[string]any{"code": "card_declined", "message": "The card was declined"})
 			return
 		}
+		if f.tooSmall {
+			f.tooSmall = false
+			writeJSON(400, map[string]any{"code": "amount_below_limit", "message": "The amount is below the limit"})
+			return
+		}
 		if f.rateLimit {
 			f.rateLimit = false
 			writeJSON(429, map[string]any{"code": "too_many_requests", "message": "slow down"})
@@ -116,6 +129,7 @@ func (f *fakeAirwallex) handle(w http.ResponseWriter, r *http.Request) {
 			pi["status"] = f.confirmAs
 			f.confirmAs = ""
 		}
+		pi["captured_amount"] = pi["amount"]
 		pi["payment_consent_id"] = ref["id"]
 		pi["latest_payment_attempt"] = map[string]any{"status": "SETTLED"}
 		writeJSON(200, pi)
@@ -146,19 +160,60 @@ func (f *fakeAirwallex) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(200, c)
 	case p == "/api/v1/pa/refunds/create":
-		f.refundPolls = 0
-		writeJSON(201, map[string]any{"id": "rfd_1", "status": "RECEIVED", "payment_intent_id": body["payment_intent_id"]})
-	case strings.HasPrefix(p, "/api/v1/pa/refunds/"):
-		// still queued on the first read, then whatever the test scripted (default SUCCEEDED).
-		f.refundPolls++
-		st := "ACCEPTED"
-		if f.refundPolls > 1 {
-			st = "SETTLED" // the sandbox's terminal state for a paid-out refund
-			if f.refundFinal != "" {
-				st = f.refundFinal
+		// One refund per request_id, and none beyond what was captured and not returned yet.
+		pid, rid := body["payment_intent_id"].(string), body["request_id"].(string)
+		left := decimal.NewFromFloat(f.captured(pid))
+		for _, rf := range f.refunds {
+			if rf["request_id"] == rid {
+				writeJSON(400, map[string]any{"code": "duplicate_request", "message": "request_id was used"})
+				return
+			}
+			if rf["payment_intent_id"] == pid && rf["status"] != "FAILED" {
+				left = left.Sub(decimal.NewFromFloat(rf["amount"].(float64)))
 			}
 		}
-		writeJSON(200, map[string]any{"id": "rfd_1", "status": st, "failure_reason": map[bool]string{true: "insufficient balance", false: ""}[st == "FAILED"]})
+		if !left.IsPositive() {
+			writeJSON(400, map[string]any{"code": "amount_above_limit", "message": "nothing left to refund"})
+			return
+		}
+		f.refundPolls = 0
+		rf := map[string]any{"id": "rfd_" + strconv.Itoa(len(f.refunds)+1), "status": "RECEIVED", "payment_intent_id": pid, "request_id": rid, "amount": left.InexactFloat64()}
+		f.refunds = append([]map[string]any{rf}, f.refunds...)
+		if f.loseRefund {
+			f.loseRefund = false
+			writeJSON(502, map[string]any{"code": "", "message": "bad gateway"})
+			return
+		}
+		writeJSON(201, rf)
+	case p == "/api/v1/pa/refunds":
+		items := []any{}
+		for _, rf := range f.refunds {
+			if rf["payment_intent_id"] == r.URL.Query().Get("payment_intent_id") {
+				items = append(items, rf)
+			}
+		}
+		writeJSON(200, map[string]any{"items": items, "has_more": false})
+	case strings.HasPrefix(p, "/api/v1/pa/refunds/"):
+		// still queued on the first read, then whatever the test scripted (default SETTLED).
+		f.refundPolls++
+		for _, rf := range f.refunds {
+			if rf["id"] != strings.TrimPrefix(p, "/api/v1/pa/refunds/") {
+				continue
+			}
+			rf["status"] = "ACCEPTED"
+			if f.refundPolls > 1 {
+				rf["status"] = "SETTLED" // the sandbox's terminal state for a paid-out refund
+				if f.refundFinal != "" {
+					rf["status"] = f.refundFinal
+				}
+			}
+			if rf["status"] == "FAILED" {
+				rf["failure_details"] = map[string]any{"code": "insufficient_balance", "message": "insufficient balance"}
+			}
+			writeJSON(200, rf)
+			return
+		}
+		writeJSON(404, map[string]any{"code": "not_found", "message": p})
 	default:
 		writeJSON(404, map[string]any{"code": "not_found", "message": p})
 	}
@@ -303,24 +358,45 @@ func TestAirwallexGatewayFlows(t *testing.T) {
 		t.Fatalf("retried collect created a new intent: %s vs %s", again.ID, rl.ID)
 	}
 
-	// refund: queued (RECEIVED/ACCEPTED) is polled until it settles; here it SUCCEEDs on the second read.
+	// refund: queued (RECEIVED/ACCEPTED) is polled until it settles. A refund the gateway fails after accepting it is
+	// reported failed with the reason; it can be asked for again, under a new reference only.
 	g.pollInterval = time.Millisecond
-	rf, err := g.Refund(ctx, col.ID)
-	if err != nil || rf.Status != "succeeded" || rf.ID != "rfd_1" {
-		t.Fatalf("refund: %+v %v", rf, err)
-	}
-	// a refund the gateway fails after accepting it is reported failed with the reason …
 	f.refundFinal = "FAILED"
-	if rf, err := g.Refund(ctx, col.ID); err != nil || rf.Status != "failed" || rf.ErrorMessage != "insufficient balance" {
+	if rf, err := g.Refund(ctx, col.ID, "dep-1"); err != nil || rf.Status != "failed" || rf.ErrorMessage != "insufficient balance" {
 		t.Fatalf("failed refund: %+v %v", rf, err)
 	}
-	// … and one still queued after the poll budget stays pending (the scanner re-reads it later).
-	f.refundFinal = "ACCEPTED"
-	if rf, err := g.Refund(ctx, col.ID); err != nil || rf.Status != "pending" || rf.ID != "rfd_1" {
-		t.Fatalf("pending refund: %+v %v", rf, err)
+	if rf, err := g.Refund(ctx, col.ID, "dep-1"); err != nil || rf.Status != "failed" || rf.ID != "rfd_1" || len(f.refunds) != 1 {
+		t.Fatalf("the same reference: %+v %v, %d refunds", rf, err, len(f.refunds))
 	}
-	if again, err := g.RetrieveRefund(ctx, "rfd_1"); err != nil || again.Status != "pending" {
-		t.Fatalf("retrieve pending refund: %+v %v", again, err)
+	// One whose answer was lost is found again, not made twice; still queued after the poll budget it stays pending.
+	f.refundFinal, f.loseRefund = "ACCEPTED", true
+	if rf, err := g.Refund(ctx, col.ID, "dep-2"); err == nil {
+		t.Fatalf("a lost answer must be an error: %+v", rf)
+	}
+	if rf, err := g.Refund(ctx, col.ID, "dep-2"); err != nil || rf.Status != "pending" || rf.ID != "rfd_2" || len(f.refunds) != 2 {
+		t.Fatalf("refund after a lost answer: %+v %v, %d refunds", rf, err, len(f.refunds))
+	}
+	f.refundFinal = ""
+	if again, err := g.RetrieveRefund(ctx, "rfd_2"); err != nil || again.Status != "succeeded" {
+		t.Fatalf("retrieve refund: %+v %v", again, err)
+	}
+	// A payment refunded in the gateway's own web app: that refund is the answer. A part of it is not.
+	if rf, err := g.Refund(ctx, col.ID, "dep-3"); err != nil || rf.Status != "succeeded" || rf.ID != "rfd_2" || len(f.refunds) != 2 {
+		t.Fatalf("already refunded: %+v %v, %d refunds", rf, err, len(f.refunds))
+	}
+	f.refunds[0]["amount"] = 5.0
+	if made, err := g.findRefund(ctx, col.ID, "dep-3"); err != nil || made != nil {
+		t.Fatalf("a part of the payment was taken for all of it: %+v %v", made, err)
+	}
+
+	// an amount below the gateway's limit is no decline.
+	f.tooSmall = true
+	if _, err := g.CollectPaymentIntent(ctx, CollectInput{CardTokenID: cst, Amount: decimal.RequireFromString("0.01"), Currency: "USD"}); err != ErrAmountTooSmall {
+		t.Fatalf("below the limit: %v", err)
+	}
+	// the saved card is read again from its consent.
+	if card, err := g.RetrieveCard(ctx, cst); err != nil || card.PanMasked != "*.0008" || card.ExpMonth != 12 || card.ExpYear != 2030 {
+		t.Fatalf("retrieve card: %+v %v", card, err)
 	}
 
 	// token cache: one login served the whole conversation; Ping forces a fresh login.

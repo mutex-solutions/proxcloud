@@ -149,6 +149,28 @@ func (r *Repo) PendingCollectForBill(ctx context.Context, billID string) ([]pric
 	})
 }
 
+// collectBelowMinimum is the metadata.failure of a charge below what the gateway charges at all.
+const collectBelowMinimum = "below_minimum"
+
+// MarkCollectBelowMinimum tags a charge the gateway refused because the amount is too small: no card can pay it.
+func MarkCollectBelowMinimum(t *pricing.CollectTransaction) {
+	if t.Metadata == nil {
+		t.Metadata = map[string]any{}
+	}
+	t.Metadata["failure"] = collectBelowMinimum
+}
+
+// BelowMinimumCollect returns the bill's last charge when the gateway refused it as too small, else nil.
+func (r *Repo) BelowMinimumCollect(ctx context.Context, billID string) (*pricing.CollectTransaction, error) {
+	var t pricing.CollectTransaction
+	found, err := r.collects.FindOne(ctx, pgdoc.M{"billId": billID, "status": pgdoc.M{"$ne": string(pricing.CollectTransactionStatusCancelled)}},
+		&t, pgdoc.Sort(pgdoc.Desc("_id")))
+	if err != nil || !found || t.Metadata["failure"] != collectBelowMinimum {
+		return nil, err
+	}
+	return &t, nil
+}
+
 // CreditCardByToken finds a profile's stored card by its gateway token (nil if absent) — the
 // card-confirm callback's duplicate guard.
 func (r *Repo) CreditCardByToken(ctx context.Context, bpID, tokenID string) (*CreditCard, error) {
@@ -219,10 +241,12 @@ func RestoreAccountCredit(ac *pricing.AccountCredit, amount decimal.Decimal, now
 	ac.UpdatedAt = &now
 }
 
-// RefundedAccountCreditTransactions lists REFUNDED deposits updated after `since` — the scanner
-// filters those whose gateway refund is still pending.
+// RefundedAccountCreditTransactions lists the REFUNDED deposits whose gateway refund is still pending, however old, and
+// those updated after `since`, whose refund can still come back.
 func (r *Repo) RefundedAccountCreditTransactions(ctx context.Context, since time.Time) ([]AccountCreditTransaction, error) {
-	return findTyped[AccountCreditTransaction](ctx, r.credits, pgdoc.M{"status": "REFUNDED", "updatedAt": pgdoc.M{"$gt": since}})
+	return findTyped[AccountCreditTransaction](ctx, r.credits, pgdoc.M{"status": "REFUNDED", "$or": []pgdoc.M{
+		{"metadata.refund.status": "PENDING"}, {"updatedAt": pgdoc.M{"$gt": since}},
+	}})
 }
 
 // CreateAccountCredit inserts a NEW spendable AccountCredit (the deposit credit)

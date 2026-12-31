@@ -223,10 +223,11 @@ export default function CardsPage() {
   )
 }
 
-// Add-card flow ("like GCP"): POST /card/{bp}/add {paymentGatewayId} → a manual-capture 1.00
-// verification PaymentIntent (client_secret + customer) → confirm it with the gateway's card
-// element (Stripe confirmCardPayment / Airwallex card.confirm with a merchant-initiated consent)
-// → GET the card-confirm callback so the API stores the card and releases the hold.
+// Add-card flow ("like GCP"): POST /card/{bp}/add {paymentGatewayId} → a verification
+// intent (client_secret + customer) → confirm it with the gateway's card element (Stripe
+// confirmCardSetup / Airwallex card.confirm with a merchant-initiated consent) → GET the
+// card-confirm callback so the API stores the card. Airwallex checks a card with a hold
+// (verificationAmount), which the callback releases; Stripe checks it without an amount.
 function AddCardDialog({
   open, onOpenChange, bp, gateways, preferredGatewayId, currency, onAdded,
 }: {
@@ -305,7 +306,7 @@ function AddCardDialog({
     }
   }
 
-  const hold = fmtMoney(setup?.verificationAmount ?? 1, setup?.currency ?? currency)
+  const hold = setup?.verificationAmount ? fmtMoney(setup.verificationAmount, setup.currency ?? currency) : null
   const shownError = error ?? el.error
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -313,8 +314,10 @@ function AddCardDialog({
         <DialogHeader>
           <DialogTitle>Add card</DialogTitle>
           <DialogDescription>
-            To verify the card we place a temporary {hold} hold that is released immediately — nothing is
-            charged. Card details go directly to {gateway?.thirdParty ?? "the payment gateway"} — they never touch ProxCloud.
+            {hold
+              ? `To verify the card we place a temporary ${hold} hold that is released immediately — nothing is charged.`
+              : "We verify the card with its bank — nothing is charged."}{" "}
+            Card details go directly to {gateway?.thirdParty ?? "the payment gateway"} — they never touch ProxCloud.
           </DialogDescription>
         </DialogHeader>
         <GatewaySelect gateways={gateways} value={gwId} onChange={setGwId} disabled={saving} />

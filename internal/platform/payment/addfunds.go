@@ -748,16 +748,15 @@ func newAccountCredit(ctx context.Context, b *billing.Repo, billingProfileID, cu
 }
 
 // RefundFunds is the admin refund endpoint: full-refund a SUCCESS deposit's PaymentIntent. A credit
-// partly spent, or a savings contract the deposit paid and that still runs, refuses it. When the
-// gateway accepts the refund (succeeded, or still processing — Airwallex settles refunds
-// asynchronously) the spendable AccountCredit is voided right away (zero balance + refundedAt,
-// never deleted — the money is on its way back and must not be spendable meanwhile) and the txn is
-// REFUNDED with metadata.refund = {id, status, creditAmount}. A refund the gateway refuses is a
-// 400 with the gateway's reason and changes nothing. The credit note mail (send_refunded_invoice,
-// billing.CreditNoteNumber) goes out when the refund is confirmed: immediately for a succeeded
-// one, from the scanner (ReconcileRefund) for a pending one. Non-refund-capable gateways → 400.
+// partly spent, or a savings contract the deposit paid and that still runs, refuses it. Non-refund-capable gateways → 400.
+//
+// The refund is written down before the gateway is asked: the spendable AccountCredit is voided (zero balance +
+// refundedAt, never deleted) and the txn is REFUNDED with metadata.refund = {status: PENDING, reference, requestedAt,
+// creditAmount}. The gateway is then asked with that reference, which makes one refund however often it is asked. Its
+// answer is recorded by recordRefund; a refusal puts everything back and is a 400 with the gateway's reason. When there
+// is no answer the row stays as it is, and the scanner asks again (ReconcileRefund).
 func (s *AddFundsService) RefundFunds(ctx context.Context, txnID string) (*billing.AccountCreditTransaction, error) {
-	// The gateway call cannot be taken back: a browser leaving must not lose the void that follows it.
+	// The gateway call cannot be taken back: a browser leaving must not stop what follows it.
 	ctx = context.WithoutCancel(ctx)
 	txn, err := s.billing.AccountCreditTransactionByID(ctx, txnID)
 	if err != nil {
@@ -770,14 +769,15 @@ func (s *AddFundsService) RefundFunds(ctx context.Context, txnID string) (*billi
 	if err != nil {
 		return nil, err
 	}
-	var saved *billing.AccountCreditTransaction
-	succeeded := false
-	// ponytail: holds the profile's credit lock across the gateway call so nothing can spend the credit
-	// between the check and the void. Reserve-then-call if a slow gateway ever blocks a profile for long.
+	var g Gateway
+	var reference string
 	err = s.billing.WithProfileLock(ctx, txn.BillingProfileID, func(ctx context.Context) error {
 		cur, err := s.billing.AccountCreditTransactionByID(ctx, txnID)
 		if err != nil {
 			return err
+		}
+		if cur == nil {
+			return httpx.NotFound(fmt.Sprintf("Transaction %s not found ", txnID))
 		}
 		txn = cur
 		if txn.Status != "SUCCESS" {
@@ -811,26 +811,17 @@ func (s *AddFundsService) RefundFunds(ctx context.Context, txnID string) (*billi
 			return httpx.BadRequest(fmt.Sprintf("Cannot refund: %s of this %s %s deposit has already been spent. Only an unspent deposit can be refunded.",
 				spent.StringFixed(2), ac.InitialAmount.StringFixed(2), ac.Currency))
 		}
-		g, err := cardGateway(s.gatewayFor, gw)
-		if err != nil {
+		if g, err = cardGateway(s.gatewayFor, gw); err != nil {
 			return err
-		}
-		rf, err := g.Refund(ctx, txn.ExternalID)
-		if err != nil {
-			return err
-		}
-		if rf.Status == "failed" {
-			return httpx.BadRequest("Refund refused by the payment provider: " + gatewayErrorMessage(rf.ErrorMessage, ""))
 		}
 		now := time.Now().UTC()
-		refund := pgdoc.M{"id": rf.ID, "status": "PENDING", "requestedAt": now}
-		if rf.Status == "succeeded" {
-			refund["status"] = "SUCCEEDED"
-			succeeded = true
-		}
+		// Of this attempt, not of the deposit alone: a refund that failed can be asked for again, and the gateway answers
+		// a reference it knows with the refund that failed.
+		reference = fmt.Sprintf("%s-%d", txn.ID, now.UnixMilli())
+		refund := pgdoc.M{"status": "PENDING", "reference": reference, "requestedAt": now}
 		if ac != nil {
 			if ac.Amount != nil {
-				refund["creditAmount"] = ac.Amount.String() // restored if the refund fails later
+				refund["creditAmount"] = ac.Amount.String() // restored if the refund fails
 			}
 			billing.MarkAccountCreditRefunded(ac, now)
 			if err := s.billing.SaveAccountCredit(ctx, ac); err != nil {
@@ -842,16 +833,24 @@ func (s *AddFundsService) RefundFunds(ctx context.Context, txnID string) (*billi
 			txn.Metadata = pgdoc.M{}
 		}
 		txn.Metadata["refund"] = refund
-		saved, err = s.billing.SaveAccountCreditTransaction(ctx, txn)
+		txn, err = s.billing.SaveAccountCreditTransaction(ctx, txn)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	if succeeded {
-		s.notifyRefunded(ctx, saved)
+	rf, err := g.Refund(ctx, txn.ExternalID, reference)
+	if err != nil {
+		slog.Error("payment: the refund could not be confirmed with the gateway and is asked for again", "txn", txn.ID, "reference", reference, "err", err)
+		return txn, nil
 	}
-	return saved, nil
+	if txn, err = s.recordRefund(ctx, txn, rf, false); err != nil {
+		return nil, err
+	}
+	if rf.Status == "failed" {
+		return nil, httpx.BadRequest("Refund refused by the payment provider: " + gatewayErrorMessage(rf.ErrorMessage, ""))
+	}
+	return txn, nil
 }
 
 // notifyRefunded mails the customer the credit note (send_refunded_invoice).
@@ -876,19 +875,55 @@ func refundState(txn *billing.AccountCreditTransaction) pgdoc.M {
 	return nil
 }
 
-// ReconcileRefund re-reads a still-pending refund at the gateway (the scanner's leg):
-//   - SUCCEEDED → the refund is confirmed: metadata.refund.status = SUCCEEDED + the credit note mail.
-//   - FAILED → the money did not go back: the voided credit is restored to the balance it had, the
-//     txn returns to SUCCESS (metadata.refund.status = FAILED + the gateway reason), the customer is
-//     told (refund_failed) and so is the operator's finance mailbox (refund_failed_operator).
-//   - anything else → still pending, checked again next pass.
+const (
+	// refundFollowed is how long a refund is still read after it succeeded: a bank can return it for up to 30 days.
+	refundFollowed   = 35 * 24 * time.Hour
+	refundCheckEvery = 24 * time.Hour
+)
+
+// refundTime reads a time off metadata.refund (zero when it has none).
+func refundTime(st pgdoc.M, key string) time.Time {
+	switch v := st[key].(type) {
+	case time.Time:
+		return v
+	case string:
+		t, _ := time.Parse(time.RFC3339Nano, v)
+		return t
+	}
+	return time.Time{}
+}
+
+// refundDue reports whether the gateway has to be asked about a refund now: a pending one always (a card refund can wait
+// 45 days for the operator's balance), one that succeeded daily while its bank can still return it.
+func refundDue(st pgdoc.M, now time.Time) bool {
+	switch st["status"] {
+	case "PENDING":
+		return true
+	case "SUCCEEDED":
+		settled := refundTime(st, "settledAt")
+		if settled.IsZero() {
+			settled = refundTime(st, "requestedAt")
+		}
+		last := refundTime(st, "checkedAt")
+		if last.IsZero() {
+			last = settled
+		}
+		return now.Sub(settled) < refundFollowed && now.Sub(last) >= refundCheckEvery
+	}
+	return false
+}
+
+// ReconcileRefund asks the gateway about a refund (the scanner's leg, see refundDue) and records the answer. A refund
+// whose first answer was lost has no id yet: it is asked for again with its reference, which finds the one that was
+// made, or makes the one that never reached the gateway.
 func (s *AddFundsService) ReconcileRefund(ctx context.Context, txn *billing.AccountCreditTransaction) error {
 	st := refundState(txn)
-	if txn.Status != "REFUNDED" || st == nil || st["status"] != "PENDING" {
+	if txn.Status != "REFUNDED" || st == nil {
 		return nil
 	}
 	refundID, _ := st["id"].(string)
-	if refundID == "" {
+	reference, _ := st["reference"].(string)
+	if refundID == "" && reference == "" {
 		return nil
 	}
 	gw, err := s.billing.GetGateway(ctx, txn.PaymentGatewayID)
@@ -899,43 +934,92 @@ func (s *AddFundsService) ReconcileRefund(ctx context.Context, txn *billing.Acco
 	if err != nil {
 		return err
 	}
-	rf, err := g.RetrieveRefund(ctx, refundID)
+	var rf RefundResult
+	if refundID != "" {
+		rf, err = g.RetrieveRefund(ctx, refundID)
+	} else {
+		rf, err = g.Refund(ctx, txn.ExternalID, reference)
+	}
 	if err != nil {
 		return err
 	}
+	_, err = s.recordRefund(ctx, txn, rf, true)
+	return err
+}
+
+// recordRefund writes the gateway's answer about a refund on the deposit it belongs to:
+//   - succeeded → metadata.refund.status = SUCCEEDED + the credit note mail (send_refunded_invoice), once.
+//   - failed → the money did not go back: the voided credit is restored to the balance it had, the
+//     txn returns to SUCCESS (metadata.refund.status = FAILED + the gateway reason) and, when mailFailure, the customer is
+//     told (refund_failed) and so is the operator's finance mailbox (refund_failed_operator).
+//   - anything else → pending, also after a success: the bank returned it and the gateway tries again.
+//
+// It works on the row as it is now, so of two passes with the same answer one changes it and mails.
+func (s *AddFundsService) recordRefund(ctx context.Context, txn *billing.AccountCreditTransaction, rf RefundResult, mailFailure bool) (*billing.AccountCreditTransaction, error) {
+	asked := refundState(txn)
 	now := time.Now().UTC()
-	switch rf.Status {
-	case "succeeded":
-		st["status"], st["settledAt"] = "SUCCEEDED", now
-		txn.Metadata["refund"] = st
-		if _, err := s.billing.SaveAccountCreditTransaction(ctx, txn); err != nil {
+	settled, failed, restored := false, false, ""
+	err := s.billing.WithProfileLock(ctx, txn.BillingProfileID, func(ctx context.Context) error {
+		cur, err := s.billing.AccountCreditTransactionByID(ctx, txn.ID)
+		if err != nil || cur == nil {
 			return err
 		}
-		s.notifyRefunded(ctx, txn)
-	case "failed":
-		st["status"], st["failedAt"], st["failureReason"] = "FAILED", now, rf.ErrorMessage
-		txn.Metadata["refund"] = st
-		restored := ""
-		if id, _ := txn.AccountCredit["id"].(string); id != "" {
-			if ac, _ := s.billing.AccountCreditByID(ctx, id); ac != nil {
-				amount := decimal.Zero
-				if v, _ := st["creditAmount"].(string); v != "" {
-					amount, _ = decimal.NewFromString(v)
-				}
-				billing.RestoreAccountCredit(ac, amount, now)
-				if err := s.billing.SaveAccountCredit(ctx, ac); err != nil {
+		txn = cur
+		st := refundState(cur)
+		if cur.Status != "REFUNDED" || st == nil || st["reference"] != asked["reference"] {
+			return nil
+		}
+		if rf.Status == "pending" && st["status"] == "PENDING" && st["id"] == rf.ID {
+			return nil
+		}
+		if rf.ID != "" {
+			st["id"] = rf.ID
+		}
+		st["checkedAt"] = now
+		switch rf.Status {
+		case "succeeded":
+			if st["status"] != "SUCCEEDED" {
+				settled = st["settledAt"] == nil
+				st["status"], st["settledAt"] = "SUCCEEDED", now
+			}
+		case "failed":
+			failed = true
+			st["status"], st["failedAt"], st["failureReason"] = "FAILED", now, rf.ErrorMessage
+			if id, _ := txn.AccountCredit["id"].(string); id != "" {
+				ac, err := s.billing.AccountCreditByID(ctx, id)
+				if err != nil {
 					return err
 				}
-				restored = amount.StringFixed(2)
+				if ac != nil {
+					amount := decimal.Zero
+					if v, _ := st["creditAmount"].(string); v != "" {
+						amount, _ = decimal.NewFromString(v)
+					}
+					billing.RestoreAccountCredit(ac, amount, now)
+					if err := s.billing.SaveAccountCredit(ctx, ac); err != nil {
+						return err
+					}
+					restored = amount.StringFixed(2)
+				}
 			}
+			cur.Status = "SUCCESS"
+		default:
+			st["status"] = "PENDING"
 		}
-		txn.Status = "SUCCESS"
-		if _, err := s.billing.SaveAccountCreditTransaction(ctx, txn); err != nil {
-			return err
-		}
+		cur.Metadata["refund"] = st
+		_, err = s.billing.SaveAccountCreditTransaction(ctx, cur)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if settled {
+		s.notifyRefunded(ctx, txn)
+	}
+	if failed && mailFailure {
 		s.notifyRefundFailed(ctx, txn, rf.ErrorMessage, restored)
 	}
-	return nil
+	return txn, nil
 }
 
 // notifyRefundFailed tells the customer (refund_failed) and the finance mailbox

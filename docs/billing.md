@@ -1045,7 +1045,8 @@ Applied credits are embedded on the bill as `AppliedAccountCredit` /
 - **`CurrentDue`** = `Σ scaleTotal(unpaid)` over the same `SENT`/`OPEN` bills — so
   `balance = credits − due` reconciles exactly.
 - **`DueBills`** = the `dueAt` instants of `SENT` bills whose `dueAt` has passed
-  (the dunning trigger inputs).
+  (the dunning trigger inputs). A bill the card gateway refused as below its smallest
+  charge is left out ([Deposit / collect by card](#deposit--collect-by-card)).
 
 **`billing.PayableAmount`** is what is left to pay with tax on `SENT` bills only, in
 the profile's currency: the sum of the `unpaidGrossAmount` of those bills
@@ -1197,6 +1198,13 @@ marks the txn `REFUNDED`. The gateway refunds a charge in full, so a deposit who
 partly spent is refused with the amount spent, and so is the deposit of a savings contract
 that still runs: cancel the contract first.
 
+The void and the `REFUNDED` status are stored first, with `metadata.refund` (`status` `PENDING` and
+a `reference`), and the gateway is asked after that. The reference is the Stripe idempotency key and the
+Airwallex `request_id`, so asking again finds the first refund instead of making a second one; a payment already
+refunded in the gateway's own console is taken over the same way. A refusal puts the credit back and answers
+`400` with the gateway's reason. When the gateway does not answer, the deposit stays `REFUNDED` with the refund
+`PENDING`, and [the scanner](#the-stuck-transaction-scanner) asks again until there is an answer.
+
 **Credit concurrency.** Every read-check-write of a profile's credit (pay a bill from
 credit, bill issue, refund, an operator's edit or delete of an account credit) runs in one
 transaction under `Repo.WithProfileLock`, a per-profile advisory lock.
@@ -1221,8 +1229,8 @@ Every amount used to go to Stripe times 100, whatever the currency: a profile in
 was charged a hundred times its bill, one in KWD or BHD a tenth of it. The gross a deposit or a
 charge stores is rounded to what the currency can carry before it is stored
 (`ChargeableAmount`, HALF_UP), so the transaction shows the amount the gateway was asked for. An
-amount that is nothing in its currency (0.4 JPY) is refused before the gateway. The card
-verification hold is 1.00, or 100 units in a zero-decimal currency.
+amount that is nothing in its currency (0.4 JPY) is refused before the gateway. The hold that verifies a
+card at Airwallex is 1.00, or 100 units in a zero-decimal currency; Stripe verifies a card without an amount.
 
 ### Deposit / collect by card
 
@@ -1234,7 +1242,9 @@ verification hold is 1.00, or 100 units in a zero-decimal currency.
 - **`CollectAll` / `CollectBillingProfile`** — the `monthlyCollect` cron
   (`0 0 7 1,5,9,13,16 * *`): for each non-suspended profile with `SENT` bills and a
   current card, charge the unpaid amount and `ApplyPaidCollectOnBill` (→ bill
-  `PAID`). No card → a "customer has no card" email.
+  `PAID`). No card → a "customer has no card" email. A card counts to the end of its
+  expiry month. An expired one is read again at its gateway first, because a bank's replacement card
+  keeps working under the saved token; a new expiry and number are stored.
 
 `runCollect` persists a `PENDING` `CollectTransaction`, charges the card, then
 `processCollect` retrieves the PI and settles on SUCCESS. An amount with more decimals than its
@@ -1242,11 +1252,19 @@ currency carries goes to the gateway rounded HALF_DOWN (`gatewayAmount`); the st
 already at that precision. A deposit by card rounds its net to two decimals like `AddFunds`, so the
 credit it mints holds no fraction of a cent the card was not charged for.
 
+A gateway has a smallest charge (<https://docs.stripe.com/currencies#minimum-and-maximum-charge-amounts>:
+0.50 USD, 4.00 HKD, or the equivalent in the currency the Stripe account settles in). Only its answer says whether a bill is
+below it. Such a charge ends `FAILED` with `metadata.failure` `below_minimum` and that reason, and nothing was
+charged. The customer gets no payment-failed mail, the bill stays `SENT` and the collect job does not try it again at that
+gateway unless its amount grows, and it does not count as overdue for a `DUE_DATE` suspension. It still counts in the balance.
+The customer can pay it from account credit.
+
 ### Register card
 
 `payment.RegisterCardService` stores a card via a Stripe **SetupIntent** (no
-charge). `RegisterCard` creates a `PENDING` `CreditCardTransaction` + SetupIntent
-and returns `metadata.client_secret`; `ProcessRegisterCard` (the confirm callback)
+charge and no hold, so no minimum amount applies). At Airwallex it is a hold that is released once the card is
+stored, and `metadata.verificationAmount` names it. `RegisterCard` creates a `PENDING` `CreditCardTransaction` + the
+intent and returns `metadata.client_secret`; `ProcessRegisterCard` (the confirm callback)
 stores the resulting card PaymentMethod as a `CreditCard` on success (empty
 `metadata` map preserved) and marks the txn `SUCCESS`.
 
@@ -1273,6 +1291,11 @@ through the same idempotent `Process` paths the callbacks use — so a deposit w
 callback never landed, or a collect a pod died mid-processing, eventually resolves.
 A stuck charge on an already-`PAID` bill never settles it again: if the gateway says it
 succeeded it becomes spendable credit, otherwise it is `CANCELLED`.
+
+Each pass also asks about refunds. A `PENDING` one is asked about however old it is: Stripe holds a card refund for up to 45
+days when the account's balance is short, and then fails it. One that succeeded is read again once a day for 35 days, since
+the customer's bank can still return the money for up to 30. A refund that fails, early or late, gives the
+credit back, returns the deposit to `SUCCESS` and mails the customer and the finance mailbox.
 
 A failed re-check says nothing about the payment. Only the gateway answering 404 (no such
 intent) closes the transaction as `FAILED`. Any other error (network, 5xx, rate limit,
@@ -1313,8 +1336,7 @@ A bill is replaced whole, so everything that reads one and writes it holds the p
 (`pricing.ProfileLockKey`, through `billing.Repo.WithProfileLock` outside pricing): the charge,
 pay with credits, issuing or deleting at send, a recorded manual payment, a card charge settling,
 and the admin bill update and delete. A move between profiles takes both, in sorted order. Gateway
-calls stay outside it, except a deposit refund, which holds it across the gateway call so the
-credit cannot be spent meanwhile; a charge for that profile waits behind it. A charge succeeding on
+calls stay outside it: a deposit refund voids the credit under the lock and asks the gateway afterwards. A charge succeeding on
 a bill that was paid some other way meanwhile becomes spendable credit, and one the bill already
 holds changes nothing.
 
@@ -1536,7 +1558,7 @@ and the Admin API activate whatever the constraints say.
 
 | Constraint | Met when |
 |---|---|
-| `paymentMethod` | a card is saved that expires after this month, or a deposit is made. `paymentMethodCard` and `paymentMethodDeposit` say which by the same rule; they have no effect while `paymentMethod` is `DISABLED`. A deposit counts from `minimumDepositAmount` on (base currency, without tax): the credits made from payments, summed, refunded ones left out. Never met while `autoActivationEnabled` is off |
+| `paymentMethod` | a card is saved that expires this month or later, or a deposit is made. `paymentMethodCard` and `paymentMethodDeposit` say which by the same rule; they have no effect while `paymentMethod` is `DISABLED`. A deposit counts from `minimumDepositAmount` on (base currency, without tax): the credits made from payments, summed, refunded ones left out. Never met while `autoActivationEnabled` is off |
 | `billingProfileValidation` | an operator approved a `billingProfileValidation` of the profile. A save of the details that leaves the profile `NEW` queues one, unless one is `PENDING` or `APPROVED` (`Repo.requestValidation`) |
 
 They are checked at the first save of the billing details, when a card is saved or a deposit settles
@@ -1570,7 +1592,7 @@ min).
 
 - **`BALANCE`** — eligible when `balance ≤ limit.balance`.
 - **`DUE_DATE`** — eligible when any due bill is at least `limit.days` past its
-  `dueAt`.
+  `dueAt`. A bill too small for the card gateway to charge is not one (`DueBills`).
 
 `StartAtSuspensionLimit` picks the notification "entry" limit (BALANCE → max
 balance threshold; DUE_DATE → min days), falling back to `suspendedAt`.

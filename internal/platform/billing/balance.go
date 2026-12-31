@@ -74,7 +74,13 @@ func (s *BalanceService) DueBills(ctx context.Context, bpID string, now time.Tim
 	for i := range bills {
 		b := &bills[i]
 		if b.Status == pricing.BillStatusSent && b.DueAt != nil && !b.DueAt.After(now) {
-			out = append(out, *b.DueAt)
+			small, err := s.repo.BelowMinimumCollect(ctx, b.ID)
+			if err != nil {
+				return nil, err
+			}
+			if small == nil {
+				out = append(out, *b.DueAt)
+			}
 		}
 	}
 	return out, nil

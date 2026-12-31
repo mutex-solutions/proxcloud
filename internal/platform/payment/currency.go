@@ -84,7 +84,7 @@ func stripeWireExponent(currency string) int32 {
 	return MinorUnitExponent(c)
 }
 
-// CardVerificationAmount is the hold placed on a card being registered: 1.00 in a currency with
+// CardVerificationAmount is the hold placed on a card being registered at Airwallex (Stripe needs none): 1.00 in a currency with
 // decimals, 100 units in a zero-decimal one (1 yen is below what a gateway authorizes).
 func CardVerificationAmount(currency string) decimal.Decimal {
 	if MinorUnitExponent(currency) == 0 {
