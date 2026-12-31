@@ -67,7 +67,7 @@ func (h *Handler) reconcileRunnerControl(ctx context.Context, work runners.PoolW
 		return h.finishRunnerResume(ctx, s, p.ProjectID, p.ID)
 	case runners.DeletePool:
 		if p.State != runners.Paused || p.Stored != p.Acknowledged {
-			return h.ReconcileRunnerListener(ctx, p.ProjectID, p.ID)
+			return h.ReconcileRunnerListener(ctx, p.ProjectID, p.ID, work.Turn)
 		}
 		if p.ScaleSetID != 0 || p.SetCreatePending {
 			if err := h.ReconcileRunnerScaleSet(ctx, p.ProjectID, p.ID, true); err != nil {
@@ -76,7 +76,7 @@ func (h *Handler) reconcileRunnerControl(ctx context.Context, work runners.PoolW
 		}
 		return h.finishRunnerDelete(ctx, s, p.ProjectID, p.ID)
 	case "":
-		return h.ReconcileRunnerListener(ctx, p.ProjectID, p.ID)
+		return h.ReconcileRunnerListener(ctx, p.ProjectID, p.ID, work.Turn)
 	default:
 		return runners.ErrConflict
 	}

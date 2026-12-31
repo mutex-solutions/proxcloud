@@ -2,6 +2,7 @@ package githubapp
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,19 +18,13 @@ import (
 )
 
 // RunnerScaleSetSDK constructs the pinned Actions SDK from the runners App
-// only, scoped to the proved organization/installation. The private-group
-// read also verifies the installation owner; only the caller's bound group
-// may be used. App and installation secrets never leave this client boundary.
-func (c *Client) RunnerScaleSetSDK(ctx context.Context, proof RunnerOrganization, name string, group int64) (*scaleset.Client, error) {
-	if c == nil || c.app.Purpose != Runners || group < 1 {
+// only, scoped to the proved organization/installation. The caller has read its
+// bound group with PrivateRunnerGroup in the same pass, which also verifies the
+// installation owner: a second read here would only spend the hourly quota.
+// App and installation secrets never leave this client boundary.
+func (c *Client) RunnerScaleSetSDK(proof RunnerOrganization) (*scaleset.Client, error) {
+	if c == nil || c.app.Purpose != Runners {
 		return nil, ErrConfig
-	}
-	actual, err := c.PrivateRunnerGroup(ctx, proof, name)
-	if err != nil {
-		return nil, err
-	}
-	if actual != group {
-		return nil, ErrInstallation
 	}
 	return c.runnerScaleSetSDK(proof)
 }
@@ -181,7 +176,7 @@ func RunnerSDKError(err error) error {
 	}
 	var limited *scaleset.RateLimitError
 	if errors.As(err, &limited) {
-		return &StatusError{Status: limited.StatusCode, RetryAfter: limited.RetryAfter}
+		return &StatusError{Status: limited.StatusCode, RetryAfter: cmp.Or(limited.RetryAfter, secondaryLimitWait)}
 	}
 	for _, sentinel := range []error{context.Canceled, context.DeadlineExceeded, scaleset.ConflictError, scaleset.NotFoundError, scaleset.JobStillRunningError, scaleset.RunnerNotFoundError} {
 		if errors.Is(err, sentinel) {

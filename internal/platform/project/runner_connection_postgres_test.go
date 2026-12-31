@@ -340,7 +340,7 @@ func TestRunnerListenerStoresTheShortage(t *testing.T) {
 		{runners.Refused("provider could not be read", nil), runners.ShortNode}, // says nothing about the room
 	} {
 		s.h.runnerGate = fullSite{tc.err}
-		if err := s.h.ReconcileRunnerListener(t.Context(), "p", "pool"); !errors.Is(err, runners.ErrBlocked) {
+		if err := s.h.ReconcileRunnerListener(t.Context(), "p", "pool", 0); !errors.Is(err, runners.ErrBlocked) {
 			t.Fatal(err)
 		}
 		if p := s.pool("pool"); p.Shortage != tc.want || p.State != runners.Active {

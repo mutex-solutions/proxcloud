@@ -215,6 +215,10 @@ func TestRepoAccess(t *testing.T) {
 	if _, err := c.Open(ctx, 17, repo); !errors.Is(err, ErrInstallation) {
 		t.Fatal(err)
 	}
+	status = 422 // the repository was taken out of the installation
+	if _, err := c.Open(ctx, 17, repo); !errors.Is(err, ErrRepository) {
+		t.Fatal(err)
+	}
 	c.now = func() time.Time { return a.expires }
 	if _, _, err := a.Head(ctx, "main", ""); !errors.Is(err, ErrExpired) {
 		t.Fatal(err)
@@ -242,5 +246,26 @@ func TestBoundedErrors(t *testing.T) {
 	cancel()
 	if _, err := c.convert(ctx, Builds, "hidden"); !errors.Is(err, context.Canceled) {
 		t.Fatal("cancellation ignored")
+	}
+}
+
+// GitHub answers a secondary rate limit with 403 as well, without a time and with quota left. Only the text tells.
+func TestSecondaryRateLimitWaitsAMinute(t *testing.T) {
+	c, _, mux := fixture(t)
+	var body string
+	mux.HandleFunc("GET api.github.com/app", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "4000")
+		w.WriteHeader(403)
+		io.WriteString(w, body)
+	})
+	for text, want := range map[string]time.Duration{
+		`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`: time.Minute,
+		`{"message":"Resource not accessible by integration"}`:                                                    0,
+	} {
+		body = text
+		var status *StatusError
+		if err := c.Check(t.Context()); !errors.As(err, &status) || status.Status != 403 || status.RetryAfter != want || strings.Contains(err.Error(), "limit") {
+			t.Errorf("%s: %v, wait %v", text, err, status)
+		}
 	}
 }

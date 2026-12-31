@@ -113,9 +113,14 @@ func (s *Store) RunnerWork(ctx context.Context, after string, limit int) ([]Pool
 	if err := s.pools.Find(ctx, filter, &pools, pgdoc.Sort(pgdoc.Asc("_id")), pgdoc.Limit(int64(limit))); err != nil {
 		return nil, err
 	}
+	vms, err := s.Counts(ctx, pools...)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]PoolWork, 0, len(pools))
 	for _, p := range pools {
-		out = append(out, PoolWork{p.ID, p.ProjectID, p.Binding.InstallationID})
+		n := vms[p.ID]
+		out = append(out, PoolWork{PoolID: p.ID, ProjectID: p.ProjectID, InstallationID: p.Binding.InstallationID, Pending: n.Starting+n.Removing > 0})
 	}
 	return out, nil
 }

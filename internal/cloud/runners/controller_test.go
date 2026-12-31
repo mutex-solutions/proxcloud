@@ -8,9 +8,12 @@ import (
 	"log/slog"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/actions/scaleset"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/githubapp"
 )
@@ -24,19 +27,104 @@ func TestRunnerControllerFairnessAcrossPagesAndInstallations(t *testing.T) {
 	if err := s.addPage(noisy, now, time.Second); err != nil || s.after != "p63" {
 		t.Fatalf("page cursor: %q %v", s.after, err)
 	}
-	if got := s.take(now, 4); !reflect.DeepEqual(got, noisy[:1]) {
-		t.Fatalf("one installation monopolized parallel workers: %+v", got)
+	// Pools of one installation run side by side, but quiet ones leave a worker for a pool with a VM on its way.
+	if got := s.take(now, 4); !reflect.DeepEqual(got, noisy[:3]) {
+		t.Fatalf("quiet pools of one installation: %+v", got)
 	}
 	quiet := PoolWork{PoolID: "z01", ProjectID: "project-b", InstallationID: 2}
-	if !s.shouldRead(now) || s.addPage([]PoolWork{quiet}, now, time.Second) != nil || s.after != "" {
+	boot := PoolWork{PoolID: "z02", ProjectID: "project-a", InstallationID: 1, Pending: true}
+	if !s.shouldRead(now) || s.addPage([]PoolWork{quiet, boot}, now, time.Second) != nil || s.after != "" {
 		t.Fatal("later pages starved behind installation work")
 	}
-	if got := s.take(now, 4); !reflect.DeepEqual(got, []PoolWork{quiet}) {
-		t.Fatalf("other installation did not get a turn: %+v", got)
+	quiet.Turn, boot.Turn = ShortReceive, ShortReceive
+	if got := s.take(now, 4); !reflect.DeepEqual(got, []PoolWork{boot}) {
+		t.Fatalf("a pool with a VM on its way waited for quiet polls: %+v", got)
 	}
 	s.finish(now, time.Second, passResult{work: noisy[0]})
-	if got := s.take(now, 4); !reflect.DeepEqual(got, noisy[1:2]) {
-		t.Fatalf("same-installation round robin: %+v", got)
+	if got := s.take(now, 4); !reflect.DeepEqual(got, []PoolWork{quiet}) {
+		t.Fatalf("other installation did not get the next turn: %+v", got)
+	}
+	s.finish(now, time.Second, passResult{work: noisy[1]})
+	next := noisy[3]
+	next.Turn = ShortReceive
+	if got := s.take(now, 4); !reflect.DeepEqual(got, []PoolWork{next}) {
+		t.Fatalf("round robin: %+v", got)
+	}
+}
+
+// heldSession is GitHub's queue without a message: it holds each poll for about 50 seconds.
+type heldSession struct{ runnerSessionFake }
+
+func (*heldSession) GetMessage(ctx context.Context, _, _ int) (*scaleset.RunnerScaleSetMessage, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(longPoll):
+		return nil, nil
+	}
+}
+
+// Quiet pools of the same organization hold their polls while one pool brings a VM up over several passes. The VM must be
+// ready long before BootWait, and every quiet pool must still get its turn within about a minute.
+func TestRunnerControllerBootsBesideQuietPools(t *testing.T) {
+	for _, quiet := range []int{1, 3, 6, 12} {
+		t.Run(fmt.Sprint(quiet), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, stop := context.WithCancel(t.Context())
+				defer stop()
+				var mu sync.Mutex
+				start := time.Now()
+				boots, ready, polls := 0, time.Duration(0), map[string][]time.Time{}
+				c := Controller{
+					Source: workSourceFunc(func(context.Context, string, int) ([]PoolWork, error) {
+						mu.Lock()
+						defer mu.Unlock()
+						var page []PoolWork
+						for i := range quiet {
+							page = append(page, PoolWork{PoolID: fmt.Sprintf("a%02d", i), ProjectID: "p", InstallationID: 1})
+						}
+						return append(page, PoolWork{PoolID: "boot", ProjectID: "p", InstallationID: 1, Pending: boots < 5}), nil
+					}),
+					Pass: func(ctx context.Context, work PoolWork) error {
+						mu.Lock()
+						polls[work.PoolID] = append(polls[work.PoolID], time.Now())
+						mu.Unlock()
+						session := ScaleSession{sdk: &heldSession{}, set: 42, fence: allowRunner, until: time.Now().Add(time.Hour), ReceiveTimeout: work.Turn}
+						if _, err := session.Poll(ctx, 42, 0, 1); !errors.Is(err, ErrNoMessage) {
+							return err
+						}
+						if work.PoolID == "boot" { // reserve and clone, lease, boot, register, online
+							mu.Lock()
+							if boots++; boots == 5 {
+								ready = time.Since(start)
+							}
+							mu.Unlock()
+						}
+						return nil
+					},
+				}
+				done := make(chan error, 1)
+				go func() { done <- c.Run(ctx) }()
+				time.Sleep(10 * time.Minute)
+				stop()
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				if ready == 0 || ready > 90*time.Second {
+					t.Errorf("the VM needed %s beside %d quiet pools", ready, quiet)
+				}
+				for id, at := range polls {
+					for i := 1; i < len(at); i++ {
+						if gap := at[i].Sub(at[i-1]); gap > 2*longPoll {
+							t.Errorf("pool %s was not polled for %s", id, gap)
+						}
+					}
+					if per := time.Since(start) / time.Duration(len(at)); id != "boot" && (len(at) < 2 || per < 40*time.Second) {
+						t.Errorf("pool %s started a pass every %s: too many requests", id, per)
+					}
+				}
+			})
+		})
 	}
 }
 
@@ -64,7 +152,7 @@ func TestRunnerControllerRetryAfterSharedButOrdinaryFailuresAreLocal(t *testing.
 	if err := s.addPage([]PoolWork{a, b, c}, at, interval); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.take(at, 4); !reflect.DeepEqual(got, []PoolWork{a}) {
+	if got := s.take(at, 4); !reflect.DeepEqual(got, []PoolWork{a, b}) {
 		t.Fatalf("did not resume after Retry-After: %+v", got)
 	}
 	s.finish(at, interval, passResult{a, nil})
@@ -86,7 +174,7 @@ func TestRunnerControllerDrainsWorkersOnContextCancellation(t *testing.T) {
 	c := Controller{
 		Interval: 5 * time.Millisecond,
 		Source: workSourceFunc(func(context.Context, string, int) ([]PoolWork, error) {
-			return []PoolWork{{"a", "b", 1}}, nil
+			return []PoolWork{{PoolID: "a", ProjectID: "b", InstallationID: 1}}, nil
 		}),
 		Pass: func(ctx context.Context, _ PoolWork) error {
 			close(ready)

@@ -30,6 +30,9 @@ const (
 	Runners     Purpose = "runners"
 	api                 = "https://api.github.com"
 	maxResponse         = 4 << 20
+
+	// secondaryLimitWait is the least that GitHub asks for after a secondary rate limit without a time of its own.
+	secondaryLimitWait = time.Minute
 )
 
 var (
@@ -173,6 +176,11 @@ func (c *Client) do(ctx context.Context, q request, out any) (http.Header, error
 		} else if resp.Header.Get("X-RateLimit-Remaining") == "0" {
 			if reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
 				e.RetryAfter = max(0, time.Unix(reset, 0).Sub(c.now()))
+			}
+		} else if resp.StatusCode == http.StatusForbidden {
+			// Only the text tells a secondary rate limit from a refusal. It goes no further than this test.
+			if text, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10)); bytes.Contains(bytes.ToLower(text), []byte("secondary rate")) {
+				e.RetryAfter = secondaryLimitWait
 			}
 		}
 		return resp.Header, e

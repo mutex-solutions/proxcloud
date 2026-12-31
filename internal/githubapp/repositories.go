@@ -204,6 +204,10 @@ func (c *Client) Open(ctx context.Context, installationID int64, repo Repository
 			if status.Status == 404 {
 				return nil, ErrInstallation
 			}
+			if status.Status == 422 {
+				// The permission and the one ID are fixed: what GitHub refuses is a repository outside the installation.
+				return nil, ErrRepository
+			}
 			if status.Status == 403 && status.RetryAfter == 0 {
 				// 403 by itself can be a transient rate limit. Confirm suspension
 				// before asking the caller to invalidate a lasting grant.
