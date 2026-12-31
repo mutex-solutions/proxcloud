@@ -1048,10 +1048,17 @@ func asksForDeleteData(component string) bool {
 
 // dataRefusal is storeRefusal with the registry's: why a run of kind may not start or go on without the approval, or nil.
 func (in *Installation) dataRefusal(kind string, approved bool) error {
-	if in.vaultRecorded() {
+	switch {
+	case in.vaultRecorded() && kind != RunApply:
 		return ErrVaultPreserved
-	}
-	if kind == RunApply && in.Spec.Vault.enabled() {
+	case in.vaultRecorded():
+		if err := in.vaultHeld(); err != nil {
+			return err
+		}
+		if approved {
+			return vaultNoDeleteData
+		}
+	case kind == RunApply && in.Spec.Vault.enabled():
 		return ErrVaultUnavailable
 	}
 	err := in.storeRefusal(kind, approved)

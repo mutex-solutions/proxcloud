@@ -772,6 +772,9 @@ func (x *acq) moved(ctx context.Context, comps ...Component) error {
 		return slices.IndexFunc(in.Status.Components, func(s ComponentStatus) bool { return s.Cluster == c.Cluster && s.Name == c.Name })
 	}
 	comps = slices.DeleteFunc(slices.Clone(comps), func(c Component) bool {
+		if c.Name == FeatureVault { // stage 11 asks which chart the voter runs
+			return true
+		}
 		i := at(x.in, c)
 		return i >= 0 && x.in.Status.Components[i].Version == c.Chart.Version && x.in.Status.Components[i].Digest == c.Chart.Digest
 	})
@@ -2893,16 +2896,14 @@ func platformVolumes(ctx context.Context, b *BOM, in *Installation, wl *kamajik8
 	if err != nil {
 		return nil, err
 	}
-	// The active BOM deliberately does not select Vault. Its chart's PVC
-	// name is a stop signal, never evidence that a volume can be adopted. A
-	// data slot stands between the two parts: raft-r2-bao-pi-…
-	for _, pv := range pvs {
-		if claim := str(pv, "spec", "claimRef", "name"); str(pv, "spec", "claimRef", "namespace") == FeatureVault && strings.HasPrefix(claim, "raft-") && strings.Contains(claim, "bao-pi-") {
-			return nil, ErrVaultPreserved
-		}
+	if err := in.vaultVolumes(pvs); err != nil {
+		return nil, err
 	}
 	owner := map[string]string{}
 	for _, c := range b.Components {
+		if c.Name == FeatureVault { // its disk is in status.vault.workload, so that nothing that goes by this list deletes it
+			continue
+		}
 		if _, has := owner[c.Namespace]; c.Cluster == ClusterWorkload && (!has || c.Stateful) {
 			owner[c.Namespace] = c.Name
 		}
@@ -2967,6 +2968,7 @@ func (x *acq) register(ctx context.Context) error {
 	if p := x.in.Status.Providers; p != nil {
 		ids.Sandbox = p.Sandbox // kept while sandboxes are off: the row is adopted again when they come back
 		ids.Registry = p.Registry
+		ids.Vault = p.Vault // vault/publish registers it, no run does
 	}
 	var items []StageItem
 	// A node image is offered only where it is published; a cluster that cannot be read offers none in this run. A
@@ -3120,10 +3122,21 @@ func (x *acq) done(ctx context.Context) error {
 	if err := x.autoscalerDone(ctx); err != nil {
 		return err
 	}
+	before, err := x.vaultChartBefore(ctx)
+	if err != nil {
+		return err
+	}
+	if before != nil {
+		x.doneNote = "The Vault voter still runs chart " + before.Version + ", so its record stays and applications cannot log in through the workload edge. Delete the pod vault/bao-" + x.in.ID + "-0 in a maintenance window and apply again."
+	}
 	return x.save(ctx, func(run *Run, in *Installation, _ *Secrets) {
 		now := time.Now().UTC()
 		in.Status.Components = nil
 		for _, c := range x.bom.Components {
+			if c.Name == FeatureVault && before != nil {
+				in.Status.Components = append(in.Status.Components, *before)
+				continue
+			}
 			in.Status.Components = append(in.Status.Components, ComponentStatus{Name: c.Name, Cluster: c.Cluster, Version: c.Chart.Version,
 				Digest: c.Chart.Digest, AppliedAt: &now, Managed: true})
 		}

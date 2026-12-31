@@ -16,6 +16,11 @@ func TestVaultPreservationReturnsConflict(t *testing.T) {
 		!strings.Contains(w.Body.String(), platformlife.CodeVaultPreserved) || strings.Contains(w.Body.String(), "private-diagnostic") {
 		t.Error("expected a sanitized Vault preservation conflict")
 	}
+	w = httptest.NewRecorder()
+	if !platformStoreErr(w, fmt.Errorf("private-diagnostic: %w", platformlife.VaultInstallStop("send vault/continue"))) || w.Code != http.StatusConflict ||
+		!strings.Contains(w.Body.String(), platformlife.CodeVaultPreserved) || !strings.Contains(w.Body.String(), "send vault/continue") || strings.Contains(w.Body.String(), "private-diagnostic") {
+		t.Error("the operator does not see the next step", w.Body)
+	}
 }
 
 func TestVaultProviderCannotBeEditedOrPublished(t *testing.T) {

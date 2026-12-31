@@ -32,7 +32,7 @@ func vaultWorkloadFixture(t *testing.T) (*Installation, *Secrets, *textcrypt.Blo
 	}
 	v := in.Spec.Vault
 	uid := func(i int) string { return fmt.Sprintf("10000000-0000-4000-a000-%012x", i) }
-	w := VaultWorkload{Host: v.Host, Address: v.Address, SizeGiB: v.SizeGiB, ClusterID: uid(1), NamespaceUID: uid(2), ClaimUID: uid(3), VolumeUID: uid(4), SealSecretUID: uid(5), VolumeHandle: "site/pve/local/fixture", ServerCASum: strings.Repeat("1", 64), ClientCertSum: strings.Repeat("2", 64)}
+	w := VaultWorkload{Host: v.Host, Address: v.Address, SizeGiB: v.SizeGiB, ClusterID: uid(1), NamespaceUID: uid(2), ClaimUID: uid(3), VolumeUID: uid(4), SealSecretUID: uid(5), VolumeHandle: "site/pve1/local/fixture", ServerCASum: strings.Repeat("1", 64), ClientCertSum: strings.Repeat("2", 64)}
 	in.Status.Vault.Workload = w
 	in.Status.StoreBootstrapDone = true
 	obj := func(kind, name, ns, id string) map[string]any {

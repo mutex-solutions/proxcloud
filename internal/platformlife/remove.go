@@ -6,6 +6,7 @@ package platformlife
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -118,8 +119,9 @@ func (x *acq) removeCluster(ctx context.Context) error {
 	// deletes exactly the recorded volumes.
 	bom, err := bomOf(x.in)
 	if wl != nil && err == nil {
-		if vols, err := platformVolumes(ctx, bom, x.in, wl); err == ErrVaultPreserved {
-			return permanent(CodeVaultPreserved, "%s", ErrVaultPreserved.Error())
+		var stop *stageErr
+		if vols, err := platformVolumes(ctx, bom, x.in, wl); errors.As(err, &stop) { // a Vault disk
+			return err
 		} else if err == nil {
 			for _, v := range x.in.Status.Volumes {
 				if asksForDeleteData(v.Component) && !slices.Contains(vols, v) {

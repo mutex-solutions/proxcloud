@@ -412,7 +412,8 @@ func (x *acq) execute(ctx context.Context) end {
 	// PVCs. Stop even a resumed run before filtering the BOM, re-inventorying
 	// volumes or disabling a provider. Remove confirmation is not data consent.
 	// A Remove an earlier portal started without the approval ends here too.
-	if sec != nil && sec.Vault != nil {
+	// So does one with a Vault seal and no record of it, or the reverse.
+	if !in.vaultSealKept(sec) {
 		return x.finish(ctx, RunFailed, CodeVaultPreserved, ErrVaultPreserved.Error())
 	}
 	if err := in.dataRefusal(run.Kind, run.DeleteData); err != nil {
@@ -425,6 +426,12 @@ func (x *acq) execute(ctx context.Context) end {
 				run.BOM.Release+": Retry starts a new run.")
 		}
 		x.bom, x.full = b.BOM.For(x.in.Spec), b.BOM
+		if in.Status.Vault != nil {
+			if c := x.bom.Feature(FeatureVault); c == nil || x.full.validateVaultComponent(*c) != nil {
+				x.unchanged = true
+				return x.finish(ctx, RunFailed, CodeVaultPreserved, "The BOM "+run.BOM.Release+" has no supported Vault chart, and this platform has a Vault. Nothing was changed.")
+			}
+		}
 		if run.FromBOM != nil {
 			f, ok := Lookup(run.FromBOM.SHA256)
 			if !ok {

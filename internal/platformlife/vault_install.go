@@ -37,6 +37,9 @@ type VaultInstallStop string
 
 func (e VaultInstallStop) Error() string { return string(e) }
 
+// Is: a stated reason is still a refusal that keeps Vault as it is.
+func (VaultInstallStop) Is(target error) bool { return target == ErrVaultPreserved }
+
 // VaultRefusal is err when an operator may read it, else closed.
 func VaultRefusal(err, closed error) error {
 	var stop VaultInstallStop

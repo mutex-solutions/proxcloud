@@ -4,9 +4,11 @@ package platformlife
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +21,7 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
+	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
@@ -360,5 +363,104 @@ func TestVaultNativeEnrollmentAndRotation(t *testing.T) {
 	}
 	if wl.obj("/api/v1/namespaces/vault/secrets/"+name) == nil || wl.writeCount() != 2 {
 		t.Fatal("old Secret changed or new one recreated")
+	}
+}
+
+// A platform whose Vault runs takes ordinary settings and an Apply, also after
+// a failed one; an open recovery, deleteData and a change of the block do not pass.
+func TestVaultSettledSettingsAndRuns(t *testing.T) {
+	ctx := t.Context()
+	db := vaultTestDB(t)
+	s, jobs := NewStore(db, textcrypt.New("fixture-settled-0123456789")), durablejobs.New(db)
+	if err := s.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := jobs.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	b := overrideCurrent(t, Embedded{SHA256: strings.Repeat("7", 64), BOM: vaultBOM(t)})
+	in, sec := vaultSealFixture(t)
+	settleVault(t, in, sec, testCertKeys(t), *b.Feature(FeatureVault))
+	in.Rev, in.Status.Phase, in.Status.StoreBootstrapDone = 1, PhaseFailed, true
+	in.Status.BOM, in.Status.Providers = &BOMRef{Release: b.Release, SHA256: b.SHA256}, &ProviderIDs{ObjectStorage: "s3", Vault: "vault-fixed"}
+	if err := s.installations().Upsert(ctx, in.ID, in); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.secrets().Upsert(ctx, in.ID, s.seal(*sec, s.enc.Encrypt)); err != nil {
+		t.Fatal(err)
+	}
+	rev := in.Rev
+	put := func(approve bool, edit func(*Installation)) (*Installation, error) {
+		_, after, err := s.Update(ctx, in.ID, rev, approve, func(next Installation) (*Installation, error) {
+			edit(&next)
+			return &next, nil
+		})
+		return after, err
+	}
+	start := func(deleteData bool) (*Run, error) {
+		return s.StartRun(ctx, jobs, in.ID, RunApply, "admin", "", "", "", SeedBackup{}, RollRead{}, false, deleteData)
+	}
+	grow := func(next *Installation) { next.Spec.Clusters[0].NodeGroups[2].Count++ }
+
+	after, err := put(false, grow)
+	if err != nil || after.Rev != rev+1 || after.Spec.Clusters[0].NodeGroups[2].Count != in.Spec.Clusters[0].NodeGroups[2].Count+1 {
+		t.Fatal("an ordinary save", err)
+	}
+	stored, err := s.Get(ctx, in.ID)
+	if err != nil || !reflect.DeepEqual(vaultCheckpoint(in, sec), vaultCheckpoint(stored, must(s.Secrets(ctx, in.ID)))) {
+		t.Fatal("the save changed a Vault record", err)
+	}
+	rev++
+	for name, tc := range map[string]struct {
+		approve bool
+		edit    func(*Installation)
+		want    string
+	}{
+		"host":       {false, func(n *Installation) { n.Spec.Vault.Host = "other.example.invalid" }, "spec.vault cannot change"},
+		"off":        {false, func(n *Installation) { n.Spec.Vault = &VaultSpec{} }, "spec.vault cannot change"},
+		"status":     {false, func(n *Installation) { n.Status.Vault.Workload.VolumeUID = diskOp }, "managed Vault state"},
+		"provider":   {false, func(n *Installation) { n.Status.Providers.Vault = "" }, "managed Vault state"},
+		"deleteData": {true, grow, "deleteData does not go"},
+	} {
+		if _, err := put(tc.approve, tc.edit); !errors.Is(err, ErrVaultPreserved) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := start(true); !errors.Is(err, ErrVaultPreserved) {
+		t.Error("an Apply with deleteData", err)
+	}
+
+	r := &vaultJobRecord{ID: in.ID, ClusterID: installCluster, SealID: in.Status.Vault.SealID, Recovery: vaultRecovery{Phase: vaultRecoveryFenced}}
+	if err := s.vaultJobs().Upsert(ctx, r.ID, r); err != nil {
+		t.Fatal(err)
+	}
+	_, saved := put(false, grow)
+	_, started := start(false)
+	for _, err := range []error{saved, started} {
+		if !errors.Is(err, ErrVaultPreserved) || !strings.Contains(err.Error(), "recovery case") {
+			t.Error("passed an open recovery", err)
+		}
+	}
+	r.Recovery = vaultRecovery{}
+	if err := s.vaultJobs().Upsert(ctx, r.ID, r); err != nil {
+		t.Fatal(err)
+	}
+	run, err := start(false)
+	if err != nil || run.BOM != *in.Status.BOM || run.FromPhase != PhaseFailed {
+		t.Fatal("the retry of a failed Apply", err)
+	}
+	// A run writes through Mutate: the row of the chart may change, the disk may not.
+	if err := s.Mutate(ctx, run.ID, func(_ *Run, in *Installation, _ *Secrets) error {
+		now := time.Now().UTC()
+		in.Status.Components[0].AppliedAt = &now
+		return nil
+	}); err != nil {
+		t.Error("stage done", err)
+	}
+	if err := s.Mutate(ctx, run.ID, func(_ *Run, in *Installation, _ *Secrets) error {
+		in.Status.Vault.Workload.VolumeUID = diskOp
+		return nil
+	}); err != ErrVaultPreserved {
+		t.Error("a run changed the disk record", err)
 	}
 }

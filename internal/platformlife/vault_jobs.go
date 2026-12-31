@@ -102,6 +102,29 @@ func (s *Store) saveVaultJob(ctx context.Context, state *vaultJobRecord) error {
 	return nil
 }
 
+// vaultFenced refuses a settings save or a run while a recovery case is open,
+// or when the job record is not of the recorded Vault. The caller holds the
+// platform-run lock, which a recovery needs too, so none begins during a run.
+// A journal entry that waits for its reconciliation holds nothing: neither
+// touches the journal.
+func (s *Store) vaultFenced(ctx context.Context, in *Installation) error {
+	if in.Status.Vault == nil {
+		return nil
+	}
+	r, err := s.vaultJob(ctx, in.ID)
+	switch {
+	case err != nil:
+		return err
+	case r == nil: // not enrolled yet
+		return nil
+	case !r.matches(in) || r.ClusterID != in.Status.Vault.Workload.ClusterID:
+		return ErrVaultPreserved
+	case r.Recovery.Phase != "":
+		return VaultInstallStop("A recovery of this platform's Vault is open (phase " + r.Recovery.Phase + "). Finish the recovery case first: until then no settings are saved and no run starts.")
+	}
+	return nil
+}
+
 type vaultOperation int
 
 const (
@@ -112,7 +135,8 @@ const (
 )
 
 // Generic run checkpoints preserve the recorded Vault spec, workload, seal,
-// provider, component and volumes (vaultCheckpoint). Only an ordinary Apply
+// provider and volumes, and of its component all but the chart that was
+// applied and when (vaultCheckpoint). Only an ordinary Apply
 // on the same release from a ready site can coexist with data admission.
 func (in *Installation) vaultRunAllowsAccess(run *Run) bool {
 	if !in.Installed() || in.Status.TargetBOM != nil {

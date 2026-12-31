@@ -63,6 +63,11 @@ func (in *Installation) validateVault(bad func(string, ...any), c ClusterSpec, p
 	if v.Replicas == 3 && in.vaultRecorded() {
 		bad("spec.vault cannot switch or adopt a recorded workload as three voters")
 	}
+	if node := in.vaultNode(); node != "" && !slices.ContainsFunc(rollUnits(c), func(u rollUnit) bool {
+		return u.Group == GroupSystem && u.Node == node && u.Machines > 0
+	}) {
+		bad("spec.vault: the Vault disk is on node %s, so group %s must keep a machine there", node, GroupSystem)
+	}
 	if !s.enabled() || v.SnapshotBudgetGiB < 1 || v.SnapshotBudgetGiB > s.InternalCapacityGiB {
 		bad("spec.vault.snapshotBudgetGiB must fit within the managed internal store")
 	}
@@ -100,8 +105,15 @@ func (in *Installation) validateVault(bad func(string, ...any), c ClusterSpec, p
 var ErrVaultUnavailable = errors.New("managed Vault activation is unavailable: a released chart, verified custody handover and first verified backup are required")
 
 func (in *Installation) VaultProblems() []string {
-	if in.Spec.Vault.enabled() {
-		return []string{ErrVaultUnavailable.Error()}
+	if !in.Spec.Vault.enabled() {
+		return nil
 	}
-	return nil
+	err := ErrVaultUnavailable
+	if in.vaultRecorded() {
+		err = in.vaultHeld()
+	}
+	if err == nil {
+		return nil
+	}
+	return []string{err.Error()}
 }

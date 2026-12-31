@@ -133,6 +133,9 @@ func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installat
 		if err := in.dataRefusal(kind, deleteData); err != nil {
 			return err
 		}
+		if err := s.vaultFenced(tc, &in); err != nil {
+			return err
+		}
 		if sb := in.Status.Sandbox; sb != nil && sb.Functions != nil && sb.Functions.BuildNamespace && (kind == RunRemove || !in.Spec.FunctionBuilds()) {
 			id := sandboxProviderID(&in)
 			if id != "" {

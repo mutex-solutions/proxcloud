@@ -3071,6 +3071,12 @@ the same request again until `phase` is `awaiting_custody`; it resumes and never
 second disk or new keys. A `409` carries the reason. The phases and checks are in
 [From a prepared Raft claim to an enrolled voter](managed-vault-raft-claim.md).
 
+Before the onboarding phase is `running` or later, `PUT /installations/{id}` and an Apply
+answer `409 vault_preserved` with the phase and the next action. After it they
+work as on any platform, with these exceptions, also `409 vault_preserved`: a
+changed `spec.vault` (an omitted one is kept), `deleteData`, a Remove and an open
+recovery case. See [settings and Apply](managed-vault.md#settings-and-apply-with-a-recorded-vault).
+
 Omit `vault.native` to leave the separate workload listener off. To select it
 for the completed installation, supply:
 

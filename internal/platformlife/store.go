@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"reflect"
 	"slices"
 	"time"
 
@@ -215,13 +216,21 @@ func (s *Store) Update(ctx context.Context, id string, rev int64, approveDelete 
 		// A callback may edit a pointed-to field in place. Keep the original
 		// pair as the comparison and audit baseline under the run lock.
 		input := old
-		repair := old.vaultRecorded()
-		if repair {
-			if approveDelete || !old.preparedVaultNamespace() {
-				return ErrVaultPreserved
+		recorded, held := old.vaultRecorded(), old.vaultHeld()
+		if recorded {
+			if held != nil && !old.preparedVaultNamespace() {
+				return held
 			}
-			// Compare the entire document for this exception. Give the callback
-			// an independent copy of the locked row, including all nested fields.
+			if approveDelete {
+				return vaultNoDeleteData
+			}
+			if held == nil {
+				if err := s.vaultFenced(ctx, &old); err != nil {
+					return err
+				}
+			}
+			// The result is compared with the stored row. Give the callback an
+			// independent copy of it, including all nested fields.
 			copy, err := s.Get(ctx, id)
 			if err != nil {
 				return err
@@ -251,11 +260,19 @@ func (s *Store) Update(ctx context.Context, id string, rev int64, approveDelete 
 		if err := next.Spec.PreserveObjectStore(&old.Spec, old.StoreHeldBy(sec), approveDelete); err != nil {
 			return err
 		}
-		if repair {
+		switch {
+		case recorded && held == nil:
+			if !reflect.DeepEqual(old.Spec.Vault, next.Spec.Vault) {
+				return VaultInstallStop("spec.vault cannot change on a platform whose Vault runs: leave the block out, or send it as it is stored.")
+			}
+			if !next.vaultSealKept(sec) || !reflect.DeepEqual(vaultCheckpoint(&old, sec), vaultCheckpoint(next, sec)) {
+				return ErrVaultPreserved
+			}
+		case recorded:
 			if !s.vaultPlacementRepair(ctx, &old, next, sec) {
 				return ErrVaultPreserved
 			}
-		} else if next.vaultRecorded() || sec != nil && sec.Vault != nil {
+		case next.vaultRecorded() || sec != nil && sec.Vault != nil:
 			return ErrVaultPreserved
 		}
 		next.Rev, next.UpdatedAt = old.Rev+1, time.Now().UTC()

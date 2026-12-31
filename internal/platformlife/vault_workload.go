@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
@@ -65,6 +66,110 @@ func (in *Installation) recordedVault() *RenderVault {
 		return nil
 	}
 	return r
+}
+
+// vaultNode is the Proxmox node that holds the recorded Vault disk, "" before
+// there is one: the handle is region/node/storage/disk.
+func (in *Installation) vaultNode() string {
+	if in.Status.Vault == nil {
+		return ""
+	}
+	parts := strings.Split(in.Status.Vault.Workload.VolumeHandle, "/")
+	if len(parts) < 4 {
+		return ""
+	}
+	return parts[1]
+}
+
+// recordedVaultDisk: pv is the disk that the onboarding recorded, by every ID of it.
+func (in *Installation) recordedVaultDisk(pv map[string]any) bool {
+	w := in.Status.Vault.Workload
+	return str(pv, "metadata", "name") == "pvc-"+w.ClaimUID && str(pv, "metadata", "uid") == w.VolumeUID && dig(pv, "metadata", "deletionTimestamp") == nil &&
+		str(pv, "spec", "claimRef", "name") == "raft-bao-"+in.ID+"-0" && str(pv, "spec", "claimRef", "uid") == w.ClaimUID &&
+		str(pv, "spec", "csi", "driver") == csiDriver && str(pv, "spec", "csi", "volumeHandle") == w.VolumeHandle
+}
+
+// vaultVolumes compares every volume of namespace vault with the record. A
+// Vault that runs has its recorded disk and no other; without one, a volume
+// that has the name of a voter's claim is a stop signal, never evidence that
+// it can be adopted. A data slot stands between the two parts: raft-r2-bao-pi-…
+func (in *Installation) vaultVolumes(pvs []map[string]any) error {
+	settled, found := in.vaultHeld() == nil, false
+	for _, pv := range pvs {
+		if str(pv, "spec", "claimRef", "namespace") != FeatureVault {
+			continue
+		}
+		claim := str(pv, "spec", "claimRef", "name")
+		switch {
+		case settled && in.recordedVaultDisk(pv):
+			found = true
+		case settled:
+			return permanent(CodeVaultPreserved, "The volume %s of claim vault/%s is not the recorded disk of this platform's Vault. Find out what made it before the next Apply; do not delete the recorded one.", str(pv, "metadata", "name"), claim)
+		case strings.HasPrefix(claim, "raft-") && strings.Contains(claim, "bao-pi-"):
+			return permanent(CodeVaultPreserved, "%s", ErrVaultPreserved.Error())
+		}
+	}
+	if settled && !found {
+		return permanent(CodeVaultPreserved, "The platform cluster no longer has the recorded Vault disk, volume pvc-%s. No run goes on without it.", in.Status.Vault.Workload.ClaimUID)
+	}
+	return nil
+}
+
+// vaultDiskKept makes that comparison before a run writes anything. A cluster
+// that does not answer is no reason to stop here: the Apply may be its repair,
+// and stage workload-platform compares again.
+func (x *acq) vaultDiskKept(ctx context.Context) error {
+	if x.in.Status.Vault == nil {
+		return nil
+	}
+	_, wl, err := x.clusters(ctx)
+	if err != nil {
+		return nil
+	}
+	pvs, err := wl.ListPersistentVolumes(ctx)
+	if err != nil {
+		return nil
+	}
+	err = x.in.vaultVolumes(pvs)
+	x.unchanged = err != nil
+	return err
+}
+
+// vaultChartBefore is the Vault component as it is recorded, while the voter
+// still runs a chart before the BOM's, else nil. A sync proves nothing: the
+// chart updates OnDelete, so the voter takes it only when its pod is made again.
+//
+// Only the pod template is compared: a chart that changes just the voter's
+// ConfigMap needs a checksum of it in the template to be seen here.
+func (x *acq) vaultChartBefore(ctx context.Context) (*ComponentStatus, error) {
+	c := x.bom.Feature(FeatureVault)
+	i := slices.IndexFunc(x.in.Status.Components, func(s ComponentStatus) bool { return s.Name == FeatureVault })
+	if c == nil || i < 0 {
+		return nil, nil
+	}
+	row := x.in.Status.Components[i]
+	if row.Version == c.Chart.Version && row.Digest == c.Chart.Digest {
+		return nil, nil
+	}
+	_, wl, err := x.clusters(ctx)
+	if err != nil {
+		return nil, err
+	}
+	name := "bao-" + x.in.ID
+	set, err := wl.GetCR(ctx, "apps", "v1", "statefulsets", FeatureVault, name)
+	if err != nil {
+		return nil, classify(CodeWorkloadUnreachable, err)
+	}
+	pod, err := wl.GetCore(ctx, "pods", FeatureVault, name+"-0")
+	if err != nil {
+		return nil, classify(CodeWorkloadUnreachable, err)
+	}
+	revision := str(set, "status", "updateRevision")
+	if revision != "" && dig(set, "metadata", "generation") == dig(set, "status", "observedGeneration") && str(pod, "metadata", "labels", "controller-revision-hash") == revision &&
+		dig(pod, "metadata", "deletionTimestamp") == nil && condition(pod, "Ready") == "True" {
+		return nil, nil
+	}
+	return &row, nil
 }
 
 // VaultMaintenanceClient establishes private mTLS for maintenance, not tenant

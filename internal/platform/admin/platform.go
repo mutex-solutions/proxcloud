@@ -172,7 +172,7 @@ func platformStoreErr(w http.ResponseWriter, err error) bool {
 	case errors.Is(err, platformlife.ErrRegistryPreserved):
 		platformErr(w, http.StatusConflict, platformlife.CodeRegistryPreserved, err.Error(), nil)
 	case errors.Is(err, platformlife.ErrVaultPreserved):
-		platformErr(w, http.StatusConflict, platformlife.CodeVaultPreserved, platformlife.ErrVaultPreserved.Error(), nil)
+		platformErr(w, http.StatusConflict, platformlife.CodeVaultPreserved, platformlife.VaultRefusal(err, platformlife.ErrVaultPreserved).Error(), nil)
 	case errors.Is(err, platformlife.ErrVaultUnavailable):
 		platformErr(w, http.StatusConflict, platformlife.CodeStageUnavailable, platformlife.ErrVaultUnavailable.Error(), nil)
 	case errors.Is(err, platformlife.ErrNoEncryptionKey):
@@ -433,8 +433,8 @@ func (h *Handler) checked(ctx context.Context, in *platformlife.Installation, pr
 	problems = append(problems, in.SandboxProblems()...)
 	problems = append(problems, in.DatabaseProblems()...)
 	problems = append(problems, in.RegistryProblems()...)
-	// Store.Update only admits a recorded namespace to restore the saved
-	// system hosts. It checks the full edit against the live deployments.
+	// With a recorded Vault, Store.Update decides: before the voter runs it
+	// admits only an edit that restores the saved system hosts.
 	if old == nil || old.Status.Vault == nil {
 		problems = append(problems, in.VaultProblems()...)
 	}
@@ -566,7 +566,7 @@ func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	change := func(ctx context.Context, old platformlife.Installation) (*platformlife.Installation, error) {
-		if old.Status.Vault != nil && req.RegistryPrice != nil {
+		if req.RegistryPrice != nil && len(old.VaultProblems()) > 0 {
 			return nil, platformlife.ErrVaultPreserved
 		}
 		next := old

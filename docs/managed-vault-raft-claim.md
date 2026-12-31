@@ -95,7 +95,7 @@ request may be sent again after the cause is removed.
 | `removing_bootstrap` | Render without the first-start file, delete its Secret, restart the voter once and check that it is the same cluster. Record the component. |
 | `running` | Check that the internal object store has no user `pc-vault-write-<installation>` or `pc-vault-read-<installation>` yet. A `409` names the one that is there; nothing was changed then. |
 | `enrolling` | [Enroll the voter](#enroll-the-voter): store the portal's login, make the backup bucket and write the first journal record. |
-| `awaiting_custody` | Nothing more to do here. The operator takes the recovery kit next. The Vault is not published and takes no customers yet. |
+| `awaiting_custody` | Nothing more to do here. Settings can be saved and an Apply can start again. The operator takes the recovery kit next. The Vault is not published and takes no customers yet. |
 
 An interrupted call resumes: it makes no second claim and no new keys.
 

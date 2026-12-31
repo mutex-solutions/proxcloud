@@ -1320,6 +1320,10 @@ func Classify(from, to *BOM) []PlanChange {
 				c.Impact = "The Application moves to the new chart version. ArgoCD syncs, and runs the chart's clusterctl hook again, only when the new chart renders " +
 					"an object differently; the hook then finds every provider at its version and changes nothing. No pod of a tenant restarts."
 			}
+			if t.Name == FeatureVault {
+				c.Impact = "Only on a platform with Vault. Its private edge restarts. The voter does not: it takes the new chart only when its pod is deleted by hand. " +
+					"Until then the platform's record keeps the old chart and applications cannot log in through the workload edge, so take a verified backup first and do both in one maintenance window: this upgrade, the pod, and one more apply."
+			}
 			if !ownPackage(t.Chart.Repo) {
 				c.Impact = thirdPartyImpact(t, f.Chart.Version)
 				thirdParty = append(thirdParty, len(out))

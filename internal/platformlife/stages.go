@@ -74,6 +74,9 @@ func (x *acq) validate(ctx context.Context) error {
 	}
 	switch {
 	case len(bad) == 0:
+		if err := x.vaultDiskKept(ctx); err != nil {
+			return err
+		}
 		if err := x.keepsMachines(ctx); err != nil {
 			return err
 		}

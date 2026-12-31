@@ -50,6 +50,51 @@ func (in *Installation) vaultRecorded() bool {
 		slices.ContainsFunc(in.Status.Components, func(c ComponentStatus) bool { return c.Name == FeatureVault })
 }
 
+// vaultHeld is why no settings are saved and no Apply runs on a platform with a
+// recorded Vault, nil once its voter runs. It does not ask for the platform's
+// phase: the retry of a failed Apply must pass as well. An open recovery is
+// not in this record (Store.vaultFenced).
+func (in *Installation) vaultHeld() error {
+	if in.Status.Vault == nil {
+		return ErrVaultPreserved
+	}
+	switch phase := in.Status.Vault.Onboarding.Phase; phase {
+	case vaultRunning, vaultEnrolling, vaultAwaitingCustody:
+	case vaultNamespaceReady:
+		return VaultInstallStop("The Vault setup is at " + phase + ". Go on with vault/prepare-claim, then with vault/continue until the voter runs (phase " + vaultRunning + " or later). Until then no settings are saved and no run starts.")
+	case vaultClaimPending, vaultStarting, vaultVerifying, vaultRemovingBootstrap:
+		return VaultInstallStop("The Vault setup is at " + phase + ". Send vault/continue until the voter runs (phase " + vaultRunning + " or later). Until then no settings are saved and no run starts.")
+	case vaultNSIntent, vaultClaimIntent:
+		return VaultInstallStop("The Vault setup stopped at " + phase + ": the answer to a create was lost, so it cannot go on by itself. Keep what is there. Until this is cleared no settings are saved and no run starts.")
+	default:
+		return ErrVaultPreserved
+	}
+	rows := 0
+	for _, c := range in.Status.Components {
+		if c.Name != FeatureVault {
+			continue
+		}
+		if rows++; c.Cluster != ClusterWorkload || !c.Managed || c.Version == "" || !sha256Digest.MatchString(c.Digest) {
+			return ErrVaultPreserved
+		}
+	}
+	if rows != 1 || in.recordedVault() == nil {
+		return ErrVaultPreserved
+	}
+	return nil
+}
+
+// vaultSealKept: the sealed key and the status name the same generation, or
+// there is neither.
+func (in *Installation) vaultSealKept(sec *Secrets) bool {
+	if sec == nil || sec.Vault == nil {
+		return in.Status.Vault == nil
+	}
+	return in.Status.Vault != nil && in.Status.Vault.SealID == sec.Vault.Generation
+}
+
+const vaultNoDeleteData = VaultInstallStop("deleteData does not go with a platform that has a Vault: the internal object store keeps its backups. Send the request without it.")
+
 func vaultAAD(id, generation string) []byte {
 	return []byte("vault-seal\x00" + id + "\x00" + generation)
 }
@@ -149,6 +194,20 @@ func vaultCheckpoint(in *Installation, sec *Secrets) sealCheckpoint {
 	return v
 }
 
+func (before sealCheckpoint) sameButChart(after sealCheckpoint) error {
+	for _, v := range []*sealCheckpoint{&before, &after} {
+		v.components = slices.Clone(v.components)
+		for i := range v.components {
+			c := &v.components[i]
+			c.Version, c.Digest, c.AppliedAt = "", "", nil
+		}
+	}
+	if !reflect.DeepEqual(before, after) {
+		return ErrVaultPreserved
+	}
+	return nil
+}
+
 func (before sealCheckpoint) check(keys *textcrypt.BlobKeys, run *Run, in *Installation, sec *Secrets) error {
 	after := vaultCheckpoint(in, sec)
 	if !reflect.DeepEqual(before.spec, after.spec) {
@@ -162,6 +221,10 @@ func (before sealCheckpoint) check(keys *textcrypt.BlobKeys, run *Run, in *Insta
 	}
 	if reflect.DeepEqual(before, after) {
 		return nil
+	}
+	// An Apply stamps the chart it applied, and nothing else of a running Vault.
+	if run.Kind == RunApply && in.vaultHeld() == nil {
+		return before.sameButChart(after)
 	}
 	if before.recorded || before.hasSeal || run.Kind != RunApply || !after.hasStatus || !after.hasSeal ||
 		after.status.Onboarding != (VaultOnboarding{}) || after.status.Native != (VaultNativeRecord{}) ||
