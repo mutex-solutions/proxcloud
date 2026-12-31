@@ -474,6 +474,12 @@ the project side: it gives each `vaultBindingRecord` a new `Generation`, deletes
 its sessions, blocks its logins, applies recorded deletions again, and leaves a
 binding in phase `review` unless the portal is proven and the namespace holds
 exactly what the ledger says.
+`project/vault_review.go` ends that phase: `vaultLedger.reconcile` compares the
+restored items with the ledger, and `vaultProvider.review` shows the difference
+and the members with Vault rights to an interactive administrator. A confirmation
+carries the digest of that view and of the binding row, and moves phase and ledger
+in one transaction. Unknown names stay in the ledger as quarantined, and
+`vaultQuota.release` takes one out again.
 
 `vault_journal.go` records a numbered, conditional S3 PUT in a separate
 `fence/` prefix and settles a lost response by exact readback. The caller

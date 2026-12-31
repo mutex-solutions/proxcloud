@@ -59,7 +59,8 @@ but the namespace is not ready for secret or key operations. Unavailable means
 that the project has a Vault there but the operator has switched the location
 off: it can only be removed. Review means that the operator has restored the
 location from a backup and that this project's access or data is not proven: data
-routes answer `409`, and it can only be removed. It does not expose namespace details.
+routes answer `409` until a Vault administrator [ends the review](#managed-vault-review-after-a-restore)
+or removes the Vault. The answer does not expose namespace details.
 The overview does not create or configure a namespace.
 
 These fields are absent when the value is not known or not for the caller, never zero instead:
@@ -79,6 +80,27 @@ The server rechecks access and site readiness and resumes the saved generation
 if there is one. A refused or unconfirmed request is not proof of failure;
 check the overview before another explicit attempt. The server never replaces
 an unexpected namespace or inventory row.
+
+### Managed Vault review after a restore
+
+If `canReview` is `true`, a Vault administrator can end the review in an interactive session. Project tokens and
+personal access tokens cannot. `GET /api/v1/project/{id}/vault/review` with the same service and location changes
+nothing and returns names and versions, never a value:
+
+- `lostSecrets` and `lostKeys`: the project recorded them, but the backup does not have them.
+- `changedSecrets` and `changedKeys`: the newest version in the backup (`restored`) is not the recorded one (`recorded`).
+- `unknownSecrets` and `unknownKeys`: they are in the backup, but the project did not record them. A name that was
+  deleted and made again after the backup is both lost and unknown, because the backup has the earlier item.
+- `members`: everybody with a Vault right in this project now. `endedLogins`: application logins to make again.
+- `usable`: `false` when the backup has no complete namespace of this project. The Vault can then only be removed.
+- `digest`: of everything above and of the recovery case.
+
+`POST` to the same path with `{"confirm": "<project name>", "digest": "…"}` opens the Vault and answers with the state
+`ready`. `409` means that something changed after the `GET`: read the review again. Lost names leave the project's
+records, and earlier application logins stay ended. Unknown names go into quarantine: they count toward the limits,
+are not charged, and no route or application login reads, uses or overwrites them. `GET …/vault/secrets` and
+`GET …/vault/keys` list them in `quarantined`. An administrator takes one into the project again with
+`POST …/vault/quarantine/release` and `{"path": "shop/db", "confirmation": "shop/db"}`, or `key` in place of `path`.
 
 ### Managed Vault removal
 

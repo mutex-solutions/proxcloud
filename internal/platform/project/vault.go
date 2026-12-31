@@ -128,6 +128,7 @@ type vaultSummary struct {
 	Admin       bool   `json:"canAdmin"`
 	CanEnable   bool   `json:"canEnable"`
 	CanRemove   bool   `json:"canRemove"`
+	CanReview   bool   `json:"canReview"`
 	vaultDetails
 }
 
@@ -142,6 +143,7 @@ func (s vaultSummary) current(now rbac.Facts) vaultSummary {
 	if vaultRights(now, vaultAppList) != nil {
 		s.NextLoginExpiry = time.Time{}
 	}
+	s.CanReview = s.CanReview && vaultRights(now, vaultReviewEnd) == nil
 	return s
 }
 
@@ -302,6 +304,7 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 	q.readWorkload = func(ctx context.Context) (vaultWorkload, error) {
 		return h.readVaultWorkload(ctx, p, q.location, q.workload.ClusterID, q.workload.Namespace, q.workload.ServiceAccount)
 	}
+	q.readMembers = func(ctx context.Context) ([]vaultReviewMember, error) { return h.vaultReviewMembers(ctx, p) }
 	providersFor := h.projectProviders
 	if q.action == vaultMetadata {
 		providersFor = h.vaultMetadataProviders
@@ -318,7 +321,7 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 	if !h.vaultRates.allow(id, time.Now()) {
 		return nil, vault.ErrRateLimited
 	}
-	if q.action == vaultRemove && q.confirm != p.Name {
+	if (q.action == vaultRemove || q.action == vaultReviewEnd) && q.confirm != p.Name {
 		return nil, vault.ErrInvalid
 	}
 	if q.action == vaultRemove && q.removal == nil { // needs no live site

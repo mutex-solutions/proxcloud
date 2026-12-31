@@ -82,6 +82,7 @@ func TestVaultRestoredInventory(t *testing.T) {
 		"same":                    {map[string]vault.History{"shop/db": item(now, created, 2)}, nil, current, nil, true, 0, 1},
 		"overwritten since":       {map[string]vault.History{"shop/db": item(now, created, 1)}, nil, current, nil, false, 0, 1},
 		"written since":           {nil, nil, current, nil, false, 0, 1},
+		"item without identity":   {map[string]vault.History{"shop/db": {}}, nil, current, nil, false, 0, 1},
 		"another item":            {map[string]vault.History{"shop/db": item(before, older, 2)}, nil, current, nil, false, 0, 1},
 		"unknown name":            {map[string]vault.History{"shop/db": item(now, created, 2), "x": item(before, older, 1)}, nil, current, nil, false, 0, 1},
 		"key rotated since":       {nil, map[string]uint64{"orders": 1}, nil, nil, false, 0, 0},
@@ -113,6 +114,7 @@ type cutoverSite struct {
 	mu   sync.Mutex
 	rows map[string]any // namespace, a space, path
 	down bool
+	busy string // one of rows that is not readable now
 }
 
 func (s *cutoverSite) WithVaultAccess(ctx context.Context, _, _, _, _ string, use func(context.Context, *platformlife.Installation, bool) error) error {
@@ -135,6 +137,13 @@ func (s *cutoverSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := space + " " + path
+	if key == s.busy {
+		w.WriteHeader(503)
+		return
+	}
+	if s.serveUse(w, r, path) {
+		return
+	}
 	switch r.Method {
 	case http.MethodPost:
 		var in map[string]any
@@ -251,6 +260,10 @@ func TestVaultCutoverPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	removed := bind("removed since", vaultReady, true)
+	broken := bind("no ledger", vaultReady, true)
+	if ok, err := db.C("vault_inventory").DeleteByID(ctx, broken.ID); err != nil || !ok {
+		t.Fatal(err)
+	}
 	bind("creating", vaultCreating, false)
 	bind("configuring", vaultConfiguring, false)
 	foreign := bind("another cluster", vaultReady, true)
@@ -275,6 +288,12 @@ func TestVaultCutoverPostgres(t *testing.T) {
 		t.Fatal("settled without the voter", err)
 	}
 	site.down = false
+	// One answer that is missing now says nothing about the project: try again later.
+	site.busy = same.Namespace.Path + " secret/metadata/shop/db"
+	if _, err := v.cutoverProjects(ctx, &g.in, q); err == nil || load("same") != same {
+		t.Fatal("a passing error settled a sound project", err)
+	}
+	site.busy = ""
 	if err := db.WithTryAdvisoryLock(ctx, "vault:"+same.ID, func(context.Context) error {
 		if _, err := v.cutoverProjects(ctx, &g.in, q); !errors.Is(err, platformlife.ErrVaultBusy) {
 			t.Error("did not wait for a request of a project", err)
@@ -284,10 +303,10 @@ func TestVaultCutoverPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	entries, err := v.cutoverProjects(ctx, &g.in, q)
-	if err != nil || len(entries) != 7 {
+	if err != nil || len(entries) != 8 {
 		t.Fatal(entries, err)
 	}
-	for name, phase := range map[string]string{"same": vaultReady, "written since": vaultReview, "made since": vaultReview, "forgotten since": vaultReady,
+	for name, phase := range map[string]string{"same": vaultReady, "written since": vaultReview, "made since": vaultReview, "no ledger": vaultReview, "forgotten since": vaultReady,
 		"removed since": vaultDeleting, "creating": vaultCreating, "configuring": vaultCreating} {
 		row := load(name)
 		want := platformlife.VaultFenceEntry{Action: "cutover", ProjectID: projectOf[name], SubjectID: row.Generation}
@@ -364,7 +383,7 @@ func TestVaultCutoverPostgres(t *testing.T) {
 	// A history that proves nothing opens nothing, and the next case starts over.
 	q.CaseID, q.Proven = caseTwo, false
 	generation := load("same").Generation
-	if entries, err = v.cutoverProjects(ctx, &g.in, q); err != nil || len(entries) != 5 {
+	if entries, err = v.cutoverProjects(ctx, &g.in, q); err != nil || len(entries) != 6 {
 		t.Fatal(entries, err)
 	}
 	for _, name := range []string{"same", "forgotten since", "written since"} {

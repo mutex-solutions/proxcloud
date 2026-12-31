@@ -1,6 +1,6 @@
 // Vault deliberately does not use apiFetch (401 replay, raw errors), Query or mutation caches.
 export type Target = { pid: string; serviceId: string; location: string }
-export type Overview = Target & { state: 'ready' | 'disabled' | 'pending' | 'unavailable' | 'review' | 'removing'; canRead: boolean; canWrite: boolean; canAdmin: boolean; canEnable?: true; canRemove?: true;
+export type Overview = Target & { state: 'ready' | 'disabled' | 'pending' | 'unavailable' | 'review' | 'removing'; canRead: boolean; canWrite: boolean; canAdmin: boolean; canEnable?: true; canRemove?: true; canReview?: true;
   secretCount: number; secretLimit: number; keyCount: number; keyLimit: number } & OverviewDetails
 // Absent means not known, or not for this caller. It is never a zero.
 export type OverviewDetails = { price?: {secretHour: string; keyHour: string; currency?: string}; measuredAt?: string; measuredStale?: true; backupAt?: string; backupStale?: true;
@@ -10,6 +10,10 @@ export type CLIToken = { token: string; expiresAt: string; write: boolean }
 export type Version = { version: number; deleted: boolean; destroyed: boolean }
 export type History = { currentVersion: number; versions: Version[]; itemId?: string }
 export type Key = { name: string; latestVersion: number; minDecryptionVersion: number }
+export type VersionChange = {name: string; recorded: number; restored: number}
+export type ReviewMember = {id: string; name: string; canRead: boolean; canWrite: boolean; canAdmin: boolean}
+export type Review = {usable: boolean; lostSecrets: string[]; changedSecrets: VersionChange[]; unknownSecrets: string[]; lostKeys: string[]; changedKeys: VersionChange[]; unknownKeys: string[];
+  members: ReviewMember[]; endedLogins: string[]; digest: string}
 export type NativeSession = {id: string; kind: 'app' | 'human'; principal: string; expiresAt: string; blocked: boolean}
 export type AppLogin = {id: string; name: string; path: string; state: 'pending' | 'active' | 'expired' | 'blocked' | 'revoked'; expiresAt?: string; expiryWarningDays?: 1 | 14; lastUsedAt?: string; replacedBy?: string; canReplace?: true; creatorDeparted?: true; policy?: string; kubernetes?: KubernetesGrant}
 export type KubernetesAccount = {clusterId: string; namespace: string; serviceAccount: string; fields?: string[]}
@@ -110,13 +114,26 @@ export function overview(v: unknown, target: Target): Overview {
   return { ...target, state: v.state, canRead: v.canRead, canWrite: v.canWrite, canAdmin: v.canAdmin, secretCount: v.secretCount,
     secretLimit: v.secretLimit, keyCount: v.keyCount, keyLimit: v.keyLimit,
     ...((v.state === 'disabled' || v.state === 'pending') && v.canEnable === true ? {canEnable: true} : {}),
-    ...(v.state !== 'removing' && v.canRemove === true ? {canRemove: true} : {}), ...overviewDetails(v, target) }
+    ...(v.state !== 'removing' && v.canRemove === true ? {canRemove: true} : {}),
+    ...(v.state === 'review' && v.canReview === true ? {canReview: true} : {}), ...overviewDetails(v, target) }
 }
 // This is the project API's joint authorization + readiness decision, not a local role calculation.
 export function enableOffered(info: Overview, target: Target) {
   return (info.state === 'disabled' || info.state === 'pending') && info.canEnable === true && info.pid === target.pid &&
     info.serviceId === target.serviceId && info.location === target.location
 }
+const names = (v: unknown, ok: (s: unknown) => s is string): string[] => {
+  if (!Array.isArray(v) || !v.every(ok)) throw new VaultError()
+  return v
+}
+const changes = (v: unknown, ok: (s: unknown) => s is string): VersionChange[] => {
+  if (!Array.isArray(v)) throw new VaultError()
+  return v.map((c: unknown) => {
+    if (!record(c) || !ok(c.name) || !count(c.recorded) || !positive(c.restored)) throw new VaultError()
+    return {name: c.name, recorded: c.recorded, restored: c.restored}
+  })
+}
+const digestOK = (s: unknown): s is string => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s) && s.length === 64
 const validVersion = (v: unknown): v is Version => record(v) && positive(v.version) && typeof v.deleted === 'boolean' && typeof v.destroyed === 'boolean'
 const validKey = (v: unknown): v is Key => record(v) && segment(v.name) && positive(v.latestVersion) && positive(v.minDecryptionVersion) && v.minDecryptionVersion <= v.latestVersion
 export const cipherOK = (s: unknown): s is string => typeof s === 'string' && s.length > 0 && s.length <= 49152 && !/[^!-~]/.test(s)
@@ -147,6 +164,14 @@ export function vaultClient(base: string, target: Target, token: string, signal:
   }
   const adminProof = (info: Overview) => info.state === 'ready' && info.canAdmin === true && info.pid === target.pid &&
     info.serviceId === target.serviceId && info.location === target.location
+  const reviewProof = (info: Overview) => info.state === 'review' && info.canReview === true && info.pid === target.pid &&
+    info.serviceId === target.serviceId && info.location === target.location
+  const secrets = async () => { const r = await call('/secrets'); return {paths: names(r.paths, validPath), quarantined: names(r.quarantined ?? [], validPath)} }
+  const keyring = async () => {
+    const r = await call('/keys')
+    if (!Array.isArray(r.keys) || !r.keys.every(validKey)) throw new VaultError()
+    return {keys: r.keys.map(({name, latestVersion, minDecryptionVersion}) => ({name, latestVersion, minDecryptionVersion})), quarantined: names(r.quarantined ?? [], segment)}
+  }
   const apps = async (info: Overview): Promise<AppList> => {
     if (!adminProof(info)) throw new VaultError(403)
     const r = await call('/approles', 'GET', undefined, undefined, 200)
@@ -244,7 +269,34 @@ export function vaultClient(base: string, target: Target, token: string, signal:
       const result = await call('/remove', 'POST', {confirm: projectName, ...(unused ? {} : {secretCount: proof.secretCount, keyCount: proof.keyCount})}, undefined, 200)
       if (result.serviceId !== target.serviceId || result.location !== target.location || result.state !== (unused ? 'detached' : 'removing')) throw new VaultError()
     },
-    paths: async () => { const {paths} = await call('/secrets'); if (!Array.isArray(paths) || !paths.every(validPath)) throw new VaultError(); return paths as string[] },
+    review: async (info: Overview): Promise<Review> => {
+      if (!reviewProof(info)) throw new VaultError(403)
+      const r = await call('/review', 'GET', undefined, undefined, 200)
+      if (typeof r.usable !== 'boolean' || !digestOK(r.digest) || !Array.isArray(r.members)) throw new VaultError()
+      const members = r.members.map((m: unknown) => {
+        if (!record(m) || typeof m.id !== 'string' || !m.id || typeof m.name !== 'string' || !m.name || typeof m.canRead !== 'boolean' ||
+          typeof m.canWrite !== 'boolean' || typeof m.canAdmin !== 'boolean') throw new VaultError()
+        return {id: m.id, name: m.name, canRead: m.canRead, canWrite: m.canWrite, canAdmin: m.canAdmin}
+      })
+      return {usable: r.usable, digest: r.digest, members, endedLogins: names(r.endedLogins, segment),
+        lostSecrets: names(r.lostSecrets, validPath), changedSecrets: changes(r.changedSecrets, validPath), unknownSecrets: names(r.unknownSecrets, validPath),
+        lostKeys: names(r.lostKeys, segment), changedKeys: changes(r.changedKeys, segment), unknownKeys: names(r.unknownKeys, segment)}
+    },
+    // The digest binds the confirmation to the lists that were shown.
+    confirmReview: async (info: Overview, review: Review, projectName: string) => {
+      if (!reviewProof(info) || !review.usable) throw new VaultError(403)
+      if (!projectName) throw new VaultError(422)
+      const result = await call('/review', 'POST', {confirm: projectName, digest: review.digest}, undefined, 200)
+      if (result.state !== 'ready') throw new VaultError()
+    },
+    release: async (info: Overview, kind: 'path' | 'key', name: string) => {
+      if (!adminProof(info)) throw new VaultError(403)
+      if (!(kind === 'path' ? validPath(name) : segment(name))) invalid()
+      const result = await call('/quarantine/release', 'POST', {[kind]: name, confirmation: name}, undefined, 200)
+      if (!positive(result.version)) throw new VaultError()
+    },
+    secrets, keyring,
+    paths: async () => (await secrets()).paths,
     history: async (path: string): Promise<History> => {
       const {versions, currentVersion, itemId} = await call('/versions', 'GET', undefined, path)
       if (!positive(currentVersion) || !Array.isArray(versions) || !versions.every(validVersion) || (itemId !== undefined && !objectID(itemId))) throw new VaultError()
@@ -274,8 +326,7 @@ export function vaultClient(base: string, target: Target, token: string, signal:
       const result = await call('/forget', 'POST', {path, itemId, confirmation})
       if (result.forgotten !== true) throw new VaultError()
     },
-    keys: async () => { const {keys} = await call('/keys'); if (!Array.isArray(keys) || !keys.every(validKey)) throw new VaultError();
-      return keys.map(({name, latestVersion, minDecryptionVersion}) => ({name, latestVersion, minDecryptionVersion})) },
+    keys: async () => (await keyring()).keys,
     createKey: async (name: string) => { if (!segment(name)) invalid(); const r = await call('/keys', 'POST', {name}); if (!validKey(r) || r.name !== name) throw new VaultError() },
     rotate: async (key: Key) => { if (!validKey(key)) invalid(); const r = await call(`/keys/${key.name}/rotate`, 'POST', {expectedVersion: key.latestVersion});
       if (!validKey(r) || r.name !== key.name || r.latestVersion <= key.latestVersion) throw new VaultError() },

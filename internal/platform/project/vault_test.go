@@ -34,10 +34,10 @@ func TestVaultRequiresVisibilityAndDistinctRights(t *testing.T) {
 		{rbac.RolePermissions(rbac.RoleMember), []string{vaultOverview}},
 		{[]string{rbac.VaultRead}, []string{vaultPaths, vaultVersions, vaultReveal, vaultDecrypt, vaultKeys}},
 		{[]string{rbac.VaultWrite}, []string{vaultWrite, vaultDelete, vaultUndo, vaultEncrypt}},
-		{[]string{rbac.VaultAdmin}, []string{vaultCreate, vaultRotate, vaultKeyConfig, vaultKeyDelete, vaultDestroy, vaultForget}},
+		{[]string{rbac.VaultAdmin}, []string{vaultCreate, vaultRotate, vaultKeyConfig, vaultKeyDelete, vaultDestroy, vaultForget, vaultReviewShow, vaultReviewEnd, vaultRelease}},
 	} {
 		f.Patterns = tc.keys
-		for _, op := range []string{vaultOverview, vaultPaths, vaultVersions, vaultReveal, vaultWrite, vaultRestore, vaultUndo, vaultDelete, vaultKeys, vaultCreate, vaultRotate, vaultKeyConfig, vaultKeyDelete, vaultEncrypt, vaultDecrypt, vaultDestroy, vaultForget, "unknown"} {
+		for _, op := range []string{vaultOverview, vaultPaths, vaultVersions, vaultReveal, vaultWrite, vaultRestore, vaultUndo, vaultDelete, vaultKeys, vaultCreate, vaultRotate, vaultKeyConfig, vaultKeyDelete, vaultEncrypt, vaultDecrypt, vaultDestroy, vaultForget, vaultReviewShow, vaultReviewEnd, vaultRelease, "unknown"} {
 			if (vaultRights(f, op) == nil) != slices.Contains(tc.actions, op) {
 				t.Errorf("%s with %v", op, tc.keys)
 			}
@@ -137,6 +137,14 @@ func TestVaultRequests(t *testing.T) {
 		{"POST", vaultForget, "", `{"path":"shop/db","itemId":"0123456789abcdef01234567","confirmation":"shop/db"}`, "", true},
 		{"POST", vaultForget, "", `{"path":"shop/db","itemId":"0123456789abcdef01234567","confirmation":"db"}`, "", false},
 		{"POST", vaultForget, "", `{"path":"shop/db","confirmation":"shop/db"}`, "", false},
+		{"GET", vaultReviewShow, "", "", "", true},
+		{"POST", vaultReviewEnd, "", `{"confirm":"shop","digest":"abc"}`, "", true},
+		{"POST", vaultReviewEnd, "", `{"confirm":"shop"}`, "", false},
+		{"POST", vaultReviewEnd, "", `{"digest":"abc"}`, "", false},
+		{"POST", vaultRelease, "", `{"path":"shop/db","confirmation":"shop/db"}`, "", true},
+		{"POST", vaultRelease, "", `{"key":"orders","confirmation":"orders"}`, "", true},
+		{"POST", vaultRelease, "", `{"key":"orders","path":"shop/db","confirmation":"orders"}`, "", false},
+		{"POST", vaultRelease, "", `{"key":"orders","confirmation":"order"}`, "", false},
 		{"POST", vaultRestore, "", `{"path":"db","version":1,"cas":2}`, "", true},
 		{"POST", vaultRestore, "", `{"path":"db","version":2,"cas":2}`, "", false},
 		{"POST", vaultReveal, "", `{"path":"db","version":1,"namespace":"other"}`, "", false},

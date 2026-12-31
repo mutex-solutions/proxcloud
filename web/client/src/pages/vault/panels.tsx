@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useOperation, type PanelProps } from './operation'
+import { Quarantine } from './ReviewPanel'
 import { cipherOK, plaintextOK, segment, validPath, type History, type Key } from './client'
 
 const sensitive = { autoComplete: 'off', spellCheck: false, autoCorrect: 'off', autoCapitalize: 'none', 'data-1p-ignore': true, 'data-lpignore': 'true' } as const
@@ -18,6 +19,7 @@ export function SecretPanel(props: PanelProps) {
   const {info} = props
   const {run, busy, notice, setNotice} = useOperation(props)
   const [paths, setPaths] = useState<string[]>([])
+  const [held, setHeld] = useState<string[]>([])
   const [loaded, setLoaded] = useState(false)
   const [path, setPath] = useState('')
   const [version, setVersion] = useState(0)
@@ -35,7 +37,7 @@ export function SecretPanel(props: PanelProps) {
     reset(); setPath(p); setNewPath('')
     if (p) void run(c => c.history(p), h => { setHistory(h); setVersion(h.currentVersion) })
   }
-  const list = () => { reset(); setPath(''); setNewPath(''); void run(c => c.paths(), ps => {setPaths(ps); setLoaded(true)}) }
+  const list = () => { reset(); setPath(''); setNewPath(''); void run(c => c.secrets(), r => {setPaths(r.paths); setHeld(r.quarantined); setLoaded(true)}) }
   const saved = () => props.lock('Change confirmed. Check status for current counts and load the updated history.')
   const action = (a: 'delete' | 'undelete' | 'restore') => {
     if (!history || !selected) return
@@ -48,7 +50,8 @@ export function SecretPanel(props: PanelProps) {
       {info.canRead && <><Button variant="outline" onClick={list}>{loaded ? 'Reload paths' : 'List paths'}</Button>
         {loaded && <label className="block">Secret path<select className={control} value={path} onChange={e => choosePath(e.target.value)}>
           <option value="">{paths.length ? 'Choose a path' : 'No stored paths'}</option>{paths.map(p => <option key={p}>{p}</option>)}
-        </select></label>}</>}
+        </select></label>}
+        <Quarantine names={held} canAdmin={info.canAdmin} release={name => void run(c => c.release(info, 'path', name), saved)} /></>}
       {history && path && <div className="space-y-3 rounded-md border p-4"><label className="block">Version of {path}<select className={control} value={version} onChange={e => {setVersion(Number(e.target.value)); setResult(''); setConfirmDelete(false); setConfirmation(undefined); setNotice('')}}>
         {history.versions.map(v => <option key={v.version} value={v.version}>{`Version ${v.version}${v.version === history.currentVersion ? ' (current)' : ''}${v.destroyed ? ' — destroyed' : v.deleted ? ' — deleted' : ''}`}</option>)}
       </select></label>
@@ -92,6 +95,7 @@ export function TransitPanel(props: PanelProps) {
   const {info} = props
   const {run, busy, notice, setNotice} = useOperation(props)
   const [keys, setKeys] = useState<Key[]>([])
+  const [held, setHeld] = useState<string[]>([])
   const [loaded, setLoaded] = useState(false)
   const [name, setName] = useState('')
   const [newKey, setNewKey] = useState('')
@@ -109,10 +113,11 @@ export function TransitPanel(props: PanelProps) {
     <fieldset disabled={busy} className="space-y-4">
       {info.canAdmin && <div className="space-y-2 rounded-md border p-4"><label className="block">New key name<Input {...sensitive} value={newKey} maxLength={64} onChange={e => setNewKey(e.target.value)} /></label>
         <Button disabled={!segment(newKey) || info.keyCount >= info.keyLimit} onClick={() => {reset(); void run(c => c.createKey(newKey), changed)}}>Create non-exportable key</Button></div>}
-      {info.canRead ? <><Button variant="outline" onClick={() => {reset(); setName(''); void run(c => c.keys(), ks => {setKeys(ks); setLoaded(true)})}}>{loaded ? 'Reload keys' : 'List keys'}</Button>
+      {info.canRead ? <><Button variant="outline" onClick={() => {reset(); setName(''); void run(c => c.keyring(), r => {setKeys(r.keys); setHeld(r.quarantined); setLoaded(true)})}}>{loaded ? 'Reload keys' : 'List keys'}</Button>
         {loaded && <label className="block">Existing key<select className={control} value={name} onChange={e => {reset(); setName(e.target.value)}}>
           <option value="">{keys.length ? 'Choose a key' : 'No Transit keys'}</option>{keys.map(k => <option key={k.name}>{k.name}</option>)}
-        </select></label>}</> : info.canWrite && <label className="block">Existing key name<Input {...sensitive} value={name} onChange={e => {reset(); setName(e.target.value)}} maxLength={64} /></label>}
+        </select></label>}
+        <Quarantine names={held} canAdmin={info.canAdmin} release={key => {reset(); void run(c => c.release(info, 'key', key), changed)}} /></> : info.canWrite && <label className="block">Existing key name<Input {...sensitive} value={name} onChange={e => {reset(); setName(e.target.value)}} maxLength={64} /></label>}
       {selected && <p>Latest version: {selected.latestVersion} · Minimum decryption version: {selected.minDecryptionVersion}</p>}
       {selected && info.canAdmin && <div className="space-y-2">
         {!change && <div className="flex flex-wrap gap-2">

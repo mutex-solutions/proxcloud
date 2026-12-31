@@ -64,7 +64,7 @@ func (h *Handler) SetVaultRuntime(jobs *platformlife.VaultJobs) {
 // the site: they change neither the site nor a row that another reader uses.
 func vaultReadOnly(action string) bool {
 	switch action {
-	case vaultOverview, vaultMetadata, vaultPaths, vaultVersions, vaultReveal, vaultKeys, vaultEncrypt, vaultDecrypt,
+	case vaultOverview, vaultReviewShow, vaultMetadata, vaultPaths, vaultVersions, vaultReveal, vaultKeys, vaultEncrypt, vaultDecrypt,
 		vaultAppList, vaultAppPreview, vaultSessionList, vaultNativeLogin, vaultNativeRead, vaultNativeLookup, vaultNativeMeta, vaultNativeList, vaultNativeCaps:
 		return true
 	}
@@ -81,7 +81,7 @@ func (v *vaultProvider) admit(ctx context.Context, t vaultTarget, action string,
 
 func vaultOperationRole(action string) string {
 	switch action {
-	case vaultVersions, vaultReveal:
+	case vaultVersions, vaultReveal, vaultRelease:
 		return vault.ProjectKVRead
 	case vaultWrite, vaultDelete, vaultUndo:
 		return vault.ProjectKVWrite
@@ -205,12 +205,15 @@ func (v *vaultProvider) serve(ctx context.Context, s vaultSession, t vaultTarget
 	}
 	switch q.action {
 	case vaultOverview, vaultEnable:
-		summary := vaultSummary{State: vaultReady, Service: t.service, Location: t.location, SecretCount: len(quota.Secrets), KeyCount: len(quota.Keys), SecretLimit: quota.secretLimit, KeyLimit: quota.keyLimit,
+		n := quota.counts()
+		summary := vaultSummary{State: vaultReady, Service: t.service, Location: t.location, SecretCount: n.Secrets, KeyCount: n.Keys, SecretLimit: quota.secretLimit, KeyLimit: quota.keyLimit,
 			Read: rbac.Decide(f, rbac.VaultRead).Allowed, Write: rbac.Decide(f, rbac.VaultWrite).Allowed, Admin: rbac.Decide(f, rbac.VaultAdmin).Allowed, CanRemove: vaultRights(f, vaultRemove) == nil}
 		return func() any { return summary }, nil
 	case vaultPaths:
 		paths := vaultNames(quota.Secrets)
-		return func() any { return map[string]any{"paths": paths} }, nil
+		return func() any {
+			return map[string]any{"paths": paths, "quarantined": append([]string{}, quota.QuarantinedSecrets...)}
+		}, nil
 	}
 	var answer vaultAnswer
 	execute := func(ctx context.Context) error {
@@ -300,6 +303,14 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 				answer, e = v.remove(locked, t, row, found, q, a)
 				return e
 			}
+			if q.action == vaultReviewShow || q.action == vaultReviewEnd {
+				if !found || row.Phase != vaultReview {
+					return vault.ErrConflict
+				}
+				var e error
+				answer, e = v.review(locked, in, row, q)
+				return e
+			}
 			if found && row.Phase == vaultReview {
 				if q.action != vaultOverview {
 					return vault.ErrConflict
@@ -308,8 +319,9 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 				if err != nil {
 					return vault.ErrUnavailable
 				}
-				summary := vaultSummary{State: vaultReview, Service: t.service, Location: t.location, SecretCount: len(l.Secrets), KeyCount: len(l.Keys), SecretLimit: l.secretLimit, KeyLimit: l.keyLimit,
-					CanRemove: vaultRights(f, vaultRemove) == nil}
+				n := l.counts()
+				summary := vaultSummary{State: vaultReview, Service: t.service, Location: t.location, SecretCount: n.Secrets, KeyCount: n.Keys, SecretLimit: l.secretLimit, KeyLimit: l.keyLimit,
+					CanReview: vaultRights(f, vaultReviewEnd) == nil, CanRemove: vaultRights(f, vaultRemove) == nil}
 				// No binding row: a closed Vault has no usage, login or connection to show.
 				if err := v.describe(locked, &summary, in, t, vaultBindingRecord{}, q, f); err != nil {
 					return err

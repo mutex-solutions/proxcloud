@@ -1,9 +1,9 @@
 # Managed Vault: who may reopen a restored region?
 
 **Status: an operator can restore a snapshot on a new disk and open Vault
-again ([procedure](#restore-a-snapshot-on-a-new-disk)). The page on which a
-project's owner reviews a project that stays closed after it is not in this
-build.** A
+again ([procedure](#restore-a-snapshot-on-a-new-disk)). A project that stays
+closed after it is reviewed and opened by its own Vault administrator
+([what they see](#what-a-project-finds-after-a-restore)).** A
 successful restore puts bytes back. It does not reinstate a customer's right
 to use an old token, login or grant. The v0.21 design (§6.1–6.2) makes export
 the only off-host backup operation; it does not require a new online witness
@@ -122,9 +122,23 @@ A project opens at once only if all of this is true:
   the portal recorded. A name or version that is missing was written after the
   snapshot and is lost.
 
-Every other project stays closed in the state `review`, with its data. Its
-administrators can only remove that Vault. This build has no way to end a review:
-the restored data stays on the disk for it.
+Every other project stays closed in the state `review`, with its data. If Vault
+or the portal database does not answer while a project is checked, the project is
+not put into review: `continue` stops there, and the next one checks it again.
+
+A Vault administrator of the project ends the review in the console, in an
+interactive session. The page shows the names that are lost, that are back at
+another version or that the project did not record, and everybody who has access
+to the Vault now. One confirmation with the project name opens the Vault. It is
+refused if the data, the members or their rights changed after the page was
+shown. Unrecorded names stay in quarantine, where nobody can read them, until an
+administrator releases them one by one. If the snapshot has no complete namespace
+of the project, the Vault can only be removed and enabled again, empty.
+
+**If the portal database was put back too, check the owners and administrators of
+each affected organization before you tell them to review.** The members in an
+older database are the members of that time. The page shows them, but it cannot
+know that somebody was removed later, and such a person could confirm the review.
 
 The portal does not record these changes, so check them with the project if they
 matter: a version that was deleted or destroyed after the snapshot is readable

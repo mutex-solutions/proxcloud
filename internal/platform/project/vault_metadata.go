@@ -62,6 +62,9 @@ func (v *vaultProvider) metadata(ctx context.Context, t vaultTarget, org string)
 			return vault.ErrNotFound
 		}
 		owner := vaultOwner{org, t.installation, t.location, t.region, cluster, seal}
+		if row.Phase == vaultReview && row.owned(t, owner) {
+			return vault.ErrConflict
+		}
 		if row.Phase != vaultReady || !row.owned(t, owner) {
 			return vault.ErrUnavailable
 		}
@@ -77,7 +80,8 @@ func (v *vaultProvider) metadata(ctx context.Context, t vaultTarget, org string)
 				}
 			}
 		}
-		view = &vaultMetadataView{len(q.Secrets), len(q.Keys), site.secretLimit, site.keyLimit}
+		n := q.counts()
+		view = &vaultMetadataView{n.Secrets, n.Keys, site.secretLimit, site.keyLimit}
 		return nil
 	})
 	if err != nil {

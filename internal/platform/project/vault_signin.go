@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
+	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 )
 
 // SetVaultSignIn switches on the sign-in with OpenBao's own command line and
@@ -45,29 +46,19 @@ func (h *Handler) VaultNativeSignIn(ctx context.Context, installation, namespace
 }
 
 // signInSubjects are the people who may have a CLI token of this kind now.
-// ponytail: two reads for each member of the organization; read the custom
-// roles once if a sign-in of a large organization is slow.
 func (h *Handler) signInSubjects(ctx context.Context, row vaultBindingRecord, epoch string, write bool) ([]string, error) {
 	p, err := h.svc.GetProjectByID(ctx, row.Namespace.ProjectID)
 	if err != nil || p == nil || p.OrganizationID == "" || p.OrganizationID != row.Owner.Organization || appEpoch(p) != epoch {
 		return nil, vault.ErrDenied
 	}
-	members, err := h.svc.orgRepo.Members(ctx, p.OrganizationID)
-	if err != nil {
-		return nil, vault.ErrUnavailable
-	}
 	var out []string
-	for _, m := range members {
-		if m.Sub == "" {
-			continue
+	if err := h.vaultMembers(ctx, p, func(_, sub string, f rbac.Facts) error {
+		if vaultRights(f, vaultToken) == nil && (!write || vaultRights(f, vaultWrite) == nil) {
+			out = append(out, sub)
 		}
-		f, err := h.policy.facts(ctx, m.Sub, p)
-		if err != nil {
-			return nil, vault.ErrUnavailable
-		}
-		if f.OrgMember && vaultRights(f, vaultToken) == nil && (!write || vaultRights(f, vaultWrite) == nil) {
-			out = append(out, m.Sub)
-		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	slices.Sort(out)
 	return slices.Compact(out), nil

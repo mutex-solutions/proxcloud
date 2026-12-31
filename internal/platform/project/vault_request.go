@@ -28,6 +28,9 @@ const (
 	vaultMetadata      = "VAULT_METADATA"
 	vaultEnable        = "VAULT_ENABLE"
 	vaultRemove        = "VAULT_REMOVE"
+	vaultReviewShow    = "VAULT_REVIEW"
+	vaultReviewEnd     = "VAULT_CONFIRM_REVIEW"
+	vaultRelease       = "VAULT_RELEASE_QUARANTINED"
 	vaultAppList       = "VAULT_APP_LIST"
 	vaultAppPreview    = "VAULT_APP_PREVIEW"
 	vaultAppCreate     = "VAULT_APP_CREATE"
@@ -66,6 +69,9 @@ func (h *Handler) vaultRoutes(r chi.Router) {
 	r.Get(base+"/metadata", h.vaultRoute(vaultMetadata))
 	r.Post(base+"/enable", h.vaultRoute(vaultEnable))
 	r.Post(base+"/remove", h.vaultRoute(vaultRemove))
+	r.Get(base+"/review", h.vaultRoute(vaultReviewShow))
+	r.Post(base+"/review", h.vaultRoute(vaultReviewEnd))
+	r.Post(base+"/quarantine/release", h.vaultRoute(vaultRelease))
 	r.Get(base+"/approles", h.vaultRoute(vaultAppList))
 	r.Post(base+"/approles/preview", h.vaultRoute(vaultAppPreview))
 	r.Post(base+"/approles", h.vaultRoute(vaultAppCreate))
@@ -100,7 +106,7 @@ func vaultPermission(action string) string {
 		return rbac.VaultRead
 	case vaultWrite, vaultRestore, vaultDelete, vaultUndo, vaultEncrypt:
 		return rbac.VaultWrite
-	case vaultEnable, vaultRemove, vaultCreate, vaultRotate, vaultKeyConfig, vaultKeyDelete, vaultAppList, vaultAppPreview, vaultAppCreate, vaultAppReplace, vaultAppRevoke, vaultSessionList, vaultSessionRevoke, vaultDestroy, vaultForget:
+	case vaultEnable, vaultRemove, vaultReviewShow, vaultReviewEnd, vaultRelease, vaultCreate, vaultRotate, vaultKeyConfig, vaultKeyDelete, vaultAppList, vaultAppPreview, vaultAppCreate, vaultAppReplace, vaultAppRevoke, vaultSessionList, vaultSessionRevoke, vaultDestroy, vaultForget:
 		return rbac.VaultAdmin
 	}
 	return ""
@@ -110,7 +116,7 @@ var errVaultESOFields = errors.New("kubernetes.fields requires a grant that read
 
 type vaultRequest struct {
 	action, project, service, location string
-	path, key, itemID, confirm         string
+	path, key, itemID, confirm, digest string
 	version, cas, minimum              uint64
 	fields                             map[string]string
 	plaintext                          []byte
@@ -124,6 +130,7 @@ type vaultRequest struct {
 	workload                           vaultWorkload // of a Kubernetes login: only the three names, until readWorkload
 	esoFields                          []string      // manifest projection, not policy; nil: no manifests
 	readWorkload                       func(context.Context) (vaultWorkload, error)
+	readMembers                        func(context.Context) ([]vaultReviewMember, error)
 }
 
 // Naming an account reads inside the cluster, which needs the same right as
@@ -258,6 +265,22 @@ func (q *vaultRequest) parse(r *http.Request) error {
 			if !read("secretCount", &q.removal.Secrets) || !read("keyCount", &q.removal.Keys) {
 				return vault.ErrInvalid
 			}
+		}
+	case vaultReviewEnd:
+		if !read("confirm", &q.confirm) || q.confirm == "" || !read("digest", &q.digest) || q.digest == "" {
+			return vault.ErrInvalid
+		}
+	case vaultRelease:
+		var confirmation string
+		if _, ok := obj["key"]; ok {
+			if !read("key", &q.key) || !vault.ValidKey(q.key) {
+				return vault.ErrInvalid
+			}
+		} else if !read("path", &q.path) || !vault.ValidPath(q.path) {
+			return vault.ErrInvalid
+		}
+		if !read("confirmation", &confirmation) || confirmation != q.path+q.key {
+			return vault.ErrInvalid
 		}
 	case vaultAppCreate, vaultAppPreview:
 		q.days = 90

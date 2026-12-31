@@ -12,6 +12,8 @@ const {module: {EnablePanel}} = await runnerImport('./src/pages/vault/EnablePane
 const {module: {RemovePanel}} = await runnerImport('./src/pages/vault/RemovePanel.tsx', opts)
 const {module: {OverviewFacts}} = await runnerImport('./src/pages/vault/OverviewFacts.tsx', opts)
 const {module: {OnceOnlyToken}} = await runnerImport('./src/pages/vault/ConnectPanel.tsx', opts)
+const {module: {ReviewPanel, Quarantine}} = await runnerImport('./src/pages/vault/ReviewPanel.tsx', opts)
+const {module: {MemoryRouter}} = await runnerImport('react-router-dom', opts)
 const {module: {enableAttempt}} = await runnerImport('./src/pages/vault/enableAttempt.ts', opts)
 const target = {pid: 'test-project', location: 'test-location', serviceId: 'test-vault'}
 const info = {state:'ready', ...target, canRead:true, canWrite:true, canAdmin:true, secretCount:1, keyCount:2, keyLimit:4, secretLimit:6}
@@ -63,6 +65,8 @@ test('every request is scoped and no-store, no cross-location retry, values only
     [() => c.destroy(path,itemId,version,`${path} ${version}`),'/destroy','POST',{path,itemId,version,confirmation:`${path} ${version}`},{version}],
     [() => c.forget(path,itemId,path),'/forget','POST',{path,itemId,confirmation:path},{forgotten:true}],
     [() => c.keys(),'/keys','GET',undefined,{keys:[key]}],
+    [() => c.release(info,'path',path),'/quarantine/release','POST',{path,confirmation:path},{version}],
+    [() => c.release(info,'key',key.name),'/quarantine/release','POST',{key:key.name,confirmation:key.name},{version}],
     [() => c.createKey(key.name),'/keys','POST',{name:key.name},key],
     [() => c.rotate(key),`/keys/${key.name}/rotate`,'POST',{expectedVersion:key.latestVersion},{...key,latestVersion:4}],
     [() => c.configureKey(info,key,2),`/keys/${key.name}/config`,'POST',{expectedVersion:key.latestVersion,minDecryptionVersion:2},{...key,minDecryptionVersion:2}],
@@ -280,4 +284,46 @@ test('a CLI token needs the connection of this location, is asked for once and s
   const markup = renderToStaticMarkup(createElement(OnceOnlyToken, {issued, dismiss:assert.fail}))
   assert.match(markup, /data-private="true".*synthetic-cli-token.*can only read.*Hide token now/)
   assert.doesNotMatch(markup, /Copy|Download|href/)
+})
+
+const changed = {usable:true, lostSecrets:['shop/lost'], changedSecrets:[{name:'shop/db',recorded:3,restored:2}], unknownSecrets:['shop/old'], lostKeys:[], changedKeys:[], unknownKeys:['stray'],
+  members:[{id:'m1',name:'ann@example.invalid',canRead:true,canWrite:false,canAdmin:true}], endedLogins:['orders'], digest:'a'.repeat(64)}
+const reviewed = {...info, state:'review', canRead:false, canWrite:false, canAdmin:false, canReview:true}
+
+test('a review is offered only in its state and by the project API; one page has the lists, the people and one confirmation', () => {
+  for (const state of ['ready','disabled','pending','unavailable','removing']) assert.equal(overview({...reviewed,state},target).canReview, undefined)
+  for (const canReview of [undefined,false,'true']) assert.equal(overview({...reviewed,canReview},target).canReview, undefined)
+  assert.equal(overview(reviewed,target).canReview, true)
+  const render = (v, initial) => renderToStaticMarkup(createElement(MemoryRouter,null,createElement(ReviewPanel,{info:overview(v,target),initial,makeClient:() => {throw Error('unexpected call')},lock:() => {},refresh:() => {}})))
+  const page = render(reviewed,changed)
+  for (const text of [/shop\/lost/,/shop\/db: version 2, was 3/,/shop\/old/,/stray \(Transit key\)/,/ann@example.invalid: read, administer/,/orders/,/Type the project name/]) assert.match(page,text)
+  assert.equal(page.match(/<form/g).length,1)
+  assert.doesNotMatch(render(reviewed,{...changed,usable:false}), /Open Vault</)
+  assert.match(render(reviewed,{...changed,usable:false}), /Remove this Vault below/)
+  const other = render({...reviewed,canReview:false})
+  assert.match(other,/A Vault administrator of this project must review it/); assert.doesNotMatch(other,/<form/)
+  const held = canAdmin => renderToStaticMarkup(createElement(Quarantine,{names:['shop/old'],canAdmin,release:assert.fail}))
+  assert.match(held(true),/shop\/old.*Release…/); assert.doesNotMatch(held(false),/Release…/)
+  assert.equal(renderToStaticMarkup(createElement(Quarantine,{names:[],canAdmin:true,release:assert.fail})),'')
+})
+
+test('a review confirms the digest of the lists that were shown, once', async t => {
+  const sent = []
+  let data = {...changed, surprise:fields}
+  t.mock.method(globalThis,'fetch',async (url,o) => {
+    assert.equal(new URL(url).pathname,`/api/v1/project/${target.pid}/vault/review`)
+    sent.push([o.method,o.body && JSON.parse(o.body)])
+    return Response.json({data: o.method === 'POST' ? {state:'ready'} : data})
+  })
+  assert.deepEqual(await client().review(reviewed),changed)
+  await client().confirmReview(reviewed,changed,'shop')
+  assert.deepEqual(sent,[['GET',undefined],['POST',{confirm:'shop',digest:changed.digest}]])
+  await assert.rejects(client().confirmReview(reviewed,changed,'')); await assert.rejects(client().confirmReview(reviewed,{...changed,usable:false},'shop'))
+  for (const proof of [info,{...reviewed,canReview:undefined},{...reviewed,location:'other'}]) {
+    await assert.rejects(client().review(proof), e => e.status === 403); await assert.rejects(client().confirmReview(proof,changed,'shop'), e => e.status === 403)
+  }
+  assert.equal(sent.length,2)
+  for (const bad of [{digest:'x'},{members:[{id:'m1'}]},{unknownSecrets:['../a']},{changedKeys:[{name:'k',recorded:1}]},{usable:'true'}]) {
+    data = {...changed,...bad}; await assert.rejects(client().review(reviewed))
+  }
 })
