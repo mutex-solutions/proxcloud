@@ -278,7 +278,7 @@ func (j *SuspensionJob) executeBillingProfile(ctx context.Context, global *prici
 	// Before-suspension dunning: mark + send each not-yet-sent notification whose limit has been
 	// crossed (setSentAt/setBalance → save → notifyCustomerBeforeSuspension).
 	if n := pricing.MarkNotificationsToSend(cfg, proc.Notifications, dueAts, balance, now); n > 0 {
-		if err := j.repo.SaveSuspensionProcess(ctx, proc); err != nil {
+		if err := j.repo.setSuspension(ctx, proc.ID, pgdoc.M{"notifications": proc.Notifications}); err != nil {
 			return false, err
 		}
 		template := "notify_customer_before_suspension" // DUE_DATE
@@ -356,8 +356,7 @@ func (j *SuspensionJob) ReviewBillingProfile(ctx context.Context, profile *Billi
 			return err
 		}
 	}
-	proc.Status = SuspensionResolved
-	if err := j.repo.SaveSuspensionProcess(ctx, proc); err != nil {
+	if err := j.repo.setSuspension(ctx, proc.ID, pgdoc.M{"status": SuspensionResolved}); err != nil {
 		return err
 	}
 	// reviewBillingProfile → auditSystem(UNSUSPEND, ORGANIZATION, {billingProfile}).
@@ -390,8 +389,7 @@ func (j *SuspensionJob) createProcess(cfg *pricing.BillingAutomaticSuspensionCon
 // with projects already down would leave them down with nothing to retry. Failing here leaves nothing touched, and the next pass
 // carries on from whichever process status was saved.
 func (j *SuspensionJob) suspend(ctx context.Context, proc *SuspensionProcess, profile *BillingProfile, balance decimal.Decimal, currency string) error {
-	proc.Status = SuspensionSuspended
-	if err := j.repo.SaveSuspensionProcess(ctx, proc); err != nil {
+	if err := j.repo.setSuspension(ctx, proc.ID, pgdoc.M{"status": SuspensionSuspended}); err != nil {
 		return err
 	}
 	profile.Status = StatusSuspended

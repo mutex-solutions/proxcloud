@@ -323,10 +323,11 @@ func TestStuckChargeGatewayAnswers(t *testing.T) {
 		t.Fatalf("a refused close changed the row: %+v", row)
 	}
 
-	// Declined: still PENDING by itself, the message says so, and an operator can end it. The bill can then be charged.
+	// Declined, and the gateway does not cancel it: still PENDING, the message says so, and an operator can end it. The bill
+	// can then be charged.
 	gw = &statusGW{status: "requires_payment_method"}
 	row, err := scanner.RecheckCollect(ctx, stuck)
-	if err != nil || row.Status != pricing.CollectTransactionStatusPending || !strings.Contains(row.ErrorMessage, "did not succeed") {
+	if err != nil || row.Status != pricing.CollectTransactionStatusPending || !strings.Contains(row.ErrorMessage, "cannot be cancelled") {
 		t.Fatalf("%+v %v", row, err)
 	}
 	if paid, _ := collect.CollectBillingProfile(ctx, profile); paid != 0 {

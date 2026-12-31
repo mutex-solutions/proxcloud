@@ -27,7 +27,8 @@ import (
 // it ages out of the window. That window is the bound: past it the scanner stops asking and the row stays
 // PENDING, where a late gateway callback or an operator re-check can still settle it. A bill charge in that state keeps
 // blocking new charges for the bill (chargeBusy): the money may have moved, so only an answer may lift the guard. A gateway
-// answer of cancelled ends a charge by itself; one of declined or never confirmed lets an operator close it (CloseCollect).
+// answer of cancelled ends a charge by itself. One of declined or never confirmed has the scan cancel the payment at the
+// gateway and fail the charge (endUnfinishedCharge); past the window an operator's re-check does that, or a close.
 
 // TransactionScanner re-drives stuck PENDING transactions through the same Process paths the
 // callbacks use (ProcessAddFunds / processCollect — both idempotent; a still-pending gateway
@@ -299,6 +300,11 @@ func (s *TransactionScanner) RecheckCollect(ctx context.Context, id string) (*pr
 	return s.billing.CollectTransactionByID(ctx, id)
 }
 
+// tooRecent reports a charge whose live flow may still run.
+func (s *TransactionScanner) tooRecent(t *pricing.CollectTransaction) bool {
+	return t.CreatedAt != nil && s.now().Sub(*t.CreatedAt) < scanMinAge
+}
+
 // CloseCollect is the operator's way to end a PENDING charge that blocks its bill. With a gateway reference the gateway is
 // asked again here, and only an answer that the charge did not succeed closes it, so nothing that may still capture is
 // closed by hand: cancelling it at the gateway and re-checking ends those. With no reference nothing can ask the gateway
@@ -312,7 +318,7 @@ func (s *TransactionScanner) CloseCollect(ctx context.Context, id string) (*pric
 	if t.Status != pricing.CollectTransactionStatusPending {
 		return nil, httpx.NewError(409, 409, "Only a PENDING charge can be closed.")
 	}
-	if t.CreatedAt != nil && s.now().Sub(*t.CreatedAt) < scanMinAge {
+	if s.tooRecent(t) {
 		return nil, httpx.NewError(409, 409, "This charge is too recent: it may still be running. Try again later.")
 	}
 	msg := "Closed by an operator: no charge found at the gateway"
@@ -355,6 +361,12 @@ func (s *TransactionScanner) scanOneCollect(ctx context.Context, t *pricing.Coll
 			failed(err)
 		case done.Status == pricing.CollectTransactionStatusPending:
 			save(pricing.CollectTransactionStatusPending, done.ErrorMessage)
+			if s.tooRecent(t) { // an operator's re-check: the charge may be between its steps right now
+				return
+			}
+			if err := s.collect.endUnfinishedCharge(ctx, t); err != nil {
+				failed(err)
+			}
 		}
 	}
 	if t.BillID == "" {

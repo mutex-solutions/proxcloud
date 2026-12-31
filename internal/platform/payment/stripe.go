@@ -122,6 +122,9 @@ type Gateway interface {
 	CreatePaymentIntent(ctx context.Context, in PaymentIntentInput) (PaymentIntentResult, error)
 	RetrievePaymentIntent(ctx context.Context, id string) (PaymentIntentResult, error)
 	CollectPaymentIntent(ctx context.Context, in CollectInput) (PaymentIntentResult, error)
+	// CancelPaymentIntent ends a payment that took no money. Nil only when the gateway says it is cancelled, after which
+	// no confirm can charge it.
+	CancelPaymentIntent(ctx context.Context, id string) error
 	// Refund refunds the rest of the payment, once per reference: asked again with the same reference it answers with the
 	// refund that exists. "failed" is a refusal, which moved no money. An error says nothing: the refund may exist.
 	Refund(ctx context.Context, paymentIntentID, reference string) (RefundResult, error)
@@ -323,6 +326,17 @@ func (g *StripeGateway) CollectPaymentIntent(_ context.Context, in CollectInput)
 		}
 	}
 	return res, nil
+}
+
+// CancelPaymentIntent cancels the PaymentIntent. Stripe refuses it for one that succeeded.
+func (g *StripeGateway) CancelPaymentIntent(_ context.Context, id string) error {
+	pi, err := g.sc.PaymentIntents.Cancel(id, &stripe.PaymentIntentCancelParams{
+		CancellationReason: stripe.String(string(stripe.PaymentIntentCancellationReasonAbandoned)),
+	})
+	if err == nil && pi.Status != stripe.PaymentIntentStatusCanceled {
+		err = fmt.Errorf("stripe: payment %s is %s after its cancel", id, pi.Status)
+	}
+	return err
 }
 
 // stripeAmountError turns Stripe's answer about an amount below its minimum into ErrAmountTooSmall.

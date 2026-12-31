@@ -71,20 +71,22 @@ func (r *Repo) resolveSuspensions(ctx context.Context, bpID string) error {
 	return err
 }
 
-// SaveSuspensionProcess inserts a new process (no ID → generated id, createdAt set)
-// or full-replaces an existing one by _id (bumps updatedAt).
+// SaveSuspensionProcess inserts a new process (generated id, createdAt set). setSuspension changes one.
 func (r *Repo) SaveSuspensionProcess(ctx context.Context, sp *SuspensionProcess) error {
 	now := time.Now().UTC()
-	sp.UpdatedAt = &now
-	if sp.ID == "" {
-		sp.CreatedAt = &now
-		id, err := r.suspensions.InsertOne(ctx, sp)
-		if err != nil {
-			return err
-		}
-		sp.ID = id
-		return nil
+	sp.CreatedAt, sp.UpdatedAt = &now, &now
+	id, err := r.suspensions.InsertOne(ctx, sp)
+	if err != nil {
+		return err
 	}
-	_, err := r.suspensions.Replace(ctx, sp.ID, sp)
+	sp.ID = id
+	return nil
+}
+
+// setSuspension writes the named fields of a process and no other: an operator can mark it (markSuspensions) while the
+// job, which read it before, sends a mail.
+func (r *Repo) setSuspension(ctx context.Context, id string, set pgdoc.M) error {
+	set["updatedAt"] = time.Now().UTC()
+	_, err := r.suspensions.SetByID(ctx, id, set, nil)
 	return err
 }

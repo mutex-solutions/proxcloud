@@ -136,7 +136,7 @@ func (f *fakeAirwallex) handle(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(p, "/api/v1/pa/payment_intents/") && strings.HasSuffix(p, "/cancel"):
 		id := strings.TrimSuffix(strings.TrimPrefix(p, "/api/v1/pa/payment_intents/"), "/cancel")
 		pi := f.intents[id]
-		if pi["status"] != "REQUIRES_CAPTURE" {
+		if pi["status"] != "REQUIRES_CAPTURE" && pi["status"] != "REQUIRES_PAYMENT_METHOD" {
 			writeJSON(400, map[string]any{"code": "validation_error", "message": "cannot cancel"})
 			return
 		}
@@ -291,7 +291,13 @@ func TestAirwallexGatewayFlows(t *testing.T) {
 	if r, _ := g.RetrievePaymentIntent(ctx, pi.ID); r.Status != "requires_payment_method" {
 		t.Fatalf("retrieve pending: %+v", r)
 	}
+	if err := g.CancelPaymentIntent(ctx, pi.ID); err != nil || f.intents[pi.ID]["status"] != "CANCELLED" {
+		t.Fatalf("cancel an unconfirmed payment: %v, %v", err, f.intents[pi.ID]["status"])
+	}
 	f.intents[pi.ID]["status"] = "SUCCEEDED"
+	if err := g.CancelPaymentIntent(ctx, pi.ID); err == nil {
+		t.Fatal("a payment that took the money reads as cancelled")
+	}
 	if r, _ := g.RetrievePaymentIntent(ctx, pi.ID); r.Status != "succeeded" {
 		t.Fatalf("retrieve succeeded: %+v", r)
 	}

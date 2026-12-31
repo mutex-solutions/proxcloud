@@ -519,20 +519,50 @@ func (s *CollectService) failCollect(ctx context.Context, txn *pricing.CollectTr
 // outcome is shown on the page, so a decline does not also send the failure e-mail.
 type ctxKeyManual struct{}
 
-// retrieveCharge asks the charge's gateway about its intent.
-func (s *CollectService) retrieveCharge(ctx context.Context, txn *pricing.CollectTransaction) (PaymentIntentResult, error) {
+// chargeGateway is the gateway the charge was made at.
+func (s *CollectService) chargeGateway(ctx context.Context, txn *pricing.CollectTransaction) (Gateway, error) {
 	gw, err := s.billing.GetGateway(ctx, txn.PaymentGatewayID)
 	if err != nil {
-		return PaymentIntentResult{}, err
+		return nil, err
 	}
 	if gw == nil {
-		return PaymentIntentResult{}, httpx.NotFound("Payment gateway not found")
+		return nil, httpx.NotFound("Payment gateway not found")
 	}
-	g, err := cardGateway(s.gatewayFor, gw)
+	return cardGateway(s.gatewayFor, gw)
+}
+
+// retrieveCharge asks the charge's gateway about its intent.
+func (s *CollectService) retrieveCharge(ctx context.Context, txn *pricing.CollectTransaction) (PaymentIntentResult, error) {
+	g, err := s.chargeGateway(ctx, txn)
 	if err != nil {
 		return PaymentIntentResult{}, err
 	}
 	return g.RetrievePaymentIntent(ctx, txn.ExternalID)
+}
+
+// endUnfinishedCharge ends a charge that the process left between its steps: the gateway has the payment, took no money,
+// and waits for a confirm that nobody sends (chargeDidNotSucceed). It is cancelled there first, so that it can never
+// charge the card beside the next one, and only then FAILED, which frees the bill. Any other charge stays as it is.
+func (s *CollectService) endUnfinishedCharge(ctx context.Context, txn *pricing.CollectTransaction) error {
+	g, err := s.chargeGateway(ctx, txn)
+	if err != nil {
+		return err
+	}
+	pi, err := g.RetrievePaymentIntent(ctx, txn.ExternalID)
+	if err != nil || !chargeDidNotSucceed(pi.Status) {
+		return err
+	}
+	if err := g.CancelPaymentIntent(ctx, txn.ExternalID); err != nil {
+		return err
+	}
+	msg := gatewayErrorMessage(pi.ErrorMessage, pi.ErrorCode)
+	if msg != "" {
+		markDecline(txn)
+	} else {
+		msg = "The charge was not completed and is cancelled at the gateway (it was " + pi.Status + "). Nothing was charged."
+	}
+	_, err = s.failCollect(context.WithoutCancel(ctx), txn, msg, true)
+	return err
 }
 
 // chargeDidNotSucceed reports a gateway answer that says no money moved and none will without a new confirm, which only
