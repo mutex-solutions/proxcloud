@@ -1,6 +1,7 @@
 package project
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/x509"
 	"encoding/base64"
@@ -59,7 +60,7 @@ func checkLifecyclePreviewHead(t *testing.T, req *http.Request, repo, tag string
 	if c.Issuer != registry.Issuer || c.Subject != registry.KindPortal || c.Audience != "registry.invalid" ||
 		c.Portal.Kind != registry.KindPortal || len(c.Access) != 1 || c.Access[0].Type != "repository" ||
 		c.Access[0].Name != repo || !slices.Equal(c.Access[0].Actions, []string{"pull"}) {
-		t.Errorf("expected a read-only portal pass for exactly %q, got %+v", repo, c)
+		t.Errorf("expected a read-only portal pass for exactly %q", repo)
 	}
 }
 
@@ -237,15 +238,27 @@ func TestRegistryLifecyclePreviewMultipleRepositories(t *testing.T) {
 			t.Errorf("unexpected visible tag: %s:%s", repo, tag)
 			return nil, errors.New("unexpected visible tag")
 		}
+		if calls[repo+"\x00"+tag] != 1 {
+			mu.Unlock()
+			return nil, errors.New("duplicate preview request")
+		}
 		g.arrived++
 		if g.arrived == len(wantTags[repo]) {
 			close(g.all)
 		}
 		mu.Unlock()
 
-		<-g.all
+		select {
+		case <-g.all:
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		}
 		if pos < len(wantTags[repo])-1 {
-			<-g.turn[pos]
+			select {
+			case <-g.turn[pos]:
+			case <-req.Context().Done():
+				return nil, req.Context().Err()
+			}
 		}
 		if pos > 0 {
 			close(g.turn[pos-1])
@@ -255,7 +268,9 @@ func TestRegistryLifecyclePreviewMultipleRepositories(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: http.NoBody}, nil
 	})}}
 
-	lines, err := h.lifecyclePreviewPage(t.Context(), es, "p", plan, paging.Params{Offset: 1, Limit: 5})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	lines, err := h.lifecyclePreviewPage(ctx, es, "p", plan, paging.Params{Offset: 1, Limit: 5})
 	if err != nil {
 		t.Fatalf("preview failed: %v", err)
 	}
