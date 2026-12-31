@@ -409,6 +409,7 @@ export const integrationStats: Doc[] = [
   { name: "Stripe", categories: ["Invoice"], installed: true },
   { name: "SMTP", categories: ["Mail"], installed: true },
   { name: "BankTransfer", categories: ["Payment"], installed: true },
+  { name: "GitHubApp", categories: ["Repositories"], installed: false },
 ]
 
 // ─── Platform + billing configuration ─────────────────────────────────────────

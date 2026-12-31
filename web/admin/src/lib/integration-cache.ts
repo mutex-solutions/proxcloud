@@ -5,6 +5,7 @@ import type { QueryClient } from "@tanstack/react-query"
 export function integrationChanged(qc: QueryClient, vendor?: string) {
   void qc.invalidateQueries({ queryKey: ["admin-list", "/admin/integrations"] })
   void qc.invalidateQueries({ queryKey: ["admin-list", "/admin/integrations/stats"] })
+  void qc.invalidateQueries({ queryKey: ["admin-list", "/admin/integrations/type/GitHubApp"] })
   if (vendor !== "GitHub") return
   qc.removeQueries({ queryKey: ["tu-discovery"] })
   void qc.resetQueries({ queryKey: ["tu-status"] })

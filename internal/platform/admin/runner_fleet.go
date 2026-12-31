@@ -59,12 +59,17 @@ func (h *Handler) runnerFleet(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]map[string]any, 0, len(pools))
 	for _, p := range pools {
-		out = append(out, map[string]any{"id": p.ID, "name": p.Name, "projectId": p.ProjectID, "serviceId": p.ServiceID, "state": p.State, "minIdle": p.MinIdle, "max": p.Max, "assignedWaiting": p.Waiting(), "observedAt": p.Observed, "counts": counts[p.ID]})
+		out = append(out, runnerPoolView(p, counts[p.ID]))
 	}
 	httpx.OK(w, map[string]any{"pools": out, "nodesByService": nodes, "live": len(vms), "sites": runnerSiteViews(h.runnerSites)})
 }
 
 // runnerSiteViews names each admitted site as measured or on trial.
+func runnerPoolView(p runners.Pool, counts map[string]int) map[string]any {
+	return map[string]any{"id": p.ID, "name": p.Name, "projectId": p.ProjectID, "serviceId": p.ServiceID, "state": p.State, "minIdle": p.MinIdle, "max": p.Max, "assignedWaiting": p.Waiting(), "observedAt": p.Observed, "counts": counts,
+		"bootFailures": p.BootFailures, "drainReason": p.DrainReason}
+}
+
 func runnerSiteViews(sites map[string]time.Time) map[string]map[string]any {
 	out := map[string]map[string]any{}
 	for id, until := range sites {

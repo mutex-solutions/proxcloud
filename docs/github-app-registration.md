@@ -35,7 +35,11 @@ App needs **Contents: write** and **Pull requests: write**. The separate
 permission **Self-hosted runners: write**. All may have the automatic **Metadata:
 read** permission. Do not grant any other permissions.
 
-Send `POST /api/v1/admin/integrations` using the existing operator API.
+In the admin console, open **System > Integrations**, choose **GitHubApp** under Repositories, pick the purpose and enter
+the App's identity, client secret and private key. To replace credentials later, use **Edit** in the list and enter both
+again. The page **System > GitHub runners** opens the same form for the `runners` App.
+
+Or send `POST /api/v1/admin/integrations`.
 The example shows placeholders, not usable credentials. Send the request
 over HTTPS and keep the body out of command history and logs.
 

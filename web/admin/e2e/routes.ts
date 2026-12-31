@@ -66,6 +66,7 @@ export const routes: RouteEntry[] = [
   { path: "/system/cloud-providers/svc-proxmox-01", name: "cloud-provider-detail", hasTable: true, hasDialogs: true },
   { path: "/system/migration", name: "migration", hasTable: true, hasDialogs: true },
   { path: "/system/template-updates", name: "template-updates", hasTable: true, hasDialogs: true },
+  { path: "/system/runners", name: "runners", hasTable: true, hasDialogs: true },
   { path: "/system/catalog", name: "catalog", hasTable: true, hasDialogs: true },
   { path: "/system/pve-flavors", name: "pve-flavors", hasTable: true, hasDialogs: true },
   { path: "/system/templates", name: "templates", hasDialogs: true },

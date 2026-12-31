@@ -100,9 +100,18 @@ IDs, network settings other than `networkId`, and VM identities.
 
 `GET /api/v1/admin/runners/fleet` requires both `admin:service:read` and
 `admin:cloud_resource:read`. Counts are observations, never admission decisions.
+`bootFailures` counts the boot timeouts in a row and `drainReason` says why a pool was drained.
 `sites` names every provider admitted at startup: `{"evidence": "pass"}` when all
 cases are measured, `{"evidence": "trial", "trialUntil": "..."}` while some are
 [on trial](#approve-the-image-and-the-site).
+
+### The operator page
+
+**System > GitHub runners** in the admin console shows this view for all projects, and the next step of a site
+that is not admitted. It registers the `runners` App, [prepares the network](#prepare-a-runner-site), checks a site and drafts
+its record. The check lists everything that is missing, in the order in which to fix it, and works before any case is
+measured. A complete answer has the site file and its commitment to copy. The page admits nothing: every change of a value
+needs a new draft, and only the approvals file on the API replicas approves it.
 
 ### Pools on a project network
 

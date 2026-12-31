@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -37,6 +38,16 @@ func TestRunnerSiteViews(t *testing.T) {
 	got := runnerSiteViews(h.runnerSites)
 	if got["lab"]["evidence"] != "trial" || got["lab"]["trialUntil"] != until || got["measured"]["evidence"] != "pass" || len(got["measured"]) != 1 {
 		t.Fatalf("%v", got)
+	}
+}
+
+func TestRunnerPoolViewSaysWhyAPoolStands(t *testing.T) {
+	got := runnerPoolView(runners.Pool{ID: "p1", State: runners.Draining, BootFailures: 3, DrainReason: runners.DrainPublicGroup}, map[string]int{runners.Busy: 1})
+	if got["bootFailures"] != 3 || got["drainReason"] != runners.DrainPublicGroup || got["counts"].(map[string]int)[runners.Busy] != 1 {
+		t.Fatalf("%v", got)
+	}
+	if _, ok := got["binding"]; ok {
+		t.Fatal("the grant of the organization must stay out of the fleet view")
 	}
 }
 

@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -45,9 +46,13 @@ type Integration = {
 const LIST_PATH = "/admin/integrations"
 const STATS_PATH = "/admin/integrations/stats"
 
-type FieldType = "text" | "number" | "password" | "textarea" | "switch"
-type Field = { key: string; label: string; type: FieldType; placeholder?: string }
-type VendorSchema = { config: Field[]; secret: Field[]; help?: React.ReactNode }
+type FieldType = "text" | "number" | "password" | "textarea" | "switch" | "select"
+type Field = { key: string; label: string; type: FieldType; placeholder?: string; options?: [value: string, label: string][] }
+// whole: every save sends every field, the secrets too.
+type VendorSchema = { config: Field[]; secret: Field[]; help?: React.ReactNode; whole?: boolean }
+
+// One App for each purpose, so its card always registers another one. The list edits those that exist.
+const GITHUB_APP = "GitHubApp"
 
 // Per-vendor field schemas (keys match the Go create/update reads exactly). Any vendor without an
 // entry falls back to raw config/secret JSON textareas so all 4 catalog entries are configurable.
@@ -104,6 +109,30 @@ const SCHEMAS: Record<string, VendorSchema> = {
       </>
     ),
   },
+  [GITHUB_APP]: {
+    whole: true,
+    config: [
+      { key: "purpose", label: "Purpose", type: "select", options: [
+        ["builds", "Builds (Contents: read)"],
+        ["agents", "Coding agents (Contents and Pull requests: write)"],
+        ["runners", "Runners (organization Self-hosted runners: write)"],
+      ] },
+      { key: "appId", label: "App ID", type: "number" },
+      { key: "clientId", label: "Client ID", type: "text" },
+      { key: "slug", label: "App slug", type: "text", placeholder: "the last part of github.com/apps/…" },
+    ],
+    secret: [
+      { key: "clientSecret", label: "Client secret", type: "password" },
+      { key: "privateKey", label: "Private key (PEM)", type: "textarea" },
+    ],
+    help: (
+      <>
+        Use a separate App for each purpose and give it only the permission named there. The key and the permissions are
+        checked with GitHub when you save. Registering an App turns nothing on, and it is not the GitHub token that reads
+        image packages. After you replace an App, projects must connect to it again.
+      </>
+    ),
+  },
   BankTransfer: {
     config: [
       { key: "minDeposit", label: "Minimum deposit", type: "number" },
@@ -119,9 +148,10 @@ const CATS = [
   { label: "Invoice", key: "Invoice" },
   { label: "Mail", key: "Mail" },
   { label: "Packages", key: "Packages" },
+  { label: "Repositories", key: "Repositories" },
 ] as const
 
-type EditTarget = { vendor: string; installed: Integration | null }
+type EditTarget = { vendor: string; installed: Integration | null; purpose?: string }
 
 export default function IntegrationsPage() {
   const qc = useQueryClient()
@@ -250,7 +280,7 @@ export default function IntegrationsPage() {
       <PageHeader
         title="Integrations"
         eyebrow="System"
-        description="Payment, invoicing and mail providers. Click a provider to configure it."
+        description="Payment, invoicing, mail and GitHub. Click a provider to configure it."
       />
 
       {/* Installed */}
@@ -297,7 +327,7 @@ export default function IntegrationsPage() {
                     <h3 className="text-eyebrow mb-2">{cat.label}</h3>
                     <div className="grid gap-3 md:grid-cols-3 lg:grid-cols-4">
                       {vendors.map((v) => {
-                        const inst = installedByVendor[v.name]
+                        const inst = v.name === GITHUB_APP ? undefined : installedByVendor[v.name]
                         const isInstalled = !!inst || v.installed
                         return (
                           <Card
@@ -321,7 +351,7 @@ export default function IntegrationsPage() {
                                 ))}
                               </div>
                               <div className="mt-3 flex items-center gap-1.5 text-xs text-muted-foreground">
-                                <Settings2 className="size-3.5" /> {isInstalled ? "Configure" : "Set up"}
+                                <Settings2 className="size-3.5" /> {v.name === GITHUB_APP ? "Register an App" : isInstalled ? "Configure" : "Set up"}
                               </div>
                             </CardContent>
                           </Card>
@@ -365,10 +395,10 @@ export default function IntegrationsPage() {
   )
 }
 
-function ConfigDialog({ target, onClose, onSaved }: { target: EditTarget; onClose: () => void; onSaved: () => void }) {
+export function ConfigDialog({ target, onClose, onSaved }: { target: EditTarget; onClose: () => void; onSaved: () => void }) {
   const { vendor, installed } = target
   const schema = SCHEMAS[vendor]
-  const cfg = (installed?.config ?? {}) as Record<string, unknown>
+  const cfg = (installed?.config ?? { purpose: target.purpose }) as Record<string, unknown>
 
   // config field state (strings for text/number, booleans for switches); secrets are always blank
   // (write-only — existing values are never returned and only replaced when re-entered).
@@ -389,6 +419,7 @@ function ConfigDialog({ target, onClose, onSaved }: { target: EditTarget; onClos
     installed?.config ? JSON.stringify(installed.config, null, 2) : "")
   const [rawSecret, setRawSecret] = useState<string>("")
 
+  const incomplete = !!schema?.whole && [...schema.config.map((f) => config[f.key]), ...schema.secret.map((f) => secret[f.key])].some((v) => !String(v ?? "").trim())
   const setCfg = (k: string, v: string | boolean) => setConfig((p) => ({ ...p, [k]: v }))
   const setSec = (k: string, v: string) => setSecret((p) => ({ ...p, [k]: v }))
 
@@ -441,7 +472,9 @@ function ConfigDialog({ target, onClose, onSaved }: { target: EditTarget; onClos
         <DialogHeader>
           <DialogTitle>{installed ? `Configure ${vendor}` : `Set up ${vendor}`}</DialogTitle>
           <DialogDescription>
-            {schema
+            {schema?.whole
+              ? `Secrets are stored encrypted and never shown again.${installed ? " Enter both again to save a change." : ""}`
+              : schema
               ? "Secrets are stored encrypted and never shown again — leave them blank to keep the current value."
               : "No preset form for this provider — enter its config and secret as JSON. Secrets are write-only."}
           </DialogDescription>
@@ -452,19 +485,21 @@ function ConfigDialog({ target, onClose, onSaved }: { target: EditTarget; onClos
             <>
               {schema.help && <p className="text-sm text-muted-foreground">{schema.help}</p>}
               {schema.config.map((f) => (
-                <FieldInput key={f.key} field={f} value={config[f.key]} onChange={(v) => setCfg(f.key, v)} />
+                <FieldInput key={f.key} field={f} value={config[f.key]} onChange={(v) => setCfg(f.key, v)} fixed={f.key === "purpose" && !!installed} />
               ))}
               {schema.secret.map((f) => (
                 <div key={f.key} className="space-y-1.5">
                   <Label htmlFor={`sec-${f.key}`}>{f.label}</Label>
-                  <Input
+                  {f.type === "textarea" ? (
+                    <Textarea id={`sec-${f.key}`} className="font-mono text-xs" autoComplete="off" spellCheck={false} value={secret[f.key] ?? ""} onChange={(e) => setSec(f.key, e.target.value)} />
+                  ) : <Input
                     id={`sec-${f.key}`}
                     type="password"
                     className="font-mono"
-                    placeholder={installed ? "•••••• (unchanged)" : f.placeholder}
+                    placeholder={installed && !schema.whole ? "•••••• (unchanged)" : f.placeholder}
                     value={secret[f.key] ?? ""}
                     onChange={(e) => setSec(f.key, e.target.value)}
-                  />
+                  />}
                 </div>
               ))}
             </>
@@ -496,7 +531,7 @@ function ConfigDialog({ target, onClose, onSaved }: { target: EditTarget; onClos
 
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={() => save.mutate()} disabled={save.isPending}>
+          <Button onClick={() => save.mutate()} disabled={save.isPending || incomplete}>
             {save.isPending ? "Saving…" : installed ? "Save changes" : "Install"}
           </Button>
         </DialogFooter>
@@ -505,7 +540,18 @@ function ConfigDialog({ target, onClose, onSaved }: { target: EditTarget; onClos
   )
 }
 
-function FieldInput({ field, value, onChange }: { field: Field; value: string | boolean; onChange: (v: string | boolean) => void }) {
+function FieldInput({ field, value, onChange, fixed }: { field: Field; value: string | boolean; onChange: (v: string | boolean) => void; fixed?: boolean }) {
+  if (field.type === "select") {
+    return (
+      <div className="space-y-1.5">
+        <Label htmlFor={`cfg-${field.key}`}>{field.label}</Label>
+        <Select value={String(value ?? "")} onValueChange={onChange} disabled={fixed}>
+          <SelectTrigger id={`cfg-${field.key}`} className="w-full"><SelectValue placeholder="Choose…" /></SelectTrigger>
+          <SelectContent>{field.options?.map(([v, label]) => <SelectItem key={v} value={v}>{label}</SelectItem>)}</SelectContent>
+        </Select>
+      </div>
+    )
+  }
   if (field.type === "switch") {
     return (
       <div className="flex items-center justify-between border px-3 py-2">
