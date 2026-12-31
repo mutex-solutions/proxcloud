@@ -71,6 +71,23 @@ func dataParam(desc string, required bool) param {
 // inviteProjectID is the project of an invitation, under the name invite_user_to_project has for it.
 var inviteProjectID = param{name: "projectId", typ: "string", desc: "Project id.", required: true, in: "path"}
 
+// registryTool is a tool on the project's container registry, which the two optional parameters pick as the routes do.
+func registryTool(d toolDef, extra ...param) toolDef {
+	d.path, d.strict = "/api/v1/project/{id}/registry/"+d.path, true
+	d.params = append([]param{
+		projectID,
+		{name: "serviceId", typ: "string", desc: "Id of the project's container registry service (from list_project_services). Needed only when the project has several.", in: "query"},
+		{name: "location", typ: "string", desc: "Location whose registry is meant, instead of serviceId.", in: "query"},
+	}, extra...)
+	return d
+}
+
+var (
+	lifecycleDocumentParam = param{name: "document", typ: "object", desc: "The whole life cycle document: {policies: [policy], mirrors: {<mirror host>: policy}}. A policy is {repositories, protect: [tag pattern], rules: [{tags, olderThanDays, notPulledDays, keepNewest}]}; repositories is a name pattern below the project and is left out for a mirror. In patterns * matches any text. The first policy and the first rule that match count. A rule needs at least one limit and deletes a tag only when every limit it has is met; protected tags stay. {} switches the rules off.", required: true, in: "body"}
+	pageLimitParam         = param{name: "limit", typ: "integer", desc: "Page size (1-200, default 50).", in: "query"}
+	pageOffsetParam        = param{name: "offset", typ: "integer", desc: "Entries to skip, for the next page.", in: "query"}
+)
+
 // serviceIDParam picks the provider a create goes to. Without it the API picks the project's
 // Proxmox provider, which cannot create clusters or databases.
 func serviceIDParam(kind string) param {
@@ -289,6 +306,27 @@ var s3KeyServiceParam = param{name: "serviceId", typ: "string", desc: "Id of the
 
 // Managed services: S3 buckets, Kubernetes clusters, databases, DNS zones.
 var clientManagedTools = []toolDef{
+	registryTool(toolDef{
+		name:   "get_registry_lifecycle",
+		desc:   "Read the container registry's life cycle rules for a project: the document, its revision, the next run, since when pulls are known, and a summary of the last run. Revision 0 means that no rules were ever saved.",
+		method: "GET", path: "lifecycle",
+	}),
+	registryTool(toolDef{
+		name:   "test_registry_lifecycle",
+		desc:   "Preview a life cycle document without saving it: every tag it would delete now, with repository, digest, push date, last pull and the rule that takes it, and counts of what is kept or held and why. Deletes nothing. An image that runs in a cluster can be in the list: the registry cannot see running clusters.",
+		method: "POST", path: "lifecycle/preview",
+	}, lifecycleDocumentParam, pageLimitParam, pageOffsetParam),
+	destructive(registryTool(toolDef{
+		name:   "set_registry_lifecycle",
+		desc:   "Replace the container registry's whole life cycle document: a policy or mirror left out loses its rules. Read the current one with get_registry_lifecycle, run test_registry_lifecycle on the new one first and confirm the listed tags with the user. The rules then delete tags once a day, for the first time about an hour after the change. The registry cannot see which images running clusters use: protect the tags they need. Answers 409 when the revision is not the current one.",
+		method: "PUT", path: "lifecycle",
+	}, lifecycleDocumentParam,
+		param{name: "revision", typ: "integer", desc: "The revision from get_registry_lifecycle, 0 for the first change.", required: true, in: "body"})),
+	registryTool(toolDef{
+		name:   "list_registry_lifecycle_runs",
+		desc:   "List the life cycle runs of the last 30 days, newest first. With run, that run and its tags instead, each with what became of it.",
+		method: "GET", path: "lifecycle/runs/{run}",
+	}, param{name: "run", typ: "string", desc: "Id of one run, to list its tags.", in: "path"}, pageLimitParam, pageOffsetParam),
 	{
 		name:   "list_buckets",
 		desc:   "List the project's cached S3 buckets across attached stores (up to 50 per page). For another page, pass paging.nextMarker as after. This does not list objects, read their contents or retrieve access keys.",

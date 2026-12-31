@@ -173,7 +173,11 @@ nothing while no node is Ready.
 {{- range $k, $v := $ng.nodeLabels }}{{- $_ := set $labels $k $v }}{{- end }}
 {{- $version := get ($ng.kubernetesVersions | default dict) $node | default $root.Values.kubernetesVersion | toString | trimPrefix "v" }}
 {{- $registryWorker := and $registryIdentity (semverCompare ">=1.35.0-0" $version) }}
-{{- if $registryWorker }}{{- $_ := set $labels "proxcloud.io/registry-identity" "1" }}{{- end }}
+{{- if $registryWorker }}
+{{- /* One label per host, from the bootstrap that configures the kubelet for it: the portal tells by it which nodes can
+pull from a registry that came later (kamaji.RegistryIdentityNodeLabel). A hash, because a host can be too long or have a port. */}}
+{{- range $root.Values.registryIdentity.hosts }}{{- $_ := set $labels (printf "proxcloud.io/registry-identity-%s" (. | sha256sum | trunc 16)) "1" }}{{- end }}
+{{- end }}
 {{- $taints := $ng.taints }}
 {{- $gpuLabels := dict }}
 {{- if $gpus }}{{- $gpuLabels = dict "nvidia.com/gpu.present" "true" "cluster-api/accelerator" $model "proxcloud.io/gpu-model" $model }}{{- end }}

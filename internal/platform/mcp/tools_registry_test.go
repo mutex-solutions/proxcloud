@@ -251,6 +251,7 @@ var writeTools = map[string]writeToolClass{
 	"delete_database":                {destructive: true},
 	"set_database_access":            {destructive: true, idempotent: true}, // whole set; left-out dropped
 	"set_database_parameters":        {destructive: true, idempotent: true}, // whole set; left-out reset
+	"set_registry_lifecycle":         {destructive: true, idempotent: true}, // whole document
 	"create_dns_ownership_challenge": {},
 	"verify_dns_ownership":           {},
 	"cancel_dns_ownership":           {destructive: true},

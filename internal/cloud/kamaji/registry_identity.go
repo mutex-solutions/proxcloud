@@ -2,9 +2,17 @@ package kamaji
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"slices"
 )
+
+// RegistryIdentityNodeLabel is the label, with the value "1", of a node whose kubelet the chart's bootstrap set up for
+// this registry host (templates/node-groups.yaml writes it).
+func RegistryIdentityNodeLabel(host string) string {
+	sum := sha256.Sum256([]byte(host))
+	return fmt.Sprintf("proxcloud.io/registry-identity-%x", sum[:8])
+}
 
 // RegistryIdentityConfig reports whether the live, owned chart configures this registry on its workers.
 // The inventory's Kubernetes version can lag a chart update, so use the same values as the chart.

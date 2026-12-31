@@ -114,7 +114,7 @@ func (h *Handler) kamajiClusterBump(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("the body must be JSON: {\"chartVersion\": \"<version>\"} or empty"))
 		return
 	}
-	if err := ks.ApplyPlatformUpdate(r.Context(), chi.URLParam(r, "clusterId"), body.ChartVersion); writeClusterErr(w, err) {
+	if err := ks.ApplyPlatformUpdate(r.Context(), chi.URLParam(r, "clusterId"), body.ChartVersion, false); writeClusterErr(w, err) {
 		return
 	}
 	httpx.OK(w, map[string]any{"chartVersion": ks.Config().ChartVersion})

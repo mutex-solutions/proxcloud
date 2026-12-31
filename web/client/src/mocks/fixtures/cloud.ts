@@ -291,6 +291,8 @@ export function seedCloudResources(): CloudResource[] {
       status: "READY", load_balancer: "default", addons: { metricsServer: true, nginxGatewayFabric: true },
       // __mockLBControllerUpdate: an e2e spec's stand-in for a release that changed the controller's image alone.
       ...((globalThis as { __mockLBControllerUpdate?: boolean }).__mockLBControllerUpdate ? { lb_controller_update: true } : {}),
+      // __mockRegistryIdentityUpdate: the same for a registry that was switched on after the cluster was made.
+      ...((globalThis as { __mockRegistryIdentityUpdate?: boolean }).__mockRegistryIdentityUpdate ? { registry_identity_update: true } : {}),
       node_groups: [{ ...group("workers", 3, 3), image_id: "pve1=9201,pve2=9202,pve3=9203", placement: { pve1: 1, pve2: 1, pve3: 1 } }],
     }),
     k8s("pc-c-stuck", "staging", {
@@ -308,6 +310,7 @@ export function seedCloudResources(): CloudResource[] {
     // Beside its ordinary group one with a GPU per node, whose cards for the maximum are held.
     k8s("pc-c-train", "train", {
       status: "READY", chart_version: undefined, addons: { metricsServer: true }, // no update on offer: the mock's provider pins an old chart
+      ...((globalThis as { __mockRegistryIdentityUpdate?: boolean }).__mockRegistryIdentityUpdate ? { chart_version: "0.1.13", registry_identity_update: true } : {}),
       node_groups: [
         group("workers", 1, 1),
         { ...group("gpu", 1, 1), flavor_id: "flv-k8s-h100", image_variant: "nvidia", gpu_model: "nvidia-h100", gpu_count: 1, autoscale: true, min: 1, max: 2 },

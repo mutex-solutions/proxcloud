@@ -606,7 +606,12 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			}
 			confirmed = &version
 		}
-		if err := ks.ApplyPlatformUpdate(r.Context(), cr.ExternalID, confirmed); err != nil {
+		registryIdentity, ok := data["registryIdentity"].(bool)
+		if _, sent := data["registryIdentity"]; sent && !ok {
+			h.fail(w, httpx.BadRequest("registryIdentity must be true or false"))
+			return true
+		}
+		if err := ks.ApplyPlatformUpdate(r.Context(), cr.ExternalID, confirmed, registryIdentity); err != nil {
 			h.fail(w, err)
 			return true
 		}

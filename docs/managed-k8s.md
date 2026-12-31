@@ -371,6 +371,14 @@ sequenceDiagram
   place says what a newer chart adds; for 0.1.13 to 0.1.14 that is the automatic replacement of a worker that
   does not join ("A worker that does not join" below), while Replace and the worker firewall work on any chart
   version. Nothing moves a cluster by itself: a platform upgrade changes the provider's version only.
+- **A container registry switched on after a cluster was made**, or a second one, needs one update of the cluster before its
+  workers can pull without a Secret. When the cluster is on the provider's chart already (0.3.5 or later, Kubernetes 1.35 or
+  later), its row carries `registry_identity_update: true` and the customer's page offers **Platform update available** with the
+  words "every worker node is replaced once". **Bump**, **Update controller** and **Bump all** do not write the registry on a cluster
+  that stays on its chart, because that replaces its workers: the customer applies it. Every node group is replaced by itself on
+  each Proxmox host, so several workers can be away at once. The registry page counts a worker as ready for a registry only
+  when it was set up for that one (node label `proxcloud.io/registry-identity-<hash of the host>`): the workers of the first
+  registry stay **waiting** for the second until they are replaced.
 
 ### A Kubernetes version change stays at Updating
 

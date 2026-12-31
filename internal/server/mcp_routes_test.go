@@ -479,7 +479,8 @@ func TestWritesTheLimitDoesNotCount(t *testing.T) {
 // router as its dispatch root); a stub stands for the REST handlers, which need a database. A tool that runs a
 // mutating request must take the token of the principal the REST API would count, so its second call answers 429;
 // a tool that reads must never be limited. The MCP call itself takes no token, or nothing here would pass twice.
-// A tool that tools/list marks read-only must never take a token, including an action POST or an operator check.
+// A tool that tools/list marks read-only must never take a token, including an action POST or an operator check. The
+// registry's life cycle preview is the one exception: it stores nothing, but it reads the whole registry (docs/auth.md).
 func TestMCPToolCallsPassTheWriteLimit(t *testing.T) {
 	const mainIssuer, adminIssuer = "https://auth.example.com/realms/main", "https://auth.example.com/realms/admin"
 	userPK, userSK := "pk"+strings.Repeat("a", 32), "sk"+strings.Repeat("b", 40)   // a customer's personal access token
@@ -580,7 +581,7 @@ func TestMCPToolCallsPassTheWriteLimit(t *testing.T) {
 				}
 				req := reached[0]
 				second := call()
-				if tool.Annotations.ReadOnlyHint {
+				if tool.Annotations.ReadOnlyHint && tool.Name != "test_registry_lifecycle" {
 					if reads++; len(reached) != 2 {
 						t.Errorf("%s (%s %s): a read-only tool was limited: %s", tool.Name, req.method, req.path, second)
 					}

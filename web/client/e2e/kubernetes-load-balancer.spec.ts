@@ -181,3 +181,43 @@ test("a controller-only confirmation cannot accept a new or unknown provider cha
     await expect(offer).toHaveCount(0)
   }
 })
+
+// A container registry that was switched on after the cluster was made: the cluster is on the platform's version, but
+// this update replaces its workers, so neither the offer nor the dialog may promise that no machine is replaced.
+test("a cluster made before the registry is offered an update that says every worker is replaced", async ({ page }) => {
+  await page.addInitScript(() => {
+    const flags = globalThis as { __mockLBControllerUpdate?: boolean; __mockRegistryIdentityUpdate?: boolean }
+    flags.__mockLBControllerUpdate = true // both at once: the replacement decides what is said
+    flags.__mockRegistryIdentityUpdate = true
+  })
+  await page.goto(`${SITE}/kubernetes/res-pc-c-healthy`)
+  const offer = page.getByTestId("k8s-platform-update")
+  await expect(offer).toContainText("every worker node is replaced once")
+  await expect(offer).not.toContainText("load balancer controller only")
+  await offer.getByRole("button", { name: "Apply platform update" }).click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog).toContainText("Every worker node is replaced once, one at a time within each node group on each host")
+  await expect(dialog).toContainText("several nodes can be replaced at the same time")
+  await expect(dialog).toContainText("what is on the own disk of a replaced node is lost")
+  await expect(dialog).not.toContainText("load balancer controller only")
+  await dialog.getByRole("button", { name: "Apply update" }).click()
+  await expect(page.getByText("Platform update started")).toBeVisible()
+  // The mock keeps the offer unless the request named the registry: its own row says what was sent.
+  const left = await page.evaluate(async () => {
+    const { db } = await import(/* @vite-ignore */ "/src/mocks/db.ts" as string)
+    return db.cloud.find((r: { id: string }) => r.id === "res-pc-c-healthy").data.cluster.registry_identity_update
+  })
+  expect(left).toBeUndefined()
+  await expect(offer).toHaveCount(0)
+})
+
+test("the registry update of a cluster with GPUs says that their old node goes first", async ({ page }) => {
+  await page.addInitScript(() => {
+    ;(globalThis as { __mockRegistryIdentityUpdate?: boolean }).__mockRegistryIdentityUpdate = true
+  })
+  await page.goto(`${SITE}/kubernetes/res-pc-c-train`)
+  await page.getByTestId("k8s-platform-update").getByRole("button", { name: "Apply platform update" }).click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog).toContainText("Every worker node is replaced once, those without GPUs one at a time within each node group on each host")
+  await expect(dialog.getByTestId("k8s-gpu-nodes-replaced")).toContainText("the old node goes first")
+})

@@ -9680,7 +9680,8 @@
          "listeners": {"type": ["array", "null"], "items": {"type": "object"}},
          "pools": {"type": ["array", "null"], "items": {"type": "object"}}
         }},
-         "chartVersion": {"type": "string", "description": "For Kubernetes APPLY_PLATFORM_UPDATE, the provider's kubernetesPlatformVersion the caller confirmed. If it changed, the server returns 409 without updating the cluster. Omit to accept the current provider version."}
+         "chartVersion": {"type": "string", "description": "For Kubernetes APPLY_PLATFORM_UPDATE, the provider's kubernetesPlatformVersion the caller confirmed. If it changed, the server returns 409 without updating the cluster. Omit to accept the current provider version."},
+         "registryIdentity": {"type": "boolean", "description": "For Kubernetes APPLY_PLATFORM_UPDATE, also write the site's current container registry hosts when the platform version stays the same. This replaces every worker once. Send true for a cluster whose row carries registry_identity_update."}
        }}
       }
      }}}

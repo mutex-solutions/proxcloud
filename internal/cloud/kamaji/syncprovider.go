@@ -68,6 +68,11 @@ func (p *ClusterSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, 
 	}
 	ns := NamespaceFor(p.projectID)
 	out := make([]cloud.CloudResource, 0, len(apps))
+	// Read once for the pass. Without them the rows only miss the offer until the next sync.
+	registryHosts, err := s.registryHosts(ctx, s.cfg.ChartVersion)
+	if err != nil {
+		slog.WarnContext(ctx, "kamaji: registry updates are not offered in this sync", "project", p.projectID, "err", err)
+	}
 	// The Machines of the namespace, read at most once and only when a cluster has something to explain.
 	var objs *progressObjs
 	for _, app := range apps {
@@ -133,6 +138,10 @@ func (p *ClusterSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, 
 		// pin: without one the tenant's action refuses (APPLY_PLATFORM_UPDATE), so there is nothing to offer.
 		if values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any); s.cfg.ChartVersion != "" && s.cfg.LBControllerBehind(values) {
 			c["lb_controller_update"] = true
+		}
+		// The same offer for a registry that came after the cluster, but this one replaces its workers.
+		if s.registryIdentityBehind(app, registryHosts) {
+			c["registry_identity_update"] = true
 		}
 		if needsProgress(c, mds) {
 			if objs == nil {

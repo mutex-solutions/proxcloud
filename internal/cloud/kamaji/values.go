@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -94,6 +95,15 @@ func BuildValues(cfg Config, spec ClusterSpec) map[string]any {
 
 // registryIdentityValues carries only public routing information. Pull permission is decided at /token.
 func (s *Service) registryIdentityValues(ctx context.Context, chartVersion, clusterID string) (map[string]any, error) {
+	hosts, err := s.registryHosts(ctx, chartVersion)
+	if err != nil || len(hosts) == 0 {
+		return nil, err
+	}
+	return s.registryIdentity(hosts, clusterID), nil
+}
+
+// registryHosts is what a cluster on this chart may be configured for: nothing before RegistryIdentityChartVersion.
+func (s *Service) registryHosts(ctx context.Context, chartVersion string) ([]string, error) {
 	if s.RegistryHosts == nil || !chartAtLeast(chartVersion, RegistryIdentityChartVersion) {
 		return nil, nil
 	}
@@ -101,12 +111,24 @@ func (s *Service) registryIdentityValues(ctx context.Context, chartVersion, clus
 	if err != nil {
 		return nil, fmt.Errorf("kamaji: read registry hosts: %w", err)
 	}
-	if len(hosts) == 0 {
-		return nil, nil
-	}
+	return hosts, nil
+}
+
+func (s *Service) registryIdentity(hosts []string, clusterID string) map[string]any {
 	return map[string]any{
-		"hosts": hosts, "audience": "registry.proxcloud.io", "user": "cluster." + s.serviceID + "." + clusterID,
-	}, nil
+		"hosts": anySlice(hosts), "audience": "registry.proxcloud.io", "user": "cluster." + s.serviceID + "." + clusterID,
+	}
+}
+
+// registryIdentityBehind says whether a cluster on the provider's chart carries other registry values than a platform
+// update would write now: the registry, or another host, came after it. hosts are registryHosts of that chart. The chart
+// configures workers from Kubernetes 1.35 on: for an older cluster the update would change nothing yet.
+func (s *Service) registryIdentityBehind(app map[string]any, hosts []string) bool {
+	values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
+	major, minor, _, err := ParseVersion(digStr(values, "kubernetesVersion"))
+	return len(hosts) > 0 && digStr(app, "spec", "source", "targetRevision") == s.cfg.ChartVersion &&
+		err == nil && (major > 1 || minor >= 35) &&
+		!reflect.DeepEqual(values["registryIdentity"], s.registryIdentity(hosts, digStr(app, "metadata", "name")))
 }
 
 // haReplicas is how many API server pods a hosted control plane with high availability has.

@@ -1863,7 +1863,8 @@ managed Kubernetes cloud-resource row in the same project (not the external ID).
 | `POST /attachments/{clusterId}/repair` | Reapplies the identity audience RBAC objects on a compatible, previously attached cluster. Returns `{repaired: true}`. |
 
 States are `ready`, `waitingForNodes`, `needsUpdate` (the chart does not configure this registry), `tooOld`, `ruleMissing`, and
-`unreachable`. Worker counts describe the nodes observed by the portal when it could check them. No attachment creates a token,
+`unreachable`. Worker counts describe the nodes observed by the portal when it could check them; `readyNodes` are the Ready ones that
+were set up for this registry, so after another registry is added the workers count again once they are replaced. No attachment creates a token,
 patches a ServiceAccount, or changes a node. Cloud resource IDs outside the project return `404`.
 
 Legacy pull Secret: `POST /api/v1/project/{id}/registry/cluster-access` `{clusterId, namespace}`, with
@@ -2462,6 +2463,10 @@ chart lacks a controller the cluster runs: block volumes through the gateway (0.
 load balancer controller (0.1.17). From v0.18.0 so does a cluster with block volumes on chart 0.3.2 or later when the provider's chart is an older one, whose
 [storage driver can format a disk](managed-k8s.md#a-storage-driver-that-can-format-a-disk). The load balancer controller enable and the CSI gateway switch
 answer the same, before they replace a credential.
+From v0.20.0 a cluster's row carries `registry_identity_update: true` when the cluster is on the provider's chart (0.3.5 or later) with
+Kubernetes 1.35 or later, and the site's enabled container registries are not the ones its workers are set up for. `APPLY_PLATFORM_UPDATE`
+with `{"registryIdentity": true}` in `data` then writes them, which replaces every worker once. Without it an update that keeps the chart leaves
+the workers alone. Any other type than a boolean is a `400`. An update that moves the chart always writes them.
 
 `/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/worker-firewall` is the Proxmox VM firewall of one cluster's
 workers ([managed-k8s.md](managed-k8s.md#worker-firewall); Protect verified on one worker only). `GET` (`admin:service:read`) reports

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -251,16 +252,37 @@ func requireUnconfirmedRepair(t *testing.T, err error) {
 }
 
 func TestRegistryAttachmentReadyNodes(t *testing.T) {
-	node := func(label, status string) map[string]any {
+	const first, second = "north.example.org", "south.example.org"
+	node := func(status string, hosts ...string) map[string]any {
+		labels := map[string]any{}
+		for _, h := range hosts {
+			labels[kamaji.RegistryIdentityNodeLabel(h)] = "1"
+		}
 		return map[string]any{
-			"metadata": map[string]any{"labels": map[string]any{identityNodeLabel: label}},
+			"metadata": map[string]any{"labels": labels},
 			"status":   map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": status}}},
 		}
 	}
-	deleting := node("1", "True")
+	deleting := node("True", first, second)
 	deleting["metadata"].(map[string]any)["deletionTimestamp"] = "2026-12-30T00:00:00Z"
-	if ready, total := registryReadyNodeCounts([]map[string]any{node("1", "True"), node("1", "False"), node("", "True"), deleting}); ready != 1 || total != 3 {
-		t.Fatalf("ready/total = %d/%d, want 1/3", ready, total)
+	old, renewed := node("True", first), node("True", first, second)
+	for _, tc := range []struct {
+		name         string
+		host         string
+		nodes        []map[string]any
+		ready, total int
+	}{
+		{"one registry", first, []map[string]any{old, node("False", first), node("True"), deleting}, 1, 3},
+		// A second registry: the workers of the first are Ready, but their kubelet does not know the new host.
+		{"second registry, old workers", second, []map[string]any{old, old}, 0, 2},
+		{"second registry, new worker still starting", second, []map[string]any{old, node("False", first, second)}, 0, 2},
+		{"second registry, half way", second, []map[string]any{old, renewed}, 1, 2},
+		{"second registry, all replaced", second, []map[string]any{renewed, renewed, deleting}, 2, 2},
+		{"first registry meanwhile", first, []map[string]any{old, renewed}, 2, 2},
+	} {
+		if ready, total := registryReadyNodeCounts(tc.nodes, tc.host); ready != tc.ready || total != tc.total {
+			t.Errorf("%s: ready/total = %d/%d, want %d/%d", tc.name, ready, total, tc.ready, tc.total)
+		}
 	}
 	for _, s := range []string{"v1.35.0", "1.36.8", "1.37.4"} {
 		if supported, known := identityKubernetesVersion(s); !supported || !known {

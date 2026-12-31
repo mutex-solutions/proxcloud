@@ -159,8 +159,9 @@ func ChartHasSafeFormat(v string) bool { return chartAtLeast(v, SafeFormatChartV
 // the key, and the nodes would come without a card.
 const GPUChartVersion = "0.3.3"
 
-// RegistryIdentityChartVersion is the first published cluster chart that reads registryIdentity.
-const RegistryIdentityChartVersion = "0.3.4"
+// RegistryIdentityChartVersion is the first cluster chart that reads registryIdentity and has each node say for which
+// registries it was set up (RegistryIdentityNodeLabel). 0.3.4, never published, read it without the latter.
+const RegistryIdentityChartVersion = "0.3.5"
 
 // ChartHasGPUs reports whether chart version v can give the machines of a node group GPUs.
 func ChartHasGPUs(v string) bool { return chartAtLeast(v, GPUChartVersion) }

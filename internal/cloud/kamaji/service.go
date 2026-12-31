@@ -1710,7 +1710,8 @@ func chartImageNodes(image string) ([]string, bool) {
 
 // ApplyPlatformUpdate takes the target from the provider, never from the request. Check the version the caller
 // saw before taking a chart turn: an update of the controller alone must not turn into a replacement of workers.
-func (s *Service) ApplyPlatformUpdate(ctx context.Context, clusterID string, confirmed *string) error {
+// registryIdentity says that the caller accepted that replacement for the registry's values (registry_identity_update).
+func (s *Service) ApplyPlatformUpdate(ctx context.Context, clusterID string, confirmed *string, registryIdentity bool) error {
 	ctx, release, err := s.HoldApp(ctx, clusterID)
 	if err != nil {
 		return err
@@ -1724,7 +1725,7 @@ func (s *Service) ApplyPlatformUpdate(ctx context.Context, clusterID string, con
 	if pin == "" {
 		return httpx.BadRequest("no platform version is pinned on this provider")
 	}
-	return s.SetChartVersion(ctx, clusterID, pin)
+	return s.setChartVersion(ctx, clusterID, pin, registryIdentity)
 }
 
 // SetChartVersion re-pins the cluster's Application onto a chart version (the "platform
@@ -1734,6 +1735,11 @@ func (s *Service) ApplyPlatformUpdate(ctx context.Context, clusterID string, con
 // controller image with it (Config.LBControllerImage): the bump is when an operator or the tenant moves a cluster onto
 // the portal's versions, and nothing else re-pins it (C12).
 func (s *Service) SetChartVersion(ctx context.Context, clusterID, version string) error {
+	return s.setChartVersion(ctx, clusterID, version, false)
+}
+
+// registryIdentity refreshes the registry's values also when the chart stays, which replaces every worker once.
+func (s *Service) setChartVersion(ctx context.Context, clusterID, version string, registryIdentity bool) error {
 	if version == "" {
 		return fmt.Errorf("kamaji: chart version is required")
 	}
@@ -1752,13 +1758,15 @@ func (s *Service) SetChartVersion(ctx context.Context, clusterID, version string
 		}
 		values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
 		// Keep the worker bootstrap intact on a controller-only update. Resolve registry hosts before changing the pin.
-		if digStr(src, "targetRevision") != version && s.RegistryHosts != nil {
+		if moves := digStr(src, "targetRevision") != version; (moves || registryIdentity) && s.RegistryHosts != nil {
 			identity, err := s.registryIdentityValues(ctx, version, clusterID)
 			if err != nil {
 				return err
 			}
 			if identity == nil {
-				delete(values, "registryIdentity")
+				if moves {
+					delete(values, "registryIdentity")
+				}
 			} else {
 				if values == nil {
 					return fmt.Errorf("kamaji: cluster %s: application carries no values", clusterID)

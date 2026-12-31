@@ -97,7 +97,8 @@ Published charts:
   Deployment ([managed-k8s.md](../../docs/managed-k8s.md#gpu-node-groups-in-the-cluster-chart)).
   0.3.4 adds `registryIdentity` for tenant clusters using Kubernetes 1.35 or later. With no registry hosts configured,
   only the version annotation changes from 0.3.3 and workers are not replaced. Enabling identity changes the bootstrap
-  template of supported workers so they receive the kubelet credential provider.
+  template of supported workers so they receive the kubelet credential provider. From 0.3.5 their nodes carry one label
+  `proxcloud.io/registry-identity-<hash>` for each registry host they are set up for.
 
 - **`proxcloud-services-gateway`**: the opt-in S3 gateway of the managed platform, off by default; the
   platform BOM pins it for `spec.objectStore`. See [its README](proxcloud-services-gateway/README.md).

@@ -516,10 +516,10 @@
 /api/v1/project/{id}/registry/attachments/{clusterId}/repair POST
 /api/v1/project/{id}/registry/cluster-access POST
 /api/v1/project/{id}/registry/image-report GET:read
-/api/v1/project/{id}/registry/lifecycle GET:read PUT:manage
-/api/v1/project/{id}/registry/lifecycle/preview POST:read
+/api/v1/project/{id}/registry/lifecycle GET:read=get_registry_lifecycle PUT:manage=set_registry_lifecycle
+/api/v1/project/{id}/registry/lifecycle/preview POST:read=test_registry_lifecycle
 /api/v1/project/{id}/registry/lifecycle/runs GET:read
-/api/v1/project/{id}/registry/lifecycle/runs/{run} GET:read
+/api/v1/project/{id}/registry/lifecycle/runs/{run} GET:read=list_registry_lifecycle_runs
 /api/v1/project/{id}/registry/mirrors GET:read
 /api/v1/project/{id}/registry/mirrors/{host} DELETE:manage PUT:manage
 /api/v1/project/{id}/registry/repositories GET:read

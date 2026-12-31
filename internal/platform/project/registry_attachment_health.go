@@ -19,7 +19,6 @@ import (
 const (
 	identityRBACGroup = "rbac.authorization.k8s.io"
 	identityRBACName  = "proxcloud-registry-identity"
-	identityNodeLabel = "proxcloud.io/registry-identity"
 )
 
 func registryIdentityObjects() (role, binding map[string]any) {
@@ -115,7 +114,10 @@ func identityKubernetesVersion(version string) (supported, known bool) {
 	return err == nil && (major > 1 || major == 1 && minor >= 35), err == nil
 }
 
-func registryReadyNodeCounts(nodes []map[string]any) (ready, total int) {
+// registryReadyNodeCounts counts the Ready nodes that were set up for this host. The Application names a new host at once,
+// while the workers that were there are not replaced yet.
+func registryReadyNodeCounts(nodes []map[string]any, host string) (ready, total int) {
+	label := kamaji.RegistryIdentityNodeLabel(host)
 	for _, node := range nodes {
 		meta, _ := node["metadata"].(map[string]any)
 		if meta["deletionTimestamp"] != nil {
@@ -123,7 +125,7 @@ func registryReadyNodeCounts(nodes []map[string]any) (ready, total int) {
 		}
 		total++
 		labels, _ := meta["labels"].(map[string]any)
-		if labels[identityNodeLabel] != "1" {
+		if labels[label] != "1" {
 			continue
 		}
 		status, _ := node["status"].(map[string]any)
@@ -166,7 +168,7 @@ func (h *Handler) registryAttachmentReadiness(ctx context.Context, cr *cloud.Clo
 	if err != nil {
 		return
 	}
-	view.ReadyNodes, view.TotalNodes = registryReadyNodeCounts(nodes)
+	view.ReadyNodes, view.TotalNodes = registryReadyNodeCounts(nodes, host)
 	present, err := registryIdentityRulePresent(ctx, tenant)
 	if err != nil {
 		return

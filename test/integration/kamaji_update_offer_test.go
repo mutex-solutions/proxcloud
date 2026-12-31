@@ -160,7 +160,9 @@ func TestClusterUpdateOfferedForTheControllerImage(t *testing.T) {
 	kamajiFor := func(es *externalservice.ExternalService) (*kamaji.Service, error) {
 		cfg := es.KamajiConfig()
 		cfg.LBControllerImage = "portal:v2"
-		return kamaji.NewWithAPI(kube, cfg, es.ID), nil
+		ks := kamaji.NewWithAPI(kube, cfg, es.ID)
+		ks.RegistryHosts = esSvc.RegistryHosts
+		return ks, nil
 	}
 	ph := project.NewHandler(project.NewService(project.NewRepo(db), orgRepo, billingRepo, users, nil), project.NewPolicy(org.NewPolicy(orgRepo)),
 		org.NewService(orgRepo, billingRepo, nil), users, audit.NewService(audit.NewRepo(db), slog.Default()), billingRepo, cloudRepo, esSvc, nil, nil, "r1")
@@ -172,6 +174,8 @@ func TestClusterUpdateOfferedForTheControllerImage(t *testing.T) {
 	ah.Routes(router)
 
 	const owner = "owner-sub"
+	// A list within two seconds of the last one answers the cached rows, unless a change of this tenant reset that.
+	const listCooldown = 2100 * time.Millisecond
 	k8sSvc := pgdoc.M{"serviceId": "k8s", "provider": "kamaji", "region": "r1"}
 	for coll, docs := range map[string][]pgdoc.M{
 		"users":                {{"sub": owner, "email": "o@example.org"}},
@@ -339,6 +343,7 @@ func TestClusterUpdateOfferedForTheControllerImage(t *testing.T) {
 	if code, body = call("admin-sub", http.MethodPost, "/admin/service/k8s/k8s-clusters/bump-chart", ""); code != http.StatusOK || !strings.Contains(body, `"bumped":0`) || kube.appliedNow() != "" {
 		t.Errorf("a second bump all: %d %s", code, body)
 	}
+	time.Sleep(listCooldown)
 	if _, offered = tenant(); len(offered) != 0 {
 		t.Errorf("offered after bump all: %v", offered)
 	}
@@ -418,6 +423,7 @@ func TestClusterUpdateOfferedForTheControllerImage(t *testing.T) {
 	// A failed refresh must preserve even an old row. Test both reads and
 	// prove they actually attempted discovery before accepting a cached 200.
 	plain := rows["pc-c-plain"]
+	time.Sleep(listCooldown)
 	if cached, _ := tenant(); cached["pc-c-plain"] != plain {
 		t.Fatalf("list lost the cached cluster: got %+v, want %+v", cached["pc-c-plain"], plain)
 	}
@@ -438,5 +444,43 @@ func TestClusterUpdateOfferedForTheControllerImage(t *testing.T) {
 	// A successful inventory without that cluster, in contrast, archives it.
 	if code, body = call(owner, http.MethodGet, "/project/p1/cloud/"+rows["pc-c-plain"].id, ""); code != http.StatusNotFound {
 		t.Errorf("the read of a cluster gone from the management cluster: %d %s", code, body)
+	}
+
+	// 5. A registry that is switched on after a cluster was made: the cluster is on the provider's chart, and only the
+	// update that asks for it by name writes the host, because that replaces the workers.
+	if _, err := db.C("externalService").SetByID(t.Context(), "k8s", pgdoc.M{"config.argocd.chartVersion": kamaji.RegistryIdentityChartVersion}, nil); err != nil {
+		t.Fatal(err)
+	}
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "reg", "name": "reg", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
+		"config": pgdoc.M{"provider": "registry", "registry": pgdoc.M{"host": "registry.example.org"}}})
+	kube.mu.Lock()
+	kube.apps["pc-c-current"] = app("pc-c-current", kamaji.RegistryIdentityChartVersion, "portal:v2")
+	kube.applied = nil
+	kube.mu.Unlock()
+	cluster := "/project/p1/cloud/" + rows["pc-c-current"].id
+	hosts := func() any {
+		got, _ := kube.GetApplication(t.Context(), "argocd", "pc-c-current")
+		identity, _ := got["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)["valuesObject"].(map[string]any)["registryIdentity"].(map[string]any)
+		return identity["hosts"]
+	}
+	if code, body = call(owner, http.MethodGet, cluster, ""); code != http.StatusOK || !strings.Contains(body, `"registry_identity_update":true`) {
+		t.Fatalf("a registry after the cluster is not offered: %d %s", code, body)
+	}
+	for _, tc := range []struct {
+		data string
+		code int
+		want any
+	}{
+		{`{"registryIdentity":"yes"}`, http.StatusBadRequest, nil},
+		{`{}`, http.StatusOK, nil},
+		{`{"registryIdentity":true}`, http.StatusOK, []any{"registry.example.org"}},
+	} {
+		code, body = call(owner, http.MethodPost, cluster+"/action", `{"action":"APPLY_PLATFORM_UPDATE","data":`+tc.data+`}`)
+		if code != tc.code || !reflect.DeepEqual(hosts(), tc.want) {
+			t.Fatalf("update with %s: %d %s, hosts %v, want %d and %v", tc.data, code, body, hosts(), tc.code, tc.want)
+		}
+	}
+	if code, body = call(owner, http.MethodGet, cluster, ""); code != http.StatusOK || strings.Contains(body, "registry_identity_update") {
+		t.Fatalf("the offer after the update: %d %s", code, body)
 	}
 }

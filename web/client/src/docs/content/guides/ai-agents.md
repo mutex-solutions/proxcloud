@@ -43,6 +43,7 @@ The token acts as you. It needs the **full** scope: a read-only token is refused
 - Volumes: create one on a server or as a standalone volume; detach one from its server and attach it again, to that server or another; delete a detached volume (an attached one must be detached first).
 - Kubernetes: create a cluster, change its node groups, upgrade it, fetch its kubeconfig, delete it.
 - Object storage: list buckets, create and delete empty buckets; list your additional S3 access keys (without their secrets), create one, delete one.
+- Container registry: read the life cycle rules, preview which tags new rules would delete, save them, and list what the runs deleted.
 - Databases: create one, get its connection details, set its databases and users and its settings, take and list backups, delete it.
 - DNS: create, replace and delete records; delete a zone with all its records.
 - Sandboxes: start one, run commands in it, read its output, get its access details, extend its timeout, delete it.

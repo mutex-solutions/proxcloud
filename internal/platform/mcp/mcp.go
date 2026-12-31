@@ -544,6 +544,9 @@ func (h *Handler) dispatch(ctx context.Context, d toolDef, args map[string]any) 
 			if p.required {
 				return 0, nil, fmt.Errorf("missing required argument %q", p.name)
 			}
+			if p.in == "path" { // an optional last segment: the list instead of one of its items
+				path = strings.TrimSuffix(path, "/{"+p.name+"}")
+			}
 			continue
 		}
 		if len(p.enum) > 0 && !slices.Contains(p.enum, fmt.Sprint(v)) {

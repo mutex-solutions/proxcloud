@@ -388,3 +388,28 @@ func TestClientFunctionTools(t *testing.T) {
 		{"get_function", with(fn, "gpu", float64(1)), sent{"GET", fnURI, nil}},
 	})
 }
+
+func TestRegistryLifecycleTools(t *testing.T) {
+	const base = "/api/v1/project/p1/registry/lifecycle"
+	doc := map[string]any{"policies": []any{map[string]any{"repositories": "team/*", "protect": []any{"prod-*"},
+		"rules": []any{map[string]any{"tags": "*", "olderThanDays": float64(30)}}}}}
+	runToolCases(t, clientTools, []toolCase{
+		{"get_registry_lifecycle", map[string]any{"id": "p1"}, sent{"GET", base, nil}},
+		{"get_registry_lifecycle", map[string]any{"id": "p1", "serviceId": "reg", "location": "az1"}, sent{"GET", base + "?location=az1&serviceId=reg", nil}},
+		{"test_registry_lifecycle", map[string]any{"id": "p1", "document": doc, "limit": float64(200), "offset": float64(200)},
+			sent{"POST", base + "/preview?limit=200&offset=200", map[string]any{"document": doc}}},
+		{"set_registry_lifecycle", map[string]any{"id": "p1", "serviceId": "reg", "document": doc, "revision": float64(7)},
+			sent{"PUT", base + "?serviceId=reg", map[string]any{"document": doc, "revision": float64(7)}}},
+		// Off, as the first change: neither the empty document nor revision 0 may be dropped.
+		{"set_registry_lifecycle", map[string]any{"id": "p1", "document": map[string]any{}, "revision": float64(0)},
+			sent{"PUT", base, map[string]any{"document": map[string]any{}, "revision": float64(0)}}},
+		{"list_registry_lifecycle_runs", map[string]any{"id": "p1", "limit": float64(10)}, sent{"GET", base + "/runs?limit=10", nil}},
+		{"list_registry_lifecycle_runs", map[string]any{"id": "p1", "run": "r1"}, sent{"GET", base + "/runs/r1", nil}},
+	})
+	for name, readOnly := range map[string]bool{"get_registry_lifecycle": true, "test_registry_lifecycle": true, "list_registry_lifecycle_runs": true, "set_registry_lifecycle": false} {
+		d := clientTools[slices.IndexFunc(clientTools, func(d toolDef) bool { return d.name == name })]
+		if a := toolAnnotations(d); a.ReadOnlyHint != readOnly || !readOnly && !*a.DestructiveHint {
+			t.Errorf("%s: hints %+v", name, a)
+		}
+	}
+}

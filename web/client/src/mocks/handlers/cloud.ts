@@ -381,7 +381,8 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
     return ok("REPLACING")
   }
 
-  // The opt-in platform update: the cluster's next read carries no offer for its controller.
+  // The opt-in platform update: the cluster's next read carries no offer for its controller, nor for the registry when
+  // that was asked for or the chart moved.
   if (r?.type === "KUBERNETES_CLUSTER" && action === "APPLY_PLATFORM_UPDATE") {
     const pin = db.kubernetesPlatformVersion
     if (data?.chartVersion !== undefined && data.chartVersion !== pin) {
@@ -389,6 +390,7 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
     }
     if (!pin) throw new ApiError(400, 400, "no platform version is pinned on this provider")
     if (r.data?.cluster) {
+      if (data?.registryIdentity === true || r.data.cluster.chart_version !== pin) delete r.data.cluster.registry_identity_update
       r.data.cluster.chart_version = pin
       delete r.data.cluster.lb_controller_update
     }

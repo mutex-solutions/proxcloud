@@ -1682,22 +1682,26 @@ function ClusterDetail({
   const addonStates = (c.addons as Record<string, boolean>) ?? null
   const hasGpus = groups.some(groupGpu)
   const allGpus = hasGpus && groups.every(groupGpu)
+  // Each node group has a rollout of its own on each host, and nothing makes one wait for another.
+  const ordinaryNodesRoll = allGpus ? "" : `, ${hasGpus ? "those without GPUs " : ""}one at a time within each node group on each host (a new node comes up and is drained into before the old one is removed). Groups and hosts do not wait for each other, so several nodes can be replaced at the same time`
   const offeredAddons = addonsFor(hasGpus)
   // The device plugin runs unless it was turned off: a cluster can have got its node group with GPUs after its add-ons.
   const shownAddons = offeredAddons.filter((a) => addonStates?.[a.key] ?? a.gpu)
 
   // Opt-in platform update: offered when the provider's pinned platform version is known and this cluster sits on
   // another one, or when its load balancer controller is the one of an earlier release (lb_controller_update: the
-  // server compares the image the cluster carries with the one it would pin now). Applying is the customer's call,
-  // never automatic.
+  // server compares the image the cluster carries with the one it would pin now), or when a container registry came
+  // after it (registry_identity_update: its workers have to be replaced once). Applying is the customer's call, never
+  // automatic.
   const chartVersion = (c.chart_version as string) || ""
   const legacyIngress = addonStates?.ingress === true
   const gatewayFabricAvailable = gatewayFabricChartSupported(chartVersion) && gatewayFabricKubernetesSupported(String(c.version ?? ""))
   const chartUpdate = chartVersion !== platformVersion
-  const updateAvailable = !!platformVersion && !!chartVersion && (chartUpdate || c.lb_controller_update === true)
-  // A refresh must not substitute a different chart while the confirmation is open.
-  const [platformOffer, setPlatformOffer] = useState("")
-  const platformOpen = updateAvailable && platformOffer === platformVersion
+  const registryUpdate = !chartUpdate && c.registry_identity_update === true
+  const updateAvailable = !!platformVersion && !!chartVersion && (chartUpdate || registryUpdate || c.lb_controller_update === true)
+  // A refresh must not substitute a different chart, or a replacement of the nodes, while the confirmation is open.
+  const [platformOffer, setPlatformOffer] = useState<{ chart: string; registry: boolean } | null>(null)
+  const platformOpen = updateAvailable && platformOffer?.chart === platformVersion && platformOffer.registry === registryUpdate
   const [upgradeOpen, setUpgradeOpen] = useState(false)
   const [rotateOpen, setRotateOpen] = useState(false)
   // The worker to replace, and whether the server said it is the last Ready node of its group (then it asks again).
@@ -1924,6 +1928,11 @@ function ClusterDetail({
                     (<span className="font-mono">{chartVersion}</span> → <span className="font-mono">{platformVersion}</span>).
                     Your Kubernetes version, workloads and data are not changed.
                   </p>
+                ) : registryUpdate ? (
+                  <p className="text-xs text-muted-foreground">
+                    The container registry of this location changed after this cluster was last updated. The update sets the nodes
+                    up to pull from it: every worker node is replaced once.
+                  </p>
                 ) : (
                   <p className="text-xs text-muted-foreground">
                     This cluster's load balancer controller is not the one of the platform's current release. The update
@@ -1931,7 +1940,7 @@ function ClusterDetail({
                   </p>
                 )}
               </div>
-              <Button size="sm" variant="outline" onClick={() => setPlatformOffer(platformVersion)}>
+              <Button size="sm" variant="outline" onClick={() => setPlatformOffer({ chart: platformVersion, registry: registryUpdate })}>
                 Apply platform update
               </Button>
             </div>
@@ -2223,7 +2232,7 @@ function ClusterDetail({
         </Dialog>
 
         {/* Platform update — opt-in re-pin onto the provider's current platform version. */}
-        <Dialog open={platformOpen} onOpenChange={(open) => !open && setPlatformOffer("")}>
+        <Dialog open={platformOpen} onOpenChange={(open) => !open && setPlatformOffer(null)}>
           <DialogContent>
             <DialogHeader>
               <DialogTitle>Apply platform update</DialogTitle>
@@ -2233,10 +2242,17 @@ function ClusterDetail({
                   <span className="font-mono">{chartVersion}</span> to{" "}
                   <span className="font-mono">{platformVersion}</span>. This does not migrate existing ingress traffic or convert Ingress resources to Gateway API. Components restart with a
                   rolling update; if the node template changed, worker nodes are
-                  replaced{allGpus ? "" : `${hasGpus ? ", those without GPUs" : ""} one at a time (a new node comes up and is drained into before the old one is removed)`}.
+                  replaced{ordinaryNodesRoll}.
                   The hosted API server can be replaced once: requests to it can then fail for some seconds. If another
                   cluster at this location is being updated just now, you are asked to try again in a few minutes.
                   Your Kubernetes version and what you deployed stay as they are. {NODE_DISK_LOST}
+                </DialogDescription>
+              ) : registryUpdate ? (
+                <DialogDescription>
+                  Sets this cluster's nodes up to pull images from the container registry of this location. Every worker node
+                  is replaced once{ordinaryNodesRoll}.
+                  The platform version stays <span className="font-mono">{chartVersion}</span>; your Kubernetes version and
+                  what you deployed stay as they are. {NODE_DISK_LOST}
                 </DialogDescription>
               ) : (
                 <DialogDescription>
@@ -2248,21 +2264,21 @@ function ClusterDetail({
                 </DialogDescription>
               )}
             </DialogHeader>
-            {hasGpus && chartUpdate ? <GpuNodesReplaced /> : null}
+            {hasGpus && (chartUpdate || registryUpdate) ? <GpuNodesReplaced /> : null}
             <DialogFooter>
-              <Button variant="outline" onClick={() => setPlatformOffer("")}>Cancel</Button>
+              <Button variant="outline" onClick={() => setPlatformOffer(null)}>Cancel</Button>
               <Button
                 disabled={!platformOpen}
                 onClick={() => {
-                  act("APPLY_PLATFORM_UPDATE", { chartVersion: platformOffer })
+                  act("APPLY_PLATFORM_UPDATE", { chartVersion: platformVersion, ...(registryUpdate ? { registryIdentity: true } : {}) })
                     .then(() => {
-                      onPatch({ chart_version: platformOffer, lb_controller_update: false, sync_status: "OutOfSync" })
+                      onPatch({ chart_version: platformVersion, lb_controller_update: false, registry_identity_update: false, sync_status: "OutOfSync" })
                       toast.success("Platform update started")
-                      setPlatformOffer("")
+                      setPlatformOffer(null)
                     })
                     .catch((e: Error) => {
                       if (e instanceof ApiError && e.status === 409) {
-                        setPlatformOffer("")
+                        setPlatformOffer(null)
                         void qc.invalidateQueries({ queryKey: ["project-services", pid] })
                         void qc.invalidateQueries({ queryKey: ["cloud", pid, "KUBERNETES_CLUSTER"] })
                       }

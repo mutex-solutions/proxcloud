@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -59,8 +60,25 @@ func TestChartRegistryIdentity(t *testing.T) {
 		a := item.(map[string]any)
 		arg[digStr(a, "name")] = digStr(a, "value")
 	}
-	if !strings.Contains(arg["node-labels"], "proxcloud.io/registry-identity=1") {
-		t.Fatalf("registry identity label is missing: %v", arg)
+	// A node says for which hosts it was set up: a second registry is not ready on the workers of the first.
+	const second = "second.example.org:5443"
+	labels := func(worker map[string]any) (out string) {
+		for _, item := range dig(worker, "spec", "template", "spec", "joinConfiguration", "nodeRegistration", "kubeletExtraArgs").([]any) {
+			if a := item.(map[string]any); digStr(a, "name") == "node-labels" {
+				out = "," + digStr(a, "value") + ","
+			}
+		}
+		return out
+	}
+	both := bootstrap(mustRenderCluster(t, values+strings.Replace(registryIdentityTestValues(host), "]", fmt.Sprintf(", %q]", second), 1)), "workers")
+	for _, tc := range []struct {
+		worker map[string]any
+		host   string
+		want   bool
+	}{{worker, host, true}, {worker, second, false}, {both, host, true}, {both, second, true}} {
+		if got := strings.Contains(labels(tc.worker), ","+RegistryIdentityNodeLabel(tc.host)+"=1,"); got != tc.want {
+			t.Fatalf("label of %s = %v, want %v: %s", tc.host, got, tc.want, labels(tc.worker))
+		}
 	}
 	files := dig(worker, "spec", "template", "spec", "files").([]any)
 	if len(files) != 2 || digStr(files[0].(map[string]any), "path") != arg["image-credential-provider-config"] ||
@@ -210,7 +228,7 @@ func TestRegistryIdentityValues(t *testing.T) {
 	}
 	lastGood := mustJSON(api.apps["argocd/"+spec.ID])
 	cause = lookupErr
-	if err := svc.SetChartVersion(t.Context(), spec.ID, "0.3.5"); !errors.Is(err, lookupErr) || mustJSON(api.apps["argocd/"+spec.ID]) != lastGood {
+	if err := svc.SetChartVersion(t.Context(), spec.ID, "0.3.6"); !errors.Is(err, lookupErr) || mustJSON(api.apps["argocd/"+spec.ID]) != lastGood {
 		t.Fatalf("failed lookup must leave the application unchanged: %v", err)
 	}
 	cause = nil
@@ -219,8 +237,98 @@ func TestRegistryIdentityValues(t *testing.T) {
 	if err := svc.SetChartVersion(t.Context(), spec.ID, RegistryIdentityChartVersion); err != nil || reads != before || mustJSON(typeValues()) != want {
 		t.Fatalf("same chart must keep registry identity: reads=%d (was %d), identity=%v, err=%v", reads, before, typeValues(), err)
 	}
-	if err := svc.SetChartVersion(t.Context(), spec.ID, "0.3.5"); err != nil || typeValues() != nil {
+	if err := svc.SetChartVersion(t.Context(), spec.ID, "0.3.6"); err != nil || typeValues() != nil {
 		t.Fatalf("new chart with no registry: identity=%v, err=%v", typeValues(), err)
+	}
+}
+
+// A registry, or a second one, that comes after a cluster on the provider's chart: the row offers the update, and only
+// the update that names it writes the hosts, at the same chart.
+func TestRegistryIdentityOfferedOnTheSameChart(t *testing.T) {
+	api, cfg, spec := newFakeAPI(), testCfg(), testSpec()
+	cfg.ChartVersion = RegistryIdentityChartVersion
+	svc := NewWithAPI(api, cfg, "svc-1")
+	var hosts []string
+	var cause error
+	reads := 0
+	svc.RegistryHosts = func(context.Context) ([]string, error) { reads++; return hosts, cause }
+	old := testSpec()
+	old.ID, old.Version = "pc-c-old", "1.34.9"
+	for _, s := range []ClusterSpec{spec, old} {
+		cfg.Defaults.Versions[s.Version] = "pve1=9210"
+		if _, err := svc.CreateCluster(t.Context(), s, ClusterSecrets{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	source := func() map[string]any {
+		return dig(api.apps["argocd/"+spec.ID], "spec", "source").(map[string]any)
+	}
+	identity := func() any { return dig(source(), "helm", "valuesObject", "registryIdentity") }
+	offered := func() []string {
+		t.Helper()
+		before := reads
+		rows, err := svc.SyncProvider("r1", spec.ProjectID).List(t.Context())
+		if err != nil || len(rows) != 2 || reads != before+1 {
+			t.Fatalf("sync: %d rows, registry reads=%d (was %d), err=%v", len(rows), reads, before, err)
+		}
+		var ids []string
+		for _, r := range rows {
+			if v, said := r.Data["cluster"].(map[string]any)["registry_identity_update"]; said {
+				if v != true {
+					t.Fatalf("offer = %v", v)
+				}
+				ids = append(ids, r.ExternalID)
+			}
+		}
+		return ids
+	}
+	pin := cfg.ChartVersion
+	apply := func(registryIdentity bool) {
+		t.Helper()
+		if err := svc.ApplyPlatformUpdate(t.Context(), spec.ID, &pin, registryIdentity); err != nil {
+			t.Fatal(err)
+		}
+		if got := digStr(source(), "targetRevision"); got != pin {
+			t.Fatalf("chart = %s, want %s", got, pin)
+		}
+	}
+
+	if got := offered(); got != nil {
+		t.Fatalf("offered without a registry: %v", got)
+	}
+	for _, hosts = range [][]string{{"north.example.org"}, {"north.example.org", "south.example.org"}} {
+		// The cluster below Kubernetes 1.35 is not offered it: its workers would stay as they are.
+		if got := offered(); !slices.Equal(got, []string{spec.ID}) {
+			t.Fatalf("offered with %v: %v", hosts, got)
+		}
+		before := mustJSON(api.apps["argocd/"+spec.ID])
+		apply(false)
+		if after := mustJSON(api.apps["argocd/"+spec.ID]); after != before {
+			t.Fatalf("an update that did not name the registry changed the cluster:\n%s\n%s", before, after)
+		}
+		apply(true)
+		want := mustJSON(map[string]any{"hosts": hosts, "audience": "registry.proxcloud.io", "user": "cluster.svc-1." + spec.ID})
+		if got := mustJSON(identity()); got != want {
+			t.Fatalf("identity=%s, want %s", got, want)
+		}
+		if got := offered(); got != nil {
+			t.Fatalf("still offered after the update: %v", got)
+		}
+	}
+
+	// Neither a failed read nor a site without a registry offers anything or takes what the cluster has.
+	last := mustJSON(identity())
+	cause = errors.New("registry lookup failed")
+	if got := offered(); got != nil {
+		t.Fatalf("offered after a failed read: %v", got)
+	}
+	if err := svc.ApplyPlatformUpdate(t.Context(), spec.ID, &pin, true); !errors.Is(err, cause) || mustJSON(identity()) != last {
+		t.Fatalf("update after a failed read: identity=%v, err=%v", identity(), err)
+	}
+	hosts, cause = nil, nil
+	apply(true)
+	if got := offered(); got != nil || mustJSON(identity()) != last {
+		t.Fatalf("without a registry: offered %v, identity=%v", got, identity())
 	}
 }
 
