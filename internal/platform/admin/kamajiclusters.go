@@ -21,6 +21,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -147,13 +148,17 @@ func (h *Handler) kamajiClusterCSIGateway(w http.ResponseWriter, r *http.Request
 		return
 	}
 	q := r.URL.Query()
+	dryRun := q.Get("dryRun") == "true"
+	if dryRun {
+		audit.RecordSnapshots(r.Context(), nil, map[string]any{"dryRun": true}) // else the event reads as the change itself
+	}
 	var detached []string
 	for _, pv := range strings.Split(q.Get("adoptDetached"), ",") {
 		if pv = strings.TrimSpace(pv); pv != "" {
 			detached = append(detached, pv)
 		}
 	}
-	rep, err := h.csiMigrate(r.Context(), es, ks, chi.URLParam(r, "clusterId"), q.Get("dryRun") == "true", q.Get("force") == "true", detached)
+	rep, err := h.csiMigrate(r.Context(), es, ks, chi.URLParam(r, "clusterId"), dryRun, q.Get("force") == "true", detached)
 	if writeReportErr(w, rep, err) || writeClusterErr(w, err) {
 		return
 	}

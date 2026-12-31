@@ -260,3 +260,11 @@ func TestImportConfigIsMultipart(t *testing.T) {
 		t.Fatalf("%v %v %s", cfg, err, gotProvider)
 	}
 }
+
+// A proxy that adds its hop as a header line of its own is believed, not the line the caller sent.
+func TestClientIPTakesTheLastForwardedForLine(t *testing.T) {
+	r := &http.Request{RemoteAddr: "10.0.0.9:1234", Header: http.Header{"X-Forwarded-For": {"1.2.3.4", "9.9.9.9"}}}
+	if ip := ClientIP(r); ip != "9.9.9.9" {
+		t.Fatal(ip)
+	}
+}

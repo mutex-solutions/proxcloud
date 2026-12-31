@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/account"
 	"github.com/mutex-solutions/proxcloud/internal/platform/admin"
@@ -24,6 +26,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/catalog"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/feature"
 	"github.com/mutex-solutions/proxcloud/internal/platform/job"
 	"github.com/mutex-solutions/proxcloud/internal/platform/mcp"
@@ -41,6 +44,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/server"
 	"github.com/mutex-solutions/proxcloud/pkg/auth"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
+	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
 // operatorLog is the operator console's API over a database, and what its audit log says.
@@ -509,5 +513,101 @@ func TestOperatorJobTriggersAreAudited(t *testing.T) {
 	}
 	if len(events) != 2 || got[pk+" RUN JOB collect SUCCESS"] != 1 || got[pk+" RUN JOB billing/rate FAILURE"] != 1 {
 		t.Errorf("job events: %v", got)
+	}
+}
+
+// The routes of one cluster are under its provider: the event names the cluster too, and says when it was a dry run.
+func TestOperatorClusterEventsNameTheCluster(t *testing.T) {
+	db := freshPG(t)
+	l := newOperatorLog(t, db, &settlingGateway{db})
+	services := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("dev-key"))
+	l.h = admin.NewHandler(admin.NewRepo(db), nil, nil, nil, nil, nil, nil, nil, audit.NewService(audit.NewRepo(db), nil), services, "", operatorRealm, operatorClient)
+	l.h.SetKamaji(func(*externalservice.ExternalService) (*kamaji.Service, error) { return nil, nil })
+	l.h.SetCSIMigrator(func(context.Context, *externalservice.ExternalService, *kamaji.Service, string, bool, bool, []string) (any, error) {
+		return map[string]any{}, nil
+	})
+	l.h.SetBlockVolumesEnabler(func(context.Context, *externalservice.ExternalService, *kamaji.Service, string, bool, bool, bool) (any, error) {
+		return map[string]any{}, nil
+	})
+	l.router = chi.NewRouter()
+	l.h.Routes(l.router)
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "k8s", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic, "config": pgdoc.M{"provider": "kamaji"}})
+	for _, action := range []string{"csi-gateway", "block-volumes"} {
+		for query, dry := range map[string]any{"": nil, "?dryRun=true": "true"} {
+			l.call(http.MethodPost, "/admin/service/k8s/k8s-clusters/pc-c-one/"+action+query, "", http.StatusOK)
+			ev := l.want(audit.ActionCreate, "EXTERNAL_SERVICE", "k8s")
+			if ev.ResourceMetadata["clusterId"] != "pc-c-one" || changes(ev)["dryRun"].NewValue != dry {
+				t.Errorf("%s%s: %v %v", action, query, ev.ResourceMetadata, ev.Changes)
+			}
+		}
+	}
+}
+
+// A batch answers with a list: the event names each migration and how its go-live was answered.
+func TestOperatorBatchGoLiveNamesTheMigrations(t *testing.T) {
+	db := freshPG(t)
+	l := newOperatorLog(t, db, &settlingGateway{db})
+	l.h.SetMigrations(&project.Handler{})
+	l.call(http.MethodPost, "/admin/migrations/go-live", `{"migrations":[{"id":"mig-1"},{"id":"mig-2"}]}`, http.StatusAccepted)
+	if c := changes(l.want(audit.ActionCreate, "PVE_MIGRATION", ""))["migrations"]; c.NewValue != `[{"id":"mig-1","status":400},{"id":"mig-2","status":400}]` {
+		t.Errorf("batch go-live: %v", c)
+	}
+}
+
+// The Admin API's credit events say whose credit it was and how much, also after the delete.
+func TestAdminAPICreditEventsNameTheProfile(t *testing.T) {
+	db := creditAmountProfile(t)
+	code, out := creditAdminAPICall(t, db, http.MethodPost, "/account_credits", `{"billing_profile_id":"bp-1","amount":12.5}`)
+	var created struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &created); code != http.StatusOK || err != nil {
+		t.Fatal(code, out, err)
+	}
+	if code, out = creditAdminAPICall(t, db, http.MethodDelete, "/account_credits/"+created.Data.ID, ""); code != http.StatusAccepted {
+		t.Fatal(code, out)
+	}
+	for action, value := range map[string]func(audit.PropertyChange) any{
+		audit.ActionCreate: func(c audit.PropertyChange) any { return c.NewValue },
+		audit.ActionDelete: func(c audit.PropertyChange) any { return c.OldValue },
+	} {
+		var events []audit.AuditEvent
+		for deadline := time.Now().Add(5 * time.Second); len(events) == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			var err error
+			if events, err = audit.NewRepo(db).QueryAll(t.Context(), audit.Filter{Action: action, ResourceID: created.Data.ID}, 10); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(events) != 1 {
+			t.Fatalf("%s: %+v", action, events)
+		}
+		if c := changes(events[0]); value(c["billingProfileId"]) != "bp-1" || value(c["amount"]) != "12.5" || events[0].EventContext != audit.ContextPlatform {
+			t.Errorf("%s: %+v", action, events[0])
+		}
+	}
+}
+
+// A figure of a billing profile that cannot be read is an error, never a 0.
+func TestOperatorBillingFiguresFailWithTheirRead(t *testing.T) {
+	for table, broken := range map[string]pgdoc.M{
+		"accountCredit":     {"amount": "no number"},
+		"promotionalCredit": {"remainingAmount": "no number", "expirationDate": time.Now().Add(time.Hour).UTC()},
+		"bill":              {"items": []pgdoc.M{{"netAmount": "no number"}}},
+	} {
+		t.Run(table, func(t *testing.T) {
+			db := creditAmountProfile(t)
+			l := newOperatorLog(t, db, &settlingGateway{db})
+			read := func(code int) {
+				t.Helper()
+				l.call(http.MethodGet, "/admin/billing-profile/financial/bp-1", "", code)
+				l.call(http.MethodGet, "/admin/billing-profile/bp-1/cost-info", "", code)
+			}
+			read(http.StatusOK)
+			broken["_id"], broken["billingProfileId"] = pgdoc.NewID(), "bp-1"
+			mustInsert(t, db, table, broken)
+			read(http.StatusInternalServerError)
+		})
 	}
 }

@@ -22,6 +22,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/csigw"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -197,7 +198,11 @@ func (h *Handler) kamajiClusterBlockVolumes(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	q := r.URL.Query()
-	rep, err := h.blockVolumesEnable(r.Context(), es, ks, chi.URLParam(r, "clusterId"), q.Get("dryRun") == "true", q.Get("makeDefault") == "true", q.Get("skipClusterCheck") == "true")
+	dryRun := q.Get("dryRun") == "true"
+	if dryRun {
+		audit.RecordSnapshots(r.Context(), nil, map[string]any{"dryRun": true}) // else the event reads as the change itself
+	}
+	rep, err := h.blockVolumesEnable(r.Context(), es, ks, chi.URLParam(r, "clusterId"), dryRun, q.Get("makeDefault") == "true", q.Get("skipClusterCheck") == "true")
 	if writeClusterErr(w, err) {
 		return
 	}

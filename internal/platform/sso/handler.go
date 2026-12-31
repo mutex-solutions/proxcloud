@@ -353,7 +353,8 @@ func ClientIP(r *http.Request) string {
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+	// A proxy may add its hop as a header line of its own: the last line counts, not the first.
+	if xff := strings.Join(r.Header.Values("X-Forwarded-For"), ","); xff != "" {
 		if peer, err := netip.ParseAddr(host); err == nil && (peer.Unmap().IsPrivate() || peer.IsLoopback()) {
 			parts := strings.Split(xff, ",")
 			return strings.TrimSpace(parts[len(parts)-1])

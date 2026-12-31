@@ -1859,7 +1859,8 @@ every call, since PVE reuses a freed vmid at once), a task when the gateway
 answered with its UPID. A crafted `volumeHandle`, NodeID or StorageClass is only an input it checks; another cluster's disk
 does not even show in a listing, so a delete of it is a no-op and an attach finds nothing. (v0.23.0 reads a store from
 `GET /storage`, which the gateway does not serve yet: with it no volume could be made, so the cluster chart stays below.) It refuses the copy of a disk, replication,
-`/cluster/nextid`, VM create, migrate and `/access/ticket`, and records every refusal in the audit log. It calls PVE with
+`/cluster/nextid`, VM create, migrate and `/access/ticket`, and records refusals in the audit log: up to ten a minute for a
+cluster on each API replica, and the first of a later minute says how many were left out (`leftOut`). It calls PVE with
 one token per provider ([proxmox-permissions.md](proxmox-permissions.md#the-csi-gateway-token)).
 
 A **new** cluster takes this path when the portal has `PROXCLOUD_CSI_GATEWAY_URL` and its CA

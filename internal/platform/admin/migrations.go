@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -113,5 +114,11 @@ func (h *Handler) migrationGoLive(w http.ResponseWriter, r *http.Request) {
 		}
 		out[i] = result{ID: item.ID, Status: he.Status, Error: he.Msg}
 	}
+	// The answer is a list, so the audit event takes the migrations from here.
+	done := make([]any, len(out))
+	for i, o := range out {
+		done[i] = map[string]any{"id": o.ID, "status": o.Status}
+	}
+	audit.RecordSnapshots(r.Context(), map[string]any{}, map[string]any{"migrations": done})
 	httpx.Raw(w, http.StatusAccepted, httpx.Response[[]result]{Data: &out})
 }

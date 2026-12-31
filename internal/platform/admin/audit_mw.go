@@ -177,6 +177,7 @@ var auditResourceTypes = map[string]string{
 	"platform-configuration":      "PLATFORM_CONFIGURATION",
 	"platform":                    "PLATFORM_INSTALLATION",
 	"dns-credentials":             "DNS_CREDENTIAL",
+	"migrations":                  "PVE_MIGRATION",
 }
 
 // pathResourceType maps the first segment after /api/v1/admin/ to a resource type.
