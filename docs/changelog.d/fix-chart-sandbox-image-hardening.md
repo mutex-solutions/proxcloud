@@ -8,4 +8,4 @@
 - **New VM and Kubernetes node templates** no longer carry the random seed, the systemd credential secret and the login records of the machine they were built on. Rebuild or import templates again to get this; servers that run are not touched.
 - **Installer:** the Kamaji controller, the local registry and the busybox image on the sandbox nodes are named by digest. At the next run the Kamaji controller, the local registry and the `node-setup` and `sandbox-telemetry` pods restart once. The registry logins of the image copies are no longer visible in the process list.
 - `deploy/scripts/kc-add-proxcloud-pg-redirects.sh` works again: it stopped with a `jq` error before it changed a client. It also no longer shows the admin password and token in the process list.
-- **Sandbox chart 0.3.3** (not pinned by a release yet): its pod policies refuse tenant and build pods that tolerate the taint of the system nodes.
+- **Sandbox chart 0.3.3:** its pod policies refuse tenant and build pods that tolerate the taint of the system nodes.

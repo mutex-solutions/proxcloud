@@ -12,8 +12,6 @@ import (
 
 const (
 	sandboxBuildChart = "../../deploy/charts/proxcloud-sandbox"
-	// runtime032 is the build chart 0.3.2 pins (main a77da904), with the fixed busybox packages.
-	runtime032 = "ghcr.io/mutex-solutions/proxcloud-sandbox-runtime:dev-a77da90@sha256:81c78fc1155a24069b8083a7d8fd91dac4491eda91ab678c8581a1070a7612f7"
 	// runtime033 and proxy033 are the builds chart 0.3.3 pins (72e78fcc), proxy027 the one of 0.2.7 to 0.3.2 (main 29fc9e89).
 	runtime033 = "ghcr.io/mutex-solutions/proxcloud-sandbox-runtime:dev-72e78fc@sha256:377d0b0c48e50e28aab0d2c21c950b732382bbde059c1ccaf307286cfae5687a"
 	proxy033   = "ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-72e78fc@sha256:19e8109f90987352ca704376377d78f43827005fcbd82ae8d787a38db0aac0d0"
@@ -39,15 +37,17 @@ func withController109(t *testing.T, out []byte) []byte {
 	return out
 }
 
+// systemTaintRule is what chart 0.3.3 adds to the rule on the tolerations of tenant and build pods.
+const systemTaintRule = ` && t.key != "proxcloud.io/sandbox-system"`
+
 // withTolerations032 takes the taint of the system nodes, which chart 0.3.3 refuses to tenant and build pods, out of the
 // policies of a render again.
 func withTolerations032(t *testing.T, out []byte) []byte {
 	t.Helper()
-	const rule = ` && t.key != "proxcloud.io/sandbox-system"`
-	if !bytes.Contains(out, []byte(rule)) {
+	if !bytes.Contains(out, []byte(systemTaintRule)) {
 		t.Fatal("no policy of the render refuses the taint of the system nodes")
 	}
-	return []byte(strings.NewReplacer(rule, "",
+	return []byte(strings.NewReplacer(systemTaintRule, "",
 		"yet), proxcloud.io/sandbox-system (the nodes of the platform's own pods) or every taint\n  # at once.", "yet) or every taint at once.",
 		"tolerate proxcloud.io/unsecured, proxcloud.io/sandbox-system or every taint", "tolerate proxcloud.io/unsecured or every taint",
 		"tolerate unsecured nodes, system nodes or every taint", "tolerate unsecured nodes or every taint").Replace(string(out)))

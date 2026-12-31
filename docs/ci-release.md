@@ -888,13 +888,15 @@ is, with `images.functionFetch`, what function builds ask for. Its `proxcloud-va
 `sha256:e8be2c30729224193e69d4272756767aa38dfded586b44bff1bcba848d6bffe1`), the component `vault` with no `upgradeFrom`: it is
 only added, and rendered only with `spec.vault`.
 
-After `0.20.0-rc.1` the BOM moves five pins: `database-cluster` to `0.8.2` (digest
+After `0.20.0-rc.1` the BOM moves six pins: `database-cluster` to `0.8.2` (digest
 `sha256:d1260bc1eb677ef0dd07cf12344f592ee2f7449323b3c048bbf24d2dcf933669`), still record only;
 `proxcloud-services-gateway` to `0.5.5`, with `0.5.4` added to `upgradeFrom` (digest
 `sha256:ec9a0769f3b2bca8c4e3dd34b8f33137ec9d975c701118320d8125a2069c89d7`), which changes the configuration alone (`TestServicesGatewayMoveChangesOnlyTheConfig`); `proxcloud-vault` to `0.5.1`, with `upgradeFrom` `0.5.0`
 (digest `sha256:1be41c85cb390c315f68f617f0eca0e8541111c1a1bb98021c5f1139f4d15d11`), which `TestVaultChartMoveChangesOnlyTheVoters` compared;
-`proxcloud-registry` to `0.3.1`, with `0.3.0` added to `upgradeFrom` (digest `sha256:dba2cda04523155b40d3c603935067b4e4611f8c2e6c9d1715b9aa743afb30c4`), which has a newer front
-image alone (`TestRegistryChartMoveChangesOnlyTheFront`); and
+`proxcloud-registry` to `0.3.2`, with `0.3.0` and `0.3.1` added to `upgradeFrom` (digest `sha256:f876b5f76a426b771b5e7cde2eae2c5366dca09993cd3b4997cd6d83ceaea887`), which has a newer front
+image alone (`TestRegistryChartMoveChangesOnlyTheFront`);
+`proxcloud-sandbox` to `0.3.3`, with `0.3.2` added to `upgradeFrom` (digest `sha256:141c0b754fb1ed7f7d475f53c086ee297520d7dfcdf59de090a0e57936c6c235`), which has newer runtime and proxy
+images and stricter pod policies (`TestSandboxChartMoveFrom030`); and
 `images.functionFetch` to the build of `main` `d37a3644` (`dev-d37a364`), the first that unpacks the source archives of GitHub.
 `proxcloud-ironic` `0.1.1` is published too and is no part of the BOM ([packaging](ironic-packaging.md)).
 
@@ -3989,8 +3991,8 @@ After the `v0.20.0-rc.1` tag, `release/v0.20` keeps 58 previous BOMs. From `0.20
 pins, `Classify` lists only the release record. There is no seed step or machine replacement. The other thirteen allowed
 plans are unchanged apart from the release name. `0.20.0-dev` is not an upgrade target. `TestUpgradeRollsNoMachine`
 compared all fourteen allowed pairs without a machine roll.
-The branch BOM has since moved [five pins](#container-images-and-chart-versions). From `0.20.0-rc.1` to a release with them `Classify` lists the release
-record, `tenantCharts.database`, `workload/services-gateway`, `workload/registry` and `workload/vault`, the last three in the plan only of a platform that has that service. The other thirteen plans
+The branch BOM has since moved [six pins](#container-images-and-chart-versions). From `0.20.0-rc.1` to a release with them `Classify` lists the release
+record, `tenantCharts.database`, `workload/services-gateway`, `workload/registry`, `workload/vault` and `workload/sandbox`, the last four in the plan only of a platform that has that service. The other thirteen plans
 have the same rows with the new versions. The new `images.functionFetch` has no row in any plan: no pod runs it between builds.
 
 The candidate `v0.20.0-rc.1` keeps 57 previous BOMs, through `0.19.1`. Thirteen allow a direct upgrade: the releases of

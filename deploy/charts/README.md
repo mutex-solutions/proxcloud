@@ -107,14 +107,14 @@ Published charts:
 - **`proxcloud-services-gateway`**: the opt-in S3 gateway of the managed platform, off by default; the
   platform BOM pins it for `spec.objectStore`. See [its README](proxcloud-services-gateway/README.md).
 - **`proxcloud-registry`**: the container registry of the managed platform, off by default: Zot behind ProxCloud's front,
-  on a volume of its own. The platform BOM pins it from 0.18.0 on (0.3.1 after `0.20.0-rc.1`), and a platform run installs it for `spec.registry`. See
+  on a volume of its own. The platform BOM pins it from 0.18.0 on (0.3.2 after `0.20.0-rc.1`), and a platform run installs it for `spec.registry`. See
   [its README](proxcloud-registry/README.md).
 
   Registry chart 0.3.2 changes the image of the front and of the mirror worker alone: the build of `72e78fcc`, whose sources are those
   of `main` `09eaad6e`, by digest (`proxcloud-sandbox-proxy:dev-72e78fc@sha256:19e8109f…`). A mirror copy ends when its source sends
   nothing for a minute, or less than 128 KiB a second on average after a grace of three minutes. The move from 0.3.1 restarts the single
   registry pod: pushes and pulls fail until it is back, and the old pod gives open transfers up to 20 seconds to finish. Where mirrors are on,
-  their worker restarts too. Not published yet; no platform BOM pins it.
+  their worker restarts too.
 
 - **`proxcloud-sandbox`**: the sandbox runtime of the managed platform. `mode: shared` runs it on a
   node group `sandbox` of the platform cluster, `mode: separate` on the platform-owned sandbox cluster, where cluster
@@ -240,8 +240,8 @@ Published charts:
   agent-sandbox moves from v1.0.9 to v1.0.13, the last one before the controller labels running pods. The move
   from 0.3.0 or 0.3.1 replaces the `node-setup` pods, one sandbox machine at a time, and the controller's pod. It restarts no other pod: not
   sandbox-proxy, not the telemetry, not the template prepull, and not containerd (`TestSandboxChartMoveFrom030`). Running sandboxes
-  and function instances stay. From 0.2.7 and older the move also makes the changes of 0.3.0. The platform BOM pins 0.3.2 from
-  0.20.0 on.
+  and function instances stay. From 0.2.7 and older the move also makes the changes of 0.3.0. The platform BOM of
+  0.20.0-rc.1 pins 0.3.2.
 
   Sandbox chart 0.3.3 refuses tenant and build pods that tolerate the taint of the system nodes, and changes the runtime and proxy
   images: the builds of `72e78fcc`, whose sources are those of `main` `09eaad6e`, by digest
@@ -250,7 +250,7 @@ Published charts:
   64 KiB and closes a connection that has had no request for two minutes. The move from 0.3.2 replaces the `node-setup` pods, one
   sandbox machine at a time, and the replicas of sandbox-proxy, one at a time with the drain of 0.2.1; from 0.3.0 and 0.3.1 the
   agent-sandbox controller too (`TestSandboxChartMoveFrom030`). No other pod restarts, and running sandboxes and function instances
-  stay. Not published yet; no platform BOM pins it.
+  stay. The platform BOM pins it after `0.20.0-rc.1`.
 
   0.1.18 of `proxmox-kamaji-cluster` reads three optional keys of a node group: `pool` (its Proxmox pool instead of
   `proxmox.pool`), `addresses` (its own ranges: an `InClusterIPPool` `<release>-<group>` with the network's prefix and

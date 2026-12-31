@@ -89,7 +89,7 @@
     {
       "cluster": "workload",
       "name": "registry",
-      "to": "0.3.1",
+      "to": "0.3.2",
       "class": "added",
       "stage": "workload-platform",
       "wave": 4,

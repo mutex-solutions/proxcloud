@@ -299,11 +299,11 @@ func TestKamajiChartMoveImpact(t *testing.T) {
 	}
 }
 
-// Both release lines have the same sandbox proxy as the new chart. Only 0.18.x can
+// Both release lines have an older sandbox proxy than the new chart, so its replicas are replaced. Only 0.18.x can
 // already have a registry. A first install is not a restart.
 func TestOptionalChartMovesFrom017And018(t *testing.T) {
 	cur := must(Current())
-	if c := cur.Feature(FeatureRegistry); !slices.Equal(c.UpgradeFrom, []string{"0.1.0", "0.2.0", "0.3.0"}) {
+	if c := cur.Feature(FeatureRegistry); !slices.Equal(c.UpgradeFrom, []string{"0.1.0", "0.2.0", "0.3.0", "0.3.1"}) {
 		t.Fatalf("registry upgradeFrom: %v", c.UpgradeFrom)
 	}
 	for _, release := range []string{"0.17.0-rc.1", "0.17.0", "0.17.1", "0.18.0-rc.1", "0.18.0", "0.18.1"} {
@@ -331,8 +331,8 @@ func TestOptionalChartMovesFrom017And018(t *testing.T) {
 			}
 			i := slices.IndexFunc(up.Changes, func(c PlanChange) bool { return c.Name == FeatureSandbox })
 			if (i >= 0) != (tc.sandbox != nil) ||
-				i >= 0 && (!strings.Contains(up.Changes[i].Impact, "The proxy stays up") || (up.Changes[i].Wave == nil) != (in.Spec.sandboxMode() == SandboxSeparate)) ||
-				slices.ContainsFunc(up.Effects, func(e Effect) bool { return e.Service == "Sandboxes and functions" && e.Interrupts }) {
+				i >= 0 && (!strings.Contains(up.Changes[i].Impact, "The image of sandbox-proxy changes") || (up.Changes[i].Wave == nil) != (in.Spec.sandboxMode() == SandboxSeparate)) ||
+				slices.ContainsFunc(up.Effects, func(e Effect) bool { return e.Service == "Sandboxes and functions" && e.Interrupts }) != (tc.sandbox != nil) {
 				t.Errorf("from %s, %s: unexpected sandbox move: %+v", release, in.Spec.sandboxMode(), up)
 			}
 			want := in.Status.Registry != nil

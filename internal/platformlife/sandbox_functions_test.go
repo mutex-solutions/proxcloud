@@ -129,10 +129,10 @@ func (p *platform) newApply(id string) {
 	}
 }
 
-// The sandbox chart has functions from 0.2.0 on. This build's BOM pins 0.3.2, and may
+// The sandbox chart has functions from 0.2.0 on. This build's BOM pins 0.3.3, and may
 // move a platform there from 0.1.0, from 0.2.1 (the pin of the candidate 0.13.0-rc.1), from 0.2.2 (the pin of every
 // release from 0.13.0-rc.2 to 0.14.2), from 0.2.3 (the pin of 0.14.3), from 0.2.4 (the pin of 0.15.0-rc.1), from
-// 0.2.5 (the pin of 0.15.0-rc.2 to 0.15.3), 0.2.6 (0.16.0-rc.1 to 0.16.1), 0.2.7 (0.17.x and 0.18.x) and 0.3.0 (0.19.x). A new installation and
+// 0.2.5 (the pin of 0.15.0-rc.2 to 0.15.3), 0.2.6 (0.16.0-rc.1 to 0.16.1), 0.2.7 (0.17.x and 0.18.x), 0.3.0 (0.19.x) and 0.3.2 (0.20.0-rc.1). A new installation and
 // one this BOM installed are taken the block. Every BOM before 0.13.0-rc.1 pins 0.1.0 or no sandbox chart: under each
 // of them the save refuses the block, and under 0.12.0 it names the upgrade to this release. The kept BOM of
 // 0.13.0-rc.1 pins 0.2.1, which has functions too, those of 0.13.0-rc.2, 0.13.0, 0.14.0-rc.1, 0.14.0, 0.14.1-rc.1,
@@ -151,8 +151,8 @@ func TestFunctionsNeedTheChartThisBuildPins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c := cur.Feature(FeatureSandbox); c == nil || c.Chart.Version != "0.3.2" ||
-		!slices.Equal(c.UpgradeFrom, []string{"0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7", "0.3.0"}) {
+	if c := cur.Feature(FeatureSandbox); c == nil || c.Chart.Version != "0.3.3" ||
+		!slices.Equal(c.UpgradeFrom, []string{"0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7", "0.3.0", "0.3.2"}) {
 		t.Fatalf("the sandbox chart this build pins: %+v", c)
 	}
 	in := validInstallation(t)
@@ -959,7 +959,7 @@ func TestFunctionsPlanRows(t *testing.T) {
 // The upgrade a site makes to this release, on the real pairs: from the BOM of 0.12.0, from that of the candidate
 // 0.13.0-rc.1, from that of 0.14.2, from that of 0.14.3, from that of 0.15.3 and from that of 0.16.1 to this build's. Every
 // pair differs in the release line, in the two tenant charts (to 0.3.5 and 0.8.2, record only) and in the sandbox chart, 0.1.0, 0.2.1,
-// 0.2.2, 0.2.3, 0.2.5 or 0.2.6 to 0.3.0; also in the platform chart (to 0.1.11: three rows of class chart in every plan) and in the registry, which this build adds. Every old has
+// 0.2.2, 0.2.3, 0.2.5 or 0.2.6 to 0.3.3; also in the platform chart (to 0.1.11: three rows of class chart in every plan) and in the registry, which this build adds. Every old has
 // this build's kamaji-etcd (takeThirdParty), so the CPU request of etcd, which the tenant chart brings, is a row of its own; a
 // real 0.16.1 has the row of kamaji-etcd in its place (TestPreviousBOMsMoveWithTheKubernetesBump). What the move does with the sandbox chart differs by installation, and the three plans
 // of each pair are files to review (testdata/upgrade/<release>-to-<target>-sandbox-*; the file names keep the target
@@ -969,7 +969,7 @@ func TestFunctionsPlanRows(t *testing.T) {
 //   - none: no sandboxes. The release row, the tenant chart's and, where the pair has them, the platform chart's
 //     rows: nothing of the sandbox chart runs there, so it has no row.
 //   - shared: the Application pc-platform-sandbox moves. All these pairs update gVisor and the two helper images
-//     (checkSandboxNodePins) and roll the proxy. From 0.2.7 the proxy stays (TestSandboxChartMoveFrom025Through027).
+//     (checkSandboxNodePins) and roll the proxy.
 //   - separate: the add-on's version in the Application of pc-sandbox, upgraded in place inside that cluster.
 //
 // None of them has a machines row or a roll row, so the separate cluster does not refuse the move, and none has a row
@@ -1217,9 +1217,10 @@ const (
 // BOM of 0.15.0-rc.1, which this build does not embed.
 var chart024 = Chart{Repo: "ghcr.io/mutex-solutions/charts", Name: "proxcloud-sandbox", Version: "0.2.4", Digest: "sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b"}
 
-// Every move from below 0.3.0 to 0.3.2 changes five fields on the sandbox machines, the image of the agent-sandbox
-// controller and one optional field of a CRD (sandboxGraceField). Check them and put them back before the comparisons
-// below: in particular the setup script and containerd settings must not change.
+// Every move from below 0.3.0 to 0.3.3 changes five fields on the sandbox machines, the image of the agent-sandbox
+// controller, one optional field of a CRD (sandboxGraceField) and the tolerations that the policy on tenant pods refuses.
+// Check them and put them back before the comparisons below: in particular the setup script and containerd settings must
+// not change.
 func checkSandboxNodePins(t *testing.T, was, is map[string]map[string]any) {
 	t.Helper()
 	const controller, pools = "Deployment/agent-sandbox-controller", "CustomResourceDefinition/sandboxwarmpools.extensions.agents.x-k8s.io"
@@ -1239,6 +1240,18 @@ func checkSandboxNodePins(t *testing.T, was, is map[string]map[string]any) {
 	}
 	if graces != 1 {
 		t.Fatalf("the SandboxWarmPool CRD has readinessGracePeriodSeconds in %d versions, want one", graces)
+	}
+	taints := 0
+	for _, v := range dig(is["ValidatingAdmissionPolicy/proxcloud-sandbox-tenant-pods"], "spec", "validations").([]any) {
+		rule := v.(map[string]any)
+		if expr, ok := strings.CutSuffix(str(rule, "expression"), systemTaintRule+")"); ok {
+			rule["expression"] = expr + ")"
+			rule["message"] = strings.Replace(str(rule, "message"), ", proxcloud.io/sandbox-system or", " or", 1)
+			taints++
+		}
+	}
+	if taints != 1 {
+		t.Fatalf("%d rules on tenant pods refuse the taint of the system nodes, want one", taints)
 	}
 	for ds, image := range map[string]string{
 		"DaemonSet/node-setup":        "docker.io/library/busybox:1.38@",
@@ -1403,7 +1416,7 @@ func TestSandboxChartMoveReplacesOnlyTheProxy(t *testing.T) {
 		t.Fatalf("sandbox chart %s to %s changes %v, want the warming deny-all, node-setup, the Deployment sandbox-proxy and the two new objects of the prepull read alone (%d and %d objects)", oldChart.Version, newChart.Version, diff, len(was), len(is))
 	}
 	sameButWarmingPolicy(t, "shared", was, is)
-	sameButRuntime(t, "shared", runtime032, was, is)
+	sameButRuntime(t, "shared", runtime033, was, is)
 	for k := range is {
 		if isMachine(k) {
 			t.Errorf("the sandbox chart renders %s", k)
@@ -1491,7 +1504,7 @@ func TestSandboxChartMoveReplacesOnlyTheProxy(t *testing.T) {
 	}
 }
 
-// The move a site of the candidate makes: 0.13.0-rc.1 pins sandbox chart 0.2.1, this build's BOM 0.3.2 (upgradeFrom
+// The move a site of the candidate makes: 0.13.0-rc.1 pins sandbox chart 0.2.1, this build's BOM 0.3.3 (upgradeFrom
 // lists 0.2.1). The two charts as published, with the values a run writes under each BOM (with functions and without),
 // apart from the node pins (checkSandboxNodePins), differ in the Deployment sandbox-proxy, which differs in its image alone, the DaemonSet
 // node-setup, which differs in its runtime image alone, and the Role and RoleBinding proxcloud-sandbox-prepull, which
@@ -1529,7 +1542,7 @@ func TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage(t *testing.T) 
 			t.Fatalf("%s: sandbox chart %s to %s changes %v, want the warming deny-all, node-setup, the Deployment sandbox-proxy and the two new objects of the prepull read alone", name, oldChart.Version, newChart.Version, diff)
 		}
 		sameButWarmingPolicy(t, name, was, is)
-		sameButRuntime(t, name, runtime032, was, is)
+		sameButRuntime(t, name, runtime033, was, is)
 		sameButProxyImage(t, name, was, is)
 	}
 	oldV, err := SandboxClusterValues(old.BOM, sandboxRender(separateSandbox()))
@@ -1551,7 +1564,7 @@ func TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage(t *testing.T) 
 
 // The move a site of 0.14.2 (or of any release from 0.13.0-rc.2 on) makes, whose BOM pins sandbox chart 0.2.2, that
 // of a site of 0.14.3, whose BOM pins 0.2.3 (release/v0.14), and that of a site of 0.15.0-rc.1, whose BOM pins 0.2.4
-// (chart024, by its published digest), to this build's 0.3.2 (upgradeFrom lists all of them). The charts as published,
+// (chart024, by its published digest), to this build's 0.3.3 (upgradeFrom lists all of them). The charts as published,
 // with the values a run writes under each BOM (the same under all, with functions and without; the BOM of 0.2.4 is this
 // build's with that one pin). Both comparisons below are after checkSandboxNodePins.
 //
@@ -1575,8 +1588,8 @@ func TestSandboxChartMoveFrom022To024ChangesOnlyTheImages(t *testing.T) {
 	}
 	cur := functionsBOM(t)
 	newChart := cur.Feature(FeatureSandbox).Chart
-	if newChart.Version != "0.3.2" {
-		t.Fatalf("this build does not pin sandbox chart 0.3.2: %+v", cur.Feature(FeatureSandbox))
+	if newChart.Version != "0.3.3" {
+		t.Fatalf("this build does not pin sandbox chart 0.3.3: %+v", cur.Feature(FeatureSandbox))
 	}
 	fns := sandboxRender(sharedSandbox())
 	fns.Sandbox.Functions = &RenderFunctions{WakeURL: portalURL + "/api/v1/internal/functions", TokenVersion: "pr-0123456789abcdef"}
@@ -1621,7 +1634,7 @@ func TestSandboxChartMoveFrom022To024ChangesOnlyTheImages(t *testing.T) {
 				t.Fatalf("%s: sandbox chart %s to %s changes %v, want the warming deny-all, node-setup, sandbox-proxy and %v alone (%d and %d objects)", name, oldChart.Version, newChart.Version, diff, want.adds, len(was), len(is))
 			}
 			sameButWarmingPolicy(t, name, was, is)
-			sameButRuntime(t, name, runtime032, was, is)
+			sameButRuntime(t, name, runtime033, was, is)
 			sameButProxyImage(t, name, was, is)
 			if want.adds == nil {
 				continue
@@ -1658,13 +1671,12 @@ func TestSandboxChartMoveFrom022To024ChangesOnlyTheImages(t *testing.T) {
 			t.Fatalf("separate: sandbox chart %s to %s changes %v, want the warming deny-all, node-setup and sandbox-proxy alone", oldChart.Version, newChart.Version, diff)
 		}
 		sameButWarmingPolicy(t, release+" separate", wasSep, isSep)
-		sameButRuntime(t, release+" separate", runtime032, wasSep, isSep)
+		sameButRuntime(t, release+" separate", runtime033, wasSep, isSep)
 		sameButProxyImage(t, release+" separate", wasSep, isSep)
 	}
 }
 
-// From 0.2.7 only the node pins and the runtime image change. Earlier versions also roll the proxy, and 0.2.5
-// updates the warming rule. In both placements no build objects are added.
+// The node pins, the runtime image and the proxy image change. The move from 0.2.5 also updates the warming rule. In both placements no build objects are added.
 func TestSandboxChartMoveFrom025Through027(t *testing.T) {
 	helm := helmBin(t)
 	const policy, proxy = "CiliumNetworkPolicy/sandbox-warming-deny-all", "Deployment/sandbox-proxy"
@@ -1676,8 +1688,8 @@ func TestSandboxChartMoveFrom025Through027(t *testing.T) {
 	}{
 		"0.15.3": {"0.2.5", []string{policy, proxy}},
 		"0.16.1": {"0.2.6", []string{proxy}},
-		"0.17.1": {"0.2.7", nil},
-		"0.18.1": {"0.2.7", nil},
+		"0.17.1": {"0.2.7", []string{proxy}},
+		"0.18.1": {"0.2.7", []string{proxy}},
 	} {
 		old, ok := Lookup(previousSHA256[release])
 		cur := functionsBOM(t)
@@ -1688,15 +1700,15 @@ func TestSandboxChartMoveFrom025Through027(t *testing.T) {
 			old = syncOldWithCurrentKubernetes(t, old, cur)
 		}
 		oldChart, newChart := old.Feature(FeatureSandbox).Chart, cur.Feature(FeatureSandbox).Chart
-		if oldChart.Version != from.chart || !slices.Contains(cur.Feature(FeatureSandbox).UpgradeFrom, from.chart) || newChart.Version != "0.3.2" {
-			t.Fatalf("this build does not move the %s BOM from sandbox chart %s to 0.3.2: %+v", release, from.chart, cur.Feature(FeatureSandbox))
+		if oldChart.Version != from.chart || !slices.Contains(cur.Feature(FeatureSandbox).UpgradeFrom, from.chart) || newChart.Version != "0.3.3" {
+			t.Fatalf("this build does not move the %s BOM from sandbox chart %s to 0.3.3: %+v", release, from.chart, cur.Feature(FeatureSandbox))
 		}
 		compare := func(name string, before, after any) {
 			t.Helper()
 			was := byKindName(t, helm, pinnedChart(t, oldChart), "sandbox", sandboxNamespace, before)
 			is := byKindName(t, helm, pinnedChart(t, newChart), "sandbox", sandboxNamespace, after)
 			checkSandboxNodePins(t, was, is)
-			sameButRuntime(t, name, runtime032, was, is)
+			sameButRuntime(t, name, runtime033, was, is)
 			if diff := differing(was, is); !slices.Equal(diff, from.diff) || len(is) != len(was) {
 				t.Fatalf("%s: sandbox chart %s to %s changes %v, want %v (%d and %d objects)", name, oldChart.Version, newChart.Version, diff, from.diff, len(was), len(is))
 			}
