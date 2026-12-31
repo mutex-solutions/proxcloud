@@ -26,7 +26,8 @@ No claim may specify a volume, selector, clone, snapshot, alternate class
 or scheduler-selected node at creation. No ownerReference can give another
 workload permission to garbage-collect it. A lost reply, changed admission,
 namespace replacement or failed checkpoint stops the operation. Do not
-delete, adopt or recreate the PVC to clear that state. Kubernetes does not
+delete, adopt or recreate the PVC to clear that state: [abandon the
+onboarding](#abandon-an-onboarding) instead. Kubernetes does not
 offer a namespace-UID precondition for a namespaced POST; rechecking the
 namespace catches changes but does not turn the call into an atomic bind.
 Only a non-secret PVC, never a seal or credentials, is sent by this step.
@@ -76,7 +77,8 @@ count or the autoscale settings to their last applied values. Leave everything
 else unchanged. Do not request data deletion, a price change or an Apply.
 This save does not move workers, replace the seal or recreate the namespace.
 After the checks pass, use the new revision and the **original** operation and
-namespace UID for `prepare-claim`. This remedy cannot clear a claim intent.
+namespace UID for `prepare-claim`. This remedy cannot clear a claim intent;
+[abandoning the onboarding](#abandon-an-onboarding) can.
 
 ## Start the voter
 
@@ -173,3 +175,45 @@ and three voters are never reduced to one.
   keeps the voters apart by the node label `topology.kubernetes.io/zone`. The
   workload record, the stored logins and the site evidence name all three.
 - A snapshot records the three voters and which of them was active.
+
+## Abandon an onboarding
+
+While a Vault is recorded, the portal refuses every settings change, **Apply**
+and **Remove** of the installation. If an onboarding cannot go on, for example
+because an answer was lost at `creating_namespace` or `creating_raft_claim`,
+take it back with
+`POST /api/v1/admin/platform/installations/{id}/vault/abandon` and
+`{"rev": <current rev>, "confirm": "ABANDON VAULT <installation-id>"}`. It works
+from every phase and needs an interactive operator, like the other steps.
+
+**It deletes the Vault and its disk.** So it is refused for good once a provider
+was published, a project has a Vault binding, the journal has more than its
+first entry, or a recovery was started: that Vault can hold customer data.
+
+Each call goes as far as it can and answers `{"phase": ..., "waiting": ...}`.
+Send the same request again until the phase is `abandoned`. From the phase
+`abandoning` on, the onboarding cannot continue or be published.
+
+1. Read the Argo CD application, the namespace `vault` with its objects, and
+   every volume of the platform cluster. Whatever this onboarding did not make
+   stops the action before anything is deleted: a namespace or claim with
+   another UID, a volume on another disk, an object without the operation label
+   or the installation's name, a Secret that you put there. The `409` names it.
+   Look at it, delete it yourself if it is not needed, and send the request again.
+2. Delete the application, then the namespace, each only with the UID that was
+   checked. The recorded claim and its disk go with the namespace.
+3. Wait until the namespace and the volume are gone and Proxmox no longer lists
+   the disk `vm-9999-pvc-<claim UID>`.
+4. Remove the two backup users of this Vault from the internal object store. A
+   new onboarding makes them again with new passwords.
+5. Clear the Vault settings, seal and records in one commit. The installation
+   can be changed again, and `vault/prepare` can start a new onboarding.
+
+A claim whose `201` was lost is deleted only while it is exactly the claim that
+was sent, is Pending without a node or a volume, and no voter was started: then
+no disk exists. In any other state it stops the action.
+
+The snapshot bucket stays, with the journal under the old cluster ID, and the
+portal keeps its record of that journal's head. An independent continuity scope
+is not changed either. If you had already prepared one for this installation,
+a new onboarding needs [another one](vault-continuity.md#after-an-abandoned-onboarding).

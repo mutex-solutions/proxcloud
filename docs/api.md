@@ -3147,6 +3147,13 @@ work as on any platform, with these exceptions, also `409 vault_preserved`: a
 changed `spec.vault` (an omitted one is kept), `deleteData`, a Remove and an open
 recovery case. See [settings and Apply](managed-vault.md#settings-and-apply-with-a-recorded-vault).
 
+`POST /api/v1/admin/platform/installations/{id}/vault/abandon` takes `rev` and
+`confirm` (`ABANDON VAULT <installation ID>`) and removes a Vault that was never
+published, with its disk, from any phase. It answers `200` with `phase` and
+`waiting` like `continue`; send the same request again until `phase` is
+`abandoned`. A `409` says what it will not delete, or that the Vault was
+published. See [Abandon an onboarding](managed-vault-raft-claim.md#abandon-an-onboarding).
+
 Omit `vault.native` to leave the separate workload listener off. To select it
 for the completed installation, supply:
 

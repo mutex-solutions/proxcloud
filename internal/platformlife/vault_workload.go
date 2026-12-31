@@ -45,7 +45,7 @@ var _ vaultWorkloadReader = (*kamajik8s.Client)(nil)
 
 func (in *Installation) recordedVault() *RenderVault {
 	v, st := in.Spec.Vault, in.Status.Vault
-	if !v.enabled() || st == nil || !vaultInstallationID.MatchString(in.ID) || !vaultSealID.MatchString(st.SealID) {
+	if !v.enabled() || st == nil || st.Onboarding.Phase == vaultAbandoning || !vaultInstallationID.MatchString(in.ID) || !vaultSealID.MatchString(st.SealID) {
 		return nil
 	}
 	w := st.Workload

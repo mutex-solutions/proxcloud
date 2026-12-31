@@ -74,6 +74,7 @@ func createNativeSecret(ctx context.Context, in *Installation, seed, wl *kamajik
 	}
 	secret := object("v1", "Secret", FeatureVault, name)
 	secret["immutable"], secret["type"], secret["data"] = true, "Opaque", data
+	secret["metadata"].(map[string]any)["labels"] = map[string]any{"proxcloud.io/vault-operation": in.Status.Vault.Onboarding.Operation} // vault/abandon knows its own by it
 	uid, err := wl.CreateCoreUID(ctx, "secrets", secret)
 	if err != nil || !vaultUUIDs(uid, in.Status.Vault.Workload.NamespaceUID, in.Status.Vault.Workload.SealSecretUID) {
 		return VaultNativeRecord{}, ErrVaultPreserved

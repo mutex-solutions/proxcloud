@@ -280,6 +280,8 @@ func (v *vaultInstall) run(ctx context.Context) (VaultInstallProgress, error) {
 			return p, nil
 		case vaultJoining:
 			return p, VaultInstallStop("The first of the three voters runs. This version cannot start the other two, so this Vault is not ready. Keep the namespace and its claims.")
+		case vaultAbandoning:
+			return p, VaultInstallStop("This onboarding is being abandoned. Send vault/abandon again until it is done.")
 		default:
 			return p, VaultInstallStop("An onboarding in phase " + p.Phase + " cannot continue: it needs a prepared Raft claim.")
 		}

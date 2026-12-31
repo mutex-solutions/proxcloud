@@ -462,6 +462,14 @@ func (c *Client) DeleteNamespace(ctx context.Context, name string) error {
 	return c.delete(ctx, pathNamespaces, name)
 }
 
+// DeleteNamespaceUID deletes only the namespace whose UID the caller recorded or checked.
+func (c *Client) DeleteNamespaceUID(ctx context.Context, name, uid string) error {
+	if uid == "" {
+		return errors.New("delete namespace requires UID")
+	}
+	return c.deleteIf(ctx, pathNamespaces, name, map[string]any{"uid": uid})
+}
+
 // ApplySecret applies an Opaque secret with stringData (create-or-update). annotations may be nil.
 func (c *Client) ApplySecret(ctx context.Context, ns, name string, stringData map[string]string, labels, annotations map[string]string) error {
 	meta := map[string]any{"name": name, "namespace": ns, "labels": toAny(labels)}

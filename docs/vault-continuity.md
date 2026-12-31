@@ -99,6 +99,16 @@ This prepares one scope. It does not initialize the voter, issue credentials,
 create a journal or expose a provider. Never repeat it to repair lost or
 partial state, or after recovery. Investigate the original storage instead.
 
+## After an abandoned onboarding
+
+[Abandoning an onboarding](managed-vault-raft-claim.md#abandon-an-onboarding)
+does not touch this mount. If no scope was prepared for the installation yet,
+keep the mount and the domain. If one was, it names the old cluster and seal,
+and the program refuses to replace it. Before you prepare the scope of the new
+onboarding, provide a new empty independent filesystem with its own marker, lock
+file and domain ID as [above](#independent-online-anchor), and point the API at
+it. Keep the old one. Do not delete or edit the old scope to reuse the domain.
+
 ## Backups during normal operation
 
 Maintenance schedules a snapshot one 15-minute scan before the six-hour

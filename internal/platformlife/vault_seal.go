@@ -12,9 +12,9 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
-// No cleanup or recovery flow is enabled yet. Even explicit generic data
-// deletion consent does not authorize abandoning a Vault generation.
-var ErrVaultPreserved = errors.New("managed Vault state is present: this build cannot change or remove it; preserve the seal, storage and backups")
+// Even explicit generic data deletion consent does not authorize abandoning a
+// Vault generation. Only AbandonVaultOnboarding ends one, before publication.
+var ErrVaultPreserved = errors.New("managed Vault state is present: it cannot be changed or removed this way; preserve the seal, storage and backups. A Vault that was never published can be abandoned with vault/abandon")
 
 type VaultStatus struct {
 	SealID     string            `json:"sealId"`
@@ -67,7 +67,7 @@ func (in *Installation) vaultHeld() error {
 	case vaultJoining:
 		return VaultInstallStop("The Vault setup is at " + phase + ": the first of the three voters runs, and this version cannot start the other two. Keep the namespace and its claims. Until all three run no settings are saved and no run starts.")
 	case vaultNSIntent, vaultClaimIntent:
-		return VaultInstallStop("The Vault setup stopped at " + phase + ": the answer to a create was lost, so it cannot go on by itself. Keep what is there. Until this is cleared no settings are saved and no run starts.")
+		return VaultInstallStop("The Vault setup stopped at " + phase + ": the answer to a create was lost, so it cannot go on by itself. Take it back with vault/abandon. Until then no settings are saved and no run starts.")
 	default:
 		return ErrVaultPreserved
 	}

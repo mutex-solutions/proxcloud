@@ -335,6 +335,15 @@ users do not exist, so on a retry they are ours. Without the operator's
 continuity scope the call waits and writes no genesis. The final commit reduces
 the sealed set with `dropVaultBootstrap`.
 
+`platformlife/vault_abandon.go` (`Store.AbandonVaultOnboarding`, admin
+`vault/abandon`) takes back an onboarding that was never published. Under the
+same lock it reads everything the onboarding can have left and stops at any
+object it did not make, commits the phase `abandoning` (which closes
+`recordedVault`), deletes the Application and the namespace by UID, and clears
+the records only after Kubernetes and Proxmox both show that the disk is gone.
+`clearVault` keeps the maintenance record, and with it the journal head, under
+`<installation>/<cluster ID>`.
+
 `VaultMaintenanceClient` is a read-only integration for a **previously
 witnessed** workload. It compares live Kubernetes namespace, claim, PV and
 immutable seal Secret UIDs to the protected record; checks the CSI handle
