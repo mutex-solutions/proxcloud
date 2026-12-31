@@ -6,6 +6,8 @@ package user
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"net/mail"
 	"strings"
 	"time"
@@ -43,6 +45,7 @@ type User struct {
 	Metadata         map[string]any `json:"metadata,omitempty"`
 	CreatedAt        *time.Time     `json:"createdAt,omitempty"`
 	UpdatedAt        *time.Time     `json:"updatedAt,omitempty"`
+	DeletingAt       *time.Time     `json:"deletingAt,omitempty"` // an operator's delete began and has not finished: nothing acts as this person any more
 }
 
 // MarshalJSON serializes the User: consent + customInfo are
@@ -184,13 +187,14 @@ func SignInMethod(rc *httpx.RequestContext) string {
 
 // Repo provides persistence operations for User documents in the `users` collection.
 type Repo struct {
-	col    *pgdoc.Store
-	issuer string // the customer realm's issuer; "" accepts any (tests, a site without one)
+	deleted *pgdoc.Store // deletedUsers: the subs of deleted people, {_id: sub, deletedAt}
+	col     *pgdoc.Store
+	issuer  string // the customer realm's issuer; "" accepts any (tests, a site without one)
 }
 
 // NewRepo constructs a user repository backed by the `users` collection.
 func NewRepo(db *pgdoc.DB) *Repo {
-	return &Repo{col: db.C("users")}
+	return &Repo{col: db.C("users"), deleted: db.C("deletedUsers")}
 }
 
 // SetCustomerIssuer limits user rows to tokens of the customer realm. An operator's token, of
@@ -201,11 +205,14 @@ func (r *Repo) SetCustomerIssuer(issuer string) { r.issuer = issuer }
 // ErrNotCustomer refuses a token of another realm than the customer one.
 var ErrNotCustomer = httpx.Forbidden("This sign-in is not a customer account")
 
+// ErrDeleted refuses what still acts as a deleted person: a session token that has not expired yet, or a key.
+var ErrDeleted = httpx.NewError(http.StatusUnauthorized, http.StatusUnauthorized, "This account was deleted.")
+
 func (r *Repo) customer(issuer string) bool { return r.issuer == "" || issuer == r.issuer }
 
 // EnsureIndexes creates the table + sub unique index + email index (app-enforced).
 func (r *Repo) EnsureIndexes(ctx context.Context) error {
-	if err := r.col.Ensure(ctx); err != nil {
+	if err := r.ensureTables(ctx); err != nil {
 		return err
 	}
 	if err := r.col.EnsureIndex(ctx, "sub_unique", true, pgdoc.F("sub")); err != nil {
@@ -247,6 +254,59 @@ func (r *Repo) FindBySub(ctx context.Context, sub string) (*User, error) {
 	return &u, nil
 }
 
+// Live is the person a stored credential acts for: nil when there is none, or when their delete has begun.
+func (r *Repo) Live(ctx context.Context, sub string) (*User, error) {
+	u, err := r.FindBySub(ctx, sub)
+	if err != nil || u == nil || u.DeletingAt != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+func (r *Repo) ensureTables(ctx context.Context) error {
+	return errors.Join(r.col.Ensure(ctx), r.deleted.Ensure(ctx))
+}
+
+// MarkDeleting stops everything that acts as the person before the identity provider is asked to remove the login. A
+// delete that stops after it is finished by sending it again.
+func (r *Repo) MarkDeleting(ctx context.Context, id string) error {
+	_, err := r.col.SetByID(ctx, id, pgdoc.M{"deletingAt": time.Now().UTC()}, nil)
+	return err
+}
+
+// Delete removes the row and keeps the sub on record, so a session token that has not expired yet does not make the
+// person again. The record stays: someone who signs up again gets a new sub from the identity provider. It joins the
+// caller's transaction.
+func (r *Repo) Delete(ctx context.Context, id, sub string) error {
+	if err := r.ensureTables(ctx); err != nil {
+		return err
+	}
+	return r.col.DB().WithTx(ctx, func(ctx context.Context) error {
+		if sub != "" {
+			if err := r.deleted.Upsert(ctx, sub, pgdoc.M{"deletedAt": time.Now().UTC()}); err != nil {
+				return err
+			}
+		}
+		_, err := r.col.DeleteByID(ctx, id)
+		return err
+	})
+}
+
+// Insert stores a user an operator or integrator makes. It lets a deleted sub back in: an integrator's identity provider
+// may use the same one again.
+func (r *Repo) Insert(ctx context.Context, sub string, doc any) error {
+	if err := r.ensureTables(ctx); err != nil {
+		return err
+	}
+	return r.col.DB().WithTx(ctx, func(ctx context.Context) error {
+		if _, err := r.col.InsertOne(ctx, doc); err != nil {
+			return err
+		}
+		_, err := r.deleted.DeleteByID(ctx, sub)
+		return err
+	})
+}
+
 // ExistsByID reports whether a user with the given id exists (used by the
 // affiliate cfy check). An unknown/malformed id is "not found" (no error).
 func (r *Repo) ExistsByID(ctx context.Context, id string) (bool, error) {
@@ -268,10 +328,16 @@ func (r *Repo) Require(ctx context.Context, sub string) (*User, error) {
 		return nil, httpx.AccessUnchecked(err)
 	}
 	if u != nil {
+		if u.DeletingAt != nil {
+			return nil, ErrDeleted
+		}
 		return u, nil
 	}
 	// Absent → create from the already-validated access-token claims carried on the context.
 	if rc := httpx.RC(ctx); rc != nil && rc.Sub != "" && rc.Sub == sub {
+		if rc.PAT { // only a sign-in makes a person: a key's was there when the key was made
+			return nil, ErrDeleted
+		}
 		return r.FromClaims(ctx, Claims{
 			Sub: rc.Sub, Email: rc.Email, EmailVerified: rc.EmailVerified,
 			GivenName: rc.GivenName, FamilyName: rc.FamilyName, Issuer: rc.Issuer, IdP: rc.IdP,
@@ -293,7 +359,16 @@ func (r *Repo) FromClaims(ctx context.Context, c Claims) (*User, error) {
 	}
 	now := time.Now().UTC()
 	bind := OrgAlias(c.IdP)
+	if existing != nil && existing.DeletingAt != nil {
+		return nil, ErrDeleted
+	}
 	if existing == nil {
+		// Read after the row: a delete writes the record in the transaction that removes the row.
+		if gone, err := r.deleted.Exists(ctx, pgdoc.M{"_id": c.Sub}); err != nil {
+			return nil, httpx.AccessUnchecked(err)
+		} else if gone {
+			return nil, ErrDeleted
+		}
 		u := &User{
 			Sub:          c.Sub,
 			Email:        c.Email,

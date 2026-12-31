@@ -76,8 +76,9 @@ a platform user row keyed by the new account's id. The first login lands on that
 carries a temporary password once; it is not stored, and Keycloak asks for a new one at first login.
 The email counts as verified, because the operator vouches for it. An account that already holds
 the email is linked, with no password. **Delete user** removes the Keycloak account too, so the user
-cannot log back in, and removes the user from every organization and project
-([Organization roles](#organization-roles-and-what-follows-them)).
+cannot log back in, removes the user from every organization and project
+([Organization roles](#organization-roles-and-what-follows-them)) and ends
+[everything that acts as them](#when-a-person-is-deleted-removed-or-disabled).
 
 With no service account (`auth.sso.enabled: false`, or another OIDC provider) Create user answers
 501: a row alone can never log in, so those users appear at their first login instead. The machine
@@ -258,6 +259,43 @@ nor its table and refuses it rather than granting the rights of a personal token
 
 The operator controls the maximum expiry for **new** tokens with `PROXCLOUD_PROJECT_TOKEN_MAX_DAYS` (0–365, default 365). If an API caller omits expiry, it is 90 days or that maximum, whichever is shorter. Set `0` to stop creation without revoking existing tokens. Customers can still list and revoke their tokens.
 
+## When a person is deleted, removed or disabled
+
+A credential is judged at each use by whom it acts for, and nothing about that is cached between requests.
+
+| Credential | Acts for | When its person is deleted |
+|---|---|---|
+| Personal access token (`client_api_keys`) | the person | deleted with the person; `401` |
+| Project token of a person (`access_tokens`) | the person, in one project | deleted with the person; `401` |
+| Sandbox API key of a member (`sandbox_api_keys`) | the member | deleted with the person; `401` |
+| Registry token of a member (`registry_tokens`) | the member | deleted with the person; `401`. A pass the registry already holds lasts up to 5 minutes |
+| Session token from the identity provider | the person | `401`. The API keeps the deleted `sub` (table `deletedUsers`), so a token that has not expired does not make the person again |
+| Vault session of a person | the person's current rights in the project | refused, because the memberships are gone |
+| GitHub connection of a project | the current rights of the manager who connected it | stops; another manager connects again |
+| Service accounts, their tokens, keys and registry logins, Vault application logins, a cluster's pull token | the project | stay, whoever made them |
+
+S3 keys, kubeconfigs, database passwords and other access to the project's resources belong to the project too. If the
+person knew them, rotate them, and the credentials of service accounts they issued.
+
+The credentials, the memberships and the user row go in one transaction, after the identity provider has removed the
+login. The row is marked first (`deletingAt`), and from then on nothing acts as the person. If the delete stops, the
+console shows that it is not finished; delete the user again to finish it. Someone who signs up again with the same
+address gets a new `sub` and starts with nothing. Without an identity service account the login stays at your provider,
+and a person who was deleted cannot come back under the same `sub` until you create the user again with
+`POST /admin-api/v1/users` and that `sub`.
+
+At every start the API also ends the credentials of people who were deleted before v0.20.0.
+
+**Removed from an organization or project.** A personal access token keeps working for what the person may still do, and
+no more, from the next request. Project tokens, sandbox keys and registry tokens of a project they can no longer use are
+refused.
+
+**Disabled account or new password in the identity provider.** Both change how the person signs in, and nothing else. A
+disabled person's session ends when its access token does, but **their keys and tokens keep working**, and a password
+reset does not end them either: the API does not ask the identity provider about them. To end them, disable the account
+there if the person must not make new keys, then open the user in the operator console and choose **End all keys**
+(`DELETE /api/v1/admin/user/{id}/credentials`, `admin:user:update`). Service accounts are not touched.
+
 ## Sign-in methods on the account page
 
 The account page lists the identity-provider links Keycloak holds for the account (`GET /api/v1/account/sign-in-methods`):
@@ -389,7 +427,8 @@ These rules keep the organization and the project role in step
 - **Deleting a user leaves every organization and project.** The operator console's and
   the Admin API's user delete remove the user's memberships through the write the customer
   console's and the Admin API's member removal use, with the user row in one transaction,
-  and refuse an organization's only owner. A refusal changes nothing, except when the user
+  and refuse an organization's only owner. The same transaction ends the user's
+  [keys and tokens](#when-a-person-is-deleted-removed-or-disabled). A refusal changes nothing, except when the user
   became an organization's only owner while the delete ran: then the login is already
   gone; give the organization another owner and send the delete again. The ways past a
   refusal:

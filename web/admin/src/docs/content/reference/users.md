@@ -96,10 +96,15 @@ Errors:
 ## DELETE /admin-api/v1/users/{id}
 
 Deletes a user: their login in the identity provider first, then, in one database transaction, their memberships of
-every organization and project and the user itself, so a user created later with the same `sub` starts in none. A
+every organization and project, their personal API keys, project tokens, sandbox keys and registry tokens, and the user
+itself, so a user created later with the same `sub` starts with nothing. A session token that has not expired yet is
+refused. Service accounts belong to their project and stay. A
 refusal changes nothing, except when the user became an organization's only owner while the delete ran: then the login
 is already gone; give the organization another owner and send the delete again. The login cannot be put back, so after a
-`400` or a `502` it may already be gone while the rest stays: send the delete again, and it finishes.
+`400` or a `502` it may already be gone while the rest stays: send the delete again, and it finishes. Until then the
+user cannot sign in, and none of their keys work.
+
+A deleted `sub` cannot sign in again until you create a user with it (`POST /admin-api/v1/users` with `sub`).
 
 Response `200` with an empty body.
 

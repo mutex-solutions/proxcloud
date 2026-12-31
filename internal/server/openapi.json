@@ -18176,6 +18176,17 @@
     }
    }
   },
+  "/api/v1/admin/user/{id}/credentials": {
+   "delete": {
+    "summary": "End every key and token that acts as a user (admin:user:update)",
+    "description": "Deletes the personal access tokens, project tokens, sandbox API keys and registry tokens of a user who stays. Sign-ins and the project's service accounts are not touched. Disabling the account or resetting its password in the identity provider ends none of these.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "responses": {
+     "200": {"description": "Ended. Data contains the id of the user and ended, the number of keys and tokens."},
+     "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/api/v1/admin/runners/prepare": {
    "post": {
     "summary": "Prepare the dedicated runner pool and network (admin:service:manage and admin:cloud_resource:manage)",

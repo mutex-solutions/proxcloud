@@ -687,29 +687,18 @@ func run() error {
 	} else if n > 0 {
 		log.Info("hashed stored API tokens", "count", n)
 	}
+	// A user delete before v0.20.0 left the person's keys. They are refused at each use; this removes them.
+	if n, err := project.EndOrphanedCredentials(ctx, pg); err != nil {
+		log.Error("end the credentials of deleted users", "err", err)
+	} else if n > 0 {
+		log.Info("ended the credentials of deleted users", "count", n)
+	}
 	if held, err := billingRepo.HoldUnpaidUpfrontContracts(ctx, time.Now().UTC()); err != nil {
 		log.Error("hold unpaid upfront savings contracts", "held", held, "err", err)
 	} else if len(held) > 0 {
 		log.Warn("upfront savings contracts with no payment on record are now PENDING_PAYMENT", "contracts", held)
 	}
-	clientKeyLookup := func(r *http.Request, keyID string) (auth.ClientKey, bool) {
-		var doc struct {
-			SecretHash string     `json:"secretHash"`
-			Sub        string     `json:"sub"`
-			Scope      string     `json:"scope"`
-			ExpiresAt  *time.Time `json:"expiresAt"`
-		}
-		found, err := pg.C("client_api_keys").FindOne(r.Context(), pgdoc.M{"_id": keyID}, &doc)
-		if err != nil || !found {
-			return auth.ClientKey{}, false
-		}
-		k := auth.ClientKey{SecretHash: doc.SecretHash, Sub: doc.Sub, Scope: doc.Scope}
-		if doc.ExpiresAt != nil {
-			k.ExpiresAt = *doc.ExpiresAt
-		}
-		return k, true
-	}
-	authn.SetClientKeyLookup(clientKeyLookup)
+	authn.SetClientKeyLookup(account.ClientKeyLookup(pg.C("client_api_keys"), users))
 	authn.SetProjectTokenLookup(projectH.LookupProjectToken)
 
 	// Scheduled jobs: the charge cron + the usage metrics

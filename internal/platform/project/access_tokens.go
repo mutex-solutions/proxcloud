@@ -69,7 +69,7 @@ func (h *Handler) LookupProjectToken(ctx context.Context, digest string) (string
 		if t.MadeBy != t.Principal.ID {
 			return "", httpx.ProjectToken{}, nil, nil
 		}
-		if u, err := h.users.FindBySub(ctx, t.Principal.ID); err != nil || u == nil {
+		if u, err := h.users.Live(ctx, t.Principal.ID); err != nil || u == nil {
 			return "", httpx.ProjectToken{}, nil, err
 		}
 	case serviceAccountKind:

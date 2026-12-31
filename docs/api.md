@@ -4689,7 +4689,8 @@ Registered in `Handler.Routes` (`adminapi.go`):
 | `service_providers` | list, get |
 
 A user delete (`DELETE /admin-api/v1/users/{id}`, and the operator console's `DELETE /api/v1/admin/user/{id}`) removes
-the login first, outside any transaction, then the user's memberships of every organization and project and the row in
+the login first, outside any transaction, then the user's memberships of every organization and project, every
+[key and token that acts as them](auth.md#when-a-person-is-deleted-removed-or-disabled) and the row in
 one transaction, and refuses an organization's only owner (Admin API `409`, console `400` naming the organization). A
 refusal changes nothing, except when the user became an organization's only owner while the delete ran: then the login
 is already gone; give the organization another owner and send the delete again. How to get past a refusal, and what a
@@ -4698,6 +4699,10 @@ retry after a `502` or a failed database part does:
 a user who holds `OWNER` in any project (`400 User is in use for projects`); creating the project is not enough to block
 deletion. If the user gains `OWNER` while the identity provider is removing the login, the database changes roll back.
 Hand over the role before retrying.
+
+`DELETE /api/v1/admin/user/{id}/credentials` (`admin:user:update`) ends every personal access token, project token, sandbox
+API key and registry token of a user who stays, for example after you disabled the account in the identity provider. It
+answers `{id, ended}` with the number ended. Service accounts and sign-ins are not touched.
 
 A project delete (`DELETE /admin-api/v1/projects/{id}`) answers `202` and flags the project for the deletion job, as the
 console's delete-now does; a repeat is the same `202` with no write and no second audit event, and `GET` answers `404`

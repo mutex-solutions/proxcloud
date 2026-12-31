@@ -40,6 +40,7 @@ type UserDetail = {
   lastName?: string
   identities?: Array<{ sub?: string; issuer?: string }>
   createdAt?: string
+  deletingAt?: string // a delete began and has not finished
 }
 
 // GET /admin/cloud-resource/user/{userId} → cloud.CloudResource: name/status live under
@@ -126,6 +127,7 @@ export default function UserDetailPage() {
   const creds = useAdminList<Credential>(credsPath, !!sub)
 
   const [deleteOpen, setDeleteOpen] = useState(false)
+  const [endKeysOpen, setEndKeysOpen] = useState(false)
   const [credToDelete, setCredToDelete] = useState<Credential | null>(null)
 
 
@@ -143,6 +145,16 @@ export default function UserDetailPage() {
     onError: (e: Error) => toast.error(e.message),
   })
 
+
+  // DELETE /admin/user/{id}/credentials (user.go userEndCredentials).
+  const endKeys = useMutation({
+    mutationFn: () => apiFetch<{ ended: number }>(`/admin/user/${id}/credentials`, { method: "DELETE" }),
+    onSuccess: (r) => {
+      toast.success(`Keys and tokens ended: ${r.ended}`)
+      setEndKeysOpen(false)
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
 
   // DELETE /admin/user/{id} (user.go userDelete).
   const deleteUser = useMutation({
@@ -177,6 +189,9 @@ export default function UserDetailPage() {
         }
         actions={
           <>
+            <Button variant="outline" size="sm" onClick={() => setEndKeysOpen(true)} disabled={!user}>
+              <KeyRound className="size-4" /> End all keys
+            </Button>
             <Button variant="destructive" size="sm" onClick={() => setDeleteOpen(true)} disabled={!user}>
               <Trash2 className="size-4" /> Delete user
             </Button>
@@ -190,6 +205,12 @@ export default function UserDetailPage() {
         <ErrorPanel error={error} />
       ) : (
         <div className="space-y-6">
+          {user?.deletingAt && (
+            <div role="alert" className="border bg-muted/40 p-4 text-sm">
+              The delete of this user began on {fmtDateTime(user.deletingAt)} and did not finish. Nothing they hold
+              works any more. Delete the user again to finish it.
+            </div>
+          )}
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Profile</CardTitle>
@@ -466,6 +487,28 @@ export default function UserDetailPage() {
         </DialogContent>
       </Dialog>
 
+      {/* End all keys confirm */}
+      <Dialog open={endKeysOpen} onOpenChange={setEndKeysOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>End all keys</DialogTitle>
+            <DialogDescription>
+              Every personal API key, project token, sandbox key and registry token of {user?.email ?? "this user"} stops
+              working. This cannot be undone. The user can still sign in and make new ones: to stop that, disable the
+              account in the identity provider first. Service accounts belong to their project and keep working.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEndKeysOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="destructive" disabled={endKeys.isPending} onClick={() => endKeys.mutate()}>
+              {endKeys.isPending ? "Ending…" : "End all keys"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* Delete confirm */}
       <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <DialogContent>
@@ -473,8 +516,8 @@ export default function UserDetailPage() {
             <DialogTitle>Delete user</DialogTitle>
             <DialogDescription>
               This permanently deletes {user?.email ?? "this user"} and removes them from every
-              organization and project. The only owner of an organization, or the user who created a project, cannot
-              be deleted.
+              organization and project. Their sign-ins, personal API keys, project tokens, sandbox keys and registry
+              tokens stop working. The only owner of an organization, or an owner of a project, cannot be deleted.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

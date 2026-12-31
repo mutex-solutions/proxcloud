@@ -777,11 +777,12 @@ func (h *Handler) registryLoginProject(ctx context.Context, tok *registryToken) 
 	if tok.Kind != registry.KindUser {
 		return proj, nil
 	}
-	_, err = h.users.Require(ctx, tok.Sub)
-	may := false
-	if err == nil {
-		may, err = h.svc.CanAccess(ctx, tok.Sub, proj)
+	if _, err := h.users.Require(ctx, tok.Sub); httpx.IsAccessUnchecked(err) {
+		return nil, err
+	} else if err != nil {
+		return nil, errRegistryLogin // the member was deleted
 	}
+	may, err := h.svc.CanAccess(ctx, tok.Sub, proj)
 	if may {
 		may, err = h.policy.HasProjectPermission(ctx, tok.Sub, proj, rbac.ProjectCloudResourceAPIAcc)
 	}

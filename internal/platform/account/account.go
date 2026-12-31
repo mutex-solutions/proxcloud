@@ -120,7 +120,7 @@ func (h *Handler) getCustomer(w http.ResponseWriter, r *http.Request) {
 			Sub: rc.Sub, Email: rc.Email, EmailVerified: rc.EmailVerified,
 			GivenName: rc.GivenName, FamilyName: rc.FamilyName, Issuer: rc.Issuer, IdP: rc.IdP,
 		})
-		if err == user.ErrNotCustomer {
+		if err == user.ErrNotCustomer || err == user.ErrDeleted {
 			httpx.WriteError(w, err)
 			return
 		}

@@ -36,6 +36,7 @@ import (
 //	GET    /user/project/{pid}    userByProject         ADMIN_USER_READ         (project load-by-id-or-404 → owner sub → user; null → {})
 //	PUT    /user/{id}             userUpdate            ADMIN_USER_UPDATE       (datastore: sub/firstName/lastName/email overwrite)
 //	DELETE /user/{id}             userDelete            ADMIN_USER_DELETE       (in-use + last-owner guards → login, then memberships + row)
+//	DELETE /user/{id}/credentials userEndCredentials    ADMIN_USER_UPDATE       (every key and token that acts as the user)
 //	POST   /user/{id}/impersonate userImpersonate       ADMIN_USER_IMPERSONATE  [not implemented: local OAuth2 token mint — divergent by design]
 //
 // Error strings are exact: "User with id %s not found ",
@@ -65,6 +66,7 @@ func (h *Handler) routeUser(r chi.Router) {
 	r.Get("/user/{id}", h.userGet)
 	r.Put("/user/{id}", h.userUpdate)
 	r.Delete("/user/{id}", h.userDelete)
+	r.Delete("/user/{id}/credentials", h.userEndCredentials)
 	r.Post("/user/{id}/impersonate", h.userImpersonate)
 }
 
@@ -194,7 +196,7 @@ func (h *Handler) userUpdate(w http.ResponseWriter, r *http.Request) {
 // userDelete loads the user by id (or 404); if the user still owns projects → 400 "User is in use
 // for projects"; if they are the only owner of an organization → 400 "An organization must keep at
 // least one owner: …" naming it; else deletes the Keycloak account, so a deleted user cannot log back
-// in, then their organization and project memberships and the row + audit.
+// in, then their organization and project memberships, every credential that acts as them and the row + audit.
 func (h *Handler) userDelete(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, userDeletePerm) {
 		return
@@ -227,10 +229,14 @@ func (h *Handler) userDelete(w http.ResponseWriter, r *http.Request) {
 	if refuseOnlyOwner() {
 		return
 	}
-	// The login first, asked outside any transaction so a slow answer holds no lock; then the memberships and the row
-	// in one transaction. If the user gained project ownership or became an organization's only owner in the meantime,
+	// The login first, asked outside any transaction so a slow answer holds no lock; then the memberships, the credentials
+	// and the row in one transaction. From the mark on nothing acts as the user, also when the delete stops halfway.
+	// If the user gained project ownership or became an organization's only owner in the meantime,
 	// the rows stay intact: hand over the role and send the delete again.
 	if h.keycloak != nil {
+		if err := h.users.MarkDeleting(r.Context(), id); httpx.WriteError(w, err) {
+			return
+		}
 		if err := h.keycloak.DeleteUser(r.Context(), u.Sub); err != nil {
 			httpx.WriteError(w, httpx.NewError(http.StatusBadGateway, http.StatusBadGateway, err.Error()))
 			return
@@ -240,7 +246,10 @@ func (h *Handler) userDelete(w http.ResponseWriter, r *http.Request) {
 		if err := h.repo.orgs.LeaveAllUnlessProjectOwner(ctx, u.Sub); err != nil {
 			return err
 		}
-		return h.repo.deleteUserByID(ctx, id)
+		if _, err := project.EndPersonCredentials(ctx, h.repo.db, u.Sub); err != nil {
+			return err
+		}
+		return h.users.Delete(ctx, id, u.Sub)
 	})
 	if errors.Is(err, org.ErrLastOwner) && refuseOnlyOwner() { // became the only owner while the provider was asked
 		return
@@ -250,6 +259,29 @@ func (h *Handler) userDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	// DELETE USER audit (PLATFORM scope — the middleware emits the admin event).
 	httpx.OK(w, "Successful operation")
+}
+
+// userEndCredentials ends the personal keys, project tokens, sandbox keys and registry tokens of a user who stays. The
+// identity provider knows none of them, so disabling an account or resetting a password there ends none.
+func (h *Handler) userEndCredentials(w http.ResponseWriter, r *http.Request) {
+	if !h.require(w, r, userUpdatePerm) {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	u, err := h.repo.userByID(r.Context(), id)
+	if httpx.WriteError(w, err) {
+		return
+	}
+	if u == nil {
+		httpx.WriteError(w, userNotFound(id))
+		return
+	}
+	n, err := project.EndPersonCredentials(r.Context(), h.repo.db, u.Sub)
+	if httpx.WriteError(w, err) {
+		return
+	}
+	audit.RecordSnapshots(r.Context(), pgdoc.M{"credentials": n}, pgdoc.M{"credentials": 0})
+	httpx.OK(w, map[string]any{"id": id, "ended": n})
 }
 
 // userCreate rejects a duplicate email → 400 "User with this email already exists"; else makes the
@@ -300,6 +332,7 @@ func (h *Handler) userCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	doc := pgdoc.M{
+		"_id":          pgdoc.NewID(),
 		"sub":          sub,
 		"email":        req.Email,
 		"createdAt":    now,
@@ -316,7 +349,7 @@ func (h *Handler) userCreate(w http.ResponseWriter, r *http.Request) {
 	if req.LastName != "" {
 		doc["lastName"] = req.LastName
 	}
-	if _, err := h.repo.insertUserDoc(r.Context(), doc); err != nil {
+	if err := h.users.Insert(r.Context(), sub, doc); err != nil {
 		if tempPassword != "" { // a login without a row is the reverse of the bug this path fixes
 			_ = h.keycloak.DeleteUser(r.Context(), sub)
 		}

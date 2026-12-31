@@ -14,6 +14,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 )
 
@@ -142,7 +143,7 @@ func (h *Handler) userCreate(w http.ResponseWriter, r *http.Request) {
 	if req.Sub != "" { // Keycloak's own login fills in its identity, as for a user the operator console makes
 		u.Identities = []user.Identity{{Issuer: "api", Sub: sub}}
 	}
-	if _, err := h.db.C("users").InsertOne(r.Context(), &u); err != nil {
+	if err := h.users.Insert(r.Context(), sub, &u); err != nil {
 		if tempPassword != "" { // a login without a row is the reverse of what this path fixes
 			_ = h.keycloak.DeleteUser(r.Context(), sub)
 		}
@@ -179,10 +180,15 @@ func (h *Handler) userDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	// The login goes first, or the user signs back in and comes back as a new row; a sub Keycloak does not know (an
 	// integrator's IdP) is a no-op there. It is asked outside any transaction, so a slow answer holds no lock. Then the
-	// memberships and the row go in one transaction: memberships are keyed by sub, so a later user with this sub would
-	// inherit any left behind. A delete that stops after the login is finished by sending it again; one refused there
+	// memberships, the credentials and the row go in one transaction: memberships are keyed by sub, so a later user with
+	// this sub would inherit any left behind. From the mark on nothing acts as the user.
+	// A delete that stops after the login is finished by sending it again; one refused there
 	// (the user became an only owner meanwhile) once the organization has another owner.
 	if h.keycloak != nil {
+		if err := h.users.MarkDeleting(r.Context(), id); err != nil {
+			failed(w, err, "The user could not be deleted. Send the request again.")
+			return
+		}
 		if err := h.keycloak.DeleteUser(r.Context(), u.Sub); err != nil {
 			writeErr(w, http.StatusBadGateway, "BAD_GATEWAY", err.Error())
 			return
@@ -192,8 +198,10 @@ func (h *Handler) userDelete(w http.ResponseWriter, r *http.Request) {
 		if err := h.orgs.LeaveAll(ctx, u.Sub); err != nil {
 			return err
 		}
-		_, err := h.db.C("users").DeleteByID(ctx, id)
-		return err
+		if _, err := project.EndPersonCredentials(ctx, h.db, u.Sub); err != nil {
+			return err
+		}
+		return h.users.Delete(ctx, id, u.Sub)
 	})
 	if errors.Is(err, org.ErrLastOwner) { // became the last owner since the check
 		conflict(w, "Cannot remove the last owner")

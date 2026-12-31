@@ -12,6 +12,11 @@ To report a vulnerability, follow the [security policy](../SECURITY.md).
   caller's identity, organization and project membership, and permissions for the operation. The
   operator manages the underlying provider and is trusted. See [Authentication](auth.md) and
   [Tenant authorization boundaries](tenant-authorization-boundaries.md).
+- **People who leave.** Deleting a user ends the personal keys, project tokens, sandbox keys and registry tokens that
+  act as them, and a session token that has not expired is refused. What belongs to a project, such as service accounts,
+  S3 keys and kubeconfigs, stays. Disabling an account or resetting its password in the identity provider does not end
+  keys: use **End all keys** on the user's page. See
+  [When a person is deleted, removed or disabled](auth.md#when-a-person-is-deleted-removed-or-disabled).
 - **Proxmox resources.** A project's VMs and templates are grouped in its Proxmox pool. The portal
   uses an operator-configured provider token rather than handing each customer a Proxmox login.
   For resources that Proxmox does not scope to pools, such as virtual networks and firewall groups,

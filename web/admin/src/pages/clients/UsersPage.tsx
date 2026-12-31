@@ -339,8 +339,8 @@ export default function UsersPage() {
             <DialogTitle>Delete user</DialogTitle>
             <DialogDescription>
               This permanently deletes {toDelete?.email ?? "this user"} and removes them from every
-              organization and project. The only owner of an organization, or the user who created a project, cannot
-              be deleted.
+              organization and project. Their sign-ins, personal API keys, project tokens, sandbox keys and registry
+              tokens stop working. The only owner of an organization, or an owner of a project, cannot be deleted.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
