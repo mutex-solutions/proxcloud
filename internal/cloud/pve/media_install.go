@@ -59,15 +59,26 @@ func (s *Service) mediaRow(ctx context.Context, project, id string) (media.Row, 
 	if err != nil {
 		return media.Row{}, err
 	}
-	if row.ID != id || row.ServiceID != s.ServiceID || row.ProjectID != project && row.ProjectID != "" ||
-		row.State != media.Ready || row.InFlight() || len(row.Attempts) != 1 || row.ClusterKey == "" || row.Size <= 0 || len(row.SHA256) != 64 {
+	if row.ID != id || row.ServiceID != s.ServiceID || row.ProjectID != project && row.ProjectID != "" {
 		return media.Row{}, media.ErrState
+	}
+	if row.ProjectID == "" && !row.CustomerReady() {
+		// Keep the row for the boot path to recognize an already mounted
+		// legacy disc without authorizing a new attachment or claim.
+		return row, media.ErrCatalogUnverified
+	}
+	return row, s.mediaRowBinding(row)
+}
+
+func (s *Service) mediaRowBinding(row media.Row) error {
+	if row.State != media.Ready || row.InFlight() || len(row.Attempts) != 1 || row.ClusterKey == "" || row.Size <= 0 || len(row.SHA256) != 64 {
+		return media.ErrState
 	}
 	a := row.Attempts[0]
-	if a.Name != "pc-"+id+"-1.iso" || a.Node == "" || a.Storage != s.MediaStore || a.Storage == "" || a.Backing == "" || a.Size != row.Size || a.CTime <= 0 || row.Volume != a.Storage+":iso/"+a.Name {
-		return media.Row{}, media.ErrState
+	if a.Name != "pc-"+row.ID+"-1.iso" || a.Node == "" || a.Storage != s.MediaStore || a.Storage == "" || a.Backing == "" || a.Size != row.Size || a.CTime <= 0 || row.Volume != a.Storage+":iso/"+a.Name {
+		return media.ErrState
 	}
-	return row, nil
+	return nil
 }
 
 // The original backing fingerprint includes the upload node for a local
@@ -95,6 +106,10 @@ func (s *Service) mediaPresent(ctx context.Context, node string, r media.Row) (b
 // InstallNodes is used for placement, immediately before VM creation and
 // again before boot. Only placement (server == "") may resolve unclaimed IDs.
 func (s *Service) InstallNodes(ctx context.Context, project, target string, m *MediaInstall) (map[string]bool, error) {
+	return s.installNodes(ctx, project, target, m, false)
+}
+
+func (s *Service) installNodes(ctx context.Context, project, target string, m *MediaInstall, preserveMounted bool) (map[string]bool, error) {
 	if m == nil || !s.MediaProfiles.permits(m.hardware()) || len(m.Discs) < 1 || len(m.Discs) > 2 || target != "" && m.ServerID == "" ||
 		m.Profile == MediaWindows && !m.Compatible && len(m.Discs) != 2 ||
 		s.MediaOpen == nil || !s.MediaOpen(ctx) || s.MediaStore == "" || s.C.MediaStoreProblem(ctx, s.MediaStore) != "" {
@@ -103,6 +118,9 @@ func (s *Service) InstallNodes(ctx context.Context, project, target string, m *M
 	var rows []media.Row
 	for i, d := range m.Discs {
 		r, err := s.mediaRow(ctx, project, d.ID)
+		if preserveMounted && target != "" && errors.Is(err, media.ErrCatalogUnverified) {
+			err = s.mediaRowBinding(r) // require the existing claim and exact VM config below
+		}
 		if err != nil || i > 0 && d.ID == m.Discs[0].ID {
 			return nil, conflictf("Choose ready ISO media available to this project")
 		}
@@ -209,7 +227,7 @@ func (s *Service) blankInstall(ctx context.Context, req CreateServerReq, o Clone
 }
 
 func (s *Service) installBootOK(ctx context.Context, req CreateServerReq, node string, vmid int, uuid string) error {
-	if _, err := s.InstallNodes(ctx, req.ProjectID, node, req.Install); err != nil {
+	if _, err := s.installNodes(ctx, req.ProjectID, node, req.Install, true); err != nil {
 		return err
 	}
 	vm := &ClusterResource{Node: node, VMID: vmid}

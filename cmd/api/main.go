@@ -758,6 +758,7 @@ func run() error {
 	// answer empty — live-caught: /admin/service/{id}/gpu-info returned [] with four
 	// mapped cards present.
 	adminH.SetProxmox(pveWithHolderLock)
+	adminH.SetMediaCatalog(isoMedia, projectH.RemoveCatalogMedia)
 	adminH.SetGPUHolds(projectH.GPUHolds)
 	adminH.SetServerRebuilding(projectH.ServerRebuilding)
 	adminH.SetKubernetesGPUHolds(projectH.KubernetesGPUHolds)

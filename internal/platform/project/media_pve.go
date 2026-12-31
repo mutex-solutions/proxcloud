@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -154,12 +153,12 @@ func (h *Handler) listMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if es.Offered(externalservice.OfferServerMedia) && !es.IsDisabled() {
-		catalog, err := h.mediaRepo.List(r.Context(), pgdoc.M{"serviceId": es.ID, "projectId": "", "state": media.Ready})
+		catalog, err := h.mediaRepo.ListCatalog(r.Context(), es.ID)
 		if err != nil {
 			h.fail(w, err)
 			return
 		}
-		rows = append(rows, catalog...)
+		rows = append(rows, visibleMediaCatalog(es.ID, catalog)...)
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
 	out := make([]mediaView, 0, len(rows))
@@ -167,6 +166,16 @@ func (h *Handler) listMedia(w http.ResponseWriter, r *http.Request) {
 		out = append(out, showMedia(row))
 	}
 	httpx.OK(w, out)
+}
+
+func visibleMediaCatalog(service string, rows []media.Row) []media.Row {
+	var visible []media.Row
+	for _, row := range rows {
+		if row.ProjectID == "" && row.ServiceID == service && row.CustomerReady() {
+			visible = append(visible, row)
+		}
+	}
+	return visible
 }
 
 func (h *Handler) mediaQuota(ctx context.Context, projectID, serviceID string) (int, error) {
@@ -596,41 +605,49 @@ func (h *Handler) removeMedia(ctx context.Context, es *externalservice.ExternalS
 	})
 }
 
+// RemoveCatalogMedia is wired only to the operator provider-manage handler.
+// The empty owner is fixed here, never supplied by an API caller.
+func (h *Handler) RemoveCatalogMedia(ctx context.Context, es *externalservice.ExternalService, id string) error {
+	if h.mediaRepo == nil {
+		return mediaUnavailable()
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
+	return h.removeMedia(ctx, es, "", id)
+}
+
 func (h *Handler) removeMediaLocked(ctx context.Context, es *externalservice.ExternalService, projectID, id string) error {
 	row, err := h.mediaRepo.Get(ctx, es.ID, projectID, id)
 	if err != nil {
 		return err
 	}
-	if row.Source == media.UploadSource && len(row.Attempts) == 0 {
+	if row.HasClaims() {
+		return media.ErrInUse
+	}
+	if row.ProjectID != "" && row.Source == media.UploadSource && len(row.Attempts) == 0 {
 		return h.removeUnpushedUploadLocked(ctx, row)
 	}
-	if row.Source == media.UploadSource && row.StagingBytes != 0 {
+	if row.ProjectID != "" && row.Source == media.UploadSource && row.StagingBytes != 0 {
 		if err := h.cleanUploadStage(ctx, row, nil); err != nil {
 			return err
 		}
 	}
-	if h.pveFor == nil {
-		return mediaUnavailable()
-	}
-	ps, err := h.pveFor(es)
-	if err != nil {
-		return mediaUnavailable()
+	var ps *pve.Service
+	if row.State == media.Checking || row.Volume != "" {
+		if h.pveFor == nil {
+			return mediaUnavailable()
+		}
+		ps, err = h.pveFor(es)
+		if err != nil || ps == nil || ps.C == nil {
+			return mediaUnavailable()
+		}
 	}
 	if row.State == media.Checking {
 		if _, err = h.settleMedia(ctx, ps.C, row); err != nil {
 			return err
 		}
 	}
-	row, err = h.mediaRepo.Edit(ctx, es.ID, projectID, id, func(r *media.Row) error {
-		if len(r.UsedBy) != 0 {
-			return media.ErrInUse
-		}
-		if r.InFlight() || r.StagingBytes != 0 || !slices.Contains([]string{media.Ready, media.Failed, media.Deleting}, r.State) {
-			return media.ErrState
-		}
-		r.State = media.Deleting
-		return nil
-	})
+	row, err = h.mediaRepo.Edit(ctx, es.ID, projectID, id, (*media.Row).BeginDelete)
 	if err != nil {
 		return err
 	}
@@ -639,6 +656,12 @@ func (h *Handler) removeMediaLocked(ctx context.Context, es *externalservice.Ext
 			return media.ErrState
 		}
 		a := row.Attempts[0]
+		if row.ProjectID == "" {
+			store, err := es.PVEMediaStore()
+			if err != nil || a.Storage != store || a.Name != "pc-"+row.ID+"-1.iso" || a.Size != row.Size || a.CTime <= 0 || a.Backing == "" {
+				return media.ErrState // no manual-volume adoption or deletion
+			}
+		}
 		if row.ClusterKey == "" || row.ClusterKey != ps.C.MediaClusterKey(ctx, a.Node) {
 			return media.ErrState
 		}
@@ -650,10 +673,12 @@ func (h *Handler) removeMediaLocked(ctx context.Context, es *externalservice.Ext
 		if err != nil || file != nil && (file.Size != a.Size || int64(file.CTime) != a.CTime || file.SHA256 != "" && !strings.EqualFold(file.SHA256, row.SHA256)) {
 			return media.ErrState
 		}
+		// For catalog rows a configured reference is meaningful even when
+		// the file is currently absent: don't discard the only receipt.
+		if (file != nil || row.ProjectID == "") && ps.C.MediaUnreferenced(ctx, a.Name) != nil {
+			return media.ErrState
+		}
 		if file != nil {
-			if err := ps.C.MediaUnreferenced(ctx, a.Name); err != nil {
-				return media.ErrState
-			}
 			if err := ps.C.DeleteStorageVolume(ctx, a.Node, a.Storage, "iso/"+a.Name); err != nil {
 				return media.ErrState
 			}
@@ -669,6 +694,9 @@ func (h *Handler) removeMediaLocked(ctx context.Context, es *externalservice.Ext
 }
 
 func (h *Handler) removeProjectMedia(ctx context.Context, es *externalservice.ExternalService, projectID string) error {
+	if projectID == "" {
+		return media.ErrState
+	}
 	if h.mediaRepo == nil {
 		return nil
 	}

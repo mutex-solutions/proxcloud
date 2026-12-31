@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -128,6 +130,109 @@ func TestMediaInstallLifecycle(t *testing.T) {
 	}
 	if err := change("SET_GUEST_AGENT"); err != nil || cfg.Str("agent") != "1" {
 		t.Fatalf("agent %v %v", err, cfg)
+	}
+}
+
+// Exercise the qualification and configuration guards using a transport
+// with no network fallback. The build tuple exists only in these tests.
+func catalogMediaFake(t *testing.T, cfg VMConfig) (*Service, *discFake) {
+	t.Helper()
+	s, err := NewService(Config{APIURL: "https://fixture.invalid", TokenID: "test", Secret: "test"}, "provider", "tp-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	build := MediaBuild{"test", "only", "fake"}
+	builds, hw := mediaQualifiedBuilds, mediaQualifiedHardware
+	mediaQualifiedBuilds = map[MediaBuild]bool{build: true}
+	mediaQualifiedHardware = map[MediaBuild]map[MediaHardware]bool{build: {{MediaBIOS, true}: true, {MediaBIOS, false}: true}}
+	t.Cleanup(func() { mediaQualifiedBuilds, mediaQualifiedHardware = builds, hw })
+	sum := strings.Repeat("a", 64)
+	s.C.http.Transport = observationRoundTrip(func(req *http.Request) (*http.Response, error) {
+		var body string
+		switch req.Method + " " + req.URL.Path {
+		case "GET /api2/json/storage":
+			body = `{"data":[{"storage":"media","content":"iso","type":"dir","nodes":"pve1","path":"/mnt/iso"}]}`
+		case "GET /api2/json/nodes":
+			body = `{"data":[{"node":"pve1","status":"online"}]}`
+		case "GET /api2/json/nodes/pve1/version":
+			body = `{"data":{"version":"test","release":"only","repoid":"fake"}}`
+		case "GET /api2/json/nodes/pve1/storage":
+			body = `{"data":[{"storage":"media","content":"iso","active":1,"enabled":1}]}`
+		case "GET /api2/json/nodes/pve1/certificates/info":
+			body = fmt.Sprintf(`{"data":[{"filename":"pve-root-ca.pem","fingerprint":%q}]}`, sum)
+		case "GET /api2/json/nodes/pve1/storage/media/content":
+			body = fmt.Sprintf(`{"data":[{"volid":%q,"content":"iso","size":65536,"ctime":1000}]}`, testDisc)
+		case "GET /api2/json/cluster/ha/resources", "GET /api2/json/cluster/replication":
+			body = `{"data":[]}`
+		case "GET " + mediaVM + "/config":
+			b, err := json.Marshal(map[string]any{"data": cfg})
+			if err != nil {
+				return nil, err
+			}
+			body = string(b)
+		case "GET " + mediaVM + "/status/current":
+			body = `{"data":{"status":"stopped"}}`
+		case "POST " + mediaVM + "/config":
+			if err := req.ParseForm(); err != nil || req.PostForm.Get("digest") != "current" || req.PostForm.Get("delete") != "sata4" {
+				t.Fatalf("unexpected config write: %v %v", req.PostForm, err)
+			}
+			delete(cfg, "sata4")
+			cfg["tags"], cfg["boot"] = req.PostForm.Get("tags"), req.PostForm.Get("boot")
+			body = fmt.Sprintf(`{"data":%q}`, buildUPID)
+		case "GET /api2/json/nodes/pve1/tasks/" + buildUPID + "/status":
+			body = `{"data":{"status":"stopped","exitstatus":"OK"}}`
+		default:
+			return nil, fmt.Errorf("unexpected fixture request %s %s", req.Method, req.URL.Path)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: req}, nil
+	})
+	backing, err := s.C.MediaBacking(t.Context(), "pve1", "media")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &discFake{media.Row{ID: testDiscID, ServiceID: "provider", State: media.Ready, Size: 65536, SHA256: sum, Volume: testDisc, ClusterKey: sum,
+		UsedBy: []string{testServerID}, Attempts: []media.Attempt{{Name: "pc-" + testDiscID + "-1.iso", Node: "pve1", Storage: "media", Size: 65536, CTime: 1000, Backing: backing, Settled: true}}}}
+	s.Media, s.MediaStore, s.MediaOpen = f, "media", func(context.Context) bool { return true }
+	s.MediaProfiles = MediaProfiles{BIOS: true}
+	return s, f
+}
+
+func TestMediaCatalogPreservesVerifiedLegacyMountWithoutGrantingClaims(t *testing.T) {
+	ctx := t.Context()
+	cfg := mediaConfigFixture()
+	s, f := catalogMediaFake(t, cfg)
+	vm := &ClusterResource{VMID: 500, Node: "pve1", Tags: cfg.Str("tags"), Name: "server"}
+	change := MediaChange{Action: "ATTACH_MEDIA", ServerID: testServerID, Slot: "sata4", MediaID: testDiscID}
+	if err := s.reconcileMedia(ctx, "p1", vm, cfg, change); err == nil || cfg.Str("sata4") != "" {
+		t.Fatal("attached a hidden catalog disc")
+	}
+	cfg["sata4"], cfg["boot"] = testDisc+",media=cdrom", "order=sata4;sata0"
+	cfg["tags"] = addTag(cfg.Str("tags"), mediaAttachedTag)
+	f.row.UsedBy = append(f.row.UsedBy, "another-project-server")
+	claims := append([]string(nil), f.row.UsedBy...)
+	vm.Tags = cfg.Str("tags")
+	req := CreateServerReq{ProjectID: "p1", Name: "server", Storage: "disk", Install: &MediaInstall{Profile: MediaBIOS, Compatible: true,
+		ServerID: testServerID, Discs: []InstallDisc{{ID: testDiscID, Volume: testDisc}}}}
+	if err := s.installBootOK(ctx, req, vm.Node, vm.VMID, "known-uuid"); err != nil {
+		t.Fatalf("resumed first boot cannot keep the exact mounted catalog disc: %v", err)
+	}
+	for _, recovery := range []bool{false, true} {
+		if err := s.beforeMediaStart(ctx, "p1", vm, recovery); err != nil || cfg.Str("sata4") == "" || cfg.Str("boot") != "order=sata4;sata0" ||
+			!reflect.DeepEqual(f.row.UsedBy, claims) {
+			t.Fatalf("legacy mount changed: recovery=%v, cfg=%v, claims=%v, err=%v", recovery, cfg, f.row.UsedBy, err)
+		}
+	}
+	f.row.UsedBy = []string{"only-another-server"}
+	if err := s.installBootOK(ctx, req, vm.Node, vm.VMID, "known-uuid"); err == nil {
+		t.Fatal("resumed installation boot used another server's claim")
+	}
+	if err := s.beforeMediaStart(ctx, "p1", vm, true); err == nil || cfg.Str("sata4") == "" || len(f.row.UsedBy) != 1 {
+		t.Fatal("recovery repaired or claimed an unverified catalog reference")
+	}
+	f.row.UsedBy = append([]string(nil), claims...)
+	change.Action = "EJECT_MEDIA"
+	if err := s.reconcileMedia(ctx, "p1", vm, cfg, change); err != nil || cfg.Str("sata4") != "" || !reflect.DeepEqual(f.row.UsedBy, claims[1:]) {
+		t.Fatalf("explicit eject did not release only its own claim: %v, cfg=%v, claims=%v", err, cfg, f.row.UsedBy)
 	}
 }
 

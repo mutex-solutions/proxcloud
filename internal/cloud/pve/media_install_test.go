@@ -41,6 +41,9 @@ func (f *discFake) ReleaseExcept(ctx context.Context, service, project, server s
 	if slices.Contains(keep, f.row.ID) {
 		return nil
 	}
+	if f.row.ProjectID == "" {
+		project = ""
+	}
 	return f.Claim(ctx, service, project, f.row.ID, server, false)
 }
 
@@ -117,6 +120,16 @@ func TestMediaInstallOwnershipAndClaim(t *testing.T) {
 	}
 	if _, err := s.InstallNodes(t.Context(), "p1", "", r.Install); err == nil {
 		t.Fatal("unqualified placement")
+	}
+}
+
+func TestMediaCatalogCannotBeSelectedForNewInstall(t *testing.T) {
+	s, _ := catalogMediaFake(t, mediaConfigFixture())
+	for _, project := range []string{"p1", "p2"} {
+		m := &MediaInstall{Profile: MediaBIOS, Discs: []InstallDisc{{ID: testDiscID}}}
+		if _, err := s.InstallNodes(t.Context(), project, "", m); err == nil {
+			t.Fatalf("unapproved catalog accepted for %s", project)
+		}
 	}
 }
 

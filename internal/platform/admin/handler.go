@@ -117,8 +117,10 @@ type Handler struct {
 	// spread finds the clusters whose workers cannot all reach each other (nil → the cluster list does not say it).
 	spread SpreadFinder
 	// pveFlavors is the Proxmox flavor catalog (nil in tests → the surface 503s).
-	pveFlavors *pveflavor.Repo
-	pay        *billing.PayService // bill record-payment (nil → 501)
+	pveFlavors         *pveflavor.Repo
+	mediaCatalog       mediaCatalogStore
+	removeCatalogMedia catalogMediaRemove
+	pay                *billing.PayService // bill record-payment (nil → 501)
 	// forecaster projects the profile cost-info month-end forecast (SetForecaster; nil = the
 	// forecast stays the current cost, flagged approximate).
 	forecaster billing.Forecaster
@@ -433,6 +435,7 @@ func (h *Handler) Routes(r chi.Router) {
 		h.routeCloudAdmin(r)
 		r.Get("/service/{id}/holder-operations/{project}", h.holderOperationStatus)
 		r.Post("/service/{id}/holder-operations/{project}/poll", h.holderOperationPoll)
+		h.routeMediaCatalog(r)
 		h.routePVEFlavors(r)
 		// Admin init — gated (any admin, no specific permission); branding from the
 		// seeded platformConfiguration + REMOTE_OIDC strategies.

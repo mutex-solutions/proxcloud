@@ -318,8 +318,30 @@ func (s *Service) reconcileMedia(ctx context.Context, project string, vm *Cluste
 		if !adding && (s.MediaStore == "" || !strings.HasPrefix(seedCDVolume(cfg.Str(slot)), s.MediaStore+":iso/")) {
 			return conflictf("The configured ISO store changed; ask the operator to verify the disc")
 		}
+		if eject && change.Action != "EJECT_MEDIA" {
+			// An automatic recovery decision must not remove a legacy
+			// catalog disc just because the release matrix no longer admits it.
+			if _, err := s.mediaRow(ctx, project, id); errors.Is(err, media.ErrCatalogUnverified) {
+				return conflictf("Catalog media needs manual review; no installation disc was detached")
+			} else if err != nil && !errors.Is(err, media.ErrNotFound) && !errors.Is(err, media.ErrState) {
+				return err
+			}
+		}
 		if !eject {
 			r, err := s.mediaRow(ctx, project, id)
+			if errors.Is(err, media.ErrCatalogUnverified) {
+				// An ordinary boot/recovery can keep an exact, already claimed
+				// disc without granting a new claim or writing its slot. A stale
+				// or unclaimed reference needs a manual decision, not auto-eject.
+				if !adding && (change.Action == "" || change.Action == "recover") && s.mediaRowBinding(r) == nil &&
+					r.Volume == seedCDVolume(cfg.Str(slot)) && slices.Contains(r.UsedBy, change.ServerID) {
+					if present, err := s.mediaPresent(ctx, vm.Node, r); err == nil && present {
+						keep = append(keep, id)
+						continue
+					}
+				}
+				return conflictf("The selected catalog ISO is unavailable; existing media requires manual review")
+			}
 			if err != nil && !errors.Is(err, media.ErrNotFound) && !errors.Is(err, media.ErrState) {
 				return err
 			}

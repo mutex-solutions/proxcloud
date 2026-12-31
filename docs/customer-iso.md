@@ -22,7 +22,7 @@ Select a provider attached to the project using `x-service-id` or `?serviceId=` 
 
 | Method and path | Result |
 |---|---|
-| `GET /api/v1/project/{id}/media` | `200` with `data` listing the project's rows, including failed and checking rows. Ready catalog entries, if present, are included only when the offer is open; catalog claims and licence records are not returned. |
+| `GET /api/v1/project/{id}/media` | `200` with `data` listing the project's rows, including failed and checking rows. A ready catalog entry is included only when the offer is open, its source matches an approved release, and an operator has acknowledged the licence of that exact artifact. Catalog claims and licence records are not returned. |
 | `GET /api/v1/project/{id}/media/capabilities` | `200` with `serviceId`, `importEnabled`, `installEnabled`, `installHardware`, `uploadEnabled`, `uploadChunkBytes`, `canManage`, `maxGiB`, `maxPerProject`, `urlMaxHours` and `projectCount` in `data`. The count includes all project-owned rows across providers, not catalog entries. `canManage` is independent of the offer. `installEnabled` requires an eligible manager and at least one qualified hardware combination on a node with bootable storage. The create job rechecks the selected files and placement. |
 | `POST /api/v1/project/{id}/media` | For URL import: `{"name":"Installer","url":"https://example.org/installer.iso","acceptedLicence":true}`. For a compressed URL, add `"compression":"gzip"` or `"compression":"bzip2"` and optionally `packedSha256` of the compressed download. Waits for staging and the copy: `201` ready, `202` checking, or `422` failed when the copy finished with no file. For browser upload: send positive integer `sizeBytes` **instead of** `url`; `201` returns an `uploading` row without reading ISO bytes. Either source accepts an optional hex `sha256` of the uncompressed file. These responses return the row in `data`. |
 | `HEAD /api/v1/project/{id}/media/{mediaId}/content` | `204`, with `Upload-Offset` set to the last committed offset. Only the session creator, while still a project manager, can use the upload content/complete routes. |
@@ -39,6 +39,20 @@ For browser uploads, also set `PROXCLOUD_UPLOAD_RESUMABLE=true` only when every 
 Browser upload uses the portal's login session, not API keys or project tokens. Only one browser upload may hold staging per project across providers. A session reserves the whole declared size before its first byte and expires after 24 hours without a successful append. Expiry retries local cleanup and releases the hold only on the original volume. An unsettled Proxmox task does not expire.
 
 The copy attempt is recorded before its multipart POST to PVE. An uncertain copy retains its disk quota and blocks other media, image, migration-file and template uploads on that provider. Do not resubmit a URL after a lost reply; list the rows first. DELETE can settle a known stopped task using its exact storage listing. An attempt with no task ID, a changed store/cluster, or an orphaned staging hold after an API crash needs operator investigation; there is no time-based unlock or automatic second POST. There is no operator reconciliation command or billing meter in this increment.
+
+## Operator site catalog
+
+The catalog has no approved releases yet. This increment does not download or register an official ISO and does not offer a catalog import button or an arbitrary-URL substitute. The existing project URL importer does not create catalog rows. A future official import needs the reviewed mirror, published packed digest, licence revision, and signature verification where upstream supplies a signature. M5 can stage and check the packed digest, but it does not establish official provenance or verify a publisher signature. Do not populate the catalog by relabelling a project upload.
+
+Use the provider's ID in the operator API below. These routes never change a provider offer and do not list or modify project-owned ISOs.
+
+| Method and path | Permission and result |
+|---|---|
+| `GET /api/v1/admin/service/{id}/media-catalog` | `admin:service:read`. Lists site-owned rows, including hidden ones, with a boolean `inUse`. Does not return which servers or projects hold claims, storage/task identifiers, or the source URL. |
+| `PUT /api/v1/admin/service/{id}/media-catalog/{mediaId}/licence` | Signed-in operator with `admin:service:manage`; send `{"acceptedLicence":true}` after reading the licence for that artifact. Records the operator and time. A row without approved provenance returns `409`; the acknowledgement is not permission from the rights holder. |
+| `DELETE /api/v1/admin/service/{id}/media-catalog/{mediaId}` | `admin:service:manage`. Explicitly remove an unclaimed site-owned row only after the existing storage and VM reference checks. Works with the offer closed. `409` for an active claim, unresolved attachment, or unverified storage operation. A project-owned row or row from another site is not found here. |
+
+Legacy catalog rows are hidden and cannot acquire new claims. The portal does not automatically eject them. An exact, already-mounted and claimed disc can remain attached during normal boot or recovery if the existing provider, node and storage checks still pass. An unverified reference requires manual review. Use explicit stopped eject before deleting a claimed catalog ISO.
 
 ## Install a server
 

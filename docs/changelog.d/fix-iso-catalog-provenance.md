@@ -1,0 +1,1 @@
+Site catalog ISOs are hidden from projects until their release provenance is approved and an operator acknowledges the licence. Operators can inspect hidden rows and remove unclaimed entries; there is no official ISO import source yet.

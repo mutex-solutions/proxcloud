@@ -11181,7 +11181,7 @@
      {"in": "query", "name": "serviceId", "schema": {"type": "string", "minLength": 1}}
     ],
     "responses": {
-     "200": {"description": "Project-owned media in every state plus ready catalog entries on the selected provider when offered.", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectMedia"}}}}}}},
+      "200": {"description": "Project-owned media in every state plus ready catalog entries with approved provenance and operator licence acknowledgement on the selected provider when offered. Catalog claims and licence records are private.", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectMedia"}}}}}}},
      "401": {"$ref": "#/components/responses/Unauthorized"}, "default": {"$ref": "#/components/responses/Error"}
     }
    },

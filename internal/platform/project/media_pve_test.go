@@ -90,12 +90,14 @@ func TestMediaCreateCompressionOnlyAcceptsExplicitURLFormats(t *testing.T) {
 func TestMediaViewDoesNotExposeCatalogClaimsOrStorageDetails(t *testing.T) {
 	for _, owner := range []string{"", "own-project"} {
 		r := media.Row{ID: "id", ProjectID: owner, Name: "Test ISO", State: media.Ready, Volume: "private-store:iso/file", Node: "private-node",
-			AcceptedBy: "private-operator", UsedBy: []string{"server-id"}, Attempts: []media.Attempt{{UPID: "private-task"}}}
+			AcceptedBy: "private-operator", UsedBy: []string{"server-id"}, Attempts: []media.Attempt{{UPID: "private-task"}},
+			PendingAttach: map[string]string{"different-server": "private-intent"}, CatalogLicence: &media.CatalogLicence{By: "catalog-operator"},
+			CatalogProvenance: &media.CatalogProvenance{SourceURL: "private-source", PackedSHA256: "private-packed-sum"}}
 		data, err := json.Marshal(showMedia(r))
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, forbidden := range []string{"private-store", "private-task", "private-node"} {
+		for _, forbidden := range []string{"private-store", "private-task", "private-node", "private-intent", "different-server", "catalog-operator", "private-source", "private-packed-sum"} {
 			if strings.Contains(string(data), forbidden) {
 				t.Fatalf("internal detail leaked: %s", data)
 			}
@@ -103,5 +105,17 @@ func TestMediaViewDoesNotExposeCatalogClaimsOrStorageDetails(t *testing.T) {
 		if strings.Contains(string(data), "server-id") != (owner != "") || strings.Contains(string(data), "private-operator") != (owner != "") {
 			t.Fatalf("incorrect claim/licence visibility: %s", data)
 		}
+	}
+}
+
+func TestMediaCatalogListDoesNotTreatOwnerlessReadyAsApproved(t *testing.T) {
+	rows := []media.Row{
+		{ServiceID: "site", ID: "old", State: media.Ready, Source: "url"},
+		{ServiceID: "site", ID: "unverified", State: media.Ready, Source: media.CatalogSource},
+		{ServiceID: "site", ID: "mine", ProjectID: "project", State: media.Ready},
+		{ServiceID: "other-site", ID: "other", State: media.Ready},
+	}
+	if got := visibleMediaCatalog("site", rows); len(got) != 0 {
+		t.Fatalf("unverified or out-of-scope catalog rows visible: %v", got)
 	}
 }
