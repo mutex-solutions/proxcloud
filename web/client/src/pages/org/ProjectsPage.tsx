@@ -403,7 +403,8 @@ export default function ProjectsPage() {
             <DialogTitle>Delete project</DialogTitle>
             <DialogDescription>
               Delete {deleting?.name}? Scheduling gives you 5 minutes to cancel before its cloud resources are
-              removed. "Delete now" skips the grace window and removes everything immediately.
+              removed, objects under object lock too. "Delete now" skips the grace window and removes everything
+              immediately.
             </DialogDescription>
           </DialogHeader>
           {vault && (

@@ -855,7 +855,11 @@ export default function ProjectDetailPage() {
               <CardContent>
                 {Object.entries(project?.provisionFailures ?? {}).map(([id, f]) => (
                   <p key={id} role="alert" className="mb-2 text-sm text-destructive">
-                    Not provisioned on <span className="font-mono text-xs">{id}</span>: {f.message}
+                    {/* A teardown's failure is of an attached provider, a provisioning failure of one that is not. */}
+                    {project?.status === "DELETE_IN_PROGRESS" && project.services?.some((s) => s.serviceId === id)
+                      ? "Not deleted yet on"
+                      : "Not provisioned on"}{" "}
+                    <span className="font-mono text-xs">{id}</span>: {f.message}
                   </p>
                 ))}
                 {(project?.services ?? []).length === 0 ? (

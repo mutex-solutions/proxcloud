@@ -1014,18 +1014,28 @@ func (b *cephBackend) PurgeProjectUser(ctx context.Context) error {
 // purge the foreign bucket (finding F3): if the bucket is gone, or now owned by someone else, this is a
 // no-op success so the caller archives the stale cache row without destroying another tenant's data. The
 // final PurgeProjectUser(purge-data) still removes every bucket this project genuinely owns.
+//
+// Where RGW refuses the purge, for example for retained objects, the project's own key empties the bucket step by step.
 func (b *cephBackend) ForceDeleteBucket(ctx context.Context, bucket string) error {
-	owner, err := b.bucketOwner(ctx, bucket)
-	if isAdminNotFound(err) {
-		return nil // already gone — nothing to delete, archive the stale row
+	for {
+		owner, err := b.bucketOwner(ctx, bucket)
+		if isAdminNotFound(err) {
+			return nil // already gone — nothing to delete, archive the stale row
+		}
+		if err != nil {
+			return err
+		}
+		if owner != b.uid {
+			return nil // recycled name now owned by another project — must not delete it
+		}
+		err = b.adminDeleteBucket(ctx, bucket, true)
+		if b.s3 == nil || !deleteRefused(err) {
+			return err
+		}
+		if gone, err := purgeStep(ctx, b.s3, bucket); gone || err != nil {
+			return err
+		}
 	}
-	if err != nil {
-		return err
-	}
-	if owner != b.uid {
-		return nil // recycled name now owned by another project — must not delete it
-	}
-	return b.adminDeleteBucket(ctx, bucket, true)
 }
 
 // bucketOwner returns a bucket's live owner uid (Admin Ops). isAdminNotFound(err) → the bucket is absent.

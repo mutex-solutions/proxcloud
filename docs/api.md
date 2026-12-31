@@ -566,7 +566,7 @@ What the object store itself refuses keeps its meaning from v0.20.0: `404` for a
 | Action | Data | `400` |
 |---|---|---|
 | `SET_QUOTA` | `{enabled, maxSizeBytes, maxObjects}` | With `enabled: true` neither limit is above 0, or one is below -1. `0` or `-1` next to a real limit means that this one has no limit. To remove the quota, send `enabled: false`. RustFS has no `maxObjects`. |
-| `SET_OBJECT_LOCK` | `{mode: "GOVERNANCE", days}` | `days` is below 1, or the mode is another one. `COMPLIANCE` is not offered: nobody could delete the objects, or the project, before the retention ends. |
+| `SET_OBJECT_LOCK` | `{mode: "GOVERNANCE", days}` | `days` is below 1, or the mode is another one. `COMPLIANCE` is not offered: nobody could delete the objects, or the project, before the retention ends. `GOVERNANCE` keeps an object from being deleted by mistake until its retention ends, but not beyond the end of the project: [deleting the project](managed-object-storage.md#locked-objects-at-the-end-of-a-project) deletes locked objects too. |
 | `SET_LIFECYCLE` | `{rules: [{id, prefix, enabled, expirationDays, noncurrentVersionExpirationDays, abortIncompleteMultipartUploadDays}]}` | A rule has no `id`, a number of days below 0, or none of the three above 0. An empty list removes the rules. |
 | `SET_CORS` | `{rules: [{allowedMethods, allowedOrigins, allowedHeaders, exposeHeaders, maxAgeSeconds}]}` | A rule has no method or no origin, a method other than `GET`, `HEAD`, `PUT`, `POST` and `DELETE` (in capitals), or a `maxAgeSeconds` below 0. An empty list removes the rules. |
 
@@ -843,6 +843,9 @@ a cancelled one keeps the data, but the logins from before it have to be issued 
 namespace once, after the final charge, and goes on when the last one is gone. A teardown that ends with resources it could not delete
 leaves the project `DELETED` and on record, logged by the job at each run (`alert`
 `project_deletion_incomplete`): `DELETE /admin-api/v1/projects/{id}` runs it again.
+While an object store refuses to delete the project's buckets, the project stays `DELETE_IN_PROGRESS` and the job tries again.
+The operator reads the reason per provider in `provisionFailures` (`GET /api/v1/admin/project/{id}`) and
+`provision_failures` (Admin API). It is gone once the buckets are.
 
 A customer's bills: `GET /api/v1/bill/{billingProfileId}` (list) and `GET /api/v1/bill/{billingProfileId}/{billId}`
 answer `sentAt`, the instant the bill was issued, and `dueAt`, the instant it is due (RFC 3339), on a `SENT` or `PAID`

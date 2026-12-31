@@ -1,0 +1,203 @@
+//go:build integration
+
+package integration
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	awsv2 "github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"golang.org/x/sync/errgroup"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/org"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
+	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
+)
+
+// lockedStore is the pinned RustFS with the buckets of one project that is being deleted, and the customer's own S3 key.
+type lockedStore struct {
+	h              *project.Handler
+	projects       *project.Service
+	store          *client.Client
+	customer, root *s3.Client
+}
+
+func newLockedStore(t *testing.T) (context.Context, *lockedStore) {
+	t.Helper()
+	ctx, cfg := startRustFS(t, nil)
+	cfg.RGWUID = "pc-p1"
+	cc, err := client.NewRustFS(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	access, secret, err := cc.EnsureProjectUser(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, enc := freshPG(t), textcrypt.New("test-key")
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "s3", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
+		"config": pgdoc.M{"provider": "rustfs", "region": cfg.Region, "s3Endpoint": cfg.S3Endpoint, "adminApiUrl": cfg.AdminURL, "uidPrefix": "pc-"},
+		"secret": pgdoc.M{"adminAccessKey": enc.Encrypt(cfg.AdminAccessKey), "adminSecretKey": enc.Encrypt(cfg.AdminSecretKey)}})
+	mustInsert(t, db, "project", pgdoc.M{"_id": "p1", "status": project.StatusDeleteInProgress, "services": []pgdoc.M{{"serviceId": "s3"}}})
+	bills, users := billing.NewRepo(db), user.NewRepo(db)
+	s := &lockedStore{store: cc, customer: s3Of(cfg, access, secret), root: s3Of(cfg, cfg.AdminAccessKey, cfg.AdminSecretKey),
+		projects: project.NewService(project.NewRepo(db), org.NewRepo(db), bills, users, nil)}
+	s.h = project.NewHandler(s.projects, nil, nil, users, nil, bills, cloud.NewRepo(db),
+		externalservice.NewService(externalservice.NewRepo(db), enc), nil, nil, "r1")
+	return ctx, s
+}
+
+func (s *lockedStore) bucket(t *testing.T, ctx context.Context, name string, lock bool) {
+	t.Helper()
+	if _, err := s.store.CreateBucket(ctx, client.CreateBucketOpts{Name: name, ObjectLockEnabled: lock}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (s *lockedStore) put(ctx context.Context, bucket, key string, mode s3types.ObjectLockMode, until time.Time) error {
+	in := &s3.PutObjectInput{Bucket: &bucket, Key: &key, Body: strings.NewReader("x")}
+	if mode != "" {
+		in.ObjectLockMode, in.ObjectLockRetainUntilDate = mode, &until
+	}
+	_, err := s.customer.PutObject(ctx, in)
+	return err
+}
+
+func (s *lockedStore) gone(ctx context.Context, bucket string) bool {
+	_, err := s.root.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: &bucket})
+	var absent *s3types.NotFound
+	return errors.As(err, &absent)
+}
+
+// A project ends with everything a customer can lock in it: retained versions of more than one batch, a delete marker,
+// an open multipart upload, a legal hold and a bucket policy that denies everybody. The bucket of another project stays.
+func TestRustFSProjectEndsWithLockedObjects(t *testing.T) {
+	ctx, s := newLockedStore(t)
+	year := time.Now().Add(365 * 24 * time.Hour)
+	for _, name := range []string{"locked", "empty", "held", "denied"} {
+		s.bucket(t, ctx, name, true)
+	}
+	s.bucket(t, ctx, "denied-open", false)
+	foreign, key := "foreign", "a b/ü+&.txt"
+	if _, err := s.root.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: &foreign}); err != nil {
+		t.Fatal(err)
+	}
+
+	var puts errgroup.Group
+	puts.SetLimit(16)
+	for i := range 520 {
+		puts.Go(func() error {
+			return s.put(ctx, "locked", fmt.Sprintf("many/%d", i), s3types.ObjectLockModeGovernance, year)
+		})
+	}
+	if err := puts.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	locked, held := "locked", "held"
+	for range 2 {
+		if err := s.put(ctx, locked, key, s3types.ObjectLockModeGovernance, year); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.customer.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &locked, Key: &key}); err != nil {
+		t.Fatal(err)
+	}
+	upload, err := s.customer.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{Bucket: &locked, Key: &key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := &s3.UploadPartInput{Bucket: &locked, Key: &key, UploadId: upload.UploadId, PartNumber: awsv2.Int32(1), Body: strings.NewReader("part")}
+	if _, err := s.customer.UploadPart(ctx, part); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.put(ctx, held, key, s3types.ObjectLockModeGovernance, year); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.customer.PutObjectLegalHold(ctx, &s3.PutObjectLegalHoldInput{Bucket: &held, Key: &key,
+		LegalHold: &s3types.ObjectLockLegalHold{Status: s3types.ObjectLockLegalHoldStatusOn}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"denied", "denied-open"} {
+		if err := s.put(ctx, name, key, "", year); err != nil {
+			t.Fatal(err)
+		}
+		policy := `{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":{"AWS":["*"]},"Action":["s3:*"],"Resource":["arn:aws:s3:::` + name + `","arn:aws:s3:::` + name + `/*"]}]}`
+		if _, err := s.customer.PutBucketPolicy(ctx, &s3.PutBucketPolicyInput{Bucket: &name, Policy: &policy}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The customer's own delete of the bucket is still refused, and a teardown never touches a bucket of somebody else.
+	if err := s.store.DeleteBucket(ctx, locked); !errors.Is(err, client.ErrBucketNotEmpty) {
+		t.Fatalf("a customer's delete of a bucket with objects: %v", err)
+	}
+	if err := s.store.ForceDeleteBucket(ctx, foreign); err != nil || s.gone(ctx, foreign) {
+		t.Fatalf("a bucket that is not the project's: %v, gone %t", err, s.gone(ctx, foreign))
+	}
+	if err := s.store.ForceDeleteBucket(ctx, held); err != nil || !s.gone(ctx, held) {
+		t.Fatalf("a bucket with a legal hold: %v, gone %t", err, s.gone(ctx, held))
+	}
+
+	if err := s.h.TeardownProject(ctx, "p1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"locked", "empty", "denied", "denied-open"} {
+		if !s.gone(ctx, name) {
+			t.Errorf("bucket %s outlived its project", name)
+		}
+	}
+	if s.gone(ctx, foreign) {
+		t.Error("the bucket of another project is gone")
+	}
+	// The name is free again, and nothing of the upload comes back with it.
+	if _, err := s.root.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: &locked}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.root.ListParts(ctx, &s3.ListPartsInput{Bucket: &locked, Key: &key, UploadId: upload.UploadId}); err == nil {
+		t.Error("the open upload outlived its project")
+	}
+	if p, err := s.projects.GetProjectByID(ctx, "p1"); err != nil || p.Status != project.StatusDeleted || len(p.ProvisionFailures) != 0 {
+		t.Errorf("project after its end: %+v %v", p, err)
+	}
+}
+
+// A customer can set COMPLIANCE retention with an S3 client, and then nobody can delete the object before it ends. The
+// project says so to the operator, and its end goes on by itself afterwards.
+func TestRustFSProjectEndWaitsForCompliance(t *testing.T) {
+	ctx, s := newLockedStore(t)
+	s.bucket(t, ctx, "worm", true)
+	until := time.Now().Add(12 * time.Second).UTC()
+	if err := s.put(ctx, "worm", "record", s3types.ObjectLockModeCompliance, until); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.h.TeardownProject(ctx, "p1"); err == nil {
+		t.Fatal("the project ended with an object that cannot be deleted")
+	}
+	p, err := s.projects.GetProjectByID(ctx, "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	why := p.ProvisionFailures["s3"].Message
+	if p.Status != project.StatusDeleteInProgress || !strings.Contains(why, "worm") || !strings.Contains(why, "COMPLIANCE") || !strings.Contains(why, until.Format("2006-01-02T15:04")) {
+		t.Fatalf("status %s, reason %q", p.Status, why)
+	}
+	time.Sleep(time.Until(until.Add(2 * time.Second)))
+	if err := s.h.TeardownProject(ctx, "p1"); err != nil {
+		t.Fatal(err)
+	}
+	if p, err = s.projects.GetProjectByID(ctx, "p1"); err != nil || p.Status != project.StatusDeleted || len(p.ProvisionFailures) != 0 || !s.gone(ctx, "worm") {
+		t.Fatalf("after the retention: %+v %v", p, err)
+	}
+}
