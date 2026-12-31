@@ -124,7 +124,7 @@ const hasLogicalDatabases = (engine: string) => engine !== "opensearch" && engin
 // Engines that do not do what the general texts of this page say (docs/managed-dbaas.md, "What was tried of the other
 // engines").
 const ENGINE_WARNING: Record<string, string> = {
-  mysql: "Do not use MySQL for now: a new database says READY and refuses every connection, its backups fail, and a restored database can say READY and be empty.",
+  mysql: "Do not use MySQL for now: its backups fail, and a restored database can say READY and be empty.",
   valkey: "Use Valkey as a cache only: a crash can lose its last writes.",
 }
 // What one instance does not do, where that is more than being away for a while.
@@ -615,20 +615,23 @@ export function DatabaseClusterDetailPage() {
   const resource = (clusters.data ?? []).find((r) => r.id === resourceId)
   const selection = useContext(LocationContext)
   const listPath = `/p/${pid}/databases${selection?.search ?? ""}`
-  const rowLocation = resource && rowScope(resource)
   // A legacy row with no service ID must not become unambiguous just because the switch hid another provider.
   const all = useLocations(pid, { all: true, retryOnMount: false })
   const offer = resource && backupLocation(resource, all.data ?? [])
   // A stamped row still owns its history after the provider stops selling databases.
-  const location = resource?.serviceId && resource.region ? rowLocation : offer
+  const location = resource?.serviceId && resource.region ? rowScope(resource) : offer
+  const rowLocation = location ?? (resource && rowScope(resource))
   const backupService = resource && serviceFor(location?.serviceId ?? rowServiceId(resource))
   const backupScope = !clusters.isError && !services.isError && !locations.isError && (!resource?.projectId || resource.projectId === pid) &&
     location?.serviceId === backupService?.id && services.data?.filter((s) => s.id === location?.serviceId).length === 1 ? location : undefined
+  // Without a service that is surely the row's own, only the addresses the row itself reports are true.
+  const ownService = resource && serviceFor(resource.serviceId || offer?.serviceId)
+  const platformAccess = ownService ? ownService.platform_access : resource && database(resource).platform_access
   const [deleteOpen, setDeleteOpen] = useState(false)
 
   const del = useMutation({
     mutationFn: () =>
-      apiFetch(`/project/${pid}/cloud/${resourceId}`, { method: "DELETE", cloud: resource ? rowScope(resource) : undefined }),
+      apiFetch(`/project/${pid}/cloud/${resourceId}`, { method: "DELETE", cloud: rowLocation }),
     onSuccess: () => {
       toast.success("Database deletion requested")
       setTimeout(invalidate, 1500)
@@ -690,6 +693,8 @@ export function DatabaseClusterDetailPage() {
           placementNote={serviceFor(rowServiceId(resource))?.databasePlacementNote}
           autoscaleRefusal={serviceFor(rowServiceId(resource))?.databaseAutoscaleRefusal}
           platformVersion={platformVersionFor(rowServiceId(resource))}
+          platformAccess={platformAccess}
+          locationUnknown={!resource.serviceId && !offer}
           backupService={backupService}
           backupScope={backupScope}
           backupOffered={!!offer}
@@ -1316,7 +1321,7 @@ type ConnectionInfo = {
 }
 
 function DatabaseDetail({
-  pid, scope, locationLabel, resource, engines, limits, maxNewReplicas, placementNote, autoscaleRefusal, platformVersion, backupService, backupScope, backupOffered, paramCatalog, onDeleted, onPatch,
+  pid, scope, locationLabel, resource, engines, limits, maxNewReplicas, placementNote, autoscaleRefusal, platformVersion, platformAccess, locationUnknown, backupService, backupScope, backupOffered, paramCatalog, onDeleted, onPatch,
 }: {
   pid: string
   locationLabel?: string
@@ -1328,6 +1333,11 @@ function DatabaseDetail({
   placementNote?: string
   autoscaleRefusal?: string
   platformVersion: string
+  // The maintenance addresses that a save would add. The row's own platform_access is what applies today: empty while
+  // the database is open to all.
+  platformAccess?: ProjectService["platform_access"]
+  // An old row that no single location fits. A save would add the maintenance addresses of a guessed one.
+  locationUnknown: boolean
   backupService?: ProjectService
   backupScope?: CloudScope
   backupOffered: boolean
@@ -2043,7 +2053,8 @@ function DatabaseDetail({
       {cidrsOpen && (
         <CidrsDialog
           initial={((d.allowed_cidrs as string[]) ?? []).join(", ")}
-          platformAccess={d.platform_access}
+          platformAccess={platformAccess}
+          locationUnknown={locationUnknown}
           onClose={() => setCidrsOpen(false)}
           onSubmit={async (allowedCidrs) => {
             await act("SET_ALLOWED_CIDRS", { allowedCidrs })
@@ -2533,10 +2544,11 @@ function ScaleReplicasDialog({
 }
 
 function CidrsDialog({
-  initial, platformAccess, onClose, onSubmit,
+  initial, platformAccess, locationUnknown, onClose, onSubmit,
 }: {
   initial: string
   platformAccess?: ProjectService["platform_access"]
+  locationUnknown: boolean
   onClose: () => void
   onSubmit: (allowedCidrs: string[]) => Promise<void>
 }) {
@@ -2560,6 +2572,7 @@ function CidrsDialog({
             aria-label="Allowed CIDRs"
           />
           <MaintenanceAccess access={platformAccess} />
+          {locationUnknown && <p role="alert" className="text-xs text-destructive">The location of this database could not be determined, so its allowed CIDRs cannot be changed here. Ask your operator.</p>}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
@@ -2570,7 +2583,7 @@ function CidrsDialog({
                 .catch((e: Error) => toast.error(e.message))
                 .finally(() => setPending(false))
             }}
-            disabled={pending}
+            disabled={pending || locationUnknown}
           >
             {pending ? "Applying…" : "Apply"}
           </Button>

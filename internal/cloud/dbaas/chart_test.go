@@ -727,3 +727,82 @@ func TestChartLetsMySQLVolumesGrow(t *testing.T) {
 	}
 	t.Fatal("no PerconaServerMySQL rendered")
 }
+
+// The load balancer of a MySQL database must select the proxy pods of its own operator object: not its database pods, and not
+// the proxies of another database. The labels are those the Percona operator puts on its pods.
+func TestChartMySQLServiceSelectsTheProxies(t *testing.T) {
+	for _, instances := range []int{1, 3} {
+		spec := chartSpec(EngineMySQL, instances)
+		var selector map[string]any
+		for _, d := range renderChart(t, BuildValues(testConfig(), spec)) {
+			if d["kind"] == "Service" && digStr(d, "metadata", "name") == spec.ID+"-lb" {
+				selector, _ = dig(d, "spec", "selector").(map[string]any)
+			}
+		}
+		for _, pod := range []struct {
+			instance, component string
+			want                bool
+		}{{spec.ID, "proxy", true}, {spec.ID, "database", false}, {"pc-d-other", "proxy", false}} {
+			labels := map[string]any{"app.kubernetes.io/instance": pod.instance, "app.kubernetes.io/component": pod.component}
+			got := len(selector) > 0
+			for k, v := range selector {
+				got = got && labels[k] == v
+			}
+			if got != pod.want {
+				t.Errorf("%d instances: selector %v takes pod %v: %t, want %t", instances, selector, labels, got, pod.want)
+			}
+		}
+	}
+}
+
+// Every port of the load balancer must be open to clients in the network policy, and no other. The client ranges stay on the
+// load balancer. One instance with a read endpoint cannot be asked for any more, but older databases can have it.
+func TestChartSharedProxyReadPortIsReachable(t *testing.T) {
+	for _, tc := range []struct {
+		engine    string
+		instances int
+		reader    bool
+		want      []any
+	}{
+		{EngineMariaDB, 3, true, []any{3306, 3307}},
+		{EngineMariaDB, 1, true, []any{3306}},
+		{EngineMariaDB, 3, false, []any{3306}},
+		{EngineMySQL, 3, true, []any{3306, 3307}},
+		{EngineMySQL, 1, true, []any{3306}},
+		{EngineMySQL, 3, false, []any{3306}},
+		{EnginePostgreSQL, 3, true, []any{5432}},
+		{EngineValkey, 3, false, []any{6379}},
+	} {
+		spec := chartSpec(tc.engine, tc.instances)
+		spec.ReadEndpoint = tc.reader
+		spec.AllowedCIDRs = []string{"192.0.2.0/24", "198.51.100.7/32"}
+		ports := func(rule any) (out []any) {
+			list, _ := rule.(map[string]any)["ports"].([]any)
+			for _, p := range list {
+				out = append(out, p.(map[string]any)["port"])
+			}
+			return out
+		}
+		var service, policy, ranges []any
+		for _, d := range renderChart(t, BuildValues(testConfig(), spec)) {
+			switch {
+			case d["kind"] == "Service" && digStr(d, "metadata", "name") == spec.ID+"-lb":
+				service = ports(d["spec"])
+				ranges, _ = dig(d, "spec", "loadBalancerSourceRanges").([]any)
+			case d["kind"] == "NetworkPolicy":
+				rules, _ := dig(d, "spec", "ingress").([]any)
+				for _, r := range rules {
+					if r.(map[string]any)["from"] == nil { // the rule for clients: any source
+						policy = append(policy, ports(r)...)
+					}
+				}
+			}
+		}
+		if !slices.Equal(service, tc.want) || !slices.Equal(policy, tc.want) {
+			t.Errorf("%s, %d instances, reader %t: the load balancer offers %v and the policy admits %v, want %v", tc.engine, tc.instances, tc.reader, service, policy, tc.want)
+		}
+		if !slices.Equal(ranges, []any{"192.0.2.0/24", "198.51.100.7/32"}) {
+			t.Errorf("%s: source ranges %v", tc.engine, ranges)
+		}
+	}
+}

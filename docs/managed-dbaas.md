@@ -322,14 +322,23 @@ The operator versions are those that a new cluster was tried with. Nobody tried 
 
 **mysql**
 
-- **Nobody can log in.** The load balancer's Service selects pods that the operator does not make. The database reads `READY`
-  and refuses every connection. What lies behind the login was tried on a copy of the chart with repairs, which this release
-  does not have.
+- **Nobody can log in to a database on a chart before 0.8.0.** The chart asked for `component=haproxy`; the operator's
+  proxies carry `component=proxy`, so the Service had no endpoints and the database read `READY` while it refused every
+  connection. Pin 0.8.0 on the provider for new databases, then move an older one with
+  [`bump-chart`](#chart-pin--platform-update). What lies behind the login was tried on a copy of the chart with this and
+  other repairs; the others are not in this release.
 - **Every backup fails**, and with repaired backups a restore ends with a new database that is `READY` and empty, or never ready
   ([why](#what-mysql-and-mariadb-still-lack)).
 - One instance does not come back after a crash or a new size, until somebody repairs it by hand.
 - A delete takes ten minutes and leaves the volume and the operator's Secrets, one with the root password. They go with the
   namespace, when the project's last database is deleted.
+
+**A reader needs the same admission as its writer.** The per-database NetworkPolicy
+(`templates/networkpolicy.yaml` rule 1) admits clients on the engine port, and on the proxy's read port 3307 as soon as the
+database has a read endpoint and more than one instance — the port the `<id>-lb` Service advertises. Without that second
+port every client read was dropped by the namespace's default deny while the address said the reader worked. The client
+source filter stays where it is, on the Service (`spec.loadBalancerSourceRanges`), for both ports. With one instance neither
+offers 3307. A database made before chart 0.8.0 needs [`bump-chart`](#chart-pin--platform-update) before its reader takes traffic.
 
 **READY says less for opensearch and valkey.** The health check for ArgoCD names the old API group of the OpenSearch operator,
 and there is none for `ValkeyCluster`. So `READY` means that the address is there, not that the database is well. Read in the
@@ -1110,7 +1119,7 @@ the new write node" happens INSIDE the cluster, behind the LB:
 | Engine | Write-path routing behind the LB |
 |---|---|
 | postgresql | LB Service selects `cnpg.io/instanceRole: primary`; CNPG re-labels pods on failover/switchover, so the Service endpoints flip to the new primary |
-| mysql | none today: the LB Service selects `component=haproxy`, the Percona operator's proxies carry `component=proxy`, and every connection is refused |
+| mysql | the LB Service selects the operator's HAProxy pods (`component=proxy` + this database's `app.kubernetes.io/instance`); the proxies route writes to the GR primary, so the address holds across a failover. A database made before chart 0.8.0 still selects the old `component=haproxy` and refuses every connection until `bump-chart` |
 | mariadb | LB targets the chart-owned HAProxy, whose backend is the operator's `<id>-primary` Service — the operator re-points its endpoints on switchover/failover |
 | ferretdb | LB targets the stateless frontends, which talk to the CNPG `-pg-rw` Service (operator-managed) |
 | valkey | beta: the LB targets every instance, and a replica refuses writes with an address inside the cluster. One instance only |

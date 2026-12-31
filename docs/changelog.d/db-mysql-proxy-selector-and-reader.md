@@ -1,0 +1,5 @@
+### Fixed
+
+- A MySQL database's load balancer now selects the proxies its operator makes. It asked for pods labelled `component=haproxy`, which no operator makes, so the address had no endpoint and a database read `READY` while it refused every connection. This is in database chart `0.8.0`: existing databases take it with `bump-chart` once the provider pins that version. MySQL stays marked as not recommended, because of its backups.
+- Clients can reach the read endpoint of a MySQL or MariaDB database (port 3307). The load balancer offered the port while the database's network policy dropped every connection to it. The client source filter stays on the load balancer for both ports, and a database with one instance no longer offers the port. This is in database chart `0.8.0` too.
+- The Allowed CIDRs dialog of a database shows the location's maintenance addresses before you enter the first range, not only after you saved it. For an old database that does not record its location, the actions on its page now go to the one location that fits. When more than one fits, the dialog refuses the change.

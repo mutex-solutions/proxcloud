@@ -725,7 +725,7 @@ for (const engine of ["opensearch", "mysql"]) {
 }
 
 test("mysql: not to be used, said on its page and where a completed backup is restored, and nothing is switched off", async ({ page }) => {
-  const WARNING = "Do not use MySQL for now: a new database says READY and refuses every connection, its backups fail, and a restored database can say READY and be empty."
+  const WARNING = "Do not use MySQL for now: its backups fail, and a restored database can say READY and be empty."
   const [service, row] = grown({ engine: "mysql", version: "8.4", replicas: 3, backup: { enabled: true, schedule: "0 2 * * *", retention_days: 7 } })
   await serve(page, { ...service, databaseBackupConfigured: true, databaseEngines: { mysql: { versions: ["8.4"], replicas: [1, 3] } } }, row)
   await page.route(`${API}/project/p1/cloud/x1/action`, async (route) => {

@@ -406,10 +406,12 @@ chart-owned haproxy) both route reads on 3307, so their read endpoint is a
 second PORT on the existing load balancer rather than a second load balancer —
 no extra load balancer, no extra cost. postgresql cannot do this: its
 readers are different pods, so it gets its own LB (postgresql/service-ro-lb.yaml).
-Empty = this engine has no shared-proxy read port.
+Empty = no shared-proxy read port: another engine, no read endpoint asked for, or
+one instance, which has no replica to read from. The Service and the
+NetworkPolicy both ask here, so that no port is advertised and then dropped.
 */}}
 {{- define "database-cluster.readPort" -}}
-{{- if has .Values.engine (list "mysql" "mariadb") -}}3307{{- end -}}
+{{- if and .Values.network.readEndpoint (gt (int .Values.instances) 1) (has .Values.engine (list "mysql" "mariadb")) -}}3307{{- end -}}
 {{- end }}
 
 {{- define "database-cluster.serviceSelector" -}}
@@ -418,8 +420,11 @@ Empty = this engine has no shared-proxy read port.
 cnpg.io/cluster: {{ $name }}
 cnpg.io/instanceRole: primary
 {{- else if eq .Values.engine "mysql" -}}
+{{- /* The Percona operator labels its proxy pods component=proxy, whichever proxy
+     it runs. There is no component=haproxy: a Service that asked for it had no
+     endpoints, while the database read READY. */ -}}
 app.kubernetes.io/instance: {{ $name }}
-app.kubernetes.io/component: haproxy
+app.kubernetes.io/component: proxy
 {{- else if eq .Values.engine "mariadb" -}}
 app.kubernetes.io/name: mariadb-haproxy
 app.kubernetes.io/instance: {{ $name }}

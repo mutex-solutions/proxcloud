@@ -98,7 +98,7 @@ func TestExtensionChangeOrderRetainsNativeSQLState(t *testing.T) {
 
 func TestExtensionPrewarmQualificationAndStockPin(t *testing.T) {
 	spec := testSpec(EnginePostgreSQL, "18")
-	cfg := postgresTestConfig("0.7.6")
+	cfg := postgresTestConfig("0.8.0")
 	values := BuildValues(cfg, spec)
 	app := BuildApplication(cfg, spec, "svc", "", values)
 	if !prewarmProfile(app) {

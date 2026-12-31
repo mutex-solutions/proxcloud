@@ -498,6 +498,8 @@ needs; `0.1.6` lets the Database provider delete a pod and a volume claim, which
 instance needs; `0.1.5` names the machines that answer for the load balancer addresses
 (`platform.metallb.nodeSelectors`; empty renders what `0.1.4` rendered).
 Database `0.8.0` adds opt-in [`postgresql.pgaudit`](../../docs/managed-dbaas.md#postgresql-runtime-offers) alongside query statistics on PostgreSQL 18 standard-trixie.
+It also has the load balancer of a MySQL database select the proxies of its operator, and lets clients reach the read port 3307
+of MySQL and MariaDB. Existing databases take it with `bump-chart` once the provider pins it.
 Database `0.7.6` adds the default-off [`mariadb.localesPlugin` operator pilot](../../docs/managed-dbaas.md#mariadb-locales-operator-pilot)
 for the stock MariaDB 11.8.10 image on amd64. It does not enable the plugin on existing databases or move any published pins.
 If you later re-pin an existing MariaDB cluster, the chart version change replaces its HAProxy pods as usual, even with the pilot off.

@@ -99,6 +99,11 @@ spec:
         {{- else }}
         - port: {{ $port }}
           protocol: TCP
+        {{- with include "database-cluster.readPort" . }}
+        {{/* The read port of the shared proxy, which the <id>-lb Service offers. */}}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
         {{- end }}
     # 2. Intra-instance traffic on ALL ports: replication (PG streaming,
     #    MySQL GR 33061/33060, MariaDB replication, valkey gossip, opensearch
