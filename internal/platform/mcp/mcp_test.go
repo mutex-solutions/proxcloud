@@ -239,3 +239,37 @@ func (l *lockedLog) String() string {
 	defer l.mu.Unlock()
 	return l.b.String()
 }
+
+// The route behind a tool sees the address of the caller, and what the proxy said of it, for its audit event.
+func TestToolCallKeepsTheCallersAddress(t *testing.T) {
+	h := testHandler()
+	var peer string
+	var forwarded []string
+	root := chi.NewRouter()
+	root.HandleFunc("/*", func(w http.ResponseWriter, r *http.Request) {
+		peer, forwarded = r.RemoteAddr, r.Header.Values("X-Forwarded-For")
+		httpx.OK(w, "ok")
+	})
+	h.SetRoot(root)
+	for name, c := range map[string]struct {
+		bearer string
+		rc     httpx.RequestContext
+	}{
+		"key":     {"pk" + strings.Repeat("a", 32) + ".sk" + strings.Repeat("b", 40), httpx.RequestContext{}},
+		"session": {"fake.jwt.token", httpx.RequestContext{Sub: "op", Issuer: "https://auth.example.com/realms/master"}},
+	} {
+		peer, forwarded = "", nil
+		req := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_account_credits","arguments":{"billing_profile_id":"bp-1"}}}`))
+		req.RemoteAddr = "203.0.113.9:4711"
+		req.Header.Set("X-Forwarded-For", "198.51.100.4")
+		req.Header.Set("Authorization", "Bearer "+c.bearer)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req = req.WithContext(httpx.WithRC(req.Context(), &c.rc))
+		rec := httptest.NewRecorder()
+		h.gate().ServeHTTP(rec, req)
+		if peer != "203.0.113.9:4711" || !slices.Equal(forwarded, []string{"198.51.100.4"}) {
+			t.Errorf("%s: the route saw %q, forwarded %q (%d %s)", name, peer, forwarded, rec.Code, rec.Body)
+		}
+	}
+}

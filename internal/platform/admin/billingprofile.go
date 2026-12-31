@@ -39,6 +39,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -48,7 +49,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/shopspring/decimal"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
@@ -131,25 +131,26 @@ func (h *Handler) billingProfileFinancialSummary(w http.ResponseWriter, r *http.
 	}
 	now := time.Now().UTC()
 	cutoff := now.AddDate(0, 0, -30)
-	credit, _ := h.billing.AccountCreditTotal(r.Context(), id)
-	promo, _ := h.billing.AvailablePromotionalTotal(r.Context(), id, now)
+	credit, creditErr := h.billing.AccountCreditTotal(r.Context(), id)
+	promo, promoErr := h.billing.AvailablePromotionalTotal(r.Context(), id, now)
 	// currentMonthUsage = the current-month bill's net
 	// (the bill net, NOT live metering).
-	usage := json.Number("0")
-	if bills, err := h.billing.BillsByBillingProfile(r.Context(), id); err == nil {
-		c, _ := billing.MonthlyBillCosts(bills, now)
-		usage = json.Number(c.String())
+	bills, billsErr := h.billing.BillsByBillingProfile(r.Context(), id)
+	usage, _ := billing.MonthlyBillCosts(bills, now)
+	succBill, succBillErr := h.repo.CountBy(r.Context(), "collectTransaction", pgdoc.M{"billingProfileId": id, "status": "SUCCESS"})
+	succAdd, succAddErr := h.repo.CountBy(r.Context(), "accountCreditTransaction", pgdoc.M{"billingProfileId": id, "status": "SUCCESS"})
+	c1, c1Err := h.repo.CountBy(r.Context(), "collectTransaction", pgdoc.M{"billingProfileId": id, "createdAt": pgdoc.M{"$gt": cutoff}})
+	c2, c2Err := h.repo.CountBy(r.Context(), "accountCreditTransaction", pgdoc.M{"billingProfileId": id, "createdAt": pgdoc.M{"$gt": cutoff}})
+	baseCcy, ccyErr := h.billing.BaseCurrency(r.Context())
+	// A figure that could not be read is an error, never a 0.
+	if httpx.WriteError(w, errors.Join(creditErr, promoErr, billsErr, succBillErr, succAddErr, c1Err, c2Err, ccyErr)) {
+		return
 	}
-	succBill, _ := h.repo.CountBy(r.Context(), "collectTransaction", pgdoc.M{"billingProfileId": id, "status": "SUCCESS"})
-	succAdd, _ := h.repo.CountBy(r.Context(), "accountCreditTransaction", pgdoc.M{"billingProfileId": id, "status": "SUCCESS"})
-	c1, _ := h.repo.CountBy(r.Context(), "collectTransaction", pgdoc.M{"billingProfileId": id, "createdAt": pgdoc.M{"$gt": cutoff}})
-	c2, _ := h.repo.CountBy(r.Context(), "accountCreditTransaction", pgdoc.M{"billingProfileId": id, "createdAt": pgdoc.M{"$gt": cutoff}})
-	baseCcy, _ := h.billing.BaseCurrency(r.Context())
 	httpx.OK(w, pgdoc.M{
 		"currency":                            baseCcy,
 		"totalCredit":                         json.Number(credit.String()),
 		"totalPromotionalCredit":              json.Number(promo.String()),
-		"currentMonthUsage":                   usage,
+		"currentMonthUsage":                   json.Number(usage.String()),
 		"totalSuccessfulBillTransactions":     succBill,
 		"totalSuccessfulAddFundsTransactions": succAdd,
 		"numberOfTransactionsLastMonth":       c1 + c2,
@@ -176,37 +177,34 @@ func (h *Handler) billingProfileCostInfo(w http.ResponseWriter, r *http.Request)
 	}
 	now := time.Now().UTC()
 	bal := billing.NewBalanceService(h.billing)
-	credit, _ := h.billing.AccountCreditTotal(r.Context(), id)
-	promo, _ := h.billing.AvailablePromotionalTotal(r.Context(), id, now)
-	balance, _ := bal.CurrentBalance(r.Context(), id, now)
-	dueAmt, _ := bal.CurrentDue(r.Context(), id)
-	zero := json.Number("0")
+	credit, creditErr := h.billing.AccountCreditTotal(r.Context(), id)
+	promo, promoErr := h.billing.AvailablePromotionalTotal(r.Context(), id, now)
+	balance, balanceErr := bal.CurrentBalance(r.Context(), id, now)
+	dueAmt, dueErr := bal.CurrentDue(r.Context(), id)
+	bills, billsErr := h.billing.BillsByBillingProfile(r.Context(), id)
+	// A figure that could not be read is an error, never a 0.
+	if httpx.WriteError(w, errors.Join(creditErr, promoErr, balanceErr, dueErr, billsErr)) {
+		return
+	}
 	// Per-month bill-net costs + by-category + topResourcePrices — the SAME rollup the client
 	// cost-info dashboard uses (the admin overview reuses it). The
 	// CREATED column reads resource.createdAt → look it up from the cloud cache. The month-end
 	// forecast is the client's too (billing/forecast.go).
-	cur, last := zero, zero
-	costInfo := billing.CostInfoMap(decimal.Zero, decimal.Zero, map[string]any{}, map[string]any{}, []any{})
-	projects := map[string]any{}
-	var fc *billing.Forecast
-	if bills, err := h.billing.BillsByBillingProfile(r.Context(), id); err == nil {
-		fc = billing.MonthEndForecast(r.Context(), h.forecaster, id, bills, now)
-		createdAtLookup := func(rid string) *time.Time {
-			if cr, _ := h.cloud.FindByID(r.Context(), rid); cr != nil {
-				return cr.CreatedAt
-			}
-			return nil
+	fc := billing.MonthEndForecast(r.Context(), h.forecaster, id, bills, now)
+	createdAtLookup := func(rid string) *time.Time {
+		if cr, _ := h.cloud.FindByID(r.Context(), rid); cr != nil {
+			return cr.CreatedAt
 		}
-		c, l, bt, lbt, tp := billing.BillCostBreakdown(bills, now, createdAtLookup)
-		cur, last = json.Number(c.String()), json.Number(l.String())
-		// CostInfo with every field present (each field defaulted) — the dashboard charts
-		// read billingProfileCostInfo.topResourcePrices / .currentMonthCostsByType, so an omitted/null
-		// billingProfileCostInfo crashes the FE.
-		costInfo = billing.CostInfoMap(c, l, bt, lbt, tp)
-		// projects: per-project CostInfo for the admin profile-detail per-project drill-down
-		// (a CostInfo per project of the profile) — grouped by bill-item projectId.
-		projects = billing.ProjectCostInfoMap(bills, now, createdAtLookup)
+		return nil
 	}
+	cur, last, bt, lbt, tp := billing.BillCostBreakdown(bills, now, createdAtLookup)
+	// CostInfo with every field present (each field defaulted) — the dashboard charts
+	// read billingProfileCostInfo.topResourcePrices / .currentMonthCostsByType, so an omitted/null
+	// billingProfileCostInfo crashes the FE.
+	costInfo := billing.CostInfoMap(cur, last, bt, lbt, tp)
+	// projects: per-project CostInfo for the admin profile-detail per-project drill-down
+	// (a CostInfo per project of the profile) — grouped by bill-item projectId.
+	projects := billing.ProjectCostInfoMap(bills, now, createdAtLookup)
 	billing.ApplyForecast(costInfo, fc, "")
 	billing.ApplyForecastToProjects(projects, fc)
 	httpx.OK(w, pgdoc.M{
@@ -216,8 +214,8 @@ func (h *Handler) billingProfileCostInfo(w http.ResponseWriter, r *http.Request)
 		"dueAmount":                  json.Number(dueAmt.String()),
 		"accountCredit":              json.Number(credit.String()),
 		"promotionalCredits":         json.Number(promo.String()),
-		"currentMonthCosts":          cur,
-		"lastMonthCosts":             last,
+		"currentMonthCosts":          json.Number(cur.String()),
+		"lastMonthCosts":             json.Number(last.String()),
 		"proratedMonthEndCosts":      costInfo["forecastedMonthEndCosts"],
 		"forecastedMonthEndCosts":    costInfo["forecastedMonthEndCosts"],
 		"forecastApproximate":        costInfo["forecastApproximate"],

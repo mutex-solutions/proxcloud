@@ -1327,3 +1327,82 @@ func TestSSOChangesOfAProviderAreSerialized(t *testing.T) {
 		t.Fatalf("the operator's stop is lost: %+v, instance %v, %v", stored, e.kc.instances[p.Alias], err)
 	}
 }
+
+// atTheSameTime starts both changes while the organization's lock is held, so that neither ends before the other began.
+func (e *ssoEnv) atTheSameTime(t *testing.T, orgID string, changes ...func() error) (failed []error) {
+	t.Helper()
+	results := make(chan error, len(changes))
+	if err := e.orgs.InOrganization(t.Context(), orgID, func(context.Context) error {
+		for _, change := range changes {
+			go func() { results <- change() }()
+		}
+		time.Sleep(500 * time.Millisecond) // long enough for a check that does not wait for the lock
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for range changes {
+		if err := <-results; err != nil {
+			failed = append(failed, err)
+		}
+	}
+	return failed
+}
+
+func TestSSODomainRulesHoldForRequestsAtTheSameTime(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx := t.Context()
+	actor := &user.User{Sub: "actor"}
+	id := e.org(t, "Acme", "owner")
+	domains := func(orgID string) int {
+		t.Helper()
+		ds, err := e.repo.DomainsForOrg(ctx, orgID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(ds)
+	}
+
+	many := e.org(t, "Many", "owner")
+	for i := range 19 {
+		if _, err := e.svc.ClaimDomain(ctx, actor, many, "d"+strconv.Itoa(i)+".test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim := func(domain string) func() error {
+		return func() error { _, err := e.svc.ClaimDomain(ctx, actor, many, domain); return err }
+	}
+	if failed := e.atTheSameTime(t, many, claim("x.test"), claim("y.test")); len(failed) != 1 || domains(many) != 20 {
+		t.Errorf("two claims with room for one: %d domains, refused %v", domains(many), failed)
+	}
+
+	e.verified(t, id, "one.test")
+	e.verified(t, id, "two.test")
+	enforce := func(r *sso.PutRequest) { r.EnforceSSO, r.BreakGlassSubs = true, []string{"owner"} }
+	e.configure(t, id, enforce)
+	remove := func(domain string) func() error {
+		return func() error { return e.svc.RemoveDomain(ctx, actor, id, domain) }
+	}
+	failed := e.atTheSameTime(t, id, remove("one.test"), remove("two.test"))
+	if len(failed) != 1 || domains(id) != 1 {
+		t.Fatalf("both last domains removed at once: %d left, refused %v", domains(id), failed)
+	}
+	wantStatus(t, failed[0], http.StatusBadRequest)
+
+	// The last domain goes while a save that turns the enforcement on is between its check and the database.
+	other := e.org(t, "Other", "owner")
+	e.verified(t, other, "other.test")
+	e.kc.onMapper = func() bool {
+		if err := e.svc.RemoveDomain(ctx, actor, other, "other.test"); err != nil {
+			t.Error(err)
+		}
+		return true
+	}
+	req := sso.PutRequest{Protocol: "oidc", DiscoveryURL: e.kc.URL + "/realms/x/.well-known/openid-configuration", ClientID: "c", ClientSecret: "s", Enabled: true}
+	enforce(&req)
+	_, err := e.svc.Put(ctx, actor, other, req)
+	wantStatus(t, err, http.StatusBadRequest)
+	if p, err := e.repo.ProviderForOrg(ctx, other); err != nil || p != nil && p.EnforceSSO {
+		t.Errorf("enforcing without a verified domain: %+v, %v", p, err)
+	}
+}

@@ -5,6 +5,7 @@ package admin
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -100,4 +101,23 @@ func TestVaultRoutesBeforeCustody(t *testing.T) {
 	if w := tuDo(r, "GET", "/platform/installations/pi-99999999/vault", "", &httpx.RequestContext{Sub: "op", Issuer: "operator", Azp: "console"}); w.Code != http.StatusNotFound {
 		t.Error("unknown installation", w.Code)
 	}
+
+	// The caller goes away while the registration is checked: the failure row is written all the same.
+	gone, leave := context.WithCancel(ctx)
+	h.vaultRegistration = goneCaller{leave}
+	req := httptest.NewRequestWithContext(httpx.WithRC(gone, &httpx.RequestContext{Sub: "gone", Issuer: "operator", Azp: "console"}),
+		"POST", base+"/publish", strings.NewReader(`{"rev":4,"confirm":"PUBLISH `+id+`"}`))
+	r.ServeHTTP(httptest.NewRecorder(), req)
+	left, err := rows.QueryAll(ctx, audit.Filter{ActorID: "gone"}, 10)
+	if err != nil || len(left) != 2 || left[0].Outcome != audit.OutcomeFailure || left[0].ResourceMetadata["attemptId"] != left[1].ResourceMetadata["attemptId"] {
+		t.Errorf("rows of a caller that went away: %+v, %v", left, err)
+	}
+}
+
+// goneCaller is a check of the registration during which the caller goes away.
+type goneCaller struct{ leave context.CancelFunc }
+
+func (g goneCaller) WithVaultRegistrationEvidence(ctx context.Context, _, _, _ string, _ func(context.Context, *platformlife.Installation) error) error {
+	g.leave()
+	return ctx.Err()
 }

@@ -145,23 +145,14 @@ func (h *Handler) creditCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	// Audit with EventContext ORGANIZATION for account credits.
-	ev := h.actorEvent(r)
-	ev.EventContext = audit.ContextOrganization
-	ev.Action = audit.ActionCreate
-	ev.ResourceType = "ACCOUNT_CREDIT"
-	ev.ResourceID = c.ID
-	ev.Outcome = audit.OutcomeSuccess
-	if h.audit != nil {
-		h.audit.LogAsync(ev)
-	}
+	h.logAdmin(r, audit.ActionCreate, "ACCOUNT_CREDIT", c.ID, "", audit.DiffSnapshots(nil, creditSnapshot(&c))...)
 	writeEntity(w, mapCredit(&c))
 }
 
 func (h *Handler) creditDelete(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	ok, err := h.db.C("accountCredit").Exists(r.Context(), pgdoc.M{"_id": id})
-	if err != nil || !ok {
+	var c creditDoc
+	if found, err := h.db.C("accountCredit").Get(r.Context(), id, &c); err != nil || !found {
 		apiNotFound(w)
 		return
 	}
@@ -169,14 +160,11 @@ func (h *Handler) creditDelete(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err.Error())
 		return
 	}
-	ev := h.actorEvent(r)
-	ev.EventContext = audit.ContextOrganization
-	ev.Action = audit.ActionDelete
-	ev.ResourceType = "ACCOUNT_CREDIT"
-	ev.ResourceID = id
-	ev.Outcome = audit.OutcomeSuccess
-	if h.audit != nil {
-		h.audit.LogAsync(ev)
-	}
+	h.logAdmin(r, audit.ActionDelete, "ACCOUNT_CREDIT", id, "", audit.DiffSnapshots(creditSnapshot(&c), nil)...)
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// creditSnapshot is what the audit log says of a credit: whose it is and how much.
+func creditSnapshot(c *creditDoc) map[string]any {
+	return map[string]any{"billingProfileId": c.BillingProfileID, "initialAmount": c.InitialAmount, "amount": c.Amount, "currency": c.Currency}
 }

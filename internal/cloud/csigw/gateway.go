@@ -48,8 +48,15 @@ type Handler struct {
 	Audit func(audit.AuditEvent)
 	Log   *slog.Logger
 
-	mu    sync.Mutex
-	cache map[string]cachedList
+	mu       sync.Mutex
+	cache    map[string]cachedList
+	refusals map[string]*refusalCount // by cluster
+}
+
+// refusalCount is a cluster's refusals of the minute that began at start.
+type refusalCount struct {
+	start time.Time
+	n     int
 }
 
 // NewServer is the gateway's own listener. It serves TLS only: the credential travels in a header. A call makes a few
@@ -64,8 +71,10 @@ const (
 	taskTTL  = time.Hour
 	// seenEvery bounds the writes of Credential.LastSeenAt.
 	seenEvery = time.Minute
-	maxBody   = 64 << 10
-	gib       = int64(1) << 30
+	// refusalsAMinute bounds the audit events and log lines of one cluster's refusals.
+	refusalsAMinute = 10
+	maxBody         = 64 << 10
+	gib             = int64(1) << 30
 )
 
 // refusal is an answer the gateway gives itself, not PVE's.
@@ -162,14 +171,40 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": nil, "message": msg})
 }
 
-// refused logs and audits a refusal. The path and the message can hold values of the request: both are cut.
+// recordRefusal counts a refusal of a cluster and reports whether it is recorded, and how many were left out in the
+// cluster's last minute with refusals.
+// ponytail: per process, so each replica records refusalsAMinute; what a flood left out in its last minute is told by the
+// cluster's next refusal, and not at all when none follows.
+func (h *Handler) recordRefusal(clusterID string) (record bool, leftOut int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c := h.refusals[clusterID]
+	if c == nil || time.Since(c.start) >= time.Minute {
+		if c != nil {
+			leftOut = max(0, c.n-refusalsAMinute)
+		}
+		if h.refusals == nil {
+			h.refusals = map[string]*refusalCount{}
+		}
+		c = &refusalCount{start: time.Now()}
+		h.refusals[clusterID] = c
+	}
+	c.n++
+	return c.n <= refusalsAMinute, leftOut
+}
+
+// refused logs and audits a refusal, up to refusalsAMinute. The path and the message can hold values of the request:
+// both are cut.
 func (h *Handler) refused(cred *Credential, method, path string, rf *refusal) {
+	record, leftOut := h.recordRefusal(cred.ID)
+	if !record {
+		return
+	}
 	path, msg := cut(path), cut(rf.msg)
-	h.log().Warn("csi gateway: refused", "cluster", cred.ID, "method", method, "path", path, "reason", msg)
+	h.log().Warn("csi gateway: refused", "cluster", cred.ID, "method", method, "path", path, "reason", msg, "leftOut", leftOut)
 	if h.Audit == nil {
 		return
 	}
-	// ponytail: one audit row per refusal and no rate limit per credential; add one when a tenant floods it.
 	ev := audit.SystemEvent()
 	ev.RequestInterface = audit.InterfaceCSIGateway
 	ev.EventContext = audit.ContextProject
@@ -178,6 +213,9 @@ func (h *Handler) refused(cred *Credential, method, path string, rf *refusal) {
 	ev.ResourceType, ev.ResourceID = audit.ResourceCSIVolume, cred.ID
 	ev.ProjectID, ev.ErrorMessage = cred.ProjectID, msg
 	ev.ResourceMetadata = map[string]any{"clusterId": cred.ID, "method": method, "path": path, "status": rf.status}
+	if leftOut > 0 {
+		ev.ResourceMetadata["leftOut"] = leftOut
+	}
 	h.Audit(ev)
 }
 

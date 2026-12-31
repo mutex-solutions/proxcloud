@@ -327,12 +327,8 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 		if !req.Enabled || p.OperatorDisabled {
 			return nil, httpx.BadRequest("Enforcing SSO needs an enabled identity provider")
 		}
-		verified, err := s.hasVerifiedDomain(ctx, orgID)
-		if err != nil {
+		if err := s.needVerifiedDomain(ctx, orgID); err != nil {
 			return nil, err
-		}
-		if !verified {
-			return nil, httpx.BadRequest("Enforcing SSO needs at least one verified domain")
 		}
 		if len(req.BreakGlassSubs) == 0 {
 			return nil, httpx.BadRequest("Enforcing SSO needs a break-glass owner, or a broken IdP locks everyone out")
@@ -388,6 +384,11 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 			return err
 		}
 		if err := s.orgs.InOrganization(ctx, orgID, func(ctx context.Context) error {
+			if p.EnforceSSO { // again: the last one may have been removed since
+				if err := s.needVerifiedDomain(ctx, orgID); err != nil {
+					return err
+				}
+			}
 			if err := s.repo.SaveProvider(ctx, p); err != nil || !begins {
 				return err
 			}
@@ -413,12 +414,16 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 	return p, nil
 }
 
-func (s *Service) hasVerifiedDomain(ctx context.Context, orgID string) (bool, error) {
+// needVerifiedDomain refuses to enforce SSO for an organization without a verified domain.
+func (s *Service) needVerifiedDomain(ctx context.Context, orgID string) error {
 	ds, err := s.repo.DomainsForOrg(ctx, orgID)
 	if err != nil {
-		return false, err
+		return err
 	}
-	return slices.ContainsFunc(ds, func(d Domain) bool { return d.VerifiedAt != nil }), nil
+	if !slices.ContainsFunc(ds, func(d Domain) bool { return d.VerifiedAt != nil }) {
+		return httpx.BadRequest("Enforcing SSO needs at least one verified domain")
+	}
+	return nil
 }
 
 // errSourceFixed: accounts are linked to a provider's alias, so what stands behind the alias never changes. A removed
@@ -692,15 +697,17 @@ func (s *Service) ClaimDomain(ctx context.Context, actor *user.User, orgID, raw 
 	if existing, err := s.repo.FindClaim(ctx, orgID, domain); err != nil || existing != nil {
 		return existing, err
 	}
-	claims, err := s.repo.DomainsForOrg(ctx, orgID)
-	if err != nil {
-		return nil, err
-	}
-	if len(claims) >= maxClaimsPerOrg {
-		return nil, httpx.BadRequest("Too many domains")
-	}
 	d := &Domain{Domain: domain, OrganizationID: orgID, Token: newToken()}
-	if err := s.orgs.InOrganization(ctx, orgID, func(ctx context.Context) error { return s.repo.InsertClaim(ctx, d) }); err != nil {
+	if err := s.orgs.InOrganization(ctx, orgID, func(ctx context.Context) error {
+		claims, err := s.repo.DomainsForOrg(ctx, orgID) // under the lock, so that two claims do not count the same
+		if err != nil {
+			return err
+		}
+		if len(claims) >= maxClaimsPerOrg {
+			return httpx.BadRequest("Too many domains")
+		}
+		return s.repo.InsertClaim(ctx, d)
+	}); err != nil {
 		if pgdoc.IsDup(err) {
 			return s.repo.FindClaim(ctx, orgID, domain)
 		}
@@ -751,26 +758,32 @@ func (s *Service) RemoveDomain(ctx context.Context, actor *user.User, orgID, raw
 	if err != nil {
 		return err
 	}
-	p, err := s.repo.ProviderForOrg(ctx, orgID)
-	if err != nil {
-		return err
-	}
-	if p != nil && p.EnforceSSO {
-		ds, err := s.repo.DomainsForOrg(ctx, orgID)
+	// Under the organization's lock: two removals do not each count the other's domain, and Put checks again there.
+	if err := s.orgs.InOrganization(ctx, orgID, func(ctx context.Context) error {
+		p, err := s.repo.ProviderForOrg(ctx, orgID)
 		if err != nil {
 			return err
 		}
-		verified := slices.DeleteFunc(ds, func(d Domain) bool { return d.VerifiedAt == nil || d.Domain == domain })
-		if len(verified) == 0 {
-			return httpx.BadRequest("Turn off SSO enforcement before removing the last verified domain")
+		if p != nil && p.EnforceSSO {
+			ds, err := s.repo.DomainsForOrg(ctx, orgID)
+			if err != nil {
+				return err
+			}
+			verified := slices.DeleteFunc(ds, func(d Domain) bool { return d.VerifiedAt == nil || d.Domain == domain })
+			if len(verified) == 0 {
+				return httpx.BadRequest("Turn off SSO enforcement before removing the last verified domain")
+			}
 		}
-	}
-	removed, err := s.repo.DeleteClaim(ctx, orgID, domain)
-	if err != nil {
+		removed, err := s.repo.DeleteClaim(ctx, orgID, domain)
+		if err != nil {
+			return err
+		}
+		if !removed {
+			return httpx.NotFound("This domain is not claimed by this organization")
+		}
+		return nil
+	}); err != nil {
 		return err
-	}
-	if !removed {
-		return httpx.NotFound("This domain is not claimed by this organization")
 	}
 	s.invalidate()
 	s.auditOrg(actor, orgID, actionDomainRemoved, map[string]any{"domain": domain})

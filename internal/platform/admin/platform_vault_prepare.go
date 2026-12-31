@@ -12,6 +12,15 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
+// logVaultFailure writes ev as a FAILURE, also when the caller is gone or the time of ctx is over: the generic audit
+// skips the Vault routes, so without this row only the intent would stay.
+func (h *Handler) logVaultFailure(ctx context.Context, ev audit.AuditEvent) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	ev.Outcome = audit.OutcomeFailure
+	return h.audit.Log(ctx, ev)
+}
+
 // Prepare is not an installation PUT or an Apply switch. This bounded first
 // operation commits intent before requesting a new, empty private namespace.
 func (h *Handler) platformVaultPrepare(w http.ResponseWriter, r *http.Request) {
@@ -52,8 +61,7 @@ func (h *Handler) platformVaultPrepare(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := h.platform.BeginVaultOnboarding(ctx, id, req.Rev, req.Vault, h.vaultSpace, h, func(tc context.Context) error { ev.Outcome = audit.OutcomeSuccess; return h.audit.Log(tc, ev) })
 	if err != nil {
-		ev.Outcome = audit.OutcomeFailure
-		_ = h.audit.Log(ctx, ev)
+		_ = h.logVaultFailure(ctx, ev)
 		httpx.Err(w, 409, 409, vaultReason(err, "Vault preparation was not confirmed. Inspect installation state before retrying."))
 		return
 	}
@@ -108,10 +116,7 @@ func (h *Handler) platformVaultEnrollNative(w http.ResponseWriter, r *http.Reque
 		return h.audit.Log(tc, ev)
 	})
 	if err != nil {
-		failure, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer stop()
-		ev.Outcome = audit.OutcomeFailure
-		if h.audit.Log(failure, ev) != nil {
+		if h.logVaultFailure(ctx, ev) != nil {
 			httpx.Err(w, 503, 503, "Vault audit unavailable; inspect installation state")
 			return
 		}

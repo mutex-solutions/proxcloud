@@ -932,3 +932,25 @@ func TestRefusalIsCut(t *testing.T) {
 		t.Errorf("header limit %d", n)
 	}
 }
+
+// A controller that is refused again and again leaves a bounded number of events, and the next minute says how many were
+// left out. Another cluster's refusals are recorded all the same.
+func TestRepeatedRefusalsAreBounded(t *testing.T) {
+	r := newRig(t)
+	for range 100 {
+		if rec := r.do(c1, "GET", j+"/cluster/nextid", ""); rec.Code != http.StatusForbidden {
+			t.Fatalf("answer %d", rec.Code)
+		}
+	}
+	if len(r.audits) != refusalsAMinute {
+		t.Fatalf("%d audit events, want %d", len(r.audits), refusalsAMinute)
+	}
+	if record, _ := r.h.recordRefusal("c2"); !record {
+		t.Error("another cluster's refusal is left out")
+	}
+	r.h.refusals["c1"].start = time.Now().Add(-time.Minute)
+	r.do(c1, "GET", j+"/cluster/nextid", "")
+	if n := len(r.audits); n != refusalsAMinute+1 || r.audits[n-1].ResourceMetadata["leftOut"] != 100-refusalsAMinute {
+		t.Errorf("%d audit events, the last %v", n, r.audits[n-1].ResourceMetadata)
+	}
+}

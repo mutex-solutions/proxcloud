@@ -78,6 +78,10 @@ type credKey struct{}
 type cred struct {
 	jwt    string // raw bearer (JWT principals)
 	pk, sk string // hmac pair (api-key principals)
+
+	// Where the call came from, for the audit events of the routes behind the tools (sso.ClientIP).
+	remoteAddr string
+	forwarded  []string // X-Forwarded-For
 }
 
 func New(log *slog.Logger, lookup auth.HmacKeyLookup, mainIssuer, adminIssuer, baseURL string) *Handler {
@@ -217,7 +221,7 @@ func (h *Handler) gate() http.Handler {
 
 		// JWT already validated by the platform Enforce middleware.
 		if rc != nil && rc.Sub != "" {
-			ctx := context.WithValue(r.Context(), credKey{}, cred{jwt: bearer})
+			ctx := context.WithValue(r.Context(), credKey{}, cred{jwt: bearer, remoteAddr: r.RemoteAddr, forwarded: r.Header.Values("X-Forwarded-For")})
 			switch {
 			case rc.Issuer == h.adminIssuer && rc.ProjectToken == nil: // even on a shared issuer, a project token is a customer's
 				serve(h.adminH, w, r.WithContext(ctx))
@@ -246,7 +250,7 @@ func (h *Handler) gate() http.Handler {
 			pk, sk := m[1], m[2]
 			if secret, ok := h.lookup(r.Context(), pk); ok &&
 				subtle.ConstantTimeCompare([]byte(secret), []byte(sk)) == 1 {
-				ctx := context.WithValue(r.Context(), credKey{}, cred{pk: pk, sk: sk})
+				ctx := context.WithValue(r.Context(), credKey{}, cred{pk: pk, sk: sk, remoteAddr: r.RemoteAddr, forwarded: r.Header.Values("X-Forwarded-For")})
 				ctx = httpx.WithRC(ctx, &httpx.RequestContext{SigV4KeyID: pk})
 				serve(h.adminH, w, r.WithContext(ctx))
 				return
@@ -646,7 +650,10 @@ func (h *Handler) dispatch(ctx context.Context, d toolDef, args map[string]any) 
 		return 0, nil, err
 	}
 	req.Host = "mcp.internal"
-	req.RemoteAddr = "127.0.0.1:0"
+	req.RemoteAddr = c.remoteAddr
+	if len(c.forwarded) > 0 {
+		req.Header["X-Forwarded-For"] = c.forwarded
+	}
 	if len(payload) > 0 {
 		req.Header.Set("Content-Type", "application/json")
 	}

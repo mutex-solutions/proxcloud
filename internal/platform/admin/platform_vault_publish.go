@@ -141,8 +141,7 @@ func (h *Handler) changeVaultProvider(w http.ResponseWriter, r *http.Request, at
 		})
 	})
 	if err != nil || service == "" {
-		ev.Outcome = audit.OutcomeFailure
-		_ = h.audit.Log(ctx, ev)
+		_ = h.logVaultFailure(ctx, ev)
 		httpx.Err(w, 409, 409, "Vault registration or attachment was not confirmed; refresh before retrying")
 		return
 	}

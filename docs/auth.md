@@ -901,7 +901,8 @@ on a context marked by `auth.WithMCPDispatch` so `verifyJWT` skips the `azp` bin
 for exactly the token `/mcp` accepted (an HTTP caller cannot set the mark); API-key principals
 dispatch with a SigV4 signature minted on the fly from the validated pair
 (`pkg/auth/sigv4sign.go`, `SignSigV4`, using the conventional `us-east-1` /
-`execute-api` scope).
+`execute-api` scope). The call keeps the caller's address and `X-Forwarded-For`, so the audit
+log names where it came from.
 
 ## Customer SPA login (PKCE) sequence
 
