@@ -219,6 +219,8 @@ Then:
 
 After publishing Managed Vault, select its installation and look for **Managed Vault pricing**. The section shows the public rate for that provider. If there is no rate, an operator with price-plan read and manage permissions can add one. Enter both amounts in the platform billing currency: one per secret path and one per Transit key for a 730-hour month. Zero is valid; leave either field blank to add no rule. The form does not overwrite existing rates. Use **System → Price plans** to review or fix overlapping rules.
 
+Managed Vault bills completed hours only. The hour in which a project is suspended, moved to another billing profile or deleted, or its Vault is removed, is free.
+
 ## Autoscaling the groups
 
 Each group of the platform cluster (`system`, `kamaji`, `dbaas`) and each sandbox group has an **Autoscale** switch with a minimum and a maximum. Machines are added when pods do not fit and removed when they are not needed: a machine less than half used for about 10 minutes whose pods fit elsewhere (about an hour on the sandbox groups). It is off until you turn it on, and nothing changes for a group before that. It needs a platform release whose cluster chart is 0.2.0 or newer: on an older one the switch is grey, so upgrade the platform first.

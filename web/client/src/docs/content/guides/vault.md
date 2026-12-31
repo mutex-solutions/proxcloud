@@ -46,3 +46,9 @@ With Vault administration access, choose **Native sessions → List native sessi
 Choose **Revoke…** beside the session and confirm. This stops that token, not the login or other sessions. To prevent a workload from signing in again, revoke its application login instead. If the operation is interrupted, refresh the list. **Blocked** means access has already stopped. Maintenance retries cleanup, or you can choose **Retry cleanup…**.
 
 This console does not issue CLI tokens or open a native OpenBao browser session.
+
+## What Managed Vault costs
+
+If your operator charges for Managed Vault, you pay an hourly rate for each secret path and each Transit key. Versions, requests and key rotations cost nothing extra.
+
+Only completed clock hours (UTC) are billed. The hour in which the project is suspended, moved to another billing profile or deleted is free, and so is the hour in which Vault is removed. Completed hours that were already recorded stay on the bill of the billing profile that paid for the project at that time.

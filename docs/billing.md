@@ -529,6 +529,11 @@ nothing accrues. That is what the charge does (`billingjob/stopped.go`):
   failing past the send at 00:30 is the case: the passes that held it billed the hour to 00:00
   before the bill was sent. The same check spares the profile a project leaves
   (`alert=project_move_unsettled`).
+- **Managed Vault is the exception: it bills completed hours only.** The hour in which a project is
+  suspended, disabled, moved to another payer or deleted, or its Vault is removed, is free. A project that
+  stops or moves before the count just after a full hour (:05) has succeeded does not pay for the hour before
+  it either. The final charges above and below add nothing for `vault`: the hours that already have a receipt
+  are billed to the payer they were recorded for, also after the project is gone.
 - **A project moving to another profile is settled on both** (`MoveProject`, around the write of
   `POST /project/{id}/billing/{bp}`, of the organization change and of the operator's
   `PUT /admin/project/{id}`), in one transaction with the write and under both profiles' locks: the
