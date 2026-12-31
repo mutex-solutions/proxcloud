@@ -203,6 +203,9 @@ sets this block alone. Supply up to eight IPv4 addresses or canonical networks f
 becomes a `/32`. The switch defaults to on. Tenant pools, public networks, load balancer ranges, known tenant legs
 and shared SNAT addresses are refused. Check for translation outside the portal's inventory yourself.
 
+If a later change makes a stored address overlap one of those ranges, only that address is left out; the others stay.
+The Network step and the provider's page name it.
+
 At startup or the first services sync with a source list, ProxCloud copies the managed object store's admin sources,
 or the seed's API sources if those are empty, only when the setting is absent. An invalid list is not imported.
 The page shows the source of an automatic value; the audit log records imports and edits. Review those sources on

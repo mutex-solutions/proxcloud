@@ -1,6 +1,7 @@
 package kamaji
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"reflect"
@@ -90,6 +91,43 @@ func TestClusterPlatformAccessSync(t *testing.T) {
 	client, configured = []any{}, []string{portal}
 	applied()
 	read(false) // an open cluster stays open
+}
+
+// A provider without a Proxmox of its own asks for the addresses of each cluster's recorded one.
+func TestClusterPlatformAccessSyncByCompute(t *testing.T) {
+	ctx, cfg, spec := t.Context(), testCfg(), testSpec()
+	api := newFakeAPI()
+	s := NewWithAPI(api, cfg, "svc-1")
+	s.AppLock = memLock()
+	app := jsonCopy(BuildApplication(cfg, spec, "svc-1", "0.1.10", BuildValues(cfg, spec)))
+	api.apps[cfg.ArgoNamespace+"/"+spec.ID] = app
+	meta := app["metadata"].(map[string]any)
+	meta["uid"], meta["resourceVersion"] = "u", "7"
+	app["status"] = map[string]any{"sync": map[string]any{"status": "Synced", "comparedTo": jsonCopy(app["spec"])}}
+	if err := api.ApplySecret(ctx, NamespaceFor(spec.ProjectID), CloudSecretName(spec.ID), nil, nil, map[string]string{annotationComputeService: "pve-b"}); err != nil {
+		t.Fatal(err)
+	}
+	var asked []string
+	var answer []string
+	run := func() {
+		t.Helper()
+		if err := s.SyncPlatformAccessByCompute(ctx, func(_ context.Context, compute string) ([]string, error) {
+			asked = append(asked, compute)
+			return answer, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run()
+	if api.patch != nil || !reflect.DeepEqual(asked, []string{"pve-b"}) {
+		t.Fatalf("no answer must leave the cluster: asked %v, patch %v", asked, api.patch)
+	}
+	answer = []string{"192.0.2.20/32"}
+	run()
+	want := append(anySlice(spec.AllowedCIDRs), "192.0.2.20/32")
+	if got := dig(api.patch, "spec", "source", "helm", "valuesObject", "kamajiControlPlane", "network", apiSourceRanges); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ranges %v, want %v", got, want)
+	}
 }
 
 // Render the whole chart, including the worker template hashes and the API server configuration.

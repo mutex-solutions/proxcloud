@@ -123,7 +123,7 @@ An operator can set `imageReportClaim` to the name of a pre-existing claim of tr
 
 The provider must publish a version 1 JSON summary at `<project>/<repository>/.image-report-<algorithm>-<hex>.json` (for example `demo/apps/api/.image-report-sha256-<64 lowercase hex digits>.json`). Each file must be a regular file, at most 16 KiB, readable by the front, and atomically replaced when its summary changes. The object contains `version: 1`, `repository: "demo/apps/api"`, `digest` (canonical `sha256:` or `sha512:` digest), `reportedAt` (RFC 3339 timestamp of the actual result) and `counts` with nonnegative `critical`, `high`, `medium`, `low`, and `unknown` integer fields, including explicit zeros. Other fields are discarded. The producer is responsible for the meaning and accuracy of the counts; do not put raw results or logs on this volume.
 
-The portal's read endpoint shows reports older than 24 hours as stale; no export for the exact key is shown as missing. An invalid/unreadable export or unreachable front is reported as unavailable, not as zero findings. The read does not resolve a tag, download the image, or start report generation. Compatibility with a live export producer still needs validation before release.
+The portal's read endpoint shows reports older than 24 hours as stale; no export for the exact key is shown as missing. An invalid/unreadable export or unreachable front is reported as unavailable, not as zero findings. The read does not resolve a tag, download the image, or start report generation. The producer cannot mount the image volume and gets no credential for all projects: it takes an image from where it is built, or pulls it with a registry login of the project that owns it. No live export producer has been validated.
 
 ## Zot
 

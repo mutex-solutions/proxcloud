@@ -931,11 +931,14 @@ func (j *Job) reconcileIsolation(ctx context.Context, ps *pve.Service, p *projec
 	}
 }
 
-// An empty list removes maintenance entries. A failed read leaves them alone until the next sync.
-func (j *Job) platformCIDRs(ctx context.Context, es *externalservice.ExternalService) []string {
-	cidrs, err := j.services.PlatformCIDRs(ctx, es)
+// An empty list removes maintenance entries. nil leaves them alone until the next sync: a failed read, or a provider
+// whose clusters are on several Proxmox providers and computeID does not say which.
+func (j *Job) platformCIDRs(ctx context.Context, es *externalservice.ExternalService, computeID string) []string {
+	cidrs, known, err := j.services.ClusterPlatformCIDRs(ctx, es, computeID)
 	if err != nil {
 		j.log.Warn("syncjob: could not read platform addresses", "serviceId", es.ID, "err", err)
+	}
+	if err != nil || !known {
 		return nil
 	}
 	return append([]string{}, cidrs...)
@@ -968,27 +971,35 @@ func (j *Job) syncPlatformAccess(ctx context.Context) {
 			continue
 		}
 		wg.Go(func() {
-			cidrs := j.platformCIDRs(ctx, es)
-			if cidrs == nil {
-				return
-			}
-			var s interface {
-				SyncPlatformAccess(ctx context.Context, cidrs []string) error
-			}
-			var err error
-			if es.IsKamaji() {
-				s, err = j.kamajiFor(es)
-			} else {
-				s, err = j.dbaasFor(es)
-			}
-			if err == nil {
-				err = s.SyncPlatformAccess(ctx, cidrs)
-			}
-			if err != nil {
+			if err := j.syncPlatformAccessOf(ctx, es); err != nil {
 				j.log.Warn("syncjob: reconcile platform access; the rest waits for the next run", "serviceId", es.ID, "err", err)
 			}
 		})
 	}
+}
+
+func (j *Job) syncPlatformAccessOf(ctx context.Context, es *externalservice.ExternalService) error {
+	cidrs := j.platformCIDRs(ctx, es, "")
+	if !es.IsKamaji() {
+		if cidrs == nil {
+			return nil
+		}
+		s, err := j.dbaasFor(es)
+		if err != nil {
+			return err
+		}
+		return s.SyncPlatformAccess(ctx, cidrs)
+	}
+	s, err := j.kamajiFor(es)
+	if err != nil {
+		return err
+	}
+	if cidrs != nil {
+		return s.SyncPlatformAccess(ctx, cidrs)
+	}
+	return s.SyncPlatformAccessByCompute(ctx, func(ctx context.Context, computeID string) ([]string, error) {
+		return j.platformCIDRs(ctx, es, computeID), nil
+	})
 }
 
 func (j *Job) cleanupDisabledKamaji(ctx context.Context, p *project.Project, es *externalservice.ExternalService) int {

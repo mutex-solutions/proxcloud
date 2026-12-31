@@ -2815,8 +2815,12 @@ another size the run deletes the claim that still waits for its volume; ArgoCD m
 One host belongs to one registry. A save is refused while the registry provider of another installation has the name, also
 when a Remove left that provider disabled: delete it under Cloud providers first.
 
-- **Image reports.** Leave **Image report claim** empty on the first apply: the run creates the `registry` namespace.
-  After the registry is built, create the claim there, enter its name and apply again. ProxCloud installs no report producer.
+- **Image reports.** ProxCloud does not scan images: it only shows summaries that a producer of your own writes
+  ([format](../deploy/charts/proxcloud-registry/README.md#existing-image-reports)). The producer gets no access to the image
+  volume and no credential for all projects: it has to take an image from where it is built, or pull it with a registry
+  login of the project that owns it.
+  Leave **Image report claim** empty on the first apply: the run creates the `registry` namespace.
+  After the registry is built, create the claim there, enter its name and apply again.
   Use a trusted export, never a tenant-writable volume. The claim's access mode must let the producer write while the
   registry front mounts it read-only. A missing claim stops the apply before it replaces the registry pod. To disconnect
   reports, clear the field and apply before removing the claim.
@@ -2929,7 +2933,7 @@ in `upload`, or an unsupported chart or invalid reference in `issuer`. Fix the s
 | `registry-ready`, `registry-tls` | Asks the registry over HTTPS. **Warns** when it does not answer, does not reach the portal, or serves a certificate that does not verify or ends within 30 days |
 | `registry-volume` | How much of the volume is in use. **Warns** with less than 20 % free, of the space or of the number of files (inodes), and says which. Below 10 % no new push begins; one that runs may finish |
 | `registry-copy` | Always a **warning**: no copy outside the host |
-| `registry-reports` | With `imageReportClaim` set, **warns** if the claim is missing, being deleted or cannot be checked. It does not verify the producer or the files |
+| `registry-reports` | With `imageReportClaim` set, **fails** if the claim is missing or being deleted, or the registry is not built and there is no platform cluster to look at. **Warns** if it cannot be read. It does not verify the producer or the files |
 | `registry-mirror-egress` | With `mirrors.enabled`, asks the [mirror worker](registry-mirrors.md) over the registry to reach each selected built-in upstream on HTTPS 443. **Warns** when a built-in host was selected and the worker could not confirm it, when no built-in host is selected (verify custom hosts yourself), or the worker is not applied yet |
 
 **A platform run installed the registry on two test sites**, from a test build. Push, pull, a push to another project's place

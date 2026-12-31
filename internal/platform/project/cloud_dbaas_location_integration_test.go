@@ -123,6 +123,27 @@ func TestDatabasePlatformAddressesByLocation(t *testing.T) {
 			t.Fatalf("edit: %d %s, %v", w.Code, w.Body, n)
 		}
 	}
+	// A Kubernetes provider that names no Proxmox goes by the one the cluster is on.
+	kube := &externalservice.ExternalService{ID: "kube", Config: pgdoc.M{"provider": "kamaji", "cluster": map[string]any{}}}
+	clusterAddresses := func(compute string, known bool, want ...string) {
+		t.Helper()
+		got, k, err := s.ClusterPlatformCIDRs(ctx, kube, compute)
+		if err != nil || k != known || !slices.Equal(got, want) {
+			t.Fatalf("cluster on %q: %v, %v, %v; want %v, %v", compute, got, k, err, want, known)
+		}
+	}
+	clusterAddresses("", false)
+	clusterAddresses("east", true, "192.0.2.20/32")
+	clusterAddresses("west", true, "192.0.2.30/32")
+	// A stored address that a later change made unusable is left out alone, and the provider's page says why.
+	east := &externalservice.ExternalService{ID: "east", Config: pgdoc.M{"provider": "proxmox", "platformAccess": pgdoc.M{"enabled": true, "cidrs": []any{"192.0.2.20/32", "192.0.2.1/32"}}}}
+	if _, err := services.SetByID(ctx, "east", pgdoc.M{"config.platformAccess": east.Config["platformAccess"]}, nil); err != nil {
+		t.Fatal(err)
+	}
+	clusterAddresses("east", true, "192.0.2.20/32")
+	if notes, err := s.PlatformAddressNotes(ctx, east); err != nil || len(notes) != 1 || !strings.Contains(notes[0], "192.0.2.1/32 overlaps") {
+		t.Fatalf("notes: %v, %v", notes, err)
+	}
 	for _, block := range []pgdoc.M{{"enabled": false, "cidrs": []string{"192.0.2.20/32"}}, {"enabled": true, "cidrs": []string{}}} {
 		if _, err := services.SetByID(ctx, "east", pgdoc.M{"config.platformAccess": block}, nil); err != nil {
 			t.Fatal(err)
@@ -134,4 +155,14 @@ func TestDatabasePlatformAddressesByLocation(t *testing.T) {
 	if !slices.Equal(logged, []string{"east", "west"}) {
 		t.Fatalf("imports audited: %v", logged)
 	}
+	for _, id := range []string{"west", "svc"} { // svc: the provider serverJobDB seeds
+		if _, err := services.DeleteByID(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clusterAddresses("", true) // the only Proxmox is taken; its list was cleared above
+	if _, err := services.SetByID(ctx, "east", pgdoc.M{"config.platformAccess": pgdoc.M{"enabled": true, "cidrs": []string{"192.0.2.20/32"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	clusterAddresses("", true, "192.0.2.20/32")
 }
