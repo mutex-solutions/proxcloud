@@ -3,6 +3,7 @@ package metal_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"strings"
@@ -393,5 +394,41 @@ func TestBareMetalPortFault(t *testing.T) {
 	f.b.stock(f.b.drain())
 	if f.pve.cfg != nil || f.addresses() != 1 {
 		t.Fatal("the return left the port VM or the address")
+	}
+}
+
+// Behind a closed fence a customer still sees what they rent and can return it. Nothing new is taken, and the job cannot
+// move the port of the rental either.
+func TestBareMetalBehindTheFence(t *testing.T) {
+	f := newOrderFixture(t)
+	if err := f.s.SetProjectLimit(f.ctx, "p", 2); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`UPDATE metal_fence SET server='before '||server`)
+	f.refused(409, "on hold", "owner", "POST", "p/baremetal", orderBody, "k")
+	f.nothingTaken("closed")
+	f.exec(`UPDATE metal_fence SET server=substr(server,8)`)
+	id := f.order("k")
+	f.b.drain()
+	f.reconcile(id)
+
+	f.exec(`UPDATE metal_fence SET server='before'`)
+	n, err := f.s.Network(f.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := f.h.MetalRentalPort(f.ctx, n, func(context.Context) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SetStage(f.ctx, metal.PortClosed); !errors.Is(err, metal.ErrConflict) || !strings.Contains(err.Error(), "/metal/fence") || f.pve.closed() {
+		t.Fatalf("the port was changed behind the fence: %v", err)
+	}
+	f.refused(409, "on hold", "owner", "POST", "p/baremetal/"+id+"/power", `{"action":"off"}`, "")
+	f.shows(id, map[string]any{"state": "delivered", "power": "on"})
+	f.call(200, "viewer", "GET", "p/baremetal", "", "")
+	f.call(200, "viewer", "GET", "p/baremetal/offers", "", "")
+	if x, _ := f.call(202, "owner", "DELETE", "p/baremetal/"+id+"?name=db-1", "", ""); x["state"] != "returning" || f.pve.closed() {
+		t.Fatalf("%v, port closed %t", x, f.pve.closed())
 	}
 }

@@ -53,7 +53,9 @@ type fakeEngine struct {
 	named    string            // an operator's name for the nodes of other machines; "" = the portal's
 	ordered  map[string]any    // the last request to install
 	firmware string
-	drop     int // accept this many inspections and erases without doing them
+	mark     string // of the portal
+	away     bool   // does not answer
+	drop     int    // accept this many inspections and erases without doing them
 	bios     fakeBIOS
 	step     func() // before and after every request that changes something
 }
@@ -85,6 +87,14 @@ func (e *fakeEngine) serve(w http.ResponseWriter, r *http.Request) {
 	answer := func(status int, v any) {
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(v)
+	}
+	if e.away {
+		answer(503, nil)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/v1/chassis") { // no change of a machine
+		e.chassis(r.Method, b, answer)
+		return
 	}
 	if r.Method != http.MethodGet {
 		e.step()
@@ -205,6 +215,29 @@ func (e *fakeEngine) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		e.t.Errorf("unexpected %s", path)
 		answer(500, nil)
+	}
+}
+
+// chassis keeps the mark of the portal, as the engine does it.
+func (e *fakeEngine) chassis(method string, body []byte, answer func(int, any)) {
+	record := map[string]any{"uuid": "5d3c0f6e-7f0b-4c43-9a35-6f1f6a0f2f61", "extra": map[string]any{"proxcloud_mark": e.mark}}
+	switch {
+	case method == http.MethodPost && e.mark == "":
+		var in struct {
+			Extra map[string]string `json:"extra"`
+		}
+		_ = json.Unmarshal(body, &in)
+		e.mark = in.Extra["proxcloud_mark"]
+		answer(201, record)
+	case e.mark == "":
+		answer(404, nil)
+	case method == http.MethodPatch:
+		var ops []struct{ Value string }
+		_ = json.Unmarshal(body, &ops)
+		e.mark = ops[0].Value
+		answer(200, record)
+	default:
+		answer(200, record)
 	}
 }
 
@@ -439,6 +472,7 @@ func newBench(t *testing.T, ctx context.Context, db *pgdoc.DB, store *metal.Stor
 	for i, s := range id.DiskSerials {
 		e.disks = append(e.disks, ironic.Disk{Name: fmt.Sprintf("/dev/sd%c", 'a'+i), Serial: s, Size: 1 << 40})
 	}
+	_ = db.Pool.QueryRow(ctx, `SELECT next FROM metal_fence`).Scan(&e.mark) // a new engine of an old test is no loss
 	b.engine = e
 	b.settings("https://bmc.example")
 	srv := httptest.NewTLSServer(http.HandlerFunc(e.serve))

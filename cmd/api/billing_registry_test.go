@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"testing"
 
@@ -12,7 +14,7 @@ import (
 // Each provider is registered under the row type it bills, and function, registry, bare metal and runner standby rows are billed: without its
 // provider the charge skips every row of a type, and what it stands for costs nothing.
 func TestBillingRegistry(t *testing.T) {
-	reg := billingRegistry(nil)
+	reg := billingRegistry(nil, nil)
 	for typ, p := range reg {
 		if p.Type() != typ {
 			t.Errorf("%s is registered under %s", p.Type(), typ)
@@ -37,7 +39,7 @@ func TestBillingRegistry(t *testing.T) {
 func TestBilledRowsHoldAProjectMove(t *testing.T) {
 	// The media library holds a move itself. Sandboxes and functions do not hold one.
 	held := append(project.BillableRowTypes(), cloud.TypeMedia, cloud.TypeSandbox, cloud.TypeSandboxSnapshot, cloud.TypeFunction)
-	reg := billingRegistry(nil)
+	reg := billingRegistry(nil, nil)
 	for typ := range reg {
 		if !slices.Contains(held, typ) {
 			t.Errorf("%s rows are billed and do not hold a move of their project", typ)
@@ -46,6 +48,27 @@ func TestBilledRowsHoldAProjectMove(t *testing.T) {
 	for _, typ := range held {
 		if reg[typ] == nil {
 			t.Errorf("%s rows hold a move and are not billed", typ)
+		}
+	}
+}
+
+// An engine that is away is asked once for a whole pass. A closed or open fence is read each time.
+func TestRentalsHeldAsksAnAbsentEngineOnce(t *testing.T) {
+	for _, tc := range []struct {
+		why  string
+		err  error
+		held bool
+		asks int
+	}{{"", errors.New("no answer"), true, 1}, {"closed", nil, true, 3}, {"", nil, false, 3}} {
+		asks := 0
+		held := rentalsHeld(func(context.Context) (string, error) { asks++; return tc.why, tc.err })
+		for range 3 {
+			if held(t.Context()) != tc.held {
+				t.Fatalf("%+v: not %t", tc, tc.held)
+			}
+		}
+		if asks != tc.asks {
+			t.Fatalf("%+v: asked %d times", tc, asks)
 		}
 	}
 }

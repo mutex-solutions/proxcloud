@@ -119,6 +119,9 @@ func (r *Maintainer) switchPower(ctx context.Context, leaseID, actor string, cho
 		if !errors.Is(err, ErrNotFound) {
 			return err
 		}
+		if err := s.admit(ctx); err != nil {
+			return err
+		}
 		if err := s.markSuspended(ctx, l.ID, mark); err != nil || step == "" {
 			return err
 		}

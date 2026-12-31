@@ -65,6 +65,9 @@ func (h *Handler) BindMetalWorker(ctx context.Context, site, leaseID, requestID,
 			return fmt.Errorf("%w: the Metal port is busy", metal.ErrConflict)
 		}
 		defer release()
+		if err := h.checkMetalFence(work); err != nil {
+			return err
+		}
 		row, err := h.metalNetwork.Port(work, leaseID)
 		if err != nil {
 			return err

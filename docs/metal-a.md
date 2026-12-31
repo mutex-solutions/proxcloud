@@ -199,6 +199,8 @@ Every 30 seconds each API replica looks at the saved ports; one replica works on
 
 The API log has an error line for each new fault: `Metal port changed outside the portal` or `Metal port is not verified`.
 
+After a restore or a failover of the portal's database no pass runs and every port shows `verified: false`, until you have [compared and opened Metal again](metal-delivery.md#when-the-engine-or-the-portal-lost-its-database).
+
 The checks of an open port do not repeat the node qualification. Detach the machines of a node before you upgrade its Proxmox packages, then test and qualify it again.
 
 ## Stage A port VM requirements
@@ -238,6 +240,6 @@ There are two ways to reach the engine. The [site file](#site-file-wire-and-engi
 
 * `201` records the `reconcile_ironic` receipt and advances the ledger revision. `engine_record_only` means the UUID and name matched and the record said manageable, off, not in maintenance, with no target state. It **preserves** the prior lease state, including quarantine. Anything else, including an unavailable gateway or incomplete response, records a bounded reason and **quarantines** the lease. Inspect the receipt state, not the HTTP success code. No remote error text is stored.
 * An exact retry returns the original receipt (`200`) without consulting the engine again. A conflicting command or a changed assignment is refused; re-read the lease and receipts before deciding whether to start a fresh observation. A canceled request or database failure may leave no receipt. No background retry runs.
-* Read past records from the existing receipts endpoint. Independent identity, power, wire, previous-path and disk evidence is still required for offline transitions. No outcome permits opening a port, starting a machine, releasing an address or reusing a server. If the engine or its database was restored, stop external work and investigate; this read is not recovery authorization.
+* Read past records from the existing receipts endpoint. Independent identity, power, wire, previous-path and disk evidence is still required for offline transitions. No outcome permits opening a port, starting a machine, releasing an address or reusing a server. This read is not recovery authorization: after a restore of a database use the [comparison of the site](metal-delivery.md#when-the-engine-or-the-portal-lost-its-database).
 
 For an operator-managed installed server, the separate [delivery and return controller](metal-delivery.md) can take ownership of the ledger transitions. It does not enable provisioning or a hardware writer.

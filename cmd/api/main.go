@@ -839,6 +839,7 @@ func run() error {
 		}
 		adminAPIH.SetMetalBind(projectH.BindMetalNetwork)
 		adminAPIH.SetMetalPort(projectH.ChangeMetalPort, projectH.MetalStep)
+		adminAPIH.SetMetalFence(projectH.MetalFence, projectH.OpenMetalFence)
 		if site := cfg.MetalSite; site != nil {
 			projectH.SetMetalSite(metalWiring(site))
 			adminAPIH.SetMetalQualify(projectH.QualifyMetalNode)
@@ -888,6 +889,7 @@ func run() error {
 					Images: metalImages(site.Rental.Images), DNS: site.Rental.DNS, Check: time.Minute,
 					Lease: cfg.Jobs.LeaseDuration, Poll: 5 * time.Second, Wait: 10 * time.Second, Workers: 4, Log: log,
 				}
+				metalStore.SetMaintainer(maintainer)
 				adminAPIH.SetMetalMaintenance(maintainer)
 				adminAPIH.SetMetalBIOS(maintainer)
 				rentals := project.MetalRentals{Runner: maintainer, Classes: metalClasses(site.Rental.Classes), Orders: cfg.MetalOrderEnabled}
@@ -941,7 +943,7 @@ func run() error {
 		Pricing:          pricingRepo,
 		Engine:           pricing.NewEngine(nil),
 		Cloud:            cloudRepo,
-		Registry:         billingRegistry(metricsRepo),
+		Registry:         billingRegistry(metricsRepo, rentalsHeld(metalStore.Held)),
 		VaultMetering:    vaultMetering,
 	})
 	// A project moving to another paying profile is settled on both by the charge job, in the move's own
@@ -2989,11 +2991,30 @@ func templateCatalogConfig(cfg *config.Config, pg *pgdoc.DB, log func(audit.Audi
 	}
 }
 
+// rentalsHeld says whether the charge of rentals waits. An engine that does not answer is asked once a minute, not once for
+// each rental of a pass: every question lasts until the client gives up.
+func rentalsHeld(ask func(context.Context) (string, error)) func(context.Context) bool {
+	var mu sync.Mutex
+	var failed time.Time
+	return func(ctx context.Context) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if time.Since(failed) < time.Minute {
+			return true
+		}
+		why, err := ask(ctx)
+		if err != nil && ctx.Err() == nil {
+			failed = time.Now()
+		}
+		return err != nil || why != ""
+	}
+}
+
 // billingRegistry is the charge job's registry: the billing provider of each cloud row type that is billed.
-func billingRegistry(metricsRepo *metrics.Repo) map[string]billingresource.Provider {
+func billingRegistry(metricsRepo *metrics.Repo, rentalsHeld func(context.Context) bool) map[string]billingresource.Provider {
 	return map[string]billingresource.Provider{
 		cloud.TypeServer:            billingresource.NewServerProvider(metricsRepo),
-		cloud.TypeBaremetalServer:   billingresource.BaremetalProvider{},
+		cloud.TypeBaremetalServer:   billingresource.BaremetalProvider{Held: rentalsHeld},
 		cloud.TypeVolume:            billingresource.NewVolumeProvider(),
 		cloud.TypeFloatingIP:        billingresource.NewFloatingIPProvider(),
 		cloud.TypeImage:             billingresource.NewImageProvider(),

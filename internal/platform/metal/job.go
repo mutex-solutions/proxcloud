@@ -195,6 +195,8 @@ const (
 	always stepOpt = 1 << iota
 	// enabled: the step waits while the project is not enabled.
 	enabled
+	// repairs: the step gives the engine a lost record again. The fence does not hold it when it began behind the fence.
+	repairs
 )
 
 // ended are the steps after the last one. The job is done and the maintenance says how.
@@ -331,8 +333,25 @@ func (r *machineRun) hold(ctx context.Context, why string) error {
 	return r.later(ctx, machineStep{}, waiting(heldBecause+why))
 }
 
-// held says why a request must not leave now. One that has left is followed to its end.
+// held says why a request must not leave now. One that has left is followed to its end, but not past the fence.
 func (r *machineRun) held(ctx context.Context, def machineStep) (string, error) {
+	// Before every step: a saved one may be from before a restore. An engine that does not answer holds back only what
+	// needs its records, once this process has compared the marks.
+	unread := r.compareRecords(ctx, r.Check)
+	why, err := r.Store.Held(ctx)
+	if err != nil && ctx.Err() == nil { // the step's time stands still too: its end would be a power-off
+		r.Log.Warn("metal machine step waits: the restore check failed", "machine", r.m.MachineID, "step", r.m.Step, "err", err)
+		return "the marks of the portal and the engine could not be compared", nil
+	}
+	if err == nil && why != "" && def.opt&repairs != 0 {
+		var f fence
+		if f, err = r.Store.fence(ctx); err == nil && (!f.Closed || r.m.StartedAt.After(*f.ClosedAt)) {
+			why = ""
+		}
+	}
+	if err != nil || why != "" {
+		return why, err
+	}
 	if r.m.work.Sent != nil {
 		return "", nil
 	}
@@ -348,8 +367,8 @@ func (r *machineRun) held(ctx context.Context, def machineStep) (string, error) 
 	if def.opt&always != 0 {
 		return "", nil
 	}
-	if err := r.compareRecords(ctx, r.Check); err != nil {
-		return "", err
+	if unread != nil {
+		return "", unread
 	}
 	if len(r.Disagreements()) > 0 {
 		return "the records of the engine and the portal disagree. GET /metal/stock names the machines", nil

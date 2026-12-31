@@ -241,7 +241,8 @@ delivers a rental, switches it on and off, takes it back, or gives the install e
 key `<machine id>/<generation>`. The row in `metal_maintenance` holds the step and, before a request to the install engine
 leaves, that it leaves. A run does one step and returns the job with `Store.Defer`; the lease is renewed while a port VM is
 cloned. It runs with a `rental` section in the Metal site file. A job whose attempts were used up by stopped processes is
-started over by the runner; an operator's replay is refused (`409`).
+started over by the runner; an operator's replay is refused (`409`). After a restore of the portal's database or the
+engine's every step waits until an operator [has compared the records](metal-delivery.md#when-the-engine-or-the-portal-lost-its-database).
 
 What a try does outside is in its row before it is done: `startedAt`, each TXT value, and `finalizingAt` directly before the
 order is finalized, the only step after which the authority makes a certificate. The step is refused when the lease is

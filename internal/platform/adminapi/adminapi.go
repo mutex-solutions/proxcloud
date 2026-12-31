@@ -65,6 +65,8 @@ type Handler struct {
 	metalWireScript  func(node, port string) (string, error)
 	metalIronic      func(context.Context, string, metal.IronicRequest, string) (metal.Receipt, bool, error)
 	metalDelivery    func(context.Context, string, metal.DeliveryRequest, string) (metal.Receipt, bool, error)
+	metalFence       func(context.Context) (metal.FenceReport, error)
+	metalOpenFence   func(ctx context.Context, evidence, actor string) (metal.FenceReport, bool, error)
 	metalPort        func(context.Context, string, metal.PortRequest, string) (metal.Port, bool, error)
 	metalStep        func(context.Context, string, func() (metal.Receipt, bool, error)) (metal.Receipt, bool, error)
 	metalProfiles    *metal.Store
