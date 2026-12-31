@@ -1131,6 +1131,25 @@ runs. From v1.0.14 it puts a new label on running pods, which needs a change of 
 `TestSandboxChartMoveFrom030` compares the published charts with this one. Not run on a cluster. The platform BOM
 pins it from 0.20.0 on (`upgradeFrom` 0.1.0, 0.2.1 to 0.2.7 and 0.3.0).
 
+**The move to chart 0.3.3.** 0.3.3 changes the runtime image, the proxy image and the pod policies. Both images are the CI builds of
+`72e78fcc` (`dev-72e78fc`, by digest), whose sources are those of `main` `09eaad6e`. Neither has a finding of high or critical
+severity with a fix (Trivy 0.77.0, 2027-01-01).
+
+- **Runtime:** a command run with `EXEC` no longer sees the sandbox's own access token and the cluster's address in its environment.
+  `envd` is the same version.
+- **Proxy:** request headers above 64 KiB get the answer `431`, and a connection that has had no request for two minutes is closed.
+  WebSockets and open streams are not. `FUNCTION_INTERNAL_SOURCES`, which the chart does not set, closes function hosts when its value
+  names no address range.
+- **Pod policies:** a tenant or build pod that tolerates the taint of the system nodes is refused. The portal makes no such pod.
+- **On a move from 0.3.2 the `node-setup` pods restart**, one sandbox machine at a time, **and the replicas of `sandbox-proxy` are replaced**, one
+  at a time with their drain: a connection to a sandbox or a function that is still open about two minutes later is cut once, and the
+  client connects again. From 0.3.0 or 0.3.1 the agent-sandbox controller restarts once too. No other pod restarts, and neither
+  does containerd. gVisor stays at 20261225.0.
+- **Sandboxes and functions that run stay.** No machine is replaced.
+- **From 0.2.7 or older** the move also makes the changes above it in this section.
+
+`TestSandboxChartMoveFrom030` compares the published charts with this one. Not run on a cluster. No platform BOM pins it yet.
+
 A site of the installer gets gVisor, busybox and agent-sandbox with `make upgrade` (stage 55 applies `deploy/sandbox-cluster`), and pause when it has a
 sandbox registry.
 

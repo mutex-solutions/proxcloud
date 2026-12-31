@@ -311,7 +311,7 @@ spec:
       initContainers:
       # The copy is atomic (tmp + mv), so a rollout never hands a starting sandbox a half-written binary.
       - name: sandbox-runtime
-        image: ghcr.io/mutex-solutions/proxcloud-sandbox-runtime:dev-a77da90@sha256:81c78fc1155a24069b8083a7d8fd91dac4491eda91ab678c8581a1070a7612f7
+        image: ghcr.io/mutex-solutions/proxcloud-sandbox-runtime:dev-72e78fc@sha256:377d0b0c48e50e28aab0d2c21c950b732382bbde059c1ccaf307286cfae5687a
         env: [{name: DEST, value: /host/opt/proxcloud-sandbox/bin}]
         resources:
           requests: {cpu: 10m, memory: 16Mi}
@@ -495,7 +495,7 @@ spec:
       securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: proxy
-          image: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-29fc9e8@sha256:cdbb5f3c788d81bdf82c6240fbcd24da92c4d27038370b1af86efde773bdc3f4
+          image: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-72e78fc@sha256:19e8109f90987352ca704376377d78f43827005fcbd82ae8d787a38db0aac0d0
           env:
             - {name: SANDBOX_TLS_DIR, value: /etc/sandbox-proxy/tls}
             - {name: DRAIN_TIMEOUT, value: "120s"}

@@ -14,6 +14,10 @@ const (
 	sandboxBuildChart = "../../deploy/charts/proxcloud-sandbox"
 	// runtime032 is the build chart 0.3.2 pins (main a77da904), with the fixed busybox packages.
 	runtime032 = "ghcr.io/mutex-solutions/proxcloud-sandbox-runtime:dev-a77da90@sha256:81c78fc1155a24069b8083a7d8fd91dac4491eda91ab678c8581a1070a7612f7"
+	// runtime033 and proxy033 are the builds chart 0.3.3 pins (72e78fcc), proxy027 the one of 0.2.7 to 0.3.2 (main 29fc9e89).
+	runtime033 = "ghcr.io/mutex-solutions/proxcloud-sandbox-runtime:dev-72e78fc@sha256:377d0b0c48e50e28aab0d2c21c950b732382bbde059c1ccaf307286cfae5687a"
+	proxy033   = "ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-72e78fc@sha256:19e8109f90987352ca704376377d78f43827005fcbd82ae8d787a38db0aac0d0"
+	proxy027   = "ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-29fc9e8@sha256:cdbb5f3c788d81bdf82c6240fbcd24da92c4d27038370b1af86efde773bdc3f4"
 )
 
 // withController109 puts agent-sandbox v1.0.9 back into a render of chart 0.3.2 (v1.0.13): the image of the controller, the
@@ -57,7 +61,8 @@ const sandboxGraceField = `              readinessGracePeriodSeconds:
 
 func TestSandboxBuildChartOff(t *testing.T) {
 	helm := helmBin(t)
-	// Raw 0.2.8 renders (Helm v3.21.4). Only the runtime image and agent-sandbox differ since (0.3.2), and the taint of the system nodes (0.3.3).
+	// Raw 0.2.8 renders (Helm v3.21.4). Only the runtime image and agent-sandbox differ since (0.3.2), and the proxy image and
+	// the taint of the system nodes (0.3.3).
 	for example, want := range map[string]string{
 		"separate-functions": "865627474b4e6545eb71704c0c6b7c941d2aae90e3b5857da8fcda0d149e59dc",
 		"separate":           "e35040de0164d7f19e827be3e90b07b573b560ae3c864d74380bb6777cdc45ee",
@@ -70,7 +75,8 @@ func TestSandboxBuildChartOff(t *testing.T) {
 				if err != nil {
 					t.Fatalf("helm template: %v\n%s", err, out)
 				}
-				out = bytes.ReplaceAll(withTolerations032(t, withController109(t, out)), []byte(runtime032), []byte(runtime025))
+				out = withTolerations032(t, withController109(t, out))
+				out = []byte(strings.NewReplacer(runtime033, runtime025, proxy033, proxy027).Replace(string(out)))
 				if got := fmt.Sprintf("%x", sha256.Sum256(out)); got != want {
 					t.Errorf("disabled render differs from 0.2.8: got %s, want %s", got, want)
 				}
@@ -79,9 +85,10 @@ func TestSandboxBuildChartOff(t *testing.T) {
 	}
 }
 
-// The moves from the published 0.3.0 and 0.3.1 to the chart in the tree (0.3.3): node-setup's runtime image, so its pods are
-// replaced one machine at a time, and the agent-sandbox controller. No other pod is replaced. From 0.3.0, with builds on, the build namespace's policy
-// gains its deny too. The policies refuse the taint of the system nodes (0.3.3). The plan says the same of the pods.
+// The moves from the published 0.3.0, 0.3.1 and 0.3.2 to the chart in the tree (0.3.3): node-setup's runtime image, so its pods
+// are replaced one machine at a time, sandbox-proxy's image, so its replicas are too, and from below 0.3.2 the agent-sandbox
+// controller. No other pod is replaced. From 0.3.0, with builds on, the build namespace's policy gains its deny too. The
+// policies refuse the taint of the system nodes (0.3.3). The plan says the same of the pods.
 func TestSandboxChartMoveFrom030(t *testing.T) {
 	helm := helmBin(t)
 	on := []string{"--set", "builds.enabled=true,builds.registryAddress=192.0.2.40,functions.builds.enabled=true," +
@@ -89,6 +96,7 @@ func TestSandboxChartMoveFrom030(t *testing.T) {
 	for from, digest := range map[string]string{
 		"0.3.0": "sha256:39ad26f27f82b07a27285e23128122b575112a682e75cd35eb2586bc66895a4d",
 		"0.3.1": "sha256:36a6da843af23b27ad9d97ad2cffab0c9206e418831076a040989d15a3e71f87",
+		"0.3.2": "sha256:7bc45a63e94a9280d1162da8235247f5c44f630ceb819daea25de399b69eaadd",
 	} {
 		old := pinnedChart(t, Chart{Repo: "ghcr.io/mutex-solutions/charts", Name: "proxcloud-sandbox", Version: from, Digest: digest})
 		for _, example := range []string{"shared", "shared-functions", "separate", "separate-functions"} {
@@ -100,7 +108,10 @@ func TestSandboxChartMoveFrom030(t *testing.T) {
 						t.Fatalf("%s: helm template: %v\n%s", name, err, out)
 					}
 					if chart == sandboxBuildChart {
-						out = withTolerations032(t, withController109(t, out))
+						out = withTolerations032(t, out)
+						if from != "0.3.2" {
+							out = withController109(t, out)
+						}
 					}
 					objects := map[string]map[string]any{}
 					for _, o := range yamlObjects(t, out) {
@@ -109,7 +120,8 @@ func TestSandboxChartMoveFrom030(t *testing.T) {
 					return objects
 				}
 				was, is := render(old), render(sandboxBuildChart)
-				sameButRuntime(t, name, runtime032, was, is)
+				sameButRuntime(t, name, runtime033, was, is)
+				sameButProxyImage(t, name, was, is)
 				if extra != nil && from == "0.3.0" {
 					specs, _ := is["CiliumNetworkPolicy/build-egress"]["specs"].([]any)
 					if len(specs) == 0 || specs[0].(map[string]any)["ingressDeny"] == nil {

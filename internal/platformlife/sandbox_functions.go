@@ -589,8 +589,8 @@ func (in *Installation) functionsStop() string {
 // image, the config checksum changes the pod template; from 0.5.1 to 0.5.2 the image does, and to 0.5.4 and 0.5.5 the configuration (TestServicesGatewayMoveChangesOnlyTheConfig).
 func rollsGateway(row PlanChange) bool { return row.From != "0.3.3" || row.To != storePagesChart }
 
-// The charts 0.2.7 to 0.3.2 have the same proxy image and settings, also with functions enabled. A later chart counts as one
-// that replaces the proxy until TestSandboxChartMoveFrom030 or one like it has compared it.
+// The charts 0.2.7 to 0.3.2 have the same proxy image and settings, also with functions enabled. 0.3.3 has a newer proxy
+// image (TestSandboxChartMoveFrom030), and a later chart counts as one that replaces the proxy until a test has compared it.
 func rollsSandboxProxy(row PlanChange) bool {
 	return !versionAtLeast(row.From, "0.2.7") || versionAtLeast(row.To, "0.3.3")
 }
@@ -660,23 +660,31 @@ func (in *Installation) featureRows(changes []PlanChange, to *BOM) []PlanChange 
 			"sandbox or to a function, that is still open two minutes later is cut once. Running sandboxes stay, and no machine is replaced."
 		// 0.3.2 brings a newer agent-sandbox controller, one pod without customer workload.
 		const controller = " The agent-sandbox controller restarts: a sandbox that is started or ended in those seconds waits for it."
+		const newProxy = " The image of sandbox-proxy changes: its replicas are replaced one at a time, and a connection still open through a replica when it stops is cut once."
 		after := proxy
 		switch {
 		case row.From == "0.2.6" && row.To == "0.2.7":
 			after = proxyOnly
-		case row.To == "0.3.2" && versionAtLeast(row.From, "0.2.8"): // the runtime image and the controller, the same gVisor
-			after = " This move changes the image that brings the sandbox runtime to the machines: the node-setup pods are replaced, one sandbox machine at a time." + controller +
-				" No other pod is restarted: the proxy stays up and keeps its connections. Running sandboxes and function instances stay. " +
-				"gVisor and containerd are not touched, and no machine is replaced."
-		case row.To == "0.3.2" || row.To == "0.3.0" || row.To == "0.2.8":
+		case (row.To == "0.3.3" || row.To == "0.3.2") && versionAtLeast(row.From, "0.2.8"): // the same gVisor
+			after = " This move changes the image that brings the sandbox runtime to the machines: the node-setup pods are replaced, one sandbox machine at a time."
+			if !versionAtLeast(row.From, "0.3.2") {
+				after += controller
+			}
+			if rollsSandboxProxy(row) {
+				after += newProxy + " No other pod is restarted."
+			} else {
+				after += " No other pod is restarted: the proxy stays up and keeps its connections."
+			}
+			after += " Running sandboxes and function instances stay. gVisor and containerd are not touched, and no machine is replaced."
+		case row.To == "0.3.3" || row.To == "0.3.2" || row.To == "0.3.0" || row.To == "0.2.8":
 			after = " The node-setup pods update gVisor on every sandbox machine, one at a time. The telemetry and template prepull pods restart. " +
 				"Running sandboxes and function instances keep their old gVisor until they end. New ones use the new version. No machine is replaced."
 			if rollsSandboxProxy(row) {
-				after += " The image of sandbox-proxy changes: its replicas are replaced one at a time, and a connection still open through a replica when it stops is cut once."
+				after += newProxy
 			} else {
 				after += " The proxy stays up and keeps its connections."
 			}
-			if row.To == "0.3.2" {
+			if versionAtLeast(row.To, "0.3.2") {
 				after += controller
 			}
 		}
