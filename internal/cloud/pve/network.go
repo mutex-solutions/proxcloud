@@ -1638,7 +1638,8 @@ func (s *Service) revokeSubnetAccess(ctx context.Context, projectID string, subs
 	return nil
 }
 
-// SetSubnetSNAT stages the outbound-internet switch of a subnet.
+// SetSubnetSNAT stages the outbound-internet switch of a subnet. Proxmox leaves the NAT rule of a subnet that is switched off
+// or deleted on the nodes, and its API cannot remove it: installer/playbooks/files/proxcloud-snat-cleanup.py does, there.
 func (s *Service) SetSubnetSNAT(ctx context.Context, projectID, vnet, cidr string, snat bool) error {
 	sub, _, err := s.ownedSubnet(ctx, projectID, vnet, cidr)
 	if err != nil {

@@ -180,7 +180,8 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
    node: no rights for GPU mappings (`/mapping/pci`, we chose no GPUs) and VM id 9999 in use (`csi-vmid`, see
    [VM id 9999 and the CSI volumes](managed-services.md#vm-id-9999-and-the-csi-volumes)). **Save provider**.
 3. **Network.** The default zone (ours: `pc`, a simple zone without DHCP), the project network range `cidrPool` (set
-   once; ours `10.100.0.0/16`), blocked networks (ours: the part of the platform network the platform machines use),
+   once; ours `10.100.0.0/16`; without the installer, give it to the
+   [clean-up of leftover SNAT rules](cloud-integration.md#leftover-snat-rules) on every node), blocked networks (ours: the part of the platform network the platform machines use),
    and Server seeds: **On an ISO**. Where those ISOs go has no field in the wizard: it is the key `isoStorage` in the
    JSON block **Server seeds (user-data delivery)** of the Proxmox provider's page, tab **Connection**
    (`config.metadata.isoStorage`; the wizard's save keeps it). A server created with a password, user-data or

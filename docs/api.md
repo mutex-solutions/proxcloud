@@ -905,6 +905,11 @@ they came. The second carries no `Retry-After`: only the operator ends it,
 and its reason is on the provider (`config.networkChanges`, below). A
 `SET_SNAT` to the value the subnet has already answers `200` and applies nothing.
 
+`SET_SNAT` with `snat: false` answers when Proxmox has applied the change, and the subnet's servers lose their way out,
+open connections included, within a minute after that. Proxmox itself leaves its NAT rule on the nodes: this needs
+ProxCloud's [clean-up script](cloud-integration.md#leftover-snat-rules) on every Proxmox node. Without it the servers keep
+their outbound internet although the answer says `snat: false`, and the API cannot tell whether the script is there.
+
 <a id="project-public-network-policy"></a>Project public-network policy: `GET /api/v1/project/{id}/public-networks` lists
 the external (public) networks the project is allowed to use, and
 `PUT /api/v1/admin/project/{id}/public-networks` (operator console surface) sets

@@ -325,6 +325,7 @@ test("Forward keeps an edited subnet dialog when the switch is dismissed", async
   await expect(page).toHaveURL(/networks\?location=a$/)
   await page.goBack()
   await page.getByRole("tab", { name: "Subnets" }).click()
+  await expect(page.getByText("clean-up script on the site's Proxmox nodes")).toBeVisible()
   await page.getByRole("button", { name: "Add subnet" }).click()
   const cidr = page.getByLabel("CIDR (optional)")
   await cidr.fill("192.0.2.0/24")

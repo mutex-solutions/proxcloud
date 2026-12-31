@@ -97,6 +97,8 @@ What a site must do, one of:
 - **Route, do not NAT.** Give tenant subnets a route to the load balancer pool without source
   NAT (SNAT off on the networks that use databases, or a VLAN zone, and on the services side a
   route back to the tenant ranges), and tell tenants to put their own subnet in `allowedCidrs`.
+  Switching SNAT off on an existing network needs the [clean-up script](cloud-integration.md#leftover-snat-rules) on the
+  Proxmox nodes: without it the load balancer goes on seeing the node's address.
   With SNAT off in an EVPN or `simple` zone the Proxmox nodes still route the traffic, so the
   provider's isolation rules still keep tenants away from each other and from the rest of the
   services network. In a VLAN zone the site's router does the routing, so it must keep tenants

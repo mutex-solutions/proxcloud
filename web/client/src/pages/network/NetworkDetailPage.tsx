@@ -259,6 +259,10 @@ function SubnetsTab({ pid, network }: { pid: string; network: CloudResource }) {
           </TableBody>
         </Table>
       </div>
+      <p className="mt-2 text-xs text-muted-foreground">
+        Switching outbound internet off takes up to a minute, and works only when your operator has installed the
+        clean-up script on the site's Proxmox nodes. <Link className="underline" to="/docs/guides/networks#subnets-and-routing">Learn more</Link>
+      </p>
       <Dialog open={addOpen} onOpenChange={setAddOpen} hasDraft={!!cidr}>
         <DialogContent>
           <DialogHeader>
