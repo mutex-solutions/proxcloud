@@ -863,6 +863,7 @@ stop a callback. Timeout-only changes made new-holder/carrier cleanup unsafe.
 | `CheckServerDeleteBackups`, `RetireServerWithoutBackupPurge` | Under rebuild admission, prove the bound VM, store backing, visibility and absence of owned archives. The guarded path never invokes archive deletion. On keep, recheck the disk roles before protection removal and before each move; the final destroy still requires the original boot disk and no data disks. |
 | `GuardedVolumeWrite`, `MarkGuardedVolume`, `FollowGuardedVolume` | Check the holder lease in the row transaction. Bind the mark to the original carrier and follow only this request's observed move without replacing a destination row. Task settlement and row follow are separate; unresolved marks require investigation. |
 | Admin holder status / poll | Admin-only evidence read, exact operation ID for poll-only recovery. No force-clear API. |
+| `SettleHolderOperation`, `SettleDeadMoves` | The services sync, before it lists: observe the project's open operation once its task has ended, then end legacy move marks past `MoveKeepFor`. The second needs the holder lease, no open operation, all nodes online and no running task on the source VM or a holder. A row follows its disk only along moves the journal settled as `SUCCEEDED`. No PVE mutation. |
 | `settleUnstarted` | A row without a UPID settles as `REFUSED` only when it is at least 15 minutes old, the node runs no task for the VM, and the VMs read back with their identity and exactly the recorded disks. A changed disk stays held. |
 
 ```mermaid

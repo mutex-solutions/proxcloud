@@ -45,6 +45,12 @@ before it starts a task, and answers a failed check with one of a fixed set of t
 quorum and so on). Such an answer settles the row as `REFUSED` at once. **No task is killed; no carrier, new
 holder or legacy blank VM is destructively compensated.**
 
+The 15-minute sync observes a project's open operation at its start, as the administrator's poll does, once its task has
+ended (without a UPID: once the row is 15 minutes old). An operation whose API process died so settles by itself, and
+the volume rows are read again in that sync. One that a request still waits for is left alone. While an operation is
+open the project's servers are metered and billed; only its volume rows and address releases wait
+([vm-inventory-safety.md](vm-inventory-safety.md#a-volume-operation-that-is-open)).
+
 Known UPID recovery polls only. Even a retry that successfully settles previous
 work returns409 requesting a refresh; it never falls through to allocate/move a
 second disk. Settling requires a stopped task and fresh node-scoped SMBIOS UUID,
@@ -78,7 +84,7 @@ the proof below. Neither age nor an absent task history settles anything alone.
 ## Operations without a UPID
 
 A row without a UPID is a lost answer, or a refusal that an older version did not
-recognize. The next volume action of the project, or the administrator's poll, settles
+recognize. The 15-minute sync, the next volume action of the project or the administrator's poll settles
 it as `REFUSED` when all of this is true:
 
 - the row is at least 15 minutes old, so no request can still be on its way;

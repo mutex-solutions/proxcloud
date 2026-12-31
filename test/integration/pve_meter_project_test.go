@@ -47,6 +47,7 @@ type meterSite struct {
 	mute bool   // the VM list does not answer
 	read func() // called at each read of the VM list
 	job  *syncjob.Job
+	ops  pve.HolderOperationStore // nil = the provider has no operation journal
 }
 
 func meterUUID(id int) string { return fmt.Sprintf("00000000-0000-4000-8000-000000000%d", id) }
@@ -78,7 +79,7 @@ func newMeterSite(t *testing.T, created time.Time, vms ...*meterVM) *meterSite {
 	}
 	s.job = syncjob.New(project.NewRepo(s.db), externalservice.NewService(externalservice.NewRepo(s.db), textcrypt.New("dev-key")), s.cloud, nil).
 		WithProxmoxFactory(func(es *externalservice.ExternalService) (*pve.Service, error) {
-			return &pve.Service{C: c, ServiceID: es.ID, PoolPrefix: "pc-"}, nil
+			return &pve.Service{C: c, ServiceID: es.ID, PoolPrefix: "pc-", HolderOperations: s.ops}, nil
 		}).WithAudit(audit.NewService(audit.NewRepo(s.db), nil)).WithNow(func() time.Time { return s.now })
 	return s
 }

@@ -261,6 +261,12 @@ func (s *Service) readVMInventory(ctx context.Context, project, typ string, samp
 		if _, err := uuid.Parse(id); err != nil || id == uuid.Nil.String() || cfg.Int("template") != r.Template || cfg.Str("tags") != r.Tags {
 			return bad(errors.New("VM config identity or shape disagrees with page"))
 		}
+		// A holder whose create the API did not get to name (RemoveBlankVMs): nobody's server, with no disk. Its
+		// generated name never matches, and the project would stay unproved for as long as the VM is there.
+		if blankRow(r) && blankConfig(cfg) {
+			inv.configs[r.VMID] = cfg
+			continue
+		}
 		if cfg.Str("name") != r.Name {
 			if cfg.Str("name") == "" {
 				// An unnamed guest can be published under a generated name indefinitely. It still
@@ -464,7 +470,10 @@ func (v *vmInventory) verify(ctx context.Context, typ string, cached, listed []c
 	if v == nil {
 		return bad("", "VM proof unavailable", nil)
 	}
-	if v.svc.HolderOperations != nil {
+	// An open volume operation leaves open where a disk is, not whether a server or an image is there: those are read
+	// here. Holding them back too made the whole project free of charge for as long as a copy ran. The release of an
+	// address (wholeCluster) still waits for it.
+	if v.svc.HolderOperations != nil && (typ == cloud.TypeVolume || v.wholeCluster) {
 		op, err := v.svc.HolderOperations.Pending(ctx, v.svc.holderScope(v.project))
 		if err != nil || op != nil {
 			return bad("", "unresolved holder operation; retain inventory", err)
