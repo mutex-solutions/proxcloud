@@ -295,3 +295,37 @@ test("tag dates distinguish a push from first sight and leave deletion unchanged
   await expect(page.getByText("Created", { exact: true })).toBeVisible()
   await expect(page.getByText(/Last pulled|Pull history since/)).toHaveCount(0)
 })
+
+test("anonymous pulls turned off: a mirror without a login says so and takes one, registry.k8s.io is switched off", async ({ page }) => {
+  const mirror = { host: "ghcr.io", updatedAt: "2026-01-01T00:00:00Z", state: "ready" }
+  const project = { id: "p1", name: "p1", status: "ENABLED", services: [at], memberships: [{ sub: "u-1", role: "OWNER" }] }
+  await open(page, { enabled: true }, undefined, undefined, {
+    "GET /project": [project],
+    "GET /project/p1": project,
+    "GET /project/p1/registry": { host: "registry.example.com", prefix: "p1", state: "READY", usedBytes: 0, quotaGiB: 10, mirrors: true },
+    "GET /project/p1/registry/mirrors": {
+      settings: { enabled: true, hosts: ["ghcr.io", "quay.io", "registry.k8s.io"], anyPublic: false, anonymous: false, max: 5 },
+      mirrors: [mirror, { ...mirror, host: "quay.io", username: "puller" }, { ...mirror, host: "registry.k8s.io" }],
+    },
+    "PUT /project/p1/registry/mirrors/ghcr.io": { ...mirror, username: "octo" },
+  })
+  await page.getByRole("tab", { name: "Mirrors" }).click()
+  const card = (host: string) => page.locator("section").filter({ has: page.getByRole("heading", { name: host }) })
+  const refused = /turned anonymous mirrors off/, off = /has switched this mirror off/, change = { name: "Change login" }
+  await expect(card("registry.k8s.io").getByText(off)).toBeVisible()
+  await expect(card("registry.k8s.io").getByText(refused)).toHaveCount(0)
+  await expect(card("registry.k8s.io").getByRole("button", change)).toHaveCount(0)
+  await expect(card("registry.k8s.io").getByRole("button", { name: "Remove mirror" })).toBeVisible()
+  await expect(card("quay.io").getByText(/automatic cleanup is paused/i)).toHaveCount(0)
+  await expect(card("ghcr.io").getByText(off)).toHaveCount(0)
+  await expect(card("ghcr.io").getByText(refused)).toBeVisible()
+
+  await card("ghcr.io").getByRole("button", change).click()
+  await page.getByLabel("User", { exact: true }).fill("octo")
+  await page.getByLabel("Access token", { exact: true }).fill("example")
+  await page.getByLabel("Test image").fill("owner/app:v1")
+  const request = page.waitForRequest((r) => r.method() === "PUT")
+  await page.getByRole("button", { name: "Save mirror" }).click()
+  expect((await request).postDataJSON()).toEqual({ username: "octo", password: "example", testImage: "owner/app:v1" })
+  await expect(page.getByText("Mirror saved")).toBeVisible()
+})

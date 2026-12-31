@@ -39,7 +39,7 @@ export function Mirrors({ pid, target, prefix }: { pid: string; target: Registry
     },
   })
   function edit(m?: Mirror) {
-    setEditing(m); setHost(m?.host ?? ""); setUsername(m?.username ?? ""); setPassword(""); setTestImage(""); setAnonymous(!!m && !m.username)
+    setEditing(m); setHost(m?.host ?? ""); setUsername(m?.username ?? ""); setPassword(""); setTestImage(""); setAnonymous(!!m && !m.username && !!list.data?.settings.anonymous)
   }
   const save = useMutation({
     mutationFn: () => apiFetch<Mirror>(`${path}/${encodeURIComponent(host)}${target.search}`, {
@@ -54,7 +54,10 @@ export function Mirrors({ pid, target, prefix }: { pid: string; target: Registry
   if (list.error) return <LoadError subject="mirrors" error={list.error} retry={() => void list.refetch()} />
   if (!list.data) return <p role="status">Loading mirrors…</p>
   const { settings, mirrors } = list.data
-  const off = (m: Mirror) => !settings.enabled || (!settings.anyPublic && !settings.hosts.includes(m.host))
+  // registry.k8s.io takes no login: with anonymous pulls refused there is nothing the project can change.
+  const off = (m: Mirror) => !settings.enabled || (!settings.anyPublic && !settings.hosts.includes(m.host)) || (m.host === "registry.k8s.io" && !settings.anonymous)
+  // No login and anonymous pulls refused: the worker skips this mirror though the switch is on.
+  const loginRefused = (m: Mirror) => !settings.anonymous && !m.username && !off(m)
   return (
     <div className="grid gap-4 text-sm">
       <p>Pull a tag to cache the linux/amd64 image. Storage counts toward the project quota and bill. Everyone with project pull access can use these images, even after the upstream login expires.</p>
@@ -68,6 +71,7 @@ export function Mirrors({ pid, target, prefix }: { pid: string; target: Registry
           {m.last429 && <p>Last rate limit (429): {fmtDateTime(m.last429)}</p>}
           {m.retryAt && <p>Retry after {fmtDateTime(m.retryAt)}</p>}
           {off(m) && m.state !== "removing" && <p>The operator has switched this mirror off. Automatic cleanup is paused: cached images stay and are billed until you delete them or remove the mirror.</p>}
+          {loginRefused(m) && m.state !== "removing" && <p>The operator turned anonymous mirrors off: this mirror has no login, so automatic cleanup is paused. Cached images stay and are billed. Change login to add one and resume.</p>}
           {manage && m.state !== "removing" && <div className="flex flex-wrap items-center gap-2">
             {!off(m) && <Button variant="outline" disabled={save.isPending || remove.isPending} onClick={() => edit(m)}>Change login</Button>}
             {confirm !== m.host ? <Button variant="ghost" disabled={save.isPending || remove.isPending} onClick={() => setConfirm(m.host)}>Remove mirror</Button> : <>
