@@ -30,12 +30,14 @@ COPY --from=node /usr/local/bin/node /opt/mcp/node/bin/node
 # exceljs declares: remove that override once a released exceljs accepts unzipper ^0.12.4. zod, minimatch, glob and
 # uuid are lifted for open Dependabot advisories (GHSA-mrhx-c7xc-m3w5, GHSA-3924-r96c-gp9w, GHSA-c859-jr93-m5j4,
 # GHSA-g3hv-75wg-m249, GHSA-c6wh-w8c3-cv3g, GHSA-3g3m-2fjr-6pw4, GHSA-w5hq-g745-h8pq), as are axios
-# (GHSA-26pv-57r2-4g6r) and hono (GHSA-fchq-xxfc-3c5m), and all land on one version each,
+# (GHSA-26pv-57r2-4g6r) and hono (GHSA-fchq-xxfc-3c5m), minimatch and glob again for later ones (GHSA-49wm-jrhm-7jr8,
+# GHSA-2mvf-44v5-7m6v, GHSA-p9q2-3w37-w9wr, GHSA-69rp-mmxg-f33g, GHSA-x3pc-7mcg-p4r2, GHSA-w4g8-mp59-hhc3,
+# GHSA-ph72-6qx5-m2gq; glob 15.0.14 needs minimatch 11.0.26), and all land on one version each,
 # which the check below enforces: remove the override once every server's own range admits it. One exception:
 # minimatch is lifted only from 7 up, the versions the advisories name. desktop-commander 0.3.1 declares zod 3 and builds
 # its tool schemas with zod-to-json-schema 3.25, which reads no zod 4 schema: patch-desktop-commander.mjs points both of
 # its zod 3 readers at zod 4's own JSON Schema writer (fail closed on the version and on every file's sha256), so the
-# tree holds no zod 3. The pinned node:22 donor meets the engines of glob 14 and minimatch 11 (a server declaring a
+# tree holds no zod 3. The pinned node:22 donor meets the engines of glob 15 and minimatch 11 (a server declaring a
 # narrower range only gets an EBADENGINE warning from npm).
 # --install-strategy=shallow is the layout `-g` uses: each server at lib/node_modules/<name> with its own dependency
 # tree, and only the servers' own bins in lib/node_modules/.bin, which /opt/mcp/npm/bin links to (the gateway's PATH).
@@ -62,7 +64,7 @@ find /opt/mcp/npm/lib/node_modules -path '*/node_modules/@modelcontextprotocol/s
   -o -path '*/node_modules/hono/package.json' \
   | /opt/mcp/node/bin/node -e '
 const fs = require("fs");
-const want = { "@modelcontextprotocol/sdk": "1.32.2", "basic-ftp": "6.2.6", "unzipper": "0.12.5", "zod": "4.6.7", "minimatch": "11.0.10", "glob": "14.0.9", "uuid": "14.0.3", "axios": "1.22.0", "hono": "4.13.26" };
+const want = { "@modelcontextprotocol/sdk": "1.32.2", "basic-ftp": "6.2.6", "unzipper": "0.12.5", "zod": "4.6.7", "minimatch": "11.0.26", "glob": "15.0.14", "uuid": "14.0.3", "axios": "1.22.0", "hono": "4.13.26" };
 // The one exception package.json makes: minimatch below 7 is outside every advisory, so only minimatch >= 7 is lifted.
 const allowed = (f, n, v) => v === want[n] || (n === "minimatch" && Number(v.split(".")[0]) < 7);
 const seen = {};
