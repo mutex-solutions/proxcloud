@@ -163,7 +163,7 @@ func (id MetalPortIdentity) disks(cfg VMConfig) (map[string]string, error) {
 	for _, nic := range nicKeys(bare) {
 		delete(bare, nic)
 	}
-	_, ok := runnerRoot(bare, id.Storage, id.VMID, false)
+	_, ok := runnerRoot(bare, id.Storage, id.VMID, 0, false) // always a full clone
 	if !ok || !runnerIsolatedConfig(bare) || cfg.Str("name") != id.name() || cfg.Str("digest") == "" || cfg.Str("lock") != "" || cfg.Int("template") != 0 {
 		return nil, errPortIdentity
 	}
