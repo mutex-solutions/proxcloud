@@ -348,7 +348,7 @@ type SmokePVE interface {
 	PassOver(ctx context.Context, node string, src int, o pve.CloneOpts, err error) error
 	GetVMStatus(ctx context.Context, node string, vmid int) (*pve.VMStatus, error)
 	Nodes(ctx context.Context) ([]pve.Node, error)
-	WaitTask(ctx context.Context, upid pve.UPID) error
+	WaitTaskWarned(ctx context.Context, upid pve.UPID) (bool, error)
 	StorageContents(ctx context.Context, node, storage, content string, vmid int) ([]pve.StorageContent, error)
 	DeleteStorageVolume(ctx context.Context, node, storage, vol string) error
 	TaskRunning(ctx context.Context, node string, vmid int, typ string) (bool, error)
@@ -1132,9 +1132,16 @@ func (x *SmokeExecutor) sleep(ctx context.Context, deadline time.Time) error {
 
 // wait bounds a PVE task by TaskWait.
 func (x *SmokeExecutor) wait(ctx context.Context, up pve.UPID) error {
+	_, err := x.waitWarned(ctx, up)
+	return err
+}
+
+// waitWarned is wait for a destroy: a task that ends with warnings has removed the VM and kept what it could not free
+// (a busy ZFS dataset).
+func (x *SmokeExecutor) waitWarned(ctx context.Context, up pve.UPID) (bool, error) {
 	wctx, cancel := context.WithTimeout(ctx, x.TaskWait)
 	defer cancel()
-	return x.PVE.WaitTask(wctx, up)
+	return x.PVE.WaitTaskWarned(wctx, up)
 }
 
 // addCloudInit gives the test VM of a template without a Proxmox cloud-init drive the one an import of this variant would
@@ -1311,13 +1318,12 @@ func (x *SmokeExecutor) destroyOwned(ctx context.Context, f Fence, jobID string,
 		return err
 	}
 	// Its own disks only: a volume that stood under its VMID before it can be somebody's (pve.PassOver).
+	warned := false
 	up, err := x.PVE.DeleteVMConfigDisks(ctx, p.Node, vmid)
 	if err == nil {
-		err = x.wait(ctx, up)
+		warned, err = x.waitWarned(ctx, up)
 	}
-	// A destroy task that ends "WARNINGS" has removed the VM and kept what it could not free (a busy ZFS dataset).
-	warned := err != nil && strings.Contains(err.Error(), "WARNINGS")
-	if err != nil && !pve.IsNotFound(err) && !warned {
+	if err != nil && !pve.IsNotFound(err) {
 		return err
 	}
 	if exists, _, _, err := x.owned(ctx, jobID, p, vmid); err != nil {

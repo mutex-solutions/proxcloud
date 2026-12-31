@@ -22,6 +22,7 @@ func TestFencedAttachCleanupDefersNeverDestroyUnknown(t *testing.T) {
 				"GET " + carrierPath + "/pending":            say(`{"data":[]}`),
 				"GET /api2/json/nodes/pve1/qemu/102/config":  say(`{"data":{"smbios1":"uuid=target","scsi0":"nas:vm-102-disk-0,size=8G"}}`),
 				"GET /api2/json/nodes/pve1/qemu/102/pending": say(`{"data":[]}`),
+				"GET " + carrierPath + "/snapshot":           say(`{"data":[{"name":"current"}]}`),
 				"POST " + carrierPath + "/move_disk":         refuse,
 				"DELETE " + carrierPath:                      func(w http.ResponseWriter, r *http.Request) { deletes++ },
 			}

@@ -1106,6 +1106,8 @@ named after its disk (`vm-<vmid>-disk-N`, where `<vmid>` is the VM that holds
 the project's detached volumes on that node, not the deleted server), when its
 row cannot follow the disk: for example a type change or an attach of that
 volume is under way, or the project's disks cannot be listed after the delete.
+A data volume that a snapshot of the server names cannot be kept this way: the delete answers `409`
+and asks to delete the snapshots first, with the server unchanged.
 `?deleteVolumes=true` destroys the data volumes with the server. If a volume
 cannot be kept the server is not deleted. When keeping volumes, ProxCloud uses the
 drive's `media` option, not its storage or filename, to distinguish data disks

@@ -565,11 +565,12 @@ func (s *Service) DeleteNvidia(ctx context.Context, pv DeletePVE, users Template
 	if gone {
 		out.Unchanged = true
 	} else {
+		warned := false
 		up, err := pv.DeleteVMConfigDisks(ctx, p.Node, r.VMID)
 		if err == nil {
-			err = pv.WaitTask(ctx, up)
+			warned, err = pv.WaitTaskWarned(ctx, up)
 		}
-		if err != nil && strings.Contains(err.Error(), "WARNINGS") { // the template is gone, and Proxmox kept what it could not free
+		if warned { // the template is gone, and Proxmox kept what it could not free
 			out.Warnings = []string{(&leftVolumes{node: p.Node, vmid: r.VMID, vols: ownVolumes(cfg, r.VMID)}).Error()}
 			set["warnings"] = mergeWarnings(r.Warnings, out.Warnings)
 		} else if err != nil && !pve.IsNotFound(err) {

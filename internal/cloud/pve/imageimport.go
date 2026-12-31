@@ -229,7 +229,7 @@ func (s *Service) ImportImage(ctx context.Context, projectID string, req ImageIm
 	if err != nil {
 		return 0, 0, err
 	}
-	if st.ExitStatus != "OK" {
+	if !TaskOK(st.ExitStatus) {
 		refused = true
 		slog.Warn("pve image import: upload", "project", projectID, "err", st.ExitStatus)
 		return 0, 0, conflictf("The image is not a valid %s file, or does not match its checksum (a backing file is not allowed)", req.Format)

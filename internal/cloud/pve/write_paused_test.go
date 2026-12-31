@@ -87,6 +87,7 @@ func TestPausedVMNeedsStoppingBeforeItsConfigChanges(t *testing.T) {
 				}
 				fmt.Fprintf(w, `{"data":{"name":"a","scsi0":"zfs:vm-101-disk-0,size=10G",%q:"zfs:vm-101-disk-1,size=1G"}}`, slot)
 			},
+			"GET /api2/json/nodes/pve1/qemu/101/snapshot":                     say(`{"data":[{"name":"current","description":"You are here!"}]}`),
 			"GET /api2/json/nodes/pve1/qemu/900/config":                       say(`{"data":{"name":"pc-holder-pve1","tags":"pc-holder;proxcloud"}}`),
 			"POST /api2/json/nodes/pve1/qemu/101/status/stop":                 note("stop"),
 			"POST /api2/json/nodes/pve1/qemu/101/status/shutdown":             note("shutdown"),

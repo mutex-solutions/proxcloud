@@ -16,7 +16,7 @@ func (s *Service) HolderOperationStatus(ctx context.Context, project string) (*H
 
 // PollHolderOperation is deliberately incapable of submitting a mutation. A
 // previous status read pins the operation ID so an administrator cannot unknowingly
-// observe/clear a different operation. No-UPID cases always remain held.
+// observe/clear a different operation. One without a UPID settles only by the proof of settleUnstarted.
 func (s *Service) PollHolderOperation(ctx context.Context, project, id string) error {
 	op, err := s.HolderOperationStatus(ctx, project)
 	if err != nil {
@@ -27,9 +27,6 @@ func (s *Service) PollHolderOperation(ctx context.Context, project, id string) e
 	}
 	if op.ID != id {
 		return conflictf("Operation changed; read status first")
-	}
-	if op.UPID == "" {
-		return holderPending(op)
 	}
 	// beginHolders only observes existing pending work; even successful recovery
 	// returns a refresh-required409 so the triggering request can never replay it.

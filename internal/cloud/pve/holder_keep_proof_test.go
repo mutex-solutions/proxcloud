@@ -59,6 +59,7 @@ func TestKeepServerVolumeSlotProof(t *testing.T) {
 						"GET " + holder + "/pending":                                say(`{"data":[]}`),
 						"GET /api2/json/nodes/pve1/tasks/" + detachUPID + "/status": say(`{"data":{"status":"stopped","exitstatus":"OK"}}`),
 						"GET /api2/json/nodes/pve1/tasks/" + moveUPID + "/status":   say(`{"data":{"status":"stopped","exitstatus":"OK"}}`),
+						"GET " + vm + "/snapshot":                                   say(`{"data":[{"name":"current","description":"You are here!"}]}`),
 						"GET " + vm + "/config": func(w http.ResponseWriter, r *http.Request) {
 							mu.Lock()
 							defer mu.Unlock()

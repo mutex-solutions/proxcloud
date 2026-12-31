@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,7 +46,7 @@ type TaskStatus struct {
 	UPID       string `json:"upid,omitempty"`
 	Node       string `json:"node,omitempty"`
 	Status     string `json:"status"`     // "running" | "stopped"
-	ExitStatus string `json:"exitstatus"` // "OK" or an error string, set once stopped
+	ExitStatus string `json:"exitstatus"` // "OK", "WARNINGS: N" or an error string, set once stopped (TaskOK)
 	Type       string `json:"type"`
 	ID         string `json:"id"`
 }
@@ -96,7 +98,24 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// TaskFailedError is WaitTask's answer for a task Proxmox ended with an exit status other than OK. Its message keeps
+var taskWarnings = regexp.MustCompile(`^WARNINGS: \d+$`)
+
+// TaskOK reports whether an exit status is one of a task that did its work. A task that logged warnings ends
+// "WARNINGS: N" and did it too (PVE::UPID::status_is_error).
+func TaskOK(exit string) bool { return exit == "OK" || taskWarnings.MatchString(exit) }
+
+// taskEnd is the result of a stopped task. A warning is only in the task's log on the node, so the UPID goes to ours.
+func taskEnd(up UPID, exit string) error {
+	if !TaskOK(exit) {
+		return &TaskFailedError{UPID: up, ExitStatus: exit}
+	}
+	if exit != "OK" {
+		slog.Warn("pve: a task ended with warnings, see its log in Proxmox", "upid", up, "exitStatus", exit)
+	}
+	return nil
+}
+
+// TaskFailedError is WaitTask's answer for a task Proxmox ended with an exit status that is not TaskOK. Its message keeps
 // the shape callers match on ("pve: task <upid> failed: <exitstatus>").
 type TaskFailedError struct {
 	UPID       UPID
@@ -107,7 +126,7 @@ func (e *TaskFailedError) Error() string {
 	return fmt.Sprintf("pve: task %s failed: %s", e.UPID, e.ExitStatus)
 }
 
-// WaitTask polls a task until it stops, then returns nil iff exitstatus is OK.
+// WaitTask polls a task until it stops, then returns nil iff its exit status is TaskOK.
 // The poll interval starts fast (VM state flips are usually sub-second) and backs
 // off to 2s; the caller bounds the total wait via ctx. A poll that fails in passing
 // (transientPoll) is asked again with a backoff, for taskPollTolerance at most since
@@ -119,8 +138,15 @@ func (e *TaskFailedError) Error() string {
 //
 // ⚠ An error does not say the task stopped: ask TaskStopped before destroying what it writes to.
 func (c *Client) WaitTask(ctx context.Context, upid UPID) error {
+	_, err := c.WaitTaskWarned(ctx, upid)
+	return err
+}
+
+// WaitTaskWarned is WaitTask for a caller that has work left after a task that ended with warnings: a destroy that
+// removed the VM and could not free a disk of it.
+func (c *Client) WaitTaskWarned(ctx context.Context, upid UPID) (warned bool, err error) {
 	if upid == "" {
-		return nil // some endpoints return no UPID for synchronous no-ops
+		return false, nil // some endpoints return no UPID for synchronous no-ops
 	}
 	delay := 200 * time.Millisecond
 	var failingSince time.Time
@@ -129,28 +155,26 @@ func (c *Client) WaitTask(ctx context.Context, upid UPID) error {
 		st, err := c.TaskStatus(ctx, upid)
 		if err != nil {
 			if !transientPoll(ctx, err) {
-				return fmt.Errorf("pve: wait %s: %w", upid, err)
+				return false, fmt.Errorf("pve: wait %s: %w", upid, err)
 			}
 			if failingSince.IsZero() {
 				failingSince = time.Now()
 			} else if time.Since(failingSince) >= taskPollTolerance {
-				return fmt.Errorf("pve: wait %s: no answer for %s: %w", upid, taskPollTolerance, err)
+				return false, fmt.Errorf("pve: wait %s: no answer for %s: %w", upid, taskPollTolerance, err)
 			}
 			if !sleepCtx(ctx, retry) {
-				return fmt.Errorf("pve: wait %s: %w", upid, ctx.Err())
+				return false, fmt.Errorf("pve: wait %s: %w", upid, ctx.Err())
 			}
 			retry = min(retry*2, 5*time.Second)
 			continue
 		}
 		failingSince, retry = time.Time{}, 500*time.Millisecond
 		if st.Status == "stopped" {
-			if st.ExitStatus == "OK" {
-				return nil
-			}
-			return &TaskFailedError{UPID: upid, ExitStatus: st.ExitStatus}
+			err := taskEnd(upid, st.ExitStatus)
+			return err == nil && st.ExitStatus != "OK", err
 		}
 		if !sleepCtx(ctx, delay) {
-			return fmt.Errorf("pve: wait %s: %w", upid, ctx.Err())
+			return false, fmt.Errorf("pve: wait %s: %w", upid, ctx.Err())
 		}
 		if delay < 2*time.Second {
 			delay *= 2

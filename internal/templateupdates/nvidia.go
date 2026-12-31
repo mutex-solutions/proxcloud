@@ -834,11 +834,12 @@ func (x *NvidiaExecutor) destroy(ctx context.Context, e *SmokeExecutor, f Fence,
 	if err := e.guard(ctx, f); err != nil {
 		return "", err
 	}
+	warned := false
 	up, err := x.PVE.DeleteVMConfigDisks(ctx, node, vmid)
 	if err == nil {
-		err = e.wait(ctx, up)
+		warned, err = e.waitWarned(ctx, up)
 	}
-	if err != nil && strings.Contains(err.Error(), "WARNINGS") {
+	if warned {
 		err = e.freeLeft(ctx, f, "", SmokePayload{Node: node, TemplateVMID: vmid}, vmid, ownVolumes(cfg, vmid), true)
 		var left *leftVolumes
 		if errors.As(err, &left) {

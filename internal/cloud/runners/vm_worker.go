@@ -105,7 +105,7 @@ func ReconcileVM(ctx context.Context, p Pool, v VM, pv VMEffects, write func(VM,
 		if err != nil || status == nil || status.Status != "stopped" || status.ExitStatus == "" {
 			return errors.Join(ErrVMPending, err)
 		}
-		cloneFailed = status.ExitStatus != "OK"
+		cloneFailed = !pve.TaskOK(status.ExitStatus)
 	}
 	ob, err := pv.Observe(ctx, v)
 	if err != nil {
@@ -163,7 +163,7 @@ func ReconcileVM(ctx context.Context, p Pool, v VM, pv VMEffects, write func(VM,
 		if err != nil || status == nil || status.Status != "stopped" || status.ExitStatus == "" {
 			return errors.Join(ErrVMPending, err)
 		}
-		if v.DeleteTask != "" && status.ExitStatus == "OK" {
+		if v.DeleteTask != "" && pve.TaskOK(status.ExitStatus) {
 			return ErrVMPending // wait for authoritative absence; never delete twice after success
 		}
 		next = v

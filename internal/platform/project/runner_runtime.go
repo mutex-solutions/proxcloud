@@ -130,7 +130,7 @@ func (b runnerBootEffects) Cleanup(ctx context.Context, p runners.Pool, v runner
 		if e != nil || s == nil || s.Status != "stopped" || s.ExitStatus == "" {
 			return runners.ErrVMPending
 		}
-		if v.DeleteTask != "" && s.ExitStatus == "OK" {
+		if v.DeleteTask != "" && pve.TaskOK(s.ExitStatus) {
 			return runners.ErrVMPending
 		}
 		n := v

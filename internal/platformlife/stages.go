@@ -444,7 +444,7 @@ func (x *acq) cloneTask(ctx context.Context, up pve.UPID) error {
 		return classify(CodeSeedCloneFailed, err)
 	case st.Status != "stopped":
 		return waiting(CodeSeedCloneFailed, "The clone of the seed is running (task %s).", up)
-	case st.ExitStatus != "OK":
+	case !pve.TaskOK(st.ExitStatus):
 		return permanent(CodeSeedCloneFailed, "The clone failed: %s", x.tail(ctx, up, st.ExitStatus))
 	}
 	return nil

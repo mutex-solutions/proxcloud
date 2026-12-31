@@ -1210,7 +1210,7 @@ func (h *Handler) taskStatus(ctx context.Context, c *call) (json.RawMessage, err
 		ExitStatus string `json:"exitstatus"`
 	}
 	if json.Unmarshal(raw, &st) == nil && st.Status == "stopped" && t.VolumeID != "" {
-		if err := h.finish(context.WithoutCancel(ctx), t, st.ExitStatus == "OK"); err != nil {
+		if err := h.finish(context.WithoutCancel(ctx), t, pve.TaskOK(st.ExitStatus)); err != nil {
 			return nil, err
 		}
 	}

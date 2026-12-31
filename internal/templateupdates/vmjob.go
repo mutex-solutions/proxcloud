@@ -490,7 +490,7 @@ func (x *Executor) upload(ctx context.Context, jobID string, p VMPayload, r *Rec
 	if err != nil {
 		return err
 	}
-	if st.ExitStatus != "OK" {
+	if !pve.TaskOK(st.ExitStatus) {
 		return permanent("pve_checksum_refused", "Proxmox refused the upload (checksum mismatch, invalid qcow2 or a backing file)")
 	}
 	return x.checkpoint(ctx, f, r, StepUploaded, nil)
@@ -715,7 +715,7 @@ func (x *Executor) createAndImport(ctx context.Context, jobID string, p VMPayloa
 		}
 		return fmt.Errorf("a volume without a VM is in the way of VMID %d; the import goes on under another one: %w", vmid, ended)
 	}
-	if st.ExitStatus != "OK" {
+	if !pve.TaskOK(st.ExitStatus) {
 		return permanent("pve_import_refused", "Proxmox could not import the disk (invalid qcow2, or the disk storage refused it)")
 	}
 	return x.checkpoint(ctx, f, r, StepImported, nil)

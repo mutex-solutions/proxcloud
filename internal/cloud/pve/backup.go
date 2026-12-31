@@ -900,7 +900,10 @@ func (s *Service) RetireServerWithoutBackupPurge(ctx context.Context, projectID,
 		}
 		defer release()
 	}
-	disks, err := s.guardedSourceDisks(ctx, projectID, externalID, keepVolumes)
+	vm, disks, err := s.guardedSourceDisks(ctx, projectID, externalID, keepVolumes)
+	if err == nil && keepVolumes {
+		err = s.refuseSnapshotted(ctx, vm, keepDiskRoles(disks))
+	}
 	if err != nil {
 		return err
 	}
@@ -920,7 +923,7 @@ func (s *Service) RetireServerWithoutBackupPurge(ctx context.Context, projectID,
 	if retireErr != nil && keepVolumes && s.HolderOperations != nil && !errors.Is(retireErr, errGuardedRolesChanged) {
 		// A stopped FAILED task can still have applied a move. No positive
 		// source readback means no authority to clear an unmatched mark.
-		remaining, _ = s.guardedSourceDisks(ctx, projectID, externalID, true)
+		_, remaining, _ = s.guardedSourceDisks(ctx, projectID, externalID, true)
 		if err := s.holderCheck(ctx); err != nil {
 			return errors.Join(retireErr, err)
 		}
@@ -947,13 +950,13 @@ func (roles guardedRoles) check(cfg VMConfig) error {
 	return nil
 }
 
-func (s *Service) guardedSourceDisks(ctx context.Context, projectID, externalID string, keepVolumes bool) ([]VMDisk, error) {
+func (s *Service) guardedSourceDisks(ctx context.Context, projectID, externalID string, keepVolumes bool) (*ClusterResource, []VMDisk, error) {
 	vm, err := s.ResolveVM(ctx, projectID, externalID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if vm == nil {
-		return nil, ErrBackupInventoryUnknown
+		return nil, nil, ErrBackupInventoryUnknown
 	}
 	read := s.C.GetVMConfigCurrent
 	if s.HolderOperations != nil {
@@ -961,15 +964,18 @@ func (s *Service) guardedSourceDisks(ctx context.Context, projectID, externalID 
 	}
 	cfg, err := read(ctx, vm.Node, vm.VMID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := sameVM(ctx, vm, cfg); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	var disks []VMDisk
 	if keepVolumes {
-		return verifiedKeepServerDisks(vm, cfg)
+		disks, err = verifiedKeepServerDisks(vm, cfg)
+	} else {
+		disks, err = guardedCascadeDisks(cfg)
 	}
-	return guardedCascadeDisks(cfg)
+	return vm, disks, err
 }
 
 func (s *Service) retireServer(ctx context.Context, projectID, externalID, backupStore string, keepVolumes, guarded bool, prepared []VMDisk) ([]KeptVolume, error) {
@@ -1028,6 +1034,10 @@ func (s *Service) retireServer(ctx context.Context, projectID, externalID, backu
 				return nil, fmt.Errorf("keep the server's volumes: %w", err)
 			}
 			expected = keepDiskRoles(disks)
+			// Before the protection goes. keepServerVolumes asks again before its first write.
+			if err := s.refuseSnapshotted(ctx, vm, expected); err != nil {
+				return nil, fmt.Errorf("keep the server's volumes: %w", err)
+			}
 		}
 	}
 	if err := s.DisableProtectionAndWait(ctx, projectID, externalID); err != nil {

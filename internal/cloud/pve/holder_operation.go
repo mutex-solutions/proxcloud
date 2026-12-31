@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -355,8 +356,48 @@ func (s *Service) holderProofForChecked(ctx context.Context, project, kind strin
 // proxy408/499 may be a lost response AFTER dispatch, not a PVE refusal.
 func holderRefused(err error) bool {
 	var ae *APIError
-	return errors.As(err, &ae) && (ae.Status == 401 || ae.Status == 403 || ae.Status == 400 && len(ae.Errors) > 0 || ae.Status == 500 && strings.Contains(ae.Error(), "VM is locked ("))
+	return errors.As(err, &ae) && (ae.Status == 401 || ae.Status == 403 || ae.Status == 400 && len(ae.Errors) > 0 ||
+		ae.Status == 500 && (strings.Contains(ae.Error(), "VM is locked (") || syncRefusal.MatchString(ae.Message)))
 }
+
+// syncRefusal: the plain "die" of Proxmox's own checks, which run before it forks the worker (qemu-server
+// API2/Qemu.pm: move_vm_disk, update_vm, destroy_vm, migrate_vm) or before it takes the lock of the file it would
+// write. It answers them as a 500 with the text in the status line and no errors map. The same text from a worker is a
+// task's exit status, never an HTTP answer. Each text is matched whole: any other 500 stays unknown.
+var syncRefusal = regexp.MustCompile(`^(?:` + strings.Join([]string{
+	// move_disk
+	`Can't move disk used by a snapshot to another VM`,
+	`you can't move a disk with snapshots and delete the source`,
+	`you can't move to the same storage with same format`,
+	`Can't move disks from or to template VMs`,
+	`Can't move disks from protected VMs - protection mode enabled`,
+	`Cannot move disk to another VM while the source VM is running - detach first`,
+	`Cannot move disk to a replicated VM\. Storage does not support replication!`,
+	`Storage does not support moving of this disk to another VM`,
+	`Both VMs need to be on the same node \(.*\)`,
+	`could not find (?:target )?VM \d+`,
+	`Target disk key '[^']+' is already in use for VM '\d+'`,
+	`[Dd]isk '[^']+' (?:for VM '\d+' )?does not exist`,
+	`disk '[^']+' has no associated volume`,
+	`Volume '[^']+' not managed by PVE`,
+	// config, destroy, migrate
+	`cannot add (?:non-managed/pass-through|non-replicatable) volume to a replicated VM`,
+	`can't remove VM \d+ - protection mode enabled`,
+	`VM \d+ is running - destroy failed`,
+	`unable to destroy VM \d+ - .*`,
+	`can't migrate running VM without --online`,
+	`node '[^']+' runs Proxmox VE .*, keeping the guest identity requires .*`,
+	// any of them
+	`(?:VM \d+: )?detected modified configuration - file changed by other user\? Try again\.`,
+	`checksum mismatch \(file change by other user\?\)`,
+	`Configuration file '[^']+' does not exist`,
+	`storage '[^']+' (?:does not exist|is disabled|is not available on node '[^']+')`,
+	`cluster not ready - no quorum\?`,
+	// the HA resources and the replication jobs: the prefix says that the lock was not taken, so nothing was written
+	`(?:.*: )?cfs-lock '(?:domain-ha|file-replication_cfg)' error: .*`,
+	`no such job '[^']+'`,
+}, "|") + `)$`)
+
 func (s *Service) holderTask(ctx context.Context, p holderProof, budget time.Duration, dispatch func(context.Context) (UPID, error)) error {
 	h := holderFrom(ctx)
 	if h == nil {
@@ -430,9 +471,12 @@ func (s *Service) observeHolder(ctx context.Context, op *HolderOperation, recove
 	if h == nil {
 		return errors.New("holder recovery requires a lease")
 	}
-	if recovery && (op.UPID == "" || op.Proof.Volume != nil && !validVolumeTask(op.UPID, op.Proof)) {
+	if recovery && op.UPID == "" {
+		return s.settleUnstarted(ctx, h, op)
+	}
+	if recovery && op.Proof.Volume != nil && !validVolumeTask(op.UPID, op.Proof) {
 		return holderPending(op)
-	} // no TTL/blank-config guess ever
+	}
 	budget := h.budgets.Config
 	if op.Proof.Kind == "migrate" {
 		budget = h.budgets.Migration
@@ -497,6 +541,73 @@ func (s *Service) observeHolder(ctx context.Context, op *HolderOperation, recove
 		}
 	}
 }
+
+// unstartedAfter is how old an operation without a task ID has to be before settleUnstarted looks at it: far past any
+// request that could still be on its way to a worker (Client's timeout, Proxmox's own lock waits).
+const unstartedAfter = 15 * time.Minute
+
+// settleUnstarted closes a row whose dispatch brought no task ID back: a refusal the portal did not know, or a lost
+// answer. Age alone settles nothing. Proxmox must run no task on the VM, and the VMs must read back where they were, with
+// the disks they had. An operation that did change a disk stays held.
+func (s *Service) settleUnstarted(ctx context.Context, h *holderSession, op *HolderOperation) error {
+	if op.CreatedAt.IsZero() || time.Since(op.CreatedAt) < unstartedAfter {
+		return holderPending(op)
+	}
+	ctx, cancel := context.WithTimeout(ctx, h.budgets.Settlement)
+	defer cancel()
+	p := op.Proof
+	if busy, err := s.rebuildTaskActive(ctx, p.Source.Node, p.Source.VMID); err != nil || busy {
+		return holderPending(op)
+	}
+	var same bool
+	var err error
+	switch {
+	case p.Volume != nil:
+		_, same, err = s.observeVolumeMove(ctx, p, true)
+	case p.Kind == "create":
+		same, err = s.holderNotCreated(ctx, p)
+	default:
+		same, err = s.holderUnchanged(ctx, p)
+	}
+	if err != nil || !same {
+		return holderPending(op)
+	}
+	q, c := context.WithTimeout(ctx, h.budgets.DB)
+	defer c()
+	if h.store.Settle(q, h.lease, op, "REFUSED") != nil {
+		return holderPending(op)
+	}
+	return nil
+}
+
+// holderNotCreated: a create puts its VM in the pool, so a pool without the number has no VM of this operation, and
+// neither has one where the number is another VM's.
+func (s *Service) holderNotCreated(ctx context.Context, p holderProof) (bool, error) {
+	pool, err := s.holderPool(ctx, p.Pool)
+	if err != nil || pool == nil {
+		return false, err
+	}
+	for _, m := range pool.Members {
+		if m.Type == "qemu" && m.VMID == p.Source.VMID {
+			cfg, err := s.holderCurrentConfig(ctx, m.Node, m.VMID)
+			return err == nil && cfg.Str("smbios1") != "" && cfg.Str("smbios1") != p.Source.UUID, err
+		}
+	}
+	return true, nil
+}
+
+// holderUnchanged: the VMs of p are where they were, with the disks they had.
+func (s *Service) holderUnchanged(ctx context.Context, p holderProof) (bool, error) {
+	cfg, err := s.holderIdentity(ctx, p.Pool, p.Source)
+	if err != nil || !maps.Equal(diskIdentity(cfg), p.Source.Disks) {
+		return false, err
+	}
+	if p.Target != nil && p.Kind == "move" {
+		target, err := s.holderIdentity(ctx, p.Pool, *p.Target)
+		return err == nil && maps.Equal(diskIdentity(target), p.Target.Disks), err
+	}
+	return true, nil
+}
 func configHasVolume(cfg VMConfig, vol string) bool {
 	for _, d := range ParseDisks(cfg) {
 		if d.VolID == vol {
@@ -533,6 +644,11 @@ func (s *Service) holderEffect(ctx context.Context, p holderProof, failed bool) 
 		missing, e := s.C.MissingPrivileges(ctx, []PrivCheck{{Path: "/vms/" + strconv.Itoa(p.Source.VMID), Privs: []string{"VM.Audit"}}})
 		return e == nil && len(missing) == 0, e
 	}
+	if failed { // before the migrate case: a failed one leaves the VM on its node, unless it failed after the move
+		if same, err := s.holderUnchanged(ctx, p); err == nil && same {
+			return true, nil
+		}
+	}
 	if p.Kind == "migrate" {
 		if p.Target == nil {
 			return false, nil
@@ -542,13 +658,6 @@ func (s *Service) holderEffect(ctx context.Context, p holderProof, failed bool) 
 	cfg, err := s.holderIdentity(ctx, p.Pool, p.Source)
 	if err != nil {
 		return false, err
-	}
-	if failed && maps.Equal(diskIdentity(cfg), p.Source.Disks) {
-		if p.Target != nil && p.Kind == "move" {
-			target, e := s.holderIdentity(ctx, p.Pool, *p.Target)
-			return e == nil && maps.Equal(diskIdentity(target), p.Target.Disks), e
-		}
-		return true, nil
 	}
 	switch p.Kind {
 	case "ha-rule-delete", "ha-delete", "replication-delete":

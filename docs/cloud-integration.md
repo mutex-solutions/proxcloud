@@ -983,11 +983,12 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
 - **Snapshots** (`LIST_/CREATE_/ROLLBACK_/DELETE_SNAPSHOT {name}`): PVE VM snapshots, disk only. 409 when an
   attached disk is on storage without snapshots (capacity class by design). ZFS rolls back to the newest
   snapshot only, so an older one is 409 rather than a failed task. A running server restarts after a rollback.
-  A rollback brings the snapshot's config back: a data volume attached after the snapshot is no longer in
-  the server's config, and from v0.8.1 its VOLUME row is archived in the same request (before, by the next
-  scheduled sync). The disk stays on the store, unseen and unbilled. To get it back the operator runs
-  `qm disk rescan --vmid <id>` on the node, which lists it as an unused disk of the server; the next sync
-  then makes a new row for it, without the name the tenant gave it. Not tried on a lab.
+  A rollback brings the snapshot's config back. Proxmox keeps a data volume that was attached after the snapshot in
+  the server's config as an unused disk: the volume is detached, keeps its row and its name, and is still billed.
+  The customer can attach it again or delete it, and the operator has nothing to do on the node.
+  A volume that a snapshot names cannot leave its server, attached or detached. Attaching it to another server,
+  deleting it, and deleting the server while its volumes are kept all answer 409 with the request to delete the
+  snapshots first; nothing is stopped or detached before that answer.
   Replication's `__*` snapshots are hidden and refused.
   A delete that names a snapshot the server does not have answers 404 after one read of the server's snapshots;
   Proxmox is not asked to delete it (before v0.14.1 the task was started, failed, and the answer was 502). If two
