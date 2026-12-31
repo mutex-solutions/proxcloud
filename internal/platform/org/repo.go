@@ -21,6 +21,10 @@ type Repo struct {
 	ssoProviders *pgdoc.Store
 	ssoDomains   *pgdoc.Store
 	ssoRetired   *pgdoc.Store
+	// The project package's stores (it imports this one), for EndProjectCredentials.
+	accessTokens   *pgdoc.Store
+	sandboxKeys    *pgdoc.Store
+	registryTokens *pgdoc.Store
 
 	tablesMu sync.Mutex
 	tablesOK bool
@@ -37,12 +41,17 @@ func NewRepo(db *pgdoc.DB) *Repo {
 		ssoProviders: db.C("org_identity_provider"),
 		ssoDomains:   db.C("org_sso_domain"),
 		ssoRetired:   db.C("org_sso_retired_alias"),
+
+		accessTokens:   db.C("access_tokens"),
+		sandboxKeys:    db.C("sandbox_api_keys"),
+		registryTokens: db.C("registry_tokens"),
 	}
 }
 
 // tables are the tables a transaction of this package may touch: they must exist before it starts (ensureTables).
 func (r *Repo) tables() []*pgdoc.Store {
-	return []*pgdoc.Store{r.orgs, r.members, r.projects, r.roles, r.invites, r.ssoProviders, r.ssoDomains, r.ssoRetired}
+	return []*pgdoc.Store{r.orgs, r.members, r.projects, r.roles, r.invites, r.ssoProviders, r.ssoDomains, r.ssoRetired,
+		r.accessTokens, r.sandboxKeys, r.registryTokens}
 }
 
 func (r *Repo) EnsureIndexes(ctx context.Context) error {

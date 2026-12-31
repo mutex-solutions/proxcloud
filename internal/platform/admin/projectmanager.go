@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -147,6 +148,7 @@ func (h *Handler) projectManagerAddUser(w http.ResponseWriter, r *http.Request) 
 	// As on the client path (project.Service.AddMember): a project membership counts only for a
 	// member of the project's organization, so one given to anybody else would be a row that opens
 	// nothing. Add the person to the organization first.
+	orgRole := ""
 	if orgID, _ := proj["organizationId"].(string); orgID != "" {
 		om, err := h.repo.OrgMember(r.Context(), orgID, u.Sub)
 		if httpx.WriteError(w, err) {
@@ -156,15 +158,17 @@ func (h *Handler) projectManagerAddUser(w http.ResponseWriter, r *http.Request) 
 			httpx.WriteError(w, httpx.BadRequest("User must be a member of the organization before being added to a project"))
 			return
 		}
+		orgRole = orgMemberRole(om)
 	}
 	// Append Membership{sub, role} and return the updated project. The platform runs every cloud
 	// call through an ADMIN-scoped tenant client — members have no per-user cloud identity — so
 	// there is no per-user cloud grant to make here (this mirrors the client-side AddMember, which is
 	// datastore-only). Returning the project after the persist also avoids the prior state-leak where the
 	// membership was written but the caller received a 501.
-	if err := h.repo.addProjectMembership(r.Context(), req.ProjectID, u.Sub, role); httpx.WriteError(w, err) {
+	if err := h.repo.addProjectMembership(r.Context(), req.ProjectID, u.Sub, role, orgRole); httpx.WriteError(w, err) {
 		return
 	}
+	recordMember(r.Context(), u.Sub, "", role)
 	updated, err := h.repo.projectByID(r.Context(), req.ProjectID)
 	if httpx.WriteError(w, err) {
 		return
@@ -218,6 +222,7 @@ func (h *Handler) projectManagerRemoveUser(w http.ResponseWriter, r *http.Reques
 	if err := h.repo.removeProjectMembership(r.Context(), req.ProjectID, u.Sub); httpx.WriteError(w, err) {
 		return
 	}
+	recordMember(r.Context(), u.Sub, role, "")
 	updated, err := h.repo.projectByID(r.Context(), req.ProjectID)
 	if httpx.WriteError(w, err) {
 		return
@@ -271,5 +276,6 @@ func (h *Handler) projectManagerInvite(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = h.inviteToProject(r.Context(), invitee, invitee.Email, req.ProjectID)
 	}
+	audit.RecordSnapshots(r.Context(), nil, map[string]any{"projectId": req.ProjectID, "invited": req.UserIDs})
 	httpx.OK(w, "Successful operation")
 }

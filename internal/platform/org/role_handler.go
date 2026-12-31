@@ -27,14 +27,21 @@ func NewRoleHandler(roleSvc *RoleService, orgSvc *Service, policy *Policy, users
 	return &RoleHandler{roleSvc: roleSvc, orgSvc: orgSvc, policy: policy, users: users, audit: a}
 }
 
-// roleAudit emits an ORGANIZATION_ROLE event.
-func (h *RoleHandler) roleAudit(sub, displayName, action, orgID, roleID, roleName string) {
+// roleAudit emits an ORGANIZATION_ROLE event with what the role granted before and after (nil: there was, or is, none).
+func (h *RoleHandler) roleAudit(sub, displayName, action, orgID, roleID, roleName string, before, after *Role) {
+	state := func(r *Role) map[string]any {
+		if r == nil {
+			return nil
+		}
+		return map[string]any{"description": r.Description, "permissions": r.Permissions}
+	}
 	ev := audit.ClientUserEvent(sub, displayName)
 	ev.EventContext = audit.ContextOrganization
 	ev.Action = action
 	ev.ResourceType = audit.ResourceOrganizationRole
 	ev.ResourceID = roleID
 	ev.ResourceDisplayName = roleName
+	ev.Changes = audit.DiffSnapshots(state(before), state(after))
 	ev.OrganizationID = orgID
 	ev.Outcome = audit.OutcomeSuccess
 	h.audit.LogAsync(ev)
@@ -136,7 +143,7 @@ func (h *RoleHandler) createRole(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	h.roleAudit(u.Sub, u.FullName(), audit.ActionCreate, orgID, role.ID, role.Name)
+	h.roleAudit(u.Sub, u.FullName(), audit.ActionCreate, orgID, role.ID, role.Name, nil, role)
 	httpx.OK(w, roleDtoFromRole(role))
 }
 
@@ -179,7 +186,7 @@ func (h *RoleHandler) updateRole(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	h.roleAudit(u.Sub, u.FullName(), audit.ActionUpdate, role.OrganizationID, role.ID, role.Name)
+	h.roleAudit(u.Sub, u.FullName(), audit.ActionUpdate, role.OrganizationID, role.ID, role.Name, cur, role)
 	httpx.OK(w, roleDtoFromRole(role))
 }
 
@@ -214,6 +221,6 @@ func (h *RoleHandler) deleteRole(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	h.roleAudit(u.Sub, u.FullName(), audit.ActionDelete, orgID, roleID, name)
+	h.roleAudit(u.Sub, u.FullName(), audit.ActionDelete, orgID, roleID, name, role, nil)
 	httpx.OK(w, "Successful operation")
 }

@@ -246,17 +246,23 @@ func inviteDocID(inv map[string]any) string {
 }
 
 // auditInvite emits the invite audit event (CLIENT_AREA user actor, PROJECT context,
-// resource PROJECT_INVITE). Best-effort; nil audit → no-op.
-func (h *Handler) auditInvite(u *user.User, action, inviteID, projectID, projectName string, meta map[string]any) {
+// resource PROJECT_INVITE). The organization's audit log finds it by orgID. A nil u is the
+// operator: the organization learns that, and the operator's own audit log says which one.
+// Best-effort; nil audit → no-op.
+func (h *Handler) auditInvite(u *user.User, action, inviteID, orgID, projectID, projectName string, meta map[string]any) {
 	if h.audit == nil {
 		return
 	}
-	ev := audit.ClientUserEvent(u.Sub, u.FullName())
+	ev := audit.AuditEvent{RequestInterface: audit.InterfaceClientArea, Actor: &audit.AuditActor{Type: audit.ActorAdmin, DisplayName: "Operator"}}
+	if u != nil {
+		ev = audit.ClientUserEvent(u.Sub, u.FullName())
+	}
 	ev.EventContext = audit.ContextProject
 	ev.Action = action
 	ev.ResourceType = audit.ResourceProjectInvite
 	ev.ResourceID = inviteID
 	ev.ResourceDisplayName = projectName
+	ev.OrganizationID = orgID
 	ev.ProjectID = projectID
 	ev.ResourceMetadata = meta
 	ev.Outcome = audit.OutcomeSuccess
@@ -431,7 +437,7 @@ func (h *Handler) revoke(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, err)
 			return
 		}
-		h.auditInvite(u, audit.ActionDelete, inviteDocID(inv), proj.ID, proj.Name, map[string]any{"invitedEmail": inv["email"]})
+		h.auditInvite(u, audit.ActionDelete, inviteDocID(inv), proj.OrganizationID, proj.ID, proj.Name, map[string]any{"invitedEmail": inv["email"]})
 		httpx.Empty(w)
 		return
 	}
@@ -455,6 +461,10 @@ func (h *Handler) createInvite(ctx context.Context, u *user.User, email, project
 		return nil, err
 	}
 	email = user.NormalEmail(email)
+	sender := u
+	if byOperator {
+		sender = nil
+	}
 	proj, err := h.projectSvc.GetProjectByID(ctx, projectID)
 	if err != nil {
 		return nil, err
@@ -471,7 +481,7 @@ func (h *Handler) createInvite(ctx context.Context, u *user.User, email, project
 		if err != nil {
 			return nil, err // never fall back to the best-effort notifier
 		}
-		h.auditInvite(u, audit.ActionInvite, inviteDocID(doc), proj.ID, proj.Name, map[string]any{"invitedEmail": email})
+		h.auditInvite(sender, audit.ActionInvite, inviteDocID(doc), proj.OrganizationID, proj.ID, proj.Name, map[string]any{"invitedEmail": email})
 		return doc, nil
 	}
 	token := uuid.NewString()
@@ -501,7 +511,7 @@ func (h *Handler) createInvite(ctx context.Context, u *user.User, email, project
 			"expiryHours":      24,
 		})
 	}
-	h.auditInvite(u, audit.ActionInvite, inviteID, proj.ID, proj.Name, map[string]any{"invitedEmail": email})
+	h.auditInvite(sender, audit.ActionInvite, inviteID, proj.OrganizationID, proj.ID, proj.Name, map[string]any{"invitedEmail": email})
 	return doc, nil
 }
 
@@ -565,6 +575,7 @@ func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	method := user.SignInMethod(httpx.RC(ctx))
+	meta := map[string]any{"signInMethod": method}
 	// One transaction: a refused project join (a suspended project) leaves no organization membership.
 	err = h.repo.invites.DB().WithTx(ctx, func(tc context.Context) error {
 		if proj.OrganizationID != "" {
@@ -577,6 +588,7 @@ func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
 				if _, err := h.orgRepo.AddMemberJoined(tc, proj.OrganizationID, u.Sub, rbac.RoleMember, joined); err != nil {
 					return err
 				}
+				meta["joinedOrganization"] = true
 			}
 		}
 		p, err := h.projectSvc.GetProjectByID(tc, projectID)
@@ -594,11 +606,10 @@ func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Audit ACCEPT_INVITE on PROJECT_INVITE (project context, invite id, project name); the actor is the caller's sub.
-	meta := map[string]any{"signInMethod": method}
 	if by != "" {
 		meta["invitedBy"] = by
 	}
-	h.auditInvite(u, audit.ActionAcceptInvite, inviteDocID(inv), projectID, proj.Name, meta)
+	h.auditInvite(u, audit.ActionAcceptInvite, inviteDocID(inv), proj.OrganizationID, projectID, proj.Name, meta)
 	httpx.Accepted(w)
 }
 
@@ -620,11 +631,11 @@ func (h *Handler) decline(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Audit DELETE on PROJECT_INVITE for a declined invite.
-		projName := ""
+		orgID, projName := "", ""
 		if p, _ := h.projectSvc.GetProjectByID(r.Context(), projectID); p != nil {
-			projName = p.Name
+			orgID, projName = p.OrganizationID, p.Name
 		}
-		h.auditInvite(u, audit.ActionDelete, inviteDocID(inv), projectID, projName, nil)
+		h.auditInvite(u, audit.ActionDelete, inviteDocID(inv), orgID, projectID, projName, map[string]any{"invitedEmail": email, "declined": true})
 	}
 	httpx.Accepted(w)
 }

@@ -221,7 +221,11 @@ func (h *Handler) invite(w http.ResponseWriter, r *http.Request, u *user.User, o
 	}
 	o, _ := h.svc.GetOrganization(ctx, orgID)
 	h.sendInvite(ctx, o, inv)
-	h.memberAudit(u, o, orgID, audit.ActionInvite, map[string]any{"invitedEmail": email, "role": role})
+	meta := map[string]any{"invitedEmail": email, "role": role}
+	if len(projectIDs) > 0 {
+		meta["projectIds"] = projectIDs
+	}
+	h.memberAudit(u, o, orgID, audit.ActionInvite, meta)
 	view := map[string]any{"id": inv.ID, "email": inv.Email, "role": inv.Role, "expiresAt": inv.ExpiresAt,
 		"mailConfigured": h.mailDelivers(ctx), "inviteUrl": h.inviteURL(inv)}
 	httpx.Raw(w, http.StatusAccepted, httpx.Response[map[string]any]{Data: &view})
@@ -378,6 +382,7 @@ func (h *Handler) acceptInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	method := user.SignInMethod(httpx.RC(ctx))
+	meta := MemberSnapshot(u.Sub, u, "role", inv.Role, "signInMethod", method, "invitedBy", inv.InvitedBy)
 	m, err := h.repo.FindMember(ctx, orgID, u.Sub)
 	if err != nil {
 		h.fail(w, httpx.AccessUnchecked(err))
@@ -393,6 +398,9 @@ func (h *Handler) acceptInvite(w http.ResponseWriter, r *http.Request) {
 			// A project asked for and deleted since is left out, not an error the invitee cannot fix.
 			ids, err := h.repo.ProjectIDsInOrg(ctx, orgID, inv.ProjectIDs)
 			if err == nil {
+				if len(ids) > 0 {
+					meta["projectIds"] = ids
+				}
 				err = h.projectMembers.AddMemberToOrgProjects(ctx, orgID, u.Sub, ids)
 			}
 			if err != nil {
@@ -406,8 +414,7 @@ func (h *Handler) acceptInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	o, _ := h.svc.GetOrganization(ctx, orgID)
-	h.memberAudit(u, o, orgID, audit.ActionAcceptInvite, memberSnapshot(u, "role", inv.Role, "member.sub", u.Sub,
-		"signInMethod", method, "invitedBy", inv.InvitedBy))
+	h.memberAudit(u, o, orgID, audit.ActionAcceptInvite, meta)
 	httpx.Accepted(w)
 }
 
@@ -427,6 +434,9 @@ func (h *Handler) declineInvite(w http.ResponseWriter, r *http.Request) {
 			h.fail(w, err)
 			return
 		}
+		o, _ := h.svc.GetOrganization(r.Context(), inv.OrganizationID)
+		h.memberAudit(u, o, inv.OrganizationID, audit.ActionRevokeInvite,
+			map[string]any{"invitedEmail": inv.Email, "role": inv.Role, "declined": true})
 	}
 	httpx.Accepted(w)
 }

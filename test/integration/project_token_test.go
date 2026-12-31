@@ -225,12 +225,12 @@ func TestProjectTokenLifecycle(t *testing.T) {
 	if err := f.orgs.RemoveMember(ctx, orgID, "editor"); err != nil {
 		t.Fatal(err)
 	}
-	call(full, "GET", counts, "", 404)
+	call(full, "GET", counts, "", 401)
 	if _, err := f.orgs.AddMember(ctx, orgID, "editor", rbac.RoleAdmin); err != nil {
 		t.Fatal(err)
 	}
 	f.want("editor", "GET", counts, "", 200)
-	call(full, "GET", counts, "", 404)
+	call(full, "GET", counts, "", 401)
 	// Unknown principal kinds and rows without a subject never fall back to their maker.
 	for _, principal := range []pgdoc.M{{"type": "unknown", "id": "owner"}, {"type": "user"}} {
 		if _, err := store.SetByID(ctx, manage.ID, pgdoc.M{"principal": principal}, nil); err != nil {

@@ -132,7 +132,7 @@ func (h *Handler) serviceAccountCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sa := serviceAccount{ID: "sa_" + pgdoc.NewID(), ProjectID: p.ID, Name: req.Name, Level: req.Level, MadeBy: u.Sub, CreatedAt: time.Now().UTC()}
-	err := h.writeAccess(r, u, p, audit.ActionCreate, "SERVICE_ACCOUNT", sa.ID, func(ctx context.Context, f rbac.Facts) error {
+	err := h.writeAccess(r, u, p, audit.ActionCreate, "SERVICE_ACCOUNT", sa.ID, map[string]any{"name": sa.Name, "level": sa.Level}, func(ctx context.Context, f rbac.Facts) error {
 		if err := canGrantLevel(f, p, keys); err != nil {
 			return err
 		}
@@ -162,12 +162,14 @@ func (h *Handler) serviceAccountUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	id := chi.URLParam(r, "accountId")
 	var result serviceAccount
-	err := h.writeAccess(r, u, p, audit.ActionUpdate, "SERVICE_ACCOUNT", id, func(ctx context.Context, f rbac.Facts) error {
+	meta := map[string]any{"newDisabled": *req.Disabled}
+	err := h.writeAccess(r, u, p, audit.ActionUpdate, "SERVICE_ACCOUNT", id, meta, func(ctx context.Context, f rbac.Facts) error {
 		sa, err := h.getServiceAccount(ctx, p, id)
 		if err != nil {
 			return err
 		}
 		result = sa
+		meta["name"], meta["oldDisabled"] = sa.Name, sa.Disabled
 		// A move by an older portal can make the account look disabled without revoking its tokens.
 		set := pgdoc.M{"disabled": *req.Disabled}
 		var unset []string
@@ -206,7 +208,7 @@ func (h *Handler) serviceAccountDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "accountId")
-	err := h.writeAccess(r, u, p, audit.ActionDelete, "SERVICE_ACCOUNT", id, func(ctx context.Context, _ rbac.Facts) error {
+	err := h.writeAccess(r, u, p, audit.ActionDelete, "SERVICE_ACCOUNT", id, map[string]any{}, func(ctx context.Context, _ rbac.Facts) error {
 		deleted, err := h.accessTokens.DB().C("service_accounts").DeleteOne(ctx, pgdoc.M{"_id": id, "projectId": p.ID})
 		if err != nil {
 			return err

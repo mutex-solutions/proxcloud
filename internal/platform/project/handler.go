@@ -333,8 +333,8 @@ func projectEvent(u *user.User) audit.AuditEvent {
 	return ev
 }
 
-// projectAudit emits a PROJECT event from a client action.
-func (h *Handler) projectAudit(u *user.User, p *Project, action string) {
+// newProjectEvent is the PROJECT event of a client action.
+func newProjectEvent(u *user.User, p *Project, action string) audit.AuditEvent {
 	ev := projectEvent(u)
 	ev.EventContext = audit.ContextProject
 	ev.Action = action
@@ -344,6 +344,41 @@ func (h *Handler) projectAudit(u *user.User, p *Project, action string) {
 	ev.OrganizationID = p.OrganizationID
 	ev.ProjectID = p.ID
 	ev.Outcome = audit.OutcomeSuccess
+	return ev
+}
+
+// projectAudit emits a PROJECT event from a client action.
+func (h *Handler) projectAudit(u *user.User, p *Project, action string, changes ...audit.PropertyChange) {
+	ev := newProjectEvent(u, p, action)
+	ev.Changes = changes
+	h.audit.LogAsync(ev)
+}
+
+// memberAudit emits the event of a change of the project member sub; a role is "" where there is none.
+func (h *Handler) memberAudit(ctx context.Context, u *user.User, p *Project, action, sub, oldRole, newRole string) {
+	member, _ := h.users.FindBySub(ctx, sub)
+	ev := newProjectEvent(u, p, action)
+	ev.ResourceMetadata = org.MemberSnapshot(sub, member, "oldRole", oldRole, "newRole", newRole)
+	h.audit.LogAsync(ev)
+}
+
+// moveAudit emits the event of a project's move, one for each organization so that both can read it. The one it left also
+// learns who lost the project with it.
+func (h *Handler) moveAudit(u *user.User, before, after *Project) {
+	ev := newProjectEvent(u, after, audit.ActionUpdate)
+	ev.Changes = []audit.PropertyChange{{Field: "organizationId", OldValue: before.OrganizationID, NewValue: after.OrganizationID}}
+	h.audit.LogAsync(ev)
+	if before.OrganizationID == "" || before.OrganizationID == after.OrganizationID {
+		return
+	}
+	left := []string{}
+	for _, m := range before.Memberships {
+		if !after.IsMember(m.Sub) {
+			left = append(left, m.Sub)
+		}
+	}
+	ev.OrganizationID = before.OrganizationID
+	ev.ResourceMetadata = map[string]any{"removedMembers": left}
 	h.audit.LogAsync(ev)
 }
 
@@ -745,6 +780,7 @@ func (h *Handler) changeBillingProfile(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
+	was := proj.BillingProfileID
 	proj.BillingProfileID = target.ID
 	if err := h.moveBilling(r.Context(), proj.ID, func(ctx context.Context) error {
 		return h.svc.ChangeBillingProfile(ctx, proj, expect)
@@ -752,6 +788,7 @@ func (h *Handler) changeBillingProfile(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
+	h.projectAudit(u, proj, audit.ActionUpdate, audit.PropertyChange{Field: "billingProfileId", OldValue: was, NewValue: target.ID})
 	answerProject(w, proj)
 }
 
@@ -1093,6 +1130,7 @@ func (h *Handler) deleteNow(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
+	h.projectAudit(u, p, audit.ActionDelete)
 	_, _ = h.users.DeleteCustomInfo(r.Context(), u.Sub, "lastProject")
 	answerProject(w, p)
 }
@@ -1111,6 +1149,7 @@ func (h *Handler) cancelDeletion(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
+	h.projectAudit(u, p, audit.ActionUpdate, audit.PropertyChange{Field: "status", OldValue: proj.Status, NewValue: p.Status})
 	_, _ = h.users.DeleteCustomInfo(r.Context(), u.Sub, "lastProject")
 	answerProject(w, p)
 }
@@ -1217,6 +1256,7 @@ func (h *Handler) updateOrganization(w http.ResponseWriter, r *http.Request) {
 	}
 	// The memberships move with it: only members of the target organization stay (MoveToOrganization). The
 	// billing mover bills the source up to the move and starts the target there, in the same transaction.
+	before := *proj
 	if err := h.moveBilling(r.Context(), proj.ID, func(ctx context.Context) error {
 		_, err := h.svc.MoveToOrganization(ctx, proj, target.ID, u.Sub, expect)
 		return err
@@ -1224,6 +1264,7 @@ func (h *Handler) updateOrganization(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
+	h.moveAudit(u, &before, proj)
 	answerProject(w, proj)
 }
 
@@ -1279,6 +1320,7 @@ func (h *Handler) addUserToProject(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
+	h.memberAudit(r.Context(), u, p, audit.ActionAddMember, req.UserSub, "", p.memberRole(req.UserSub))
 	answerProject(w, p)
 }
 
@@ -1291,11 +1333,13 @@ func (h *Handler) removeUserFromProject(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	p, err := h.svc.RemoveMember(r.Context(), proj.ID, r.URL.Query().Get("sub"), h.policy.OwnerCheck(u.Sub))
+	sub := r.URL.Query().Get("sub")
+	p, err := h.svc.RemoveMember(r.Context(), proj.ID, sub, h.policy.OwnerCheck(u.Sub))
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
+	h.memberAudit(r.Context(), u, p, audit.ActionRemoveMember, sub, proj.memberRole(sub), "")
 	answerProject(w, p)
 }
 
@@ -1314,10 +1358,12 @@ func (h *Handler) updateProjectMemberRole(w http.ResponseWriter, r *http.Request
 	if !httpx.Decode(w, r, &req) {
 		return
 	}
-	p, err := h.svc.UpdateMemberRole(r.Context(), proj.ID, chi.URLParam(r, "sub"), req.Role, h.policy.OwnerCheck(u.Sub))
+	sub := chi.URLParam(r, "sub")
+	p, err := h.svc.UpdateMemberRole(r.Context(), proj.ID, sub, req.Role, h.policy.OwnerCheck(u.Sub))
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
+	h.memberAudit(r.Context(), u, p, audit.ActionChangeRole, sub, proj.memberRole(sub), req.Role)
 	answerProject(w, p)
 }

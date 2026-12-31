@@ -127,8 +127,8 @@ func (h *Handler) sandboxKeyProject(w http.ResponseWriter, r *http.Request) (*Pr
 	return p, u, true
 }
 
-// sandboxKeyAudit emits a PROJECT event for a key create/revoke (never the key itself).
-func (h *Handler) sandboxKeyAudit(u *user.User, p *Project, action, keyID, name, accountID string) {
+// sandboxKeyAudit emits a PROJECT event for a key create/revoke (never the key itself). sub is the member it acts for.
+func (h *Handler) sandboxKeyAudit(u *user.User, p *Project, action, keyID, name, sub, accountID string) {
 	ev := projectEvent(u)
 	ev.EventContext = audit.ContextProject
 	ev.Action = action
@@ -140,6 +140,8 @@ func (h *Handler) sandboxKeyAudit(u *user.User, p *Project, action, keyID, name,
 	ev.ResourceMetadata = map[string]any{"field": "sandboxApiKey", "keyId": keyID[:min(12, len(keyID))], "name": name}
 	if accountID != "" {
 		ev.ResourceMetadata["serviceAccountId"] = accountID
+	} else {
+		ev.ResourceMetadata["member.sub"] = sub
 	}
 	ev.Outcome = audit.OutcomeSuccess
 	h.audit.LogAsync(ev)
@@ -255,7 +257,7 @@ func (h *Handler) sandboxKeyCreate(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	h.sandboxKeyAudit(u, p, audit.ActionCreate, id, req.Name, accountID)
+	h.sandboxKeyAudit(u, p, audit.ActionCreate, id, req.Name, u.Sub, accountID)
 	if accountID != "" {
 		w.Header().Set("Cache-Control", "no-store")
 	}
@@ -271,13 +273,18 @@ func (h *Handler) sandboxKeyDelete(w http.ResponseWriter, r *http.Request) {
 	accountID := chi.URLParam(r, "accountId")
 	filter := pgdoc.M{"_id": id}
 	sandboxKeyOwner(filter, p.ID, accountID)
+	var key sandboxKey // whose it was, for the audit event
+	if _, err := h.sbKeys.FindOne(r.Context(), filter, &key); err != nil {
+		h.fail(w, err)
+		return
+	}
 	deleted, err := h.sbKeys.DeleteOne(r.Context(), filter)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
 	if deleted {
-		h.sandboxKeyAudit(u, p, audit.ActionDelete, id, "", accountID)
+		h.sandboxKeyAudit(u, p, audit.ActionDelete, id, key.Name, key.Sub, accountID)
 	}
 	httpx.OK(w, map[string]any{})
 }

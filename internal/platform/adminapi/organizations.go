@@ -286,7 +286,7 @@ func (h *Handler) orgMemberAdd(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err.Error())
 		return
 	}
-	h.logAdmin(r, audit.ActionAddMember, "ORGANIZATION", o.ID, o.Name)
+	h.logAdmin(r, audit.ActionAddMember, "ORGANIZATION", o.ID, o.Name, audit.PropertyChange{Field: "member." + req.Sub, NewValue: req.Role})
 	writeCreated(w, h.mapMember(r, m)) // @ResponseStatus(CREATED)
 }
 
@@ -310,7 +310,7 @@ func (h *Handler) orgMemberRemove(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err.Error())
 		return
 	}
-	h.logAdmin(r, audit.ActionRemoveMember, "ORGANIZATION", o.ID, o.Name)
+	h.logAdmin(r, audit.ActionRemoveMember, "ORGANIZATION", o.ID, o.Name, audit.PropertyChange{Field: "member." + sub, OldValue: m.Role()})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -343,8 +343,8 @@ func (h *Handler) orgMemberRole(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err.Error())
 		return
 	}
+	h.logAdmin(r, audit.ActionChangeRole, "ORGANIZATION", o.ID, o.Name, audit.PropertyChange{Field: "member." + sub, OldValue: m.Role(), NewValue: req.Role})
 	m.Roles = []string{req.Role}
-	h.logAdmin(r, audit.ActionChangeRole, "ORGANIZATION", o.ID, o.Name)
 	writeEntity(w, h.mapMember(r, m))
 }
 
