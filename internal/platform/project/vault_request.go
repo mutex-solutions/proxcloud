@@ -49,6 +49,12 @@ const (
 	vaultKeyDelete     = "VAULT_DELETE_KEY"
 	vaultEncrypt       = "VAULT_ENCRYPT"
 	vaultDecrypt       = "VAULT_DECRYPT"
+	vaultNativeLogin   = "VAULT_APP_LOGIN" // from here on: the native edge
+	vaultNativeRead    = "VAULT_NATIVE_READ"
+	vaultNativeLookup  = "VAULT_NATIVE_LOOKUP"
+	vaultNativeMeta    = "VAULT_NATIVE_METADATA"
+	vaultNativeList    = "VAULT_NATIVE_LIST"
+	vaultNativeCaps    = "VAULT_NATIVE_CAPABILITIES"
 )
 
 func (h *Handler) vaultRoutes(r chi.Router) {

@@ -139,7 +139,8 @@ func unexpiredSessions(field, id string) pgdoc.M {
 	return pgdoc.M{field: id, "expires": now, "$or": []pgdoc.M{{"blocked": pgdoc.M{"$ne": true}}, {"tokenEnd": now}}}
 }
 
-// The caller holds the project lock from admission through audit and insert.
+// Sign-ins share the project lock: only the count of commitSession, under its
+// own lock, is binding. The one before the token is issued saves the attempt.
 // Count both kinds, including blocked tokens still awaiting upstream cleanup.
 // A person, unlike a workload, has a subject and may hold only a few of them.
 func (v *vaultProvider) sessionRoom(ctx context.Context, id, subject string) error {
@@ -169,14 +170,20 @@ func (v *vaultProvider) commitSession(ctx context.Context, s vaultSessionRow, a 
 		return vault.ErrUnavailable
 	}
 	table := v.db.C(vaultSessionTable)
-	if _, err := table.DeleteMany(ctx, pgdoc.M{"scope.id": s.Scope.ID, "expires": pgdoc.M{"$lte": time.Now().UTC()}}); err != nil {
-		return vault.ErrUnavailable
-	}
 	subject := ""
 	if s.Human != nil {
 		subject = s.Human.Subject
 	}
+	if table.Ensure(ctx) != nil { // not created on demand inside a transaction
+		return vault.ErrUnavailable
+	}
 	return v.db.WithTx(ctx, func(tx context.Context) error {
+		if v.db.LockXact(tx, "vault-sessions:"+s.Scope.ID) != nil {
+			return vault.ErrUnavailable
+		}
+		if _, err := table.DeleteMany(tx, pgdoc.M{"scope.id": s.Scope.ID, "expires": pgdoc.M{"$lte": time.Now().UTC()}}); err != nil {
+			return vault.ErrUnavailable
+		}
 		if err := v.sessionRoom(tx, s.Scope.ID, subject); err != nil {
 			return err
 		}
@@ -239,7 +246,7 @@ func (v *vaultProvider) manageSessions(ctx context.Context, t vaultTarget, q vau
 	}
 	table := v.db.C(vaultSessionTable)
 	var answer vaultAnswer
-	err := v.access.WithVaultAccess(ctx, t.installation, t.service, t.location, t.region, func(c context.Context, in *platformlife.Installation, _ bool) error {
+	err := v.admit(ctx, t, q.action, func(c context.Context, in *platformlife.Installation, _ bool) error {
 		scope, _, err := v.appScope(c, t, a.event.OrganizationID, in)
 		if err != nil {
 			return err

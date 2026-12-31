@@ -101,6 +101,9 @@ func (s *Store) VaultNativeReady(ctx context.Context, in *Installation) error {
 	if _, ok := nativeConfig(in); !ok {
 		return vault.ErrUnavailable
 	}
+	if p := vaultProofOf(ctx, in); p != nil && p.native {
+		return nil
+	}
 	sec, err := s.Secrets(ctx, in.ID)
 	if err != nil || sec == nil || sec.ID != in.ID {
 		return vault.ErrUnavailable

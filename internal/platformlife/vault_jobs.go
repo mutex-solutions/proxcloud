@@ -230,6 +230,8 @@ type VaultJobs struct {
 	continuity VaultContinuity
 	// evidence replaces newVaultEvidence in a test.
 	evidence func(context.Context, *Installation, VaultEvidenceMaterial) (vaultEvidenceRuntime, error)
+	proofMu  sync.Mutex
+	proofs   map[string]*vaultProof // by installation; only for WithVaultRead
 
 	// Wired by the project service, which owns grants, sessions and inventory.
 	BlockGrant func(context.Context, *Installation, string, VaultFenceEntry) error

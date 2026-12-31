@@ -201,6 +201,70 @@ func TestVaultAdmissionDuringSnapshotAndRecovery(t *testing.T) {
 	read := func(ctx context.Context, use func(string, string) error) error {
 		return jobs.WithVaultMetadata(ctx, in.ID, in.Status.Providers.Vault, in.ServiceID, r.Site.Region, use)
 	}
+	// No Bao server or bucket exists here: a data read passes only on the proof
+	// in memory, and one that must check the site itself is refused.
+	prove := func(age time.Duration) {
+		current, err := s.Get(ctx, in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record, err := s.vaultJob(ctx, in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		jobs.setVaultProof(in.ID, &vaultProof{in: current, record: record, room: true, at: time.Now().Add(-age)})
+	}
+	dataRead := func(ctx context.Context, use func(string, string) error) error {
+		return jobs.WithVaultRead(ctx, in.ID, in.Status.Providers.Vault, in.ServiceID, r.Site.Region, func(c context.Context, in *Installation, growth bool) error {
+			if vaultProofOf(c, in) == nil {
+				t.Error("the read did not get its proof")
+			}
+			return use(in.Status.Vault.Workload.ClusterID, in.Status.Vault.SealID)
+		})
+	}
+	t.Run("proof of the site", func(t *testing.T) {
+		ok := func(string, string) error { return nil }
+		if err := dataRead(ctx, ok); err != ErrVaultAccessClosed {
+			t.Fatal("read without a proof", err)
+		}
+		prove(0)
+		if err := dataRead(ctx, ok); err != nil {
+			t.Fatal("read on a fresh proof", err)
+		}
+		if err := jobs.WithVaultAccess(ctx, in.ID, in.Status.Providers.Vault, in.ServiceID, r.Site.Region, func(context.Context, *Installation, bool) error {
+			t.Error("a change used the proof of reads")
+			return nil
+		}); err != ErrVaultAccessClosed {
+			t.Fatal(err)
+		}
+		// The record moves while a read is open, and before the next one.
+		moved := *r
+		moved.LastGood.Version = "another"
+		if err := dataRead(ctx, func(string, string) error { return s.saveVaultJob(ctx, &moved) }); err != ErrVaultAccessClosed {
+			t.Fatal("released a result over a changed record", err)
+		}
+		if err := dataRead(ctx, ok); err != ErrVaultAccessClosed || jobs.vaultProof(in.ID) != nil {
+			t.Fatal("proof of another snapshot accepted, or kept after a failed check", err)
+		}
+		if err := s.saveVaultJob(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		prove(vaultProofLife)
+		if err := dataRead(ctx, ok); err != ErrVaultAccessClosed {
+			t.Fatal("ended proof accepted", err)
+		}
+		// Half way the read still passes, and the refresh finds no site.
+		prove(vaultProofRefresh)
+		if err := dataRead(ctx, ok); err != nil {
+			t.Fatal("read during a refresh", err)
+		}
+		for end := time.Now().Add(5 * time.Second); jobs.vaultProof(in.ID) != nil; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("a failed refresh left the proof")
+			}
+		}
+	})
+	prove(0)
 	// Exercise the actual job marker, nested project and shared regional
 	// locks and both witness checks without a live Bao server or bucket.
 	err := s.withVaultJob(ctx, in.ID, vaultTransfer, func(transfer context.Context, _ *Installation, job *vaultJobRecord) error {
@@ -209,8 +273,12 @@ func TestVaultAdmissionDuringSnapshotAndRecovery(t *testing.T) {
 			entered, release := make(chan struct{}, 20), make(chan struct{})
 			start := func(project int) {
 				group.Go(func() {
+					admit := read
+					if project == 1 {
+						admit = dataRead
+					}
 					err := db.WithAdvisoryLockWait(ctx, fmt.Sprintf("vault:project-%d", project), false, 5*time.Second, func(locked context.Context) error {
-						return read(locked, func(cluster, seal string) error {
+						return admit(locked, func(cluster, seal string) error {
 							entered <- struct{}{}
 							<-release
 							if cluster != r.ClusterID || seal != r.SealID {
@@ -270,23 +338,37 @@ func TestVaultAdmissionDuringSnapshotAndRecovery(t *testing.T) {
 	// A recovery writer must wait for the read. An external fence set during
 	// that read must still suppress the result before the portal enters recovery.
 	var recovery chan error
-	err = read(ctx, func(cluster, seal string) error {
-		if _, err := anchor.FenceRecovery(ctx, in.ID, cluster, seal, restoreFixtureCase); err != nil {
-			t.Fatal(err)
+	prove(0)
+	var metadata error
+	err = dataRead(ctx, func(string, string) error {
+		metadata = read(ctx, func(cluster, seal string) error {
+			if _, err := anchor.FenceRecovery(ctx, in.ID, cluster, seal, restoreFixtureCase); err != nil {
+				t.Fatal(err)
+			}
+			recovery = make(chan error, 1)
+			go func() { recovery <- jobs.BeginVaultRecovery(ctx, in.ID, restoreFixtureCase) }()
+			waitForLocks(t, 1)
+			return nil
+		})
+		select {
+		case err := <-recovery:
+			t.Fatal("recovery ran beside a read", err)
+		case <-time.After(100 * time.Millisecond):
 		}
-		recovery = make(chan error, 1)
-		go func() { recovery <- jobs.BeginVaultRecovery(ctx, in.ID, restoreFixtureCase) }()
-		waitForLocks(t, 1)
 		return nil
 	})
-	if recovery == nil || err != ErrVaultAccessClosed {
-		t.Fatal("read did not reach the request-end fence", err)
+	if recovery == nil || err != ErrVaultAccessClosed || metadata != ErrVaultAccessClosed {
+		t.Fatal("read did not reach the request-end fence", err, metadata)
 	}
 	if err := <-recovery; err != nil {
 		t.Fatal(err)
 	}
 	if err := read(ctx, func(string, string) error { t.Fatal("read during recovery"); return nil }); err != ErrVaultAccessClosed {
 		t.Fatal("case did not close access", err)
+	}
+	prove(0)
+	if err := dataRead(ctx, func(string, string) error { t.Fatal("read during recovery"); return nil }); err != ErrVaultAccessClosed {
+		t.Fatal("a proof outlived the case", err)
 	}
 }
 

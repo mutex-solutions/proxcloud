@@ -123,7 +123,7 @@ func (h *Handler) withVaultApp(ctx context.Context, installation, namespace, act
 	}
 	called := false
 	a := vaultAudit{attempt: pgdoc.NewID(), service: t.service, log: h.audit.Log, event: audit.AuditEvent{EventContext: audit.ContextProject, Action: action, RequestInterface: "VAULT_APP", ResourceType: "VAULT", ProjectID: t.project, OrganizationID: row.Owner.Organization}}
-	err = v.db.WithAdvisoryLockWait(ctx, "vault:"+row.ID, false, vaultProjectWait, func(locked context.Context) error {
+	err = v.db.WithAdvisoryLockWait(ctx, "vault:"+row.ID, vaultReadOnly(action), vaultProjectWait, func(locked context.Context) error {
 		called = true
 		epoch, err := h.checkAppProject(locked, t, row)
 		if err != nil {
@@ -132,13 +132,13 @@ func (h *Handler) withVaultApp(ctx context.Context, installation, namespace, act
 		if !h.vaultRates.allow(row.ID, time.Now()) {
 			return vault.ErrRateLimited
 		}
-		if action != "VAULT_APP_LOGIN" {
+		if action != vaultNativeLogin {
 			a.event.RequestInterface = "VAULT_NATIVE"
 		}
 		if err := a.record(locked, "INTENT"); err != nil {
 			return err
 		}
-		err = v.access.WithVaultAccess(locked, t.installation, t.service, t.location, t.region, func(c context.Context, in *platformlife.Installation, _ bool) error {
+		err = v.admit(locked, t, action, func(c context.Context, in *platformlife.Installation, _ bool) error {
 			current, quota, err := v.appScope(c, t, row.Owner.Organization, in)
 			if err != nil || current != row || !v.nativeReady(c, in) {
 				return vault.ErrUnavailable
@@ -151,7 +151,7 @@ func (h *Handler) withVaultApp(ctx context.Context, installation, namespace, act
 		if after, err := h.checkAppProject(locked, t, row); err != nil || after != epoch {
 			return vault.ErrDenied
 		}
-		if action == "VAULT_APP_LOGIN" {
+		if action == vaultNativeLogin {
 			// A short-lived token still must not work on the edge before a
 			// durable audit, even if a later cleanup call fails.
 			if a.appSession == nil {
@@ -184,7 +184,7 @@ func (h *Handler) VaultAppNativeLogin(ctx context.Context, installation, namespa
 	var ns vault.Namespace
 	var policy string
 	var expires time.Time
-	err := h.withVaultApp(ctx, installation, namespace, "VAULT_APP_LOGIN", func(c context.Context, v *vaultProvider, row vaultBindingRecord, quota *vaultQuota, n vault.Namespace, parent string, a *vaultAudit, epoch string) error {
+	err := h.withVaultApp(ctx, installation, namespace, vaultNativeLogin, func(c context.Context, v *vaultProvider, row vaultBindingRecord, quota *vaultQuota, n vault.Namespace, parent string, a *vaultAudit, epoch string) error {
 		var roles []vaultLogin
 		if err := v.db.C(vaultLoginTable).Find(c, pgdoc.M{"scope.id": row.ID, "role": roleID}, &roles, pgdoc.Limit(2)); err != nil {
 			return vault.ErrUnavailable
@@ -305,7 +305,7 @@ func (h *Handler) VaultAppRead(ctx context.Context, installation, namespace, tok
 		return vault.Secret{}, vault.ErrDenied
 	}
 	var result vault.Secret
-	err := h.withNativeSession(ctx, installation, namespace, "VAULT_NATIVE_READ", token, func(c context.Context, s *vaultHolder) error {
+	err := h.withNativeSession(ctx, installation, namespace, vaultNativeRead, token, func(c context.Context, s *vaultHolder) error {
 		var err error
 		if s.audit.item, err = s.item(path); err != nil {
 			return err
@@ -324,7 +324,7 @@ func (h *Handler) VaultAppRead(ctx context.Context, installation, namespace, tok
 // default policy, so Vault would refuse to look it up.
 func (h *Handler) VaultNativeSession(ctx context.Context, installation, namespace, token string) (vault.NativeSession, error) {
 	var out vault.NativeSession
-	err := h.withNativeSession(ctx, installation, namespace, "VAULT_NATIVE_LOOKUP", token, func(_ context.Context, s *vaultHolder) error {
+	err := h.withNativeSession(ctx, installation, namespace, vaultNativeLookup, token, func(_ context.Context, s *vaultHolder) error {
 		out.Expires = s.session.Expires
 		switch {
 		case !s.person():
@@ -359,7 +359,7 @@ func (h *Handler) VaultNativeHistory(ctx context.Context, installation, namespac
 		return vault.History{}, vault.ErrDenied
 	}
 	var out vault.History
-	err := h.withNativeSession(ctx, installation, namespace, "VAULT_NATIVE_METADATA", token, func(c context.Context, s *vaultHolder) error {
+	err := h.withNativeSession(ctx, installation, namespace, vaultNativeMeta, token, func(c context.Context, s *vaultHolder) error {
 		if !s.person() {
 			return vault.ErrDenied
 		}
@@ -380,7 +380,7 @@ func (h *Handler) VaultNativeHistory(ctx context.Context, installation, namespac
 // from the same inventory as the console. A directory ends with a slash.
 func (h *Handler) VaultNativeList(ctx context.Context, installation, namespace, token, dir string) ([]string, error) {
 	var out []string
-	err := h.withNativeSession(ctx, installation, namespace, "VAULT_NATIVE_LIST", token, func(_ context.Context, s *vaultHolder) error {
+	err := h.withNativeSession(ctx, installation, namespace, vaultNativeList, token, func(_ context.Context, s *vaultHolder) error {
 		if !s.person() {
 			return vault.ErrDenied
 		}
@@ -418,7 +418,7 @@ func vaultChildren(slots map[string]vaultSlot, dir string) []string {
 // native endpoint serves. A new route there needs its answer here.
 func (h *Handler) VaultNativeCapabilities(ctx context.Context, installation, namespace, token string, paths []string) (map[string][]string, error) {
 	out := make(map[string][]string, len(paths))
-	err := h.withNativeSession(ctx, installation, namespace, "VAULT_NATIVE_CAPABILITIES", token, func(_ context.Context, s *vaultHolder) error {
+	err := h.withNativeSession(ctx, installation, namespace, vaultNativeCaps, token, func(_ context.Context, s *vaultHolder) error {
 		for _, path := range paths {
 			out[path] = s.capabilities(path)
 		}

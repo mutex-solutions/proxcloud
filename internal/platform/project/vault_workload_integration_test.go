@@ -250,14 +250,10 @@ func TestVaultWorkloadIsReviewedByItsOwnCluster(t *testing.T) {
 	}
 }
 
-// The route reads the account in a cluster of this project, with the rights of the caller, before it asks for a grant.
-func TestVaultKubernetesEnrolmentReadsTheOwnCluster(t *testing.T) {
-	e := newFnEnv(t)
-	v, g, _, _ := runtimeFixture()
-	journal := &fakeGrantGate{runtimeGateFixture: g}
-	v.db, v.access = e.db, journal
-	e.h.vaultProvider = &v
-	e.h.vaultGuard = func(context.Context, *httpx.RequestContext) error { return nil }
+// vaultProject seeds one project with a Vault at one location and returns the helper that wrote it.
+func vaultProject(e *fnEnv) func(table, id string, doc any) {
+	t := e.t
+	t.Helper()
 	upsert := func(table, id string, doc any) {
 		t.Helper()
 		if err := e.db.C(table).Ensure(e.ctx); err != nil {
@@ -269,7 +265,6 @@ func TestVaultKubernetesEnrolmentReadsTheOwnCluster(t *testing.T) {
 	}
 	upsert("platformInstallation", "pi-1234abcd", pgdoc.M{"serviceId": "pve"})
 	upsert("externalService", "pve", &externalservice.ExternalService{ID: "pve", Type: externalservice.TypeCloud, Status: externalservice.StatusPublic, Config: pgdoc.M{"provider": "proxmox"}})
-	upsert("externalService", "k8s", &externalservice.ExternalService{ID: "k8s", Type: externalservice.TypeCloud, Status: externalservice.StatusPublic, Config: pgdoc.M{"provider": "kamaji"}})
 	upsert("externalService", "store", &externalservice.ExternalService{ID: "store", Type: externalservice.TypeCloud, Status: externalservice.StatusPrivate, Config: pgdoc.M{
 		"provider": "vault", "platformInstallationId": "pi-1234abcd", "region": "az1", "regions": pgdoc.M{"az1": pgdoc.M{}}, "services": pgdoc.M{"vault": pgdoc.M{"az1": true}}, externalservice.AttachPolicyKey: false}})
 	upsert("project", vaultProjectID, &Project{ID: vaultProjectID, Status: StatusEnabled, OrganizationID: "org",
@@ -279,6 +274,19 @@ func TestVaultKubernetesEnrolmentReadsTheOwnCluster(t *testing.T) {
 	if _, err := e.db.C("organization_members").InsertOne(e.ctx, pgdoc.M{"organizationId": "org", "sub": "vault-admin", "roles": []string{"ADMIN"}}); err != nil {
 		t.Fatal(err)
 	}
+	return upsert
+}
+
+// The route reads the account in a cluster of this project, with the rights of the caller, before it asks for a grant.
+func TestVaultKubernetesEnrolmentReadsTheOwnCluster(t *testing.T) {
+	e := newFnEnv(t)
+	v, g, _, _ := runtimeFixture()
+	journal := &fakeGrantGate{runtimeGateFixture: g}
+	v.db, v.access = e.db, journal
+	e.h.vaultProvider = &v
+	e.h.vaultGuard = func(context.Context, *httpx.RequestContext) error { return nil }
+	upsert := vaultProject(e)
+	upsert("externalService", "k8s", &externalservice.ExternalService{ID: "k8s", Type: externalservice.TypeCloud, Status: externalservice.StatusPublic, Config: pgdoc.M{"provider": "kamaji"}})
 	for id, project := range map[string]string{"row-own": vaultProjectID, "row-other": "p"} {
 		upsert("cloudResource", id, &cloud.CloudResource{ID: id, ProjectID: project, ServiceID: "k8s", ExternalID: "pc-" + id, Type: cloud.TypeKubernetesCluster})
 	}

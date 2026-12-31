@@ -35,6 +35,9 @@ func (g *runtimeGateFixture) WithVaultAccess(ctx context.Context, id, service, l
 	}
 	return g.step("exit")
 }
+func (g *runtimeGateFixture) WithVaultRead(ctx context.Context, id, service, location, region string, use func(context.Context, *platformlife.Installation, bool) error) error {
+	return g.WithVaultAccess(ctx, id, service, location, region, use)
+}
 func (g *runtimeGateFixture) WithVaultProvisioner(_ context.Context, _ *platformlife.Installation, _ func(*vault.Client, string) error) error {
 	g.step("login")
 	return errors.New("private login error")

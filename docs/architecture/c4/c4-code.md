@@ -46,8 +46,9 @@ is a recorded count, not live verification of the cluster or an access grant.
 a proxy. It accepts one attached service and one attached Proxmox location.
 Both must match the project's region and the managed installation. A disabled
 attachment can show a disabled overview, never a secret. `vault_runtime.go`
-uses `VaultJobs.WithVaultAccess` for the regional custody, audit, backup and
-journal gate before obtaining a provisioner. Its callback encloses namespace
+uses `VaultJobs.WithVaultAccess` (`WithVaultRead` for the requests in
+`vaultReadOnly`) for the regional custody, audit, backup and journal gate
+before obtaining a provisioner. Its callback encloses namespace
 verification, quota, scoped login, operation and revocation. Missing evidence
 blocks access. `POST /enable` needs Vault admin plus cloud manage, an existing
 attachment, and independently measured storage headroom. `GET` reports
@@ -73,7 +74,10 @@ the owner of each binding and its logins in the transaction of an organization
 move, blocks the logins and drops the sessions.
 
 The API rechecks visibility, rights, suspension and attachments under the
-`vault:<project>:<service>` advisory lock. A separate 20 requests/second bucket
+`vault:<project>:<service>` advisory lock. The requests in `vaultReadOnly`, a
+native login and a native read share it; every change drains them. A shared
+request that meets a pending slot repairs it under `vault-repair:<id>`, and
+`commitSession` counts and inserts under `vault-sessions:<id>`. A separate 20 requests/second bucket
 applies per project and service **per replica**. The `vault_inventory` document
 must already match the namespace ID and generated path. It contains names and
 opaque IDs, not fields or plaintext. New names reserve slots before dispatch;
@@ -437,6 +441,16 @@ protected receipt and journal, pinned live cluster and audit, and re-read the
 regional lock session before returning. A verified prior copy keeps reads
 open during a transfer or backup warning. Growth requires a healthy backup
 and live headroom; registration also requires no in-flight attempt.
+
+`WithVaultRead` ([`vault_proof.go`](../../../internal/platformlife/vault_proof.go))
+gives ordinary reads the same check once for at most 30 seconds, in the memory
+of the serving process. The proof holds for one installation revision, journal
+head, snapshot and custody. It carries the verified private client and the state
+of the native edge, so a read does not inspect the cluster again. After 15 seconds
+one background check replaces it, and that check reads only the journal entries
+after the last verified head; every snapshot reads the whole journal. Each read
+still compares the protected record and the independent head before and after its
+call. A failed check withdraws the proof, and the next read runs the check itself.
 [`vault_continuity.go`](../../../internal/platformlife/vault_continuity.go)
 checks the exact head and advances it by compare-and-swap on a separate local
 rollback domain. A replacement process retries its serving lock; a missing

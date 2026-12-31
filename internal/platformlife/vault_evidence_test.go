@@ -66,6 +66,54 @@ func TestVaultAdmissionWithVerifiedPriorCopy(t *testing.T) {
 	}
 }
 
+func TestVaultProofCoversOneState(t *testing.T) {
+	in, r := vaultAdmissionFixture(t)
+	now := r.LastGood.TakenAt
+	p := &vaultProof{in: in, record: r, at: now}
+	check := func(in Installation, r vaultJobRecord, at time.Time) bool {
+		return p.covers(&in, &r, in.ServiceID, "site", at)
+	}
+	if !check(*in, *r, now.Add(vaultProofLife-1)) || check(*in, *r, now.Add(vaultProofLife)) || (*vaultProof)(nil).covers(in, r, in.ServiceID, "site", now) {
+		t.Fatal("wrong life of a proof")
+	}
+	head := VaultJournalHead{Sequence: 2, SHA256: strings.Repeat("2", 64)}
+	for name, change := range map[string]func(*Installation, *vaultJobRecord){
+		"installation revision": func(in *Installation, _ *vaultJobRecord) { in.Rev++ },
+		"recorded edge": func(in *Installation, _ *vaultJobRecord) {
+			v := *in.Status.Vault
+			v.Native.TLSSecret = "next"
+			in.Status.Vault = &v
+		},
+		"journal head":  func(_ *Installation, r *vaultJobRecord) { r.Head = head },
+		"snapshot":      func(_ *Installation, r *vaultJobRecord) { r.LastGood.TakenAt = now.Add(time.Second) },
+		"recovery case": func(_ *Installation, r *vaultJobRecord) { r.Recovery.Phase = vaultRecoveryFenced },
+		"custody": func(_ *Installation, r *vaultJobRecord) {
+			site, custody := *r.Site, *r.Site.Custody
+			custody.KitSHA256 = strings.Repeat("c", 64)
+			site.Custody = &custody
+			r.Site = &site
+		},
+	} {
+		nextIn, next := *in, *r
+		change(&nextIn, &next)
+		if check(nextIn, next, now.Add(2*time.Second)) {
+			t.Error("proof of another state accepted:", name)
+		}
+	}
+	// The next check reads on from the verified head, unless the snapshot's head is an older one that no check compared.
+	next := *r
+	next.Head = head
+	if p.walked(&next) != r.Head || (*vaultProof)(nil).walked(&next) != (VaultJournalHead{}) {
+		t.Fatal("wrong start of the next check")
+	}
+	p.record = &next
+	older := next
+	older.LastGoodHead.SHA256 = strings.Repeat("9", 64)
+	if p.walked(r) != (VaultJournalHead{}) || p.walked(&older) != (VaultJournalHead{}) || p.walked(&next) != head {
+		t.Fatal("unverified history skipped")
+	}
+}
+
 func TestVaultUsageContinuity(t *testing.T) {
 	in, r := vaultAdmissionFixture(t)
 	now := r.LastGood.TakenAt

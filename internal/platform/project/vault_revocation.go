@@ -144,7 +144,8 @@ func (v *vaultProvider) retryRevocation(ctx context.Context, table *pgdoc.Store,
 	// queue, but never advance past rows the job timed out before trying.
 	ok, err := table.SetFieldsOne(ctx, filter, pgdoc.M{"cleanupCheck": time.Now().UnixMicro()}, nil)
 	if err == nil && ok {
-		err = v.db.WithTryAdvisoryLock(ctx, "vault:"+scope.ID, use)
+		// Wait: reads of a busy project overlap, so a try would always lose.
+		err = v.db.WithAdvisoryLockWait(ctx, "vault:"+scope.ID, false, vaultProjectWait, use)
 	}
 	if err != nil && err != vault.ErrConflict {
 		slog.Warn("vault: revocation cleanup remains pending")

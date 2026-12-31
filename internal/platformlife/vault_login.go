@@ -214,15 +214,19 @@ func (s *Store) WithVaultProvisioner(ctx context.Context, expected *Installation
 	if err != nil || sec == nil || sec.ID != in.ID || sec.Vault == nil || sec.Vault.Provisioner == (vaultCredentialBlob{}) {
 		return vault.ErrUnavailable
 	}
-	_, wl := RollClients(ctx, in, sec)
-	if wl == nil {
-		return vault.ErrUnavailable
+	var c *vault.Client
+	if p := vaultProofOf(ctx, in); p != nil && p.client != nil {
+		c = p.client
+	} else {
+		_, wl := RollClients(ctx, in, sec)
+		if wl == nil {
+			return vault.ErrUnavailable
+		}
+		if c, err = in.VaultPrivateRuntime(ctx, wl, sec, s.Keys); err != nil {
+			return err
+		}
+		defer c.CloseIdleConnections()
 	}
-	c, err := in.VaultPrivateRuntime(ctx, wl, sec, s.Keys)
-	if err != nil {
-		return err
-	}
-	defer c.CloseIdleConnections()
 	var role vaultAppRole
 	if err := in.openVaultCredential(s.Keys, vaultLoginPurpose, sec.Vault.Provisioner, &role); err != nil {
 		return err

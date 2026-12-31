@@ -230,7 +230,7 @@ func (h *Handler) vaultRoute(action string) http.HandlerFunc {
 			}
 			id := q.project + ":" + q.service
 			called := false
-			err = h.cloud.DB().WithAdvisoryLockWait(ctx, "vault:"+id, false, vaultProjectWait, func(locked context.Context) error {
+			err = h.cloud.DB().WithAdvisoryLockWait(ctx, "vault:"+id, vaultReadOnly(action), vaultProjectWait, func(locked context.Context) error {
 				called = true
 				var e error
 				answer, e = h.runVault(r.WithContext(locked), rc, q, id, &a)

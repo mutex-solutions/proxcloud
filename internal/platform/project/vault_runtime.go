@@ -15,6 +15,7 @@ import (
 // release the fence too early and make revocation failures invisible.
 type vaultAccess interface {
 	WithVaultAccess(context.Context, string, string, string, string, func(context.Context, *platformlife.Installation, bool) error) error
+	WithVaultRead(context.Context, string, string, string, string, func(context.Context, *platformlife.Installation, bool) error) error
 }
 
 type vaultProvisioner interface {
@@ -56,6 +57,25 @@ func (h *Handler) SetVaultRuntime(jobs *platformlife.VaultJobs) {
 	}
 	jobs.BlockGrant = h.vaultProvider.blockPendingGrant
 	jobs.ForgetItem = h.vaultProvider.finishPendingForget
+}
+
+// vaultReadOnly names the requests that share the project lock and the proof of
+// the site: they change neither the site nor a row that another reader uses.
+func vaultReadOnly(action string) bool {
+	switch action {
+	case vaultOverview, vaultMetadata, vaultPaths, vaultVersions, vaultReveal, vaultKeys, vaultEncrypt, vaultDecrypt,
+		vaultAppList, vaultSessionList, vaultNativeLogin, vaultNativeRead, vaultNativeLookup, vaultNativeMeta, vaultNativeList, vaultNativeCaps:
+		return true
+	}
+	return false
+}
+
+func (v *vaultProvider) admit(ctx context.Context, t vaultTarget, action string, use func(context.Context, *platformlife.Installation, bool) error) error {
+	admission := v.access.WithVaultAccess
+	if vaultReadOnly(action) {
+		admission = v.access.WithVaultRead
+	}
+	return admission(ctx, t.installation, t.service, t.location, t.region, use)
 }
 
 func vaultOperationRole(action string) string {
@@ -192,11 +212,25 @@ func (v *vaultProvider) serve(ctx context.Context, s vaultSession, t vaultTarget
 		return func() any { return map[string]any{"paths": paths} }, nil
 	}
 	var answer vaultAnswer
-	err = s.withChild(ctx, func(ns vaultData, child, service string) error {
-		var e error
-		answer, e = quota.execute(ctx, ns, child, service, q, a)
-		return e
-	})
+	execute := func(ctx context.Context) error {
+		return s.withChild(ctx, func(ns vaultData, child, service string) error {
+			var e error
+			answer, e = quota.execute(ctx, ns, child, service, q, a)
+			return e
+		})
+	}
+	if vaultReadOnly(q.action) && (quota.Secrets[q.path].Pending || quota.Keys[q.key].Pending) {
+		// Repair writes the whole inventory, and other readers share the
+		// project lock: one at a time, each from the current row.
+		err = v.db.WithAdvisoryLockWait(ctx, "vault-repair:"+id, false, vaultProjectWait, func(ctx context.Context) error {
+			if quota, err = v.quota(ctx, id, site); err != nil || quota == nil || !quota.valid(b) {
+				return vault.ErrUnavailable
+			}
+			return execute(ctx)
+		})
+	} else {
+		err = execute(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +271,7 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 	}
 	return a.dispatch(ctx, func() (vaultAnswer, error) {
 		var answer vaultAnswer
-		err := v.access.WithVaultAccess(ctx, t.installation, t.service, t.location, t.region, func(locked context.Context, in *platformlife.Installation, growth bool) error {
+		err := v.admit(ctx, t, q.action, func(locked context.Context, in *platformlife.Installation, growth bool) error {
 			if in == nil || in.ID != t.installation || in.ServiceID != t.location || in.Status.Providers == nil || in.Status.Providers.Vault != t.service ||
 				in.Status.Vault == nil || in.Status.Vault.SealID == "" || in.Status.Vault.Workload.ClusterID == "" {
 				return vault.ErrIdentity

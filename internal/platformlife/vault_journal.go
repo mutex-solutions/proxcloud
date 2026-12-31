@@ -178,12 +178,26 @@ func (b *VaultBackup) WalkFence(ctx context.Context, cluster string, head VaultJ
 
 // A later head must extend the protected portal prefix, not replace it.
 func (b *VaultBackup) walkFence(ctx context.Context, cluster string, head, prefix VaultJournalHead, visit func(uint64, VaultFenceEntry) error) error {
+	return b.walkFenceFrom(ctx, cluster, VaultJournalHead{}, head, prefix, visit)
+}
+
+// walkFenceFrom reads only what follows walked, a head whose own history this
+// caller verified before. The entry at walked must still be the same.
+func (b *VaultBackup) walkFenceFrom(ctx context.Context, cluster string, walked, head, prefix VaultJournalHead, visit func(uint64, VaultFenceEntry) error) error {
 	if b == nil || b.reader == nil || !vaultClusterID.MatchString(cluster) || !head.valid() || visit == nil ||
 		prefix != (VaultJournalHead{}) && (!prefix.valid() || prefix.Sequence > head.Sequence) {
 		return ErrVaultJournal
 	}
-	var current VaultJournalHead
-	for n := uint64(1); n <= head.Sequence; n++ {
+	if walked != (VaultJournalHead{}) {
+		if !walked.valid() || walked.Sequence > head.Sequence || prefix.Sequence == walked.Sequence && prefix != walked {
+			return ErrVaultJournal
+		}
+		if raw, ok, err := b.journalRead(ctx, cluster, walked.Sequence); err != nil || !ok || nextHead(walked.Sequence, raw) != walked {
+			return ErrVaultJournal
+		}
+	}
+	current := walked
+	for n := walked.Sequence + 1; n <= head.Sequence; n++ {
 		if ctx.Err() != nil {
 			return ErrVaultJournal
 		}

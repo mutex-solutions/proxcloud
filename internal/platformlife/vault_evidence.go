@@ -244,6 +244,7 @@ func (j *VaultJobs) newVaultEvidence(ctx context.Context, in *Installation, m Va
 // WithVaultAccess is the installation-level gate for a request whose project
 // authorization and intent audit have already succeeded. Hold shared site
 // admission through the callback and the final check, not a transfer lock.
+// It checks the live site every time; WithVaultRead is the way for reads.
 func (j *VaultJobs) WithVaultAccess(ctx context.Context, id, service, location, region string, use func(context.Context, *Installation, bool) error) error {
 	if j == nil || !j.Enabled || j.anchor() == nil || use == nil {
 		return ErrVaultAccessClosed
@@ -317,30 +318,11 @@ func (j *VaultJobs) withVaultSiteOperation(ctx context.Context, id, location, re
 		}
 		check, cancel := context.WithTimeout(locked, 30*time.Second)
 		defer cancel()
-		if !j.anchored(check, r) {
-			return ErrVaultAccessClosed
-		}
-		rt, err := j.openVaultEvidence(check, in, r)
+		rt, current, err := j.checkVaultSite(check, in, r, location, region, VaultJournalHead{})
 		if err != nil {
-			return ErrVaultAccessClosed
+			return err
 		}
 		defer rt.close()
-		if rt.verifyAudit(check) != nil || rt.Backup.walkFence(check, r.ClusterID, r.Head, r.LastGoodHead, ignoreVaultFence) != nil {
-			return ErrVaultAccessClosed
-		}
-		// Match the exact version and length now; Save verified the full
-		// bytes. Restore and export fully verify again before use.
-		data, err := rt.Backup.version(check, r.LastGood)
-		if err != nil {
-			return ErrVaultAccessClosed
-		}
-		if data.Close() != nil {
-			return ErrVaultAccessClosed
-		}
-		current, err := j.Store.vaultJob(check, id)
-		if err != nil || !current.sameReadyEvidence(r, in, location, region, time.Now().UTC()) {
-			return ErrVaultAccessClosed
-		}
 		// Failure to measure headroom stops data growth, not reads. An old
 		// backup, successful health check or a quota cannot establish room.
 		growth := current.backupAllowsGrowth(time.Now().UTC()) && observeVaultGrowth(check, in, rt.Workload, current.LastGood.Size)
@@ -352,6 +334,41 @@ func (j *VaultJobs) withVaultSiteOperation(ctx context.Context, id, location, re
 		}
 		return j.checkVaultResult(locked, in, r, location, region, op)
 	})
+}
+
+// checkVaultSite proves the live site against the protected record. The caller
+// closes the returned runtime. walked is a head of this journal that this
+// process verified before, or zero to read it from its first entry.
+func (j *VaultJobs) checkVaultSite(ctx context.Context, in *Installation, r *vaultJobRecord, location, region string, walked VaultJournalHead) (rt vaultEvidenceRuntime, current *vaultJobRecord, err error) {
+	if !j.anchored(ctx, r) {
+		return rt, nil, ErrVaultAccessClosed
+	}
+	rt, err = j.openVaultEvidence(ctx, in, r)
+	if err != nil {
+		return rt, nil, ErrVaultAccessClosed
+	}
+	defer func() {
+		if err != nil {
+			rt.close()
+		}
+	}()
+	if rt.verifyAudit(ctx) != nil || rt.Backup.walkFenceFrom(ctx, r.ClusterID, walked, r.Head, r.LastGoodHead, ignoreVaultFence) != nil {
+		return rt, nil, ErrVaultAccessClosed
+	}
+	// Match the exact version and length now; Save verified the full
+	// bytes. Restore and export fully verify again before use.
+	data, err := rt.Backup.version(ctx, r.LastGood)
+	if err != nil {
+		return rt, nil, ErrVaultAccessClosed
+	}
+	if data.Close() != nil {
+		return rt, nil, ErrVaultAccessClosed
+	}
+	current, err = j.Store.vaultJob(ctx, in.ID)
+	if err != nil || !current.sameReadyEvidence(r, in, location, region, time.Now().UTC()) {
+		return rt, nil, ErrVaultAccessClosed
+	}
+	return rt, current, nil
 }
 
 // Suppress the result on lost lock session, changed authority or recovery.

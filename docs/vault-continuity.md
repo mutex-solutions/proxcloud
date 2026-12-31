@@ -119,6 +119,13 @@ data growth. Publication also waits for any active transfer. Reads still need
 current custody, workload and audit checks, the exact journal and independent
 head, and the recorded snapshot version. A recovery case closes admission.
 
+Reads of the same or of different projects run side by side. The workload, audit
+device, bucket and native edge are checked once for all reads and again every 15
+to 30 seconds while there are reads. A fault of one of these can therefore take
+up to 30 seconds to stop reads. The protected record and the independent head
+are compared before and after every read, so a recovery case or a changed login
+applies at once. Every write, login change and publication runs the full check.
+
 ## Interrupted application login changes
 
 If an application login change stops before its journal entry is committed, the region stays closed. The scheduled Vault maintenance pass resumes only the saved create or revoke intent. It writes nothing to the journal unless the independent head equals the saved head. If the independent head already names the saved change, it only reads the journal. It then blocks the matching login before committing the portal head. It never issues a replacement credential. A disagreement about the login, namespace or history keeps access closed. Do not reset the anchor or clear the pending row.

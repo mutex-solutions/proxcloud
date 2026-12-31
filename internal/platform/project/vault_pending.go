@@ -117,7 +117,7 @@ func (h *Handler) reconcilePendingVaultBinding(ctx context.Context, saved vaultB
 	if !b.Valid() || saved.ID != b.ProjectID+":"+b.ServiceID {
 		return vault.ErrIdentity
 	}
-	return db.WithTryAdvisoryLock(ctx, "vault:"+saved.ID, func(locked context.Context) error {
+	return db.WithAdvisoryLockWait(ctx, "vault:"+saved.ID, false, vaultProjectWait, func(locked context.Context) error {
 		row, found, err := v.bindings.load(locked, saved.ID)
 		if err != nil || !found || row != saved || row.Phase != vaultReady {
 			return vault.ErrIdentity

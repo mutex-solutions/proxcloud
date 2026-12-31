@@ -324,7 +324,7 @@ func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRe
 	org := a.event.OrganizationID
 	var answer vaultAnswer
 	if q.action == vaultAppList {
-		err := v.access.WithVaultAccess(ctx, t.installation, t.service, t.location, t.region, func(ctx context.Context, in *platformlife.Installation, growth bool) error {
+		err := v.admit(ctx, t, q.action, func(ctx context.Context, in *platformlife.Installation, growth bool) error {
 			scope, quota, err := v.appScope(ctx, t, org, in)
 			if err != nil {
 				return err

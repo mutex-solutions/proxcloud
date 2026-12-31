@@ -119,6 +119,29 @@ func TestVaultJournalConditionalRecovery(t *testing.T) {
 	if err := b.WalkFence(ctx, m.ClusterID, second, visit); err != nil {
 		t.Fatal(err)
 	}
+	// A later check in one process starts at the head it verified before.
+	third, err := b.AppendFence(ctx, m.ClusterID, second, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen []uint64
+	suffix := func(walked, prefix VaultJournalHead) error {
+		seen = nil
+		return b.walkFenceFrom(ctx, m.ClusterID, walked, third, prefix, func(n uint64, _ VaultFenceEntry) error { seen = append(seen, n); return nil })
+	}
+	if err := suffix(second, first); err != nil || !slices.Equal(seen, []uint64{3}) {
+		t.Fatal("did not read just the new entries", seen, err)
+	}
+	if err := suffix(third, third); err != nil || len(seen) != 0 {
+		t.Fatal("unchanged journal", seen, err)
+	}
+	if suffix(VaultJournalHead{2, third.SHA256}, first) == nil || suffix(second, VaultJournalHead{2, third.SHA256}) == nil || suffix(VaultJournalHead{4, third.SHA256}, first) == nil {
+		t.Fatal("accepted another history before the new entries")
+	}
+	delete(j.rows, fmt.Sprintf("%020d.json", 3))
+	if suffix(second, first) == nil {
+		t.Fatal("accepted a missing new entry")
+	}
 	key := fmt.Sprintf("%020d.json", 2)
 	j.rows[key] = bytes.ReplaceAll(j.rows[key], []byte(e.SubjectID), []byte(other.SubjectID))
 	if err := b.WalkFence(ctx, m.ClusterID, second, visit); err != ErrVaultJournal {
