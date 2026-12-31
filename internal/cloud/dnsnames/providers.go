@@ -194,10 +194,37 @@ func (p *Provider) validate(fields map[string]string) error {
 	return nil
 }
 
-// ErrUnavailable means the request may or may not have taken effect.
+// ErrUnavailable means the request may or may not have taken effect, unless it is throttled.
 var ErrUnavailable = errors.New("DNS provider is unavailable")
 
 var errTooMany = errors.New("DNS provider lists more than the portal reads")
+
+// throttled is the answer 429. The provider refuses such a request before it does anything, so it cannot take effect later,
+// and it says nothing about the credential.
+type throttled struct {
+	after time.Duration // the wait the provider asks for, 0 when it names none
+	wrote bool          // the change itself was answered as done, only the look at it afterwards was refused
+}
+
+func (e *throttled) Error() string { return ErrUnavailable.Error() + ": status 429" }
+func (e *throttled) Unwrap() error { return ErrUnavailable }
+
+// patiently repeats a proof's change while the provider's rate limit refuses it, if ctx leaves time for the wait it asks for.
+func patiently(ctx context.Context, change func() error) error {
+	for {
+		err := change()
+		var slow *throttled
+		end, ok := ctx.Deadline()
+		if !errors.As(err, &slow) || slow.after == 0 || !ok || time.Until(end) <= slow.after {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(slow.after):
+		}
+	}
+}
 
 // A refusal means nothing changed. Keep the status, code and local metadata, never the provider's text.
 type refusal struct {
@@ -282,6 +309,9 @@ func sendProviderRequest(ctx context.Context, method, target string, headers map
 			reply.retryAfter = time.Duration(secs) * time.Second
 		} else if at, e := http.ParseTime(after); e == nil {
 			reply.retryAfter = max(time.Until(at), 0)
+		}
+		if reply.status == http.StatusTooManyRequests {
+			return reply, &throttled{after: reply.retryAfter}
 		}
 		return reply, fmt.Errorf("%w: status %d", ErrUnavailable, reply.status)
 	case reply.status/100 == 4:

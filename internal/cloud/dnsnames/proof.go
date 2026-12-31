@@ -343,7 +343,10 @@ func (s *Credentials) AddTXT(ctx context.Context, owner, by, fqdn, value string)
 	if err != nil {
 		return err
 	}
-	_, err = driver.AddTXT(ctx, z.ZoneID, fqdn, value)
+	err = patiently(ctx, func() error {
+		_, err := driver.AddTXT(ctx, z.ZoneID, fqdn, value)
+		return err
+	})
 	if no := (*refusal)(nil); errors.As(err, &no) && no.token() && !no.recordDenied {
 		msg := c.ProviderName() + " refused to change a record with this token. It may be expired or withdrawn, or lack a right."
 		if c.Provider == "cloudflare" {
@@ -386,9 +389,14 @@ func (s *Credentials) RemoveTXT(ctx context.Context, owner, by, fqdn, value stri
 		}
 		// Cloudflare reports found even if the DELETE reply was lost.
 		// A failed lookup sent no DELETE, so another token can try now.
-		found, err := driver.RemoveTXT(ctx, z.ZoneID, fqdn, value, "")
+		var found bool
+		err = patiently(ctx, func() (err error) {
+			found, err = driver.RemoveTXT(ctx, z.ZoneID, fqdn, value, "")
+			return err
+		})
 		var no *refusal
-		done[key] = result{err, errors.As(err, &no) || c.Provider == "cloudflare" && !found && err != nil}
+		var slow *throttled
+		done[key] = result{err, errors.As(err, &no) || errors.As(err, &slow) || c.Provider == "cloudflare" && !found && err != nil}
 	}
 	var tried *Zone
 	if i := slices.IndexFunc(rows, func(c Credential) bool { return c.ID == id }); i >= 0 {
@@ -523,13 +531,17 @@ func (d setDriver) change(ctx context.Context, zone, name, value string, add boo
 			}
 		}
 		var no *refusal
+		var slow *throttled
 		switch {
 		case guarded && errors.Is(err, errSetChanged):
 			err = ErrUnavailable // all attempts were rejected, nothing is pending
-		case err != nil && !errors.As(err, &no):
+		case err != nil && !errors.As(err, &no) && !errors.As(err, &slow):
 			return err // no definite answer: leave the marker for the next writer
 		case err == nil && !guarded:
-			if present, err := reader.hasTXT(ctx, zone, name, value); err != nil || present != add {
+			present, rerr := reader.hasTXT(ctx, zone, name, value)
+			if errors.As(rerr, &slow) { // the change was answered, so it is not on its way any more
+				err = &throttled{after: slow.after, wrote: true}
+			} else if rerr != nil || present != add {
 				return ErrUnavailable
 			}
 		}

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames/cftest"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 )
 
 func cloudflareFake(t *testing.T, fields map[string]string) providerFake {
@@ -143,5 +144,44 @@ func TestChallengeName(t *testing.T) {
 		if _, got, err := challengeName(in); got != want || (err == nil) != (want != "") {
 			t.Errorf("%q: %q, %v", in, got, err)
 		}
+	}
+}
+
+// Cloudflare takes the names of a domain with other letters than ASCII in Punycode and answers them in Unicode.
+func TestCloudflareUnicodeNames(t *testing.T) {
+	const domain, record = "xn--bcher-kva.example", "_acme-challenge.xn--bcher-kva.example"
+	ctx := t.Context()
+	cf := cftest.New(t)
+	cf.Zones = append(cf.Zones, cftest.Zone{ID: "z2", Name: domain, Status: "active"}, cftest.Zone{ID: "z3", Name: "Odd name", Status: "active"})
+	cf.Tokens["tok"] = cftest.Token{Zones: []string{"z1", "z2", "z3"}}
+	api := cloudflare{cf.URL, "tok"}
+	if raw, err := api.zones(ctx); err != nil || raw[1].Name != "bücher.example" {
+		t.Fatalf("the fake: %+v, %v", raw, err)
+	}
+	zones, err := api.Zones(ctx)
+	if err != nil || len(zones) != 3 || zones[2].Name != "odd name" {
+		t.Fatalf("%+v, %v", zones, err)
+	}
+	if z := zoneOf(zones, "shop."+domain); z == nil || z.ZoneID != "z2" {
+		t.Fatalf("no zone holds the name: %+v", zones)
+	}
+	for range 2 { // the second finds the value of the first
+		if _, err := api.AddTXT(ctx, "z2", record, "proof"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if found, err := api.RemoveTXT(ctx, "z2", record, "proof", ""); !found || err != nil || cf.Dump("z2") != "" {
+		t.Fatalf("removed %t, left %q, %v", found, cf.Dump("z2"), err)
+	}
+	z := CloudflareZone{api: api, id: "z2", name: domain + "."}
+	c := powerdns.Change{Name: "www." + domain + ".", Type: "A", TTL: 60, Add: []string{"192.0.2.1"}}
+	if err := z.change(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if sets, err := z.Records(ctx); err != nil || len(sets) != 1 || sets[0].Name != c.Name {
+		t.Fatalf("%+v, %v", sets, err)
+	}
+	if err := z.change(ctx, powerdns.Change{Name: c.Name, Type: "A", Remove: c.Add}); err != nil || cf.Dump("z2") != "" {
+		t.Fatalf("left %q, %v", cf.Dump("z2"), err)
 	}
 }

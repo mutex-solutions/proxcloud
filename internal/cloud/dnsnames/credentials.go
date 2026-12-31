@@ -856,7 +856,11 @@ func (s *Credentials) check(ctx context.Context, c *Credential, bare, record, pl
 	}
 	recID, err := add(ctx, p.ZoneID, p.Name, p.Value)
 	var no *refusal
-	if errors.As(err, &no) {
+	var slow *throttled
+	if errors.As(err, &slow) && !slow.wrote {
+		c.Probes = c.Probes[:len(c.Probes)-1]
+		return nil, provider.listErr(err)
+	} else if errors.As(err, &no) {
 		rejectTXT(no)
 		c.Probes = c.Probes[:len(c.Probes)-1] // a clear no: nothing was written
 		res.Message = provider.Name + " did not take a record at " + record + ". A CNAME or NS record at that name can be the reason"
