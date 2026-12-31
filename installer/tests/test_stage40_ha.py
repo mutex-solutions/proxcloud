@@ -220,6 +220,28 @@ class Templates(unittest.TestCase):
         t.available_variables["pc"]["images"]["build"] = True
         self.assertIs(evaluate(checks[1]["ansible.builtin.assert"]["that"]), True)
 
+    def test_backup_values_the_chart_refuses(self):
+        checks = yaml.safe_load((BOOKS / "tasks/portal-backup-check.yml").read_text())
+        task = next(c for c in checks if c["name"] == "Require backup values that the chart renders")
+        pc = self.templar("off").available_variables["pc"]
+
+        def accepts(**backup):
+            pc["database"]["backup"] = {"enabled": True, **backup}
+            t = self.templar("off", **task["vars"], pc=pc)
+            return all(t.template("{{ " + expr + " }}") for expr in task["ansible.builtin.assert"]["that"])
+
+        http = {"endpoint": "http://store.example.test"}
+        self.assertTrue(accepts())
+        self.assertTrue(accepts(schedule="", retentionDays="14", s3={**http, "allowInsecureEndpoint": True}))
+        self.assertTrue(accepts(schedule="0 0 2 * * *", s3={"endpoint": "https://store.example.test", "caCertSecret": "ca"},
+                                alerts={"enabled": True}))
+        for refused in ({"schedule": "0 2 * * *"}, {"retentionDays": 0}, {"retentionDays": "30d"}, {"retentionDays": 1.5},
+                        {"s3": http}, {"s3": {**http, "allowInsecureEndpoint": "true"}}, {"s3": {"caCertSecret": "ca"}},
+                        {"schedule": "", "alerts": {"enabled": True}}, {"alerts": {"enabled": "true"}},
+                        {"alerts": {"enabled": True, "maxAgeSeconds": 0}}):
+            with self.subTest(refused=refused):
+                self.assertFalse(accepts(**refused))
+
     def test_order_and_version_floor(self):
         tasks = PLAY["tasks"]
         names = [t["name"] for t in tasks]

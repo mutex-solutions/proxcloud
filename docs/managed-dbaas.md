@@ -967,8 +967,9 @@ s3 s3 rm --recursive s3://cnpg-backups-<projectId>/proxcloud/<id>-binlog/   # if
 The space is free one to two days later, or when a rule of your own for old versions says so. **Check the id twice**: this is also the folder of a database that is only broken.
 
 **On a store of your own** the retention works as before, and nothing more is done. If its bucket is versioned, set such a rule
-yourself. The installer makes the bucket `cnpg-backups` on its RustFS versioned, with an Object Lock of 30 days, and sets no rule, so
-deleted backups stay there too. With this rule they go once they were deleted for a day and their lock has ended:
+yourself. The installer makes the bucket `cnpg-backups` on its RustFS versioned, with an Object Lock of 30 days, and sets a rule only for
+the folder `portal/` of the [portal database's backups](portal-database-backup.md#the-installers-bucket), so
+other deleted backups stay there. With this rule they go once they were deleted for a day and their lock has ended:
 
 ```bash
 aws --endpoint-url https://<your store> s3api put-bucket-lifecycle-configuration --bucket cnpg-backups --lifecycle-configuration \

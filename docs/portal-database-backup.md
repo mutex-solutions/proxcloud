@@ -6,7 +6,7 @@ Use `cnpg.backup` in the `proxcloud` chart to send physical PostgreSQL base back
 
 Use a published `proxcloud` chart at 0.20.0 or later, or build from a checkout that includes `deploy/charts/proxcloud/templates/cnpg/backup.yaml`. The published 0.19.1 chart and the v0.19.1 tag silently ignore `cnpg.backup`. Render the exact target chart with your backup values before applying it. Expect an `ObjectStore`, the Barman plugin with `isWALArchiver: true` in the CNPG `Cluster`, and a `ScheduledBackup` unless `schedule` is empty.
 
-1. Give this portal its own S3 bucket or prefix and a key that can list that location and read, write and delete its objects (Barman enforces retention). To use the installer's `cnpg-backups` bucket, finish the first install before configuring backups: stage 45 creates that bucket after stage 40. Use a separate key, not `cnpg-backups-svc`. If split-mode databases used the shared key in v0.19.0 or earlier, [change the old bucket key](install.md#the-key-of-the-backup-bucket) first.
+1. Give this portal its own S3 bucket or prefix and a key that can list that location and read, write and delete its objects (Barman enforces retention). On a versioned bucket, such a delete only hides a file: set a lifecycle rule that expires noncurrent versions and expired delete markers there, or the store grows for good. To use the installer's `cnpg-backups` bucket, see [the installer's bucket](#the-installers-bucket).
 2. In the portal database namespace on the **management cluster**, pre-create a credentials Secret with keys `ACCESS_KEY_ID` and `ACCESS_SECRET_KEY`. For a private HTTPS CA, pre-create a separate Secret with key `ca.crt` in the same namespace. Only Secret names go in values. The endpoint may be omitted for AWS S3; omit `caCertSecret` if using a public CA. For an endpoint that requires path-style addressing, set `pathStyle: true`. Backups and WAL are not encrypted before transmission. Use HTTPS; opt into `s3.allowInsecureEndpoint: true` only on a trusted network if the store serves plain HTTP.
 3. For an **installer** site, put the following in the site's group variables. For a **Helm-only** site, put the same `backup` mapping under `cnpg` in the release values instead. For an existing database, set `schedule: ""` on the first reconcile. If backups are already running, copy the existing settings, including their schedule; don't start over.
 
@@ -25,11 +25,26 @@ Use a published `proxcloud` chart at 0.20.0 or later, or build from a checkout t
            pathStyle: true
    ```
 
-4. At an installer site, run `make upgrade` (or `make install` for a new site using an existing external bucket and Secrets). Stage 40 installs the pinned Barman Cloud chart on the management cluster and waits for its deployment and `objectstores.barmancloud.cnpg.io` before applying the portal. If you already installed Barman by hand, check ownership of its resources before adopting the installer Application. Do not uninstall a release that owns a live CRD or run two competing reconcilers. For a Helm-only release, install Barman Cloud yourself in the CloudNativePG operator namespace after cert-manager. Use the `plugin-barman-cloud` pin from the [platform BOM](../deploy/platform/platform-bom.yaml) and wait for its deployment and CRD before reconciling the portal chart.
+4. At an installer site, run `make upgrade` (or `make install` for a new site using an existing external bucket and Secrets). Stage 40 installs the pinned Barman Cloud chart on the management cluster and waits for its deployment and `objectstores.barmancloud.cnpg.io` before applying the portal. It refuses values that the chart would refuse, and after applying it waits for the `ObjectStore` and the `ScheduledBackup`. If you already installed Barman by hand, check ownership of its resources before adopting the installer Application. Do not uninstall a release that owns a live CRD or run two competing reconcilers. For a Helm-only release, install Barman Cloud yourself in the CloudNativePG operator namespace after cert-manager. Use the `plugin-barman-cloud` pin from the [platform BOM](../deploy/platform/platform-bom.yaml) and wait for its deployment and CRD before reconciling the portal chart.
 
 Enabling or disabling backups rolls the database pods to add or remove the backup sidecar. Allow for an interruption on a single-instance database. An empty schedule prevents new base-backup requests before the sidecar rolls out. Confirm the primary has the sidecar and [verify WAL in the bucket](#verify-the-first-backup-and-monitor-freshness), then set the schedule and reconcile again. With `immediate: true`, confirm the first base backup completes rather than waiting for the next scheduled run.
 
 Barman retains a recovery window and can keep a base backup older than the window if it is needed to recover within it. Object Lock and versioning can preserve objects longer; do not expire live base backups or WAL ahead of Barman.
+
+### The installer's bucket
+
+On a site whose object store the installer runs (`vm` or `truenas-app`), stage 45 makes a key for the portal database:
+
+- user `cnpg-backups-portal`, secret in `inventory/<site>/generated/rustfs-portal-secret`. These two are `ACCESS_KEY_ID` and `ACCESS_SECRET_KEY` of step 2. The key reads and writes only below the folder `portal/` of `cnpg-backups`, so `destinationPath` must start with `s3://cnpg-backups/portal/`. A listing without a prefix also shows the names (not the contents) of the other files in the bucket. Do not use `cnpg-backups-svc`.
+- the lifecycle rule `portal-old-versions` on `portal/`. The bucket has an Object Lock of 30 days: a file that Barman deleted leaves the store once its lock has ended, a day or two later at the earliest. Plan the space for your `retentionDays` or 30 days, whichever is longer.
+
+Stage 45 runs after stage 40, so finish the first install before you configure backups. On a site that was installed before v0.20.0, run `make install` once: `make upgrade` does not run stage 45. The stage adds the rule only to a bucket that has no lifecycle rule at all, and never changes one. If you have set rules there yourself, make sure that they also expire noncurrent versions below `portal/`:
+
+```sh
+aws --endpoint-url https://s3.<domain> s3api get-bucket-lifecycle-configuration --bucket cnpg-backups # with the store's root key
+```
+
+If split-mode databases used the shared key in v0.19.0 or earlier, [change the old bucket key](install.md#the-key-of-the-backup-bucket) first.
 
 ### Verify the first backup and monitor freshness
 
@@ -62,9 +77,18 @@ the release's CNPG instance pods (`<cluster>-<number>`). A missing scrape, absen
 or zero success timestamp, or success older than `cnpg.backup.alerts.maxAgeSeconds`
 (default 93600) triggers `ProxCloudPortalBackupStale` after ten minutes. Adjust
 that limit for the schedule plus grace. A failure newer than the last success
-triggers `ProxCloudPortalBackupFailed` after ten minutes. Confirm the selected
-series in Prometheus; another database must not satisfy these checks. Continue
-checking WAL progress independently. Neither alert proves PITR is possible.
+triggers `ProxCloudPortalBackupFailed` after ten minutes. More than 32 WAL files
+waiting to be archived (the CNPG metric `cnpg_collector_pg_wal_archive_status`)
+for fifteen minutes triggers `ProxCloudPortalWalArchiveBehind`: see
+[when WAL archiving fails](#when-wal-archiving-fails). Confirm the selected
+series in Prometheus; another database must not satisfy these checks. No alert
+proves PITR is possible.
+
+### When WAL archiving fails
+
+**A failing archive can stop the portal.** PostgreSQL keeps every WAL file it has not archived, 16 MB each, on the database volume (10Gi by default). With a revoked key or a store that is away, the volume fills, and then the database stops. Look at the sidecar's log (`kubectl -n proxcloud logs <primary> -c plugin-barman-cloud`), and at `SELECT last_archived_time, last_failed_time FROM pg_stat_archiver;`.
+
+Repair the store or the key: PostgreSQL then archives the waiting files by itself and frees the space. If the volume is full or nearly so, make it larger first, if its StorageClass allows that: `kubectl -n proxcloud patch pvc <instance> -p '{"spec":{"resources":{"requests":{"storage":"20Gi"}}}}'` for each instance's volume, and on a Helm-only site set `cnpg.storage.size` to the same value. Never delete files in `pg_wal`: the database may not start again, and the backup has a gap.
 
 ## Intentionally disable backups
 

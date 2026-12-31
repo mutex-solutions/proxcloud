@@ -79,7 +79,7 @@
         S3_URL: "http://{{ pc.nas.host }}:{{ app.s3_port }}"
         ROOT_ACCESS: "{{ pc_rustfs_access_key }}"
         ROOT_SECRET: "{{ pc_rustfs_secret_key }}"
-        BUCKETS: "{{ {'cnpg-backups': lookup('ansible.builtin.password', pc_gen ~ '/rustfs-cnpg-secret ' ~ pc_alnum), 'etcd-snapshots': lookup('ansible.builtin.password', pc_gen ~ '/rustfs-etcd-secret ' ~ pc_alnum)} | to_json }}"
+        BUCKETS: "{{ {'cnpg-backups': {'secret': lookup('ansible.builtin.password', pc_gen ~ '/rustfs-cnpg-secret ' ~ pc_alnum), 'portal': lookup('ansible.builtin.password', pc_gen ~ '/rustfs-portal-secret ' ~ pc_alnum)}, 'etcd-snapshots': lookup('ansible.builtin.password', pc_gen ~ '/rustfs-etcd-secret ' ~ pc_alnum)} | to_json }}"
       args: {executable: python3}
       register: pc_buckets
       changed_when: (pc_buckets.stdout | from_json).changed

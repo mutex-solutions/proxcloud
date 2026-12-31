@@ -287,6 +287,18 @@
       retries: 120
       delay: 15
       until: pc_stage40_counts is succeeded
+    - name: Wait for Argo CD to create the portal backup resources
+      when: pc.database.backup.enabled | default(false)
+      ansible.builtin.command: k3s kubectl -n {{ ns }} get {{ item }}
+      loop: >-
+        {{ ['objectstores.barmancloud.cnpg.io/proxcloud-pg-store'] +
+           (['scheduledbackups.postgresql.cnpg.io/proxcloud-pg-schedule']
+            if pc.database.backup.schedule | default('0 0 2 * * *') | trim else []) }}
+      changed_when: false
+      register: pc_backup_resource
+      retries: 60
+      delay: 10
+      until: pc_backup_resource is succeeded
     - name: Wait for the API on this version
       ansible.builtin.shell: |
         set -eu
