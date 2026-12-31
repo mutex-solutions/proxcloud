@@ -2823,7 +2823,9 @@ Beyond bucket + object CRUD, buckets expose an S3 feature surface:
   `max-buckets=-1` so it cannot create unmetered buckets); it gets access only
   through explicit **bucket grants** (READ / READ_WRITE / FULL, via bucket
   policy). A create with a name that exists is a `409`; only a rotation replaces
-  a secret. These endpoints require `project:cloud_resource:api_access`, not
+  a secret. One change of a key runs at a time: a rotation or a delete beside
+  another one of the same key is a `409` and changes nothing. A rotation on Ceph
+  RGW leaves the new key as the only one of its RGW user. These endpoints require `project:cloud_resource:api_access`, not
   `manage` — they hand out live credentials. A list of the extra keys with their
   secrets is therefore in the audit log; with `?secrets=false` it holds no secret
   and is not.

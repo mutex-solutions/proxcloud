@@ -27,6 +27,12 @@ func (h *Handler) e2bPrepareTemplate(w http.ResponseWriter, r *http.Request) {
 		e2bErr(w, http.StatusBadRequest, "prepare requires a ready project template; built-in warming is operator managed")
 		return
 	}
+	if r.Method == http.MethodPost {
+		if err := h.sandboxUsageGate(r.Context(), c.proj, c.es); err != nil {
+			e2bFail(w, err)
+			return
+		}
+	}
 	var coverage *sandbox.WarmCoverage
 	if r.Method == http.MethodPost {
 		coverage, err = c.ss.PrepareImage(r.Context(), c.proj.ID, *t, 0)
@@ -50,6 +56,9 @@ func (h *Handler) e2bPrepareTemplate(w http.ResponseWriter, r *http.Request) {
 // artifact into a failed build: warming and workload readiness are deliberately independent.
 func (h *Handler) warmTemplate(ctx context.Context, c *e2bCaller, t *sandboxTemplateDoc, bl *templateBuild) {
 	if bl == nil || buildPinSDKStatus(bl) != sandbox.BuildReady || !c.ss.Config().Warming.Enabled {
+		return
+	}
+	if h.sandboxUsageGate(ctx, c.proj, c.es) != nil { // a suspended project or a switched-off location warms nothing new
 		return
 	}
 	tpl := sandbox.Template{Image: bl.Image, CPU: t.CPU, MemoryGiB: t.MemoryGiB, GPU: t.GPU}

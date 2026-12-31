@@ -1085,19 +1085,24 @@ func (b *cephBackend) DeleteChildKey(ctx context.Context, uid string) error {
 	return err
 }
 
-// RotateKey issues a FRESH access/secret pair for an RGW user and removes the old one, returning
+// RotateKey issues a FRESH access/secret pair for an RGW user and removes every other key of it, returning
 // the new pair. Admin Ops `PUT /admin/user?key` (generate-key) then `DELETE /admin/user?key&access-key=…`.
 //
 // The old key stops working the moment it is removed — that IS the point of a rotation — so callers must
 // persist the new pair before anything else can read it. Order matters: create first, then delete, so a
-// failure mid-way leaves the user with a WORKING key rather than none.
+// failure mid-way leaves the user with a WORKING key rather than none. A user has one key here, so any other
+// is left over from a rotation that did not end. The caller runs one rotation of a user at a time.
 //
 // uid must be this project's own user or one of its child keys.
-func (b *cephBackend) RotateKey(ctx context.Context, uid, oldAccessKey string) (access, secret string, err error) {
+func (b *cephBackend) RotateKey(ctx context.Context, uid string) (access, secret string, err error) {
 	if uid != b.uid {
 		if err := b.assertOwnedUID(uid); err != nil {
 			return "", "", err
 		}
+	}
+	var before adminUser
+	if err := b.adminDo(ctx, "GET", "/user", urlValues("uid", uid), nil, &before); err != nil {
+		return "", "", fmt.Errorf("ceph-s3: keys of %s: %w", uid, err)
 	}
 	// NOTE: unlike PUT /user (which returns the user object), PUT /user?key returns a BARE ARRAY of the
 	// user's s3 keys. Live-verified — decoding it as an object fails.
@@ -1106,23 +1111,23 @@ func (b *cephBackend) RotateKey(ctx context.Context, uid, oldAccessKey string) (
 	if err := b.adminDo(ctx, "PUT", "/user", q, nil, &keys); err != nil {
 		return "", "", fmt.Errorf("ceph-s3: generate key for %s: %w", uid, err)
 	}
-	// The response lists ALL of the user's s3 keys; the new one is whichever is not the old one.
+	// The response lists ALL of the user's s3 keys; the new one is the one that was not there before.
 	for _, k := range keys {
-		if k.AccessKey != "" && k.AccessKey != oldAccessKey {
+		if k.AccessKey != "" && !slices.ContainsFunc(before.Keys, func(o adminKey) bool { return o.AccessKey == k.AccessKey }) {
 			access, secret = k.AccessKey, k.SecretKey
 		}
 	}
 	if access == "" {
 		return "", "", fmt.Errorf("ceph-s3: rotation for %s produced no new key", uid)
 	}
-	if oldAccessKey != "" {
-		if err := b.adminDo(ctx, "DELETE", "/user",
-			urlValues("key", "", "uid", uid, "key-type", "s3", "access-key", oldAccessKey), nil, nil); err != nil && !isAdminNotFound(err) {
+	for _, k := range before.Keys {
+		if e := b.adminDo(ctx, "DELETE", "/user",
+			urlValues("key", "", "uid", uid, "key-type", "s3", "access-key", k.AccessKey), nil, nil); e != nil && !isAdminNotFound(e) {
 			// The new key already works; surface the failure so the operator can retire the old one.
-			return access, secret, fmt.Errorf("ceph-s3: new key issued but the OLD key %s could not be removed: %w", oldAccessKey, err)
+			err = errors.Join(err, fmt.Errorf("ceph-s3: new key issued but the OLD key %s could not be removed: %w", k.AccessKey, e))
 		}
 	}
-	return access, secret, nil
+	return access, secret, err
 }
 
 // Endpoints exposes the provider's S3 + website endpoints so the customer can point aws-cli at them.

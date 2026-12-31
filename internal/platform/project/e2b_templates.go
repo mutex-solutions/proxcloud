@@ -34,7 +34,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	awsv2 "github.com/aws/aws-sdk-go-v2/aws"
@@ -55,13 +54,19 @@ const (
 	maxTemplatesPerProject = 20
 	maxConcurrentBuilds    = 2
 	maxContextBytes        = 2 << 30 // per COPY context upload
-	// maxProjectContextBytes caps all of a project's stored contexts: they share the object store with the registry's
-	// blobs. Over it, contexts older than contextEvictAge go first, oldest first.
+	// maxProjectContextBytes caps all of a project's contexts, stored or being uploaded: they share the object store with
+	// the registry's blobs. Over it, contexts older than contextEvictAge go first, oldest first.
 	maxProjectContextBytes = 10 << 30
-	// maxContextUploads is how many contexts a project may upload at once on one API pod: each holds a buffer of
-	// contextPartSize. The SDKs send every COPY step of a template at the same time.
-	maxContextUploads        = 16
-	contextUploadTTL         = time.Hour                             // an upload has to start within it; it may take longer
+	// maxContextUploads is how many contexts a project may upload at once: each holds a buffer of contextPartSize. The
+	// SDKs send every COPY step of a template at the same time.
+	maxContextUploads = 16
+	contextUploadTTL  = time.Hour // an upload has to start within it
+	// contextUploadTime is how long one context upload may take. It holds its share of the project's cap for as long,
+	// also when the replica that serves it is gone.
+	contextUploadTime        = 2 * time.Hour
+	contextLockWait          = 30 * time.Second                      // for the project's other uploads to be checked
+	contextLockRetry         = 150 * time.Millisecond                // between two tries of that lock
+	contextBudgetTime        = 30 * time.Second                      // for the listing and the deletes under that lock
 	contextEvictAge          = sandbox.BuildTimeout + 10*time.Minute // a presigned fetch URL's lifetime
 	maxStoredLogLines        = 8000
 	maxStoredLogBytes        = 512 << 10
@@ -620,15 +625,15 @@ func (bs *buildStore) fetchURL(ctx context.Context, key string) (string, error) 
 
 // contextBudget is how many bytes the next upload of the project may store (at most maxContextBytes). Over the
 // project's cap it first deletes the project's contexts older than contextEvictAge, oldest first, until want bytes
-// (maxContextBytes when unknown) fit. reserved is what the project's other running uploads may still store
-// (contextUploads), which the bucket does not list yet.
-func (bs *buildStore) contextBudget(ctx context.Context, projectID string, want, reserved int64) (int64, error) {
+// (maxContextBytes when unknown) fit. held is what the uploads in progress may still store: the listing does not show
+// them. reserveContext holds the project's lock around it.
+func (bs *buildStore) contextBudget(ctx context.Context, projectID string, want, held int64) (int64, error) {
 	if want <= 0 || want > maxContextBytes {
 		want = maxContextBytes
 	}
 	prefix := projectID + "/"
 	var objs []s3types.Object
-	used := reserved
+	used := held
 	p := s3.NewListObjectsV2Paginator(bs.client, &s3.ListObjectsV2Input{Bucket: &bs.bucket, Prefix: &prefix})
 	for p.HasMorePages() {
 		page, err := p.NextPage(ctx)
@@ -655,41 +660,84 @@ func (bs *buildStore) contextBudget(ctx context.Context, projectID string, want,
 	return min(int64(maxContextBytes), maxProjectContextBytes-used), nil
 }
 
-// contextUploads counts the running context uploads of each project and the bytes they may store.
-// ponytail: per API pod and in memory, so with N pods parallel uploads can pass the cap by what the other pods take; a
-// usage row per project if that matters.
-type contextUploads struct {
-	mu       sync.Mutex
-	projects map[string]contextUse
+// contextUploads is the table of the context uploads in progress.
+const contextUploads = "sandbox_context_uploads"
+
+// contextUpload is one upload in progress: the bytes it may store count for its project until it ends, at Until at the
+// latest.
+type contextUpload struct {
+	ID        string    `json:"id,omitempty"`
+	ProjectID string    `json:"projectId"`
+	Bytes     int64     `json:"bytes"`
+	Until     time.Time `json:"until"`
 }
 
-type contextUse struct {
-	uploads int
-	bytes   int64
-}
+// errTooManyContexts: the project has maxContextUploads uploads in progress.
+var errTooManyContexts = fmt.Errorf("the project already uploads %d build contexts; wait until one has ended", maxContextUploads)
 
-// take gives an upload of at most size bytes a place and answers what the project's other uploads reserved before it;
-// release is nil when the project has maxContextUploads running.
-func (c *contextUploads) take(projectID string, size int64) (reserved int64, release func()) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	use := c.projects[projectID]
-	if use.uploads >= maxContextUploads {
-		return 0, nil
-	}
-	if c.projects == nil {
-		c.projects = map[string]contextUse{}
-	}
-	c.projects[projectID] = contextUse{use.uploads + 1, use.bytes + size}
-	return use.bytes, func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		use := c.projects[projectID]
-		if use.uploads == 1 {
-			delete(c.projects, projectID)
-			return
+// reserveContext takes want bytes (0 or less = unknown: all that one context may still have) out of the project's cap
+// for an upload, or returns nil when they do not fit. The caller stores nothing after Until and then calls
+// releaseContext. Uploads of one project are checked one after another; one that waits its turn holds no database
+// session, so that many of them leave the lock sessions to other work.
+func (h *Handler) reserveContext(ctx context.Context, bs *buildStore, projectID string, want int64) (*contextUpload, error) {
+	db := h.sbTemplates.DB()
+	uploads := db.C(contextUploads)
+	var out *contextUpload
+	checked := false
+	check := func(ctx context.Context) error {
+		checked = true
+		now := time.Now().UTC()
+		if _, err := uploads.DeleteMany(ctx, pgdoc.M{"projectId": projectID, "until": pgdoc.M{"$lte": now}}); err != nil {
+			return err
 		}
-		c.projects[projectID] = contextUse{use.uploads - 1, use.bytes - size}
+		var live []contextUpload
+		if err := uploads.Find(ctx, pgdoc.M{"projectId": projectID}, &live); err != nil {
+			return err
+		}
+		if len(live) >= maxContextUploads {
+			return errTooManyContexts
+		}
+		var held int64
+		for _, u := range live {
+			held += u.Bytes
+		}
+		listing, cancel := context.WithTimeout(ctx, contextBudgetTime)
+		defer cancel()
+		limit, err := bs.contextBudget(listing, projectID, want, held)
+		if err != nil || limit <= 0 || want > limit {
+			return err
+		}
+		if want > 0 {
+			limit = want
+		}
+		up := &contextUpload{ProjectID: projectID, Bytes: limit, Until: now.Add(contextUploadTime)}
+		if up.ID, err = uploads.InsertOne(ctx, up); err != nil {
+			return err
+		}
+		out = up
+		return nil
+	}
+	for deadline := time.Now().Add(contextLockWait); ; {
+		if err := db.WithTryAdvisoryLock(ctx, "sandbox-context:"+projectID, check); err != nil || checked {
+			return out, err
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("the project's other context uploads are still being checked")
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(contextLockRetry):
+		}
+	}
+}
+
+// releaseContext ends a reservation, whether the upload was stored (the listing counts it now) or not.
+func (h *Handler) releaseContext(ctx context.Context, up *contextUpload) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	if _, err := h.sbTemplates.DB().C(contextUploads).DeleteByID(ctx, up.ID); err != nil {
+		slog.Warn("e2b: release a context upload", "project", up.ProjectID, "until", up.Until, "err", err)
 	}
 }
 
@@ -833,27 +881,24 @@ func (h *Handler) e2bTemplateUpload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	limit := int64(maxContextBytes)
+	var up *contextUpload
 	if err == nil {
-		size := r.ContentLength
-		if size < 0 {
-			size = maxContextBytes
-		}
-		reserved, release := h.contextUploads.take(t.ProjectID, size)
-		if release == nil {
-			e2bErr(w, http.StatusTooManyRequests, fmt.Sprintf("the project already uploads %d build contexts; wait until one has ended", maxContextUploads))
-			return
-		}
-		defer release()
-		limit, err = bs.contextBudget(r.Context(), t.ProjectID, r.ContentLength, reserved)
+		up, err = h.reserveContext(r.Context(), bs, t.ProjectID, r.ContentLength)
 	}
-	if err == nil && (limit <= 0 || r.ContentLength > limit) {
+	if errors.Is(err, errTooManyContexts) {
+		e2bErr(w, http.StatusTooManyRequests, err.Error())
+		return
+	}
+	if err == nil && up == nil {
 		e2bErr(w, http.StatusInsufficientStorage, fmt.Sprintf("the project's build contexts may use at most %d bytes; delete templates you no longer build", maxProjectContextBytes))
 		return
 	}
 	if err == nil {
+		defer h.releaseContext(r.Context(), up)
+		ctx, cancel := context.WithDeadline(r.Context(), up.Until) // nothing is stored past the reservation
+		defer cancel()
 		body := &steadyBody{Reader: r.Body, ctl: http.NewResponseController(w)}
-		err = bs.put(r.Context(), contextKey(t.ProjectID, t.ID, hash), &limitedReader{r: body, n: limit})
+		err = bs.put(ctx, contextKey(t.ProjectID, t.ID, hash), &limitedReader{r: body, n: up.Bytes})
 		if body.stalled.Load() {
 			e2bErr(w, http.StatusRequestTimeout, "the upload sent no data for too long and was stopped; try again")
 			return

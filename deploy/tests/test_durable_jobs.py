@@ -85,6 +85,14 @@ class ChartTests(unittest.TestCase):
         for word in ("flase", "False", "off", 0, ""):  # never silently on
             with self.subTest(word=word):
                 render({"api": {"jobs": {"maintenanceEnabled": word}}}, error="api.jobs.maintenanceEnabled must be true or false")
+        # The scheduler and the debug routes: on only where the value says true, as a boolean or as text.
+        for key, name in (("schedulerEnabled", "PROXCLOUD_JOBS_SCHEDULER_ENABLED"), ("debugTriggers", "PROXCLOUD_JOBS_DEBUG_TRIGGERS")):
+            with self.subTest(key=key):
+                for off in (False, "false", None):
+                    self.assertNotIn(name, api_env(render({"api": {"jobs": {key: off}}})))
+                for on in (True, "true"):
+                    self.assertEqual(api_env(render({"api": {"jobs": {key: on}}}))[name]["value"], "true")
+                render({"api": {"jobs": {key: "no"}}}, error=f"api.jobs.{key} must be true or false")
         # Certificates the portal gets: only where the operator said so, also with values saved before the key existed.
         for silent in ({}, {"api": {"certificates": None}}, {"api": {"certificates": {"letsencrypt": False}}}, {"api": {"certificates": {"letsencrypt": None}}}):
             self.assertNotIn("PROXCLOUD_CERTIFICATES_LETSENCRYPT", api_env(render(silent)))

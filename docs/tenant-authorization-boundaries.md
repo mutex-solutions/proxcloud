@@ -76,6 +76,13 @@ foreign-organization and restricted-custom-role denial, broken ownership links,
 missing authorizer, typed field preservation, exclusion of unknown storage fields,
 and revocation observed between requests.
 
+### Billing profiles, transactions and cards
+
+A route that names a billing profile, a deposit, a collection or a card by its id gives one
+answer for an id that does not exist and for a record of another organization: the same 404.
+The same holds for the profile that a project is moved to. A member of the owning organization
+without the permission of the route gets 403.
+
 ### Membership assignment
 
 1. Require membership in the target org and `organization:manage_members`.

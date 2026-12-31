@@ -62,6 +62,28 @@ func keyID(projectID, serviceID, name string) string {
 // ErrKeyExists: the project already has a key of that name on the service, or one is being created right now.
 var ErrKeyExists = errors.New("an S3 key with this name exists")
 
+// ErrKeyBusy: another request is rotating, creating or deleting this key right now.
+var ErrKeyBusy = errors.New("another change of this S3 key is running")
+
+// exclusive runs fn under the key's lock, over all API replicas, or returns ErrKeyBusy without running it. fn reads the
+// stored key itself: what was read before the lock may be out of date.
+func exclusive(ctx context.Context, col *pgdoc.Store, id string, fn func(context.Context) error) error {
+	ran := false
+	err := col.DB().WithTryAdvisoryLock(ctx, "s3-key:"+id, func(ctx context.Context) error {
+		ran = true
+		return fn(ctx)
+	})
+	if err == nil && !ran {
+		return ErrKeyBusy
+	}
+	return err
+}
+
+// Exclusive runs fn while no other request changes the key with this id (else ErrKeyBusy). Create holds the same lock.
+func (r *KeyRepo) Exclusive(ctx context.Context, id string, fn func(context.Context) error) error {
+	return exclusive(ctx, r.col, id, fn)
+}
+
 // Create stores a new key with the access and secret key that issue makes at the object store. A name that is taken is
 // ErrKeyExists before issue runs: issue would replace the secret of the key that is in use. The row decides, so a user
 // left at the store by a create that was not stored does not block its name.

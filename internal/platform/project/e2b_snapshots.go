@@ -484,10 +484,12 @@ func (c *countReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// failSnapshot records a failed snapshot build.
+// failSnapshot records a failed snapshot build. The project reads the reason: it gets the public text, the log the cause.
 func (h *Handler) failSnapshot(ctx context.Context, projectID, templateID, buildID string, cause error) {
+	slog.Warn("e2b: snapshot failed", "template", templateID, "build", buildID, "err", cause)
+	_, reason := e2bError(cause)
 	_, _, _ = h.finishBuild(ctx, projectID, templateID, buildID, func(_ *sandboxTemplateDoc, b *templateBuild) {
-		b.Status, b.Reason = sandbox.BuildError, cause.Error()
+		b.Status, b.Reason = sandbox.BuildError, reason
 	})
 }
 
@@ -533,7 +535,7 @@ func (h *Handler) finishSnapshot(ctx context.Context, c *e2bCaller, t *sandboxTe
 	case st == nil && !markGone:
 		return false, nil
 	case st == nil:
-		h.failSnapshot(ctx, t.ProjectID, t.ID, b.BuildID, errors.New("the snapshot assembly disappeared"))
+		h.failSnapshot(ctx, t.ProjectID, t.ID, b.BuildID, e2bStatusErr{http.StatusInternalServerError, "the snapshot assembly disappeared"})
 		return true, nil
 	case st.Status != sandbox.BuildReady && st.Status != sandbox.BuildError:
 		return false, nil

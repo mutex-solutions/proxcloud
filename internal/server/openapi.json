@@ -10349,7 +10349,7 @@
      "400": {"$ref": "#/components/responses/Error"},
      "401": {"$ref": "#/components/responses/Unauthorized"},
      "403": {"$ref": "#/components/responses/Error"},
-     "404": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error", "description": "The project was not found, or the billing profile does not exist or belongs to another organization."},
      "409": {"$ref": "#/components/responses/Error", "description": "Project deletion, a concurrent change, or billable resources prevent moving to the requested profile."},
      "503": {"$ref": "#/components/responses/Error"},
      "default": {"$ref": "#/components/responses/Error"}
@@ -10461,7 +10461,7 @@
      "400": {"$ref": "#/components/responses/Error", "description": "The certificate name, PEM upload or ACME request is invalid."},
      "403": {"$ref": "#/components/responses/Error", "description": "Missing the required project permission."},
      "404": {"$ref": "#/components/responses/Error", "description": "Project or requested resource was not found or is not visible."},
-     "409": {"$ref": "#/components/responses/Error", "description": "The name or managed certificate already exists, the project reached its certificate limit, or managed issuance is unavailable for this project or site."},
+     "409": {"$ref": "#/components/responses/Error", "description": "The name or managed certificate already exists, the project reached its certificate limit, the project is deleting or suspended, or managed issuance is unavailable for this project or site."},
      "413": {"$ref": "#/components/responses/Error", "description": "Request exceeds the API-wide body size limit."},
      "429": {"$ref": "#/components/responses/Error", "description": "The configured per-caller write rate limit was exceeded."},
      "503": {"$ref": "#/components/responses/Error", "description": "Certificate storage or its encryption key is unavailable."},
@@ -14880,7 +14880,7 @@
      "401": {"$ref": "#/components/responses/Unauthorized"},
      "403": {"description": "Missing project:cloud_resource:api_access."},
      "404": {"description": "Project not found, or the project is not provisioned on the object storage service."},
-     "409": {"description": "Project is deleting or suspended, or the object store reported a quota conflict."},
+     "409": {"description": "Project is deleting or suspended, another request is changing this key, or the object store reported a quota conflict."},
      "503": {"description": "Cloud client or credentials not ready, or the object store is busy."},
      "default": {"$ref": "#/components/responses/Error"}
     }
@@ -15029,6 +15029,7 @@
      "401": {"$ref": "#/components/responses/Unauthorized"},
      "403": {"description": "Missing project:cloud_resource:api_access."},
      "404": {"description": "S3 key not found, or project not found."},
+     "409": {"description": "Another request is changing this key."},
      "503": {"description": "Cloud client or S3 keys not ready, or the object store is busy."},
      "default": {"$ref": "#/components/responses/Error"}
     }
@@ -15075,7 +15076,7 @@
      "401": {"$ref": "#/components/responses/Unauthorized"},
      "403": {"description": "Missing project:cloud_resource:api_access."},
      "404": {"description": "S3 key not found, or project not found."},
-     "409": {"description": "Project is deleting or suspended, or the object store reported a quota conflict."},
+     "409": {"description": "Project is deleting or suspended, another request is changing this key, or the object store reported a quota conflict."},
      "503": {"description": "Cloud client or S3 keys not ready, or the object store is busy."},
      "default": {"$ref": "#/components/responses/Error"}
     }
@@ -15144,7 +15145,7 @@
    },
    "post": {
     "operationId": "postProjectByIdSandboxApiKeys",
-    "description": "Mint a member sandbox API key; the e2b_ secret is returned once. Name the sandbox provider with x-service-id or ?serviceId= when several are attached. Project tokens cannot call this route.",
+    "description": "Mint a member sandbox API key; the e2b_ secret is returned once. A suspended or deleting project is refused (409). Name the sandbox provider with x-service-id or ?serviceId= when several are attached. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",

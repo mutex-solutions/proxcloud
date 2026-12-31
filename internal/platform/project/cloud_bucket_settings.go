@@ -574,6 +574,23 @@ func (h *Handler) s3KeyCreate(w http.ResponseWriter, r *http.Request) {
 		AccessKey: key.AccessKey, SecretKey: key.SecretKey, CreatedAt: key.CreatedAt})
 }
 
+// s3StoreError marks an error of the object store among those of a key change.
+type s3StoreError struct{ error }
+
+// failS3Key answers a rotation or a delete of an S3 key that did not happen.
+func (h *Handler) failS3Key(w http.ResponseWriter, err error) {
+	var store s3StoreError
+	switch {
+	case errors.Is(err, cephcred.ErrKeyBusy):
+		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict,
+			"This S3 key is being changed by another request. Reload the keys, then try again if it is still needed"))
+	case errors.As(err, &store):
+		h.failBucketFeature(w, store.error)
+	default:
+		h.fail(w, err)
+	}
+}
+
 // s3CredentialsRotate handles POST /project/{id}/s3-credentials/rotate: issue a new access/secret pair for
 // the PROJECT's own RGW user and retire the old one. Any tool still using the old key breaks immediately —
 // that is what rotation means.
@@ -598,20 +615,25 @@ func (h *Handler) s3CredentialsRotate(w http.ResponseWriter, r *http.Request) {
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "ceph credentials not configured")
 		return
 	}
-	cred, err := h.cephCreds.Get(r.Context(), proj.ID, svcID)
-	if err != nil || cred == nil {
-		h.fail(w, httpx.NotFound("Project is not provisioned on the object storage service"))
-		return
-	}
-	access, secret, rotErr := cc.RotateKey(r.Context(), cred.RGWUID, cred.AccessKey)
-	if access == "" {
-		h.failBucketFeature(w, rotErr)
-		return
-	}
-	// Persist the NEW key even when retiring the old one failed — otherwise we would lose the working key.
-	cred.AccessKey, cred.SecretKey = access, secret
-	if err := h.cephCreds.Save(r.Context(), cred); err != nil {
-		h.fail(w, err)
+	var cred *cephcred.Credential
+	var access, secret string
+	var rotErr error
+	err := h.cephCreds.Exclusive(r.Context(), proj.ID, svcID, func(ctx context.Context) (err error) {
+		if cred, err = h.cephCreds.Get(ctx, proj.ID, svcID); err != nil {
+			return err
+		}
+		if cred == nil {
+			return httpx.NotFound("Project is not provisioned on the object storage service")
+		}
+		if access, secret, rotErr = cc.RotateKey(ctx, cred.RGWUID); access == "" {
+			return s3StoreError{rotErr}
+		}
+		// Persist the NEW key even when retiring the old one failed — otherwise we would lose the working key.
+		cred.AccessKey, cred.SecretKey = access, secret
+		return h.cephCreds.Save(ctx, cred)
+	})
+	if err != nil {
+		h.failS3Key(w, err)
 		return
 	}
 	h.projectAudit(u, proj, "CLOUD_RESOURCE_ACTION")
@@ -649,23 +671,25 @@ func (h *Handler) s3KeyRotate(w http.ResponseWriter, r *http.Request) {
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "s3 keys not configured")
 		return
 	}
-	key, err := h.cephKeys.GetOwned(r.Context(), chi.URLParam(r, "keyId"), proj.ID, svcID)
+	var key *cephcred.S3Key
+	var rotErr error
+	keyID := chi.URLParam(r, "keyId")
+	err := h.cephKeys.Exclusive(r.Context(), keyID, func(ctx context.Context) (err error) {
+		if key, err = h.cephKeys.GetOwned(ctx, keyID, proj.ID, svcID); err != nil {
+			return err
+		}
+		if key == nil {
+			return httpx.NotFound("S3 key not found")
+		}
+		var access, secret string
+		if access, secret, rotErr = cc.RotateKey(ctx, key.RGWUID); access == "" {
+			return s3StoreError{rotErr}
+		}
+		key.AccessKey, key.SecretKey = access, secret
+		return h.cephKeys.Save(ctx, key)
+	})
 	if err != nil {
-		h.fail(w, err)
-		return
-	}
-	if key == nil {
-		h.fail(w, httpx.NotFound("S3 key not found"))
-		return
-	}
-	access, secret, rotErr := cc.RotateKey(r.Context(), key.RGWUID, key.AccessKey)
-	if access == "" {
-		h.failBucketFeature(w, rotErr)
-		return
-	}
-	key.AccessKey, key.SecretKey = access, secret
-	if err := h.cephKeys.Save(r.Context(), key); err != nil {
-		h.fail(w, err)
+		h.failS3Key(w, err)
 		return
 	}
 	h.s3KeyAudit(u, proj, "CLOUD_RESOURCE_ACTION", key)
@@ -698,30 +722,32 @@ func (h *Handler) s3KeyDelete(w http.ResponseWriter, r *http.Request) {
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "s3 keys not configured")
 		return
 	}
-	key, err := h.cephKeys.GetOwned(r.Context(), chi.URLParam(r, "keyId"), proj.ID, svcID)
-	if err != nil {
-		h.fail(w, err)
-		return
-	}
-	if key == nil {
-		h.fail(w, httpx.NotFound("S3 key not found"))
-		return
-	}
-	// Best-effort grant cleanup across the project's cached buckets on this service.
-	if buckets, err := h.cloud.FindByProjectAndType(r.Context(), proj.ID, cloud.TypeBucket); err == nil {
-		for i := range buckets {
-			if buckets[i].ServiceID != svcID {
-				continue
-			}
-			_ = cc.RevokeBucketAccess(r.Context(), buckets[i].ExternalID, key.RGWUID)
+	keyID := chi.URLParam(r, "keyId")
+	// Not beside a rotation: its save would write the row of the deleted key back.
+	var key *cephcred.S3Key
+	err := h.cephKeys.Exclusive(r.Context(), keyID, func(ctx context.Context) (err error) {
+		if key, err = h.cephKeys.GetOwned(ctx, keyID, proj.ID, svcID); err != nil {
+			return err
 		}
-	}
-	if err := cc.DeleteChildKey(r.Context(), key.RGWUID); err != nil {
-		h.failBucketFeature(w, err)
-		return
-	}
-	if err := h.cephKeys.Delete(r.Context(), key.ID); err != nil {
-		h.fail(w, err)
+		if key == nil {
+			return httpx.NotFound("S3 key not found")
+		}
+		// Best-effort grant cleanup across the project's cached buckets on this service.
+		if buckets, err := h.cloud.FindByProjectAndType(ctx, proj.ID, cloud.TypeBucket); err == nil {
+			for i := range buckets {
+				if buckets[i].ServiceID != svcID {
+					continue
+				}
+				_ = cc.RevokeBucketAccess(ctx, buckets[i].ExternalID, key.RGWUID)
+			}
+		}
+		if err := cc.DeleteChildKey(ctx, key.RGWUID); err != nil {
+			return s3StoreError{err}
+		}
+		return h.cephKeys.Delete(ctx, key.ID)
+	})
+	if err != nil {
+		h.failS3Key(w, err)
 		return
 	}
 	h.s3KeyAudit(u, proj, "CLOUD_RESOURCE_DELETE", key)

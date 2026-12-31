@@ -30,7 +30,7 @@ type objectBackend interface {
 	ChildUID(name string) string
 	CreateChildKey(ctx context.Context, uid, displayName string) (access, secret string, err error)
 	DeleteChildKey(ctx context.Context, uid string) error
-	RotateKey(ctx context.Context, uid, oldAccessKey string) (access, secret string, err error)
+	RotateKey(ctx context.Context, uid string) (access, secret string, err error)
 	Endpoints() (s3Endpoint, websiteEndpoint, region string)
 
 	// Buckets.

@@ -2,9 +2,11 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -450,5 +452,35 @@ func TestCephCreateBucketNameTaken(t *testing.T) {
 	_, err := cc.CreateBucket(context.Background(), CreateBucketOpts{Name: "taken-bucket"})
 	if !errors.Is(err, ErrBucketNameTaken) {
 		t.Fatalf("want ErrBucketNameTaken, got %v", err)
+	}
+}
+
+// A rotation returns the key it made, also when the user has a key left over from an earlier rotation, and leaves only
+// that one.
+func TestCephRotateKeyLeavesOnlyTheNewKey(t *testing.T) {
+	keys := []adminKey{{AccessKey: "X", SecretKey: "sx"}, {AccessKey: "ORPHAN", SecretKey: "so"}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.URL.Path != "/admin/user" || q.Get("uid") != "proj1" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+		}
+		switch r.Method {
+		case http.MethodGet:
+			_ = json.NewEncoder(w).Encode(adminUser{UserID: "proj1", Keys: keys})
+		case http.MethodPut:
+			// RGW lists the keys by name, not by age.
+			keys = append([]adminKey{{AccessKey: "FRESH", SecretKey: "sf"}}, keys...)
+			_ = json.NewEncoder(w).Encode(keys)
+		case http.MethodDelete:
+			keys = slices.DeleteFunc(keys, func(k adminKey) bool { return k.AccessKey == q.Get("access-key") })
+		}
+	}))
+	defer srv.Close()
+	access, secret, err := newTestCeph(t, srv.URL, false).RotateKey(context.Background(), "proj1")
+	if err != nil || access != "FRESH" || secret != "sf" {
+		t.Fatalf("rotated to %s/%s: %v", access, secret, err)
+	}
+	if len(keys) != 1 || keys[0].AccessKey != "FRESH" {
+		t.Fatalf("keys left at the store: %+v", keys)
 	}
 }

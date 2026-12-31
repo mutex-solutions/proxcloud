@@ -807,6 +807,10 @@ func (h *Handler) lbCertCreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if err := refuseNewUsage(p); err != nil {
+		h.fail(w, err)
+		return
+	}
 	var req lbCertRequest
 	// A body that is not JSON may hold a key: its decode error is not passed on.
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4*pve.LBMaxCertBundle)).Decode(&req); err != nil {
@@ -818,11 +822,7 @@ func (h *Handler) lbCertCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.ACME != nil {
-		err := refuseNewUsage(p)
-		var c *lbCertificate
-		if err == nil {
-			c, err = h.certCreate(r.Context(), p.ID, u.Sub, req.Name, req.ACME)
-		}
+		c, err := h.certCreate(r.Context(), p.ID, u.Sub, req.Name, req.ACME)
 		if err != nil {
 			h.fail(w, err)
 			return

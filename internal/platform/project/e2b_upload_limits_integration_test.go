@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
@@ -52,7 +53,9 @@ func TestContextUploadsShareTheProjectsRoom(t *testing.T) {
 	defer api.Close()
 
 	upload := func(project string, size int64, body io.Reader) (int, string) {
-		req, _ := http.NewRequest(http.MethodPut, api.URL+"/templates/of-"+project+"/files/0123456789/upload?token=test", body)
+		expires := time.Now().Add(time.Minute).Unix()
+		token := uploadSignature(&sandboxTemplateDoc{ID: "of-" + project, UploadToken: "test"}, "0123456789", expires)
+		req, _ := http.NewRequest(http.MethodPut, fmt.Sprintf("%s/templates/of-%s/files/0123456789/upload?expires=%d&token=%s", api.URL, project, expires, token), body)
 		req.ContentLength = size
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -63,9 +66,11 @@ func TestContextUploadsShareTheProjectsRoom(t *testing.T) {
 		return res.StatusCode, string(b)
 	}
 	running := func() int {
-		h.contextUploads.mu.Lock()
-		defer h.contextUploads.mu.Unlock()
-		return h.contextUploads.projects["p"].uploads
+		n, err := h.sbTemplates.DB().C(contextUploads).Count(ctx, pgdoc.M{"projectId": "p"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return int(n)
 	}
 	until := func(n int) {
 		t.Helper()

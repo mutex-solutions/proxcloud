@@ -223,10 +223,9 @@ type Handler struct {
 	regHTTP    *http.Client     // SetRegistryHTTPForTest; nil outside tests
 	regNow     func() time.Time // SetRegistryClockForTest; nil outside tests
 	// sbTemplates holds the projects' custom templates and their builds (SetSandboxTemplates; nil = off).
-	sbTemplates    *pgdoc.Store
-	contextUploads contextUploads
-	sbBuildPinsDB  *pgdoc.DB
-	sbRuntimeDB    *pgdoc.DB // standalone CREATE owner and runtime pins on PRIMARY
+	sbTemplates   *pgdoc.Store
+	sbBuildPinsDB *pgdoc.DB
+	sbRuntimeDB   *pgdoc.DB // standalone CREATE owner and runtime pins on PRIMARY
 	// sbPaused holds the paused sandboxes (SetSandboxPaused; nil = pause and resume off).
 	sbPaused   *pgdoc.Store
 	sbSafety   *pgdoc.Store
@@ -699,7 +698,7 @@ func (h *Handler) billingSummary(w http.ResponseWriter, r *http.Request) {
 // changeBillingProfile handles POST /{id}/billing/{bpId}: PROJECT_UPDATE gate, then BOTH profiles
 // must be valid for changing (negative balance or SUSPENDED → 400). The current profile is the
 // project's own billingProfileId by-id 404 (no org fallback); the target resolves through the
-// getBillingProfile(sub,id) read gate (bp 404 → org 404 → BILLING_PROFILE_READ 403). Then the
+// getBillingProfile(sub,id) read gate (missing or of another org 404 → BILLING_PROFILE_READ 403). Then the
 // project status is synced (NEW → DISABLED) + the billingProfileId swap.
 // A move to a profile that cannot pay disables the project, and is refused while it holds anything billable (holdForProfile), so
 // there is nothing to suspend here. A project on its way out is refused (409).
@@ -746,14 +745,11 @@ func (h *Handler) changeBillingProfile(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	if target == nil {
-		h.fail(w, httpx.NotFound(fmt.Sprintf("Billing profile with id %s not found. ", bpID)))
-		return
-	}
 	// The target profile must belong to the project's OWN organization — a profile from any other
-	// org must never be attachable (cross-org billing hijack, even with read on that other org).
-	if !sameOrgBillingProfile(target, proj) {
-		h.fail(w, httpx.Forbidden("The billing profile does not belong to this project's organization"))
+	// org must never be attachable (cross-org billing hijack, even with read on that other org), and
+	// gets the answer of one that does not exist.
+	if target == nil || !sameOrgBillingProfile(target, proj) {
+		h.fail(w, httpx.NotFound("Billing Profile not found"))
 		return
 	}
 	o, err := h.orgSvc.FindOrganization(r.Context(), target.OrganizationID)

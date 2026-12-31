@@ -583,7 +583,7 @@ func (r *rustfsBackend) DeleteChildKey(ctx context.Context, uid string) error {
 
 // RotateKey issues a new secret under the same access key (RGW issues a new pair). The old secret stops
 // working at once; grants and policies are untouched.
-func (r *rustfsBackend) RotateKey(ctx context.Context, uid, _ string) (string, string, error) {
+func (r *rustfsBackend) RotateKey(ctx context.Context, uid string) (string, string, error) {
 	if uid != r.uid {
 		if err := r.assertOwnedUID(uid); err != nil {
 			return "", "", err

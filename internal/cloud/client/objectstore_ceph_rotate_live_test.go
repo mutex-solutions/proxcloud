@@ -49,7 +49,7 @@ func TestLiveCephERotateKey(t *testing.T) {
 		t.Fatal("old key cannot list before rotation")
 	}
 
-	newAK, newSK, err := proj.RotateKey(ctx, uid, oldAK)
+	newAK, newSK, err := proj.RotateKey(ctx, uid)
 	if err != nil {
 		t.Fatalf("RotateKey: %v", err)
 	}
