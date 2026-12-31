@@ -201,12 +201,51 @@ func (s *Service) SetPostgresOptions(ctx context.Context, projectID, dbID string
 		if next[cronOption] != nil && (had[cronOption] == nil || moved) {
 			scheduler = cronDatabase(values)
 		}
+		if len(gone) > 0 && len(next)+len(gone) == len(had) && !moved { // options only go
+			if taken, err := s.optionsCanGoBack(ctx, was, projectID, dbID, gone); taken || err != nil {
+				return err
+			}
+		}
 		return s.optionsCanChange(ctx, was, projectID, dbID, gone, scheduler)
 	})
 	if errors.Is(err, errOptionsUnchanged) {
 		return false, false, nil
 	}
 	return err == nil, err == nil && restarts, err
+}
+
+// optionsCanGoBack lets options go that did not come up. Their failed rollout itself keeps the database from being whole, so
+// the checks of optionsCanChange would never pass. It answers false when those checks are the right ones. The writer is
+// asked for uses as always. While no instance has started PostgreSQL nobody can be asked, and only options go that no
+// sync which succeeded has had. A restored database has no such sync at first, and its contents can need a package.
+func (s *Service) optionsCanGoBack(ctx context.Context, app map[string]any, projectID, dbID string, gone []string) (bool, error) {
+	ns, applied := NamespaceFor(projectID), lastApplied(app)
+	before, _ := dig(applied, "helm", "valuesObject").(map[string]any)
+	had := optionsOf(before)
+	never := applied != nil && !slices.ContainsFunc(gone, func(name string) bool { return had[name] != nil })
+	cluster, err := s.cnpgCluster(ctx, ns, EnginePostgreSQL, dbID)
+	if err != nil {
+		return false, err
+	}
+	pods, err := s.api.ListPods(ctx, ns, PodSelectorFor(EnginePostgreSQL, dbID))
+	if err != nil || changeApplied(app) && instancesReady(app, cluster, pods) || !never && !syncFailed(app) && !instanceCannotStart(pods, dbID) {
+		return false, err
+	}
+	if imageWaits(app, true) {
+		return false, conflict(notAppliedYet)
+	}
+	if !slices.ContainsFunc(pods, func(pod map[string]any) bool {
+		status := containerNamed(dig(pod, "status", "containerStatuses"), "postgres")
+		return isInstance(pod, dbID) && status != nil && !cannotStart(status)
+	}) {
+		return never, nil
+	}
+	_, err = s.optionsUnused(ctx, projectID, dbID, gone)
+	return err == nil, err
+}
+
+func isInstance(pod map[string]any, cluster string) bool {
+	return digStr(pod, "metadata", "labels", "cnpg.io/cluster") == cluster && digStr(pod, "metadata", "labels", "cnpg.io/podRole") == "instance"
 }
 
 // optionsCanChange refuses the rollout while the database is not whole or has no backup to go back to, while something
@@ -246,6 +285,19 @@ func (s *Service) optionsCanChange(ctx context.Context, app map[string]any, proj
 	if len(gone) == 0 && scheduler == "" {
 		return nil
 	}
+	databases, err := s.optionsUnused(ctx, projectID, dbID, gone)
+	if err != nil {
+		return err
+	}
+	if scheduler != "" && !slices.Contains(databases, scheduler) {
+		return conflict(fmt.Sprintf("pg_cron needs an existing logical database, and there is no %q that takes connections. Create it or choose another with cronDatabase", scheduler))
+	}
+	return nil
+}
+
+// optionsUnused refuses while a logical database uses one of the options, or cannot be read. It returns the databases that
+// a customer can use.
+func (s *Service) optionsUnused(ctx context.Context, projectID, dbID string, gone []string) ([]string, error) {
 	conn, roots, err := s.imageAccess(ctx, projectID, dbID)
 	var databases, uses []string
 	message := unreadableDatabase
@@ -255,20 +307,17 @@ func (s *Service) optionsCanChange(ctx context.Context, app map[string]any, proj
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "dbaas: the PostgreSQL options were not changed, the look into the logical databases failed", "database", dbID, "error", serverError(err))
-		return conflict(message)
+		return nil, conflict(message)
 	}
 	if len(uses) > 0 {
 		list := strings.Join(uses[:min(len(uses), maxNamed)], "; ")
 		if len(uses) > maxNamed {
 			list += "; and more"
 		}
-		return conflict("Nothing was changed. These still use an option that would go: " + list +
+		return nil, conflict("Nothing was changed. These still use an option that would go: " + list +
 			". Remove the extension of a package in every logical database first, template1 included, and drop what depends on query statistics or pgAudit")
 	}
-	if scheduler != "" && !slices.Contains(databases, scheduler) {
-		return conflict(fmt.Sprintf("pg_cron needs an existing logical database, and there is no %q that takes connections. Create it or choose another with cronDatabase", scheduler))
-	}
-	return nil
+	return databases, nil
 }
 
 func instancesReady(app, cluster map[string]any, pods []map[string]any) bool {
@@ -418,13 +467,65 @@ func optionRow(app, cluster map[string]any, pods []map[string]any) map[string]an
 	return row
 }
 
-// instanceCannotStart reports an instance whose machine cannot get an image, of PostgreSQL or of a package, or cannot
-// mount it.
 func instanceCannotStart(pods []map[string]any, cluster string) bool {
 	return slices.ContainsFunc(pods, func(pod map[string]any) bool {
-		status := containerNamed(dig(pod, "status", "containerStatuses"), "postgres")
-		return digStr(pod, "metadata", "labels", "cnpg.io/cluster") == cluster && slices.Contains([]string{"ErrImagePull", "ImagePullBackOff", "ImageVolumeMountFailed",
-			"CreateContainerError", "CreateContainerConfigError"}, digStr(status, "state", "waiting", "reason"))
+		return digStr(pod, "metadata", "labels", "cnpg.io/cluster") == cluster && cannotStart(containerNamed(dig(pod, "status", "containerStatuses"), "postgres"))
+	})
+}
+
+// cannotStart reports a container whose machine cannot get an image, its own or one of a package, or cannot mount it, and
+// one that stops each time it starts.
+func cannotStart(status map[string]any) bool {
+	return slices.Contains([]string{"ErrImagePull", "ImagePullBackOff", "ImageVolumeMountFailed",
+		"CreateContainerError", "CreateContainerConfigError", "CrashLoopBackOff"}, digStr(status, "state", "waiting", "reason"))
+}
+
+// ReplaceStuckInstances deletes the pod of an instance that cannot start and mounts a package which the Cluster no longer
+// asks for. CloudNativePG 1.30.2 rolls no pod while another is not active, and replaces only one that finds no machine: a
+// package that a machine cannot get would hold its own removal. The volumes stay, and the operator makes the pod anew.
+func (s *Service) ReplaceStuckInstances(ctx context.Context, projectID string) error {
+	apps, err := s.api.ListApplications(ctx, s.cfg.ArgoNamespace,
+		LabelProject+"="+projectID+","+LabelService+"="+s.serviceID+","+LabelManagedBy+"="+ManagedByValue)
+	if err != nil {
+		return err
+	}
+	apps = slices.DeleteFunc(slices.Clone(apps), func(app map[string]any) bool {
+		return digStr(appValues(app), "engine") != EnginePostgreSQL || !s.ownsDatabaseApp(app, projectID, digStr(app, "metadata", "name"))
+	})
+	if len(apps) == 0 {
+		return nil
+	}
+	ns := NamespaceFor(projectID)
+	pods, err := s.api.ListPods(ctx, ns, "")
+	if err != nil {
+		return err
+	}
+	pods = slices.DeleteFunc(slices.Clone(pods), func(pod map[string]any) bool {
+		return dig(pod, "metadata", "deletionTimestamp") != nil || !cannotStart(containerNamed(dig(pod, "status", "containerStatuses"), "postgres"))
+	})
+	if len(pods) == 0 {
+		return nil
+	}
+	clusters := s.crsByName(ctx, "postgresql.cnpg.io", "v1", "clusters", ns)
+	var errs []error
+	for _, app := range apps {
+		id := digStr(app, "metadata", "name")
+		for _, pod := range pods {
+			if name := digStr(pod, "metadata", "name"); clusters[id] != nil && isInstance(pod, id) && mountsGonePackage(pod, clusters[id]) {
+				slog.InfoContext(ctx, "dbaas: an instance that cannot start is made anew without the package that was taken out", "database", id, "instance", name)
+				errs = append(errs, s.api.DeleteCoreUID(ctx, "pods", ns, name, digStr(pod, "metadata", "uid")))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func mountsGonePackage(pod, cluster map[string]any) bool {
+	mounts, _ := containerNamed(dig(pod, "spec", "containers"), "postgres")["volumeMounts"].([]any)
+	return slices.ContainsFunc(mounts, func(m any) bool {
+		mount, _ := m.(map[string]any)
+		name, isPackage := strings.CutPrefix(digStr(mount, "mountPath"), "/extensions/")
+		return isPackage && !mountsPackage(pod, name, digStr(containerNamed(dig(cluster, "spec", "postgresql", "extensions"), name), "image", "reference"))
 	})
 }
 

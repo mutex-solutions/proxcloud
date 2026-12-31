@@ -2494,9 +2494,14 @@ needed `confirm` or `jobsReviewed`, is `400`. `409` changes nothing and says why
   statistics or pgAudit. The answer names them. Moving `pg_cron` to another `cronDatabase` counts as taking it out.
 - The logical databases must be read for this, and the portal cannot reach the database.
 
+An option that did not come up can be taken out while the database is not ready, and without a backup: send only that option
+with `false`. The portal still looks into the logical databases. When no instance has started PostgreSQL it cannot, and then
+only an option goes that no successful sync has had. The answer is `409` when the option was in use before, or when the
+database was restored and has not been ready yet ([what the operator can do](managed-dbaas.md#an-option-that-does-not-come-up)).
+
 Read `data.database.postgresql_options` on the database resource. It has an entry for each option that is on, with `status`:
 `APPLYING`, `APPLIED` (every instance has it), `PAUSED` (`pg_cron` starts no jobs) or `FAILED` (the change was refused, or an
-instance cannot get an image). Packages add `sql_version`, and `pg_cron` adds `database` and `paused`. A package is only
+instance cannot get an image or stops each time it starts). Packages add `sql_version`, and `pg_cron` adds `database` and `paused`. A package is only
 mounted: enable its extension in a logical database with `ENABLE_EXTENSION`. CloudNativePG creates the extensions of query
 statistics and pgAudit itself.
 
@@ -2580,7 +2585,9 @@ An empty array removes all managed plugins. On a database that never had a profi
 
 Read `data.database.mariadb_plugins` on the database resource for `requested`, `verified`, `instances`,
 `verified_instances` and `status`. `verified` is `null` while status is `PENDING`, even if some instances
-already match, and equals the requested array when the status is `VERIFIED`. A matching physical restore
+already match, and equals the requested array when the status is `VERIFIED`. The status is `FAILED` when the change was
+refused or an instance cannot start. While the profile is not verified, plugins can only be taken out: send a smaller
+array, or `[]`. That does not wait for the instances. A matching physical restore
 inherits the source profile; a target without support for the profile is refused before provisioning.
 
 From v0.18.0 the portal writes the provider's `config.database.mariadbStagingGi` (GiB, for the copies of one MariaDB backup or
@@ -2651,7 +2658,9 @@ The row then has these fields, each only while it applies:
 
 Three actions go with them, under the same project management permission. Each answers `409` when no index is missing.
 
-- `GET_INDEX_DEFINITIONS` with empty `data` returns `database`, `name` and `definition` of each missing index in `result`.
+- `GET_INDEX_DEFINITIONS` with empty `data` returns `database`, `name` and `definition` of each missing index in `result`, also
+  of those that were dropped and still wait for the image or for their turn. A definition is forgotten once its index is back
+  or left out, and with the database.
 - `RETRY_INDEX_REBUILD` with empty `data` has the job try now.
 - `LEAVE_INDEX_OUT` with `database` and `name` in `data` gives an index up. The row no longer names it, and its definition is
   no longer returned. The action checks the instances again and returns `409` if any is not running the requested image.

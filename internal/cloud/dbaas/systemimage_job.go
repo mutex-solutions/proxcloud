@@ -165,20 +165,21 @@ func (s *Service) queueRebuild(ctx context.Context, projectID, dbID string, app 
 	})
 }
 
+// endRebuild ends the job of a database that is deleted and forgets its indexes: their SQL can hold values of its rows.
 func (s *Service) endRebuild(ctx context.Context, projectID, dbID string) error {
 	if s.rebuilds == nil {
 		return nil
 	}
 	var r imageRebuild
 	ok, err := s.rebuilds.rows.Get(ctx, s.rebuildKey(dbID), &r)
-	if err != nil || !ok || r.ProjectID != projectID || r.Phase == "done" {
+	if err != nil || !ok || r.ProjectID != projectID {
 		return err
 	}
 	return s.rebuilds.rows.DB().WithTx(ctx, func(tc context.Context) error {
 		if err := s.rebuilds.jobs.EndImageRebuildTx(tc, r.JobID); err != nil {
 			return err
 		}
-		_, err := s.rebuilds.rows.SetFields(tc, pgdoc.M{"id": r.ID, "JobID": r.JobID}, pgdoc.M{"Phase": "done"}, nil)
+		_, err := s.rebuilds.rows.DeleteOne(tc, pgdoc.M{"id": r.ID, "JobID": r.JobID})
 		return err
 	})
 }
@@ -225,6 +226,25 @@ func (s *Service) rebuildStatus(ctx context.Context, app, d map[string]any, pods
 	return nil
 }
 
+// forget drops what only a rebuild needs. The SQL of an index that could not come back stays for the page.
+func (r *imageRebuild) forget() {
+	for i := range r.Indexes {
+		if ix := &r.Indexes[i]; ix.End != indexGone || r.leftOut(*ix) {
+			ix.Definition, ix.Comment = "", nil
+		}
+	}
+}
+
+// absent are the missing indexes, and those that were dropped and wait for their turn or for the image.
+func (r *imageRebuild) absent() (absent []imageIndex) {
+	for _, ix := range r.Indexes {
+		if (ix.Failure != "" || ix.Dropped && ix.pending()) && !r.leftOut(ix) {
+			absent = append(absent, ix)
+		}
+	}
+	return absent
+}
+
 func (r *imageRebuild) missing() (missing []imageIndex) {
 	for _, ix := range r.Indexes {
 		if ix.Failure != "" && !r.leftOut(ix) {
@@ -234,13 +254,13 @@ func (r *imageRebuild) missing() (missing []imageIndex) {
 	return missing
 }
 
-func (s *Service) missingIndexes(ctx context.Context, projectID, dbID string, leaving bool) (r imageRebuild, missing []imageIndex, err error) {
+func (s *Service) missingIndexes(ctx context.Context, projectID, dbID string, list func(*imageRebuild) []imageIndex, leaving bool) (r imageRebuild, missing []imageIndex, err error) {
 	if s.rebuilds != nil {
 		if _, err := s.rebuilds.rows.Get(ctx, s.rebuildKey(dbID), &r); err != nil {
 			return r, nil, err
 		}
 	}
-	if missing = r.missing(); r.ProjectID != projectID || len(missing) == 0 {
+	if missing = list(&r); r.ProjectID != projectID || len(missing) == 0 {
 		return r, nil, conflict("No index is missing")
 	}
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, dbID)
@@ -262,10 +282,10 @@ func (s *Service) missingIndexes(ctx context.Context, projectID, dbID string, le
 	return r, missing, nil
 }
 
-// MissingIndexes serves only the project management action. Never put DDL
-// (which can include literals in a predicate) in a synced resource or the log.
+// MissingIndexes has the SQL also of the indexes that wait for a late image. It serves only the project management
+// action. Never put DDL (which can include literals in a predicate) in a synced resource or the log.
 func (s *Service) MissingIndexes(ctx context.Context, projectID, dbID string) ([]map[string]string, error) {
-	_, missing, err := s.missingIndexes(ctx, projectID, dbID, false)
+	_, missing, err := s.missingIndexes(ctx, projectID, dbID, (*imageRebuild).absent, false)
 	var result []map[string]string
 	for _, ix := range missing {
 		result = append(result, map[string]string{"database": ix.Database, "name": ix.Name, "definition": ix.Definition})
@@ -275,7 +295,7 @@ func (s *Service) MissingIndexes(ctx context.Context, projectID, dbID string) ([
 
 // RetryIndexes has the job try the missing indexes now.
 func (s *Service) RetryIndexes(ctx context.Context, projectID, dbID string) error {
-	r, _, err := s.missingIndexes(ctx, projectID, dbID, false)
+	r, _, err := s.missingIndexes(ctx, projectID, dbID, (*imageRebuild).missing, false)
 	if err != nil {
 		return err
 	}
@@ -284,7 +304,7 @@ func (s *Service) RetryIndexes(ctx context.Context, projectID, dbID string) erro
 
 // LeaveIndexOut ends a missing index: the job no longer tries it, and the page no longer names it.
 func (s *Service) LeaveIndexOut(ctx context.Context, projectID, dbID string, name IndexName) error {
-	r, missing, err := s.missingIndexes(ctx, projectID, dbID, true)
+	r, missing, err := s.missingIndexes(ctx, projectID, dbID, (*imageRebuild).missing, true)
 	if err != nil {
 		return err
 	}
@@ -350,7 +370,7 @@ func (q *ImageRebuilds) RunOnce(ctx context.Context) (bool, error) {
 		}
 		var delay time.Duration
 		if app == nil || dig(app, "metadata", "deletionTimestamp") != nil || digStr(app, "metadata", "uid") != r.UID {
-			r.Phase = "done" // deleted; never replay DDL on a replacement
+			r.Phase, r.Indexes = "done", []imageIndex{} // deleted; never replay DDL on a replacement
 		} else {
 			delay = r.step(work, s, app)
 		}
@@ -366,6 +386,7 @@ func (q *ImageRebuilds) RunOnce(ctx context.Context) (bool, error) {
 			return err
 		}
 		if r.Phase == "done" {
+			r.forget()
 			return q.jobs.Complete(work, j, save)
 		}
 		if err := q.jobs.Checkpoint(work, j, save); err != nil {

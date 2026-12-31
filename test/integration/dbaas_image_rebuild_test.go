@@ -60,6 +60,9 @@ func (a *rebuildAPI) ListPods(context.Context, string, string) ([]map[string]any
 	return pods, nil
 }
 
+func (a *rebuildAPI) MergePatchCore(context.Context, string, string, string, map[string]any) error {
+	return nil
+}
 func (a *rebuildAPI) ListApplications(context.Context, string, string) ([]map[string]any, error) {
 	return []map[string]any{a.app}, nil
 }
@@ -515,6 +518,9 @@ func TestImageRebuildLateImage(t *testing.T) {
 	if msg, _ := page["system_image_error"].(string); !strings.Contains(msg, "public.w_icu") || !strings.Contains(msg, "operator") || page["can_leave_index_out"] == true {
 		t.Fatal(page)
 	}
+	if sql, err := r.svc().MissingIndexes(t.Context(), "p1", rebuildID); err != nil || len(sql) != 1 || !strings.HasPrefix(sql[0]["definition"], "CREATE INDEX w_icu") {
+		t.Fatalf("no SQL of the index that waits: %v, %v", sql, err)
+	}
 	r.sql("postgres", ordersIndex)
 	var refusal *httpx.HTTPError
 	if err := r.svc().LeaveIndexOut(t.Context(), "p1", rebuildID, dbaas.IndexName{Database: "postgres", Name: "public.w_icu"}); !errors.As(err, &refusal) || refusal.Status != 409 {
@@ -527,6 +533,18 @@ func TestImageRebuildLateImage(t *testing.T) {
 	}
 	r.until("done", r.crash)
 	r.sound(true)
+	var saved string
+	const doc = `SELECT coalesce((SELECT doc::text FROM "databaseImageRebuild"), '')`
+	if err := r.db.Pool.QueryRow(t.Context(), doc).Scan(&saved); err != nil || saved == "" || strings.Contains(saved, "CREATE INDEX") {
+		t.Fatalf("the finished job keeps the SQL: %s, %v", saved, err)
+	}
+	r.api.app = nil
+	if err := r.svc().DeleteDatabase(t.Context(), "p1", rebuildID); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.db.Pool.QueryRow(t.Context(), doc).Scan(&saved); err != nil || saved != "" {
+		t.Fatalf("the deleted database keeps its row: %s, %v", saved, err)
+	}
 }
 
 // The pods name the new image already, their containers run the old one, and the runtime reports only a digest. Nothing may be

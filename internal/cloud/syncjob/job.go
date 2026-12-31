@@ -1135,6 +1135,9 @@ func (j *Job) syncDbaasService(ctx context.Context, p *project.Project, es *exte
 	if bumped, aerr := ds.AutoscaleTick(ctx, p.ID, diskUsage); aerr != nil {
 		j.log.Warn("syncjob: dbaas autoscale tick", "project", p.ID, "serviceId", es.ID, "bumped", bumped, "err", aerr)
 	}
+	if err := ds.ReplaceStuckInstances(ctx, p.ID); err != nil {
+		j.log.Warn("syncjob: database instances that cannot start", "project", p.ID, "serviceId", es.ID, "err", err)
+	}
 	return st.Created + st.Updated
 }
 

@@ -246,6 +246,14 @@ kubectl -n argocd patch application <database id> --type merge -p '{"spec":{"sou
   In a change by hand, where nothing looks, set the key to `null`. Without the library every query that uses it fails. Keep the image in the registry for as long as
   you keep backups from that time.
 
+<a id="an-option-that-does-not-come-up"></a>
+**An option that does not come up** reads `FAILED`, for example when a machine cannot get the image of a package. A project manager
+sends the option with `false`. This works while the database is not ready, and needs no backup. CloudNativePG does not
+replace an instance that never started, so the portal deletes its pod at the next services sync, at most 15 minutes after the
+change has reached the `Cluster`. The volume stays, and the instance starts again without the package. An administrator's sync of the project
+does it at once. Where the action refuses because the only instance had the package before, or the database was just restored,
+make the image available again. Only when nothing in the database uses the package, set its key to `null` in the Application as above.
+
 **A restore gets what the source had at the restored time**, with the same image digests, whatever the location offers now: no
 package for a time before it was mounted, and the package for a time before it was taken out. The portal notes the options of
 a new database on its Application (`proxcloud.io/postgresql-runtime-history`). It continues that record from the syncs of
@@ -283,7 +291,7 @@ reapply [the DBaaS RBAC manifest](../deploy/dbaas-cluster/rbac.yaml) on a cluste
 `config.database.scheduling.nodeSelector` nor `config.namespacePlacement.nodeSelector` may rule out amd64.
 
 For a managed database, re-pin the database to chart `0.8.0` or later first. Then use the **Plugins** tab of the database, or
-[`SET_MARIADB_PLUGINS`](api.md#mariadb-startup-plugins) with the whole list and `confirm:true`. Plan for connections to be interrupted while the operator rolls the instances. An unchanged request does not restart them. Wait for `data.database.mariadb_plugins.status` to be `VERIFIED`; `verified_instances` counts the instances seen running the requested profile. An unavailable instance or an old or failed probe leaves the rollout pending. The writer endpoint alone is not proof.
+[`SET_MARIADB_PLUGINS`](api.md#mariadb-startup-plugins) with the whole list and `confirm:true`. Plan for connections to be interrupted while the operator rolls the instances. An unchanged request does not restart them. Wait for `data.database.mariadb_plugins.status` to be `VERIFIED`; `verified_instances` counts the instances seen running the requested profile. An unavailable instance or an old or failed probe leaves the rollout pending, and an instance that cannot start makes it `FAILED`. The writer endpoint alone is not proof.
 
 For a chart-managed installation, set the same startup intent as Helm values:
 
@@ -296,7 +304,7 @@ mariadb:
 
 The legacy `mariadb.localesPlugin: true` setting still adds `locales`. The chart preserves other node selectors but requires amd64 for the database pods. It rejects unsupported images, unknown profiles and conflicting `mariadb.parameters`. The operator applies one startup configuration to all instances. A local SQL check on each instance verifies the active plugin entries and, for `query_response_time`, that collection is on. The check uses the operator's local login and reports only the profile check result; it does not change grants, register plugins in SQL or return query data.
 
-To remove a plugin, stop any application use of it, remove it from the list and repeat the confirmed change. To remove all, set `plugins: []` and remove or turn off the legacy flag if using Helm directly. Wait for all instances to verify removal. Do not use `INSTALL SONAME`, uninstall through SQL or downgrade the chart to change the profile. If a plugin was separately registered through SQL, review that registration with the operator before using managed profiles.
+To remove a plugin, stop any application use of it, remove it from the list and repeat the confirmed change. To remove all, set `plugins: []` and remove or turn off the legacy flag if using Helm directly. Wait for all instances to verify removal. Removal also works while the profile is `PENDING` or `FAILED`: it is the way back when an instance does not start with a plugin. Do not use `INSTALL SONAME`, uninstall through SQL or downgrade the chart to change the profile. If a plugin was separately registered through SQL, review that registration with the operator before using managed profiles.
 
 A physical restore inherits the source's configured profile, not the currently advertised choices. The profile is a server startup setting, not part of the backup data. A profiled source therefore needs a compatible target chart, version and amd64 placement. An incompatible restore is refused before provisioning the target; a matching restore runs the same all-instance checks.
 

@@ -145,6 +145,10 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 				info["verified_instances"] = verified
 				if verified > 0 && verified == intAt(values, "instances") {
 					info["status"], info["verified"] = "VERIFIED", profile
+				} else if syncFailed(app) || slices.ContainsFunc(readPods(), func(pod map[string]any) bool {
+					return digStr(pod, "metadata", "labels", "app.kubernetes.io/instance") == id && cannotStart(containerNamed(dig(pod, "status", "containerStatuses"), "mariadb"))
+				}) {
+					info["status"] = "FAILED"
 				}
 			}
 			if dig(values, "backup", "enabled") == true {

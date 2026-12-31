@@ -101,6 +101,68 @@ func TestMariaDBPluginsActionAndRollout(t *testing.T) {
 	status("VERIFIED", 3)
 }
 
+// A profile that never came up can be taken out, in part or as a whole, while nothing else about the plugins can change.
+func TestMariaDBPluginsGoBack(t *testing.T) {
+	broken := []string{"locales", "query_response_time"}
+	fixture := func(t *testing.T) (*Service, *fakeAPI, DatabaseSpec, map[string]any) {
+		s, api, _, spec := mariaFixture(t, false, "0.8.0")
+		api.logs = map[string]string{}
+		app := api.apps[key(s.cfg.ArgoNamespace, spec.ID)]
+		appValues(app)["instances"] = 3
+		setMariaDBPlugins(appValues(app), broken)
+		appliedMariaDBPluginApp(app)
+		mariaDBReady(api, spec, 2)
+		for i := range 3 {
+			mariaDBPluginPod(api, spec, i)
+		}
+		pod := api.pods[mariaDBPluginPod(api, spec, 2, broken...)]
+		pod["metadata"].(map[string]any)["labels"] = map[string]any{"app.kubernetes.io/instance": spec.ID}
+		pod["status"] = map[string]any{"containerStatuses": []any{map[string]any{"name": "mariadb", "state": map[string]any{"waiting": map[string]any{"reason": "CrashLoopBackOff"}}}}}
+		return s, api, spec, app
+	}
+	status := func(t *testing.T, s *Service, spec DatabaseSpec) string {
+		t.Helper()
+		rows, err := s.SyncProvider(s.cfg.Region, spec.ProjectID).List(t.Context())
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("%d rows, %v", len(rows), err)
+		}
+		return digStr(rows[0].Data, "database", "mariadb_plugins", "status")
+	}
+	unapplied := func(app map[string]any) {
+		app["status"].(map[string]any)["sync"] = map[string]any{"status": "OutOfSync"}
+	}
+	for name, tc := range map[string]struct {
+		want []string
+		edit func(app map[string]any)
+		ok   bool
+	}{
+		"all":                        {want: []string{}, ok: true},
+		"one":                        {want: []string{"locales"}, ok: true},
+		"all, never applied":         {want: []string{}, edit: unapplied, ok: true},
+		"another instead":            {want: []string{"metadata_lock_info"}},
+		"one more":                   {want: []string{"locales", "metadata_lock_info", "query_response_time"}},
+		"writes could still be lost": {want: []string{}, edit: func(app map[string]any) { app["status"].(map[string]any)["history"] = nil }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, api, spec, app := fixture(t)
+			if got := status(t, s, spec); got != "FAILED" {
+				t.Errorf("status %s", got)
+			}
+			if tc.edit != nil {
+				tc.edit(app)
+			}
+			before := len(api.ops)
+			changed, err := s.SetMariaDBPlugins(t.Context(), spec.ProjectID, spec.ID, tc.want)
+			if changed != tc.ok || (err == nil) != tc.ok || !tc.ok && (!isConflict(err) || len(api.ops) != before) {
+				t.Fatalf("changed %t, %v, wrote %v", changed, err, api.ops[before:])
+			}
+			if got, _ := mariaDBPlugins(appValues(api.apps[key(s.cfg.ArgoNamespace, spec.ID)])); tc.ok && !slices.Equal(got, tc.want) {
+				t.Errorf("stored %v", got)
+			}
+		})
+	}
+}
+
 func TestMariaDBPluginsRefuseWithoutWrites(t *testing.T) {
 	for _, tc := range []struct {
 		name string

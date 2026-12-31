@@ -461,6 +461,22 @@ func TestImageRebuildOwes(t *testing.T) {
 	if got := names(r.missing()); got != "failing gone " {
 		t.Errorf("missing: %s", got)
 	}
+	// The SQL is there also for one that was dropped and waits for the image, and at the end only for what could not come back.
+	waits, there := name("waits"), name("there")
+	waits.Dropped = true
+	all := imageRebuild{Indexes: []imageIndex{built, failing, gone, out, waits, there}, LeftOut: r.LeftOut}
+	if got := names(all.absent()); got != "failing gone waits " {
+		t.Errorf("absent: %s", got)
+	}
+	for i := range all.Indexes {
+		all.Indexes[i].Definition = "SQL"
+	}
+	all.forget()
+	for _, ix := range all.Indexes {
+		if (ix.Definition != "") != (ix.Name == "gone") {
+			t.Errorf("%s keeps %q", ix.Name, ix.Definition)
+		}
+	}
 	// The next update takes over what is still owed, unless its own look found it.
 	for _, tc := range []struct {
 		uid, phase string

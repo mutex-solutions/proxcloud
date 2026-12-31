@@ -81,9 +81,10 @@ rules:
     verbs: ["get", "list", "create", "patch", "delete"]
   # Database log reading (GET_LOGS): list the engine's pods in a project namespace, then read
   # their stdout. Every engine here logs to stdout, so this is the whole mechanism — no sidecar
-  # and no log shipper. Deliberately narrow: there is NO pods/exec, and `delete` serves one action,
-  # REBUILD_INSTANCE (dbaas.Service.RebuildInstance): an instance of a CloudNativePG database that cannot
-  # follow its primary is deleted with its volume, and the operator makes a new one from the primary.
+  # and no log shipper. Deliberately narrow: there is NO pods/exec, and `delete` serves two
+  # things. REBUILD_INSTANCE (dbaas.Service.RebuildInstance): an instance of a CloudNativePG database that cannot
+  # follow its primary is deleted with its volume, and the operator makes a new one from the primary. And
+  # dbaas.Service.ReplaceStuckInstances: an instance that cannot start with a package that was taken out keeps its volume.
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "delete"]

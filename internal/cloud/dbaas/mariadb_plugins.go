@@ -137,19 +137,6 @@ func (s *Service) SetMariaDBPlugins(ctx context.Context, projectID, dbID string,
 		if mariaDBPluginParameterConflict(values) {
 			return conflict("The MariaDB parameters conflict with managed plugin startup settings")
 		}
-		if mariaDBHeld(app) || !changeApplied(app) {
-			return conflict("MariaDB plugin changes restart all instances; wait until the current database changes are applied")
-		}
-		if err := s.mariaDBNotWhole(ctx, app); err != nil {
-			return err
-		}
-		selector, _ := dig(values, "scheduling", "nodeSelector").(map[string]any)
-		if arch, set := selector[nodeArchLabel]; set && arch != "amd64" {
-			return conflict("MariaDB plugins need amd64 database nodes")
-		}
-		if arch, set := s.cfg.NamespacePlacement.NodeSelector[nodeArchLabel]; set && arch != "amd64" {
-			return conflict("MariaDB plugins need a namespace that allows amd64 database nodes")
-		}
 		pods, err := s.api.ListPods(ctx, NamespaceFor(projectID), "")
 		if err != nil {
 			return err
@@ -158,14 +145,33 @@ func (s *Service) SetMariaDBPlugins(ctx context.Context, projectID, dbID string,
 		if n < 1 {
 			return conflict("MariaDB instance count is unknown")
 		}
+		verified := have != nil && s.verifiedMariaDBPluginInstances(ctx, app, pods, have) == n
+		// A profile that never came up can itself keep the database from being whole. So taking plugins out of one that is
+		// not verified waits only for a replica whose repair is about to begin (holdForRepair).
+		back := have != nil && !verified && !slices.ContainsFunc(want, func(name string) bool { return !slices.Contains(have, name) })
+		if mariaDBHeld(app) || !back && !changeApplied(app) {
+			return conflict("MariaDB plugin changes restart all instances; wait until the current database changes are applied")
+		}
+		if !back {
+			if err := s.mariaDBNotWhole(ctx, app); err != nil {
+				return err
+			}
+		}
+		selector, _ := dig(values, "scheduling", "nodeSelector").(map[string]any)
+		if arch, set := selector[nodeArchLabel]; set && arch != "amd64" {
+			return conflict("MariaDB plugins need amd64 database nodes")
+		}
+		if arch, set := s.cfg.NamespacePlacement.NodeSelector[nodeArchLabel]; set && arch != "amd64" {
+			return conflict("MariaDB plugins need a namespace that allows amd64 database nodes")
+		}
 		if have == nil {
 			for i := range n {
 				if !s.readyMariaDBPluginPod(ctx, podNamed(pods, fmt.Sprintf("%s-%d", dbID, i))) {
 					return conflict("All MariaDB instances must be ready and verified to be running the pinned 11.8.10 amd64 image before changing plugins. If they are ready, ask your platform operator to check that the Database provider may read Nodes")
 				}
 			}
-		} else if s.verifiedMariaDBPluginInstances(ctx, app, pods, have) != n {
-			return conflict("Wait for the current MariaDB plugin profile to be verified on all instances before changing it")
+		} else if !verified && !back {
+			return conflict("Wait for the current MariaDB plugin profile to be verified on all instances before adding to it. Plugins can be taken out now")
 		}
 		setMariaDBPlugins(values, want)
 		return nil

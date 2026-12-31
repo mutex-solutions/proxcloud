@@ -223,6 +223,135 @@ func TestPostgresOptionsWriteNothingWhenUnsafe(t *testing.T) {
 	}
 }
 
+// An option that did not come up can be taken out while the database is not whole, but never one that something uses, and
+// without an answer of the writer only one that no sync has brought.
+func TestPostgresOptionsGoBack(t *testing.T) {
+	setStatus := func(api *fakeAPI, spec DatabaseSpec, n int, status map[string]any) map[string]any {
+		pod := api.pods[key(NamespaceFor(spec.ProjectID), fmt.Sprintf("%s-%d", spec.ID, n))]
+		pod["status"] = map[string]any{"containerStatuses": []any{map[string]any{"name": "postgres", "state": status}}}
+		return pod
+	}
+	waiting := func(reason string) map[string]any {
+		return map[string]any{"waiting": map[string]any{"reason": reason}}
+	}
+	single := func(api *fakeAPI, spec DatabaseSpec) {
+		appValues(api.apps[key("argocd", spec.ID)])["instances"] = 1.0
+		for n := 2; n < 4; n++ {
+			delete(api.pods, key(NamespaceFor(spec.ProjectID), fmt.Sprintf("%s-%d", spec.ID, n)))
+		}
+	}
+	for name, tc := range map[string]struct {
+		use     string
+		applied bool // a sync that succeeded had the package
+		change  func(api *fakeAPI, spec DatabaseSpec)
+		asked   bool
+		want    string // "" when the option goes
+	}{
+		"a replica cannot get it": {asked: true, change: func(api *fakeAPI, spec DatabaseSpec) { setStatus(api, spec, 3, waiting("ImagePullBackOff")) }},
+		"a replica cannot get what the writer uses": {asked: true, use: postgisOption, want: "PostGIS in app",
+			change: func(api *fakeAPI, spec DatabaseSpec) { setStatus(api, spec, 3, waiting("ImagePullBackOff")) }},
+		"a replica cannot get it any more": {asked: true, applied: true, change: func(api *fakeAPI, spec DatabaseSpec) { setStatus(api, spec, 3, waiting("ImagePullBackOff")) }},
+		"a replica is away for another reason": {applied: true, want: "All instances", change: func(api *fakeAPI, spec DatabaseSpec) {
+			setStatus(api, spec, 3, map[string]any{"running": map[string]any{}})
+		}},
+		"the sync failed": {asked: true, change: func(api *fakeAPI, spec DatabaseSpec) {
+			app := api.apps[key("argocd", spec.ID)]
+			status := app["status"].(map[string]any)
+			status["sync"] = map[string]any{"status": "OutOfSync"}
+			status["operationState"] = map[string]any{"phase": "Failed", "syncResult": map[string]any{"source": plainJSON(dig(app, "spec", "source"))}}
+		}},
+		"the only instance cannot get it": {change: func(api *fakeAPI, spec DatabaseSpec) {
+			single(api, spec)
+			setStatus(api, spec, 1, waiting("ErrImagePull"))
+		}},
+		"the only instance stops each time": {change: func(api *fakeAPI, spec DatabaseSpec) {
+			single(api, spec)
+			setStatus(api, spec, 1, waiting("CrashLoopBackOff"))
+		}},
+		"the only instance has no machine": {change: func(api *fakeAPI, spec DatabaseSpec) {
+			single(api, spec)
+			setStatus(api, spec, 1, nil)["status"] = map[string]any{"phase": "Pending"}
+		}},
+		"the only instance had it": {applied: true, want: "Wait until", change: func(api *fakeAPI, spec DatabaseSpec) {
+			single(api, spec)
+			setStatus(api, spec, 1, waiting("ImagePullBackOff"))
+		}},
+		"a restored database": {want: "Wait until", change: func(api *fakeAPI, spec DatabaseSpec) {
+			single(api, spec)
+			setStatus(api, spec, 1, waiting("ImagePullBackOff"))
+			delete(api.apps[key("argocd", spec.ID)]["status"].(map[string]any), "history")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, api, spec := optionsFixture(t, "0.8.0", tc.use)
+			asked, look := false, s.optionUse
+			s.optionUse = func(ctx context.Context, conn ConnInfo, roots *x509.CertPool, server string, gone []string) ([]string, []string, error) {
+				asked = true
+				return look(ctx, conn, roots, server, gone)
+			}
+			app := api.apps[key("argocd", spec.ID)]
+			history := dig(app, "status", "history")
+			appValues(app)["postgresql"].(map[string]any)["extensions"] = map[string]any{"postgis": gisPackage()}
+			settleOptions(t, api, spec)
+			status := app["status"].(map[string]any)
+			if !tc.applied {
+				status["history"] = history
+			}
+			status["health"] = map[string]any{"status": "Degraded"}
+			if tc.want == "All instances" {
+				status["health"] = map[string]any{"status": "Healthy"}
+			}
+			tc.change(api, spec)
+			if status["sync"].(map[string]any)["status"] == "Synced" { // the number of instances is no change that waits
+				status["sync"].(map[string]any)["comparedTo"] = map[string]any{"source": plainJSON(dig(app, "spec", "source"))}
+			}
+			delete(api.crs, "backups") // of before: none is asked for
+			api.ops = nil
+			changed, restarts, err := s.SetPostgresOptions(t.Context(), spec.ProjectID, spec.ID, wantOptions(t, map[string]any{"options": map[string]any{postgisOption: false}, "confirm": true}))
+			if asked != tc.asked || tc.want == "" && (err != nil || !changed || !restarts || len(optionsOf(appValues(api.apps[key("argocd", spec.ID)]))) != 0) ||
+				tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want) || changed || len(api.ops) != 0) {
+				t.Errorf("changed %t, asked %t, %v; wrote %v", changed, asked, err, api.ops)
+			}
+		})
+	}
+}
+
+// Only a pod that cannot start and mounts what the Cluster no longer has is made anew, by its uid.
+func TestReplaceStuckInstances(t *testing.T) {
+	s, api, spec := optionsFixture(t, "0.8.0")
+	values := appValues(api.apps[key("argocd", spec.ID)])
+	pg := values["postgresql"].(map[string]any)
+	pg["extensions"] = map[string]any{"postgis": gisPackage()}
+	settleOptions(t, api, spec)
+	pod := api.pods[key(NamespaceFor(spec.ProjectID), spec.ID+"-3")]
+	pod["metadata"].(map[string]any)["uid"] = "u3"
+	healthy := pod["status"]
+	stuck := map[string]any{"containerStatuses": []any{map[string]any{"name": "postgres", "state": map[string]any{"waiting": map[string]any{"reason": "ImagePullBackOff"}}}}}
+	check := func(what string, want ...string) {
+		t.Helper()
+		api.ops = nil
+		if err := s.ReplaceStuckInstances(t.Context(), spec.ProjectID); err != nil || !slices.Equal(api.ops, want) {
+			t.Errorf("%s: %v, did %v, want %v", what, err, api.ops, want)
+		}
+	}
+	pod["status"] = stuck
+	check("the package is still asked for")
+	delete(pg, "extensions")
+	check("the Cluster does not have the change yet")
+	cluster, _ := postgresCluster(t, values)
+	cluster["metadata"].(map[string]any)["name"] = spec.ID
+	api.crs["clusters"][key(NamespaceFor(spec.ProjectID), spec.ID)] = cluster
+	check("the package went", "del:pods/"+spec.ID+"-3@u3")
+	pod["status"] = healthy
+	check("the instance runs: CloudNativePG rolls it")
+	pod["status"] = stuck
+	pod["spec"].(map[string]any)["volumes"] = nil
+	containerNamed(dig(pod, "spec", "containers"), "postgres")["volumeMounts"] = nil
+	check("stuck for another reason")
+	delete(api.crs, "clusters")
+	check("no Cluster was read")
+}
+
 func dropCron(api *fakeAPI, spec DatabaseSpec) {
 	delete(dig(api.apps[key("argocd", spec.ID)], "spec", "source", "helm", "valuesObject", "postgresql", "extensions").(map[string]any), cronOption)
 	markApplied(api, spec.ID)

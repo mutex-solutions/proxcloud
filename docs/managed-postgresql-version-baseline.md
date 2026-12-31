@@ -159,7 +159,7 @@ same address. PostgreSQL 14 has no newer image, so it is not offered there.
 
    You can close the page. After a restart the job resumes from its saved steps. If a build fails, the page names the missing
    index and the reason, and the others are built. Fix the cause, for example by growing storage, then use **Create again** or wait for the
-   automatic retries. **Show definitions** lets you copy the SQL. **Leave it out** gives up on that index and is available only
+   automatic retries. **Show definitions** lets you copy the SQL. While the job waits for the image, the API action `GET_INDEX_DEFINITIONS` has it. **Leave it out** gives up on that index and is available only
    while all instances run the requested image. If the table, column or logical database is gone or something else has the
    name, the page shows the index as not rebuilt. When an
    index with that name is there from before the update, run `REINDEX INDEX CONCURRENTLY` on it: it can have the order of the old image.
