@@ -58,6 +58,27 @@ class PortalChart(unittest.TestCase):
             if comp == "api":
                 self.assertIn({"name": "PROXCLOUD_DB_PEER_TIMEOUT", "value": "10s"}, pod["containers"][0]["env"])
 
+    def test_uploads_pass_ingress_nginx(self):
+        def annotations(*args):
+            return yaml.safe_load(render(*SECRETS, "--set", "api.ingress.enabled=true,api.ingress.host=api.example.org", *args,
+                                         "--show-only", "templates/api/ingress.yaml"))["metadata"]["annotations"]
+        nginx = "nginx.ingress.kubernetes.io/"
+        self.assertEqual(annotations(), {nginx + "proxy-read-timeout": "3600", nginx + "proxy-send-timeout": "3600",
+                                         nginx + "proxy-body-size": "0", nginx + "proxy-request-buffering": "off"})
+        own = annotations("--set-string", r"api.ingress.annotations.nginx\.ingress\.kubernetes\.io/proxy-body-size=64m")
+        self.assertEqual((own[nginx + "proxy-body-size"], own[nginx + "proxy-request-buffering"]), ("64m", "off"))
+
+    def test_a_rollout_does_not_need_the_iso_volume_on_two_nodes(self):
+        def strategy(settings, *args):
+            return yaml.safe_load(render(*SECRETS, *args, "--set", settings, "--show-only", "templates/api/deployment.yaml"))["spec"].get("strategy")
+        claim = "api.isoStaging.existingClaim=iso"
+        stop_first = {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1}}
+        self.assertEqual(strategy(claim), stop_first)
+        self.assertIsNone(strategy("api.replicas=1"))
+        self.assertIsNone(strategy(claim + ",api.isoStaging.shared=true"))
+        self.assertEqual(strategy(claim + ",api.strategy.type=Recreate"), {"type": "Recreate"})
+        self.assertEqual(strategy(claim + ",api.isoStaging.shared=true", "-f", CHART / "values-ha.yaml"), stop_first)
+
     def test_upgrade_cannot_require_more_local_standbys_than_exist(self):
         # A site's last values file can override instances without clearing the preview's sync policy.
         upgrade = (*SECRETS, "--is-upgrade", "--set", "jobsMigration.mode=cutover,jobsMigration.retentionPrepared=true,"

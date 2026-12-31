@@ -444,10 +444,15 @@ Per-component Ingress or Gateway API HTTPRoutes. The management port (`:8081`:
 probes, billing callbacks, and the unauthenticated job triggers when
 `api.jobs.debugTriggers` is on) stays cluster-internal; never route to it.
 
-The API host carries long-lived connections, so its edge needs two things. Idle
-timeouts long enough for the VNC console's WebSocket: the Ingress template sets
-nginx-ingress read and send timeouts of 3600 s, and `gateway.timeouts` is unset
-on purpose. And no buffering of `text/event-stream` answers (the MCP endpoint
+The API host carries long-lived connections and uploads, so its edge needs three
+things. Idle timeouts long enough for the VNC console's WebSocket: the Ingress
+template sets nginx-ingress read and send timeouts of 3600 s, and
+`gateway.timeouts` is unset on purpose. Room for uploads: ISO chunks of 32 MiB
+for up to 5 minutes each, and a bucket object or a server disk (up to 200 GiB)
+in one request of up to an hour. The Ingress template sets no body limit and no
+request buffering for ingress-nginx; Traefik ends a request after 60 s unless
+`transport.respondingTimeouts.readTimeout` of its entry point is raised (3660s).
+And no buffering of `text/event-stream` answers (the MCP endpoint
 `/mcp` and the event stream `/api/v1/events/...`): such an answer stays open
 and events are written into it as they happen, so a client waits for an event
 that sits in a buffer (an MCP connect: 60 s measured behind nginx with

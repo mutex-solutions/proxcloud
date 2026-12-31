@@ -33,6 +33,14 @@ spec:
   {{- with .Values.api.strategy }}
   strategy:
     {{- toYaml . | nindent 4 }}
+  {{- else }}
+  {{- if and $isoClaim (not $iso.shared) }}
+  # The claim may attach to one node only: with the default surge the new pod could wait on another node for a volume
+  # that the old pod holds, and the old pod for the new one to be ready.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 0, maxUnavailable: 1}
+  {{- end }}
   {{- end }}
   {{- with .Values.api.progressDeadlineSeconds }}
   progressDeadlineSeconds: {{ . }}
