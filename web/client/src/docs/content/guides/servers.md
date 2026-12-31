@@ -53,6 +53,14 @@ An image with a desktop is used on the **Graphical (VNC)** tab of the server's c
 
 To save a server as your own image, open the server's **Images** tab and create an image. ProxCloud clones the server into a template that belongs to your project; it appears under **Compute → Images** and can be used to launch new servers. Deleting the image removes the template.
 
+The image is a copy of the server's disk. Accounts, their passwords, the SSH keys in their home directories and the machine ID (`/etc/machine-id`) are copied to every server you create or rebuild from it. The password and key pair you chose when you created the source server are not set again on the new server, but they still work there if they are on the disk. Before you create the image, remove from the server what its copies must not have.
+
+Software that tells machines apart by their machine ID, for example log collection or monitoring agents, sees all these servers as one. On a Linux server with systemd, give each new one its own ID:
+
+```bash
+sudo rm -f /etc/machine-id /var/lib/dbus/machine-id && sudo systemd-machine-id-setup && sudo reboot
+```
+
 When your operator has set up an import store, **Import image** on the Images page brings in a public cloud image by URL (qcow2 or VMDK, with cloud-init). Downloading and importing can take minutes; the image then appears in the list.
 
 ## Keeping the console in sync

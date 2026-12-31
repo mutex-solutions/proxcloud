@@ -662,6 +662,10 @@ Poll `GET /api/v1/project/{id}/cloud/{resourceId}` using the returned `id`. Whil
 `data.image.status` is `active`. A failed request after admission shows `error` and `data.image.fault.message`;
 the failed row can be deleted. A build whose ownership cannot be verified stays pending for operator review.
 
+The image is a copy of the server's disk, with its accounts, passwords, SSH keys and machine ID. The login the source
+was created with is not part of the image's settings: a server created from it gets only the `keyName`, `adminPass`
+and user data of its own request, besides what is on the disk.
+
 ### Proxmox flavor and public image catalogs
 
 `POST /api/v1/project/{id}/cloud/action` reads the selected provider's catalog. Send `LIST_FLAVORS`,

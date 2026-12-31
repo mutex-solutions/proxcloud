@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -60,8 +61,83 @@ func TestResumeImage(t *testing.T) {
 					cfg.Str("tags") != "proxcloud" || cfg.Str("smbios1") != "uuid=u-118" || seedVolOf(cfg) != "" || cloudInitSlot(cfg) != "ide2" {
 					t.Fatalf("not one clean template: %v %v %v", f.clones, f.writes, cfg)
 				}
+				for _, key := range []string{"cipassword", "sshkeys", "ipconfig0", "ipconfig1"} {
+					if _, kept := cfg[key]; kept {
+						t.Errorf("the image keeps %s of its source", key)
+					}
+				}
 			})
 		}
+	}
+}
+
+// An earlier release left the login of the source in the clone. Its job is published wherever it stopped.
+func TestResumeImageOfAnEarlierRelease(t *testing.T) {
+	for _, tc := range []struct {
+		step string
+		left bool // the first clone's drive meets a volume that was left there: the build goes on with the next number
+		id   int
+	}{
+		{"clean", false, 118}, {"drive", false, 118}, {"drive", true, 119}, {"discard", true, 119}, {"template", false, 118},
+	} {
+		t.Run(tc.step+" left "+strconv.FormatBool(tc.left), func(t *testing.T) {
+			f := newLeftSite()
+			f.seeded, f.left[118] = true, tc.left
+			s, st := f.imageJob(t)
+			stop := errors.New("process stopped")
+			err := s.ResumeImage(t.Context(), "p1", &st, nil, func(context.Context) error {
+				if st.Step == tc.step && (st.Task == "") == (tc.step == "discard") {
+					return stop
+				}
+				return nil
+			})
+			if !errors.Is(err, stop) {
+				t.Fatal(err)
+			}
+			old := f.configs[118]
+			old["cipassword"], old["sshkeys"], old["ipconfig0"] = "**********", "ssh-ed25519%20AAAA", "ip=dhcp"
+			if err := s.ResumeImage(t.Context(), "p1", &st, nil, func(context.Context) error { return nil }); err != nil || f.vms[tc.id] != "golden" {
+				t.Fatalf("not published: %v, %v, step %s", err, f.vms, st.Step)
+			}
+			cfg := f.configs[tc.id]
+			if tc.step != "template" && (len(inheritedLogin(cfg)) != 0 || cfg.Str("ipconfig0") != "") {
+				t.Errorf("the image keeps the login: %v", cfg)
+			}
+			if cloudInitSlot(cfg) == "" || cfg.Int("template") != 1 {
+				t.Errorf("not a finished template: %v", cfg)
+			}
+		})
+	}
+}
+
+// An image of an earlier release still has the first login of its source. A server made from it gets only the login it
+// was created with; a template of the operator keeps what they put into it.
+func TestCreateServerDropsTheImagesLogin(t *testing.T) {
+	for _, tc := range []struct {
+		name, pool, keys, password string
+		wantPassword, wantKeys     string
+	}{
+		{"no login", "pc-p1", "", "", "", ""},
+		{"a key pair", "pc-p1", "ssh-ed25519 NEW", "", "", "ssh-ed25519%20NEW"},
+		{"a password", "pc-p1", "", "new", "new", ""},
+		{"both", "pc-p1", "ssh-ed25519 NEW", "new", "new", "ssh-ed25519%20NEW"},
+		{"the operator's template", "pc-templates", "", "", "old", "OLD"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, s := newSandboxFake(t)
+			tpl := egressVM(f, 9000, "vtenant")
+			tpl.pool = tc.pool
+			tpl.cfg["cipassword"], tpl.cfg["sshkeys"] = "old", "OLD"
+			cr, err := s.CreateServer(t.Context(), CreateServerReq{ProjectID: "p1", Name: "web", TemplateVMID: 9000, TemplateNode: "pve1",
+				Spec: ServerSpec{Slug: "s", VCPUs: 1, RAMMb: 512}, SSHKeys: tc.keys, Password: tc.password})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, _ := strconv.Atoi(cr.ExternalID)
+			if cfg := f.vms[id].cfg; cfg.Str("cipassword") != tc.wantPassword || cfg.Str("sshkeys") != tc.wantKeys {
+				t.Errorf("password %q, keys %q; want %q, %q", cfg.Str("cipassword"), cfg.Str("sshkeys"), tc.wantPassword, tc.wantKeys)
+			}
+		})
 	}
 }
 

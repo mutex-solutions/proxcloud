@@ -303,6 +303,17 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 			drop = append(drop, k)
 		}
 	}
+	// An image that an earlier release made from a server has that server's first password and keys in its config.
+	login := slices.DeleteFunc(inheritedLogin(cloned), func(k string) bool { _, set := params[k]; return set })
+	if len(login) > 0 {
+		own, err := s.ownImage(ctx, req)
+		if err != nil {
+			return nil, undo(fmt.Errorf("pve create: read the image's pool: %w", err))
+		}
+		if own {
+			drop = append(drop, login...)
+		}
+	}
 	cfgUPID, err := s.C.SetVMConfig(ctx, node, vmid, params, drop...)
 	if err == nil {
 		err = s.C.WaitTask(ctx, cfgUPID)
@@ -403,6 +414,21 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 		cr.Data[DataCreateWarning] = createNotStarted
 	}
 	return cr, nil
+}
+
+// ownImage says whether the template of a create is the project's and not one of the operator, who may have put a key
+// into it on purpose. One that is no longer listed counts as the project's: its login is not handed on unproven.
+func (s *Service) ownImage(ctx context.Context, req CreateServerReq) (bool, error) {
+	rows, err := s.C.ClusterResources(ctx, "vm")
+	if err != nil {
+		return false, err
+	}
+	for _, vm := range rows {
+		if vm.Type == "qemu" && vm.VMID == req.TemplateVMID {
+			return vm.Pool == s.PoolFor(req.ProjectID), nil
+		}
+	}
+	return true, nil
 }
 
 // DataCreateWarning is the key, on the row a create answers with, of what the create could not do on a server it

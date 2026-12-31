@@ -147,7 +147,8 @@ row in `ERROR`, the reservation, record and `Idempotency-Key` released, last res
 `pve.image.create/v1` runs on the server worker. Admission saves a `pveImageBuild` record, the pending image,
 its disk reservation, job and optional create key in one transaction. The worker records each intended write and
 returned task ID under its lease. It checks the pool, unique `pc-img-build-job-` name and clone UUID, removes
-the inherited identity and seed, verifies the cloud-init drive and converts the clone before renaming it.
+the inherited identity, seed, cloud-init password, SSH keys and addresses, verifies the cloud-init drive and converts
+the clone before renaming it.
 A replacement worker resumes from live state, including a completed rename. Publication, release of the reservation,
 the outcome audit and job acknowledgement commit together. Only the active image is billed.
 

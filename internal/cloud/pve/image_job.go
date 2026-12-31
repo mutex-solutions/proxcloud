@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -135,6 +136,18 @@ func (s *Service) imageTarget(ctx context.Context, project string, st *ImageCrea
 	return nil, ErrBuildUnproven
 }
 
+// inheritedLogin are the keys of a cloned config with which Proxmox's own cloud-init drive would give a new server the
+// password and the SSH keys its source was created with.
+func inheritedLogin(cfg VMConfig) []string {
+	var out []string
+	for _, key := range []string{"cipassword", "sshkeys"} {
+		if _, set := cfg[key]; set {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
 // cleanImage returns at most one config write. A seed CD is detached first;
 // remember the slot, not its contents, across a crash before drive creation.
 func (st *ImageCreateState) cleanImage(cfg VMConfig) (step string, params map[string]string, del []string, err error) {
@@ -160,8 +173,23 @@ func (st *ImageCreateState) cleanImage(cfg VMConfig) (step string, params map[st
 		st.SeedSlot = slot
 		del = append(del, slot)
 	}
+	step = "clean"
+	if len(params)+len(del) == 0 {
+		// A step of its own: the "clean" of an earlier release is done and left the login there.
+		step = "login"
+	}
+	// Not once it is a template: a job of an earlier release may be there, and CreateServer drops them again.
+	if cfg.Int("template") != 1 {
+		del = append(del, inheritedLogin(cfg)...)
+		for key := range cfg {
+			if strings.HasPrefix(key, "ipconfig") {
+				del = append(del, key)
+			}
+		}
+		slices.Sort(del)
+	}
 	if len(params)+len(del) > 0 {
-		return "clean", params, del, nil
+		return step, params, del, nil
 	}
 	if storage, _, ok := strings.Cut(cfg.Str(bootSlot(cfg)), ":"); slot == "" && ok {
 		slot = st.SeedSlot
@@ -348,7 +376,7 @@ func (s *Service) ResumeImage(ctx context.Context, project string, st *ImageCrea
 		case st.Step == "publish":
 			return ErrBuildUnproven
 		case discard:
-			if step != "drive" {
+			if step != "drive" && step != "login" { // an earlier release wrote the drive with the login still there
 				return ErrBuildUnproven
 			}
 			step, st.LeftTask = "discard", st.Task
