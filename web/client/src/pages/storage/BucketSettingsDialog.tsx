@@ -19,7 +19,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import {
-  bucketAccessLabel, useS3Keys, useBucketSettings, useBucketSettingsMutation, type BucketGrant, type CorsRule,
+  bucketAccessLabel, useS3KeyNames, useBucketSettings, useBucketSettingsMutation, type BucketGrant, type CorsRule,
 } from "@/lib/objectstore"
 
 const GiB = 1024 ** 3
@@ -59,7 +59,7 @@ type Props = {
 
 export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpenChange }: Props) {
   const { data: s, isLoading, isError, error } = useBucketSettings(pid, resourceId, open)
-  const { data: keys } = useS3Keys(pid, open)
+  const { data: keys } = useS3KeyNames(pid, open)
   const mut = useBucketSettingsMutation(pid, resourceId)
 
   const run = (action: string, data?: Record<string, unknown>, msg?: string) =>

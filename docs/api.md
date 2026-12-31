@@ -531,6 +531,10 @@ without the `/` stays. `LIST_OBJECTS` returns folder names with the `/`. `DELETE
 without an `objectName`, `CREATE_FOLDER` without a `folderName`, and an upload without the `objectName` parameter answer
 `400`.
 
+`DELETE_OBJECT`, `UPDATE_OBJECT`, `UPDATE_BUCKET_METADATA`, `CREATE_FOLDER`, `DOWNLOAD` and an upload are each one event
+`CLOUD_RESOURCE_ACTION` in the audit log when they succeed, with the action and the bucket. A folder that is deleted is one
+event, whatever it holds.
+
 An upload (`POST .../upload-bucket-file`) has no limit for its whole duration. When its sender sends nothing for two
 minutes it answers `408` and nothing is stored.
 
@@ -4808,7 +4812,7 @@ toolset:
   power actions, backups, snapshots, protection, delete), volumes, Kubernetes clusters,
   databases, DNS records, S3 keys, load balancers (list), floating IPs, sandboxes, invites.
   See `tools_client.go`. `list_s3_keys` reads `GET /api/v1/project/{id}/s3-keys?secrets=false`: with that parameter
-  the route leaves `secretKey` out of each key.
+  the route leaves `secretKey` out of each key and writes no audit event.
 - **admin tools** (`master` realm or an Admin API `pk.sk` key) — the operator
   toolset. See the `tools_admin*.go` files.
 

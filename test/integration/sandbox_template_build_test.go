@@ -26,6 +26,8 @@ type buildCluster struct {
 	pods map[string]map[string]any
 }
 
+func (c *buildCluster) DeleteCore(context.Context, string, string, string) error { return nil }
+
 func (c *buildCluster) ListPods(_ context.Context, ns, _ string) ([]map[string]any, error) {
 	if ns != sandbox.BuildNamespace {
 		return nil, nil

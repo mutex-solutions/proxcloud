@@ -155,6 +155,16 @@ export function useS3Credentials(pid: string, enabled = true) {
   })
 }
 
+/** The extra keys without their secrets, for a page that only names them: a read of the secrets is in the audit log. */
+export function useS3KeyNames(pid: string, enabled = true) {
+  return useQuery({
+    queryKey: ["s3-keys", pid, "names"],
+    queryFn: () => apiFetch<S3Key[]>(`/project/${pid}/s3-keys?secrets=false`),
+    enabled: !!pid && enabled,
+    retry: false,
+  })
+}
+
 export function useS3Keys(pid: string, enabled = true) {
   return useQuery({
     queryKey: ["s3-keys", pid],

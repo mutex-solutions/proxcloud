@@ -403,6 +403,11 @@ func (h *Handler) e2bTemplateImport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	action := "CLOUD_RESOURCE_ACTION" // the names and tags of one that was imported before
+	if created {
+		action = "CLOUD_RESOURCE_CREATE"
+	}
+	h.templateAudit(c, action, "IMPORT_TEMPLATE", t)
 	e2bJSON(w, http.StatusAccepted, map[string]any{"templateID": t.ID, "buildID": bl.BuildID, "status": buildPinSDKStatus(bl), "aliases": t.names(), "reused": !created})
 }
 
@@ -556,7 +561,7 @@ func (h *Handler) e2bTemplateAliases(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var out []string
+	var changed *sandboxTemplateDoc
 	ctx, cancel := context.WithTimeout(r.Context(), templateMutationTimeout)
 	defer cancel()
 	err := h.sbTemplates.DB().WithTx(ctx, func(ctx context.Context) error {
@@ -598,7 +603,7 @@ func (h *Handler) e2bTemplateAliases(w http.ResponseWriter, r *http.Request) {
 		if len(t.Aliases) > 19 {
 			return errImportConflict
 		}
-		out = t.names()
+		changed = t
 		_, err = h.sbTemplates.Replace(ctx, t.ID, t)
 		return err
 	})
@@ -612,7 +617,8 @@ func (h *Handler) e2bTemplateAliases(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	e2bJSON(w, 200, map[string]any{"aliases": out})
+	h.templateAudit(c, "CLOUD_RESOURCE_ACTION", "SET_TEMPLATE_ALIASES", changed)
+	e2bJSON(w, 200, map[string]any{"aliases": changed.names()})
 }
 
 // Serialize ordinary create/build/delete with alias/import reservations too, including absent

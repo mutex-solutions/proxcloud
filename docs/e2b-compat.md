@@ -95,6 +95,11 @@ timeout, as on E2B. Kill those sandboxes to cut that access at once.
 Status: **yes** = same request and response as E2B; **partial** = works, with the noted difference; **no** = not
 served, answers 404 with E2B's error body (or 400 for a refused field).
 
+The audit log of the project names who used the key for these calls, once for each call that succeeded: create and kill of
+a sandbox, `GET /sandboxes/{id}` and connect (`GET_ACCESS`: they return the sandbox's access token), a changed timeout
+(`SET_TIMEOUT`) and network rules (`SET_NETWORK`), a snapshot, the start of a template build, an import, changed template
+tags and aliases, and the delete of a template. Lists, logs and metrics are not in it, and no event holds a token.
+
 ### Sandboxes
 
 | Endpoint | Status | Notes |

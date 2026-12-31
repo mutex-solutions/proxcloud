@@ -772,6 +772,7 @@ func (h *Handler) e2bGet(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	h.e2bAudit(r.Context(), c, id, "GET_ACCESS")
 	out := e2bListed(id, d)
 	out["envdAccessToken"] = a.EnvdAccessToken
 	out["domain"] = c.domain()
@@ -794,11 +795,25 @@ func (h *Handler) e2bRow(ctx context.Context, c *e2bCaller, id string) *cloud.Cl
 	return cr
 }
 
+// e2bAuditRow is the row that an audit event of a sandbox names. A sandbox without one is still named by its id.
+func (h *Handler) e2bAuditRow(ctx context.Context, c *e2bCaller, id string) *cloud.CloudResource {
+	if cr := h.e2bRow(ctx, c, id); cr != nil {
+		return cr
+	}
+	return &cloud.CloudResource{ServiceID: c.es.ID, ProjectID: c.proj.ID, Type: cloud.TypeSandbox, ExternalID: id}
+}
+
+// e2bAudit logs an E2B call under the verb of the native action that does the same.
+func (h *Handler) e2bAudit(ctx context.Context, c *e2bCaller, id, verb string) {
+	h.cloudResourceAudit(c.user, c.proj, "CLOUD_RESOURCE_ACTION", verb, h.e2bAuditRow(ctx, c, id))
+}
+
 // e2bKill: DELETE /sandboxes/{id}. Open whatever the project's state, like the native delete.
 func (h *Handler) e2bKill(w http.ResponseWriter, r *http.Request) {
 	c := e2bFrom(r)
 	id := chi.URLParam(r, "sandboxID")
 	ctx := r.Context()
+	row := h.e2bAuditRow(ctx, c, id) // before the delete, which can archive it
 	var err error = errSandboxBusy
 	for attempt := 0; attempt < 3 && errors.Is(err, errSandboxBusy); attempt++ {
 		endedPause := false
@@ -811,6 +826,7 @@ func (h *Handler) e2bKill(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, gerr := c.ss.GetSandbox(ctx, c.proj.ID, id); gerr != nil {
 			if endedPause { // a paused one; a resume that finished meanwhile left a running one, which the kill covers
+				h.cloudResourceAudit(c.user, c.proj, "CLOUD_RESOURCE_DELETE", "E2B_KILL", row)
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -823,6 +839,7 @@ func (h *Handler) e2bKill(w http.ResponseWriter, r *http.Request) {
 		e2bFail(w, err)
 		return
 	}
+	h.cloudResourceAudit(c.user, c.proj, "CLOUD_RESOURCE_DELETE", "E2B_KILL", row)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -832,11 +849,7 @@ func (h *Handler) e2bKill(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) killUnpaused(ctx context.Context, c *e2bCaller, id string) error {
 	return h.underPauseLock(ctx, c, id, func() error {
 		if cr := h.e2bRow(ctx, c, id); cr != nil {
-			if err := h.sandboxDelete(ctx, c.es, c.proj, cr); err != nil {
-				return err
-			}
-			h.cloudResourceAudit(c.user, c.proj, "CLOUD_RESOURCE_DELETE", "E2B_KILL", cr)
-			return nil
+			return h.sandboxDelete(ctx, c.es, c.proj, cr)
 		}
 		return c.ss.DeleteSandbox(ctx, c.proj.ID, id)
 	})
@@ -923,6 +936,7 @@ func (h *Handler) e2bSetTimeout(w http.ResponseWriter, r *http.Request, seconds 
 			slog.Warn("e2b: cache update after timeout", "sandbox", id, "err", err)
 		}
 	}
+	h.e2bAudit(r.Context(), c, id, "SET_TIMEOUT")
 	return true
 }
 
@@ -1002,6 +1016,7 @@ func (h *Handler) e2bConnect(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	h.e2bAudit(r.Context(), c, id, "GET_ACCESS")
 	tpl, _ := d["template"].(string)
 	e2bJSON(w, http.StatusOK, c.e2bSandbox(id, tpl, a))
 }
@@ -1031,10 +1046,12 @@ func (h *Handler) e2bNetwork(w http.ResponseWriter, r *http.Request) {
 		e2bErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := c.ss.SetNetwork(r.Context(), c.proj.ID, chi.URLParam(r, "sandboxID"), n); err != nil {
+	id := chi.URLParam(r, "sandboxID")
+	if err := c.ss.SetNetwork(r.Context(), c.proj.ID, id, n); err != nil {
 		e2bFail(w, err)
 		return
 	}
+	h.e2bAudit(r.Context(), c, id, "SET_NETWORK")
 	w.WriteHeader(http.StatusNoContent)
 }
 

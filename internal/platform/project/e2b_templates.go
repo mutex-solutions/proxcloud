@@ -1034,6 +1034,7 @@ func (h *Handler) e2bTemplateBuild(w http.ResponseWriter, r *http.Request) {
 		e2bFail(w, err)
 		return
 	}
+	h.templateAudit(c, "CLOUD_RESOURCE_ACTION", "BUILD_TEMPLATE", t)
 	w.WriteHeader(http.StatusAccepted)
 }
 
@@ -1311,6 +1312,18 @@ func (h *Handler) resolveCustomTemplateCandidate(ctx context.Context, of pgdoc.M
 	return effective, t.Name, t.Kind, runtimeSource(t, bl, ref, effective), nil
 }
 
+// templateAudit logs what a member did to a template or a snapshot, over the E2B API or in the console.
+func (h *Handler) templateAudit(c *e2bCaller, action, verb string, t *sandboxTemplateDoc) {
+	if h.audit == nil {
+		return
+	}
+	kind := "SANDBOX_TEMPLATE"
+	if t.Kind == "snapshot" {
+		kind = cloud.TypeSandboxSnapshot
+	}
+	h.cloudResourceAudit(c.user, c.proj, action, verb, &cloud.CloudResource{ID: t.ID, ExternalID: t.ID, Type: kind, Data: map[string]any{"name": t.Name}})
+}
+
 func (h *Handler) e2bTemplateDelete(w http.ResponseWriter, r *http.Request) {
 	c := e2bFrom(r)
 	if !h.templatesOn(w) {
@@ -1325,6 +1338,7 @@ func (h *Handler) e2bTemplateDelete(w http.ResponseWriter, r *http.Request) {
 		e2bFail(w, err)
 		return
 	}
+	h.templateAudit(c, "CLOUD_RESOURCE_DELETE", "", t)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1440,6 +1454,7 @@ func (h *Handler) e2bTemplateTagsAssign(w http.ResponseWriter, r *http.Request) 
 		e2bFail(w, err)
 		return
 	}
+	h.templateAudit(c, "CLOUD_RESOURCE_ACTION", "SET_TEMPLATE_TAGS", t)
 	e2bJSON(w, http.StatusCreated, map[string]any{"buildID": bl.BuildID, "tags": b.Tags})
 }
 
@@ -1469,5 +1484,6 @@ func (h *Handler) e2bTemplateTagsRemove(w http.ResponseWriter, r *http.Request) 
 		e2bFail(w, err)
 		return
 	}
+	h.templateAudit(c, "CLOUD_RESOURCE_ACTION", "SET_TEMPLATE_TAGS", t)
 	w.WriteHeader(http.StatusNoContent)
 }
