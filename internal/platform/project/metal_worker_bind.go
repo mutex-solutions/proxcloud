@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"slices"
 	"strings"
@@ -21,21 +22,22 @@ const metalVMLabel = "node-restriction.kubernetes.io/proxcloud-vm"
 const metalLBExclude = "node.kubernetes.io/exclude-from-external-load-balancers"
 
 // BindMetalWorker is repeatable after Argo or Proxmox finishes a partial write.
-// No bootstrap material is issued here; join must verify this same policy before issuance.
-func (h *Handler) BindMetalWorker(ctx context.Context, site, leaseID, requestID, actor string) (metal.WorkerIntent, error) {
+// No bootstrap material is issued here: JoinMetalWorker repeats these checks before it issues any. bound reports
+// that this call moved the hold to joining, also when it ends in an error.
+func (h *Handler) BindMetalWorker(ctx context.Context, site, leaseID, requestID, actor string) (out metal.WorkerIntent, bound bool, err error) {
 	if h.metalNetwork == nil || h.sdnLock == nil {
-		return metal.WorkerIntent{}, metal.ErrConflict
+		return out, false, metal.ErrConflict
 	}
-	out, err := h.metalNetwork.WorkerIntent(ctx, leaseID, requestID)
+	out, err = h.metalNetwork.WorkerIntent(ctx, leaseID, requestID)
 	if err != nil {
-		return out, err
+		return out, false, err
 	}
 	if out.Cancellation != nil || (out.State != metal.WorkerPlanned && out.State != metal.WorkerJoining) {
-		return out, metal.ErrConflict
+		return out, false, metal.ErrConflict
 	}
 	lease, err := h.metalNetwork.Lease(ctx, leaseID)
 	if err != nil {
-		return out, err
+		return out, false, err
 	}
 	check := out.WorkerCheck
 	check.Revision = lease.Revision
@@ -89,7 +91,10 @@ func (h *Handler) BindMetalWorker(ctx context.Context, site, leaseID, requestID,
 		if fw.ProjectID != out.ProjectID || !slices.Equal(sorted(fw.Workers), sorted(snap.Workers)) || slices.Contains(addrs, endpoint.String()) {
 			return metal.ErrConflict
 		}
-		workerFirewallMu.Lock()
+		// Tried, not waited for: a running protection holds it for minutes, and this call holds the provider's placement lock.
+		if !workerFirewallMu.TryLock() {
+			return fmt.Errorf("%w: another change of a worker firewall is running. Try again in a moment", metal.ErrConflict)
+		}
 		defer workerFirewallMu.Unlock()
 		work, unlock, err := lockWorkerFirewall(work, ps)
 		if err != nil {
@@ -110,7 +115,7 @@ func (h *Handler) BindMetalWorker(ctx context.Context, site, leaseID, requestID,
 		if observed.Stage != metal.PortCustomer || !observed.Forwarding {
 			return metal.ErrConflict
 		}
-		if err := h.metalNetwork.BeginWorkerBinding(work, out, c, lease.Revision, endpoint, actor); err != nil {
+		if bound, err = h.metalNetwork.BeginWorkerBinding(work, out, c, lease.Revision, endpoint, actor); err != nil {
 			return err
 		}
 		ip, err := netip.ParseAddr(out.Binding.IP)
@@ -148,7 +153,7 @@ func (h *Handler) BindMetalWorker(ctx context.Context, site, leaseID, requestID,
 		out, err = h.metalNetwork.WorkerIntent(work, leaseID, requestID)
 		return err
 	})
-	return out, err
+	return out, bound, err
 }
 
 func sorted(s []string) []string { out := slices.Clone(s); slices.Sort(out); return out }
@@ -174,31 +179,34 @@ func (h *Handler) metalWorkerPortPolicy(ctx context.Context, hold metal.WorkerIn
 // Read back the worker Node labels and the workloads installed by the add-on
 // controllers, which can lag behind the management Application's sync.
 func checkMetalPlacement(ctx context.Context, tenant *kamajik8s.Client, target string, workers []string) error {
-	pending := fmt.Errorf("%w: waiting for VM-only add-on placement and scratch-workload admission", metal.ErrConflict)
 	nodes, err := tenant.ListNodes(ctx)
 	if err != nil {
 		return upstreamErr("Kubernetes backend", err)
 	}
 	if len(nodes) == 0 {
-		return pending
+		return metalPlacementPending("the cluster has no node", nil)
 	}
 	for _, node := range nodes {
-		if nodeStr(node, "metadata", "name") == target || !slices.Contains(workers, nodeInternalIP(node)) || !strings.HasPrefix(nodeStr(node, "spec", "providerID"), "proxmox://") || nodeStr(node, "metadata", "labels", metalVMLabel) != "true" {
-			return pending
+		name := nodeStr(node, "metadata", "name")
+		if name == target {
+			return metalPlacementPending("a node with the machine's name exists already", nil)
+		}
+		if !slices.Contains(workers, nodeInternalIP(node)) || !strings.HasPrefix(nodeStr(node, "spec", "providerID"), "proxmox://") || nodeStr(node, "metadata", "labels", metalVMLabel) != "true" {
+			return metalPlacementPending("node "+name+" is not yet marked as one of the cluster's VM workers", nil)
 		}
 	}
 	ads, err := tenant.GetCR(ctx, "metallb.io", "v1beta1", "l2advertisements", "metallb-system", "tenant")
 	if err != nil {
-		return pending
+		return metalPlacementPending("the address announcement", err)
 	}
 	spec, _ := ads["spec"].(map[string]any)
 	selectors, _ := spec["nodeSelectors"].([]any)
-	if len(selectors) != 1 {
-		return pending
+	var selector map[string]any
+	if len(selectors) == 1 {
+		selector, _ = selectors[0].(map[string]any)
 	}
-	selector, _ := selectors[0].(map[string]any)
 	if nodeStr(selector, "matchLabels", metalVMLabel) != "true" {
-		return pending
+		return metalPlacementPending("the address announcement is not limited to VM workers", nil)
 	}
 	for _, addon := range []struct {
 		ns, release string
@@ -210,11 +218,11 @@ func checkMetalPlacement(ctx context.Context, tenant *kamajik8s.Client, target s
 			continue
 		}
 		if err != nil || (!addon.optional && len(sets) == 0) {
-			return pending
+			return metalPlacementPending("the node pods of "+addon.release, err)
 		}
 		for _, ds := range sets {
 			if nodeStr(ds, "spec", "template", "spec", "nodeSelector", metalVMLabel) != "true" {
-				return pending
+				return metalPlacementPending("the node pods of "+addon.release+" are not limited to VM workers", nil)
 			}
 		}
 	}
@@ -224,26 +232,32 @@ func checkMetalPlacement(ctx context.Context, tenant *kamajik8s.Client, target s
 	n := map[string]any{"apiVersion": "v1", "kind": "Node", "metadata": map[string]any{"name": target, "labels": labels}, "spec": map[string]any{"taints": []map[string]string{{"key": "proxcloud.io/metal", "value": "true", "effect": "NoSchedule"}}}}
 	user, groups := "system:node:"+target, []string{"system:nodes", "system:authenticated"}
 	if err := tenant.CreateNodeDryRunAs(ctx, user, groups, n); err != nil {
-		return pending
+		return metalPlacementPending("the cluster refuses the machine's node", err)
 	}
 	delete(labels, metalLBExclude)
 	var denied *kamajik8s.APIError
 	if err := tenant.CreateNodeDryRunAs(ctx, user, groups, n); !errors.As(err, &denied) || !strings.Contains(denied.Message, "proxcloud-metal-node") {
-		return pending
+		return metalPlacementPending("the policy for the machine's node is not enforced", err)
 	}
-	return checkMetalScratch(ctx, tenant, pending)
+	return checkMetalScratch(ctx, tenant)
 }
 
-func checkMetalScratch(ctx context.Context, tenant *kamajik8s.Client, pending error) error {
+// metalPlacementPending names the step for the operator. What the cluster answered goes to the log only.
+func metalPlacementPending(step string, cause error) error {
+	slog.Warn("Metal worker placement is not ready", "step", step, "err", cause)
+	return fmt.Errorf("%w: waiting for VM-only add-on placement and scratch-workload admission: %s", metal.ErrConflict, step)
+}
+
+func checkMetalScratch(ctx context.Context, tenant *kamajik8s.Client) error {
 	podSpec := map[string]any{"containers": []map[string]string{{"name": "check", "image": "registry.k8s.io/pause:3.10"}}, "tolerations": []map[string]string{{"key": "proxcloud.io/metal", "operator": "Equal", "value": "true", "effect": "NoSchedule"}}}
 	pod := map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]string{"generateName": "proxcloud-metal-check-"}, "spec": podSpec}
 	if err := tenant.DryRunCreatePod(ctx, "kube-system", pod); err != nil {
-		return pending
+		return metalPlacementPending("the cluster refuses a pod that may run on the machine", err)
 	}
 	podSpec["volumes"] = []map[string]any{{"name": "storage", "persistentVolumeClaim": map[string]string{"claimName": "dry-run-only"}}}
 	var denied *kamajik8s.APIError
 	if err := tenant.DryRunCreatePod(ctx, "kube-system", pod); !errors.As(err, &denied) || !strings.Contains(denied.Message, "proxcloud-metal-scratch") {
-		return pending
+		return metalPlacementPending("the policy for pods on the machine is not enforced", err)
 	}
 	return nil
 }

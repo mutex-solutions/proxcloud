@@ -1016,6 +1016,54 @@ type AccessCheck struct {
 	Group     string `json:"group,omitempty"`
 	Resource  string `json:"resource"`
 	Name      string `json:"name,omitempty"`
+
+	Subresource string `json:"subresource,omitempty"`
+}
+
+// CanAs reports whether user in groups may do check (SubjectAccessReview). An answer without status is an error: the
+// caller asks to learn that something is not allowed.
+func (c *Client) CanAs(ctx context.Context, user string, groups []string, check AccessCheck) (bool, error) {
+	out, err := c.do(ctx, http.MethodPost, "/apis/authorization.k8s.io/v1/subjectaccessreviews", nil, map[string]any{
+		"apiVersion": "authorization.k8s.io/v1",
+		"kind":       "SubjectAccessReview",
+		"spec":       map[string]any{"user": user, "groups": groups, "resourceAttributes": check},
+	}, "")
+	if err != nil {
+		return false, err
+	}
+	status, _ := out["status"].(map[string]any)
+	allowed, ok := status["allowed"].(bool)
+	if !ok {
+		return false, errors.New("kubernetes api: the access review has no answer")
+	}
+	return allowed, nil
+}
+
+const csrPath = "/apis/certificates.k8s.io/v1/certificatesigningrequests"
+
+// ListCSRs lists the certificate signing requests that the cluster still keeps: a pending one for a day, an approved one
+// for an hour.
+func (c *Client) ListCSRs(ctx context.Context) ([]map[string]any, error) {
+	return c.list(ctx, csrPath, "")
+}
+
+// ApproveCSR approves the request as the caller read and checked it: the UID and the resourceVersion make the API server
+// refuse another request of that name.
+func (c *Client) ApproveCSR(ctx context.Context, csr map[string]any, reason, message string) error {
+	meta, _ := csr["metadata"].(map[string]any)
+	name := strValue(meta["name"])
+	if name == "" || strValue(meta["uid"]) == "" || strValue(meta["resourceVersion"]) == "" {
+		return errors.New("approve csr: name, uid and resourceVersion required")
+	}
+	status, _ := csr["status"].(map[string]any)
+	conditions, _ := status["conditions"].([]any)
+	_, err := c.do(ctx, http.MethodPut, csrPath+"/"+url.PathEscape(name)+"/approval", nil, map[string]any{
+		"apiVersion": "certificates.k8s.io/v1", "kind": "CertificateSigningRequest", "metadata": meta, "spec": csr["spec"],
+		"status": map[string]any{"conditions": append(slices.Clone(conditions), map[string]any{
+			"type": "Approved", "status": "True", "reason": reason, "message": message,
+		})},
+	}, "")
+	return err
 }
 
 // CanI reports whether this client's own credential may do check (SelfSubjectAccessReview, the API

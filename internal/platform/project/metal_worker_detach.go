@@ -33,12 +33,12 @@ func (h *Handler) ReconcileMetalDetach(ctx context.Context, hold metal.WorkerInt
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	ctx, release, ok, err := h.sdnLock.HoldWork(ctx, "metal-detach:"+hold.RequestID, time.Minute, 0)
+	ctx, release, ok, err := h.lockMetalWorker(ctx, hold.LeaseID, 0)
 	if err != nil || !ok {
 		return err
 	}
 	defer release()
-	if hold, err = h.metalNetwork.WorkerIntent(ctx, hold.LeaseID, hold.RequestID); err != nil || hold.State != metal.WorkerLeaving {
+	if hold, err = h.metalNetwork.WorkerIntent(ctx, hold.LeaseID, hold.RequestID); err != nil || hold.State != metal.WorkerLeaving || hold.Detach == nil {
 		return err
 	}
 	es, err := h.esSvc.Get(ctx, hold.ServiceID)
@@ -85,6 +85,8 @@ type metalDetach struct {
 	store interface {
 		StepWorkerDetach(ctx context.Context, held metal.WorkerIntent, step metal.DetachStep, waiting string) error
 		ReleaseWorker(ctx context.Context, held metal.WorkerIntent) error
+		metalTokenLedger
+		WithdrawWorkerJoin(ctx context.Context, held metal.WorkerIntent, reason string) error
 	}
 	tenant  func(context.Context) (*kamajik8s.Client, error)
 	fence   func(context.Context) error
@@ -124,11 +126,16 @@ func (d *metalDetach) save(ctx context.Context, step metal.DetachStep, waiting s
 
 func (d *metalDetach) advance(ctx context.Context) error {
 	var tenant *kamajik8s.Client
-	connect := func() (err error) {
-		if tenant == nil {
-			tenant, err = d.tenant(ctx)
+	connect := func() error {
+		if tenant != nil {
+			return nil
 		}
-		return err
+		t, err := d.tenant(ctx)
+		if err != nil {
+			return err
+		}
+		tenant = t
+		return endMetalJoin(ctx, tenant, d.store, d.hold, time.Now()) // before anything else, so that nothing joins behind it
 	}
 	if d.hold.Detach.Step == metal.DetachDrain {
 		if err := connect(); err != nil {

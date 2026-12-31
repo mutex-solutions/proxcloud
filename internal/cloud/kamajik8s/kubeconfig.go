@@ -10,6 +10,7 @@
 package kamajik8s
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -64,6 +65,7 @@ type restConfig struct {
 	server  string
 	token   string
 	tlsCfg  *tls.Config
+	caPEM   []byte // what tlsCfg.RootCAs was made of
 	timeout time.Duration
 
 	// In-cluster only: bound SA tokens rotate, so bearer() re-reads tokenFile every minute.
@@ -128,7 +130,7 @@ func parseKubeconfig(raw []byte) (*restConfig, error) {
 			if !pool.AppendCertsFromPEM(ca) {
 				return nil, fmt.Errorf("kubeconfig: cluster CA: no PEM certs")
 			}
-			tlsCfg.RootCAs = pool
+			tlsCfg.RootCAs, rc.caPEM = pool, ca
 		}
 	}
 	if rc.server == "" {
@@ -202,6 +204,25 @@ func BuildKubeconfig(name, server string, caPEM []byte, token string) (string, e
 		"users":    []any{map[string]any{"name": name, "user": map[string]any{"token": token}}},
 	})
 	return string(out), err
+}
+
+// CAKeyHashes are the pins of the cluster's CA as kubeadm takes them (--discovery-token-ca-cert-hash).
+func (c *Client) CAKeyHashes() (out []string, err error) {
+	for rest := c.rc.caPEM; ; {
+		var b *pem.Block
+		if b, rest = pem.Decode(rest); b == nil {
+			break
+		}
+		cert, err := x509.ParseCertificate(b.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("kubeconfig: CA: %w", err)
+		}
+		out = append(out, fmt.Sprintf("sha256:%x", sha256.Sum256(cert.RawSubjectPublicKeyInfo)))
+	}
+	if len(out) == 0 || !c.PinsCA() {
+		return nil, fmt.Errorf("kubeconfig: names no CA")
+	}
+	return out, nil
 }
 
 // load returns inline base64 data when present, else reads the referenced file (both empty → nil).

@@ -155,6 +155,12 @@ func TestWorkerAPIAdmitsTheAddress(t *testing.T) {
 			t.Errorf("%q: %v %v", endpoint, ip, err)
 		}
 	}
+	for _, tt := range []struct{ version, status, want string }{{"v1.35.10", "Ready", "1.35.10"}, {"1.35.10", "Ready", "1.35.10"}, {"v1.35.10", "Upgrading", ""}, {"v1.35", "Ready", ""}, {"v1.35.10-x; reboot", "Ready", ""}, {"", "Ready", ""}} {
+		fake.tcps[key] = map[string]any{"spec": map[string]any{"kubernetes": map[string]any{"version": tt.version}}, "status": map[string]any{"kubernetesResources": map[string]any{"version": map[string]any{"status": tt.status}}}}
+		if got, err := s.WorkerVersion(ctx, "p", "c"); got != tt.want || (err == nil) != (tt.want != "") {
+			t.Errorf("%+v: %q %v", tt, got, err)
+		}
+	}
 }
 
 // The detach takes the placement out once, and is done only when ArgoCD has applied the cluster without it.

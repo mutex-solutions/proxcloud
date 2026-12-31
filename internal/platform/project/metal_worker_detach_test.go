@@ -2,6 +2,7 @@ package project
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
@@ -60,6 +62,17 @@ func (w *detachWorld) ReleaseWorker(context.Context, metal.WorkerIntent) error {
 	w.released++
 	w.hold.State = metal.WorkerReleased
 	return w.did("release")
+}
+
+func (w *detachWorld) WorkerTokenRevoked(context.Context, metal.WorkerIntent) error {
+	now := time.Now()
+	w.hold.TokenRevokedAt = &now
+	return w.did("token revoked")
+}
+
+func (w *detachWorld) WithdrawWorkerJoin(context.Context, metal.WorkerIntent, string) error {
+	w.hold.TokenID = ""
+	return w.did("join withdrawn")
 }
 
 func (w *detachWorld) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
@@ -117,6 +130,10 @@ func (w *detachWorld) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		}
 		delete(w.pods, name)
 		answer(map[string]any{})
+	case path == "/apis/certificates.k8s.io/v1/certificatesigningrequests":
+		answer(map[string]any{"items": []any{}})
+	case w.hold.TokenID != "" && (strings.HasPrefix(path, "/api/v1/namespaces/kube-system/secrets/") || strings.HasPrefix(path, "/apis/"+rbacGroup+"/")):
+		refuse(404)
 	case path == "/apis/storage.k8s.io/v1/volumeattachments":
 		answer(map[string]any{"items": w.attached})
 	case strings.HasPrefix(path, admission) && r.Method == http.MethodDelete:
@@ -275,5 +292,54 @@ func TestMetalDetachNeverJoined(t *testing.T) {
 	w.hold.NodeUID, w.hold.Binding.IP = "", "10.100.0.10"
 	if err := pass(); err != nil || w.fenced || w.node == nil || !strings.Contains(w.hold.Detach.WaitingFor, "not the one") {
 		t.Fatal(err, w.hold.Detach, w.log)
+	}
+}
+
+// A detach ends a join that is still open: before the drain, and with force right after the fence.
+func TestMetalDetachEndsOpenJoin(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		w, pass := newDetachWorld(t, force)
+		until := time.Now().Add(metalJoinTTL)
+		w.node, w.pods, w.hold.NodeUID, w.hold.TokenID, w.hold.TokenUntil = nil, nil, "", joinToken, &until
+		if err := pass(); err != nil || w.released != 1 || w.hold.TokenRevokedAt == nil || w.hold.TokenID != "" {
+			t.Fatal(force, err, w.log)
+		}
+		if revoked := slices.Index(w.log, "token revoked"); revoked > slices.Index(w.log, "step reset") && !force || revoked > slices.Index(w.log, "unplace") {
+			t.Fatal(force, w.log)
+		}
+	}
+
+	// Its requests go with the token. One that was approved, or chosen by the portal, may have given access.
+	for name, tc := range map[string]struct {
+		edit   func(*joinCase)
+		access bool
+		left   int
+	}{
+		"not decided": {func(*joinCase) {}, false, 1},
+		"approved by somebody else": {func(c *joinCase) {
+			c.requests[0]["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Approved", "status": "True"}}}
+		}, true, 2},
+		"chosen by the portal":     {func(c *joinCase) { c.hold.RequestUID = "r" }, true, 1},
+		"deleted by the join loop": {func(c *joinCase) { c.must(time.Minute) }, false, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newJoin(t)
+			other := joinRequest(t, "other", "vm-1", func(_ *x509.CertificateRequest, s map[string]any) { s["username"] = "system:bootstrap:zzz999" })
+			c.requests = []map[string]any{joinRequest(t, "r", c.hold.NodeName, nil), other}
+			c.hold.State = metal.WorkerLeaving
+			tc.edit(c)
+			if err := endMetalJoin(t.Context(), c.tenant, c.joinLedger, c.hold, c.start.Add(2*time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+			c.tokenGone()
+			if (c.hold.TokenID != "") != tc.access || len(c.requests) != tc.left || len(c.approved) != 0 {
+				t.Fatalf("%+v, %d requests left", c.hold, len(c.requests))
+			}
+		})
+	}
+	c := newJoin(t)
+	c.hold.State = metal.WorkerLeaving
+	if err := endMetalJoin(t.Context(), c.tenant, c.joinLedger, c.hold, c.hold.TokenUntil.Add(metalJoinProof+time.Second)); err != nil || c.hold.TokenID == "" {
+		t.Fatal("no proof after an approved request may be gone from the cluster", err)
 	}
 }

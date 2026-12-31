@@ -1,4 +1,4 @@
-# Metal workers: check, hold, bind and detach (operator only)
+# Metal workers: check, hold, bind, join and detach (operator only)
 
 This check answers one question: **do the portal and providers currently agree that a delivered machine and a managed cluster share a private subnet, with room for one more worker under the 15-worker limit?** It does not bind the machine, reserve capacity or authorize a join. The answer can become stale immediately.
 
@@ -8,7 +8,7 @@ Enable `PROXCLOUD_METAL_WORKER_CHECK_ENABLED=true` only with the [operator deliv
 
 The VM ceiling includes the larger of the chart and live MachineDeployment maxima per placement. All expected deployments must be present and settled, none may be retiring, and at least one VM replica must be ready. Fourteen VM slots can pass; fifteen cannot. The check compares the cluster's worker pool with the existing `k8s:` IPAM reservations; the separate `metal:` address must not be in that pool. It does not count a physical machine as a VM, spend VM quota or change CAPMOX addresses.
 
-**Do not enroll a worker from this result.** Preflight alone does not change cluster deletion, upgrades, return or VM scaling. The check itself makes no token, peer rule or hardware action. [Binding](#bind-the-machine) prepares the cluster and the network for the machine; it still makes no credential and joins nothing. [Detaching](#detach-the-machine) takes both back.
+**Do not enroll a worker from this result.** Preflight alone does not change cluster deletion, upgrades, return or VM scaling. The check itself makes no token, peer rule or hardware action. [Binding](#bind-the-machine) prepares the cluster and the network for the machine; [joining](#join-the-machine) is a call of its own and the only one that makes a credential. [Detaching](#detach-the-machine) takes all of it back.
 
 ### Planning holds and rollout safety
 
@@ -20,7 +20,7 @@ Deploy this version, including the cluster generation, cascade and cleanup fence
 2. `GET /admin-api/v1/metal/leases/{id}/worker-intents/{request_id}` returns the stored record, including cancellation if any. Disabling the routes does not remove guards or holds.
 3. To cancel **only a never-joined intent**, `POST` the original fields plus `never_joined_ref` and `no_cluster_access_ref` to `/admin-api/v1/metal/leases/{id}/worker-intents/{request_id}/cancel`. These are independent operator evidence references, not credentials. Keep the hold if either fact is unknown. Cancellation is not [detachment](#detach-the-machine): no timeout, missing VM, missing Node, or permission to delete proves access is gone. An exact cancellation retry only returns the prior decision; it cannot reopen or cancel a newer intent. A hold can also be cancelled after the return of its machine was authorized: the isolation waits for that.
 
-Create, cancellation and the first bind each advance the lease revision and append a receipt in the same transaction. Get a fresh revision before starting another intent; delayed requests for the prior revision cannot take the slot again.
+Create, cancellation, the first bind and each join script advance the lease revision and append a receipt in the same transaction. Get a fresh revision before starting another intent; delayed requests for the prior revision cannot take the slot again.
 
 ### Bind the machine
 
@@ -36,23 +36,66 @@ The call repeats the preflight checks, records the state `joining` with the mach
 2. **Admission.** Policies in the tenant cluster refuse the machine's node without the taint `proxcloud.io/metal=true:NoSchedule` and the label `node.kubernetes.io/exclude-from-external-load-balancers=true`; the ProxCloud load balancer leaves out a node with that label. A pod that tolerates the taint may use only `emptyDir`, `secret`, `configMap`, `projected` and `downwardAPI` volumes, without host network, host PID or host IPC. DaemonSet pods for other nodes and pods that select the VM label are not affected.
 3. **Network.** Once the cluster shows all of this, its security group gets the six rules workers have for each other, from the machine's address alone. The machine's port gets the same six from the VM workers, and TCP 6443 and 8132 to the cluster API. All of these rules carry the comment `pc-metal-worker:<lease id>`. The project cannot add, edit or delete one, and no VM's address filter changes.
 
-The first call answers `409` with "Metal worker placement is syncing". Send it again until it answers `200` with `"state": "joining"`, which takes as long as the cluster needs to apply the change. Every repeat continues where the last one stopped, and the message names the step it waits for. After a restore of a database it answers `409` until [Metal is open again](metal-delivery.md#when-the-engine-or-the-portal-lost-its-database).
 
 | State | Meaning |
 | --- | --- |
 | `planned` | The hold of above. It can be cancelled. |
-| `joining` | Bound. Policy and network rules are being made or are complete. |
-| `active` | The machine is a node. |
-| `leaving` | It is being [detached](#detach-the-machine). |
+| `joining` | Bound, and not a node yet. Policy and network rules are being made or are complete, and a join may be running. |
+| `active` | The machine is a node. `node_uid` names it. |
+| `leaving` | It is being [detached](#detach-the-machine), or a join ended after the machine got, or may have got, access. Without `detach` in the answer nobody has asked for the detach yet: ask for it. |
 | `released` | Detached. The lease and the cluster are free for another hold. |
 
 In `joining`, `active` and `leaving` the cluster cannot be upgraded, scaled or deleted (`409`), the worker firewall cannot be removed, the hold cannot be cancelled and a returned machine is not isolated. In `active` a return is not even recorded (`409`): it would close the port, and the machine could not be drained any more. Bind only a cluster that can stay as it is until the machine is detached.
 
-Joining the node is not part of this version. The limit stays 14 VM workers and one machine.
+The limit stays 14 VM workers and one machine.
+
+### Join the machine
+
+`POST /admin-api/v1/metal/leases/{id}/worker-intents/{request_id}/join` (no body) repeats the checks of the bind and answers `201` with a `script`. It is shown once. Run it as root on the delivered machine within 30 minutes. For example, with the script in a file that only you can read:
+
+```bash
+ssh root@<machine> bash -s < join.sh && rm join.sh
+```
+
+**The script is a credential.** It holds a bootstrap token of the cluster. The portal stores and logs only the token's public ID.
+
+What the script needs:
+
+- Ubuntu 24.04 or 26.04 on amd64, a clean installation: no containerd, no other cluster, swap off.
+- The leased address on the enrolled network card. The script stops on any other machine.
+- TCP 6443 and 8132 to the cluster API, and HTTPS to `pkgs.k8s.io`, `download.docker.com` and the Ubuntu archive. The cluster's images are pulled from where the VM workers pull them.
+
+It installs containerd, and kubelet and kubeadm in the exact version of the cluster, and runs `kubeadm join`. If it stops, fix what it names and run the same script again until it ends.
+
+**What the token can do.** It belongs to the group `system:bootstrappers:proxcloud-metal`, which may ask for a certificate, look up the machine's own node name, and read `kubeadm-config` and `kubelet-config`. The cluster does not approve its requests by itself; a cluster that would approve them for every bootstrap token gets no token (`409`).
+
+**What the portal approves.** One request for the whole life of the hold, and only if all of this is true:
+
+- it came with this token, for the kubelet client signer and for client use only;
+- its subject is exactly `system:node:<node_name>` in `system:nodes`;
+- it is the only request of the token;
+- the project is enabled, the machine is still delivered under the same lease, its port is verified open, and the cluster is the bound one.
+
+A certificate request does not prove from which machine it came. The proof is the chain before it: the token is given to you alone, the script checks the card and the address, and the port carries that machine only.
+
+**How it ends.** Read the hold: `join_reason` says what the join waits for, `join_until` when the token ends.
+
+| Result | State | Next step |
+| --- | --- | --- |
+| The node is ready with the leased address | `active` | None. The portal has deleted the token. |
+| No request was approved within 30 minutes | `joining` | The token is deleted. Ask for another script once `join_reason` says so: the portal first reads from the cluster that the last one gave no access. |
+| A request was approved, but no ready node with the leased address came up to 10 minutes after the token's end | `leaving` | [Detach](#detach-the-machine) the machine. It has a certificate, so all fences stay. |
+| Somebody else approved a request of the token, or the cluster could not be read, or the portal did not run, until 25 minutes after the token's end | `leaving` | [Detach](#detach-the-machine) the machine. It may have a certificate. |
+
+The portal follows a join also when the Metal routes are switched off. It needs the maintenance jobs (`PROXCLOUD_JOBS_MAINTENANCE_ENABLED`); without them there is no join route.
+
+**Certificates later.** As on the VM workers: the kubelet renews its client certificate, and the cluster approves that by itself, because the node asks for its own name. Until the [detach](#detach-the-machine) `access_until` is the end of the first certificate, not of the renewed ones. The kubelet signs its own serving certificate; there are no serving requests to approve.
+
+**Not on this node:** the sign-in to a project registry with a pod's identity. The VM workers get it from their machine template. Use a pull secret for pods on the machine.
 
 ### Detach the machine
 
-`POST /admin-api/v1/metal/leases/{id}/worker-intents/{request_id}/detach` with `evidence_ref` (a new reference of yours) and `force` (normally `false`) takes the machine out of the cluster. It is also the way out of a binding whose machine never joined. The machine is not erased or returned: the lease goes on, and the customer's files stay.
+`POST /admin-api/v1/metal/leases/{id}/worker-intents/{request_id}/detach` with `evidence_ref` (a new reference of yours) and `force` (normally `false`) takes the machine out of the cluster. It is also the way out of a binding whose machine never joined, and of a join that ended in `leaving`. The machine is not erased or returned: the lease goes on, and the customer's files stay.
 
 The answer is `202`. The work runs in the background, goes on after a restart of the portal, and cannot be stopped. Read it with the `GET` of the hold: `state` is `leaving`, and `detach` has the `step` and what it is `waiting_for`.
 
@@ -64,9 +107,11 @@ The answer is `202`. The work runs in the background, goes on after a restart of
 
 The state becomes `released` only after the node and the rules are read back as gone and ArgoCD has applied the cluster without the machine. From then on the cluster can be upgraded, scaled and deleted, and the machine can be returned or bound again. A binding whose machine never joined goes through these steps without a wait for you.
 
+**A join that is still open ends with the detach.** The portal deletes the bootstrap token and its rights, and the certificate requests of the token that nobody has decided on. The script then no longer works. With `force` the firewall rules are removed first.
+
 **The machine is dead or cut off.** Send `force: true`, also during a detach that waits, then with another `evidence_ref`. It skips `drain` and `reset`, never `fence`. Nobody has then checked that the pods ended and the volumes were unmounted, so make sure that the machine is off, or stays behind its port. If it starts again, run `reset_script` on it.
 
-**The API address stays blocked.** Deleting a node does not make its certificate invalid. The port VM therefore keeps the block after the release, until the certificate has expired (`access_until`), or until the lease ends when that time is not known. Only a new binding to the same cluster lifts it earlier. The block does not cover a copy of the certificate that is used from another machine.
+**The API address stays blocked.** Deleting a node does not make its certificate invalid. The port VM therefore keeps the block after the release, until the last certificate has expired (`access_until`), or until the lease ends when that time is not known. The kubelet renews its certificate, so the release moves `access_until` to the latest time at which a renewed one can end. A join that gave no access leaves no block. Only a new binding to the same cluster lifts it earlier. The block does not cover a copy of the certificate that is used from another machine.
 
 **A node of that name that did not join.** The detach never deletes a node with another UID. It waits until you have looked at that node and deleted it in the cluster.
 

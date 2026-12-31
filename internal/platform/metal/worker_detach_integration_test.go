@@ -68,7 +68,7 @@ func TestDetachWorker(t *testing.T) {
 	if _, _, err := detach("OPS-1", true); !workerConflict(err) {
 		t.Fatal("a planning hold was detached", err)
 	}
-	if err := s.BeginWorkerBinding(ctx, hold, c, 5, netip.MustParseAddr("192.0.2.5"), "operator"); err != nil {
+	if _, err := s.BeginWorkerBinding(ctx, hold, c, 5, netip.MustParseAddr("192.0.2.5"), "operator"); err != nil {
 		t.Fatal(err)
 	}
 	// Bound, but the machine never joined: this is the way out.
@@ -133,7 +133,7 @@ func TestDetachWorker(t *testing.T) {
 	in.Revision, in.RequestID = 9, "w2"
 	hold = recordWorker(t, ctx, s, l, in, c)
 	blocked("192.0.2.5")
-	if err := s.BeginWorkerBinding(ctx, hold, c, 10, netip.MustParseAddr("192.0.2.5"), "operator"); err != nil {
+	if _, err := s.BeginWorkerBinding(ctx, hold, c, 10, netip.MustParseAddr("192.0.2.5"), "operator"); err != nil {
 		t.Fatal(err)
 	}
 	blocked()
