@@ -107,7 +107,7 @@ func vaultFreshSpace(ctx context.Context, in *Installation, seed, wl *kamajik8s.
 		}
 	}
 	if err := space.CheckVaultOnboardingSpace(ctx, in, wl); err != nil {
-		return ErrVaultSpace
+		return err
 	}
 	return vaultDiskPreflight(ctx, in, seed, wl, claimCap, capi)
 }
@@ -115,7 +115,7 @@ func vaultFreshSpace(ctx context.Context, in *Installation, seed, wl *kamajik8s.
 // BeginVaultOnboarding starts an explicitly selected one-voter installation.
 // This phase creates NO PVC, pod, service, network listener or bootstrap file.
 // It cannot recover a lost disk, resume an unacknowledged object create, or
-// publish a provider. The remaining disk/bootstrap phases need their own proof.
+// publish a provider. PrepareVaultRaftClaim and ContinueVaultInstall go on from it.
 func (s *Store) BeginVaultOnboarding(ctx context.Context, id string, rev int64, v VaultSpec, space VaultOnboardingSpace, claimCap VaultClaimCapacity, success func(context.Context) error) (VaultOnboarding, error) {
 	if s == nil || s.DB == nil || s.Keys == nil || s.enc == nil || !s.enc.HasKey() || !vaultInstallationID.MatchString(id) || rev < 1 || space == nil || claimCap == nil || success == nil {
 		return VaultOnboarding{}, ErrVaultUnavailable
@@ -217,7 +217,7 @@ func (s *Store) BeginVaultOnboarding(ctx context.Context, id string, rev int64, 
 		return nil
 	})
 	if err != nil || !ran {
-		return VaultOnboarding{}, ErrVaultUnavailable
+		return VaultOnboarding{}, VaultRefusal(err, ErrVaultUnavailable)
 	}
 	return result, nil
 }

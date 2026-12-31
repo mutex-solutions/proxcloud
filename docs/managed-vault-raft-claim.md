@@ -1,4 +1,4 @@
-# Managed Vault: what a prepared Raft claim proves
+# Managed Vault: from a prepared Raft claim to a running voter
 
 The namespace preparation action creates **only** the private namespace. A
 separate, operator-only `POST /api/v1/admin/platform/installations/{id}/vault/prepare-claim`
@@ -33,14 +33,13 @@ Only a non-secret PVC, never a seal or credentials, is sent by this step.
 **Pending is not an allocated disk.** Stock `std` uses Proxmox CSI, ext4,
 `WaitForFirstConsumer` and PV reclaim policy `Delete`. The chart retains the
 PVC on scale and deletion; deleting the PVC itself can still destroy a disk.
-This phase does not schedule Bao or a probe pod, force an early binding,
-patch a selected node, or claim physical Raft capacity. The separate
-onboarding headroom check measures backup storage, not Raft disk space.
+This step does not schedule Bao or a probe pod.
 
-## Placement and free space
+## Placement and room
 
-Before recording the first seal and namespace intent, and again before the
-claim intent, the portal checks the following under the installation lock:
+Before recording the first seal and namespace intent, before the claim
+intent, and again in the first `vault/continue` before it makes any key, the
+portal checks the following under the installation lock:
 
 - The saved `system` hosts match the current MachineDeployments on the seed,
   including workers that have not registered yet. Every registered system
@@ -50,14 +49,21 @@ claim intent, the portal checks the following under the installation lock:
   **each** of these hosts. Every store must be non-shared (`lvmthin`, `lvm`
   or `zfspool`) and fit the whole claim with at least 15% of its total
   capacity left free. Free space is not pooled or reserved.
-- The live `std` StorageClass is the stock one and puts disks on the saved
-  boot store. A saved boot store that was not applied stops the preparation.
+- The internal object store has room for the backups.
+- One Ready system machine has the CPU and memory left that the voter and its
+  edge request (600m and 1280 MiB; the workload edge adds 100m and 128 MiB).
+
+Both preparation steps also check that the live `std` StorageClass is the stock
+one and puts disks on the saved boot store. A saved boot store that was not
+applied stops the preparation.
 
 Saving a host change does not move workers. If a check fails or the
 observations are incomplete, the portal records no new intent. Before
 namespace preparation, correct the settings or Apply the intended placement
 and wait for the workers to converge. If the namespace is already prepared,
-no PVC is sent and the receipt stays at `namespace_prepared`.
+no PVC is sent and the receipt stays at `namespace_prepared`. A refused
+`vault/continue` stays at `raft_claim_pending` and makes no key. The `409`
+says when too little room is the cause.
 
 **Recover an earlier unapplied host edit.** Only at `namespace_prepared`,
 when the saved hosts differ from the live system MachineDeployments, use
@@ -70,23 +76,43 @@ This save does not move workers, replace the seal or recreate the namespace.
 After the checks pass, use the new revision and the **original** operation and
 namespace UID for `prepare-claim`. This remedy cannot clear a claim intent.
 
-Before allowing a consumer, prove independent PVE headroom (including the
-15% reserve), admission and the exact isolated system placement. Before
-allowing **bootstrap**, establish fresh backing media and obtain original
-CSI allocation and PV-create acknowledgements under the same enrollment,
-not by reading a PV and copying its fields into a receipt. `vaultDiskBirth`
-is a **read-only comparator**, not a recorder: it cross-checks these inputs
-with the recorded operation, seal, namespace/class/claim identities, PV UID,
-local CSI handle and topology, RWO filesystem mode and byte capacity.
-The stock provisioner does not deliver those acknowledgements here. No
-method promotes a Pending or discovered Bound PVC into `VaultWorkload`.
-Shared storage, unknown media, lost provenance, restore and HA remain closed.
+## Start the voter
 
-The existing `internal/cloud/csigw` gateway is **not** a witness for this
-claim. It tracks PVE volumes and tasks for tenant clusters, not the platform
-workload cluster's stock CSI `CreateVolume` result or the Kubernetes PV
-creation response. Its ownership rows do not bind the Vault namespace UID,
-enrollment, seal and PV UID. Reading a Bound PV, matching a PVE filename,
-or finding a gateway task cannot fill that gap. A future writer needs an
-explicit integration at the provisioning and PV-creation boundary, with
-durable acknowledgements under this enrollment; no such path is wired here.
+`POST /api/v1/admin/platform/installations/{id}/vault/continue` with
+`{"operation": "<the ID that vault/prepare returned>"}` goes on from
+`raft_claim_pending`. It needs an interactive operator, like the steps before
+it. It goes as far as it can now and answers `{"phase": ..., "waiting": ...}`.
+It does not wait for a machine: send the same request again until the phase is
+`running`. `waiting` says what it looks for, with what Argo CD and the scheduler
+report. A `409` says what does not match; nothing is recorded then, and the same
+request may be sent again after the cause is removed.
+
+| Phase | What the call does in it |
+| --- | --- |
+| `raft_claim_pending` | Check the namespace, that Argo CD has no Vault application, the placement and room above and that the cluster admits the voter's pod. Make the keys, certificates and logins once and store them encrypted. |
+| `starting_voter` | Create the Secrets for the seal, the voter, the edge and the first start, or confirm that the ones there are ours byte for byte. Apply only the Vault application; no platform run starts. |
+| `verifying_voter` | Check the disk (below), read the cluster ID and record the workload. |
+| `removing_bootstrap` | Render without the first-start file, delete its Secret, restart the voter once and check that it is the same cluster. Record the component. |
+| `running` | Nothing more to do here. The Vault is not published and takes no customers yet. |
+
+An interrupted call resumes: it makes no second claim and no new keys.
+
+## Why the disk is taken for new
+
+Kubernetes, not the portal, gets the storage driver's answers, so the portal
+reads the volume back. These facts together replace the driver's answers:
+
+1. The claim UID is from the portal's own `201`. The volume must be
+   `pvc-<claim UID>`, name that UID in its `claimRef`, and sit on the disk
+   `vm-9999-pvc-<claim UID>` in the boot storage on a node with a system
+   machine. Neither can be older than the claim.
+2. The voter accepts the login that was generated for this onboarding. OpenBao
+   creates it only from the first-start file, and it skips that file on a disk
+   that was used before. The seal key is new too, so an older Vault on the disk
+   would not even open.
+
+If one of them fails, no workload is recorded and the disk is left as it is.
+After the restart another cluster ID also stops the onboarding.
+
+A boot store that nodes share, three voters and a restore on a new disk do not
+go this way.

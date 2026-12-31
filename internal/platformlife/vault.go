@@ -19,6 +19,9 @@ const (
 	vaultMemberMiB = 1024
 	vaultEdgeMiB   = 256
 	vaultNativeMiB = 128
+	// CPU requests of the chart; the native edge asks for as much as the private one.
+	vaultMemberMilliCPU = 500
+	vaultEdgeMilliCPU   = 100
 )
 
 // RenderVault is the non-secret render input of a private installation.

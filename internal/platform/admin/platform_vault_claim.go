@@ -107,7 +107,7 @@ func claimAttempt(w http.ResponseWriter, ctx context.Context, log func(context.C
 			httpx.Err(w, 503, 503, "Vault claim outcome unavailable. Inspect the protected installation state.")
 			return
 		}
-		httpx.Err(w, 409, 409, "Vault claim preparation was not confirmed. Inspect installation state before retrying.")
+		httpx.Err(w, 409, 409, vaultReason(err, "Vault claim preparation was not confirmed. Inspect installation state before retrying."))
 		return
 	}
 	// No disk allocation, credentials, Kubernetes object or readiness claim.

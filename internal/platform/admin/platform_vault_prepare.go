@@ -54,7 +54,7 @@ func (h *Handler) platformVaultPrepare(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		ev.Outcome = audit.OutcomeFailure
 		_ = h.audit.Log(ctx, ev)
-		httpx.Err(w, 409, 409, "Vault preparation was not confirmed. Inspect installation state before retrying.")
+		httpx.Err(w, 409, 409, vaultReason(err, "Vault preparation was not confirmed. Inspect installation state before retrying."))
 		return
 	}
 	httpx.OK(w, result)

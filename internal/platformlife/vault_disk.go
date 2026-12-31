@@ -15,8 +15,8 @@ const (
 	vaultClaimPending = "raft_claim_pending"
 )
 
-// A pending PVC is not a disk birth certificate. No following transition
-// mounts this claim or writes a Workload identity from a Kubernetes GET.
+// A pending PVC is not a disk. What makes it one is ContinueVaultInstall, which
+// goes on from the claim UID that is recorded here (vault_install.go).
 type vaultClaimCluster interface {
 	vaultWorkloadReader
 	ReadVolumeInventory(context.Context, [2]string) (*kamajik8s.VolumeInventory, error)
@@ -37,7 +37,7 @@ func vaultUUIDs(ids ...string) bool {
 	return true
 }
 
-func vaultClaimNamespace(ctx context.Context, wl vaultClaimCluster, id string, o VaultOnboarding) bool {
+func vaultClaimNamespace(ctx context.Context, wl vaultWorkloadReader, id string, o VaultOnboarding) bool {
 	n, err := wl.GetNamespace(ctx, FeatureVault)
 	return err == nil && n["apiVersion"] == "v1" && n["kind"] == "Namespace" && str(n, "metadata", "name") == FeatureVault && str(n, "metadata", "uid") == o.NamespaceUID &&
 		str(n, "metadata", "labels", "installation") == id && str(n, "metadata", "labels", "app.kubernetes.io/managed-by") == ManagedBy && str(n, "metadata", "labels", "proxcloud.io/vault-operation") == o.Operation && dig(n, "metadata", "deletionTimestamp") == nil && str(n, "status", "phase") == "Active"
@@ -90,8 +90,8 @@ func prepareVaultClaim(ctx context.Context, in *Installation, seed *kamajik8s.Cl
 	if err != nil || len(pods) != 0 {
 		return fail()
 	}
-	if vaultDiskPreflight(ctx, in, seed, wl, claimCap, capi) != nil {
-		return fail()
+	if err := vaultDiskPreflight(ctx, in, seed, wl, claimCap, capi); err != nil {
+		return VaultOnboarding{}, err
 	}
 	intent := o
 	intent.ClassUID, intent.ClaimGiB, intent.Phase = classID, v.SizeGiB, vaultClaimIntent
@@ -193,8 +193,8 @@ func (s *Store) vaultPlacementRepair(ctx context.Context, old, next *Installatio
 }
 
 // PrepareVaultRaftClaim is a separate, explicit operation, never called by
-// Apply, chart rendering or generic retries. It does not bind a disk. The
-// stock std class waits for a consumer; no consumer or seal is sent here.
+// Apply, chart rendering or generic retries. It does not bind a disk: the stock
+// std class waits for a consumer, which ContinueVaultInstall brings.
 // Check candidate boot stores under the installation lock, outside the
 // checkpoint transactions, using the CAPI credential already loaded here.
 func (s *Store) PrepareVaultRaftClaim(ctx context.Context, id string, q VaultClaimSelection, space VaultOnboardingSpace, claimCap VaultClaimCapacity, success func(context.Context) error) (VaultOnboarding, error) {
@@ -206,37 +206,23 @@ func (s *Store) PrepareVaultRaftClaim(ctx context.Context, id string, q VaultCla
 	var result VaultOnboarding
 	err := s.DB.WithTryAdvisoryLock(ctx, "platform-run:"+id, func(lc context.Context) error {
 		in, err := s.Get(lc, id)
-		if err != nil || !q.matches(id, in) || !in.preparedVaultNamespace() || in.Validate() != nil {
+		if err != nil || !q.matches(id, in) || !in.preparedVaultNamespace() {
 			return ErrVaultPreserved
 		}
-		if run, err := s.ActiveRun(lc, id); err != nil || run != nil {
-			return ErrRunActive
-		}
-		if jobs, err := s.vaultJob(lc, id); err != nil || jobs != nil {
-			return ErrVaultPreserved
-		}
-		b, ok := Lookup(in.Status.BOM.SHA256)
-		if !ok || b.Release != in.Status.BOM.Release {
-			return ErrVaultUnavailable
-		}
-		c := b.Feature(FeatureVault)
-		if c == nil || b.validateVaultComponent(*c) != nil {
-			return ErrVaultUnavailable
-		}
-		sec, err := s.Secrets(lc, id)
-		if err != nil || sec == nil || sec.ID != id || sec.Vault.withKey(s.Keys, id, in.Status.Vault.SealID, func([]byte) error { return nil }) != nil {
-			return ErrVaultPreserved
+		b, sec, err := s.vaultOnboardingSite(lc, in)
+		if err != nil {
+			return err
 		}
 		seed, wl := RollClients(lc, in, sec)
 		if seed == nil || wl == nil {
 			return ErrVaultUnavailable
 		}
-		app, err := seed.GetApplication(lc, argoNamespace, applicationName(*c))
+		app, err := seed.GetApplication(lc, argoNamespace, applicationName(*b.Feature(FeatureVault)))
 		if err != nil || app != nil {
 			return ErrVaultPreserved
 		}
-		if space.CheckVaultOnboardingSpace(lc, in, wl) != nil {
-			return ErrVaultSpace
+		if err := space.CheckVaultOnboardingSpace(lc, in, wl); err != nil {
+			return err
 		}
 		result, err = prepareVaultClaim(lc, in, seed, wl, claimCap, sec.CAPI, func(old, next VaultOnboarding) error {
 			return s.DB.WithTx(lc, func(tc context.Context) error {
@@ -251,7 +237,7 @@ func (s *Store) PrepareVaultRaftClaim(ctx context.Context, id string, q VaultCla
 		return err
 	})
 	if err != nil || result.Phase != vaultClaimPending {
-		return VaultOnboarding{}, ErrVaultPreserved
+		return VaultOnboarding{}, VaultRefusal(err, ErrVaultPreserved)
 	}
 	return result, nil
 }

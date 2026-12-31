@@ -56,8 +56,8 @@ writes to stdout, with retention controlled by the site's kubelet and log
 collection. Restrict namespace and log access to trusted platform operators.
 
 `bootstrap` defaults to false. An empty disk without the one-use file stays
-uninitialized and unready. Only after verifying a fresh, owned disk may the
-controller request the bootstrap mount. After verifying identity and setup,
+uninitialized and unready. Only for a claim it has just created may the
+controller request the bootstrap mount. After verifying the disk, identity and setup,
 remove bootstrap privileges and the Secret, render without it, and explicitly
 replace ordinal zero (`OnDelete`). Confirm the original cluster ID on restart.
 Never bootstrap a replacement for a missing disk. Retain the claim, server and

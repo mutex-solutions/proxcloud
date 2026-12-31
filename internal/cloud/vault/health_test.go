@@ -9,7 +9,7 @@ import (
 
 func TestVaultVerifyActive(t *testing.T) {
 	const id = "11223344-aabb-4433-8899-112233445566"
-	for _, kind := range []string{"active", "standby", "missing", "sealed", "uninitialized", "new disk", "pin", "redirect", "oversize"} {
+	for _, kind := range []string{"active", "standby", "missing", "sealed", "uninitialized", "new disk", "pin", "redirect", "oversize", "other cluster"} {
 		t.Run(kind, func(t *testing.T) {
 			c := fake(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != "GET" || r.URL.RequestURI() != "/v1/sys/health" || r.Header.Get("X-Vault-Token") != "" || r.Header.Get("X-Vault-Namespace") != "" {
@@ -26,7 +26,9 @@ func TestVaultVerifyActive(t *testing.T) {
 				case "uninitialized":
 					h["initialized"] = false
 				case "new disk":
-					h["cluster_id"] = "other"
+					h["cluster_id"] = ""
+				case "other cluster":
+					h["cluster_id"] = "11223344-aabb-4433-8899-112233445567"
 				case "pin":
 					h["version"] = "2.7.3"
 				case "redirect":
@@ -39,6 +41,10 @@ func TestVaultVerifyActive(t *testing.T) {
 			})
 			if err := c.VerifyActive(t.Context(), id); (err == nil) != (kind == "active") {
 				t.Fatalf("unexpected health result: %v", err)
+			}
+			got, err := c.ActiveCluster(t.Context())
+			if first := kind == "active" || kind == "other cluster"; (err == nil) != first || first && got == "" || !first && got != "" {
+				t.Fatalf("unexpected first contact: %q %v", got, err)
 			}
 		})
 	}

@@ -2,8 +2,8 @@ package platformlife
 
 import "testing"
 
-func TestVaultDiskBirthNotInventory(t *testing.T) {
-	for _, mode := range []string{"match", "missing original ack", "foreign seal", "old enrollment", "new namespace", "new class", "other claim", "stale claim revision", "other PV", "other CSI handle", "other zone", "foreign source", "unknown backing store", "resize", "wrong reclaim"} {
+func TestVaultDiskOfThisClaim(t *testing.T) {
+	for _, mode := range []string{"match", "zone-less", "old enrollment", "new namespace", "other claim", "stale claim revision", "other PV", "PV of another claim", "still pending", "other CSI handle", "other zone", "foreign source", "unknown backing store", "resize", "wrong reclaim"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newDiskFixture(t)
 			o := &f.in.Status.Vault.Onboarding
@@ -11,7 +11,6 @@ func TestVaultDiskBirthNotInventory(t *testing.T) {
 			name := "pvc-" + diskPVC
 			uid := "00000000-0000-4000-8000-000000000005"
 			h := "az1/pve1/local-lvm/vm-9999-" + name
-			birth := vaultDiskBirth{Installation: f.in.ID, Operation: diskOp, NamespaceUID: diskNS, ClassUID: diskClass, Seal: "seal-1", Allocation: storeAllocation{ClaimUID: diskPVC, ClaimRefUID: diskPVC, Driver: csiDriver, Handle: h, Bytes: 16 << 30, PVName: name, PVUID: uid, PVHandle: h}}
 			pvc := f.pvc
 			meta := pvc["metadata"].(map[string]any)
 			meta["resourceVersion"] = "bound-rv"
@@ -21,24 +20,26 @@ func TestVaultDiskBirthNotInventory(t *testing.T) {
 			pv := boundStorePV(meta, name, uid, h, "16Gi")
 			pv["kind"], pv["apiVersion"] = "PersistentVolume", "v1"
 			switch mode {
-			case "missing original ack":
-				birth.Allocation = storeAllocation{}
-			case "foreign seal":
-				birth.Seal = "other"
+			case "zone-less":
+				h = "az1//local-lvm/vm-9999-" + name
+				dig(pv, "spec", "csi").(map[string]any)["volumeHandle"] = h
+				delete(pv["spec"].(map[string]any), "nodeAffinity")
 			case "old enrollment":
-				birth.Operation = diskNS
+				o.Operation = uid[:35] + "6"
 			case "new namespace":
-				birth.NamespaceUID = diskPVC
-			case "new class":
-				birth.ClassUID = diskNS
+				o.NamespaceUID = uid[:35] + "6"
 			case "other claim":
 				meta["uid"] = uid
 			case "stale claim revision":
 				meta["resourceVersion"] = o.ClaimVersion
 			case "other PV":
-				pv["metadata"].(map[string]any)["uid"] = diskClass
+				pv["metadata"].(map[string]any)["name"] = "pvc-" + diskClass
+			case "PV of another claim":
+				dig(pv, "spec", "claimRef").(map[string]any)["uid"] = diskClass
+			case "still pending":
+				pvc["status"].(map[string]any)["phase"] = "Pending"
 			case "other CSI handle":
-				dig(pv, "spec", "csi").(map[string]any)["volumeHandle"] = h + ".raw"
+				dig(pv, "spec", "csi").(map[string]any)["volumeHandle"] = h + "-old"
 			case "other zone":
 				pv["spec"].(map[string]any)["nodeAffinity"] = storeAffinity("pve2")
 			case "foreign source":
@@ -50,7 +51,8 @@ func TestVaultDiskBirthNotInventory(t *testing.T) {
 			case "wrong reclaim":
 				pv["spec"].(map[string]any)["persistentVolumeReclaimPolicy"] = "Retain"
 			}
-			if birth.matches(f.in, "az1", pvc, pv) != (mode == "match") {
+			want := mode == "match"
+			if volume, handle, ok := f.in.vaultDisk("az1", pvc, pv); ok != want || want && (volume != uid || handle != h) {
 				t.Fatal("unexpected comparison")
 			}
 		})

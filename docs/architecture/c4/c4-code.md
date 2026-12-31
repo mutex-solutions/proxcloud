@@ -253,15 +253,25 @@ installation, seal generation and onboarding operation, so a retry gets the
 same identities. `dropVaultBootstrap` keeps only the authorities (they sign
 renewed leaves) and, until custody is confirmed, the break-glass login.
 `vault.BootstrapRoles.SelfInit` renders `initialize.json` with the root
-policies next to the client calls that need them. Neither has a caller yet.
+policies next to the client calls that need them.
+
+`platformlife/vault_install.go` (`Store.ContinueVaultInstall`, admin
+`vault/continue`) goes from the pending claim to a running voter under the
+platform-run lock, one committed phase at a time and without a platform run. It
+applies only the Vault Application, checks the bound disk against the claim UID
+(`vault_disk_binding.go`), and records `VaultWorkload` only after the voter
+accepts the generated provisioner login. Then it removes the first-start file,
+restarts the voter and requires the same cluster ID. Before it makes any key it
+repeats `vaultDiskPreflight`. `vault_space.go` reads whether a system machine has
+the CPU and memory for the voter, here and in both preparation steps.
 
 `VaultMaintenanceClient` is a read-only integration for a **previously
 witnessed** workload. It compares live Kubernetes namespace, claim, PV and
 immutable seal Secret UIDs to the protected record; checks the CSI handle
 and seal contents; and verifies the active cluster ID and server pin via
 private mTLS `GET /v1/sys/health` before returning a maintenance client.
-It does not generate or adopt identities on discovery. No production run
-creates this witness yet. A staged provider preview is disabled both at the
+It does not generate or adopt identities on discovery; `vault_install.go`
+writes the record. A staged provider preview is disabled both at the
 provider and region, carries no credentials, and cannot be published through
 generic provider creation or editing. It grants no tenant access.
 

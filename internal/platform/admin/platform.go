@@ -100,6 +100,7 @@ func (h *Handler) routePlatform(r chi.Router) {
 	r.Post("/platform/installations/{id}/vault/publish", h.platformVaultPublish)
 	r.Post("/platform/installations/{id}/vault/prepare", h.platformVaultPrepare)
 	r.Post("/platform/installations/{id}/vault/prepare-claim", h.platformVaultPrepareClaim)
+	r.Post("/platform/installations/{id}/vault/continue", h.platformVaultContinue)
 	r.Post("/platform/installations/{id}/vault/attach", h.platformVaultAttach)
 }
 

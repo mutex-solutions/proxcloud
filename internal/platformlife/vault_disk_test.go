@@ -149,7 +149,7 @@ func TestVaultDiskPendingJournal(t *testing.T) {
 			if phase == vaultNamespaceReady && f.posts != 0 || phase == vaultClaimIntent && mode != "ambiguous intent" && f.posts != 1 {
 				t.Fatal("unexpected dispatch", f.posts, phase)
 			}
-			if f.capErr != nil && (f.capCalls != 1 || phase != vaultNamespaceReady) {
+			if f.capErr != nil && (err != ErrVaultSpace || f.capCalls != 1 || phase != vaultNamespaceReady) {
 				t.Fatal("capacity refusal did not leave the receipt untouched", f.capCalls, phase)
 			}
 			if phase != vaultNamespaceReady {

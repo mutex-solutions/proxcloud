@@ -2,10 +2,12 @@ package platformlife
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 )
 
 const (
@@ -40,8 +42,62 @@ func (j *VaultJobs) CheckVaultOnboardingSpace(ctx context.Context, in *Installat
 	if err != nil {
 		return ErrVaultSpace
 	}
-	_, err = room.RetentionDays(min(vaultMaxSnapshot, int64(in.Spec.Vault.SizeGiB)*vaultGiB))
-	return err
+	if _, err := room.RetentionDays(min(vaultMaxSnapshot, int64(in.Spec.Vault.SizeGiB)*vaultGiB)); err != nil {
+		return err
+	}
+	return checkRaftRoom(ctx, in, wl)
+}
+
+// checkRaftRoom reads live whether the voter with its edge fits a system
+// machine. The room for its disk is checked by vaultDiskPreflight.
+func checkRaftRoom(ctx context.Context, in *Installation, wl *kamajik8s.Client) error {
+	nodes, err := wl.ListNodes(ctx)
+	if err != nil {
+		return ErrVaultSpace
+	}
+	pods, err := wl.ListPodsAllNamespaces(ctx, "")
+	if err != nil {
+		return ErrVaultSpace
+	}
+	if problem := raftMemberProblem(in.Spec.Vault, nodes, pods); problem != "" {
+		return VaultInstallStop(problem)
+	}
+	return nil
+}
+
+// raftMemberProblem says why no system machine takes the voter with its edge:
+// counted is what the pods there request, as the scheduler does.
+func raftMemberProblem(v *VaultSpec, nodes, pods []map[string]any) string {
+	needCPU, needMemory := int64(vaultMemberMilliCPU+vaultEdgeMilliCPU), int64(vaultMemberMiB+vaultEdgeMiB+v.Native.memoryMiB())<<20
+	if v.Native != nil {
+		needCPU += vaultEdgeMilliCPU
+	}
+	var left []string
+	for _, n := range nodes {
+		if !freshSystemNode([]map[string]any{n}) {
+			continue
+		}
+		name := str(n, "metadata", "name")
+		cpu, okCPU := sandbox.ParseCPUMilli(dig(n, "status", "allocatable", "cpu"))
+		memory, okMemory := sandbox.ParseMemBytes(dig(n, "status", "allocatable", "memory"))
+		if !okCPU || !okMemory {
+			continue
+		}
+		for _, p := range pods {
+			if phase := str(p, "status", "phase"); str(p, "spec", "nodeName") == name && phase != "Succeeded" && phase != "Failed" {
+				c, m := sandbox.PodRequests(p)
+				cpu, memory = cpu-c, memory-m
+			}
+		}
+		if cpu >= needCPU && memory >= needMemory {
+			return ""
+		}
+		left = append(left, fmt.Sprintf("%s has %dm and %d MiB", name, max(cpu, 0), max(memory, 0)>>20))
+	}
+	if len(left) == 0 {
+		return "No system machine of the platform cluster is Ready and takes pods."
+	}
+	return fmt.Sprintf("The voter and its edge request %dm of CPU and %d MiB of memory on one system machine, and %s left. Add a system machine or give them more.", needCPU, needMemory>>20, strings.Join(left, ", "))
 }
 
 func observeVaultStore(ctx context.Context, in *Installation, wl vaultSpaceCluster) (VaultSpace, error) {
