@@ -39,7 +39,8 @@ contract-expired mail remain legacy best-effort; there is no historical backfill
   does not, the row becomes `blocked_config`, the log says `mail outbox: message not accepted`
   with the class `tls_required`, and that notice is not sent later.
 - The new kind replaces the table's constraint `mail_outbox_family_v3` with `mail_outbox_family_v4`.
-  An API of an older release does not start on the changed table.
+  An API of an older release does not start on the changed table: see
+  [going back to an earlier release](../deploy/charts/proxcloud/README.md#going-back-from-0200).
 
 ## Atomic savings reminder producer (PR B)
 

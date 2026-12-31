@@ -471,6 +471,10 @@ the error an install shows are in
 
 ## Upgrading
 
+**Back up the portal database before you upgrade to 0.20.0.** The first start of the 0.20.0 API changes a table,
+and an older API then exits at startup (`mail outbox schema unavailable`). Putting the old chart or image back is
+not enough: see [Going back from 0.20.0](#going-back-from-0200).
+
 **If portal backups are enabled, do not switch to the published chart 0.19.1.**
 Keep a chart that supports backups and your `cnpg.backup` values. Before upgrading,
 [check the target render](../../../docs/portal-database-backup.md#enable-backups).
@@ -506,6 +510,48 @@ toggle. Supply the same encryption/database keys and review saved values. Even a
 broker-free existing release must explicitly record its no-legacy state for the
 first upgrade. Retain migration values for later upgrades. Keycloak-config-cli and
 seed Jobs preserve existing records. Restart port-forwards after pod replacement.
+
+### Going back from 0.20.0
+
+These commands are for the chart's own CloudNativePG database, with the release `proxcloud` in the namespace
+`proxcloud`. With an external or bundled Bitnami database, use its own backup and restore. Before the upgrade,
+dump the database and read the whole file back. Keep it private and off the cluster: it holds what the portal
+holds.
+
+```sh
+pg=$(kubectl -n proxcloud get cluster.postgresql.cnpg.io proxcloud-pg -o jsonpath='{.status.currentPrimary}')
+(umask 077; kubectl -n proxcloud exec "$pg" -c postgres -- pg_dump -Fc -d proxcloud > portal-before-0.20.dump)
+kubectl -n proxcloud exec -i "$pg" -c postgres -- pg_restore -f /dev/null < portal-before-0.20.dump && echo readable
+```
+
+To go back, stop the API, replace the database with the dump, then deploy the old version. **This deletes the
+database of now**: what was made or changed after the dump is missing from the restored portal, while servers,
+volumes and other resources stay on Proxmox. Dump it first under another name if you may need it.
+
+```sh
+kubectl -n proxcloud scale deploy/proxcloud-api --replicas=0
+kubectl -n proxcloud wait --for=delete pod -l app.kubernetes.io/component=api --timeout=20m
+pg=$(kubectl -n proxcloud get cluster.postgresql.cnpg.io proxcloud-pg -o jsonpath='{.status.currentPrimary}')
+kubectl -n proxcloud exec -i "$pg" -c postgres -- \
+  pg_restore --clean --if-exists --create --exit-on-error -d postgres < portal-before-0.20.dump
+helm upgrade proxcloud <previous chart> -n proxcloud -f <values of before the upgrade>
+```
+
+If Argo CD deploys the release, first switch its automatic sync off, or it starts the API again during the
+restore. Then, in place of `helm upgrade`, set the chart version and the image tags of the Application back and
+switch the sync on again:
+
+```sh
+kubectl -n argocd patch application proxcloud --type merge -p '{"spec":{"syncPolicy":{"automated":null}}}'
+# restore as above, then edit spec.source.targetRevision and the image tags
+kubectl -n argocd edit application proxcloud
+kubectl -n argocd patch application proxcloud --type merge -p '{"spec":{"syncPolicy":{"automated":{"prune":true,"selfHeal":true}}}}'
+```
+
+If portal backups are enabled, do not go back to the published chart 0.19.1, which leaves them out. If Vault
+is recorded, do not go back to a release before 0.20.0: a database restore alone does not roll Vault back
+([Vault recovery](../../../docs/vault-continuity.md#starting-a-recovery-case)). This procedure was not run
+against a live portal.
 
 ## Uninstalling
 

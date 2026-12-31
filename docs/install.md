@@ -390,6 +390,12 @@ The off-site copy, OTLP metrics and k3s backups to the bucket are not automated.
 
 If the live Application already enables portal backups, copy its `cnpg.backup` values into `proxcloud.database.backup` before upgrading. Stage 40 refuses to omit live backup settings or to use an incompatible chart. Afterward, [verify fresh WAL and a completed base backup](portal-database-backup.md#verify-the-first-backup-and-monitor-freshness), even if Argo CD reports `Synced`.
 
+**Before `make upgrade` to 0.20.0, dump the portal database.** `make upgrade` takes no backup, and the 0.19.x
+API does not start on the database once the 0.20.0 API has started. The chart README has
+[the dump and the way back](../deploy/charts/proxcloud/README.md#going-back-from-0200): take the Argo CD steps
+there, on the management cluster (`proxcloud.namespace` of your inventory in place of `proxcloud`, if you set
+one). Do not use `make upgrade` of an older checkout to go back: it is not tested and moves the other pins too.
+
 | Command | What it does |
 |---|---|
 | `make upgrade` | After bumping `versions.yml`: stages 00, 10 (Proxmox identity), 30 (k3s), 35 (images), 40 (chart, operators), 55 (registry: copies the newly pinned sandbox images in), 56 (sandbox edge) and 60, and with a sandbox cluster stage 55 (cluster), which takes gVisor and the rest of `deploy/sandbox-cluster` to this release. It does not run stage 50. In split mode run `make services` yourself, and **before** `make upgrade`, when a pin it uses changed (CAPI, CAPMOX, kamaji) or when this checkout has another version of `deploy/charts/proxmox-kamaji-cluster`: stage 55 points the sandbox cluster at that version, and only stage 50 puts it into the site's own chart registry (`services.chart_repo`). Until it is there, that cluster keeps running and none of its machines can be changed. In split mode stage 10 also moves the portal's mint grant of an install from before 2026-11-16 ([an existing site](proxmox-permissions.md#an-existing-site)); a task that fails with `NOT FINISHED` and is ignored means another portal token of the Proxmox cluster still needs its own script run. |

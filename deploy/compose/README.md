@@ -535,19 +535,28 @@ machine with an API built from source and this Traefik. It is longer on a slower
 with a Docker Engine before 25.0, which asks a new container for its health every 5 seconds and not every second.
 Traefik answers `502` or `404` meanwhile.
 
-**Upgrade or restart when no rebuild, image or load balancer is being made.** The API stops in order:
-5 s after it is told to stop it reports not ready, and it then waits for the requests that run, up to
-16 minutes (`stop_grace_period: 17m` in `compose.yaml`). The portal answers `502` to new requests
-meanwhile. A server create builds in a durable job: the API cancels it, waits for it to undo what it made
-(seconds), and resumes it when it is back. A rebuild, an image made from a server or a load balancer create still
-runs inside its request (up to 15 minutes), and the stop waits for it.
+**Upgrade or restart when no image is being imported from a URL.** The API stops in order: 5 s after it is told
+to stop it reports not ready, and it then waits for the requests that run, up to 16 minutes (`stop_grace_period:
+17m` in `compose.yaml`). The portal answers `502` to new requests meanwhile. An image import from a URL runs inside
+its request (up to an hour): the stop waits for it, and cuts it after those 16 minutes. A server create, a rebuild,
+an image made from a server and a load balancer create are durable jobs: the API resumes them when it is back.
+
+**When the running release is older than v0.20.0**, a rebuild, an image made from a server and a load balancer
+create still run inside their request (up to 15 minutes), and the stop waits for them too. Upgrade from such a
+release when none is being made.
 
 A create is tried ten times at most: one that the stop interrupts on its last try is not resumed, and its server
 shows `ERROR`.
 
 `upgrade` warns about this before it takes the backup, and says how many servers are being created at that
-moment. One that starts later is interrupted too, and it cannot count a rebuild, an image or a load balancer that
-is being made. It does not ask or wait: Ctrl-C during the backup or the pull leaves the running release as it is.
+moment. One that starts later is interrupted too, and it cannot count what runs inside a request. It does not ask
+or wait: Ctrl-C during the backup or the pull leaves the running release as it is.
+
+**After the first start of v0.20.0, an older API does not start on the database**: it exits with `mail outbox schema
+unavailable`. To go back, restore the backup taken before that upgrade; changing only the version is not enough, and
+`upgrade` refuses a release older than v0.20.0 on such a database. What was made or changed after the backup is
+missing from the restored portal, while the servers and other resources stay on Proxmox. If `upgrade` to the older
+release was already forced and the API does not start, run `upgrade` to v0.20.0 again.
 
 To go back to the previous release, first verify that it is compatible with every recorded Vault
 installation. A portal database backup alone cannot roll back Vault; follow the

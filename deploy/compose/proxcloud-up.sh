@@ -889,22 +889,24 @@ cmd_backup() {
 }
 
 # Before the backup and the pull, so that there is time to stop the upgrade. Always said: the count is of this moment, and
-# a create can start until the API stops. What runs inside a request (a rebuild, an image, a load balancer) is on no
-# record this script could count, and holds the stop (compose.yaml, stop_grace_period).
-warn_running_builds() {
-  local count=unknown
+# a create can start until the API stops. What runs inside a request is on no record this script could count, and holds
+# the stop (compose.yaml, stop_grace_period). Before v0.20.0 that is a rebuild, an image and a load balancer too.
+warn_running_builds() { # RUNNING-VERSION
+  local count=unknown inside="An image import from a URL runs inside its request: it holds the stop for up to 16 minutes, and is cut if it needs longer"
+  has_v020 "$1" || inside="A server rebuild, an image or a load balancer that is being made holds the stop for up to 16 minutes"
   if [ "$DRY_RUN" = 1 ]; then
     echo "+ docker compose -p $PROJECT exec -T postgres psql (count the servers that are being created)"
   else
     count="$(compose exec -T postgres psql -U proxcloud -d proxcloud -Atc \
       "SELECT count(*) FROM durable_job WHERE kind = 'pve.server.create/v1' AND state = 'running'" 2>/dev/null)" || count=unknown
   fi
-  warn "the API stops after the backup and the image download. A server that is being created then is interrupted: the new release takes it up again, unless it was on its last try. A server rebuild, an image or a load balancer that is being made holds the stop for up to 16 minutes, and the portal is away until then. Servers being created at this moment: $count; the others are not counted. To let running work finish, press Ctrl-C now and upgrade later"
+  warn "the API stops after the backup and the image download. A server that is being created then is interrupted: the new release takes it up again, unless it was on its last try. $inside, and the portal is away until then. Servers being created at this moment: $count; the others are not counted. To let running work finish, press Ctrl-C now and upgrade later"
 }
 
-# v0.20.0 is the first portal release that enforces the Vault access gate. A dev build is allowed, as for the cluster
-# gateway; cmd_upgrade warns, because its tag does not tell how old it is.
-has_vault_portal_gate() { # VERSION
+# v0.20.0 or later, the first release that enforces the Vault access gate and that changes the mail_outbox table. A dev
+# build is allowed, as for the cluster gateway; cmd_upgrade warns where Vault needs the gate, because its tag does not
+# tell how old it is.
+has_v020() { # VERSION
   is_dev_version "$1" || [ "$(printf '%s\n' v0.20.0 "${1%%-*}" | sort -V | head -n 1)" = v0.20.0 ]
 }
 
@@ -943,6 +945,19 @@ SQL
   return 1
 }
 
+# The first start of a v0.20.0 API replaces a constraint of mail_outbox, and an older API then exits at startup.
+check_database_fits_older_api() { # VERSION
+  local changed
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "+ check that PostgreSQL still fits an API older than v0.20.0 (not checked in a dry run)"
+    return 0
+  fi
+  changed="$(compose exec -T postgres psql -XqAt -U proxcloud -d proxcloud -c \
+    "SELECT count(*) FROM pg_constraint WHERE conname = 'mail_outbox_family_v4'" 2>/dev/null)" \
+    || die "could not read PostgreSQL to see whether $1 can start on it: leaving the current API in place"
+  [ "$changed" = 0 ] || die "a release from v0.20.0 on has changed the database, and the API of $1 would not start on it: leaving the current API in place. To go back, restore the backup taken before that upgrade (README.md, Upgrade)"
+}
+
 cmd_upgrade() {
   local version=${1:-} current check_vault=false
   [ -n "$version" ] || die "usage: proxcloud-up.sh upgrade <version>"
@@ -952,9 +967,10 @@ cmd_upgrade() {
   current="$(env_get PROXCLOUD_VERSION)"
   [ "$(env_get JOBS_SCHEDULER_ENABLED)" != true ] || check_scheduler_release "$version"
   [ "$(env_get PLATFORM_ENABLED)" != true ] || check_managed_release "$version"
-  if ! has_vault_portal_gate "$version"; then
+  if ! has_v020 "$version"; then
     check_vault=true
     check_no_recorded_vault || die "$version is older: leaving the current API in place"
+    check_database_fits_older_api "$version"
   elif is_dev_version "$version" && [ "$version" != "$current" ]; then
     check_no_recorded_vault \
       || warn "$version has no release number, so this script cannot tell that it has the access gate: use only a build of main made for v0.20.0 or later"
@@ -962,11 +978,11 @@ cmd_upgrade() {
   # Before the backup, which then holds a CA made now (the first upgrade of an internal site to this script).
   [ "$TLS_MODE" != internal ] || internal_tls
   echo "Upgrading $current -> $version (read the release notes first)."
-  warn_running_builds
+  warn_running_builds "$current"
   cmd_backup
   # Pull before .env changes, so a release that cannot be pulled leaves the running install as it is.
   PULL_VERSION="$version" dc pull
-  if [ "$check_vault" = true ] && has_vault_portal_gate "$current"; then
+  if [ "$check_vault" = true ] && has_v020 "$current"; then
     # No API writer may record Vault between the final check and replacement.
     dc stop api
     if ! check_no_recorded_vault; then

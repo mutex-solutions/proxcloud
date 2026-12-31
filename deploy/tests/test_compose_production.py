@@ -195,6 +195,9 @@ case "$*" in
   "ps -a --filter"*) [ -z "${FAKE_OTHER_DIR-}" ] || echo "$FAKE_OTHER_DIR" ;;
   "volume inspect"*) [ -n "${FAKE_VOLUME-}" ] ;;
   *" exec -T postgres pg_dumpall "*) echo "fake: dump" >&2 ;;
+  *mail_outbox_family_v4*)
+    [ "${FAKE_OUTBOX-0}" != offline ] || exit 1
+    echo "${FAKE_OUTBOX-0}" ;;
   *" exec -T postgres psql -XqAt "*)
     cat >/dev/null
     case "${FAKE_VAULT-f}" in
@@ -1882,6 +1885,10 @@ class ScriptRealRunTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)  # a warning, never a stop
                 warning = result.stderr.index("A server that is being created then is interrupted")
                 self.assertIn("holds the stop for up to 16 minutes", result.stderr)
+                # Which work runs inside a request depends on the release that is being stopped.
+                older = builds == "0"  # the first turn upgrades the installed release, before v0.20.0
+                self.assertEqual("A server rebuild" in result.stderr, older, result.stderr)
+                self.assertEqual("image import from a URL" in result.stderr, not older, result.stderr)
                 self.assertIn("Servers being created at this moment: %s;" % count, result.stderr)
                 # Said before the backup, and so long before the API is replaced.
                 self.assertLess(warning, result.stderr.index("fake: dump"))
@@ -1921,6 +1928,23 @@ class ScriptRealRunTests(unittest.TestCase):
         # No records: older releases still work. Known-compatible upgrades are not refused.
         self.assertEqual(install.real("upgrade", "v0.19.9").returncode, 0)
         self.assertEqual(install.real("upgrade", "v0.20.1", env={"FAKE_VAULT": "t"}).returncode, 0)
+
+    def test_an_older_release_is_refused_once_the_database_has_changed(self):
+        install = self.installed()
+        self.assertEqual(install.real("upgrade", "v0.20.0").returncode, 0)
+        original = read_env(install.dir, ".env")
+        for state, message in (("1", "would not start on it"), ("offline", "could not read PostgreSQL")):
+            with self.subTest(state=state):
+                install.log.unlink()
+                refused = install.real("upgrade", "v0.19.1", env={"FAKE_OUTBOX": state})
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(message, refused.stderr)
+                self.assertEqual(read_env(install.dir, ".env"), original)
+                self.assertFalse(any(" pg_dumpall " in c or c.endswith((" pull", " stop api")) or " up -d " in c
+                                     for c in install.calls()))
+        # A release from v0.20.0 on is not asked, and the constraint is the one the API writes.
+        self.assertEqual(install.real("upgrade", "v0.20.1", env={"FAKE_OUTBOX": "1"}).returncode, 0)
+        self.assertIn("ADD CONSTRAINT mail_outbox_family_v4", (ROOT / "internal/mailoutbox/schema.go").read_text())
 
     def test_a_vault_site_moves_between_dev_builds_with_a_warning(self):
         install = self.installed()
