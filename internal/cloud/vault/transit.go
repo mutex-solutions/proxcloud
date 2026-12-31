@@ -3,6 +3,7 @@ package vault
 import (
 	"context"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -14,7 +15,14 @@ const (
 )
 
 // ValidKey accepts one Transit key name, never a path or policy expression.
+// It is wider than what OpenBao serves, see RoutableKey: saved names must stay readable.
 func ValidKey(name string) bool { return segment.MatchString(name) }
+
+var routableKey = regexp.MustCompile(`^\w([\w.-]{0,62}\w)?$`)
+
+// RoutableKey reports whether OpenBao has a route for a key of this name. It has none
+// for a name that starts or ends with a hyphen or a dot, so no such key can exist.
+func RoutableKey(name string) bool { return routableKey.MatchString(name) }
 
 // Key is public metadata only. No export, backup or trim operation.
 type Key struct {

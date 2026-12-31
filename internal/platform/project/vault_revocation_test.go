@@ -103,6 +103,7 @@ func TestVaultRevocationsPostgres(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var metadata map[string]string
+	accessors := map[string]bool{}
 	client := revocationClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -145,6 +146,7 @@ func TestVaultRevocationsPostgres(t *testing.T) {
 				t.Error("role DELETE without durable ownership checkpoint")
 			}
 			delete(rows, path)
+			delete(accessors, accessor)
 			roleDeletes.Add(1)
 			panic(http.ErrAbortHandler) // applied, but no reply
 		case r.Method == "DELETE" && strings.HasPrefix(path, policy):
@@ -155,6 +157,7 @@ func TestVaultRevocationsPostgres(t *testing.T) {
 				t.Error("bad metadata")
 			}
 			issued.Add(1)
+			accessors[accessor] = true
 			fmt.Fprintf(w, `{"data":{"secret_id":%q,"secret_id_accessor":%q,"secret_id_ttl":86400}}`, handle("b", login), accessor)
 			return
 		case strings.HasSuffix(path, "/secret-id-accessor/lookup"):
@@ -165,6 +168,11 @@ func TestVaultRevocationsPostgres(t *testing.T) {
 			if in["secret_id_accessor"] != accessor {
 				t.Error("wrong credential")
 			}
+			if !accessors[accessor] {
+				w.WriteHeader(500) // as OpenBao does, not 404
+				return
+			}
+			delete(accessors, accessor)
 		case strings.HasPrefix(path, policy):
 			in["name"] = strings.TrimPrefix(path, "sys/policies/acl/")
 			rows[path] = in
@@ -499,6 +507,9 @@ func TestVaultRevocationsPostgres(t *testing.T) {
 		if reads(get(old.ID), oldSession) || !reads(next, newSession) {
 			t.Fatal("old session outlived the deadline, or the replacement stopped")
 		}
+		mu.Lock()
+		delete(accessors, handle("c", old.ID)) // OpenBao tidies an expired SecretID and its accessor away
+		mu.Unlock()
 		deletes := roleDeletes.Load()
 		for range 3 { // the reply of the first role DELETE is lost
 			h.RetryVaultRevocations(ctx)

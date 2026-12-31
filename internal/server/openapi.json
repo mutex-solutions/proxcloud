@@ -17190,7 +17190,7 @@
     "summary": "Create an AES-256-GCM96 Transit key",
     "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:admin. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
-    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}}, "additionalProperties": false}}}},
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "pattern": "^[A-Za-z0-9_]([A-Za-z0-9._-]{0,62}[A-Za-z0-9_])?$"}}, "additionalProperties": false}}}},
     "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultKey"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },

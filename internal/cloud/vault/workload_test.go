@@ -127,7 +127,7 @@ func approleMax(t *testing.T, auth map[string]any) time.Duration {
 }
 
 func TestVaultAppGrantAndSession(t *testing.T) {
-	for _, mode := range []string{"ok", "a year", "mount of 32 days", "short login on a mount of 32 days", "voter clock ahead", "voter clock behind", "lives too long", "lost role delete", "lost policy delete", "role drift", "wrong metadata", "foreign ID", "other policy", "long session", "wrong credential", "non-service"} {
+	for _, mode := range []string{"ok", "a year", "mount of 32 days", "short login on a mount of 32 days", "voter clock ahead", "voter clock behind", "lives too long", "lost role delete", "lost policy delete", "role drift", "wrong metadata", "foreign ID", "expired", "other policy", "long session", "wrong credential", "non-service"} {
 		t.Run(mode, func(t *testing.T) {
 			g := AppGrant{ID: strings.Repeat("a", 24), CredentialID: strings.Repeat("b", 24), Path: "shop/db", Days: 90}
 			rows := map[string]map[string]any{"sys/auth": {}}
@@ -213,6 +213,10 @@ func TestVaultAppGrantAndSession(t *testing.T) {
 					if in["secret_id_accessor"] != fixtureAppAccessor {
 						t.Fatal("wrong accessor")
 					}
+					if destroyed { // OpenBao answers an accessor that it does not have with a plain error
+						code, out = 500, map[string]any{"errors": []string{"1 error occurred:\n\t* failed to find accessor entry for secret_id_accessor: \"" + fixtureAppAccessor + "\"\n\n"}}
+						break
+					}
 					destroyed = true
 					code = 204
 				case "POST auth/approle/login":
@@ -246,9 +250,10 @@ func TestVaultAppGrantAndSession(t *testing.T) {
 					revoked = true
 					code = 204
 				case "DELETE " + g.policy(), "DELETE " + g.role():
-					if !destroyed {
-						t.Fatal("deleted before credential invalidation")
+					if p == g.policy() && rows[g.role()] != nil {
+						t.Fatal("deleted the policy before the role")
 					}
+					destroyed = true // the role takes its SecretIDs with it
 					delete(rows, p)
 					if mode == "lost role delete" && p == g.role() || mode == "lost policy delete" && p == g.policy() {
 						return nil, io.ErrUnexpectedEOF
@@ -286,6 +291,19 @@ func TestVaultAppGrantAndSession(t *testing.T) {
 			if mode == "foreign ID" {
 				if n.RemoveApp(t.Context(), "parent", g, fixtureSecretID, c.Accessor(), false, func() error { return nil }) == nil || destroyed {
 					t.Fatal("deleted foreign role")
+				}
+				return
+			}
+			if mode == "expired" {
+				destroyed = true // the periodic tidy of OpenBao removes the SecretID and its accessor, not the role
+				remove := func(saved error) error {
+					return n.RemoveApp(t.Context(), "parent", g, c.RoleID(), c.Accessor(), false, func() error { return saved })
+				}
+				if remove(ErrUnavailable) != ErrUnavailable || rows[g.role()] == nil {
+					t.Fatal("deleted without a saved checkpoint")
+				}
+				if err := remove(nil); err != nil || len(rows) != 1 {
+					t.Fatal("an expired login cannot be revoked", err)
 				}
 				return
 			}

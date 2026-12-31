@@ -30,6 +30,8 @@ const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v ===
 const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
 const positive = (v: unknown): v is number => count(v) && v > 0
 export const segment = (s: unknown): s is string => typeof s === 'string' && /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/.test(s) && !/\s/.test(s)
+// Vault cannot hold a key whose name starts or ends with a hyphen or a dot.
+export const newKeyName = (s: unknown): s is string => segment(s) && /^\w(?:.*\w)?$/.test(s)
 export const validPath = (s: unknown): s is string => typeof s === 'string' && s.length <= 256 && s.split('/').length <= 8 && s.split('/').every(segment)
 const objectID = (s: unknown): s is string => typeof s === 'string' && s.length === 24 && !/[^a-f0-9]/.test(s)
 const uuid = (s: unknown): s is string => typeof s === 'string' && s.length === 36 && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(s)
@@ -329,7 +331,7 @@ export function vaultClient(base: string, target: Target, token: string, signal:
       if (result.forgotten !== true) throw new VaultError()
     },
     keys: async () => (await keyring()).keys,
-    createKey: async (name: string) => { if (!segment(name)) invalid(); const r = await call('/keys', 'POST', {name}); if (!validKey(r) || r.name !== name) throw new VaultError() },
+    createKey: async (name: string) => { if (!newKeyName(name)) invalid(); const r = await call('/keys', 'POST', {name}); if (!validKey(r) || r.name !== name) throw new VaultError() },
     rotate: async (key: Key) => { if (!validKey(key)) invalid(); const r = await call(`/keys/${key.name}/rotate`, 'POST', {expectedVersion: key.latestVersion});
       if (!validKey(r) || r.name !== key.name || r.latestVersion <= key.latestVersion) throw new VaultError() },
     configureKey: async (info: Overview, key: Key, minDecryptionVersion: number) => {

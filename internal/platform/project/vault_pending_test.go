@@ -241,3 +241,19 @@ func TestVaultDeletedKeyRecoversLostInventorySave(t *testing.T) {
 		t.Fatal("verified absence did not settle the slot", err)
 	}
 }
+
+// Vault has no route for these names, so it never confirms that the key is absent.
+func TestVaultRepairReleasesUnroutableKeys(t *testing.T) {
+	now := time.Now().UTC()
+	slot := func() vaultSlot { return vaultSlot{ID: pgdoc.NewID(), Pending: true, ReservedAt: now} }
+	b := vault.Binding{ID: "owned"}
+	l := vaultQuota{vaultLedger: vaultLedger{Binding: b, Secrets: map[string]vaultSlot{}, Keys: map[string]vaultSlot{"orders-": slot(), "orders.": slot(), "-orders": slot(), "orders": slot()}},
+		save: func(context.Context, vaultLedger) error { return nil }}
+	if !l.valid(b) {
+		t.Fatal("an inventory with a stuck name is no longer accepted")
+	}
+	fake := fixtureVaultData{key: func(string, string) (vault.Key, error) { return vault.Key{}, vault.ErrUnavailable }}
+	if err := l.repairPending(t.Context(), fake, "service", now); err == nil || len(l.Keys) != 1 || !l.Keys["orders"].Pending {
+		t.Fatal("wrong slots released", err, l.Keys)
+	}
+}

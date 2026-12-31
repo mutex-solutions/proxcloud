@@ -395,7 +395,7 @@ func (q *vaultRequest) parse(r *http.Request) error {
 			delete(obj, "fields")
 		}
 	case vaultCreate:
-		if !read("name", &q.key) || !vault.ValidKey(q.key) {
+		if !read("name", &q.key) || !vault.RoutableKey(q.key) {
 			return vault.ErrInvalid
 		}
 	case vaultRotate, vaultKeyConfig, vaultKeyDelete, vaultEncrypt, vaultDecrypt:

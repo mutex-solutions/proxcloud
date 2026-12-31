@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -214,5 +215,24 @@ func TestTransitRejectsUnsafeOrMissingSettings(t *testing.T) {
 	}
 	if _, err := n.Decrypt(t.Context(), "child", "demo", strings.Repeat("a", maxCiphertext+1)); err != ErrInvalid {
 		t.Error("accepted unbounded input")
+	}
+}
+
+func TestUnroutableKey(t *testing.T) {
+	// framework.GenericNameRegex of OpenBao, which anchors it.
+	route := regexp.MustCompile(`^\w(([\w-.]+)?\w)?$`)
+	for _, name := range []string{"a", "_", "orders", "Orders_2", "a.b-c", "a--b", strings.Repeat("a", 64), "-", "-a", "a-", "a.", "shop.orders-"} {
+		if !ValidKey(name) || RoutableKey(name) != route.MatchString(name) {
+			t.Errorf("%q: OpenBao has a route: %v", name, route.MatchString(name))
+		}
+	}
+	for _, name := range []string{"", ".", ".a", "a/b", "a\n", strings.Repeat("a", 65)} {
+		if RoutableKey(name) {
+			t.Errorf("%q accepted", name)
+		}
+	}
+	n := Namespace{script(t, "verified", exchange{"GET", "transit/keys/orders-", "manager", "", 404, `{"errors":["1 error occurred:\n\t* unsupported path\n\n"]}`}), "verified"}
+	if _, err := n.Key(t.Context(), "manager", "orders-"); err != ErrUnavailable {
+		t.Error("a missing route was taken for a missing key", err)
 	}
 }
