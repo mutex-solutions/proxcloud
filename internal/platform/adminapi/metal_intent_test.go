@@ -74,3 +74,38 @@ func TestWorkerBindRoute(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerDetachRoute(t *testing.T) {
+	for _, tc := range []struct {
+		wired, operator bool
+		body            string
+		err             error
+		want            int
+	}{
+		{false, true, `{}`, nil, 404}, {true, false, `{}`, nil, 403}, {true, true, `{"forced":true}`, nil, 400},
+		{true, true, `{"evidence_ref":"OPS-1","force":true}`, metal.ErrConflict, 409}, {true, true, `{"evidence_ref":"OPS-1","force":true}`, nil, 202},
+	} {
+		h := NewHandler(nil, nil, nil, nil, nil, "ops", "control")
+		h.SetMetal(metal.New(nil))
+		if tc.wired {
+			h.SetMetalWorkerDetach(func(_ context.Context, id, request string, in metal.DetachRequest, actor string) (metal.WorkerIntent, bool, error) {
+				if !tc.operator || id != "l" || request != "r" || actor != "op" || in != (metal.DetachRequest{EvidenceRef: "OPS-1", Force: true}) {
+					t.Fatal("unexpected detach")
+				}
+				return metal.WorkerIntent{State: metal.WorkerLeaving, NodeName: "metal-1", Endpoint: "192.0.2.5"}, true, tc.err
+			})
+		}
+		router := chi.NewRouter()
+		h.Routes(router)
+		req := httptest.NewRequest("POST", "/metal/leases/l/worker-intents/r/detach", strings.NewReader(tc.body))
+		rc := &httpx.RequestContext{Sub: "tenant", Issuer: "other", Azp: "web"}
+		if tc.operator {
+			rc = &httpx.RequestContext{Sub: "op", Issuer: "ops", Azp: "control"}
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), rc)))
+		if body := w.Body.String(); w.Code != tc.want || w.Code == 202 && (!strings.Contains(body, `"state":"leaving"`) || !strings.Contains(body, `"node_name":"metal-1"`) || strings.Contains(body, "192.0.2.5")) {
+			t.Fatal(tc, w.Code, body)
+		}
+	}
+}

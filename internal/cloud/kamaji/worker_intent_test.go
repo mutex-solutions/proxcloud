@@ -156,3 +156,49 @@ func TestWorkerAPIAdmitsTheAddress(t *testing.T) {
 		}
 	}
 }
+
+// The detach takes the placement out once, and is done only when ArgoCD has applied the cluster without it.
+func TestClearMetalWorkerPolicy(t *testing.T) {
+	ctx := t.Context()
+	api := newFakeAPI()
+	s := NewWithAPI(api, testCfg(), "k")
+	key := s.cfg.ArgoNamespace + "/c"
+	api.apps[key] = map[string]any{
+		"metadata": map[string]any{"name": "c", "namespace": s.cfg.ArgoNamespace, "uid": "u", "labels": map[string]any{LabelManagedBy: ManagedByValue, LabelProject: "p", LabelService: "k"}},
+		"spec": map[string]any{"source": map[string]any{"targetRevision": MetalWorkerChartVersion, "helm": map[string]any{"valuesObject": map[string]any{
+			"kubernetesVersion": "1.35.10", "metalWorker": map[string]any{"intent": "r", "nodeName": "metal-1", "cidr": "10.100.0.9/32"}}}}},
+	}
+	held := errors.New("held")
+	s.WorkerChangeGuard = func(context.Context, string, string, string, string) error { return held }
+	leaving := false
+	s.WorkerDetachGuard = func(_ context.Context, service, project, id, uid, request string) error {
+		if service != "k" || project != "p" || id != "c" || uid != "u" {
+			t.Fatal("unrelated guard")
+		}
+		if !leaving {
+			return held
+		}
+		return nil
+	}
+	clear := func(request string) (bool, error) { return s.ClearMetalWorkerPolicy(ctx, "p", "c", "u", request) }
+	if _, err := clear("r"); !errors.Is(err, held) {
+		t.Fatal("a binding that is not leaving was cleared", err)
+	}
+	leaving = true
+	if _, err := clear("other"); err == nil || dig(api.apps[key], "spec", "source", "helm", "valuesObject", "metalWorker") == nil {
+		t.Fatal("the placement of another intent was cleared", err)
+	}
+	if done, err := clear("r"); err != nil || done {
+		t.Fatal(done, err)
+	}
+	if got := dig(api.apps[key], "spec", "source", "helm", "valuesObject"); !reflect.DeepEqual(got, map[string]any{"kubernetesVersion": "1.35.10"}) {
+		t.Fatalf("values %v", got)
+	}
+	if done, err := clear("r"); err != nil || done {
+		t.Fatal("done before ArgoCD applied it", err)
+	}
+	api.apps[key]["status"] = map[string]any{"sync": map[string]any{"status": "Synced", "comparedTo": jsonCopy(api.apps[key]["spec"])}}
+	if done, err := clear("r"); err != nil || !done {
+		t.Fatal(done, err)
+	}
+}

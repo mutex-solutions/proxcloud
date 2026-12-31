@@ -146,3 +146,66 @@ func TestMetalPortWorkerRules(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The fence takes the rules of the lease and puts the block in, on an open port at once and on a closed one before it
+// opens again. The block holds until it is no longer wanted.
+func TestFenceWorker(t *testing.T) {
+	ctx := t.Context()
+	f, p := newPortFake(t)
+	if err := p.EnsurePort(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SetStage(ctx, PortCustomer); err != nil {
+		t.Fatal(err)
+	}
+	policy := MetalWorkerPortPolicy{Workers: []string{"10.100.0.232"}, Endpoint: netip.MustParseAddr("192.0.2.5")}
+	if err := p.AddWorkerPeers(ctx, policy); err != nil {
+		t.Fatal(err)
+	}
+	blocked := []string{"192.0.2.5"}
+	p.Blocked = func(context.Context) ([]string, error) { return blocked, nil }
+	before := f.installs
+	for range 2 {
+		if err := p.FenceWorker(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if vm := f.vms[210]; len(vm.rules) != 1 || vm.rules[0].Type != "group" || !slices.Equal(f.blocked, blocked) || f.installs != before+1 {
+		t.Fatalf("rules %+v, blocked %v after %d installs", vm.rules, f.blocked, f.installs-before)
+	}
+	if o, err := p.Observe(ctx); err != nil || !o.Forwarding {
+		t.Fatalf("the machine lost its own network: %+v %v", o, err)
+	}
+	// A guest that restarted has lost the block, and the block of an expired certificate goes: neither is drift.
+	for _, now := range [][]string{nil, {"192.0.2.5"}} {
+		f.blocked = now
+		if _, err := p.Observe(ctx); err != nil || !slices.Equal(f.blocked, blocked) {
+			t.Fatalf("%v: blocked %v, %v", now, f.blocked, err)
+		}
+	}
+	blocked = nil
+	if _, err := p.Observe(ctx); err != nil || len(f.blocked) != 0 {
+		t.Fatalf("blocked %v, %v", f.blocked, err)
+	}
+	// Closed: no path, and no guest that has to answer.
+	if err := p.SetStage(ctx, PortClosed); err != nil {
+		t.Fatal(err)
+	}
+	blocked = []string{"192.0.2.5"}
+	if err := p.FenceWorker(ctx); err != nil || len(f.blocked) != 0 {
+		t.Fatal(f.blocked, err)
+	}
+	for _, step := range []func() error{func() error { return p.EnsurePort(ctx) }, func() error { return p.SetStage(ctx, PortCustomer) }} {
+		if err := step(); err != nil || !slices.Equal(f.blocked, blocked) {
+			t.Fatalf("a port opens without the block: %v, %v", f.blocked, err)
+		}
+	}
+	p.Blocked = func(context.Context) ([]string, error) { return nil, errPortIdentity }
+	if err := p.FenceWorker(ctx); err == nil {
+		t.Fatal("fenced without knowing what to block")
+	}
+	delete(f.vms, 210)
+	if err := p.FenceWorker(ctx); err != nil {
+		t.Fatal("a port VM that is gone has no path:", err)
+	}
+}

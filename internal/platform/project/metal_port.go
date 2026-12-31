@@ -159,11 +159,15 @@ func (h *Handler) metalPort(ctx context.Context, id string) (*pve.MetalPort, err
 		if err != nil {
 			return nil, false, err
 		}
-		if held.Binding != b || held.State == metal.WorkerLeaving {
+		if held.Binding != b {
 			return nil, false, metal.ErrConflict
+		}
+		if held.Detach != nil && held.Detach.Step == metal.DetachFence {
+			return nil, false, fmt.Errorf("%w: a detach is removing the worker rules of this port", metal.ErrConflict)
 		}
 		return h.metalWorkerPortPolicy(ctx, held)
 	}
+	p.Blocked = func(ctx context.Context) ([]string, error) { return s.BlockedEndpoints(ctx, id) }
 	p.Admit = func(ctx context.Context) error {
 		row, err := s.Port(ctx, id)
 		if err != nil {
@@ -276,8 +280,8 @@ func (h *Handler) wakeMetalPorts() {
 	}
 }
 
-// RunMetalPorts keeps every saved port as it is wanted. It runs with the operator routes off too: a port that is open
-// still needs a watcher. A slow port holds up no other one.
+// RunMetalPorts keeps every saved port as it is wanted and carries on every detach of a worker. It runs with the
+// operator routes off too: a port that is open still needs a watcher. A slow port holds up no other one.
 func (h *Handler) RunMetalPorts(ctx context.Context) {
 	var passes sync.WaitGroup
 	defer passes.Wait()
@@ -292,6 +296,17 @@ func (h *Handler) RunMetalPorts(ctx context.Context) {
 			passes.Go(func() {
 				if err := h.ReconcileMetalPort(ctx, id); err != nil && ctx.Err() == nil {
 					slog.Error("Metal port pass failed", "lease", id, "err", err)
+				}
+			})
+		}
+		leaving, err := h.metalNetwork.LeavingWorkers(ctx)
+		if err != nil && ctx.Err() == nil {
+			slog.Error("Metal worker detaches could not be read; none goes on", "err", err)
+		}
+		for _, hold := range leaving {
+			passes.Go(func() {
+				if err := h.ReconcileMetalDetach(ctx, hold); err != nil && ctx.Err() == nil {
+					slog.Error("Metal worker detach pass failed", "lease", hold.LeaseID, "err", err)
 				}
 			})
 		}

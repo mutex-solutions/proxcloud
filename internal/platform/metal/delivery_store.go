@@ -64,6 +64,11 @@ func (s *Store) deliveryCheckpoint(ctx context.Context, id string, e DeliveryEvi
 				return err
 			}
 		}
+		if e.Step == RequestReturn {
+			if err := guardActiveWorker(ctx, tx, id); err != nil {
+				return err
+			}
+		}
 		var site, node, instance string
 		var phase DeliveryPhase
 		err = tx.QueryRow(ctx, `SELECT site,node_uuid,instance_uuid,phase FROM metal_deliveries WHERE lease_id=$1`, id).Scan(&site, &node, &instance, &phase)

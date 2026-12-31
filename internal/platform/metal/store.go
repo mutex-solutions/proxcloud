@@ -120,7 +120,8 @@ ALTER TABLE metal_worker_intents
   ADD COLUMN IF NOT EXISTS node_name text NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS node_uid text NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS access_until timestamptz,
-  ADD COLUMN IF NOT EXISTS endpoint text NOT NULL DEFAULT '';
+  ADD COLUMN IF NOT EXISTS endpoint text NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS detach jsonb;
 CREATE UNIQUE INDEX IF NOT EXISTS metal_worker_lease_held ON metal_worker_intents (lease_id) WHERE cancelled IS NULL AND state <> 'released';
 CREATE UNIQUE INDEX IF NOT EXISTS metal_worker_cluster_held ON metal_worker_intents (service_id,cluster_id) WHERE cancelled IS NULL AND state <> 'released';
 DROP INDEX IF EXISTS metal_worker_lease_open;

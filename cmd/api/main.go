@@ -586,6 +586,7 @@ func run() error {
 			ks.WorkerChangeGuard = metalStore.GuardWorkerRelease
 			ks.WorkerReleaseGuard = metalStore.GuardWorkerRelease
 			ks.WorkerBindingGuard = metalStore.GuardWorkerBinding
+			ks.WorkerDetachGuard = metalStore.GuardWorkerDetach
 			ks.WorkerChartUpgradeGuard = metalStore.GuardWorkerChartUpgrade
 			// An autoscaler a suspension paused runs again only for a project that is enabled by then.
 			ks.ProjectEnabled = func(ctx context.Context, projectID string) (bool, error) {
@@ -916,6 +917,7 @@ func run() error {
 						adminAPIH.SetMetalWorkerBind(func(ctx context.Context, id, request, actor string) (metal.WorkerIntent, error) {
 							return projectH.BindMetalWorker(ctx, cfg.MetalIronicSite, id, request, actor)
 						})
+						adminAPIH.SetMetalWorkerDetach(projectH.DetachMetalWorker)
 						adminAPIH.SetMetalWorkerIntent(func(ctx context.Context, id string, in metal.WorkerIntentRequest, actor string) (metal.WorkerIntent, bool, error) {
 							return projectH.RecordWorkerIntent(ctx, cfg.MetalIronicSite, id, in, actor, cloudRepo.LookupClusterLifecycle)
 						})

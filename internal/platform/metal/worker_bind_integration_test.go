@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -15,39 +16,14 @@ import (
 // A hold that became a binding cannot be cancelled, keeps every change of the cluster and the isolation of the machine
 // away until it is released, and lets through the one writer that names it.
 func TestWorkerBindingStates(t *testing.T) {
-	ctx, db, s, _, _ := metalFixture(t)
-	metalProject(t, ctx, db, "p")
-	m := metalEnroll(t, ctx, s, 1)
-	l, _, err := s.Reserve(ctx, metal.Reservation{ProjectID: "p", MachineID: m.ID, RequestID: "req", ApprovalRef: "ok"}, "operator")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := s.BindNetwork(ctx, l.ID, metal.NetworkRequest{ProjectID: "p", Generation: l.Generation, Revision: l.Revision, ServiceID: "pve", VNet: "v1", CIDR: "10.1.2.0/24", IP: "10.1.2.9"}, "10.1.2.1", "operator", func(context.Context) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
+	ctx, db, s, l, in, c, hold := plannedWorker(t)
 	exec := func(sql string, args ...any) {
 		t.Helper()
 		if _, err := db.Pool.Exec(ctx, sql, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	exec(`UPDATE metal_leases SET assignment_state='offline_handover_verified',revision=4 WHERE id=$1`, l.ID)
-	exec(`INSERT INTO metal_deliveries VALUES ($1,'site','node',$2,'delivered')`, l.ID, metal.DeliveryInstance(l.ID, l.Generation))
-	exec(`INSERT INTO metal_gpu_inventories(machine_id,card_count,evidence_ref,receipt) VALUES ($1,0,'none','{"data":{"cards":[]}}')`, m.ID)
-
-	in := metal.WorkerIntentRequest{WorkerCheck: metal.WorkerCheck{ProjectID: "p", ClusterRowID: "row", Generation: l.Generation, Revision: 4}, ApplicationUID: "app", RequestID: "w"}
-	c, err := s.WorkerCandidate(ctx, l.ID, "site", in.WorkerCheck)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hold, created, err := s.RecordWorkerIntent(ctx, l.ID, in, c, metal.WorkerReport{LeaseID: l.ID, Generation: l.Generation, Revision: 4, ClusterRowID: "row", ApplicationUID: "app", VMWorkersAtMaximum: 14}, "k8s", "c", "operator", func(context.Context) error { return nil })
-	if err != nil || !created || hold.State != metal.WorkerPlanned {
-		t.Fatalf("%+v %t %v", hold, created, err)
-	}
-	conflict := func(err error) bool {
-		var he *httpx.HTTPError
-		return errors.Is(err, metal.ErrConflict) || errors.As(err, &he) && he.Status == http.StatusConflict
-	}
+	conflict := workerConflict
 	change := func() error { return s.GuardWorkerRelease(ctx, "k8s", "p", "c", "app") }
 	writer := func(request string) error { return s.GuardWorkerBinding(ctx, "k8s", "p", "c", "app", request) }
 	chart := func() error { return s.GuardWorkerChartUpgrade(ctx, "k8s", "p", "c", "app") }
@@ -105,7 +81,50 @@ func TestWorkerBindingStates(t *testing.T) {
 	}
 	// The lease and the cluster are free for the next hold.
 	in.Revision, in.RequestID = 6, "w2"
-	if _, created, err := s.RecordWorkerIntent(ctx, l.ID, in, c, metal.WorkerReport{LeaseID: l.ID, Generation: l.Generation, Revision: 6, ClusterRowID: "row", ApplicationUID: "app", VMWorkersAtMaximum: 14}, "k8s", "c", "operator", func(context.Context) error { return nil }); err != nil || !created {
-		t.Fatal("no hold after the release", created, err)
+	recordWorker(t, ctx, s, l, in, c)
+}
+
+func workerConflict(err error) bool {
+	var he *httpx.HTTPError
+	return errors.Is(err, metal.ErrConflict) || errors.As(err, &he) && he.Status == http.StatusConflict
+}
+
+// plannedWorker is a delivered lease at revision 5 with a planning hold "w" for the cluster k8s/c.
+func plannedWorker(t *testing.T) (context.Context, *pgdoc.DB, *metal.Store, metal.Lease, metal.WorkerIntentRequest, metal.WorkerCandidate, metal.WorkerIntent) {
+	t.Helper()
+	ctx, db, s, _, _ := metalFixture(t)
+	metalProject(t, ctx, db, "p")
+	m := metalEnroll(t, ctx, s, 1)
+	l, _, err := s.Reserve(ctx, metal.Reservation{ProjectID: "p", MachineID: m.ID, RequestID: "req", ApprovalRef: "ok"}, "operator")
+	if err != nil {
+		t.Fatal(err)
 	}
+	if _, _, err := s.BindNetwork(ctx, l.ID, metal.NetworkRequest{ProjectID: "p", Generation: l.Generation, Revision: l.Revision, ServiceID: "pve", VNet: "v1", CIDR: "10.1.2.0/24", IP: "10.1.2.9"}, "10.1.2.1", "operator", func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := db.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`UPDATE metal_leases SET assignment_state='offline_handover_verified',revision=4 WHERE id=$1`, l.ID)
+	exec(`INSERT INTO metal_deliveries VALUES ($1,'site','node',$2,'delivered')`, l.ID, metal.DeliveryInstance(l.ID, l.Generation))
+	exec(`INSERT INTO metal_gpu_inventories(machine_id,card_count,evidence_ref,receipt) VALUES ($1,0,'none','{"data":{"cards":[]}}')`, m.ID)
+
+	in := metal.WorkerIntentRequest{WorkerCheck: metal.WorkerCheck{ProjectID: "p", ClusterRowID: "row", Generation: l.Generation, Revision: 4}, ApplicationUID: "app", RequestID: "w"}
+	c, err := s.WorkerCandidate(ctx, l.ID, "site", in.WorkerCheck)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ctx, db, s, l, in, c, recordWorker(t, ctx, s, l, in, c)
+}
+
+func recordWorker(t *testing.T, ctx context.Context, s *metal.Store, l metal.Lease, in metal.WorkerIntentRequest, c metal.WorkerCandidate) metal.WorkerIntent {
+	t.Helper()
+	hold, created, err := s.RecordWorkerIntent(ctx, l.ID, in, c, metal.WorkerReport{LeaseID: l.ID, Generation: l.Generation, Revision: in.Revision, ClusterRowID: "row", ApplicationUID: "app", VMWorkersAtMaximum: 14}, "k8s", "c", "operator", func(context.Context) error { return nil })
+	if err != nil || !created || hold.State != metal.WorkerPlanned {
+		t.Fatalf("%+v %t %v", hold, created, err)
+	}
+	return hold
 }

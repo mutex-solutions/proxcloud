@@ -60,8 +60,7 @@ func (s *Service) WorkerSnapshot(ctx context.Context, projectID, id string, limi
 	if uid == "" || rv == "" || !managedBy(app) || digStr(app, "metadata", "name") != id || digStr(app, "metadata", "labels", LabelProject) != projectID || digStr(app, "metadata", "labels", LabelService) != s.serviceID {
 		return out, ErrNoCluster
 	}
-	source := dig(app, "spec", "source")
-	if source == nil || app["operation"] != nil || digStr(app, "status", "health", "status") != "Healthy" || digStr(app, "status", "sync", "status") != "Synced" || !reflect.DeepEqual(source, dig(app, "status", "sync", "comparedTo", "source")) {
+	if !appSynced(app) || digStr(app, "status", "health", "status") != "Healthy" {
 		return out, errWorkerCapacity
 	}
 	values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
@@ -106,6 +105,12 @@ func (s *Service) WorkerSnapshot(ctx context.Context, projectID, id string, limi
 		return WorkerSnapshot{}, errWorkerCapacity
 	}
 	return out, nil
+}
+
+// appSynced: ArgoCD has applied the Application as it is now.
+func appSynced(app map[string]any) bool {
+	source := dig(app, "spec", "source")
+	return source != nil && app["operation"] == nil && digStr(app, "status", "sync", "status") == "Synced" && reflect.DeepEqual(source, dig(app, "status", "sync", "comparedTo", "source"))
 }
 
 func workerNumber(v any, limit int) (int, bool) {
@@ -257,12 +262,7 @@ func (s *Service) SetMetalWorkerPolicy(ctx context.Context, projectID, clusterID
 	}
 	desired := map[string]any{"intent": requestID, "nodeName": nodeName, "cidr": netip.PrefixFrom(address, 32).String()}
 	already := errors.New("Metal policy already set")
-	err := s.patchClusterAppGuarded(ctx, clusterID, func(work context.Context, id string, app map[string]any) error {
-		if digStr(app, "metadata", "uid") != uid || digStr(app, "metadata", "labels", LabelProject) != projectID || digStr(app, "metadata", "labels", LabelService) != s.serviceID {
-			return ErrNoCluster
-		}
-		return s.WorkerBindingGuard(work, s.serviceID, projectID, id, uid, requestID)
-	}, func(_ context.Context, app map[string]any) error {
+	err := s.patchMetalWorker(ctx, projectID, clusterID, uid, requestID, s.WorkerBindingGuard, func(app map[string]any) error {
 		version := digStr(app, "spec", "source", "targetRevision")
 		if !ChartHasMetalWorker(version) {
 			return errWorkerChart
@@ -284,6 +284,41 @@ func (s *Service) SetMetalWorkerPolicy(ctx context.Context, projectID, clusterID
 		return false, nil
 	}
 	return err == nil, err
+}
+
+func (s *Service) patchMetalWorker(ctx context.Context, projectID, clusterID, uid, requestID string, guard func(ctx context.Context, serviceID, projectID, clusterID, appUID, requestID string) error, mutate func(map[string]any) error) error {
+	return s.patchClusterAppGuarded(ctx, clusterID, func(work context.Context, id string, app map[string]any) error {
+		if digStr(app, "metadata", "uid") != uid || digStr(app, "metadata", "labels", LabelProject) != projectID || digStr(app, "metadata", "labels", LabelService) != s.serviceID {
+			return ErrNoCluster
+		}
+		return guard(work, s.serviceID, projectID, id, uid, requestID)
+	}, func(_ context.Context, app map[string]any) error { return mutate(app) })
+}
+
+// ClearMetalWorkerPolicy takes the binding's placement out of the Application again, which gives the cluster its own
+// announcement setting back. It answers true once ArgoCD has applied the Application without it.
+func (s *Service) ClearMetalWorkerPolicy(ctx context.Context, projectID, clusterID, uid, requestID string) (bool, error) {
+	if requestID == "" || s.WorkerDetachGuard == nil {
+		return false, errWorkerCapacity
+	}
+	already, synced := errors.New("no Metal policy"), false
+	err := s.patchMetalWorker(ctx, projectID, clusterID, uid, requestID, s.WorkerDetachGuard, func(app map[string]any) error {
+		values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
+		policy, _ := values["metalWorker"].(map[string]any)
+		if len(policy) == 0 {
+			synced = appSynced(app)
+			return already
+		}
+		if policy["intent"] != requestID {
+			return httpx.NewError(409, 409, "The cluster carries the Metal worker placement of another intent")
+		}
+		delete(values, "metalWorker")
+		return nil
+	})
+	if errors.Is(err, already) {
+		return synced, nil
+	}
+	return false, err
 }
 
 var errWorkerChart = httpx.NewError(409, 409, "Apply the Metal-capable platform chart update before binding a physical worker")

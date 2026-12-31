@@ -144,6 +144,24 @@ func (p MetalPort) AddWorkerPeers(ctx context.Context, policy MetalWorkerPortPol
 // RemoveWorkerPeers deletes every rule marked with the lease, also while the port is closed.
 func (p MetalPort) RemoveWorkerPeers(ctx context.Context) error { return p.workerPeers(ctx, nil) }
 
+// FenceWorker takes the machine off the workers and its cluster API: no rule of the lease is left, and the port VM drops
+// every packet to the addresses in Blocked. The guest drops them before it forwards, so a connection that is already
+// open ends too, which a Proxmox rule would let live on. A port that is closed has no path and gets the block before it
+// opens again; neither has a VM that is gone.
+func (p MetalPort) FenceWorker(ctx context.Context) error {
+	if err := p.RemoveWorkerPeers(ctx); err != nil {
+		if id, gone, goneErr := p.gone(ctx); goneErr == nil && (gone || id == nil) {
+			return nil
+		}
+		return err
+	}
+	v, err := p.owned(ctx)
+	if err != nil || !v.running || v.isolated() {
+		return err
+	}
+	return p.checkGuest(ctx, v)
+}
+
 func (p MetalPort) workerPeers(ctx context.Context, want []FirewallRule) error {
 	if p.Maintenance != nil {
 		return conflictf("Not a delivered Metal port")
