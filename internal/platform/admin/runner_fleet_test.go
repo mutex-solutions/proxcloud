@@ -13,6 +13,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -63,6 +64,40 @@ func TestPrepareRunnerSiteGate(t *testing.T) {
 	})
 	if w := tuDo(r, "POST", path, body, operator); w.Code != http.StatusConflict || w.Header().Get("Retry-After") == "" {
 		t.Fatalf("busy SDN lock: %d %v", w.Code, w.Header())
+	}
+}
+
+func TestRunnerSiteDraftGate(t *testing.T) {
+	h := &Handler{adminIssuer: "operator-realm"}
+	r := chi.NewRouter()
+	h.Routes(r)
+	const path = "/admin/runners/site-draft"
+	const body = `{"serviceId":"compute","nodes":["pve1"],"cidr":"10.35.2.0/24","gateway":"10.35.2.1","cases":[{"id":"S0","result":"trial"}]}`
+	operator := &httpx.RequestContext{Issuer: "operator-realm"}
+	for _, tc := range []struct {
+		name, body string
+		caller     *httpx.RequestContext
+		want       int
+	}{
+		{"tenant", body, &httpx.RequestContext{Sub: "tenant", Issuer: "tenant-realm"}, http.StatusForbidden},
+		{"own fingerprint", body[:len(body)-1] + `,"providerGeneration":"x"}`, operator, http.StatusBadRequest},
+		{"unknown case field", strings.Replace(body, `"id"`, `"approved":true,"id"`, 1), operator, http.StatusBadRequest},
+		{"no node", strings.Replace(body, `"pve1"`, ``, 1), operator, http.StatusBadRequest},
+		{"unwired", body, operator, http.StatusServiceUnavailable},
+	} {
+		if w := tuDo(r, "POST", path, tc.body, tc.caller); w.Code != tc.want {
+			t.Errorf("%s: %d %s", tc.name, w.Code, w.Body)
+		}
+	}
+	h.SetRunnerSiteDraft(func(context.Context, *externalservice.ExternalService, project.RunnerSiteRequest) project.RunnerSiteDraft {
+		t.Error("drafted for an unknown provider")
+		return project.RunnerSiteDraft{}
+	})
+	if w := tuDo(r, "POST", path, body, operator); w.Code != http.StatusNotFound {
+		t.Errorf("unknown provider: %d", w.Code)
+	}
+	if !auditSkip("/api/v1" + path) {
+		t.Error("a draft changes nothing, but would be audited as a create")
 	}
 }
 

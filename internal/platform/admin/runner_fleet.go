@@ -9,6 +9,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -133,6 +134,37 @@ func (h *Handler) prepareRunnerSite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.OK(w, map[string]any{"id": es.ID, "pool": pve.RunnerVMPool, "zone": pve.RunnerZone, "vnet": pve.RunnerVNet})
+}
+
+// SetRunnerSiteDraft wires project.Handler.DraftRunnerSite with the approvals of this start.
+func (h *Handler) SetRunnerSiteDraft(f func(context.Context, *externalservice.ExternalService, project.RunnerSiteRequest) project.RunnerSiteDraft) {
+	h.runnerSiteDraft = f
+}
+
+// draftRunnerSite answers the private site record for the operator's files. It changes and approves nothing.
+func (h *Handler) draftRunnerSite(w http.ResponseWriter, r *http.Request) {
+	if !h.gate(w, r, "You do not have the required permission: ", externalServiceManagePerm, "admin:cloud_resource:manage") {
+		return
+	}
+	var req project.RunnerSiteRequest
+	if !decodeStrictBodyN(w, r, &req, 64<<10) {
+		return
+	}
+	if req.ServiceID == "" || len(req.Nodes) == 0 || len(req.Nodes) > 64 || req.CIDR == "" || req.Gateway == "" {
+		httpx.WriteError(w, httpx.BadRequest("Specify serviceId, nodes, cidr and gateway"))
+		return
+	}
+	if h.runnerSiteDraft == nil {
+		httpx.Err(w, 503, 503, "Runner site drafts unavailable: this portal runs without a database or Proxmox support")
+		return
+	}
+	es, ok := h.loadServiceOr(w, r, req.ServiceID)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	httpx.OK(w, h.runnerSiteDraft(ctx, es, req))
 }
 
 // runnerPrepareErr answers the operator with the reason and has it logged. The

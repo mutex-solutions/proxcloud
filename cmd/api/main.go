@@ -1406,6 +1406,9 @@ func run() error {
 		return fmt.Errorf("template update sandbox store: %w", err)
 	}
 	adminH.SetTemplateUpdates(tuSvc)
+	adminH.SetRunnerSiteDraft(func(ctx context.Context, es *externalservice.ExternalService, req project.RunnerSiteRequest) project.RunnerSiteDraft {
+		return projectH.DraftRunnerSite(ctx, tuSvc, runnerApprovals, es, req)
+	})
 	runnersServed := false
 	if cfg.Server.GitHubRunnerController {
 		// Site and image approvals are independent of this switch. Do not

@@ -1015,6 +1015,36 @@ class ScriptDryRunTests(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("invalid VAULT_NATIVE_ADDRESS '0.0.0.0'", refused.stderr)
 
+    def test_runner_files_reach_the_api_alone_and_stay_off(self):
+        install = Install(self)
+        self.assertEqual(install.install(*BASE, "--tls", "internal").returncode, 0)
+        install.adopt()
+        env = install.dir / ".env"
+        base = env.read_text()
+        guide = (ROOT / "docs/github-runners.md").read_text()
+        example, = re.findall(r"(?s)```ini\n(.*?)```", guide)
+        env.write_text(base.replace("COMPOSE_FILE=compose.yaml\n", "COMPOSE_FILE=compose.yaml:compose.runners.yaml\n") +
+                       example.replace("<project ID>,<project ID>", "p1,p2"))
+        result = install.run("install", "--dry-run", "--operator-email", "ops@example.com", "--template-updates")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(read_env(install.dir)["COMPOSE_FILE"], "compose.yaml:compose.runners.yaml")
+        model = self.compose_model(install, "internal")
+        if model is None:
+            return
+        api = model["services"]["api"]
+        root = "/etc/proxcloud/runners"
+        self.assertEqual({k: v for k, v in api["environment"].items() if "RUNNER" in k or k.endswith("UPDATES_VM_ENABLED")}, {
+            "PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED": "true",
+            "PROXCLOUD_GITHUB_RUNNERS_LINK_PROJECTS": "p1,p2",
+            "PROXCLOUD_GITHUB_RUNNER_CONTROLLER": "false",
+            "PROXCLOUD_GITHUB_RUNNER_APPROVALS_FILE": root + "/approvals.json",
+            "PROXCLOUD_GITHUB_RUNNER_SITE_FILE": root + "/site.json"})
+        mount, = [v for v in api["volumes"] if v["target"] == root]
+        self.assertEqual((mount["type"], mount["source"], mount["read_only"], mount["bind"].get("create_host_path", False)),
+                         ("bind", "/etc/proxcloud-runners", True, False))
+        for name, service in model["services"].items():
+            self.assertEqual(name == "api", root in str(service), name)
+
     def check_compose_model(self, install, mode, values):
         model = self.compose_model(install, mode)
         if model is None:
@@ -1080,6 +1110,7 @@ class ScriptDryRunTests(unittest.TestCase):
         self.assertEqual(services["admin"]["labels"]["traefik.http.routers.admin.rule"], "Host(`admin.cloud.example.com`)")
         for name, service in services.items():
             self.assertEqual(service["logging"]["options"]["max-size"], "10m", name)
+        self.assertNotIn("GITHUB_RUNNER", str(api))  # only compose.runners.yaml sets them
         # Without --cluster-gateway the API publishes nothing and serves no gateway.
         self.assertNotIn("ports", services["api"])
         self.assertNotIn("PROXCLOUD_CSI_GATEWAY_ADDR", api)

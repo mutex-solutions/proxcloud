@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -141,21 +142,8 @@ func (s runnerSiteProof) firstEnd(trialOnly bool) time.Time {
 
 func (s runnerSiteProof) valid(pin func(string) bool, now time.Time) bool {
 	if !runnerHexDigest.MatchString(s.Nonce) || strings.Count(s.Nonce, string(s.Nonce[0])) == len(s.Nonce) || !runnerProofName.MatchString(s.Service) || !runnerHexDigest.MatchString(s.ProviderGeneration) || !runnerHexDigest.MatchString(s.Cluster) || !runnerHexDigest.MatchString(s.NetworkDigest) ||
-		s.PoolLimit < 1 || s.PoolLimit > 1000 || s.SiteLimit < s.PoolLimit || s.SiteLimit > 1000 || s.MaxCreating < 1 || s.MaxCreating > 2 ||
-		len(s.Nodes) < 1 || len(s.Nodes) > 64 || len(s.AllowedOrganizations) < 1 || len(s.AllowedOrganizations) > 100 {
+		len(s.Nodes) < 1 || len(s.Nodes) > 64 || len(s.settingsProblems()) != 0 {
 		return false
-	}
-	cap, ok := reviewedRunnerAddressCapacity(s.Network)
-	if !ok || cap < s.SiteLimit {
-		return false
-	}
-	seenOrg := map[string]bool{}
-	for _, name := range s.AllowedOrganizations {
-		fold := strings.ToLower(name)
-		if !runnerProofName.MatchString(name) || len(name) > 39 || strings.ContainsAny(name, "_.") || strings.HasSuffix(name, "-") || seenOrg[fold] {
-			return false
-		}
-		seenOrg[fold] = true
 	}
 	seenNode := map[string]bool{}
 	seenVM := map[int]bool{}
@@ -166,6 +154,79 @@ func (s runnerSiteProof) valid(pin func(string) bool, now time.Time) bool {
 		seenNode[node.Node], seenVM[node.Template] = true, true
 	}
 	return true
+}
+
+// settingsProblems checks what the operator chooses: the limits, the network and the organizations.
+func (s runnerSiteProof) settingsProblems() (out []RunnerSiteProblem) {
+	add := func(check, format string, a ...any) {
+		out = append(out, RunnerSiteProblem{check, fmt.Sprintf(format, a...)})
+	}
+	if s.PoolLimit < 1 || s.PoolLimit > s.SiteLimit || s.SiteLimit > 1000 {
+		add("limits", "poolLimit must be at least 1 and at most siteLimit, and siteLimit at most 1000")
+	}
+	if s.MaxCreating < 1 || s.MaxCreating > 2 {
+		add("limits", "maxCreating must be 1 or 2")
+	}
+	if cap, ok := reviewedRunnerAddressCapacity(s.Network); !ok {
+		add("network", "cidr must be a private IPv4 network of /16 to /30, gateway a usable address in it, resolver a public IPv4 address, and deny 1 or more IPv4 networks that do not contain the resolver")
+	} else if cap < s.SiteLimit {
+		add("limits", "siteLimit is %d, but the network has addresses for only %d runners: lower it or prepare a larger network", s.SiteLimit, cap)
+	}
+	if len(s.AllowedOrganizations) < 1 || len(s.AllowedOrganizations) > 100 {
+		add("organizations", "name 1 to 100 GitHub organizations")
+	}
+	seen := map[string]bool{}
+	for _, name := range s.AllowedOrganizations {
+		fold := strings.ToLower(name)
+		if !runnerProofName.MatchString(name) || len(name) > 39 || strings.ContainsAny(name, "_.") || strings.HasSuffix(name, "-") || seen[fold] {
+			add("organizations", "%q is not the login of a GitHub organization, or is listed twice", name)
+		}
+		seen[fold] = true
+	}
+	return out
+}
+
+// problem says why a result cannot be used, "" when it can.
+func (g runnerGateProof) problem(now time.Time) string {
+	days := 90
+	if g.Result == "trial" {
+		days = 14
+	}
+	switch {
+	case g.Result != "pass" && g.Result != "trial":
+		return "result must be pass, or trial while it is not measured yet"
+	case !runnerProofRef.MatchString(g.ReviewRef):
+		return "reviewRef must name where its result is kept (3 to 192 letters, digits and _.:/@#-)"
+	case g.MeasuredAt.IsZero() || g.MeasuredAt.After(now):
+		return "measuredAt must be a time in the past"
+	case !g.ValidUntil.After(now):
+		return "it has expired, measure it again"
+	case g.ValidUntil.Sub(g.MeasuredAt) > time.Duration(days)*24*time.Hour:
+		return fmt.Sprintf("validUntil can be at most %d days after measuredAt", days)
+	}
+	return ""
+}
+
+// runnerGateProblems names every case that is missing, expired or not usable.
+func runnerGateProblems(gates []runnerGateProof, now time.Time) (out []RunnerSiteProblem) {
+	add := func(id, why string) { out = append(out, RunnerSiteProblem{"case", id + ": " + why}) }
+	seen := map[string]bool{}
+	for _, g := range gates {
+		if !slices.Contains(requiredRunnerGateCases, g.ID) {
+			add(strconv.Quote(g.ID), "there is no such case")
+		} else if seen[g.ID] {
+			add(g.ID, "it is listed twice")
+		} else if why := g.problem(now); why != "" {
+			add(g.ID, why)
+		}
+		seen[g.ID] = true
+	}
+	for _, id := range requiredRunnerGateCases {
+		if !seen[id] {
+			add(id, "it is missing. Add its result, or trial for at most 14 days while it is not measured yet")
+		}
+	}
+	return out
 }
 
 // slots is how many runner VMs one pool may start on the site now. One expired case on any node ends new work on all of
@@ -181,27 +242,13 @@ func (n runnerNodeProof) valid(pin func(string) bool, now time.Time) bool {
 	if !runnerProofName.MatchString(n.Node) || !runnerProofName.MatchString(n.Store) || !runnerProofRef.MatchString(n.ManagerVersion) ||
 		n.Template < 100 || n.Template > 999999999 || n.Template == pve.CSIControllerVMID || (n.StorageKind != "lvmthin" && n.StorageKind != "zfspool") ||
 		!runnerManifest.MatchString(n.Manifest) || !pin(n.Manifest) || !runnerProofVersion.MatchString(n.Version) ||
-		!runnerPVEDigest.MatchString(n.SmokeConfigDigest) || !runnerPVEDigest.MatchString(n.ConfigDigest) || len(n.Gates) != len(requiredRunnerGateCases) || !knownNetworkGates(n.NetworkGates) {
+		!runnerPVEDigest.MatchString(n.SmokeConfigDigest) || !runnerPVEDigest.MatchString(n.ConfigDigest) || !knownNetworkGates(n.NetworkGates) {
 		return false
 	}
-	seen := map[string]bool{}
-	for _, g := range n.Gates {
-		if seen[g.ID] || !slices.Contains(requiredRunnerGateCases, g.ID) || !g.valid(now) {
-			return false
-		}
-		seen[g.ID] = true
-	}
-	return true
+	return len(runnerGateProblems(n.Gates, now)) == 0
 }
 
-func (g runnerGateProof) valid(now time.Time) bool {
-	longest := 90 * 24 * time.Hour
-	if g.Result == "trial" {
-		longest = 14 * 24 * time.Hour
-	}
-	return (g.Result == "pass" || g.Result == "trial") && runnerProofRef.MatchString(g.ReviewRef) &&
-		!g.MeasuredAt.IsZero() && !g.MeasuredAt.After(now) && g.ValidUntil.After(now) && g.ValidUntil.Sub(g.MeasuredAt) <= longest
-}
+func (g runnerGateProof) valid(now time.Time) bool { return g.problem(now) == "" }
 
 func reviewedRunnerAddressCapacity(n RunnerNetworkSettings) (int, bool) {
 	p, pe := netip.ParsePrefix(n.CIDR)

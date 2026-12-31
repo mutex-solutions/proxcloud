@@ -1,4 +1,4 @@
-# GitHub runner pools: capacity preview
+# GitHub runner pools
 
 Open **Platform → GitHub runners** on a Proxmox project where you can manage
 cloud resources. Select an active, non-GPU size with a root disk. **Preview
@@ -6,6 +6,61 @@ quota** checks the project's current quota, not GitHub access or node availabili
 It does not reserve anything. A proposed `runs-on` line does not mean a runner
 is online. Linking an organization does not enable a VM worker or charging.
 What a pool costs is under [Standby and job prices](#standby-and-job-prices).
+
+## From nothing to the first job
+
+Everything is off by default. An operator does steps 1 to 5 once per site, a project
+manager steps 6 to 9 per project.
+
+1. **Check what the site needs.**
+   - A Proxmox provider whose TLS certificate the portal verifies (the CA certificate or fingerprint is
+     saved, verification is on) and whose SDN apply guard is on.
+   - `Sys.Audit` on `/access` for the provider's token ([command](#prepare-a-runner-site)).
+   - The datacenter firewall on, and `nftables: 1` on every node (Node > Firewall > Options).
+   - On every runner node a local LVM-thin or ZFS store for disk images, and all nodes online.
+   - VM template updates on (`PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true`).
+2. **Give every API replica the settings and files** ([Compose and Helm](#settings-and-files)): the projects that may
+   connect GitHub, the approvals file and the path of the site file. The controller stays off. Register the
+   [`runners` GitHub App](github-app-registration.md), which is separate from the one for builds. A site that already has a
+   price plan adds the [two runner price rules](#standby-and-job-prices): without them standby and jobs are free.
+3. **[Prepare the network](#prepare-a-runner-site)** with all runner nodes.
+4. **Bring in the image.** [Approve its digest](#approve-the-image-and-the-site) and restart the API. Then on
+   **System > Template updates** import it on each runner node, run its smoke test and publish it
+   ([details](template-updates.md)). Access to the image package has nothing to do with the
+   `runners` App: that App never reads a package.
+5. **Admit the site.** Collect the [cases](#what-each-case-asks), [draft the site record](#draft-the-site-record), review it,
+   save it, approve its commitment, switch the controller on and restart the API. `GET /api/v1/admin/runners/fleet` now names
+   the provider under `sites`.
+6. **[Connect the organization](#connect-an-organization)** in **Platform > GitHub runners**. On GitHub, make a runner
+   group that is restricted to private repositories.
+7. **Reserve a pool** with that group's exact name. The new pool is `PAUSED`. **Request resume** and wait for
+   `ACTIVE`; with an idle target of one, the first VM starts now.
+8. **Run a small workflow** in a private repository of the group. `runs-on` is the pool's name:
+
+   ```yaml
+   name: runner-check
+   on: workflow_dispatch
+   jobs:
+     hello:
+       runs-on: linux-build
+       timeout-minutes: 10
+       steps:
+         - run: uname -a && docker version
+   ```
+
+   **View slots and jobs** shows the VM and the job. The VM is deleted after its one job and, up to the idle target, replaced.
+9. **Leave cleanly.** **Drain pool**, wait for `PAUSED`, then **Delete pool** and wait until it is gone. The
+   quota is free only then.
+
+**Renew before a case expires.** `trialUntil` in the fleet view, or the earliest `ValidUntil` in the record, is when the site stops taking
+new jobs. Draft the record again with the new results, replace the record in the site file and its
+commitment in the approvals file, and restart the API. Pools stay as they are. A saved change of the provider's
+connection, an upgrade of Proxmox and a new image on a node also need a new record.
+
+**Take runners off a site in this order:** drain and delete every pool; set the controller to `false`; empty
+`commitments` and remove the site file; restart the API; withdraw the image under **Template updates**; delete the
+`pcrunnet` subnet and vnet, the zone `pcrunzon` and the empty pool `proxcloud-runners` in Proxmox and apply the SDN change. Switching the
+controller off first leaves VMs and registrations that nothing cleans up until it is on again.
 
 ## Example
 
@@ -200,9 +255,9 @@ For pool creation, edits, resume and each slot reservation the portal rechecks
 the bound installation owner, requests only a runner-read installation token,
 looks up the group by exact name and reads its [current policy](https://docs.github.com/en/rest/actions/self-hosted-runner-groups#get-a-self-hosted-runner-group-for-an-organization).
 Public, ambiguous, incomplete or unverifiable inherited policies are denied.
-Bindings older than five minutes cannot authorize a new slot. A live worker
-must also recheck before each credential and at least every five minutes, even
-without new reservations; no such worker is enabled here. GitHub enforces the
+Bindings older than five minutes cannot authorize a new slot. The controller
+also rechecks before each credential and at least every five minutes, even
+without new reservations. GitHub enforces the
 group; a policy change could allow a public job in that interval. Fork approval
 settings are not checked. Only run trusted workflows: jobs have guest root.
 
@@ -303,10 +358,10 @@ so restart the API after a change.
    After a restart without the digest, imports, smoke tests and publication of
    the image are refused. A smoke test that was already queued fails with
    `runner_image_not_approved`; the VM of an interrupted test is still removed.
-2. Write the site file, set `PROXCLOUD_GITHUB_RUNNER_CONTROLLER=true` and restart.
-   A record that is not approved is refused, and the log line names its
-   commitment. Check the record, add that commitment to `commitments` and
-   restart once more. Any later change of the record has another commitment
+2. [Draft the site record](#draft-the-site-record) and check it. Save it as the site file, add its
+   commitment to `commitments`, set `PROXCLOUD_GITHUB_RUNNER_CONTROLLER=true` and
+   restart. A record that is not approved is refused, and the log line names its
+   commitment. Any later change of the record has another commitment
    and needs a new approval.
 
 An unknown field, a short digest, a tag instead of a digest or a duplicate
@@ -316,12 +371,39 @@ the audit trail at every start (`GITHUB_RUNNER_APPROVALS`). No API request,
 image tag or project setting can approve anything.
 
 Each path is absolute and leads to a regular file of at most 512 KiB that only
-its owner may write; read permission and symbolic links do not matter. A mounted
-Kubernetes Secret fits as it is:
+its owner may write; read permission and symbolic links do not matter.
+
+### Settings and files
+
+**Compose.** Make a directory for the two files that only the API's user (UID 10001) can read,
+and write `approvals.json` there. `site.json` follows in step 5.
+
+```sh
+install -d -o 10001 -g 10001 -m 0700 /etc/proxcloud-runners
+install -o 10001 -g 10001 -m 0400 approvals.json /etc/proxcloud-runners/approvals.json
+```
+
+Then append `:compose.runners.yaml` to `COMPOSE_FILE` in `deploy/compose/.env`, add these lines and run
+`./proxcloud-up.sh install --template-updates`:
+
+```ini
+GITHUB_RUNNER_DIR=/etc/proxcloud-runners
+GITHUB_RUNNERS_LINK_PROJECTS=<project ID>,<project ID>
+GITHUB_RUNNER_CONTROLLER=false
+```
+
+After a change of a file alone, run `docker compose restart api`.
+
+**Helm.** A mounted Secret fits as it is. Make it before the upgrade, and restart the API deployment after each change:
+`kubectl create secret generic proxcloud-runners --from-file=approvals.json --dry-run=client -o yaml | kubectl apply -f -`
+in the portal's namespace. Run it again with `--from-file=site.json` added, and at each renewal.
 
 ```yaml
 api:
   extraEnv:
+    - {name: PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED, value: "true"}
+    - {name: PROXCLOUD_GITHUB_RUNNERS_LINK_PROJECTS, value: "<project ID>"}
+    - {name: PROXCLOUD_GITHUB_RUNNER_CONTROLLER, value: "false"} # "true" once the site record is approved
     - {name: PROXCLOUD_GITHUB_RUNNER_APPROVALS_FILE, value: /etc/proxcloud/runners/approvals.json}
     - {name: PROXCLOUD_GITHUB_RUNNER_SITE_FILE, value: /etc/proxcloud/runners/site.json}
   extraVolumes:
@@ -330,6 +412,91 @@ api:
   extraVolumeMounts:
     - {name: runners, mountPath: /etc/proxcloud/runners, readOnly: true}
 ```
+
+### Draft the site record
+
+An operator with `admin:service:manage` and `admin:cloud_resource:manage` sends
+`POST /api/v1/admin/runners/site-draft`. It works while the controller is off, only reads, and
+approves nothing. `cidr`, `gateway` and `nodes` are those of the preparation:
+
+```json
+{
+  "serviceId": "compute",
+  "nodes": ["pve1"],
+  "cidr": "10.35.2.0/24",
+  "gateway": "10.35.2.1",
+  "resolver": "9.9.9.9",
+  "deny": ["198.51.100.0/24"],
+  "poolLimit": 4,
+  "siteLimit": 8,
+  "maxCreating": 2,
+  "organizations": ["example-org"],
+  "cases": [
+    {"id": "S0", "result": "pass", "reviewRef": "qualification/2027-01/s0", "measuredAt": "2027-01-04T09:00:00Z", "validUntil": "2027-04-04T09:00:00Z"},
+    {"id": "S4", "result": "trial", "reviewRef": "qualification/2027-01/s4", "measuredAt": "2027-01-05T09:00:00Z", "validUntil": "2027-01-19T09:00:00Z"}
+  ]
+}
+```
+
+- `resolver` is the public DNS server that the runner VMs use.
+- `deny` names every public range of your own that a job must not reach: node addresses, customer
+  networks, sites behind a VPN. Private, shared and reserved IPv4 ranges and all of IPv6 are always denied. At least one entry is needed.
+- `poolLimit` caps one pool, `siteLimit` all of them, `maxCreating` (1 or 2) the VMs that start on one node at the same time.
+- `cases` has one entry for [each case](#what-each-case-asks). They count for every named node. `reviewRef` says where you keep the result.
+
+The answer has either problems or a record. Each problem names the failed check and what to do, and all of
+them come at once:
+
+```json
+{"data": {"problems": [
+  {"check": "network", "message": "Node pve1 runs the legacy iptables firewall: set nftables to 1 (Node > Firewall > Options)"},
+  {"check": "case", "message": "S1(a): it is missing. Add its result, or trial for at most 14 days while it is not measured yet"}
+]}}
+```
+
+| `check` | Look at |
+|---|---|
+| `tls`, `sdn-guard`, `provider` | The provider: TLS verification, the SDN apply guard, its saved connection, names or ranges that it shares with runners. |
+| `nodes`, `node` | Node names, offline members, quorum; a node that changed while the draft was made. |
+| `pool`, `network` | The [preparation](#prepare-a-runner-site), SDN changes that are not applied, the grant on `/access`, the firewall. |
+| `deny` | A provider network that is missing from `deny`. |
+| `image`, `store` | The approved digest, then import, smoke test and publication on that node; a local LVM-thin or ZFS store. |
+| `limits`, `organizations`, `case`, `record` | The request itself. |
+
+Without problems, `siteFile` is the complete content of the site file and `commitment` goes into the approvals file:
+
+```sh
+curl -fsS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' --data @request.json \
+  https://<api>/api/v1/admin/runners/site-draft > draft.json
+jq .data.siteFile draft.json > site.json
+jq -r .data.commitment draft.json
+```
+
+Let someone other than the person who measured compare the record with the results before the commitment is added. Every
+draft has a new random nonce, so a second one has another commitment. The record holds no credentials, but it does describe your
+site: keep the answer as private as the site file. For a second provider, append its record to `Sites`.
+
+### What each case asks
+
+| Case | Shown on this site |
+|---|---|
+| S0 | With the portal's token, a linked runner VM can be made, configured, started, written to and deleted on each store. It gets its address, 50 rounds leave nothing behind, and the guest powers itself off at its deadline without help from outside. |
+| S1(a) | With more jobs than the maximum, every job runs once and there are never more VMs than the maximum. |
+| S1(b) | A listener killed before and after it acknowledged a message loses no job and runs none twice. |
+| S1(c) | Removing an idle runner while a job is queued for it loses no job (50 times); a busy runner cannot be removed. |
+| S1(d) | A VM killed in a job, and one that reaches its deadline: GitHub ends the job, and it is noted when. |
+| S1(e) | An event from a fork executes no step. |
+| S1(f) | An idle hour uses less than 5 % of the App's GitHub rate limit. |
+| S1(g) | A runner that was idle for 24 hours still takes a job. |
+| S1(h) | The states never started, idle, busy and stopped can be told apart for each runner. |
+| S1(i) | What happens to an idle and a busy runner when the group is opened to public repositories and when the App is suspended or removed. |
+| S1(j) | An organization owner can connect the organization; a plain member and an outside collaborator cannot. |
+| S1(k) | With long jobs and more of them than the maximum, all run in the end, also one that waited two hours. |
+| S1(l) | After 20 minutes without the portal, jobs that started or ended meanwhile are recorded and none runs twice. |
+| S2 | Start time from request to online with 1, 2 and more VMs at once on each store. It sets `maxCreating`. |
+| S3 | The bytes that clones, jobs and idle pools write to each store. |
+| S4 | From a job, none of these answers: nodes, gateway, portal, other projects and runner VMs, your public ranges, link-local addresses, IPv6, mail (port 25). DNS and HTTPS work. The same probes get through without the rules. |
+| S4(project-static), S4(project-dhcp) | Optional, for [pools on a project network](#pools-on-a-project-network): S4 from such a network of each kind. The project's own servers may answer. |
 
 **Trial.** Some cases can only be measured with runner VMs that the portal itself
 makes: S1(k), S1(l), S2 and S4. Give a case that you have not measured yet the
@@ -344,8 +511,8 @@ approve the new record.
 
 **Project networks.** The cases above cover the isolated runner network only. To offer
 [pools on a project network](#pools-on-a-project-network), measure S4 again from a runner VM on such
-a network and add the result as `NetworkGates` to every node of the record. Each address mode is
-a case of its own:
+a network and add the result to `cases` when you [draft the record](#draft-the-site-record), with the ID `S4(project-static)` or
+`S4(project-dhcp)`. Each address mode is a case of its own, and the draft writes them as `NetworkGates` to every node of the record:
 
 ```json
 "NetworkGates": [
@@ -358,6 +525,8 @@ A mode that is missing on one node is refused on the whole site. The times are t
 cases: 90 days for `pass`, 14 for `trial`. A mode whose time ends takes no new VMs and closes nothing else.
 The network must exist on every runner node, and the isolation rules between projects must be in
 the cluster firewall. A record without `NetworkGates` keeps its commitment.
+
+### How a record is checked
 
 Keep the site file out of Git and deployment logs. Each site record needs an
 independent 256-bit random nonce. Its content cannot authorize itself: the
@@ -462,8 +631,8 @@ the exact scale set, delivery, runner, repository, run and job. The runner
 App does not have Actions read access, and no such source is configured. Before
 wiring one, review the identity join and validate it in S1(l) on the exact
 approved pin; do not add token permissions or a webhook as a fallback without
-review. No site or image pin was enabled. Disk deltas represent logical VM bytes, not physical
-wear; missing counters are unknown. For live execution today, use separately
+review. Disk deltas represent logical VM bytes, not physical
+wear; missing counters are unknown. Until your site is admitted, use separately
 managed runners, for example Actions Runner Controller in your own cluster.
 
 ## Measure the disk bytes

@@ -67,7 +67,7 @@ RULES = (
     # CHANGELOG.md is read by a Go test too (TestEveryReleaseHasItsPreviousBOM), but only a release pull request
     # edits it (change log fragments, assemble_changelog.py check), and a release sets the BOM's release line,
     # which runs go-test: the file alone selects only the script tests that read it.
-    ("docs", r"docs/(managed-services|managed-vault|metal-a|proxmox-permissions|vm-artifact-publishing|billing|managed-k8s|cloud-integration|jobs-scheduling|s3-verified-periods)\.md$", ("go_test",)),
+    ("docs", r"docs/(github-runners|managed-services|managed-vault|metal-a|proxmox-permissions|vm-artifact-publishing|billing|managed-k8s|cloud-integration|jobs-scheduling|s3-verified-periods)\.md$", ("go_test",)),
     # The Vault ESO reference test reads this example.
     ("docs", r"docs/examples/vault-kubernetes-eso\.yaml$", ("go_test",)),
     # Helm examples and API commands in these are run by deploy/tests/test_compose_production.py, a step of go-test.

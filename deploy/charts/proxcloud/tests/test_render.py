@@ -84,6 +84,28 @@ class PortalChart(unittest.TestCase):
                 custom = database(*preview, "--set", "cnpg.instances=1,cnpg.synchronous." + exception)
                 self.assertEqual(custom["postgresql"]["synchronous"]["number"], 1)
 
+    def test_runner_files_of_the_guide(self):
+        guide = (ROOT / "docs/github-runners.md").read_text()
+        block, = (b for b in re.findall(r"(?ms)^```yaml\n(.*?)^```$", guide) if "extraEnv" in b)
+
+        def api(*args, values="{}"):
+            out = subprocess.run(["helm", "template", "regression", str(CHART), *SECRETS, *args, "-f", "-",
+                                  "--show-only", "templates/api/deployment.yaml"],
+                                 input=values, capture_output=True, text=True, timeout=120, check=True).stdout
+            return yaml.safe_load(out)["spec"]["template"]["spec"]
+
+        self.assertNotIn("GITHUB_RUNNER", str(api()))
+        for args in ((), ("-f", CHART / "values-ha.yaml")):  # the one pod template is that of every replica
+            pod = api(*args, values=block)
+            container, = pod["containers"]
+            env = {e["name"]: e.get("value") for e in container["env"]}
+            self.assertEqual((env["PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED"], env["PROXCLOUD_GITHUB_RUNNER_CONTROLLER"]), ("true", "false"))
+            mount, = (m for m in container["volumeMounts"] if m["name"] == "runners")
+            self.assertTrue(mount["readOnly"])
+            for name, file in (("APPROVALS", "approvals"), ("SITE", "site")):
+                self.assertEqual(env[f"PROXCLOUD_GITHUB_RUNNER_{name}_FILE"], f"{mount['mountPath']}/{file}.json")
+            self.assertIn({"name": "runners", "secret": {"secretName": "proxcloud-runners"}}, pod["volumes"])
+
     def test_preview_connection_budget(self):
         # A standby does not increase primary capacity. 8 + 8 + 8 + 4 lock slots per pod.
         issuer = {"enabled": True, "database": {"hostname": "regression-proxcloud-pg-rw",

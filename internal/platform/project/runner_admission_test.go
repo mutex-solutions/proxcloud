@@ -92,6 +92,49 @@ func TestRunnerAdmissionShipsWithoutApprovalsAndMakesNoReads(t *testing.T) {
 	}
 }
 
+// The requests of the operator guide are what the routes accept, and its approvals example is a valid file.
+func TestRunnerGuideExamples(t *testing.T) {
+	guide, err := os.ReadFile("../../../docs/github-runners.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	find := func(marker string) string {
+		t.Helper()
+		for _, m := range regexp.MustCompile("(?s)```json\n(.*?)```").FindAllStringSubmatch(string(guide), -1) {
+			if strings.Contains(m[1], marker) {
+				return m[1]
+			}
+		}
+		t.Fatalf("no JSON example with %s", marker)
+		return ""
+	}
+	d := json.NewDecoder(strings.NewReader(find(`"cases"`)))
+	d.DisallowUnknownFields()
+	var req RunnerSiteRequest
+	if err := d.Decode(&req); err != nil {
+		t.Fatal(err)
+	}
+	site := runnerSiteProof{PoolLimit: req.PoolLimit, SiteLimit: req.SiteLimit, MaxCreating: req.MaxCreating, AllowedOrganizations: req.Organizations,
+		Network: RunnerNetworkSettings{CIDR: req.CIDR, Gateway: req.Gateway, Resolver: req.Resolver, Deny: strings.Join(req.Deny, ",")}}
+	problems := append(site.settingsProblems(), runnerGateProblems(req.Cases, time.Date(2027, 1, 6, 0, 0, 0, 0, time.UTC))...)
+	if len(req.Cases) != 2 || len(problems) != len(requiredRunnerGateCases)-len(req.Cases) { // the example shows two of the cases
+		t.Fatalf("%+v", problems)
+	}
+	for _, id := range requiredRunnerGateCases {
+		if !strings.Contains(string(guide), "| "+id+" |") {
+			t.Errorf("the guide does not say what %s asks", id)
+		}
+	}
+	var answer struct{ Data RunnerSiteDraft }
+	if err := json.Unmarshal([]byte(find(`"problems"`)), &answer); err != nil || len(answer.Data.Problems) != 2 || answer.Data.Problems[1] != problems[0] {
+		t.Fatalf("%+v %v", answer, err)
+	}
+	digest := strings.Repeat("a", 64)
+	if _, err := readRunnerApprovals([]byte(regexp.MustCompile(`<[^>]*>`).ReplaceAllString(find(`"commitments"`), digest))); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // One operator file approves the image first and the site later. Everything that does not match it exactly stays closed.
 func TestRunnerApprovalsFile(t *testing.T) {
 	now := time.Now().UTC()

@@ -154,6 +154,8 @@ type Handler struct {
 	templateUpdates *templateupdates.Service
 	// runnerSites are the providers admitted for GitHub runners, each with the end of its trial (SetRunnerSites).
 	runnerSites map[string]time.Time
+	// runnerSiteDraft writes the record of a runner site (SetRunnerSiteDraft; nil → 503).
+	runnerSiteDraft func(context.Context, *externalservice.ExternalService, project.RunnerSiteRequest) project.RunnerSiteDraft
 	// updateCheck is the daily update check (SetUpdateCheck, which may come after the API listens; nil → 503).
 	updateCheck atomic.Pointer[updatecheck.Checker]
 	// dnsCreds keeps the site's own DNS tokens (SetDNSCredentials; nil → 503).
@@ -322,6 +324,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.Get("/durable-jobs", h.durableStatus)
 		r.Get("/runners/fleet", h.runnerFleet)
 		r.Post("/runners/prepare", h.prepareRunnerSite)
+		r.Post("/runners/site-draft", h.draftRunnerSite)
 		// GHCR template updates (templateupdates.go): discovery + VM import jobs.
 		h.routeTemplateUpdates(r)
 		r.Post("/durable-jobs/{id}/replay", h.durableReplay)

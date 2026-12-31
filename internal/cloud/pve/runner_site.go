@@ -133,7 +133,7 @@ func (c *Client) runnerRightsErr(missing sdnRightsMissing) error {
 func (c *Client) readRunnerNetwork(ctx context.Context, cidr, gateway string, deny []netip.Prefix) (*runnerNetwork, error) {
 	prefix, _, ok := runnerSubnet(cidr, gateway)
 	if !ok {
-		return nil, ErrRunnerVMIdentity
+		return nil, conflictf("The runner network %s with gateway %s is not a private IPv4 subnet of /16 to /30 with a usable gateway", cidr, gateway)
 	}
 	var extraRoots []string
 	if ctx.Value(sdnLockKey{}) != nil {
@@ -155,7 +155,7 @@ func (c *Client) readRunnerNetwork(ctx context.Context, cidr, gateway string, de
 		return nil, fmt.Errorf("read the node networks: %w", err)
 	}
 	if len(physical) > 0 {
-		return nil, ErrRunnerVMIdentity
+		return nil, conflictf("Node %s has a network interface named %s, the name of the runner network: rename it", strings.Join(physical, ", "), RunnerVNet)
 	}
 	n := &runnerNetwork{}
 	pending := url.Values{"pending": {"1"}}
@@ -169,12 +169,12 @@ func (c *Client) readRunnerNetwork(ctx context.Context, cidr, gateway string, de
 	for _, z := range zones {
 		if z.Zone != RunnerZone {
 			if deny == nil && (z.State != "" || z.Pending != nil) {
-				return nil, ErrRunnerVMIdentity
+				return nil, runnerForeignEdit("zone", z.Zone)
 			}
 			continue
 		}
 		if !runnerSDNCreation(z.State, z.Pending, &z) || !validRunnerZone(z) || n.Zone.Zone != "" {
-			return nil, ErrRunnerVMIdentity
+			return nil, runnerObjectDiffers("zone " + RunnerZone)
 		}
 		n.Zone = z
 	}
@@ -189,10 +189,10 @@ func (c *Client) readRunnerNetwork(ctx context.Context, cidr, gateway string, de
 	for _, v := range vnets {
 		if v.Vnet == RunnerVNet {
 			if !runnerSDNCreation(v.State, v.Pending, &v) || v.Vnet != RunnerVNet {
-				return nil, ErrRunnerVMIdentity
+				return nil, runnerObjectDiffers("vnet " + RunnerVNet)
 			}
 		} else if v.State != "" || v.Pending != nil {
-			return nil, ErrRunnerVMIdentity
+			return nil, runnerForeignEdit("vnet", v.Vnet)
 		}
 		if v.Vnet == "" || seen[v.Vnet] || v.Zone == "" {
 			return nil, ErrRunnerVMIdentity
@@ -207,14 +207,14 @@ func (c *Client) readRunnerNetwork(ctx context.Context, cidr, gateway string, de
 		}
 		if v.Zone == RunnerZone || v.Vnet == RunnerVNet {
 			if n.Zone.Zone == "" || v.Zone != RunnerZone || v.Vnet != RunnerVNet || len(subs) > 1 || v.VlanAware != 0 || v.Tag != 0 {
-				return nil, ErrRunnerVMIdentity
+				return nil, runnerObjectDiffers("zone " + RunnerZone + " with vnet " + RunnerVNet + " alone")
 			}
 			n.VNet = v
 			if len(subs) == 1 {
 				sub := subs[0]
 				wantID := RunnerZone + "-" + strings.ReplaceAll(cidr, "/", "-")
 				if !runnerSDNCreation(sub.State, sub.Pending, &sub) || sub.Subnet != wantID || sub.CIDR != cidr || sub.Gateway != gateway || sub.SNAT != 1 || len(sub.DHCPRange) != 0 {
-					return nil, ErrRunnerVMIdentity
+					return nil, runnerObjectDiffers(fmt.Sprintf("subnet %s with gateway %s, SNAT and no DHCP", cidr, gateway))
 				}
 				n.Subnet = sub
 			}
@@ -222,42 +222,78 @@ func (c *Client) readRunnerNetwork(ctx context.Context, cidr, gateway string, de
 		}
 		for _, sub := range subs {
 			p, err := netip.ParsePrefix(sub.CIDR)
-			if err != nil || sub.State != "" || sub.Pending != nil || p.Masked() != p || p.Overlaps(prefix) || deny != nil && p.Addr().Is4() && !runnerPrefixDenied(p, deny) {
-				return nil, ErrRunnerVMIdentity
+			switch {
+			case err != nil || p.Masked() != p:
+				return nil, conflictf("The subnet %q of vnet %s is not a valid address range", sub.CIDR, v.Vnet)
+			case sub.State != "" || sub.Pending != nil:
+				return nil, runnerForeignEdit("subnet", sub.CIDR)
+			case p.Overlaps(prefix):
+				return nil, conflictf("The runner network %s overlaps the subnet %s of vnet %s", cidr, sub.CIDR, v.Vnet)
+			case deny != nil && p.Addr().Is4() && !runnerPrefixDenied(p, deny):
+				return nil, conflictf("Runners could reach the subnet %s of vnet %s: add it to the deny list", sub.CIDR, v.Vnet)
 			}
 		}
 	}
 	return n, nil
 }
 
+func runnerForeignEdit(kind, name string) error {
+	return conflictf("The SDN %s %s has a change that is not applied: apply or revert it in Proxmox", kind, name)
+}
+
+func runnerObjectDiffers(want string) error {
+	return conflictf("The runner network in Proxmox is not the %s that the runner site preparation makes, or has a change that is not applied", want)
+}
+
 // RunnerTopologyEvidence binds the reviewed packet tests to the dedicated
 // network. Visibility, deny coverage and firewall enforcement are live checks,
 // not fingerprints of unrelated tenant resources. This does not test packets.
+// A failed check is a ConflictError with what the operator can do about it.
 func (c *Client) RunnerTopologyEvidence(ctx context.Context, node, cidr, gateway, deny string) (string, error) {
 	denies, ok := runnerParseDeny(deny)
 	if !ok {
-		return "", ErrRunnerVMIdentity
+		return "", conflictf("The deny list must have 1 or more IPv4 networks, for example 192.0.2.0/24")
 	}
 	n, err := c.readRunnerNetwork(ctx, cidr, gateway, denies)
-	if err != nil || !n.applied() || !slices.Contains(ParseNodeList(n.Zone.Nodes), node) {
-		return "", ErrRunnerVMIdentity
+	if err != nil {
+		return "", err
+	}
+	if !n.applied() || !slices.Contains(ParseNodeList(n.Zone.Nodes), node) {
+		return "", conflictf("The runner network is not set up on node %s: prepare the runner site with all of its nodes", node)
 	}
 	addresses, complete, err := c.NodeAddresses(ctx)
-	if err != nil || !complete || len(addresses) == 0 || !RunnerDeniesRanges(deny, addresses) {
-		return "", ErrRunnerVMIdentity
+	if err != nil {
+		return "", fmt.Errorf("read the node addresses: %w", err)
+	}
+	if !complete || len(addresses) == 0 {
+		return "", conflictf("Not every node of the cluster answers with its addresses: check that all nodes are online")
+	}
+	for _, a := range addresses {
+		if !RunnerDeniesRanges(deny, []string{a}) {
+			return "", conflictf("Runners could reach the node address %s: add it or its network to the deny list", a)
+		}
 	}
 	why, warn, err := c.FirewallNotEnforcing(ctx)
-	if err != nil || why != "" || warn != "" {
-		return "", ErrRunnerVMIdentity
+	if err != nil {
+		return "", fmt.Errorf("read the Proxmox firewall: %w", err)
+	}
+	if why != "" || warn != "" {
+		return "", conflictf("The Proxmox firewall does not enforce all rules: %s", strings.Trim(why+"; "+warn, "; "))
 	}
 	var hostOpts struct {
 		NFTables int `json:"nftables"`
 	}
-	if err := c.get(ctx, "/nodes/"+url.PathEscape(node)+"/firewall/options", nil, &hostOpts); err != nil || hostOpts.NFTables != 1 {
-		return "", ErrRunnerVMIdentity
+	if err := c.get(ctx, "/nodes/"+url.PathEscape(node)+"/firewall/options", nil, &hostOpts); err != nil {
+		return "", fmt.Errorf("read the firewall options of node %s: %w", node, err)
+	}
+	if hostOpts.NFTables != 1 {
+		return "", conflictf("Node %s runs the legacy iptables firewall: set nftables to 1 (Node > Firewall > Options)", node)
 	}
 	rules, err := c.ListClusterFirewallRules(ctx)
-	if err != nil || rules == nil {
+	if err != nil {
+		return "", fmt.Errorf("read the cluster firewall rules: %w", err)
+	}
+	if rules == nil {
 		return "", ErrRunnerVMIdentity
 	}
 	// The PVE edit digest can cover the entire vnet configuration file.

@@ -3327,6 +3327,22 @@ grants it), a missing SDN directory or a node without the runner network, and
 `503` an unavailable service or a failed step, which the message names. Retry
 the same request after correcting the cause.
 
+### GitHub runner site record — `/api/v1/admin/runners/site-draft`
+
+`POST` requires both `admin:service:manage` and `admin:cloud_resource:manage`. It
+works while the runner controller is off, reads the provider, Proxmox and the
+template receipts, changes nothing and approves nothing. Send `serviceId`, `nodes`, `cidr`,
+`gateway`, `resolver`, `deny`, `poolLimit`, `siteLimit`, `maxCreating`,
+`organizations` and `cases` (`id`, `result`, `reviewRef`, `measuredAt`,
+`validUntil`). See [the example](github-runners.md#draft-the-site-record).
+
+`200` returns `data.problems`, a list of `{check, message}` that names each failed check
+and its remedy. When it is empty, `data.siteFile` is the content of the private
+site file and `data.commitment` the string for the operator's approvals file. The
+answer holds no credential of the provider. `400` means a missing or
+unknown field, `403` insufficient permissions, `404` an unknown provider and
+`503` a portal without a database or Proxmox support.
+
 ### Managed-services platform — `/api/v1/admin/platform`
 
 **BOM.** `GET /api/v1/admin/platform/bom` answers the platform bill of

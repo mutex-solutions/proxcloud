@@ -16993,6 +16993,43 @@
     }
    }
   },
+  "/api/v1/admin/runners/site-draft": {
+   "post": {
+    "summary": "Draft the private record of a runner site (admin:service:manage and admin:cloud_resource:manage)",
+    "description": "Works while the runner controller is off. Reads the provider, Proxmox and the template receipts through the checks of admission. Changes and approves nothing; an operator puts the commitment into the approvals file. Contains no provider credential.",
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "additionalProperties": false,
+     "required": ["serviceId", "nodes", "cidr", "gateway", "resolver", "deny", "poolLimit", "siteLimit", "maxCreating", "organizations", "cases"],
+     "properties": {
+      "serviceId": {"type": "string", "minLength": 1},
+      "nodes": {"type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+      "cidr": {"type": "string", "description": "The prepared runner subnet."},
+      "gateway": {"type": "string", "format": "ipv4"},
+      "resolver": {"type": "string", "format": "ipv4", "description": "Public DNS server for the runner VMs."},
+      "deny": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "Public IPv4 networks of the site that a job must not reach."},
+      "poolLimit": {"type": "integer", "minimum": 1, "maximum": 1000},
+      "siteLimit": {"type": "integer", "minimum": 1, "maximum": 1000},
+      "maxCreating": {"type": "integer", "minimum": 1, "maximum": 2},
+      "organizations": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "string"}},
+      "cases": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["id", "result", "reviewRef", "measuredAt", "validUntil"], "properties": {
+       "id": {"type": "string"}, "result": {"enum": ["pass", "trial"]}, "reviewRef": {"type": "string"},
+       "measuredAt": {"type": "string", "format": "date-time"}, "validUntil": {"type": "string", "format": "date-time"}
+      }}}
+     }
+    }}}},
+    "responses": {
+     "200": {"description": "The problems to solve, or the record with its commitment.", "content": {"application/json": {"schema": {
+      "type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["problems"], "properties": {
+       "problems": {"type": "array", "items": {"type": "object", "required": ["check", "message"], "properties": {"check": {"type": "string"}, "message": {"type": "string"}}}},
+       "siteFile": {"type": "object", "description": "Complete content of the site file. Only without problems."},
+       "commitment": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      }}}
+     }}}},
+     "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/api/v1/admin/platform/installations/{id}/github-builds/manifest": {
    "post": {
     "summary": "Start GitHub builds App registration",

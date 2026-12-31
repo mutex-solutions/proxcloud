@@ -1,0 +1,17 @@
+# Optional GitHub runner pools (docs/github-runners.md). Add this file to COMPOSE_FILE in .env.
+services:
+  api:
+    environment:
+      # Exact project IDs, comma-separated, that may connect a GitHub organization. Empty: none.
+      PROXCLOUD_GITHUB_RUNNERS_LINK_PROJECTS: ${GITHUB_RUNNERS_LINK_PROJECTS:-}
+      # true once the site record is approved; until then the API only logs that the site is not admitted.
+      PROXCLOUD_GITHUB_RUNNER_CONTROLLER: ${GITHUB_RUNNER_CONTROLLER:-false}
+      PROXCLOUD_GITHUB_RUNNER_APPROVALS_FILE: /etc/proxcloud/runners/approvals.json
+      PROXCLOUD_GITHUB_RUNNER_SITE_FILE: /etc/proxcloud/runners/site.json
+    volumes:
+      - type: bind
+        source: ${GITHUB_RUNNER_DIR:?set the absolute host directory of approvals.json and site.json}
+        target: /etc/proxcloud/runners
+        read_only: true
+        bind:
+          create_host_path: false

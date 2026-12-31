@@ -45,6 +45,7 @@ func runnerSiteRoutes() fakeRoutes {
 func TestRunnerSiteTopologyEvidence(t *testing.T) {
 	const cidr, gateway, deny = "10.35.2.0/24", "10.35.2.1", "203.0.113.8/32"
 	good := runnerSiteRoutes()
+	want := map[string]string{"unapplied vnet": "not set up on node pve1", "unreviewed node address": "8.8.4.4/32", "nftables disabled": "nftables", "shared runner zone": "zone pcrunzon", "bridge collides": "named pcrunnet"}
 	for _, tc := range []struct{ name, path, body string }{
 		{name: "applied without edit digest"},
 		{"dedicated VRF", "GET /api2/json/cluster/sdn/zones", `{"data":[{"zone":"pcrunzon","type":"simple","nodes":"pve1","dedicated-vrf":1}]}`},
@@ -71,6 +72,9 @@ func TestRunnerSiteTopologyEvidence(t *testing.T) {
 			proof, err := client.RunnerTopologyEvidence(t.Context(), "pve1", cidr, gateway, deny)
 			if tc.path == "" && (err != nil || len(proof) != 64) || tc.path != "" && (err == nil || proof != "") {
 				t.Fatalf("got %q, %v", proof, err)
+			}
+			if named := want[tc.name]; named != "" && !strings.Contains(err.Error(), named) {
+				t.Fatalf("%v does not name %q", err, named)
 			}
 		})
 	}
