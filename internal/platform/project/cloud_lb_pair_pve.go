@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -1267,7 +1268,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		lb.Status = status
 	}
 	if refused != nil {
-		lb.Status, lb.StatusMessage = lbStatusError, refused.Error()
+		lb.Status, lb.StatusMessage = lbStatusError, lbPushWhy(lb.ID, refusedBy.ServerID, refused)
 	}
 	// The platform builds a cluster's missing standby itself (lbClusterBuild). Say so before appending any update warning.
 	if fault == nil && lb.Cluster != nil && len(lb.Appliances) == 1 && lb.Status == lbStatusDegraded && !replacing {
@@ -1319,6 +1320,18 @@ func lbHeldWhy(err error) string {
 		return pve.LBInstallingWhy
 	}
 	return "its guest agent does not answer"
+}
+
+// lbPushWhy is, for the row, why an appliance did not take a push: the guest's own words. An error of the call to
+// Proxmox names the address of its API, so it goes into the log and not into the row.
+func lbPushWhy(lbID, vm string, err error) string {
+	var call net.Error
+	var answer *pve.APIError
+	if !errors.As(err, &call) && !errors.As(err, &answer) {
+		return err.Error()
+	}
+	slog.Warn("load balancer: a push did not reach its appliance", "lb", lbID, "vm", vm, "err", err)
+	return "A change did not reach the load balancer's VM. The platform sends it again at its next pass."
 }
 
 var (
@@ -1776,7 +1789,7 @@ func (h *Handler) lbCanBuild(ctx context.Context, es *externalservice.ExternalSe
 	return nil
 }
 
-// pveLBReplace starts REPLACE_APPLIANCES: new VMs from the current image, one at a time, the standby first, so the
+// pveLBReplace starts REPLACE_APPLIANCES: new VMs from the current image, one at a time in lbReplaceOrder, so the
 // address keeps being served.
 func (h *Handler) pveLBReplace(ctx context.Context, u *user.User, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource) *httpx.HTTPError {
 	ctx, release, ok, err := h.lbLock(ctx, cr.ExternalID, lbLockWait)
@@ -1887,7 +1900,7 @@ func (h *Handler) lbReplace(ctx context.Context, u *user.User, es *externalservi
 	}()
 	ps, err := h.pveFor(es)
 	if err != nil {
-		fail = err.Error()
+		fail = lbReplaceWhy(externalID, err, lbNoBackend)
 		return
 	}
 	// The row can be of a pass long ago, and the order goes by who serves now.
@@ -1896,7 +1909,7 @@ func (h *Handler) lbReplace(ctx context.Context, u *user.User, es *externalservi
 	}
 	lb, err := h.lbEdit(ctx, es, externalID, nil)
 	if err != nil {
-		fail = err.Error()
+		fail = lbReplaceWhy(externalID, err, lbNoRecord)
 		return
 	}
 	var olds []string
@@ -1923,6 +1936,22 @@ func pointers(apps []lbAppliance) []*lbAppliance {
 	return out
 }
 
+// Why a replace stopped, where the error itself is the operator's to read.
+const (
+	lbNoBackend = "the " + computeBackend + " is unavailable"
+	lbNoRecord  = "the load balancer's record could not be read or saved"
+)
+
+// lbReplaceWhy logs the error that stopped a replace and says it for the tenant (lbTenantFault).
+func lbReplaceWhy(externalID string, err error, other string) string {
+	var cause error
+	if he := (*httpx.HTTPError)(nil); errors.As(err, &he) {
+		cause = he.Cause
+	}
+	slog.Warn("load balancer: replace stopped", "lb", externalID, "err", err, "cause", cause)
+	return lbTenantFault(err, other)
+}
+
 // lbReplaceStep takes appliance old out of the pair (none: nothing to take out) and builds one in its place. It
 // answers what went wrong, "" when the new appliance runs the current configs.
 func (h *Handler) lbReplaceStep(ctx context.Context, u *user.User, es *externalservice.ExternalService, proj *Project, ps *pve.Service, externalID, old string) string {
@@ -1932,11 +1961,11 @@ func (h *Handler) lbReplaceStep(ctx context.Context, u *user.User, es *externals
 	if old != "" {
 		vms, err := lbVMs(ctx, ps)
 		if err != nil {
-			return err.Error()
+			return lbReplaceWhy(externalID, err, lbNoBackend)
 		}
 		lb, err := h.lbEdit(ctx, es, externalID, nil)
 		if err != nil {
-			return err.Error()
+			return lbReplaceWhy(externalID, err, lbNoRecord)
 		}
 		if !lbMayDestroy(lb.Appliances, old) {
 			return "appliance " + old + " carries the traffic, and the other one is not ready to take the address"
@@ -1950,11 +1979,11 @@ func (h *Handler) lbReplaceStep(ctx context.Context, u *user.User, es *externals
 			}
 		}
 		if _, err := h.lbEdit(ctx, es, externalID, func(lb *loadBalancer) { lbTakeOut(lb, old) }); err != nil {
-			return err.Error()
+			return lbReplaceWhy(externalID, err, lbNoRecord)
 		}
 		if vm, ok := vms[old]; ok && pve.LBOfTags(vm.Tags) == lb.ID && vm.Pool == ps.PoolFor(proj.ID) {
 			if err := h.lbDestroyVM(ctx, es, proj, old, lb.ID); err != nil {
-				return "the old appliance " + old + " could not be removed: " + err.Error()
+				return "the old appliance " + old + " could not be removed: " + lbReplaceWhy(externalID, err, "its virtual machine could not be deleted")
 			}
 		}
 		// The one that is left is read now: the build that follows takes minutes, and the row would show its role
@@ -1965,15 +1994,15 @@ func (h *Handler) lbReplaceStep(ctx context.Context, u *user.User, es *externals
 	}
 	lb, err := h.lbEdit(ctx, es, externalID, nil)
 	if err != nil {
-		return err.Error()
+		return lbReplaceWhy(externalID, err, lbNoRecord)
 	}
 	app, err := h.lbBuildAppliance(ctx, u, proj, es, ps, lb)
 	if err != nil {
-		return "a new appliance could not be built: " + err.Error()
+		return "a new appliance could not be built: " + lbBuildFault(err) // lbBuildAppliance has logged it
 	}
 	if _, err := h.lbEdit(ctx, es, externalID, func(lb *loadBalancer) { lbPutIn(lb, *app) }); err != nil {
 		// The save may have committed. The next holder checks the row and tags in lbRemoveLeft.
-		return err.Error()
+		return lbReplaceWhy(externalID, err, lbNoRecord)
 	}
 	for {
 		status, err := h.pveLBApply(ctx, es, proj, externalID)

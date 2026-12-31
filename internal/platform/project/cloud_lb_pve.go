@@ -911,7 +911,7 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 		lb.waiting = held // for its first configuration too
 		switch {
 		case !held:
-			lb.Status, lb.StatusMessage = lbStatusError, err.Error()
+			lb.Status, lb.StatusMessage = lbStatusError, lbPushWhy(lb.ID, lb.ServerID, err)
 		case lb.AppliedHash == "" && errors.Is(err, pve.ErrLBPackageDNS):
 			lb.Status, lb.StatusMessage = lbInstallDNSStatus(lbStuck(cr), pve.LBPackageDNSWhy)
 		case lbStuck(cr) && lb.AppliedHash == "":

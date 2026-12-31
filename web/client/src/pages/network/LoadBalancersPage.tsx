@@ -525,7 +525,7 @@ export function LoadBalancerDetailPage() {
   const replace = useMutation({
     mutationFn: () => action<CloudResource>(pid, resourceId, scope, "REPLACE_APPLIANCES"),
     onSuccess: () => {
-      toast.success("Replacing the appliances, the standby first")
+      toast.success("Replacing the appliances, one at a time")
       setConfirmReplace(false)
       void qc.invalidateQueries({ queryKey: ["cloud-resource", pid, resourceId] })
     },
@@ -571,10 +571,10 @@ export function LoadBalancerDetailPage() {
             </CardHeader>
             <CardContent className="grid gap-2 text-sm">
               <ApplianceList appliances={appliances} />
-              {replacing && <p data-testid="lb-replacing">Replacing the appliances, one at a time, the standby first. The address keeps answering; open connections are cut at the switch.</p>}
+              {replacing && <p data-testid="lb-replacing">Replacing the appliances, one at a time. One that is not in order goes first, and the one that carries the traffic goes last. The address keeps answering; open connections are cut at the switch.</p>}
               {/* The status message says it too until the next check of the load balancer. */}
               {!replacing && lb.replaceFault && !lb.statusMessage?.includes(lb.replaceFault) && (
-                <p data-testid="lb-replace-fault" className="text-destructive">The last replace stopped: {lb.replaceFault}. Replace appliances starts it again.</p>
+                <p data-testid="lb-replace-fault" className="text-destructive">The last replace stopped: {lb.replaceFault.replace(/\.$/, "")}. Replace appliances starts it again.</p>
               )}
             </CardContent>
           </Card>
@@ -844,7 +844,7 @@ export function LoadBalancerDetailPage() {
           <DialogHeader>
             <DialogTitle>Replace appliances</DialogTitle>
             <DialogDescription>
-              Each appliance of "{lb?.name}" is built again from the current image, the standby first. Traffic switches once, in about a second, and open connections are cut then. The new VMs are billed as the old ones were.
+              Each appliance of "{lb?.name}" is built again from the current image, one at a time. One that is not in order goes first, and the one that carries the traffic goes last. Traffic switches once, in about a second, and open connections are cut then. The new VMs are billed as the old ones were.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

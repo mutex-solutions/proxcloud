@@ -31,12 +31,12 @@ test("a balancer on two appliances shows them, the one holding the address, and 
   await expect(page.getByRole("textbox", { name: "Allowed sources" })).toHaveValue("198.51.100.0/24")
 
   // Why the last replace stopped stays on the page, and the button works.
-  await expect(page.getByTestId("lb-replace-fault")).toContainText("The last replace stopped: it was interrupted")
+  await expect(page.getByTestId("lb-replace-fault")).toHaveText("The last replace stopped: it was interrupted, for example by a restart of the portal. Replace appliances starts it again.")
   await block.getByRole("button", { name: "Replace appliances" }).click()
   const dialog = page.getByRole("dialog")
-  await expect(dialog).toContainText("the standby first")
+  await expect(dialog).toContainText("the one that carries the traffic goes last")
   await dialog.getByRole("button", { name: "Replace appliances" }).click()
-  await expect(page.getByText("Replacing the appliances, the standby first")).toBeVisible()
+  await expect(page.getByText("Replacing the appliances, one at a time", { exact: true })).toBeVisible()
   await expect(page.getByTestId("lb-replacing")).toBeVisible()
   await expect(page.getByTestId("lb-replace-fault")).toHaveCount(0)
   await expect(block.getByRole("button", { name: "Replace appliances" })).toBeDisabled()

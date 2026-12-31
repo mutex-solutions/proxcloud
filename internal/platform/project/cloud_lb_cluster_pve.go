@@ -818,10 +818,15 @@ func (h *Handler) lbClusterBuildAudit(proj *Project, lb *loadBalancer, ext, serv
 // row and in the Services' Events. An answer the platform gives a tenant's own create too (a quota, no capacity) is
 // said as it is; anything else is the operator's to read in the log.
 func lbBuildFault(err error) string {
+	return lbTenantFault(err, "its virtual machine could not be made")
+}
+
+// lbTenantFault is an error for the tenant: an answer the platform gives a tenant's own request, else other.
+func lbTenantFault(err error, other string) string {
 	if he := (*httpx.HTTPError)(nil); errors.As(err, &he) && he.Status < http.StatusInternalServerError {
 		return strings.TrimSuffix(he.Msg, ".")
 	}
-	return "its virtual machine could not be made"
+	return other
 }
 
 // lbClusterApply brings the row in line with the state and the appliances with the row, under the row's lock. settled

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"net/http/httptest"
 	"runtime/debug"
 	"slices"
@@ -844,6 +845,43 @@ func TestLBPairPassSurvivesAPanic(t *testing.T) {
 		if apply(""); lb.Status != lbStatusActive || lb.StatusMessage != "" {
 			t.Fatalf("the pass after a panic in %s: %s %q", c.in, lb.Status, lb.StatusMessage)
 		}
+	}
+}
+
+// A push whose call to Proxmox got no answer, or a refusal, is said in plain words: the error names the address of the
+// API, and the row is the tenant's to read. The log has it. What the guest itself says stays in the row.
+func TestLBPushFaultNamesNoProviderAddress(t *testing.T) {
+	var logs bytes.Buffer
+	was := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(was)
+	h, f, es, lb := lbApplyFixture(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/agent/file-write") {
+			panic(http.ErrAbortHandler)
+		}
+		f.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	ps, err := pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "t", Secret: "s"}, "svc", "pc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.pveFor = func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil }
+	if err := h.lbApplyPair(t.Context(), es, &Project{ID: "p1"}, &cloud.CloudResource{}, lb); err != nil {
+		t.Fatal(err)
+	}
+	if lb.Status != lbStatusError || !strings.HasPrefix(lb.StatusMessage, "A change did not reach the load balancer's VM.") {
+		t.Fatalf("%s %q", lb.Status, lb.StatusMessage)
+	}
+	if !strings.Contains(logs.String(), srv.Listener.Addr().String()) {
+		t.Fatalf("the log lacks the error:\n%s", logs.String())
+	}
+	if got := lbPushWhy("abc", "301", &pve.APIError{Status: 595, Message: "no route to 192.0.2.7"}); strings.Contains(got, "192.0.2.7") {
+		t.Fatal(got)
+	}
+	if got := lbPushWhy("abc", "301", errors.New("HAProxy did not take the change")); got != "HAProxy did not take the change" {
+		t.Fatal(got)
 	}
 }
 

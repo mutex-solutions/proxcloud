@@ -3,7 +3,9 @@
 package project
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -640,5 +642,43 @@ func TestLBReplaceThatCannotBuild(t *testing.T) {
 	}
 	if lb := s.personLBUntil("the next replace", nil, stopped); !pairActive(lb) || lb.ReplaceFault != "" {
 		t.Fatalf("the next replace: %s %q, fault %q", lb.Status, lb.StatusMessage, lb.ReplaceFault)
+	}
+}
+
+// The reason a replace stopped is for the tenant, and the error of a call that got no answer names the address of
+// the Proxmox API: the row says it in plain words, and the log has the error.
+func TestLBReplaceFaultNamesNoProviderAddress(t *testing.T) {
+	var logs bytes.Buffer
+	var mu sync.Mutex
+	was := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return logs.Write(p)
+	}), nil)))
+	t.Cleanup(func() { slog.SetDefault(was) })
+	s := newLBBuildSite(t, 3, "net-1")
+	s.personLB(true)
+	s.personLBUntil("the create", nil, pairActive)
+	s.f.vm.Lock()
+	s.f.before = func(r *http.Request) bool {
+		if r.Method == http.MethodDelete {
+			panic(http.ErrAbortHandler) // the connection goes with no answer
+		}
+		return true
+	}
+	s.f.vm.Unlock()
+	if herr := s.replace(); herr != nil {
+		t.Fatal(herr.Msg)
+	}
+	lb := s.personLBUntil("the replace that stops", nil, func(lb *loadBalancer) bool { return lb.Replacing == "" })
+	if !strings.HasSuffix(lb.ReplaceFault, "could not be removed: its virtual machine could not be deleted") ||
+		lb.StatusMessage != "Replacing the appliances stopped: "+lb.ReplaceFault {
+		t.Fatalf("fault %q, message %q", lb.ReplaceFault, lb.StatusMessage)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if i := strings.Index(logs.String(), "load balancer: replace stopped"); i < 0 || !strings.Contains(logs.String()[i:], "127.0.0.1") {
+		t.Fatalf("the log lacks the error:\n%s", logs.String())
 	}
 }
