@@ -558,6 +558,14 @@ is recorded, do not go back to a release before 0.20.0: a database restore alone
 ([Vault recovery](../../../docs/vault-continuity.md#starting-a-recovery-case)). This procedure was not run
 against a live portal.
 
+The restore does not change the databases on the database cluster. After going back to 0.19.1:
+
+- A database parameter or backup schedule that was set or changed on 0.20.0 may stay when it is removed,
+  although the portal reports success. First save it with another value and then remove it, or remove the key
+  from the database's Argo CD Application with `kubectl`.
+- An address that is added to **Allowed CIDRs** on the older release can be dropped again after the next
+  upgrade. Check the lists then.
+
 ## Uninstalling
 
 Uninstall is **not** a migration step. Back up data, inspect release-managed CRs

@@ -154,3 +154,24 @@ func TestPlatformAccessChangesOnlyServices(t *testing.T) {
 		t.Fatalf("expected only the writer and reader source ranges to change, got %d services", changed)
 	}
 }
+
+// 0.19.1 removes an address from allowedCidrs alone. The next sync keeps it removed.
+func TestPlatformAccessSyncKeepsARemovalOfAnOlderPortal(t *testing.T) {
+	s, _, app, _ := oldDatabase(t)
+	network := appValues(app)["network"].(map[string]any)
+	network["clientAllowedCidrs"], network["allowedCidrs"] = []any{clientIP, "192.0.2.11/32"}, []any{clientIP}
+	if err := s.SyncPlatformAccess(t.Context(), []string{}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(network["allowedCidrs"], []any{clientIP}) {
+		t.Fatalf("the removed address came back: %v", network)
+	}
+	markApplied(s.api.(*fakeAPI), digStr(app, "metadata", "name"))
+	app["status"].(map[string]any)["health"] = map[string]any{"status": "Healthy"}
+	if err := s.SyncPlatformAccess(t.Context(), []string{portalIP}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(network["allowedCidrs"], []any{clientIP, portalIP}) || !reflect.DeepEqual(network["clientAllowedCidrs"], []any{clientIP}) {
+		t.Fatalf("network %v", network)
+	}
+}

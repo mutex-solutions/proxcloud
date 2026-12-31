@@ -3,6 +3,7 @@ package cloud
 import (
 	"fmt"
 	"net/netip"
+	"reflect"
 	"slices"
 )
 
@@ -39,12 +40,13 @@ func CanonicalCIDR(c string) string {
 }
 
 // ClientAllowedCIDRs is the customer's own list. Legacy Applications have only the list the chart reads.
-// An entry beside an empty customer list also belongs to the customer: SetAllowedCIDRs never writes that combination.
+// SetAllowedCIDRs writes a list at key that starts with the customer's entries in their order. Another writer, such as an
+// older portal after going back, changes only that list: it is then the customer's, and the stored one is out of date.
 func ClientAllowedCIDRs(network map[string]any, key string) []any {
-	if own, _ := network["clientAllowedCidrs"].([]any); len(own) > 0 {
+	cidrs, _ := network[key].([]any)
+	if own, _ := network["clientAllowedCidrs"].([]any); len(own) > 0 && len(own) <= len(cidrs) && reflect.DeepEqual(own, cidrs[:len(own)]) {
 		return own
 	}
-	cidrs, _ := network[key].([]any)
 	return cidrs
 }
 
