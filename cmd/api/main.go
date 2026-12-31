@@ -1974,7 +1974,7 @@ func run() error {
 				}
 				n := 0
 				for i := range profiles {
-					if err := suspensionJob.ReviewBillingProfile(r.Context(), &profiles[i]); err == nil {
+					if err := suspensionJob.ReviewBillingProfile(billing.WithoutNewPayment(r.Context()), &profiles[i]); err == nil {
 						n++
 					}
 				}

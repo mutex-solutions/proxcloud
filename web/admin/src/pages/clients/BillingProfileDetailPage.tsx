@@ -1925,10 +1925,10 @@ function TransactionsTab({ bpId }: { bpId: string }) {
                           <Button
                             variant="outline"
                             size="sm"
-                            title={t.externalId ? "The gateway is asked first: closes only if it says the charge did not succeed." : `No gateway reference. Look for ${t.id} at the gateway first: close it only if nothing was charged.`}
+                            title={t.externalId ? "The gateway is asked first: closes only if it says the charge did not succeed." : `No gateway reference. Look for ${t.id} at the gateway first (a Stripe charge from before 0.20.0 does not carry it: compare customer, amount and time). Close it only if nothing was charged.`}
                             disabled={closeCharge.isPending}
                             onClick={() => {
-                              if (window.confirm(t.externalId ? `Close charge ${t.id}? The gateway is asked first, and a charge that may still complete stays open.` : `Close charge ${t.id}? Look for this reference at the gateway first: close it only if nothing was charged.`)) {
+                              if (window.confirm(t.externalId ? `Close charge ${t.id}? The gateway is asked first, and a charge that may still complete stays open.` : `Close charge ${t.id}? Look for this reference at the gateway first. A Stripe charge from before 0.20.0 does not carry it: compare customer, amount and time. Close it only if nothing was charged.`)) {
                                 closeCharge.mutate(t.id)
                               }
                             }}

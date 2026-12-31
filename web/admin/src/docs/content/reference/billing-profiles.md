@@ -151,7 +151,7 @@ Errors: same as activate (`400`, `404`, `501` when not configured).
 
 ## POST /admin-api/v1/billing_profiles/{id}/resume
 
-Lifts an API-source suspension and re-enables the account's projects. No request body.
+Lifts the suspension, whoever made it, and re-enables the account's projects. No request body.
 
 Response `200`: `{ "data": { ...profile } }`.
 

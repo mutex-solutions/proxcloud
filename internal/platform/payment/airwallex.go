@@ -369,6 +369,9 @@ func (g *AirwallexGateway) CollectPaymentIntent(ctx context.Context, in CollectI
 	if err != nil {
 		return PaymentIntentResult{}, airwallexAmountError(err)
 	}
+	if err := in.created(pi.ID); err != nil {
+		return PaymentIntentResult{}, err // not confirmed, so nothing is charged
+	}
 	if confirmID == "" {
 		confirmID = uuid.NewString()
 	}

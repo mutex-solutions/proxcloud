@@ -3,6 +3,7 @@ package payment
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	mrand "math/rand/v2"
@@ -479,8 +480,13 @@ func (s *AddFundsService) ProcessAddFunds(ctx context.Context, txnID string) (*b
 // then the best-effort suspension re-review + targeted-bill settle. Shared by the Stripe confirm
 // (ProcessAddFunds) and the manual bank-transfer resolution (ProcessBankTransfer).
 func (s *AddFundsService) settleSuccess(ctx context.Context, txn *billing.AccountCreditTransaction) (*billing.AccountCreditTransaction, error) {
-	if txn.Status == "SUCCESS" { // repeated callback for an already-processed txn: idempotent
-		s.billing.ActivateOnPayment(ctx, txn.BillingProfileID, billing.SourceDeposit) // the first one may have died before it
+	ctx = context.WithoutCancel(ctx) // the money is in: a browser leaving must not stop what follows it
+	if txn.Status == "SUCCESS" {     // repeated callback for an already-processed txn: idempotent
+		profile, err := s.billing.FindByID(ctx, txn.BillingProfileID)
+		if err != nil {
+			return nil, err
+		}
+		s.afterDeposit(billing.WithoutNewPayment(ctx), profile, txn) // the first one may have died before it
 		return txn, nil
 	}
 	// only a PENDING txn may be processed — re-driving a
@@ -564,19 +570,25 @@ func (s *AddFundsService) settleClaimed(ctx context.Context, txn *billing.Accoun
 	if err != nil {
 		return nil, err
 	}
-	// Post-success side-effects: activate a profile that waited for this deposit, re-review the
-	// suspension (a top-up may auto-resume), settle the targeted bill with the fresh credit.
-	// Best-effort — the deposit already stands.
-	if profile != nil {
-		s.billing.ActivateOnPayment(ctx, profile.ID, billing.SourceDeposit)
-		if s.reviewer != nil {
-			_ = s.reviewer.ReviewBillingProfile(ctx, profile)
-		}
-		if txn.BillID != "" && s.billPayer != nil {
-			_ = s.billPayer(ctx, profile, txn.BillID)
+	s.afterDeposit(ctx, profile, saved)
+	return saved, nil
+}
+
+// afterDeposit runs what a settled deposit is followed by: activate a profile that waited for it, settle the bill it was
+// made for with the fresh credit, then re-review the suspension (a top-up may auto-resume), which can walk every VM of the
+// profile. Best-effort, as the deposit already stands, and safe to repeat: a paid bill is not paid again. A repeated
+// callback and the scanner repeat it.
+func (s *AddFundsService) afterDeposit(ctx context.Context, profile *billing.BillingProfile, txn *billing.AccountCreditTransaction) {
+	if profile == nil {
+		return
+	}
+	s.billing.ActivateOnPayment(ctx, profile.ID, billing.SourceDeposit)
+	if txn.BillID != "" && s.billPayer != nil {
+		if err := s.billPayer(ctx, profile, txn.BillID); err != nil && !errors.Is(err, billing.ErrBillAlreadyPaid) {
+			slog.Error("payment: the bill of a deposit could not be paid from its credit", "txn", txn.ID, "bill", txn.BillID, "err", err)
 		}
 	}
-	return saved, nil
+	billing.ReviewAfterPayment(ctx, s.reviewer, profile)
 }
 
 // ProcessBankTransfer resolves a deposit when the gateway is the manual

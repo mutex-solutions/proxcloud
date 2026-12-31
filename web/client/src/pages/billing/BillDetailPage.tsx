@@ -25,7 +25,7 @@ import { useBillingSummary, useProjectId, useProjects } from "@/lib/hooks"
 import type { Bill, CreditCard, Gateway, Transaction } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { downloadPdf } from "./downloadPdf"
-import { BankTransferPanel, PendingBankTransfers } from "./BankTransferPanel"
+import { BankTransferPanel, PendingBankTransfers, WaitingTransferWarning } from "./BankTransferPanel"
 import { transferFromDeposit, type DepositResponse } from "./bankTransfers"
 import { NewCardDepositDialog } from "./NewCardDepositDialog"
 import { cardGateways } from "./cardGateways"
@@ -306,6 +306,7 @@ export default function BillDetailPage() {
               Charge the unpaid {fmtMoney(bill.unpaidGrossAmount, ccy)} on this bill to one of your saved cards.
             </DialogDescription>
           </DialogHeader>
+          <WaitingTransferWarning bp={bp} billId={billId} />
           <Select value={cardId} onValueChange={setCardChoice}>
             <SelectTrigger className="w-full font-mono" aria-label="Card">
               <SelectValue placeholder="Select a saved card" />

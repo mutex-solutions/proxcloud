@@ -1158,7 +1158,7 @@ sequenceDiagram
     alt succeeded
         AF->>DB: create spendable AccountCredit
         AF->>DB: txn → SUCCESS
-        AF->>AF: review suspension, settle targeted bill
+        AF->>AF: settle targeted bill, review suspension
     else failed / canceled
         AF->>DB: txn → FAILED / CANCELLED
     end
@@ -1185,7 +1185,8 @@ It then marks the txn `SUCCESS` (idempotent — only a `PENDING` txn may be
 processed, guarding against a duplicate credit, and the credit's id is the
 transaction's, so a settle retried after a failure cannot mint a second one. The
 scanner re-drives a deposit left `PROCESSING` for 20 minutes), sends a thank-you email, and best-
-effort re-reviews suspension + settles the targeted bill.
+effort settles the targeted bill, then re-reviews suspension. The settle does not end with the request. When the bill
+step fails or never runs, a repeated callback repeats it, and so does the scanner for a day while the bill is `SENT`.
 
 Whichever path settles a payment (a deposit, an order or contract that no longer takes it, a card charge for a bill or
 for credit), a stored amount that is not above zero (zero, below zero or missing) settles nothing: no credit, nothing
@@ -1246,8 +1247,17 @@ card at Airwallex is 1.00, or 100 units in a zero-decimal currency; Stripe verif
   expiry month. An expired one is read again at its gateway first, because a bank's replacement card
   keeps working under the saved token; a new expiry and number are stored.
 
-`runCollect` persists a `PENDING` `CollectTransaction`, charges the card, then
-`processCollect` retrieves the PI and settles on SUCCESS. An amount with more decimals than its
+An automatic charge leaves a bill alone while the customer is paying it another way (`awaitsDeposit`): for 10 days after
+a bank transfer for it was registered and not yet approved, rejected or cancelled, for 24 hours after a card payment for
+it was started, and for 24 hours after a deposit for it arrived without settling it. Then the next collect day charges it.
+The customer can still pay with a saved card meanwhile; the console warns that a transfer is waiting. The bill is read
+again before each charge, so one paid during the run is not charged.
+
+`runCollect` persists a `PENDING` `CollectTransaction`, creates the payment at the gateway, stores its id on the
+transaction, charges the card, then `processCollect` retrieves the PI and settles on SUCCESS. A charge does not end with
+the request: a customer who closes the page is charged and the bill is paid. When the process stops during the charge, the
+stored id lets the scanner settle it. The transaction's id is on the payment at the gateway: Stripe's metadata
+`reference`, and Airwallex's `merchant_order_id` as `collect-<id>`. An amount with more decimals than its
 currency carries goes to the gateway rounded HALF_DOWN (`gatewayAmount`); the stored gross is
 already at that precision. A deposit by card rounds its net to two decimals like `AddFunds`, so the
 credit it mints holds no fraction of a cent the card was not charged for.
@@ -1257,6 +1267,7 @@ A gateway has a smallest charge (<https://docs.stripe.com/currencies#minimum-and
 below it. Such a charge ends `FAILED` with `metadata.failure` `below_minimum` and that reason, and nothing was
 charged. The customer gets no payment-failed mail, the bill stays `SENT` and the collect job does not try it again at that
 gateway unless its amount grows, and it does not count as overdue for a `DUE_DATE` suspension. It still counts in the balance.
+A charge refused before 0.20.0 has no such mark and is recognized by the gateway's code in its `errorMessage`.
 The customer can pay it from account credit.
 
 ### Register card
@@ -1289,6 +1300,7 @@ instead (`GET /admin/account-credit-transactions/{id}/sync`).
 every 20 min) re-drives `PENDING` transactions in the window `(now−24h, now−20min)`
 through the same idempotent `Process` paths the callbacks use — so a deposit whose
 callback never landed, or a collect a pod died mid-processing, eventually resolves.
+It also pays the `SENT` bill of a deposit that became `SUCCESS` in that window.
 A stuck charge on an already-`PAID` bill never settles it again: if the gateway says it
 succeeded it becomes spendable credit, otherwise it is `CANCELLED`.
 
@@ -1325,7 +1337,9 @@ configuration, then re-check. These refusals leave the bill unchanged.
 asked again at that moment, says it did not succeed (declined or never confirmed). A charge that may still capture
 (processing, waiting for authentication or capture) is refused: cancel it at the gateway, then re-check. A charge with no
 gateway reference (the process stopped between creating the row and the gateway's answer) cannot be asked about: look for
-its id as the reference at the gateway, then close it if nothing was charged.
+its id as the reference at the gateway, then close it if nothing was charged. A Stripe charge made before 0.20.0 does not
+carry the id: look for a payment with the description `Collect funds` and compare the customer, the amount and the time.
+Closing one that was charged frees the bill to be charged again.
 
 A bill blocked by such a charge stays `SENT`, so it keeps counting for dunning and auto-suspension (`DueBills`, and the
 balance). That is deliberate: see the C4 changelog entry of 2026-11-07.
@@ -1629,7 +1643,13 @@ that has crossed its start limit:
 paid bill, a successful deposit/collect) re-evaluates a profile with an
 open/suspended process; when it is no longer eligible it flips the profile back to
 `ACTIVE` (best-effort cloud resume) and marks the process `RESOLVED`. This can include a suspension made by an operator
-while a warning process was open (`SuspendProcessIfExists`). Without an open process an operator must use **Resume**.
+while a warning process was open, in the console or through the Admin API. Without an open process an operator must use
+**Resume**.
+The review runs before the paid-bill mail and does not end with the request. Every `autoSuspensionJob` pass also reviews
+each `SUSPENDED` profile that the job itself suspended, so a review that failed or never ran is made up within 30 minutes.
+A suspension by an operator in the console or through the Admin API (`suspendedBy` on the process) is left to the operator
+or to a payment. Only a payment that settles at that moment counts: the pass, a repeated callback, the scanner's repeat of a
+deposit's bill step and a charge refused as too small leave such a suspension as it is (`WithoutNewPayment`).
 
 A suspend, resume or activation applies to the projects the profile pays for: attached to it directly, or in an organization
 that references it with no profile of their own. The project's status moves first, on a fresh read, with a retry when another

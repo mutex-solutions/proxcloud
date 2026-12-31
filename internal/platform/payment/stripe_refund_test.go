@@ -3,6 +3,7 @@ package payment
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ type fakeStripe struct {
 	byKey      map[string]map[string]any
 	loseRefund bool // the next refund is made and its answer lost
 	refuse     string
+	intent     map[string]string // the last payment made: its reference and status
 }
 
 func newFakeStripe(t *testing.T) (*fakeStripe, *StripeGateway) {
@@ -53,8 +55,10 @@ func (f *fakeStripe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			refuse("amount_too_small", "Amount must be at least the minimum")
 			return
 		}
+		f.intent = map[string]string{"reference": r.PostForm.Get("metadata[reference]"), "status": "requires_confirmation"}
 		answer(200, map[string]any{"id": "pi_1", "object": "payment_intent", "status": "requires_confirmation"})
 	case p == "payment_intents/pi_1/confirm":
+		f.intent["status"] = "succeeded"
 		answer(200, map[string]any{"id": "pi_1", "object": "payment_intent", "status": "succeeded"})
 	case p == "setup_intents":
 		answer(200, map[string]any{"id": "seti_1", "object": "setup_intent", "status": "requires_payment_method", "client_secret": "seti_1_secret_x"})
@@ -120,6 +124,26 @@ func TestStripeAmountTooSmall(t *testing.T) {
 	}
 	if pi, err := g.CollectPaymentIntent(ctx, CollectInput{CardTokenID: "pm_1", Amount: decimal.RequireFromString("0.50"), Currency: "usd"}); err != nil || pi.Status != "succeeded" {
 		t.Fatalf("collect 0.50 USD: %+v %v", pi, err)
+	}
+}
+
+// The portal knows the payment before the card is charged, and an operator finds it by the charge's id.
+func TestStripeCollectIsKnownBeforeTheCharge(t *testing.T) {
+	f, g := newFakeStripe(t)
+	in := CollectInput{CardTokenID: "pm_1", Amount: decimal.NewFromInt(20), Currency: "usd", Reference: "txn-1"}
+	lost := errors.New("connection reset by peer")
+	in.Created = func(id string) error {
+		if id != "pi_1" || f.intent["status"] != "requires_confirmation" || f.intent["reference"] != "txn-1" {
+			t.Errorf("payment %s when it is stored: %v", id, f.intent)
+		}
+		return lost
+	}
+	if pi, err := g.CollectPaymentIntent(context.Background(), in); err != lost || pi.ID != "" || f.intent["status"] != "requires_confirmation" {
+		t.Fatalf("charged without a stored id: %+v %v %v", pi, err, f.intent)
+	}
+	lost = nil
+	if pi, err := g.CollectPaymentIntent(context.Background(), in); err != nil || pi.Status != "succeeded" {
+		t.Fatalf("%+v %v", pi, err)
 	}
 }
 

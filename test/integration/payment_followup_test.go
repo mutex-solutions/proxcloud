@@ -1,0 +1,503 @@
+//go:build integration
+
+package integration
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/shopspring/decimal"
+
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/adminapi"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/org"
+	"github.com/mutex-solutions/proxcloud/internal/platform/payment"
+	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
+)
+
+// followGW counts the charges it takes and runs a step while one is taken, once the portal has its id.
+type followGW struct {
+	fakeGW
+	charges int
+	during  func()
+}
+
+func (g *followGW) CollectPaymentIntent(ctx context.Context, in payment.CollectInput) (payment.PaymentIntentResult, error) {
+	if in.Created != nil {
+		if err := in.Created("pi_collect"); err != nil {
+			return payment.PaymentIntentResult{}, err
+		}
+	}
+	res, err := g.fakeGW.CollectPaymentIntent(ctx, in)
+	if err == nil {
+		g.charges++
+	}
+	if g.during != nil {
+		g.during()
+	}
+	return res, err
+}
+
+type mailStep func(key string)
+
+func (f mailStep) SendTemplate(_ context.Context, key string, _ []string, _ map[string]any) error {
+	f(key)
+	return nil
+}
+
+// followFixture is the payment services wired as the API wires them, over one profile with a saved card.
+type followFixture struct {
+	t       *testing.T
+	db      *pgdoc.DB
+	repo    *billing.Repo
+	gw      *followGW
+	pay     *billing.PayService
+	funds   *payment.AddFundsService
+	collect *payment.CollectService
+	job     *billing.SuspensionJob
+	payErr  error // what paying a deposit's bill answers instead of paying it
+	profile *billing.BillingProfile
+	card    string
+}
+
+func newFollowFixture(t *testing.T) *followFixture {
+	db := freshPG(t)
+	repo, prices := billing.NewRepo(db), pricing.NewRepo(db)
+	f := &followFixture{t: t, db: db, repo: repo, gw: &followGW{}, pay: billing.NewPayService(repo, prices), job: billing.NewSuspensionJob(repo, nil)}
+	f.profile, f.card = seedPostpaid(t, db, billing.PaymentModePostpaid)
+	mustInsert(t, db, "thirdPartyIntegration", pgdoc.M{"_id": "gw-bank", "thirdParty": "BankTransfer"})
+	if _, err := db.C("billingConfiguration").SetFieldsOne(context.Background(), pgdoc.M{"baseCurrency": "USD"}, pgdoc.M{"suspensionConfiguration": pgdoc.M{
+		"enabled": true, "type": "DUE_DATE", "suspendedAt": pgdoc.M{"days": 14}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	factory := func(*billing.Gateway) payment.Gateway { return f.gw }
+	f.funds, f.collect = payment.NewAddFundsService(repo, prices, factory), payment.NewCollectService(repo, prices, factory)
+	f.pay.SetReviewer(f.job)
+	f.funds.SetReviewer(f.job)
+	f.collect.SetReviewer(f.job)
+	f.funds.SetBillPayer(func(ctx context.Context, profile *billing.BillingProfile, billID string) error {
+		if f.payErr != nil {
+			return f.payErr
+		}
+		_, err := f.pay.PayBillWithCredits(ctx, profile, billID, time.Now().UTC())
+		return err
+	})
+	return f
+}
+
+func (f *followFixture) bill(net string, overdueDays int) string {
+	f.t.Helper()
+	return mustInsertID(f.t, f.db, "bill", pgdoc.M{"billingProfileId": f.profile.ID, "status": "SENT", "invoiceCurrency": "USD",
+		"dueAt": time.Now().UTC().AddDate(0, 0, -overdueDays),
+		"items": []any{pgdoc.M{"resourceType": "instance", "currency": "USD", "netAmount": decimalOf(f.t, net)}}})
+}
+
+func (f *followFixture) deposit(billID, gateway, status string, age time.Duration) string {
+	f.t.Helper()
+	at := time.Now().UTC().Add(-age)
+	return mustInsertID(f.t, f.db, "accountCreditTransaction", pgdoc.M{"billingProfileId": f.profile.ID, "status": status, "billId": billID,
+		"paymentGatewayId": gateway, "externalId": "pi_fake", "currency": "USD", "amount": decimalOf(f.t, "20"), "grossAmount": decimalOf(f.t, "20"),
+		"createdAt": at, "updatedAt": at})
+}
+
+func (f *followFixture) scanIn(d time.Duration) {
+	f.t.Helper()
+	if _, err := payment.NewTransactionScanner(f.repo, f.funds, f.collect, nil).
+		WithNow(func() time.Time { return time.Now().UTC().Add(d) }).Scan(context.Background()); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *followFixture) pass() {
+	f.t.Helper()
+	if _, err := f.job.ExecuteDunning(context.Background()); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// operatorSuspends suspends the profile from the console's side while a warning is open.
+func (f *followFixture) operatorSuspends() {
+	f.t.Helper()
+	ctx := context.Background()
+	if err := f.repo.SaveSuspensionProcess(ctx, &billing.SuspensionProcess{BillingProfileID: f.profile.ID, Status: billing.SuspensionInProgress}); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := billing.NewActivationService(f.repo, nil, nil).Suspend(ctx, f.profile, billing.SourceAdmin); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *followFixture) wantProfile(what, status string) *billing.BillingProfile {
+	f.t.Helper()
+	p, err := f.repo.FindByID(context.Background(), f.profile.ID)
+	if err != nil || p == nil || p.Status != status {
+		f.t.Fatalf("%s: profile %+v %v, want %s", what, p, err, status)
+	}
+	return p
+}
+
+func (f *followFixture) wantBill(what, id string, status pricing.BillStatus) {
+	f.t.Helper()
+	if b, err := f.repo.BillByID(context.Background(), id); err != nil || b == nil || b.Status != status {
+		f.t.Fatalf("%s: bill %+v %v, want %s", what, b, err, status)
+	}
+}
+
+func (f *followFixture) count(table string, filter pgdoc.M) int64 {
+	f.t.Helper()
+	n, err := f.db.C(table).Count(context.Background(), filter)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return n
+}
+
+// The browser leaves while the card is charged: the bill was charged and stayed unpaid, the deposit gave no credit.
+func TestChargeOutlivesTheRequest(t *testing.T) {
+	f := newFollowFixture(t)
+	leave := func() context.Context {
+		ctx, cancel := context.WithCancel(context.Background())
+		f.gw.during = cancel
+		return ctx
+	}
+	bill := f.bill("20", 0)
+	if txn, err := f.collect.CollectBill(leave(), f.profile, bill, payment.CollectBillRequest{}); err != nil || txn.Status != pricing.CollectTransactionStatusSuccess {
+		t.Fatalf("bill charge: %+v %v", txn, err)
+	}
+	f.wantBill("after the charge", bill, pricing.BillStatusPaid)
+	amount := decimal.NewFromInt(15)
+	if txn, err := f.collect.CollectByCard(leave(), f.profile, payment.CollectRequest{CardID: f.card, Amount: &amount}); err != nil || txn.Status != pricing.CollectTransactionStatusSuccess {
+		t.Fatalf("deposit by card: %+v %v", txn, err)
+	}
+	if n := f.count("accountCredit", pgdoc.M{"billingProfileId": f.profile.ID}); n != 1 {
+		t.Fatalf("%d credits, want 1", n)
+	}
+	// The collect job stopping during a charge: that one is settled, and no other is started.
+	first, second := f.bill("20", 0), f.bill("20", 0)
+	before := f.gw.charges
+	if paid, _ := f.collect.CollectBillingProfile(leave(), f.profile); paid != 1 || f.gw.charges != before+1 {
+		t.Fatalf("stopped job: %d paid, %d charges", paid, f.gw.charges-before)
+	}
+	if n := f.count("bill", pgdoc.M{"status": "PAID", "_id": pgdoc.M{"$in": []string{first, second}}}); n != 1 {
+		t.Fatalf("%d of the job's bills are paid, want 1", n)
+	}
+}
+
+// The process stops while the card is charged: the row knows the payment, so the scanner settles it and nobody charges again.
+func TestChargeSurvivesARestart(t *testing.T) {
+	ctx := context.Background()
+	f := newFollowFixture(t)
+	bill := f.bill("20", 0)
+	f.gw.during = func() { panic("stopped") }
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = f.collect.CollectBill(ctx, f.profile, bill, payment.CollectBillRequest{})
+	}()
+	f.gw.during = nil
+	if n := f.count("collectTransaction", pgdoc.M{"billId": bill, "status": "PENDING", "externalId": "pi_collect"}); n != 1 {
+		t.Fatalf("%d charges that can be asked about, want 1", n)
+	}
+	f.scanIn(30 * time.Minute)
+	f.wantBill("after the scan", bill, pricing.BillStatusPaid)
+	if f.gw.charges != 1 {
+		t.Fatalf("%d charges, want 1", f.gw.charges)
+	}
+}
+
+// The customer pays and leaves while the mail is sent: the suspension ended only when the page stayed open.
+func TestPaidBillResumesWhenTheBrowserLeaves(t *testing.T) {
+	f := newFollowFixture(t)
+	bill := f.bill("20", 20)
+	f.pass()
+	p := f.wantProfile("overdue", billing.StatusSuspended)
+	mustInsert(t, f.db, "accountCredit", pgdoc.M{"billingProfileId": p.ID, "amount": decimalOf(t, "20"), "currency": "USD",
+		"invoiceCurrency": "USD", "invoiceExchangeRate": decimalOf(t, "1"), "createdAt": time.Now().UTC()})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	atMail := ""
+	f.pay.SetNotifier(mailStep(func(string) {
+		if p, _ := f.repo.FindByID(context.Background(), p.ID); p != nil {
+			atMail = p.Status
+		}
+		cancel()
+	}))
+	if _, err := f.pay.PayBillWithCredits(ctx, p, bill, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if atMail != billing.StatusActive {
+		t.Fatalf("profile while the mail is sent: %q, the mail server kept the customer suspended", atMail)
+	}
+	f.wantProfile("paid", billing.StatusActive)
+}
+
+// The review after a payment never ran: the next pass runs it. A suspension an operator made stays.
+func TestSuspensionPassRepeatsAMissedReview(t *testing.T) {
+	ctx := context.Background()
+	f := newFollowFixture(t)
+	clouds := &scriptedClouds{}
+	f.job.SetCloudSuspender(clouds)
+	bill := f.bill("20", 20)
+	f.pass()
+	f.pass()
+	f.wantProfile("still overdue", billing.StatusSuspended)
+	paid := pgdoc.M{"status": "PAID"}
+	if _, err := f.db.C("bill").SetByID(ctx, bill, paid, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.pass()
+	p := f.wantProfile("paid", billing.StatusActive)
+	if len(clouds.resumed) != 1 || f.count("suspension", pgdoc.M{"billingProfileId": p.ID, "status": billing.SuspensionResolved}) != 1 {
+		t.Fatalf("resumed %v", clouds.resumed)
+	}
+
+	f.operatorSuspends()
+	f.pass()
+	f.wantProfile("suspended by an operator", billing.StatusSuspended)
+}
+
+// The Admin API suspends and resumes like the console: a process left from before does not let a pass end its suspension, not
+// even one that runs while the servers are still being paused.
+func TestSuspensionPassLeavesAnAdminAPISuspension(t *testing.T) {
+	ctx := context.Background()
+	f := newFollowFixture(t)
+	clouds := &scriptedClouds{}
+	act := billing.NewActivationService(f.repo, nil, nil)
+	act.SetClouds(clouds)
+	h := adminapi.NewHandler(f.db, org.NewRepo(f.db), user.NewRepo(f.db), nil, audit.NewService(audit.NewRepo(f.db), slog.Default()), "", "")
+	h.SetActivation(act)
+	r := chi.NewRouter()
+	h.Routes(r)
+	call := func(action string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/billing_profiles/"+f.profile.ID+"/"+action, nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{SigV4KeyID: "pk-test"})))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", action, w.Code, w.Body)
+		}
+	}
+	bill := f.bill("20", 20)
+	f.pass()
+	f.wantProfile("overdue", billing.StatusSuspended)
+	call("resume")
+	f.wantProfile("resumed", billing.StatusActive)
+	if n := f.count("suspension", pgdoc.M{"status": billing.SuspensionResolved}); n != 1 {
+		t.Fatalf("%d processes resolved by the resume, want 1", n)
+	}
+	if _, err := f.db.C("bill").SetByID(ctx, bill, pgdoc.M{"status": "PAID"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// What a resume of an earlier release left, and a warning beside it.
+	for _, status := range []string{billing.SuspensionSuspended, billing.SuspensionInProgress} {
+		if err := f.repo.SaveSuspensionProcess(ctx, &billing.SuspensionProcess{BillingProfileID: f.profile.ID, Status: status}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clouds.during = func(context.Context, string) { f.pass() }
+	call("suspend")
+	f.wantProfile("a pass during the walk", billing.StatusSuspended)
+	f.pass()
+	f.wantProfile("the next pass", billing.StatusSuspended)
+	if len(clouds.suspended) != 1 {
+		t.Fatalf("walks %v", clouds.suspended)
+	}
+}
+
+// Only a payment that settles ends a suspension an operator made: a repeat and a refused charge bring no money.
+func TestOnlyAPaymentEndsAnOperatorsSuspension(t *testing.T) {
+	ctx := context.Background()
+	process := func(f *followFixture, deposit string) {
+		f.t.Helper()
+		if _, err := f.funds.ProcessAddFunds(ctx, deposit); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	credit := func(f *followFixture) {
+		mustInsert(f.t, f.db, "accountCredit", pgdoc.M{"billingProfileId": f.profile.ID, "amount": decimalOf(f.t, "20"), "currency": "USD",
+			"invoiceCurrency": "USD", "invoiceExchangeRate": decimalOf(f.t, "1"), "createdAt": time.Now().UTC()})
+	}
+	for name, c := range map[string]struct {
+		run  func(f *followFixture)
+		want string
+	}{
+		"old deposit called again": {func(f *followFixture) { process(f, f.deposit("", "gw-awx", "SUCCESS", 90*24*time.Hour)) }, billing.StatusSuspended},
+		"scan pays the bill": {func(f *followFixture) {
+			bill := f.bill("20", 0)
+			f.deposit(bill, "gw-awx", "SUCCESS", time.Hour)
+			credit(f)
+			f.scanIn(0)
+			f.wantBill("scan", bill, pricing.BillStatusPaid)
+		}, billing.StatusSuspended},
+		"scan cannot pay the bill": {func(f *followFixture) {
+			f.deposit(f.bill("20", 0), "gw-awx", "SUCCESS", time.Hour)
+			f.payErr = errors.New("connection reset by peer")
+			f.scanIn(0)
+		}, billing.StatusSuspended},
+		"charge below the minimum": {func(f *followFixture) {
+			txn, err := f.collect.CollectBill(ctx, f.profile, f.bill("0.30", 0), payment.CollectBillRequest{})
+			if err != nil || txn.Status != pricing.CollectTransactionStatusFailed {
+				f.t.Fatalf("%+v %v", txn, err)
+			}
+		}, billing.StatusSuspended},
+		"deposit": {func(f *followFixture) { process(f, f.deposit("", "gw-awx", "PENDING", 0)) }, billing.StatusActive},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFollowFixture(t)
+			f.operatorSuspends()
+			c.run(f)
+			f.wantProfile(name, c.want)
+		})
+	}
+}
+
+// A deposit made for a bill leaves it unpaid when the step after the credit is lost: the callback and the scanner repeat it.
+func TestDepositPaysItsBillLater(t *testing.T) {
+	ctx := context.Background()
+	for name, repeat := range map[string]func(f *followFixture, deposit string){
+		"repeated callback": func(f *followFixture, deposit string) {
+			if _, err := f.funds.ProcessAddFunds(ctx, deposit); err != nil {
+				f.t.Fatal(err)
+			}
+		},
+		"scan": func(f *followFixture, _ string) { f.scanIn(30 * time.Minute) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFollowFixture(t)
+			bill := f.bill("20", 20)
+			f.pass()
+			deposit := f.deposit(bill, "gw-awx", "PENDING", 0)
+			f.payErr = errors.New("connection reset by peer")
+			if txn, err := f.funds.ProcessAddFunds(ctx, deposit); err != nil || txn.Status != "SUCCESS" {
+				t.Fatalf("%+v %v", txn, err)
+			}
+			f.wantBill("store down", bill, pricing.BillStatusSent)
+			f.payErr = nil
+			// The saved card is not charged for it meanwhile.
+			f.profile.Status = billing.StatusActive
+			if paid, err := f.collect.CollectBillingProfile(ctx, f.profile); err != nil || paid != 0 || f.gw.charges != 0 {
+				t.Fatalf("collect: %d paid, %d charges, %v", paid, f.gw.charges, err)
+			}
+			repeat(f, deposit)
+			repeat(f, deposit)
+			f.wantBill("repeated", bill, pricing.BillStatusPaid)
+			f.wantProfile("repeated", billing.StatusActive)
+			if n := f.count("accountCredit", pgdoc.M{}); n != 1 {
+				t.Fatalf("%d credits, want 1", n)
+			}
+			if total, err := f.repo.AccountCreditTotal(ctx, f.profile.ID); err != nil || !total.IsZero() {
+				t.Fatalf("credit left: %s %v", total, err)
+			}
+		})
+	}
+}
+
+// The browser leaves while the deposit is settled.
+func TestDepositSettleOutlivesTheRequest(t *testing.T) {
+	f := newFollowFixture(t)
+	bill := f.bill("20", 0)
+	deposit := f.deposit(bill, "gw-awx", "PENDING", 0)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.funds.SetNotifier(mailStep(func(string) { cancel() }))
+	if txn, err := f.funds.ProcessAddFunds(ctx, deposit); err != nil || txn.Status != "SUCCESS" {
+		t.Fatalf("%+v %v", txn, err)
+	}
+	f.wantBill("settled", bill, pricing.BillStatusPaid)
+}
+
+// The collect job charges only what nobody is paying: the customer paid by bank transfer and by card.
+func TestCollectJobLeavesABillBeingPaid(t *testing.T) {
+	ctx := context.Background()
+	const day = 24 * time.Hour
+	for name, c := range map[string]struct {
+		gateway, status string
+		age             time.Duration
+		charged         bool
+	}{
+		"transfer under way":  {"gw-bank", "PENDING", 5 * day, false},
+		"transfer given up":   {"gw-bank", "PENDING", 11 * day, true},
+		"transfer cancelled":  {"gw-bank", "CANCELLED", day, true},
+		"card payment now":    {"gw-awx", "PENDING", time.Minute, false},
+		"card payment left":   {"gw-awx", "PENDING", 2 * day, true},
+		"deposit being taken": {"gw-bank", "PROCESSING", day, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFollowFixture(t)
+			bill := f.bill("20", 0)
+			f.deposit(bill, c.gateway, c.status, c.age)
+			paid, err := f.collect.CollectBillingProfile(ctx, f.profile)
+			if err != nil || (paid == 1) != c.charged || (f.gw.charges == 1) != c.charged {
+				t.Fatalf("%d paid, %d charges, %v; want charged %v", paid, f.gw.charges, err, c.charged)
+			}
+			if !c.charged { // the customer can still choose the card
+				if txn, err := f.collect.CollectBill(ctx, f.profile, bill, payment.CollectBillRequest{}); err != nil || txn.Status != pricing.CollectTransactionStatusSuccess {
+					t.Fatalf("own payment: %+v %v", txn, err)
+				}
+			}
+		})
+	}
+	t.Run("paid during the run", func(t *testing.T) {
+		f := newFollowFixture(t)
+		bills := []string{f.bill("20", 0), f.bill("20", 0)}
+		f.gw.during = func() { // whichever is charged first, the other one is paid from credit now
+			for _, id := range bills {
+				if f.count("collectTransaction", pgdoc.M{"billId": id}) == 0 {
+					if _, err := f.db.C("bill").SetByID(ctx, id, pgdoc.M{"status": "PAID"}, nil); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+		}
+		if paid, err := f.collect.CollectBillingProfile(ctx, f.profile); err != nil || paid != 1 || f.gw.charges != 1 {
+			t.Fatalf("%d paid, %d charges, %v", paid, f.gw.charges, err)
+		}
+	})
+}
+
+// 0.19.1 stored a refusal for the amount as any other failure: the customer was suspended over a bill no card can pay.
+func TestBillBelowTheMinimumChargeFromBefore(t *testing.T) {
+	ctx := context.Background()
+	for name, message := range map[string]string{
+		"Stripe":    `{"code":"amount_too_small","status":400,"message":"Amount must be at least $0.50 usd","type":"invalid_request_error"}`,
+		"Airwallex": "airwallex: The amount is below the limit (amount_below_limit)",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFollowFixture(t)
+			small := f.bill("0.30", 20)
+			f.pass()
+			f.wantProfile("no charge yet", billing.StatusSuspended)
+			charge := pgdoc.M{"billId": small, "billingProfileId": f.profile.ID, "status": "FAILED", "paymentGatewayId": "gw-awx", "currency": "USD",
+				"grossAmount": decimalOf(t, "0.30"), "errorMessage": "Your card was declined. (card_declined)", "metadata": pgdoc.M{}}
+			mustInsert(t, f.db, "collectTransaction", charge)
+			f.pass()
+			f.wantProfile("declined", billing.StatusSuspended)
+			charge["errorMessage"] = message
+			delete(charge, "_id")
+			mustInsert(t, f.db, "collectTransaction", charge)
+			f.pass()
+			f.wantProfile("too small", billing.StatusActive)
+			f.pass()
+			f.wantProfile("next pass", billing.StatusActive)
+		})
+	}
+	t.Run("own try", func(t *testing.T) {
+		f := newFollowFixture(t)
+		small := f.bill("0.30", 20)
+		f.pass()
+		p := f.wantProfile("no charge yet", billing.StatusSuspended)
+		if txn, err := f.collect.CollectBill(ctx, p, small, payment.CollectBillRequest{}); err != nil || txn.Status != pricing.CollectTransactionStatusFailed {
+			t.Fatalf("%+v %v", txn, err)
+		}
+		f.wantProfile("after the try", billing.StatusActive)
+	})
+}

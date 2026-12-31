@@ -120,14 +120,19 @@ func (s *ActivationService) Activate(ctx context.Context, bp *BillingProfile, so
 }
 
 // Suspend suspends the profile: SUSPENDED + save FIRST, so a member opening a project the walk has just disabled cannot lift
-// it, then the cloud leg (suspendClouds says what happens when it fails), the customer email and the SYSTEM audit.
+// it, then the cloud leg (suspendClouds says what happens when it fails), the customer email and the SYSTEM audit. Before all
+// of it the open dunning processes are marked as suspended by source: once the profile is SUSPENDED, a suspension pass ends
+// a suspension that carries no mark (reviewSuspended).
 func (s *ActivationService) Suspend(ctx context.Context, bp *BillingProfile, source string) error {
+	ctx = context.WithoutCancel(ctx) // the profile and its processes change together
+	if err := s.repo.markSuspensions(ctx, bp.ID, source); err != nil {
+		return err
+	}
 	bp.Status = StatusSuspended
 	if err := s.repo.setFields(ctx, bp, pgdoc.M{"status": bp.Status}); err != nil {
 		return err
 	}
-	// The walk outlives the request: the status is saved, so stopping halfway only leaves work for the next pass.
-	suspendClouds(context.WithoutCancel(ctx), s.repo, s.clouds, bp.ID, s.log)
+	suspendClouds(ctx, s.repo, s.clouds, bp.ID, s.log)
 	balance := s.currentBalance(ctx, bp.ID)
 	currency, _ := s.repo.BaseCurrency(ctx)
 	notify(ctx, s.notifier, "notify_customer_is_suspended", bp, map[string]any{
@@ -138,9 +143,13 @@ func (s *ActivationService) Suspend(ctx context.Context, bp *BillingProfile, sou
 	return nil
 }
 
-// Unsuspend resumes the profile: ACTIVE + save + audit first, then the live cloud
-// resume (resumeClouds says what happens when it fails) and the customer email.
+// Unsuspend resumes the profile: its suspended dunning processes are RESOLVED, then ACTIVE + save + audit, then the live
+// cloud resume (resumeClouds says what happens when it fails) and the customer email.
 func (s *ActivationService) Unsuspend(ctx context.Context, bp *BillingProfile, source string) error {
+	ctx = context.WithoutCancel(ctx) // the profile and its processes change together
+	if err := s.repo.resolveSuspensions(ctx, bp.ID); err != nil {
+		return err
+	}
 	bp.Status = StatusActive
 	if err := s.repo.setFields(ctx, bp, pgdoc.M{"status": bp.Status}); err != nil {
 		return err
@@ -172,36 +181,6 @@ func (s *ActivationService) MarkKycVerificationsAsVerified(ctx context.Context, 
 		}
 	}
 	return s.repo.setFields(ctx, bp, pgdoc.M{"verifications": bp.Verifications})
-}
-
-// SuspendProcessIfExists marks a suspension process if one exists: an IN_PROGRESS dunning
-// process (if any) is marked SUSPENDED so the auto flow doesn't re-drive a profile an admin
-// already suspended.
-func (s *ActivationService) SuspendProcessIfExists(ctx context.Context, bp *BillingProfile, source string) error {
-	proc, err := s.repo.FindFirstSuspensionByStatus(ctx, bp.ID, SuspensionInProgress)
-	if err != nil || proc == nil {
-		return err
-	}
-	proc.Status = SuspensionSuspended
-	if err := s.repo.SaveSuspensionProcess(ctx, proc); err != nil {
-		return err
-	}
-	s.systemEvent(audit.ActionSuspend, bp, source)
-	return nil
-}
-
-// ResolveSuspensionIfExists resolves a suspension if one exists: a SUSPENDED process resolves.
-func (s *ActivationService) ResolveSuspensionIfExists(ctx context.Context, bp *BillingProfile, source string) error {
-	proc, err := s.repo.FindFirstSuspensionByStatus(ctx, bp.ID, SuspensionSuspended)
-	if err != nil || proc == nil {
-		return err
-	}
-	proc.Status = SuspensionResolved
-	if err := s.repo.SaveSuspensionProcess(ctx, proc); err != nil {
-		return err
-	}
-	s.systemEvent(audit.ActionUnsuspend, bp, source)
-	return nil
 }
 
 func (s *ActivationService) currentBalance(ctx context.Context, bpID string) decimal.Decimal {

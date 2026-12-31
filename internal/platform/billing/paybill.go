@@ -3,6 +3,7 @@ package billing
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -150,13 +151,24 @@ func (s *PayService) PayBillWithCredits(ctx context.Context, profile *BillingPro
 	return bill, nil
 }
 
-// afterBillPaid runs the side-effects of a bill flipping PAID: the bill_is_paid mail with the
-// invoice PDF and the suspension re-review → auto-resume a SUSPENDED profile once its balance
-// clears. Both best-effort (a failure must not fail the pay).
+// afterBillPaid runs the side-effects of a bill flipping PAID: the suspension re-review →
+// auto-resume a SUSPENDED profile once its balance clears, then the bill_is_paid mail with the
+// invoice PDF, which a mail server can keep waiting. Both best-effort (a failure must not fail the
+// pay), and neither ends with the request.
 func (s *PayService) afterBillPaid(ctx context.Context, profile *BillingProfile, bill *pricing.Bill) {
+	ctx = context.WithoutCancel(ctx)
+	ReviewAfterPayment(ctx, s.reviewer, profile)
 	NotifyBillPaid(ctx, s.notifier, s.repo, s.pricing, s.billLink, profile, bill)
-	if s.reviewer != nil {
-		_ = s.reviewer.ReviewBillingProfile(ctx, profile)
+}
+
+// ReviewAfterPayment is the suspension re-review a payment is followed by. The payment stands whatever it answers: an error
+// is logged, and the next suspension pass reviews a suspended profile again (reviewSuspended). Nil reviewer → no-op.
+func ReviewAfterPayment(ctx context.Context, r ProfileReviewer, profile *BillingProfile) {
+	if r == nil {
+		return
+	}
+	if err := r.ReviewBillingProfile(ctx, profile); err != nil {
+		slog.Error("suspension review after a payment failed, the next suspension pass repeats it", "billingProfile", profile.ID, "err", err)
 	}
 }
 

@@ -793,6 +793,7 @@ func (h *Handler) billingProfileUpdateStatus(w http.ResponseWriter, r *http.Requ
 		httpx.WriteError(w, httpx.NotFound(fmt.Sprintf("Billing profile with id %s not found. ", id)))
 		return
 	}
+	r = r.WithContext(context.WithoutCancel(r.Context())) // a status change that began is finished
 	switch {
 	case status == "ACTIVE" && current == "NEW":
 		if err := h.activation.MarkKycVerificationsAsVerified(r.Context(), bp); httpx.WriteError(w, err) {
@@ -805,12 +806,10 @@ func (h *Handler) billingProfileUpdateStatus(w http.ResponseWriter, r *http.Requ
 		if err := h.activation.Suspend(r.Context(), bp, billing.SourceAdmin); httpx.WriteError(w, err) {
 			return
 		}
-		_ = h.activation.SuspendProcessIfExists(r.Context(), bp, billing.SourceAdmin)
 	case status == "ACTIVE" && current == "SUSPENDED":
 		if err := h.activation.Unsuspend(r.Context(), bp, billing.SourceAdmin); httpx.WriteError(w, err) {
 			return
 		}
-		_ = h.activation.ResolveSuspensionIfExists(r.Context(), bp, billing.SourceAdmin)
 	}
 	// re-read + audit the status change (UPDATE, ORGANIZATION, {status, previousStatus}) + return the updated doc.
 	updated, ok := h.findBillingProfileOr404(w, r, id)

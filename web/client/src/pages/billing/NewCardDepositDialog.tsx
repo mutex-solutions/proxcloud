@@ -12,6 +12,7 @@ import { apiFetch } from "@/lib/api"
 import { fmtMoney } from "@/lib/format"
 import type { Gateway } from "@/lib/types"
 import { useOnChange } from "@/lib/use-on-change"
+import { WaitingTransferWarning } from "./BankTransferPanel"
 import type { DepositResponse } from "./bankTransfers"
 import { defaultGatewayId, gatewayLabel, gatewaySlug, errMsg, useCardElement } from "./cardGateways"
 
@@ -118,6 +119,7 @@ export function NewCardDepositDialog({
             Card details go directly to {gateway?.thirdParty ?? "the payment gateway"} — they never touch ProxCloud.
           </DialogDescription>
         </DialogHeader>
+        <WaitingTransferWarning bp={bp} billId={billId} />
         <GatewaySelect gateways={gateways} value={gwId} onChange={setGwId} disabled={paying} />
         <div className="border bg-muted/30 p-3">
           <div ref={el.mountRef} />

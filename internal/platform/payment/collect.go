@@ -82,6 +82,7 @@ func (s *CollectService) SetBillLink(fn billing.BillLinkFunc) { s.billLink = fn 
 // PENDING CollectTransaction (FX→tax to a gross amount), charge the card, then process the result
 // inline. No billId → SUCCESS creates a spendable AccountCredit. Returns the terminal transaction.
 func (s *CollectService) CollectByCard(ctx context.Context, profile *billing.BillingProfile, req CollectRequest) (*pricing.CollectTransaction, error) {
+	ctx = context.WithoutCancel(ctx) // a charge cannot be taken back: a browser leaving must not stop what follows it
 	if req.CardID == "" {
 		return nil, httpx.BadRequest("Card id is required.")
 	}
@@ -150,6 +151,7 @@ func (s *CollectService) CollectByCard(ctx context.Context, profile *billing.Bil
 // profile's current one) — the customer's retry after a failed automatic charge. Returns the
 // terminal transaction (FAILED carries the gateway message).
 func (s *CollectService) CollectBill(ctx context.Context, profile *billing.BillingProfile, billID string, req CollectBillRequest) (*pricing.CollectTransaction, error) {
+	ctx = context.WithoutCancel(ctx) // see CollectByCard
 	bill, err := s.billing.BillByID(ctx, billID)
 	if err != nil {
 		return nil, err
@@ -300,6 +302,37 @@ var ErrCollectInFlight = httpx.NewError(409, 409, "A payment for this bill is st
 // waiting will not help, and until an operator resolves it a new charge could be a second one.
 var ErrCollectStuck = httpx.NewError(409, 409, "An earlier payment for this bill could not be confirmed with the payment gateway, so the bill cannot be charged again yet. Please contact support.")
 
+// errBillAwaitsDeposit keeps an automatic charge off a bill the customer is paying another way.
+var errBillAwaitsDeposit = httpx.NewError(409, 409, "A deposit for this bill is waiting to be confirmed.")
+
+// transferWait is how long a bank transfer that nobody confirmed keeps automatic charges off its bill: a bank takes up to
+// five working days and an operator then approves it. A bill whose transfer was given up is charged after that.
+const transferWait = 10 * 24 * time.Hour
+
+// awaitsDeposit reports a deposit made for the bill that may still pay it: a bank transfer for transferWait, a card
+// payment while the scanner follows it, and a deposit that arrived while the scanner still settles its bill.
+func (s *CollectService) awaitsDeposit(ctx context.Context, billID string, now time.Time) (bool, error) {
+	deposits, err := s.billing.DepositsForBill(ctx, billID)
+	if err != nil {
+		return false, err
+	}
+	for i := range deposits {
+		d := &deposits[i]
+		at, wait := d.CreatedAt, scanMaxAge
+		if d.Status == "SUCCESS" {
+			at = d.UpdatedAt
+		} else if gw, err := s.billing.GetGateway(ctx, d.PaymentGatewayID); err != nil {
+			return false, err
+		} else if gw != nil && gw.ThirdParty == "BankTransfer" {
+			wait = transferWait
+		}
+		if at != nil && now.Sub(*at) < wait {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // chargeBusy is the refusal for a bill with these PENDING charges.
 func chargeBusy(pending []pricing.CollectTransaction, now time.Time) error {
 	for i := range pending {
@@ -311,8 +344,28 @@ func chargeBusy(pending []pricing.CollectTransaction, now time.Time) error {
 }
 
 // collectBill collects one SENT bill: CollectTransaction(billId, unpaidAmount) → charge → process.
-// Refused (chargeBusy) while an earlier charge for the bill is still PENDING, however old it is.
+// Refused (chargeBusy) while an earlier charge for the bill is still PENDING, however old it is. The bill is read again:
+// the caller's copy can be older than a payment made meanwhile. An automatic charge also waits for a deposit made for it.
 func (s *CollectService) collectBill(ctx context.Context, profile *billing.BillingProfile, bill *pricing.Bill, card *billing.CreditCard, now time.Time) (*pricing.CollectTransaction, error) {
+	if err := ctx.Err(); err != nil { // the job is stopping: no new charge
+		return nil, err
+	}
+	ctx = context.WithoutCancel(ctx) // see CollectByCard
+	manual, _ := ctx.Value(ctxKeyManual{}).(bool)
+	bill, err := s.billing.BillByID(ctx, bill.ID)
+	if err != nil {
+		return nil, err
+	}
+	if bill == nil || bill.Status != pricing.BillStatusSent {
+		return nil, httpx.BadRequest("Only an issued (SENT) bill can be paid.")
+	}
+	if !manual {
+		if waits, err := s.awaitsDeposit(ctx, bill.ID, now); err != nil {
+			return nil, err
+		} else if waits {
+			return nil, errBillAwaitsDeposit
+		}
+	}
 	if pending, err := s.billing.PendingCollectForBill(ctx, bill.ID); err != nil {
 		return nil, err
 	} else if len(pending) > 0 {
@@ -334,7 +387,7 @@ func (s *CollectService) collectBill(ctx context.Context, profile *billing.Billi
 	gross := ChargeableAmount(pricing.CalculateGrossAmount(amount, taxes.ForBill(profile, bill, now)), profile.Currency)
 	// A bill the gateway called too small stays open and is not asked about again by itself: every try would only add a
 	// failed payment to the customer's history. The customer can still try.
-	if manual, _ := ctx.Value(ctxKeyManual{}).(bool); !manual {
+	if !manual {
 		small, err := s.billing.BelowMinimumCollect(ctx, bill.ID)
 		if err != nil {
 			return nil, err
@@ -380,7 +433,7 @@ func (s *CollectService) collectBill(ctx context.Context, profile *billing.Billi
 // runCollect charges the card for an already-persisted PENDING CollectTransaction (synchronous
 // gateway confirm) then processes the result inline. Shared by deposit-by-card + the bill paths.
 // A gateway error or decline ends the transaction FAILED (never a PENDING orphan with no
-// externalId, which the scanner would skip forever).
+// externalId, which the scanner would skip forever). The gateway's id is stored before the card is charged.
 func (s *CollectService) runCollect(ctx context.Context, txn *pricing.CollectTransaction, cardTokenID string) (*pricing.CollectTransaction, error) {
 	gw, err := s.billing.GetGateway(ctx, txn.PaymentGatewayID)
 	if err != nil {
@@ -400,12 +453,23 @@ func (s *CollectService) runCollect(ctx context.Context, txn *pricing.CollectTra
 		Amount:      grossOrZero(txn.GrossAmount),
 		Currency:    txn.Currency,
 		Reference:   txn.ID,
+		Created: func(id string) error {
+			txn.ExternalID = id
+			_, err := s.billing.SaveCollectTransaction(ctx, txn)
+			return err
+		},
 	})
 	if errors.Is(err, ErrAmountTooSmall) {
 		// The bill's size, not the card: no failure mail, and no suspension for it (BalanceService.DueBills).
 		txn.ExternalID = pi.ID
 		billing.MarkCollectBelowMinimum(txn)
-		return s.failCollect(ctx, txn, err.Error(), false)
+		saved, err := s.failCollect(ctx, txn, err.Error(), false)
+		if err == nil && txn.BillID != "" { // the bill does not count as overdue any more
+			if profile, _ := s.billing.FindByID(ctx, txn.BillingProfileID); profile != nil {
+				billing.ReviewAfterPayment(billing.WithoutNewPayment(ctx), s.reviewer, profile)
+			}
+		}
+		return saved, err
 	}
 	if err != nil {
 		if pi.ID == "" {
@@ -500,6 +564,7 @@ func (s *CollectService) processCollect(ctx context.Context, txn *pricing.Collec
 	if err != nil {
 		return nil, err
 	}
+	ctx = context.WithoutCancel(ctx) // the answer is final: a browser leaving must not stop what follows it
 	switch mapStatus(pi.Status) {
 	case "SUCCESS":
 		txn.Status = pricing.CollectTransactionStatusSuccess
@@ -563,18 +628,16 @@ func (s *CollectService) processCollect(ctx context.Context, txn *pricing.Collec
 		if err != nil {
 			return nil, err
 		}
-		// Post-success side-effects, best-effort: the bill_is_paid mail (with the invoice PDF) when
-		// the charge settled the bill, the activation of a profile that waited for a
-		// deposit, and the suspension re-review (a settled bill may auto-resume a suspended profile).
+		// Post-success side-effects, best-effort: the activation of a profile that waited for a deposit, the
+		// suspension re-review (a settled bill may auto-resume a suspended profile), and last, as a mail server can
+		// keep it waiting, the bill_is_paid mail (with the invoice PDF) when the charge settled the bill.
 		if profile, _ := s.billing.FindByID(ctx, txn.BillingProfileID); profile != nil {
-			if paidBill != nil && paidBill.Status == pricing.BillStatusPaid {
-				billing.NotifyBillPaid(ctx, s.notifier, s.billing, s.pricing, s.billLink, profile, paidBill)
-			}
 			if txn.BillID == "" {
 				s.billing.ActivateOnPayment(ctx, profile.ID, billing.SourceDeposit)
 			}
-			if s.reviewer != nil {
-				_ = s.reviewer.ReviewBillingProfile(ctx, profile)
+			billing.ReviewAfterPayment(ctx, s.reviewer, profile)
+			if paidBill != nil && paidBill.Status == pricing.BillStatusPaid {
+				billing.NotifyBillPaid(ctx, s.notifier, s.billing, s.pricing, s.billLink, profile, paidBill)
 			}
 		}
 		return saved, nil
