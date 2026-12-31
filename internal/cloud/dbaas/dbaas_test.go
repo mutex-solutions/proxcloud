@@ -1381,6 +1381,40 @@ func (a revisionAPI) ApplyApplication(ctx context.Context, app map[string]any) e
 	return a.fakeAPI.ApplyApplication(ctx, app)
 }
 
+// busyAPI is an API server on which ArgoCD writes the status between our read and our write, as often as left says.
+type busyAPI struct {
+	revisionAPI
+	left *int
+}
+
+func (a busyAPI) ApplyApplication(ctx context.Context, app map[string]any) error {
+	if *a.left > 0 {
+		*a.left--
+		live := a.apps[key(digStr(app, "metadata", "namespace"), digStr(app, "metadata", "name"))]["metadata"].(map[string]any)
+		live["resourceVersion"] = digStr(live, "resourceVersion") + "1"
+	}
+	return a.revisionAPI.ApplyApplication(ctx, app)
+}
+
+// The chart update of a database does not fail because ArgoCD wrote the status at that moment. It ends when that goes on.
+func TestChartUpdateBesideArgoCD(t *testing.T) {
+	for busy, taken := range map[int]bool{0: true, 1: true, 4: true, 9: false} {
+		api, spec, left := newFakeAPI(), testSpec(EnginePostgreSQL, "17"), 0
+		cfg := testConfig()
+		cfg.ChartVersion = "0.7.0"
+		s := NewWithAPI(busyAPI{revisionAPI{copyReadAPI{api}}, &left}, cfg, "svc")
+		if _, err := s.CreateDatabase(t.Context(), spec); err != nil {
+			t.Fatal(err)
+		}
+		left = busy
+		err := s.SetChartVersion(t.Context(), spec.ID, "0.8.0")
+		now := digStr(api.apps[key("argocd", spec.ID)], "spec", "source", "targetRevision")
+		if (err == nil) != taken || !taken && !errors.Is(err, ErrBackupConflict) || now != map[bool]string{true: "0.8.0", false: "0.7.0"}[taken] {
+			t.Errorf("%d writes of ArgoCD: %v, now %s", busy, err, now)
+		}
+	}
+}
+
 // A change writes the whole spec back. One that read the database before another replica moved it to a newer chart is
 // refused, without a backup store and on each kind of one: it would take the chart back.
 func TestStaleChangeDoesNotUndoAnother(t *testing.T) {

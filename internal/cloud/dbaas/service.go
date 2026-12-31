@@ -1869,7 +1869,24 @@ func (s *Service) PatchDatabaseValues(ctx context.Context, dbID string, mutate f
 // the version ArgoCD resolved that pin to, and is not moved while that is not known. And no MariaDB of several instances
 // that may still lose writes (mariaDBHeld), or whose instances are not all well (mariaDBNotWhole), to a chart that restarts
 // it.
+//
+// ArgoCD writes the status of the Application all the time, and a write of ours over an older revision is refused. The
+// target is one version and every rule below is read again from the newer object, so such a refusal is only tried again.
 func (s *Service) SetChartVersion(ctx context.Context, dbID, version string) error {
+	for try := 1; ; try++ {
+		err := s.setChartVersion(ctx, dbID, version)
+		if !errors.Is(err, ErrBackupConflict) || try == 5 {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(time.Duration(try) * 100 * time.Millisecond):
+		}
+	}
+}
+
+func (s *Service) setChartVersion(ctx context.Context, dbID, version string) error {
 	if version == "" {
 		return fmt.Errorf("dbaas: chart version is required")
 	}
