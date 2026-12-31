@@ -27,8 +27,9 @@ cache. Three paths keep the cache honest:
   pool on the cluster and makes the cache match it. A change made directly in
   Proxmox appears after the next sync.
 - **Live refresh** — a server GET does a best-effort refresh of that one row
-  (`pveRefreshServerRow` in `cloud_writes_pve.go`), and a bucket GET of its size and
-  object count (`refreshBucketCache`). A GET of a Kubernetes cluster reconciles
+  (`pveRefreshServerRow` in `cloud_writes_pve.go`), and a bucket GET refreshes
+  its size, object count and live object-lock setting (`bucketDetail` in
+  `cloud_bucket_readback.go`, stamping response-only `data.objectLockReadback`). A GET of a Kubernetes cluster reconciles
   that cluster's own provider (`refreshKamajiService`), unthrottled, so the detail
   row is current, best effort as well. A project Kubernetes cluster list runs the
   read-through of each attached provider (`refreshKamajiClusters`, best effort); on

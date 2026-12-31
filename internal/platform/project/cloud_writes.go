@@ -159,7 +159,7 @@ func (h *Handler) failWebsite(w http.ResponseWriter, err error) {
 // project's stored S3 keys (cephcred) for data I/O + the provider's admin keys for stats. Errors when the
 // project has no stored credential (not provisioned onto this ceph service) or the store is unwired.
 func (h *Handler) cephClientForProject(ctx context.Context, es *externalservice.ExternalService, p *Project, region string) (*client.Client, error) {
-	if h.cephCreds == nil {
+	if h.cephCreds == nil || h.cloud == nil {
 		return nil, fmt.Errorf("ceph credential store not configured")
 	}
 	cred, err := h.cephCreds.Get(ctx, p.ID, es.ID)
@@ -369,6 +369,11 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 			es = nil
 		}
 		cr = h.groupDetail(r.Context(), proj, es, cr)
+	} else if cr.Type == cloud.TypeBucket {
+		if eerr != nil {
+			es = nil
+		}
+		cr = h.bucketDetail(r.Context(), proj, es, cr)
 	} else if eerr == nil && es != nil {
 		switch {
 		case es.IsProxmox() && cr.Type == cloud.TypeVolume && (cr.UID != "" || es.Config["volumeIdentity"] == true):
@@ -379,10 +384,6 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 			if ps, perr := h.pveFor(es); perr == nil {
 				vm := h.pveRefreshServerRow(r.Context(), ps, proj, cr)
 				networkIDs, securityGroupIDs = ps.ReadServerAttachments(r.Context(), cr, vm)
-			}
-		case es.IsObjectStore() && cr.Type == cloud.TypeBucket:
-			if cc, ok := h.tryTenantClient(r.Context(), proj, cr.ServiceID); ok {
-				h.refreshBucket(r.Context(), cr, cc.GetBucketDetails)
 			}
 		default:
 			cr = h.readListedResource(r.Context(), proj, es, cr, h.cloud.FindByID)
@@ -1866,29 +1867,41 @@ func (h *Handler) refreshBucketCache(ctx context.Context, cc *client.Client, cr 
 	h.refreshBucket(ctx, cr, cc.GetBucket)
 }
 
-// refreshBucket updates the bucket cache on a best-effort basis.
-func (h *Handler) refreshBucket(ctx context.Context, cr *cloud.CloudResource, readBucket func(context.Context, string) (map[string]any, error)) {
-	if cr == nil {
-		return
+// refreshBucket updates the bucket cache on a best-effort basis and reports a live
+// object-lock readback when readBucket observed one before cached fallback was applied.
+func (h *Handler) refreshBucket(ctx context.Context, cr *cloud.CloudResource, readBucket func(context.Context, string) (map[string]any, error)) (locked, liveLock bool) {
+	if cr == nil || h.cloud == nil {
+		return false, false
 	}
 	// An upload may have taken a long time. Keep changes made during it, but never
 	// let a count saved after this read began certify an earlier size.
 	before, err := h.cloud.FindByID(ctx, cr.ID)
 	if err != nil || before == nil || before.ProjectID != cr.ProjectID || before.ServiceID != cr.ServiceID || before.ExternalID != cr.ExternalID {
-		return
+		return false, false
 	}
 	b, err := readBucket(ctx, cr.ExternalID)
 	if err != nil || b == nil {
-		return
+		return false, false
 	}
+	locked, liveLock = b["objectLockEnabled"].(bool)
+	if b["bucketName"] != cr.ExternalID {
+		liveLock = false
+	}
+	delete(b, "objectLockReadback")
 	client.KeepLastUsage(before.Data, b)
 	next := *before
 	next.Data = b
 	if saved, err := h.cloud.UpdateIfUnchanged(ctx, before, &next); err == nil && saved {
 		*cr = next
-	} else if latest, err := h.cloud.FindByID(ctx, cr.ID); err == nil && latest != nil && latest.ProjectID == cr.ProjectID {
-		*cr = *latest
+		return locked, liveLock
 	}
+	if latest, err := h.cloud.FindByID(ctx, cr.ID); err == nil && latest != nil && latest.ProjectID == cr.ProjectID {
+		*cr = *latest
+		if latest.ServiceID == cr.ServiceID && latest.ExternalID == cr.ExternalID {
+			return locked, liveLock
+		}
+	}
+	return false, false
 }
 
 // bucketResult returns the cached resource for an action that yields the updated resource;

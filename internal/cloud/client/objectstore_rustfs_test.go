@@ -1242,3 +1242,66 @@ func TestRustFSPurgeOfAUserTheStoreDoesNotKnow(t *testing.T) {
 		t.Fatal("a store that fails has purged the user")
 	}
 }
+
+func TestRustFSBucketObjectLockReadback(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		owned  bool
+		status int
+		xml    string
+		want   any
+		err    error
+	}{
+		{"enabled", true, http.StatusOK, `<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled></ObjectLockConfiguration>`, true, nil},
+		{"absent", true, http.StatusNotFound, `<Error><Code>ObjectLockConfigurationNotFoundError</Code></Error>`, false, nil},
+		{"empty 200", true, http.StatusOK, `<ObjectLockConfiguration/>`, nil, nil},
+		{"missing bucket", true, http.StatusNotFound, `<Error><Code>NoSuchBucket</Code></Error>`, nil, nil},
+		{"denied", true, http.StatusForbidden, `<Error><Code>AccessDenied</Code></Error>`, nil, nil},
+		{"not owned", false, http.StatusOK, `<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled></ObjectLockConfiguration>`, nil, ErrBucketNotOwned},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var lockReads atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Query().Has("object-lock"):
+					lockReads.Add(1)
+					w.Header().Set("Content-Type", "application/xml")
+					w.WriteHeader(tt.status)
+					_, _ = io.WriteString(w, tt.xml)
+				case strings.HasSuffix(r.URL.Path, "/info-canned-policy"):
+					if tt.owned {
+						_, _ = io.WriteString(w, `{"policy":{"Statement":[{"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::b1"]}]}}`)
+					} else {
+						_, _ = io.WriteString(w, `{"policy":{"Statement":[{"Effect":"Deny","Action":["s3:CreateBucket"],"Resource":["arn:aws:s3:::*"]}]}}`)
+					}
+				case strings.HasSuffix(r.URL.Path, "/quota/b1"):
+					_, _ = io.WriteString(w, `{"quota":null}`)
+				case strings.HasSuffix(r.URL.Path, "/datausageinfo"):
+					_, _ = io.WriteString(w, `{"buckets_usage":{"b1":{"size":0,"objects_count":0}}}`)
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.String())
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			defer srv.Close()
+			cc, err := NewRustFS(t.Context(), ObjectStoreConfig{
+				S3Endpoint: srv.URL, Region: "us-east-1",
+				AdminAccessKey: "AK", AdminSecretKey: "SK",
+				ProjectAccessKey: "PAK", ProjectSecretKey: "PSK", RGWUID: "pc-p1",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := cc.GetBucketDetails(t.Context(), "b1")
+			if tt.err != nil {
+				if !errors.Is(err, tt.err) || lockReads.Load() != 0 {
+					t.Fatalf("got (%v, %v), lockReads=%d; want err %v and 0 lock reads", b, err, lockReads.Load(), tt.err)
+				}
+				return
+			}
+			if err != nil || b["objectLockEnabled"] != tt.want || lockReads.Load() != 1 {
+				t.Fatalf("got (%v, %v), lockReads=%d; want objectLockEnabled=%v", b, err, lockReads.Load(), tt.want)
+			}
+		})
+	}
+}

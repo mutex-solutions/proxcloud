@@ -29,7 +29,8 @@ public networks from `GET /api/v1/project/{project}/public-networks` with the in
 For security groups require `data.securityGroup.rulesReadback: "live"` on the detail GET. Neither a cached
 list nor a missing marker proves that a rule is absent. After a rule write, compare the returned `result.rules`
 and read the group again. If either result is unavailable, stop and reconcile rather than repeating an add.
-For buckets an absent `data.objectLockEnabled` is unknown. For Kubernetes compare customer
+For buckets require `data.objectLockReadback: "live"` together with a boolean `data.objectLockEnabled` on
+the detail GET. Neither a cached value nor a missing marker proves the bucket's current lock setting. For Kubernetes compare customer
 `data.cluster.allowed_cidrs`, not the provider's maintenance ranges. Do not claim that an import verified
 an original password or user data. Stop on ambiguous identity or missing required inputs.
 

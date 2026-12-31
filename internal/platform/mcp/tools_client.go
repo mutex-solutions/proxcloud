@@ -129,7 +129,7 @@ var clientCoreTools = []toolDef{
 	},
 	{
 		name:   "get_cloud_resource",
-		desc:   "Get one cloud resource (server, volume, network, ...) by its resource id. Servers, buckets, Kubernetes clusters, managed databases and sandboxes are refreshed from their provider on read, best effort. Proxmox security group rules are current only when data.securityGroup.rulesReadback is live. An archived sandbox answers 404; a vanished cluster or database answers 404 once its row is two minutes old. Other types return the cached row.",
+		desc:   "Get one cloud resource (server, volume, network, ...) by its resource id. Servers, buckets, Kubernetes clusters, managed databases and sandboxes are refreshed from their provider on read, best effort. Proxmox security group rules are current only when data.securityGroup.rulesReadback is live. Bucket objectLockEnabled is current only when data.objectLockReadback is live. An archived sandbox answers 404; a vanished cluster or database answers 404 once its row is two minutes old. Other types return the cached row.",
 		method: "GET",
 		path:   "/api/v1/project/{id}/cloud/{resourceId}",
 		params: []param{projectID, resourceID("Cloud resource id (the id field from a list_* result).")},

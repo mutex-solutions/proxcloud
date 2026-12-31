@@ -10377,7 +10377,7 @@
     ]
    },
    "get": {
-    "description": "At API level 4, SERVER detail responses read data.server.networkIds (configured NIC slots mapped to external network IDs, including pending changes) and data.server.securityGroupIds (external group IDs) from Proxmox. Lists and actions omit both fields. The string \"unavailable\" means the field could not be read or verified now; retry the detail read. A missing or mismatched VM UUID makes both fields unavailable. LOAD_BALANCER: data.loadbalancer.flavorId is the flavor slug when known. BUCKET: data.objectLockEnabled is a boolean when known. KUBERNETES_CLUSTER: data.cluster.allowed_cidrs lists customer source ranges, including any default applied at creation; an empty list is unrestricted. data.cluster.platform_access {cidrs, reason} shows the configured maintenance addresses separately. During a rolling upgrade, wait until every replica answers with X-Proxcloud-Api-Level 4 or higher before relying on level 4. For DATABASE_CLUSTER, data.database contains the customer list and separate maintenance access.",
+    "description": "At API level 4, SERVER detail responses read data.server.networkIds (configured NIC slots mapped to external network IDs, including pending changes) and data.server.securityGroupIds (external group IDs) from Proxmox. Lists and actions omit both fields. The string \"unavailable\" means the field could not be read or verified now; retry the detail read. A missing or mismatched VM UUID makes both fields unavailable. LOAD_BALANCER: data.loadbalancer.flavorId is the flavor slug when known. BUCKET: data.objectLockEnabled is a boolean when known; check data.objectLockReadback (\"live\" or \"unavailable\") on this detail read to confirm data.objectLockEnabled came from the live object store rather than the cache. KUBERNETES_CLUSTER: data.cluster.allowed_cidrs lists customer source ranges, including any default applied at creation; an empty list is unrestricted. data.cluster.platform_access {cidrs, reason} shows the configured maintenance addresses separately. During a rolling upgrade, wait until every replica answers with X-Proxcloud-Api-Level 4 or higher before relying on level 4. For DATABASE_CLUSTER, data.database contains the customer list and separate maintenance access.",
     "operationId": "getProjectByIdCloudByResourceId",
     "parameters": [
      {
@@ -10423,6 +10423,7 @@
          }},
          "loadbalancer": {"type":"object", "properties":{"flavorId":{"type":"string"}}},
          "objectLockEnabled": {"type":"boolean"},
+         "objectLockReadback": {"type":"string", "enum":["live","unavailable"], "description":"Only live confirms this detail read observed the bucket's current object-lock setting from the object store. Otherwise data.objectLockEnabled may be cached."},
          "cluster": {"type":"object", "properties":{
           "allowed_cidrs":{"type":"array", "items":{"type":"string"}}, "platform_access":{"$ref":"#/components/schemas/DatabasePlatformAccess"}
          }}

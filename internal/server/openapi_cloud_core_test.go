@@ -135,10 +135,12 @@ func TestOpenAPICloudCoreWireShapes(t *testing.T) {
 		}, []string{`{"result":false}`, `{"data":[]}`, `{"data":{"unknown":true}}`}},
 		{"detail still validates provider-specific fields", "get", "/{resourceId}", "200", []string{
 			`{"data":{"type":"SERVER","data":{"server":{"networkIds":{"net0":"my-net"},"securityGroupIds":"unavailable"}}}}`,
+			`{"data":{"type":"BUCKET","data":{"objectLockEnabled":true,"objectLockReadback":"live"}}}`,
+			`{"data":{"type":"BUCKET","data":{"objectLockEnabled":true,"objectLockReadback":"unavailable"}}}`,
 			`{"data":{"type":"DATABASE_CLUSTER","data":{"database":{"allowed_cidrs":["192.0.2.1/32"],"platform_access":{"cidrs":[],"reason":"maintenance"}}}}}`,
 			`{"data":{"projectId":"p","id":"row","serviceId":"db","type":"DATABASE_CLUSTER","state":"RELEASED"}}`,
 			`{"data":{"projectId":"p","id":"row","serviceId":"k8s","type":"KUBERNETES_CLUSTER","state":"REGISTERED","computeServiceId":"pve"}}`,
-		}, []string{`{"data":{"data":{"server":{"networkIds":[]}}}}`, `{"data":{"data":{"database":{"allowed_cidrs":true}}}}`,
+		}, []string{`{"data":{"data":{"server":{"networkIds":[]}}}}`, `{"data":{"data":{"objectLockReadback":"cached"}}}`, `{"data":{"data":{"database":{"allowed_cidrs":true}}}}`,
 			`{"data":{"id":"row","type":"DATABASE_CLUSTER","state":"RELEASED"}}`,
 			`{"data":{"projectId":"p","id":"row","serviceId":"db","type":"DATABASE_CLUSTER","state":"RELEASED","target":{}}}`}},
 		{"records are not an action envelope", "get", "/{resourceId}/records", "200", []string{

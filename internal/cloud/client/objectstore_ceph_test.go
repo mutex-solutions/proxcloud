@@ -211,8 +211,13 @@ func TestBucketObjectLockReadback(t *testing.T) {
 		want   any
 	}{
 		{200, `<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled></ObjectLockConfiguration>`, true},
+		{200, `<ObjectLockConfiguration/>`, nil},
 		{404, `<Error><Code>ObjectLockConfigurationNotFoundError</Code></Error>`, false},
-		{403, `<Error><Code>AccessDenied</Code></Error>`, nil},
+		{404, `<Error><Code>NoSuchObjectLockConfiguration</Code></Error>`, false},
+		{404, `<Error><Code>NoSuchBucket</Code></Error>`, nil},
+		{403, `<Error><Code>AccessDenied</Code><Message>ObjectLockConfigurationNotFoundError</Message></Error>`, nil},
+		{400, `<Error><Code>InvalidRequest</Code></Error>`, nil},
+		{500, `<Error><Code>InternalError</Code></Error>`, nil},
 	} {
 		admin := (&mockRGW{}).handler(t)
 		var lockReads atomic.Int32
@@ -233,7 +238,7 @@ func TestBucketObjectLockReadback(t *testing.T) {
 			t.Fatalf("usage read contacted object lock or lost usage: %v, %v (lock reads %d)", usage, err, lockReads.Load())
 		}
 		b, err := cc.GetBucketDetails(context.Background(), "b1")
-		if err != nil || b["objectLockEnabled"] != tt.want || lockReads.Load() != 1 {
+		if err != nil || b["objectLockEnabled"] != tt.want || (tt.status < 500 && lockReads.Load() != 1) || (tt.status >= 500 && lockReads.Load() < 1) {
 			t.Fatalf("object lock on %d: %v, %v (lock reads %d)", tt.status, b, err, lockReads.Load())
 		}
 		KeepLastUsage(b, usage)

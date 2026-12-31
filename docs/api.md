@@ -1158,6 +1158,12 @@ For a Proxmox `SECURITY_GROUP`, check `data.securityGroup.rulesReadback` on that
 not as a baseline for edits. The description is always portal metadata. Lists, `LIST_RULES` and older versions
 do not provide this freshness check. This is a configuration read, not evidence that a node has applied a change.
 
+For a `BUCKET`, check `data.objectLockReadback` on that individual GET.
+`live` means `data.objectLockEnabled` came from a verified live object-lock read of the project's bucket on this request.
+`unavailable` means the object store or object-lock configuration could not be verified. The response keeps any cached
+`data.objectLockEnabled` for display, not as proof of current state. Lists, creates, actions and older versions do not
+provide this freshness check.
+
 At API level 4, a client with read access can compare these settings without a separate action:
 
 - Read the individual server to get `data.server.networkIds` and `data.server.securityGroupIds`. Lists and action
@@ -1171,6 +1177,8 @@ At API level 4, a client with read access can compare these settings without a s
   the field when the platform next verifies their VM and reads its flavor tag.
 - `data.objectLockEnabled` on a bucket is a boolean. The API records it at creation and reads it from the object store
   on a detail refresh. Usage updates keep the last known setting. If it is missing, the setting is unknown, not false.
+  Require `data.objectLockReadback: "live"` on the individual GET when you need live verification rather than a cached
+  value.
 - `data.cluster.allowed_cidrs` lists only the customer's Kubernetes API source ranges, including a provider default
   applied at creation. An empty array means no restriction by source address. `data.cluster.platform_access`
   shows the configured maintenance addresses separately as `{cidrs, reason}`. It is not a live connection check.

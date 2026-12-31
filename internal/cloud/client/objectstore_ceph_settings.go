@@ -13,12 +13,16 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	awsv2 "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
 // Versioning states.
@@ -310,15 +314,33 @@ func (b *cephBackend) objectLock(ctx context.Context, bucket string) (*ObjectLoc
 	return l, nil
 }
 
+// objectLockAbsent reports a definitive S3 404 saying the bucket has no object-lock configuration.
+func objectLockAbsent(err error) bool {
+	var reply *smithyhttp.ResponseError
+	if !errors.As(err, &reply) || reply.HTTPStatusCode() != http.StatusNotFound {
+		return false
+	}
+	var apiErr smithy.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	switch apiErr.ErrorCode() {
+	case "ObjectLockConfigurationNotFoundError", "ObjectLockConfigurationNotFound", "NoSuchObjectLockConfiguration":
+		return true
+	}
+	return false
+}
+
 // stampObjectLock runs after the ownership check, with the project's S3 client. An unavailable
-// configuration (including an access error) says nothing about whether the bucket is locked.
+// configuration (including an access error, missing bucket or empty 200) says nothing about
+// whether the bucket is locked.
 func (b *cephBackend) stampObjectLock(ctx context.Context, bucket string, data map[string]any) {
 	if b.s3 == nil {
 		return
 	}
-	if lock, err := b.objectLock(ctx, bucket); lock != nil {
-		data["objectLockEnabled"] = lock.Enabled
-	} else if notFound(err, "ObjectLockConfigurationNotFound", "NoSuchObjectLockConfiguration") {
+	if lock, err := b.objectLock(ctx, bucket); err == nil && lock != nil && lock.Enabled {
+		data["objectLockEnabled"] = true
+	} else if objectLockAbsent(err) {
 		data["objectLockEnabled"] = false
 	}
 }
