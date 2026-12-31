@@ -10,14 +10,6 @@ import (
 	"testing"
 )
 
-// These pins exist only in the test. The active BOM does not have this capability.
-func spreadBOM(t *testing.T, b *BOM) {
-	t.Helper()
-	chart := &comp(t, b, ClusterSeed, ClusterName).Chart
-	chart.Version, chart.Digest = "0.3.5", "sha256:"+strings.Repeat("a", 64)
-	b.Images.CAPMOX = "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.6@sha256:" + strings.Repeat("b", 64)
-}
-
 func TestControlPlanePlacement(t *testing.T) {
 	in := validInstallation(t)
 	cp := &in.Spec.Clusters[0].ControlPlane
@@ -25,13 +17,15 @@ func TestControlPlanePlacement(t *testing.T) {
 	if err := in.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if got := in.ControlPlaneCountProblems(); len(got) != 1 || !strings.Contains(got[0], "digest-pinned seed") {
-		t.Fatalf("production BOM accepted spread: %v", got)
-	}
-	withCurrentBOM(t, func(b *BOM) { spreadBOM(t, b) })
 	if got := in.ControlPlaneCountProblems(); len(got) != 0 {
-		t.Fatal(got)
+		t.Fatalf("this build's BOM refuses spread: %v", got)
 	}
+	t.Run("the seed chart of 0.19.1", func(t *testing.T) {
+		withCurrentBOM(t, func(b *BOM) { comp(t, b, ClusterSeed, ClusterName).Chart.Version = "0.2.1" })
+		if got := in.ControlPlaneCountProblems(); len(got) != 1 || !strings.Contains(got[0], "digest-pinned seed") {
+			t.Errorf("an older BOM accepted spread: %v", got)
+		}
+	})
 	want := []string{"pve1", "pve2", "pve3", "pve4", "pve5"}
 	if !slices.Equal(in.ClusterNodes(), want) || !slices.Equal(in.PlatformNodes(), want) {
 		t.Fatal("control-plane-only hosts missing from placement")
@@ -79,7 +73,6 @@ func TestControlPlanePlacementRender(t *testing.T) {
 	in := renderInput()
 	in.Cluster.ControlPlaneReplicas, in.Cluster.ControlPlaneNodes = 3, []string{"pve1", "pve2", "pve3"}
 	b := copyBOM(embedded(t))
-	spreadBOM(t, b)
 	for name, mut := range map[string]func(*BOM){
 		"old seed chart": func(b *BOM) {
 			comp(t, b, ClusterSeed, ClusterName).Chart.Version = "0.3.4"

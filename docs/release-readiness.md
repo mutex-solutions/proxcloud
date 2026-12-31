@@ -5,7 +5,7 @@ carries `0.19.2-dev` with the same pins. `main` is at `0.20.0-dev`.
 The previous stable release, `v0.19.0` (`8572dc073`), had the same product code as `v0.19.0-rc.2` (`68c97cf8d`).
 The `v0.18` branch ended with the `v0.19.0` tag. Read the [v0.18.1 upgrade notes](releases/v0.18.1.md#upgrade)
 before installing again after a Remove: earlier charges can still run.
-The BOM of `0.19.1` moves the services gateway of `0.19.0` from 0.5.1 to 0.5.2. `main` (`0.20.0-dev`) moves it to 0.5.4, the database chart to 0.8.0, the platform chart to 0.1.11, and Kamaji. Registry 0.2.0 and sandbox 0.3.0 stay. The published charts
+The BOM of `0.19.1` moves the services gateway of `0.19.0` from 0.5.1 to 0.5.2. `main` (`0.20.0-dev`) moves it to 0.5.4, the cluster chart to 0.3.5 (customer clusters and the platform cluster), the database chart to 0.8.0, the platform chart to 0.1.11, and Kamaji. Registry 0.2.0 and sandbox 0.3.0 stay. The published charts
 were compared with the installed versions using Helm. That does not verify a [live upgrade](managed-services.md#what-stops-and-for-how-long).
 This is an evidence summary, not a release announcement or a production SLA.
 `v0.4.0-rc.1` (tag 2026-11-11) was published as a non-latest prerelease, `v0.4.0` (tag 2026-11-12)

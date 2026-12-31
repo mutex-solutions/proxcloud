@@ -35,7 +35,7 @@
     {
       "name": "tenantCharts.kubernetes",
       "from": "ghcr.io/mutex-solutions/charts/proxmox-kamaji-cluster:0.1.21@sha256:0ff5d7e9efc2b84b5949d84397d2f8f75d5724ba561279532e3b7c77d550ebac",
-      "to": "ghcr.io/mutex-solutions/charts/proxmox-kamaji-cluster:0.3.3@sha256:07c6b1d2641d531d3919ba953645cfeb11514e57527a3f34d0c8cfd61a18224f",
+      "to": "ghcr.io/mutex-solutions/charts/proxmox-kamaji-cluster:0.3.5@sha256:af48015b137cead31235dda6723560808f833726dff906f954f751cefd09c153",
       "class": "record only",
       "impact": "The run writes the chart on the provider: new tenants get it. An existing tenant keeps its chart until its own chart upgrade."
     },
@@ -60,7 +60,7 @@
       "cluster": "seed",
       "name": "pc-platform",
       "from": "0.1.19",
-      "to": "0.2.1",
+      "to": "0.3.5",
       "class": "chart",
       "stage": "cluster",
       "wave": 3,

@@ -1486,19 +1486,16 @@ A lost control plane machine is not replaced by itself: the chart's MachineHealt
 node groups, not the control plane. Replacing one by hand (deleting its Machine on the seed, after
 which Cluster API makes a new one) was not run on a lab.
 
-Three machines do **not** give protection against the loss of the Proxmox node or of its disk. All
-three are on one node and on one store: the cluster chart pins the control plane's machine template
-to a node, CAPMOX v0.9.2 has one template for the whole control plane, and Proxmox moves a clone to
-another node only when the template and the new disk are on shared storage. The current platform
-BOM refuses several nodes (`controlPlane.nodes`), even with shared storage; the next paragraph has what a release
-needs for them. Three etcd members also write three
+Three machines on one node do **not** give protection against the loss of that Proxmox node or of its disk:
+all three are on it, and on one store. For that a new installation can put them on three nodes (next
+paragraph). Three etcd members on one node also write three
 times to the one store. On a store where a single write can take seconds (the guide's
 [What no check reads](#what-no-check-reads) records one of 19.5 s) three may be less stable than one.
 
-**Not enabled in the platform BOM yet (refs #1225).** A new installation can request
-`node: pve1`, `replicas: 3`, `nodes: [pve1, pve2, pve3]` together only after a release pins both
-a supporting **seed** cluster chart and CAPMOX by digest. It needs chart `0.3.5` or newer,
-which the BOM does not pin yet, and provider build `v0.9.2-pc.6` or newer, which it does. Each host needs the bridge, its own template
+**On three nodes, from v0.20.0 (refs #1225).** A **new** installation can request
+`node: pve1`, `replicas: 3`, `nodes: [pve1, pve2, pve3]` together. The release has to pin both the platform
+cluster's own chart at `0.3.5` or newer and provider build `v0.9.2-pc.6` or newer by digest, as the BOM of
+this build does; with an older BOM the save and the Check refuse the list. Each host needs the bridge, its own template
 of the same node image, and room for two machines during replacement. The provider clones on
 the selected host, never across nodes. The list is fixed once the first cluster apply reaches
 the cluster record; this is not a migration for existing installations. In the console it is **Control plane
@@ -4676,6 +4673,13 @@ uploads and downloads after it stops taking new connections. The client must rep
   3.2.31. New requests can fail for some seconds (1.8 to 17 seconds in earlier upgrades), and a pod has 295 seconds to finish open transfers.
   The client must repeat any that are cut. The new gateway logs each customer request for the
   [usage preview](managed-object-storage.md#request-and-egress-metering-preview). `spec.objectStore.meterEventHeader` can be set from then on.
+- **Customer Kubernetes clusters:** nothing changes in this run. The Kubernetes provider gets cluster chart 0.3.5 for new clusters, and an
+  existing one keeps its chart until its own platform update. That update brings what 0.3.5 adds: [registry pulls without a
+  Secret](managed-k8s.md#3-how-a-cluster-is-represented) and [bare metal workers](metal-worker.md). **With a container registry switched on it also replaces every worker once**
+  in a cluster on Kubernetes 1.35 or later, also through **Bump** and **Bump all**: agree on a time with the owners. Without a
+  registry it replaces no node.
+- **The platform cluster's own chart** moves from 0.2.1 to 0.3.5 (the row `pc-platform`). Both render the same objects from the same
+  settings, with one control plane machine and with three, so nothing is synced and no machine is replaced.
 - **Databases:** nothing restarts. New databases get chart 0.8.0. An existing one keeps its chart until you move it with
   [`bump-chart`](managed-dbaas.md#chart-pin--platform-update), and only then gets what the new chart brings.
 - **Platform chart 0.1.11** gives the Databases provider the right to read a Node, for the check of
@@ -5461,11 +5465,12 @@ The stable `v0.19.0` (2026-12-29) has the pins of both candidates. It accepts di
 [Upgrade the portal first](releases/v0.19.0.md#upgrade), then each installation.
 Confirm with `upgrade <name> to 0.19.0`. With unchanged settings no machine is replaced. From either candidate
 only the release record changes: no customer workload restarts for it. The platform cluster stays on chart 0.2.1.
-`main` (`0.20.0-dev`) pins Kamaji 26.12.5-edge, services gateway 0.5.4, platform chart 0.1.11 and database chart 0.8.0. From
+`main` (`0.20.0-dev`) pins Kamaji 26.12.5-edge, services gateway 0.5.4, platform chart 0.1.11, database chart 0.8.0 and cluster chart
+0.3.5, for customer clusters and for the platform cluster. From
 `0.19.0`, either candidate or `0.19.1`, a release with `main`'s pins changes the release record, `images.clusterctl`, `images.capmox`
 (the [Proxmox provider](#the-provider-image) restarts with `v0.9.2-pc.6`), the `kamaji-crds` and `kamaji` charts
-([Third-party chart moves](#third-party-chart-moves)), the gateway, the three parts of the platform chart and the record of the database
-chart. No machine is replaced. [What stops](#what-stops-and-for-how-long).
+([Third-party chart moves](#third-party-chart-moves)), the gateway, the three parts of the platform chart, the platform
+cluster's own chart (`pc-platform`, 0.2.1 to 0.3.5, which renders the same objects) and the records of the two tenant charts. No machine is replaced. [What stops](#what-stops-and-for-how-long).
 From all three 0.18 BOMs the gateway moves to 0.5.1, the registry to 0.2.0 and the sandbox chart to 0.3.0
 [where installed](#what-stops-and-for-how-long).
 From all three the plan includes both `images.clusterctl` and `images.capmox`. Only the latter restarts the
@@ -7100,8 +7105,8 @@ control plane on [several nodes with local templates](#control-plane-of-the-plat
   build. For machines without cards one thing changes then: the delete of a machine whose VM is paused, or that KVM halted on an
   error, now ends. A machine that hung in `Deleting` for that reason is finished, and its VM is stopped and destroyed.
 - **From build `-pc.6` on the provider places a control plane of three machines on three nodes**, each clone from that
-  node's own template. Nothing changes for a platform whose control plane is on one node. An installation can ask for
-  three nodes only when the release also pins the cluster chart for it.
+  node's own template. Nothing changes for a platform whose control plane is on one node. A new installation can ask for
+  [three nodes](#presets-and-the-control-plane-count): this build's BOM also pins the cluster chart it needs.
 - **The installer path** (`mode: split`) sets the same image on the mgmt cluster and on the services cluster in
   stage 50, at every run.
 
@@ -7316,10 +7321,9 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
 - **The node leg of an existing VLAN site is one root command per node**, which ProxCloud makes and you
   run: [The path from tenants to the platform](#the-path-from-tenants-to-the-platform). Not covered: a
   platform network on a plain Linux bridge or with a VLAN tag.
-- **Control plane machines on one node only, with this build's BOM.** The count is 1 or 3, and all three are on one
-  Proxmox node and one store. Machines on several nodes (`controlPlane.nodes`) are refused until a release pins
-  [what they need](#presets-and-the-control-plane-count), and so is
-  going from 3 back to 1 once a run has built three. Three need cluster chart 0.1.14 or newer, which this
+- **No move of an installed control plane to other nodes.** The count is 1 or 3. Three are on one Proxmox node and one
+  store, or [one on each of three nodes](#presets-and-the-control-plane-count), which only a new installation can choose.
+  Going from 3 back to 1 is refused once a run has built three. Three need cluster chart 0.1.14 or newer, which this
   build's BOM names. On an installation of an earlier BOM (0.8.x) the save, the Check and the run
   refuse 3 until the platform is upgraded to this release's BOM.
 - **kube-vip's lease values are those of one machine** (60, 40 and 5 seconds) also with three.

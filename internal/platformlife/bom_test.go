@@ -80,6 +80,15 @@ func overrideCurrent(t *testing.T, b Embedded) Embedded {
 	return b
 }
 
+// New customer clusters pull from the platform's registry without a Secret, and can take a bare metal machine.
+func TestTenantChartHasRegistryIdentityAndMetalWorkers(t *testing.T) {
+	for _, v := range []string{kamaji.RegistryIdentityChartVersion, kamaji.MetalWorkerChartVersion} {
+		if got := embedded(t).TenantCharts.Kubernetes.Version; !versionAtLeast(got, v) {
+			t.Errorf("tenantCharts.kubernetes is %s, want %s or newer", got, v)
+		}
+	}
+}
+
 // withCurrentBOM makes Current() answer a copy of this build's BOM edited by edit for the rest of the test. The
 // returned Embedded shares that copy: an edit through it reaches what Current() answers for this test alone.
 func withCurrentBOM(t *testing.T, edit func(*BOM)) Embedded {

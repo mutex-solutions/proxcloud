@@ -89,6 +89,8 @@ func TestUpgradeRollsNoMachine(t *testing.T) {
 	}
 	chart := clusterChart(t, helm, comp(t, cur, ClusterSeed, ClusterName).Chart)
 	plain := machineFacts(t, helm, chart, "testdata/render-cluster-values.golden.yaml")
+	const threeValues = "testdata/render-cluster-values-3cp.golden.yaml"
+	three := machineFacts(t, helm, chart, threeValues)
 	checked, rolled := 0, 0
 	for _, b := range prev {
 		changes := Classify(b.BOM, cur)
@@ -115,14 +117,17 @@ func TestUpgradeRollsNoMachine(t *testing.T) {
 				t.Errorf("%s to %s is class machines, and step 0 renders the machines of the target: the roll would order nothing", b.Release, cur.Release)
 			}
 		}
-		got := machineFacts(t, helm, clusterChart(t, helm, comp(t, b.BOM, ClusterSeed, ClusterName).Chart), filepath.Join("testdata", "previous", b.Release, "render-cluster-values.golden.yaml"))
+		installed := clusterChart(t, helm, comp(t, b.BOM, ClusterSeed, ClusterName).Chart)
+		// The previous goldens have one control plane machine: with three, both charts get the same values.
+		if got := machineFacts(t, helm, installed, threeValues); !reflect.DeepEqual(got, three) {
+			t.Errorf("an upgrade from %s to %s would replace machines of a platform with three control plane machines.\n%s: %v\n%s: %v", b.Release, cur.Release, b.Release, got, cur.Release, three)
+		}
+		got := machineFacts(t, helm, installed, filepath.Join("testdata", "previous", b.Release, "render-cluster-values.golden.yaml"))
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("an upgrade from %s to %s would replace machines, or fail the run's rollout check: the cluster chart renders another control plane, machine template or bootstrap template (metadata included).\n"+
 				"%s: %v\n%s: %v", b.Release, cur.Release, b.Release, got, cur.Release, want)
 		}
 	}
-	// From either 0.19.0 candidate or 0.19.0 the release record, the Kamaji chart pair and the gateway change.
-	// From 0.19.1 only the release record and the Kamaji chart pair change.
 	t.Logf("%d of %d previous BOMs compared, %d of them at step 0 of a roll", checked, len(prev), rolled)
 }
 

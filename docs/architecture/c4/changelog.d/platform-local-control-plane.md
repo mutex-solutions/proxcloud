@@ -3,7 +3,7 @@
 **What changed**
 - Platform lifecycle checks the seed chart and provider image by version and digest before rendering a three-host
   control plane. KubeadmControlPlane still owns one machine template. Its annotation maps hosts to local VMIDs;
-  CAPMOX reserves a host before cloning and gives cloud-init its zone. The active BOM does not enable this path.
+  CAPMOX reserves a host before cloning and gives cloud-init its zone. The BOM enables it with cluster chart 0.3.5.
 
 **Why**
 - A single source template cannot clone to another host's local disks. The provider must choose a matching source

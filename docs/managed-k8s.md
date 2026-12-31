@@ -385,7 +385,11 @@ sequenceDiagram
   workers can pull without a Secret. When the cluster is on the provider's chart already (0.3.5 or later, Kubernetes 1.35 or
   later), its row carries `registry_identity_update: true` and the customer's page offers **Platform update available** with the
   words "every worker node is replaced once". **Bump**, **Update controller** and **Bump all** do not write the registry on a cluster
-  that stays on its chart, because that replaces its workers: the customer applies it. Every node group is replaced by itself on
+  that stays on its chart, because that replaces its workers: the customer applies it. **A cluster that moves to 0.3.5 or later from an
+  older chart gets the registry with that move, whoever starts it**: with a registry switched on, **Bump** and **Bump all** then replace every worker of a
+  cluster on Kubernetes 1.35 or later once. The order for a platform from before v0.20.0: upgrade the platform, which moves the provider to chart
+  0.3.5; agree on a time with each cluster's owner; update that cluster; wait until its workers are replaced; only then attach its
+  namespaces to the registry. Every node group is replaced by itself on
   each Proxmox host, so several workers can be away at once. The registry page counts a worker as ready for a registry only
   when it was set up for that one (node label `proxcloud.io/registry-identity-<hash of the host>`): the workers of the first
   registry stay **waiting** for the second until they are replaced.
@@ -889,7 +893,7 @@ In the console the button is **Turn on high availability** on the cluster's page
 ### CPU of a hosted control plane
 
 From cluster chart 0.2.2 a hosted control plane requests a little CPU: 50m for each replica, or 140m where the `kamaji` machines of the platform
-[autoscale](managed-services.md#node-autoscaling), and there 135m on charts 0.2.0 and 0.2.1. The platform BOM pins 0.3.2 in 0.18.0 and 0.3.3 in 0.19.0 and 0.19.1, so new
+[autoscale](managed-services.md#node-autoscaling), and there 135m on charts 0.2.0 and 0.2.1. The platform BOM pins 0.3.2 in 0.18.0, 0.3.3 in 0.19.0 and 0.19.1 and 0.3.5 on `main`, so new
 clusters have the request, and existing ones get it with their platform update. A pod without a request gets what the others leave when its machine is busy, so those control planes
 get slow first. On test sites with two cores of 2.0 GHz for each `kamaji` machine, a cluster with one API server was away for up
 to 79 seconds while the platform's network agent was replaced beside it.

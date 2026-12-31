@@ -98,7 +98,8 @@ Published charts:
   0.3.4 adds `registryIdentity` for tenant clusters using Kubernetes 1.35 or later. With no registry hosts configured,
   only the version annotation changes from 0.3.3 and workers are not replaced. Enabling identity changes the bootstrap
   template of supported workers so they receive the kubelet credential provider. From 0.3.5 their nodes carry one label
-  `proxcloud.io/registry-identity-<hash>` for each registry host they are set up for.
+  `proxcloud.io/registry-identity-<hash>` for each registry host they are set up for. 0.3.4 was never published; 0.3.5 is
+  (`proxmox-kamaji-cluster-v0.3.5`).
 
 - **`proxcloud-services-gateway`**: the opt-in S3 gateway of the managed platform, off by default; the
   platform BOM pins it for `spec.objectStore`. See [its README](proxcloud-services-gateway/README.md).
@@ -391,7 +392,8 @@ Published charts:
     the other as with 0.3.1. No machine is replaced, from any published chart. The portal's platform update can also move the load balancer
     controller's image (above).
 
-  For new tenant clusters and a new `pc-sandbox`, 0.18.0 pins 0.3.2 and `main` pins 0.3.3. The platform cluster stays on 0.2.1. On two
+  For new tenant clusters and a new `pc-sandbox`, 0.18.0 pins 0.3.2, 0.19.0 pins 0.3.3 and `main` pins 0.3.5. The platform cluster is on 0.2.1 up to
+  0.19.1 and on 0.3.5 on `main`: both render the same objects for it. On two
   test sites volumes went from worker to worker 24 times each with the new storage driver: none was formatted, and every checksum was right.
 
   0.6.2 of `database-cluster` annotates the pods of a database that has one instance, or whose operator makes no

@@ -3737,9 +3737,10 @@ are several, `errors.details.problems`.
   from the provider. `layout: separate`, `provisionedBy: installer`
   and `seed.mode: existing` are refused until a later release. `controlPlane` is `{node, replicas, cores, memoryMiB,
   diskGiB}`: `replicas` is 1 or 3 (a spec without it means 1, and the answer names it), all machines on `node`; 3
-  need a BOM whose cluster chart is 0.1.14 or newer (the preflight's `spec` row). `controlPlane.nodes` (machines on
-  several nodes) is refused by the current BOM unless it is `[node]`. The source-only opt-in needs three distinct
-  lower-case node names starting with `node`, three replicas, a bridge and a compatible BOM; see
+  need a BOM whose cluster chart is 0.1.14 or newer (the preflight's `spec` row). `controlPlane.nodes` (one machine on each
+  of several nodes, from v0.20.0) needs three distinct
+  lower-case node names starting with `node`, three replicas, a bridge and a BOM with cluster chart 0.3.5 and provider build
+  `v0.9.2-pc.6` or newer, and is fixed once an apply has recorded the cluster; see
   [control plane placement](managed-services.md#presets-and-the-control-plane-count). `spec.sandbox` (`{placement: shared|separate|off, nodes, count, cores, memoryMiB, diskGiB, nodeRange, dns,
   proxyAddress, domain, tls: {mode}, system}`: [managed-services.md](managed-services.md#presets-and-the-control-plane-count))
   is taken from v0.12.0 on and refused while the installation's BOM names no sandbox chart: a platform that an
