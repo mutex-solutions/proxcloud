@@ -36,12 +36,13 @@ func (h *Handler) SetFunctionBuildExecutor(exec FunctionBuildExecutor, siteLimit
 
 // An unreadable offer defers new work, but must not kill a pod or prevent
 // observation of its billable interval. Only confirmed disablement stops it.
+// The executor switch is about starts: an attempt that runs goes on without it.
 func (h *Handler) buildOffer(ctx context.Context, job FunctionBuildJob) (enabled, disabled bool) {
-	if h.buildExecutor == nil || h.buildLimit <= 0 || !h.buildProjects[job.ProjectID] {
+	if h.buildExecutor == nil || !h.buildProjects[job.ProjectID] {
 		return false, true
 	}
 	on, err := h.buildExecutor.Enabled(ctx, job)
-	return on && err == nil, !on && err == nil
+	return on && err == nil && h.buildLimit > 0, !on && err == nil
 }
 
 type buildAttempt struct {
@@ -96,6 +97,14 @@ func (b *buildRecord) admit(fn *functionDoc, rows []buildRecord, limit int, now 
 	if !b.matches(fn) || b.State != functionBuildQueued || b.OpenAttempt != "" || len(b.Attempts) >= functionAttemptLimit || limit <= 0 || len(b.Attempts) > 0 && b.Attempts[len(b.Attempts)-1].CleanedAt == nil {
 		return false
 	}
+	// Without a pod GitHub, the registry or the cluster did not answer before
+	// the start. The next attempt comes 5 and then 20 minutes later, so that a
+	// short outage does not use up all three.
+	if n := len(b.Attempts); n > 0 {
+		if last := &b.Attempts[n-1]; last.PodUID == "" && last.EndedAt != nil && now.Before(last.EndedAt.Add(time.Duration(n*n)*5*time.Minute)) {
+			return false
+		}
+	}
 	var site, project, recent int
 	for i := range rows {
 		other := &rows[i]
@@ -103,7 +112,9 @@ func (b *buildRecord) admit(fn *functionDoc, rows []buildRecord, limit int, now 
 			if other.FunctionID == b.FunctionID {
 				return false
 			}
-			site++
+			if other.ServiceID == b.ServiceID {
+				site++
+			}
 			if other.ProjectID == b.ProjectID {
 				project++
 			}
@@ -125,7 +136,7 @@ func (b *buildRecord) admit(fn *functionDoc, rows []buildRecord, limit int, now 
 		return false
 	}
 	b.Attempts = append(b.Attempts, buildAttempt{ID: id, DispatchedAt: now})
-	b.OpenAttempt, b.LastAttempt, b.State = id, &now, started.State
+	b.OpenAttempt, b.LastAttempt, b.State, b.Reason = id, &now, started.State, ""
 	return true
 }
 

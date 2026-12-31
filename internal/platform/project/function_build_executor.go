@@ -15,7 +15,7 @@ import (
 func (h *Handler) ConfigureManagedFunctionBuildExecutor(enabled bool) {
 	limit := 0
 	if enabled {
-		limit = 1
+		limit = 1 // at each location
 	}
 	h.SetFunctionBuildExecutor(managedFunctionExecutor{h}, limit)
 }
@@ -113,7 +113,7 @@ func (x managedFunctionExecutor) provider(ctx context.Context, j FunctionBuildJo
 // Enabled reads only consent and identity. An unavailable DB is not an
 // instruction to cancel a running pod. A changed binding or explicit opt-out is.
 func (x managedFunctionExecutor) Enabled(ctx context.Context, j FunctionBuildJob) (bool, error) {
-	if x.h.buildLimit <= 0 || !x.h.buildProjects[j.ProjectID] {
+	if !x.h.buildProjects[j.ProjectID] {
 		return false, nil
 	}
 	sb, err := x.provider(ctx, j)

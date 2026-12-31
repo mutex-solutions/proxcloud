@@ -187,8 +187,20 @@ api:
 7. **Allow starts and verify.** Set the executor to `true` on every replica. The queued build starts at a later pass of
    the scheduler. The site works when that build is `DEPLOYED` and the function answers.
 
-To stop new starts, set the executor to `false` again. A later platform run, a new platform release or a change of a
-provider needs a new probe: Apply again.
+To stop new starts, set the executor to `false` again. Builds that already run go on to their end; an image that is
+finished by then is deployed after you set it to `true`. To stop running builds too, switch builds off for the site
+(`spec.sandbox.functions.builds.enabled`). A later platform run, a new platform release or a change of a provider needs a
+new probe: Apply again.
+
+A `QUEUED` build that cannot start shows why in its `reason`, in the build list and on the function's page:
+
+| Reason starts with | What to do |
+|---|---|
+| `waiting: the operator has switched build starts off` | Set the executor to `true` |
+| `waiting: this location does not offer builds` | Give the site's consent (step 4) and attach its container registry to the project (step 6) |
+| `waiting: the location cannot start a build now` | Read the API's log, which has the cause: no room on the machines, a probe that is not current (Apply again), or a cluster that does not answer |
+| `waiting: the last attempt did not finish` | Nothing: the next attempt follows |
+| `waiting for other builds` | Nothing: the build has its turn later |
 
 ## Queue a function from a branch
 
@@ -226,14 +238,22 @@ or delete the function. Edits to settings alone do not queue a build.
 
 Without a separately registered, qualified executor the queue does not start
 pods. The scheduler reserves at most one open attempt per function, two per
-project and the configured site limit. A project can start 20 attempts per
+project and one per location (a fixed limit). A project can start 20 attempts per
 rolling hour, including retries and attempts of deleted functions. Each build
-has up to three attempts. An attempt is metered like a sandbox (1 CPU, 2 GiB
+has up to three attempts. Where GitHub, the registry or the cluster did not
+answer before the pod was made, the second attempt follows 5 minutes and the
+third 20 minutes after the one before. An attempt is metered like a sandbox (1 CPU, 2 GiB
 RAM, 10 GiB disk) only from observed container start. Superseded work still
 counts. Leave the scheduler and observer installed when disabling starts.
 Switching builds off for the site stops active attempts and blocks rollout
 claims. A failed check of that setting defers new work without treating a
 temporary read error as a request to stop an existing attempt.
+
+A cluster that stops answering keeps its attempt open for 35 minutes from the
+start, the longest time a build can take. Then the attempt is closed as lost and
+charged only through the last verified running time. Other locations go on
+building meanwhile. The build stays `QUEUED` for another attempt until the pod
+of the lost one is cleaned up. The worker tries that for a day.
 
 ### What a build costs
 

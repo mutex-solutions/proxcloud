@@ -35,7 +35,8 @@ func TestFunctionBuildOfferDistinguishesOffFromUnavailable(t *testing.T) {
 		admit, stop bool
 	}{
 		{fakeBuildWorker{enabled: true}, 1, true, false},
-		{fakeBuildWorker{enabled: true}, 0, false, true},
+		{fakeBuildWorker{enabled: true}, 0, false, false}, // no new starts; what runs goes on
+		{fakeBuildWorker{}, 0, false, true},
 		{fakeBuildWorker{}, 1, false, true},
 		{fakeBuildWorker{offerErr: context.DeadlineExceeded}, 1, false, false},
 		{fakeBuildWorker{enabled: true, offerErr: context.DeadlineExceeded}, 1, false, false},
@@ -64,7 +65,7 @@ func queuedFixture(t *testing.T, now time.Time) (*functionDoc, *buildRecord) {
 func TestFunctionBuildAdmissionLimits(t *testing.T) {
 	now := time.Unix(10000, 0).UTC()
 	fn, b := queuedFixture(t, now)
-	open := buildRecord{OpenAttempt: "open", ProjectID: fn.ProjectID, FunctionID: "other"}
+	open := buildRecord{OpenAttempt: "open", ProjectID: fn.ProjectID, ServiceID: fn.ServiceID, FunctionID: "other"}
 	same := open
 	same.FunctionID = fn.ID
 	history := buildRecord{ProjectID: fn.ProjectID, FunctionID: "deleted"}
@@ -80,7 +81,10 @@ func TestFunctionBuildAdmissionLimits(t *testing.T) {
 		}
 	}
 	history.Attempts[0].DispatchedAt = now.Add(-time.Hour)
-	if !b.admit(fn, []buildRecord{history}, 1, now) || b.activeAttempt() == nil || b.admit(fn, nil, 1, now) {
+	// A build at another location does not hold this one.
+	elsewhere := buildRecord{OpenAttempt: "open", ProjectID: "q", ServiceID: "another", FunctionID: "other"}
+	b.Reason = buildWaitsTurn
+	if !b.admit(fn, []buildRecord{history, elsewhere}, 1, now) || b.Reason != "" || b.activeAttempt() == nil || b.admit(fn, nil, 1, now) {
 		t.Fatal(b)
 	}
 }
@@ -185,7 +189,7 @@ func TestFunctionBuildLostDispatchRetries(t *testing.T) {
 	now := time.Unix(10000, 0).UTC()
 	fn, b := queuedFixture(t, now)
 	ids := map[string]bool{}
-	for range 3 {
+	for i := range 3 {
 		if !b.admit(fn, nil, 1, now) {
 			t.Fatal(b)
 		}
@@ -201,6 +205,13 @@ func TestFunctionBuildLostDispatchRetries(t *testing.T) {
 		now = now.Add(3 * time.Minute)
 		if !b.observe(o, now) {
 			t.Fatal("lost dispatch")
+		}
+		if i < 2 { // an outage of a few minutes must not use up every attempt
+			wait := []time.Duration{5 * time.Minute, 20 * time.Minute}[i]
+			if b.admit(fn, nil, 1, now.Add(wait-time.Second)) {
+				t.Fatal("no pause after attempt", i+1)
+			}
+			now = now.Add(wait)
 		}
 	}
 	if b.admit(fn, nil, 1, now) || b.State != functionBuildFailed || len(b.Attempts) != 3 {

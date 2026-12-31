@@ -142,4 +142,23 @@ func TestPlatformFunctionsAtTheSave(t *testing.T) {
 	if stored, err := store.Run(ctx, run.ID); err != nil || stored == nil || !stored.RotateFunctionWake {
 		t.Fatalf("the stored run: %+v %v", stored, err)
 	}
+
+	// An open build attempt holds a plain Remove. The phrase for a cluster that does not answer passes it, and the start
+	// then meets the apply that still runs.
+	if _, err := db.C(platformlife.InstallationCollection).SetByID(ctx, id, pgdoc.M{"status.sandbox.functions.buildNamespace": true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	mustInsert(t, db, "function_builds", pgdoc.M{"_id": "b1", "serviceId": "svc-sbx", "openAttempt": "a1"})
+	remove := func(confirm string) error {
+		_, err := store.StartRun(ctx, jobs, id, platformlife.RunRemove, "admin-sub", confirm, "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, false)
+		return err
+	}
+	phrase := "remove " + created.Data.Name
+	var refused *platformlife.UpgradeRefused
+	if err := remove(""); !errors.As(err, &refused) || !strings.Contains(strings.Join(refused.Reasons, " "), phrase) {
+		t.Fatalf("a remove with an open build: %v", err)
+	}
+	if err := remove(phrase); !errors.Is(err, platformlife.ErrRunActive) {
+		t.Fatalf("a confirmed remove still waits for the build: %v", err)
+	}
 }

@@ -51,7 +51,7 @@ type buildRecord struct {
 
 func (h *Handler) buildStore() *pgdoc.Store { return h.fns.DB().C("function_builds") }
 func (h *Handler) supersedeBuilds(ctx context.Context, fn string) error {
-	_, err := h.buildStore().SetFields(ctx, pgdoc.M{"functionId": fn, "state": pgdoc.M{"$in": []string{string(functionBuildQueued), string(functionBuildBuilding), string(functionBuildBuilt)}}}, pgdoc.M{"state": functionBuildSuperseded, "endedAt": time.Now().UTC()}, nil)
+	_, err := h.buildStore().SetFields(ctx, pgdoc.M{"functionId": fn, "state": pgdoc.M{"$in": []string{string(functionBuildQueued), string(functionBuildBuilding), string(functionBuildBuilt)}}}, pgdoc.M{"state": functionBuildSuperseded, "endedAt": time.Now().UTC()}, []string{"reason"})
 	return err
 }
 func (h *Handler) functionBuilds(w http.ResponseWriter, r *http.Request) {
