@@ -313,7 +313,7 @@ On a platform release before 0.18.0 an object store stops counting once one of i
 
 ### What stops for customers
 
-**To a 0.20 release, from 0.19.x.** Upgrade the portal first, then each installation. What the new chart versions do to the services you run:
+**To 0.20.0-rc.1, from 0.19.x.** On a test site, upgrade the portal first, then each installation separately. Confirm with `upgrade <name> to 0.20.0-rc.1`. What the new chart versions do to the services you run:
 
 - **Object storage:** gateway 0.5.4 replaces its two pods one at a time. New requests can fail for a few seconds. A pod has 295 seconds to finish open transfers. Retry any that are cut. The stores keep running.
 - **Container registry:** the one registry pod restarts for chart 0.3.0. Retry pushes and pulls after it comes back. Stored images and running containers stay. You can then switch on mirrors.

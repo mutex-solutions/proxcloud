@@ -76,6 +76,7 @@ relying on them.
 | `v0.19.1` | Current stable release; report issues against it; fixes land on `release/v0.19` and ship in a patch release; no SLA |
 | `release/v0.19` | The branch of the current release: `v0.19.1` plus the work of the next release; not a release until tagged; no SLA |
 | Current `main` | Development of the next minor; a fix of the current release arrives by the merge of its branch; no stable support/SLA promise |
+| `v0.20.0-rc.1` | Release candidate of `v0.20.0`, for a test site; not for production and not supported; use `v0.19.1` |
 | `v0.19.0-rc.2` | Release candidate of `v0.19.0`, replaced by `v0.19.0`, which has its code; not supported; use `v0.19.1` |
 | `v0.19.0-rc.1` | First release candidate of `v0.19.0`, without the fixes of #1514 to #1517; not supported; use `v0.19.1` |
 | `v0.18.0-rc.1` | Release candidate of `v0.18.0`, replaced by `v0.18.0`, which has its code; not supported; use `v0.19.1` |

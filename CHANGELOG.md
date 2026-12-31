@@ -7,6 +7,115 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0-rc.1] - 2026-12-31
+
+The first candidate of `v0.20.0`, for test sites only. **`v0.19.1` stays the stable release.** The app chart,
+installer pin and Compose default still name it. The platform BOM is `0.20.0-rc.1`. The fragments in
+`docs/changelog.d/` stay for the final release. See the [release notes](docs/releases/v0.20.0-rc.1.md) for the
+commands, the restarts, the way back and the switch of each feature that is off.
+
+### Upgrade notes
+
+- **Back up the portal database first. There is no way back without it.** The first start changes the table
+  `mail_outbox`, and an API older than `v0.20.0` then exits with `mail outbox schema unavailable`. The Compose script
+  takes a backup. Helm and `make upgrade` take none: [dump it
+  yourself](deploy/charts/proxcloud/README.md#going-back-from-0200).
+- **Upgrade when no rebuild, server image or load balancer create runs.** `v0.19.1` runs them inside a request, and
+  its stop waits 16 minutes at most. From this release on they are jobs that go on after a restart.
+- **Database connections.** Each API replica can open up to 24 beyond `PROXCLOUD_DB_MAX_CONNS`, 16 before. Count one
+  replica more for a rolling update.
+- **Helm:** set `jobsMigration` with its evidence, also on a site that never had RabbitMQ. The published chart 0.19.1
+  ignores `cnpg.backup`: if you run a chart with portal backups, [render the
+  target](docs/portal-database-backup.md#enable-backups) first. **Installer:** in split mode run `make services`
+  before `make upgrade`. k3s settings move to a file of their own, which alone restarts nothing. Copy live backup
+  values into `proxcloud.database.backup`.
+- **A site first installed with v0.16.1 or older:** run `make services`, then `make upgrade`, before anybody creates a
+  PostgreSQL database. Until then a new one is refused with `409`, because the old chart has [only images on Debian
+  11](docs/managed-postgresql-version-baseline.md#in-short). Databases that exist keep running.
+- **Let every old API process end** before you start a rebuild, change **Platform addresses** or use a new feature.
+- **Check Platform addresses for each location.** The first start copies the admin sources of the managed object store
+  or the API sources of the seed. Restricted databases and clusters then let these addresses in. Leave only addresses
+  that the portal alone uses. [How it works](docs/configuration.md#cloud-providers).
+- **Load balancers:** `keepalived` reloads once on each appliance, the standby first, and no address moves. To install
+  new ones without a package download, [publish the new
+  image](images/README.md#load-balancer-packages-debian-13-ubuntu-2604) on every node that a load balancer can land
+  on.
+- **A pinned VM catalog:** pin one with serial `20261229084837` or newer. An older pin is refused
+  (`catalog_below_floor`) and the portal uses its built-in list until then. If you upload
+  catalogs by hand, upload a newer one.
+- **Upgrade each platform after the portal**, with the phrase `upgrade <name> to 0.20.0-rc.1`. From `0.19.1` with
+  unchanged settings no machine, etcd member, customer API server or database restarts. The Kamaji controller and the
+  Proxmox provider restart. Where installed, the registry's one pod restarts, the two S3 gateway pods are replaced
+  in turn, and the `node-setup` pods and the controller of the sandboxes restart. Repeat transfers that are cut.
+  Running sandboxes stay. The platform cannot be downgraded.
+- **Clean-up rules and mirrors need the new registry**, chart 0.3.0, so they wait for the platform upgrade.
+- **Customer clusters and databases keep their charts** until their own update, to cluster chart 0.3.5 and database
+  chart 0.8.0. With a container registry and Kubernetes 1.35 or newer the cluster update replaces every worker once.
+  The database update replaces MariaDB proxies and closes their connections.
+- **Scripts that need the lookup of a create by its key** need every API replica and job worker on this release: [API
+  level 7](docs/api.md#api-level). A pending server image is answered with `202`, an empty CIDR entry with `400`.
+- **Bills:** a cheaper rate no longer ends the charge of a resource, time before a plan was assigned does not count,
+  and overlapping targets of one rule count once. Issued bills stay. The base currency is locked once it is in use.
+- **Some wrong settings stop the start**, among them the `PROXCLOUD_METAL_*` switches, `PROXCLOUD_DB_PEER_TIMEOUT`,
+  the GitHub project lists and the Vault listener. The switches for Vault metering, S3 period posting, resumable
+  uploads, GitHub builds and GitHub runners take only `true` or `false`, not `TRUE` or `1`. The release notes have the
+  table.
+
+### Added
+
+Off by default, apart from what is said:
+
+- **Servers from customer ISOs**, by URL or browser upload, on [one qualified Proxmox build](docs/customer-iso.md).
+- **Physical servers**: orders, delivery and return, with GPU classes, [GPU and BIOS
+  profiles](docs/metal-gpu-profiles.md) and the installation from [the customer's own ISO](docs/metal-iso.md). An
+  operator can join a machine to a managed Kubernetes cluster and [detach it](docs/metal-worker.md) again.
+- **GitHub runner pools** with one fresh VM for each job, and **functions built from a GitHub repository**.
+- **Managed Vault** for each project, with [continuity checks and recovery](docs/vault-continuity.md), three voters
+  with restore, renewal of the private certificates, [sign-in with OIDC](docs/managed-vault-public-tls.md) and the
+  browser console of OpenBao.
+- **Portal settings on every install** (on): the installer takes them under
+  [`proxcloud.portal_values`](docs/install.md#more-portal-settings), and Docker Compose has files and keys for ISO
+  staging, physical servers, Vault metering and S3 period posting.
+- **Registry:** clean-up rules with a preview and pulls without a stored login (both without an operator switch),
+  mirrors of public registries, and image reports from a source that you connect.
+- **Databases:** `vector` and `pg_trgm` for each logical database without a restart (on). Query statistics, pgAudit,
+  PostGIS, `pg_cron` and MariaDB plugins where the operator offers them.
+- **Sandbox templates** from the project registry and with `RUN` steps.
+- **Kubernetes:** **Allowed API CIDRs** can be changed on a running cluster (on).
+- **Portal database backups to S3** with alerts, and previews of three management servers, of object storage on four
+  hosts and of a platform control plane on three nodes.
+- **API levels**, customer routes in `/openapi.json` (both on), and measured S3 requests and egress.
+
+### Fixed
+
+- Deleting a server in the customer console keeps its data volumes by default.
+- A rebuild ends when the server cannot start any more: the old boot disk comes back and the page gives the reason.
+- **Replace appliances** keeps the address of a load balancer up, and automatic package upgrades inside a pair no longer
+  move it.
+- A server create that was cut off no longer holds project quota for ever.
+- Projects with sandboxes can be deleted when unused template images are pruned, and after a lost template build.
+- **Add NVIDIA driver** works again for Kubernetes node images.
+- MySQL databases, and the read endpoint of MySQL and MariaDB on port 3307, can be reached with database chart 0.8.0.
+- New sandboxes use a runtime image without the known BusyBox findings (CVE-2026-38754, CVE-2026-124747) after the
+  platform upgrade.
+
+### Known limits and checks still pending
+
+- No test site had run the candidate's own images when it was tagged. Four upgrades under load from `0.17.0` and `0.17.1` used a
+  build of the same day: 622,531 acknowledged records compared, none missing or changed. No figures from `0.19.1` yet.
+- Physical servers, with their ISO installation and Kubernetes workers, ran only against a simulated install engine: no
+  real machine, BMC, switch or secure erase of a disk. Managed Vault was tested with a simulated OpenBao: failover and
+  restore with three voters were not verified on a cluster.
+- Not tried: loss of a host with object storage on four hosts; times after losing a management server or a control plane
+  node; the way back of the portal database on Helm and installer sites.
+- A cluster with a physical worker cannot be upgraded or scaled until the machine is detached. Windows 11 is not
+  qualified for ISO installation. The release approves no runner image and no site.
+- A Vault with one voter has no failover. One lost voter of three cannot be replaced alone. Access also stops while the
+  portal or the internal object store is away.
+- `PROXCLOUD_BILLING_PROVIDER` cannot be set with the installer's `portal_values`.
+- Object storage that exists cannot be converted to four hosts. MySQL stays not recommended.
+- This release publishes no Terraform, OpenTofu or Pulumi provider.
+
 ## [0.19.1] - 2026-12-29
 
 A security patch for `v0.19.0`, without a candidate. It fixes seven faults in access control and isolation, which are in

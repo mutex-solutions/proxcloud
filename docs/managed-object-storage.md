@@ -35,7 +35,7 @@ below; `adminSources`, `caCert` and `host` exist for the API (`docs/api.md`).
 | `caCert` | Optional PEM bundle the portal verifies the gateway certificate against when it is not from a public CA (written to the `rustfs` provider row as `config.caCert`). |
 | `tls` | The gateway's certificate source: `mode`, and `acmeEmail` for the ACME mode (below). |
 | `pagesWithoutCookies` | `true`: a web page opened from a bucket runs without cookies ([below](#pages-from-buckets)). Absent is off. The form has it on for a new pair. Needs gateway chart 0.4.0 or newer in the platform's release; a save is refused without it. |
-| `meterEventHeader` | API opt-in, default off. Include `X-ProxCloud-S3-Event-Id` on eligible successful tenant bucket responses for [independent observation](s3-verified-periods.md#prepare-a-draft-from-two-site-archives). Requires gateway chart 0.5.4 or newer in the platform's release, as `main` pins it; a save is refused without it. No charge or measurement is enabled by the header. |
+| `meterEventHeader` | API opt-in, default off. Include `X-ProxCloud-S3-Event-Id` on eligible successful tenant bucket responses for [independent observation](s3-verified-periods.md#prepare-a-draft-from-two-site-archives). Requires gateway chart 0.5.4 or newer in the platform's release, as `0.20.0-rc.1` pins it; a save is refused without it. No charge or measurement is enabled by the header. |
 
 When you enable object storage or change its settings, the API checks the claim sizes, storage profile and gateway
 settings before saving. In particular, `spec.objectStore.host` must be `s3.<site domain>` in lower case, such as
@@ -604,7 +604,7 @@ none.
   keep`). From gateway chart 0.3.3 to 0.4.0 no gateway pod is replaced: the two render the same. The BOMs from `0.19.0-rc.1` to `0.19.0` pin
   0.5.1, which also retries AWS SDK reads. Even from 0.4.2, with the same image, the configuration change replaces
   the two gateway pods one after the other. The `0.19.1` BOM pins 0.5.2 with HAProxy 3.2.31, so from `0.19.0` the pods are
-  replaced once more. New requests can fail for some seconds. A pod of chart 0.3.3 or later finishes the transfers
+  replaced once more. The `0.20.0-rc.1` BOM pins 0.5.4, which logs customer requests, and replaces them from every earlier release. New requests can fail for some seconds. A pod of chart 0.3.3 or later finishes the transfers
   it holds for up to 295 seconds, one of an older chart for 30; what runs longer is cut, and the client repeats it.
   From 0.18.x and 0.19.0 the stores keep running. From 0.17.x both [restart first](managed-services.md#what-stops-and-for-how-long)
   for their temporary files. An update of the portal alone replaces no pod.
