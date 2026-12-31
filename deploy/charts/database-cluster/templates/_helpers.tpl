@@ -470,10 +470,18 @@ which has no replica: there it would only end a replication slot the customer ma
 {{- $_ := set $defaults "max_slot_wal_keep_size" (printf "%dMB" (max 512 (mul 256 (int .Values.storage.sizeGi)))) -}}
 {{- end -}}
 {{- $parameters := merge (dict) (.Values.postgresql.parameters | default dict) $defaults -}}
-{{- if and (eq .Values.engine "postgresql") .Values.postgresql.queryStatistics -}}
-{{- /* CNPG preloads the library AND reconciles its SQL objects from this GUC. An explicit preload alone would
-     still let CNPG drop the SQL objects on restart or failover. Keep the trigger outside the editable parameter map. */ -}}
+{{- if eq .Values.engine "postgresql" -}}
+{{- /* CNPG preloads these libraries AND reconciles their SQL objects from the GUCs. Do not replace
+     shared_preload_libraries or trigger another restart. */ -}}
+{{- if .Values.postgresql.queryStatistics -}}
 {{- $_ := set $parameters "pg_stat_statements.max" "5000" -}}
+{{- end -}}
+{{- if .Values.postgresql.pgaudit -}}
+{{- $_ := set $parameters "pgaudit.log" "ddl,role" -}}
+{{- $_ := set $parameters "pgaudit.log_statement" "off" -}}
+{{- $_ := set $parameters "pgaudit.log_parameter" "off" -}}
+{{- $_ := set $parameters "pgaudit.log_client" "off" -}}
+{{- end -}}
 {{- end -}}
 {{- toYaml $parameters -}}
 {{- end -}}

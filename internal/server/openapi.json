@@ -1618,6 +1618,7 @@
      "databaseEngines": {"type": "object", "additionalProperties": {"type": "object", "required": ["versions", "replicas"], "properties": {
       "versions": {"type": ["array", "null"], "items": {"type": "string"}}, "default": {"type": "string"}, "replicas": {"type": "array", "items": {"type": "integer"}},
       "retiredVersions": {"type": "array", "items": {"type": "string"}}, "queryStatisticsVersions": {"type": "array", "items": {"type": "string"}},
+      "runtimeOptions": {"type": "object", "readOnly": true, "description": "Location offers by engine version and extension name, with SQL versions only. Not installed state.", "additionalProperties": {"type": "object", "additionalProperties": {"type": "string"}}},
       "beta": {"type": "boolean"}, "closed": {"type": "boolean"}, "backupDataGiB": {"type": "integer"}
      }}},
      "databasePlatformVersion": {"type": "string"}, "databaseStorageClasses": {"type": "array", "items": {"type": "string"}},

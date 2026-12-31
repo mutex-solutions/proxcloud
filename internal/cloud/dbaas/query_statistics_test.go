@@ -2,6 +2,7 @@ package dbaas
 
 import (
 	"encoding/json"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -57,6 +58,65 @@ func TestQueryStatisticsCreateAndChart(t *testing.T) {
 		spec.QueryStatistics = true
 		if _, err := NewWithAPI(api, postgresTestConfig(tc.chart), "svc").CreateDatabase(t.Context(), spec); err == nil || !strings.Contains(err.Error(), "queryStatistics") || len(api.ops) != 0 {
 			t.Fatalf("unsupported create %+v: %v; wrote %v", tc, err, api.ops)
+		}
+	}
+}
+
+func TestChartManagedPostgresPreloads(t *testing.T) {
+	spec := testSpec(EnginePostgreSQL, "18")
+	spec.Replicas, spec.StorageGiB = 3, 20
+	values := BuildValues(postgresTestConfig("0.8.0"), spec)
+	pg := values["postgresql"].(map[string]any)
+	pg["parameters"] = map[string]string{"max_connections": "300"}
+	base, _ := postgresCluster(t, values)
+	for _, stats := range []bool{false, true} {
+		for _, audit := range []bool{false, true} {
+			pg["queryStatistics"], pg["pgaudit"] = stats, audit
+			cluster, _ := postgresCluster(t, values)
+			params := dig(cluster, "spec", "postgresql", "parameters").(map[string]any)
+			if params["max_connections"] != "300" || params[slotLimitParam] != "5120MB" || params["tcp_keepalives_idle"] != "60" {
+				t.Fatalf("lost parameters: %v", params)
+			}
+			for key, value := range map[string]string{
+				"pg_stat_statements.max": "5000", "pgaudit.log": "ddl,role", "pgaudit.log_statement": "off",
+				"pgaudit.log_parameter": "off", "pgaudit.log_client": "off",
+			} {
+				enabled := audit
+				if key == "pg_stat_statements.max" {
+					enabled = stats
+				}
+				if got, present := params[key]; present != enabled || present && got != value {
+					t.Errorf("stats=%t audit=%t: unexpected %s=%v", stats, audit, key, got)
+				}
+				delete(params, key)
+			}
+			if asJSON(t, cluster) != asJSON(t, base) {
+				t.Errorf("stats=%t audit=%t changed more than the managed GUCs", stats, audit)
+			}
+		}
+	}
+}
+
+func TestChartRejectsUnsupportedPGAudit(t *testing.T) {
+	helm, err := exec.LookPath("helm")
+	if err != nil {
+		t.Skip("helm not installed")
+	}
+	for _, tc := range []struct {
+		engine, major, base string
+		enabled             any
+	}{
+		{EnginePostgreSQL, "18", "trixie", "true"},
+		{EnginePostgreSQL, "18", "", true},
+		{EnginePostgreSQL, "17", "trixie", true},
+		{EngineFerretDB, "2.5", "", true},
+	} {
+		values := BuildValues(testConfig(), testSpec(tc.engine, tc.major))
+		values["postgresql"] = map[string]any{"pgaudit": tc.enabled, "osBase": tc.base}
+		cmd := exec.CommandContext(t.Context(), helm, "template", "t", chartDir, "-f", "-")
+		cmd.Stdin = strings.NewReader(asJSON(t, values))
+		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "postgresql.pgaudit") {
+			t.Errorf("expected pgaudit refusal for %+v, got %v: %s", tc, err, out)
 		}
 	}
 }

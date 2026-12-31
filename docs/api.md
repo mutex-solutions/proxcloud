@@ -2171,6 +2171,12 @@ from the source and reject incompatible charts. Do not set the option in a resto
 on v0.20 before sending the field: earlier versions ignore it. CloudNativePG manages `pg_stat_statements` across connectable
 databases; per-database extension actions do not enable or disable it.
 
+**PostgreSQL runtime offers.** In the project service list, an open PostgreSQL offer can include
+`databaseEngines.postgresql.runtimeOptions`, for example `{"18":{"pgaudit":"18.1","postgis":"3.7.1","pg_cron":"1.6"}}`.
+Keys are engine versions, then extension names; values are SQL versions. An absent entry is not offered. This is the
+[location catalog](managed-dbaas.md#postgresql-runtime-offers), not an installation or readiness report. It does not
+change `queryStatisticsVersions`. Package images, paths and environment settings are not project inputs.
+
 **PostgreSQL extensions** (API level 5). Use `POST /api/v1/project/{id}/cloud/{resourceId}/action` on a running
 PostgreSQL `DATABASE_CLUSTER`. All three actions require `project:cloud_resource:manage`. Each example is a separate request:
 

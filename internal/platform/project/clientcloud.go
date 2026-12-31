@@ -853,6 +853,13 @@ func externalServiceDto(es *externalservice.ExternalService) map[string]any {
 				if len(statsVersions) > 0 {
 					entry["queryStatisticsVersions"] = statsVersions
 				}
+				if name == dbaas.EnginePostgreSQL && len(dcfg.PostgresRuntime) > 0 {
+					options := map[string]string{}
+					for extension, option := range dcfg.PostgresRuntime {
+						options[extension] = option.SQLVersion
+					}
+					entry["runtimeOptions"] = map[string]map[string]string{"18": options}
+				}
 			}
 			if name == dbaas.EngineMariaDB && dcfg.Backup.Enabled() {
 				entry["backupDataGiB"] = dcfg.MariaDBBackupDataGi()

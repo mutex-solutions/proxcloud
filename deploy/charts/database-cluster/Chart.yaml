@@ -148,4 +148,5 @@ type: application
 # closing their open connections. The database instances do not restart.
 # 0.7.5 adds an explicit PostgreSQL 18 query-statistics option. Existing values render unchanged.
 # 0.7.6 adds an opt-in MariaDB LOCALES startup configuration for the operator pilot.
-version: 0.7.6
+# 0.8.0 adds opt-in PostgreSQL 18 pgAudit alongside query statistics in one CNPG configuration.
+version: 0.8.0

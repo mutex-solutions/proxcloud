@@ -277,8 +277,11 @@ postgresql:
   # -- On new PostgreSQL 18 / trixie clusters only. CNPG manages the preload and
   # per-database SQL objects. Do not change on a live cluster: CNPG can remove them.
   queryStatistics: false
-  # -- postgresql.conf parameters (string map), passed to CNPG
-  # spec.postgresql.parameters verbatim.
+  # -- PostgreSQL 18 standard-trixie only. CNPG manages pgAudit for the whole
+  # cluster. Route its logs to an isolated sink first (docs/managed-dbaas.md).
+  pgaudit: false
+  # -- postgresql.conf parameters (string map). The managed statistics and
+  # audit settings above take precedence over these values.
   parameters: {}
   # -- CNPG enableSuperuserAccess: when true the operator maintains the
   # <id>-superuser Secret (the real `postgres` role).

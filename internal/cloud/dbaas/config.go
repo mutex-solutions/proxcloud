@@ -172,6 +172,8 @@ type Config struct {
 	Limits         Limits
 	// Engines is the curated engine catalog (the ONLY engines/versions offered).
 	Engines map[string]EngineOffer
+	// PostgresRuntime contains only the location's qualified PostgreSQL 18 options, keyed by extension name.
+	PostgresRuntime map[string]PostgresRuntimeOption
 	// NodeSelector/Tolerations place every pod a database runs — engine, proxy (haproxy for
 	// mysql/mariadb), FerretDB frontend — on a dedicated database node pool. Both matter: a
 	// selector alone still lets other workloads onto the pool, a toleration alone does not keep

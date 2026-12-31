@@ -45,7 +45,7 @@ type Extension struct {
 func extensionHold(name string) string {
 	switch name {
 	case "pgaudit":
-		return "Not offered. Requires cluster-wide startup configuration and a qualified audit log policy."
+		return "Managed by CloudNativePG for the whole cluster. Requires a qualified audit log policy."
 	default:
 		return ""
 	}

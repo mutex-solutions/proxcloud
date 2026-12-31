@@ -279,6 +279,7 @@ func (e *ExternalService) DbaasConfig() dbaas.Config {
 		cfg.Lifecycle = &cloud.DatabaseTarget{Target: str(pin["target"]), Epoch: str(pin["epoch"]), ArgoNamespaceUID: str(pin["argoNamespaceUid"])}
 	}
 	dbaasScheduling(db, &cfg)
+	cfg.PostgresRuntime = cfg.ResolvePostgresRuntime(db)
 	if cfg.ArgoNamespace == "" {
 		cfg.ArgoNamespace = "argocd"
 	}

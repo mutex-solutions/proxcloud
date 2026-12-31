@@ -166,12 +166,46 @@ creation.
 |---|---|---|
 | `pg_stat_statements` | Creation-time PostgreSQL 18 opt-in. CloudNativePG owns preload and SQL reconciliation; the portal offers an on-demand sample only after checking the native writer function and the selected database login's permissions. The sample excludes SQL text. | Metadata is not proof that sampling will work after a failover, or that the next writer has the same counters. |
 | `pg_prewarm` | Manual SQL use only, version 1.2 on the digest-pinned PostgreSQL 18.7 standard-trixie profile with an amd64 writer. No worker, warmup, forced restart, or CloudNativePG reconciliation is requested. | The isolated container probe installed 1.2 and warmed catalog blocks manually without preload. The provisioned app role, failover, patch targets and physical restores were not certified by that probe. Requalify a new image rather than inheriting this cell. |
-| `pgaudit` | No portal audit configuration. The stock 18.7 probe loaded 18.1 and installed SQL objects, but used `pgaudit.log=none`. | Verify the exact image and CloudNativePG version's startup/SQL ownership, one rollout on all instances, sink access and tenant isolation, and audit selection without sensitive statements or parameters. Verify failover, disable behavior, backup and recovery before offering audit. |
-| `pg_cron` | Not packaged by the verified managed PostgreSQL image. FerretDB uses it internally for DocumentDB; that is a different image and not a customer offer. | Approve the exact package and target scheduler database; verify job ownership, connection budgets, failover, and a restore that keeps jobs paused until reviewed. |
-| PostGIS core | Previously probed with a separate image, not part of the stock managed PostgreSQL profile. No ImageVolume or new package is enabled here. | Verify compatible Kubernetes ImageVolume support and node runtime, signed exact image/OS/architecture artifacts and dependencies (including GEOS and data paths), all-instance mount and cold replacement, application queries/indexes, rollback and physical recovery. Certify dependencies individually before offering them. |
+| `pgaudit` | Stock 18.1, off by default. CloudNativePG manages the preload and SQL objects for the cluster. | Verify the log destination, tenant isolation, failover and recovery with the chosen image and operator. |
+| `pg_cron` | SQL 1.6 from a separate, operator-qualified image. FerretDB's copy is unrelated. | Verify scheduler ownership, connection limits, failover and recovery with jobs paused. |
+| PostGIS core | SQL 3.7.1 from a separate, operator-qualified image. No raster, topology or other spatial packages are offered. | Verify the GEOS libraries and GDAL/PROJ data, application queries and indexes, cold replacement and recovery. |
 
-The preload and package decisions above do not change the native PostgreSQL permissions of an existing cluster. An installed
-version is catalog state; it cannot certify that a runtime feature works. No chart versions or artifact pins change for this matrix.
+### PostgreSQL runtime offers
+
+On database chart `0.8.0` or later, set `config.database.engines.postgresql.runtime` in the
+[provider registration](#provider-registration) to advertise a subset of these options. Omit the options you have not
+qualified. This example offers pgAudit and PostGIS for the chart's PostgreSQL 18 standard-trixie image on Linux amd64:
+
+```json
+{
+  "profile": "pg18-standard-trixie-amd64",
+  "pgaudit": true,
+  "imageVolume": {"kubernetesVersion": "1.36.8", "containerRuntime": "containerd://2.1.0"},
+  "postgis": {
+    "sqlVersion": "3.7.1",
+    "image": "ghcr.io/cloudnative-pg/postgis-extension@sha256:6b65534154a6501c080f8ae695bb8d7cadb08444d8426c1c4cd1a43d3974193b"
+  }
+}
+```
+
+For `pg_cron`, add a `pg_cron` object like `postgis`, with `sqlVersion` set to `"1.6"` and `image` set to your
+qualified package's full registry reference including `@sha256:` and its 64-digit digest. A tag alone is not a pin.
+Verify signatures, scan the exact packages and keep them available through the backup retention window. Test a read-only
+ImageVolume mount on every eligible node type, including replacements. Use the **lowest** Kubernetes and runtime versions
+in the pool. Kubernetes 1.35+ defaults to ImageVolume on; set `imageVolume.featureGate: false` if disabled. On 1.33 or
+1.34 set `imageVolume.featureGate: true` only after enabling and testing the gate. Use containerd 2.1+ or CRI-O 1.31+
+(`cri-o://1.31.0`), in the format of the node's `containerRuntimeVersion`.
+
+**Audit does not require ImageVolume.** Before offering it, route the CloudNativePG instance pods' structured audit
+logs on standard output to an access-controlled sink isolated by tenant. Check retention and access with test events:
+object and role names can still be sensitive. The chart does not provision a sink. `postgresql.pgaudit: true` records
+DDL and role changes only, without statement text, parameter values or client output. This policy covers pgAudit, not
+other PostgreSQL logs or a superuser's changes. Set it alongside `postgresql.queryStatistics` in one chart change.
+CloudNativePG owns both preloads and their SQL objects across connectable databases; do not issue per-database DDL or
+force a second restart. Take a backup first and expect connections to close during a rollout.
+
+The project catalog lists only option names and SQL versions for an open PostgreSQL 18 offer. An absent or incompatible
+profile offers nothing. Catalog changes do not install packages, change existing clusters or prove runtime readiness.
 
 ### MariaDB LOCALES operator pilot
 

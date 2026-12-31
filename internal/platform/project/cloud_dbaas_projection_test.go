@@ -122,6 +122,76 @@ func TestDatabaseBackupPolicyNoRawOptIn(t *testing.T) {
 	}
 }
 
+func TestPostgresRuntimeOffers(t *testing.T) {
+	const config = `{"provider":"dbaas","argocd":{"chartVersion":"0.8.0"},"database":{"engines":{
+		"postgresql":{"versions":["17","18"],"runtime":{
+			"profile":"pg18-standard-trixie-amd64","pgaudit":true,
+			"imageVolume":{"kubernetesVersion":"1.35.0","containerRuntime":"containerd://2.1.0"},
+			"postgis":{"sqlVersion":"3.7.1","image":"registry.example.org/postgis@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+			"pg_cron":{"sqlVersion":"1.6","image":"registry.example.org/cron@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+			"vector":true,"env":{"EXAMPLE":"private-value"}
+		}},"mariadb":{"versions":["11.8"]}}}}`
+	all := map[string]string{"pgaudit": "18.1", "postgis": "3.7.1", "pg_cron": "1.6"}
+	audit := map[string]string{"pgaudit": "18.1"}
+	withoutGIS := map[string]string{"pgaudit": "18.1", "pg_cron": "1.6"}
+	for _, tc := range []struct {
+		name, old, replacement string
+		want                   map[string]string
+	}{
+		{"qualified", "", "", all},
+		{"old chart", "0.8.0", "0.7.6", nil},
+		{"range", "0.8.0", "0.8.x", nil},
+		{"closed", `"versions":`, `"closed":true,"versions":`, nil},
+		{"other engine", `"postgresql"`, `"ferretdb"`, nil},
+		{"other major", `,"18"`, "", nil},
+		{"absent", `"runtime"`, `"unused"`, nil},
+		{"wrong profile", "trixie", "bookworm", nil},
+		{"placement conflict", `"engines":`, `"scheduling":{"nodeSelector":{"kubernetes.io/arch":"arm64"}},"engines":`, nil},
+		{"old kube", `"1.35.0"`, `"1.32.0","featureGate":true`, audit},
+		{"gate missing", "1.35.0", "1.34.1", audit},
+		{"gate enabled", `"1.35.0"`, `"v1.33.0","featureGate":true`, all},
+		{"gate off", `"1.35.0"`, `"1.36.8","featureGate":false`, audit},
+		{"old runtime", "2.1.0", "2.0.9", audit},
+		{"missing runtime", "containerRuntime", "unused", audit},
+		{"cri-o", "containerd://2.1.0", "cri-o://1.31.0", all},
+		{"old cri-o", "containerd://2.1.0", "cri-o://1.30.9", audit},
+		{"mutable image", "@sha256:" + strings.Repeat("a", 64), ":latest", withoutGIS},
+		{"invalid digest", "aaaaaaaa", "x", withoutGIS},
+		{"wrong SQL version", "3.7.1", "3.7.0", withoutGIS},
+		{"subset", `"pgaudit":true`, `"pgaudit":false`, map[string]string{"postgis": "3.7.1", "pg_cron": "1.6"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			es := &externalservice.ExternalService{Type: "CLOUD"}
+			if err := json.Unmarshal([]byte(strings.Replace(config, tc.old, tc.replacement, 1)), &es.Config); err != nil {
+				t.Fatal(err)
+			}
+			pins := es.DbaasConfig().PostgresRuntime
+			if len(pins) != len(tc.want) {
+				t.Fatalf("decoded %d options, want %v", len(pins), tc.want)
+			}
+			for name, version := range tc.want {
+				if pin := pins[name]; pin.SQLVersion != version || (pin.Image == "") != (name == "pgaudit") {
+					t.Errorf("wrong pin for %s", name)
+				}
+			}
+			dto := externalServiceDto(es)
+			for engine, offer := range dto["databaseEngines"].(map[string]any) {
+				var want any
+				if engine == "postgresql" && len(tc.want) > 0 {
+					want = map[string]map[string]string{"18": tc.want}
+				}
+				if got := offer.(map[string]any)["runtimeOptions"]; !reflect.DeepEqual(got, want) {
+					t.Errorf("%s runtimeOptions: got %v, want %v", engine, got, want)
+				}
+			}
+			wire, err := json.Marshal(dto)
+			if err != nil || strings.Contains(string(wire), "registry.example.org") || strings.Contains(string(wire), "private-value") || strings.Contains(string(wire), "containerd") {
+				t.Error("invalid DTO or private runtime configuration exposed")
+			}
+		})
+	}
+}
+
 func TestDatabaseExtensionCreateOffersDoNotSellOperatorPilot(t *testing.T) {
 	postgres := map[string]any{"versions": []any{"17", "18"}}
 	maria := map[string]any{"versions": []any{"11.8"}, "localesPlugin": true}

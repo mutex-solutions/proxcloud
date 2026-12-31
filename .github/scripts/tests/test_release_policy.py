@@ -1348,7 +1348,7 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertIs(defaults["jobs"]["debug_triggers"], False)
 
     def test_managed_chart_versions_stay_independent(self):
-        self.assertEqual(read_yaml("deploy/charts/database-cluster/Chart.yaml")["version"], "0.7.6")
+        self.assertEqual(read_yaml("deploy/charts/database-cluster/Chart.yaml")["version"], "0.8.0")
         self.assertEqual(read_yaml("deploy/charts/proxmox-kamaji-cluster/Chart.yaml")["version"], "0.3.5")
         self.assertEqual(read_yaml("deploy/charts/proxcloud-sandbox/Chart.yaml")["version"], "0.3.1")
         self.assertEqual(read_yaml("deploy/charts/proxcloud-services-gateway/Chart.yaml")["version"], "0.5.4")

@@ -1,3 +1,6 @@
+{{- if and .Values.postgresql.pgaudit (ne .Values.engine "postgresql") }}
+{{- fail "postgresql.pgaudit requires the PostgreSQL engine" }}
+{{- end }}
 {{- if eq .Values.engine "postgresql" }}
 {{/*
 CloudNativePG Cluster (operator >= 1.29.1, pinned in
@@ -6,12 +9,14 @@ deploy/dbaas-cluster/README.md). The operator provisions the `app` database +
 internal/cloud/dbaas/engines.go reads for GET_CONNECTION_INFO.
 */}}
 {{- $name := include "database-cluster.name" . }}
-{{- $queryStatistics := .Values.postgresql.queryStatistics }}
-{{- if not (kindIs "bool" $queryStatistics) }}
-{{- fail "postgresql.queryStatistics must be true or false" }}
+{{- range $key := list "queryStatistics" "pgaudit" }}
+{{- $enabled := index $.Values.postgresql $key }}
+{{- if not (kindIs "bool" $enabled) }}
+{{- fail (printf "postgresql.%s must be true or false" $key) }}
 {{- end }}
-{{- if and $queryStatistics (or (ne (toString .Values.engineVersion) "18") (ne .Values.postgresql.osBase "trixie")) }}
-{{- fail "postgresql.queryStatistics requires the PostgreSQL 18 standard-trixie image" }}
+{{- if and $enabled (or (ne (toString $.Values.engineVersion) "18") (ne $.Values.postgresql.osBase "trixie")) }}
+{{- fail (printf "postgresql.%s requires the PostgreSQL 18 standard-trixie image" $key) }}
+{{- end }}
 {{- end }}
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
