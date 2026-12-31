@@ -15,3 +15,6 @@ additionalArguments:
   - --serverstransport.forwardingtimeouts.dialtimeout=1s
   - --entrypoints.web.http.middlewares=kube-system-proxcloud-ha-connect@kubernetescrd
   - --entrypoints.websecure.http.middlewares=kube-system-proxcloud-ha-connect@kubernetescrd
+  # Uploads: the API allows an hour, Traefik 60 s. Without HA the installer sets these two alone (UPLOADS in mgmt-ha-edge.py.j2).
+  - --entrypoints.web.transport.respondingtimeouts.readtimeout=3660s
+  - --entrypoints.websecure.transport.respondingtimeouts.readtimeout=3660s

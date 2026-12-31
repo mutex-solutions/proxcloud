@@ -11,14 +11,18 @@ metadata:
     (/api/v1/console/{token}/websockify). nginx-ingress defaults proxy read/send timeouts to 60s,
     which drops an idle console; raise them. Operator-supplied annotations win on conflict, and
     these keys are simply inert on non-nginx controllers.
-    No buffering annotation is set: the API marks its event streams (/mcp, /api/v1/events/...)
+    It also refuses a body above 1 MiB, and stores a whole body before it passes it on. Uploads go through this host (a
+    server disk of up to 200 GiB, ISO chunks of 32 MiB, bucket objects), and the API caps every route itself: no limit
+    here, and no copy of the body on the controller.
+    No annotation for the buffering of answers is set: the API marks its event streams (/mcp, /api/v1/events/...)
     `X-Accel-Buffering: no` itself, which nginx obeys answer by answer, and an annotation would turn
     buffering off for every route of the host. A controller that ignores the header needs its own
     setting (values.yaml, api.ingress). Only nginx's handling is tested; other controllers and gateways
     have not been tested here.
   */}}
-  {{- $wsDefaults := dict "nginx.ingress.kubernetes.io/proxy-read-timeout" "3600" "nginx.ingress.kubernetes.io/proxy-send-timeout" "3600" }}
-  {{- $annotations := merge (deepCopy (.Values.api.ingress.annotations | default dict)) $wsDefaults }}
+  {{- $defaults := dict "nginx.ingress.kubernetes.io/proxy-read-timeout" "3600" "nginx.ingress.kubernetes.io/proxy-send-timeout" "3600"
+    "nginx.ingress.kubernetes.io/proxy-body-size" "0" "nginx.ingress.kubernetes.io/proxy-request-buffering" "off" }}
+  {{- $annotations := merge (deepCopy (.Values.api.ingress.annotations | default dict)) $defaults }}
   {{- with $annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}

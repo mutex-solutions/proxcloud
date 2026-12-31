@@ -327,6 +327,7 @@ compose() {
     -u VAULT_METERING_ENABLED -u S3_PERIOD_POSTING_ENABLED -u ISO_STAGING_DIR -u METAL_SITE_DIR -u METAL_ORDER_ENABLED \
     -u METAL_DELIVERY_ENABLED -u METAL_PROFILES_ENABLED -u METAL_WORKER_CHECK_ENABLED -u METAL_WORKER_INTENT_ENABLED \
     -u GITHUB_BUILDS_LINK_PROJECTS -u GITHUB_BUILD_PROJECTS -u GITHUB_BUILD_EXECUTOR -u FUNCTION_BUILD_CANARIES
+    -u GITHUB_RUNNERS_LINK_PROJECTS -u GITHUB_RUNNER_CONTROLLER -u GITHUB_RUNNER_DIR -u PLATFORM_SKIP_ROLLOUT_GATE -u ACME_EMAIL
     -u ACME_DNS_DELAY_BEFORE_CHECKS -u UPDATE_CHECK -u TEMPLATE_UPDATES_CATALOG -u TEMPLATE_UPDATES_CATALOG_DIGEST -u TEMPLATE_UPDATES_CATALOG_REGISTRY) key
   while IFS= read -r key; do
     drop+=(-u "$key")
@@ -448,6 +449,13 @@ api_routed() {
 # when it starts, and a failed realm import stops here, before any running service is replaced.
 bring_up() {
   local mode others=()
+  # What git writes under umask 077 or 027 (a clone, and every file that the checkout of a release changes) is unreadable
+  # to the containers' own users: the realm import fails, PostgreSQL skips its init script and Keycloak drops the login
+  # theme without a word. What compose.yaml mounts of the checkout holds no secret. Not fatal: whoever may run Docker need
+  # not own the files, and they may be readable already.
+  [ "$DRY_RUN" = 1 ] \
+    || chmod -R a+rX postgres-init keycloak-config seed traefik-internal.yaml ../charts/proxcloud/files/keycloak-theme \
+    || warn "could not make the files above readable to the containers: run chmod -R a+rX on them as their owner"
   dc up -d keycloak-config
   wait_oneshot 600 keycloak-config "Keycloak and its realms"
   # Each TLS mode is its own Traefik service and all three publish the same ports: one of another
@@ -730,9 +738,6 @@ cmd_install() {
       [ -z "$token" ] || printf '%s' "$token" > cf-token
       chmod 600 cf-token
     fi
-    # A checkout made under umask 077 is unreadable to the containers' own users, and PostgreSQL
-    # would skip its init script without a word. These three directories hold no secret.
-    chmod -R a+rX postgres-init keycloak-config seed
   fi
 
   if [ ! -f "$ENV_FILE" ]; then

@@ -75,7 +75,9 @@ including live Argo `Prune=false,Delete=false` protection. Set
 stage 40 fails before applying anything if the required proof/protection is missing,
 or cluster discovery is forbidden/unavailable. It never deletes or patches the broker.
 cert-manager stays for TLS/ingress and the CSI gateway. k3s's bundled Traefik and
-ServiceLB serve the portal on the management host's ports 80 and 443. MetalLB and
+ServiceLB serve the portal on the management host's ports 80 and 443. Stage 30 raises Traefik's limit for one
+request from 60 seconds to an hour, for uploads, with a `HelmChartConfig` named `traefik` in `kube-system`. If the site
+has one of its own, the installer leaves it alone and says which arguments to add. MetalLB and
 the services cluster arrive with split mode.
 
 **cert-manager v1.21.4** (`cert_manager_chart`, the platform BOM's pin; v0.10.2 to

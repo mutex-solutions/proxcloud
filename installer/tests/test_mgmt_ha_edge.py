@@ -1,5 +1,7 @@
 """Stage 30 HA edge; local unit fixtures only, no kubectl or cluster."""
+import contextlib
 import copy
+import io
 import json
 import os
 import subprocess
@@ -36,7 +38,7 @@ class Edge(unittest.TestCase):
         self.inventory = {'host-' + n: n for n in self.nodes}
         self.deploys = {n: deployment(n) for n in EDGE.LABEL}
         self.planned = {'inventory': self.inventory, 'config_exists': False, 'values': VALUES_TEXT}
-        self.middleware = None
+        self.middleware = self.config = None
         self.pods = [{'metadata': {}, 'spec': {'nodeName': n}, 'status': {'conditions': [{'type': 'Ready', 'status': 'True'}]}}
                      for n in self.nodes]
         self.writes = []
@@ -52,6 +54,8 @@ class Edge(unittest.TestCase):
             return self.deploys[args[0]]
         if kind == 'pods':
             return {'items': self.pods}
+        if kind == 'helmchartconfigs.helm.cattle.io':
+            return self.config
         self.assertEqual(kind, 'middlewares.traefik.io')
         return self.middleware
 
@@ -86,6 +90,65 @@ class Edge(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'middleware is incompatible'):
             EDGE.reconcile(self.planned)
         self.assertFalse(self.writes)
+
+    def test_uploads_take_an_hour_with_and_without_ha(self):
+        self.assertLessEqual(set(EDGE.UPLOADS), set(VALUES['additionalArguments']))
+        EDGE.uploads()
+        (_, body), = self.writes
+        self.assertEqual((body['kind'], body['metadata']), ('HelmChartConfig', {'name': 'traefik', 'namespace': 'kube-system'}))
+        alone = yaml.safe_load(body['spec']['valuesContent'])
+        self.assertEqual(alone, {'additionalArguments': [
+            f'--entrypoints.{port}.transport.respondingtimeouts.readtimeout=3660s' for port in ('web', 'websecure')]})
+        # Neither our own configuration nor one of the site is written again.
+        for text, said in ((body['spec']['valuesContent'], ''), (VALUES_TEXT, ''), ('logs: {}', 'missing\n'),
+                           ('ports: {websecure: {transport: {respondingTimeouts: {readTimeout: 0}}}}', '')):
+            self.config = {'spec': {'valuesContent': text}}
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                EDGE.uploads()
+            self.assertEqual((out.getvalue(), len(self.writes)), (said, 1), text)
+
+    def test_ha_takes_over_only_the_configuration_written_without_it(self):
+        def compatible(site):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                EDGE.main('compatible', {'site': site, 'required': VALUES})
+            return out.getvalue()
+        self.assertEqual(compatible(copy.deepcopy(EDGE.ALONE)), 'replace\n')
+        with self.assertRaises(ValueError):
+            compatible({**EDGE.ALONE, 'logs': {}})
+        # A site that merged the HA settings before they had the upload timeouts, or that chose its own, is not stopped.
+        site = EDGE.ha_values(VALUES)
+        self.assertNotIn('readtimeout', str(site))
+        self.assertEqual(compatible(site), '')
+        site['additionalArguments'].append('--entrypoints.websecure.transport.respondingtimeouts.readtimeout=2h')
+        self.assertEqual(compatible(site), '')
+        self.deploys['traefik']['spec']['template']['spec']['containers'][0]['args'] = site['additionalArguments']
+        EDGE.ready(VALUES)
+
+        self.middleware = {'spec': EDGE.RETRY}
+        EDGE.reconcile({**self.planned, 'config_exists': True, 'replace': 'r7'})
+        (args, body), = self.writes
+        self.assertEqual(args[:3], ('patch', 'helmchartconfigs.helm.cattle.io', 'traefik'))
+        self.assertEqual(body, {'metadata': {'resourceVersion': 'r7'}, 'spec': {'valuesContent': VALUES_TEXT}})
+
+    def test_stage_30_sets_the_upload_timeouts_through_kubectl(self):
+        tasks = yaml.safe_load((PLAY / '30-mgmt-cluster.yml').read_text())[1]['tasks'][1:]
+        for config, created, warned in (('', True, False), (json.dumps({'spec': {'valuesContent': 'logs: {}'}}), False, True)):
+            with tempfile.TemporaryDirectory(dir=INSTALLER) as temp:
+                directory = Path(temp)
+                (directory / 'templates').symlink_to(PLAY / 'templates', target_is_directory=True)
+                (directory / 'config').write_text(config)
+                (directory / 'k3s').write_text(f'#!/bin/sh\ncase "$*" in *" get "*) cat {temp}/config ;; *" create "*) cat > {temp}/created ;; esac\n')
+                (directory / 'k3s').chmod(0o755)
+                (directory / 'test.yml').write_text(yaml.safe_dump([{'hosts': 'localhost', 'gather_facts': False, 'tasks': tasks}], sort_keys=False))
+                env = dict(os.environ, ANSIBLE_CONFIG=str(INSTALLER / 'ansible.cfg'), ANSIBLE_LOCAL_TEMP=str(directory / 'local'),
+                           PATH=temp + ':' + os.environ['PATH'])
+                proc = subprocess.run([str(Path(sys.executable).with_name('ansible-playbook')), '-i', 'localhost,', '-c', 'local', 'test.yml'],
+                                      capture_output=True, text=True, cwd=directory, env=env)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual((directory / 'created').exists(), created)
+                self.assertEqual('sets no read timeout' in proc.stdout, warned, proc.stdout)
+                if created:
+                    self.assertEqual(yaml.safe_load(json.loads((directory / 'created').read_text())['spec']['valuesContent']), EDGE.ALONE)
 
     def test_conflict_before_writes_and_single_dispatch(self):
         self.deploys['coredns']['spec']['replicas'] = 5
@@ -146,11 +209,13 @@ class Edge(unittest.TestCase):
             (directory / 'templates').symlink_to(PLAY / 'templates', target_is_directory=True)
             block['block'] = [tasks[0], tasks[1], {'ansible.builtin.assert': {'that': [
                 'pc_edge_values is string', 'pc_edge_site_values == pc_edge_values | from_yaml',
-                "'def ready(values):' in pc_edge_program", "pc_edge_inventory == {'one':'1.1.1.1','two':'two','three':'three'}"]}},
+                "'def ready(values):' in pc_edge_program", "pc_edge_inventory == {'one':'1.1.1.1','two':'two','three':'three'}",
+                "pc_plan.replace == 'r7' and pc_plan.config_exists"]}, 'vars': {
+                    'pc_plan': tasks[-2]['ansible.builtin.command']['stdin'].replace('| to_json', '')}},
                 tasks[-3], {'ansible.builtin.debug': {'msg': 'EDGE_ENABLED'}}]
             play = {'hosts': 'localhost', 'gather_facts': False, 'vars': {
-                'pc_edge_config': {'stdout': json.dumps({'spec': {'valuesContent': VALUES_TEXT}})},
-                'pc_edge_compatible': {'rc': 0}}, 'tasks': [block]}
+                'pc_edge_config': {'stdout': json.dumps({'metadata': {'resourceVersion': 'r7'}, 'spec': {'valuesContent': VALUES_TEXT}})},
+                'pc_edge_compatible': {'rc': 0, 'stdout_lines': ['replace']}}, 'tasks': [block]}
             inventory = {'mgmt': {'hosts': {'one': {'ansible_host': '1.1.1.1'}, 'two': {}, 'three': {}}}}
             (directory / 'inventory.yml').write_text(yaml.safe_dump(inventory))
             (directory / 'test.yml').write_text(yaml.safe_dump([play], sort_keys=False))

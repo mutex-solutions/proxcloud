@@ -10,6 +10,10 @@ LABEL = {'traefik': {'app.kubernetes.io/name': 'traefik'}, 'coredns': {'k8s-app'
 ROLLING = {'type': 'RollingUpdate', 'rollingUpdate': {'maxSurge': 0, 'maxUnavailable': 1}}
 MIDDLEWARE = 'proxcloud-ha-connect'
 RETRY = {'retry': {'attempts': 3}}
+# Traefik ends a request whose body takes longer than 60 s to arrive; the API allows an hour for a server disk. Both entry
+# points: with `ingress.tls: none` the portal is on web.
+UPLOADS = [f'--entrypoints.{e}.transport.respondingtimeouts.readtimeout=3660s' for e in ('web', 'websecure')]
+ALONE = {'additionalArguments': UPLOADS}  # the whole configuration this installer writes without HA
 
 
 def require(condition, problem):
@@ -32,6 +36,11 @@ def args_match(actual, required):
         if [a.lower() for a in actual if a.split('=')[0].lower() == key] != [expected.lower()]:
             return False
     return True
+
+
+def ha_values(values):
+    # A site's own configuration may set another upload timeout, or none: that is no reason to stop.
+    return {**values, 'additionalArguments': [a for a in values['additionalArguments'] if a not in UPLOADS]}
 
 
 def kubectl(*args, body=None):
@@ -107,9 +116,23 @@ def reconcile(plan):
             kubectl('create', '-f', '-', body={'apiVersion': version, 'kind': kind,
                     'metadata': {'name': name, 'namespace': NS}, 'spec': spec})
             print('changed')
+    if plan.get('replace'):  # the resourceVersion of a configuration that is ALONE: a change since then refuses this
+        kubectl('patch', 'helmchartconfigs.helm.cattle.io', 'traefik', '--type=merge', '--patch-file=/dev/stdin',
+                body={'metadata': {'resourceVersion': plan['replace']}, 'spec': {'valuesContent': plan['values']}})
+        print('changed')
     if patch:
         kubectl('patch', 'deployment', 'coredns', '--type=merge', '--patch-file=/dev/stdin', body=patch)
         print('changed')
+
+
+def uploads():
+    config = get('helmchartconfigs.helm.cattle.io', 'traefik', '--ignore-not-found')
+    if not config:
+        kubectl('create', '-f', '-', body={'apiVersion': 'helm.cattle.io/v1', 'kind': 'HelmChartConfig',
+                'metadata': {'name': 'traefik', 'namespace': NS}, 'spec': {'valuesContent': json.dumps(ALONE)}})  # JSON is YAML
+        print('changed')
+    elif 'readtimeout' not in json.dumps(config.get('spec')).lower():
+        print('missing')
 
 
 def ready(values):
@@ -123,7 +146,7 @@ def ready(values):
                     'requiredDuringSchedulingIgnoredDuringExecution', []), f'Waiting for the HA {name} Deployment spec.')
         if name == 'traefik':
             args = next(c.get('args', []) for c in pod['containers'] if c['name'] == 'traefik')
-            require(args_match(args, values['additionalArguments']), 'Waiting for the HA Traefik transport and middleware.')
+            require(args_match(args, ha_values(values)['additionalArguments']), 'Waiting for the HA Traefik transport and middleware.')
         require(status.get('observedGeneration') == dep['metadata']['generation'] and
                 all(status.get(k) == 3 for k in ['replicas', 'updatedReplicas', 'readyReplicas', 'availableReplicas']),
                 f'Waiting for rollout of {name}.')
@@ -135,10 +158,15 @@ def ready(values):
 
 def main(mode, data):
     if mode == 'compatible':
-        require(contains(data['site'], data['required']) and args_match(data['site']['additionalArguments'],
-                data['required']['additionalArguments']), 'Existing chart values are not compatible.')
+        if data['site'] == ALONE:
+            return print('replace')
+        required = ha_values(data['required'])
+        require(contains(data['site'], required) and args_match(data['site']['additionalArguments'],
+                required['additionalArguments']), 'Existing chart values are not compatible.')
     elif mode == 'reconcile':
         reconcile(data)
+    elif mode == 'uploads':
+        uploads()
     elif mode == 'ready':
         ready(data)
     else:

@@ -146,6 +146,8 @@ class Install:
         self.dir = Path(tmp.name) / "compose"
         shutil.copytree(COMPOSE, self.dir, ignore=shutil.ignore_patterns(".env*", "cf-token", "operator-password", "backups",
                                                                          "portal-ca.*", "traefik-tls"))
+        self.theme = Path(tmp.name) / "charts/proxcloud/files/keycloak-theme"  # compose.yaml mounts it from beside itself
+        shutil.copytree(CHART / "files/keycloak-theme", self.theme)
         self.log = Path(tmp.name) / "docker.log"
         self.bin = Path(tmp.name) / "bin"
         self.bin.mkdir()
@@ -189,7 +191,8 @@ class Install:
         return self.log.read_text().splitlines() if self.log.exists() else []
 
 
-# Every call is logged with the two variables a test exports to prove they do not reach Compose.
+# Every call is logged with the two variables a test exports to prove they do not reach Compose. The one-shot containers run
+# as users of their own: they fail on a mounted file that only the owner may read.
 FAKE_DOCKER = r"""#!/bin/sh
 echo "PROXCLOUD_VERSION=${PROXCLOUD_VERSION-} HTTP_PORT=${HTTP_PORT-} : $*" >> "$FAKE_LOG"
 case "$*" in
@@ -211,7 +214,9 @@ case "$*" in
   *" exec -T postgres psql "*) [ -n "${FAKE_BUILDS-0}" ] && echo "${FAKE_BUILDS-0}" ;;
   *" ps -q"*|*" ps -aq "*) echo c0ffee ;;
   inspect*Health*) echo healthy ;;
-  inspect*) echo exited:0 ;;
+  inspect*) if [ -e "$FAKE_LOG.unreadable" ]; then echo exited:1; else echo exited:0; fi ;;
+  *" up -d"*)
+    if find keycloak-config seed ! -perm -o=r | grep -q .; then : > "$FAKE_LOG.unreadable"; else rm -f "$FAKE_LOG.unreadable"; fi ;;
   *" exec -T keycloak "*) cat > /dev/null; echo created ;;
 esac
 """
@@ -758,6 +763,16 @@ class ComposeFileTests(unittest.TestCase):
         # processes of the Docker host (ReadmeTests).
         self.assertEqual(len(re.findall(r"(?m)^\s+ports:$", self.text)), 1)
         self.assertIn('traefik.http.services.api.loadbalancer.server.port: "8080"', self.text)
+
+    def test_every_traefik_lets_an_upload_take_the_hour_the_api_allows(self):
+        # Traefik's default ends a request whose body takes longer than 60 s. Port 80 only redirects and keeps it.
+        services = re.findall(r"(?ms)^  (traefik-[\w-]+):\n(.*?)(?=^  \S)", self.text.split("\nvolumes:")[0])
+        self.assertEqual([name for name, _ in services], ["traefik-" + mode for mode in TLS_MODES])
+        for name, body in services:
+            [(entry, seconds)] = re.findall(r"(?m)^      - --entrypoints\.(\w+)\.transport\.respondingtimeouts\.readtimeout=(\d+)s$", body)
+            self.assertEqual(entry, "websecure", name)
+            self.assertGreater(int(seconds), 3600, name)
+        self.assertRegex((ROOT / "internal/cloud/pve/imageimport.go").read_text(), r"(?m)^\s+ImportTimeout = time\.Hour$")
 
     def test_the_dns_challenge_checks_the_authoritative_name_servers_unless_env_says_not_to(self):
         # The look-up a network that answers port 53 itself refuses ("NS ... returned REFUSED"): Traefik's own
@@ -2016,6 +2031,57 @@ class ScriptRealRunTests(unittest.TestCase):
             if call not in pulls:
                 self.assertTrue(call.startswith("PROXCLOUD_VERSION= HTTP_PORT= : "), call)  # .env decides
         self.assertNotEqual(installed, "v9.9.9")
+
+    def test_no_variable_of_the_compose_files_comes_from_the_shell(self):
+        # The help text promises it. DO_NOT_TRACK is the documented exception: the script writes it to .env.
+        names = set()
+        for path in COMPOSE.glob("compose*.yaml"):
+            if path.name != "compose.ironic.yaml":  # a project of its own, which this script does not start
+                names.update(re.findall(r"\$\{([A-Za-z_]\w*)", path.read_text()))
+        names.remove("DO_NOT_TRACK")
+        self.assertLessEqual({"PLATFORM_SKIP_ROLLOUT_GATE", "GITHUB_RUNNER_DIR", "PROXCLOUD_VERSION"}, names)
+        install = self.installed()
+        (install.bin / "docker").write_text(FAKE_DOCKER.replace(
+            "\n", '\ncase "$*" in "compose -p "*) env >> "$FAKE_LOG.env" ;; esac\n', 1))
+        result = install.real("upgrade", "v9.9.9", env=dict.fromkeys(names, "from-the-shell"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        seen = Path(str(install.log) + ".env").read_text()
+        self.assertIn("PROXCLOUD_VERSION=v9.9.9\n", seen)  # the pull: the log is that of Compose
+        self.assertEqual(sorted(set(re.findall(r"(?m)^(\w+)=from-the-shell$", seen))), [])
+
+    def test_an_upgrade_after_a_checkout_under_a_closed_umask(self):
+        # The documented upgrade is "git checkout <release>", then "upgrade". Git writes what differs between the releases
+        # with root's umask: here two files and the whole login theme.
+        install = self.installed()
+        config, seed = install.dir / "keycloak-config/clients.json", install.dir / "seed/seed.sql"
+
+        def git(*args, umask="022"):
+            subprocess.run(["sh", "-c", 'umask "$0" && exec git "$@"', umask, "-C", str(install.dir.parent), "-c", "user.name=t",
+                            "-c", "user.email=t@example.com", *args], check=True, capture_output=True, timeout=60,
+                           env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
+
+        git("init", "-q")
+        git("add", "compose", "charts")
+        git("commit", "-q", "-m", "new")
+        git("tag", "new")
+        for path in (config, seed):
+            path.write_text(path.read_text() + "\n")
+        shutil.rmtree(install.theme)
+        git("commit", "-q", "-a", "-m", "old")
+        git("tag", "old")
+        for umask, mode in (("077", 0o600), ("027", 0o640)):
+            with self.subTest(umask=umask):
+                git("checkout", "-q", "--detach", "old")
+                git("checkout", "-q", "--detach", "new", umask=umask)
+                self.assertEqual([stat.S_IMODE(p.stat().st_mode) for p in (config, seed)], [mode, mode])  # the fault
+                result = install.real("upgrade", "v9.9.9")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for root in (install.dir / "keycloak-config", install.dir / "seed", install.dir / "postgres-init", install.theme):
+                    for path in (root, *root.rglob("*")):
+                        want = 0o5 if path.is_dir() else 0o4
+                        self.assertEqual(path.stat().st_mode & want, want, path)
+                for secret in (".env", "portal-ca.key"):
+                    self.assertEqual(stat.S_IMODE((install.dir / secret).stat().st_mode), 0o600, secret)
 
     def test_an_exported_feature_variable_does_not_reach_compose(self):
         # An install made before the three feature keys existed has none in .env, and Compose would

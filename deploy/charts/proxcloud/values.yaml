@@ -43,7 +43,8 @@ api:
     pullPolicy: IfNotPresent
 
   replicas: 1
-  # Optional Deployment rollout settings. Empty leaves the Kubernetes defaults in place.
+  # Optional Deployment rollout settings. Empty leaves the Kubernetes defaults in place, except with
+  # isoStaging.existingClaim (below).
   strategy: {}
   progressDeadlineSeconds: null
   # Set minAvailable or maxUnavailable to create a budget for this Deployment.
@@ -206,6 +207,8 @@ api:
   # directory owned by uid 10001 as the named subPath on this existing PVC.
   # With a claim the pod gets no fsGroup, which would open these private modes.
   # More than one API pod requires an RWX volume with working POSIX file locks.
+  # While shared is false, a rollout stops the old pod before it starts the new one, so the API is away for some
+  # seconds: the volume may not attach to a second node while the old pod runs. api.strategy replaces this.
   isoStaging:
     existingClaim: ""
     subPath: "proxcloud-iso"
@@ -278,6 +281,10 @@ api:
   # ignores the header, turn response buffering off for this host (ingress-nginx:
   # `nginx.ingress.kubernetes.io/proxy-buffering: "off"` under annotations). Only nginx's handling of the header is
   # tested; which other ingress controllers, gateways or CDNs honour it has not been tested here.
+  # It must also let uploads through: ISO chunks of 32 MiB for up to 5 minutes each, a bucket object or a server disk
+  # (up to 200 GiB) in one request of up to an hour. For ingress-nginx the template sets proxy-body-size "0" and
+  # proxy-request-buffering "off" (annotations here win). Traefik cuts a request after 60 s: set
+  # `transport.respondingTimeouts.readTimeout` of its entry point to 3660s in Traefik's own configuration.
   ingress:
     enabled: false
     className: ""

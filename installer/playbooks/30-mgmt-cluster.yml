@@ -214,3 +214,17 @@
     - name: Spread management ingress and DNS before changing the portal
       when: pc.mgmt.ha | string | lower in ['database', 'on', 'true']
       ansible.builtin.include_tasks: tasks/mgmt-ha-edge.yml
+    - name: Let uploads through the management ingress take an hour
+      when: not ansible_check_mode
+      ansible.builtin.command:
+        argv: [python3, -c, "{{ lookup('ansible.builtin.template', 'mgmt-ha-edge.py.j2') }}", uploads]
+        stdin: '{}'
+      register: pc_edge_uploads
+      changed_when: "'changed' in pc_edge_uploads.stdout_lines"
+    - name: Warn that uploads end after a minute
+      when: "'missing' in pc_edge_uploads.stdout_lines | default([])"
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: the site's own HelmChartConfig kube-system/traefik sets no read timeout, so Traefik ends an upload after 60 seconds.
+          It is left as it is. Add to its additionalArguments: --entrypoints.web.transport.respondingtimeouts.readtimeout=3660s
+          and --entrypoints.websecure.transport.respondingtimeouts.readtimeout=3660s
