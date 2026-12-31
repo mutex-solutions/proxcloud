@@ -2,6 +2,8 @@ package platformlife
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"time"
@@ -175,6 +177,23 @@ type vaultRecoveryAnchor interface {
 	RecoveryHead(ctx context.Context, id, cluster, seal, caseID string) (VaultJournalHead, error)
 }
 
+type vaultRecoveryDispatchAnchor interface {
+	vaultRecoveryAnchor
+	consumeRecoveryDispatch(ctx context.Context, id, cluster, seal, caseID string, head VaultJournalHead, dispatch vaultRestoreDispatch) error
+}
+
+// The independent record identifies what might already have been dispatched.
+// It stores no body, endpoint or authentication material.
+type vaultRestoreDispatch struct {
+	TargetVolumeUID       string
+	SnapshotVersionSHA256 string
+	SnapshotSHA256        string
+}
+
+func (d vaultRestoreDispatch) valid() bool {
+	return vaultClusterID.MatchString(d.TargetVolumeUID) && sha256Hex.MatchString(d.SnapshotVersionSHA256) && sha256Hex.MatchString(d.SnapshotSHA256)
+}
+
 // BeginVaultRecovery records an already independently fenced case in the
 // portal. An operator must isolate ingress and stop jobs before restoring
 // anything; this operation is not an assertion that any copy was untouched.
@@ -216,7 +235,7 @@ func (j *VaultJobs) Restore(ctx context.Context, id string, b *VaultBackup, p Va
 	}
 	var action VaultRecoveryAction
 	err := j.Store.withVaultJob(ctx, id, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
-		anchor, anchored := j.continuity.(vaultRecoveryAnchor)
+		anchor, anchored := j.continuity.(vaultRecoveryDispatchAnchor)
 		if !anchored || !r.matchesSite(in) || r.Recovery.CaseID != evidence.CaseID || r.Recovery.Phase != vaultRecoveryFenced ||
 			!r.Site.Custody.matches(id, r.SealID, time.Now().UTC()) || r.Site.Challenge != nil ||
 			p.OldVolumeUID != in.Status.Vault.Workload.VolumeUID || !r.verifiedSnapshot() || !b.boundTo(id, r.SealID) || !p.matches(r.LastGood) || target == nil || restoreToken == "" {
@@ -245,7 +264,20 @@ func (j *VaultJobs) Restore(ctx context.Context, id string, b *VaultBackup, p Va
 		workCtx, cancel := context.WithTimeout(ctx, 65*time.Minute)
 		defer cancel()
 		action, workErr = r.restore(workCtx, time.Now().UTC(), p.TargetVolumeUID, j.Store.saveVaultJob, func() error {
-			return backup.RestoreIsolated(workCtx, r.LastGood, p, target, restoreToken)
+			return backup.restoreIsolated(workCtx, r.LastGood, p, target, restoreToken, func(dispatchCtx context.Context) error {
+				// The local posting checkpoint is on the lock-owning DB session.
+				// Re-read it after readback and before consuming the independent
+				// permit. A locally rolled-back copy cannot reissue that permit.
+				checkPosting := func() bool {
+					current, err := j.Store.vaultJob(dispatchCtx, id)
+					return err == nil && current.matchesSite(in) && current.Recovery == r.Recovery && current.LastGood == r.LastGood
+				}
+				version := sha256.Sum256([]byte(r.LastGood.Version))
+				dispatch := vaultRestoreDispatch{TargetVolumeUID: p.TargetVolumeUID, SnapshotVersionSHA256: hex.EncodeToString(version[:]), SnapshotSHA256: r.LastGood.SHA256}
+				return guardVaultRestoreDispatch(dispatchCtx, checkPosting, func() error {
+					return anchor.consumeRecoveryDispatch(dispatchCtx, id, r.ClusterID, r.SealID, evidence.CaseID, independentHead, dispatch)
+				})
+			})
 		}, func() VaultRecoveryAction {
 			return r.recoveryAction(evidence, independentHead, func(best, previous VaultJournalHead) bool {
 				return backup.walkFence(workCtx, r.ClusterID, best, previous, ignoreVaultFence) == nil
@@ -254,6 +286,13 @@ func (j *VaultJobs) Restore(ctx context.Context, id string, b *VaultBackup, p Va
 		return workErr
 	})
 	return action, err
+}
+
+func guardVaultRestoreDispatch(ctx context.Context, checkPosting func() bool, consume func() error) error {
+	if ctx.Err() != nil || !checkPosting() || consume() != nil || !checkPosting() || ctx.Err() != nil {
+		return ErrVaultRestoreUncertain
+	}
+	return nil
 }
 
 func (r *vaultJobRecord) recoveryAction(evidence VaultRecoveryEvidence, independentHead VaultJournalHead, walk func(best, previous VaultJournalHead) bool) VaultRecoveryAction {

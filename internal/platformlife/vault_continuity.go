@@ -142,7 +142,9 @@ type vaultContinuityState struct {
 	Domain, Installation, Cluster, Seal string
 	Head                                VaultJournalHead
 	Previous                            VaultJournalHead
-	RecoveryCase                        string `json:",omitempty"`
+	RecoveryCase                        string                `json:",omitempty"`
+	DispatchVersion                     int                   `json:",omitempty"`
+	RestoreDispatch                     *vaultRestoreDispatch `json:",omitempty"`
 }
 
 func ownedVaultFile(info os.FileInfo, perm os.FileMode) bool {
@@ -205,7 +207,7 @@ func (c *FileVaultContinuity) withState(ctx context.Context, id, cluster, seal s
 	before, err := c.read(name + ".json")
 	var state vaultContinuityState
 	if err != nil || json.Unmarshal(before, &state) != nil || state.Version != 1 || state.Domain != c.domain || state.Installation != id || state.Cluster != cluster || state.Seal != seal ||
-		!state.validHead() || state.RecoveryCase != "" && (!state.Head.valid() || !vaultClusterID.MatchString(state.RecoveryCase)) {
+		!state.validHead() || !state.validRecovery() {
 		return ErrVaultContinuity
 	}
 	canonical, _ := json.Marshal(state)
@@ -228,6 +230,23 @@ func (c *FileVaultContinuity) withState(ctx context.Context, id, cluster, seal s
 		return ErrVaultContinuity
 	}
 	return nil
+}
+
+func (s vaultContinuityState) validRecovery() bool {
+	if s.RecoveryCase == "" {
+		return s.DispatchVersion == 0 && s.RestoreDispatch == nil
+	}
+	if !s.Head.valid() || !vaultClusterID.MatchString(s.RecoveryCase) {
+		return false
+	}
+	switch s.DispatchVersion {
+	case 0:
+		return s.RestoreDispatch == nil // Legacy case: unknown dispatch history; never permit a POST.
+	case 1:
+		return s.RestoreDispatch == nil || s.RestoreDispatch.valid()
+	default:
+		return false
+	}
 }
 
 func (s vaultContinuityState) validHead() bool {
@@ -298,6 +317,22 @@ func (c *FileVaultContinuity) RecoveryHead(ctx context.Context, id, cluster, sea
 	return c.recoveryHead(ctx, id, cluster, seal, caseID, false)
 }
 
+// consumeRecoveryDispatch is deliberately not idempotent. Once the claim is
+// durable, even an identical request cannot POST again: the first process may
+// have dispatched before losing a response or rolling back its portal DB.
+func (c *FileVaultContinuity) consumeRecoveryDispatch(ctx context.Context, id, cluster, seal, caseID string, head VaultJournalHead, dispatch vaultRestoreDispatch) error {
+	if !vaultClusterID.MatchString(caseID) || !head.valid() || !dispatch.valid() {
+		return ErrVaultContinuity
+	}
+	return c.withState(ctx, id, cluster, seal, true, func(state *vaultContinuityState) error {
+		if state.RecoveryCase != caseID || state.Head != head || state.DispatchVersion != 1 || state.RestoreDispatch != nil {
+			return ErrVaultContinuity
+		}
+		state.RestoreDispatch = &dispatch
+		return nil
+	})
+}
+
 func (c *FileVaultContinuity) recoveryHead(ctx context.Context, id, cluster, seal, caseID string, create bool) (VaultJournalHead, error) {
 	var result VaultJournalHead
 	if !vaultClusterID.MatchString(caseID) {
@@ -307,7 +342,9 @@ func (c *FileVaultContinuity) recoveryHead(ctx context.Context, id, cluster, sea
 		if !state.Head.valid() || state.RecoveryCase != caseID && (!create || state.RecoveryCase != "") {
 			return ErrVaultContinuity
 		}
-		state.RecoveryCase = caseID
+		if create && state.RecoveryCase == "" {
+			state.RecoveryCase, state.DispatchVersion = caseID, 1
+		}
 		result = state.Head
 		return nil
 	})

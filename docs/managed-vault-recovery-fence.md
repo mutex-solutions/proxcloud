@@ -41,7 +41,7 @@ authorization before cutover.
 
 | Code seam | What it does today |
 | --- | --- |
-| `platformlife.VaultJobs.Restore` / `vaultJobRecord.restore` | Records `restore_posting` before the isolated POST. Success, failed POST, ambiguous result or lost final checkpoint all remain closed; no automatic retry or cutover. |
+| `platformlife.VaultJobs.Restore` / `vaultJobRecord.restore` | Records `restore_posting`, verifies the exact source, and consumes the independent case's one dispatch permit before the isolated POST. A portal rollback cannot restore the permit. Old cases without dispatch evidence, successful restores, ambiguous results and lost final checkpoints all remain closed; no retry or cutover. |
 | `VaultBackup.AppendFence` / `WalkFence` | Conditional append, exact readback and verification against a protected prefix. A consistent earlier prefix still verifies after both local copies roll back. |
 | `VaultFenceState.Next` | Chooses `owner_review`, `replay_journal` or `rebuild_grants`. None authorizes access. The `VaultRecoveryEvidence` argument is for a trusted recovery caller, not an HTTP request or proof that the sources were independently preserved. |
 | `Store.VaultAccessFence` / `VaultBackupReadiness` | Check local protected state only. Neither detects both local copies reverting together. No independent witness or recovery cutover producer is supplied here. |

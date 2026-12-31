@@ -86,13 +86,13 @@ type snapshotRestorer interface {
 	RestoreSnapshot(context.Context, string, io.Reader, int64) error
 }
 
-// RestoreIsolated uses the caller's protected manifest, never a manifest
+// restoreIsolated uses the caller's protected manifest, never a manifest
 // supplied by the object store. Recheck the pinned object before contacting
 // the isolated target. A second exact-version read avoids a local snapshot
 // file and is hashed again. The normal restore checks the seal in OpenBao.
 // Success does not mark the target ready or remove the source fence.
-func (b *VaultBackup) RestoreIsolated(ctx context.Context, m VaultSnapshot, p VaultRestoreProof, target snapshotRestorer, restoreToken string) error {
-	if target == nil || restoreToken == "" || !b.manifestMatches(m, p.MaxBytes) || !p.matches(m) {
+func (b *VaultBackup) restoreIsolated(ctx context.Context, m VaultSnapshot, p VaultRestoreProof, target snapshotRestorer, restoreToken string, beforeDispatch func(context.Context) error) error {
+	if target == nil || restoreToken == "" || beforeDispatch == nil || !b.manifestMatches(m, p.MaxBytes) || !p.matches(m) {
 		return ErrVaultRestore
 	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Minute)
@@ -105,6 +105,11 @@ func (b *VaultBackup) RestoreIsolated(ctx context.Context, m VaultSnapshot, p Va
 		return ErrVaultRestore
 	}
 	defer data.Close()
+	// No permit is spent on a failed source preflight. Once a regional
+	// caller spends it, failure or interruption never authorizes another POST.
+	if err := beforeDispatch(ctx); err != nil {
+		return err
+	}
 	body := &verifiedBody{source: data, left: m.Size, want: m.SHA256, hash: sha256.New()}
 	if err := target.RestoreSnapshot(ctx, restoreToken, body, m.Size); err != nil || !body.verified.Load() {
 		return ErrVaultRestoreUncertain

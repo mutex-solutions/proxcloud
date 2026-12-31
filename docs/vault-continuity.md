@@ -49,11 +49,16 @@ investigation; a proposed replacement is not continuity evidence.
    flight; physical traffic isolation and draining are still necessary.
 3. Trusted lifecycle code can attach that exact independent fence to the portal
    case using `BeginVaultRecovery`. A later isolated POST is authorized only
-   for that same case, verified source receipt and distinct target volume; no
-   force restore or automatic retry. The recovery comparison requires the actual
-   independent high-water mark and a matching journal prefix, not merely a
-   claimed untouched copy. A disagreement or unknown lineage requires owner
-   review. An uncertain POST remains closed.
+   for that same case, verified source receipt and distinct target volume. After
+   source verification, the independent mount records one dispatch, bound to
+   the target volume UID and snapshot digests, before any POST. A lost reply,
+   interruption or portal rollback does not make that permit available again;
+   changing the target or source does not reset it. Older case records have
+   unknown dispatch history and remain closed for operator review; they are
+   not upgraded into permits. No force restore or automatic retry. Recovery
+   comparison requires the actual independent high-water mark and a matching
+   journal prefix, not merely a claimed untouched copy. A disagreement or
+   unknown lineage requires owner review. An uncertain POST remains closed.
 4. Even a verified restore leaves a closed case with the required next step.
    Do not clear the record or edit the independent anchor. A controller for
    generation rotation, old-login invalidation, grant/owner reconciliation,

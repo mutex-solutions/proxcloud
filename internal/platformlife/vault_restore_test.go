@@ -47,13 +47,18 @@ func restoreFixture(t *testing.T) (*VaultBackup, *snapshotStoreFake, VaultSnapsh
 func TestVaultRestoreIsolated(t *testing.T) {
 	b, store, m, p := restoreFixture(t)
 	target := &isolatedTarget{}
-	if err := b.RestoreIsolated(t.Context(), m, p, target, "temporary"); err != nil {
+	if err := b.restoreIsolated(t.Context(), m, p, target, "temporary", nil); err != ErrVaultRestore || target.calls != 0 {
+		t.Fatal("restored without independent dispatch guard", err)
+	}
+	if err := b.restoreIsolated(t.Context(), m, p, target, "temporary", fixtureRestorePermit); err != nil {
 		t.Fatal(err)
 	}
 	if target.calls != 1 || !bytes.Equal(target.data.Bytes(), store.buf.Bytes()) || store.reads != 3 {
 		t.Error("restore did not stream exactly the verified object version once")
 	}
 }
+
+func fixtureRestorePermit(context.Context) error { return nil }
 
 func TestVaultRestoreChecksBeforeTarget(t *testing.T) {
 	for name, mutate := range map[string]func(*VaultSnapshot, *VaultRestoreProof){
@@ -76,7 +81,7 @@ func TestVaultRestoreChecksBeforeTarget(t *testing.T) {
 			b, store, m, p := restoreFixture(t)
 			mutate(&m, &p)
 			target := &isolatedTarget{}
-			if err := b.RestoreIsolated(t.Context(), m, p, target, "temporary"); err != ErrVaultRestore || target.calls != 0 {
+			if err := b.restoreIsolated(t.Context(), m, p, target, "temporary", fixtureRestorePermit); err != ErrVaultRestore || target.calls != 0 {
 				t.Error("restore touched target before proof")
 			}
 			if name != "checksum" && store.reads != 1 {
@@ -92,7 +97,7 @@ func TestVaultRestoreNeverRetriesAmbiguousCompletion(t *testing.T) {
 			b, store, m, p := restoreFixture(t)
 			store.mode = mode
 			target := &isolatedTarget{mode: mode}
-			if err := b.RestoreIsolated(t.Context(), m, p, target, "temporary"); err != ErrVaultRestoreUncertain || target.calls != 1 {
+			if err := b.restoreIsolated(t.Context(), m, p, target, "temporary", fixtureRestorePermit); err != ErrVaultRestoreUncertain || target.calls != 1 {
 				t.Error("unexpected restore retry or success")
 			}
 			if mode == "changed on restore" && int64(target.data.Len()) >= m.Size {
