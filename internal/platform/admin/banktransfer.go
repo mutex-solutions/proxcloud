@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 
@@ -76,6 +77,7 @@ func (h *Handler) bankTransferApprove(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, bankTransferManagePerm) {
 		return
 	}
+	r = r.WithContext(context.WithoutCancel(r.Context())) // the transfer and its deposit are settled together
 	id := chi.URLParam(r, "id")
 	existing, err := h.repo.FindDoc(r.Context(), bankTransferCollection, id)
 	if httpx.WriteError(w, err) {
@@ -154,6 +156,7 @@ func (h *Handler) bankTransferReject(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, bankTransferManagePerm) {
 		return
 	}
+	r = r.WithContext(context.WithoutCancel(r.Context())) // the transfer and its deposit are settled together
 	id := chi.URLParam(r, "id")
 	existing, err := h.repo.FindDoc(r.Context(), bankTransferCollection, id)
 	if httpx.WriteError(w, err) {

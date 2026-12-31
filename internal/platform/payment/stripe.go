@@ -56,8 +56,19 @@ type CollectInput struct {
 	Amount      decimal.Decimal // major units of Currency
 	Currency    string
 	// Reference is the collect transaction id: the gateway idempotency key (Stripe
-	// Idempotency-Key / Airwallex request_id), so a retried request never charges twice.
+	// Idempotency-Key / Airwallex request_id), so a retried request never charges twice. It is on the
+	// payment at the gateway too, where an operator can look for it.
 	Reference string
+	// Created gets the payment's id after it exists and before the card is charged, to store it: a process that
+	// stops during the charge then leaves a row the scanner can settle. An error stops the charge.
+	Created func(id string) error
+}
+
+func (in CollectInput) created(id string) error {
+	if in.Created == nil {
+		return nil
+	}
+	return in.Created(id)
 }
 
 // RefundResult is a Refund as ProxCloud sees it: the gateway refund id (polled later while it is
@@ -267,10 +278,14 @@ func (g *StripeGateway) CollectPaymentIntent(_ context.Context, in CollectInput)
 	}
 	if in.Reference != "" {
 		params.SetIdempotencyKey("collect-create-" + in.Reference)
+		params.Metadata = map[string]string{"reference": in.Reference}
 	}
 	pi, err := g.sc.PaymentIntents.New(params)
 	if err != nil {
 		return PaymentIntentResult{}, stripeAmountError(err)
+	}
+	if err := in.created(pi.ID); err != nil {
+		return PaymentIntentResult{}, err // not confirmed, so nothing is charged
 	}
 	confirm := &stripe.PaymentIntentConfirmParams{OffSession: stripe.Bool(true)}
 	if in.Reference != "" {

@@ -21,6 +21,7 @@ type SuspensionProcess struct {
 	ID               string                           `json:"id,omitempty"`
 	Status           string                           `json:"status,omitempty"`
 	BillingProfileID string                           `json:"billingProfileId,omitempty"`
+	SuspendedBy      string                           `json:"suspendedBy,omitempty"` // the source of a suspension that was not the job's own
 	Notifications    []pricing.SuspensionNotification `json:"notifications,omitempty"`
 	CreatedAt        *time.Time                       `json:"createdAt,omitempty"`
 	UpdatedAt        *time.Time                       `json:"updatedAt,omitempty"`
@@ -53,6 +54,21 @@ func (r *Repo) ExistsSuspensionByStatusIn(ctx context.Context, bpID string, stat
 // AllSuspensionsByBillingProfile returns all suspensions for a billing profile.
 func (r *Repo) AllSuspensionsByBillingProfile(ctx context.Context, bpID string) ([]SuspensionProcess, error) {
 	return findTyped[SuspensionProcess](ctx, r.suspensions, pgdoc.M{"billingProfileId": bpID})
+}
+
+// markSuspensions marks every open process of the profile as suspended by source, not by the job. An older release can have
+// left more than one.
+func (r *Repo) markSuspensions(ctx context.Context, bpID, source string) error {
+	_, err := r.suspensions.SetFields(ctx, pgdoc.M{"billingProfileId": bpID, "status": pgdoc.M{"$in": []string{SuspensionInProgress, SuspensionSuspended}}},
+		pgdoc.M{"status": SuspensionSuspended, "suspendedBy": source, "updatedAt": time.Now().UTC()}, nil)
+	return err
+}
+
+// resolveSuspensions ends every SUSPENDED process of the profile.
+func (r *Repo) resolveSuspensions(ctx context.Context, bpID string) error {
+	_, err := r.suspensions.SetFields(ctx, pgdoc.M{"billingProfileId": bpID, "status": SuspensionSuspended},
+		pgdoc.M{"status": SuspensionResolved, "updatedAt": time.Now().UTC()}, nil)
+	return err
 }
 
 // SaveSuspensionProcess inserts a new process (no ID → generated id, createdAt set)

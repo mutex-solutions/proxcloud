@@ -324,6 +324,12 @@ func TestAirwallexGatewayFlows(t *testing.T) {
 	if err != nil || col.Status != "succeeded" || col.ID == "" {
 		t.Fatalf("collect: %+v %v", col, err)
 	}
+	// the id is stored before the charge, and one that could not be stored is not charged.
+	var made string
+	if pi, err := g.CollectPaymentIntent(ctx, CollectInput{CardTokenID: cst, Amount: decimal.NewFromInt(20), Currency: "USD",
+		Created: func(id string) error { made = id; return context.Canceled }}); err != context.Canceled || pi.ID != "" || made == "" || f.intents[made]["status"] == "SUCCEEDED" {
+		t.Fatalf("charged without a stored id: %+v %v, intent %v", pi, err, f.intents[made])
+	}
 	if f.intents[col.ID]["customer_id"] != cust {
 		t.Fatalf("collect intent customer = %v", f.intents[col.ID]["customer_id"])
 	}

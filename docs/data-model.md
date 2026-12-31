@@ -499,6 +499,7 @@ The auto-suspension state machine for a profile (dunning).
 | `billingProfileId` | string FK → `billingProfile` | |
 | `status` | string | `IN_PROGRESS` / `SUSPENDED` / `RESOLVED` |
 | `notifications` | array | dunning notices sent `{suspensionLimit, balance, sentAt}` |
+| `suspendedBy` | string | who made the suspension when it was not the job itself (an operator); the job does not end such a one by itself |
 
 ### `savingsPlan` & `savingsContract`
 `savingsPlan` is the catalog offer (commitment tiers, targets); `savingsContract`

@@ -67,6 +67,8 @@ For a profile that follows the platform policy, payment can lift an automatic su
 
 For `BALANCE`, the payment must bring the balance above the first warning limit. For `DUE_DATE`, no unpaid invoice may be overdue by the first warning's day count or more. If there are no warnings, the **Suspend at** threshold applies instead.
 
-If you clicked **Suspend** with no automatic warning process open, payment alone does not lift the suspension. Use **Resume**. If a warning process was already open, a payment can still lift the suspension under the same conditions as an automatic one.
+If you clicked **Suspend** with no automatic warning process open, payment alone does not lift the suspension. Use **Resume**. If a warning process was already open, a payment can still lift the suspension under the same conditions as an automatic one. Both also hold for a suspension made through the Admin API.
+
+Every 30 minutes ProxCloud checks its own suspensions again and resumes customers who are no longer over the limit. It leaves a suspension you made alone.
 
 Resuming the profile sets its projects back to `ENABLED` and resumes the VMs the suspension paused. Deleted sandboxes do not come back. A project you disabled yourself stays disabled, even if you disabled it during the suspension. There is no terminate action: the page offers **Activate**, **Suspend** and **Resume**, and a profile with a bill cannot be deleted.

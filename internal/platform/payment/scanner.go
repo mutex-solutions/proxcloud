@@ -105,10 +105,54 @@ func (s *TransactionScanner) Scan(ctx context.Context) (int, error) {
 	n1, err1 := s.scanAccountCredits(ctx, from, to)
 	n2, err2 := s.scanCollects(ctx, from, to)
 	n3 := s.scanRefunds(ctx, now)
+	n4 := s.scanBillDeposits(ctx, from, to)
 	if err1 != nil {
-		return n1 + n2 + n3, err1
+		return n1 + n2 + n3 + n4, err1
 	}
-	return n1 + n2 + n3, err2
+	return n1 + n2 + n3 + n4, err2
+}
+
+// scanBillDeposits repeats what follows a deposit (afterDeposit) for one made for a bill that is still SENT: the process
+// stopped, or the store failed, between the credit and the bill.
+func (s *TransactionScanner) scanBillDeposits(ctx context.Context, from, to time.Time) int {
+	txns, err := s.billing.SettledBillDeposits(ctx, from, to)
+	if err != nil {
+		s.log.Error("txn-scan: list settled bill deposits", "err", err)
+		return 0
+	}
+	n := 0
+	for i := range txns {
+		did, err := s.finishBillDepositSafe(ctx, &txns[i])
+		if err != nil {
+			s.log.Error("txn-scan: settle the bill of a deposit", "txn", txns[i].ID, "err", err)
+		}
+		if did {
+			n++
+		}
+	}
+	return n
+}
+
+// finishBillDepositSafe reports whether the deposit's bill was still open, with a per-record panic guard.
+func (s *TransactionScanner) finishBillDepositSafe(ctx context.Context, t *billing.AccountCreditTransaction) (did bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("the stored record could not be settled (%v)", r)
+		}
+	}()
+	if t.BillID == "" {
+		return false, nil
+	}
+	bill, err := s.billing.BillByID(ctx, t.BillID)
+	if err != nil || bill == nil || bill.Status != pricing.BillStatusSent {
+		return false, err
+	}
+	profile, err := s.billing.FindByID(ctx, t.BillingProfileID)
+	if err != nil {
+		return false, err
+	}
+	s.addFunds.afterDeposit(billing.WithoutNewPayment(ctx), profile, t)
+	return true, nil
 }
 
 // scanRefunds asks the gateway about the refunds that are due (refundDue): the ones it has not settled, or not answered
@@ -249,7 +293,7 @@ func (s *TransactionScanner) RecheckCollect(ctx context.Context, id string) (*pr
 		return t, err
 	}
 	if t.ExternalID == "" {
-		return nil, httpx.NewError(409, 409, fmt.Sprintf("This charge has no gateway reference, so the gateway cannot be asked about it. Look for reference %s at the gateway. If nothing was charged, close it.", id))
+		return nil, httpx.NewError(409, 409, fmt.Sprintf("This charge has no gateway reference, so the gateway cannot be asked about it. Look for reference %s at the gateway. A Stripe charge made before 0.20.0 does not carry it: compare the customer, the amount and the time. If nothing was charged, close it.", id))
 	}
 	s.scanOneCollectSafe(ctx, t)
 	return s.billing.CollectTransactionByID(ctx, id)

@@ -3,6 +3,7 @@ package billing
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -149,6 +150,20 @@ func (r *Repo) PendingCollectForBill(ctx context.Context, billID string) ([]pric
 	})
 }
 
+// DepositsForBill returns the deposits made for the bill that are not over (PENDING, PROCESSING) or went through.
+func (r *Repo) DepositsForBill(ctx context.Context, billID string) ([]AccountCreditTransaction, error) {
+	return findTyped[AccountCreditTransaction](ctx, r.credits, pgdoc.M{
+		"billId": billID, "status": pgdoc.M{"$in": []string{"PENDING", "PROCESSING", "SUCCESS"}},
+	})
+}
+
+// SettledBillDeposits returns the SUCCESS deposits made for a bill and last written between from and to.
+func (r *Repo) SettledBillDeposits(ctx context.Context, from, to time.Time) ([]AccountCreditTransaction, error) {
+	return findTyped[AccountCreditTransaction](ctx, r.credits, pgdoc.M{
+		"status": "SUCCESS", "billId": pgdoc.M{"$exists": true}, "updatedAt": pgdoc.M{"$gt": from, "$lt": to},
+	})
+}
+
 // collectBelowMinimum is the metadata.failure of a charge below what the gateway charges at all.
 const collectBelowMinimum = "below_minimum"
 
@@ -160,12 +175,19 @@ func MarkCollectBelowMinimum(t *pricing.CollectTransaction) {
 	t.Metadata["failure"] = collectBelowMinimum
 }
 
+// belowMinimum reports a charge the gateway refused as too small. Before 0.20.0 it was not marked, and only the stored
+// error of the gateway says so: Stripe's code in its JSON, or Airwallex's after its message.
+func belowMinimum(t *pricing.CollectTransaction) bool {
+	return t.Metadata["failure"] == collectBelowMinimum || t.Status == pricing.CollectTransactionStatusFailed &&
+		(strings.Contains(t.ErrorMessage, `"amount_too_small"`) || strings.Contains(t.ErrorMessage, "(amount_below_limit)"))
+}
+
 // BelowMinimumCollect returns the bill's last charge when the gateway refused it as too small, else nil.
 func (r *Repo) BelowMinimumCollect(ctx context.Context, billID string) (*pricing.CollectTransaction, error) {
 	var t pricing.CollectTransaction
 	found, err := r.collects.FindOne(ctx, pgdoc.M{"billId": billID, "status": pgdoc.M{"$ne": string(pricing.CollectTransactionStatusCancelled)}},
 		&t, pgdoc.Sort(pgdoc.Desc("_id")))
-	if err != nil || !found || t.Metadata["failure"] != collectBelowMinimum {
+	if err != nil || !found || !belowMinimum(&t) {
 		return nil, err
 	}
 	return &t, nil

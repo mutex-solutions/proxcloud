@@ -169,6 +169,7 @@ func BankTransferProofBytes(bt pgdoc.M) (contentType, fileName string, data []by
 // operator can resolve it (reject). The linked deposit transaction is CANCELLED with it so the
 // billing history and the finance queue both drop it.
 func (s *AddFundsService) CancelBankTransfer(ctx context.Context, profile *billing.BillingProfile, id string) (pgdoc.M, error) {
+	ctx = context.WithoutCancel(ctx) // the transfer and its deposit end together
 	bt, err := s.billing.BankTransferByID(ctx, id)
 	if err != nil {
 		return nil, err

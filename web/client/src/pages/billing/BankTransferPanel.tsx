@@ -10,6 +10,7 @@ import { apiFetch } from "@/lib/api"
 import { fmtDate, fmtDateTime, fmtMoney } from "@/lib/format"
 import type { Gateway } from "@/lib/types"
 import { type BankTransfer, useBankTransfers } from "./bankTransfers"
+import { waitingTransfers } from "./waitingTransfers"
 
 export const PROOF_MAX_BYTES = 2 * 1024 * 1024
 const PROOF_TYPES = ["application/pdf", "image/png", "image/jpeg"]
@@ -169,15 +170,25 @@ export function BankTransferPanel({
   )
 }
 
+// Shown before a card pays a bill that a bank transfer is registered for: both would be taken.
+export function WaitingTransferWarning({ bp, billId }: { bp: string; billId?: string }) {
+  const { data } = useBankTransfers(bp)
+  if (!billId || !waitingTransfers(data, billId).length) return null
+  return (
+    <p role="alert" className="border bg-muted/40 p-3 text-sm">
+      A bank transfer for this bill is waiting to be confirmed. If you have sent it, do not pay by card as well: the
+      second payment would only be added to your account credit.
+    </p>
+  )
+}
+
 // Every still-PENDING transfer of the profile (optionally only those paying `billId`), each with
 // its submit form — so a customer who closed the deposit dialog can still report the transfer.
 export function PendingBankTransfers({
   bp, billId, gateway, currency, exclude, className,
 }: { bp: string; billId?: string; gateway?: Gateway; currency?: string; exclude?: string; className?: string }) {
   const { data } = useBankTransfers(bp)
-  const pending = (data ?? []).filter(
-    (t) => t.status === "PENDING" && t.id !== exclude && (!billId || t.billId === billId),
-  )
+  const pending = waitingTransfers(data, billId).filter((t) => t.id !== exclude)
   if (!pending.length) return null
   return (
     <div className={className ? `space-y-3 ${className}` : "space-y-3"}>

@@ -109,9 +109,10 @@ func suspensionEligible(profile *BillingProfile, cfg *pricing.BillingAutomaticSu
 // ExecuteDunning is the autoSuspensionJob fan-out: it evaluates every ACTIVE profile for suspension, only those
 // with a policy of their own when the global config is off. Per-profile
 // errors are logged-and-skipped (per-profile failures are isolated). Returns the
-// number of profiles newly suspended. First it finishes what earlier suspensions and resumes left, an operator's
-// included.
+// number of profiles newly suspended. First it resumes the suspended profiles that owe nothing any more, and finishes
+// what earlier suspensions and resumes left, an operator's included.
 func (j *SuspensionJob) ExecuteDunning(ctx context.Context) (int, error) {
+	j.reviewSuspended(ctx)
 	j.finishSuspensions(ctx)
 	if j.clouds != nil {
 		if err := j.clouds.FinishResumes(ctx); err != nil {
@@ -151,6 +152,34 @@ func (j *SuspensionJob) ExecuteDunning(ctx context.Context) (int, error) {
 		}
 	}
 	return suspended, nil
+}
+
+// reviewSuspended reviews every SUSPENDED profile again: the review a payment runs is one try, and one that failed or never
+// ran would leave a customer who owes nothing suspended for good. A suspension an operator made is the operator's to end.
+func (j *SuspensionJob) reviewSuspended(ctx context.Context) {
+	ctx = WithoutNewPayment(ctx)
+	profiles, err := j.repo.FindByStatus(ctx, StatusSuspended)
+	if err != nil {
+		j.log.Error("reviewing suspensions: list profiles", "err", err)
+		return
+	}
+	for i := range profiles {
+		id := profiles[i].ID
+		proc, err := j.repo.FindFirstSuspensionByStatus(ctx, id, SuspensionSuspended)
+		if err == nil && proc == nil {
+			continue
+		}
+		var fresh *BillingProfile // a resume can take minutes, and the list is older than the ones before this one
+		if err == nil {
+			fresh, err = j.repo.FindByID(ctx, id)
+		}
+		if err == nil && fresh != nil && fresh.Status == StatusSuspended {
+			err = j.ReviewBillingProfile(ctx, fresh)
+		}
+		if err != nil {
+			j.log.Error("reviewing suspension", "billingProfile", id, "err", err)
+		}
+	}
 }
 
 // finishSuspensions walks every SUSPENDED profile again. This is what catches a walk that failed or stopped halfway: the profile
@@ -275,9 +304,17 @@ func (j *SuspensionJob) executeBillingProfile(ctx context.Context, global *prici
 	return false, nil
 }
 
+type ctxKeyNoNewPayment struct{}
+
+// WithoutNewPayment marks work that no payment has just settled: a repeat, a pass, a refused charge. A review under it leaves
+// a suspension that an operator made; only a payment ends one of those.
+func WithoutNewPayment(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ctxKeyNoNewPayment{}, true)
+}
+
 // ReviewBillingProfile reviews a billing profile: when a profile with an
 // open/suspended process is no longer eligible, resume it (if suspended) and mark the process
-// RESOLVED. Exposed for wiring on balance-clearing events (e.g. a paid bill).
+// RESOLVED. Exposed for wiring on balance-clearing events (e.g. a paid bill); every pass repeats it (reviewSuspended).
 func (j *SuspensionJob) ReviewBillingProfile(ctx context.Context, profile *BillingProfile) error {
 	now := j.now()
 	global, err := j.repo.SuspensionConfiguration(ctx)
@@ -310,6 +347,9 @@ func (j *SuspensionJob) ReviewBillingProfile(ctx context.Context, profile *Billi
 	proc, err := j.repo.FindFirstSuspensionByStatusIn(ctx, profile.ID, SuspensionInProgress, SuspensionSuspended)
 	if err != nil || proc == nil {
 		return err
+	}
+	if repeat, _ := ctx.Value(ctxKeyNoNewPayment{}).(bool); repeat && proc.Status == SuspensionSuspended && proc.SuspendedBy != "" {
+		return nil
 	}
 	if proc.Status == SuspensionSuspended {
 		if err := j.resume(ctx, profile); err != nil {
