@@ -28,3 +28,7 @@ native:
   # Issuer of the portal's customers, https://host[:port]. The voters may reach
   # only this address outside the cluster. Empty: no sign-in with OIDC.
   signInOrigin: ""
+# The browser console of OpenBao, served through both edges. The voters read
+# this at their start, so a change needs a controlled restart of them.
+ui:
+  enabled: false

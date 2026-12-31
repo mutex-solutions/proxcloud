@@ -80,6 +80,7 @@ func (h *Handler) platformVaultEnrollNative(w http.ResponseWriter, r *http.Reque
 		Rev       int64  `json:"rev"`
 		TLSSecret string `json:"tlsSecret"`
 		Confirm   string `json:"confirm"`
+		UI        *bool  `json:"ui"` // absent: the browser console stays as it is
 	}
 	if !decodeStrictLimited(w, r, &q, 2048) {
 		return
@@ -93,12 +94,15 @@ func (h *Handler) platformVaultEnrollNative(w http.ResponseWriter, r *http.Reque
 	ev := audit.AdminEvent(rc.Sub, rc.Sub)
 	ev.Action, ev.EventContext, ev.ResourceType, ev.ResourceID = "VAULT_ENROLL_NATIVE", audit.ContextPlatform, "PLATFORM_VAULT", id
 	ev.ResourceMetadata = map[string]any{"attemptId": pgdoc.NewID()}
+	if q.UI != nil {
+		ev.ResourceMetadata["browserConsole"] = *q.UI
+	}
 	ev.Outcome = "INTENT"
 	if h.audit.Log(ctx, ev) != nil {
 		httpx.Err(w, 503, 503, "Vault audit unavailable")
 		return
 	}
-	ready, err := h.platform.EnrollVaultNative(ctx, id, q.Rev, q.TLSSecret, func(tc context.Context, enrolled bool) error {
+	ready, err := h.platform.EnrollVaultNative(ctx, id, q.Rev, q.TLSSecret, q.UI, func(tc context.Context, enrolled bool) error {
 		ev.Outcome = audit.OutcomeSuccess
 		ev.ResourceMetadata["enrolled"] = enrolled
 		return h.audit.Log(tc, ev)

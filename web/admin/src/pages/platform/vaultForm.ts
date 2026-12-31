@@ -9,7 +9,7 @@ export type VaultSpec = {
   native?: { publicAddress: string; portalAddress: string; portalHost: string; publicCertificateSecret: string; edgeClientTrustSecret: string; tlsSecret: string }
 }
 // The saved record of the installation, as far as the page reads it. native.deploymentUid: a completed enrollment.
-export type VaultRecord = { onboarding?: { operation: string; phase: string; namespaceUid?: string; replicas?: number }; native?: { tlsSecret?: string; deploymentUid?: string } }
+export type VaultRecord = { onboarding?: { operation: string; phase: string; namespaceUid?: string; replicas?: number }; native?: { tlsSecret?: string; deploymentUid?: string; ui?: boolean } }
 // platformlife.VaultSiteStatus: names, numbers and times only.
 export type VaultSiteStatus = {
   rev: number; operation?: string; phase: string; next?: string; sealId?: string; snapshotBudgetGiB?: number; continuity: boolean; journalSequence?: number

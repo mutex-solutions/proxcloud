@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"text/template"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/deploy"
@@ -31,6 +32,22 @@ type nativeStub struct {
 	version         uint64
 	denied          bool
 	op              string // the last operation with a session
+	ui              bool
+	asset           string // the last file of the browser console
+}
+
+func (s *nativeStub) VaultEdgeUI(ctx context.Context, id, pin string) error {
+	if err := s.VaultEdgeIdentity(ctx, id, pin); err != nil || s.ui {
+		return err
+	}
+	return vault.ErrNotFound
+}
+func (s *nativeStub) VaultUIAsset(_ context.Context, id, path string) (vault.Asset, error) {
+	s.asset = path
+	if id != "pi-0123abcd" || path == "/ui/assets/none.js" {
+		return vault.Asset{}, vault.ErrNotFound
+	}
+	return vault.Asset{Body: []byte("a file"), Type: "text/html", Encoding: "gzip", Policy: "default-src 'none'"}, nil
 }
 
 func (s *nativeStub) VaultEdgeIdentity(_ context.Context, id, pin string) error {
@@ -173,17 +190,26 @@ func TestVaultNativeDispatch(t *testing.T) {
 
 // edgeRoute decides as the HAProxy of the workload edge does, from the rules in
 // its configuration. Only the tests that these rules use are known here.
-func edgeRoute(t *testing.T, r *http.Request) string {
+func edgeRoute(t *testing.T, r *http.Request) string { return edgeRouteUI(t, r, false) }
+
+func edgeRouteUI(t *testing.T, r *http.Request, ui bool) string {
 	t.Helper()
+	var config strings.Builder
+	values := map[string]any{"privateHost": "vault.example.org", "ui": map[string]any{"enabled": ui}, "native": map[string]any{"portalHost": "portal.example.org", "portalAddress": "192.0.2.1"}}
+	if err := template.Must(template.New("").Parse(deploy.VaultNativeConfig)).Execute(&config, map[string]any{"Values": values}); err != nil {
+		t.Fatal(err)
+	}
 	acls := map[string]func(string) bool{}
 	route := "refused"
-	for line := range strings.Lines(deploy.VaultNativeConfig) {
+	for line := range strings.Lines(config.String()) {
 		words := strings.Fields(line)
 		switch {
 		case len(words) > 3 && words[0] == "acl" && words[2] == "url_reg":
 			acls[words[1]] = regexp.MustCompile(words[3]).MatchString
 		case len(words) > 4 && words[0] == "acl" && strings.Join(words[2:4], " ") == "url -m":
 			acls[words[1]] = func(url string) bool { return url == words[5] }
+		case len(words) > 3 && words[0] == "acl" && words[2] == "path_beg":
+			acls[words[1]] = func(url string) bool { path, _, _ := strings.Cut(url, "?"); return strings.HasPrefix(path, words[3]) }
 		case strings.HasPrefix(strings.TrimSpace(line), "http-request set-var(txn.route) str(") && !strings.Contains(line, "str(refused)"):
 			name, rest, _ := strings.Cut(strings.SplitN(line, "str(", 2)[1], ") if ")
 			acl, rest, _ := strings.Cut(rest, " ")
@@ -200,6 +226,8 @@ func edgeRoute(t *testing.T, r *http.Request) string {
 					match = slices.Contains(test[1:], r.Method)
 				case "req.fhdr_cnt(X-Vault-Token) eq":
 					match = int64(len(r.Header.Values("X-Vault-Token"))) == n
+				case "req.fhdr_cnt(X-Vault-Token) le":
+					match = int64(len(r.Header.Values("X-Vault-Token"))) <= n
 				case "req.hdr_val(content-length) gt":
 					match = r.ContentLength > n
 				case "req.hdr_val(content-length) le":

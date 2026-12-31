@@ -57,7 +57,9 @@ Two more exact root-scoped GETs, `raft/configuration` and
 root-scoped POST to `sys/step-down` lets the portal move the active role before
 it restarts that voter; only the evidence login may use it.
 Every other `sys/storage` path answers 404.
-This private edge never serves a public client, UI or OIDC callback.
+This private edge never serves a public client. With `ui.enabled` it also
+answers a GET for the static files of the [browser console](#browser-console),
+without a token or query.
 The server's [declarative file audit device](https://openbao.org/docs/configuration/audit/)
 writes to stdout, with retention controlled by the site's kubelet and log
 collection. Restrict namespace and log access to trusted platform operators.
@@ -197,7 +199,7 @@ The portal listener uses `PROXCLOUD_VAULT_NATIVE_ADDR` and file paths
 `PROXCLOUD_VAULT_NATIVE_TLS_CERT`, `PROXCLOUD_VAULT_NATIVE_TLS_KEY` and
 `PROXCLOUD_VAULT_NATIVE_CLIENT_CA_FILE`. Use a dedicated edge client CA,
 restrict network access to edge sources, and restart for TLS file changes.
-Do not expose this port as the general portal API. It has no UI, health,
+Do not expose this port as the general portal API. It has no
 admin, MCP, token-renewal, or generic proxy routes. Workloads send an AppRole
 login or the token of an enrolled Kubernetes service account, and read KV
 data using the bound `X-Vault-Namespace` and original short-lived token. The edge and the portal keep the same closed
@@ -207,6 +209,19 @@ Switching the chart or listener on does not activate the
 service: verified installation receipts, project adapters and live recovery
 and grant checks are required. Only the four stateless Argo CD objects can be
 recorded from verified reads during enrollment, never a Secret or Raft disk.
+
+### Browser console
+
+`ui.enabled` (default `false`) serves the console that OpenBao has built in.
+It sets `ui` in `server.json` and opens the GET-only path `/ui/` on both edges.
+The portal gets the files from the private edge without a token. Before a
+sign-in the console also gets a fixed answer to its health, seal and sign-in
+method requests. Data requests are the same closed list as for the command
+line, with the same checks. Disabled, `/ui/` answers `404`.
+
+Do not set the value by hand: `enroll-native` with `"ui": true` sets it and
+verifies the edge ([steps](../../../docs/managed-vault-public-tls.md#the-browser-console)).
+OpenBao reads it only at its start, so the voters need a restart afterwards.
 
 ## Three-voter render contract (W2, not released)
 

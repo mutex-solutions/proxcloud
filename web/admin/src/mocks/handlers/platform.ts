@@ -1398,7 +1398,9 @@ on("POST /admin/platform/installations/:id/vault/enroll-native", ({ params, opts
   const in_ = find(params.id), b = (opts.body ?? {}) as Doc, v = in_.status.vault
   vaultWant(b, in_.rev, `ENROLL VAULT EDGE ${in_.id} ${b.tlsSecret}`)
   const again = v.native?.tlsSecret === b.tlsSecret
-  v.native = { tlsSecret: b.tlsSecret, ...(again ? { deploymentUid: "33333333-3333-4333-8333-333333333333" } : {}) }
+  const ui = b.ui ?? v.native?.ui
+  if (again && !!ui !== !!v.native.ui) vaultRefuse("Vault edge not confirmed. Inspect the installation, TLS sources and Argo CD sync before retrying.")
+  v.native = { tlsSecret: b.tlsSecret, ...(ui ? { ui } : {}), ...(again ? { deploymentUid: "33333333-3333-4333-8333-333333333333" } : {}) }
   in_.rev++
   return { data: new Response(null, { status: again ? 204 : 202 }) }
 })

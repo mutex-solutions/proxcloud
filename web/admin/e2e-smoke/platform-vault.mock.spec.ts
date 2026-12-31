@@ -155,6 +155,18 @@ test("from the preparation to the export", async ({ page }) => {
   await confirm(page, "Enroll the workload edge", `ENROLL VAULT EDGE ${ID}`)
   await expect(status(page)).toContainText("Enrolled with vault-edge-tls-1")
 
+  // The browser console comes with a new bundle, and stays when a retry does not name it.
+  const renew = form(page, "Renew the workload edge")
+  await renew.getByRole("checkbox", { name: /browser console of OpenBao/ }).check()
+  await renew.getByLabel("Name for the edge bundle").fill("vault-edge-tls-2")
+  await confirm(page, "Renew the workload edge", `ENROLL VAULT EDGE ${ID}`)
+  await expect(page.getByText(/Enroll again with the same name vault-edge-tls-2/)).toBeVisible()
+  await expect(form(page, "Enroll the workload edge").getByRole("checkbox", { name: /browser console of OpenBao/ })).toBeChecked()
+  await confirm(page, "Enroll the workload edge", `ENROLL VAULT EDGE ${ID}`)
+  await expect(page.getByText(/Customers can open the browser console after the next restart of the voters/)).toBeVisible()
+  await expect(status(page)).toContainText("Enrolled with vault-edge-tls-2, with the browser console")
+  expect((await sent(page, "enroll-native")).map((b) => (b as { ui?: boolean }).ui)).toEqual([undefined, undefined, true, undefined])
+
   await confirm(page, "Publish", `PUBLISH ${ID}`)
   await expect(page.getByText("Published as a private provider. No project has it yet.")).toBeVisible()
   await expect(page.getByText("Abandon this Vault")).toHaveCount(0)

@@ -11,7 +11,8 @@ const place = (n: string) => ({
   a: { serviceId: "vault-a", location: "pve-a", secretCount: 1, voters: 1, price: { secretHour: "0.000547945", keyHour: "0.001369863", currency: "USD" }, backupAt: "2026-01-02T03:04:05Z", backupStale: true },
   b: { serviceId: "vault-b", location: "pve-b", secretCount: 7, voters: 3, price: { secretHour: "0.01", keyHour: "0.02", currency: "USD" }, backupAt: "2026-02-03T04:05:06Z" },
 }[n]!)
-const connection = (n: string) => ({ address: `https://vault-${n}.example.test`, namespace: `p-${PID}-${n.repeat(24)}`, region: `az-${n}`, kvMount: "secret", transitMount: "transit" })
+const connection = (n: string) => ({ address: `https://vault-${n}.example.test`, namespace: `p-${PID}-${n.repeat(24)}`, region: `az-${n}`, kvMount: "secret", transitMount: "transit",
+  ...(n === "a" && { consoleUrl: `https://vault-a.example.test/ui/vault/auth?namespace=p-${PID}-${n.repeat(24)}&with=oidc%2F` }) })
 
 async function open(page: Page, eligible: boolean) {
   const asked: string[] = []
@@ -75,6 +76,10 @@ test("a CLI token is asked for on request and gone after a switch of the section
   const kept = () => page.evaluate((token) => [localStorage, sessionStorage].some((s) => JSON.stringify(s).includes(token)) || location.href.includes(token), TOKEN)
   await page.getByRole("button", { name: "Connect", exact: true }).click()
   await expect(page.getByRole("region", { name: "Connect" })).toContainText(`export BAO_NAMESPACE=${connection("a").namespace}`)
+  // Only where the location serves it, and without anything secret in the address.
+  const console_ = page.getByRole("link", { name: "Open in OpenBao" })
+  await expect(console_).toHaveAttribute("href", connection("a").consoleUrl!)
+  await expect(console_).toHaveAttribute("rel", "noreferrer noopener")
   expect(asked).toEqual([])
 
   await connect()

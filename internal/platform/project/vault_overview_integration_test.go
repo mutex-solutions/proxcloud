@@ -22,9 +22,10 @@ import (
 // describedSite is an open site with a backup and a workload edge.
 type describedSite struct {
 	*openSite
-	taken time.Time
-	late  bool
-	edge  error
+	taken   time.Time
+	late    bool
+	edge    error
+	console bool
 }
 
 func (s *describedSite) VaultBackupTaken(context.Context, string) (time.Time, bool, error) {
@@ -32,6 +33,9 @@ func (s *describedSite) VaultBackupTaken(context.Context, string) (time.Time, bo
 }
 func (s *describedSite) VaultNativeReady(context.Context, *platformlife.Installation) error {
 	return s.edge
+}
+func (s *describedSite) VaultUIReady(context.Context, *platformlife.Installation) bool {
+	return s.console
 }
 
 func TestVaultOverviewDetails(t *testing.T) {
@@ -160,8 +164,13 @@ func TestVaultOverviewDetails(t *testing.T) {
 
 	s, body = get("vault-admin")
 	if s.State != vaultReady || s.SecretCount != 1 || s.Price == nil || !s.MeasuredAt.Equal(sample.Observed) || s.MeasuredStale || !s.NextLoginExpiry.Equal(now.Add(48*time.Hour)) ||
-		s.Connection == nil || *s.Connection != (vaultConnectionView{"https://vault.example.test", intent.Path, "az1", "secret", "transit"}) {
+		s.Connection == nil || *s.Connection != (vaultConnectionView{"https://vault.example.test", intent.Path, "az1", "secret", "transit", ""}) {
 		t.Fatal("ready", body)
+	}
+	// The link opens this namespace and carries nothing else.
+	site.console = true
+	if s, body = get("vault-admin"); s.Connection == nil || s.Connection.ConsoleURL != "https://vault.example.test/ui/vault/auth?namespace="+intent.Path+"&with=oidc%2F" {
+		t.Fatal("browser console", body)
 	}
 	// Who may only see the overview learns numbers and times.
 	s, body = get("plain")

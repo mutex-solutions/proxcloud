@@ -1,6 +1,6 @@
 # Managed Vault: public TLS and sign-in
 
-This page belongs to the [Managed Vault operator guide](managed-vault.md). It prepares the public certificate source and the sign-in client. Neither publishes a Vault, enables a listener or grants project access. In this build the public edge accepts only the [listed requests](api.md#managed-vault-workload-endpoint): the sign-in of the `bao` command line is one of them, the OpenBao browser console is not.
+This page belongs to the [Managed Vault operator guide](managed-vault.md). It prepares the public certificate source and the sign-in client. Neither publishes a Vault, enables a listener or grants project access. In this build the public edge accepts only the [listed requests](api.md#managed-vault-workload-endpoint): the sign-in of the `bao` command line is one of them. The [browser console of OpenBao](#the-browser-console) is off until you turn it on.
 
 ## Public certificate
 
@@ -74,6 +74,20 @@ After you turn this on or change the issuer, **Apply** each platform with Vault.
 - **Switching off:** Remove the client secret. New sign-ins answer `404`, and open sessions from a sign-in stop at once.
 - **Limits:** A token lives at most one hour, has no default policy and no administrator rights. A namespace with more than about 950 readers cannot use sign-in; [short CLI tokens](managed-vault.md#5-customer-enable-and-clients) still work there.
 - **A Vault that was started with an earlier build** has no right to `auth/oidc` in its provisioner policy, and no login of the installation can change that policy. Sign-in needs a Vault that this build started.
+
+### The browser console
+
+Customers can use the browser console of OpenBao at `https://<vault.host>/ui/`. It is off by default, for each platform. Turn it on in this order:
+
+1. Connect the client and the portal as above, and Apply. Check that `bao login -method=oidc` works for one project.
+2. Call [`enroll-native`](api.md#managed-vault-edge-enrollment) with `"ui": true` and a **new** `tlsSecret` name until it answers `204`. In the console, tick **Serve the browser console of OpenBao** under **Workload edge**. Requests of applications pause until the edge is confirmed.
+3. [Restart the voters](managed-vault.md#three-voters): OpenBao reads this setting only at its start. With one voter, delete its pod in a maintenance window; Vault does not answer until it is back.
+
+Then **Connect** in the customer console shows **Open in OpenBao**. The portal shows it only when it can load the page from the Vault, so a missing link after step 2 means that the active voter still waits for its restart. The link names the namespace and has no token: the person signs in there, with the rights of the role `reader`, or `writer` if they enter it.
+
+The console shows and changes the secrets under `secret/` within the limits of the [listed requests](api.md#managed-vault-workload-endpoint). It has menus for more than that, such as access and policies; those requests are refused. Transit keys are not listed there.
+
+To turn it off, repeat steps 2 and 3 with `"ui": false`. The page and the link are gone as soon as step 2 is confirmed. A renewal of the edge without `ui` keeps the setting.
 
 ### External realm template and Check
 

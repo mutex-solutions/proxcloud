@@ -151,6 +151,7 @@ func TestVaultNativeApplication(t *testing.T) {
 		wantNative bool
 	}{
 		{"one voter", func(*RenderInput) {}, true},
+		{"browser console", func(in *RenderInput) { in.Vault.UI = true }, true},
 		{"bootstrap", func(in *RenderInput) { in.Vault.Bootstrap = true }, false},
 		{"store VIP", func(in *RenderInput) { in.Vault.Native.PublicAddress = in.ObjectStore.GatewayIP }, false},
 		{"portal VIP reused", func(in *RenderInput) { in.Vault.Native.PortalAddress = in.Vault.Native.PublicAddress }, false},
@@ -177,9 +178,13 @@ func TestVaultNativeApplication(t *testing.T) {
 			}
 			recorded, _ := nativeFixture(t)
 			recorded.Spec.Vault.Host, recorded.Status.Vault.Workload.Host = in.Vault.Host, in.Vault.Host
+			recorded.Status.Vault.Native.UI = in.Vault.UI
 			liveConfig, ok := nativeConfig(recorded)
 			if !ok || !strings.HasSuffix(liveConfig, "\n") || strings.HasSuffix(liveConfig, "\n\n") {
 				t.Fatal("live verification must expect a single trailing newline")
+			}
+			if (values["ui"] != nil) != in.Vault.UI || strings.Contains(liveConfig, "str(ui)") != in.Vault.UI {
+				t.Fatal("the browser console is not where it was asked for")
 			}
 			objects := helmChart(t, helmBin(t), "vault", vaultChart, "vault", values)
 			name := "bao-" + in.ID + "-native"

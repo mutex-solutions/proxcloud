@@ -202,7 +202,7 @@ func TestVaultNativeEnrollment(t *testing.T) {
 			case "wrong revision":
 				dig(app, "status", "sync").(map[string]any)["revision"] = "other"
 			case "wrong config":
-				cfg, _ := renderNativeConfig(in.Spec.Vault)
+				cfg, _ := renderNativeConfig(in.Spec.Vault, false)
 				wl.obj("/api/v1/namespaces/vault/configmaps/" + nativeConfigName(name, cfg))["data"] = nil
 			case "unapproved template":
 				dig(dep, "spec", "template", "spec").(map[string]any)["hostNetwork"] = true
@@ -222,7 +222,7 @@ func TestVaultNativeEnrollment(t *testing.T) {
 			if dig(app, "spec", "source", "helm", "valuesObject", "native") != nil {
 				t.Fatal("edge rendered without its TLS Secret")
 			}
-			ready, err := enrollNativeEdge(ctx, in, b.BOM, s, w, n.TLSSecret, signIn, checkpoint)
+			ready, err := enrollNativeEdge(ctx, in, b.BOM, s, w, n.TLSSecret, signIn, nil, checkpoint)
 			if ready {
 				t.Fatal("ready before Argo CD synced the edge")
 			}
@@ -235,7 +235,7 @@ func TestVaultNativeEnrollment(t *testing.T) {
 				if tc == "other sign-in" {
 					dig(app, "spec", "source", "helm", "valuesObject", "native").(map[string]any)["signInOrigin"] = "https://other.invalid"
 				}
-				ready, err = enrollNativeEdge(ctx, in, b.BOM, s, w, n.TLSSecret, signIn, checkpoint)
+				ready, err = enrollNativeEdge(ctx, in, b.BOM, s, w, n.TLSSecret, signIn, nil, checkpoint)
 			}
 			if tc != "ok" {
 				if ready || err == nil || verifyNativeEdge(ctx, in, w) == nil {
@@ -243,7 +243,7 @@ func TestVaultNativeEnrollment(t *testing.T) {
 				}
 				if tc == "lost receipt" {
 					in.Status.Vault.Native = VaultNativeRecord{}
-					if _, err := enrollNativeEdge(ctx, in, b.BOM, s, w, n.TLSSecret, signIn, func() error { return nil }); err == nil {
+					if _, err := enrollNativeEdge(ctx, in, b.BOM, s, w, n.TLSSecret, signIn, nil, func() error { return nil }); err == nil {
 						t.Fatal("adopted Secret after ambiguous create")
 					}
 				}
@@ -272,7 +272,7 @@ func TestVaultNativeEnrollment(t *testing.T) {
 			if verifyNativeEdge(ctx, in, w) == nil {
 				t.Fatal("admission accepted drift")
 			}
-			if _, err := enrollNativeEdge(ctx, in, b.BOM, s, w, n.TLSSecret, signIn, checkpoint); err == nil {
+			if _, err := enrollNativeEdge(ctx, in, b.BOM, s, w, n.TLSSecret, signIn, nil, checkpoint); err == nil {
 				t.Fatal("same Secret re-enrolled drift")
 			}
 		})
@@ -308,5 +308,66 @@ func TestVaultNativeOperatorCA(t *testing.T) {
 		if _, pin, err := nativeBundle(in, public, trust, time.Now()); (err == nil && pin != "") != ok {
 			t.Error("key usage", usage, err)
 		}
+	}
+}
+
+// The browser console comes and goes with a new bundle. In between, what was
+// recorded decides, and a rotation that does not name it keeps it.
+func TestVaultNativeConsoleSwitch(t *testing.T) {
+	const signIn = "https://id.example.invalid"
+	ctx := t.Context()
+	in, sec, seed, wl := nativeSite(t)
+	b, _ := Current()
+	appPath := appsPath + applicationName(*b.Feature(FeatureVault))
+	name := "bao-" + in.ID + "-native"
+	s, w := RollClients(ctx, in, sec)
+	on, off := true, false
+	enroll := func(bundle, origin string, ui *bool) (bool, error) {
+		return enrollNativeEdge(ctx, in, b.BOM, s, w, bundle, origin, ui, func() error { return nil })
+	}
+	if _, err := enroll(in.Spec.Vault.Native.TLSSecret, "", &on); err == nil || in.Status.Vault.Native.TLSSecretUID != "" {
+		t.Fatal("switched on without a sign-in", err)
+	}
+	for i, tc := range []struct {
+		ui   *bool
+		want bool
+	}{{&on, true}, {nil, true}, {&off, false}, {nil, false}} {
+		bundle := in.Spec.Vault.Native.TLSSecret
+		if i > 0 {
+			bundle = "vault-edge-next-" + string(rune('0'+i))
+		}
+		if ready, err := enroll(bundle, signIn, tc.ui); ready || err != nil {
+			t.Fatal(i, ready, err)
+		}
+		app := seed.obj(appPath)
+		values := dig(app, "spec", "source", "helm", "valuesObject")
+		if (dig(values, "ui", "enabled") == true) != tc.want || in.Status.Vault.Native.UI != tc.want {
+			t.Fatal(i, "values", dig(values, "ui"), in.Status.Vault.Native.UI)
+		}
+		if v := in.recordedVault(); v == nil || v.UI != tc.want {
+			t.Fatal(i, "the next run would switch it")
+		}
+		// Argo CD brings the other configuration and the new bundle.
+		cfg, _ := renderNativeConfig(in.Spec.Vault, tc.want)
+		cm := object("v1", "ConfigMap", FeatureVault, nativeConfigName(name, cfg))
+		cm["immutable"], cm["data"] = true, map[string]any{"haproxy.cfg": cfg}
+		cm["metadata"].(map[string]any)["uid"] = "90000000-0000-4000-a000-00000000000" + map[bool]string{true: "a", false: "b"}[tc.want]
+		wl.put("/api/v1/namespaces/vault/configmaps/"+nativeConfigName(name, cfg), cm)
+		vols := dig(wl.obj("/apis/apps/v1/namespaces/vault/deployments/"+name), "spec", "template", "spec", "volumes").([]any)
+		dig(vols[0], "configMap").(map[string]any)["name"] = nativeConfigName(name, cfg)
+		dig(vols[1], "secret").(map[string]any)["secretName"] = bundle
+		syncNativeApp(app)
+		wrong := !tc.want
+		if _, err := enroll(bundle, signIn, &wrong); err == nil {
+			t.Fatal(i, "the same bundle took another choice")
+		}
+		if ready, err := enroll(bundle, signIn, nil); !ready || err != nil || verifyNativeEdge(ctx, in, w) != nil {
+			t.Fatal(i, "not confirmed", ready, err)
+		}
+		in.Status.Vault.Native.UI = !tc.want
+		if verifyNativeEdge(ctx, in, w) == nil {
+			t.Fatal(i, "the other configuration passes for this one")
+		}
+		in.Status.Vault.Native.UI = tc.want
 	}
 }

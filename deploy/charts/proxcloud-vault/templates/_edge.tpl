@@ -27,7 +27,14 @@ frontend private
   http-request set-var(txn.route) str(refused)
   http-request deny unless { src {{ join " " .Values.portalSources }} }
   http-request deny unless { ssl_fc_sni -i {{ .Values.privateHost }} } { req.fhdr_cnt(host) eq 1 } { req.fhdr(host) -i {{ .Values.privateHost }}:9445 }
+  {{- if .Values.ui.enabled }}
+  acl ui url_reg ^/ui/([A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*)?$
+  http-request return status 404 unless { url_beg /v1/ } or ui { method GET }
+  http-request deny deny_status 400 if ui { req.fhdr_cnt(X-Vault-Token) gt 0 }
+  http-request deny deny_status 400 if ui { req.hdr_val(content-length) gt 0 }
+  {{- else }}
   http-request return status 404 unless { url_beg /v1/ }
+  {{- end }}
   http-request deny deny_status 400 if { req.fhdr(transfer-encoding) -m found } or { req.fhdr(upgrade) -m found }
   acl snapshot url -m str /v1/sys/storage/raft/snapshot
   http-request deny deny_status 413 if !snapshot { req.hdr_val(content-length) gt 131072 }
@@ -38,7 +45,7 @@ frontend private
   acl role_login url -m str /v1/auth/approle/login
   acl signin_start url -m str /v1/auth/oidc/oidc/auth_url
   acl signin_callback url_reg ^/v1/auth/oidc/oidc/callback[?][A-Za-z0-9._~%=&+-]+$
-  http-request deny deny_status 400 unless health or role_login or signin_start or signin_callback or { req.fhdr_cnt(X-Vault-Token) eq 1 }
+  http-request deny deny_status 400 unless {{ if .Values.ui.enabled }}ui or {{ end }}health or role_login or signin_start or signin_callback or { req.fhdr_cnt(X-Vault-Token) eq 1 }
   http-request deny deny_status 400 if role_login { req.fhdr_cnt(X-Vault-Token) gt 0 }
   http-request deny deny_status 400 if signin_start { req.fhdr_cnt(X-Vault-Token) gt 0 }
   http-request deny deny_status 400 if signin_callback { req.fhdr_cnt(X-Vault-Token) gt 0 }
@@ -104,6 +111,9 @@ frontend private
   acl key_action url_reg ^/v1/transit/keys/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}/(rotate|config)$
   acl operation url_reg ^/v1/transit/(encrypt|decrypt)/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$
   http-request set-var(txn.route) str(health) if root_scope health { method GET }
+  {{- if .Values.ui.enabled }}
+  http-request set-var(txn.route) str(ui) if root_scope ui { method GET }
+  {{- end }}
   http-request set-var(txn.route) str(evidence) if root_scope evidence_read { method GET }
   http-request set-var(txn.route) str(evidence) if root_scope evidence_lookup { method POST }
   http-request set-var(txn.route) str(recovery-control) if root_scope control_kv { method GET }

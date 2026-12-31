@@ -5,7 +5,7 @@ export type Overview = Target & { state: 'ready' | 'disabled' | 'pending' | 'una
 // Absent means not known, or not for this caller. It is never a zero.
 export type OverviewDetails = { price?: {secretHour: string; keyHour: string; currency?: string}; measuredAt?: string; measuredStale?: true; backupAt?: string; backupStale?: true;
   voters?: number; nextLoginExpiry?: string; connection?: Connection }
-export type Connection = { address: string; namespace: string; region: string; kvMount: string; transitMount: string }
+export type Connection = { address: string; namespace: string; region: string; kvMount: string; transitMount: string; consoleUrl?: string }
 export type CLIToken = { token: string; expiresAt: string; write: boolean }
 export type Version = { version: number; deleted: boolean; destroyed: boolean }
 export type History = { currentVersion: number; versions: Version[]; itemId?: string }
@@ -99,13 +99,15 @@ function overviewDetails(v: Record<string, unknown>, target: Target): OverviewDe
   if (price !== undefined && (!record(price) || !amount(price.secretHour) || !amount(price.keyHour) ||
     (price.currency !== undefined && !(typeof price.currency === 'string' && /^[A-Z]{3}$/.test(price.currency))))) throw new VaultError()
   if (connection !== undefined && (!record(connection) || typeof connection.address !== 'string' || !/^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(connection.address) ||
-    !vaultNamespace(connection.namespace) || !connection.namespace.startsWith(`p-${target.pid}-`) || !segment(connection.region) || !segment(connection.kvMount) || !segment(connection.transitMount))) throw new VaultError()
+    !vaultNamespace(connection.namespace) || !connection.namespace.startsWith(`p-${target.pid}-`) || !segment(connection.region) || !segment(connection.kvMount) || !segment(connection.transitMount) ||
+    // Never a link to another place or with anything else in it.
+    (connection.consoleUrl !== undefined && connection.consoleUrl !== `${connection.address}/ui/vault/auth?namespace=${connection.namespace}&with=oidc%2F`))) throw new VaultError()
   const p = price as OverviewDetails['price'], c = connection as Connection | undefined
   return {...(p && {price: {secretHour: p.secretHour, keyHour: p.keyHour, ...(p.currency && {currency: p.currency})}}),
     ...(timestamp(v.measuredAt) && {measuredAt: v.measuredAt}), ...(v.measuredStale === true && {measuredStale: true}),
     ...(timestamp(v.backupAt) && {backupAt: v.backupAt}), ...(v.backupStale === true && {backupStale: true}),
     ...(positive(voters) && {voters}), ...(timestamp(v.nextLoginExpiry) && {nextLoginExpiry: v.nextLoginExpiry}),
-    ...(c && {connection: {address: c.address, namespace: c.namespace, region: c.region, kvMount: c.kvMount, transitMount: c.transitMount}})}
+    ...(c && {connection: {address: c.address, namespace: c.namespace, region: c.region, kvMount: c.kvMount, transitMount: c.transitMount, ...(c.consoleUrl && {consoleUrl: c.consoleUrl})}})}
 }
 export function overview(v: unknown, target: Target): Overview {
   if (!record(v) || !target.pid || !target.location || !target.serviceId || v.serviceId !== target.serviceId || v.location !== target.location ||

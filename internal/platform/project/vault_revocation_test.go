@@ -37,6 +37,8 @@ func (g revocationGate) WithVaultProvisioner(_ context.Context, _ *platformlife.
 func (g revocationGate) VaultNativeReady(context.Context, *platformlife.Installation) error {
 	return nil
 }
+func (g revocationGate) VaultUIReady(context.Context, *platformlife.Installation) bool { return false }
+
 func (g revocationGate) WithVaultGrantChange(ctx context.Context, _, _, _, _ string, _ platformlife.VaultFenceEntry, prepare, apply func(context.Context, *platformlife.Installation, bool) error) error {
 	if err := prepare(ctx, &g.in, true); err != nil {
 		return err

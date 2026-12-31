@@ -263,7 +263,7 @@ func (s *Store) vaultOnboardingSite(ctx context.Context, in *Installation) (*BOM
 // native edge waits until the voter runs without its first-start file.
 func (in *Installation) newRenderVault(bootstrap bool) *RenderVault {
 	v := in.Spec.Vault
-	r := &RenderVault{Host: v.Host, Address: v.Address, SizeGiB: v.SizeGiB, TLS: v.TLS, SealID: in.Status.Vault.SealID, PortalSources: slices.Clone(v.PortalSources), Bootstrap: bootstrap}
+	r := &RenderVault{Host: v.Host, Address: v.Address, SizeGiB: v.SizeGiB, TLS: v.TLS, SealID: in.Status.Vault.SealID, PortalSources: slices.Clone(v.PortalSources), Bootstrap: bootstrap, UI: in.Status.Vault.Native.UI}
 	if v.threeVoters() {
 		r.Replicas, r.HAStage = vaultHAVoters, cmp.Or(in.Status.Vault.Workload.HAStage, vaultStageSeed)
 	}

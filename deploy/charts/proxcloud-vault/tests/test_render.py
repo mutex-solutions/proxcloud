@@ -289,6 +289,42 @@ class VaultChart(unittest.TestCase):
                 self.assertNotEqual(helm(EXAMPLE | {"native": native} | changes).returncode, 0)
         self.assertIn(("Service", name), render(native=native, replicas=3, haStage="complete"))
 
+    def test_browser_console(self):
+        self.assertEqual(render(ui={"enabled": False}), self.docs)
+        self.assertNotEqual(helm(EXAMPLE | {"ui": {"enabled": "yes"}}).returncode, 0)
+        off, on = render(native=NATIVE), render(native=NATIVE, ui={"enabled": True})
+
+        def native(docs):
+            return next(d["data"]["haproxy.cfg"] for (kind, name), d in docs.items()
+                        if kind == "ConfigMap" and name.startswith(self.name + "-native-"))
+        conf = json.loads(on["ConfigMap", self.name]["data"]["server.json"])
+        self.assertIs(conf.pop("ui"), True)
+        self.assertEqual(conf | {"ui": False}, json.loads(off["ConfigMap", self.name]["data"]["server.json"]))
+        # The voter reads it at its start only, so the new template asks for a restart.
+        self.assertNotEqual(on["StatefulSet", self.name], off["StatefulSet", self.name])
+
+        def added(before, after):
+            return [line.strip() for line in after.splitlines() if line not in before.splitlines()]
+        private = on["ConfigMap", self.edge]["data"]["haproxy.cfg"]
+        self.assertEqual([line for line in added(self.cfg, private) if "acl ui " not in line], [
+            "http-request return status 404 unless { url_beg /v1/ } or ui { method GET }",
+            "http-request deny deny_status 400 if ui { req.fhdr_cnt(X-Vault-Token) gt 0 }",
+            "http-request deny deny_status 400 if ui { req.hdr_val(content-length) gt 0 }",
+            "http-request deny deny_status 400 unless ui or health or role_login or signin_start or signin_callback or { req.fhdr_cnt(X-Vault-Token) eq 1 }",
+            "http-request set-var(txn.route) str(ui) if root_scope ui { method GET }"])
+        asset, = re.findall(r"acl ui url_reg (.+)", private)
+        for uri in ("/ui/", "/ui/favicon.svg", "/ui/assets/vault-0a1b.js", "/ui/eco/key.svg"):
+            self.assertRegex(uri, asset)
+        for uri in ("/ui", "/ui//", "/ui/../v1/sys/health", "/ui/.well", "/ui/a%2Fb", "/ui/?code=a", "/v1/ui/", "/uix"):
+            self.assertNotRegex(uri, asset)
+        cfg = native(on)
+        routes = re.findall(r"str\((\S+)\)", "\n".join(added(native(off), cfg)))
+        self.assertEqual(routes, ["ui", "ui-health", "ui-seal", "ui-mounts", "list"])
+        self.assertIn("  http-request del-header Cookie\n", cfg)
+        self.assertEqual(len(re.findall(r"^  server ", cfg, re.M)), 1)  # still only the portal
+        # Every other request still needs exactly one namespace.
+        self.assertIn("deny_status 400 unless ui or ui_health or ui_seal or { req.fhdr_cnt(X-Vault-Namespace) eq 1 }", cfg)
+
     def test_native_rejects_reserved_bundle_names(self):
         for suffix in ("-edge-tls", "-tls", "-seal-generation-1", "-bootstrap", "-ha-edge-tls", "-ha-tls",
                        "-peer-1-ha-tls", "-peer-2-ha-tls", "-ha-seal-generation-1", "-ha-bootstrap"):
@@ -307,10 +343,8 @@ class VaultChart(unittest.TestCase):
                                        capture_output=True, check=True)
             os.write(fd, test_cert.stdout)
             path = f"/proc/self/fd/{fd}"
-            docs = render(native=NATIVE)
-            deployment = docs["Deployment", self.name + "-native"]
-            config_map = next(v["configMap"]["name"] for v in deployment["spec"]["template"]["spec"]["volumes"] if v["name"] == "config")
-            for edge, cfg in (("private", self.cfg), ("native", docs["ConfigMap", config_map]["data"]["haproxy.cfg"])):
+            for edge, cfg in ((name, d["data"]["haproxy.cfg"]) for ui in (False, True)
+                              for (_, name), d in render(native=NATIVE, ui={"enabled": ui}).items() if "haproxy.cfg" in d.get("data", {})):
                 with self.subTest(edge=edge):
                     config = re.sub(r"/tls/[a-z-]+\.(?:pem|crt)", path, cfg)
                     result = subprocess.run([HAPROXY, "-c", "-f", "/dev/stdin"], input=config.encode(),

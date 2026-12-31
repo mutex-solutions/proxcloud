@@ -42,6 +42,10 @@ type VaultNativeService interface {
 }
 type VaultEdgeAuthority interface {
 	VaultEdgeIdentity(context.Context, string, string) error
+	// VaultEdgeUI is the same check for the browser console, ErrNotFound when
+	// the site does not serve it.
+	VaultEdgeUI(ctx context.Context, installation, pin string) error
+	VaultUIAsset(ctx context.Context, installation, path string) (vault.Asset, error)
 }
 
 var edgeURI = regexp.MustCompile(`^spiffe://proxcloud/vault-edge/(pi-[0-9a-f]{8})$`)
@@ -251,7 +255,7 @@ var nativeRoutes = []struct {
 	{"lookup-self", false, regexp.MustCompile(`^/v1/auth/token/lookup-self$`)},
 	{"read", false, regexp.MustCompile(`^/v1/secret/data/([^?]+)(?:[?]version=([1-9][0-9]*))?$`)},
 	{"metadata", false, regexp.MustCompile(`^/v1/secret/metadata/([^?]+)$`)},
-	{"list", false, regexp.MustCompile(`^/v1/secret/metadata(?:/([^?]+))?[?]list=true$`)},
+	{"list", false, regexp.MustCompile(`^/v1/secret/metadata(?:/([^?]+?))?/?[?]list=true$`)},
 	{"write", true, regexp.MustCompile(`^/v1/secret/data/([^?]+)$`)},
 	{"delete", true, regexp.MustCompile(`^/v1/secret/delete/([^?]+)$`)},
 	{"undelete", true, regexp.MustCompile(`^/v1/secret/undelete/([^?]+)$`)},
@@ -315,6 +319,10 @@ func (h vaultNativeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if route := nativeUI(r.RequestURI); route != "" {
+		h.serveUI(w, r, route)
+		return
+	}
 	// Never normalize into a different route. The exact raw origin-form target
 	// must agree with the parser. No other namespace source is accepted.
 	if r.URL == nil || r.URL.RawPath != "" || r.URL.ForceQuery || r.RequestURI != r.URL.RequestURI() || strings.ContainsAny(r.RequestURI, "%\\#") {

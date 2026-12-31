@@ -184,7 +184,7 @@ func TestVaultCertificateReachesEdge(t *testing.T) {
 			t.Fatal(err)
 		}
 		wl.put("/api/v1/namespaces/vault/secrets/"+source, f.secret)
-		if _, err := enrollNativeEdge(t.Context(), in, b.BOM, seedClient, wlClient, name, "", func() error { return nil }); err != nil {
+		if _, err := enrollNativeEdge(t.Context(), in, b.BOM, seedClient, wlClient, name, "", nil, func() error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 		served[name] = chain

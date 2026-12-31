@@ -27,6 +27,9 @@ type VaultNativeRecord struct {
 	PolicyUID        string `json:"policyUid"`
 	TLSSecret        string `json:"tlsSecret"`
 	TLSSecretUID     string `json:"tlsSecretUid"`
+	// UI is the operator's choice to serve the browser console of OpenBao. It
+	// comes with a bundle, as every change of the edge does.
+	UI bool `json:"ui,omitempty"`
 	// Digest of the lifecycle-approved Kubernetes Deployment template after
 	// API defaulting and admission; compare live, never learn it on a read.
 	PodTemplateSHA256 string `json:"podTemplateSha256"`
@@ -54,13 +57,13 @@ func nativeConfig(in *Installation) (string, bool) {
 	if !vaultUUIDs(w.NamespaceUID, w.SealSecretUID, w.ClaimUID, w.VolumeUID, n.ServiceUID, n.DeploymentUID, n.ConfigUID, n.PolicyUID, n.TLSSecretUID) {
 		return "", false
 	}
-	return renderNativeConfig(v)
+	return renderNativeConfig(v, n.UI)
 }
 
-func renderNativeConfig(v *VaultSpec) (string, bool) {
+func renderNativeConfig(v *VaultSpec, ui bool) (string, bool) {
 	n := v.Native
 	var b strings.Builder
-	if nativeConfigTemplate.Execute(&b, map[string]any{"Values": map[string]any{"privateHost": v.Host, "native": map[string]any{"portalHost": n.PortalHost, "portalAddress": n.PortalAddress}}}) != nil {
+	if nativeConfigTemplate.Execute(&b, map[string]any{"Values": map[string]any{"privateHost": v.Host, "ui": map[string]any{"enabled": ui}, "native": map[string]any{"portalHost": n.PortalHost, "portalAddress": n.PortalAddress}}}) != nil {
 		return "", false
 	}
 	return strings.TrimSpace(b.String()) + "\n", true
@@ -73,17 +76,22 @@ func nativeConfigName(edgeName, cfg string) string {
 }
 
 func (s *Store) VaultEdgeIdentity(ctx context.Context, id, pin string) error {
+	_, err := s.vaultEdge(ctx, id, pin)
+	return err
+}
+
+func (s *Store) vaultEdge(ctx context.Context, id, pin string) (*Installation, error) {
 	if s == nil || s.DB == nil || !vaultInstallationID.MatchString(id) || !sha256Hex.MatchString(pin) {
-		return vault.ErrDenied
+		return nil, vault.ErrDenied
 	}
 	in, err := s.vaultInstallation(ctx, id, true)
 	if err != nil || in == nil || in.Status.Vault == nil || !in.vaultRuntimeMatches() || in.Status.Providers == nil || in.Status.Providers.Vault == "" || in.Status.Vault.Native.ClientLeafSHA256 != pin {
-		return vault.ErrDenied
+		return nil, vault.ErrDenied
 	}
 	if _, ok := nativeConfig(in); !ok {
-		return vault.ErrDenied
+		return nil, vault.ErrDenied
 	}
-	return nil
+	return in, nil
 }
 
 type nativeInventory interface {

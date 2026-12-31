@@ -513,7 +513,7 @@ func TestVaultNativeEnrollmentAndRotation(t *testing.T) {
 	name := in.Spec.Vault.Native.TLSSecret
 	b, _ := Current()
 	app := func() map[string]any { return seed.obj(appsPath + applicationName(*b.Feature(FeatureVault))) }
-	if done, err := s.EnrollVaultNative(ctx, in.ID, in.Rev, name, audit); err != nil || done {
+	if done, err := s.EnrollVaultNative(ctx, in.ID, in.Rev, name, nil, audit); err != nil || done {
 		t.Fatal("expected the first rollout", err)
 	}
 	refresh()
@@ -521,7 +521,7 @@ func TestVaultNativeEnrollmentAndRotation(t *testing.T) {
 		t.Fatal("open before the edge was verified")
 	}
 	syncNativeApp(app())
-	if done, err := s.EnrollVaultNative(ctx, in.ID, in.Rev, name, audit); err != nil || !done {
+	if done, err := s.EnrollVaultNative(ctx, in.ID, in.Rev, name, nil, audit); err != nil || !done {
 		t.Fatal("initial enrollment", err)
 	}
 	refresh()
@@ -529,11 +529,19 @@ func TestVaultNativeEnrollmentAndRotation(t *testing.T) {
 	if s.VaultNativeReady(ctx, in) != nil || s.VaultEdgeIdentity(ctx, in.ID, old.ClientLeafSHA256) != nil {
 		t.Fatal("verified edge rejected")
 	}
-	if _, err := s.EnrollVaultNative(ctx, in.ID, 1, "stale", audit); err == nil {
+	if _, err := s.EnrollVaultNative(ctx, in.ID, 1, "stale", nil, audit); err == nil {
 		t.Fatal("accepted stale revision")
 	}
+	if err := s.VaultEdgeUI(ctx, in.ID, old.ClientLeafSHA256); err != vault.ErrNotFound || s.VaultUIReady(ctx, in) {
+		t.Fatal("a browser console that nobody switched on", err)
+	}
 	const next = "next-edge-bundle"
-	if done, err := s.EnrollVaultNative(ctx, in.ID, in.Rev, next, audit); err != nil || done {
+	on := true
+	if _, err := s.EnrollVaultNative(ctx, in.ID, in.Rev, next, &on, audit); err == nil {
+		t.Fatal("browser console without a sign-in")
+	}
+	s.VaultSignIn = "https://id.example.invalid"
+	if done, err := s.EnrollVaultNative(ctx, in.ID, in.Rev, next, &on, audit); err != nil || done {
 		t.Fatal("expected pending rollout", err)
 	}
 	refresh()
@@ -546,19 +554,32 @@ func TestVaultNativeEnrollmentAndRotation(t *testing.T) {
 	dep := wl.obj("/apis/apps/v1/namespaces/vault/deployments/bao-" + in.ID + "-native")
 	vols := dig(dep, "spec", "template", "spec", "volumes").([]any)
 	dig(vols[1], "secret").(map[string]any)["secretName"] = next
-	if _, err := s.EnrollVaultNative(ctx, in.ID, in.Rev, next, func(context.Context, bool) error { return ErrVaultUnavailable }); err == nil {
+	cfg, _ := renderNativeConfig(in.Spec.Vault, true)
+	configName := nativeConfigName("bao-"+in.ID+"-native", cfg)
+	cm := object("v1", "ConfigMap", FeatureVault, configName)
+	cm["immutable"], cm["data"] = true, map[string]any{"haproxy.cfg": cfg}
+	cm["metadata"].(map[string]any)["uid"] = "90000000-0000-4000-a000-00000000000a"
+	wl.put("/api/v1/namespaces/vault/configmaps/"+configName, cm)
+	dig(vols[0], "configMap").(map[string]any)["name"] = configName
+	if _, err := s.EnrollVaultNative(ctx, in.ID, in.Rev, next, nil, func(context.Context, bool) error { return ErrVaultUnavailable }); err == nil {
 		t.Fatal("lost success audit committed")
 	}
 	refresh()
 	if in.Status.Vault.Native != ack {
 		t.Fatal("failed commit changed receipt")
 	}
-	if done, err := s.EnrollVaultNative(ctx, in.ID, in.Rev, next, audit); err != nil || !done {
+	if done, err := s.EnrollVaultNative(ctx, in.ID, in.Rev, next, nil, audit); err != nil || !done {
 		t.Fatal("rotation", err)
 	}
 	refresh()
 	if in.Spec.Vault.Native.TLSSecret != next || in.Status.Vault.Native.TLSSecretUID != ack.TLSSecretUID || s.VaultNativeReady(ctx, in) != nil || s.VaultEdgeIdentity(ctx, in.ID, ack.ClientLeafSHA256) != nil || s.VaultEdgeIdentity(ctx, in.ID, old.ClientLeafSHA256) == nil {
 		t.Fatal("wrong identity after rotation")
+	}
+	if s.VaultEdgeUI(ctx, in.ID, ack.ClientLeafSHA256) != nil || s.VaultEdgeUI(ctx, in.ID, old.ClientLeafSHA256) != vault.ErrDenied {
+		t.Fatal("browser console at the wrong edge")
+	}
+	if s.VaultUIReady(ctx, in) { // no voter serves the page here
+		t.Fatal("link to a page that does not answer")
 	}
 	if wl.obj("/api/v1/namespaces/vault/secrets/"+name) == nil || wl.writeCount() != 2 {
 		t.Fatal("old Secret changed or new one recreated")

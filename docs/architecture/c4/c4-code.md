@@ -249,6 +249,14 @@ of the pinned OpenBao clients through both. Each goes to a typed project
 operation. Reads and changes use the caller's token at Vault. The portal itself answers
 token lookup, capabilities, the mount and directory names, from its session
 record and inventory. The raw request never becomes an upstream URL.
+`vault_native_ui.go` serves the browser console of OpenBao while
+`VaultNativeRecord.UI` is set: static files that `Store.VaultUIAsset` reads
+through the private edge with the portal's client certificate and no token, and
+fixed answers for the console's requests before a sign-in. `EnrollVaultNative`
+takes that choice together with a new bundle and renders it as `ui.enabled`, in
+the server file and both edges. `Store.VaultUIReady` loads the page itself
+before the customer console gets a link, because a voter serves it only after
+its restart.
 The separate edge Deployment has neither a private backend nor store or
 provisioner credentials. `Store.EnrollVaultNative` holds the installation
 and site locks while it issues a client leaf from the seed's dedicated CA,

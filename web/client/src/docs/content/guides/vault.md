@@ -94,7 +94,13 @@ bao write transit/decrypt/orders ciphertext=vault:v1:…  # needs no write token
 
 Every write needs `-cas`, and every value is text. Take real values from a file with `user=@file`, so that they stay out of the shell history. The command fails if somebody else changed the secret since that version, or if your project has no place for another secret. To change one field, use `bao kv patch -method=rw`. Name one version for each deletion. A Transit key must exist: create, rotate and delete keys, and destroy versions permanently, in the console.
 
-The token appears under **Native sessions**, where a Vault administrator can revoke it. A script can ask for one with `POST /api/v1/project/{id}/vault/token` and your console session, see the API documentation. There is no native OpenBao browser session.
+The token appears under **Native sessions**, where a Vault administrator can revoke it. A script can ask for one with `POST /api/v1/project/{id}/vault/token` and your console session, see the API documentation.
+
+### Use the browser console of OpenBao
+
+If **Connect** shows **Open in OpenBao**, your operator serves that console in this location. The link opens it in a new tab with your namespace filled in. Choose **Sign in with OIDC Provider** and use your own account: allow the pop-up window. Leave the role empty to read, or enter `writer` to change secrets too, if you have that right. The link itself holds no token.
+
+You can browse, read, create, change and delete secrets under `secret/`. Other menus of that console, such as access and policies, answer with an error. Transit keys, permanent deletion and application logins stay in this console. The session ends after one hour at the latest and appears under **Native sessions**.
 
 The OpenBao Agent signs in with the `approle` method at `mount_path = "auth/approle"` and can use only the paths and capabilities of its login. Its token ends after at most five minutes, and the Agent signs in again by itself. Set `remove_secret_id_file_after_reading = false` if the file with the SecretID is mounted read-only.
 

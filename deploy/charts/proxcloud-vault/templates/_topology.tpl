@@ -46,7 +46,7 @@ podAntiAffinity:
 {{- $name := include "vault.memberName" (dict "id" $id "index" $i) }}
 {{- $host := include "vault.memberHost" (dict "id" $id "index" $i "service" $service) }}
 {
-  "ui": false,
+  "ui": {{ .root.Values.ui.enabled }},
   "disable_mlock": true,
   "api_addr": "https://{{ $host }}:8200",
   "cluster_addr": "https://{{ $host }}:8201",

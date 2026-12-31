@@ -72,7 +72,7 @@ These fields are absent when the value is not known or not for the caller, never
 | `backupAt`, `backupStale` | The last verified backup of the location, and whether the next one is late or failed. |
 | `voters` | The servers that hold the data. With `1` Vault is unavailable while that server is down. |
 | `nextLoginExpiry` | Only with `vault:admin`: when the next active application login expires. |
-| `connection` | Only with `vault:read` and `project:cloud_resource:api_access`, while the workload endpoint is verified: `address`, `namespace`, `region`, `kvMount` and `transitMount`. |
+| `connection` | Only with `vault:read` and `project:cloud_resource:api_access`, while the workload endpoint is verified: `address`, `namespace`, `region`, `kvMount` and `transitMount`. `consoleUrl` opens the browser console of OpenBao in this namespace, without a credential; it is there only while the location serves that console. |
 
 If `canEnable` is `true`, an eligible interactive customer may send `{}` to
 `POST /api/v1/project/{id}/vault/enable` with the same service and location.
@@ -214,7 +214,7 @@ The address of `vault.host` serves OpenBao clients: the Agent, the `bao` command
 | `GET /v1/auth/oidc/oidc/callback` with `state`, `code` and the same `client_nonce` | A token of that person for at most one hour. It cannot be renewed. A state works once, within ten minutes and in its own namespace. `403` covers a used or unknown state, an account that the sign-in rules refuse and a person without the right. A person can have five open tokens per Vault; one more answers `429`. |
 | `GET /v1/secret/data/{path}`, optionally `?version=N` | One live version, subject to the workload’s KV read grant. |
 | `GET /v1/secret/metadata/{path}` | Versions with their times and state, for the token of a person only |
-| `GET /v1/secret/metadata?list=true` or `/v1/secret/metadata/{directory}?list=true` | Names in one directory. A workload needs `list` on that directory or an ancestor prefix covered by its grant; it cannot list above its prefix. |
+| `GET /v1/secret/metadata?list=true` or `/v1/secret/metadata/{directory}?list=true`, with or without a slash before the `?` | Names in one directory. A workload needs `list` on that directory or an ancestor prefix covered by its grant; it cannot list above its prefix. |
 | `POST` or `PUT /v1/secret/data/{path}` with `data` and `options.cas` | `version`, the new one. `data` holds strings only. `cas` is required: `0` creates the secret, else it is the current version. |
 | `POST` or `PUT /v1/secret/delete/{path}` or `/v1/secret/undelete/{path}` with `versions` | `204`. The list names one version. |
 | `POST` or `PUT /v1/transit/encrypt/{key}` with `plaintext` in base64 | `ciphertext`. The key must exist: this request never creates one. |
@@ -223,6 +223,8 @@ The address of `vault.host` serves OpenBao clients: the Agent, the `bao` command
 | `GET /v1/auth/token/lookup-self` | The policy name and the end of the token |
 | `POST` or `PUT /v1/sys/capabilities-self` with `path` or `paths` (at most 32) | What the token can do at each path through this endpoint |
 | `POST` or `PUT /v1/auth/token/revoke-self` | `204`. Ends this token, not its login |
+
+If your operator serves the browser console of OpenBao, `GET /ui/…` on this address gives its static files, without a token or namespace. Three more `GET` requests of that console then answer: `/v1/sys/health` with the query that it sends, `/v1/sys/seal-status`, and `/v1/sys/internal/ui/mounts`, which names the sign-in method, or the engine `secret/` for a valid token. The answers before a sign-in are the same for every namespace. Otherwise all of them answer `404`.
 
 Workloads can update committed secrets within their grant with a nonzero `cas`, or encrypt and decrypt on their granted key. They cannot create secrets, delete versions or manage keys. For people, KV changes and encryption need a token issued with `write`, and the person must still have `vault:write`. They share the rate, the limits of the project and the audit log with the console. Two writers with the same `cas`, or for the last free secret, have one winner; the other one gets `409`. When the location is short of space, a write answers `503`.
 
@@ -3359,6 +3361,11 @@ Use the installation's current revision and the selected bundle name:
 ```json
 {"rev": 7, "tlsSecret": "vault-edge-tls-1", "confirm": "ENROLL VAULT EDGE pi-0123abcd vault-edge-tls-1"}
 ```
+
+The optional `ui` (`true` or `false`) turns the
+[browser console of OpenBao](managed-vault-public-tls.md#the-browser-console)
+on or off. Without it, the setting stays. A change needs a new bundle name and
+then a restart of the voters; `true` also needs the sign-in with OIDC.
 
 `confirm` must name the installation and the exact `tlsSecret`. Do not send
 UIDs, fingerprints, certificates or keys. The portal creates an immutable

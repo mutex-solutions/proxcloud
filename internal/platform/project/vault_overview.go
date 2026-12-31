@@ -2,6 +2,7 @@ package project
 
 import (
 	"context"
+	"net/url"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -45,6 +46,9 @@ type vaultConnectionView struct {
 	Region       string `json:"region"`
 	KVMount      string `json:"kvMount"`
 	TransitMount string `json:"transitMount"`
+	// ConsoleURL opens the browser console of OpenBao in this namespace. It
+	// carries no credential: the person signs in there.
+	ConsoleURL string `json:"consoleUrl,omitempty"`
 }
 
 type vaultBackupClock interface {
@@ -89,7 +93,10 @@ func (v *vaultProvider) describe(ctx context.Context, s *vaultSummary, in *platf
 	// Only the edge that has just been verified, and only for a caller who may
 	// ask for a token there.
 	if in.Spec.Vault != nil && vaultRights(f, vaultToken) == nil && v.nativeReady(ctx, in) {
-		s.Connection = &vaultConnectionView{"https://" + in.Spec.Vault.Host, row.Namespace.Path, t.region, "secret", "transit"}
+		s.Connection = &vaultConnectionView{Address: "https://" + in.Spec.Vault.Host, Namespace: row.Namespace.Path, Region: t.region, KVMount: "secret", TransitMount: "transit"}
+		if v.login.(vaultNativeGate).VaultUIReady(ctx, in) {
+			s.Connection.ConsoleURL = s.Connection.Address + "/ui/vault/auth?" + url.Values{"namespace": {row.Namespace.Path}, "with": {"oidc/"}}.Encode()
+		}
 	}
 	return nil
 }

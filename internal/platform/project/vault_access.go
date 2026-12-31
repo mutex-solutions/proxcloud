@@ -19,6 +19,7 @@ import (
 // private backend cannot issue application credentials, even to an owner.
 type vaultNativeGate interface {
 	VaultNativeReady(context.Context, *platformlife.Installation) error
+	VaultUIReady(context.Context, *platformlife.Installation) bool
 }
 type vaultGrantJournal interface {
 	WithVaultGrantChange(context.Context, string, string, string, string, platformlife.VaultFenceEntry, func(context.Context, *platformlife.Installation, bool) error, func(context.Context, *platformlife.Installation, bool) error) error

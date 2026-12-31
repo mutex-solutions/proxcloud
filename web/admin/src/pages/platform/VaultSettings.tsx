@@ -318,7 +318,7 @@ export function VaultSettings({ installation, canManage, held }: { installation:
         ["Cluster", s.workload?.clusterId && <span className="font-mono">{s.workload.clusterId}</span>],
         ["Seal", s.sealId && <span className="font-mono">{s.sealId}</span>],
         ["Disk", s.workload?.volumeHandle && <span className="font-mono">{s.workload.volumeHandle}</span>],
-        ["Workload edge", spec?.native && voterRuns(phase) && (enrolled ? `Enrolled with ${native!.tlsSecret}` : "Not enrolled")],
+        ["Workload edge", spec?.native && voterRuns(phase) && (enrolled ? `Enrolled with ${native!.tlsSecret}${native!.ui ? ", with the browser console" : ""}` : "Not enrolled")],
       ]} />
 
       {busy ? (
@@ -484,9 +484,9 @@ export function VaultSettings({ installation, canManage, held }: { installation:
       ) : null}
 
       {steps && spec?.native && voterRuns(phase) ? (
-        <EnrollEdge id={id} name={enrolled ? "" : native?.tlsSecret || spec.native.tlsSecret} disabled={off} onEnroll={(tlsSecret) => void act("Enroll the workload edge", async () => {
-          const resp = await apiFetch<Response>(`${path}/enroll-native`, { method: "POST", raw: true, body: { rev: s.rev, tlsSecret, confirm: `ENROLL VAULT EDGE ${id} ${tlsSecret}` } })
-          return resp.status === 202 ? `The bundle is made, but the edge does not serve it yet. Enroll again with the same name ${tlsSecret}.` : "The workload edge is enrolled."
+        <EnrollEdge id={id} name={enrolled ? "" : native?.tlsSecret || spec.native.tlsSecret} console={native?.ui === true} disabled={off} onEnroll={(tlsSecret, ui) => void act("Enroll the workload edge", async () => {
+          const resp = await apiFetch<Response>(`${path}/enroll-native`, { method: "POST", raw: true, body: { rev: s.rev, tlsSecret, confirm: `ENROLL VAULT EDGE ${id} ${tlsSecret}`, ...(ui !== (native?.ui === true) ? { ui } : {}) } })
+          return resp.status === 202 ? `The bundle is made, but the edge does not serve it yet. Enroll again with the same name ${tlsSecret}.` : `The workload edge is enrolled.${ui ? " Customers can open the browser console after the next restart of the voters." : ""}`
         })} />
       ) : null}
 
@@ -576,14 +576,20 @@ export function VaultSettings({ installation, canManage, held }: { installation:
   )
 }
 
-function EnrollEdge({ id, name: first, disabled, onEnroll }: { id: string; name: string; disabled: boolean; onEnroll: (name: string) => void }) {
+function EnrollEdge({ id, name: first, console: current, disabled, onEnroll }: { id: string; name: string; console: boolean; disabled: boolean; onEnroll: (name: string, ui: boolean) => void }) {
   const [typed, setTyped] = useState<string>()
+  const [chosen, setChosen] = useState<boolean>()
+  const ui = chosen ?? current
   const name = (typed ?? first).trim()
   return (
-    <TypedStep phrase={`ENROLL VAULT EDGE ${id}`} action={first ? "Enroll the workload edge" : "Renew the workload edge"} disabled={disabled || !secretNameOK(name)} onGo={() => { onEnroll(name); setTyped(undefined) }}>
+    <TypedStep phrase={`ENROLL VAULT EDGE ${id}`} action={first ? "Enroll the workload edge" : "Renew the workload edge"} disabled={disabled || !secretNameOK(name)} onGo={() => { onEnroll(name, ui); setTyped(undefined); setChosen(undefined) }}>
       <H3>Workload edge</H3>
       <p className="text-sm">{first ? "Applications can sign in once the edge is enrolled. The public certificate and the edge client CA must be there." : "To serve a renewed certificate, enroll with a new bundle name. Application requests pause until it is confirmed."}</p>
       <Field id="vault-enroll-bundle" label="Name for the edge bundle" problems={[]} readOnly={disabled} value={typed ?? first} onChange={setTyped} />
+      <span className="flex items-start gap-2">
+        <Checkbox id="vault-enroll-ui" className="mt-0.5" checked={ui} disabled={disabled} onCheckedChange={(on) => setChosen(on === true)} />
+        <Label htmlFor="vault-enroll-ui" className="leading-snug font-normal">Serve the browser console of OpenBao. It needs the sign-in with OIDC, a new bundle name and then a restart of the voters.</Label>
+      </span>
     </TypedStep>
   )
 }

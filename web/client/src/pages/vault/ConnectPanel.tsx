@@ -34,6 +34,10 @@ export function ConnectPanel(props: PanelProps) {
       <dt>Your token</dt><dd>Reads every secret and decrypts with every Transit key of this location.{info.canWrite && ' If you ask for it, it also writes secrets and encrypts.'} It never administers Vault.</dd>
       <dt>A workload</dt><dd>Uses only what its application login grants, nothing else.</dd>
     </dl>
+    {c.consoleUrl && <div className="space-y-1">
+      <Button asChild variant="outline"><a href={c.consoleUrl} target="_blank" rel="noreferrer noopener">Open in OpenBao</a></Button>
+      <p className="text-sm text-muted-foreground">Opens the browser console of OpenBao in a new tab, in this namespace. You sign in there with your own account.</p>
+    </div>}
     <pre className="overflow-x-auto rounded-md border bg-muted p-3 text-xs">{`export BAO_ADDR=${c.address}
 export BAO_NAMESPACE=${c.namespace}
 export BAO_TOKEN_PATH="$XDG_RUNTIME_DIR/bao-token"

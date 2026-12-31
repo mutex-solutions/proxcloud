@@ -41,6 +41,8 @@ type RenderVault struct {
 	// SignInOrigin is where the voters reach the issuer of the portal's
 	// customers, https://host[:port]. Empty without sign-in at the native edge.
 	SignInOrigin string
+	// UI serves the browser console of OpenBao, VaultNativeRecord.UI.
+	UI bool
 }
 
 // VaultSignIn checks the operator's OIDC client and names the origin that the
@@ -232,6 +234,9 @@ func vaultChartValues(b *BOM, c Component, in RenderInput) (map[string]any, erro
 		values["replicas"], values["haStage"] = 3, v.HAStage
 	} else if v.HAStage != "" {
 		return nil, errors.New("platform: single voter has no HA stage")
+	}
+	if v.UI {
+		values["ui"] = map[string]any{"enabled": true}
 	}
 	if n := v.Native; n != nil {
 		if v.Bootstrap || v.Replicas == 3 && v.HAStage != "complete" {

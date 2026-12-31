@@ -79,7 +79,7 @@ func (in *Installation) recordedVault() *RenderVault {
 		}
 		seen[uid] = true
 	}
-	r := &RenderVault{Host: w.Host, Address: w.Address, SizeGiB: w.SizeGiB, DataSlot: w.DataSlot, TLS: v.TLS, SealID: st.SealID, PortalSources: slices.Clone(v.PortalSources)}
+	r := &RenderVault{Host: w.Host, Address: w.Address, SizeGiB: w.SizeGiB, DataSlot: w.DataSlot, TLS: v.TLS, SealID: st.SealID, PortalSources: slices.Clone(v.PortalSources), UI: st.Native.UI}
 	if v.threeVoters() {
 		r.Replicas, r.HAStage = vaultHAVoters, w.HAStage
 	}

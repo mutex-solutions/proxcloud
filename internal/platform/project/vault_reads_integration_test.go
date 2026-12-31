@@ -37,6 +37,7 @@ func (s *openSite) WithVaultProvisioner(_ context.Context, _ *platformlife.Insta
 	return use(s.client, "parent")
 }
 func (s *openSite) VaultNativeReady(context.Context, *platformlife.Installation) error { return nil }
+func (s *openSite) VaultUIReady(context.Context, *platformlife.Installation) bool      { return false }
 
 // childOf serves the data plane without a namespace of its own.
 type childOf struct {

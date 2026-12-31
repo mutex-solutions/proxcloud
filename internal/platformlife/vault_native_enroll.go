@@ -90,8 +90,9 @@ func createNativeSecret(ctx context.Context, in *Installation, seed, wl *kamajik
 
 // Compare the installed Application to the same post-bootstrap renderer as
 // Apply and return the bundle it mounts, "" before the first enrollment. Only
-// its current or checkpointed bundle name may differ on a retry, and it may not
-// have the sign-in origin yet: a new bundle or the next Apply adds that.
+// its current or checkpointed bundle name and the browser console may differ on
+// a retry, and it may not have the sign-in origin yet: a new bundle or the next
+// Apply adds that.
 func nativeApplication(in *Installation, b *BOM, app map[string]any, signIn string) (string, error) {
 	c := b.Feature(FeatureVault)
 	cluster := in.Spec.platformCluster()
@@ -103,7 +104,7 @@ func nativeApplication(in *Installation, b *BOM, app map[string]any, signIn stri
 		return "", ErrVaultPreserved
 	}
 	name := ""
-	ri.Vault.Native = nil
+	ri.Vault.Native, ri.Vault.UI = nil, dig(app, "spec", "source", "helm", "valuesObject", "ui", "enabled") == true
 	if dig(app, "spec", "source", "helm", "valuesObject", "native") != nil {
 		n := *in.Spec.Vault.Native
 		if name = str(app, "spec", "source", "helm", "valuesObject", "native", "tlsSecret"); name == "" || name != n.TLSSecret && name != in.Status.Vault.Native.TLSSecret {
@@ -134,7 +135,7 @@ func nativeApplication(in *Installation, b *BOM, app map[string]any, signIn stri
 
 // A retry after the create checkpoint uses that UID, never the identity of a
 // Secret found by name. A replacement always needs a fresh immutable object.
-func enrollNativeEdge(ctx context.Context, in *Installation, b *BOM, seed, wl *kamajik8s.Client, name, signIn string, checkpoint func() error) (bool, error) {
+func enrollNativeEdge(ctx context.Context, in *Installation, b *BOM, seed, wl *kamajik8s.Client, name, signIn string, ui *bool, checkpoint func() error) (bool, error) {
 	v := in.Spec.Vault
 	if v.Native == nil || b.Feature(FeatureVault) == nil || !nativeNamespace(ctx, in, wl) {
 		return false, ErrVaultPreserved
@@ -154,11 +155,20 @@ func enrollNativeEdge(ctx context.Context, in *Installation, b *BOM, seed, wl *k
 		return false, err
 	}
 	n := in.Status.Vault.Native
+	console := n.UI
+	if ui != nil {
+		console = *ui
+	}
+	// The browser console has no other way to sign in than OIDC.
+	if ui != nil && console && signIn == "" || n.TLSSecret == name && console != n.UI {
+		return false, ErrVaultPreserved
+	}
 	if n.TLSSecret != name {
 		n, err = createNativeSecret(ctx, in, seed, wl, name)
 		if err != nil {
 			return false, err
 		}
+		n.UI = console
 		// A run in between keeps the mounted bundle, or starts the first one.
 		v.Native.TLSSecret, in.Status.Vault.Native = cmp.Or(current, name), n
 		if err := checkpoint(); err != nil {
@@ -171,7 +181,11 @@ func enrollNativeEdge(ctx context.Context, in *Installation, b *BOM, seed, wl *k
 			return false, ErrVaultPreserved
 		}
 		// A narrow, version-conditional merge; never apply over an unknown app.
-		patch := map[string]any{"metadata": map[string]any{"resourceVersion": rv}, "spec": map[string]any{"source": map[string]any{"helm": map[string]any{"valuesObject": map[string]any{"native": target.values(signIn)}}}}}
+		values := map[string]any{"native": target.values(signIn), "ui": nil}
+		if n.UI {
+			values["ui"] = map[string]any{"enabled": true}
+		}
+		patch := map[string]any{"metadata": map[string]any{"resourceVersion": rv}, "spec": map[string]any{"source": map[string]any{"helm": map[string]any{"valuesObject": values}}}}
 		if _, err := seed.MergePatchCR(ctx, "argoproj.io", "v1alpha1", "applications", argoNamespace, applicationName(c), patch); err != nil {
 			return false, ErrVaultPreserved
 		}
@@ -191,7 +205,7 @@ func enrollNativeEdge(ctx context.Context, in *Installation, b *BOM, seed, wl *k
 	if revision := str(app, "status", "sync", "revision"); revision != c.Chart.Version && revision != c.Chart.Digest {
 		return false, ErrVaultPreserved
 	}
-	cfg, ok := renderNativeConfig(v)
+	cfg, ok := renderNativeConfig(v, n.UI)
 	if !ok || inspectNativeEdge(ctx, in, wl, cfg, &n) != nil {
 		return false, ErrVaultPreserved
 	}
@@ -207,7 +221,9 @@ func enrollNativeEdge(ctx context.Context, in *Installation, b *BOM, seed, wl *k
 
 // EnrollVaultNative returns false without error while Argo is rolling out.
 // Release both locks between attempts rather than blocking all site readers.
-func (s *Store) EnrollVaultNative(ctx context.Context, id string, rev int64, name string, audit func(context.Context, bool) error) (bool, error) {
+// Without ui the browser console stays as it is; a change of it takes a new
+// bundle and then a restart of the voters.
+func (s *Store) EnrollVaultNative(ctx context.Context, id string, rev int64, name string, ui *bool, audit func(context.Context, bool) error) (bool, error) {
 	if s == nil || s.enc == nil || !s.enc.HasKey() || rev < 1 || audit == nil {
 		return false, ErrVaultUnavailable
 	}
@@ -236,7 +252,7 @@ func (s *Store) EnrollVaultNative(ctx context.Context, id string, rev int64, nam
 			in.Rev++
 			return nil
 		}
-		ready, err = enrollNativeEdge(lc, in, b.BOM, seed, wl, name, s.VaultSignIn, func() error { return save(lc) })
+		ready, err = enrollNativeEdge(lc, in, b.BOM, seed, wl, name, s.VaultSignIn, ui, func() error { return save(lc) })
 		if err != nil {
 			return err
 		}

@@ -1,0 +1,4 @@
+## 2026-12-31: Browser console of OpenBao through the native edge
+
+- `ui.enabled` of the private Vault chart (default off) drives `ui` in the server file and one GET-only `/ui/` route on the private and the native edge. The native listener of the portal fetches the static files through the private edge without a token, and answers the console's health, seal and sign-in method requests itself, the same for every namespace. Every data request stays in the closed list with its own authorization.
+- The choice is part of the edge enrollment and is recorded with its receipt, so the live check of the edge compares the matching configuration. The voters read it at their start and need the controlled restart. The customer console shows a link without a credential only after the portal has loaded the page from the active voter.
