@@ -42,12 +42,10 @@ cache. Three paths keep the cache honest:
   is archived and answers `404`, once its row is two minutes old. A sandbox GET
   uses the sandbox list's refresh for the row's own service. A provider outage
   leaves the cached row available; a sandbox the refresh archives answers `404`.
-  On each API replica, a project sandbox list reads cached rows without starting
-  another refresh while a list refresh is running or for two seconds after it ends.
-  This interval does not apply to a GET of one sandbox.
-  On each API replica, a project database list reads cached rows without starting
-  another refresh while a list refresh is running or for two seconds after it ends.
-  This interval does not apply to a GET of one database.
+  On each API replica, sandbox and database lists use separate refresh intervals
+  per project. Repeated lists read cached rows while a refresh is running and for
+  two seconds after it ends. A GET of one sandbox or database still checks its
+  own provider during that interval.
 
 A fourth path, **metrics** (`internal/cloud/metrics`, `internal/cloud/metricsjob`),
 reads traffic counters from a Prometheus-compatible source into per-server monthly

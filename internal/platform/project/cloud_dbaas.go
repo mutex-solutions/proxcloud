@@ -1408,9 +1408,8 @@ func (h *Handler) refreshDbaasClusters(ctx context.Context, p *Project, get func
 	if h.dbaasFor == nil {
 		return
 	}
-	// Repeated lists (including subsequent pages) still read the cache. Only the first
-	// reconciles the project; a slow or failing provider must not queue more passes, as
-	// refreshSandboxes keeps its lists to one pass per interval (sandboxListRefreshes).
+	// Repeated lists, including later pages, use cached rows instead of
+	// queuing another pass against a slow or failing provider.
 	projectID := p.ID
 	if _, held := h.dbaasListRefreshes.LoadOrStore(projectID, struct{}{}); held {
 		return

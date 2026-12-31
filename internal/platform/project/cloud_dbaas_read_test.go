@@ -12,10 +12,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
-// #721: repeated database lists for one project share the list's read-through, as the sandbox list's does
-// (TestSandboxListRefreshInterval): lists return the cached rows while a pass runs and for the interval after it,
-// while a read of one database still attempts its own provider. The contrast with the sandbox is the point: before
-// the interval, every list of the project reconciled every database service, however often the console polled it.
+// Repeated lists share a refresh, even if the provider fails. Detail reads do not.
 func TestDbaasListRefreshInterval(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
