@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"log/slog"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
@@ -573,6 +574,7 @@ func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRe
 				selected.Expires = issued.AddDate(0, 0, selected.Days)
 			} else {
 				if credential, err = n.IssueApp(ctx, parent, selected.grant()); err != nil || credential.Reveal() == "" {
+					slog.Warn("vault: application login not issued", "project", scope.Namespace.ProjectID, "service", scope.Namespace.ServiceID, "err", err)
 					return vault.ErrUnavailable
 				}
 				selected.Role, selected.Accessor, selected.Expires = credential.RoleID(), credential.Accessor(), credential.Expiry().UTC()

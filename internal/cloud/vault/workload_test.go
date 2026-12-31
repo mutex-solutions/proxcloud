@@ -2,6 +2,7 @@ package vault
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -110,11 +111,42 @@ func TestRemoveUnrecordedApp(t *testing.T) {
 	}
 }
 
+// approleMax is how long a SecretID of the fake lives at most. As in OpenBao, it
+// is 32 days unless the mount has its own maximum.
+func approleMax(t *testing.T, auth map[string]any) time.Duration {
+	mount, _ := auth["approle/"].(map[string]any)
+	config, ok := mount["config"].(map[string]any)
+	if !ok {
+		return 32 * 24 * time.Hour
+	}
+	d, err := time.ParseDuration(config["max_lease_ttl"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
 func TestVaultAppGrantAndSession(t *testing.T) {
-	for _, mode := range []string{"ok", "lost role delete", "lost policy delete", "role drift", "wrong metadata", "foreign ID", "other policy", "long session", "wrong credential", "non-service"} {
+	for _, mode := range []string{"ok", "a year", "mount of 32 days", "short login on a mount of 32 days", "voter clock ahead", "voter clock behind", "lives too long", "lost role delete", "lost policy delete", "role drift", "wrong metadata", "foreign ID", "other policy", "long session", "wrong credential", "non-service"} {
 		t.Run(mode, func(t *testing.T) {
 			g := AppGrant{ID: strings.Repeat("a", 24), CredentialID: strings.Repeat("b", 24), Path: "shop/db", Days: 90}
-			rows := map[string]map[string]any{"sys/auth": {"approle/": map[string]any{"type": "approle"}}}
+			rows := map[string]map[string]any{"sys/auth": {}}
+			var skew time.Duration // the voter's clock against ours
+			switch mode {
+			case "a year":
+				g.Days = 365
+			case "short login on a mount of 32 days":
+				g.Days = 32
+				fallthrough
+			case "mount of 32 days":
+				rows["sys/auth"]["approle/"] = map[string]any{"type": "approle"}
+			case "voter clock ahead":
+				skew = 10 * time.Minute
+			case "voter clock behind":
+				skew = -10 * time.Minute
+			}
+			var created time.Time
+			var life time.Duration
 			var issued, destroyed, revoked bool
 			transport := historyTransport(func(r *http.Request) (*http.Response, error) {
 				p := strings.TrimPrefix(r.URL.RequestURI(), "/v1/")
@@ -138,6 +170,12 @@ func TestVaultAppGrantAndSession(t *testing.T) {
 					} else {
 						out = map[string]any{"data": rows[p]}
 					}
+				case "POST sys/auth/approle":
+					if rows["sys/auth"]["approle/"] != nil {
+						t.Fatal("mounted twice")
+					}
+					rows["sys/auth"]["approle/"] = in
+					code = 204
 				case "POST " + g.policy(), "POST " + g.role():
 					if rows[p] != nil {
 						t.Fatal("overwrote role")
@@ -160,13 +198,17 @@ func TestVaultAppGrantAndSession(t *testing.T) {
 						t.Fatal("wrong credential scope")
 					}
 					issued = true
-					out = map[string]any{"data": map[string]any{"secret_id": fixtureSecretID, "secret_id_accessor": fixtureAppAccessor, "secret_id_ttl": g.ttl()}}
+					created, life = time.Now().Add(skew), min(time.Duration(g.ttl())*time.Second, approleMax(t, rows["sys/auth"]))
+					out = map[string]any{"data": map[string]any{"secret_id": fixtureSecretID, "secret_id_accessor": fixtureAppAccessor, "secret_id_ttl": int(life.Seconds())}}
 				case "POST " + g.role() + "/secret-id-accessor/lookup":
 					cred := g.CredentialID
 					if mode == "wrong metadata" {
 						cred = "foreign"
 					}
-					out = map[string]any{"data": map[string]any{"secret_id_accessor": fixtureAppAccessor, "expiration_time": time.Now().Add(24 * time.Hour), "metadata": map[string]string{"pc_cred": cred}}}
+					if mode == "lives too long" {
+						life += time.Second
+					}
+					out = map[string]any{"data": map[string]any{"secret_id_accessor": fixtureAppAccessor, "creation_time": created, "expiration_time": created.Add(life), "metadata": map[string]string{"pc_cred": cred}}}
 				case "POST " + g.role() + "/secret-id-accessor/destroy":
 					if in["secret_id_accessor"] != fixtureAppAccessor {
 						t.Fatal("wrong accessor")
@@ -226,11 +268,14 @@ func TestVaultAppGrantAndSession(t *testing.T) {
 				}
 				return
 			}
-			if mode == "wrong metadata" {
-				if err == nil || !destroyed || c.Reveal() != "" {
-					t.Fatal("unverified credential escaped")
+			if mode == "wrong metadata" || mode == "lives too long" || mode == "mount of 32 days" {
+				if err == nil || !destroyed || c.Reveal() != "" || errors.Is(err, ErrConfiguration) != (mode == "mount of 32 days") {
+					t.Fatal("unverified credential escaped", err)
 				}
 				return
+			}
+			if left := time.Until(c.Expiry()); left > time.Duration(g.ttl())*time.Second || left < time.Duration(g.ttl())*time.Second+min(skew, 0)-time.Minute {
+				t.Fatal("login does not live as long as asked", left, err)
 			}
 			if err != nil || c.Reveal() != fixtureSecretID || c.RoleID() != fixtureRoleID || c.Accessor() != fixtureAppAccessor || !c.Expiry().After(time.Now()) {
 				t.Fatal("issue failed")
@@ -271,7 +316,8 @@ func TestVaultAppGrantAndSession(t *testing.T) {
 				return
 			}
 			s, err := n.LoginApp(t.Context(), "parent", g, c.RoleID(), c.Reveal())
-			if mode != "ok" {
+			switch mode {
+			case "other policy", "long session", "wrong credential", "non-service":
 				if err == nil || s.Token() != "" || !revoked {
 					t.Fatal("bad token admitted")
 				}

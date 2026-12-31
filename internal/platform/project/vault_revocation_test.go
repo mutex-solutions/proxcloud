@@ -158,7 +158,8 @@ func TestVaultRevocationsPostgres(t *testing.T) {
 			fmt.Fprintf(w, `{"data":{"secret_id":%q,"secret_id_accessor":%q,"secret_id_ttl":86400}}`, handle("b", login), accessor)
 			return
 		case strings.HasSuffix(path, "/secret-id-accessor/lookup"):
-			json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"metadata": metadata, "secret_id_accessor": accessor, "expiration_time": time.Now().Add(12 * time.Hour)}})
+			created := time.Now()
+			json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"metadata": metadata, "secret_id_accessor": accessor, "creation_time": created, "expiration_time": created.Add(24 * time.Hour)}})
 			return
 		case strings.HasSuffix(path, "/secret-id-accessor/destroy"):
 			if in["secret_id_accessor"] != accessor {
