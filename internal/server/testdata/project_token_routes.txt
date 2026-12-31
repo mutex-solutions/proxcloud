@@ -207,6 +207,7 @@
 /api/v1/admin/platform/installations/{id}/vault GET
 /api/v1/admin/platform/installations/{id}/vault/abandon POST
 /api/v1/admin/platform/installations/{id}/vault/attach POST
+/api/v1/admin/platform/installations/{id}/vault/certificates/renew POST
 /api/v1/admin/platform/installations/{id}/vault/continue POST
 /api/v1/admin/platform/installations/{id}/vault/custody POST
 /api/v1/admin/platform/installations/{id}/vault/custody/confirm POST

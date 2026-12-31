@@ -347,9 +347,13 @@ func (f *recoveryFixture) join(slot, peers int) error {
 	return nil
 }
 
-// ReplaceCore gives a pending claim to a machine, and its disk is made there.
+// ReplaceCore gives a pending claim to a machine, and its disk is made there. A Secret gets new content.
 func (f *recoveryFixture) ReplaceCore(_ context.Context, plural string, obj map[string]any) error {
 	i, name := 0, str(obj, "metadata", "name")
+	if plural == "secrets" { // of a renewal that began before the case
+		f.core[plural+"/"+name] = obj
+		return nil
+	}
 	if _, err := fmt.Sscanf(str(obj, "metadata", "annotations", selectedNodeKey), "machine-%d", &i); err != nil || i < 1 || plural != "persistentvolumeclaims" || str(obj, "status", "phase") != "Pending" || len(f.posts) == 0 {
 		f.t.Fatal("wrong change of", plural, name, i, f.posts)
 	}

@@ -18,6 +18,7 @@ export type VaultSiteStatus = {
   custody?: { recipient: string; kitSha256: string; issuedAt?: string; expiresAt?: string; confirmedAt?: string }
   lastExport?: { completedAt: string; bytes: number; sha256: string }
   recovery?: string; providerId?: string
+  certificates?: { expiresAt: string; warn: boolean; renewing: boolean } // the private ones, not the public one
   metering?: boolean // false: this portal records no Vault usage, so no rate is charged
 }
 export type VaultProgress = { phase: string; waiting?: string }
@@ -133,6 +134,7 @@ export const PHASE_LABEL: Record<string, string> = {
   ready: "Ready to publish", published: "Published", journal_pending: "Journal change open", continuity_unavailable: "Continuity storage unavailable",
   maintenance_off: "Maintenance jobs off", recovery: "In recovery", record_inconsistent: "Record inconsistent", withdrawn: "Out of service",
   restarting_voters: "Restarting the voters", voters_current: "Every voter is current",
+  renewing_certificates: "Renewing the certificates", certificates_current: "The certificates are new",
   // A recovery case.
   recovery_fenced: "Vault is closed, the old voter still runs", source_stopped: "The old voter is stopped", target_claimed: "The new disk is claimed", starting_target: "Checking the empty voter on the new disk",
   target_ready: "Ready to restore", restore_posting: "Restoring the snapshot", restore_stopped: "Nothing was sent", restore_uncertain: "The outcome of the restore is not known",

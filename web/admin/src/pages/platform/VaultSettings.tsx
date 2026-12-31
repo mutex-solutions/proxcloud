@@ -455,6 +455,20 @@ export function VaultSettings({ installation, canManage, held }: { installation:
         </div>
       ) : null}
 
+      {steps && s.certificates ? (
+        <div className="grid min-w-0 gap-3">
+          <H3>Private certificates</H3>
+          <p className="text-sm">{s.certificates.renewing ? "A renewal has begun and is not finished. Continue it."
+            : Date.parse(s.certificates.expiresAt) < status.dataUpdatedAt ? `The certificates between the portal and the voters ended on ${fmtDate(s.certificates.expiresAt)}. The portal cannot reach Vault until they are renewed.`
+              : `The certificates between the portal and the voters end on ${fmtDate(s.certificates.expiresAt)}. Vault closes for every project then. ${s.certificates.warn ? "Renew them now." : "Renew them in the 60 days before."}`}</p>
+          <p className="text-sm">{three ? "This takes a snapshot if the last one is older than an hour, then restarts the private edge and one voter at a time." : "This takes a snapshot if the last one is older than an hour, then restarts the private edge and the voter. Vault does not answer for about a minute: do it in a maintenance window."}</p>
+          <div><Button variant="outline" disabled={off} onClick={() => void act("Renew the certificates", async () => {
+            const p = await drive(() => post<VaultProgress>("certificates/renew"), "certificates_current")
+            return p.waiting ?? "The portal, the private edge and every voter have new certificates."
+          })}>{s.certificates.renewing ? "Continue the renewal" : "Renew the certificates"}</Button></div>
+        </div>
+      ) : null}
+
       {b ? (
         <div className="grid min-w-0 gap-3">
           <H3>Backup and export</H3>

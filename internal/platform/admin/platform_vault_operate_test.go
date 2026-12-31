@@ -34,7 +34,7 @@ func TestVaultOperateRouteFences(t *testing.T) {
 		if tc.platform {
 			h.platform = &platformlife.Store{}
 		}
-		handlers := map[string]http.HandlerFunc{"custody": h.platformVaultCustody, "confirm": h.platformVaultCustodyConfirm, "snapshot": h.platformVaultSnapshot, "export": h.platformVaultExport, "restart": h.platformVaultRestartVoters}
+		handlers := map[string]http.HandlerFunc{"custody": h.platformVaultCustody, "confirm": h.platformVaultCustodyConfirm, "snapshot": h.platformVaultSnapshot, "export": h.platformVaultExport, "restart": h.platformVaultRestartVoters, "renew": h.platformVaultRenewCertificates}
 		if tc.name == "customer realm" || tc.identity == console {
 			handlers["status"], handlers["voters"] = h.platformVaultStatus, h.platformVaultVoters
 		}
@@ -50,7 +50,7 @@ func TestVaultOperateRouteFences(t *testing.T) {
 			}
 		}
 	}
-	for _, action := range []string{"custody", "custody/confirm", "snapshot", "export", "prepare", "voters/restart"} {
+	for _, action := range []string{"custody", "custody/confirm", "snapshot", "export", "prepare", "voters/restart", "certificates/renew"} {
 		if !auditSkip("/api/v1/admin/platform/installations/pi-0123abcd/vault/" + action) {
 			t.Error("generic audit would capture the answer of", action)
 		}

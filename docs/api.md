@@ -3322,9 +3322,10 @@ Under `/api/v1/admin/platform/installations/{id}/vault` the operator goes on fro
 
 | Request | Body and answer |
 |---|---|
-| `GET` | Service read permission. `phase`, `next` (what the phase needs), `rev`, `operation`, `sealId`, `workload`, `continuity`, `backup`, `custody`, `lastExport`, `recovery`, `providerId` and `metering` (`false`: this portal records no Vault usage, so nothing is charged whatever the rate). No key, login or challenge. |
+| `GET` | Service read permission. `phase`, `next` (what the phase needs), `rev`, `operation`, `sealId`, `workload`, `continuity`, `backup`, `custody`, `lastExport`, `recovery`, `certificates` (`expiresAt`, `warn` from 60 days before it, `renewing` while a renewal is not finished), `providerId` and `metering` (`false`: this portal records no Vault usage, so nothing is charged whatever the rate). No key, login or challenge. |
 | `GET /voters` | Service read permission. `voters`: for each one `name`, `machine`, `host`, `leader`, `ready`, `voter` and `healthy`, read from the cluster and the active voter now. `409` when the active voter does not answer, or while a recovery case moves Vault to new disks. |
 | `POST /voters/restart` | No body. Three voters only: brings them to the applied chart, one at a time. `200` with `phase` and `waiting`; send it again until `phase` is `voters_current` ([Three voters](managed-vault.md#three-voters)). |
+| `POST /certificates/renew` | No body. Renews the private certificates of the voters, the private edge and the portal, also when they have ended. `200` with `phase` and `waiting`; send it again until `phase` is `certificates_current` ([Private certificates](managed-vault.md#private-certificates)). |
 | `POST /custody` | `recipient` (one armored OpenPGP public key) and `fingerprint` (its full one). `200` is the encrypted recovery kit as a file. While a kit waits for its answer, a new one needs `confirm`: `REPLACE RECOVERY KIT <installation ID>`. |
 | `POST /custody/confirm` | `answer`, the challenge inside the kit. `200` has `recipient`, `kitSha256` and `confirmedAt`. |
 | `POST /snapshot` | No body. `200` with `running: false` when the snapshot is verified, `202` with `running: true` while it goes on. |

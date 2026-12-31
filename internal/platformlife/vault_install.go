@@ -74,6 +74,7 @@ type vaultInstallCluster interface {
 	ListPodsAllNamespaces(context.Context, string) ([]map[string]any, error)
 	DeleteCoreUID(context.Context, string, string, string, string) error
 	DryRunCreatePod(context.Context, string, map[string]any) error
+	MergePatchCR(context.Context, string, string, string, string, string, map[string]any) (map[string]any, error)
 }
 
 type vaultInstallSeed interface {
@@ -438,10 +439,21 @@ func (v *vaultInstall) secrets(ctx context.Context) error {
 		return err
 	}
 	names := v.in.vaultNames()
+	files := m.certificateFiles(names)
+	files[names.bootstrap()] = map[string][]byte{"initialize.json": initialize}
+	for name, data := range files {
+		if _, err := v.secret(ctx, name, false, data); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// certificateFiles are the Secrets with the certificates of the voters and the private edge.
+func (m vaultBootstrap) certificateFiles(names vaultNames) map[string]map[string][]byte {
 	files := map[string]map[string][]byte{
-		names.tls(0):      {"tls.crt": m.Server.Cert, "tls.key": m.Server.Key},
-		names.edgeTLS():   {"tls.crt": m.Edge.Cert, "tls.key": m.Edge.Key, "client-ca.crt": m.ClientCA.Cert, "server-ca.crt": m.ServerCA.Cert},
-		names.bootstrap(): {"initialize.json": initialize},
+		names.tls(0):    {"tls.crt": m.Server.Cert, "tls.key": m.Server.Key},
+		names.edgeTLS(): {"tls.crt": m.Edge.Cert, "tls.key": m.Edge.Key, "client-ca.crt": m.ClientCA.Cert, "server-ca.crt": m.ServerCA.Cert},
 	}
 	if names.ha {
 		for i, p := range m.Peers {
@@ -451,12 +463,7 @@ func (v *vaultInstall) secrets(ctx context.Context) error {
 			files[names.tls(i)]["ca.crt"] = m.ServerCA.Cert // a voter checks the one it joins
 		}
 	}
-	for name, data := range files {
-		if _, err := v.secret(ctx, name, false, data); err != nil {
-			return err
-		}
-	}
-	return nil
+	return files
 }
 
 func (v *vaultInstall) sealSecret(ctx context.Context) (uid string, err error) {
@@ -471,12 +478,17 @@ func (v *vaultInstall) sealSecret(ctx context.Context) (uid string, err error) {
 	return uid, err
 }
 
+func secretData(files map[string][]byte) map[string]any {
+	data := map[string]any{}
+	for k, b := range files {
+		data[k] = base64.StdEncoding.EncodeToString(b)
+	}
+	return data
+}
+
 // secret creates one Secret, or confirms that the one there is ours byte for byte.
 func (v *vaultInstall) secret(ctx context.Context, name string, immutable bool, data map[string][]byte) (string, error) {
-	want := map[string]any{}
-	for k, b := range data {
-		want[k] = base64.StdEncoding.EncodeToString(b)
-	}
+	want := secretData(data)
 	live, err := v.wl.GetCore(ctx, "secrets", FeatureVault, name)
 	if err == nil && live == nil {
 		obj := map[string]any{"apiVersion": "v1", "kind": "Secret", "type": "Opaque", "data": want,

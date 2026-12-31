@@ -234,7 +234,11 @@ single-voter workload identity cannot authorize three claims.
 the rendered chart in a test, and the record of each member's disk.
 `platformlife/vault_ha.go` starts the second and third voter in the phase
 `joining_voters` and restarts three voters after a chart change
-(`VaultJobs.RestartVoters`, admin `vault/voters/restart`). `readVaultVoters` joins
+(`VaultJobs.RestartVoters`, admin `vault/voters/restart`).
+`platformlife/vault_renew.go` signs new private certificates with the kept
+authorities, seals what is bound to the portal's one again in the same commit
+and restarts the edge and the voters the same way (`VaultJobs.RenewCertificates`,
+admin `vault/certificates/renew`). `readVaultVoters` joins
 the Raft configuration, the autopilot health and the pod of each voter; every
 change waits until all recorded voters pass it. `peerDisk` gets and checks a
 voter's disk before the stage that starts it is rendered. No public

@@ -1244,6 +1244,7 @@ function vaultStatus(in_: Doc): Doc {
           : providerId ? ["published", ""] : ["ready", "Publish it with vault/publish."]
   return { ...base, phase, next, journalSequence: 1, workload: { clusterId: "7f3c1a52-0000-4000-8000-000000000001", volumeHandle: "lab/pve1/local-zfs/vm-9999-pvc-7", ...(in_.spec.vault.replicas === 3 ? { haStage: "complete" } : {}) }, ...(r.recovery ? { recovery: r.recovery } : {}),
     backup: { warn: !r.lastGood, critical: false, running, copies: r.lastGood ? 1 : 0, retentionDays: 7, ...(r.lastGood ? { lastGood: r.lastGood, lastGoodBytes: 5 * 2 ** 20 } : { reason: "no_snapshot" }) },
+    certificates: { expiresAt: r.certificatesEnd ?? "2028-12-30T10:00:00Z", warn: !!r.renewing || Date.parse(r.certificatesEnd ?? "2028-12-30T10:00:00Z") - Date.now() < 60 * 864e5, renewing: !!r.renewing },
     ...(r.custody ? { custody: r.custody } : {}), ...(r.lastExport ? { lastExport: r.lastExport } : {}) }
 }
 const vaultRefuse = (message: string) => { throw new ApiError(409, 409, message) }
@@ -1339,7 +1340,15 @@ on("POST /admin/platform/installations/:id/vault/voters/restart", ({ params }) =
   const in_ = find(params.id), r = vaultRecord(in_.id)
   if (in_.spec.vault?.replicas !== 3) vaultRefuse("This Vault has one voter, and its restart stops the service. Delete its pod in a maintenance window, then Apply again.")
   r.restarting = !r.restarting
-  return { data: r.restarting ? { phase: "restarting_voters", waiting: `The voter bao-${in_.id}-peer-1-0 restarts on the new chart.` } : { phase: "voters_current" } }
+  return { data: r.restarting ? { phase: "restarting_voters", waiting: `The voter bao-${in_.id}-peer-1-0 restarts on the new chart or certificate.` } : { phase: "voters_current" } }
+})
+on("POST /admin/platform/installations/:id/vault/certificates/renew", ({ params }) => {
+  const r = vaultRecord(find(params.id).id)
+  if (r.recovery) vaultRefuse("A recovery case of this Vault is open. Finish it first, then renew the certificates.")
+  r.renewing = !r.renewing
+  if (r.renewing) return { data: { phase: "renewing_certificates", waiting: "Waiting for the private edge to restart with its new certificate." } }
+  r.certificatesEnd = new Date(Date.now() + 730 * 864e5).toISOString()
+  return { data: { phase: "certificates_current" } }
 })
 on("GET /admin/platform/installations/:id/vault/recovery", ({ params }) => {
   const in_ = find(params.id), r = vaultRecord(in_.id), waiting: Doc = { target_ready: "The empty voter on the new disk passed its checks. Continue to restore the snapshot.", restore_posting: "The restore runs, or its process ended. Continue to look.", taking_backup: "Every project is settled. A snapshot of the restored Vault runs, or continue to start it." }

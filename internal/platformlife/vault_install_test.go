@@ -208,6 +208,10 @@ func (f *installFixture) GetClusterScoped(_ context.Context, _, _, plural, name 
 func (f *installFixture) GetCR(_ context.Context, _, _, plural, _, name string) (map[string]any, error) {
 	return f.core[plural+"/"+name], nil
 }
+func (f *installFixture) MergePatchCR(_ context.Context, _, _, plural, _, name string, _ map[string]any) (map[string]any, error) {
+	f.t.Error("changed the template of", plural, name)
+	return nil, vault.ErrUnavailable
+}
 func (f *installFixture) DryRunCreatePod(context.Context, string, map[string]any) error {
 	if f.mode == "admission" {
 		return &kamajik8s.APIError{Status: http.StatusForbidden, Message: "policy says no"}

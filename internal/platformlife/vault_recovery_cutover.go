@@ -8,6 +8,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
 // VaultCutover is what the project service gets to settle the access of every
@@ -124,36 +125,15 @@ func (x *vaultRecoveryRun) runsOn(ctx context.Context, in *Installation) error {
 // portal's logins and the evidence material are bound to that record, so they are
 // sealed again in the same commit. The old disks stay, and an Apply accepts them.
 func (x *vaultRecoveryRun) record(ctx context.Context, next *Installation) error {
-	material, err := x.r.openMaterial(x.v.keys)
+	sec, r, err := x.r.resealVault(x.v.keys, x.v.in, next, x.v.sec, nil)
 	if err != nil {
-		return ErrVaultPreserved
+		return err
 	}
-	var identity vaultTLSIdentity
-	defer func() { clear(identity.Key) }()
-	var login vaultAppRole
-	sec, sealed := *x.v.sec, *x.v.sec.Vault
-	sec.Vault = &sealed
-	if x.v.in.openVaultCredential(x.v.keys, vaultTLSPurpose, sealed.RuntimeTLS, &identity) != nil ||
-		x.v.in.openVaultCredential(x.v.keys, vaultLoginPurpose, sealed.Provisioner, &login) != nil {
-		return ErrVaultPreserved
-	}
-	if sealed.RuntimeTLS, err = next.sealVaultCredential(x.v.keys, vaultTLSPurpose, identity); err != nil {
-		return ErrVaultPreserved
-	}
-	if sealed.Provisioner, err = next.sealVaultCredential(x.v.keys, vaultLoginPurpose, login); err != nil {
-		return ErrVaultPreserved
-	}
-	r, site := *x.r, *x.r.Site
-	site.WorkloadDigest = vaultWorkloadDigest(next)
-	r.Site = &site
 	r.RetainedDisks = append(slices.Clone(r.RetainedDisks), x.v.in.Status.Vault.Workload)
 	if r.Recovery.Action == "" { // else kept since the other voters began to join
 		r.Recovery.Action = VaultRecoveryAction(r.Recovery.Phase)
 	}
 	r.Recovery.Target, r.Recovery.Phase = next.Status.Vault.Workload, vaultRecoverySettling
-	if !r.matchesSite(next) || r.sealMaterial(x.v.keys, material) != nil {
-		return ErrVaultPreserved
-	}
 	if err := x.rebind(ctx, next, &sec, &r); err != nil {
 		return err
 	}
@@ -161,15 +141,63 @@ func (x *vaultRecoveryRun) record(ctx context.Context, next *Installation) error
 	return nil
 }
 
+// resealVault is sec and the record for next, which is in with another workload
+// record: what is bound to that record is sealed again. client replaces the
+// portal's certificate, nil keeps it. The caller commits all three at once.
+func (r *vaultJobRecord) resealVault(keys *textcrypt.BlobKeys, in, next *Installation, old *Secrets, client *vaultKeyPair) (Secrets, vaultJobRecord, error) {
+	fail := func() (Secrets, vaultJobRecord, error) { return Secrets{}, vaultJobRecord{}, ErrVaultPreserved }
+	material, err := r.openMaterial(keys)
+	if err != nil || old.Vault == nil {
+		return fail()
+	}
+	var identity vaultTLSIdentity
+	defer func() { clear(identity.Key) }()
+	var login vaultAppRole
+	sec, sealed := *old, *old.Vault
+	sec.Vault = &sealed
+	if in.openVaultCredential(keys, vaultTLSPurpose, sealed.RuntimeTLS, &identity) != nil ||
+		in.openVaultCredential(keys, vaultLoginPurpose, sealed.Provisioner, &login) != nil {
+		return fail()
+	}
+	if client != nil {
+		clear(identity.Key)
+		identity.Cert, identity.Key = client.Cert, slices.Clone(client.Key)
+	}
+	if sealed.RuntimeTLS, err = next.sealVaultCredential(keys, vaultTLSPurpose, identity); err != nil {
+		return fail()
+	}
+	if sealed.Provisioner, err = next.sealVaultCredential(keys, vaultLoginPurpose, login); err != nil {
+		return fail()
+	}
+	after, site := *r, *r.Site
+	site.WorkloadDigest = vaultWorkloadDigest(next)
+	after.Site = &site
+	if !after.matchesSite(next) || after.sealMaterial(keys, material) != nil {
+		return fail()
+	}
+	return sec, after, nil
+}
+
 func (s *Store) saveRestoredVault(ctx context.Context, in *Installation, sec *Secrets, r *vaultJobRecord) error {
-	old, now := r.RetainedDisks[len(r.RetainedDisks)-1], time.Now().UTC()
+	return s.saveResealedVault(ctx, r.RetainedDisks[len(r.RetainedDisks)-1], in, sec, r)
+}
+
+// saveResealedVault commits the result of resealVault. old is the workload
+// record that it replaces. Without a sealed set in sec the stored one stays.
+func (s *Store) saveResealedVault(ctx context.Context, old VaultWorkload, in *Installation, sec *Secrets, r *vaultJobRecord) error {
+	now := time.Now().UTC()
 	return s.DB.WithTx(ctx, func(tc context.Context) error {
-		ok, err := s.installations().SetFieldsOne(tc, pgdoc.M{"_id": in.ID, "status.vault.sealId": in.Status.Vault.SealID, "status.vault.workload.claimUid": old.ClaimUID},
+		ok, err := s.installations().SetFieldsOne(tc, pgdoc.M{"_id": in.ID, "status.vault.sealId": in.Status.Vault.SealID,
+			"status.vault.workload.claimUid": old.ClaimUID, "status.vault.workload.clientCertSha256": old.ClientCertSum},
 			pgdoc.M{"status.vault.workload": in.Status.Vault.Workload, "updatedAt": now}, nil)
 		if err != nil || !ok {
 			return ErrVaultPreserved
 		}
-		ok, err = s.secrets().SetByID(tc, in.ID, pgdoc.M{"vault.runtimeTls": sec.Vault.RuntimeTLS, "vault.provisioner": sec.Vault.Provisioner, "updatedAt": now}, nil)
+		set := pgdoc.M{"vault.runtimeTls": sec.Vault.RuntimeTLS, "vault.provisioner": sec.Vault.Provisioner, "updatedAt": now}
+		if sec.Vault.Bootstrap != (vaultCredentialBlob{}) {
+			set["vault.bootstrap"] = sec.Vault.Bootstrap
+		}
+		ok, err = s.secrets().SetByID(tc, in.ID, set, nil)
 		if err != nil || !ok {
 			return ErrVaultPreserved
 		}

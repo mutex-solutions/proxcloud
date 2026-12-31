@@ -346,6 +346,11 @@ func (x *vaultRecoveryRun) startTarget(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if !b.Replaces.IsZero() { // a renewal began before the case
+		if waiting, err := x.v.placeCertificates(ctx, b); err != nil || waiting != "" {
+			return waiting, err
+		}
+	}
 	initialize, err := b.Restore.RestoreInit()
 	if err != nil {
 		return "", err
@@ -445,11 +450,11 @@ func (x *vaultRecoveryRun) observe(ctx context.Context) (p VaultRestoreProof, t 
 	if !p.TargetIsolated || voter == nil || !mountsBootstrap(voter) || dig(voter, "metadata", "deletionTimestamp") != nil || condition(voter, "Ready") != "True" {
 		return wait("Waiting for the empty voter on the new disk.")
 	}
-	var m vaultTLSIdentity
-	defer func() { clear(m.Key) }()
-	if x.v.in.openVaultCredential(x.v.keys, vaultTLSPurpose, x.v.sec.Vault.RuntimeTLS, &m) != nil || !m.matches(x.v.in.Status.Vault.Workload, time.Now()) {
-		return fail(VaultInstallStop("The portal's certificate for Vault does not open or has expired."))
+	m, err := x.v.portalIdentity()
+	if err != nil {
+		return fail(err)
 	}
+	defer clear(m.Key)
 	if c, err = x.dial(m.CA, m.Cert, m.Key); err != nil {
 		return fail(ErrVaultPreserved)
 	}

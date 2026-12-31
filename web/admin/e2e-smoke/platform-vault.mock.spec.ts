@@ -280,7 +280,7 @@ test("three voters from the preparation to the publication, and a restart that w
   await expect(voters).toContainText("Active, caught up. Machine pc-platform-system-1, disk on the Proxmox host pve1.")
   await expect(voters).toContainText("Standby, caught up. Machine pc-platform-system-3, disk on the Proxmox host pve3.")
   await button(page, "Restart the voters").click()
-  await expect(page.getByText(/^Restart the voters: Restarting the voters\. The voter bao-.*-peer-1-0 restarts on the new chart\.$/)).toBeVisible()
+  await expect(page.getByText(/^Restart the voters: Restarting the voters\. The voter bao-.*-peer-1-0 restarts on the new chart or certificate\.$/)).toBeVisible()
   await expect(button(page, "Restart the voters")).toBeDisabled()
   await expect(page.getByText("Every voter runs the applied chart.")).toBeVisible({ timeout: 20_000 })
   expect(await sent(page, "voters/restart")).toHaveLength(2)
@@ -301,6 +301,20 @@ test("a voter that is not back, and a restart that is refused: the reason, and a
   await expect(button(page, "Restart the voters")).toBeDisabled()
   await button(page, "Read the status again").click()
   await expect(button(page, "Restart the voters")).toBeEnabled()
+})
+
+test("private certificates that have ended are renewed, and a renewal that stopped goes on", async ({ page }) => {
+  await open(page, { phase: "awaiting_custody", published: true, rows: { ...CONFIRMED, lastGood: LAST_GOOD, certificatesEnd: "2026-12-01T10:00:00Z" } })
+  await expect(page.getByText(/ended on .*The portal cannot reach Vault until they are renewed\./)).toBeVisible()
+  await expect(page.getByText(/Vault does not answer for about a minute/)).toBeVisible()
+  await expectAccessible(page)
+  await button(page, "Renew the certificates").click()
+  await expect(page.getByText("Renew the certificates: Renewing the certificates. Waiting for the private edge to restart with its new certificate.")).toBeVisible()
+  await button(page, "Stop looking").click()
+  await button(page, "Continue the renewal").click()
+  await expect(page.getByText("The portal, the private edge and every voter have new certificates.")).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByText(/Renew them in the 60 days before\./)).toBeVisible()
+  expect(await sent(page, "certificates/renew")).toHaveLength(2)
 })
 
 // Fills the form that closes Vault and sends it by keyboard.

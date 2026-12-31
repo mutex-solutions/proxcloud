@@ -50,6 +50,9 @@ type vaultBootstrap struct {
 	RecoveryCase string               `json:",omitempty"`
 	Rotated      vault.BootstrapRoles `json:",omitzero"`
 	Restore      vaultAppRole         `json:",omitzero"`
+	// Replaces is set while a renewal is open: the end of the certificates that
+	// Server, Edge and Peers replace. See VaultJobs.RenewCertificates.
+	Replaces time.Time `json:",omitzero"`
 }
 
 func (vaultBootstrap) String() string     { return "[private Vault bootstrap]" }
@@ -132,6 +135,9 @@ func (in *Installation) dropVaultBootstrap(keys *textcrypt.BlobKeys, sec *Secret
 	}
 	kept := vaultBootstrap{ServerCA: m.ServerCA, ClientCA: m.ClientCA, RecoveryCase: m.RecoveryCase, Rotated: m.Rotated, Restore: m.Restore}
 	kept.Roles.Recovery = m.Roles.Recovery
+	if !m.Replaces.IsZero() { // the voters may not have them yet
+		kept.Server, kept.Edge, kept.Peers, kept.Replaces = m.Server, m.Edge, m.Peers, m.Replaces
+	}
 	if !confirmed {
 		kept.Roles.BreakGlass = m.Roles.BreakGlass
 	}
@@ -144,8 +150,9 @@ func (in *Installation) dropVaultBootstrap(keys *textcrypt.BlobKeys, sec *Secret
 }
 
 // issueLeaves signs the voter, edge and portal certificates with the kept
-// authorities. A renewal calls it again: the trust files stay as they are. Its
-// caller also records the new client certificate and seals the logins again.
+// authorities. A renewal calls it again: the trust files stay as they are.
+// renewVaultLeaves also records the new client certificate and seals the logins
+// again.
 func (m *vaultBootstrap) issueLeaves(in *Installation, now time.Time) error {
 	type leaf struct {
 		to         *vaultKeyPair

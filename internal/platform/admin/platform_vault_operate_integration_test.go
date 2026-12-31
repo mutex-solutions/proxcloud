@@ -66,6 +66,7 @@ func TestVaultRoutesBeforeCustody(t *testing.T) {
 		{"POST", base + "/custody", `{"recipient":"key","fingerprint":"AB CD"}`, "VAULT_ISSUE_RECOVERY_KIT", "not enrolled yet"},
 		{"POST", base + "/custody/confirm", `{"answer":"typed-answer"}`, "VAULT_CONFIRM_RECOVERY_KIT", "not confirmed"},
 		{"POST", base + "/snapshot", ``, "VAULT_SNAPSHOT", "No snapshot"},
+		{"POST", base + "/certificates/renew", ``, "VAULT_RENEW_CERTIFICATES", "no enrolled Vault"},
 		{"GET", base + "/export", ``, "VAULT_EXPORT", "Nothing was exported"},
 		{"POST", base + "/withdraw", `{"rev":4,"confirm":"WITHDRAW VAULT ` + id + `"}`, "VAULT_WITHDRAW", "not published"},
 	} {

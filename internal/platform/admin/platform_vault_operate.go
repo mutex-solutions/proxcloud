@@ -83,6 +83,23 @@ func (h *Handler) platformVaultRestartVoters(w http.ResponseWriter, r *http.Requ
 	})
 }
 
+// platformVaultRenewCertificates renews the private certificates as far as it can go now and says what it waits for.
+func (h *Handler) platformVaultRenewCertificates(w http.ResponseWriter, r *http.Request) {
+	rc := h.vaultOperator(w, r)
+	if rc == nil {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	log := h.vaultAudit(rc.Sub, id, "VAULT_RENEW_CERTIFICATES")
+	continueVault(r.Context(), w, func(ctx context.Context, outcome, _ string) error { return log(ctx, outcome) }, func() (platformlife.VaultInstallProgress, error) {
+		p, err := h.vaultSpace.RenewCertificates(r.Context(), id)
+		if err != nil {
+			err = platformlife.VaultRefusal(err, platformlife.VaultInstallStop("The renewal did not go on. Read the Vault status, then try again."))
+		}
+		return p, err
+	})
+}
+
 // SetVaultMetering records whether this API records Vault usage for billing: the console says so beside the rates.
 func (h *Handler) SetVaultMetering(on bool) { h.vaultMetering = on }
 

@@ -98,7 +98,7 @@ Vault access for customers stays open during an Apply that stays on the installe
 | `recovery` | The [recovery procedure](managed-vault-recovery-fence.md#restore-a-snapshot-on-a-new-disk). `recovery` in the answer names its step. |
 | `record_inconsistent` | Keep the disk. The saved record is missing or belongs to another voter, seal or disk. |
 
-The answer also has the seal, cluster and disk IDs, the snapshot times, sizes and copies, the recipient of the recovery kit and the size and SHA-256 of the last complete export. It has no key, login or challenge.
+The answer also has the seal, cluster and disk IDs, the end of the [private certificates](#private-certificates), the snapshot times, sizes and copies, the recipient of the recovery kit and the size and SHA-256 of the last complete export. It has no key, login or challenge.
 
 ### Three voters
 
@@ -114,6 +114,22 @@ After an Apply with a new Vault chart the voters keep the old one until they are
 4. When all three run the new chart, it records the chart version, and applications can log in through the workload edge again.
 
 If the first restarted voter does not come back, the other two go on serving and nothing more is restarted. Look at its pod and log. After an Apply that repairs the cause, delete only the pod of that voter, then go on with the requests.
+
+### Private certificates
+
+The voters, the private edge and the portal prove themselves to each other with certificates that the portal signed when Vault was set up. They last two years. When they have ended, the portal cannot reach Vault, and it is closed for every project. The data is not affected. Nothing renews them by itself, so do it in the last 60 days: from then on the row `vault` of the Check is a warning and names the date. The status has it as `certificates.expiresAt` all the time.
+
+`POST …/vault/certificates/renew` renews all of them, in the console **Renew the certificates**. It needs an interactive operator and a platform whose last run has finished. Each request goes as far as it can and answers `{"phase": "renewing_certificates", "waiting": ...}`. Send it again until the phase is `certificates_current`; one more request after that starts another renewal.
+
+1. It signs the new certificates with the authorities that the portal keeps sealed, and stores them before any of them leaves the portal. What trusts the old ones trusts the new ones too, so both work next to each other.
+2. It writes them to the platform cluster and restarts the private edge.
+3. It restarts the voters like [after a new chart](#three-voters): a snapshot first if the last one is older than an hour, then one voter at a time. A new chart that waits for this restart is taken too. **With one voter** Vault does not answer from the stop of its pod until it is ready again, about a minute: use a maintenance window.
+
+The same request works when the certificates have ended already. Vault gives no snapshot then and does not say which voter is active, so the request goes by the pods that Kubernetes calls ready, and the disruption budget keeps two of three voters running. The hour of the renewal and the one next to it may not be charged.
+
+A renewal and a [recovery case](managed-vault-recovery-fence.md#restore-a-snapshot-on-a-new-disk) do not run at the same time. With ended certificates no recovery can be opened: send one renewal request first, also when the voter is lost. It gives the portal its new certificate, and the recovery takes the rest along. Go on with the renewal when the case is finished.
+
+The authorities last ten years, and no certificate outlives them. This action does not renew them. It does not touch the [certificate of the workload edge](../deploy/charts/proxcloud-vault/README.md#enroll-or-renew-the-native-edge) or the public one either.
 
 ## 3. Verify custody, continuity, backup and workload access
 

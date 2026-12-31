@@ -254,6 +254,7 @@ type VaultJobs struct {
 	continuity VaultContinuity
 	// evidence replaces newVaultEvidence in a test.
 	evidence func(context.Context, *Installation, VaultEvidenceMaterial) (vaultEvidenceRuntime, error)
+	cluster  vaultRenewCluster // the same for the clients of a renewal
 	proofMu  sync.Mutex
 	proofs   map[string]*vaultProof // by installation; only for WithVaultRead
 

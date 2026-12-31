@@ -165,6 +165,12 @@ func (j *VaultJobs) BeginVaultRecovery(ctx context.Context, id string, q VaultRe
 		if err != nil {
 			return err
 		}
+		// Later is too late: a renewal waits for the end of the case, and the case for the portal's certificate.
+		identity, err := x.v.portalIdentity()
+		if err != nil {
+			return VaultInstallStop(err.Error() + " Send vault/certificates/renew once, then open the recovery again. Nothing was closed.")
+		}
+		clear(identity.Key)
 		material, err := r.openMaterial(j.Store.Keys)
 		if err != nil {
 			return ErrVaultPreserved

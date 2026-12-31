@@ -134,7 +134,8 @@ so a repeat after a lost answer changes nothing:
 
 The commit that ends the phase also removes the used logins, store keys and
 certificates from the sealed set. What stays is the break-glass login for the
-recovery kit and what recovery and certificate renewal need.
+recovery kit and what recovery and
+[certificate renewal](managed-vault.md#private-certificates) need.
 
 ## Why the disk is taken for new
 

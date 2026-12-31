@@ -74,6 +74,20 @@ func (v VaultVoter) problem() string {
 	return ""
 }
 
+// podVaultVoter is what Kubernetes alone says of a voter.
+func podVaultVoter(ctx context.Context, wl vaultPodReader, name string) (v VaultVoter, err error) {
+	v.Name = name
+	if v.pod, err = wl.GetCore(ctx, "pods", FeatureVault, name); err != nil {
+		return v, vault.ErrUnavailable
+	}
+	ready := cond(v.pod, "Ready")
+	since, bad := time.Parse(time.RFC3339, str(ready, "lastTransitionTime"))
+	v.Machine = str(v.pod, "spec", "nodeName")
+	v.Ready = str(ready, "status") == "True" && dig(v.pod, "metadata", "deletionTimestamp") == nil
+	v.settled = bad == nil && time.Since(since) >= vaultVoterSettles
+	return v, nil
+}
+
 // readVaultVoters looks at the first count voters. A member of the Raft
 // configuration that is none of them is an error: this Vault did not make it.
 func readVaultVoters(ctx context.Context, wl vaultPodReader, raft vaultRaft, token string, names vaultNames, count int) ([]VaultVoter, error) {
@@ -87,16 +101,10 @@ func readVaultVoters(ctx context.Context, wl vaultPodReader, raft vaultRaft, tok
 	}
 	voters := make([]VaultVoter, count)
 	for i := range voters {
-		v := VaultVoter{Name: names.pod(i), Healthy: healthy[names.pod(i)]}
-		if v.pod, err = wl.GetCore(ctx, "pods", FeatureVault, v.Name); err != nil {
-			return nil, vault.ErrUnavailable
+		if voters[i], err = podVaultVoter(ctx, wl, names.pod(i)); err != nil {
+			return nil, err
 		}
-		ready := cond(v.pod, "Ready")
-		since, err := time.Parse(time.RFC3339, str(ready, "lastTransitionTime"))
-		v.Machine = str(v.pod, "spec", "nodeName")
-		v.Ready = str(ready, "status") == "True" && dig(v.pod, "metadata", "deletionTimestamp") == nil
-		v.settled = err == nil && time.Since(since) >= vaultVoterSettles
-		voters[i] = v
+		voters[i].Healthy = healthy[names.pod(i)]
 	}
 	for _, s := range servers {
 		i := slices.IndexFunc(voters, func(v VaultVoter) bool { return v.Name == s.NodeID })
@@ -362,9 +370,15 @@ func (j *VaultJobs) RestartVoters(ctx context.Context, id string) (VaultInstallP
 		})
 		return needSnapshot, err
 	}
+	return j.snapshotFirst(ctx, id, &p, step)
+}
+
+// snapshotFirst runs step, which fills p. When step stops before a change
+// because it needs a snapshot, it takes one and runs step again.
+func (j *VaultJobs) snapshotFirst(ctx context.Context, id string, p *VaultInstallProgress, step func(fresh bool) (needSnapshot bool, err error)) (VaultInstallProgress, error) {
 	needSnapshot, err := step(false)
 	if err != nil || !needSnapshot {
-		return p, err
+		return *p, err
 	}
 	// A big snapshot outlives this request. The next call finds it.
 	done := make(chan error, 1)
@@ -372,13 +386,13 @@ func (j *VaultJobs) RestartVoters(ctx context.Context, id string) (VaultInstallP
 	select {
 	case err := <-done:
 		if err != nil {
-			return p, err
+			return *p, err
 		}
 		_, err = step(true)
-		return p, err
+		return *p, err
 	case <-time.After(30 * time.Second):
 		p.Waiting = "A snapshot from before the restart is running. No voter was restarted yet."
-		return p, nil
+		return *p, nil
 	}
 }
 
@@ -395,27 +409,9 @@ func (rt vaultEvidenceRuntime) restartVoter(ctx context.Context, in *Installatio
 	if err != nil {
 		return p, err
 	}
-	var old []string
-	next := -1
-	for i, v := range voters {
-		if why := v.problem(); why != "" {
-			p.Waiting = "No other voter is restarted while the voter " + v.Name + " is not back: " + why
-			return p, nil
-		}
-		set, err := wl.GetCR(ctx, "apps", "v1", "statefulsets", FeatureVault, in.vaultNames().set(i))
-		if err != nil {
-			return p, errVaultVoterAway
-		}
-		if !vaultSetObserved(set) {
-			p.Waiting = "Waiting for Kubernetes to take the chart of the voter " + v.Name + "."
-			return p, nil
-		}
-		if vaultPodCurrent(set, v.pod) {
-			continue
-		}
-		if old = append(old, v.Name); next < 0 || voters[next].Leader {
-			next = i
-		}
+	next, old, waiting, err := nextVaultVoter(ctx, wl, in.vaultNames(), voters)
+	if p.Waiting = waiting; err != nil || waiting != "" {
+		return p, err
 	}
 	if next < 0 {
 		p.Phase = vaultRestarted
@@ -426,7 +422,7 @@ func (rt vaultEvidenceRuntime) restartVoter(ctx context.Context, in *Installatio
 		return p, nil
 	}
 	v := voters[next]
-	if v.Leader {
+	if v.Leader && len(voters) > 1 {
 		// The token is revoked through a voter that may not be there yet, and who
 		// is active now is read by the next call. Only a refusal ends it.
 		var refused error
@@ -435,22 +431,53 @@ func (rt vaultEvidenceRuntime) restartVoter(ctx context.Context, in *Installatio
 			return refused
 		})
 		if refused != nil && !errors.Is(refused, vault.ErrUnavailable) {
-			return p, VaultInstallStop("The active voter " + v.Name + " refuses to hand over its role. The two others run the new chart; this one was not restarted.")
+			return p, VaultInstallStop("The active voter " + v.Name + " refuses to hand over its role. The two others were restarted; this one was not.")
 		}
 		p.Waiting = "The active voter " + v.Name + " hands over its role. It is restarted when another voter is active."
 		return p, nil
 	}
-	// Not a delete: a drain may have taken another voter since the check above,
-	// and the disruption budget counts both.
+	p.Waiting, err = evictVaultVoter(ctx, wl, v, old)
+	return p, err
+}
+
+// nextVaultVoter is the voter to restart now, an active one last, and the names
+// of all that still have to: -1 when each pod has the template of its set. It
+// waits while a voter does not count.
+func nextVaultVoter(ctx context.Context, wl vaultRestartCluster, names vaultNames, voters []VaultVoter) (next int, old []string, waiting string, err error) {
+	next = -1
+	for i, v := range voters {
+		if why := v.problem(); why != "" && len(voters) == 1 {
+			return -1, nil, "Waiting for the voter " + v.Name + ": " + why, nil
+		} else if why != "" {
+			return -1, nil, "No other voter is restarted while the voter " + v.Name + " is not back: " + why, nil
+		}
+		set, err := wl.GetCR(ctx, "apps", "v1", "statefulsets", FeatureVault, names.set(i))
+		if err != nil {
+			return -1, nil, "", errVaultVoterAway
+		}
+		if !vaultSetObserved(set) {
+			return -1, nil, "Waiting for Kubernetes to take the change of the voter " + v.Name + ".", nil
+		}
+		if vaultPodCurrent(set, v.pod) {
+			continue
+		}
+		if old = append(old, v.Name); next < 0 || voters[next].Leader {
+			next = i
+		}
+	}
+	return next, old, "", nil
+}
+
+// evictVaultVoter restarts v. It does not delete the pod: a drain may have taken
+// another voter since the last look, and the disruption budget counts both.
+func evictVaultVoter(ctx context.Context, wl vaultRestartCluster, v VaultVoter, old []string) (waiting string, err error) {
 	switch err := wl.EvictPod(ctx, FeatureVault, v.Name, str(v.pod, "metadata", "uid")); {
 	case kamajik8s.DisruptionRefused(err):
-		p.Waiting = "Kubernetes does not let the voter " + v.Name + " stop now: another voter is being evicted or is not ready, and two must run."
-		return p, nil
+		return "Kubernetes does not let the voter " + v.Name + " stop now: another voter is being evicted or is not ready, and two must run.", nil
 	case err != nil:
-		return p, VaultInstallStop("The pod vault/" + v.Name + " could not be evicted. Send the request again.")
+		return "", VaultInstallStop("The pod vault/" + v.Name + " could not be evicted. Send the request again.")
 	}
-	p.Waiting = "The voter " + v.Name + " restarts on the new chart. Still on the old one before it: " + strings.Join(old, ", ") + "."
-	return p, nil
+	return "The voter " + v.Name + " restarts on the new chart or certificate. Still on the old one before it: " + strings.Join(old, ", ") + ".", nil
 }
 
 func vaultSetObserved(set map[string]any) bool {

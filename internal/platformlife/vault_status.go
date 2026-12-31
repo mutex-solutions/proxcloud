@@ -39,7 +39,9 @@ type VaultSiteStatus struct {
 	Custody           *VaultCustodyStatus `json:"custody,omitempty"`
 	LastExport        *VaultExportReceipt `json:"lastExport,omitempty"`
 	Recovery          string              `json:"recovery,omitempty"`
-	ProviderID        string              `json:"providerId,omitempty"`
+	// Certificates are the private ones, not the public one of the workload edge.
+	Certificates *VaultCertificateStatus `json:"certificates,omitempty"`
+	ProviderID   string                  `json:"providerId,omitempty"`
 	// Metering is of the whole portal: without it no Vault is charged, whatever its rate. The HTTP handler sets it.
 	Metering bool `json:"metering"`
 }
@@ -82,7 +84,9 @@ func (j *VaultJobs) Status(ctx context.Context, id string) (VaultSiteStatus, err
 	if err != nil {
 		return VaultSiteStatus{}, err
 	}
-	s := r.siteStatus(in, time.Now().UTC(), j.Enabled, r != nil && j.anchored(ctx, r))
+	now := time.Now().UTC()
+	s := r.siteStatus(in, now, j.Enabled, r != nil && j.anchored(ctx, r))
+	s.Certificates = j.Store.certificateStatus(ctx, in, now)
 	if s.Phase != vaultPublished && s.Phase != vaultBackupStale {
 		return s, nil
 	}
@@ -194,6 +198,9 @@ func (s VaultSiteStatus) Check() Check {
 	}
 	if s.Phase != vaultPublished && s.Phase != vaultReady {
 		c.Status = CheckWarn
+	}
+	if s.Certificates != nil && s.Certificates.Warn {
+		c.Status, c.Message = CheckWarn, c.Message+" "+s.Certificates.says(time.Now())
 	}
 	return c
 }
