@@ -133,7 +133,7 @@ func (f *installFixture) RaftServers(_ context.Context, token string) (servers [
 }
 
 func (f *installFixture) RaftHealth(context.Context, string) (map[string]bool, error) {
-	return map[string]bool{f.haNames().pod(0): f.mode != "first voter silent", f.haNames().pod(1): f.mode != "peer behind", f.haNames().pod(2): true}, nil
+	return map[string]bool{f.haNames().pod(0): f.mode != "first voter silent", f.haNames().pod(1): f.mode != "peer behind", f.haNames().pod(2): f.mode != "third voter behind"}, nil
 }
 
 func TestVaultInstallJoinsThreeVoters(t *testing.T) {

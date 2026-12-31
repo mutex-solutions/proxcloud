@@ -66,7 +66,7 @@ review. The API steps are:
 
 | `phase` | What happened |
 | --- | --- |
-| `recovery_fenced` | Vault is closed. The old voter is being stopped: Argo CD's application first, then the StatefulSet. It goes on only when no pod uses a Vault disk. |
+| `recovery_fenced` | Vault is closed. The old voters are being stopped: Argo CD's application first, then every StatefulSet. It goes on only when no pod uses a Vault disk. |
 | `source_stopped` | The claim of the next disk is made, `raft-r1-bao-<installation>-0` for the first restore. A claim that is not from this case is left alone and its number skipped. |
 | `target_claimed` | The voter starts on the new disk with the same seal and certificates. Its only login may put a snapshot in and nothing else. |
 | `starting_target` | The disk, the seal, the pods and the login of the empty voter are checked. |
@@ -74,13 +74,33 @@ review. The API steps are:
 | `restore_posting` | The snapshot is read, checked and sent, once. The restored voter gets new service logins and passes the checks below. |
 | `restore_stopped` | The stored snapshot is not the recorded one or could not be read, so nothing was sent. `continue` tries again. |
 | `restore_uncertain` | The answer was lost. `continue` asks the new voter and never sends again. If the original cluster does not answer there, [replace the case](vault-continuity.md#starting-a-recovery-case). |
-| `rebuild_grants`, `replay_journal`, `owner_review` | The data is back on the new disk. The value says what the journal proves (see below). The voter restarts without the file that let the snapshot in, must be the original cluster, and becomes the recorded one. |
+| `rebuild_grants`, `replay_journal`, `owner_review` | The data is back on the new disk. The value says what the journal proves (see below). The voter restarts without the file that let the snapshot in, must be the original cluster, and becomes the recorded one (of three voters, only with the other two). |
+| `joining_voters` | Only with [three voters](#three-voters): the second and then the third voter start on their new disks. |
 | `settling_projects` | The journal is completed up to the independent head. Every project gets a new access generation and its entry in the journal. |
 | `taking_backup` | The next `continue` starts a snapshot of the restored Vault in the background. It checks the audit device, the test data and the logins again. The `GET` says why the last try failed. |
 | `releasing` | The independent storage clears the case, then the portal. |
 | `finished` | Vault is open. Runs and settings are allowed again. |
 
 If one step fails, Vault stays closed and the same call tries it again.
+
+### Three voters
+
+The snapshot goes into the first voter alone. The other two join it afterwards
+with empty disks, as at the first setup.
+
+- All three old voters are stopped before a new disk is made. None of them, and
+  none of their claims, is used again.
+- At `source_stopped` the portal makes a claim for each voter with the same
+  number, `raft-bao-<installation>-ha-r1-<set>-<n>` for the first restore. If one
+  of the three names is taken, the next number is used for all.
+- In `joining_voters` the next voter starts when the ones before it are healthy
+  and its own disk is there, on a Proxmox host without another new voter. `waiting`
+  names the voter and what is missing. The rules are those of
+  [the setup](managed-vault-raft-claim.md#three-voters).
+- Vault stays closed, and the old disks stay the recorded ones, until the active
+  voter counts all three as healthy. So all three system hosts must work. With two
+  of them, repair the third one and continue.
+- The three old disks and the three new ones need space at the same time.
 
 ### What a project finds after a restore
 
@@ -114,8 +134,6 @@ again, and a raised minimum version of a key is back at its old value.
 
 If you opened a case by mistake, or the old voter works after all, you can end
 the case without a restore as long as the phase is `recovery_fenced` and the old
-voter still runs on its disk. Nothing is lost, and all logins keep working. Use
-**Abandon the recovery** in the console, or send
 `POST .../vault/recovery/abandon`:
 
 ```json
@@ -138,9 +156,7 @@ The portal never deletes a Raft claim here: the old disk and the disk of every
 replaced case stay. An Apply accepts them next to the disk in use. A machine that is lost with the old voter blocks the first
 phase, because its pod can still write. Make sure that the machine is off before
 you delete that pod by hand. A restore needs the recorded `vault` namespace with
-its TLS Secrets; it does not rebuild a lost platform cluster. A Vault with
-[three voters](managed-vault-raft-claim.md#three-voters) cannot be restored this
-way yet: the request is refused before anything closes.
+its TLS Secrets; it does not rebuild a lost platform cluster.
 
 ## Minimum recovery procedure
 

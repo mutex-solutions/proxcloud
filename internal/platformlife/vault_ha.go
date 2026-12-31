@@ -34,6 +34,13 @@ type vaultRaft interface {
 	RaftHealth(context.Context, string) (map[string]bool, error)
 }
 
+// vaultJoinVoter is what a join asks of the active voter.
+type vaultJoinVoter interface {
+	VerifyActive(context.Context, string) error
+	WithVaultEvidence(context.Context, string, string, func(string) error) error
+	vaultRaft
+}
+
 type vaultPodReader interface {
 	GetCore(context.Context, string, string, string) (map[string]any, error)
 }
@@ -112,7 +119,7 @@ func (v *vaultInstall) peerDisk(ctx context.Context, i int) (m VaultMember, wait
 		return m, "", ErrVaultUnavailable
 	}
 	if str(pvc, "metadata", "uid") != o.claim(i).ClaimUID {
-		return m, "", VaultInstallStop("The claim vault/" + claim + " is gone or was replaced: it is not the one this onboarding created.")
+		return m, "", VaultInstallStop("The claim vault/" + claim + " is gone or was replaced: it is not the one that the portal created for this voter.")
 	}
 	if str(pvc, "status", "phase") == "Pending" {
 		machine := str(pvc, "metadata", "annotations", selectedNodeKey)
@@ -143,9 +150,17 @@ func (v *vaultInstall) peerDisk(ctx context.Context, i int) (m VaultMember, wait
 		return m, "", VaultInstallStop("The disk bound to the claim vault/" + claim + " is not the one the platform's storage driver makes for it. The voter was not started.")
 	}
 	if _, host := vaultDiskHost(handle); slices.Contains(v.in.vaultNodes(), host) {
-		return m, "", VaultInstallStop("The disk of the voter " + name + " is on the Proxmox host " + host + ", which has another voter, so the loss of one host could stop Vault. The voter was not started. Abandon this onboarding, correct the system machines and prepare Vault again.")
+		return m, "", VaultInstallStop("The disk of the voter " + name + " is on the Proxmox host " + host + ", which has another voter, so the loss of one host could stop Vault. The voter was not started. " + v.startOver())
 	}
 	return VaultMember{ClaimUID: o.claim(i).ClaimUID, VolumeUID: volumeUID, VolumeHandle: handle}, "", nil
+}
+
+// startOver is how a set of voters on the wrong machines is given up.
+func (v *vaultInstall) startOver() string {
+	if v.operation != "" {
+		return "Correct the system machines, replace this recovery case with vault-continuity and open the recovery again."
+	}
+	return "Abandon this onboarding, correct the system machines and prepare Vault again."
 }
 
 // peerMachine is a system machine with room for a voter on a host that has none, else empty.
@@ -169,17 +184,9 @@ func (v *vaultInstall) peerMachine(ctx context.Context) (string, error) {
 	return "", nil
 }
 
-// join makes the disk of the voter after the recorded ones, starts that voter
-// and records it once the active one counts it as a healthy voter. The commit
-// of the third one also records the component and leaves the phase: nothing
-// opens with fewer.
+// join records the next voter once it has joined. The commit of the third one
+// also records the component and leaves the phase: nothing opens with fewer.
 func (v *vaultInstall) join(ctx context.Context) (string, error) {
-	r, w := v.in.recordedVault(), v.in.Status.Vault.Workload
-	names, i := v.in.vaultNames(), len(w.members())
-	if r == nil || i >= vaultHAVoters || v.in.verifyVaultMounts(ctx, v.wl, v.sec, v.keys, r) != nil {
-		return "", VaultInstallStop("The recorded namespace, disks or seal are not what the platform cluster has now, or could not be read.")
-	}
-	name := names.pod(i)
 	m, err := v.in.prepareVaultBootstrap(v.keys, v.sec, time.Now())
 	if err != nil {
 		return "", err
@@ -189,62 +196,80 @@ func (v *vaultInstall) join(ctx context.Context) (string, error) {
 		return "", ErrVaultPreserved
 	}
 	defer c.CloseIdleConnections()
-	switch err := c.VerifyActive(ctx, w.ClusterID); {
-	case errors.Is(err, vault.ErrUnavailable):
-		return v.waitingFor(ctx, i, "Waiting for an active voter to answer on the private address. Two voters need each other: if one does not come back, look at its pod."), nil
-	case err != nil:
-		return "", VaultInstallStop("What answers on Vault's private address is not the recorded Vault cluster. No further voter is started. Keep the disks and look at the log of each voter.")
-	}
-	var voters []VaultVoter
-	err = c.WithVaultEvidence(ctx, m.Roles.Evidence.RoleID, m.Roles.Evidence.SecretID, func(token string) (err error) {
-		voters, err = readVaultVoters(ctx, v.wl, c, token, names, i+1)
-		return err
-	})
-	var stop VaultInstallStop
-	if errors.As(err, &stop) {
-		return "", stop
-	}
-	if err != nil {
-		return "Waiting for the active voter to say which voters it has.", nil
-	}
-	for k, old := range voters[:i] {
-		if why := old.problem(); why != "" {
-			return v.waitingFor(ctx, k, "Waiting for the voter "+old.Name+": "+why), nil
-		}
-	}
-	disk, waiting, err := v.peerDisk(ctx, i)
+	next, waiting, err := v.joinNext(ctx, c, m.Roles.Evidence)
 	if err != nil || waiting != "" {
 		return waiting, err
 	}
-	r.HAStage = vaultStages[i]
-	if err := v.applyVault(ctx, r); err != nil {
-		return "", err
-	}
-	if why := voters[i].problem(); why != "" {
-		return v.waitingFor(ctx, i, "Waiting for the voter "+name+": "+why), nil
-	}
-	if slices.ContainsFunc(voters[:i], func(old VaultVoter) bool { return old.Machine == voters[i].Machine }) {
-		return "", VaultInstallStop("The voter " + name + " shares its machine " + voters[i].Machine + " with another voter, so the loss of one host could stop Vault. It was not recorded. Abandon this onboarding, correct the system machines and prepare Vault again.")
-	}
-	next, phase, set := w, vaultJoining, pgdoc.M{}
-	next.Peers[i-1], next.HAStage = disk, vaultStages[i]
+	phase, set := vaultJoining, pgdoc.M{"status.vault.workload": next}
 	components := v.in.Status.Components
 	if next.HAStage == vaultStageThree {
 		components = v.withComponent()
 		phase, set["status.components"] = vaultRunning, components
 	}
-	set["status.vault.workload"] = next
-	v.in.Status.Vault.Workload = next
-	if r := v.in.recordedVault(); r == nil || v.in.verifyVaultMounts(ctx, v.wl, v.sec, v.keys, r) != nil {
-		v.in.Status.Vault.Workload = w
-		return "", ErrVaultPreserved
-	}
 	if err := v.enter(ctx, phase, set); err != nil {
-		v.in.Status.Vault.Workload = w
 		return "", err
 	}
-	v.in.Status.Components = components
+	v.in.Status.Vault.Workload, v.in.Status.Components = next, components
 	return "", nil
+}
+
+// joinNext makes the disk of the voter after the recorded ones, starts that
+// voter and returns the workload with it, once the active one counts it as a
+// healthy voter. The caller commits that.
+func (v *vaultInstall) joinNext(ctx context.Context, c vaultJoinVoter, evidence vault.AppRole) (next VaultWorkload, waiting string, err error) {
+	stop := func(err error) (VaultWorkload, string, error) { return VaultWorkload{}, "", err }
+	wait := func(why string) (VaultWorkload, string, error) { return VaultWorkload{}, why, nil }
+	r, w := v.in.recordedVault(), v.in.Status.Vault.Workload
+	names, i := v.in.vaultNames(), len(w.members())
+	if r == nil || i >= vaultHAVoters || v.in.verifyVaultMounts(ctx, v.wl, v.sec, v.keys, r) != nil {
+		return stop(VaultInstallStop("The recorded namespace, disks or seal are not what the platform cluster has now, or could not be read."))
+	}
+	name := names.pod(i)
+	switch err := c.VerifyActive(ctx, w.ClusterID); {
+	case errors.Is(err, vault.ErrUnavailable):
+		return wait(v.waitingFor(ctx, i, "Waiting for an active voter to answer on the private address. Two voters need each other: if one does not come back, look at its pod."))
+	case err != nil:
+		return stop(VaultInstallStop("What answers on Vault's private address is not the recorded Vault cluster. No further voter is started. Keep the disks and look at the log of each voter."))
+	}
+	var voters []VaultVoter
+	err = c.WithVaultEvidence(ctx, evidence.RoleID, evidence.SecretID, func(token string) (err error) {
+		voters, err = readVaultVoters(ctx, v.wl, c, token, names, i+1)
+		return err
+	})
+	var refused VaultInstallStop
+	if errors.As(err, &refused) {
+		return stop(refused)
+	}
+	if err != nil {
+		return wait("Waiting for the active voter to say which voters it has.")
+	}
+	for k, old := range voters[:i] {
+		if why := old.problem(); why != "" {
+			return wait(v.waitingFor(ctx, k, "Waiting for the voter "+old.Name+": "+why))
+		}
+	}
+	disk, waiting, err := v.peerDisk(ctx, i)
+	if err != nil || waiting != "" {
+		return VaultWorkload{}, waiting, err
+	}
+	r.HAStage = vaultStages[i]
+	if err := v.applyVault(ctx, r); err != nil {
+		return stop(err)
+	}
+	if why := voters[i].problem(); why != "" {
+		return wait(v.waitingFor(ctx, i, "Waiting for the voter "+name+": "+why))
+	}
+	if slices.ContainsFunc(voters[:i], func(old VaultVoter) bool { return old.Machine == voters[i].Machine }) {
+		return stop(VaultInstallStop("The voter " + name + " shares its machine " + voters[i].Machine + " with another voter, so the loss of one host could stop Vault. It was not recorded. " + v.startOver()))
+	}
+	next = w
+	next.Peers[i-1], next.HAStage = disk, vaultStages[i]
+	v.in.Status.Vault.Workload = next
+	defer func() { v.in.Status.Vault.Workload = w }()
+	if r := v.in.recordedVault(); r == nil || v.in.verifyVaultMounts(ctx, v.wl, v.sec, v.keys, r) != nil {
+		return stop(ErrVaultPreserved)
+	}
+	return next, "", nil
 }
 
 // Voters shows each voter of an enrolled Vault. It asks the active one, so
@@ -265,6 +290,9 @@ func (j *VaultJobs) Voters(ctx context.Context, id string) ([]VaultVoter, error)
 	}
 	if !r.matchesSite(in) {
 		return nil, VaultInstallStop("This installation has no enrolled Vault. The answer of vault/continue says what a voter that starts waits for.")
+	}
+	if c := r.Recovery.Target.ClaimUID; r.Recovery.Phase != "" && c != "" && c != in.Status.Vault.Workload.ClaimUID {
+		return nil, VaultInstallStop("A recovery case moves this Vault to new disks. The answer of vault/recovery/continue says what a voter waits for.")
 	}
 	rt, err := j.openVaultEvidence(ctx, in, r)
 	if err != nil {

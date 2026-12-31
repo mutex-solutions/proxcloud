@@ -16,7 +16,11 @@ func cutoverEntry(project, generation string) VaultFenceEntry {
 
 // restoredFixture is a case whose snapshot is on the new disk, on a site with a workload edge.
 func restoredFixture(t *testing.T) *recoveryFixture {
-	f := newRecoveryFixture(t)
+	return restoredFixtureOf(t, newRecoveryFixture(t))
+}
+
+func restoredFixtureOf(t *testing.T, f *recoveryFixture) *recoveryFixture {
+	t.Helper()
 	in, sec := f.load()
 	in.Status.Vault.Native.TLSSecretUID = diskOp
 	in.Spec.Vault.Native = vaultNativeSpecFixture()
@@ -35,7 +39,7 @@ func restoredFixture(t *testing.T) *recoveryFixture {
 func (f *recoveryFixture) continued() (VaultInstallProgress, error) {
 	var p VaultInstallProgress
 	var err error
-	for range 6 {
+	for range 14 {
 		if f.record().Recovery.Phase == "" {
 			return VaultInstallProgress{Phase: VaultRecoveryFinished}, nil
 		}

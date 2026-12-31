@@ -137,8 +137,10 @@ func recoveryHint(phase string) string {
 		return "The outcome of the restore is not known. Continue to ask the new voter."
 	case string(VaultOwnerReview), string(VaultReplayJournal), string(VaultRebuildGrants):
 		return vaultRestoredNote
+	case vaultRecoveryJoining:
+		return "The first voter has the snapshot. Continue to start the other two on their new disks. Vault stays closed until all three are healthy."
 	case vaultRecoverySettling:
-		return "The restored voter is the recorded one. Continue to settle the access of each project."
+		return "The restored Vault is the recorded one. Continue to settle the access of each project."
 	case VaultRecoveryBackup:
 		return "Every project is settled. A snapshot of the restored Vault runs, or continue to start it."
 	case vaultRecoveryReleasing:
@@ -190,9 +192,6 @@ func (j *VaultJobs) beginVaultRecovery(ctx context.Context, id string, q VaultRe
 	err = j.Store.withVaultJob(ctx, id, vaultMutation, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
 		if in.Rev != q.Revision {
 			return VaultInstallStop("The installation has changed: read it again and use its current rev.")
-		}
-		if in.Spec.Vault.threeVoters() {
-			return VaultInstallStop("This version restores a snapshot only for a Vault with one voter, and this one has three. Nothing was closed.")
 		}
 		if !r.matchesSite(in) || r.Site.Challenge != nil || !r.Site.Custody.matches(id, r.SealID, time.Now().UTC()) {
 			return VaultInstallStop("This installation has no enrolled Vault with a confirmed recovery kit, or its record does not match the workload.")
@@ -252,7 +251,16 @@ func (j *VaultJobs) beginVaultRecovery(ctx context.Context, id string, q VaultRe
 func (r *vaultJobRecord) openCase(in *Installation, caseID string, head VaultJournalHead, source VaultSnapshot, q VaultRecoveryRequest, now time.Time) {
 	old := r.Recovery
 	if old.Target.ClaimUID != "" && old.Target.ClaimUID != in.Status.Vault.Workload.ClaimUID {
-		r.RetainedDisks = append(slices.Clone(r.RetainedDisks), old.Target)
+		left := old.Target
+		if in.Spec.Vault.threeVoters() { // a claim can have a disk before its voter is recorded
+			left.HAStage = vaultStageThree
+			for i := range left.Peers {
+				if left.Peers[i].ClaimUID == "" {
+					left.Peers[i].ClaimUID = old.Claim.Peers[i].ClaimUID
+				}
+			}
+		}
+		r.RetainedDisks = append(slices.Clone(r.RetainedDisks), left)
 	}
 	r.Recovery = vaultRecovery{Phase: vaultRecoveryFenced, CaseID: caseID, IndependentlyFenced: head, StartedAt: now, Source: source, KitOpenedAt: now,
 		PortalUntouched: q.PortalUntouched, JournalUntouched: q.JournalUntouched,

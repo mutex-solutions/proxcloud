@@ -377,16 +377,6 @@ func TestVaultAdmissionDuringSnapshotAndRecovery(t *testing.T) {
 			t.Fatal(name, "opened a case", err)
 		}
 	}
-	voters := func(n int) {
-		if ok, err := s.installations().SetByID(ctx, in.ID, pgdoc.M{"spec.vault.replicas": n}, nil); err != nil || !ok {
-			t.Fatal(err)
-		}
-	}
-	voters(vaultHAVoters)
-	if err := begin(request); VaultRefusal(err, nil) == nil || !strings.Contains(err.Error(), "this one has three") || checks != 0 {
-		t.Fatal("a case of three voters", err)
-	}
-	voters(in.Spec.Vault.Replicas)
 	if view, err := jobs.VaultRecovery(ctx, in.ID); err != nil || view.Phase != "" || len(view.Snapshots) != 1 || !view.Snapshots[0].TakenAt.Equal(request.Snapshot) || view.Rev != in.Rev {
 		t.Fatal("wrong preview", view, err)
 	}

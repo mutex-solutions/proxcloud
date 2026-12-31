@@ -67,8 +67,8 @@ type vaultRecovery struct {
 	Source                            VaultSnapshot `json:",omitzero"`
 	KitOpenedAt                       time.Time     `json:",omitzero"`
 	PortalUntouched, JournalUntouched bool          `json:",omitempty"`
-	// Claim is the receipt of the new disk's claim. Target is the workload record
-	// that the restored voter gets; it fills up on the way.
+	// Claim has the receipts of the claims of the new disks. Target is the
+	// workload record that the restored voters get; it fills up on the way.
 	Claim  VaultOnboarding `json:",omitzero"`
 	Target VaultWorkload   `json:",omitzero"`
 }

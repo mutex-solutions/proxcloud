@@ -40,13 +40,13 @@ func (c vaultCaseContinuity) Advance(ctx context.Context, id, cluster, seal stri
 }
 
 // takeTarget restarts the restored voter without the file that let the snapshot
-// in, checks that it is the original cluster on the new disk, and makes it the
-// recorded one.
+// in and checks that it is the original cluster on the new disk. One voter is
+// then the recorded one; of three, the other two join first.
 func (x *vaultRecoveryRun) takeTarget(ctx context.Context) (string, error) {
 	next, st := *x.v.in, *x.v.in.Status.Vault
 	st.Workload = x.r.Recovery.Target
 	next.Status.Vault = &st
-	if r := next.completeVault(); r == nil || next.verifyVaultMounts(ctx, x.wl, x.v.sec, x.v.keys, r) != nil {
+	if r := next.recordedVault(); r == nil || next.verifyVaultMounts(ctx, x.wl, x.v.sec, x.v.keys, r) != nil {
 		return "", VaultInstallStop("The namespace, new disk or seal is not what this case recorded, or could not be read.")
 	}
 	v := *x.v
@@ -68,25 +68,61 @@ func (x *vaultRecoveryRun) takeTarget(ctx context.Context) (string, error) {
 	case err != nil:
 		return "", VaultInstallStop("After its restart the voter on the new disk is not the original Vault cluster. Vault stays closed. Look at the voter's log.")
 	}
+	if next.Spec.Vault.threeVoters() {
+		action := VaultRecoveryAction(x.r.Recovery.Phase)
+		return "", x.enter(ctx, vaultRecoveryJoining, func(rec *vaultRecovery) { rec.Action = action })
+	}
 	return "", x.record(ctx, &next)
 }
 
-// runsOn: the voter's pod uses the recorded disk of in, and no other.
+// joinTarget starts the next voter on its new disk, as the first setup does. The
+// case stays closed, and the old record in place, until all three are healthy.
+func (x *vaultRecoveryRun) joinTarget(ctx context.Context) (string, error) {
+	material, err := x.r.openMaterial(x.v.keys)
+	if err != nil {
+		return "", ErrVaultPreserved
+	}
+	c, err := x.connect()
+	if err != nil {
+		return "", err
+	}
+	defer c.CloseIdleConnections()
+	v := *x.v
+	v.in = x.target()
+	w, waiting, err := v.joinNext(ctx, c, vault.AppRole{RoleID: material.EvidenceRoleID, SecretID: material.EvidenceSecretID})
+	if err != nil || waiting != "" {
+		return waiting, err
+	}
+	if w.HAStage != vaultStageThree {
+		return "", x.enter(ctx, vaultRecoveryJoining, func(rec *vaultRecovery) { rec.Target = w })
+	}
+	next, st := *x.v.in, *x.v.in.Status.Vault
+	st.Workload = w
+	next.Status.Vault = &st
+	if err := x.runsOn(ctx, &next); err != nil {
+		return "", err
+	}
+	return "", x.record(ctx, &next)
+}
+
+// runsOn: the pod of each voter uses its recorded disk of in, and no other.
 func (x *vaultRecoveryRun) runsOn(ctx context.Context, in *Installation) error {
 	names := in.vaultNames()
-	pod, err := x.wl.GetCore(ctx, "pods", FeatureVault, names.pod(0))
-	if err != nil {
-		return ErrVaultUnavailable
-	}
-	if pod == nil || mountsBootstrap(pod) || dig(pod, "metadata", "deletionTimestamp") != nil || !slices.Equal(podClaims(pod), []string{names.claim(0).Name()}) {
-		return VaultInstallStop("The pod vault/" + names.pod(0) + " does not run on the claim " + names.claim(0).Name() + ".")
+	for i := range in.Status.Vault.Workload.members() {
+		pod, err := x.wl.GetCore(ctx, "pods", FeatureVault, names.pod(i))
+		if err != nil {
+			return ErrVaultUnavailable
+		}
+		if pod == nil || mountsBootstrap(pod) || dig(pod, "metadata", "deletionTimestamp") != nil || !slices.Equal(podClaims(pod), []string{names.claim(i).Name()}) {
+			return VaultInstallStop("The pod vault/" + names.pod(i) + " does not run on the claim " + names.claim(i).Name() + ".")
+		}
 	}
 	return nil
 }
 
-// record commits the restored voter as the workload of the installation. The
+// record commits the restored Vault as the workload of the installation. The
 // portal's logins and the evidence material are bound to that record, so they are
-// sealed again in the same commit. The old disk stays, and an Apply accepts it.
+// sealed again in the same commit. The old disks stay, and an Apply accepts them.
 func (x *vaultRecoveryRun) record(ctx context.Context, next *Installation) error {
 	material, err := x.r.openMaterial(x.v.keys)
 	if err != nil {
@@ -111,7 +147,10 @@ func (x *vaultRecoveryRun) record(ctx context.Context, next *Installation) error
 	site.WorkloadDigest = vaultWorkloadDigest(next)
 	r.Site = &site
 	r.RetainedDisks = append(slices.Clone(r.RetainedDisks), x.v.in.Status.Vault.Workload)
-	r.Recovery.Action, r.Recovery.Phase = VaultRecoveryAction(r.Recovery.Phase), vaultRecoverySettling
+	if r.Recovery.Action == "" { // else kept since the other voters began to join
+		r.Recovery.Action = VaultRecoveryAction(r.Recovery.Phase)
+	}
+	r.Recovery.Target, r.Recovery.Phase = next.Status.Vault.Workload, vaultRecoverySettling
 	if !r.matchesSite(next) || r.sealMaterial(x.v.keys, material) != nil {
 		return ErrVaultPreserved
 	}
@@ -305,21 +344,26 @@ func (x *vaultRecoveryRun) abandon(ctx context.Context) (string, error) {
 	if r.Recovery.Phase == vaultRecoveryReleasing {
 		return x.release(ctx)
 	}
-	const stopped = VaultInstallStop("The old voter is stopped already or does not run on its recorded disk, so this case cannot be abandoned. Continue the recovery.")
+	const stopped = VaultInstallStop("An old voter is stopped already or does not run on its recorded disk, so this case cannot be abandoned now. If only its machine is down, repair that and send this again. Otherwise continue the recovery.")
 	if r.Recovery.Phase != vaultRecoveryFenced || x.spent {
 		return "", stopped
 	}
 	if err := x.v.checkNamespace(ctx); err != nil {
 		return "", err
 	}
-	set, err := x.wl.GetCR(ctx, "apps", "v1", "statefulsets", FeatureVault, in.vaultNames().set(0))
-	if err != nil {
-		return "", ErrVaultUnavailable
+	for i := range in.Spec.Vault.voters() {
+		set, err := x.wl.GetCR(ctx, "apps", "v1", "statefulsets", FeatureVault, in.vaultNames().set(i))
+		if err != nil {
+			return "", ErrVaultUnavailable
+		}
+		if set == nil || dig(set, "metadata", "deletionTimestamp") != nil {
+			return "", stopped
+		}
 	}
 	switch err := x.runsOn(ctx, in); {
 	case errors.Is(err, ErrVaultUnavailable):
 		return "", err
-	case err != nil, set == nil, dig(set, "metadata", "deletionTimestamp") != nil:
+	case err != nil:
 		return "", stopped
 	}
 	app, err := x.seed.GetApplication(ctx, argoNamespace, applicationName(*x.v.bom.Feature(FeatureVault)))

@@ -453,17 +453,19 @@ stale or the journal cannot be trusted. It does not re-enable access.
 case in the independent storage and then in the portal, and loads what a step
 needs under the platform-run and site locks. `vault_recovery_target.go` is that
 controller, one committed phase at a time: it deletes Argo CD's application and
-the StatefulSet, waits until no pod uses a Vault claim, makes the claim of the
-next `VaultWorkload.DataSlot`, starts an empty voter whose only login is
+the StatefulSet of every voter, waits until no pod uses a Vault claim, makes the
+claims of the next `VaultWorkload.DataSlot`, starts an empty voter whose only login is
 `vault.AppRole.RestoreInit`, and fills `VaultRestoreProof` from what it sees in
 the same call. `RestoreVault` runs in the background of the admin request. After
 an interruption `settle` asks the independent permit and the new voter what
 happened. It deletes no claim.
 
 `vault_recovery_cutover.go` goes on after the restore, still closed: `takeTarget`
-restarts the voter without its first-start file and commits it as the recorded
-workload, with the logins and evidence sealed again for that record and the old
-disk in `RetainedDisks`. `settleProjects` brings the portal's journal head to the
+restarts the voter without its first-start file. With three voters, `joinTarget`
+then starts the other two through `vaultInstall.joinNext`, which the first setup
+uses too, and keeps each one in the case. `record` commits the complete set as the
+recorded workload, with the logins and evidence sealed again for that record and the old
+disks in `RetainedDisks`. `settleProjects` brings the portal's journal head to the
 independent one, calls `VaultJobs.CutoverProjects` and appends its entries against
 the head of the open case (`vaultCaseContinuity`). `finish` takes a snapshot, and
 `release` clears the case in the independent storage and then in the portal.
