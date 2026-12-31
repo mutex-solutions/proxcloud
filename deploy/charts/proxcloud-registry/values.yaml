@@ -13,7 +13,7 @@ imageReportClaim: "" # Optional existing claim of registry-exported reports. Mou
 images:
   # The front: cmd/sandbox-proxy, subcommand registry-front, built by docker.yml from main. An enabled render and the
   # publish job both refuse an image without a digest.
-  front: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-0d6fc49@sha256:b5bd8bb1a5dda33d30505d7d07749942d5537e2339c129d8a5b42c45c2783c8e
+  front: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-a77da90@sha256:2225a68604a0791844ed816baf66efb084942843fbd73868af3690492c0d193e
   zot: ghcr.io/project-zot/zot-minimal-linux-amd64:v2.1.24@sha256:d471b023e81a1654d0c8bc85034d6424a50186af06aeb4f3ea75b69cb75d6568
 
 tls:

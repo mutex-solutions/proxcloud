@@ -773,9 +773,9 @@ Do not assume `latest` or the Compose-only `dev` tag is a CI output. Pin an
 actually published version/digest; source `main` image tags use `dev-<short-sha>`.
 No image is produced for some documentation/chart-only commits.
 
-**Function source helper.** Leave `images.functionFetch` absent from the platform BOM until a trusted run
-of `docker.yml` has published the reviewed helper (including any probe subcommand the platform expects).
-In a separate BOM change, pin `ghcr.io/mutex-solutions/proxcloud-function-fetch:<tag>@sha256:<manifest digest>`.
+**Function source helper.** The platform BOM pins `images.functionFetch`,
+`ghcr.io/mutex-solutions/proxcloud-function-fetch:<tag>@sha256:<manifest digest>`. Move it only to a helper that a
+trusted run of `docker.yml` has published (including any probe subcommand the platform expects), in a BOM change.
 Use a published `dev-<7 lowercase hex>` commit tag from the reviewed source, or an already published `vX.Y.Z`
 or `vX.Y.Z-rc.N` tag. Check the tag's manifest digest; for release tags, also verify the attestation as below.
 Do not use a local image ID, an arbitrary manual tag or `pending`. The BOM release gate compares the tag
@@ -863,10 +863,9 @@ the newer build of HAProxy 3.2.29, so `deploy/platform/upstream-holds.json` no l
 In `0.19.0-rc.1` through `0.19.1` and on `main` (`0.20.0-dev`), `tenantCharts.kubernetes` pins `proxmox-kamaji-cluster` `0.3.3` for new customer clusters and a new
 `pc-sandbox`. `pc-platform` stays on `0.2.1`. `capi`, `capi-tenant` and `platform` pin `proxcloud-platform` `0.1.10`
 (`upgradeFrom` `0.1.2` to `0.1.5` and `0.1.9`). Both charts and `proxcloud-capmox` `v0.9.2-pc.5` were published from #1421.
-`images.clusterctl` pins the digest published from `proxcloud-clusterctl-v1.14.4-5`. Its Proxmox manifest names that same
-provider build. `main` pins `proxcloud-capmox` `v0.9.2-pc.6` and prepares `proxcloud-clusterctl` `v1.14.4-6`, whose
-manifest names it; until that image is published and pinned, `images.clusterctl` stays at `-5`. Only a development BOM
-may name an older image (`deploy/tests/test_clusterctl_image.py`).
+`images.clusterctl` pins the digest published from `proxcloud-clusterctl-v1.14.4-5` in those releases. Its Proxmox
+manifest names that same provider build. `main` pins `proxcloud-capmox` `v0.9.2-pc.6` and `proxcloud-clusterctl`
+`v1.14.4-6`, whose manifest names it. Only a development BOM may name an older image (`deploy/tests/test_clusterctl_image.py`).
 
 The three `0.19.0` BOMs, candidates included, pin the published `proxcloud-services-gateway` `0.5.1` (`upgradeFrom` as in `0.18.1`, plus `0.4.2`),
 `proxcloud-registry` `0.2.0` (from `0.1.0`) and `proxcloud-sandbox` `0.3.0` (from `0.1.0` and `0.2.1` through `0.2.7`).

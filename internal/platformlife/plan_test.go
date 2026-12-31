@@ -137,8 +137,8 @@ func thirdPartyRefused(c PlanChange) bool {
 // images, the two tenant charts, the platform chart's three rows, the sandbox chart and the services gateway. It adds workload/registry,
 // pc-platform/etcd.cpu, evictAfterSeconds and objectstore.tmpDir. From 0.17 and 0.18 the Kamaji chart move also changes the pull policy. From 0.18 the release,
 // both provider images, the tenant cluster chart, the three platform chart rows, evictAfterSeconds, the gateway, registry and sandbox charts change.
-// From either 0.19.0 candidate or 0.19.0 the release record, images.capmox, the Kamaji chart pair and the gateway change.
-// From 0.19.1 only the release record, images.capmox and the Kamaji chart pair change. None of these upgrades replaces a machine.
+// From either 0.19.0 candidate or 0.19.0 the release record, images.clusterctl, images.capmox, the Kamaji chart pair and the gateway
+// change. From 0.19.1 only the release record, the two images and the Kamaji chart pair change. None of these upgrades replaces a machine.
 // The plan of the three before 0.17.0-rc.1 is
 // the release, images.clusterctl and images.capmox (from -pc.1), the rows of the cluster and database charts, the eight rows as class chart, the platform chart's three, the services gateway, the sandbox chart, workload/registry and workload/mariadb-operator, which 0.17.0 added (class added from every
 // earlier BOM, rendered only with mariadb in spec.databases.engines; the pair gate holds back moves, not additions). Every
@@ -191,9 +191,9 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	} {
 		switch {
 		case release == "0.19.0-rc.1" || release == "0.19.0-rc.2" || release == "0.19.0":
-			rows[release] = []string{"/release", "/images.capmox", "workload/kamaji-crds", "workload/kamaji", gateway}
+			rows[release] = []string{"/release", "/images.clusterctl", "/images.capmox", "workload/kamaji-crds", "workload/kamaji", gateway}
 		case release == "0.19.1":
-			rows[release] = []string{"/release", "/images.capmox", "workload/kamaji-crds", "workload/kamaji"}
+			rows[release] = []string{"/release", "/images.clusterctl", "/images.capmox", "workload/kamaji-crds", "workload/kamaji"}
 		case strings.HasPrefix(release, "0.18."):
 			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform}, withKamaji, []string{gateway, registry, sandbox, evict})
 		case strings.HasPrefix(release, "0.17."):
