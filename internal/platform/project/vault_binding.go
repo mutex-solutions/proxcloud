@@ -107,8 +107,10 @@ func (r vaultBindingRecord) owned(t vaultTarget, owner vaultOwner) bool {
 	switch r.Phase {
 	case vaultCreating:
 		return r.Namespace.ID == "" && r.Namespace.Intent.Valid()
-	case vaultConfiguring, vaultReady:
+	case vaultConfiguring, vaultReady, vaultDeleting:
 		return r.Namespace.Valid()
+	case vaultRemoving: // without an ID when the creation was never acknowledged
+		return r.Namespace.Valid() || r.Namespace.ID == "" && r.Namespace.Intent.Valid()
 	}
 	return false
 }

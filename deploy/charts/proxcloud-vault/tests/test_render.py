@@ -197,6 +197,7 @@ class VaultChart(unittest.TestCase):
         self.assertIn("str(destroy) if child_scope child_name kv_destroy { method POST }", self.cfg)
         self.assertIn("if child_scope child_name kv_visibility { method POST }", self.cfg)
         self.assertIn("if child_scope child_name key { method GET POST DELETE }", self.cfg)
+        self.assertIn("if root_scope namespaces { method GET POST DELETE }", self.cfg)
         self.assertIn("if child_scope child_name key_action { method POST }", self.cfg)
         for action in ("rotate", "config"):
             self.assertRegex("/v1/transit/keys/demo/" + action, allowed["key_action"])

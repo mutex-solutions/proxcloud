@@ -589,6 +589,7 @@
 /api/v1/project/{id}/vault/keys/{key}/encrypt POST
 /api/v1/project/{id}/vault/keys/{key}/rotate POST
 /api/v1/project/{id}/vault/metadata GET=get_vault_metadata
+/api/v1/project/{id}/vault/remove POST
 /api/v1/project/{id}/vault/reveal POST
 /api/v1/project/{id}/vault/secrets GET PUT
 /api/v1/project/{id}/vault/sessions GET

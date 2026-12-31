@@ -9,6 +9,7 @@ const {module: {vaultClient, overview, parseFields, validPath, cipherOK, plainte
 const {module: {vaultBindings}} = await runnerImport('./src/pages/vault/bindings.ts', opts)
 const {module: {SecretPanel, TransitPanel}} = await runnerImport('./src/pages/vault/panels.tsx', opts)
 const {module: {EnablePanel}} = await runnerImport('./src/pages/vault/EnablePanel.tsx', opts)
+const {module: {RemovePanel}} = await runnerImport('./src/pages/vault/RemovePanel.tsx', opts)
 const {module: {enableAttempt}} = await runnerImport('./src/pages/vault/enableAttempt.ts', opts)
 const target = {pid: 'test-project', location: 'test-location', serviceId: 'test-vault'}
 const info = {state:'ready', ...target, canRead:true, canWrite:true, canAdmin:true, secretCount:1, keyCount:2, keyLimit:4, secretLimit:6}
@@ -196,4 +197,33 @@ test('leaving the target while confirming cancels preflight and suppresses late 
     release(Response.json({data:pause === 'GET' ? eligible : info})); await p
     assert.equal(mock.mock.callCount(),pause === 'GET' ? 1 : 2); mock.mock.restore()
   }
+})
+
+test('removal is offered by the project API alone, names the loss and sends the confirmed counts once', async t => {
+  const removable = {...info, canRemove:true}
+  const render = v => renderToStaticMarkup(createElement(RemovePanel,{info:overview(v,target),makeClient:() => {throw Error('unexpected call')},lock:() => {},refresh:() => {},onDetached:() => {}}))
+  assert.match(render(removable), /1 secret paths.*2 Transit keys.*cannot be cancelled/)
+  assert.doesNotMatch(render(removable), /Confirm removal/)
+  for (const canRemove of [undefined,false,'true',1]) assert.doesNotMatch(render({...info,canRemove}), /Remove Vault…/)
+  assert.match(render({...removable,state:'disabled'}), /Detach Vault…/)
+  for (const state of ['pending','unavailable']) { // a namespace exists or may exist
+    assert.match(render({...removable,state}), /Remove Vault…/); assert.doesNotMatch(render({...removable,state}), /Detach/)
+  }
+  assert.equal(overview({...removable,state:'removing',canEnable:true},target).canRemove, undefined)
+  assert.equal(overview({...removable,state:'removing',canEnable:true},target).canEnable, undefined)
+
+  const sent = []
+  let state = 'removing'
+  t.mock.method(globalThis,'fetch',async (url,o) => {
+    assert.equal(new URL(url).pathname,`/api/v1/project/${target.pid}/vault/remove`); assert.equal(o.method,'POST')
+    sent.push(JSON.parse(o.body))
+    return Response.json({data:{serviceId:target.serviceId,location:target.location,state}})
+  })
+  await client().remove(removable,'shop')
+  await assert.rejects(client().remove({...removable,state:'disabled'},'shop')) // removing is not detached
+  state = 'detached'
+  await client().remove({...removable,state:'disabled'},'shop')
+  await assert.rejects(client().remove(removable,'')); await assert.rejects(client().remove(info,'shop'), e => e.status === 403)
+  await assert.rejects(client().remove({...removable,location:'other'},'shop'), e => e.status === 403)
+  assert.deepEqual(sent,[{confirm:'shop',secretCount:1,keyCount:2},{confirm:'shop'},{confirm:'shop'}])
 })

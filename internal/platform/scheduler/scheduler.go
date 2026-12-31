@@ -120,6 +120,8 @@ const (
 	BackupExpirySpec = "5 9/15 * * * *"
 	// VaultSnapshotsSpec checks six-hour due times and age alarms every 15 minutes.
 	VaultSnapshotsSpec = "5 12/15 * * * *"
+	// VaultRemovalsSpec goes on with the confirmed removals of project Vaults.
+	VaultRemovalsSpec = "40 * * * * *"
 	// VaultPendingSpec checks pending inventory without billing.
 	VaultPendingSpec = "20 */5 * * * *"
 	// Retry blocked accessors independently of snapshots, within the five-minute app token lifetime.

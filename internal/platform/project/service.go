@@ -846,6 +846,9 @@ func (s *Service) moveToOrganization(ctx context.Context, p *Project, targetOrgI
 		return errProjectChanged
 	}
 	if err == nil && sourceOrg != targetOrgID {
+		if err := MoveVaultOwner(ctx, s.repo.col.DB(), p.ID, sourceOrg, targetOrgID); err != nil {
+			return err
+		}
 		return DisableServiceAccounts(ctx, s.repo.col.DB(), p.ID, sourceOrg, audit.ClientUserEvent(moverSub, moverSub))
 	}
 	return err

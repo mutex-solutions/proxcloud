@@ -73,8 +73,8 @@ func TestVaultNoFallbackOrUnboundService(t *testing.T) {
 		}
 	}
 	q := vaultRequest{project: p.ID, service: "vaultr1", location: "proxmoxr2"}
-	if checkNoVaultAttachment(p) != errVaultAttached || checkNoVaultAttachment(&Project{}) != nil {
-		t.Fatal("unexpected project removal decision")
+	if got := vaultServices(p); len(got) != 2 || got[0] != "vaultr1" || got[1] != "vaultr2" || vaultServices(&Project{}) != nil {
+		t.Fatal("wrong attached Vaults", got)
 	}
 	providers[0].Secret = "private-token"
 	providers[0].Config["regions"] = map[string]any{"r1": "private-address"}

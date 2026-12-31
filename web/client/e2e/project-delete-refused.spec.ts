@@ -25,3 +25,26 @@ test("a scheduled delete the API refuses shows why and leaves the project as it 
   // The dialog stays open on the project: nothing was scheduled.
   await expect(page.getByRole("dialog").getByRole("button", { name: "Schedule deletion" })).toBeEnabled()
 })
+
+// A project whose Managed Vault holds data is deleted only once its numbers were shown and confirmed.
+test("deleting a project with a filled Vault shows what is lost and asks again", async ({ page }) => {
+  await page.goto("/p/prj-aurora/org/projects")
+  await expect(page.getByRole("button", { name: "Actions for aurora-staging" })).toBeVisible()
+  await page.evaluate(async () => {
+    const apiPath = "/src/lib/api.ts", routerPath = "/src/mocks/router.ts"
+    const { ApiError, setMockHandler } = await import(/* @vite-ignore */ apiPath)
+    const { dispatch } = await import(/* @vite-ignore */ routerPath)
+    setMockHandler((path: string, opts: { method?: string }) => {
+      if (opts.method !== "DELETE") return dispatch(path, opts)
+      return path.endsWith("?vaultSecretCount=3&vaultKeyCount=1") ? dispatch(path.split("?")[0], opts)
+        : Promise.reject(new ApiError(409, 409, "refused", { vaultSecretCount: 3, vaultKeyCount: 1 }))
+    })
+  })
+  await page.getByRole("button", { name: "Actions for aurora-staging" }).click()
+  await page.getByRole("menuitem", { name: /Delete/ }).click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByRole("button", { name: "Schedule deletion" }).click()
+  await expect(dialog.getByRole("alert")).toContainText("3 secret paths and 1 Transit keys")
+  await dialog.getByRole("button", { name: "Schedule deletion" }).click()
+  await expect(page.getByText(/Project scheduled for deletion/)).toBeVisible()
+})

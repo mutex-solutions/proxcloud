@@ -54,8 +54,10 @@ envelope (`pkg/httpx/response.go`):
 ### Managed Vault setup
 
 `GET /api/v1/project/{id}/vault?serviceId=…&location=…` returns `disabled`,
-`pending` or `ready`. Pending means setup was recorded but the namespace is
-not ready for secret or key operations. It does not expose namespace details.
+`pending`, `ready`, `unavailable` or `removing`. Pending means setup was recorded
+but the namespace is not ready for secret or key operations. Unavailable means
+that the project has a Vault there but the operator has switched the location
+off: it can only be removed. It does not expose namespace details.
 The overview does not create or configure a namespace.
 
 If `canEnable` is `true`, an eligible interactive customer may send `{}` to
@@ -64,6 +66,23 @@ The server rechecks access and site readiness and resumes the saved generation
 if there is one. A refused or unconfirmed request is not proof of failure;
 check the overview before another explicit attempt. The server never replaces
 an unexpected namespace or inventory row.
+
+### Managed Vault removal
+
+If `canRemove` is `true`, a Vault administrator with `project:cloud_resource:manage` may send
+`{"confirm": "<project name>", "secretCount": 3, "keyCount": 1}` to
+`POST /api/v1/project/{id}/vault/remove` with the same service and location. The numbers are those of the
+overview; `409` means that they changed. The answer has the state `removing`: every login and session has ended,
+and the overview shows this state until the namespace is gone. It cannot be cancelled. A repeat is the same answer.
+The `vaultRemovals` [maintenance job](jobs-scheduling.md#maintenance-jobs) takes a last backup if the Vault held data
+and then deletes the recorded namespace. After that the state is `disabled`, and `POST …/enable` starts with a new,
+empty namespace.
+
+Without `secretCount` and `keyCount` the same request takes a Vault that has no namespace off the project and answers
+`detached`. With a namespace it answers `409`. Only an operator can attach the location again.
+
+A project that moves to another organization takes its Vaults along: the data stays, every session ends, and every
+application login is blocked and has to be issued again. The move answers `409` while a request works in the Vault.
 
 ### API level
 
@@ -636,7 +655,12 @@ A project scheduled for deletion, being deleted or deleted refuses a rename, a c
 of its members, organization, billing profile, quotas or networks, and a new
 invitation (`409` "This project is being deleted"); a scheduled one takes them again
 once its deletion is cancelled. The teardown removes the project's invitations and
-cancels their queued mail. A teardown that ends with resources it could not delete
+cancels their queued mail. While the project's Managed Vault holds secrets or keys, the delete routes (with the grace
+period, `/now`, the operator's two and `DELETE /admin-api/v1/projects/{id}`) answer `409` until the request confirms
+both numbers: `?vaultSecretCount=3&vaultKeyCount=1`. The message names them, and so does `errors.details` outside the
+Admin API. The scheduled delete stops every login at once and keeps the data for the five minutes of the grace period;
+a cancelled one keeps the data, but the logins from before it have to be issued again. The teardown deletes each Vault
+namespace once, after the final charge, and goes on when the last one is gone. A teardown that ends with resources it could not delete
 leaves the project `DELETED` and on record, logged by the job at each run (`alert`
 `project_deletion_incomplete`): `DELETE /admin-api/v1/projects/{id}` runs it again.
 

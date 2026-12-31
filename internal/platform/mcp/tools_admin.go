@@ -160,7 +160,7 @@ var adminTools = []toolDef{
 
 	{
 		name:       "delete_project",
-		desc:       "Delete a project and everything in it: servers, disks, buckets, databases, backups, clusters, functions. Answers 202 and flags it for immediate deletion; the deletion job (every minute) tears its cloud resources down and removes it. Poll get_project until it answers 404. A repeat is the same 202. 409 PROJECT_DELETION_UNAVAILABLE when the deletion job does not run on this installation (nothing changed). Irreversible.",
+		desc:       "Delete a project and everything in it: servers, disks, buckets, databases, backups, clusters, functions. Answers 202 and flags it for immediate deletion; the deletion job (every minute) tears its cloud resources down and removes it. Poll get_project until it answers 404. A repeat is the same 202. 409 PROJECT_DELETION_UNAVAILABLE when the deletion job does not run on this installation (nothing changed). 409 CONFLICT when its Managed Vault holds secrets or keys: this tool cannot confirm their loss, so delete such a project in the console. Irreversible.",
 		method:     "DELETE",
 		path:       "/admin-api/v1/projects/{id}",
 		idempotent: true,

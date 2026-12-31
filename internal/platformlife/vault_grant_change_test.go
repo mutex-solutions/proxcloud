@@ -45,6 +45,23 @@ func TestVaultGrantChangeDoesNotPoisonOnPreparationFailure(t *testing.T) {
 	}
 }
 
+// The deletion of a namespace takes the same way, and only for one generation.
+func TestVaultNamespaceDeletionIsAGrantChange(t *testing.T) {
+	e := VaultFenceEntry{Action: "delete_namespace", ProjectID: strings.Repeat("a", 24), SubjectID: strings.Repeat("b", 24)}
+	resumed := false
+	j := VaultJobs{BlockGrant: func(_ context.Context, _ *Installation, _ string, got VaultFenceEntry) error {
+		resumed = got == e
+		return nil
+	}}
+	if effect := j.pendingEffect(e); !e.loginChange() || effect == nil || effect(t.Context(), nil, "", e) != nil || !resumed {
+		t.Fatal("a removal cannot reach the journal, or its entry cannot be resumed")
+	}
+	e.SubjectID += strings.Repeat("b", 8)
+	if e.loginChange() || (VaultFenceEntry{Action: "remove_grant", ProjectID: e.ProjectID, SubjectID: strings.Repeat("b", 24)}).loginChange() {
+		t.Fatal("another entry admitted")
+	}
+}
+
 func TestVaultRecoveryCaseDoesNotReopenOnPaperEvidence(t *testing.T) {
 	old, fresh := fixtureHead(1, "a"), fixtureHead(2, "b")
 	r := vaultJobRecord{Head: old, Recovery: vaultRecovery{Phase: vaultRecoveryFenced,

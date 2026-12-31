@@ -29,6 +29,9 @@ func (l *vaultLogin) blockGrant(scope vaultBindingRecord, e platformlife.VaultFe
 // The regional lock is already held. A busy project is retried on the next
 // pass, never treated as a successful apply by finishFence.
 func (v *vaultProvider) blockPendingGrant(ctx context.Context, in *platformlife.Installation, region string, e platformlife.VaultFenceEntry) error {
+	if e.Action == "delete_namespace" {
+		return v.resumeRemoval(ctx, in, region, e)
+	}
 	t := vaultTarget{e.ProjectID, in.Status.Providers.Vault, in.ServiceID, region, in.ID}
 	blocked := false
 	err := v.db.WithTryAdvisoryLock(ctx, "vault:"+t.project+":"+t.service, func(c context.Context) error {

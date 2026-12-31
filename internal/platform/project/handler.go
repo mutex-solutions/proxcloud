@@ -1044,7 +1044,7 @@ func (h *Handler) scheduleDeletion(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := h.svc.ScheduleDeletion(r.Context(), proj, r.URL.Query().Get("cascade") == "true")
+	p, err := h.svc.ScheduleDeletion(WithVaultConfirmation(r), proj, r.URL.Query().Get("cascade") == "true")
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -1063,7 +1063,7 @@ func (h *Handler) deleteNow(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := h.svc.DeleteNow(r.Context(), proj.ID)
+	p, err := h.svc.DeleteNow(WithVaultConfirmation(r), proj.ID)
 	if err != nil {
 		h.fail(w, err)
 		return

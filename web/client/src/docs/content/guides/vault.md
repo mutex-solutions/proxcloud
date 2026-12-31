@@ -80,6 +80,18 @@ The project API issues one token for a person with Vault read and project cloud 
 
 The workload endpoint serves one request with this token: reading the secret at an exact path over HTTPS. Listing, writing and the `bao` command do not work there yet. The console has no button for this token and does not open a native OpenBao browser session.
 
+## Remove a Vault
+
+**Remove Vault** is offered to people who hold both `vault:admin` and `project:cloud_resource:manage`. It shows how many secret paths and Transit keys are deleted. Copy what you still need first, and decrypt what you encrypted with these keys. Then choose **Remove Vault…**, type the project name and choose **Confirm removal**.
+
+All logins and sessions end at once, and this cannot be cancelled. ProxCloud takes a last backup if the Vault held data and then deletes it. This takes a few minutes; **Check status** shows when it is done. Afterwards you can enable an empty Vault again. If the numbers changed meanwhile, the request is refused: check the status and look again.
+
+A location that is attached but was never enabled has **Detach Vault…** instead. It deletes nothing, and only your operator can attach the location again. A setup that did not finish, or a Vault in a location that your operator has switched off, still has **Remove Vault…**.
+
+**When you delete the project**, its Vault goes with it. The dialog names the secrets and keys that are lost and asks once more. With **Schedule deletion** the data is kept for five minutes. Cancelling within that time keeps the data, but the application logins from before stay closed: issue new ones.
+
+**When the project moves to another organization**, the data stays in place. Every session ends and every application login is revoked. A Vault administrator of the new organization issues new logins.
+
 ## What Managed Vault costs
 
 If your operator charges for Managed Vault, you pay an hourly rate for each secret path and each Transit key. Versions, requests and key rotations cost nothing extra.

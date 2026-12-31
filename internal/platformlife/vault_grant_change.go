@@ -55,8 +55,10 @@ func (r *vaultJobRecord) runGrantChange(ctx context.Context, e VaultFenceEntry, 
 	return finish()
 }
 
+// The deletion of a namespace ends every login in it. Its subject is the
+// generation in the namespace path, which is never used again.
 func (e VaultFenceEntry) loginChange() bool {
-	return (e.Action == "create_login" || e.Action == "revoke_login") && len(e.SubjectID) == 24 && e.valid()
+	return (e.Action == "create_login" || e.Action == "revoke_login" || e.Action == "delete_namespace") && len(e.SubjectID) == 24 && e.valid()
 }
 
 func (e VaultFenceEntry) forgetChange() bool {
@@ -75,7 +77,8 @@ func (j *VaultJobs) pendingEffect(e VaultFenceEntry) func(context.Context, *Inst
 }
 
 // A pending change prevents ordinary admission, including snapshots. Only the
-// saved intent may advance: block a login or finish forgetting the same item.
+// saved intent may advance: block a login, finish forgetting the same item, or
+// record that a namespace whose removal was confirmed may be deleted.
 func (j *VaultJobs) resumeGrant(ctx context.Context, saved *vaultJobRecord) error {
 	if j.anchor() == nil || saved.Pending == nil {
 		return ErrVaultAccessClosed

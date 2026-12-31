@@ -25,6 +25,7 @@ const (
 	vaultOverview      = "VAULT_OVERVIEW"
 	vaultMetadata      = "VAULT_METADATA"
 	vaultEnable        = "VAULT_ENABLE"
+	vaultRemove        = "VAULT_REMOVE"
 	vaultAppList       = "VAULT_APP_LIST"
 	vaultAppCreate     = "VAULT_APP_CREATE"
 	vaultToken         = "VAULT_TOKEN"
@@ -55,6 +56,7 @@ func (h *Handler) vaultRoutes(r chi.Router) {
 	r.Get(base, h.vaultRoute(vaultOverview))
 	r.Get(base+"/metadata", h.vaultRoute(vaultMetadata))
 	r.Post(base+"/enable", h.vaultRoute(vaultEnable))
+	r.Post(base+"/remove", h.vaultRoute(vaultRemove))
 	r.Get(base+"/approles", h.vaultRoute(vaultAppList))
 	r.Post(base+"/approles", h.vaultRoute(vaultAppCreate))
 	r.Post(base+"/token", h.vaultRoute(vaultToken))
@@ -88,7 +90,7 @@ func vaultPermission(action string) string {
 		return rbac.VaultRead
 	case vaultWrite, vaultRestore, vaultDelete, vaultUndo, vaultEncrypt:
 		return rbac.VaultWrite
-	case vaultEnable, vaultCreate, vaultRotate, vaultKeyConfig, vaultKeyDelete, vaultAppList, vaultAppCreate, vaultAppReplace, vaultAppRevoke, vaultSessionList, vaultSessionRevoke, vaultDestroy, vaultForget:
+	case vaultEnable, vaultRemove, vaultCreate, vaultRotate, vaultKeyConfig, vaultKeyDelete, vaultAppList, vaultAppCreate, vaultAppReplace, vaultAppRevoke, vaultSessionList, vaultSessionRevoke, vaultDestroy, vaultForget:
 		return rbac.VaultAdmin
 	}
 	return ""
@@ -105,6 +107,7 @@ type vaultRequest struct {
 	appEpoch                           string
 	days, overlapHours                 int
 	write                              bool
+	removal                            *vaultCounts  // nil: detach a Vault that was never enabled
 	workload                           vaultWorkload // of a Kubernetes login: only the three names, until readWorkload
 	readWorkload                       func(context.Context) (vaultWorkload, error)
 }
@@ -197,6 +200,16 @@ func (q *vaultRequest) parse(r *http.Request) error {
 	read := func(k string, dst any) bool { raw := obj[k]; delete(obj, k); return json.Unmarshal(raw, dst) == nil }
 	switch q.action {
 	case vaultEnable: // empty object only; all binding and installation details are server-derived
+	case vaultRemove:
+		if !read("confirm", &q.confirm) || q.confirm == "" {
+			return vault.ErrInvalid
+		}
+		if len(obj) != 0 {
+			q.removal = new(vaultCounts)
+			if !read("secretCount", &q.removal.Secrets) || !read("keyCount", &q.removal.Keys) {
+				return vault.ErrInvalid
+			}
+		}
 	case vaultAppCreate:
 		q.days = 90
 		if !read("path", &q.path) || !vault.ValidPath(q.path) || !read("name", &q.appName) || !vault.ValidKey(q.appName) {

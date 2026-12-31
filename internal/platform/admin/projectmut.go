@@ -556,6 +556,9 @@ func (h *Handler) projectUpdate(w http.ResponseWriter, r *http.Request) {
 			return httpx.NewError(http.StatusConflict, http.StatusConflict, "The project changed meanwhile. Try again")
 		}
 		if err == nil && req.OrganizationId != existingOrg {
+			if err := project.MoveVaultOwner(ctx, h.repo.db, id, existingOrg, req.OrganizationId); err != nil {
+				return err
+			}
 			actor := adminActor(r)
 			return project.DisableServiceAccounts(ctx, h.repo.db, id, existingOrg, audit.AdminEvent(actor, actor))
 		}
@@ -565,6 +568,7 @@ func (h *Handler) projectUpdate(w http.ResponseWriter, r *http.Request) {
 	// refused (setLiveProject): its profile here is of the organization it left.
 	if req.OrganizationId != existingOrg {
 		set["organizationId"] = req.OrganizationId
+		set["vaultTransferId"] = pgdoc.NewID() // as Repo.MoveIfStatus: a move back brings no Vault credential back
 		fields := write
 		write = func(ctx context.Context) error {
 			return h.repo.orgs.InOrganization(ctx, req.OrganizationId, fields, existingOrg)
@@ -820,7 +824,7 @@ func (h *Handler) projectScheduleDeletion(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if h.projectCloud.ScheduleDelete != nil {
-		if httpx.WriteError(w, h.projectCloud.ScheduleDelete(r.Context(), id, current)) {
+		if httpx.WriteError(w, h.projectCloud.ScheduleDelete(project.WithVaultConfirmation(r), id, current)) {
 			return
 		}
 		updated, err := h.repo.FindDoc(r.Context(), projectCollection, id)
@@ -857,7 +861,7 @@ func (h *Handler) projectDeleteNow(w http.ResponseWriter, r *http.Request) {
 			"project deletion (cloud teardown) not implemented"))
 		return
 	}
-	if err := h.projectCloud.DeleteNow(r.Context(), id); httpx.WriteError(w, err) {
+	if err := h.projectCloud.DeleteNow(project.WithVaultConfirmation(r), id); httpx.WriteError(w, err) {
 		return
 	}
 	updated, err := h.repo.FindDoc(r.Context(), projectCollection, id)

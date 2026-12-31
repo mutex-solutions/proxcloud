@@ -126,7 +126,7 @@ func TestVaultBootstrapPoliciesCoverTheClient(t *testing.T) {
 	bg := "auth/approle/role/" + BreakGlassRole
 	allowed := map[string]map[string][]string{
 		provisionerACL: {
-			"sys/namespaces/" + strings.TrimSuffix(ns, "/"): {"read", "update"},
+			"sys/namespaces/" + strings.TrimSuffix(ns, "/"): {"read", "update", "delete"},
 			ns + "sys/mounts/secret":                        {"read", "update"},
 			ns + "sys/mounts/transit":                       {"read", "update"},
 			ns + "secret/config":                            {"read", "update"},

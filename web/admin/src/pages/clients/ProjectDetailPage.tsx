@@ -222,6 +222,15 @@ function ProviderNetworks({ serviceId, region, nets, choice, onChange }: {
   )
 }
 
+// The API refuses to delete a project whose Managed Vault holds data until the request names both numbers.
+type VaultLoss = { vaultSecretCount: number; vaultKeyCount: number }
+const vaultLoss = (e: Error): VaultLoss | undefined => {
+  const d = e instanceof ApiError && e.status === 409 ? (e.details as Partial<VaultLoss> | undefined) : undefined
+  return typeof d?.vaultSecretCount === "number" && typeof d.vaultKeyCount === "number"
+    ? { vaultSecretCount: d.vaultSecretCount, vaultKeyCount: d.vaultKeyCount } : undefined
+}
+const vaultQuery = (v?: VaultLoss) => v ? `?vaultSecretCount=${v.vaultSecretCount}&vaultKeyCount=${v.vaultKeyCount}` : ""
+
 export default function ProjectDetailPage() {
   const { id = "" } = useParams()
   const navigate = useNavigate()
@@ -239,6 +248,7 @@ export default function ProjectDetailPage() {
   const [statusConfirm, setStatusConfirm] = useState<"ENABLED" | "DISABLED" | null>(null)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [confirmNow, setConfirmNow] = useState(false)
+  const [vault, setVault] = useState<VaultLoss>()
   const [bpOpen, setBpOpen] = useState(false)
   const [bpChoice, setBpChoice] = useState("")
   const [orgOpen, setOrgOpen] = useState(false)
@@ -490,13 +500,18 @@ export default function ProjectDetailPage() {
   // seam on this deployment).
   // DELETE …/now flags the project for the deletion job's next sweep instead of the grace period.
   const deleteProject = useMutation({
-    mutationFn: (now: boolean) => apiFetch(now ? `${projectPath}/now` : projectPath, { method: "DELETE" }),
+    mutationFn: (now: boolean) => apiFetch(`${projectPath}${now ? "/now" : ""}${vaultQuery(vault)}`, { method: "DELETE" }),
     onSuccess: (_d, now) => {
       toast.success(now ? "Project deletion started" : "Project deletion scheduled")
       qc.invalidateQueries({ queryKey: ["admin-list"] }) // the list shows the new status, and Cancel for a scheduled one
       navigate("/clients/projects")
     },
     onError: (e: Error) => {
+      const loss = vaultLoss(e)
+      if (loss) {
+        setVault(loss) // the dialog stays and asks once more
+        return
+      }
       setDeleteOpen(false)
       setConfirmNow(false)
       if (e instanceof ApiError && e.status === 501) {
@@ -749,7 +764,7 @@ export default function ProjectDetailPage() {
                 <Pause className="size-4" /> Keep disabled
               </Button>
             )}
-            <Button variant="destructive" size="sm" disabled={!project} onClick={() => setDeleteOpen(true)}>
+            <Button variant="destructive" size="sm" disabled={!project} onClick={() => {setVault(undefined); setDeleteOpen(true)}}>
               <Trash2 className="size-4" /> Delete project
             </Button>
           </>
@@ -1459,6 +1474,12 @@ export default function ProjectDetailPage() {
               cannot be undone once the deletion runs.
             </DialogDescription>
           </DialogHeader>
+          {vault && (
+            <p role="alert" className="text-sm text-destructive">
+              Its Managed Vault holds {vault.vaultSecretCount} secret paths and {vault.vaultKeyCount} Transit keys. They
+              are deleted with the project, and ciphertext of these keys becomes unreadable. Choose again to confirm.
+            </p>
+          )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setDeleteOpen(false)}>
               Cancel
@@ -1483,6 +1504,12 @@ export default function ProjectDetailPage() {
               about a minute. There is no grace period and the deletion cannot be cancelled.
             </DialogDescription>
           </DialogHeader>
+          {vault && (
+            <p role="alert" className="text-sm text-destructive">
+              Its Managed Vault holds {vault.vaultSecretCount} secret paths and {vault.vaultKeyCount} Transit keys. They
+              are deleted with the project, and ciphertext of these keys becomes unreadable. Choose again to confirm.
+            </p>
+          )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setConfirmNow(false)}>
               Back

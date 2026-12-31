@@ -119,7 +119,7 @@ func (j *DeletionJob) deleteProject(ctx context.Context, p *Project) bool {
 				"alert", "project_final_charge_unbilled", "id", p.ID, "billingStoppedAt", p.BillingStoppedAt, "err", err)
 		}
 	}
-	if err := j.deleter.DeleteProjectResources(ctx, p.ID); errors.Is(err, errRegistryDraining) {
+	if err := j.deleter.DeleteProjectResources(ctx, p.ID); errors.Is(err, errRegistryDraining) || errors.Is(err, errVaultRemoving) {
 		j.log.Info("project deletion: waits for the next sweep", "id", p.ID, "reason", err)
 		return false
 	} else if err != nil {

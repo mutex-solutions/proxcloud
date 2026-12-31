@@ -97,7 +97,7 @@
    "VaultVersion": {"type": "object", "required": ["version"], "properties": {"version": {"type": "integer", "minimum": 1}}, "additionalProperties": false},
    "VaultKey": {"type": "object", "required": ["name", "latestVersion", "minDecryptionVersion"], "properties": {"name": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}, "latestVersion": {"type": "integer", "minimum": 1}, "minDecryptionVersion": {"type": "integer", "minimum": 1}}, "additionalProperties": false},
    "VaultHistory": {"type": "object", "required": ["currentVersion", "versions"], "properties": {"itemId": {"type": "string", "pattern": "^[a-f0-9]{24}$", "description": "Opaque item ID when the inventory matches OpenBao. Required for destroy and forget."}, "currentVersion": {"type": "integer", "minimum": 1}, "versions": {"type": "array", "items": {"type": "object", "required": ["version", "deleted", "destroyed"], "properties": {"version": {"type": "integer", "minimum": 1}, "deleted": {"type": "boolean"}, "destroyed": {"type": "boolean"}}, "additionalProperties": false}}}, "additionalProperties": false},
-   "VaultSummary": {"type": "object", "required": ["state", "serviceId", "location", "secretCount", "keyCount", "secretLimit", "keyLimit", "canRead", "canWrite", "canAdmin", "canEnable"], "properties": {"state": {"type": "string", "enum": ["disabled", "pending", "ready"]}, "serviceId": {"type": "string"}, "location": {"type": "string"}, "secretCount": {"type": "integer", "minimum": 0}, "keyCount": {"type": "integer", "minimum": 0}, "secretLimit": {"type": "integer", "minimum": 0}, "keyLimit": {"type": "integer", "minimum": 0}, "canRead": {"type": "boolean"}, "canWrite": {"type": "boolean"}, "canAdmin": {"type": "boolean"}, "canEnable": {"type": "boolean", "description": "Explicit eligibility to enable Vault for a disabled project or resume pending setup. Requires site evidence, growth capacity, Vault admin and cloud manage. Missing or false means do not offer. POST always rechecks."}}, "additionalProperties": false},
+   "VaultSummary": {"type": "object", "required": ["state", "serviceId", "location", "secretCount", "keyCount", "secretLimit", "keyLimit", "canRead", "canWrite", "canAdmin", "canEnable", "canRemove"], "properties": {"state": {"type": "string", "enum": ["disabled", "pending", "ready", "unavailable", "removing", "detached"], "description": "unavailable: the project has a Vault here, and the operator has switched the location off. detached is only an answer to a removal: the unused attachment is gone."}, "serviceId": {"type": "string"}, "location": {"type": "string"}, "secretCount": {"type": "integer", "minimum": 0}, "keyCount": {"type": "integer", "minimum": 0}, "secretLimit": {"type": "integer", "minimum": 0}, "keyLimit": {"type": "integer", "minimum": 0}, "canRead": {"type": "boolean"}, "canWrite": {"type": "boolean"}, "canAdmin": {"type": "boolean"}, "canEnable": {"type": "boolean", "description": "Explicit eligibility to enable Vault for a disabled project or resume pending setup. Requires site evidence, growth capacity, Vault admin and cloud manage. Missing or false means do not offer. POST always rechecks."}, "canRemove": {"type": "boolean", "description": "The caller may remove this Vault, or detach it when the state is disabled. POST always rechecks."}}, "additionalProperties": false},
    "RunnerPoolConfig": {
     "type": "object", "additionalProperties": false,
     "required": ["name", "organization", "serviceId", "flavorId", "max"],
@@ -8870,6 +8870,24 @@
       "schema": {
        "type": "boolean"
       }
+     },
+     {
+      "in": "query",
+      "name": "vaultSecretCount",
+      "required": false,
+      "description": "Needed with vaultKeyCount when the project's Managed Vault holds data: the number of secret paths that are deleted with it. Without the right numbers the answer is 409 with both in errors.details.",
+      "schema": {
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "vaultKeyCount",
+      "required": false,
+      "description": "The number of Transit keys that are deleted with the project. See vaultSecretCount.",
+      "schema": {
+       "type": "integer"
+      }
      }
     ],
     "responses": {
@@ -11745,6 +11763,24 @@
       "required": true,
       "schema": {
        "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "vaultSecretCount",
+      "required": false,
+      "description": "Needed with vaultKeyCount when the project's Managed Vault holds data: the number of secret paths that are deleted with it. Without the right numbers the answer is 409 with both in errors.details.",
+      "schema": {
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "vaultKeyCount",
+      "required": false,
+      "description": "The number of Transit keys that are deleted with the project. See vaultSecretCount.",
+      "schema": {
+       "type": "integer"
       }
      }
     ],
@@ -15776,6 +15812,25 @@
      "200": {"description": "Verified project status", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultSummary"}}}}}},
      "401": {"$ref": "#/components/responses/Unauthorized"},
      "409": {"description": "Project or namespace state conflict"},
+     "429": {"description": "Request budget exceeded"},
+     "503": {"description": "Admission, audit or provider unavailable"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/project/{id}/vault/remove": {
+   "post": {
+    "operationId": "postProjectVaultRemove",
+    "tags": ["project"],
+    "summary": "Remove the project's Vault from a location, or detach an unused one",
+    "description": "Requires an interactive customer session, vault:admin and project:cloud_resource:manage. confirm is the exact project name. With both counts, as the overview shows them, access, logins and sessions end at once and the answer is removing. Maintenance then takes a last backup when the Vault holds data, and deletes the recorded namespace. It cannot be cancelled, and a repeat is the same answer. Without counts, an attachment that has no namespace is taken off the project and the answer is detached.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["confirm"], "properties": {"confirm": {"type": "string", "minLength": 1}, "secretCount": {"type": "integer", "minimum": 0, "description": "Only together with keyCount."}, "keyCount": {"type": "integer", "minimum": 0, "description": "Only together with secretCount."}}, "additionalProperties": false}}}},
+    "responses": {
+     "200": {"description": "Removal recorded, or attachment gone", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultSummary"}}}}}},
+     "400": {"description": "Wrong project name or body"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "409": {"description": "The counts changed, or a Vault to detach has a namespace"},
      "429": {"description": "Request budget exceeded"},
      "503": {"description": "Admission, audit or provider unavailable"},
      "default": {"$ref": "#/components/responses/Error"}

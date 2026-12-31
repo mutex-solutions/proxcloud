@@ -1,6 +1,6 @@
 // Vault deliberately does not use apiFetch (401 replay, raw errors), Query or mutation caches.
 export type Target = { pid: string; serviceId: string; location: string }
-export type Overview = Target & { state: 'ready' | 'disabled' | 'pending'; canRead: boolean; canWrite: boolean; canAdmin: boolean; canEnable?: true;
+export type Overview = Target & { state: 'ready' | 'disabled' | 'pending' | 'unavailable' | 'removing'; canRead: boolean; canWrite: boolean; canAdmin: boolean; canEnable?: true; canRemove?: true;
   secretCount: number; secretLimit: number; keyCount: number; keyLimit: number }
 export type Version = { version: number; deleted: boolean; destroyed: boolean }
 export type History = { currentVersion: number; versions: Version[]; itemId?: string }
@@ -71,11 +71,12 @@ export function parseFields(text: string) {
 }
 export function overview(v: unknown, target: Target): Overview {
   if (!record(v) || !target.pid || !target.location || !target.serviceId || v.serviceId !== target.serviceId || v.location !== target.location ||
-    (v.state !== 'ready' && v.state !== 'disabled' && v.state !== 'pending') || typeof v.canRead !== 'boolean' || typeof v.canWrite !== 'boolean' || typeof v.canAdmin !== 'boolean' ||
+    (v.state !== 'ready' && v.state !== 'disabled' && v.state !== 'pending' && v.state !== 'unavailable' && v.state !== 'removing') || typeof v.canRead !== 'boolean' || typeof v.canWrite !== 'boolean' || typeof v.canAdmin !== 'boolean' ||
     !count(v.secretCount) || !count(v.secretLimit) || !count(v.keyCount) || !count(v.keyLimit)) throw new VaultError()
   return { ...target, state: v.state, canRead: v.canRead, canWrite: v.canWrite, canAdmin: v.canAdmin, secretCount: v.secretCount,
     secretLimit: v.secretLimit, keyCount: v.keyCount, keyLimit: v.keyLimit,
-    ...(v.state !== 'ready' && v.canEnable === true ? {canEnable: true} : {}) }
+    ...((v.state === 'disabled' || v.state === 'pending') && v.canEnable === true ? {canEnable: true} : {}),
+    ...(v.state !== 'removing' && v.canRemove === true ? {canRemove: true} : {}) }
 }
 // This is the project API's joint authorization + readiness decision, not a local role calculation.
 export function enableOffered(info: Overview, target: Target) {
@@ -184,6 +185,14 @@ export function vaultClient(base: string, target: Target, token: string, signal:
       const result = overview(await call('/enable', 'POST', {}, undefined, 200), target)
       if (result.state !== 'ready') throw new VaultError()
       return result
+    },
+    // Counts for a Vault that holds or may hold something; none to detach one that was never enabled.
+    remove: async (proof: Overview, projectName: string) => {
+      if (proof.canRemove !== true || proof.pid !== target.pid || proof.serviceId !== target.serviceId || proof.location !== target.location) throw new VaultError(403)
+      if (!projectName) throw new VaultError(422)
+      const unused = proof.state === 'disabled'
+      const result = await call('/remove', 'POST', {confirm: projectName, ...(unused ? {} : {secretCount: proof.secretCount, keyCount: proof.keyCount})}, undefined, 200)
+      if (result.serviceId !== target.serviceId || result.location !== target.location || result.state !== (unused ? 'detached' : 'removing')) throw new VaultError()
     },
     paths: async () => { const {paths} = await call('/secrets'); if (!Array.isArray(paths) || !paths.every(validPath)) throw new VaultError(); return paths as string[] },
     history: async (path: string): Promise<History> => {

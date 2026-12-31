@@ -100,7 +100,7 @@ frontend private
   http-request set-var(txn.route) str(recovery-login) if root_scope service_ids { method GET }
   http-request set-var(txn.route) str(recovery-login) if root_scope service_rotate { method POST }
   http-request set-var(txn.route) str(membership) if root_scope membership { method GET }
-  http-request set-var(txn.route) str(namespace) if root_scope namespaces { method GET POST }
+  http-request set-var(txn.route) str(namespace) if root_scope namespaces { method GET POST DELETE }
   http-request set-var(txn.route) str(snapshot) if root_scope snapshot { method GET }
   http-request set-var(txn.route) str(restore) if root_scope snapshot { method POST }
   http-request set-var(txn.route) str(engine) if child_scope child_name engine { method GET POST }

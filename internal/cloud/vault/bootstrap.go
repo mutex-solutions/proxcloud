@@ -15,7 +15,7 @@ import (
 // write in the root namespace outside its own rows. OpenBao checks a list as
 // "keys/" and "+" matches the empty rest, so one row lists and reads keys.
 const (
-	provisionerACL = `path "sys/namespaces/+" { capabilities = ["create", "read", "update"] }
+	provisionerACL = `path "sys/namespaces/+" { capabilities = ["create", "read", "update", "delete"] }
 path "+/sys/mounts/secret" { capabilities = ["create", "read", "update"] }
 path "+/sys/mounts/transit" { capabilities = ["create", "read", "update"] }
 path "+/secret/config" { capabilities = ["create", "read", "update"] }

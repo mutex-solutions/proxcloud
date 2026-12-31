@@ -86,10 +86,11 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	if h.svc.repo.metalBlockingLease != nil && p.Status != StatusDeleteInProgress {
 		return fmt.Errorf("project teardown needs a committed delete-in-progress status")
 	}
-	if err := checkNoVaultAttachment(p); err != nil {
+	if err := h.svc.repo.checkNoMetalLease(ctx, projectID); err != nil {
 		return err
 	}
-	if err := h.svc.repo.checkNoMetalLease(ctx, projectID); err != nil {
+	// Each namespace has its own confirmed deletion. Nothing below can delete a Vault.
+	if err := h.removeProjectVaults(ctx, p); err != nil {
 		return err
 	}
 	if err := h.settleTemplateWorkersBeforeTeardown(ctx, p); err != nil {
@@ -126,7 +127,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		return err
 	}
 	// Even a detached or partially provisioned namespace must not be silently
-	// archived by the generic sweep. No destructive adapter exists yet.
+	// archived by the generic sweep, which has no way to delete it.
 	if slices.ContainsFunc(resources, func(row cloud.CloudResource) bool { return row.Type == cloud.TypeVault }) {
 		return errVaultAttached
 	}

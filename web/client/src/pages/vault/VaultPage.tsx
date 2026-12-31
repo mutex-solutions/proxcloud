@@ -13,6 +13,7 @@ import { vaultBindings } from './bindings'
 import { EnablePanel } from './EnablePanel'
 import { AppLoginsPanel } from './AppLoginsPanel'
 import { SessionsPanel } from './SessionsPanel'
+import { RemovePanel } from './RemovePanel'
 
 export default function VaultPage() {
   const pid = useProjectId()
@@ -34,13 +35,13 @@ export default function VaultPage() {
       {binding && (MOCK_ENABLED || !window.isSecureContext || !auth.isAuthenticated || auth.user?.expired || !auth.user?.access_token || !auth.user.profile.sub
         ? <p role="status">A secure, signed-in customer session is required.</p>
         : <Session key={JSON.stringify([pid, id, binding.location, auth.user.profile.sub, auth.user.profile.sid])}
-            target={{pid, serviceId: id, location: binding.location}} token={auth.user.access_token} />)}
+            target={{pid, serviceId: id, location: binding.location}} token={auth.user.access_token} onDetached={() => void services.refetch()} />)}
     </div>}
   </>
 }
 
 // Dropping the subtree drops all drafts/results and aborts outstanding responses. Do not stash them in router or auth state.
-function Session({target, token}: {target: Target; token: string}) {
+function Session({target, token, onDetached}: {target: Target; token: string; onDetached: () => void}) {
   const [cycle, setCycle] = useState(0)
   const [closed, close] = useState(() => document.hidden ? 'Vault closed while the tab was hidden.' : '')
   const lock = useCallback((note: string) => close(note), [])
@@ -57,13 +58,13 @@ function Session({target, token}: {target: Target; token: string}) {
   }, [lock])
   return <div className="space-y-4">
     {closed ? <><p role="status">{closed}</p><Button onClick={() => {close(''); setCycle(n => n+1)}}>Check Vault status</Button></>
-      : <Checked key={cycle} target={target} token={token} lock={lock} refresh={() => setCycle(n => n+1)} />}
+      : <Checked key={cycle} target={target} token={token} lock={lock} refresh={() => setCycle(n => n+1)} onDetached={onDetached} />}
   </div>
 }
 
-function Checked({target, token, lock, refresh}: {target: Target; token: string; lock: (s: string) => void; refresh: () => void}) {
+function Checked({target, token, lock, refresh, onDetached}: {target: Target; token: string; lock: (s: string) => void; refresh: () => void; onDetached: () => void}) {
   const {pid, serviceId, location} = target
-  const [tab, setTab] = useState<'secrets' | 'keys' | 'apps' | 'sessions'>('secrets')
+  const [tab, setTab] = useState<'secrets' | 'keys' | 'apps' | 'sessions' | 'remove'>('secrets')
   const makeClient = useCallback((signal: AbortSignal) => vaultClient(config.apiUrl, {pid, serviceId, location}, token, signal), [pid, serviceId, location, token])
   const [proof, setProof] = useState<{source: typeof makeClient; info: Overview}>()
   const info = proof?.source === makeClient ? proof.info : undefined
@@ -75,17 +76,23 @@ function Checked({target, token, lock, refresh}: {target: Target; token: string;
     return () => controller.abort()
   }, [makeClient, lock])
   if (!info) return <p role="status">Checking Vault readiness…</p>
-  if (info.state !== 'ready') return <EnablePanel info={info} target={target} makeClient={makeClient} lock={lock} refresh={refresh}
-    onReady={ready => setProof({source: makeClient, info: ready})} />
+  if (info.state === 'removing') return <section className="max-w-xl space-y-3 rounded-md border p-4" aria-label="Vault removal">
+    <h2 className="font-semibold">Managed Vault is being removed.</h2>
+    <p className="text-sm">All access has ended. A last backup is taken if the Vault held data, then its namespace is deleted. This takes a few minutes.</p>
+    <Button variant="outline" onClick={refresh}>Check status</Button>
+  </section>
   const ops = {info, makeClient, lock}
+  const remove = <RemovePanel {...ops} refresh={refresh} onDetached={onDetached} />
+  if (info.state !== 'ready') return <div className="space-y-4"><EnablePanel info={info} target={target} makeClient={makeClient} lock={lock} refresh={refresh}
+    onReady={ready => setProof({source: makeClient, info: ready})} />{info.canRemove && remove}</div>
   return <>
     <div className="flex flex-wrap items-center gap-4 rounded-md border p-4 text-sm"><strong>Vault ready</strong>
       <span>{info.secretCount} / {info.secretLimit} secret paths</span><span>{info.keyCount} / {info.keyLimit} Transit keys</span>
       <Button size="sm" variant="outline" onClick={refresh}>Refresh status</Button>
       <Button size="sm" variant="outline" onClick={() => lock('Vault closed. Drafts and results have been cleared.')}>Close Vault</Button>
     </div>
-    <div className="flex flex-wrap gap-2" aria-label="Vault section">{(['secrets','keys','apps','sessions'] as const).filter(t => (t !== 'apps' && t !== 'sessions') || info.canAdmin).map(t => <Button key={t} aria-pressed={tab === t}
-      variant={tab === t ? 'default' : 'outline'} onClick={() => setTab(t)}>{t === 'sessions' ? 'Native sessions' : t === 'apps' ? 'Application logins' : t === 'keys' ? 'Transit keys' : 'Secrets'}</Button>)}</div>
-    {tab === 'sessions' ? <SessionsPanel {...ops} /> : tab === 'apps' ? <AppLoginsPanel {...ops} /> : tab === 'keys' ? <TransitPanel {...ops} /> : <SecretPanel {...ops} />}
+    <div className="flex flex-wrap gap-2" aria-label="Vault section">{(['secrets','keys','apps','sessions','remove'] as const).filter(t => t === 'remove' ? info.canRemove : (t !== 'apps' && t !== 'sessions') || info.canAdmin).map(t => <Button key={t} aria-pressed={tab === t}
+      variant={tab === t ? 'default' : 'outline'} onClick={() => setTab(t)}>{t === 'remove' ? 'Remove Vault' : t === 'sessions' ? 'Native sessions' : t === 'apps' ? 'Application logins' : t === 'keys' ? 'Transit keys' : 'Secrets'}</Button>)}</div>
+    {tab === 'remove' ? remove : tab === 'sessions' ? <SessionsPanel {...ops} /> : tab === 'apps' ? <AppLoginsPanel {...ops} /> : tab === 'keys' ? <TransitPanel {...ops} /> : <SecretPanel {...ops} />}
   </>
 }

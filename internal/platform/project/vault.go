@@ -25,15 +25,14 @@ type vaultTarget struct{ project, service, location, region, installation string
 
 var errVaultAttached = httpx.NewError(http.StatusConflict, http.StatusConflict, "Managed Vault must be removed before project deletion")
 
-// Until recovery, journal and removal receipts are wired, refuse to lose the
-// project that owns a Vault attachment, even if the provider is disabled.
-func checkNoVaultAttachment(p *Project) error {
+// Only an attached service can have a binding: detachVault refuses while there is one.
+func vaultServices(p *Project) (ids []string) {
 	for _, svc := range p.Services {
-		if svcField(svc, "provider") == "vault" {
-			return errVaultAttached
+		if id := svcField(svc, "serviceId"); id != "" && svcField(svc, "provider") == "vault" {
+			ids = append(ids, id)
 		}
 	}
-	return nil
+	return ids
 }
 
 type vaultSite struct {
@@ -73,7 +72,7 @@ func vaultRights(f rbac.Facts, action string) error {
 		(action == vaultMetadata && !rbac.Decide(f, rbac.ProjectCloudResourceRead).Allowed) ||
 		(action == vaultToken && !rbac.Decide(f, rbac.ProjectCloudResourceAPIAcc).Allowed) ||
 		((action == vaultAppCreate || action == vaultAppReplace) && (!rbac.Decide(f, rbac.VaultRead).Allowed || !rbac.Decide(f, rbac.ProjectCloudResourceAPIAcc).Allowed)) ||
-		(action == vaultEnable && !rbac.Decide(f, rbac.ProjectCloudResourceManage).Allowed) {
+		((action == vaultEnable || action == vaultRemove) && !rbac.Decide(f, rbac.ProjectCloudResourceManage).Allowed) {
 		return vault.ErrDenied
 	}
 	return nil
@@ -126,12 +125,14 @@ type vaultSummary struct {
 	Write       bool   `json:"canWrite"`
 	Admin       bool   `json:"canAdmin"`
 	CanEnable   bool   `json:"canEnable"`
+	CanRemove   bool   `json:"canRemove"`
 }
 
 // Recheck both permissions at the final membership read. The site decision
 // can only be reduced here; no permission by itself enables an installation.
 func (s vaultSummary) current(now rbac.Facts) vaultSummary {
 	s.CanEnable = s.CanEnable && (s.State == "disabled" || s.State == vaultPending) && vaultRights(now, vaultEnable) == nil
+	s.CanRemove = s.CanRemove && vaultRights(now, vaultRemove) == nil
 	return s
 }
 
@@ -306,12 +307,20 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 	if !h.vaultRates.allow(id, time.Now()) {
 		return nil, vault.ErrRateLimited
 	}
-	summary := vaultSummary{State: "disabled", Service: q.service, Location: q.location}
+	if q.action == vaultRemove && q.confirm != p.Name {
+		return nil, vault.ErrInvalid
+	}
+	if q.action == vaultRemove && q.removal == nil { // needs no live site
+		return a.dispatch(ctx, func() (vaultAnswer, error) { return h.detachVault(ctx, q) })
+	}
+	summary := vaultSummary{State: "disabled", Service: q.service, Location: q.location, CanRemove: vaultRights(f, vaultRemove) == nil}
 	if h.vaultProvider == nil || !enabled {
 		if q.action == vaultOverview {
-			return func() any { return summary }, nil
+			return h.vaultOff(ctx, id, p.OrganizationID, summary)
 		}
-		return nil, vault.ErrUnavailable
+		if h.vaultProvider == nil || q.action != vaultRemove {
+			return nil, vault.ErrUnavailable
+		}
 	}
 	answer, err := h.vaultProvider.run(ctx, target, q, f, a)
 	if a.cli != nil {
@@ -347,7 +356,7 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 		return nil, vault.ErrUnavailable
 	}
 	matched, on, err := vaultAttachment(current, providers, q)
-	if err != nil || !on || matched != target {
+	if err != nil || !on && q.action != vaultRemove || matched != target {
 		return nil, vault.ErrUnavailable
 	}
 	if q.action == vaultToken {

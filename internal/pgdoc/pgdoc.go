@@ -246,6 +246,16 @@ func (d *DB) LockXactShared(ctx context.Context, key string) error {
 	return err
 }
 
+// TryLockXact is LockXact without the wait: false when another session holds the lock.
+func (d *DB) TryLockXact(ctx context.Context, key string) (ok bool, err error) {
+	tx, err := d.Tx(ctx)
+	if err != nil {
+		return false, err
+	}
+	err = tx.QueryRow(ctx, "SELECT pg_try_advisory_xact_lock(hashtext($1))", key).Scan(&ok)
+	return ok, err
+}
+
 // WithAdvisoryLock holds a connection-level lock without wrapping fn in a SQL
 // transaction. Long capture operations must commit their progress independently.
 // A nonblocking loser returns acquired=false and never calls fn.

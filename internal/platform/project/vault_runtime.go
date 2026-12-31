@@ -185,7 +185,7 @@ func (v *vaultProvider) serve(ctx context.Context, s vaultSession, t vaultTarget
 	switch q.action {
 	case vaultOverview, vaultEnable:
 		summary := vaultSummary{State: vaultReady, Service: t.service, Location: t.location, SecretCount: len(quota.Secrets), KeyCount: len(quota.Keys), SecretLimit: quota.secretLimit, KeyLimit: quota.keyLimit,
-			Read: rbac.Decide(f, rbac.VaultRead).Allowed, Write: rbac.Decide(f, rbac.VaultWrite).Allowed, Admin: rbac.Decide(f, rbac.VaultAdmin).Allowed}
+			Read: rbac.Decide(f, rbac.VaultRead).Allowed, Write: rbac.Decide(f, rbac.VaultWrite).Allowed, Admin: rbac.Decide(f, rbac.VaultAdmin).Allowed, CanRemove: vaultRights(f, vaultRemove) == nil}
 		return func() any { return summary }, nil
 	case vaultPaths:
 		paths := vaultNames(quota.Secrets)
@@ -251,6 +251,11 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 			if err != nil || found && !row.owned(t, owner) {
 				return vault.ErrUnavailable
 			}
+			if q.action == vaultRemove || found && row.removing() {
+				var e error
+				answer, e = v.remove(locked, t, row, found, q, a)
+				return e
+			}
 			pending := found && row.Phase != vaultReady
 			canOffer := growth && vaultRights(f, vaultEnable) == nil
 			if q.action == vaultOverview && canOffer && (!found || pending) || q.action == vaultEnable && pending {
@@ -263,14 +268,15 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 				}
 			}
 			if q.action == vaultOverview && (!found || pending) {
-				summary := vaultSummary{State: "disabled", Service: t.service, Location: t.location, CanEnable: canOffer}
+				summary := vaultSummary{State: "disabled", Service: t.service, Location: t.location, CanEnable: canOffer, CanRemove: vaultRights(f, vaultRemove) == nil}
 				if pending {
 					summary.State = vaultPending
 				}
 				// GET never reconciles an ID-less intent. An acknowledged ID can
-				// only be checked read-only; POST rechecks before any writes.
+				// only be checked read-only; POST rechecks before any writes. A setup
+				// that cannot be resumed can still be removed.
 				if canOffer && row.Phase == vaultConfiguring && (v.verifyPending == nil || v.verifyPending(locked, in, row.Namespace) != nil) {
-					return vault.ErrUnavailable
+					summary.CanEnable = false
 				}
 				answer = func() any { return summary }
 				return nil

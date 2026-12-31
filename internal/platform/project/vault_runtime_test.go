@@ -173,7 +173,7 @@ func TestVaultOverviewEnableEligibility(t *testing.T) {
 				wantState = vaultPending
 			}
 			if err != nil {
-				if want || answer != nil {
+				if want || answer != nil || mode == "stale generation" {
 					t.Error("unexpected refusal or staged result")
 				}
 				return
@@ -181,6 +181,9 @@ func TestVaultOverviewEnableEligibility(t *testing.T) {
 			s := answer().(vaultSummary)
 			if s.State != wantState || s.Service != q.service || s.Location != q.location || s.CanEnable != want || s.current(f).CanEnable != want || s.Admin {
 				t.Fatal("wrong projection")
+			}
+			if mode == "stale generation" && !s.CanRemove {
+				t.Fatal("no way to remove a setup that cannot be resumed")
 			}
 			if mode == "retry" && !slices.Contains(g.events, "check") {
 				t.Fatal("retry offered without ownership read")

@@ -55,8 +55,22 @@ attachment, and independently measured storage headroom. `GET` reports
 or a pending binding in this project and location. If a pending binding has an
 acknowledged ID, the overview verifies it read-only. It never creates or repairs
 a namespace. The deployment does
-not supply an active provider or assume that headroom. Generic teardown stops
-on a Vault attachment or a remaining Vault resource, not a namespace delete.
+not supply an active provider or assume that headroom. Generic teardown has no
+way to delete a namespace and stops on a remaining Vault resource.
+
+`project/vault_removal.go` removes a Vault. `POST /remove`, or the teardown of a
+project after its grace period and final charge, sets the binding to `removing`,
+writes a tombstone with the binding and the inventory (`vault_removals`), revokes
+the logins and drops the sessions in one transaction. `FinishVaultRemovals` ends
+it under the project lock: a snapshot newer than the fence if the Vault held
+data, a check of the exact namespace ID, a `delete_namespace` journal entry
+through `WithVaultGrantChange`, the phase `deleting`, `Client.DeleteNamespace`
+until OpenBao no longer has the path, then the end of binding and inventory. An
+interrupted journal entry is resumed by `resumeRemoval`. An absent namespace is
+accepted only in the phase `deleting`. Tombstones are kept. `confirmVaultLoss`
+asks for the counts when a project's deletion starts. `MoveVaultOwner` changes
+the owner of each binding and its logins in the transaction of an organization
+move, blocks the logins and drops the sessions.
 
 The API rechecks visibility, rights, suspension and attachments under the
 `vault:<project>:<service>` advisory lock. A separate 20 requests/second bucket
@@ -84,7 +98,7 @@ typed client. Only the fixed KV admin role can destroy a version. Metadata
 mutation is service-only: forget journals the stamped item identity, checks
 it again before deleting metadata, and releases quota only after confirming
 absence. Two fixed inventory queries refuse a nonempty mount before first
-publication. Namespace removal is not enabled.
+publication. Only the provisioner may delete a namespace, at its exact path.
 
 `project/vault_access.go` adds `GET/POST /approles` and `POST /approles/{loginId}/revoke`
 or `/replace`. Only an interactive Vault admin can manage these grants. Creation also requires

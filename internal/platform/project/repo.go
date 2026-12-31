@@ -127,8 +127,10 @@ func (r *Repo) saveIfStatus(ctx context.Context, p *Project, filter pgdoc.M, exp
 			if err != nil || stored == nil || stored.Status != expect {
 				return err
 			}
-			if err := checkNoVaultAttachment(stored); err != nil {
-				return err
+			if !(&Project{Status: expect}).Deleting() {
+				if err := confirmVaultLoss(ctx, r.col.DB(), stored); err != nil {
+					return err
+				}
 			}
 			if err := r.checkNoMetalLease(ctx, p.ID); err != nil {
 				return err
@@ -438,8 +440,14 @@ func (r *Repo) Delete(ctx context.Context, id string) error {
 		if _, err := r.col.GetForUpdate(ctx, id, &p); err != nil {
 			return err
 		}
-		if err := checkNoVaultAttachment(&p); err != nil {
-			return err
+		if len(vaultServices(&p)) > 0 {
+			rows, err := projectVaults(ctx, db, id)
+			if err != nil {
+				return err
+			}
+			if len(rows) > 0 {
+				return errVaultAttached
+			}
 		}
 		if err := r.checkNoMetalLease(ctx, id); err != nil {
 			return err

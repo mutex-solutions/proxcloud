@@ -2328,6 +2328,7 @@ func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, 
 			scheduler.Job{Name: "vaultPending", Spec: scheduler.VaultPendingSpec, AtMostFor: 4 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.ReconcilePendingVault},
 			scheduler.Job{Name: "vaultRevocations", Spec: scheduler.VaultRevocationsSpec, AtMostFor: time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.RetryVaultRevocations},
 			scheduler.Job{Name: "vaultReminders", Spec: scheduler.VaultRemindersSpec, AtMostFor: 10 * time.Minute, AtLeastFor: 30 * time.Second, Fn: projectH.RemindVaultLogins},
+			scheduler.Job{Name: "vaultRemovals", Spec: scheduler.VaultRemovalsSpec, AtMostFor: 50 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.FinishVaultRemovals},
 		)
 	}
 	return jobs

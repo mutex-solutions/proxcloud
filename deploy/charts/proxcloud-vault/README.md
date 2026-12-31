@@ -92,6 +92,10 @@ issue that child role but cannot change or delete a key itself. If deletion
 is interrupted, recovery can disable deletion and verify the key, or confirm
 its absence. It never repeats the delete. Keep encryption upserts disabled.
 
+Removing a project's Vault needs `delete` on `sys/namespaces/+` for the
+provisioner and an edge that lets it through; the bootstrap file and this chart
+have both. OpenBao refuses a namespace that has child namespaces.
+
 `dataSlot` selects the retained disk. Slot 0 uses the claim `raft-N-0`, slot
 2 uses `raft-r2-N-0` (with three voters, `raft-N-ha-r2-<set>-<i>`). It exists
 so that a restore gets a new disk and the old one stays as it was. Only the

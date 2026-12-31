@@ -119,6 +119,12 @@ If issuing a login stops before the portal saved its role ID and accessor, the c
 
 A newly issued login stays blocked until the final authorization checks and success audit pass. If they fail, the portal uses the same cleanup as for an explicit revoke. It can finish removing a matching policy after a lost role deletion response only if it recorded ownership before deleting the role. Retrying these steps cannot reopen a restore case.
 
+## Interrupted removals
+
+Removing a project's Vault writes a `delete_namespace` entry with the generation of its namespace path. If the portal stops before the entry is committed, the region stays closed and the scheduled Vault maintenance pass resumes it in the same way. The entry only allows the deletion: the namespace is deleted afterwards, by the `vaultRemovals` job, while other projects keep working. The row in `vault_removals` keeps the path, the ID and the inventory of each removed namespace. A snapshot from before the removal can bring such a namespace back into OpenBao, but no project can reach it. Compare the restored namespaces with these rows before a cutover.
+
+The job logs `vault: removal not finished, retrying` when it cannot go on. `namespace not verified before its deletion` means that OpenBao does not have the recorded namespace, or has another one at its path. Nothing is deleted then. Find out why before you change any row.
+
 ## Starting a recovery case
 
 1. Isolate the old and target Bao workloads from customer traffic, freeze

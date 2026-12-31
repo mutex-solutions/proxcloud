@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useCallback, useMemo, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
@@ -23,11 +23,20 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
-import { apiFetch } from "@/lib/api"
+import { ApiError, apiFetch } from "@/lib/api"
 import { useProjectId, useProjects } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
 import type { BillingSummary, Organization, Project } from "@/lib/types"
 import { useOrg } from "./useOrg"
+
+// The API refuses to delete a project whose Managed Vault holds data until the request names both numbers.
+type VaultLoss = { vaultSecretCount: number; vaultKeyCount: number }
+const vaultLoss = (e: Error): VaultLoss | undefined => {
+  const d = e instanceof ApiError && e.status === 409 ? (e.details as Partial<VaultLoss> | undefined) : undefined
+  return typeof d?.vaultSecretCount === "number" && typeof d.vaultKeyCount === "number"
+    ? { vaultSecretCount: d.vaultSecretCount, vaultKeyCount: d.vaultKeyCount } : undefined
+}
+const vaultQuery = (v?: VaultLoss) => v ? `?vaultSecretCount=${v.vaultSecretCount}&vaultKeyCount=${v.vaultKeyCount}` : ""
 
 export default function ProjectsPage() {
   const pid = useProjectId()
@@ -51,7 +60,17 @@ export default function ProjectsPage() {
   const [moveOrg, setMoveOrg] = useState("")
   const [renaming, setRenaming] = useState<Project | null>(null)
   const [renameName, setRenameName] = useState("")
-  const [deleting, setDeleting] = useState<Project | null>(null)
+  const [deleting, setDeletingProject] = useState<Project | null>(null)
+  const [vault, setVault] = useState<VaultLoss>()
+  const setDeleting = useCallback((p: Project | null) => {
+    setDeletingProject(p)
+    setVault(undefined)
+  }, [])
+  const deleteRefused = (e: Error) => {
+    const loss = vaultLoss(e)
+    if (loss) setVault(loss)
+    else toast.error(e.message)
+  }
   const [changingBilling, setChangingBilling] = useState<Project | null>(null)
   const [targetBp, setTargetBp] = useState("")
 
@@ -108,13 +127,13 @@ export default function ProjectsPage() {
 
   const remove = useMutation({
     // DELETE /project/{id} schedules deletion (cancellable for ~5 minutes via /cancel).
-    mutationFn: (p: Project) => apiFetch(`/project/${p.id}`, { method: "DELETE" }),
+    mutationFn: (p: Project) => apiFetch(`/project/${p.id}${vaultQuery(vault)}`, { method: "DELETE" }),
     onSuccess: () => {
       toast.success("Project scheduled for deletion — you can cancel it for the next 5 minutes")
       setDeleting(null)
       invalidate()
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: deleteRefused,
   })
 
   const cancelDeletion = useMutation({
@@ -128,13 +147,13 @@ export default function ProjectsPage() {
 
   // DELETE /project/{id}/now — immediate delete, no 5-minute grace window.
   const removeNow = useMutation({
-    mutationFn: (p: Project) => apiFetch(`/project/${p.id}/now`, { method: "DELETE" }),
+    mutationFn: (p: Project) => apiFetch(`/project/${p.id}/now${vaultQuery(vault)}`, { method: "DELETE" }),
     onSuccess: () => {
       toast.success("Project deleted")
       setDeleting(null)
       invalidate()
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: deleteRefused,
   })
 
   // POST /project/{id}/billing/{bpId} — reassign the project's billing profile.
@@ -252,7 +271,7 @@ export default function ProjectsPage() {
       },
     ],
     // mutate is referentially stable; the set* dialog openers are stable setters.
-    [showMove, cancelDeletionMutate],
+    [showMove, cancelDeletionMutate, setDeleting],
   )
 
   return (
@@ -387,6 +406,12 @@ export default function ProjectsPage() {
               removed. "Delete now" skips the grace window and removes everything immediately.
             </DialogDescription>
           </DialogHeader>
+          {vault && (
+            <p role="alert" className="text-sm text-destructive">
+              Its Managed Vault holds {vault.vaultSecretCount} secret paths and {vault.vaultKeyCount} Transit keys. They
+              are deleted with the project, and ciphertext of these keys becomes unreadable. Choose again to confirm.
+            </p>
+          )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setDeleting(null)}>
               Cancel

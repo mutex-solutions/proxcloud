@@ -24,7 +24,7 @@ func TestMaintenanceJobs(t *testing.T) {
 		t.Errorf("without managed services: %v", got)
 	}
 	jobs := maintenanceJobs(nil, nil, nil, nil, &platformlife.LostMachines{}, &platformlife.VaultJobs{})
-	if got := names(jobs); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "dnsNamesPowerDNS", "certificates", "certificatePlaces", "databaseSweep", "backupExpiry", "platformLostMachines", "vaultSnapshots", "vaultPending", "vaultRevocations", "vaultReminders"}) {
+	if got := names(jobs); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "dnsNamesPowerDNS", "certificates", "certificatePlaces", "databaseSweep", "backupExpiry", "platformLostMachines", "vaultSnapshots", "vaultPending", "vaultRevocations", "vaultReminders", "vaultRemovals"}) {
 		t.Fatalf("with managed services: %v", got)
 	}
 	if j := jobs[7]; j.Spec != scheduler.LostMachinesSpec || j.AtMostFor != time.Minute || j.AtLeastFor != 10*time.Second || j.Fn == nil {

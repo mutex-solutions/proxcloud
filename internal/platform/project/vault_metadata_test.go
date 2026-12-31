@@ -111,7 +111,7 @@ func TestVaultMetadataBothPermissionsAndProvenance(t *testing.T) {
 		t.Fatal("project bearer admitted")
 	}
 	rc := &httpx.RequestContext{Sub: "member", Issuer: "customer", Azp: "proxcloud-mcp", SSOScope: true, Audience: []string{"proxcloud-mcp"}}
-	for _, action := range []string{vaultMetadata, vaultOverview, vaultPaths, vaultVersions, vaultKeys, vaultReveal, vaultEnable, vaultAppList, vaultAppCreate, vaultAppRevoke, vaultWrite, vaultDecrypt, vaultEncrypt, vaultRotate, vaultCreate, vaultKeyConfig, vaultKeyDelete, vaultRestore, vaultDelete, vaultUndo, vaultDestroy, vaultForget} {
+	for _, action := range []string{vaultMetadata, vaultOverview, vaultPaths, vaultVersions, vaultKeys, vaultReveal, vaultEnable, vaultRemove, vaultAppList, vaultAppCreate, vaultAppRevoke, vaultWrite, vaultDecrypt, vaultEncrypt, vaultRotate, vaultCreate, vaultKeyConfig, vaultKeyDelete, vaultRestore, vaultDelete, vaultUndo, vaultDestroy, vaultForget} {
 		if vaultCallerAllowed(auth.WithMCPDispatch(t.Context()), rc, action) {
 			t.Fatal("generic dispatch accepted", action)
 		}

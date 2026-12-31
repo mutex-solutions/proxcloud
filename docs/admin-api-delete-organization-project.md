@@ -83,8 +83,9 @@ remove the `project` doc. Any leg that reports a retry leaves the project
 `DELETE_IN_PROGRESS` with its past schedule, and the next sweep retries the
 whole pass (every leg is idempotent).
 
-`TeardownProject` (`teardown.go`) removes, in this order: the project's
-functions (`DeleteProjectFunctions`); sandboxes and their namespace, custom
+`TeardownProject` (`teardown.go`) removes, in this order: the namespaces of its
+Managed Vaults (`removeProjectVaults`; the other legs wait until they are gone);
+the project's functions (`DeleteProjectFunctions`); sandboxes and their namespace, custom
 sandbox templates and paused-sandbox rows (`teardownSandboxes`); Kamaji and
 DBaaS clusters (ArgoCD delete, orphan finalization, project namespace, the
 project's limited backup user on the internal store); every other cloud

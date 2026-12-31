@@ -220,7 +220,7 @@ func (h *Handler) projectDelete(w http.ResponseWriter, r *http.Request) {
 		seam(w, "project deletion not implemented")
 		return
 	}
-	p, accepted, err := h.deleteProject(r.Context(), chi.URLParam(r, "id"))
+	p, accepted, err := h.deleteProject(project.WithVaultConfirmation(r), chi.URLParam(r, "id"))
 	he := (*httpx.HTTPError)(nil)
 	switch {
 	case errors.Is(err, project.ErrNoDeletionJob):
