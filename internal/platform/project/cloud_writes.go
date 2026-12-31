@@ -1840,7 +1840,7 @@ func wsClientFrame(payload []byte) []byte {
 	return b
 }
 
-// uploadStall is how long the sender of a bucket object may send nothing. The upload as a whole has no limit: a large
+// uploadStall is how long the sender of a bucket object or a build context may send nothing. The upload as a whole has no limit: a large
 // object over a slow line takes hours.
 var uploadStall = 2 * time.Minute
 

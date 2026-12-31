@@ -336,6 +336,38 @@ func (r *Repo) ChangeMemberRole(ctx context.Context, orgID, sub, role string, ch
 	return was, nil
 }
 
+// ChangeRole runs write, which changes or deletes the custom role roleID of the organization, under the member lock.
+// When the role then grants less than before, the project OWNER memberships of everybody who holds it are reset, as
+// ChangeMemberRole does for one member. Every writer of a stored role goes through here.
+func (r *Repo) ChangeRole(ctx context.Context, orgID, roleID string, write func(ctx context.Context) error) error {
+	return r.memberTx(ctx, orgID, func(ctx context.Context) error {
+		role, err := r.FindRoleByID(ctx, roleID)
+		if err != nil {
+			return err
+		}
+		if err := write(ctx); err != nil || role == nil {
+			return err
+		}
+		after, err := r.RolePermissions(ctx, orgID, role.Name) // empty when it is deleted
+		if err != nil || rbac.Covers(after, role.Permissions) {
+			return err
+		}
+		members, err := r.Members(ctx, orgID)
+		if err != nil {
+			return err
+		}
+		for i := range members {
+			if members[i].Role() != role.Name {
+				continue
+			}
+			if err := r.ResetProjectOwnerships(ctx, orgID, members[i].Sub); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // RemoveMember removes a member with no authorization of its own (RemoveMemberChecked).
 func (r *Repo) RemoveMember(ctx context.Context, orgID, sub string) error {
 	_, err := r.RemoveMemberChecked(ctx, orgID, sub, nil)

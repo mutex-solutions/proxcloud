@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -143,5 +144,42 @@ func TestStreamReceivesSyntheticEvent(t *testing.T) {
 		if gotEvent && strings.HasPrefix(line, "data: ") && strings.Contains(line, `"projectId":"proj1"`) {
 			gotData = true
 		}
+	}
+}
+
+// One user holds at most maxPerUser streams. The next one is refused before it is subscribed, another user is not
+// affected, and a stream that ends gives its place back.
+func TestStreamsPerUserAreLimited(t *testing.T) {
+	pool := NewPool()
+	var last *subscriber
+	for i := range maxPerUser {
+		if last = pool.add("proj"+strconv.Itoa(i), "u1"); last == nil {
+			t.Fatalf("stream %d refused, want %d", i+1, maxPerUser)
+		}
+	}
+	if pool.add("proj1", "u1") != nil {
+		t.Fatal("a stream over the limit was accepted")
+	}
+	r := chi.NewRouter()
+	NewHandler(pool).Routes(r)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second) // an accepted stream ends here
+	defer cancel()
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/events/proj1", nil).WithContext(httpx.WithRC(ctx, &httpx.RequestContext{Sub: "u1"})))
+	if rec.Code != http.StatusTooManyRequests || !strings.Contains(rec.Body.String(), "Too many open event streams") || pool.Count() != maxPerUser {
+		t.Fatalf("over the limit: %d %s, %d streams", rec.Code, rec.Body, pool.Count())
+	}
+	other := pool.add("proj1", "u2")
+	if other == nil {
+		t.Fatal("another user was refused")
+	}
+	pool.remove(last.id)
+	pool.remove(last.id) // a second call takes nothing away
+	if last = pool.add("proj1", "u1"); last == nil || pool.add("proj1", "u1") != nil {
+		t.Fatal("one ended stream must free exactly one place")
+	}
+	pool.remove(other.id)
+	if _, left := pool.perUser["u2"]; left {
+		t.Fatal("a user without streams is still counted")
 	}
 }

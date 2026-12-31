@@ -155,4 +155,8 @@ type: application
 # 0.8.1 keeps the backup objects of earlier runs by hand (postgresql, ferretdb, mysql): with the next one ArgoCD deleted the
 # one before, which left the list of backups and, when it still ran, ended. The object of the last run gets two annotations;
 # nothing restarts, but the bump replaces a mariadb's proxies as usual.
-version: 0.8.1
+#
+# 0.8.2 no longer opens the ports between the pods of a kafka (9090, 9091) or an opensearch (9300), nor the unused 9093, to
+# every pod of the cluster: the NetworkPolicy leaves them to the database's own pods and the operators. Nothing restarts for
+# it, but the bump replaces a mariadb's proxies as usual; the other engines render what 0.8.1 did.
+version: 0.8.2

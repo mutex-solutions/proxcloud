@@ -47,6 +47,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/mutex-solutions/proxcloud/pkg/auth"
@@ -64,6 +65,9 @@ type Handler struct {
 	requireAudience bool     // SetRequireAudience
 	unbound         sync.Map // the clients whose unbound tokens were logged, by client id
 
+	listenMu sync.Mutex
+	listens  map[string]int // open subscriptions/listen streams by principal (limitListens)
+
 	clientH http.Handler // streamable handler serving the client toolset
 	adminH  http.Handler // streamable handler serving the admin toolset
 }
@@ -77,10 +81,11 @@ type cred struct {
 }
 
 func New(log *slog.Logger, lookup auth.HmacKeyLookup, mainIssuer, adminIssuer, baseURL string) *Handler {
-	h := &Handler{log: log, lookup: lookup, mainIssuer: mainIssuer, adminIssuer: adminIssuer, baseURL: strings.TrimRight(baseURL, "/")}
+	h := &Handler{log: log, lookup: lookup, mainIssuer: mainIssuer, adminIssuer: adminIssuer, baseURL: strings.TrimRight(baseURL, "/"), listens: map[string]int{}}
 
 	mk := func(name string, defs []toolDef) http.Handler {
 		srv := sdk.NewServer(&sdk.Implementation{Name: name, Version: "1.0.0"}, nil)
+		srv.AddReceivingMiddleware(h.limitListens)
 		for _, d := range defs {
 			h.register(srv, d)
 		}
@@ -92,6 +97,37 @@ func New(log *slog.Logger, lookup auth.HmacKeyLookup, mainIssuer, adminIssuer, b
 	h.clientH = mk("proxcloud", clientTools)
 	h.adminH = mk("proxcloud-admin", adminAllTools())
 	return h
+}
+
+// maxListens is how many subscriptions/listen streams one principal (a user or an admin key) may hold open on one API
+// pod. Each stays open until its client leaves, and the library sets no limit.
+const maxListens = 20
+
+// limitListens refuses a listen over maxListens. It counts the requests and not the connections: one request body can
+// carry several.
+func (h *Handler) limitListens(next sdk.MethodHandler) sdk.MethodHandler {
+	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+		rc := httpx.RC(ctx)
+		if method != "subscriptions/listen" || rc == nil {
+			return next(ctx, method, req)
+		}
+		who := rc.SigV4KeyID + "|" + rc.Issuer + "|" + rc.Sub
+		h.listenMu.Lock()
+		if h.listens[who] >= maxListens {
+			h.listenMu.Unlock()
+			return nil, &jsonrpc.Error{Code: -32000, Message: "Too many open subscriptions/listen streams: close one and try again"}
+		}
+		h.listens[who]++
+		h.listenMu.Unlock()
+		defer func() {
+			h.listenMu.Lock()
+			defer h.listenMu.Unlock()
+			if h.listens[who]--; h.listens[who] == 0 {
+				delete(h.listens, who)
+			}
+		}()
+		return next(ctx, method, req)
+	}
 }
 
 // adminAllTools is the full admin toolset: the Admin-API rows plus the internal-admin

@@ -57,7 +57,8 @@ at the cap and its handler answers `400`. Routes with their own bound, and why: 
 (`POST /api/v1/project/{id}/cloud/{resourceId}/upload-bucket-file`) is streamed to the object store and bounded by
 the bucket's quota, and it may take as long as it needs: it ends with `408` only when its sender sends nothing for two
 minutes (a proxy in front of the API can have its own limit); a template build context
-(`PUT /e2b/templates/{id}/files/{hash}/upload`) has the handler's 2 GiB cap and the project's context budget; a bank transfer's proof
+(`PUT /e2b/templates/{id}/files/{hash}/upload`) has the handler's 2 GiB cap and the project's context budget, and ends
+with `408` in the same way; a bank transfer's proof
 (`POST /api/v1/payment/{id}/bank-transfers/{id}/submit`) has the handler's 3 MiB cap; the operator surfaces
 (`/api/v1/admin/**`, `/admin-api/v1/**`) take 16 MiB, or the configured cap when that is larger. A request with an
 AWS SigV4 signature gets none of the upload exceptions: it is held to the configured cap, or to 16 MiB when that is
@@ -442,7 +443,7 @@ are the fallback. With neither (no integration and `PROXCLOUD_MAIL_SMTP_HOST`
 unset) the service uses a no-op mailer and email side-effects silently do nothing.
 In the Keycloak ProxCloud installs, the customer realm gets the same mail server
 (password reset mails); with the chart this needs `keycloakx.enabled` and
-`auth.sso.enabled`.
+`auth.sso.enabled`. A mail that the server has not taken after 30 seconds has failed.
 
 | Concern | env | Default | Meaning |
 |---------|-----|---------|---------|

@@ -7446,6 +7446,9 @@
      "403": {
       "description": "The caller is not a member of the project; empty body."
      },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
      "503": {
       "$ref": "#/components/responses/Error"
      },

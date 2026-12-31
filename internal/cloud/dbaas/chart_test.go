@@ -3,6 +3,7 @@ package dbaas
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -869,6 +870,34 @@ func TestChartSharedProxyReadPortIsReachable(t *testing.T) {
 		}
 		if !slices.Equal(ranges, []any{"192.0.2.0/24", "198.51.100.7/32"}) {
 			t.Errorf("%s: source ranges %v", tc.engine, ranges)
+		}
+	}
+}
+
+// Any pod of the cluster may reach the client ports of a kafka and an opensearch. The ports between their own pods are
+// admitted by the rule for those pods, which names no port.
+func TestChartPeerPortsAreNotOpenToEveryPod(t *testing.T) {
+	for engine, want := range map[string]string{EngineKafka: "[9092 9094]", EngineOpenSearch: "[9200 5601]"} {
+		var open []any
+		peers := false
+		for _, d := range renderChart(t, BuildValues(testConfig(), chartSpec(engine, 3))) {
+			if d["kind"] != "NetworkPolicy" {
+				continue
+			}
+			own := dig(d, "spec", "podSelector")
+			for _, r := range dig(d, "spec", "ingress").([]any) {
+				rule := r.(map[string]any)
+				if rule["from"] == nil {
+					for _, p := range rule["ports"].([]any) {
+						open = append(open, p.(map[string]any)["port"])
+					}
+				} else if from := rule["from"].([]any)[0].(map[string]any)["podSelector"]; from != nil && asJSON(t, from) == asJSON(t, own) {
+					peers = rule["ports"] == nil
+				}
+			}
+		}
+		if fmt.Sprint(open) != want || !peers {
+			t.Errorf("%s: open to every pod %v, want %s; the database's own pods reach every port: %v", engine, open, want, peers)
 		}
 	}
 }

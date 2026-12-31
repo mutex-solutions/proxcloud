@@ -10,12 +10,14 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
 	"net"
 	"net/smtp"
 	"net/textproto"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -424,5 +426,43 @@ func TestLegacyNoAuthNeedsNoTLSClient(t *testing.T) {
 	// The explicit NoAuth path must return before consulting transport or EHLO.
 	if auth, err := authFor(nil, "relay.example.invalid", "", ""); err != nil || auth != nil {
 		t.Fatal("NoAuth unexpectedly requires TLS")
+	}
+}
+
+// A relay that accepts the connection and then says nothing, at once or in the middle of the dialogue, ends the send at
+// its time limit. A client that has gone does not end it.
+func TestSendEndsWhenTheRelayIsSilent(t *testing.T) {
+	for _, greeting := range []string{"", "220 fixture ESMTP\r\n"} {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close()
+		go func() {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_, _ = io.WriteString(conn, greeting)
+			_, _ = io.Copy(io.Discard, conn) // until the client gives up
+		}()
+		host, port, _ := net.SplitHostPort(listener.Addr().String())
+		mailer := NewSMTPMailer(Config{Host: host, Port: port, From: "fixture@example.invalid"})
+		mailer.timeout = 200 * time.Millisecond
+		gone, cancel := context.WithCancel(context.Background())
+		cancel()
+		done := make(chan error, 1)
+		go func() {
+			done <- mailer.Send(gone, Message{To: []string{"recipient@example.invalid"}, TextBody: "fixture only"})
+		}()
+		select {
+		case err := <-done:
+			if !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Errorf("greeting %q: %v, want the time limit", greeting, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("greeting %q: Send did not return", greeting)
+		}
 	}
 }

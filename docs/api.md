@@ -810,7 +810,7 @@ Each domain registers its own `Routes()` under `/api/v1` (see `AppRouter` in
 | `catalog` | Cloud catalog (flavor categories, image groups) |
 | `order` / `project-invites` | Orders and project invitations |
 | `admin/**` | Operator console surface (permission-gated) |
-| `streaming` | SSE real-time event stream (`/events/{projectId}`) |
+| `streaming` | SSE real-time event stream (`/events/{projectId}`); at most 20 open streams per user on one API pod, then `429` |
 | `callbacks` | Payment confirmations of the console (customer bearer) and the Web SSO callback (public) |
 
 The portal's version: `GET /api/v1/admin/me` always answers `version` to an operator, and `maintenanceOff: true` while the
@@ -4851,7 +4851,9 @@ carries `X-Accel-Buffering: no`, `Cache-Control: no-cache, no-transform` and, on
 the credential is accepted, `Vary: Accept-Encoding`. A client of protocol version 2026-07-28
 may open a `subscriptions/listen` stream: it gets one event at once and then
 stays open and silent, so a proxy that buffered the answer would hold that event
-until the client gives up waiting (`TestMCPAnswersAreNotHeldByAProxy`). No
+until the client gives up waiting (`TestMCPAnswersAreNotHeldByAProxy`). One user or
+admin key may hold 20 of these streams open on one API pod; the next one gets a
+JSON-RPC error (`-32000`). No
 keep-alive is sent on the stream, so an edge with an idle timeout ends it.
 
 `GET /api/v1/admin/update-check` (`admin:platform_config:read`) answers the state of the daily

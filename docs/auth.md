@@ -439,6 +439,8 @@ These rules keep the organization and the project role in step
   organization role at project creation (org `OWNER`/`ADMIN` become project `OWNER`) or
   from an explicit grant, and an admin can grant themselves project `OWNER` anywhere, so
   an explicit grant is reset as well; an owner or admin grants it again where wanted.
+  Taking permissions out of a custom role, or deleting the role, does the same to every
+  member who holds it, also when an operator does it.
 - **`OWNER` belongs to owners.** Only an `OWNER` grants the `OWNER` role, changes the
   role of an `OWNER`, or removes one. An organization keeps at least one `OWNER`: the
   last one can be neither removed nor demoted, on every path (`400`; the Admin API

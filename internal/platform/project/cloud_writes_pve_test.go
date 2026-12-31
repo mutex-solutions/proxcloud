@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -215,6 +216,36 @@ func TestRefusalsNameWhatWasSent(t *testing.T) {
 			&externalservice.ExternalService{ID: "svc"}, &cloud.CloudResource{Type: cloud.TypeServer, ExternalID: "100"}, tt.action, tt.data)
 		if !handled || w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "name is required") {
 			t.Errorf("%s %v: handled %v, %d %s", tt.action, tt.data, handled, w.Code, w.Body.String())
+		}
+	}
+}
+
+// The description of a snapshot is one line of at most 255 characters. Another one is refused before Proxmox is asked.
+func TestSnapshotDescriptionIsOneShortLine(t *testing.T) {
+	var asked atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Store(true)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer srv.Close()
+	ps, err := pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "t", Secret: "s"}, "svc", "pc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{pveFor: func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil }}
+	for _, tt := range []struct {
+		description string
+		refused     bool
+	}{
+		{strings.Repeat("x", 4096), true}, {"before\nupgrade", true}, {strings.Repeat("é", sgDescriptionMax), false}, {"", false},
+	} {
+		asked.Store(false)
+		w := httptest.NewRecorder()
+		handled := h.pveSnapshotAction(w, httptest.NewRequest(http.MethodPost, "/", nil), nil, &Project{ID: "p1"},
+			&externalservice.ExternalService{ID: "svc"}, &cloud.CloudResource{Type: cloud.TypeServer, ExternalID: "100"}, "CREATE_SNAPSHOT",
+			map[string]any{"name": "before", "description": tt.description})
+		if refused := w.Code == http.StatusBadRequest && strings.Contains(w.Body.String(), "description must be one line"); !handled || refused != tt.refused || asked.Load() == refused {
+			t.Errorf("description of %d bytes: handled %v, %d %s, Proxmox asked %v", len(tt.description), handled, w.Code, w.Body, asked.Load())
 		}
 	}
 }

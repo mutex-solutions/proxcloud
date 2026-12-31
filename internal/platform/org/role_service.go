@@ -61,7 +61,9 @@ func (s *RoleService) Update(ctx context.Context, roleID, orgID string, descript
 		role.Description = *description
 	}
 	// A description edit must not restore permissions removed since the read.
-	if err := s.repo.saveRole(ctx, role, permissions != nil); err != nil {
+	if err := s.repo.ChangeRole(ctx, orgID, roleID, func(ctx context.Context) error {
+		return s.repo.saveRole(ctx, role, permissions != nil)
+	}); err != nil {
 		return nil, err
 	}
 	return role, nil
@@ -76,7 +78,7 @@ func (s *RoleService) Delete(ctx context.Context, roleID, orgID string) error {
 	if err := roleInOrg(role, orgID); err != nil {
 		return err
 	}
-	return s.repo.DeleteRole(ctx, roleID)
+	return s.repo.ChangeRole(ctx, orgID, roleID, func(ctx context.Context) error { return s.repo.DeleteRole(ctx, roleID) })
 }
 
 // roleInOrg returns NotFound when the role is missing or owned by a different org — the org-scope

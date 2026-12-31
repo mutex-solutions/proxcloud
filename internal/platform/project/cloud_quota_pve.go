@@ -123,12 +123,13 @@ func (h *Handler) securityGroupLimited(ctx context.Context, proj *Project, es *e
 }
 
 // sgNameMax and sgDescriptionMax bound the tenant's text that ends in a comment of the shared firewall file.
+// sgDescriptionMax also holds for the description of a server snapshot.
 const (
 	sgNameMax        = 64
 	sgDescriptionMax = 255
 )
 
-// sgText refuses tenant text that could not stay one comment of the shared firewall file: over-long, or with a
+// sgText refuses tenant text that could not stay one line of a file Proxmox shares between tenants: over-long, or with a
 // control character or a line or paragraph separator in it.
 func sgText(field, s string, limit int) *httpx.HTTPError {
 	if utf8.RuneCountInString(s) > limit || strings.ContainsFunc(s, unicode.IsControl) || strings.ContainsAny(s, "\u2028\u2029") {

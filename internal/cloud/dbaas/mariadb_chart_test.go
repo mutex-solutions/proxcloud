@@ -419,10 +419,11 @@ func TestChartMariaDBImages(t *testing.T) {
 // later chart that means to change one replaces its sum here, which is printed. FerretDB's is that of 0.7.3, where its
 // frontend leaves a lost machine early; its instances are as before. MySQL's is 0.8.0: its LB Service now selects the
 // operator's proxies (component=proxy) instead of pods that do not exist, and its policy admits the backup Jobs.
+// OpenSearch's and Kafka's are 0.8.2: their policy no longer opens the peer ports to every pod.
 func TestChartOtherEnginesRenderAsOn064(t *testing.T) {
 	for engine, want := range map[string]string{
 		EnginePostgreSQL: "e42696c3f32fbf8d", EngineMySQL: "148a6563053eb2b9", EngineValkey: "5d2032c7e4abad51",
-		EngineFerretDB: "831ffa6696bc3648", EngineOpenSearch: "b0ada482ab0d323d", EngineKafka: "65266530c12d91f9",
+		EngineFerretDB: "831ffa6696bc3648", EngineOpenSearch: "e1332601039fd312", EngineKafka: "4e09057de8a88603",
 	} {
 		raw := ""
 		for _, instances := range []int{1, 3} {

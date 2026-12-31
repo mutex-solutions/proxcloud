@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"mime"
+	"net"
 	netmail "net/mail"
 	"net/smtp"
 	"strings"
@@ -33,7 +34,9 @@ type SMTPMailer struct {
 
 func NewSMTPMailer(cfg Config) *SMTPMailer { return &SMTPMailer{cfg: cfg, timeout: 30 * time.Second} }
 
-func (s *SMTPMailer) Send(_ context.Context, m Message) error {
+// Send has s.timeout for the whole mail. It does not end with ctx: a mail that a request has caused still goes out when
+// the client disconnects.
+func (s *SMTPMailer) Send(ctx context.Context, m Message) error {
 	if len(m.To) == 0 {
 		return errors.New("mail: no recipients")
 	}
@@ -41,7 +44,9 @@ func (s *SMTPMailer) Send(_ context.Context, m Message) error {
 	if from == "" {
 		from = s.cfg.From
 	}
-	c, err := s.dial()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.timeout)
+	defer cancel()
+	c, err := s.dial(ctx)
 	if err != nil {
 		return err
 	}
@@ -86,20 +91,35 @@ func (s *SMTPMailer) Send(_ context.Context, m Message) error {
 	if err := w.Close(); err != nil {
 		return err
 	}
-	return c.Quit()
+	_ = c.Quit() // the server has the mail: an error here must not have it sent again
+	return nil
 }
 
-// dial opens the SMTP client: implicit TLS for :465, plain (then STARTTLS) otherwise.
-func (s *SMTPMailer) dial() (*smtp.Client, error) {
-	addr := s.cfg.Host + ":" + s.cfg.Port
-	if s.cfg.Port == "465" {
-		conn, err := tls.Dial("tcp", addr, &tls.Config{ServerName: s.cfg.Host})
-		if err != nil {
+// dial opens the SMTP client: implicit TLS for :465, plain (then STARTTLS) otherwise. Everything that is read from or
+// written to the connection later ends at ctx's deadline too.
+func (s *SMTPMailer) dial(ctx context.Context) (*smtp.Client, error) {
+	implicitTLS := s.cfg.Port == "465"
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", s.cfg.Host+":"+s.cfg.Port)
+	if err != nil {
+		if implicitTLS {
 			return nil, errors.New("mail: SMTP TLS connection failed")
 		}
-		return smtp.NewClient(conn, s.cfg.Host)
+		return nil, err
 	}
-	return smtp.Dial(addr)
+	deadline, _ := ctx.Deadline()
+	if err := conn.SetDeadline(deadline); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	if implicitTLS {
+		secure := tls.Client(conn, &tls.Config{ServerName: s.cfg.Host})
+		if err := secure.HandshakeContext(ctx); err != nil {
+			conn.Close()
+			return nil, errors.New("mail: SMTP TLS connection failed")
+		}
+		conn = secure
+	}
+	return smtp.NewClient(conn, s.cfg.Host) // closes conn when it fails
 }
 
 // authFor requires verified TLS before considering credential-bearing AUTH, even
