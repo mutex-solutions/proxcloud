@@ -252,7 +252,7 @@ func TestVaultRemovalPostgres(t *testing.T) {
 		if err != nil || again.Path == row.Namespace.Path || phase() != vaultReady {
 			t.Fatal("not enabled with a fresh generation", err)
 		}
-		if rows, err := v.apps(ctx, vaultBindingRecord{ID: id}); err != nil || len(rows) != 0 {
+		if rows, _, err := v.apps(ctx, vaultBindingRecord{ID: id}); err != nil || len(rows) != 0 {
 			t.Fatal("logins of the removed Vault block the new one", err)
 		}
 	})
