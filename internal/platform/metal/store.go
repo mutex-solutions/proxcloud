@@ -121,6 +121,11 @@ ALTER TABLE metal_worker_intents
   ADD COLUMN IF NOT EXISTS node_uid text NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS access_until timestamptz,
   ADD COLUMN IF NOT EXISTS endpoint text NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS token_id text NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS token_until timestamptz,
+  ADD COLUMN IF NOT EXISTS token_revoked_at timestamptz,
+  ADD COLUMN IF NOT EXISTS csr_uid text NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS join_reason text NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS detach jsonb;
 CREATE UNIQUE INDEX IF NOT EXISTS metal_worker_lease_held ON metal_worker_intents (lease_id) WHERE cancelled IS NULL AND state <> 'released';
 CREATE UNIQUE INDEX IF NOT EXISTS metal_worker_cluster_held ON metal_worker_intents (service_id,cluster_id) WHERE cancelled IS NULL AND state <> 'released';

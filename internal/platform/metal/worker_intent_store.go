@@ -9,17 +9,18 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const (
+	intentColumns = `receipt,cancelled,state,node_name,node_uid,access_until,endpoint,token_id,token_until,token_revoked_at,csr_uid,join_reason,detach`
+	intents       = `SELECT ` + intentColumns + ` FROM metal_worker_intents`
+)
+
 func scanIntent(row pgx.Row) (WorkerIntent, error) {
-	var hold WorkerIntent
-	var cancel *WorkerCancellation
-	var state WorkerState
-	var nodeName, nodeUID, endpoint string
-	var accessUntil *time.Time
-	var detach *WorkerDetach
-	err := row.Scan(&hold, &cancel, &state, &nodeName, &nodeUID, &accessUntil, &endpoint, &detach)
-	hold.State, hold.NodeName, hold.NodeUID, hold.AccessUntil, hold.Endpoint = state, nodeName, nodeUID, accessUntil, endpoint
-	hold.Cancellation, hold.Detach = cancel, detach
-	if detach != nil && (detach.Step == DetachReset || detach.Force) {
+	var hold, now WorkerIntent // the receipt first: a column of the row is newer than what the receipt says
+	err := row.Scan(&hold, &now.Cancellation, &now.State, &now.NodeName, &now.NodeUID, &now.AccessUntil, &now.Endpoint,
+		&now.TokenID, &now.TokenUntil, &now.TokenRevokedAt, &now.RequestUID, &now.JoinReason, &hold.Detach)
+	hold.Cancellation, hold.State, hold.NodeName, hold.NodeUID, hold.AccessUntil, hold.Endpoint = now.Cancellation, now.State, now.NodeName, now.NodeUID, now.AccessUntil, now.Endpoint
+	hold.TokenID, hold.TokenUntil, hold.TokenRevokedAt, hold.RequestUID, hold.JoinReason = now.TokenID, now.TokenUntil, now.TokenRevokedAt, now.RequestUID, now.JoinReason
+	if d := hold.Detach; d != nil && (d.Step == DetachReset || d.Force) {
 		hold.ResetScript = WorkerResetScript
 	}
 	return hold, rowError(err)
@@ -29,7 +30,7 @@ func (s *Store) WorkerIntent(ctx context.Context, leaseID, requestID string) (Wo
 	if !validID(leaseID) || !validID(requestID) {
 		return WorkerIntent{}, ErrInvalid
 	}
-	return scanIntent(s.db.Pool.QueryRow(ctx, `SELECT receipt,cancelled,state,node_name,node_uid,access_until,endpoint,detach FROM metal_worker_intents WHERE id=$1 AND lease_id=$2`, requestID, leaseID))
+	return scanIntent(s.db.Pool.QueryRow(ctx, intents+` WHERE id=$1 AND lease_id=$2`, requestID, leaseID))
 }
 
 // The caller holds the compute placement and Application locks from observation
@@ -60,7 +61,7 @@ func (s *Store) RecordWorkerIntent(ctx context.Context, leaseID string, in Worke
 		if err != nil {
 			return err
 		}
-		out, err = scanIntent(tx.QueryRow(ctx, `SELECT receipt,cancelled,state,node_name,node_uid,access_until,endpoint,detach FROM metal_worker_intents WHERE id=$1`, in.RequestID))
+		out, err = scanIntent(tx.QueryRow(ctx, intents+` WHERE id=$1`, in.RequestID))
 		if err == nil {
 			if out.LeaseID != leaseID || out.WorkerIntentRequest != in {
 				return ErrConflict
@@ -117,7 +118,7 @@ func (s *Store) CancelWorkerIntent(ctx context.Context, id string, in CancelWork
 		if err != nil {
 			return err
 		}
-		out, err = scanIntent(tx.QueryRow(ctx, `SELECT receipt,cancelled,state,node_name,node_uid,access_until,endpoint,detach FROM metal_worker_intents WHERE id=$1 AND lease_id=$2 FOR UPDATE`, in.RequestID, id))
+		out, err = scanIntent(tx.QueryRow(ctx, intents+` WHERE id=$1 AND lease_id=$2 FOR UPDATE`, in.RequestID, id))
 		if err != nil {
 			return err
 		}
@@ -202,22 +203,21 @@ func recordIntentRevision(ctx context.Context, tx pgx.Tx, l Lease, action, reque
 // BoundWorker returns the hold for a cluster once it owns policy. The caller
 // must still verify the project and Application UID before trusting it.
 func (s *Store) BoundWorker(ctx context.Context, serviceID, clusterID string) (WorkerIntent, error) {
-	return scanIntent(s.db.Pool.QueryRow(ctx, `SELECT receipt,cancelled,state,node_name,node_uid,access_until,endpoint,detach FROM metal_worker_intents
- WHERE service_id=$1 AND cluster_id=$2 AND cancelled IS NULL AND state IN ('joining','active','leaving')`, serviceID, clusterID))
+	return scanIntent(s.db.Pool.QueryRow(ctx, intents+` WHERE service_id=$1 AND cluster_id=$2 AND cancelled IS NULL AND state IN ('joining','active','leaving')`, serviceID, clusterID))
 }
 
 func (s *Store) BoundWorkerForLease(ctx context.Context, leaseID string) (WorkerIntent, error) {
-	return scanIntent(s.db.Pool.QueryRow(ctx, `SELECT receipt,cancelled,state,node_name,node_uid,access_until,endpoint,detach FROM metal_worker_intents
- WHERE lease_id=$1 AND cancelled IS NULL AND state IN ('joining','active','leaving')`, leaseID))
+	return scanIntent(s.db.Pool.QueryRow(ctx, intents+` WHERE lease_id=$1 AND cancelled IS NULL AND state IN ('joining','active','leaving')`, leaseID))
 }
 
 // BeginWorkerBinding fences cancellation and return before the first remote
-// write. A retry can finish policy for the same worker, never change identity.
-func (s *Store) BeginWorkerBinding(ctx context.Context, held WorkerIntent, candidate WorkerCandidate, revision int64, endpoint netip.Addr, actor string) error {
+// write. A retry can finish policy for the same worker, never change identity. It
+// reports whether this call made the binding.
+func (s *Store) BeginWorkerBinding(ctx context.Context, held WorkerIntent, candidate WorkerCandidate, revision int64, endpoint netip.Addr, actor string) (bound bool, err error) {
 	if !endpoint.Is4() || endpoint.IsUnspecified() || actor == "" {
-		return ErrInvalid
+		return false, ErrInvalid
 	}
-	return s.db.WithTx(ctx, func(ctx context.Context) error {
+	err = s.db.WithTx(ctx, func(ctx context.Context) error {
 		status, err := s.lockProject(ctx, held.ProjectID)
 		if err != nil {
 			return err
@@ -242,7 +242,7 @@ func (s *Store) BeginWorkerBinding(ctx context.Context, held WorkerIntent, candi
 		if c != candidate || c.Binding != held.Binding || c.MachineID != held.MachineID {
 			return ErrConflict
 		}
-		now, err := scanIntent(tx.QueryRow(ctx, `SELECT receipt,cancelled,state,node_name,node_uid,access_until,endpoint,detach FROM metal_worker_intents WHERE id=$1 AND lease_id=$2 FOR UPDATE`, held.RequestID, held.LeaseID))
+		now, err := scanIntent(tx.QueryRow(ctx, intents+` WHERE id=$1 AND lease_id=$2 FOR UPDATE`, held.RequestID, held.LeaseID))
 		if err != nil {
 			return err
 		}
@@ -258,6 +258,8 @@ func (s *Store) BeginWorkerBinding(ctx context.Context, held WorkerIntent, candi
 		if _, err := tx.Exec(ctx, `UPDATE metal_worker_intents SET state='joining',node_name=$2,endpoint=$3 WHERE id=$1`, held.RequestID, WorkerNodeName(held.LeaseID), endpoint.String()); err != nil {
 			return err
 		}
+		bound = true
 		return recordIntentRevision(ctx, tx, l, "worker_intent_bind", held.RequestID, actor)
 	})
+	return bound && err == nil, err
 }

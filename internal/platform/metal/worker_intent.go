@@ -41,11 +41,25 @@ type WorkerIntent struct {
 	State        WorkerState         `json:"state"`
 	NodeName     string              `json:"node_name,omitempty"`
 	NodeUID      string              `json:"node_uid,omitempty"`
-	AccessUntil  *time.Time          `json:"access_until,omitempty"` // of the last credential issued; stored before it is
+	AccessUntil  *time.Time          `json:"access_until,omitempty"` // end of the first client certificate; the release moves it to the latest end of a renewed one
 	Endpoint     string              `json:"-"`                      // verified management-side address, needed for fencing
 	Cancellation *WorkerCancellation `json:"cancellation,omitempty"`
 	Detach       *WorkerDetach       `json:"detach,omitempty"`
 	ResetScript  string              `json:"reset_script,omitempty"` // for a root shell on the machine
+
+	// The join. Only the public part of the bootstrap token is stored: it names the one identity whose request may be
+	// approved. RequestUID is that request, chosen once and for good; from then on the machine may hold a certificate.
+	TokenID        string     `json:"-"`
+	RequestUID     string     `json:"-"`
+	TokenUntil     *time.Time `json:"join_until,omitempty"`
+	TokenRevokedAt *time.Time `json:"join_ended_at,omitempty"`
+	JoinReason     string     `json:"join_reason,omitempty"`
+}
+
+// WorkerJoin is given out once. The script holds the bootstrap token.
+type WorkerJoin struct {
+	Intent WorkerIntent `json:"intent"`
+	Script string       `json:"script"`
 }
 
 type CancelWorkerIntent struct {

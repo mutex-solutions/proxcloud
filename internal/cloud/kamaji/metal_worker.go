@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 
@@ -251,6 +252,22 @@ func (s *Service) WorkerEndpoint(ctx context.Context, projectID, clusterID strin
 		return netip.Addr{}, httpx.NewError(409, 409, "The cluster has no ready IPv4 worker API endpoint")
 	}
 	return ep.Addr(), nil
+}
+
+var kubernetesVersion = regexp.MustCompile(`^v?([0-9]+\.[0-9]+\.[0-9]+)$`)
+
+// WorkerVersion is the Kubernetes version that the control plane is asked for and has reached, as 1.2.3: a machine that
+// joins gets the packages of exactly this version.
+func (s *Service) WorkerVersion(ctx context.Context, projectID, clusterID string) (string, error) {
+	tcp, err := s.findTCP(ctx, NamespaceFor(projectID), clusterID)
+	if err != nil {
+		return "", err
+	}
+	m := kubernetesVersion.FindStringSubmatch(digStr(tcp, "spec", "kubernetes", "version"))
+	if m == nil || digStr(tcp, "status", "kubernetesResources", "version", "status") != "Ready" {
+		return "", httpx.NewError(409, 409, "The cluster's Kubernetes version is not settled. Try again when it is")
+	}
+	return m[1], nil
 }
 
 // SetMetalWorkerPolicy is the only Application writer allowed through the

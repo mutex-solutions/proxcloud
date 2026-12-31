@@ -143,6 +143,9 @@ func (h *Handler) MetalRoutes(r chi.Router) {
 		if h.metalWorkerBind != nil {
 			r.Post("/leases/{id}/worker-intents/{request}/bind", h.bindWorkerIntent)
 		}
+		if h.metalWorkerJoin != nil {
+			r.Post("/leases/{id}/worker-intents/{request}/join", h.joinWorkerIntent)
+		}
 		if h.metalDetach != nil {
 			r.Post("/leases/{id}/worker-intents/{request}/detach", h.detachWorkerIntent)
 		}

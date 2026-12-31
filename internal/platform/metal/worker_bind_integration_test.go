@@ -35,21 +35,21 @@ func TestWorkerBindingStates(t *testing.T) {
 	}
 
 	endpoint := netip.MustParseAddr("192.0.2.5")
-	if err := s.BeginWorkerBinding(ctx, hold, c, 4, endpoint, "operator"); err == nil {
+	if _, err := s.BeginWorkerBinding(ctx, hold, c, 4, endpoint, "operator"); err == nil {
 		t.Fatal("bound with the revision of before the hold")
 	}
 	other := c
 	other.Binding.IP = "10.1.2.10"
-	if err := s.BeginWorkerBinding(ctx, hold, other, 5, endpoint, "operator"); !conflict(err) {
+	if _, err := s.BeginWorkerBinding(ctx, hold, other, 5, endpoint, "operator"); !conflict(err) {
 		t.Fatal("bound another address", err)
 	}
-	if err := s.BeginWorkerBinding(ctx, hold, c, 5, endpoint, "operator"); err != nil {
+	if _, err := s.BeginWorkerBinding(ctx, hold, c, 5, endpoint, "operator"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.BeginWorkerBinding(ctx, hold, c, 6, endpoint, "operator"); err != nil {
+	if _, err := s.BeginWorkerBinding(ctx, hold, c, 6, endpoint, "operator"); err != nil {
 		t.Fatal("a repeated bind", err)
 	}
-	if err := s.BeginWorkerBinding(ctx, hold, c, 6, netip.MustParseAddr("192.0.2.6"), "operator"); !conflict(err) {
+	if _, err := s.BeginWorkerBinding(ctx, hold, c, 6, netip.MustParseAddr("192.0.2.6"), "operator"); !conflict(err) {
 		t.Fatal("moved to another API address", err)
 	}
 	if now, err := s.Lease(ctx, l.ID); err != nil || now.Revision != 6 {

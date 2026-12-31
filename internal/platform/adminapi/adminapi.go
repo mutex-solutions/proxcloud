@@ -74,6 +74,7 @@ type Handler struct {
 	metalWorker      func(context.Context, string, metal.WorkerCheck) (metal.WorkerReport, error)
 	metalIntent      workerIntentWriter
 	metalWorkerBind  workerBinder
+	metalWorkerJoin  workerJoiner
 	metalDetach      workerDetacher
 }
 

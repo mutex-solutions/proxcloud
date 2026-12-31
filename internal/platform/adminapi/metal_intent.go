@@ -55,17 +55,36 @@ func (h *Handler) cancelWorkerIntent(w http.ResponseWriter, r *http.Request) {
 	writeEntity(w, out)
 }
 
-type workerBinder func(ctx context.Context, leaseID, requestID, actor string) (metal.WorkerIntent, error)
+type workerBinder func(ctx context.Context, leaseID, requestID, actor string) (out metal.WorkerIntent, bound bool, err error)
 
 func (h *Handler) SetMetalWorkerBind(bind workerBinder) { h.metalWorkerBind = bind }
 
 func (h *Handler) bindWorkerIntent(w http.ResponseWriter, r *http.Request) {
 	id, request := chi.URLParam(r, "id"), chi.URLParam(r, "request")
-	out, err := h.metalWorkerBind(r.Context(), id, request, h.actorEvent(r).Actor.ID)
+	out, bound, err := h.metalWorkerBind(r.Context(), id, request, h.actorEvent(r).Actor.ID)
+	if bound { // the first call makes the binding and still answers 409 while the cluster applies it
+		h.logAdmin(r, "UPDATE", "METAL_WORKER_INTENT", request, "")
+	}
 	if metalError(w, err) {
 		return
 	}
 	writeEntity(w, out)
+}
+
+type workerJoiner func(ctx context.Context, leaseID, requestID, actor string) (metal.WorkerJoin, error)
+
+func (h *Handler) SetMetalWorkerJoin(join workerJoiner) { h.metalWorkerJoin = join }
+
+// joinWorkerIntent answers with a script that holds a credential: it is given out once and stored nowhere.
+func (h *Handler) joinWorkerIntent(w http.ResponseWriter, r *http.Request) {
+	id, request := chi.URLParam(r, "id"), chi.URLParam(r, "request")
+	out, err := h.metalWorkerJoin(r.Context(), id, request, h.actorEvent(r).Actor.ID)
+	if metalError(w, err) {
+		return
+	}
+	h.logAdmin(r, "CREATE", "METAL_WORKER_JOIN", request, "")
+	w.Header().Set("Cache-Control", "no-store")
+	writeCreated(w, out)
 }
 
 type workerDetacher func(ctx context.Context, leaseID, requestID string, in metal.DetachRequest, actor string) (metal.WorkerIntent, bool, error)

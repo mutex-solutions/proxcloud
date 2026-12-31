@@ -920,10 +920,15 @@ func run() error {
 						return projectH.MetalWorkerCheck(ctx, cfg.MetalIronicSite, id, in)
 					})
 					if cfg.MetalWorkerIntentEnabled {
-						adminAPIH.SetMetalWorkerBind(func(ctx context.Context, id, request, actor string) (metal.WorkerIntent, error) {
+						adminAPIH.SetMetalWorkerBind(func(ctx context.Context, id, request, actor string) (metal.WorkerIntent, bool, error) {
 							return projectH.BindMetalWorker(ctx, cfg.MetalIronicSite, id, request, actor)
 						})
 						adminAPIH.SetMetalWorkerDetach(projectH.DetachMetalWorker)
+						if !cfg.Jobs.MaintenanceOff { // without the loop below nobody approves the request or deletes the token
+							adminAPIH.SetMetalWorkerJoin(func(ctx context.Context, id, request, actor string) (metal.WorkerJoin, error) {
+								return projectH.JoinMetalWorker(ctx, cfg.MetalIronicSite, id, request, actor)
+							})
+						}
 						adminAPIH.SetMetalWorkerIntent(func(ctx context.Context, id string, in metal.WorkerIntentRequest, actor string) (metal.WorkerIntent, bool, error) {
 							return projectH.RecordWorkerIntent(ctx, cfg.MetalIronicSite, id, in, actor, cloudRepo.LookupClusterLifecycle)
 						})
@@ -1403,12 +1408,18 @@ func run() error {
 			log.Warn("shutdown: power task runner did not return; its jobs resume elsewhere")
 		}
 	}()
-	// The ports of physical machines (docs/metal-a.md), also with the Metal routes off. A portal that looks at a restored
+	// The ports of physical machines (docs/metal-a.md) and their joins (docs/metal-worker.md), also with the Metal routes off. A portal that looks at a restored
 	// database must not touch them: their real portal does.
 	if !cfg.Jobs.MaintenanceOff {
 		mpCtx, stopMP := context.WithCancel(ctx)
 		mpDone := make(chan struct{})
-		go func() { defer close(mpDone); projectH.RunMetalPorts(mpCtx) }()
+		go func() {
+			defer close(mpDone)
+			var loops sync.WaitGroup
+			loops.Go(func() { projectH.RunMetalPorts(mpCtx) })
+			loops.Go(func() { projectH.RunMetalJoins(mpCtx) })
+			loops.Wait()
+		}()
 		defer func() {
 			stopMP()
 			select {
