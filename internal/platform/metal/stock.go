@@ -271,8 +271,12 @@ func (s *Store) ReserveClass(ctx context.Context, projectID string, in RentalSel
 		if count >= int64(maxMachines) {
 			return ErrLimit
 		}
+		// A machine whose cards nobody recorded cannot be installed, see cardInventory. It must not hold up its class.
 		var machineID string
 		err = tx.QueryRow(ctx, `SELECT id FROM metal_machines WHERE identity->>'site'=$1 AND class=$2 AND `+rentable+`
+AND NOT EXISTS (SELECT 1 FROM metal_bios b WHERE b.machine_id=metal_machines.id
+  AND jsonb_typeof(b.hardware->'cards')='array' AND b.hardware->'cards' <> '[]'
+  AND NOT EXISTS (SELECT 1 FROM metal_gpu_inventories i WHERE i.machine_id=b.machine_id))
 AND (cardinality($3::text[])=0 OR identity->>'proxmox_node'=ANY($3)) ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED`, in.Site, in.Class, append([]string{}, nodes...)).Scan(&machineID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNoStock

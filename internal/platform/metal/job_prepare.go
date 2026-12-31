@@ -50,7 +50,7 @@ var machineSteps = map[string]machineStep{
 	stepInstallEnroll:  {run: (*machineRun).enroll, next: stepInstallManage, limit: 45 * time.Minute},
 	stepInstallManage:  {run: (*machineRun).manage, next: stepInstallConnect, limit: 15 * time.Minute},
 	stepInstallConnect: {run: (*machineRun).connect, next: stepInstallInspect, limit: 30 * time.Minute},
-	stepInstallInspect: {run: (*machineRun).inspect, next: stepInstallProvide, limit: 90 * time.Minute},
+	stepInstallInspect: {run: (*machineRun).installInspect, next: stepInstallProvide, limit: 90 * time.Minute},
 	stepInstallProvide: {run: (*machineRun).provide, next: stepInstallDeploy, limit: 15 * time.Minute},
 	stepInstallDeploy:  {run: (*machineRun).deploy, next: stepInstallOff, limit: 2 * time.Hour},
 	stepInstallOff:     {run: (*machineRun).installOff, next: stepInstallEject, limit: 15 * time.Minute, opt: always},
@@ -61,6 +61,8 @@ var machineSteps = map[string]machineStep{
 	stepInstallAttach:     {run: (*machineRun).attach, next: stepInstallStart, limit: 30 * time.Minute, opt: enabled},
 	stepInstallStart:      {run: (*machineRun).start, next: stepInstallBoot, limit: 15 * time.Minute, opt: enabled},
 	stepInstallBoot:       {run: (*machineRun).firstBoot, next: stepDelivered, limit: 10 * time.Minute, opt: always | enabled, commit: (*machineRun).deliver},
+	// Only for a machine with cards. Its limit is the operator's time for the tests.
+	stepInstallGPU: {run: (*machineRun).gpuCheck, next: stepDelivered, limit: 24 * time.Hour, opt: always | enabled, commit: (*machineRun).deliver},
 
 	// A return goes on with the steps of a preparation, from its first one.
 	stepReturnClose:    {run: (*machineRun).close, next: stepReturnShutDown, limit: 15 * time.Minute, opt: always},

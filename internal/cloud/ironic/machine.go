@@ -210,7 +210,10 @@ func (c *Client) SoftPowerOff(ctx context.Context, id string) error {
 }
 
 // Image is what an installation writes to the root disk.
-type Image struct{ Source, SHA256, Format, RootDisk string }
+type Image struct {
+	Source, SHA256, Format, RootDisk string
+	GPU                              bool // approved for machines with cards. The engine does not get this.
+}
 
 // Assign ties the node to one assignment. The zero Image is for an installation that is already there.
 func (c *Client) Assign(ctx context.Context, id, instance string, i Image) error {

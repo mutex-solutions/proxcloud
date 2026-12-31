@@ -29,6 +29,7 @@ const (
 	stepInstallAttach     = installing + "attach"
 	stepInstallStart      = installing + "start"
 	stepInstallBoot       = installing + "first_boot"
+	stepInstallGPU        = installing + "gpu_check"
 	stepDelivered         = "delivered"
 )
 
@@ -82,8 +83,16 @@ func (r *Maintainer) Install(ctx context.Context, leaseID, actor string) (m Main
 		if _, _, _, _, err := ssh.ParseAuthorizedKey([]byte(o.SSHKey)); err != nil || !hostName.MatchString(o.Name) {
 			return fmt.Errorf("%w: the order needs a host name and a public SSH key", ErrInvalid)
 		}
-		if _, ok := r.Images[o.Image]; !ok {
+		image, ok := r.Images[o.Image]
+		if !ok {
 			return fmt.Errorf("%w: the site file has no image %.64q", ErrInvalid, o.Image)
+		}
+		i, err := cardInventory(ctx, tx, mc.ID)
+		if err != nil {
+			return err
+		}
+		if len(i.Cards) > 0 && !image.GPU {
+			return fmt.Errorf("%w: image %.64q is not approved for machines with GPU cards", ErrInvalid, o.Image)
 		}
 		m, err = s.hold(ctx, tx, r.Jobs, r.Wiring, r.Network, Maintenance{MachineID: mc.ID, LeaseID: l.ID, StartedBy: actor, Progress: Progress{Step: stepInstallEnroll}})
 		created = err == nil
@@ -93,6 +102,25 @@ func (r *Maintainer) Install(ctx context.Context, leaseID, actor string) (m Main
 		return Maintenance{}, false, writeError(err)
 	}
 	return m, created, nil
+}
+
+// installInspect also finds the recorded cards again: one may have dropped out or been exchanged in stock.
+func (r *machineRun) installInspect(ctx context.Context) error {
+	if err := r.inspect(ctx); err != nil {
+		return err
+	}
+	i, err := cardInventory(ctx, r.Store.db.Pool, r.mc.ID)
+	if err != nil || len(i.Cards) == 0 {
+		return err
+	}
+	seen, err := r.Engine.Hardware(ctx, r.mc.NodeUUID)
+	if err != nil {
+		return err
+	}
+	if wrong := observe(seen).differs(i); wrong != "" {
+		return refuse("the machine is not as recorded: %s", wrong)
+	}
+	return nil
 }
 
 // provide makes the node ready for an installation. The inspection has just matched, and the package erases nothing here.
@@ -419,10 +447,48 @@ func (r *machineRun) firstBoot(ctx context.Context) error {
 				return err
 			}
 			w.WireRef = r.ref("customer_port_open")
-			return nil
+			i, err := cardInventory(ctx, r.Store.db.Pool, r.mc.ID)
+			if err == nil && len(i.Cards) > 0 {
+				err = goTo(stepInstallGPU)
+			}
+			return err
 		}
 	}
 	return what
+}
+
+// gpuCheck waits for the operator's comparison of every card, measured in the system that has just started. The portal has
+// no way into that system. A comparison from before this step says nothing about this start, and the newest one counts.
+func (r *machineRun) gpuCheck(ctx context.Context) error {
+	n, err := r.installed(ctx)
+	if err != nil {
+		return err
+	}
+	if n.Power == isOff && !n.Switching {
+		return refusal("the machine was switched off before its cards were checked")
+	}
+	if _, _, err := r.attached(ctx); err != nil {
+		return err
+	}
+	c, err := gpuRecord[ProfileComparison](r.Store.db.Pool.QueryRow(ctx, newestComparisonSQL, r.mc.ID))
+	if errors.Is(err, ErrNotFound) || err == nil && c.RecordedAt.Before(r.m.Since) {
+		return waiting("a GPU comparison of the installed system, recorded since this step began")
+	}
+	if err != nil {
+		return err
+	}
+	b, err := scanBIOS(r.Store.db.Pool.QueryRow(ctx, biosRows, r.mc.ID))
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	q := c.Data.Check
+	if p := b.Profile; p != nil && (p.Name != q.Name || p.Version != q.Version) {
+		return waiting(fmt.Sprintf("a GPU comparison with profile %s version %d, which the machine is kept at", p.Name, p.Version))
+	}
+	if bad := c.Data.Result.unhealthy(); bad != "" {
+		return waiting(fmt.Sprintf("a GPU comparison in which every card passes. The newest one, %s, says %s", q.EvidenceRef, bad))
+	}
+	return nil
 }
 
 // deliver records the delivery and starts the charge. From this commit on the port controller watches the open port.

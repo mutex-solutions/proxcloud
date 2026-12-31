@@ -1,6 +1,7 @@
 package metal
 
 import (
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -91,6 +92,22 @@ type ProfileResult struct {
 	Outcome    string                         `json:"outcome"`
 	Cards      map[string]string              `json:"cards,omitempty"`
 	Attributes map[string]AttributeComparison `json:"attributes,omitempty"`
+}
+
+const cardMatches = "evidence_matches"
+
+// unhealthy names what speaks against handing the cards over, or "". BIOS values that differ are tuning, not a fault.
+func (r ProfileResult) unhealthy() string {
+	if len(r.Cards) == 0 {
+		return r.Outcome
+	}
+	var bad []string
+	for _, serial := range slices.Sorted(maps.Keys(r.Cards)) {
+		if r.Cards[serial] != cardMatches {
+			bad = append(bad, serial+": "+r.Cards[serial])
+		}
+	}
+	return strings.Join(bad[:min(len(bad), 8)], ", ")
 }
 
 type GPURecord[T any] struct {
@@ -210,6 +227,38 @@ func compareProfile(i GPUInventory, p GPUProfile, q ProfileCheck) ProfileResult 
 	if p.Platform != i.Platform || p.Role != q.Role || len(i.Cards) != p.CardCount {
 		return r
 	}
+	if !p.fits(i.Cards) {
+		r.Outcome = "card_model_or_firmware_mismatch"
+		return r
+	}
+	// The cards are judged also when the BIOS cannot be compared.
+	checks := map[string]CardCheck{}
+	for _, c := range q.Cards {
+		checks[c.Serial] = c
+	}
+	r.Cards = map[string]string{}
+	bad := false
+	for _, card := range i.Cards {
+		c, ok := checks[card.Serial]
+		reason := cardMatches
+		switch {
+		case !ok || c.Bus != card.Bus:
+			reason = "missing_or_wrong_card"
+		case c.LoadedGeneration != p.LinkGeneration || c.LoadedWidth != p.LinkWidth:
+			reason = "link_mismatch"
+		case c.Diagnostics != "passed" || c.Throttling != "none":
+			reason = "diagnostics_or_throttle"
+		case *p.FabricRequired && c.Fabric != "registered" || !*p.FabricRequired && c.Fabric != "not_applicable":
+			reason = "fabric_mismatch"
+		}
+		r.Cards[card.Serial] = reason
+		bad = bad || reason != cardMatches
+	}
+	for serial := range checks {
+		if _, ok := r.Cards[serial]; !ok {
+			r.Cards[serial], bad = "missing_or_wrong_card", true
+		}
+	}
 	if i.BIOSInterface != "redfish" || i.RegistryRef == "" {
 		r.Outcome = "registry_unavailable"
 		return r
@@ -224,41 +273,16 @@ func compareProfile(i GPUInventory, p GPUProfile, q ProfileCheck) ProfileResult 
 			return r
 		}
 	}
-	if !p.fits(i.Cards) {
-		r.Outcome = "card_model_or_firmware_mismatch"
-		return r
-	}
 	r.Attributes = map[string]AttributeComparison{}
 	different := false
 	for k, v := range p.Settings {
 		a, ok := i.Attributes[k]
 		if !ok || !slices.Contains(a.Allowed, v) {
-			return ProfileResult{Outcome: "registry_mismatch"}
+			r.Outcome, r.Attributes = "registry_mismatch", nil
+			return r
 		}
 		r.Attributes[k] = AttributeComparison{a.Current, a.Pending, v}
 		different = different || a.Current != v
-	}
-	checks := map[string]CardCheck{}
-	for _, c := range q.Cards {
-		checks[c.Serial] = c
-	}
-	r.Cards = map[string]string{}
-	bad := len(checks) != len(i.Cards)
-	for _, card := range i.Cards {
-		c, ok := checks[card.Serial]
-		reason := "evidence_matches"
-		switch {
-		case !ok || c.Bus != card.Bus:
-			reason = "missing_or_wrong_card"
-		case c.LoadedGeneration != p.LinkGeneration || c.LoadedWidth != p.LinkWidth:
-			reason = "link_mismatch"
-		case c.Diagnostics != "passed" || c.Throttling != "none":
-			reason = "diagnostics_or_throttle"
-		case *p.FabricRequired && c.Fabric != "registered" || !*p.FabricRequired && c.Fabric != "not_applicable":
-			reason = "fabric_mismatch"
-		}
-		r.Cards[card.Serial] = reason
-		bad = bad || reason != "evidence_matches"
 	}
 	switch {
 	case bad:

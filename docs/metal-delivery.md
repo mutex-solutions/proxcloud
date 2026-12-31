@@ -79,7 +79,7 @@ An order holds the machine, its private address and the installation in one tran
 
 | `step` | What happens |
 | --- | --- |
-| `install_enroll` to `install_inspect` | The machine is connected to the service network and inspected as in a preparation. Identity and every disk must match again. |
+| `install_enroll` to `install_inspect` | The machine is connected to the service network and inspected as in a preparation. Identity and every disk must match again, and so must recorded GPU cards. |
 | `install_provide`, `install_deploy` | At most 30 minutes after that inspection the engine writes the image to the enrolled `root_disk`, with a config drive: host name, SSH key, address, prefix, gateway, `dns` and `wire.mtu`. The engine is told to leave out its first boot. |
 | `install_power_off` | The portal sends a power-off of its own. Only the answer of the BMC to that request counts, not the engine's saved state. |
 | `install_eject` | The BMC must report every virtual drive empty and the disk as boot device. |
@@ -87,12 +87,25 @@ An order holds the machine, its private address and the installation in one tran
 | `install_attach` | A new port VM opens to the project's network, after the checks of an [attach](metal-a.md#attach-and-detach-the-machine) and one more look at the power state. |
 | `install_start` | One power-on. |
 | `install_first_boot` | Within 10 minutes the wire must carry frames from the leased address and an answer of its gateway. Then receipt `confirm_delivery`, and the charge starts, in one transaction. |
+| `install_gpu_check` | Only for a [machine with GPU cards](#gpu-machines), before that receipt: the job waits at most 24 hours for your comparison of every card. |
 
 **What a delivery proves:** the machine started from its disk, and its network path works both ways. The leased address is only on the config drive: the agent has another one, and no other medium was left. It does **not** prove an SSH login or any other access. The image must be a cloud image that reads an OpenStack config drive, as cloud-init does.
 
 The power answer comes from the BMC through the engine. The portal has no path to a BMC and does not claim one.
 
-When the project is not enabled, the job waits before `install_disconnect`, `install_attach` and `install_start`: the machine is off. In `install_first_boot` it waits too: the machine stays on and connected, nothing is delivered or charged, and the 10 minutes start again when the project is enabled.
+When the project is not enabled, the job waits before `install_disconnect`, `install_attach` and `install_start`: the machine is off. In `install_first_boot` and `install_gpu_check` it waits too: the machine stays on and connected, nothing is delivered or charged, and the time of the step starts again when the project is enabled.
+
+#### GPU machines
+
+A first boot says nothing about the cards. For a machine with cards in its [GPU inventory](metal-gpu-profiles.md#records), the delivery and the charge also need the following:
+
+1. **An approved image.** Set `gpu: true` on the image in the [site file](metal-a.md#site-file-wire-and-engine) once you have tested it on this kind of machine. It needs the driver, the diagnostics and, for cards with an NVSwitch, the fabric manager. An order with another image is refused, so give machines with and without cards different classes. A machine in which the agent saw cards that nobody recorded gets no order: it stays `available`, and orders take the next machine of its class until you record its [inventory](metal-gpu-profiles.md#records).
+2. **The same cards.** `install_inspect` compares the PCI ID and bus of each card with the inventory. A difference is a quarantine.
+3. **Healthy cards after this boot.** When `maintenance` shows `install_gpu_check`, test every card in the installed system under load and record a [comparison](metal-gpu-profiles.md#records). It needs `PROXCLOUD_METAL_PROFILES_ENABLED=true`. The job takes the newest comparison and goes on when every card is `evidence_matches`. If a BIOS profile is applied to the machine, the comparison must name that one.
+
+A comparison from before the step does not count, and neither does a repeat of it. When the project was disabled in this step, record a new one after it is enabled. While a card does not pass, `waiting_for` names it: correct the cause and send a new comparison, or return the rental. A machine that is switched off in this step, or has no passing comparison after 24 hours, is quarantined.
+
+The portal has no login to the installed system, so the image must bring you the results, for example on the serial console. The system is on the project's network in this time and has the customer's key: do the test soon. The portal cannot see a restart from inside the system, so test after the last one. It checks what you recorded and when, not the measurement itself.
 
 **When an installation fails,** the first thing that leaves is a power-off, whatever the engine's record says. An engine that stopped in the middle can hold a wrong record and would switch the machine on. Then the port VMs are closed and deleted, and machine and lease are quarantined. Nothing was charged. The address and the project's place stay held until the [return](#return-of-a-rental) is authorized and you release the machine.
 

@@ -49,6 +49,31 @@ func TestGPUExactProfileAndEachCard(t *testing.T) {
 	}
 }
 
+// The cards decide over a delivery, not the BIOS: a value that differs, or a BMC without a registry, is no fault of a card.
+func TestGPUHealthOfEachCard(t *testing.T) {
+	for name, tc := range map[string]struct {
+		alter func(*GPUInventory, *GPUProfile, *ProfileCheck)
+		want  string
+	}{
+		"all pass":       {func(*GPUInventory, *GPUProfile, *ProfileCheck) {}, ""},
+		"BIOS differs":   {func(_ *GPUInventory, p *GPUProfile, _ *ProfileCheck) { p.Settings["test_key"] = "b" }, ""},
+		"no registry":    {func(i *GPUInventory, _ *GPUProfile, _ *ProfileCheck) { i.RegistryRef = "" }, ""},
+		"other firmware": {func(i *GPUInventory, _ *GPUProfile, _ *ProfileCheck) { i.Cards[0].Firmware = "fw2" }, "card_model_or_firmware_mismatch"},
+		"weak link without a registry": {func(i *GPUInventory, _ *GPUProfile, q *ProfileCheck) {
+			i.RegistryRef, q.Cards[1].LoadedWidth = "", 8
+		}, "g2: link_mismatch"},
+		"a card that is not recorded": {func(_ *GPUInventory, _ *GPUProfile, q *ProfileCheck) {
+			q.Cards = append(q.Cards, CardCheck{"g3", "0000:01:12.0", 4, 16, "passed", "none", "registered", "proof3"})
+		}, "g3: missing_or_wrong_card"},
+	} {
+		i, p, q := gpuFixture()
+		tc.alter(&i, &p, &q)
+		if got := compareProfile(i, p, q).unhealthy(); got != tc.want {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
 func TestGPUClassificationAndDuplicateEvidence(t *testing.T) {
 	i, _, q := gpuFixture()
 	i.Cards = nil

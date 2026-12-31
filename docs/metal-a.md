@@ -41,7 +41,7 @@ The console of a signed-in operator has the page **System > Physical servers** w
 
 - `service`: `bridge` (not the wire bridge, and not a project's network), `cidr`, `gateway`, `agentFirst` and `agentLast` (addresses for the install agent; each machine that is prepared, installed, returned or quarantined holds one), `allow` (list of `ip:port`: agent API and install media), `conductorCidr` (from where the engine calls agents)
 - `dns`: list of resolver addresses
-- `images`: `slug`, `name`, `source` (below `file:///artifacts/os-images/`), `sha256`, `format` (`qcow2` or `raw`)
+- `images`: `slug`, `name`, `source` (below `file:///artifacts/os-images/`), `sha256`, `format` (`qcow2` or `raw`), and optional `gpu`. `gpu: true` approves the image for machines with GPU cards, see [GPU machines](metal-delivery.md#gpu-machines)
 - `classes`: `slug`, `name`, `vcpus`, `ramMb`, `diskGb`
 
 With the Helm chart, mount one existing Secret that holds the three files and set the variable through the values the chart already has:

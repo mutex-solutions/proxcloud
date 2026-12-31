@@ -4491,6 +4491,9 @@ and answers `202`. `POST /metal/machines/{id}/bios/revert` does the same for the
 Both answer `409` with the reason when the machine is not in stock or the BIOS does not take the values. See
 [Metal BIOS profiles](metal-gpu-profiles.md#change-the-bios-of-a-machine).
 
+`POST /metal/machines/{id}/gpu-comparisons` records the result of every GPU card against a profile. The installation of
+a rental with cards waits for one in the step `install_gpu_check`. See [GPU machines](metal-delivery.md#gpu-machines).
+
 ### Keyset pagination
 
 Lists are keyset-paged by `_id` (`adminapi.go`):

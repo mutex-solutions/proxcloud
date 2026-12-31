@@ -37,7 +37,7 @@ func loadSite(t *testing.T, doc string) (*Config, error) {
 
 func TestMetalSiteFile(t *testing.T) {
 	c, err := loadSite(t, metalSiteJSON)
-	if err != nil || c.MetalSite == nil || c.MetalIronicSite != "default" || len(c.MetalSite.Rental.Service.Allow) != 2 {
+	if err != nil || c.MetalSite == nil || c.MetalIronicSite != "default" || len(c.MetalSite.Rental.Service.Allow) != 2 || c.MetalSite.Rental.Images[0].GPU {
 		t.Fatalf("complete file: %+v %v", c, err)
 	}
 	var wire map[string]any
@@ -57,6 +57,10 @@ func TestMetalSiteFile(t *testing.T) {
 	t.Setenv("PROXCLOUD_METAL_ORDER_ENABLED", "")
 	if c, err := loadSite(t, string(b)); err != nil || c.MetalSite.Engine != nil || c.MetalIronicSite != "" {
 		t.Fatalf("wire alone: %+v %v", c, err)
+	}
+	c, err = loadSite(t, strings.Replace(metalSiteJSON, `"format": "qcow2"`, `"format": "qcow2", "gpu": true`, 1))
+	if err != nil || !c.MetalSite.Rental.Images[0].GPU {
+		t.Fatalf("an image for machines with cards: %v", err)
 	}
 }
 

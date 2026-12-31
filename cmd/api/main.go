@@ -2230,7 +2230,7 @@ func metalServiceNetwork(n config.MetalServiceNetwork) metal.ServiceNetwork {
 func metalImages(list []config.MetalImage) map[string]ironic.Image {
 	out := map[string]ironic.Image{}
 	for _, i := range list {
-		out[i.Slug] = ironic.Image{Source: i.Source, SHA256: i.SHA256, Format: i.Format}
+		out[i.Slug] = ironic.Image{Source: i.Source, SHA256: i.SHA256, Format: i.Format, GPU: i.GPU}
 	}
 	return out
 }

@@ -63,6 +63,7 @@ type MetalImage struct {
 	Source string `json:"source"`
 	SHA256 string `json:"sha256"`
 	Format string `json:"format"`
+	GPU    bool   `json:"gpu"` // approved for machines with GPU cards
 }
 
 type MetalClass struct {

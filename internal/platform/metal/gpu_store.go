@@ -33,6 +33,24 @@ func gpuRecord[T any](row row) (r GPURecord[T], err error) {
 const inventorySQL = `SELECT receipt FROM metal_gpu_inventories WHERE machine_id=$1`
 const profileSQL = `SELECT receipt FROM metal_gpu_profiles WHERE name=$1 AND version=$2`
 const comparisonSQL = `SELECT receipt FROM metal_gpu_checks WHERE evidence_ref=$1`
+const newestComparisonSQL = `SELECT receipt FROM metal_gpu_checks WHERE machine_id=$1 ORDER BY (receipt->>'recorded_at')::timestamptz DESC LIMIT 1`
+
+// cardInventory is the record of a machine's cards. Without a record it is empty, unless the agent saw a card: then
+// nobody may take the machine for one without cards.
+func cardInventory(ctx context.Context, q workerReader, id string) (GPUInventory, error) {
+	i, err := gpuRecord[GPUInventory](q.QueryRow(ctx, inventorySQL, id))
+	if !errors.Is(err, ErrNotFound) {
+		return i.Data, err
+	}
+	b, err := scanBIOS(q.QueryRow(ctx, biosRows, id))
+	if errors.Is(err, ErrNotFound) {
+		return GPUInventory{}, nil
+	}
+	if err == nil && b.Hardware != nil && len(b.Hardware.Cards) > 0 {
+		err = fmt.Errorf("%w: the agent saw GPU cards in the machine and its GPU inventory is not recorded", ErrConflict)
+	}
+	return GPUInventory{}, err
+}
 
 func (s *Store) GPUInventoryReceipt(ctx context.Context, id string) (GPURecord[GPUInventory], error) {
 	return gpuRecord[GPUInventory](s.db.Pool.QueryRow(ctx, inventorySQL, id))
@@ -151,9 +169,16 @@ func (s *Store) CompareGPUProfile(ctx context.Context, id string, q ProfileCheck
 	if !p.Data.valid() || p.Data.Name != q.Name || p.Data.Version != q.Version {
 		return zero, false, ErrConflict
 	}
+	b, err := scanBIOS(s.db.Pool.QueryRow(ctx, biosRows, id))
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return zero, false, err
+	}
+	if b.Hardware != nil && b.Hardware.BIOSVersion != "" { // the inventory keeps the one it was recorded with
+		i.Platform.BIOSVersion = b.Hardware.BIOSVersion
+	}
 	out := GPURecord[ProfileComparison]{ProfileComparison{id, q, compareProfile(i, p.Data, q)}, time.Now().UTC(), actor}
-	// Both inputs are immutable. A concurrent check with the same evidence
-	// ID must replay the same command, never overwrite the first decision.
+	// A concurrent check with the same evidence ID must replay the same
+	// command, never overwrite the first decision.
 	r, err := s.db.Pool.Exec(ctx, `INSERT INTO metal_gpu_checks(evidence_ref,machine_id,name,version,receipt) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (evidence_ref) DO NOTHING`, q.EvidenceRef, id, q.Name, q.Version, out)
 	if err != nil {
 		return zero, false, err
