@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tasks/sdn-apply-check.yml against a fake Proxmox: it reads and never writes, passes a clean site, and stops on a leg
 that was added by hand and on a node that does not answer. And every SDN apply of a playbook has it before its first
-SDN write. What the check decides is tests/test_filters.py.
+SDN write. What the check decides is tests/test_filters.py. The wait for an apply asks the node that runs it.
 
 Run with the installer venv: python installer/tests/test_sdn_apply_check.py
 """
@@ -15,14 +15,15 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import quote
 
 INSTALLER = Path(__file__).resolve().parent.parent
 PLAYBOOKS = INSTALLER / "playbooks"
 CHECK = "tasks/sdn-apply-check.yml"
 
 
-def run(answers):
-    """Runs the check against these answers (path -> body; None = 595) and returns its exit code, output and requests."""
+def run(answers, tasks=CHECK, **variables):
+    """Runs the tasks against these answers (path -> body; None = 595) and returns the exit code, output and requests."""
     asked = []
 
     class Proxmox(BaseHTTPRequestHandler):
@@ -44,8 +45,8 @@ def run(answers):
     play = [{"hosts": "localhost", "connection": "local", "gather_facts": False,
              "module_defaults": {"ansible.builtin.uri": {"return_content": True}},
              "vars": {"pc_api": f"http://127.0.0.1:{server.server_port}/api2/json",
-                      "pc": {"services": {"network": {"bridge": "plat140"}}, "network": {"default_zone": "overlay"}}},
-             "tasks": [{"ansible.builtin.include_tasks": str(PLAYBOOKS / CHECK)}]}]
+                      "pc": {"services": {"network": {"bridge": "plat140"}}, "network": {"default_zone": "overlay"}}, **variables},
+             "tasks": [{"ansible.builtin.include_tasks": str(PLAYBOOKS / tasks)}]}]
     with tempfile.TemporaryDirectory() as tmp:
         book = Path(tmp) / "play.yml"
         book.write_text(json.dumps(play))
@@ -81,6 +82,19 @@ class SDNApplyCheck(unittest.TestCase):
         code, out, _ = run({**site(), "/nodes/pve2/network": None})
         self.assertNotEqual(code, 0, out)
         self.assertIn("/nodes/pve2/network", out)
+
+    def test_the_wait_asks_the_node_that_runs_the_task(self):
+        upid = "UPID:pve2:0003C2F1:01A2B3C4:69550000:reloadnetworkall::root@pam:"
+        for exitstatus, ok in (("OK", True), ("command failed", False)):
+            # Only pve2 has the task; another node answers an error, as Proxmox does with "no such task".
+            path = f"/nodes/pve2/tasks/{quote(upid)}/status"
+            code, out, asked = run({path: {"data": {"status": "stopped", "exitstatus": exitstatus}}}, "tasks/pve-wait.yml",
+                                   wait_upid=upid, pc_nodes=["pve1", "pve2"])
+            self.assertEqual(code == 0, ok, out)
+            self.assertEqual(asked, [f"GET {path}"])
+        # The callers cannot name another node.
+        for book in PLAYBOOKS.rglob("*.yml"):
+            self.assertNotIn("wait_node", book.read_text(), book.name)
 
     def test_it_stands_before_every_sdn_apply(self):
         applies = 0

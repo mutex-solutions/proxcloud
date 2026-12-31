@@ -32,7 +32,7 @@
       register: pc_clone
     - name: Wait for the clone
       ansible.builtin.include_tasks: pve-wait.yml
-      vars: {wait_upid: "{{ pc_clone.json.data }}", wait_node: "{{ vm.node }}"}
+      vars: {wait_upid: "{{ pc_clone.json.data }}"}
 
 - name: Read the VM configuration
   ansible.builtin.uri: {url: "{{ pc_api }}/nodes/{{ vm.node }}/qemu/{{ vm.vmid }}/config"}
@@ -72,7 +72,7 @@
         data_disk_cfg: "{{ {'scsi1': vm.data_storage ~ ':' ~ vm.data_disk ~ ',discard=on' ~ vm.data_format | default('')} if vm.data_disk | default(0) | int else {} }}"
     - name: Wait for the configuration
       ansible.builtin.include_tasks: pve-wait.yml
-      vars: {wait_upid: "{{ pc_vm_set.json.data }}", wait_node: "{{ vm.node }}"}
+      vars: {wait_upid: "{{ pc_vm_set.json.data }}"}
     - name: Resize the boot disk
       ansible.builtin.uri:
         url: "{{ pc_api }}/nodes/{{ vm.node }}/qemu/{{ vm.vmid }}/resize"
@@ -83,7 +83,7 @@
       register: pc_resize
     - name: Wait for the resize
       ansible.builtin.include_tasks: pve-wait.yml
-      vars: {wait_upid: "{{ pc_resize.json.data }}", wait_node: "{{ vm.node }}"}
+      vars: {wait_upid: "{{ pc_resize.json.data }}"}
 
 - name: Read the VM status
   ansible.builtin.uri: {url: "{{ pc_api }}/nodes/{{ vm.node }}/qemu/{{ vm.vmid }}/status/current"}
@@ -100,4 +100,4 @@
       register: pc_start
     - name: Wait for the start
       ansible.builtin.include_tasks: pve-wait.yml
-      vars: {wait_upid: "{{ pc_start.json.data }}", wait_node: "{{ vm.node }}"}
+      vars: {wait_upid: "{{ pc_start.json.data }}"}

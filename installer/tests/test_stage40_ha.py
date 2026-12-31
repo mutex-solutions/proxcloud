@@ -34,6 +34,25 @@ def helm(release, chart, values):
     return [d for d in yaml.safe_load_all(out) if d]
 
 
+def json_patch(obj, changes):
+    """The operations of the rollback patch as the API server applies them: all of them or none."""
+    obj = deepcopy(obj)
+    for op in changes:
+        *parents, last = [key.replace("~1", "/").replace("~0", "~") for key in op["path"].split("/")[1:]]
+        at = obj
+        for key in parents:
+            at = at[key]
+        if op["op"] == "test":
+            if at.get(last) != op["value"]:
+                raise ValueError(f"testing path {op['path']}")
+        elif op["op"] == "remove":
+            del at[last]
+        else:
+            assert op["op"] == "replace" and last in at, op
+            at[last] = op["value"]
+    return obj
+
+
 class Templates(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -295,9 +314,22 @@ class Templates(unittest.TestCase):
         patch_task, = [task for task in rollback if "ansible.builtin.command" in task and "argv" in task["ansible.builtin.command"]]
         changes = t.template(patch_task["ansible.builtin.command"]["argv"][-1])
         changes = json.loads(changes.removeprefix("--patch="))
-        self.assertEqual([op["value"] for op in changes if op["op"] == "test"], ["app-uid", 3, "database"])
-        self.assertEqual([op["path"] for op in changes if op["op"] == "remove"], ["/spec/source/helm/valuesObject/cnpg/synchronous"])
-        self.assertEqual(changes[-1]["value"], "releasing")
+        # Argo CD refreshed the Application since it was read: without a status subresource that raises the generation.
+        live = deepcopy(app)
+        live["metadata"]["generation"] += 1
+        live["status"] = {"reconciledAt": "2026-12-31T00:00:00Z"}
+        want = deepcopy(live)
+        del want["spec"]["source"]["helm"]["valuesObject"]["cnpg"]["synchronous"]
+        want["metadata"]["annotations"]["proxcloud.io/database-stage"] = "releasing"
+        self.assertEqual(json_patch(live, changes), want)
+        for path, value in ((("metadata", "uid"), "other"), (("metadata", "annotations", "proxcloud.io/database-stage"), "on"),
+                            (("spec", "source", "helm", "valuesObject", "cnpg", "synchronous", "number"), 2)):
+            edited = at = deepcopy(live)
+            for key in path[:-1]:
+                at = at[key]
+            at[path[-1]] = value
+            with self.subTest(changed=path), self.assertRaisesRegex(ValueError, "testing path"):
+                json_patch(edited, changes)
         final = yaml.safe_load(t.template(PLAY["vars"]["app_proxcloud"]))
         self.assertEqual(final["metadata"]["annotations"]["proxcloud.io/database-stage"], "off")
         db = final["spec"]["source"]["helm"]["valuesObject"]["cnpg"]

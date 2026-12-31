@@ -147,7 +147,7 @@
     - name: Wait for it
       when: pc_sdn_apply is changed
       ansible.builtin.include_tasks: tasks/pve-wait.yml
-      vars: {wait_upid: "{{ pc_sdn_apply.json.data }}", wait_node: "{{ pc_nodes[0] }}"}
+      vars: {wait_upid: "{{ pc_sdn_apply.json.data }}"}
 
 # D14: the sandbox's own SNAT address on the exit node, as an ifupdown2 dummy interface whose post-up rule comes before
 # PVE's own SNAT rules (SDN apply reloads the interfaces, this file included). The rule is the only thing that gives
@@ -231,7 +231,7 @@
       changed_when: true
     - name: Wait for it
       ansible.builtin.include_tasks: tasks/pve-wait.yml
-      vars: {wait_upid: "{{ pc_sdn_apply2.json.data }}", wait_node: "{{ pc_nodes[0] }}"}
+      vars: {wait_upid: "{{ pc_sdn_apply2.json.data }}"}
 
 # PVE does not take its own rules out when snat goes off (post-down does not run on a reload), and each SDN apply had
 # added another copy. Left below ours they do nothing; without ours they would hand the subnet the node's address.

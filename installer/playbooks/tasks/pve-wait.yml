@@ -1,7 +1,8 @@
-# Wait for a Proxmox task. vars: wait_upid, wait_node
+# Wait for a Proxmox task. vars: wait_upid. Only the node that runs the task has its status, and the UPID names it
+# (UPID:<node>:...): an SDN apply runs on the node that answers pc_api.
 - name: Wait for the Proxmox task
   ansible.builtin.uri:
-    url: "{{ pc_api }}/nodes/{{ wait_node }}/tasks/{{ wait_upid | urlencode }}/status"
+    url: "{{ pc_api }}/nodes/{{ wait_upid.split(':')[1] }}/tasks/{{ wait_upid | urlencode }}/status"
   register: pc_task
   until: pc_task.json.data.status == 'stopped'
   retries: 180
