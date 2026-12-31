@@ -138,7 +138,7 @@ func TestSandboxIsOffered(t *testing.T) {
 	cur := separateChart(t)
 	c := cur.Feature(FeatureSandbox)
 	if c.Name != "sandbox" || c.Chart.Name != "proxcloud-sandbox" || c.Chart.Version != "0.3.0" || c.Namespace != sandboxNamespace ||
-		!slices.Equal(c.UpgradeFrom, []string{"0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7"}) {
+		!slices.Equal(c.UpgradeFrom, []string{"0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7", "0.3.0"}) {
 		t.Fatalf("the sandbox component: %+v", c)
 	}
 	for _, o := range cur.Components {

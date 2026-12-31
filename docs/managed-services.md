@@ -1495,10 +1495,10 @@ needs for them. Three etcd members also write three
 times to the one store. On a store where a single write can take seconds (the guide's
 [What no check reads](#what-no-check-reads) records one of 19.5 s) three may be less stable than one.
 
-**Source only, not enabled in the platform BOM (refs #1225).** A new installation can request
+**Not enabled in the platform BOM yet (refs #1225).** A new installation can request
 `node: pve1`, `replicas: 3`, `nodes: [pve1, pve2, pve3]` together only after a release pins both
-a supporting **seed** cluster chart and CAPMOX by digest. The source gates are chart `0.3.5`
-and provider build `v0.9.2-pc.6`, not published pins. Each host needs the bridge, its own template
+a supporting **seed** cluster chart and CAPMOX by digest. It needs chart `0.3.5` or newer,
+which the BOM does not pin yet, and provider build `v0.9.2-pc.6` or newer, which it does. Each host needs the bridge, its own template
 of the same node image, and room for two machines during replacement. The provider clones on
 the selected host, never across nodes. The list is fixed once the first cluster apply reaches
 the cluster record; this is not a migration for existing installations. In the console it is **Control plane
@@ -5439,9 +5439,10 @@ The stable `v0.19.0` (2026-12-29) has the pins of both candidates. It accepts di
 Confirm with `upgrade <name> to 0.19.0`. With unchanged settings no machine is replaced. From either candidate
 only the release record changes: no customer workload restarts for it. The platform cluster stays on chart 0.2.1.
 `main` (`0.20.0-dev`) pins Kamaji 26.12.5-edge and services gateway 0.5.2. From `0.19.0` or either candidate, a
-release with `main`'s pins changes the release record and moves the `kamaji-crds` and `kamaji` charts
-([Third-party chart moves](#third-party-chart-moves)) and the gateway. From `0.19.1` only the release record and
-the Kamaji chart pair change.
+release with `main`'s pins changes the release record, `images.capmox` (the [Proxmox provider](#the-provider-image)
+restarts with `v0.9.2-pc.6`) and the `kamaji-crds` and `kamaji` charts
+([Third-party chart moves](#third-party-chart-moves)) and the gateway. From `0.19.1` only the release record,
+`images.capmox` and the Kamaji chart pair change.
 From all three 0.18 BOMs the gateway moves to 0.5.1, the registry to 0.2.0 and the sandbox chart to 0.3.0
 [where installed](#what-stops-and-for-how-long).
 From all three the plan includes both `images.clusterctl` and `images.capmox`. Only the latter restarts the
@@ -7033,15 +7034,18 @@ use`, so the delete fails and is retried forever; the VM is never stopped. Seen 
 
 **This release ships a provider that deletes machines there.** go-proxmox v0.12.0 reads both answers, and no CAPMOX
 release carries it yet (upstream pull request 978 moves the provider to it). So the BOM names the image the
-provider runs, `images.capmox`: `ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.5`, CAPMOX v0.9.2 built from the
+provider runs, `images.capmox`: `ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.6`, CAPMOX v0.9.2 built from the
 upstream source of its release tag with the two commits of that pull request, from `-pc.2` on the check before a
 delete that is described below, from `-pc.3` on the second try of a clone that found its storage locked, and from `-pc.4` on
-the way past [a disk that a failed clone left](#a-disk-that-a-failed-clone-left) (`deploy/capmox`, built, scanned, published and attested by `.github/workflows/capmox.yml`,
+the way past [a disk that a failed clone left](#a-disk-that-a-failed-clone-left), from `-pc.5` on GPU cards and from `-pc.6` on a
+control plane on [several nodes with local templates](#control-plane-of-the-platform) (`deploy/capmox`, built, scanned, published and attested by `.github/workflows/capmox.yml`,
 [ci-release.md](ci-release.md)). The provider version stays v0.9.2 everywhere: in `capi.seed.infrastructure` and
 `capi.workload.infrastructure`, in the clusterctl inventory, and in what an upgrade compares.
 
 - **A new platform** gets this build directly from the clusterctl hook. The [pinned image](ci-release.md#container-images-and-chart-versions)
-  `v1.14.4-5` carries its provider manifest.
+  `v1.14.4-6` carries its provider manifest.
+  Until the BOM names that image, the hook installs the manifest of `v1.14.4-5`, which names `-pc.5`, and the run sets
+  this build as below.
 - **An installed platform** gets it with the upgrade to this release. The plan has the row `images.capmox`, kind
   `provider image`; the run sets the image on the Deployment `capmox-system/capmox-controller-manager` of the seed
   at the start of stage 7, before it replaces or deletes any machine, and on the platform cluster's in stage 9 (at
@@ -7072,6 +7076,9 @@ the way past [a disk that a failed clone left](#a-disk-that-a-failed-clone-left)
   ([Cards for a machine](#cards-for-a-machine)). An installed platform gets it with the upgrade to a release that names the
   build. For machines without cards one thing changes then: the delete of a machine whose VM is paused, or that KVM halted on an
   error, now ends. A machine that hung in `Deleting` for that reason is finished, and its VM is stopped and destroyed.
+- **From build `-pc.6` on the provider places a control plane of three machines on three nodes**, each clone from that
+  node's own template. Nothing changes for a platform whose control plane is on one node. An installation can ask for
+  three nodes only when the release also pins the cluster chart for it.
 - **The installer path** (`mode: split`) sets the same image on the mgmt cluster and on the services cluster in
   stage 50, at every run.
 

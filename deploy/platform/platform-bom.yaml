@@ -39,7 +39,7 @@ images:
   sandboxImport: "ghcr.io/mutex-solutions/proxcloud-sandbox-import:dev-98c6c12@sha256:a4d338f100b63090a3032b5d01d6c946d340cb8059a7debbc4369266a2051242"
   kubeVip: "ghcr.io/kube-vip/kube-vip:v1.3.2@sha256:50b25c001fe19628a932b42ec6f8ec31bb65a5e1811a723a57ceddbc5cd5aade"
   clusterctl: "ghcr.io/mutex-solutions/proxcloud-clusterctl:v1.14.4-5@sha256:4a9b1b28b843f550d9e09eddf54c8ceff1e565a33adc732561b5e8ae3cd33353"   # carries the provider YAMLs of capi.*
-  capmox: "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.5@sha256:64c59d7992bd5e27e8d303159f2b5d6f4b8c189768f6153a1b44c4ddd5e8edc3"   # the image capi.*.infrastructure proxmox:v0.9.2 runs: that version built with go-proxmox v0.12.0 (deploy/capmox)
+  capmox: "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.6@sha256:4dd892c36b31355d86fbb12ce72460c1352a420c6332e0c752e855874c2f6f8d"   # the image capi.*.infrastructure proxmox:v0.9.2 runs: that version built with go-proxmox v0.12.0 (deploy/capmox)
   rustfs: "ghcr.io/rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c"   # the RustFS server the objectstore components run: the rustfs chart has no digest field, so the image is pinned here
 capi:
   seed:     {core: "cluster-api:v1.14.4", bootstrap: "kubeadm:v1.14.4", controlPlane: "kubeadm:v1.14.4", infrastructure: "proxmox:v0.9.2", ipam: "in-cluster:v1.1.1"}
@@ -52,7 +52,8 @@ tenantCharts:                      # what the providers pin for new tenant clust
 # group: the workload node group its pods go to ("" = system, "all" = a DaemonSet everywhere); stateful: prune off,
 # never deleted by a run; upgradeFrom: the versions this entry may replace in place (none = fresh install only;
 # for pc-platform only a version TestUpgradeRollsNoMachine passed, internal/platformlife/upgrade_chart_test.go;
-# for sandbox only a version TestSandboxChartMoveReplacesOnlyTheProxy compared, sandbox_functions_test.go;
+# for sandbox only a version TestSandboxChartMoveReplacesOnlyTheProxy (sandbox_functions_test.go) or
+# TestSandboxChartMoveFrom030 (sandbox_build_chart_test.go) compared;
 # of the third-party charts only those on thirdPartyMoves (plan.go: cert-manager on both clusters, and on the
 # platform cluster cilium, cnpg, barman-cloud, kamaji-crds, kamaji, kamaji-etcd, proxmox-csi, mariadb-operator) may
 # move, and only to a version whose move is listed in thirdPartyReads there (internal/platformlife/upgrade_chart_test.go,
@@ -271,5 +272,5 @@ components:
     wave: 4
     namespace: sandbox-system
     chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-sandbox, version: 0.3.0, digest: sha256:39ad26f27f82b07a27285e23128122b575112a682e75cd35eb2586bc66895a4d}
-    upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7"]
+    upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7", "0.3.0"]
     feature: sandbox

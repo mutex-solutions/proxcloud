@@ -36,8 +36,50 @@ func TestSandboxBuildChartOff(t *testing.T) {
 	}
 }
 
+// The move from the published 0.3.0 to the chart in the tree, which upgradeFrom lists ahead of the pin: with builds off
+// nothing but the version label differs, and with them on the build namespace's policy gains its deny alone.
+func TestSandboxChartMoveFrom030(t *testing.T) {
+	helm := helmBin(t)
+	old := pinnedChart(t, Chart{Repo: "ghcr.io/mutex-solutions/charts", Name: "proxcloud-sandbox", Version: "0.3.0",
+		Digest: "sha256:39ad26f27f82b07a27285e23128122b575112a682e75cd35eb2586bc66895a4d"})
+	on := []string{"--set", "builds.enabled=true,builds.registryAddress=192.0.2.40,functions.builds.enabled=true," +
+		"builds.importWorkerImage=ghcr.io/mutex-solutions/proxcloud-sandbox-import:dev-0123456@sha256:" + strings.Repeat("a", 64)}
+	for _, example := range []string{"shared", "shared-functions", "separate", "separate-functions"} {
+		for _, extra := range [][]string{nil, on} {
+			render := func(chart, version string) map[string]map[string]any {
+				out, err := sandboxRenderOf(helm, chart, example, extra...)
+				if err != nil {
+					t.Fatalf("helm template %s: %v\n%s", version, err, out)
+				}
+				objects := map[string]map[string]any{}
+				for _, o := range yamlObjects(t, bytes.ReplaceAll(out, []byte("proxcloud-sandbox-"+version), []byte("proxcloud-sandbox-VERSION"))) {
+					objects[str(o, "kind")+"/"+str(o, "metadata", "name")] = o
+				}
+				return objects
+			}
+			was, is := render(old, "0.3.0"), render(sandboxBuildChart, "0.3.1")
+			if extra != nil {
+				const policy = "CiliumNetworkPolicy/build-egress"
+				specs, _ := is[policy]["specs"].([]any)
+				if len(specs) == 0 || specs[0].(map[string]any)["ingressDeny"] == nil {
+					t.Fatalf("%s: no deny in the build namespace's policy: %v", example, specs)
+				}
+				delete(specs[0].(map[string]any), "ingressDeny")
+			}
+			if diff := differing(was, is); len(diff) != 0 {
+				t.Errorf("%s (builds %v): 0.3.0 to 0.3.1 changes %v beside that deny", example, extra != nil, diff)
+			}
+		}
+	}
+}
+
 func sandboxBuildRender(helm, example string, extra ...string) ([]byte, error) {
-	cmd := []string{"template", "sandbox", sandboxBuildChart, "-n", "sandbox-system", "-f", sandboxBuildChart + "/examples/values-" + example + ".yaml"}
+	return sandboxRenderOf(helm, sandboxBuildChart, example, extra...)
+}
+
+// sandboxRenderOf renders a sandbox chart with the values of an example of the tree's chart.
+func sandboxRenderOf(helm, chart, example string, extra ...string) ([]byte, error) {
+	cmd := []string{"template", "sandbox", chart, "-n", "sandbox-system", "-f", sandboxBuildChart + "/examples/values-" + example + ".yaml"}
 	return exec.Command(helm, append(cmd, extra...)...).CombinedOutput()
 }
 

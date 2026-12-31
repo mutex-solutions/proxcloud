@@ -69,7 +69,6 @@
 #   capmox-v0.9.2-local-control-plane.patch source for pc.6: a kubeadm control plane may name three local templates.
 #                                           The provider reserves a distinct host per machine of the same template
 #                                           generation and clones only on that host. No cross-node clone or migration.
-#                                           The source label below is not a publication or a platform BOM pin.
 # -mod=readonly makes the build fail instead of editing go.mod or go.sum, so every module download is verified against
 # the go.sum lines of upstream and of the patches. GitHub generates the source archive on request (the release has no
 # source asset): if its bytes ever change, the build fails on the sha256 and the pin is recomputed from the tag's

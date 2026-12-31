@@ -864,7 +864,9 @@ In `0.19.0-rc.1` through `0.19.1` and on `main` (`0.20.0-dev`), `tenantCharts.ku
 `pc-sandbox`. `pc-platform` stays on `0.2.1`. `capi`, `capi-tenant` and `platform` pin `proxcloud-platform` `0.1.10`
 (`upgradeFrom` `0.1.2` to `0.1.5` and `0.1.9`). Both charts and `proxcloud-capmox` `v0.9.2-pc.5` were published from #1421.
 `images.clusterctl` pins the digest published from `proxcloud-clusterctl-v1.14.4-5`. Its Proxmox manifest names that same
-provider build. Only a development BOM may name an older image (`deploy/tests/test_clusterctl_image.py`).
+provider build. `main` pins `proxcloud-capmox` `v0.9.2-pc.6` and prepares `proxcloud-clusterctl` `v1.14.4-6`, whose
+manifest names it; until that image is published and pinned, `images.clusterctl` stays at `-5`. Only a development BOM
+may name an older image (`deploy/tests/test_clusterctl_image.py`).
 
 The three `0.19.0` BOMs, candidates included, pin the published `proxcloud-services-gateway` `0.5.1` (`upgradeFrom` as in `0.18.1`, plus `0.4.2`),
 `proxcloud-registry` `0.2.0` (from `0.1.0`) and `proxcloud-sandbox` `0.3.0` (from `0.1.0` and `0.2.1` through `0.2.7`).
