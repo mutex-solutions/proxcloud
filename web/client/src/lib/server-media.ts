@@ -82,8 +82,8 @@ export function mediaActionReason(server: ServerMediaView, action: MediaAction) 
   return cap?.available === true ? undefined : cap?.reason || "This action is unavailable for this server."
 }
 
+// Also without an attached ISO: an attach that was never confirmed keeps its ISO reserved until the server ejects.
 export function mediaEjectReason(server: ServerMediaView, status: string | undefined, scoped: boolean) {
-  if (!mediaIsAttached(server)) return "No installation ISO is attached."
   if (!scoped) return "The server’s provider could not be verified."
   if (status !== "SHUTOFF") return "Stop the server before ejecting the ISO."
   return mediaActionReason(server, "ejectMedia")

@@ -354,11 +354,12 @@ func (h *Handler) createMedia(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx := r.Context()
-	if _, err := h.mediaNode(ctx, ps.C, m.Storage); err != nil {
+	if _, err := h.mediaNode(r.Context(), ps.C, m.Storage); err != nil {
 		h.fail(w, err) // don't contact the source when S6 gates every node
 		return
 	}
+	ctx, cancel := h.detachedMedia(r.Context())
+	defer cancel()
 	row := media.Row{ID: pgdoc.NewID(), ServiceID: es.ID, ProjectID: proj.ID, Region: es.PVERegion(), State: media.Fetching, Source: media.URLSource, Name: in.Name,
 		AcceptedBy: u.Sub, AcceptedAt: time.Now().UTC()}
 	stage := h.mediaURLStage(proj, es, &row)
@@ -374,6 +375,17 @@ func (h *Handler) createMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeMediaResult(w, result)
+}
+
+// detachedMedia is for a download that outlasts a closed page or a gateway timeout, but not an API drain. The stage
+// bounds its duration.
+func (h *Handler) detachedMedia(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	if h.mediaUploadLife == nil {
+		return ctx, cancel
+	}
+	stop := context.AfterFunc(h.mediaUploadLife, cancel)
+	return ctx, func() { stop(); cancel() }
 }
 
 // How often a finished download asks for the lock of its row, and the pause between two tries: about a minute.
@@ -705,7 +717,7 @@ func (h *Handler) deleteMedia(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, media.ErrNotFound):
 			err = httpx.NotFound("ISO media not found")
 		case errors.Is(err, media.ErrInUse):
-			err = mediaConflict("The ISO is still attached to a server")
+			err = mediaConflict("The ISO is attached to a server, or reserved by an attach that was not confirmed. Stop that server and eject the ISO first")
 		case errors.Is(err, media.ErrState), errors.Is(err, media.ErrStageVolume):
 			err = mediaConflict("The ISO still has an active or unverified storage operation")
 		}

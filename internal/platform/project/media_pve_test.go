@@ -1,6 +1,7 @@
 package project
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -45,6 +46,20 @@ func TestMediaLimitsFollowProviderOfferWithoutLeakingStorage(t *testing.T) {
 	if h.mediaLimits(es, 1).ImportEnabled {
 		t.Fatal("missing staging directory")
 	}
+}
+
+func TestMediaDownloadOutlastsItsRequestButNotTheAPI(t *testing.T) {
+	life, drain := context.WithCancel(t.Context())
+	h := &Handler{mediaUploadLife: life}
+	request, leave := context.WithCancel(t.Context())
+	ctx, cancel := h.detachedMedia(request)
+	defer cancel()
+	leave()
+	if ctx.Err() != nil {
+		t.Fatal("a closed page or a gateway timeout stopped the download")
+	}
+	drain()
+	<-ctx.Done()
 }
 
 func TestMediaCreateRequiresLicenceAndIgnoresNoUnknownFields(t *testing.T) {

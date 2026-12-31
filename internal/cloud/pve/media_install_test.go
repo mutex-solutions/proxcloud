@@ -50,6 +50,11 @@ func (f *discFake) ReleaseExcept(ctx context.Context, service, project, server s
 	return f.Claim(ctx, service, project, f.row.ID, server, false)
 }
 
+func (f *discFake) Ejected(ctx context.Context, service, project, server string) error {
+	delete(f.row.PendingAttach, server)
+	return f.ReleaseExcept(ctx, service, project, server, nil)
+}
+
 func (f *discFake) Get(_ context.Context, service, project, id string) (media.Row, error) {
 	if service != f.row.ServiceID || project != f.row.ProjectID || id != f.row.ID {
 		return media.Row{}, media.ErrNotFound

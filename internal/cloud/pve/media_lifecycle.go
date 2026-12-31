@@ -55,7 +55,7 @@ func mediaServerData(server map[string]any, r ClusterResource) {
 		rebuild = capability(false, "Use installation media to reinstall this server")
 	}
 	server["capabilities"] = map[string]any{
-		"ejectMedia":    capability(attached && r.Status == "stopped" && r.Lock == "", "Stop the server with installation media attached"),
+		"ejectMedia":    capability(r.Status == "stopped" && r.Lock == "", "Stop the server before ejecting installation media"), // also frees an unconfirmed attach
 		"resetPassword": capability(!installed || HasTag(r.Tags, mediaAgentTag), "Install and enable the guest agent or use the console"),
 		"rebuild":       rebuild,
 		"protect":       eject, "migrate": eject, "createImage": image, // StampMedia: also with an ISO on shared storage
@@ -276,7 +276,11 @@ func (s *Service) reconcileMedia(ctx context.Context, project string, vm *Cluste
 		return conflictf("Attach an installer first")
 	}
 	if change.Action == "EJECT_MEDIA" && mediaHolder(tags) == "" {
-		return conflictf("No installation media is attached")
+		if len(refs) != 0 || HasTag(tags, mediaAttachedTag) {
+			return conflictf("The installation media of this server could not be verified; ask the operator to check it")
+		}
+		// An attach writes the holder tag with the disc. Without both it never landed, and only its claim is left.
+		return s.Media.Ejected(ctx, s.ServiceID, project, change.ServerID)
 	}
 	eject := change.Action == "EJECT_MEDIA"
 	if !eject && len(refs) > 0 {
@@ -407,12 +411,16 @@ func (s *Service) reconcileMedia(ctx context.Context, project string, vm *Cluste
 		if change.Action == "ATTACH_MEDIA" {
 			nonce = uuid.NewString()
 			if err := s.Media.AttachIntent(ctx, s.ServiceID, attachOwner, change.MediaID, change.ServerID, nonce, true); err != nil {
-				return conflictf("An ISO attachment could not be recorded or is still unresolved")
+				return conflictf("An ISO attachment could not be recorded or is still unresolved; eject the installation media, then try again")
 			}
 		}
 		up, err := s.C.SetVMConfig(ctx, vm.Node, vm.VMID, params, drop...)
+		if nonce != "" && holderRefused(err) && s.Media.AttachIntent(ctx, s.ServiceID, attachOwner, change.MediaID, change.ServerID, nonce, false) == nil &&
+			s.Media.Claim(ctx, s.ServiceID, attachOwner, change.MediaID, change.ServerID, false) == nil {
+			return conflictf("Proxmox refused to attach the ISO; nothing was changed")
+		}
 		if err != nil || up == "" || s.C.WaitTask(ctx, up) != nil {
-			return conflictf("The ISO change is unconfirmed; the media remains reserved")
+			return conflictf("The ISO change is unconfirmed; the media remains reserved until you eject it")
 		}
 	}
 	after, err := s.mediaConfig(ctx, vm)
@@ -446,9 +454,12 @@ func (s *Service) reconcileMedia(ctx context.Context, project string, vm *Cluste
 		}
 		return s.Media.AttachIntent(ctx, s.ServiceID, attachOwner, change.MediaID, change.ServerID, nonce, false)
 	}
+	if change.Action == "EJECT_MEDIA" {
+		return s.Media.Ejected(ctx, s.ServiceID, project, change.ServerID)
+	}
 	if change.Action == "recover" || eject || len(drop) != 0 {
 		if err := s.Media.ReleaseExcept(ctx, s.ServiceID, project, change.ServerID, keep); err != nil {
-			return conflictf("The ISO claim is still unresolved; ask the operator to verify the media")
+			return conflictf("An ISO is still reserved for this server; eject the installation media, then try again")
 		}
 	}
 	return nil

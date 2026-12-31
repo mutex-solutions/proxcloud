@@ -71,12 +71,13 @@ test("ISO install builds a blank-disk request without image or cloud-init creden
   assert.equal(media.mediaRootMinimum(undefined), 1)
 })
 
-test("eject remains independent of the offer but requires an attached ISO, explicit capability and shutoff", () => {
+test("eject remains independent of the offer and of an attached ISO, but requires explicit capability and shutoff", () => {
   const server = { source: { type: "media", attached: true }, capabilities: { ejectMedia: { available: true } } }
   assert.equal(media.mediaEjectReason(server, "SHUTOFF", true), undefined)
   assert.match(media.mediaEjectReason(server, "ACTIVE", true), /Stop/)
   assert.match(media.mediaEjectReason(server, "SHUTOFF", false), /provider/)
-  assert.match(media.mediaEjectReason({ ...server, source: { ...server.source, attached: false } }, "SHUTOFF", true), /No installation ISO/)
+  assert.equal(media.mediaEjectReason({ ...server, source: { ...server.source, attached: false } }, "SHUTOFF", true), undefined)
+  assert.equal(media.mediaEjectReason({}, "SHUTOFF", true), undefined) // an unconfirmed attach shows no ISO
   assert.match(media.mediaEjectReason({ ...server, capabilities: undefined }, "SHUTOFF", true), /unavailable/)
   assert.equal(media.mediaActionReason({ source: { type: "image" } }, "rebuild"), undefined)
 })

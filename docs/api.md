@@ -277,7 +277,7 @@ Wait until every API replica is upgraded before using these logins. Older replic
 Both routes require a signed-in operator with `admin:service:manage`. See [Recover an interrupted ISO copy](customer-iso.md#recover-an-interrupted-iso-copy) before resolving a lost reply.
 
 - `GET /api/v1/admin/service/{id}/media-attempts` lists pending copies and removals in `data`, including the original file, destination, task scope and storage fingerprints. It does not return source URLs or raw task IDs.
-- `POST /api/v1/admin/service/{id}/media-attempts/{mediaId}/resolve` takes `{projectId, attempt, clusterKey, backing, outcome}`. Use the exact diagnostic fields and the inspected `outcome` (`present` or `absent`). Only a `checking` row can be settled. `200` returns `{id, state}` in `data` and records the decision. Wrong scope returns `404`; busy, changed or unverified operations return `409`. No copy or deletion is submitted.
+- `POST /api/v1/admin/service/{id}/media-attempts/{mediaId}/resolve` takes `{projectId, attempt, clusterKey, backing, outcome}`. Use the exact diagnostic fields and the inspected `outcome`: `present` or `absent` for a `checking` row, `gone` for a `deleting` row whose original storage is lost. `gone` ends the charge and removes the row (`state` is `deleted`). `200` returns `{id, state}` in `data` and records the decision. Wrong scope returns `404`; busy, changed or unverified operations return `409`. No copy or deletion is submitted.
 
 ### Operator disk migrations
 

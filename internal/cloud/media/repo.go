@@ -338,12 +338,20 @@ func (r *Repo) ReleaseExcept(ctx context.Context, service, project, server strin
 	return r.releaseClaims(ctx, service, project, server, keep, false)
 }
 
+// Ejected frees every disc of a server, with an attach that was never confirmed. The caller holds the server's
+// admission lock, found no task on the stopped server and read both CD slots empty in its current and pending config.
+// A write that still lands after that cannot boot or lose a file: a start claims the disc again or drops it, and a
+// removal refuses a file that any VM config names.
+func (r *Repo) Ejected(ctx context.Context, service, project, server string) error {
+	return r.releaseClaims(ctx, service, project, server, nil, true)
+}
+
 // A confirmed destroy invalidates the old digest, even for a delayed POST.
 func (r *Repo) ServerGone(ctx context.Context, service, project, server string) error {
 	return r.releaseClaims(ctx, service, project, server, nil, true)
 }
 
-func (r *Repo) releaseClaims(ctx context.Context, service, project, server string, keep []string, gone bool) error {
+func (r *Repo) releaseClaims(ctx context.Context, service, project, server string, keep []string, settled bool) error {
 	if service == "" || project == "" || server == "" {
 		return ErrState
 	}
@@ -356,7 +364,7 @@ func (r *Repo) releaseClaims(ctx context.Context, service, project, server strin
 			continue
 		}
 		_, err := r.Edit(ctx, service, row.ProjectID, row.ID, func(current *Row) error {
-			if !gone && current.PendingAttach[server] != "" {
+			if !settled && current.PendingAttach[server] != "" {
 				return ErrState
 			}
 			delete(current.PendingAttach, server)

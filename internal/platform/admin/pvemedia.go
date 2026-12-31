@@ -144,8 +144,8 @@ func (h *Handler) resolveMediaAttempt(w http.ResponseWriter, r *http.Request) {
 	if !decodeStrictLimited(w, r, &in, 2048) {
 		return
 	}
-	if in.Attempt == "" || in.ClusterKey == "" || in.Backing == "" || in.Outcome != "absent" && in.Outcome != "present" {
-		httpx.WriteError(w, httpx.BadRequest("Provide the original attempt, clusterKey, backing and inspected outcome (present or absent)"))
+	if in.Attempt == "" || in.ClusterKey == "" || in.Backing == "" || in.Outcome != "absent" && in.Outcome != "present" && in.Outcome != "gone" {
+		httpx.WriteError(w, httpx.BadRequest("Provide the original attempt, clusterKey, backing and inspected outcome (present, absent or gone)"))
 		return
 	}
 	in.Actor = httpx.FromRequest(r).Sub
@@ -156,6 +156,8 @@ func (h *Handler) resolveMediaAttempt(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, media.ErrNotFound):
 		err = httpx.NotFound("ISO attempt not found")
+	case in.Outcome == "gone" && (errors.Is(err, media.ErrState) || errors.Is(err, media.ErrInUse)):
+		err = httpx.NewError(409, 409, "The removal is busy or has changed, or the original storage still shows the file")
 	case errors.Is(err, media.ErrState):
 		err = httpx.NewError(409, 409, "The copy is busy, has changed or could not be verified against the original site")
 	}
