@@ -9,6 +9,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 )
 
 // Store serializes each pool's changes on its row. It never calls GitHub or
@@ -474,8 +475,8 @@ type Session interface {
 	Delete(ctx context.Context, set, id int64) error
 }
 
-// PollOnce uses a session-level database lease, not an open transaction, for
-// the long poll. On a crash even after remote ACK the next owner first retries
+// PollOnce uses a renewed lease row, neither an open transaction nor a pinned
+// connection, for the long poll. On a crash even after remote ACK the next owner first retries
 // that ACK from Stored, then advances the durable cursor in a separate commit.
 func (s *Store) PollOnce(ctx context.Context, project, id string, session Session) error {
 	return s.WithListener(ctx, project, id, func(work context.Context, p Pool) error {
@@ -487,6 +488,9 @@ func (s *Store) PollOnce(ctx context.Context, project, id string, session Sessio
 	})
 }
 
+// listenerLease is how long the pool of a replica that died waits for the next one.
+const listenerLease = 30 * time.Second
+
 type listenerLockKey struct{}
 type listenerLockScope struct {
 	store         *Store
@@ -494,7 +498,8 @@ type listenerLockScope struct {
 }
 
 // WithListener covers remote session open/close and set changes, not only the
-// poll. Contention never opens a second remote session on another replica.
+// poll. Contention never opens a second remote session on another replica. The
+// context of fn ends before another replica can have the lease.
 func (s *Store) WithListener(ctx context.Context, project, id string, fn func(context.Context, Pool) error) error {
 	if project == "" || id == "" {
 		return ErrNotFound
@@ -502,19 +507,22 @@ func (s *Store) WithListener(ctx context.Context, project, id string, fn func(co
 	if err := s.ensureMeter(ctx); err != nil {
 		return err
 	}
-	called := false
-	err := s.db.WithTryAdvisoryLock(ctx, "runner-listener:"+id, func(ctx context.Context) error {
-		called = true
-		p, err := s.Get(ctx, project, id)
-		if err != nil {
-			return err
-		}
-		return fn(context.WithValue(ctx, listenerLockKey{}, listenerLockScope{s, id, project}), p)
-	})
-	if !called && err == nil {
+	if err := pgdoc.RejectInheritedTransaction(ctx); err != nil {
+		return err
+	}
+	work, release, held, err := lock.New(s.db).HoldWork(ctx, "runner-listener:"+id, listenerLease, 0)
+	if err != nil {
+		return err
+	}
+	if !held {
 		return ErrLeaseBusy
 	}
-	return err
+	defer release()
+	p, err := s.Get(work, project, id)
+	if err != nil {
+		return err
+	}
+	return fn(context.WithValue(work, listenerLockKey{}, listenerLockScope{s, id, project}), p)
 }
 
 func (s *Store) hasListener(ctx context.Context, p Pool) bool {

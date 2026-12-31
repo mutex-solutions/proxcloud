@@ -12,11 +12,54 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 )
 
 const SandboxAbuseResource = "SANDBOX_ABUSE"
 
 type captureLockKey struct{}
+
+const (
+	captureLockLease = time.Minute  // how long the sandbox of a replica that died waits
+	captureLockWait  = snapshotWait // longer than any command (sandbox.MaxExecTimeout)
+)
+
+// underCaptureLock runs fn while no other command, capture or action has the sandbox; errSandboxBusy when it did not get
+// it within wait. A command holds it for up to ten minutes, so it is a lease row and pins no database connection: those
+// of the advisory locks are eight per process, for everybody. Of the callers of one process one at a time asks the
+// database, the others wait here. The context of fn ends before another replica can have the sandbox.
+func (h *Handler) underCaptureLock(ctx context.Context, serviceID, projectID, id string, wait time.Duration, fn func(context.Context) error) error {
+	key := "sandbox-capture:" + serviceID + ":" + projectID + ":" + id
+	until := time.Now().Add(wait)
+	for {
+		if _, taken := h.sbCaptures.LoadOrStore(key, struct{}{}); !taken {
+			break
+		}
+		if !time.Now().Before(until) {
+			return errSandboxBusy
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	defer h.sbCaptures.Delete(key)
+	locks := lock.New(h.sbSafety.DB())
+	work, release, held, err := locks.HoldWork(ctx, key, captureLockLease, max(0, time.Until(until)))
+	if err != nil {
+		return err
+	}
+	if !held {
+		return errSandboxBusy
+	}
+	defer func() {
+		release()
+		locks.Forget(context.WithoutCancel(ctx), key) // sandboxes come and go: their rows must not pile up
+	}()
+	return fn(work)
+}
+
 type abuseGuardKey struct{}
 
 type abusePauseGuard struct {
@@ -185,8 +228,8 @@ func (h *Handler) RunSandboxAbuse(ctx context.Context) {
 			if pe != nil || se != nil || freshProject == nil || freshES == nil || !freshProject.HasService(es.ID) || !sameAbusePolicy(freshES.SandboxConfig().Abuse.WithDefaults(), p) {
 				continue
 			}
-			acquired, actionErr := h.sbSafety.DB().WithAdvisoryLock(ctx, "sandbox-capture:"+es.ID+":"+proj.ID+":"+x.SandboxID, true, func() error {
-				ctx := context.WithValue(ctx, captureLockKey{}, x.SandboxID)
+			err = h.underCaptureLock(ctx, es.ID, proj.ID, x.SandboxID, 0, func(ctx context.Context) error {
+				ctx = context.WithValue(ctx, captureLockKey{}, x.SandboxID)
 				guard := &abusePauseGuard{Sample: x, Policy: p, ConnectionHash: fmt.Sprintf("%x", sha256.Sum256([]byte(ss.Config().Kubeconfig)))}
 				ctx = context.WithValue(ctx, abuseGuardKey{}, guard)
 				err := h.authorizeAbuseAction(ctx, es.ID, guard)
@@ -224,10 +267,6 @@ func (h *Handler) RunSandboxAbuse(ctx context.Context) {
 				}
 				return err
 			})
-			err = actionErr
-			if !acquired && err == nil {
-				err = errSandboxBusy
-			}
 			ev := audit.SystemEvent()
 			ev.EventContext = audit.ContextProject
 			ev.OrganizationID = proj.OrganizationID

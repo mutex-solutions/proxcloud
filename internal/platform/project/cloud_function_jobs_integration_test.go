@@ -794,14 +794,13 @@ func TestFunctionSweepAndCreateCross(t *testing.T) {
 
 // lockedBuffer collects log output from any goroutine.
 
-// The end of a deployment takes no session of the pool for advisory locks: sandbox commands hold one each for as long
-// as they run, and eight of them fill it.
+// The end of a deployment takes no session of the pool for advisory locks: eight long holders fill it.
 func TestFunctionFinishesWhileLockSessionsAreTaken(t *testing.T) {
 	e := newFnEnv(t)
 	id := e.ready(`{"name":"api","image":"nginx:1"}`)
 	path := "/project/p/functions/" + id
 	for n := range 8 {
-		release, ok, err := e.db.TryAdvisoryLock(e.ctx, fmt.Sprint("sandbox-capture:", n))
+		release, ok, err := e.db.TryAdvisoryLock(e.ctx, fmt.Sprint("long work ", n))
 		if err != nil || !ok {
 			t.Fatal(ok, err)
 		}

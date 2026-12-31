@@ -8,6 +8,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"testing"
 	"time"
 )
@@ -127,10 +128,12 @@ func TestSandboxAbuseHandlerSafeActions(t *testing.T) {
 				}
 			}})
 			if scenario == "capture-busy" {
-				_, err := f.db.WithAdvisoryLock(ctx, "sandbox-capture:sbx:pa:"+id, false, func() error { f.h.RunSandboxAbuse(ctx); return nil })
-				if err != nil {
-					t.Fatal(err)
+				_, release, held, err := lock.New(f.db).HoldWork(ctx, "sandbox-capture:sbx:pa:"+id, time.Minute, 0)
+				if err != nil || !held {
+					t.Fatal(held, err)
 				}
+				f.h.RunSandboxAbuse(ctx)
+				release()
 			} else {
 				f.h.RunSandboxAbuse(ctx)
 			}

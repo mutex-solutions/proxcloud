@@ -127,13 +127,19 @@ func applyPeerTimeout(cfg *pgxpool.Config, d time.Duration) {
 // time-field expression indexes and sorts. Marking it immutable is safe because
 // stored times are RFC3339 strings carrying their own offset, so the result is
 // independent of the TimeZone GUC (unlike a bare ::timestamptz cast, which
-// Postgres refuses to index).
-func ensureTimeFn(ctx context.Context, q interface {
-	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
-}) error {
+// Postgres refuses to index). Processes that start together take turns: PostgreSQL
+// fails one of two concurrent replaces with "tuple concurrently updated".
+func ensureTimeFn(ctx context.Context, pool *pgxpool.Pool) error {
 	const ddl = `CREATE OR REPLACE FUNCTION pgdoc_ts(text) RETURNS timestamptz
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS 'SELECT $1::timestamptz'`
-	if _, err := q.Exec(ctx, ddl); err != nil {
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('pgdoc-ts'))"); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, ddl)
+		return err
+	})
+	if err != nil {
 		return fmt.Errorf("pgdoc pgdoc_ts: %w", err)
 	}
 	return nil

@@ -10,7 +10,6 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 	"github.com/mutex-solutions/proxcloud/internal/githubapp"
-	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
@@ -211,8 +210,6 @@ func runnerReceiveTimeout(p runners.Pool, vms []runners.VM, effective int, turn 
 }
 
 func (h *Handler) reconcileListenerVMs(ctx context.Context, s *runners.Store, p runners.Pool, prepare bool) error {
-	// Provider reconciliation takes its own VM lock; do not route those SQL
-	// operations through this pool's listener advisory-lock connection.
 	vms, err := s.VMs(ctx, p.ProjectID, p.ID, false)
 	if err != nil {
 		return err
@@ -225,7 +222,7 @@ func (h *Handler) reconcileListenerVMs(ctx context.Context, s *runners.Store, p 
 			!(prepare && h.managedRunnersEnabled() && v.State == runners.Starting) {
 			continue
 		}
-		err := h.ReconcileRunnerVM(pgdoc.WithoutAdvisoryLockSession(ctx), p.ProjectID, p.ID, v.ID)
+		err := h.ReconcileRunnerVM(ctx, p.ProjectID, p.ID, v.ID)
 		h.logHeldRunner(ctx, p.ID, v.ID, err)
 		if errors.Is(err, runners.ErrVMPending) || errors.Is(err, runners.ErrBlocked) {
 			continue // one unproven generation must not stall other VMs
@@ -339,7 +336,7 @@ func (h *Handler) dispatchRunnerSlot(ctx context.Context, s *runners.Store, p ru
 			return err
 		}
 		if candidate != "" {
-			err := h.reconcileRunnerVM(pgdoc.WithoutAdvisoryLockSession(ctx), p.ProjectID, p.ID, candidate, true)
+			err := h.reconcileRunnerVM(ctx, p.ProjectID, p.ID, candidate, true)
 			if errors.Is(err, runners.ErrVMPending) || errors.Is(err, runners.ErrBlocked) {
 				return nil
 			}
@@ -361,7 +358,7 @@ func (h *Handler) dispatchRunnerSlot(ctx context.Context, s *runners.Store, p ru
 		}
 		// One reservation per pass; admission and pool-site caps are re-read
 		// by ReserveRunner, not inferred from GitHub's assigned-job statistic.
-		_, err = h.ReserveRunner(pgdoc.WithoutAdvisoryLockSession(ctx), p.ProjectID, p.ID)
+		_, err = h.ReserveRunner(ctx, p.ProjectID, p.ID)
 		return err
 	case runners.Draining:
 		for _, v := range vms {
