@@ -77,7 +77,22 @@ func (h *Handler) failBucketFeature(w http.ResponseWriter, err error) {
 		h.fail(w, httpx.BadRequest(err.Error()))
 		return
 	}
+	if errors.Is(err, client.ErrBucketStillPublic) {
+		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, err.Error()))
+		return
+	}
 	h.fail(w, err)
+}
+
+// answerBucketAccess answers who can use the bucket without a key.
+func (h *Handler) answerBucketAccess(w http.ResponseWriter, r *http.Request, cc *client.Client, bucket string) {
+	access, err := cc.BucketAccess(r.Context(), bucket)
+	if err != nil {
+		h.fail(w, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable,
+			"The object store did not say who can use this bucket without a key. Try again").WithCause(err))
+		return
+	}
+	httpx.OK(w, map[string]any{"result": access.Public(), "access": access})
 }
 
 // bucketSettingsAction handles the BUCKET configuration actions. Returns handled=false when `action` is not

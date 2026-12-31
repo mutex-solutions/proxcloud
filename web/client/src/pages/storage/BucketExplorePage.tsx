@@ -27,6 +27,7 @@ import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { apiFetch } from "@/lib/api"
 import { fmtBytes, fmtDateTime } from "@/lib/format"
+import { bucketAccessLabel, type BucketAccess } from "@/lib/objectstore"
 import { useCloudResource, useListLocation, useProjectId, useServiceScope } from "@/lib/hooks"
 
 type BucketObject = {
@@ -74,14 +75,15 @@ export default function BucketExplorePage() {
   const [folderName, setFolderName] = useState("")
   const [deleteTarget, setDeleteTarget] = useState<BucketObject | null>(null)
   // Going public exposes every object to the internet — always confirm first.
-  // Going back to private is safe and applies immediately.
+  // Going back to private removes policy statements, perhaps the customer's own: the dialog lists them.
   const [confirmPublic, setConfirmPublic] = useState(false)
+  const [confirmPrivate, setConfirmPrivate] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
 
   const bucketLabel = (bucket?.data?.bucketName as string) || bucket?.externalId || "Bucket"
 
   const action = (name: string, data?: Record<string, unknown>) =>
-    apiFetch<{ result?: unknown }>(`/project/${pid}/cloud/${resourceId}/action`, {
+    apiFetch<{ result?: unknown; access?: BucketAccess }>(`/project/${pid}/cloud/${resourceId}/action`, {
       method: "POST",
       cloud: scope,
       body: { action: name, ...(data ? { data } : {}) },
@@ -99,8 +101,9 @@ export default function BucketExplorePage() {
   const visibility = useQuery({
     queryKey: ["bucket-public", pid, resourceId],
     queryFn: async () => {
-      const res = await action("IS_BUCKET_PUBLIC")
-      return res.result === true
+      const { access } = await action("IS_BUCKET_PUBLIC")
+      if (!access) throw new Error("The access of this bucket is not known")
+      return access
     },
     enabled: !!pid && !!resourceId && !!scope,
   })
@@ -114,11 +117,15 @@ export default function BucketExplorePage() {
 
   const setPublic = useMutation({
     mutationFn: (pub: boolean) => action(pub ? "MAKE_BUCKET_PUBLIC" : "MAKE_BUCKET_PRIVATE"),
-    onSuccess: (_d, pub) => {
-      toast.success(pub ? "Bucket is now public" : "Bucket is now private")
-      void qc.invalidateQueries({ queryKey: ["bucket-public", pid, resourceId] })
+    onSuccess: (res, pub) => {
+      if (pub && res.access?.state === "private") toast.warning("A Deny statement in the bucket policy keeps this bucket private")
+      else toast.success(pub ? "Bucket is now public" : "Bucket is now private")
     },
     onError: (e: Error) => toast.error(e.message),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ["bucket-public", pid, resourceId] })
+      void qc.invalidateQueries({ queryKey: ["bucket-settings", pid, resourceId] })
+    },
   })
 
   const createFolder = useMutation({
@@ -201,15 +208,17 @@ export default function BucketExplorePage() {
         actions={
           <>
             <div className="mr-2 flex items-center gap-2">
-              {visibility.data !== undefined && (
-                <Badge variant={visibility.data ? "outline" : "secondary"}>
-                  {visibility.data ? "Public" : "Private"}
+              {visibility.isError ? (
+                <Badge variant="outline">Access unknown</Badge>
+              ) : visibility.data ? (
+                <Badge variant={visibility.data.state === "private" ? "secondary" : "outline"}>
+                  {bucketAccessLabel(visibility.data)}
                 </Badge>
-              )}
+              ) : null}
               <Switch
-                checked={visibility.data === true}
-                disabled={visibility.isLoading || setPublic.isPending}
-                onCheckedChange={(v) => (v ? setConfirmPublic(true) : setPublic.mutate(false))}
+                checked={!!visibility.data && visibility.data.state !== "private"}
+                disabled={!visibility.data || visibility.isError || setPublic.isPending}
+                onCheckedChange={(v) => (v ? setConfirmPublic(true) : setConfirmPrivate(true))}
                 aria-label="Toggle public access"
               />
             </div>
@@ -416,6 +425,37 @@ export default function BucketExplorePage() {
               }}
             >
               Make public
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={confirmPrivate} onOpenChange={setConfirmPrivate}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Make bucket private</DialogTitle>
+            <DialogDescription>
+              Nobody will be able to use {bucketLabel} without a key, and a website served from it is switched off. This
+              removes what is listed here, also statements you wrote yourself. Access granted to keys and Deny statements stay.
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="list-disc pl-5 text-sm break-all" aria-label="Removed from the bucket">
+            {(visibility.data?.statements ?? []).map((s, i) => (
+              <li key={i}>{s}</li>
+            ))}
+          </ul>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmPrivate(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                setPublic.mutate(false)
+                setConfirmPrivate(false)
+              }}
+            >
+              Make private
             </Button>
           </DialogFooter>
         </DialogContent>

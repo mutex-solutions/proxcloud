@@ -466,6 +466,7 @@ export const bucketSettings = {
   tags: {},
   grants: [],
   policyJson: "",
+  access: { state: "private", read: "no", list: "no", write: "no", statements: [] },
   website: { enabled: false },
 }
 

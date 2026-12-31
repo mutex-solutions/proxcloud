@@ -27,6 +27,24 @@ export type BucketWebsite = {
   publicObjects: boolean
 }
 
+type AccessAnswer = "no" | "maybe" | "yes"
+
+/** What a caller without a key can do. "custom" = a policy that cannot be judged for sure: it may be public. */
+export type BucketAccess = {
+  state: "private" | "public" | "custom"
+  read: AccessAnswer
+  list: AccessAnswer
+  write: AccessAnswer
+  /** What gives that access. Making the bucket private removes it. */
+  statements: string[]
+}
+
+export function bucketAccessLabel(a: BucketAccess): string {
+  if (a.state === "private") return "Private"
+  if (a.state === "custom") return "Custom policy, may be public"
+  return `Public: ${(["read", "list", "write"] as const).filter((k) => a[k] === "yes").join(", ")}`
+}
+
 export type BucketGrant = { uid: string; permission: "READ" | "READ_WRITE" | "FULL" }
 
 export type LifecycleRule = {
@@ -55,6 +73,8 @@ export type BucketSettings = {
   tags: Record<string, string>
   grants: BucketGrant[]
   policyJson?: string
+  /** Absent when the store did not say it: unknown, not private. */
+  access?: BucketAccess
   website?: BucketWebsite
   /** What this backend offers; the panel hides the rest. */
   caps?: { backend: string; website: boolean; quotaObjects: boolean }
@@ -99,6 +119,7 @@ export function useBucketSettingsMutation(pid: string, resourceId: string) {
       // `grants`, `lifecycle` undefined and the dialog would render garbage. Refetch in that case.
       if (isBucketSettings(result)) qc.setQueryData(["bucket-settings", pid, resourceId], result)
       else void qc.invalidateQueries({ queryKey: ["bucket-settings", pid, resourceId] })
+      void qc.invalidateQueries({ queryKey: ["bucket-public", pid, resourceId] })
     },
   })
 }

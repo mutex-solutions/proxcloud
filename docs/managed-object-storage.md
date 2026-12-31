@@ -208,6 +208,13 @@ To stop new buckets without losing usage updates, use [New resources](cloud-inte
 - **Keys**: per project an IAM user with a generated key pair; extra keys are users with no identity policy,
   granted only by a bucket policy; rotation gives a new secret with the access key unchanged (`create_s3_key`
   makes a key, `list_s3_keys` lists the extra keys without their secrets, `delete_s3_key` deletes one). The tenant store's root key is never given to a tenant.
+- **Public access**: the portal reads the whole bucket policy, also statements a customer wrote with an S3 client, and shows
+  the bucket as private, public (read, list, write) or "Custom policy, may be public". Before v0.20.0 it looked for its own
+  statement only: a bucket opened by a customer's own policy was shown as private, and "make private" left it open. **Look once at
+  the buckets that have a policy of their own**, or ask your customers to: open the bucket in the console. Making it private
+  removes every statement that gives something without a key and keeps grants to keys and every `Deny`. RustFS 1.0.7 lets nobody
+  in by a bucket or object ACL, so the policy decides alone. No setting forbids public buckets on a site: a customer who can
+  manage a bucket can publish it, in the console or by policy. See [the API](api.md#who-can-use-a-bucket-without-a-key).
 - **Quotas**: a project quota (sum of bucket quotas, enforced by the API) and a per-bucket HARD quota, bytes only
   (objects are not counted). The store enforces a bucket quota fail-open for a few seconds after a bucket is
   created and it is never a billing guarantee; see `docs/cloud-integration.md`.

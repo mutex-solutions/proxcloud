@@ -57,7 +57,7 @@ func (g *fakeGateway) publish(t *testing.T, sids ...string) {
 	g.policy = string(raw)
 }
 
-func gatewayClient(t *testing.T, g *fakeGateway, websiteEndpoint string) *cephBackend {
+func gatewayClient(t *testing.T, g http.Handler, websiteEndpoint string) *cephBackend {
 	t.Helper()
 	srv := httptest.NewServer(g)
 	t.Cleanup(srv.Close)
@@ -133,9 +133,9 @@ func TestCephMakePrivateClosesTheWebsite(t *testing.T) {
 	if err := b.SetBucketRead(ctx, "b", ""); err != nil {
 		t.Fatal(err)
 	}
-	public, err := b.hasAnonymousReadStmt(ctx, "b")
-	if err != nil || public {
-		t.Fatalf("still public = %v, err %v, policy %s", public, err, g.policy)
+	access, err := b.BucketAccess(ctx, "b")
+	if err != nil || access.Public() {
+		t.Fatalf("still public = %+v, err %v, policy %s", access, err, g.policy)
 	}
 	if g.websiteCalls != 1 {
 		t.Fatalf("website calls = %d; want the one config delete", g.websiteCalls)

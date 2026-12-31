@@ -36,7 +36,7 @@ func TestLiveCephFPublicToggleReallyPublishesObjects(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = proj.SetBucketRead(context.Background(), bucket, "") })
 
-	if pub, err := proj.IsBucketPublic(ctx, bucket); err != nil || pub {
+	if pub, err := proj.BucketAccess(ctx, bucket); err != nil || pub.Public() {
 		t.Fatalf("bucket reported public before toggle: pub=%v err=%v", pub, err)
 	}
 	if code := anonCode(t, objURL); code == 200 {
@@ -46,8 +46,8 @@ func TestLiveCephFPublicToggleReallyPublishesObjects(t *testing.T) {
 	if err := proj.SetBucketRead(ctx, bucket, ".r:*,.rlistings"); err != nil {
 		t.Fatalf("SetBucketRead(public): %v", err)
 	}
-	if pub, err := proj.IsBucketPublic(ctx, bucket); err != nil || !pub {
-		t.Fatalf("IsBucketPublic=false after making public: err=%v", err)
+	if pub, err := proj.BucketAccess(ctx, bucket); err != nil || !pub.Public() {
+		t.Fatalf("BucketAccess=false after making public: err=%v", err)
 	}
 	if code := anonCode(t, objURL); code != 200 {
 		t.Fatalf("object NOT anonymously readable after 'make public' → the toggle lies (code %d)", code)
@@ -57,7 +57,7 @@ func TestLiveCephFPublicToggleReallyPublishesObjects(t *testing.T) {
 	if err := proj.SetBucketRead(ctx, bucket, ""); err != nil {
 		t.Fatalf("SetBucketRead(private): %v", err)
 	}
-	if pub, _ := proj.IsBucketPublic(ctx, bucket); pub {
+	if pub, _ := proj.BucketAccess(ctx, bucket); pub.Public() {
 		t.Fatal("still public after making private")
 	}
 	if code := anonCode(t, objURL); code == 200 {

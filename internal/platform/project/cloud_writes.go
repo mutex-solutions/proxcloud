@@ -1439,14 +1439,14 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 		httpx.OK(w, map[string]any{"result": objs})
 		return
 	case "IS_BUCKET_PUBLIC":
-		// Object-storage: the bucket's read ACL → public?
-		pub := false
-		if cc, ok := h.tryTenantClient(r.Context(), proj, svcID); ok {
-			if v, err := cc.IsBucketPublic(r.Context(), externalID); err == nil {
-				pub = v
-			}
+		// Object-storage: what a caller without a key can do. result is true for everything that is not proven private,
+		// access says what and why. A store that does not answer is an error, never "private".
+		cc, ok := h.tryTenantClient(r.Context(), proj, svcID)
+		if !ok {
+			httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "cloud client not ready")
+			return
 		}
-		httpx.OK(w, map[string]any{"result": pub})
+		h.answerBucketAccess(w, r, cc, externalID)
 		return
 	case "LIST_APIS":
 		// Object-storage: the bucket's S3 access URLs (s3Apis).
@@ -1581,31 +1581,24 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 		h.refreshBucketCache(r.Context(), cc, cr)
 		httpx.OK(w, map[string]any{"result": bucketResult(cr)})
 		return
-	case "MAKE_BUCKET_PUBLIC":
-		// Object-storage: grant public read (.r:*,.rlistings — makeBucketPublic). result=true.
+	case "MAKE_BUCKET_PUBLIC", "MAKE_BUCKET_PRIVATE":
+		// Object-storage: let everybody read the objects, or close the bucket for every caller without a key. The answer is
+		// the access read back from the store, as IS_BUCKET_PUBLIC gives it.
 		cc, ok := h.tryTenantClient(r.Context(), proj, svcID)
 		if !ok {
 			httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "cloud client not ready")
 			return
 		}
-		if err := cc.SetBucketRead(r.Context(), externalID, ".r:*,.rlistings"); err != nil {
-			h.fail(w, err)
+		acl := ""
+		if req.Action == "MAKE_BUCKET_PUBLIC" {
+			acl = "public-read"
+		}
+		if err := cc.SetBucketRead(r.Context(), externalID, acl); err != nil {
+			h.failBucketFeature(w, err)
 			return
 		}
-		httpx.OK(w, map[string]any{"result": true})
-		return
-	case "MAKE_BUCKET_PRIVATE":
-		// Object-storage: remove public read (makeBucketPrivate, ""). result=false.
-		cc, ok := h.tryTenantClient(r.Context(), proj, svcID)
-		if !ok {
-			httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "cloud client not ready")
-			return
-		}
-		if err := cc.SetBucketRead(r.Context(), externalID, ""); err != nil {
-			h.fail(w, err)
-			return
-		}
-		httpx.OK(w, map[string]any{"result": false})
+		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", req.Action, cr)
+		h.answerBucketAccess(w, r, cc, externalID)
 		return
 	case "GET_OBJECT_ACL", "UPDATE_OBJECT_ACL", "GENERATE_TEMP_URL":
 		// Per-object ACLs and presigned temp URLs are not implemented → 501.

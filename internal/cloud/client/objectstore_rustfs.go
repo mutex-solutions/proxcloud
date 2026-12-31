@@ -81,7 +81,7 @@ func NewRustFS(_ context.Context, cfg ObjectStoreConfig) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	b.bareUserGrants = true
+	b.bareUserGrants, b.ignoresACL = true, true
 	return &Client{objectBackend: &rustfsBackend{
 		cephBackend: b,
 		policyLock:  cfg.PolicyLock,
