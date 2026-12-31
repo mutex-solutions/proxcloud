@@ -291,8 +291,8 @@ func TestMetalRentalIsBilledFromDeliveryToReturn(t *testing.T) {
 		}
 	}
 	slices.Sort(hours)
-	if !slices.Equal(hours, []int64{1, 3, 4}) {
-		t.Fatalf("held over the end of October: %v hours, want 4 and the 1 of the eight cards in October, and 3 in November", hours)
+	if !slices.Equal(hours, []int64{1, 3, 3, 4}) {
+		t.Fatalf("held over the end of October: %v hours, want 4, 3 after the restore and the 1 of the eight cards in October, and 3 in November", hours)
 	}
 
 	// Only the class without a price is reported.
