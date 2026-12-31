@@ -257,8 +257,8 @@ components:
     cluster: workload
     wave: 4                        # after cert-manager (its certificate), proxmox-csi (its volume) and platform (the MetalLB pool)
     namespace: registry            # the only one its chart runs in
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-registry, version: 0.3.0, digest: sha256:4a7bf3a96721abd6d9a4056717c8729882f04b00514234bd60296b2acf848dda}
-    upgradeFrom: ["0.1.0", "0.2.0"]
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-registry, version: 0.3.1, digest: sha256:dba2cda04523155b40d3c603935067b4e4611f8c2e6c9d1715b9aa743afb30c4}
+    upgradeFrom: ["0.1.0", "0.2.0", "0.3.0"]   # TestRegistryChartMoveChangesOnlyTheFront (registry_test.go) compared them
     group: system
     stateful: true
     feature: registry

@@ -37,7 +37,7 @@ spec:
           mode: acme-dns-cloudflare
           secretName: registry-tls
     repoURL: ghcr.io/mutex-solutions/charts
-    targetRevision: 0.3.0
+    targetRevision: 0.3.1
   syncPolicy:
     automated:
       prune: false
