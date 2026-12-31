@@ -725,3 +725,24 @@ func TestAdminIsStillRemovedByWhoCoveredThemBefore(t *testing.T) {
 	f.want("lead", http.MethodPut, member+"mia/role", `{"role":"ADMIN"}`, 403)
 	f.want("lead", http.MethodDelete, member+"adam", "", 200)
 }
+
+// organization:update lets the holder of a custom role change the organization, as it does an owner and an admin.
+func TestOrganizationUpdateNeedsItsPermission(t *testing.T) {
+	f := newAuthzFixture(t)
+	o := f.org("acme", map[string]string{"olga": rbac.RoleOwner, "adam": rbac.RoleAdmin, "mia": rbac.RoleMember, "edi": "EDITOR", "del": "DELETER"})
+	for name, permission := range map[string]string{"EDITOR": rbac.OrganizationUpdate, "DELETER": rbac.OrganizationDelete} {
+		if _, err := f.orgs.InsertRole(t.Context(), &org.Role{OrganizationID: o, Name: name, Permissions: []string{permission}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, sub := range []string{"olga", "adam", "edi"} {
+		if code, body := f.do(sub, http.MethodPut, "/organizations/"+o, `{"name":"by `+sub+`"}`); code != http.StatusOK || !strings.Contains(body, `"name":"by `+sub+`"`) {
+			t.Errorf("as %s: %d %s", sub, code, body)
+		}
+	}
+	for _, sub := range []string{"mia", "del"} {
+		f.want(sub, http.MethodPut, "/organizations/"+o, `{"name":"not mine"}`, http.StatusForbidden)
+	}
+	f.person("out")
+	f.want("out", http.MethodPut, "/organizations/"+o, `{"name":"not mine"}`, http.StatusBadRequest)
+}

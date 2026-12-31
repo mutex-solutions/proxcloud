@@ -685,16 +685,22 @@ func (b *cephBackend) DeleteBucketObject(ctx context.Context, bucket, objectName
 }
 
 // updateBucketObject replaces an object's custom metadata (S3 has no in-place metadata edit → copy-self
-// with MetadataDirective=REPLACE).
+// with MetadataDirective=REPLACE). The copy keeps nothing it is not sent, so the object's own headers go with it.
 func (b *cephBackend) UpdateBucketObject(ctx context.Context, bucket, objectName string, metadata map[string]string) error {
 	if err := b.needS3(); err != nil {
 		return err
 	}
+	head, err := b.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &bucket, Key: &objectName})
+	if err != nil {
+		return err
+	}
 	// The header has to be URL-encoded: stores decode it, and some read a plain plus sign as a space.
 	src := bucket + "/" + strings.NewReplacer("+", "%20", "%2F", "/").Replace(url.QueryEscape(objectName))
-	_, err := b.s3.CopyObject(ctx, &s3.CopyObjectInput{
+	_, err = b.s3.CopyObject(ctx, &s3.CopyObjectInput{
 		Bucket: &bucket, Key: &objectName, CopySource: &src,
 		Metadata: metadata, MetadataDirective: s3types.MetadataDirectiveReplace,
+		ContentType: head.ContentType, CacheControl: head.CacheControl, ContentDisposition: head.ContentDisposition,
+		ContentEncoding: head.ContentEncoding, ContentLanguage: head.ContentLanguage,
 	})
 	return err
 }

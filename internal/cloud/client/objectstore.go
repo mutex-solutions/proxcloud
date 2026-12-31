@@ -142,9 +142,9 @@ func StoreRefusal(err error) (status int, msg string) {
 		return 0, ""
 	case strings.Contains(code, "QuotaExceeded"), strings.Contains(strings.ToLower(api.ErrorMessage()), "quota exceeded"):
 		return http.StatusConflict, "The storage limit of this bucket or project is reached. Delete objects or raise the quota"
-	case code == "NoSuchKey":
+	case code == "NoSuchKey", code == "NotFound": // the second: a HEAD, whose answer has no body with a code
 		return http.StatusNotFound, "The bucket has no object of this name"
-	case status == http.StatusUnauthorized, status == http.StatusForbidden && code != "AccessDenied":
+	case status == http.StatusUnauthorized, status == http.StatusForbidden && code != "AccessDenied" && code != "Forbidden":
 		return 0, ""
 	case status != http.StatusForbidden && status != http.StatusNotFound && status != http.StatusConflict:
 		status = http.StatusBadRequest

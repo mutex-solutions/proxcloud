@@ -945,7 +945,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 					return err
 				}
 				pushed[a] = true
-				if err := ps.PushKeepalived(ctx, a.Node, vmid, conf, a.PublicIface); err != nil {
+				if err := lbPushErr(lb.ID, a.ServerID, ps.PushKeepalived(ctx, a.Node, vmid, conf, a.PublicIface)); err != nil {
 					if errors.Is(err, pve.ErrLBNotReady) {
 						hold(a, "keepalived", err)
 						continue
@@ -1050,6 +1050,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			})
 		}
 		both.Wait()
+		herr, uerr = lbPushErr(lb.ID, a.ServerID, herr), lbPushErr(lb.ID, a.ServerID, uerr)
 		if pushHAProxy {
 			pushed[a] = true
 			if wrote > 0 { // before the config, as on the appliance
@@ -1082,7 +1083,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 				if udp == "push" && reloadLVS {
 					started[a] = strings.TrimPrefix(started[a]+" and the UDP service", " and ")
 				}
-			case udp == "push" && errors.Is(uerr, pve.ErrLBNotReady):
+			case errors.Is(uerr, pve.ErrLBNotReady):
 				hold(a, "udp", uerr)
 			default:
 				refuse(a, "udp", uerr)
@@ -1320,6 +1321,18 @@ func lbHeldWhy(err error) string {
 		return pve.LBInstallingWhy
 	}
 	return "its guest agent does not answer"
+}
+
+// lbPushErr makes a push whose call to Proxmox got no answer or a 5xx one the appliance could not take now: nobody refused
+// the change, so it is held and tried again. A 4xx (a missing privilege) stays a refusal.
+func lbPushErr(lbID, vm string, err error) error {
+	var call net.Error
+	var answer *pve.APIError
+	if errors.Is(err, pve.ErrLBNotReady) || (!errors.As(err, &call) && (!errors.As(err, &answer) || answer.Status < 500)) {
+		return err
+	}
+	slog.Warn("load balancer: a push did not reach its appliance", "lb", lbID, "vm", vm, "err", err)
+	return fmt.Errorf("%w: %w", pve.ErrLBNotReady, err)
 }
 
 // lbPushWhy is, for the row, why an appliance did not take a push: the guest's own words. An error of the call to

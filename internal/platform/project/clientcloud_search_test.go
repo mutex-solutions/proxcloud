@@ -56,6 +56,11 @@ func TestSearchValuesForResource(t *testing.T) {
 			cr:   &cloud.CloudResource{Type: cloud.TypeNetwork, Data: map[string]any{"network": map[string]any{"name": "pw-net"}}},
 			want: map[string]any{"name": "pw-net"},
 		},
+		{
+			name: "DATABASE_CLUSTER name only (default branch)",
+			cr:   &cloud.CloudResource{Type: cloud.TypeDatabaseCluster, Data: map[string]any{"database": map[string]any{"name": "db1"}}},
+			want: map[string]any{"name": "db1"},
+		},
 	}
 	for _, c := range cases {
 		got := searchValuesForResource(c.cr)

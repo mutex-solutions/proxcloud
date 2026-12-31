@@ -64,7 +64,7 @@ By default a server may open any outbound connection, and the outbound rules of 
 
 **DNS answers every name.** A filtered server can still look any name up, and data can leave inside DNS lookups: the filter is not proof against that. Networks are IPv4 only, and no IPv6 leaves a server.
 
-The platform checks every filtered server on each sync (every 15 minutes). A server found open (restored from a backup taken before the switch, or changed by hand in Proxmox) is filtered again in the same pass, and its Security tab says so until the next check confirms it. A snapshot rollback keeps the filter. The answer to a saved outbound rule says on how many of the group's servers it is enforced ("Enforced on 1 of 3 servers that use this group").
+The platform checks every filtered server on each sync (every 15 minutes). A server found open (changed by hand in Proxmox) is filtered again in the same pass, and its Security tab says so until the next check confirms it. A snapshot rollback and a restore from a backup keep the setting the server has, on or off, whatever it was when the backup was taken. The answer to a saved outbound rule says on how many of the group's servers it is enforced ("Enforced on 1 of 3 servers that use this group").
 
 The switch cannot be turned on for a Kubernetes cluster's worker or a load balancer's server, and not while the site's firewall is not enforcing (below). Turning it off is never refused. Through the API: the server action `SET_EGRESS_POLICY` with `egressPolicy` `allow` or `deny`, or `egressPolicy` at the server's create.
 

@@ -32,6 +32,9 @@ type Service struct {
 	FenceRestoreVolumes func(ctx context.Context, rec cloud.VolumeRestore, slotOf map[string]string) error
 	// FinishRestoreVolumes settles the volume rows once the end of the restore is known. cfg is the server's config then.
 	FinishRestoreVolumes func(ctx context.Context, end cloud.RestoreEnd, cfg VMConfig) error
+	// RestoreEgress puts the server's outbound policy as it was asked for back on the firewall file a restore wrote, before
+	// the server starts. Nil = not known: tools and tests.
+	RestoreEgress func(ctx context.Context, vm *ClusterResource) error
 	// StartAgain keeps on the server's row that an action stopped it and has to start it again, nil once that is served
 	// (startagain.go). Nil = not kept: tools and tests.
 	StartAgain func(ctx context.Context, rec *cloud.StartAgain) error

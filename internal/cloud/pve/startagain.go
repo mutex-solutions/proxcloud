@@ -86,6 +86,9 @@ func (s *Service) StartStopped(ctx context.Context, projectID, externalID string
 		if groupsKey(groupRules(rules)) != rec.Groups {
 			return "", true, conflictf("The security groups of server %s are not those from before its restore. Check them, then start it", vm.Name)
 		}
+		if err := s.restoreEgress(ctx, vm); err != nil {
+			return "", false, err
+		}
 	}
 	up, err = s.PowerAction(ctx, projectID, externalID, "START")
 	return up, startAnswered(ctx, err), err

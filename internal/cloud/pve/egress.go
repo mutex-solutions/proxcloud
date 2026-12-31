@@ -4,7 +4,7 @@ package pve
 // with before) or `deny`: policy_out DROP, so only what its groups' outbound rules name leaves, plus the platform's
 // own ACCEPTs: UDP and TCP 53 to the resolver the server was really given (spike V4; DHCP needs no rule, `dhcp: 1`
 // lets the lease through). Rule A11: this file is the one place a tenant server's policy_out is written, by
-// SET_EGRESS_POLICY, by CreateServer and by the sync's repair; every other path leaves the option as it is.
+// SET_EGRESS_POLICY, by CreateServer, after a restore and by the sync's repair; every other path leaves the option as it is.
 
 import (
 	"context"
@@ -236,7 +236,7 @@ type EgressState struct {
 }
 
 // ReadEgress reads what decides whether a filtered server is filtered: its firewall options, its NICs and its rules.
-// A restore from a backup taken before the flip, or a hand edit, shows here (rule A9, the server part).
+// A hand edit, or a restore made in Proxmox, shows here (rule A9, the server part).
 func (s *Service) ReadEgress(ctx context.Context, node string, vmid int) (EgressState, error) {
 	cfg, err := s.C.GetVMConfig(ctx, node, vmid)
 	if err != nil {

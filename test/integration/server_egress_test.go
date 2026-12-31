@@ -18,9 +18,11 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
@@ -88,6 +90,10 @@ func (v egVM) nameOf(id int) string {
 		return v.name
 	}
 	return "vm" + strconv.Itoa(id)
+}
+
+func (v *egVM) fwCopy() *egVM {
+	return &egVM{opts: cloneOpts(v.opts), rules: slices.Clone(v.rules)}
 }
 
 // dnsOpen is what a VM's rules let out on port 53.
@@ -613,5 +619,70 @@ func TestServerCreateEgressPolicyRefusals(t *testing.T) {
 	}
 	if len(g.pve.written()) != 0 {
 		t.Fatalf("a refused create wrote %v", g.pve.written())
+	}
+}
+
+// A restore brings back the firewall file of the archive, with the outbound policy of its time. The server starts with the
+// policy it was asked to have, whichever of the two is the tighter one, also when the sync starts it because nobody saw
+// the restore end.
+func TestRestoreKeepsTheOutboundPolicy(t *testing.T) {
+	file := func(policy, resolver string) *egVM {
+		v := &egVM{opts: map[string]string{"enable": "1", "policy_out": policy}}
+		if resolver != "" {
+			for _, proto := range []string{"udp", "tcp"} {
+				v.rules = append(v.rules, pve.FirewallRule{Type: "out", Action: "ACCEPT", Proto: proto, Dest: resolver, DPort: "53", Comment: pve.EgressRuleComment, Enable: 1})
+			}
+		}
+		return v
+	}
+	for _, tc := range []struct {
+		name          string
+		now, archived *egVM
+		deny, lost    bool
+	}{
+		{name: "allow, archive filtered", now: file("ACCEPT", ""), archived: file("DROP", "8.8.8.8")},
+		{name: "allow, archive filtered, nobody saw the end", now: file("ACCEPT", ""), archived: file("DROP", "8.8.8.8"), lost: true},
+		{name: "deny, archive open", now: file("DROP", "9.9.9.9"), archived: file("ACCEPT", ""), deny: true},
+		{name: "deny, archive open, nobody saw the end", now: file("DROP", "9.9.9.9"), archived: file("ACCEPT", ""), deny: true, lost: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vm, labels := disksOf("scsi0", rootDisk, "root")
+			vm["nameserver"] = "9.9.9.9"
+			s := newRestoreSite(t, vm, labels)
+			db := s.repo.DB()
+			jobs := durablejobs.New(db)
+			if err := jobs.Ensure(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.f.h.SetServerJobs(t.Context(), jobs, db); err != nil {
+				t.Fatal(err)
+			}
+			s.f.h.SetSDNLock(lock.New(db))
+			s.f.on, s.f.fw, s.f.backupFW, s.f.restoreLost = map[int]bool{101: true}, tc.now, tc.archived, tc.lost
+			if tc.deny {
+				mustInsert(t, db, "server_egress_policies", pgdoc.M{"_id": "svc/101", "serviceId": "svc", "projectId": "p1", "serverId": "101", "enforced": true})
+			}
+			if tc.lost {
+				s.restore(http.StatusConflict, "does not know how the restore")
+				s.f.mu.Lock()
+				s.f.fw, s.f.restoreLost = tc.archived.fwCopy(), false // the task wrote the file after the portal's own try
+				s.f.mu.Unlock()
+				s.sync()
+			} else {
+				s.restore(http.StatusOK, "")
+			}
+			s.f.mu.Lock()
+			defer s.f.mu.Unlock()
+			if s.f.startFW == nil {
+				t.Fatal("the server was not started")
+			}
+			policy, dns := "ACCEPT", []string(nil)
+			if tc.deny {
+				policy, dns = "DROP", []string{"tcp 9.9.9.9", "udp 9.9.9.9"}
+			}
+			if got := s.f.startFW; got.opts["policy_out"] != policy || !slices.Equal(got.dnsOpen(), dns) {
+				t.Fatalf("the server started with %v and port 53 open to %v, want %s and %v", got.opts, got.dnsOpen(), policy, dns)
+			}
+		})
 	}
 }

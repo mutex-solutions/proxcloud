@@ -64,7 +64,9 @@ func (h *Handler) startStoppedServer(ctx context.Context, ps *pve.Service, es *e
 	if err != nil || !proj.IsEnabled() {
 		return err
 	}
-	up, done, err := ps.StartStopped(work, row.ProjectID, row.ExternalID, *rec)
+	scoped := *ps
+	scoped.RestoreEgress = h.restoreServerEgress(ps)
+	up, done, err := scoped.StartStopped(work, row.ProjectID, row.ExternalID, *rec)
 	if !done {
 		return err
 	}

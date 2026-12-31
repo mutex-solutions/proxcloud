@@ -619,7 +619,7 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 
 // searchValuesForResource returns the per-type searchable flat fields the FE Fuse.js filters on,
 // dispatched per resource type:
-//   - SERVER:           name, ipv4 (v4 addrs), flavor
+//   - SERVER, BAREMETAL_SERVER: name, ipv4 (v4 addrs), flavor
 //   - VOLUME:           name, type (volume_type)
 //   - PORT:             name, device_id, device_owner, mac_address
 //   - SECURITY_GROUP:   name, description
@@ -657,7 +657,7 @@ func searchValuesForResource(cr *cloud.CloudResource) map[string]any {
 	}
 
 	switch cr.Type {
-	case cloud.TypeServer:
+	case cloud.TypeServer, cloud.TypeBaremetalServer:
 		s := nested("server")
 		setName(s)
 		if s != nil {
@@ -691,7 +691,7 @@ func searchValuesForResource(cr *cloud.CloudResource) map[string]any {
 	default:
 		// name-only types (just name): pull it from whichever per-type object is present.
 		for _, k := range []string{"network", "router", "zone", "keypair", "subnet", "snapshot",
-			"cluster", "bucket", "loadbalancer", "share", "secret", "stack"} {
+			"cluster", "database", "bucket", "loadbalancer", "share", "secret", "stack"} {
 			setName(nested(k))
 		}
 	}

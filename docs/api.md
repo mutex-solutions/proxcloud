@@ -1459,12 +1459,16 @@ the outbound rules of its security groups name leaves it, plus DNS.
   and, on a `deny` server, `server.egressEnforced`: `false` when the last check
   found the server not filtered. The provider sync checks every `deny` server on
   each pass (firewall on, `policy_out DROP`, every NIC filtered, the DNS rule
-  against the resolver it has now), and one that does not read so (a restore of
-  a backup taken before the flip, a hand edit in Proxmox) is written back in the
-  same pass and shows `egressEnforced: false` until the next pass reads it
-  filtered. A snapshot rollback does not change the filter (a snapshot holds the
-  VM's config, not its firewall file). A server set to `allow` is never read or
-  written by the check. The check is skipped for a project whose server
+  against the resolver it has now), and one that does not read so (a hand edit
+  in Proxmox) is written back in the same pass and shows `egressEnforced: false`
+  until the next pass reads it filtered. A snapshot rollback does not change the
+  filter (a snapshot holds the VM's config, not its firewall file).
+  `RESTORE_BACKUP` does not either: the backup holds the firewall file of its
+  time, and the restore sets the policy the server had before it again, `allow`
+  or `deny`, before the server starts. When that fails the server stays stopped
+  and the answer is a `409` that names the outbound filter: send
+  `SET_EGRESS_POLICY`, then start the server. A server set to `allow` is never
+  read or written by the check. The check is skipped for a project whose server
   inventory is not trusted in that pass, which is the case while one of its
   servers holds a VM id with an unknown seed record
   ([server-seed-safety.md](server-seed-safety.md#operator-status-and-recovery)):
