@@ -1,5 +1,6 @@
 """Offline contracts: Helm and PyYAML. Optional HAProxy config parse, no listeners."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,8 @@ import yaml
 CHART = Path(__file__).resolve().parents[1]
 EXAMPLE = yaml.safe_load((CHART / "examples/values-enabled.yaml").read_text())
 HAPROXY = os.getenv("HAPROXY") or shutil.which("haproxy")
+NATIVE = {"enabled": True, "publicAddress": "192.0.2.15", "portalAddress": "192.0.2.17",
+          "portalHost": "portal.example.invalid", "tlsSecret": "vault-native-tls-1"}
 
 
 def helm(values, namespace="vault", lint=False):
@@ -167,10 +170,21 @@ class VaultChart(unittest.TestCase):
             self.assertEqual(sum(bool(re.fullmatch(pattern, uri)) for pattern in allowed.values()), 1)
 
     def test_native_portal_only_edge(self):
-        native = {"enabled": True, "publicAddress": "192.0.2.15", "portalAddress": "192.0.2.17", "portalHost": "portal.example.invalid"}
+        native = NATIVE
         docs = render(native=native)
         name = self.name + "-native"
-        cfg = docs["ConfigMap", name]["data"]["haproxy.cfg"]
+        def volumes(objects):
+            return {v["name"]: v for v in objects["Deployment", name]["spec"]["template"]["spec"]["volumes"]}
+
+        vols = volumes(docs)
+        cfg_name = vols["config"]["configMap"]["name"]
+        cm = docs["ConfigMap", cfg_name]
+        cfg = cm["data"]["haproxy.cfg"]
+        self.assertTrue(cfg.endswith("\n") and not cfg.endswith("\n\n"))
+        self.assertEqual(cfg_name, name + "-" + hashlib.sha256(cfg.encode()).hexdigest()[:32])
+        self.assertTrue(cm["immutable"])
+        self.assertEqual(vols["tls"]["secret"]["secretName"], native["tlsSecret"])
+        self.assertEqual({i["key"] for i in vols["tls"]["secret"]["items"]}, {"public.pem", "edge-client.pem", "portal-ca.crt"})
         self.assertNotIn(("Service", name), self.docs)
         self.assertEqual(docs["ConfigMap", self.edge], self.docs["ConfigMap", self.edge])
         self.assertEqual(len(re.findall(r"^  server ", cfg, re.M)), 1)
@@ -185,7 +199,24 @@ class VaultChart(unittest.TestCase):
         self.assertFalse(spec["allocateLoadBalancerNodePorts"])
         self.assertNotEqual(spec["selector"], self.docs["Service", self.edge]["spec"]["selector"])
         self.assertEqual(docs["CiliumNetworkPolicy",name]["spec"]["egress"], [{"toCIDR":["192.0.2.17/32"],"toPorts":[{"ports":[{"port":"9446","protocol":"TCP"}]}]}])
-        self.assertNotEqual(helm(EXAMPLE | {"native":native,"bootstrap":True}).returncode, 0)
+        updated = render(native=native | {"portalAddress": "192.0.2.19", "tlsSecret": "vault-native-tls-2"})
+        new_vols = volumes(updated)
+        self.assertNotEqual(new_vols["config"]["configMap"]["name"], cfg_name)
+        self.assertEqual(new_vols["tls"]["secret"]["secretName"], "vault-native-tls-2")
+
+        for changes in ({"bootstrap": True}, {"replicas": 3, "haStage": "seed"}, {"replicas": 3, "haStage": "join-one"},
+                        {"native": native | {"tlsSecret": ""}}, {"native": native | {"publicAddress": EXAMPLE["address"]}}):
+            with self.subTest(changes=changes):
+                self.assertNotEqual(helm(EXAMPLE | {"native": native} | changes).returncode, 0)
+        self.assertIn(("Service", name), render(native=native, replicas=3, haStage="complete"))
+
+    def test_native_rejects_reserved_bundle_names(self):
+        for suffix in ("-edge-tls", "-tls", "-seal-generation-1", "-bootstrap", "-ha-edge-tls", "-ha-tls",
+                       "-peer-1-ha-tls", "-peer-2-ha-tls", "-ha-seal-generation-1", "-ha-bootstrap"):
+            with self.subTest(suffix=suffix):
+                result = helm(EXAMPLE | {"native": NATIVE | {"tlsSecret": self.name + suffix}})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("native.tlsSecret is reserved", result.stderr)
 
     @unittest.skipUnless(HAPROXY and hasattr(os, "memfd_create") and shutil.which("openssl"), "optional local HAProxy parser")
     def test_haproxy_syntax(self):
@@ -197,10 +228,15 @@ class VaultChart(unittest.TestCase):
                                        capture_output=True, check=True)
             os.write(fd, test_cert.stdout)
             path = f"/proc/self/fd/{fd}"
-            config = re.sub(r"/tls/(server.pem|client-ca.crt|server-ca.crt)", path, self.cfg)
-            result = subprocess.run([HAPROXY, "-c", "-f", "/dev/stdin"], input=config, text=True,
-                                    pass_fds=(fd,), capture_output=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
+            docs = render(native=NATIVE)
+            deployment = docs["Deployment", self.name + "-native"]
+            config_map = next(v["configMap"]["name"] for v in deployment["spec"]["template"]["spec"]["volumes"] if v["name"] == "config")
+            for edge, cfg in (("private", self.cfg), ("native", docs["ConfigMap", config_map]["data"]["haproxy.cfg"])):
+                with self.subTest(edge=edge):
+                    config = re.sub(r"/tls/[a-z-]+\.(?:pem|crt)", path, cfg)
+                    result = subprocess.run([HAPROXY, "-c", "-f", "/dev/stdin"], input=config.encode(),
+                                            pass_fds=(fd,), capture_output=True)
+                    self.assertEqual(result.returncode, 0, result.stderr.decode())
         finally:
             os.close(fd)
 

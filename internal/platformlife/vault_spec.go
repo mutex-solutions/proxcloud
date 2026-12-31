@@ -5,16 +5,27 @@ import (
 	"slices"
 )
 
-// VaultSpec contains only non-secret placement and backup budget intent.
-// No topology is activatable; there is no customer listener or adoption path.
+// VaultSpec contains only non-secret placement, backup budget and listener intent.
 type VaultSpec struct {
-	Enabled           bool     `json:"enabled"`
-	Host              string   `json:"host,omitempty"`
-	Address           string   `json:"address,omitempty"`
-	PortalSources     []string `json:"portalSources,omitempty"`
-	Replicas          int      `json:"replicas,omitempty"` // omitted means one; three requires separate system placements
-	SizeGiB           int      `json:"sizeGiB,omitempty"`
-	SnapshotBudgetGiB int      `json:"snapshotBudgetGiB,omitempty"`
+	Enabled           bool             `json:"enabled"`
+	Host              string           `json:"host,omitempty"`
+	Address           string           `json:"address,omitempty"`
+	PortalSources     []string         `json:"portalSources,omitempty"`
+	Replicas          int              `json:"replicas,omitempty"` // omitted means one; three requires separate system placements
+	SizeGiB           int              `json:"sizeGiB,omitempty"`
+	SnapshotBudgetGiB int              `json:"snapshotBudgetGiB,omitempty"`
+	Native            *VaultNativeSpec `json:"native,omitempty"`
+}
+
+// VaultNativeSpec opts in to a separate workload edge using VaultSpec.Host
+// as its public TLS name. Secret fields are references, never TLS material.
+type VaultNativeSpec struct {
+	PublicAddress           string `json:"publicAddress"`
+	PortalAddress           string `json:"portalAddress"`
+	PortalHost              string `json:"portalHost"`
+	PublicCertificateSecret string `json:"publicCertificateSecret"`
+	EdgeClientTrustSecret   string `json:"edgeClientTrustSecret"`
+	TLSSecret               string `json:"tlsSecret"` // immutable workload bundle produced by enrollment
 }
 
 func (v *VaultSpec) enabled() bool { return v != nil && v.Enabled }
@@ -25,6 +36,10 @@ func KeepVault(old, next *Spec) {
 	if next.Vault == nil && old.Vault != nil {
 		v := *old.Vault
 		v.PortalSources = slices.Clone(v.PortalSources)
+		if v.Native != nil {
+			n := *v.Native
+			v.Native = &n
+		}
 		next.Vault = &v
 	}
 }
@@ -45,9 +60,18 @@ func (in *Installation) validateVault(bad func(string, ...any), c ClusterSpec, p
 	}
 	ip, err := (&RenderVault{Host: v.Host, Address: v.Address}).privateEndpoint()
 	r, built := in.Spec.Registry, in.Status.Registry
-	if err != nil || !poolOK || !pool.contains(ip) || in.Spec.registryAddressTaken(v.Address) != "" || in.Status.storeGatewayTaken(v.Address) != "" ||
-		s.enabled() && s.Host == v.Host || r.enabled() && (v.Host == r.Host || v.Address == r.Address) || built != nil && (v.Host == built.Host || v.Address == built.Address) {
+	taken := func(addr string) bool {
+		return in.Spec.registryAddressTaken(addr) != "" || in.Status.storeGatewayTaken(addr) != "" ||
+			r.enabled() && addr == r.Address || built != nil && addr == built.Address
+	}
+	if err != nil || !poolOK || !pool.contains(ip) || taken(v.Address) ||
+		s.enabled() && s.Host == v.Host || r.enabled() && v.Host == r.Host || built != nil && v.Host == built.Host {
 		bad("spec.vault requires a dedicated DNS host and an unused IPv4 address in the workload MetalLB range")
+	}
+	if n := v.Native; n != nil {
+		if public, ok := n.endpoints(in.ID, v.Host, v.Address); !ok || !poolOK || !pool.contains(public) || taken(n.PublicAddress) || taken(n.PortalAddress) {
+			bad("spec.vault.native requires an unused public IPv4 address in the workload MetalLB range, a distinct portal IPv4 and TLS name, and dedicated TLS Secret references")
+		}
 	}
 	if s.enabled() {
 		admin, err := storeAdminSources(s, in.Spec.Seed.APISources)
@@ -56,7 +80,7 @@ func (in *Installation) validateVault(bad func(string, ...any), c ClusterSpec, p
 		}
 	}
 	if !slices.ContainsFunc(c.NodeGroups, func(g NodeGroup) bool {
-		return g.Name == GroupSystem && vaultPlacement(v.Replicas, g.floor(), g.MemoryMiB, g.Nodes)
+		return g.Name == GroupSystem && vaultPlacement(v.Replicas, g.floor(), g.MemoryMiB-v.Native.memoryMiB(), g.Nodes)
 	}) {
 		bad("spec.vault requires one or three voters, capacity for one voter and edge per system machine, and three distinct system host placements at the floor for three voters")
 	}

@@ -55,7 +55,7 @@ func (in *Installation) recordedVault() *RenderVault {
 		}
 		seen[uid] = true
 	}
-	r := &RenderVault{Host: w.Host, Address: w.Address, SizeGiB: w.SizeGiB, SealID: st.SealID, PortalSources: slices.Clone(v.PortalSources)}
+	r := &RenderVault{Host: w.Host, Address: w.Address, SizeGiB: w.SizeGiB, SealID: st.SealID, PortalSources: slices.Clone(v.PortalSources), Native: v.Native}
 	if _, err := r.privateEndpoint(); err != nil {
 		return nil
 	}

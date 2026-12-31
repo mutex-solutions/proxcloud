@@ -95,8 +95,9 @@ func vaultFreshSpace(ctx context.Context, in *Installation, seed, wl *kamajik8s.
 	if err != nil {
 		return ErrVaultUnavailable
 	}
+	v := in.Spec.Vault
 	for _, svc := range svcs {
-		if serviceHolds(svc, in.Spec.Vault.Address) {
+		if serviceHolds(svc, v.Address) || v.Native != nil && serviceHolds(svc, v.Native.PublicAddress) {
 			return ErrVaultUnavailable
 		}
 	}

@@ -52,16 +52,20 @@ func (in *Installation) optionalMiB(group string) int {
 	if err != nil || bom == nil {
 		return 0
 	}
-	return bom.optionalMiB(group)
+	var native *VaultNativeSpec
+	if v := in.Spec.Vault; v.enabled() {
+		native = v.Native
+	}
+	return bom.optionalMiB(group, native)
 }
 
-func (bom *BOM) optionalMiB(group string) int {
+func (bom *BOM) optionalMiB(group string, native *VaultNativeSpec) int {
 	n := 0
 	for _, c := range bom.Components {
 		switch {
 		case c.Feature == "" || c.Cluster != ClusterWorkload || cmp.Or(c.Group, GroupSystem) != group:
 		case c.Feature == FeatureVault:
-			n += vaultMemberMiB + vaultEdgeMiB
+			n += vaultMemberMiB + vaultEdgeMiB + native.memoryMiB()
 		case c.Stateful:
 			n += statefulComponentMiB
 		case databaseOperatorOf(&c) != nil:

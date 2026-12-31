@@ -20,6 +20,10 @@ func TestVaultSettings(t *testing.T) {
 	if err := in.Validate(); err != nil && strings.Contains(err.Error(), "spec.vault") {
 		t.Fatal(err)
 	}
+	in.Spec.Vault.Native = vaultNativeSpecFixture()
+	if err := in.Validate(); err != nil {
+		t.Fatal(err)
+	}
 	old := in.Spec
 	var next Spec
 	if err := json.Unmarshal([]byte(`{}`), &next); err != nil {
@@ -30,7 +34,8 @@ func TestVaultSettings(t *testing.T) {
 		t.Fatal("old PUT lost settings")
 	}
 	next.Vault.PortalSources[0] = "changed"
-	if old.Vault.PortalSources[0] == "changed" {
+	next.Vault.Native.TLSSecret = "changed"
+	if old.Vault.PortalSources[0] == "changed" || old.Vault.Native.TLSSecret == "changed" {
 		t.Fatal("old settings aliased")
 	}
 	next.Vault = &VaultSpec{}
@@ -58,9 +63,17 @@ func TestVaultSettingsRejectUnsafePlacement(t *testing.T) {
 		"store address":     func(in *Installation) { in.Spec.Vault.Address = in.Spec.ObjectStore.GatewayIP },
 		"store host":        func(in *Installation) { in.Spec.Vault.Host = in.Spec.ObjectStore.Host },
 		"recorded registry": func(in *Installation) { in.Status.Registry = &RegistryStatus{Address: in.Spec.Vault.Address} },
-		"outside pool":      func(in *Installation) { in.Spec.Vault.Address = "192.168.50.99" },
-		"wide source":       func(in *Installation) { in.Spec.Vault.PortalSources = []string{"192.168.50.0/24"} },
-		"unknown source":    func(in *Installation) { in.Spec.Vault.PortalSources = []string{"192.168.51.1/32"} },
+		"recorded native VIP": func(in *Installation) {
+			in.Spec.Vault.Native = vaultNativeSpecFixture()
+			in.Status.Registry = &RegistryStatus{Address: in.Spec.Vault.Native.PublicAddress}
+		},
+		"native cert missing": func(in *Installation) {
+			in.Spec.Vault.Native = vaultNativeSpecFixture()
+			in.Spec.Vault.Native.PublicCertificateSecret = ""
+		},
+		"outside pool":   func(in *Installation) { in.Spec.Vault.Address = "192.168.50.99" },
+		"wide source":    func(in *Installation) { in.Spec.Vault.PortalSources = []string{"192.168.50.0/24"} },
+		"unknown source": func(in *Installation) { in.Spec.Vault.PortalSources = []string{"192.168.51.1/32"} },
 		"no room": func(in *Installation) {
 			for n := range in.Spec.Clusters[0].NodeGroups {
 				in.Spec.Clusters[0].NodeGroups[n].MemoryMiB = 512

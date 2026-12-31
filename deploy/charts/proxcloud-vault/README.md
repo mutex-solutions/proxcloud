@@ -65,16 +65,28 @@ logging the underlying paths, keys, or secret values.
 
 ## Separate workload edge (off by default)
 
-`native.enabled` on a one-voter, non-bootstrap render adds a **different**
-Deployment, Cilium policy and LoadBalancer on `native.publicAddress:443`.
-Point workload DNS for `privateHost` at that public address. The private edge
-keeps its own address and source fence. The public edge connects **only** to
-`native.portalAddress:9446`, verifying `native.portalHost`. Allow another
-128 MiB and 100m CPU on a system node. No DNS egress or private listener
-fallback is needed. The immutable `N-native-tls` Secret holds `public.pem`
-(trusted workload-facing certificate, chain and key), `edge-client.pem`
-(separate dedicated mTLS leaf and key), and `portal-ca.crt`. The edge leaf
-has one URI SAN: `spiffe://proxcloud/vault-edge/<installationID>`.
+`native.enabled` adds a **different** Deployment, Cilium policy and
+LoadBalancer on `native.publicAddress:443`. Select it only after bootstrap;
+the three-voter render also requires `haStage: complete`. Point workload DNS
+for `privateHost` (the public certificate's name) at that distinct, unused
+workload MetalLB VIP. The private edge keeps its own address and source fence.
+The public edge connects **only** to `native.portalAddress:9446`, verifying
+`native.portalHost`. For a Kubernetes portal, see the [private listener
+configuration](../proxcloud/README.md#optional-private-listener-for-enrolled-vault-edges).
+Allow another 128 MiB and 100m CPU on a system node. There is no DNS egress or
+private listener fallback.
+
+`native.tlsSecret` names an immutable Secret in `vault` that holds `public.pem`
+(the public certificate, chain and key), `edge-client.pem` (the dedicated
+mTLS leaf and key), and `portal-ca.crt`. The edge leaf has one URI SAN:
+`spiffe://proxcloud/vault-edge/<installationID>`. Keep these keys out of all
+values and status. Use a separate name; private edge, voter, seal and
+bootstrap Secret names are reserved for both topologies. For renewal, prepare
+the replacement bundle under a new Secret name, roll the edge to that name,
+and have the lifecycle owner verify and record it before considering it ready.
+Do not delete the Secret in use to reuse its name. The immutable ConfigMap
+is named from its content; the Deployment mounts the new name when the
+config changes.
 
 The portal listener uses `PROXCLOUD_VAULT_NATIVE_ADDR` and file paths
 `PROXCLOUD_VAULT_NATIVE_TLS_CERT`, `PROXCLOUD_VAULT_NATIVE_TLS_KEY` and

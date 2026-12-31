@@ -69,7 +69,7 @@ func TestVaultApplicationPreview(t *testing.T) {
 		}
 	}
 	selected := b.forFeatures(FeatureObjectStore, FeatureVault)
-	if delta := selected.optionalMiB(GroupSystem) - b.forFeatures(FeatureObjectStore).optionalMiB(GroupSystem); delta != 1280 {
+	if delta := selected.optionalMiB(GroupSystem, nil) - b.forFeatures(FeatureObjectStore).optionalMiB(GroupSystem, nil); delta != 1280 {
 		t.Fatalf("wrong system memory delta: %d", delta)
 	}
 	for _, bootstrap := range []bool{false, true} {
@@ -125,6 +125,80 @@ func TestVaultPreviewRefusals(t *testing.T) {
 			mutate(&in)
 			if _, err := componentPart(b, *b.Feature(FeatureVault), in); err == nil {
 				t.Fatal("unsafe preview accepted")
+			}
+		})
+	}
+}
+
+func vaultNativeSpecFixture() *VaultNativeSpec {
+	return &VaultNativeSpec{
+		PublicAddress: "10.200.200.212", PortalAddress: "192.0.2.25", PortalHost: "portal.example.invalid",
+		PublicCertificateSecret: "vault-public-cert", EdgeClientTrustSecret: "vault-edge-trust", TLSSecret: "vault-edge-tls-1",
+	}
+}
+
+func TestVaultNativeApplication(t *testing.T) {
+	b := vaultBOM(t).forFeatures(FeatureObjectStore, FeatureVault)
+	in := vaultInput(t)
+	in.Vault.Native = vaultNativeSpecFixture()
+	if got := b.optionalMiB(GroupSystem, in.Vault.Native) - b.optionalMiB(GroupSystem, nil); got != 128 {
+		t.Fatalf("wrong native placement reserve: %d MiB", got)
+	}
+	for _, tc := range []struct {
+		name       string
+		mutate     func(*RenderInput)
+		wantNative bool
+	}{
+		{"one voter", func(*RenderInput) {}, true},
+		{"bootstrap", func(in *RenderInput) { in.Vault.Bootstrap = true }, false},
+		{"store VIP", func(in *RenderInput) { in.Vault.Native.PublicAddress = in.ObjectStore.GatewayIP }, false},
+		{"portal VIP reused", func(in *RenderInput) { in.Vault.Native.PortalAddress = in.Vault.Native.PublicAddress }, false},
+		{"outside pool", func(in *RenderInput) { in.Vault.Native.PublicAddress = "192.0.2.80" }, false},
+		{"no TLS Secret", func(in *RenderInput) { in.Vault.Native.TLSSecret = "" }, false},
+		{"no edge trust", func(in *RenderInput) { in.Vault.Native.EdgeClientTrustSecret = "" }, false},
+		{"no room", func(in *RenderInput) { in.Cluster.NodeGroups[0].MemoryMiB = 1407 }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := vaultInput(t)
+			in.Vault.Native = vaultNativeSpecFixture()
+			tc.mutate(&in)
+			values, err := vaultChartValues(b, *b.Feature(FeatureVault), in)
+			if (err == nil) != tc.wantNative {
+				t.Fatalf("unexpected render result: %v", err)
+			}
+			if !tc.wantNative {
+				return
+			}
+			n := in.Vault.Native
+			want := map[string]any{"enabled": true, "publicAddress": n.PublicAddress, "portalAddress": n.PortalAddress, "portalHost": n.PortalHost, "tlsSecret": n.TLSSecret}
+			if !reflect.DeepEqual(values["native"], want) {
+				t.Fatalf("unexpected native chart values: %v", values["native"])
+			}
+			recorded, _ := nativeFixture(t)
+			recorded.Spec.Vault.Host, recorded.Status.Vault.Workload.Host = in.Vault.Host, in.Vault.Host
+			liveConfig, ok := nativeConfig(recorded)
+			if !ok || !strings.HasSuffix(liveConfig, "\n") || strings.HasSuffix(liveConfig, "\n\n") {
+				t.Fatal("live verification must expect a single trailing newline")
+			}
+			objects := helmChart(t, helmBin(t), "vault", vaultChart, "vault", values)
+			name := "bao-" + in.ID + "-native"
+			var services, configs int
+			for _, o := range objects {
+				switch {
+				case str(o, "kind") == "Service" && str(o, "metadata", "name") == name:
+					services++
+					if got := str(o, "metadata", "annotations", "metallb.io/loadBalancerIPs"); got != n.PublicAddress {
+						t.Fatalf("native VIP = %q", got)
+					}
+				case str(o, "kind") == "ConfigMap" && strings.HasPrefix(str(o, "metadata", "name"), name+"-"):
+					configs++
+					if str(o, "data", "haproxy.cfg") != liveConfig || str(o, "metadata", "name") != nativeConfigName(name, liveConfig) {
+						t.Fatal("rendered ConfigMap and live verification disagree")
+					}
+				}
+			}
+			if services != 1 || configs != 1 {
+				t.Fatalf("expected one native Service and ConfigMap, got %d and %d", services, configs)
 			}
 		})
 	}

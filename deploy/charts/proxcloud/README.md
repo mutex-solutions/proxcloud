@@ -47,14 +47,18 @@ accept a public web certificate, the private OpenBao client or a bearer alone.
 The API loads these files at startup: roll the Deployment when they rotate.
 Never put PEM data in Helm values or use the API/CSI credentials for this port.
 
-There is one dedicated **ClusterIP** Service, `<fullname>-vault-native:9446`.
-The general Ingress, HTTPRoutes, API and management Services do not route to
-it. The site must provide private, source-preserving reachability from the
-workload edge and an enforcing network-policy implementation. List the actual
-edge source IPv4 addresses seen at the portal, each as a `/32`. Review other
-policies selecting the API pods: Kubernetes NetworkPolicy grants are additive.
-Do not publish the Service through public ingress or a NodePort. Enabling it
-neither enables managed services nor enrolls an edge or makes Vault ready.
+There is one dedicated Service, `<fullname>-vault-native:9446`. It is a
+**ClusterIP** by default. For an edge outside the portal cluster, set
+`api.vaultNative.loadBalancerIP` to a free, privately routed IPv4 address from
+a load balancer that supports fixed IPs and preserves source IPs. Use the same
+IP as `vault.native.portalAddress`. The chart then renders a **LoadBalancer**
+with `externalTrafficPolicy: Local`, no listener NodePort, and source ranges
+from `allowedSources`. The general Ingress, HTTPRoutes, API and management
+Services do not route to it. List the actual edge egress IPv4 addresses that
+reach the portal, each as a `/32`. Review other policies selecting the API
+pods: Kubernetes NetworkPolicy grants are additive. Do not advertise this VIP
+on a public network or publish it through public ingress. Enabling it neither
+enrolls an edge nor makes Vault ready.
 
 ## Quick start (one command)
 

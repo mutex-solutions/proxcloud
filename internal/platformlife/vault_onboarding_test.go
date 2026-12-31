@@ -3,7 +3,7 @@ package platformlife
 import "testing"
 
 func TestVaultFreshIntentOnlyOneVoter(t *testing.T) {
-	for _, what := range []string{"valid", "missing release", "HA", "retained seal", "orphan provider", "prior mount", "old request", "maintenance store missing", "foreign layout"} {
+	for _, what := range []string{"valid", "valid native", "native private edge Secret", "native seal Secret", "native HA voter Secret", "missing release", "HA", "retained seal", "orphan provider", "prior mount", "old request", "maintenance store missing", "foreign layout"} {
 		t.Run(what, func(t *testing.T) {
 			in := vaultSpecFixture(t)
 			v := *in.Spec.Vault
@@ -16,6 +16,18 @@ func TestVaultFreshIntentOnlyOneVoter(t *testing.T) {
 			sec := &Secrets{ID: in.ID}
 			b := vaultBOM(t)
 			switch what {
+			case "valid native":
+				v.Native = vaultNativeSpecFixture()
+				v.Native.TLSSecret = "bao-" + in.ID + "-native-tls"
+			case "native private edge Secret":
+				v.Native = vaultNativeSpecFixture()
+				v.Native.TLSSecret = "bao-" + in.ID + "-edge-tls"
+			case "native seal Secret":
+				v.Native = vaultNativeSpecFixture()
+				v.Native.TLSSecret = "bao-" + in.ID + "-seal-generation-1"
+			case "native HA voter Secret":
+				v.Native = vaultNativeSpecFixture()
+				v.Native.TLSSecret = "bao-" + in.ID + "-peer-2-ha-tls"
 			case "missing release":
 				b = embedded(t)
 			case "HA":
@@ -34,7 +46,7 @@ func TestVaultFreshIntentOnlyOneVoter(t *testing.T) {
 				in.ProvisionedBy = ByInstaller
 			}
 			err := vaultFreshSpec(in, sec, v, b)
-			if (err == nil) != (what == "valid") {
+			if (err == nil) != (what == "valid" || what == "valid native") {
 				in.Spec.Vault = &v
 				t.Fatalf("wrong admission: %v, spec: %v", err, in.Validate())
 			}

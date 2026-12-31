@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 )
@@ -17,6 +18,7 @@ const (
 	// voter and one edge may share it; same-role HA pods must spread.
 	vaultMemberMiB = 1024
 	vaultEdgeMiB   = 256
+	vaultNativeMiB = 128
 )
 
 // RenderVault is the non-secret render input of a private installation.
@@ -29,6 +31,7 @@ type RenderVault struct {
 	Bootstrap             bool
 	Replicas              int // 0/1: existing single voter; 3: offline preview only
 	HAStage               string
+	Native                *VaultNativeSpec
 }
 
 // vaultPlacement checks desired capacity, not live schedulability or storage
@@ -75,15 +78,54 @@ var (
 	vaultInstallationID = regexp.MustCompile(`^pi-[0-9a-f]{8}$`)
 	vaultSealID         = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 	vaultHost           = regexp.MustCompile(`^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\.)+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$`)
+	vaultSecretName     = regexp.MustCompile(`^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\.)*[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 )
+
+func vaultIPv4(ip netip.Addr) bool {
+	return ip.Is4() && ip.IsGlobalUnicast() && ip.As4()[0] != 0 && ip.As4()[0] < 224
+}
+
+func (n *VaultNativeSpec) memoryMiB() int {
+	if n != nil {
+		return vaultNativeMiB
+	}
+	return 0
+}
+
+func (n *VaultNativeSpec) endpoints(id, host, private string) (netip.Addr, bool) {
+	public, _ := netip.ParseAddr(n.PublicAddress)
+	portal, _ := netip.ParseAddr(n.PortalAddress)
+	if !vaultIPv4(public) || !vaultIPv4(portal) || public == portal || n.PublicAddress == private || n.PortalAddress == private ||
+		len(n.PortalHost) > 253 || !vaultHost.MatchString(n.PortalHost) || n.PortalHost == host {
+		return netip.Addr{}, false
+	}
+	refs := []string{n.TLSSecret, n.PublicCertificateSecret, n.EdgeClientTrustSecret}
+	for i, ref := range refs {
+		if len(ref) > 253 || !vaultSecretName.MatchString(ref) || slices.Contains(refs[:i], ref) {
+			return netip.Addr{}, false
+		}
+	}
+	// Reserve both private topologies' Secret names, including seal generations
+	// not yet assigned during intent validation. Keep native.yaml in sync.
+	if suffix, ok := strings.CutPrefix(n.TLSSecret, "bao-"+id); ok {
+		switch suffix {
+		case "-tls", "-edge-tls", "-bootstrap", "-ha-tls", "-ha-edge-tls", "-ha-bootstrap", "-peer-1-ha-tls", "-peer-2-ha-tls":
+			return netip.Addr{}, false
+		}
+		if strings.HasPrefix(suffix, "-seal-") || strings.HasPrefix(suffix, "-ha-seal-") {
+			return netip.Addr{}, false
+		}
+	}
+	return public, true
+}
 
 // privateEndpoint is the single source for chart and client addressing.
 func (v *RenderVault) privateEndpoint() (netip.Addr, error) {
 	if v == nil || len(v.Host) > 253 || !vaultHost.MatchString(v.Host) {
 		return netip.Addr{}, errors.New("platform: missing or invalid vault host")
 	}
-	ip, err := netip.ParseAddr(v.Address)
-	if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || ip.As4()[0] == 0 || ip.As4()[0] >= 224 {
+	ip, _ := netip.ParseAddr(v.Address)
+	if !vaultIPv4(ip) {
 		return netip.Addr{}, errors.New("platform: vault requires a usable IPv4 address")
 	}
 	return ip, nil
@@ -122,9 +164,11 @@ func vaultChartValues(b *BOM, c Component, in RenderInput) (map[string]any, erro
 		return nil, errors.New("platform: vault requires a valid IPv4 platform network")
 	}
 	pool, ok := parseRange("", in.Cluster.MetalLBRange, prefix, func(string, ...any) {})
-	if !ok || !pool.contains(ip) || v.Address == in.ObjectStore.GatewayIP || v.Host == in.ObjectStore.Host ||
-		(in.Registry != nil && (in.Registry.Address == v.Address || in.Registry.Host == v.Host)) ||
-		(in.ArgoCD != nil && in.ArgoCD.Address == v.Address) || (in.Sandbox != nil && in.Sandbox.ProxyAddress == v.Address) {
+	taken := func(addr string) bool {
+		return addr == in.ObjectStore.GatewayIP || in.Registry != nil && in.Registry.Address == addr ||
+			in.ArgoCD != nil && in.ArgoCD.Address == addr || in.Sandbox != nil && in.Sandbox.ProxyAddress == addr
+	}
+	if !ok || !pool.contains(ip) || taken(v.Address) || v.Host == in.ObjectStore.Host || in.Registry != nil && in.Registry.Host == v.Host {
 		return nil, errors.New("platform: vault needs a dedicated host and address from the workload MetalLB pool")
 	}
 	admin, err := storeAdminSources(in.ObjectStore, in.SeedAPISources)
@@ -132,7 +176,7 @@ func vaultChartValues(b *BOM, c Component, in RenderInput) (map[string]any, erro
 		return nil, errors.New("platform: vault needs restricted portal sources")
 	}
 	if !slices.ContainsFunc(in.Cluster.NodeGroups, func(g RenderNodeGroup) bool {
-		return g.Name == GroupSystem && vaultPlacement(v.Replicas, g.Count, g.MemoryMiB, g.Nodes)
+		return g.Name == GroupSystem && vaultPlacement(v.Replicas, g.Count, g.MemoryMiB-v.Native.memoryMiB(), g.Nodes)
 	}) {
 		return nil, errors.New("platform: insufficient system placement for the selected vault topology")
 	}
@@ -148,6 +192,17 @@ func vaultChartValues(b *BOM, c Component, in RenderInput) (map[string]any, erro
 	} else if v.HAStage != "" {
 		return nil, errors.New("platform: single voter has no HA stage")
 	}
+	if n := v.Native; n != nil {
+		if v.Bootstrap || v.Replicas == 3 && v.HAStage != "complete" {
+			return nil, errors.New("platform: vault native edge needs a completed topology after bootstrap")
+		}
+		if public, ok := n.endpoints(in.ID, v.Host, v.Address); !ok || !pool.contains(public) || taken(n.PublicAddress) || taken(n.PortalAddress) {
+			return nil, errors.New("platform: invalid or occupied vault native endpoints or TLS references")
+		}
+		values["native"] = map[string]any{
+			"enabled": true, "publicAddress": n.PublicAddress, "portalAddress": n.PortalAddress, "portalHost": n.PortalHost, "tlsSecret": n.TLSSecret,
+		}
+	}
 	return values, nil
 }
 
@@ -158,8 +213,7 @@ func vaultSourcesOK(sources, admin []string, pool addrRange) bool {
 	seen := map[netip.Addr]bool{}
 	for _, raw := range sources {
 		p, err := netip.ParsePrefix(raw)
-		if err != nil || !p.Addr().Is4() || p.Bits() != 32 || !p.Addr().IsGlobalUnicast() ||
-			p.Addr().As4()[0] == 0 || p.Addr().As4()[0] >= 224 || seen[p.Addr()] || pool.contains(p.Addr()) ||
+		if err != nil || p.Bits() != 32 || !vaultIPv4(p.Addr()) || seen[p.Addr()] || pool.contains(p.Addr()) ||
 			!slices.ContainsFunc(admin, func(s string) bool { a, _ := netip.ParsePrefix(s); return a.Contains(p.Addr()) }) {
 			return false
 		}

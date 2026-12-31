@@ -145,8 +145,10 @@ A changed service or missing lifecycle witness fails closed. This does not
 replace the grant, session, custody, continuity or quota checks in the project.
 
 The portal chart's `api.vaultNative` opt-in mounts only the three named TLS
-files and binds port 9446 on a separate ClusterIP Service. It adds no public
-route. Its NetworkPolicy limits this port to explicit edge egress `/32`s;
+files and binds port 9446 on a separate ClusterIP Service or fixed private
+LoadBalancer VIP. The load balancer preserves source IPs via
+`externalTrafficPolicy: Local`. It adds no public route. Its NetworkPolicy
+limits this port to explicit edge egress `/32`s;
 operators must account for other additive policies and private routing. The
 TLS peer must present a digital-signature, clientAuth-only leaf with no other
 DNS/IP/email identities and exactly the installation URI SAN.
@@ -158,8 +160,13 @@ present in the BOM. No shipped BOM includes it. Save, Check and the run gate
 refuse activation: a pin alone cannot stand in for custody or backup readiness.
 Older PUTs retain omitted Vault settings. Each portal source must be a single IPv4 host within the
 store admin fence. The selected BOM counts 1,280 MiB for voter and edge on
-each eligible system node. These are chart requests, not measured capacity,
-live address reservation or evidence that backups are available.
+each eligible system node, plus 128 MiB if `spec.vault.native` selects the
+separate workload edge. Preparation checks both VIPs against live Services.
+Only non-bootstrap renders of the completed topology include the workload
+edge. Its ConfigMap name is derived from content, and the TLS bundle is
+referenced by name; the verifier still checks both objects' recorded UIDs.
+These are chart requests, not measured capacity or evidence that backups are
+available.
 
 `platformlife/vault_seal.go` prepares a 32-byte binary seal only for an
 explicitly fresh installation checkpoint. `BlobKeys` authenticates the

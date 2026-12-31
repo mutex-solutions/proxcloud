@@ -73,10 +73,25 @@ class PortalVaultNative(unittest.TestCase):
                          [{"from":[{"ipBlock":{"cidr":"192.0.2.42/32"}}],"ports":[{"port":9446,"protocol":"TCP"}]}])
         self.assertFalse(any(k in ("Certificate","Secret") for k, _ in on))
 
+    def test_private_load_balancer(self):
+        vip = "192.0.2.80"
+        docs = self.render(NATIVE | {"loadBalancerIP": vip})
+        svc = docs["Service", "fix-proxcloud-vault-native"]["spec"]
+        self.assertEqual(svc["type"], "LoadBalancer")
+        self.assertEqual(svc["loadBalancerIP"], vip)
+        self.assertEqual(svc["externalTrafficPolicy"], "Local")
+        self.assertFalse(svc["allocateLoadBalancerNodePorts"])
+        self.assertEqual(svc["loadBalancerSourceRanges"], NATIVE["allowedSources"])
+        self.assertEqual([p["port"] for p in svc["ports"]], [9446])
+        unchanged = {"Ingress", "HTTPRoute", "NetworkPolicy"}
+        self.assertEqual({k: v for k, v in docs.items() if k[0] in unchanged},
+                         {k: v for k, v in self.render(NATIVE).items() if k[0] in unchanged})
+
     def test_refusals(self):
         for opts in ({"enabled":"false"}, {"existingSecret":""}, {"existingSecret":"fixture-api"}, {"allowedSources":[]},
                      {"allowedSources":["0.0.0.0/0"]}, {"allowedSources":["192.0.2.1/24"]},
-                     {"allowedSources":["192.0.2.1/32"]*2}, {"allowedSources":["224.0.0.2/32"]}, {"serviceType":"LoadBalancer"}):
+                     {"allowedSources":["192.0.2.1/32"]*2}, {"allowedSources":["224.0.0.2/32"]}, {"serviceType":"LoadBalancer"},
+                     {"loadBalancerIP":"192.0.2.2/32"}, {"loadBalancerIP":"127.0.0.1"}, {"loadBalancerIP":123}):
             with self.subTest(opts=opts): self.render(NATIVE | opts, error=True)
         for extra in ({"port":9446}, {"managementPort":9446}, {"strategy":{"type":"Recreate"}},
                       {"extraEnv":[{"name":"PROXCLOUD_VAULT_NATIVE_TLS_KEY", "value":"override"}]},

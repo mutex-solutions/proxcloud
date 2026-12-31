@@ -2843,6 +2843,30 @@ to; an id that is no Proxmox provider is a `400`.
 `config.platformInstallationId` is set by managed-services runs: a create with it is a `400`, an update ignores it.
 `DELETE /api/v1/admin/service/{id}` of a Proxmox provider that another provider names is a `400`.
 
+### Managed Vault preparation
+
+`POST /api/v1/admin/platform/installations/{id}/vault/prepare` takes `rev`,
+`confirm` (`PREPARE FRESH VAULT <installation ID>`), and `vault` settings. It
+requires an interactive operator session with service management permission.
+It prepares a fresh single-voter namespace; it does not bootstrap Vault or
+activate a listener.
+
+Omit `vault.native` to leave the separate workload listener off. To select it
+for the completed installation, supply:
+
+| `vault.native` field | Value |
+|---|---|
+| `publicAddress` | A free workload MetalLB IPv4 VIP, separate from `vault.address`; workload DNS for `vault.host` must point here. |
+| `portalAddress` | A distinct IPv4 address that reaches the dedicated portal mTLS listener on port 9446. |
+| `portalHost` | The DNS name on that portal listener's server certificate, different from `vault.host`. |
+| `publicCertificateSecret` | Secret name for the public certificate and key for `vault.host`. |
+| `edgeClientTrustSecret` | Secret name for the dedicated edge client trust input. |
+| `tlsSecret` | Name of the immutable Secret that enrollment mounts on the edge. Private edge, voter, seal and bootstrap names are reserved; use a fresh name for a replacement bundle. |
+
+Send only distinct Secret **names**, not certificates, keys or trust data.
+See the [workload chart](../deploy/charts/proxcloud-vault/README.md#separate-workload-edge-off-by-default)
+and [portal listener](../deploy/charts/proxcloud/README.md#optional-private-listener-for-enrolled-vault-edges).
+
 ### Platform setup — `/api/v1/admin/setup`
 
 Operator console surface for bringing a new install to its first tenant.

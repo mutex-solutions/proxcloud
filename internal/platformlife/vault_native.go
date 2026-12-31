@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"net/netip"
 	"reflect"
 	"slices"
 	"strings"
@@ -41,7 +40,11 @@ func nativeConfig(in *Installation) (string, bool) {
 	}
 	n := in.Status.Vault.Native
 	v := in.Spec.Vault
-	if !vaultHost.MatchString(n.PortalHost) || len(n.PortalHost) > 253 || n.PortalHost == v.Host || !sha256Hex.MatchString(n.ClientLeafSHA256) || !sha256Hex.MatchString(n.PodTemplateSHA256) {
+	if v.Native == nil || n.PublicAddress != v.Native.PublicAddress || n.PortalAddress != v.Native.PortalAddress || n.PortalHost != v.Native.PortalHost ||
+		!sha256Hex.MatchString(n.ClientLeafSHA256) || !sha256Hex.MatchString(n.PodTemplateSHA256) {
+		return "", false
+	}
+	if _, ok := v.Native.endpoints(in.ID, v.Host, v.Address); !ok {
 		return "", false
 	}
 	if in.Status.Vault.Workload.ClientCertSum == n.ClientLeafSHA256 {
@@ -54,18 +57,19 @@ func nativeConfig(in *Installation) (string, bool) {
 		}
 		seen[id] = true
 	}
-	pub, e := netip.ParseAddr(n.PublicAddress)
-	portal, e2 := netip.ParseAddr(n.PortalAddress)
-	validIP := func(a netip.Addr) bool { return a.Is4() && a.IsGlobalUnicast() && a.As4()[0] != 0 && a.As4()[0] < 224 }
-	if e != nil || e2 != nil || !validIP(pub) || !validIP(portal) || pub == portal || pub.String() == v.Address || portal.String() == v.Address {
-		return "", false
-	}
 	var b strings.Builder
 	if nativeConfigTemplate.Execute(&b, map[string]any{"Values": map[string]any{"privateHost": v.Host, "native": map[string]any{"portalHost": n.PortalHost, "portalAddress": n.PortalAddress}}}) != nil {
 		return "", false
 	}
-	return strings.TrimSpace(b.String()), true
+	return strings.TrimSpace(b.String()) + "\n", true
 }
+
+// Keep the content-addressed ConfigMap name in sync with the chart template.
+func nativeConfigName(edgeName, cfg string) string {
+	sum := sha256.Sum256([]byte(cfg))
+	return edgeName + "-" + hex.EncodeToString(sum[:16])
+}
+
 func (s *Store) VaultEdgeIdentity(ctx context.Context, id, pin string) error {
 	if s == nil || s.DB == nil || !vaultInstallationID.MatchString(id) || !sha256Hex.MatchString(pin) {
 		return vault.ErrDenied
@@ -112,6 +116,7 @@ func verifyNativeEdge(ctx context.Context, in *Installation, wl nativeInventory)
 	}
 	n := in.Status.Vault.Native
 	name := "bao-" + in.ID + "-native"
+	configName, secretName := nativeConfigName(name, cfg), in.Spec.Vault.Native.TLSSecret
 	labels := map[string]any{"app": "proxcloud-vault-native", "installation": in.ID}
 	match := func(o map[string]any, kind, name, ns, uid string) bool {
 		return o["kind"] == kind && str(o, "metadata", "namespace") == ns && str(o, "metadata", "name") == name && str(o, "metadata", "uid") == uid && dig(o, "metadata", "deletionTimestamp") == nil
@@ -120,8 +125,8 @@ func verifyNativeEdge(ctx context.Context, in *Installation, wl nativeInventory)
 	if err != nil || !match(ns, "Namespace", FeatureVault, "", in.Status.Vault.Workload.NamespaceUID) {
 		return vault.ErrUnavailable
 	}
-	cm, err := wl.GetCore(ctx, "configmaps", FeatureVault, name)
-	if err != nil || !match(cm, "ConfigMap", name, FeatureVault, n.ConfigUID) || cm["immutable"] != true || str(cm, "data", "haproxy.cfg") != cfg {
+	cm, err := wl.GetCore(ctx, "configmaps", FeatureVault, configName)
+	if err != nil || !match(cm, "ConfigMap", configName, FeatureVault, n.ConfigUID) || cm["immutable"] != true || str(cm, "data", "haproxy.cfg") != cfg {
 		return vault.ErrUnavailable
 	}
 	service, err := wl.GetCore(ctx, "services", FeatureVault, name)
@@ -142,7 +147,7 @@ func verifyNativeEdge(ctx context.Context, in *Installation, wl nativeInventory)
 		return vault.ErrUnavailable
 	}
 	vols, _ := dig(tpl, "spec", "volumes").([]any)
-	if len(vols) != 2 || !slices.ContainsFunc(vols, func(v any) bool { return dig(v, "configMap", "name") == name }) || !slices.ContainsFunc(vols, func(v any) bool { return dig(v, "secret", "secretName") == name+"-tls" }) {
+	if len(vols) != 2 || !slices.ContainsFunc(vols, func(v any) bool { return dig(v, "configMap", "name") == configName }) || !slices.ContainsFunc(vols, func(v any) bool { return dig(v, "secret", "secretName") == secretName }) {
 		return vault.ErrUnavailable
 	}
 	pol, err := wl.GetCR(ctx, "cilium.io", "v2", "ciliumnetworkpolicies", FeatureVault, name)
@@ -150,8 +155,8 @@ func verifyNativeEdge(ctx context.Context, in *Installation, wl nativeInventory)
 	if err != nil || !match(pol, "CiliumNetworkPolicy", name, FeatureVault, n.PolicyUID) || !reflect.DeepEqual(pol["spec"], want) || pol["specs"] != nil {
 		return vault.ErrUnavailable
 	}
-	secret, err := wl.GetCore(ctx, "secrets", FeatureVault, name+"-tls")
-	if err != nil || !match(secret, "Secret", name+"-tls", FeatureVault, n.TLSSecretUID) || secret["immutable"] != true {
+	secret, err := wl.GetCore(ctx, "secrets", FeatureVault, secretName)
+	if err != nil || !match(secret, "Secret", secretName, FeatureVault, n.TLSSecretUID) || secret["immutable"] != true {
 		return vault.ErrUnavailable
 	}
 	return nil
