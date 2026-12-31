@@ -253,7 +253,7 @@ func (h *Handler) VaultAppRead(ctx context.Context, installation, namespace, tok
 			a.event.Actor = &audit.AuditActor{Type: audit.ActorUser, ID: s.Human.Subject}
 			a.item, a.version, expiry = slot.ID, version, s.Expires
 			var err error
-			result, err = n.Read(c, token, path, version)
+			result, err = a.readSecret(c, n, token, path, version)
 			if err != nil {
 				return err
 			}
@@ -268,7 +268,7 @@ func (h *Handler) VaultAppRead(ctx context.Context, installation, namespace, tok
 		a.version = version
 		expiry = s.Expires
 		var err error
-		result, err = n.Read(c, token, path, version) // always the app's own token
+		result, err = a.readSecret(c, n, token, path, version) // always the app's own token
 		return err
 	})
 	if err != nil {

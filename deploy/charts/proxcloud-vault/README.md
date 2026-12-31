@@ -5,7 +5,8 @@ The platform BOM does not select it. A normal render is empty. The enabled
 example uses reserved addresses for **render tests only**. It requires
 Kubernetes with StatefulSet claim retention, Cilium, MetalLB, `cluster.local`
 DNS, a `system` node and a compatible RWO storage class. One voter tolerates
-no failures. Restarting it interrupts service.
+no failures. Restarting it interrupts service. The [Managed Vault operator guide](../../../docs/managed-vault.md)
+explains preparation, site readiness, publication and recovery. Rendering this chart does not enroll a site or a workload edge.
 
 ```sh
 python3 -m unittest discover -s tests -v

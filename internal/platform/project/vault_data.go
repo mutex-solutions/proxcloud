@@ -22,6 +22,15 @@ type vaultData interface {
 	Decrypt(context.Context, string, string, string) (vault.Plaintext, error)
 }
 
+// A current-version read (version zero) can only identify the version after Bao replies.
+func (a *vaultAudit) readSecret(ctx context.Context, ns vaultData, token, path string, version uint64) (vault.Secret, error) {
+	s, err := ns.Read(ctx, token, path, version)
+	if err == nil {
+		a.version = s.Version
+	}
+	return s, err
+}
+
 func (l *vaultQuota) execute(ctx context.Context, ns vaultData, child, service string, q vaultRequest, a *vaultAudit) (vaultAnswer, error) {
 	if err := l.repairSlot(ctx, ns, service, q, time.Now().UTC()); err != nil {
 		return nil, err
@@ -61,7 +70,7 @@ func (l *vaultQuota) execute(ctx context.Context, ns vaultData, child, service s
 		history, err := ns.History(ctx, child, q.path)
 		return func() any { return history }, err
 	case vaultReveal:
-		s, err := ns.Read(ctx, child, q.path, q.version)
+		s, err := a.readSecret(ctx, ns, child, q.path, q.version)
 		return func() any { return map[string]any{"version": s.Version, "fields": s.Reveal()} }, err
 	case vaultDelete, vaultUndo:
 		version = q.version

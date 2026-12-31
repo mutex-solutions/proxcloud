@@ -216,11 +216,57 @@ func TestVaultDurableAuditBeforeRelease(t *testing.T) {
 
 type fixtureVaultData struct {
 	vaultData
+	read    func(string, string, uint64) (vault.Secret, error)
 	write   func(string, string, uint64, map[string]string) (uint64, error)
 	history func(string, string) (vault.History, error)
 	stamp   func(string, string, string) error
 	key     func(string, string) (vault.Key, error)
 	rotate  func(string, string, uint64) (vault.Key, error)
+}
+
+func (f fixtureVaultData) Read(_ context.Context, token, path string, version uint64) (vault.Secret, error) {
+	return f.read(token, path, version)
+}
+
+func TestVaultRevealAuditsReturnedVersion(t *testing.T) {
+	const path, item = "private-path", "opaque-item"
+	quota := vaultQuota{vaultLedger: vaultLedger{Secrets: map[string]vaultSlot{path: {ID: item}}}}
+	for _, rejected := range []bool{false, true} {
+		var phases []string
+		a := vaultAudit{item: item, log: func(_ context.Context, ev audit.AuditEvent) error {
+			phases = append(phases, ev.Outcome)
+			want := uint64(0)
+			if ev.Outcome == audit.OutcomeSuccess {
+				want = 7
+			}
+			data, _ := json.Marshal(ev)
+			if ev.ResourceID != item || ev.ResourceMetadata["version"] != want || strings.Contains(string(data), "private-") {
+				t.Fatal("wrong or unsafe audit metadata")
+			}
+			if rejected && ev.Outcome == audit.OutcomeSuccess {
+				return vault.ErrUnavailable
+			}
+			return nil
+		}}
+		fake := fixtureVaultData{read: func(token, got string, version uint64) (vault.Secret, error) {
+			if token != "private-token" || got != path || version != 0 {
+				t.Fatal("expected a current-version read")
+			}
+			return vault.Secret{Version: 7}, nil
+		}}
+		answer, err := a.dispatch(t.Context(), func() (vaultAnswer, error) {
+			return quota.execute(t.Context(), fake, "private-token", "service", vaultRequest{action: vaultReveal, path: path}, &a)
+		})
+		w := httptest.NewRecorder()
+		a.finish(w, t.Context(), answer, err)
+		if !slices.Equal(phases, []string{"INTENT", audit.OutcomeSuccess}) {
+			t.Fatalf("audit phases: %v, read error: %v", phases, err)
+		}
+		if rejected && (w.Code != 503 || strings.Contains(w.Body.String(), `"version":7`)) ||
+			!rejected && (w.Code != 200 || !strings.Contains(w.Body.String(), `"version":7`)) {
+			t.Fatalf("unexpected response status %d for rejected=%v", w.Code, rejected)
+		}
+	}
 }
 
 func (f fixtureVaultData) Write(_ context.Context, token, name string, cas uint64, fields map[string]string) (uint64, error) {

@@ -2914,6 +2914,10 @@ about 160 seconds each:
 Every image whose push had been confirmed was there afterwards with the right content: 332, on the two sites 164 and 168. Containers that run do not
 need the registry; one that starts on a node without its image waits. Not measured: many clients that push at once.
 
+#### Managed Vault
+
+See the [Managed Vault operator guide](managed-vault.md) for site checks, staged preparation, custody, backup, publication, project attachment and recovery. Vault is off by default. A chart render or Pending claim cannot be offered to customers; the shipped BOM and enrollment path do not yet support activation.
+
 #### The isolation check and the provider sync
 
 The rules are the provider's own: `DROP` from the tenant pool (`cidrPool`) to itself and to the

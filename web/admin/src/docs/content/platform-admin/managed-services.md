@@ -215,7 +215,11 @@ Then:
 
 **Apply this release** in step 4 runs the stages again with the saved settings: it repairs what is missing, applies changed sizes and counts, and renews the seed's access to the platform cluster. A platform stays on the platform release that installed it until you upgrade it: after a ProxCloud upgrade the review lists that release's contents, and **Apply this release** runs with them. A platform installed by a development build is not kept this way: after an upgrade its run is refused with `bom_unsupported`.
 
-## Managed Vault pricing
+## Managed Vault
+
+The [Managed Vault operator guide](https://github.com/mutex-solutions/proxcloud/blob/main/docs/managed-vault.md) covers site checks, preparation, backup and recovery, and the separate publication and attachment actions. A chart render or Pending claim is not a customer-ready service; the shipped BOM and enrollment path do not support activation in this build.
+
+### Managed Vault pricing
 
 After publishing Managed Vault, select its installation and look for **Managed Vault pricing**. The section shows the public rate for that provider. If there is no rate, an operator with price-plan read and manage permissions can add one. Enter both amounts in the platform billing currency: one per secret path and one per Transit key for a 730-hour month. Zero is valid; leave either field blank to add no rule. The form does not overwrite existing rates. Use **System → Price plans** to review or fix overlapping rules.
 

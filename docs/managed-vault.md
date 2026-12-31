@@ -1,0 +1,109 @@
+# Managed Vault operator guide
+
+Managed Vault is off by default. The operator prepares a regional OpenBao service, publishes a **private** provider, and attaches it explicitly to each project. The customer then enables a namespace in that location. These are separate actions; attaching a provider does not create data or start billing.
+
+**Availability:** The platform BOM of this release does not pin Vault, so the first action below answers `409`. The preparation and publication APIs exist, but the shipped setup cannot complete a fresh enrollment and serve customers. Use the checks below to tell where the path stops. A rendered chart, a Pending PVC or a successful Bao health check is not a ready Vault. The three-voter chart is a render preview, not an upgrade path. A one-voter deployment has no failover: restarting the voter interrupts service. New secret reads also stop if the portal is unavailable, even if Bao is healthy.
+
+| Action | Stays unavailable while |
+| --- | --- |
+| Any operator action (`403`) | The caller is not in an interactive operator session, or lacks service management permission (attach also needs project update). |
+| Any operator action (`503`) | Maintenance is off or audit is unavailable. |
+| Prepare the namespace (`409`) | The installed BOM has no Vault pin, the installation is not ready or its `rev` is old, a run is active, a Vault namespace or volume exists, the address is taken, no `system` node is free, or the internal store has too little room. |
+| Prepare the claim (`409`) | The phase is not `namespace_prepared`, or `rev`, `operation` or `namespaceUid` differ from the saved ones. |
+| Publish (`409`) | The voter and seal are not recorded, the independent continuity mount is missing or disagrees, or custody, audit, the first snapshot or storage headroom is not verified. |
+| Attach (`409`) | Vault is not published, a publication check fails now, or the project is disabled, belongs to another organization or lacks this Proxmox location. |
+| Customer enable (`canEnable: false` or the overview fails) | The SSO guard is off, the customer lacks a permission, the backup is stale, or headroom is short. |
+| Application login | The workload edge is not enrolled, or its listener is off. |
+
+## 1. Check the site
+
+- Start with a **ready, portal-managed Proxmox installation** in the intended location, with no active run or target BOM. Enable `PROXCLOUD_PLATFORM_ENABLED=true` and leave maintenance enabled (`api.jobs.maintenanceEnabled` on Helm, `PROXCLOUD_JOBS_MAINTENANCE_ENABLED` on the API). Keep a protected `PROXCLOUD_ENCRYPTION_DEFAULT_KEY` of at least 32 bytes and a separate recovery copy of it; the portal needs it to seal the installation key. Use **System → Managed services → Check** for the base platform checks. Vault itself uses the dedicated preparation actions below, not a normal **Apply**.
+- Use the [managed internal object store](managed-object-storage.md), already bootstrapped, with the supported single-store profile and readable volume usage. Vault will not enable the store for you or use the public tenant S3 endpoint. Backups go to internal TLS port `9444` under separate writer and verification identities. The requested budget must fit after the WAL reserve and 15% free-space floor, with room for at least four six-hourly snapshots and two extra copies for an upload and a pre-change snapshot. An unreadable store, unsupported topology or insufficient space stops preparation. A space check does not reserve capacity against concurrent database writes.
+- Configure the [organization SSO guard](auth.md#per-organization-sso-guard) on the customer realm (`auth.sso.enabled` with the Keycloak service credential on Helm, `PROXCLOUD_SSO_KC_CLIENT_SECRET` on other installs). Vault requires the customer issuer, console client and SSO scope; stale rules that cannot be refreshed, the wrong issuer or a noninteractive credential do not substitute for a signed-in customer session. This is the portal guard, not native OpenBao OIDC.
+- Plan a schedulable `system` node with at least 1,280 MiB for the one voter and its private edge, plus 128 MiB for the optional workload edge, beyond existing workloads. Use the [Vault chart contract](../deploy/charts/proxcloud-vault/README.md#installation-contract) for the private TLS and storage layout. The installed BOM must pin the Vault chart by digest. Do not add an ad hoc BOM entry or install the render example to bypass site checks.
+
+## 2. Prepare the namespace and claim
+
+The operator actions use an interactive session with service management permission. Read `GET /api/v1/admin/platform/installations/{id}` first and reuse its current `data.rev` in the next request. The IDs, revision, addresses and domain below are examples; replace them with the intended installation and site inputs.
+
+`POST /api/v1/admin/platform/installations/{id}/vault/prepare`:
+
+```json
+{
+  "rev": 7,
+  "confirm": "PREPARE FRESH VAULT pi-1234abcd",
+  "vault": {
+    "enabled": true,
+    "host": "vault.example.invalid",
+    "address": "192.0.2.10",
+    "portalSources": ["192.0.2.20/32"],
+    "replicas": 1,
+    "sizeGiB": 16,
+    "snapshotBudgetGiB": 128
+  }
+}
+```
+
+`host` is the dedicated TLS name (`privateHost` in the chart), and `address` is the free workload MetalLB IPv4 address used for **portal-to-Bao** mTLS on port `9445`. `portalSources` lists distinct portal egress IPv4 `/32`s within the object-store admin fence and outside the MetalLB pool. The portal pins the private IP and verifies the TLS name; the private port never serves tenant traffic. `sizeGiB` is 16–4096 GiB per voter. `snapshotBudgetGiB` is a backup budget, not a chart volume size. It must hold six full copies of the Raft disk (a copy counts as 78 GiB at most) plus everything the internal store already holds, database backups included. The free space of the store must hold the same six copies after 15% and the WAL reserve (10% of the store, at least 4 GiB) are set aside. For a 16 GiB Raft disk that is 96 GiB: use a budget above that and an internal store larger than 128 GiB. No secret material goes into this request.
+
+The action checks the installed pin, address, placement and backup headroom, refuses existing or unverified resources, and creates **only** the private namespace. After `namespace_prepared`, refresh the installation. Send the new `data.rev`, with `operation` and `namespaceUid` from `data.status.vault.onboarding`, to `POST …/vault/prepare-claim`:
+
+```json
+{
+  "rev": 8,
+  "operation": "11111111-1111-4111-8111-111111111111",
+  "namespaceUid": "22222222-2222-4222-8222-222222222222",
+  "confirm": "PREPARE RAFT CLAIM pi-1234abcd 11111111-1111-4111-8111-111111111111"
+}
+```
+
+A `204` records a Pending claim; it does not allocate or prove ownership of a Raft disk. After `409`, timeout or lost response, check the saved phase before doing anything else. Do not delete or adopt an object to clear an ambiguous operation.
+
+The [Raft claim procedure](managed-vault-raft-claim.md) explains what the two checkpoints prove. This build does not promote the stock Pending/Bound claim into a verified workload. Do not schedule a first voter, supply a bootstrap file or mount the seal as a substitute for that handoff.
+
+## 3. Verify custody, continuity, backup and workload access
+
+Publication requires the recorded workload and seal, the applied chart matching the installed pin, a writing audit device, confirmed custody, the independent continuity head and its matching journal, a verified snapshot and live storage headroom. None of these is established by a TLS health check alone.
+
+- **Continuity:** Prepare the [independent mount and pinned domain](vault-continuity.md#independent-online-anchor) using `PROXCLOUD_VAULT_CONTINUITY_DIR` and `PROXCLOUD_VAULT_CONTINUITY_DOMAIN`. This implementation supports one serving API process on an independently attached ext4/XFS filesystem. Do not use a shared mount or take it in the same rollback set as the portal database or backup store. [First enrollment](vault-continuity.md#first-enrollment-only) requires the recorded private workload and seal IDs, before journal genesis. Do not run it on a pending claim or recreate the mount's marker on an existing site.
+- **Custody:** The custody implementation encrypts a recovery kit to one independently verified OpenPGP recipient and confirms a challenge opened from that kit. The API does not expose issue/confirm actions in this build. Never accept a hand-written receipt. Keep the kit outside the site and separate from the snapshot and portal database backups. Keep cluster backups that contain the mounted seal as carefully as the kit itself. If all matching seal copies are lost, a snapshot cannot recover the data.
+- **First snapshot:** The maintenance path must verify the stored object version, length and checksum on readback before a snapshot can count. A first verified snapshot must exist before publication. See [snapshot scheduling and stale-copy behavior](vault-continuity.md#backups-during-normal-operation). No verified snapshot means no publication; stale or interrupted backups can block new enables and writes even when existing reads are still allowed.
+- **Optional workload edge:** To select it during preparation, add `vault.native` with `publicAddress`, `portalAddress`, `portalHost`, `publicCertificateSecret`, `edgeClientTrustSecret` and `tlsSecret` ([field contract](api.md#managed-vault-preparation)). Point workload DNS for `vault.host` at the separate free public VIP and use a publicly trusted certificate for that name. The edge targets the dedicated, privately routed portal listener on `9446`. Use [`api.vaultNative`](../deploy/charts/proxcloud/README.md#optional-private-listener-for-enrolled-vault-edges) on Helm or `PROXCLOUD_VAULT_NATIVE_ADDR` with `PROXCLOUD_VAULT_NATIVE_TLS_CERT`, `PROXCLOUD_VAULT_NATIVE_TLS_KEY` and `PROXCLOUD_VAULT_NATIVE_CLIENT_CA_FILE` pointing to mounted files. Do not place this listener on general API ingress. The [workload edge chart values](../deploy/charts/proxcloud-vault/README.md#separate-workload-edge-off-by-default) are not enrollment: without the recorded TLS leaf, object identities and verified template, AppRole creation and native requests remain unavailable. There is no completed edge enrollment or renewal action in this build.
+
+## 4. Publish, price and attach
+
+Use the installation API only after the live gates above pass. The same interactive service manager submits `POST …/vault/publish` with `{"rev":9,"confirm":"PUBLISH pi-1234abcd"}`, using the current revision. It returns `data.serviceId`. Verify `data.status.providers.vault` on a fresh installation read. Publication does not mark the provider public or attach it to any project.
+
+If you intend to charge, explicitly set `PROXCLOUD_VAULT_METERING_ENABLED=true` with native billing (`PROXCLOUD_BILLING_PROVIDER=native`), platform and maintenance enabled. Scheduled charging also needs `PROXCLOUD_JOBS_SCHEDULER_ENABLED=true` (`api.jobs.schedulerEnabled`); the snapshot job does not depend on the charge scheduler. Do not enable the global charge scheduler just to take backups. On the published installation use **Managed Vault pricing** to review or add one applicable public rule. Enter both amounts in the billing currency per 730-hour month, one per secret path and one per Transit key; zero is valid. The rule uses hourly `secret_count` and `key_count`. It does not count versions, fields or rotations as more paths or keys. A missing rule does not invent a price. Resolve overlapping rates before opting in to billing.
+
+Attach needs project-update permission as well. The enabled project and organization must match and the project must already have the installation's Proxmox location attached. Fetch the latest installation revision and call `POST …/vault/attach`:
+
+```json
+{
+  "rev": 10,
+  "confirm": "ATTACH pi-1234abcd TO 0123456789abcdef01234567",
+  "projectId": "0123456789abcdef01234567",
+  "organizationId": "fedcba9876543210fedcba98"
+}
+```
+
+Both actions recheck the same live publication evidence. For `409`, refresh the installation and project and resolve the failed prerequisite rather than retrying blindly or editing the provider directly.
+
+## 5. Customer enable and clients
+
+In the customer console select the attached location in **Platform → Managed Vault**. **Enable for project…** requires an interactive user with `vault:admin` and `project:cloud_resource:manage`. It appears only when the overview for the exact Vault `serviceId` and Proxmox `location` returns `canEnable: true`. The matching [project API](api.md#managed-vault-setup) accepts an empty JSON object (`{}`) on `POST /api/v1/project/{id}/vault/enable` with those query parameters. The namespace must be `ready` before data operations. If setup is pending, use **Check Vault status** and resume only when offered; never create a namespace by hand.
+
+- **Console:** [The customer guide](../web/client/src/docs/content/guides/vault.md) covers KV versions, Transit keys and exact-path AppRole grants. Ordinary project membership or a generic permission wildcard does not confer Vault rights. AppRole login and a read of the granted KV path require the verified native edge and a current project grant.
+- **CLI and browser OIDC:** There is no human CLI token issue, OpenBao browser UI or native OIDC login in this build. Do not point a client at the private port as a fallback.
+- **MCP:** `get_vault_metadata` requires customer OAuth plus Vault read and cloud resource read. It returns recorded counts and limits for the specific project/location, not paths, values, credentials or grants.
+- **External Secrets Operator:** The [ESO reference](managed-vault-kubernetes-eso-reference.md) is offline only. The sample is not a deployable integration or a way to enable Kubernetes workload login.
+
+## Export, recovery, patching and removal
+
+**Export and retained copies.** The data path can package `sealed.snap`, `manifest.json` and the journal in a tar bundle, with a checksum and byte count on completion. This build does not expose an operator download; do not use a bucket listing or a partial stream in its place. A verified transfer does not prove the copy was taken off-site. Internal backups are versioned, mutable by store administrators and may share the site's failure domain. Soft-deleting a version or removing a live credential does not erase retained copies. Treat an export as sensitive regional data; keep it away from its matching recovery kit.
+
+**Recovery.** Follow [the regional recovery fence](managed-vault-recovery-fence.md#minimum-recovery-procedure) and [the independent recovery case procedure](vault-continuity.md#starting-a-recovery-case). Isolate all old and target workloads and freeze writes, credential issuance, billing and jobs **before** rolling back anything. Keep the old disks. Verify the exact source, seal generation and a distinct isolated target. Do not force a restore or retry an uncertain dispatch. Restored bytes do not restore authorization; unknown lineage requires owner review and old sessions must stay blocked. There is no operator restore or reopen route in this build.
+
+**Patch and removal.** Do not upgrade a recorded Vault by replacing the image, reusing its claim or reinitializing from an empty disk. A safe one-voter patch needs a maintenance window, paused writes and issuance, a verified pre-change snapshot and independent export, checks of the original cluster and audit plus a known KV and Transit result, and an isolated rollback plan. These are required checks, not an available upgrade action. There is no supported Vault-only project removal or platform Vault teardown; the generic detach/deletion paths refuse Vault attachments or protected Vault storage. Keep the provider record, seal, claims and backup store intact. `deleteData` is not Vault removal approval.
+
+**Trust:** Namespaces share the regional service. The portal handles plaintext for authorized operations and controls the seal; operators who can administer the hosts, cluster or portal are inside this trust boundary. The normal admin interface is not a secret browser. Keep values, credential material and custody answers out of Helm values, URLs, logs and support bundles.

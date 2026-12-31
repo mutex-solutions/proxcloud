@@ -1,9 +1,14 @@
 package admin
 
 import (
+	"encoding/json"
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
-	"testing"
 )
 
 func TestVaultPublishConfirmation(t *testing.T) {
@@ -24,6 +29,47 @@ func TestVaultPublishConfirmation(t *testing.T) {
 	h.SetVaultRegistration(nil)
 	if h.vaultRegistration != nil {
 		t.Fatal("missing evidence enabled")
+	}
+}
+
+// The examples in the operator guide are what an operator pastes.
+func TestVaultGuidePayloads(t *testing.T) {
+	const id = "pi-1234abcd"
+	doc, err := os.ReadFile("../../../docs/managed-vault.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	strict := func(s string, v any) {
+		t.Helper()
+		d := json.NewDecoder(strings.NewReader(s))
+		d.DisallowUnknownFields()
+		if err := d.Decode(v); err != nil {
+			t.Fatalf("guide payload: %v", err)
+		}
+	}
+	blocks := regexp.MustCompile("(?s)```json\n(.*?)```").FindAllStringSubmatch(string(doc), -1)
+	publish := regexp.MustCompile("`(\\{\"rev\"[^`]*)`").FindSubmatch(doc)
+	if len(blocks) != 3 || publish == nil {
+		t.Fatalf("guide has %d JSON blocks", len(blocks))
+	}
+	var prepare struct {
+		Rev     int64                  `json:"rev"`
+		Confirm string                 `json:"confirm"`
+		Vault   platformlife.VaultSpec `json:"vault"`
+	}
+	strict(blocks[0][1], &prepare)
+	if prepare.Rev < 1 || prepare.Confirm != "PREPARE FRESH VAULT "+id || !prepare.Vault.Enabled ||
+		prepare.Vault.SnapshotBudgetGiB <= 6*prepare.Vault.SizeGiB { // four snapshots a day and two spare copies
+		t.Fatal("prepare example is refused")
+	}
+	if _, ok := decodeVaultClaim(strings.NewReader(blocks[1][1]), id); !ok {
+		t.Fatal("claim example is refused")
+	}
+	var attach, pub vaultPublishRequest
+	strict(blocks[2][1], &attach)
+	strict(string(publish[1]), &pub)
+	if !attach.valid(id, true) || !pub.valid(id, false) {
+		t.Fatal("publish or attach example is refused")
 	}
 }
 

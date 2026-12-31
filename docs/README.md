@@ -146,6 +146,8 @@ selling, billing, and operating Proxmox VE private-cloud capacity (a Go backend,
 - [managed-sandbox.md](managed-sandbox.md) — gVisor sandboxes on a platform-owned
   Kamaji cluster: isolation, release gates, the public entry and wake, the sandbox
   registry and custom templates, with what ran on the lab.
+- [managed-vault.md](managed-vault.md) — Managed Vault, off by default: site prerequisites, staged
+  preparation, custody, publication, project attachment, and what this release cannot do yet.
 - [managed-functions.md](managed-functions.md) — serverless functions from container images on the
   sandbox cluster: the API, secrets, quota, the records and the row billing reads, and what is not
   built yet (offered from 0.13.0 on a managed platform with a shared sandbox group, off until the
