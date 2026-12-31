@@ -460,7 +460,8 @@ prefixes from `/8` through `/32`). An empty list uses `spec.seed.apiSources`, wh
 limits and include the address the portal reaches the seed from. If something translates the portal's address
 on the way to the platform network, list the translated address. On Compose the container usually leaves with
 the host's address. The admin Service's
-`loadBalancerSourceRanges` drops other sources, and HAProxy's `src` ACL answers them `403`. `adminSources` may
+`loadBalancerSourceRanges` drops other sources, and HAProxy's `src` ACL closes their connections (up to gateway chart
+0.5.4 it answers them `403`). `adminSources` may
 overlap no tenant pool, sandbox network or public network; the Check row `object-store-admin-sources` fails when
 one does. The route is the same one the API host already needs to the platform network (the seed and the
 cluster's API on 6443); only the name and the ports 443, 9443 and 9444 are new.
@@ -501,7 +502,8 @@ which carries the client error:
 - "The internal store's admin frontend is not reachable with the root credential: …" for the 9444 check, which
   signs an S3 `ListBuckets` with the root key on `https://s3.<site>:9444` and then reads the admin API there.
   The client error is, for example, `Admin API https://s3.<site>:9444/rustfs/admin/v3: object store admin GET
-  /list-canned-policies: 403 …` (a source the admin Service or HAProxy refused), an `S3 endpoint
+  /list-canned-policies: 403 …` (a source HAProxy refused, up to gateway chart 0.5.4; from 0.5.5 it closes the connection, so the
+  error is `EOF` or `connection reset by peer`), an `S3 endpoint
   https://s3.<site>:9444: …` or `x509: …` TLS error (the certificate or SNI of `s3.<site>`), or a dial error:
   `no such host` for a missing DNS record, `connection refused` or a timeout when a firewall or the admin
   Service's `loadBalancerSourceRanges` drops the port.
@@ -568,7 +570,7 @@ host storage.
 - **No console, no FTP/FTPS/SFTP/WebDAV.** The console is off; the 1.0.7 build compiles FTPS and WebDAV in, and
   the run switches them off by environment, with the ingress fence denying every port but 9000.
 - **Gateway limits.** One request body of at most 64 MiB (each multipart part included), 100 requests per second
-  per source IPv4 per gateway replica, 60 s client and server timeouts, HTTP/1.1 only, no `Upgrade`; the admin paths
+  per source IPv4 per gateway replica, from chart 0.5.5 also 256 open connections (of 1,024 per replica), 60 s client and server timeouts, HTTP/1.1 only, no `Upgrade`; the admin paths
   and ambiguous paths (dot segments, encoded slashes, backslashes) are refused. Keys with repeated or leading
   slashes are normalised by the store. A chunked upload is taken only with a declared size, which the store
   enforces ([the chart's README](../deploy/charts/proxcloud-services-gateway/README.md#chunked-uploads)). From chart

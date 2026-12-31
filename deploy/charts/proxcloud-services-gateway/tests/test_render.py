@@ -369,7 +369,7 @@ class GatewayTest(unittest.TestCase):
             self.assertIn(f"acl tenant_host req.fhdr(host) -m str -i {host}:{public}\n", block)
             self.assertIn(f"bind 0.0.0.0:{port} ssl crt /etc/gateway/tls/server.pem", block)
             self.assertIn("acl admin_src src 192.168.50.0/24", block)
-            self.assertIn("http-request deny unless admin_src", block)
+            self.assertIn("tcp-request connection reject unless admin_src", block)
             self.assertIn("http-request deny unless tenant_sni tenant_host", block)
             self.assertEqual(re.search(r"use_backend (\S+) ", block).group(1), backend)
             self.assertIn(f"\nbackend {backend}\n  server {'objectstore' if backend == 'tenant_admin' else 'objectstore-internal'} {upstream} check\n", self.cfg)
@@ -390,7 +390,9 @@ class GatewayTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
 
     def test_limits_and_rollout(self):
-        self.assertIn("track-sc0 src", self.cfg)
+        self.assertIn("store http_req_rate(1s),conn_cur\n", self.cfg)
+        self.assertIn("tcp-request connection track-sc0 src\n", self.cfg)
+        self.assertIn("tcp-request connection reject if { sc_conn_cur(0) gt 256 }\n", self.cfg)
         self.assertIn("429 if { sc_http_req_rate(0) gt 100 }", self.cfg)
         self.assertIn("400 if { method PUT POST } !has_length !chunked", self.cfg)
         tenant, admin = self.cfg.split("backend tenant_s3\n")
