@@ -471,7 +471,8 @@ A [project token](#project-tokens) of level `read` or `manage` works too.
 
 - **Order.** The server gets the lowest free address of the network's first subnet. Machine, address and installation are taken
   together: a refused order leaves nothing. `409` says why: none of the class in stock, the project's limit, no price for the
-  class, no free address, the GPU quota, or a busy location (with `Retry-After`).
+  class, no free address, the GPU quota, or a busy location (with `Retry-After`). While work at the location is on hold, an
+  order is `409`, too, and so can be a power request. A return is always taken.
 - **GPUs.** They count in the project's [GPU quota](gpu-quota-claims.md) from the order until the returned server is erased.
 - **Retry.** A repeat with the same key and body answers the first order and `Idempotency-Replayed: true`, also after its return.
   Another body under that key is `422`. The key belongs to the caller and the project and does not expire.
@@ -4527,7 +4528,7 @@ step, what it waits for, the reason of a quarantine and the proof for each disk.
 `root_disk` corrects the record of a quarantined machine or of one that was never prepared.
 `POST /metal/machines/{id}/retire` with `evidence_ref` writes such a machine off for good and ends the return that waits
 for it, without a proof of an erase. Both answer `200` with the machine, and `409` with the reason while a customer or a
-job has the machine. See [repair and write-off](metal-delivery.md#a-machine-that-was-repaired-or-cannot-be-repaired).
+job has the machine, or after a restore of a database until `POST /metal/fence`. See [repair and write-off](metal-delivery.md#a-machine-that-was-repaired-or-cannot-be-repaired).
 
 `POST /metal/leases/{id}/return` with `project_id` and `evidence_ref` records the authorized return of a
 rental, or cancels its installation. It answers `202` with the receipt of the first return, also to a repeat;
@@ -4537,6 +4538,14 @@ answers `202` with the work, and `409` when no delivered rental is on the machin
 engine and the portal differ, `GET /metal/stock` carries the differences in `engine_disagreements` (a list of
 sentences) beside `data`, and new work of the site waits. See the [Metal stock
 setup](metal-delivery.md#rental-stock-setup) for request fields and stock rules.
+
+`GET /metal/fence` compares the ledger with the engine and with the port VMs in Proxmox: `closed`, `closed_at`,
+`reason`, `opened_at`, `opened_by`, `evidence_ref`, `engine_disagreements`, `port_differences` (lists of sentences) and
+`work` (`machine_id`, `lease_id`, `step`, `started_at`). The portal closes it by itself after a restore of its database
+or of the engine's; then nothing is changed at machines, ports and the engine. `POST /metal/fence` with `evidence_ref`
+opens it again: `200` with the same fields, also to a repeat, `400` without the reference, and `409` with the reason
+while the engine disagrees or does not answer. Both are there with `PROXCLOUD_METAL_A_ENABLED`. See [after a lost
+database](metal-delivery.md#when-the-engine-or-the-portal-lost-its-database).
 
 With the Metal profiles on, `GET /metal/machines/{id}/bios` answers the BIOS attributes, the hardware draft, the
 applied profile and the last changes (`404` before the first preparation). `POST /metal/machines/{id}/bios` with

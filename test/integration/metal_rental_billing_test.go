@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -109,10 +110,11 @@ func TestMetalRentalIsBilledFromDeliveryToReturn(t *testing.T) {
 	giveBack := func(l metal.Lease, at time.Time) func(context.Context) error {
 		return func(ctx context.Context) error { return rows.EndRow(ctx, l, at) }
 	}
+	held := false // after a restored database
 	driver := billingjob.New(billingjob.Deps{
 		DB: db, Billing: billing.NewRepo(db), ExternalServices: externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key")),
 		Projects: project.NewRepo(db), Orgs: org.NewRepo(db), Pricing: pricing.NewRepo(db), Engine: pricing.NewEngine(pricing.SystemClock()), Cloud: resources,
-		Registry: map[string]billingresource.Provider{cloud.TypeServer: billingresource.NewServerProvider(metrics.NewRepo(db)), cloud.TypeBaremetalServer: billingresource.BaremetalProvider{}},
+		Registry: map[string]billingresource.Provider{cloud.TypeServer: billingresource.NewServerProvider(metrics.NewRepo(db)), cloud.TypeBaremetalServer: billingresource.BaremetalProvider{Held: func(context.Context) bool { return held }}},
 	})
 	billed := func(what string, want int64, passes ...int) {
 		t.Helper()
@@ -183,6 +185,9 @@ func TestMetalRentalIsBilledFromDeliveryToReturn(t *testing.T) {
 	billed("disabled from 10 to 12", 2, 11, 12)
 	set("project", "p1", pgdoc.M{"status": project.StatusEnabled})
 	billed("enabled at 12", 3, 13)
+	held = true
+	billed("held from 13", 3, 14)
+	held = false
 
 	tx(giveBack(l, oct(10, 14, 0)))
 	tx(giveBack(l, oct(10, 15, 0)))
@@ -252,6 +257,29 @@ func TestMetalRentalIsBilledFromDeliveryToReturn(t *testing.T) {
 		t.Fatalf("%d lines for one machine", lines)
 	}
 	preview("eight cards", `{"resourceType":"instance","resourceId":"`+row[0].ID+`"}`, "5760")
+
+	// Held over the end of a month: only the hours of the new month are charged afterwards.
+	tx(giveBack(l, oct(10, 20, 0)))
+	l, m, b = reserve("4")
+	tx(deliver(oct(31, 20, 0)))
+	for _, hour := range []int{22, 24, 25, 27} {
+		held = hour < 27
+		if err := driver.Charge(ctx, pricing.TimeUnitHour, oct(31, hour, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hours := []int64{}
+	for _, bill := range billsOf(t, db, "bp1") {
+		for _, it := range bill.Items {
+			if it.NetAmount.IsPositive() {
+				hours = append(hours, *it.TimeUnits.Hour)
+			}
+		}
+	}
+	slices.Sort(hours)
+	if !slices.Equal(hours, []int64{1, 3, 4}) {
+		t.Fatalf("held over the end of October: %v hours, want 4 and the 1 of the eight cards in October, and 3 in November", hours)
+	}
 
 	// Only the class without a price is reported.
 	h := admin.NewHandler(admin.NewRepo(db), nil, nil, nil, pricing.NewRepo(db), billing.NewRepo(db), nil, nil, nil,

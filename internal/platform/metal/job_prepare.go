@@ -72,10 +72,10 @@ var machineSteps = map[string]machineStep{
 	stepReturnEject:    {run: (*machineRun).returnEject, next: stepReturnUndeploy, limit: 15 * time.Minute, opt: always},
 	stepReturnUndeploy: {run: (*machineRun).undeploy, next: stepEnroll, limit: time.Hour},
 
-	stepAdoptRecord: {run: (*machineRun).adoptRecord, next: stepAdoptManage, limit: 15 * time.Minute, opt: always},
-	stepAdoptManage: {run: (*machineRun).adoptManage, next: stepAdoptTake, limit: 15 * time.Minute, opt: always},
-	stepAdoptTake:   {run: (*machineRun).adoptTake, next: stepAdopted, limit: 15 * time.Minute, opt: always},
-	stepAdoptFail:   {run: func(*machineRun, context.Context) error { return nil }, next: stepAdoptFailed, opt: always},
+	stepAdoptRecord: {run: (*machineRun).adoptRecord, next: stepAdoptManage, limit: 15 * time.Minute, opt: always | repairs},
+	stepAdoptManage: {run: (*machineRun).adoptManage, next: stepAdoptTake, limit: 15 * time.Minute, opt: always | repairs},
+	stepAdoptTake:   {run: (*machineRun).adoptTake, next: stepAdopted, limit: 15 * time.Minute, opt: always | repairs},
+	stepAdoptFail:   {run: func(*machineRun, context.Context) error { return nil }, next: stepAdoptFailed, opt: always | repairs},
 
 	// Power of a delivered rental. A failure leaves its port, its lease and its charge alone.
 	stepOffSoft:     {run: ours((*machineRun).shutDown), next: stepOffHard, limit: 5 * time.Minute, opt: always},

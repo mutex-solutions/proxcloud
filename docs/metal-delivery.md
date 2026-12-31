@@ -24,6 +24,7 @@ With the Metal ledger enabled and a `rental` section in the [site file](metal-a.
 | `POST /admin-api/v1/metal/machines/{id}/retire` | `evidence_ref`. [Write the machine off](#a-machine-that-was-repaired-or-cannot-be-repaired), under the same conditions. `200` with the machine, also to a repeat. |
 | `POST /admin-api/v1/metal/leases/{id}/return` | `project_id` and `evidence_ref`. [Return a rental](#return-of-a-rental), delivered or not. `202` with the receipt of the first authorized return, also to a repeat. |
 | `POST /admin-api/v1/metal/machines/{id}/adopt` | `evidence_ref`. Give the engine a new record of a running rental [after the engine lost its database](#when-the-engine-or-the-portal-lost-its-database). `202`. |
+| `GET`, `POST /admin-api/v1/metal/fence` | Compare after a restore of a database, and with `evidence_ref` [open Metal again](#when-the-engine-or-the-portal-lost-its-database). Also there without a `rental` section. |
 | `GET /admin-api/v1/metal/stock` | List rental-configured machines for this site, including their class, stock state, and reason when present. Uses the Admin API's `marker` and `limit` pagination. `engine_disagreements` is there while the [records of the engine and the portal differ](#when-the-engine-or-the-portal-lost-its-database). |
 
 Configuration does not make a machine available. Only a verified clean can publish stock. A returning or quarantined rental continues to count against the project limit and retains its holds. After verified cleanup, the return transaction moves the machine back to `available` and releases the lease's address and active holds. The previous assignment remains in the ledger; the next assignment receives a new generation. The Stage A operator routes cannot return a rental to stock, and a retired Stage A machine never comes back. Customers order through [routes of their own](#self-service-for-customers).
@@ -63,7 +64,7 @@ While a machine is prepared or not isolated, its Proxmox provider cannot be chan
 
 #### A machine that was repaired or cannot be repaired
 
-Both ways need a machine that no customer has: it was never prepared, or it is quarantined and isolated. While a rental is open on it, authorize the [return](#return-of-a-rental) first. The two routes are there with the ledger alone, also without a site file.
+Both ways need a machine that no customer has: it was never prepared, or it is quarantined and isolated. While a rental is open on it, authorize the [return](#return-of-a-rental) first. The two routes are there with the ledger alone, also without a site file. After a restore of a database they answer `409` until [Metal is open again](#when-the-engine-or-the-portal-lost-its-database).
 
 **The hardware changed, or the record has a typing error.** Send the whole identity as you find it at the machine to `PUT /metal/machines/{id}/identity`, then release the machine. The next inspection compares with the new record. The audit log keeps the old one. A disk that you take out of the record is not erased by the portal: erase or destroy it yourself.
 
@@ -158,20 +159,41 @@ After the erase, boot mode, secure boot state and firmware versions must be as b
 
 ### When the engine or the portal lost its database
 
-The portal compares its records with the engine's every minute, and a request leaves only after a comparison that is not older. It holds new requests of **all** machines of the site, also new orders, while one of these is true. `GET /metal/stock` lists them in `engine_disagreements`:
+After a restore of either database its records are old. A saved step of a job could then switch off, erase or disconnect a machine that a customer uses. So the portal closes Metal for changes by itself. While it is closed:
 
-- The engine has no record of a running rental, or a record that does not show it.
-- The engine has no record of a machine in stock.
-- The engine's record serves an assignment that the portal does not hold, or the engine has a `metal-` node that the portal does not know. The portal's database is then older than the engine's.
+- No job step runs, also none of a power request or a suspension. No port VM is opened, closed or deleted, no worker is [bound to a cluster](metal-worker.md#bind-the-machine), and no request leaves for the engine. Work that the engine or a BMC already does goes on there. Only an `adopt` that you ask for now runs.
+- New orders and power requests are refused. A return is recorded at once and its charge ends then; the machine follows later.
+- The ledger takes your corrections: `return`, `release-quarantine`, `adopt`, attach, detach and the Stage A steps. What they start waits.
+- A [correction of an identity and a write-off](#a-machine-that-was-repaired-or-cannot-be-repaired) are refused with `409`: the ledger can be older than the machine.
+- Rentals are not charged. After you open it again, the time is charged back to the start of the current billing month (UTC), not further. Open it before the month ends. Otherwise the uncharged hours of the old month, also those of rentals returned meanwhile, stay uncharged, and you have to add them by hand.
 
-Work that the engine already does is followed to its end, and power-offs, isolation and returns up to `return_eject` go on. An engine that does not answer changes nothing.
+**What closes it.** The portal and the engine keep the same mark, which the portal replaces about every minute. After a restore of one side the marks differ, or the engine has none. A restore to a moment within the last two or three minutes is not noticed, nor is one that sets both databases back to the same moment: in both cases compare by hand before you start the API. Without a `rental` section there is no engine to ask. Then the portal only sees that its PostgreSQL server or its timeline is another one, and a failover of a highly available database closes it, too. The API log has the error line `Metal is closed for changes`.
 
-1. Start the engine with an **empty** database, not with an old backup: it enforces the power state of its records, and an old one can switch a running rental off.
-2. Call `adopt` for each running rental. The portal makes a new record from the saved identity and settings, lets the engine read the power state and take over the installation. It sends no power request and lets nothing clean. If this fails, `maintenance` shows `adoption_failed` with the reason and the rental runs on.
-3. Call `release-quarantine` for each machine in stock. It is prepared again.
-4. After a restore of the portal's own database, bring back a newer backup if you can. Otherwise compare each listed machine with the hardware and correct the record at the engine by hand. Do not delete the record of a machine that somebody uses.
+After a start of the API the marks are compared before the first change. If the engine does not answer then, job steps and port passes wait until it does, and rentals are not charged. An engine that stops answering later does not hold back the ports.
 
-The hold ends by itself when the records agree.
+**Compare.** `GET /admin-api/v1/metal/fence` reads the engine and Proxmox now and changes nothing there:
+
+| Field | Meaning |
+| --- | --- |
+| `closed`, `closed_at`, `reason` | Whether it is closed, and what was seen |
+| `engine_disagreements` | Differences between the records of the engine and the portal. It cannot be opened while there is one |
+| `port_differences` | Ports that are not as the ledger has them, port VMs that no record names, and recorded ones that are gone |
+| `work` | The jobs that go on when you open it, with their step |
+
+1. If the portal's database was restored, bring back a newer backup if you can. That is the only way to get lost orders and returns back.
+2. If the engine lost its database, start it with an **empty** one, not with an old backup: it enforces the power state of its records, and an old one can switch a running rental off.
+3. Settle each line of `engine_disagreements`:
+   - *No record of a running rental:* call `adopt` for the machine. The portal makes a new record from the saved identity and settings, lets the engine read the power state and take over the installation. It sends no power request and lets nothing clean. If this fails, `maintenance` shows `adoption_failed` with the reason and the rental runs on.
+   - *No record of stock:* call `release-quarantine` for the machine. It is prepared again.
+   - *The portal has a rental that the engine does not show:* if the hardware confirms that it was returned, record the `return` again.
+   - *Installed and running, but the portal is still installing it:* its job would switch the machine off. Only you can decide that. Agree on it with the customer and switch the machine off, or bring back a newer backup.
+   - *An assignment or a machine that the portal does not know:* compare the hardware and correct the record at the engine by hand. Do not delete the record of a machine that somebody uses.
+4. Read `port_differences` and `work`. A `switch_...` step is a power request from before the closing. It is carried out after the opening, also when the customer has changed their mind since: agree on it with them. After the opening a Stage A port goes to what the ledger wants, and a port that was changed is closed and its lease quarantined. If a machine must stay connected, record the `attach` first.
+5. `POST /admin-api/v1/metal/fence` with `evidence_ref`, the identifier of your finding. It answers `409` with the reason while the engine disagrees, or does not answer. Else everything that waited goes on, and the answer is the comparison. A repeat changes nothing.
+
+Do not run a second portal on a copy of the database with the maintenance jobs on. It closes itself, and if you open it there, the first portal closes.
+
+**Records that differ without a restore,** for example because somebody deleted a node at the engine: the portal compares its records with the engine's every minute, and a request leaves only after a comparison that is not older. While there is a difference it holds new requests of **all** machines of the site, also new orders. `GET /metal/stock` lists the differences in `engine_disagreements`. Power-offs, isolation and returns up to `return_eject` go on, and this hold ends by itself when the records agree. An engine that does not answer changes nothing.
 
 ### Try it in a nested lab
 
@@ -208,4 +230,4 @@ Read `delivery.phase` and `delivery.outcome` in the returned receipt, not the HT
 
 A drift report freezes portal decisions and closes the port of the lease within the next pass. It does not verify an incident or repair a lost IPAM record, and it cannot close a wire that the portal did not open. Read the port until it is confirmed closed, or isolate the wire at the switch, and investigate through the site's independent process. When the portal itself finds a changed port, it records the same step with the outcome `port_fault`. An existing worker intent stays held. It does not block `request_return`, but `confirm_isolation` and `retire_delivery` wait for its cancellation, which stays possible after the return was authorized. Do not use never-joined cancellation as a shortcut for a quarantined machine. If a concurrent decision commits first, the stale report is refused: reread the lease before reporting again. A report cannot undo a completed retirement.
 
-Exact retries return the original receipt (`200`), including after a lost response or later steps. Changed input at the same revision conflicts. The read and commit recheck the lease, machine, site, phase, project status where required, and IP ownership. Read all receipts at `/leases/{id}/receipts`; the most recent `delivery` receipt gives the workflow phase. `lease.state` remains the Stage A hold state, not a delivery indicator. Once managed, the Stage A transition and readback writers cannot bypass this workflow, even if the delivery flag is turned off. Re-enable the same site to continue. The portal does not authenticate the contents of externally referenced reports and does not bill a Stage A lease. A rental never takes these routes. Restore or loss of physical evidence requires manual reconciliation; do not use an engine read as proof of safe reuse.
+Exact retries return the original receipt (`200`), including after a lost response or later steps. Changed input at the same revision conflicts. The read and commit recheck the lease, machine, site, phase, project status where required, and IP ownership. Read all receipts at `/leases/{id}/receipts`; the most recent `delivery` receipt gives the workflow phase. `lease.state` remains the Stage A hold state, not a delivery indicator. Once managed, the Stage A transition and readback writers cannot bypass this workflow, even if the delivery flag is turned off. Re-enable the same site to continue. The portal does not authenticate the contents of externally referenced reports and does not bill a Stage A lease. A rental never takes these routes. After a restore of the portal's database [compare and open Metal again](#when-the-engine-or-the-portal-lost-its-database). Loss of physical evidence requires manual reconciliation; do not use an engine read as proof of safe reuse.

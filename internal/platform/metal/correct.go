@@ -63,6 +63,9 @@ func (s *Store) CorrectIdentity(ctx context.Context, id string, in Correction) (
 	if err != nil || !validID(id) || !validID(in.QualificationRef) {
 		return before, m, ErrInvalid
 	}
+	if err := s.checkFence(ctx); err != nil {
+		return before, m, err
+	}
 	err = s.db.WithTx(ctx, func(ctx context.Context) error {
 		tx, err := s.db.Tx(ctx)
 		if err != nil {
@@ -108,6 +111,9 @@ func (s *Store) CorrectIdentity(ctx context.Context, id string, in Correction) (
 func (s *Store) RetireMachine(ctx context.Context, id, evidence, actor string) (m Machine, applied bool, err error) {
 	if !validID(id) || !validID(evidence) || actor == "" {
 		return m, false, ErrInvalid
+	}
+	if err := s.checkFence(ctx); err != nil {
+		return m, false, err
 	}
 	err = s.db.WithTx(ctx, func(ctx context.Context) error {
 		tx, err := s.db.Tx(ctx)

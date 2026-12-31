@@ -63,6 +63,9 @@ func (r *Maintainer) Install(ctx context.Context, leaseID, actor string) (m Main
 		if m, err = scanMaintenance(tx.QueryRow(ctx, maintenances+` WHERE lease_id=$1 ORDER BY generation LIMIT 1`, leaseID)); !errors.Is(err, ErrNotFound) {
 			return err
 		}
+		if err := s.admit(ctx); err != nil {
+			return err
+		}
 		if len(r.Disagreements()) > 0 {
 			return ErrOnHold
 		}

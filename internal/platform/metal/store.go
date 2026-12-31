@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,6 +17,9 @@ import (
 type Store struct {
 	db      *pgdoc.DB
 	classes map[string]Class // SetClasses
+	rental  *Maintainer      // SetMaintainer; nil = no install engine to compare with
+	// compared is the marked_at of the fence, in microseconds, when this process last found its mark at the engine.
+	compared atomic.Int64
 }
 
 func New(db *pgdoc.DB) *Store { return &Store{db: db} }
@@ -124,7 +128,7 @@ DROP INDEX IF EXISTS metal_worker_cluster_open;`)
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, stockSchema+maintenanceSchema+portSchema+biosSchema)
+		_, err = tx.Exec(ctx, stockSchema+maintenanceSchema+portSchema+biosSchema+fenceSchema)
 		return err
 	})
 }

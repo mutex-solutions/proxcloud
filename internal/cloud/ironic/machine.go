@@ -119,6 +119,34 @@ func (c *Client) Assignments(ctx context.Context) (map[string]Record, error) {
 	}
 }
 
+// markRecord is a chassis without machines. The engine uses none, so its free field keeps the portal's mark.
+const (
+	markRecord = "/v1/chassis/5d3c0f6e-7f0b-4c43-9a35-6f1f6a0f2f61"
+	markField  = "proxcloud_mark"
+)
+
+// Mark reads what SetMark wrote last, "" when this database of the engine never got one.
+func (c *Client) Mark(ctx context.Context) (string, error) {
+	var w struct {
+		Extra map[string]any `json:"extra"`
+	}
+	if err := c.fetch(ctx, markRecord+"?fields=uuid,extra", 8<<10, &w); err != nil && !errors.Is(err, ErrNoRecord) {
+		return "", err
+	}
+	mark, _ := w.Extra[markField].(string)
+	return mark, nil
+}
+
+// SetMark saves a value in the engine's database, to tell later whether that database was restored.
+func (c *Client) SetMark(ctx context.Context, mark string) error {
+	_, err := c.write(ctx, http.MethodPatch, markRecord, []any{map[string]any{"op": "add", "path": "/extra/" + markField, "value": mark}}, http.StatusOK)
+	if errors.Is(err, ErrRefused) { // there is no record yet
+		id := strings.TrimPrefix(markRecord, "/v1/chassis/")
+		err = c.create(ctx, "/v1/chassis", id, map[string]any{"uuid": id, "description": "ProxCloud: do not change or delete", "extra": map[string]any{markField: mark}})
+	}
+	return err
+}
+
 // assignment reads an instance_uuid. null means none; a value that is left out or malformed is no answer.
 func assignment(raw json.RawMessage) (id string, ok bool) {
 	if string(raw) == "null" {

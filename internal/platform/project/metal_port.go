@@ -97,7 +97,19 @@ func (h *Handler) withMetalPort(ctx context.Context, id string, f func(context.C
 		return httpx.NewError(409, 409, "Another operation on this port is running. Try again in a moment")
 	}
 	defer release()
+	if err := h.checkMetalFence(ctx); err != nil {
+		return err
+	}
 	return f(ctx)
+}
+
+// checkMetalFence refuses a change of a port or its rules after a restored database. Ask it with the port's lock held.
+func (h *Handler) checkMetalFence(ctx context.Context) error {
+	why, err := h.metalNetwork.Held(ctx)
+	if err == nil && why != "" {
+		err = fmt.Errorf("%w: %s", metal.ErrConflict, why)
+	}
+	return err
 }
 
 func (h *Handler) lockMetalPort(ctx context.Context, id string, wait time.Duration) (context.Context, func(), bool, error) {
@@ -302,6 +314,9 @@ func (h *Handler) ReconcileMetalPort(ctx context.Context, id string) error {
 		return err
 	}
 	defer release()
+	if why, err := h.metalNetwork.Held(ctx); err != nil || why != "" {
+		return err
+	}
 	row, err := h.metalNetwork.Port(ctx, id)
 	for err == nil {
 		opening := row.Open() && row.Seen != metal.PortCustomer

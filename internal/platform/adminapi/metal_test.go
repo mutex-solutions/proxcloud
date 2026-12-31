@@ -347,3 +347,43 @@ func TestMetalPortOperatorGate(t *testing.T) {
 		}
 	}
 }
+
+// Only an operator compares after a restore, and only with a reference the fence opens.
+func TestMetalFenceRoutes(t *testing.T) {
+	for _, tc := range []struct {
+		on, op       bool
+		method, body string
+		err          error
+		want         int
+	}{
+		{false, true, "GET", "", nil, 404}, {true, false, "GET", "", nil, 403}, {true, true, "GET", "", nil, 200},
+		{false, true, "POST", `{"evidence_ref":"OPS-1"}`, nil, 404}, {true, false, "POST", `{"evidence_ref":"OPS-1"}`, nil, 403},
+		{true, true, "POST", `{}`, nil, 400}, {true, true, "POST", `{"evidence_ref":"OPS-1","force":true}`, nil, 400},
+		{true, true, "POST", `{"evidence_ref":"OPS-1"}`, nil, 200}, {true, true, "POST", `{"evidence_ref":"OPS-1"}`, metal.ErrConflict, 409},
+	} {
+		h := NewHandler(nil, nil, nil, nil, nil, "ops", "control")
+		h.SetMetal(metal.New(nil))
+		called := false
+		if tc.on {
+			h.SetMetalFence(func(context.Context) (metal.FenceReport, error) {
+				called = true
+				return metal.FenceReport{Closed: true, Engine: []string{}}, nil
+			}, func(_ context.Context, evidence, actor string) (metal.FenceReport, bool, error) {
+				called = evidence == "OPS-1" && actor != ""
+				return metal.FenceReport{Engine: []string{}}, false, tc.err
+			})
+		}
+		router := chi.NewRouter()
+		h.Routes(router)
+		req := httptest.NewRequest(tc.method, "/metal/fence", strings.NewReader(tc.body))
+		rc := &httpx.RequestContext{Sub: "tenant", Issuer: "tenant", Azp: "web"}
+		if tc.op {
+			rc = &httpx.RequestContext{Sub: "operator", Issuer: "ops", Azp: "control"}
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), rc)))
+		if w.Code != tc.want || called != (tc.want == 200 || tc.want == 409) || tc.want == 200 && !strings.Contains(w.Body.String(), `"engine_disagreements":[]`) {
+			t.Errorf("%+v: %d %s called=%v", tc, w.Code, w.Body, called)
+		}
+	}
+}

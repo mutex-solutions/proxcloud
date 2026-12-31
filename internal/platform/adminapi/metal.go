@@ -45,6 +45,11 @@ type MetalMaintainer interface {
 	Disagreements() []string
 }
 
+// SetMetalFence mounts the comparison after a restored database, and the way to open the fence again.
+func (h *Handler) SetMetalFence(compare func(context.Context) (metal.FenceReport, error), open func(ctx context.Context, evidence, actor string) (metal.FenceReport, bool, error)) {
+	h.metalFence, h.metalOpenFence = compare, open
+}
+
 // SetMetalMaintenance needs an install engine.
 func (h *Handler) SetMetalMaintenance(m MetalMaintainer) { h.metalMaintain = m }
 
@@ -98,6 +103,10 @@ func (h *Handler) MetalRoutes(r chi.Router) {
 				r.Post("/leases/{id}/return", h.metalReturn)
 				r.Get("/machines/{id}/maintenance", h.metalMaintenance)
 			}
+		}
+		if h.metalFence != nil {
+			r.Get("/fence", h.metalGetFence)
+			r.Post("/fence", h.metalPostFence)
 		}
 		if h.metalQualify != nil {
 			r.Get("/qualifications", h.metalQualifications)
@@ -222,6 +231,33 @@ func (h *Handler) metalBindNetwork(w http.ResponseWriter, r *http.Request) {
 		writeCreated(w, b)
 	} else {
 		writeEntity(w, b)
+	}
+}
+
+func (h *Handler) metalGetFence(w http.ResponseWriter, r *http.Request) {
+	out, err := h.metalFence(r.Context())
+	if !metalError(w, err) {
+		writeEntity(w, out)
+	}
+}
+
+func (h *Handler) metalPostFence(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		EvidenceRef string `json:"evidence_ref"`
+	}
+	if !metalBody(w, r, &in) {
+		return
+	}
+	if in.EvidenceRef == "" {
+		badRequest(w, "evidence_ref is required")
+		return
+	}
+	out, opened, err := h.metalOpenFence(r.Context(), in.EvidenceRef, h.actorEvent(r).Actor.ID)
+	if opened { // also when the report after it failed
+		h.logAdmin(r, "UPDATE", "METAL_FENCE", in.EvidenceRef, "")
+	}
+	if !metalError(w, err) {
+		writeEntity(w, out)
 	}
 }
 

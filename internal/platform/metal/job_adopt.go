@@ -159,6 +159,9 @@ func (r *Maintainer) compareRecords(ctx context.Context, age time.Duration) erro
 	if err != nil {
 		return err
 	}
+	if err := r.Store.compareMark(ctx, r.Engine); err != nil {
+		return err
+	}
 	rows, err := r.Store.db.Pool.Query(ctx, `SELECT m.id,m.node_uuid,m.stock_state,coalesce(l.id,''),coalesce(l.generation,0),coalesce(l.assignment_mode='rental' AND d.phase='delivered',false),
 EXISTS(SELECT 1 FROM metal_maintenance h WHERE h.machine_id=m.id AND h.ended_at IS NULL),
 EXISTS(SELECT 1 FROM metal_leases o WHERE o.machine_id=m.id AND o.assignment_mode='dedicated')

@@ -1,6 +1,7 @@
 package ironic
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -162,5 +163,56 @@ func TestMachineReads(t *testing.T) {
 	answers[""] = `{"nodes":[{"uuid":"` + nodeID + `","provision_state":"active"}]}`
 	if _, err := c.Assignments(ctx); !errors.Is(err, ErrRead) {
 		t.Error(err)
+	}
+}
+
+// The mark is in a record of its own that the first SetMark makes. No answer is not "no mark".
+func TestMark(t *testing.T) {
+	mark, status := "", 0
+	c, _, _ := direct(t, func(w http.ResponseWriter, r *http.Request, b []byte) {
+		const id = "5d3c0f6e-7f0b-4c43-9a35-6f1f6a0f2f61"
+		if want := "/v1/chassis"; r.URL.Path != want+"/"+id && (r.Method != "POST" || r.URL.Path != want) {
+			t.Errorf("%s %s", r.Method, r.URL)
+		}
+		switch {
+		case status != 0:
+			w.WriteHeader(status)
+			return
+		case mark == "" && r.Method != "POST":
+			w.WriteHeader(404)
+			return
+		case r.Method == "POST":
+			var in struct{ Extra map[string]string }
+			if json.Unmarshal(b, &in) != nil {
+				t.Error(string(b))
+			}
+			mark = in.Extra["proxcloud_mark"]
+			w.WriteHeader(201)
+		case r.Method == "PATCH":
+			var in []struct{ Op, Path, Value string }
+			if json.Unmarshal(b, &in) != nil || len(in) != 1 || in[0].Op != "add" || in[0].Path != "/extra/proxcloud_mark" {
+				t.Error(string(b))
+			}
+			mark = in[0].Value
+		}
+		fmt.Fprintf(w, `{"uuid":%q,"extra":{"proxcloud_mark":%q}}`, id, mark)
+	})
+	for _, want := range []string{"", "one", "two"} {
+		if want != "" {
+			if err := c.SetMark(t.Context(), want); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := c.Mark(t.Context()); err != nil || got != want {
+			t.Fatalf("mark %q %v, want %q", got, err, want)
+		}
+	}
+	for _, status = range []int{401, 500, 503} {
+		if _, err := c.Mark(t.Context()); !errors.Is(err, ErrRead) {
+			t.Errorf("status %d: %v", status, err)
+		}
+		if c.SetMark(t.Context(), "three") == nil {
+			t.Errorf("status %d: saved", status)
+		}
 	}
 }
