@@ -81,6 +81,21 @@ test("eject remains independent of the offer but requires an attached ISO, expli
   assert.equal(media.mediaActionReason({ source: { type: "image" } }, "rebuild"), undefined)
 })
 
+test("a rescue disc is judged by mediaAttached and its capabilities, without an ISO source", () => {
+  const rescue = { mediaAttached: true, capabilities: { ejectMedia: { available: true }, rebuild: { available: false, reason: "Eject the installation media first" }, resetPassword: { available: true } } }
+  assert.equal(media.mediaIsAttached(rescue), true)
+  assert.equal(media.mediaEjectReason(rescue, "SHUTOFF", true), undefined)
+  assert.match(media.mediaEjectReason(rescue, "ACTIVE", true), /Stop/)
+  assert.equal(media.mediaActionReason(rescue, "rebuild"), "Eject the installation media first")
+  assert.equal(media.mediaActionReason(rescue, "resetPassword"), undefined)
+  assert.match(media.mediaActionReason(rescue, "migrate"), /unavailable/)
+  assert.equal(media.mediaIsAttached({}), false)
+  assert.equal(media.mediaActionReason({}, "rebuild"), undefined)
+  assert.equal(media.mediaChangeReason("SHUTOFF", true), undefined)
+  assert.match(media.mediaChangeReason("ACTIVE", true), /Stop/)
+  assert.match(media.mediaChangeReason("SHUTOFF", false), /provider/)
+})
+
 test("the guest panel displays reservations without inferring missing network settings", () => {
   const render = (server) => renderToStaticMarkup(createElement(GuestInstallNetwork, { server: { data: { server } } }))
   const source = { type: "media" }

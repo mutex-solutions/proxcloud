@@ -6,6 +6,7 @@
 //   SET_PASSWORD{password} · RESCUE (result = generated password) / UNRESCUE ·
 //   REMOTECONTROL (result = remote_console map with .url) ·
 //   ADD/REMOVE_SECURITY_GROUP{name} · ATTACH_PORT/DETACH_PORT{portId} ·
+//   ATTACH_MEDIA{mediaId,slot} · BOOT_FROM_MEDIA · EJECT_MEDIA · SET_GUEST_AGENT{installed} (stopped server, ISO media) ·
 //   volume ATTACH/DETACH act on the VOLUME resource with data{serverId: <server row id>}.
 import { useLayoutEffect, useRef, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
@@ -40,12 +41,15 @@ import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
-import { mediaListKey } from "@/lib/customer-media"
-import { mediaActionReason, mediaEjectReason, type ServerMediaView } from "@/lib/server-media"
+import { mediaListKey, useCustomerMedia, useMediaCapabilities } from "@/lib/customer-media"
+import {
+  canInstallFromMedia, isMediaAction, MEDIA_ACTIONS, mediaActionReason, mediaChangeReason, mediaEjectReason, mediaIsAttached, readyInstallMedia,
+  type ServerMediaView,
+} from "@/lib/server-media"
 import { isValidServerName, SERVER_NAME_RULE } from "@/lib/server-name"
 import { fmtBytes, fmtDateTime, fmtGiB, fmtMiB, fmtMoney, fmtRate, timeAgo } from "@/lib/format"
 import { gpuFromFlavor, sameGpus } from "@/lib/quota"
-import { sameService, useCloudFeatures, useCloudList, useCloudResource, useCloudScope, useLocationForm, useFirewallNotEnforcing, useProjectId, usePublicNetworks, useServiceScope } from "@/lib/hooks"
+import { sameService, useCloudFeatures, useCloudList, useCloudResource, useCloudScope, useLocationForm, useFirewallNotEnforcing, useLocations, useProjectId, usePublicNetworks, useServiceScope } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 import { ServerProtection } from "./ServerProtection"
 import { ClusterMachine, ServerDeleteVolumes } from "./ServersPage"
@@ -104,6 +108,9 @@ export function ServerDetailPage() {
   // A machine of a cluster: what would take it or its disk from the cluster (delete, rebuild, restore) is not offered.
   const cluster = useServerCluster(pid, server ? [server] : [], dataUpdatedAt)
   const machineOf = server && cluster(server)
+  const mediaServiceId = server?.serviceId ?? ""
+  const onProxmox = useLocations(pid).data?.some((l) => l.serviceId === mediaServiceId && l.provider === "proxmox") ?? false
+  const mediaCaps = useMediaCapabilities(pid, mediaServiceId, onProxmox && !machineOf)
   const [pending, setPending] = useState<PendingAction>(null)
   const [dialog, setDialog] = useState<FormDialog>(null)
   const [renameVal, setRenameVal] = useState("")
@@ -135,15 +142,21 @@ export function ServerDetailPage() {
         toast.success(`Rescue started — admin password: ${d.result}`, { duration: 30000 })
       } else if (p.action === "SET_PASSWORD") {
         toast.success(`Password set for user ${(d?.result as { username?: string } | undefined)?.username ?? "(default)"}`)
-      } else if (p.action === "EJECT_MEDIA") {
-        toast.success("Installation media ejected")
-        if (scope) void qc.invalidateQueries({ queryKey: mediaListKey(pid, scope.serviceId) })
+      } else if (isMediaAction(p.action)) {
+        toast.success(MEDIA_ACTIONS[p.action])
       } else {
         toast.success(`${ACTION_LABELS[p.action] ?? "Action"} requested`)
       }
       invalidate()
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error, p) => {
+      toast.error(e.message)
+      // A refused or unconfirmed media change is never sent again from here: show what the server has now.
+      if (isMediaAction(p.action)) invalidate()
+    },
+    onSettled: (_d, _e, p) => {
+      if (isMediaAction(p.action) && scope) void qc.invalidateQueries({ queryKey: mediaListKey(pid, scope.serviceId) })
+    },
   })
 
   // Console opens OUR page (it renders noVNC against ProxCloud's proxied WebSocket and mints its own
@@ -233,9 +246,11 @@ export function ServerDetailPage() {
   const status = serverStatus(server)
   const media = s as ServerMediaView
   const fromISO = media.source?.type === "media"
-  const attachedISO = fromISO && media.source?.attached === true
-  const ejectReason = error ? "Refresh the server before ejecting its ISO."
-    : mediaEjectReason(media, status, !!scope && !!server.serviceId && scope.serviceId === server.serviceId)
+  const attachedISO = mediaIsAttached(media)
+  const scoped = !!scope && !!server.serviceId && scope.serviceId === server.serviceId
+  const ejectReason = error ? "Refresh the server before ejecting its ISO." : mediaEjectReason(media, status, scoped)
+  const mediaReason = error ? "Refresh the server before changing its installation media." : mediaChangeReason(status, scoped)
+  const canUseISO = !machineOf && mediaCaps.isSuccess && canInstallFromMedia(mediaCaps.data, mediaServiceId)
   const passwordReason = mediaActionReason(media, "resetPassword")
   const rebuildReason = mediaActionReason(media, "rebuild")
   const protectReason = mediaActionReason(media, "protect")
@@ -402,16 +417,34 @@ export function ServerDetailPage() {
 
       <FirewallNotEnforcingBanner pid={pid} />
 
-      {fromISO && <section aria-label="Installation media" className="mb-4 grid gap-2 rounded-md border p-3 text-sm">
+      {(fromISO || attachedISO || canUseISO) && <section aria-label="Installation media" className="mb-4 grid gap-3 rounded-md border p-3 text-sm">
         <h2 className="font-semibold">Installation media</h2>
-        <p>{attachedISO ? "Open the graphical console to install the operating system. After installing, stop the server, eject the ISO, then start it from disk."
+        <p>{attachedISO ? fromISO ? "Open the graphical console to install the operating system. After installing, stop the server, eject the ISO, then start it from disk."
+            : "An ISO is attached. When you are done with it, stop the server, eject the ISO, then start it from disk."
+          : !fromISO ? "Attach an ISO to repair this server from a rescue system. Attaching does not change its disks."
           : media.source?.attached === false ? "No installation ISO is attached." : "The attached medium could not be verified."}</p>
-        <p className="text-muted-foreground">Set up your login inside the guest; the portal does not configure it for you.</p>
+        {fromISO && <p className="text-muted-foreground">Set up your login inside the guest; the portal does not configure it for you.</p>}
+        {(fromISO || canUseISO) && mediaReason && <p id="iso-change-reason" className="text-muted-foreground">{mediaReason}</p>}
+        {canUseISO && <AttachMedia key={`${pid}/${resourceId}/${mediaServiceId}`} pid={pid} serviceId={mediaServiceId}
+          disabled={!!mediaReason || act.isPending} describedBy={mediaReason ? "iso-change-reason" : undefined}
+          onAttach={(data) => act.mutate({ action: "ATTACH_MEDIA", data })} />}
+        {attachedISO && canUseISO && <p className="text-muted-foreground">To start from an ISO attached as boot disc, choose Boot from ISO, start the server and open the console.</p>}
         {attachedISO && <div className="flex flex-wrap items-center gap-2">
+          {canUseISO && <Button variant="outline" size="sm" disabled={!!mediaReason || act.isPending}
+            aria-describedby={mediaReason ? "iso-change-reason" : undefined}
+            onClick={() => act.mutate({ action: "BOOT_FROM_MEDIA", data: {} })}>Boot from ISO</Button>}
           <Button variant="outline" size="sm" disabled={!!ejectReason || act.isPending}
             aria-describedby={ejectReason ? "iso-eject-reason" : undefined}
             onClick={() => setPending({ action: "EJECT_MEDIA", title: "Eject ISO", label: "eject the installation media and boot from disk on the next start", target: deleteTarget })}>Eject ISO</Button>
           {ejectReason && <p id="iso-eject-reason" className="text-muted-foreground">{ejectReason}</p>}
+        </div>}
+        {fromISO && <div className="flex flex-wrap items-center gap-2">
+          {/* Password reset is available on an ISO-installed server exactly while its agent is enabled; addressMode is not that state. */}
+          <Switch id="guest-agent" checked={!passwordReason} disabled={!!mediaReason || act.isPending}
+            aria-describedby={mediaReason ? "guest-agent-hint iso-change-reason" : "guest-agent-hint"}
+            onCheckedChange={(installed) => act.mutate({ action: "SET_GUEST_AGENT", data: { installed } })} />
+          <Label htmlFor="guest-agent">Guest agent installed</Label>
+          <p id="guest-agent-hint" className="text-muted-foreground">Install the QEMU guest agent in the guest first. Turning this on lets the portal use it.</p>
         </div>}
         {features.has("serverRebuild") && rebuildReason && <p className="text-muted-foreground">Rebuild: {rebuildReason}</p>}
         {features.has("serverPassword") && passwordReason && <p className="text-muted-foreground">Set password: {passwordReason}</p>}
@@ -829,6 +862,38 @@ export function ServerDetailPage() {
         </DialogContent>
       </Dialog>
     </>
+  )
+}
+
+// The ready ISOs of the server's own provider, and the drive to put one in: sata4 is the disc a server can boot from.
+function AttachMedia({ pid, serviceId, disabled, describedBy, onAttach }: {
+  pid: string; serviceId: string; disabled: boolean; describedBy?: string; onAttach: (data: { mediaId: string; slot: string }) => void
+}) {
+  const library = useCustomerMedia(pid, serviceId)
+  const [picked, setPicked] = useState("")
+  const [slot, setSlot] = useState("sata4")
+  const ready = library.isSuccess ? readyInstallMedia(library.data) : []
+  const mediaId = ready.some((r) => r.id === picked) ? picked : ""
+  if (library.isPending) return <p role="status">Loading ISO media…</p>
+  if (library.isError) return <p role="alert">ISO media could not be loaded. <Button variant="outline" size="sm" onClick={() => void library.refetch()}>Retry</Button></p>
+  if (!ready.length) return <p>No ready ISOs on this provider. <Link className="underline" to={`/p/${pid}/iso-media`}>Open ISO media</Link></p>
+  return (
+    <div className="flex flex-wrap items-end gap-2">
+      <div className="grid gap-1"><Label htmlFor="attach-iso">ISO</Label>
+        <Select value={mediaId} disabled={disabled} onValueChange={setPicked}>
+          <SelectTrigger id="attach-iso" className="w-64"><SelectValue placeholder="Choose an ISO" /></SelectTrigger>
+          <SelectContent>{ready.map((r) => <SelectItem key={r.id} value={r.id}>{r.name}{r.catalog ? " (catalog)" : ""}</SelectItem>)}</SelectContent>
+        </Select>
+      </div>
+      <div className="grid gap-1"><Label htmlFor="attach-slot">Use as</Label>
+        <Select value={slot} disabled={disabled} onValueChange={setSlot}>
+          <SelectTrigger id="attach-slot" className="w-44"><SelectValue /></SelectTrigger>
+          <SelectContent><SelectItem value="sata4">Boot disc</SelectItem><SelectItem value="sata5">Drivers disc</SelectItem></SelectContent>
+        </Select>
+      </div>
+      <Button variant="outline" size="sm" className="h-9" disabled={disabled || !mediaId} aria-describedby={describedBy}
+        onClick={() => onAttach({ mediaId, slot })}>Attach ISO</Button>
+    </div>
   )
 }
 

@@ -188,6 +188,8 @@ Send `{"action":"EJECT_MEDIA","data":{}}` or another action below to `POST /api/
 | `EJECT_MEDIA` | `{}` | Remove both customer CDs and boot from disk. Available with the offer closed if the store identity is unchanged. |
 | `SET_GUEST_AGENT` | `{"installed":true}` | Enable or disable the agent device on an ISO-installed server. Install the software in the guest separately. Password reset requires the agent to answer. |
 
+In the console, stop the server and use **Installation media** on its page: **Attach ISO** offers the ready ISOs of the server's own provider as boot disc or drivers disc, **Boot from ISO** makes the next start use the boot disc, and **Eject ISO** returns to the disk. ISO-installed servers also have the **Guest agent installed** switch. Attach and boot need an available installation offer and management permission; eject stays available without them. A refused change shows the reason and is not repeated automatically; reload the page to see the current state before trying again.
+
 Template rebuild is unavailable on ISO-installed servers. While media is attached, migration, protection, template rebuild and image capture are refused, including for shared stores until relocation has been qualified. Snapshots and backups retain their normal storage restrictions. On rollback or restore, the server stays stopped until customer CDs have been checked and reclaimed or dead references removed. The cleaner never removes the seed drive. Eject releases claims only after verifying the configuration; deleting a server releases claims but does not delete the media files.
 
 ### CPU type

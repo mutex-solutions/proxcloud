@@ -299,3 +299,17 @@ func TestMediaInstallClaimsSurviveUnknownAttach(t *testing.T) {
 		t.Fatal("ambiguous drive allowed")
 	}
 }
+
+func TestMediaRebuildReason(t *testing.T) {
+	for tags, want := range map[string]string{
+		rescuePrefix + "0123456789abcdef01234567;" + mediaAttachedTag: "Eject the installation media first",
+		mediaServerPrefix + "0123456789abcdef01234567":                "Use installation media to reinstall this server",
+	} {
+		server := map[string]any{"addresses": map[string]any{}}
+		mediaServerData(server, ClusterResource{Tags: tags, Status: "stopped"})
+		caps := server["capabilities"].(map[string]any)
+		if got := caps["rebuild"].(map[string]any)["reason"]; got != want {
+			t.Errorf("%s: %v, want %q", tags, got, want)
+		}
+	}
+}

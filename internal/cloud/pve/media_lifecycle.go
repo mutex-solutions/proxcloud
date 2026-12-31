@@ -49,10 +49,14 @@ func mediaServerData(server map[string]any, r ClusterResource) {
 	if installed && MediaStateGiB(mediaHardwareOf(r.Tags).Profile) > 0 {
 		eject = capability(false, "This operation is not qualified for servers with firmware state")
 	}
+	rebuild := capability(!attached, "Eject the installation media first")
+	if installed {
+		rebuild = capability(false, "Use installation media to reinstall this server")
+	}
 	server["capabilities"] = map[string]any{
 		"ejectMedia":    capability(attached && r.Status == "stopped" && r.Lock == "", "Stop the server with installation media attached"),
 		"resetPassword": capability(!installed || HasTag(r.Tags, mediaAgentTag), "Install and enable the guest agent or use the console"),
-		"rebuild":       capability(!installed && !attached, "Use installation media to reinstall this server"),
+		"rebuild":       rebuild,
 		"protect":       eject, "migrate": eject, "createImage": eject,
 	}
 }

@@ -64,18 +64,32 @@ export type ServerMediaView = {
     slot: string; role: "private" | "public"; mode: "dhcp" | "static" | "unknown"
     mac?: string; address?: string; prefix?: number; gateway?: string; dns?: string[]; mtu?: number
   }>
+  mediaAttached?: boolean
   capabilities?: Partial<Record<MediaAction, MediaCapability>>
 }
 
+export const MEDIA_ACTIONS = { ATTACH_MEDIA: "ISO attached", BOOT_FROM_MEDIA: "The next start boots from the ISO", EJECT_MEDIA: "Installation media ejected", SET_GUEST_AGENT: "Guest agent setting saved" } as const
+export type ServerMediaAction = keyof typeof MEDIA_ACTIONS
+
+export const isMediaAction = (action?: string): action is ServerMediaAction => !!action && Object.hasOwn(MEDIA_ACTIONS, action)
+
+// Only an ISO-installed server has a source; a rescue disc on any other server shows as mediaAttached alone.
+export const mediaIsAttached = (server: ServerMediaView) => server.mediaAttached === true || (server.source?.type === "media" && server.source.attached === true)
+
 export function mediaActionReason(server: ServerMediaView, action: MediaAction) {
-  if (server.source?.type !== "media") return undefined
+  if (server.source?.type !== "media" && !mediaIsAttached(server)) return undefined
   const cap = server.capabilities?.[action]
-  return cap?.available === true ? undefined : cap?.reason || "This action is unavailable for a server created from an ISO."
+  return cap?.available === true ? undefined : cap?.reason || "This action is unavailable for this server."
 }
 
 export function mediaEjectReason(server: ServerMediaView, status: string | undefined, scoped: boolean) {
-  if (server.source?.type !== "media" || server.source.attached !== true) return "No installation ISO is attached."
+  if (!mediaIsAttached(server)) return "No installation ISO is attached."
   if (!scoped) return "The server’s provider could not be verified."
   if (status !== "SHUTOFF") return "Stop the server before ejecting the ISO."
   return mediaActionReason(server, "ejectMedia")
+}
+
+export function mediaChangeReason(status: string | undefined, scoped: boolean) {
+  if (!scoped) return "The server’s provider could not be verified."
+  return status === "SHUTOFF" ? undefined : "Stop the server before changing its installation media or guest agent."
 }
