@@ -2745,6 +2745,7 @@ bounded to 45 seconds. A failed one leaves the others provisioned, and it is rec
 project, retried when the project is next opened and no more than once in 5 minutes, and in `provisionError` on the
 provider's row, which the provider's page shows. A project on no provider at all gets an error on every open until one attaches, also inside
 the 5 minutes when nothing is tried. An operator can also attach the provider by hand.
+On a project that is being deleted, `provisionFailures` says why an object store still holds its buckets.
 
 Accessors: `IsCephS3`, `S3Endpoint`, `AdminAPIURL`, `S3WebsiteEndpoint`,
 `CephRegion`, `UIDPrefix`, `RGWUIDFor(projectID)`, `DefaultQuotaGiB`, and
@@ -2830,7 +2831,7 @@ Beyond bucket + object CRUD, buckets expose an S3 feature surface:
   secrets is therefore in the audit log; with `?secrets=false` it holds no secret
   and is not.
 - **Bucket settings** (cloud actions on the BUCKET resource) — versioning, object
-  lock (create-time, **GOVERNANCE only** so teardown can still purge), per-bucket
+  lock (create-time, **GOVERNANCE only**, which [teardown can still purge](managed-object-storage.md#locked-objects-at-the-end-of-a-project)), per-bucket
   quota, lifecycle, CORS, tagging, raw bucket-policy passthrough, read-only
   index-type/placement.
 - **Static website** — `PutBucketWebsite` + an anonymous-read bucket **policy**

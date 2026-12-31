@@ -5,10 +5,12 @@ package project
 // anchors (PVE pool, RGW user, namespaces) — it can never touch another project.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -454,21 +456,24 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 			// from current service config — a uidPrefix change between provision and teardown would
 			// otherwise target a user that never existed and leave the real one undeprovisioned.
 			rgwUID := es.RGWUIDFor(p.ID)
+			var access, secret string // Ceph deletes locked objects with the project's own key alone
 			if h.cephCreds != nil {
 				if cred, _ := h.cephCreds.Get(ctx, p.ID, svcID); cred != nil && cred.RGWUID != "" {
-					rgwUID = cred.RGWUID
+					rgwUID, access, secret = cred.RGWUID, cred.AccessKey, cred.SecretKey
 				}
 			}
-			adminCC, cerr := es.ObjectClient(ctx, region, "", "", rgwUID, h.cloud.DB())
+			adminCC, cerr := es.ObjectClient(ctx, region, access, secret, rgwUID, h.cloud.DB())
 			if cerr != nil {
 				// Could not even build the admin client → cloud credentials are NOT revoked. Keep every
 				// local credential record so a re-run / operator can still revoke, and report the failure.
 				slog.Error("teardown: build ceph admin client", "project", p.ID, "serviceId", svcID, "err", cerr)
 				cephRevokeFailed = true
+				h.noteNotDeleted(ctx, p, svcID, cerr)
 				continue
 			}
 			now := time.Now().UTC()
 			var stillLeft []cloud.CloudResource
+			var notDeleted error // the first reason
 			for i := range remaining {
 				res := &remaining[i]
 				if res.ServiceID != svcID || res.Type != cloud.TypeBucket {
@@ -476,6 +481,8 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 					continue
 				}
 				if derr := adminCC.ForceDeleteBucket(ctx, res.ExternalID); derr != nil {
+					slog.Error("teardown: delete bucket", "project", p.ID, "serviceId", svcID, "externalId", res.ExternalID, "err", derr)
+					notDeleted = cmp.Or(notDeleted, derr)
 					stillLeft = append(stillLeft, *res)
 					continue
 				}
@@ -517,6 +524,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 				// revoked on a retry; do not blank the only record that identifies it.
 				slog.Error("teardown: purge ceph user", "project", p.ID, "rgwUid", rgwUID, "err", perr)
 				cephRevokeFailed = true
+				notDeleted = cmp.Or(notDeleted, perr)
 			} else if h.cephCreds != nil {
 				if derr := h.cephCreds.Delete(ctx, p.ID, svcID); derr != nil {
 					// RGW user purged but the local record remains — report it so teardown is retried
@@ -525,6 +533,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 					cephRevokeFailed = true
 				}
 			}
+			h.noteNotDeleted(ctx, p, svcID, notDeleted)
 			continue
 		}
 		if es.IsProxmox() {
@@ -816,6 +825,26 @@ func (h *Handler) dropProjectRows(ctx context.Context, projectID string) {
 	// The orders of certificates stay: they are what the authorities count by, and the receipts of revocations.
 	if err := h.certDropAccounts(ctx); err != nil {
 		slog.Warn("teardown: delete accounts at certificate authorities", "project", projectID, "err", err)
+	}
+}
+
+// noteNotDeleted shows the operator at the project why its data on a provider is still there, where the provisioning
+// failures are shown; nil takes the reason away. A pass that was cut has none: the next one goes on.
+func (h *Handler) noteNotDeleted(ctx context.Context, p *Project, serviceID string, why error) {
+	if _, known := p.ProvisionFailures[serviceID]; ctx.Err() != nil || why == nil && !known {
+		return
+	}
+	failures := maps.Clone(p.ProvisionFailures)
+	delete(failures, serviceID)
+	if why != nil {
+		if failures == nil {
+			failures = map[string]ProvisionFailure{}
+		}
+		failures[serviceID] = ProvisionFailure{Message: why.Error(), At: time.Now().UTC()}
+	}
+	p.ProvisionFailures = failures
+	if err := h.svc.repo.SetProvisionFailures(ctx, p.ID, failures); err != nil {
+		slog.Warn("teardown: record why a provider's data is still there", "project", p.ID, "serviceId", serviceID, "err", err)
 	}
 }
 

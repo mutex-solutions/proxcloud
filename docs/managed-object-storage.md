@@ -215,6 +215,8 @@ To stop new buckets without losing usage updates, use [New resources](cloud-inte
   removes every statement that gives something without a key and keeps grants to keys and every `Deny`. RustFS 1.0.7 lets nobody
   in by a bucket or object ACL, so the policy decides alone. No setting forbids public buckets on a site: a customer who can
   manage a bucket can publish it, in the console or by policy. See [the API](api.md#who-can-use-a-bucket-without-a-key).
+- **Object Lock**: chosen when a bucket is created, with `GOVERNANCE` retention. A customer's delete of a bucket is refused
+  while anything is in it. See [the end of a project](#locked-objects-at-the-end-of-a-project).
 - **Quotas**: a project quota (sum of bucket quotas, enforced by the API) and a per-bucket HARD quota, bytes only
   (objects are not counted). An upload over the quota answers `409` in the console and the API. The store enforces a bucket quota fail-open for a few seconds after a bucket is
   created and it is never a billing guarantee; see `docs/cloud-integration.md`.
@@ -226,6 +228,22 @@ To stop new buckets without losing usage updates, use [New resources](cloud-inte
   After a restart the store can report an old count. From v0.18.1 the portal checks the count against the store's start time
   before [using it for billing](cloud-integration.md#sizes-after-a-restart-of-a-rustfs-store).
   On a platform release before 0.18.0 [the sizes can be wrong, and far too small](#the-size-of-a-large-bucket).
+
+### Locked objects at the end of a project
+
+Deleting a project deletes its buckets with everything in them. `GOVERNANCE` retention, a legal hold and a bucket policy
+that denies everybody do not stop that. What protects locked objects from a mistaken project delete is the grace time of a
+scheduled deletion; an immediate delete has none.
+
+RustFS refuses to delete a bucket with Object Lock as a whole. ProxCloud then deletes its versions and delete markers in
+batches of 500, ends its open multipart uploads, and deletes the bucket. A run that is cut goes on at the next one, which
+starts within a minute or so. On Ceph the same happens where RGW refuses the purge, with the project's own key.
+
+`COMPLIANCE` retention is not offered in the console or the API, but a customer can set it on an object with an S3 client.
+Nobody can delete such an object before its retention ends, the operator neither. The project then stays
+`DELETE_IN_PROGRESS`, and its page in the operator console shows the bucket and a date under **Cloud services** ("Not
+deleted yet on ..."). There is nothing to do: the deletion goes on by itself after that date. Any other refusal of the
+store is shown there too, with the store's own text; the deletion job tries again until it is solved.
 
 ### Request and egress metering preview
 

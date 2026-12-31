@@ -530,32 +530,31 @@ func (r *rustfsBackend) EnsureProjectUser(ctx context.Context, _ string) (string
 
 // PurgeProjectUser removes the project's buckets (data included), its user and its policy.
 func (r *rustfsBackend) PurgeProjectUser(ctx context.Context) error {
-	ctx, release, err := r.lockPolicy(ctx)
-	if err != nil {
-		return err
-	}
-	defer release()
+	return r.purgeSteps(ctx, r.purgeUserStep)
+}
+
+func (r *rustfsBackend) purgeUserStep(ctx context.Context) (done bool, err error) {
 	names, creating, err := r.projectPolicy(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, name := range names {
-		if err := r.forceDelete(ctx, name); err != nil {
-			return err
+		if gone, err := r.forceDelete(ctx, name); !gone || err != nil {
+			return false, err
 		}
 	}
 	for _, name := range creating {
 		if err := r.deleteUnfinishedBucket(ctx, name); err != nil {
-			return fmt.Errorf("rustfs: bucket %s of an interrupted create: %w", name, err)
+			return false, fmt.Errorf("rustfs: bucket %s of an interrupted create: %w", name, err)
 		}
 	}
 	if err := r.adminDo(ctx, "DELETE", "/remove-user", urlValues("accessKey", r.uid), nil, nil); err != nil && !isAdminNotFound(err) {
-		return err
+		return false, err
 	}
 	if err := r.adminDo(ctx, "DELETE", "/remove-canned-policy", urlValues("name", r.uid), nil, nil); err != nil && !isAdminNotFound(err) {
-		return err
+		return false, err
 	}
-	return nil // also on a store that an install has built since the project was attached: it knows neither
+	return true, nil // also on a store that an install has built since the project was attached: it knows neither
 }
 
 // CreateChildKey creates an IAM user with no identity policy: it reaches nothing until a bucket grants it.
@@ -1122,33 +1121,59 @@ func (r *rustfsBackend) DeleteBucket(ctx context.Context, name string) error {
 }
 
 // ForceDeleteBucket is the teardown path: bucket and objects go. A name this project does not own is a no-op,
-// so a stale row can never destroy another tenant's bucket. Refused for Object Lock buckets by RustFS >= 1.0.2.
+// so a stale row can never destroy another tenant's bucket.
 func (r *rustfsBackend) ForceDeleteBucket(ctx context.Context, bucket string) error {
-	ctx, release, err := r.lockPolicy(ctx)
-	if err != nil {
-		return err
-	}
-	defer release()
-	err = r.assertOwnedBucket(ctx, bucket)
-	if errors.Is(err, ErrBucketNotOwned) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if err := r.forceDelete(ctx, bucket); err != nil {
-		return err
-	}
-	return r.dropFromPolicy(ctx, bucket)
+	return r.purgeSteps(ctx, func(ctx context.Context) (bool, error) {
+		err := r.assertOwnedBucket(ctx, bucket)
+		if errors.Is(err, ErrBucketNotOwned) {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if gone, err := r.forceDelete(ctx, bucket); !gone || err != nil {
+			return false, err
+		}
+		return true, r.dropFromPolicy(ctx, bucket)
+	})
 }
 
-func (r *rustfsBackend) forceDelete(ctx context.Context, bucket string) error {
-	_, err := r.adminS3.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: &bucket},
-		s3.WithAPIOptions(smithyhttp.AddHeaderValue("x-rustfs-force-delete", "true")))
-	if err != nil && !notFound(err, "NoSuchBucket") {
-		return err
+// purgeSteps runs step until it is done, each time under the policy lock alone: with millions of versions a purge takes
+// hours, and every bucket create on the store waits for the lock. So each step has to check the ownership again.
+func (r *rustfsBackend) purgeSteps(ctx context.Context, step func(context.Context) (done bool, err error)) error {
+	locked := func() (bool, error) {
+		ctx, release, err := r.lockPolicy(ctx)
+		if err != nil {
+			return false, err
+		}
+		defer release()
+		return step(ctx)
 	}
-	return nil
+	for {
+		if done, err := locked(); done || err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(rustfsPurgePause):
+		}
+	}
+}
+
+// rustfsPurgePause lets the other replicas have the policy lock, which they ask for every 100 ms.
+const rustfsPurgePause = 250 * time.Millisecond
+
+// forceDelete deletes the bucket with its objects, or one batch of them where RustFS refuses that (purgeStep): since
+// 1.0.2 it does for every bucket with Object Lock.
+func (r *rustfsBackend) forceDelete(ctx context.Context, bucket string) (gone bool, err error) {
+	_, err = r.adminS3.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: &bucket},
+		s3.WithAPIOptions(smithyhttp.AddHeaderValue("x-rustfs-force-delete", "true")))
+	if deleteRefused(err) {
+		return purgeStep(ctx, r.adminS3, bucket)
+	}
+	err = ignoreNoBucket(err)
+	return err == nil, err
 }
 
 // The caller holds the policy lock from the ownership check through the delete.

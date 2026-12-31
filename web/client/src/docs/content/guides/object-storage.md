@@ -105,7 +105,8 @@ rclone check ./folder mystore:my-bucket/folder
 Open a bucket's menu and choose **Settings**:
 
 - **Versioning** — keep previous versions of every object, so an overwrite or delete is recoverable. Old versions keep counting toward the storage you're billed for; once enabled, versioning can be suspended but not fully turned off.
-- **Object lock** — protect objects from deletion for a retention period (write-once-read-many). This can only be chosen **when the bucket is created**, and it turns on versioning.
+- **Object lock** — protect objects from deletion for a retention period (write-once-read-many). This can only be chosen **when the bucket is created**, and it turns on versioning. A bucket cannot be deleted while objects are in it. **Deleting the whole project deletes locked objects too**, whatever their retention: the time in which you can cancel a scheduled deletion is what protects them.
+  If you set `COMPLIANCE` retention yourself with an S3 client, nobody can delete the object before it ends, and the project's deletion waits for that.
 - **Quota** — cap a bucket's size and/or object count.
 - **Lifecycle** — automatically delete objects after a number of days, optionally by key prefix. Useful for logs and temporary files — expired objects stop being billed.
 - **Policy** — advanced: paste a raw S3 bucket policy for fine-grained rules.

@@ -40,7 +40,7 @@ type apiProject struct {
 	BillingProfileID    string                  `json:"billing_profile_id,omitempty"`
 	ProvisionedServices []apiProvisionedService `json:"provisioned_services"`
 	// ProvisionFailures is what provision could not attach and a later open retries: the answer is still 200 when the project
-	// got onto another provider.
+	// got onto another provider. On a project that is being deleted it says why its data there is not gone yet.
 	ProvisionFailures []apiProvisionFailure `json:"provision_failures,omitempty"`
 	Members           []apiProjectMember    `json:"members"`
 }
