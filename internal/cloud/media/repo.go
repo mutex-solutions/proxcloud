@@ -70,8 +70,13 @@ func (r Row) QuotaBytes() int64 {
 	// provider attempt, a provider volume, or staging bytes whose cleanup has
 	// not finished. Release quota only after every such hold is gone.
 	held := max(r.StagingBytes, int64(0))
-	if r.State != Failed || r.InFlight() || r.Volume != "" {
+	if r.State != Failed || r.Volume != "" {
 		held = max(held, r.Size)
+	}
+	for _, a := range r.Attempts {
+		if !a.Settled || r.Volume != "" && r.Volume == a.Storage+":iso/"+a.Name {
+			held = max(held, r.Size, a.Size)
+		}
 	}
 	return held
 }
