@@ -1535,7 +1535,7 @@ func TestRegistryChecks(t *testing.T) {
 	free := map[string]string{"copy": "warn", "namespace": "ok", "address": "ok", "dns": "ok", "space": "ok"}
 	check("before it is built", free)
 	in.Spec.Registry.ImageReportClaim = "reports"
-	free["reports"] = CheckWarn
+	free["reports"] = CheckFail
 	check("missing report claim", free)
 	fake.put(registryPVC+"reports", meta("reports", nil))
 	free["reports"] = CheckOK

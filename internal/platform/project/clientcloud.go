@@ -223,7 +223,13 @@ func (h *Handler) projectServices(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if es.IsDbaas() || es.IsKamaji() {
-			if cidrs, err := h.esSvc.PlatformCIDRs(r.Context(), es); err == nil {
+			cidrs, known, err := h.esSvc.ClusterPlatformCIDRs(r.Context(), es, "")
+			if err == nil && !known { // those a new cluster of this project would get
+				if compute, cerr := h.kamajiCompute(r.Context(), p, es.KamajiConfig().Defaults); cerr == nil {
+					cidrs, _, err = h.esSvc.ClusterPlatformCIDRs(r.Context(), es, compute.ID)
+				}
+			}
+			if err == nil {
 				dto["platform_access"] = cloud.PlatformAccess(cidrs)
 			}
 		}

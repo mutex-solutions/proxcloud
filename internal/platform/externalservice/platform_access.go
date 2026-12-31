@@ -158,35 +158,81 @@ func (s *Service) NormalizePlatformAccess(ctx context.Context, es *ExternalServi
 	return nil
 }
 
-// PlatformCIDRs resolves the location, never a region or the first provider. Recheck the
-// exclusions on use: a new pool or translated source can make a stored setting unsafe.
+// PlatformCIDRs resolves the location, never a region or the first provider.
 func (s *Service) PlatformCIDRs(ctx context.Context, es *ExternalService) ([]string, error) {
+	cidrs, _, err := s.ClusterPlatformCIDRs(ctx, es, "")
+	return cidrs, err
+}
+
+// ClusterPlatformCIDRs are the addresses for a cluster of es whose workers are on the Proxmox provider computeID. It
+// counts only for a Kubernetes provider without a location of its own; with computeID "" the only Proxmox provider is
+// taken. known is false when such a provider has several to choose from: the caller then has to say which.
+func (s *Service) ClusterPlatformCIDRs(ctx context.Context, es *ExternalService, computeID string) (cidrs []string, known bool, err error) {
 	if s == nil {
-		return nil, nil
+		return nil, true, nil
 	}
 	id, err := s.LocationOf(ctx, es)
-	if err != nil || id == "" {
-		return nil, err
+	if err != nil {
+		return nil, false, err
+	}
+	if id == "" && es.IsKamaji() {
+		if id = computeID; id == "" {
+			var pves []ExternalService
+			if err := s.repo.col.Find(ctx, pgdoc.M{"config.provider": "proxmox"}, &pves); err != nil {
+				return nil, false, err
+			}
+			if len(pves) > 1 {
+				return nil, false, nil
+			}
+			if len(pves) == 1 {
+				id = pves[0].ID
+			}
+		}
+	}
+	if id == "" {
+		return nil, true, nil
 	}
 	location, err := s.repo.FindByID(ctx, id)
 	if err != nil || location == nil || !location.IsProxmox() {
-		return nil, err
+		return nil, err == nil, err
 	}
+	cidrs, problems, err := s.usablePlatformAccess(ctx, location)
+	if len(problems) > 0 {
+		slog.WarnContext(ctx, "platform addresses left out", "location", id, "reasons", problems)
+	}
+	return cidrs, err == nil, err
+}
+
+// PlatformAddressNotes says which stored addresses of a Proxmox provider are not applied, for its page.
+func (s *Service) PlatformAddressNotes(ctx context.Context, location *ExternalService) ([]string, error) {
+	if s == nil || !location.IsProxmox() {
+		return nil, nil
+	}
+	_, problems, err := s.usablePlatformAccess(ctx, location)
+	return problems, err
+}
+
+// Recheck the exclusions on use: a new pool or translated source can make a stored address unsafe. Only that one is left
+// out, the others stay.
+func (s *Service) usablePlatformAccess(ctx context.Context, location *ExternalService) (cidrs, problems []string, err error) {
 	block, _ := location.Config["platformAccess"].(map[string]any)
 	list := strList(block["cidrs"])
 	if enabled, set := block["enabled"]; set && enabled != true || len(list) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	site, err := s.platformSite(ctx, location)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	cidrs, err := site.addresses(list)
-	if err != nil {
-		slog.WarnContext(ctx, "platform addresses no longer usable", "location", id, "err", err)
-		return nil, nil
+	for _, c := range list {
+		ok, err := site.addresses([]string{c})
+		if err != nil {
+			problems = append(problems, err.Error()+". It is not applied to any database or cluster")
+			continue
+		}
+		cidrs = append(cidrs, ok...)
 	}
-	return cidrs, nil
+	return cidrs, problems, nil
 }
 
 // FillPlatformAccess is also run by the regular sync, for installations made since startup.

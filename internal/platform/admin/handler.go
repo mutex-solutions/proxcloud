@@ -1264,6 +1264,17 @@ func (h *Handler) serviceByID(w http.ResponseWriter, r *http.Request) {
 	if herr := h.kamajiAddressNote(r.Context(), doc); httpx.WriteError(w, herr) {
 		return
 	}
+	if h.esSvc != nil {
+		if cfg, _ := doc["config"].(map[string]any); cfg["provider"] == "proxmox" && cfg["platformAccess"] != nil {
+			notes, err := h.esSvc.PlatformAddressNotes(r.Context(), &externalservice.ExternalService{ID: chi.URLParam(r, "id"), Config: cfg})
+			if httpx.WriteError(w, err) {
+				return
+			}
+			if len(notes) > 0 {
+				doc["configNotes"] = notes
+			}
+		}
+	}
 	if h.cloud != nil { // read here, not stored on the provider: the projects the state sampler cannot prove now
 		state, err := h.cloud.MeterState(r.Context(), chi.URLParam(r, "id"))
 		if httpx.WriteError(w, err) {

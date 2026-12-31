@@ -138,7 +138,9 @@ func TestClusterPlatformAccessStopsOnLeaseLoss(t *testing.T) {
 		cancel() // the worker was delayed immediately after acquisition
 		return work, func() { released++ }, true, nil
 	}
-	err := svc.syncPlatformAccess(t.Context(), app, spec.ID, []string{"192.0.2.20/32"})
+	err := svc.syncPlatformAccess(t.Context(), app, spec.ID, func(context.Context, map[string]any, string) ([]string, error) {
+		return []string{"192.0.2.20/32"}, nil
+	})
 	if !errors.Is(err, context.Canceled) || api.patch != nil || released != 1 || t.Context().Err() != nil {
 		t.Errorf("err=%v, patch=%v, releases=%d, parent err=%v", err, api.patch, released, t.Context().Err())
 	}

@@ -163,6 +163,8 @@ Seed-file twin of the form: `deploy/seed/external-service-dev.json`
 (`config.cluster.allowedCidrs`); with no default, the API is unrestricted by source address. For a restricted cluster,
 ProxCloud also allows the location's [Platform addresses](configuration.md#cloud-providers) for updates and checks.
 They do not replace any customer entry, and Kubernetes authentication and authorization still apply.
+For a provider that [names no Proxmox](#which-proxmox-a-cluster-is-on), these are the addresses of the Proxmox provider
+that hosts the cluster's workers.
 
 The customer changes the list later with **Allowed API CIDRs** on the cluster's page, or with the action
 `SET_ALLOWED_CIDRS {"allowedCidrs": [...]}`. It replaces the whole list, and an empty one opens the API to every source

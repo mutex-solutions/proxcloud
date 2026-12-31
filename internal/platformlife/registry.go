@@ -780,11 +780,13 @@ func (p Preflight) registryChecks(ctx context.Context, in *Installation) []Check
 	out := []Check{{ID: "registry-copy", Status: CheckWarn, Message: "The images are on one disk of the platform's own storage. There is no copy outside the host: if that storage is lost, so are they."}}
 	if name := r.ImageReportClaim; registryReportClaimOK(name) {
 		c := Check{ID: "registry-reports", Status: CheckWarn, Message: "Cannot check the image report claim without the platform cluster. Leave spec.registry.imageReportClaim empty until the registry is built."}
-		if p.Workload != nil {
+		if p.Workload == nil && !built {
+			c.Status = CheckFail // the apply needs the claim, and nothing has made its namespace yet
+		} else if p.Workload != nil {
 			if why, err := registryReportProblem(ctx, p.Workload, name); err != nil {
 				c.Message = "Could not check the image report claim in namespace registry: " + err.Error()
 			} else if why != "" {
-				c.Message = why
+				c.Status, c.Message = CheckFail, why // the apply stops on it
 			} else {
 				c.Status, c.Message = CheckOK, "Image report claim registry/"+name+" exists. Its producer must be able to write while the front mounts it read-only."
 			}

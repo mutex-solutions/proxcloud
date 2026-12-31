@@ -176,6 +176,22 @@ func (p *ClusterSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, 
 // SyncPlatformAccess updates existing clusters independently of inventory: disabling a project or offering does
 // not stop its Kubernetes API. An empty list removes the maintenance grants.
 func (s *Service) SyncPlatformAccess(ctx context.Context, cidrs []string) error {
+	return s.syncPlatformAccessOf(ctx, func(context.Context, map[string]any, string) ([]string, error) { return cidrs, nil })
+}
+
+// SyncPlatformAccessByCompute is SyncPlatformAccess for a provider whose clusters are on several Proxmox providers: of
+// answers the addresses for the one recorded on a cluster ("" = none recorded). A nil answer leaves the cluster as it is.
+func (s *Service) SyncPlatformAccessByCompute(ctx context.Context, of func(ctx context.Context, computeID string) ([]string, error)) error {
+	return s.syncPlatformAccessOf(ctx, func(ctx context.Context, app map[string]any, id string) ([]string, error) {
+		computeID, err := s.computeRecord(ctx, NamespaceFor(digStr(app, "metadata", "labels", LabelProject)), id)
+		if err != nil {
+			return nil, err
+		}
+		return of(ctx, computeID)
+	})
+}
+
+func (s *Service) syncPlatformAccessOf(ctx context.Context, of func(ctx context.Context, app map[string]any, id string) ([]string, error)) error {
 	apps, err := s.api.ListApplications(ctx, s.cfg.ArgoNamespace, LabelService+"="+s.serviceID+","+LabelManagedBy+"="+ManagedByValue)
 	if err != nil {
 		return err
@@ -187,7 +203,7 @@ func (s *Service) SyncPlatformAccess(ctx context.Context, cidrs []string) error 
 		if id == "" || dig(app, "metadata", "deletionTimestamp") != nil {
 			continue
 		}
-		if err := s.syncPlatformAccess(ctx, app, id, cidrs); err != nil {
+		if err := s.syncPlatformAccess(ctx, app, id, of); err != nil {
 			if errors.Is(err, kamajik8s.ErrUnreachable) {
 				return fmt.Errorf("cluster %s: %w", id, err) // each further write could wait as long
 			}
@@ -199,12 +215,16 @@ func (s *Service) SyncPlatformAccess(ctx context.Context, cidrs []string) error 
 
 // Use a revision-checked merge patch, not PatchClusterApp: a full apply also updates worker repair settings.
 // The lock excludes other portal writers; the resourceVersion excludes a sync or delete that started after List.
-func (s *Service) syncPlatformAccess(ctx context.Context, app map[string]any, id string, cidrs []string) error {
+func (s *Service) syncPlatformAccess(ctx context.Context, app map[string]any, id string, of func(context.Context, map[string]any, string) ([]string, error)) error {
 	source := dig(app, "spec", "source")
 	network, _ := dig(app, "spec", "source", "helm", "valuesObject", "kamajiControlPlane", "network").(map[string]any)
 	stored, _ := network[apiSourceRanges].([]any)
 	if len(stored) == 0 {
 		return nil // never restrict an open cluster or rewrite an unreadable list
+	}
+	cidrs, err := of(ctx, app, id)
+	if err != nil || cidrs == nil {
+		return err
 	}
 	next := map[string]any{}
 	cloud.SetAllowedCIDRs(next, apiSourceRanges, cloud.ClientAllowedCIDRs(network, apiSourceRanges), cidrs)

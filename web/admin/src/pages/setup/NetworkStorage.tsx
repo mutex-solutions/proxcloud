@@ -28,7 +28,7 @@ const NONE = "-"
 
 // The stored provider, or the step's loading, error and no-provider states.
 function useStoredProvider(serviceId: string) {
-  return useAdminGet<{ name?: string; config?: Doc }>(`/admin/service/${serviceId}`, !!serviceId)
+  return useAdminGet<{ name?: string; config?: Doc; configNotes?: string[] }>(`/admin/service/${serviceId}`, !!serviceId)
 }
 function ProviderGate({ serviceId, q, children }: { serviceId: string; q: ReturnType<typeof useStoredProvider>; children: React.ReactNode }) {
   if (!serviceId) return <p className="text-sm text-muted-foreground">Save a Proxmox provider first (step 2).</p>
@@ -90,7 +90,7 @@ export function NetworkStep({ step, serviceId, seedUrl, peers }: { step?: SetupS
       <ProviderGate serviceId={serviceId} q={q}>
         {/* Each form remounts only when the block it edits changes, so saving one keeps the other's unsaved edits. */}
         <NetworkForm key={`network-${JSON.stringify(cfg.network ?? {})}`} serviceId={serviceId} cfg={cfg} peers={peers} />
-        <PlatformAddresses key={`${serviceId}-${JSON.stringify(cfg.platformAccess)}`} serviceId={serviceId} cfg={cfg} />
+        <PlatformAddresses key={`${serviceId}-${JSON.stringify(cfg.platformAccess)}`} serviceId={serviceId} cfg={cfg} notes={q.data?.configNotes} />
         <SeedsForm key={`seeds-${JSON.stringify(cfg.metadata ?? {})}`} serviceId={serviceId} cfg={cfg} seedUrl={seedUrl} />
       </ProviderGate>
     </StepCard>
@@ -296,7 +296,7 @@ function NetworkForm({ serviceId, cfg, peers: others }: { serviceId: string; cfg
   )
 }
 
-function PlatformAddresses({ serviceId, cfg }: { serviceId: string; cfg: Doc }) {
+function PlatformAddresses({ serviceId, cfg, notes }: { serviceId: string; cfg: Doc; notes?: string[] }) {
   const invalidate = useInvalidateSetup()
   const [enabled, setEnabled] = useState(cfg.platformAccess?.enabled !== false)
   const [addresses, setAddresses] = useState<string>((cfg.platformAccess?.cidrs ?? []).join(", "))
@@ -328,6 +328,7 @@ function PlatformAddresses({ serviceId, cfg }: { serviceId: string; cfg: Doc }) 
           when the portal connects. Never use a tenant address or shared NAT. Clearing the list keeps it empty.
         </p>
         {cfg.platformAccessSource && <p className="text-xs text-muted-foreground">Filled from the {cfg.platformAccessSource}. Check that only the portal uses these addresses.</p>}
+        {notes?.map((note) => <p key={note} className="break-words text-xs text-destructive">{note}</p>)}
       </div>
       <p className="text-sm text-muted-foreground">
         Changes, including removals, reach existing services on the next sync after any pending change finishes.

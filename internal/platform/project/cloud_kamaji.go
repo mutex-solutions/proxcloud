@@ -98,7 +98,7 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 		return
 	}
 	defer release()
-	spec.PlatformCIDRs, err = h.esSvc.PlatformCIDRs(ctx, es)
+	spec.PlatformCIDRs, _, err = h.esSvc.ClusterPlatformCIDRs(ctx, es, compute.ID)
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -522,7 +522,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, httpx.BadRequest(err.Error()))
 			return true
 		}
-		platform, err := h.esSvc.PlatformCIDRs(r.Context(), es)
+		platform, err := h.kamajiClusterPlatformCIDRs(r.Context(), proj, es, ks, cr.ExternalID)
 		if err != nil {
 			h.fail(w, err)
 			return true
@@ -955,4 +955,24 @@ func kamajiNodeGroups(v any) ([]kamaji.NodeGroup, error) {
 		}
 	}
 	return groups, nil
+}
+
+// kamajiClusterPlatformCIDRs are the Platform addresses for an existing cluster. Where the provider names no location and
+// there are several Proxmox providers, they are those of the one that hosts its workers. A cluster whose host cannot be
+// told gets none: the customer's own change of the list must not wait for that.
+func (h *Handler) kamajiClusterPlatformCIDRs(ctx context.Context, p *Project, es *externalservice.ExternalService, ks *kamaji.Service, clusterID string) ([]string, error) {
+	cidrs, known, err := h.esSvc.ClusterPlatformCIDRs(ctx, es, "")
+	if err != nil || known {
+		return cidrs, err
+	}
+	recorded, err := kamajiRecorded(ctx, ks, clusterID)
+	if err == nil {
+		var compute *externalservice.ExternalService
+		if compute, err = h.kamajiComputeOf(ctx, p, recorded, ks.Config().Defaults); err == nil {
+			cidrs, _, err = h.esSvc.ClusterPlatformCIDRs(ctx, es, compute.ID)
+			return cidrs, err
+		}
+	}
+	slog.WarnContext(ctx, "kamaji: no platform addresses, the cluster's Proxmox provider is not known", "cluster", clusterID, "err", err)
+	return nil, nil
 }

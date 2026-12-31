@@ -35,7 +35,7 @@ The default keeps a cached tag for seven days without a pull; change that under 
 
 ## Image reports
 
-If your operator connected a report source, every tag in **Images** can open an **Image vulnerability report** for its exact digest. A report older than 24 hours is marked **stale**. **Missing** only means no report was found for that digest — it does not mean the image is clean. Viewing a report never starts a scan.
+Every tag in **Images** has **View image report**, for its exact digest. ProxCloud does not scan images: the report shows counts only if your operator connected a report source, and otherwise none is found. A report older than 24 hours is marked **stale**. **Missing** only means no report was found for that digest — it does not mean the image is clean. Viewing a report never starts a scan.
 
 ## Space
 
