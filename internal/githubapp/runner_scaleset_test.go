@@ -95,7 +95,7 @@ func TestRunnerSDKUsesScopedInstallationAndRealSessionFlow(t *testing.T) {
 		t.Fatalf("unexpected SDK request: %s %s", r.Method, r.URL)
 		return nil, ErrUnavailable
 	})
-	sdk, err := c.RunnerScaleSetSDK(t.Context(), proof, "Default", 2)
+	sdk, err := c.RunnerScaleSetSDK(proof)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,6 +183,12 @@ func TestRunnerSDKDeniesUntrustedBrokerAndRedactsErrors(t *testing.T) {
 		}
 		if _, err := tr.RoundTrip(r); err == nil {
 			t.Fatalf("permitted %s", target)
+		}
+	}
+	for given, want := range map[time.Duration]time.Duration{0: time.Minute, time.Hour: time.Hour} {
+		var status *StatusError
+		if err := RunnerSDKError(&scaleset.RateLimitError{Kind: scaleset.RateLimitSecondary, StatusCode: 403, RetryAfter: given}); !errors.As(err, &status) || status.RetryAfter != want {
+			t.Errorf("rate limit with a delay of %s: %v", given, status)
 		}
 	}
 	if got := RunnerSDKError(fmt.Errorf("sensitive body: %w", scaleset.JobStillRunningError)); got != scaleset.JobStillRunningError {

@@ -18,7 +18,8 @@ import (
 // ReconcileRunnerListener is one bounded pass by a future controller. It is
 // not invoked by startup or a request. A lease encloses open, poll, close and
 // deregistration, and the existing VM reconciler remains the only VM writer.
-func (h *Handler) ReconcileRunnerListener(ctx context.Context, project, pool string) error {
+// turn is PoolWork.Turn.
+func (h *Handler) ReconcileRunnerListener(ctx context.Context, project, pool string, turn time.Duration) error {
 	if h.cloud == nil {
 		return runners.ErrBlocked
 	}
@@ -113,7 +114,7 @@ func (h *Handler) ReconcileRunnerListener(ctx context.Context, project, pool str
 		if err != nil {
 			return err
 		}
-		session.ReceiveTimeout = runnerReceiveTimeout(p, vms, a.Effective)
+		session.ReceiveTimeout = runnerReceiveTimeout(p, vms, a.Effective, turn)
 		if err := s.PollLocked(work, p, session); err != nil {
 			if !errors.Is(err, runners.ErrNoMessage) {
 				return err
@@ -188,19 +189,25 @@ func (h *Handler) recordRunnerDrain(ctx context.Context, s *runners.Store, p run
 	})
 }
 
-func runnerReceiveTimeout(p runners.Pool, vms []runners.VM, effective int) time.Duration {
+func runnerReceiveTimeout(p runners.Pool, vms []runners.VM, effective int, turn time.Duration) time.Duration {
 	if runners.Live(vms) < p.Want(effective) {
-		return 5 * time.Second
+		return runners.ShortReceive
 	}
 	if runnerSurplusSlot(p, vms, effective) != "" {
+		if turn > 0 {
+			return min(turn, 15*time.Second)
+		}
 		return 15 * time.Second
 	}
 	for _, v := range vms {
 		if v.State == runners.Starting || v.State == runners.Removing {
-			return 5 * time.Second
+			return runners.ShortReceive
 		}
 	}
-	return 0
+	if p.State == runners.Draining && len(vms) == 0 {
+		return 0 // only a full receive proves the queue empty and ends the drain
+	}
+	return turn
 }
 
 func (h *Handler) reconcileListenerVMs(ctx context.Context, s *runners.Store, p runners.Pool, prepare bool) error {
@@ -483,7 +490,8 @@ func (h *Handler) runnerScaleSetSDKForVM(ctx context.Context, p runners.Pool, vm
 	if err != nil {
 		return nil, a, err
 	}
-	sdk, err := app.RunnerScaleSetSDK(ctx, proof, p.Group, p.Binding.GroupID)
+	// resolveRunnerPlacement has just read this group on GitHub, under the same grant.
+	sdk, err := app.RunnerScaleSetSDK(proof)
 	return sdk, a, err
 }
 

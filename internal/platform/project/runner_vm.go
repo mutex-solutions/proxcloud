@@ -60,6 +60,9 @@ func (h *Handler) reconcileRunnerVM(ctx context.Context, projectID, poolID, vmID
 			}
 			v = next
 		}
+		// One read of the group on GitHub serves this step; the project, its grant, the site and Proxmox are read each time.
+		// The registrar reads the group again right before it mints.
+		var group runners.Binding
 		admit := func(ctx context.Context) error {
 			if changed {
 				return runners.Refused("provider changed since the VM was reserved", nil)
@@ -67,7 +70,14 @@ func (h *Handler) reconcileRunnerVM(ctx context.Context, projectID, poolID, vmID
 			if h.runnerGate == nil || h.pveReservations == nil || h.sdnLock == nil {
 				return runners.Refused("runner controller is not running", nil)
 			}
-			a, err := h.resolveRunnerPlacement(ctx, projectID, poolID, p.Config, &v)
+			if !group.PrivateOnly {
+				b, err := h.proveRunnerGroup(ctx, projectID, p.Config)
+				if err != nil {
+					return runners.Refused("admission", err)
+				}
+				group = b
+			}
+			a, err := h.placeRunner(ctx, projectID, poolID, p.Config, group, &v)
 			if err != nil || !a.VMQualified {
 				return runners.Refused("admission", err)
 			}

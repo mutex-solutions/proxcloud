@@ -212,7 +212,7 @@ func TestRunnerStandbyWindowsAndBill(t *testing.T) {
 	h := project.NewHandler(project.NewService(project.NewRepo(db), nil, nil, nil, nil), nil, nil, nil, nil, nil, rows, esSvc, nil, nil, "az1")
 	gone()
 	change(func(p *runners.Pool, _ int) error { p.MinIdle = 1; return nil })
-	if err := h.ReconcileRunnerListener(ctx, "pa", "pool"); err == nil {
+	if err := h.ReconcileRunnerListener(ctx, "pa", "pool", 0); err == nil {
 		t.Fatal("a pool without a site was served")
 	}
 	if p, err := s.Get(ctx, "pa", "pool"); err != nil || p.UnplacedSince.IsZero() {

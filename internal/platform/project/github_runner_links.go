@@ -226,9 +226,19 @@ type runnerPolicyError runners.DrainReason
 func (e runnerPolicyError) Error() string { return string(e) }
 
 func (h *Handler) resolveRunnerPlacement(ctx context.Context, project, pool string, config runners.Config, placed *runners.VM) (runners.Admission, error) {
-	var a runners.Admission
+	b, err := h.proveRunnerGroup(ctx, project, config)
+	if err != nil {
+		return runners.Admission{Binding: b}, err // carries identity, not authorization, to the listener
+	}
+	return h.placeRunner(ctx, project, pool, config, b, placed)
+}
+
+// proveRunnerGroup reads on GitHub that the project's organization still has the private group. Each call costs two
+// requests of the hourly quota that all pools of the installation share.
+func (h *Handler) proveRunnerGroup(ctx context.Context, project string, config runners.Config) (runners.Binding, error) {
+	var b runners.Binding
 	if h.runnerGate == nil || h.runnerLinks == nil || !h.runnerLinks.projects[project] {
-		return a, runners.Refused("no qualified site, or the project is not on the runner project list", nil)
+		return b, runners.Refused("no qualified site, or the project is not on the runner project list", nil)
 	}
 	var c *githubapp.Client
 	var row runnerGrant
@@ -250,18 +260,22 @@ func (h *Handler) resolveRunnerPlacement(ctx context.Context, project, pool stri
 		return nil
 	})
 	if err != nil {
-		return a, err
+		return b, err
 	}
 	if row.Revision == "" || !strings.EqualFold(proof.Organization, config.Organization) {
-		return a, runners.Refused("the project's organization link", nil)
+		return b, runners.Refused("the project's organization link", nil)
 	}
-	b := runners.Binding{ProjectID: project, Organization: proof.Organization, Group: config.Group, InstallationID: proof.InstallationID, AdminVerified: true, CheckedAt: time.Now().UTC(), GrantRevision: row.Revision}
+	b = runners.Binding{ProjectID: project, Organization: proof.Organization, Group: config.Group, InstallationID: proof.InstallationID, AdminVerified: true, CheckedAt: time.Now().UTC(), GrantRevision: row.Revision}
 	b.GroupID, err = c.PrivateRunnerGroup(ctx, proof, config.Group)
 	if err != nil {
-		a.Binding = b // carries identity, not authorization, to the listener
-		return a, errors.Join(runners.Refused("runner group is missing, public or could not be verified on GitHub", err), err)
+		return b, errors.Join(runners.Refused("runner group is missing, public or could not be verified on GitHub", err), err)
 	}
 	b.PrivateOnly = true
+	return b, nil
+}
+
+// placeRunner asks the site alone. The site refuses a binding that is five minutes old.
+func (h *Handler) placeRunner(ctx context.Context, project, pool string, config runners.Config, b runners.Binding, placed *runners.VM) (a runners.Admission, err error) {
 	if gate, ok := h.runnerGate.(*qualifiedRunnerSite); ok && placed != nil {
 		a, err = gate.resolve(ctx, project, pool, config, b, placed)
 	} else {

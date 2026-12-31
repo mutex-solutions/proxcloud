@@ -300,7 +300,15 @@ events before acknowledging their message. Opening a session refreshes demand
 without moving the cursor; an empty poll changes neither. While a pool needs
 slots or has VMs starting or removing, the listener waits at most five seconds
 for a message before continuing VM work. Reservations still go through the
-project quota and slot checks.
+project quota and slot checks. Pools of one organization poll side by side, three
+quiet ones at a time in each API replica; with more of them each poll gets shorter,
+so that every pool has its turn within about a minute. A fourth place is kept for
+pools with a VM on its way in or out.
+
+All pools of an organization share the hourly request limit of its App
+installation (5,000 at least). Each step of a VM reads the runner group once, and
+again right before the registration: about 30 requests from reservation to removal,
+and three for each poll of a pool.
 Each pass rechecks the private group and uses the fresh proof only if it
 matches the stored binding. Quiet pools do not need a new VM reservation to
 keep polling, resuming, or draining. The bridge never adopts an unrecorded
@@ -343,7 +351,8 @@ the runner group. A set that was changed or moved to another group is not delete
 pool then waits.
 
 The controller scans bounded pool pages, lets other organizations proceed when
-one installation rate limits, and cancels its passes on shutdown. Pending
+one installation rate limits (for the time that GitHub names, or one minute when
+it names none), and cancels its passes on shutdown. Pending
 resume and delete appear as `operation` on a pool read; ordinary drain does not
 automatically resume. `PROXCLOUD_GITHUB_RUNNER_CONTROLLER=true` requests the
 controller but does not qualify a site. Startup attaches the gate, runner

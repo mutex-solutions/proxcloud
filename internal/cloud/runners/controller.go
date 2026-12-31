@@ -14,6 +14,11 @@ import (
 type PoolWork struct {
 	PoolID, ProjectID string
 	InstallationID    int64
+	// Pending: a VM of the pool is on its way in or out, so its next pass must not wait for the long polls of others.
+	Pending bool
+	// Turn is the longest receive of this pass, set by the controller. Zero lets GitHub hold an empty poll for as long as
+	// it wants.
+	Turn time.Duration
 }
 
 // WorkSource returns a bounded page in increasing PoolID order, strictly after
@@ -30,6 +35,8 @@ const (
 	ControllerWorkers       = 4
 	ControllerPage          = 64
 	ControllerInterval      = 5 * time.Second
+	ShortReceive            = 5 * time.Second  // while a VM of the pool is on its way in or out
+	longPoll                = 50 * time.Second // how long GitHub holds an empty poll
 	controllerPassTimeout   = 2 * time.Minute
 	controllerHistoryWindow = 30 * time.Minute
 )
@@ -50,9 +57,15 @@ type retryWindow struct {
 }
 
 // Controller schedules bounded long-poll/cleanup passes. The single dispatch
-// loop owns cursor and backoffs; at most one worker per installation is in
-// flight on this replica, so a rate-limited pool cannot starve another site.
+// loop owns cursor and backoffs. Pools of one installation run side by side and
+// share only its rate-limit hold; a free worker goes first to an installation
+// that has none. A quiet pool's pass lasts as long as GitHub holds the poll, so
+// quiet pools never take the last worker.
 // Persistence, cross-replica leases and the quota/cap checks live in the Pass.
+//
+// ponytail: Workers bounds the polls because each holds one of the 8 lock
+// connections of the process. With more quiet pools than workers they take
+// shorter turns; hold the leases on one shared session to poll them all at once.
 type Controller struct {
 	Source   WorkSource
 	Pass     PassFunc
@@ -67,14 +80,15 @@ type controllerState struct {
 	queue         []PoolWork
 	pool          map[string]retryWindow
 	installations map[int64]time.Time
-	inFlight      map[string]int64
+	inFlight      map[string]PoolWork
+	quiet, seen   int // pools without pending work in the last full scan, and in this one so far
 }
 
 func newControllerState() *controllerState {
 	return &controllerState{
 		pool:          make(map[string]retryWindow),
 		installations: make(map[int64]time.Time),
-		inFlight:      make(map[string]int64),
+		inFlight:      make(map[string]PoolWork),
 	}
 }
 
@@ -155,6 +169,9 @@ func (s *controllerState) addPage(page []PoolWork, now time.Time, interval time.
 		last = work.PoolID
 	}
 	for _, work := range page {
+		if !work.Pending {
+			s.seen++
+		}
 		if _, running := s.inFlight[work.PoolID]; running || now.Before(s.pool[work.PoolID].until) || now.Before(s.installations[work.InstallationID]) ||
 			slices.ContainsFunc(s.queue, func(q PoolWork) bool { return q.PoolID == work.PoolID }) {
 			continue
@@ -169,6 +186,7 @@ func (s *controllerState) addPage(page []PoolWork, now time.Time, interval time.
 	if len(page) < ControllerPage {
 		s.after = ""
 		s.nextPage = now.Add(interval)
+		s.quiet, s.seen = s.seen, 0
 	} else {
 		s.after = last
 	}
@@ -187,22 +205,37 @@ func (s *controllerState) addPage(page []PoolWork, now time.Time, interval time.
 
 func (s *controllerState) take(now time.Time, workers int) []PoolWork {
 	var out []PoolWork
+	polling, slots := 0, max(1, workers-1)
 	used := make(map[int64]bool, len(s.inFlight))
-	for _, installation := range s.inFlight {
-		used[installation] = true
+	for _, work := range s.inFlight {
+		used[work.InstallationID] = true
+		if !work.Pending {
+			polling++
+		}
 	}
-	s.queue = slices.DeleteFunc(s.queue, func(q PoolWork) bool {
-		if now.Before(s.installations[q.InstallationID]) || now.Before(s.pool[q.PoolID].until) {
-			return true // rediscover after the backoff; never block other pages
-		}
-		if len(s.inFlight) >= workers || used[q.InstallationID] {
-			return false
-		}
-		s.inFlight[q.PoolID] = q.InstallationID
-		used[q.InstallationID] = true
-		out = append(out, q)
-		return true
-	})
+	for _, second := range []bool{false, true} {
+		s.queue = slices.DeleteFunc(s.queue, func(q PoolWork) bool {
+			if now.Before(s.installations[q.InstallationID]) || now.Before(s.pool[q.PoolID].until) {
+				return true // rediscover after the backoff; never block other pages
+			}
+			if len(s.inFlight) >= workers || !q.Pending && polling >= slots || used[q.InstallationID] && !second {
+				return false
+			}
+			switch {
+			case q.Pending:
+				q.Turn = ShortReceive
+			case s.quiet > slots: // a full round takes about one long poll: no more requests than polling all at once
+				q.Turn = max(ShortReceive, longPoll*time.Duration(slots)/time.Duration(s.quiet))
+			}
+			if !q.Pending {
+				polling++
+			}
+			s.inFlight[q.PoolID] = q
+			used[q.InstallationID] = true
+			out = append(out, q)
+			return true
+		})
+	}
 	return out
 }
 

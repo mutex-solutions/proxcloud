@@ -22,13 +22,15 @@ func TestRunnerListenerShortensReceiveForPendingWork(t *testing.T) {
 	for _, tt := range []struct {
 		name, state string
 		floor, jobs int
-		want        time.Duration
+		want, turn  time.Duration
 	}{
-		{"opening demand", "", 0, 1, 5 * time.Second},
-		{"idle floor", "", 1, 0, 5 * time.Second},
-		{"boot", runners.Starting, 1, 0, 5 * time.Second},
-		{"cleanup", runners.Removing, 0, 0, 5 * time.Second},
-		{"quiet", runners.Idle, 1, 0, 0},
+		{"opening demand", "", 0, 1, 5 * time.Second, 0},
+		{"idle floor", "", 1, 0, 5 * time.Second, 20 * time.Second},
+		{"boot", runners.Starting, 1, 0, 5 * time.Second, 0},
+		{"cleanup", runners.Removing, 0, 0, 5 * time.Second, 0},
+		{"quiet", runners.Idle, 1, 0, 0, 0},
+		{"quiet beside many others", runners.Idle, 1, 0, 20 * time.Second, 20 * time.Second},
+		{"surplus beside many others", runners.Idle, 0, 0, 7 * time.Second, 7 * time.Second},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			p.MinIdle, p.Assigned = tt.floor, tt.jobs
@@ -36,10 +38,14 @@ func TestRunnerListenerShortensReceiveForPendingWork(t *testing.T) {
 			if tt.state != "" {
 				vms = append(vms, runners.VM{State: tt.state})
 			}
-			if got := runnerReceiveTimeout(p, vms, a.Effective); got != tt.want {
+			if got := runnerReceiveTimeout(p, vms, a.Effective, tt.turn); got != tt.want {
 				t.Fatalf("receive timeout = %s, want %s", got, tt.want)
 			}
 		})
+	}
+	p.State = runners.Draining
+	if got := runnerReceiveTimeout(p, nil, a.Effective, 20*time.Second); got != 0 {
+		t.Fatalf("a shortened receive of %s never ends a drain", got)
 	}
 }
 
