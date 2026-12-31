@@ -57,6 +57,33 @@ class PortalChart(unittest.TestCase):
             if comp == "api":
                 self.assertIn({"name": "PROXCLOUD_DB_PEER_TIMEOUT", "value": "10s"}, pod["containers"][0]["env"])
 
+    def test_upgrade_cannot_require_more_local_standbys_than_exist(self):
+        # A site's last values file can override instances without clearing the preview's sync policy.
+        upgrade = (*SECRETS, "--is-upgrade", "--set", "jobsMigration.mode=cutover,jobsMigration.retentionPrepared=true,"
+                   "jobsMigration.producersStopped=true,jobsMigration.consumersStopped=true,"
+                   "jobsMigration.drainedOrReconciled=true,jobsMigration.evidence=fixture")
+        preview = (*upgrade, "-f", CHART / "values-ha.yaml")
+        for override in ("cnpg.instances=1", "cnpg.instances=3,cnpg.synchronous.number=3"):
+            with self.subTest(override=override):
+                result = subprocess.run(["helm", "template", "regression", str(CHART), *preview, "--set", override],
+                                        capture_output=True, text=True, timeout=120)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("cnpg.synchronous.number must be less than cnpg.instances", result.stderr)
+
+        def database(*args):
+            return yaml.safe_load(render(*args, "--show-only", "templates/cnpg/cluster.yaml"))["spec"]
+
+        single = database(*upgrade, "--set", BACKUP)
+        self.assertEqual(single["instances"], 1)
+        self.assertNotIn("synchronous", single.get("postgresql", {}))
+        self.assertTrue(single["plugins"][0]["isWALArchiver"])
+        pair = database(*preview, "--set", "cnpg.synchronous.number=2")
+        self.assertEqual(pair["postgresql"]["synchronous"]["number"], 2)
+        for exception in ("dataDurability=preferred", "standbyNamesPre[0]=remote", "standbyNamesPost[0]=remote"):
+            with self.subTest(exception=exception):
+                custom = database(*preview, "--set", "cnpg.instances=1,cnpg.synchronous." + exception)
+                self.assertEqual(custom["postgresql"]["synchronous"]["number"], 1)
+
     def test_preview_connection_budget(self):
         # A standby does not increase primary capacity. 8 + 8 + 4 lock slots per pod.
         issuer = {"enabled": True, "database": {"hostname": "regression-proxcloud-pg-rw",

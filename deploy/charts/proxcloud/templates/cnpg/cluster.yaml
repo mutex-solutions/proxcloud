@@ -9,6 +9,12 @@ proxcloud.pgHost / proxcloud.dbURL). db/owner/creds come from postgresql.auth.*.
 {{- if .Values.postgresql.enabled }}
 {{- fail "postgresql.enabled and cnpg.enabled are mutually exclusive — set postgresql.enabled=false to run PostgreSQL via CloudNativePG." }}
 {{- end }}
+{{- with .Values.cnpg.synchronous }}
+{{- /* The primary cannot acknowledge its own commit as a standby. External names are site-managed. */}}
+{{- if and (eq .dataDurability "required") (not .standbyNamesPre) (not .standbyNamesPost) (ge (int .number) (int $.Values.cnpg.instances)) }}
+{{- fail "cnpg.synchronous.number must be less than cnpg.instances when all required standbys are local; otherwise synchronous writes cannot complete" }}
+{{- end }}
+{{- end }}
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:

@@ -279,6 +279,12 @@ instances across hosts. Writes wait for one standby. Use an API image that reads
 `PROXCLOUD_DB_PEER_TIMEOUT` and a CloudNativePG operator that supports
 `failoverQuorum`. The chart does not change the operator or Kubernetes timers.
 
+When overriding `cnpg.instances`, count the primary too. With `dataDurability:
+required` and no external standby names, Helm rejects a synchronous standby
+count greater than or equal to the instance count. Before returning to one
+instance, remove the synchronous policy and verify that PostgreSQL has stopped
+waiting for standbys. A successful render cannot confirm live replication.
+
 On an existing Kubernetes cluster, pass `-f values-ha.yaml` **before** the site's
 values. `haPreview` alone does not configure replicas. Use a dedicated namespace,
 three distinct machines with truthful `kubernetes.io/hostname` labels, independent
