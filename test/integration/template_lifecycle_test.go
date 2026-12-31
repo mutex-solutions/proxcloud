@@ -22,11 +22,14 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/admin"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
@@ -370,6 +373,9 @@ func newTLFixture(t *testing.T, vmEnabled bool) *tlFixture {
 		return &pve.Service{C: c, ServiceID: "svc-pve"}, nil
 	})
 	h.SetTemplateUpdates(svc)
+	projects := &project.Handler{}
+	projects.SetSDNLock(lock.New(db))
+	svc.PlaceLock = projects.PlaceLockWork
 	r := chi.NewRouter()
 	h.Routes(r)
 	runner := &templateupdates.Runner{Store: jobs, Receipts: rec, Smokes: smokes, Lease: 30 * time.Second,
@@ -1396,5 +1402,148 @@ func TestTemplateDeleteWithdrawn(t *testing.T) {
 	}
 	if w := f.do("admin-sub", "DELETE", "/admin/template-updates/templates/"+job, nil); w.Code != 409 || errCode(w) != "job_running" {
 		t.Fatalf("delete under a running import job: %d %s", w.Code, w.Body)
+	}
+}
+
+// A withdrawn runner template is deleted like any other, once no slot names it: a slot that is not GONE refuses it,
+// with or without a VM, also where the storage names no parent for its clone (LVM-thin).
+func TestTemplateDeleteWithdrawnRunner(t *testing.T) {
+	ctx := context.Background()
+	f := newTLFixture(t, true)
+	p := tlPayload(pve.RunnerImageSlug, "20261230120000", "a")
+	id := f.addImport(t, p, 9600)
+	path := "/admin/template-updates/templates/" + id
+	setTags := func(tags string) {
+		f.pv.mu.Lock()
+		f.pv.vms[9600].cfg["tags"] = tags
+		f.pv.mu.Unlock()
+	}
+	refused := func(what, code string) {
+		t.Helper()
+		if w := f.do("admin-sub", "DELETE", path, nil); w.Code != 409 || errCode(w) != code {
+			t.Fatalf("%s: %d %s, want 409 %s", what, w.Code, w.Body, code)
+		}
+	}
+	offered := func() bool { return f.state(t, id)["actions"].(map[string]any)["delete"] == true }
+	if refused("staged", "not_withdrawn"); offered() {
+		t.Fatal("delete offered for a staged template")
+	}
+	if w := f.do("admin-sub", "POST", path+"/withdraw", map[string]any{"reason": "a newer weekly image", "confirmDigest": p.Digest}); w.Code != 200 {
+		t.Fatalf("withdraw: %d %s", w.Code, w.Body)
+	}
+	if !offered() {
+		t.Fatal("delete not offered for a withdrawn runner template")
+	}
+	withdrawn := f.pv.tags(9600)
+	setTags(withdrawn + ";" + pve.TagRunnerImage)
+	if refused("private marker put back", "template_published"); offered() {
+		t.Fatal("delete offered while the private marker is there")
+	}
+	setTags(withdrawn)
+
+	// Without the table of the slots, what was cloned is not known. The question must not create it: ask twice.
+	refused("no table of slots", "runner_slots_unknown")
+	refused("no table of slots, asked again", "runner_slots_unknown")
+	if err := runners.NewStore(f.db).Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// An empty table is an answer: a runner template that nothing uses goes.
+	unused := tlPayload(pve.RunnerImageSlug, "20261223120000", "b")
+	other := "/admin/template-updates/templates/" + f.addImport(t, unused, 9601)
+	if w := f.do("admin-sub", "POST", other+"/withdraw", map[string]any{"reason": "an older weekly image", "confirmDigest": unused.Digest}); w.Code != 200 {
+		t.Fatalf("withdraw: %d %s", w.Code, w.Body)
+	}
+	if w := f.do("admin-sub", "DELETE", other, nil); w.Code != 200 {
+		t.Fatalf("delete with an empty table of slots: %d %s", w.Code, w.Body)
+	}
+	slot := runners.VM{ID: "slot-1", PoolID: "pool-1", Placement: runners.Placement{ServiceID: "svc-pve", Node: "pve1", TemplateID: 9600}}
+	slots := f.db.C("runner_vm")
+	for _, state := range []string{runners.Starting, runners.Removing} {
+		slot.State = state
+		if err := slots.Upsert(ctx, slot.ID, slot); err != nil {
+			t.Fatal(err)
+		}
+		refused("slot "+state, "template_in_use")
+	}
+	slot.State = runners.Gone
+	if err := slots.Upsert(ctx, slot.ID, slot); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.do("admin-sub", "DELETE", path, nil); w.Code != 200 {
+		t.Fatalf("delete after the last slot: %d %s", w.Code, w.Body)
+	}
+	f.pv.mu.Lock()
+	_, still := f.pv.vms[9600]
+	destroys := append([]string(nil), f.pv.destroys...)
+	f.pv.mu.Unlock()
+	if still || len(destroys) != 2 || destroys[1] != "purge=1" {
+		t.Fatalf("VM still there %v, destroys %v, want purge=1 alone", still, destroys)
+	}
+	if r, _ := f.svc.Receipts.Load(ctx, id); r == nil || !r.TemplateGone {
+		t.Fatalf("receipt not freed: %+v", r)
+	}
+}
+
+// A replica admits a runner, the template is withdrawn, and the slot is written while the delete is under way. The
+// placement lock makes the delete wait for the slot, which then refuses it.
+func TestTemplateDeleteWaitsForAnAdmittedRunner(t *testing.T) {
+	ctx := context.Background()
+	f := newTLFixture(t, true)
+	p := tlPayload(pve.RunnerImageSlug, "20261230120000", "a")
+	path := "/admin/template-updates/templates/" + f.addImport(t, p, 9600)
+	f.pv.mu.Lock()
+	cfg := f.pv.vms[9600].cfg // published: the tags of the private runner catalog
+	cfg["tags"] = strings.Replace(cfg["tags"], templateupdates.TagStaged, strings.Join([]string{pve.TagRunnerImage, pve.TagTemplateImage + pve.RunnerImageSlug, pve.TagTemplateVersion + p.BuildVersion[:12]}, ";"), 1)
+	f.pv.mu.Unlock()
+	store := runners.NewStore(f.db)
+	if err := store.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// The reservation, as project.Handler.ReserveRunner makes it: the placement lock, the admission, the slot.
+	work, release, ok, err := f.svc.PlaceLock(ctx, "svc-pve")
+	if err != nil || !ok {
+		t.Fatalf("placement lock: %v %v", ok, err)
+	}
+	defer release()
+	images, err := f.client.ClusterResources(work, "vm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	c := runners.DefaultConfig()
+	c.Name, c.Organization, c.ServiceID, c.FlavorID, c.Max = "linux", "acme", "svc-pve", "m", 1
+	b := runners.Binding{ProjectID: "p1", Organization: "acme", Group: c.Group, InstallationID: 1, GroupID: 2, AdminVerified: true, PrivateOnly: true, CheckedAt: now}
+	pool, err := runners.NewPool("pool-1", "p1", c, runners.Size{VCPUs: 2, RAMMiB: 4096, DiskGiB: 40}, b, 1, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.State, pool.ScaleSetID = runners.Active, 7
+	if _, err := f.db.C("runner_pool").InsertOne(ctx, &pool); err != nil {
+		t.Fatal(err)
+	}
+	admitted := runners.Admission{Binding: b, PoolLimit: 1, SiteLimit: 1, Effective: 1, ScaleSetID: 7, VMQualified: true, Candidate: runners.Candidate{Node: "pve1", Images: images, MaxCreating: 1,
+		RootStore: pve.StorageCapability{Storage: "local-zfs", Type: "zfspool", Content: []string{"images"}, LinkedClone: true, Nodes: map[string]pve.StorageNodeState{"pve1": {Active: true, Avail: 1 << 40, Total: 1 << 40}}}}}
+
+	if w := f.do("admin-sub", "POST", path+"/withdraw", map[string]any{"reason": "a newer weekly image", "confirmDigest": p.Digest, "force": true, "confirmLast": p.OS}); w.Code != 200 {
+		t.Fatalf("withdraw: %d %s", w.Code, w.Body)
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- f.do("admin-sub", "DELETE", path, nil) }()
+	select {
+	case w := <-done:
+		t.Fatalf("the delete did not wait for the reservation: %d %s", w.Code, w.Body)
+	case <-time.After(time.Second):
+	}
+	slot, err := store.ReserveOne(work, "p1", "pool-1", admitted)
+	if err != nil || slot.Placement.TemplateID != 9600 {
+		t.Fatalf("reserve: %+v %v", slot.Placement, err)
+	}
+	release()
+	if w := <-done; w.Code != 409 || errCode(w) != "template_in_use" {
+		t.Fatalf("delete after the slot was written: %d %s, want 409 template_in_use", w.Code, w.Body)
+	}
+	if m := f.pv.mutationsOf(9600); len(m) != 0 && m[len(m)-1] == "destroy 9600" {
+		t.Fatal("the template of a reserved slot was destroyed")
 	}
 }

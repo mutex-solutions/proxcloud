@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -186,7 +187,7 @@ func (h *Handler) runnerLinkStatus(w http.ResponseWriter, r *http.Request, proje
 func (h *Handler) runnerAuthorization(ctx context.Context, p *Project) (*githubapp.Client, runnerGrant, githubapp.RunnerOrganization, error) {
 	g := h.runnerLinks
 	if g == nil || !g.projects[p.ID] || p.Status != StatusEnabled || p.Deleting() {
-		return nil, runnerGrant{}, githubapp.RunnerOrganization{}, runners.ErrBlocked
+		return nil, runnerGrant{}, githubapp.RunnerOrganization{}, runners.Refused("project is disabled or not on the runner project list", nil)
 	}
 	c, gen, err := g.app(ctx, githubapp.Runners)
 	if err != nil {
@@ -225,7 +226,7 @@ func (e runnerPolicyError) Error() string { return string(e) }
 func (h *Handler) resolveRunnerPlacement(ctx context.Context, project, pool string, config runners.Config, placed *runners.VM) (runners.Admission, error) {
 	var a runners.Admission
 	if h.runnerGate == nil || h.runnerLinks == nil || !h.runnerLinks.projects[project] {
-		return a, runners.ErrBlocked
+		return a, runners.Refused("no qualified site, or the project is not on the runner project list", nil)
 	}
 	var c *githubapp.Client
 	var row runnerGrant
@@ -235,25 +236,28 @@ func (h *Handler) resolveRunnerPlacement(ctx context.Context, project, pool stri
 		var p Project
 		ok, err := db.C("project").GetForUpdate(tc, project, &p)
 		if err != nil || !ok {
-			return runners.ErrBlocked
+			return runners.Refused("project could not be read", err)
 		}
+		// A named refusal is for the log. The error beside it still gives the listener its drain verdict and retry delay.
 		if err := h.runnerProjectPolicy(tc, &p); err != nil {
-			return err
+			return errors.Join(runners.Refused("project is disabled, or its billing is suspended or could not be read", err), err)
 		}
-		c, row, proof, err = h.runnerAuthorization(tc, &p)
-		return err
+		if c, row, proof, err = h.runnerAuthorization(tc, &p); err != nil {
+			return errors.Join(runners.Refused("GitHub App registration or the project's organization link", err), err)
+		}
+		return nil
 	})
 	if err != nil {
 		return a, err
 	}
 	if row.Revision == "" || !strings.EqualFold(proof.Organization, config.Organization) {
-		return a, runners.ErrBlocked
+		return a, runners.Refused("the project's organization link", nil)
 	}
 	b := runners.Binding{ProjectID: project, Organization: proof.Organization, Group: config.Group, InstallationID: proof.InstallationID, AdminVerified: true, CheckedAt: time.Now().UTC(), GrantRevision: row.Revision}
 	b.GroupID, err = c.PrivateRunnerGroup(ctx, proof, config.Group)
 	if err != nil {
 		a.Binding = b // carries identity, not authorization, to the listener
-		return a, err
+		return a, errors.Join(runners.Refused("runner group is missing, public or could not be verified on GitHub", err), err)
 	}
 	b.PrivateOnly = true
 	if gate, ok := h.runnerGate.(*qualifiedRunnerSite); ok && placed != nil {
@@ -268,7 +272,7 @@ func (h *Handler) resolveRunnerPlacement(ctx context.Context, project, pool stri
 func (h *Handler) checkRunnerRevision(ctx context.Context, p *Project, b runners.Binding) error {
 	_, row, proof, err := h.runnerAuthorization(ctx, p)
 	if err != nil || b.GrantRevision == "" || row.Revision != b.GrantRevision || proof.InstallationID != b.InstallationID || !strings.EqualFold(proof.Organization, b.Organization) {
-		return runners.ErrBlocked
+		return runners.Refused("the project's organization link changed", nil)
 	}
 	return nil
 }

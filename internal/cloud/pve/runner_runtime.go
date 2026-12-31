@@ -64,10 +64,8 @@ func (a RunnerAttachment) rules() []FirewallRule {
 	for _, x := range append(slices.Clone(runnerDeny), strings.Split(a.Deny, ",")...) {
 		add("DROP", x, "", "")
 	}
-	for _, proto := range []string{"udp", "tcp"} {
-		add("ACCEPT", a.Resolver, proto, "53")
-	}
-	add("ACCEPT", "0.0.0.0/0", "tcp", "80,443")
+	add("DROP", "0.0.0.0/0", "tcp", "25")
+	add("ACCEPT", "0.0.0.0/0", "", "")
 	return out
 }
 
@@ -184,20 +182,20 @@ func (c *Client) runnerVMFence(ctx context.Context, p RunnerBootProfile) error {
 	w, a := p.Identity, p.Attachment
 	o, e := c.GetVMFirewallOptions(ctx, w.Node, w.VMID)
 	if e != nil || !runnerFenceOptions(o) {
-		return ErrRunnerVMIdentity
+		return &RunnerCheckError{"the VM's firewall options"}
 	}
 	entries, e := c.ListVMIPSetEntries(ctx, w.Node, w.VMID, "ipfilter-net0")
 	if e != nil || len(entries) != 1 || entries[0].NoMatch != 0 || strings.TrimSuffix(entries[0].CIDR, "/32") != a.IP {
-		return ErrRunnerVMIdentity
+		return &RunnerCheckError{"the VM's address filter"}
 	}
 	rules, e := c.ListVMFirewallRules(ctx, w.Node, w.VMID)
 	want := a.rules()
 	if e != nil || len(rules) != len(want) {
-		return ErrRunnerVMIdentity
+		return &RunnerCheckError{"the VM's firewall rules"}
 	}
 	for i, r := range rules {
 		if !runnerRuleMatches(r, want[i], i) {
-			return ErrRunnerVMIdentity
+			return &RunnerCheckError{"the VM's firewall rules"}
 		}
 	}
 	return nil
@@ -208,22 +206,22 @@ func (c *Client) CheckRunnerBoot(ctx context.Context, p RunnerBootProfile) (Runn
 	w := p.Identity
 	ob, cfg, err := c.runnerConfigOf(ctx, w)
 	if err != nil || ob.Absent || w.UUID == "" || ob.UUID != w.UUID || !p.config(cfg, true) {
-		return ob, ErrRunnerVMIdentity
+		return ob, &RunnerCheckError{"the VM's identity, hardware or network card"}
 	}
 	if !runnerTimerValid(cfg, p.Deadline, time.Now(), ob.Stopped) {
-		return ob, ErrRunnerVMIdentity
+		return ob, &RunnerCheckError{"the VM's power-off timer"}
 	}
 	if !ob.Stopped {
 		live, err := c.GetVMConfigCurrent(ctx, w.Node, w.VMID)
 		if err != nil || vmConfigUUID(live) != w.UUID || !p.config(live, true) || live.Str("smbios1") != cfg.Str("smbios1") {
-			return ob, ErrRunnerVMIdentity
+			return ob, &RunnerCheckError{"the running VM's hardware or network card"}
 		}
 	}
 	if err = c.RunnerSource(ctx, w.Node, w.TemplateID, p.Version, w.Store, p.Disk); err != nil {
-		return ob, err
+		return ob, &RunnerCheckError{"the runner template or its store"}
 	}
 	if err = c.runnerTopology(ctx, p.Attachment, w.Node); err != nil {
-		return ob, err
+		return ob, &RunnerCheckError{"the runner network or the cluster firewall"}
 	}
 	return ob, c.runnerVMFence(ctx, p)
 }
@@ -276,7 +274,7 @@ func (c *Client) ArmRunnerBoot(ctx context.Context, p RunnerBootProfile, admit f
 	check := func() (VMConfig, error) {
 		ob, cfg, err := c.runnerConfigOf(ctx, w)
 		if err != nil || w.UUID == "" || !ob.Stopped || ob.UUID != w.UUID || (!p.config(cfg, false) && !p.config(cfg, true)) {
-			return nil, ErrRunnerVMIdentity
+			return nil, &RunnerCheckError{"the stopped VM's identity, hardware or network card"}
 		}
 		if err = admit(ctx); err != nil {
 			return nil, err
@@ -287,10 +285,10 @@ func (c *Client) ArmRunnerBoot(ctx context.Context, p RunnerBootProfile, admit f
 		return err
 	}
 	if err := c.runnerTopology(ctx, a, w.Node); err != nil {
-		return err
+		return &RunnerCheckError{"the runner network or the cluster firewall"}
 	}
 	if err := c.RunnerSource(ctx, w.Node, w.TemplateID, p.Version, w.Store, p.Disk); err != nil {
-		return err
+		return &RunnerCheckError{"the runner template or its store"}
 	}
 	if _, err := check(); err != nil {
 		return err
@@ -310,7 +308,7 @@ func (c *Client) ArmRunnerBoot(ctx context.Context, p RunnerBootProfile, admit f
 			return err
 		}
 	} else if len(sets) != 1 || sets[0].Name != "ipfilter-net0" {
-		return ErrRunnerVMIdentity
+		return &RunnerCheckError{"the VM's address filter"}
 	}
 	entries, err := c.ListVMIPSetEntries(ctx, w.Node, w.VMID, "ipfilter-net0")
 	if err != nil {
@@ -331,11 +329,11 @@ func (c *Client) ArmRunnerBoot(ctx context.Context, p RunnerBootProfile, admit f
 		return err
 	}
 	if len(rules) > len(want) {
-		return ErrRunnerVMIdentity
+		return &RunnerCheckError{"the VM's firewall rules"}
 	}
 	for i, r := range rules {
 		if !runnerRuleMatches(r, want[i], i) {
-			return ErrRunnerVMIdentity
+			return &RunnerCheckError{"the VM's firewall rules"}
 		}
 	}
 	for i := len(rules); i < len(want); i++ {

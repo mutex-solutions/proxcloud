@@ -946,20 +946,22 @@ read again at each call, and each refusal is a 409 with its own `errors.details.
 | Code | Refused while |
 |---|---|
 | `not_withdrawn` | the digest is not on the blocklist, or the template lacks `pc-tu-withdrawn` or `pc-tu-import` (staged, published, or a withdraw that is incomplete) |
-| `template_published` | the template carries `pc-public` or `pc-tu-k8s-public` (put back by hand) |
+| `template_published` | the template carries `pc-public`, `pc-runner-image` or `pc-tu-k8s-public` (put back by hand) |
 | `template_mismatch` | the VM at the receipt's node and VMID is in `pc-templates` but is not this import's template: not a template, another name, or no `pc-src-` tag of the digest (`importTemplate`, the proof publish and withdraw use) |
 | `template_present` | a guest holds the VMID outside `pc-templates` or outside the token's view: it may still be the template, moved |
 | `job_running` | the import job of the receipt is pending or running |
 | `smoke_running` | the latest smoke test of this template has no result and its job is not dead |
 | `linked_clones` | a volume on a storage the template's disks are on is a linked clone of one of them (`details.vmids`) |
 | `template_in_use` | something still clones from it (`details.users` names each) |
+| `runner_slots_unknown` | it is a GitHub runner template and the database has no `runner_vm` table, for example after an incomplete restore |
+| `busy` | another action on this artifact runs, or for a runner template another placement on the provider |
 
 - **Linked clones** are read from `GET /nodes/{node}/storage/{storage}/content` of each storage the
   template's config names a `base-<vmid>-` volume on: a row of another VM whose `volid` or `parent` names
   `base-<vmid>-` (ZFS, RBD and directory stores put the base in the clone's volume id,
   `base-9200-disk-0/vm-105-disk-0`).
   It is what Proxmox's own check before a destroy reads, and Proxmox makes that check again in the destroy
-  task. The portal makes full clones only, so a site that clones through the portal alone has none.
+  task. The portal makes linked clones of the private runner template only.
 - **Still cloned from** (`Handler.templateUsers`), for the template's node and VMID on its Proxmox
   provider: a version or an image variant of a Kubernetes provider (`config.cluster.versions`,
   `imageVariants`) whose `proxmoxServiceId` is that provider or is empty, or whose `pveApiUrl` is an address of
@@ -969,7 +971,10 @@ read again at each call, and each refusal is a 409 with its own `errors.details.
   that template. A node group keeps the image it was created or last upgraded with when the provider's map
   moves on, [also when it is edited](managed-k8s.md#a-node-group-keeps-its-image), so a cluster pinned to a
   withdrawn image keeps cloning its new workers from it: the refusal names the cluster and the group. Upgrade the cluster or
-  recreate the group on another image first. A read error refuses the delete.
+  recreate the group on another image first. A GitHub runner slot reserved from the template counts too, until
+  its VM and disk are gone: LVM-thin does not name the template of a linked clone, so the storage alone does not
+  show it. For a runner template this question and the destroy request run under the provider's placement lock,
+  under which a slot is reserved. A read error refuses the delete.
 - **The destroy** is `DELETE /nodes/{node}/qemu/{vmid}?purge=1` (`pve.Client.DeleteVMConfigDisks`): the VM,
   the disks its config names (unused ones included), and its entries in backup jobs, replication and HA.
   It never sends `destroy-unreferenced-disks`, which the delete of a server sends: a volume that

@@ -20,6 +20,7 @@ type runtimeFake struct {
 	a                                                                      pve.RunnerAttachment
 	status                                                                 Registration
 	refuse, notReady, unproved, undelivered, hostStopped                   bool
+	plan, verify                                                           error
 	writes, boots, mints, guest, deliver, observe, remove, clean, releases int
 	clock                                                                  time.Time
 }
@@ -44,7 +45,9 @@ func (f *runtimeFake) pass(ctx context.Context) error {
 		return nil
 	}, func() time.Time { return f.clock }, false)
 }
-func (f *runtimeFake) Plan(context.Context, Pool, VM) (pve.RunnerAttachment, error) { return f.a, nil }
+func (f *runtimeFake) Plan(context.Context, Pool, VM) (pve.RunnerAttachment, error) {
+	return f.a, f.plan
+}
 func (f *runtimeFake) Arm(ctx context.Context, _ Pool, _ VM, check func(context.Context) error) error {
 	return check(ctx)
 }
@@ -58,6 +61,9 @@ func (f *runtimeFake) Boot(ctx context.Context, _ Pool, _ VM, check func(context
 func (f *runtimeFake) Verify(context.Context, Pool, VM) (pve.RunnerObservation, error) {
 	if f.unproved {
 		return pve.RunnerObservation{}, ErrBlocked
+	}
+	if f.verify != nil {
+		return pve.RunnerObservation{}, f.verify
 	}
 	return pve.RunnerObservation{UUID: f.v.UUID}, nil
 }
@@ -119,7 +125,7 @@ func TestRunnerRuntimeAtMostOnce(t *testing.T) {
 		}
 	}
 	f.notReady = true
-	if f.pass(t.Context()) != ErrVMPending || f.mints != 0 {
+	if !errors.Is(f.pass(t.Context()), ErrVMPending) || f.mints != 0 {
 		t.Fatal("minted before readiness")
 	}
 	f.notReady = false
@@ -143,6 +149,23 @@ func TestRunnerRuntimeAtMostOnce(t *testing.T) {
 	q, _ := json.Marshal(j)
 	if strings.Contains(string(b)+string(q)+fmt.Sprintf("%+v%#v", j, j), j.Encoded) {
 		t.Fatal("credential in receipt or diagnostics")
+	}
+}
+
+// A slot that never starts says why, and stays as blocked or as pending as before.
+func TestRunnerRuntimeNamesTheFailedCheck(t *testing.T) {
+	f := runtimeFixture(t)
+	f.v.Runtime, f.plan = LeaseIntent, Refused("site network", nil)
+	if e := f.pass(t.Context()); !errors.Is(e, ErrBlocked) || !strings.HasSuffix(Reason(e), ": address lease: site network") || f.v.Runtime != LeaseIntent {
+		t.Fatal(e)
+	}
+	f = runtimeFixture(t)
+	f.v.Runtime, f.v.Attachment, f.v.BootAt, f.verify = BootIntent, f.a, f.clock, &pve.RunnerCheckError{Check: "the VM's firewall rules"}
+	if e := f.pass(t.Context()); !errors.Is(e, ErrVMPending) || errors.Is(e, ErrBlocked) || !strings.HasSuffix(Reason(e), ": check of the started VM: the VM's firewall rules") || f.mints != 0 {
+		t.Fatal(e)
+	}
+	if e := (&Store{}).VerifyVMAdmission(t.Context(), f.p, f.v.ID, Admission{VMQualified: true}); !errors.Is(e, ErrBlocked) || !strings.HasSuffix(Reason(e), "its review or trial has ended") {
+		t.Fatal(e)
 	}
 }
 func TestRunnerRuntimeUncertainMint(t *testing.T) {
@@ -342,7 +365,7 @@ func TestRunnerRuntimeBootTimeoutReleasesOnlyAfterProof(t *testing.T) {
 			f.status = Registration{ID: 42, Name: f.v.RunnerName, StatusKnown: true, Busy: true}
 		}
 		f.clock = f.v.BootAt.Add(BootWait - time.Nanosecond)
-		if err := f.pass(t.Context()); err != ErrVMPending || f.v.State != Starting || f.clean != 0 {
+		if err := f.pass(t.Context()); !errors.Is(err, ErrVMPending) || f.v.State != Starting || f.clean != 0 {
 			t.Fatal("boot window ended too soon", err)
 		}
 		f.clock = f.v.BootAt.Add(BootWait)

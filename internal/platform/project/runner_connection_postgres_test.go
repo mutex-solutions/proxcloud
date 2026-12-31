@@ -347,3 +347,32 @@ func TestRunnerPoolLeavesAfterItsInstallation(t *testing.T) {
 		}
 	}
 }
+
+// The log names the failed check, and the error beside it still tells the listener to drain or to wait.
+func TestRunnerAdmissionNamesTheCheckAndKeepsTheVerdict(t *testing.T) {
+	s := newRunnerSite(t)
+	s.register("g1")
+	p := s.used("pool", 14, s.connect())
+	resolve := func(check string) (runners.Admission, error) {
+		t.Helper()
+		a, err := s.h.resolveRunner(t.Context(), "p", "", p.Config)
+		if !errors.Is(err, runners.ErrBlocked) || !strings.Contains(runners.Reason(err), check) {
+			t.Fatalf("%q is not named: %q", check, runners.Reason(err))
+		}
+		return a, err
+	}
+	const group = "runner group is missing, public or could not be verified on GitHub"
+	s.installed = 404
+	if a, err := resolve(group); runnerDrainVerdict(p, a.Binding, err) != runners.DrainInstallationLost {
+		t.Fatal("a lost installation gives no drain verdict:", err)
+	}
+	s.installed = 429
+	var limit *runners.RetryAfterError
+	if a, err := resolve(group + ": GitHub HTTP 429"); runnerDrainVerdict(p, a.Binding, err) != "" || !errors.As(runnerControllerError(err), &limit) {
+		t.Fatal("a rate limit is not a wait:", err)
+	}
+	s.must(s.db.C("project").Upsert(t.Context(), "p", Project{Name: "p", Status: StatusDisabled}))
+	if a, err := resolve("project is disabled"); runnerDrainVerdict(p, a.Binding, err) != runners.DrainBillingSuspended {
+		t.Fatal("a suspended project gives no drain verdict:", err)
+	}
+}

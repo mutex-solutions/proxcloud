@@ -165,14 +165,19 @@ func decodeLifecycleBody(w http.ResponseWriter, r *http.Request, out any) bool {
 
 // importService loads the import receipt's provider id (404 when the import is unknown).
 func (h *Handler) importService(ctx context.Context, id string) (string, error) {
+	p, err := h.importPayload(ctx, id)
+	return p.ServiceID, err
+}
+
+func (h *Handler) importPayload(ctx context.Context, id string) (templateupdates.VMPayload, error) {
 	rec, err := h.templateUpdates.Receipts.Load(ctx, id)
 	if err != nil {
-		return "", err
+		return templateupdates.VMPayload{}, err
 	}
 	if rec == nil {
-		return "", &templateupdates.LifecycleError{Status: http.StatusNotFound, Code: "not_found", Message: "No template import with that id"}
+		return templateupdates.VMPayload{}, &templateupdates.LifecycleError{Status: http.StatusNotFound, Code: "not_found", Message: "No template import with that id"}
 	}
-	return rec.Payload.ServiceID, nil
+	return rec.Payload, nil
 }
 
 func (h *Handler) templateUpdatesSmoke(w http.ResponseWriter, r *http.Request) {
@@ -282,16 +287,30 @@ func (h *Handler) templateUpdatesWithdraw(w http.ResponseWriter, r *http.Request
 // (templateupdates.TemplateUsers): a version or image variant of a Kubernetes provider on that Proxmox provider, a
 // node group of one of its clusters (the image the provider sync cached from the cluster's live values: a group keeps
 // its image when the provider's map moves on), and the node image of a managed-services platform. A Kubernetes
-// provider that names no Proxmox provider counts for every one. A read error refuses the delete.
+// provider that names no Proxmox provider counts for every one. A runner reservation counts until its slot is GONE, also
+// before it has a VM. A read error refuses the delete.
 func (h *Handler) templateUsers(ctx context.Context, serviceID, node string, vmid int) ([]string, error) {
+	users, err := h.runnerTemplateUsers(ctx, serviceID, node, vmid)
+	if errors.Is(err, runners.ErrNoLedger) { // a slot is cloned from the runner template only: no other one needs the table
+		return users, nil
+	}
+	return users, err
+}
+
+// runnerTemplateUsers is templateUsers for the runner template. Without the table of the runner slots it answers
+// runners.ErrNoLedger with the other users.
+func (h *Handler) runnerTemplateUsers(ctx context.Context, serviceID, node string, vmid int) ([]string, error) {
 	users, err := h.templateUsersWithClusters(ctx, serviceID, node, vmid, nil)
-	if err != nil || h.cloud == nil {
-		return users, err
+	if err != nil {
+		return nil, err
+	}
+	if h.cloud == nil {
+		return nil, errors.New("the runner reservations are not wired") // unknown is not unused
 	}
 	// LVM-thin does not expose the parent in a linked clone's volume name.
 	held, err := runners.NewStore(h.cloud.DB()).TemplateHeld(ctx, serviceID, node, vmid)
 	if err != nil {
-		return nil, err
+		return users, err
 	}
 	if held {
 		users = append(users, "managed runner VM or reservation")
@@ -426,17 +445,25 @@ func (h *Handler) templateUpdatesDelete(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	id := chi.URLParam(r, "id")
-	svc, err := h.importService(r.Context(), id)
+	p, err := h.importPayload(r.Context(), id)
 	if err != nil {
 		templateUpdatesErr(w, err)
 		return
 	}
-	_, ps, err := h.lifecyclePVE(r.Context(), svc)
+	_, ps, err := h.lifecyclePVE(r.Context(), p.ServiceID)
 	if err != nil {
 		templateUpdatesErr(w, err)
 		return
 	}
-	res, err := h.templateUpdates.Delete(r.Context(), ps.C, h.templateUsers, id)
+	users := h.templateUsers
+	if p.OS == pve.RunnerImageSlug {
+		users = h.runnerTemplateUsers
+	}
+	res, err := h.templateUpdates.Delete(r.Context(), ps.C, users, id)
+	if errors.Is(err, runners.ErrNoLedger) {
+		err = &templateupdates.LifecycleError{Status: http.StatusConflict, Code: "runner_slots_unknown",
+			Message: "The database has no table of runner slots (runner_vm), so it is not known whether a runner still uses this template. After a restore, restore that table too. A site that never used runner pools gets an empty one with the next server that is placed on a Proxmox provider"}
+	}
 	if err != nil {
 		templateUpdatesErr(w, err)
 		return

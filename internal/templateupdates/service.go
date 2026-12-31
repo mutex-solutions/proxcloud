@@ -54,7 +54,10 @@ type Service struct {
 	// "Catalog reader"): discovery offers the built-in lines' images from it
 	// when a verified catalog exists, and falls back to the v0.15.1 path
 	// otherwise. Nil = mode "off" with no reader (the panel answers "off").
-	Catalog     *CatalogReader
+	Catalog *CatalogReader
+	// PlaceLock is the provider's placement lock (project.Handler.PlaceLockWork), under which a runner slot is reserved:
+	// Delete asks what uses a runner template and destroys it under the same lock. Nil (tests, tools) locks nothing.
+	PlaceLock   func(ctx context.Context, serviceID string) (work context.Context, release func(), acquired bool, err error)
 	mu          sync.Mutex
 	cache       *discoveryCache
 	lookup      uint64 // sequence assigned before reading the integration

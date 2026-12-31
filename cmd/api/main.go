@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -1354,6 +1355,7 @@ func run() error {
 		Jobs: jobStore, DB: pg, Receipts: templateupdates.PGReceipts{DB: pg}, Smokes: templateupdates.PGSmokes{DB: pg}, VMEnabled: cfg.Jobs.TemplateUpdatesVM, RunnerImageDigest: runnerApprovals.ImageDigest,
 		Nvidia:         templateupdates.PGNvidia{DB: pg},
 		SandboxEnabled: cfg.Jobs.TemplateUpdatesSandbox, Sandbox: templateupdates.PGSandbox{DB: pg},
+		PlaceLock: projectH.PlaceLockWork,
 	}
 	// The signed VM catalog reader (docs/template-updates.md): read-only in v0.15.2. The mode is
 	// read once at start; "off" builds no reader and issues no catalog request at all. A bad mirror
@@ -1391,12 +1393,13 @@ func run() error {
 		// Site and image approvals are independent of this switch. Do not
 		// partially start or make startup depend on a live API.
 		ready, err := projectH.ConfigureProductionRunnerSite(tuSvc, runnerApprovals, cfg.Server.GitHubRunnerSiteFile)
+		if err == nil && !ready {
+			err = runners.Refused("no site record is approved, or PROXCLOUD_GITHUB_RUNNER_SITE_FILE is not set", nil)
+		}
 		if err != nil {
-			log.Warn("GitHub runner controller requested but the site is not admitted", "err", err)
-		} else if !ready {
-			log.Warn("GitHub runner controller requested but no site record is approved")
+			log.Warn("GitHub runner controller requested but the site is not admitted", "err", runners.Reason(err))
 		} else if stop, wait, err := startManagedRunnerController(ctx, projectH, projectH.RunnerRuntimeConfigured, log); err != nil {
-			log.Warn("GitHub runner controller requested but no qualified runtime is configured")
+			log.Warn("GitHub runner controller requested but no qualified runtime is configured", "err", runners.Reason(err))
 		} else {
 			stopRunnerController = stop
 			defer func() { stop(); wait() }()

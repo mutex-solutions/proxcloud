@@ -1,12 +1,17 @@
 package project
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/actions/scaleset"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 	"github.com/mutex-solutions/proxcloud/internal/githubapp"
 )
@@ -35,6 +40,24 @@ func TestRunnerListenerShortensReceiveForPendingWork(t *testing.T) {
 				t.Fatalf("receive timeout = %s, want %s", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestRunnerListenerLogsWhyASlotIsHeld(t *testing.T) {
+	var logs bytes.Buffer
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(before) })
+	var h Handler
+	lease := runners.Refused("address lease", runners.Refused("site network", nil))
+	fence := runners.Held("check of the started VM", &pve.RunnerCheckError{Check: "the VM's firewall rules"})
+	for _, err := range []error{lease, lease, runners.ErrVMPending, lease, fence, fence, errors.Join(runners.ErrVMPending, errors.New("dummy-credential")), nil, lease} {
+		h.logHeldRunner(t.Context(), "pool-1", "slot-1", err)
+	}
+	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+	if len(lines) != 3 || !strings.Contains(lines[0], "level=WARN") || !strings.Contains(lines[0], "address lease: site network") ||
+		!strings.Contains(lines[1], "level=INFO") || !strings.Contains(lines[1], "the VM's firewall rules") || !strings.Contains(lines[2], "address lease") || strings.Contains(logs.String(), "dummy-credential") {
+		t.Fatalf("want one line per change of the reason:\n%s", logs.String())
 	}
 }
 

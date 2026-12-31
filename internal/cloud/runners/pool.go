@@ -3,12 +3,15 @@
 package runners
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/githubapp"
 )
 
 const (
@@ -39,6 +42,56 @@ var (
 	ErrNotFound = errors.New("runner pool not found")
 	label       = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
 )
+
+// refusal is ErrBlocked or ErrVMPending with the name of the failed check, for the server log. An API answer never
+// carries it.
+type refusal struct {
+	kind  error
+	check string
+}
+
+func (r *refusal) Error() string { return r.kind.Error() + ": " + r.check }
+func (r *refusal) Unwrap() error { return r.kind }
+
+// Refused is ErrBlocked with the name of the failed check.
+func Refused(check string, cause error) error { return &refusal{ErrBlocked, named(check, cause)} }
+
+// Held is ErrVMPending with the name of the check that is not proven yet.
+func Held(check string, cause error) error { return &refusal{ErrVMPending, named(check, cause)} }
+
+// named adds to check only what is known to hold no secret: the check that cause names itself, or an HTTP status. The
+// text of an upstream error can repeat a request field or what a proxy wrote, so it never gets here.
+func named(check string, cause error) string {
+	var r *refusal
+	var vm *pve.RunnerCheckError
+	var api *pve.APIError
+	var github *githubapp.StatusError
+	switch {
+	case errors.As(cause, &r):
+		return check + ": " + r.check
+	case errors.As(cause, &vm):
+		return check + ": " + vm.Check
+	case errors.As(cause, &api):
+		return fmt.Sprintf("%s: Proxmox HTTP %d", check, api.Status)
+	case errors.As(cause, &github):
+		return fmt.Sprintf("%s: GitHub HTTP %d", check, github.Status)
+	case errors.Is(cause, context.DeadlineExceeded):
+		return check + ": timed out"
+	}
+	return check
+}
+
+// Reason is what the log may say of a refusal, "" for any other error.
+func Reason(err error) string {
+	var r *refusal
+	switch {
+	case errors.As(err, &r):
+		return r.Error()
+	case errors.Is(err, ErrBlocked):
+		return ErrBlocked.Error()
+	}
+	return ""
+}
 
 // Config contains only tenant choices. IDs of installations, groups, scale sets
 // and VMs never come from the browser. Project network access is not offered.

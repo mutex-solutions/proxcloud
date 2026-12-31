@@ -2814,8 +2814,8 @@ Deleting a withdrawn template: `DELETE /api/v1/admin/template-updates/templates/
 no body) destroys the template VM of that import with the disks its config names and frees the import receipt. It
 answers `{"action":"delete","changed":[<vmid>],"complete":true}`, or `"unchanged": true` when the template was already
 gone. A 409 carries `errors.details.code`: `not_withdrawn`, `template_published`, `template_mismatch`,
-`template_present`, `job_running`, `smoke_running`, `linked_clones` (`details.vmids`) or `template_in_use`
-(`details.users`: the clusters' node groups and provider versions that still name it); the message says the same in
+`template_present`, `job_running`, `smoke_running`, `linked_clones` (`details.vmids`), `runner_slots_unknown`, `busy` or `template_in_use`
+(`details.users`: the clusters' node groups, provider versions and runner reservations that still name it); the message says the same in
 plain words. `GET …/templates` offers it per row as `actions.delete` and gives the VM's name as `templateName`.
 [template-updates.md](template-updates.md#delete-a-withdrawn-template).
 

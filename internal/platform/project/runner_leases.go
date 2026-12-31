@@ -62,7 +62,7 @@ func (l *runnerLeases) Resolve(ctx context.Context, p runners.Pool, v runners.VM
 	}
 	settings, e := l.site.Settings(ctx, p, v)
 	if e != nil {
-		return a, runners.ErrBlocked
+		return a, runners.Refused("site network", e)
 	}
 	store := l.db.C("runner_address")
 	if e = store.Ensure(ctx); e != nil {
@@ -80,12 +80,12 @@ func (l *runnerLeases) Resolve(ctx context.Context, p runners.Pool, v runners.VM
 		if ok {
 			a = r.Attachment
 			if !r.owns(p, v) || a.CIDR != settings.CIDR || a.Gateway != settings.Gateway || a.Resolver != settings.Resolver || a.Deny != settings.Deny || (v.Attachment.Lease != "" && v.Attachment != a) {
-				return runners.ErrBlocked
+				return runners.Refused("the stored lease differs from this VM or the site network", nil)
 			}
 			return nil
 		}
 		if v.Runtime != runners.LeaseIntent || v.Attachment.Lease != "" {
-			return runners.ErrBlocked
+			return runners.Refused("the stored lease is missing", nil)
 		} // never reallocate a missing existing lease
 		var rows []runnerLeaseRow
 		if e = store.Find(tc, pgdoc.M{"Attachment.Cluster": v.Cluster}, &rows); e != nil {
@@ -96,13 +96,13 @@ func (l *runnerLeases) Resolve(ctx context.Context, p runners.Pool, v runners.VM
 		for _, r := range rows {
 			at := r.Attachment
 			if !at.Valid(at.Slot, v.Cluster, at.UUID) || used[at.IP] || macs[at.MAC] {
-				return runners.ErrBlocked
+				return runners.Refused("another stored lease is invalid or used twice", nil)
 			}
 			used[at.IP], macs[at.MAC] = true, true
 		}
 		ip, e := runnerAddress(settings, used)
 		if e != nil {
-			return e
+			return runners.Refused("no free address in the runner network", nil)
 		}
 		r = runnerLeaseOwner(p, v)
 		a = r.Attachment
@@ -111,7 +111,7 @@ func (l *runnerLeases) Resolve(ctx context.Context, p runners.Pool, v runners.VM
 		a.MAC = fmt.Sprintf("02:%02x:%02x:%02x:%02x:%02x", h[0], h[1], h[2], h[3], h[4])
 		a.IP, a.CIDR, a.Gateway, a.Resolver, a.Deny = ip, settings.CIDR, settings.Gateway, settings.Resolver, settings.Deny
 		if !a.Valid(v.ID, v.Cluster, v.UUID) || macs[a.MAC] {
-			return runners.ErrBlocked
+			return runners.Refused("the new lease is not valid", nil)
 		}
 		r.Attachment = a
 		return store.Upsert(tc, v.ID, r)

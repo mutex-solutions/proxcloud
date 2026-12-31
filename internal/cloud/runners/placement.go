@@ -2,6 +2,9 @@ package runners
 
 import (
 	"context"
+	"errors"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -99,8 +102,21 @@ func (v VM) Pending(listed map[int]pve.ClusterResource) (pve.ClusterResource, bo
 	return vm, vm.MaxCPU > 0 || vm.MaxMem > 0
 }
 
+// ErrNoLedger says that the table of the runner slots does not exist: which slots there were is not known.
+var ErrNoLedger = errors.New("the runner reservations table does not exist")
+
+// TemplateHeld reports whether a slot that is not GONE names the template. It reads in a transaction, where a missing
+// table is an error: outside one the store would create it, and an incomplete restore would read as no slots.
 func (s *Store) TemplateHeld(ctx context.Context, service, node string, template int) (bool, error) {
-	n, err := s.vms.Count(ctx, pgdoc.M{"placement.serviceId": service, "placement.node": node, "placement.templateId": template, "state": pgdoc.M{"$ne": Gone}})
+	var n int64
+	err := s.db.WithTx(ctx, func(tc context.Context) (err error) {
+		n, err = s.vms.Count(tc, pgdoc.M{"placement.serviceId": service, "placement.node": node, "placement.templateId": template, "state": pgdoc.M{"$ne": Gone}})
+		return err
+	})
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == "42P01" { // undefined_table
+		return false, ErrNoLedger
+	}
 	return n > 0, err
 }
 

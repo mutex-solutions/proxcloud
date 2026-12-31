@@ -1150,12 +1150,12 @@ func (h *Handler) kamajiLiveClusters(ctx context.Context, es *externalservice.Ex
 // autoscaled groups (config.reservedPlatformMemory). Whoever holds it reads the provider again, for what a run holds.
 // acquired is false when another holder kept it busy. Without a lock store (tools, tests) nothing is locked.
 func (h *Handler) PlaceLock(ctx context.Context, computeID string) (release func(), acquired bool, err error) {
-	_, release, acquired, err = h.placeLockWork(ctx, computeID)
+	_, release, acquired, err = h.PlaceLockWork(ctx, computeID)
 	return release, acquired, err
 }
 
-// placeLockWork is PlaceLock with a context for the work, which ends when the lock is lost (lock.ShedLock.HoldWork).
-func (h *Handler) placeLockWork(ctx context.Context, computeID string) (work context.Context, release func(), acquired bool, err error) {
+// PlaceLockWork is PlaceLock with a context for the work, which ends when the lock is lost (lock.ShedLock.HoldWork).
+func (h *Handler) PlaceLockWork(ctx context.Context, computeID string) (work context.Context, release func(), acquired bool, err error) {
 	if h.sdnLock == nil {
 		return ctx, func() {}, true, nil
 	}
@@ -1170,7 +1170,7 @@ func (h *Handler) kamajiPlaceLock(ctx context.Context, computeID string) (func()
 }
 
 func (h *Handler) placeLockRequest(ctx context.Context, computeID string) (context.Context, func(), error) {
-	work, release, ok, err := h.placeLockWork(ctx, computeID)
+	work, release, ok, err := h.PlaceLockWork(ctx, computeID)
 	if err != nil {
 		return nil, nil, err
 	}

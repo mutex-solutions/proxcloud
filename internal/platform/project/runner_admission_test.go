@@ -84,7 +84,7 @@ func TestRunnerAdmissionShipsWithoutApprovalsAndMakesNoReads(t *testing.T) {
 	}
 	g := qualifiedRunnerSite{h: &h, proof: doc}
 	a, err := g.ResolveRunner(t.Context(), "p", "pool", runners.Config{ServiceID: "pve-test"}, runners.Binding{Organization: "org-test"})
-	if !errors.Is(err, runners.ErrBlocked) || a.VMQualified || a.SiteLimit != 0 {
+	if !errors.Is(err, runners.ErrBlocked) || !strings.Contains(err.Error(), "no reviewed site for this provider") || a.VMQualified || a.SiteLimit != 0 {
 		t.Fatalf("unexpected readiness %+v %v", a, err)
 	}
 }
@@ -133,7 +133,7 @@ func TestRunnerApprovalsFile(t *testing.T) {
 	if ready || !errors.Is(err, runners.ErrBlocked) {
 		t.Fatalf("first site record: %t %v", ready, err)
 	}
-	reported := regexp.MustCompile(`sha256:[0-9a-f]{64}`).FindString(err.Error())
+	reported := regexp.MustCompile(`sha256:[0-9a-f]{64}`).FindString(runners.Reason(err)) // what the API logs
 	// Restart 3: with exactly the reported commitment.
 	full := map[string]any{"schema": 1, "imageDigest": manifest, "commitments": []string{reported}}
 	a, got, err = load(full)
@@ -150,7 +150,7 @@ func TestRunnerApprovalsFile(t *testing.T) {
 	// Another record than the approved one: refused, and the log names the commitment to approve and nothing private.
 	doc.Sites[0].AllowedOrganizations[0] = "other-org"
 	file("site.json", doc)
-	if _, _, err := load(full); !errors.Is(err, runners.ErrBlocked) || !strings.Contains(err.Error(), runnerSiteCommitment(doc.Sites[0])) || strings.Contains(err.Error(), "other-org") || strings.Contains(err.Error(), doc.Sites[0].Nonce) {
+	if _, _, err := load(full); !errors.Is(err, runners.ErrBlocked) || !strings.Contains(runners.Reason(err), "site record 1 is not approved, its commitment is "+runnerSiteCommitment(doc.Sites[0])) || strings.Contains(err.Error(), "other-org") || strings.Contains(err.Error(), doc.Sites[0].Nonce) {
 		t.Fatalf("changed site record: %v", err)
 	}
 
@@ -198,7 +198,7 @@ func TestRunnerFilePermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{dir, pipe, "site.json", filepath.Join(dir, "missing")} {
-		if _, err := readRunnerFile(path); !errors.Is(err, runners.ErrBlocked) {
+		if _, err := readRunnerFile(path); !errors.Is(err, runners.ErrBlocked) || runners.Reason(err) == runners.ErrBlocked.Error() {
 			t.Errorf("%s: %v", path, err)
 		}
 	}
@@ -282,7 +282,7 @@ func TestRunnerTrialCutoffIsTheSites(t *testing.T) {
 	g := qualifiedRunnerSite{h: &Handler{}, proof: doc, pin: pin}
 	p := runners.Pool{ID: "pool", State: runners.Active, Config: runners.Config{ServiceID: site.Service, Organization: "org-test"}}
 	v := runners.VM{PoolID: "pool", ProviderRevision: site.ProviderGeneration, Cluster: site.Cluster, Placement: runners.Placement{ServiceID: site.Service, Node: "pve2"}}
-	if _, err := g.Settings(t.Context(), p, v); !errors.Is(err, runners.ErrBlocked) {
+	if _, err := g.Settings(t.Context(), p, v); !errors.Is(err, runners.ErrBlocked) || !strings.Contains(runners.Reason(err), runnerSiteEnded) {
 		t.Fatalf("network after the cutoff: %v", err)
 	}
 }

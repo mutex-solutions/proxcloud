@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/actions/scaleset"
@@ -190,6 +191,7 @@ func (h *Handler) reconcileListenerVMs(ctx context.Context, s *runners.Store, p 
 			continue
 		}
 		err := h.ReconcileRunnerVM(pgdoc.WithoutAdvisoryLockSession(ctx), p.ProjectID, p.ID, v.ID)
+		h.logHeldRunner(ctx, p.ID, v.ID, err)
 		if errors.Is(err, runners.ErrVMPending) || errors.Is(err, runners.ErrBlocked) {
 			continue // one unproven generation must not stall other VMs
 		}
@@ -201,6 +203,25 @@ func (h *Handler) reconcileListenerVMs(ctx context.Context, s *runners.Store, p 
 		}
 	}
 	return first
+}
+
+// logHeldRunner names the check that keeps a slot from advancing, once until it changes: a pass runs every few seconds.
+func (h *Handler) logHeldRunner(ctx context.Context, pool, slot string, err error) {
+	why := runners.Reason(err)
+	if why == "" {
+		if !errors.Is(err, runners.ErrVMPending) { // a wait without a name does not end the last refusal
+			h.runnerHeld.Delete(slot)
+		}
+		return
+	}
+	if last, _ := h.runnerHeld.Swap(slot, why); last == why {
+		return
+	}
+	level := slog.LevelWarn
+	if !errors.Is(err, runners.ErrBlocked) { // every VM waits for its guest once
+		level = slog.LevelInfo
+	}
+	slog.Log(ctx, level, "runner VM held", "pool", pool, "slot", slot, "err", why)
 }
 
 func runnerListenerVMWork(p runners.Pool, v runners.VM, prepare bool, now time.Time) bool {

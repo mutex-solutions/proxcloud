@@ -139,6 +139,7 @@ type Handler struct {
 	// runnerGate resolves the project's private GitHub group and site gates. Nil disables admission.
 	runnerGate            RunnerGate
 	runnerLinks           *gitHubLinks      // independent runners-purpose allowlist and grant store
+	runnerHeld            sync.Map          // slot ID -> last refusal logged for its VM
 	runnerControllerReady func() bool       // startup-only wiring; per-pool admission remains independent
 	runnerRuntime         runnerRuntimeDeps // not configured by registration, preview or provider enablement
 	// serverJobs and serverBuilds run Proxmox server creates as durable jobs (SetServerJobs, cloud_server_job_pve.go).

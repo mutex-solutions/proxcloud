@@ -515,6 +515,9 @@ jobs:
       # No cluster: what test/mariadb/drill.py removes, which a person runs beside their own work.
       - name: Self-test the MariaDB drill
         run: python3 -m unittest discover -s test/mariadb -p 'test_*.py' -v
+      # The disk measurement operators run beside their runner VMs, against a fake /sys and recorded samples.
+      - name: Runner disk measurement
+        run: python3 -m unittest discover -s test/runner-io -p 'test_*.py' -v
 
   # Reads every tracked file of the repository, documentation included: always runs (about 10 seconds).
   # It searches with git grep, which the runner has: no package is installed, so no package mirror can fail it.

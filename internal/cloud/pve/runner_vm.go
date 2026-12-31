@@ -13,6 +13,12 @@ const RunnerVMPool = "proxcloud-runners"
 
 var ErrRunnerVMIdentity = errors.New("pve: runner VM identity or isolation cannot be proven")
 
+// RunnerCheckError is ErrRunnerVMIdentity with the name of the failed check: a fixed text, safe to log.
+type RunnerCheckError struct{ Check string }
+
+func (e *RunnerCheckError) Error() string { return ErrRunnerVMIdentity.Error() + ": " + e.Check }
+func (e *RunnerCheckError) Unwrap() error { return ErrRunnerVMIdentity }
+
 // RunnerObservation represents an owned, unlocked VM or authoritative cluster
 // absence. Lack of a visible row or a provider error is neither.
 type RunnerObservation struct {

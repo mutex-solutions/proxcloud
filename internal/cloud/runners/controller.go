@@ -130,6 +130,8 @@ func (c Controller) Run(ctx context.Context) error {
 			var conflict *scaleSetNameConflict
 			if errors.As(result.err, &conflict) {
 				c.Log.Warn("runner scale set name is in use; verify the set in GitHub and remove it if unused", "pool", result.work.PoolID, "scale_set_id", conflict.id)
+			} else if why := Reason(result.err); why != "" {
+				c.Log.Warn("runner pool refused", "pool", result.work.PoolID, "err", why)
 			}
 			state.finish(time.Now(), c.Interval, result)
 		}

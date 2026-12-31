@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -34,7 +35,7 @@ func (h *Handler) SetRunnerGate(g RunnerGate) { h.runnerGate = g }
 // another server on top of the pool's existing maximum reservation.
 func (h *Handler) ReserveRunner(ctx context.Context, projectID, poolID string) (runners.VM, error) {
 	if !h.managedRunnersEnabled() || h.runnerGate == nil || h.sdnLock == nil || h.pveReservations == nil {
-		return runners.VM{}, runners.ErrBlocked
+		return runners.VM{}, runners.Refused("runner controller is not running", nil)
 	}
 	db := h.cloud.DB()
 	s := runners.NewStore(db)
@@ -135,6 +136,8 @@ func (h *Handler) runnerAPI(op string) http.HandlerFunc {
 		case errors.Is(err, runners.ErrInvalid):
 			h.fail(w, httpx.BadRequest(err.Error()))
 		case errors.Is(err, runners.ErrBlocked):
+			// The check names nodes and site settings: for the operator's log, never for the answer.
+			slog.WarnContext(r.Context(), "runner request refused", "op", op, "project", project.ID, "err", runners.Reason(err))
 			httpx.Err(w, 503, 503, "Runner admission is unavailable. Check the private organization connection, site limits and runner image.")
 		case errors.Is(err, runners.ErrNotFound):
 			httpx.Err(w, 404, 404, "Runner pool not found")
@@ -239,7 +242,7 @@ func (h *Handler) runnerRequest(w http.ResponseWriter, r *http.Request, u *user.
 		return out, nil
 	case "drain", "delete":
 		if op == "delete" && old.ScaleSetID != 0 && !h.managedRunnersEnabled() {
-			return nil, runners.ErrBlocked
+			return nil, runners.Refused("runner controller is not running", nil)
 		}
 		return h.runnerWrite(ctx, store, u, proj, op, old, old, nil, runners.Admission{})
 	}
@@ -261,7 +264,7 @@ func (h *Handler) runnerRequest(w http.ResponseWriter, r *http.Request, u *user.
 	}
 	es, err := h.esSvc.Get(ctx, c.ServiceID)
 	if err != nil || es == nil || !es.IsProxmox() || es.IsDisabled() {
-		return nil, runners.ErrBlocked
+		return nil, runners.Refused("provider is missing or disabled", err)
 	}
 	fl, ferr := h.pveFlavorOf(ctx, c.FlavorID)
 	if ferr != nil {
@@ -280,7 +283,7 @@ func (h *Handler) runnerRequest(w http.ResponseWriter, r *http.Request, u *user.
 		return map[string]any{"runsOn": "runs-on: " + c.Name, "quota": d.byKey(), "standby": c.MinIdle, "jobDeadlineMinutes": c.LongestMinutes + 30, "admissionConfigured": h.managedRunnersEnabled() && h.runnerLinks != nil && h.runnerLinks.projects[proj.ID] && h.runnerGate != nil && h.pveReservations != nil && h.sdnLock != nil}, nil
 	}
 	if !h.managedRunnersEnabled() || h.runnerGate == nil || h.pveReservations == nil || h.sdnLock == nil {
-		return nil, runners.ErrBlocked
+		return nil, runners.Refused("runner controller is not running", nil)
 	}
 	setOwner := ""
 	if op == "resume" {
@@ -288,7 +291,7 @@ func (h *Handler) runnerRequest(w http.ResponseWriter, r *http.Request, u *user.
 	}
 	a, err := h.resolveRunner(ctx, proj.ID, setOwner, c)
 	if err != nil || !a.VMQualified || a.SiteLimit < 1 {
-		return nil, runners.ErrBlocked
+		return nil, runners.Refused("admission", err)
 	}
 	if id == "" {
 		id = pgdoc.NewID()

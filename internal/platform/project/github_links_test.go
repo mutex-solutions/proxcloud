@@ -3,6 +3,7 @@ package project
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -122,7 +123,7 @@ func TestRunnerLinkIsolated(t *testing.T) {
 			t.Fatal(w.Code)
 		}
 	}
-	if _, err := h.resolveRunner(t.Context(), "p", "", runners.Config{}); err != runners.ErrBlocked {
+	if _, err := h.resolveRunner(t.Context(), "p", "", runners.Config{}); !errors.Is(err, runners.ErrBlocked) {
 		t.Fatal("linking enabled VM admission")
 	}
 	row := runnerGrant{Revision: "r", LinkedBy: "linker", Generation: "g", Method: runnerProofMethod, GrantedAt: time.Unix(1, 0)}

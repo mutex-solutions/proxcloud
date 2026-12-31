@@ -34,31 +34,31 @@ func (h *Handler) reconcileRunnerVM(ctx context.Context, projectID, poolID, vmID
 		var raw externalservice.ExternalService
 		ok, err := db.C("externalService").Get(work, p.ServiceID, &raw)
 		if err != nil || !ok {
-			return runners.ErrBlocked
+			return runners.Refused("provider could not be read", err)
 		}
 		revision := externalservice.RawPVEObservationGeneration(&raw)
 		if v.ProviderRevision != "" && v.ProviderRevision != revision {
-			return runners.ErrBlocked
+			return runners.Refused("provider changed since the VM was reserved", nil)
 		}
 		es, err := h.esSvc.Get(work, p.ServiceID)
 		if err != nil {
 			return err
 		}
 		if es == nil || !es.IsProxmox() || revision == "" || es.PVEPoolPrefix() == "" || strings.HasPrefix(runners.VMGroup, es.PVEPoolPrefix()) {
-			return runners.ErrBlocked
+			return runners.Refused("provider is missing or its pool prefix covers the runner pool", nil)
 		}
 		ps, err := h.pveFor(es)
 		if err != nil || ps == nil || ps.C == nil {
-			return runners.ErrBlocked
+			return runners.Refused("provider has no usable Proxmox connection", nil)
 		}
 		provider := runnerPVEffects{ps.C}
 		admit := func(ctx context.Context) error {
 			if h.runnerGate == nil || h.pveReservations == nil || h.sdnLock == nil {
-				return runners.ErrBlocked
+				return runners.Refused("runner controller is not running", nil)
 			}
 			a, err := h.resolveRunnerPlacement(ctx, projectID, poolID, p.Config, &v)
 			if err != nil || !a.VMQualified {
-				return runners.ErrBlocked
+				return runners.Refused("admission", err)
 			}
 			return db.WithTx(ctx, func(tc context.Context) error {
 				if err := db.LockXact(tc, pveQuotaLock(p.ServiceID, projectID)); err != nil {
@@ -66,7 +66,7 @@ func (h *Handler) reconcileRunnerVM(ctx context.Context, projectID, poolID, vmID
 				}
 				var proj Project
 				if ok, err := db.C("project").GetForUpdate(tc, projectID, &proj); err != nil || !ok || !proj.HasService(p.ServiceID) {
-					return runners.ErrBlocked
+					return runners.Refused("project is not attached to the provider", err)
 				}
 				if err := h.checkRunnerRevision(tc, &proj, a.Binding); err != nil {
 					return err
@@ -76,7 +76,7 @@ func (h *Handler) reconcileRunnerVM(ctx context.Context, projectID, poolID, vmID
 				}
 				var current externalservice.ExternalService
 				if ok, err := db.C("externalService").GetForUpdate(tc, p.ServiceID, &current); err != nil || !ok || current.IsDisabled() || externalservice.RawPVEObservationGeneration(&current) != revision {
-					return runners.ErrBlocked
+					return runners.Refused("provider is disabled or changed since the VM was reserved", err)
 				}
 				if err := h.runnerReservation(tc, p); err != nil {
 					return err
@@ -86,10 +86,10 @@ func (h *Handler) reconcileRunnerVM(ctx context.Context, projectID, poolID, vmID
 		}
 		if v.Runtime != "" || (v.Prepared && v.State == runners.Starting && p.State == runners.Active && h.RunnerRuntimeConfigured() && time.Now().Before(v.Deadline)) {
 			if v.ProviderRevision == "" {
-				return runners.ErrBlocked
+				return runners.Refused("the VM has no provider revision", nil)
 			} // do not retroactively attest an older clone
 			if !h.RunnerRuntimeConfigured() {
-				return runners.ErrBlocked
+				return runners.Refused("runner runtime is not configured", nil)
 			} // never hand a runtime-owned slot to detached cleanup
 			rt := runnerBootEffects{provider, h.runnerRuntime.leases}
 			return runners.ReconcileRuntime(work, p, v, rt, h.runnerRuntime.registrar, write, admit, func() time.Time { return time.Now().UTC() }, surplus)

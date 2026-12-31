@@ -1,6 +1,8 @@
 package pve
 
 import (
+	"encoding/json"
+	"errors"
 	"maps"
 	"testing"
 	"time"
@@ -22,8 +24,16 @@ func TestRunnerAttachmentPolicy(t *testing.T) {
 		}
 	}
 	rules := a.rules()
-	if rules[0].Dest != "::/0" || rules[len(rules)-1].Dest != "0.0.0.0/0" || rules[len(rules)-1].DPort != "80,443" {
+	// Every drop comes first, mail last of them; then every other public port is open.
+	mail, open := rules[len(rules)-2], rules[len(rules)-1]
+	if rules[0].Dest != "::/0" || open.Action != "ACCEPT" || open.Dest != "0.0.0.0/0" || open.Proto != "" || open.DPort != "" ||
+		mail.Action != "DROP" || mail.Dest != "0.0.0.0/0" || mail.Proto != "tcp" || mail.DPort != "25" {
 		t.Fatal("incorrect egress")
+	}
+	for _, r := range rules[:len(rules)-1] {
+		if r.Action != "DROP" {
+			t.Fatal("accept before the last drop", r)
+		}
 	}
 	for i, r := range rules {
 		x := r
@@ -51,6 +61,32 @@ func TestRunnerAttachmentPolicy(t *testing.T) {
 		delete(x, k)
 		if runnerFenceOptions(x) {
 			t.Fatal(k)
+		}
+	}
+}
+
+// The readback of the firewall says which part differs, and is still an unproven isolation.
+func TestRunnerFenceNamesTheCheck(t *testing.T) {
+	a := testRunnerAttachment()
+	rules := a.rules()
+	for i := range rules {
+		rules[i].Pos = i
+	}
+	good, _ := json.Marshal(map[string]any{"data": rules})
+	short, _ := json.Marshal(map[string]any{"data": rules[1:]})
+	const options, set = `{"data":{"enable":1,"policy_in":"DROP","policy_out":"DROP","ipfilter":1,"macfilter":1,"dhcp":0,"ndp":0,"radv":0}}`, `{"data":[{"cidr":"10.30.0.5"}]}`
+	for _, tc := range []struct{ options, set, rules, want string }{
+		{options, set, string(good), ""},
+		{`{"data":{"enable":0}}`, set, string(good), "the VM's firewall options"},
+		{options, `{"data":[]}`, string(good), "the VM's address filter"},
+		{options, set, string(short), "the VM's firewall rules"},
+	} {
+		const base = "GET /api2/json/nodes/pve1/qemu/110/firewall/"
+		_, c := fakePVE(t, fakeRoutes{base + "options": say(tc.options), base + "ipset/ipfilter-net0": say(tc.set), base + "rules": say(tc.rules)})
+		err := c.runnerVMFence(t.Context(), RunnerBootProfile{Identity: RunnerVMIdentity{Node: "pve1", VMID: 110}, Attachment: a})
+		var check *RunnerCheckError
+		if tc.want == "" && err != nil || tc.want != "" && (!errors.As(err, &check) || check.Check != tc.want || !errors.Is(err, ErrRunnerVMIdentity)) {
+			t.Errorf("%q: %v", tc.want, err)
 		}
 	}
 }

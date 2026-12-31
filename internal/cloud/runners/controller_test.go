@@ -1,12 +1,18 @@
 package runners
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/githubapp"
 )
 
 func TestRunnerControllerFairnessAcrossPagesAndInstallations(t *testing.T) {
@@ -111,5 +117,45 @@ func TestRunnerControllerDrainsWorkersOnContextCancellation(t *testing.T) {
 	}
 	if err := (Controller{}).Run(t.Context()); !errors.Is(err, ErrBlocked) {
 		t.Fatal("misconfigured controller started")
+	}
+}
+
+func TestRunnerControllerLogsTheFailedCheck(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	var out bytes.Buffer
+	page := []PoolWork{{PoolID: "pool-1", ProjectID: "p", InstallationID: 1}}
+	c := Controller{Source: workSourceFunc(func(context.Context, string, int) ([]PoolWork, error) { return page, nil }), Interval: time.Millisecond, Log: slog.New(slog.NewTextHandler(&out, nil)),
+		Pass: func(context.Context, PoolWork) error {
+			time.AfterFunc(20*time.Millisecond, cancel)
+			// What Proxmox or a proxy answers can repeat a credential: only the status may be logged.
+			return Refused("admission", Refused("node pve1", &pve.APIError{Status: 403, Message: "token dummy-credential", Errors: map[string]string{"secret": "dummy-credential"}}))
+		}}
+	if err := c.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s := out.String(); !strings.Contains(s, "pool=pool-1") || !strings.Contains(s, ErrBlocked.Error()+": admission: node pve1: Proxmox HTTP 403") || strings.Contains(s, "dummy-credential") {
+		t.Fatalf("the refusal does not name its check alone: %s", s)
+	}
+}
+
+func TestReasonNamesOnlyKnownChecks(t *testing.T) {
+	raw := errors.New("dummy-credential")
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{nil, ""}, {raw, ""}, {ErrVMPending, ""}, {errors.Join(ErrVMPending, raw), ""},
+		{fmt.Errorf("%w: %w", ErrBlocked, raw), ErrBlocked.Error()},
+		{Refused("pool", raw), ErrBlocked.Error() + ": pool"},
+		{Refused("pool", fmt.Errorf("%w: %w", ErrBlocked, raw)), ErrBlocked.Error() + ": pool"},
+		{Refused("group", &githubapp.StatusError{Status: 429}), ErrBlocked.Error() + ": group: GitHub HTTP 429"},
+		{errors.Join(raw, Held("boot", &pve.RunnerCheckError{Check: "the VM's firewall rules"})), ErrVMPending.Error() + ": boot: the VM's firewall rules"},
+	} {
+		if got := Reason(c.err); got != c.want {
+			t.Errorf("%v: %q, want %q", c.err, got, c.want)
+		}
+	}
+	if err := Held("boot", Refused("x", nil)); !errors.Is(err, ErrVMPending) || errors.Is(err, ErrBlocked) {
+		t.Error("a wait must stay a wait")
 	}
 }

@@ -84,12 +84,12 @@ var (
 func readRunnerEvidence(raw []byte, approved map[string]bool, pin func(string) bool, now time.Time) (runnerEvidenceDoc, error) {
 	var doc runnerEvidenceDoc
 	if pin == nil || len(raw) > maxRunnerFile {
-		return doc, runners.ErrBlocked
+		return doc, runners.Refused("the site file is larger than 512 KiB", nil)
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
 	if d.Decode(&doc) != nil || d.Decode(new(any)) != io.EOF || doc.Schema != 1 || doc.Sites == nil || len(doc.Sites) > 64 {
-		return runnerEvidenceDoc{}, fmt.Errorf("%w: the site file is not the expected JSON", runners.ErrBlocked)
+		return runnerEvidenceDoc{}, runners.Refused("the site file is not one JSON document of schema 1 with at most 64 sites", nil)
 	}
 	services := map[string]bool{}
 	clusters := map[string]bool{} // avoids two allocations/caps on the same physical cluster
@@ -98,13 +98,13 @@ func readRunnerEvidence(raw []byte, approved map[string]bool, pin func(string) b
 		mayTry, ok := approved[commitment]
 		switch {
 		case !ok:
-			return runnerEvidenceDoc{}, fmt.Errorf("%w: site record %d is not approved, its commitment is %s", runners.ErrBlocked, i+1, commitment)
+			return runnerEvidenceDoc{}, runners.Refused(fmt.Sprintf("site record %d is not approved, its commitment is %s", i+1, commitment), nil)
 		case !site.trialUntil().IsZero() && !mayTry:
-			return runnerEvidenceDoc{}, fmt.Errorf("%w: site record %d has trial results, which only the operator's approvals file admits", runners.ErrBlocked, i+1)
+			return runnerEvidenceDoc{}, runners.Refused(fmt.Sprintf("site record %d has trial results, which only the operator's approvals file admits", i+1), nil)
 		case services[site.Service] || clusters[site.Cluster]:
-			return runnerEvidenceDoc{}, fmt.Errorf("%w: site record %d repeats a provider or cluster", runners.ErrBlocked, i+1)
+			return runnerEvidenceDoc{}, runners.Refused(fmt.Sprintf("site record %d repeats a provider or cluster", i+1), nil)
 		case !site.valid(pin, now):
-			return runnerEvidenceDoc{}, fmt.Errorf("%w: site record %d is incomplete, expired or names another image", runners.ErrBlocked, i+1)
+			return runnerEvidenceDoc{}, runners.Refused(fmt.Sprintf("site record %d is incomplete, expired or names another image", i+1), nil)
 		}
 		services[site.Service], clusters[site.Cluster] = true, true
 	}
@@ -236,7 +236,7 @@ func LoadRunnerApprovals(path string) (RunnerApprovals, error) {
 func loadRunnerApprovals(embedded []byte, path string) (RunnerApprovals, error) {
 	release, err := readRunnerApprovals(embedded)
 	if err != nil {
-		return RunnerApprovals{}, fmt.Errorf("embedded list: %w", err)
+		return RunnerApprovals{}, runners.Refused("embedded list", err)
 	}
 	out := RunnerApprovals{sites: map[string]bool{}}
 	for _, c := range release.Commitments {
@@ -263,17 +263,17 @@ func loadRunnerApprovals(embedded []byte, path string) (RunnerApprovals, error) 
 func readRunnerApprovals(b []byte) (runnerApprovalsDoc, error) {
 	var doc runnerApprovalsDoc
 	if err := jsonv2.Unmarshal(b, &doc, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return doc, fmt.Errorf("%w: not the expected JSON (schema, imageDigest, commitments)", runners.ErrBlocked)
+		return doc, runners.Refused("not the expected JSON (schema, imageDigest, commitments)", nil)
 	}
 	if doc.Schema != 1 || len(doc.Commitments) > 64 {
-		return doc, fmt.Errorf("%w: schema 1 with at most 64 commitments expected", runners.ErrBlocked)
+		return doc, runners.Refused("schema 1 with at most 64 commitments expected", nil)
 	}
 	if doc.ImageDigest != "" && !runnerManifest.MatchString(doc.ImageDigest) {
-		return doc, fmt.Errorf("%w: imageDigest is not a full sha256: digest", runners.ErrBlocked)
+		return doc, runners.Refused("imageDigest is not a full sha256: digest", nil)
 	}
 	for i, c := range doc.Commitments {
 		if !runnerManifest.MatchString(c) || slices.Contains(doc.Commitments[:i], c) {
-			return doc, fmt.Errorf("%w: commitment %d is malformed or listed twice", runners.ErrBlocked, i+1)
+			return doc, runners.Refused(fmt.Sprintf("commitment %d is malformed or listed twice", i+1), nil)
 		}
 	}
 	return doc, nil
@@ -287,7 +287,7 @@ func loadRunnerSiteConfig(a RunnerApprovals, path string, now time.Time) (runner
 	}
 	b, err := readRunnerFile(path)
 	if err != nil {
-		return runnerEvidenceDoc{}, err
+		return runnerEvidenceDoc{}, runners.Refused("site file", err)
 	}
 	return readRunnerEvidence(b, a.sites, a.ImageApproved, now)
 }
@@ -296,23 +296,23 @@ func loadRunnerSiteConfig(a RunnerApprovals, path string, now time.Time) (runner
 // root that everyone in the container may read, so links and read bits are fine; a file that others may write is not.
 func readRunnerFile(path string) ([]byte, error) {
 	if !filepath.IsAbs(path) {
-		return nil, fmt.Errorf("%w: the file path is not absolute", runners.ErrBlocked)
+		return nil, runners.Refused("the file path is not absolute", nil)
 	}
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) // a named pipe must not hold the start
 	if err != nil {
-		return nil, fmt.Errorf("%w: the file cannot be opened", runners.ErrBlocked)
+		return nil, runners.Refused("the file cannot be opened", err)
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: not a regular file", runners.ErrBlocked)
+		return nil, runners.Refused("not a regular file", nil)
 	}
 	if info.Mode().Perm()&0o022 != 0 {
-		return nil, fmt.Errorf("%w: the file is writable by its group or by everyone", runners.ErrBlocked)
+		return nil, runners.Refused("the file is writable by its group or by everyone", nil)
 	}
 	b, err := io.ReadAll(io.LimitReader(f, maxRunnerFile+1))
 	if err != nil || len(b) == 0 || len(b) > maxRunnerFile {
-		return nil, fmt.Errorf("%w: the file is empty, unreadable or larger than 512 KiB", runners.ErrBlocked)
+		return nil, runners.Refused("the file is empty, unreadable or larger than 512 KiB", nil)
 	}
 	return b, nil
 }

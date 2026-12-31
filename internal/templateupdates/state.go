@@ -359,10 +359,9 @@ func (s *Service) stateOf(ctx context.Context, rec Receipt, rows map[string]Prov
 		Smoke:    !blocked && !tagged && !smokeRunning && s.VMEnabled,
 		Publish:  !blocked && !tagged && !published && rec.Smoke != nil && rec.Smoke.Result == SmokePass && s.VMEnabled,
 		Withdraw: !done && s.VMEnabled,
-		Delete:   done && s.VMEnabled,
+		Delete:   done && !carriesPublished(row.Tags) && s.VMEnabled,
 	}
 	if p.OS == pve.RunnerImageSlug {
-		st.Actions.Delete = false
 		approved := runnerReleaseAllowed(s.RunnerImageDigest, p.Digest)
 		st.Actions.Smoke = st.Actions.Smoke && approved
 		st.Actions.Publish = st.Actions.Publish && approved && rec.Smoke.Step == SmokeFinished

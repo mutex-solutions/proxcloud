@@ -183,10 +183,10 @@ func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh R
 	case LeaseIntent:
 		a, e := pv.Plan(ctx, p, v)
 		if e != nil {
-			return ErrBlocked
+			return Refused("address lease", e)
 		}
 		if !a.Valid(v.ID, v.Cluster, v.UUID) {
-			return ErrBlocked
+			return Refused("address lease is not valid for this VM", nil)
 		}
 		x = v
 		x.Attachment = a
@@ -194,10 +194,10 @@ func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh R
 		return commit(x)
 	case NetworkIntent:
 		if !v.Attachment.Valid(v.ID, v.Cluster, v.UUID) {
-			return ErrBlocked
+			return Refused("address lease is not valid for this VM", nil)
 		}
 		if e := pv.Arm(ctx, p, v, guard); e != nil {
-			return ErrBlocked
+			return Refused("network and firewall setup", e)
 		}
 		if e := guard(ctx); e != nil {
 			return e
@@ -208,23 +208,26 @@ func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh R
 			return e
 		}
 		if e := pv.Boot(ctx, p, v, guard); e != nil {
-			return ErrVMPending
+			return Held("boot", e)
 		}
 		return nil
 	case BootIntent:
 		ob, e := pv.Verify(ctx, p, v)
-		if e != nil || ob.UUID != v.UUID || ob.Absent || ob.Stopped {
-			return ErrVMPending
+		if e != nil {
+			return Held("check of the started VM", e)
+		}
+		if ob.UUID != v.UUID || ob.Absent || ob.Stopped {
+			return Held("the VM is stopped, gone or replaced after its start", nil)
 		}
 		if e = pv.GuestReady(ctx, p, v); e != nil {
-			return ErrVMPending
+			return Held("the guest is not ready", e)
 		}
 		if e = guard(ctx); e != nil {
 			return e
 		}
 		ob, e = pv.Verify(ctx, p, v)
 		if e != nil || ob.Stopped || ob.Absent || ob.UUID != v.UUID {
-			return ErrBlocked
+			return Refused("check of the VM before its registration", e)
 		}
 		x = v
 		x.Runtime = MintIntent
@@ -254,7 +257,7 @@ func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh R
 		}
 		ob, e = pv.Verify(ctx, p, v)
 		if e != nil || ob.Stopped || ob.Absent || ob.UUID != v.UUID {
-			return ErrBlocked
+			return Refused("check of the VM before the handoff", e)
 		}
 		if e = guard(ctx); e != nil {
 			return e

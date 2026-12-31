@@ -212,6 +212,16 @@ controller but does not qualify a site. Startup attaches the gate, runner
 address allocator and SDK registrar only when an approved site record and an
 approved image exist. Setting the flag alone leaves VM execution unavailable.
 
+A project manager only reads that runner admission is unavailable. The API log
+names the check that failed, for example `runner request refused` with
+`err="… admission: node pve1: Proxmox version differs from the review"`. The same
+text comes with `runner pool refused` and `runner VM held` from the controller, and
+with the warning at startup when the controller was requested but not started.
+`runner VM held` comes once per slot and reason: as a warning for a refusal such as a
+missing address lease, as an info line while a started VM is not proven yet (its
+firewall, its guest). The log never repeats what Proxmox or GitHub answered, only the
+HTTP status.
+
 ### Approve the image and the site
 
 Two files of yours decide, on every API replica. Both are read once at startup,
@@ -307,8 +317,9 @@ site must qualify the prepared `pcrunnet` in `pcrunzon` (simple, SNAT, no DHCP).
 This is not a project network. Before boot and handoff the
 reconciler checks the current image, store, VM config, firewall state and the
 lease. Only one firewall-enabled NIC and its pinned /32 are accepted. Rules
-must match the fixed ordered drops for IPv6, non-public and site addresses,
-then DNS to the approved resolver and IPv4 TCP 80/443; both policies are DROP.
+must match the fixed ordered drops for IPv6, non-public and site addresses and
+for TCP port 25 (mail), then everything else on public IPv4 is open: SSH, NTP and
+an outside database work from a job. Both policies are DROP, so nothing comes in.
 Configuration readback is **not** evidence that packets are filtered on a
 real host. The operator must qualify this network and provide all sensitive
 site ranges, including externally routed addresses.
@@ -346,8 +357,10 @@ The second check uses only Proxmox's cloud-init drive, no injected key or
 password. It checks the guest contract, writes one non-secret launcher canary
 and observes power-off from the host. A changed template digest, unfinished
 cleanup, warnings or a missing linked verdict cannot publish. Publication
-uses the private marker only; withdrawal removes it. Destructive retirement
-is refused pending an authoritative check of outstanding runner reservations.
+uses the private marker only; withdrawal removes it. A withdrawn runner template
+can be [deleted](template-updates.md#delete-a-withdrawn-template) once every slot
+that was reserved from it is gone; a slot still starting or being removed refuses it,
+and so does a database without the table of the slots (`runner_vm`).
 
 A live controller must preserve the clone UUID when setting SMBIOS serial
 `pc-runner-life-<minutes>` from the **remaining** reservation lifetime before
@@ -377,3 +390,53 @@ approved pin; do not add token permissions or a webhook as a fallback without
 review. No site, image pin, or standby rate was enabled. Disk deltas represent logical VM bytes, not physical
 wear; missing counters are unknown. For live execution today, use separately
 managed runners, for example Actions Runner Controller in your own cluster.
+
+## Measure the disk bytes
+
+[`test/runner-io/runner_io.py`](../test/runner-io/runner_io.py) measures what runner
+VMs cost a store: a Python 3 script without packages that only reads counters. It
+starts no VM, qualifies no site and changes no setting. Copy it to the Proxmox node
+and record each repetition under a run name of its own. Measure the clone and the whole
+job in repetitions of their own: the waits of the clone's marks would count as job time.
+
+```bash
+io() { python3 runner_io.py mark s3.jsonl --run "$run" --workload go-build/linked --store fast --dev nvme0n1 "$@"; }
+baseline() { io --phase baseline --point start; sleep 300; io --phase baseline --point end; }
+
+run=clone-1; baseline
+io --phase clone --point start            # when it returns, clone the VM
+io --phase clone --point end              # when the clone task has ended
+
+run=job-1; baseline
+io --phase job --point start              # when it returns, queue the job
+io --phase job --point online
+pvesh get /nodes/pve1/qemu/105/status/current --output-format json |
+  io --phase job --point first-step --vm-status -
+pvesh get /nodes/pve1/qemu/105/status/current --output-format json |
+  io --phase job --point job-done --vm-status -      # while the VM still runs
+io --phase job --point end                # when the VM is gone; add --failed for a failed run
+python3 runner_io.py report s3.jsonl
+```
+
+- **Devices.** `--dev` names a device of the store: a disk, a partition or a mapped
+  device such as the thin pool's `dm-3`. The script follows it down to the whole disks
+  and counts each once. Name every disk of a ZFS pool with its own `--dev`.
+- **Waiting.** `start` and `end` wait 60 seconds (`--settle`) before they read, so that
+  caches are written back. Do not start the next step before the command returns.
+- **Times.** Time zero is when the `start` command returns. The time of any other step,
+  `end` included, is when its command began, so neither wait is in a figure of seconds;
+  `--at 2027-01-05T10:00:00Z` sets the time of a step that you mark later.
+- **Workloads.** Put the variant in the name, for example `go-build/full` and
+  `go-build/linked`. For four jobs at once, record one run with `--count 4`: bytes
+  are divided by it. Mark `first-step` and `job-done` once for each of the four VMs; the
+  first mark sets the time of the step. For quiet pools use `--phase idle-pool` with the number of
+  pools; its bytes are per pool and day.
+- **Report.** Median and p95 (nearest rank) per phase, workload and store. `host.*` are
+  the bytes at the disks, `guest.*` the bytes the VMs asked for; do not add them.
+  `minus-baseline` takes off what the store did in the same run's baseline. Failed and
+  unfinished runs are counted and left out of the figures.
+- **Unknown.** A counter that is missing or went back, a node or guest that restarted,
+  or a run without a baseline counts as `unknown`, never as zero.
+
+Note the fill of the thin pool (`lvs`) or `zpool iostat`, and the drive's own "data
+units written", beside each run: the script does not read them.

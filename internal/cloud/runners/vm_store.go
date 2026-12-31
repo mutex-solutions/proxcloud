@@ -111,6 +111,9 @@ func (s *Store) writeVM(ctx context.Context, p Pool, owner, old, next VM) error 
 // a provider write. It checks the exact slot and candidate, not a fresh slot
 // against an already charged maximum or a newer slot on a different node.
 func (s *Store) VerifyVMAdmission(ctx context.Context, p Pool, id string, a Admission) error {
+	if a.VMQualified && a.Effective < 1 {
+		return Refused("the site takes no new work: its review or trial has ended", nil)
+	}
 	return s.locked(ctx, p.ProjectID, p.ID, func(tc context.Context, fresh *Pool) error {
 		if fresh.State != Active || fresh.Config != p.Config || fresh.Size != p.Size || fresh.ScaleSetID <= 0 || fresh.ScaleSetID != a.ScaleSetID || fresh.ScaleSetID != p.ScaleSetID ||
 			a.Binding.GrantRevision == "" || fresh.Binding.GrantRevision != a.Binding.GrantRevision || !a.VMQualified || a.SiteLimit < 1 || a.Effective < 1 || fresh.Activate(a.Binding, a.PoolLimit, time.Now().UTC()) != nil {

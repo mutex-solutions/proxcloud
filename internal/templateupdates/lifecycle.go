@@ -183,6 +183,11 @@ func withdrawnTags(tags string) string {
 	return editTags(tags, drop, []string{pve.TagTemplateWithdrawn, TagImport})
 }
 
+// carriesPublished reports whether tags hold a published marker of any catalog, the private runner one included.
+func carriesPublished(tags string) bool {
+	return hasTagValue(tags, pve.TagTemplatePub) || hasTagValue(tags, pve.TagRunnerImage) || hasTagValue(tags, TagK8sPublished)
+}
+
 // isPublished reports whether a template's tags put it in its catalog.
 func isPublished(tags string, variant string) bool {
 	if hasTagValue(tags, pve.TagTemplateWithdrawn) {
@@ -656,7 +661,7 @@ type DeletePVE interface {
 }
 
 // TemplateUsers names what still clones from the template vmid on node of a Proxmox provider: the node groups of
-// Kubernetes clusters and the version maps of Kubernetes providers (the admin handler reads them).
+// Kubernetes clusters, the version maps of Kubernetes providers and runner reservations (the admin handler reads them).
 type TemplateUsers func(ctx context.Context, serviceID, node string, vmid int) ([]string, error)
 
 // linkedClones lists the VM ids whose disks are linked clones of the template's base disks: the storage content rows
@@ -691,13 +696,16 @@ func linkedClones(ctx context.Context, pv DeletePVE, node string, vmid int, cfg 
 // refusal has its own code:
 //
 //   - not_withdrawn: the digest is not on the blocklist, or the template lacks pc-tu-withdrawn or pc-tu-import;
-//   - template_published: it still carries pc-public or pc-tu-k8s-public (a withdraw that is not finished);
+//   - template_published: it still carries pc-public, pc-runner-image or pc-tu-k8s-public (a withdraw that is not finished);
 //   - template_mismatch / template_present: the VM at the receipt's id is not this import's template (importTemplate,
 //     the proof publish and withdraw use: a template in pool pc-templates on the receipt's node, with the import's
 //     name and source tag), or it sits outside what the token sees;
 //   - job_running / smoke_running: the import's job or a smoke test of this template has not ended;
 //   - linked_clones: a linked clone still uses a base disk (linkedClones);
-//   - template_in_use: a cluster's node group or a provider's version map still names it (users).
+//   - template_in_use: a cluster's node group, a provider's version map or a runner slot that is not GONE still names
+//     it (users). LVM-thin names no parent for a linked clone, so linkedClones alone misses a runner's disk there;
+//   - runner_slots_unknown: a runner template, and the table of the slots does not exist (users);
+//   - busy: another action on the artifact, or for a runner template another placement on the provider, holds the lock.
 //
 // The destroy is DeleteVMConfigDisks: the disks the config names, never "destroy unreferenced disks". The receipt is
 // then freed by MarkTemplateGone, on its proof that no guest holds the id. A template that is already gone (deleted
@@ -712,9 +720,6 @@ func (s *Service) Delete(ctx context.Context, pv DeletePVE, users TemplateUsers,
 	}
 	p := rec.Payload
 	out := &LifecycleResult{ID: id, Action: "delete", Digest: p.Digest, Slug: slugOf(p), ServiceID: p.ServiceID, Changed: []int{}, Complete: true}
-	if p.OS == pve.RunnerImageSlug {
-		return nil, lcErr(409, "runner_retirement_unqualified", "Runner template retirement requires proof that no runner reservation still names it")
-	}
 	if rec.TemplateGone {
 		out.Unchanged, out.NoOp = true, true
 		return out, nil
@@ -766,7 +771,7 @@ func (s *Service) Delete(ctx context.Context, pv DeletePVE, users TemplateUsers,
 	switch {
 	case !hasTagValue(tags, pve.TagTemplateWithdrawn) || !hasTagValue(tags, TagImport):
 		return nil, lcErr(http.StatusConflict, "not_withdrawn", fmt.Sprintf("Template %d on %s is not tagged withdrawn (%s and %s): finish the withdraw first", rec.VMID, p.Node, pve.TagTemplateWithdrawn, TagImport))
-	case hasTagValue(tags, pve.TagTemplatePub) || hasTagValue(tags, TagK8sPublished):
+	case carriesPublished(tags):
 		return nil, lcErr(http.StatusConflict, "template_published", fmt.Sprintf("Template %d on %s still carries a published tag: finish the withdraw first", rec.VMID, p.Node))
 	}
 	clones, err := linkedClones(ctx, pv, p.Node, rec.VMID, cfg)
@@ -778,7 +783,19 @@ func (s *Service) Delete(ctx context.Context, pv DeletePVE, users TemplateUsers,
 		e.Details = map[string]any{"vmids": clones}
 		return nil, e
 	}
-	names, err := users(ctx, p.ServiceID, p.Node, rec.VMID)
+	// A replica that admitted a runner before the withdraw writes its slot under the placement lock. Hold it from the
+	// question to the destroy request: such a slot is seen, and a later one finds the template withdrawn.
+	work, unlock := ctx, func() {}
+	if p.OS == pve.RunnerImageSlug && s.PlaceLock != nil {
+		var ok bool
+		if work, unlock, ok, err = s.PlaceLock(ctx, p.ServiceID); err != nil {
+			return nil, err
+		} else if !ok {
+			return nil, lcErr(http.StatusConflict, "busy", "Another change is being placed on this provider. Try again in a moment")
+		}
+	}
+	defer unlock()
+	names, err := users(work, p.ServiceID, p.Node, rec.VMID)
 	if err != nil {
 		return nil, err
 	}
@@ -787,7 +804,8 @@ func (s *Service) Delete(ctx context.Context, pv DeletePVE, users TemplateUsers,
 		e.Details = map[string]any{"users": names}
 		return nil, e
 	}
-	up, err := pv.DeleteVMConfigDisks(ctx, p.Node, rec.VMID)
+	up, err := pv.DeleteVMConfigDisks(work, p.Node, rec.VMID)
+	unlock() // other placements need not wait for the task
 	if err == nil {
 		err = pv.WaitTask(ctx, up)
 	}

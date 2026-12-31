@@ -2,6 +2,7 @@ package project
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
@@ -45,7 +46,7 @@ func (b runnerBootEffects) Plan(ctx context.Context, p runners.Pool, v runners.V
 func (b runnerBootEffects) lease(ctx context.Context, p runners.Pool, v runners.VM) error {
 	current, e := b.Plan(ctx, p, v)
 	if e != nil || current != v.Attachment || !current.Valid(v.ID, v.Cluster, v.UUID) {
-		return runners.ErrBlocked
+		return runners.Refused("address lease", e)
 	}
 	return nil
 }
@@ -67,14 +68,14 @@ func (b runnerBootEffects) ObserveHost(ctx context.Context, _ runners.Pool, v ru
 func (b runnerBootEffects) Boot(ctx context.Context, p runners.Pool, v runners.VM, f func(context.Context) error) error {
 	ob, e := b.Verify(ctx, p, v)
 	if e != nil || ob.UUID != v.UUID || !ob.Stopped {
-		return runners.ErrBlocked
+		return runners.Refused("check of the stopped VM", e)
 	}
 	if e = f(ctx); e != nil {
 		return e
 	}
 	up, e := b.StartVM(ctx, v.Placement.Node, v.VMID)
 	if e != nil || up == "" {
-		return runners.ErrVMPending
+		return runners.Held("start request", e)
 	}
 	return b.WaitTask(ctx, up)
 }
@@ -83,8 +84,11 @@ func (b runnerBootEffects) GuestReady(ctx context.Context, p runners.Pool, v run
 		return runners.ErrBlocked
 	}
 	exit, _, _, e := b.GuestRun(ctx, v.Placement.Node, v.VMID, 10*time.Second, "/usr/local/libexec/pc-runner-check")
-	if e != nil || exit != 0 {
-		return runners.ErrVMPending
+	if e != nil {
+		return runners.Held("guest agent", e)
+	}
+	if exit != 0 {
+		return runners.Held(fmt.Sprintf("the guest's own check ended with code %d", exit), nil)
 	}
 	return nil
 }
