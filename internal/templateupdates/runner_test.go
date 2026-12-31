@@ -217,12 +217,18 @@ func TestKeyIsBoundedHash(t *testing.T) {
 // Item 9: a busy upload lock makes the attempt retry without uploading.
 func TestRunnerUploadLockBusyRetries(t *testing.T) {
 	r, jobs, pv, _ := runnerFixture(t)
+	x, _ := r.Build(t.Context(), VMPayload{})
+	ps := &pve.Service{ServiceID: "svc-pve"}
 	var gotKey string
-	r.UploadLock = func(_ context.Context, key string) (func(), bool, error) { gotKey = key; return nil, false, nil }
+	ps.FirewallLock = func(_ context.Context, key string, _, _ time.Duration) (context.Context, func(), bool, error) {
+		gotKey = key
+		return nil, nil, false, nil
+	}
+	x.UploadLock = ps.LockImportUpload
 	if _, err := r.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if jobs.permanent || jobs.failCode != "retryable" || gotKey != "templateupdate-upload:svc-pve" {
+	if jobs.permanent || jobs.failCode != "retryable" || gotKey != "pve-image-upload-svc-pve" {
 		t.Fatalf("jobs %+v key %q", jobs, gotKey)
 	}
 	for _, c := range pv.calls {
@@ -232,7 +238,12 @@ func TestRunnerUploadLockBusyRetries(t *testing.T) {
 	}
 	released := 0
 	r2, jobs2, _, _ := runnerFixture(t)
-	r2.UploadLock = func(context.Context, string) (func(), bool, error) { return func() { released++ }, true, nil }
+	x, _ = r2.Build(t.Context(), VMPayload{})
+	ps.FirewallLock = func(ctx context.Context, _ string, _, _ time.Duration) (context.Context, func(), bool, error) {
+		work, cancel := context.WithCancel(ctx)
+		return work, func() { cancel(); released++ }, true, nil
+	}
+	x.UploadLock = ps.LockImportUpload
 	if _, err := r2.RunOnce(context.Background()); err != nil || !jobs2.completed || released != 1 {
 		t.Fatalf("with lock: completed=%v released=%d err=%v", jobs2.completed, released, err)
 	}

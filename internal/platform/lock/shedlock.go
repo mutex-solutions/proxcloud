@@ -5,9 +5,11 @@ package lock
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -187,6 +189,18 @@ func (l *ShedLock) Hold(ctx context.Context, name string, lease, wait time.Durat
 	return release, acquired, err
 }
 
+// HoldSection serializes a provider operation across replicas. The key contains the
+// configured endpoint, which must not appear in lock rows, errors or renewal logs.
+func (l *ShedLock) HoldSection(ctx context.Context, key string) (context.Context, func(), error) {
+	section, _, _ := strings.Cut(key, ":")
+	name := fmt.Sprintf("%s:%x", section, sha256.Sum256([]byte(key)))
+	work, release, held, err := l.HoldWork(ctx, name, 15*time.Second, time.Minute)
+	if err == nil && !held {
+		err = fmt.Errorf("%s: another change is running; try again", section)
+	}
+	return work, release, err
+}
+
 // HoldWork is Hold with a context for the work: it ends with the release, when the lock is found lost, and five sixths
 // of a lease after the last extend that held was asked for, before another taker can have the lock. Two extends in a
 // row can fail before that. A lock the database granted later than that is given back, and is an error: its lease is
@@ -196,6 +210,8 @@ func (l *ShedLock) HoldWork(ctx context.Context, name string, lease, wait time.D
 	if err != nil || !ok {
 		return nil, nil, false, err
 	}
+	// The renewals run beside the work, so never on an advisory lock session that the work's ctx pins.
+	own := pgdoc.WithoutAdvisoryLockSession(ctx)
 	// Still try to free the lock after cancellation, but don't let a blocked UPDATE hold up a timed pass.
 	// Allow one short round trip on either side of the deadline. On failure the lease expires normally.
 	unlock := func() {
@@ -203,7 +219,7 @@ func (l *ShedLock) HoldWork(ctx context.Context, name string, lease, wait time.D
 		if d, ok := ctx.Deadline(); ok {
 			budget = min(budget, max(time.Until(d), 100*time.Millisecond))
 		}
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(own), budget)
 		defer cancel()
 		// Use the cached database offset so a due refresh can't spend the UPDATE's budget.
 		l.clock.mu.Lock()
@@ -233,7 +249,7 @@ func (l *ShedLock) HoldWork(ctx context.Context, name string, lease, wait time.D
 			case <-tick.C:
 			}
 			began := time.Now()
-			try, giveUp := context.WithTimeout(ctx, lease/4) // one that gets no answer must not take the place of the next
+			try, giveUp := context.WithTimeout(own, lease/4) // one that gets no answer must not take the place of the next
 			owned, err := l.col.SetFieldsOne(try, pgdoc.M{"_id": name, "lockedBy": l.host, "lockedAt": acquisition(at)},
 				pgdoc.M{"lockUntil": l.Now(ctx).Add(lease)}, nil)
 			giveUp()
@@ -258,6 +274,13 @@ func (l *ShedLock) HoldWork(ctx context.Context, name string, lease, wait time.D
 			unlock()
 		})
 	}, true, nil
+}
+
+// HeldSince reports whether anyone held the lock at since (a time of Now) or later. A holder's work ends before its
+// lease does, so false says that nothing done under the lock is newer than since.
+func (l *ShedLock) HeldSince(ctx context.Context, name string, since time.Time) (bool, error) {
+	// Two processes read the database's clock with an error of clockJitter each.
+	return l.col.Exists(ctx, pgdoc.M{"_id": name, "lockUntil": pgdoc.M{"$gt": since.Add(-2 * clockJitter)}})
 }
 
 // Unlock releases the named lock, honouring atLeastFor: lockUntil is set to the later of

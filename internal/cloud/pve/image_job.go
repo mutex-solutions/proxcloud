@@ -244,7 +244,8 @@ func (s *Service) ResumeImage(ctx context.Context, project string, st *ImageCrea
 		}
 		return nil
 	}
-	clone := func(id int) (UPID, error) {
+	// ctx is the VM ID lease's: it bounds the clone. The journal is written under the job's own, also once that lease is lost.
+	clone := func(ctx context.Context, id int) (UPID, error) {
 		st.VMID = id
 		if err := intent("clone"); err != nil {
 			return "", err

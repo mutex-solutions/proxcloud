@@ -199,7 +199,7 @@ type Handler struct {
 	// platformForgetFunctionTokens drops the function wake tokens the project handler keeps in memory (SetPlatformFunctions).
 	platformForgetFunctionTokens func()
 	// platformSDNLock is the SDN apply lock for runner preparation and tenant path tests (SetPlatformSDNLock; nil in tests).
-	platformSDNLock func(ctx context.Context) (release func(), acquired bool, err error)
+	platformSDNLock func(ctx context.Context) (work context.Context, release func(), acquired bool, err error)
 	// platformJobs is the durable job store runs are enqueued on (SetPlatformRuns: only when the runner runs; nil →
 	// POST …/runs answers 409 platform_disabled).
 	platformJobs *durablejobs.Store

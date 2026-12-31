@@ -113,10 +113,10 @@ func spoolImage(body io.Reader, maxBytes int64) (*os.File, int64, error) {
 	return f, n, nil
 }
 
-// An import holds the provider's upload lock while it reads its source (pve.lockImportUpload), so a tenant's slow URL must
+// An import holds the provider's upload lock while it reads its source (pve.LockImportUpload), so a tenant's slow URL must
 // not get to hold it for the whole of pve.ImportTimeout: a source that goes silent, or falls behind a floor, ends the fetch.
 // ponytail: a source just above the floor still holds the lock until ImportTimeout, at the price of really sending that
-// much; the byte budget on lockImportUpload is what would end that.
+// much; the byte budget on LockImportUpload is what would end that.
 var (
 	importStall         = time.Minute     // nothing read for this long
 	importGrace         = 2 * time.Minute // what a source gets on top of importMinRate

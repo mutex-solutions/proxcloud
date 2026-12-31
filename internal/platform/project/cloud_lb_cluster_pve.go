@@ -114,7 +114,7 @@ func (h *Handler) lbDrainExpire(ctx context.Context, clusterID string) {
 }
 
 // lbcLease is how long the cluster's converge lock (lbc-<clusterId>) lasts without its holder: the holder extends it
-// while it works (lock.ShedLock.Hold), so an API that restarts in the middle of a pass keeps the cluster's balancer
+// while it works (lock.ShedLock.HoldWork), so an API that restarts in the middle of a pass keeps the cluster's balancer
 // from converging for a minute at most. It was taken for lbBuildTimeout, 20 minutes (v0.11.0-rc.1 drill, N2-3).
 var lbcLease = time.Minute
 
@@ -430,7 +430,7 @@ func (h *Handler) LBClusterState(ctx context.Context, cred *lbgw.Credential, ser
 		return h.lbGW.PutState(ctx, st)
 	}
 	err = func() error {
-		unlock, err := h.lbClusterRoomLock(ctx, cred.ID)
+		ctx, unlock, err := h.lbClusterRoomLock(ctx, cred.ID)
 		if err != nil {
 			return err
 		}
@@ -492,12 +492,12 @@ func (h *Handler) lbClusterRow(ctx context.Context, cred *lbgw.Credential) (*loa
 // lbClusterRoomLock is held while the room of a cluster's balancer is handed out and the outcome is written: by a PUT
 // from its read of the row to the state's write, by a pass from its look at the state to the row's save. So each of
 // them decides with what the other decided last. Nothing outside the database is called under it.
-func (h *Handler) lbClusterRoomLock(ctx context.Context, clusterID string) (release func(), err error) {
-	release, ok, err := h.sdnLock.Hold(ctx, "lb-room-"+clusterID, lbLease, lbLockWait)
+func (h *Handler) lbClusterRoomLock(ctx context.Context, clusterID string) (work context.Context, release func(), err error) {
+	work, release, ok, err := h.sdnLock.HoldWork(ctx, "lb-room-"+clusterID, lbLease, lbLockWait)
 	if err == nil && !ok {
 		err = errors.New("the room of the cluster's load balancer is being handed out")
 	}
-	return release, err
+	return work, release, err
 }
 
 // lbClusterKeepGone is the new state's KeepGone: the Services that are not in stored, that asked to keep their address
@@ -617,7 +617,7 @@ func lbClusterStatus(lb *loadBalancer, uid string) lbgw.ServiceStatus {
 func (h *Handler) lbClusterConverge(ctx context.Context, clusterID string, force bool) {
 	defer lbRecover("cluster converge", clusterID, nil)
 	h.lbChanged.Store(clusterID, struct{}{})
-	release, ok, err := h.sdnLock.Hold(ctx, "lbc-"+clusterID, lbcLease, 0)
+	ctx, release, ok, err := h.sdnLock.HoldWork(ctx, "lbc-"+clusterID, lbcLease, 0)
 	if err != nil {
 		slog.Warn("load balancer: cluster converge lock", "cluster", clusterID, "err", err)
 		return
@@ -635,6 +635,9 @@ func (h *Handler) lbClusterConverge(ctx context.Context, clusterID string, force
 		h.lbChanged.Delete(clusterID) // what was asked for until now, this pass reads
 		if err := h.lbClusterPass(ctx, clusterID, force); err != nil {
 			slog.Warn("load balancer: cluster converge", "cluster", clusterID, "err", err)
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		applied, ok := h.lbPasses.Load(clusterID)
 		// A change an appliance could not take now is tried again by the platform itself, as a tenant's own
@@ -772,12 +775,14 @@ func (h *Handler) lbClusterBuild(ctx context.Context, es *externalservice.Extern
 			if lb.PrivatePrefix == 0 {
 				lb.PrivatePrefix = prefix
 			}
-		}); err != nil || full {
-			// The row went meanwhile, or has its pair already: the new VM is nobody's.
-			if derr := h.lbDestroyVM(context.WithoutCancel(ctx), es, proj, app.ServerID); derr != nil {
+		}); err != nil {
+			// The write might have committed. The next builder checks the row and tags in lbRemoveLeft.
+			return err
+		} else if full {
+			if derr := h.lbDestroyVM(ctx, es, proj, app.ServerID, lb.ID); derr != nil {
 				slog.Error("load balancer: remove an appliance built for a balancer that went or is complete", "lb", ext, "vm", app.ServerID, "err", derr)
 			}
-			return err
+			return nil
 		}
 		h.lbClusterBuildAudit(proj, lb, ext, app.ServerID, "", nil)
 	}
@@ -850,16 +855,16 @@ func (h *Handler) lbClusterApply(ctx context.Context, es *externalservice.Extern
 	}
 	// The room is handed out for the state that is stored now, and the row is saved, under the lock a PUT stores
 	// its state under. A pass that is late for its state changes nothing: the next one applies the newer state.
-	unlock, err := h.lbClusterRoomLock(ctx, lb.Cluster.ID)
+	room, unlock, err := h.lbClusterRoomLock(ctx, lb.Cluster.ID)
 	if err != nil {
 		return false, false, err
 	}
-	latest, err := h.lbGW.State(ctx, lb.Cluster.ID)
+	latest, err := h.lbGW.State(room, lb.Cluster.ID)
 	if err == nil && lbStateDigest(latest) != lbStateDigest(st) {
 		err = errors.New("the cluster's state changed during the pass")
 	}
 	if err == nil {
-		err = h.lbClusterDesired(ctx, es, proj, lb, st)
+		err = h.lbClusterDesired(room, es, proj, lb, st)
 	}
 	if err != nil {
 		unlock()
@@ -878,10 +883,13 @@ func (h *Handler) lbClusterApply(ctx context.Context, es *externalservice.Extern
 	}
 	if now, _ := json.Marshal(lb); !bytes.Equal(was, now) {
 		if len(lb.Cluster.ProjectCerts) == 0 {
-			err = h.lbSave(ctx, cr, lb)
+			err = h.lbSave(room, cr, lb)
 		} else { // a delete of a certificate reads who names it under this lock
-			err = h.lbCertsLocked(ctx, proj.ID, func(ctx context.Context) error { return h.lbSave(ctx, cr, lb) })
+			err = h.lbCertsLocked(room, proj.ID, func(ctx context.Context) error { return h.lbSave(ctx, cr, lb) })
 		}
+	}
+	if err == nil {
+		err = room.Err()
 	}
 	unlock()
 	if err != nil {
@@ -1455,7 +1463,7 @@ func (h *Handler) LBReleaseCluster(ctx context.Context, computeID, projectID, cl
 	if h.sdnLock == nil || h.pveFor == nil {
 		return nil // no balancer can have been built
 	}
-	release, ok, err := h.sdnLock.Hold(ctx, "lbc-"+clusterID, lbcLease, lbLockWait)
+	ctx, release, ok, err := h.sdnLock.HoldWork(ctx, "lbc-"+clusterID, lbcLease, lbLockWait)
 	if err != nil {
 		return err
 	}

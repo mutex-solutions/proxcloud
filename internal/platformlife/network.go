@@ -28,16 +28,16 @@ func networkAlias(id string) string { return pve.PlatformAlias + id }
 // applyNetwork runs stage, which stages SDN changes, and applies them, under the site's SDN apply lock. It waits (and
 // stages nothing) while another change holds the lock or an apply would do harm (pve.BeforeApply); then says what is
 // done once it can.
-func (x *acq) applyNetwork(ctx context.Context, then string, stage func() error) error {
+func (x *acq) applyNetwork(ctx context.Context, then string, stage func(context.Context) error) error {
 	ps := &pve.Service{C: x.portal, ApplyGuardOff: x.es.PVENetworkConfig().ApplyGuardOff, LegBridges: x.r.State.LegBridges}
 	if x.r.SDNApplying != nil {
 		ps.Applying = func(ctx context.Context) { x.r.SDNApplying(ctx, x.es.ID) }
 	}
-	busy, err := x.r.sdnLocked(ctx, func() error {
+	busy, err := x.r.sdnLocked(ctx, func(ctx context.Context) error {
 		if err := ps.BeforeApply(ctx); err != nil {
 			return err
 		}
-		if err := stage(); err != nil {
+		if err := stage(ctx); err != nil {
 			return err
 		}
 		return ps.ApplyAndWait(ctx)
@@ -53,16 +53,16 @@ func (x *acq) applyNetwork(ctx context.Context, then string, stage func() error)
 }
 
 // sdnLocked runs fn under the site's SDN apply lock (Runner.SDNLock; none in tests). busy: another change holds it.
-func (r *Runner) sdnLocked(ctx context.Context, fn func() error) (busy bool, err error) {
+func (r *Runner) sdnLocked(ctx context.Context, fn func(context.Context) error) (busy bool, err error) {
 	if r.SDNLock == nil {
-		return false, fn()
+		return false, fn(ctx)
 	}
-	release, ok, err := r.SDNLock(ctx)
+	ctx, release, ok, err := r.SDNLock(ctx)
 	if err != nil || !ok {
-		return !ok, err
+		return !ok && err == nil, err
 	}
 	defer release()
-	return false, fn()
+	return false, fn(ctx)
 }
 
 // ifaceTaken refuses a vnet name that an interface of a node already holds (vmbr1, bond0, eno1: the vnet id's pattern
@@ -147,7 +147,7 @@ func (x *acq) ensureNetwork(ctx context.Context) error {
 	if err := x.check(ctx); err != nil {
 		return err
 	}
-	return x.applyNetwork(ctx, "made", func() error {
+	return x.applyNetwork(ctx, "made", func(ctx context.Context) error {
 		if zi < 0 {
 			if err := c.CreateSDNZone(ctx, RoutedZone, "simple", map[string]string{"ipam": "pve", "nodes": x.in.Spec.Seed.Node}); err != nil {
 				return fmt.Errorf("zone %s: %w", RoutedZone, err)
@@ -200,7 +200,7 @@ func (x *acq) removeNetwork(ctx context.Context) (*StageItem, error) {
 	// The zone goes when it is the one ProxCloud made and no vnet but this installation's is in it.
 	dropZone := !slices.ContainsFunc(vnets, func(v pve.SDNVnet) bool { return v.Zone == RoutedZone && !slices.Contains(mine, v.Vnet) }) &&
 		slices.ContainsFunc(vnets, func(v pve.SDNVnet) bool { return v.Zone == RoutedZone && slices.Contains(mine, v.Vnet) })
-	if err := x.applyNetwork(ctx, "removed", func() error {
+	if err := x.applyNetwork(ctx, "removed", func(ctx context.Context) error {
 		for _, vnet := range mine {
 			subs, err := c.ListSDNSubnets(ctx, vnet)
 			if err != nil {

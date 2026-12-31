@@ -13,6 +13,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/truenas"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -215,7 +216,9 @@ func (e *ExternalService) IsObjectStore() bool { return e.IsCephS3() || e.IsRust
 func (e *ExternalService) ObjectClient(ctx context.Context, region, projectAccess, projectSecret, uid string, db *pgdoc.DB) (*client.Client, error) {
 	cfg := e.CephConfig(region, projectAccess, projectSecret, uid)
 	if e.IsRustFS() {
-		cfg.PolicyLock = db.LockSection
+		if db != nil {
+			cfg.PolicyLock = lock.New(db).HoldSection
+		}
 		return client.NewRustFS(ctx, cfg)
 	}
 	return client.NewCephS3(ctx, cfg)

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNicFirewallParams(t *testing.T) {
@@ -214,7 +215,7 @@ func TestEnsureDefaultSecurityGroupCreates(t *testing.T) {
 			fmt.Fprint(w, `{"data":[{"group":"gweb1","comment":"st:p1:web"},{"group":"gdef9","comment":"st:p2:default"}]}`)
 			return
 		case r.Method == "POST" && r.URL.Path == "/api2/json/cluster/firewall/groups":
-			calls = append(calls, "group "+r.PostFormValue("comment"))
+			calls = append(calls, strings.TrimSpace("group "+r.PostFormValue("comment")+" "+strings.Repeat("renamed", len(r.PostForm["rename"]))))
 		case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/api2/json/cluster/firewall/groups/g"):
 			calls = append(calls, "rule "+r.PostFormValue("type")+" "+r.PostFormValue("action")+" src="+r.PostFormValue("source"))
 		default:
@@ -232,9 +233,47 @@ func TestEnsureDefaultSecurityGroupCreates(t *testing.T) {
 	if err != nil || len(id) != 8 || id[0] != 'g' {
 		t.Fatalf("id = %q, %v", id, err)
 	}
-	want := []string{"group st:p1:default", "rule in ACCEPT src=10.100.0.0/16"}
+	want := []string{"group building:st:p1:default", "rule in ACCEPT src=10.100.0.0/16", "group st:p1:default renamed"}
 	if !slices.Equal(calls, want) {
 		t.Fatalf("calls = %v; want %v", calls, want)
+	}
+}
+
+// The lock is lost after the group was made and before its rule: nobody gets the empty group, not a server created
+// next, and the next holder makes it anew. Another group of the project, and a default the tenant edited, stay.
+func TestDefaultGroupLeaseLostBeforeItsRule(t *testing.T) {
+	const pool = "10.100.0.0/16"
+	fake, s := newSandboxFake(t)
+	fake.groups["gweb"], fake.grpNote["gweb"] = []FirewallRule{{Type: "in", Action: "ACCEPT"}}, "st:p1:web"
+	cut := func() {
+		s.FirewallLock = func(ctx context.Context, _ string, _, _ time.Duration) (context.Context, func(), bool, error) {
+			work, lose := context.WithCancel(ctx)
+			s.C.http.Transport = afterWrite{s.C.http.Transport, func(string) { lose() }}
+			return work, lose, true, nil
+		}
+		if _, err := s.EnsureDefaultSecurityGroup(t.Context(), "p1", pool); err == nil {
+			t.Fatal("a group without its rule was accepted")
+		}
+		s.FirewallLock, s.C.http.Transport = nil, http.DefaultTransport
+	}
+	cut()
+	if len(fake.groups) != 2 {
+		t.Fatalf("groups after the cut: %+v", fake.grpNote)
+	}
+	ids, err := s.ServerSecurityGroups(t.Context(), "p1", nil, pool)
+	if err != nil || len(ids) != 1 || len(fake.groups) != 2 || fake.grpNote[ids[0]] != "st:p1:default" ||
+		len(fake.groups[ids[0]]) != 1 || fake.groups[ids[0]][0].Source != pool || len(fake.groups["gweb"]) != 1 {
+		t.Fatalf("the next server's groups: %v %v, groups %+v %+v", ids, err, fake.groups, fake.grpNote)
+	}
+	fake.groups[ids[0]], fake.writes = nil, nil // the tenant deleted the rule
+	if again, err := s.EnsureDefaultSecurityGroup(t.Context(), "p1", pool); err != nil || again != ids[0] || len(fake.writes) != 0 {
+		t.Fatalf("an edited default: %q %v, wrote %v", again, err, fake.writes)
+	}
+	// A project that is deleted in between leaves no group behind.
+	delete(fake.groups, ids[0])
+	cut()
+	if err := s.DeleteProjectSecurityGroups(t.Context(), "p1"); err != nil || len(fake.groups) != 0 {
+		t.Fatalf("after the teardown: %v, %+v", err, fake.grpNote)
 	}
 }
 

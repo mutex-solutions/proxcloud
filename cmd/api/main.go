@@ -503,7 +503,7 @@ func run() error {
 		s.VolumeProfile = es.PVEVolumeProfileFunc()
 		s.SeedArtifacts = pve.NewSeedArtifactRepo(pg)
 		// Security group writes: one writer per provider, and the addresses a group's members are known by.
-		s.FirewallLock = lock.New(pg).Hold
+		s.FirewallLock = lock.New(pg).HoldWork
 		s.MemberAddrs = project.MemberAddrs(publicIPRepo, es.ID)
 		// A pool VM without the portal's tag gets a row only if it has one already (pve/building.go).
 		s.KnownServers = func(ctx context.Context, projectID string) (map[string]bool, error) {
@@ -576,7 +576,7 @@ func run() error {
 		if err != nil {
 			return nil, err
 		}
-		s.FirewallLock = lock.New(pg).Hold // a cluster's release deletes its security group
+		s.FirewallLock = lock.New(pg).HoldWork // a cluster's release deletes its security group
 		return s, nil
 	}, publicIPRepo, csiGateway, projectH.LBReleaseCluster, cfg.CSIGateway.LBControllerImage, lock.New(pg).HoldWork)
 	kamajiFactory := func(es *externalservice.ExternalService) (*kamaji.Service, error) {
@@ -765,8 +765,8 @@ func run() error {
 	// mapped cards present.
 	adminH.SetProxmox(pveWithHolderLock)
 	// Runner site preparation also needs the SDN lock without managed services.
-	sdnLock := func(ctx context.Context) (func(), bool, error) {
-		return lock.New(pg).Hold(ctx, project.SDNApplyLockName, project.SDNApplyMaxFor, 30*time.Second)
+	sdnLock := func(ctx context.Context) (context.Context, func(), bool, error) {
+		return lock.New(pg).HoldWork(ctx, project.SDNApplyLockName, project.SDNApplyMaxFor, 30*time.Second)
 	}
 	adminH.SetPlatformSDNLock(sdnLock)
 	adminH.SetMediaCatalog(isoMedia, projectH)
@@ -1699,12 +1699,6 @@ func run() error {
 		tuReceipts := templateupdates.PGReceipts{DB: pg}
 		tuRunner := &templateupdates.Runner{
 			Store: jobStore, Receipts: tuReceipts, Lease: cfg.Jobs.LeaseDuration, Log: log,
-			// One upload per (provider, node, import storage) across API replicas: a session advisory
-			// lock held for the whole upload. (Customer image import's pve.Service.HolderLock stays
-			// unwired in cmd/api — pre-existing; see docs/template-updates.md.)
-			UploadLock: func(ctx context.Context, key string) (func(), bool, error) {
-				return pg.TryAdvisoryLock(ctx, key)
-			},
 			Dead: tuReceipts.DeadUncleaned, ClaimDead: jobStore.ClaimDead,
 			// Cleanup needs PVE only: it must work even when the GitHub integration is gone.
 			BuildCleanup: func(ctx context.Context, p templateupdates.VMPayload) (*templateupdates.Executor, error) {

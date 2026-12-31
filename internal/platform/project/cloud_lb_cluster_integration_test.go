@@ -45,7 +45,7 @@ func lbClusterPassed(ctx context.Context, h *Handler, clusterID string) bool {
 // lbClusterTry is lbClusterPassed with the error the pass ended with. A test's converge takes no answer from a pass that
 // failed: the row lists what a pass decided before the appliances have it.
 func lbClusterTry(ctx context.Context, h *Handler, clusterID string) (ran bool, err error) {
-	release, ok, err := h.sdnLock.Hold(ctx, "lbc-"+clusterID, lbcLease, 0)
+	ctx, release, ok, err := h.sdnLock.HoldWork(ctx, "lbc-"+clusterID, lbcLease, 0)
 	if err != nil || !ok {
 		return false, err
 	}

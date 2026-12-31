@@ -218,7 +218,7 @@ func (x *acq) sandboxIsolation(ctx context.Context) error {
 		return nil
 	}
 	ps := &pve.Service{C: x.portal, PoolPrefix: es.PVEPoolPrefix()}
-	busy, err := x.r.sdnLocked(ctx, func() error {
+	busy, err := x.r.sdnLocked(ctx, func(ctx context.Context) error {
 		return ps.WriteProviderIsolation(ctx, n.CIDRPool, n.BlockedCIDRs, n.SandboxCIDRs, es.PVESandboxEndpoints()...)
 	})
 	var api *pve.APIError

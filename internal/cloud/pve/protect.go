@@ -967,7 +967,7 @@ func (s *Service) checkStaleCloudInit(ctx context.Context, vmid int, cfg VMConfi
 // MigrateServer moves a VM to another node (admin only). PVE sends only the delta when a replica exists there, and
 // turns the migration into an HA request for an HA-managed VM.
 func (s *Service) MigrateServer(ctx context.Context, vmid int, target string) error {
-	release, err := s.migrationAdmission(ctx, vmid)
+	ctx, release, err := s.migrationAdmission(ctx, vmid)
 	if err != nil {
 		return err
 	}

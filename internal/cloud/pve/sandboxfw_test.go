@@ -402,7 +402,11 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(w, out)
 	case p == "/cluster/firewall/groups":
-		f.groups[r.Form.Get("group")], f.grpNote[r.Form.Get("group")] = []FirewallRule{}, r.Form.Get("comment")
+		id := r.Form.Get("group")
+		if r.Form.Get("rename") != id {
+			f.groups[id] = []FirewallRule{}
+		}
+		f.grpNote[id] = r.Form.Get("comment")
 		reply(w, nil)
 	case strings.HasPrefix(p, "/cluster/firewall/groups/"):
 		g := seg[3]

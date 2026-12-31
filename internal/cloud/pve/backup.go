@@ -586,6 +586,7 @@ func (s *Service) RestoreServerBackup(ctx context.Context, projectID, externalID
 	return restoredAt, err
 }
 func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID, store, volid string, guard RestoreGuard) (time.Time, error) {
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, backupTimeout)
 	defer cancel()
 	vm, err := s.resolveOwned(ctx, projectID, externalID)
@@ -595,12 +596,15 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 	if HasTag(vm.Tags, tagProtected) {
 		return time.Time{}, conflictf("Server %s is protected, and its replica would not follow a restore. Remove the protection first", vm.Name)
 	}
-	// Held to the end, also past the end of ctx: a group added or removed in between would be undone without a word.
-	release, err := s.lockServerGroups(context.WithoutCancel(ctx), vm, firewallLockWait)
+	// Keep the lock for the final group repair past the backup timeout, but never past loss of the parent lock.
+	groupsWork, release, err := s.lockServerGroups(parent, vm, firewallLockWait)
 	if err != nil {
 		return time.Time{}, err
 	}
 	defer release()
+	deadline, _ := ctx.Deadline()
+	ctx, stop := context.WithDeadline(groupsWork, deadline)
+	defer stop()
 	owned, err := s.ownBackup(ctx, projectID, externalID, store, volid)
 	if err != nil {
 		return time.Time{}, err
@@ -709,7 +713,7 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 		return time.Time{}, backupDenied(err, store)
 	}
 	err = s.waitKeepingGroups(ctx, vm, up, groups)
-	groupsErr := s.setServerGroups(ctx, vm, groups)
+	groupsErr := s.setServerGroups(groupsWork, vm, groups)
 	if groupsErr != nil { // the sync still takes out a group that is gone (CheckFirewall)
 		slog.Error("pve restore: security groups not set", "project", projectID, "vmid", vm.VMID, "rules", groups, "err", groupsErr)
 	}

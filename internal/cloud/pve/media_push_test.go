@@ -51,9 +51,9 @@ func TestMediaUploadStreamsExactLengthAndRequiresTask(t *testing.T) {
 func TestMediaUnknownCopyBlocksImageAndTemplateUploads(t *testing.T) {
 	b := newImportCluster(t)
 	held := false
-	b.s.HolderLock = func(context.Context, string, time.Duration, time.Duration) (func(), bool, error) {
+	b.s.FirewallLock = func(ctx context.Context, _ string, _, _ time.Duration) (context.Context, func(), bool, error) {
 		held = true
-		return func() { held = false }, true, nil
+		return ctx, func() { held = false }, true, nil
 	}
 	b.s.UploadHold = func(context.Context) error {
 		if !held {
@@ -65,7 +65,7 @@ func TestMediaUnknownCopyBlocksImageAndTemplateUploads(t *testing.T) {
 	if held || b.uploaded != nil {
 		t.Fatal("image upload started or lock leaked")
 	}
-	_, err := b.s.LockImportUpload(t.Context()) // template updater uses this same entry point
+	_, _, err := b.s.LockImportUpload(t.Context()) // template updater uses this same entry point
 	wantConflict(t, err, "unfinished customer ISO")
 	if held {
 		t.Fatal("template upload lock leaked")

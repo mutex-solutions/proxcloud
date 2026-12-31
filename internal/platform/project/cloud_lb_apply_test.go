@@ -40,6 +40,24 @@ func lbApplyFixture(t *testing.T) (*Handler, *pairWire, *externalservice.Externa
 	return h, f, es, lb
 }
 
+func TestLBDestroyVMStopsAtLeaseLossOrFreeID(t *testing.T) {
+	h, f, es, lb := lbApplyFixture(t)
+	proj := &Project{ID: "p1"}
+	work, lose := context.WithCancel(t.Context())
+	lose()
+	if err := h.lbDestroyVM(work, es, proj, "301", lb.ID); !errors.Is(err, context.Canceled) || f.pages != 0 {
+		t.Fatalf("cleanup without lease: %v, %d lists", err, f.pages)
+	}
+	f.gone = true
+	if err := h.lbDestroyVM(t.Context(), es, proj, "301", lb.ID); err != nil {
+		t.Fatalf("free VMID: %v", err)
+	}
+	f.gone, f.tag = false, "pc-lb-other"
+	if err := h.lbDestroyVM(t.Context(), es, proj, "301", lb.ID); err == nil {
+		t.Fatal("accepted another balancer's appliance")
+	}
+}
+
 // A pair's hash is recorded only for a config the appliance was seen to serve, and a recorded one is checked on
 // every pass (drill N2-2: the hash was stored while HAProxy ran the package's config, the pair refused connections
 // for 458 s and read ACTIVE; N2-5: a stopped keepalived or HAProxy was never started again).

@@ -588,10 +588,18 @@ func TestReconcileIsolationNarrowsTheGatewayOfAnExistingProject(t *testing.T) {
 // The provider's address range may change while a project keeps a network of the former one. No provider-wide DROP names
 // that network, so the project's own rules close its gateway, on the path of the sync, with no moment without DNS.
 func TestReconcileIsolationInventoryClosesTheGatewayOfARetainedNetwork(t *testing.T) {
-	const pool, oldVM, newVM, oldGW, newGW = "10.200.0.0/16", "10.100.1.10", "10.200.1.10", "10.100.1.1", "10.200.1.1"
+	const pool, oldVM, newVM, oldGW, newGW = "10.60.0.0/16", "10.100.1.10", "10.60.1.10", "10.100.1.1", "10.60.1.1"
 	drops := isolationRules(pool, []string{"192.0.2.0/24"}, nil, isolationComment)
-	for _, cidrs := range [][]string{{"10.100.1.0/24"}, {"10.100.1.0/24", "10.200.1.0/24"}} {
-		srv, rules, writes := isolationFake(t, append(blanketGateway("p1", strings.Join(cidrs, ",")), drops...))
+	for _, cidrs := range [][]string{{"10.100.1.0/24"}, {"10.100.1.0/24", "10.60.1.0/24"}} {
+		srv, rules, writes := isolationFakeNodes(t, append(blanketGateway("p1", strings.Join(cidrs, ",")), drops...), map[string]func(http.ResponseWriter, *http.Request){
+			"GET /api2/json/cluster/sdn/vnets/vbbb22/subnets": func(w http.ResponseWriter, _ *http.Request) {
+				if len(cidrs) == 1 {
+					fmt.Fprint(w, `{"data":[]}`)
+				} else {
+					fmt.Fprint(w, `{"data":[{"cidr":"10.60.1.0/24"}]}`)
+				}
+			},
+		})
 		paths := [][2]string{{oldVM, oldGW}}
 		if len(cidrs) > 1 {
 			paths = append(paths, [][2]string{{newVM, newGW}, {oldVM, newGW}, {newVM, oldGW}}...)
@@ -665,6 +673,50 @@ func TestSetProjectIsolationOrderOfWrites(t *testing.T) {
 		slices.Reverse(want)
 		if methods[0] != c.first || !slices.EqualFunc(*rules, want, sameLiveRule) {
 			t.Errorf("%s: writes %v, rules:\n%+v\nwant:\n%+v", c.name, methods, *rules, want)
+		}
+	}
+}
+
+func TestRemoveSubnetLeaseLostAtDelete(t *testing.T) {
+	const pool, freed = "10.100.0.0/16", "10.100.2.0/24"
+	ctx, lose := context.WithCancel(t.Context())
+	defer lose()
+	old := []string{"10.100.0.0/24", "10.100.1.0/24", freed}
+	var rules *[]FirewallRule
+	staged := false
+	srv, rules, _ := isolationFakeNodes(t, projectIsolationRules("p1", old), map[string]func(http.ResponseWriter, *http.Request){
+		"GET /api2/json/cluster/sdn/vnets/vaaa11/subnets": func(w http.ResponseWriter, _ *http.Request) {
+			subs := []SDNSubnet{{CIDR: old[1]}}
+			if !staged {
+				subs = append(subs, SDNSubnet{Subnet: "gone", CIDR: freed})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": subs})
+		},
+		"DELETE /api2/json/cluster/sdn/vnets/vaaa11/subnets/gone": func(w http.ResponseWriter, _ *http.Request) {
+			for _, r := range *rules {
+				if strings.Contains(r.Source+r.Dest, freed) {
+					t.Errorf("staged with stale grant: %+v", r)
+				}
+			}
+			staged = true
+			lose()
+			fmt.Fprint(w, `{"data":null}`)
+		},
+	})
+	_ = srv.RemoveSubnet(ctx, "p1", "vaaa11", freed)
+	if !staged {
+		t.Fatal("subnet removal was not staged")
+	}
+	// Another replica still has the inventory from before the lease was lost.
+	if err := srv.ReconcileIsolationInventory(t.Context(), "p1", pool, nil, nil, old); err == nil {
+		t.Fatal("stale inventory accepted")
+	}
+	if err := srv.setProjectIsolation(t.Context(), "p2", pool, []string{freed}); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range *rules {
+		if r.Comment == isolationComment+":p1" && strings.Contains(r.Source+r.Dest, freed) {
+			t.Fatalf("reused CIDR still allowed: %+v", r)
 		}
 	}
 }
@@ -775,7 +827,7 @@ func TestReconcileIsolationReplacesOwnRules(t *testing.T) {
 
 // Two portals: neither may remove the other's DROPs, whatever their pools.
 func TestReconcileIsolationLeavesOtherPortals(t *testing.T) {
-	theirs := isolationRules("10.200.0.0/16", []string{"192.0.2.0/24"}, nil, isolationComment+"/other-")
+	theirs := isolationRules("10.60.0.0/16", []string{"192.0.2.0/24"}, nil, isolationComment+"/other-")
 	theirAccept := projectIsolationRules("p9", []string{"10.200.7.0/24"})[0]
 	srv, rules, _ := isolationFake(t, append([]FirewallRule{theirAccept}, theirs...))
 	if err := srv.ReconcileIsolation(context.Background(), "p1", "10.100.0.0/16", nil, nil); err != nil {

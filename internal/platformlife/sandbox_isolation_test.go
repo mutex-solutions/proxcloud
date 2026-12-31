@@ -415,7 +415,7 @@ func TestSandboxIsolationWaitsForTheSDNLock(t *testing.T) {
 	r := isolationPlatform(t, sharedSandbox())
 	r.synced(t)
 	held := true
-	r.r.SDNLock = func(context.Context) (func(), bool, error) { return func() {}, !held, nil }
+	r.r.SDNLock = func(ctx context.Context) (context.Context, func(), bool, error) { return ctx, func() {}, !held, nil }
 	r.start()
 	r.until(3)
 	if s := r.stage(stageCluster); s.Code != CodeIsolationNotEnforced || !strings.Contains(s.Message, "Another network change") {

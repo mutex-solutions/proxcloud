@@ -251,13 +251,27 @@ func TestSeedVMRefusesAnInterfaceName(t *testing.T) {
 	}
 }
 
+func TestRoutedNetworkStopsOnLostLock(t *testing.T) {
+	e := newEnv(t, RunApply)
+	e.only(StageSeedVM)
+	e.mutate(func(_ *Run, in *Installation, _ *Secrets) { routed(in) })
+	e.r.SDNLock = func(ctx context.Context) (context.Context, func(), bool, error) {
+		work, cancel := context.WithCancel(ctx)
+		e.pve.onWrite = func(string) { cancel() }
+		return work, cancel, true, nil
+	}
+	if end := e.once(); !strings.HasPrefix(end, "defer:") || e.pve.writeCount("") != 1 {
+		t.Fatalf("lost lock: %s, writes %v", end, e.pve.writes)
+	}
+}
+
 // While another network change holds the site's SDN lock the stage waits and writes nothing; and a vnet this
 // installation made under another name is not joined by a second one.
 func TestSeedVMRoutedNetworkWaitsAndKeepsOneVnet(t *testing.T) {
 	e := newEnv(t, RunApply)
 	e.only(StageSeedVM)
 	e.mutate(func(_ *Run, in *Installation, _ *Secrets) { routed(in) })
-	e.r.SDNLock = func(context.Context) (func(), bool, error) { return nil, false, nil }
+	e.r.SDNLock = func(context.Context) (context.Context, func(), bool, error) { return nil, nil, false, nil }
 	if end := e.once(); !strings.HasPrefix(end, "defer:") {
 		t.Fatalf("a held lock: %s", end)
 	}

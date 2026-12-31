@@ -34,7 +34,7 @@ func TestWorkerFirewallRemoveOutlivesItsCaller(t *testing.T) {
 	}
 }
 
-// Such a Remove holds a lock session: it must not hold up the end of the process.
+// A Remove holds a renewable lease without pinning a database connection during shutdown.
 func TestWorkerFirewallRemoveDoesNotHoldUpShutdown(t *testing.T) {
 	g := newWFWRig(t)
 	g.ps.WorkLocks = g.db

@@ -145,8 +145,8 @@ func moveFake(t *testing.T, p *movePVE) (*Service, *discFake, *ClusterResource) 
 	return s, f, &ClusterResource{VMID: 500, Node: "pve1", Pool: "tp-p1", Tags: p.cfg.Str("tags"), Name: "server", Status: "stopped", MaxCPU: 1, MaxMem: 1 << 30}
 }
 
-func heldLock(context.Context, string, time.Duration, time.Duration) (func(), bool, error) {
-	return func() {}, true, nil
+func heldLock(ctx context.Context, _ string, _, _ time.Duration) (context.Context, func(), bool, error) {
+	return ctx, func() {}, true, nil
 }
 
 func attachedConfig() VMConfig {

@@ -152,6 +152,23 @@ func TestCreateServerMarksTheBuild(t *testing.T) {
 	}
 }
 
+func TestApplianceBuildLeavesCleanupToNextLease(t *testing.T) {
+	b := &buildCluster{disk: "local-zfs:vm-500-disk-0,size=20G"}
+	ctx, lose := context.WithCancel(t.Context())
+	defer lose()
+	req := buildReq
+	req.LoadBalancerID = "one"
+	req.StillWanted = func(context.Context) error {
+		lose()
+		return ctx.Err()
+	}
+	_, err := b.service(t, nil).CreateServer(ctx, req)
+	var left *VMLeftError
+	if !errors.As(err, &left) || left.VMID != 500 || b.deleted != 0 || b.stopped != 0 {
+		t.Fatalf("lost appliance lease: %v; stops %d, deletes %d", err, b.stopped, b.deleted)
+	}
+}
+
 // A clone whose wait fails is rolled back: only once its task is known to have stopped, and only the VM that carries
 // this create's own build name.
 func TestCreateServerCloneWaitFails(t *testing.T) {

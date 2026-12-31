@@ -412,12 +412,13 @@ func TestImportUploadLock(t *testing.T) {
 	held := map[string]bool{}
 	var heldAtCreate bool
 	b.s.ServiceID = "svc"
-	b.s.HolderLock = func(_ context.Context, name string, _, wait time.Duration) (func(), bool, error) {
+	b.s.FirewallLock = func(ctx context.Context, name string, _, wait time.Duration) (context.Context, func(), bool, error) {
 		if held[name] {
-			return nil, false, nil
+			return nil, nil, false, nil
 		}
 		held[name] = true
-		return func() { held[name] = false }, true, nil
+		work, cancel := context.WithCancel(ctx)
+		return work, func() { cancel(); held[name] = false }, true, nil
 	}
 	const lock = "pve-image-upload-svc"
 	b.onCreate = func() { heldAtCreate = held[lock] }
@@ -446,12 +447,24 @@ func TestImportUploadLock(t *testing.T) {
 	// Another project's import while one uploads: refused with nothing sent.
 	b = newImportCluster(t)
 	b.s.ServiceID = "svc"
-	b.s.HolderLock = func(context.Context, string, time.Duration, time.Duration) (func(), bool, error) {
-		return nil, false, nil
+	b.s.FirewallLock = func(context.Context, string, time.Duration, time.Duration) (context.Context, func(), bool, error) {
+		return nil, nil, false, nil
 	}
 	wantConflict(t, firstErr(b.s.ImportImage(context.Background(), "p2", goodImport())), "being uploaded on this provider")
 	if b.uploaded != nil {
 		t.Fatalf("%v", b.uploaded)
+	}
+}
+
+func TestImportStopsWhenUploadLockIsLost(t *testing.T) {
+	b := newImportCluster(t)
+	b.s.FirewallLock = func(ctx context.Context, _ string, _, _ time.Duration) (context.Context, func(), bool, error) {
+		work, cancel := context.WithCancel(ctx)
+		b.onRootCheck = cancel
+		return work, cancel, true, nil
+	}
+	if err := firstErr(b.s.ImportImage(t.Context(), "p1", goodImport())); !errors.Is(err, context.Canceled) || b.uploaded != nil {
+		t.Fatalf("upload after lock loss: %v, %v", err, b.uploaded)
 	}
 }
 

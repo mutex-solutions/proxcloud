@@ -77,7 +77,7 @@ type ObjectStoreConfig struct {
 	// the system roots: a store whose certificate is not from a public CA. Empty = the system roots.
 	CABundle string
 	// PolicyLock coordinates RustFS policy writers across API replicas.
-	PolicyLock func(context.Context, string) func() `json:"-"`
+	PolicyLock func(context.Context, string) (context.Context, func(), error) `json:"-"`
 	// InternalHTTP is set only by trusted installation code to bind a private
 	// gateway to its recorded address, TLS trust and redirect policy.
 	InternalHTTP *http.Client `json:"-"`

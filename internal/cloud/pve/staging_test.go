@@ -63,7 +63,7 @@ func newStage(t *testing.T) *stageFake {
 	}
 	c := &Client{bases: []string{"https://fake"}, http: &http.Client{}}
 	f.Service = &Service{C: c, ServiceID: "svc", PoolPrefix: "pc-"}
-	f.Service.FirewallLock = func(_ context.Context, key string, _, _ time.Duration) (func(), bool, error) {
+	f.Service.FirewallLock = func(ctx context.Context, key string, _, _ time.Duration) (context.Context, func(), bool, error) {
 		want := "pve-migration-" + f.VM.PoolUUID + "-" + f.store
 		if !f.shared {
 			want += ":" + f.VM.Node
@@ -73,7 +73,7 @@ func newStage(t *testing.T) *stageFake {
 		}
 		f.lockKey = key
 		f.locked = !f.denyLock
-		return func() { f.locked = false }, f.locked, nil
+		return ctx, func() { f.locked = false }, f.locked, nil
 	}
 	c.http.Transport = holderRoundTrip(func(r *http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
@@ -678,7 +678,7 @@ func TestStagingSharedStore(t *testing.T) {
 	first.shared, second.shared = true, true
 	second.Service.ServiceID = "another"
 	lock := second.Service.FirewallLock
-	second.Service.FirewallLock = func(ctx context.Context, key string, lease, wait time.Duration) (func(), bool, error) {
+	second.Service.FirewallLock = func(ctx context.Context, key string, lease, wait time.Duration) (context.Context, func(), bool, error) {
 		second.denyLock = first.locked && key == first.lockKey
 		return lock(ctx, key, lease, wait)
 	}

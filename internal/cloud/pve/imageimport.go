@@ -66,42 +66,33 @@ func (s *Service) LockImageImport(ctx context.Context, projectID string) (func()
 	return release, nil
 }
 
-// lockImportUpload allows one upload at a time per provider: pveproxy spools a body to the API node's root disk before PVE
+// LockImportUpload allows one upload at a time per provider: pveproxy spools a body to the API node's root disk before PVE
 // sees it, so uploads of several projects could each pass the room check and together fill that disk.
 // ponytail: per provider, not per API node, because a provider has one API address in use at a time. One large upload holds
 // up every other project's for as long as it takes (409 meanwhile); a byte budget on the disk would let small ones through.
-func (s *Service) lockImportUpload(ctx context.Context) (func(), error) {
-	release, err := s.takeImportUpload(ctx)
+func (s *Service) LockImportUpload(ctx context.Context) (context.Context, func(), error) {
+	work, release, err := s.takeImportUpload(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if s.UploadHold != nil {
-		if err := s.UploadHold(ctx); err != nil {
+		if err := s.UploadHold(work); err != nil {
 			release()
-			return nil, conflictf("Cannot exclude an unfinished customer ISO copy on this provider")
+			return nil, nil, conflictf("Cannot exclude an unfinished customer ISO copy on this provider")
 		}
 	}
-	return release, nil
+	return work, release, nil
 }
 
-func (s *Service) takeImportUpload(ctx context.Context) (func(), error) {
-	hold := s.HolderLock
-	if hold == nil && s.WorkLocks != nil {
-		hold = func(ctx context.Context, key string, _, _ time.Duration) (func(), bool, error) {
-			return s.WorkLocks.TryAdvisoryLock(ctx, key)
-		}
-	}
-	if hold == nil {
-		return func() {}, nil
-	}
-	release, acquired, err := hold(ctx, "pve-image-upload-"+s.ServiceID, ImportTimeout+time.Minute, 0)
+func (s *Service) takeImportUpload(ctx context.Context) (context.Context, func(), error) {
+	work, release, acquired, err := s.takeWorkLock(ctx, "pve-image-upload-"+s.ServiceID, 0)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !acquired {
-		return nil, conflictf("Another image is being uploaded on this provider. Try again in a few minutes")
+		return nil, nil, conflictf("Another image is being uploaded on this provider. Try again in a few minutes")
 	}
-	return release, nil
+	return work, release, nil
 }
 
 // UploadImportFile streams an image into storage's import directory (POST .../upload, multipart) and returns the task
@@ -197,13 +188,13 @@ func (c *Client) VolumeSizeBytes(ctx context.Context, node, storage, volid strin
 func (s *Service) ImportImage(ctx context.Context, projectID string, req ImageImport) (int, int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, ImportTimeout)
 	defer cancel()
-	releaseUpload, err := s.lockImportUpload(ctx)
+	upload, releaseUpload, err := s.LockImportUpload(ctx)
 	if err != nil {
 		return 0, 0, err
 	}
 	releaseUpload = sync.OnceFunc(releaseUpload)
 	defer releaseUpload()
-	space, err := s.C.uploadSpace(ctx)
+	space, err := s.C.uploadSpace(upload)
 	if err != nil {
 		if IsForbidden(err) {
 			return 0, 0, conflictf("The provider's API token cannot read the node's disk space (it needs Sys.Audit on /nodes)")
@@ -215,7 +206,7 @@ func (s *Service) ImportImage(ctx context.Context, projectID string, req ImageIm
 		return 0, 0, conflictf("This image is too large to upload right now. Try again later, or use a smaller image")
 	}
 	file := "pc-import-" + projectID + "-" + importSuffix() + "." + req.Format
-	up, err := s.C.UploadImportFile(ctx, req.Node, req.ImportStorage, file, req.Source, req.SourceSize, req.Checksum, req.ChecksumAlgorithm)
+	up, err := s.C.UploadImportFile(upload, req.Node, req.ImportStorage, file, req.Source, req.SourceSize, req.Checksum, req.ChecksumAlgorithm)
 	if err != nil {
 		if IsForbidden(err) {
 			return 0, 0, conflictf("The provider's API token cannot import images (it needs Datastore.AllocateTemplate on storage %s)", req.ImportStorage)
@@ -243,6 +234,9 @@ func (s *Service) ImportImage(ctx context.Context, projectID string, req ImageIm
 		slog.Warn("pve image import: upload", "project", projectID, "err", st.ExitStatus)
 		return 0, 0, conflictf("The image is not a valid %s file, or does not match its checksum (a backing file is not allowed)", req.Format)
 	}
+	if err := upload.Err(); err != nil {
+		return 0, 0, err
+	}
 	releaseUpload() // it is off the API node's disk
 
 	size, err := s.C.VolumeSizeBytes(ctx, req.Node, req.ImportStorage, volid)
@@ -262,7 +256,7 @@ func (s *Service) ImportImage(ctx context.Context, projectID string, req ImageIm
 	o, made := CloneOpts{Name: imageBuildPrefix + req.Name, Pool: s.PoolFor(projectID), Storage: req.DiskStorage}, false
 	lost := make(map[int]bool)
 	err = PastLeftVolumes(ctx, s.C, req.Node, 0, func() (CloneOpts, error) {
-		id, _, err := s.takeVMIDRetry(ctx, o, lost, func(id int) (UPID, error) {
+		id, _, err := s.takeVMIDRetry(ctx, o, lost, func(ctx context.Context, id int) (UPID, error) {
 			return s.C.CreateVM(ctx, req.Node, map[string]string{"vmid": strconv.Itoa(id), "pool": o.Pool, "name": o.Name})
 		})
 		o.NewID, made = id, err == nil

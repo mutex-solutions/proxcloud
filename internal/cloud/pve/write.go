@@ -135,6 +135,9 @@ const createTimeout = 15 * time.Minute
 // resizes the root disk and starts the VM. Returns the cache row (the sync
 // refreshes it within a cycle).
 func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud.CloudResource, error) {
+	if req.LoadBalancerID != "" {
+		ctx = context.WithValue(ctx, applianceBuildKey{}, true)
+	}
 	ctx, cancel := context.WithTimeout(ctx, createTimeout)
 	defer cancel()
 	pool := cmp.Or(req.Pool, s.PoolFor(req.ProjectID))
@@ -530,6 +533,17 @@ func (s *Service) leftUnlessGone(ctx context.Context, vmid int, cause error) err
 	return cause
 }
 
+type applianceBuildKey struct{}
+
+// An appliance build runs under the balancer's lease. Once lost, even a VM
+// that still has the right UUID may have been taken back by the next holder.
+func buildCleanup(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx.Value(applianceBuildKey{}) == nil {
+		ctx = context.WithoutCancel(ctx)
+	}
+	return context.WithTimeout(ctx, opTimeout)
+}
+
 // undoBuild destroys the VM of a create that failed or stopped and answers cause, or a VMLeftError unless PVE confirms
 // the VM is gone: its destroy task ended well, or the cluster does not list it and its id is free. It has its own clock:
 // the create's may be what ran out.
@@ -542,7 +556,7 @@ func (s *Service) leftUnlessGone(ctx context.Context, vmid int, cause error) err
 // uuid is not known ("").
 func (s *Service) undoBuild(ctx context.Context, node string, vmid int, buildName, uuid string, cause error) error {
 	create := ctx
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), opTimeout)
+	ctx, cancel := buildCleanup(ctx)
 	defer cancel()
 	// ours: the VM is this create's to touch. Otherwise answer is what the undo ends with.
 	ours := func() (ok bool, answer error) {
@@ -701,6 +715,14 @@ func (s *Service) attachNewServer(ctx context.Context, req CreateServerReq, node
 	return nil
 }
 
+type applianceIdentityKey struct{}
+
+// WithApplianceIdentity holds a subsequent BindVM to the appliance selected
+// before the delete, not merely to the first VM seen after admission.
+func WithApplianceIdentity(ctx context.Context, vm ClusterResource) context.Context {
+	return context.WithValue(ctx, applianceIdentityKey{}, vm)
+}
+
 // vmBinding is what BindVM puts in a ctx.
 type vmBinding struct {
 	vmid                int
@@ -744,6 +766,13 @@ func sameVM(ctx context.Context, vm *ClusterResource, cfg VMConfig) error {
 	b := boundTo(ctx, vm.VMID)
 	if b == nil {
 		return nil
+	}
+	if want, ok := ctx.Value(applianceIdentityKey{}).(ClusterResource); ok {
+		tags := cfg.Str("tags") // the cluster list can still show the previous VM
+		if want.VMID != vm.VMID || vm.Template != 0 || cfg.Int("template") != 0 || LBOfTags(tags) == "" ||
+			LBOfTags(tags) != LBOfTags(want.Tags) || CreatedStamp(tags) != CreatedStamp(want.Tags) {
+			return conflictf("The load balancer appliance changed before deletion")
+		}
 	}
 	// ResolveVM and holder mutation proofs both read the bound source here.
 	// A role mismatch is sticky even if a later failure read looks clean.
@@ -821,7 +850,7 @@ func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (
 			}
 			if b := boundTo(ctx, vmid); b != nil {
 				read := s.C.GetVMConfig
-				if b.requireUUID {
+				if b.requireUUID || ctx.Value(applianceIdentityKey{}) != nil {
 					read = s.C.GetVMConfigCurrent
 				}
 				cfg, err := read(ctx, r.Node, vmid)
@@ -836,7 +865,7 @@ func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (
 		}
 	}
 	if b := boundTo(ctx, vmid); b != nil {
-		if b.requireUUID {
+		if b.requireUUID || ctx.Value(applianceIdentityKey{}) != nil {
 			return nil, conflictf("The server's VM is no longer visible; its deletion could not be verified")
 		}
 		b.gone = true
@@ -922,14 +951,16 @@ func (s *Service) deleteServer(ctx context.Context, projectID, externalID string
 	var proof holderProof
 	b := boundTo(ctx, vm.VMID)
 	guarded := b != nil && b.requireUUID
-	if guarded {
+	if guarded || ctx.Value(applianceIdentityKey{}) != nil {
 		// Resolve again immediately before dispatch, not just before the
 		// stop/protection waits. An incomplete census is not a destroy.
 		vm, err = s.ResolveVM(ctx, projectID, externalID)
 		if err != nil {
 			return err
 		}
-		proof = holderProof{Kind: "delete", Pool: s.PoolFor(projectID), Source: holderVMIdentity{Node: vm.Node, VMID: vm.VMID, UUID: "uuid=" + b.uuid}}
+		if guarded {
+			proof = holderProof{Kind: "delete", Pool: s.PoolFor(projectID), Source: holderVMIdentity{Node: vm.Node, VMID: vm.VMID, UUID: "uuid=" + b.uuid}}
+		}
 	}
 	if check != nil {
 		cfg, err := s.holderCurrentConfig(ctx, vm.Node, vm.VMID)
@@ -1359,25 +1390,27 @@ const (
 // ended with "can't lock file '/var/lock/qemu-server/lock-<id>.conf'" and its server in ERROR (#1135).
 //
 // ponytail: only the portal's creates wait for each other. Cluster API's provider and a person in Proxmox can still take
-// the id in between, and a lock that is not to be had is no reason to refuse the create.
-func (s *Service) takeVMID(ctx context.Context, start func(id int) (UPID, error)) (int, UPID, error) {
+// the id in between. The lock is an optimisation: PVE rejects collisions and takeVMIDRetry and cloneRetry
+// retry confirmed refusals with another ID. An uncertain outcome never authorizes an overwrite.
+func (s *Service) takeVMID(ctx context.Context, start func(ctx context.Context, id int) (UPID, error)) (int, UPID, error) {
 	return s.takeVMIDSkipping(ctx, nil, start)
 }
 
-func (s *Service) takeVMIDSkipping(ctx context.Context, lost map[int]bool, start func(id int) (UPID, error)) (int, UPID, error) {
+func (s *Service) takeVMIDSkipping(ctx context.Context, lost map[int]bool, start func(ctx context.Context, id int) (UPID, error)) (int, UPID, error) {
 	if s.FirewallLock != nil { // any name: it is the provider's lock across API replicas
-		release, acquired, err := s.FirewallLock(ctx, "pve-vmid-"+s.ServiceID, vmidLockLease, vmidLockWait)
+		work, release, acquired, err := s.FirewallLock(ctx, "pve-vmid-"+s.ServiceID, vmidLockLease, vmidLockWait)
 		if err != nil || !acquired {
 			slog.Warn("pve: a create asks for a VM id without the lock", "serviceId", s.ServiceID, "err", err)
 		} else {
 			defer release()
+			ctx = work
 		}
 	}
 	id, err := s.C.nextID(ctx, lost)
 	if err != nil {
 		return 0, "", err
 	}
-	up, err := start(id)
+	up, err := start(ctx, id)
 	if err != nil || up == "" || s.FirewallLock == nil {
 		return id, up, err
 	}
@@ -1398,7 +1431,7 @@ func (s *Service) takeVMIDSkipping(ctx context.Context, lost map[int]bool, start
 // takeVMIDRetry repeats only a rejected create. A wait with no terminal answer
 // does not authorize a retry or cleanup. A start that already waited (holderTask) returns no UPID.
 // Keep lost IDs through a broader left-volume retry if the caller supplies the map.
-func (s *Service) takeVMIDRetry(ctx context.Context, o CloneOpts, lost map[int]bool, start func(int) (UPID, error)) (int, UPID, error) {
+func (s *Service) takeVMIDRetry(ctx context.Context, o CloneOpts, lost map[int]bool, start func(context.Context, int) (UPID, error)) (int, UPID, error) {
 	if lost == nil {
 		lost = make(map[int]bool)
 	}
@@ -1429,7 +1462,7 @@ func (s *Service) cloneRetry(ctx context.Context, node string, vmid int, o Clone
 	left := 0
 	for attempt := 0; ; attempt++ {
 		var gone error
-		id, up, err := s.takeVMID(ctx, func(id int) (UPID, error) {
+		id, up, err := s.takeVMID(ctx, func(ctx context.Context, id int) (UPID, error) {
 			if sourceOK != nil {
 				if gone = sourceOK(ctx); gone != nil {
 					return "", gone

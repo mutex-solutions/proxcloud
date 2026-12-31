@@ -122,6 +122,13 @@ func (f *fwPVE) service(t *testing.T) *pve.Service {
 		if timedOut {
 			return
 		}
+		if id := r.PostForm.Get("rename"); id != "" { // a new comment for a group that is there
+			f.mu.Lock()
+			f.comment[id] = r.PostForm.Get("comment")
+			f.mu.Unlock()
+			write(w, nil)
+			return
+		}
 		f.seed(r.PostForm.Get("group"), r.PostForm.Get("comment"), 0)
 		f.mu.Lock()
 		f.groupCreates++
@@ -573,8 +580,8 @@ func TestSecurityGroupWriteMeetsAFirewallLockTimeout(t *testing.T) {
 	l.fw.mu.Lock()
 	l.fw.lockTimeouts = 0
 	l.fw.mu.Unlock()
-	l.ps.FirewallLock = func(context.Context, string, time.Duration, time.Duration) (func(), bool, error) {
-		return nil, false, nil
+	l.ps.FirewallLock = func(context.Context, string, time.Duration, time.Duration) (context.Context, func(), bool, error) {
+		return nil, nil, false, nil
 	}
 	code, body = l.act("ADD_RULE", `{"protocol":"tcp","portRangeMin":24,"remoteGroupId":"gaaa"}`)
 	wantRefusal(t, "a rule add while the provider's lock stays taken", code, body, http.StatusConflict, "Another firewall change is running. Try again in a moment")

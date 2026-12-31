@@ -72,10 +72,6 @@ type Runner struct {
 	Log      *slog.Logger
 	// Timeout bounds one acquisition's work (default 2h); must exceed one upload+import.
 	Timeout time.Duration
-	// UploadLock, when set, serializes uploads per (service, node, import storage) across API
-	// replicas (cmd/api: a PostgreSQL session advisory lock). It is handed to every executor; a busy
-	// lock makes the attempt retry later.
-	UploadLock func(ctx context.Context, key string) (release func(), acquired bool, err error)
 	// Dead lists dead template-update jobs whose receipt has not been cleaned up yet; with
 	// ClaimDead it lets the runner clean up after jobs that died without running their cleanup
 	// (e.g. the last attempt's lease expired). Optional.
@@ -179,18 +175,6 @@ func (r *Runner) perform(parent context.Context, j *durablejobs.Job) {
 		return
 	}
 	x, err := r.Build(work, p)
-	if err == nil && r.UploadLock != nil {
-		x.UploadLock = func(ctx context.Context) (func(), error) {
-			release, ok, err := r.UploadLock(ctx, p.UploadLockKey())
-			if err != nil {
-				return nil, err
-			}
-			if !ok {
-				return nil, errors.New("another upload to this import storage is running; retrying later")
-			}
-			return release, nil
-		}
-	}
 	if err != nil {
 		var perm *Permanent
 		if errors.As(err, &perm) {

@@ -24,6 +24,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 )
 
 // MemberAddrs is what the portal's allocation rows say about a project: Proxmox does not know which address is whose.
@@ -74,8 +76,7 @@ type fwLockHeld struct{}
 // wait, so fn was not called. From a call that is not inside another fwLocked, nothing of that call's work ran.
 var ErrFirewallLockBusy = &ConflictError{Msg: "Another firewall change is running. Try again in a moment"}
 
-// groupLocks is the provider's firewall lock for a Service built without FirewallLock (no database: the e2e tools,
-// the unit tests): one slot per endpoint list and lock name in this process, so the rule above holds there too.
+// Standalone tools and tests have no database: one slot per endpoint list and lock name in this process.
 var groupLocks sync.Map
 
 // fwLocked runs fn as the provider's one security group writer. Nested calls share the lock. A lock that stays busy
@@ -84,7 +85,7 @@ func (s *Service) fwLocked(ctx context.Context, fn func(ctx context.Context) err
 	if ctx.Value(fwLockHeld{}) != nil {
 		return fn(ctx)
 	}
-	release, acquired, err := s.takeFirewallLock(ctx, "pve-firewall-"+s.ServiceID, firewallLockWait)
+	work, release, acquired, err := s.takeWorkLock(ctx, "pve-firewall-"+s.ServiceID, firewallLockWait)
 	if err != nil {
 		return err
 	}
@@ -92,41 +93,47 @@ func (s *Service) fwLocked(ctx context.Context, fn func(ctx context.Context) err
 		return ErrFirewallLockBusy
 	}
 	defer release()
-	return fn(context.WithValue(ctx, fwLockHeld{}, true))
+	if err := fn(context.WithValue(work, fwLockHeld{}, true)); err != nil {
+		return err
+	}
+	return work.Err()
 }
 
-// takeFirewallLock is FirewallLock, or the lock of this process for a Service without one.
-func (s *Service) takeFirewallLock(ctx context.Context, name string, wait time.Duration) (release func(), acquired bool, err error) {
+// Use a process lock only when no shared lock or database was supplied.
+func (s *Service) takeWorkLock(ctx context.Context, name string, wait time.Duration) (work context.Context, release func(), acquired bool, err error) {
 	if s.FirewallLock != nil {
 		return s.FirewallLock(ctx, name, firewallLockLease, wait)
+	}
+	if s.WorkLocks != nil {
+		return lock.New(s.WorkLocks).HoldWork(ctx, name, firewallLockLease, wait)
 	}
 	v, _ := groupLocks.LoadOrStore(strings.Join(s.C.bases, "|")+"|"+name, make(chan struct{}, 1))
 	slot := v.(chan struct{})
 	release = func() { <-slot }
 	select {
 	case slot <- struct{}{}:
-		return release, true, nil
+		return ctx, release, true, nil
 	default:
 	}
 	select {
 	case slot <- struct{}{}:
-		return release, true, nil
+		return ctx, release, true, nil
 	case <-ctx.Done():
-		return nil, false, ctx.Err()
+		return nil, nil, false, ctx.Err()
 	case <-time.After(wait):
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 }
 
 // lockServerGroups keeps the groups a server is in for one caller: a restore holds it from before it reads them until it
 // has set them again, an attach or detach for its writes. Those two take it inside the firewall lock and never wait for
 // it (wait 0), because a restore takes the firewall lock while it holds this one.
-func (s *Service) lockServerGroups(ctx context.Context, vm *ClusterResource, wait time.Duration) (release func(), err error) {
-	release, acquired, err := s.takeFirewallLock(ctx, "pve-server-groups-"+s.ServiceID+"-"+itoa(vm.VMID), wait)
+func (s *Service) lockServerGroups(ctx context.Context, vm *ClusterResource, wait time.Duration) (work context.Context, release func(), err error) {
+	work, release, acquired, err := s.takeWorkLock(ctx, "pve-server-groups-"+s.ServiceID+"-"+itoa(vm.VMID), wait)
 	if err == nil && !acquired {
 		err = conflictf("Server %s is being restored right now. Try again when it has finished", vm.Name)
 	}
-	return release, err
+	return work, release, err
 }
 
 // projectGroups lists the groups a project owns, by id, with their display names.

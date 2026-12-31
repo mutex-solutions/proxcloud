@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func (f *leftSite) imageJob(t *testing.T) (*Service, ImageCreateState) {
@@ -105,6 +106,35 @@ func TestImageCloneIntentLosesNumber(t *testing.T) {
 				t.Fatalf("replay: %v, clones %v, deletes %v", err, f.clones, f.deletes)
 			}
 		})
+	}
+}
+
+// The VM ID lease can end between the recorded intent and the clone. Nothing is cloned then, the job's journal still
+// takes the reset, and the next run starts over.
+func TestImageCloneEndsWithVMIDLease(t *testing.T) {
+	f := newLeftSite()
+	s, st := f.imageJob(t)
+	var lose context.CancelFunc
+	s.FirewallLock = func(ctx context.Context, _ string, _, _ time.Duration) (context.Context, func(), bool, error) {
+		work, cancel := context.WithCancel(ctx)
+		lose = cancel
+		return work, cancel, true, nil
+	}
+	lost := false
+	resume := func() error {
+		return s.ResumeImage(t.Context(), "p1", &st, nil, func(ctx context.Context) error {
+			if st.Step == "clone" && !lost {
+				lost = true
+				lose()
+			}
+			return ctx.Err()
+		})
+	}
+	if err := resume(); !errors.Is(err, context.Canceled) || len(f.clones) != 0 || st.VMID != 0 || st.Step != "" {
+		t.Fatalf("lease lost before the clone: %v, clones %v, journal %+v", err, f.clones, st)
+	}
+	if err := resume(); err != nil || len(f.clones) != 1 || f.vms[118] != "golden" {
+		t.Fatalf("next run: %v, clones %v", err, f.clones)
 	}
 }
 

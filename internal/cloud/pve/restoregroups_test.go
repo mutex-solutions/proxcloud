@@ -224,8 +224,8 @@ func TestCheckFirewallDropsMissingGroups(t *testing.T) {
 
 	// The lock of a group delete is held for the repair.
 	fake.fail = nil
-	s.FirewallLock = func(context.Context, string, time.Duration, time.Duration) (func(), bool, error) {
-		return nil, false, errors.New("no lock")
+	s.FirewallLock = func(context.Context, string, time.Duration, time.Duration) (context.Context, func(), bool, error) {
+		return nil, nil, false, errors.New("no lock")
 	}
 	unchanged("VM 201 (web) names the security group gwebwebw")
 }

@@ -22,6 +22,10 @@ import (
 
 // CreateSecurityGroup creates a project-owned firewall group; returns its id.
 func (s *Service) CreateSecurityGroup(ctx context.Context, projectID, name string) (string, error) {
+	return s.createGroup(ctx, OwnershipAlias(projectID, name))
+}
+
+func (s *Service) createGroup(ctx context.Context, comment string) (string, error) {
 	groups, err := s.C.ListFirewallGroups(ctx)
 	if err != nil {
 		return "", err
@@ -41,7 +45,7 @@ func (s *Service) CreateSecurityGroup(ctx context.Context, projectID, name strin
 	if id == "" {
 		return "", fmt.Errorf("pve: could not allocate a group id")
 	}
-	if err := s.C.CreateFirewallGroup(ctx, id, OwnershipAlias(projectID, name)); err != nil {
+	if err := s.C.CreateFirewallGroup(ctx, id, comment); err != nil {
 		return "", err
 	}
 	return id, nil
@@ -227,9 +231,15 @@ func (s *Service) deleteGroupRules(ctx context.Context, groupID string) error {
 // sets. A VM of the project that cannot be read refuses it before anything is written.
 func (s *Service) DeleteProjectSecurityGroups(ctx context.Context, projectID string) error {
 	return s.fwLocked(ctx, func(ctx context.Context) error {
-		groups, err := s.projectGroups(ctx, projectID)
+		all, err := s.C.ListFirewallGroups(ctx)
 		if err != nil {
 			return err
+		}
+		groups := map[string]bool{}
+		for _, g := range all { // with those left unfinished
+			if pid, _, ok := aliasProject(strings.TrimPrefix(g.Comment, buildingGroup)); ok && pid == projectID {
+				groups[g.Group] = true
+			}
 		}
 		if len(groups) > 0 {
 			vms, err := s.poolFirewallVMs(ctx, projectID)
@@ -237,7 +247,7 @@ func (s *Service) DeleteProjectSecurityGroups(ctx context.Context, projectID str
 				return err
 			}
 			for _, vm := range vms {
-				if err := s.dropGroupRefs(ctx, vm.Node, vm.VMID, func(r FirewallRule) bool { _, owned := groups[r.Action]; return owned }); err != nil {
+				if err := s.dropGroupRefs(ctx, vm.Node, vm.VMID, func(r FirewallRule) bool { return groups[r.Action] }); err != nil {
 					return fmt.Errorf("pve: VM %d (%s): %w", vm.VMID, vm.Name, err)
 				}
 			}
@@ -301,10 +311,9 @@ func groupRules(rules []FirewallRule) []FirewallRule {
 
 // setServerGroups makes the VM's rules that name a group those of groups whose group the cluster holds, each with its
 // settings: one that is switched off stays so. Rules that name no group stay as they are. It takes the lock of a group
-// delete, so a group it names is not deleted meanwhile. It goes on when the caller's request has ended: the file must not
-// be left naming a group that is gone.
+// delete, so a group it names is not deleted meanwhile. The caller still holds the server lock.
 func (s *Service) setServerGroups(ctx context.Context, vm *ClusterResource, groups []FirewallRule) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), opTimeout)
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
 	return s.fwLocked(ctx, func(ctx context.Context) error {
 		held, err := s.C.ListFirewallGroups(ctx)
@@ -584,7 +593,7 @@ func (s *Service) attachGroup(ctx context.Context, projectID, serverExtID, group
 	if err := refuseAppliance(vm); err != nil {
 		return err
 	}
-	release, err := s.lockServerGroups(ctx, vm, 0)
+	ctx, release, err := s.lockServerGroups(ctx, vm, 0)
 	if err != nil {
 		return err
 	}
@@ -942,29 +951,61 @@ func defaultGroupRules(cidrPool string) []FirewallRule {
 // with defaultGroupRules when missing. An existing group is left untouched (the
 // user may have edited it).
 func (s *Service) EnsureDefaultSecurityGroup(ctx context.Context, projectID, cidrPool string) (string, error) {
+	if id, err := s.platformGroup(ctx, projectID, DefaultSecurityGroupName, false); err != nil || id != "" {
+		return id, err
+	}
+	return s.ensurePlatformGroup(ctx, projectID, DefaultSecurityGroupName, defaultGroupRules(cidrPool))
+}
+
+// buildingGroup before the project alias marks a group whose first rules are not all there yet. It is nobody's group
+// until the alias stands alone: no server gets it, the sync does not see it, and the tenant cannot edit it.
+const buildingGroup = "building:"
+
+// platformGroup is the id of the group of that name the platform made for the project, "" when there is none. With
+// cleanup, which only a holder of the firewall lock may ask for, an unfinished one is deleted.
+func (s *Service) platformGroup(ctx context.Context, projectID, name string, cleanup bool) (string, error) {
 	groups, err := s.C.ListFirewallGroups(ctx)
 	if err != nil {
 		return "", err
 	}
+	alias := OwnershipAlias(projectID, name)
+	var id string
 	for _, g := range groups {
-		if pid, name, ok := aliasProject(g.Comment); ok && pid == projectID && name == DefaultSecurityGroupName {
-			return g.Group, nil
+		switch {
+		case g.Comment == alias && id == "":
+			id = g.Group
+		case cleanup && g.Comment == buildingGroup+alias:
+			if err := s.deleteGroupRules(ctx, g.Group); err != nil {
+				return "", err
+			}
+			if err := s.C.DeleteFirewallGroup(ctx, g.Group); err != nil {
+				return "", err
+			}
 		}
 	}
-	// Made, filled and, when that fails, taken back in one hold of the firewall lock: no server can attach the
-	// half-built group in between, so taking it back needs no look at the servers.
-	id := ""
-	err = s.fwLocked(ctx, func(ctx context.Context) (err error) {
-		if id, err = s.CreateSecurityGroup(ctx, projectID, DefaultSecurityGroupName); err != nil {
+	return id, nil
+}
+
+// ensurePlatformGroup returns the project's group of that name, and makes it with rules when there is none. The project
+// alias goes on last: a holder that loses the lock in between leaves a group nobody uses, which the next one replaces.
+func (s *Service) ensurePlatformGroup(ctx context.Context, projectID, name string, rules []FirewallRule) (string, error) {
+	var id string
+	err := s.fwLocked(ctx, func(ctx context.Context) (err error) {
+		if id, err = s.platformGroup(ctx, projectID, name, true); err != nil || id != "" {
 			return err
 		}
-		for _, r := range defaultGroupRules(cidrPool) {
-			if err := s.C.AddFirewallRule(ctx, id, r); err != nil {
-				_ = s.removeGroup(ctx, projectID, id) // never leave a half-built default behind
+		alias := OwnershipAlias(projectID, name)
+		if id, err = s.createGroup(ctx, buildingGroup+alias); err != nil {
+			return err
+		}
+		for i := len(rules) - 1; i >= 0; i-- { // each new rule lands on top
+			if err := s.C.AddFirewallRule(ctx, id, rules[i]); err != nil {
 				return err
 			}
 		}
-		return nil
+		// PVE's rename to the same id changes just the comment. A lost
+		// response may mean it is already published: never undo it here.
+		return s.C.post(ctx, "/cluster/firewall/groups", formVals{"group": id, "rename": id, "comment": alias}.values(), nil)
 	})
 	if err != nil {
 		return "", err
@@ -1098,7 +1139,7 @@ func (s *Service) detachGroup(ctx context.Context, projectID, serverExtID, group
 			return errWorkerGroups()
 		}
 	}
-	release, err := s.lockServerGroups(ctx, vm, 0)
+	ctx, release, err := s.lockServerGroups(ctx, vm, 0)
 	if err != nil {
 		return err
 	}

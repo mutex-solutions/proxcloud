@@ -514,19 +514,14 @@ func (h *Handler) pushMedia(ctx context.Context, ps *pve.Service, es *externalse
 	defer cancel()
 	if h.mediaUploadLife != nil {
 		// Keep the copy alive when the browser disconnects, not when the API
-		// drains. Otherwise shutdown can wait on the upload's DB lock session
-		// for the full provider timeout. A journaled POST remains checking.
+		// drains. A journaled POST remains checking.
 		stop := context.AfterFunc(h.mediaUploadLife, cancel)
 		defer stop()
 		if h.mediaUploadLife.Err() != nil {
 			return row, mediaUnavailable()
 		}
 	}
-	// Simultaneous completions can take every session in the pool shared by
-	// both locks. Bound the second acquisition separately from the copy.
-	wait, stop := context.WithTimeout(ctx, time.Second)
-	unlock, err := ps.LockImportUpload(wait)
-	stop()
+	ctx, unlock, err := ps.LockImportUpload(ctx)
 	if err != nil {
 		return row, mediaConflict("A provider upload is in progress or still being checked")
 	}
@@ -753,7 +748,7 @@ func (h *Handler) removeMediaLocked(ctx context.Context, es *externalservice.Ext
 			return err
 		}
 	}
-	ps, unlock, err := h.lockMediaRecovery(ctx, es)
+	ctx, ps, unlock, err := h.lockMediaRecovery(ctx, es)
 	if err != nil {
 		return err
 	}

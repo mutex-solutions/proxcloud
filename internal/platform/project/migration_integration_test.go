@@ -639,7 +639,7 @@ func TestMigrationJob(t *testing.T) {
 	newHandler := func(t *testing.T) *Handler {
 		h := serverJobHandler(ctx, t, db, jobs, ts.URL)
 		ps, _ := h.pveFor(nil)
-		ps.FirewallLock = lock.New(db).Hold
+		ps.FirewallLock = lock.New(db).HoldWork
 		h.SetSDNLock(lock.New(db))
 		h.SetPVEFlavors(pveflavor.New(db))
 		return h
@@ -2525,8 +2525,8 @@ func TestMigrationJob(t *testing.T) {
 			expectHTTP(t, upload("other", 0, "disk"), 404)
 			if scenario == "default start" {
 				ps, _ := h.pveFor(es)
-				ps.HolderLock = lock.New(db).Hold
-				release, err := ps.LockImportUpload(ctx)
+				ps.FirewallLock = lock.New(db).HoldWork
+				_, release, err := ps.LockImportUpload(ctx)
 				if err != nil {
 					t.Fatal(err)
 				}

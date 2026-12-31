@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -399,6 +400,24 @@ func TestShedLockHoldWorkEndsWithItsLock(t *testing.T) {
 	}
 	release()
 	ended("released", work)
+
+	// The work's ctx can pin an advisory lock session, which one long statement keeps busy: the renewals run beside it.
+	if err := db.WithTryAdvisoryLock(ctx, "pinned", func(pinned context.Context) error {
+		work, release, ok, err := l.HoldWork(pinned, "beside", lease, 0)
+		if err != nil || !ok {
+			return fmt.Errorf("ok=%v err=%v", ok, err)
+		}
+		defer release()
+		return db.WithTx(work, func(ctx context.Context) error {
+			tx, err := db.Tx(ctx)
+			if err == nil {
+				_, err = tx.Exec(ctx, "SELECT pg_sleep($1)", (2 * lease).Seconds())
+			}
+			return err
+		})
+	}); err != nil {
+		t.Fatalf("work on a pinned session: %v", err)
+	}
 
 	work, release = hold("taken")
 	if _, err := db.C("shedLock").SetByID(ctx, "taken", pgdoc.M{"lockedBy": "other-host"}, nil); err != nil {

@@ -126,6 +126,7 @@ func (s *Service) RemoveLBCreateSlot(ctx context.Context, req CreateServerReq, b
 	if req.LoadBalancerID == "" {
 		return ErrBuildUnproven
 	}
+	ctx = context.WithValue(ctx, applianceBuildKey{}, true) // the undo ends with the balancer's lease
 	removed, err := s.RemoveBuild(ctx, req.ProjectID, buildName, vmid)
 	if err != nil || vmid == 0 || removed == vmid {
 		return err
@@ -230,7 +231,7 @@ func skipVM(r ClusterResource, known map[string]bool) string {
 // also when the create's clock ended before the create read that.
 func (s *Service) undoClone(ctx context.Context, vmid int, up UPID, buildName string, cause error) error {
 	create := ctx
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), opTimeout)
+	ctx, cancel := buildCleanup(ctx)
 	defer cancel()
 	if !s.C.TaskStopped(ctx, up, 3*time.Second) {
 		if err := s.C.StopTask(ctx, up); err != nil {

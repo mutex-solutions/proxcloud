@@ -75,13 +75,6 @@ func (p VMPayload) Key() string {
 	return "tu-vm-" + hex.EncodeToString(sum[:])
 }
 
-// UploadLockKey serializes template-update uploads per PROVIDER (a pg advisory lock in the runner).
-// The upload spools on the API node pveproxy answers on (one per provider at a time), whatever the
-// target node or import storage, so a finer key would not protect that disk.
-func (p VMPayload) UploadLockKey() string {
-	return "templateupdate-upload:" + p.ServiceID
-}
-
 // Validate checks every field against the contract; a decoded payload that fails is permanent.
 func (p VMPayload) Validate() error {
 	info, ok := ParseTag(p.Tag)
@@ -304,7 +297,7 @@ type Executor struct {
 	// TaskWait bounds a PVE upload/import task (default pve.ImportTimeout).
 	TaskWait time.Duration
 	// UploadLock serializes uploads per provider with customer image imports (nil = none).
-	UploadLock func(ctx context.Context) (func(), error)
+	UploadLock func(ctx context.Context) (context.Context, func(), error)
 	// Refused reports a digest that may no longer be imported (blocklisted or withdrawn upstream),
 	// checked before the first external step of a queued, retried or replayed job (nil = never).
 	Refused func(ctx context.Context, digest string) (code string, err error)
@@ -445,11 +438,12 @@ func (x *Executor) upload(ctx context.Context, jobID string, p VMPayload, r *Rec
 	// A StepUploading receipt is only an intent: its outcome is unknown, so the bytes are uploaded
 	// again under this epoch's own name (the earlier file, if any, is swept as this job's own).
 	if x.UploadLock != nil {
-		release, err := x.UploadLock(ctx)
+		work, release, err := x.UploadLock(ctx)
 		if err != nil {
 			return err // busy: retried later
 		}
 		defer release()
+		ctx = work
 	}
 	space, err := x.PVE.UploadSpace(ctx)
 	if err != nil {

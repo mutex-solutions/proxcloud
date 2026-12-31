@@ -49,15 +49,21 @@ const rustfsAdminPath = "/rustfs/admin/v3"
 
 type rustfsBackend struct {
 	*cephBackend
-	policyLock func(context.Context, string) func()
+	policyLock func(context.Context, string) (context.Context, func(), error)
 	adminS3    *s3.Client // root-keyed: bucket create/delete and teardown
 }
 
-func (r *rustfsBackend) lockPolicy(ctx context.Context) func() {
-	if r.policyLock == nil {
-		return func() {}
+func (r *rustfsBackend) lockPolicy(ctx context.Context) (context.Context, func(), error) {
+	rustfsPolicyMu.Lock()
+	if r.policyLock == nil { // standalone clients
+		return ctx, rustfsPolicyMu.Unlock, nil
 	}
-	return r.policyLock(ctx, "rustfs-policy:"+r.adminURL)
+	work, release, err := r.policyLock(ctx, "rustfs-policy:"+r.adminURL)
+	if err != nil {
+		rustfsPolicyMu.Unlock()
+		return nil, nil, err
+	}
+	return work, func() { release(); rustfsPolicyMu.Unlock() }, nil
 }
 
 // NewRustFS builds a *client.Client on RustFS. AdminURL is the private endpoint the API reaches the admin paths
@@ -494,18 +500,20 @@ func (r *rustfsBackend) setUserSecret(ctx context.Context, uid string) (string, 
 // EnsureProjectUser provisions the project's IAM user and its canned policy. RustFS never returns a secret,
 // so a re-provision of an existing user issues a new one; the caller stores what this returns.
 func (r *rustfsBackend) EnsureProjectUser(ctx context.Context, _ string) (string, string, error) {
+	ctx, release, err := r.lockPolicy(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	defer release()
 	secret, err := r.setUserSecret(ctx, r.uid)
 	if err != nil {
 		return "", "", err
 	}
-	rustfsPolicyMu.Lock()
-	defer rustfsPolicyMu.Unlock()
-	defer r.lockPolicy(ctx)()
-	names, err := r.projectBuckets(ctx)
+	names, creating, err := r.projectPolicy(ctx)
 	if err != nil {
 		return "", "", err
 	}
-	if err := r.putProjectPolicy(ctx, names); err != nil {
+	if err := r.putProjectPolicy(ctx, names, creating); err != nil {
 		return "", "", err
 	}
 	return r.uid, secret, nil
@@ -513,13 +521,23 @@ func (r *rustfsBackend) EnsureProjectUser(ctx context.Context, _ string) (string
 
 // PurgeProjectUser removes the project's buckets (data included), its user and its policy.
 func (r *rustfsBackend) PurgeProjectUser(ctx context.Context) error {
-	names, err := r.projectBuckets(ctx)
+	ctx, release, err := r.lockPolicy(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	names, creating, err := r.projectPolicy(ctx)
 	if err != nil {
 		return err
 	}
 	for _, name := range names {
 		if err := r.forceDelete(ctx, name); err != nil {
 			return err
+		}
+	}
+	for _, name := range creating {
+		if err := r.deleteUnfinishedBucket(ctx, name); err != nil {
+			return fmt.Errorf("rustfs: bucket %s of an interrupted create: %w", name, err)
 		}
 	}
 	if err := r.adminDo(ctx, "DELETE", "/remove-user", urlValues("accessKey", r.uid), nil, nil); err != nil && !isAdminNotFound(err) {
@@ -573,7 +591,10 @@ func (r *rustfsBackend) RotateKey(ctx context.Context, uid, _ string) (string, s
 
 const s3ARNPrefix = "arn:aws:s3:::"
 
+const creatingSid = sidPrefix + "CreatingBuckets"
+
 type rustfsPolicyStmt struct {
+	Sid      string   `json:"Sid,omitempty"`
 	Effect   string   `json:"Effect"`
 	Action   []string `json:"Action"`
 	Resource []string `json:"Resource"`
@@ -581,13 +602,23 @@ type rustfsPolicyStmt struct {
 
 // policyBuckets returns the bucket names a canned policy grants (the Allow statement's bare-bucket ARNs).
 func policyBuckets(stmts []rustfsPolicyStmt) []string {
+	return policyNames(stmts, "Allow")
+}
+
+// Only the store administrator writes canned policies. A bucket-specific
+// Deny reserves an absent name during creation without granting access or
+// making it a target for project teardown. Preserve it on other policy edits.
+func policyNames(stmts []rustfsPolicyStmt, effect string) []string {
 	out := []string{}
 	for _, st := range stmts {
-		if st.Effect != "Allow" || len(st.Action) != 1 || st.Action[0] != "s3:*" {
+		if st.Effect != effect || len(st.Action) != 1 || st.Action[0] != "s3:*" {
+			continue
+		}
+		if effect == "Deny" && st.Sid != creatingSid {
 			continue
 		}
 		for _, res := range st.Resource {
-			if name, ok := strings.CutPrefix(res, s3ARNPrefix); ok && !strings.Contains(name, "/") {
+			if name, ok := strings.CutPrefix(res, s3ARNPrefix); ok && !strings.ContainsAny(name, "/*?") {
 				out = append(out, name)
 			}
 		}
@@ -598,22 +629,27 @@ func policyBuckets(stmts []rustfsPolicyStmt) []string {
 // projectPolicyDoc is the project user's identity policy: full S3 on its own buckets, and no bucket
 // create/delete anywhere. That Deny is the ownership guard: a tenant who could delete a bucket directly would
 // leave its ARN behind, and the ARN would grant access to whoever gets the name next.
-func projectPolicyDoc(names []string) map[string]any {
+func projectPolicyDoc(names []string, creating ...string) map[string]any {
 	stmts := []rustfsPolicyStmt{{
 		Effect: "Deny", Action: []string{"s3:CreateBucket", "s3:DeleteBucket"}, Resource: []string{s3ARNPrefix + "*"},
 	}}
-	if len(names) > 0 {
+	add := func(effect, sid string, names []string) {
+		if len(names) == 0 {
+			return
+		}
 		res := make([]string, 0, 2*len(names))
 		for _, n := range names {
 			res = append(res, s3ARNPrefix+n, s3ARNPrefix+n+"/*")
 		}
-		stmts = append(stmts, rustfsPolicyStmt{Effect: "Allow", Action: []string{"s3:*"}, Resource: res})
+		stmts = append(stmts, rustfsPolicyStmt{Effect: effect, Sid: sid, Action: []string{"s3:*"}, Resource: res})
 	}
+	add("Allow", "", names)
+	add("Deny", creatingSid, creating)
 	return map[string]any{"Version": "2012-10-17", "Statement": stmts}
 }
 
-func (r *rustfsBackend) putProjectPolicy(ctx context.Context, names []string) error {
-	if err := r.adminJSON(ctx, "PUT", "/add-canned-policy", urlValues("name", r.uid), projectPolicyDoc(names), nil); err != nil {
+func (r *rustfsBackend) putProjectPolicy(ctx context.Context, names, creating []string) error {
+	if err := r.adminJSON(ctx, "PUT", "/add-canned-policy", urlValues("name", r.uid), projectPolicyDoc(names, creating...), nil); err != nil {
 		return fmt.Errorf("rustfs: put policy %s: %w", r.uid, err)
 	}
 	q := urlValues("policyName", r.uid, "userOrGroup", r.uid, "isGroup", "false")
@@ -647,23 +683,28 @@ func storeUserMissing(err error) bool {
 // projectBuckets returns the buckets this project owns. An error is an error, never "none": sync would
 // otherwise archive every bucket row of the project on one transient failure.
 func (r *rustfsBackend) projectBuckets(ctx context.Context) ([]string, error) {
+	names, _, err := r.projectPolicy(ctx)
+	return names, err
+}
+
+func (r *rustfsBackend) projectPolicy(ctx context.Context) (names, creating []string, err error) {
 	var info struct {
 		Policy struct {
 			Statement []rustfsPolicyStmt `json:"Statement"`
 		} `json:"policy"`
 	}
-	err := r.adminDo(ctx, "GET", "/info-canned-policy", urlValues("name", r.uid), nil, &info)
+	err = r.adminDo(ctx, "GET", "/info-canned-policy", urlValues("name", r.uid), nil, &info)
 	if isAdminNotFound(err) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("rustfs: read policy %s: %w", r.uid, err)
+		return nil, nil, fmt.Errorf("rustfs: read policy %s: %w", r.uid, err)
 	}
 	// A project without buckets still has the Deny statement (projectPolicyDoc).
 	if info.Policy.Statement == nil {
-		return nil, fmt.Errorf("rustfs: read policy %s: the answer holds no policy", r.uid)
+		return nil, nil, fmt.Errorf("rustfs: read policy %s: the answer holds no policy", r.uid)
 	}
-	return policyBuckets(info.Policy.Statement), nil
+	return policyBuckets(info.Policy.Statement), policyNames(info.Policy.Statement, "Deny"), nil
 }
 
 // assertOwnedBucket is the guard for every root-keyed call by name.
@@ -680,10 +721,10 @@ func (r *rustfsBackend) assertOwnedBucket(ctx context.Context, bucket string) er
 	return fmt.Errorf("%w: %q", ErrBucketNotOwned, bucket)
 }
 
-// stripFromOtherPolicies drops a freshly created bucket from any other canned policy. Only the root key
+// stripFromOtherPolicies drops an absent bucket from other project policies before creation. Only the root key
 // deletes buckets, but a custom bucket policy can hand s3:DeleteBucket to a child key, which leaves the old
 // owner's ARN behind: without this the old owner could reach the bucket of whoever takes the name next.
-func (r *rustfsBackend) stripFromOtherPolicies(ctx context.Context, bucket string) error {
+func (r *rustfsBackend) stripFromOtherPolicies(ctx context.Context, bucket string, exists bool) error {
 	all := map[string]struct {
 		Version   string             `json:"Version"`
 		Statement []rustfsPolicyStmt `json:"Statement"`
@@ -698,18 +739,16 @@ func (r *rustfsBackend) stripFromOtherPolicies(ctx context.Context, bucket strin
 		if name == r.uid || !isProject || !adminValueRe.MatchString(name) {
 			continue
 		}
-		names := policyBuckets(doc.Statement)
-		kept := names[:0]
-		for _, n := range names {
-			if n != bucket {
-				kept = append(kept, n)
-			}
-		}
-		if len(kept) == len(names) {
+		names, creating := policyBuckets(doc.Statement), policyNames(doc.Statement, "Deny")
+		if !slices.Contains(names, bucket) && !slices.Contains(creating, bucket) {
 			continue
 		}
-		stale := &rustfsBackend{cephBackend: &cephBackend{uid: name, adminURL: r.adminURL, adminCreds: r.adminCreds, signer: r.signer, http: r.http, region: r.region}}
-		if err := stale.adminJSON(ctx, "PUT", "/add-canned-policy", urlValues("name", name), projectPolicyDoc(kept), nil); err != nil {
+		if exists { // a conflicting claim is not an interrupted create of ours
+			return fmt.Errorf("%w: %s", ErrBucketNameTaken, bucket)
+		}
+		omit := func(n string) bool { return n == bucket }
+		names, creating = slices.DeleteFunc(names, omit), slices.DeleteFunc(creating, omit)
+		if err := r.adminJSON(ctx, "PUT", "/add-canned-policy", urlValues("name", name), projectPolicyDoc(names, creating...), nil); err != nil {
 			return fmt.Errorf("rustfs: clean policy %s: %w", name, err)
 		}
 	}
@@ -721,13 +760,15 @@ func (r *rustfsBackend) stripFromOtherPolicies(ctx context.Context, bucket strin
 // CreateBucket creates the bucket with the root key and then grants it to the project. With a project quota,
 // the bucket gets what is left of it as its own HARD quota (lower it later to make room for another bucket).
 func (r *rustfsBackend) CreateBucket(ctx context.Context, o CreateBucketOpts) (map[string]any, error) {
-	if !adminValueRe.MatchString(o.Name) {
+	if !ValidBucketName(o.Name) {
 		return nil, fmt.Errorf("rustfs: invalid bucket name %q", o.Name)
 	}
-	rustfsPolicyMu.Lock()
-	defer rustfsPolicyMu.Unlock()
-	defer r.lockPolicy(ctx)()
-	names, err := r.projectBuckets(ctx)
+	ctx, release, err := r.lockPolicy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	names, creating, err := r.projectPolicy(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -740,37 +781,54 @@ func (r *rustfsBackend) CreateBucket(ctx context.Context, o CreateBucketOpts) (m
 			return nil, fmt.Errorf("%w: lower the quota of another bucket first", ErrProjectQuotaExceeded)
 		}
 	}
-	// The root key owns every bucket, so RustFS answers 200 to a create on a name that exists: without this
-	// check the next project would take over the bucket and its data.
-	if _, err := r.adminS3.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: &o.Name}); err == nil {
-		return nil, fmt.Errorf("%w: %s", ErrBucketNameTaken, o.Name)
-	} else if !notFound(err, "NotFound", "NoSuchBucket", "StatusCode: 404") {
-		return nil, fmt.Errorf("rustfs: check bucket %s: %w", o.Name, err)
-	}
-	in := &s3.CreateBucketInput{Bucket: &o.Name}
-	if o.ObjectLockEnabled {
-		in.ObjectLockEnabledForBucket = awsv2.Bool(true)
-	}
-	if _, err := r.adminS3.CreateBucket(ctx, in); err != nil {
-		var owned *s3types.BucketAlreadyOwnedByYou
-		var exists *s3types.BucketAlreadyExists
-		if errors.As(err, &owned) || errors.As(err, &exists) {
-			return nil, fmt.Errorf("%w: %s", ErrBucketNameTaken, o.Name)
-		}
+	// RustFS returns success even for an existing bucket under the root key.
+	// Only a reservation in this project's admin policy can resume a create.
+	exists, err := r.bucketExists(ctx, o.Name)
+	if err != nil {
 		return nil, err
 	}
-	err = r.stripFromOtherPolicies(ctx, o.Name)
-	if err == nil {
-		// The name is still in the policy when its last bucket was deleted past the portal.
-		names = slices.DeleteFunc(names, func(n string) bool { return n == o.Name })
-		err = r.putProjectPolicy(ctx, append(names, o.Name))
+	if exists {
+		if !slices.Contains(creating, o.Name) || slices.Contains(names, o.Name) {
+			return nil, fmt.Errorf("%w: %s", ErrBucketNameTaken, o.Name)
+		}
+		if err := r.checkUnfinishedBucket(ctx, o); err != nil {
+			return nil, err
+		}
 	}
-	if err == nil && quota > 0 {
-		err = r.putBucketQuota(ctx, o.Name, quota)
+	if err := r.stripFromOtherPolicies(ctx, o.Name, exists); err != nil {
+		return nil, err
 	}
-	if err != nil {
-		// Half a bucket would be unowned and unbilled.
-		_, _ = r.adminS3.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: &o.Name})
+	omit := func(n string) bool { return n == o.Name }
+	names, creating = slices.DeleteFunc(names, omit), slices.DeleteFunc(creating, omit)
+	if !exists {
+		// Reserve after confirmed absence and before the first S3 write. This
+		// also takes a stale grant out of our own policy before name reuse.
+		if err := r.putProjectPolicy(ctx, names, append(creating, o.Name)); err != nil {
+			return nil, err
+		}
+		in := &s3.CreateBucketInput{Bucket: &o.Name}
+		if o.ObjectLockEnabled {
+			in.ObjectLockEnabledForBucket = awsv2.Bool(true)
+		}
+		if _, err := r.adminS3.CreateBucket(ctx, in); err != nil {
+			var owned *s3types.BucketAlreadyOwnedByYou
+			var taken *s3types.BucketAlreadyExists
+			if errors.As(err, &owned) || errors.As(err, &taken) {
+				// A definite refusal is not an interrupted create. Do not leave
+				// this claim behind for a later retry to act on.
+				return nil, errors.Join(fmt.Errorf("%w: %s", ErrBucketNameTaken, o.Name), r.putProjectPolicy(ctx, names, creating))
+			}
+			return nil, err
+		}
+	}
+	// Do not roll back by name. A failed grant can already have committed;
+	// an unfinished bucket stays inaccessible until a new lease finishes it.
+	if quota > 0 {
+		if err := r.putBucketQuota(ctx, o.Name, quota); err != nil {
+			return nil, err
+		}
+	}
+	if err := r.putProjectPolicy(ctx, append(names, o.Name), creating); err != nil {
 		return nil, err
 	}
 	d := bucketData(BackendRustFS, o.Name, 0, 0)
@@ -779,6 +837,68 @@ func (r *rustfsBackend) CreateBucket(ctx context.Context, o CreateBucketOpts) (m
 		d["quotaBytes"] = quota
 	}
 	return d, nil
+}
+
+// bucketExists asks with the root key. Only a 404 is an absent bucket.
+func (r *rustfsBackend) bucketExists(ctx context.Context, name string) (bool, error) {
+	_, err := r.adminS3.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: &name})
+	var reply *smithyhttp.ResponseError
+	if errors.As(err, &reply) && reply.HTTPStatusCode() == http.StatusNotFound {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("rustfs: check bucket %s: %w", name, err)
+	}
+	return true, nil
+}
+
+// deleteUnfinishedBucket ends the reservation of an interrupted create, for a purge of the project. The bucket is the
+// project's when no other project claims it, and it never held anything, since nobody had access: one with data is not
+// what the create left, so it stays, with the reservation that names it, until an operator has looked. Never by force.
+func (r *rustfsBackend) deleteUnfinishedBucket(ctx context.Context, name string) error {
+	exists, err := r.bucketExists(ctx, name)
+	if err != nil || !exists {
+		return err
+	}
+	if err := r.stripFromOtherPolicies(ctx, name, true); err != nil {
+		return err
+	}
+	if err := r.checkNoObjects(ctx, name); err != nil {
+		return err
+	}
+	if _, err := r.adminS3.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: &name}); err != nil && !notFound(err, "NoSuchBucket") {
+		return err
+	}
+	return nil
+}
+
+// checkNoObjects refuses a bucket that holds an object, a version or a delete marker.
+func (r *rustfsBackend) checkNoObjects(ctx context.Context, name string) error {
+	versions, err := r.adminS3.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: &name, MaxKeys: awsv2.Int32(1)})
+	if err != nil {
+		return err
+	}
+	if len(versions.Versions)+len(versions.DeleteMarkers) != 0 || awsv2.ToBool(versions.IsTruncated) {
+		return fmt.Errorf("%w: %s", ErrBucketNameTaken, name)
+	}
+	return nil
+}
+
+// A reserved bucket has never been accessible. Do not expose a bucket with
+// existing data, or answer a retry with a different create-only lock setting.
+func (r *rustfsBackend) checkUnfinishedBucket(ctx context.Context, o CreateBucketOpts) error {
+	if err := r.checkNoObjects(ctx, o.Name); err != nil {
+		return err
+	}
+	admin := cephBackend{s3: r.adminS3}
+	lock, err := admin.objectLock(ctx, o.Name)
+	if err != nil && !notFound(err, "ObjectLockConfigurationNotFound", "NoSuchObjectLockConfiguration") {
+		return err
+	}
+	if (lock != nil && lock.Enabled) != o.ObjectLockEnabled {
+		return fmt.Errorf("%w: %s", ErrBucketNameTaken, o.Name)
+	}
+	return nil
 }
 
 // rustfsUsage is what the store says of its buckets' sizes; no buckets means unavailable (503 while scanning, rustfs#8924).
@@ -972,6 +1092,11 @@ func (r *rustfsBackend) ListBuckets(ctx context.Context) ([]map[string]any, erro
 
 // DeleteBucket refuses a non-empty bucket (S3 semantics) and then takes the ARN out of the policy.
 func (r *rustfsBackend) DeleteBucket(ctx context.Context, name string) error {
+	ctx, release, err := r.lockPolicy(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := r.assertOwnedBucket(ctx, name); err != nil {
 		return err
 	}
@@ -987,7 +1112,12 @@ func (r *rustfsBackend) DeleteBucket(ctx context.Context, name string) error {
 // ForceDeleteBucket is the teardown path: bucket and objects go. A name this project does not own is a no-op,
 // so a stale row can never destroy another tenant's bucket. Refused for Object Lock buckets by RustFS >= 1.0.2.
 func (r *rustfsBackend) ForceDeleteBucket(ctx context.Context, bucket string) error {
-	err := r.assertOwnedBucket(ctx, bucket)
+	ctx, release, err := r.lockPolicy(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	err = r.assertOwnedBucket(ctx, bucket)
 	if errors.Is(err, ErrBucketNotOwned) {
 		return nil
 	}
@@ -1009,11 +1139,9 @@ func (r *rustfsBackend) forceDelete(ctx context.Context, bucket string) error {
 	return nil
 }
 
+// The caller holds the policy lock from the ownership check through the delete.
 func (r *rustfsBackend) dropFromPolicy(ctx context.Context, bucket string) error {
-	rustfsPolicyMu.Lock()
-	defer rustfsPolicyMu.Unlock()
-	defer r.lockPolicy(ctx)()
-	names, err := r.projectBuckets(ctx)
+	names, creating, err := r.projectPolicy(ctx)
 	if err != nil {
 		return err
 	}
@@ -1023,7 +1151,7 @@ func (r *rustfsBackend) dropFromPolicy(ctx context.Context, bucket string) error
 			kept = append(kept, n)
 		}
 	}
-	return r.putProjectPolicy(ctx, kept)
+	return r.putProjectPolicy(ctx, kept, creating)
 }
 
 // --- quota ---
@@ -1107,9 +1235,11 @@ func (r *rustfsBackend) SetBucketQuota(ctx context.Context, bucket string, maxSi
 	if enabled && maxObjects > 0 {
 		return ErrBucketFeatureUnsupported
 	}
-	rustfsPolicyMu.Lock()
-	defer rustfsPolicyMu.Unlock()
-	defer r.lockPolicy(ctx)()
+	ctx, release, err := r.lockPolicy(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	names, err := r.projectBuckets(ctx)
 	if err != nil {
 		return err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -30,9 +31,9 @@ func newMemberRig(t *testing.T) *memberRig {
 	}}
 	s.ServiceID = "svc"
 	s.MemberAddrs = func(context.Context, string) (MemberAddrs, error) { return g.addrs, nil }
-	s.FirewallLock = func(_ context.Context, name string, _, _ time.Duration) (func(), bool, error) {
+	s.FirewallLock = func(ctx context.Context, name string, _, _ time.Duration) (context.Context, func(), bool, error) {
 		g.locks = append(g.locks, name)
-		return func() {}, true, nil
+		return ctx, func() {}, true, nil
 	}
 	for id, note := range map[string]string{"gweb": "st:p1:web", "gdb": "st:p1:db", "gk8s": "st:p1:k8s-c1", "gforeign": "st:p2:web"} {
 		fake.groups[id], fake.grpNote[id] = []FirewallRule{}, note
@@ -285,8 +286,8 @@ func TestGroupDeleteOrderAndRefusals(t *testing.T) {
 		t.Errorf("attach: %v, locks %v, want the same lock, then the server's own", err, g.locks)
 	}
 	// A lock that stays busy is "try again", and nothing is read or written.
-	g.s.FirewallLock = func(context.Context, string, time.Duration, time.Duration) (func(), bool, error) {
-		return nil, false, nil
+	g.s.FirewallLock = func(context.Context, string, time.Duration, time.Duration) (context.Context, func(), bool, error) {
+		return nil, nil, false, nil
 	}
 	g.writes = nil
 	wantConflict(t, g.s.DeleteSecurityGroup(ctx, "p1", "gweb"), "Try again in a moment")
@@ -661,6 +662,34 @@ func TestNoFailureLeavesADanglingReference(t *testing.T) {
 	}
 }
 
+func TestAttachStopsOnLostLock(t *testing.T) {
+	for _, key := range []string{"pve-firewall-svc", "pve-server-groups-svc-101"} {
+		t.Run(key, func(t *testing.T) {
+			g := newMemberRig(t)
+			var lose context.CancelFunc
+			g.s.FirewallLock = func(ctx context.Context, name string, _, _ time.Duration) (context.Context, func(), bool, error) {
+				work, cancel := context.WithCancel(ctx)
+				if name == key {
+					lose = cancel
+				}
+				return work, cancel, true, nil
+			}
+			transport := g.s.C.http.Transport
+			g.s.C.http.Transport = holderRoundTrip(func(r *http.Request) (*http.Response, error) {
+				res, err := transport.RoundTrip(r)
+				if r.Method != http.MethodGet && lose != nil {
+					lose()
+				}
+				return res, err
+			})
+			err := g.s.AttachSecurityGroup(t.Context(), "p1", "101", "gdb")
+			if !errors.Is(err, context.Canceled) || len(g.writes) != 1 {
+				t.Fatalf("attach: %v, writes %v", err, g.writes)
+			}
+		})
+	}
+}
+
 // One writer per provider, on every path that writes a group, a group's rules, a member set or a server's reference
 // to a group. The sync's pass deletes a set that no rule names: a rule write outside the lock could lose its set
 // between the two writes, and that rule would then match nothing (lab, V9). Delete, attach, a worker's attach and the
@@ -804,8 +833,8 @@ func TestRuleWritesRefusedBeforeAnyWrite(t *testing.T) {
 	} {
 		lock := g.s.FirewallLock
 		if g.busy = tt.busy; tt.busy == nil {
-			g.s.FirewallLock = func(context.Context, string, time.Duration, time.Duration) (func(), bool, error) {
-				return nil, false, nil
+			g.s.FirewallLock = func(context.Context, string, time.Duration, time.Duration) (context.Context, func(), bool, error) {
+				return nil, nil, false, nil
 			}
 		}
 		g.writes = nil

@@ -12,7 +12,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"strings"
 	"sync"
@@ -26,11 +25,10 @@ import (
 
 // DB wraps the PostgreSQL connection pool.
 type DB struct {
-	Pool        *pgxpool.Pool
-	lockMu      sync.Mutex
-	lockPool    *pgxpool.Pool
-	waitPool    *pgxpool.Pool
-	sectionPool *pgxpool.Pool
+	Pool     *pgxpool.Pool
+	lockMu   sync.Mutex
+	lockPool *pgxpool.Pool
+	waitPool *pgxpool.Pool
 }
 
 // PoolOptions bounds the primary pool. A zero field keeps the default below.
@@ -150,16 +148,13 @@ func (d *DB) Ping(ctx context.Context) error {
 
 func (d *DB) Close(ctx context.Context) error {
 	d.lockMu.Lock()
-	lp, wp, sp := d.lockPool, d.waitPool, d.sectionPool
+	lp, wp := d.lockPool, d.waitPool
 	d.lockMu.Unlock()
 	if lp != nil {
 		lp.Close()
 	}
 	if wp != nil {
 		wp.Close()
-	}
-	if sp != nil {
-		go sp.Close() // waits for sections that outlive their request; they do not hold up the end of the process
 	}
 	d.Pool.Close()
 	return nil
@@ -326,7 +321,7 @@ func (d *DB) withAdvisoryLockWait(ctx context.Context, key string, shared bool, 
 			return errLockSessionOwner
 		}
 	} else {
-		c, err = d.advisoryConn(wait, pool, 8)
+		c, err = d.advisoryConn(wait, pool)
 		if err != nil {
 			return err
 		}
@@ -352,7 +347,7 @@ func (d *DB) withAdvisoryLockWait(ctx context.Context, key string, shared bool, 
 
 // WithAdvisoryLockSession is WithAdvisoryLock handing fn the lock's session (LockSession).
 func (d *DB) WithAdvisoryLockSession(ctx context.Context, key string, try bool, fn func(LockSession) error) (acquired bool, err error) {
-	c, err := d.advisoryLock(ctx, key, try, &d.lockPool, 8)
+	c, err := d.advisoryLock(ctx, key, try)
 	if c == nil {
 		return false, err
 	}
@@ -365,43 +360,17 @@ func (d *DB) WithAdvisoryLockSession(ctx context.Context, key string, try bool, 
 // it. The lock also ends if the process dies (its connection closes). For holders that span long
 // external work, where WithAdvisoryLock's callback shape does not fit.
 func (d *DB) TryAdvisoryLock(ctx context.Context, key string) (release func(), acquired bool, err error) {
-	c, err := d.advisoryLock(ctx, key, true, &d.lockPool, 8)
+	c, err := d.advisoryLock(ctx, key, true)
 	if c == nil {
 		return nil, false, err
 	}
 	return sync.OnceFunc(func() { releaseAdvisoryLock(c, key) }), true, nil
 }
 
-// LockSection adds cross-replica exclusion inside a local critical section. A project attach
-// may already hold one of the eight ordinary advisory sessions when it needs the store lock.
-// Keep these waits off that pool and off the primary pool used by the work itself.
-func (d *DB) LockSection(ctx context.Context, key string) func() {
-	if d == nil { // standalone clients
-		return func() {}
-	}
-	return d.bestEffortLock(ctx, key, &d.sectionPool)
-}
-
-// A lost session ends exclusion, not the request. Check at release, without routing any
-// work through the lock connection or changing its context. Never log the endpoint.
-func (d *DB) bestEffortLock(ctx context.Context, key string, pool **pgxpool.Pool) func() {
-	section, _, _ := strings.Cut(key, ":")
-	c, err := d.advisoryLock(ctx, key, false, pool, 4)
-	if err != nil {
-		slog.Warn("shared lock unavailable; continuing without it", "section", section, "err", err)
-		return func() {}
-	}
-	return func() {
-		if err := releaseAdvisoryLock(c, key); err != nil {
-			slog.Warn("shared lock lost during work", "section", section, "err", err)
-		}
-	}
-}
-
 // A nil connection without an error means a nonblocking try lost. Never wait for a
 // connection with lockMu held: the pools must progress independently.
-func (d *DB) advisoryLock(ctx context.Context, key string, try bool, pool **pgxpool.Pool, limit int32) (*pgxpool.Conn, error) {
-	c, err := d.advisoryConn(ctx, pool, limit)
+func (d *DB) advisoryLock(ctx context.Context, key string, try bool) (*pgxpool.Conn, error) {
+	c, err := d.advisoryConn(ctx, &d.lockPool)
 	if err != nil {
 		return nil, err
 	}
@@ -424,22 +393,11 @@ func (d *DB) advisoryLock(ctx context.Context, key string, try bool, pool **pgxp
 	return c, nil
 }
 
-func (d *DB) advisoryConn(ctx context.Context, pool **pgxpool.Pool, limit int32) (*pgxpool.Conn, error) {
+func (d *DB) advisoryConn(ctx context.Context, pool **pgxpool.Pool) (*pgxpool.Conn, error) {
 	d.lockMu.Lock()
 	if *pool == nil {
 		cfg := d.Pool.Config()
-		cfg.MinConns, cfg.MinIdleConns, cfg.MaxConns = 0, 0, limit
-		if pool == &d.sectionPool { // a site's limits are for statements: waiting for another replica is no failure
-			cfg.AfterConnect = func(ctx context.Context, c *pgx.Conn) error {
-				if err := RequirePrimary(ctx, c); err != nil {
-					return err
-				}
-				// By name from pg_settings: an older server does not have them all.
-				_, err := c.Exec(ctx, `SELECT set_config(name, '0', false) FROM pg_settings
-					WHERE name IN ('lock_timeout', 'statement_timeout', 'transaction_timeout', 'idle_session_timeout')`)
-				return err
-			}
-		}
+		cfg.MinConns, cfg.MinIdleConns, cfg.MaxConns = 0, 0, 8
 		lp, err := pgxpool.NewWithConfig(ctx, cfg)
 		if err != nil {
 			d.lockMu.Unlock()

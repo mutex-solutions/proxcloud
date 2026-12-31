@@ -298,31 +298,6 @@ func TestPGClaimDeadIsFencedAndNeverRuns(t *testing.T) {
 	}
 }
 
-// Item 9: the upload lock is exclusive across sessions and released by its release func.
-func TestPGUploadAdvisoryLock(t *testing.T) {
-	db, _ := pgFixture(t)
-	ctx := context.Background()
-	rel, ok, err := db.TryAdvisoryLock(ctx, "templateupdate-upload:s/n/st")
-	if err != nil || !ok {
-		t.Fatalf("first: %v %v", ok, err)
-	}
-	if _, ok2, err := db.TryAdvisoryLock(ctx, "templateupdate-upload:s/n/st"); err != nil || ok2 {
-		t.Fatalf("second acquired the held lock: %v %v", ok2, err)
-	}
-	if rel3, ok3, _ := db.TryAdvisoryLock(ctx, "templateupdate-upload:s/n/other"); !ok3 {
-		t.Fatal("another storage's lock was blocked")
-	} else {
-		rel3()
-	}
-	rel()
-	rel() // idempotent
-	rel4, ok4, err := db.TryAdvisoryLock(ctx, "templateupdate-upload:s/n/st")
-	if err != nil || !ok4 {
-		t.Fatalf("after release: %v %v", ok4, err)
-	}
-	rel4()
-}
-
 // The runner's dead-job pass on PostgreSQL: cleans the leftovers of a dead job and marks it.
 func TestPGRunnerCleansDeadJob(t *testing.T) {
 	db, jobs := pgFixture(t)

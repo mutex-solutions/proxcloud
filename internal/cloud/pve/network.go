@@ -300,6 +300,9 @@ func (s *Service) DeleteNetwork(ctx context.Context, projectID, vnetID string) e
 	if err != nil {
 		return err
 	}
+	if err := s.revokeSubnetAccess(ctx, projectID, subs); err != nil {
+		return err
+	}
 	for _, sub := range subs {
 		if err := s.C.DeleteSDNSubnet(ctx, vnetID, sub.Subnet); err != nil {
 			return err
@@ -686,8 +689,8 @@ func (s *Service) ReconcileIsolation(ctx context.Context, projectID, pool string
 	return s.reconcileIsolation(ctx, projectID, pool, blocked, sandbox, nil, allow...)
 }
 
-// ReconcileIsolationInventory is the sync path: use the verified cached network
-// payload, not a second permission-filtered SDN list that could erase ACCEPTs.
+// ReconcileIsolationInventory is the sync path. The inventory was verified before
+// taking the SDN lease: neither a stale row nor a filtered live list may change grants.
 func (s *Service) ReconcileIsolationInventory(ctx context.Context, projectID, pool string, blocked, sandbox, cidrs []string, allow ...string) error {
 	return s.reconcileIsolation(ctx, projectID, pool, blocked, sandbox, &cidrs, allow...)
 }
@@ -697,11 +700,6 @@ func (s *Service) reconcileIsolation(ctx context.Context, projectID, pool string
 		return err
 	}
 
-	if verifiedCIDRs != nil {
-		cidrs := slices.Clone(*verifiedCIDRs)
-		slices.Sort(cidrs)
-		return s.setProjectIsolation(ctx, projectID, pool, cidrs)
-	}
 	vnets, err := s.C.ListSDNVnets(ctx)
 	if err != nil {
 		return err
@@ -720,6 +718,9 @@ func (s *Service) reconcileIsolation(ctx context.Context, projectID, pool string
 		}
 	}
 	slices.Sort(cidrs)
+	if verifiedCIDRs != nil && !slices.Equal(cidrs, slices.Sorted(slices.Values(*verifiedCIDRs))) {
+		return errors.New("pve isolation: network inventory changed before reconciliation; retry after sync")
+	}
 	return s.setProjectIsolation(ctx, projectID, pool, cidrs)
 }
 
@@ -1469,7 +1470,33 @@ func (s *Service) RemoveSubnet(ctx context.Context, projectID, vnet, cidr string
 	if count < 2 {
 		return conflictf("A network keeps at least one subnet. Delete the network instead")
 	}
+	if err := s.revokeSubnetAccess(ctx, projectID, []SDNSubnet{*sub}); err != nil {
+		return err
+	}
 	return s.C.DeleteSDNSubnet(ctx, vnet, sub.Subnet)
+}
+
+// A later holder can apply a staged deletion and reuse the CIDR. Withdraw the
+// old grants first; the caller's reconcile restores access among remaining subnets.
+func (s *Service) revokeSubnetAccess(ctx context.Context, projectID string, subs []SDNSubnet) error {
+	rules, err := s.C.ListClusterFirewallRules(ctx)
+	if err != nil {
+		return err
+	}
+	for _, r := range rules {
+		if r.Comment != isolationComment+":"+projectID || r.Action != "ACCEPT" {
+			continue
+		}
+		for _, sub := range subs {
+			if slices.Contains(strings.Split(r.Source, ","), sub.CIDR) || slices.Contains(strings.Split(r.Dest, ","), sub.CIDR) {
+				if err := s.deleteClusterRule(ctx, r); err != nil {
+					return err
+				}
+				break
+			}
+		}
+	}
+	return nil
 }
 
 // SetSubnetSNAT stages the outbound-internet switch of a subnet.

@@ -106,7 +106,7 @@ func (h *Handler) prepareRunnerSite(w http.ResponseWriter, r *http.Request) {
 	// A client disconnect must not release the lock during a cluster reload.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 12*time.Minute)
 	defer cancel()
-	release, acquired, err := h.platformSDNLock(ctx)
+	ctx, release, acquired, err := h.platformSDNLock(ctx) // the work ends with the lease
 	if err != nil {
 		unavailable("the lock for network changes could not be read from the portal database. Retry", err)
 		return

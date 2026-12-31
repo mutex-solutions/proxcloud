@@ -74,12 +74,12 @@ func TestCreatesTogetherGetTheirOwnVMID(t *testing.T) {
 	}
 	_, c := fakePVE(t, routes)
 	slot := make(chan struct{}, 1)
-	s := &Service{C: c, PoolPrefix: "tp-", ServiceID: "s1", FirewallLock: func(_ context.Context, name string, _, _ time.Duration) (func(), bool, error) {
+	s := &Service{C: c, PoolPrefix: "tp-", ServiceID: "s1", FirewallLock: func(ctx context.Context, name string, _, _ time.Duration) (context.Context, func(), bool, error) {
 		if !strings.HasPrefix(name, "pve-vmid-") {
 			t.Errorf("lock %q", name)
 		}
 		slot <- struct{}{}
-		return func() { <-slot }, true, nil
+		return ctx, func() { <-slot }, true, nil
 	}}
 	var wg sync.WaitGroup
 	ids := make([]int, creates)
@@ -109,12 +109,12 @@ func TestACreateGoesOnWithoutTheVMIDLock(t *testing.T) {
 		"POST /api2/json/nodes/pve1/qemu/9000/clone":        say(`{"data":"` + up + `"}`),
 		"GET /api2/json/nodes/pve1/tasks/" + up + "/status": say(`{"data":{"status":"stopped","exitstatus":"OK"}}`),
 	})
-	for name, lock := range map[string]func(context.Context, string, time.Duration, time.Duration) (func(), bool, error){
-		"busy": func(context.Context, string, time.Duration, time.Duration) (func(), bool, error) {
-			return nil, false, nil
+	for name, lock := range map[string]func(context.Context, string, time.Duration, time.Duration) (context.Context, func(), bool, error){
+		"busy": func(context.Context, string, time.Duration, time.Duration) (context.Context, func(), bool, error) {
+			return nil, nil, false, nil
 		},
-		"error": func(context.Context, string, time.Duration, time.Duration) (func(), bool, error) {
-			return nil, false, context.DeadlineExceeded
+		"error": func(context.Context, string, time.Duration, time.Duration) (context.Context, func(), bool, error) {
+			return nil, nil, false, context.DeadlineExceeded
 		},
 		"none": nil,
 	} {
@@ -159,7 +159,7 @@ func TestTakeVMIDRetrySkipsLostIDWhenNextIDRepeats(t *testing.T) {
 	s := &Service{C: c}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	id, _, err := s.takeVMIDRetry(ctx, CloneOpts{Name: "b"}, nil, func(id int) (UPID, error) {
+	id, _, err := s.takeVMIDRetry(ctx, CloneOpts{Name: "b"}, nil, func(ctx context.Context, id int) (UPID, error) {
 		return s.C.CreateVM(ctx, "pve1", map[string]string{"vmid": strconv.Itoa(id)})
 	})
 	if err != nil || id != 901 || len(tried) != 2 || tried[0] != "900" || tried[1] != "901" {

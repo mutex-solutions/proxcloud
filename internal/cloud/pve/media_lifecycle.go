@@ -456,16 +456,16 @@ func (s *Service) reconcileMedia(ctx context.Context, project string, vm *Cluste
 
 // Migration is an admin operation, outside the project HTTP action handler.
 // Join its renewable admission lock rather than using a second lock namespace.
-func (s *Service) migrationAdmission(ctx context.Context, vmid int) (func(), error) {
+func (s *Service) migrationAdmission(ctx context.Context, vmid int) (context.Context, func(), error) {
 	if s.Media == nil {
-		return func() {}, nil
+		return ctx, func() {}, nil
 	}
 	if s.FirewallLock == nil {
-		return nil, conflictf("Server admission is unavailable")
+		return nil, nil, conflictf("Server admission is unavailable")
 	}
-	release, held, err := s.FirewallLock(ctx, "pve-rebuild-admission/"+s.ServiceID+"/"+strconv.Itoa(vmid), time.Minute, time.Minute)
+	work, release, held, err := s.FirewallLock(ctx, "pve-rebuild-admission/"+s.ServiceID+"/"+strconv.Itoa(vmid), time.Minute, time.Minute)
 	if err != nil || !held {
-		return nil, conflictf("Another server operation is in progress")
+		return nil, nil, conflictf("Another server operation is in progress")
 	}
-	return release, nil
+	return work, release, nil
 }

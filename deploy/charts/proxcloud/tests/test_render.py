@@ -107,7 +107,7 @@ class PortalChart(unittest.TestCase):
             self.assertIn({"name": "runners", "secret": {"secretName": "proxcloud-runners"}}, pod["volumes"])
 
     def test_preview_connection_budget(self):
-        # A standby does not increase primary capacity. 8 + 8 + 8 + 4 lock slots per pod.
+        # A standby does not increase primary capacity. 8 + 8 + 8 lock slots per pod.
         issuer = {"enabled": True, "database": {"hostname": "regression-proxcloud-pg-rw",
                   "existingSecret": "issuer-db", "existingSecretKey": "password"}}
         limit = "PROXCLOUD_DB_MAX_CONNS"
@@ -131,18 +131,18 @@ class PortalChart(unittest.TestCase):
             entries = yaml.safe_load(result.stdout)["spec"]["template"]["spec"]["containers"][0]["env"]
             return [(e["name"], e["value"]) for e in entries if e["name"] in (limit, timeout)]
 
-        self.assertCountEqual(check("144"), [(limit, "20"), (timeout, "10s")])
-        check("143", error="pool ceiling 144")
-        check("233", keycloak=issuer, error="pool ceiling 234")
-        check("234", keycloak=issuer)
+        self.assertCountEqual(check("132"), [(limit, "20"), (timeout, "10s")])
+        check("131", error="pool ceiling 132")
+        check("221", keycloak=issuer, error="pool ceiling 222")
+        check("222", keycloak=issuer)
         check("300", keycloak={**issuer, "args": []}, error="keycloakx.args")
         check("300", keycloak={**issuer, "command": ["start", "--db-pool-max-size=99"]}, error="conflicting Keycloak")
         env = [{"name": limit, "value": "60"}]
-        self.assertCountEqual(check("264", env=env), [(limit, "60"), (timeout, "10s")])
-        check("300", env=env, keycloak=issuer, error="pool ceiling 354")
-        for surge, ceiling in ((0, 264), ("0%", 264), (1, 352), ("25%", 352), (None, 352), ("34%", 440)):
+        self.assertCountEqual(check("252", env=env), [(limit, "60"), (timeout, "10s")])
+        check("300", env=env, keycloak=issuer, error="pool ceiling 342")
+        for surge, ceiling in ((0, 252), ("0%", 252), (1, 336), ("25%", 336), (None, 336), ("34%", 420)):
             with self.subTest(surge=surge):
-                check("263", env=env, strategy={"rollingUpdate": {"maxSurge": surge}}, error=f"pool ceiling {ceiling}")
+                check("251", env=env, strategy={"rollingUpdate": {"maxSurge": surge}}, error=f"pool ceiling {ceiling}")
         for cap in (None, "0", 300, "unbounded"):
             check(cap, error="cnpg.parameters.max_connections must be")
         for invalid in (env * 2, [{"name": limit, "value": "0"}], [{"name": limit, "valueFrom": {}}]):

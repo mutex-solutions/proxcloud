@@ -96,23 +96,23 @@ func (h *Handler) recoverMedia(ctx context.Context, log *slog.Logger, after stri
 	return after
 }
 
-func (h *Handler) lockMediaRecovery(ctx context.Context, es *externalservice.ExternalService) (*pve.Service, func(), error) {
+func (h *Handler) lockMediaRecovery(ctx context.Context, es *externalservice.ExternalService) (context.Context, *pve.Service, func(), error) {
 	if h.pveFor == nil {
-		return nil, nil, mediaUnavailable()
+		return nil, nil, nil, mediaUnavailable()
 	}
 	ps, err := h.pveFor(es)
 	if err != nil || ps == nil || ps.C == nil || ps.ServiceID != es.ID {
-		return nil, nil, mediaUnavailable()
+		return nil, nil, nil, mediaUnavailable()
 	}
-	unlock, err := ps.LockMediaRecovery(ctx)
+	work, unlock, err := ps.LockMediaRecovery(ctx)
 	if err != nil {
-		return nil, nil, media.ErrState
+		return nil, nil, nil, media.ErrState
 	}
-	return ps, unlock, nil
+	return work, ps, unlock, nil
 }
 
 func (h *Handler) reconcileMediaLocked(ctx context.Context, es *externalservice.ExternalService, row media.Row, in *MediaResolution) (media.Row, error) {
-	ps, unlock, err := h.lockMediaRecovery(ctx, es)
+	ctx, ps, unlock, err := h.lockMediaRecovery(ctx, es)
 	if err != nil {
 		return row, err
 	}

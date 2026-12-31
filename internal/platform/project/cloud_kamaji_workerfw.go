@@ -20,6 +20,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -38,8 +39,11 @@ var (
 // Keep the process lock for all providers. The inner PostgreSQL lock covers the same provider on other replicas.
 var workerFirewallMu sync.Mutex
 
-func lockWorkerFirewall(ctx context.Context, ps *pve.Service) func() {
-	return ps.WorkLocks.LockSection(ctx, "worker-firewall:"+ps.C.ProviderAddress())
+func lockWorkerFirewall(ctx context.Context, ps *pve.Service) (context.Context, func(), error) {
+	if ps.WorkLocks == nil { // standalone clients
+		return ctx, func() {}, nil
+	}
+	return lock.New(ps.WorkLocks).HoldSection(ctx, "worker-firewall:"+ps.C.ProviderAddress())
 }
 
 // isClusterGroup reports the security group of one of the project's Kubernetes clusters: the name has the reserved
@@ -194,7 +198,11 @@ func (h *Handler) ProtectClusterWorkers(ctx context.Context, ks *kamaji.Service,
 	}
 	workerFirewallMu.Lock()
 	defer workerFirewallMu.Unlock()
-	defer lockWorkerFirewall(ctx, ps)()
+	ctx, release, err := lockWorkerFirewall(ctx, ps)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	return protectClusterWorkers(ctx, ps, tenant, f, addrs)
 }
 
@@ -242,6 +250,9 @@ func protectClusterWorkers(ctx context.Context, ps *pve.Service, tenant workerNo
 	// The way back is for a cluster this call protected. One that was protected already keeps its firewall: a worker
 	// that fails here is a straggler, and taking the firewall off the others would open them for it.
 	back := func(why string) error {
+		if err := ctx.Err(); err != nil {
+			return err // another holder may now be protecting these workers
+		}
 		if before != "" {
 			return conflict("%s. The cluster was protected before and keeps its firewall", why)
 		}
@@ -279,7 +290,11 @@ func (h *Handler) UnprotectClusterWorkers(ctx context.Context, ks *kamaji.Servic
 	}
 	workerFirewallMu.Lock()
 	defer workerFirewallMu.Unlock()
-	defer lockWorkerFirewall(ctx, ps)()
+	ctx, release, err := lockWorkerFirewall(ctx, ps)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	if err := ps.UnsecureClusterWorkers(ctx, f.ProjectID, clusterID); err != nil {
 		return nil, pveVolumeErr(err) // a refusal (a node down, the group on another server) keeps its 409 and its words
 	}
@@ -292,7 +307,11 @@ func (h *Handler) UnprotectClusterWorkers(ctx context.Context, ks *kamaji.Servic
 func (h *Handler) ReconcileWorkerFirewalls(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) error {
 	workerFirewallMu.Lock()
 	defer workerFirewallMu.Unlock()
-	defer lockWorkerFirewall(ctx, ps)()
+	ctx, release, err := lockWorkerFirewall(ctx, ps)
+	if err != nil {
+		return err
+	}
+	defer release()
 	return ps.ReconcileWorkerFirewalls(ctx, func(ctx context.Context, projectID, clusterID string) ([]string, error) {
 		if held, err := h.isClusterGroup(ctx, projectID, pve.WorkerGroupName(clusterID)); err != nil || !held {
 			return nil, err
@@ -319,14 +338,23 @@ func nodesNotRenewing(ctx context.Context, tenant workerNodes, watch []string) [
 		}
 		return out
 	}
-	time.Sleep(workerFirewallSettle)
+	select {
+	case <-ctx.Done():
+		return watch
+	case <-time.After(workerFirewallSettle):
+	}
 	first := renewals()
 	late := slices.Clone(watch)
-	for deadline := time.Now().Add(workerFirewallWatch); len(late) > 0 && first != nil; time.Sleep(workerFirewallPoll) {
+	for deadline := time.Now().Add(workerFirewallWatch); len(late) > 0 && first != nil; {
 		now := renewals()
 		late = slices.DeleteFunc(late, func(n string) bool { return now[n] != "" && now[n] != first[n] })
-		if time.Now().After(deadline) {
+		if len(late) == 0 || time.Now().After(deadline) {
 			break
+		}
+		select {
+		case <-ctx.Done():
+			return late
+		case <-time.After(workerFirewallPoll):
 		}
 	}
 	return late

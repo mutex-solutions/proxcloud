@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"slices"
@@ -33,7 +34,7 @@ func (h *Handler) SetSDNLock(l *lock.ShedLock) { h.sdnLock = l }
 const SDNApplyLockName = "sdn-apply"
 
 // SDNApplyMaxFor is the lock's lease: a holder extends it while it works
-// (ShedLock.Hold), and after a crashed one the next apply waits this long at most.
+// (ShedLock.HoldWork), and after a crashed one the next apply waits this long at most.
 const SDNApplyMaxFor = 3 * time.Minute
 
 // errNetworkBusy answers a network change that found the sdn-apply lock taken. Every request takes the lock before it
@@ -41,32 +42,32 @@ const SDNApplyMaxFor = 3 * time.Minute
 // seconds; a caller that meets the lock again gets the same answer.
 var errNetworkBusy = httpx.NewError(http.StatusConflict, http.StatusConflict, "Another network change is being applied — retry in a moment").WithRetryAfter(5)
 
-// lockSDN takes the sdn-apply lock and returns its release; busy → 409 (errNetworkBusy).
-func (h *Handler) lockSDN(ctx context.Context) (func(), error) {
+// lockSDN takes the sdn-apply lock and returns its work context and release; busy → 409 (errNetworkBusy).
+func (h *Handler) lockSDN(ctx context.Context) (context.Context, func(), error) {
 	if h.sdnLock == nil {
-		return nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "network service not configured")
+		return nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "network service not configured")
 	}
-	release, ok, err := h.sdnLock.Hold(ctx, SDNApplyLockName, SDNApplyMaxFor, 0)
+	work, release, ok, err := h.sdnLock.HoldWork(ctx, SDNApplyLockName, SDNApplyMaxFor, 0)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !ok {
-		return nil, errNetworkBusy
+		return nil, nil, errNetworkBusy
 	}
-	return release, nil
+	return work, release, nil
 }
 
 // withSDNLock runs fn, which stages a change on ps and applies it, under the sdn-apply lock; busy → 409. While the
 // site's network changes are paused (pve.BeforeApply) fn does not run: nothing is staged, 409.
-func (h *Handler) withSDNLock(ctx context.Context, w http.ResponseWriter, ps *pve.Service, fn func() error) bool {
-	unlock, err := h.lockSDN(ctx)
+func (h *Handler) withSDNLock(ctx context.Context, w http.ResponseWriter, ps *pve.Service, fn func(context.Context) error) bool {
+	ctx, unlock, err := h.lockSDN(ctx)
 	if err != nil {
 		h.fail(w, err)
 		return false
 	}
 	defer unlock()
 	if err = ps.BeforeApply(ctx); err == nil {
-		err = fn()
+		err = fn(ctx)
 	}
 	if err != nil {
 		// Validation done under the lock (CIDR checks) keeps its own status.
@@ -151,7 +152,7 @@ func (h *Handler) pveCreateNetwork(w http.ResponseWriter, r *http.Request, u *us
 		return
 	}
 	var result *pve.NetworkResult
-	okRun := h.withSDNLock(ctx, w, ps, func() error {
+	okRun := h.withSDNLock(ctx, w, ps, func(ctx context.Context) error {
 		// CIDR pick under the lock: the live subnet list then includes every staged
 		// network, so two concurrent creates cannot land on the same range.
 		used, err := ps.SubnetCIDRs(ctx)
@@ -260,7 +261,7 @@ func (h *Handler) pveDeleteNetwork(ctx context.Context, w http.ResponseWriter, e
 		}
 	}
 	netCfg := es.PVENetworkConfig()
-	return h.withSDNLock(ctx, w, ps, func() error {
+	return h.withSDNLock(ctx, w, ps, func(ctx context.Context) error {
 		if held, err := h.cloud.ClusterNetworkHeld(ctx, proj.ID, es.ID, cr.ExternalID); err != nil {
 			return err
 		} else if held {
@@ -284,7 +285,12 @@ func (h *Handler) pveDeleteNetwork(ctx context.Context, w http.ResponseWriter, e
 			return httpx.NewError(http.StatusConflict, http.StatusConflict, "Network is in use by a server")
 		}
 		// A freed CIDR may be carved for another tenant next, so no export may still list it.
-		return h.withShareAccessRevoked(ctx, proj.ID, networkCIDRs(cr), func() error {
+		cidrs := networkCIDRs(cr)
+		return h.withShareAccessRevoked(ctx, proj.ID, cidrs, func() error {
+			row := *cr // cr keeps them, for the history below
+			if err := h.revokeNetworkCIDRs(ctx, &row, cidrs); err != nil {
+				return err
+			}
 			if err := ps.DeleteNetwork(ctx, proj.ID, cr.ExternalID); err != nil {
 				return err
 			}
@@ -322,7 +328,7 @@ func (h *Handler) pveDeleteNetwork(ctx context.Context, w http.ResponseWriter, e
 // Idempotent, so a failed teardown can simply be re-run.
 func (h *Handler) pveTeardownNetworks(ctx context.Context, ps *pve.Service, projectID string) error {
 	ctx = context.WithoutCancel(ctx) // see pveCreate
-	unlock, err := h.lockSDN(ctx)
+	ctx, unlock, err := h.lockSDN(ctx)
 	if err != nil {
 		return err
 	}
@@ -662,6 +668,11 @@ func (h *Handler) pveSubnetAction(w http.ResponseWriter, r *http.Request, u *use
 		h.fail(w, herr)
 		return true
 	}
+	refresh := func(ctx context.Context) {
+		if err := h.pveRefreshSubnetRow(ctx, ps, cr); err != nil {
+			slog.Error("pve network: refresh subnets", "network", cr.ExternalID, "err", err)
+		}
+	}
 	unchanged := false // SET_SNAT to what the subnet has: no network reload for nothing
 	if action == "SET_SNAT" {
 		var err error
@@ -670,7 +681,7 @@ func (h *Handler) pveSubnetAction(w http.ResponseWriter, r *http.Request, u *use
 			return true
 		}
 	}
-	if !unchanged && !h.withSDNLock(ctx, w, ps, func() error {
+	if !unchanged && !h.withSDNLock(ctx, w, ps, func(ctx context.Context) error {
 		if err := h.checkMetalVNet(ctx, es.ID, cr.ExternalID); err != nil {
 			return err
 		}
@@ -701,10 +712,18 @@ func (h *Handler) pveSubnetAction(w http.ResponseWriter, r *http.Request, u *use
 					return httpx.NewError(http.StatusConflict, http.StatusConflict, "Subnet "+cidr+" is in use by server "+row.ServerID)
 				}
 			}
-			// Off the exports first, and the row follows inside the lock: a freed CIDR may be carved for
-			// another tenant next.
+			// Off the exports first, then off the row they are made from, inside the lock: a freed CIDR may be
+			// carved for another tenant next.
 			return h.withShareAccessRevoked(ctx, proj.ID, []string{cidr}, func() error {
+				if err := h.revokeNetworkCIDRs(ctx, cr, []string{cidr}); err != nil {
+					return err
+				}
 				if err := ps.RemoveSubnet(ctx, proj.ID, cr.ExternalID, cidr); err != nil {
+					// Refused, so nothing is staged and the row is as it was. After any other failure the sync tells.
+					var refused *pve.ConflictError
+					if errors.As(err, &refused) {
+						refresh(ctx)
+					}
 					return pveVolumeErr(err)
 				}
 				if err := ps.ReconcileIsolation(ctx, proj.ID, netCfg.CIDRPool, netCfg.BlockedCIDRs, netCfg.SandboxCIDRs, es.PVESandboxEndpoints()...); err != nil {
@@ -723,14 +742,13 @@ func (h *Handler) pveSubnetAction(w http.ResponseWriter, r *http.Request, u *use
 		if err := ps.ReconcileIsolation(ctx, proj.ID, netCfg.CIDRPool, netCfg.BlockedCIDRs, netCfg.SandboxCIDRs, es.PVESandboxEndpoints()...); err != nil {
 			return fmt.Errorf("isolation: %w", err)
 		}
-		return ps.ApplyAndWait(ctx)
+		if err := ps.ApplyAndWait(ctx); err != nil {
+			return err
+		}
+		refresh(ctx) // under the lock: read after it, a subnet that is being removed could go back on the row
+		return nil
 	}) {
 		return true
-	}
-	if action != "REMOVE_SUBNET" {
-		if err := h.pveRefreshSubnetRow(ctx, ps, cr); err != nil {
-			slog.Error("pve network: refresh subnets", "network", cr.ExternalID, "err", err)
-		}
 	}
 	h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
 	httpx.OK(w, map[string]any{"result": *cr})
@@ -738,22 +756,67 @@ func (h *Handler) pveSubnetAction(w http.ResponseWriter, r *http.Request, u *use
 }
 
 // pveRefreshSubnetRow rereads a NETWORK row's subnets off the SDN, with what its zone makes of them (pve.SubnetDetail).
+// The caller holds the sdn-apply lock. A row that the sync writes meanwhile stays as the sync left it.
 func (h *Handler) pveRefreshSubnetRow(ctx context.Context, ps *pve.Service, cr *cloud.CloudResource) error {
-	net, _ := cr.Data["network"].(map[string]any)
-	if net == nil {
+	_, err := h.changeNetworkRow(ctx, cr, func(net map[string]any) error {
+		detail, err := ps.NetworkDetail(ctx, cr.ExternalID)
+		maps.Copy(net, detail)
+		return err
+	})
+	return err
+}
+
+// revokeNetworkCIDRs takes cidrs off a NETWORK row before their removal is staged. The row is what the file share
+// exports are made from (shareNetworks): when the lock is lost after the staging, whoever applies it next frees the
+// CIDRs, and a row that still had them would open the exports to the project that gets them. When nothing was staged in
+// the end, the sync puts them back.
+func (h *Handler) revokeNetworkCIDRs(ctx context.Context, cr *cloud.CloudResource, cidrs []string) error {
+	saved, err := h.changeNetworkRow(ctx, cr, func(net map[string]any) error {
+		dropped := func(v any) bool { return slices.Contains(cidrs, strAny(v)) }
+		if dropped(net["cidr"]) {
+			delete(net, "cidr")
+			delete(net, "gateway")
+		}
+		if subs, ok := net["subnets"].([]any); ok {
+			net["subnets"] = slices.DeleteFunc(slices.Clone(subs), dropped)
+		}
+		if rows, ok := net["subnetDetails"].([]any); ok {
+			net["subnetDetails"] = slices.DeleteFunc(slices.Clone(rows), func(v any) bool {
+				row, _ := v.(map[string]any)
+				return dropped(row["cidr"])
+			})
+		}
 		return nil
+	})
+	if err == nil && !saved {
+		return errNetworkBusy
 	}
-	detail, err := ps.NetworkDetail(ctx, cr.ExternalID)
+	return err
+}
+
+// changeNetworkRow writes change onto data.network of the row as it is stored now. saved is false when the row was
+// written meanwhile: nothing is written then. A row that is gone, or holds no network, needs no write.
+func (h *Handler) changeNetworkRow(ctx context.Context, cr *cloud.CloudResource, change func(net map[string]any) error) (saved bool, err error) {
+	row, err := h.cloud.FindByID(ctx, cr.ID)
 	if err != nil {
-		return err
+		return false, err
 	}
-	for k, v := range detail {
-		net[k] = v
+	if row == nil {
+		return true, nil
 	}
-	saved, err := h.cloud.Insert(ctx, cr)
-	if err != nil {
-		return err
+	net, _ := row.Data["network"].(map[string]any)
+	if net == nil {
+		return true, nil
 	}
-	*cr = *saved
-	return nil
+	next := *row
+	next.Data = maps.Clone(row.Data)
+	net = maps.Clone(net)
+	next.Data["network"] = net
+	if err := change(net); err != nil {
+		return false, err
+	}
+	if saved, err = h.cloud.UpdateIfUnchanged(ctx, row, &next); saved {
+		*cr = next
+	}
+	return saved, err
 }

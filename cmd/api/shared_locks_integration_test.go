@@ -18,6 +18,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/internal/platform/message"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 )
@@ -44,8 +45,7 @@ func runSharedSection(ctx context.Context, db *pgdoc.DB, section, endpoint, id s
 
 const waitingForSection = `SELECT EXISTS (SELECT FROM pg_locks WHERE locktype='advisory' AND NOT granted)`
 
-// The control removes the first replica's lock, not its request. Both calls must
-// then get through before either is allowed to finish, and both must succeed.
+// Losing the seed transaction must roll back its inserts and release its advisory lock together.
 func loseSectionLock(t *testing.T, db *pgdoc.DB) {
 	t.Helper()
 	var terminated bool
@@ -88,6 +88,8 @@ func TestSharedProviderSections(t *testing.T) {
 					entered <- struct{}{}
 					select {
 					case <-resume:
+					case <-r.Context().Done():
+						return
 					case <-ctx.Done():
 					}
 					switch section {
@@ -113,7 +115,21 @@ func TestSharedProviderSections(t *testing.T) {
 				go func() { done <- runSharedSection(ctx, db, section, srv.URL, "first") }()
 				awaitEntry()
 				if lost {
-					loseSectionLock(t, db)
+					// Simulate a takeover while the first holder is inside a provider call.
+					tag, err := db.Pool.Exec(ctx, `UPDATE "shedLock" SET doc = doc || '{"lockedBy":"peer"}'::jsonb
+						WHERE doc->>'lockedBy' <> 'peer' AND (doc->>'lockUntil')::timestamptz > clock_timestamp()`)
+					if err != nil || tag.RowsAffected() != 1 {
+						t.Fatalf("replace active lease: %v, %v", tag, err)
+					}
+					select {
+					case err := <-done:
+						if err == nil || ctx.Err() != nil {
+							t.Fatalf("lost lock did not interrupt work: %v", err)
+						}
+					case <-ctx.Done():
+						t.Fatal("provider request outlived the lock")
+					}
+					return
 				}
 				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSharedProviderSections$")
 				cmd.Env = append(os.Environ(), "TEST_SHARED_SECTION="+section, "TEST_SECTION_ENDPOINT="+srv.URL+"/")
@@ -123,6 +139,7 @@ func TestSharedProviderSections(t *testing.T) {
 					t.Fatal(err)
 				}
 				params := dsn.Query()
+				params.Set("application_name", "section-peer")
 				for _, name := range []string{"lock_timeout", "statement_timeout", "transaction_timeout"} {
 					params.Set(name, "250ms")
 				}
@@ -135,14 +152,11 @@ func TestSharedProviderSections(t *testing.T) {
 					}
 					done <- err
 				}()
-				if lost {
-					awaitEntry()
-				} else {
-					waitInviteDB(t, db, waitingForSection)
-					time.Sleep(600 * time.Millisecond) // past its lock_timeout
-					if len(entered) != 0 {
-						t.Fatal("second replica reached the provider while the first was inside")
-					}
+				waitInviteDB(t, db, `SELECT EXISTS (SELECT FROM pg_stat_activity
+					WHERE application_name='section-peer' AND query LIKE 'INSERT INTO "shedLock"%')`)
+				time.Sleep(600 * time.Millisecond) // past its lock_timeout
+				if len(entered) != 0 {
+					t.Fatal("second replica reached the provider while the first was inside")
 				}
 				close(resume)
 				for range 2 {
@@ -150,7 +164,7 @@ func TestSharedProviderSections(t *testing.T) {
 						t.Error(err)
 					}
 				}
-				if !lost && len(entered) != 1 {
+				if len(entered) != 1 {
 					t.Fatal("second replica never reached the provider after release")
 				}
 			})
@@ -160,7 +174,7 @@ func TestSharedProviderSections(t *testing.T) {
 
 func TestSharedTemplateSeed(t *testing.T) {
 	db := timerDB(t)
-	peer := invitePeer(t, db, false)
+	peer := invitePeer(t, db, true)
 	if err := db.C("messageTemplate").Ensure(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -169,6 +183,11 @@ func TestSharedTemplateSeed(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			if _, err := db.Pool.Exec(ctx, `TRUNCATE "messageTemplate"`); err != nil {
+				t.Fatal(err)
+			}
+			op := message.SystemTemplates()[0]
+			op.MessageTitle, op.Disabled = "operator edit", true
+			if err := message.NewRepo(db).Create(ctx, &op); err != nil {
 				t.Fatal(err)
 			}
 			// Hold the first INSERT after its existence check, but let a second reader through.
@@ -193,7 +212,7 @@ func TestSharedTemplateSeed(t *testing.T) {
 			}
 			go seed(peer)
 			if lost {
-				waitInviteDB(t, db, `SELECT count(*)=2`+inserts)
+				waitInviteDB(t, db, `SELECT count(*)=1`+inserts)
 			} else {
 				waitInviteDB(t, db, waitingForSection)
 			}
@@ -206,11 +225,45 @@ func TestSharedTemplateSeed(t *testing.T) {
 			if err := db.Pool.QueryRow(ctx, `SELECT count(*), count(DISTINCT doc->>'key') FROM "messageTemplate"`).Scan(&total, &keys); err != nil {
 				t.Fatal(err)
 			}
-			if keys != len(message.SystemTemplates()) || (total > keys) != lost {
+			if keys != len(message.SystemTemplates()) || total != keys {
 				t.Fatalf("%d templates, %d distinct keys, lost=%t", total, keys, lost)
+			}
+			if got, err := message.NewRepo(db).ByKey(ctx, op.Key); err != nil || got == nil || got.ID != op.ID || got.MessageTitle != op.MessageTitle || !got.Disabled {
+				t.Fatalf("operator template changed: %+v, %v", got, err)
 			}
 		})
 	}
+}
+
+// Template and customer uploads share one provider lease across API replicas.
+func TestPGUploadLock(t *testing.T) {
+	db := timerDB(t)
+	customer := &pve.Service{ServiceID: "s", WorkLocks: db}
+	template := &pve.Service{ServiceID: "s", FirewallLock: lock.New(invitePeer(t, db, false)).HoldWork}
+	work, release, err := customer.LockImportUpload(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if _, _, err := template.LockImportUpload(t.Context()); err == nil {
+		t.Fatal("template acquired the customer's upload lock")
+	}
+	template.ServiceID = "other"
+	_, other, err := template.LockImportUpload(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other()
+	release()
+	if work.Err() == nil {
+		t.Fatal("released upload can still write")
+	}
+	template.ServiceID = "s"
+	_, after, err := template.LockImportUpload(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	after()
 }
 
 func TestSectionsLeaveAdvisorySlots(t *testing.T) {
@@ -218,7 +271,11 @@ func TestSectionsLeaveAdvisorySlots(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	for i := range 4 {
-		defer db.LockSection(ctx, fmt.Sprintf("section:%d", i))()
+		_, release, err := lock.New(db).HoldSection(ctx, fmt.Sprintf("section:%d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
 	}
 	for i := range 8 {
 		release, ok, err := db.TryAdvisoryLock(ctx, fmt.Sprintf("ordinary:%d", i))

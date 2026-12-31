@@ -527,9 +527,9 @@ func TestCreatesTogetherGoPastLeftVolumes(t *testing.T) {
 	f := newLeftSite(118, 120, 121)
 	f.cloning = 100 * time.Millisecond
 	turn := make(chan struct{}, 1)
-	s := &Service{C: f.client(t), PoolPrefix: "tp-", ServiceID: "s1", FirewallLock: func(context.Context, string, time.Duration, time.Duration) (func(), bool, error) {
+	s := &Service{C: f.client(t), PoolPrefix: "tp-", ServiceID: "s1", FirewallLock: func(ctx context.Context, _ string, _, _ time.Duration) (context.Context, func(), bool, error) {
 		turn <- struct{}{}
-		return func() { <-turn }, true, nil
+		return ctx, func() { <-turn }, true, nil
 	}}
 	shortCloneBackoff(t)
 	const creates = 6

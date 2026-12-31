@@ -69,8 +69,8 @@ func (h *Handler) SetPlatform(s *platformlife.Store) { h.platform = s }
 // SetPlatformRuns lets POST …/runs enqueue on jobs; cmd/api calls it only where the platform runner runs.
 func (h *Handler) SetPlatformRuns(jobs *durablejobs.Store) { h.platformJobs = jobs }
 
-// SetPlatformSDNLock wires the site's SDN apply lock for the tenant path test's throwaway network.
-func (h *Handler) SetPlatformSDNLock(l func(ctx context.Context) (release func(), acquired bool, err error)) {
+// SetPlatformSDNLock wires the site's SDN apply lock for runner preparation and the tenant path test's throwaway network.
+func (h *Handler) SetPlatformSDNLock(l func(ctx context.Context) (work context.Context, release func(), acquired bool, err error)) {
 	h.platformSDNLock = l
 }
 

@@ -126,7 +126,7 @@ type TenantProber struct {
 	Portal *pve.Service
 	Net    externalservice.PVENetwork
 	// SDNLock is the site's SDN apply lock (Runner.SDNLock); nil in tests.
-	SDNLock func(ctx context.Context) (release func(), acquired bool, err error)
+	SDNLock func(ctx context.Context) (work context.Context, release func(), acquired bool, err error)
 	// Load and Save read and write the installation's probe document (Store.Probe, Store.SaveProbe).
 	Load func(ctx context.Context, id string) (*TenantProbe, error)
 	Save func(ctx context.Context, p *TenantProbe) error
@@ -425,10 +425,10 @@ func (x *TenantProber) step(ctx context.Context, p *TenantProbe, step string) er
 	return x.Save(ctx, p)
 }
 
-func (x *TenantProber) locked(ctx context.Context, fn func() error) error {
+func (x *TenantProber) locked(ctx context.Context, fn func(context.Context) error) error {
 	release, ok, err := func() {}, true, error(nil)
 	if x.SDNLock != nil {
-		release, ok, err = x.SDNLock(ctx)
+		ctx, release, ok, err = x.SDNLock(ctx)
 	}
 	if err != nil {
 		return err
@@ -440,7 +440,7 @@ func (x *TenantProber) locked(ctx context.Context, fn func() error) error {
 	if err := x.Portal.BeforeApply(ctx); err != nil {
 		return err
 	}
-	return fn()
+	return fn(ctx)
 }
 
 // test is steps 2 and 3. What it creates carries the installation's probe name, so cleanup finds it without p.
@@ -457,7 +457,7 @@ func (x *TenantProber) test(ctx context.Context, p *TenantProbe) error {
 	}
 	var netw *pve.NetworkResult
 	var dhcp bool
-	if err := x.locked(ctx, func() error {
+	if err := x.locked(ctx, func(ctx context.Context) error {
 		used, err := x.Portal.SubnetCIDRs(ctx)
 		if err != nil {
 			return err
@@ -697,7 +697,7 @@ func (x *TenantProber) cleanup(ctx context.Context, id string, own int) (left []
 		return left
 	}
 	var paused *pve.ApplyRefused
-	if err := x.locked(ctx, func() error {
+	if err := x.locked(ctx, func(ctx context.Context) error {
 		for _, v := range mine {
 			if err := x.Portal.DeleteNetwork(ctx, probeProject(id), v.Vnet); err != nil {
 				return err

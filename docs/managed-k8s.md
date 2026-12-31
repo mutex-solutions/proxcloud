@@ -3039,7 +3039,9 @@ With it a worker gets what a server gets (`pve/firewallsvc.go` `SecureVM`), adap
 **The cluster's security group.** One ordinary security group of the project per cluster, display name
 `k8s-<clusterId>`, made by the portal. It is also the switch: a cluster whose group exists is protected. Tenants see
 it under Network → Security groups and on the cluster page, and may change its rules; removing a rule the cluster
-needs breaks the cluster. A group that exists is never rewritten. What a tenant cannot do with it:
+needs breaks the cluster. The portal publishes the group only after all initial rules are in place. If creation
+stops earlier, sync ignores the unfinished group. Retry Protect to discard it and build a complete group.
+A published group keeps the tenant's edits. What a tenant cannot do with it:
 
 - create a group whose name starts with `k8s-` (400);
 - delete the group of a cluster the project has (409; it goes with the cluster);
@@ -3145,9 +3147,9 @@ finishes it: the group and the firewall stay, unverified, and no later sync or P
 Protect sees a protected cluster and never goes back). The same holds when the way back in step 4 failed; the 409
 says so. In both cases look at the nodes, and use **Remove the worker firewall** if one is not Ready.
 
-Protect, Remove and the sync's pass run one at a time in each API process. They also take a PostgreSQL
-session lock for the provider's API address so a sync on another replica waits while Protect rolls back.
-If the lock connection fails, the API logs a warning and continues under the process lock only.
+Protect, Remove and the sync's pass take the same renewable PostgreSQL lease per Proxmox API address.
+If the API cannot acquire it, no change starts. If it loses the lease, it stops writing, including rollback.
+Check worker status and the group before retrying: a Proxmox call already accepted can still finish.
 
 **Remove** switches the VM firewall off on every worker (`enable=0`), takes the group reference off each and deletes
 the group. It refuses with 409, having written nothing, when a worker VM is on a Proxmox node that is down (its

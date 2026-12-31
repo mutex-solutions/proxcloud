@@ -475,15 +475,15 @@ const (
 // change in progress (the lock is busy): until a node has loaded it, Proxmox calls that node's configuration too old.
 // The refusal itself does not wait for this: every change reads the site fresh.
 func (j *Job) checkNetworkChanges(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) bool {
-	unlock, ok, err := j.lockSDN(ctx)
+	ctx, unlock, ok, err := j.lockSDN(ctx)
 	if err != nil {
 		j.log.Warn("syncjob: read whether network changes can be applied: sdn lock; the stored state stays", "serviceId", es.ID, "err", err)
 	}
 	if err != nil || !ok {
 		return false
 	}
+	defer unlock()
 	err = ps.BeforeApply(ctx)
-	unlock()
 	var paused *pve.ApplyRefused
 	reason := ""
 	if errors.As(err, &paused) {
@@ -513,15 +513,11 @@ func (j *Job) checkNetworkChanges(ctx context.Context, ps *pve.Service, es *exte
 
 // lockSDN takes the lock that a network change holds while it is staged and applied; !ok = one is in progress. A
 // job without the lock (WithSDNLock) has none to wait for.
-func (j *Job) lockSDN(ctx context.Context) (unlock func(), ok bool, err error) {
+func (j *Job) lockSDN(ctx context.Context) (work context.Context, unlock func(), ok bool, err error) {
 	if j.sdnLock == nil {
-		return func() {}, true, nil
+		return ctx, func() {}, true, nil
 	}
-	start := j.sdnLock.Now(ctx)
-	ok, err = j.sdnLock.Lock(ctx, project.SDNApplyLockName, project.SDNApplyMaxFor, start)
-	return func() {
-		_ = j.sdnLock.Unlock(context.WithoutCancel(ctx), project.SDNApplyLockName, 0, start, j.sdnLock.Now(ctx))
-	}, ok, err
+	return j.sdnLock.HoldWork(ctx, project.SDNApplyLockName, project.SDNApplyMaxFor, 0)
 }
 
 func (j *Job) syncProject(ctx context.Context, p *project.Project, esCache map[string]*externalservice.ExternalService) int {
@@ -753,7 +749,7 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 		serverProvider,
 		ps.VolumeSyncProvider(region, p.ID, es.PVEVolumeProfileFunc()),
 		ps.ImageSyncProvider(region, p.ID),
-		ps.NetworkSyncProvider(region, p.ID),
+		&networkRows{NetworkSyncProvider: ps.NetworkSyncProvider(region, p.ID), sdnLock: j.sdnLock},
 		groupProvider,
 		j.floatingIPProvider(region, p.ID, es.ID),
 	}
@@ -773,6 +769,8 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 			if errors.As(err, &untrusted) {
 				markInventoryFailure(ctx, es.ID, p.ID)
 				j.log.Warn("syncjob: provider visibility unverified; cached inventory preserved, the error names the cause (docs/vm-inventory-safety.md)", "project", p.ID, "serviceId", es.ID, "region", region, "type", prov.Type(), "err", err)
+			} else if errors.Is(err, errNetworkChanging) {
+				j.log.Info("syncjob: networks left for the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
 			} else {
 				j.log.Error("syncjob: reconcile pve", "project", p.ID, "serviceId", es.ID, "region", region, "type", prov.Type(), "err", err)
 			}
@@ -880,7 +878,7 @@ func (j *Job) reconcileProviderIsolation(ctx context.Context, ps *pve.Service, e
 	} else if !has {
 		return
 	}
-	unlock, ok, err := j.lockSDN(ctx)
+	ctx, unlock, ok, err := j.lockSDN(ctx)
 	if err != nil {
 		j.log.Warn("syncjob: provider isolation: sdn lock, retried on the next sync", "serviceId", es.ID, "err", err)
 		return
@@ -914,7 +912,7 @@ func (j *Job) reconcileIsolation(ctx context.Context, ps *pve.Service, p *projec
 	if j.sdnLock == nil || netCfg.CIDRPool == "" {
 		return
 	}
-	unlock, ok, err := j.lockSDN(ctx)
+	ctx, unlock, ok, err := j.lockSDN(ctx)
 	if err != nil || !ok {
 		return
 	}

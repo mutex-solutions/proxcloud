@@ -1080,8 +1080,9 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   snapshot too), checked on the file's size before the upload and on the disk's virtual size after it; room on the
   import store and, for the disk, on the profile's storage, both with `storageHeadroomPct`. pveproxy spools an upload to
   `/var/tmp` on the API node, on any node's behalf, so an image also needs room on that node's root disk or it is 409, and
-  only one upload runs at a time per provider (409 for the others), since each passing the room check on its own could fill
-  that disk together. Because that holds up other projects, a source that sends nothing for a minute, or averages under
+  only one upload runs at a time per provider across all API replicas. Images, disk imports, ISOs and template updates
+  share this slot. A competing image upload gets 409, including while an earlier ISO copy is still being checked.
+  Because that holds up other projects, a source that sends nothing for a minute, or averages under
   2 MiB/s past a two-minute grace, ends the import with a 409 and lets go at once. A
   URL whose server states no size is refused unless `config.importUnknownSizeMaxGiB` allows it: then it is spooled to the
   portal's temporary directory up to that limit, first. The client waits; if it gives up the import finishes and the
@@ -1145,7 +1146,10 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   A node group with GPUs asks for the same switch, of all cards of its mapping (`kamajiNoGeForce`, `project/cloud_kamaji_gpu.go`).
 - **Subnets** (`ADD_SUBNET {cidr?, snat?}`, `REMOVE_SUBNET {cidr}`, `SET_SNAT {cidr, snat}` on a NETWORK): a vnet
   holds several subnets, from the same `cidrPool` with the same overlap check, and the project's isolation
-  ACCEPT covers them all. A server picks one with `networkInterfaces[0].subnet`. A subnet with an allocated
+  ACCEPT covers them all. Removal withdraws rules naming the subnet before staging the deletion, so a later
+  apply can safely reuse its range. The subnet also leaves the file share exports and the network's row first.
+  If the removal stops before anything is staged, the next sync puts it back. Sync waits for the verified inventory to match the live subnets before
+  restoring project rules. A server picks one with `networkInterfaces[0].subnet`. A subnet with an allocated
   address cannot be removed, and a network keeps one. There is no router resource: the zone's VRF routes
   between all of a project's vnets, and the isolation rules are what keeps other projects out. A network's row
   holds `subnetDetails` (cidr, gateway, snat per subnet) from its create on (v0.8.2; before, only the sync wrote it,
@@ -1810,7 +1814,9 @@ run's to remove, and the vmid can be a third create's by then. Every other undo 
 uuid, with the disks its config names and no others, and asks for lease and uuid again after the VM's stop, which can take
 minutes, right before the destroy (`undoBuild`). A lease that is lost after the build had stopped for another reason, such as the process's stop, counts
 the same (`durablejobs.LeaseLost`): the next run may have taken the server by then. A VM the undo cannot read is left,
-and a load balancer's build removes such a VM only when it has that balancer's tag. Once the lease has run out (`PROXCLOUD_JOBS_LEASE_DURATION`, a minute), another process takes the job and looks at what the stopped run
+and a load balancer's build removes such a VM only while it holds the lease and the live configuration still
+matches the balancer tag and creation stamp. A free VMID ends cleanup; the next holder checks for leftover appliances.
+Once the lease has run out (`PROXCLOUD_JOBS_LEASE_DURATION`, a minute), another process takes the job and looks at what the stopped run
 left:
 
 - a VM of the pool under the run's build name: still locked (PVE goes on with a clone task whatever became of the
@@ -2535,9 +2541,15 @@ lasts); `list-canned-policies` needs `bucket=` next to `format=json`. Any bucket
 project policies when that name is created, so an owner who deleted a bucket directly through a key granted
 by a custom policy cannot reach the next owner's bucket. The sync leaves such a bucket out of its list and does not
 write the policy: a policy written from a list that is a moment old would take away a bucket created since.
-Project provisioning, bucket creation, removal from a policy and quota changes take a PostgreSQL session lock
-inside the process lock. The key is the store's admin endpoint, not the project. Without the lock session only
-the process lock remains; the API logs a warning and continues.
+Project provisioning and teardown, bucket creation and deletion, and quota changes take a renewable PostgreSQL
+lease inside the process lock. All projects on the same admin endpoint share one lease because a new bucket can
+change other projects' policies. No change starts without the lease. Before creating a bucket, the portal
+reserves its absent name with a `ProxCloudCreatingBuckets` Deny in the project's policy. It installs the
+HARD quota before granting access. If the lease ends in between, retry with the same name and Object Lock
+setting. Only an empty bucket reserved by this project can be resumed. Project teardown deletes such a bucket when it
+is empty. If it holds data, another project claims it or the store cannot say, teardown reports the project as incomplete
+and keeps the reservation: look at the bucket, empty or remove it, and delete the project again. Do not create or replace buckets
+outside the portal on the same store: RustFS has no per-project owner identity of its own.
 
 Bucket billing rules choose their basis through the priced attribute: `size_gb` (used, the default in the
 seed) or `quota_gb` (allocated; the used size for a bucket without a quota). Both backends fill it.

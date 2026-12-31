@@ -189,7 +189,7 @@ func (h *Handler) pveCreateLBPair(w http.ResponseWriter, r *http.Request, u *use
 			}
 		}
 		if berr != nil {
-			h.lbAbandon(ctx, es, proj, row, lb)
+			h.lbAbandon(work, es, proj, row, lb)
 			h.fail(w, berr)
 			return
 		}
@@ -238,23 +238,12 @@ func (h *Handler) lbBuildAppliance(ctx context.Context, u *user.User, proj *Proj
 		},
 	}
 	if _, err := h.pveBuildServer(ctx, u, proj, es, lbApplianceInput(es, lb), ap); err != nil {
-		if ap.left != nil { // a VM the failed build could not remove: no pair has a use for it
-			id, wctx := strconv.Itoa(ap.left.VMID), context.WithoutCancel(ctx)
-			vms, derr := lbAwaitListed(wctx, ps, id)
-			vm, listed := vms[id]
-			if listed && pve.LBOfTags(vm.Tags) != lb.ID {
-				// The number alone does not say that the VM is this build's: another create can have it. A clone of this
-				// build has a build name until it has its tag, and the sync removes it.
-				slog.Warn("load balancer: the VM under a failed build's number is not known to be its own and is left", "lb", lb.ID, "vm", id)
-				return nil, err
-			}
-			if derr == nil {
-				derr = h.lbDestroyVM(wctx, es, proj, id)
-			}
-			if derr != nil {
+		if ap.left != nil && ctx.Err() == nil {
+			id := strconv.Itoa(ap.left.VMID)
+			if derr := h.lbDestroyVM(ctx, es, proj, id, lb.ID); derr != nil {
 				slog.Error("load balancer: remove an appliance whose build failed", "lb", lb.ID, "vm", id, "err", derr)
 				lb.Left = id
-				if _, serr := h.lbEdit(wctx, es, "lb-"+lb.ID, func(row *loadBalancer) { row.Left = lb.Left }); serr != nil {
+				if _, serr := h.lbEdit(ctx, es, "lb-"+lb.ID, func(row *loadBalancer) { row.Left = lb.Left }); serr != nil {
 					slog.Error("load balancer: record an appliance that could not be removed", "lb", lb.ID, "vm", id, "err", serr)
 				}
 			} else if ap.releaseLeft != nil {
@@ -392,7 +381,7 @@ func (h *Handler) lbTakeBack(ctx context.Context, es *externalservice.ExternalSe
 			lb.ServerID, lb.PrivateIP, lb.PrivatePrefix, lb.PublicIP = id, private.IP, private.Prefix, public.IP
 		default: // this one, as it was just read, and not every VM a later list may show
 			slog.Warn("load balancer: remove an appliance its balancer does not name", "project", proj.ID, "lb", lb.ID, "vm", id, "status", st.Status)
-			if err := h.lbDestroyVM(work, es, proj, id); err != nil {
+			if err := h.lbDestroyVM(work, es, proj, id, lb.ID); err != nil {
 				return false, fmt.Errorf("remove appliance %s, which the balancer does not name: %w", id, err)
 			}
 			continue
@@ -450,7 +439,7 @@ func (h *Handler) lbRemoveLeft(ctx context.Context, es *externalservice.External
 			stays = true
 			continue
 		}
-		if err := h.lbDestroyVM(ctx, es, proj, id); err != nil {
+		if err := h.lbDestroyVM(ctx, es, proj, id, lb.ID); err != nil {
 			return fmt.Errorf("remove appliance %s, which a stopped build left: %w", id, err)
 		}
 	}
@@ -1769,11 +1758,12 @@ func (h *Handler) lbEdit(ctx context.Context, es *externalservice.ExternalServic
 // first step that fails; what was replaced stays replaced. The caller holds lbBuildLock.
 func (h *Handler) lbReplace(ctx context.Context, u *user.User, es *externalservice.ExternalService, proj *Project, externalID string) {
 	defer lbRecover("replace", externalID, nil)
-	ctx, cancel := context.WithTimeout(ctx, lbReplaceMaxFor)
+	work := ctx
+	ctx, cancel := context.WithTimeout(work, lbReplaceMaxFor)
 	defer cancel()
 	fail := ""
 	defer func() {
-		if _, err := h.lbEdit(context.WithoutCancel(ctx), es, externalID, func(lb *loadBalancer) {
+		if _, err := h.lbEdit(work, es, externalID, func(lb *loadBalancer) {
 			lb.Replacing = ""
 			if fail != "" {
 				lb.StatusMessage = "Replacing the appliances stopped: " + fail
@@ -1843,7 +1833,7 @@ func (h *Handler) lbReplaceStep(ctx context.Context, u *user.User, es *externals
 			return err.Error()
 		}
 		if vm, ok := vms[old]; ok && pve.LBOfTags(vm.Tags) == lb.ID && vm.Pool == ps.PoolFor(proj.ID) {
-			if err := h.lbDestroyVM(ctx, es, proj, old); err != nil {
+			if err := h.lbDestroyVM(ctx, es, proj, old, lb.ID); err != nil {
 				return "the old appliance " + old + " could not be removed: " + err.Error()
 			}
 		}
@@ -1862,10 +1852,7 @@ func (h *Handler) lbReplaceStep(ctx context.Context, u *user.User, es *externals
 		return "a new appliance could not be built: " + err.Error()
 	}
 	if _, err := h.lbEdit(ctx, es, externalID, func(lb *loadBalancer) { lbPutIn(lb, *app) }); err != nil {
-		// The balancer went meanwhile: the new VM is nobody's.
-		if derr := h.lbDestroyVM(context.WithoutCancel(ctx), es, proj, app.ServerID); derr != nil {
-			slog.Error("load balancer: remove an appliance built for a balancer that went", "lb", externalID, "vm", app.ServerID, "err", derr)
-		}
+		// The save may have committed. The next holder checks the row and tags in lbRemoveLeft.
 		return err.Error()
 	}
 	for {
@@ -1982,14 +1969,26 @@ func lbAwaitListed(ctx context.Context, ps *pve.Service, vmid string) (map[strin
 }
 
 // lbDestroyVM destroys one appliance VM and its rows, as a server delete does.
-func (h *Handler) lbDestroyVM(ctx context.Context, es *externalservice.ExternalService, proj *Project, vmid string) error {
+func (h *Handler) lbDestroyVM(ctx context.Context, es *externalservice.ExternalService, proj *Project, vmid, lbID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	ps, err := h.pveFor(es)
 	if err != nil {
 		return err
 	}
-	if _, err := lbAwaitListed(ctx, ps, vmid); err != nil {
+	vms, err := lbAwaitListed(ctx, ps, vmid)
+	if err != nil {
 		return err
 	}
+	vm, listed := vms[vmid]
+	if !listed { // PVE confirmed the number is free. Never look it up again.
+		return nil
+	}
+	if lbID == "" || vm.Pool != ps.PoolFor(proj.ID) || vm.Template != 0 || pve.LBOfTags(vm.Tags) != lbID {
+		return fmt.Errorf("VM %s is not a verified appliance of this load balancer", vmid)
+	}
+	ctx = pve.WithApplianceIdentity(ctx, vm)
 	row, err := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, vmid)
 	if err != nil {
 		return err

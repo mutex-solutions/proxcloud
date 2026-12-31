@@ -250,31 +250,47 @@ func SystemTemplates() []MessageTemplate {
 // SeedSystemTemplates creates any missing system templates (create-if-absent by key).
 // Idempotent; safe to run at every startup.
 func SeedSystemTemplates(ctx context.Context, repo *Repo, log *slog.Logger) {
-	// Keep the seed key distinct from the transaction lock used by Store.Ensure.
-	if err := repo.col.Ensure(ctx); err != nil && log != nil {
-		log.Warn("seed message templates: ensure table", "err", err)
+	if err := repo.col.Ensure(ctx); err != nil {
+		if log != nil {
+			log.Warn("seed message templates: ensure table", "err", err)
+		}
+		return
 	}
-	defer repo.col.DB().LockSection(ctx, "seed:message-templates")()
+	db := repo.col.DB()
 	created := 0
-	for _, tmpl := range SystemTemplates() {
-		exists, err := repo.ExistsByKey(ctx, tmpl.Key)
+	err := db.WithTx(ctx, func(ctx context.Context) error {
+		// A waiter must see the previous seed's commit after taking the lock,
+		// even when the database defaults to repeatable read.
+		tx, err := db.Tx(ctx)
 		if err != nil {
-			if log != nil {
-				log.Error("seed message template: exists check", "key", tmpl.Key, "err", err)
+			return err
+		}
+		if _, err := tx.Exec(ctx, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"); err != nil {
+			return err
+		}
+		if err := db.LockXact(ctx, "seed:message-templates"); err != nil {
+			return err
+		}
+		for _, tmpl := range SystemTemplates() {
+			exists, err := repo.ExistsByKey(ctx, tmpl.Key)
+			if err != nil {
+				return err
 			}
-			continue
-		}
-		if exists {
-			continue
-		}
-		tc := tmpl
-		if err := repo.Create(ctx, &tc); err != nil {
-			if log != nil {
-				log.Error("seed message template: create", "key", tmpl.Key, "err", err)
+			if exists {
+				continue
 			}
-			continue
+			if err := repo.Create(ctx, &tmpl); err != nil {
+				return err
+			}
+			created++
 		}
-		created++
+		return nil
+	})
+	if err != nil {
+		if log != nil {
+			log.Error("seed message templates", "err", err)
+		}
+		return
 	}
 	if log != nil && created > 0 {
 		log.Info("seeded system message templates", "created", created)

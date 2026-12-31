@@ -614,7 +614,7 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 			return err
 		}
 		var srcErr error
-		upID, up, err := s.takeVMID(ctx, func(id int) (UPID, error) {
+		upID, up, err := s.takeVMID(ctx, func(ctx context.Context, id int) (UPID, error) {
 			if req.SourceOK != nil {
 				srcErr = req.SourceOK(ctx)
 				if srcErr != nil {

@@ -584,10 +584,10 @@ succeeded | failed`.
   **409**: the retry path is a new import from the Template updates page (enqueue allows it, since the
   earlier receipt is failed/dead). A smoke test is never replayed (409, §4); a sandbox mirror or
   rollback is judged by its own receipt the same way (§5).
-- **Upload serialization**: the runner holds a PostgreSQL session advisory lock **per provider**
-  (`templateupdate-upload:<service>`) for the whole upload, across API replicas; a busy lock retries
-  later. The key is per provider, not per node/storage: the upload spools to `/var/tmp` of the API node
-  pveproxy answers on — one per provider at a time — whatever the target node or import storage.
+- **Upload serialization**: the executor takes the same renewable lease **per provider** as customer images,
+  disk imports and ISOs (`pve-image-upload-<service>`) before checking room. A busy lease or an unsettled
+  ISO copy delays the attempt. Losing the lease cancels the transfer. The key covers the entire provider
+  because pveproxy spools uploads to `/var/tmp` on the API node regardless of the target node or store.
 
 **Proxmox rights** (the portal token, as for customer image import): `Datastore.AllocateTemplate` on
 the import storage (upload), `Sys.Audit` on `/nodes` (upload room check), `VM.Allocate`/`VM.Config.*`
@@ -1585,10 +1585,6 @@ debugfs -w -f /tmp/orphan-fix.cmd "$D"
   published artifact lacks them, discovery refuses it (fail closed) — check one real manifest.
 - The GitHub packages API returns versions newest first; discovery reads at most 2000 versions per
   package.
-- Template-update uploads are serialized per provider by the runner's PostgreSQL advisory lock. Customer image import's provider-wide upload lock
-  (`pve-image-upload-<service>`) is nil-safe and `pve.Service.HolderLock` is **not wired in `cmd/api`
-  (pre-existing)**, so a customer import and a template update can still spool to the API node's disk
-  at the same time; the room check runs before each. Wiring `HolderLock` fixes that for both.
 - **Catalog pruning by `images/build.py`**: see §4 — imports (`pc-tu-import` or any `pc-src-` tag) are
   never pruned and the only published version is never pruned; imports count for `--if-missing`. A
   template imported *and published* by the pre-lifecycle version is protected by its `pc-src-` tag; it

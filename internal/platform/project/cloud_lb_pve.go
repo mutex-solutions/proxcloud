@@ -350,6 +350,7 @@ func (h *Handler) pveCreateLoadBalancer(w http.ResponseWriter, r *http.Request, 
 		"networkIds": []any{strAny(data["networkId"])},
 	}, appliance)
 	if berr != nil {
+		ctx := work // leave the row and any appliance to the next holder on lease loss
 		if left := appliance.left; left != nil {
 			// It may be up with these addresses, so they stay held. The row stays too: it is how the tenant gets rid
 			// of the VM, whose tag hides it from Servers, and the sync brings it in line if it is healthy after all.
@@ -1277,7 +1278,7 @@ func (h *Handler) lbDestroy(ctx context.Context, ps *pve.Service, es *externalse
 		if vm.Pool != pool || vm.Template == 1 || pve.LBOfTags(vm.Tags) != lb.ID {
 			continue
 		}
-		if err := h.lbDestroyVM(ctx, es, proj, id); err != nil {
+		if err := h.lbDestroyVM(ctx, es, proj, id, lb.ID); err != nil {
 			return err
 		}
 	}

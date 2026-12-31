@@ -250,6 +250,59 @@ func roomEvent(ans *lbgw.Answer, uid, reason string) string {
 	return ""
 }
 
+// A PUT blocked between its room decision and its state write may not commit
+// after another replica takes over the room.
+func TestLBClusterRoomLossCancelsPut(t *testing.T) {
+	r := newRoomFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cred, err := r.store.Credential(ctx, "c1")
+	if err != nil || cred == nil {
+		t.Fatal(err)
+	}
+	if err := r.db.C("lbGatewayState").Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := r.db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, `LOCK TABLE "lbGatewayState" IN SHARE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	old := lbLease
+	lbLease = time.Second
+	defer func() { lbLease = old }()
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.h.LBClusterState(ctx, cred, nil, nil, nil, nil)
+		done <- err
+	}()
+	for {
+		var waiting bool
+		if err := r.db.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_locks WHERE relation='"lbGatewayState"'::regclass AND NOT granted)`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ok, err := r.db.C("shedLock").SetByID(ctx, "lb-room-c1", pgdoc.M{"lockedBy": "peer"}, nil); err != nil || !ok {
+		t.Fatalf("take over room: %v, %v", ok, err)
+	}
+	if err := <-done; err == nil || ctx.Err() != nil {
+		t.Fatalf("lost room did not interrupt PUT: %v", err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := r.store.State(ctx, "c1"); err != nil || st != nil {
+		t.Fatalf("stale state persisted: %+v, %v", st, err)
+	}
+}
+
 // The two cases a review found open (v0.18 certificates, round 5).
 func TestLBClusterRoomKeepsWorkingServices(t *testing.T) {
 	r := newRoomFixture(t)

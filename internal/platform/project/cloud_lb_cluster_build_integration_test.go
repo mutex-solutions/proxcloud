@@ -57,13 +57,14 @@ type lbBuildWire struct {
 	cloning func()
 	before  func(*http.Request) bool // false interrupts a request before it reaches fake PVE
 	// destroyed, while set, runs once a VM is gone, before its delete is answered.
-	destroyed func()
-	workers   []string // the node of each worker of cluster c1
-	asleep    int      // how many of workers, from the first on, are stopped
-	down      string   // a node that is offline
-	keep      int      // how many deletes of a VM are refused from now on
-	taken     bool     // while set, a VM whose delete is refused is a tenant's server afterwards: the number changed hands
-	gpus      []any    // the PCI mappings the token sees
+	destroyed      func()
+	reuseAfterStop bool
+	workers        []string // the node of each worker of cluster c1
+	asleep         int      // how many of workers, from the first on, are stopped
+	down           string   // a node that is offline
+	keep           int      // how many deletes of a VM are refused from now on
+	taken          bool     // while set, a VM whose delete is refused is a tenant's server afterwards: the number changed hands
+	gpus           []any    // the PCI mappings the token sees
 }
 
 type lbBuiltVM struct {
@@ -270,6 +271,9 @@ func (f *lbBuildWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && (rest == "status/stop" || rest == "status/shutdown"):
 		f.mu.Lock()
 		f.guests[id].stopped = true
+		if f.reuseAfterStop {
+			vm.cfg["name"], vm.cfg["tags"] = "web-1", "proxcloud"
+		}
 		f.mu.Unlock()
 		say(upid("qmstop"))
 	case r.Method == http.MethodDelete && rest == "" && f.keep > 0:
@@ -1360,6 +1364,18 @@ func TestLBClusterLeftApplianceGoesWithoutAPlace(t *testing.T) {
 	}
 }
 
+func TestLBClusterCleanupRechecksApplianceAfterStop(t *testing.T) {
+	s := newLBBuildSite(t, 1, "net-1")
+	es, proj := s.site()
+	s.f.vms["301"] = &lbBuiltVM{node: "n1", pool: "pc-p1", cfg: map[string]string{"name": "lb", "tags": "proxcloud;pc-lb-one"}}
+	s.f.guests["301"] = &lbGuest{}
+	s.f.reuseAfterStop = true
+	err := s.h.lbDestroyVM(t.Context(), es, proj, "301", "one")
+	if err == nil || s.f.built()["301"].cfg["name"] != "web-1" {
+		t.Fatalf("server that reused the VMID did not survive: %v, %+v", err, s.f.built())
+	}
+}
+
 // A failed build tells the number of a VM it could not remove. By the time the pair's build removes it, the number can be
 // a server of the same project, which Proxmox does not list yet: that one stays.
 func TestLBClusterFailedBuildLeavesTheServerWithItsNumber(t *testing.T) {
@@ -1614,7 +1630,7 @@ func TestLBPairOfAPersonAtTheLimit(t *testing.T) {
 		time.Sleep(lbLease)
 	}
 	s.f.vm.Unlock()
-	if w := create(); w.Code < 400 || len(rows()) != 0 || s.reservations() != 0 {
+	if w := create(); w.Code < 400 || len(rows()) != 1 || s.reservations() != 0 { // the row stays for the next holder
 		t.Fatalf("a create without its lock: %d %s, %d balancers, %d reservations", w.Code, w.Body, len(rows()), s.reservations())
 	}
 	// The clone Proxmox goes on with, under its build name: the sync's to remove.
@@ -1627,6 +1643,14 @@ func TestLBPairOfAPersonAtTheLimit(t *testing.T) {
 	s.f.cloning, s.f.clones = nil, 0
 	clear(s.f.vms)
 	s.f.vm.Unlock()
+	row := rows()[0]
+	cut, err := lbOfRow(&row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.h.lbAbandon(ctx, es, proj, &row, cut); len(rows()) != 0 {
+		t.Fatalf("the next holder left %+v", rows())
+	}
 
 	if w := create(); w.Code != http.StatusOK {
 		t.Fatalf("the create: %d %s", w.Code, w.Body)

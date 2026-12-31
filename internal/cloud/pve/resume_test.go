@@ -154,6 +154,7 @@ func TestRemoveLBCreateSlot(t *testing.T) {
 	for _, tc := range []struct {
 		name, recorded, liveUUID, tags string
 		dead, hidden, busy, deleted    bool
+		lost                           bool // the balancer's lease ends during the stop
 	}{
 		{name: "reused before clone", liveUUID: "theirs"},
 		{name: "reused after clone", recorded: "ours", liveUUID: "theirs", dead: true},
@@ -161,8 +162,11 @@ func TestRemoveLBCreateSlot(t *testing.T) {
 		{name: "same VM without tag", recorded: "ours", liveUUID: "ours", dead: true, busy: true},
 		{name: "published during retry", recorded: "ours", liveUUID: "ours", tags: LBTag(req.LoadBalancerID), busy: true},
 		{name: "published before exhaustion", recorded: "ours", liveUUID: "ours", tags: LBTag(req.LoadBalancerID), dead: true, deleted: true},
+		{name: "lease lost during the stop", recorded: "ours", liveUUID: "ours", tags: LBTag(req.LoadBalancerID), dead: true, lost: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 			b := &buildCluster{name: req.Name}
 			routes := fakeRoutes{
 				"GET /api2/json/cluster/nextid": func(w http.ResponseWriter, _ *http.Request) {
@@ -174,7 +178,19 @@ func TestRemoveLBCreateSlot(t *testing.T) {
 			if tc.hidden {
 				routes["GET /api2/json/cluster/resources"] = say(`{"data":[]}`)
 			}
-			err := b.service(t, routes).RemoveLBCreateSlot(t.Context(), req, buildName, 500, tc.recorded, tc.dead)
+			if tc.lost {
+				routes["POST /api2/json/nodes/pve1/qemu/500/status/stop"] = func(w http.ResponseWriter, _ *http.Request) {
+					cancel()
+					fmt.Fprint(w, `{"data":null}`)
+				}
+			}
+			err := b.service(t, routes).RemoveLBCreateSlot(ctx, req, buildName, 500, tc.recorded, tc.dead)
+			var left *VMLeftError
+			if tc.lost && errors.As(err, &left) { // the next holder has the VM
+				err = nil
+			} else if tc.lost {
+				t.Fatalf("cleanup went on without the lease: %v", err)
+			}
 			if (tc.busy && !errors.Is(err, ErrBuildBusy)) || (!tc.busy && err != nil) || (b.deleted == 1) != tc.deleted || b.started != 0 {
 				t.Fatalf("cleanup: stopped=%d deleted=%d started=%d (%v)", b.stopped, b.deleted, b.started, err)
 			}

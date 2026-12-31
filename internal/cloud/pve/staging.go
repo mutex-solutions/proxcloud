@@ -416,7 +416,7 @@ func (m *Staging) Create(ctx context.Context, node, id string) error {
 		if poolID == "" {
 			return conflictf("Pool %s already exists and is not a migration pool", stagingPool)
 		}
-		_, _, err = s.takeVMID(ctx, func(n int) (UPID, error) {
+		_, _, err = s.takeVMID(ctx, func(ctx context.Context, n int) (UPID, error) {
 			v := StagedVM{Node: node, VMID: n, Name: name, UUID: uuid.NewString(), Tag: tag, Untagged: true, PoolUUID: poolID, Task: StagingTask{Action: "create"}}
 			if err := m.begin(ctx, v, nil); err != nil {
 				return "", err
@@ -510,7 +510,7 @@ func (m *Staging) CopyDisk(ctx context.Context, d StagingCopy, headroomPct float
 		}
 		// If the worker dies or the reply is lost, the saved intent still
 		// keeps other copies out via Pending, with the same node scope.
-		release, acquired, err := s.FirewallLock(ctx, key, time.Minute, 0)
+		work, release, acquired, err := s.FirewallLock(ctx, key, time.Minute, 0)
 		if err != nil {
 			return err
 		}
@@ -518,6 +518,7 @@ func (m *Staging) CopyDisk(ctx context.Context, d StagingCopy, headroomPct float
 			return ErrStagingBusy
 		}
 		defer release()
+		ctx = work
 		if err := m.sendCopy(ctx, d, node, headroomPct); err != nil {
 			return err
 		}

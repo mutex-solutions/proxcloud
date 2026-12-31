@@ -64,7 +64,7 @@ func (h *Handler) BindMetalNetwork(ctx context.Context, id string, in metal.Netw
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	unlock, err := h.lockSDN(ctx)
+	ctx, unlock, err := h.lockSDN(ctx)
 	if err != nil {
 		return metal.NetworkBinding{}, false, err
 	}

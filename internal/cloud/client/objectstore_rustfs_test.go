@@ -26,6 +26,29 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
 )
 
+func TestRustFSPolicyLockFailureStopsWrites(t *testing.T) {
+	var calls atomic.Int32
+	cc := rustfsClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+	}))
+	r := cc.objectBackend.(*rustfsBackend)
+	unavailable := errors.New("lock unavailable")
+	r.policyLock = func(_ context.Context, key string) (context.Context, func(), error) {
+		if key != "rustfs-policy:"+r.adminURL {
+			t.Fatalf("wrong lock scope: %s", key)
+		}
+		return nil, nil, unavailable
+	}
+	ctx := t.Context()
+	_, _, ensure := r.EnsureProjectUser(ctx, "")
+	_, create := r.CreateBucket(ctx, CreateBucketOpts{Name: "photos"})
+	for _, err := range []error{ensure, create, r.SetBucketQuota(ctx, "photos", 1, 0, true), r.DeleteBucket(ctx, "photos"), r.ForceDeleteBucket(ctx, "photos"), r.PurgeProjectUser(ctx)} {
+		if !errors.Is(err, unavailable) || calls.Load() != 0 {
+			t.Fatalf("policy operation without lock: %v, %d calls", err, calls.Load())
+		}
+	}
+}
+
 func TestProjectPolicyRoundTrip(t *testing.T) {
 	raw, _ := json.Marshal(projectPolicyDoc([]string{"a", "b"}))
 	var doc struct{ Statement []rustfsPolicyStmt }
@@ -571,6 +594,127 @@ func TestRustFSUsageOfAnOlderStore(t *testing.T) {
 	}
 }
 
+func TestRustFSBucketQuotaBeforeGrant(t *testing.T) {
+	var policy struct{ Statement []rustfsPolicyStmt }
+	policy.Statement = []rustfsPolicyStmt{}
+	var exists, nonempty bool
+	creates, quotas, grants := 0, 0, 0
+	cc := rustfsClient(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch path := strings.TrimPrefix(req.URL.Path, rustfsAdminPath+"/"); {
+		case path == "info-canned-policy":
+			_ = json.NewEncoder(w).Encode(map[string]any{"policy": policy})
+		case path == "list-canned-policies":
+			_ = json.NewEncoder(w).Encode(map[string]any{"pc-p1": policy})
+		case path == "add-canned-policy":
+			if err := json.NewDecoder(req.Body).Decode(&policy); err != nil {
+				t.Error(err)
+			}
+			if slices.Contains(policyBuckets(policy.Statement), "photos") {
+				grants++
+				if quotas != 2 {
+					t.Error("project access before quota")
+				}
+			}
+		case path == "set-user-or-group-policy":
+		case path == "quota/photos" && req.Method == http.MethodPut:
+			quotas++
+			if quotas == 1 {
+				w.WriteHeader(http.StatusForbidden)
+			}
+		case req.Method == http.MethodHead:
+			if !exists {
+				w.WriteHeader(http.StatusNotFound)
+			}
+		case req.Method == http.MethodPut && path == "/photos":
+			creates++
+			exists = true
+		case req.URL.Query().Has("versions"):
+			if nonempty {
+				_, _ = io.WriteString(w, `<ListVersionsResult><Version><Key>data</Key></Version></ListVersionsResult>`)
+			} else {
+				_, _ = io.WriteString(w, `<ListVersionsResult/>`)
+			}
+		case req.URL.Query().Has("object-lock"):
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `<Error><Code>ObjectLockConfigurationNotFoundError</Code></Error>`)
+		default:
+			t.Errorf("unexpected %s %s", req.Method, path)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	r := cc.objectBackend.(*rustfsBackend)
+	r.quotaBytes = 1000
+	o := CreateBucketOpts{Name: "photos"}
+	if _, err := cc.CreateBucket(t.Context(), o); err == nil || grants != 0 || !exists {
+		t.Fatalf("quota refusal: %v, %d grants, exists %t", err, grants, exists)
+	}
+	nonempty = true
+	if _, err := cc.CreateBucket(t.Context(), o); !errors.Is(err, ErrBucketNameTaken) || grants != 0 {
+		t.Fatalf("bucket with unexpected data: %v, %d grants", err, grants)
+	}
+	nonempty = false
+	if _, err := cc.CreateBucket(t.Context(), o); err != nil || creates != 1 || grants != 1 || len(policyNames(policy.Statement, "Deny")) != 0 {
+		t.Fatalf("takeover: %v, %d creates, %d grants, %+v", err, creates, grants, policy)
+	}
+}
+
+// A create that was cut off leaves its bucket named by the reservation in the project's policy only. The purge deletes
+// it when it is empty and nobody else's, and otherwise keeps the reservation, so that the next purge finds it.
+func TestRustFSPurgeEndsAnInterruptedCreate(t *testing.T) {
+	const version = `<Version><Key>data</Key></Version>`
+	for _, c := range []struct {
+		name            string
+		head            int
+		content         string
+		claimed, delete bool // by another project; the bucket goes
+		done            bool
+	}{
+		{name: "empty", head: http.StatusOK, delete: true, done: true},
+		{name: "never made", head: http.StatusNotFound, done: true},
+		{name: "holds an object", head: http.StatusOK, content: version},
+		{name: "holds a delete marker", head: http.StatusOK, content: `<DeleteMarker><Key>data</Key></DeleteMarker>`},
+		{name: "another project's", head: http.StatusOK, claimed: true},
+		{name: "cannot be asked", head: http.StatusForbidden},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var deleted, userGone, policyGone bool
+			cc := rustfsClient(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch path := strings.TrimPrefix(req.URL.Path, rustfsAdminPath+"/"); {
+				case path == "info-canned-policy":
+					_ = json.NewEncoder(w).Encode(map[string]any{"policy": projectPolicyDoc(nil, "photos")})
+				case path == "list-canned-policies":
+					all := map[string]any{"pc-p1": projectPolicyDoc(nil, "photos")}
+					if c.claimed {
+						all["pc-p2"] = projectPolicyDoc([]string{"photos"})
+					}
+					_ = json.NewEncoder(w).Encode(all)
+				case path == "remove-user":
+					userGone = true
+				case path == "remove-canned-policy":
+					policyGone = true
+				case req.Method == http.MethodHead:
+					w.WriteHeader(c.head)
+				case req.URL.Query().Has("versions"):
+					_, _ = io.WriteString(w, `<ListVersionsResult>`+c.content+`</ListVersionsResult>`)
+				case req.Method == http.MethodDelete && path == "/photos":
+					if req.Header.Get("x-rustfs-force-delete") != "" {
+						t.Error("deleted by force")
+					}
+					deleted = true
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					t.Errorf("unexpected %s %s", req.Method, path)
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			err := cc.PurgeProjectUser(t.Context())
+			if (err == nil) != c.done || deleted != c.delete || userGone != c.done || policyGone != c.done {
+				t.Fatalf("purge: %v, bucket deleted %t, user %t, policy %t", err, deleted, userGone, policyGone)
+			}
+		})
+	}
+}
+
 // A bucket deleted past the portal leaves its name in the project's policy. Created again it is in there once.
 func TestRustFSCreateBucketWithItsNameStillInThePolicy(t *testing.T) {
 	policy := `{"Statement":[{"Effect":"Deny","Action":["s3:CreateBucket"],"Resource":["arn:aws:s3:::*"]},{"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::photos","arn:aws:s3:::other"]}]}`
@@ -601,7 +745,7 @@ func TestRustFSCreateBucketWithItsNameStillInThePolicy(t *testing.T) {
 }
 
 // A bucket create after the store was installed again: the store does not know the project's S3 user, so the policy
-// attach fails. That error is ErrStoreUserMissing and the bucket just made is removed; any other refusal is not.
+// attach fails before bucket creation. Only the missing user error is ErrStoreUserMissing.
 func TestRustFSCreateBucketWithoutTheProjectUser(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -650,8 +794,8 @@ func TestRustFSCreateBucketWithoutTheProjectUser(t *testing.T) {
 			if errors.Is(err, ErrStoreUserMissing) != c.missing {
 				t.Fatalf("ErrStoreUserMissing = %t, want %t: %v", errors.Is(err, ErrStoreUserMissing), c.missing, err)
 			}
-			if bucket || !deleted {
-				t.Fatalf("bucket left behind: made=%t deleted=%t", bucket, deleted)
+			if bucket || deleted {
+				t.Fatalf("bucket changed before policy attach: made=%t deleted=%t", bucket, deleted)
 			}
 		})
 	}

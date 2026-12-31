@@ -14,7 +14,7 @@ import (
 
 // LockMediaRecovery takes the upload serializer, not admission: the checking
 // row being recovered is itself a veto on new uploads. Never POST under it.
-func (s *Service) LockMediaRecovery(ctx context.Context) (func(), error) {
+func (s *Service) LockMediaRecovery(ctx context.Context) (context.Context, func(), error) {
 	return s.takeImportUpload(ctx)
 }
 

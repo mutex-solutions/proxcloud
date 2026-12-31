@@ -217,7 +217,7 @@ func TestMediaRecovery(t *testing.T) {
 		t.Fatalf("catalog stage left: %v", err)
 	}
 	fault = ""
-	release, err := ps.LockMediaRecovery(ctx)
+	_, release, err := ps.LockMediaRecovery(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

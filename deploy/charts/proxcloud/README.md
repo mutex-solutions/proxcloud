@@ -235,7 +235,7 @@ complete production set: `installer/playbooks/templates/app-proxcloud.yml.j2`.
 | `api.jobs.debugTriggers` | `false` | On-demand `POST :8081/debug/*` triggers, with no authentication: any pod that can reach the API pod can run them. Development and lab only. `schedulerEnabled` does not expose them; in production run a job on demand with the authenticated `/api/v1/admin/job/*` endpoints ([jobs-scheduling.md](../../../docs/jobs-scheduling.md#manual-triggers)). |
 | `api.jobs.workerConcurrency` | `2` | Bounded workers per API pod, `1..16`; always run even with scheduler/debug off. |
 | `api.jobs.pollInterval`, `api.jobs.leaseDuration` | `1s`, `1m` | Go durations, `100ms..1m` / `10s..10m`. |
-| `api.shutdown.delaySeconds`, `api.shutdown.graceSeconds` | `5`, `960` | A stopping API pod answers not ready for `delaySeconds`, then lets running requests finish for up to `graceSeconds`. `terminationGracePeriodSeconds` is their sum plus 30. A server create builds in a durable job: the pod cancels it and waits for it to undo what it made (seconds), and another pod resumes it. A rebuild, an image made from a server and a load balancer create still run inside their request (up to 15 minutes; a rebuild cut half way can leave its server without a boot disk), so a rollout takes as long as the longest of them in flight. |
+| `api.shutdown.delaySeconds`, `api.shutdown.graceSeconds` | `5`, `960` | A stopping API pod answers not ready for `delaySeconds`, then lets running requests finish for up to `graceSeconds`. `terminationGracePeriodSeconds` is their sum plus 30. Server creates, rebuilds, server images and load balancer creates are durable jobs that another pod can resume. Importing an image from a URL still runs inside its request (up to an hour) and is cut when the grace ends. |
 | `api.jobs.rabbitFanout` | `false` | Deprecated; **true is a migration error**, not a legacy consumer opt-in. |
 | `jobsMigration.*` | unset | Existing upgrades require retain/cutover + stopped old producers/consumers, drain/reconciliation and snapshot evidence ([runbook](../../../docs/postgres-jobs-migration.md)). |
 | `api.billing.{provider,url,token,timeout,callbackToken}` | `native` | `external` hands rating to a separate billing service ([`docs/configuration.md`](../../../docs/configuration.md)). |
@@ -277,12 +277,15 @@ worker/replica settings, unknown/RBAC errors and old Argo source formats.
 ## Multiple replicas (preview)
 
 Keep one API replica in production. Replicas share durable jobs through PostgreSQL.
-Since #1546 they also take PostgreSQL locks for worker firewall changes, RustFS
-policy updates and system mail template seeding. If a lock session fails, work
-continues without that protection. Customer image uploads have no shared lock
-across replicas or with template uploads. Write rate limits apply per pod.
-Another pod cannot resume an interrupted rebuild, image capture or load
-balancer create.
+Server creates, rebuilds, server images and load balancer creates can resume on
+another pod. An image import from a URL cannot. Write rate limits apply per pod.
+
+Replicas stop issuing changes if they lose the lease for a Proxmox firewall,
+network, cluster load balancer or RustFS policy update. A provider task already
+accepted may finish. Customer images, disk imports, ISOs and template updates
+share one upload slot per Proxmox provider. An unresolved ISO copy keeps that
+slot blocked. Mail template seeding runs in one transaction and preserves
+operator edits. Drain older replicas before relying on these guarantees.
 
 [`values-ha.yaml`](values-ha.yaml) is a preview for three hosts, not a failover
 guarantee. It spreads three replicas of each Deployment and three PostgreSQL
@@ -335,8 +338,8 @@ unless supplied in `api.extraEnv`. The latter must be a single literal string
 from `"1"` to `"10000"` and takes precedence over `pool_max_conns` even in a
 Secret's DSN. Use an API image with the [matching lock pools](../../../docs/configuration.md#postgresql-required).
 With CNPG enabled, Helm rejects configured pools above one primary's quoted
-`cnpg.parameters.max_connections`. Three API pods use up to 3 × (20 + 28 lock
-connections) = 144; a 25% rollout surge rounds up to a fourth pod. For safety,
+`cnpg.parameters.max_connections`. Three API pods use up to 3 × (20 + 24 lock
+connections) = 132; a 25% rollout surge rounds up to a fourth pod. For safety,
 the check charges every bundled Keycloak replica another 30 even if its database
 is elsewhere. External issuers and external PostgreSQL need separate sizing.
 This is not a live check: leave room for reserved slots, terminating pods, jobs,

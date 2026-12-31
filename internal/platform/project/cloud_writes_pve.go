@@ -176,7 +176,7 @@ func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Projec
 		// The quota counts an appliance by its row: without one the VM goes. While it cannot, the hold stands for it,
 		// until the VM is removed after all (releaseLeft, lbDropHold) or it runs out.
 		slog.Error("pve create: record an appliance; its VM is removed", "project", proj.ID, "vmid", cr.ExternalID, "err", ierr)
-		if derr := h.lbDestroyVM(context.WithoutCancel(ctx), es, proj, cr.ExternalID); derr != nil {
+		if derr := h.lbDestroyVM(ctx, es, proj, cr.ExternalID, ap.loadBalancerID); derr != nil {
 			slog.Error("pve create: remove an appliance without a row", "project", proj.ID, "vmid", cr.ExternalID, "err", derr)
 			vmid, _ := strconv.Atoi(cr.ExternalID)
 			ap.left, ap.releaseLeft, release = &pve.VMLeftError{VMID: vmid, Err: ierr}, release, func() {}
@@ -1298,9 +1298,6 @@ func (h *Handler) pveDeleteServerResource(ctx context.Context, es *externalservi
 		}
 		h.forgetStaleEgress(ctx, es.ID, cr.ExternalID, began)
 		if h.pveReservations != nil {
-			if !guard {
-				ctx = context.WithoutCancel(ctx)
-			}
 			if _, err := h.pveReservations.col.DeleteMany(ctx, gpuHolds(es.ID, cr.ExternalID)); err != nil {
 				slog.Warn("release the GPUs of a deleted server", "server", cr.ExternalID, "err", err)
 			}
@@ -1335,7 +1332,6 @@ func (h *Handler) pveDeleteServerResource(ctx context.Context, es *externalservi
 
 // pveDeleteResource deletes one cached resource on a proxmox provider.
 func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, deleteVolumes bool) error {
-	ctx = context.WithoutCancel(ctx) // see pveCreate
 	if (cr.Type == cloud.TypeServer || cr.Type == cloud.TypeVolume) && !cr.PendingCreate() {
 		work, release, err := h.admitRebuild(ctx, proj.ID, es.ID, h.rebuildVMs(ctx, cr, "")...)
 		if err != nil {

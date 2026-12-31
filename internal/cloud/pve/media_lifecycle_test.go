@@ -61,11 +61,11 @@ func mediaLifecycleFake(t *testing.T, b *buildCluster, cfg VMConfig, running *bo
 			task(w, r)
 		},
 	})
-	s.FirewallLock = func(_ context.Context, key string, _, _ time.Duration) (func(), bool, error) {
+	s.FirewallLock = func(ctx context.Context, key string, _, _ time.Duration) (context.Context, func(), bool, error) {
 		if key != "pve-rebuild-admission/provider/500" {
 			t.Errorf("wrong lock %s", key)
 		}
-		return func() {}, true, nil
+		return ctx, func() {}, true, nil
 	}
 	return s, f
 }

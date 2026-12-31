@@ -88,7 +88,7 @@ func (h *Handler) removeCatalogMediaLocked(ctx context.Context, es *externalserv
 	if len(row.Attempts) == 0 || row.State == media.Deleting && row.Volume == "" {
 		return h.mediaRepo.DeleteCatalog(ctx, es.ID, row.ID)
 	}
-	ps, unlock, err := h.lockMediaRecovery(ctx, es)
+	ctx, ps, unlock, err := h.lockMediaRecovery(ctx, es)
 	if err != nil {
 		return err
 	}

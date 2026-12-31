@@ -54,6 +54,9 @@ func TestPVESubnetRefreshFollowsTheLiveZone(t *testing.T) {
 	h := &Handler{cloud: cloud.NewRepo(db)}
 	cr := &cloud.CloudResource{ServiceID: "svc", ProjectID: "p1", Type: cloud.TypeNetwork, ExternalID: "v1",
 		Data: map[string]any{"network": map[string]any{"name": "web", "zone": "pc", "dhcp": true, "snat": false}}}
+	if cr, err = h.cloud.Insert(ctx, cr); err != nil {
+		t.Fatal(err)
+	}
 	if err := h.pveRefreshSubnetRow(ctx, ps, cr); err != nil {
 		t.Fatal(err)
 	}

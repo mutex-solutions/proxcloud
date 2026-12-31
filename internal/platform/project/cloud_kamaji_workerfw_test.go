@@ -95,7 +95,11 @@ func (f *workerPVE) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(out)
 	case p == "/cluster/firewall/groups":
-		f.groups[r.Form.Get("group")], f.notes[r.Form.Get("group")] = nil, r.Form.Get("comment")
+		id := r.Form.Get("group")
+		if r.Form.Get("rename") != id {
+			f.groups[id] = nil
+		}
+		f.notes[id] = r.Form.Get("comment")
 		reply(nil)
 	case strings.HasPrefix(p, "/cluster/firewall/groups/"):
 		g := seg[3]

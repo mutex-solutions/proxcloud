@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func testWorkerFirewall() WorkerFirewall {
@@ -56,6 +57,40 @@ func TestWorkerGroupRules(t *testing.T) {
 	f.Workers = []string{"10.100.0.0/24"}
 	if _, err := f.rules(); err == nil {
 		t.Fatal("a network as a worker address: want an error")
+	}
+}
+
+func TestWorkerGroupLeaseLostDuringRules(t *testing.T) {
+	fake, s := newSandboxFake(t)
+	f := testWorkerFirewall()
+	s.FirewallLock = func(ctx context.Context, _ string, _, _ time.Duration) (context.Context, func(), bool, error) {
+		work, lose := context.WithCancel(ctx)
+		writes := 0
+		s.C.http.Transport = afterWrite{s.C.http.Transport, func(string) {
+			writes++
+			if writes == 2 { // group and first rule
+				lose()
+			}
+		}}
+		return work, lose, true, nil
+	}
+	if _, err := s.EnsureWorkerGroup(t.Context(), f); err == nil || len(fake.writes) != 2 {
+		t.Fatalf("lost lease: %v, writes %v", err, fake.writes)
+	}
+	s.FirewallLock = nil
+	if id, err := s.WorkerGroup(t.Context(), f.ProjectID, f.ClusterID); err != nil || id != "" {
+		t.Fatalf("unpublished group %q: %v", id, err)
+	}
+	if err := s.ReconcileWorkerFirewalls(t.Context(), func(context.Context, string, string) ([]string, error) {
+		t.Fatal("sync tried to secure workers with an incomplete group")
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.EnsureWorkerGroup(t.Context(), f)
+	want, _ := f.rules()
+	if err != nil || len(fake.groups) != 1 || !slices.EqualFunc(fake.groups[id], want, sameLiveRule) {
+		t.Fatalf("takeover: %v, groups %+v", err, fake.groups)
 	}
 }
 

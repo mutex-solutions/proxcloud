@@ -167,46 +167,17 @@ func (f WorkerFirewall) rules() ([]FirewallRule, error) {
 
 // WorkerGroup is the id of a cluster's security group, "" when the cluster has none (its workers are not protected).
 func (s *Service) WorkerGroup(ctx context.Context, projectID, clusterID string) (string, error) {
-	groups, err := s.C.ListFirewallGroups(ctx)
-	if err != nil {
-		return "", err
-	}
-	for _, g := range groups {
-		if pid, name, ok := aliasProject(g.Comment); ok && pid == projectID && name == WorkerGroupName(clusterID) {
-			return g.Group, nil
-		}
-	}
-	return "", nil
+	return s.platformGroup(ctx, projectID, WorkerGroupName(clusterID), false)
 }
 
-// EnsureWorkerGroup returns the cluster's group, creating it with f's rules when missing. An existing group is left
-// as it is: the tenant may have edited it.
+// EnsureWorkerGroup publishes the group only after all the rules are installed.
+// A completed group is left as it is: the tenant may have edited it.
 func (s *Service) EnsureWorkerGroup(ctx context.Context, f WorkerFirewall) (string, error) {
 	rules, err := f.rules()
 	if err != nil {
 		return "", err
 	}
-	if id, err := s.WorkerGroup(ctx, f.ProjectID, f.ClusterID); err != nil || id != "" {
-		return id, err
-	}
-	// One hold of the firewall lock from the create to taking a half-built group back (EnsureDefaultSecurityGroup).
-	id := ""
-	err = s.fwLocked(ctx, func(ctx context.Context) (err error) {
-		if id, err = s.CreateSecurityGroup(ctx, f.ProjectID, WorkerGroupName(f.ClusterID)); err != nil {
-			return err
-		}
-		for i := len(rules) - 1; i >= 0; i-- { // each new rule lands on top
-			if err := s.C.AddFirewallRule(ctx, id, rules[i]); err != nil {
-				_ = s.removeGroup(context.WithoutCancel(ctx), f.ProjectID, id) // a half-built group would cut the workers
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return "", err
-	}
-	return id, nil
+	return s.ensurePlatformGroup(ctx, f.ProjectID, WorkerGroupName(f.ClusterID), rules)
 }
 
 // DeleteWorkerGroup removes a cluster's group once its workers are gone (the cluster's release). No group: nothing.
@@ -220,7 +191,7 @@ func (s *Service) EnsureWorkerGroup(ctx context.Context, f WorkerFirewall) (stri
 // in the cluster's release, which is retried until it passes). Rule first, then the group, then its set.
 func (s *Service) DeleteWorkerGroup(ctx context.Context, projectID, clusterID string) error {
 	return s.fwLocked(ctx, func(ctx context.Context) error {
-		id, err := s.WorkerGroup(ctx, projectID, clusterID)
+		id, err := s.platformGroup(ctx, projectID, WorkerGroupName(clusterID), true)
 		if err != nil || id == "" {
 			return err
 		}
@@ -440,7 +411,7 @@ func (s *Service) UnsecureClusterWorkers(ctx context.Context, projectID, cluster
 }
 
 func (s *Service) unsecureClusterWorkers(ctx context.Context, projectID, clusterID string) error {
-	group, err := s.WorkerGroup(ctx, projectID, clusterID)
+	group, err := s.platformGroup(ctx, projectID, WorkerGroupName(clusterID), true)
 	if err != nil || group == "" {
 		return err
 	}

@@ -311,8 +311,8 @@ func (h *Handler) runnerRequest(w http.ResponseWriter, r *http.Request, u *user.
 	}
 	if c.NetworkID != "" {
 		// The lock every network removal takes, held until the pool that names the network is stored.
-		unlock, err := h.lockSDN(ctx)
-		if err != nil {
+		var unlock func()
+		if ctx, unlock, err = h.lockSDN(ctx); err != nil {
 			return nil, err
 		}
 		defer unlock()

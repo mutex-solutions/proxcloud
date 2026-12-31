@@ -219,7 +219,7 @@ func (s *Service) blankInstall(ctx context.Context, req CreateServerReq, o Clone
 	if req.Install.Profile == MediaWindows && (req.Spec.VCPUs < 2 || req.Spec.RAMMb < 4096 || req.Spec.DiskGb < 64) {
 		return 0, "", media.ErrState
 	}
-	return s.takeVMIDRetry(ctx, o, nil, func(id int) (UPID, error) {
+	return s.takeVMIDRetry(ctx, o, nil, func(ctx context.Context, id int) (UPID, error) {
 		if err := req.SourceOK(ctx); err != nil {
 			return "", err
 		}

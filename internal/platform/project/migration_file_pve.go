@@ -463,7 +463,7 @@ func (b *diskBody) Read(p []byte) (int, error) {
 func (h *Handler) transferDisk(ctx context.Context, m *Migration, j *durablejobs.Job, es *externalservice.ExternalService, ps *pve.Service, i int, body io.Reader, size int64) error {
 	ctx, cancel := context.WithTimeout(ctx, min(pve.ImportTimeout, time.Until(m.CreatedAt.Add(fileServerLimit))))
 	defer cancel()
-	release, err := ps.LockImportUpload(ctx)
+	ctx, release, err := ps.LockImportUpload(ctx)
 	if err != nil {
 		return pve.ErrStagingBusy
 	}
@@ -597,7 +597,7 @@ func (h *Handler) saveFileDisk(ctx context.Context, m *Migration, j *durablejobs
 // The repair command and final hardware must use exactly the same allocation.
 // Commit the address and network plan together before letting a copy begin.
 func (h *Handler) reserveFileNetwork(ctx context.Context, j *durablejobs.Job, m *Migration, stage *pve.Staging, es *externalservice.ExternalService, proj *Project) error {
-	unlock, err := h.lockSDN(ctx)
+	ctx, unlock, err := h.lockSDN(ctx)
 	if err != nil {
 		return err
 	}

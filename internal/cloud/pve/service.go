@@ -29,7 +29,7 @@ type Service struct {
 	// FenceRestoreVolumes marks the old disk generations immediately before
 	// force restore. Only a successful task authorizes ending them.
 	FenceRestoreVolumes func(context.Context) error
-	// WorkLocks coordinates worker firewall changes across API replicas.
+	// WorkLocks coordinates worker firewalls and supplies leases when no hook is set.
 	WorkLocks *pgdoc.DB
 	// HolderLock serialises holder use per project across API replicas (ShedLock.Wait). Nil = no lock: tools and tests.
 	HolderLock func(ctx context.Context, name string, atMostFor, wait time.Duration) (release func(), acquired bool, err error)
@@ -51,10 +51,9 @@ type Service struct {
 	// is a separately provisioned, globally readable credential (never auto-granted).
 	SeedArtifacts *SeedArtifactRepo
 	SeedReader    *Client
-	// FirewallLock serialises the provider's security group writes across API replicas (ShedLock.Hold: a lease the
-	// holder extends, so a holder that dies frees the lock within one lease), see memberset.go. takeVMID uses it under a
-	// name of its own. Nil = no lock: tools and tests.
-	FirewallLock func(ctx context.Context, name string, lease, wait time.Duration) (release func(), acquired bool, err error)
+	// FirewallLock takes a renewable lease (ShedLock.HoldWork). Firewall, VM ID, staging,
+	// rebuild admission and upload writers use separate keys and the returned work context.
+	FirewallLock func(ctx context.Context, name string, lease, wait time.Duration) (work context.Context, release func(), acquired bool, err error)
 	// MemberAddrs says which private address the platform assigned to which server of a project (memberset.go). Nil =
 	// not known: a rule whose remote is a group is refused.
 	MemberAddrs func(ctx context.Context, projectID string) (MemberAddrs, error)
