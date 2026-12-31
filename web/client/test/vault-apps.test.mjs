@@ -89,6 +89,16 @@ test('a Kubernetes login names one account, returns no credential and is listed 
   })
   assert.deepEqual(await client().createApp(rights,empty,paths,wanted),granted)
   const other=change=>({...granted,kubernetes:{...granted.kubernetes,...change}})
+  for(const fields of [[],['db.password','db.password'],['*'],['bad/key']]) assert.equal(validAppDraft({...draft,kubernetes:{...account,fields}},empty,paths),false)
+  for(const grant of [{kind:'kv-path',update:true},{kind:'kv-prefix',read:true},{kind:'transit',decrypt:true}]) {
+    const scoped={...draft,path:grant.kind==='transit'?'orders':draft.path,grant}
+    assert.equal(validAppDraft({...scoped,kubernetes:account},empty,paths),true)
+    assert.equal(validAppDraft({...scoped,kubernetes:{...account,fields:['password']}},empty,paths),false)
+  }
+  assert.equal(validAppDraft({...draft,grant:{kind:'kv-path',read:true},kubernetes:{...account,fields:['password']}},empty,paths),true)
+  wanted.kubernetes = {...account,fields:['username','db.password']}
+  response=other({esoYaml:'kind: SecretStore\n---\nkind: ExternalSecret\n'})
+  assert.deepEqual(await client().createApp(rights,empty,paths,wanted),response)
   for(response of [credential,login,{...granted,state:'blocked'},other({serviceAccount:'web'}),other({clusterId:'row-2'}),other({role:'f'.repeat(24)}),other({vaultNamespace:'root'})]) await assert.rejects(client().createApp(rights,empty,paths,wanted))
   mock.mock.mockImplementation(async()=>answer({logins:[{...granted,kubernetes:{...granted.kubernetes,accountUid:'private'}},{...login,id:'8'.repeat(24)}],canCreateApp:true}))
   assert.deepEqual((await client().apps(rights)).logins,[granted,{...login,id:'8'.repeat(24)}])

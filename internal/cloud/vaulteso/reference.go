@@ -1,4 +1,4 @@
-// Package vaulteso checks metadata for an offline External Secrets Operator reference.
+// Package vaulteso renders namespaced External Secrets Operator manifests.
 // It does not authenticate workloads, create any resources, or open a path to OpenBao.
 package vaulteso
 
@@ -163,7 +163,7 @@ func CheckAndRender(ctx context.Context, observer Observer, r Reference) ([]byte
 		len(a.Rules) != 1 || a.Rules[0].Path != readPrefix+s.Path || !slices.Equal(a.Rules[0].Capabilities, []string{"read"}) {
 		return nil, ErrPrerequisite
 	}
-	return render(r)
+	return render(r, []string{r.Property})
 }
 
 func (r Reference) valid() bool {

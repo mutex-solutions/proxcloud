@@ -145,6 +145,14 @@ under the project lock, before the regional one. `Namespace.LoginWorkload` then
 makes a SecretID for one use within a minute and opens the session with it. The
 session, audit and reads are those of an AppRole login.
 
+`vaulteso.RenderLogin` builds an ESO `SecretStore` and `ExternalSecret` from
+that verified login row and `spec.vault.host`, only
+for a grant that reads one exact KV path (`AppPolicy.ReadsExactPath`). Only the creation response
+includes the YAML, after activation and audit. Field names select what ESO
+copies, not the policy. Rendering reads no KV values, stores no manifests and
+writes nothing to Kubernetes. The operator installs ESO; the customer applies
+the two objects and removes any retained Secret.
+
 `vaultLogin.listView` computes `expiryWarningDays` on the authorized AppRole
 list only. A current active grant must still match the project epoch, namespace
 and committed inventory item. One server timestamp selects the shortest

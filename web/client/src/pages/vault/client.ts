@@ -7,8 +7,8 @@ export type History = { currentVersion: number; versions: Version[]; itemId?: st
 export type Key = { name: string; latestVersion: number; minDecryptionVersion: number }
 export type NativeSession = {id: string; kind: 'app' | 'human'; principal: string; expiresAt: string; blocked: boolean}
 export type AppLogin = {id: string; name: string; path: string; state: 'pending' | 'active' | 'expired' | 'blocked' | 'revoked'; expiresAt?: string; expiryWarningDays?: 1 | 14; lastUsedAt?: string; replacedBy?: string; canReplace?: true; creatorDeparted?: true; policy?: string; kubernetes?: KubernetesGrant}
-export type KubernetesAccount = {clusterId: string; namespace: string; serviceAccount: string}
-export type KubernetesGrant = KubernetesAccount & {role: string; audience: string; vaultNamespace: string}
+export type KubernetesAccount = {clusterId: string; namespace: string; serviceAccount: string; fields?: string[]}
+export type KubernetesGrant = Omit<KubernetesAccount,'fields'> & {role: string; audience: string; vaultNamespace: string; esoYaml?: string}
 export type AppList = Target & {logins: AppLogin[]; canCreateApp: boolean}
 export type AppCredential = {id: string; roleId: string; secretId: string; namespace: string; expiresAt: string; previousExpiresAt?: string}
 export type AppGrant = {kind: 'kv-path' | 'kv-prefix' | 'transit'; read?: boolean; list?: boolean; update?: boolean; encrypt?: boolean; decrypt?: boolean}
@@ -62,8 +62,12 @@ export function appCreateAllowed(info: Overview, list?: AppList) {
 }
 const appInput = ({name, path, days, grant, kubernetes}: AppDraft) => ({name, path, days, grant, kubernetes})
 export const validOverlap = (hours: number) => Number.isInteger(hours) && hours >= 0 && hours <= 24
+// ESO manifests copy fields of one secret, so only such a grant has them.
+export const readsExactPath = (grant?: AppGrant) => !grant || grant.kind === 'kv-path' && !!grant.read
 export function validAppDraft(draft: AppDraft, list: AppList, paths: string[]) {
   const {grant, path} = draft
+  const fields = draft.kubernetes?.fields
+  if (fields !== undefined && (!readsExactPath(grant) || !Array.isArray(fields) || !fields.length || fields.length > 64 || !fields.every(segment) || new Set(fields).size !== fields.length)) return false
   const validGrant = !grant ? paths.includes(path) : grant.kind === 'transit'
     ? segment(path) && (grant.encrypt || grant.decrypt) && !(grant.read || grant.list || grant.update)
     : (grant.kind === 'kv-path' || grant.kind === 'kv-prefix') && !(grant.encrypt || grant.decrypt) &&
@@ -176,6 +180,7 @@ export function vaultClient(base: string, target: Target, token: string, signal:
         const login = loginMetadata(r), k = login.kubernetes
         if (login.name !== name || login.path !== path || login.state !== 'active' || k?.clusterId !== kubernetes.clusterId ||
           k.namespace !== kubernetes.namespace || k.serviceAccount !== kubernetes.serviceAccount) throw new VaultError()
+        if (record(r.kubernetes) && typeof r.kubernetes.esoYaml === 'string') k.esoYaml = r.kubernetes.esoYaml
         return login
       }
       return issued(r)

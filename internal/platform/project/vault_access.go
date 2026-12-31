@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/vaulteso"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
@@ -136,7 +137,7 @@ type vaultLoginView struct {
 	Kubernetes        *vaultKubernetesView `json:"kubernetes,omitempty"`
 }
 
-// None of it is a credential, so the list repeats what the creation answered.
+// The list repeats the public login metadata, not the requested ESO projection.
 type vaultKubernetesView struct {
 	ClusterID      string `json:"clusterId"`
 	Namespace      string `json:"namespace"`
@@ -144,6 +145,7 @@ type vaultKubernetesView struct {
 	Role           string `json:"role"`
 	Audience       string `json:"audience"`
 	VaultNamespace string `json:"vaultNamespace"`
+	ESOYAML        string `json:"esoYaml,omitempty"`
 }
 
 type vaultAppListView struct {
@@ -546,8 +548,21 @@ func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRe
 				return nil
 			}
 			var credential vault.AppCredential
+			var manifests []byte
 			issued := time.Now().UTC()
 			if kind == loginKubernetes {
+				if q.esoFields != nil {
+					if in.Spec.Vault == nil {
+						return vault.ErrUnavailable
+					}
+					manifests, err = vaulteso.RenderLogin(vaulteso.Scope{
+						Vault: current.Scope.Namespace, Namespace: current.Workload.Namespace,
+						ServiceAccount: current.Workload.ServiceAccount, Path: current.Path,
+					}, in.Spec.Vault.Host, current.ID, current.Audience, q.esoFields)
+					if err != nil {
+						return vault.ErrUnavailable
+					}
+				}
 				if selected.Role, err = n.CreateApp(ctx, parent, selected.grant()); err != nil {
 					return vault.ErrUnavailable
 				}
@@ -571,7 +586,9 @@ func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRe
 				if kind == loginKubernetes { // released only after the commit made it active
 					made := selected
 					made.State = loginActive
-					return made.view(issued)
+					view := made.view(issued)
+					view.Kubernetes.ESOYAML = string(manifests)
+					return view
 				}
 				out := map[string]any{"id": selected.ID, "roleId": credential.RoleID(), "secretId": credential.Reveal(), "expiresAt": credential.Expiry(), "namespace": scope.Namespace.Path}
 				if replacing {

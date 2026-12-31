@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { appCreateAllowed, appExpiryWarning, validAppDraft, validOverlap, type AppCredential, type AppDraft, type AppGrant, type AppList, type AppLogin, type KubernetesAccount } from './client'
+import { appCreateAllowed, appExpiryWarning, readsExactPath, validAppDraft, validOverlap, type AppCredential, type AppDraft, type AppGrant, type AppList, type AppLogin, type KubernetesAccount } from './client'
 import { RegistryClusterPicker } from '@/pages/registry/UseInCluster'
 import { useManageRegistry, useRegistryClusters } from '@/pages/registry/useRegistry'
 import { useOperation, type PanelProps } from './operation'
@@ -49,7 +49,7 @@ export function OnceOnlyCredential({credential, dismiss}: {credential: AppCreden
   </section>
 }
 
-function KubernetesFields({pid, value, onChange}: {pid: string; value: KubernetesAccount; onChange: (v: KubernetesAccount) => void}) {
+function KubernetesFields({pid, value, manifests, onChange}: {pid: string; value: KubernetesAccount; manifests: boolean; onChange: (v: KubernetesAccount) => void}) {
   const id = useId()
   const clusters = useRegistryClusters(pid)
   return <>
@@ -58,6 +58,11 @@ function KubernetesFields({pid, value, onChange}: {pid: string; value: Kubernete
     <label className="block">Kubernetes namespace<Input autoCapitalize="none" autoComplete="off" spellCheck={false} maxLength={63} value={value.namespace} onChange={e => onChange({...value,namespace:e.target.value})} /></label>
     <label className="block">Service account<Input autoCapitalize="none" autoComplete="off" spellCheck={false} maxLength={63} value={value.serviceAccount} onChange={e => onChange({...value,serviceAccount:e.target.value})} /></label>
     <p className="text-sm text-muted-foreground">The cluster must be in this Vault location, and the namespace and the account must exist. If one of them is deleted and made again, it needs a new login.</p>
+    {manifests ? <>
+      <label className="block">External Secrets Operator fields (optional)<Input autoCapitalize="none" autoComplete="off" spellCheck={false} placeholder="value" maxLength={4159} value={value.fields?.join(',') ?? ''}
+        onChange={e => onChange({...value,fields:e.target.value ? e.target.value.split(',').map(k => k.trim()) : undefined})} /></label>
+      <p className="text-sm text-muted-foreground">Enter field names separated by commas, not values. The YAML copies these fields (default: <code>value</code>). The login can read the whole path.</p>
+    </> : <p className="text-sm text-muted-foreground">External Secrets Operator YAML is available only for a grant that reads one exact KV path.</p>}
   </>
 }
 
@@ -90,7 +95,8 @@ function ManageLogins({info,makeClient,lock}: PanelProps) {
   const [replace, setReplace] = useState<AppLogin>()
   const [overlap, setOverlap] = useState(24)
   const [credential, setCredential] = useState<AppCredential>()
-  const clear = () => {setPaths(undefined); setDraft(empty); setReview(undefined); setRevoke(undefined); setReplace(undefined); setOverlap(24)}
+  const [esoYaml, setEsoYaml] = useState<string>()
+  const clear = () => {setEsoYaml(undefined); setPaths(undefined); setDraft(empty); setReview(undefined); setRevoke(undefined); setReplace(undefined); setOverlap(24)}
   const load = () => {clear(); setList(undefined); void run(c => c.apps(info),setList)}
   // Closing the whole panel removes the credential and forces a fresh status/list check before another operation.
   const dismiss = useCallback(() => lock('Credential display closed. To manage the login, check status and list application logins.'), [lock])
@@ -135,13 +141,17 @@ function ManageLogins({info,makeClient,lock}: PanelProps) {
                   : <p>Have your workload’s secret store ready. The credential will be displayed once.</p>}
                 <div className="flex gap-2"><Button onClick={() => {if (!validAppDraft(draft,list,paths)) return
                   clear(); setList(undefined); void run(c => c.createApp(info,list,paths,draft), made => {
-                    if ('secretId' in made) setCredential(made); else setNotice('Access granted. List application logins to see the role and the audience.')
+                    if ('secretId' in made) setCredential(made)
+                    else {
+                      setEsoYaml(made.kubernetes?.esoYaml)
+                      setNotice('Access granted. List application logins to see the role and the audience.')
+                    }
                   }, 'Not found. Check the names and load the current list before trying again.')
                 }}>{draft.kubernetes ? 'Confirm access' : 'Confirm and issue credential'}</Button><Button variant="outline" onClick={() => setReview(undefined)}>Back</Button></div></> : <>
                 <label className="block">Login name<Input autoComplete="off" spellCheck={false} maxLength={64} value={draft.name} onChange={e => setDraft({...draft,name:e.target.value})} /></label>
                 <SignInWith pid={info.pid} kubernetes={!!draft.kubernetes} onChange={k => setDraft({...draft,kubernetes:k ? {clusterId:'',namespace:'',serviceAccount:''} : undefined})} />
-                {draft.kubernetes && <KubernetesFields pid={info.pid} value={draft.kubernetes} onChange={kubernetes => setDraft({...draft,kubernetes})} />}
-                <GrantFields draft={draft} paths={paths} canWrite={info.canWrite} onChange={setDraft} />
+                {draft.kubernetes && <KubernetesFields pid={info.pid} value={draft.kubernetes} manifests={readsExactPath(draft.grant)} onChange={kubernetes => setDraft({...draft,kubernetes})} />}
+                <GrantFields draft={draft} paths={paths} canWrite={info.canWrite} onChange={next => setDraft(next.kubernetes && !readsExactPath(next.grant) ? {...next,kubernetes:{...next.kubernetes,fields:undefined}} : next)} />
                 <label className="block">Expires after (1–365 days)<Input type="number" min={1} max={365} step={1} value={draft.days || ''} onChange={e => setDraft({...draft,days:Number(e.target.value)})} /></label>
                 <div className="flex gap-2"><Button disabled={!validAppDraft(draft,list,paths)} onClick={() => void run(c => c.previewApp(info,list,paths,draft),setReview)}>Review grant</Button>
                   <Button variant="outline" onClick={clear}>Cancel</Button></div></>}
@@ -150,6 +160,16 @@ function ManageLogins({info,makeClient,lock}: PanelProps) {
       </>}
     </fieldset>
     <p role="status">{busy ? 'Contacting Vault…' : notice}</p>
+    {esoYaml && <div className="space-y-2">
+      <p>Save the External Secrets Operator manifests before refreshing the list. Nothing has been applied to the cluster.</p>
+      <Button onClick={() => {
+        const link = document.createElement('a')
+        link.href = URL.createObjectURL(new Blob([esoYaml], {type:'application/yaml'}))
+        link.download = 'vault-eso.yaml'
+        link.click()
+        URL.revokeObjectURL(link.href)
+      }}>Download ESO YAML</Button>
+    </div>}
     <p className="text-sm text-muted-foreground">Refresh the list to check expiry warnings. If your operator has set up a mail server, Vault administrators of the project also get a mail 14 days and 1 day before a login expires.</p>
     <p className="text-sm text-muted-foreground">Lost the creation response? Inspect the login list and revoke the affected login before you issue another credential.</p>
   </section>

@@ -101,6 +101,18 @@ The workload logs in at the native HTTPS endpoint your operator confirms, with t
 
 The answer is a token for at most five minutes with the granted capabilities. It cannot be renewed, so the client logs in again when it ends. Each login asks your cluster whether the service account token is still valid. A deleted service account stops at the next login; to stop access at once, revoke the login.
 
+### Sync fields to a Kubernetes Secret
+
+This is available only for a login with **Exact KV path** and **read**. Other grants have no fields input and no YAML.
+
+Ask your cluster operator to install External Secrets Operator (ESO) with the `external-secrets.io/v1` APIs and allow its controller to request a token for your dedicated service account. It must be able to reach the Vault HTTPS endpoint.
+
+1. When creating the Kubernetes login above, enter **External Secrets Operator fields** as names separated by commas, for example `username,password`. Blank means the field `value`. Each name becomes a key in the Kubernetes Secret. Never enter the values here. The account can still read the whole Vault path.
+2. Choose **Review grant**, then **Confirm access**. Choose **Download ESO YAML** before refreshing or leaving. The file contains a `SecretStore` and an `ExternalSecret`, not credentials. No resources have been applied.
+3. Check the endpoint and namespace. In the enrolled cluster, check that neither object nor the target Secret already exists under the generated name `proxcloud-vault-<login ID>`. Apply the downloaded file with `kubectl apply -f vault-eso.yaml`. Wait for both objects to report `Ready` before mounting the Secret of the same name.
+
+ESO checks the latest version every minute. Reload your workload after changes. Before expiry, create a new login, apply its YAML and switch to the new Secret. Revoke the old login and remove its `ExternalSecret` and `SecretStore`. Check that the old Secret is gone and delete any remaining copy you own. Revocation does not erase copied values.
+
 ## Replace the credential of a workload
 
 In **Application logins**, choose **Replace…** beside an active login with a SecretID. Set how long the old credential continues to work, from 0 to 24 hours, then choose **Confirm and issue credential**. You receive a new RoleID and SecretID once, for the same name, path and lifetime. The replacement does not use another of the 20 logins.

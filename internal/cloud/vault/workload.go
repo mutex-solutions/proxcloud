@@ -53,6 +53,9 @@ func (p AppPolicy) Valid(path string) bool {
 	return false
 }
 
+// ReadsExactPath is true when the policy reads one KV secret by its full path.
+func (p AppPolicy) ReadsExactPath() bool { return p.Kind == "" || p.Kind == AppKVPath && p.Read }
+
 type appRule struct {
 	path string
 	caps []string

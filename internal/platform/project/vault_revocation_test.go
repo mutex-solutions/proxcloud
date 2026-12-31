@@ -6,15 +6,19 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -254,7 +258,8 @@ func TestVaultRevocationsPostgres(t *testing.T) {
 			return answer, err
 		}
 		account := vaultWorkload{ClusterID: "row-1", ServiceID: "k8s", ExternalID: "pc-c-1", ClusterUID: "uid-cluster", Namespace: "shop", NamespaceUID: "uid-ns", ServiceAccount: "eso", AccountUID: "uid-eso"}
-		q := vaultRequest{action: vaultAppCreate, path: "orders/db", appName: "eso", days: 30, appEpoch: "epoch",
+		g.in.Spec.Vault = &platformlife.VaultSpec{Host: "vault.example.test"}
+		q := vaultRequest{action: vaultAppCreate, path: "orders/db", appName: "eso", days: 30, appEpoch: "epoch", esoFields: []string{"username", "db.password"},
 			workload: vaultWorkload{ClusterID: "row-1", Namespace: "shop", ServiceAccount: "eso"}}
 		for _, refused := range []error{vault.ErrNotFound, vault.ErrUnavailable} {
 			q.readWorkload = func(context.Context) (vaultWorkload, error) { return vaultWorkload{}, refused }
@@ -281,8 +286,39 @@ func TestVaultRevocationsPostgres(t *testing.T) {
 		}
 		want, _ := json.Marshal(vaultLoginView{ID: saved.ID, Name: "eso", Path: "orders/db", State: loginActive, Expires: saved.Expires, Policy: saved.Grant.ACL(saved.Path), Kubernetes: &vaultKubernetesView{
 			ClusterID: "row-1", Namespace: "shop", ServiceAccount: "eso", Role: saved.ID, Audience: saved.Audience, VaultNamespace: scope.Namespace.Path}})
-		if string(made) != string(want) || strings.Contains(string(made), handle("a", saved.ID)) || strings.Contains(string(made), "uid-") {
-			t.Fatal("wrong answer", string(made))
+		var result vaultLoginView
+		if err := json.Unmarshal(made, &result); err != nil || result.Kubernetes == nil {
+			t.Fatal("missing Kubernetes login", err)
+		}
+		yml := result.Kubernetes.ESOYAML
+		result.Kubernetes.ESOYAML = ""
+		if metadata, _ := json.Marshal(result); string(metadata) != string(want) || strings.Contains(string(made), handle("a", saved.ID)) || strings.Contains(string(made), "uid-") {
+			t.Fatal("wrong answer")
+		}
+		decoder := yaml.NewDecoder(strings.NewReader(yml))
+		name := "proxcloud-vault-" + saved.ID
+		for kind, spec := range []map[string]any{
+			{"provider": map[string]any{"vault": map[string]any{
+				"server": "https://vault.example.test", "namespace": scope.Namespace.Path, "path": "secret", "version": "v2",
+				"auth": map[string]any{"kubernetes": map[string]any{"role": saved.ID, "mountPath": "kubernetes",
+					"serviceAccountRef": map[string]any{"name": "eso", "audiences": []any{name}}}},
+			}}},
+			{"refreshPolicy": "Periodic", "refreshInterval": "1m", "secretStoreRef": map[string]any{"kind": "SecretStore", "name": name},
+				"target": map[string]any{"name": name, "creationPolicy": "Owner", "deletionPolicy": "Retain"},
+				"data": []any{
+					map[string]any{"secretKey": "username", "remoteRef": map[string]any{"key": "orders/db", "property": "username"}},
+					map[string]any{"secretKey": "db.password", "remoteRef": map[string]any{"key": "orders/db", "property": "db.password"}},
+				}},
+		} {
+			var obj map[string]any
+			expected := map[string]any{"apiVersion": "external-secrets.io/v1", "kind": []string{"SecretStore", "ExternalSecret"}[kind],
+				"metadata": map[string]any{"name": name, "namespace": "shop"}, "spec": spec}
+			if err := decoder.Decode(&obj); err != nil || !reflect.DeepEqual(obj, expected) {
+				t.Fatalf("wrong %s in enrollment response: %v", expected["kind"], err)
+			}
+		}
+		if err := decoder.Decode(new(any)); err != io.EOF {
+			t.Fatal("expected exactly two objects", err)
 		}
 		list, err := locked(vaultRequest{action: vaultAppList, appEpoch: "epoch"})
 		if err != nil {

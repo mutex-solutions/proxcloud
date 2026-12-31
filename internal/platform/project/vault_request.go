@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/vaulteso"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 )
 
@@ -104,6 +106,8 @@ func vaultPermission(action string) string {
 	return ""
 }
 
+var errVaultESOFields = errors.New("kubernetes.fields requires a grant that reads one exact KV path")
+
 type vaultRequest struct {
 	action, project, service, location string
 	path, key, itemID, confirm         string
@@ -118,6 +122,7 @@ type vaultRequest struct {
 	write                              bool
 	removal                            *vaultCounts  // nil: detach a Vault that was never enabled
 	workload                           vaultWorkload // of a Kubernetes login: only the three names, until readWorkload
+	esoFields                          []string      // manifest projection, not policy; nil: no manifests
 	readWorkload                       func(context.Context) (vaultWorkload, error)
 }
 
@@ -286,8 +291,22 @@ func (q *vaultRequest) parse(r *http.Request) error {
 		}
 		if raw, ok := obj["kubernetes"]; ok {
 			delete(obj, "kubernetes")
-			account, err := vaultObject(raw, 3)
-			if err != nil || len(account) != 3 {
+			account, err := vaultObject(raw, 4)
+			if err != nil {
+				return vault.ErrInvalid
+			}
+			if fields, ok := account["fields"]; ok {
+				if json.Unmarshal(fields, &q.esoFields) != nil || !vaulteso.ValidFields(q.esoFields) {
+					return vault.ErrInvalid
+				}
+				if !q.grant.ReadsExactPath() {
+					return errVaultESOFields
+				}
+				delete(account, "fields")
+			} else if q.grant.ReadsExactPath() {
+				q.esoFields = []string{"value"}
+			}
+			if len(account) != 3 {
 				return vault.ErrInvalid
 			}
 			w := &q.workload

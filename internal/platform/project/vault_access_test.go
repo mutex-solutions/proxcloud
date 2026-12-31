@@ -113,8 +113,43 @@ func TestVaultKubernetesRequestAndRights(t *testing.T) {
 		r := httptest.NewRequest("POST", "/?serviceId=store&location=pve", strings.NewReader(`{"name":"orders","path":"shop/db","days":30,"kubernetes":`+body+`}`))
 		r.Header.Set("Content-Type", "application/json")
 		q := vaultRequest{project: vaultProjectID, action: vaultAppCreate}
-		if err := q.parse(r); (err == nil) != want || want && q.workload != (vaultWorkload{ClusterID: "row-1", Namespace: "shop", ServiceAccount: "eso"}) {
+		if err := q.parse(r); (err == nil) != want || want && (q.workload != (vaultWorkload{ClusterID: "row-1", Namespace: "shop", ServiceAccount: "eso"}) || !slices.Equal(q.esoFields, []string{"value"})) {
 			t.Errorf("%s: %v", body, err)
+		}
+	}
+	for fields, want := range map[string]bool{
+		`["username","db.password"]`: true, `[]`: false, `["password","password"]`: false,
+		`["../password"]`: false, `[null]`: false, `null`: false, `"password"`: false,
+	} {
+		body := `{"name":"orders","path":"shop/db","kubernetes":` + strings.TrimSuffix(account, "}") + `,"fields":` + fields + `}}`
+		r := httptest.NewRequest("POST", "/?serviceId=store&location=pve", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		q := vaultRequest{project: vaultProjectID, action: vaultAppCreate}
+		if err := q.parse(r); (err == nil) != want || want && !slices.Equal(q.esoFields, []string{"username", "db.password"}) {
+			t.Errorf("Kubernetes fields %s: %v", fields, err)
+		}
+	}
+	// Manifests copy fields of one secret, so only an exact-path read has them.
+	for grant, exact := range map[string]bool{
+		`{"kind":"kv-path","read":true,"update":true}`: true, `{"kind":"kv-path","update":true}`: false,
+		`{"kind":"kv-prefix","read":true}`: false, `{"kind":"transit","decrypt":true}`: false,
+	} {
+		path := "shop/db"
+		if strings.Contains(grant, "transit") {
+			path = "orders"
+		}
+		for _, fields := range []string{"", `,"fields":["password"]`} {
+			body := `{"name":"orders","path":"` + path + `","grant":` + grant + `,"kubernetes":` + strings.TrimSuffix(account, "}") + fields + `}}`
+			r := httptest.NewRequest("POST", "/?serviceId=store&location=pve", strings.NewReader(body))
+			r.Header.Set("Content-Type", "application/json")
+			q := vaultRequest{project: vaultProjectID, action: vaultAppCreate}
+			want := error(nil)
+			if !exact && fields != "" {
+				want = errVaultESOFields
+			}
+			if err := q.parse(r); err != want || err == nil && (q.esoFields != nil) != exact {
+				t.Errorf("%s%s: %v %v", grant, fields, err, q.esoFields)
+			}
 		}
 	}
 	_, _, _, f := runtimeFixture()

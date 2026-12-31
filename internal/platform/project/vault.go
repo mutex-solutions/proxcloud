@@ -1,6 +1,7 @@
 package project
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -185,12 +186,14 @@ func (a *vaultAudit) finish(w http.ResponseWriter, ctx context.Context, answer v
 		httpx.OK(w, answer())
 		return
 	}
-	status := http.StatusServiceUnavailable
+	status, message := http.StatusServiceUnavailable, ""
 	switch err {
 	case vault.ErrDenied:
 		status = 403
 	case vault.ErrInvalid:
 		status = 400
+	case errVaultESOFields:
+		status, message = 400, err.Error()
 	case vault.ErrNotFound:
 		status = 404
 	case vault.ErrConflict:
@@ -199,7 +202,7 @@ func (a *vaultAudit) finish(w http.ResponseWriter, ctx context.Context, answer v
 		status = 429
 		w.Header().Set("Retry-After", "1")
 	}
-	httpx.Err(w, status, status, http.StatusText(status))
+	httpx.Err(w, status, status, cmp.Or(message, http.StatusText(status)))
 }
 
 func (h *Handler) vaultRoute(action string) http.HandlerFunc {

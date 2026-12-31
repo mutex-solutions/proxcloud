@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,15 +29,15 @@ func fixture() (Reference, Observation) {
 			ServiceAccount: "checkout-eso", AccountUID: "00000000-0000-0000-0000-000000000003",
 			Path: "checkout/demo", ItemID: "444444444444444444444444",
 		},
-		Operator: Operator{Endpoint: "https://vault.example.invalid", Controller: "fixture-controller", Mount: "kubernetes-fixture",
+		Operator: Operator{Endpoint: "https://vault.example.invalid", Controller: "fixture-controller", Mount: "kubernetes",
 			Role: "checkout-demo", Audience: "vault-checkout-fixture", Policy: "checkout-demo-read"},
-		Name: "checkout-demo", Property: "value",
+		Name: "checkout-demo", Property: "password",
 	}
 	o := Observation{
 		Scope: r.Scope, ProjectActive: true, VaultAttached: true, ClusterLinked: true, NamespaceReady: true, AccountPresent: true, ItemActive: true,
 		ESO: ESOObservation{"external-secrets.io/v1", "external-secrets.io/v1", "fixture-controller", "https://vault.example.invalid", true},
 		Auth: AuthObservation{
-			Type: "kubernetes", Mount: "kubernetes-fixture", Role: "checkout-demo", Audience: "vault-checkout-fixture", AliasSource: "serviceaccount_uid",
+			Type: "kubernetes", Mount: "kubernetes", Role: "checkout-demo", Audience: "vault-checkout-fixture", AliasSource: "serviceaccount_uid",
 			Cluster: r.Scope.Cluster, BoundNamespaces: []string{"checkout"}, BoundAccounts: []string{"checkout-eso"}, ReviewerTokenReviewAllowed: true,
 			Policies: []string{"checkout-demo-read"}, Rules: []Rule{{"secret/data/checkout/demo", []string{"read"}}}, TokenMaxTTL: 5 * time.Minute,
 		},
@@ -65,7 +66,7 @@ func TestReferenceRendersExactSecretStoreAndItem(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Lookup{ProjectID: "222222222222222222222222", VaultServiceID: "vault-fixture", Location: "pve-fixture", KubeServiceID: "kamaji-fixture",
-		ClusterResourceID: "row-fixture", Namespace: "checkout", ServiceAccount: "checkout-eso", Path: "checkout/demo", Mount: "kubernetes-fixture", Role: "checkout-demo"}
+		ClusterResourceID: "row-fixture", Namespace: "checkout", ServiceAccount: "checkout-eso", Path: "checkout/demo", Mount: "kubernetes", Role: "checkout-demo"}
 	if f.calls != 1 || f.got != want {
 		t.Fatalf("wrong exact read selectors: %+v, calls %d", f.got, f.calls)
 	}
@@ -85,7 +86,7 @@ func TestReferenceRendersExactSecretStoreAndItem(t *testing.T) {
 		"provider": map[string]any{"vault": map[string]any{
 			"server": "https://vault.example.invalid", "namespace": r.Scope.Vault.Path, "path": "secret", "version": "v2",
 			"auth": map[string]any{"kubernetes": map[string]any{
-				"mountPath": "kubernetes-fixture", "role": "checkout-demo",
+				"mountPath": "kubernetes", "role": "checkout-demo",
 				"serviceAccountRef": map[string]any{"name": "checkout-eso", "audiences": []any{"vault-checkout-fixture"}},
 			}},
 		}},
@@ -95,13 +96,34 @@ func TestReferenceRendersExactSecretStoreAndItem(t *testing.T) {
 	if !reflect.DeepEqual(sync, manifest{"external-secrets.io/v1", "ExternalSecret", store.Metadata, map[string]any{
 		"refreshPolicy": "Periodic", "refreshInterval": "1m", "secretStoreRef": map[string]any{"kind": "SecretStore", "name": "checkout-demo"},
 		"target": map[string]any{"name": "checkout-demo", "creationPolicy": "Owner", "deletionPolicy": "Retain"},
-		"data":   []any{map[string]any{"secretKey": "value", "remoteRef": map[string]any{"key": "checkout/demo", "property": "value"}}},
+		"data":   []any{map[string]any{"secretKey": "password", "remoteRef": map[string]any{"key": "checkout/demo", "property": "password"}}},
 	}}) {
 		t.Fatalf("unexpected ExternalSecret: %s", doc)
 	}
+}
+
+func TestLoginExample(t *testing.T) {
+	r, _ := fixture()
+	const role = "555555555555555555555555"
+	const audience = "proxcloud-vault-" + role
+	fields := []string{"username", "password"}
+	doc, err := RenderLogin(r.Scope, "vault.example.invalid", role, audience, fields)
+	if err != nil {
+		t.Fatal(err)
+	}
 	example, err := os.ReadFile("../../../docs/examples/vault-kubernetes-eso.yaml")
-	if err != nil || !bytes.Equal(doc, example) {
+	if err != nil || !bytes.Equal(append([]byte("# Synthetic example only. Use the download from your own login.\n"), doc...), example) {
 		t.Fatalf("offline example differs (%v); rendered:\n%s", err, doc)
+	}
+	r.Scope.Path = "secret/data/orders"
+	doc, err = RenderLogin(r.Scope, "vault.example.invalid", role, audience, fields)
+	if err != nil || strings.Count(string(doc), "key: secret/data/secret/data/orders") != 2 {
+		t.Fatal("a path starting with the mount would be shortened by ESO", err)
+	}
+	for _, host := range []string{"", "https://vault.example.invalid", "vault.example.invalid/other", "vault.example.invalid:9445"} {
+		if doc, err := RenderLogin(r.Scope, host, role, audience, fields); doc != nil || err != ErrInvalid {
+			t.Fatal("accepted an invalid workload host")
+		}
 	}
 }
 

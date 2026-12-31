@@ -1,20 +1,20 @@
-# Reference only. This does not configure Vault, grant access, or install ESO.
+# Synthetic example only. Use the download from your own login.
+# Managed Vault: apply to the enrolled cluster with External Secrets Operator installed.
 apiVersion: external-secrets.io/v1
 kind: SecretStore
 metadata:
-  name: checkout-demo
+  name: proxcloud-vault-555555555555555555555555
   namespace: checkout
 spec:
-  controller: fixture-controller
   provider:
     vault:
       auth:
         kubernetes:
-          mountPath: kubernetes-fixture
-          role: checkout-demo
+          mountPath: kubernetes
+          role: "555555555555555555555555"
           serviceAccountRef:
             audiences:
-              - vault-checkout-fixture
+              - proxcloud-vault-555555555555555555555555
             name: checkout-eso
       namespace: p-222222222222222222222222-333333333333333333333333
       path: secret
@@ -24,20 +24,24 @@ spec:
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
-  name: checkout-demo
+  name: proxcloud-vault-555555555555555555555555
   namespace: checkout
 spec:
   data:
     - remoteRef:
         key: checkout/demo
-        property: value
-      secretKey: value
+        property: username
+      secretKey: username
+    - remoteRef:
+        key: checkout/demo
+        property: password
+      secretKey: password
   refreshInterval: 1m
   refreshPolicy: Periodic
   secretStoreRef:
     kind: SecretStore
-    name: checkout-demo
+    name: proxcloud-vault-555555555555555555555555
   target:
     creationPolicy: Owner
     deletionPolicy: Retain
-    name: checkout-demo
+    name: proxcloud-vault-555555555555555555555555
