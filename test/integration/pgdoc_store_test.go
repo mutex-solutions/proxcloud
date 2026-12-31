@@ -170,3 +170,22 @@ func TestPgdocStoreCRUD(t *testing.T) {
 		t.Fatalf("delete many: %d", n)
 	}
 }
+
+// A filter on the time a document holds matches it, whatever its nanoseconds: the stored text is rounded to
+// microseconds, and the filter's value must be rounded the same way. A conditional delete or write that names the time
+// it read (an expired quota reservation, a lease) else misses its own row.
+func TestPgdocTimeFilterMatchesTheStoredTime(t *testing.T) {
+	db := freshPG(t)
+	ctx := context.Background()
+	col := db.C("thing")
+	for _, nanos := range []int{0, 1, 499, 500, 501, 999, 1500, 2500, 999999999} {
+		at := time.Date(2026, 1, 2, 3, 4, 5, nanos, time.UTC)
+		id, err := col.InsertOne(ctx, pgThing{Name: at.Format(time.RFC3339Nano), CreatedAt: &at})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := col.DeleteOne(ctx, pgdoc.M{"_id": id, "createdAt": at}); err != nil || !ok {
+			t.Errorf("%d ns: a delete by the stored time matched nothing (%v)", nanos, err)
+		}
+	}
+}

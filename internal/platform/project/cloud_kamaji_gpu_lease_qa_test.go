@@ -22,6 +22,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pveflavor"
 	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
 )
@@ -214,6 +215,7 @@ func TestKamajiSetNodeGroupsApplicationLease(t *testing.T) {
 			}
 			h := &Handler{cloud: cloud.NewRepo(db), esSvc: externalservice.NewService(externalservice.NewRepo(db), nil), pveFlavors: pveflavor.New(db),
 				pveReservations: NewPVEReservationRepo(db),
+				sdnLock:         lock.New(db),
 				kamajiFor:       func(*externalservice.ExternalService) (*kamaji.Service, error) { return ks, nil },
 				pveFor:          func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil },
 				nodesGetGPUs:    func(context.Context, string) (bool, error) { return true, nil },

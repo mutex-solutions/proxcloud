@@ -79,7 +79,7 @@ func TestTranslateTyped(t *testing.T) {
 	if sql != want {
 		t.Errorf("time sql: got %s want %s", sql, want)
 	}
-	if !args[0].(time.Time).Equal(ts) {
+	if args[0] != "2026-07-06T01:02:03Z" {
 		t.Errorf("time arg: %v", args[0])
 	}
 

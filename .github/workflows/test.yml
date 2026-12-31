@@ -193,6 +193,24 @@ jobs:
           docker image inspect testcontainers/ryuk:0.14.0 > /dev/null 2>&1 || bash .github/scripts/retry.sh docker pull -q testcontainers/ryuk:0.14.0
       - name: Integration tests (testcontainers PostgreSQL, no guest)
         run: go test -json -tags=integration -timeout 35m ./test/integration/... ./cmd/api/... 2>&1 | python3 .github/scripts/go_test_report.py
+      # The tests of internal/platform/project that skip without KAMAJI_GPU_LEASE_TEST_SOCKET: a disposable
+      # PostgreSQL with trust authentication that listens on a Unix socket only. The whole package runs, and a test
+      # that skips for want of the socket fails the job. The folder goes back to the runner's user at the end: the
+      # image gives it to its own.
+      - name: Project tests that need a PostgreSQL Unix socket
+        run: |
+          dir="$(mktemp -d /tmp/pgsock.XXXXXX)"
+          chmod 755 "$dir"
+          name="$(basename "$dir")"
+          trap 'docker exec "$name" chown -R "$(id -u):$(id -g)" /var/run/postgresql; docker rm -f "$name"; rm -rf "$dir"' EXIT
+          docker run -d --name "$name" --network none -e POSTGRES_HOST_AUTH_METHOD=trust \
+            -v "$dir:/var/run/postgresql" postgres:17-alpine -c listen_addresses=
+          # The second "ready" is the server that stays: the first one initialises the database.
+          for _ in $(seq 60); do
+            [ "$(docker logs "$name" 2>&1 | grep -c 'ready to accept')" -ge 2 ] && break
+            sleep 1
+          done
+          KAMAJI_GPU_LEASE_TEST_SOCKET="$dir/.s.PGSQL.5432" go test -json -timeout 35m ./internal/platform/project 2>&1 | python3 .github/scripts/go_test_report.py --no-skip KAMAJI_GPU_LEASE_TEST_SOCKET
 
   # The nine real-guest load balancer tests (build tag `guest`): privileged systemd guests, one test at a time, in
   # five shards on five runners. The -run / -skip patterns partition the names that start with TestLB by

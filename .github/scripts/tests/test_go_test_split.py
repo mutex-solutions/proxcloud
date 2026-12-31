@@ -330,6 +330,14 @@ class ReportTests(unittest.TestCase):
         self.assertIn("TestLBApplianceUDP/debian:trixie\n    lb_udp_test.go:196: no IPVS", out)
         self.assertEqual(run_report(lines)[0], 0)  # without --expect a skipped subtest is reported, not failed
 
+    def test_a_skip_for_want_of_what_the_job_provides_fails(self):
+        lines = [event("output", "TestA/sub", output="    a_test.go:1: set SOME_SOCKET to a socket\n"),
+                 event("skip", "TestA/sub", 0.0), event("pass", "TestA", 0.1), event("pass", elapsed=1.0)]
+        code, out = run_report(lines, "--no-skip", "SOME_SOCKET")
+        self.assertEqual(code, 1)
+        self.assertIn("TestA/sub skipped and asks for SOME_SOCKET", out)
+        self.assertEqual(run_report(lines, "--no-skip", "OTHER_SOCKET")[0], 0)
+
     def test_a_test_takes_its_wall_time(self):
         # The parent of parallel subtests reports an Elapsed of about 0; its subtests ran for ten minutes.
         code, out = run_report([

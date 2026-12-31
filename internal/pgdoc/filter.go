@@ -344,12 +344,12 @@ func typedExpr(path string, v any) (expr string, arg any, err error) {
 	case float64:
 		return "(" + textExpr(path) + ")::numeric", tv, nil
 	case time.Time:
-		return "(" + textExpr(path) + ")::timestamptz", tv.UTC(), nil
+		return "(" + textExpr(path) + ")::timestamptz", timeArg(tv), nil
 	case *time.Time:
 		if tv == nil {
 			return "", nil, fmt.Errorf("pgdoc: nil *time.Time in comparison on %q", path)
 		}
-		return "(" + textExpr(path) + ")::timestamptz", tv.UTC(), nil
+		return "(" + textExpr(path) + ")::timestamptz", timeArg(*tv), nil
 	case decimal.Decimal:
 		return "(" + textExpr(path) + ")::numeric", tv.String(), nil
 	default:
@@ -372,6 +372,10 @@ func typedExpr(path string, v any) (expr string, arg any, err error) {
 		return "", nil, fmt.Errorf("pgdoc: unsupported comparison value type %T on %q", v, path)
 	}
 }
+
+// timeArg is the text a stored time has, for PostgreSQL to read both the same way. It rounds text to microseconds and
+// pgx truncates a time.Time, so a bound time.Time did not equal the stored copy of itself about half the time.
+func timeArg(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
 func (b *whereBuilder) bind(v any) string {
 	b.args = append(b.args, v)
