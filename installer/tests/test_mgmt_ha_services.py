@@ -224,6 +224,11 @@ class VerifiedValidator(unittest.TestCase):
                 for item in services:
                     self.assertEqual(item['metadata']['labels']['app.kubernetes.io/managed-by'], 'proxcloud-installer')
                     self.assertEqual(item['spec']['externalTrafficPolicy'], 'Local')
+                # The gateway admits only the services nodes: the installer host must not probe it.
+                probe = next(t for t in tasks if 'ansible.builtin.wait_for' in t)
+                probed = Templar(loader=loader, variables={'pc_ha_services': services}).template(probe['loop'])
+                self.assertEqual([(s['spec']['externalIPs'][0], p['port']) for s, p in probed],
+                                 [('192.0.2.5', 80), ('192.0.2.5', 443)])
 
     def test_validator_accepts_valid_and_rejects_invalid_declared_inputs(self):
         validator = ha_inventory_problem

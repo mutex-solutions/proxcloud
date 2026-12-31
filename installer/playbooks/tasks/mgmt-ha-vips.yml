@@ -65,13 +65,15 @@
     | selectattr('conditions.ready', 'defined') | selectattr('conditions.ready', 'sameas', true)
     | selectattr('nodeName', 'defined') | map(attribute='nodeName') | select | unique | length == 3
 
-- name: Verify that each VIP accepts a connection before handing off to clients
+# The ingress VIP only: the gateway admits the services nodes, not the installer host. Its endpoints are
+# checked above, and `make gateway-move` probes it from the services cluster before moving a cluster.
+- name: Verify that the ingress VIP accepts connections before handing off to clients
   ansible.builtin.wait_for:
     host: "{{ item.0.spec.externalIPs[0] }}"
     port: "{{ item.1.port }}"
     timeout: 90
     connect_timeout: 3
-  loop: "{{ pc_ha_services | subelements('spec.ports') }}"
+  loop: "{{ pc_ha_services[:1] | subelements('spec.ports') }}"
   loop_control: {label: "{{ item.0.metadata.name }}:{{ item.1.port }}"}
   delegate_to: localhost
   become: false
