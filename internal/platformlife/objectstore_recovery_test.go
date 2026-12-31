@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -109,19 +110,18 @@ func readRecoveryInventory(t *testing.T, p *platform, wl *kamajik8s.Client, clai
 	return inv
 }
 
+// A run that stopped between the empty journal and the last receipt is finished by the next look: a claim that was
+// made is taken as it is, and one that was not is sent once.
 func TestStoreClaimRecoveryAtReceiptBoundaries(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
 		created, receipted int
-		deleteData         bool
 	}{
-		{"before tenant dispatch", 0, 0, false},
-		{"before tenant receipt", 1, 0, false},
-		{"after tenant receipt without approval", 1, 1, false},
-		{"after tenant receipt with approval", 1, 1, true},
-		{"before internal receipt without approval", 2, 1, false},
-		{"before internal receipt with approval", 2, 1, true},
-		{"after internal receipt", 2, 2, false},
+		{"before tenant dispatch", 0, 0},
+		{"before tenant receipt", 1, 0},
+		{"after tenant receipt", 1, 1},
+		{"before internal receipt", 2, 1},
+		{"after internal receipt", 2, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, wl := storeClaimRecoveryFixture(t)
@@ -129,97 +129,117 @@ func TestStoreClaimRecoveryAtReceiptBoundaries(t *testing.T) {
 			before := readRecoveryInventory(t, p, wl, tc.created, 0)
 			for i, receipt := range []StoreClaimReceipt{journal.Tenant, journal.Internal} {
 				claim := p.wl.obj(recoveryClaimPaths[i])
-				if (claim != nil) != (i < tc.created) || receipt.Sent != (i < tc.created) {
-					t.Errorf("unexpected dispatch for %s", receipt.Namespace)
-				}
-				if i < tc.receipted {
-					if receipt.UID == "" || receipt.UID != str(claim, "metadata", "uid") || receipt.ResourceVersion == "" ||
-						receipt.ResourceVersion != str(claim, "metadata", "resourceVersion") {
-						t.Errorf("receipt for %s does not identify its created claim", receipt.Namespace)
-					}
-				} else if receipt.UID != "" || receipt.ResourceVersion != "" {
-					t.Errorf("unacknowledged claim in %s has a receipt", receipt.Namespace)
+				if (claim != nil) != (i < tc.created) || receipt.Sent != (i < tc.created) || (receipt.UID != "") != (i < tc.receipted) {
+					t.Errorf("unexpected dispatch or receipt for %s: %+v", receipt.Namespace, receipt)
 				}
 			}
-			if tc.deleteData {
-				// Approval on the run does not apply to an enabled pair.
-				p.mutate(func(r *Run, _ *Installation, _ *Secrets) { r.DeleteData = true })
+			_, in, _ := p.state.snapshot()
+			if in.ObjectStoreBlocked() || in.storeRefusal(RunApply, false) != nil || in.storeRefusal(RunRemove, false) == nil {
+				t.Error("the interrupted journal refuses a Retry, or lets a Remove go without the approval")
 			}
-			writes, k8sWrites, pveWrites := storeVolumeWrites(p.wl), p.k8sWrites(), len(p.pve.writes)
-			want := "fail:object_store_preserved"
-			if tc.receipted == 2 {
-				want = "complete"
-			}
-			if end := p.until(30); end != want {
-				t.Errorf("runner ended %q, want %q: %+v", end, want, p.stage(stageWorkloadPlatform))
+			if end := p.until(30); end != "complete" {
+				t.Fatalf("runner ended %q: %+v", end, p.stage(stageWorkloadPlatform))
 			}
 			_, after, _ := p.state.snapshot()
-			if !reflect.DeepEqual(after.Status.StoreClaims, journal) || !reflect.DeepEqual(storeVolumeWrites(p.wl), writes) {
-				t.Error("retry changed the journal or sent a volume write")
+			j := after.Status.StoreClaims
+			if !storeJournalComplete(j) || j.Operation != journal.Operation {
+				t.Fatalf("journal not finished under its operation: %+v", j)
 			}
-			if inv := readRecoveryInventory(t, p, wl, tc.created, 0); !reflect.DeepEqual(inv, before) {
-				t.Error("retry changed the observed PVCs")
+			if writes := storeVolumeWrites(p.wl); !reflect.DeepEqual(writes, []string{"POST " + recoveryTenantClaims, "POST " + recoveryInternalClaims}) {
+				t.Errorf("volume writes %v, want one POST for each claim", writes)
 			}
-			if tc.receipted < 2 && (p.k8sWrites() != k8sWrites || len(p.pve.writes) != pveWrites || len(p.registers) != 0) {
-				t.Error("retry with an incomplete journal sent an external write")
+			inv := readRecoveryInventory(t, p, wl, 2, 0)
+			for _, claim := range before.Claims {
+				if !slices.ContainsFunc(inv.Claims, func(c map[string]any) bool { return reflect.DeepEqual(c, claim) }) {
+					t.Error("the retry changed a claim that was there")
+				}
+			}
+			for i, receipt := range []StoreClaimReceipt{j.Tenant, j.Internal} {
+				claim := p.wl.obj(recoveryClaimPaths[i])
+				if receipt.UID != str(claim, "metadata", "uid") || receipt.ResourceVersion != str(claim, "metadata", "resourceVersion") {
+					t.Errorf("receipt for %s does not identify its claim", receipt.Namespace)
+				}
 			}
 		})
 	}
 }
 
-func TestStoreClaimRecoveryRefusesRetryAfterFailedPOST(t *testing.T) {
+// A claim under the store's name that the journal's operation did not make is never taken, and nothing is sent beside
+// it. Once it is gone, a Retry finishes the pair.
+func TestStoreClaimRecoveryRefusesAnotherOrigin(t *testing.T) {
+	for name, edit := range map[string]func(meta, spec map[string]any){
+		"operation": func(m, _ map[string]any) {
+			m["annotations"].(map[string]any)["proxcloud.io/store-operation"] = "55555555-5555-4555-8555-555555555555"
+		},
+		"installation": func(m, _ map[string]any) {
+			m["annotations"].(map[string]any)["proxcloud.io/platform-installation"] = "pi-deadbeef"
+		},
+		"component": func(m, _ map[string]any) {
+			m["annotations"].(map[string]any)["proxcloud.io/component"] = objectStoreInternal
+		},
+		"size": func(_, s map[string]any) {
+			s["resources"] = map[string]any{"requests": map[string]any{"storage": "1Gi"}}
+		},
+		"class":       func(_, s map[string]any) { s["storageClassName"] = "other" },
+		"deleting":    func(m, _ map[string]any) { m["deletionTimestamp"] = "2026-01-01T00:00:00Z" },
+		"another UID": func(m, _ map[string]any) { m["uid"] = "55555555-5555-4555-8555-555555555555" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, _ := storeClaimRecoveryFixture(t)
+			journal := interruptStoreClaims(t, p, 1, 1)
+			claim := p.wl.obj(recoveryClaimPaths[0])
+			edit(claim["metadata"].(map[string]any), claim["spec"].(map[string]any))
+			writes := storeVolumeWrites(p.wl)
+			end, stage := p.until(30), p.stage(stageWorkloadPlatform)
+			if end != "fail:"+CodeObjectStorePreserved || !strings.Contains(stage.Message, "store-green/objectstore-data") || !strings.Contains(stage.Message, "then retry") {
+				t.Fatalf("outcome %q: %s", end, stage.Message)
+			}
+			_, in, _ := p.state.snapshot()
+			if !reflect.DeepEqual(in.Status.StoreClaims, journal) || !reflect.DeepEqual(storeVolumeWrites(p.wl), writes) || len(p.registers) != 0 {
+				t.Error("the refusal changed the journal or wrote")
+			}
+			p.wl.drop(recoveryClaimPaths[0])
+			p.again(stageWorkloadPlatform)
+			if end := p.until(30); end != "complete" {
+				t.Fatalf("Retry ended %q: %+v", end, p.stage(stageWorkloadPlatform))
+			}
+			if _, in, _ := p.state.snapshot(); !storeJournalComplete(in.Status.StoreClaims) || in.Status.StoreClaims.Tenant.UID == journal.Tenant.UID {
+				t.Errorf("journal %+v", in.Status.StoreClaims)
+			}
+		})
+	}
+}
+
+func TestStoreClaimRecoveryAfterFailedPOST(t *testing.T) {
 	p, wl := storeClaimRecoveryFixture(t)
 	const post = "POST " + recoveryTenantClaims
 	p.wl.mu.Lock()
 	p.wl.refuse = map[string]denial{post: {http.StatusInternalServerError, "synthetic claim provider failure"}}
 	p.wl.mu.Unlock()
 
-	const failed = "fail:" + CodeObjectStorePreserved
-	end := p.until(30)
+	end := p.until(stageRetries + 5)
 	stage := p.stage(stageWorkloadPlatform)
-	if end != failed || stage.State != StageFailed || stage.Code != CodeObjectStorePreserved ||
-		!strings.Contains(stage.Message, "was sent and not confirmed") {
+	if end != "fail:"+CodeWorkloadUnreachable || stage.State != StageFailed || !strings.Contains(stage.Message, "was sent and not confirmed") {
 		t.Fatalf("failed POST: outcome %q, stage %s/%s: %s", end, stage.State, stage.Code, stage.Message)
 	}
-	_, in, _ := p.state.snapshot()
-	journal := in.Status.StoreClaims
-	if journal == nil || !journal.Tenant.Sent || journal.Tenant.UID != "" || journal.Tenant.ResourceVersion != "" ||
-		journal.Internal.Sent || journal.Internal.UID != "" || journal.Internal.ResourceVersion != "" {
-		t.Fatalf("expected only an unconfirmed tenant dispatch in the journal: %+v", journal)
-	}
-	if writes := storeVolumeWrites(p.wl); !reflect.DeepEqual(writes, []string{post}) {
-		t.Fatalf("volume writes after failed POST = %v, want [%s]", writes, post)
-	}
-	before := readRecoveryInventory(t, p, wl, 0, 0)
+	readRecoveryInventory(t, p, wl, 0, 0)
 	if len(p.registers) != 0 {
 		t.Fatal("failed POST allowed provider registration")
 	}
+	_, in, _ := p.state.snapshot()
+	journal := in.Status.StoreClaims
 
 	p.wl.mu.Lock()
 	p.wl.refuse = nil
 	p.wl.mu.Unlock()
 	p.again(stageWorkloadPlatform)
-	outcomesBeforeRetry := len(p.jobs.ends)
-	end = p.until(30)
-	if outcomes := len(p.jobs.ends); outcomes <= outcomesBeforeRetry {
-		t.Fatalf("retry recorded no new job outcome: %d before, %d after", outcomesBeforeRetry, outcomes)
+	if end := p.until(30); end != "complete" {
+		t.Fatalf("Retry ended %q: %+v", end, p.stage(stageWorkloadPlatform))
 	}
-	if writes := storeVolumeWrites(p.wl); !reflect.DeepEqual(writes, []string{post}) {
-		t.Errorf("retry after provider recovery sent a volume write: %v, want only the original [%s]", writes, post)
+	if _, in, _ := p.state.snapshot(); !storeJournalComplete(in.Status.StoreClaims) || in.Status.StoreClaims.Operation != journal.Operation {
+		t.Errorf("journal %+v", in.Status.StoreClaims)
 	}
-	if end != failed {
-		t.Errorf("retry ended %q, want %q", end, failed)
-	}
-	_, after, _ := p.state.snapshot()
-	if !reflect.DeepEqual(after.Status.StoreClaims, journal) {
-		t.Error("retry changed the claim journal")
-	}
-	if inv := readRecoveryInventory(t, p, wl, 0, 0); !reflect.DeepEqual(inv, before) {
-		t.Error("retry changed the observed volume inventory")
-	}
-	if len(p.registers) != 0 {
-		t.Error("retry allowed provider registration")
-	}
+	readRecoveryInventory(t, p, wl, 2, 0)
 }
 
 func bindRecoveryClaim(p *platform, index int) Volume {

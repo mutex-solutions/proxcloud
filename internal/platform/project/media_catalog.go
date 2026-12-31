@@ -43,6 +43,9 @@ func (h *Handler) importCatalogMedia(ctx context.Context, es *externalservice.Ex
 	if _, err := qualifiedNode(ctx, ps.C, es.PVEMediaSettings().Storage); err != nil {
 		return row, false, err
 	}
+	if err := h.mediaCopyFree(ctx, es.ID); err != nil {
+		return row, false, err
+	}
 	ctx, cancel := h.detachedMedia(ctx)
 	defer cancel()
 	row = media.Row{ID: pgdoc.NewID(), ServiceID: es.ID, Name: release.Name, State: media.Fetching, Source: media.CatalogSource,

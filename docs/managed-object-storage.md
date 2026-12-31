@@ -589,7 +589,7 @@ none.
   released by a store namespace, or that has no owner and the class `std`; other volumes, NFS and hostPath ones
   included, do not matter. The Check row `object-store-claims` says so before the apply, by the same rule: it fails and
   names the claims and volumes in the way, it also fails while the volumes of an installed platform cannot be read, and
-  it is gone once a run sent the claims. Delete a volume it names only when nothing needs its data, or take the setting
+  it is gone once both claims are confirmed. Delete a volume it names only when nothing needs its data, or take the setting
   back.
 - **Enabled too early**: upgrading the portal does not move the platform, and the API saves an enabled pair also while
   the platform is still on a BOM without the stores (`status.bom` before `0.16.0`). The console no longer offers the
@@ -624,8 +624,15 @@ none.
   upgraded like any other, once the platform is on a BOM with the stores. `v0.16.0` switched off its **Apply this
   release**, **Retry**, upgrade and **Remove managed services** whatever the server said; a later release follows the
   server's plan. The server still refuses an apply
-  with `object_store_preserved` when the creation of a store's claim was not confirmed, or when stores are recorded
-  that the settings no longer enable; the page then shows why.
+  with `object_store_preserved` when stores are recorded that the settings no longer enable, or when the claim journal
+  names no operation of this installation; the page then shows why.
+- **An interrupted creation of the two claims** (a lost or refused answer of the platform cluster, a cancelled run, a restart of
+  the API) does not lose the pair. The run tries again by itself; after a failed or cancelled run press **Retry**. It
+  looks for the claims `objectstore-data` and `objectstore-internal-data`, keeps the ones this installation's
+  operation made, and creates what is missing. It stops with `object_store_preserved` only at a claim or volume of
+  another origin, which it names and never takes or deletes. Delete that one only when nothing needs its data, then
+  press **Retry**. In earlier releases every later apply was refused in this state; after the portal's
+  upgrade **Retry** finishes such an installation too.
 - **Removing** deletes both stores with their data. The console asks for the typed approval `delete the data` next to
   the installation's name whenever a store is recorded or the last run failed with `object_store_preserved`, and
   sends it as `deleteData`; the API takes the same field. Make a copy of your own first. The run

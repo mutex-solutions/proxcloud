@@ -137,7 +137,7 @@ export const STORE_PRESERVED = "object_store_preserved"
 // Whether an apply is refused because of the stores. Only the server knows (Installation.ObjectStoreBlocked), and its
 // plan says so: an enabled pair alone is installed, applied and upgraded like the rest.
 export const storeBlocked = (plan?: Plan) => !!plan?.blocking?.some((b) => b.startsWith(STORE_PRESERVED + ":"))
-export const STORE_ACTION = "ProxCloud keeps stores it cannot account for: a disk whose creation was not confirmed, a disk it has no record of, or stores the settings no longer enable. Keep the saved settings and the records intact. To give both stores and their data up, remove managed services; docs/managed-object-storage.md describes the other ways."
+export const STORE_ACTION = "ProxCloud keeps stores it cannot account for: a disk it did not make or has no record of, or stores the settings no longer enable. Keep the saved settings and the records intact. If the message names a claim or volume, delete it only when nothing needs its data. Then press Retry, which also goes on after a creation that was not confirmed. To give both stores and their data up, remove managed services; docs/managed-object-storage.md describes the other ways."
 
 // Whether a release can build the two stores: its BOM has them. A platform installed by a release before 0.16.0 is on a
 // BOM without them until its upgrade.

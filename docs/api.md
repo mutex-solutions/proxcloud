@@ -3900,8 +3900,9 @@ are several, `errors.details.problems`.
   names what holds the block; it is never a `200` that keeps the block. Send the block as you read it. A disabled block
   keeps the stored settings while disabled; if none exist only `enabled: false` is saved. A TLS reference is a Secret name, not its contents. Never send keys here.
   If the pair is not enabled and either store has a recorded component or volume or the claim journal is present, or
-  the journal of an enabled pair is incomplete, preflight fails, the plan is blocked and an apply returns
-  `409 object_store_preserved` before enqueue. A Remove returns it whenever anything is recorded of a store (the claim
+  the journal of an enabled pair names no operation of this installation, preflight fails, the plan is blocked and an apply returns
+  `409 object_store_preserved` before enqueue. An apply finishes the journal that an interrupted run left
+  ([managed-object-storage.md](managed-object-storage.md#upgrade)). A Remove returns it whenever anything is recorded of a store (the claim
   journal, a component, a volume, `status.storeBootstrapDone` or `status.objectStore`), an enabled and completed pair
   included, even with the typed Remove confirmation (`confirm: "remove <name>"`). Both go on when the request carries
   the delete-data approval: `deleteData: "delete the data"` (any other value is `400 invalid_delete_data`). On a

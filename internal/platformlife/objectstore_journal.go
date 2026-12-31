@@ -7,8 +7,8 @@ import (
 )
 
 // StoreClaimJournal records one installation's first pair, independently of
-// the lifetime of a run. Even an incomplete journal blocks ordinary lifecycle
-// operations. This build preserves the record but never dispatches a create.
+// the lifetime of a run. The next run finishes an incomplete one under the
+// same operation (storeClaimsStep).
 type StoreClaimJournal struct {
 	InstallationID string            `json:"installationId"`
 	RunID          string            `json:"runId"`
@@ -20,8 +20,8 @@ type StoreClaimJournal struct {
 }
 
 // StoreClaimReceipt belongs to one role, not an index in a list of claims.
-// Sent is a write-ahead marker: the POST may have reached the server. Missing
-// UID or resourceVersion is not permission to repeat it or infer the reply.
+// Sent is a write-ahead marker: the POST may have reached the server. Without
+// a UID only a read of the claim tells whether it did.
 type StoreClaimReceipt struct {
 	Namespace       string `json:"namespace"`
 	SizeGiB         int    `json:"sizeGiB"`

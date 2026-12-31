@@ -21,6 +21,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
@@ -40,7 +41,7 @@ func TestCatalogImportJournalAndAcknowledgement(t *testing.T) {
 	const task = "UPID:pve1:0020BF34:01544F11:6AF17B5C:imgcopy::portal@pve!test:"
 	const store = "catalog-iso"
 	ca := strings.Repeat("a", 64)
-	for _, mode := range []string{"ready", "lost response", "stopped absent", "interrupted stage"} {
+	for _, mode := range []string{"ready", "busy provider", "lost response", "stopped absent", "interrupted stage"} {
 		t.Run(mode, func(t *testing.T) {
 			loseReply := mode == "lost response"
 			var stoppedAbsent, changedBacking, changedFile atomic.Bool
@@ -234,6 +235,19 @@ func TestCatalogImportJournalAndAcknowledgement(t *testing.T) {
 					// Simulate process exit before file/row cleanup.
 					return media.Staged{}, nil, nil, context.Canceled
 				}
+				if mode == "busy provider" {
+					// Another upload holds the provider when this download ends.
+					_, release, err := ps.LockImportUpload(ctx)
+					if err != nil {
+						return media.Staged{}, nil, nil, err
+					}
+					time.AfterFunc(time.Second, func() {
+						if posts.Load() != 0 {
+							t.Error("copied beside another upload")
+						}
+						release()
+					})
+				}
 				keepOpen = true
 				staged := media.Staged{File: f, Size: int64(len(payload)), SHA256: rawSum}
 				return staged, &media.CatalogProvenance{ReleaseID: id, SourceURL: "https://pkg.opnsense.org/releases/26.7/OPNsense-26.7-dvd-amd64.iso.bz2",
@@ -262,6 +276,19 @@ func TestCatalogImportJournalAndAcknowledgement(t *testing.T) {
 				err    error
 			}
 			results := make(chan result, 2)
+			if mode == "ready" {
+				unsettled := media.Row{ID: pgdoc.NewID(), ServiceID: serviceID, ProjectID: "project", State: media.Checking, Source: media.URLSource}
+				if err := repo.Insert(ctx, &unsettled); err != nil {
+					t.Fatal(err)
+				}
+				var refused *httpx.HTTPError
+				if _, _, err := h.importCatalogMedia(ctx, es, releaseID, "operator", stage, qualify); !errors.As(err, &refused) || refused.Status != http.StatusConflict || arrivals.Load() != 0 {
+					t.Fatalf("download began beside an unsettled copy: %v, %d downloads", err, arrivals.Load())
+				}
+				if _, err := repo.Edit(ctx, serviceID, "project", unsettled.ID, func(r *media.Row) error { r.State = media.Failed; return nil }); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if mode == "interrupted stage" {
 				arrivals.Store(1) // release the test admission barrier after one request
 				row, _, err := h.importCatalogMedia(run, es, releaseID, "operator", stage, qualify)

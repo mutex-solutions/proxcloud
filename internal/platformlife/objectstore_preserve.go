@@ -90,22 +90,30 @@ func storeComponentsInBOM() bool {
 }
 
 // storeJournalComplete reports that both receipts of a claim journal were confirmed: each sent and carrying its UID
-// and resourceVersion. A partial journal (a send without a recorded reply) blocks later lifecycle operations.
+// and resourceVersion.
 func storeJournalComplete(j *StoreClaimJournal) bool {
 	return j != nil && j.Tenant.Sent && j.Internal.Sent && j.Tenant.UID != "" && j.Internal.UID != "" &&
 		j.Tenant.ResourceVersion != "" && j.Internal.ResourceVersion != ""
 }
 
+// storeJournalResumable reports a journal that a run left before both claims were confirmed and that the next run can
+// finish (storeClaimsStep): its operation tells this installation's claims from any other's.
+func (in *Installation) storeJournalResumable() bool {
+	j := in.Status.StoreClaims
+	return j != nil && !storeJournalComplete(j) && j.InstallationID == in.ID && vaultUUIDs(j.Operation)
+}
+
 // ObjectStoreBlocked is independent of Installed: a partial first apply can
 // leave just a create intent and no volume, component or installed BOM.
-// With the store's BOM components shipped, an enabled pair is provisioned by a run (objectstore_run.go); a partial
-// claim journal still blocks, and records without the enabled pair keep their refusals.
+// With the store's BOM components shipped, an enabled pair is provisioned by a run (objectstore_run.go), which also
+// finishes an interrupted claim journal; a journal that names no operation of this installation still blocks, and
+// records without the enabled pair keep their refusals.
 func (in *Installation) ObjectStoreBlocked() bool {
 	if in.Status.StoreDistributedOperation != "" && !in.Spec.ObjectStore.distributed() {
 		return true
 	}
 	if in.Spec.ObjectStore.enabled() {
-		return !storeComponentsInBOM() || (in.Status.StoreClaims != nil && !storeJournalComplete(in.Status.StoreClaims))
+		return !storeComponentsInBOM() || (in.Status.StoreClaims != nil && !storeJournalComplete(in.Status.StoreClaims) && !in.storeJournalResumable())
 	}
 	return !in.Status.storeInventory().empty()
 }

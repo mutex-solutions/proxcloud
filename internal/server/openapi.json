@@ -12555,7 +12555,7 @@
    },
    "post": {
      "operationId": "createProjectMediaFromURL", "tags": ["project"], "summary": "Import an ISO from a public URL or open a resumable browser upload",
-      "description": "Requires manage access, an enabled offer for the selected source and a qualified Proxmox node. Select gzip or bzip2 explicitly for a compressed URL; the raw browser upload variant requires a customer login session. The documentation of customer ISO media lists the qualified Proxmox builds.",
+      "description": "Requires manage access, an enabled offer for the selected source and a qualified Proxmox node. A URL import answers 409 while another ISO copy on the provider is running or not settled. Select gzip or bzip2 explicitly for a compressed URL; the raw browser upload variant requires a customer login session. The documentation of customer ISO media lists the qualified Proxmox builds.",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
      {"in": "header", "name": "x-service-id", "schema": {"type": "string"}},

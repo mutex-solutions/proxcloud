@@ -577,8 +577,9 @@ and a save that turns the feature off — unless the operator approves the loss 
 confirming "delete the data" after a backup of their own. A Remove is refused while
 anything is recorded of a store, also of an enabled pair a run completed
 (`storeRefusal`; `v0.16.0` let that Remove through). Otherwise the refusal
-applies to an installation with store records and no enabled pair, or with an incomplete
-claim journal: a save or a run start answers
+applies to an installation with store records and no enabled pair, or with a claim
+journal that names no operation of this installation (an apply finishes an interrupted
+one): a save or a run start answers
 `409 object_store_preserved`, the plan blocks with that code, the preflight returns a
 failing row with it, and a run checkpoint or a running step stops with it. A typed
 Remove confirmation (`remove <name>`) does not override it. The approval is the explicit

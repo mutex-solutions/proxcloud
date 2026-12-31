@@ -156,7 +156,9 @@ Browser upload uses the portal's login session, not API keys or project tokens. 
 
 ## Recover an interrupted ISO copy
 
-The API records each copy before sending its multipart POST to Proxmox. An uncertain copy keeps its disk quota and blocks other media, image, migration-file and template uploads on that provider. After a lost response, list the rows instead of resubmitting the URL.
+The API records each copy before sending its multipart POST to Proxmox. An uncertain copy keeps its disk quota and blocks other media, image, migration-file and template uploads on that provider. While a copy runs or is uncertain, a new URL or catalog import on that provider answers `409` before it downloads anything.
+
+One upload runs at a time on a provider. A URL or catalog import whose download has ended keeps its staged file and waits up to 61 minutes for its turn; the row stays `uploading`. Only after that, or when the API stops, it becomes `failed`. After a lost response, list the rows instead of resubmitting the URL.
 
 At startup and every ten minutes, the API checks a bounded batch of interrupted operations, even when the offer is closed. A stopped copy with an exact file becomes `ready`; confirmed absence becomes `failed`. Only an existing `deleting` row resumes removal. Recovery never repeats an upload or clears a copy by age.
 
