@@ -151,13 +151,17 @@ func (c *Client) nodesWithPendingEdit(ctx context.Context) (map[string][]string,
 }
 
 // foreignSDNEdits names the zones and vnets with a staged edit that is not ProxCloud's. ProxCloud makes and deletes
-// them and never changes one, so a changed one is somebody's edit, and so is the delete of a vnet without its alias.
+// them and changes nothing of one but a vnet's alias (RestoreNetworkOwners), a label that no apply acts on. So any other
+// change is somebody's edit, and so is the delete of a vnet without its alias.
 // Not seen: a new vnet or zone (it cuts nobody), and an edit of a subnet, a controller or a fabric.
 // ponytail: a project's zone or the routed platform vnet that was deleted, not applied, and made again with another
 // value reads as changed. The reason names it and an SDN apply ends it; the native SDN lock with rollback would too.
 func (c *Client) foreignSDNEdits(ctx context.Context) (out []string, err error) {
 	for _, kind := range []string{"zone", "vnet"} {
-		var rows []struct{ Zone, Vnet, State, Alias string }
+		var rows []struct {
+			Zone, Vnet, State, Alias string
+			Pending                  any
+		}
 		if err := c.get(ctx, "/cluster/sdn/"+kind+"s", url.Values{"pending": {"1"}}, &rows); err != nil {
 			return nil, err
 		}
@@ -167,7 +171,10 @@ func (c *Client) foreignSDNEdits(ctx context.Context) (out []string, err error) 
 				name = r.Vnet
 			}
 			_, _, tenant := aliasProject(r.Alias)
-			if r.State == "changed" || kind == "vnet" && r.State == "deleted" && !tenant && !strings.HasPrefix(r.Alias, PlatformAlias) {
+			pending, _ := r.Pending.(map[string]any)
+			_, label := pending["alias"]
+			label = label && len(pending) == 1 && kind == "vnet"
+			if r.State == "changed" && !label || kind == "vnet" && r.State == "deleted" && !tenant && !strings.HasPrefix(r.Alias, PlatformAlias) {
 				out = append(out, kind+" "+name)
 			}
 		}

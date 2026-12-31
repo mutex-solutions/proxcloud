@@ -112,6 +112,8 @@ func TestApplyGuard(t *testing.T) {
 		{name: "an unapplied node edit", network: on("pve2", edit), refused: "node pve2 has a network edit that was saved and not applied|Apply it or revert it there"},
 		{name: "both", bridge: "plat140", content: on("pve1", leg), network: on("pve2", edit), refused: "error plat140|pve2 has a network edit|Revert it there, or apply it only after the node leg command", not: "Apply it or"},
 		{name: "a staged VLAN tag of the platform vnet", vnets: `{"vnet":"plat140","zone":"lan","tag":140,"state":"changed","pending":{"tag":141}}`, refused: "SDN edit that was saved and not applied (vnet plat140)|Apply it or revert it there"},
+		{name: "the owner marker staged on a customer's vnet", vnets: `{"vnet":"v1","zone":"pcm0","state":"changed","pending":{"alias":"st:p1:web"}}`},
+		{name: "a tag staged beside the marker", vnets: `{"vnet":"v1","zone":"pcm0","state":"changed","pending":{"alias":"st:p1:web","tag":7}}`, refused: "(vnet v1)"},
 		{name: "a staged edit of a customer's vnet", vnets: `{"vnet":"v1","zone":"pcm0","alias":"st:p1:web","state":"changed"}`, refused: "(vnet v1)"},
 		{name: "a staged zone edit, and the delete of the platform vnet", zones: `{"zone":"lan","type":"vlan","state":"changed"}`, vnets: `{"vnet":"plat140","zone":"lan","state":"deleted"}`, refused: "(vnet plat140, zone lan)"},
 		{name: "ProxCloud's own staged work", zones: `{"zone":"pcm0","type":"simple","state":"new"},{"zone":"p0000001","type":"evpn","state":"deleted"}`,

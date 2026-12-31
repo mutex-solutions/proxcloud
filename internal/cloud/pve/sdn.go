@@ -129,6 +129,11 @@ func (c *Client) CreateSDNVnet(ctx context.Context, vnet, zone, alias string, ta
 	return c.post(ctx, "/cluster/sdn/vnets", form, nil)
 }
 
+// SetSDNVnetAlias stages a vnet's alias and leaves its other settings.
+func (c *Client) SetSDNVnetAlias(ctx context.Context, vnet, alias string) error {
+	return c.put(ctx, "/cluster/sdn/vnets/"+url.PathEscape(vnet), url.Values{"alias": {alias}}, nil)
+}
+
 func (c *Client) DeleteSDNVnet(ctx context.Context, vnet string) error {
 	err := c.delete(ctx, "/cluster/sdn/vnets/"+url.PathEscape(vnet), nil, nil)
 	if err != nil && IsNotFound(err) {

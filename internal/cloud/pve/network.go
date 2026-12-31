@@ -18,6 +18,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -26,10 +27,12 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
@@ -61,8 +64,49 @@ func (z ZoneConfig) Type() string {
 	return z.Kind
 }
 
-// OwnershipAlias is the vnet ownership marker — the ONE derivation.
+// OwnershipAlias is the ownership marker — the ONE derivation. A vnet's alias goes through VnetAlias.
 func OwnershipAlias(projectID, name string) string { return "st:" + projectID + ":" + name }
+
+// vnetAliasMax and vnetPlainName are what Proxmox keeps of a vnet alias (pve-network, SDN/VnetPlugin.pm): 256
+// characters of \w, space and some punctuation. On a write \w matches a letter of any language, but Proxmox reads its
+// own file as bytes, where it matches ASCII alone, and leaves an alias out that does not match: the vnet then has no
+// owner. A colon is left out here because one in front marks an encoded name.
+const vnetAliasMax = 256
+
+var vnetPlainName = regexp.MustCompile(`^[\w ()*+,\-./;<=>?@\[\]^]*$`)
+
+// VnetAlias is the ownership marker of a vnet in the form Proxmox keeps: "st:<project>:<name>", and for a name it would
+// refuse or lose "st:<project>::<name in base64url>". A name too long for the alias is cut (ValidNetworkName).
+func VnetAlias(projectID, name string) string {
+	alias := OwnershipAlias(projectID, name)
+	if len(alias) <= vnetAliasMax && vnetPlainName.MatchString(name) && !strings.HasSuffix(name, " ") {
+		return alias
+	}
+	for {
+		alias = OwnershipAlias(projectID, ":"+base64.RawURLEncoding.EncodeToString([]byte(name)))
+		if len(alias) <= vnetAliasMax || name == "" {
+			return alias
+		}
+		_, last := utf8.DecodeLastRuneInString(name)
+		name = name[:len(name)-last]
+	}
+}
+
+// ValidNetworkName reports whether a vnet alias holds the whole name.
+func ValidNetworkName(projectID, name string) bool {
+	_, kept, _ := aliasProject(VnetAlias(projectID, name))
+	return vnetName(kept) == name
+}
+
+// vnetName is the network's name out of the name part of its alias, in either form of VnetAlias.
+func vnetName(kept string) string {
+	if enc, ok := strings.CutPrefix(kept, ":"); ok {
+		if name, err := base64.RawURLEncoding.DecodeString(enc); err == nil {
+			return string(name)
+		}
+	}
+	return kept
+}
 
 // aliasProject splits an ownership alias; ok=false for foreign/unmanaged vnets.
 func aliasProject(alias string) (projectID, name string, ok bool) {
@@ -251,7 +295,7 @@ func (s *Service) CreateNetwork(ctx context.Context, req CreateNetworkReq) (*Net
 			tag = 100000
 		}
 	}
-	alias := OwnershipAlias(req.ProjectID, req.Name)
+	alias := VnetAlias(req.ProjectID, req.Name)
 	if err := s.C.CreateSDNVnet(ctx, vnetID, req.Zone.Key, alias, tag); err != nil {
 		return nil, err
 	}
@@ -309,6 +353,66 @@ func (s *Service) DeleteNetwork(ctx context.Context, projectID, vnetID string) e
 		}
 	}
 	return s.C.DeleteSDNVnet(ctx, vnetID)
+}
+
+// LostNetworkOwners finds the vnets of a project's NETWORK rows that have no alias at all, and answers the alias each one
+// had, by vnet id: Proxmox dropped the marker of a network whose name has a letter outside ASCII (VnetAlias). The row is
+// the proof of the owner: it names the vnet and its zone, and one of the vnet's subnets when it still lists any (a
+// delete that failed took them off). A vnet with another alias is somebody's and is never named. A marker that was
+// staged and not applied counts as lost: until the apply, a delete of the vnet reads as somebody's (foreignSDNEdits).
+func (s *Service) LostNetworkOwners(ctx context.Context, projectID string, rows []cloud.CloudResource) (map[string]string, error) {
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	var vnets []SDNVnet // as applied, with what waits for an apply in Pending
+	if err := s.C.get(ctx, "/cluster/sdn/vnets", url.Values{"pending": {"1"}}, &vnets); err != nil {
+		return nil, err
+	}
+	lost := map[string]string{}
+	for i := range rows {
+		row := &rows[i]
+		net, _ := row.Data["network"].(map[string]any)
+		name, _ := net["name"].(string)
+		alias := VnetAlias(projectID, name)
+		if row.Type != cloud.TypeNetwork || row.ProjectID != projectID || !slices.ContainsFunc(vnets, func(v SDNVnet) bool {
+			pending, _ := v.Pending.(map[string]any)
+			staged, waits := pending["alias"]
+			return v.Vnet == row.ExternalID && v.Zone == networkZone(row) && v.Alias == "" && (v.State == "" || v.State == "changed") &&
+				(!waits || staged == alias)
+		}) {
+			continue
+		}
+		if cidrs := NetworkCIDRs(row); len(cidrs) > 0 {
+			subs, err := s.C.ListSDNSubnets(ctx, row.ExternalID)
+			if err != nil {
+				return nil, err
+			}
+			if !slices.ContainsFunc(subs, func(sub SDNSubnet) bool { return slices.Contains(cidrs, sub.CIDR) }) {
+				continue
+			}
+		}
+		lost[row.ExternalID] = alias
+	}
+	return lost, nil
+}
+
+// RestoreNetworkOwners writes the marker back on the vnets LostNetworkOwners finds, and applies when there was one. The
+// caller holds the sdn-apply lock.
+func (s *Service) RestoreNetworkOwners(ctx context.Context, projectID string, rows []cloud.CloudResource) error {
+	lost, err := s.LostNetworkOwners(ctx, projectID, rows)
+	if err != nil || len(lost) == 0 {
+		return err
+	}
+	if err := s.BeforeApply(ctx); err != nil {
+		return err
+	}
+	for vnet, alias := range lost {
+		if err := s.C.SetSDNVnetAlias(ctx, vnet, alias); err != nil {
+			return err
+		}
+		slog.Info("pve network: owner marker written back", "vnet", vnet, "project", projectID)
+	}
+	return s.ApplyAndWait(ctx)
 }
 
 // TeardownProjectNetworks stages removal of every vnet the project owns, removes its
@@ -555,6 +659,32 @@ func isolationRules(pool string, blocked, sandbox []string, owner string, allow 
 		}
 		drop(src, SandboxDropCIDRs(pool, blocked))
 	}
+	return splitRules(out)
+}
+
+// splitRules writes a rule whose source or dest is longer than Proxmox takes (fwMaxAddrs) as one rule for each pair of
+// parts, in its place. Together they match what the one rule would.
+func splitRules(rules []FirewallRule) []FirewallRule {
+	parts := func(list string) (out []string) {
+		for len(list) > fwMaxAddrs {
+			i := strings.LastIndexByte(list[:fwMaxAddrs+1], ',')
+			if i < 0 {
+				break
+			}
+			out, list = append(out, list[:i]), list[i+1:]
+		}
+		return append(out, list)
+	}
+	out := make([]FirewallRule, 0, len(rules))
+	for _, r := range rules {
+		dests := parts(r.Dest)
+		for _, src := range parts(r.Source) {
+			for _, dst := range dests {
+				r.Source, r.Dest = src, dst
+				out = append(out, r)
+			}
+		}
+	}
 	return out
 }
 
@@ -639,12 +769,12 @@ func projectIsolationRules(projectID string, cidrs []string) []FirewallRule {
 	}
 	own := strings.Join(cidrs, ",")
 	c := isolationComment + ":" + projectID
-	return []FirewallRule{
+	return splitRules([]FirewallRule{
 		{Type: "forward", Action: "ACCEPT", Source: own, Dest: own, Enable: 1, Comment: c},
 		{Type: "in", Action: "ACCEPT", Proto: "udp", Source: own, Dest: own, DPort: "53,67", Enable: 1, Comment: c},
 		{Type: "in", Action: "ACCEPT", Proto: "tcp", Source: own, Dest: own, DPort: "53", Enable: 1, Comment: c},
 		{Type: "in", Action: "ACCEPT", Proto: "icmp", Source: own, Dest: own, Enable: 1, Comment: c},
-	}
+	})
 }
 
 // retainedGatewayDrops close the project's gateways where the IN DROP of the pool (isolationRules) does not: a network
@@ -661,10 +791,10 @@ func retainedGatewayDrops(projectID, pool string, cidrs []string) []FirewallRule
 		return nil
 	}
 	own, c := strings.Join(cidrs, ","), isolationComment+":"+projectID
-	return []FirewallRule{
+	return splitRules([]FirewallRule{
 		{Type: "in", Action: "DROP", Proto: "tcp", Source: own, Dest: own, DPort: "1:52,54:65535", Enable: 1, Comment: c},
 		{Type: "in", Action: "DROP", Proto: "udp", Source: own, Dest: own, DPort: "1:52,54:66,68:65535", Enable: 1, Comment: c},
-	}
+	})
 }
 
 func sameRule(a, b FirewallRule) bool {
@@ -788,10 +918,11 @@ func (s *Service) WriteProviderIsolation(ctx context.Context, pool string, block
 
 // IsolationDiffersOnlyIn reports whether this portal's provider-wide rules in place differ from the set of this
 // config in nothing but what names the networks own: with every rule from one of them left out (their DROPs and
-// the ACCEPTs above them) and each of them taken off the other rules' destinations, the two sets are the same,
-// rule for rule and each enabled. Then the tenant pool is fenced exactly as the config says, and the one thing
-// missing or left over is the fence of a range the caller is about to write or take away itself. False with the
-// datacenter firewall off or a node that did not report its networks. Read-only.
+// the ACCEPTs above them) and each of them taken off the other rules' destinations, the two sets are the same, in
+// order and each rule enabled; where a long list is cut into several rules (splitRules) does not count. Then the tenant
+// pool is fenced exactly as the config says, and the one thing missing or left over is the fence of a range the caller
+// is about to write or take away itself. False with the datacenter firewall off or a node that did not report its
+// networks. Read-only.
 func (s *Service) IsolationDiffersOnlyIn(ctx context.Context, own []string, pool string, blocked, sandbox []string, allow ...string) (bool, error) {
 	want, owner, _, _, complete, err := s.isolationWant(ctx, pool, blocked, sandbox, allow)
 	if err != nil || !complete || len(own) == 0 {
@@ -805,22 +936,29 @@ func (s *Service) IsolationDiffersOnlyIn(ctx context.Context, own []string, pool
 	if err != nil {
 		return false, err
 	}
-	without := func(list string) (string, bool) {
-		if list == "" {
-			return "", true
-		}
-		kept := slices.DeleteFunc(strings.Split(list, ","), func(c string) bool { return slices.Contains(own, c) })
-		return strings.Join(kept, ","), len(kept) > 0
+	without := func(list string) []string {
+		return slices.DeleteFunc(strings.Split(list, ","), func(c string) bool { return slices.Contains(own, c) })
 	}
-	strip := func(in []FirewallRule) []FirewallRule {
-		var out []FirewallRule
+	// One rule for each source and destination, sorted within rules that differ in nothing else.
+	strip := func(in []FirewallRule) (out []FirewallRule) {
+		first := 0
 		for _, r := range in {
-			src, ok1 := without(r.Source)
-			dst, ok2 := without(r.Dest)
-			if ok1 && ok2 {
-				r.Source, r.Dest = src, dst
-				out = append(out, r)
+			dests := without(r.Dest)
+			for _, src := range without(r.Source) {
+				for _, dst := range dests {
+					r.Source, r.Dest = src, dst
+					if n := len(out); n > 0 {
+						last := out[n-1]
+						if last.Source, last.Dest = src, dst; !sameLiveRule(last, r) {
+							first = n
+						}
+					}
+					out = append(out, r)
+				}
 			}
+			slices.SortFunc(out[min(first, len(out)):], func(a, b FirewallRule) int {
+				return cmp.Or(cmp.Compare(a.Source, b.Source), cmp.Compare(a.Dest, b.Dest))
+			})
 		}
 		return out
 	}
@@ -1384,7 +1522,7 @@ func (p *NetworkSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, 
 			ProjectID:  p.projectID,
 			Region:     p.region,
 			Type:       cloud.TypeNetwork,
-			Data:       NetworkData(v.Vnet, name, v.Zone, detail),
+			Data:       NetworkData(v.Vnet, vnetName(name), v.Zone, detail),
 			Info:       &cloud.Info{UpdatedAt: &now},
 		})
 	}

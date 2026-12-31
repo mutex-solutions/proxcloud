@@ -1,0 +1,5 @@
+### Fixed
+
+- A network can have a name in any language and with any punctuation except `:` and `;`. Before, a network named "mạng" or "Café" was created, and then Proxmox forgot whose it was: its servers did not reach the project's other subnets, it could not be changed or deleted, and the sync of the project's networks stopped. A name such as "R&D" was answered with "The compute backend is unavailable". Networks in that state are repaired by the next sync of the site, which applies the network configuration once for it. In Proxmox, the alias of such a network shows the name in an encoded form.
+- A project can have more than about 32 subnets. Before, Proxmox refused the firewall rules of the next one, and with them every later network change of the project. Long lists of `blockedCidrs`, `peerBlockedCidrs` and `sandboxCidrs` met the same limit and are written as well now.
+- When the firewall rules for an added subnet cannot be written, the subnet is taken back instead of going live with the next network change.
