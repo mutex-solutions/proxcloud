@@ -73,10 +73,11 @@ expire. See [creating once](api.md#creating-a-resource-once-idempotency-key) for
 
 Default to protecting data-bearing resources, including after import. A server's backups normally die with
 it. Have a recovery copy elsewhere. Save `data.pveUUID` only from a server detail response where both attachment
-fields were verified. On a deployment verified to support both guards, send the original `x-service-id` and
+fields were verified. At API level 8 or higher, send the original `x-service-id` and
 `DELETE /api/v1/project/{project}/cloud/{row}?type=SERVER&ifNoBackups=true&ifServerUUID={uuid}`.
 Never refresh a mismatching UUID into the same plan, send `deleteVolumes=true` on behalf of another resource,
-or retry without the guards. Older replicas may ignore unknown parameters. API level 7 alone is not evidence of support.
+or retry without the guards. A lower level ignores the unknown parameter: do not send the delete there, and do not
+run a plan while the portal is being updated.
 
 [Registered databases](managed-dbaas.md#database-lifecycle-registration) and
 [registered VM-worker clusters](managed-k8s.md#optional-cluster-lifecycle-registration) keep `DELETING` through Kubernetes
