@@ -457,6 +457,9 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 		case strings.HasPrefix(rest, "status/"):
 			reply(w, "UPID:pve1:1:1:1:qmstart:"+seg[3]+":x:")
 		case rest == "config":
+			for k := range strings.SplitSeq(r.Form.Get("delete"), ",") {
+				delete(vm.cfg, k)
+			}
 			for k := range r.Form {
 				vm.cfg[k] = r.Form.Get(k)
 			}

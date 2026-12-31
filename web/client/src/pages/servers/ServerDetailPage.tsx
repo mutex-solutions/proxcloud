@@ -1943,7 +1943,10 @@ function SnapshotsTab({
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Create image</DialogTitle>
-            <DialogDescription>Create a template image from this server's current disk.</DialogDescription>
+            <DialogDescription>
+              Create a template image from this server's current disk. Its accounts, passwords, SSH keys and machine ID
+              are copied to every server made from the image.
+            </DialogDescription>
           </DialogHeader>
           <div className="grid gap-2">
             <Label htmlFor="snap-name">Image name</Label>

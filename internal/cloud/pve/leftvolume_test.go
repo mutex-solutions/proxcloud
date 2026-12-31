@@ -218,6 +218,7 @@ func (f *leftSite) serve(w http.ResponseWriter, r *http.Request) {
 			cfg["ide2"] = "iso:iso/" + testSeedName + ",media=cdrom"
 			cfg["smbios1"] = smbiosWithSerial(cfg.Str("smbios1"), "private-seed")
 			cfg["tags"] = "proxcloud;pc-c-123"
+			cfg["cipassword"], cfg["sshkeys"], cfg["ipconfig0"], cfg["ipconfig1"] = "**********", "ssh-ed25519%20AAAA", "ip=192.0.2.9/24", "ip=dhcp"
 		}
 		f.configs[id] = cfg
 		exit := "OK"
