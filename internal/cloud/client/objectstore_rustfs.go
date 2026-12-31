@@ -173,6 +173,15 @@ func ValidBucketName(name string) bool {
 	return bucketNameRE.MatchString(name) && !strings.Contains(name, "..")
 }
 
+// reservedBucketNameRE holds the first path components the services gateway refuses on the S3 endpoint (the
+// "reserved" ACLs of deploy/charts/proxcloud-services-gateway/templates/haproxy.cfg.tpl). A bucket with such a name
+// can be created through the admin port and then answers 403 to every S3 call.
+var reservedBucketNameRE = regexp.MustCompile(`^(rustfs|minio|admin|console|api|ui|browser|static|assets|index[.]html|favicon[.]ico|` +
+	`metrics|prometheus|health|healthz|livez|readyz|debug|login|oauth|sts|swagger|openapi[.]json)$`)
+
+// ErrBucketNameReserved is returned when the store's gateway keeps the bucket name for itself.
+var ErrBucketNameReserved = errors.New("cloud: bucket name is reserved")
+
 // BackupProjectPolicyDeny lists the bucket-level actions the per-project backup user may never take, on any bucket:
 // the limited user of a database pod must not create or delete buckets, and must not rewrite bucket policy,
 // versioning, Object Lock, ACL or lifecycle (RustFS accepts s3:PutBucketLifecycle; s3:PutLifecycleConfiguration
@@ -762,6 +771,9 @@ func (r *rustfsBackend) stripFromOtherPolicies(ctx context.Context, bucket strin
 func (r *rustfsBackend) CreateBucket(ctx context.Context, o CreateBucketOpts) (map[string]any, error) {
 	if !ValidBucketName(o.Name) {
 		return nil, fmt.Errorf("rustfs: invalid bucket name %q", o.Name)
+	}
+	if reservedBucketNameRE.MatchString(o.Name) {
+		return nil, fmt.Errorf("%w: %s", ErrBucketNameReserved, o.Name)
 	}
 	ctx, release, err := r.lockPolicy(ctx)
 	if err != nil {

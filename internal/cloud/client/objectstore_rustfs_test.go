@@ -10,7 +10,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -301,6 +303,41 @@ func (s *countingStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, `{"info":{"servers":[{"state":"online","uptime":%d},{"state":"offline","uptime":0}]}}`, s.up)
 	default:
 		_, _ = io.WriteString(w, `{"quota":null}`)
+	}
+}
+
+// The services gateway answers 403 to every S3 call of a bucket named like one of its reserved paths, so such a
+// bucket is never created. The names are read from the gateway's own configuration.
+func TestRustFSCreateRefusesNamesTheGatewayReserves(t *testing.T) {
+	tpl, err := os.ReadFile("../../../deploy/charts/proxcloud-services-gateway/templates/haproxy.cfg.tpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, m := range regexp.MustCompile(`(?m)^  acl reserved path_reg -i \^/\((.+)\)\(/\|\$\)$`).FindAllStringSubmatch(string(tpl), -1) {
+		names = append(names, m[1])
+	}
+	if len(names) != strings.Count(string(tpl), "acl reserved ") || len(names) == 0 {
+		t.Fatalf("read %d of the gateway's reserved lists", len(names))
+	}
+	if want := "^(" + strings.Join(names, "|") + ")$"; reservedBucketNameRE.String() != want {
+		t.Errorf("the portal reserves %s, the gateway %s", reservedBucketNameRE, want)
+	}
+	var calls atomic.Int32
+	cc := rustfsClient(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
+	for _, name := range strings.Split(strings.ReplaceAll(strings.Join(names, "|"), "[.]", "."), "|") {
+		if !ValidBucketName(name) { // "ui" is too short for a bucket
+			continue
+		}
+		if _, err := cc.CreateBucket(t.Context(), CreateBucketOpts{Name: name}); !errors.Is(err, ErrBucketNameReserved) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Errorf("%d calls to the store", calls.Load())
+	}
+	if reservedBucketNameRE.MatchString("assets-prod") || reservedBucketNameRE.MatchString("my.api") {
+		t.Error("only the whole name is reserved")
 	}
 }
 

@@ -247,7 +247,8 @@ func (k *KCAdmin) DeleteIdP(ctx context.Context, alias string) error {
 const groupsMapperName = "idp_groups"
 
 // EnsureGroupsMapper copies the IdP's groups claim or attribute into the idp_groups user attribute
-// on every login.
+// on every login. Keycloak reads a dot in an OIDC claim name as a path into nested objects, so the dots of a
+// URL-style claim (https://example.com/groups) are escaped; resource.groups stays a path.
 func (k *KCAdmin) EnsureGroupsMapper(ctx context.Context, alias, protocol, claim string) error {
 	rep := map[string]any{"name": groupsMapperName, "identityProviderAlias": alias}
 	cfg := map[string]string{"user.attribute": "idp_groups", "syncMode": "FORCE"}
@@ -256,6 +257,9 @@ func (k *KCAdmin) EnsureGroupsMapper(ctx context.Context, alias, protocol, claim
 		cfg["attribute.name"] = claim
 	} else {
 		rep["identityProviderMapper"] = "oidc-user-attribute-idp-mapper"
+		if strings.Contains(claim, "://") && !strings.Contains(claim, `\`) { // a backslash: escaped by hand already
+			claim = strings.ReplaceAll(claim, ".", `\.`)
+		}
 		cfg["claim"] = claim
 	}
 	rep["config"] = cfg

@@ -12,7 +12,7 @@ The size and the number of objects shown for a bucket follow the store with a de
 
 Your operator may also charge for requests and for data downloaded from your buckets. Such a charge is added once a month, after the month has ended, as a line for each bucket on that month's bill. Ask your operator whether it applies to you and at which rates.
 
-> **Bucket names are globally unique.** A name is shared across the whole platform (just like Amazon S3), so if a name is already taken you'll need to choose another.
+> **Bucket names are globally unique.** A name is shared across the whole platform (just like Amazon S3), so if a name is already taken you'll need to choose another. On a RustFS store a few names, such as `assets`, `static`, `api` and `admin`, are reserved and refused.
 
 ## Working with objects
 
