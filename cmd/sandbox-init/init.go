@@ -35,7 +35,7 @@ const kubeEnvPrefix = "KUBERNETES_"
 // environment: everything except those entries.
 func splitEnv(environ []string) (map[string]string, []string) {
 	user := map[string]string{}
-	var list []string
+	list := []string{} // never nil: exec.Cmd reads that as "inherit everything"
 	for _, kv := range environ {
 		k, v, ok := strings.Cut(kv, "=")
 		if !ok || strings.HasPrefix(k, envPrefix) || strings.HasPrefix(k, kubeEnvPrefix) {

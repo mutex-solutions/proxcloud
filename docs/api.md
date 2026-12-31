@@ -529,7 +529,8 @@ A project cannot be deleted while it rents a server.
 `data.objectName`. A name that ends in `/` is a folder: everything under it is deleted, and an object of the same name
 without the `/` stays. `LIST_OBJECTS` returns folder names with the `/`. `DELETE_OBJECT`, `UPDATE_OBJECT` and `DOWNLOAD`
 without an `objectName`, `CREATE_FOLDER` without a `folderName`, and an upload without the `objectName` parameter answer
-`400`.
+`400`. An upload over the bucket's quota answers `409`, and `503` when the store is busy, as RustFS is for the first
+uploads after a quota was set: nothing was stored, send it again.
 
 `DELETE_OBJECT`, `UPDATE_OBJECT`, `UPDATE_BUCKET_METADATA`, `CREATE_FOLDER`, `DOWNLOAD` and an upload are each one event
 `CLOUD_RESOURCE_ACTION` in the audit log when they succeed, with the action and the bucket. A folder that is deleted is one

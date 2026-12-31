@@ -185,7 +185,7 @@ func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 				}
 			}
 			wantImages := 2
-			if o.Chart.Version == "0.5.2" { // 0.5.3 changes the log format, not the image.
+			if versionAtLeast(o.Chart.Version, "0.5.2") { // Later ones change the configuration, not the image.
 				wantImages = 1
 			}
 			if images = slices.Compact(images); len(images) != wantImages || slices.ContainsFunc(images, func(image string) bool { return !gatewayImagePinned(image) }) {

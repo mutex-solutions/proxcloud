@@ -882,7 +882,10 @@ not fail). The console shows it under the run. For mariadb the list is the files
 ([below](#the-backups-of-a-mariadb-database)). On postgresql, ferretdb and mysql, `CREATE_BACKUP` answers `409` while the
 backup asked for last is not completed: for an hour when it never began, for a day when it does not end. On a database chart
 before 0.8.1 each backup taken by hand, also the one before an upgrade or a change of the users, takes the one before it off
-the list. Its files stay in the store until the retention removes them.
+the list. Its files stay in the store until the retention removes them. On a chart before 0.8.2, a postgresql or ferretdb database that
+loses its schedule (`schedule: ""`) loses its scheduled backups from the list in the same way: update its chart first (`bump-chart`).
+From 0.8.2 its `ScheduledBackup` stays, suspended, and the list with it. A schedule that is set again takes its next backup at the next
+time of the schedule, or at once when one has passed meanwhile.
 
 **A database made before its platform had object storage** (postgresql, ferretdb, mariadb, mysql) is not wired
 by enabling the store, and neither is a ferretdb, mariadb or mysql database made by `v0.16`, whose store took

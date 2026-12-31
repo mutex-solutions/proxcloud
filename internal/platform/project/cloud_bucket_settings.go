@@ -89,7 +89,7 @@ func (h *Handler) failBucketFeature(w http.ResponseWriter, err error) {
 		return
 	}
 	if errors.Is(err, client.ErrObjectStoreBusy) {
-		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, err.Error())
+		h.fail(w, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, client.ErrObjectStoreBusy.Error()).WithCause(err))
 		return
 	}
 	// A malformed hand-edited policy is the CALLER's mistake — surface the parse detail as a 400 so the

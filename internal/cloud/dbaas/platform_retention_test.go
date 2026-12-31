@@ -136,7 +136,8 @@ func TestPlatformRetentionScheduleChanges(t *testing.T) {
 			for _, doc := range renderChart(t, dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)) {
 				objects[digStr(doc, "kind")] = doc
 			}
-			if objects["ScheduledBackup"] != nil || digStr(objects["ObjectStore"], "spec", "retentionPolicy") != strconv.Itoa(days)+"d" ||
+			// It owns the backups it made: they would leave the list with it.
+			if dig(objects["ScheduledBackup"], "spec", "suspend") != true || digStr(objects["ObjectStore"], "spec", "retentionPolicy") != strconv.Itoa(days)+"d" ||
 				digStr(objects["Backup"], "metadata", "name") != spec.ID+"-ondemand-20261213-012400" || !strings.Contains(asJSON(t, objects["Cluster"]), `"isWALArchiver":true`) {
 				t.Fatalf("wrong rendered policy for %d days with no schedule", days)
 			}

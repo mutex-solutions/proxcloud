@@ -71,30 +71,34 @@ spec:
   {{- with include "database-cluster.backupRetention" . }}
   retentionPolicy: {{ . | quote }}
   {{- end }}
-{{- with .Values.backup.schedule }}
 ---
 apiVersion: postgresql.cnpg.io/v1
 kind: ScheduledBackup
 metadata:
   name: {{ $name }}-schedule
   labels:
-    {{- include "database-cluster.labels" $ | nindent 4 }}
+    {{- include "database-cluster.labels" . | nindent 4 }}
   annotations:
     # After the Cluster (wave 0) is healthy again: turning backups on restarts the instances to add the plugin's
     # sidecar, and a backup that starts in a pod without it fails and is never tried again.
     argocd.argoproj.io/sync-wave: "1"
 spec:
   {{/* SIX fields — see database-cluster.backupCron6. A 5-field string here does
-       not fail, it runs at the wrong time. */}}
-  schedule: {{ include "database-cluster.backupCron6" $ | quote }}
+       not fail, it runs at the wrong time.
+       Without a schedule the object stays, suspended: it owns the Backup objects
+       it made, and Kubernetes deletes them with it, which emptied the list of
+       backups. The cron it needs all the same never runs then. */}}
+  schedule: {{ if .Values.backup.schedule }}{{ include "database-cluster.backupCron6" . | quote }}{{ else }}"0 0 0 1 1 *"{{ end }}
+  {{- if not .Values.backup.schedule }}
+  suspend: true
+  {{- end }}
   cluster:
-    name: {{ if eq $.Values.engine "ferretdb" }}{{ printf "%s-pg" $name }}{{ else }}{{ $name }}{{ end }}
+    name: {{ if eq .Values.engine "ferretdb" }}{{ printf "%s-pg" $name }}{{ else }}{{ $name }}{{ end }}
   method: plugin
   pluginConfiguration:
     name: barman-cloud.cloudnative-pg.io
   immediate: true
   backupOwnerReference: self
-{{- end }}
 {{- with .Values.backup.runAt }}
 ---
 {{/* On-demand run: the stamp is part of the NAME, so a new value produces a new

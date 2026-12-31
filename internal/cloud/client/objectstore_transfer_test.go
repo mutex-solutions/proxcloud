@@ -138,3 +138,28 @@ func TestObjectTransferHasNoTotalLimit(t *testing.T) {
 		t.Errorf("download from a store that hangs: %v", err)
 	}
 }
+
+// The body of an upload can be read once only, so there is no second try, which would hide the store's answer.
+func TestUploadIsSentOnceAndKeepsTheStoresAnswer(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_, _ = io.Copy(io.Discard, r.Body)
+		if strings.HasSuffix(r.URL.Path, "/busy") {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, "<Error><Code>SlowDown</Code></Error>")
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, "<Error><Code>InvalidRequest</Code><Message>Bucket quota exceeded.</Message></Error>")
+	}))
+	defer srv.Close()
+	cc := newTestCeph(t, srv.URL, true)
+	if err := cc.UploadBucketObject(t.Context(), "b1", "busy", "", 1, strings.NewReader("x")); !errors.Is(err, ErrObjectStoreBusy) || calls != 1 {
+		t.Errorf("busy store: %v after %d requests", err, calls)
+	}
+	err := cc.UploadBucketObject(t.Context(), "b1", "full", "", 1, strings.NewReader("x"))
+	if status, _ := StoreRefusal(err); status != http.StatusConflict {
+		t.Errorf("over the quota: %v", err)
+	}
+}

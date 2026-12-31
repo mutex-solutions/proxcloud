@@ -579,7 +579,11 @@ func (b *cephBackend) UploadBucketObject(ctx context.Context, bucket, objectName
 	_, err := b.s3.PutObject(ctx, &s3.PutObjectInput{
 		Bucket: &bucket, Key: &objectName, Body: sentObject{payload, idle},
 		ContentType: &contentType, ContentLength: &contentLength,
-	}, b.noTotalLimit, unsignedPayload)
+	}, b.noTotalLimit, unsignedPayload, sentOnce)
+	var reply *smithyhttp.ResponseError
+	if errors.As(err, &reply) && reply.HTTPStatusCode() == http.StatusServiceUnavailable {
+		return fmt.Errorf("%w: %w", ErrObjectStoreBusy, err)
+	}
 	return storeStalled(ctx, err)
 }
 
@@ -591,6 +595,9 @@ var errStoreStalled = errors.New("cloud: the object store stopped answering duri
 
 // unsignedPayload: a body that is read once cannot be hashed before it is sent.
 var unsignedPayload = s3.WithAPIOptions(v4.SwapComputePayloadSHA256ForUnsignedPayloadMiddleware)
+
+// sentOnce: a body that is read once cannot be sent again. A retry would fail on that and hide what the store answered.
+func sentOnce(o *s3.Options) { o.RetryMaxAttempts = 1 }
 
 // noTotalLimit drops the client's limit for a whole request, body included.
 func (b *cephBackend) noTotalLimit(o *s3.Options) {

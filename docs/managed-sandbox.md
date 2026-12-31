@@ -823,7 +823,9 @@ intent of the caller, a command under `timeout` in a shell line (the `timeout` o
 process group of its own when the shell started it as a child). A process the command started in the background and
 that stayed in the group lives on only when the command itself ends in time. A command that itself exits 124 at the
 very limit reads as killed. A process that left the group and holds the command's output keeps the call open until
-5 s past the timeout, and that 504 carries no `errors.details`.
+5 s past the timeout, and that 504 carries no `errors.details`. The command sees the variables of the image and of the
+create, as commands of the E2B SDKs do, and not the sandbox's own `PROXCLOUD_*`, with its access token, and
+`KUBERNETES_*`. A runtime from before `v0.20.0` still shows it those.
 
 Whether the runtime (`proxcloud-sandbox-runtime`, section 5.3) on the sandbox's node has the mode, the portal asks
 once per sandbox, before its first command, with `sandbox-init -ready -exec`: a question that carries nothing of the

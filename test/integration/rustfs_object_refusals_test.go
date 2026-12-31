@@ -4,10 +4,12 @@ package integration
 
 import (
 	"bytes"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
 )
@@ -73,5 +75,12 @@ func TestRustFSObjectNamesAndRefusals(t *testing.T) {
 	if err := cc.SetBucketQuota(ctx, bucket, 1<<20, 0, true); err != nil {
 		t.Fatal(err)
 	}
-	refused("upload over the quota", upload("big", make([]byte, 8<<20)), http.StatusConflict)
+	// RustFS answers 503 to the first uploads after a quota was set, and the portal passes that on: it cannot send a
+	// customer's stream twice.
+	err = upload("big", make([]byte, 8<<20))
+	for try := 0; errors.Is(err, client.ErrObjectStoreBusy) && try < 20; try++ {
+		time.Sleep(100 * time.Millisecond)
+		err = upload("big", make([]byte, 8<<20))
+	}
+	refused("upload over the quota", err, http.StatusConflict)
 }

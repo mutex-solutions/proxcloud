@@ -56,7 +56,10 @@ frontend tenant_https
   acl bucket_path path_reg ^/[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](/|$)
   acl reserved path_reg -i ^/(rustfs|minio|admin|console|api|ui|browser|static|assets|index[.]html|favicon[.]ico)(/|$)
   acl reserved path_reg -i ^/(metrics|prometheus|health|healthz|livez|readyz|debug|login|oauth|sts|swagger|openapi[.]json)(/|$)
-  acl ambiguous path_reg -i '(^|/)([.]|%2e){1,2}(/|$)' '%(00|25|2f|5c)' '[\\#]'
+  # An encoded percent sign is good unless what follows it turns into a dot segment, NUL, slash or backslash when
+  # something behind this decodes the path a second time.
+  acl ambiguous path_reg -i '(^|/)([.]|%2e|%25(2|%32)(e|%65|%45)){1,2}(/|$)' '%(00|2f|5c)' '[\\#]'
+  acl ambiguous path_reg -i '%25((0|%30)(0|%30)|(2|%32)(f|%66|%46)|(5|%35)(c|%63|%43))'
   http-request deny unless { url_beg / }
   http-request deny unless service_root or bucket_path
   http-request deny if service_root !{ method GET HEAD }
