@@ -32,6 +32,10 @@ func (r rentalRows) WriteRow(ctx context.Context, l metal.Lease, m metal.Machine
 	return err
 }
 
+func (r rentalRows) ResumeRow(context.Context, metal.Lease, metal.Machine, metal.NetworkBinding, time.Time) error {
+	return errors.New("not in these tests")
+}
+
 func (r rentalRows) EndRow(ctx context.Context, l metal.Lease, at time.Time) error {
 	tx, err := r.db.Tx(ctx)
 	if err == nil {

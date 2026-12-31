@@ -33,6 +33,9 @@ A project can rent only when it has a limit. On **Settings**, choose **Set a lim
 **Leases** lists every assignment, also ended ones. Open one to see its state, the state of its port with the time of the last check, and its receipts.
 
 - **Detach** closes the port of the server. The project loses the network connection and keeps the lease. The button is there while the port is wanted open.
+- **Restore** gives a rental back to its project after a port fault, with its disks and its address. The button is there while the rental is **Quarantined**. Find out first who changed the port. Each fault needs its own reference. The charge starts again with the restore; the time in quarantine is not charged.
 - **Return** records the authorized return. For a server that you assigned by hand, the address stays held until you record the isolation and the erase of the disks through the [Admin API](https://github.com/mutex-solutions/proxcloud/blob/main/docs/metal-delivery.md#stage-a-delivery). Such a server never comes back to stock.
+
+**Network: Down** says that the port of a delivered rental is not confirmed open, for example while its Proxmox node restarts. The portal opens it again by itself, and the charge goes on. **Check failed** has the reason.
 
 When a change is refused because the lease changed in the meantime, open the lease again and check its state before you repeat it.

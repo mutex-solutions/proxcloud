@@ -266,6 +266,10 @@ func (m metalMaintainer) Return(_ context.Context, id, project, evidence, actor 
 	return metal.Receipt{}, false, nil
 }
 
+func (m metalMaintainer) Restore(ctx context.Context, id, project, evidence, actor string) (metal.Receipt, bool, error) {
+	return m.Return(ctx, id, project, "restore "+evidence, actor)
+}
+
 func (m metalMaintainer) Disagreements() []string { return m.wrong }
 
 func TestMetalMaintenanceRoutes(t *testing.T) {
@@ -279,6 +283,8 @@ func TestMetalMaintenanceRoutes(t *testing.T) {
 		{false, true, "adopt", `{"evidence_ref":"OPS-1"}`, "", 404}, {true, false, "adopt", `{"evidence_ref":"OPS-1"}`, "", 403}, {true, true, "adopt", `{}`, "", 400}, {true, true, "adopt", `{"evidence_ref":"OPS-1"}`, "adopt OPS-1", 202},
 		{false, true, "return", `{"project_id":"p","evidence_ref":"OPS-1"}`, "", 404}, {true, false, "return", `{"project_id":"p","evidence_ref":"OPS-1"}`, "", 403}, {true, true, "return", `{"project_id":"p"}`, "", 400},
 		{true, true, "return", `{"project_id":"p","evidence_ref":"OPS-1"}`, "p OPS-1", 202},
+		{false, true, "restore", `{"project_id":"p","evidence_ref":"OPS-1"}`, "", 404}, {true, false, "restore", `{"project_id":"p","evidence_ref":"OPS-1"}`, "", 403}, {true, true, "restore", `{"project_id":"p"}`, "", 400},
+		{true, true, "restore", `{"project_id":"p","evidence_ref":"OPS-1"}`, "p restore OPS-1", 202},
 		{true, true, "release-quarantine", `{}`, "", 400}, {true, true, "release-quarantine", `{"force":true}`, "", 400}, {true, true, "release-quarantine", `{"evidence_ref":"OPS-1"}`, "OPS-1", 202},
 	} {
 		h := NewHandler(nil, nil, nil, nil, nil, "ops", "control")
@@ -293,7 +299,7 @@ func TestMetalMaintenanceRoutes(t *testing.T) {
 		router := chi.NewRouter()
 		h.Routes(router)
 		of := "machines"
-		if tc.path == "return" {
+		if tc.path == "return" || tc.path == "restore" {
 			of = "leases"
 		}
 		req := httptest.NewRequest("POST", "/metal/"+of+"/m1/"+tc.path, strings.NewReader(tc.body))

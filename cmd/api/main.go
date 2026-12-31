@@ -887,6 +887,7 @@ func run() error {
 					Customer: func(ctx context.Context, _ metal.Machine, b metal.NetworkBinding, off func(context.Context) error) (metal.CustomerPort, error) {
 						return projectH.MetalRentalPort(ctx, b, off)
 					},
+					Renew:  projectH.RenewMetalPort,
 					Images: metalImages(site.Rental.Images), DNS: site.Rental.DNS, Check: time.Minute,
 					Lease: cfg.Jobs.LeaseDuration, Poll: 5 * time.Second, Wait: 10 * time.Second, Workers: 4, Log: log,
 				}

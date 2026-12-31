@@ -56,8 +56,9 @@ func (h *Handler) QualifyMetalNode(ctx context.Context, in metal.QualificationRe
 }
 
 // checkMetalQualified is the gate before a machine's wire gets a use on its node: the node is of the configured site
-// and provider, and was qualified with the setup it has at this moment.
-func (h *Handler) checkMetalQualified(ctx context.Context, es *externalservice.ExternalService, ps *pve.Service, m metal.Identity) error {
+// and provider, and was qualified with the setup it has at this moment. For the port of a delivered machine a restart of
+// the node alone does not count.
+func (h *Handler) checkMetalQualified(ctx context.Context, es *externalservice.ExternalService, ps *pve.Service, m metal.Identity, delivered bool) error {
 	if h.metalSite == nil || es.ID != h.metalSite.ServiceID || m.Site != h.metalSite.Site {
 		return fmt.Errorf("%w: the machine is not at the site and provider of the Metal site file", metal.ErrConflict)
 	}
@@ -65,7 +66,7 @@ func (h *Handler) checkMetalQualified(ctx context.Context, es *externalservice.E
 	if err != nil {
 		return err
 	}
-	return h.metalNetwork.CheckQualified(ctx, m.ProxmoxNode, now)
+	return h.metalNetwork.CheckQualified(ctx, m.ProxmoxNode, now, delivered)
 }
 
 func (h *Handler) metalSetup(ctx context.Context, es *externalservice.ExternalService, ps *pve.Service, node string) (metal.Setup, error) {

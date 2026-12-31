@@ -113,7 +113,7 @@ func (h *Handler) metalPool(ctx context.Context, in metal.NetworkRequest, m meta
 	if !metalSubnetEligible(es.PVENetworkConfig(), in) {
 		return pool, nil, metal.ErrConflict
 	}
-	if err := h.checkMetalNetwork(ctx, es, ps, in, m); err != nil {
+	if err := h.checkMetalNetwork(ctx, es, ps, in, m, false); err != nil {
 		return pool, nil, err
 	}
 	cidr, gw, first, last, static, err := ps.VnetStaticPoolFor(ctx, in.VNet, in.CIDR)

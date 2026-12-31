@@ -31,16 +31,45 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
-// fakePVE is one cluster of one node with one template (901). Its only other VM is the port VM (210).
+// fakePVE is one cluster of one node with one template (901). Its other VMs are port VMs: 210, and 211 and 212.
 type fakePVE struct {
-	mu                     sync.Mutex
-	cfg, opts              map[string]any // of VM 210; nil cfg = no such VM
-	status, name           string
-	rules, cluster         []pve.FirewallRule
-	sets                   map[string][]map[string]any
-	group                  string // owner comment of the default group
-	down                   bool
-	starts, opens, deletes int
+	mu sync.Mutex
+	fakeVM
+	more                           [2]fakeVM
+	cluster                        []pve.FirewallRule
+	group                          string // owner comment of the default group
+	version                        string // of pve-manager
+	down, noStorage                bool
+	restarted                      bool // the node, a short time ago
+	starts, opens, deletes, clones int
+}
+
+type fakeVM struct {
+	cfg, opts    map[string]any // nil cfg = no such VM
+	status, name string
+	rules        []pve.FirewallRule
+	sets         map[string][]map[string]any
+	ruled        bool // the guest got its rules since it started
+}
+
+func (f *fakePVE) vm(id int) *fakeVM {
+	switch id {
+	case 210:
+		return &f.fakeVM
+	case 211, 212:
+		return &f.more[id-211]
+	}
+	return &fakeVM{}
+}
+
+// restart is a power cut of the node: every port VM is stopped at once, and none starts by itself.
+func (f *fakePVE) restart() {
+	f.do(func() {
+		f.restarted = true
+		for id := 210; id <= 212; id++ {
+			f.vm(id).status, f.vm(id).ruled = "stopped", false
+		}
+	})
 }
 
 var fakeTemplate = map[string]any{"tags": "pc-public;pc-img-debian-13", "template": 1, "scsihw": "virtio-scsi-single", "scsi0": "disks:base-901-disk-0,size=5G", "boot": "order=scsi0"}
@@ -66,18 +95,23 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 		return out
 	}
 	path := strings.TrimPrefix(r.URL.Path, "/api2/json")
-	const vm = "/nodes/node/qemu/210/"
-	if strings.HasPrefix(path+"/", vm) && f.cfg == nil {
+	id, vm := 210, "/nodes/node/qemu/210/"
+	if rest, ok := strings.CutPrefix(path, "/nodes/node/qemu/21"); ok && rest != "" {
+		id = 210 + int(rest[0]-'0')
+		vm = fmt.Sprintf("/nodes/node/qemu/%d/", id)
+	}
+	v := f.vm(id)
+	if strings.HasPrefix(path+"/", vm) && v.cfg == nil {
 		w.WriteHeader(http.StatusInternalServerError) // as Proxmox: the configuration file does not exist
 		return
 	}
-	switch key := r.Method + " " + strings.Replace(path, vm, "VM ", 1); key {
+	switch key := r.Method + " " + strings.Replace(path+"/", vm, "VM ", 1); strings.TrimSuffix(key, "/") {
 	case "GET /nodes":
 		reply([]map[string]any{{"node": "node", "status": "online"}})
 	case "GET /cluster/status":
 		reply([]map[string]any{{"type": "node", "name": "node", "ip": "192.0.2.11"}})
 	case "GET /nodes/node/status":
-		reply(map[string]any{"uptime": 3600})
+		reply(map[string]any{"uptime": map[bool]int{false: 3600, true: 60}[f.restarted]})
 	case "GET /nodes/node/time":
 		reply(map[string]any{"time": time.Now().Unix()})
 	case "GET /nodes/node/network":
@@ -85,7 +119,7 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 	case "GET /nodes/node/certificates/info":
 		reply([]map[string]any{{"filename": "pve-root-ca.pem", "fingerprint": strings.Repeat("a", 64)}})
 	case "GET /nodes/node/apt/versions":
-		reply([]map[string]any{{"Package": "pve-manager", "CurrentState": "Installed", "OldVersion": "9.3.1"}})
+		reply([]map[string]any{{"Package": "pve-manager", "CurrentState": "Installed", "OldVersion": "9.3.1" + f.version}})
 	case "GET /nodes/node/firewall/options":
 		reply(map[string]any{"nftables": 1})
 	case "GET /nodes/node/storage/disks/content":
@@ -111,95 +145,116 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 		rows := []map[string]any{{"type": "qemu", "vmid": 901, "node": "node", "name": "template", "pool": pve.TemplatePool, "status": "stopped", "template": 1, "tags": fakeTemplate["tags"]}}
 		if r.Form.Get("type") == "node" {
 			rows = []map[string]any{{"type": "node", "node": "node", "status": "online"}}
-		} else if f.cfg != nil {
-			rows = append(rows, map[string]any{"type": "qemu", "vmid": 210, "node": "node", "name": f.name, "pool": pve.MetalPortPool, "status": f.status, "tags": f.cfg["tags"]})
+		} else {
+			for id := 210; id <= 212; id++ {
+				if v := f.vm(id); v.cfg != nil {
+					rows = append(rows, map[string]any{"type": "qemu", "vmid": id, "node": "node", "name": v.name, "pool": pve.MetalPortPool, "status": v.status, "tags": v.cfg["tags"]})
+				}
+			}
 		}
 		reply(rows)
 	case "GET /cluster/nextid":
-		reply("210")
+		for id = 210; f.vm(id).cfg != nil; id++ {
+		}
+		reply(strconv.Itoa(id))
 	case "POST /pools":
 		reply(nil)
 	case "GET /pools/" + pve.MetalPortPool:
 		members := []map[string]any{}
-		if f.cfg != nil {
-			members = append(members, map[string]any{"node": "node", "vmid": 210, "type": "qemu"})
+		for id := 210; id <= 212; id++ {
+			if f.vm(id).cfg != nil {
+				members = append(members, map[string]any{"node": "node", "vmid": id, "type": "qemu"})
+			}
 		}
 		reply(map[string]any{"poolid": pve.MetalPortPool, "members": members})
 	case "GET /nodes/node/qemu/901/config":
 		reply(fakeTemplate)
 	case "POST /nodes/node/qemu/901/clone":
-		f.name, f.status, f.opts, f.rules, f.sets = r.Form.Get("name"), "stopped", map[string]any{}, nil, map[string][]map[string]any{}
-		f.cfg = map[string]any{"name": f.name, "digest": "digest", "scsihw": "virtio-scsi-single", "boot": "order=scsi0", "scsi0": "disks:vm-210-disk-0,size=5G",
-			"ide2": "disks:vm-210-cloudinit,media=cdrom", "smbios1": "uuid=21259988-4acf-4321-84c3-d364c4ef8054"}
+		f.clones++
+		id, _ = strconv.Atoi(r.Form.Get("newid"))
+		v = f.vm(id)
+		*v = fakeVM{name: r.Form.Get("name"), status: "stopped", opts: map[string]any{}, sets: map[string][]map[string]any{}}
+		v.cfg = map[string]any{"name": v.name, "digest": "digest", "scsihw": "virtio-scsi-single", "boot": "order=scsi0", "scsi0": fmt.Sprintf("disks:vm-%d-disk-0,size=5G", id),
+			"ide2": fmt.Sprintf("disks:vm-%d-cloudinit,media=cdrom", id), "smbios1": fmt.Sprintf("uuid=21259988-4acf-4321-84c3-d364c4ef8%03d", id)}
 		reply("UPID:node:1:1:1:qmclone:901:x:")
 	case "GET VM status/current":
-		reply(map[string]any{"status": f.status, "tags": f.cfg["tags"]})
+		reply(map[string]any{"status": v.status, "tags": v.cfg["tags"]})
 	case "GET VM config":
-		reply(f.cfg)
+		reply(v.cfg)
 	case "POST VM config":
 		if n := r.Form.Get("net0"); n != "" && !strings.Contains(n, "link_down=1") {
 			f.opens++
 		}
 		for k := range r.Form {
 			if k != "digest" {
-				f.cfg[k] = r.Form.Get(k)
+				v.cfg[k] = r.Form.Get(k)
 			}
 		}
 		reply("UPID:node:1:1:1:qmconfig:210:x:")
 	case "POST VM status/start":
+		if f.noStorage {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		f.starts++
-		f.status = "running"
+		v.status = "running"
 		reply("UPID:node:1:1:1:qmstart:210:x:")
 	case "POST VM status/stop":
-		f.status = "stopped"
+		v.status, v.ruled = "stopped", false
 		reply("UPID:node:1:1:1:qmstop:210:x:")
-	case "POST VM agent/ping", "POST VM agent/file-write":
+	case "POST VM agent/ping":
+		reply(nil)
+	case "POST VM agent/file-write":
+		v.ruled = true
 		reply(nil)
 	case "POST VM agent/exec":
 		reply(map[string]any{"pid": 1})
 	case "GET VM agent/exec-status":
-		reply(map[string]any{"exited": 1, "exitcode": 0, "out-data": "1 1"})
+		reply(map[string]any{"exited": 1, "exitcode": map[bool]int{false: 4}[v.ruled], "out-data": "1 1"})
 	case "GET VM snapshot":
 		reply([]map[string]any{{"name": "current"}})
 	case "GET VM firewall/options":
-		reply(f.opts)
+		reply(v.opts)
 	case "PUT VM firewall/options":
 		for k := range r.Form {
-			f.opts[k] = r.Form.Get(k)
+			v.opts[k] = r.Form.Get(k)
 		}
 		reply(nil)
 	case "GET VM firewall/rules":
-		reply(listed(f.rules))
+		reply(listed(v.rules))
 	case "POST VM firewall/rules":
-		f.rules = append([]pve.FirewallRule{rule()}, f.rules...)
-		reply(nil)
-	case "DELETE VM firewall/rules/0":
-		f.rules = f.rules[1:]
+		v.rules = append([]pve.FirewallRule{rule()}, v.rules...)
 		reply(nil)
 	case "GET VM firewall/ipset":
 		out := []map[string]any{}
-		for name := range f.sets {
+		for name := range v.sets {
 			out = append(out, map[string]any{"name": name})
 		}
 		reply(out)
 	case "POST VM firewall/ipset":
-		f.sets[r.Form.Get("name")] = []map[string]any{}
+		v.sets[r.Form.Get("name")] = []map[string]any{}
 		reply(nil)
 	case "GET VM firewall/ipset/ipfilter-net0":
-		reply(f.sets["ipfilter-net0"])
+		reply(v.sets["ipfilter-net0"])
 	case "POST VM firewall/ipset/ipfilter-net0":
-		f.sets["ipfilter-net0"] = append(f.sets["ipfilter-net0"], map[string]any{"cidr": strings.TrimSuffix(r.Form.Get("cidr"), "/32")})
+		v.sets["ipfilter-net0"] = append(v.sets["ipfilter-net0"], map[string]any{"cidr": strings.TrimSuffix(r.Form.Get("cidr"), "/32")})
 		reply(nil)
 	case "DELETE VM firewall/ipset/ipfilter-net0":
-		delete(f.sets, "ipfilter-net0")
+		delete(v.sets, "ipfilter-net0")
 		reply(nil)
-	case "DELETE /nodes/node/qemu/210":
-		f.cfg = nil
+	case "DELETE VM ":
+		v.cfg = nil
 		f.deletes++
 		reply("UPID:node:1:1:1:qmdestroy:210:x:")
 	default:
 		if strings.HasPrefix(key, "GET /nodes/node/tasks/") {
 			reply(map[string]any{"status": "stopped", "exitstatus": "OK"})
+			return
+		}
+		if pos, ok := strings.CutPrefix(key, "DELETE VM firewall/rules/"); ok {
+			i, _ := strconv.Atoi(strings.TrimSuffix(pos, "/"))
+			v.rules = slices.Delete(v.rules, i, i+1)
+			reply(nil)
 			return
 		}
 		w.WriteHeader(http.StatusInternalServerError)
@@ -214,9 +269,12 @@ func (f *fakePVE) do(change func()) {
 	change()
 }
 
-func (f *fakePVE) closed() (closed bool) {
+func (f *fakePVE) closed() bool { return f.closedVM(210) }
+
+func (f *fakePVE) closedVM(id int) (closed bool) {
 	f.do(func() {
-		closed = f.cfg == nil || strings.Contains(fmt.Sprint(f.cfg["net0"]), "link_down=1") && strings.Contains(fmt.Sprint(f.cfg["net1"]), "link_down=1")
+		v := f.vm(id)
+		closed = v.cfg == nil || strings.Contains(fmt.Sprint(v.cfg["net0"]), "link_down=1") && strings.Contains(fmt.Sprint(v.cfg["net1"]), "link_down=1")
 	})
 	return closed
 }
@@ -307,7 +365,7 @@ func (f *portFixture) change(action string) error {
 }
 
 func (f *portFixture) advance(action metal.Action) error {
-	in := metal.Transition{ProjectID: "p", Generation: f.l.Generation, Revision: f.lease().Revision, Action: action, EvidenceRef: fmt.Sprintf("%s-%d", action, f.lease().Revision)}
+	in := metal.Transition{ProjectID: "p", Generation: f.l.Generation, Revision: f.lease().Revision, Action: action, EvidenceRef: fmt.Sprintf("%s-%s-%d", action, f.l.ID, f.lease().Revision)}
 	if action == metal.VerifyHandover || action == metal.Retire {
 		in.Observation = &metal.Observation{Identity: f.m.Identity, PoweredOff: true, ForwardingClosed: true, PreviousPathGone: true}
 	}
@@ -347,7 +405,7 @@ func (f *portFixture) pass(wanted, seen string, verified bool, state metal.State
 	if p.Wanted != wanted || p.Seen != seen || p.Verified != verified || f.lease().State != state {
 		f.t.Fatalf("want %s/%s verified=%v %s, got %+v %s", wanted, seen, verified, state, p, f.lease().State)
 	}
-	if verified && f.pve.closed() != (seen != metal.PortCustomer) {
+	if verified && f.pve.closedVM(p.VMID) != (seen != metal.PortCustomer) {
 		f.t.Fatalf("the ledger says %s, Proxmox has %v", seen, f.pve.cfg)
 	}
 	return p

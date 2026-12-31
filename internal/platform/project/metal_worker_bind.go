@@ -79,7 +79,7 @@ func (h *Handler) BindMetalWorker(ctx context.Context, site, leaseID, requestID,
 		if err != nil {
 			return err
 		}
-		if err := h.checkMetalPort(work, port); err != nil {
+		if err := h.checkMetalPort(work, port, false); err != nil {
 			return metalPortErr(err)
 		}
 		ps, fw, addrs, err := h.workerFirewallTarget(work, ks, out.ClusterID)

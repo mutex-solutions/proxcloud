@@ -35,6 +35,8 @@ type Setup struct {
 // bootJitter covers the whole seconds and the delay between the two reads behind BootedAt. No node restarts faster.
 const bootJitter = 10 * time.Second
 
+const nodeRestarted = "the node was restarted"
+
 // Drift is what makes a node tested with was untested now, or "".
 func (was Setup) Drift(now Setup) string {
 	switch {
@@ -47,7 +49,7 @@ func (was Setup) Drift(now Setup) string {
 	case !maps.Equal(was.Packages, now.Packages):
 		return "the Proxmox packages on the node changed"
 	case now.BootedAt.Sub(was.BootedAt).Abs() > bootJitter:
-		return "the node was restarted"
+		return nodeRestarted
 	}
 	return ""
 }
@@ -94,8 +96,9 @@ func (s *Store) Qualifications(ctx context.Context) ([]Qualification, error) {
 }
 
 // CheckQualified refuses a node that was never qualified or whose setup is no longer the tested one, and ends the
-// qualification it refuses. Read now right before the call.
-func (s *Store) CheckQualified(ctx context.Context, node string, now Setup) error {
+// qualification it refuses. Read now right before the call. A port that was already open there (delivered) may open again
+// after a restart of the node: the guard on the node loads its rule before the wire comes up, or keeps the wire down.
+func (s *Store) CheckQualified(ctx context.Context, node string, now Setup, delivered bool) error {
 	var q Qualification
 	var read string
 	err := s.db.Pool.QueryRow(ctx, `SELECT record,record::text FROM metal_qualifications WHERE site=$1 AND node=$2`, now.Site, node).Scan(&q, &read)
@@ -104,6 +107,12 @@ func (s *Store) CheckQualified(ctx context.Context, node string, now Setup) erro
 	}
 	if err != nil {
 		return err
+	}
+	if delivered {
+		q.Setup.BootedAt = now.BootedAt
+		if q.Ended == nodeRestarted {
+			q.Ended = ""
+		}
 	}
 	why := cmp.Or(q.Ended, q.Setup.Drift(now))
 	if why == "" {

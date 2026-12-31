@@ -56,19 +56,31 @@ type Port struct {
 	Node       string     `json:"node,omitempty"`
 	VMID       int        `json:"vmid,omitempty"`
 	Revision   int64      `json:"lease_revision"`
-	enabled    bool       // the project
+	// Reopens: a stop of the port VM alone, as by a restart of its node, is no drift. So for a rental, and for a machine
+	// that is bound to a cluster.
+	Reopens bool `json:"-"`
+	// NetworkDown: a delivered rental of an enabled project whose port is not open, or could not be checked. The rental and its charge go on.
+	NetworkDown bool `json:"network_down,omitempty"`
+	enabled     bool // the project
 }
 
 // Open is what the port must be now: a project that is not enabled keeps a wanted port closed.
 func (p Port) Open() bool { return p.Wanted == PortCustomer && p.enabled }
 
+// networkDown is Port.NetworkDown of p (metal_ports), l (metal_leases) and j (project). A port that only waits for its next
+// check, as all do behind the restore fence, is not reported as down.
+const networkDown = `COALESCE(l.assignment_mode='rental' AND p.wanted='customer' AND j.doc->>'status'='ENABLED' AND NOT (p.seen='customer' AND p.check_error=''),false)`
+
+// reopens is Port.Reopens of l (metal_leases).
+const reopens = `(l.assignment_mode='rental' OR EXISTS(SELECT 1 FROM metal_worker_intents w WHERE w.lease_id=l.id AND w.cancelled IS NULL AND w.state IN ('joining','active','leaving')))`
+
 const ports = `SELECT p.lease_id, p.wanted, p.seen, p.checked_at IS NOT NULL AND p.check_error='', p.fault, p.check_error, p.task, p.checked_at,
-COALESCE(b.port_identity->>'Node',''), COALESCE((b.port_identity->>'VMID')::int,0), l.revision, COALESCE(j.doc->>'status','')='ENABLED'
+COALESCE(b.port_identity->>'Node',''), COALESCE((b.port_identity->>'VMID')::int,0), l.revision, ` + reopens + `, ` + networkDown + `, COALESCE(j.doc->>'status','')='ENABLED'
 FROM metal_ports p JOIN metal_leases l ON l.id=p.lease_id JOIN metal_network_bindings b ON b.lease_id=p.lease_id
 LEFT JOIN project j ON j.id=l.project_id WHERE p.lease_id=$1`
 
 func scanPort(row row) (p Port, err error) {
-	err = row.Scan(&p.LeaseID, &p.Wanted, &p.Seen, &p.Verified, &p.Fault, &p.CheckError, &p.LastTask, &p.CheckedAt, &p.Node, &p.VMID, &p.Revision, &p.enabled)
+	err = row.Scan(&p.LeaseID, &p.Wanted, &p.Seen, &p.Verified, &p.Fault, &p.CheckError, &p.LastTask, &p.CheckedAt, &p.Node, &p.VMID, &p.Revision, &p.Reopens, &p.NetworkDown, &p.enabled)
 	return p, rowError(err)
 }
 

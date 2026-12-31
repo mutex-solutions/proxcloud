@@ -218,7 +218,7 @@ func (s *Store) rentalStep(ctx context.Context, id string, step DeliveryStep, ou
 	if err != nil {
 		return Receipt{}, err
 	}
-	if (step == PrepareHandoff || step == ConfirmDelivery) && status != "ENABLED" {
+	if (step == PrepareHandoff || step == ConfirmDelivery || step == RestoreDelivery) && status != "ENABLED" {
 		return Receipt{}, fmt.Errorf("%w: the project is not enabled", ErrConflict)
 	}
 	next, err := nextRental(phase, l.State, step)
@@ -236,7 +236,7 @@ func (s *Store) rentalStep(ctx context.Context, id string, step DeliveryStep, ou
 		}
 	}
 	next, state := deliveryResult(phase, next, l.State, step, outcome)
-	if step == PrepareHandoff {
+	if step == PrepareHandoff || step == RestoreDelivery {
 		state = HandoverVerified
 	}
 	e.Phase, e.Outcome = next, outcome

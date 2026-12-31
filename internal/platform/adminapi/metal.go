@@ -42,6 +42,8 @@ type MetalMaintainer interface {
 	Begin(ctx context.Context, id, evidence, actor string) (metal.Maintenance, bool, error)
 	Adopt(ctx context.Context, id, evidence, actor string) (metal.Maintenance, bool, error)
 	Return(ctx context.Context, leaseID, projectID, evidence, actor string) (metal.Receipt, bool, error)
+	// Restore takes a rental that a port fault has quarantined back to its customer.
+	Restore(ctx context.Context, leaseID, projectID, evidence, actor string) (metal.Receipt, bool, error)
 	Disagreements() []string
 }
 
@@ -100,7 +102,8 @@ func (h *Handler) MetalRoutes(r chi.Router) {
 				r.Post("/machines/{id}/prepare", h.metalPrepare)
 				r.Post("/machines/{id}/release-quarantine", h.metalRelease)
 				r.Post("/machines/{id}/adopt", h.metalAdopt)
-				r.Post("/leases/{id}/return", h.metalReturn)
+				r.Post("/leases/{id}/return", h.metalRental(h.metalMaintain.Return))
+				r.Post("/leases/{id}/restore", h.metalRental(h.metalMaintain.Restore))
 				r.Get("/machines/{id}/maintenance", h.metalMaintenance)
 			}
 		}
@@ -357,28 +360,31 @@ func (h *Handler) metalEvidence(w http.ResponseWriter, r *http.Request, begin me
 	h.metalBegin(w, r, in.EvidenceRef, begin)
 }
 
-// metalReturn records the authorized return of a rental. The answer is that record, also to a repeat; the erase follows.
-func (h *Handler) metalReturn(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		ProjectID   string `json:"project_id"`
-		EvidenceRef string `json:"evidence_ref"`
+// metalRental records the authorized return of a rental, or its way back from quarantine. The answer is that record, also
+// to a repeat; the erase, or the opening of the port, follows.
+func (h *Handler) metalRental(record func(ctx context.Context, leaseID, projectID, evidence, actor string) (metal.Receipt, bool, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			ProjectID   string `json:"project_id"`
+			EvidenceRef string `json:"evidence_ref"`
+		}
+		if !metalBody(w, r, &in) {
+			return
+		}
+		if in.EvidenceRef == "" {
+			badRequest(w, "evidence_ref is required")
+			return
+		}
+		id := chi.URLParam(r, "id")
+		out, created, err := record(r.Context(), id, in.ProjectID, in.EvidenceRef, h.actorEvent(r).Actor.ID)
+		if metalError(w, err) {
+			return
+		}
+		if created {
+			h.logAdmin(r, "UPDATE", "METAL_LEASE", id, "")
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"data": out})
 	}
-	if !metalBody(w, r, &in) {
-		return
-	}
-	if in.EvidenceRef == "" {
-		badRequest(w, "evidence_ref is required")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	out, created, err := h.metalMaintain.Return(r.Context(), id, in.ProjectID, in.EvidenceRef, h.actorEvent(r).Actor.ID)
-	if metalError(w, err) {
-		return
-	}
-	if created {
-		h.logAdmin(r, "UPDATE", "METAL_LEASE", id, "")
-	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"data": out})
 }
 
 // metalBegin answers 202 with the work that is under way, also to a repeat.

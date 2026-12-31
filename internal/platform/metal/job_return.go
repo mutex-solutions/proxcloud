@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -72,6 +73,106 @@ func (r *Maintainer) Return(ctx context.Context, leaseID, projectID, evidence, a
 	}
 	if _, _, err := r.takeBack(ctx, leaseID, "", actor); err != nil && !errors.Is(err, ErrConflict) {
 		r.Log.Warn("metal return is recorded, its job starts later", "lease", leaseID, "err", err)
+	}
+	return out, created, nil
+}
+
+// Restore takes a delivered rental that a port fault has quarantined back to its customer: same machine, disks and
+// address. The engine must still show this installation. The port VM is made anew, and the port controller opens it after
+// the checks of an attach. The time in quarantine is not charged. A repeat answers the first record, until
+// the next fault: that one needs a new reference.
+func (r *Maintainer) Restore(ctx context.Context, leaseID, projectID, evidence, actor string) (out Receipt, created bool, err error) {
+	if !validID(leaseID) || !validID(projectID) || !validID(evidence) || actor == "" {
+		return out, false, ErrInvalid
+	}
+	if err := pgdoc.RejectInheritedTransaction(ctx); err != nil {
+		return out, false, err
+	}
+	s := r.Store
+	var l Lease
+	var mc Machine
+	// check finds the record of a repeat, or refuses what cannot be restored. It keeps the locks of the lease.
+	check := func(ctx context.Context) error {
+		var phase DeliveryPhase
+		var status string
+		var err error
+		if l, mc, phase, status, err = s.lockRental(ctx, leaseID); err != nil {
+			return err
+		}
+		if l.ProjectID != projectID {
+			return ErrNotFound
+		}
+		tx, err := s.db.Tx(ctx)
+		if err != nil {
+			return err
+		}
+		out, err = receipt(tx.QueryRow(ctx, receipts+` WHERE lease_id=$1 AND evidence_ref=$2 AND delivery->>'step'=$3
+AND revision > (SELECT max(revision) FROM metal_receipts WHERE lease_id=$1 AND state='quarantined')`, leaseID, evidence, RestoreDelivery))
+		if !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		var delivered, busy, used bool // only a delivery makes a row of the port controller
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM metal_ports WHERE lease_id=$1),EXISTS(SELECT 1 FROM metal_maintenance WHERE machine_id=$2 AND ended_at IS NULL),
+EXISTS(SELECT 1 FROM metal_receipts WHERE evidence_ref=$3)`, leaseID, mc.ID, evidence).Scan(&delivered, &busy, &used); err != nil {
+			return err
+		}
+		switch {
+		case phase != DeliveryHeld || l.State != Quarantined || mc.StockState != StockLeased || mc.Identity.Site != r.Wiring.Site || !delivered:
+			return fmt.Errorf("%w: only a delivered rental that a port fault has quarantined can be restored", ErrConflict)
+		case used:
+			return fmt.Errorf("%w: the reference %s is already in a receipt. Send a new one for this fault", ErrConflict, evidence)
+		case status != "ENABLED":
+			return ErrSuspended
+		case busy:
+			return ErrBusy
+		}
+		return nil
+	}
+	if err := s.db.WithTx(ctx, check); err != nil || out.Revision != 0 {
+		return out, false, err
+	}
+	run := &machineRun{Maintainer: r, m: &Maintenance{MachineID: mc.ID, LeaseID: l.ID}, mc: mc, l: l}
+	if _, err := run.installed(ctx); err != nil {
+		var no refusal
+		if errors.As(err, &no) {
+			err = fmt.Errorf("%w: %s", ErrConflict, no)
+		}
+		return out, false, err
+	}
+	if err := r.Renew(ctx, leaseID); err != nil {
+		return out, false, err
+	}
+	err = s.db.WithTx(ctx, func(ctx context.Context) error {
+		if err := check(ctx); err != nil || out.Revision != 0 {
+			return err
+		}
+		tx, err := s.db.Tx(ctx)
+		if err != nil {
+			return err
+		}
+		b, err := scanBinding(tx.QueryRow(ctx, `SELECT binding FROM metal_network_bindings WHERE lease_id=$1`, leaseID))
+		if err != nil {
+			return err
+		}
+		var at time.Time
+		if err := tx.QueryRow(ctx, cutOffAt, leaseID).Scan(&at); err != nil {
+			return err
+		}
+		if err := r.Rows.EndRow(ctx, l, at); err != nil { // the sweep may not have come to it yet
+			return err
+		}
+		// The proof makes the checkpoint look at the held address and the closed port.
+		if out, err = s.rentalStep(ctx, leaseID, RestoreDelivery, "verified", evidence, &DeliveryProof{IP: b.IP, Gateway: b.Gateway}, actor); err != nil {
+			return err
+		}
+		if err := s.maintenanceExec(ctx, `UPDATE metal_ports SET wanted='customer',seen='closed',fault='',check_error='',checked_at=NULL WHERE lease_id=$1 AND seen='deleted'`, leaseID); err != nil {
+			return err
+		}
+		created = true
+		return r.Rows.ResumeRow(ctx, l, mc, b, out.RecordedAt)
+	})
+	if err != nil {
+		return Receipt{}, false, writeError(err)
 	}
 	return out, created, nil
 }

@@ -40,7 +40,7 @@ type Receipt = {
   revision: number; state: string; action: string; evidence_ref: string; recorded_at: string; recorded_by: string
   ironic?: { outcome: string }; delivery?: { step: string; phase: string; outcome: string; node_uuid: string }
 }
-type Port = { stage_wanted: string; stage_seen: string; verified: boolean; fault?: string; check_error?: string; checked_at?: string }
+type Port = { stage_wanted: string; stage_seen: string; verified: boolean; fault?: string; check_error?: string; checked_at?: string; network_down?: boolean }
 type Qualification = { node: string; evidence_ref: string; qualified_at: string; qualified_by: string; ended?: string }
 type Limit = { project_id: string; max_machines: number; rentals: number }
 // The site file as it is, without the login of the engine.
@@ -334,6 +334,11 @@ function LeaseDialog({ lease: l, title, close, open }: { lease: Lease; title: st
       return { path: `/leases/${l.id}/transitions`, body: { ...fence, action: "begin_return", evidence_ref } }
     },
   })
+  const restore = (): Step => ({
+    title: `Restore ${title}`, action: "Restore", fields: <Reference label="Reference of your finding" />,
+    text: "The project gets the server back with its disks and its address, over a new port. The charge starts again now.",
+    request: (v) => ({ path: `/leases/${l.id}/restore`, body: { project_id: l.project_id, evidence_ref: v("evidence") } }),
+  })
   return (
     <Dialog open onOpenChange={(o) => !o && close()}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
@@ -344,6 +349,7 @@ function LeaseDialog({ lease: l, title, close, open }: { lease: Lease; title: st
         <Facts rows={[
           ["State", <StatusBadge key="state" status={l.state} />],
           ["Delivery", delivery ? <StatusBadge key="phase" status={delivery.phase} /> : "Not started"],
+          ...(port.data?.network_down ? [["Network", "Down. The portal connects the server again by itself"] as Fact] : []),
           ["Port", port.data ? `${port.data.stage_seen}${port.data.stage_wanted === port.data.stage_seen ? "" : `, ${port.data.stage_wanted} wanted`}${port.data.verified ? "" : " (not confirmed)"}` : "None"],
           ...(port.data ? [["Last check", port.data.checked_at ? fmtDateTime(port.data.checked_at) : "Not yet"] as Fact] : []),
           ...(port.data?.fault ? [["Fault", port.data.fault] as Fact] : []),
@@ -367,6 +373,7 @@ function LeaseDialog({ lease: l, title, close, open }: { lease: Lease; title: st
         </Table>
         <DialogFooter>
           {l.assignment_mode === "dedicated" && port.data?.stage_wanted === "customer" && <Button variant="outline" onClick={() => go(detach())}>Detach</Button>}
+          {l.assignment_mode === "rental" && l.state === "quarantined" && delivery?.phase === "quarantined" && port.data && <Button variant="outline" onClick={() => go(restore())}>Restore</Button>}
           {!ended && receipts.isSuccess && <Button variant="destructive" onClick={() => go(giveBack())}>Return</Button>}
         </DialogFooter>
       </DialogContent>

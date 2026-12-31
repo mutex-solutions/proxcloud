@@ -31,7 +31,7 @@ func (h *Handler) CheckMetalMachine(ctx context.Context, m metal.Machine) error 
 	if err != nil {
 		return err
 	}
-	return h.checkMetalQualified(ctx, es, ps, m.Identity)
+	return h.checkMetalQualified(ctx, es, ps, m.Identity, false)
 }
 
 // MetalMaintenancePort is the port VM of a machine that no project has. Its other side is the service network n, with
@@ -105,7 +105,7 @@ func (h *Handler) MetalRentalPort(ctx context.Context, b metal.NetworkBinding, o
 		if err := h.metalNetwork.CheckRental(ctx, b); err != nil {
 			return err
 		}
-		if err := h.checkMetalPort(ctx, p); err != nil {
+		if err := h.checkMetalPort(ctx, p, false); err != nil {
 			return err
 		}
 		return off(ctx)

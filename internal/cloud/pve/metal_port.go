@@ -123,6 +123,10 @@ var (
 	metalWire       = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]{1,14}$`)
 	errPortIdentity = conflictf("Metal port VM ownership could not be verified")
 	errPortBlocks   = conflictf("The port VM does not block the cluster APIs of former bindings as recorded")
+
+	// ErrPortRestarted comes with a refusal when nothing but a stop or a new start of the port VM stands against an open
+	// port: all that was recorded and set is as it was.
+	ErrPortRestarted = errors.New("the port VM was stopped or started again")
 )
 
 // portDrift names the failed check: a refusal must tell the operator what to repair.
@@ -497,6 +501,13 @@ func (p MetalPort) EnsurePort(ctx context.Context) error {
 //go:embed metal_port.py
 var metalGuest string
 
+// Exit codes of metalGuest: only the blocks of former cluster APIs differ, and the system has not had its rules since it
+// started.
+const (
+	guestBlocks    = 3
+	guestRestarted = 4
+)
+
 func (v portVM) guestArgs() []string {
 	return []string{v.MAC, strings.ToLower(nicMAC(v.nics(true)[1])), v.IP, v.Gateway, strconv.Itoa(v.MTU)}
 }
@@ -548,8 +559,11 @@ func (p MetalPort) guest(ctx context.Context, v portVM, mode string) (string, er
 	if err != nil {
 		return "", err
 	}
-	if exit == 3 {
+	if exit == guestBlocks {
 		return "", errPortBlocks
+	}
+	if exit == guestRestarted {
+		return "", fmt.Errorf("%w: %w", portDrift("the system of the port VM was started again"), ErrPortRestarted)
 	}
 	if exit != 0 {
 		return "", portDrift("the forwarding rules in the guest failed the " + mode + " step")
@@ -631,10 +645,8 @@ func (p MetalPort) workerRules(ctx context.Context) ([]FirewallRule, bool, error
 	return rules, partial, err
 }
 
+// verifyPortRules looks at the VM's state last: only a port with nothing else against it may count as restarted.
 func (p MetalPort) verifyPortRules(ctx context.Context, v portVM, opts map[string]string, worker []FirewallRule, partial bool) error {
-	if !v.running {
-		return portDrift(checkRunning)
-	}
 	if !v.settled() {
 		return portDrift(checkPending)
 	}
@@ -661,8 +673,7 @@ func (p MetalPort) verifyPortRules(ctx context.Context, v portVM, opts map[strin
 		if len(got) != len(want) || slices.ContainsFunc(want, func(r FirewallRule) bool { return !slices.Contains(got, r) }) {
 			return portDrift("the rules must allow the install services only")
 		}
-		_, err = p.guest(ctx, v, "check")
-		return err
+		return p.checkGuest(ctx, v)
 	}
 	seen := make([]bool, len(worker))
 	var group FirewallRule
@@ -695,6 +706,9 @@ func (p MetalPort) verifyPortRules(ctx context.Context, v portVM, opts map[strin
 
 // checkGuest is the guest's readback. A block that is missing or no longer wanted is no drift: it is put right in place.
 func (p MetalPort) checkGuest(ctx context.Context, v portVM) error {
+	if !v.running {
+		return fmt.Errorf("%w: %w", portDrift(checkRunning), ErrPortRestarted)
+	}
 	_, err := p.guest(ctx, v, "check")
 	if errors.Is(err, errPortBlocks) {
 		return p.install(ctx, v)

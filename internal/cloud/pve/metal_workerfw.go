@@ -2,6 +2,7 @@ package pve
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"slices"
 	"strings"
@@ -147,7 +148,8 @@ func (p MetalPort) RemoveWorkerPeers(ctx context.Context) error { return p.worke
 // FenceWorker takes the machine off the workers and its cluster API: no rule of the lease is left, and the port VM drops
 // every packet to the addresses in Blocked. The guest drops them before it forwards, so a connection that is already
 // open ends too, which a Proxmox rule would let live on. A port that is closed has no path and gets the block before it
-// opens again; neither has a VM that is gone.
+// opens again; neither has a VM that is gone, or one whose system started again and has no
+// rules yet.
 func (p MetalPort) FenceWorker(ctx context.Context) error {
 	if err := p.RemoveWorkerPeers(ctx); err != nil {
 		if id, gone, goneErr := p.gone(ctx); goneErr == nil && (gone || id == nil) {
@@ -159,7 +161,10 @@ func (p MetalPort) FenceWorker(ctx context.Context) error {
 	if err != nil || !v.running || v.isolated() {
 		return err
 	}
-	return p.checkGuest(ctx, v)
+	if err := p.checkGuest(ctx, v); !errors.Is(err, ErrPortRestarted) {
+		return err
+	}
+	return nil
 }
 
 func (p MetalPort) workerPeers(ctx context.Context, want []FirewallRule) error {

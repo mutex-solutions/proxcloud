@@ -1904,12 +1904,13 @@
       "enum": [
        "installing",
        "delivered",
+       "network_down",
        "suspended",
        "failed",
        "returning",
        "returned"
       ],
-      "description": "`suspended`: delivered, and without a network for now. `failed`: read `fault`."
+      "description": "`network_down`: delivered, and its connection is down or cannot be checked; it comes back without your help. `suspended`: delivered, and without a network while the project is not active. `failed`: read `fault`."
      },
      "step": {
       "type": "string",

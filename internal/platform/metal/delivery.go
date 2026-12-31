@@ -18,6 +18,8 @@ const (
 	RequestReturn    DeliveryStep = "request_return"
 	ConfirmIsolation DeliveryStep = "confirm_isolation"
 	RetireDelivery   DeliveryStep = "retire_delivery"
+	// RestoreDelivery takes a delivered rental out of the quarantine of a port fault. Only Maintainer.Restore records it.
+	RestoreDelivery DeliveryStep = "restore_delivery"
 	// ReturnToStock ends a rental. Only the machine job records it.
 	ReturnToStock DeliveryStep = "return_to_stock"
 	// WriteOff ends a rental whose machine never comes back to stock. Only RetireMachine records it.
@@ -145,6 +147,10 @@ func nextDelivery(phase DeliveryPhase, lease State, step DeliveryStep) (Delivery
 	case RequestReturn:
 		if (phase == AwaitingBoot || phase == Delivered) && lease == HandoverVerified || phase == DeliveryHeld && lease == Quarantined {
 			return ReturnHeld, nil
+		}
+	case RestoreDelivery:
+		if phase == DeliveryHeld && lease == Quarantined {
+			return Delivered, nil
 		}
 	case ConfirmIsolation:
 		if phase == ReturnHeld && (lease == Returning || lease == Quarantined) {

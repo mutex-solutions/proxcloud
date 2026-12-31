@@ -67,6 +67,7 @@ func newOrderFixture(t *testing.T) *orderFixture {
 	r.Customer = func(ctx context.Context, _ metal.Machine, n metal.NetworkBinding, off func(context.Context) error) (metal.CustomerPort, error) {
 		return f.h.MetalRentalPort(ctx, n, off)
 	}
+	r.Renew = f.h.RenewMetalPort
 	f.h.SetMetalRentals(project.MetalRentals{Runner: r, Classes: classes, Images: []project.MetalImage{{ID: "debian", Name: "Debian"}}, Orders: true})
 	f.h.Routes(f.router)
 	f.b.begin("")
@@ -367,6 +368,95 @@ func TestBareMetalOrderTakesAllOrNothing(t *testing.T) {
 		t.Fatalf("offered at another price: %v", x)
 	}
 	f.order("k")
+}
+
+// After a port fault the operator can give the server back to its customer: same machine, disks and address. The time
+// without it is not charged, and nothing but a delivered rental with a port fault comes back this way.
+func TestBareMetalRestoredAfterPortFault(t *testing.T) {
+	f := newOrderFixture(t)
+	if err := f.s.SetProjectLimit(f.ctx, "p", 1); err != nil {
+		t.Fatal(err)
+	}
+	id := f.order("k")
+	restore := func(evidence string) (metal.Receipt, bool, error) {
+		return f.b.runner.Restore(f.ctx, id, "p", evidence, "operator")
+	}
+	refused := func(when, evidence, why string) {
+		t.Helper()
+		if _, _, err := restore(evidence); !errors.Is(err, metal.ErrConflict) || !strings.Contains(err.Error(), why) {
+			t.Fatalf("%s: %v, want %q", when, err, why)
+		}
+	}
+	refused("installing", "OPS-1", "only a delivered rental")
+	f.b.drain()
+	f.reconcile(id)
+	refused("delivered", "OPS-1", "only a delivered rental")
+	ip := f.shows(id, nil)["ip"]
+
+	// Proxmox does not answer: the customer sees it, and nothing ends.
+	f.pve.do(func() { f.pve.down = true })
+	f.reconcile(id)
+	f.shows(id, map[string]any{"state": "network_down", "power": "on", "returnedAt": nil})
+	f.pve.do(func() { f.pve.down = false })
+	f.reconcile(id)
+	f.shows(id, map[string]any{"state": "delivered", "fault": nil})
+
+	f.b.engine.calls = nil
+	for n := 1; n <= 2; n++ { // also a second time
+		f.pve.do(func() { f.pve.cfg["net0"] = strings.Replace(f.pve.cfg["net0"].(string), "bridge=v1", "bridge=v2", 1) })
+		f.reconcile(id)
+		f.shows(id, map[string]any{"state": "failed"})
+		if n == 1 {
+			f.b.sweep() // the second time the restore itself ends the charge
+			f.project(project.StatusDisabled)
+			refused("disabled project", "OPS-1", "not enabled")
+			f.project(project.StatusEnabled)
+			was := f.b.engine.node["instance_uuid"]
+			f.b.engine.node["instance_uuid"] = "21259988-4acf-4321-84c3-d364c4ef8054"
+			refused("another installation", "OPS-1", "engine's record")
+			f.b.engine.node["instance_uuid"] = was
+			f.exec(`UPDATE metal_qualifications SET record=record||'{"ended":"fixture"}'`)
+			refused("node is not qualified", "OPS-1", "fixture")
+			f.exec(`UPDATE metal_qualifications SET record=record-'ended'`)
+			if _, _, err := f.b.runner.Restore(f.ctx, id, "other", "OPS-1", "operator"); !errors.Is(err, metal.ErrNotFound) {
+				t.Fatalf("another project: %v", err)
+			}
+		}
+		if n == 2 {
+			refused("the reference of the first restore", "OPS-1", "Send a new one")
+			f.shows(id, map[string]any{"state": "failed"})
+		}
+		evidence := fmt.Sprintf("OPS-%d", n)
+		r, created, err := restore(evidence)
+		if err != nil || !created || r.State != metal.HandoverVerified || r.Delivery.Phase != metal.Delivered || r.RecordedBy != "operator" {
+			t.Fatalf("restore %d: %+v %t %v", n, r, created, err)
+		}
+		f.shows(id, map[string]any{"state": "network_down"})
+		f.reconcile(id)
+		f.shows(id, map[string]any{"state": "delivered", "power": "on", "fault": nil, "ip": ip, "returnedAt": nil})
+		if again, created, err := restore(evidence); err != nil || created || again.Revision != r.Revision || f.pve.closed() {
+			t.Fatalf("a repeat: %+v %t %v", again, created, err)
+		}
+		// One row runs since the restore. The others ended when their fault was seen.
+		var running, ended int
+		var started time.Time
+		if err := f.db.Pool.QueryRow(f.ctx, `SELECT count(*),min((doc->>'createdAt')::timestamptz) FROM "cloudResource" WHERE doc->>'externalId'=$1`, id).Scan(&running, &started); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.db.Pool.QueryRow(f.ctx, `SELECT count(*) FROM "cloudResourceHistory" c WHERE doc->>'externalId'=$1 AND EXISTS
+(SELECT 1 FROM metal_receipts r WHERE r.lease_id=$1 AND r.action='port_fault' AND abs(extract(epoch FROM r.recorded_at-(c.doc->>'deletedAt')::timestamptz))<0.001)`, id).Scan(&ended); err != nil {
+			t.Fatal(err)
+		}
+		if running != 1 || ended != n || started.Sub(r.RecordedAt).Abs() > time.Millisecond {
+			t.Fatalf("charge after restore %d: %d rows since %s, want %s, %d ended", n, running, started, r.RecordedAt, ended)
+		}
+	}
+	if len(f.b.engine.calls) != 0 || f.b.engine.power != "power on" {
+		t.Fatalf("the machine was touched: %v, %s", f.b.engine.calls, f.b.engine.power)
+	}
+	f.call(202, "owner", "DELETE", "p/baremetal/"+id+"?name=db-1", "", "")
+	refused("returned", "OPS-3", "only a delivered rental")
+	f.b.stock(f.b.drain())
 }
 
 // A port that was changed in Proxmox cuts the server off. Its customer sees that, no longer pays, and can return it.
