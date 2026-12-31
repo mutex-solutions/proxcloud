@@ -69,6 +69,10 @@ func (h *Handler) dbaasCreate(w http.ResponseWriter, r *http.Request, u *user.Us
 		h.fail(w, httpx.BadRequest(err.Error()))
 		return
 	}
+	if msg := cfg.NewSystemImageRefusal(spec); msg != "" {
+		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, msg))
+		return
+	}
 	if msg := h.dbaasStorageRefusal(r.Context(), es, spec.StorageClass); msg != "" {
 		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, msg))
 		return

@@ -248,7 +248,7 @@ func TestDatabaseMariaDBRestoreAsksTheStore(t *testing.T) {
 	k.synced(source)
 	code, raw = call(http.MethodPost, "/project/p1/cloud/"+made.Data.ID+"/action", `{"action":"SET_BACKUP","data":{"schedule":"0 3 * * 0","retentionDays":5}}`)
 	if code != http.StatusConflict || !strings.Contains(raw, "0.6.4") {
-		t.Fatalf("another schedule on chart 0.1.0 answered %d %s, want 409", code, raw)
+		t.Fatalf("another schedule on chart 0.6.0 answered %d %s, want 409", code, raw)
 	}
 	k.change(func() {
 		k.apps[source]["spec"].(map[string]any)["source"].(map[string]any)["targetRevision"] = "0.6.4"

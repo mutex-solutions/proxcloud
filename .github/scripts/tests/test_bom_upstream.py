@@ -378,15 +378,15 @@ generated: "2026-12-25T00:00:00Z"
 
     def test_ironic_uses_the_metal3_release_tag_when_checking_a_digest(self):
         ironic, = [e for e in bu.pins([ROOT], [row("ironic")])]
-        self.assertEqual(ironic["version"], "release-39.0")
+        self.assertEqual(ironic["version"], "release-40.0")
         self.assertIn(bu.IRONIC_COMPOSE, ironic["places"])
         tag = ironic["version"]
         urls, index, *_ = oci_image("quay.io", "metal3-io/ironic", tag, "2026-12-20T00:00:00Z")
         web = Web({**urls, "https://quay.io/v2/metal3-io/ironic/tags/list?n=1000":
-                   b'{"tags": ["release-39.0", "release-40.0", "39.1.1.dev3", "latest"]}'})
+                   b'{"tags": ["release-39.0", "release-40.0", "release-41.0", "40.0.1.dev1", "latest"]}'})
         e = judged("ironic", tag, web, [bu.IRONIC + "@" + index])
-        self.assertEqual((e["newer"], e["rebuilt"], e["newest"]), (None, None, "release-40.0"))
-        self.assertIn(("GET", "https://quay.io/v2/metal3-io/ironic/manifests/release-39.0"), web.calls)
+        self.assertEqual((e["newer"], e["rebuilt"], e["newest"]), (None, None, "release-41.0"))
+        self.assertIn(("GET", "https://quay.io/v2/metal3-io/ironic/manifests/release-40.0"), web.calls)
 
     def test_the_token_goes_to_github_only(self):
         web = Web(self.KUBERNETES)

@@ -88,7 +88,7 @@
         "project": "proxcloud-dbaas",
         "chartRepo": "ghcr.io/mutex-solutions/charts",
         "chartName": "database-cluster",
-        "chartVersion": "0.5.0"
+        "chartVersion": "0.8.0"
       },
       "database": {
         "lbAddressPool": "dbaas-services",

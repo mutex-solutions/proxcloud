@@ -642,13 +642,15 @@ func (in *Installation) featureRows(changes []PlanChange, to *BOM) []PlanChange 
 		// 0.2.6 to 0.2.7 changes the proxy's image alone.
 		const proxyOnly = " This move changes only the image of sandbox-proxy: its replicas are replaced one at a time, and a connection through a replaced replica, to a " +
 			"sandbox or to a function, that is still open two minutes later is cut once. Running sandboxes stay, and no machine is replaced."
+		// 0.3.2 brings a newer agent-sandbox controller, one pod without customer workload.
+		const controller = " The agent-sandbox controller restarts: a sandbox that is started or ended in those seconds waits for it."
 		after := proxy
 		switch {
 		case row.From == "0.2.6" && row.To == "0.2.7":
 			after = proxyOnly
-		case row.To == "0.3.2" && versionAtLeast(row.From, "0.2.8"): // the runtime image alone, the same gVisor
-			after = " This move changes only the image that brings the sandbox runtime to the machines: the node-setup pods are replaced, one sandbox machine at a time. " +
-				"No other pod is restarted: the proxy stays up and keeps its connections. Running sandboxes and function instances stay. " +
+		case row.To == "0.3.2" && versionAtLeast(row.From, "0.2.8"): // the runtime image and the controller, the same gVisor
+			after = " This move changes the image that brings the sandbox runtime to the machines: the node-setup pods are replaced, one sandbox machine at a time." + controller +
+				" No other pod is restarted: the proxy stays up and keeps its connections. Running sandboxes and function instances stay. " +
 				"gVisor and containerd are not touched, and no machine is replaced."
 		case row.To == "0.3.2" || row.To == "0.3.0" || row.To == "0.2.8":
 			after = " The node-setup pods update gVisor on every sandbox machine, one at a time. The telemetry and template prepull pods restart. " +
@@ -657,6 +659,9 @@ func (in *Installation) featureRows(changes []PlanChange, to *BOM) []PlanChange 
 				after += " The image of sandbox-proxy changes: its replicas are replaced one at a time, and a connection still open through a replica when it stops is cut once."
 			} else {
 				after += " The proxy stays up and keeps its connections."
+			}
+			if row.To == "0.3.2" {
+				after += controller
 			}
 		}
 		switch mode {

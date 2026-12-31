@@ -31,12 +31,14 @@ combined API or media listeners.
 
 ## Inputs and provenance
 
-- The [Metal3 Quay tag metadata](https://quay.io/api/v1/repository/metal3-io/ironic/tag/?specificTag=release-39.0)
+- The [Metal3 Quay tag metadata](https://quay.io/api/v1/repository/metal3-io/ironic/tag/?specificTag=release-40.0)
   identifies the pinned Linux amd64 image
-  `quay.io/metal3-io/ironic@sha256:90ca9694f1eecd085bf7765a23e0fc8f014477cefc7f0b70d8da20d4dd408ca7` (registry tag `release-39.0`).
-  Its [immutable build source](https://github.com/metal3-io/ironic-image/tree/9a8b43fb751880ff45ef0b4c15cead17cba1f127)
-  selects [Ironic `eacfecc3`](https://opendev.org/openstack/ironic/commit/eacfecc398535f7e2ef8d5cd71ed3b2ab8eac8d3):
-  `39.1.1.dev3` on `stable/2026.2`, not exactly tag `39.1.0`. No Ironic patches, fork or image rebuild.
+  `quay.io/metal3-io/ironic@sha256:388c1420dcde9b7bbcb1a7ec8ce8803720becf125cc8db4b160ba9bfca67fbb6` (registry tag `release-40.0`).
+  Its [immutable build source](https://github.com/metal3-io/ironic-image/tree/508c796bed1df2987de2398f7edaa4ecdb30ba75)
+  selects [Ironic `3e58211d`](https://opendev.org/openstack/ironic/commit/3e58211d98f748a0ba5cd702931c0675a716e334):
+  `40.0.1.dev1` on `bugfix/40.0`, not exactly tag `40.0.0`. No Ironic patches, fork or image rebuild.
+  `release-39.0` was left because its newest build keeps Python libraries with known high and critical findings that
+  have a fix. Both have the same database schema: `ironic-dbsync` of 40.0 changes nothing in a database made by 39.0.
 - The [official Docker Hub MariaDB 11.8 index](https://hub.docker.com/v2/repositories/library/mariadb/tags/11.8)
   returned `docker.io/library/mariadb@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8` (registry tag `11.8.10`).
   These are provenance checks of the registry references, not image signature verification,

@@ -16,9 +16,34 @@ const (
 	runtime032 = "ghcr.io/mutex-solutions/proxcloud-sandbox-runtime:dev-a77da90@sha256:81c78fc1155a24069b8083a7d8fd91dac4491eda91ab678c8581a1070a7612f7"
 )
 
+// withController109 puts agent-sandbox v1.0.9 back into a render of chart 0.3.2 (v1.0.13): the image of the controller, the
+// header of the vendored file and one optional field of the SandboxWarmPool CRD, which nothing of ours sets.
+func withController109(t *testing.T, out []byte) []byte {
+	t.Helper()
+	for _, c := range [][2]string{
+		{"agent-sandbox-controller:v1.0.13\n", "agent-sandbox-controller:v1.0.9\n"},
+		{"agent-sandbox v1.0.13, vendored", "agent-sandbox v1.0.9, vendored"},
+		{"/releases/download/v1.0.13/", "/releases/download/v1.0.9/"},
+		{"(sha256 prefix 3d474efa7e5b5dae)", "(sha256 prefix 4bf9ee5558e9a663)"},
+		{sandboxGraceField, ""},
+	} {
+		if bytes.Count(out, []byte(c[0])) != 1 {
+			t.Fatalf("the render has %q %d times, want once", c[0], bytes.Count(out, []byte(c[0])))
+		}
+		out = bytes.Replace(out, []byte(c[0]), []byte(c[1]), 1)
+	}
+	return out
+}
+
+const sandboxGraceField = `              readinessGracePeriodSeconds:
+                format: int32
+                minimum: 30
+                type: integer
+`
+
 func TestSandboxBuildChartOff(t *testing.T) {
 	helm := helmBin(t)
-	// Raw 0.2.8 renders (Helm v3.21.4). Only the runtime image differs since (0.3.2).
+	// Raw 0.2.8 renders (Helm v3.21.4). Only the runtime image and agent-sandbox differ since (0.3.2).
 	for example, want := range map[string]string{
 		"separate-functions": "865627474b4e6545eb71704c0c6b7c941d2aae90e3b5857da8fcda0d149e59dc",
 		"separate":           "e35040de0164d7f19e827be3e90b07b573b560ae3c864d74380bb6777cdc45ee",
@@ -31,7 +56,7 @@ func TestSandboxBuildChartOff(t *testing.T) {
 				if err != nil {
 					t.Fatalf("helm template: %v\n%s", err, out)
 				}
-				out = bytes.ReplaceAll(out, []byte(runtime032), []byte(runtime025))
+				out = bytes.ReplaceAll(withController109(t, out), []byte(runtime032), []byte(runtime025))
 				if got := fmt.Sprintf("%x", sha256.Sum256(out)); got != want {
 					t.Errorf("disabled render differs from 0.2.8: got %s, want %s", got, want)
 				}
@@ -40,8 +65,8 @@ func TestSandboxBuildChartOff(t *testing.T) {
 	}
 }
 
-// The moves from the published 0.3.0 and 0.3.1 to the chart in the tree (0.3.2): node-setup's runtime image alone, so its
-// pods are replaced one machine at a time and no other pod is. From 0.3.0, with builds on, the build namespace's policy
+// The moves from the published 0.3.0 and 0.3.1 to the chart in the tree (0.3.2): node-setup's runtime image, so its pods are
+// replaced one machine at a time, and the agent-sandbox controller. No other pod is replaced. From 0.3.0, with builds on, the build namespace's policy
 // gains its deny too. The plan says the same.
 func TestSandboxChartMoveFrom030(t *testing.T) {
 	helm := helmBin(t)
@@ -59,6 +84,9 @@ func TestSandboxChartMoveFrom030(t *testing.T) {
 					out, err := sandboxRenderOf(helm, chart, example, extra...)
 					if err != nil {
 						t.Fatalf("%s: helm template: %v\n%s", name, err, out)
+					}
+					if chart == sandboxBuildChart {
+						out = withController109(t, out)
 					}
 					objects := map[string]map[string]any{}
 					for _, o := range yamlObjects(t, out) {

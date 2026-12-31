@@ -384,6 +384,42 @@ func TestDbaasRetiredVersion(t *testing.T) {
 	}
 }
 
+// A new PostgreSQL database never starts on Debian 11, the only images of a chart before 0.6.0. Other engines and a restore,
+// which needs the image of its source, are as before.
+func TestDbaasNewPostgresNeedsAMaintainedImage(t *testing.T) {
+	for _, tc := range []struct {
+		engine, chart string
+		refused       bool
+	}{
+		{dbaas.EnginePostgreSQL, "0.5.3", true}, {dbaas.EnginePostgreSQL, "0.6.0", false}, {dbaas.EnginePostgreSQL, "0.8.0", false},
+		{dbaas.EngineValkey, "0.5.3", false},
+	} {
+		h, a, p, es, _ := readInvariantFixture(tc.engine, 1, false)
+		old, _ := h.dbaasFor(es)
+		cfg := old.Config()
+		cfg.ChartVersion = tc.chart
+		cfg.Limits = dbaas.Limits{MaxCPU: 32, MaxMemoryGiB: 128, MaxStorageGiB: 2048}
+		spec := dbaas.DatabaseSpec{Engine: tc.engine, RestoreFrom: &dbaas.RestoreSource{}}
+		if msg := cfg.NewSystemImageRefusal(spec); msg != "" {
+			t.Errorf("%s on chart %s: a restore is refused: %s", tc.engine, tc.chart, msg)
+		}
+		if spec.RestoreFrom = nil; (cfg.NewSystemImageRefusal(spec) != "") != tc.refused {
+			t.Errorf("%s on chart %s: refused %v, want %v", tc.engine, tc.chart, !tc.refused, tc.refused)
+		}
+		if !tc.refused {
+			continue
+		}
+		svc := dbaas.NewWithAPI(a, cfg, "service")
+		h.dbaasFor = func(*externalservice.ExternalService) (*dbaas.Service, error) { return svc, nil }
+		w := httptest.NewRecorder()
+		h.dbaasCreate(w, httptest.NewRequest(http.MethodPost, "/fixture", nil), nil, p, es, providers.CreateRequest{Type: cloud.TypeDatabaseCluster, Data: map[string]any{
+			"name": "fixture", "engine": tc.engine, "version": "fixture", "replicas": float64(1), "cpu": float64(2), "memoryGiB": float64(4), "storageGiB": float64(20)}})
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "pin a newer chart") || a.applies != 0 || a.secretWrites != 0 {
+			t.Errorf("%s on chart %s: %d %s, %d applies", tc.engine, tc.chart, w.Code, w.Body, a.applies)
+		}
+	}
+}
+
 // SCALE_REPLICAS writes the location's placement for the instances it adds, takes the provider's chart where that has the
 // switchover (dbaas.SetInstances) and decides on the chart the database then has, and refuses before anything is written. The replica counts of the engine stay a limit of their own.
 func TestDbaasScalePlacement(t *testing.T) {
@@ -532,7 +568,7 @@ func TestDbaasSizesAreWholeNumbers(t *testing.T) {
 			h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 1, false)
 			old, _ := h.dbaasFor(es)
 			cfg := old.Config()
-			cfg.Limits = limits
+			cfg.Limits, cfg.ChartVersion = limits, "0.8.0"
 			readInvariantValues(a.app)["autoscale"] = map[string]any{"enabled": true, "maxCpu": float64(16)}
 			api := &createStopAPI{readInvariantAPI: a}
 			svc := dbaas.NewWithAPI(api, cfg, es.ID)

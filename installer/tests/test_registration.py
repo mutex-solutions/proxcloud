@@ -360,6 +360,7 @@ class BackupKeyTests(unittest.TestCase):
     changes the old one, with a kubectl that lists Secrets and backups, a portal and a store."""
     STORE = {"mode": "vm", "endpoint": "https://s3.example.test", "internalEndpoint": "http://192.0.2.5:9000"}
     CREATED = next(item for item in TASKS["Register the managed-service providers"]["loop"] if item["config"]["provider"] == "dbaas")
+    REPO = DEFAULTS["services"]["chart_repo"]
     ROTATE = yaml.safe_load((INSTALLER / "playbooks/47-backup-key.yml").read_text())[0]
     OLD, NEW = "pc-db-p1/pc-d-aaaaaaa1-backup-s3 Y25wZy1iYWNrdXBzLXN2Yw==", "pc-db-p1/pc-d-aaaaaaa1-backup-s3 Y25wZy1iYWNrdXAtcDEtZGIx"
 
@@ -369,7 +370,7 @@ class BackupKeyTests(unittest.TestCase):
             "lbAddressPool": "services", "engines": {"postgresql": {"versions": ["17"], "default": "17"}},
             "backup": {"endpoint": endpoint, "bucket": bucket, "prefix": "backups", **backup}}}}
 
-    def run_tasks(self, tasks, rows, secrets="", backups="", recoveries="", old_secret="old-secret"):
+    def run_tasks(self, tasks, rows, secrets="", backups="", recoveries="", old_secret="old-secret", charts=""):
         """(exit code, PUTs to the portal, calls to the store, the secret file afterwards, output)"""
         puts, calls = [], []
 
@@ -401,7 +402,7 @@ class BackupKeyTests(unittest.TestCase):
             (root / "object-store.json").write_text(json.dumps({**self.STORE, "internalEndpoint": url}))
             (root / "admin-api-key.json").write_text('{"id": "pk", "secretKey": "NOT-IN-ANY-ANSWER"}')
             (root / "rustfs-cnpg-secret").write_text(old_secret + "\n")
-            (root / "kubectl").write_text('#!/bin/sh\n[ "$KUBECONFIG" = /root/services.kubeconfig ] || exit 1\ncase "$*" in *" secrets "*) printf "%s\\n" "$SECRETS";; *" backups.postgresql.cnpg.io "*) printf "%s\\n" "$BACKUPS";; *" pods -l cnpg.io/jobRole=full-recovery "*) printf "%s\\n" "$RECOVERIES";; *) exit 1;; esac\n')
+            (root / "kubectl").write_text('#!/bin/sh\n[ "$KUBECONFIG" = /root/services.kubeconfig ] || exit 1\ncase "$*" in *"/pc-registry:5000/proxy/v2/charts/database-cluster/tags/list") printf "%s\\n" "$CHARTS";; *" secrets "*) printf "%s\\n" "$SECRETS";; *" backups.postgresql.cnpg.io "*) printf "%s\\n" "$BACKUPS";; *" pods -l cnpg.io/jobRole=full-recovery "*) printf "%s\\n" "$RECOVERIES";; *) exit 1;; esac\n')
             (root / "kubectl").chmod(0o755)
             for row in rows:
                 backup = row["config"]["database"]["backup"]
@@ -409,8 +410,9 @@ class BackupKeyTests(unittest.TestCase):
             for script in ("files", "tasks"):
                 (root / script).symlink_to(INSTALLER / "playbooks" / script)
             play = {"hosts": "localhost", "connection": "local", "gather_facts": False,
-                    "environment": {"PATH": f"{root}:/usr/bin:/bin", "SECRETS": secrets, "BACKUPS": backups, "RECOVERIES": recoveries},
-                    "vars": {**self.ROTATE["vars"], "pc": {"mode": "split", "provider": {"name": "Fixture"}, "namespace": "x", "object_store": {"mode": "vm"}},
+                    "environment": {"PATH": f"{root}:/usr/bin:/bin", "SECRETS": secrets, "BACKUPS": backups, "RECOVERIES": recoveries, "CHARTS": charts},
+                    "vars": {**self.ROTATE["vars"], "pc": {"mode": "split", "provider": {"name": "Fixture"}, "namespace": "x", "object_store": {"mode": "vm"}, "services": {"chart_repo": self.REPO}},
+                             "pc_cluster_registry": self.REPO.removesuffix("/charts"), "pc_chart_database": "0.8.0",
                              "pc_svc_api": url + "/api/v1", "pc_gen": str(root), "pc_services": {"json": {"data": rows}}, "pc_backup_key_retries": 0, "key_held_seconds": 0,
                              "pc_rustfs_access_key": "root", "pc_rustfs_secret_key": "root-secret", "pc_alnum": "chars=ascii_letters,digits length=32"},
                     "tasks": tasks}
@@ -445,6 +447,42 @@ class BackupKeyTests(unittest.TestCase):
             "secret": {"backupAdminAccessKey": "root", "backupAdminSecretKey": "root-secret"}})])
         code, puts, _, _, output, _ = self.run_tasks(task, [self.row(adminApiUrl="http://192.0.2.5:9000")])
         self.assertEqual((code, puts), (0, []), output)
+
+    CHART_STEPS = ["Read which database charts the services cluster's registry has", "Find the database provider with a chart that makes no new PostgreSQL database",
+                   "Give new databases the chart of this release", "Report a database provider that makes no new PostgreSQL database"]
+    CHARTS = '{"name": "charts/database-cluster", "tags": ["0.5.3", "0.8.0"]}'
+
+    def pinned(self, version, id="db-1", repo=None, name="database-cluster", **more):
+        argocd = {"namespace": "argocd", "project": "proxcloud-dbaas", "chartRepo": repo or self.REPO, "chartName": name, "chartVersion": version}
+        return self.row(id, adminApiUrl="http://192.0.2.5:9000", config={"argocd": argocd, **more})
+
+    def test_an_upgraded_site_makes_new_databases_with_the_chart_of_the_release(self):
+        """Up to v0.16.1 the installer registered a chart before 0.6.0, which has PostgreSQL on Debian 11 only."""
+        tasks = [TASKS[name] for name in self.CHART_STEPS]
+        code, puts, _, _, output, _ = self.run_tasks(tasks, [self.pinned("0.5.3")], charts=self.CHARTS)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(puts, [("/api/v1/admin/service/db-1", {"config": {"argocd": {
+            "namespace": "argocd", "project": "proxcloud-dbaas", "chartRepo": self.REPO, "chartName": "database-cluster", "chartVersion": "0.8.0"}}})])
+        self.assertNotIn("makes no new PostgreSQL database:", output)
+        # make services did not run yet, so the registry lacks the chart, or it does not answer.
+        for charts in ('{"name": "charts/database-cluster", "tags": ["0.5.3"]}', ""):
+            code, puts, _, _, output, _ = self.run_tasks(tasks, [self.pinned("0.5.3")], charts=charts)
+            self.assertEqual((code, puts), (0, []), output)
+            self.assertIn("Renamed stays on database chart 0.5.3 and makes no new PostgreSQL database: chart 0.8.0 was not found", output)
+
+    def test_only_an_old_chart_pin_of_the_installer_moves(self):
+        def pins(*rows, tags=self.CHARTS):
+            return f.database_chart_pins(list(rows), self.STORE, self.REPO, "0.8.0", tags)
+        for version in ("0.5.3", "v0.5.1", "0.5.x"):
+            self.assertEqual(pins(self.pinned(version))[0]["argocd"]["chartVersion"], "0.8.0", version)
+        for row in (self.pinned("0.6.0"), self.pinned("0.7.3"), self.pinned("1.0.0"), self.pinned(""), self.pinned("0.5.3", repo="registry.example.test/charts"),
+                    self.pinned("0.5.3", name="other"), self.pinned("0.5.3", platformInstallationId="pi-1"), self.row(), {"id": "empty"}):
+            self.assertEqual(pins(row), [], row)
+        for tags in ("", "not json", '{"tags": null}'):
+            self.assertIn("make services", pins(self.pinned("0.5.3"), tags=tags)[0]["why"], tags)
+        two = pins(self.pinned("0.5.3"), self.pinned("0.8.0", id="db-2"))
+        self.assertEqual([(p["id"], "argocd" in p) for p in two], [("db-1", False)])
+        self.assertIn("more than one database provider", two[0]["why"])
 
     def test_backup_key_uses_the_selected_management_server(self):
         self.assertEqual(self.ROTATE["hosts"], PLAY["hosts"])

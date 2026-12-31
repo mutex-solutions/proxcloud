@@ -1,6 +1,6 @@
-# kubernetes-sigs/agent-sandbox v1.0.9, vendored verbatim from
-# https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.9/sandbox-with-extensions.yaml
-# (sha256 prefix 4bf9ee5558e9a663). To upgrade: replace this file with the new release asset, keep the header.
+# kubernetes-sigs/agent-sandbox v1.0.13, vendored verbatim from
+# https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.13/sandbox-with-extensions.yaml
+# (sha256 prefix 3d474efa7e5b5dae). To upgrade: replace this file with the new release asset, keep the header.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -8781,6 +8781,10 @@ spec:
             type: object
           spec:
             properties:
+              readinessGracePeriodSeconds:
+                format: int32
+                minimum: 30
+                type: integer
               replicas:
                 default: 1
                 format: int32
@@ -9050,7 +9054,7 @@ spec:
       - args:
         - --leader-elect=true
         - --extensions
-        image: registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.9
+        image: registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.13
         name: agent-sandbox-controller
         ports:
         - containerPort: 8080

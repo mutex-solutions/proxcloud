@@ -73,6 +73,8 @@
     {"component": "valkey", "pinned": "9.1.1", "since": "2026-12-25", "until": "2027-01-24",
      "why": "the platform installs no operator for this engine, so only a site that built a database cluster by hand can have one; a new image restarts those databases, so it moves in a database chart that is tested with the engine"},
     {"component": "agent-sandbox", "pinned": "v1.0.9", "since": "2026-12-25", "until": "2027-01-24",
+     "why": "only in sandbox chart 0.3.0, which this BOM pins until 0.3.2 is published; that one has v1.0.13"},
+    {"component": "agent-sandbox", "pinned": "v1.0.13", "since": "2026-12-31", "until": "2027-01-24",
      "why": "from 1.0.14 the controller puts a new label on the pods of running sandboxes, and upstream asks every cluster with Cilium to change Cilium's settings first; both need a test with running sandboxes"},
     {"component": "gvisor", "pinned": "20261225.0", "since": "2026-12-25", "until": "2027-01-24",
      "why": "gVisor makes a release almost every working day, and each move replaces it on every sandbox node; it moves with a version of the sandbox chart"},

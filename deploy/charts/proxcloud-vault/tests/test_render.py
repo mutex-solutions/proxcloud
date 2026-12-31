@@ -79,7 +79,7 @@ class VaultChart(unittest.TestCase):
                 if mount["name"] != "raft":
                     self.assertTrue(mount["readOnly"])
         self.assertEqual(self.server["containers"][0]["image"],
-                         "docker.io/openbao/openbao@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908")
+                         "docker.io/openbao/openbao-distroless@sha256:65b3fe3e99e74da3238188eaa55699508d981197ac9906d3c7910a257a6512ee")
         self.assertEqual(self.proxy["containers"][0]["image"],
                          yaml.safe_load((CHART.parent / "proxcloud-services-gateway/values.yaml").read_text())["image"])
 

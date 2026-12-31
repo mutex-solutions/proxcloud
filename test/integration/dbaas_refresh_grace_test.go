@@ -347,7 +347,7 @@ func dbRigInRegions(t *testing.T, regions map[string]string, services ...string)
 		kubes[id] = &dbKube{apps: map[string]map[string]any{}}
 		attached = append(attached, pgdoc.M{"serviceId": id, "provider": "dbaas", "region": region})
 		mustInsert(t, db, "externalService", pgdoc.M{"_id": id, "name": id, "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
-			"config": pgdoc.M{"provider": "dbaas", "region": region, "argocd": pgdoc.M{"namespace": "argocd", "chartVersion": "0.1.0"},
+			"config": pgdoc.M{"provider": "dbaas", "region": region, "argocd": pgdoc.M{"namespace": "argocd", "chartVersion": "0.6.0"},
 				"database": pgdoc.M{"engines": pgdoc.M{"postgresql": pgdoc.M{"versions": []any{"18"}, "replicas": []any{1}}}}}})
 	}
 	for coll, d := range map[string]pgdoc.M{

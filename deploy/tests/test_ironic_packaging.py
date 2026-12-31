@@ -14,7 +14,7 @@ TESTS = Path(__file__).resolve().parent
 CHART = 'deploy/charts/proxcloud-ironic'
 COMPOSE = 'deploy/compose/compose.ironic.yaml'
 FIXTURE = str(TESTS / 'fixtures/ironic-fake-values.yaml')
-ENGINE = 'quay.io/metal3-io/ironic@sha256:90ca9694f1eecd085bf7765a23e0fc8f014477cefc7f0b70d8da20d4dd408ca7'
+ENGINE = 'quay.io/metal3-io/ironic@sha256:388c1420dcde9b7bbcb1a7ec8ce8803720becf125cc8db4b160ba9bfca67fbb6'
 DATABASE = 'docker.io/library/mariadb@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8'
 
 

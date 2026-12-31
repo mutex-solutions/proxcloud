@@ -5,6 +5,10 @@ Which PostgreSQL images the managed databases run, why an existing database keep
 ## In short
 
 - A **new** database of 15, 16, 17 or 18 runs a CloudNativePG `standard` image on Debian 13 (trixie), pinned by digest.
+- A provider that pins a `database-cluster` chart before 0.6.0 makes **no** new PostgreSQL database (`409`), because that chart
+  has only the images on Debian 11. A managed-services platform pins a newer one. On a site of the installer, run `make services`
+  and then `make upgrade`, which moves the provider it registered. On a provider you registered yourself, set the chart version in its
+  settings. The databases that exist keep their chart and image, and can still be restored.
 - A new database of **14** is refused: PostgreSQL 14 has been out of support since 2026-11-12.
 - An **existing** database keeps its image, on Debian 11 (bullseye), until its owner presses **Update system image** on the
   database's page ([what that does](#update-in-place-the-owner)). No portal upgrade, chart bump, restore or version upgrade

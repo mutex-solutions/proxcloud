@@ -1,8 +1,8 @@
 ---
 # Source: proxcloud-sandbox/templates/agent-sandbox.yaml
-# kubernetes-sigs/agent-sandbox v1.0.9, vendored verbatim from
-# https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.9/sandbox-with-extensions.yaml
-# (sha256 prefix 4bf9ee5558e9a663). To upgrade: replace this file with the new release asset, keep the header.
+# kubernetes-sigs/agent-sandbox v1.0.13, vendored verbatim from
+# https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.13/sandbox-with-extensions.yaml
+# (sha256 prefix 3d474efa7e5b5dae). To upgrade: replace this file with the new release asset, keep the header.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -140,7 +140,7 @@ data:
 # vendored document sha256:7442caae7ea2931eeae903706741c7ec3042a2762b9ded089696aca8ea1fda1a
 ---
 # Source: proxcloud-sandbox/templates/agent-sandbox.yaml
-# vendored document sha256:cd03a0d6146631b4e8c5205acdfcf280b2680331ecb5bf2bfd9e8e588e805c5a
+# vendored document sha256:0174e8227e9adcd602aa0eed30241c6a6d86cc87264893e1d20e2407fa0f4744
 ---
 # Source: proxcloud-sandbox/templates/agent-sandbox.yaml
 # vendored document sha256:f819ed8290af6443c6b6b31839ddc3adafc4289acaec5ccf0378a4a352e381ce
@@ -480,7 +480,7 @@ spec:
       - args:
         - --leader-elect=true
         - --extensions
-        image: registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.9
+        image: registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.13
         name: agent-sandbox-controller
         ports:
         - containerPort: 8080

@@ -19,7 +19,7 @@ Design, lab measurements and the threat model: [`docs/managed-sandbox.md`](../..
 | `telemetry.yaml` | SB10: narrowly scoped nodes/stats collector identity, hostNetwork non-root collector with only public kubelet serving chain; dedicated ConfigMap samples and portal read role. No nodes/proxy. Apply before node-setup |
 | `rotation-rbac.example.yaml` | Optional separate management credential for exact named worker MachineDeployments; rotation defaults off. Do not bulk-apply this example |
 | `runtimeclass.yaml` | RuntimeClass `gvisor` |
-| `agent-sandbox/` | kubernetes-sigs/agent-sandbox v1.0.9, vendored (Sandbox CRD and controller); see its README |
+| `agent-sandbox/` | kubernetes-sigs/agent-sandbox v1.0.13, vendored (Sandbox CRD and controller); see its README |
 | `network-policy.yaml` | Cilium cluster-wide guardrail for every tenant namespace: private ranges and TCP 25 denied, ingress from `sandbox-proxy` only |
 | `rbac.yaml` | `proxcloud-system/proxcloud` ServiceAccount, its ClusterRole and a token Secret; `proxcloud-system/proxcloud-firewall` (nodes get, list, patch; impersonating only the node `proxcloud-noderestriction-probe` for the NodeRestriction release gate) for the Proxmox provider's sync, which fences the workers and takes their `unsecured` taint off |
 | `check-ipv4-only.sh` | The IPv6 precondition: Cilium IPv6 off, no IPv6 on any node |

@@ -235,6 +235,40 @@ def store_backup_providers(services, store):
     return rows
 
 
+def database_chart_pins(services, store, repo, version, tags):
+    """The rows of GET /admin/service that pin a database chart before 0.6.0 from the chart registry of this site (repo): the portal makes
+    no new PostgreSQL database there (NewSystemImageRefusal of internal/cloud/dbaas). A row with "argocd", its own block with the chart
+    of this release in it, can move, one with "why" is for the operator. store: as in store_backup_providers. tags: what the registry
+    answers about the chart, "" when it could not be asked. Only stage 50 puts a chart there, and a pin on one that is not there would
+    stop every new database."""
+    import json
+    import re
+
+    def argocd(row):
+        return (row.get("config") or {}).get("argocd") or {}
+
+    ours = [r for r in store_backup_providers(services, store) if argocd(r).get("chartRepo") == repo and not r["config"].get("platformInstallationId")]
+    try:
+        there = version in (json.loads(tags).get("tags") or [])
+    except ValueError:
+        there = False
+    pins = []
+    for row in ours:
+        pin = re.match(r"v?(\d+)\.(\d+)", str(argocd(row).get("chartVersion") or ""))
+        if argocd(row).get("chartName") != "database-cluster" or not pin or (int(pin[1]), int(pin[2])) >= (0, 6):
+            continue
+        out = {"id": row["id"], "name": row["name"], "pin": argocd(row)["chartVersion"]}
+        if len(ours) > 1:  # another database cluster can have a registry of the same name, without the chart
+            out["why"] = "more than one database provider uses this chart registry and backup store. Set the chart version on the provider by hand"
+        elif not there:
+            out["why"] = ("chart %s was not found in the chart registry of the services cluster. Run make services, then make upgrade again. "
+                          "With a services.chart_repo of your own, set the chart version on the provider by hand" % version)
+        else:
+            out["argocd"] = {**argocd(row), "chartVersion": version}
+        pins.append(out)
+    return pins
+
+
 def gpu_node_groups(services, deployment, name, compute):
     """May the portal hear that the nodes of the Kubernetes provider `name` get their GPUs (config.cluster.gpuNodeGroups)? {"id": its row}
     for yes, {"why": text} where the operator has to look, {} where there is nothing to say: the key is there, or the build ignores GPUs.
@@ -812,6 +846,7 @@ class FilterModule:
             "pc_kubernetes_gpu_acls": kubernetes_gpu_acls,
             "pc_gpu_node_groups": gpu_node_groups,
             "pc_store_backup_providers": store_backup_providers,
+            "pc_database_chart_pins": database_chart_pins,
             "pc_boot_iso_problem": boot_iso_problem,
             "pc_customer_iso_problem": customer_iso_problem,
             "pc_iso_stores": iso_stores,

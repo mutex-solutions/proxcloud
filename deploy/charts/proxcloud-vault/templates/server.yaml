@@ -76,7 +76,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: openbao
-          image: docker.io/openbao/openbao@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908
+          image: docker.io/openbao/openbao-distroless@sha256:65b3fe3e99e74da3238188eaa55699508d981197ac9906d3c7910a257a6512ee
           # A restore first writes the snapshot to a temporary file. Keep it on the
           # Raft disk: the root filesystem is read-only.
           env: [{name: TMPDIR, value: /data}]

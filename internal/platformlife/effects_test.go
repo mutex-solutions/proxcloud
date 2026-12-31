@@ -227,9 +227,12 @@ func TestEffectsFollowTheChartsOfAMove(t *testing.T) {
 			t.Errorf("%s from %s: %s", c.name, c.from, rows[0].Impact)
 		}
 		runtimeOnly := c.name == "sandbox" && c.to == "0.3.2" && versionAtLeast(c.from, "0.3.0")
-		if impact := rows[0].Impact; runtimeOnly && (!strings.Contains(impact, "the node-setup pods are replaced, one sandbox machine at a time. No other pod is restarted") ||
+		if impact := rows[0].Impact; runtimeOnly && (!strings.Contains(impact, "the node-setup pods are replaced, one sandbox machine at a time. The agent-sandbox controller restarts") ||
 			strings.Contains(impact, "update gVisor") || strings.Contains(impact, "telemetry")) {
 			t.Errorf("sandbox from %s to %s: %s", c.from, c.to, impact)
+		}
+		if c.name == "sandbox" && strings.Contains(rows[0].Impact, "controller restarts") != (c.to == "0.3.2") {
+			t.Errorf("sandbox from %s to %s: %s", c.from, c.to, rows[0].Impact)
 		}
 		if c.name == "sandbox" && (c.to == "0.3.0" || c.to == "0.3.2") && !runtimeOnly {
 			impact := rows[0].Impact

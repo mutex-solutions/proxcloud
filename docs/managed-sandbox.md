@@ -73,7 +73,7 @@ the EE Cilium guardrail, then packets from inside the sandbox.
 | CSI, NAS | none: `storageClasses: []`, no RWX dataset, no CSI token |
 | CAPMOX token | `capmox@pve!sbx0`, minted by hand (§0.4) |
 | gVisor | `runsc` 20261102.0 from the gVisor apt repo, platform `systrap`, installed by a `node-setup` DaemonSet (now 20261225.0 from its pinned package file, §1.1) |
-| agent-sandbox | v1.0.9 `sandbox-with-extensions.yaml`, the EE vendored copy (upstream file plus a three-line header, upstream sha256 `4bf9ee5558e9a663…`), server-side apply |
+| agent-sandbox | v1.0.9 `sandbox-with-extensions.yaml`, the EE vendored copy (upstream file plus a three-line header, upstream sha256 `4bf9ee5558e9a663…`), server-side apply (now v1.0.13, §1.1) |
 | Guardrail | EE `network-policy.yaml`, label `proxcloud.io/tenant=true`, plus a port 25 deny |
 
 Timings on this lab (nested, so slower than hardware):
@@ -1109,13 +1109,18 @@ creates the `sbx-build` namespace or grants build permissions. Leave builds off 
   and make a template build and an image import on an installer site that has a sandbox registry with build storage. On a managed platform
   with functions, start a function too (placement `shared`).
 
-**The move to chart 0.3.2.** 0.3.2 changes the runtime image alone: the build of `main` `a77da904` (`dev-a77da90`, by digest). The
+**The move to chart 0.3.2.** 0.3.2 changes the runtime image and agent-sandbox. The runtime is the build of `main` `a77da904` (`dev-a77da90`, by digest). The
 build that 0.2.5 to 0.3.1 pin has six findings of high severity with a fix, two each in the Alpine packages `busybox`,
 `busybox-binsh` and `ssl_client` (CVE-2026-38754, CVE-2026-124747). The new one has none (Trivy 0.76.2, 2026-12-31). `envd` is the
 same version, and `sandbox-init` and `sandbox-netguard` do the same as before.
 
-- **From 0.3.0 or 0.3.1 only the `node-setup` pods restart**, one sandbox machine at a time. `sandbox-proxy`, `sandbox-telemetry`,
-  the template prepull and the agent-sandbox controller do not, and neither does containerd. gVisor stays at 20261225.0.
+agent-sandbox moves from v1.0.9 to v1.0.13: a controller with newer Go libraries (CVE-2026-78661) and fixes for sandboxes that are
+deleted while it works. A sandbox now stops being ready as soon as its pod begins to end. The controller changes no pod that
+runs. From v1.0.14 it puts a new label on running pods, which needs a change of Cilium's settings first, so the chart stops here.
+
+- **From 0.3.0 or 0.3.1 the `node-setup` pods restart**, one sandbox machine at a time, and the agent-sandbox controller once: a
+  sandbox that is started or ended in those seconds waits for it. `sandbox-proxy`, `sandbox-telemetry` and the template prepull do
+  not restart, and neither does containerd. gVisor stays at 20261225.0.
 - **Sandboxes and functions that run stay.** New ones take the new runtime files. No machine is replaced.
 - **With function builds on, the move from 0.3.0** also adds the rule of 0.3.1 that refuses all traffic to the build pods. No pod
   restarts for it.
@@ -1123,7 +1128,7 @@ same version, and `sandbox-init` and `sandbox-netguard` do the same as before.
 
 `TestSandboxChartMoveFrom030` compares the published charts with this one. Not run on a cluster. No platform BOM pins it yet.
 
-A site of the installer gets gVisor and busybox with `make upgrade` (stage 55 applies `deploy/sandbox-cluster`), and pause when it has a
+A site of the installer gets gVisor, busybox and agent-sandbox with `make upgrade` (stage 55 applies `deploy/sandbox-cluster`), and pause when it has a
 sandbox registry.
 
 ### 4.2 The entry appliance

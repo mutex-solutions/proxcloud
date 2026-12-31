@@ -40,7 +40,7 @@ TARGETS = (
     ("template-playwright-python", "mcr.microsoft.com/playwright/python@sha256:7d030ac0638b279ecc72493f8b6706fecef80a893679a23b02f912905c4915c0", "upstream runtime", ("deploy/templates/browser/Dockerfile:4",)),
     ("mcp-node-donor", "docker.io/library/node:22-bookworm-slim@sha256:47725aca53d3295ec2d3be8f62726599b3033cc262edc2c7e429909b3ac599fc", "binary/npm donor (not shipped donor OS)", ("deploy/templates/base/Dockerfile node-toolchain; canonical node/npm", "deploy/templates/mcp-gateway/Dockerfile node; /opt/mcp/node/bin/node")),
     ("external-python", "docker.io/library/python:3.12-slim@sha256:05a994d2344eb364cc186910f4fc8786a38215f39f00d0acc25bff33a08f4177", "external runtime (not PR rebuild)", ("deploy/templates/images.yaml:9",)),
-    ("metal3-ironic", "quay.io/metal3-io/ironic@sha256:90ca9694f1eecd085bf7765a23e0fc8f014477cefc7f0b70d8da20d4dd408ca7", "standalone site package engine, pinned upstream build", ("deploy/charts/proxcloud-ironic/templates/_helpers.tpl; deploy/compose/compose.ironic.yaml:5",)),
+    ("metal3-ironic", "quay.io/metal3-io/ironic@sha256:388c1420dcde9b7bbcb1a7ec8ce8803720becf125cc8db4b160ba9bfca67fbb6", "standalone site package engine, pinned upstream build", ("deploy/charts/proxcloud-ironic/templates/_helpers.tpl; deploy/compose/compose.ironic.yaml:5",)),
     ("package-mariadb", "docker.io/library/mariadb@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8", "standalone site package database", ("deploy/charts/proxcloud-ironic/templates/database.yaml:25; deploy/compose/compose.ironic.yaml:41",)),
 )
 # Trivy 0.76.2 names the OS of this image (CentOS Stream 9) but does not read its RPM packages: only the language

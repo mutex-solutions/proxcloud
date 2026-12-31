@@ -712,6 +712,39 @@
            if pc.mode == 'split' else [] }}
       loop_control: {label: "{{ item.name }}"}
 
+    # A provider that an older release registered pins the chart of that release, and before 0.6.0 the portal makes no new PostgreSQL
+    # database with it. The databases that are there keep their own pin.
+    - name: Read which database charts the services cluster's registry has
+      when: pc.mode == 'split' and pc.services.chart_repo == pc_cluster_registry ~ '/charts'
+      ansible.builtin.command:
+        argv: [kubectl, get, --raw, '/api/v1/namespaces/proxcloud-registry/services/pc-registry:5000/proxy/v2/charts/database-cluster/tags/list']
+      environment: {KUBECONFIG: /root/services.kubeconfig}
+      register: pc_database_charts
+      changed_when: false
+      failed_when: false
+    - name: Find the database provider with a chart that makes no new PostgreSQL database
+      when: pc.mode == 'split'
+      ansible.builtin.set_fact:
+        pc_database_pins: >-
+          {{ pc_services.json.data | pc_database_chart_pins(lookup('ansible.builtin.file', pc_gen ~ '/object-store.json') | from_json,
+             pc.services.chart_repo, pc_chart_database, pc_database_charts.stdout | default('', true)) }}
+    - name: Give new databases the chart of this release
+      when: pc.mode == 'split' and item.argocd is defined
+      proxcloud_api:
+        access_key: "{{ api_key.id }}"
+        secret_key: "{{ api_key.secretKey }}"
+        url: "{{ pc_svc_api }}/admin/service/{{ item.id }}"
+        method: PUT
+        body: {config: {argocd: "{{ item.argocd }}"}}
+      loop: "{{ pc_database_pins | default([]) }}"
+      loop_control: {label: "{{ item.name }}"}
+    - name: Report a database provider that makes no new PostgreSQL database
+      when: pc.mode == 'split' and item.why is defined
+      ansible.builtin.debug:
+        msg: "{{ item.name }} stays on database chart {{ item.pin }} and makes no new PostgreSQL database: {{ item.why }}."
+      loop: "{{ pc_database_pins | default([]) }}"
+      loop_control: {label: "{{ item.name }}"}
+
     # Nodes with GPUs (config.cluster.gpuNodeGroups): only a build of the Cluster API provider for Proxmox from -pc.5 on attaches
     # the cards, and an older one makes the nodes without them and says nothing. The portal's account may not look at that
     # Deployment, so this stage does, on a new site and on one that is upgraded (pc_gpu_node_groups). A key that is there stays: false

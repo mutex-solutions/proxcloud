@@ -72,7 +72,7 @@ export function DbaasProviderForm({
           <Label htmlFor="db-chartver">Chart version (pinned)</Label>
           <Input id="db-chartver" className="font-mono" value={form.chartVersion} onChange={(e) => setForm({ ...form, chartVersion: e.target.value })} placeholder="x.y.z" />
           <p className="text-xs text-muted-foreground">
-            The database-cluster chart version NEW databases pin (existing ones keep theirs).
+            The database-cluster chart version NEW databases pin (existing ones keep theirs). New PostgreSQL databases need 0.6.0 or later.
           </p>
         </div>
       </div>

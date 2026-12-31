@@ -223,10 +223,11 @@ Published charts:
   Sandbox chart 0.3.1 adds one rule: with `builds.enabled` and `functions.builds.enabled`, the policy `build-egress` of the
   build namespace refuses all traffic to the build pods. Published; no platform BOM pins it.
 
-  Sandbox chart 0.3.2 changes the runtime image and nothing else: the build of `main` `a77da904`, by digest
+  Sandbox chart 0.3.2 changes the runtime image and agent-sandbox. The runtime is the build of `main` `a77da904`, by digest
   (`proxcloud-sandbox-runtime:dev-a77da90@sha256:81c78fc1…`). Its Alpine packages have the fixes of busybox that the build in
-  0.2.5 to 0.3.1 lacks (CVE-2026-38754 and CVE-2026-124747, both high); the sandbox programs in it do the same as before. The move
-  from 0.3.0 or 0.3.1 replaces the `node-setup` pods, one sandbox machine at a time, and restarts no other pod: not
+  0.2.5 to 0.3.1 lacks (CVE-2026-38754 and CVE-2026-124747, both high); the sandbox programs in it do the same as before.
+  agent-sandbox moves from v1.0.9 to v1.0.13, the last one before the controller labels running pods. The move
+  from 0.3.0 or 0.3.1 replaces the `node-setup` pods, one sandbox machine at a time, and the controller's pod. It restarts no other pod: not
   sandbox-proxy, not the telemetry, not the template prepull, and not containerd (`TestSandboxChartMoveFrom030`). Running sandboxes
   and function instances stay. From 0.2.7 and older the move also makes the changes of 0.3.0.
 

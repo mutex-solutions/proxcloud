@@ -377,7 +377,7 @@ func (v *vaultInstall) probePod() map[string]any {
 		"spec": map[string]any{
 			"nodeSelector": map[string]any{GroupLabel: GroupSystem}, "automountServiceAccountToken": false, "enableServiceLinks": false,
 			"securityContext": map[string]any{"runAsNonRoot": true, "runAsUser": 10001, "runAsGroup": 10001, "fsGroup": 10001, "seccompProfile": map[string]any{"type": "RuntimeDefault"}},
-			"containers": []any{map[string]any{"name": "openbao", "image": "docker.io/openbao/openbao",
+			"containers": []any{map[string]any{"name": "openbao", "image": "docker.io/openbao/openbao-distroless",
 				"securityContext": map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": map[string]any{"drop": []any{"ALL"}}},
 				"resources":       map[string]any{"requests": map[string]any{"cpu": "500m", "memory": "1Gi"}, "limits": map[string]any{"memory": "1Gi"}}}},
 		}}

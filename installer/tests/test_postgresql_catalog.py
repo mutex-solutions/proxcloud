@@ -29,8 +29,7 @@ def database_payload(body):
     config = body.get("config", {})
     if not isinstance(config, dict):
         return False
-    return (config.get("provider") == "dbaas" or "database" in config
-            or config.get("argocd", {}).get("chartName") == "database-cluster")
+    return config.get("provider") == "dbaas" or "database" in config or config.get("argocd") == "{{ item.argocd }}"
 
 
 class PostgreSQLCatalogTests(unittest.TestCase):
@@ -66,7 +65,7 @@ class PostgreSQLCatalogTests(unittest.TestCase):
         self.assertIs(self.registration["no_log"], True)
         self.assertEqual(self.registration["loop_control"], {"label": "{{ item.name }}"})
 
-    def test_only_the_backup_key_task_updates_a_provider_and_it_keeps_the_catalog(self):
+    def test_only_two_tasks_update_a_provider_and_they_keep_the_catalog(self):
         writes = []
         for task in self.tasks:
             request = task.get("proxcloud_api")
@@ -79,7 +78,8 @@ class PostgreSQLCatalogTests(unittest.TestCase):
             if any(database_payload(body) for body in payloads):
                 writes.append((task["name"], request.get("method", "GET")))
         update = "Let the portal make a backup key for each project"
-        self.assertEqual(writes, [(self.registration["name"], "POST"), (update, "PUT")])
+        chart = "Give new databases the chart of this release"
+        self.assertEqual(writes, [(self.registration["name"], "POST"), (update, "PUT"), (chart, "PUT")])
         # It writes the row's own database block back, with another backup block in it and nothing else. The portal merges config
         # by its top keys, so what is not named here, engines among it, comes from the row.
         task = next(task for task in self.tasks if task["name"] == update)

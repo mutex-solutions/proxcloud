@@ -90,6 +90,15 @@ func chartReadsOSBase(chartVersion string) bool {
 	return chartAtLeast(chartVersion, postgresOSBaseChart)
 }
 
+// NewSystemImageRefusal says why a location cannot make this new database, "" when it can: a chart before 0.6.0 knows only
+// PostgreSQL images on Debian 11, which get no more fixes. A restore needs the image of its source and is not refused.
+func (c Config) NewSystemImageRefusal(spec DatabaseSpec) string {
+	if spec.Engine != EnginePostgreSQL || spec.RestoreFrom != nil || chartReadsOSBase(c.ChartVersion) {
+		return ""
+	}
+	return "This location cannot make new PostgreSQL databases yet: its database chart is older than 0.6.0 and has only system images that are out of support. Ask your platform operator to pin a newer chart."
+}
+
 // chartAtLeast compares a chart version with a release; one that cannot be read is older than any. "0.7.0-rc.1" and
 // "0.7.0+build.2" count as 0.7.0.
 func chartAtLeast(chartVersion string, release []int) bool {

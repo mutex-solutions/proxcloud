@@ -2,7 +2,7 @@
 name: proxcloud-ironic
 
 x-engine: &engine
-  image: quay.io/metal3-io/ironic@sha256:90ca9694f1eecd085bf7765a23e0fc8f014477cefc7f0b70d8da20d4dd408ca7
+  image: quay.io/metal3-io/ironic@sha256:388c1420dcde9b7bbcb1a7ec8ce8803720becf125cc8db4b160ba9bfca67fbb6
   platform: linux/amd64
   profiles: [ironic]
   user: '997:994'

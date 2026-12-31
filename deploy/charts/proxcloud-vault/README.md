@@ -286,7 +286,8 @@ fence and audit before reopening. These are required drills, not tested
 procedures. No HA, availability, recovery time or production support is claimed.
 
 The unmodified server runs as a separate process from the image
-`docker.io/openbao/openbao@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908` (registry tag `2.7.4`).
+`docker.io/openbao/openbao-distroless@sha256:65b3fe3e99e74da3238188eaa55699508d981197ac9906d3c7910a257a6512ee` (registry tag `2.7.4`):
+upstream's own build of the same version without a shell or BusyBox, so `kubectl exec` offers only `bao` in it.
 [OpenBao 2.7.4 source and
 notices](https://github.com/openbao/openbao/tree/v2.7.4), [MPL-2.0](https://github.com/openbao/openbao/blob/v2.7.4/LICENSE).
 The edge uses the same HAProxy digest as `proxcloud-services-gateway`.
