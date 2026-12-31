@@ -19,7 +19,7 @@ type pruneWarnRecord struct {
 }
 
 type pruneWarnCapture struct {
-	mu      sync.Mutex
+	mu      *sync.Mutex
 	records *[]pruneWarnRecord
 	attrs   []slog.Attr
 }
@@ -50,7 +50,7 @@ func capturePruneLogs(t *testing.T) *[]pruneWarnRecord {
 	t.Helper()
 	old := slog.Default()
 	records := &[]pruneWarnRecord{}
-	slog.SetDefault(slog.New(&pruneWarnCapture{records: records}))
+	slog.SetDefault(slog.New(&pruneWarnCapture{mu: new(sync.Mutex), records: records}))
 	t.Cleanup(func() { slog.SetDefault(old) })
 	return records
 }
@@ -175,10 +175,10 @@ func TestPruneForbiddenWarnLimiterIntervalBackwardsAndBounds(t *testing.T) {
 		t.Fatal("warning after interval was not suppressed")
 	}
 	// The clock went backwards: warn at once instead of suppressing until it catches up.
-	if emit, suppressed := l.due("svc/c1", t0.Add(time.Hour)); !emit || suppressed != 1 {
+	if emit, suppressed := l.due("svc/c1", t0.Add(-time.Minute)); !emit || suppressed != 1 {
 		t.Fatalf("backwards clock = %v/%d, want emit/1", emit, suppressed)
 	}
-	if emit, _ := l.due("svc/c1", t0.Add(time.Hour+time.Minute)); emit {
+	if emit, _ := l.due("svc/c1", t0); emit {
 		t.Fatal("warning inside interval after a backwards clock was not suppressed")
 	}
 	// After the interval it warns again and reports what was suppressed.
@@ -186,11 +186,11 @@ func TestPruneForbiddenWarnLimiterIntervalBackwardsAndBounds(t *testing.T) {
 		t.Fatalf("after interval = %v/%d, want emit/1", emit, suppressed)
 	}
 
-	// Bounded table: one key per second, so the oldest evicted is deterministic.
+	// Fill the table within one interval, so only eviction can make the oldest key due again.
 	l = &pruneForbiddenWarnTable{}
 	start := time.Unix(1_800_100_000, 0)
 	for i := range pruneForbiddenWarnMax + 50 {
-		at := start.Add(time.Duration(i) * time.Second)
+		at := start.Add(time.Duration(i) * time.Millisecond)
 		if emit, _ := l.due(fmt.Sprintf("svc/key-%04d", i), at); !emit {
 			t.Fatalf("first warning for key %d suppressed", i)
 		}
@@ -201,7 +201,7 @@ func TestPruneForbiddenWarnLimiterIntervalBackwardsAndBounds(t *testing.T) {
 	if size != pruneForbiddenWarnMax {
 		t.Fatalf("limiter entries = %d, want cap %d", size, pruneForbiddenWarnMax)
 	}
-	end := start.Add(time.Duration(pruneForbiddenWarnMax+50) * time.Second)
+	end := start.Add(time.Duration(pruneForbiddenWarnMax+50) * time.Millisecond)
 	// Oldest key was evicted, so it warns again instead of staying suppressed forever.
 	if emit, _ := l.due("svc/key-0000", end); !emit {
 		t.Fatal("an evicted key stayed suppressed forever")
@@ -243,8 +243,7 @@ func TestPruneOtherErrorsWarnOnEveryPass(t *testing.T) {
 
 	// One 403 and one other failure in the same pass: the joined error is logged every time, not throttled as a 403.
 	clearPruneForbiddenWarns()
-	records = &[]pruneWarnRecord{}
-	slog.SetDefault(slog.New(&pruneWarnCapture{records: records}))
+	records = capturePruneLogs(t)
 	api, base := pruneWarnSite(t, "svc-1", "pc-c-2", map[string]error{"pve1": errKubeForbidden, "pve3": notFound})
 	base.mds = append(base.mds, map[string]any{
 		"metadata": map[string]any{"name": "pc-c-2-workers-pve3", "labels": map[string]any{labelClusterName: "pc-c-2", labelNodeGroup: "workers"}},
