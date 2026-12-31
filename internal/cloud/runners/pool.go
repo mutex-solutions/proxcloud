@@ -29,6 +29,7 @@ const (
 	Grace       = 30 * time.Minute
 	BootWait    = 5 * time.Minute
 	SurplusWait = 5 * time.Minute
+	StandbyWait = 5 * time.Minute // without room at the site before standby stops
 
 	// MaxJobMinutes is the longest job a new plan may ask for. Validate keeps the older bound of five days, so that a pool
 	// stored with more can still drain, resume and be deleted.
@@ -37,6 +38,8 @@ const (
 	// Address modes of a project network. S4 is measured for each of them.
 	NetworkDHCP   = "project-dhcp"
 	NetworkStatic = "project-static"
+
+	degradedBoots = 3 // boot failures in a row
 )
 
 var (
@@ -180,6 +183,7 @@ type Pool struct {
 	BootFailures       int         `json:"bootFailures,omitempty"`
 	ReserveAfter       time.Time   `json:"reserveAfter,omitzero"`
 	SurplusSince       time.Time   `json:"surplusSince,omitzero"`
+	UnplacedSince      time.Time   `json:"unplacedSince,omitzero"` // no VM, and no room for one, since then
 	DrainReason        DrainReason `json:"drainReason,omitempty"`
 	InstallationLosses int         `json:"installationLosses,omitempty"`
 }
@@ -205,6 +209,7 @@ func (p *Pool) Activate(b Binding, limit int, now time.Time) error {
 	}
 	p.Binding = b
 	p.State = Active
+	p.UnplacedSince = time.Time{}
 	return nil
 }
 
@@ -305,7 +310,7 @@ func (p Pool) Reserve(id string, live, effective int, now time.Time) (VM, error)
 
 func (p *Pool) noteBootFailure(now time.Time) {
 	p.BootFailures++
-	if p.BootFailures >= 3 {
+	if p.BootFailures >= degradedBoots {
 		p.ReserveAfter = now.Add(min(5*time.Minute, ControllerInterval<<min(p.BootFailures-2, 6)))
 	}
 }

@@ -88,6 +88,7 @@ func (s *Store) writeVM(ctx context.Context, p Pool, owner, old, next VM) error 
 		if err := s.archiveJob(tc, *fresh, next, time.Now().UTC()); err != nil {
 			return err
 		}
+		before := *fresh
 		switch {
 		case fresh.State == Active && old.RetireReason != BootFailed && next.State == Removing && next.RetireReason == BootFailed:
 			fresh.noteBootFailure(time.Now().UTC())
@@ -101,6 +102,9 @@ func (s *Store) writeVM(ctx context.Context, p Pool, owner, old, next VM) error 
 			fresh.Drain(n)
 		default:
 			return nil
+		}
+		if err := s.followStandby(tc, before, *fresh, time.Now().UTC()); err != nil {
+			return err
 		}
 		_, err = s.pools.Replace(tc, fresh.ID, fresh)
 		return err

@@ -61,22 +61,23 @@ func ruleTypes(rules []pricePlanRuleReq) (types []string, gpu int) {
 func TestDefaultRules(t *testing.T) {
 	base := []string{"floating_ip", "image", "instance", "instance_traffic", "media", "server_protection", "server_snapshot", "volume"}
 	tests := []struct {
-		name                         string
-		gpu, share, bucket, registry bool
-		types                        []string
-		gpuRules                     int
+		name                                 string
+		gpu, share, bucket, registry, runner bool
+		types                                []string
+		gpuRules                             int
 	}{
-		{"proxmox only", false, false, false, false, base, 0},
-		{"with GPUs", true, false, false, false, base, 7},
-		{"with a share provider", false, true, false, false, append(slices.Clone(base), "share"), 0},
-		{"with an object store", false, false, true, false, append(slices.Clone(base), "bucket"), 0},
-		{"with a container registry", false, false, false, true, append(slices.Clone(base), "registry"), 0},
-		{"everything", true, true, true, true, append(slices.Clone(base), "bucket", "registry", "share"), 7},
+		{"proxmox only", false, false, false, false, false, base, 0},
+		{"with GPUs", true, false, false, false, false, base, 7},
+		{"with a share provider", false, true, false, false, false, append(slices.Clone(base), "share"), 0},
+		{"with an object store", false, false, true, false, false, append(slices.Clone(base), "bucket"), 0},
+		{"with a container registry", false, false, false, true, false, append(slices.Clone(base), "registry"), 0},
+		{"with a GitHub runner site", false, false, false, false, true, append(slices.Clone(base), "runner", "runner_standby"), 0},
+		{"everything", true, true, true, true, true, append(slices.Clone(base), "bucket", "registry", "share", "runner", "runner_standby"), 7},
 	}
 	sd := testSeed(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := defaultRules(sd.Rules, tt.gpu, tt.share, tt.bucket, tt.registry)
+			got := defaultRules(sd.Rules, tt.gpu, tt.share, tt.bucket, tt.registry, tt.runner)
 			types, gpu := ruleTypes(got)
 			slices.Sort(tt.types)
 			if !reflect.DeepEqual(types, tt.types) || gpu != tt.gpuRules {

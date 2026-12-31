@@ -133,7 +133,7 @@ func resizeInterval(resourceType, unit string) bool {
 		return false
 	}
 	switch resourceType {
-	case "instance", "server_protection", "server_snapshot", "volume", "image", "share", "kubernetes_cluster", "database_cluster":
+	case "instance", "server_protection", "server_snapshot", "volume", "image", "share", "kubernetes_cluster", "database_cluster", "runner_standby":
 		return true
 	}
 	return false

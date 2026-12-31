@@ -16,6 +16,13 @@ An idle target of zero keeps no warm standby. The next assigned job may wait for
 
 GitHub does not know this limit. Set `timeout-minutes` in the workflow at or below it. The job then has 30 more minutes for its `always()` steps. A job that still runs after those 30 minutes is cut off: the run fails at GitHub and its `always()` steps do not run. In rare cases a VM that waited for hours takes a job late and stops it earlier. That job is recorded as lost and is not billed; run it again.
 
+## What a pool costs
+
+- **Standby.** While the pool is **ACTIVE**, the idle target costs as much as that many servers of the pool's size, also while its machines start or run jobs. An idle target of zero has no standby cost. Hours are counted as for a server: each one that was started.
+- **Job minutes.** A finished job with verified times adds its vCPU-minutes and GiB-minutes once. A lost job, or one without verified times, costs nothing.
+
+Standby stops when the pool drains, after three failed starts in a row, and when the site has had no room for any machine of the pool for five minutes. The maximum of the pool is reserved quota and costs nothing. Runner machines are not listed as servers or volumes on your bill. Your operator sets the prices.
+
 ## Resume, resize, drain and remove
 
 - **Request resume** submits an intent. While resume is pending the state may still be **PAUSED**. Wait for the server to report **ACTIVE**; even then it does not mean a job has started. Use **View slots and jobs** to inspect recorded VM slots and recent job records.

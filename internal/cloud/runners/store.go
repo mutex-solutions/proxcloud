@@ -138,11 +138,15 @@ func (s *Store) Change(ctx context.Context, project, id string, mutate func(*Poo
 		if err != nil {
 			return err
 		}
+		before := *p
 		if err := mutate(p, n); err != nil {
 			return err
 		}
 		if p.ID != id || p.ProjectID != project || p.Validate() != nil || n > p.Max {
 			return ErrConflict
+		}
+		if err := s.followStandby(tc, before, *p, time.Now().UTC()); err != nil {
+			return err
 		}
 		out = *p
 		_, err = s.pools.Replace(tc, id, p)
@@ -331,6 +335,9 @@ func (s *Store) ReserveOne(ctx context.Context, project, id string, a Admission)
 				return err
 			}
 			if _, err = s.vms.InsertOne(tc, &v); err != nil {
+				return err
+			}
+			if err = s.openStandby(tc, *p, now); err != nil {
 				return err
 			}
 			_, err = s.pools.Replace(tc, id, p)
@@ -568,7 +575,11 @@ func (s *Store) persistMessage(ctx context.Context, p Pool, m Message) error {
 			}
 		}
 		now := time.Now().UTC()
+		before := *current
 		if err := current.Apply(m, vms, now); err != nil {
+			return err
+		}
+		if err := s.followStandby(tc, before, *current, now); err != nil {
 			return err
 		}
 		for i := range vms {

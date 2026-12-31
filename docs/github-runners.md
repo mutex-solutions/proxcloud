@@ -5,6 +5,7 @@ cloud resources. Select an active, non-GPU size with a root disk. **Preview
 quota** checks the project's current quota, not GitHub access or node availability.
 It does not reserve anything. A proposed `runs-on` line does not mean a runner
 is online. Linking an organization does not enable a VM worker or charging.
+What a pool costs is under [Standby and job prices](#standby-and-job-prices).
 
 ## Example
 
@@ -454,7 +455,7 @@ the exact scale set, delivery, runner, repository, run and job. The runner
 App does not have Actions read access, and no such source is configured. Before
 wiring one, review the identity join and validate it in S1(l) on the exact
 approved pin; do not add token permissions or a webhook as a fallback without
-review. No site, image pin, or standby rate was enabled. Disk deltas represent logical VM bytes, not physical
+review. No site or image pin was enabled. Disk deltas represent logical VM bytes, not physical
 wear; missing counters are unknown. For live execution today, use separately
 managed runners, for example Actions Runner Controller in your own cluster.
 
@@ -507,3 +508,63 @@ python3 runner_io.py report s3.jsonl
 
 Note the fill of the thin pool (`lvs`) or `zpool iostat`, and the drive's own "data
 units written", beside each run: the script does not read them.
+
+## Standby and job prices
+
+A pool has two prices. Neither runner VMs nor their disks appear as servers or
+volumes on the bill, and the reserved maximum (the project quota) costs nothing.
+
+- **Standby** (`runner_standby`): the idle target times the pool's size, priced
+  like that many servers. It runs while the pool is `ACTIVE`, also while its
+  VMs boot or run jobs. An idle target of 0 has no standby.
+- **Job minutes** (`runner`): one line for each finished job with verified
+  times, in vCPU-minutes and GiB-minutes. Lost and unverified jobs cost nothing.
+
+Standby stops when the pool drains, for any reason, and
+
+- when the site has had no room for the pool for five minutes and the pool has
+  no VM: it ends at the start of those five minutes. A pool that is full of
+  busy VMs keeps its standby;
+- after three failed boots in a row;
+- when the portal starts without a runner controller.
+
+It starts again with the next resume, reservation or good boot. Each such window
+is one `RUNNER_STANDBY` row of the project with the idle target and size it had.
+An edit needs a paused pool, so it changes no window that ended before. An hourly
+rule bills each hour that a window started, like a server that is deleted and
+created again: two windows in one clock hour are two hours.
+
+The default price plan has one rule for each:
+
+| Rule | Unit, method | Prices |
+|---|---|---|
+| `runner_standby` | `hour`, `ADD_TO_TOTAL` | `vcpus` 0.008, `ram_gb` 0.004 (the server's rates) |
+| `runner` | `minute`, `OVERWRITE_TOTAL` | `vcpu_minutes` 0.00142, `gib_minutes` 0.00018 (the sandbox's rates) |
+
+A new plan gets them from `seed-operator.py`, and from **Apply defaults** once a
+site is approved for runners. **A site that already has a price plan gets neither
+by itself.** Without a rule, standby and jobs are free. Add them before you open
+the feature, because a new rule also bills the windows and jobs of the running
+month:
+
+```json
+{"name": "GitHub runner standby: CPU + RAM components", "pricePlanId": "<plan id>",
+ "resourceType": "runner_standby", "timeUnit": "hour", "applyMethod": "ADD_TO_TOTAL",
+ "prices": [{"attributeName": "vcpus", "tiers": [{"value": "0.008"}]},
+            {"attributeName": "ram_gb", "tiers": [{"value": "0.004"}]}],
+ "filters": [], "modifiers": []}
+```
+
+```json
+{"name": "GitHub runner jobs: CPU + RAM per minute", "pricePlanId": "<plan id>",
+ "resourceType": "runner", "timeUnit": "minute", "applyMethod": "OVERWRITE_TOTAL",
+ "prices": [{"attributeName": "vcpu_minutes", "tiers": [{"value": "0.00142"}]},
+            {"attributeName": "gib_minutes", "tiers": [{"value": "0.00018"}]}],
+ "filters": [], "modifiers": []}
+```
+
+Send each to `POST /api/v1/admin/price-plan/rule`, with your own server rates in
+the first. The job rule needs both prices in one rule. The console's **Add rule**
+takes one price for each rule, and with such rules no job is billed. To offer
+standby or jobs for free, set the prices to 0. The size's root disk is not in the
+default price; `root_disk_gb` is there if you want to charge for it.

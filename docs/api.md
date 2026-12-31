@@ -3179,7 +3179,8 @@ It answers one result per requested item, with `state` `created`, `skipped`
   GPU rules are added only when a Proxmox provider maps GPUs (`config.gpus`),
   the `share` rule only when a TrueNAS provider exists, the `bucket` rule only
   when an object-store provider exists, the `registry` rule only when a
-  container registry provider exists. The Kubernetes, database and sandbox
+  container registry provider exists, the `runner` and `runner_standby` rules
+  only when a provider is approved for GitHub runners. The Kubernetes, database and sandbox
   rules of the file are not applied here. Rules are not added later to a plan
   that exists: after adding GPUs or a share provider, add those rules under
   System → Price plans, and check `GET /api/v1/admin/service/{id}/unpriced-flavors`.

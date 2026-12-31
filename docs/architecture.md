@@ -500,7 +500,7 @@ flowchart LR
   traffic usage) into the priced `BillingResource`s the rating loop consumes:
   instance (+ instance traffic, server snapshots, server protection), volume,
   floating IP, image, bucket, share, kubernetes cluster, database cluster, sandbox,
-  sandbox snapshot and function. A load balancer bills as the VM, disk and address
+  sandbox snapshot, function, and the standby and jobs of GitHub runner pools. A load balancer bills as the VM, disk and address
   it is made of.
 - **`kamaji` / `kamajik8s` / `dbaas`** — managed Kubernetes and databases. A
   provider is a management cluster reached over a stored kubeconfig; each

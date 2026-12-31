@@ -177,10 +177,11 @@ func isGPURule(r pricePlanRuleReq) bool {
 }
 
 // defaultRules picks the rules an install gets: the base types always, GPU rules only when a provider maps GPUs,
-// share, bucket and registry rules only when such a provider exists. A rule for something the install cannot sell is noise in
+// share, bucket and registry rules only when such a provider exists, runner rules only when a provider is admitted for
+// GitHub runners. A rule for something the install cannot sell is noise in
 // the rate table the operator has to confirm. Operators add managed Kubernetes, database and sandbox rules when
 // they offer those services. A resource no rule matches is charged nothing (see sandboxUnpriced).
-func defaultRules(rules []pricePlanRuleReq, gpu, share, bucket, registry bool) []pricePlanRuleReq {
+func defaultRules(rules []pricePlanRuleReq, gpu, share, bucket, registry, runner bool) []pricePlanRuleReq {
 	var out []pricePlanRuleReq
 	for _, r := range rules {
 		keep := seed.DefaultRuleTypes[r.ResourceType]
@@ -191,6 +192,8 @@ func defaultRules(rules []pricePlanRuleReq, gpu, share, bucket, registry bool) [
 			keep = bucket
 		case r.ResourceType == "registry":
 			keep = registry
+		case r.ResourceType == "runner" || r.ResourceType == "runner_standby":
+			keep = runner
 		case r.ResourceType == "instance" && isGPURule(r):
 			keep = gpu
 		}
@@ -208,6 +211,7 @@ type defaultsState struct {
 	Flavors  map[string]bool                   // slugs in the catalog
 	Plans    []pricing.PricePlan               // every price plan
 	Services []externalservice.ExternalService // every provider (secrets still encrypted, never read)
+	Runners  bool                              // a provider is admitted for GitHub runners
 	Currency string                            // billingConfiguration.baseCurrency ("" = no billing configuration)
 	Provider *externalservice.ExternalService  // the provider of serviceId (nil = none given)
 	// PlatformID and Regions are the current platform configuration ("" = the install has none).
@@ -323,7 +327,7 @@ func planPricePlan(sd *seedDefaults, st defaultsState, w *defaultsWrite) default
 	}
 	w.Plan = sd.Plan.doc()
 	w.Plan["accessMode"] = pricing.AccessPublic
-	for _, r := range defaultRules(sd.Rules, gpu, share, bucket, registry) {
+	for _, r := range defaultRules(sd.Rules, gpu, share, bucket, registry, st.Runners) {
 		w.Rules = append(w.Rules, r.doc())
 	}
 	it.State = stateTodo
@@ -348,7 +352,7 @@ func (r *Repo) currentConfigDoc(ctx context.Context, collection string) (pgdoc.M
 
 // readDefaultsState reads the state. A serviceId that names no provider is a 404.
 func (h *Handler) readDefaultsState(ctx context.Context, serviceID string) (defaultsState, error) {
-	st := defaultsState{Flavors: map[string]bool{}}
+	st := defaultsState{Flavors: map[string]bool{}, Runners: len(h.runnerSites) > 0}
 	fls, err := h.pveFlavors.List(ctx, false)
 	if err != nil {
 		return st, err

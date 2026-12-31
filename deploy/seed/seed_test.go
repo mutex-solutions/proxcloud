@@ -70,7 +70,7 @@ func TestSeedOperatorRuleTypes(t *testing.T) {
 	for _, q := range regexp.MustCompile(`"([a-z_]+)"`).FindAllSubmatch(m[1], -1) {
 		types[string(q[1])] = true
 	}
-	required := []string{"bucket", "share", "sandbox", "sandbox_snapshot", "function", "registry"}
+	required := []string{"bucket", "share", "sandbox", "sandbox_snapshot", "function", "registry", "runner", "runner_standby"}
 	for typ := range DefaultRuleTypes {
 		required = append(required, typ)
 	}

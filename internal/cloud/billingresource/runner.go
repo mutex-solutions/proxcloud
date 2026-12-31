@@ -1,10 +1,13 @@
 package billingresource
 
 import (
+	"context"
 	"encoding/hex"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/shopspring/decimal"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
@@ -75,4 +78,41 @@ func RunnerJobTotal(h cloud.History, profile string, from, until, observedBy tim
 
 func runnerInt(n float64, maxValue int) bool {
 	return n >= 1 && n <= float64(maxValue) && n == float64(int(n))
+}
+
+// RunnerStandbyType is the idle target of a runner pool while the pool is active, priced like servers of its size.
+const RunnerStandbyType = "runner_standby"
+
+// RunnerStandbyProvider maps one RUNNER_STANDBY row, one window of standby, to the servers its idle target stands for:
+// each quantity is that of one machine times the target. The row's creation and archive are the window.
+type RunnerStandbyProvider struct{}
+
+func (RunnerStandbyProvider) Type() string { return cloud.TypeRunnerStandby }
+
+func (RunnerStandbyProvider) GetBillingInformation(_ context.Context, _ billingapi.BillingContext, cr *cloud.CloudResource) ([]*billingapi.BillingResource, error) {
+	floor := numOf(cr.Data["minIdle"])
+	if floor <= 0 {
+		return nil, nil
+	}
+	ram := numOf(cr.Data["ramMb"])
+	return []*billingapi.BillingResource{{
+		ResourceID: cr.ID, ProjectID: cr.ProjectID, ResourceType: RunnerStandbyType, BillingResourceType: runnerStandbyType(),
+		Values: map[string]any{
+			"display_name":  str(cr.Data["name"]) + " (runner standby)",
+			"instance_type": str(cr.Data["flavorId"]),
+			"min_idle":      floor,
+			"vcpus":         numOf(cr.Data["vcpus"]) * floor,
+			"ram_mb":        ram * floor,
+			// Rounded per machine, as a server's.
+			"ram_gb":       decimal.NewFromFloat(ram).DivRound(decimal.NewFromInt(1024), 2).Mul(decimal.NewFromFloat(floor)),
+			"root_disk_gb": numOf(cr.Data["diskGb"]) * floor,
+		},
+	}}, nil
+}
+
+func runnerStandbyType() *billingapi.BillingResourceType {
+	return &billingapi.BillingResourceType{ResourceType: RunnerStandbyType, Attributes: []billingapi.ResourceAttribute{
+		{Name: "display_name", Type: "string"}, {Name: "instance_type", Type: "string"}, {Name: "min_idle", Type: "number"},
+		{Name: "vcpus", Type: "number"}, {Name: "ram_mb", Type: "number"}, {Name: "ram_gb", Type: "number"}, {Name: "root_disk_gb", Type: "number"},
+	}}
 }

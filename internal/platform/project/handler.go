@@ -793,6 +793,7 @@ var billableRows = []struct{ rowType, what string }{
 	{cloud.TypeFloatingIP, "a public IP"},
 	{cloud.TypeImage, "an image"},
 	{cloud.TypeRegistry, "images in the container registry"},
+	{cloud.TypeRunnerStandby, "an active runner pool"},
 }
 
 // billableResource names one thing the project holds that billing would rate, "" when there is none. Live for VMs as well as

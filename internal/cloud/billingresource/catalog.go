@@ -27,5 +27,6 @@ func Catalog() []*billingapi.BillingResourceType {
 		registryType(),
 		vaultType(),
 		mediaType(),
+		runnerStandbyType(),
 	}
 }

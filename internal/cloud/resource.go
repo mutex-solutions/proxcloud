@@ -14,8 +14,9 @@ import (
 // declaration order). `type` is the SOLE discriminator for the free-form `data` payload.
 const (
 	TypeServer               = "SERVER"
-	TypeRunnerPool           = "RUNNER_POOL" // maximum capacity, not the runner VMs as servers
-	TypeRunnerJob            = "RUNNER_JOB"  // one archived usage total, not quota or an interval
+	TypeRunnerPool           = "RUNNER_POOL"    // maximum capacity, not the runner VMs as servers
+	TypeRunnerJob            = "RUNNER_JOB"     // one archived usage total, not quota or an interval
+	TypeRunnerStandby        = "RUNNER_STANDBY" // one billed window of an active pool's idle target: no quota, no machine
 	TypeBaremetalServer      = "BAREMETAL_SERVER"
 	TypeVolume               = "VOLUME"
 	TypeVolumeBackup         = "VOLUME_BACKUP"

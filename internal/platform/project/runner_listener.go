@@ -25,13 +25,22 @@ func (h *Handler) ReconcileRunnerListener(ctx context.Context, project, pool str
 	ctx, cancel := context.WithTimeout(ctx, 110*time.Second)
 	defer cancel()
 	s := runners.NewStore(h.cloud.DB())
-	return s.WithListener(ctx, project, pool, func(work context.Context, p runners.Pool) error {
+	return s.WithListener(ctx, project, pool, func(work context.Context, p runners.Pool) (err error) {
+		var a runners.Admission
+		defer func() {
+			// Standby is not charged while the site has no room for the pool. The store checks the pool itself.
+			if p.State == runners.Active && (errors.Is(err, runners.ErrBlocked) || err == nil && a.Effective < 1) {
+				if e := s.NoteUnplaced(work, project, pool, time.Now().UTC()); err == nil {
+					err = e
+				}
+			}
+		}()
 		// Always progress already-authorized provider cleanup, even if the
 		// GitHub proof has since expired or the App has been uninstalled.
 		if err := h.reconcileListenerVMs(work, s, p, false); err != nil {
 			return err
 		}
-		p, err := s.Get(work, project, pool)
+		p, err = s.Get(work, project, pool)
 		if err != nil {
 			return err
 		}
@@ -45,7 +54,6 @@ func (h *Handler) ReconcileRunnerListener(ctx context.Context, project, pool str
 			return runners.ErrBlocked
 		}
 		var sdk *scaleset.Client
-		var a runners.Admission
 		if p.State == runners.Draining || p.State == runners.Paused {
 			if sdk, a.Binding, err = h.runnerRemovalSDK(work, p); err != nil {
 				return h.leaveRunnerSet(work, s, p, err)

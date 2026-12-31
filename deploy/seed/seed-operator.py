@@ -21,10 +21,11 @@ API = os.environ.get("PROXCLOUD_API", f"http://{HOST}:8080/api/v1")
 # signed. All three keep their PLACEHOLDER names: the rules are matched by name below, so a renamed rule would be
 # added beside the old one on a seeded site and both would be charged. The function rule carries the same decided
 # price under a name of its own (no seeded site has an older one); a site that offers no functions has no FUNCTION
-# row for it to bill. The same holds for the container registry's rule.
+# row for it to bill. The same holds for the container registry's rule and the two GitHub runner rules.
 # Keep the media rule named "Project ISO storage" even when adding it manually, or a rerun can charge it twice.
 RULE_TYPES = {"instance", "instance_traffic", "volume", "floating_ip", "image", "media", "bucket", "share",
-              "server_protection", "server_snapshot", "sandbox", "sandbox_snapshot", "function", "registry"}
+              "server_protection", "server_snapshot", "sandbox", "sandbox_snapshot", "function", "registry",
+              "runner", "runner_standby"}
 DEFAULT_QUOTA = {"servers": 20, "vcpus": 80, "ramMb": 102400, "diskGb": 2000, "networks": 10, "floatingIps": 5}
 
 

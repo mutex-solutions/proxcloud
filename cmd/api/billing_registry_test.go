@@ -7,7 +7,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
 )
 
-// Each provider is registered under the row type it bills, and function and registry rows are billed: without its
+// Each provider is registered under the row type it bills, and function, registry and runner standby rows are billed: without its
 // provider the charge skips every row of a type, and what it stands for costs nothing.
 func TestBillingRegistry(t *testing.T) {
 	reg := billingRegistry(nil)
@@ -21,5 +21,8 @@ func TestBillingRegistry(t *testing.T) {
 	}
 	if _, ok := reg[cloud.TypeRegistry].(*billingresource.RegistryProvider); !ok {
 		t.Errorf("no container registry provider for %s rows: %v", cloud.TypeRegistry, reg[cloud.TypeRegistry])
+	}
+	if _, ok := reg[cloud.TypeRunnerStandby].(billingresource.RunnerStandbyProvider); !ok {
+		t.Errorf("no runner standby provider for %s rows: %v", cloud.TypeRunnerStandby, reg[cloud.TypeRunnerStandby])
 	}
 }

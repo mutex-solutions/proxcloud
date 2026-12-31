@@ -57,7 +57,9 @@ func TestRunnerQuotaAndStorage(t *testing.T) {
 	}
 	other := *row
 	other.ServiceID = "other"
-	u := pveUsageOf([]cloud.CloudResource{*row, other}, p.ServiceID)
+	standby := *row // the same quantities under the billing type hold no second quota
+	standby.Type = cloud.TypeRunnerStandby
+	u := pveUsageOf([]cloud.CloudResource{*row, other, standby}, p.ServiceID)
 	if u != (pveQuotaDemand{Servers: 4, VCPUs: 8, RAMMb: 32768, DiskGb: 160}) {
 		t.Fatalf("quota %+v", u)
 	}

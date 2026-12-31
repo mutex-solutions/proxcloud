@@ -1406,6 +1406,7 @@ func run() error {
 		return fmt.Errorf("template update sandbox store: %w", err)
 	}
 	adminH.SetTemplateUpdates(tuSvc)
+	runnersServed := false
 	if cfg.Server.GitHubRunnerController {
 		// Site and image approvals are independent of this switch. Do not
 		// partially start or make startup depend on a live API.
@@ -1427,9 +1428,15 @@ func run() error {
 			if stop, wait, err := startManagedRunnerController(ctx, projectH, projectH.RunnerRuntimeConfigured, log); err != nil {
 				log.Warn("GitHub runner controller requested but no qualified runtime is configured", "err", runners.Reason(err))
 			} else {
-				stopRunnerController = stop
+				stopRunnerController, runnersServed = stop, true
 				defer func() { stop(); wait() }()
 			}
+		}
+	}
+	if !runnersServed {
+		// No pass will see that the pools are not served, so their standby ends here. The next reservation of a pool opens it again.
+		if _, err := cloudRepo.EndRows(ctx, pgdoc.M{"type": cloud.TypeRunnerStandby}, time.Now().UTC()); err != nil {
+			log.Warn("GitHub runner standby could not be ended", "err", err)
 		}
 	}
 	runnerSites := projectH.RunnerSites()
@@ -2920,6 +2927,7 @@ func billingRegistry(metricsRepo *metrics.Repo) map[string]billingresource.Provi
 		cloud.TypeSandboxSnapshot:   billingresource.NewSandboxSnapshotProvider(),
 		cloud.TypeFunction:          billingresource.NewFunctionProvider(),
 		cloud.TypeRegistry:          billingresource.NewRegistryProvider(),
+		cloud.TypeRunnerStandby:     billingresource.RunnerStandbyProvider{},
 	}
 }
 

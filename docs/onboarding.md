@@ -206,10 +206,12 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
    placeholder hourly rates), confirm the rates, **Apply** (4 items in about 1 s). The default plan always includes
    `instance`, `instance_traffic`, `volume`, `floating_ip`, `image`, `media`, `server_snapshot` and `server_protection`.
    It adds GPU rules only if a Proxmox provider maps GPUs, `share` only if a TrueNAS provider exists, `bucket`
-   only if an object storage provider exists and `registry` only if a container registry exists when you apply.
+   only if an object storage provider exists, `registry` only if a container registry exists and `runner` with
+   `runner_standby` only if a provider is approved for GitHub runners when you apply.
    Applying again leaves an existing plan alone.
 
-   Under **System → Price plans**, add `bucket` if you added object storage later, and `registry` for a container registry. The defaults skip
+   Under **System → Price plans**, add `bucket` if you added object storage later, and `registry` for a container registry. For GitHub runners add
+   the [two runner rules](github-runners.md#standby-and-job-prices) through the API. The defaults skip
    `kubernetes_cluster` (the control plane; workers bill as servers), `database_cluster` (check each engine),
    `sandbox`, `sandbox_snapshot` and `function`. Before offering a service, check that an enabled public plan covers
    its provider. **Catalog and pricing** warns for each live Kubernetes, database, object storage or container registry provider

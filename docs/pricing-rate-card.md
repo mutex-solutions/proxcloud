@@ -8,8 +8,8 @@ Prices are stored in the platform base currency — set base currency **USD** be
 
 ## How the engine models this
 
-One PUBLIC plan, rules keyed `(resourceType, timeUnit)`: every rule is per `hour` except the sandbox and function ones,
-which are per `minute`. The seed (`deploy/seed/price-plan-seed.json`) carries these rules:
+One PUBLIC plan, rules keyed `(resourceType, timeUnit)`: every rule is per `hour` except the sandbox and function ones
+and the one for runner jobs, which are per `minute`. The seed (`deploy/seed/price-plan-seed.json`) carries these rules:
 
 | Rule | resourceType | Filter | Priced attribute | Rate |
 |---|---|---|---|---|
@@ -32,6 +32,8 @@ which are per `minute`. The seed (`deploy/seed/price-plan-seed.json`) carries th
 | Sandbox GPU | sandbox (`minute`) | — | `gpu_count` | $0.0083 / GPU / min. **Placeholder** |
 | Sandbox snapshot | sandbox_snapshot | — | `size_gb` | $0.00007 / GB / hr. **Placeholder** |
 | Function CPU + RAM | function (`minute`) | — | `vcpus`, `ram_gb` (of all running instances) | $0.00142 / vCPU / min, $0.00018 / GiB / min, the sandbox's price; one instance of 250m and 256 MiB is $0.0004 / min. See [below](#functions-the-sandbox-price) |
+| GitHub runner standby | runner_standby | — | `vcpus`, `ram_gb` (of the whole idle target) | $0.008 / vCPU / hr, $0.004 / GiB / hr, the server's price, while the pool is active. Change it together with the instance rule. See [Standby and job prices](github-runners.md#standby-and-job-prices) |
+| GitHub runner jobs (`OVERWRITE_TOTAL`) | runner (`minute`) | — | `vcpu_minutes`, `gib_minutes` | $0.00142 / vCPU-minute, $0.00018 / GiB-minute, the sandbox's price. Both prices stay in one rule |
 
 GPU rules are ADD_TO_TOTAL **on top of** the CPU/RAM component. RunPod/Lambda headline
 prices bundle CPU+RAM into the per-GPU rate, so either (a) accept our small premium
