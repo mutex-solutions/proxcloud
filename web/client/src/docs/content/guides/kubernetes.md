@@ -171,6 +171,8 @@ Where your operator offers the [container registry](/docs/guides/container-regis
 
 Kubernetes 1.35 or later and a compatible platform chart are required. If the registry shows that nodes need updating, go to the cluster page and apply the offered platform update. It enables the credential provider by replacing existing workers once; GPU groups replace old workers before starting their replacements. Keep using a pull Secret until your workers are ready. If the cluster has lost the registry audience rule, use **Repair**; this repairs the rule, not the worker software.
 
+Repair checks that the cluster has stored both the required role and its binding before reporting success. If the portal cannot confirm the result, refresh the attachment and retry only if the rule is still missing. The retry leaves any part that is already correct alone. Worker readiness does not prove that a particular image can pull or restart; check the workload's events if it still cannot start.
+
 Use **Edit** to narrow the attachment or **Detach** to turn off identity access. New credential exchanges are refused immediately; already-issued passes expire within five minutes. The worker can cache a successful decision for up to a minute. Running containers and pull Secrets are unchanged. If the registry or portal is unreachable, workers can still restart containers with images already pulled for the same ServiceAccount; detach will not stop those cached starts until the registry can be reached. An image that isn't cached still needs a successful pull. If the cluster's own API is unavailable, the kubelet may be unable to obtain a ServiceAccount token even for a cached image.
 
 ### Other ways: a pull Secret in a namespace

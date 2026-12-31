@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -95,11 +96,18 @@ func TestRegistryAttachmentViewUsesResourceID(t *testing.T) {
 type identityRBACFake struct {
 	role, binding map[string]any
 	applied       []string
+	onGet         func(string) error
+	onApply       func(string, map[string]any) (saved map[string]any, err error)
 }
 
 func (f *identityRBACFake) GetClusterScoped(_ context.Context, group, version, plural, name string) (map[string]any, error) {
 	if group != identityRBACGroup || version != "v1" || name != identityRBACName {
 		return nil, errors.New("unexpected RBAC resource")
+	}
+	if f.onGet != nil {
+		if err := f.onGet(plural); err != nil {
+			return nil, err
+		}
 	}
 	switch plural {
 	case "clusterroles":
@@ -115,6 +123,14 @@ func (f *identityRBACFake) ApplyClusterScoped(_ context.Context, group, version,
 	if group != identityRBACGroup || version != "v1" || obj["apiVersion"] != group+"/"+version {
 		return errors.New("unexpected apply target")
 	}
+	var err error
+	if f.onApply != nil {
+		obj, err = f.onApply(plural, obj)
+	}
+	f.applied = append(f.applied, plural)
+	if obj == nil {
+		return err
+	}
 	switch plural {
 	case "clusterroles":
 		f.role = obj
@@ -123,8 +139,7 @@ func (f *identityRBACFake) ApplyClusterScoped(_ context.Context, group, version,
 	default:
 		return errors.New("unexpected RBAC kind")
 	}
-	f.applied = append(f.applied, plural)
-	return nil
+	return err
 }
 
 func TestRegistryAttachmentRepair(t *testing.T) {
@@ -147,10 +162,91 @@ func TestRegistryAttachmentRepair(t *testing.T) {
 		t.Fatal("repair did not write exactly the audience rule and node group binding")
 	}
 	present(true)
+	if err := repairRegistryIdentityRule(t.Context(), f); err != nil || len(f.applied) != 2 {
+		t.Fatalf("an already-correct rule must not be rewritten: writes %v, error %v", f.applied, err)
+	}
 	f.binding["roleRef"] = map[string]any{"name": "unrelated"}
 	present(false)
 	if err := repairRegistryIdentityRule(t.Context(), f); err == nil || len(f.applied) != 2 {
 		t.Fatalf("expected conflict without overwriting unrelated binding: writes %v, error %v", f.applied, err)
+	}
+}
+
+func TestRegistryAttachmentRepairResumesAfterInterruptedBinding(t *testing.T) {
+	const role, binding = "clusterroles", "clusterrolebindings"
+	f := &identityRBACFake{onApply: func(kind string, obj map[string]any) (map[string]any, error) {
+		if kind == binding {
+			return nil, errors.New("interrupted before binding was stored")
+		}
+		return obj, nil
+	}}
+	requireUnconfirmedRepair(t, repairRegistryIdentityRule(t.Context(), f))
+	if f.role == nil || f.binding != nil || !slices.Equal(f.applied, []string{role, binding}) {
+		t.Fatalf("want partial Repair, role present %t, binding present %t, writes %v", f.role != nil, f.binding != nil, f.applied)
+	}
+	f.onApply = nil
+	if err := repairRegistryIdentityRule(t.Context(), f); err != nil || !slices.Equal(f.applied, []string{role, binding, binding}) {
+		t.Fatalf("retry should write only the missing binding: writes %v, error %v", f.applied, err)
+	}
+}
+
+func TestRegistryAttachmentRepairChecksObservedState(t *testing.T) {
+	const role, binding = "clusterroles", "clusterrolebindings"
+	for _, tc := range []struct {
+		name, changed   string
+		observationLost bool
+		wantErr         bool
+		writes          []string
+	}{
+		{"role response lost after storage", role, false, false, []string{role, binding}},
+		{"binding response lost after storage", binding, false, false, []string{role, binding}},
+		{"admission dropped role rules", role, false, true, []string{role}},
+		{"admission dropped binding subjects", binding, false, true, []string{role, binding}},
+		{"lost role read-back", role, true, true, []string{role}},
+		{"lost final binding read-back", binding, true, true, []string{role, binding}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &identityRBACFake{}
+			f.onApply = func(kind string, obj map[string]any) (map[string]any, error) {
+				if kind != tc.changed || tc.observationLost {
+					return obj, nil
+				}
+				if !tc.wantErr {
+					return obj, errors.New("lost apply response")
+				}
+				// The API acknowledged the write but left a different stored object.
+				replacement := map[string]any{}
+				if kind == binding {
+					replacement["roleRef"] = obj["roleRef"]
+				}
+				return replacement, nil
+			}
+			if tc.observationLost {
+				f.onGet = func(kind string) error {
+					if kind == tc.changed && slices.Contains(f.applied, kind) {
+						return errors.New("read-back unavailable")
+					}
+					return nil
+				}
+			}
+			err := repairRegistryIdentityRule(t.Context(), f)
+			if tc.wantErr {
+				requireUnconfirmedRepair(t, err)
+			} else if err != nil {
+				t.Fatalf("exact state should confirm a lost response: %v", err)
+			}
+			if !slices.Equal(f.applied, tc.writes) {
+				t.Fatalf("unexpected writes %v, want %v", f.applied, tc.writes)
+			}
+		})
+	}
+}
+
+func requireUnconfirmedRepair(t *testing.T, err error) {
+	t.Helper()
+	var he *httpx.HTTPError
+	if !errors.As(err, &he) || he.Status != http.StatusConflict || !strings.Contains(he.Msg, "Could not confirm") {
+		t.Fatalf("want unconfirmed Repair conflict, got %v", err)
 	}
 }
 

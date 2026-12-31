@@ -49,8 +49,15 @@ func registryIdentityRulePresent(ctx context.Context, c registryIdentityRBAC) (b
 		return false, err
 	}
 	wantRole, wantBinding := registryIdentityObjects()
-	return role["aggregationRule"] == nil && reflect.DeepEqual(role["rules"], wantRole["rules"]) &&
-		reflect.DeepEqual(binding["roleRef"], wantBinding["roleRef"]) && reflect.DeepEqual(binding["subjects"], wantBinding["subjects"]), nil
+	return registryIdentityRoleMatches(role, wantRole) && registryIdentityBindingMatches(binding, wantBinding), nil
+}
+
+func registryIdentityRoleMatches(have, want map[string]any) bool {
+	return have["aggregationRule"] == nil && reflect.DeepEqual(have["rules"], want["rules"])
+}
+
+func registryIdentityBindingMatches(have, want map[string]any) bool {
+	return reflect.DeepEqual(have["roleRef"], want["roleRef"]) && reflect.DeepEqual(have["subjects"], want["subjects"])
 }
 
 func repairRegistryIdentityRule(ctx context.Context, c registryIdentityRBAC) error {
@@ -67,13 +74,40 @@ func repairRegistryIdentityRule(ctx context.Context, c registryIdentityRBAC) err
 	if haveRole["aggregationRule"] != nil || haveBinding != nil && !reflect.DeepEqual(haveBinding["roleRef"], binding["roleRef"]) {
 		return conflict("Another RBAC object uses the platform's name proxcloud-registry-identity. Remove or rename it before repairing")
 	}
-	if err := c.ApplyClusterScoped(ctx, identityRBACGroup, "v1", "clusterroles", role); err != nil {
-		return clusterUnread(err)
+	roleOK := registryIdentityRoleMatches(haveRole, role)
+	bindingOK := registryIdentityBindingMatches(haveBinding, binding)
+	if roleOK && bindingOK {
+		return nil // no rewrite on a retry that finds the rule already restored
 	}
-	if err := c.ApplyClusterScoped(ctx, identityRBACGroup, "v1", "clusterrolebindings", binding); err != nil {
-		return clusterUnread(err)
+	if !roleOK {
+		writeErr := c.ApplyClusterScoped(ctx, identityRBACGroup, "v1", "clusterroles", role)
+		// A lost apply response is not proof that nothing changed. Read back before binding,
+		// including after success: admission may have changed the stored rule.
+		observed, err := c.GetClusterScoped(ctx, identityRBACGroup, "v1", "clusterroles", identityRBACName)
+		if err != nil || !registryIdentityRoleMatches(observed, role) {
+			return registryRepairUnconfirmed(err, writeErr)
+		}
+	}
+	var writeErr error
+	if !bindingOK {
+		writeErr = c.ApplyClusterScoped(ctx, identityRBACGroup, "v1", "clusterrolebindings", binding)
+	}
+	present, err := registryIdentityRulePresent(ctx, c)
+	if err != nil || !present {
+		return registryRepairUnconfirmed(err, writeErr)
 	}
 	return nil
+}
+
+func registryRepairUnconfirmed(readErr, writeErr error) error {
+	msg := "Could not confirm the registry rule after Repair. Refresh attachments and retry if the rule is still missing"
+	if readErr != nil {
+		return conflict(msg).WithCause(readErr)
+	}
+	if writeErr != nil {
+		return conflict(msg).WithCause(writeErr)
+	}
+	return conflict(msg)
 }
 
 func identityKubernetesVersion(version string) (supported, known bool) {
