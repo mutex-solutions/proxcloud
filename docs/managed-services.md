@@ -4693,6 +4693,15 @@ uploads and downloads after it stops taking new connections. The client must rep
 - **Platform chart 0.1.11** gives the Databases provider the right to read a Node, for the check of
   [MariaDB plugins](managed-dbaas.md#mariadb-startup-plugins). Nothing restarts for it.
 
+**From the candidate 0.20.0-rc.1 to a later release with the pins of `0.20.0-dev`.** No machine is replaced and no database restarts. The plan has the release
+record and the record of database chart 0.8.1, which new databases get, and one row more on a platform with a Vault:
+
+- **Vault:** chart 0.5.1. The run restarts no voter. Applications cannot log in through the workload edge until the voters run the new chart: with three voters use
+  **Restart the voters**, with one voter delete its pod and apply once more ([the steps](managed-vault.md#three-voters)).
+- **Function builds** use a newer source helper, without a row in the plan. The helper of the candidate refuses every source archive that GitHub sends. Nothing restarts for it.
+
+From 0.19.x everything above for the candidate applies, with database chart 0.8.1 and Vault chart 0.5.1 in place of 0.8.0 and 0.5.0.
+
 **To 0.19.1, with services gateway 0.5.2.** Upgrading the portal alone leaves the platform on its own charts. From 0.19.0 or
 either of its candidates, and with unchanged settings, the platform upgrade changes the release record and, where object
 storage runs, the gateway: wave 3 replaces its two pods one after the other, for the newer HAProxy alone. New requests can
@@ -4902,6 +4911,7 @@ lists every difference. The upgrade is allowed when every difference is one of t
 | platform cluster `etcd.cpu` | chart | No component moves: from the BOM that first names a cluster chart whose control planes request CPU (that of 0.18.0) the customers' etcd requests it too, and its members are replaced for it ([Three members of etcd](#three-members-of-etcd)). A BOM that moves the chart of `kamaji-etcd` as well has only that row |
 | platform cluster `services-gateway` | chart | Only where a run has begun to install object storage. To 0.5.1, 0.5.2 or 0.5.4 the gateway replaces its two pods one at a time ([what stops](#what-stops-and-for-how-long)). The address and certificate stay |
 | platform cluster `registry` | chart | Only where a run has begun to install the registry. To 0.2.0 or 0.3.0 its single pod restarts. Retry pushes and pulls once it is back. The volume stays |
+| platform cluster `vault` | chart | Only on a platform with a [Vault](managed-vault.md). From 0.5.0 to 0.5.1 the run restarts nothing: the voters take the new chart when [the operator restarts them](managed-vault.md#three-voters), and applications cannot log in through the workload edge until then |
 | `sandbox` on the platform or a separate cluster | chart | Only where sandboxes are built. From 0.2.7 to 0.3.0 the node setup, telemetry and template prepull pods restart. From 0.3.0 to 0.3.2 the node setup pods and the agent-sandbox controller restart. The proxy stays up in both |
 | platform cluster `objectstore.tmpDir` | chart | No component moves: from the BOM that first gives the two object stores a place for temporary files (that of 0.18.0) their pods have the variable `TMPDIR`, and both are replaced once for it ([The size of a large bucket](managed-object-storage.md#the-size-of-a-large-bucket)). In the plan only where a run has begun to install the stores, not where this apply is the first to ask for them |
 | seed `pc-platform` (chart `proxmox-kamaji-cluster`) | chart | The Application moves to the new chart version. ArgoCD syncs the Cluster API objects of the platform cluster that the new chart renders differently, after the check that no machine is replaced (below). On a move that replaces machines it moves with the first step of the roll. The 0.12.0 BOM moves it from 0.1.16 to 0.1.19, which renders the same objects for a platform without a sandbox group; the 0.17.0 BOM to 0.2.1, which renders the same objects for a platform without a group that [autoscales](#node-autoscaling) |
@@ -5488,6 +5498,8 @@ cluster's own chart (`pc-platform`, 0.2.1 to 0.3.5, which renders the same objec
 After the tag, `release/v0.20` keeps `0.20.0-rc.1` as a previous BOM and returns to `0.20.0-dev`. Platforms installed
 by the candidate or upgraded to it can still apply settings with their own pins. With unchanged settings, upgrading
 from the candidate to a release with the same pins changes only the release record. `0.20.0-dev` is not an upgrade target.
+The branch BOM has since moved to database chart 0.8.1, Vault chart 0.5.1 and a newer source helper of function builds.
+[What an upgrade from the candidate to a release with these pins does](#what-stops-and-for-how-long).
 
 With `0.19.0` as the target, from all three 0.18 BOMs the gateway moves to 0.5.1, the registry to 0.2.0 and the sandbox chart to 0.3.0
 [where installed](#what-stops-and-for-how-long).

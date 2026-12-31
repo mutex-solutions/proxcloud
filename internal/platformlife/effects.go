@@ -16,7 +16,7 @@ type Effect struct {
 }
 
 // effects says what customers notice of a move with these rows. The clusters, the databases, load balancers and servers are
-// always named; object storage, the registry and sandboxes when the move touches what this installation runs of them, and what is left to
+// always named; object storage, the registry, Vault and sandboxes when the move touches what this installation runs of them, and what is left to
 // do when new clusters start to request CPU. None for a move that replaces machines.
 // Its sentences are for the moves the releases make now: TestEffectsKnowEveryMove fails when a release moves another
 // component, so that somebody reads them again.
@@ -86,6 +86,15 @@ func (in *Installation) effects(changes []PlanChange) []Effect {
 	}
 	if registry, ok := row(FeatureRegistry); ok {
 		out = append(out, Effect{Service: "Container registry", Interrupts: true, What: registry.Impact})
+	}
+	if moves(FeatureVault) {
+		what := "Applications cannot log in through the workload edge until the voters run the new chart, which the operator starts after the upgrade. "
+		if in.Spec.Vault.threeVoters() {
+			what += "The voters then restart one at a time, and Vault does not answer for a few seconds."
+		} else {
+			what += "The one voter then restarts, and Vault does not answer for about a minute."
+		}
+		out = append(out, Effect{Service: "Vault", Interrupts: true, What: what})
 	}
 	if st := in.Status.Sandbox; st != nil && in.Spec.sandboxMode() == st.Placement {
 		e := Effect{Service: "Sandboxes and functions", What: "Running sandboxes stay."}

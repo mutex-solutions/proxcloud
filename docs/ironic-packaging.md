@@ -6,8 +6,8 @@ standalone Compose profile on a dedicated management VM or the standalone Helm c
 dedicated platform namespace. It does not activate hardware, a tenant feature or a release gate.
 Only offline rendering has been checked for this package; it is not qualified for production use.
 
-The Helm chart is published as `oci://ghcr.io/mutex-solutions/charts/proxcloud-ironic`, version `0.1.0`, digest
-`sha256:a54b8cd3847c4eaee5751c3247836f334c5761269d6547fee676fee9133145c1`. You install it yourself: no platform run does.
+The Helm chart is published as `oci://ghcr.io/mutex-solutions/charts/proxcloud-ironic`, version `0.1.1`, digest
+`sha256:e27b43964dd38e61f361f59dddccf2261dd15cdb9d1f64ef691c1719e25a3e72`. You install it yourself: no platform run does.
 
 ## What runs
 
