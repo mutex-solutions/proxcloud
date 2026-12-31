@@ -207,7 +207,7 @@ func TestStoreTmpDirComesWithTheBOM(t *testing.T) {
 			}
 		}
 	}
-	if kept < 28 { // two of this BOM and of each since 0.16.0-rc.1
+	if kept < 30 { // two of this BOM and of each since 0.16.0-rc.1
 		t.Fatalf("%d store components", kept)
 	}
 }

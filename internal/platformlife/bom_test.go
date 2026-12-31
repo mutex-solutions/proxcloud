@@ -829,6 +829,7 @@ var previousSHA256 = map[string]string{
 	"0.19.0-rc.2": "5c090d02f43e0cd28124bd6618cda4b62ee1589927cf765e2135f34a53af417f",
 	"0.19.0":      "05a1f6367d18604a1b0d161b5607d926c5f85f2b909ecd47d9253b9057209878",
 	"0.19.1":      "2f83cab5318dc08491dc53dbe1ad85c521cfc9c2bfc32b2b3e857337d0589996",
+	"0.20.0-rc.1": "3d245daff4bc1e622b64c879c0b80f0ae6f780160893bf18de2fb0b12a7997c2",
 }
 
 // A previous BOM is the file of its tag, byte for byte: an installed platform names it by this sha256, so a changed

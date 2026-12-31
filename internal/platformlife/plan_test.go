@@ -138,7 +138,8 @@ func thirdPartyRefused(c PlanChange) bool {
 // pc-platform/etcd.cpu, evictAfterSeconds and objectstore.tmpDir. From 0.17 and 0.18 the Kamaji chart move also changes the pull policy. From 0.18 the release,
 // both provider images, the tenant cluster chart, the platform cluster's own chart, the three platform chart rows, evictAfterSeconds, the gateway, registry and sandbox charts change, and workload/vault is added (rendered only with spec.vault).
 // From either 0.19.0 candidate, 0.19.0 or 0.19.1 the release record, images.clusterctl, images.capmox, the records of the two tenant charts, the
-// platform cluster's own chart, the platform chart's three rows, the Kamaji chart pair and the gateway, registry and sandbox charts change, and workload/vault is added. None of these upgrades replaces a machine.
+// platform cluster's own chart, the platform chart's three rows, the Kamaji chart pair and the gateway, registry and sandbox charts change, and workload/vault is added.
+// From 0.20.0-rc.1 only the release record changes. None of these upgrades replaces a machine.
 // The plan of the three before 0.17.0-rc.1 is
 // the release, images.clusterctl and images.capmox (from -pc.1), the rows of the cluster and database charts, the eight rows as class chart, the platform chart's three, the services gateway, the sandbox chart, workload/registry, workload/vault and workload/mariadb-operator, which 0.17.0 added (class added from every
 // earlier BOM, rendered only with mariadb in spec.databases.engines; the pair gate holds back moves, not additions). Every
@@ -187,9 +188,11 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 		"0.12.0-rc.1", "0.12.0-rc.2", "0.12.0-rc.3", "0.12.0", "0.13.0-rc.1", "0.13.0-rc.2", "0.13.0", "0.14.0-rc.1", "0.14.0",
 		"0.14.1-rc.1", "0.14.1", "0.14.2", "0.14.3",
 		"0.15.0-rc.1", "0.15.0-rc.2", "0.15.0", "0.15.1", "0.15.2-rc.1", "0.15.2", "0.15.3-rc.1", "0.15.3",
-		"0.16.0-rc.1", "0.16.0", "0.16.1", "0.17.0-rc.1", "0.17.0", "0.17.1", "0.18.0-rc.1", "0.18.0", "0.18.1", "0.19.0-rc.1", "0.19.0-rc.2", "0.19.0", "0.19.1",
+		"0.16.0-rc.1", "0.16.0", "0.16.1", "0.17.0-rc.1", "0.17.0", "0.17.1", "0.18.0-rc.1", "0.18.0", "0.18.1", "0.19.0-rc.1", "0.19.0-rc.2", "0.19.0", "0.19.1", "0.20.0-rc.1",
 	} {
 		switch {
+		case release == "0.20.0-rc.1":
+			rows[release] = []string{"/release"}
 		case strings.HasPrefix(release, "0.19."):
 			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform, "/tenantCharts.database"}, withKamaji, []string{gateway, registry, vault, sandbox})
 		case strings.HasPrefix(release, "0.18."):
@@ -281,6 +284,9 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 		want := moves
 		if strings.HasPrefix(b.Release, "0.17.") || strings.HasPrefix(b.Release, "0.18.") || b.Release == "0.19.0-rc.1" || b.Release == "0.19.0-rc.2" || b.Release == "0.19.0" || b.Release == "0.19.1" { // only the Kamaji chart pair moves
 			want = []string{"workload/kamaji-crds", "workload/kamaji"}
+		}
+		if b.Release == "0.20.0-rc.1" { // this build's third-party charts
+			want = nil
 		}
 		if !slices.Equal(moved, want) {
 			t.Errorf("%s to %s moves the third-party rows %q, want %q", b.Release, cur.Release, moved, want)
