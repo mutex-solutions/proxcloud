@@ -17,6 +17,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -171,16 +172,17 @@ type tenantNodes struct {
 	address string
 	alive   bool
 	reads   int
+	more    []map[string]any // further nodes
 }
 
 func (n *tenantNodes) ListNodes(context.Context) ([]map[string]any, error) {
-	return []map[string]any{{
+	return append([]map[string]any{{
 		"metadata": map[string]any{"name": "pc-c-a-default-pve1-x"},
 		"status": map[string]any{
 			"addresses":  []any{map[string]any{"type": "Hostname", "address": "x"}, map[string]any{"type": "InternalIP", "address": n.address}},
 			"conditions": []any{map[string]any{"type": "Ready", "status": "True"}},
 		},
-	}}, nil
+	}}, n.more...), nil
 }
 
 func (n *tenantNodes) ListCRs(context.Context, string, string, string, string, string) ([]map[string]any, error) {
@@ -205,14 +207,14 @@ func TestProtectClusterWorkers(t *testing.T) {
 	// Refused before anything is written: Proxmox would enforce nothing, or the filter would cut a node off.
 	fake, ps := newWorkerPVE(t)
 	fake.dcOn = false
-	if _, err := protectClusterWorkers(ctx, ps, &tenantNodes{address: "10.100.0.232", alive: true}, f, addrs); !conflict(err, "datacenter firewall") {
+	if _, err := protectClusterWorkers(ctx, ps, &tenantNodes{address: "10.100.0.232", alive: true}, f, addrs, metal.WorkerIntent{}); !conflict(err, "datacenter firewall") {
 		t.Fatalf("datacenter firewall off: %v", err)
 	}
 	fake.dcOn = true
-	if _, err := protectClusterWorkers(ctx, ps, &tenantNodes{address: "10.100.0.9", alive: true}, f, addrs); !conflict(err, "not one of the cluster's reserved worker addresses") {
+	if _, err := protectClusterWorkers(ctx, ps, &tenantNodes{address: "10.100.0.9", alive: true}, f, addrs, metal.WorkerIntent{}); !conflict(err, "not one of the cluster's reserved worker addresses") {
 		t.Fatalf("a node outside the reserved addresses: %v", err)
 	}
-	if _, err := protectClusterWorkers(ctx, ps, &tenantNodes{address: "10.100.0.232", alive: true}, f, nil); !conflict(err, "no reserved addresses") {
+	if _, err := protectClusterWorkers(ctx, ps, &tenantNodes{address: "10.100.0.232", alive: true}, f, nil, metal.WorkerIntent{}); !conflict(err, "no reserved addresses") {
 		t.Fatalf("no reserved addresses: %v", err)
 	}
 	if len(fake.writes) != 0 {
@@ -220,7 +222,7 @@ func TestProtectClusterWorkers(t *testing.T) {
 	}
 
 	// The node stops renewing its Lease once the firewall is on: everything is taken off again.
-	_, err := protectClusterWorkers(ctx, ps, &tenantNodes{address: "10.100.0.232"}, f, addrs)
+	_, err := protectClusterWorkers(ctx, ps, &tenantNodes{address: "10.100.0.232"}, f, addrs, metal.WorkerIntent{})
 	if !conflict(err, "did not renew the node Lease") || !conflict(err, "taken off again") {
 		t.Fatalf("a node that goes silent: %v", err)
 	}
@@ -229,7 +231,7 @@ func TestProtectClusterWorkers(t *testing.T) {
 	}
 
 	// The node keeps renewing: protected, verified, and from now on the sync's to keep.
-	rep, err := protectClusterWorkers(ctx, ps, &tenantNodes{address: "10.100.0.232", alive: true}, f, addrs)
+	rep, err := protectClusterWorkers(ctx, ps, &tenantNodes{address: "10.100.0.232", alive: true}, f, addrs, metal.WorkerIntent{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,9 +244,43 @@ func TestProtectClusterWorkers(t *testing.T) {
 
 	// Again on a protected cluster: nothing to write, nothing to watch, and a silent node takes nothing off.
 	fake.writes = nil
-	rep, err = protectClusterWorkers(ctx, ps, &tenantNodes{address: "10.100.0.232"}, f, addrs)
+	rep, err = protectClusterWorkers(ctx, ps, &tenantNodes{address: "10.100.0.232"}, f, addrs, metal.WorkerIntent{})
 	if err != nil || rep.Verified || !rep.Protected || len(fake.writes) != 0 {
 		t.Fatalf("second protect: %+v %v, wrote %v", rep, err, fake.writes)
+	}
+}
+
+// The physical worker of the cluster's binding has the leased address, which is not one of the reserved ones. Any other
+// node with such an address still stops the action.
+func TestProtectAcceptsTheBoundMetalNode(t *testing.T) {
+	workerFirewallSettle, workerFirewallWatch, workerFirewallPoll = time.Millisecond, 20*time.Millisecond, time.Millisecond
+	f := pve.WorkerFirewall{ProjectID: "p1", ClusterID: "pc-c-a", CIDRPool: "10.100.0.0/16", Workers: []string{"10.100.0.232"}, LoadBalancers: []string{"10.100.0.248"}}
+	addrs := []string{"10.100.0.232", "10.100.0.248"}
+	bound := metal.WorkerIntent{NodeName: "metal-1", NodeUID: "uid", Binding: metal.NetworkBinding{NetworkRequest: metal.NetworkRequest{IP: "10.100.0.9"}}}
+	for name, tt := range map[string]struct {
+		bound metal.WorkerIntent
+		edit  func(meta, labels, spec map[string]any)
+		ok    bool
+	}{
+		"bound":             {bound, func(_, _, _ map[string]any) {}, true},
+		"no binding":        {metal.WorkerIntent{}, func(_, _, _ map[string]any) {}, false},
+		"another name":      {bound, func(m, _, _ map[string]any) { m["name"] = "metal-2" }, false},
+		"another node":      {bound, func(m, _, _ map[string]any) { m["uid"] = "later" }, false},
+		"a VM":              {bound, func(_, _, s map[string]any) { s["providerID"] = "proxmox://x" }, false},
+		"in load balancers": {bound, func(_, l, _ map[string]any) { delete(l, metalLBExclude) }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			labels := map[string]any{"proxcloud.io/metal": "true", metalLBExclude: "true"}
+			meta, spec := map[string]any{"name": "metal-1", "uid": "uid", "labels": labels}, map[string]any{}
+			tt.edit(meta, labels, spec)
+			node := map[string]any{"metadata": meta, "spec": spec, "status": map[string]any{"addresses": []any{map[string]any{"type": "InternalIP", "address": "10.100.0.9"}}}}
+			fake, ps := newWorkerPVE(t)
+			fake.dcOn = true
+			_, err := protectClusterWorkers(t.Context(), ps, &tenantNodes{address: "10.100.0.232", alive: true, more: []map[string]any{node}}, f, addrs, tt.bound)
+			if (err == nil) != tt.ok || !tt.ok && len(fake.writes) != 0 {
+				t.Fatalf("%v, wrote %v", err, fake.writes)
+			}
+		})
 	}
 }
 

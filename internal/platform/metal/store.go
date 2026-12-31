@@ -112,8 +112,16 @@ CREATE TABLE IF NOT EXISTS metal_worker_intents (
   project_id text NOT NULL, service_id text NOT NULL, cluster_id text NOT NULL,
   app_uid text NOT NULL, receipt jsonb NOT NULL, cancelled jsonb
 );
-CREATE UNIQUE INDEX IF NOT EXISTS metal_worker_lease_open ON metal_worker_intents (lease_id) WHERE cancelled IS NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS metal_worker_cluster_open ON metal_worker_intents (service_id,cluster_id) WHERE cancelled IS NULL;`)
+ALTER TABLE metal_worker_intents
+  ADD COLUMN IF NOT EXISTS state text NOT NULL DEFAULT 'planned' CHECK (state IN ('planned','joining','active','leaving','released')),
+  ADD COLUMN IF NOT EXISTS node_name text NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS node_uid text NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS access_until timestamptz,
+  ADD COLUMN IF NOT EXISTS endpoint text NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX IF NOT EXISTS metal_worker_lease_held ON metal_worker_intents (lease_id) WHERE cancelled IS NULL AND state <> 'released';
+CREATE UNIQUE INDEX IF NOT EXISTS metal_worker_cluster_held ON metal_worker_intents (service_id,cluster_id) WHERE cancelled IS NULL AND state <> 'released';
+DROP INDEX IF EXISTS metal_worker_lease_open;
+DROP INDEX IF EXISTS metal_worker_cluster_open;`)
 		if err != nil {
 			return err
 		}

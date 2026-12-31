@@ -43,3 +43,34 @@ func TestWorkerIntentDisabledWithoutWriter(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerBindRoute(t *testing.T) {
+	for _, tc := range []struct {
+		wired, operator bool
+		err             error
+		want            int
+	}{{false, true, nil, 404}, {true, false, nil, 403}, {true, true, metal.ErrConflict, 409}, {true, true, nil, 200}} {
+		h := NewHandler(nil, nil, nil, nil, nil, "ops", "control")
+		h.SetMetal(metal.New(nil))
+		if tc.wired {
+			h.SetMetalWorkerBind(func(_ context.Context, id, request, actor string) (metal.WorkerIntent, error) {
+				if !tc.operator || id != "l" || request != "r" || actor != "op" {
+					t.Fatal("unexpected bind")
+				}
+				return metal.WorkerIntent{State: metal.WorkerJoining, NodeName: "metal-1", Endpoint: "192.0.2.5"}, tc.err
+			})
+		}
+		router := chi.NewRouter()
+		h.Routes(router)
+		req := httptest.NewRequest("POST", "/metal/leases/l/worker-intents/r/bind", nil)
+		rc := &httpx.RequestContext{Sub: "tenant", Issuer: "other", Azp: "web"}
+		if tc.operator {
+			rc = &httpx.RequestContext{Sub: "op", Issuer: "ops", Azp: "control"}
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), rc)))
+		if body := w.Body.String(); w.Code != tc.want || w.Code == 200 && (!strings.Contains(body, `"state":"joining"`) || strings.Contains(body, "192.0.2.5")) {
+			t.Fatal(tc, w.Code, body)
+		}
+	}
+}

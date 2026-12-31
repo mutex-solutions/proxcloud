@@ -125,6 +125,9 @@ func (h *Handler) MetalRoutes(r chi.Router) {
 			r.Get("/leases/{id}/worker-intents/{request}", h.readWorkerIntent)
 			r.Post("/leases/{id}/worker-intents/{request}/cancel", h.cancelWorkerIntent)
 		}
+		if h.metalWorkerBind != nil {
+			r.Post("/leases/{id}/worker-intents/{request}/bind", h.bindWorkerIntent)
+		}
 		if h.metalPort != nil {
 			r.Get("/leases/{id}/port", h.metalGetPort)
 			r.Post("/leases/{id}/port", h.metalChangePort)

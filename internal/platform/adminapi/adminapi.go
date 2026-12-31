@@ -71,6 +71,7 @@ type Handler struct {
 	metalBIOS        MetalBIOS
 	metalWorker      func(context.Context, string, metal.WorkerCheck) (metal.WorkerReport, error)
 	metalIntent      workerIntentWriter
+	metalWorkerBind  workerBinder
 }
 
 // identityAccounts makes and removes login accounts (sso.KCAdmin).

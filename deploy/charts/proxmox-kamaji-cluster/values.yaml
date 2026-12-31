@@ -381,3 +381,6 @@ addons:
   # -- From chart 0.1.18. The platform-owned sandbox cluster only: the sandbox chart (addonCharts.sandbox) in mode
   # separate, with these values (the chart's values contract; mode is always separate). Never for a tenant cluster.
   sandbox: {enabled: false, values: {}}
+
+# -- Portal-owned, only for a held physical worker. Leave empty for normal clusters.
+metalWorker: {}

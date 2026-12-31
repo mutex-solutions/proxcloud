@@ -91,7 +91,9 @@ spec:
     {{- end }}
     {{- with .Values.kamajiControlPlane.network.loadBalancerSourceRanges }}
     loadBalancerConfig:
-      loadBalancerSourceRanges: {{ toJson . }}
+      {{- $ranges := . }}
+      {{- with $.Values.metalWorker }}{{- $ranges = append $ranges (required "metalWorker.cidr is required" .cidr) | uniq }}{{- end }}
+      loadBalancerSourceRanges: {{ toJson $ranges }}
     {{- end }}
     {{- with .Values.kamajiControlPlane.network.certSANs }}
     certSANs: {{ toJson . }}

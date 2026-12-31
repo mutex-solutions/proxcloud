@@ -41,6 +41,8 @@ Empty, as for every tenant cluster: no selector is rendered. */ -}}
 {{- $_ := set $operator "nodeSelector" (merge (dict "kubernetes.io/os" "linux") .) }}
 {{- end }}
 {{- $proxies = append $proxies (dict "key" "cilium" "ns" "kube-system" "values" (dict "kubeProxyReplacement" false "bandwidthManager" (dict "enabled" (.Values.sandboxBandwidth | default false)) "cni" (dict "customConf" (.Values.sandboxBandwidth | default false)) "ipam" (dict "mode" "kubernetes") "routingMode" "tunnel" "tunnelProtocol" "vxlan" "operator" $operator "hubble" (dict "enabled" false))) }}
+{{- $metal := .Values.metalWorker }}
+{{- $vmSelector := dict "node-restriction.kubernetes.io/proxcloud-vm" "true" }}
 {{- $classes := list }}
 {{- range $i, $c := .Values.proxmox.csi.storageClasses }}
 {{- $class := dict "name" $c.name "storage" $c.storage "fstype" "ext4" "reclaimPolicy" "Delete" }}
@@ -51,9 +53,12 @@ Empty, as for every tenant cluster: no selector is rendered. */ -}}
 {{- /* With the gateway the controller runs on the services cluster (csi-controller.yaml): the tenant's stays at 0
 replicas (the chart's top-level replicaCount; it has no controller.replicaCount) and its config Secret never exists. */ -}}
 {{- $tenantController := ternary 0 1 (not (empty (.Values.proxmox.csi.gateway | default dict).secretName)) }}
-{{- $proxies = append $proxies (dict "key" "proxmoxCsi" "ns" "csi-proxmox" "values" (dict "existingConfigSecret" "proxmox-csi-plugin" "storageClass" $classes "node" (dict "tolerations" (list (dict "operator" "Exists"))) "replicaCount" $tenantController)) }}
+{{- $csiNode := dict "tolerations" (list (dict "operator" "Exists")) }}
+{{- if $metal }}{{- $_ := set $csiNode "nodeSelector" $vmSelector }}{{- end }}
+{{- $proxies = append $proxies (dict "key" "proxmoxCsi" "ns" "csi-proxmox" "values" (dict "existingConfigSecret" "proxmox-csi-plugin" "storageClass" $classes "node" $csiNode "replicaCount" $tenantController)) }}
 {{- end }}
 {{- $speaker := dict "frr" (dict "enabled" false) }}
+{{- if $metal }}{{- $_ := set $speaker "nodeSelector" $vmSelector }}{{- end }}
 {{- /* From chart 0.3.3 the speaker tolerates the taint of a GPU group too: only a node with a speaker answers for a Service with
 externalTrafficPolicy Local, and the pods of such a Service may run on GPU nodes alone. */ -}}
 {{- $gpus := include "pkc.gpus" . }}
@@ -81,7 +86,9 @@ NGINX Gateway Fabric's Service class is left as it is in both modes. */ -}}
 {{- with .Values.proxmox.rwx }}{{- if .server }}
 {{- $nfsClass := dict "create" true "name" .storageClassName "reclaimPolicy" "Delete" "volumeBindingMode" "Immediate" "parameters" (dict "server" .server "share" .share "mountPermissions" "0777") "mountOptions" (list "nfsvers=4.1") }}
 {{- if not $classes }}{{- $_ := set $nfsClass "annotations" (dict "storageclass.kubernetes.io/is-default-class" "true") }}{{- end }}
-{{- $proxies = append $proxies (dict "key" "nfsCsi" "ns" "kube-system" "values" (dict "storageClass" $nfsClass)) }}
+{{- $nfsValues := dict "storageClass" $nfsClass }}
+{{- if $metal }}{{- $_ := set $nfsValues "node" (dict "nodeSelector" $vmSelector) }}{{- end }}
+{{- $proxies = append $proxies (dict "key" "nfsCsi" "ns" "kube-system" "values" $nfsValues) }}
 {{- end }}{{- end }}
 {{- range $key := list "metricsServer" "certManager" "ingress" }}
 {{- $picked := dict "enabled" false }}
@@ -156,10 +163,25 @@ stringData:
       namespace: metallb-system
     spec:
       ipAddressPools: [tenant]
-      {{- /* From chart 0.3.0. */}}
+      {{- if $metal }}
+      nodeSelectors: {{ toJson (list (dict "matchLabels" $vmSelector)) }}
+      {{- else }}
       {{- with .Values.proxmox.metallb.nodeSelectors }}
       nodeSelectors: {{ toJson . }}
       {{- end }}
+      {{- end }}
+{{- if $metal }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-metal-worker
+  annotations:
+    proxcloud.io/worker-intent: {{ required "metalWorker.intent is required" $metal.intent | quote }}
+data:
+  metal-worker.yaml: |
+    {{- include "pkc.metalWorkerAdmission" . | nindent 4 }}
+{{- end }}
 {{- if $registryIdentity }}
 ---
 apiVersion: v1
@@ -202,6 +224,9 @@ spec:
   strategy: Reconcile
   resources:
     - {kind: Secret, name: {{ .Release.Name }}-metallb-config}
+    {{- if $metal }}
+    - {kind: ConfigMap, name: {{ .Release.Name }}-metal-worker}
+    {{- end }}
     {{- if $registryIdentity }}
     - {kind: ConfigMap, name: {{ .Release.Name }}-registry-identity}
     {{- end }}

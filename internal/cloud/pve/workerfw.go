@@ -142,27 +142,32 @@ func (f WorkerFirewall) rules() ([]FirewallRule, error) {
 		return nil, errors.New("pve worker firewall: the cluster has no worker addresses")
 	}
 	from := strings.Join(workers, ",")
-	in := func(proto, source, dest, dport, comment string) FirewallRule {
-		return FirewallRule{Type: "in", Action: "ACCEPT", Proto: proto, Source: source, Dest: dest, DPort: dport, Enable: 1, Comment: comment}
-	}
-	rules := []FirewallRule{
-		in("udp", from, "", "8472", "workers: Cilium VXLAN (pod network)"),
-		in("tcp", from, "", "4240", "workers: Cilium health"),
-		in("icmp", from, "", "", "workers: Cilium health, ping"),
-		in("tcp", from, "", "10250", "workers: kubelet (logs and exec through konnectivity, metrics)"),
-		in("tcp", from, "", "7946", "workers: MetalLB memberlist"),
-		in("udp", from, "", "7946", "workers: MetalLB memberlist"),
-	}
+	rules := workerPeerRules(from)
 	if len(lbs) > 0 {
-		rules = append(rules, in("", "", strings.Join(lbs, ","), "", "LoadBalancer Services (MetalLB addresses)"))
+		rules = append(rules, workerIngress("", "", strings.Join(lbs, ","), "", "LoadBalancer Services (MetalLB addresses)"))
 	}
 	if f.CIDRPool != "" {
 		rules = append(rules,
-			in("tcp", f.CIDRPool, "", "30000:32767", "NodePort Services, from the project's networks"),
-			in("udp", f.CIDRPool, "", "30000:32767", "NodePort Services, from the project's networks"),
+			workerIngress("tcp", f.CIDRPool, "", "30000:32767", "NodePort Services, from the project's networks"),
+			workerIngress("udp", f.CIDRPool, "", "30000:32767", "NodePort Services, from the project's networks"),
 		)
 	}
 	return rules, nil
+}
+
+func workerIngress(proto, source, dest, dport, comment string) FirewallRule {
+	return FirewallRule{Type: "in", Action: "ACCEPT", Proto: proto, Source: source, Dest: dest, DPort: dport, Enable: 1, Comment: comment}
+}
+
+func workerPeerRules(from string) []FirewallRule {
+	return []FirewallRule{
+		workerIngress("udp", from, "", "8472", "workers: Cilium VXLAN (pod network)"),
+		workerIngress("tcp", from, "", "4240", "workers: Cilium health"),
+		workerIngress("icmp", from, "", "", "workers: Cilium health, ping"),
+		workerIngress("tcp", from, "", "10250", "workers: kubelet (logs and exec through konnectivity, metrics)"),
+		workerIngress("tcp", from, "", "7946", "workers: MetalLB memberlist"),
+		workerIngress("udp", from, "", "7946", "workers: MetalLB memberlist"),
+	}
 }
 
 // WorkerGroup is the id of a cluster's security group, "" when the cluster has none (its workers are not protected).

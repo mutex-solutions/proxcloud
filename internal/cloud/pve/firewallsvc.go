@@ -386,6 +386,9 @@ func (s *Service) dropMissingGroup(ctx context.Context, vm ClusterResource, grou
 
 // SGAddRule appends a rule to an owned group. A remote made with RemoteGroupRef is resolved first (ensureRuleRemote).
 func (s *Service) SGAddRule(ctx context.Context, projectID, groupID string, r FirewallRule) error {
+	if strings.HasPrefix(r.Comment, metalWorkerRulePrefix) {
+		return conflictf("The Metal worker rule prefix is reserved")
+	}
 	g, err := s.ownedGroup(ctx, projectID, groupID)
 	if err != nil {
 		return err
@@ -439,6 +442,9 @@ func (s *Service) SGDeleteRule(ctx context.Context, projectID, groupID, ruleID s
 			if SecurityGroupRuleID(groupID, r) != ruleID {
 				continue
 			}
+			if strings.HasPrefix(r.Comment, metalWorkerRulePrefix) {
+				return conflictf("A Metal worker binding owns this firewall rule")
+			}
 			// The digest closes the gap between this read and the delete. PVE's refusal text is from its source
 			// (assert_if_modified), not from a lab run.
 			err := s.C.DeleteFirewallRule(ctx, groupID, r.Pos, r.Digest)
@@ -479,6 +485,9 @@ var apiDPort = regexp.MustCompile(`^(\d+(:\d+)?)?$`)
 // in Proxmox, and an edit through the API would drop that part: a DROP becomes an ACCEPT, "80,443" becomes every
 // port, a rule switched off is in force again.
 func madeOutsideAPI(r FirewallRule) bool {
+	if strings.HasPrefix(r.Comment, metalWorkerRulePrefix) {
+		return true
+	}
 	wrongSide := (r.Type == "in" && r.Dest != "") || (r.Type == "out" && r.Source != "")
 	return (r.Type != "in" && r.Type != "out") || r.Action != "ACCEPT" || r.Enable == 0 || r.SPort != "" || r.Macro != "" ||
 		foreignICMPType(r) || wrongSide || !apiDPort.MatchString(r.DPort)
@@ -497,6 +506,9 @@ func foreignICMPType(r FirewallRule) bool {
 // lose the rule if the add were refused. A group that changed between the two steps keeps both rules, and the
 // ConflictError says so.
 func (s *Service) SGReplaceRule(ctx context.Context, projectID, groupID, ruleID string, r FirewallRule) error {
+	if strings.HasPrefix(r.Comment, metalWorkerRulePrefix) {
+		return conflictf("The Metal worker rule prefix is reserved")
+	}
 	g, err := s.ownedGroup(ctx, projectID, groupID)
 	if err != nil {
 		return err

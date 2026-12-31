@@ -7,6 +7,7 @@ package project
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
+	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -203,10 +205,29 @@ func (h *Handler) ProtectClusterWorkers(ctx context.Context, ks *kamaji.Service,
 		return nil, err
 	}
 	defer release()
-	return protectClusterWorkers(ctx, ps, tenant, f, addrs)
+	var bound metal.WorkerIntent
+	if h.metalNetwork != nil {
+		bound, err = h.metalNetwork.BoundWorker(ctx, ks.ServiceID(), clusterID)
+		if err != nil && !errors.Is(err, metal.ErrNotFound) {
+			return nil, err
+		}
+		if err == nil {
+			if bound.ProjectID != f.ProjectID || ks.LifecycleStore == nil {
+				return nil, metal.ErrConflict
+			}
+			a, err := ks.LifecycleStore.LookupClusterLifecycle(ctx, ks.ServiceID(), f.ProjectID, clusterID)
+			if err != nil {
+				return nil, err
+			}
+			if err := ks.CheckWorkerRegistration(ctx, a, bound.ApplicationUID); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return protectClusterWorkers(ctx, ps, tenant, f, addrs, bound)
 }
 
-func protectClusterWorkers(ctx context.Context, ps *pve.Service, tenant workerNodes, f pve.WorkerFirewall, addrs []string) (*WorkerFirewallReport, error) {
+func protectClusterWorkers(ctx context.Context, ps *pve.Service, tenant workerNodes, f pve.WorkerFirewall, addrs []string, bound metal.WorkerIntent) (*WorkerFirewallReport, error) {
 	conflict := func(msg string, a ...any) error {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf(msg, a...))
 	}
@@ -232,7 +253,7 @@ func protectClusterWorkers(ctx context.Context, ps *pve.Service, tenant workerNo
 	var ready []string
 	for _, n := range nodes {
 		name := nodeStr(n, "metadata", "name")
-		if ip := nodeInternalIP(n); !slices.Contains(f.Workers, ip) {
+		if ip := nodeInternalIP(n); !slices.Contains(f.Workers, ip) && !isBoundMetalNode(bound, n, ip) {
 			return nil, conflict("Node %s reports address %q, which is not one of the cluster's reserved worker addresses: the IP filter would cut it off. Nothing was changed", name, ip)
 		}
 		if nodeReady(n) {
@@ -281,6 +302,13 @@ func protectClusterWorkers(ctx context.Context, ps *pve.Service, tenant workerNo
 	return rep, nil
 }
 
+func isBoundMetalNode(bound metal.WorkerIntent, n map[string]any, ip string) bool {
+	return bound.NodeName != "" && nodeStr(n, "metadata", "name") == bound.NodeName && ip != "" && ip == bound.Binding.IP &&
+		nodeStr(n, "spec", "providerID") == "" && nodeStr(n, "metadata", "labels", "proxcloud.io/metal") == "true" &&
+		nodeStr(n, "metadata", "labels", metalLBExclude) == "true" &&
+		(bound.NodeUID == "" || nodeStr(n, "metadata", "uid") == bound.NodeUID)
+}
+
 // UnprotectClusterWorkers takes the firewall off a cluster's workers and deletes its group.
 func (h *Handler) UnprotectClusterWorkers(ctx context.Context, ks *kamaji.Service, clusterID string) (*WorkerFirewallReport, error) {
 	ctx = context.WithoutCancel(ctx)
@@ -295,6 +323,14 @@ func (h *Handler) UnprotectClusterWorkers(ctx context.Context, ks *kamaji.Servic
 		return nil, err
 	}
 	defer release()
+	if h.metalNetwork != nil {
+		if _, err := h.metalNetwork.BoundWorker(ctx, ks.ServiceID(), clusterID); !errors.Is(err, metal.ErrNotFound) {
+			if err != nil {
+				return nil, err
+			}
+			return nil, httpx.NewError(409, 409, "Detach the physical worker before removing the worker firewall")
+		}
+	}
 	if err := ps.UnsecureClusterWorkers(ctx, f.ProjectID, clusterID); err != nil {
 		return nil, pveVolumeErr(err) // a refusal (a node down, the group on another server) keeps its 409 and its words
 	}

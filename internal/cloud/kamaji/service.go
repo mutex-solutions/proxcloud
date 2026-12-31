@@ -87,12 +87,14 @@ type Service struct {
 	WorkerChangeGuard func(context.Context, string, string, string, string) error
 	// WorkerReleaseGuard must be installed before any physical-worker writer.
 	// An error (including unknown ownership) preserves every release claim.
-	WorkerReleaseGuard func(ctx context.Context, serviceID, projectID, clusterID, appUID string) error
-	LifecycleStore     LifecycleStore
-	ReleaseRegistered  func(context.Context, cloud.ClusterLifecycle) error
-	CheckRegistered    func(context.Context, cloud.ClusterLifecycle) error
-	CloseRegisteredCSI func(context.Context, cloud.ClusterLifecycle) error
-	ArchiveRegistered  func(context.Context, cloud.ClusterLifecycle, time.Time) error
+	WorkerReleaseGuard      func(ctx context.Context, serviceID, projectID, clusterID, appUID string) error
+	WorkerBindingGuard      func(ctx context.Context, serviceID, projectID, clusterID, appUID, requestID string) error
+	WorkerChartUpgradeGuard func(ctx context.Context, serviceID, projectID, clusterID, appUID string) error
+	LifecycleStore          LifecycleStore
+	ReleaseRegistered       func(context.Context, cloud.ClusterLifecycle) error
+	CheckRegistered         func(context.Context, cloud.ClusterLifecycle) error
+	CloseRegisteredCSI      func(context.Context, cloud.ClusterLifecycle) error
+	ArchiveRegistered       func(context.Context, cloud.ClusterLifecycle, time.Time) error
 }
 
 const (
@@ -889,6 +891,10 @@ func (s *Service) PatchClusterApp(ctx context.Context, clusterID string, mutate 
 }
 
 func (s *Service) patchClusterApp(ctx context.Context, clusterID string, mutate func(context.Context, map[string]any) error) error {
+	return s.patchClusterAppGuarded(ctx, clusterID, s.guardWorkerChange, mutate)
+}
+
+func (s *Service) patchClusterAppGuarded(ctx context.Context, clusterID string, guard func(context.Context, string, map[string]any) error, mutate func(context.Context, map[string]any) error) error {
 	ctx, release, err := s.HoldApp(ctx, clusterID)
 	if err != nil {
 		return err
@@ -901,7 +907,7 @@ func (s *Service) patchClusterApp(ctx context.Context, clusterID string, mutate 
 	if !managedBy(app) {
 		return fmt.Errorf("kamaji: cluster %s is not managed by proxcloud — refusing to modify", clusterID)
 	}
-	if err := s.guardWorkerChange(ctx, clusterID, app); err != nil {
+	if err := guard(ctx, clusterID, app); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -1748,7 +1754,17 @@ func (s *Service) setChartVersion(ctx context.Context, clusterID, version string
 		return err
 	}
 	defer release()
-	return s.PatchClusterApp(ctx, clusterID, func(app map[string]any) error {
+	guard := s.guardWorkerChange
+	// A planning hold needs the chart that knows physical workers, so it does not stop the move onto it.
+	if version == s.cfg.ChartVersion && ChartHasMetalWorker(version) && s.WorkerChartUpgradeGuard != nil {
+		guard = func(work context.Context, id string, app map[string]any) error {
+			if ChartHasMetalWorker(digStr(app, "spec", "source", "targetRevision")) {
+				return s.guardWorkerChange(work, id, app)
+			}
+			return s.WorkerChartUpgradeGuard(work, s.serviceID, digStr(app, "metadata", "labels", LabelProject), id, digStr(app, "metadata", "uid"))
+		}
+	}
+	return s.patchClusterAppGuarded(ctx, clusterID, guard, func(_ context.Context, app map[string]any) error {
 		src, _ := dig(app, "spec", "source").(map[string]any)
 		if src == nil {
 			return fmt.Errorf("kamaji: cluster %s: application carries no source", clusterID)

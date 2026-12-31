@@ -1,0 +1,426 @@
+---
+# Source: proxmox-kamaji-cluster/templates/addons.yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: pc-c-abcd1234-metallb-config
+type: addons.cluster.x-k8s.io/resource-set
+stringData:
+  metallb.yaml: |
+    apiVersion: metallb.io/v1beta1
+    kind: IPAddressPool
+    metadata:
+      name: tenant
+      namespace: metallb-system
+    spec:
+      addresses: ["192.0.2.216-192.0.2.231"]
+    ---
+    apiVersion: metallb.io/v1beta1
+    kind: L2Advertisement
+    metadata:
+      name: tenant
+      namespace: metallb-system
+    spec:
+      ipAddressPools: [tenant]
+      nodeSelectors: [{"matchLabels":{"node-restriction.kubernetes.io/proxcloud-vm":"true"}}]
+---
+# Source: proxmox-kamaji-cluster/templates/addons.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pc-c-abcd1234-metal-worker
+  annotations:
+    proxcloud.io/worker-intent: "intent1"
+data:
+  metal-worker.yaml: |
+    apiVersion: admissionregistration.k8s.io/v1
+    kind: ValidatingAdmissionPolicy
+    metadata:
+      name: proxcloud-metal-node
+    spec:
+      failurePolicy: Fail
+      matchConstraints:
+        resourceRules:
+          - apiGroups: [""]
+            apiVersions: [v1]
+            operations: [CREATE, UPDATE]
+            resources: [nodes]
+      matchConditions:
+        - name: bound-node
+          expression: object.metadata.name == "metal-0123456789abcdef01234567"
+      validations:
+        - expression: >-
+            has(object.metadata.labels) &&
+            object.metadata.labels['proxcloud.io/metal'] == 'true' &&
+            object.metadata.labels['node.kubernetes.io/exclude-from-external-load-balancers'] == 'true' &&
+            !('node-restriction.kubernetes.io/proxcloud-vm' in object.metadata.labels) &&
+            (!has(object.spec.providerID) || object.spec.providerID == '') &&
+            has(object.spec.taints) && object.spec.taints.exists(t,
+              t.key == 'proxcloud.io/metal' && has(t.value) && t.value == 'true' && t.effect == 'NoSchedule')
+          message: The physical worker must remain tainted and excluded from load balancers.
+    ---
+    apiVersion: admissionregistration.k8s.io/v1
+    kind: ValidatingAdmissionPolicyBinding
+    metadata:
+      name: proxcloud-metal-node
+    spec:
+      policyName: proxcloud-metal-node
+      validationActions: [Deny]
+    ---
+    apiVersion: admissionregistration.k8s.io/v1
+    kind: ValidatingAdmissionPolicy
+    metadata:
+      name: proxcloud-metal-scratch
+    spec:
+      failurePolicy: Fail
+      matchConstraints:
+        resourceRules:
+          - apiGroups: [""]
+            apiVersions: [v1]
+            operations: [CREATE, UPDATE]
+            resources: [pods]
+      variables:
+        - name: toleratesMetal
+          expression: >-
+            has(object.spec.tolerations) && object.spec.tolerations.exists(t,
+              (!has(t.effect) || t.effect == '' || t.effect == 'NoSchedule') &&
+              ((has(t.operator) && t.operator == 'Exists' && (!has(t.key) || t.key == '' || t.key == 'proxcloud.io/metal')) ||
+               (has(t.key) && t.key == 'proxcloud.io/metal' && has(t.value) && t.value == 'true')))
+        - name: vmOnly
+          expression: >-
+            has(object.spec.nodeSelector) && 'node-restriction.kubernetes.io/proxcloud-vm' in object.spec.nodeSelector &&
+            object.spec.nodeSelector['node-restriction.kubernetes.io/proxcloud-vm'] == 'true'
+        - name: systemAgent
+          expression: >-
+            request.namespace == 'kube-system' && has(object.metadata.ownerReferences) &&
+            object.metadata.ownerReferences.exists(o, o.kind == 'DaemonSet' && o.name in ['cilium', 'cilium-envoy', 'kube-proxy', 'konnectivity-agent'])
+        - name: otherNode # the DaemonSet controller names the node of each of its pods
+          expression: >-
+            has(object.spec.affinity) && has(object.spec.affinity.nodeAffinity) &&
+            has(object.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution) &&
+            object.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms.all(t,
+              has(t.matchFields) && t.matchFields.exists(f, f.key == 'metadata.name' && f.operator == 'In' && !("metal-0123456789abcdef01234567" in f.values)))
+        - name: scratch
+          expression: >-
+            (!has(object.spec.hostPID) || !object.spec.hostPID) &&
+            (!has(object.spec.hostIPC) || !object.spec.hostIPC) &&
+            (!has(object.spec.hostNetwork) || !object.spec.hostNetwork) &&
+            (!has(object.spec.volumes) || object.spec.volumes.all(v,
+              has(v.emptyDir) || has(v.secret) || has(v.configMap) || has(v.projected) || has(v.downwardAPI)))
+      validations:
+        - expression: >-
+            request.operation != 'CREATE' || !has(object.spec.nodeName) || object.spec.nodeName != "metal-0123456789abcdef01234567"
+          message: Use the Kubernetes scheduler to place pods on the physical worker.
+        - expression: >-
+            (request.operation == 'UPDATE' && object.spec == oldObject.spec) ||
+            !variables.toleratesMetal || variables.vmOnly || variables.otherNode || variables.systemAgent || variables.scratch
+          message: Physical workers support only scratch and projected configuration; pin storage workloads to VM workers.
+    ---
+    apiVersion: admissionregistration.k8s.io/v1
+    kind: ValidatingAdmissionPolicyBinding
+    metadata:
+      name: proxcloud-metal-scratch
+    spec:
+      policyName: proxcloud-metal-scratch
+      validationActions: [Deny]
+    ---
+    apiVersion: admissionregistration.k8s.io/v1
+    kind: ValidatingAdmissionPolicy
+    metadata:
+      name: proxcloud-metal-scheduler
+    spec:
+      failurePolicy: Fail
+      matchConstraints:
+        resourceRules:
+          - apiGroups: [""]
+            apiVersions: [v1]
+            operations: [CREATE]
+            resources: [pods/binding, bindings]
+      validations:
+        - expression: object.target.name != "metal-0123456789abcdef01234567" || request.userInfo.username == 'system:kube-scheduler'
+          message: Only the default scheduler binds pods to the physical worker.
+    ---
+    apiVersion: admissionregistration.k8s.io/v1
+    kind: ValidatingAdmissionPolicyBinding
+    metadata:
+      name: proxcloud-metal-scheduler
+    spec:
+      policyName: proxcloud-metal-scheduler
+      validationActions: [Deny]
+---
+# Source: proxmox-kamaji-cluster/templates/cluster.yaml
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  name: pc-c-abcd1234
+  labels:
+    proxcloud.io/cluster-id: pc-c-abcd1234
+spec:
+  clusterNetwork:
+    pods:
+      cidrBlocks: ["10.244.0.0/16"]
+    services:
+      cidrBlocks: ["10.96.0.0/12"]
+  controlPlaneRef:
+    apiGroup: controlplane.cluster.x-k8s.io
+    kind: KamajiControlPlane
+    name: pc-c-abcd1234-kamaji-cp
+  infrastructureRef:
+    apiGroup: infrastructure.cluster.x-k8s.io
+    kind: ProxmoxCluster
+    name: pc-c-abcd1234
+---
+# Source: proxmox-kamaji-cluster/templates/addons.yaml
+apiVersion: addons.cluster.x-k8s.io/v1beta2
+kind: ClusterResourceSet
+metadata:
+  name: pc-c-abcd1234-tenant-config
+spec:
+  clusterSelector:
+    matchLabels:
+      proxcloud.io/cluster-id: pc-c-abcd1234
+  strategy: Reconcile
+  resources:
+    - {kind: Secret, name: pc-c-abcd1234-metallb-config}
+    - {kind: ConfigMap, name: pc-c-abcd1234-metal-worker}
+    - {kind: Secret, name: example-csi-config}
+---
+# Source: proxmox-kamaji-cluster/templates/addons.yaml
+apiVersion: addons.cluster.x-k8s.io/v1alpha1
+kind: HelmChartProxy
+metadata:
+  name: pc-c-abcd1234-cilium
+spec:
+  clusterSelector:
+    matchLabels:
+      proxcloud.io/cluster-id: pc-c-abcd1234
+  repoURL: https://helm.cilium.io
+  chartName: cilium
+  version: "1.18.16"
+  namespace: kube-system
+  releaseName: cilium
+  options:
+    wait: false
+    timeout: 10m
+    install:
+      createNamespace: true
+  valuesTemplate: "{\"bandwidthManager\":{\"enabled\":false},\"cni\":{\"customConf\":false},\"hubble\":{\"enabled\":false},\"ipam\":{\"mode\":\"kubernetes\"},\"kubeProxyReplacement\":false,\"operator\":{\"replicas\":1},\"routingMode\":\"tunnel\",\"tunnelProtocol\":\"vxlan\"}"
+---
+# Source: proxmox-kamaji-cluster/templates/addons.yaml
+apiVersion: addons.cluster.x-k8s.io/v1alpha1
+kind: HelmChartProxy
+metadata:
+  name: pc-c-abcd1234-proxmoxcsi
+spec:
+  clusterSelector:
+    matchLabels:
+      proxcloud.io/cluster-id: pc-c-abcd1234
+  repoURL: oci://ghcr.io/sergelogvinov/charts
+  chartName: proxmox-csi-plugin
+  version: "0.5.16"
+  namespace: csi-proxmox
+  releaseName: proxmoxcsi
+  options:
+    wait: false
+    timeout: 10m
+    install:
+      createNamespace: true
+  valuesTemplate: "{\"existingConfigSecret\":\"proxmox-csi-plugin\",\"node\":{\"nodeSelector\":{\"node-restriction.kubernetes.io/proxcloud-vm\":\"true\"},\"tolerations\":[{\"operator\":\"Exists\"}]},\"replicaCount\":1,\"storageClass\":[{\"annotations\":{\"storageclass.kubernetes.io/is-default-class\":\"true\"},\"fstype\":\"ext4\",\"name\":\"std\",\"reclaimPolicy\":\"Delete\",\"storage\":\"local-zfs\"}]}"
+---
+# Source: proxmox-kamaji-cluster/templates/addons.yaml
+apiVersion: addons.cluster.x-k8s.io/v1alpha1
+kind: HelmChartProxy
+metadata:
+  name: pc-c-abcd1234-metallb
+spec:
+  clusterSelector:
+    matchLabels:
+      proxcloud.io/cluster-id: pc-c-abcd1234
+  repoURL: https://metallb.github.io/metallb
+  chartName: metallb
+  version: "0.16.2"
+  namespace: metallb-system
+  releaseName: metallb
+  options:
+    wait: false
+    timeout: 10m
+    install:
+      createNamespace: true
+  valuesTemplate: "{\"frrk8s\":{\"enabled\":false},\"speaker\":{\"frr\":{\"enabled\":false},\"nodeSelector\":{\"node-restriction.kubernetes.io/proxcloud-vm\":\"true\"}}}"
+---
+# Source: proxmox-kamaji-cluster/templates/addons.yaml
+apiVersion: addons.cluster.x-k8s.io/v1alpha1
+kind: HelmChartProxy
+metadata:
+  name: pc-c-abcd1234-nfscsi
+spec:
+  clusterSelector:
+    matchLabels:
+      proxcloud.io/cluster-id: pc-c-abcd1234
+  repoURL: https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts
+  chartName: csi-driver-nfs
+  version: "4.13.6"
+  namespace: kube-system
+  releaseName: nfscsi
+  options:
+    wait: false
+    timeout: 10m
+    install:
+      createNamespace: true
+  valuesTemplate: "{\"node\":{\"nodeSelector\":{\"node-restriction.kubernetes.io/proxcloud-vm\":\"true\"}},\"storageClass\":{\"create\":true,\"mountOptions\":[\"nfsvers=4.1\"],\"name\":\"rwx\",\"parameters\":{\"mountPermissions\":\"0777\",\"server\":\"nfs.example.com\",\"share\":\"/rwx\"},\"reclaimPolicy\":\"Delete\",\"volumeBindingMode\":\"Immediate\"}}"
+---
+# Source: proxmox-kamaji-cluster/templates/addons.yaml
+apiVersion: addons.cluster.x-k8s.io/v1alpha1
+kind: HelmChartProxy
+metadata:
+  name: pc-c-abcd1234-metricsserver
+spec:
+  clusterSelector:
+    matchLabels:
+      proxcloud.io/cluster-id: pc-c-abcd1234
+  repoURL: https://kubernetes-sigs.github.io/metrics-server
+  chartName: metrics-server
+  version: "3.13.0"
+  namespace: kube-system
+  releaseName: metricsserver
+  options:
+    wait: false
+    timeout: 10m
+    install:
+      createNamespace: true
+  valuesTemplate: "{\"args\":[\"--kubelet-insecure-tls\"]}"
+---
+# Source: proxmox-kamaji-cluster/templates/cluster.yaml
+apiVersion: controlplane.cluster.x-k8s.io/v1alpha2
+kind: KamajiControlPlane
+metadata:
+  name: pc-c-abcd1234-kamaji-cp
+spec:
+  dataStoreName: default
+  replicas: 1
+  version: "v1.35.10"
+  admissionControllers: ["CertificateApproval","CertificateSigning","CertificateSubjectRestriction","DefaultIngressClass","DefaultStorageClass","DefaultTolerationSeconds","LimitRanger","MutatingAdmissionWebhook","NamespaceLifecycle","NodeRestriction","PersistentVolumeClaimResize","Priority","ResourceQuota","RuntimeClass","ServiceAccount","StorageObjectInUseProtection","TaintNodesByCondition","ValidatingAdmissionWebhook"]
+  addons:
+    coreDNS: {}
+    kubeProxy: {}
+    # From chart 0.2.0. Each end asks after 60 silent seconds whether the other is there, and drops the connection when no
+    # answer comes within 20 more; the default is one hour. The agent's must stay above 30s: the server cuts an agent that
+    # asks more often. Kamaji adds both lists to its own arguments, so none of those is repeated here, but for the
+    # agent's 60s, which it sets itself from 26.12.4-edge. The port has no default once a server is given.
+    # --sync-forever: an agent goes on looking for API servers, so new ones have a tunnel before the old ones stop. A
+    # platform run that replaces the API servers writes the same argument on a cluster that names none.
+    konnectivity:
+      server: {port: 8132, extraArgs: [--keepalive-time=60s], resources: {"requests":{"cpu":"5m"}}}
+      agent: {extraArgs: [--sync-forever=true, --keepalive-time=60s]}
+  kubelet:
+    cgroupfs: systemd
+    preferredAddressTypes: [InternalIP, Hostname]
+  network:
+    serviceType: LoadBalancer
+    loadBalancerConfig:
+      loadBalancerSourceRanges: ["198.51.100.0/24","10.100.0.9/32"]
+  deployment:
+    # From chart 0.2.1. kubeadm's times, for the API server, the controller manager and the scheduler alike. Kamaji's own
+    # are 1s an answer and three failures: on a busy machine that kills one that is still starting after 30 seconds, and
+    # each new start costs more than the one that ran.
+    probes:
+      startup: {initialDelaySeconds: 10, timeoutSeconds: 15, periodSeconds: 10, failureThreshold: 24}
+      liveness: {initialDelaySeconds: 10, timeoutSeconds: 15, periodSeconds: 10, failureThreshold: 8}
+      readiness: {timeoutSeconds: 15}
+    # The autoscaler of the cluster these pods run on removes no machine that holds one: its API would be away.
+    podAdditionalMetadata: {annotations: {cluster-autoscaler.kubernetes.io/safe-to-evict: "false"}}
+    # From chart 0.3.1. On the Deployment and not on its pods, so it restarts nothing: the portal sees by it that Kamaji
+    # has got what this chart renders (internal/cloud/kamaji, chartturn.go).
+    additionalMetadata: {annotations: {proxcloud.io/cluster-chart: "0.3.5"}}
+    # From chart 0.3.1. Kamaji fills in its own pods as the selector, so the old one counts: a starting API server takes the
+    # CPU of its machine, and the scheduler prefers another one than that where the old one serves.
+    topologySpreadConstraints:
+      - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway}
+  apiServer:
+    # From chart 0.2.1. kubeadm's times here too: asked every second and not every ten, so one that refuses leaves the
+    # Service soon, and 15s for an answer and not 1s, so one that is only slow stays in it.
+    probes: {readiness: {timeoutSeconds: 15, periodSeconds: 1}}
+    resources: {"requests":{"cpu":"30m"}}
+    # One list: the control plane provider hands it to Kamaji whole, and Kamaji adds it to its own arguments.
+    extraArgs:
+      # From chart 0.2.0. An API server that is told to stop goes on serving while the load balancer takes it out.
+      - --shutdown-delay-duration=10s
+  controllerManager:
+    resources: {"requests":{"cpu":"10m"}}
+  scheduler:
+    resources: {"requests":{"cpu":"5m"}}
+---
+# Source: proxmox-kamaji-cluster/templates/node-groups.yaml
+apiVersion: bootstrap.cluster.x-k8s.io/v1beta2
+kind: KubeadmConfigTemplate
+metadata:
+  name: pc-c-abcd1234-workers-pve1-c89b099b
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  template:
+    spec: {"joinConfiguration":{"nodeRegistration":{"kubeletExtraArgs":[{"name":"provider-id","value":"proxmox://'{{ ds.meta_data.instance_id }}'"},{"name":"node-labels","value":"proxcloud.io/node-group=workers,topology.kubernetes.io/region=example,topology.kubernetes.io/zone=pve1"}],"name":"{{ local_hostname }}"}}}
+---
+# Source: proxmox-kamaji-cluster/templates/node-groups.yaml
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: MachineDeployment
+metadata:
+  name: pc-c-abcd1234-workers-pve1
+  labels:
+    cluster.x-k8s.io/cluster-name: pc-c-abcd1234
+    proxcloud.io/node-group: workers
+spec:
+  clusterName: pc-c-abcd1234
+  replicas: 1
+  selector:
+    matchLabels:
+      cluster.x-k8s.io/cluster-name: pc-c-abcd1234
+      proxcloud.io/machine-deployment: pc-c-abcd1234-workers-pve1
+  template:
+    metadata:
+      labels:
+        cluster.x-k8s.io/cluster-name: pc-c-abcd1234
+        proxcloud.io/machine-deployment: pc-c-abcd1234-workers-pve1
+        proxcloud.io/node-group: workers
+        node-restriction.kubernetes.io/proxcloud-vm: "true"
+    spec:
+      clusterName: pc-c-abcd1234
+      deletion: {nodeDeletionTimeoutSeconds: 1800}
+      version: "v1.35.10"
+      bootstrap:
+        configRef:
+          apiGroup: bootstrap.cluster.x-k8s.io
+          kind: KubeadmConfigTemplate
+          name: pc-c-abcd1234-workers-pve1-c89b099b
+      infrastructureRef:
+        apiGroup: infrastructure.cluster.x-k8s.io
+        kind: ProxmoxMachineTemplate
+        name: pc-c-abcd1234-workers-pve1-3abab8d8
+---
+# Source: proxmox-kamaji-cluster/templates/cluster.yaml
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
+kind: ProxmoxCluster
+metadata:
+  name: pc-c-abcd1234
+spec:
+  # The control plane is Kamaji's: CAPMOX must not wait for or check an endpoint of its own.
+  externalManagedControlPlane: true
+  credentialsRef:
+    name: example-cloud-config
+    namespace: pc-p1
+  ipv4Config:
+    addresses: ["192.0.2.200-192.0.2.215"]
+    gateway: 192.0.2.1
+    prefix: 24
+  dnsServers: ["192.0.2.53"]
+---
+# Source: proxmox-kamaji-cluster/templates/node-groups.yaml
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
+kind: ProxmoxMachineTemplate
+metadata:
+  name: pc-c-abcd1234-workers-pve1-3abab8d8
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  template:
+    spec: {"allowedNodes":["pve1"],"checks":{"skipCloudInitStatus":true},"disks":{"bootVolume":{"disk":"scsi0","sizeGb":30}},"format":"raw","full":true,"memoryMiB":2048,"network":{"networkDevices":[{"bridge":"vexample","model":"virtio","name":"net0"}]},"numCores":2,"numSockets":1,"pool":"pc-example","sourceNode":"pve1","storage":"local-zfs","tags":["proxcloud"],"templateID":9210}

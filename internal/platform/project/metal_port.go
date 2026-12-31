@@ -139,6 +139,19 @@ func (h *Handler) metalPort(ctx context.Context, id string) (*pve.MetalPort, err
 	} else if p.MetalPortSpec, _, err = h.metalPortSpec(ctx, ps, b); err != nil {
 		return nil, err
 	}
+	p.WorkerRules = func(ctx context.Context) (*pve.MetalWorkerPortPolicy, bool, error) {
+		held, err := s.BoundWorkerForLease(ctx, id)
+		if errors.Is(err, metal.ErrNotFound) {
+			return nil, false, nil
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		if held.Binding != b || held.State == metal.WorkerLeaving {
+			return nil, false, metal.ErrConflict
+		}
+		return h.metalWorkerPortPolicy(ctx, held)
+	}
 	p.Admit = func(ctx context.Context) error {
 		row, err := s.Port(ctx, id)
 		if err != nil {

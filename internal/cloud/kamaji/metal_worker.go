@@ -3,13 +3,16 @@ package kamaji
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"reflect"
+	"slices"
 	"strconv"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
-var errWorkerCapacity = errors.New("cluster is changing or its VM worker capacity cannot be verified")
+var errWorkerCapacity = httpx.NewError(409, 409, "The cluster is changing, or its workers and API address cannot be verified. Try again when it has settled")
 
 func (s *Service) guardWorkerChange(ctx context.Context, id string, app map[string]any) error {
 	if s.WorkerChangeGuard == nil {
@@ -42,9 +45,9 @@ func (s *Service) CheckWorkerRegistration(ctx context.Context, a *cloud.ClusterL
 // for every rendered image pin; a removed group, rolling replacement, missing
 // count or unreadable autoscaler maximum is not evidence of a free slot.
 type WorkerSnapshot struct {
-	ApplicationUID, ComputeID, Region, Pool, Bridge, Gateway string
-	Prefix, VMMaximum                                        int
-	Workers                                                  []string
+	ApplicationUID, ComputeID, Region, Pool, Bridge, Gateway, ChartVersion string
+	Prefix, VMMaximum                                                      int
+	Workers                                                                []string
 }
 
 func (s *Service) WorkerSnapshot(ctx context.Context, projectID, id string, limit int) (WorkerSnapshot, error) {
@@ -86,7 +89,7 @@ func (s *Service) WorkerSnapshot(ctx context.Context, projectID, id string, limi
 	if !ok || pre < 1 {
 		return out, errWorkerCapacity
 	}
-	out = WorkerSnapshot{ApplicationUID: uid, ComputeID: compute, Region: digStr(values, "proxmox", "region"), Pool: digStr(values, "proxmox", "pool"), Bridge: digStr(net, "bridge"), Gateway: digStr(net, "gateway"), Prefix: pre, VMMaximum: total}
+	out = WorkerSnapshot{ApplicationUID: uid, ChartVersion: digStr(app, "spec", "source", "targetRevision"), ComputeID: compute, Region: digStr(values, "proxmox", "region"), Pool: digStr(values, "proxmox", "pool"), Bridge: digStr(net, "bridge"), Gateway: digStr(net, "gateway"), Prefix: pre, VMMaximum: total}
 	addrs, _ := net["addresses"].([]any)
 	for _, a := range addrs {
 		v, ok := a.(string)
@@ -225,4 +228,87 @@ func workerCeiling(id string, values map[string]any, mds []map[string]any, limit
 		return 0, errWorkerCapacity
 	}
 	return total, nil
+}
+
+const MetalWorkerChartVersion = "0.3.5"
+
+func ChartHasMetalWorker(v string) bool { return chartAtLeast(v, MetalWorkerChartVersion) }
+
+// WorkerEndpoint uses the status endpoint, not the public DNS name or an
+// address provided by the caller. Both worker-facing ports share this VIP.
+func (s *Service) WorkerEndpoint(ctx context.Context, projectID, clusterID string) (netip.Addr, error) {
+	tcp, err := s.findTCP(ctx, NamespaceFor(projectID), clusterID)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	ep, err := netip.ParseAddrPort(digStr(tcp, "status", "controlPlaneEndpoint"))
+	if err != nil || !ep.Addr().Is4() || !ep.Addr().IsGlobalUnicast() || ep.Port() != 6443 || digStr(tcp, "status", "kubernetesResources", "version", "status") != "Ready" {
+		return netip.Addr{}, httpx.NewError(409, 409, "The cluster has no ready IPv4 worker API endpoint")
+	}
+	return ep.Addr(), nil
+}
+
+// SetMetalWorkerPolicy is the only Application writer allowed through the
+// binding guard. It changes neither the chart pin nor ordinary worker values.
+// A repeated call after Argo sync is observational only.
+func (s *Service) SetMetalWorkerPolicy(ctx context.Context, projectID, clusterID, uid, requestID, nodeName string, address netip.Addr) (bool, error) {
+	if requestID == "" || nodeName == "" || !address.Is4() || s.WorkerBindingGuard == nil {
+		return false, errWorkerCapacity
+	}
+	desired := map[string]any{"intent": requestID, "nodeName": nodeName, "cidr": netip.PrefixFrom(address, 32).String()}
+	already := errors.New("Metal policy already set")
+	err := s.patchClusterAppGuarded(ctx, clusterID, func(work context.Context, id string, app map[string]any) error {
+		if digStr(app, "metadata", "uid") != uid || digStr(app, "metadata", "labels", LabelProject) != projectID || digStr(app, "metadata", "labels", LabelService) != s.serviceID {
+			return ErrNoCluster
+		}
+		return s.WorkerBindingGuard(work, s.serviceID, projectID, id, uid, requestID)
+	}, func(_ context.Context, app map[string]any) error {
+		version := digStr(app, "spec", "source", "targetRevision")
+		if !ChartHasMetalWorker(version) {
+			return errWorkerChart
+		}
+		values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
+		if values == nil {
+			return errWorkerCapacity
+		}
+		if existing := values["metalWorker"]; existing != nil {
+			if reflect.DeepEqual(existing, desired) {
+				return already
+			}
+			return httpx.NewError(409, 409, "The cluster already carries different Metal worker placement")
+		}
+		values["metalWorker"] = desired
+		return nil
+	})
+	if errors.Is(err, already) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+var errWorkerChart = httpx.NewError(409, 409, "Apply the Metal-capable platform chart update before binding a physical worker")
+
+// CheckWorkerAdmitted reads the control plane as it runs, not the Application's values: the ranges Kamaji gives the
+// API's Service must hold the leased address. No range at all admits everyone.
+func (s *Service) CheckWorkerAdmitted(ctx context.Context, projectID, clusterID string, source netip.Addr) error {
+	tcp, err := s.findTCP(ctx, NamespaceFor(projectID), clusterID)
+	if err != nil {
+		return err
+	}
+	profile, _ := dig(tcp, "spec", "networkProfile").(map[string]any)
+	if profile == nil {
+		return errWorkerCapacity
+	}
+	if profile[apiSourceRanges] == nil {
+		return nil
+	}
+	ranges, _ := profile[apiSourceRanges].([]any)
+	if slices.ContainsFunc(ranges, func(row any) bool {
+		text, _ := row.(string)
+		p, err := netip.ParsePrefix(text)
+		return err == nil && p.Contains(source)
+	}) {
+		return nil
+	}
+	return httpx.NewError(409, 409, "The cluster API does not admit the leased address yet. Try again when the cluster has settled")
 }

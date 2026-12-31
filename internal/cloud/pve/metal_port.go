@@ -80,6 +80,8 @@ type MetalPort struct {
 	// Maintenance makes this the port of a machine in the operator's hands. It opens to the service network only,
 	// never to a project.
 	Maintenance *MetalMaintenance
+	// WorkerRules is read only when verifying or opening, never when isolating.
+	WorkerRules func(context.Context) (policy *MetalWorkerPortPolicy, partial bool, err error)
 	Admit       func(context.Context) error
 	Task        func(UPID) // optional: hears of every task that changes the port VM
 }
@@ -572,11 +574,43 @@ func (p MetalPort) policy(ctx context.Context, v portVM) error {
 			}
 			return nil
 		}
-		return p.C.AddVMGroupRule(ctx, p.Node, v.VMID, group)
+		if err := p.C.AddVMGroupRule(ctx, p.Node, v.VMID, group); err != nil {
+			return err
+		}
+		worker, _, err := p.workerRules(ctx)
+		if err != nil {
+			return err
+		}
+		for _, rule := range worker {
+			if err := p.C.AddVMFirewallRule(ctx, p.Node, v.VMID, rule); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
 func (p MetalPort) verify(ctx context.Context, v portVM, opts map[string]string) error {
+	rules, partial, err := p.workerRules(ctx)
+	if err != nil {
+		return err
+	}
+	return p.verifyPortRules(ctx, v, opts, rules, partial)
+}
+
+func (p MetalPort) workerRules(ctx context.Context) ([]FirewallRule, bool, error) {
+	if p.WorkerRules == nil {
+		return nil, false, nil
+	}
+	policy, partial, err := p.WorkerRules(ctx)
+	if err != nil || policy == nil {
+		return nil, partial, err
+	}
+	rules, err := policy.rules(p.LeaseID)
+	return rules, partial, err
+}
+
+func (p MetalPort) verifyPortRules(ctx context.Context, v portVM, opts map[string]string, worker []FirewallRule, partial bool) error {
 	if !v.running {
 		return portDrift(checkRunning)
 	}
@@ -609,7 +643,20 @@ func (p MetalPort) verify(ctx context.Context, v portVM, opts map[string]string)
 		_, err = p.guest(ctx, v, "check")
 		return err
 	}
-	if len(rules) != 1 || rules[0].Type != "group" || rules[0].Enable != 1 || rules[0].Iface != "" {
+	seen := make([]bool, len(worker))
+	var group FirewallRule
+	for _, rule := range rules {
+		if rule.Type == "group" && group.Action == "" && rule.Enable == 1 && rule.Iface == "" {
+			group = rule
+			continue
+		}
+		i := metalRuleIndex(worker, rule)
+		if i < 0 || seen[i] {
+			return portDrift(checkGroup)
+		}
+		seen[i] = true
+	}
+	if group.Action == "" || (!partial && slices.Contains(seen, false)) {
 		return portDrift(checkGroup)
 	}
 	groups, err := p.C.ListFirewallGroups(ctx)
@@ -618,7 +665,7 @@ func (p MetalPort) verify(ctx context.Context, v portVM, opts map[string]string)
 	}
 	if !slices.ContainsFunc(groups, func(g FirewallGroup) bool {
 		owner, name, ok := aliasProject(g.Comment)
-		return g.Group == rules[0].Action && ok && owner == p.ProjectID && name == DefaultSecurityGroupName
+		return g.Group == group.Action && ok && owner == p.ProjectID && name == DefaultSecurityGroupName
 	}) {
 		return portDrift(checkGroup)
 	}

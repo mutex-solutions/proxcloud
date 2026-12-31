@@ -54,3 +54,16 @@ func (h *Handler) cancelWorkerIntent(w http.ResponseWriter, r *http.Request) {
 	}
 	writeEntity(w, out)
 }
+
+type workerBinder func(ctx context.Context, leaseID, requestID, actor string) (metal.WorkerIntent, error)
+
+func (h *Handler) SetMetalWorkerBind(bind workerBinder) { h.metalWorkerBind = bind }
+
+func (h *Handler) bindWorkerIntent(w http.ResponseWriter, r *http.Request) {
+	id, request := chi.URLParam(r, "id"), chi.URLParam(r, "request")
+	out, err := h.metalWorkerBind(r.Context(), id, request, h.actorEvent(r).Actor.ID)
+	if metalError(w, err) {
+		return
+	}
+	writeEntity(w, out)
+}

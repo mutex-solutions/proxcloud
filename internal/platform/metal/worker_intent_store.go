@@ -3,6 +3,7 @@ package metal
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -11,7 +12,11 @@ import (
 func scanIntent(row pgx.Row) (WorkerIntent, error) {
 	var hold WorkerIntent
 	var cancel *WorkerCancellation
-	err := row.Scan(&hold, &cancel)
+	var state WorkerState
+	var nodeName, nodeUID, endpoint string
+	var accessUntil *time.Time
+	err := row.Scan(&hold, &cancel, &state, &nodeName, &nodeUID, &accessUntil, &endpoint)
+	hold.State, hold.NodeName, hold.NodeUID, hold.AccessUntil, hold.Endpoint = state, nodeName, nodeUID, accessUntil, endpoint
 	hold.Cancellation = cancel
 	return hold, rowError(err)
 }
@@ -20,7 +25,7 @@ func (s *Store) WorkerIntent(ctx context.Context, leaseID, requestID string) (Wo
 	if !validID(leaseID) || !validID(requestID) {
 		return WorkerIntent{}, ErrInvalid
 	}
-	return scanIntent(s.db.Pool.QueryRow(ctx, `SELECT receipt,cancelled FROM metal_worker_intents WHERE id=$1 AND lease_id=$2`, requestID, leaseID))
+	return scanIntent(s.db.Pool.QueryRow(ctx, `SELECT receipt,cancelled,state,node_name,node_uid,access_until,endpoint FROM metal_worker_intents WHERE id=$1 AND lease_id=$2`, requestID, leaseID))
 }
 
 // The caller holds the compute placement and Application locks from observation
@@ -51,7 +56,7 @@ func (s *Store) RecordWorkerIntent(ctx context.Context, leaseID string, in Worke
 		if err != nil {
 			return err
 		}
-		out, err = scanIntent(tx.QueryRow(ctx, `SELECT receipt,cancelled FROM metal_worker_intents WHERE id=$1`, in.RequestID))
+		out, err = scanIntent(tx.QueryRow(ctx, `SELECT receipt,cancelled,state,node_name,node_uid,access_until,endpoint FROM metal_worker_intents WHERE id=$1`, in.RequestID))
 		if err == nil {
 			if out.LeaseID != leaseID || out.WorkerIntentRequest != in {
 				return ErrConflict
@@ -74,7 +79,7 @@ func (s *Store) RecordWorkerIntent(ctx context.Context, leaseID string, in Worke
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		out = WorkerIntent{WorkerIntentRequest: in, LeaseID: leaseID, MachineID: l.MachineID, ServiceID: serviceID, ClusterID: clusterID, Binding: now.Binding, VMMaximum: report.VMWorkersAtMaximum, CreatedAt: time.Now().UTC(), CreatedBy: actor}
+		out = WorkerIntent{WorkerIntentRequest: in, LeaseID: leaseID, MachineID: l.MachineID, ServiceID: serviceID, ClusterID: clusterID, Binding: now.Binding, VMMaximum: report.VMWorkersAtMaximum, State: WorkerPlanned, CreatedAt: time.Now().UTC(), CreatedBy: actor}
 		_, err = tx.Exec(ctx, `INSERT INTO metal_worker_intents(id,lease_id,generation,project_id,service_id,cluster_id,app_uid,receipt) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, in.RequestID, leaseID, in.Generation, in.ProjectID, serviceID, clusterID, in.ApplicationUID, out)
 		if err == nil {
 			err = recordIntentRevision(ctx, tx, l, "worker_intent", in.RequestID, actor)
@@ -108,7 +113,7 @@ func (s *Store) CancelWorkerIntent(ctx context.Context, id string, in CancelWork
 		if err != nil {
 			return err
 		}
-		out, err = scanIntent(tx.QueryRow(ctx, `SELECT receipt,cancelled FROM metal_worker_intents WHERE id=$1 AND lease_id=$2 FOR UPDATE`, in.RequestID, id))
+		out, err = scanIntent(tx.QueryRow(ctx, `SELECT receipt,cancelled,state,node_name,node_uid,access_until,endpoint FROM metal_worker_intents WHERE id=$1 AND lease_id=$2 FOR UPDATE`, in.RequestID, id))
 		if err != nil {
 			return err
 		}
@@ -160,6 +165,9 @@ func checkWorkerCancellation(l Lease, hold WorkerIntent, in CancelWorkerIntent, 
 		}
 		return nil
 	}
+	if hold.State != "" && hold.State != WorkerPlanned {
+		return ErrConflict
+	}
 	// The create advanced the lease exactly once. A delayed competing create
 	// with the old revision can never reopen a hold after its cancellation.
 	// An authorized return came after it and waits for this cancellation.
@@ -185,4 +193,67 @@ func recordIntentRevision(ctx context.Context, tx pgx.Tx, l Lease, action, reque
 		return ErrConflict
 	}
 	return nil
+}
+
+// BoundWorker returns the hold for a cluster once it owns policy. The caller
+// must still verify the project and Application UID before trusting it.
+func (s *Store) BoundWorker(ctx context.Context, serviceID, clusterID string) (WorkerIntent, error) {
+	return scanIntent(s.db.Pool.QueryRow(ctx, `SELECT receipt,cancelled,state,node_name,node_uid,access_until,endpoint FROM metal_worker_intents
+ WHERE service_id=$1 AND cluster_id=$2 AND cancelled IS NULL AND state IN ('joining','active','leaving')`, serviceID, clusterID))
+}
+
+func (s *Store) BoundWorkerForLease(ctx context.Context, leaseID string) (WorkerIntent, error) {
+	return scanIntent(s.db.Pool.QueryRow(ctx, `SELECT receipt,cancelled,state,node_name,node_uid,access_until,endpoint FROM metal_worker_intents
+ WHERE lease_id=$1 AND cancelled IS NULL AND state IN ('joining','active','leaving')`, leaseID))
+}
+
+// BeginWorkerBinding fences cancellation and return before the first remote
+// write. A retry can finish policy for the same worker, never change identity.
+func (s *Store) BeginWorkerBinding(ctx context.Context, held WorkerIntent, candidate WorkerCandidate, revision int64, endpoint netip.Addr, actor string) error {
+	if !endpoint.Is4() || endpoint.IsUnspecified() || actor == "" {
+		return ErrInvalid
+	}
+	return s.db.WithTx(ctx, func(ctx context.Context) error {
+		status, err := s.lockProject(ctx, held.ProjectID)
+		if err != nil {
+			return err
+		}
+		if status != "ENABLED" {
+			return ErrConflict
+		}
+		tx, err := s.db.Tx(ctx)
+		if err != nil {
+			return err
+		}
+		l, err := lease(tx.QueryRow(ctx, leases+` WHERE id=$1 AND project_id=$2 FOR UPDATE`, held.LeaseID, held.ProjectID))
+		if err != nil {
+			return err
+		}
+		in := held.WorkerCheck
+		in.Revision = revision
+		c, err := workerCandidate(ctx, tx, held.LeaseID, candidate.Site, in)
+		if err != nil {
+			return err
+		}
+		if c != candidate || c.Binding != held.Binding || c.MachineID != held.MachineID {
+			return ErrConflict
+		}
+		now, err := scanIntent(tx.QueryRow(ctx, `SELECT receipt,cancelled,state,node_name,node_uid,access_until,endpoint FROM metal_worker_intents WHERE id=$1 AND lease_id=$2 FOR UPDATE`, held.RequestID, held.LeaseID))
+		if err != nil {
+			return err
+		}
+		if now.Cancellation != nil || now.WorkerIntentRequest != held.WorkerIntentRequest {
+			return ErrConflict
+		}
+		if now.State == WorkerJoining && now.Endpoint == endpoint.String() {
+			return nil
+		}
+		if now.State != WorkerPlanned {
+			return ErrConflict
+		}
+		if _, err := tx.Exec(ctx, `UPDATE metal_worker_intents SET state='joining',node_name=$2,endpoint=$3 WHERE id=$1`, held.RequestID, WorkerNodeName(held.LeaseID), endpoint.String()); err != nil {
+			return err
+		}
+		return recordIntentRevision(ctx, tx, l, "worker_intent_bind", held.RequestID, actor)
+	})
 }

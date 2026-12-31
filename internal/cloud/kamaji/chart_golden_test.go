@@ -60,6 +60,9 @@ func TestChartGolden(t *testing.T) {
 		// and in class-only mode, where MetalLB's values are those of the tenant case.
 		{"tenant-lb-default", "pc-c-abcd1234", "pc-p1", lbGoldenValues(true) + "addons:\n  nginxGatewayFabric: {enabled: true}\n"},
 		{"tenant-lb-class-only", "pc-c-abcd1234", "pc-p1", lbGoldenValues(false)},
+		// A bound physical worker: the VM-only selectors, the admission policies and its address at the API. The other
+		// cases carry none of it.
+		{"tenant-metal-worker", "pc-c-abcd1234", "pc-p1", metalGoldenValues},
 		{"kubeadm", "pc-platform", "pc-platform", kubeadmTestValues},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -83,6 +86,11 @@ func TestChartGolden(t *testing.T) {
 		})
 	}
 }
+
+const metalGoldenValues = `metalWorker: {intent: intent1, nodeName: metal-0123456789abcdef01234567, cidr: 10.100.0.9/32}
+kamajiControlPlane: {network: {loadBalancerSourceRanges: [198.51.100.0/24]}}
+proxmox: {rwx: {server: nfs.example.com, share: /rwx, storageClassName: rwx}}
+`
 
 // lbGoldenValues is the loadBalancer block the portal writes for cluster pc-c-abcd1234 (LBValues), as YAML.
 func lbGoldenValues(def bool) string {

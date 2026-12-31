@@ -21,7 +21,7 @@ func (h *Handler) MetalWorkerCheck(ctx context.Context, site, leaseID string, in
 	return h.checkMetalWorker(ctx, site, leaseID, in, nil)
 }
 
-type workerCommit func(context.Context, metal.WorkerCandidate, metal.WorkerReport, *cloud.CloudResource, *externalservice.ExternalService, *externalservice.ExternalService) error
+type workerCommit func(context.Context, metal.WorkerCandidate, metal.WorkerReport, kamaji.WorkerSnapshot, *cloud.CloudResource, *externalservice.ExternalService, *externalservice.ExternalService) error
 
 func (h *Handler) checkMetalWorker(ctx context.Context, site, leaseID string, in metal.WorkerCheck, commit workerCommit) (metal.WorkerReport, error) {
 	var empty metal.WorkerReport
@@ -116,7 +116,7 @@ func (h *Handler) checkMetalWorker(ctx context.Context, site, leaseID string, in
 		if err := ks.CheckWorkerRegistration(work, a, report.ApplicationUID); err != nil {
 			return empty, err
 		}
-		if err := commit(work, c, report, cr, compute, es); err != nil {
+		if err := commit(work, c, report, snap, cr, compute, es); err != nil {
 			return empty, err
 		}
 	}
@@ -142,7 +142,7 @@ func (h *Handler) RecordWorkerIntent(ctx context.Context, site, leaseID string, 
 	}
 	var out metal.WorkerIntent
 	var created bool
-	_, err := h.checkMetalWorker(ctx, site, leaseID, in.WorkerCheck, func(work context.Context, c metal.WorkerCandidate, r metal.WorkerReport, cr *cloud.CloudResource, compute, es *externalservice.ExternalService) error {
+	_, err := h.checkMetalWorker(ctx, site, leaseID, in.WorkerCheck, func(work context.Context, c metal.WorkerCandidate, r metal.WorkerReport, _ kamaji.WorkerSnapshot, cr *cloud.CloudResource, compute, es *externalservice.ExternalService) error {
 		if r.ApplicationUID != in.ApplicationUID {
 			return metal.ErrConflict
 		}

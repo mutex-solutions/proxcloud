@@ -296,7 +296,9 @@ spec:
         cluster.x-k8s.io/cluster-name: {{ $root.Release.Name }}
         proxcloud.io/machine-deployment: {{ $base }}
         proxcloud.io/node-group: {{ $ng.name }}
-        {{- range $k, $v := $ng.machineLabels }}
+        {{- $machineLabels := deepCopy ($ng.machineLabels | default dict) }}
+        {{- if $root.Values.metalWorker }}{{- $_ := set $machineLabels "node-restriction.kubernetes.io/proxcloud-vm" "true" }}{{- end }}
+        {{- range $k, $v := $machineLabels }}
         {{ $k }}: {{ $v | quote }}
         {{- end }}
     spec:
