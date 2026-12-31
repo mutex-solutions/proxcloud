@@ -55,8 +55,9 @@ Legend: **env** = environment variable, **file** = `application.yml` key, **helm
 check its signature). A body that announces more than the cap gets `413`; one that announces no length is cut off
 at the cap and its handler answers `400`. Routes with their own bound, and why: a bucket object upload
 (`POST /api/v1/project/{id}/cloud/{resourceId}/upload-bucket-file`) is streamed to the object store and bounded by
-the bucket's quota; a template build context (`PUT /e2b/templates/{id}/files/{hash}/upload`) has the handler's
-2 GiB cap and the project's context budget; a bank transfer's proof
+the bucket's quota, and it may take as long as it needs: it ends with `408` only when its sender sends nothing for two
+minutes (a proxy in front of the API can have its own limit); a template build context
+(`PUT /e2b/templates/{id}/files/{hash}/upload`) has the handler's 2 GiB cap and the project's context budget; a bank transfer's proof
 (`POST /api/v1/payment/{id}/bank-transfers/{id}/submit`) has the handler's 3 MiB cap; the operator surfaces
 (`/api/v1/admin/**`, `/admin-api/v1/**`) take 16 MiB, or the configured cap when that is larger. A route added
 later that reads more than the cap has to be added to `bodyLimits` in `internal/server/limits.go`.

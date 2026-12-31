@@ -475,7 +475,7 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
       db.bucketObjects.push({ name: `${data?.folderName ?? "folder"}/`, displayName: data?.folderName ?? "folder", directory: true })
       return ok()
     case "DELETE_OBJECT":
-      db.bucketObjects = db.bucketObjects.filter((o) => o.name !== data?.objectName)
+      db.bucketObjects = db.bucketObjects.filter((o) => o.name !== data?.objectName && !(data?.objectName?.endsWith("/") && o.name.startsWith(data.objectName)))
       return ok()
     case "DOWNLOAD": return ok({ url: "about:blank" })
     case "GET_SETTINGS": return ok(bucketSettings)

@@ -206,7 +206,10 @@ func TestCephE2EBootstrapWriteSync(t *testing.T) {
 	// Global bucket namespace → always clean up, or the next run leaks a bucket onto the cluster.
 	t.Cleanup(func() {
 		bg := context.Background()
-		_ = cc.DeleteBucketObject(bg, cephBucket, "")
+		left, _ := cc.ListBucketObjects(bg, cephBucket, "")
+		for _, o := range left {
+			_ = cc.DeleteBucketObject(bg, cephBucket, o["name"].(string))
+		}
 		if err := cc.DeleteBucket(bg, cephBucket); err != nil {
 			t.Logf("cleanup: DeleteBucket %s: %v", cephBucket, err)
 		}

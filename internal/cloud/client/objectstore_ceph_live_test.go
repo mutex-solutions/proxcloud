@@ -306,8 +306,8 @@ func TestLiveCephZZCleanup(t *testing.T) {
 	if err := proj.DeleteBucketObject(ctx, bucket, "hello.txt"); err != nil {
 		t.Errorf("DeleteBucketObject(hello.txt): %v", err)
 	}
-	if err := proj.DeleteBucketObject(ctx, bucket, "folder"); err != nil { // prefix delete: folder + contents
-		t.Errorf("DeleteBucketObject(folder): %v", err)
+	if err := proj.DeleteBucketObject(ctx, bucket, "folder/"); err != nil { // the folder and what is under it
+		t.Errorf("DeleteBucketObject(folder/): %v", err)
 	}
 	left, err := proj.ListBucketObjects(ctx, bucket, "")
 	if err != nil {

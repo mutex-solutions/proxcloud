@@ -523,6 +523,17 @@ A [project token](#project-tokens) of level `read` or `manage` works too.
 
 A project cannot be deleted while it rents a server.
 
+### Bucket objects
+
+`POST /api/v1/project/{id}/cloud/{resourceId}/action` with `DELETE_OBJECT` deletes exactly the object in
+`data.objectName`. A name that ends in `/` is a folder: everything under it is deleted, and an object of the same name
+without the `/` stays. `LIST_OBJECTS` returns folder names with the `/`. `DELETE_OBJECT`, `UPDATE_OBJECT` and `DOWNLOAD`
+without an `objectName`, `CREATE_FOLDER` without a `folderName`, and an upload without the `objectName` parameter answer
+`400`.
+
+An upload (`POST .../upload-bucket-file`) has no limit for its whole duration. When its sender sends nothing for two
+minutes it answers `408` and nothing is stored.
+
 ### Bucket usage
 
 A `BUCKET` create on a provider that is `DISABLED` answers `409`; what is there can be read and deleted.

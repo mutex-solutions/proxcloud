@@ -18,6 +18,8 @@ Your operator may also charge for requests and for data downloaded from your buc
 
 Within a bucket you upload, download, and delete objects, and organise them into folders. Buckets present an S3-compatible surface, so existing S3 tooling and SDKs work against them without change.
 
+Deleting an object removes that one object. Deleting a folder removes everything in it. An object and a folder can have the same name; each has its own row and is deleted on its own.
+
 ## S3 access keys
 
 The project dashboard lists the S3 endpoint and signing region for each available object store when you have API access. It does not request your access keys. If several stores are listed, the S3 access keys page shows credentials for the default store only. Use the endpoint and region shown next to those keys.
