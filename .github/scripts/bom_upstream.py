@@ -659,9 +659,14 @@ def images_of(entry, bom_text, chart_text=render):
     return list(dict.fromkeys(refs))
 
 
+# Images whose OS Trivy names without reading its packages, as the scan of the base images knows them (LANG_ONLY_OS there).
+LANG_ONLY = {ref.partition("@")[0]: base.LANG_ONLY_OS[name] for name, ref, *_ in base.TARGETS if name in base.LANG_ONLY_OS}
+
+
 def scan(ref, up, trivy, runner=subprocess.run, now=None):
     """{ref, name, fixable, unfixed, eol} of one image."""
     resolved = up.resolve(ref)
+    lang_only_os = LANG_ONLY.get(resolved["name"].partition("@")[0])
     for attempt in range(3):  # a download that broke off leaves no report
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder, "scan.json")
@@ -670,7 +675,8 @@ def scan(ref, up, trivy, runner=subprocess.run, now=None):
                           env={**os.environ, "TRIVY_CACHE_BACKEND": "memory"})
             # --exit-on-eol 1: an exit code of 1 with a complete report is an old OS, which validate_report reads too.
             if done.returncode in (0, 1) and output.is_file():
-                result = gate.validate_report(gate.load_json(output), resolved["config"], now, os_required=False)
+                result = gate.validate_report(gate.load_json(output), resolved["config"], now, os_required=False,
+                                              lang_only_os=lang_only_os)
                 break
         time.sleep(2 ** attempt)
     else:
@@ -860,6 +866,10 @@ def report(tree, commit, release, entries, problems, scanned, now, named=None):
     old = [e for e in entries if any(i["eol"] for i in e.get("images", ()))]
     if old:
         lines += ["### Images on an OS that gets no more fixes", ""] + ["- " + title(e) for e in old] + [""]
+    part = [e for e in entries if any(i["name"].partition("@")[0] in LANG_ONLY for i in e.get("images", ()))]
+    if part:
+        lines += ["### OS packages NOT scanned", "", "The scanner does not read the packages of their OS, only those of the programs in them."] + [
+            "- " + title(e) for e in part] + [""]
     if scanned:
         lines += ["### Without a fix", "", "They block nothing."] + [
             "- %s: %s" % (title(e), counted(e["images"], "unfixed")) for e in entries

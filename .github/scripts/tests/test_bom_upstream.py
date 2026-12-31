@@ -446,7 +446,7 @@ class ImageTests(unittest.TestCase):
                 "Results": results if results is not None else [
                     {"Target": "bin", "Class": "lang-pkgs", "Type": "gobinary", "Packages": [{"Name": "stdlib"}], "Vulnerabilities": list(vulnerabilities)}]}
 
-    def scan(self, report, code=0, now=NOW, stderr="", broken=0):
+    def scan(self, report, code=0, now=NOW, stderr="", broken=0, name="quay.io/a/b"):
         """broken: how many downloads break off before the one that gives the report."""
         self.runs = 0
 
@@ -458,7 +458,7 @@ class ImageTests(unittest.TestCase):
                 Path(argv[argv.index("--output") + 1]).write_text(json.dumps(report))
             return subprocess.CompletedProcess(argv, code, "", stderr)
         up = mock.Mock()
-        up.resolve.return_value = {"name": "quay.io/a/b@" + A, "config": B}
+        up.resolve.return_value = {"name": name + "@" + A, "config": B}
         return bu.scan("quay.io/a/b:1", up, "tools/trivy", runner, now)
 
     def test_a_fix_is_named_and_what_has_none_is_apart(self):
@@ -484,6 +484,14 @@ class ImageTests(unittest.TestCase):
         for report in (self.report(results=[]), self.report(config=A)):  # nothing was read; another image was
             with self.assertRaises(bu.gate.InvalidReport):
                 self.scan(report)
+
+    def test_an_os_without_a_package_scan_is_taken_for_the_known_image_alone(self):
+        stream, ironic = {"Family": "centos-stream", "Name": "9"}, "quay.io/metal3-io/ironic"
+        self.assertEqual(self.scan(self.report(os=stream), name=ironic)["fixable"], [])
+        for report, name in ((self.report(os=stream), "quay.io/a/b"), (self.report(os=stream, results=[]), ironic),
+                             (self.report(os={"Family": "debian", "Name": "13"}), ironic)):
+            with self.assertRaises(bu.gate.InvalidReport):
+                self.scan(report, name=name)
 
     def test_a_download_that_breaks_off_is_tried_three_times(self):
         self.assertEqual((self.scan(self.report(), broken=2)["fixable"], self.runs), ([], 3))
