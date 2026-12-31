@@ -60,12 +60,12 @@ func TestMain(m *testing.M) {
 }
 
 // freshPG returns a pgdoc.DB on a uniquely-named database so each test is
-// isolated (no cross-test bleed-through on shared tables).
-func freshPG(t *testing.T) *pgdoc.DB {
+// isolated (no cross-test bleed-through on shared tables). options go to CREATE DATABASE.
+func freshPG(t *testing.T, options ...string) *pgdoc.DB {
 	t.Helper()
 	ctx := context.Background()
 	name := fmt.Sprintf("it_%x", md5.Sum([]byte(t.Name())))
-	if _, err := testPG.Pool.Exec(ctx, `CREATE DATABASE "`+name+`"`); err != nil {
+	if _, err := testPG.Pool.Exec(ctx, `CREATE DATABASE "`+name+`" `+strings.Join(options, " ")); err != nil {
 		t.Fatalf("create db: %v", err)
 	}
 	// pgBase is URL-form: …/proxcloud_test?sslmode=disable

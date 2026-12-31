@@ -9,13 +9,11 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/s3meter"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
-	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
-	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 )
 
 func s3Service(db *pgdoc.DB) *Service {
-	return New(Deps{DB: db, Billing: billing.NewRepo(db), Pricing: pricing.NewRepo(db), Projects: project.NewRepo(db), Orgs: org.NewRepo(db), Engine: pricing.NewEngine(nil)})
+	return New(Deps{DB: db, Billing: billing.NewRepo(db), Pricing: pricing.NewRepo(db), Engine: pricing.NewEngine(nil)})
 }
 
 // AuthorizeS3Tariff records a prospective, payer-specific contract. PostgreSQL
@@ -26,6 +24,10 @@ func AuthorizeS3Tariff(ctx context.Context, db *pgdoc.DB, provider, month, payer
 		return "", err
 	}
 	s := s3Service(db)
+	base, _, on, err := s.d.Billing.Configuration(ctx)
+	if err != nil {
+		return "", err
+	}
 	var digest string
 	err = db.WithTx(ctx, func(ctx context.Context) error {
 		if err := db.LockXact(ctx, pricing.ProfileLockKey(payer)); err != nil {
@@ -35,8 +37,11 @@ func AuthorizeS3Tariff(ctx context.Context, db *pgdoc.DB, provider, month, payer
 		if err != nil {
 			return err
 		}
-		if profile == nil || profile.Status != billing.StatusActive || profile.Currency == "" {
-			return errors.New("active payer with currency required")
+		if profile == nil || profile.Status != billing.StatusActive {
+			return errors.New("active payer required")
+		}
+		if err := s3Currency(profile, base, on); err != nil {
+			return err
 		}
 		plans, rules, err := s.chargeRules(ctx, profile, provider, start, pricing.TimeUnitMonth)
 		if err != nil {
@@ -63,6 +68,14 @@ func AuthorizeS3Tariff(ctx context.Context, db *pgdoc.DB, provider, month, payer
 	return digest, err
 }
 
+// s3Currency is asked at authorization too: a payer that the posting refuses would have their invoice held for nothing.
+func s3Currency(profile *billing.BillingProfile, base string, on bool) error {
+	if !on || profile.Currency == "" || profile.Currency != base {
+		return errors.New("native billing and a payer in the site's base currency required")
+	}
+	return nil
+}
+
 func checkTariff(ctx context.Context, db *pgdoc.DB, provider, month, payer, plan, digest, currency string, start time.Time) error {
 	tx, err := db.Tx(ctx)
 	if err != nil {
@@ -76,9 +89,11 @@ func checkTariff(ctx context.Context, db *pgdoc.DB, provider, month, payer, plan
 	return err
 }
 
-// PostS3Period posts what an operator named: by hand, or through his stored approval
+// PostS3Period posts what an operator named: by hand, or through a stored approval
 // (PostApprovedS3Periods). Normal cadences, forecasts, and external billing never see
-// the sealed resource as a recurring quantity.
+// the sealed resource as a recurring quantity. The signed ownership names the payer of the month: what happened to the
+// project or its funding since (disabled, moved, deleted) changes nothing. The payer was active when the tariff was
+// authorized, before the month; one who is suspended by now still owes it.
 func PostS3Period(ctx context.Context, db *pgdoc.DB, l *s3meter.Ledger, month, digest, payer, planID string) (string, error) {
 	s := s3Service(db)
 	return l.PostVerified(ctx, month, digest, payer, planID, func(ctx context.Context, p s3meter.Period) (string, error) {
@@ -98,8 +113,11 @@ func PostS3Period(ctx context.Context, db *pgdoc.DB, l *s3meter.Ledger, month, d
 		if err != nil {
 			return "", err
 		}
-		if !on || profile == nil || profile.Status != billing.StatusActive || profile.Currency != cfg || profile.Currency == "" || (profile.ActivatedAt != nil && profile.ActivatedAt.After(start)) {
-			return "", errors.New("active native payer and matching configured base currency required")
+		if profile == nil || (profile.Status != billing.StatusActive && profile.Status != billing.StatusSuspended) {
+			return "", errors.New("active or suspended payer required")
+		}
+		if err := s3Currency(profile, cfg, on); err != nil {
+			return "", err
 		}
 		plans, rules, err := s.chargeRules(ctx, profile, p.Provider, start, pricing.TimeUnitMonth)
 		if err != nil {
@@ -122,27 +140,6 @@ func PostS3Period(ctx context.Context, db *pgdoc.DB, l *s3meter.Ledger, month, d
 		}
 		if settlement.NoCharge != "" {
 			return "", errors.New("the period is recorded as no charge")
-		}
-		checked := map[string]bool{}
-		for _, g := range p.Lines {
-			if checked[g.Project] {
-				continue
-			}
-			proj, err := s.d.Projects.FindByID(ctx, g.Project)
-			if err != nil {
-				return "", err
-			}
-			if proj == nil || !proj.IsEnabled() || !proj.HasService(p.Provider) || (proj.BillingStoppedAt != nil && !proj.BillingStoppedAt.Before(start)) {
-				return "", errors.New("project missing, disabled, detached or billing stopped in or after the period")
-			}
-			id, err := s.payingProfileID(ctx, proj)
-			if err != nil {
-				return "", err
-			}
-			if id != payer {
-				return "", errors.New("current project payer differs from independent evidence")
-			}
-			checked[g.Project] = true
 		}
 		adjust, err := s.billAdjuster(ctx, profile, plans, p.Provider, start, end)
 		if err != nil {

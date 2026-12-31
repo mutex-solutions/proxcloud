@@ -37,7 +37,7 @@ Use the existing Admin API with an authenticated principal authorized to manage 
    {"pricePlanConfig":{"pricePlanIds":["PLAN"],"includePublicPricePlans":true}}
    ```
 
-The payer must have a currency and must not have another applicable S3 period rule. Do not change unrelated rates or assignments to force authorization through.
+The payer must be active, have the site's base currency and must not have another applicable S3 period rule: `authorize` refuses it otherwise, so no invoice waits for a period that cannot be posted. Do not change unrelated rates or assignments to force authorization through.
 
 | Attribute | Unit billed once per bucket generation per period |
 |---|---|
@@ -123,7 +123,7 @@ s3-meter export-counters -provider SITE -month 2027-01 -source edge \
   -out /private/counters/january.ndjson
 ```
 
-The exporter matches deliveries by event ID and start second, not finish order. Missing or duplicate observations, impossible counts, a different source, sequence gaps or missing watermarks fail without publishing a file. The report identifies the source and month, counts measured and interrupted GETs, and separates class counts, GET response bytes and GET payload bytes. Only GETs contribute to either byte total. The journals have the same private file and size limits as the archives below, plus one terminal record each within the size limit.
+The exporter matches deliveries by event ID and start second, not finish order. Missing or duplicate observations, impossible counts, a different source, sequence gaps or missing watermarks fail without publishing a file. The report identifies the source and month, counts measured and interrupted GETs, and separates class counts, GET response bytes and GET payload bytes. Only GETs contribute to either byte total. The journals are private files like the archives below. The output is in event ID order.
 
 #### Export event-time ownership
 
@@ -136,7 +136,7 @@ s3-meter export-owners -provider SITE -month 2027-01 \
   -counters /private/counters/january.ndjson -out /private/owners/january.ndjson
 ```
 
-The closing snapshot reads live and archived RustFS bucket generations and funding together, not the S3 usage ledger. Each snapshot is a private JSON file limited to 32 MiB, 50,000 projects and 50,000 generations. A reused name resolves only if a single generation covers the **whole** request second. Missing or overlapping history, a project absent from either funding snapshot, or a changed funding source, payer or move revision blocks the export. This includes a move away and back between captures even without intervening usage. An organization payer change does not affect a directly funded project. This path cannot split charges or establish funding for a project added after the opening capture. Keep the originals for independent review; neither export certifies coverage.
+The closing snapshot reads live and archived RustFS bucket generations and funding together, not the S3 usage ledger. Each snapshot is a private JSON file limited to 32 MiB, 50,000 projects and 50,000 generations. A request gets an owner only if a single bucket generation covers its **whole** second and the funding of the project is the same in both snapshots. Otherwise its row has no owner, and nobody is billed for it. The report counts these rows: `unbilledWithoutBucket` (for example a request in the second in which its bucket was created) and `unbilledWithoutFunding` (a project added after the opening capture, or a changed funding source, payer or move revision, also a move away and back). An organization payer change does not affect a directly funded project. This path cannot split charges within a month. Look at a large `unbilledWithoutFunding` before you sign: those requests are given away. Overlapping bucket history and invalid snapshots still stop the export. Keep the originals for independent review; neither export certifies coverage.
 
 #### Join the archives
 
@@ -146,13 +146,13 @@ The `draft` command is an offline **publisher**, not either measurement authorit
 {"provider":"SITE","eventId":"01234567-1234-4000-8000-123456789012","startedAt":"2027-01-31T23:59:59Z","bucket":"sample-bucket","method":"GET","scope":"object","status":206,"gatewayGETBytes":"519","payloadGETBytes":"410"}
 ```
 
-Matching row from the **independent historical ownership** archive. Do not infer a past payer from today's inventory:
+Matching row from the **independent historical ownership** archive. Do not infer a past payer from today's inventory. A request without a proven owner keeps its row, with `bucketResourceId`, `projectId` and `billingProfileId` all empty (`""`): the authority signs that nobody is billed for it.
 
 ```json
 {"provider":"SITE","eventId":"01234567-1234-4000-8000-123456789012","startedAt":"2027-01-31T23:59:59Z","bucket":"sample-bucket","bucketResourceId":"GENERATION","projectId":"PROJECT","billingProfileId":"PROFILE"}
 ```
 
-Use private regular input files (`0400` or `0600`), under operator-controlled parents, with one newline-terminated event per row. `startedAt` must be an exact second in the half-open request-start month; both byte fields are zero for non-GET. Scope is `bucket` or `object`. No raw URL, object key, IP, header dump or body is accepted. Both archives are bounded: 32 MiB, 50,000 rows, 4 KiB per row each. Split neither a period nor the two sources into artificial subperiods to bypass a bound. Keep all input and output under the site's approved private evidence retention policy.
+Use private regular input files (`0400` or `0600`), under operator-controlled parents, with one newline-terminated event per row. `startedAt` must be an exact second in the half-open request-start month; both byte fields are zero for non-GET. Scope is `bucket` or `object`. No raw URL, object key, IP, header dump or body is accepted. A row has at most 4 KiB; the number of rows is not limited, and they may be in any order. `export-counters` and `draft` sort archives of more than 200,000 rows through temporary files in the output directory, which needs free space of about twice the two archives. Never split a period or the two sources into subperiods. Keep all input and output under the site's approved private evidence retention policy.
 
 ```sh
 umask 077
@@ -167,19 +167,19 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
 
 It needs no database and no network. Run it as the account that owns the two private files and the new directory.
 
-The join refuses duplicate or missing events, identity/time/ownership conflicts, malformed rows and partial final lines. It computes each archive SHA-256 over its exact bytes and writes a new private file atomically; an existing output is never replaced. An interrupted invocation can leave a private `.s3-draft-*` file: check whether the intended output exists and validate it before retrying or disposing of any file. Only the count and `complete:false` are printed. An identical retry on the same immutable inputs to a **new** name yields the same content. Retain the original two archives, reviewed material and signatures for disputes; remove discarded drafts and abandoned temporaries only after confirming they are no longer needed. The publisher deletes no source archive.
+The join refuses duplicate or missing events, identity/time/ownership conflicts, malformed rows and partial final lines. It computes each archive SHA-256 over its exact bytes and writes a new private file atomically; an existing output is never replaced. The draft has one event per line, in event ID order. An interrupted invocation can leave a private `.s3-draft-*` file: check whether the intended output exists and validate it before retrying or disposing of any file. Only the count, how many events have no owner (`unbilledEvents`) and `complete:false` are printed. An identical retry on the same immutable inputs to a **new** name yields the same content. Retain the original two archives, reviewed material and signatures for disputes; remove discarded drafts and abandoned temporaries only after confirming they are no longer needed. The publisher deletes no source archive.
 
 **Every draft has `complete:false`.** Even two matching archives can be missing the same traffic. There is no override, signature generation, DB access, seal, rate authorization or posting step in `draft`. The independent authorities must separately verify full coverage, measured bytes, ownership and archive digests before issuing a *new* jointly attested `complete:true` envelope as below. If they cannot establish completeness, do not change the flag or sign. Empty archives cannot produce a draft. The site must operate its observer, retain ownership snapshots and manage both signing keys.
 
 ### Submit an independently reviewed envelope
 
-**Before signing**, compare the unsigned `complete:false` draft with the raw eligible-event ledger for the same provider and closed request-start UTC month. `reconcile` compares totals: one extra request can cancel one missing request. `check-draft` compares event IDs instead. It reads the existing ledger in one SELECT, installs no schema, and does not take the seal's writer-blocking lock.
+**Before signing**, compare the unsigned `complete:false` draft with the raw eligible-event ledger for the same provider and closed request-start UTC month. `reconcile` compares totals: one extra request can cancel one missing request. `check-draft` compares event IDs instead. It reads the existing ledger in one SELECT, installs no schema and blocks no writer.
 
 ```sh
 s3-meter check-draft -provider SITE -month 2027-01 < /private/operator/s3-review-2027-01/draft.json
 ```
 
-`ledgerOnly` counts observed events absent from the draft; `draftOnly` counts draft events absent from the ledger. `conflicting` counts shared IDs with different request seconds, bucket generations, projects, classes or response-byte counts, including ledger rows without an attributed owner. Each ID counts once. The report prints at most ten example UUIDs with reason codes, not customer details. A discrepancy prints the report and exits nonzero. Check source archives for missing, delayed or replayed segments; never manufacture rows to make the report pass. Duplicate IDs or out-of-month timestamps in the draft are input errors, not usage to add together.
+`ledgerOnly` counts observed events absent from the draft; `draftOnly` counts draft events absent from the ledger. `conflicting` counts shared IDs with different request seconds, bucket generations, projects, classes or response-byte counts. `unbilledEvents` counts draft events without an owner; they are no conflict. Each ID counts once. The reason `ledger_unattributed` means that the draft names an owner and the ledger has none: replay the gateway log of that time, which attaches the owner when the inventory has it, or have the ownership authority leave the event without an owner. The report prints at most ten example UUIDs with reason codes, not customer details. A discrepancy prints the report and exits nonzero. Check source archives for missing, delayed or replayed segments; never manufacture rows to make the report pass. Duplicate IDs or out-of-month timestamps in the draft are input errors, not usage to add together.
 
 `ledgerFieldsMatch: true` describes only that snapshot. The ledger can cross-check GET response bytes and reject an impossible payload count, **not** verify delivered payload bytes, historical payer, or whether both sources missed the same traffic. This command neither changes the draft nor signs, seals, posts or reserves a period. Late arrivals can change a subsequent comparison; the signed seal still performs its own locked verification.
 
@@ -189,13 +189,32 @@ Supply a single JSON envelope: `evidence` is an object; `countersSignature` and 
 {"version":1,"provider":"SITE","month":"2027-01","complete":true,"counterArchiveSHA256":"<64 lowercase hex>","ownershipArchiveSHA256":"<distinct 64 lowercase hex>","events":[{"eventId":"01234567-1234-4000-8000-123456789012","startedAt":"2027-01-31T23:59:59Z","bucket":"sample-bucket","bucketResourceId":"GENERATION","projectId":"PROJECT","billingProfileId":"PROFILE","requestClass":"B","gatewayGETBytes":"519","payloadGETBytes":"410"}]}
 ```
 
-Let `H` be lowercase hexadecimal SHA-256 of the **exact bytes of the inner JSON value** (from its `{` through its `}`, including internal whitespace). Counters signs the ASCII string `proxcloud:s3-period:v1:counters:` followed by `H`; ownership signs `proxcloud:s3-period:v1:ownership:` followed by `H`. Do not pretty-print or re-encode the inner value after signing. Both byte fields are explicit nonnegative decimal integer **strings**, both zero for non-GET. An empty month requires `events: []`. Never substitute `%B` for an unknown body length.
+Let `H` be lowercase hexadecimal SHA-256 of the **exact bytes of the inner JSON value** (from its `{` through its `}`, including internal whitespace). Counters signs the ASCII string `proxcloud:s3-period:v1:counters:` followed by `H`; ownership signs `proxcloud:s3-period:v1:ownership:` followed by `H`. Do not pretty-print or re-encode the inner value after signing. Both byte fields are explicit nonnegative decimal integer **strings**, both zero for non-GET. `events` is the last member, in ascending `eventId` order, each ID once, as `draft` writes them. An empty month requires `events: []`. Never substitute `%B` for an unknown body length.
+
+A draft keeps one event per line, so ordinary line tools handle a month of any size. After the review, make the inner value and give it to both authorities:
 
 ```sh
+sed '1s/"complete":false/"complete":true/' draft.json > evidence.json
+```
+
+Each authority checks `evidence.json` against its own archive and signs on its own machine, here with OpenSSL 3 and an Ed25519 key in `counters.pem`. The ownership authority does the same with `ownership` and its key:
+
+```sh
+printf 'proxcloud:s3-period:v1:counters:%s' "$(sha256sum evidence.json | cut -d' ' -f1)" > message
+openssl pkeyutl -sign -rawin -inkey counters.pem -in message | base64 | tr -d '\n' > counters.sig
+```
+
+Put the envelope together and seal:
+
+```sh
+{ printf '{"evidence":'; cat evidence.json
+  printf ',"countersSignature":"%s","ownershipSignature":"%s"}' "$(cat counters.sig)" "$(cat ownership.sig)"; } > signed-month.json
 s3-meter seal -provider SITE < signed-month.json
 ```
 
-The seal refuses an open month, more than 50,000 eligible events, envelopes over 32 MiB, bad signatures, missing/extra/duplicate events, non-unique ownership, or mismatched records. It freezes requests A/B and payload bytes by bucket generation, project and payer. A generation with more than one historical payer in the period is refused, not guessed. `evidenceSHA256` in the output identifies the normalized projection input, **not** the signature message. Replaying the same seal is safe; competing evidence cannot overwrite it. Save the output and compare its exact lines with both archives before posting. Sealing never writes a bill.
+The seal reads the envelope and the ledger side by side, so a month may hold tens of millions of requests. Allow up to a minute for each million requests for `draft`, `check-draft` and `seal` each; collectors go on meanwhile. It refuses an open month, bad signatures, missing/extra/duplicate events, non-unique ownership, or mismatched records. It freezes requests A/B and payload bytes by bucket generation, project and payer, and gives the total of the requests without an owner as `unbilled`: no payer is charged for them. A generation with more than one historical payer in the period is refused, not guessed. `evidenceSHA256` in the output identifies the normalized projection input, **not** the signature message. Save the output and compare its exact lines with both archives before posting. Sealing never writes a bill.
+
+Replaying the same seal is safe. As long as no payer of the month is posted, a seal with newly signed evidence replaces the earlier one, for example when a delayed gateway log arrived. An approval names the earlier digest then: approve again. After the first posting the seal is final.
 
 ## 3. Post to an existing open bill
 
@@ -203,7 +222,7 @@ The seal refuses an open month, more than 50,000 eligible events, envelopes over
 s3-meter post -provider SITE -month 2027-01 -payer PROFILE -plan PLAN -seal EXACT_EVIDENCE_SHA256
 ```
 
-Post after month-end; the [invoice waits](#the-invoice-waits) for it. The command verifies the sealed ledger snapshot again. It checks active billing, the current payer and enabled projects against the historical attestations, the authorized tariff against the current rule, and the exact UTC month of the payer's single open bill. It requires invoice currency to equal the site's base currency. Missing, ambiguous, closed, paid or wrong-month bills are refused. No bill is opened or issued; it never moves a late charge to the following month. Existing bill-wide adjustments are recomputed. The bill line and payer receipt commit in the same primary transaction under the normal billing-profile lock. An identical retry returns the original bill ID; a different plan cannot charge that payer-month again.
+Post after month-end; the [invoice waits](#the-invoice-waits) for it. The command posts what was sealed. It checks active billing, that the payer is active or suspended, the authorized tariff against the current rule, and the exact UTC month of the payer's single open bill. The signed ownership names the payer: a project that was disabled, detached, moved or deleted since is still charged to the payer of the month. It requires invoice currency to equal the site's base currency. Missing, ambiguous, closed, paid or wrong-month bills are refused. No bill is opened or issued; it never moves a late charge to the following month. Existing bill-wide adjustments are recomputed. The bill line and payer receipt commit in the same primary transaction under the normal billing-profile lock. An identical retry returns the original bill ID; a different plan cannot charge that payer-month again.
 
 ### Approve and let the portal post
 
@@ -213,6 +232,5 @@ Instead of `post` you can approve the exact sealed evidence for a payer on the a
 s3-meter approve -provider SITE -month 2027-01 -payer PROFILE -plan PLAN -seal EXACT_EVIDENCE_SHA256
 ```
 
-This is off by default. Turn it on with `PROXCLOUD_S3_PERIOD_POSTING_ENABLED=true` in the API's environment (`api.extraEnv` of the chart, [`portal_values`](install.md#more-portal-settings) with the installer, `S3_PERIOD_POSTING_ENABLED=true` in `.env` on Compose); it needs native billing and the scheduler. Every hour at :10 the job `s3PeriodPosting` posts the approved periods with the same checks and the same receipt as `post`, so a period is charged once. It never signs, seals or approves, and a period that is only sealed is not touched. A period it cannot post, for example because an event arrived after the seal, is logged as `approved S3 periods not posted` with the cause and tried again; its invoice keeps waiting. Settle it with `post` once the cause is gone, or with `no-charge`.
 
-Sealing and posting briefly take a **table-wide shared lock** on the gateway ledger, blocking concurrent replay commits across providers while the month is checked. Schedule accordingly. If late events arrive before the first posting, reconciliation is required; after posting, retain the original bill and use the established manual correction process. The command does not amend an issued bill, cancel prior items or send payments. Back up tariff authorizations, seals and receipts together with usage and bills. Tests with synthetic evidence cover these gates, the pricing, the posting and the held invoice on PostgreSQL; no live gateway producer is certified here.
+An event that reaches the ledger after the seal is in neither signed archive. It is not charged and holds nothing; `check-draft` with the draft of the month lists it as `ledgerOnly`. To charge it, seal again with new evidence before the first posting. After posting, retain the original bill and use the established manual correction process. The command does not amend an issued bill, cancel prior items or send payments. Back up tariff authorizations, seals and receipts together with usage and bills. Tests with synthetic evidence cover these gates, the pricing, the posting and the held invoice on PostgreSQL; no live gateway producer is certified here.

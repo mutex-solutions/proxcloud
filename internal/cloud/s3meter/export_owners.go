@@ -1,13 +1,13 @@
 package s3meter
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
-	"maps"
-	"slices"
 	"sort"
 	"time"
 
@@ -15,6 +15,10 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
+
+// An ownership snapshot holds projects and buckets, not requests.
+const maxOwners = 50000
+const maxSnapshotBytes = 32 << 20
 
 type funding struct {
 	Project         string `json:"projectId"`
@@ -74,7 +78,7 @@ func (l *Ledger) CaptureOwners(ctx context.Context, month string, out io.Writer)
 			CASE WHEN o.id IS NULL THEN '-' ELSE COALESCE(o.doc->>'billingMoveRevision','initial') END
 			FROM project p LEFT JOIN organization o ON o.id=p.doc->>'organizationId' AND COALESCE(p.doc->>'billingProfileId','')=''
 			WHERE p.doc->'services' @> jsonb_build_array(jsonb_build_object('serviceId',$1::text))
-			AND COALESCE(NULLIF(p.doc->>'billingProfileId',''), o.doc->>'billingProfileId','') <> '' ORDER BY p.id LIMIT $2`, l.serviceID, maxMonthEvents+1)
+			AND COALESCE(NULLIF(p.doc->>'billingProfileId',''), o.doc->>'billingProfileId','') <> '' ORDER BY p.id LIMIT $2`, l.serviceID, maxOwners+1)
 		if err != nil {
 			return err
 		}
@@ -91,7 +95,7 @@ func (l *Ledger) CaptureOwners(ctx context.Context, month string, out io.Writer)
 			WHERE doc->>'serviceId'=$1 AND doc->>'type'=$2 AND (doc->>'deletedAt' IS NULL OR pgdoc_ts(doc->>'deletedAt') >= $4)
 		) SELECT doc->>'externalId', id, doc->>'projectId', doc->'createdAt', until FROM inventory
 		WHERE doc #>> '{data,storageBackend}'='RUSTFS' AND (doc->>'createdAt' IS NULL OR pgdoc_ts(doc->>'createdAt') < $3)
-		ORDER BY id LIMIT $5`, l.serviceID, cloud.TypeBucket, end, start, maxMonthEvents+1)
+		ORDER BY id LIMIT $5`, l.serviceID, cloud.TypeBucket, end, start, maxOwners+1)
 		if err != nil {
 			return err
 		}
@@ -108,7 +112,7 @@ func (l *Ledger) CaptureOwners(ctx context.Context, month string, out io.Writer)
 }
 
 func (s ownerSnapshot) index() (map[string]funding, map[string][]generation, error) {
-	if !archiveID.MatchString(s.Provider) || len(s.Funding) == 0 || len(s.Funding) > maxMonthEvents || len(s.Buckets) > maxMonthEvents {
+	if !archiveID.MatchString(s.Provider) || len(s.Funding) == 0 || len(s.Funding) > maxOwners || len(s.Buckets) > maxOwners {
 		return nil, nil, errors.New("invalid ownership snapshot or missing funding")
 	}
 	projects := map[string]funding{}
@@ -143,8 +147,8 @@ func (s ownerSnapshot) index() (map[string]funding, map[string][]generation, err
 
 func readOwnerSnapshot(in io.Reader, provider, month string) (ownerSnapshot, error) {
 	var s ownerSnapshot
-	b, err := io.ReadAll(io.LimitReader(in, maxEnvelopeBytes+1))
-	if err != nil || len(b) > maxEnvelopeBytes ||
+	b, err := io.ReadAll(io.LimitReader(in, maxSnapshotBytes+1))
+	if err != nil || len(b) > maxSnapshotBytes ||
 		unambiguousJSON(json.NewDecoder(bytes.NewReader(b)), 0) != nil || strictJSON(b, &s) != nil ||
 		s.Provider != provider || s.Month != month || s.Observed.IsZero() {
 		return ownerSnapshot{}, errors.New("invalid ownership snapshot for provider and month")
@@ -152,56 +156,70 @@ func readOwnerSnapshot(in io.Reader, provider, month string) (ownerSnapshot, err
 	return s, nil
 }
 
+// OwnerExport counts the rows. The two unbilled counts name why a request got no
+// owner; it stays in the archive, so the signed month still holds every request.
+type OwnerExport struct {
+	Events         int  `json:"matchedEvents"`
+	WithoutBucket  int  `json:"unbilledWithoutBucket"`
+	WithoutFunding int  `json:"unbilledWithoutFunding"`
+	Complete       bool `json:"complete"`
+}
+
 // ExportOwners takes only event identity, request start and bucket name from
 // the counter archive. The opening snapshot supplies the payer, never today's
-// profile. A move and reversal still changes the funding revision.
-func ExportOwners(ctx context.Context, provider, month string, now time.Time, counters, before, after io.Reader, out io.Writer) (int, error) {
+// profile. A move and reversal still changes the funding revision. A request
+// whose owner or payer is not proven gets a row without an owner: nobody is
+// charged for it, and it does not hold the other payers.
+func ExportOwners(ctx context.Context, provider, month string, now time.Time, counters, before, after io.Reader, out io.Writer) (OwnerExport, error) {
 	start, err := closedMonth(provider, month, now)
 	if err != nil {
-		return 0, err
+		return OwnerExport{}, err
 	}
 	opening, err := readOwnerSnapshot(before, provider, month)
 	if err != nil {
-		return 0, err
+		return OwnerExport{}, err
 	}
 	closing, err := readOwnerSnapshot(after, provider, month)
 	if err != nil {
-		return 0, err
+		return OwnerExport{}, err
 	}
 	if !opening.Observed.Before(start) || len(opening.Buckets) != 0 || closing.Observed.Before(start.AddDate(0, 1, 0)) || closing.Observed.After(now) {
-		return 0, errors.New("ownership snapshots must bracket the full UTC month")
+		return OwnerExport{}, errors.New("ownership snapshots must bracket the full UTC month")
 	}
 	initial, _, err := opening.index()
 	if err != nil {
-		return 0, err
+		return OwnerExport{}, err
 	}
 	final, buckets, err := closing.index()
 	if err != nil {
-		return 0, err
+		return OwnerExport{}, err
 	}
-	events, _, err := readCounters(ctx, counters, provider, start)
-	if err != nil {
-		return 0, err
-	}
-	enc := json.NewEncoder(out)
-	for _, id := range slices.Sorted(maps.Keys(events)) {
-		if err := ctx.Err(); err != nil {
-			return 0, err
+	var report OwnerExport
+	w := bufio.NewWriterSize(out, 1<<20)
+	enc := json.NewEncoder(w)
+	_, err = scanArchive(ctx, counters, func(c counterRow) error {
+		v, err := c.event(provider, start)
+		if err != nil {
+			return err
 		}
-		v := events[id]
+		report.Events++
+		row := ownershipRow{Provider: provider, ID: v.ID, Started: v.Started, Bucket: v.Bucket}
 		history := buckets[v.Bucket]
 		i := sort.Search(len(history), func(i int) bool { return history[i].Until.After(v.Started) })
 		if i == len(history) || history[i].From.After(v.Started) || history[i].Until.Before(v.Started.Add(time.Second)) {
-			return 0, errors.New("no unique bucket generation covers the entire request second")
+			report.WithoutBucket++ // no single generation covers the whole request second
+		} else if f, ok := initial[history[i].Project]; !ok || f != final[history[i].Project] {
+			report.WithoutFunding++
+		} else {
+			row.Generation, row.Project, row.Payer = history[i].Generation, history[i].Project, f.Payer
 		}
-		g := history[i]
-		f, ok := initial[g.Project]
-		if !ok || f != final[g.Project] {
-			return 0, errors.New("missing or changed project funding during the period")
-		}
-		if err := enc.Encode(ownershipRow{provider, id, v.Started, v.Bucket, g.Generation, g.Project, f.Payer}); err != nil {
-			return 0, err
-		}
+		return enc.Encode(row)
+	})
+	if err != nil {
+		return OwnerExport{}, fmt.Errorf("counter archive: %w", err)
 	}
-	return len(events), nil
+	if report.Events == 0 {
+		return OwnerExport{}, errors.New("empty counter archive provides no independent evidence")
+	}
+	return report, w.Flush()
 }

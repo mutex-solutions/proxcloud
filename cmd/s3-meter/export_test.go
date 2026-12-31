@@ -77,6 +77,9 @@ func TestIndependentExportsToDraft(t *testing.T) {
 	if err := invoke("owners", owners...); err != nil {
 		t.Fatal(err)
 	}
+	if !strings.Contains(out.String(), `{"matchedEvents":5,"unbilledWithoutBucket":0,"unbilledWithoutFunding":0,"complete":false}`) {
+		t.Fatalf("owner report %s", out.String())
+	}
 	if err := invoke("draft", "draft", "-counters", file("counters"), "-owners", file("owners")); err != nil {
 		t.Fatal(err)
 	}
@@ -111,14 +114,8 @@ func TestIndependentExportsToDraft(t *testing.T) {
 		{"ambiguous field", "requests", `"method":"POST"`, `"method":"POST","status":200`},
 		{"sensitive field", "requests", `"bucket":`, `"url":"SENSITIVE_TEST","bucket":`},
 		{"late opening", "before", "2019-12-31", "2020-01-01"},
-		{"no initial funding", "before", `"p2"`, `"missing"`},
 		{"incomplete funding", "after", `"rev1"`, `""`},
-		{"changed payer", "after", `"inherited"`, `"different"`},
-		{"project A-B-A", "after", `"rev1"`, `"rev3"`},
-		{"org A-B-A", "after", `"rev2"`, `"rev3"`},
 		{"overlap", "after", "2020-01-03", "2020-01-01"},
-		{"generation gap", "after", first, "2020-01-01T00:00:01Z"},
-		{"subsecond ambiguity", "after", first, "2020-01-01T00:00:00.1Z"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			src := map[string]string{"before": before, "after": after, "requests": requests, "deliveries": deliveries}[tc.input]
@@ -134,6 +131,44 @@ func TestIndependentExportsToDraft(t *testing.T) {
 			}
 			if _, err := os.Stat(file("invalid")); !os.IsNotExist(err) {
 				t.Fatal("published a partial archive")
+			}
+		})
+	}
+
+	// A request whose owner or payer is not proven stays in the month without one, and does not stop the export.
+	for _, tc := range []struct{ name, input, old, new, report string }{
+		{"no initial funding", "before", `"p2"`, `"missing"`, `"unbilledWithoutBucket":0,"unbilledWithoutFunding":4`},
+		{"changed payer", "after", `"inherited"`, `"different"`, `"unbilledWithoutBucket":0,"unbilledWithoutFunding":4`},
+		{"project A-B-A", "after", `"rev1"`, `"rev3"`, `"unbilledWithoutBucket":0,"unbilledWithoutFunding":4`},
+		{"org A-B-A", "after", `"rev2"`, `"rev3"`, `"unbilledWithoutBucket":0,"unbilledWithoutFunding":4`},
+		{"generation gap", "after", first, "2020-01-01T00:00:01Z", `"unbilledWithoutBucket":1,"unbilledWithoutFunding":0`},
+		{"subsecond ambiguity", "after", first, "2020-01-01T00:00:00.1Z", `"unbilledWithoutBucket":1,"unbilledWithoutFunding":0`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := map[string]string{"before": before, "after": after}[tc.input]
+			put(tc.input, strings.Replace(src, tc.old, tc.new, 1))
+			defer put(tc.input, src)
+			for _, name := range []string{"partial-owners", "partial-draft"} {
+				if err := os.Remove(file(name)); err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+			}
+			if err := invoke("partial-owners", owners...); err != nil || !strings.Contains(out.String(), tc.report) {
+				t.Fatalf("report %s: %v", out.String(), err)
+			}
+			if err := invoke("partial-draft", "draft", "-counters", file("counters"), "-owners", file("partial-owners")); err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(file("partial-draft"))
+			var d s3meter.MonthEvidence
+			if err != nil || json.Unmarshal(b, &d) != nil || len(d.Events) != 5 {
+				t.Fatalf("draft: %s, %v", b, err)
+			}
+			for i, v := range d.Events {
+				unbilled := (i == 0) == strings.Contains(tc.report, `Bucket":1`)
+				if (v.Payer == "") != unbilled || (v.Generation == "") != unbilled || (v.Project == "") != unbilled {
+					t.Fatalf("event %d: %+v", i, v)
+				}
 			}
 		})
 	}
