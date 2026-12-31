@@ -668,8 +668,10 @@ func (p Preflight) storeClaimsCheck(ctx context.Context, in *Installation, route
 		c.Message = "The platform cluster's volumes could not be read, so whether the stores can be created safely is not established: " + err.Error() + ". Check again once the platform cluster answers."
 	} else if in.Status.StoreDistributedOperation != "" {
 		c.Message = "The distributed claims match this installation's recorded operation."
-		if why := distributedClaimProblem(inv, route, in); why != "" {
+		if why, binding := distributedClaimProblem(inv, route, in); why != "" {
 			c.Status, c.Message = CheckFail, why
+		} else if binding != "" {
+			c.Status, c.Message = CheckWarn, "Distributed claim "+binding+" is still being bound to its volume: check again."
 		}
 	} else if _, why := storeClaimsRefused(inv, route, in.Spec.Storage.Boot); why != "" {
 		c.Status, c.Message = CheckFail, why

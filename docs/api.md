@@ -3782,8 +3782,10 @@ are several, `errors.details.problems`.
   Omitting `mode` is the same as `standalone`. Before the pair is built, `mode: "distributed"` opts in to four
   RustFS members per store and requires `storageNodes` with exactly four distinct Proxmox host names on the
   platform bridge. With this mode, `tenantSizeGiB` and `internalCapacityGiB` are per drive. Changing topology
-  after a run began building the pair returns `409 object_store_preserved`. Automated switch-off and Remove
-  of a distributed pair with a recorded operation are refused even with delete-data approval. See
+  after a run began building the pair returns `409 object_store_preserved`. Automated switch-off of a
+  distributed pair with a recorded operation is refused even with delete-data approval. A Remove with that approval
+  is accepted only while `status.storeBootstrapDone` is false, and its run fails with `object_store_preserved` if a
+  volume exists in either store namespace or the platform cluster cannot show that. See
   [Distributed RustFS on four hosts](managed-object-storage.md#distributed-rustfs-on-four-hosts).
   `caCert` is an optional PEM bundle for a gateway certificate that is not from a public CA.
   When you enable the stores, set `spec.objectStore.host` to `s3.<site domain>` and

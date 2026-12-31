@@ -119,7 +119,8 @@ var errStoreRemove = fmt.Errorf("%w. A Remove deletes the disks of both stores: 
 // refuses it, also those of an enabled pair a run completed (which an ordinary apply or upgrade goes on with).
 func (in *Installation) storeRefusal(kind string, approved bool) error {
 	st := &in.Status
-	if st.StoreDistributedOperation != "" && (kind == RunRemove || !in.Spec.ObjectStore.distributed()) {
+	// A distributed Remove goes on only before a run reached the store; removeCluster then reads that no volume exists.
+	if st.StoreDistributedOperation != "" && (!in.Spec.ObjectStore.distributed() || kind == RunRemove && st.StoreBootstrapDone) {
 		return errDistributedStoreTeardown
 	}
 	if kind == RunRemove && !approved && (in.ObjectStoreBlocked() || !st.storeInventory().empty() || st.StoreBootstrapDone || st.ObjectStore != nil) {

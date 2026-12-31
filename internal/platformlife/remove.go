@@ -61,6 +61,9 @@ func (x *acq) removeCluster(ctx context.Context) error {
 			return x.note(ctx, StageItem{ID: "cluster", State: "gone", Message: "No platform cluster and no volume is recorded and the seed VM is gone: " +
 				"nothing to delete here (an earlier Remove deleted them, or none was built)."})
 		}
+		if x.in.Status.StoreDistributedOperation != "" { // nothing can say whether its volumes exist
+			return permanent(CodeObjectStorePreserved, "%s", errDistributedStoreTeardown.Error())
+		}
 		if !x.run.Confirmed {
 			return permanent(CodeSeedLost, "The seed VM is gone, so Cluster API cannot delete the workload cluster. Start Remove with confirm \"remove %s\" "+
 				"to delete the VMs of pool %s tagged pc-platform-%s and the %d recorded volumes.", x.in.Name, pve.SystemPool, x.in.ID, len(x.in.Status.Volumes))
@@ -113,6 +116,12 @@ func (x *acq) removeCluster(ctx context.Context) error {
 				"is deleted. Look on the boot store for vm-*-pvc-* disks of the platform's own components (etcd of Kamaji) and delete them by hand."})
 		}
 		if err := x.note(ctx, items...); err != nil {
+			return err
+		}
+	}
+	// Before anything is deleted. Not live: an earlier look passed here and deleted the Cluster.
+	if live && x.in.Status.StoreDistributedOperation != "" {
+		if err := x.distributedStoreUnused(ctx, wl); err != nil {
 			return err
 		}
 	}
@@ -246,6 +255,32 @@ func (x *acq) clusterRemoved(ctx context.Context) error {
 	return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) {
 		in.Status.Clusters, in.Status.Volumes, in.Status.Etcd = nil, nil, nil
 	})
+}
+
+// distributedStoreUnused refuses the Remove of a distributed store unless the platform cluster shows that neither
+// store namespace has a volume: the StatefulSets' disks are never recorded, so only that shows there is no data.
+func (x *acq) distributedStoreUnused(ctx context.Context, wl *kamajik8s.Client) error {
+	if wl == nil {
+		return permanent(CodeObjectStorePreserved, "%s", errDistributedStoreTeardown.Error())
+	}
+	b, err := bomOf(x.in)
+	if err != nil {
+		return permanent(CodeObjectStorePreserved, "%s", errDistributedStoreTeardown.Error())
+	}
+	route, err := b.storeGateway()
+	if err != nil {
+		return permanent(CodeObjectStorePreserved, "%s", errDistributedStoreTeardown.Error())
+	}
+	pvs, err := wl.ListPersistentVolumes(ctx)
+	if err != nil {
+		return classify(CodeWorkloadUnreachable, err)
+	}
+	for _, pv := range pvs {
+		if ns := str(pv, "spec", "claimRef", "namespace"); ns == route.Tenant || ns == route.Internal {
+			return permanent(CodeObjectStorePreserved, "%s Volume %s exists for claim %s/%s.", errDistributedStoreTeardown.Error(), str(pv, "metadata", "name"), ns, str(pv, "spec", "claimRef", "name"))
+		}
+	}
+	return nil
 }
 
 // tenantsGone refuses the remove while tenant Applications exist on the workload, and answers the workload's client

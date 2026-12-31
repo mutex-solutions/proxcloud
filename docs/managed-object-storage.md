@@ -94,14 +94,22 @@ that builds the pair. Use the normal gateway configuration. For example (replace
   and checksums, verify required bucket policies and retention, quiesce writers, and only then switch clients.
   Retain the old store and its backups until rollback is no longer needed. Never point the new StatefulSet at
   old claims or edit them to force adoption. Once a distributed run records its operation, automated switch-off
-  and Remove are refused, even with approval; arrange a separate backup and decommission plan.
+  is refused, even with approval. Remove is refused too once a run has reached the internal store
+  (`status.storeBootstrapDone`); arrange a separate backup and decommission plan.
+- **Removing a first install that failed.** While no run has reached the internal store, a Remove with
+  `deleteData: "delete the data"` goes on if the platform cluster answers and no volume exists for a claim in either
+  store namespace (`kubectl get pv`, column `CLAIM`). Claims that have no volume yet do not block it. If volumes
+  exist and you accept losing them, first delete the two store Applications on the seed (**Download seed kubeconfig**),
+  then their StatefulSets and claims on the platform cluster, wait until the volumes are gone, and start the Remove again. The Remove is
+  refused while the platform cluster does not answer or the seed VM is gone.
 - Updating the portal alone does not change the running topology. Keep a portal build that understands
   distributed mode; do not apply with an older portal. The deployed chart and image pins are unchanged.
   Before a reapply, `object-store-claims` checks the live PVC/PV bindings against the recorded store operation.
-  Once a store has been recorded as installed, all four claims must still be bound to distinct configured local
-  hosts. A missing claim, conflicting binding or mismatched failure domain stops apply rather than treating an
-  empty replacement as healthy. Restore or recover the original storage first. The check does not authenticate
-  disk contents or stop changes made directly to Kubernetes outside the platform run.
+  Before a store is recorded as installed, a run waits for claims that are still being bound. Once it is, all four
+  claims must be bound to distinct configured local hosts. A claim that is absent or unbound at the time of the
+  apply, a conflicting binding or a mismatched failure domain stops it. Restore or recover the original storage
+  first. A claim that was deleted and created again with a new empty volume on a configured host is **not**
+  detected. The check does not authenticate disk contents or stop changes made directly to Kubernetes outside the platform run.
   Before a future pin change, check upstream format compatibility, take and verify an independent backup,
   confirm all eight pods and drives are healthy, and watch the first pod rejoin before proceeding. Do not
   roll back an on-disk format change unless the upstream release documents it. Host-loss, recovery with a

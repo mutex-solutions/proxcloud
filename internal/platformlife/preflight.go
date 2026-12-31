@@ -713,11 +713,8 @@ func (p Preflight) bootStore(ctx context.Context, defs []pve.StorageDef, defsErr
 	nodes := []string{in.Spec.Seed.Node}
 	for _, cl := range in.Spec.Clusters {
 		nodes = append(nodes, cl.ControlPlane.hosts()...)
-		for _, g := range cl.NodeGroups {
-			nodes = append(nodes, g.Nodes...)
-		}
 	}
-	for _, g := range in.Spec.sandboxGroups() {
+	for _, g := range in.Spec.machineGroups() { // with the derived storage and sandbox groups
 		nodes = append(nodes, g.Nodes...)
 	}
 	var foreign []int
