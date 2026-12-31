@@ -652,7 +652,10 @@ func TestTheEndOfManyRowsReadsTheHistoryOnce(t *testing.T) {
 // hour, and nothing for the others.
 func (s *removedSite) goesOn(what string, ids ...string) {
 	s.t.Helper()
-	s.now = time.Now().UTC().Truncate(time.Hour).Add(time.Hour) // a run ends at the time of the clock on the wall
+	// A run ends at the time of the clock on the wall. The hours are those of the month after it: late in a month of 31 days
+	// what the project holds has paid the 720 hours of a month, and costs nothing more until the next.
+	wall := time.Now().UTC()
+	s.now = time.Date(wall.Year(), wall.Month()+1, 1, 0, 0, 0, 0, time.UTC)
 	s.charge(1)
 	before := s.bill()
 	s.charge(10)
@@ -1203,11 +1206,27 @@ func TestDeleteAProjectAfterARemove(t *testing.T) {
 	}
 
 	stop("pb") // holds nothing, but its keys and namespaces may still be there
+	pb, err := s.projs.FindByID(ctx, "pb")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for what, record := range map[string]func(*platformlife.Status){"in an outage": func(*platformlife.Status) {}, "stopped half way": halfRemoved} {
 		s.record(record)
+		// What clusters may still need while they are released stays until Kubernetes has answered.
 		sweep(what, 0)
-		if s.asked["reg"] == 0 || s.asked["k8s"] == 0 || s.asked["db"] == 0 {
+		if s.asked["k8s"] == 0 || s.asked["reg"] != 0 || s.asked["s3"] != 0 {
+			t.Errorf("%s Kubernetes is not asked first: %v", what, s.asked)
+		}
+		// A project without Kubernetes waits for the others.
+		if _, err := s.db.C("project").PullFromArray(ctx, pgdoc.M{"_id": "pb"}, "services", pgdoc.M{"serviceId": "k8s"}); err != nil {
+			t.Fatal(err)
+		}
+		sweep(what, 0)
+		if s.asked["reg"] == 0 || s.asked["k8s"] != 0 || s.asked["db"] == 0 {
 			t.Errorf("%s the providers are not asked: %v", what, s.asked)
+		}
+		if _, err := s.db.C("project").SetByID(ctx, "pb", pgdoc.M{"services": pb.Services}, nil); err != nil {
+			t.Fatal(err)
 		}
 		if c, err := creds.Get(ctx, "pb", "s3"); err != nil || c == nil {
 			t.Errorf("%s the key that is still to be revoked was dropped (%v)", what, err)

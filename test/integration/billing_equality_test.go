@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -25,6 +26,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
+	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
@@ -45,7 +47,8 @@ const billingEqualityGolden = "testdata/billing_equality.golden.txt"
 //
 // and the diff of testdata/billing_equality.golden.txt is then the change to review. A new billable
 // type adds a row to the fixture (the test refuses a catalog type without an item), and its golden
-// diff only adds lines.
+// diff only adds lines. The types that are billed from sealed usage records and not from a resource row
+// (S3 periods, runner jobs, Vault hours) are left out: no pass over the rows can make an item of them.
 func TestBillingEquality(t *testing.T) {
 	ctx := context.Background()
 	db := freshPG(t)
@@ -176,7 +179,9 @@ func TestBillingEquality(t *testing.T) {
 		"server_snapshot": "size_gb", "sandbox": "vcpus", "sandbox_snapshot": "size_gb", "function": "vcpus",
 		"registry": "size_gb",
 	}
-	catalog := billingresource.Catalog()
+	catalog := slices.DeleteFunc(billingresource.Catalog(), func(typ *billingapi.BillingResourceType) bool {
+		return slices.Contains([]string{pricing.S3PeriodType, billingresource.RunnerType, "vault"}, typ.ResourceType)
+	})
 	for _, typ := range catalog {
 		// minute: primes × 0.0001, hour: × 0.01, month: × 1. Each time unit is capped on its own rules
 		// (#596): the pre-cycle volume reaches the minute and the hour cap, and pays its month rule once.
