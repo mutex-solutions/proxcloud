@@ -24,8 +24,8 @@ var sandboxEntryFirewallOptions = map[string]string{
 }
 
 // sandboxEntryIdle is how long a quiet connection stays open: a tenant's WebSocket or SSE stream may say nothing for
-// minutes. sandbox-proxy closes a connection that never sends its request headers after 10 s, so idle sockets do not
-// pile up here.
+// minutes. sandbox-proxy closes a connection that never sends its request headers after 10 s and one with no request open
+// after 2 minutes, so idle sockets do not pile up here.
 const sandboxEntryIdle = "1h"
 
 // SandboxEntryConfig is the appliance's HAProxy config: port, passed through to proxy:port, with the P8-1 defaults

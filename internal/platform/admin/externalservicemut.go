@@ -42,6 +42,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -385,6 +386,9 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 	if herr := h.locationErr(ctx, cfg); herr != nil {
 		return nil, herr
 	}
+	if herr := metricsBlockErr(cfg["metrics"]); herr != nil {
+		return nil, herr
+	}
 	if cfg["provider"] == "truenas" {
 		if _, err := externalservice.ParseSNATSources(cfg["snatSources"]); err != nil {
 			return nil, httpx.BadRequest(err.Error())
@@ -658,6 +662,11 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 		// Checked before the merge: a bad value must leave the stored doc as it was.
 		if err := externalservice.ValidateAttachPolicy(c); err != nil {
 			return httpx.BadRequest(err.Error())
+		}
+		if !reflect.DeepEqual(c["metrics"], stored["metrics"]) { // a form sends an older row's block back as it read it
+			if herr := metricsBlockErr(c["metrics"]); herr != nil {
+				return herr
+			}
 		}
 		dropGatewayTokenID(c, body["secret"])
 		cfg := ensureConfig(doc)
@@ -1183,14 +1192,8 @@ func (h *Handler) applyMetricsConfig(req *http.Request, doc pgdoc.M) *httpx.HTTP
 	metricsCfg["source"] = body.Source
 	if body.Prometheus != nil {
 		p := body.Prometheus
-		if p.URL != "" && !strings.HasPrefix(p.URL, "http://") && !strings.HasPrefix(p.URL, "https://") {
-			return httpx.BadRequest("prometheus.url must be an http(s) URL")
-		}
-		// Credentials must go through prometheusAuth (encrypted at rest, stripped from admin
-		// reads) — config.* is returned to read-only admins, so plaintext side-doors are
-		// rejected: no userinfo in the URL, no Authorization-class headers.
-		if u, err := url.Parse(p.URL); err == nil && u.User != nil {
-			return httpx.BadRequest("prometheus.url must not embed credentials — use prometheusAuth")
+		if herr := prometheusPlaintextErr(p.URL, slices.Collect(maps.Keys(p.Headers))); herr != nil {
+			return herr
 		}
 		switch p.Schema {
 		case "", metrics.PromSchemaLibvirtExporter:
@@ -1202,9 +1205,6 @@ func (h *Handler) applyMetricsConfig(req *http.Request, doc pgdoc.M) *httpx.HTTP
 		}
 		headers := pgdoc.M{}
 		for k, v := range p.Headers {
-			if strings.EqualFold(k, "Authorization") || strings.EqualFold(k, "Proxy-Authorization") {
-				return httpx.BadRequest("prometheus.headers must not carry Authorization — use prometheusAuth")
-			}
 			if k != "" && v != "" {
 				headers[k] = v
 			}
@@ -1224,6 +1224,85 @@ func (h *Handler) applyMetricsConfig(req *http.Request, doc pgdoc.M) *httpx.HTTP
 		setSecretLeaf(h, secret, "prometheusBearerToken", body.PrometheusAuth.BearerToken)
 	}
 	return nil
+}
+
+// credentialHeader matches the header names that carry a credential. X-Scope-OrgID, the usual one, names a tenant.
+var credentialHeader = regexp.MustCompile(`(?i)cookie|auth|token|key|secret|password`)
+
+// prometheusPlaintextErr refuses a Prometheus address or header with a credential in it, and an address that is none.
+// Credentials go through prometheusAuth (encrypted at rest, stripped from admin reads): config.* is returned to
+// read-only admins.
+func prometheusPlaintextErr(address string, headers []string) *httpx.HTTPError {
+	if address != "" {
+		u, err := url.Parse(address)
+		if err != nil || !strings.HasPrefix(address, "http://") && !strings.HasPrefix(address, "https://") {
+			return httpx.BadRequest("prometheus.url must be an http(s) URL")
+		}
+		if u.User != nil {
+			return httpx.BadRequest("prometheus.url must not embed credentials — use prometheusAuth")
+		}
+	}
+	for _, name := range headers {
+		if credentialHeader.MatchString(name) {
+			return httpx.BadRequest(fmt.Sprintf("prometheus.headers must not carry credentials (%s) — use prometheusAuth", name))
+		}
+	}
+	return nil
+}
+
+// metricsBlockErr is the same check on a whole config.metrics block, as the provider create and the connection save take it.
+func metricsBlockErr(raw any) *httpx.HTTPError {
+	m, _ := raw.(map[string]any)
+	p, _ := m["prometheus"].(map[string]any)
+	headers, _ := p["headers"].(map[string]any)
+	return prometheusPlaintextErr(str(p["url"]), slices.Collect(maps.Keys(headers)))
+}
+
+// sentCredential is an address in a provider's config and the stored secrets that the portal sends there as they are.
+type sentCredential struct {
+	origin  string
+	secrets []string
+}
+
+func sentCredentials(doc pgdoc.M) []sentCredential {
+	cfg, _ := doc["config"].(map[string]any)
+	secret, _ := doc["secret"].(map[string]any)
+	m, _ := cfg["metrics"].(map[string]any)
+	return []sentCredential{
+		{urlOrigin(storedPromURL(m)), []string{str(secret["prometheusBearerToken"]), str(secret["prometheusBasicPassword"])}},
+		{urlOrigin(str(cfg["apiUrl"])), []string{str(secret["apiKey"])}}, // PowerDNS and TrueNAS
+	}
+}
+
+// movedCredentialErr refuses a save that would send a stored credential to another server: whoever may edit the provider
+// may not read the credential, and could read it there. An address that was cleared before counts as another one.
+// ponytail: a secret counts as entered again when its stored form differs, which it always does while an encryption key
+// is set. Without one, the same credential for the new address has to follow in a second save.
+func movedCredentialErr(was, now []sentCredential) *httpx.HTTPError {
+	for i, c := range now {
+		if c.origin == "" || c.origin == was[i].origin {
+			continue
+		}
+		for j, s := range c.secrets {
+			if s != "" && s == was[i].secrets[j] {
+				return httpx.BadRequest("Enter the credential again for the new address: the stored one is sent only to the server it was entered for")
+			}
+		}
+	}
+	return nil
+}
+
+// urlOrigin is the scheme, host and port of an address; the address itself when it has no host.
+func urlOrigin(address string) string {
+	u, err := url.Parse(address)
+	if err != nil || u.Host == "" {
+		return address
+	}
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	return u.Scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
 }
 
 // storedPromURL reads metrics.prometheus.url out of the (merged) metrics config map
@@ -1312,7 +1391,12 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 	status := doc["status"]
 	was := readOf(doc)
 	wasFunctions, _ := functionsBlock(doc) // a struct: apply may change the doc's maps in place
-	if aerr := apply(r, doc); aerr != nil {
+	wasSent := sentCredentials(doc)
+	aerr := apply(r, doc)
+	if aerr == nil {
+		aerr = movedCredentialErr(wasSent, sentCredentials(doc))
+	}
+	if aerr != nil {
 		httpx.WriteError(w, aerr)
 		return
 	}

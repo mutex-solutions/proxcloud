@@ -1653,7 +1653,9 @@ drives the ingestion. The scope is **network traffic** per server, for the
 
 Operators edit the source with `PUT /api/v1/admin/service/{id}/metrics-config`
 and probe it with `POST /api/v1/admin/service/{id}/metrics-test` (the provider's
-Metrics tab in the admin console). There are no per-VM utilization charts in the
+Metrics tab in the admin console). A credential goes in `prometheusAuth`, never in
+the URL or in `headers`, which every operator who can read the provider sees: a save
+with one there answers `400` ([the rules](api.md#credentials-of-a-provider)). There are no per-VM utilization charts in the
 client console.
 
 ---
@@ -2193,7 +2195,7 @@ cannot reach (TrueNAS also advertises its Docker bridges) makes `iscsiadm` log a
  "regions": {"pve": {"displayName": "Lab"}}, "services": {"dns": {"pve": true}}}
 ```
 
-The API key goes in `secret.apiKey`. The server needs `api=yes`, a backend that stores zones, and its API reachable
+The API key goes in `secret.apiKey`; a new server in `apiUrl` needs it again in the same save. The server needs `api=yes`, a backend that stores zones, and its API reachable
 from ProxCloud only. Zones are `Native`, so the operator replicates them (database replication or a second backend).
 The integration tests run against PowerDNS 4.9.18 (Debian 13) and 4.8.5.
 
@@ -2484,7 +2486,7 @@ The client speaks JSON-RPC 2.0 over one WebSocket (`wss://<nas>/api/current`, `a
  "regions": {"pve": {"displayName": "Lab"}}, "services": {"shares": {"pve": true}}}
 ```
 
-The API key goes in `secret.apiKey`. Its account needs the built-in `truenas_sharing_administrators` group
+The API key goes in `secret.apiKey`; a new server in `apiUrl` needs it again in the same save. Its account needs the built-in `truenas_sharing_administrators` group
 (`SHARING_ADMIN` also covers `pool.dataset.create`, checked on 25.10.8). Deleting a share needs `DATASET_DELETE`, and SMB shares create a user per share, which
 takes `ACCOUNT_WRITE`: a privilege with both roles on the account's group.
 

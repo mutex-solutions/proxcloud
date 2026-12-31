@@ -320,7 +320,8 @@ func (p *Prometheus) queryVector(ctx context.Context, promql string, at *time.Ti
 		return nil, fmt.Errorf("prometheus: read response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("prometheus: HTTP %d: %s", resp.StatusCode, truncate(string(body), 300))
+		// Not its body: the connection test shows this error, and what answers may repeat the request, credential included.
+		return nil, fmt.Errorf("prometheus: HTTP %d", resp.StatusCode)
 	}
 	var out struct {
 		Status string `json:"status"`

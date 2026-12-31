@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
@@ -115,6 +116,9 @@ func (w *Worker) run(req registry.MirrorRequest, project, key string, c *call, p
 			j.Pass = "" // No upstream request: do not report or extend the pause.
 		case status == http.StatusOK:
 			status = j.copy(previous)
+			if j.slow.Load() {
+				status = http.StatusServiceUnavailable // whatever the cut answer looked like
+			}
 			if status == 401 {
 				status, imageOnly = j.denial()
 			}
@@ -176,6 +180,10 @@ type copyJob struct {
 	limit, remaining     string
 	reused               bool
 	cachedDigest         string
+	// What the source sent and the time spent on waiting for it, in nanoseconds. The transport of an upload may still
+	// read one body when the next fetch starts.
+	received, waited atomic.Int64
+	slow             atomic.Bool // the source was cut off for its pace
 }
 
 func (j *copyJob) portal(report *registry.MirrorReport) int {

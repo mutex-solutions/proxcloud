@@ -3286,6 +3286,16 @@ nothing that another save changes at the same time, and such a save keeps it. It
 with GPUs ([GeForce cards](../web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#geforce-cards)). The answer is the provider. `400` for another kind of
 provider, a value that is not `true` or `false`, or any other key. `PUT /api/v1/admin/service/{id}` takes the key too.
 
+<a id="credentials-of-a-provider"></a>
+**A stored credential stays with its server** (from v0.20.0). When a save changes the scheme, host or port of
+`config.metrics.prometheus.url`, or of `config.apiUrl` of a PowerDNS or TrueNAS provider, the same request must carry the credential
+that goes there: `prometheusAuth` (or `"-"` in it, which clears the stored one), or `secret.apiKey`. Otherwise it answers `400`, "Enter the credential again for
+the new address". Another path on the same server needs nothing. This holds for `PUT /api/v1/admin/service/{id}`, its `/update` and its
+`/metrics-config`. They and `POST /api/v1/admin/service` also answer `400` for a Prometheus URL with a user name or password in it, and
+for a header in `config.metrics.prometheus.headers` whose name contains `cookie`, `auth`, `token`, `key`, `secret` or `password`, in any
+case: headers are not secret, every operator who can read the provider sees them. A block that is stored already keeps working.
+`POST /api/v1/admin/service/{id}/metrics-test` gives the HTTP status of a refusal and not its text.
+
 **A PowerDNS provider** is tested with `POST /api/v1/admin/service/{id}/test-dns` (`admin:service:manage`, from v0.18.0), with
 its stored key, and so are the resolvers it names. It changes nothing and is not in the audit log. The answer is `version` and
 `checks`, a list of `id`, `status` (`ok`, `warn`, `fail`) and `message` ([the rows](cloud-integration.md#powerdns-zones)). `400` with the reason when
