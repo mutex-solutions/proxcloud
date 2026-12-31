@@ -375,6 +375,69 @@ func TestCreateServiceAccountToken(t *testing.T) {
 	}
 }
 
+func TestPinsCA(t *testing.T) {
+	ts := httptest.NewTLSServer(nil)
+	defer ts.Close()
+	ca := "certificate-authority-data: " + base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ts.Certificate().Raw}))
+	for cluster, want := range map[string]bool{
+		"server: https://api:6443, " + ca:                                 true,
+		"server: http://api:6443, " + ca:                                  false,
+		"server: https://api:6443, insecure-skip-tls-verify: true, " + ca: false,
+		"server: https://api:6443, insecure-skip-tls-verify: true":        false,
+		"server: https://api:6443":                                        false, // the system's roots
+	} {
+		c, err := New("{current-context: t, clusters: [{name: t, cluster: {" + cluster + "}}], contexts: [{name: t, context: {cluster: t, user: t}}], users: [{name: t, user: {token: x}}]}")
+		if err != nil || c.PinsCA() != want {
+			t.Errorf("%.60s: want %v, %v", cluster, want, err)
+		}
+	}
+}
+
+func TestReviewToken(t *testing.T) {
+	code, reply := http.StatusCreated, `{"spec":{"token":"the-jwt"},"status":{"authenticated":true,"audiences":["vault"],"user":{"username":"system:serviceaccount:shop:eso","uid":"u1"}}}`
+	var body map[string]any
+	calls := 0
+	c := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Method != http.MethodPost || r.URL.Path != "/apis/authentication.k8s.io/v1/tokenreviews" {
+			t.Errorf("request = %s %s", r.Method, r.URL.Path)
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte(reply))
+	})
+	got, err := c.ReviewToken(t.Context(), "the-jwt", "vault")
+	if err != nil || !got.Authenticated || got.Username != "system:serviceaccount:shop:eso" || got.UID != "u1" || !slices.Equal(got.Audiences, []string{"vault"}) {
+		t.Fatalf("review = %+v, %v", got, err)
+	}
+	spec, _ := body["spec"].(map[string]any)
+	audiences, _ := spec["audiences"].([]any)
+	if body["kind"] != "TokenReview" || body["apiVersion"] != "authentication.k8s.io/v1" || spec["token"] != "the-jwt" || len(audiences) != 1 || audiences[0] != "vault" {
+		t.Errorf("body = %v", body)
+	}
+	for _, r := range []string{`{}`, `{"status":{"error":"the-jwt"}}`, `{"status":{"authenticated":"true"}}`,
+		`{"status":{"error":"the-jwt","authenticated":true,"audiences":["vault"],"user":{"username":"system:serviceaccount:shop:eso","uid":"u1"}}}`,
+		`{"status":{"error":{},"authenticated":true,"audiences":["vault"]}}`} {
+		reply = r
+		if got, err := c.ReviewToken(t.Context(), "the-jwt", "vault"); err != nil || got.Authenticated || len(got.Audiences) != 0 {
+			t.Errorf("reply %s: %+v, %v", r, got, err)
+		}
+	}
+	code, reply = http.StatusForbidden, `{"message":"bad token the-jwt"}`
+	if got, err := c.ReviewToken(t.Context(), "the-jwt", "vault"); !Forbidden(err) || strings.Contains(err.Error(), "the-jwt") || got.Authenticated {
+		t.Errorf("refused review: %+v, %v", got, err)
+	}
+	calls = 0
+	for _, in := range [][2]string{{"", "vault"}, {"the-jwt", ""}} {
+		if _, err := c.ReviewToken(t.Context(), in[0], in[1]); err == nil {
+			t.Errorf("token or audience missing in %q: want an error", in)
+		}
+	}
+	if calls != 0 {
+		t.Errorf("%d requests without a token or an audience", calls)
+	}
+}
+
 func TestCanI(t *testing.T) {
 	reply := `{"status":{"allowed":true}}`
 	var attrs map[string]any

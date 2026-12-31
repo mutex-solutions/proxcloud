@@ -56,6 +56,13 @@ func New(kubeconfigYAML string) (*Client, error) {
 	return &Client{rc: rc, http: rc.httpClient()}, nil
 }
 
+// PinsCA reports whether the client speaks only to a server that proves itself with the CA its kubeconfig names. New also
+// takes plain http, skipped verification and the system's roots, so ask before a customer's credential is sent.
+func (c *Client) PinsCA() bool {
+	u, err := url.Parse(c.rc.server)
+	return err == nil && u.Scheme == "https" && c.rc.tlsCfg != nil && !c.rc.tlsCfg.InsecureSkipVerify && c.rc.tlsCfg.RootCAs != nil
+}
+
 // NewPlatform is New for operator-managed clusters that run customers' control planes or databases. Its
 // lists may have maxPlatformList. Never for a cluster that a customer administers.
 func NewPlatform(kubeconfigYAML string) (*Client, error) {
@@ -945,6 +952,47 @@ func (c *Client) CreateServiceAccountToken(ctx context.Context, ns, name string,
 		return "", time.Time{}, fmt.Errorf("serviceaccount %s/%s: token request answered without token or expiry", ns, name)
 	}
 	return token, exp, nil
+}
+
+// TokenReview is who the API server says a presented token belongs to. Audiences are those of the token among the ones
+// asked for: empty means that the server did not check them.
+type TokenReview struct {
+	Authenticated bool
+	Username, UID string
+	Audiences     []string
+}
+
+// ReviewToken asks the cluster who jwt belongs to and whether it is for audience (TokenReview). The caller compares every
+// field with what it expects. A review that reports an error is not authenticated, whatever else it says. The token goes
+// into the request alone: an error never repeats what the server answered.
+func (c *Client) ReviewToken(ctx context.Context, jwt, audience string) (TokenReview, error) {
+	if jwt == "" || audience == "" { // without an audience the server takes a token that is meant for itself
+		return TokenReview{}, errors.New("token review: token and audience required")
+	}
+	out, err := c.do(ctx, http.MethodPost, "/apis/authentication.k8s.io/v1/tokenreviews", nil, map[string]any{
+		"apiVersion": "authentication.k8s.io/v1",
+		"kind":       "TokenReview",
+		"spec":       map[string]any{"token": jwt, "audiences": []string{audience}},
+	}, "")
+	var ae *APIError
+	if errors.As(err, &ae) {
+		return TokenReview{}, &APIError{Status: ae.Status, Message: "token review refused"}
+	}
+	if err != nil {
+		return TokenReview{}, err
+	}
+	status, _ := out["status"].(map[string]any)
+	user, _ := status["user"].(map[string]any)
+	r := TokenReview{Username: strValue(user["username"]), UID: strValue(user["uid"])}
+	r.Authenticated, _ = status["authenticated"].(bool)
+	if e := status["error"]; e != nil && e != "" { // the usual answer to an expired token; never good next to authenticated
+		return TokenReview{}, nil
+	}
+	audiences, _ := status["audiences"].([]any)
+	for _, a := range audiences {
+		r.Audiences = append(r.Audiences, strValue(a))
+	}
+	return r, nil
 }
 
 // AccessCheck is the resource a SelfSubjectAccessReview asks about ("" group = core, "*" = any).
