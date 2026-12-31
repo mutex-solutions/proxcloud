@@ -12,6 +12,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -848,6 +849,114 @@ func TestLBPairPassSurvivesAPanic(t *testing.T) {
 	}
 }
 
+// lbFailing has Proxmox answer status to a request for appliance 301 whose path ends in the returned string or that runs a
+// command with it, "" = none.
+func lbFailing(t *testing.T, h *Handler, f *pairWire, status int) *atomic.Value {
+	t.Helper()
+	var what atomic.Value
+	what.Store("")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		if s := what.Load().(string); s != "" && strings.Contains(r.URL.Path, "/301/") &&
+			(strings.HasSuffix(r.URL.Path, s) || strings.Contains(strings.Join(r.Form["command"], " "), s)) {
+			w.WriteHeader(status)
+			return
+		}
+		f.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	ps, err := pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "t", Secret: "s"}, "svc", "pc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.pveFor = func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil }
+	return &what
+}
+
+// One failed call to Proxmox in a push is nobody's refusal: the balancer that serves does not read ERROR, the platform's
+// own retry is queued, and the next pass brings the change. A 403 stays an ERROR.
+func TestLBPushIsTriedAgainAfterAFailedCall(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		single bool
+		fresh  bool
+	}{
+		{name: "first install of the second appliance", status: 500, fresh: true},
+		{name: "a change of a pair that serves", status: 500},
+		{name: "a change of a pair, no privilege", status: 403},
+		{name: "a change of a single appliance", status: 500, single: true},
+		{name: "a change of a single appliance, no privilege", status: 403, single: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, f, es, lb := lbApplyFixture(t)
+			fail := lbFailing(t, h, f, tc.status)
+			if tc.single {
+				lb.HA, lb.VIPs, lb.Appliances = false, nil, nil
+			}
+			apply := func() {
+				t.Helper()
+				if err := h.lbApplyLocked(t.Context(), es, &Project{ID: "p1"}, &cloud.CloudResource{}, lb); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.set("301", func(g *lbGuest) { g.packages, g.role = "installed", "BACKUP" })
+			f.set("302", func(g *lbGuest) { g.packages, g.role, g.holds = "installed", "MASTER", true })
+			if tc.fresh {
+				f.set("301", func(g *lbGuest) { *g = lbGuest{packages: "unpacked"} })
+			}
+			apply()
+			if tc.fresh {
+				f.set("301", func(g *lbGuest) { g.packages, g.role = "installed", "BACKUP" })
+			} else if lb.Status != lbStatusActive {
+				t.Fatalf("before the change: %s %q", lb.Status, lb.StatusMessage)
+			}
+			lb.Listeners = append(lb.Listeners, pve.LBListener{Port: 81, Pool: "web"})
+			fail.Store("/agent/file-write")
+			apply()
+			if refused := tc.status == 403; (lb.Status == lbStatusError) != refused || lb.waiting == refused {
+				t.Fatalf("after the failed call: %s %q, retry %v", lb.Status, lb.StatusMessage, lb.waiting)
+			}
+			fail.Store("")
+			apply()
+			if lb.Status != lbStatusActive || lb.waiting || !lb.Converged {
+				t.Fatalf("the next pass: %s %q, retry %v, converged %v", lb.Status, lb.StatusMessage, lb.waiting, lb.Converged)
+			}
+		})
+	}
+}
+
+// Taking the last UDP listener off an appliance is held in the same way.
+func TestLBUDPRemovalIsTriedAgainAfterAFailedCall(t *testing.T) {
+	h, f, es, lb := lbApplyFixture(t)
+	fail := lbFailing(t, h, f, 500)
+	apply := func() {
+		t.Helper()
+		if err := h.lbApplyPair(t.Context(), es, &Project{ID: "p1"}, &cloud.CloudResource{}, lb); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tcp, pools := lb.Listeners, lb.Pools
+	lb.Listeners = append(slices.Clone(tcp), pve.LBListener{Port: 53, Protocol: "udp", Pool: "dns"})
+	lb.Pools = append(slices.Clone(pools), pve.LBPool{Name: "dns", Protocol: "udp", Algorithm: "roundrobin",
+		Members: []pve.LBMember{{Node: true, Port: 53, Weight: 1, Address: "10.0.0.11"}}})
+	apply()
+	if lb.Status != lbStatusActive || lb.Appliances[0].LVSHash == "" {
+		t.Fatalf("with a UDP listener: %s %q, %+v", lb.Status, lb.StatusMessage, lb.Appliances)
+	}
+	lb.Listeners, lb.Pools = tcp, pools
+	fail.Store("sysctl -q -w net.ipv4.ip_forward=0")
+	apply()
+	if lb.Status == lbStatusError || !lb.waiting || lb.Appliances[0].LVSHash == "" {
+		t.Fatalf("after the failed call: %s %q, retry %v", lb.Status, lb.StatusMessage, lb.waiting)
+	}
+	fail.Store("")
+	apply()
+	if lb.Status != lbStatusActive || lb.waiting || lb.Appliances[0].LVSHash != "" {
+		t.Fatalf("the next pass: %s %q, retry %v", lb.Status, lb.StatusMessage, lb.waiting)
+	}
+}
+
 // A push whose call to Proxmox got no answer, or a refusal, is said in plain words: the error names the address of the
 // API, and the row is the tenant's to read. The log has it. What the guest itself says stays in the row.
 func TestLBPushFaultNamesNoProviderAddress(t *testing.T) {
@@ -871,8 +980,8 @@ func TestLBPushFaultNamesNoProviderAddress(t *testing.T) {
 	if err := h.lbApplyPair(t.Context(), es, &Project{ID: "p1"}, &cloud.CloudResource{}, lb); err != nil {
 		t.Fatal(err)
 	}
-	if lb.Status != lbStatusError || !strings.HasPrefix(lb.StatusMessage, "A change did not reach the load balancer's VM.") {
-		t.Fatalf("%s %q", lb.Status, lb.StatusMessage)
+	if row := fmt.Sprintf("%s %+v", lb.StatusMessage, lb.Appliances); lb.Status != lbStatusBuild || !lb.waiting || strings.Contains(row, srv.Listener.Addr().String()) {
+		t.Fatalf("%s, retry %v, %s", lb.Status, lb.waiting, row)
 	}
 	if !strings.Contains(logs.String(), srv.Listener.Addr().String()) {
 		t.Fatalf("the log lacks the error:\n%s", logs.String())

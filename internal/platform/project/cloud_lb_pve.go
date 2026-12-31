@@ -900,7 +900,7 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 	if wrote > 0 {
 		slog.Info("load balancer: push taken", "lb", lb.ID, "vm", lb.ServerID, "push", "certificates", "role", "single", "position", 1, "of", 1)
 	}
-	if err != nil {
+	if err = lbPushErr(lb.ID, lb.ServerID, err); err != nil {
 		held := errors.Is(err, pve.ErrLBNotReady)
 		if held {
 			slog.Warn("load balancer: push held", "lb", lb.ID, "vm", lb.ServerID, "push", "haproxy", "role", "single", "class", pve.LBHoldClass(err))

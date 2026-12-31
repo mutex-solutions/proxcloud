@@ -244,3 +244,50 @@ func TestNewServerNamesOnlyItsOwnGroups(t *testing.T) {
 		t.Fatalf("rules %+v", vm.rules)
 	}
 }
+
+// The archive's firewall file holds the outbound policy of its time too. RestoreEgress puts it right before the server
+// starts, and a server where that failed is not started, also when the restore failed before it touched a disk.
+func TestRestoreSetsTheOutboundPolicyBeforeTheStart(t *testing.T) {
+	for _, tc := range []struct {
+		name, taskErr, says string
+		fails               bool
+		starts              int
+	}{
+		{name: "restored", starts: 1},
+		{name: "restored, not set", fails: true, says: "outbound filter could not be set, so it is stopped"},
+		{name: "failed before the disks", taskErr: "storage 'old' does not exist", says: "failed before it changed anything", starts: 1},
+		{name: "failed before the disks, not set", taskErr: "storage 'old' does not exist", fails: true, says: "Its disks are as they were, but its outbound filter could not be set"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := restoreGroupsRig(t)
+			b.requestHook = func(_ http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/nodes/pve1/qemu") {
+					b.taskErr = tc.taskErr
+				}
+				if strings.HasSuffix(r.URL.Path, "/status/start") {
+					b.taskErr = ""
+				}
+				return false
+			}
+			calls := 0
+			b.s.RestoreEgress = func(_ context.Context, vm *ClusterResource) error {
+				calls++
+				if vm.VMID != 101 || b.restored == nil || b.started != 0 {
+					t.Errorf("set for VM %d, restored %v, %d starts", vm.VMID, b.restored != nil, b.started)
+				}
+				if tc.fails {
+					return errors.New("no answer")
+				}
+				return nil
+			}
+			if err := restoreOld(b); tc.says != "" {
+				wantConflict(t, err, tc.says)
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if calls != 1 || b.started != tc.starts {
+				t.Fatalf("set %d times, %d starts, want 1 and %d", calls, b.started, tc.starts)
+			}
+		})
+	}
+}

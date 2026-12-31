@@ -126,6 +126,7 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 			}
 			return h.cloud.FinishVolumeRestore(tc, cr, end, pve.RestoredDisks(cfg))
 		}
+		ps.RestoreEgress = h.restoreServerEgress(ps)
 		guard := h.pveRestoreGuard(ps, proj, es, cr, request, &release)
 		archivedAt, err = ps.RestoreServerBackup(ctx, proj.ID, cr.ExternalID, store, id, func(ctx context.Context, cur, archive pve.VMConfig) (map[string]pve.RestoreVolume, error) {
 			archived = map[string]string{}

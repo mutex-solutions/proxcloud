@@ -484,3 +484,42 @@ func TestCephRotateKeyLeavesOnlyTheNewKey(t *testing.T) {
 		t.Fatalf("keys left at the store: %+v", keys)
 	}
 }
+
+// A change of an object's metadata copies the object onto itself, and the copy has only the headers it is sent: the ones
+// the object has go with it.
+func TestCephUpdateObjectKeepsItsHeaders(t *testing.T) {
+	keep := map[string]string{"Content-Type": "text/plain", "Cache-Control": "max-age=60", "Content-Disposition": "inline",
+		"Content-Encoding": "gzip", "Content-Language": "en"}
+	var put http.Header
+	missing := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case missing:
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodHead:
+			for k, v := range keep {
+				w.Header().Set(k, v)
+			}
+		default:
+			put = r.Header.Clone()
+			_, _ = w.Write([]byte(`<CopyObjectResult><ETag>"e"</ETag></CopyObjectResult>`))
+		}
+	}))
+	defer srv.Close()
+	cc := newTestCeph(t, srv.URL, true)
+	if err := cc.UpdateBucketObject(t.Context(), "bkt", "a%20b.txt", map[string]string{"owner": "x"}); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range keep {
+		if put.Get(k) != v {
+			t.Errorf("the copy has %s %q, want %q", k, put.Get(k), v)
+		}
+	}
+	if put.Get("x-amz-meta-owner") != "x" || put.Get("x-amz-copy-source") != "bkt/a%2520b.txt" {
+		t.Errorf("the copy: %v", put)
+	}
+	put, missing = nil, true
+	if err := cc.UpdateBucketObject(t.Context(), "bkt", "gone", nil); err == nil || put != nil {
+		t.Fatalf("an object that is not there: %v, wrote %v", err, put)
+	}
+}

@@ -188,18 +188,12 @@ func (s *Service) GetOrganizationsForUser(ctx context.Context, userSub string) (
 	return s.repo.FindByIDs(ctx, ids)
 }
 
-// UpdateOrganization sets the name (httpx.Name) and the description; "" leaves either as it is.
+// UpdateOrganization sets the name (httpx.Name) and the description; "" leaves either as it is. The caller has checked
+// organization:update.
 func (s *Service) UpdateOrganization(ctx context.Context, id, userSub, name, description string) (*Organization, error) {
 	o, err := s.GetOrganizationForUser(ctx, id, userSub)
 	if err != nil {
 		return nil, err
-	}
-	m, err := s.repo.FindMember(ctx, id, userSub)
-	if err != nil {
-		return nil, httpx.AccessUnchecked(err)
-	}
-	if m == nil || !(m.Role() == rbac.RoleAdmin || m.Role() == rbac.RoleOwner) {
-		return nil, httpx.BadRequest("User must be an owner or admin to update organization")
 	}
 	if name != "" {
 		if o.Name, err = httpx.Name(name); err != nil {

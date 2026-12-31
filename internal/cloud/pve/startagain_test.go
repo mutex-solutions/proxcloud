@@ -158,3 +158,19 @@ func TestStartStopped(t *testing.T) {
 		})
 	}
 }
+
+// The sync starts a server after a restore that nobody saw end only once its outbound policy is set.
+func TestStartStoppedSetsTheOutboundPolicy(t *testing.T) {
+	v, ctx := newOffOn(t)
+	v.status = "stopped"
+	groups := groupsKey(nil)
+	fails := errors.New("no answer")
+	v.s.RestoreEgress = func(context.Context, *ClusterResource) error { v.calls = append(v.calls, "egress"); return fails }
+	if _, done, err := v.s.StartStopped(ctx, "p1", "101", cloud.StartAgain{Groups: groups}); done || !errors.Is(err, fails) || !slices.Equal(v.calls, []string{"egress"}) {
+		t.Fatalf("not set: done %v, %v, calls %v", done, err, v.calls)
+	}
+	fails = nil
+	if _, done, err := v.s.StartStopped(ctx, "p1", "101", cloud.StartAgain{Groups: groups}); !done || err != nil || !slices.Equal(v.calls, []string{"egress", "egress", "start"}) {
+		t.Fatalf("set: done %v, %v, calls %v", done, err, v.calls)
+	}
+}

@@ -803,6 +803,20 @@ func (s *Service) RestoreServerBackup(ctx context.Context, projectID, externalID
 	if groupsErr != nil { // the sync still takes out a group that is gone (CheckFirewall)
 		slog.Error("pve restore: security groups not set", "project", projectID, "vmid", vm.VMID, "rules", groups, "err", groupsErr)
 	}
+	// The archive's file also holds the outbound policy of its time.
+	egressErr := s.restoreEgress(groupsWork, vm)
+	if egressErr != nil {
+		slog.Error("pve restore: outbound filter not set", "project", projectID, "vmid", vm.VMID, "err", egressErr)
+	}
+	// A server whose firewall file could not be put right is not started.
+	var unset, first []string
+	if groupsErr != nil {
+		unset, first = append(unset, "security groups"), append(first, "check its security groups")
+	}
+	if egressErr != nil {
+		unset, first = append(unset, "outbound filter"), append(first, "set its outbound policy again")
+	}
+	stays := fmt.Sprintf("its %s could not be set, so it is stopped. Before you start it, %s", strings.Join(unset, " and "), strings.Join(first, " and "))
 	if err != nil {
 		slog.Error("pve restore: task failed", "project", projectID, "vmid", vm.VMID, "archive", volid, "err", err)
 		var failed *TaskFailedError
@@ -814,6 +828,10 @@ func (s *Service) RestoreServerBackup(ctx context.Context, projectID, externalID
 		switch end {
 		case cloud.RestoreNotBegun:
 			_ = settle(end, cfg)
+			if unset != nil {
+				s.dropStartAgain(ctx)
+				return time.Time{}, conflictf("The restore of server %s failed. Its disks are as they were, but %s", vm.Name, stays)
+			}
 			restart()
 			return time.Time{}, conflictf("The restore of server %s failed before it changed anything. Its disks are as they were. Try again, or ask your operator to look at the failed task", vm.Name)
 		case cloud.RestoreLostDisks:
@@ -840,9 +858,9 @@ func (s *Service) RestoreServerBackup(ctx context.Context, projectID, externalID
 	if err := s.beforeMediaStart(ctx, projectID, vm, true); err != nil {
 		return archivedAt, err
 	}
-	if groupsErr != nil {
+	if unset != nil {
 		s.dropStartAgain(ctx)
-		return archivedAt, conflictf("Server %s was restored, but its security groups could not be set, so it is stopped. Check its security groups, then start it", vm.Name)
+		return archivedAt, conflictf("Server %s was restored, but %s", vm.Name, stays)
 	}
 	if running {
 		if err := s.startAgain(ctx, vm); err != nil {
@@ -856,6 +874,16 @@ func (s *Service) RestoreServerBackup(ctx context.Context, projectID, externalID
 		return archivedAt, conflictf("Server %s was restored, but the portal could not yet match its volumes to the restored disks. They cannot be changed until it has. Try again in a few minutes", vm.Name)
 	}
 	return archivedAt, nil
+}
+
+// restoreEgress calls RestoreEgress, with a time of its own.
+func (s *Service) restoreEgress(ctx context.Context, vm *ClusterResource) error {
+	if s.RestoreEgress == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	return s.RestoreEgress(ctx, vm)
 }
 
 func restoreEndUnknown(vm *ClusterResource) error {

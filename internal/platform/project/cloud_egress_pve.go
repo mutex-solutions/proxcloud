@@ -144,6 +144,26 @@ func (h *Handler) pveSetEgressPolicy(ctx context.Context, w http.ResponseWriter,
 	httpx.OK(w, map[string]any{"result": *cr})
 }
 
+// restoreServerEgress is pve.Service.RestoreEgress: a restore brings back the outbound policy of the archive, and the
+// record, not that file, says what the server has to have. The lock puts a SET_EGRESS_POLICY sent meanwhile before or after.
+func (h *Handler) restoreServerEgress(ps *pve.Service) func(context.Context, *pve.ClusterResource) error {
+	return func(ctx context.Context, vm *pve.ClusterResource) error {
+		db, serverID := h.cloud.DB(), fmt.Sprint(vm.VMID)
+		_, err := db.WithAdvisoryLock(ctx, egressLockKey(ps.ServiceID, serverID), false, func() error {
+			deny, err := egressStore(db).Get(ctx, egressID(ps.ServiceID, serverID), &serverEgress{})
+			switch {
+			case err != nil:
+				return err
+			case deny:
+				_, err = ps.DenyEgress(ctx, vm.Node, vm.VMID)
+				return err
+			}
+			return ps.AllowEgress(ctx, vm.Node, vm.VMID)
+		})
+		return err
+	}
+}
+
 // egressCreateStep is what a server create asks of CreateServer for its outbound policy: the record is written once
 // the vmid and the VM's uuid are known, before any firewall write (nil for allow).
 func (h *Handler) egressCreateStep(es *externalservice.ExternalService, proj *Project, u *user.User) func(context.Context, int, string) error {
@@ -256,8 +276,8 @@ func (h *Handler) sgEgressNote(ctx context.Context, ps *pve.Service, es *externa
 }
 
 // ReconcileServerEgress is the sync's pass over the project's filtered servers (rule A9, the server part): each one
-// with a record is read, and one that does not read as filtered (a restore of a backup taken before the flip, a hand
-// edit) gets egressEnforced false, one audit row, and the tighter state written back in the same pass: the platform's
+// with a record is read, and one that does not read as filtered (a hand edit, a restore made in Proxmox
+// itself) gets egressEnforced false, one audit row, and the tighter state written back in the same pass: the platform's
 // rules, then policy_out DROP. A changed resolver rewrites the DNS rule, with an audit row. A server without a record
 // is never read or written, and a server that cannot be read, or whose create has not finished, is left as it is.
 func ReconcileServerEgress(ctx context.Context, db *pgdoc.DB, a *audit.Service, ps *pve.Service, serviceID, projectID string, now time.Time) error {

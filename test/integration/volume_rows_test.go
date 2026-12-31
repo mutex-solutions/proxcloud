@@ -79,6 +79,9 @@ type rowsPVE struct {
 	node, locked string
 	left         []rowsMove
 	repo         *cloud.Repo // the rows behind rowsRouter
+	// fw is VM 101's firewall file (nil: every read of it is empty), backupFW the one a restore brings back, and startFW
+	// what it said at the last start.
+	fw, backupFW, startFW *egVM
 }
 
 // rowsMove is a qmigrate task of VM 101 in the list of node, which it left ("" status = OK).
@@ -122,6 +125,9 @@ func (f *rowsPVE) takeBackup(at time.Time) {
 // restore does what Proxmox does with the disks (pvetest.Restore), and moves what is written on them. The caller holds mu.
 func (f *rowsPVE) restore() {
 	was := maps.Clone(f.holds)
+	if f.backupFW != nil {
+		f.fw = f.backupFW.fwCopy()
+	}
 	f.vms[101] = pvetest.Restore(101, f.vms[101], f.backup)
 	f.holds = map[string]string{}
 	for slot, v := range f.vms[101] {
@@ -253,7 +259,9 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			if f.on == nil {
 				f.on = map[int]bool{}
 			}
-			f.on[id] = parts[5] == "start"
+			if f.on[id] = parts[5] == "start"; f.on[id] && f.fw != nil {
+				f.startFW = f.fw.fwCopy()
+			}
 			data(upid)
 		case path == "/nodes/pve1/tasks" && f.restoreLost, strings.HasSuffix(path, "/status") && strings.Contains(path, ":qmrestore:") && f.restoreLost:
 			http.Error(w, "no answer", http.StatusInternalServerError)
@@ -298,6 +306,30 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			data("UPID:pve1:0:0:0:qmrestore:101:u:")
 		case strings.HasSuffix(path, "/status") && strings.Contains(path, ":qmrestore:") && f.restoreFails:
 			data(map[string]any{"status": "stopped", "exitstatus": "storage 'old' does not exist"})
+		case path == "/nodes/pve1/qemu/101/firewall/options" && r.Method == http.MethodPut && f.fw != nil:
+			_ = r.ParseForm()
+			for k, v := range r.PostForm {
+				f.fw.opts[k] = v[0]
+			}
+			data(nil)
+		case strings.HasPrefix(path, "/nodes/pve1/qemu/101/firewall/rules") && f.fw != nil:
+			_ = r.ParseForm()
+			switch r.Method {
+			case http.MethodGet:
+				out := slices.Clone(f.fw.rules)
+				for i := range out {
+					out[i].Pos = i
+				}
+				data(out)
+				return
+			case http.MethodPost:
+				f.fw.rules = append([]pve.FirewallRule{{Type: r.Form.Get("type"), Action: r.Form.Get("action"), Proto: r.Form.Get("proto"),
+					Dest: r.Form.Get("dest"), DPort: r.Form.Get("dport"), Comment: r.Form.Get("comment"), Enable: 1}}, f.fw.rules...)
+			case http.MethodDelete:
+				pos, _ := strconv.Atoi(parts[len(parts)-1])
+				f.fw.rules = slices.Delete(f.fw.rules, pos, pos+1)
+			}
+			data(nil)
 		case strings.HasPrefix(path, "/nodes/pve1/qemu/101/firewall/"), strings.HasPrefix(path, "/cluster/firewall/"):
 			data([]any{})
 		case path == "/cluster/replication":

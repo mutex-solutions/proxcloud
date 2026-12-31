@@ -6,11 +6,16 @@ import (
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 )
 
+func nestedRow(kind, key string) cloud.CloudResource {
+	return cloud.CloudResource{Type: kind, ExternalID: "id-1", Data: map[string]any{key: map[string]any{"name": "mine"}}}
+}
+
 // TestCloudResourceName checks the resource-name derivation the audit event's display column
-// depends on (bucketName → name → displayName → externalId → cache id).
+// depends on (bucketName → name → displayName → the search's name → externalId → cache id).
 func TestCloudResourceName(t *testing.T) {
 	cases := []struct {
 		name string
@@ -22,6 +27,19 @@ func TestCloudResourceName(t *testing.T) {
 		{"displayName", cloud.CloudResource{Data: map[string]any{"displayName": "disp"}}, "disp"},
 		{"externalId-fallback", cloud.CloudResource{ExternalID: "uuid-x"}, "uuid-x"},
 		{"cacheId-fallback", cloud.CloudResource{ID: "cache-1"}, "cache-1"},
+		// The rows of the sync hold the name one level down.
+		{"network", cloud.CloudResource{Type: cloud.TypeNetwork, Data: pve.NetworkData("vkxcus", "my-net", "z", nil), ExternalID: "vkxcus"}, "my-net"},
+		{"server", cloud.CloudResource{Type: cloud.TypeServer, Data: pendingServerData(pve.CreateServerReq{Name: "web"}, "ACTIVE", ""), ExternalID: "118"}, "web"},
+		{"volume", nestedRow(cloud.TypeVolume, "volume"), "mine"},
+		{"security group", nestedRow(cloud.TypeSecurityGroup, "securityGroup"), "mine"},
+		{"cluster", nestedRow(cloud.TypeKubernetesCluster, "cluster"), "mine"},
+		{"database", nestedRow(cloud.TypeDatabaseCluster, "database"), "mine"},
+		{"share", nestedRow(cloud.TypeShare, "share"), "mine"},
+		{"DNS zone", nestedRow(cloud.TypeDNSZone, "zone"), "mine"},
+		{"image", nestedRow(cloud.TypeImage, "image"), "mine"},
+		{"load balancer", nestedRow(cloud.TypeLoadBalancer, lbDataKey), "mine"},
+		{"bare metal server", nestedRow(cloud.TypeBaremetalServer, "server"), "mine"},
+		{"nested, without a name", cloud.CloudResource{Type: cloud.TypeVolume, Data: map[string]any{"volume": map[string]any{}}, ExternalID: "v1"}, "v1"},
 		{"bucket-wins-over-name", cloud.CloudResource{Data: map[string]any{"bucketName": "b", "name": "n"}}, "b"},
 	}
 	for _, c := range cases {

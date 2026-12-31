@@ -453,12 +453,15 @@ func cloudAuditID(cr *cloud.CloudResource) string {
 }
 
 // cloudResourceName is the human name of a cloud resource for the audit display column:
-// bucketName for buckets, else name/displayName from Data, else the external id.
+// bucketName for buckets, else name/displayName from Data, else the name the search finds it by, else the external id.
 func cloudResourceName(cr *cloud.CloudResource) string {
 	for _, k := range []string{"bucketName", "name", "displayName"} {
 		if s, ok := cr.Data[k].(string); ok && s != "" {
 			return s
 		}
+	}
+	if s, _ := searchValuesForResource(cr)["name"].(string); s != "" {
+		return s
 	}
 	if cr.ExternalID != "" {
 		return cr.ExternalID
