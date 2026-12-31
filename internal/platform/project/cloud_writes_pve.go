@@ -84,14 +84,15 @@ func (h *Handler) pveRegion(p *Project, es *externalservice.ExternalService) str
 // the public key is injected into VMs via cloud-init at create time).
 func (h *Handler) pveCreate(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, reqType string, data map[string]any) {
 	// A client that goes away must not cancel a change half way: it would leave a half-built VM.
-	r = r.WithContext(context.WithoutCancel(r.Context()))
+	client := r.Context()
+	r = r.WithContext(context.WithoutCancel(client))
 	switch reqType {
 	case cloud.TypeServer:
 		h.pveCreateServer(w, r, u, proj, es, data)
 	case cloud.TypeKeypair:
 		h.pveCreateKeypair(w, r, u, proj, es, data)
 	case cloud.TypeNetwork:
-		h.pveCreateNetwork(w, r, u, proj, es, data)
+		h.pveCreateNetwork(client, w, r, u, proj, es, data)
 	case cloud.TypeVolume:
 		h.pveCreateVolume(w, r, u, proj, es, data)
 	case cloud.TypeSecurityGroup:
@@ -1796,7 +1797,8 @@ func (h *Handler) pveArchiveServerVolumes(ctx context.Context, es *externalservi
 // pveAction handles POST /cloud/{id}/action for proxmox resources. Returns true
 // when the action was handled (the caller falls through to 400 otherwise).
 func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string, data map[string]any) bool {
-	r = r.WithContext(context.WithoutCancel(r.Context())) // see pveCreate
+	client := r.Context()
+	r = r.WithContext(context.WithoutCancel(client)) // see pveCreate
 	ctx := r.Context()
 	if cr.PendingCreate() {
 		h.fail(w, pendingServerErr(cr, false))
@@ -1892,7 +1894,7 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 	if h.pveNetworkServers(w, r, proj, es, cr, action) {
 		return true
 	}
-	if h.pveSubnetAction(w, r, u, proj, es, cr, action, data) {
+	if h.pveSubnetAction(client, w, r, u, proj, es, cr, action, data) {
 		return true
 	}
 	if h.pveSnapshotAction(w, r, u, proj, es, cr, action, data) {

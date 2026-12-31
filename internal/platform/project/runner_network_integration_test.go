@@ -228,7 +228,7 @@ func TestRunnerProjectNetwork(t *testing.T) {
 		t.Fatal("deleted a held network", w.Code, w.Body.String())
 	}
 	w = httptest.NewRecorder()
-	h.pveSubnetAction(w, httptest.NewRequest("POST", "/", nil), nil, &Project{ID: "p"}, es, rows["fixed"], "REMOVE_SUBNET", map[string]any{"cidr": "10.100.1.0/29"})
+	h.pveSubnetAction(t.Context(), w, httptest.NewRequest("POST", "/", nil), nil, &Project{ID: "p"}, es, rows["fixed"], "REMOVE_SUBNET", map[string]any{"cidr": "10.100.1.0/29"})
 	if w.Code != 409 || !strings.Contains(w.Body.String(), "runner pool pool-fixed") {
 		t.Fatal("removed a held subnet", w.Code, w.Body.String())
 	}

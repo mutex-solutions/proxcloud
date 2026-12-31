@@ -109,6 +109,11 @@ func TestPlatformTenantPathProbeRoutes(t *testing.T) {
 		c, err := pve.New(es.PVEConfig())
 		return &pve.Service{C: c, ServiceID: es.ID}, err
 	})
+	var lockWait atomic.Int64 // how long the probe lets the lock for network changes wait; another change holds it
+	h.SetPlatformSDNLock(func(_, _ context.Context, wait time.Duration) (context.Context, func(), bool, error) {
+		lockWait.Store(int64(wait))
+		return nil, nil, false, nil
+	})
 	router := chi.NewRouter()
 	h.Routes(router)
 	path := "/admin/platform/installations/" + in.ID + "/tenant-path-probe"
@@ -207,6 +212,10 @@ func TestPlatformTenantPathProbeRoutes(t *testing.T) {
 	}
 	if p.State != platformlife.ProbeError || !strings.Contains(p.Message, "nothing is known about the path") {
 		t.Fatalf("the probe's end: %+v", p)
+	}
+	// The cleanup has 4 minutes and takes the same lock: a wait as long as that would leave no time to store the result.
+	if wait := time.Duration(lockWait.Load()); wait <= 0 || wait > time.Minute || !strings.Contains(p.Message, "another network change is being applied") {
+		t.Fatalf("the probe waits %s for the lock: %+v", wait, p)
 	}
 
 	// A probe cut off by an API restart is stored as running for good: a reader gets an error, and a new start is taken.

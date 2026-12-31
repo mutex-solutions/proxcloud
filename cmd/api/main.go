@@ -759,10 +759,9 @@ func run() error {
 	// mapped cards present.
 	adminH.SetProxmox(pveWithHolderLock)
 	// Runner site preparation also needs the SDN lock without managed services.
-	sdnLock := func(ctx context.Context) (context.Context, func(), bool, error) {
-		return lock.New(pg).HoldWork(ctx, project.SDNApplyLockName, project.SDNApplyMaxFor, 30*time.Second)
-	}
-	adminH.SetPlatformSDNLock(sdnLock)
+	adminH.SetPlatformSDNLock(func(ctx, client context.Context, wait time.Duration) (context.Context, func(), bool, error) {
+		return project.HoldSDN(ctx, client, lock.New(pg), wait)
+	})
 	adminH.SetMediaCatalog(isoMedia, projectH)
 	adminH.SetGPUHolds(projectH.GPUHolds)
 	adminH.SetServerRebuilding(projectH.ServerRebuilding)
@@ -996,6 +995,7 @@ func run() error {
 		WithPVEIncidents(incidentRepo).
 		WithProxmoxFactory(pveWithHolderLock).
 		WithSDNLock(lock.New(pg)).
+		WithSDNWait(project.SDNJobWait).
 		WithShareAccess(projectH.ReconcileShareAccess).
 		WithHostedZones(projectH.RefreshHostedZones).
 		WithStaleSeeds(projectH.DropStaleSeeds).
@@ -1597,11 +1597,14 @@ func run() error {
 				// wireFunctionRecords below).
 				FunctionWakeToken: adminH.PlatformFunctionWakeToken,
 				SandboxOff:        adminH.PlatformSandboxOffRun,
-				SDNLock:           sdnLock,
-				SDNApplying:       noteApply,
-				PlaceLock:         projectH.PlaceLock,
-				Capacity:          adminH.PlatformCapacity,
-				ProjectName:       adminH.PlatformProjectName,
+				// Not for minutes: the step says that it waits, and asks again until it has the lock.
+				SDNLock: func(ctx context.Context) (context.Context, func(), bool, error) {
+					return project.HoldSDN(ctx, ctx, lock.New(pg), 30*time.Second)
+				},
+				SDNApplying: noteApply,
+				PlaceLock:   projectH.PlaceLock,
+				Capacity:    adminH.PlatformCapacity,
+				ProjectName: adminH.PlatformProjectName,
 				// Under the name of the timed sync, whose pass would rebuild what this one has half made.
 				FenceSandbox: func(ctx context.Context, serviceID string) error {
 					work, release, acquired, err := lock.New(pg).HoldWork(ctx, servicesSyncLock, 30*time.Second, 20*time.Second)

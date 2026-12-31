@@ -1055,7 +1055,7 @@ sequenceDiagram
 | Symbol | Location | Role |
 |---|---|---|
 | `pveCreateNetwork` | `internal/platform/project/cloud_network_pve.go` | `POST /project/{id}/cloud {type:NETWORK}` on a Proxmox provider |
-| `lockSDN`, `withSDNLock` | `cloud_network_pve.go` | Platform-wide `sdn-apply` lock (PostgreSQL), extended while the holder works; busy returns 409, a crashed holder expires after 3 minutes. `withSDNLock` asks `BeforeApply` first: 409, nothing staged |
+| `HoldSDN`, `lockSDN`, `withSDNLock` | `cloud_network_pve.go` | Platform-wide `sdn-apply` lock (PostgreSQL), extended while the holder works; a crashed holder expires after 3 minutes. `HoldSDN` is the one way to take it: it polls without a database connection of its own, a request for 20 seconds and then 409, a project deletion for 4 minutes and then the next sweep. `withSDNLock` asks `BeforeApply` first: 409, nothing staged |
 | `pvePickCIDR` | `cloud_network_pve.go` | Requested CIDR must sit inside `cidrPool`, be `/29` or larger and overlap nothing; blank picks the first free `/24` |
 | `Service.SubnetCIDRs` | `internal/cloud/pve/network.go:298` | Every subnet on the cluster (all zones, all projects, foreign vnets), read under the lock |
 | `Service.CreateNetwork` | `network.go` | Stages vnet `v<5 base36>` with its owner's alias (`VnetAlias`), then its subnet (gateway, SNAT, and a DHCP range only when the caller asks: the create handler asks only in a zone with a DHCP server) |
@@ -1071,7 +1071,7 @@ sequenceDiagram
 | `isolationRules`, `projectIsolationRules`, `Service.isolationOwner` | `network.go` | This portal's provider-wide DROPs, one project's ACCEPTs, and the comment that marks the DROPs as this portal's (below) |
 | `Service.ReconcileIsolation` | `network.go` | Brings the cluster firewall to the rule set: rebuilds this portal's DROPs when they are missing or the networks changed, then this project's ACCEPTs over all its subnets. Called on every network change and, per project, from the sync job |
 | `Service.deleteClusterRule` | `network.go` | Deletes a rule by identity: fresh position, sent with the list's digest, so a list edited in between can never cost another rule |
-| `Job.reconcileIsolation` | `internal/cloud/syncjob/job.go` | Per sync cycle and project, under the `sdn-apply` lock; a busy lock skips to the next cycle |
+| `Job.reconcileIsolation` | `internal/cloud/syncjob/job.go` | Per sync cycle and project, under the `sdn-apply` lock; a scheduled run waits for it for 4 minutes in all, then a busy lock skips to the next cycle |
 | `Client.ManagementCIDRs` | `internal/cloud/pve/cluster.go` | The networks of the bridges carrying a node's own IP or gateway; always blocked |
 | `Service.ApplyAndWait` | `network.go` | `BeforeApply`, then `Applying` (writes `config.networkApplied`), `PUT /cluster/sdn` and wait for the task, 10 minutes at most |
 | `Service.BeforeApply`, `Service.LegStates`, `ApplyRefused` | `internal/cloud/pve/applyguard.go` | Refuses an apply while a node has a hand-made leg on the platform bridge of any provider's installation where a node may need one (`LegBridges`, the condition of the node leg command) or could not say so, has an unapplied network edit or cannot be read, and while an SDN edit that is not ProxCloud's is staged (a vnet's alias alone is no such edit: it is a label); `config.network.applyGuard: "off"` switches it off |

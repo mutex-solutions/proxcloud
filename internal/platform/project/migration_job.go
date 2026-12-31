@@ -266,7 +266,7 @@ func (h *Handler) runMigration(ctx context.Context, j *durablejobs.Job) error {
 	if err != nil && (started || m.ServerID != "" || startPending && (m.Customer != nil || errors.Is(err, pve.ErrStagingUnresolved))) {
 		return h.serverJobs.Defer(ctx, j, 5*time.Second, "waiting_for_handover")
 	}
-	if errors.Is(err, pve.ErrStagingRunning) || errors.Is(err, pve.ErrStagingBusy) {
+	if errors.Is(err, pve.ErrStagingRunning) || errors.Is(err, pve.ErrStagingBusy) || errors.Is(err, errNetworkBusy) {
 		return h.serverJobs.Defer(ctx, j, 2*time.Second, "waiting_for_task")
 	}
 	// Unlike an operator, a customer cannot retry Go live. Clean up even a

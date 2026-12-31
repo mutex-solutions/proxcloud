@@ -75,13 +75,16 @@ The deletion itself never runs inside the request. `project.DeletionJob`
 (`deletion.go`) runs every minute at `:30` (`scheduler.ProjectDeletionSpec`)
 and selects `SCHEDULED_FOR_DELETION` and `DELETE_IN_PROGRESS` projects whose
 `scheduledForDeletionAt` is older than the 5-minute grace
-(`project.Repo.ScheduledForDeletion`). For each: charge what the project ran up
+(`project.Repo.ScheduledForDeletion`). A sweep works on up to four projects at a
+time. For each: charge what the project ran up
 to `billingStoppedAt` (`ChargeStoppedProject`, native billing only; an error
 keeps the project for the next sweep unless it needs reconciliation, which is
 logged and the deletion goes on), run `project.Handler.TeardownProject`, then
 remove the `project` doc. Any leg that reports a retry leaves the project
 `DELETE_IN_PROGRESS` with its past schedule, and the next sweep retries the
-whole pass (every leg is idempotent).
+whole pass (every leg is idempotent). The network leg waits up to 4 minutes for
+another network change of the site; when the site is still busy then, the project
+waits for the next sweep, which is an INFO line and no error.
 
 `TeardownProject` (`teardown.go`) removes, in this order: the namespaces of its
 Managed Vaults (`removeProjectVaults`; the other legs wait until they are gone);

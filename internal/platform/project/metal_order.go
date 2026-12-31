@@ -330,7 +330,8 @@ func (h *Handler) placeBareMetal(ctx context.Context, u *user.User, proj *Projec
 	if err := h.publicIPs.col.Ensure(ctx); err != nil {
 		return none, err
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	client := ctx
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), SDNRequestWait+30*time.Second)
 	defer cancel()
 	// The lease of the order is what the next check of the quota counts, so the quota stays locked until it is written.
 	c := h.metalRentals.Classes[class]
@@ -343,7 +344,7 @@ func (h *Handler) placeBareMetal(ctx context.Context, u *user.User, proj *Projec
 		return none, herr
 	}
 	defer quotaDone()
-	ctx, unlock, err := h.lockSDN(ctx)
+	ctx, unlock, err := h.lockSDN(ctx, client, SDNRequestWait)
 	if err != nil {
 		return none, err
 	}

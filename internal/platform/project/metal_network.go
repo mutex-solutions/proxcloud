@@ -62,9 +62,9 @@ func (h *Handler) BindMetalNetwork(ctx context.Context, id string, in metal.Netw
 	if err != nil {
 		return metal.NetworkBinding{}, false, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, SDNRequestWait+20*time.Second)
 	defer cancel()
-	ctx, unlock, err := h.lockSDN(ctx)
+	ctx, unlock, err := h.lockSDN(ctx, ctx, SDNRequestWait)
 	if err != nil {
 		return metal.NetworkBinding{}, false, err
 	}

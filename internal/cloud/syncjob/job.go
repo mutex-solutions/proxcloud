@@ -68,6 +68,7 @@ type Job struct {
 	audit         *audit.Service
 	incidents     PVEIncidentRecorder
 	sdnLock       *lock.ShedLock
+	sdnWait       time.Duration
 	installedOn   func(ctx context.Context, serviceID string) (bool, error)
 	runActive     func(ctx context.Context, installationID string) (bool, error)
 	shareAccess   func(ctx context.Context, projectID string) error
@@ -128,6 +129,10 @@ func (j *Job) WithProjectTimeout(d time.Duration) *Job { j.projectTimeout = d; r
 // WithSDNLock enables the isolation reconcile: it edits the rules a network change also edits, so
 // it takes the same lock (nil = no reconcile).
 func (j *Job) WithSDNLock(l *lock.ShedLock) *Job { j.sdnLock = l; return j }
+
+// WithSDNWait lets a scheduled run wait for that lock, for d in all (0 = never): a run walks over every project, so a wait
+// for each of them would leave no time for the last ones.
+func (j *Job) WithSDNWait(d time.Duration) *Job { j.sdnWait = d; return j }
 
 // WithPlatformInstallations wires the lookup of a provider's managed-services installation (any phase, a draft too).
 // Only such a provider gets the provider-level isolation write; nil (the platform feature is off) = none does.
@@ -263,7 +268,9 @@ func (j *Job) startAtBoot(ctx context.Context, ps *pve.Service, es *externalserv
 // Run syncs every ENABLED project's CLOUD-service resources. Returns the total SERVER+PORT
 // resources synced. Per-project / per-service failures are logged and skipped.
 func (j *Job) Run(ctx context.Context) (int, error) {
-	total, _, err := j.RunWithResult(ctx, "")
+	left := new(atomic.Int64)
+	left.Store(int64(j.sdnWait))
+	total, _, err := j.RunWithResult(context.WithValue(ctx, sdnWaitKey{}, left), "")
 	return total, err
 }
 
@@ -480,9 +487,9 @@ const (
 // Announced like the firewall state: an ERROR line and an audit row on a change only. A node that cannot be read is one
 // of the reasons; a site whose list of nodes or SDN layout cannot be read keeps its last state. So does a site with a
 // change in progress (the lock is busy): until a node has loaded it, Proxmox calls that node's configuration too old.
-// The refusal itself does not wait for this: every change reads the site fresh.
+// The refusal itself does not wait for this: every change reads the site fresh. Nor does this wait for the lock.
 func (j *Job) checkNetworkChanges(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) bool {
-	ctx, unlock, ok, err := j.lockSDN(ctx)
+	ctx, unlock, ok, err := j.lockSDN(ctx, 0)
 	if err != nil {
 		j.log.Warn("syncjob: read whether network changes can be applied: sdn lock; the stored state stays", "serviceId", es.ID, "err", err)
 	}
@@ -520,11 +527,25 @@ func (j *Job) checkNetworkChanges(ctx context.Context, ps *pve.Service, es *exte
 
 // lockSDN takes the lock that a network change holds while it is staged and applied; !ok = one is in progress. A
 // job without the lock (WithSDNLock) has none to wait for.
-func (j *Job) lockSDN(ctx context.Context) (work context.Context, unlock func(), ok bool, err error) {
+func (j *Job) lockSDN(ctx context.Context, wait time.Duration) (work context.Context, unlock func(), ok bool, err error) {
 	if j.sdnLock == nil {
 		return ctx, func() {}, true, nil
 	}
-	return j.sdnLock.HoldWork(ctx, project.SDNApplyLockName, project.SDNApplyMaxFor, 0)
+	return project.HoldSDN(ctx, ctx, j.sdnLock, wait)
+}
+
+// sdnWaitKey holds what a scheduled run has left of its wait (WithSDNWait). A sync that somebody asked for has none.
+type sdnWaitKey struct{}
+
+// awaitSDN is lockSDN for a repair that would otherwise wait for the next run.
+func (j *Job) awaitSDN(ctx context.Context) (work context.Context, unlock func(), ok bool, err error) {
+	left, _ := ctx.Value(sdnWaitKey{}).(*atomic.Int64)
+	if left == nil {
+		return j.lockSDN(ctx, 0)
+	}
+	began := time.Now()
+	defer func() { left.Add(-int64(time.Since(began))) }()
+	return j.lockSDN(ctx, time.Duration(left.Load()))
 }
 
 func (j *Job) syncProject(ctx context.Context, p *project.Project, esCache map[string]*externalservice.ExternalService) int {
@@ -902,11 +923,18 @@ func (j *Job) restoreNetworkOwners(ctx context.Context, ps *pve.Service, p *proj
 		if lost, err := ps.LostNetworkOwners(ctx, p.ID, rows); err != nil || len(lost) == 0 {
 			return err
 		}
-		ctx, unlock, ok, err := j.lockSDN(ctx)
-		if err != nil || !ok {
+		ctx, unlock, ok, err := j.awaitSDN(ctx)
+		if err != nil {
 			return err
 		}
+		if !ok {
+			j.log.Info("syncjob: the owner of a network is written back on the next sync: another network change is being applied", "project", p.ID, "serviceId", es.ID)
+			return nil
+		}
 		defer unlock()
+		if rows, err = j.cloud.FindByServiceProjectAndType(ctx, es.ID, p.ID, cloud.TypeNetwork); err != nil {
+			return err
+		}
 		return ps.RestoreNetworkOwners(ctx, p.ID, rows)
 	}()
 	if err != nil {
@@ -932,7 +960,7 @@ func (j *Job) reconcileProviderIsolation(ctx context.Context, ps *pve.Service, e
 	} else if !has {
 		return
 	}
-	ctx, unlock, ok, err := j.lockSDN(ctx)
+	ctx, unlock, ok, err := j.awaitSDN(ctx)
 	if err != nil {
 		j.log.Warn("syncjob: provider isolation: sdn lock, retried on the next sync", "serviceId", es.ID, "err", err)
 		return
@@ -958,16 +986,21 @@ func providerIsolationLevel(err error) slog.Level {
 
 // reconcileIsolation brings the project's firewall rules to the current rule set: a project made
 // before a rule change gets it here instead of at its next network change, and a rule deleted by
-// hand comes back. A busy lock skips this project until the next cycle.
-// ponytail: one short lock per project per cycle, so a network create can hit the usual "retry in a
-// moment" 409 during a sync. Take it only on detected drift if that ever shows up on a big cluster.
+// hand comes back. A lock that stays busy skips this project until the next cycle.
+// ponytail: one short lock per project per cycle, for which a network create waits a moment. Take it only on
+// detected drift if that ever shows up on a big cluster.
 func (j *Job) reconcileIsolation(ctx context.Context, ps *pve.Service, p *project.Project, es *externalservice.ExternalService) {
 	netCfg := es.PVENetworkConfig()
 	if j.sdnLock == nil || netCfg.CIDRPool == "" {
 		return
 	}
-	ctx, unlock, ok, err := j.lockSDN(ctx)
-	if err != nil || !ok {
+	ctx, unlock, ok, err := j.awaitSDN(ctx)
+	if err != nil {
+		j.log.Warn("syncjob: isolation: sdn lock, retried on the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
+		return
+	}
+	if !ok {
+		j.log.Info("syncjob: the isolation rules wait for the next sync: another network change is being applied", "project", p.ID, "serviceId", es.ID)
 		return
 	}
 	defer unlock()

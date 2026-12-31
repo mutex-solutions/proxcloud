@@ -897,9 +897,11 @@ A create, a `DELETE` of a network and the actions `ADD_SUBNET`, `REMOVE_SUBNET` 
 `SET_SNAT` answer one of two `409`s when the site cannot take a network change now:
 `Another network change is being applied — retry in a moment`, and `Network changes
 are paused on this site until its operator finishes a repair. Try again after that.`
-The first carries `Retry-After: 5`: a site applies one network change at a time, the
-request met the lock before it staged anything, and the same request can be sent again
-after 5 seconds. The second carries no `Retry-After`: only the operator ends it,
+The first carries `Retry-After: 5`: a site applies one network change at a time. A request
+that meets another change waits for it for up to 20 seconds and answers this `409` only
+when the site is still busy then. It staged nothing while it waited, so the same request
+can be sent again after 5 seconds. Requests that wait together are not served in the order
+they came. The second carries no `Retry-After`: only the operator ends it,
 and its reason is on the provider (`config.networkChanges`, below). A
 `SET_SNAT` to the value the subnet has already answers `200` and applies nothing.
 
