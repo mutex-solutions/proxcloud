@@ -503,6 +503,7 @@
 /api/v1/project/{id}/functions/{fn}/rollback POST:manage=rollback_function
 /api/v1/project/{id}/functions/{fn}/token POST
 /api/v1/project/{id}/github GET
+/api/v1/project/{id}/github/branches GET
 /api/v1/project/{id}/github/connect POST
 /api/v1/project/{id}/gpu-capacity GET:read
 /api/v1/project/{id}/init POST

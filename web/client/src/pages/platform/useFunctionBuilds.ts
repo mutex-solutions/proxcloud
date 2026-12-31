@@ -16,6 +16,11 @@ export function useBuildsGrant(pid: string) {
     queryFn: () => apiFetch<BuildsGrant>(`/project/${encodeURIComponent(pid)}/github?purpose=builds`) })
 }
 
+export function useBranches(pid: string, linkId?: string, repositoryId?: number) {
+  return useQuery({ queryKey: ["github-branches", pid, linkId, repositoryId], enabled: !!pid && !!linkId && !!repositoryId, retry: false,
+    queryFn: async () => (await apiFetch<{ branches: string[] }>(`/project/${encodeURIComponent(pid)}/github/branches?${new URLSearchParams({ linkId: linkId!, repositoryId: String(repositoryId) })}`)).branches })
+}
+
 export function useBuildHistory(pid: string, id: string | undefined, enabled: boolean, watching: boolean) {
   return useQuery({ queryKey: ["function-builds", pid, id], retry: false, enabled: !!id && enabled,
     queryFn: () => apiFetch<FunctionBuild[]>(`${functionPath(pid, id!)}/builds`),

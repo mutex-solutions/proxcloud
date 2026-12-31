@@ -38,7 +38,7 @@ What your image must do:
 
 ## Building from GitHub
 
-Connect your GitHub installation on the Functions page and select the repositories this project may use. The connection and the ability to build are enabled separately. If **New function** offers **Build from a GitHub repository**, choose a repository, branch, build context directory and Dockerfile instead of an image. To attach a source to an existing function, open **Details and deployments → Builds**.
+Connect your GitHub installation on the Functions page and select the repositories this project may use. The connection and the ability to build are enabled separately. If **New function** offers **Build from a GitHub repository**, choose a repository, branch, build context directory and Dockerfile instead of an image. The branch list comes from GitHub and starts on the repository's default branch. If it cannot be loaded, load it again or type the name. To attach a source to an existing function, open **Details and deployments → Builds**.
 
 Saving the source requests the current branch head. Leave automatic builds off for a one-time build, or turn them on to deploy later branch changes. Whoever can push to that branch can then change the code that runs with the function’s secrets. Use **Build latest commit** to request the head again; it supersedes older pending builds.
 

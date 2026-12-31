@@ -641,6 +641,7 @@ Written by the script; change them by re-running `install` with flags.
 | `UPDATE_CHECK`, `DO_NOT_TRACK` | Optional, written by hand: the [update check](#update-check) (`on` when absent) |
 | `CERTIFICATES_LETSENCRYPT` | Optional, written by hand: `true` lets customers get certificates from Let's Encrypt through the portal, which renews them ([how](../../docs/configuration.md#certificates-the-portal-gets)). It accepts the subscriber agreement of Let's Encrypt. `false` when absent |
 | `CERTIFICATES_TEST_DIRECTORY` | Optional, written by hand: the directory of a test authority beside it, for example `https://acme-staging-v02.api.letsencrypt.org/directory`. No client trusts its certificates |
+| `GITHUB_BUILDS_LINK_PROJECTS`, `GITHUB_BUILD_PROJECTS`, `GITHUB_BUILD_EXECUTOR`, `FUNCTION_BUILD_CANARIES` | Optional, written by hand: functions built from GitHub, off when absent ([the steps](../../docs/github-app-registration.md#activate-builds)) |
 | `CLUSTER_GATEWAY_ADDRESS` | The address of the gateway listener (`--cluster-gateway`); absent when it is off |
 | `MIGRATION_ISO_DIR` | Host directory for verifying the repair CD (`--migration-iso-dir`); absent when not mounted |
 | `VAULT_CONTINUITY_DIR`, `VAULT_CONTINUITY_DOMAIN` | Existing independent disk mount and its recorded domain ID for `compose.vault.yaml` |

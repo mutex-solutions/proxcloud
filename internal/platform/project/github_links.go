@@ -5,8 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -343,6 +346,62 @@ func (h *Handler) githubGet(w http.ResponseWriter, r *http.Request) {
 			"buildsEnabled": h.sourceAvailable(id, grant),
 		})
 	}
+}
+
+// githubBranches lists the branches a manager can choose as a build source. The
+// saved grant decides the repository before any GitHub call; the read runs
+// outside the grant's transaction with a token for that repository alone.
+func (h *Handler) githubBranches(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !h.ghAvailable(w, id) {
+		return
+	}
+	if !h.buildProjects[id] {
+		httpx.WriteError(w, ghOff)
+		return
+	}
+	q := r.URL.Query()
+	want := buildSource{sourceView: sourceView{sourceChoice: sourceChoice{LinkID: q.Get("linkId")}}}
+	want.RepositoryID, _ = strconv.ParseInt(q.Get("repositoryId"), 10, 64)
+	var client *githubapp.Client
+	var inst int64
+	var repo githubapp.Repository
+	err := h.ghStep(r.Context(), id, rbac.ProjectCloudResourceManage, func(ctx context.Context, s ghStep) error {
+		sel, err := s.grant(ctx, h.policy)
+		if err != nil {
+			return err
+		}
+		var ok bool
+		if inst, repo, ok = want.selection(sel); !ok {
+			return httpx.BadRequest("source: repository not connected")
+		}
+		client = s.client
+		return nil
+	})
+	if httpx.WriteError(w, err) {
+		return
+	}
+	network, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	var names []string
+	access, err := client.Open(network, inst, repo)
+	if err == nil {
+		names, err = access.Branches(network)
+	}
+	switch {
+	case errors.Is(err, githubapp.ErrInstallation), errors.Is(err, githubapp.ErrRepository):
+		err = httpx.NewError(502, 502, "GitHub no longer gives access to this repository; reconnect GitHub")
+	case errors.Is(err, githubapp.ErrIncomplete):
+		err = httpx.NewError(502, 502, "The repository has too many branches to list")
+	case err != nil:
+		err = httpx.NewError(502, 502, "Could not list the branches on GitHub")
+	}
+	if httpx.WriteError(w, err) {
+		return
+	}
+	// Offer only names that a source accepts.
+	names = slices.DeleteFunc(names, func(name string) bool { return !validSourceBranch(name) })
+	httpx.OK(w, map[string]any{"branches": append([]string{}, names...)})
 }
 
 func (s ghStep) flow(ctx context.Context, state, phase string) (ghFlow, error) {

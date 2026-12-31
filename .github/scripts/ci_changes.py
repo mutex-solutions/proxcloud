@@ -70,8 +70,8 @@ RULES = (
     ("docs", r"docs/(managed-services|managed-vault|metal-a|proxmox-permissions|vm-artifact-publishing|billing|managed-k8s|cloud-integration|jobs-scheduling|s3-verified-periods)\.md$", ("go_test",)),
     # The Vault ESO reference test reads this example.
     ("docs", r"docs/examples/vault-kubernetes-eso\.yaml$", ("go_test",)),
-    # Its Helm example is rendered by deploy/tests/test_compose_production.py, a step of go-test.
-    ("docs", r"docs/(update-check|dns-providers)\.md$", ("go_test",)),
+    # Helm examples and API commands in these are run by deploy/tests/test_compose_production.py, a step of go-test.
+    ("docs", r"docs/(update-check|dns-providers|github-app-registration)\.md$", ("go_test",)),
     ("docs", r"docs/releases/|(CHANGELOG|SECURITY)\.md$", ("installer",)),
     # A release pull request (it adds docs/releases/vX.Y.Z.md) always runs the real-guest load balancer tests.
     ("docs", r"docs/releases/", ("go_guest",)),

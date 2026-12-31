@@ -1622,9 +1622,17 @@ refused by the session's permission check and its denials are not measured (the 
 
 ## 7. Custom templates (SB6b)
 
-This section is for a provider already configured with a separate template registry. Managed services does not configure one, and turning on the [container registry](managed-services.md#container-registry) does not enable custom templates. The `proxcloud-sandbox-import` image is built with releases; that does not configure or launch imports on an existing site.
+**On a managed platform, do not follow this section.** Its registry, bucket, accounts and stages (7.1 to 7.5) are for sandbox clusters that the installer built. There you give the sandbox provider a template registry with its own accounts, and a build bucket for COPY and named snapshots.
 
-Check **Sandboxes → Templates** in the selected location if an action is unavailable. On a managed platform with shared sandbox nodes and a paired project registry, the operator can enable RUN builds under **Managed services → Sandboxes** independently of imports. No bucket is required. Start from the selected location's pinned `base` or a ready project template. COPY and named snapshots stay disabled. On installer-managed sites builds need the template registry and build storage. Digest imports need the template registry, an import policy, an available worker and protection against deleting images in use. Named snapshots need the build and snapshot storage; they are separate from pause and resume. The UI gives a reason for each action. API clients can read `GET /api/v1/project/{id}/sandbox-templates/capabilities` for the selected provider (`x-service-id`) and check `buildReason`, `importReason` and `snapshotCaptureReason` when present. These settings checks are not proof that a build will pass its quota and runtime checks.
+Managed Services sets up digest imports and RUN builds by itself, from two switches: **Allow imports from the project registry** and **Allow template builds with RUN steps**. Follow [Sandbox templates in the Managed Services guide](../web/admin/src/docs/content/platform-admin/managed-services.md#sandbox-templates): save, **Check**, review the plan, **Apply**, then wait for the ready state of each switch. In short:
+
+- **Placement.** Both need the shared sandbox node group. A separate sandbox cluster cannot use them.
+- **Registry.** Both use the installation's own [container registry](managed-services.md#container-registry), which the Apply pairs with the sandbox provider. Turning on the registry alone enables neither. You enter no registry password.
+- **Projects.** A project needs both services attached in the same location.
+- **RUN builds need no bucket.** They start from the location's pinned `base` or a ready project template. COPY and named snapshots stay off.
+- **Turning a switch off** stops new imports or builds. Accepted builds finish, and existing templates and their image pulls stay available.
+
+On either kind of site, **Sandboxes → Templates** gives a reason for each action that is unavailable. API clients read `buildReason`, `importReason` and `snapshotCaptureReason` from `GET /api/v1/project/{id}/sandbox-templates/capabilities` for the selected provider (`x-service-id`). These settings checks are not proof that a build will pass its quota and runtime checks. The rest of this section describes the installer's setup.
 
 Tenants build their own templates with the stock E2B SDKs and CLI (`Template()` with `from_image`, `from_dockerfile`,
 `from_template`, `copy`, `run_cmd`, … then `Template.build`). A template belongs to one project: listing, starting from

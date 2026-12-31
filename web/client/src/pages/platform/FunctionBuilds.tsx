@@ -60,7 +60,7 @@ function SourceActions({ pid, fn, grant, refresh }: { pid: string; fn: CloudFunc
       <Button size="sm" variant="outline" disabled={busy} onClick={() => action.mutate("endFollow")}>End tag following</Button></> : !editing &&
         <Button size="sm" variant="outline" disabled={busy} onClick={() => setEditing(true)}>Choose a build source</Button>}
     {editing && <>
-      <BuildSourceFields grant={grant} value={draft} change={setDraft} />
+      <BuildSourceFields pid={pid} grant={grant} value={draft} change={setDraft} />
       <div className="flex gap-2"><Button size="sm" disabled={busy || !body} onClick={() => action.mutate("save")}>Save source and build</Button>
         <Button size="sm" variant="outline" disabled={action.isPending} onClick={() => { setDraft(saved ?? emptySource); setEditing(false) }}>Cancel edit</Button></div>
     </>}

@@ -729,6 +729,7 @@ func TestFunctionRoutes(t *testing.T) {
 		{http.MethodPost, "/internal/functions/fn-0123456789abcdef/wake"},
 		{http.MethodPost, "/internal/functions/activity"},
 		{http.MethodGet, "/project/p1/github"},
+		{http.MethodGet, "/project/p1/github/branches"},
 		{http.MethodPost, "/project/p1/github/connect"},
 		{http.MethodPost, "/github/callback"},
 	} {

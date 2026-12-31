@@ -41,8 +41,9 @@ refuse them while the portal's certificate at `portalURL` does not verify with t
   name (the pull is made by the machine itself, outside every pod network policy). Every start asks the
   registry, for a tag and for a digest, but for an image of the project's own container registry
   ([below](#images-of-the-projects-own-registry)).
-- **Not offered**, and refused by name with `400` rather than taken and ignored: a GPU (`gpu`), a build from a
-  repository (`source`), a hostname of its own (`domains`). Their routes do not exist. A public endpoint
+- **Not offered**, and refused by name with `400` rather than taken and ignored: a GPU (`gpu`) and a
+  hostname of its own (`domains`). Their routes do not exist. A build from a repository (`source`) is refused the
+  same way for a project where [GitHub Builds](github-app-registration.md#activate-builds) is off, the default. A public endpoint
   (`exposure: public`, `publicRateLimit`) is refused the same way while the provider's public block is off by
   default or does not name the project ([Public endpoints](#public-endpoints)).
   Any other top-level key a create, an update or a rollback does
@@ -761,8 +762,8 @@ token and ends the functions before it deletes a cluster, and the operator's for
   ([managed-services.md](managed-services.md#functions-on-the-sandbox-machines)).
 - **A sandbox provider the installer built** (`deploy/sandbox-cluster`): its `sandbox-proxy` has no function mode,
   and only a platform run stores a function wake token, so the gate's `function-proxy` row never holds there.
-- **Builds from source, hostnames of the tenant's own and GPUs**: refused by the API as not offered
-  ([The API](#the-api)).
+- **Hostnames of the tenant's own and GPUs**: refused by the API as not offered ([The API](#the-api)). Builds from
+  source are off until an operator [activates GitHub Builds](github-app-registration.md#activate-builds).
 - **Public endpoints**: the pinned managed sandbox chart does not deploy the public proxy
   ([Public endpoints](#public-endpoints)).
 - **Outbound rules that restrict egress** (`allowInternet: false` or `denyOut`): the pinned managed sandbox chart

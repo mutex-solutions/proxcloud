@@ -277,6 +277,13 @@ services:
       # Off: an upgrade run of the platform checks for a machine rollout before the cluster chart syncs
       # (docs/managed-services.md, "Upgrade between BOMs").
       PROXCLOUD_PLATFORM_SKIP_ROLLOUT_GATE: ${PLATFORM_SKIP_ROLLOUT_GATE:-false}
+      # GitHub Builds (docs/github-app-registration.md, "Activate builds"): optional .env keys, read when the API starts.
+      # Two lists of exact project IDs, the switch for starts and the qualification inventory (one line of JSON). Unset:
+      # no project links or queues, nothing starts and no site qualifies.
+      PROXCLOUD_GITHUB_BUILDS_LINK_PROJECTS: ${GITHUB_BUILDS_LINK_PROJECTS:-}
+      PROXCLOUD_GITHUB_BUILD_PROJECTS: ${GITHUB_BUILD_PROJECTS:-}
+      PROXCLOUD_GITHUB_BUILD_EXECUTOR: ${GITHUB_BUILD_EXECUTOR:-false}
+      PROXCLOUD_FUNCTION_BUILD_CANARIES: ${FUNCTION_BUILD_CANARIES:-}
       # The daily update check (docs/update-check.md): on (default), off, or log (printed to the API's log, not sent).
       # Optional .env keys: UPDATE_CHECK=off or DO_NOT_TRACK=1 stops every request. The first one leaves at the first
       # start, so for none at all set the key before it.

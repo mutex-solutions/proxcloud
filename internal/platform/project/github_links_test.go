@@ -22,7 +22,7 @@ func TestGitHubProjectDisabled(t *testing.T) {
 	}
 	r := chi.NewRouter()
 	h.Routes(r)
-	for _, tc := range [][2]string{{"GET", "/project/p/github?purpose=builds"}, {"POST", "/project/p/github/connect"}, {"POST", "/github/callback"}} {
+	for _, tc := range [][2]string{{"GET", "/project/p/github?purpose=builds"}, {"GET", "/project/p/github/branches?linkId=1&repositoryId=2"}, {"POST", "/project/p/github/connect"}, {"POST", "/github/callback"}} {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(tc[0], tc[1], nil))
 		if w.Code != 404 || w.Header().Get("Cache-Control") != "no-store" {

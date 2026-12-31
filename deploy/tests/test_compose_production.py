@@ -35,6 +35,9 @@ FEATURES = {
     "scheduler": ("JOBS_SCHEDULER_ENABLED", "PROXCLOUD_JOBS_SCHEDULER_ENABLED"),
     "managed-services": ("PLATFORM_ENABLED", "PROXCLOUD_PLATFORM_ENABLED"),
 }
+# GitHub Builds: optional .env keys written by hand, and the API variable compose.yaml sets from each.
+GITHUB_BUILDS = {key: "PROXCLOUD_" + key for key in (
+    "GITHUB_BUILDS_LINK_PROJECTS", "GITHUB_BUILD_PROJECTS", "GITHUB_BUILD_EXECUTOR", "FUNCTION_BUILD_CANARIES")}
 
 # The chart values the Compose install stands for: two realms (customers in "clients", operators in
 # "master"), per-organization SSO on, PKCE required, its own Keycloak with the login theme mounted.
@@ -715,6 +718,42 @@ class UpdateCheckDocsTests(unittest.TestCase):
         self.assertNotIn("api.updateCheck: ", doc)
 
 
+class GitHubBuildsGuideTests(unittest.TestCase):
+    def test_the_consent_commands_save_the_settings_or_fail(self):
+        # docs/github-app-registration.md, "Activate builds": the commands as written, against a stand-in for curl.
+        guide = (ROOT / "docs/github-app-registration.md").read_text()
+        before, consent = guide.split("## Activate builds")[1].split("**Give the site's consent.**")
+        self.assertIn("(managed-services.md#how-to-upgrade)", before)  # the PUT is refused on an older platform release
+        step = consent.split("```bash\n")[1].split("```")[0]
+        if not shutil.which("jq"):
+            if os.environ.get("CI"):
+                self.fail("jq is required in CI")
+            self.skipTest("no jq")
+        stored = {"id": "pi-0123abcd", "name": "one", "rev": 7, "status": {"phase": "ready"}, "spec": {"sandbox": {
+            "placement": "shared", "functions": {"enabled": True, "builds": {"enabled": False, "registryMirrors": []}}}}}
+        for get, put in ((0, 0), (22, 0), (0, 22)):
+            with self.subTest(get=get, put=put), tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                # A read that fails after a whole answer must stop the save too.
+                (tmp / "answer").write_text(json.dumps({"data": stored}))
+                (tmp / "installation.json").write_text("the operator's own file")
+                (tmp / "curl").write_text(
+                    '#!/bin/bash\nurl=${!#}; [[ $url == https://api.example.org/api/v1/admin/platform/installations/pi-0123abcd ]] || exit 3\n'
+                    'if [[ " $* " == *" PUT "* ]]; then cat > sent; exit %d; fi\ncat answer; exit %d\n' % (put, get))
+                (tmp / "curl").chmod(0o755)
+                result = subprocess.run(["bash", "-c", step], cwd=tmp, capture_output=True, text=True, timeout=30, env={
+                    **os.environ, "PATH": "%s:%s" % (tmp, os.environ["PATH"]), "AUTH": "Authorization: Bearer t",
+                    "API": "https://api.example.org/api/v1", "ID": "pi-0123abcd"})
+                self.assertEqual(result.returncode == 0, get == put == 0, result.stderr)
+                self.assertEqual((tmp / "sent").exists(), get == 0)
+                self.assertEqual({f.name for f in tmp.iterdir()} - {"sent"}, {"answer", "curl", "installation.json"})
+                self.assertEqual((tmp / "installation.json").read_text(), "the operator's own file")
+                if get == 0:
+                    spec = json.loads(json.dumps(stored["spec"]))
+                    spec["sandbox"]["functions"]["builds"] = {"enabled": True, "acknowledgeSharedNode": True, "registryMirrors": []}
+                    self.assertEqual(json.loads((tmp / "sent").read_text()), {"name": "one", "rev": 7, "spec": spec})
+
+
 class ReadmeTests(unittest.TestCase):
     """What the README promises about the scheduler must be what the API does (cmd/api/main.go)."""
 
@@ -929,6 +968,9 @@ class ScriptDryRunTests(unittest.TestCase):
         self.assertEqual(api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG"], "follow")
         self.assertEqual(api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG_DIGEST"], "")
         self.assertEqual(api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY"], "")
+        self.assertEqual({v: api[v] for v in GITHUB_BUILDS.values()}, {
+            "PROXCLOUD_GITHUB_BUILDS_LINK_PROJECTS": "", "PROXCLOUD_GITHUB_BUILD_PROJECTS": "",
+            "PROXCLOUD_GITHUB_BUILD_EXECUTOR": "false", "PROXCLOUD_FUNCTION_BUILD_CANARIES": ""})
         self.assertEqual((api["PROXCLOUD_UPDATE_CHECK"], api["DO_NOT_TRACK"], api["PROXCLOUD_INSTALL_METHOD"]),
                          ("on", "", "compose"))
         self.assertEqual(services["keycloak"]["environment"]["KC_HOSTNAME"], "https://id.cloud.example.com")
@@ -1607,24 +1649,42 @@ class ScriptRealRunTests(unittest.TestCase):
         self.assertIn("ENCRYPTION_KEY", result.stderr)  # the back-it-up warning, once
         return install
 
-    def test_the_vm_catalog_mode_comes_from_env(self):
-        # The three optional .env keys reach the API (docs/template-updates.md, 2a); a shell variable does not.
-        install = self.installed()
+    def compose_api_env(self, install):
+        """The API's environment as docker compose reads it from this install's .env."""
         if not shutil.which("docker") or subprocess.run(["docker", "compose", "version"], capture_output=True).returncode:
             if os.environ.get("CI"):
                 self.fail("the Docker Compose plugin is required in CI")
             self.skipTest("no Docker Compose plugin")
+        drop = ("COMPOSE_", "PROXCLOUD_", "TEMPLATE_", *GITHUB_BUILDS)
+        shell = {k: v for k, v in os.environ.items() if not k.startswith(drop)}
+        result = subprocess.run(["docker", "compose", "--env-file", ".env", "--profile", "internal", "config", "--format", "json"],
+                                cwd=install.dir, capture_output=True, text=True, timeout=60, env=shell)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)["services"]["api"]["environment"]
+
+    def test_the_vm_catalog_mode_comes_from_env(self):
+        # The three optional .env keys reach the API (docs/template-updates.md, 2a); a shell variable does not.
+        install = self.installed()
         env = install.dir / ".env"
         pin = "sha256:" + "a" * 64
         env.write_text(env.read_text() + "TEMPLATE_UPDATES_CATALOG=pinned\nTEMPLATE_UPDATES_CATALOG_DIGEST=%s\n"
                        "TEMPLATE_UPDATES_CATALOG_REGISTRY=mirror.internal:5000\n" % pin)
-        shell = {k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "PROXCLOUD_", "TEMPLATE_"))}
-        result = subprocess.run(["docker", "compose", "--env-file", ".env", "--profile", "internal", "config", "--format", "json"],
-                                cwd=install.dir, capture_output=True, text=True, timeout=60, env=shell)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        api = json.loads(result.stdout)["services"]["api"]["environment"]
+        api = self.compose_api_env(install)
         self.assertEqual((api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG"], api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG_DIGEST"],
                           api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY"]), ("pinned", pin, "mirror.internal:5000"))
+
+    def test_the_github_builds_settings_come_from_env(self):
+        # The four .env keys of docs/github-app-registration.md reach the API as written, the JSON included.
+        install = self.installed()
+        env = install.dir / ".env"
+        canaries = json.dumps({"pi-0123abcd": {"kubernetesAPI": "192.0.2.10:6443", "public": "198.51.100.7:443"}})
+        env.write_text(env.read_text() + "GITHUB_BUILDS_LINK_PROJECTS=prj-one,prj-two\nGITHUB_BUILD_PROJECTS=prj-one\n"
+                       "GITHUB_BUILD_EXECUTOR=true\nFUNCTION_BUILD_CANARIES='%s'\n" % canaries)
+        api = self.compose_api_env(install)
+        self.assertEqual([api[v] for v in GITHUB_BUILDS.values()], ["prj-one,prj-two", "prj-one", "true", canaries])
+        script = (COMPOSE / SCRIPT).read_text()
+        for key in GITHUB_BUILDS:  # an exported variable of the calling shell does not switch builds on
+            self.assertRegex(script, r"\s-u %s\s" % key)
 
     def test_a_failed_first_run_does_not_disarm_the_project_guard(self):
         install = Install(self)

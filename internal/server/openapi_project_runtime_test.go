@@ -207,6 +207,7 @@ func TestOpenAPIProjectRuntimeShapes(t *testing.T) {
 		{"GitHubBuildsGrant", zeroMap("purpose", "buildsEnabled", "installations"), map[string]any{
 			"purpose": "builds", "buildsEnabled": true, "installations": []any{map[string]any{}},
 		}},
+		{"GitHubBranches", zeroMap("branches"), map[string]any{"branches": []string{"main"}}},
 		{"GitHubRunnerGrant", zeroMap("purpose", "organization"), map[string]any{"purpose": "runners", "organization": "acme"}},
 		{"GitHubCallbackRequest", zeroMap("state"), map[string]any{"state": "st", "code": "c", "repositoryIds": []int64{1}}},
 		{"GitHubBuildsSelection", zeroMap("projectId", "installations"), map[string]any{"projectId": "p1", "installations": []any{}}},
@@ -336,11 +337,12 @@ func TestOpenAPIProjectRuntimeOperations(t *testing.T) {
 		{"DELETE", "/api/v1/project/{id}/sandbox-templates/{templateId}", "200", "empty", "", "", "", nil, nil, []string{"serviceId"}, []string{"x-service-id"}},
 		// github App links and callback
 		{"GET", "/api/v1/project/{id}/github", "200", "oneOf", "#/components/schemas/GitHubBuildsGrant", "", "", nil, nil, []string{"purpose"}, nil},
+		{"GET", "/api/v1/project/{id}/github/branches", "200", "data", "#/components/schemas/GitHubBranches", "", "", nil, nil, []string{"linkId", "repositoryId"}, nil},
 		{"POST", "/api/v1/project/{id}/github/connect", "200", "data", "#/components/schemas/GitHubConnectResponse", "", "#/components/schemas/GitHubConnectRequest", nil, nil, nil, nil},
 		{"POST", "/api/v1/github/callback", "200", "oneOf", "#/components/schemas/GitHubBuildsSelection", "", "#/components/schemas/GitHubCallbackRequest", nil, nil, nil, nil},
 	}
-	if len(cases) != 46 {
-		t.Fatalf("operation table = %d, want 46", len(cases))
+	if len(cases) != 47 {
+		t.Fatalf("operation table = %d, want 47", len(cases))
 	}
 	router := appRouter(&auth.Authenticator{}, mcp.New(slog.Default(), nil, "", "", ""))
 	for _, tc := range cases {

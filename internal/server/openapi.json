@@ -5379,6 +5379,21 @@
      }
     }
    },
+   "GitHubBranches": {
+    "type": "object",
+    "required": [
+     "branches"
+    ],
+    "properties": {
+     "branches": {
+      "type": "array",
+      "description": "Branch names in GitHub's order, without names that a function source does not accept.",
+      "items": {
+       "type": "string"
+      }
+     }
+    }
+   },
    "GitHubCallbackRequest": {
     "type": "object",
     "additionalProperties": false,
@@ -11121,6 +11136,76 @@
              "$ref": "#/components/schemas/GitHubRunnerGrant"
             }
            ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
+  "/api/v1/project/{id}/github/branches": {
+   "get": {
+    "operationId": "getProjectByIdGithubBranches",
+    "description": "List the branches of one repository in the project's GitHub Builds selection. Requires manage access and a project where builds are enabled. A repository that is not selected is refused before GitHub is asked. Requires a signed-in customer session; API tokens and project tokens cannot call this route. Project tokens cannot call this route.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "linkId",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Decimal installation ID from the project's selection."
+     },
+     {
+      "in": "query",
+      "name": "repositoryId",
+      "required": true,
+      "schema": {
+       "type": "integer",
+       "format": "int64",
+       "minimum": 1
+      },
+      "description": "ID of a selected repository of that installation."
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Branch names that a function source accepts.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/GitHubBranches"
           }
          }
         }

@@ -72,7 +72,7 @@ registration, not the GitHub App or its installations on GitHub.
 Set the App's user authorization callback to `https://<client-console>/github/callback`,
 and request user authorization during installation. The console origin must agree
 with the portal's configured UI base URL. On **every API replica**, set
-`PROXCLOUD_GITHUB_BUILDS_LINK_PROJECTS` to the comma-separated exact project IDs
+`PROXCLOUD_GITHUB_BUILDS_LINK_PROJECTS` ([where to set it](#activate-builds)) to the comma-separated exact project IDs
 to offer linking to. Empty or unset offers it nowhere. This setting enables only
 repository selection, not builds, branch polling, deploys or coding tasks. An
 enabled API requires the configured secret-encryption key to be at least 32 bytes.
@@ -98,6 +98,7 @@ connection does not revoke it. A network timeout alone does not revoke access.
 | Customer-session endpoint (under `/api/v1`) | Input and result |
 | --- | --- |
 | `GET /project/{id}/github?purpose=builds` | Read permission. Returns only saved installations and selected repository metadata. |
+| `GET /project/{id}/github/branches?linkId=&repositoryId=` | Manage permission, and only where the project may queue builds (below). Lists the branch names of one selected repository. A repository outside the selection is refused before GitHub is asked. |
 | `POST /project/{id}/github/connect` | Manage permission. `{"purpose":"builds","installed":true}` returns an authorize URL; omit `installed` to start installation. |
 | `POST /github/callback` | Manage permission on the signed state's project. `{code,state}` exchanges once and lists choices; `{state,repositoryIds}` saves once. No installation IDs, names or permissions from the browser. |
 
@@ -113,13 +114,85 @@ the template package PAT. Project API tokens, service accounts and personal API
 tokens cannot run these routes. Keep query strings out of the console ingress's
 access logs: the browser can strip them only **after** its initial callback request.
 
-## Preview: queue a function from a branch
+## Activate builds
+
+Builds are off until every step below is done. The four process settings are read when the API starts, and every API
+replica needs the same values:
+
+| API variable | Compose `.env` key | Unset |
+| --- | --- | --- |
+| `PROXCLOUD_GITHUB_BUILDS_LINK_PROJECTS` | `GITHUB_BUILDS_LINK_PROJECTS` | No project can connect a repository |
+| `PROXCLOUD_GITHUB_BUILD_PROJECTS` | `GITHUB_BUILD_PROJECTS` | No project can queue a build |
+| `PROXCLOUD_FUNCTION_BUILD_CANARIES` | `FUNCTION_BUILD_CANARIES` | No site can qualify |
+| `PROXCLOUD_GITHUB_BUILD_EXECUTOR` | `GITHUB_BUILD_EXECUTOR` | `false`: no queued build starts |
+
+On Compose, write the keys into `.env` and run `docker compose up -d api`. Keep the JSON on one line in single quotes:
+
+```sh
+GITHUB_BUILDS_LINK_PROJECTS=<project id>,<project id>
+GITHUB_BUILD_PROJECTS=<project id>
+FUNCTION_BUILD_CANARIES='{"pi-<8 hex digits>":{...}}'
+GITHUB_BUILD_EXECUTOR=false
+```
+
+With Helm, use the variable names in `api.extraEnv`:
+
+```yaml
+api:
+  extraEnv:
+    - name: PROXCLOUD_GITHUB_BUILDS_LINK_PROJECTS
+      value: "<project id>,<project id>"
+    - name: PROXCLOUD_GITHUB_BUILD_PROJECTS
+      value: "<project id>"
+    - name: PROXCLOUD_FUNCTION_BUILD_CANARIES
+      value: '{"pi-<8 hex digits>":{...}}'
+    - name: PROXCLOUD_GITHUB_BUILD_EXECUTOR
+      value: "false"
+```
+
+1. **Prepare the site.** The job scheduler runs (`PROXCLOUD_JOBS_SCHEDULER_ENABLED`; Compose: `--scheduler`): it reads
+   branches, starts builds and charges for them. [Managed services](managed-services.md) has sandboxes on a shared node
+   group, the container registry, and [functions switched on](managed-functions.md#switching-functions-on), with both
+   providers enabled. The installed platform release must pin sandbox chart 0.3.1 or newer and the fetch helper. On an
+   existing site [upgrade the platform](managed-services.md#how-to-upgrade) first (**Upgrade to release X**) and wait
+   until that run has succeeded: a new portal version leaves the platform on its old release, **Apply this release**
+   does not move it, and step 4 answers `400` until then.
+2. **Register the builds App** as described at the top of this page.
+3. **Configure the replicas.** Set both project lists and the
+   [inventory of fixed test addresses](function-build-qualification.md#fixed-reference-inventory) for this
+   installation's ID. Leave the executor `false`. The portal never fills in an inventory.
+4. **Give the site's consent.** Read [what it accepts](function-build-qualification.md). Then add the block to the
+   installation's settings with the API and save them. Go on only when both requests succeed: the last one answers the
+   saved settings, and the first error stops the rest.
+
+   ```bash
+   # AUTH='Authorization: Bearer <operator token>', API=<api url>/api/v1, ID=<installation id, pi-...>
+   saved=$(curl -fsS -H "$AUTH" "$API/admin/platform/installations/$ID") \
+     && body=$(jq -e '.data | {name, rev, spec} | .spec.sandbox.functions.builds += {enabled: true, acknowledgeSharedNode: true}' <<<"$saved") \
+     && curl --fail-with-body -sS -X PUT -H "$AUTH" -H 'Content-Type: application/json' \
+       --data-binary @- "$API/admin/platform/installations/$ID" <<<"$body"
+   ```
+
+5. **Check, review the plan and Apply** under **Managed services**. The plan has the row `function-build-isolation`.
+   The run ends ready only when the isolation probe of this run has passed. Then
+   `GET /api/v1/admin/platform/installations/{id}` shows `status.sandbox.functions.buildProbe` with the ID of that run.
+6. **Queue a test build.** Use a project that is in both lists and has this installation's sandbox provider **and** its
+   container registry attached in the same location (**Cloud providers**, the **Projects** tab of each). Without the
+   registry a build can be queued and never starts. Connect a repository in that project, choose that sandbox location
+   on the Functions page and create a function from the repository: its build is `QUEUED`.
+7. **Allow starts and verify.** Set the executor to `true` on every replica. The queued build starts at a later pass of
+   the scheduler. The site works when that build is `DEPLOYED` and the function answers.
+
+To stop new starts, set the executor to `false` again. A later platform run, a new platform release or a change of a
+provider needs a new probe: Apply again.
+
+## Queue a function from a branch
 
 **Everybody who can push to this branch can change what this function runs,
 and that code can read the function's secrets.** Choose a protected branch.
-Only the latest observed head is queued, not every push. No site has been
-qualified to run builds by this change. Leave it off on serving sites: a new
-function with only a source has no serving deployment until a build succeeds.
+Only the latest observed head is queued, not every push. A new function with
+only a source has no serving deployment until a build succeeds, so
+[activate builds](#activate-builds) on the site first.
 
 `PROXCLOUD_GITHUB_BUILD_PROJECTS` is a second, empty-by-default list of exact
 project IDs. Every ID must also be in `PROXCLOUD_GITHUB_BUILDS_LINK_PROJECTS`.
@@ -183,7 +256,7 @@ The worker records log loss if capture cannot complete within ten minutes.
 Each rollout uses the push digest in the project's own registry, not a tag.
 A busy rollout or a suspended function holds a built image for a later pass.
 
-### Executor qualification (not an activation procedure)
+### What the executor checks before a start
 
 `PROXCLOUD_GITHUB_BUILD_EXECUTOR` defaults to false. The observer remains
 registered when starts are off. The queue and linking switches do not imply
@@ -195,10 +268,9 @@ and BOM. The template worker's readiness bit does not qualify a function build.
 Before each start the portal also compares the live egress policy and verifies
 that dry-run pod creation without gVisor is denied by the named admission rule.
 
-**No probe producer or published fetch-helper pin ships with this slice.** Do
-not fabricate a probe receipt. Qualifying a site requires a separately approved
-platform run and measured isolation, resource, registry and cleanup tests.
-On a qualified shared site gVisor is the one wall between a customer's
+An approved platform run makes that probe
+([how a site qualifies](function-build-qualification.md)); do not write its
+result by hand. The steps are under [Activate builds](#activate-builds). On a qualified shared site gVisor is the one wall between a customer's
 Dockerfile and a node of the platform cluster.
 
 The fetch helper rejects links (even internal symlinks), special archive entries,

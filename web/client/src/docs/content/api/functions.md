@@ -127,7 +127,7 @@ The platform deploys the function with the image the tag names, by digest: withi
 
 ## Create
 
-**GitHub Builds.** With a customer sign-in, `GET /project/{id}/github?purpose=builds` returns this project's granted installations and repositories. Linking alone does not enable builds. Where builds are enabled, a create can replace `image` with `source`; a PATCH can attach or replace `source`. Use the decimal installation ID as a **string** and the repository ID as a **number**:
+**GitHub Builds.** With a customer sign-in, `GET /project/{id}/github?purpose=builds` returns this project's granted installations and repositories. Linking alone does not enable builds. Where builds are enabled, a project manager can list the branches of a granted repository with `GET /project/{id}/github/branches?linkId=12&repositoryId=45` (`{ "branches": ["main"] }`). Where builds are enabled, a create can replace `image` with `source`; a PATCH can attach or replace `source`. Use the decimal installation ID as a **string** and the repository ID as a **number**:
 
 ```json
 { "source": { "linkId": "12", "repositoryId": 45, "branch": "main", "rootDir": "", "dockerfile": "Dockerfile", "autoDeploy": false } }

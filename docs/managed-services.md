@@ -97,7 +97,7 @@ kubectl -n capmox-system set resources deploy/capmox-controller-manager -c manag
 | Tenant block volumes (proxmox-csi) | Through the CSI gateway, when its listener is on (Compose: `--cluster-gateway`, asked for when managed services are turned on; Helm: `api.csiGateway`, [three values](managed-k8s.md#9-how-a-cluster-lands-on-proxmox)). The install makes the gateway's Proxmox token | Through the CSI gateway |
 | Database backups | When `spec.objectStore` is enabled: to the platform's internal store (one bucket `cnpg-backups-<projectId>` and one limited `cnpg-backup-<projectId>` user per project, the user scoped to that bucket) through the platform-managed backup block, given to every backup-capable engine ([gaps for mysql and mariadb](managed-dbaas.md#what-mysql-and-mariadb-still-lack)); otherwise none (the database provider is registered without a backup store) | To the installer's object store |
 | Object storage | Off by default: when `spec.objectStore` is enabled on a BOM that declares the store components, the two RustFS stores and the services gateway serve `s3.<site>` path-style ([managed-object-storage.md](managed-object-storage.md)) | The installer's RustFS VM (stage 45) |
-| Sandboxes | From v0.12.0, when the settings ask for them ([Sandboxes on the platform](#sandboxes-on-the-platform)): the built-in templates of the release, no sandbox registry, no custom templates. On a lab (v0.12.0-rc.3): `shared` through live sandboxes and its off; `separate` up to `register`, its fence and its off | Yes ([managed-sandbox.md](managed-sandbox.md)), with the sandbox registry and custom templates |
+| Sandboxes | From v0.12.0, when the settings ask for them ([Sandboxes on the platform](#sandboxes-on-the-platform)): the built-in templates of the release, and with `shared` and the container registry also [digest imports and RUN builds](managed-sandbox.md#7-custom-templates-sb6b). On a lab (v0.12.0-rc.3): `shared` through live sandboxes and its off; `separate` up to `register`, its fence and its off | Yes ([managed-sandbox.md](managed-sandbox.md)), with the sandbox registry and custom templates |
 | Lab evidence | What ran is in [Upgrade between BOMs](#upgrade-between-boms) and [Not verified on a lab yet](#not-verified-on-a-lab-yet) | See [install.md](install.md) and [managed-k8s.md](managed-k8s.md) for what ran |
 
 Use the console path for a site that was not installed by the installer and wants tenant Kubernetes
@@ -1753,7 +1753,8 @@ sandbox at `https://<port>-<id>.<domain>` behind the run's certificate, which th
 tenant's client must trust (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`) until an operator's own
 certificate can be stored. A first start of a template the machines did not pull ahead waits for
 its pull (measured in the spike: about two minutes for `base` on a new machine, three seconds
-after). Not there: custom templates and the sandbox registry, the desktop and GPU templates,
+after). Digest imports and RUN builds are two switches of their own
+([managed-sandbox.md](managed-sandbox.md#7-custom-templates-sb6b)). Not there: COPY and named snapshots, the desktop and GPU templates,
 waking a paused sandbox through the proxy (pause and resume are held on every path,
 [managed-sandbox.md](managed-sandbox.md#current-saved-lifecycle-admission-boundary)), and an
 egress address of the sandboxes' own. On `shared` the provider reads "reduced isolation" on the
@@ -2308,7 +2309,7 @@ from the record, and so does a Remove. Back to `selfsigned`, the next apply make
 self-signed certificate. Tested in CI against PostgreSQL and fake clusters; not verified on a lab.
 
 **Not in this release's code:** waking a paused sandbox through sandbox-proxy (no wake URL is
-set); a sandbox registry, custom template builds and template updates on the managed platform; a
+set); a build bucket for COPY and named snapshots, and template updates on the managed platform; a
 Check that an address of the platform network outside the MetalLB range is free (the `sandbox`
 row reads the platform cluster's Services only); the scheduler split into sandbox jobs and
 charging.
@@ -7246,7 +7247,7 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
 - **`layout: separate`** (one cluster for Kubernetes, one for databases) is refused by the API.
 - **`spec.sandbox`** is taken from v0.12.0 on, by a platform on that release's BOM
   ([Sandboxes on the platform](#sandboxes-on-the-platform)). Not built for it: an operator's own
-  certificate, a sandbox registry with custom templates and template updates between releases, an
+  certificate, template updates between releases, an
   egress address or a network of the sandboxes' own, and an upgrade in place of `pc-sandbox`.
 - **Optional stateful components beyond the sandboxes.** The lifecycle rule, the run path and the BOM declaration for
   object storage are in this build

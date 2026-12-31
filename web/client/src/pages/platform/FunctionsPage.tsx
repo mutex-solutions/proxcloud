@@ -650,7 +650,7 @@ function FunctionDialog({
             <Label htmlFor="fn-create-source">Build from a GitHub repository</Label>
             <Switch id="fn-create-source" checked={fromRepo} onCheckedChange={setFromRepo} />
           </div>}
-          {creatingFromRepo && (offersBuilds(grant) && grant ? <BuildSourceFields grant={grant} value={source} change={setSource} /> : <p role="alert">GitHub Builds is no longer available for this project. Switch back to an image to continue.</p>)}
+          {creatingFromRepo && (offersBuilds(grant) && grant ? <BuildSourceFields pid={pid} grant={grant} value={source} change={setSource} /> : <p role="alert">GitHub Builds is no longer available for this project. Switch back to an image to continue.</p>)}
           {fn?.source && <p className="text-sm">Built from {fn.source.repository} · {fn.source.branch}. Change the source under Details and deployments → Builds.</p>}
           {!usingSource && <div className="grid gap-2">
             <Label htmlFor="fn-image">Image</Label>

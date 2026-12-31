@@ -1874,7 +1874,7 @@ Operators can [switch them on](managed-functions.md#switching-functions-on) on a
 sandbox placement and a capable BOM. Where the provider does not offer functions, `GET` and `DELETE` still work
 for existing records; all other routes answer `403 functions are not offered here`. Without a function service,
 every route answers `503 functions are not configured`. Operations that start usage answer `503` if a provider
-release gate fails or the job scheduler is off. The bodies, the statuses, what is refused as not offered (`gpu`, `source`, `domains`: `400`; `exposure: public`
+release gate fails or the job scheduler is off. The bodies, the statuses, what is refused as not offered (`gpu`, `domains`: `400`; `source`: `400` where GitHub Builds, below, is off for the project; `exposure: public`
 and `publicRateLimit` where the provider's `config.sandbox.functions.public` block is off or does not name the
 project: `400`; the managed sandbox chart pinned by the platform BOM does not deploy a public proxy), the public endpoint (`exposure`,
 `auth`, `publicRateLimit`, the mark on the Deployment), the outbound rules (`network {allowInternet, allowOut,
@@ -1902,6 +1902,16 @@ naming the row. `POST /api/v1/admin/service/{id}/sandbox/release-check` lists th
 `function-sealing-key`, `function-proxy`, `function-billing`, and the warning `function-price`) after the
 provider's release gates, where the provider holds a function wake token or has the block on
 ([managed-functions.md](managed-functions.md#switching-functions-on)).
+
+GitHub Builds: where the operator [has activated them](github-app-registration.md#activate-builds) for the project, a
+function create or `PATCH` takes `source` in place of `image`
+([its fields](github-app-registration.md#queue-a-function-from-a-branch)). `GET
+/api/v1/project/{id}/github/branches?linkId=<installation id>&repositoryId=<repository id>` lists the branches a source can
+name: `200` with `data.branches`, an array of names. Both parameters are required and come from
+`GET /api/v1/project/{id}/github?purpose=builds`. The route needs a customer session with
+`project:cloud_resource:manage` (`403` without it); project tokens, service accounts and personal API tokens cannot call
+it. It answers `404` where builds are off for the project, `400` for a repository outside the project's selection, before
+GitHub is asked, and `502` when GitHub does not give the list or the repository has too many branches.
 
 `sandbox-proxy` calls two routes with the provider's function wake token (`secret.functionWakeToken`, a bearer;
 no user credential): `POST /api/v1/internal/functions/{functionID}/wake` (`200 {functionID, instances}`, `401`,
