@@ -23,7 +23,7 @@ const (
 	storeChartDigest  = "sha256:f4ae63a21922549300fb4ed8a5f60c3068860ab1bb2b26f89e191b898c2dcbe5"
 )
 
-var errDistributedStoreTeardown = fmt.Errorf("%w. Automated switch-off and Remove for distributed RustFS are not supported; preserve the stores and contact the platform operator for a separate backup and decommission plan", ErrObjectStorePreserved)
+var errDistributedStoreTeardown = fmt.Errorf("%w. Automated switch-off of distributed RustFS is not supported, and Remove only while the store has not been reached and no volume exists in either store namespace; preserve the stores and contact the platform operator for a separate backup and decommission plan", ErrObjectStorePreserved)
 
 func (s *ObjectStoreSpec) distributed() bool { return s.enabled() && s.Mode == StoreDistributed }
 
@@ -127,12 +127,17 @@ func storeDistributedStorage(defs []pve.StorageDef, boot string) bool {
 
 // Check live claim and volume relationships before resubmitting the Applications. The operation annotation is
 // necessary but does not attest to a binding or failure domain. No observation here authorizes deletion or repair.
-func distributedClaimProblem(inv *kamajik8s.VolumeInventory, route storeGatewayRoute, in *Installation) string {
+// problem is a conflict. binding names a claim of a store not yet recorded as installed whose volume is still being
+// bound: the next look reads it again.
+func distributedClaimProblem(inv *kamajik8s.VolumeInventory, route storeGatewayRoute, in *Installation) (problem, binding string) {
+	installed := func(role string) bool {
+		return in.Status.StoreBootstrapDone || slices.ContainsFunc(in.Status.Components, func(c ComponentStatus) bool { return c.Name == role })
+	}
 	if id, err := uuid.Parse(in.Status.StoreDistributedOperation); err != nil || id == uuid.Nil || id.String() != in.Status.StoreDistributedOperation {
-		return "The distributed store operation record is invalid."
+		return "The distributed store operation record is invalid.", ""
 	}
 	if inv == nil || !storeClass(inv, in.Spec.Storage.Boot) {
-		return "The std StorageClass no longer matches the installation's boot storage."
+		return "The std StorageClass no longer matches the installation's boot storage.", ""
 	}
 	s := in.Spec.ObjectStore
 	roles := map[string]string{route.Tenant: objectStoreTenant, route.Internal: objectStoreInternal}
@@ -141,11 +146,11 @@ func distributedClaimProblem(inv *kamajik8s.VolumeInventory, route storeGatewayR
 		ns := str(pv, "spec", "claimRef", "namespace")
 		name := str(pv, "metadata", "name")
 		if ns == "" && str(pv, "spec", "storageClassName") == "std" {
-			return fmt.Sprintf("Unowned volume %s could bind to a distributed claim.", name)
+			return fmt.Sprintf("Unowned volume %s could bind to a distributed claim.", name), ""
 		}
 		if roles[ns] != "" {
 			if name == "" || pvByName[name] != nil {
-				return "The distributed volume inventory contains a missing or duplicate volume name."
+				return "The distributed volume inventory contains a missing or duplicate volume name.", ""
 			}
 			pvByName[name] = pv
 		}
@@ -164,36 +169,52 @@ func distributedClaimProblem(inv *kamajik8s.VolumeInventory, route storeGatewayR
 		uid := str(meta, "uid")
 		if role == "" || !distributedClaimName(name, role) || uid == "" || seenClaims[key] ||
 			storeFieldPresent(meta, "deletionTimestamp", "ownerReferences") || !distributedClaimTemplateMatches(pvc, role, size, in) {
-			return fmt.Sprintf("Distributed claim %s does not match the recorded operation and fixed claim template.", key)
+			return fmt.Sprintf("Distributed claim %s does not match the recorded operation and fixed claim template.", key), ""
 		}
 		seenClaims[key] = true
 		volume := str(spec, "volumeName")
 		phase := str(pvc, "status", "phase")
-		if volume == "" && (phase == "" || phase == "Pending") {
+		unbound := phase == "" || phase == "Pending"
+		claimed := func(pv map[string]any) bool {
+			return !deleting(pv) && str(pv, "spec", "claimRef", "namespace") == ns && str(pv, "spec", "claimRef", "name") == name && str(pv, "spec", "claimRef", "uid") == uid
+		}
+		if volume == "" && unbound {
+			// CSI names the claim on its new volume before the claim names the volume.
+			for n, pv := range pvByName {
+				if !installed(role) && claimed(pv) {
+					binding = key
+					delete(pvByName, n)
+				}
+			}
 			continue // the StatefulSet controller and CSI may still be creating the first set of claims
 		}
 		pv := pvByName[volume]
+		if unbound && !installed(role) && pv != nil && claimed(pv) {
+			binding = key
+			delete(pvByName, volume)
+			continue
+		}
 		if pv == nil || deleting(pv) || phase != "Bound" || str(pv, "status", "phase") != "Bound" ||
 			str(pv, "spec", "claimRef", "namespace") != ns || str(pv, "spec", "claimRef", "name") != name || str(pv, "spec", "claimRef", "uid") != uid {
-			return fmt.Sprintf("Distributed claim %s does not have its own Bound volume.", key)
+			return fmt.Sprintf("Distributed claim %s does not have its own Bound volume.", key), ""
 		}
 		handle := str(pv, "spec", "csi", "volumeHandle")
 		zone := distributedVolumeZone(pv, handle, in.Spec.Storage.Boot, s.StorageNodes)
 		if zone == "" || zones[role][zone] || seenHandles[handle] || !storeQuantity(str(pv, "spec", "capacity", "storage"), size) {
-			return fmt.Sprintf("Distributed claim %s is not on a distinct configured node-local CSI volume.", key)
+			return fmt.Sprintf("Distributed claim %s is not on a distinct configured node-local CSI volume.", key), ""
 		}
 		zones[role][zone], seenHandles[handle] = true, true
 		delete(pvByName, volume)
 	}
 	if len(pvByName) != 0 {
-		return "A volume still references a distributed store namespace without its original bound claim."
+		return "A volume still references a distributed store namespace without its original bound claim.", ""
 	}
 	for _, role := range []string{objectStoreTenant, objectStoreInternal} {
-		if (in.Status.StoreBootstrapDone || slices.ContainsFunc(in.Status.Components, func(c ComponentStatus) bool { return c.Name == role })) && len(zones[role]) != storeHostCount {
-			return fmt.Sprintf("Previously installed store %s does not have all four bound drives. Restore the original claims before applying; no empty replacement is authorized.", role)
+		if installed(role) && len(zones[role]) != storeHostCount {
+			return fmt.Sprintf("Previously installed store %s does not have all four bound drives. Restore the original claims before applying; no empty replacement is authorized.", role), ""
 		}
 	}
-	return ""
+	return "", binding
 }
 
 func distributedClaimTemplateMatches(claim any, role string, size int, in *Installation) bool {
@@ -283,8 +304,12 @@ func (x *acq) distributedStoreClaims(ctx context.Context, wl *kamajik8s.Client, 
 		if x.in.Status.StoreClaims != nil {
 			return refuse()
 		}
-		if problem := distributedClaimProblem(inv, route, x.in); problem != "" {
+		problem, binding := distributedClaimProblem(inv, route, x.in)
+		if problem != "" {
 			return permanent(CodeObjectStorePreserved, "%s %s", ErrObjectStorePreserved, problem)
+		}
+		if binding != "" {
+			return waiting(CodeComponentUnhealthy, "Distributed claim %s is still being bound to its volume.", binding)
 		}
 		return nil
 	}

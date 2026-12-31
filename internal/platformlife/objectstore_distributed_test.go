@@ -3,6 +3,8 @@ package platformlife
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -76,7 +78,7 @@ func TestDistributedStorePreservation(t *testing.T) {
 	}
 	in := distributedInstallation(t)
 	in.Status.StoreDistributedOperation = testDistributedOperation
-	if len(in.StoreHeldBy(nil)) == 0 || !errors.Is(in.storeRefusal(RunRemove, true), ErrObjectStorePreserved) {
+	if len(in.StoreHeldBy(nil)) == 0 || !errors.Is(in.storeRefusal(RunRemove, false), ErrObjectStorePreserved) {
 		t.Fatal("the write-ahead record did not preserve both stores")
 	}
 	in.Spec.ObjectStore = standalone.ObjectStore
@@ -207,7 +209,7 @@ func TestDistributedStoreClaimIdentity(t *testing.T) {
 		want            bool
 	}{{"data-objectstore-0", testDistributedOperation, true}, {"data-objectstore-4", testDistributedOperation, false}, {"objectstore-data", testDistributedOperation, false}, {"data-objectstore-0", "", false}} {
 		inv := &kamajik8s.VolumeInventory{Class: distributedTestClass(), Claims: []map[string]any{claim(tc.name, tc.operation)}}
-		if why := distributedClaimProblem(inv, route, in); (why == "") != tc.want {
+		if why, _ := distributedClaimProblem(inv, route, in); (why == "") != tc.want {
 			t.Errorf("claim %s (%q): want acceptance %v, got %q", tc.name, tc.operation, tc.want, why)
 		}
 	}
@@ -285,7 +287,7 @@ func TestDistributedStoreBoundDrift(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			inv := distributedBoundClaims(in, route)
 			tc.edit(inv)
-			if problem := distributedClaimProblem(inv, route, in); (tc.want == "" && problem != "") || !strings.Contains(problem, tc.want) {
+			if problem, _ := distributedClaimProblem(inv, route, in); (tc.want == "" && problem != "") || !strings.Contains(problem, tc.want) {
 				t.Fatalf("want %q, got %q", tc.want, problem)
 			}
 		})
@@ -332,5 +334,94 @@ func TestDistributedStoreMissingBoundClaimsStopReapply(t *testing.T) {
 	}
 	if writes := storeVolumeWrites(p.wl); len(writes) != 0 {
 		t.Fatalf("claim guard wrote storage objects: %v", writes)
+	}
+}
+
+// Binding of a store's first volumes is waited for; of an installed store, and with another claim's volume, it is not.
+func TestDistributedStoreBindingInProgress(t *testing.T) {
+	in := distributedInstallation(t)
+	in.Status.StoreDistributedOperation = testDistributedOperation
+	route, err := storeRunFixture(t).storeGateway()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := func(inv *kamajik8s.VolumeInventory) { inv.Claims[0]["status"] = map[string]any{"phase": "Pending"} }
+	unnamed := func(inv *kamajik8s.VolumeInventory) {
+		pending(inv)
+		delete(inv.Claims[0]["spec"].(map[string]any), "volumeName")
+	}
+	for name, edit := range map[string]func(*kamajik8s.VolumeInventory){"claim names its volume": pending, "only the volume names the claim": unnamed} {
+		inv := distributedBoundClaims(in, route)
+		edit(inv)
+		in.Status.StoreBootstrapDone = false
+		if problem, binding := distributedClaimProblem(inv, route, in); problem != "" || binding == "" {
+			t.Errorf("%s: problem %q, binding %q", name, problem, binding)
+		}
+		dig(inv.PVs[0], "spec", "claimRef").(map[string]any)["uid"] = "another"
+		if problem, _ := distributedClaimProblem(inv, route, in); problem == "" {
+			t.Errorf("%s: a volume of another claim was waited for", name)
+		}
+		inv = distributedBoundClaims(in, route)
+		edit(inv)
+		in.Status.StoreBootstrapDone = true
+		if problem, _ := distributedClaimProblem(inv, route, in); problem == "" {
+			t.Errorf("%s: an installed store was waited for", name)
+		}
+	}
+}
+
+// An approved Remove of a distributed install that never reached the store goes on only while no volume exists.
+func TestRemoveDistributedStoreWithoutVolumes(t *testing.T) {
+	route, err := embedded(t).storeGateway()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, volume := range []bool{false, true} {
+		p := removal(t)
+		p.mutate(func(r *Run, in *Installation, _ *Secrets) {
+			in.Spec.ObjectStore, r.DeleteData = distributedInstallation(t).Spec.ObjectStore, true
+			in.Status.StoreDistributedOperation = testDistributedOperation
+		})
+		if volume {
+			p.wl.put("/api/v1/persistentvolumes/pvc-store", map[string]any{"metadata": map[string]any{"name": "pvc-store"},
+				"spec": map[string]any{"claimRef": map[string]any{"namespace": route.Internal, "name": "data-objectstore-internal-0"}}})
+		}
+		end := p.once()
+		if !volume && (end != "defer:waiting_remove_cluster" || p.disabled != 1) {
+			t.Errorf("no volume: %s %+v", end, p.stage(StageRemoveCluster))
+		}
+		if volume && (end != "fail:"+CodeObjectStorePreserved || p.disabled != 0 || p.k8sWrites() != 0 || len(p.pve.writes) != 0) {
+			t.Errorf("a volume: %s, disabled %d, writes %v", end, p.disabled, p.pve.writes)
+		}
+	}
+	in := distributedInstallation(t)
+	in.Status.StoreDistributedOperation = testDistributedOperation
+	if err := in.storeRefusal(RunRemove, false); !errors.Is(err, ErrObjectStorePreserved) || !strings.Contains(err.Error(), DeleteDataApproval) {
+		t.Errorf("without the approval: %v", err)
+	}
+	in.Status.StoreBootstrapDone = true
+	if err := in.storeRefusal(RunRemove, true); !errors.Is(err, errDistributedStoreTeardown) {
+		t.Errorf("a store that was reached: %v", err)
+	}
+}
+
+// A storage host runs no other machine of the platform; its boot store is read all the same.
+func TestPreflightBootStoreReadsStorageHosts(t *testing.T) {
+	in := distributedInstallation(t)
+	for i := range in.Spec.Clusters[0].NodeGroups {
+		in.Spec.Clusters[0].NodeGroups[i].Nodes = []string{"pve1"}
+	}
+	f := &preflightPVE{extra: map[string]string{}}
+	for _, node := range in.Spec.ObjectStore.StorageNodes {
+		f.extra["/nodes/"+node+"/storage/"+in.Spec.Storage.Boot+"/content"] = `[]`
+	}
+	f.extra["/nodes/pve4/storage/"+in.Spec.Storage.Boot+"/content"] = `[{"volid":"local-lvm:vm-101-disk-0","vmid":101}]`
+	srv := httptest.NewServer(http.HandlerFunc(f.serve))
+	t.Cleanup(srv.Close)
+	pf := Preflight{Installation: in, Portal: &pve.Service{C: f.client(t, srv.URL, pve.DefaultPlatformTokenID)},
+		CAPI: f.client(t, srv.URL, pve.CAPITokenID), CSI: f.client(t, srv.URL, pve.CSITokenID)}
+	c := pf.bootStore(t.Context(), []pve.StorageDef{{Storage: in.Spec.Storage.Boot, Content: "images"}}, nil)
+	if c.Status != CheckWarn || !strings.Contains(c.Message, "1 other VM ids (101") {
+		t.Fatalf("a foreign disk on a storage host: %+v", c)
 	}
 }
