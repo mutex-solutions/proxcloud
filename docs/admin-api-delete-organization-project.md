@@ -141,7 +141,7 @@ after 90 days, `PruneTaskEvents`), `pveServerSeed` (retired and dropped by
 `pveReleaseProjectSeeds`; one whose cleanup is pending stays retired, ciphertext
 kept, and is logged for operator reconciliation), `pveSeedOperation` (provider-scoped,
 keyed by the provider's service id: claimed when a seed operation starts and
-deleted on completion; a stuck claim is left for operator reconciliation,
+deleted on completion; the sync ends a dead claim, one with an unknown write is left for an operator,
 `docs/server-seed-safety.md`), `csiVolume` /
 `csiGatewayCredential` and `lbGatewayCredential` / `lbGatewayState` (released with
 the cluster: `csigw.Store.ReleaseCluster` marks disks deleted and revokes the

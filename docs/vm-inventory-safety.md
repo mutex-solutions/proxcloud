@@ -242,7 +242,7 @@ Then, in this order:
   volume to another server marks it anew and clears the mark when it ends, whether or not the disk moves. A retype
   does the same only if it starts: one that is refused before it marks (an unknown volume type or one not offered on
   the volume's node, a boot disk on a type that takes none, a server that cannot be read or that has a snapshot)
-  leaves the mark where it is. The server's delete takes the mark over once it has the provider's seed lock, and
+  leaves the mark where it is. The server's delete takes the mark over just before it retires the server, and
   clears it when it ends, failed or not: the row follows the disk, or is archived with the server's rows when the
   disk had moved before. A delete repeated earlier leaves the mark alone and ends it only by succeeding, which
   archives the row with the server's.
@@ -269,7 +269,8 @@ Read from the code and run against a fake Proxmox API with PostgreSQL. Not verif
 A VOLUME warning with `resource move is unresolved` can also name a row with `restoringSince`. A restore of a backup sets it
 on the server's volumes, because Proxmox can give the restored disks each other's names. The API log has
 a line with `a restore is not settled`, the project and the server. The sync and the next action on the server or its
-volumes settle it by themselves as soon as Proxmox shows how the restore ended. It stays only when that cannot be read:
+volumes settle it by themselves as soon as Proxmox shows how the restore ended. After that the sync starts the server again
+if it ran before the restore. The mark stays only when the end cannot be read:
 
 - The server had disks but no `vmgenid` before the restore, or the backup has none, and nobody saw the task end.
 - The disks of the server were changed in Proxmox after the restore.

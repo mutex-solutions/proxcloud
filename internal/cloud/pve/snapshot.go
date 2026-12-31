@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
 
 // ServerSnapshot is one snapshot as the API shows it.
@@ -137,6 +139,11 @@ func (s *Service) RollbackServerSnapshot(ctx context.Context, projectID, externa
 		}
 	}
 	// The firewall file is not part of a snapshot: the server's group rules stay as they are now.
+	if vm.Status == "running" {
+		if err := s.keepStartAgain(ctx, &cloud.StartAgain{}); err != nil {
+			return err
+		}
+	}
 	up, err := s.C.RollbackSnapshot(ctx, vm.Node, vm.VMID, name)
 	if err == nil {
 		err = s.C.WaitTask(ctx, up)
@@ -150,11 +157,7 @@ func (s *Service) RollbackServerSnapshot(ctx context.Context, projectID, externa
 	}
 	// Rollback leaves a snapshot without vmstate stopped.
 	if vm.Status == "running" {
-		up, err := s.C.StartVM(ctx, vm.Node, vm.VMID)
-		if err == nil {
-			err = s.C.WaitTask(ctx, up)
-		}
-		if err != nil {
+		if err := s.startAgain(ctx, vm); err != nil {
 			return fmt.Errorf("pve rollback: restart: %w", err)
 		}
 	}

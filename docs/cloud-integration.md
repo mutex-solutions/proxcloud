@@ -1081,6 +1081,11 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   sync or action settles it from the server's `vmgenid`, which every restore changes. A server that had no
   disks, as after a failed restore, is settled by the disks it has now. Any other server without a `vmgenid` needs the
   operator ([vm-inventory-safety.md](vm-inventory-safety.md#volumes-held-after-a-restore)).
+  **A server that ran is started again even when the API stopped in between.** A restore, a rollback and a resize write to the
+  server's row (`startAgain`) that it ran, before they stop it. The next sync starts it once no task of the server runs
+  and the restore is settled. A power action accepted meanwhile ends the record, so a server that the customer stopped stays
+  stopped. The server also stays off, and the log says why, when its disks are gone or its security groups are not the ones
+  from before the restore. A resize that Proxmox refuses starts the server again at once.
   With several Proxmox providers a restore after lost disks needs a backup that names its provider (made by v0.17.1 or later):
   the cut-down config has no UUID that could prove an older one, so the older ones are left out of the list, stay on the
   store when the server is deleted, and are named in the log. What a killed task had already written is freed right after, and by that retry or the server's delete if
@@ -2117,7 +2122,7 @@ node), never started, tagged `pc-holder`, in the project pool, created on demand
   - A retype and an attach answer 409 for a volume marked less than 3 hours ago (`MoveKeepFor`) and take an older
     mark for a dead one. They mark without a condition, from the row as their request read it, and clear whatever
     mark the row has when they end.
-  - The delete marks with the provider's seed lock held, just before the retire, and holds its marks until its
+  - The delete marks just before the retire, and holds its marks until its
     follow is over: through the wait for the project's holder lease, the removal of protection, the move, the stop,
     the backup deletes, the destroy and up to 10 s of listing. It marks only a row that still has the mark it read,
     none or one older than the 3 hours (`Repo.MarkMovingIfUnchanged`), and its clear, on every way out, a panic

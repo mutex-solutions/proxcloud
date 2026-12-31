@@ -1,0 +1,83 @@
+package project
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
+)
+
+// keepStartAgain is pve.Service.StartAgain for the server of row cr.
+func (h *Handler) keepStartAgain(cr *cloud.CloudResource) func(context.Context, *cloud.StartAgain) error {
+	return func(ctx context.Context, rec *cloud.StartAgain) error {
+		if err := h.cloud.SetStartAgain(ctx, cr, rec); err != nil {
+			return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "The action could not be recorded, so the server was not stopped. Try again").WithCause(err)
+		}
+		return nil
+	}
+}
+
+// StartStoppedServers starts the servers of a project that a restore, a rollback or a resize stopped and that the API did
+// not start again, because it ended in between. The sync calls it after it settled the restores. A server with an action or
+// a rebuild under way, or whose restore is not settled, waits for the next run.
+func (h *Handler) StartStoppedServers(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, projectID string) error {
+	if h.serverRebuilds == nil || h.sdnLock == nil {
+		return nil // nothing would tell an action that is still running
+	}
+	rows, err := h.cloud.ServersToStartAgain(ctx, es.ID, projectID)
+	if err != nil {
+		return err
+	}
+	var result error
+	for i := range rows {
+		if err := h.startStoppedServer(ctx, ps, es, &rows[i]); err != nil {
+			result = errors.Join(result, err)
+		}
+	}
+	return result
+}
+
+func (h *Handler) startStoppedServer(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, row *cloud.CloudResource) error {
+	work, release, err := h.admitRebuildWait(ctx, 0, row.ProjectID, es.ID, row.ExternalID)
+	var busy *httpx.HTTPError
+	if errors.As(err, &busy) && busy.Status == http.StatusConflict {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer release()
+	// Read again under the admission: the action, or the customer, can have ended the record, and the project its use.
+	rec, err := h.cloud.StartAgainOf(work, row)
+	if err != nil || rec == nil {
+		return err
+	}
+	if pending, err := h.cloud.PendingVolumeRestore(work, row); err != nil || pending != nil {
+		return err
+	}
+	proj, err := h.svc.GetProjectByID(work, row.ProjectID)
+	if err != nil || !proj.IsEnabled() {
+		return err
+	}
+	up, done, err := ps.StartStopped(work, row.ProjectID, row.ExternalID, *rec)
+	if !done {
+		return err
+	}
+	if err != nil {
+		slog.Warn("a server that an interrupted action stopped stays off", "project", row.ProjectID, "server", row.ExternalID, "err", err)
+	}
+	if up == "" {
+		return h.cloud.SetStartAgain(work, row, nil)
+	}
+	slog.Info("started a server that an interrupted action left off", "project", row.ProjectID, "server", row.ExternalID)
+	if err := h.cloud.SetPowerTask(work, row.ID, up.Digest()); err != nil { // ends the record too
+		return err
+	}
+	h.serverPowerQueue(work, es, proj, row.ID, row.ExternalID, string(up), "START") // shows a start that fails on the row
+	return nil
+}

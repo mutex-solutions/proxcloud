@@ -237,6 +237,10 @@ func TestD7GuardedKeepRecovery(t *testing.T) {
 				pveFor: func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil }}
 			h.SetSeeds(NewSeedRepo(db, nil))
 			ps.SeedArtifacts = h.seeds.artifacts
+			// With the holder journal a delete neither needs the provider's seed claim nor waits for one that was left.
+			if err := db.C("pveSeedOperation").Upsert(ctx, "svc", map[string]any{"claim": "left", "serviceId": "svc", "startedAt": time.Now().UTC()}); err != nil {
+				t.Fatal(err)
+			}
 			cascade := false
 			attempt := func() error {
 				row, err := repo.FindByID(ctx, server.ID)
@@ -834,6 +838,8 @@ func (f *d7RecoveryPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		data(`{"status":"stopped","exitstatus":"OK"}`)
+	case "GET /api2/json/nodes/pve1/qemu/101/snapshot":
+		data(`[{"name":"current"}]`)
 	case "GET " + task + d7DetachUPID + "/status", "GET " + task + d7DestroyUPID + "/status":
 		data(`{"status":"stopped","exitstatus":"OK"}`)
 	default:

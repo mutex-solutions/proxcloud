@@ -191,6 +191,7 @@ func TestCloudDeleteIfNoBackups(t *testing.T) {
 		{name: "semicolon_after_bare_flag", query: "&ifNoBackups;unused=ignored", wantStatus: 400, noInventory: true},
 		{name: "capitalized_boolean", query: "&ifNoBackups=True", wantStatus: 400, noInventory: true},
 		{name: "empty_flag", query: "&ifNoBackups=", wantStatus: 400, noInventory: true},
+		{name: "legacy_does_not_need_the_seed_claim", interruptedClaim: true, inventory: `{"data":[` + p8Archive + `]}`, wantStatus: 202, wantArchive: true},
 		{name: "legacy_omission", inventory: `{"data":[` + p8Archive + `]}`, wantStatus: 202, wantArchive: true},
 		{name: "legacy_omission_keeps_volume", inventory: `{"data":[` + p8Archive + `]}`, wantStatus: 202, wantArchive: true, dataVolume: true, keepVolume: true},
 		{name: "legacy_omission_with_volume_cascade", inventory: `{"data":[` + p8Archive + `]}`, wantStatus: 202, wantArchive: true, dataVolume: true, deleteVolumes: true},
@@ -644,7 +645,7 @@ func TestCloudDeleteIfNoBackups(t *testing.T) {
 					return &pve.Service{C: client, ServiceID: es.ID, PoolPrefix: "tp-"}, nil
 				},
 			}
-			if tc.guard && !tc.noLock {
+			if (tc.guard || tc.interruptedClaim) && !tc.noLock {
 				h.SetSeeds(NewSeedRepo(db, nil))
 			}
 			if tc.noJournal {
@@ -776,7 +777,12 @@ func TestCloudDeleteIfNoBackups(t *testing.T) {
 				} else {
 					backupOutcome = make(chan error, 1)
 					ps := &pve.Service{C: client, ServiceID: "svc", PoolPrefix: "tp-", SeedArtifacts: pve.NewSeedArtifactRepo(db)}
+					_, release, err := h.admitRebuild(t.Context(), "p1", "svc", "101") // as the CREATE_BACKUP action does
+					if err != nil {
+						t.Fatal(err)
+					}
 					go func() {
+						defer release()
 						backupOutcome <- ps.CreateServerBackup(ctx, "p1", "101", "pbs", pve.StorageCapability{
 							Shared: true, Content: []string{"backup"}, Nodes: map[string]pve.StorageNodeState{"pve1": {Active: true, Total: 100 << 30, Avail: 90 << 30}},
 						}, 0)
@@ -788,14 +794,21 @@ func TestCloudDeleteIfNoBackups(t *testing.T) {
 					case <-time.After(2 * time.Second):
 						t.Fatal("fake backup did not reach its task barrier")
 					}
-					<-fakeLock.waiting // CREATE_BACKUP acquired the first lock
+					<-fakeLock.waiting // for the recovery pin alone
+					if claim, _ := fakeLock.claim.Load().(string); len(fakeLock.held) != 0 || claim != "" {
+						t.Errorf("a running backup holds the provider's seeds: lock %d, claim %q", len(fakeLock.held), claim)
+					}
+				}
+				waits := fakeLock.contended // the admission, which the backup holds
+				if tc.cancelLock {
+					waits = fakeLock.waiting
 				}
 				answer := make(chan *httptest.ResponseRecorder, 1)
 				go func() { answer <- call() }()
 				select {
-				case <-fakeLock.waiting:
+				case <-waits:
 				case <-time.After(2 * time.Second):
-					t.Error("guarded delete did not wait for the shared provider lock")
+					t.Error("guarded delete did not wait for the running backup or the provider lock")
 				}
 				if events := log.snapshot(); len(events) != 0 {
 					t.Errorf("effects or inventory before acquiring the shared lock: %v", events)

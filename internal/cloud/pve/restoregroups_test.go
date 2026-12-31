@@ -121,8 +121,8 @@ func TestRestoreWithoutTheGroupsOfTheServer(t *testing.T) {
 		http.Error(w, "no", http.StatusInternalServerError)
 		return true
 	}
-	if err := restoreOld(b); err == nil || b.restored != nil || b.started != 1 {
-		t.Fatalf("restore with unread groups: %v, restored %v, %d starts", err, b.restored, b.started)
+	if err := restoreOld(b); err == nil || b.restored != nil || b.stopped != 0 {
+		t.Fatalf("restore with unread groups: %v, restored %v, %d stops", err, b.restored, b.stopped)
 	}
 }
 

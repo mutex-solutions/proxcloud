@@ -43,6 +43,7 @@ import (
 // unusedN destroys it, a slot set to "<storage>:<GiB>" gets a new disk of that size), a VM's delete, and a rollback
 // to the config in snap, which parks a disk the snapshot does not have as unusedN.
 type rowsPVE struct {
+	h         *project.Handler // the one behind rowsRouter
 	mu        sync.Mutex
 	vms       map[int]map[string]string
 	on        map[int]bool      // the VMs a start left running
@@ -366,6 +367,7 @@ func rowsRouter(t *testing.T, f *rowsPVE, vms map[int]map[string]string) (repo *
 	esSvc := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key"))
 	h := project.NewHandler(project.NewService(project.NewRepo(db), orgRepo, billingRepo, users, nil), project.NewPolicy(org.NewPolicy(orgRepo)),
 		org.NewService(orgRepo, billingRepo, nil), users, audit.NewService(audit.NewRepo(db), slog.Default()), billingRepo, repo, esSvc, nil, nil, "r")
+	f.h = h
 	ps := f.service(t)
 	f.set(vms)
 	h.SetProxmox(func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil })

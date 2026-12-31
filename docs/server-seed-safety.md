@@ -62,10 +62,19 @@ The scheduled pass writes a non-expiring `pveSeedOperation` claim only while it 
 CDs and records the results, not while it scans or records evidence before removal. If the lock
 connection dies before the claim commits, the pass stops. After commit, the claim prevents a second
 holder entering, and cleanup can still record completed removals and remove their source rows.
-A crashed writer or failed claim release blocks later operations until operator task reconciliation;
-no lease expiry guesses safety. One case ends by itself: the journal names the claim of each write, so when sync
-ends the fence of a recorded task (gate 2), it removes the claim that began it in the same transaction. A holder
-that still runs then starts no further write. The claim of a server rebuild stays for the rebuild's next run. Any unknown seed task also blocks other artifacts/generations of that VMID.
+A crashed writer or a failed claim release blocks later seed operations of the provider until the claim ends. Sync ends it
+in two cases, and a holder that still runs then starts no further write:
+
+- The journal names the claim of each write. When sync ends the fence of a recorded task (gate 2), it removes the claim that
+  began it in the same transaction.
+- Nobody holds the provider's lock, the claim is older than 15 minutes, and no write that it began is without a known end.
+  The API logs `ended the claim of an operation whose process is gone`.
+
+The claim of a server rebuild stays for the rebuild's next run. A claim with a write whose end is unknown stays for an
+operator. An unknown seed task also blocks other artifacts/generations of that VMID.
+A backup, a restore and a server's delete do not hold the lock or a claim while they run, so other servers' creates and
+deletes go on. The delete takes both only to release the server's own seed. A version before v0.20.0 held them for the
+complete action. A claim that such a version left ends in the second way at the first sync after the upgrade.
 Backup and restore commit a `pveSeedRecoveryPin` under this lock **before dispatch**. A pin retains all
 seed generations for that VMID on that provider, including after DELETE_BACKUP or VMID reuse. Other VMs'
 CDs are still checked against every live guest and snapshot. Do not share a seed CD between VMs: an archive
@@ -125,7 +134,7 @@ artifacts; it never inventories/adopts arbitrary `pcseed-*` files on a shared st
   There is intentionally no automatic age-based escape or force-delete API.
 - **Stuck operation claim:** pause competing seed operations, prove the original process and all its PVE
   tasks have ended, then reconcile the exact `pveSeedOperation` row under the seed lock. Never clear a live
-  claim or auto-expire it. Before clearing a recovery pin, check all archives and tasks for that VMID.
+  claim. Only a claim with a write whose end is unknown needs this: sync ends any other dead one. Before clearing a recovery pin, check all archives and tasks for that VMID.
   Deleting one visible backup is insufficient. No force-clear API.
 - **Older CDs:** an entry without upload evidence, or without the original site or VM identity,
   still needs operator inspection. Changing grants or adding the reader does not recover that evidence.

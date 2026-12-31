@@ -97,6 +97,7 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 			}
 		}
 	case "RESTORE_BACKUP":
+		ps.StartAgain = h.keepStartAgain(cr)
 		previous := ps.BackupRestoreProof
 		ps.SaveBackupRestoreProof = func(ctx context.Context, proof string) error {
 			if err := h.cloud.SetBackupRestoreProof(ctx, cr, previous, proof); err != nil {

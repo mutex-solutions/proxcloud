@@ -166,6 +166,11 @@ func (h *Handler) rebuildVMs(ctx context.Context, cr *cloud.CloudResource, targe
 // admitRebuild keeps a rebuild and the longer actions on the same servers apart: it waits for those that run on one of
 // vms, refuses them while one is rebuilt, and holds them until release. Other servers of the project are not affected.
 func (h *Handler) admitRebuild(ctx context.Context, projectID, serviceID string, vms ...string) (work context.Context, release func(), err error) {
+	return h.admitRebuildWait(ctx, time.Minute, projectID, serviceID, vms...)
+}
+
+// admitRebuildWait is admitRebuild with the time to wait for another action on the servers.
+func (h *Handler) admitRebuildWait(ctx context.Context, wait time.Duration, projectID, serviceID string, vms ...string) (work context.Context, release func(), err error) {
 	release = func() {}
 	if h.serverRebuilds == nil {
 		return ctx, release, nil
@@ -174,7 +179,7 @@ func (h *Handler) admitRebuild(ctx context.Context, projectID, serviceID string,
 	if h.sdnLock != nil {
 		slices.Sort(vms) // one order for all: a volume move holds two
 		for _, vm := range slices.Compact(vms) {
-			next, unlock, held, err := h.sdnLock.HoldWork(work, "pve-rebuild-admission/"+serviceID+"/"+vm, time.Minute, time.Minute)
+			next, unlock, held, err := h.sdnLock.HoldWork(work, "pve-rebuild-admission/"+serviceID+"/"+vm, time.Minute, wait)
 			if err == nil && !held {
 				err = httpx.NewError(http.StatusConflict, http.StatusConflict, "Another action on this server is in progress. Try again")
 			}

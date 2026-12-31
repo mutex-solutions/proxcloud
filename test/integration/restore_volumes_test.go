@@ -15,8 +15,10 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/syncjob"
+	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
@@ -61,7 +63,8 @@ func (s *restoreSite) sync() {
 	s.t.Helper()
 	services := externalservice.NewService(externalservice.NewRepo(s.repo.DB()), textcrypt.New("k"))
 	job := syncjob.New(project.NewRepo(s.repo.DB()), services, s.repo, slog.Default()).
-		WithProxmoxFactory(func(*externalservice.ExternalService) (*pve.Service, error) { return s.ps, nil })
+		WithProxmoxFactory(func(*externalservice.ExternalService) (*pve.Service, error) { return s.ps, nil }).
+		WithStoppedServers(s.f.h.StartStoppedServers)
 	if _, _, err := job.RunWithResult(context.Background(), "svc"); err != nil {
 		s.t.Fatal(err)
 	}
@@ -299,5 +302,60 @@ func TestVolumesAreHeldWhileARestoreIsUnknown(t *testing.T) {
 	s.matched("once the end is known")
 	if again, err := s.repo.ServersWithVolumeRestore(t.Context(), "svc", "p1"); err != nil || len(again) != 0 {
 		t.Fatalf("the record stays: %+v, %v", again, err)
+	}
+}
+
+// A running server whose restore no request saw end is started by the sync, once the restore is settled and no action holds
+// the server. One that the customer stopped or started meanwhile is theirs.
+func TestServerRunsAgainAfterALostRestore(t *testing.T) {
+	for _, power := range []string{"", "STOP"} {
+		t.Run("then "+power, func(t *testing.T) {
+			vm, labels := disksOf("scsi0", rootDisk, "root", "scsi1", oneDisk, "alpha")
+			s := newRestoreSite(t, vm, labels)
+			db, locks := s.repo.DB(), lock.New(s.repo.DB())
+			jobs := durablejobs.New(db)
+			if err := jobs.Ensure(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.f.h.SetServerJobs(t.Context(), jobs, db); err != nil {
+				t.Fatal(err)
+			}
+			s.f.h.SetSDNLock(locks)
+			on := func() bool {
+				s.f.mu.Lock()
+				defer s.f.mu.Unlock()
+				return s.f.on[101]
+			}
+			s.f.on, s.f.restoreLost = map[int]bool{101: true}, true
+			s.restore(http.StatusConflict, "does not know how the restore")
+			s.sync()
+			if on() {
+				t.Fatal("started while the end of the restore is unknown")
+			}
+			if power != "" {
+				if code, body := s.post("/cloud/"+s.ids["101"]+"/action", `{"action":"`+power+`"}`); code != http.StatusOK {
+					t.Fatalf("%s: %d %s", power, code, body)
+				}
+			}
+			s.f.mu.Lock()
+			s.f.restoreLost = false
+			s.f.mu.Unlock()
+			release, held, err := locks.Hold(t.Context(), "pve-rebuild-admission/svc/101", time.Minute, 0)
+			if err != nil || !held {
+				t.Fatalf("admission: %v, %v", held, err)
+			}
+			s.sync()
+			release()
+			if on() {
+				t.Fatal("started while another action holds the server")
+			}
+			s.sync()
+			if on() != (power == "") {
+				t.Fatalf("after the sync the server runs: %v", on())
+			}
+			if left, err := s.repo.ServersToStartAgain(t.Context(), "svc", "p1"); err != nil || len(left) != 0 {
+				t.Fatalf("the record stays: %+v, %v", left, err)
+			}
+		})
 	}
 }
