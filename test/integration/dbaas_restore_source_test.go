@@ -12,6 +12,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
+	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 )
@@ -136,6 +137,19 @@ func TestDatabasePostgresRestoreLocation(t *testing.T) {
 		defer k.change(func() { k.apps[src.ExternalID] = app })
 		refuse(t, "p1", "db2", "r2", "18", true, 409)
 	})
+	t.Run("image under way", func(t *testing.T) {
+		var status any
+		k.change(func() {
+			app := k.apps[src.ExternalID]
+			status = app["status"]
+			app["status"] = map[string]any{"operationState": map[string]any{"phase": "Running"},
+				"history": []any{map[string]any{"source": map[string]any{"helm": map[string]any{"valuesObject": map[string]any{"postgresql": map[string]any{"osBase": "other"}}}}}}}
+		})
+		defer k.change(func() { k.apps[src.ExternalID]["status"] = status })
+		if code, raw := request(t, "p1", "db2", "r2", "18"); code != 409 || !strings.Contains(raw, "The restore is possible when that is over") {
+			t.Errorf("%d %s", code, raw)
+		}
+	})
 	t.Run("two matching ids", func(t *testing.T) {
 		duplicate := dbSeed(t, rows, "db", "p1", src.ExternalID, longAgo, map[string]any{"engine": "postgresql", "version": "18", "backup": map[string]any{"enabled": true}})
 		defer func() {
@@ -174,4 +188,40 @@ func TestDatabasePostgresRestoreLocation(t *testing.T) {
 			t.Fatal("wrong recovery inputs")
 		}
 	})
+}
+
+// The job of "Rebuild these indexes for me" is why the source is not in sync, also when nothing else says so.
+func TestRestoreNamesTheIndexRebuild(t *testing.T) {
+	db := freshPG(t)
+	jobs := durablejobs.New(db)
+	if err := jobs.Ensure(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	q, err := dbaas.NewImageRebuilds(t.Context(), db, jobs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "pc-d-00000001"
+	cfg := dbaas.Config{ArgoNamespace: "argocd", ChartVersion: "0.8.0", Backup: dbaas.BackupConfig{Bucket: "backups", Endpoint: "https://store.invalid"}}
+	spec := dbaas.DatabaseSpec{ID: id, ProjectID: "p1", Engine: dbaas.EnginePostgreSQL, Version: "18", Replicas: 3, CPU: 1, MemoryGiB: 1, StorageGiB: 1}
+	app := dbaas.BuildApplication(cfg, spec, "svc", "", dbaas.BuildValues(cfg, spec))
+	meta := app["metadata"].(map[string]any)
+	meta["uid"], meta["resourceVersion"] = "uid", "1"
+	app["status"] = map[string]any{"sync": map[string]any{"status": "OutOfSync"}}
+	svc := dbaas.NewWithAPI(&systemImageAPI{app: app}, cfg, "svc")
+	svc.SetImageRebuilds(q)
+	target := spec
+	target.ID, target.RestoreFrom = "pc-d-00000002", &dbaas.RestoreSource{SourceID: id}
+	for _, tc := range []struct {
+		uid, phase string
+		named      bool
+	}{{"uid", "wait", true}, {"uid", "create", true}, {"uid", "done", false}, {"another", "wait", false}} {
+		if err := db.C("databaseImageRebuild").Upsert(t.Context(), "svc/"+id, pgdoc.M{"id": "svc/" + id, "UID": tc.uid, "Phase": tc.phase}); err != nil {
+			t.Fatal(err)
+		}
+		ok, err := svc.CheckRestoreSource(t.Context(), "svc", target, "")
+		if named := err != nil && strings.Contains(err.Error(), "its indexes are being rebuilt"); ok || named != tc.named || !named && err != nil {
+			t.Errorf("%+v: %t, %v", tc, ok, err)
+		}
+	}
 }

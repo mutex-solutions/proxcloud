@@ -92,15 +92,15 @@ type growing struct {
 	beforeApply func()
 }
 
-func (g *growing) ApplyApplication(ctx context.Context, app map[string]any) error {
+func (g *growing) MergePatchCR(ctx context.Context, group, version, plural, ns, name string, patch map[string]any) (map[string]any, error) {
 	if hook := g.beforeApply; hook != nil {
 		g.beforeApply = nil
 		hook()
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
-	return g.revisionAPI.ApplyApplication(ctx, app)
+	return g.revisionAPI.MergePatchCR(ctx, group, version, plural, ns, name, patch)
 }
 
 func growingDatabase(t *testing.T) (g *growing, s *Service, id string, state func() string) {

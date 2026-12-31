@@ -108,6 +108,10 @@ metadata:
   annotations:
     # As the ScheduledBackup above.
     argocd.argoproj.io/sync-wave: "1"
+    # The next run by hand renders another object, and this one stays: the list of backups is made of these objects. ArgoCD
+    # does not count it as a difference then, or the database would be out of sync, and deletes it with the Application.
+    argocd.argoproj.io/sync-options: Prune=false
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
 spec:
   cluster:
     name: {{ if eq $.Values.engine "ferretdb" }}{{ printf "%s-pg" $name }}{{ else }}{{ $name }}{{ end }}

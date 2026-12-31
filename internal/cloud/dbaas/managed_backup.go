@@ -337,8 +337,38 @@ func (s *Service) TriggerProjectBackup(ctx context.Context, projectID, dbID, sta
 				return err
 			}
 			s.cfg.setStaging(values)
+		} else if err := s.lastRunOver(ctx, app, stamp); err != nil {
+			return err
 		}
 		block["runAt"] = stamp
 		return nil
 	})
+}
+
+// lastRunOver refuses a backup by hand while the one asked for last is not finished: the chart renders one of them, so
+// before chart 0.8.1 the new one removes the other while it runs. A run without an object after an hour never began, and
+// one that is not finished after a day was left behind, as in noBackupRuns. Not for MariaDB: mariaDBRunAllowed.
+func (s *Service) lastRunOver(ctx context.Context, app map[string]any, stamp string) error {
+	const layout = "20060102-150405"
+	engine, runAt := digStr(appValues(app), "engine"), digStr(appValues(app), "backup", "runAt")
+	last, err := time.Parse(layout, runAt)
+	now, nowErr := time.Parse(layout, stamp)
+	if engine == EngineMariaDB || err != nil || nowErr != nil || now.Sub(last) >= 24*time.Hour {
+		return nil
+	}
+	id := digStr(app, "metadata", "name")
+	backups, err := s.ListBackups(ctx, digStr(app, "metadata", "labels", LabelProject), id, engine)
+	if err != nil {
+		return err
+	}
+	over := now.Sub(last) >= time.Hour
+	for _, b := range backups {
+		if digStr(b, "name") == id+"-ondemand-"+runAt {
+			over = slices.Contains([]string{"completed", "failed", "succeeded", "error"}, strings.ToLower(digStr(b, "phase")))
+		}
+	}
+	if !over {
+		return conflict(fmt.Sprintf("The backup asked for at %s UTC is not completed. Try again when it is", last.Format("15:04")))
+	}
+	return nil
 }

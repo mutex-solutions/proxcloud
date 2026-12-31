@@ -125,6 +125,8 @@ const (
 	markerApplication = "application"
 	// labelMariaDBWatch makes mariadb-operator follow a change of a Secret (passwordLabels).
 	labelMariaDBWatch = "k8s.mariadb.com/watch"
+	// labelCNPGReload does the same for CloudNativePG.
+	labelCNPGReload = "cnpg.io/reload"
 )
 
 // managedBy reports whether obj carries the proxcloud ownership marker.
@@ -934,7 +936,9 @@ func ValidateAccess(engine string, dbs []DBDatabase, users []DBUser, roles []OSR
 		switch {
 		case !ValidIdent(u.Name):
 			return fmt.Errorf("user %q: names must be lower-case, start with a letter and use only letters, digits and underscores (max 31)", u.Name)
-		case reservedIdent(engine, u.Name):
+		// PostgreSQL keeps pg_ for its own roles, CloudNativePG cnpg_ for its own, and it refuses the whole Cluster for one:
+		// no later change would reach the database.
+		case reservedIdent(engine, u.Name), engine == EnginePostgreSQL && (strings.HasPrefix(u.Name, "pg_") || strings.HasPrefix(u.Name, "cnpg_")):
 			return fmt.Errorf("user %q is reserved", u.Name)
 		case names[u.Name]:
 			return fmt.Errorf("user %q is listed twice", u.Name)

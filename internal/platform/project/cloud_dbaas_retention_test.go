@@ -28,17 +28,17 @@ func (a *retentionAPI) ApplySecret(context.Context, string, string, map[string]s
 	return nil
 }
 
-func (a *retentionAPI) ApplyApplication(ctx context.Context, app map[string]any) error {
+func (a *retentionAPI) MergePatchCR(ctx context.Context, group, version, plural, ns, name string, patch map[string]any) (map[string]any, error) {
 	a.attempts++
 	if a.beforeApply != nil {
 		a.beforeApply(a.app)
 	}
-	meta := app["metadata"].(map[string]any)
+	meta := patch["metadata"].(map[string]any)
 	current := a.app["metadata"].(map[string]any)
 	if meta["uid"] != current["uid"] || meta["resourceVersion"] != current["resourceVersion"] {
-		return &kamajik8s.APIError{Status: http.StatusConflict, Message: "private test diagnostic"}
+		return nil, &kamajik8s.APIError{Status: http.StatusConflict, Message: "private test diagnostic"}
 	}
-	return a.readInvariantAPI.ApplyApplication(ctx, app)
+	return a.readInvariantAPI.MergePatchCR(ctx, group, version, plural, ns, name, patch)
 }
 
 func retentionAction() (*retentionAPI, func(string, map[string]any) *httptest.ResponseRecorder) {

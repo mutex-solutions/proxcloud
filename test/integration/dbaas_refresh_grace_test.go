@@ -161,7 +161,13 @@ func (k *dbKube) DeleteCoreRevision(ctx context.Context, _, ns, name, _ string) 
 	return k.DeleteSecret(ctx, ns, name)
 }
 func (k *dbKube) GetNamespace(context.Context, string) (map[string]any, error) { return nil, nil }
-func (k *dbKube) MergePatchCR(context.Context, string, string, string, string, string, map[string]any) (map[string]any, error) {
+func (k *dbKube) MergePatchCR(_ context.Context, _, _, _, _, name string, patch map[string]any) (map[string]any, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if app := k.apps[name]; app != nil {
+		k.createWrites++
+		applyMergePatch(app, patch)
+	}
 	return nil, nil
 }
 func (k *dbKube) DeleteApplication(_ context.Context, _, name string) error {

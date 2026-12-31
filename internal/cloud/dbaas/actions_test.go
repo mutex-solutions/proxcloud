@@ -90,6 +90,8 @@ func TestValidateAccess(t *testing.T) {
 		"too long":                              {nil, []DBUser{{Name: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
 		"reserved user":                         {nil, []DBUser{{Name: "postgres"}}},
 		"reserved app user":                     {nil, []DBUser{{Name: "app"}}},
+		"role name of PostgreSQL":               {nil, []DBUser{{Name: "pg_admin"}}},
+		"role name of CloudNativePG":            {nil, []DBUser{{Name: "cnpg_reader"}}},
 		"reserved database":                     {[]DBDatabase{{Name: "postgres"}}, nil},
 		"user that YAML reads as a boolean":     {nil, []DBUser{{Name: "on"}}},
 		"database that YAML reads as a boolean": {[]DBDatabase{{Name: "true"}}, nil},
@@ -241,7 +243,13 @@ func TestSetAccess(t *testing.T) {
 	}
 
 	// Rotation is scoped to the named user and returns the new password once.
+	// A Secret from before the label gets it with the reset: CloudNativePG acts at once on a labelled Secret alone.
+	secret := api.secrets[key(NamespaceFor(spec.ProjectID), UserSecretName(spec.ID, "alice"))]
+	delete(dig(secret, "metadata", "labels").(map[string]any), "cnpg.io/reload")
 	rotated, err := svc.ResetUserPassword(context.Background(), spec.ProjectID, spec.ID, "alice")
+	if _, labelled := dig(secret, "metadata", "labels").(map[string]any)["cnpg.io/reload"]; !labelled {
+		t.Error("CloudNativePG does not follow the new password")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -826,6 +834,62 @@ func TestDatabaseStatusNotReadyWhenOutOfSync(t *testing.T) {
 		got := db["status"]
 		if got != tc.want {
 			t.Errorf("health=%s sync=%s → status=%v, want %s", tc.health, tc.sync, got, tc.want)
+		}
+	}
+}
+
+// Only the names of the engine that reserves them are refused.
+func TestReservedRolePrefixesArePostgreSQLs(t *testing.T) {
+	for engine, users := range map[string][]string{EngineMariaDB: {"pg_admin", "cnpg_reader"}, EnginePostgreSQL: {"pgadmin", "cnpg", "app_pg_x"}} {
+		for _, name := range users {
+			if err := ValidateAccess(engine, nil, []DBUser{{Name: name}}, nil); err != nil {
+				t.Errorf("%s: %v", engine, err)
+			}
+		}
+	}
+	if err := ValidateAccess(EnginePostgreSQL, []DBDatabase{{Name: "pg_orders"}}, nil, nil); err != nil {
+		t.Errorf("PostgreSQL has no reserved prefix for a database: %v", err)
+	}
+}
+
+// One backup by hand at a time: until chart 0.8.1 the next one removed the object of the one before.
+func TestBackupByHandWaitsForTheLastOne(t *testing.T) {
+	const last = "20261224-110000"
+	for _, engine := range []string{EnginePostgreSQL, EngineFerretDB, EngineMySQL} {
+		for _, managed := range []bool{true, false} {
+			for name, tc := range map[string]struct {
+				stamp, phase string // no phase: there is no object
+				taken        bool
+			}{
+				"not begun":         {stamp: "20261224-110500"},
+				"never began":       {stamp: "20261224-120000", taken: true},
+				"runs":              {stamp: "20261224-130000", phase: "running"},
+				"left behind":       {stamp: "20261225-110000", phase: "running", taken: true},
+				"completed":         {stamp: "20261224-110500", phase: "completed", taken: true},
+				"failed":            {stamp: "20261224-110500", phase: "failed", taken: true},
+				"succeeded (mysql)": {stamp: "20261224-110500", phase: "Succeeded", taken: true},
+			} {
+				api, cfg, spec := newFakeAPI(), testConfig(), testSpec(engine, map[string]string{EnginePostgreSQL: "17", EngineFerretDB: "2.7", EngineMySQL: "8.4"}[engine])
+				cfg.Backup = BackupConfig{Endpoint: "https://store.invalid", Bucket: "backups", AccessKey: "a", SecretKey: "s"}
+				if managed {
+					cfg.Backup.PlatformManaged, cfg.Backup.InternalStoreNamespace = true, "platform-store-internal"
+				}
+				cfg.Engines[engine] = EngineOffer{Versions: []string{spec.Version}, Replicas: []int{1, 3}}
+				app := BuildApplication(cfg, spec, "svc", "", BuildValues(cfg, spec))
+				block := appValues(app)["backup"].(map[string]any)
+				block["runAt"] = last
+				applyLive(t, api, app)
+				if tc.phase != "" {
+					plural, _, _ := BackupCRFor(engine)
+					id := spec.ID + "-ondemand-" + last
+					api.crs[plural] = map[string]map[string]any{key(NamespaceFor(spec.ProjectID), id): {"metadata": map[string]any{"name": id}, "status": map[string]any{"phase": tc.phase}}}
+				}
+				err := NewWithAPI(api, cfg, "svc").TriggerProjectBackup(t.Context(), spec.ProjectID, spec.ID, tc.stamp)
+				got := dig(appValues(api.apps[key("argocd", spec.ID)]), "backup", "runAt")
+				if tc.taken != (err == nil) || !tc.taken && !isConflict(err) || (got == tc.stamp) != tc.taken {
+					t.Errorf("%s, managed %t, %s: %v, runAt %v", engine, managed, name, err, got)
+				}
+			}
 		}
 	}
 }

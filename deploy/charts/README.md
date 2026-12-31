@@ -500,7 +500,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.8.0`, Kubernetes `0.3.5`, platform
+the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.8.1`, Kubernetes `0.3.5`, platform
 `0.1.11`, sandbox `0.3.2`, services gateway `0.5.4`, registry `0.3.0`, Vault `0.5.1` and Ironic `0.1.1`.
 Ironic `0.1.1` no longer switches a machine back to its recorded power state. The gateway and registry can now use an existing cert-manager
 Issuer or ClusterIssuer. Services gateway `0.5.4` adds an opt-in tenant metering correlation header; `0.5.3` adds the gateway event ID and request start time to the tenant usage log; `0.5.2` takes HAProxy 3.2.31; `0.5.1` retries the reads of the AWS SDKs too, which `0.4.2` left out; `0.4.2` retries an unanswered
@@ -515,6 +515,8 @@ password of a MariaDB database; `0.1.7` lets the Database provider enlarge a vol
 needs; `0.1.6` lets the Database provider delete a pod and a volume claim, which the rebuild of a database
 instance needs; `0.1.5` names the machines that answer for the load balancer addresses
 (`platform.metallb.nodeSelectors`; empty renders what `0.1.4` rendered).
+Database `0.8.1` keeps the backup objects of earlier runs by hand of a PostgreSQL, FerretDB or MySQL database, which the next run
+removed from its list. No database instance restarts.
 Database `0.8.0` adds opt-in [`postgresql.pgaudit`](../../docs/managed-dbaas.md#postgresql-runtime-offers) alongside query statistics on PostgreSQL 18 standard-trixie, and mounts the
 [PostGIS and pg_cron packages](../../docs/managed-dbaas.md#switch-an-option-on-for-a-database) named in `postgresql.extensions`.
 It also has the load balancer of a MySQL database select the proxies of its operator, and lets clients reach the read port 3307

@@ -16,7 +16,8 @@ var postgresMajor = regexp.MustCompile(`^[1-9][0-9]+$`)
 // base backup or a log archive (mysql alone names its backup, which must have
 // succeeded; for mariadb MariaDBRestorePoint reads the store next). The
 // damaged database need not be healthy. This read does not lock the source or
-// make the later create atomic with it.
+// make the later create atomic with it. A refusal whose reason the customer has
+// to know is an httpx.HTTPError.
 func (s *Service) CheckRestoreSource(ctx context.Context, serviceID string, target DatabaseSpec, createdAt string) (bool, error) {
 	if target.RestoreFrom == nil || !Capabilities[target.Engine]["RESTORE"] || target.ProjectID == "" || target.Version == "" ||
 		(target.Engine == EnginePostgreSQL && !postgresMajor.MatchString(target.Version)) ||
@@ -70,7 +71,7 @@ func (s *Service) CheckRestoreSource(ctx context.Context, serviceID string, targ
 		}
 	} else if digStr(app, "status", "sync", "status") != "Synced" || app["operation"] != nil || (phase != "" && phase != "Succeeded") ||
 		!reflect.DeepEqual(compared["source"], source) || !reflect.DeepEqual(compared["destination"], spec["destination"]) {
-		return false, nil
+		return false, s.imageUnderWay(ctx, app)
 	}
 	// The generated Application uses a single chart with inline values.
 	// Do not infer the active store from an unapplied change or a set of
@@ -104,6 +105,25 @@ func (s *Service) CheckRestoreSource(ctx context.Context, serviceID string, targ
 		return s.mysqlBackupSucceeded(ctx, target.ProjectID, id, target.RestoreFrom.BackupName)
 	}
 	return true, nil
+}
+
+// imageUnderWay is the refusal of a restore from a PostgreSQL database whose system image is being changed, or whose
+// indexes are being rebuilt after it; nil when neither is why its last change is not applied.
+func (s *Service) imageUnderWay(ctx context.Context, app map[string]any) error {
+	applied := lastApplied(app)
+	moving := applied != nil && digStr(applied, "helm", "valuesObject", "postgresql", "osBase") != digStr(appValues(app), "postgresql", "osBase")
+	if !moving && s.rebuilds != nil {
+		var r imageRebuild
+		ok, err := s.rebuilds.rows.Get(ctx, s.rebuildKey(digStr(app, "metadata", "name")), &r)
+		if err != nil {
+			return err
+		}
+		moving = ok && r.UID == digStr(app, "metadata", "uid") && r.Phase != "done"
+	}
+	if !moving {
+		return nil
+	}
+	return conflict("restore: the system image of the source database is being changed, or its indexes are being rebuilt. The restore is possible when that is over")
 }
 
 // mysqlBackupSucceeded checks the PerconaServerMySQLBackup a restore names. The

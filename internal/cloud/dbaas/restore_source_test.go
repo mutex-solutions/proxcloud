@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -264,6 +265,23 @@ func TestPostgresRestoreRequiresCurrentSync(t *testing.T) {
 				t.Fatal("stale comparison accepted")
 			}
 		})
+	}
+}
+
+// While the system image moves, a refresh of the source does not help: the customer reads what runs.
+func TestPostgresRestoreSaysThatTheImageMoves(t *testing.T) {
+	for _, before := range []string{"", PostgresOSBase} {
+		cfg, target, app := postgresSourceFixture("pc-d-00000001", "18")
+		was := plainJSON(dig(app, "spec", "source")).(map[string]any)
+		appValues(app)["postgresql"] = map[string]any{"osBase": PostgresOSBase}
+		dig(was, "helm", "valuesObject").(map[string]any)["postgresql"] = map[string]any{"osBase": before}
+		status := app["status"].(map[string]any)
+		status["history"] = []any{map[string]any{"source": was}}
+		status["operationState"] = map[string]any{"phase": "Running"}
+		ok, err := NewWithAPI(&restoreReadAPI{app: app}, cfg, "svc").CheckRestoreSource(t.Context(), "svc", target, "")
+		if moves := before == ""; ok || isConflict(err) != moves || moves && !strings.Contains(err.Error(), "the system image of the source database is being changed") {
+			t.Errorf("from %q: %t, %v", before, ok, err)
+		}
 	}
 }
 

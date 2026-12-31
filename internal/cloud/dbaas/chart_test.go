@@ -420,6 +420,30 @@ func TestChartPlannedRestartAndFirstBackup(t *testing.T) {
 	}
 }
 
+// The chart renders the last run by hand alone, and ArgoCD prunes. The objects before it stay all the same, and do not make
+// the database out of sync, which a restore from it refuses (chart 0.8.1).
+func TestChartKeepsEarlierBackupsByHand(t *testing.T) {
+	cfg := testConfig()
+	cfg.Backup = BackupConfig{Endpoint: "https://s3.example", Bucket: "b", AccessKey: "a", SecretKey: "s"}
+	for engine, kind := range map[string]string{EnginePostgreSQL: "Backup", EngineFerretDB: "Backup", EngineMySQL: "PerconaServerMySQLBackup"} {
+		values, found := BuildValues(cfg, chartSpec(engine, 1)), false
+		StampBackupRun(values, "20261222-010203")
+		for _, d := range renderChart(t, values) {
+			if d["kind"] != kind {
+				continue
+			}
+			found = true
+			annotations, _ := dig(d, "metadata", "annotations").(map[string]any)
+			if annotations["argocd.argoproj.io/sync-options"] != "Prune=false" || annotations["argocd.argoproj.io/compare-options"] != "IgnoreExtraneous" {
+				t.Errorf("%s: %v", engine, annotations)
+			}
+		}
+		if !found {
+			t.Errorf("%s: no backup by hand", engine)
+		}
+	}
+}
+
 // A CloudNativePG Cluster of one instance carries no disruption budget (chart 0.5.2): its budget allows no eviction,
 // so a drain of its node would wait without limit. With more instances the budget stays (the key is absent).
 func TestChartSingleInstanceHasNoPDB(t *testing.T) {
