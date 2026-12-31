@@ -362,7 +362,8 @@ func TestRegistryAndGatewayPinnedCharts(t *testing.T) {
 }
 
 // A move from each version of upgradeFrom to this build's chart gives the registry another image of the front and nothing
-// else. Where mirrors run, their worker, which has the same image, gets it too.
+// else. Where mirrors run, their worker, which has the same image, gets it too. The same holds from the pinned chart to the
+// one in the tree while that waits for its pin.
 func TestRegistryChartMoveChangesOnlyTheFront(t *testing.T) {
 	helm := helmBin(t)
 	c := *embedded(t).Feature(FeatureRegistry)
@@ -372,14 +373,28 @@ func TestRegistryChartMoveChangesOnlyTheFront(t *testing.T) {
 			charts[o.Chart.Version] = o.Chart
 		}
 	}
-	keys := &Secrets{Registry: must(newRegistryKeys(nil))}
+	type chartMove struct {
+		from string
+		old  Chart
+		to   string // the version and the directory or archive of the new chart
+		path string
+	}
+	var moves []chartMove
 	for _, from := range c.UpgradeFrom {
 		old, ok := charts[from]
 		if !ok {
 			t.Fatalf("no kept BOM pins registry chart %s", from)
 		}
+		moves = append(moves, chartMove{from, old, c.Chart.Version, pinnedChart(t, c.Chart)})
+	}
+	const tree = "../../deploy/charts/" + registryChart
+	if raw := must(os.ReadFile(tree + "/Chart.yaml")); !strings.Contains(string(raw), "\nversion: "+c.Chart.Version+"\n") {
+		moves = append(moves, chartMove{c.Chart.Version, c.Chart, "the tree", tree})
+	}
+	keys := &Secrets{Registry: must(newRegistryKeys(nil))}
+	for _, m := range moves {
 		for _, mirrors := range []bool{false, true} {
-			if mirrors && !versionAtLeast(from, "0.3.0") {
+			if mirrors && !versionAtLeast(m.from, "0.3.0") {
 				continue // no mirrors ran on it
 			}
 			in := validInstallation(t)
@@ -390,19 +405,19 @@ func TestRegistryChartMoveChangesOnlyTheFront(t *testing.T) {
 				want = append(want, "Deployment/registry-mirror")
 			}
 			values := registryChartValues(in.renderRegistry(keys))
-			was, is := byKindName(t, helm, pinnedChart(t, old), c.Name, c.Namespace, values), byKindName(t, helm, pinnedChart(t, c.Chart), c.Name, c.Namespace, values)
+			was, is := byKindName(t, helm, pinnedChart(t, m.old), c.Name, c.Namespace, values), byKindName(t, helm, m.path, c.Name, c.Namespace, values)
 			if got := differing(was, is); !slices.Equal(got, want) {
-				t.Errorf("%s to %s, mirrors %t: %v change, want %v", from, c.Chart.Version, mirrors, got, want)
+				t.Errorf("%s to %s, mirrors %t: %v change, want %v", m.from, m.to, mirrors, got, want)
 				continue
 			}
 			for _, name := range want {
 				a := dig(was[name], "spec", "template", "spec", "containers").([]any)[0].(map[string]any)
 				b := dig(is[name], "spec", "template", "spec", "containers").([]any)[0].(map[string]any)
 				if a["image"] == b["image"] {
-					t.Errorf("%s to %s: %s keeps its image", from, c.Chart.Version, name)
+					t.Errorf("%s to %s: %s keeps its image", m.from, m.to, name)
 				}
 				if a["image"] = b["image"]; !sameJSON(was[name], is[name]) {
-					t.Errorf("%s to %s: %s changes in more than the image", from, c.Chart.Version, name)
+					t.Errorf("%s to %s: %s changes in more than the image", m.from, m.to, name)
 				}
 			}
 		}
