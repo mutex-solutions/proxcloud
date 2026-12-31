@@ -11,6 +11,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/paging"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -229,11 +230,48 @@ func (h *Handler) registryLifecyclePreview(w http.ResponseWriter, r *http.Reques
 		h.fail(w, err)
 		return
 	}
-	lines := make([]lifecycleLine, 0, page.Limit)
-	for _, line := range plan.page(page) {
-		lines = append(lines, lifecycleLineOf(p.ID, line))
+	lines, err := h.lifecyclePreviewPage(ctx, es, p.ID, plan, page)
+	if err != nil {
+		h.fail(w, err)
+		return
 	}
 	httpx.Page(w, map[string]any{"lines": lines, "kept": plan.kept, "held": plan.held}, paging.OffsetPaging(page, int64(len(plan.remove))))
+}
+
+// A push can move a tag between activity polls. Do not attach the old dates
+// to a new digest or silently drop rows and leave misleading page totals.
+// Check only this page with portal HEADs: no upstream fetch or pull notes.
+func (h *Handler) lifecyclePreviewPage(ctx context.Context, es *externalservice.ExternalService, project string, plan lifecyclePlan, page paging.Params) ([]lifecycleLine, error) {
+	visible := plan.page(page)
+	lines := make([]lifecycleLine, 0, len(visible))
+	for len(visible) != 0 {
+		// decide groups candidates by repository. Reuse one read-only pass
+		// per group and the registry client's bounded HEAD concurrency.
+		repo := visible[0].repository
+		var tags []string
+		for _, candidate := range visible {
+			if candidate.repository != repo {
+				break
+			}
+			tags = append(tags, candidate.name)
+		}
+		reg, _, err := h.registryClient(es, registryAccess(repo, "pull"))
+		if err != nil {
+			return nil, err
+		}
+		digests, err := reg.manifestDigests(ctx, repo, tags)
+		if err != nil {
+			return nil, registryDown(err)
+		}
+		for i, digest := range digests {
+			if digest != visible[i].digest { // also empty on a missing tag
+				return nil, conflict("A tag in this preview changed or disappeared. Wait for the registry activity update, then preview again")
+			}
+			lines = append(lines, lifecycleLineOf(project, visible[i]))
+		}
+		visible = visible[len(tags):]
+	}
+	return lines, nil
 }
 
 func (h *Handler) registryLifecycleRuns(w http.ResponseWriter, r *http.Request) {
