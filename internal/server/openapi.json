@@ -9540,12 +9540,16 @@
     ],
     "responses": {
       "200": {
-       "description": "Cloud resource, including the access lists for a managed database.",
+       "description": "Cloud resource, including managed database access lists and the freshness of Proxmox security group rules when supported.",
        "headers": {"X-Proxcloud-Api-Level": {"$ref":"#/components/headers/ApiLevel"}},
        "content": {"application/json": {"schema": {"allOf": [
         {"$ref": "#/components/schemas/CloudResourceResponse"},
         {"properties": {"data": {"properties": {"data": {"properties": {
          "database": {"$ref": "#/components/schemas/DatabaseAccess"},
+         "securityGroup": {"type":"object", "properties":{
+          "rulesReadback":{"type":"string", "enum":["live","unavailable"], "description":"Only live confirms this detail read observed the group's current rules. Otherwise the returned rules may be cached."},
+          "security_group_rules":{"type":"array", "items":{"type":"object"}}
+         }},
          "server": {"type":"object", "properties":{
           "networkIds":{"oneOf":[{"type":"object", "additionalProperties":{"type":"string"}}, {"const":"unavailable"}]},
           "securityGroupIds":{"oneOf":[{"type":"array", "items":{"type":"string"}}, {"const":"unavailable"}]}

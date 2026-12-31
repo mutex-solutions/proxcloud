@@ -897,14 +897,16 @@ or image create, `ATTACH`, `DETACH`), send the `id` of its row:
   project's own images is a number too: of the location a new server is made in, or of the server that is rebuilt.
 
 **Reading one resource.** `GET /api/v1/project/{id}/cloud/{resourceId}` (the MCP tool
-`get_cloud_resource`) refreshes four types from their provider before it answers: a server
-(Proxmox), a bucket, a Kubernetes cluster and a managed database (`DATABASE_CLUSTER`). For
-these the answer has what the provider has now: for a database its status, endpoint and
-settings, as a list of the project's databases answers them. The refresh is best effort: when
-the provider cannot be read, the answer is the cached row, with `200`. A Kubernetes cluster or
-a database that is gone from its cluster is archived by that read and answers `404`
-(`Resource not found`), once its row is two minutes old. Every other type answers the cached
-row. A resource of another project answers `404` before any provider is asked.
+`get_cloud_resource`) attempts to refresh a Proxmox server, bucket, Kubernetes cluster, managed database or
+sandbox from its provider. A provider outage normally leaves the cached row available with `200`. An archived
+sandbox answers `404`; a vanished Kubernetes cluster or database is archived and answers `404` once its row is
+two minutes old. A resource of another project answers `404` before any provider is asked.
+
+For a Proxmox `SECURITY_GROUP`, check `data.securityGroup.rulesReadback` on that individual GET.
+`live` means `security_group_rules` came from the named group on this read, including a verified empty list.
+`unavailable` means the group or its rules could not be verified. The response keeps the cached rules for display,
+not as a baseline for edits. The description is always portal metadata. Lists, `LIST_RULES` and older versions
+do not provide this freshness check. This is a configuration read, not evidence that a node has applied a change.
 
 At API level 4, a client with read access can compare these settings without a separate action:
 

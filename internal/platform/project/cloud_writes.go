@@ -352,7 +352,13 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 	var networkIDs, securityGroupIDs any = "unavailable", "unavailable"
 	volumeVerified := false
 	// Best-effort live refresh — never fail the read if the cloud is unreachable.
-	if es, eerr := h.esSvc.Get(r.Context(), cr.ServiceID); eerr == nil && es != nil {
+	es, eerr := h.esSvc.Get(r.Context(), cr.ServiceID)
+	if cr.Type == cloud.TypeSecurityGroup {
+		if eerr != nil {
+			es = nil
+		}
+		cr = h.groupDetail(r.Context(), proj, es, cr)
+	} else if eerr == nil && es != nil {
 		switch {
 		case es.IsProxmox() && cr.Type == cloud.TypeVolume && (cr.UID != "" || es.Config["volumeIdentity"] == true):
 			if ps, err := h.pveFor(es); err == nil {

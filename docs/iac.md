@@ -25,6 +25,9 @@ the portal release. Do not assume that a particular provider version, registry e
 For an imported server read the **detail** row: `data.server.networkIds` maps NIC slots to network IDs,
 and `data.server.securityGroupIds` contains external group IDs. `"unavailable"` is not empty. Read allowed
 public networks from `GET /api/v1/project/{project}/public-networks` with the intended compute service.
+For security groups require `data.securityGroup.rulesReadback: "live"` on the detail GET. Neither a cached
+list nor a missing marker proves that a rule is absent. After a rule write, compare the returned `result.rules`
+and read the group again. If either result is unavailable, stop and reconcile rather than repeating an add.
 For buckets an absent `data.objectLockEnabled` is unknown. For Kubernetes compare customer
 `data.cluster.allowed_cidrs`, not the provider's maintenance ranges. Do not claim that an import verified
 an original password or user data. Stop on ambiguous identity or missing required inputs.
