@@ -1244,6 +1244,9 @@ func (r *rustfsBackend) quotaLeft(ctx context.Context, names []string, except st
 // SetBucketQuota sets the bucket's size cap. An object-count cap does not exist on RustFS. With a project quota
 // a bucket must keep a quota, and all of them together must fit in it.
 func (r *rustfsBackend) SetBucketQuota(ctx context.Context, bucket string, maxSizeBytes, maxObjects int64, enabled bool) error {
+	if err := checkBucketQuota(maxSizeBytes, maxObjects, enabled); err != nil {
+		return err
+	}
 	if enabled && maxObjects > 0 {
 		return ErrBucketFeatureUnsupported
 	}
@@ -1263,7 +1266,7 @@ func (r *rustfsBackend) SetBucketQuota(ctx context.Context, bucket string, maxSi
 	if !owned {
 		return fmt.Errorf("%w: %q", ErrBucketNotOwned, bucket)
 	}
-	if !enabled || maxSizeBytes <= 0 {
+	if !enabled {
 		if r.quotaBytes > 0 {
 			return fmt.Errorf("%w: this project has a storage limit, so every bucket needs a quota", ErrProjectQuotaExceeded)
 		}

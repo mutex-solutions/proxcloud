@@ -375,9 +375,14 @@ func (p NamespacePlacement) Annotations() map[string]string {
 }
 
 var (
-	labelKeyRE   = regexp.MustCompile(`^([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$`)
+	labelKeyRE   = regexp.MustCompile(`^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$`)
 	labelValueRE = regexp.MustCompile(`^([A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)?$`)
 )
+
+// ValidLabel reports whether Kubernetes takes key and value as a label, or as the key and value of a taint.
+func ValidLabel(key, value string) bool {
+	return labelKeyRE.MatchString(key) && strings.Index(key, "/") <= 253 && labelValueRE.MatchString(value)
+}
 
 // Validate refuses a selector that is not label keys and values: the plugin splits the annotation on "," and "=", so
 // anything else would pin the pods to a different selector than the one configured. It refuses a toleration the API
@@ -385,7 +390,7 @@ var (
 // applied, and the plugin parses it on every pod create there, so a bad one would refuse every pod in the namespace.
 func (p NamespacePlacement) Validate() error {
 	for k, v := range p.NodeSelector {
-		if !labelKeyRE.MatchString(k) || !labelValueRE.MatchString(v) {
+		if !ValidLabel(k, v) {
 			return fmt.Errorf("nodeSelector %q=%q is not a label key and value", k, v)
 		}
 	}
@@ -412,7 +417,7 @@ func (p NamespacePlacement) Validate() error {
 		switch {
 		case t.Key == "" && t.Operator != "Exists":
 			bad = "an empty key needs operator Exists"
-		case t.Key != "" && !labelKeyRE.MatchString(t.Key):
+		case t.Key != "" && !ValidLabel(t.Key, ""):
 			bad = "key is not a label key"
 		case !slices.Contains([]string{"", "Equal", "Exists"}, t.Operator):
 			bad = "operator is not Equal or Exists"

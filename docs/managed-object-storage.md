@@ -216,7 +216,7 @@ To stop new buckets without losing usage updates, use [New resources](cloud-inte
   in by a bucket or object ACL, so the policy decides alone. No setting forbids public buckets on a site: a customer who can
   manage a bucket can publish it, in the console or by policy. See [the API](api.md#who-can-use-a-bucket-without-a-key).
 - **Quotas**: a project quota (sum of bucket quotas, enforced by the API) and a per-bucket HARD quota, bytes only
-  (objects are not counted). The store enforces a bucket quota fail-open for a few seconds after a bucket is
+  (objects are not counted). An upload over the quota answers `409` in the console and the API. The store enforces a bucket quota fail-open for a few seconds after a bucket is
   created and it is never a billing guarantee; see `docs/cloud-integration.md`.
 - **Usage and billing**: the services sync runs every 15 minutes and reads the size of every bucket. A run can fail or
   end at its time limit, and the store's usage scanner is delayed; until a size is read the last one stays. The sync

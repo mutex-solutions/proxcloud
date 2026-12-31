@@ -29,7 +29,7 @@ function bytesToGb(b: number): string {
 }
 
 // An empty quota field = unlimited; a non-empty one must parse to a finite number STRICTLY > 0. Zero (and
-// negatives) are rejected because the backend treats maxSizeBytes/maxObjects <= 0 as "unlimited", so a
+// negatives) are rejected because the backend takes 0 and -1 next to a real limit as "unlimited", so a
 // literal 0 would silently mean unlimited rather than "block everything".
 function quotaFieldValid(v: string): boolean {
   if (v.trim() === "") return true

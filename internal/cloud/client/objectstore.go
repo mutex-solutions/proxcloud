@@ -3,10 +3,15 @@ package client
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/shopspring/decimal"
 )
 
@@ -109,6 +114,42 @@ var ErrBucketNotEmpty = errors.New("cloud: the bucket is not empty; delete its o
 
 // ErrObjectStoreBusy is RustFS answering 503 on its quota API for too long: its scanner has not caught up.
 var ErrObjectStoreBusy = errors.New("cloud: object storage is busy, please try again")
+
+// ErrInvalidBucketSetting marks a value of a bucket setting that no store takes: the caller's mistake, named in the text.
+var ErrInvalidBucketSetting = errors.New("invalid bucket setting")
+
+// checkBucketQuota refuses a quota that would limit nothing: the stores read 0 and less as "no limit", so a wrong value
+// would switch the quota off. -1 is how GetBucketSettings says "no limit", for one of the two next to a real one.
+func checkBucketQuota(maxSizeBytes, maxObjects int64, enabled bool) error {
+	if enabled && (maxSizeBytes < -1 || maxObjects < -1 || maxSizeBytes <= 0 && maxObjects <= 0) {
+		return fmt.Errorf("%w: a quota needs maxSizeBytes or maxObjects above 0; send enabled false to remove it", ErrInvalidBucketSetting)
+	}
+	return nil
+}
+
+// StoreRefusal is the HTTP status and the text for a request that the store itself refused with a 4xx because of what was
+// asked. Status 0 is any other error, also the store's refusal of the project's key or clock: nothing the caller sent.
+func StoreRefusal(err error) (status int, msg string) {
+	var reply *smithyhttp.ResponseError
+	var api smithy.APIError
+	if !errors.As(err, &reply) || !errors.As(err, &api) {
+		return 0, ""
+	}
+	status = reply.HTTPStatusCode()
+	switch code := api.ErrorCode(); {
+	case status < 400 || status > 499:
+		return 0, ""
+	case strings.Contains(code, "QuotaExceeded"), strings.Contains(strings.ToLower(api.ErrorMessage()), "quota exceeded"):
+		return http.StatusConflict, "The storage limit of this bucket or project is reached. Delete objects or raise the quota"
+	case code == "NoSuchKey":
+		return http.StatusNotFound, "The bucket has no object of this name"
+	case status == http.StatusUnauthorized, status == http.StatusForbidden && code != "AccessDenied":
+		return 0, ""
+	case status != http.StatusForbidden && status != http.StatusNotFound && status != http.StatusConflict:
+		status = http.StatusBadRequest
+	}
+	return status, strings.TrimSpace("The object store refused the request (" + api.ErrorCode() + "). " + api.ErrorMessage())
+}
 
 // BucketWebsite is a bucket's static-website state. PublicObjects records the security-relevant fact that
 // an enabled website makes every object in the bucket anonymously readable (via a bucket policy).

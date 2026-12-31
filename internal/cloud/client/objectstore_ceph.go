@@ -683,7 +683,8 @@ func (b *cephBackend) UpdateBucketObject(ctx context.Context, bucket, objectName
 	if err := b.needS3(); err != nil {
 		return err
 	}
-	src := bucket + "/" + objectName
+	// The header has to be URL-encoded: stores decode it, and some read a plain plus sign as a space.
+	src := bucket + "/" + strings.NewReplacer("+", "%20", "%2F", "/").Replace(url.QueryEscape(objectName))
 	_, err := b.s3.CopyObject(ctx, &s3.CopyObjectInput{
 		Bucket: &bucket, Key: &objectName, CopySource: &src,
 		Metadata: metadata, MetadataDirective: s3types.MetadataDirectiveReplace,

@@ -3,6 +3,9 @@ package client
 import (
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -255,15 +258,64 @@ func TestParseCustomerPolicyAcceptsRealPolicies(t *testing.T) {
 	}
 }
 
-// COMPLIANCE retention would make the project's RGW user un-purgeable → project undeletable. Refuse it.
-func TestObjectLockRefusesCompliance(t *testing.T) {
-	cc, err := NewCephS3(t.Context(), ObjectStoreConfig{S3Endpoint: "http://x", Region: "us-east-1", RGWUID: "p", ProjectAccessKey: "a", ProjectSecretKey: "b"})
+// A wrong setting is refused with its reason before the store is asked. COMPLIANCE retention is one: it would make the
+// project's RGW user un-purgeable, so the project undeletable.
+func TestInvalidBucketSettingsAreNotSent(t *testing.T) {
+	sent := 0
+	store := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		sent++
+		_, _ = io.Copy(io.Discard, r.Body)
+	}))
+	defer store.Close()
+	cc, err := NewCephS3(t.Context(), ObjectStoreConfig{S3Endpoint: store.URL, Region: "us-east-1", RGWUID: "p", ProjectAccessKey: "a", ProjectSecretKey: "b"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = cc.SetObjectLockDefaults(t.Context(), "b", ObjectLockCompliance, 1)
-	if err == nil || !strings.Contains(err.Error(), "COMPLIANCE") {
-		t.Fatalf("want COMPLIANCE refusal, got %v", err)
+	lock := func(mode string, days int32) func() error {
+		return func() error { return cc.SetObjectLockDefaults(t.Context(), "b1", mode, days) }
+	}
+	lifecycle := func(rules ...LifecycleRule) func() error {
+		return func() error { return cc.SetBucketLifecycle(t.Context(), "b1", rules) }
+	}
+	cors := func(rules ...CORSRule) func() error {
+		return func() error { return cc.SetBucketCORS(t.Context(), "b1", rules) }
+	}
+	get, all := []string{"GET"}, []string{"*"}
+	for _, tc := range []struct {
+		name string
+		set  func() error
+		want string // part of the refusal; empty: the setting is sent
+	}{
+		{"lock", lock("GOVERNANCE", 1), ""},
+		{"lock COMPLIANCE", lock("COMPLIANCE", 1), "COMPLIANCE"},
+		{"lock mode", lock("NONSENSE", 1), "NONSENSE"},
+		{"lock days", lock("GOVERNANCE", 0), "days"},
+		{"lifecycle", lifecycle(LifecycleRule{ID: "r", NoncurrentDays: 3}), ""},
+		{"lifecycle removed", lifecycle(), ""},
+		{"lifecycle without id", lifecycle(LifecycleRule{ExpirationDays: 1}), "no id"},
+		{"lifecycle without action", lifecycle(LifecycleRule{ID: "ok", ExpirationDays: 1}, LifecycleRule{ID: "r"}), `"r" does nothing`},
+		{"lifecycle negative expiration", lifecycle(LifecycleRule{ID: "r", ExpirationDays: -5, NoncurrentDays: 3}), "below 0"},
+		{"lifecycle negative noncurrent", lifecycle(LifecycleRule{ID: "r", ExpirationDays: 3, NoncurrentDays: -1}), "below 0"},
+		{"lifecycle negative abort", lifecycle(LifecycleRule{ID: "r", ExpirationDays: 3, AbortIncompleteMultipartDays: -1}), "below 0"},
+		{"cors", cors(CORSRule{AllowedMethods: corsMethods, AllowedOrigins: all, MaxAgeSeconds: 60}), ""},
+		{"cors removed", cors(), ""},
+		{"cors method", cors(CORSRule{AllowedMethods: []string{"GET", "NONSENSE"}, AllowedOrigins: all}), "NONSENSE"},
+		{"cors without method", cors(CORSRule{AllowedOrigins: all}), "at least one method"},
+		{"cors without origin", cors(CORSRule{AllowedMethods: get}), "one origin"},
+		{"cors empty origin", cors(CORSRule{AllowedMethods: get, AllowedOrigins: []string{""}}), "one origin"},
+		{"cors negative max age", cors(CORSRule{AllowedMethods: get, AllowedOrigins: all, MaxAgeSeconds: -1}), "maxAgeSeconds"},
+	} {
+		sent = 0
+		err := tc.set()
+		if tc.want == "" {
+			if err != nil || sent != 1 {
+				t.Errorf("%s: %v with %d requests, want it sent once", tc.name, err, sent)
+			}
+			continue
+		}
+		if !errors.Is(err, ErrInvalidBucketSetting) || !strings.Contains(err.Error(), tc.want) || sent != 0 {
+			t.Errorf("%s: %v with %d requests, want a refusal with %q and none", tc.name, err, sent, tc.want)
+		}
 	}
 }
 

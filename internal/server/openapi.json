@@ -11013,11 +11013,11 @@
   },
    "/api/v1/project/{id}/cloud/{resourceId}/upload-bucket-file": {
     "post": {
-     "description": "Stream raw object bytes to the bucket row owned by the project, on the bucket's provider. Provide Content-Length, including zero for an empty object. Content-Type is stored on the object; when omitted it defaults to application/octet-stream. The upload may take as long as it needs; it ends with 408 when the sender sends nothing for two minutes.",
+     "description": "Stream raw object bytes to the bucket row owned by the project, on the bucket's provider. Provide Content-Length, including zero for an empty object. Content-Type is stored on the object; when omitted it defaults to application/octet-stream. The upload may take as long as it needs; it ends with 408 when the sender sends nothing for two minutes. 409 when the limit of the bucket or project is reached.",
      "operationId": "postProjectByIdCloudByResourceIdUploadBucketFile",
      "requestBody": {"required":true, "content":{"*/*":{"schema":{"type":"string", "format":"binary"}}}},
      "parameters": [
-      {"in":"query", "name":"objectName", "required":true, "schema":{"type":"string", "minLength":1}},
+      {"in":"query", "name":"objectName", "required":true, "description":"1 to 1024 bytes of UTF-8 without control characters and without . or .. between slashes.", "schema":{"type":"string", "minLength":1, "maxLength":1024}},
       {"in":"header", "name":"Content-Length", "required":true, "schema":{"type":"integer", "format":"int64", "minimum":0}},
      {
       "in": "path",
@@ -11045,6 +11045,7 @@
       "403": {"$ref": "#/components/responses/Error"},
       "404": {"$ref": "#/components/responses/Error"},
       "408": {"$ref": "#/components/responses/Error"},
+     "409": {"$ref": "#/components/responses/Error"},
       "503": {"$ref": "#/components/responses/Error"},
      "default": {
       "$ref": "#/components/responses/Error"

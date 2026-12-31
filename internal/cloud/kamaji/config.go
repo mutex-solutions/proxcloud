@@ -590,7 +590,34 @@ func (s ClusterSpec) ValidateCreate(d ClusterDefaults) error {
 		return fmt.Errorf("cluster: this provider offers no Kubernetes version yet. An operator must publish a Kubernetes node image " +
 			"in Template updates and enter its version on the provider (cluster.versions)")
 	}
-	return s.Validate(d)
+	if err := s.Validate(d); err != nil {
+		return err
+	}
+	// Only here: a cluster that carries one of them already must stay editable.
+	for _, ng := range s.NodeGroups {
+		for _, k := range []string{labelNodeGroup, "topology.kubernetes.io/region", "topology.kubernetes.io/zone"} {
+			if _, ok := ng.Labels[k]; ok {
+				return fmt.Errorf("cluster: node group %q: label %q is set by the platform, leave it out", ng.Name, k)
+			}
+		}
+	}
+	return nil
+}
+
+// kubeletLabels are the keys below kubernetes.io that the kubelet lets a node give itself, next to everything below
+// kubelet.kubernetes.io and node.kubernetes.io (k8s.io/kubelet/pkg/apis, IsKubeletLabel).
+var kubeletLabels = []string{
+	"kubernetes.io/hostname", "kubernetes.io/os", "kubernetes.io/arch", "beta.kubernetes.io/os", "beta.kubernetes.io/arch",
+	"beta.kubernetes.io/instance-type", "topology.kubernetes.io/zone", "topology.kubernetes.io/region",
+	"failure-domain.beta.kubernetes.io/zone", "failure-domain.beta.kubernetes.io/region",
+}
+
+// kubeletRefuses reports whether a kubelet does not start with this label key: its worker would never join.
+func kubeletRefuses(key string) bool {
+	prefix, _, _ := strings.Cut(key, "/")
+	below := func(domain string) bool { return prefix == domain || strings.HasSuffix(prefix, "."+domain) }
+	return strings.Contains(key, "/") && (below("kubernetes.io") || below("k8s.io")) &&
+		!below("kubelet.kubernetes.io") && !below("node.kubernetes.io") && !slices.Contains(kubeletLabels, key)
 }
 
 // Validate rejects an unbuildable spec.
@@ -667,6 +694,16 @@ func (s ClusterSpec) Validate(d ClusterDefaults) error {
 		if ng.RootVolumeGiB == 0 && d.RootVolumeGiB == 0 {
 			return fmt.Errorf("cluster: node group %q: rootVolumeGiB is required (no provider default configured)", ng.Name)
 		}
+		// Kubernetes checks labels and taints only on the worker: with a wrong one it is made and never joins.
+		for _, k := range slices.Sorted(maps.Keys(ng.Labels)) {
+			if !kamajik8s.ValidLabel(k, ng.Labels[k]) {
+				return fmt.Errorf("cluster: node group %q: label %q with value %q is not valid: %s", ng.Name, k, ng.Labels[k], labelRule)
+			}
+			if kubeletRefuses(k) {
+				return fmt.Errorf("cluster: node group %q: label %q is reserved by Kubernetes, a worker cannot join with it. Use a key without kubernetes.io or k8s.io", ng.Name, k)
+			}
+		}
+		taints := map[string]bool{}
 		for _, t := range ng.Taints {
 			obj := taintToObject(t)
 			if obj == nil {
@@ -675,10 +712,24 @@ func (s ClusterSpec) Validate(d ClusterDefaults) error {
 			if effect, _ := obj["effect"].(string); !ValidTaintEffects[effect] {
 				return fmt.Errorf("cluster: node group %q: taint %q: effect must be NoSchedule, PreferNoSchedule or NoExecute", ng.Name, t)
 			}
+			key, _ := obj["key"].(string)
+			value, _ := obj["value"].(string)
+			if !kamajik8s.ValidLabel(key, value) {
+				return fmt.Errorf("cluster: node group %q: taint %q is not valid: %s", ng.Name, t, labelRule)
+			}
+			same := fmt.Sprint(key, ":", obj["effect"])
+			if taints[same] {
+				return fmt.Errorf("cluster: node group %q: two taints have the key and effect %q", ng.Name, same)
+			}
+			taints[same] = true
 		}
 	}
 	return nil
 }
+
+// labelRule is what kamajik8s.ValidLabel asks for, in the words of the answer.
+const labelRule = "a key and a value have up to 63 letters, digits, dashes, underscores and dots and start and end with a letter or digit; " +
+	"a key can have a lowercase domain and a slash in front, a value can be empty"
 
 // ValidNodeGroupName mirrors the chart's own guard (templates/node-group/machine-deployment.yaml).
 func ValidNodeGroupName(name string) bool { return nodeGroupName.MatchString(name) }

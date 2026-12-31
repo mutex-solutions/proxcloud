@@ -2,6 +2,7 @@ package project
 
 import (
 	"io"
+	"mime"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -45,7 +46,7 @@ func TestStreamObject(t *testing.T) {
 	if got := w.Header().Get("Content-Length"); got != "4194304" {
 		t.Fatalf("Content-Length = %q", got)
 	}
-	if w.Header().Get("Content-Type") != "video/mp4" || w.Header().Get("Content-Disposition") != "attachment; filename=a b.mp4" {
+	if w.Header().Get("Content-Type") != "video/mp4" || w.Header().Get("Content-Disposition") != `attachment; filename="a b.mp4"` {
 		t.Fatalf("headers = %v", w.Header())
 	}
 	if w.readsAtWrite != 1 || body.reads < 3 {
@@ -56,5 +57,14 @@ func TestStreamObject(t *testing.T) {
 	streamObject(rec, &client.ObjectStream{Body: io.NopCloser(strings.NewReader("abc")), ContentType: "text/plain", Size: -1}, "a.txt")
 	if _, set := rec.Header()["Content-Length"]; set || rec.Body.String() != "abc" {
 		t.Fatalf("an object of unknown size: headers %v body %q", rec.Header(), rec.Body.String())
+	}
+
+	for _, name := range []string{"x;filename=y.exe", "grüße.txt", `q"x\y.txt`} {
+		rec := httptest.NewRecorder()
+		streamObject(rec, &client.ObjectStream{Body: io.NopCloser(strings.NewReader("")), Size: 0}, "dir/"+name)
+		header := rec.Header().Get("Content-Disposition")
+		if kind, params, err := mime.ParseMediaType(header); err != nil || kind != "attachment" || params["filename"] != name {
+			t.Errorf("%q: header %q is read as %v, %v", name, header, params, err)
+		}
 	}
 }
