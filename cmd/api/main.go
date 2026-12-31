@@ -883,6 +883,11 @@ func run() error {
 				}
 				adminAPIH.SetMetalMaintenance(maintainer)
 				adminAPIH.SetMetalBIOS(maintainer)
+				rentals := project.MetalRentals{Runner: maintainer, Classes: metalClasses(site.Rental.Classes), Orders: cfg.MetalOrderEnabled}
+				for _, i := range site.Rental.Images {
+					rentals.Images = append(rentals.Images, project.MetalImage{ID: i.Slug, Name: i.Name})
+				}
+				projectH.SetMetalRentals(rentals)
 				mmCtx, stopMM := context.WithCancel(ctx)
 				mmDone := make(chan struct{})
 				go func() { defer close(mmDone); maintainer.Run(mmCtx) }()

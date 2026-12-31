@@ -231,7 +231,7 @@ the [maintenance jobs](jobs-scheduling.md#maintenance-jobs) are off: an open ord
 them with a lease that is renewed while the try runs.
 
 `metal.machine/v1` takes one physical machine from enrolment or quarantine to stock, changes the BIOS of one in stock, installs and
-delivers a rental, takes it back, or gives the install engine its record of one again (`internal/platform/metal/job.go`),
+delivers a rental, switches it on and off, takes it back, or gives the install engine its record of one again (`internal/platform/metal/job.go`),
 key `<machine id>/<generation>`. The row in `metal_maintenance` holds the step and, before a request to the install engine
 leaves, that it leaves. A run does one step and returns the job with `Store.Defer`; the lease is renewed while a port VM is
 cloned. It runs with a `rental` section in the Metal site file. A job whose attempts were used up by stopped processes is

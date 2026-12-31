@@ -70,6 +70,25 @@ func (h *Handler) MetalStep(ctx context.Context, id string, step func() (metal.R
 }
 
 func (h *Handler) deleteMetalPort(ctx context.Context, id string) error {
+	return h.withMetalPort(ctx, id, func(ctx context.Context) error {
+		row, err := h.metalNetwork.Port(ctx, id)
+		if err != nil {
+			return err
+		}
+		if row.VMID != 0 || h.metalSite != nil { // without either there is no provider assignment to look for
+			p, err := h.metalPort(ctx, id)
+			if err != nil {
+				return err
+			}
+			if err := p.Delete(ctx); err != nil {
+				return err
+			}
+		}
+		return h.metalNetwork.MarkPortDeleted(ctx, id)
+	})
+}
+
+func (h *Handler) withMetalPort(ctx context.Context, id string, f func(context.Context) error) error {
 	ctx, release, ok, err := h.lockMetalPort(ctx, id, 20*time.Second)
 	if err != nil {
 		return err
@@ -78,20 +97,7 @@ func (h *Handler) deleteMetalPort(ctx context.Context, id string) error {
 		return httpx.NewError(409, 409, "Another operation on this port is running. Try again in a moment")
 	}
 	defer release()
-	row, err := h.metalNetwork.Port(ctx, id)
-	if err != nil {
-		return err
-	}
-	if row.VMID != 0 || h.metalSite != nil { // without either there is no provider assignment to look for
-		p, err := h.metalPort(ctx, id)
-		if err != nil {
-			return err
-		}
-		if err := p.Delete(ctx); err != nil {
-			return err
-		}
-	}
-	return h.metalNetwork.MarkPortDeleted(ctx, id)
+	return f(ctx)
 }
 
 func (h *Handler) lockMetalPort(ctx context.Context, id string, wait time.Duration) (context.Context, func(), bool, error) {

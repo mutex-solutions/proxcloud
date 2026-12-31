@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,7 +20,7 @@ import (
 
 // A maintenance is the time in which the portal itself works on a machine. The generation fences its port VM on the
 // service network, its agent address and its job. Without a lease no project has the machine. With one, the job installs
-// it, takes it back, or gives a lost engine its record again. The row stays held until the work is done or an operator
+// it, takes it back, switches it, or gives a lost engine its record again. The row stays held until the work is done or an operator
 // releases the machine.
 const maintenanceSchema = `
 CREATE TABLE IF NOT EXISTS metal_maintenance (
@@ -33,7 +34,8 @@ CREATE TABLE IF NOT EXISTS metal_maintenance (
 ALTER TABLE metal_maintenance ADD COLUMN IF NOT EXISTS lease_id text REFERENCES metal_leases(id);
 ALTER TABLE metal_machines ADD COLUMN IF NOT EXISTS baseline jsonb;
 CREATE UNIQUE INDEX IF NOT EXISTS metal_maintenance_machine ON metal_maintenance (machine_id) WHERE ended_at IS NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS metal_maintenance_address ON metal_maintenance (site,address) WHERE ended_at IS NULL;
+DROP INDEX IF EXISTS metal_maintenance_address;
+CREATE UNIQUE INDEX IF NOT EXISTS metal_maintenance_agent ON metal_maintenance (site,address) WHERE ended_at IS NULL AND address <> '';
 CREATE UNIQUE INDEX IF NOT EXISTS metal_maintenance_port_vm ON metal_maintenance (service_id,(port_identity->>'VMID')) WHERE port_identity IS NOT NULL;`
 
 // ServiceNetwork is the install and cleaning network of the site file.
@@ -161,23 +163,26 @@ func (s *Store) beginMaintenance(ctx context.Context, jobs *durablejobs.Store, w
 	return m, created, nil
 }
 
-// hold ends what is left of an older maintenance, takes an agent address and queues the job. The caller has locked the
-// machine and, for a rental, its project and lease before it.
+// hold ends what is left of an older maintenance, takes an agent address and queues the job. A power request needs no
+// address: it must not wait for one. The caller has locked the machine and, for a rental, its project and lease before it.
 func (s *Store) hold(ctx context.Context, tx pgx.Tx, jobs *durablejobs.Store, w Wiring, net ServiceNetwork, m Maintenance) (Maintenance, error) {
 	if _, err := tx.Exec(ctx, `UPDATE metal_maintenance SET ended_at=clock_timestamp() WHERE machine_id=$1 AND ended_at IS NULL`, m.MachineID); err != nil {
 		return m, err
 	}
-	if err := s.db.LockXact(ctx, "metal-agent-address:"+w.Site); err != nil {
-		return m, err
-	}
-	address, err := freeAgentAddress(ctx, tx, w.Site, net)
-	if err != nil {
-		return m, err
+	address := ""
+	if !strings.HasPrefix(m.Step, switching) {
+		if err := s.db.LockXact(ctx, "metal-agent-address:"+w.Site); err != nil {
+			return m, err
+		}
+		var err error
+		if address, err = freeAgentAddress(ctx, tx, w.Site, net); err != nil {
+			return m, err
+		}
 	}
 	// A leased machine was stock: an inspection has matched it behind this BMC, whose settings were fixed since then.
 	m.work.Identified = m.LeaseID != ""
 	m.Since = time.Now().UTC()
-	m, err = scanMaintenance(tx.QueryRow(ctx, `WITH m AS (INSERT INTO metal_maintenance
+	m, err := scanMaintenance(tx.QueryRow(ctx, `WITH m AS (INSERT INTO metal_maintenance
 (machine_id,lease_id,site,service_id,address,started_at,started_by,evidence_ref,progress,work) VALUES ($1,nullif($2,''),$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *)
 SELECT machine_id,coalesce(lease_id,''),generation,address,started_at,started_by,evidence_ref,ended_at,progress,work,false FROM m`,
 		m.MachineID, m.LeaseID, w.Site, w.ServiceID, address, m.Since, m.StartedBy, m.EvidenceRef, m.Progress, m.work))
@@ -226,7 +231,7 @@ func freeAgentAddress(ctx context.Context, tx pgx.Tx, site string, net ServiceNe
 			return a.String(), nil
 		}
 	}
-	return "", fmt.Errorf("%w: every agent address of the site file is held", ErrConflict)
+	return "", ErrSiteBusy
 }
 
 // saveMaintenance runs inside the job's Checkpoint or Complete: a run that lost its lease writes nothing.

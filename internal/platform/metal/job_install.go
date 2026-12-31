@@ -36,6 +36,9 @@ const systemActor = "system:metal"
 
 var hostName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
+// ValidHostName: an order may use the name.
+func ValidHostName(s string) bool { return hostName.MatchString(s) }
+
 // Install queues the installation of a reserved rental whose address is bound. It makes no remote call and joins the
 // transaction in ctx, so that an order holds machine, address and job together or nothing. A repeat answers the same
 // work, also after its end.
@@ -60,7 +63,7 @@ func (r *Maintainer) Install(ctx context.Context, leaseID, actor string) (m Main
 			return err
 		}
 		if len(r.Disagreements()) > 0 {
-			return fmt.Errorf("%w: installations are on hold at this site until the records of the engine and the portal agree", ErrConflict)
+			return ErrOnHold
 		}
 		if status != "ENABLED" || l.State != Reserved || mc.StockState != StockLeased || mc.NodeUUID == "" || mc.Identity.Site != r.Wiring.Site {
 			return fmt.Errorf("%w: only a new reservation of an enabled project can be installed", ErrConflict)
@@ -346,6 +349,13 @@ func (r *machineRun) start(ctx context.Context) error {
 		if _, _, err := r.attached(ctx); err != nil {
 			return err
 		}
+	}
+	return r.switchOn(ctx)
+}
+
+// switchOn sends a power-on and waits until the machine is on. The caller has checked that it may.
+func (r *machineRun) switchOn(ctx context.Context) error {
+	if r.m.work.Sent == nil {
 		if err := r.ask(ctx, ""); err != nil {
 			return err
 		}
@@ -415,7 +425,7 @@ func (r *machineRun) firstBoot(ctx context.Context) error {
 	return what
 }
 
-// deliver records the delivery and starts the charge.
+// deliver records the delivery and starts the charge. From this commit on the port controller watches the open port.
 func (r *machineRun) deliver(ctx context.Context) error {
 	b, err := r.Store.Network(ctx, r.l.ID)
 	if err != nil {
@@ -424,6 +434,9 @@ func (r *machineRun) deliver(ctx context.Context) error {
 	done, err := r.Store.rentalStep(ctx, r.l.ID, ConfirmDelivery, "verified", r.ref("delivered"),
 		&DeliveryProof{BootAccessRef: r.ref("first_boot"), WirePolicyRef: r.m.work.WireRef, IP: b.IP, Gateway: b.Gateway}, systemActor)
 	if err != nil {
+		return err
+	}
+	if err := r.Store.maintenanceExec(ctx, `INSERT INTO metal_ports (lease_id,wanted,seen,checked_at) VALUES ($1,'customer','customer',$2)`, r.l.ID, done.RecordedAt); err != nil {
 		return err
 	}
 	return r.Rows.WriteRow(ctx, r.l, r.mc, b, done.RecordedAt)

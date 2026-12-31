@@ -70,6 +70,12 @@ func TestOpenAPIProjectRuntimeShapes(t *testing.T) {
 		{"RunnerPoolJob", zeroMap("vmId", "job", "provenMinutes"), map[string]any{
 			"vmId": "vm1", "job": map[string]any{}, "provenMinutes": 4,
 		}},
+		{"BareMetalOffers", project.BareMetalOffers{}, project.BareMetalOffers{Limit: 1}},
+		{"BareMetalClass", project.BareMetalClass{}, project.BareMetalClass{Currency: "USD", Monthly: "1"}},
+		{"BareMetalImage", project.MetalImage{}, project.MetalImage{}},
+		{"BareMetalNetwork", project.BareMetalNetwork{}, project.BareMetalNetwork{CIDR: "10.0.0.0/24"}},
+		{"BareMetalServer", project.BareMetalServer{}, project.BareMetalServer{Step: "checking", Power: "on", Operation: "off", Fault: "x", KeyName: "k", IP: "10.0.0.10", Gateway: "10.0.0.1",
+			CIDR: "10.0.0.0/24", CreatedAt: now, DeliveredAt: &now, ReturnedAt: &now}},
 		{"FunctionRegistryAuth", function.RegistryAuth{}, function.RegistryAuth{Server: "ghcr.io", Username: "u", Version: "v1"}},
 		{"FunctionRegistryAuthRequest", zeroMap("username", "password"), map[string]any{"server": "ghcr.io", "username": "u", "password": "p"}},
 		{"FunctionRegistryAuthView", zeroMap("server", "username", "setAt"), map[string]any{"server": "ghcr.io", "username": "u", "setAt": now}},
@@ -301,6 +307,13 @@ func TestOpenAPIProjectRuntimeOperations(t *testing.T) {
 		{"POST", "/api/v1/project/{id}/runner-pools/{pool}/resume", "200", "data", "#/components/schemas/RunnerPool", "", "", nil, nil, nil, nil},
 		{"GET", "/api/v1/project/{id}/runner-pools/{pool}/vms", "200", "list", "#/components/schemas/RunnerPoolVM", "", "", nil, nil, nil, nil},
 		{"GET", "/api/v1/project/{id}/runner-pools/{pool}/jobs", "200", "list", "#/components/schemas/RunnerPoolJob", "", "", nil, nil, nil, nil},
+		// physical servers
+		{"GET", "/api/v1/project/{id}/baremetal", "200", "list", "#/components/schemas/BareMetalServer", "", "", nil, nil, nil, nil},
+		{"POST", "/api/v1/project/{id}/baremetal", "202", "data", "#/components/schemas/BareMetalServer", "", "#/components/schemas/BareMetalOrder", nil, nil, nil, []string{"Idempotency-Key"}},
+		{"GET", "/api/v1/project/{id}/baremetal/offers", "200", "data", "#/components/schemas/BareMetalOffers", "", "", nil, nil, nil, nil},
+		{"GET", "/api/v1/project/{id}/baremetal/{server}", "200", "data", "#/components/schemas/BareMetalServer", "", "", nil, nil, nil, nil},
+		{"POST", "/api/v1/project/{id}/baremetal/{server}/power", "202", "data", "#/components/schemas/BareMetalServer", "", "#/components/schemas/BareMetalPowerRequest", nil, nil, nil, nil},
+		{"DELETE", "/api/v1/project/{id}/baremetal/{server}", "202", "data", "#/components/schemas/BareMetalServer", "", "", nil, nil, []string{"name"}, nil},
 		// functions
 		{"GET", "/api/v1/project/{id}/functions", "200", "list", "#/components/schemas/FunctionView", "", "", nil, nil, []string{"location"}, nil},
 		{"POST", "/api/v1/project/{id}/functions", "200", "data", "#/components/schemas/FunctionView", "", "#/components/schemas/FunctionCreateRequest", nil, nil, []string{"serviceId"}, []string{"x-service-id"}},
@@ -345,8 +358,8 @@ func TestOpenAPIProjectRuntimeOperations(t *testing.T) {
 		{"POST", "/api/v1/project/{id}/github/connect", "200", "data", "#/components/schemas/GitHubConnectResponse", "", "#/components/schemas/GitHubConnectRequest", nil, nil, nil, nil},
 		{"POST", "/api/v1/github/callback", "200", "oneOf", "#/components/schemas/GitHubBuildsSelection", "", "#/components/schemas/GitHubCallbackRequest", nil, nil, nil, nil},
 	}
-	if len(cases) != 47 {
-		t.Fatalf("operation table = %d, want 47", len(cases))
+	if len(cases) != 53 {
+		t.Fatalf("operation table = %d, want 53", len(cases))
 	}
 	router := appRouter(&auth.Authenticator{}, mcp.New(slog.Default(), nil, "", "", ""))
 	for _, tc := range cases {

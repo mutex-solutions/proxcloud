@@ -157,16 +157,65 @@ ON CONFLICT (project_id) DO UPDATE SET max_machines=EXCLUDED.max_machines`, proj
 // RentalSelection is the frozen order: a repeat with the same request ID must be equal to it. Install checks and uses
 // the fields after Class.
 type RentalSelection struct {
-	Site   string `json:"site"`
-	Class  string `json:"class"`
-	Name   string `json:"name,omitempty"`    // host name
-	Image  string `json:"image,omitempty"`   // slug of the site file
-	SSHKey string `json:"ssh_key,omitempty"` // public
+	Site    string `json:"site"`
+	Class   string `json:"class"`
+	Name    string `json:"name,omitempty"`     // host name
+	Image   string `json:"image,omitempty"`    // slug of the site file
+	Network string `json:"network,omitempty"`  // VNet that the customer chose
+	KeyName string `json:"key_name,omitempty"` // of the customer's key pair, when he named one
+	SSHKey  string `json:"ssh_key,omitempty"`  // public
+}
+
+// Why an order is refused, for an answer to the customer in other words. Each is an ErrConflict.
+var (
+	ErrNotApproved = fmt.Errorf("%w: project is not approved for Metal rentals", ErrConflict)
+	ErrLimit       = fmt.Errorf("%w: project Metal rental limit reached", ErrConflict)
+	ErrNoStock     = fmt.Errorf("%w: no available Metal stock for this class", ErrConflict)
+	// ErrSiteBusy bounds the work at a site: the agent addresses of its file are the machines it works on at one time.
+	ErrSiteBusy = fmt.Errorf("%w: every agent address of the site file is held", ErrConflict)
+	ErrOnHold   = fmt.Errorf("%w: installations are on hold at this site until the records of the engine and the portal agree", ErrConflict)
+)
+
+// rentable is stock that a class order may take. A machine with recorded GPUs waits for a count of its cards in the
+// project's quota.
+const rentable = `stock_state='available' AND node_uuid <> ''
+AND NOT EXISTS (SELECT 1 FROM metal_gpu_inventories g WHERE g.machine_id=metal_machines.id AND g.card_count > 0)`
+
+// StockNodes lists, by class, the qualified Proxmox nodes on which a machine can be rented now.
+func (s *Store) StockNodes(ctx context.Context, site string) (map[string][]string, error) {
+	rows, err := s.db.Pool.Query(ctx, `SELECT DISTINCT class, node FROM metal_machines JOIN metal_qualifications q
+ON q.site=identity->>'site' AND q.node=identity->>'proxmox_node' AND coalesce(q.record->>'ended','')=''
+WHERE q.site=$1 AND `+rentable+` ORDER BY 1,2`, site)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]string{}
+	var class, node string
+	_, err = pgx.ForEachRow(rows, []any{&class, &node}, func() error {
+		out[class] = append(out[class], node)
+		return nil
+	})
+	return out, err
+}
+
+// ProjectLimit is how many machines a project may rent, ErrNotApproved without a limit record.
+func (s *Store) ProjectLimit(ctx context.Context, projectID string) (n int32, err error) {
+	return projectLimit(s.db.Pool.QueryRow(ctx, limitSQL, projectID))
+}
+
+const limitSQL = `SELECT max_machines FROM metal_project_limits WHERE project_id=$1`
+
+func projectLimit(row row) (n int32, err error) {
+	if err = row.Scan(&n); errors.Is(err, pgx.ErrNoRows) {
+		err = ErrNotApproved
+	}
+	return n, err
 }
 
 // ReserveClass joins an existing transaction so the order writer can hold the
-// address and queue the install in the same commit. It performs no remote I/O.
-func (s *Store) ReserveClass(ctx context.Context, projectID string, in RentalSelection, requestID, actor string) (Lease, bool, error) {
+// address and queue the install in the same commit. It performs no remote I/O. The
+// machine is on one of the nodes, which the caller has just checked; none = any.
+func (s *Store) ReserveClass(ctx context.Context, projectID string, in RentalSelection, requestID, actor string, nodes ...string) (Lease, bool, error) {
 	if !validID(projectID) || !validID(in.Site) || !validID(in.Class) || !validID(requestID) || actor == "" {
 		return Lease{}, false, ErrInvalid
 	}
@@ -192,13 +241,9 @@ func (s *Store) ReserveClass(ctx context.Context, projectID string, in RentalSel
 			return err
 		}
 		if status != "ENABLED" {
-			return fmt.Errorf("%w: project is not enabled", ErrConflict)
+			return ErrSuspended
 		}
-		var maxMachines int32
-		err = tx.QueryRow(ctx, `SELECT max_machines FROM metal_project_limits WHERE project_id=$1`, projectID).Scan(&maxMachines)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("%w: project is not approved for Metal rentals", ErrConflict)
-		}
+		maxMachines, err := projectLimit(tx.QueryRow(ctx, limitSQL, projectID))
 		if err != nil {
 			return err
 		}
@@ -207,13 +252,13 @@ func (s *Store) ReserveClass(ctx context.Context, projectID string, in RentalSel
 			return err
 		}
 		if count >= int64(maxMachines) {
-			return fmt.Errorf("%w: project Metal rental limit reached", ErrConflict)
+			return ErrLimit
 		}
 		var machineID string
-		err = tx.QueryRow(ctx, `SELECT id FROM metal_machines WHERE identity->>'site'=$1 AND class=$2 AND stock_state='available'
-AND node_uuid <> '' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED`, in.Site, in.Class).Scan(&machineID)
+		err = tx.QueryRow(ctx, `SELECT id FROM metal_machines WHERE identity->>'site'=$1 AND class=$2 AND `+rentable+`
+AND (cardinality($3::text[])=0 OR identity->>'proxmox_node'=ANY($3)) ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED`, in.Site, in.Class, append([]string{}, nodes...)).Scan(&machineID)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("%w: no available Metal stock for this class", ErrConflict)
+			return ErrNoStock
 		}
 		if err != nil {
 			return err

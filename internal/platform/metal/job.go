@@ -120,7 +120,7 @@ func (r *Maintainer) Run(ctx context.Context) {
 	}
 	group.Go(func() {
 		for ctx.Err() == nil {
-			if err := errors.Join(r.sweep(ctx), r.sweepReturns(ctx), r.compareRecords(ctx, time.Minute/2)); err != nil && ctx.Err() == nil {
+			if err := errors.Join(r.sweep(ctx), r.sweepReturns(ctx), r.sweepRentals(ctx), r.compareRecords(ctx, time.Minute/2)); err != nil && ctx.Err() == nil {
 				r.Log.Warn("metal machine jobs: look for work that stopped", "err", err)
 			}
 			pause(time.Minute)
@@ -198,7 +198,7 @@ const (
 )
 
 // ended are the steps after the last one. The job is done and the maintenance says how.
-var ended = []string{stepAvailable, stepQuarantined, stepDelivered, stepAdopted, stepAdoptFailed}
+var ended = []string{stepAvailable, stepQuarantined, stepDelivered, stepAdopted, stepAdoptFailed, stepSwitched, stepSwitchFailed}
 
 // RunOnce claims at most one job and runs one step of it.
 func (r *Maintainer) RunOnce(ctx context.Context) (bool, error) {
@@ -242,6 +242,12 @@ func (r *Maintainer) step(ctx context.Context, j *durablejobs.Job, p machinePayl
 				return err
 			}
 			return r.Jobs.Defer(ack, j, 0, "next_step")
+		}
+		// The customer no longer has the machine. A request that has left is followed to its end first: nothing may switch
+		// the machine while a return isolates it.
+		if run.l.State != HandoverVerified && strings.HasPrefix(m.Step, switching) && m.work.Sent == nil {
+			m.Reason = "the rental ended or was quarantined"
+			return run.finish(ack, machineStep{next: stepSwitchFailed})
 		}
 	}
 	why, err := run.held(ctx, def)
@@ -410,6 +416,10 @@ func (m *Maintenance) fail(reason string) {
 	m.Reason = reason
 	if strings.HasPrefix(m.Step, adopting) { // a running rental: its power and its wire are left alone
 		m.enter(stepAdoptFail)
+		return
+	}
+	if strings.HasPrefix(m.Step, switching) {
+		m.enter(stepSwitchFail)
 		return
 	}
 	m.enter(stepFailOff)

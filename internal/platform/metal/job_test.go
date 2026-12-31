@@ -384,13 +384,34 @@ func (p fakePort) Delete(ctx context.Context) error {
 	p.engine.step()
 	defer p.engine.step()
 	id, err := p.journal.PortIdentity(ctx, p.spec.LeaseID)
-	if err != nil || id == nil {
+	if err != nil {
 		return err
+	}
+	if id == nil {
+		return p.gone(ctx)
 	}
 	if *p.stage != pve.PortClosed {
 		p.engine.t.Error("deleted an open port")
 	}
-	return p.journal.ForgetPortIdentity(context.WithoutCancel(ctx), *id)
+	if err := p.journal.ForgetPortIdentity(context.WithoutCancel(ctx), *id); err != nil {
+		return err
+	}
+	return p.gone(ctx)
+}
+
+// gone tells the port controller, which watches the port of a delivered rental.
+func (p fakePort) gone(ctx context.Context) error {
+	s, ok := p.journal.(*metal.Store)
+	if !ok {
+		return nil
+	}
+	if _, err := s.Port(ctx, p.spec.LeaseID); err != nil {
+		if errors.Is(err, metal.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	return s.MarkPortDeleted(ctx, p.spec.LeaseID)
 }
 
 type bench struct {
@@ -437,7 +458,7 @@ func newBench(t *testing.T, ctx context.Context, db *pgdoc.DB, store *metal.Stor
 		Qualified: func(context.Context, metal.Machine) error { return nil },
 		Port: func(_ context.Context, m metal.Machine, h metal.Maintenance, off func(context.Context) error) (metal.ServicePort, error) {
 			return fakePort{engine: e, journal: store.MaintenanceJournal(h), stage: &b.stage, open: pve.PortService, broken: &b.broken, off: off, spec: pve.MetalPortSpec{LeaseID: m.ID, Generation: h.Generation,
-				ServiceID: "pve", Node: m.Identity.ProxmoxNode, ClusterCA: "ca", MAC: m.Identity.DataMAC, WireVLAN: m.Identity.WireVLAN, IP: h.Address}}, nil
+				ServiceID: b.runner.Wiring.ServiceID, Node: m.Identity.ProxmoxNode, ClusterCA: "ca", MAC: m.Identity.DataMAC, WireVLAN: m.Identity.WireVLAN, IP: h.Address}}, nil
 		}}
 	return b
 }

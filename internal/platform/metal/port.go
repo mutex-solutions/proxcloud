@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS metal_ports (
   check_error text NOT NULL DEFAULT '',
   task text NOT NULL DEFAULT '',
   checked_at timestamptz
-);`
+);
+ALTER TABLE metal_ports ADD COLUMN IF NOT EXISTS suspended text NOT NULL DEFAULT '' CHECK (suspended IN ('','asked','stopped'));`
 
 type PortRequest struct {
 	ProjectID   string `json:"project_id"`

@@ -2,7 +2,7 @@
 
 There are two ways to hand over a physical server:
 
-- **Rental:** with a `rental` section in the site file the portal does all of it through the install engine: [stock](#rental-stock-setup), [installation and delivery](#installation-and-delivery-of-a-rental), [return and erase](#return-of-a-rental).
+- **Rental:** with a `rental` section in the site file the portal does all of it through the install engine: [stock](#rental-stock-setup), [installation and delivery](#installation-and-delivery-of-a-rental), [power and suspension](#power-and-suspension), [return and erase](#return-of-a-rental). Customers of approved projects can [do this themselves](#self-service-for-customers).
 - **[Stage A delivery](#stage-a-delivery):** you install the server yourself and connect it with the [port of its lease](metal-a.md#attach-and-detach-the-machine). The portal owns the assignment, the address hold, the delivery and return checkpoints and that port. It does not install an image.
 
 Do not enable either on unqualified hardware. Turning it on is not evidence that the site's wire, power-off guard, image, disks or independent probes are qualified.
@@ -22,7 +22,7 @@ With the Metal ledger enabled and a `rental` section in the [site file](metal-a.
 | `POST /admin-api/v1/metal/machines/{id}/adopt` | `evidence_ref`. Give the engine a new record of a running rental [after the engine lost its database](#when-the-engine-or-the-portal-lost-its-database). `202`. |
 | `GET /admin-api/v1/metal/stock` | List rental-configured machines for this site, including their class, stock state, and reason when present. Uses the Admin API's `marker` and `limit` pagination. `engine_disagreements` is there while the [records of the engine and the portal differ](#when-the-engine-or-the-portal-lost-its-database). |
 
-Configuration does not make a machine available. Only a verified clean can publish stock. A returning or quarantined rental continues to count against the project limit and retains its holds. After verified cleanup, the return transaction moves the machine back to `available` and releases the lease's address and active holds. The previous assignment remains in the ledger; the next assignment receives a new generation. The Stage A operator routes cannot return a rental to stock, and a retired Stage A machine never comes back. These stock routes do not expose customer ordering.
+Configuration does not make a machine available. Only a verified clean can publish stock. A returning or quarantined rental continues to count against the project limit and retains its holds. After verified cleanup, the return transaction moves the machine back to `available` and releases the lease's address and active holds. The previous assignment remains in the ledger; the next assignment receives a new generation. The Stage A operator routes cannot return a rental to stock, and a retired Stage A machine never comes back. Customers order through [routes of their own](#self-service-for-customers).
 
 ### Prepare a machine for stock
 
@@ -57,6 +57,20 @@ After `verify`, the portal saves the machine's boot mode, secure boot state and 
 
 While a machine is prepared or not isolated, its Proxmox provider cannot be changed or removed.
 
+### Self-service for customers
+
+Set `PROXCLOUD_METAL_ORDER_ENABLED=true` on every API replica to let customers order. It needs a `rental` section in the site file. Then, for each project:
+
+1. Attach the project to the Proxmox provider of the site file, in the region of its `site`. It needs a network there: EVPN isolation, a subnet without DHCP.
+2. Approve it with `max_machines` (`PUT /metal/projects/{id}/limit`). Without a limit record every order is refused.
+3. Give each class a price ([rules for physical servers](pricing-rate-card.md#rented-physical-servers)). Where projects are billed, a class without a price is neither offered nor sold.
+
+The project's members use the [customer routes](api.md#physical-servers): offers, order, list, power and return. The portal gives an order any machine of the class that is in stock on a qualified node; the live network and the node are checked right before. Then machine, address, project limit and installation are taken in one transaction, or nothing is. Customers never see the machine ID, its serials, wire, switch or node, and no reason that names them: that is in the log of the API. A machine with [recorded GPUs](metal-gpu-profiles.md) is not rented.
+
+**How much runs at one time** is bounded twice. `max_machines` counts every rental of a project until its machine is erased, so a project that orders and cancels waits for the erase. `agentFirst` to `agentLast` bounds the installations, returns and preparations of the whole site: with every address in use an order is refused, takes nothing and can be tried again. Keep that range as small as the number of machines that your engine and network can install at once. Power requests need none of these addresses.
+
+Without the setting nothing new is offered. Customers still see, switch and return what they rent.
+
 ### Installation and delivery of a rental
 
 An order holds the machine, its private address and the installation in one transaction. It names a host name, an image slug of the site file and a public SSH key. The project must be approved (`max_machines`), and its network must be on the provider of the site file. Every installation, return and preparation that is under way holds one address of `agentFirst` to `agentLast`: that range limits how many run at the same time.
@@ -80,11 +94,24 @@ When the project is not enabled, the job waits before `install_disconnect`, `ins
 
 **When an installation fails,** the first thing that leaves is a power-off, whatever the engine's record says. An engine that stopped in the middle can hold a wrong record and would switch the machine on. Then the port VMs are closed and deleted, and machine and lease are quarantined. Nothing was charged. The address and the project's place stay held until the [return](#return-of-a-rental) is authorized and you release the machine.
 
+### Power and suspension
+
+`POST /api/v1/project/{id}/baremetal/{server}/power` switches a delivered rental. It is work of the machine job (`switch_...` steps in `maintenance`), so it never runs beside a return or an adoption, and one request ends before the next is taken.
+
+- `off` and `reboot` ask the system to shut down. After at most a minute a hard power-off follows, and the BMC must confirm it.
+- `on` waits until the port of the rental was read back open.
+- A failed request ends as `switching_failed` with the reason. It changes neither the port nor the lease, and nothing is quarantined.
+- Power never changes the charge.
+
+**From the delivery to the return the port controller watches the port of the rental**, as it does for a [Stage A lease](metal-a.md#attach-and-detach-the-machine). A change made in Proxmox closes the port and quarantines the rental. Its charge ends at that moment, and only a return leads on.
+
+**When a project is not enabled any more,** the port closes within a pass and the machine gets one graceful shutdown request, never a hard one. Disks, address and lease stay. When the project is enabled again, the port opens after its checks. Then the portal starts the machine, but only if it was on when the portal asked it to shut down. A machine that its customer had switched off stays off. The engine reads the power about every minute: a customer who shuts the system down from inside less than a minute before the suspension gets a machine that runs again.
+
 ### Return of a rental
 
-`POST /metal/leases/{id}/return` records the authorized return. The charge ends at the `recorded_at` of that receipt, however long the rest takes. It also cancels an installation at any step, and works for a disabled project. A project's deletion is refused while a rental is open: it never counts as a return.
+`POST /metal/leases/{id}/return` records the authorized return; the customer's own return is `DELETE /api/v1/project/{id}/baremetal/{server}` with the name of the server. The charge ends at the `recorded_at` of that receipt, however long the rest takes. It also cancels an installation at any step, and works for a disabled project. A project's deletion is refused while a rental is open: it never counts as a return.
 
-The job starts at once. It starts later, and is tried every minute, while a worker of a Kubernetes cluster still has to be detached or no agent address is free.
+The job starts at once. It starts later, and is tried every minute, while a worker of a Kubernetes cluster still has to be detached, a power request is under way or no agent address is free.
 
 | `step` | What happens |
 | --- | --- |
@@ -125,7 +152,7 @@ You can run all of this without a server. The Redfish emulator of [sushy-tools](
 3. Start the engine package with its three networks, stage the agent files and one cloud image, and write the [site file](metal-a.md#site-file-wire-and-engine) with its `rental` section.
 4. [Set up the wire](metal-a.md#set-up-the-wire-on-a-node), qualify the node and publish the port VM template.
 5. Enrol the VM. `system_id` is its libvirt UUID. `serial` is the one that the agent reports; set it in the `sysinfo` of the VM. Send the engine settings, then `prepare`, and follow `maintenance` until the machine is `available`.
-6. Order, wait for `delivered`, log in with the key, then return.
+6. Order, wait for `delivered` and log in with the key. Switch it off and on, disable and enable the project, then return.
 7. Repeat with faults: stop the engine during `install_deploy`, stop the API in every step, cut the VM's power in `erase`, and give the VM a third disk. The VM must never run on the project's network before `install_start`, and never get `available` without two erase references. Read power and disks at the host, not at the engine.
 
 A nested lab proves the sequence. It says nothing about a real BMC, a disk's secure erase, or a switch.

@@ -69,43 +69,62 @@ func (h *Handler) BindMetalNetwork(ctx context.Context, id string, in metal.Netw
 		return metal.NetworkBinding{}, false, err
 	}
 	defer unlock()
-	proj, err := h.svc.GetProjectByID(ctx, in.ProjectID)
+	pool, current, err := h.metalPool(ctx, in, m.Identity)
 	if err != nil {
 		return metal.NetworkBinding{}, false, err
+	}
+	if !pool.Offers(in.IP) {
+		return metal.NetworkBinding{}, false, metal.ErrConflict
+	}
+	return s.BindNetwork(ctx, id, in, pool.Gateway, actor, current)
+}
+
+// metalPool checks the live network for a machine at m, under the SDN lock, and answers its addresses. in needs no
+// address yet; without a CIDR it is the first subnet. current repeats, in the transaction that takes an address, what
+// the database can tell.
+func (h *Handler) metalPool(ctx context.Context, in metal.NetworkRequest, m metal.Identity) (pool externalservice.PVEPublicNetwork, current func(context.Context) error, err error) {
+	proj, err := h.svc.GetProjectByID(ctx, in.ProjectID)
+	if err != nil {
+		return pool, nil, err
 	}
 	es, err := h.esSvc.Get(ctx, in.ServiceID)
 	if err != nil {
-		return metal.NetworkBinding{}, false, err
+		return pool, nil, err
 	}
-	if !h.metalProviderOK(proj, es, m.Identity.Site) {
-		return metal.NetworkBinding{}, false, metal.ErrConflict
-	}
-	if !metalSubnetEligible(es.PVENetworkConfig(), in) {
-		return metal.NetworkBinding{}, false, metal.ErrConflict
+	if !h.metalProviderOK(proj, es, m.Site) {
+		return pool, nil, metal.ErrConflict
 	}
 	row, err := h.cloud.FindByServiceIDAndExternalID(ctx, in.ServiceID, in.VNet)
 	if err != nil {
-		return metal.NetworkBinding{}, false, err
+		return pool, nil, err
 	}
-	if !metalNetworkRowOK(row, in.ProjectID, m.Identity.Site) {
-		return metal.NetworkBinding{}, false, metal.ErrConflict
+	if !metalNetworkRowOK(row, in.ProjectID, m.Site) {
+		return pool, nil, metal.ErrConflict
 	}
 	ps, err := h.pveFor(es)
 	if err != nil {
-		return metal.NetworkBinding{}, false, httpx.NewError(503, 503, "Metal network readback is unavailable")
+		return pool, nil, httpx.NewError(503, 503, "Metal network readback is unavailable")
 	}
-	if err := h.checkMetalNetwork(ctx, es, ps, in, m.Identity); err != nil {
-		return metal.NetworkBinding{}, false, err
+	if in.CIDR == "" {
+		if in.CIDR, _, _, _, _, err = ps.VnetStaticPoolFor(ctx, in.VNet, ""); err != nil {
+			return pool, nil, pveVolumeErr(err)
+		}
+	}
+	if !metalSubnetEligible(es.PVENetworkConfig(), in) {
+		return pool, nil, metal.ErrConflict
+	}
+	if err := h.checkMetalNetwork(ctx, es, ps, in, m); err != nil {
+		return pool, nil, err
 	}
 	cidr, gw, first, last, static, err := ps.VnetStaticPoolFor(ctx, in.VNet, in.CIDR)
 	if err != nil {
-		return metal.NetworkBinding{}, false, pveVolumeErr(err)
+		return pool, nil, pveVolumeErr(err)
 	}
-	pool := externalservice.PVEPublicNetwork{ID: in.VNet, CIDR: cidr, Gateway: gw, Ranges: []string{first + "-" + last}}
-	if !static || cidr != in.CIDR || !pool.Offers(in.IP) {
-		return metal.NetworkBinding{}, false, metal.ErrConflict
+	if !static || cidr != in.CIDR {
+		return pool, nil, metal.ErrConflict
 	}
-	current := func(ctx context.Context) error {
+	pool = externalservice.PVEPublicNetwork{ID: in.VNet, CIDR: cidr, Gateway: gw, Ranges: []string{first + "-" + last}}
+	return pool, func(ctx context.Context) error {
 		p, err := h.svc.repo.findForUpdate(ctx, in.ProjectID)
 		if err != nil {
 			return err
@@ -115,7 +134,7 @@ func (h *Handler) BindMetalNetwork(ctx context.Context, id string, in metal.Netw
 		if err != nil {
 			return err
 		}
-		if !found || !h.metalProviderOK(p, &raw, m.Identity.Site) || es.ObservationGeneration == "" ||
+		if !found || !h.metalProviderOK(p, &raw, m.Site) || es.ObservationGeneration == "" ||
 			externalservice.RawPVEObservationGeneration(&raw) != es.ObservationGeneration || !reflect.DeepEqual(raw.PVENetworkConfig(), es.PVENetworkConfig()) {
 			return metal.ErrConflict
 		}
@@ -124,12 +143,11 @@ func (h *Handler) BindMetalNetwork(ctx context.Context, id string, in metal.Netw
 		if err != nil {
 			return err
 		}
-		if !found || !metalNetworkRowOK(&now, in.ProjectID, m.Identity.Site) || now.ServiceID != in.ServiceID || now.ExternalID != in.VNet {
+		if !found || !metalNetworkRowOK(&now, in.ProjectID, m.Site) || now.ServiceID != in.ServiceID || now.ExternalID != in.VNet {
 			return metal.ErrConflict
 		}
 		return nil
-	}
-	return s.BindNetwork(ctx, id, in, gw, actor, current)
+	}, nil
 }
 
 func metalSubnetEligible(cfg externalservice.PVENetwork, in metal.NetworkRequest) bool {

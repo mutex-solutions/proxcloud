@@ -86,7 +86,7 @@ func (c *Client) fetch(ctx context.Context, path string, limit int64, out any) e
 	return nil
 }
 
-// Assignments lists the name and the assignment of every node of the engine, by UUID.
+// Assignments lists the name, the assignment and the last known power state of every node of the engine, by UUID.
 func (c *Client) Assignments(ctx context.Context) (map[string]Record, error) {
 	out := map[string]Record{}
 	for marker := ""; ; {
@@ -94,11 +94,12 @@ func (c *Client) Assignments(ctx context.Context) (map[string]Record, error) {
 			Nodes []struct {
 				UUID, Name string
 				Provision  string          `json:"provision_state"`
+				Power      string          `json:"power_state"`
 				Instance   json.RawMessage `json:"instance_uuid"`
 			}
 			Next string
 		}
-		if err := c.fetch(ctx, "/v1/nodes?fields=uuid,name,provision_state,instance_uuid&sort_key=uuid&limit=500"+marker, 4<<20, &w); err != nil {
+		if err := c.fetch(ctx, "/v1/nodes?fields=uuid,name,provision_state,power_state,instance_uuid&sort_key=uuid&limit=500"+marker, 4<<20, &w); err != nil {
 			return nil, err
 		}
 		if w.Nodes == nil {
@@ -109,7 +110,7 @@ func (c *Client) Assignments(ctx context.Context) (map[string]Record, error) {
 			if _, twice := out[n.UUID]; twice || !ok || !ValidUUID(n.UUID) || n.Provision == "" {
 				return nil, ErrRead
 			}
-			out[n.UUID] = Record{UUID: n.UUID, Name: n.Name, Provision: n.Provision, Instance: instance}
+			out[n.UUID] = Record{UUID: n.UUID, Name: n.Name, Provision: n.Provision, Power: n.Power, Instance: instance}
 			marker = "&marker=" + n.UUID
 		}
 		if w.Next == "" || len(w.Nodes) == 0 {

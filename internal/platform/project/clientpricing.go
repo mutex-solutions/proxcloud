@@ -42,6 +42,7 @@ type pricingResourceDTO struct {
 	BillingCycles []pricingCycleDTO `json:"billingCycles"`
 	// Error says why the price plan cannot rate this resource of a list. BillingCycles is empty then.
 	Error string `json:"error,omitempty"`
+	rated bool   // a rule set a price, also one of zero
 }
 
 type pricingCycleDTO struct {
@@ -210,7 +211,7 @@ func (h *Handler) priceResource(ctx context.Context, projectID, esID, region str
 	if err != nil {
 		return pricingResourceDTO{}, err
 	}
-	total := decimal.Zero
+	total, rated := decimal.Zero, false
 	for _, plan := range plans {
 		for _, tu := range pricingTimeUnits {
 			rules, err := h.pricing.RulesByPricePlanIDAndTimeUnit(ctx, plan.ID, tu)
@@ -222,6 +223,7 @@ func (h *Handler) priceResource(ctx context.Context, projectID, esID, region str
 				return pricingResourceDTO{}, httpx.NewError(http.StatusUnprocessableEntity, http.StatusUnprocessableEntity, "The price plan cannot rate this resource: "+err.Error())
 			}
 			for _, rr := range results {
+				rated = rated || len(rr.Amounts) > 0
 				for _, a := range rr.Amounts {
 					total = total.Add(toMonthlyPrice(rr.PricePlanRule, a.NetAmount, tu, limits))
 				}
@@ -229,7 +231,7 @@ func (h *Handler) priceResource(ctx context.Context, projectID, esID, region str
 		}
 	}
 
-	dto := pricingResourceDTO{ResourceID: req.ResourceID, Currency: profile.Currency, BillingCycles: []pricingCycleDTO{}}
+	dto := pricingResourceDTO{ResourceID: req.ResourceID, Currency: profile.Currency, BillingCycles: []pricingCycleDTO{}, rated: rated}
 	if len(plans) > 0 {
 		dto.BillingCycles = []pricingCycleDTO{{Type: "month", Value: json.Number(total.String())}}
 	}

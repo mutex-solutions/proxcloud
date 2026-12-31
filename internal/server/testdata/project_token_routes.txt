@@ -477,6 +477,10 @@
 /api/v1/project/{id} DELETE GET=get_project
 /api/v1/project/{id}/access-tokens GET POST
 /api/v1/project/{id}/access-tokens/{tokenId} DELETE
+/api/v1/project/{id}/baremetal GET:read POST:manage
+/api/v1/project/{id}/baremetal/offers GET:read
+/api/v1/project/{id}/baremetal/{server} DELETE:manage GET:read
+/api/v1/project/{id}/baremetal/{server}/power POST:manage
 /api/v1/project/{id}/billing GET=get_project_billing
 /api/v1/project/{id}/billing/{billingProfileId} POST
 /api/v1/project/{id}/cancel DELETE

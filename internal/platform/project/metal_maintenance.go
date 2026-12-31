@@ -72,9 +72,31 @@ func (h *Handler) MetalMaintenancePort(ctx context.Context, n metal.ServiceNetwo
 	return p, nil
 }
 
+// rentalPort shares the port VM of a delivered rental with the port controller: one of the two changes it at a time.
+type rentalPort struct {
+	*pve.MetalPort
+	h *Handler
+}
+
+func (p rentalPort) SetStage(ctx context.Context, stage string) error {
+	return p.h.withMetalPort(ctx, p.LeaseID, func(ctx context.Context) error { return p.MetalPort.SetStage(ctx, stage) })
+}
+
+func (p rentalPort) Delete(ctx context.Context) error {
+	_, err := p.h.metalNetwork.Port(ctx, p.LeaseID)
+	if errors.Is(err, metal.ErrNotFound) { // never delivered: the controller does not know it
+		return p.MetalPort.Delete(ctx)
+	}
+	if err != nil {
+		return err
+	}
+	return p.h.deleteMetalPort(ctx, p.LeaseID)
+}
+
 // MetalRentalPort is the port VM of a rental, between its machine and the network of its project. The machine job opens
-// it with the checks of an operator's attach, once the machine is installed and off.
-func (h *Handler) MetalRentalPort(ctx context.Context, b metal.NetworkBinding, off func(context.Context) error) (*pve.MetalPort, error) {
+// it with the checks of an operator's attach, once the machine is installed and off. From the delivery to the return the
+// port controller watches it.
+func (h *Handler) MetalRentalPort(ctx context.Context, b metal.NetworkBinding, off func(context.Context) error) (metal.CustomerPort, error) {
 	p, err := h.metalPort(ctx, b.LeaseID)
 	if err != nil {
 		return nil, err
@@ -88,5 +110,5 @@ func (h *Handler) MetalRentalPort(ctx context.Context, b metal.NetworkBinding, o
 		}
 		return off(ctx)
 	}
-	return p, nil
+	return rentalPort{p, h}, nil
 }

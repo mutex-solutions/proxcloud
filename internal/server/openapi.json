@@ -1663,6 +1663,267 @@
      "role": {"type": "string", "enum": ["OWNER", "MEMBER"], "description": "Project role: OWNER (project administration) or MEMBER."}
     }
    },
+   "BareMetalClass": {
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "vcpus",
+     "ramMb",
+     "diskGb",
+     "available"
+    ],
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "The `class` of an order."
+     },
+     "name": {
+      "type": "string"
+     },
+     "vcpus": {
+      "type": "integer"
+     },
+     "ramMb": {
+      "type": "integer"
+     },
+     "diskGb": {
+      "type": "integer"
+     },
+     "available": {
+      "type": "boolean",
+      "description": "A server of this class is in stock. The order decides."
+     },
+     "currency": {
+      "type": "string",
+      "description": "Of the project's billing profile."
+     },
+     "monthlyPrice": {
+      "type": "number",
+      "description": "Before tax, by the price plans of the project. Absent where nobody is billed."
+     }
+    }
+   },
+   "BareMetalImage": {
+    "type": "object",
+    "required": [
+     "id",
+     "name"
+    ],
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "The `image` of an order."
+     },
+     "name": {
+      "type": "string"
+     }
+    }
+   },
+   "BareMetalNetwork": {
+    "type": "object",
+    "required": [
+     "id",
+     "name"
+    ],
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "The `networkId` of an order: the `externalId` of the network."
+     },
+     "name": {
+      "type": "string"
+     },
+     "cidr": {
+      "type": "string",
+      "description": "First subnet, from which the server gets its address."
+     }
+    }
+   },
+   "BareMetalOffers": {
+    "type": "object",
+    "required": [
+     "classes",
+     "images",
+     "networks",
+     "limit",
+     "used"
+    ],
+    "properties": {
+     "classes": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/BareMetalClass"
+      },
+      "description": "Without the classes that have no price for this project."
+     },
+     "images": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/BareMetalImage"
+      }
+     },
+     "networks": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/BareMetalNetwork"
+      },
+      "description": "Networks of this project that a server can join."
+     },
+     "limit": {
+      "type": "integer",
+      "description": "How many servers the project may rent at one time."
+     },
+     "used": {
+      "type": "integer",
+      "description": "How many it rents, with those being installed or returned."
+     }
+    }
+   },
+   "BareMetalOrder": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "name",
+     "class",
+     "image",
+     "networkId"
+    ],
+    "description": "Exactly one of keyName and sshPublicKey is needed.",
+    "properties": {
+     "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+      "description": "Host name."
+     },
+     "class": {
+      "type": "string"
+     },
+     "image": {
+      "type": "string"
+     },
+     "networkId": {
+      "type": "string"
+     },
+     "keyName": {
+      "type": "string",
+      "description": "One of the caller's SSH key pairs. Refused for a project token: a key pair belongs to the account."
+     },
+     "sshPublicKey": {
+      "type": "string",
+      "description": "One public key in the authorized_keys format."
+     }
+    }
+   },
+   "BareMetalServer": {
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "state",
+     "class",
+     "image",
+     "networkId",
+     "createdAt"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "installing",
+       "delivered",
+       "suspended",
+       "failed",
+       "returning",
+       "returned"
+      ],
+      "description": "`suspended`: delivered, and without a network for now. `failed`: read `fault`."
+     },
+     "step": {
+      "type": "string",
+      "description": "Of an installation (checking, writing_image, connecting, starting) or a return (disconnecting, erasing)."
+     },
+     "power": {
+      "type": "string",
+      "enum": [
+       "on",
+       "off"
+      ],
+      "description": "As the server's management controller last reported it. Absent when it is not known."
+     },
+     "operation": {
+      "type": "string",
+      "enum": [
+       "on",
+       "off",
+       "reboot"
+      ],
+      "description": "The power request under way. A reboot ends as `on`."
+     },
+     "fault": {
+      "type": "string",
+      "description": "What is wrong and what to do."
+     },
+     "class": {
+      "type": "string"
+     },
+     "image": {
+      "type": "string"
+     },
+     "networkId": {
+      "type": "string"
+     },
+     "keyName": {
+      "type": "string"
+     },
+     "ip": {
+      "type": "string"
+     },
+     "gateway": {
+      "type": "string"
+     },
+     "cidr": {
+      "type": "string"
+     },
+     "createdAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "deliveredAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "The charge starts."
+     },
+     "returnedAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "The return was requested, and the charge ends."
+     }
+    }
+   },
+   "BareMetalPowerRequest": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "action"
+    ],
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "on",
+       "off",
+       "reboot"
+      ]
+     }
+    }
+   },
    "BillingContact": {
     "type": "object",
     "properties": {
@@ -9252,6 +9513,369 @@
     "tags": [
      "project"
     ]
+   }
+  },
+  "/api/v1/project/{id}/baremetal": {
+   "get": {
+    "operationId": "getProjectByIdBaremetal",
+    "description": "List the physical servers that the project rents now, newest first. Project tokens need read level.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Rented servers.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/BareMetalServer"
+           }
+          },
+          "paging": null
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   },
+   "post": {
+    "operationId": "postProjectByIdBaremetal",
+    "description": "Order a physical server. Machine, address and installation are taken together or not at all. A repeat with the same Idempotency-Key answers the first order with the header Idempotency-Replayed; another body under that key is 422. 403: the project is not approved. 409: nothing in stock, limit reached, no price, no free address, or the location is busy. Project tokens need manage level.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 255
+      }
+     }
+    ],
+    "responses": {
+     "202": {
+      "description": "The ordered server. Follow its state.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/BareMetalServer"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/BareMetalOrder"
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/project/{id}/baremetal/offers": {
+   "get": {
+    "operationId": "getProjectByIdBaremetalOffers",
+    "description": "What the project can order. 403: it is not approved. 404: nothing can be ordered here. Project tokens need read level.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Classes, images and networks.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/BareMetalOffers"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
+  "/api/v1/project/{id}/baremetal/{server}": {
+   "get": {
+    "operationId": "getProjectByIdBaremetalByServer",
+    "description": "Read a rented server, also after its return. Project tokens need read level.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "server",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The server.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/BareMetalServer"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   },
+   "delete": {
+    "operationId": "deleteProjectByIdBaremetalByServer",
+    "description": "Return a server, or cancel its installation. The charge ends now and every disk is erased. It cannot be undone. Allowed for a suspended project. Project tokens need manage level.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "server",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "name",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "The name of the server, as a confirmation."
+     }
+    ],
+    "responses": {
+     "202": {
+      "description": "The returned server, also to a repeat.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/BareMetalServer"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
+  "/api/v1/project/{id}/baremetal/{server}/power": {
+   "post": {
+    "operationId": "postProjectByIdBaremetalByServerPower",
+    "description": "Switch a delivered server. off and reboot ask its system to shut down and cut the power after a minute. A server that is switched off is still charged. For a suspended project only off is allowed. Project tokens need manage level.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "server",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "202": {
+      "description": "The server, with the operation under way.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/BareMetalServer"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/BareMetalPowerRequest"
+       }
+      }
+     }
+    }
    }
   },
   "/api/v1/project/{id}/billing": {

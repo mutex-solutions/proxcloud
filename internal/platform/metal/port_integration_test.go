@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -18,10 +19,15 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
+	"github.com/mutex-solutions/proxcloud/internal/platform/org"
+	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
@@ -230,7 +236,7 @@ type portFixture struct {
 // newPortFixture has a lease with an address, on a qualified node, whose offline handover is verified.
 func newPortFixture(t *testing.T) *portFixture {
 	t.Helper()
-	ctx, db, s, _, projectSvc := metalFixture(t)
+	ctx, db, s, _, _ := metalFixture(t)
 	f := &portFixture{t: t, ctx: ctx, db: db, s: s, pve: &fakePVE{group: pve.OwnershipAlias("p", pve.DefaultSecurityGroupName)}}
 	srv := httptest.NewServer(http.HandlerFunc(f.pve.serve))
 	t.Cleanup(srv.Close)
@@ -248,7 +254,10 @@ func newPortFixture(t *testing.T) *portFixture {
 		}
 	}
 	esSvc := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New(""))
-	f.h = project.NewHandler(projectSvc, nil, nil, nil, nil, nil, cloud.NewRepo(db), esSvc, nil, nil, "site")
+	users, orgs, bills := user.NewRepo(db), org.NewRepo(db), billing.NewRepo(db)
+	f.h = project.NewHandler(project.NewService(project.NewRepo(db), orgs, bills, users, nil), project.NewPolicy(org.NewPolicy(orgs)), org.NewService(orgs, bills, nil), users,
+		audit.NewService(audit.NewRepo(db), slog.New(slog.DiscardHandler)), bills, cloud.NewRepo(db), esSvc, pricing.NewRepo(db), nil, "site")
+	f.h.SetPublicIPs(project.NewPublicIPRepo(db))
 	f.h.SetMetalNetwork(s)
 	f.h.SetSDNLock(lock.New(db))
 	f.h.SetIdempotency(db.C("cloudIdempotency"), "a-fixture-key")
@@ -577,7 +586,7 @@ func TestMetalRentalPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	power := errors.New("asked for the power")
-	port := func() *pve.MetalPort {
+	port := func() metal.CustomerPort {
 		t.Helper()
 		p, err := f.h.MetalRentalPort(f.ctx, b, func(context.Context) error { return power })
 		if err != nil {

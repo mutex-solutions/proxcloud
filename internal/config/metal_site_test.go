@@ -44,9 +44,17 @@ func TestMetalSiteFile(t *testing.T) {
 	if err := json.Unmarshal([]byte(metalSiteJSON), &wire); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("PROXCLOUD_METAL_ORDER_ENABLED", "true")
+	if c, err := loadSite(t, metalSiteJSON); err != nil || !c.MetalOrderEnabled {
+		t.Fatalf("orders: %v", err)
+	}
 	delete(wire, "engine")
 	delete(wire, "rental")
 	b, _ := json.Marshal(wire)
+	if _, err := loadSite(t, string(b)); err == nil || !strings.Contains(err.Error(), "PROXCLOUD_METAL_ORDER_ENABLED") {
+		t.Fatalf("orders without a rental site: %v", err)
+	}
+	t.Setenv("PROXCLOUD_METAL_ORDER_ENABLED", "")
 	if c, err := loadSite(t, string(b)); err != nil || c.MetalSite.Engine != nil || c.MetalIronicSite != "" {
 		t.Fatalf("wire alone: %+v %v", c, err)
 	}

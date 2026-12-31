@@ -245,6 +245,7 @@ are, and an empty `csiGatewayTokenId` clears both.
 |---------|-----|-----------|---------|---------|
 | Metal ledger | `PROXCLOUD_METAL_A_ENABLED` | through `api.extraEnv` | `false` | `true` adds the operator routes of [Metal](metal-a.md) to the Admin API. |
 | Metal site file | `PROXCLOUD_METAL_SITE_FILE` | through `api.extraEnv` and `api.extraVolumes` | — | Path of the JSON file with the wire settings and the install engine of the one Metal location ([its fields](metal-a.md#site-file-wire-and-engine)). Needs the ledger. A missing or wrong field refuses startup and is named. |
+| Metal self-service | `PROXCLOUD_METAL_ORDER_ENABLED` | through `api.extraEnv` | `false` | `true` lets members of approved projects [order physical servers](metal-delivery.md#self-service-for-customers). Needs a `rental` section in the site file, otherwise startup is refused. Without it, customers still see, switch and return what they rent. |
 | Metal engine gateway | `PROXCLOUD_METAL_IRONIC_SITE`, `PROXCLOUD_METAL_IRONIC_GATEWAY_SOCKET` | through `api.extraEnv` | — | A site name and the Unix socket of your own read-only gateway, instead of the site file. Together with the site file they refuse startup. |
 
 ### Function builds from GitHub

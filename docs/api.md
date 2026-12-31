@@ -430,6 +430,36 @@ lists the offered modes per provider in `networkModes`. A `PUT` without `network
 network, deleting the network or one of its subnets answers `409`.
 See [pools on a project network](github-runners.md#pools-on-a-project-network).
 
+### Physical servers
+
+Projects that the operator approved can rent physical servers where the location [offers them](metal-delivery.md#self-service-for-customers).
+Paths are below `/api/v1/project/{id}`. Reads need `project:cloud_resource:read`, all others `project:cloud_resource:manage`.
+A [project token](#project-tokens) of level `read` or `manage` works too.
+
+| Route | Request and result |
+|---|---|
+| `GET /baremetal/offers` | `classes` with size, `monthlyPrice` and `available`, `images`, the project's `networks` that a server can join, `limit` and `used`. `403`: the project is not approved. `404`: nothing can be ordered here |
+| `POST /baremetal` | `name` (host name), `class`, `image`, `networkId`, and `keyName` or `sshPublicKey`. Needs the header `Idempotency-Key`. `202` with the server |
+| `GET /baremetal` | The rented servers, newest first |
+| `GET /baremetal/{server}` | One server, also after its return |
+| `POST /baremetal/{server}/power` | `action`: `on`, `off` or `reboot`. `202` with `operation`. A repeat is the same request |
+| `DELETE /baremetal/{server}?name=<name>` | Returns the server, or cancels its installation. `202`, also to a repeat |
+
+`state` is `installing` (with `step`), `delivered`, `suspended`, `failed`, `returning` or `returned`. `fault` says what is wrong and what to do.
+`power` is the last state that the server's management controller reported, and absent when it is not known.
+
+- **Order.** The server gets the lowest free address of the network's first subnet. Machine, address and installation are taken
+  together: a refused order leaves nothing. `409` says why: none of the class in stock, the project's limit, no price for the
+  class, no free address, or a busy location (with `Retry-After`).
+- **Retry.** A repeat with the same key and body answers the first order and `Idempotency-Replayed: true`, also after its return.
+  Another body under that key is `422`. The key belongs to the caller and the project and does not expire.
+- **Charge.** From `deliveredAt` to `returnedAt`. Power does not change it. A failed installation is not charged.
+- **Return.** It erases every disk and cannot be undone. It also works for a suspended project.
+- **Suspended project.** The server loses its network and is asked to shut down. Only `off` and the return are allowed. When the
+  project is active again, the server starts again, unless you had switched it off.
+
+A project cannot be deleted while it rents a server.
+
 ### Bucket usage
 
 A `BUCKET` create on a provider that is `DISABLED` answers `409`; what is there can be read and deleted.
@@ -1060,8 +1090,9 @@ After a failed job, the server's `data.server.fault.message` describes what happ
 state is not a guest health check.
 
 **A rented physical server is no virtual server.** Its row has the type `BAREMETAL_SERVER` and the shape of a `SERVER`, with
-the machine class as its flavor. It exists from the delivery to the return of the rental. A delete and every action of a
-virtual server answer `409` and change nothing.
+the machine class as its flavor. It exists from the delivery to the return of the rental, or until its port was cut off after a change from outside. A
+delete and every action of a virtual server answer `409` and change nothing: use the [routes of physical
+servers](#physical-servers).
 
 **A machine of a Kubernetes cluster is not deleted as a server (from v0.18.0).** The workers of a project's clusters are
 servers of the project. Deleting one there would take the node away without the cluster's knowledge, and nothing would

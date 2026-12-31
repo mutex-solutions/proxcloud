@@ -102,6 +102,9 @@ func (s *Store) held(ctx context.Context, sql string, args ...any) (string, erro
 	return id, err
 }
 
+// ErrAddressTaken: another machine got the address in the meantime.
+var ErrAddressTaken = fmt.Errorf("%w: the address is taken", ErrConflict)
+
 // BindNetwork commits the checked offline network binding with the same IPAM
 // key used by VMs and clusters. The caller holds the portal SDN lock and must
 // read the live VNet before arriving here. No remote I/O runs in this tx.
@@ -158,6 +161,9 @@ func (s *Store) BindNetwork(ctx context.Context, id string, in NetworkRequest, g
 		out = NetworkBinding{LeaseID: id, NetworkRequest: in, Gateway: gateway, RecordedAt: time.Now().UTC(), RecordedBy: actor}
 		_, err = col.InsertOne(ctx, pgdoc.M{"_id": addressID(out), "serviceId": in.ServiceID, "networkId": in.VNet, "ip": in.IP, "prefix": prefix.Bits(),
 			"projectId": in.ProjectID, "serverId": AddressOwner(id), "nic": AddressNIC, "createdAt": out.RecordedAt})
+		if pgdoc.IsDup(err) {
+			return ErrAddressTaken
+		}
 		if err != nil {
 			return err
 		}

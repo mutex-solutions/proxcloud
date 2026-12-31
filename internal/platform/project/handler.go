@@ -131,6 +131,7 @@ type Handler struct {
 	metalNetwork *metal.Store
 	metalSite    *metal.Wiring // SetMetalSite; nil = no Metal site file
 	metalWake    chan struct{} // starts a pass over the ports before the next tick
+	metalRentals *MetalRentals // SetMetalRentals; nil = no rental site
 	// idempotency remembers creates that carried an Idempotency-Key (nil refuses keyed requests);
 	// idempotencyMAC keys the HMAC of their bodies.
 	idempotency    *pgdoc.Store
@@ -473,6 +474,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/project/{id}/resource/count", h.resourceStats)
 	r.Get("/project/{id}/quota-usage", h.quotaUsage)
 	h.runnerRoutes(r)
+	h.bareMetalRoutes(r)
 	r.Get("/project/{id}/gpu-capacity", h.projectGPUCapacity)
 	r.Get("/project/{id}/resource-types", h.resourceTypes)
 	// TLS certificates of the project's load balancers (cloud_lb_certs.go).

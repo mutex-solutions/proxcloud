@@ -133,6 +133,7 @@ type Config struct {
 	MetalIronicSite          string
 	MetalIronicGateway       string     // local authenticating gateway socket; never an upstream URL
 	MetalSite                *MetalSite // PROXCLOUD_METAL_SITE_FILE; nil = none
+	MetalOrderEnabled        bool       // customers of approved projects may order from the rental site
 	MetalDeliveryEnabled     bool       // operator lifecycle, separate from Stage A readback
 	MetalProfilesEnabled     bool       // offline GPU/BIOS operator evidence only
 	MetalWorkerCheckEnabled  bool       // advisory only; never authorizes a join
@@ -370,6 +371,16 @@ func Load() (*Config, error) {
 		if site.Engine != nil {
 			c.MetalIronicSite = site.Site
 		}
+	}
+	switch os.Getenv("PROXCLOUD_METAL_ORDER_ENABLED") {
+	case "", "false":
+	case "true":
+		if c.MetalSite == nil || c.MetalSite.Rental == nil {
+			return nil, fmt.Errorf("PROXCLOUD_METAL_ORDER_ENABLED requires a PROXCLOUD_METAL_SITE_FILE with a rental section")
+		}
+		c.MetalOrderEnabled = true
+	default:
+		return nil, fmt.Errorf("invalid PROXCLOUD_METAL_ORDER_ENABLED: use true or false")
 	}
 	switch os.Getenv("PROXCLOUD_METAL_DELIVERY_ENABLED") {
 	case "", "false":
