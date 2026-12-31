@@ -33,21 +33,21 @@ func (w *exportSink) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// Export streams a tar bundle to an already authorized operator. The caller
-// holds the installation lock and chooses the last verified manifest and
-// current journal head from protected storage. Only a complete write gets a
-// receipt. A receipt cannot prove the operator took the file off-site.
-func (b *VaultBackup) Export(ctx context.Context, m VaultSnapshot, head VaultJournalHead, maxBytes int64, dst io.Writer) (VaultExportReceipt, error) {
-	return b.export(ctx, m, head, VaultJournalHead{}, maxBytes, dst)
+type vaultExportManifest struct {
+	Snapshot        VaultSnapshot    `json:"snapshot"`
+	SnapshotJournal VaultJournalHead `json:"snapshotJournal"`
+	Journal         VaultJournalHead `json:"journal"`
 }
 
+// The caller holds the installation lock and supplies both protected heads.
+// Only a complete write gets a receipt, not proof of off-site custody.
 func (b *VaultBackup) export(ctx context.Context, m VaultSnapshot, head, snapshotHead VaultJournalHead, maxBytes int64, dst io.Writer) (VaultExportReceipt, error) {
-	if b == nil || b.reader == nil || dst == nil || !b.manifestMatches(m, maxBytes) || head.Sequence == 0 {
+	if b == nil || b.reader == nil || dst == nil || !b.manifestMatches(m, maxBytes) || !snapshotHead.valid() {
 		return VaultExportReceipt{}, ErrVaultExport
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Hour)
 	defer cancel()
-	if b.verify(ctx, m, maxBytes) != nil {
+	if b.verifyStored(ctx, m, maxBytes) != nil {
 		return VaultExportReceipt{}, ErrVaultExport
 	}
 	hash := sha256.New()
@@ -74,7 +74,7 @@ func (b *VaultBackup) export(ctx context.Context, m VaultSnapshot, head, snapsho
 	if err != nil {
 		return VaultExportReceipt{}, ErrVaultExport
 	}
-	data, err := b.version(ctx, m)
+	data, err := b.storedVersion(ctx, m)
 	if err != nil {
 		return VaultExportReceipt{}, ErrVaultExport
 	}
@@ -86,10 +86,7 @@ func (b *VaultBackup) export(ctx context.Context, m VaultSnapshot, head, snapsho
 	if n, err := io.Copy(tw, stream); err != nil || n != m.Size || !stream.verified.Load() {
 		return VaultExportReceipt{}, ErrVaultExport
 	}
-	manifest := struct {
-		Snapshot VaultSnapshot    `json:"snapshot"`
-		Journal  VaultJournalHead `json:"journal"`
-	}{m, head}
+	manifest := vaultExportManifest{m, snapshotHead, head}
 	if writeJSON("manifest.json", manifest) != nil || tw.Close() != nil || ctx.Err() != nil {
 		return VaultExportReceipt{}, ErrVaultExport
 	}

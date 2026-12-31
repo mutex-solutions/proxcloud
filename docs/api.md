@@ -3248,7 +3248,7 @@ Under `/api/v1/admin/platform/installations/{id}/vault` the operator goes on fro
 | `POST /custody` | `recipient` (one armored OpenPGP public key) and `fingerprint` (its full one). `200` is the encrypted recovery kit as a file. While a kit waits for its answer, a new one needs `confirm`: `REPLACE RECOVERY KIT <installation ID>`. |
 | `POST /custody/confirm` | `answer`, the challenge inside the kit. `200` has `recipient`, `kitSha256` and `confirmedAt`. |
 | `POST /snapshot` | No body. `200` with `running: false` when the snapshot is verified, `202` with `running: true` while it goes on. |
-| `GET /export` | `200` is a tar stream with the trailer `X-Checksum-Sha256`. A stream that is cut off leaves no receipt. |
+| `GET /export` | `200` is a tar stream with the trailer `X-Checksum-Sha256`: the journal, `sealed.snap` and `manifest.json` with `snapshot`, `snapshotJournal` (the journal head at the time of the snapshot) and `journal` (the head at the export). A stream that is cut off leaves no receipt. |
 | `POST /withdraw` | `rev` and `confirm` (`WITHDRAW VAULT <installation ID>`). Takes a published Vault out of service for a Remove, then answers like `/snapshot`. `/publish` undoes it. |
 
 All but the first need an interactive operator session with service management

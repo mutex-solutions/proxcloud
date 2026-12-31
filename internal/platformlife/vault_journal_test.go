@@ -160,7 +160,7 @@ func TestVaultExportSealedBundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	var dst bytes.Buffer
-	receipt, err := b.Export(t.Context(), m, head, 1<<20, &dst)
+	receipt, err := b.export(t.Context(), m, head, first, 1<<20, &dst)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,11 +189,8 @@ func TestVaultExportSealedBundle(t *testing.T) {
 				t.Error("snapshot bytes changed")
 			}
 		case "manifest.json":
-			var result struct {
-				Snapshot VaultSnapshot
-				Journal  VaultJournalHead
-			}
-			if json.Unmarshal(data, &result) != nil || result.Snapshot != m || result.Journal != head {
+			var result vaultExportManifest
+			if json.Unmarshal(data, &result) != nil || result.Snapshot != m || result.SnapshotJournal != first || result.Journal != head {
 				t.Error("incomplete manifest")
 			}
 		default:
@@ -213,11 +210,11 @@ func (interruptedExport) Write([]byte) (int, error) { return 0, errors.New("priv
 
 func TestVaultExportNoPartialReceipt(t *testing.T) {
 	b, j, m, head := vaultJournalFixture(t)
-	if r, err := b.Export(t.Context(), m, head, 1<<20, interruptedExport{}); err != ErrVaultExport || r != (VaultExportReceipt{}) {
+	if r, err := b.export(t.Context(), m, head, head, 1<<20, interruptedExport{}); err != ErrVaultExport || r != (VaultExportReceipt{}) {
 		t.Error("receipt on disconnect")
 	}
 	clear(j.rows)
-	if r, err := b.Export(t.Context(), m, head, 1<<20, io.Discard); err != ErrVaultExport || r != (VaultExportReceipt{}) {
+	if r, err := b.export(t.Context(), m, head, head, 1<<20, io.Discard); err != ErrVaultExport || r != (VaultExportReceipt{}) {
 		t.Error("receipt on missing journal")
 	}
 }

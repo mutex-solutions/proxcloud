@@ -168,6 +168,17 @@ func (b *VaultBackup) AppendFence(ctx context.Context, cluster string, head Vaul
 	return next, nil
 }
 
+// The bucket and an off-site copy must have the same canonical chain from genesis.
+func (b *VaultBackup) fenceEntry(raw []byte, cluster string, previous VaultJournalHead) (VaultFenceEntry, bool) {
+	var row vaultRecord
+	if json.Unmarshal(raw, &row) != nil || row.InstallationID != b.id || row.ClusterID != cluster || row.Sequence != previous.Sequence+1 ||
+		row.Previous != previous.SHA256 || !row.Entry.valid() || (row.Sequence == 1) != (row.Entry.Action == "genesis") {
+		return VaultFenceEntry{}, false
+	}
+	canonical, err := json.Marshal(row)
+	return row.Entry, err == nil && bytes.Equal(canonical, raw)
+}
+
 // WalkFence verifies the entire prefix against the protected head. The
 // visitor receives tentative rows only: it may stage an export but must not
 // apply decisions until the walk returns success. A journal ahead of this
@@ -205,12 +216,8 @@ func (b *VaultBackup) walkFenceFrom(ctx context.Context, cluster string, walked,
 		if err != nil || !ok {
 			return ErrVaultJournal
 		}
-		var row vaultRecord
-		if json.Unmarshal(raw, &row) != nil || row.InstallationID != b.id || row.ClusterID != cluster || row.Sequence != n || row.Previous != current.SHA256 || !row.Entry.valid() || (n == 1) != (row.Entry.Action == "genesis") {
-			return ErrVaultJournal
-		}
-		canonical, err := json.Marshal(row)
-		if err != nil || !bytes.Equal(canonical, raw) || visit(n, row.Entry) != nil {
+		entry, ok := b.fenceEntry(raw, cluster, current)
+		if !ok || visit(n, entry) != nil {
 			return ErrVaultJournal
 		}
 		current = nextHead(n, raw)

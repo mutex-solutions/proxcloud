@@ -362,7 +362,7 @@ func (j *VaultJobs) checkVaultSite(ctx context.Context, in *Installation, r *vau
 	}
 	// Match the exact version and length now; Save verified the full
 	// bytes. Restore and export fully verify again before use.
-	data, err := rt.Backup.version(ctx, r.LastGood)
+	data, err := rt.Backup.storedVersion(ctx, r.LastGood)
 	if err != nil {
 		return rt, nil, ErrVaultAccessClosed
 	}

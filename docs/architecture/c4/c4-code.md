@@ -444,6 +444,10 @@ snapshot and manifest, and returns size and SHA-256 only for a complete
 bundle. This is neither immutable storage nor proof of an off-site copy.
 `VaultJobs.Export` takes the store reader from the sealed runtime material and
 does not need the voter; the receipt and its audit row are one commit.
+`vault_export_source.go` gives an isolated restore the snapshot from an exported
+copy when the operator mounts one, after it checked the receipt, the manifest,
+the recorded snapshot and the journal chain through both heads. Without the
+mount it reads the store.
 
 `vault_jobs.go` and `vault_job_recovery.go` maintain the verified snapshot,
 journal high-water mark, pending fence and completed export receipt in the

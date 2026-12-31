@@ -177,12 +177,14 @@ In the customer console select the attached location in **Platform → Managed V
 
 ## Export, recovery, patching and removal
 
-**Export and retained copies.** `GET …/vault/export` streams the last verified snapshot, still sealed, as a tar bundle of `sealed.snap`, `manifest.json` and the journal. It needs an interactive operator session with service management permission and does not need the voter. The SHA-256 comes in the trailer `X-Checksum-Sha256` and as `lastExport.sha256` in the status:
+**Export and retained copies.** `GET …/vault/export` streams the last verified snapshot, still sealed, as a tar bundle of `sealed.snap`, `manifest.json` and the journal. It needs an interactive operator session with service management permission and does not need the voter. The SHA-256 comes in the trailer `X-Checksum-Sha256` and as `lastExport.sha256` in the status. The [download script](../deploy/scripts/vault-export.sh) makes a new directory with `export.tar` and `receipt.json` and keeps it only if the size and the SHA-256 match. It needs `curl` and `jq`:
 
 ```sh
-curl -fS -H "Authorization: Bearer $OPERATOR_TOKEN" -o vault-export.tar "$VAULT/export"
-sha256sum vault-export.tar   # must be lastExport.sha256 of the status
+export OPERATOR_TOKEN VAULT   # VAULT as in the recovery kit step
+deploy/scripts/vault-export.sh "$VAULT" vault-export-2026-12-31
 ```
+
+Keep both files together outside the site: [a restore from this copy](#restore-from-an-exported-copy) needs both.
 
 The console's **Export the last backup** holds the file in the browser until it is complete: use the command above for a very large one. A download that stops early, or takes nothing for a minute, ends as a broken transfer and leaves no `lastExport`: delete the file and start again. A verified transfer does not prove the copy was taken off-site. Internal backups are versioned, mutable by store administrators and may share the site's failure domain. Soft-deleting a version or removing a live credential does not erase retained copies. Treat an export as sensitive regional data; keep it away from its matching recovery kit.
 
@@ -205,3 +207,33 @@ The run deletes the Vault first: the Argo CD application, the namespace `vault` 
 At the end the seal, the settings and the status of the Vault are cleared, the provider stays as a disabled record that you can delete, and the projects are no longer attached to it. The portal keeps a record of each deleted namespace. A platform that is installed again can get a new Vault with a new recovery kit; its continuity storage needs [another scope](vault-continuity.md#after-an-abandoned-onboarding).
 
 **Trust:** Namespaces share the regional service. The portal handles plaintext for authorized operations and controls the seal; operators who can administer the hosts, cluster or portal are inside this trust boundary. The normal admin interface is not a secret browser. Keep values, credential material and custody answers out of Helm values, URLs, logs and support bundles.
+
+### Restore from an exported copy
+
+The [recovery procedure](managed-vault-recovery-fence.md#restore-a-snapshot-on-a-new-disk) reads the snapshot from the internal store. When the store or that snapshot is lost, give the portal your exported copy instead. The portal database must still have the record of the snapshot, so export regularly: a copy whose snapshot the recovery no longer lists is refused.
+
+1. On the host that runs the API, put `export.tar` and `receipt.json` of one export in a directory of their own. Both files must be regular files with mode `0600`, and user `10001` must own them and the directory:
+
+   ```sh
+   install -d -o 10001 -g 10001 -m 0700 /srv/vault-recovery
+   install -o 10001 -g 10001 -m 0600 export.tar receipt.json /srv/vault-recovery/
+   ```
+
+2. Mount the directory read-only in the API at `/var/lib/proxcloud/vault-recovery/<installation ID>`. On Helm, with the API pinned to that host as the [continuity storage](vault-continuity.md#independent-online-anchor) requires:
+
+   ```yaml
+   api:
+     extraVolumes:
+       - name: vault-recovery
+         hostPath: {path: /srv/vault-recovery, type: Directory}
+     extraVolumeMounts:
+       - name: vault-recovery
+         mountPath: /var/lib/proxcloud/vault-recovery/pi-1234abcd
+         readOnly: true
+   ```
+
+   On Docker Compose, add the same bind mount to the service `api` in an override file of your own.
+3. Follow the recovery procedure and choose the snapshot of the export: `tar -xOf export.tar manifest.json | jq -r .snapshot.takenAt`.
+4. Remove the mount when the recovery is over.
+
+While the directory is there, a recovery takes the snapshot only from this copy, never from the store. Before it sends anything, the portal compares the receipt, the manifest and the snapshot with its own record, reads the whole file and checks the journal in it from the first entry. A copy that does not match is refused and the attempt is not used. The journal in the copy shows what was known at the time of the export, not what happened later: if the journal in the store is lost too, the recovery ends in `owner_review`. Snapshots and new exports always use the store.

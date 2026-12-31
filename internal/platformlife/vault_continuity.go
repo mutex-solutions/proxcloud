@@ -207,7 +207,11 @@ func ownedVaultFile(info os.FileInfo, perm os.FileMode) bool {
 }
 
 func (c *FileVaultContinuity) open(name string, flags int) (*os.File, error) {
-	f, err := c.root.OpenFile(name, flags|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
+	return openPrivateVaultFile(c.root, name, flags)
+}
+
+func openPrivateVaultFile(root *os.Root, name string, flags int) (*os.File, error) {
+	f, err := root.OpenFile(name, flags|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
 	if err != nil {
 		return nil, err
 	}

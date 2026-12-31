@@ -81,6 +81,7 @@ type snapshotSource interface {
 type VaultBackup struct {
 	id, sealID     string
 	writer, reader *s3.Client
+	recoveryDir    string // operator mount for isolated restores only
 }
 
 func vaultBucket(id string) string { return "pc-vault-snapshots-" + id }
@@ -121,7 +122,8 @@ func (in *Installation) VaultBackupStore(writer, reader S3Key) (*VaultBackup, er
 			Credentials: credentials.NewStaticCredentialsProvider(k.AccessKey, k.SecretKey, ""), RetryMaxAttempts: 1,
 			RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired, ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired})
 	}
-	return &VaultBackup{id: in.ID, sealID: in.Status.Vault.SealID, writer: client(writer), reader: client(reader)}, nil
+	return &VaultBackup{id: in.ID, sealID: in.Status.Vault.SealID, writer: client(writer), reader: client(reader),
+		recoveryDir: "/var/lib/proxcloud/vault-recovery/" + in.ID}, nil
 }
 
 // Save publishes nothing on failure. The caller must have checked live
@@ -155,7 +157,7 @@ func (b *VaultBackup) saveStream(ctx context.Context, stream func(context.Contex
 		}
 		return VaultSnapshot{}, ErrVaultBackup
 	}
-	if m.Version == "" || m.Size == 0 || b.verify(ctx, m, maxBytes) != nil {
+	if m.Version == "" || m.Size == 0 || b.verifyStored(ctx, m, maxBytes) != nil {
 		return VaultSnapshot{}, ErrVaultBackup
 	}
 	return m, nil
@@ -229,7 +231,7 @@ func (b *VaultBackup) upload(ctx context.Context, m *VaultSnapshot, src io.Reade
 	return nil
 }
 
-func (b *VaultBackup) version(ctx context.Context, m VaultSnapshot) (io.ReadCloser, error) {
+func (b *VaultBackup) storedVersion(ctx context.Context, m VaultSnapshot) (io.ReadCloser, error) {
 	get, err := b.reader.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(vaultBucket(b.id)), Key: &m.Object, VersionId: &m.Version})
 	if err != nil || get.Body == nil {
 		return nil, ErrVaultBackup
@@ -241,8 +243,8 @@ func (b *VaultBackup) version(ctx context.Context, m VaultSnapshot) (io.ReadClos
 	return get.Body, nil
 }
 
-func (b *VaultBackup) verify(ctx context.Context, m VaultSnapshot, maxBytes int64) error {
-	data, err := b.version(ctx, m)
+func (b *VaultBackup) verifyStored(ctx context.Context, m VaultSnapshot, maxBytes int64) error {
+	data, err := b.storedVersion(ctx, m)
 	if err != nil {
 		return err
 	}
