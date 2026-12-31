@@ -199,6 +199,11 @@ func (f *Front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rt, known := parse(r.Method, r.URL.Path)
 	p, token := readPass(f.PassKey, f.Host, r.Header.Get("Authorization"), time.Now())
 	if p == nil {
+		// Only this error makes containerd before 1.7.28 drop a pass that is over and ask for a new one.
+		if scheme, _, _ := strings.Cut(r.Header.Get("Authorization"), " "); strings.EqualFold(scheme, "bearer") {
+			f.challenge(w, rt, `,error="invalid_token"`)
+			return
+		}
 		f.challenge(w, rt)
 		return
 	}
@@ -825,8 +830,9 @@ func (f *Front) token(w http.ResponseWriter, r *http.Request) {
 	busy(w, down)
 }
 
-// challenge is the 401 that sends a client to /token, with the scope it needs when the path names a repository.
-func (f *Front) challenge(w http.ResponseWriter, rt route) {
+// challenge is the 401 that sends a client to /token, with the scope it needs when the path names a repository, and more
+// parameters behind it.
+func (f *Front) challenge(w http.ResponseWriter, rt route, more ...string) {
 	v := fmt.Sprintf(`Bearer realm="https://%s/token",service="%s"`, f.Host, f.Host)
 	if rt.name != "" {
 		actions := rt.action
@@ -835,7 +841,7 @@ func (f *Front) challenge(w http.ResponseWriter, rt route) {
 		}
 		v += fmt.Sprintf(`,scope="repository:%s:%s"`, rt.name, actions)
 	}
-	w.Header().Set("WWW-Authenticate", v)
+	w.Header().Set("WWW-Authenticate", v+strings.Join(more, ""))
 	refuse(w, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required")
 }
 

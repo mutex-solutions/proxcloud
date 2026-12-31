@@ -2867,7 +2867,9 @@ when a Remove left that provider disabled: delete it under Cloud providers first
   restore from an older backup: the message says so, and nothing is changed. The Check says both before the apply. A volume in
   a namespace that no run made is never recorded, so a Remove leaves it.
 - **Space comes back late.** Zot looks every 15 minutes and removes what no image names once it is an hour old, an image without
-  a tag seven days after its push, but for the parts of a multi-platform image that stays. On a test site the space of a deleted
+  a tag seven days after its push, but for the parts of a multi-platform image that stays. It never
+  removes what is attached to an image (signatures, SBOMs); the portal does, within about a day after the image is gone, by
+  its daily look at the images that were pulled or signed. On a test site the space of a deleted
   image of 700 MB was back after 47 minutes.
 - **There is no copy of the images outside the host.** Object storage and its deletion do not touch them: switching object
   storage off with the delete-data approval leaves the registry's volume, record and certificate as they are.

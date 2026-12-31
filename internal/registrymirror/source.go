@@ -203,6 +203,12 @@ func rate(s string) string {
 }
 
 func (j *copyJob) read(method, path string) (*http.Response, int) {
+	return j.readOnce(method, path, true)
+}
+
+// readOnce logs in after a 401, when it may: the first one of a copy asks for a login, and a later one can mean that the
+// token has ended (Docker Hub's last about five minutes). A 401 right after a login is a refusal.
+func (j *copyJob) readOnce(method, path string, login bool) (*http.Response, int) {
 	req, err := http.NewRequestWithContext(j.ctx, method, j.source+path, nil)
 	if err != nil {
 		return nil, 503
@@ -223,11 +229,11 @@ func (j *copyJob) read(method, path string) (*http.Response, int) {
 		return res, 200
 	}
 	res.Body.Close()
-	if res.StatusCode == 401 && j.auth == "" {
+	if res.StatusCode == 401 && login {
 		if code := j.login(res); code != 200 {
 			return nil, code
 		}
-		return j.read(method, path)
+		return j.readOnce(method, path, false)
 	}
 	if res.StatusCode == 404 && path == "manifests/"+j.req.Tag {
 		return nil, 404

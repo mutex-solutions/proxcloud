@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
@@ -226,6 +227,7 @@ func storeRegistryNotes(ctx context.Context, db *pgdoc.DB, service string, notes
 
 // Check names daily. Only unknown tags and old pulls with no matching tag
 // need a HEAD: an untagged image (including an index part) can still exist.
+// Once such an image is gone, what was attached to it goes too.
 func (h *Handler) scanRegistry(ctx context.Context, es *externalservice.ExternalService) error {
 	db := h.cloud.DB()
 	tags := db.C("registry_tags")
@@ -249,7 +251,7 @@ func (h *Handler) scanRegistry(ctx context.Context, es *externalservice.External
 		if repo < c.After || repo == c.After && c.Through == "" || !registry.InProject(id, repo) {
 			continue
 		}
-		reg, _, err := h.registryClient(es, registryAccess(repo, "pull"))
+		reg, _, err := h.registryClient(es, registryAccess(repo, "pull", "delete"))
 		if err != nil {
 			return err
 		}
@@ -299,6 +301,7 @@ func (h *Handler) scanRegistry(ctx context.Context, es *externalservice.External
 			refs = slices.DeleteFunc(refs, func(ref string) bool { return ref <= c.Through })
 		}
 		slices.Sort(refs)
+		live := sync.OnceValues(func() ([]registryTag, error) { return reg.tagged(ctx, repo) })
 		// Keep progress on a slow volume without holding locks during HEADs.
 		for {
 			n := min(250, len(refs))
@@ -306,13 +309,22 @@ func (h *Handler) scanRegistry(ctx context.Context, es *externalservice.External
 			if err != nil {
 				return err
 			}
-			var gone []string
 			var notes []registryNote
 			for i, digest := range found {
 				ref := refs[i]
 				if strings.Contains(ref, ":") { // only digests contain a colon
-					if digest == "" {
-						gone = append(gone, ref)
+					if digest != "" {
+						continue
+					}
+					// The record is the only trace of the image: it goes last, and one by one, so that a slow run gets on.
+					if err := reg.removeReferrers(ctx, repo, ref, live); ctx.Err() != nil {
+						return ctx.Err()
+					} else if err != nil {
+						slog.Warn("registry activity: what was attached to an image that is gone is left to the next inventory", "repository", repo, "digest", ref, "err", err)
+						continue
+					}
+					if _, err := pulls.DeleteByID(ctx, es.ID+"/"+repo+"@"+ref); err != nil {
+						return err
 					}
 				} else if digest != "" {
 					notes = append(notes, registryNote{repo, ref, digest})
@@ -325,11 +337,6 @@ func (h *Handler) scanRegistry(ctx context.Context, es *externalservice.External
 			if err := db.WithTx(ctx, func(ctx context.Context) error {
 				if err := storeRegistryNotes(ctx, db, es.ID, notes, &c.ScanStart); err != nil {
 					return err
-				}
-				if len(gone) != 0 {
-					if _, err := pulls.DeleteMany(ctx, pgdoc.M{"serviceId": es.ID, "repository": repo, "digest": pgdoc.M{"$in": gone}}); err != nil {
-						return err
-					}
 				}
 				if c.Through == "" {
 					filter["pushedAt"] = pgdoc.M{"$lte": cutoff}

@@ -605,6 +605,33 @@ class Activity(RegistryTest):
         gone(targets["only-young"], 30)
         check(set())
 
+    def test_attached(self):
+        """Zot keeps a signature when its image is gone, so the portal removes it, through the front. A signature of cosign's
+        older form stays too: its image may be in another repository, and Zot's deleteReferrers would not know."""
+        image = self.repo.image("v1")
+        manifest = json.loads(self.repo.manifest(self.repo.blob(b"signature")))
+        manifest["subject"] = {"mediaType": MANIFEST, "digest": image, "size": 1}
+        signature = self.put(digest(json.dumps(manifest).encode()), json.dumps(manifest).encode())
+        older = self.repo.image(f"sha256-{'c' * 64}.sig")
+        marker = self.repo.image("marker")
+        self.assertEqual(self.delete("v1", image, self.poll()), 202)
+        end = time.monotonic() + 60
+        while self.head(image):
+            self.assertLess(time.monotonic(), end, "the image without a tag is still there")
+            time.sleep(0.5)
+        # Two more passes at least: the marker goes after the image.
+        self.assertEqual(self.delete("marker", marker, self.poll()), 202)
+        while self.head(marker):
+            self.assertLess(time.monotonic(), end, "the marker is still there")
+            time.sleep(0.5)
+        time.sleep(2 * self.delays[0] + 2)
+        self.assertEqual(self.head(signature), signature)
+        self.assertEqual(self.head(f"sha256-{'c' * 64}.sig"), older)
+        status, _, data = call("GET", f"{self.repo.path}/referrers/{image}", self.portal, port=self.port)
+        self.assertEqual((status, [m["digest"] for m in json.loads(data)["manifests"]]), (200, [signature]))
+        self.assertEqual(call("DELETE", self.path + signature, self.portal, port=self.port)[0], 202)
+        self.assertIsNone(self.head(signature))
+
     def test_push_versus_delete(self):
         """SC2: race identical and different pushes beside a HEAD-only control through the stand-in."""
         layer = self.repo.blob(b"race")

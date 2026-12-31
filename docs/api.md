@@ -2219,12 +2219,14 @@ What the answer of the `DELETE` says, once the tag is gone:
 | `true` | `false` | The image is deleted |
 | `false` | `false` | The image stays: another tag names it, it is a part of another multi-platform image, or a function came to need it meanwhile |
 | `false` | `true` | The registry failed after the tag was deleted. The image can still be pulled by its digest. A job of the job scheduler tries again every 5 minutes until it is deleted, unless it has a tag again or a function needs it by then. While the scheduler is off nothing tries again, and the image goes with the registry's own clean-up: an image without a tag goes once its push is more than 7 days ago |
-| `true` | `true` | The image is deleted, and the registry failed on one that was inside it. It goes in the same two ways |
+| `true` | `true` | The image is deleted, and the registry failed on one that was inside it, or on a signature or SBOM attached to it. It goes in the same two ways |
 
 - A function needs the image of every deployment it keeps, the last 10: what it runs, and what it can be rolled back to. A
   tag of such an image can be deleted once the function was deployed until the image left the last 10, or once the function
   is deleted. An image with more than 100 images inside it is a `409` as long as a function names any image of that repository by
   its digest: the portal does not look through more.
+- Signatures, SBOMs and other artifacts attached to a deleted image (manifests with it as their `subject`) go with it, unless they
+  have a tag of their own.
 - An image inside a multi-platform image goes with it, unless it has a tag of its own or belongs to another image too.
 - The space comes back with the registry's clean-up, within about an hour.
 - A push to the repository during a delete may have to be repeated. A multi-platform push that shares an image with the

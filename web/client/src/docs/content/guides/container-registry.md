@@ -40,9 +40,9 @@ Every tag in **Images** has **View image report**, for its exact digest. ProxClo
 ## Space
 
 - **The quota** is one number for the project, and everything counts: images, layers and uploads that did not finish. When it is reached a push is refused with the reason. Pulls go on. **Not measured yet** on the page means that the portal has no count of what is there; the quota holds all the same. The first count comes about ten minutes after the first push: refresh the page then, and ask your operator if there is still none.
-- **Delete images** on the page, tag by tag. The image goes with its last tag, unless another image still needs it: a part of a multi-platform image that you keep stays, without a tag too. An image that a function needs cannot be deleted.
+- **Delete images** on the page, tag by tag. The image goes with its last tag, and with it the signatures and SBOMs attached to it, unless another image still needs it: a part of a multi-platform image that you keep stays, without a tag too. An image that a function needs cannot be deleted.
 - **What comes back is the space that no other image uses**, within about an hour and not at once. Layers that images share stay until the last of these images is gone.
-- **An image without a tag is deleted once its push is more than 7 days ago**, but for the parts of a multi-platform image that stays. When you push a new image under the same tag, the older one has no tag any more. It can go minutes later if it was pushed a week ago, so give an image you still need a tag of its own.
+- **An image without a tag is deleted once its push is more than 7 days ago**, but for the parts of a multi-platform image that stays. When you push a new image under the same tag, the older one has no tag any more. It can go minutes later if it was pushed a week ago, so give an image you still need a tag of its own. Signatures and SBOMs attached to it follow within about a day, when the image was pulled or signed before. One that has a tag of its own stays until you delete that tag; this includes the `sha256-….sig` tags of older cosign versions.
 - **A push has to finish within an hour** of its first layer. On a slow line, push large images in smaller layers.
 
 ## What to rely on
