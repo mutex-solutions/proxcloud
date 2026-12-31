@@ -522,6 +522,7 @@ A project cannot be deleted while it rents a server.
 ### Bucket usage
 
 A `BUCKET` create on a provider that is `DISABLED` answers `409`; what is there can be read and deleted.
+A `BUCKET` create on a RustFS store answers `400` for a name that the S3 gateway reserves, such as `assets` or `admin`.
 If the store changes during creation, the portal also returns `409` and does not record the bucket on the new store.
 Check the bucket list before trying again.
 

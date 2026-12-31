@@ -561,7 +561,7 @@ type createRecorder struct {
 
 func (c *createRecorder) Failed(err error) { c.err = err }
 
-// bucketCreateConflict is the 409 answer for the object-store errors a bucket create can hand back to the caller.
+// bucketCreateConflict is the 409 (400 for a reserved name) answer for the object-store errors a bucket create can hand back to the caller.
 // ErrStoreUserMissing means the store was installed again and does not know the project's S3 user until its
 // credentials are rotated.
 func bucketCreateConflict(err error) *httpx.HTTPError {
@@ -569,6 +569,8 @@ func bucketCreateConflict(err error) *httpx.HTTPError {
 	case errors.Is(err, client.ErrBucketNameTaken):
 		return httpx.NewError(http.StatusConflict, http.StatusConflict,
 			"Bucket name is already taken — S3 bucket names are globally unique")
+	case errors.Is(err, client.ErrBucketNameReserved):
+		return httpx.BadRequest("This bucket name is reserved by the object store. Choose another name")
 	case errors.Is(err, client.ErrStoreUserMissing):
 		return httpx.NewError(http.StatusConflict, http.StatusConflict,
 			"The object store does not know this project's S3 user, for example because it was installed again. Rotate the S3 credentials of this project, then try again")

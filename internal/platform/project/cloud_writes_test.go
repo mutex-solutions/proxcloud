@@ -22,6 +22,9 @@ func TestBucketCreateStoreUserMissing(t *testing.T) {
 	if herr := bucketCreateConflict(fmt.Errorf("%w: photos", client.ErrBucketNameTaken)); herr == nil || herr.Status != http.StatusConflict || !strings.Contains(herr.Msg, "already taken") {
 		t.Fatalf("a taken name: %+v", herr)
 	}
+	if herr := bucketCreateConflict(fmt.Errorf("%w: assets", client.ErrBucketNameReserved)); herr == nil || herr.Status != http.StatusBadRequest || !strings.Contains(herr.Msg, "reserved") {
+		t.Fatalf("a reserved name: %+v", herr)
+	}
 	if herr := bucketCreateConflict(fmt.Errorf("rustfs: attach policy pc-p1: boom")); herr != nil {
 		t.Fatalf("another error mapped to %+v", herr)
 	}
