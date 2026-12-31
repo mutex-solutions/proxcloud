@@ -144,7 +144,7 @@ func (b *VaultBackup) saveStream(ctx context.Context, stream func(context.Contex
 	stamp := time.Now().UTC()
 	var run [16]byte
 	rand.Read(run[:])
-	m := VaultSnapshot{InstallationID: b.id, SealID: b.sealID, ClusterID: clusterID, TakenAt: stamp, Control: control, ServerVersion: "2.7.4", Voter: peers.Voter, Voters: peers.Voters}
+	m := VaultSnapshot{InstallationID: b.id, SealID: b.sealID, ClusterID: clusterID, TakenAt: stamp, Control: control, ServerVersion: vault.ServerVersion, Voter: peers.Voter, Voters: peers.Voters}
 	m.Object = "snapshots/" + clusterID + "/" + b.sealID + "/" + stamp.Format("20060102T150405Z") + "-" + hex.EncodeToString(run[:]) + ".snap"
 	err := stream(ctx, maxBytes, func(stream io.Reader) error {
 		return b.upload(ctx, &m, stream, maxBytes, space, record)

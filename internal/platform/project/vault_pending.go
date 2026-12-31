@@ -36,7 +36,7 @@ func (l *vaultQuota) settleSecret(ctx context.Context, ns vaultItemMetadata, ser
 			return vault.ErrIdentity
 		}
 	}
-	slot.CreatedAt = h.CreatedAt.UTC()
+	slot.CreatedAt, slot.Version = h.CreatedAt.UTC(), h.Current
 	return l.complete(ctx, q, slot)
 }
 
@@ -63,8 +63,10 @@ func (l *vaultQuota) repairSlot(ctx context.Context, ns vaultItemMetadata, servi
 			}
 			return l.complete(ctx, q, slot)
 		}
-		_, err = ns.Key(ctx, service, name)
+		var key vault.Key
+		key, err = ns.Key(ctx, service, name)
 		if err == nil {
+			slot.Version = key.Latest
 			return l.complete(ctx, q, slot)
 		}
 	} else {

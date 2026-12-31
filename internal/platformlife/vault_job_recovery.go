@@ -2,14 +2,10 @@ package platformlife
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"io"
-	"slices"
 	"time"
 
-	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
@@ -210,29 +206,26 @@ func (j *VaultJobs) export(ctx context.Context, id string, dst io.Writer, audit 
 	return receipt, err
 }
 
-// VaultRecoveryEvidence comes from the independently verified portal and
-// journal recovery histories, not operator-supplied sequence numbers. A journal
-// ahead of the portal needs a separate, trusted head (e.g. independently
-// preserved evidence), not a head discovered by listing the mutable bucket.
-type VaultRecoveryEvidence struct {
-	CaseID                            string
-	PortalUntouched, JournalUntouched bool
-	JournalHead                       VaultJournalHead
-}
-
+// The phases of a recovery case. Each is committed before the next step starts,
+// and until the restore is sent its work is safe to repeat. The ones after the
+// restore are the three values of VaultRecoveryAction.
 const (
-	vaultRecoveryFenced    = "recovery_fenced"
-	vaultRecoveryPosting   = "restore_posting"
-	vaultRecoveryStopped   = "restore_stopped"
-	vaultRecoveryUncertain = "restore_uncertain"
+	vaultRecoveryFenced    = "recovery_fenced"   // closed to customers, the old voter still runs
+	vaultRecoverySourceOff = "source_stopped"    // no pod uses a Vault disk
+	vaultRecoveryClaimed   = "target_claimed"    // the new claim is recorded
+	vaultRecoveryStarting  = "starting_target"   // its empty voter starts
+	VaultRecoveryReady     = "target_ready"      // the empty voter is proven: RestoreVault may run
+	vaultRecoveryPosting   = "restore_posting"   // the snapshot may be on its way
+	vaultRecoveryStopped   = "restore_stopped"   // refused before it was sent
+	vaultRecoveryUncertain = "restore_uncertain" // sent, or prepared to be sent, and not confirmed
 )
 
+// vaultRecoveryAnchor is the independent side of a case. It gives the case one
+// restore attempt, which nothing in the portal can give back.
 type vaultRecoveryAnchor interface {
+	recoveryState(ctx context.Context, id, cluster, seal string) (caseID string, spent bool, err error)
+	FenceRecovery(ctx context.Context, id, cluster, seal, caseID string) (VaultJournalHead, error)
 	RecoveryHead(ctx context.Context, id, cluster, seal, caseID string) (VaultJournalHead, error)
-}
-
-type vaultRecoveryDispatchAnchor interface {
-	vaultRecoveryAnchor
 	consumeRecoveryDispatch(ctx context.Context, id, cluster, seal, caseID string, head VaultJournalHead, dispatch vaultRestoreDispatch) error
 }
 
@@ -248,119 +241,6 @@ func (d vaultRestoreDispatch) valid() bool {
 	return vaultClusterID.MatchString(d.TargetVolumeUID) && sha256Hex.MatchString(d.SnapshotVersionSHA256) && sha256Hex.MatchString(d.SnapshotSHA256)
 }
 
-// BeginVaultRecovery records an already independently fenced case in the
-// portal. An operator must isolate ingress and stop jobs before restoring
-// anything; this operation is not an assertion that any copy was untouched.
-// The independent fence remains if subsequent portal writes are rolled back.
-func (j *VaultJobs) BeginVaultRecovery(ctx context.Context, id, caseID string) error {
-	if j == nil || !vaultClusterID.MatchString(caseID) {
-		return ErrVaultRestore
-	}
-	anchor, ok := j.anchor().(vaultRecoveryAnchor)
-	if !ok {
-		return ErrVaultAccessClosed
-	}
-	return j.Store.withVaultJob(ctx, id, vaultMutation, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
-		if !r.matchesSite(in) || r.busy(time.Now()) {
-			return ErrVaultAccessClosed
-		}
-		head, err := anchor.RecoveryHead(ctx, id, r.ClusterID, r.SealID, caseID)
-		if err != nil || !head.valid() {
-			return ErrVaultAccessClosed
-		}
-		if r.Recovery.Phase != "" {
-			if r.Recovery.Phase == vaultRecoveryFenced && r.Recovery.CaseID == caseID && r.Recovery.IndependentlyFenced == head {
-				return nil
-			}
-			return ErrVaultAccessClosed
-		}
-		r.Recovery = vaultRecovery{Phase: vaultRecoveryFenced, CaseID: caseID, IndependentlyFenced: head, StartedAt: time.Now().UTC()}
-		return j.Store.saveVaultJob(ctx, r)
-	})
-}
-
-// Restore attempts normal restore only; never force or retry. All outcomes
-// after the durable posting checkpoint are closed, including a successful
-// restore that needs journal replay or grant rebuild. No phase cuts over.
-func (j *VaultJobs) Restore(ctx context.Context, id string, b *VaultBackup, p VaultRestoreProof, evidence VaultRecoveryEvidence,
-	target *vault.Client, restoreToken string) (VaultRecoveryAction, error) {
-	if j == nil {
-		return "", ErrVaultRestore
-	}
-	var action VaultRecoveryAction
-	err := j.Store.withVaultJob(ctx, id, vaultMutation, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
-		anchor, anchored := j.anchor().(vaultRecoveryDispatchAnchor)
-		if !anchored || !r.matchesSite(in) || r.Recovery.CaseID != evidence.CaseID || r.Recovery.Phase != vaultRecoveryFenced ||
-			!r.Site.Custody.matches(id, r.SealID, time.Now().UTC()) || r.Site.Challenge != nil ||
-			p.OldVolumeUID != in.Status.Vault.Workload.VolumeUID ||
-			slices.ContainsFunc(in.Status.Vault.Workload.members(), func(m VaultMember) bool { return m.VolumeUID == p.TargetVolumeUID }) || !r.verifiedSnapshot() || !r.LastGood.Control.Valid() || !b.boundTo(id, r.SealID) || !p.matches(r.LastGood) || target == nil || restoreToken == "" {
-			return ErrVaultRestore
-		}
-		if r.busy(time.Now()) {
-			return ErrVaultBusy
-		}
-		// Use the site-bound scoped reader, not a root or operator-selected
-		// store endpoint. Caller-supplied b remains part of the internal proof
-		// contract for installation/generation, but does not select the source.
-		material, err := r.openMaterial(j.Store.Keys)
-		if err != nil {
-			return ErrVaultRestore
-		}
-		backup, err := in.VaultBackupStore(material.Writer, material.Reader)
-		if err != nil {
-			return ErrVaultRestore
-		}
-		defer backup.closeIdleConnections()
-		// Made and saved before the one restore attempt, so that no crash can
-		// leave a restored voter with logins that nobody knows.
-		sec, err := j.Store.Secrets(ctx, id)
-		if err != nil {
-			return ErrVaultRestore
-		}
-		logins, err := in.prepareRecoveryLogins(j.Store.Keys, sec, evidence.CaseID, material)
-		if err != nil || j.Store.saveRecoveryLogins(ctx, sec) != nil {
-			return ErrVaultRestore
-		}
-		independentHead, err := anchor.RecoveryHead(ctx, id, r.ClusterID, r.SealID, evidence.CaseID)
-		if err != nil || !independentHead.valid() || independentHead != r.Recovery.IndependentlyFenced {
-			return ErrVaultAccessClosed
-		}
-		var workErr error
-		workCtx, cancel := context.WithTimeout(ctx, 70*time.Minute)
-		defer cancel()
-		action, workErr = r.restore(workCtx, time.Now().UTC(), p.TargetVolumeUID, j.Store.saveVaultJob, func() error {
-			if err := backup.restoreIsolated(workCtx, r.LastGood, p, target, restoreToken, func(dispatchCtx context.Context) error {
-				// The local posting checkpoint is on the lock-owning DB session.
-				// Re-read it after readback and before consuming the independent
-				// permit. A locally rolled-back copy cannot reissue that permit.
-				checkPosting := func() bool {
-					current, err := j.Store.vaultJob(dispatchCtx, id)
-					return err == nil && current.matchesSite(in) && current.Recovery == r.Recovery && current.LastGood == r.LastGood
-				}
-				version := sha256.Sum256([]byte(r.LastGood.Version))
-				dispatch := vaultRestoreDispatch{TargetVolumeUID: p.TargetVolumeUID, SnapshotVersionSHA256: hex.EncodeToString(version[:]), SnapshotSHA256: r.LastGood.SHA256}
-				return guardVaultRestoreDispatch(dispatchCtx, checkPosting, func() error {
-					return anchor.consumeRecoveryDispatch(dispatchCtx, id, r.ClusterID, r.SealID, evidence.CaseID, independentHead, dispatch)
-				})
-			}); err != nil {
-				return err
-			}
-			if verifyRestoredVault(workCtx, target, logins, r.ClusterID, r.LastGood.Control) != nil ||
-				in.useRecoveryLogins(j.Store.Keys, sec, logins, &material) != nil || j.Store.saveRecoveryLogins(workCtx, sec) != nil ||
-				r.sealMaterial(j.Store.Keys, material) != nil {
-				return ErrVaultRestoreUncertain
-			}
-			return nil
-		}, func() VaultRecoveryAction {
-			return r.recoveryAction(evidence, independentHead, func(best, previous VaultJournalHead) bool {
-				return backup.walkFence(workCtx, r.ClusterID, best, previous, ignoreVaultFence) == nil
-			})
-		})
-		return workErr
-	})
-	return action, err
-}
-
 func guardVaultRestoreDispatch(ctx context.Context, checkPosting func() bool, consume func() error) error {
 	if ctx.Err() != nil || !checkPosting() || consume() != nil || !checkPosting() || ctx.Err() != nil {
 		return ErrVaultRestoreUncertain
@@ -368,26 +248,24 @@ func guardVaultRestoreDispatch(ctx context.Context, checkPosting func() bool, co
 	return nil
 }
 
-func (r *vaultJobRecord) recoveryAction(evidence VaultRecoveryEvidence, independentHead VaultJournalHead, walk func(best, previous VaultJournalHead) bool) VaultRecoveryAction {
-	best := evidence.JournalHead
+// recoveryAction compares the portal's head with the independent one, which the
+// case fenced. What else was put back is what the operator said when it opened.
+func (r *vaultJobRecord) recoveryAction(walk func(best, previous VaultJournalHead) bool) VaultRecoveryAction {
+	best := r.Recovery.IndependentlyFenced
 	state := VaultFenceState{
-		PortalUntouched: evidence.PortalUntouched, JournalUntouched: evidence.JournalUntouched,
+		PortalUntouched: r.Recovery.PortalUntouched, JournalUntouched: r.Recovery.JournalUntouched,
 		PortalSequence: r.Head.Sequence, JournalSequence: best.Sequence,
 	}
-	state.JournalVerified = r.Pending == nil && r.Head.valid() && best.valid() && best == independentHead &&
-		best.Sequence >= r.Head.Sequence && walk(best, r.Head)
+	state.JournalVerified = r.Pending == nil && r.Head.valid() && best.valid() && best.Sequence >= r.Head.Sequence && walk(best, r.Head)
 	return state.Next()
 }
 
-func (r *vaultJobRecord) restore(ctx context.Context, now time.Time, volume string, save func(context.Context, *vaultJobRecord) error,
+func (r *vaultJobRecord) restore(ctx context.Context, save func(context.Context, *vaultJobRecord) error,
 	post func() error, next func() VaultRecoveryAction) (VaultRecoveryAction, error) {
-	if r.Recovery.Phase != "" && r.Recovery.Phase != vaultRecoveryFenced {
+	if r.Recovery.Phase != VaultRecoveryReady {
 		return "", ErrVaultAccessClosed
 	}
-	r.Recovery.Phase, r.Recovery.TargetVolumeUID, r.Recovery.SnapshotVersion = vaultRecoveryPosting, volume, r.LastGood.Version
-	if r.Recovery.StartedAt.IsZero() {
-		r.Recovery.StartedAt = now
-	}
+	r.Recovery.Phase, r.Recovery.TargetVolumeUID, r.Recovery.SnapshotVersion = vaultRecoveryPosting, r.Recovery.Target.VolumeUID, r.Recovery.Source.Version
 	if err := save(ctx, r); err != nil {
 		return "", err
 	}

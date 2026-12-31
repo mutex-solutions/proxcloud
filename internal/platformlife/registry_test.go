@@ -1078,7 +1078,7 @@ func TestForeignRegistryClaimSurvivesARemove(t *testing.T) {
 	}
 	cur, _ := Current()
 	for _, want := range [][]string{{"vm-9999-pvc-now"}, {"vm-9999-pvc-before", "vm-9999-pvc-now"}} {
-		vols, err := platformVolumes(t.Context(), cur.BOM, now, wl)
+		vols, err := platformVolumes(t.Context(), cur.BOM, now, nil, wl)
 		if got := registryVolumes(&Installation{Status: Status{Volumes: vols}}); err != nil || !slices.Equal(got, want) {
 			t.Errorf("listed %v %v, want %v", got, err, want)
 		}

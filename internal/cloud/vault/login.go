@@ -13,10 +13,13 @@ const (
 	evidencePolicy    = "pc-vault-evidence"
 	snapshotPolicy    = "pc-vault-snapshot-reader"
 	recoveryPolicy    = "pc-vault-recovery"
+	restorePolicy     = "pc-vault-restore"
 	provisionerTTL    = 300
 	evidenceTTL       = 300
 	snapshotTTL       = 2700
 	recoveryTTL       = 300
+	// The source is read and checked once more between this login and the POST.
+	restoreTTL = 4200
 )
 
 // AppRole is one login of the installation, never a value for a status or log.
@@ -95,6 +98,24 @@ func (c *Client) WithVaultEvidence(ctx context.Context, roleID, secretID string,
 }
 func (c *Client) WithVaultSnapshot(ctx context.Context, roleID, secretID string, use func(string) error) error {
 	return c.withRole(ctx, roleID, secretID, snapshotPolicy, snapshotTTL, use)
+}
+
+// WithVaultRestore is the one login of an empty restore target (RestoreInit).
+// The restored storage does not know its token, so a revocation that fails
+// after use says nothing: only use decides.
+func (c *Client) WithVaultRestore(ctx context.Context, roleID, secretID string, use func(string) error) error {
+	if use == nil {
+		return ErrInvalid
+	}
+	ran, result := false, error(nil)
+	err := c.withRole(ctx, roleID, secretID, restorePolicy, restoreTTL, func(token string) error {
+		ran, result = true, use(token)
+		return result
+	})
+	if ran {
+		return result
+	}
+	return err
 }
 func (c *Client) withRole(ctx context.Context, roleID, secretID, policy string, maxTTL int, use func(string) error) error {
 	if use == nil || !(AppRole{roleID, secretID}).valid() {

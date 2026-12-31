@@ -133,7 +133,7 @@ func TestVaultJobsRestoreNeverReopensOrRetries(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, _, m, head := vaultJournalFixture(t)
-			r := vaultJobRecord{Head: head, LastGood: m}
+			r := vaultJobRecord{Head: head, LastGood: m, Recovery: vaultRecovery{Phase: VaultRecoveryReady, Source: m}}
 			var disk vaultJobRecord
 			save := func(_ context.Context, s *vaultJobRecord) error {
 				if s.Recovery.Phase != vaultRecoveryPosting && !tc.saveFinal {
@@ -156,7 +156,7 @@ func TestVaultJobsRestoreNeverReopensOrRetries(t *testing.T) {
 				}
 				return tc.action
 			}
-			action, err := r.restore(t.Context(), time.Now(), "isolated-pvc", save, post, next)
+			action, err := r.restore(t.Context(), save, post, next)
 			want := tc.post
 			if !tc.saveFinal {
 				want = ErrVaultRestoreUncertain
@@ -164,7 +164,7 @@ func TestVaultJobsRestoreNeverReopensOrRetries(t *testing.T) {
 			if err != want || action != tc.action || disk.Recovery.Phase != tc.phase || !disk.closed() {
 				t.Fatalf("action: %s, phase: %s, error: %v", action, disk.Recovery.Phase, err)
 			}
-			if _, err := disk.restore(t.Context(), time.Now(), "same-pvc", save, post, next); err != ErrVaultAccessClosed || calls != 1 {
+			if _, err := disk.restore(t.Context(), save, post, next); err != ErrVaultAccessClosed || calls != 1 {
 				t.Fatal("terminal fence retried target", err, calls)
 			}
 		})

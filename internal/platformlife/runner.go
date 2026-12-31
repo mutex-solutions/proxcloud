@@ -43,6 +43,7 @@ type RunState interface {
 	Load(ctx context.Context, runID string) (*Run, *Installation, *Secrets, error)
 	Mutate(ctx context.Context, runID string, fn func(*Run, *Installation, *Secrets) error) error
 	LegBridges(ctx context.Context, c *pve.Client) (map[string]string, error)
+	RetainedVaultDisks(ctx context.Context, installationID string) ([]VaultWorkload, error)
 }
 
 // Imports is what stage 2 uses of Template updates (TemplateUpdates in production).
@@ -323,6 +324,8 @@ type acq struct {
 	// unchanged: stage validate, which writes nothing, refused the run for good. The run ends failed with the refusal;
 	// the installation keeps the phase it had before the run (finish), because its platform is what it was.
 	unchanged bool
+	// retained are the Vault disks that recoveries left on purpose. No recovery begins during a run.
+	retained []VaultWorkload
 }
 
 var (
@@ -427,6 +430,10 @@ func (x *acq) execute(ctx context.Context) end {
 		}
 		x.bom, x.full = b.BOM.For(x.in.Spec), b.BOM
 		if in.Status.Vault != nil {
+			if x.retained, err = x.r.State.RetainedVaultDisks(ctx, in.ID); err != nil {
+				x.r.Log.Warn("platform run: load failed", "run", p.RunID)
+				return end{kind: endRetry}
+			}
 			if c := x.bom.Feature(FeatureVault); c == nil || x.full.validateVaultComponent(*c) != nil {
 				x.unchanged = true
 				return x.finish(ctx, RunFailed, CodeVaultPreserved, "The BOM "+run.BOM.Release+" has no supported Vault chart, and this platform has a Vault. Nothing was changed.")

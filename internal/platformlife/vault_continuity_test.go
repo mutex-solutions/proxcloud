@@ -188,7 +188,7 @@ func TestVaultContinuityRollingHandover(t *testing.T) {
 		old.Close()
 		time.Sleep(10 * time.Second)
 		synctest.Wait()
-		if _, ok := jobs.anchor().(vaultRecoveryDispatchAnchor); !ok {
+		if _, ok := jobs.anchor().(vaultRecoveryAnchor); !ok {
 			t.Fatal("serving lock or dispatch capability not acquired after handover")
 		}
 	})

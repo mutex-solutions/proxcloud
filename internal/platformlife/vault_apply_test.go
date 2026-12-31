@@ -154,7 +154,18 @@ func TestApplyWithARunningVault(t *testing.T) {
 			t.Errorf("%s disk: phase %s, applied %v", what, in.Status.Phase, p.appliedRevisions())
 		}
 	}
+	// The disk of a replaced recovery case stays on purpose, and only that one.
+	p.wl.put(disk, vaultPV(was))
 	p.wl.put("/api/v1/persistentvolumes/pvc-other", second)
+	second["spec"].(map[string]any)["claimRef"].(map[string]any)["uid"] = "other"
+	target := was.Status.Vault.Workload
+	target.DataSlot, target.ClaimUID, target.VolumeUID, target.VolumeHandle = 1, "other", "", "" // its volume was not seen yet
+	p.state.retained = []VaultWorkload{target}
+	apply(PhaseReady, "complete")
+	target.DataSlot = 2
+	p.state.retained = []VaultWorkload{target}
+	apply(PhaseReady, "fail:"+CodeVaultPreserved)
+	p.state.retained = nil
 	p.start(t, "", "")
 	if end := p.until(30); end != "fail:"+CodeVaultPreserved { // the disk came after the first look
 		t.Errorf("stage workload-platform went on: %s", end)

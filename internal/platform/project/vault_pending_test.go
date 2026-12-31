@@ -78,7 +78,7 @@ func TestVaultRepairsLostMutationReplies(t *testing.T) {
 		}
 	}
 	if l.hasPending() || saves != 4 || writes != 1 || stamps != 1 || rotations != 1 || l.Secrets[path].ID != h.ItemID ||
-		!l.Secrets[path].CreatedAt.Equal(h.CreatedAt) || !l.Keys[name].RotatedAt.Equal(rotated) {
+		!l.Secrets[path].CreatedAt.Equal(h.CreatedAt) || !l.Keys[name].RotatedAt.Equal(rotated) || l.Secrets[path].Version != 1 || l.Keys[name].Version != 2 {
 		t.Fatal("repair did not settle each reservation exactly once")
 	}
 	rotate.version = 2
@@ -171,7 +171,7 @@ func (f *keyChangeFixture) RecoverKeyDelete(_ context.Context, token, name strin
 
 func TestVaultKeyChangesFenceUntilVerified(t *testing.T) {
 	ctx := t.Context()
-	original := vaultSlot{ID: pgdoc.NewID(), RotatedAt: time.Now()}
+	original := vaultSlot{ID: pgdoc.NewID(), RotatedAt: time.Now(), Version: 2}
 	l := vaultQuota{vaultLedger: vaultLedger{Keys: map[string]vaultSlot{"demo": original}}, keyLimit: 1, save: func(context.Context, vaultLedger) error { return nil }}
 	fake := &keyChangeFixture{quota: &l}
 	fake.key = func(token, name string) (vault.Key, error) {

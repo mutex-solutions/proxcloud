@@ -61,6 +61,8 @@ func VaultRefusal(err, closed error) error {
 type VaultInstallProgress struct {
 	Phase   string `json:"phase"`
 	Waiting string `json:"waiting,omitempty"`
+	// CaseID is set by a recovery only.
+	CaseID string `json:"caseId,omitempty"`
 }
 
 type vaultInstallCluster interface {
@@ -95,6 +97,12 @@ type vaultInstall struct {
 	bom  *BOM
 	keys *textcrypt.BlobKeys
 	log  *slog.Logger
+
+	// A recovery case renders its target with the same code: operation is the
+	// case that its Secrets are labelled with, slot its disk.
+	operation string
+	slot      int
+
 	seed vaultInstallSeed
 	wl   vaultInstallCluster
 	room func(context.Context) error
@@ -385,6 +393,7 @@ func (v *vaultInstall) start(ctx context.Context) (string, error) {
 func (v *vaultInstall) apply(ctx context.Context, bootstrap bool) error {
 	in := (&acq{in: v.in, sec: v.sec, es: v.es, bom: v.bom, run: &Run{}}).renderInput()
 	in.Vault = v.in.newRenderVault(bootstrap)
+	in.Vault.DataSlot = v.slot
 	c := *v.bom.Feature(FeatureVault)
 	p, err := componentPart(v.bom, c, in)
 	if err != nil {
@@ -457,7 +466,7 @@ func (v *vaultInstall) secret(ctx context.Context, name string, immutable bool, 
 	if err == nil && live == nil {
 		obj := map[string]any{"apiVersion": "v1", "kind": "Secret", "type": "Opaque", "data": want,
 			"metadata": map[string]any{"name": name, "namespace": FeatureVault, "labels": map[string]any{
-				"installation": v.in.ID, "app.kubernetes.io/managed-by": ManagedBy, "proxcloud.io/vault-operation": v.in.Status.Vault.Onboarding.Operation}}}
+				"installation": v.in.ID, "app.kubernetes.io/managed-by": ManagedBy, "proxcloud.io/vault-operation": cmp.Or(v.operation, v.in.Status.Vault.Onboarding.Operation)}}}
 		if immutable {
 			obj["immutable"] = true
 		}

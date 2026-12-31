@@ -30,6 +30,7 @@ const (
 type RenderVault struct {
 	Host, Address, SealID string
 	SizeGiB               int
+	DataSlot              int
 	PortalSources         []string
 	TLS                   *StoreTLS
 	Bootstrap             bool
@@ -168,7 +169,7 @@ func vaultChartValues(b *BOM, c Component, in RenderInput) (map[string]any, erro
 	if !in.ObjectStore.enabled() || in.ObjectStore.InternalCapacityGiB <= 0 {
 		return nil, errors.New("platform: vault requires managed internal object storage")
 	}
-	if !vaultInstallationID.MatchString(in.ID) || !vaultSealID.MatchString(v.SealID) || v.SizeGiB < 16 || v.SizeGiB > 4096 {
+	if !vaultInstallationID.MatchString(in.ID) || !vaultSealID.MatchString(v.SealID) || v.DataSlot < 0 || v.SizeGiB < 16 || v.SizeGiB > 4096 {
 		return nil, errors.New("platform: invalid vault installation, seal generation or disk size")
 	}
 	prefix, err := netip.ParsePrefix(in.NetworkPrefix)
@@ -201,6 +202,9 @@ func vaultChartValues(b *BOM, c Component, in RenderInput) (map[string]any, erro
 	}
 	if !v.Bootstrap && v.TLS != nil && v.TLS.Mode == StoreTLSACMEDnsCF {
 		values["acmeEmail"] = v.TLS.acmeEmail()
+	}
+	if v.DataSlot > 0 {
+		values["dataSlot"] = v.DataSlot
 	}
 	if v.Replicas == 3 {
 		if v.HAStage != "seed" && v.HAStage != "join-one" && v.HAStage != "complete" || v.Bootstrap && v.HAStage != "seed" {

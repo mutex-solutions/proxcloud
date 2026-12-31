@@ -8,7 +8,6 @@ import (
 	"maps"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestVaultGrantChangeDoesNotPoisonOnPreparationFailure(t *testing.T) {
@@ -64,27 +63,32 @@ func TestVaultNamespaceDeletionIsAGrantChange(t *testing.T) {
 
 func TestVaultRecoveryCaseDoesNotReopenOnPaperEvidence(t *testing.T) {
 	old, fresh := fixtureHead(1, "a"), fixtureHead(2, "b")
-	r := vaultJobRecord{Head: old, Recovery: vaultRecovery{Phase: vaultRecoveryFenced,
-		CaseID: "aa222222-2222-4222-a222-222222222222", IndependentlyFenced: fresh}}
-	claimed := VaultRecoveryEvidence{CaseID: r.Recovery.CaseID, PortalUntouched: true, JournalHead: old}
-	if r.recoveryAction(claimed, fresh, func(_, _ VaultJournalHead) bool { t.Fatal("rolled-back prefix accepted"); return true }) != VaultOwnerReview {
+	r := vaultJobRecord{Head: old, Recovery: vaultRecovery{Phase: VaultRecoveryReady, CaseID: restoreFixtureCase, IndependentlyFenced: old, PortalUntouched: true}}
+	ahead := r
+	ahead.Head = fresh
+	if ahead.recoveryAction(func(_, _ VaultJournalHead) bool { t.Fatal("rolled-back prefix accepted"); return true }) != VaultOwnerReview {
 		t.Fatal("a claimed untouched copy overrode independent head")
 	}
-	claimed.JournalHead = fresh
-	if r.recoveryAction(claimed, fresh, func(_, _ VaultJournalHead) bool { return false }) != VaultOwnerReview {
+	r.Recovery.IndependentlyFenced = fresh
+	if r.recoveryAction(func(_, _ VaultJournalHead) bool { return false }) != VaultOwnerReview {
 		t.Fatal("unverified independent prefix accepted")
 	}
+	unknown := r
+	unknown.Recovery.PortalUntouched = false
+	if unknown.recoveryAction(func(_, _ VaultJournalHead) bool { return true }) != VaultOwnerReview {
+		t.Fatal("history accepted without a source that was not put back")
+	}
 	var persisted vaultRecovery
-	action, err := r.restore(t.Context(), time.Now(), "isolated-target", func(_ context.Context, after *vaultJobRecord) error {
+	action, err := r.restore(t.Context(), func(_ context.Context, after *vaultJobRecord) error {
 		persisted = after.Recovery
 		return nil
 	}, func() error {
-		if persisted.CaseID != claimed.CaseID || persisted.Phase != vaultRecoveryPosting || persisted.IndependentlyFenced != fresh {
+		if persisted.CaseID != restoreFixtureCase || persisted.Phase != vaultRecoveryPosting || persisted.IndependentlyFenced != fresh {
 			t.Fatal("restore dispatched without independently fenced case")
 		}
 		return nil
 	}, func() VaultRecoveryAction {
-		return r.recoveryAction(claimed, fresh, func(best, prev VaultJournalHead) bool { return best == fresh && prev == old })
+		return r.recoveryAction(func(best, prev VaultJournalHead) bool { return best == fresh && prev == old })
 	})
 	if err != nil || action != VaultReplayJournal || !r.closed() || persisted.Phase != string(VaultReplayJournal) {
 		t.Fatalf("successful restore incorrectly reopened: %q, %v", action, err)

@@ -47,6 +47,8 @@ path "auth/approle/role/` + BreakGlassRole + `/role-id" { capabilities = ["read"
 path "auth/approle/role/` + BreakGlassRole + `/secret-id/lookup" { capabilities = ["update"] }` + revokeOwnToken
 
 	snapshotACL = `path "` + snapshotPath + `" { capabilities = ["read"] }` + revokeOwnToken
+
+	restoreACL = `path "` + snapshotPath + `" { capabilities = ["update"] }` + revokeOwnToken
 )
 
 // recoveryACL lets the recovery login replace the credentials of the three
@@ -74,13 +76,8 @@ type BootstrapRoles struct{ Provisioner, Evidence, Snapshot, BreakGlass, Recover
 // own root token after them. It holds the SecretIDs, so it belongs only in the
 // bootstrap Secret. The chart declares the audit device, never this file.
 func (r BootstrapRoles) SelfInit() ([]byte, error) {
-	type request struct {
-		Operation string         `json:"operation"`
-		Path      string         `json:"path"`
-		Data      map[string]any `json:"data"`
-	}
-	requests := []map[string]request{
-		{"approle": {"update", "sys/auth/approle", map[string]any{"type": "approle"}}},
+	requests := []map[string]initRequest{
+		enableAppRole,
 		{"control-kv": {"update", "sys/mounts/" + controlKV, map[string]any{"type": "kv", "options": map[string]string{"version": "2"}}}},
 		{"control-transit": {"update", "sys/mounts/" + controlTransit, map[string]any{"type": "transit"}}},
 		{"control-transit-config": {"update", controlTransit + "/config/keys", map[string]any{"disable_upsert": true}}},
@@ -102,21 +99,48 @@ func (r BootstrapRoles) SelfInit() ([]byte, error) {
 			return nil, ErrInvalid
 		}
 		seen[l.login.RoleID], seen[l.login.SecretID] = true, true
-		role := "auth/approle/role/" + l.name
-		requests = append(requests,
-			map[string]request{l.name + "-policy": {"update", "sys/policies/acl/" + l.name, map[string]any{"policy": l.acl}}},
-			map[string]request{l.name + "-role": {"update", role, map[string]any{
-				"bind_secret_id": true, "secret_id_num_uses": 0, "secret_id_ttl": 0,
-				"token_policies": []string{l.name}, "token_no_default_policy": true, "token_type": "service",
-				"token_ttl": l.ttl, "token_max_ttl": l.ttl, "token_explicit_max_ttl": l.ttl, "token_period": 0}}},
-			map[string]request{l.name + "-role-id": {"update", role + "/role-id", map[string]any{"role_id": l.login.RoleID}}},
-			map[string]request{l.name + "-secret-id": {"update", role + "/custom-secret-id", map[string]any{"secret_id": l.login.SecretID}}},
-		)
+		requests = append(requests, l.login.initRequests(l.name, l.acl, l.ttl)...)
 	}
 	// Last on purpose: OpenBao finishes a new KV v2 mount in the background and
 	// refuses writes to it until then. One refused request here leaves a disk
 	// that never starts again, and the requests above give it the time. The
 	// installation also takes this one as the proof that all of them are done.
-	requests = append(requests, map[string]request{"control-data": {"update", controlData, map[string]any{"options": map[string]int{"cas": 0}, "data": map[string]string{"marker": controlValue}}}})
+	requests = append(requests, map[string]initRequest{"control-data": {"update", controlData, map[string]any{"options": map[string]int{"cas": 0}, "data": map[string]string{"marker": controlValue}}}})
+	return initFile(requests)
+}
+
+type initRequest struct {
+	Operation string         `json:"operation"`
+	Path      string         `json:"path"`
+	Data      map[string]any `json:"data"`
+}
+
+var enableAppRole = map[string]initRequest{"approle": {"update", "sys/auth/approle", map[string]any{"type": "approle"}}}
+
+// initRequests makes one fixed login with only its own policy.
+func (a AppRole) initRequests(name, acl string, ttl int) []map[string]initRequest {
+	role := "auth/approle/role/" + name
+	return []map[string]initRequest{
+		{name + "-policy": {"update", "sys/policies/acl/" + name, map[string]any{"policy": acl}}},
+		{name + "-role": {"update", role, map[string]any{
+			"bind_secret_id": true, "secret_id_num_uses": 0, "secret_id_ttl": 0,
+			"token_policies": []string{name}, "token_no_default_policy": true, "token_type": "service",
+			"token_ttl": ttl, "token_max_ttl": ttl, "token_explicit_max_ttl": ttl, "token_period": 0}}},
+		{name + "-role-id": {"update", role + "/role-id", map[string]any{"role_id": a.RoleID}}},
+		{name + "-secret-id": {"update", role + "/custom-secret-id", map[string]any{"secret_id": a.SecretID}}},
+	}
+}
+
+func initFile(requests []map[string]initRequest) ([]byte, error) {
 	return json.Marshal(map[string]any{"initialize": []any{map[string]any{"platform": map[string]any{"request": requests}}}})
+}
+
+// RestoreInit renders the initialize.json of an empty restore target: one
+// temporary login that may put a snapshot in and nothing else. The snapshot
+// replaces the storage, and this login goes with it.
+func (a AppRole) RestoreInit() ([]byte, error) {
+	if !a.valid() {
+		return nil, ErrInvalid
+	}
+	return initFile(append([]map[string]initRequest{enableAppRole}, a.initRequests(restorePolicy, restoreACL, restoreTTL)...))
 }

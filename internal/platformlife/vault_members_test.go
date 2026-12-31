@@ -185,11 +185,11 @@ func TestVaultThreeVotersHeld(t *testing.T) {
 		pvs = append(pvs, inv["/v1/persistentvolumes/pvc-"+m.ClaimUID])
 	}
 	in.Status.Vault.Onboarding.Phase = vaultRunning
-	if err := errors.Join(in.vaultHeld(), in.vaultVolumes(pvs), in.Validate()); err != nil {
+	if err := errors.Join(in.vaultHeld(), in.vaultVolumes(pvs, nil), in.Validate()); err != nil {
 		t.Fatal(err)
 	}
 	for i, m := range w.members() {
-		if err := in.vaultVolumes(slices.Delete(slices.Clone(pvs), i, i+1)); err == nil || !strings.Contains(err.Error(), m.ClaimUID) {
+		if err := in.vaultVolumes(slices.Delete(slices.Clone(pvs), i, i+1), nil); err == nil || !strings.Contains(err.Error(), m.ClaimUID) {
 			t.Error("lost disk of voter", i, err)
 		}
 	}
@@ -203,7 +203,7 @@ func TestVaultThreeVotersHeld(t *testing.T) {
 		t.Error("not held with one of three voters recorded")
 	}
 	*w, in.Status.Vault.Onboarding.Phase = full, vaultJoining
-	if err := in.dataRefusal(RunApply, false); !errors.Is(err, ErrVaultPreserved) || !strings.Contains(err.Error(), "cannot start the other two") || in.vaultVolumes(pvs) == nil {
+	if err := in.dataRefusal(RunApply, false); !errors.Is(err, ErrVaultPreserved) || !strings.Contains(err.Error(), "cannot start the other two") || in.vaultVolumes(pvs, nil) == nil {
 		t.Error("not held while the voters join", err)
 	}
 }
@@ -490,7 +490,7 @@ func TestVaultNamesMatchChart(t *testing.T) {
 			if err != nil {
 				t.Fatalf("helm template: %v\n%s", err, out)
 			}
-			names := vaultNames{in.ID, tc.replicas == 3}
+			names := vaultNames{in.ID, tc.replicas == 3, tc.slot}
 			objects := map[string]map[string]any{}
 			for _, o := range yamlObjects(t, out) {
 				objects[str(o, "kind")+"/"+str(o, "metadata", "name")] = o
@@ -518,7 +518,6 @@ func TestVaultNamesMatchChart(t *testing.T) {
 				templates := dig(set, "spec", "volumeClaimTemplates").([]any)
 				pod := fmt.Sprintf("%s-%d", names.set(i), start)
 				req := names.claim(i)
-				req.Slot = tc.slot
 				if pod != names.pod(i) || req.Name() != fmt.Sprintf("%s-%s", dig(templates[0], "metadata", "name"), pod) || len(templates) != 1 {
 					t.Error("pod or claim name", pod, req.Name())
 				}
@@ -561,7 +560,7 @@ func TestVaultNamesMatchChart(t *testing.T) {
 }
 
 func TestVaultSnapshotVoters(t *testing.T) {
-	n := vaultNames{"pi-1234abcd", true}
+	n := vaultNames{id: "pi-1234abcd", ha: true}
 	servers := func() []vault.RaftServer {
 		return []vault.RaftServer{{NodeID: "bao-pi-1234abcd-peer-2-2", Voter: true}, {NodeID: "bao-pi-1234abcd-0", Voter: true}, {NodeID: "bao-pi-1234abcd-peer-1-1", Voter: true, Leader: true}}
 	}
@@ -585,7 +584,7 @@ func TestVaultSnapshotVoters(t *testing.T) {
 	_, r := vaultAdmissionFixture(t)
 	m := r.LastGood
 	valid := func(m VaultSnapshot) bool { return vaultManifestMatches(r.ID, r.SealID, m, vaultMaxSnapshot) }
-	all := vaultNames{r.ID, true}.haPods()
+	all := vaultNames{id: r.ID, ha: true}.haPods()
 	for _, voter := range all {
 		m.Voter, m.Voters = voter, all
 		if !valid(m) {

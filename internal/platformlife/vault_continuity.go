@@ -398,6 +398,36 @@ func (c *FileVaultContinuity) FenceRecovery(ctx context.Context, id, cluster, se
 	return c.recoveryHead(ctx, id, cluster, seal, caseID, true)
 }
 
+// ReplaceRecovery puts a new case in the place of one that has used its restore
+// attempt, or that cannot. Only the operator's command calls it, never the
+// portal: it is the decision that another attempt on another disk is right. The
+// scope stays closed, and the head does not move.
+func (c *FileVaultContinuity) ReplaceRecovery(ctx context.Context, id, cluster, seal, previous, caseID string) error {
+	if !vaultClusterID.MatchString(previous) || !vaultClusterID.MatchString(caseID) || previous == caseID {
+		return ErrVaultContinuity
+	}
+	return c.withState(ctx, id, cluster, seal, true, func(state *vaultContinuityState) error {
+		switch state.RecoveryCase {
+		case caseID: // a repeat after a lost answer, also when the new case was used since
+		case previous:
+			state.RecoveryCase, state.DispatchVersion, state.RestoreDispatch = caseID, 1, nil
+		default:
+			return ErrVaultContinuity
+		}
+		return nil
+	})
+}
+
+// recoveryState returns the recorded case, "" without one, and whether its one
+// restore attempt is gone. A case from before the attempts were recorded has none.
+func (c *FileVaultContinuity) recoveryState(ctx context.Context, id, cluster, seal string) (caseID string, spent bool, err error) {
+	err = c.withState(ctx, id, cluster, seal, false, func(state *vaultContinuityState) error {
+		caseID, spent = state.RecoveryCase, state.RecoveryCase != "" && (state.DispatchVersion != 1 || state.RestoreDispatch != nil)
+		return nil
+	})
+	return caseID, spent, err
+}
+
 func (c *FileVaultContinuity) RecoveryHead(ctx context.Context, id, cluster, seal, caseID string) (VaultJournalHead, error) {
 	return c.recoveryHead(ctx, id, cluster, seal, caseID, false)
 }

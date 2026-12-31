@@ -404,8 +404,18 @@ that. With the new evidence login it checks the audit sink, reads the saved
 synthetic KV version and decrypts the pre-snapshot Transit control. A failure
 after dispatch is uncertain, never a retry signal.
 `VaultFenceState.Next` requests owner review when both rollback sets may be
-stale or the journal cannot be trusted. It does not re-enable access. No
-controller issues this proof or opens a restore route yet.
+stale or the journal cannot be trusted. It does not re-enable access.
+
+`vault_recovery_case.go` (admin `vault/recovery`) previews a recovery, opens the
+case in the independent storage and then in the portal, and loads what a step
+needs under the platform-run and site locks. `vault_recovery_target.go` is that
+controller, one committed phase at a time: it deletes Argo CD's application and
+the StatefulSet, waits until no pod uses a Vault claim, makes the claim of the
+next `VaultWorkload.DataSlot`, starts an empty voter whose only login is
+`vault.AppRole.RestoreInit`, and fills `VaultRestoreProof` from what it sees in
+the same call. `RestoreVault` runs in the background of the admin request. After
+an interruption `settle` asks the independent permit and the new voter what
+happened. It deletes no claim and leaves the stored workload on the old disk.
 
 `vault_journal.go` records a numbered, conditional S3 PUT in a separate
 `fence/` prefix and settles a lost response by exact readback. The caller
@@ -489,7 +499,8 @@ A recovery case must be independently fenced before normal isolated restore,
 whose posting state is written before its single POST. A later recovery head must match the independent witness and
 extend the protected portal prefix. An interruption, unknown history or
 even a successful restore leaves a terminal closed state, never automatic
-retry, grant activation or cutover. No restore route is exposed.
+retry, grant activation or cutover. `ReplaceRecovery`, called only by the
+operator's command, is the one way to another attempt, on another disk.
 
 `vault_retention.go` uses `EnsureInternalBucket` with the same pinned HTTP
 transport for both limited accounts. The writer can put journal records and

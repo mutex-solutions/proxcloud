@@ -191,6 +191,7 @@ type Handler struct {
 	platform          *platformlife.Store
 	vaultRegistration vaultRegistrationEvidence
 	vaultSpace        *platformlife.VaultJobs
+	vaultRecovery     vaultRecovery
 	// platformFunctionsExist reports whether a sandbox provider holds a function record (SetPlatformFunctions; nil =
 	// no read: functions a run built are then not switched off).
 	platformFunctionsExist func(ctx context.Context, providerID string) (bool, error)

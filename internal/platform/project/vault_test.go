@@ -387,8 +387,8 @@ func TestVaultReservationAndCAS(t *testing.T) {
 			t.Fatal("CAS not forwarded")
 		}
 	}
-	if len(saves) != 2 || l.Secrets[q.path].ID != stamped || !l.Secrets[q.path].CreatedAt.Equal(created) {
-		t.Fatal("update changed the reserved identity")
+	if len(saves) != 3 || l.Secrets[q.path].ID != stamped || !l.Secrets[q.path].CreatedAt.Equal(created) || l.Secrets[q.path].Version != 2 {
+		t.Fatal("update changed the reserved identity or its version was not kept")
 	}
 	l.growth = false
 	if _, err := l.admit(t.Context(), q, time.Now()); err != vault.ErrUnavailable {

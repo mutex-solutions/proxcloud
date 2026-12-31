@@ -2128,7 +2128,7 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 	}
 	// Also at every look, not only once the stateful wave is Healthy: a run that fails inside that wave has made the
 	// volume already, and a Remove that cannot ask the cluster deletes only what is recorded.
-	if vols, err := platformVolumes(ctx, x.bom, x.in, wl); err != nil {
+	if vols, err := platformVolumes(ctx, x.bom, x.in, x.retained, wl); err != nil {
 		return classify(CodeWorkloadUnreachable, err)
 	} else if len(vols) > 0 && !slices.Equal(vols, x.in.Status.Volumes) {
 		if err := x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Volumes = vols }); err != nil {
@@ -2244,7 +2244,7 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 		if wave != stateful {
 			return nil
 		}
-		vols, err := platformVolumes(ctx, x.bom, x.in, wl)
+		vols, err := platformVolumes(ctx, x.bom, x.in, x.retained, wl)
 		if err != nil {
 			return classify(CodeWorkloadUnreachable, err)
 		}
@@ -2890,13 +2890,13 @@ func (x *acq) nodes(ctx context.Context, seed, wl *kamajik8s.Client) error {
 // platformVolumes are the proxmox-csi volumes bound to claims in the namespaces of the workload's own components
 // (tenant claims live in tenant namespaces), each with the component that owns its namespace, the stateful one first. Of
 // the registry's namespace only the volume that is proven to be the platform's (registryVolume): a Remove deletes what is
-// listed here.
-func platformVolumes(ctx context.Context, b *BOM, in *Installation, wl *kamajik8s.Client) ([]Volume, error) {
+// listed here. retained are the disks that Vault recoveries left (vaultVolumes).
+func platformVolumes(ctx context.Context, b *BOM, in *Installation, retained []VaultWorkload, wl *kamajik8s.Client) ([]Volume, error) {
 	pvs, err := wl.ListPersistentVolumes(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := in.vaultVolumes(pvs); err != nil {
+	if err := in.vaultVolumes(pvs, retained); err != nil {
 		return nil, err
 	}
 	owner := map[string]string{}

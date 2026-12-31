@@ -37,6 +37,18 @@ type VaultCustodyReceipt struct {
 	Recipient      string    `json:"recipient"`
 	KitSHA256      string    `json:"kitSha256"`
 	ConfirmedAt    time.Time `json:"confirmedAt"`
+	// ChallengeSHA256 lets a recovery ask for the same answer again.
+	ChallengeSHA256 string `json:"challengeSha256,omitempty"`
+}
+
+// opened says that answer came out of the confirmed kit: whoever sent it could
+// open the file now, not only on the day of the receipt.
+func (r *VaultCustodyReceipt) opened(answer string) bool {
+	if r == nil || len(answer) != 32 || !sha256Hex.MatchString(r.ChallengeSHA256) {
+		return false
+	}
+	p := VaultCustodyChallenge{InstallationID: r.InstallationID, SealID: r.SealID, Recipient: r.Recipient, KitSHA256: r.KitSHA256}
+	return subtle.ConstantTimeCompare([]byte(p.digest(answer)), []byte(r.ChallengeSHA256)) == 1
 }
 
 func (p VaultCustodyChallenge) digest(answer string) string {
@@ -52,7 +64,7 @@ func (in *Installation) confirmVaultCustody(p *VaultCustodyChallenge, answer str
 		!sha256Hex.MatchString(p.KitSHA256) || !sha256Hex.MatchString(p.ChallengeSHA256) || len(answer) != 32 || subtle.ConstantTimeCompare([]byte(p.digest(answer)), []byte(p.ChallengeSHA256)) != 1 {
 		return VaultCustodyReceipt{}, ErrVaultCustody
 	}
-	r := VaultCustodyReceipt{InstallationID: in.ID, SealID: p.SealID, Recipient: p.Recipient, KitSHA256: p.KitSHA256, ConfirmedAt: time.Now().UTC()}
+	r := VaultCustodyReceipt{InstallationID: in.ID, SealID: p.SealID, Recipient: p.Recipient, KitSHA256: p.KitSHA256, ConfirmedAt: time.Now().UTC(), ChallengeSHA256: p.ChallengeSHA256}
 	*p = VaultCustodyChallenge{}
 	return r, nil
 }

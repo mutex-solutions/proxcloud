@@ -84,12 +84,18 @@ func (in *Installation) completeVault() *RenderVault {
 // installation. Three voters have other names than one, so that neither can
 // take over the objects of the other. TestVaultNamesMatchChart compares them.
 type vaultNames struct {
-	id string
-	ha bool
+	id   string
+	ha   bool
+	slot int // of the disks
 }
 
+// vaultNames has the slot of the recorded disks, 0 before there are any.
 func (in *Installation) vaultNames() vaultNames {
-	return vaultNames{in.ID, in.Spec.Vault.threeVoters()}
+	n := vaultNames{id: in.ID, ha: in.Spec.Vault.threeVoters()}
+	if in.Status.Vault != nil {
+		n.slot = in.Status.Vault.Workload.DataSlot
+	}
+	return n
 }
 
 func (n vaultNames) ending() string {
@@ -119,7 +125,7 @@ func (n vaultNames) bootstrap() string      { return n.service() + "-bootstrap" 
 func (n vaultNames) seal(key string) string { return n.service() + "-seal-" + key }
 
 func (n vaultNames) claim(i int) kamajik8s.VaultClaimRequest {
-	return kamajik8s.VaultClaimRequest{InstallationID: n.id, HA: n.ha, Member: i}
+	return kamajik8s.VaultClaimRequest{InstallationID: n.id, HA: n.ha, Member: i, Slot: n.slot}
 }
 
 // vaultPeers is what a snapshot records of its cluster: the voter that was
@@ -157,7 +163,7 @@ func (m VaultSnapshot) votersMatch(id string) bool {
 	if m.Voters == ([vaultHAVoters]string{}) {
 		return m.Voter == vaultNames{id: id}.pod(0)
 	}
-	return m.Voters == vaultNames{id, true}.haPods() && slices.Contains(m.Voters[:], m.Voter)
+	return m.Voters == vaultNames{id: id, ha: true}.haPods() && slices.Contains(m.Voters[:], m.Voter)
 }
 
 // vaultDiskHost splits a volume handle into its region and Proxmox host.

@@ -45,9 +45,11 @@ type vaultBootstrap struct {
 	Roles                vault.BootstrapRoles
 	Writer, Reader       S3Key
 	// Rotated holds the service logins that recovery case RecoveryCase gives
-	// the restored voter. See prepareRecoveryLogins.
+	// the restored voter, Restore the login of its empty target. See
+	// prepareRecoveryLogins.
 	RecoveryCase string               `json:",omitempty"`
 	Rotated      vault.BootstrapRoles `json:",omitzero"`
+	Restore      vaultAppRole         `json:",omitzero"`
 }
 
 func (vaultBootstrap) String() string     { return "[private Vault bootstrap]" }
@@ -128,7 +130,7 @@ func (in *Installation) dropVaultBootstrap(keys *textcrypt.BlobKeys, sec *Secret
 	if err := in.openVaultCredential(keys, vaultBootstrapPurpose, sec.Vault.Bootstrap, &m); err != nil {
 		return err
 	}
-	kept := vaultBootstrap{ServerCA: m.ServerCA, ClientCA: m.ClientCA, RecoveryCase: m.RecoveryCase, Rotated: m.Rotated}
+	kept := vaultBootstrap{ServerCA: m.ServerCA, ClientCA: m.ClientCA, RecoveryCase: m.RecoveryCase, Rotated: m.Rotated, Restore: m.Restore}
 	kept.Roles.Recovery = m.Roles.Recovery
 	if !confirmed {
 		kept.Roles.BreakGlass = m.Roles.BreakGlass

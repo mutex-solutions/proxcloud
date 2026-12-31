@@ -125,6 +125,13 @@ func (l *vaultQuota) execute(ctx context.Context, ns vaultData, child, service s
 	if err != nil {
 		return nil, err
 	}
+	saved := slot
+	switch {
+	case q.key != "":
+		slot.Version = key.Latest
+	case q.action == vaultWrite || q.action == vaultRestore:
+		slot.Version = version
+	}
 	if q.action == vaultWrite && slot.Pending {
 		h, err := ns.History(ctx, service, q.path)
 		if err != nil {
@@ -133,8 +140,14 @@ func (l *vaultQuota) execute(ctx context.Context, ns vaultData, child, service s
 		if err := l.settleSecret(ctx, ns, service, q, slot, h); err != nil {
 			return nil, err
 		}
-	} else if err := l.complete(ctx, q, slot); err != nil {
-		return nil, err
+	} else if slot.Pending {
+		if err := l.complete(ctx, q, slot); err != nil {
+			return nil, err
+		}
+	} else if slot != saved {
+		if err := l.saveSlot(ctx, l.Secrets, q.path, slot); err != nil {
+			return nil, err
+		}
 	}
 	if q.key != "" {
 		a.version = key.Latest

@@ -21,6 +21,7 @@ type VaultClaimRequest struct {
 }
 
 // Name is the claim that the chart's StatefulSet mounts for this voter and slot.
+// Each restore gets the next slot.
 func (r VaultClaimRequest) Name() string {
 	data, set := "raft", "bao-"+r.InstallationID
 	if r.HA {

@@ -90,6 +90,21 @@ func TestVaultSelfInit(t *testing.T) {
 	}
 }
 
+// The restore target gets one login: it can put a snapshot in, not take one.
+func TestVaultRestoreInit(t *testing.T) {
+	login := bootstrapRoles().Snapshot
+	raw, err := login.RestoreInit()
+	if err != nil || !strings.Contains(string(raw), login.SecretID) || strings.Count(string(raw), `"operation"`) != 5 || strings.Count(string(raw), `"auth/approle/role/`+restorePolicy) != 3 {
+		t.Fatal("not exactly one login", err)
+	}
+	if !aclAllows(t, restoreACL, snapshotPath, "update") || aclAllows(t, restoreACL, snapshotPath, "read") || aclAllows(t, restoreACL, snapshotPath+"-force", "update") {
+		t.Fatal("wrong restore authority")
+	}
+	if _, err := (AppRole{}).RestoreInit(); err != ErrInvalid {
+		t.Fatal("empty login accepted")
+	}
+}
+
 var aclRow = regexp.MustCompile(`(?m)^path "([^"]+)" \{ capabilities = \[([^]]+)\] \}$`)
 
 // aclAllows reads the ACL text the way OpenBao matches it: "+" is one path

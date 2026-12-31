@@ -10,8 +10,8 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
-// prepareRecoveryLogins makes the new SecretIDs of the three service logins
-// for one recovery case. The same case gets the same ones again, so a repeat
+// prepareRecoveryLogins makes the login of the empty restore target and the
+// new SecretIDs of the three service logins for one recovery case. The same case gets the same ones again, so a repeat
 // after a lost answer settles on them. The logins in use stay as they are
 // until useRecoveryLogins. The caller saves sec before the restore.
 func (in *Installation) prepareRecoveryLogins(keys *textcrypt.BlobKeys, sec *Secrets, caseID string, m VaultEvidenceMaterial) (vaultBootstrap, error) {
@@ -32,6 +32,7 @@ func (in *Installation) prepareRecoveryLogins(keys *textcrypt.BlobKeys, sec *Sec
 	if err := in.openVaultCredential(keys, vaultLoginPurpose, sec.Vault.Provisioner, &provisioner); err != nil {
 		return b, err
 	}
+	b.Restore = vaultAppRole{RoleID: uuid.NewString(), SecretID: uuid.NewString()}
 	b.RecoveryCase, b.Rotated = caseID, vault.BootstrapRoles{
 		Provisioner: vaultAppRole{RoleID: provisioner.RoleID, SecretID: uuid.NewString()},
 		Evidence:    vaultAppRole{RoleID: m.EvidenceRoleID, SecretID: uuid.NewString()},
@@ -70,7 +71,7 @@ func (s *Store) saveRecoveryLogins(ctx context.Context, sec *Secrets) error {
 // replaces its service logins and then checks the audit device and the control
 // that was captured before the snapshot. The target may restart the voter
 // after the restore, and before that it still has its own identity.
-func verifyRestoredVault(ctx context.Context, target *vault.Client, logins vaultBootstrap, cluster string, control vault.RecoveryControl) error {
+func verifyRestoredVault(ctx context.Context, target vaultRestoreTarget, logins vaultBootstrap, cluster string, control vault.RecoveryControl) error {
 	// A big Raft file on slow storage takes a while to load, and a timeout
 	// ends the recovery case.
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)

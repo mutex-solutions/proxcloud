@@ -8,6 +8,9 @@ import (
 	"regexp"
 )
 
+// ServerVersion is the OpenBao version of the pinned image, the only one accepted.
+const ServerVersion = "2.7.4"
+
 var clusterUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // ActiveCluster is an unauthenticated sys/health read over the pinned private
@@ -36,7 +39,7 @@ func (c *Client) ActiveCluster(ctx context.Context) (string, error) {
 		ClusterID                    string `json:"cluster_id"`
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 8193))
-	if err != nil || len(b) > 8192 || json.Unmarshal(b, &h) != nil || h.Initialized == nil || !*h.Initialized || h.Sealed == nil || *h.Sealed || h.Standby == nil || *h.Standby || h.Version != "2.7.4" || !clusterUUID.MatchString(h.ClusterID) {
+	if err != nil || len(b) > 8192 || json.Unmarshal(b, &h) != nil || h.Initialized == nil || !*h.Initialized || h.Sealed == nil || *h.Sealed || h.Standby == nil || *h.Standby || h.Version != ServerVersion || !clusterUUID.MatchString(h.ClusterID) {
 		return "", ErrIdentity
 	}
 	return h.ClusterID, nil

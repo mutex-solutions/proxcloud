@@ -125,6 +125,11 @@ type fakeState struct {
 	notFoundAfter bool
 	others        []Installation // of other providers
 	tenantZone    string         // the kind of every provider's default zone t0; "" = simple
+	retained      []VaultWorkload
+}
+
+func (f *fakeState) RetainedVaultDisks(context.Context, string) ([]VaultWorkload, error) {
+	return f.retained, nil
 }
 
 func (f *fakeState) LegBridges(ctx context.Context, c *pve.Client) (map[string]string, error) {

@@ -3257,6 +3257,37 @@ configuration and recorded namespace before accepting the client leaf.
   conflicting Secret without a recorded creation UID is never adopted.
 - `503`: maintenance or audit unavailable. Inspect state before retrying.
 
+### Managed Vault recovery
+
+All three routes need an interactive operator with `admin:service:manage`,
+maintenance enabled, and an enrolled Vault. The steps and phases are in
+[Restore a snapshot on a new disk](managed-vault-recovery-fence.md#restore-a-snapshot-on-a-new-disk).
+
+`GET /api/v1/admin/platform/installations/{id}/vault/recovery` changes nothing:
+
+| Field | Value |
+|---|---|
+| `rev`, `clusterId` | The installation's revision and the recorded Vault cluster. |
+| `snapshots` | Verified snapshots that a case can restore, the newest first: `takenAt` and `bytes`. |
+| `projects` | IDs of the projects with a namespace in this Vault. |
+| `phase`, `caseId`, `waiting` | The open case. `phase` is empty when there is none. |
+| `selected`, `closedAt` | The snapshot of the case and when Vault was closed. What was written between the two is lost. |
+
+`POST /api/v1/admin/platform/installations/{id}/vault/recovery` opens a case and
+**closes Vault for every project**. It needs `rev`, `snapshot` (a `takenAt` as it
+was returned), `kitChallenge` (the `challenge` in the recovery kit) and `confirm`
+(`RESTORE VAULT <installation ID> FROM <snapshot>`). `portalUntouched` and
+`journalUntouched` are optional and `false` by default.
+
+`POST /api/v1/admin/platform/installations/{id}/vault/recovery/continue` takes
+`caseId`. Send it again until `phase` says that the restore is over; at
+`target_ready` it starts the restore in the background.
+
+Both `POST`s answer `200` with `phase`, `caseId` and `waiting`, `400` for a
+missing or wrong field, `409` with the reason, and `503` when maintenance or the
+audit log is unavailable. The audit log records `VAULT_OPEN_RECOVERY`,
+`VAULT_CONTINUE_RECOVERY` and `VAULT_RESTORE`, never the challenge.
+
 ### Platform setup — `/api/v1/admin/setup`
 
 Operator console surface for bringing a new install to its first tenant.

@@ -4,6 +4,7 @@ package platformlife
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,7 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
@@ -59,6 +61,9 @@ func TestVaultAdmissionDuringSnapshotAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	in, r := vaultAdmissionFixture(t)
+	kit := VaultCustodyChallenge{InstallationID: r.ID, SealID: r.SealID, Recipient: r.Site.Custody.Recipient, KitSHA256: r.Site.Custody.KitSHA256}
+	r.Site.Custody.ChallengeSHA256 = kit.digest(kitAnswer)
+	r.LastGood.Control = vault.RecoveryControl{Version: 1, Ciphertext: "vault:v1:" + base64.StdEncoding.EncodeToString(make([]byte, 32))}
 	if _, err := s.installations().InsertOne(ctx, in); err != nil {
 		t.Fatal(err)
 	}
@@ -337,6 +342,38 @@ func TestVaultAdmissionDuringSnapshotAndRecovery(t *testing.T) {
 
 	// A recovery writer must wait for the read. An external fence set during
 	// that read must still suppress the result before the portal enters recovery.
+	request := VaultRecoveryRequest{Revision: in.Rev, Snapshot: r.LastGood.TakenAt, KitAnswer: kitAnswer, PortalUntouched: true}
+	checks := 0
+	begin := func(q VaultRecoveryRequest) error {
+		p, err := jobs.beginVaultRecovery(ctx, in.ID, q, func(context.Context, *Installation, *vaultJobRecord, VaultSnapshot) error { checks++; return nil })
+		if err == nil && (p.CaseID != restoreFixtureCase || p.Phase != vaultRecoveryFenced) {
+			t.Error("the case that the operator fenced was not taken over", p)
+		}
+		return err
+	}
+	for name, change := range map[string]func(*VaultRecoveryRequest){
+		"other revision": func(q *VaultRecoveryRequest) { q.Revision++ }, "no kit": func(q *VaultRecoveryRequest) { q.KitAnswer = strings.Repeat("0", 32) },
+		"unknown snapshot": func(q *VaultRecoveryRequest) { q.Snapshot = q.Snapshot.Add(time.Second) },
+	} {
+		wrong := request
+		change(&wrong)
+		if err := begin(wrong); VaultRefusal(err, nil) == nil || checks != 0 {
+			t.Fatal(name, "opened a case", err)
+		}
+	}
+	voters := func(n int) {
+		if ok, err := s.installations().SetByID(ctx, in.ID, pgdoc.M{"spec.vault.replicas": n}, nil); err != nil || !ok {
+			t.Fatal(err)
+		}
+	}
+	voters(vaultHAVoters)
+	if err := begin(request); VaultRefusal(err, nil) == nil || !strings.Contains(err.Error(), "this one has three") || checks != 0 {
+		t.Fatal("a case of three voters", err)
+	}
+	voters(in.Spec.Vault.Replicas)
+	if view, err := jobs.VaultRecovery(ctx, in.ID); err != nil || view.Phase != "" || len(view.Snapshots) != 1 || !view.Snapshots[0].TakenAt.Equal(request.Snapshot) || view.Rev != in.Rev {
+		t.Fatal("wrong preview", view, err)
+	}
 	var recovery chan error
 	prove(0)
 	var metadata error
@@ -346,7 +383,7 @@ func TestVaultAdmissionDuringSnapshotAndRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			recovery = make(chan error, 1)
-			go func() { recovery <- jobs.BeginVaultRecovery(ctx, in.ID, restoreFixtureCase) }()
+			go func() { recovery <- begin(request) }()
 			waitForLocks(t, 1)
 			return nil
 		})
@@ -369,6 +406,25 @@ func TestVaultAdmissionDuringSnapshotAndRecovery(t *testing.T) {
 	prove(0)
 	if err := dataRead(ctx, func(string, string) error { t.Fatal("read during recovery"); return nil }); err != ErrVaultAccessClosed {
 		t.Fatal("a proof outlived the case", err)
+	}
+	if err := begin(request); err != nil || checks != 1 {
+		t.Fatal("a repeat did not show the open case", err, checks)
+	}
+	if view, err := jobs.VaultRecovery(ctx, in.ID); err != nil || view.CaseID != restoreFixtureCase || view.Selected == nil || view.ClosedAt.IsZero() {
+		t.Fatal("open case not shown", view, err)
+	}
+	// While its restore runs, a continue says so instead of a failure.
+	if err := db.WithTryAdvisoryLock(ctx, "platform-run:"+in.ID, func(context.Context) error {
+		p, err := jobs.ContinueVaultRecovery(ctx, in.ID, restoreFixtureCase)
+		if err != nil || p.Phase != vaultRecoveryFenced || p.Waiting == "" {
+			t.Error("busy case", p, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := jobs.ContinueVaultRecovery(ctx, in.ID, secondCase); VaultRefusal(err, nil) == nil {
+		t.Fatal("another case went on", err)
 	}
 }
 
@@ -523,9 +579,12 @@ func TestVaultSettledSettingsAndRuns(t *testing.T) {
 			t.Error("passed an open recovery", err)
 		}
 	}
-	r.Recovery = vaultRecovery{}
+	r.Recovery, r.RetainedDisks = vaultRecovery{}, []VaultWorkload{{DataSlot: 1, ClaimUID: diskOp}}
 	if err := s.vaultJobs().Upsert(ctx, r.ID, r); err != nil {
 		t.Fatal(err)
+	}
+	if got, err := s.RetainedVaultDisks(ctx, in.ID); err != nil || !slices.Equal(got, r.RetainedDisks) {
+		t.Fatal("the disks of replaced cases", got, err)
 	}
 	run, err := start(false)
 	if err != nil || run.BOM != *in.Status.BOM || run.FromPhase != PhaseFailed {

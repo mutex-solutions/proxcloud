@@ -4,7 +4,8 @@ An agreeing portal database and RustFS journal do not establish current access i
 both could have rolled back. The standard recovery boundary is operator-controlled
 isolation before making any changes to the recovery sets. Reopen only after
 surviving history has been verified and reconciled, or after all affected owners
-review and reissue access. This build does not implement that final cutover.
+review and reissue access. This build restores a snapshot on a new disk but does
+not implement that final cutover.
 
 ## Independent online anchor
 
@@ -144,29 +145,34 @@ The job logs `vault: removal not finished, retrying` when it cannot go on. `name
 
 ## Starting a recovery case
 
-1. Isolate the old and target Bao workloads from customer traffic, freeze
-   portal mutations and billing, and stop Vault jobs on every replica. Retain
-   the old disks. **Do this before** restoring or modifying any rollback set.
-2. Using the independently pinned mount and identity, run the tool with the
-   same scope flags but specify `-fence-recovery-case` and a new operator-selected
-   case UUID. Do not pass `-confirm-fresh-isolated-site`. If the independent
-   write fails, keep everything isolated. The fenced head survives replacing the
-   portal database or bucket. Fencing does not cancel an operation already in
-   flight; physical traffic isolation and draining are still necessary.
-3. Trusted lifecycle code can attach that exact independent fence to the portal
-   case using `BeginVaultRecovery`. A later isolated POST is authorized only
-   for that same case, verified source receipt and distinct target volume. After
-   source verification, the independent mount records one dispatch, bound to
-   the target volume UID and snapshot digests, before any POST. A lost reply,
-   interruption or portal rollback does not make that permit available again;
-   changing the target or source does not reset it. Older case records have
-   unknown dispatch history and remain closed for operator review; they are
-   not upgraded into permits. No force restore or automatic retry. Recovery
-   comparison requires the actual independent high-water mark and a matching
-   journal prefix, not merely a claimed untouched copy. A disagreement or
-   unknown lineage requires owner review. An uncertain POST remains closed.
-4. Even a verified restore leaves a closed case with the required next step.
-   Do not clear the record or edit the independent anchor. A controller for
-   generation rotation, old-login invalidation, grant/owner reconciliation,
-   verification of audit and a new backup, and authorized cutover is still
-   required. No public restore or reopen route ships in this slice.
+The [recovery procedure](managed-vault-recovery-fence.md#restore-a-snapshot-on-a-new-disk)
+opens the case from the portal, which records it on this filesystem before it
+closes Vault in its own database. The recorded head survives a replaced portal
+database or bucket. No request can clear a case.
+
+**When you put back the portal database or the bucket, fence first.** A portal
+that starts from an older database does not know that it should be closed.
+Before you start it, isolate Vault from customers and run the program with the
+same scope flags, without `-confirm-fresh-isolated-site`, and with
+`-fence-recovery-case` and a new UUID. If that write fails, keep everything
+isolated. The portal takes this case over when you open the recovery. Fencing
+does not cancel an operation that is already running.
+
+**One case, one restore.** Right before the snapshot is sent, this filesystem
+records the attempt with the new volume's UID and the digests of the snapshot.
+A lost reply, a restart or a portal database that is put back does not give the
+attempt back, and the portal never sends the snapshot again for that case. Cases
+from a version that did not record attempts count as used.
+
+If the attempt was used and the snapshot is not on the new disk, or if you want
+another snapshot, decide it here. Read `data.caseId` with
+`GET .../vault/recovery`, then replace that case with a new UUID:
+
+```sh
+vault-continuity -dir "$DIR" -domain DOMAIN_ID -installation INSTALLATION_ID -cluster CLUSTER_ID -seal SEAL_ID \
+  -replace-recovery-case OLD_CASE_ID -fence-recovery-case NEW_CASE_ID
+```
+
+Then open the recovery again. The new case uses the next new disk and keeps the
+earlier ones. The scope stays closed and its head does not change. Do not edit
+the files by hand.

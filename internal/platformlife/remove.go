@@ -120,7 +120,7 @@ func (x *acq) removeCluster(ctx context.Context) error {
 	bom, err := bomOf(x.in)
 	if wl != nil && err == nil {
 		var stop *stageErr
-		if vols, err := platformVolumes(ctx, bom, x.in, wl); errors.As(err, &stop) { // a Vault disk
+		if vols, err := platformVolumes(ctx, bom, x.in, x.retained, wl); errors.As(err, &stop) { // a Vault disk
 			return err
 		} else if err == nil {
 			for _, v := range x.in.Status.Volumes {

@@ -57,7 +57,7 @@ func TestVaultClaimMember(t *testing.T) {
 		member, slot int
 		name         string // "" when no such claim exists
 	}{
-		{false, 0, 0, "raft-bao-pi-0123abcd-0"}, {false, 0, 2, "raft-r2-bao-pi-0123abcd-0"}, {false, 1, 0, ""},
+		{false, 0, 0, "raft-bao-pi-0123abcd-0"}, {false, 0, 2, "raft-r2-bao-pi-0123abcd-0"}, {false, 0, -1, ""}, {false, 1, 0, ""},
 		{true, 0, 0, "raft-bao-pi-0123abcd-ha-bao-pi-0123abcd-0"}, {true, 2, 0, "raft-bao-pi-0123abcd-ha-bao-pi-0123abcd-peer-2-2"},
 		{true, 1, 2, "raft-bao-pi-0123abcd-ha-r2-bao-pi-0123abcd-peer-1-1"}, {true, 3, 0, ""}, {true, -1, 0, ""}, {true, 0, -1, ""},
 	} {

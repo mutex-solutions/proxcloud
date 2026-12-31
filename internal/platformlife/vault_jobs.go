@@ -45,7 +45,10 @@ type vaultJobRecord struct {
 	Attempting        bool
 	Failure           string
 	Recovery          vaultRecovery
-	Site              *vaultSiteRecord `json:",omitempty"`
+	// RetainedDisks are the targets of cases that a new case replaced. Nothing
+	// here deletes them, and an Apply accepts them next to the recorded disk.
+	RetainedDisks []VaultWorkload  `json:",omitempty"`
+	Site          *vaultSiteRecord `json:",omitempty"`
 }
 
 // Any nonempty phase is a durable fence. There is intentionally no automatic
@@ -56,6 +59,14 @@ type vaultRecovery struct {
 	StartedAt              time.Time
 	CaseID                 string           `json:",omitempty"`
 	IndependentlyFenced    VaultJournalHead `json:",omitzero"`
+	// What the operator chose and showed when the case was opened.
+	Source                            VaultSnapshot `json:",omitzero"`
+	KitOpenedAt                       time.Time     `json:",omitzero"`
+	PortalUntouched, JournalUntouched bool          `json:",omitempty"`
+	// Claim is the receipt of the new disk's claim. Target is the workload record
+	// that the restored voter gets; it fills up on the way.
+	Claim  VaultOnboarding `json:",omitzero"`
+	Target VaultWorkload   `json:",omitzero"`
 }
 
 func (r *vaultJobRecord) matches(in *Installation) bool {
@@ -100,6 +111,15 @@ func (s *Store) saveVaultJob(ctx context.Context, state *vaultJobRecord) error {
 		return ErrVaultJobsState
 	}
 	return nil
+}
+
+// RetainedVaultDisks are the disks in namespace vault that recoveries left there.
+func (s *Store) RetainedVaultDisks(ctx context.Context, id string) ([]VaultWorkload, error) {
+	r, err := s.vaultJob(ctx, id)
+	if err != nil || r == nil {
+		return nil, err
+	}
+	return r.RetainedDisks, nil
 }
 
 // vaultFenced refuses a settings save or a run while a recovery case is open,

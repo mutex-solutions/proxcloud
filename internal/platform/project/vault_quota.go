@@ -55,6 +55,9 @@ type vaultSlot struct {
 	ReservedAt    time.Time `json:"reservedAt,omitzero"`
 	RotatedAt     time.Time `json:"rotatedAt,omitempty"`
 	CreatedAt     time.Time `json:"createdAt,omitzero"`
+	// Version is the newest one that the portal knows of. After a restore, a
+	// lower one in Vault says that later values were lost.
+	Version uint64 `json:"version,omitempty"`
 }
 
 func (l vaultLedger) valid(b vault.Binding) bool {

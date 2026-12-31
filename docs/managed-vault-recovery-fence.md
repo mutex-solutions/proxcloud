@@ -1,6 +1,8 @@
 # Managed Vault: who may reopen a restored region?
 
-**Status: recovery cutover is not implemented. Keep the site closed.** A
+**Status: an operator can restore a snapshot on a new disk
+([procedure](#restore-a-snapshot-on-a-new-disk)). The cutover that opens Vault
+again is not implemented, so the site stays closed after it.** A
 successful restore puts bytes back. It does not reinstate a customer's right
 to use an old token, login or grant. The v0.21 design (§6.1–6.2) makes export
 the only off-host backup operation; it does not require a new online witness
@@ -8,6 +10,66 @@ on every normal read. It does require isolation before recovery and current
 authorization before cutover. The serving implementation requires the
 [independent file anchor](vault-continuity.md); missing configuration never
 selects a less restrictive recovery or access mode.
+
+## Restore a snapshot on a new disk
+
+Use this when the Raft disk is lost or damaged, or when its data must go back to
+an earlier time. It closes Vault for **every** project of the location, and what
+was written after the snapshot is lost. You need an interactive operator session
+with service management permission, the recovery kit with its private key, and
+the [independent continuity storage](vault-continuity.md) open in the portal. If
+the portal database or the backup bucket was put back too, first
+[fence the case by hand](vault-continuity.md#starting-a-recovery-case).
+
+1. **Look.** `GET /api/v1/admin/platform/installations/{id}/vault/recovery`
+   changes nothing. It returns `rev`, `clusterId`, the verified `snapshots` with
+   `takenAt`, and the IDs of the affected `projects`. The loss window goes from
+   the `takenAt` you choose to the moment you close Vault.
+2. **Open the kit.** Decrypt the recovery kit and copy its `challenge` value. The
+   portal compares it with the confirmed kit: it proves that the only file that
+   can open the backups without the portal is still usable. Do not send any other
+   value of the file.
+3. **Close and choose.** Send `POST` to the same path:
+
+   ```json
+   {
+     "rev": 12,
+     "snapshot": "2026-12-31T06:00:00.123456Z",
+     "kitChallenge": "0123456789abcdef0123456789abcdef",
+     "portalUntouched": true,
+     "journalUntouched": true,
+     "confirm": "RESTORE VAULT pi-1234abcd FROM 2026-12-31T06:00:00.123456Z"
+   }
+   ```
+
+   Set `portalUntouched` (the portal database) and `journalUntouched` (the
+   backup bucket) to `true` only for what was **not** put back from a copy. Leave
+   out what you do not know. The answer has `phase` and `caseId`. A wrong kit, an
+   unreadable snapshot or too little room for the disk is refused before anything
+   closes.
+4. **Continue.** Send `{"caseId": "…"}` to `POST .../vault/recovery/continue`.
+   Each call goes as far as it can and says in `waiting` what it waits for. The
+   same call again resumes, also after a restart of the portal.
+
+| `phase` | What happened |
+| --- | --- |
+| `recovery_fenced` | Vault is closed. The old voter is being stopped: Argo CD's application first, then the StatefulSet. It goes on only when no pod uses a Vault disk. |
+| `source_stopped` | The claim of the next disk is made, `raft-r1-bao-<installation>-0` for the first restore. A claim that is not from this case is left alone and its number skipped. |
+| `target_claimed` | The voter starts on the new disk with the same seal and certificates. Its only login may put a snapshot in and nothing else. |
+| `starting_target` | The disk, the seal, the pods and the login of the empty voter are checked. |
+| `target_ready` | The next `continue` starts the restore in the background. |
+| `restore_posting` | The snapshot is read, checked and sent, once. The restored voter gets new service logins and passes the checks below. |
+| `restore_stopped` | The stored snapshot is not the recorded one or could not be read, so nothing was sent. `continue` tries again. |
+| `restore_uncertain` | The answer was lost. `continue` asks the new voter and never sends again. If the original cluster does not answer there, [replace the case](vault-continuity.md#starting-a-recovery-case). |
+| `rebuild_grants`, `replay_journal`, `owner_review` | The data is back on the new disk. The value says which access work is left. Vault is still closed. |
+
+The portal never deletes a Raft claim here: the old disk and the disk of every
+replaced case stay. A machine that is lost with the old voter blocks the first
+phase, because its pod can still write. Make sure that the machine is off before
+you delete that pod by hand. A restore needs the recorded `vault` namespace with
+its TLS Secrets; it does not rebuild a lost platform cluster. A Vault with
+[three voters](managed-vault-raft-claim.md#three-voters) cannot be restored this
+way yet: the request is refused before anything closes.
 
 ## Minimum recovery procedure
 
@@ -52,9 +114,9 @@ selects a less restrictive recovery or access mode.
 
 | Code seam | What it does today |
 | --- | --- |
-| `platformlife.VaultJobs.Restore` / `vaultJobRecord.restore` | Records `restore_posting`, verifies the exact source, and consumes the independent case's one dispatch permit before the isolated POST. A portal rollback cannot restore the permit. Old cases without dispatch evidence, successful restores, ambiguous results and lost final checkpoints all remain closed; no retry or cutover. |
+| `platformlife.VaultJobs.BeginVaultRecovery`, `ContinueVaultRecovery`, `RestoreVault` | Open a case in the independent storage and then in the portal, stop the source, prove an empty voter on a new disk, record `restore_posting`, verify the exact source, and consume the case's one dispatch permit before the POST. A portal rollback cannot restore the permit. Old cases without dispatch evidence, successful restores, ambiguous results and lost final checkpoints all remain closed; no retry or cutover. |
 | `VaultBackup.AppendFence` / `WalkFence` | Conditional append, exact readback and verification against a protected prefix. A consistent earlier prefix still verifies after both local copies roll back. |
-| `VaultFenceState.Next` | Chooses `owner_review`, `replay_journal` or `rebuild_grants`. None authorizes access. The `VaultRecoveryEvidence` argument is for a trusted recovery caller, not an HTTP request or proof that the sources were independently preserved. |
+| `VaultFenceState.Next` | Chooses `owner_review`, `replay_journal` or `rebuild_grants`. None authorizes access. The operator says what was put back when the case is opened; it is no proof. The journal head always comes from the independent storage, never from a request. |
 | `Store.VaultAccessFence` / `VaultBackupReadiness` | Check local protected state only. Neither detects both local copies reverting together. The serving gate also checks the independent file anchor; these helpers alone are not that gate. |
 
 Before supporting a cutover, test restoration of the **portal DB itself**
@@ -125,6 +187,5 @@ Any alternative authority would need all of the following **before** use:
   by its administrator; no Object Lock, off-site durability or independent
   rollback protection is established by that code.
 
-No provider, access switch, new endpoint or deployment requirement is added
-by this note. If the independent mount can roll back with the two local copies,
+If the independent mount can roll back with the two local copies,
 the shared rollback cannot be detected. Do not open the site.

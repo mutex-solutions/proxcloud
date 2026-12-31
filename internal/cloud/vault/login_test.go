@@ -191,3 +191,25 @@ func TestVaultIssueCLI(t *testing.T) {
 		})
 	}
 }
+
+// The restored storage no longer knows the token, so its revocation fails.
+func TestVaultRestoreLoginKeepsTheResult(t *testing.T) {
+	login := bootstrapRoles().Snapshot
+	stop := errors.New("result of the restore")
+	for _, grant := range []string{restorePolicy, snapshotPolicy} {
+		c := fake(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/auth/approle/login" {
+				w.WriteHeader(403)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"auth": authGrant("restore", grant, restoreTTL)})
+		})
+		for _, want := range []error{nil, stop} {
+			ran := false
+			err := c.WithVaultRestore(t.Context(), login.RoleID, login.SecretID, func(string) error { ran = true; return want })
+			if ran != (grant == restorePolicy) || ran && err != want || !ran && err == nil {
+				t.Fatal("wrong login used or result lost", grant, ran, err)
+			}
+		}
+	}
+}

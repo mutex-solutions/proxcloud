@@ -26,8 +26,10 @@ type vaultRegistrationEvidence interface {
 func (h *Handler) SetVaultRegistration(j *platformlife.VaultJobs) {
 	h.vaultRegistration = nil
 	h.vaultSpace = nil
+	h.vaultRecovery = nil
 	if j != nil && h.platform != nil && j.Store == h.platform {
 		h.vaultSpace = j
+		h.vaultRecovery = j
 		h.vaultRegistration = j
 	}
 }

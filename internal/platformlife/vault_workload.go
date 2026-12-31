@@ -29,6 +29,8 @@ type VaultWorkload struct {
 	SealSecretUID string `json:"sealSecretUid"`
 	ServerCASum   string `json:"serverCaSha256"`
 	ClientCertSum string `json:"clientCertSha256"`
+	// DataSlot is the number of the disk: 0 for the first, one more for each restore.
+	DataSlot int `json:"dataSlot,omitempty"`
 	// Only with three voters. The fields above then name the disk of the first
 	// one. Both stay out of a one-voter record, whose digest is stored evidence.
 	HAStage string                         `json:"haStage,omitempty"`
@@ -49,7 +51,7 @@ func (in *Installation) recordedVault() *RenderVault {
 		return nil
 	}
 	w := st.Workload
-	if v.Host != w.Host || v.Address != w.Address || v.SizeGiB != w.SizeGiB || w.SizeGiB < 16 || w.SizeGiB > 4096 || !in.vaultTopologyKept() ||
+	if v.Host != w.Host || v.Address != w.Address || v.SizeGiB != w.SizeGiB || w.DataSlot < 0 || w.SizeGiB < 16 || w.SizeGiB > 4096 || !in.vaultTopologyKept() ||
 		!vaultClusterID.MatchString(w.ClusterID) || !sha256Hex.MatchString(w.ServerCASum) || !sha256Hex.MatchString(w.ClientCertSum) {
 		return nil
 	}
@@ -77,7 +79,7 @@ func (in *Installation) recordedVault() *RenderVault {
 		}
 		seen[uid] = true
 	}
-	r := &RenderVault{Host: w.Host, Address: w.Address, SizeGiB: w.SizeGiB, TLS: v.TLS, SealID: st.SealID, PortalSources: slices.Clone(v.PortalSources)}
+	r := &RenderVault{Host: w.Host, Address: w.Address, SizeGiB: w.SizeGiB, DataSlot: w.DataSlot, TLS: v.TLS, SealID: st.SealID, PortalSources: slices.Clone(v.PortalSources)}
 	if v.threeVoters() {
 		r.Replicas, r.HAStage = vaultHAVoters, w.HAStage
 	}
@@ -106,23 +108,28 @@ func (in *Installation) vaultNodes() (nodes []string) {
 	return nodes
 }
 
-// recordedVaultDisk: pv is a disk that the onboarding recorded, by every ID of it.
-func (in *Installation) recordedVaultDisk(pv map[string]any) bool {
-	for i, m := range in.Status.Vault.Workload.members() {
+// recordedVaultDisk: pv is a disk of w, by every ID that is recorded of it. A
+// recovery case can be replaced before its target's volume was seen: its claim,
+// which the case made, then stands alone.
+func (in *Installation) recordedVaultDisk(w VaultWorkload, pv map[string]any) bool {
+	names := in.vaultNames()
+	names.slot = w.DataSlot
+	for i, m := range w.members() {
 		if str(pv, "metadata", "name") == "pvc-"+m.ClaimUID {
-			return str(pv, "metadata", "uid") == m.VolumeUID && dig(pv, "metadata", "deletionTimestamp") == nil &&
-				str(pv, "spec", "claimRef", "name") == in.vaultNames().claim(i).Name() && str(pv, "spec", "claimRef", "uid") == m.ClaimUID &&
-				str(pv, "spec", "csi", "driver") == csiDriver && str(pv, "spec", "csi", "volumeHandle") == m.VolumeHandle
+			return (m.VolumeUID == "" || str(pv, "metadata", "uid") == m.VolumeUID && str(pv, "spec", "csi", "volumeHandle") == m.VolumeHandle) &&
+				dig(pv, "metadata", "deletionTimestamp") == nil && str(pv, "spec", "csi", "driver") == csiDriver &&
+				str(pv, "spec", "claimRef", "name") == names.claim(i).Name() && str(pv, "spec", "claimRef", "uid") == m.ClaimUID
 		}
 	}
 	return false
 }
 
 // vaultVolumes compares every volume of namespace vault with the record. A
-// Vault that runs has its recorded disks and no other; without one, a volume
+// Vault that runs has its recorded disks and, next to them, only those that
+// recoveries left there on purpose (retained); without one, a volume
 // that has the name of a voter's claim is a stop signal, never evidence that
 // it can be adopted. A data slot stands between the two parts: raft-r2-bao-pi-…
-func (in *Installation) vaultVolumes(pvs []map[string]any) error {
+func (in *Installation) vaultVolumes(pvs []map[string]any, retained []VaultWorkload) error {
 	settled, found := in.vaultHeld() == nil, map[string]bool{}
 	for _, pv := range pvs {
 		if str(pv, "spec", "claimRef", "namespace") != FeatureVault {
@@ -130,10 +137,11 @@ func (in *Installation) vaultVolumes(pvs []map[string]any) error {
 		}
 		claim := str(pv, "spec", "claimRef", "name")
 		switch {
-		case settled && in.recordedVaultDisk(pv):
+		case settled && in.recordedVaultDisk(in.Status.Vault.Workload, pv):
 			found[str(pv, "metadata", "name")] = true
+		case settled && slices.ContainsFunc(retained, func(w VaultWorkload) bool { return in.recordedVaultDisk(w, pv) }):
 		case settled:
-			return permanent(CodeVaultPreserved, "The volume %s of claim vault/%s is not the recorded disk of this platform's Vault. Find out what made it before the next Apply; do not delete the recorded one.", str(pv, "metadata", "name"), claim)
+			return permanent(CodeVaultPreserved, "The volume %s of claim vault/%s is not a recorded disk of this platform's Vault. Find out what made it before the next Apply; do not delete a recorded one.", str(pv, "metadata", "name"), claim)
 		case strings.HasPrefix(claim, "raft-") && strings.Contains(claim, "bao-pi-"):
 			return permanent(CodeVaultPreserved, "%s", ErrVaultPreserved.Error())
 		}
@@ -164,7 +172,7 @@ func (x *acq) vaultDiskKept(ctx context.Context) error {
 	if err != nil {
 		return nil
 	}
-	err = x.in.vaultVolumes(pvs)
+	err = x.in.vaultVolumes(pvs, x.retained)
 	x.unchanged = err != nil
 	return err
 }
