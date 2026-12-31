@@ -4,11 +4,13 @@ package admin
 // across the three transaction types + the live-gateway sync (not wired).
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -33,6 +35,16 @@ func (h *Handler) txnByGateway(collection string) http.HandlerFunc {
 		}
 		httpx.List(w, r, out)
 	}
+}
+
+// recordRecheck puts what a re-check changed on a transaction into the audit event of the request. One that left the
+// status as it was gets no event.
+func recordRecheck(ctx context.Context, before pgdoc.M, status string) {
+	if asString(before["status"]) == status {
+		audit.NoEvent(ctx)
+		return
+	}
+	audit.RecordSnapshots(ctx, pgdoc.M{"status": before["status"]}, pgdoc.M{"status": status})
 }
 
 // accountCreditTxnSync re-drives the add-funds flow for a transaction: it re-runs the gateway
@@ -61,5 +73,6 @@ func (h *Handler) accountCreditTxnSync(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
+	recordRecheck(r.Context(), doc, txn.Status)
 	httpx.OK(w, txn)
 }

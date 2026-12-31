@@ -212,10 +212,9 @@ func (h *Handler) updateName(w http.ResponseWriter, r *http.Request) {
 	writeRaw(w, updated)
 }
 
-// customInfoAudit emits a USER customInfo-change event.
+// customInfoAudit emits a USER_ACCOUNT customInfo-change event.
 func (h *Handler) customInfoAudit(u *user.User, key string) {
-	ev := audit.ClientUserEvent(u.Sub, u.FullName())
-	ev.EventContext = audit.ContextUser
+	ev := audit.UserEvent(u.Sub, u.FullName())
 	ev.Action = audit.ActionUpdate
 	ev.ResourceType = audit.ResourceUser
 	ev.ResourceID = u.ID

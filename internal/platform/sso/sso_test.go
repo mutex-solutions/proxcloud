@@ -207,15 +207,15 @@ func TestNewKCAdminDerivesRealm(t *testing.T) {
 
 func TestClientIPTakesLastHop(t *testing.T) {
 	r := &http.Request{RemoteAddr: "10.0.0.9:1234", Header: http.Header{}}
-	if ip := clientIP(r); ip != "10.0.0.9" {
+	if ip := ClientIP(r); ip != "10.0.0.9" {
 		t.Fatal(ip)
 	}
 	r.Header.Set("X-Forwarded-For", "1.2.3.4, 9.9.9.9")
-	if ip := clientIP(r); ip != "9.9.9.9" {
+	if ip := ClientIP(r); ip != "9.9.9.9" {
 		t.Fatal(ip)
 	}
 	r.RemoteAddr = "[::1]:1234"
-	if ip := clientIP(r); ip != "9.9.9.9" {
+	if ip := ClientIP(r); ip != "9.9.9.9" {
 		t.Fatal("loopback proxy:", ip)
 	}
 }
@@ -224,7 +224,7 @@ func TestClientIPTakesLastHop(t *testing.T) {
 func TestClientIPIgnoresForwardedForFromAPublicPeer(t *testing.T) {
 	r := &http.Request{RemoteAddr: "203.0.113.7:1234", Header: http.Header{}}
 	r.Header.Set("X-Forwarded-For", "1.2.3.4, 9.9.9.9")
-	if ip := clientIP(r); ip != "203.0.113.7" {
+	if ip := ClientIP(r); ip != "203.0.113.7" {
 		t.Fatal(ip)
 	}
 }

@@ -208,6 +208,7 @@ type snapshotHolder struct {
 	before, after map[string]any
 	set           bool
 	noEvent       bool
+	action        string
 }
 
 // WithSnapshotCapture returns a context carrying a fresh snapshot holder + the holder (the caller —
@@ -235,6 +236,17 @@ func NoEvent(ctx context.Context) {
 		h.noEvent = true
 	}
 }
+
+// RecordAction names what a mutation handler did where the request's method does not say it (a member added is no new
+// organization): the middleware writes it as the event's Action.
+func RecordAction(ctx context.Context, action string) {
+	if h, _ := ctx.Value(ctxKeyDiff{}).(*snapshotHolder); h != nil {
+		h.action = action
+	}
+}
+
+// Action is what the handler gave RecordAction, "" without one.
+func (h *snapshotHolder) Action() string { return h.action }
 
 // Skipped reports whether the handler called NoEvent.
 func (h *snapshotHolder) Skipped() bool { return h != nil && h.noEvent }

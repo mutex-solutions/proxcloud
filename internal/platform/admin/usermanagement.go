@@ -34,8 +34,7 @@ import (
 // embedded authorization server over these same docs). The deployed login path is Keycloak,
 // so this store is reference-state only.
 //
-// Remove + password-reset should also write admin audit events — deferred this pass
-// (// TODO(audit)); the persisted state + response are faithful.
+// auditMiddleware writes an event for both mutations and takes the person from ?sub=.
 
 const userManagementReadPerm = "admin:user:read"
 const userManagementManageCredentialsPerm = "admin:user:manage_credentials"
@@ -184,8 +183,6 @@ func (h *Handler) userManagementRemoveCredential(w http.ResponseWriter, r *http.
 	if _, err := h.repo.DeleteDoc(r.Context(), userCredentialCollection, credentialID); httpx.WriteError(w, err) {
 		return
 	}
-	// TODO(audit): write an admin audit event (DELETE USER, resourceId=sub,
-	//              metadata{credentialId,credentialType}, SUCCESS) when a credential is deleted.
 	httpx.OK(w, "Successful operation")
 }
 
@@ -229,6 +226,6 @@ func (h *Handler) userManagementUpdatePassword(w http.ResponseWriter, r *http.Re
 	if err := h.repo.replacePasswordCredential(r.Context(), sub, string(hash)); httpx.WriteError(w, err) {
 		return
 	}
-	// PASSWORD_RESET admin audit event — emitted by the middleware.
+	// The middleware writes an UPDATE USER event with the sub.
 	httpx.OK(w, "Successful operation")
 }

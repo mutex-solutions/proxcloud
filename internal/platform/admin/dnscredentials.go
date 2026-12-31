@@ -12,6 +12,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -45,7 +46,7 @@ func dnsCheckEvent(r *http.Request, c *dnsnames.Credential, check *dnsnames.Chec
 		ev.Outcome = audit.OutcomeFailure
 	}
 	if ev.Actor != nil {
-		ev.Actor.IPAddress, ev.Actor.UserAgent = clientIP(r), r.UserAgent()
+		ev.Actor.IPAddress, ev.Actor.UserAgent = sso.ClientIP(r), r.UserAgent()
 	}
 	return ev
 }

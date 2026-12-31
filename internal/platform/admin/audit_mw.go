@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -17,14 +18,14 @@ import (
 // PropertyChange diff) could be emitted from each service mutation; wiring that into all ~129 handlers
 // is deferred (// TODO(audit) markers remain). This middleware gives the audit trail in ONE place: after any
 // SUCCESSFUL (2xx) admin POST/PUT/DELETE it logs an ADMIN_AREA / PLATFORM event with the actor (from
-// the token), action (method), resourceType (from the path), and resourceId (response data.id or an
+// the token), action (method, or audit.RecordAction), resourceType (from the path), and resourceId (response data.id or an
 // id-like path segment). Coarser (no field-level diff), but every admin mutation is now
 // recorded and shows up in GET /admin/audit. 501s never reach 2xx → never audited.
 
 // auditMiddleware wraps the /admin routes (registered via r.Use in Routes()).
 func (h *Handler) auditMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if h.audit == nil || !isMutation(r.Method) || auditSkip(r.URL.Path) {
+		if h.audit == nil || !isMutation(r) || auditSkip(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -40,17 +41,28 @@ func (h *Handler) auditMiddleware(next http.Handler) http.Handler {
 		}
 		ev := operatorEvent(rc)
 		ev.EventContext = audit.ContextPlatform
-		ev.Action = methodToAction(r.Method)
+		if ev.Action = holder.Action(); ev.Action == "" {
+			ev.Action = methodToAction(r.Method)
+		}
 		ev.ResourceType = pathResourceType(r.URL.Path)
 		ev.ResourceID = bodyDataID(cap.body.Bytes())
 		if ev.ResourceID == "" {
 			ev.ResourceID = pathTailID(r.URL.Path)
 		}
 		ev.ResourceID, ev.ResourceMetadata = routeTarget(r, ev.ResourceID)
+		if sub := r.URL.Query().Get("sub"); sub != "" { // the credential routes name the person here alone
+			if ev.ResourceID == "" {
+				ev.ResourceID = sub
+			}
+			if ev.ResourceMetadata == nil {
+				ev.ResourceMetadata = map[string]any{}
+			}
+			ev.ResourceMetadata["sub"] = sub
+		}
 		ev.Changes = holder.Changes() // field-level diff when the handler recorded before/after
 		ev.Outcome = audit.OutcomeSuccess
 		if ev.Actor != nil {
-			ev.Actor.IPAddress = clientIP(r)
+			ev.Actor.IPAddress = sso.ClientIP(r)
 			ev.Actor.UserAgent = r.UserAgent()
 		}
 		h.audit.LogEvent(ev)
@@ -72,8 +84,10 @@ func operatorEvent(rc *httpx.RequestContext) audit.AuditEvent {
 	return ev
 }
 
-func isMutation(m string) bool {
-	return m == http.MethodPost || m == http.MethodPut || m == http.MethodDelete
+// isMutation: a re-check of a deposit or a charge is a GET and can still settle it (recordRecheck).
+func isMutation(r *http.Request) bool {
+	return r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete ||
+		r.Method == http.MethodGet && strings.Contains(r.URL.Path, "-transactions/") && strings.HasSuffix(r.URL.Path, "/sync")
 }
 
 // auditSkip drops read-via-POST admin endpoints (the Proxmox, object store and PowerDNS connection tests, the bulk attach
@@ -98,7 +112,7 @@ func methodToAction(m string) string {
 	switch m {
 	case http.MethodPost:
 		return audit.ActionCreate
-	case http.MethodPut:
+	case http.MethodPut, http.MethodGet: // the only GET here is a re-check (isMutation)
 		return audit.ActionUpdate
 	case http.MethodDelete:
 		return audit.ActionDelete
@@ -153,6 +167,9 @@ func pathResourceType(path string) string {
 		return ""
 	}
 	rest := strings.Trim(path[i+len("/admin/"):], "/")
+	if strings.HasPrefix(rest, "images/categories") {
+		return "IMAGE_CATEGORY"
+	}
 	seg := rest
 	if j := strings.IndexByte(seg, '/'); j >= 0 {
 		seg = seg[:j]
@@ -214,19 +231,6 @@ func bodyDataID(b []byte) string {
 		return env.Data.ID
 	}
 	return ""
-}
-
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if c := strings.IndexByte(xff, ','); c >= 0 {
-			return strings.TrimSpace(xff[:c])
-		}
-		return strings.TrimSpace(xff)
-	}
-	if h, _, ok := strings.Cut(r.RemoteAddr, ":"); ok {
-		return h
-	}
-	return r.RemoteAddr
 }
 
 // auditCapture records the response status + a bounded copy of the body (to read data.id).

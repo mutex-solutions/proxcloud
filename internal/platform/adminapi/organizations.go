@@ -306,11 +306,19 @@ func (h *Handler) orgMemberRemove(w http.ResponseWriter, r *http.Request) {
 		conflict(w, "Cannot remove the last owner")
 		return
 	}
-	if err := h.orgs.RemoveMember(r.Context(), id, sub); err != nil {
+	removed, err := h.orgs.RemoveMemberChecked(r.Context(), id, sub, nil)
+	if err != nil {
 		badRequest(w, err.Error())
 		return
 	}
-	h.logAdmin(r, audit.ActionRemoveMember, "ORGANIZATION", o.ID, o.Name, audit.PropertyChange{Field: "member." + sub, OldValue: m.Role()})
+	if removed == nil { // by another request meanwhile
+		apiNotFoundMsg(w, "Member not found")
+		return
+	}
+	if h.onMemberRemove != nil {
+		h.onMemberRemove(r.Context(), id, sub)
+	}
+	h.logAdmin(r, audit.ActionRemoveMember, "ORGANIZATION", o.ID, o.Name, audit.PropertyChange{Field: "member." + sub, OldValue: removed.Role()})
 	w.WriteHeader(http.StatusNoContent)
 }
 

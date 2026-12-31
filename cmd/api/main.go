@@ -819,9 +819,13 @@ func run() error {
 		inviteH.SetSSORule(ssoSvc.OutsideRequiredSSO)
 		acct.SetProvisioner(ssoSvc)
 		orgH.SetMemberRemovedHook(ssoSvc.OnMemberRemoved)
+		adminH.SetMemberRemovedHook(ssoSvc.OnMemberRemoved)
 		go ssoSvc.Run(ctx)
 	}
 	adminAPIH := adminapi.NewHandler(pg, orgRepo, users, esSvc, auditSvc, cfg.Auth.AdminAPI.IssuerURI, cfg.Auth.AdminAPI.ClientID)
+	if ssoSvc != nil {
+		adminAPIH.SetMemberRemovedHook(ssoSvc.OnMemberRemoved)
+	}
 	if cfg.MetalAEnabled {
 		adminAPIH.SetMetal(metalStore)
 		adminH.SetMetalRoutes(adminAPIH.MetalRoutes)

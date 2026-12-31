@@ -101,6 +101,8 @@ type Handler struct {
 	metalClasses              []metal.Class
 	// inviteToProject invites a user to a project (admin user-create projectIds loop).
 	inviteToProject func(ctx context.Context, u *user.User, email, projectID string) error
+	// onMemberRemove runs after a member left an organization (SetMemberRemovedHook; may be nil).
+	onMemberRemove func(ctx context.Context, orgID, sub string)
 	// keycloak makes and removes logins for operator-created users (SetKeycloak; nil = Create
 	// user refuses, the users of an external IdP appear at their first login).
 	keycloak *sso.KCAdmin
@@ -310,6 +312,11 @@ func (h *Handler) SetKeycloak(k *sso.KCAdmin) { h.keycloak = k }
 // SetIntegrationsChanged wires what runs after an integration was saved or deleted. It must not block.
 func (h *Handler) SetIntegrationsChanged(f func()) { h.integrationsChanged = f }
 
+// SetMemberRemovedHook is called after a member was removed from an organization, as org.Handler's.
+func (h *Handler) SetMemberRemovedHook(f func(ctx context.Context, orgID, sub string)) {
+	h.onMemberRemove = f
+}
+
 // SetInviteToProject wires inviteToProject for the admin user-create
 // projectIds loop (invites are best-effort there — each is caught and logged). nil → skipped.
 func (h *Handler) SetInviteToProject(f func(ctx context.Context, u *user.User, email, projectID string) error) {
@@ -323,7 +330,7 @@ func NewHandler(repo *Repo, catalogRepo *catalog.Repo, users *user.Repo, refund 
 func (h *Handler) Routes(r chi.Router) {
 	r.Route("/admin", func(r chi.Router) {
 		// Global admin audit trail: auto-emit an ADMIN_AREA/PLATFORM event after every successful
-		// (2xx) POST/PUT/DELETE under /admin (see audit_mw.go).
+		// (2xx) POST/PUT/DELETE and transaction re-check under /admin (see audit_mw.go).
 		r.Use(h.auditMiddleware)
 		r.Get("/me", h.me)
 		if h.pveIncidents != nil {
@@ -639,7 +646,17 @@ func (h *Handler) collectTxnAction(w http.ResponseWriter, r *http.Request, act f
 // collectTxnSync asks the gateway about a charge, past the scanner's window too, like a deposit's /sync. It is a GET for
 // the same reason as that one: the re-check only records what the gateway says.
 func (h *Handler) collectTxnSync(w http.ResponseWriter, r *http.Request) {
-	h.collectTxnAction(w, r, h.collects.RecheckCollect)
+	h.collectTxnAction(w, r, func(ctx context.Context, id string) (*pricing.CollectTransaction, error) {
+		before, err := h.repo.FindByIDRaw(ctx, "collectTransaction", id)
+		if err != nil {
+			return nil, err
+		}
+		txn, err := h.collects.RecheckCollect(ctx, id)
+		if err == nil && txn != nil {
+			recordRecheck(ctx, before, string(txn.Status))
+		}
+		return txn, err
+	})
 }
 
 // collectTxnClose ends a PENDING charge the gateway says did not succeed, or one with no gateway reference once the

@@ -217,6 +217,7 @@ never the secret.
 
 The store keeps only a SHA-256 of the secret half; tokens from before that are converted at boot. A token cannot
 mint another: `POST /user/api-keys` needs a signed-in session, so a token cannot outlive its own expiry.
+Making and revoking one is in the person's security log (`GET /api/v1/account/audit`, resource type `API_KEY`).
 
 ## Project tokens
 
@@ -428,8 +429,9 @@ These rules keep the organization and the project role in step
   (`member.sub`, `member.email` or `invitedEmail`), `oldRole` and `newRole`. A custom
   role's change and a project's move have the old and new values in `changes`. The
   organization reads them at `GET /organizations/{id}/audit`. A change by an operator is in
-  the operator's audit log, with `member.<sub>` in `changes`; the organization sees only
-  that an operator sent a project invitation.
+  the operator's audit log, as `ADD_MEMBER`, `REMOVE_MEMBER`, `CHANGE_ROLE` or `INVITE`, with
+  `member.<sub>` or the invited people in `changes`; the organization sees only that an
+  operator sent a project invitation.
 - **A demotion resets project `OWNER`.** A role change that takes permissions away turns
   the member's project `OWNER` memberships in that organization into `MEMBER`, in the
   same transaction. The membership does not record whether `OWNER` came from the
@@ -592,7 +594,8 @@ a member is not enough: members were added by email without consent before invit
 an operator still adds directly, so enforcement by
 membership would let any organization lock a stranger out of every organization they
 belong to. The same test decides whose API and registry tokens are deleted when enforcement turns on
-and when a member is removed from an enforcing organization. A member with an outside
+and when a member is removed from an enforcing organization, on the customer console, by an operator or through
+the Admin API. A member with an outside
 address who never signed in through the IdP therefore keeps password sign-in and their
 tokens; an organization that wants every member behind its IdP gives them addresses in
 a verified domain or has them sign in through the IdP once.

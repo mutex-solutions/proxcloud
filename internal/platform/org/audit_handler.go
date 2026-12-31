@@ -90,21 +90,13 @@ func (h *AuditHandler) export(w http.ResponseWriter, r *http.Request) {
 			if j > 0 {
 				sb.WriteByte(',')
 			}
-			sb.WriteString(escapeCSVField(c))
+			sb.WriteString(audit.CSVField(c))
 		}
 		sb.WriteByte('\n')
 	}
 	w.Header().Set("Content-Type", "text/csv")
 	w.Header().Set("Content-Disposition", "attachment; filename=audit-events.csv")
 	_, _ = w.Write([]byte(sb.String()))
-}
-
-// escapeCSVField quotes a field containing a comma/quote/newline (doubling embedded quotes).
-func escapeCSVField(s string) string {
-	if strings.ContainsAny(s, ",\"\n\r") {
-		return "\"" + strings.ReplaceAll(s, "\"", "\"\"") + "\""
-	}
-	return s
 }
 
 func (h *AuditHandler) list(w http.ResponseWriter, r *http.Request) {

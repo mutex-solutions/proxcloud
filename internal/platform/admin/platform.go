@@ -58,6 +58,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -1350,7 +1351,7 @@ func seedEvent(r *http.Request, in *platformlife.Installation, action string, me
 	ev.ResourceMetadata = meta
 	ev.Outcome = audit.OutcomeSuccess
 	if ev.Actor != nil {
-		ev.Actor.IPAddress = clientIP(r)
+		ev.Actor.IPAddress = sso.ClientIP(r)
 		ev.Actor.UserAgent = r.UserAgent()
 	}
 	return ev

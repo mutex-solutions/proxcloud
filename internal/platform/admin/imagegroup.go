@@ -219,6 +219,7 @@ func (h *Handler) imageCategoryDelete(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
+	deleted := pgdoc.M{} // id -> name
 	for _, g := range groups {
 		gid := imageDocID(g)
 		if gid == "" {
@@ -227,12 +228,12 @@ func (h *Handler) imageCategoryDelete(w http.ResponseWriter, r *http.Request) {
 		if _, err := h.repo.DeleteDoc(r.Context(), imageGroupCollection, gid); httpx.WriteError(w, err) {
 			return
 		}
-		// TODO(audit): write a DELETE IMAGE_GROUP admin audit event.
+		deleted[gid] = g["name"]
 	}
-	// TODO(audit): write a DELETE IMAGE_CATEGORY admin audit event.
 	if _, err := h.repo.DeleteDoc(r.Context(), imageCategoryCollection, id); httpx.WriteError(w, err) {
 		return
 	}
+	audit.RecordSnapshots(r.Context(), pgdoc.M{"groups": deleted}, pgdoc.M{"groups": pgdoc.M{}})
 	// no body → HTTP 200, empty body.
 	w.WriteHeader(http.StatusOK)
 }

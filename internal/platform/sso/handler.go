@@ -330,7 +330,7 @@ func (h *Handler) adminReleaseDomain(w http.ResponseWriter, r *http.Request) {
 const discoverPerMinute = 30
 
 func (h *Handler) discover(w http.ResponseWriter, r *http.Request) {
-	if !h.limiter.Allow(clientIP(r)) {
+	if !h.limiter.Allow(ClientIP(r)) {
 		httpx.Err(w, http.StatusTooManyRequests, http.StatusTooManyRequests, "Too many requests")
 		return
 	}
@@ -343,12 +343,12 @@ func (h *Handler) discover(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, h.svc.Discover(r.Context(), req.Email))
 }
 
-// clientIP takes the last X-Forwarded-For hop, the one our own ingress added; earlier ones are
+// ClientIP takes the last X-Forwarded-For hop, the one our own ingress added; earlier ones are
 // whatever the caller chose to send. The header is read only when the peer is on a private or
 // loopback address, where every install path puts that proxy; any other peer is the caller itself.
 // ponytail: fixed private and loopback ranges; a setting with the proxies' addresses when an install
 // puts its proxy on a public address.
-func clientIP(r *http.Request) string {
+func ClientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr

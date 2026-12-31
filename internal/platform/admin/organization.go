@@ -38,14 +38,17 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
+	orgpkg "github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/paging"
+	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
-// recordMember puts a person's role before and after a membership change into the audit event of the request ("" where they
-// are no member).
-func recordMember(ctx context.Context, sub, oldRole, newRole string) {
+// recordMember names a membership change in the audit event of the request, with the person's role before and after it (""
+// where they are no member).
+func recordMember(ctx context.Context, action, sub, oldRole, newRole string) {
+	audit.RecordAction(ctx, action)
 	side := func(role string) map[string]any {
 		if role == "" {
 			return map[string]any{}
@@ -486,7 +489,10 @@ func (h *Handler) organizationUpdateMemberRole(w http.ResponseWriter, r *http.Re
 		httpx.WriteError(w, httpx.NotFound("User is not a member of this organization"))
 		return
 	}
-	recordMember(r.Context(), userSub, was.Role(), req.Role)
+	if was.Role() == req.Role {
+		audit.NoEvent(r.Context())
+	}
+	recordMember(r.Context(), audit.ActionChangeRole, userSub, was.Role(), req.Role)
 	dto, err := h.orgToDto(r.Context(), org)
 	if httpx.WriteError(w, err) {
 		return
@@ -554,7 +560,7 @@ func (h *Handler) organizationAddMember(w http.ResponseWriter, r *http.Request) 
 	if _, err := h.repo.orgs.AddMember(r.Context(), id, sub, req.Role); httpx.WriteError(w, err) {
 		return
 	}
-	recordMember(r.Context(), sub, "", req.Role)
+	recordMember(r.Context(), audit.ActionAddMember, sub, "", req.Role)
 	// TODO(cascade): add the user to each of the org's projects (best-effort).
 	dto, err := h.orgToDto(r.Context(), org)
 	if httpx.WriteError(w, err) {
@@ -565,7 +571,7 @@ func (h *Handler) organizationAddMember(w http.ResponseWriter, r *http.Request) 
 
 // organizationRemoveMember handles the remove-member endpoint (ADMIN_ORGANIZATION_UPDATE): load the org
 // (404 when absent) → owner check 400 "Cannot remove organization owner" → remove the member, their memberships of
-// the org's projects and their tokens there (org.Repo.RemoveMember) → return the dto.
+// the org's projects and their tokens there (org.Repo.RemoveMemberChecked) → return the dto.
 func (h *Handler) organizationRemoveMember(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, orgUpdatePerm) {
 		return
@@ -581,18 +587,23 @@ func (h *Handler) organizationRemoveMember(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	// Owner check: the membership's role == OWNER → 400 "Cannot remove organization owner".
-	member, err := h.repo.OrgMember(r.Context(), id, userSub)
+	removed, err := h.repo.orgs.RemoveMemberChecked(r.Context(), id, userSub, func(_ context.Context, target *orgpkg.Member) error {
+		if target.Role() == rbac.RoleOwner {
+			return httpx.BadRequest("Cannot remove organization owner")
+		}
+		return nil
+	})
 	if httpx.WriteError(w, err) {
 		return
 	}
-	if member != nil && orgMemberRole(member) == "OWNER" {
-		httpx.WriteError(w, httpx.BadRequest("Cannot remove organization owner"))
-		return
+	if removed == nil {
+		audit.NoEvent(r.Context())
+	} else {
+		if h.onMemberRemove != nil {
+			h.onMemberRemove(r.Context(), id, userSub)
+		}
+		recordMember(r.Context(), audit.ActionRemoveMember, userSub, removed.Role(), "")
 	}
-	if err := h.repo.orgs.RemoveMember(r.Context(), id, userSub); httpx.WriteError(w, err) {
-		return
-	}
-	recordMember(r.Context(), userSub, orgMemberRole(member), "")
 	dto, err := h.orgToDto(r.Context(), org)
 	if httpx.WriteError(w, err) {
 		return

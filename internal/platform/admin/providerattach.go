@@ -30,6 +30,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
 	"github.com/mutex-solutions/proxcloud/internal/providerattach"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -416,7 +417,7 @@ func (h *Handler) bulkAttachAudit(r *http.Request, run *providerattach.Run, op s
 		"concurrency": run.Concurrency, "counts": counts}
 	ev.Outcome = audit.OutcomeSuccess
 	if ev.Actor != nil {
-		ev.Actor.IPAddress = clientIP(r)
+		ev.Actor.IPAddress = sso.ClientIP(r)
 		ev.Actor.UserAgent = r.UserAgent()
 	}
 	// Synchronously, so the event is there when the answer is: it records who attached what to how many projects.
