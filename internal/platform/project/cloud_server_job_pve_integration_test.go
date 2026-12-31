@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -40,7 +42,8 @@ type buildFakeVM struct {
 	name, pool, lock, tags, status string
 	uuid                           string // SMBIOS UUID: PVE gives every clone its own
 	template                       bool
-	cores, memMiB                  int // a clone has its template's until its config write sets them
+	cores, memMiB                  int            // a clone has its template's until its config write sets them
+	config                         map[string]any // of a VM made from nothing (POST /qemu); nil for a clone
 }
 
 func (vm *buildFakeVM) templateFlag() int {
@@ -77,6 +80,10 @@ type buildFake struct {
 	// lose, when set, sees each clone's new vmid under the lock. An answer other than "" is the error the accepted
 	// clone's task ends with before it made anything.
 	lose func(newid int) string
+	// disks are the volumes of the VMs made from nothing, by volume id. reads are answers to reads the fake has no
+	// other for, by path.
+	disks map[string]int
+	reads map[string]any
 }
 
 var (
@@ -222,6 +229,49 @@ func (f *buildFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			say(map[string]any{"status": "stopped", "exitstatus": "OK"})
 		}
+	case p == "/api2/json/nodes/pve1/qemu" && r.Method == http.MethodPost:
+		id, _ := strconv.Atoi(r.PostForm.Get("vmid"))
+		exit := ""
+		if r.PostForm.Has("tags") {
+			// Proxmox VE 9 checks a create's tags on /vms/<id> without the pool, where the documented role has no rights.
+			exit = fmt.Sprintf("unable to create VM %[1]d - 403 Permission check failed (/vms/%[1]d, VM.Config.Options)", id)
+		} else if f.lose != nil {
+			exit = f.lose(id)
+		}
+		if exit != "" {
+			upid := f.task("qmcreate", id, false)
+			if f.exits == nil {
+				f.exits = map[string]string{}
+			}
+			f.exits[upid] = exit
+			say(upid)
+			return
+		}
+		vm := &buildFakeVM{name: r.PostForm.Get("name"), pool: r.PostForm.Get("pool"), status: "stopped",
+			uuid: fmt.Sprintf("00000000-0000-4000-9000-%012d", f.n), config: map[string]any{"digest": "digest"}}
+		for k := range r.PostForm {
+			v := r.PostForm.Get(k)
+			switch k {
+			case "vmid", "name", "pool":
+				continue
+			case "scsi0", "sata0", "efidisk0", "tpmstate0":
+				_, opts, _ := strings.Cut(v+",", ",")
+				volume := fmt.Sprintf("local:vm-%d-%s", id, k)
+				f.disks[volume] = id
+				v = volume + "," + opts + "size=4M"
+			}
+			vm.config[k] = v
+		}
+		f.vms[id] = vm
+		say(f.task("qmcreate", id, false))
+	case p == "/api2/json/nodes/pve1/storage/local/content" && f.disks != nil:
+		rows := []any{}
+		for volume, id := range f.disks {
+			rows = append(rows, map[string]any{"volid": volume, "vmid": id, "content": "images", "size": 4 << 20})
+		}
+		say(rows)
+	case r.Method == http.MethodGet && f.reads[p] != nil:
+		say(f.reads[p])
 	case p == "/api2/json/nodes/pve1/dns":
 		say(map[string]any{"dns1": "192.0.2.53"})
 	case p == "/api2/json/nodes/pve1/qemu/9000/clone" && r.Method == http.MethodPost:
@@ -258,13 +308,23 @@ func (f *buildFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		switch r.Method + " " + m[2] {
 		case "GET /config":
-			say(map[string]any{"name": vm.name, "lock": vm.lock, "tags": vm.tags, "template": vm.templateFlag(), "smbios1": "uuid=" + vm.uuid, "scsi0": "local:vm-" + m[1] + "-disk-0,size=10G"})
+			cfg := map[string]any{"name": vm.name, "lock": vm.lock, "tags": vm.tags, "template": vm.templateFlag(), "smbios1": "uuid=" + vm.uuid}
+			if vm.config == nil {
+				cfg["scsi0"] = "local:vm-" + m[1] + "-disk-0,size=10G"
+			}
+			maps.Copy(cfg, vm.config)
+			say(cfg)
 		case "POST /config":
 			if v := r.PostForm.Get("name"); v != "" {
 				vm.name = v
 			}
 			if v := r.PostForm.Get("tags"); v != "" {
 				vm.tags = v
+			}
+			for k := range r.PostForm {
+				if vm.config != nil && k != "name" && k != "tags" && k != "digest" && k != "delete" {
+					vm.config[k] = r.PostForm.Get(k)
+				}
 			}
 			if v := r.PostForm.Get("cores"); v != "" {
 				vm.cores, _ = strconv.Atoi(v)
@@ -286,6 +346,10 @@ func (f *buildFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if vm.lock != "" {
 				http.Error(w, `{"data":null,"message":"VM is locked (`+vm.lock+`)"}`, http.StatusInternalServerError)
 				return
+			}
+			for slot := range vm.config { // its own disks only: what its config names
+				volume, _, _ := strings.Cut(fmt.Sprint(vm.config[slot]), ",")
+				delete(f.disks, volume)
 			}
 			delete(f.vms, id)
 			f.deletes++
@@ -1163,7 +1227,7 @@ func serverJobLosesItsVMID(t *testing.T, exit string) {
 	if !configured || !named {
 		t.Fatalf("configured %v, named %v", configured, named)
 	}
-	if vm := fake.pool("pc-p2")[500]; vm != theirs {
+	if vm := fake.pool("pc-p2")[500]; !reflect.DeepEqual(vm, theirs) {
 		t.Fatalf("the other create's VM is %+v, was %+v", vm, theirs)
 	}
 	if _, deletes := fake.counts(); deletes != 0 || len(fake.pool("pc-p1")) != 1 {
@@ -1791,5 +1855,157 @@ func TestServerCreateJobEndsWhenItsDiscIsGone(t *testing.T) {
 	}
 	if n, _ := db.C("pveQuotaReservation").Count(ctx, pgdoc.M{"_id": reservation}); n != 0 {
 		t.Fatal("the quota stays held")
+	}
+}
+
+// A UEFI server from the project's own ISO, on a cluster that gives the portal the documented rights only. A create
+// Proxmox refuses says why in the log and not to the tenant. A run cut off between the create and the first write
+// leaves an untagged VM with a firmware disk: its quota stays held, and the next run removes it with its disks and
+// builds the server, which has its tags.
+func TestServerCreateJobFromAnISOWithUEFI(t *testing.T) {
+	ctx := t.Context()
+	db, jobs := serverJobDB(ctx, t, map[string]int{"p1": 1})
+	if _, err := db.C("project").SetByID(ctx, "p1", pgdoc.M{"services": []any{pgdoc.M{"serviceId": "svc"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.C("externalService").SetByID(ctx, "svc", pgdoc.M{"config.storageProfiles": pgdoc.M{"fast": pgdoc.M{"storages": pgdoc.M{"pve1": "local"}}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	const disc = "0123456789abcdef01234567"
+	const file, volume = "pc-" + disc + "-1.iso", "media:iso/pc-" + disc + "-1.iso"
+	ca := strings.Repeat("a", 64)
+	fake := &buildFake{vms: map[int]*buildFakeVM{}, tasks: map[string]int{}, disks: map[string]int{}, reads: map[string]any{
+		"/api2/json/storage":            []any{map[string]any{"storage": "media", "content": "iso", "type": "dir", "nodes": "pve1", "path": "/mnt/iso"}},
+		"/api2/json/nodes":              []any{map[string]any{"node": "pve1", "status": "online"}},
+		"/api2/json/nodes/pve1/version": map[string]any{"version": "9.3.1", "release": "9.3", "repoid": "4cbab754a7da645d"},
+		"/api2/json/nodes/pve1/apt/versions": []any{
+			map[string]any{"Package": "qemu-server", "CurrentState": "Installed", "OldVersion": "9.2.24", "Version": "9.2.24"},
+			map[string]any{"Package": "libpve-storage-perl", "CurrentState": "Installed", "OldVersion": "9.1.26", "Version": "9.1.26"}},
+		"/api2/json/nodes/pve1/storage": []any{
+			map[string]any{"storage": "media", "content": "iso", "active": 1, "enabled": 1},
+			map[string]any{"storage": "local", "content": "images", "active": 1, "enabled": 1, "total": 1 << 40, "avail": 1 << 39}},
+		"/api2/json/nodes/pve1/certificates/info":     []any{map[string]any{"filename": "pve-root-ca.pem", "fingerprint": ca}},
+		"/api2/json/nodes/pve1/storage/media/content": []any{map[string]any{"volid": volume, "content": "iso", "size": 65536, "ctime": 1000}},
+	}}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	h := serverJobHandler(ctx, t, db, jobs, srv.URL)
+	lib := media.NewRepo(db)
+	if err := lib.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.SetPVEMedia(lib, "")
+	ps, err := h.pveFor(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps.Media, ps.MediaStore, ps.MediaProfiles = lib, "media", pve.MediaProfiles{UEFI: true}
+	ps.MediaOpen = func(context.Context) bool { return true }
+	backing, err := ps.C.MediaBacking(ctx, "pve1", "media")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lib.Insert(ctx, &media.Row{ID: disc, ProjectID: "p1", ServiceID: "svc", State: media.Ready, Size: 65536, SHA256: ca, Volume: volume, ClusterKey: ca,
+		Attempts: []media.Attempt{{Name: file, Node: "pve1", Storage: "media", Size: 65536, CTime: 1000, Backing: backing, Settled: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	queue := func() (*cloud.CloudResource, string) {
+		t.Helper()
+		return queueServerJob(ctx, t, h, "p1", "web-1", func(p *pveServerPlan) {
+			p.Req.TemplateVMID, p.Req.TemplateNode, p.Req.ImageSlug = 0, "", ""
+			p.Req.Storage, p.Req.Spec.StorageProfile, p.Req.Bridge = "local", "fast", "private"
+			p.Req.Install = &pve.MediaInstall{Profile: pve.MediaUEFI, Discs: []pve.InstallDisc{{ID: disc, Owner: "p1", Volume: volume}}}
+			if _, err := db.C("pveQuotaReservation").SetByID(ctx, p.ReservationID, pgdoc.M{"node": "pve1", "diskGb": 11}, nil); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	run := func(ctx context.Context, lease time.Duration) error {
+		t.Helper()
+		for end := time.Now().Add(20 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+			job, err := jobs.ClaimKinds(t.Context(), lease, []string{durablejobs.ServerCreate})
+			if err != nil || job == nil && time.Now().After(end) {
+				t.Fatalf("claim: %v %v", job, err)
+			}
+			if job != nil {
+				return h.runServerJob(ctx, jobs, job)
+			}
+		}
+	}
+	held := func(reservation string) bool {
+		t.Helper()
+		var r PVEReservation
+		found, err := db.C("pveQuotaReservation").Get(ctx, reservation, &r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found && r.DiskGb == 11
+	}
+
+	// 1. Proxmox refuses the create.
+	row, reservation := queue()
+	const denied = "403 Permission check failed (/vms/500, VM.Config.Options)"
+	fake.set(func(f *buildFake) { f.lose = func(int) string { return "unable to create VM 500 - " + denied } })
+	var log strings.Builder
+	was := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	err = run(ctx, time.Minute)
+	slog.SetDefault(was)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := ""
+	for l := range strings.Lines(log.String()) {
+		if strings.Contains(l, "the build failed") {
+			line = l
+		}
+	}
+	if !strings.Contains(line, denied) {
+		t.Fatalf("the log does not say why: %q in\n%s", line, log.String())
+	}
+	got, err := h.cloud.FindByID(ctx, row.ID)
+	if err != nil || got == nil {
+		t.Fatalf("row: %v", err)
+	}
+	if server := got.Data["server"].(map[string]any); server["status"] != "ERROR" || server["fault"].(map[string]any)["message"] != serverCreateFailed || held(reservation) {
+		t.Fatalf("the refused create: %+v, quota held %t", server, held(reservation))
+	}
+
+	// 2. The process ends after the create, before its first write: nothing it sends reaches the cluster any more.
+	row, reservation = queue()
+	cut, stop := context.WithCancel(ctx)
+	defer stop()
+	fake.set(func(f *buildFake) {
+		f.lose = nil
+		f.gate = func(r *http.Request) bool {
+			if r.URL.Path == "/api2/json/nodes/pve1/qemu/500/config" {
+				stop()
+			}
+			return cut.Err() == nil
+		}
+	})
+	if err := run(cut, 2*time.Second); err == nil {
+		t.Fatal("the cut run ended well")
+	}
+	vm := fake.pool("pc-p1")[500]
+	if !pve.IsBuildName(vm.name) || vm.tags != "" || len(fake.disks) != 2 || !held(reservation) {
+		t.Fatalf("after the cut: %+v, disks %v, quota held %t", vm, fake.disks, held(reservation))
+	}
+
+	// 3. The next run.
+	fake.set(func(f *buildFake) { f.gate = nil })
+	if err := run(ctx, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	vms := fake.pool("pc-p1")
+	if _, deletes := fake.counts(); deletes != 1 || len(vms) != 1 || len(fake.disks) != 2 {
+		t.Fatalf("deletes %d, VMs %v, disks %v", deletes, vms, fake.disks)
+	}
+	vm = vms[500]
+	if vm.name != "web-1" || vm.status != "running" || pve.MediaServerID(vm.tags) != row.ID || !pve.HasTag(vm.tags, "pc-ovmf") || !pve.HasTag(vm.tags, pve.TagManaged) {
+		t.Fatalf("the server: %+v", vm)
+	}
+	if got, err := h.cloud.FindByID(ctx, row.ID); err != nil || got == nil || got.ExternalID != "500" || held(reservation) {
+		t.Fatalf("its row: %+v %v, quota held %t", got, err, held(reservation))
 	}
 }

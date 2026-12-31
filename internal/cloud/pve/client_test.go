@@ -8,18 +8,39 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
-// fakePVE is a minimal Proxmox API fake: routes are matched on "METHOD path".
+var fakeCreatePath = regexp.MustCompile(`^/api2/json/nodes/([^/]+)/qemu$`)
+
+// fakePVE is a minimal Proxmox API fake: routes are matched on "METHOD path". A create with tags never reaches its
+// route: Proxmox VE 9 checks them with VM.Config.Options on /vms/<id> without the pool, and the portal's token has its
+// rights through the pool only. The call answers with a task, the 403 is how that task ends, and no VM exists.
 func fakePVE(t *testing.T, routes map[string]func(w http.ResponseWriter, r *http.Request)) (*httptest.Server, *Client) {
 	t.Helper()
+	var denied sync.Map // path of a refused create's task -> how it ended
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Authorization"); got != "PVEAPIToken=proxcloud@pve!t1=sec" {
 			t.Errorf("bad auth header %q", got)
+		}
+		if m := fakeCreatePath.FindStringSubmatch(r.URL.Path); m != nil && r.Method == http.MethodPost {
+			_ = r.ParseForm()
+			if id := r.PostForm.Get("vmid"); r.PostForm.Has("tags") {
+				upid := fmt.Sprintf("UPID:%s:0:0:0:qmcreate:%s:denied:", m[1], id)
+				denied.Store("/api2/json/nodes/"+m[1]+"/tasks/"+upid+"/status",
+					fmt.Sprintf("unable to create VM %[1]s - 403 Permission check failed (/vms/%[1]s, VM.Config.Options)", id))
+				fmt.Fprintf(w, `{"data":%q}`, upid)
+				return
+			}
+		}
+		if exit, ok := denied.Load(r.URL.Path); ok {
+			fmt.Fprintf(w, `{"data":{"status":"stopped","exitstatus":%q}}`, exit)
+			return
 		}
 		h, ok := routes[r.Method+" "+r.URL.Path]
 		if !ok {
