@@ -18,6 +18,12 @@
 {{- if not (or (kindIs "invalid" $maintenance) (has (toString $maintenance) (list "true" "false"))) -}}
 {{- fail "api.jobs.maintenanceEnabled must be true or false" -}}
 {{- end -}}
+{{- range $key := list "schedulerEnabled" "debugTriggers" -}}
+{{- $value := index $.Values.api.jobs $key -}}
+{{- if not (or (kindIs "invalid" $value) (has (toString $value) (list "true" "false"))) -}}
+{{- fail (printf "api.jobs.%s must be true or false" $key) -}}
+{{- end -}}
+{{- end -}}
 {{- if not (has (toString (dig "letsencrypt" false (.Values.api.certificates | default dict))) (list "true" "false" "<nil>")) -}}
 {{- fail "api.certificates.letsencrypt must be true or false" -}}
 {{- end -}}

@@ -323,5 +323,5 @@ func (h *Handler) withAccessWrite(r *http.Request, u *user.User, p *Project, act
 	if manageAccounts && p.OrganizationID != "" {
 		return h.svc.orgRepo.InOrganization(ctx, p.OrganizationID, apply)
 	}
-	return h.accessTokens.DB().WithTx(ctx, apply)
+	return h.svc.repo.col.DB().WithTx(ctx, apply)
 }

@@ -508,13 +508,14 @@ func (h *BillingHandler) accountCreditTransaction(w http.ResponseWriter, r *http
 		fail(w, err)
 		return
 	}
+	notFound := httpx.NotFound(fmt.Sprintf("Transaction %s not found ", id))
 	if txn == nil {
-		fail(w, httpx.NotFound(fmt.Sprintf("Transaction %s not found ", id)))
+		fail(w, notFound)
 		return
 	}
 	// access-check against the transaction's billing profile: a caller must be a reading member of the
 	// transaction's billing profile — mirrors collectTransactionByID (no cross-tenant txn read).
-	if _, _, ok := h.requireBillingProfilePermission(w, r, u, txn.BillingProfileID, rbac.BillingProfileReadTransactions); !ok {
+	if _, _, ok := h.requireRecordPermission(w, r, u, txn.BillingProfileID, rbac.BillingProfileReadTransactions, notFound); !ok {
 		return
 	}
 	httpx.OK(w, billing.AccountCreditTransactionToDto(txn))
@@ -568,11 +569,12 @@ func (h *BillingHandler) collectTransactionByID(w http.ResponseWriter, r *http.R
 		fail(w, err)
 		return
 	}
+	notFound := httpx.NotFound(fmt.Sprintf("Transaction %s not found ", id))
 	if txn == nil {
-		fail(w, httpx.NotFound(fmt.Sprintf("Transaction %s not found ", id)))
+		fail(w, notFound)
 		return
 	}
-	if _, _, ok := h.requireBillingProfilePermission(w, r, u, txn.BillingProfileID, rbac.BillingProfileReadTransactions); !ok {
+	if _, _, ok := h.requireRecordPermission(w, r, u, txn.BillingProfileID, rbac.BillingProfileReadTransactions, notFound); !ok {
 		return
 	}
 	httpx.OK(w, billing.CollectTransactionToDto(txn))
@@ -837,11 +839,12 @@ func (h *BillingHandler) stripeFundsConfirm(w http.ResponseWriter, r *http.Reque
 		fail(w, err)
 		return
 	}
+	notFound := httpx.NotFound("Transaction not found")
 	if txn == nil {
-		fail(w, httpx.NotFound("Transaction not found"))
+		fail(w, notFound)
 		return
 	}
-	if _, _, ok := h.requireBillingProfilePermission(w, r, u, txn.BillingProfileID, rbac.BillingProfileAddFunds); !ok {
+	if _, _, ok := h.requireRecordPermission(w, r, u, txn.BillingProfileID, rbac.BillingProfileAddFunds, notFound); !ok {
 		return
 	}
 	if _, err := h.addFunds.ProcessAddFunds(r.Context(), txnID); err != nil {
@@ -906,11 +909,12 @@ func (h *BillingHandler) stripeCardConfirm(w http.ResponseWriter, r *http.Reques
 		fail(w, err)
 		return
 	}
+	notFound := httpx.NotFound("Transaction not found")
 	if txn == nil {
-		fail(w, httpx.NotFound("Transaction not found"))
+		fail(w, notFound)
 		return
 	}
-	_, o, ok := h.requireBillingProfilePermission(w, r, u, txn.BillingProfileID, rbac.BillingProfileManagePaymentMethods)
+	_, o, ok := h.requireRecordPermission(w, r, u, txn.BillingProfileID, rbac.BillingProfileManagePaymentMethods, notFound)
 	if !ok {
 		return
 	}
@@ -939,11 +943,12 @@ func (h *BillingHandler) deleteCard(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	notFound := httpx.NotFound("Card not found ")
 	if card == nil {
-		fail(w, httpx.NotFound("Card not found "))
+		fail(w, notFound)
 		return
 	}
-	bp, o, ok := h.requireBillingProfilePermission(w, r, u, card.BillingProfileID, rbac.BillingProfileManagePaymentMethods)
+	bp, o, ok := h.requireRecordPermission(w, r, u, card.BillingProfileID, rbac.BillingProfileManagePaymentMethods, notFound)
 	if !ok {
 		return
 	}
@@ -1347,24 +1352,32 @@ func (h *BillingHandler) validation(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, *v)
 }
 
-// requireBillingProfilePermission resolves a profile with the correct
-// error-path precedence: (1) load the profile by the PATH id → 404
-// "Billing profile with id %s not found. " (id interpolated, trailing space) if absent;
-// (2) the profile's own organization, with the caller a member of it → 404 "Billing Profile
-// not found" otherwise; (3) enforce the permission there → 403. Returns the loaded profile + its
-// org, or false after writing the error.
+// requireBillingProfilePermission resolves a profile for a caller who is a member of the organization that owns it and
+// holds perm there. A profile that is missing and one of another organization get the same 404 "Billing Profile not
+// found"; a member without the permission gets 403. Returns the loaded profile + its org, or false after writing the
+// error.
 func (h *BillingHandler) requireBillingProfilePermission(w http.ResponseWriter, r *http.Request, u *user.User, bpID, perm string) (*billing.BillingProfile, *Organization, bool) {
+	return h.requireRecordPermission(w, r, u, bpID, perm, httpx.NotFound("Billing Profile not found"))
+}
+
+// requireRecordPermission is requireBillingProfilePermission for a record loaded by its own id (a transaction, a card)
+// from the profile bpID. notFound is the answer for an id that does not exist: a record of somebody else gets it too.
+func (h *BillingHandler) requireRecordPermission(w http.ResponseWriter, r *http.Request, u *user.User, bpID, perm string, notFound error) (*billing.BillingProfile, *Organization, bool) {
 	bp, err := h.billing.FindByID(r.Context(), bpID)
 	if err != nil {
 		fail(w, httpx.AccessUnchecked(err))
 		return nil, nil, false
 	}
 	if bp == nil {
-		fail(w, httpx.NotFound(fmt.Sprintf("Billing profile with id %s not found. ", bpID)))
+		fail(w, notFound)
 		return nil, nil, false
 	}
 	o, err := h.svc.GetOrganizationForBillingProfile(r.Context(), bpID, u.Sub)
 	if err != nil {
+		var he *httpx.HTTPError
+		if errors.As(err, &he) && he.Status == http.StatusNotFound {
+			err = notFound
+		}
 		fail(w, err)
 		return nil, nil, false
 	}

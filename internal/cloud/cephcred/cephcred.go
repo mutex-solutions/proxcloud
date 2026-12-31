@@ -60,6 +60,11 @@ func (r *Repo) Get(ctx context.Context, projectID, serviceID string) (*Credentia
 	return &c, nil
 }
 
+// Exclusive runs fn while no other request changes the project's own key on the service (else ErrKeyBusy).
+func (r *Repo) Exclusive(ctx context.Context, projectID, serviceID string, fn func(context.Context) error) error {
+	return exclusive(ctx, r.col, credID(projectID, serviceID), fn)
+}
+
 // Delete removes a project's stored credential (deprovision).
 func (r *Repo) Delete(ctx context.Context, projectID, serviceID string) error {
 	_, err := r.col.DeleteByID(ctx, credID(projectID, serviceID))

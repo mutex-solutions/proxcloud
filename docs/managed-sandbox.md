@@ -1349,7 +1349,7 @@ A [service account key](api.md#project-service-accounts) starts with `e2b_sa_` a
 Only its SHA-256 is stored (table `sandbox_api_keys`, the hash is the id): a database read never yields a usable key.
 The client console's Sandboxes > API keys tab, or `GET`/`POST`/`DELETE /api/v1/project/{id}/sandbox-api-keys[/{keyId}]`,
 lists (name, hint, created, last used), mints (the key is shown once) and revokes member-owned keys. A revoked key answers
-401 at once. A PAT (`pk.sk`) is not accepted here: it reaches every project of its user (D8).
+401 at once. A project that is suspended or being deleted gets no new key (409). A PAT (`pk.sk`) is not accepted here: it reaches every project of its user (D8).
 
 **A key, a custom template and a snapshot belong to one sandbox provider** (`serviceId`,
 `internal/platform/project/sandbox_location.go`), as sandboxes and functions do. On a site with one sandbox provider
@@ -1684,8 +1684,11 @@ Sandbox.create("<name>[:tag]") → <registry>/t/<project>/<template>@<digest>, p
   the same object store as the registry's blobs, its own service user). The portal streams a context into it: up to
   16 MiB as one PUT, a larger one as a multipart upload in 16 MiB parts, both with `UNSIGNED-PAYLOAD` (the portal reads
   the body once as it arrives and does not hash it first); at most 2 GiB per context and 10 GiB for all of a
-  project's contexts; what its running uploads may still store counts too. A project uploads at most 16 contexts at once
-  (then 429), and an upload that sends nothing for two minutes ends with 408; both hold per API pod. Over that cap an upload first deletes the project's contexts older than the presigned URL's
+  project's contexts. An upload in progress counts with its declared size, or with all it may still store when it
+  declares none (table `sandbox_context_uploads`), so uploads side by side share the cap; one that has not ended after
+  two hours is cut off, and one that sends nothing for two minutes ends with 408. A project uploads at most 16 contexts at
+  once (then 429). The uploads of a project are checked one after another; one whose turn does not come within
+  30 seconds answers 503. Over that cap an upload first deletes the project's contexts older than the presigned URL's
   lifetime (build deadline plus 10 minutes), oldest first, and is refused with 507 if it still does not fit (an SDK
   whose cached context was deleted uploads it again). The upload URL and the upload pass the same usage gate as a
   build, so a suspended project stores nothing. A failed multipart upload is aborted. A deleted template's contexts
@@ -2025,8 +2028,9 @@ SDK ──POST /e2b/sandboxes {templateID: mcp-gateway, mcp: {...}}──► por
 - **`cmd/mcp-gateway`** (ported from EE): resolves the config against the embedded catalog, fills each server's
   placeholders (`{apiKey}`, `{paths...}`) from the tenant's values, starts package servers as child processes and
   connects to remote ones (streamable HTTP or SSE, headers filled the same way), and offers every upstream tool as
-  `<catalog name>-<tool>`. `/health` answers 503 while starting, 500 with the cause when a server failed, 200 once all
-  are up; `--config` waits up to 50 s for that (under the SDK's 60 s command limit). A server that has not answered
+  `<catalog name>-<tool>`. `/health` answers 503 while starting, 500 when a server failed, 200 once all
+  are up. It needs no token, so it does not say why: the cause is in `/var/log/mcp-gateway`, and `--config` prints the
+  end of that log when the start fails. `--config` waits up to 50 s (under the SDK's 60 s command limit). A server that has not answered
   `initialize` and `tools/list` 45 s after the start fails the start with its name, and the gateway stops it in the
   background (since 0.15.0; before, the 45 s did not cover `initialize`, so a silent server kept `/health` at 503 and
   `--config` ended at 50 s without naming it). `github/<owner>/<repo>` keys clone that repository and run its

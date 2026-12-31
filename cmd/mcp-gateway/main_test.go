@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -245,8 +246,8 @@ func TestGatewayPrefixesAndAuth(t *testing.T) {
 	}
 
 	code := httptest.NewRecorder()
-	handler(gw, "tok", &state{err: context.DeadlineExceeded}).ServeHTTP(code, httptest.NewRequest("GET", "/health", nil))
-	if code.Code != 500 || !strings.Contains(code.Body.String(), "Failed to start MCP gateway") {
+	handler(gw, "tok", &state{err: errors.New("github/acme/private: git clone: secret-output")}).ServeHTTP(code, httptest.NewRequest("GET", "/health", nil))
+	if code.Code != 500 || !strings.Contains(code.Body.String(), "Failed to start MCP gateway") || strings.Contains(code.Body.String(), "secret-output") {
 		t.Fatalf("health on failure: %d %s", code.Code, code.Body.String())
 	}
 }

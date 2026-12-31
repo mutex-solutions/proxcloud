@@ -249,7 +249,9 @@ func (h *Handler) sandboxKeyCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	var err error
 	if accountID == "" {
-		err = issue(r.Context())
+		if err = h.sbKeys.Ensure(r.Context()); err == nil {
+			err = h.withAccessWrite(r, u, p, audit.ActionCreate, false, func(ctx context.Context, _ rbac.Facts) error { return issue(ctx) })
+		}
 	} else {
 		err = h.issueServiceLogin(r, u, p, h.sbKeys, "", issue)
 	}

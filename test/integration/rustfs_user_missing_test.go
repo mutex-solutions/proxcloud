@@ -25,7 +25,7 @@ func TestRustFSUserMissing(t *testing.T) {
 	if _, err := store.CreateBucket(ctx, client.CreateBucketOpts{Name: "photos"}); !errors.Is(err, client.ErrStoreUserMissing) {
 		t.Fatalf("create for a user the store does not know: %v", err)
 	}
-	if _, _, err := store.RotateKey(ctx, "pc-p1", "pc-p1"); err != nil {
+	if _, _, err := store.RotateKey(ctx, "pc-p1"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.CreateBucket(ctx, client.CreateBucketOpts{Name: "photos"}); err != nil {

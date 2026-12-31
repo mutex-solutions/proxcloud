@@ -245,7 +245,8 @@ spec:
               value: {{ .Values.api.updateCheck | quote }}
             - name: PROXCLOUD_INSTALL_METHOD
               value: helm
-            {{- if .Values.api.jobs.schedulerEnabled }}
+            {{- /* Both compared as text: the string "false" is not empty, and would count as on. */}}
+            {{- if eq (toString .Values.api.jobs.schedulerEnabled) "true" }}
             - name: PROXCLOUD_JOBS_SCHEDULER_ENABLED
               value: "true"
             {{- end }}
@@ -259,7 +260,7 @@ spec:
             - name: PROXCLOUD_CERTIFICATES_LETSENCRYPT
               value: "true"
             {{- end }}
-            {{- if .Values.api.jobs.debugTriggers }}
+            {{- if eq (toString .Values.api.jobs.debugTriggers) "true" }}
             - name: PROXCLOUD_JOBS_DEBUG_TRIGGERS
               value: "true"
             {{- end }}

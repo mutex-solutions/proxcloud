@@ -372,14 +372,15 @@ func serve() error {
 	st := &state{}
 	go func() {
 		err := connectAll(context.Background(), srv, ups)
-		st.mu.Lock()
-		st.ready, st.err = err == nil, err
-		st.mu.Unlock()
+		// Logged first: start reads the cause from the log as soon as /health answers 500.
 		if err != nil {
 			log.Printf("start failed: %v", err)
 		} else {
 			log.Printf("ready: %d servers", len(ups))
 		}
+		st.mu.Lock()
+		st.ready, st.err = err == nil, err
+		st.mu.Unlock()
 	}()
 	return http.ListenAndServe(addr, handler(srv, strings.TrimSpace(string(tok)), st))
 }
@@ -393,7 +394,8 @@ func handler(srv *mcp.Server, token string, st *state) http.Handler {
 		defer st.mu.Unlock()
 		switch {
 		case st.err != nil:
-			http.Error(w, "Failed to start MCP gateway: "+st.err.Error(), http.StatusInternalServerError)
+			// No cause: /health asks for no token, and the cause holds the output of the tenant's own commands.
+			http.Error(w, "Failed to start MCP gateway", http.StatusInternalServerError)
 		case !st.ready:
 			http.Error(w, "starting", http.StatusServiceUnavailable)
 		default:
