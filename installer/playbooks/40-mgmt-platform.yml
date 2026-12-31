@@ -278,6 +278,27 @@
     - name: Apply the ProxCloud Application
       ansible.builtin.include_tasks: tasks/kube-apply.yml
       vars: {manifest: "{{ app_proxcloud }}", apply_name: proxcloud}
+    # A chart that does not render leaves the old release running, and the rollout checks below would pass on it.
+    - name: Ask Argo CD to compare the portal Application again
+      ansible.builtin.command: k3s kubectl -n argocd annotate application proxcloud argocd.argoproj.io/refresh=normal --overwrite
+      changed_when: false
+    - name: Wait for Argo CD to render and apply the portal Application
+      ansible.builtin.command: k3s kubectl -n argocd get application proxcloud -o json
+      changed_when: false
+      register: pc_portal_app
+      retries: "{{ 240 if pc_stage40_mode in ['database', 'on', 'true'] else 60 }}"
+      delay: 15
+      until: >-
+        pc_portal_app is succeeded and pc_portal_app.stdout | from_json | pc_portal_application_problem == ''
+      ignore_errors: true
+    - name: Refuse to report a portal that Argo CD did not apply
+      when: pc_portal_app is not skipped
+      vars:
+        problem: "{{ pc_portal_app.stdout | default('{}', true) | from_json | pc_portal_application_problem }}"
+      ansible.builtin.assert:
+        that: problem == ''
+        fail_msg: "Argo CD Application proxcloud: {{ problem }}. Correct the settings in group_vars and run again."
+        quiet: true
     - name: Confirm the configured database size after leaving the preview
       when: pc_stage40_mode in ['off', 'false'] and pc_stage40_previous in ['database', 'releasing']
       ansible.builtin.command: >-

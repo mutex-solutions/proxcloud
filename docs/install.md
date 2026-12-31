@@ -272,11 +272,12 @@ proxcloud:
         existingSecret: vault-oidc
 ```
 
-- **Allowed:** `api.extraEnv`, `api.extraVolumes`, `api.extraVolumeMounts`, `api.vaultNative` and `keycloakConfigCli.vault`. The installer decides the other values, and preflight refuses them here. Set Vault continuity and ISO staging with their own keys in the table above.
+- **Allowed:** `api.extraEnv`, `api.extraVolumes`, `api.extraVolumeMounts`, `api.vaultNative` and `keycloakConfigCli.vault`. The installer decides the other values, and preflight refuses them here. Set Vault continuity and ISO staging with their own keys in the table above. Preflight also refuses Vault values that the chart would not render, and an `extraEnv` name that the installer or the chart already sets.
 - **Lists replace each other.** Keep all entries of `extraEnv` in one place. Every `value` is a quoted string.
 - **Secrets:** make a Secret in the portal's namespace on a management server (`k3s kubectl -n proxcloud create secret generic ...`) before you run the installer, and name it here. For a variable use `valueFrom: {secretKeyRef: {name: ..., key: ...}}`. The inventory and the Argo CD Application hold these values in clear text, so preflight refuses a variable whose name says password, secret, token or key and that has a `value`.
 - After a change of such a Secret alone, restart the API: `k3s kubectl -n proxcloud rollout restart deploy/proxcloud-api`.
 - The Vault values, `vault_continuity` and `customer_iso.staging_claim` need a portal of v0.20.0 or later.
+- Stage 40 waits until Argo CD has rendered the portal Application and applied the API's Deployment, and fails with Argo CD's message when it does not.
 
 ### Proxmox endpoints and cluster CA (stage 60)
 

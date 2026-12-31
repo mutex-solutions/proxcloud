@@ -19,12 +19,17 @@ DOMAIN = "ab" * 32
 CONTINUITY = {"host_path": "/mnt/witness", "domain": DOMAIN, "node": "mgmt-1"}
 
 
-def problem(release="v0.20.0", values=None, iso=None, vault=None, ha="off", build=False):
+NATIVE = {"enabled": True, "existingSecret": "vault-native", "allowedSources": ["192.0.2.7/32"]}
+OIDC = {"hosts": ["vault.example.org"], "existingSecret": "vault-oidc"}
+
+
+def problem(release="v0.20.0", values=None, iso=None, vault=None, ha="off", build=False, mode="allinone"):
     pc = deepcopy(DEFAULTS)
     pc["portal_values"] = {} if values is None else values
     pc["customer_iso"].update(iso or {})
     pc["vault_continuity"].update(vault or {})
     pc["mgmt"]["ha"] = ha
+    pc["mode"] = mode
     pc["images"]["build"] = build
     return portal.portal_settings_problem(pc, release)
 
@@ -39,7 +44,7 @@ class PortalSettings(unittest.TestCase):
         self.assertEqual(problem(vault=CONTINUITY, iso={"staging_claim": "iso-staging"}, values={
             "api": {
                 "extraEnv": [{"name": "PROXCLOUD_VAULT_METERING_ENABLED", "value": "true"},
-                             {"name": "PROXCLOUD_VAULT_NATIVE_TLS_KEY", "value": "/etc/x/tls.key"},
+                             {"name": "PROXCLOUD_DB_MAX_CONNS", "value": "20"},
                              {"name": "PROXCLOUD_BILLING_TOKEN", "valueFrom": {"secretKeyRef": {"name": "billing", "key": "token"}}}],
                 "extraVolumes": [{"name": "metal-site", "secret": {"secretName": "proxcloud-metal-site"}}],
                 "extraVolumeMounts": [{"name": "metal-site", "mountPath": "/etc/proxcloud/metal", "readOnly": True}],
@@ -59,11 +64,15 @@ class PortalSettings(unittest.TestCase):
         for values in ({"api": {"image": {"tag": "x"}}}, {"cnpg": {"instances": 1}}, {"api": {"vaultContinuity": {}}}, {"api": {"isoStaging": {}}}):
             self.refused("cannot be set here", values=values)
         self.refused("must be a mapping", values=[])
+        for api in (None, "x"):
+            self.refused(".api has a value that cannot be set here", values={"api": api})
+        for native in ("x", True):
+            self.refused(".api.vaultNative must be a mapping of", values={"api": {"vaultNative": native}})
         self.refused(".api.vaultNative must be a mapping of", values={"api": {"vaultNative": {"enable": True}}})
 
     def test_a_secret_is_refused_and_never_repeated(self):
         for name, value in (("PROXCLOUD_VAULT_OIDC_CLIENT_SECRET", "hunter2"), ("PROXCLOUD_MAIL_SMTP_PASSWORD", "hunter2"),
-                            ("PROXCLOUD_ENCRYPTION_DEFAULT_KEY", "hunter2"), ("HTTPS_PROXY", "http://proxy:hunter2@192.0.2.1:3128")):
+                            ("PROXCLOUD_BACKUP_ACCESS_KEY", "hunter2"), ("HTTPS_PROXY", "http://proxy:hunter2@192.0.2.1:3128")):
             values = {"api": {"extraEnv": [{"name": name, "value": value}]}}
             self.refused("valueFrom.secretKeyRef", values=values)
             self.assertNotIn("hunter2", problem(values=values))
@@ -75,6 +84,45 @@ class PortalSettings(unittest.TestCase):
         self.refused("there twice", values=env({"name": "A", "value": "1"}, {"name": "A", "value": "2"}))
         self.refused("must be a list", values={"api": {"extraEnv": {"A": "1"}}})
         self.refused("not in extraVolumes", values={"api": {"extraVolumeMounts": [{"name": "gone", "mountPath": "/x"}]}})
+
+    def test_what_the_chart_refuses_to_render(self):
+        for change, says in (({"enabled": "true"}, "boolean"), ({"existingSecret": ""}, "existingSecret"),
+                             ({"existingSecret": "proxcloud-secrets"}, "existingSecret"), ({"allowedSources": []}, "1 to 32"),
+                             ({"allowedSources": ["192.0.2.0/24"]}, "/32"), ({"allowedSources": ["127.0.0.1/32"]}, "/32"),
+                             ({"allowedSources": ["192.0.2.7/32"] * 2}, "different"), ({"loadBalancerIP": "vault"}, "IPv4"),
+                             ({"loadBalancerIP": None}, "IPv4"), ({"oidcCASecret": "ca"}, "needs oidcSecret")):
+            self.refused(says, values={"api": {"vaultNative": {**NATIVE, **change}}})
+        self.assertEqual(problem(values={"api": {"vaultNative": {"enabled": False}}}), "")
+        self.refused("TLS files", values={"api": {"vaultNative": NATIVE, "extraVolumes": [{"name": "x"}],
+                                                  "extraVolumeMounts": [{"name": "x", "mountPath": "/etc/proxcloud"}]}})
+        for change, says in (({"hosts": ["Vault.Example.org"]}, "lower case"), ({"hosts": "vault.example.org"}, "lower case"),
+                             ({"existingSecret": ""}, "needs existingSecret")):
+            self.refused(says, values={"keycloakConfigCli": {"vault": {**OIDC, **change}}})
+
+    def test_extra_env_cannot_name_what_is_already_set(self):
+        env = lambda name: {"api": {"extraEnv": [{"name": name, "value": "x"}]}}
+        for name, settings in (("PROXCLOUD_SELF_BASE_URL", {}), ("PROXCLOUD_DB_URL", {}), ("AUTH_MAIN_OAUTH2_CLIENT_ID", {}),
+                               ("PROXCLOUD_UPLOAD_RESUMABLE", {"iso": {"staging_claim": "iso"}}),
+                               ("PROXCLOUD_CSI_GATEWAY_URL", {"mode": "split"}),
+                               ("PROXCLOUD_VAULT_CONTINUITY_DIR", {"vault": CONTINUITY})):
+            self.refused(name + " is set by", values=env(name), **settings)
+        # Without the setting that makes the chart write it, the name is free.
+        for name in ("PROXCLOUD_UPLOAD_RESUMABLE", "PROXCLOUD_CSI_GATEWAY_URL", "PROXCLOUD_JOBS_SCHEDULER_ENABLED"):
+            self.assertEqual(problem(values=env(name)), "")
+
+    def test_the_application_counts_only_when_argo_cd_applied_it(self):
+        deploy = {"kind": "Deployment", "name": "proxcloud-api", "status": "Synced"}
+        other = {"kind": "StatefulSet", "name": "proxcloud-keycloak", "status": "OutOfSync"}
+        app = lambda resources=(deploy, other), conditions=(), annotations={}: {
+            "metadata": {"annotations": annotations},
+            "status": {"resources": list(resources), "conditions": list(conditions)}}
+        says = portal.portal_application_problem
+        self.assertEqual(says(app()), "")
+        self.assertIn("not compared", says(app(annotations={"argocd.argoproj.io/refresh": "normal"})))
+        self.assertIn("boom", says(app(conditions=[{"type": "ComparisonError", "message": "boom"}])))
+        failed = app([{**deploy, "status": "OutOfSync"}], [{"type": "SyncError", "message": "refused"}])
+        self.assertIn("refused", says(failed))
+        self.assertIn("not applied", says({}))
 
     def test_iso_staging(self):
         self.refused("PersistentVolumeClaim", iso={"staging_claim": "Bad Name"})
@@ -94,7 +142,7 @@ class PortalSettings(unittest.TestCase):
         for release in ("v0.19.1", ""):
             self.refused("v0.20.0 or later", release=release, vault=CONTINUITY)
             self.refused("v0.20.0 or later", release=release, iso={"staging_claim": "iso"})
-            self.refused("v0.20.0 or later", release=release, values={"api": {"vaultNative": {"enabled": True}}})
+            self.refused("v0.20.0 or later", release=release, values={"api": {"vaultNative": NATIVE}})
         self.assertEqual(problem("v0.19.1", vault=CONTINUITY, build=True), "")
         self.assertEqual(problem("v0.19.1", values={"api": {"extraEnv": [{"name": "A", "value": "1"}]}}), "")
         self.assertEqual(problem("v0.20.0-rc.1", vault=CONTINUITY), "")

@@ -5,6 +5,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -21,6 +22,8 @@ PLAY = yaml.safe_load((BOOKS / "40-mgmt-platform.yml").read_text())[0]
 SPEC = importlib.util.spec_from_file_location("check", BOOKS / "tasks/stage40-check.py")
 check = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check)
+sys.path.insert(0, str(ROOT / "installer/filter_plugins"))
+import portal  # noqa: E402
 HTTP2_ENV = [{"name": f"HTTP2_{name}_TIMEOUT_SECONDS", "value": "3"} for name in ("READ_IDLE", "PING")]
 OPERATOR_ARGS = ["--leader-lease-duration=6", "--leader-renew-deadline=4"]
 
@@ -136,6 +139,21 @@ class Templates(unittest.TestCase):
             workloads = [d["spec"] for d in docs if d["kind"] in ("Deployment", "StatefulSet")]
             self.assertEqual([w["replicas"] for w in workloads], [count] * 4)
             self.assertEqual(len([d for d in docs if d["kind"] == "PodDisruptionBudget"]), 4 if count == 3 else 0)
+
+    def test_extra_env_refuses_every_variable_the_chart_writes(self):
+        pc = self.templar("off").available_variables["pc"]
+        pc["jobs"].update(scheduler_enabled=True, maintenance_enabled=False, debug_triggers=True)
+        pc["certificates"]["letsencrypt"] = True
+        pc["customer_iso"].update(staging_claim="iso-staging", staging_shared=True)
+        for mode in ("off", "on"):
+            pc["mgmt"]["ha"] = mode
+            docs = helm("proxcloud", CHART, self.app(mode, pc=pc))
+            api, = (d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"] == "proxcloud-api")
+            names = [e["name"] for e in api["spec"]["template"]["spec"]["containers"][0]["env"]]
+            taken = portal._chart_env(pc)
+            # The HA pool defaults give way to the same names in extraEnv.
+            self.assertEqual([n for n in names if not taken.fullmatch(n)],
+                             ["PROXCLOUD_DB_MAX_CONNS", "PROXCLOUD_DB_PEER_TIMEOUT"] if mode == "on" else [])
 
     def test_backup_in_all_portal_renders(self):
         backup = {"enabled": True, "schedule": "0 0 2 * * *", "s3": {

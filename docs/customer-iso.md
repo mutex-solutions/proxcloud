@@ -71,7 +71,7 @@ proxcloud:
     staging_claim: iso-staging
 ```
 
-The default storage class of k3s keeps the volume on the server where the Job ran, and the portal then runs there. With several management servers in split mode, or with `vault_continuity`, that must be the server the portal is pinned to: add `nodeName: <server>` to the Job, beside `restartPolicy`. That storage class does not limit the size, so watch the free space of the disk. `mgmt.ha: on` needs an RWX volume and `staging_shared: true`.
+The default storage class of k3s keeps the volume on the server where the Job ran, and the portal then runs there. With several management servers in split mode, or with `vault_continuity`, that must be the server the portal is pinned to: add `nodeSelector: {kubernetes.io/hostname: <server>}` to the Job's pod spec, beside `restartPolicy`. Do not use `nodeName`: it skips the scheduler, and the claim of that storage class stays `Pending`. That storage class does not limit the size, so watch the free space of the disk. `mgmt.ha: on` needs an RWX volume and `staging_shared: true`.
 
 ### The staging directory with Docker Compose
 
