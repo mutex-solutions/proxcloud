@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
@@ -39,7 +41,7 @@ func TestVaultAppRequestAndRights(t *testing.T) {
 	_, _, _, f := runtimeFixture()
 	for _, keys := range [][]string{{"*"}, {rbac.VaultAdmin}, {rbac.VaultRead, rbac.ProjectCloudResourceAPIAcc}, {rbac.VaultRead, rbac.VaultAdmin}, {rbac.VaultAdmin, rbac.ProjectCloudResourceAPIAcc}, {rbac.VaultRead, rbac.VaultAdmin, rbac.ProjectCloudResourceAPIAcc}} {
 		f.Patterns = keys
-		if (vaultRights(f, vaultAppCreate) == nil) != (len(keys) == 3) {
+		if (vaultRights(f, vaultAppCreate) == nil) != (len(keys) == 3) || vaultRights(f, vaultAppReplace) != vaultRights(f, vaultAppCreate) {
 			t.Fatal("delegation exceeded source rights")
 		}
 		if (vaultRights(f, vaultAppRevoke) == nil) != slices.Contains(keys, rbac.VaultAdmin) {
@@ -158,6 +160,43 @@ func TestVaultAppSessionCurrentGrant(t *testing.T) {
 	}
 }
 
+func TestVaultReplacementOnlyShortensTheOldGrant(t *testing.T) {
+	now := time.Now().UTC()
+	old := vaultLogin{ID: vaultRandomID(), Epoch: "epoch", Item: vaultRandomID(), Path: "orders/db", Name: "orders", Credential: vaultRandomID(), State: loginActive, Role: "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa", Accessor: "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb", Days: 90, Expires: now.Add(10 * time.Hour)}
+	next := old
+	next.ID, next.Credential, next.Replaces = vaultRandomID(), vaultRandomID(), old.ID
+	next.Role, next.Accessor = "cccccccc-cccc-4ccc-cccc-cccccccccccc", "dddddddd-dddd-4ddd-dddd-dddddddddddd"
+	for hours, want := range map[int]time.Duration{0: 0, 2: 2 * time.Hour, 24: 10 * time.Hour} {
+		l := old
+		if err := l.replace(next, hours, now); err != nil || !l.Expires.Equal(now.Add(want)) || l.active(now.Add(want)) || l.active(now) != (hours > 0) || l.ReplacedBy != next.ID {
+			t.Errorf("overlap of %d hours: %v, ends %v", hours, err, l.Expires.Sub(now))
+		}
+		if l.replace(next, hours, now) == nil {
+			t.Error("replaced twice")
+		}
+	}
+	for _, mutate := range []func(l, n *vaultLogin, hours *int){
+		func(_, _ *vaultLogin, hours *int) { *hours = 25 }, func(_, _ *vaultLogin, hours *int) { *hours = -1 }, func(l, _ *vaultLogin, _ *int) { l.Expires = now }, func(l, _ *vaultLogin, _ *int) { l.State = loginBlocked },
+		func(_, n *vaultLogin, _ *int) { n.Path = "orders/other" }, func(_, n *vaultLogin, _ *int) { n.Item = vaultRandomID() }, func(_, n *vaultLogin, _ *int) { n.Replaces = "" }, func(_, n *vaultLogin, _ *int) { n.Accessor = old.Accessor },
+	} {
+		l, n, hours := old, next, 1
+		mutate(&l, &n, &hours)
+		if before := l; l.replace(n, hours, now) != vault.ErrConflict || l != before {
+			t.Error("unproven replacement accepted")
+		}
+	}
+	for body, want := range map[string]bool{`{"overlapHours":0}`: true, `{"overlapHours":24}`: true, `{}`: false, `{"overlapHours":25}`: false, `{"overlapHours":-1}`: false, `{"overlapHours":1.5}`: false, `{"overlapHours":null}`: false, `{"overlapHours":1,"path":"orders/other"}`: false} {
+		r := httptest.NewRequest("POST", "/?serviceId=store&location=pve", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		route := chi.NewRouteContext()
+		route.URLParams.Add("loginId", old.ID)
+		q := vaultRequest{project: vaultProjectID, action: vaultAppReplace}
+		if err := q.parse(r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, route))); (err == nil) != want {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+}
+
 func TestVaultAppCreateProjection(t *testing.T) {
 	for _, mode := range []string{"eligible", "growth", "full", "no paths", "pending", "invalid inventory", "other binding", "not ready", "no proof", "missing admin", "missing read", "missing api", "project token", "lost membership", "wrong project"} {
 		t.Run(mode, func(t *testing.T) {
@@ -198,8 +237,8 @@ func TestVaultAppCreateProjection(t *testing.T) {
 				f.Project = &rbac.ProjectFacts{ID: "other", Member: true}
 			}
 			checked := false
-			can := appCreationEligible(f, row, quota, count, mode != "growth", func() bool { checked = true; return mode != "no proof" })
-			if can != (mode == "eligible") || checked != (mode == "eligible" || mode == "no proof") {
+			can := appIssuanceEligible(f, row, quota, mode != "growth", func() bool { checked = true; return mode != "no proof" }) && count < 20
+			if can != (mode == "eligible") || checked != (mode == "eligible" || mode == "no proof" || mode == "full") {
 				t.Fatal("unexpected workload admission")
 			}
 			view := vaultAppListView{Logins: []vaultLoginView{}, CanCreateApp: can}

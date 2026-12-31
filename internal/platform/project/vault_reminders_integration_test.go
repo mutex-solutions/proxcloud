@@ -191,6 +191,7 @@ func TestVaultLoginReminders(t *testing.T) {
 	}
 	none := func() {}
 	one("revoke", func(l vaultLogin) { l.State = loginBlocked; must(logins.Replace(ctx, l.ID, l)) }, none)
+	one("replacement", func(l vaultLogin) { l.ReplacedBy = vaultRandomID(); must(logins.Replace(ctx, l.ID, l)) }, none)
 	one("transfer", func(vaultLogin) {
 		must(projects.SetByID(ctx, project.ID, pgdoc.M{"vaultTransferId": "moved"}, nil))
 	}, func() { must(projects.SetByID(ctx, project.ID, pgdoc.M{"vaultTransferId": ""}, nil)) })

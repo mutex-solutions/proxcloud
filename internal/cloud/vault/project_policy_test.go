@@ -104,17 +104,17 @@ func TestVaultFixedProjectPolicyLifecycle(t *testing.T) {
 		t.Fatal("verification performed a write or accepted an unknown role")
 	}
 	for range 2 {
-		if err := n.PrepareProjectPolicies(ctx, "fixture"); err != nil || *writes != 14 {
+		if err := n.PrepareProjectPolicies(ctx, "fixture"); err != nil || *writes != 18 {
 			t.Fatal("unexpected setup", err, *writes)
 		}
 	}
-	for _, name := range []string{ProjectKVRead, ProjectKVWrite, ProjectKVRestore, ProjectKVAdmin, ProjectTransitRead, ProjectTransitWrite, ProjectTransitAdmin} {
+	for _, name := range []string{cliRead, cliWrite, ProjectKVRead, ProjectKVWrite, ProjectKVRestore, ProjectKVAdmin, ProjectTransitRead, ProjectTransitWrite, ProjectTransitAdmin} {
 		if n.VerifyProjectPolicy(ctx, "fixture", name) != nil {
 			t.Errorf("missing role %s", name)
 		}
 	}
 	for range 2 {
-		if err := n.PrepareTransitManagement(ctx, "fixture"); err != nil || n.VerifyProjectPolicy(ctx, "fixture", ProjectTransitManage) != nil || *writes != 16 {
+		if err := n.PrepareTransitManagement(ctx, "fixture"); err != nil || n.VerifyProjectPolicy(ctx, "fixture", ProjectTransitManage) != nil || *writes != 20 {
 			t.Fatal("management role setup must be idempotent", err)
 		}
 	}

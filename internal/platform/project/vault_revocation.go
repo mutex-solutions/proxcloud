@@ -119,7 +119,11 @@ func (h *Handler) RetryVaultRevocations(ctx context.Context) {
 	var grants []vaultLogin
 	// An authorized login under a free project lock is an interrupted issuance:
 	// the issuing request holds that lock until it saved the handles.
-	if err := logins.Find(ctx, pgdoc.M{"state": pgdoc.M{"$in": []string{loginBlocked, loginAuthorized}}}, &grants, order, pgdoc.Limit(32)); err != nil {
+	due := pgdoc.M{"$or": []pgdoc.M{
+		{"state": pgdoc.M{"$in": []string{loginBlocked, loginAuthorized}}},
+		{"state": loginActive, "replacedBy": pgdoc.M{"$exists": true}, "expires": pgdoc.M{"$lte": time.Now().UTC()}},
+	}}
+	if err := logins.Find(ctx, due, &grants, order, pgdoc.Limit(32)); err != nil {
 		slog.Warn("vault: blocked login scan failed")
 	}
 	for _, l := range grants {
@@ -152,6 +156,11 @@ func (v *vaultProvider) cleanupBlockedLogin(ctx context.Context, l vaultLogin) e
 	}
 	switch current.State {
 	case loginBlocked:
+	case loginActive:
+		if !vaultObjectID.MatchString(current.ReplacedBy) || current.Expires.After(time.Now()) {
+			return vault.ErrConflict
+		}
+		fallthrough
 	case loginAuthorized:
 		current.State = loginBlocked
 		if err := v.saveBlockedLogin(ctx, current); err != nil {

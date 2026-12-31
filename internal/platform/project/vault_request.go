@@ -27,6 +27,8 @@ const (
 	vaultEnable        = "VAULT_ENABLE"
 	vaultAppList       = "VAULT_APP_LIST"
 	vaultAppCreate     = "VAULT_APP_CREATE"
+	vaultToken         = "VAULT_TOKEN"
+	vaultAppReplace    = "VAULT_APP_REPLACE"
 	vaultAppRevoke     = "VAULT_APP_REVOKE"
 	vaultSessionList   = "VAULT_SESSION_LIST"
 	vaultSessionRevoke = "VAULT_SESSION_REVOKE"
@@ -55,6 +57,8 @@ func (h *Handler) vaultRoutes(r chi.Router) {
 	r.Post(base+"/enable", h.vaultRoute(vaultEnable))
 	r.Get(base+"/approles", h.vaultRoute(vaultAppList))
 	r.Post(base+"/approles", h.vaultRoute(vaultAppCreate))
+	r.Post(base+"/token", h.vaultRoute(vaultToken))
+	r.Post(base+"/approles/{loginId}/replace", h.vaultRoute(vaultAppReplace))
 	r.Post(base+"/approles/{loginId}/revoke", h.vaultRoute(vaultAppRevoke))
 	r.Get(base+"/sessions", h.vaultRoute(vaultSessionList))
 	r.Post(base+"/sessions/{sessionId}/revoke", h.vaultRoute(vaultSessionRevoke))
@@ -80,11 +84,11 @@ func vaultPermission(action string) string {
 	switch action {
 	case vaultOverview:
 		return rbac.ProjectCloudResourceRead
-	case vaultMetadata, vaultPaths, vaultVersions, vaultReveal, vaultKeys, vaultDecrypt:
+	case vaultToken, vaultMetadata, vaultPaths, vaultVersions, vaultReveal, vaultKeys, vaultDecrypt:
 		return rbac.VaultRead
 	case vaultWrite, vaultRestore, vaultDelete, vaultUndo, vaultEncrypt:
 		return rbac.VaultWrite
-	case vaultEnable, vaultCreate, vaultRotate, vaultKeyConfig, vaultKeyDelete, vaultAppList, vaultAppCreate, vaultAppRevoke, vaultSessionList, vaultSessionRevoke, vaultDestroy, vaultForget:
+	case vaultEnable, vaultCreate, vaultRotate, vaultKeyConfig, vaultKeyDelete, vaultAppList, vaultAppCreate, vaultAppReplace, vaultAppRevoke, vaultSessionList, vaultSessionRevoke, vaultDestroy, vaultForget:
 		return rbac.VaultAdmin
 	}
 	return ""
@@ -99,7 +103,8 @@ type vaultRequest struct {
 	ciphertext                         string
 	sessionID, loginID, appName        string
 	appEpoch                           string
-	days                               int
+	days, overlapHours                 int
+	write                              bool
 	workload                           vaultWorkload // of a Kubernetes login: only the three names, until readWorkload
 	readWorkload                       func(context.Context) (vaultWorkload, error)
 }
@@ -216,12 +221,19 @@ func (q *vaultRequest) parse(r *http.Request) error {
 				return vault.ErrInvalid
 			}
 		}
+	case vaultToken:
+		if _, ok := obj["write"]; ok && !read("write", &q.write) {
+			return vault.ErrInvalid
+		}
 	case vaultSessionRevoke:
 		q.sessionID = chi.URLParam(r, "sessionId")
 		if !vaultObjectID.MatchString(q.sessionID) {
 			return vault.ErrInvalid
 		}
-	case vaultAppRevoke:
+	case vaultAppRevoke, vaultAppReplace:
+		if q.action == vaultAppReplace && (!read("overlapHours", &q.overlapHours) || q.overlapHours < 0 || q.overlapHours > 24) {
+			return vault.ErrInvalid
+		}
 		q.loginID = chi.URLParam(r, "loginId")
 		if !vaultObjectID.MatchString(q.loginID) {
 			return vault.ErrInvalid

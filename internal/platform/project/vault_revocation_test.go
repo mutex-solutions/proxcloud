@@ -81,9 +81,11 @@ func TestVaultRevocationsPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.quota = func(context.Context, string, vaultSite) (*vaultQuota, error) { return quota, nil }
-	const roleID = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
-	const accessor = "cccccccc-cccc-4ccc-cccc-cccccccccccc"
-	var revokes, roleDeletes, policyDeletes atomic.Int32
+	// Each login has its own role, SecretID and accessor.
+	handle := func(kind, id string) string {
+		return strings.Repeat(kind, 8) + "-" + id[:4] + "-" + id[4:8] + "-" + id[8:12] + "-" + id[12:]
+	}
+	var revokes, issued, roleDeletes, policyDeletes atomic.Int32
 	logins, sessions := db.C(vaultLoginTable), db.C(vaultSessionTable)
 	rows := map[string]any{
 		"sys/namespaces/" + scope.Namespace.Path: map[string]any{"id": scope.Namespace.ID, "path": scope.Namespace.Path + "/", "custom_metadata": map[string]string{"pc_project": scope.Namespace.ProjectID, "pc_service": scope.Namespace.ServiceID}},
@@ -105,6 +107,11 @@ func TestVaultRevocationsPostgres(t *testing.T) {
 		}
 		const role = "auth/approle/role/pc-app-"
 		const policy = "sys/policies/acl/pc-app-"
+		var login, roleID, accessor string
+		if rest, ok := strings.CutPrefix(path, role); ok {
+			login = rest[:24]
+			roleID, accessor = handle("a", login), handle("c", login)
+		}
 		switch {
 		case path == "auth/token/revoke-accessor":
 			if in["accessor"] != "session-accessor" {
@@ -127,7 +134,7 @@ func TestVaultRevocationsPostgres(t *testing.T) {
 			return
 		case r.Method == "DELETE" && strings.HasPrefix(path, role):
 			var saved vaultLogin
-			if ok, err := logins.Get(ctx, strings.TrimPrefix(path, role), &saved); err != nil || !ok || saved.State != loginBlocked ||
+			if ok, err := logins.Get(ctx, login, &saved); err != nil || !ok || saved.State != loginBlocked ||
 				(saved.Role != "" || saved.Accessor != "" || saved.RoleDeleting) && (saved.Role != roleID || saved.Kind == "" && saved.Accessor != accessor || !saved.RoleDeleting) {
 				t.Error("role DELETE without durable ownership checkpoint")
 			}
@@ -141,10 +148,11 @@ func TestVaultRevocationsPostgres(t *testing.T) {
 			if json.Unmarshal([]byte(in["metadata"].(string)), &metadata) != nil {
 				t.Error("bad metadata")
 			}
-			fmt.Fprintf(w, `{"data":{"secret_id":"bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb","secret_id_accessor":%q,"secret_id_ttl":86400}}`, accessor)
+			issued.Add(1)
+			fmt.Fprintf(w, `{"data":{"secret_id":%q,"secret_id_accessor":%q,"secret_id_ttl":86400}}`, handle("b", login), accessor)
 			return
 		case strings.HasSuffix(path, "/secret-id-accessor/lookup"):
-			json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"metadata": metadata, "secret_id_accessor": accessor, "expiration_time": time.Now().Add(time.Hour)}})
+			json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"metadata": metadata, "secret_id_accessor": accessor, "expiration_time": time.Now().Add(12 * time.Hour)}})
 			return
 		case strings.HasSuffix(path, "/secret-id-accessor/destroy"):
 			if in["secret_id_accessor"] != accessor {
@@ -270,7 +278,7 @@ func TestVaultRevocationsPostgres(t *testing.T) {
 		}
 		want, _ := json.Marshal(vaultLoginView{ID: saved.ID, Name: "eso", Path: "orders/db", State: loginActive, Expires: saved.Expires, Kubernetes: &vaultKubernetesView{
 			ClusterID: "row-1", Namespace: "shop", ServiceAccount: "eso", Role: saved.ID, Audience: saved.Audience, VaultNamespace: scope.Namespace.Path}})
-		if string(made) != string(want) || strings.Contains(string(made), roleID) || strings.Contains(string(made), "uid-") {
+		if string(made) != string(want) || strings.Contains(string(made), handle("a", saved.ID)) || strings.Contains(string(made), "uid-") {
 			t.Fatal("wrong answer", string(made))
 		}
 		list, err := locked(vaultRequest{action: vaultAppList, appEpoch: "epoch"})
@@ -282,6 +290,10 @@ func TestVaultRevocationsPostgres(t *testing.T) {
 		}
 		if _, err := locked(q); err != vault.ErrConflict {
 			t.Fatal("a repeated request made a second grant", err)
+		}
+		before := issued.Load()
+		if _, err := locked(vaultRequest{action: vaultAppReplace, loginID: saved.ID, appEpoch: "epoch"}); err != vault.ErrConflict || issued.Load() != before {
+			t.Fatal("a Kubernetes login got a SecretID", err)
 		}
 		// The role DELETE loses its reply here; maintenance finishes the rest.
 		if _, err := locked(vaultRequest{action: vaultAppRevoke, loginID: saved.ID}); err == nil {
@@ -339,6 +351,143 @@ func TestVaultRevocationsPostgres(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("replacement", func(t *testing.T) {
+		a := a
+		manage := func(q vaultRequest) (vaultAnswer, error) {
+			a.staged, a.committed, q.appEpoch = nil, false, "epoch"
+			var answer vaultAnswer
+			err := db.WithTryAdvisoryLock(ctx, "vault:"+scope.ID, func(c context.Context) (err error) {
+				if answer, err = v.manageApps(c, g.target, q, f, &a); err == nil && a.staged != nil {
+					err = a.staged.commit(c, &a)
+				}
+				return err
+			})
+			return answer, err
+		}
+		get := func(id string) (l vaultLogin) {
+			t.Helper()
+			if ok, err := logins.Get(ctx, id, &l); err != nil || !ok {
+				t.Fatal("login lost", err)
+			}
+			return l
+		}
+		signIn := func(l vaultLogin) string {
+			t.Helper()
+			s := vaultSessionRow{ID: appDigest(vaultRandomID()), PublicID: vaultRandomID(), Kind: vaultAppSession, LoginID: l.ID, Credential: l.Credential, Item: l.Item, Scope: scope, Accessor: "session-accessor", Expires: time.Now().Add(5 * time.Minute)}
+			login := a
+			login.event.Action = "VAULT_APP_LOGIN"
+			if err := v.commitSession(ctx, s, &login); err != nil {
+				t.Fatal(err)
+			}
+			return s.ID
+		}
+		reads := func(l vaultLogin, session string) bool {
+			var s vaultSessionRow
+			ok, err := sessions.Get(ctx, session, &s)
+			return err == nil && ok && s.allows(l, l.Path, time.Now())
+		}
+		if _, err := manage(vaultRequest{action: vaultAppCreate, path: "orders/db", appName: "checkout", days: 1}); err != nil {
+			t.Fatal(err)
+		}
+		old := get(a.item)
+		var others int
+		if err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM vault_logins WHERE doc->>'state' <> 'revoked'`).Scan(&others); err != nil {
+			t.Fatal(err)
+		}
+		for i := others; i < 20; i++ {
+			filler := old
+			filler.ID, filler.Credential, filler.Name = vaultRandomID(), vaultRandomID(), fmt.Sprintf("filler-%d", i)
+			if _, err := logins.InsertOne(ctx, filler); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := manage(vaultRequest{action: vaultAppCreate, path: "orders/db", appName: "one-more", days: 1}); err != vault.ErrConflict {
+			t.Fatal("created a 21st login", err)
+		}
+		if !get(old.ID).LastUsed.IsZero() {
+			t.Fatal("unused login has a last use")
+		}
+		oldSession := signIn(old)
+		before := issued.Load()
+		answer, err := manage(vaultRequest{action: vaultAppReplace, loginID: old.ID, overlapHours: 2})
+		if err != nil {
+			t.Fatal("replacement at the limit", err)
+		}
+		next, was := get(a.item), get(old.ID)
+		out := answer().(map[string]any)
+		deadline, _ := out["previousExpiresAt"].(time.Time)
+		if out["secretId"] != handle("b", next.ID) || next.ID == old.ID || next.Name != old.Name || next.Path != old.Path || !next.active(time.Now()) ||
+			!deadline.Equal(was.Expires) || time.Until(deadline) > 2*time.Hour || time.Until(deadline) < 2*time.Hour-time.Minute || was.LastUsed.IsZero() {
+			t.Fatal("wrong replacement pair")
+		}
+		newSession := signIn(next)
+		if !reads(was, oldSession) || !reads(next, newSession) || was.active(deadline) || !next.active(deadline) {
+			t.Fatal("overlap does not end at the deadline")
+		}
+		for _, id := range []string{old.ID, next.ID} { // a lost response is never replayed
+			if _, err := manage(vaultRequest{action: vaultAppReplace, loginID: id}); err != vault.ErrConflict {
+				t.Fatal("second replacement during the overlap", err)
+			}
+		}
+		if issued.Load() != before+1 {
+			t.Fatal("minted a second credential")
+		}
+		list, err := manage(vaultRequest{action: vaultAppList})
+		if err != nil {
+			t.Fatal(err)
+		}
+		view := list().(vaultAppListView)
+		if len(view.Logins) != 21 || view.CanCreateApp {
+			t.Fatal("overlap changed the login limit")
+		}
+		for _, l := range view.Logins {
+			if pair := l.ID == old.ID || l.ID == next.ID; l.CanReplace == pair || l.ID == old.ID && (l.ReplacedBy != next.ID || l.ExpiryWarningDays != 0) {
+				t.Fatal("wrong replacement offer", l.Name)
+			}
+		}
+		h.RetryVaultRevocations(ctx)
+		if get(old.ID) != was {
+			t.Fatal("maintenance cut the overlap")
+		}
+		// The deadline passes.
+		if ok, err := logins.SetByID(ctx, old.ID, pgdoc.M{"expires": time.Now().UTC().Add(-time.Second)}, nil); err != nil || !ok {
+			t.Fatal(err)
+		}
+		if reads(get(old.ID), oldSession) || !reads(next, newSession) {
+			t.Fatal("old session outlived the deadline, or the replacement stopped")
+		}
+		deletes := roleDeletes.Load()
+		for range 3 { // the reply of the first role DELETE is lost
+			h.RetryVaultRevocations(ctx)
+		}
+		if get(old.ID).State != loginRevoked || get(next.ID).State != loginActive || !reads(next, newSession) || roleDeletes.Load() != deletes+1 {
+			t.Fatal("cleanup did not revoke exactly the old credential")
+		}
+		if left, err := sessions.Count(ctx, pgdoc.M{"loginId": old.ID}); err != nil || left != 0 {
+			t.Fatal("old session left")
+		}
+		// No overlap: the old credential stops with the commit, whatever the cleanup does.
+		if _, err := manage(vaultRequest{action: vaultAppReplace, loginID: next.ID}); err != nil {
+			t.Fatal(err)
+		}
+		last := get(a.item)
+		if cut := get(next.ID); cut.State != loginBlocked || reads(cut, newSession) || !last.active(time.Now()) {
+			t.Fatal("immediate cut left the old credential")
+		}
+		h.RetryVaultRevocations(ctx)
+		if get(next.ID).State != loginRevoked || get(last.ID) != last || issued.Load() != before+2 {
+			t.Fatal("unfinished cut")
+		}
+		// Without its audit row the replacement is discarded and the old credential is untouched.
+		a.log = func(context.Context, audit.AuditEvent) error { return vault.ErrUnavailable }
+		if _, err := manage(vaultRequest{action: vaultAppReplace, loginID: last.ID, overlapHours: 1}); err == nil || get(last.ID) != last {
+			t.Fatal("unaudited replacement changed the old credential")
+		}
+		if _, err := db.Pool.Exec(ctx, `DELETE FROM vault_logins`); err != nil {
+			t.Fatal(err)
+		}
+	})
 	roleDeletes.Store(0)
 	policyDeletes.Store(0)
 

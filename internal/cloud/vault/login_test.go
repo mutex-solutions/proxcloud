@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 )
 
 func authGrant(token, policy string, ttl int) map[string]any {
@@ -112,5 +113,81 @@ func TestVaultRefusesUnexpectedGrant(t *testing.T) {
 	}
 	if (Namespace{}).WithProjectToken(t.Context(), "parent", "root", func(string) error { return nil }) != ErrInvalid {
 		t.Fatal("unknown role accepted")
+	}
+}
+
+func TestVaultIssueCLI(t *testing.T) {
+	scope := "p-" + project + "-" + project
+	for _, tc := range []struct {
+		name  string
+		left  time.Duration
+		write bool
+		role  string
+		max   int
+		drift string
+		fails bool
+	}{
+		{name: "source ends first", left: 12 * time.Minute, role: cliRead, max: 720}, {name: "one hour", left: 9 * time.Hour, write: true, role: cliWrite, max: 3600},
+		{name: "source ended", left: -time.Second, fails: true}, {name: "under a second", left: 500 * time.Millisecond, role: cliRead, fails: true},
+		{name: "longer lease", left: 12 * time.Minute, role: cliRead, drift: "lease_duration", fails: true}, {name: "other policy", left: 12 * time.Minute, role: cliRead, drift: "policies", fails: true},
+		{name: "changed role", left: 12 * time.Minute, role: cliRead, drift: "role", fails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked, revokes int
+			c := fake(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("X-Vault-Namespace") != scope {
+					t.Error("outside the namespace")
+				}
+				reply := func(v any) { _ = json.NewEncoder(w).Encode(v) }
+				switch r.URL.Path {
+				case "/v1/sys/policies/acl/" + tc.role:
+					acl := ""
+					for _, p := range projectPolicies {
+						if p.name == tc.role {
+							acl = p.acl + revokeOwnToken
+						}
+					}
+					reply(map[string]any{"data": map[string]string{"name": tc.role, "policy": acl}})
+				case "/v1/auth/token/roles/" + tc.role:
+					max := cliMaxSeconds
+					if tc.drift == "role" {
+						max++
+					}
+					reply(map[string]any{"data": map[string]any{"allowed_policies": []string{tc.role}, "token_no_default_policy": true, "renewable": false, "orphan": true, "token_type": "service", "token_explicit_max_ttl": max, "token_period": 0}})
+				case "/v1/auth/token/create/" + tc.role:
+					var b map[string]any
+					_ = json.NewDecoder(r.Body).Decode(&b)
+					ttl, _ := time.ParseDuration(b["ttl"].(string))
+					asked = int(ttl / time.Second)
+					if b["explicit_max_ttl"] != b["ttl"] || b["renewable"] != false || b["no_default_policy"] != true {
+						t.Error("unbounded token")
+					}
+					g := authGrant("cli", tc.role, asked)
+					switch tc.drift {
+					case "lease_duration":
+						g[tc.drift] = asked + 1
+					case "policies":
+						g[tc.drift] = []string{tc.role, "default"}
+					}
+					reply(map[string]any{"auth": g})
+				case "/v1/auth/token/revoke-self":
+					revokes++
+					w.WriteHeader(204)
+				default:
+					t.Error("unexpected route", r.URL.Path)
+				}
+			})
+			end := time.Now().Add(tc.left)
+			s, expires, err := (Namespace{c, scope}).IssueCLI(t.Context(), "parent", tc.write, end)
+			if (err != nil) != tc.fails || (s.Token() == "cli") == tc.fails {
+				t.Fatal("unexpected answer", err)
+			}
+			if issuedBad := tc.drift == "lease_duration" || tc.drift == "policies"; (revokes == 1) != issuedBad || revokes > 1 {
+				t.Fatal("revocations", revokes)
+			}
+			if !tc.fails && (asked > tc.max || asked < tc.max-30 || expires.After(end) || s.Accessor() == "") {
+				t.Fatal("lifetime", asked, expires, end)
+			}
+		})
 	}
 }

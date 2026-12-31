@@ -16,6 +16,7 @@ const (
 	vaultAppSession   = "app"
 	vaultHumanSession = "human"
 	vaultSessionLimit = 100
+	vaultPersonLimit  = 5
 )
 
 // ID is the token digest, never the bearer or the public revocation handle.
@@ -55,7 +56,7 @@ type vaultHuman struct {
 // from client-supplied identity fields. The issuer supplies the shorter of
 // the source sign-in and upstream service-token expiries.
 func (h *Handler) newHumanSession(ctx context.Context, rc *httpx.RequestContext, f rbac.Facts, scope vaultBindingRecord, epoch, token, accessor string, expires time.Time, write bool) (vaultSessionRow, error) {
-	if !vaultCallerAllowed(ctx, rc, vaultReveal) || token == "" || token == accessor || expires.After(time.Now().Add(time.Hour)) {
+	if !vaultCallerAllowed(ctx, rc, vaultToken) || expires.After(rc.SignInExpiry) || token == "" || token == accessor || expires.After(time.Now().Add(time.Hour)) {
 		return vaultSessionRow{}, vault.ErrDenied
 	}
 	s := vaultSessionRow{ID: appDigest(token), PublicID: vaultRandomID(), Kind: vaultHumanSession, Scope: scope, Accessor: accessor, Expires: expires.UTC(),
@@ -140,12 +141,24 @@ func unexpiredSessions(field, id string) pgdoc.M {
 
 // The caller holds the project lock from admission through audit and insert.
 // Count both kinds, including blocked tokens still awaiting upstream cleanup.
-func (v *vaultProvider) sessionRoom(ctx context.Context, id string) error {
-	count, err := v.db.C(vaultSessionTable).Count(ctx, unexpiredSessions("scope.id", id))
+// A person, unlike a workload, has a subject and may hold only a few of them.
+func (v *vaultProvider) sessionRoom(ctx context.Context, id, subject string) error {
+	table, filter := v.db.C(vaultSessionTable), unexpiredSessions("scope.id", id)
+	count, err := table.Count(ctx, filter)
 	if err != nil {
 		return vault.ErrUnavailable
 	}
 	if count >= vaultSessionLimit {
+		return vault.ErrRateLimited
+	}
+	if subject == "" {
+		return nil
+	}
+	filter["human.subject"] = subject
+	if count, err = table.Count(ctx, filter); err != nil {
+		return vault.ErrUnavailable
+	}
+	if count >= vaultPersonLimit {
 		return vault.ErrRateLimited
 	}
 	return nil
@@ -159,9 +172,22 @@ func (v *vaultProvider) commitSession(ctx context.Context, s vaultSessionRow, a 
 	if _, err := table.DeleteMany(ctx, pgdoc.M{"scope.id": s.Scope.ID, "expires": pgdoc.M{"$lte": time.Now().UTC()}}); err != nil {
 		return vault.ErrUnavailable
 	}
+	subject := ""
+	if s.Human != nil {
+		subject = s.Human.Subject
+	}
 	return v.db.WithTx(ctx, func(tx context.Context) error {
-		if err := v.sessionRoom(tx, s.Scope.ID); err != nil {
+		if err := v.sessionRoom(tx, s.Scope.ID, subject); err != nil {
 			return err
+		}
+		if s.Kind == vaultAppSession && a.event.Action == "VAULT_APP_LOGIN" {
+			now := time.Now().UTC()
+			ok, err := v.db.C(vaultLoginTable).SetFieldsOne(tx, pgdoc.M{
+				"_id": s.LoginID, "state": loginActive, "credential": s.Credential, "item": s.Item, "scope.id": s.Scope.ID, "expires": pgdoc.M{"$gt": now},
+			}, pgdoc.M{"lastUsedAt": now}, nil)
+			if err != nil || !ok {
+				return vault.ErrUnavailable
+			}
 		}
 		if _, err := table.InsertOne(tx, s); err != nil {
 			return vault.ErrUnavailable

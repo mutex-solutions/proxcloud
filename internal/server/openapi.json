@@ -87,10 +87,11 @@
     "principal": {"type": "string", "description": "Application login ID or human subject."},
     "expiresAt": {"type": "string", "format": "date-time"}, "blocked": {"type": "boolean"}
    }},
-   "VaultAppLogin": {"type": "object", "properties": {"id": {"type": "string", "pattern": "^[a-f0-9]{24}$"}, "name": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}, "path": {"$ref": "#/components/schemas/VaultPath"}, "state": {"type": "string", "enum": ["pending", "active", "expired", "blocked", "revoked"]}, "expiresAt": {"type": "string", "format": "date-time"}, "expiryWarningDays": {"type": "integer", "enum": [1, 14], "description": "List only. The shortest active expiry window in days at list time, not an email delivery receipt."}, "kubernetes": {"$ref": "#/components/schemas/VaultKubernetesGrant"}}, "required": ["id", "name", "path", "state"], "additionalProperties": false},
+   "VaultAppLogin": {"type": "object", "properties": {"id": {"type": "string", "pattern": "^[a-f0-9]{24}$"}, "name": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}, "path": {"$ref": "#/components/schemas/VaultPath"}, "state": {"type": "string", "enum": ["pending", "active", "expired", "blocked", "revoked"]}, "expiresAt": {"type": "string", "format": "date-time"}, "expiryWarningDays": {"type": "integer", "enum": [1, 14], "description": "List only. The shortest active expiry window in days at list time, not an email delivery receipt."}, "lastUsedAt": {"type": "string", "format": "date-time", "description": "The last sign-in with this credential. Absent when it was not used."}, "replacedBy": {"type": "string", "pattern": "^[a-f0-9]{24}$", "description": "The login that replaces this one. expiresAt is then the end of the overlap."}, "canReplace": {"type": "boolean", "description": "List only. Offer a replacement only on explicit true. POST rechecks admission."}, "kubernetes": {"$ref": "#/components/schemas/VaultKubernetesGrant"}}, "required": ["id", "name", "path", "state"], "additionalProperties": false},
    "VaultKubernetesAccount": {"type": "object", "description": "One existing service account in a managed cluster of this project, in the location of the Vault.", "properties": {"clusterId": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,128}$", "description": "ID of the cluster's cloud resource."}, "namespace": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"}, "serviceAccount": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"}}, "required": ["clusterId", "namespace", "serviceAccount"], "additionalProperties": false},
    "VaultKubernetesGrant": {"type": "object", "description": "Only on a login for a Kubernetes service account. Nothing in it is a credential.", "properties": {"clusterId": {"type": "string"}, "namespace": {"type": "string"}, "serviceAccount": {"type": "string"}, "role": {"type": "string", "pattern": "^[a-f0-9]{24}$", "description": "Role name for the login: the login ID."}, "audience": {"type": "string", "description": "The only audience that the account token may have."}, "vaultNamespace": {"type": "string", "pattern": "^p-[a-f0-9]{24}-[a-f0-9]{24}$"}}, "required": ["clusterId", "namespace", "serviceAccount", "role", "audience", "vaultNamespace"], "additionalProperties": false},
-   "VaultAppCredential": {"type": "object", "properties": {"id": {"type": "string", "pattern": "^[a-f0-9]{24}$"}, "roleId": {"type": "string", "format": "uuid"}, "secretId": {"type": "string", "format": "uuid", "description": "Returned only on successful creation; never cached or listed."}, "namespace": {"type": "string", "pattern": "^p-[a-f0-9]{24}-[a-f0-9]{24}$"}, "expiresAt": {"type": "string", "format": "date-time"}}, "required": ["id", "roleId", "secretId", "namespace", "expiresAt"], "additionalProperties": false},
+   "VaultAppCredential": {"type": "object", "properties": {"id": {"type": "string", "pattern": "^[a-f0-9]{24}$"}, "roleId": {"type": "string", "format": "uuid"}, "secretId": {"type": "string", "format": "uuid", "description": "Returned only on successful creation; never cached or listed."}, "namespace": {"type": "string", "pattern": "^p-[a-f0-9]{24}-[a-f0-9]{24}$"}, "expiresAt": {"type": "string", "format": "date-time"}, "previousExpiresAt": {"type": "string", "format": "date-time", "description": "Replacement only. When the old credential and its sessions stop."}}, "required": ["id", "roleId", "secretId", "namespace", "expiresAt"], "additionalProperties": false},
+   "VaultCLIToken": {"type": "object", "properties": {"token": {"type": "string", "description": "Returned once; never cached or listed."}, "namespace": {"type": "string", "pattern": "^p-[a-f0-9]{24}-[a-f0-9]{24}$"}, "expiresAt": {"type": "string", "format": "date-time"}, "write": {"type": "boolean", "description": "Whether the token may write."}, "sessionId": {"type": "string", "pattern": "^[a-f0-9]{24}$", "description": "Public ID to revoke this token under /sessions."}}, "required": ["token", "namespace", "expiresAt", "write", "sessionId"], "additionalProperties": false},
    "VaultPath": {"type": "string", "maxLength": 256, "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7}$"},
    "VaultFields": {"type": "object", "minProperties": 1, "maxProperties": 64, "propertyNames": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}, "additionalProperties": {"type": "string"}, "description": "String values only. Maximum encoded map size 32 KiB."},
    "VaultVersion": {"type": "object", "required": ["version"], "properties": {"version": {"type": "integer", "minimum": 1}}, "additionalProperties": false},
@@ -15728,6 +15729,17 @@
     "responses": {"200": {"description": "Audited result; no-store", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"oneOf": [{"$ref": "#/components/schemas/VaultAppCredential"}, {"$ref": "#/components/schemas/VaultAppLogin"}]}}, "required": ["data"], "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State or quota conflict"}, "503": {"description": "Evidence, journal, storage, credential or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
+  "/api/v1/project/{id}/vault/approles/{loginId}/replace": {
+   "post": {
+    "operationId": "replaceProjectVaultApp",
+    "tags": ["project"],
+    "summary": "Issue a new credential for a workload login",
+    "description": "Interactive Vault admin only. No PAT, project bearer or MCP. Requires vault:read, project:cloud_resource:api_access and verified native ingress. The new login has the name, path and lifetime in days of the old one and takes no other login slot. The old credential and its sessions end after overlapHours or at its own expiry, whichever is first; 0 ends them now. One replacement at a time per name: 409 while the old credential still works. A lost response cannot be replayed.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}, {"name": "loginId", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"overlapHours": {"type": "integer", "minimum": 0, "maximum": 24}}, "required": ["overlapHours"], "additionalProperties": false}}}},
+    "responses": {"200": {"description": "Audited result; no-store", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"$ref": "#/components/schemas/VaultAppCredential"}}, "required": ["data"], "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "The login is not active, is already being replaced or is for a Kubernetes service account"}, "503": {"description": "Evidence, journal, storage, credential or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
   "/api/v1/project/{id}/vault/approles/{loginId}/revoke": {
    "post": {
     "operationId": "revokeProjectVaultApp",
@@ -15800,6 +15812,24 @@
     "responses": {
      "200": {"description": "Revoked session handle; no-store", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["id"], "additionalProperties": false, "properties": {"id": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}}}}}}},
      "401": {"$ref": "#/components/responses/Unauthorized"}, "404": {"description": "No matching unexpired session"}, "409": {"description": "State conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Site, policy, revocation or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/project/{id}/vault/token": {
+   "post": {
+    "operationId": "createProjectVaultToken",
+    "tags": ["project"],
+    "summary": "Issue one short CLI token",
+    "description": "Interactive customer session only. No PAT, project bearer or MCP. Requires vault:read, project:cloud_resource:api_access and verified native ingress. The token ends after one hour or with the caller's access token, whichever is first, and cannot be renewed. It never has administration rights. Every use rechecks the caller's current rights. The answer is the only copy.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"write": {"type": "boolean", "default": false, "description": "Also ask for the write right. Ignored when the caller does not have vault:write."}}, "additionalProperties": false}}}},
+    "responses": {
+     "200": {"description": "Audited result; no-store", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"$ref": "#/components/schemas/VaultCLIToken"}}, "required": ["data"], "additionalProperties": false}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"description": "The right is missing, or the credential is not an interactive session"},
+     "429": {"description": "Request budget, five open tokens of the caller or the limit of 100 sessions reached"},
+     "503": {"description": "Site, session record or audit unavailable; no token was delivered"},
+     "default": {"$ref": "#/components/responses/Error"}
     }
    }
   },

@@ -71,7 +71,8 @@ func vaultRights(f rbac.Facts, action string) error {
 	}
 	if f.Token != nil || key == "" || !d.Allowed || (action == vaultRestore && !rbac.Decide(f, rbac.VaultRead).Allowed) ||
 		(action == vaultMetadata && !rbac.Decide(f, rbac.ProjectCloudResourceRead).Allowed) ||
-		(action == vaultAppCreate && (!rbac.Decide(f, rbac.VaultRead).Allowed || !rbac.Decide(f, rbac.ProjectCloudResourceAPIAcc).Allowed)) ||
+		(action == vaultToken && !rbac.Decide(f, rbac.ProjectCloudResourceAPIAcc).Allowed) ||
+		((action == vaultAppCreate || action == vaultAppReplace) && (!rbac.Decide(f, rbac.VaultRead).Allowed || !rbac.Decide(f, rbac.ProjectCloudResourceAPIAcc).Allowed)) ||
 		(action == vaultEnable && !rbac.Decide(f, rbac.ProjectCloudResourceManage).Allowed) {
 		return vault.ErrDenied
 	}
@@ -140,6 +141,7 @@ type vaultAudit struct {
 	version                uint64
 	log                    func(context.Context, audit.AuditEvent) error
 	staged                 *stagedVaultApp
+	cli                    *stagedVaultCLI
 	appSession             *vaultSessionRow
 	committed              bool
 }
@@ -312,6 +314,13 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 		return nil, vault.ErrUnavailable
 	}
 	answer, err := h.vaultProvider.run(ctx, target, q, f, a)
+	if a.cli != nil {
+		defer func() {
+			if !a.committed {
+				a.cli.discard(ctx, h.vaultProvider)
+			}
+		}()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -326,7 +335,7 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 	if err != nil || current == nil || current.OrganizationID != p.OrganizationID || !current.IsEnabled() || current.DisabledByOperator {
 		return nil, vault.ErrUnavailable
 	}
-	if (q.action == vaultAppCreate || q.action == vaultAppList || q.action == vaultSessionList || q.action == vaultSessionRevoke) && q.appEpoch != appEpoch(current) {
+	if (q.action == vaultToken || q.action == vaultAppCreate || q.action == vaultAppReplace || q.action == vaultAppList || q.action == vaultSessionList || q.action == vaultSessionRevoke) && q.appEpoch != appEpoch(current) {
 		return nil, vault.ErrUnavailable
 	}
 	now, err := h.policy.facts(ctx, u.Sub, current)
@@ -341,6 +350,14 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 	if err != nil || !on || matched != target {
 		return nil, vault.ErrUnavailable
 	}
+	if q.action == vaultToken {
+		if a.cli == nil || answer == nil || current.Deleting() {
+			return nil, vault.ErrUnavailable
+		}
+		if err := h.commitCLI(ctx, rc, now, q.appEpoch, a); err != nil {
+			return nil, err
+		}
+	}
 	if q.action == vaultOverview {
 		return func() any { return answer().(vaultSummary).current(now) }, nil
 	}
@@ -352,6 +369,9 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 
 func vaultCallerAllowed(ctx context.Context, rc *httpx.RequestContext, action string) bool {
 	if rc == nil || rc.PAT || rc.ProjectToken != nil || rc.SigV4KeyID != "" {
+		return false
+	}
+	if action == vaultToken && !rc.SignInExpiry.After(time.Now()) {
 		return false
 	}
 	if auth.IsMCPDispatch(ctx) {

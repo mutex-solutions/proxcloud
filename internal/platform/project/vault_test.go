@@ -175,7 +175,7 @@ func TestVaultClosedRouter(t *testing.T) {
 	for _, tc := range []struct {
 		suffix string
 		code   int
-	}{{"/reveal", 503}, {"/keys/demo/encrypt", 503}, {"/keys/demo/config", 503}, {"/keys/demo/delete", 503}, {"/keys/demo/trim", 404}, {"/keys/demo/export", 404}, {"/enable", 503}, {"/destroy", 503}, {"/forget", 503}, {"/sys/init", 404}, {"/token", 404}} {
+	}{{"/reveal", 503}, {"/keys/demo/encrypt", 503}, {"/keys/demo/config", 503}, {"/keys/demo/delete", 503}, {"/keys/demo/trim", 404}, {"/keys/demo/export", 404}, {"/enable", 503}, {"/destroy", 503}, {"/forget", 503}, {"/sys/init", 404}, {"/token", 503}} {
 		req := httptest.NewRequest("POST", "/project/"+vaultProjectID+"/vault"+tc.suffix, nil)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req.WithContext(httpx.WithRC(t.Context(), &httpx.RequestContext{Sub: "user"})))

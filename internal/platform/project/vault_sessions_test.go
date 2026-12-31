@@ -53,7 +53,7 @@ func TestVaultSessionHumanProofAndCeiling(t *testing.T) {
 	if _, err := resolveVaultBinding(ctx, g, g, g.target, owner, true); err != nil {
 		t.Fatal(err)
 	}
-	rc := &httpx.RequestContext{Sub: "customer", Issuer: "https://id.invalid", Azp: "console", IdP: "provider", Email: "member@example.invalid", EmailVerified: true, SSOScope: true}
+	rc := &httpx.RequestContext{SignInExpiry: time.Now().Add(12 * time.Minute), Sub: "customer", Issuer: "https://id.invalid", Azp: "console", IdP: "provider", Email: "member@example.invalid", EmailVerified: true, SSOScope: true}
 	var stale bool
 	h := Handler{vaultGuard: func(_ context.Context, got *httpx.RequestContext) error {
 		if stale {
@@ -158,7 +158,7 @@ func TestVaultSessionPostgres(t *testing.T) {
 	if _, err := members.InsertOne(ctx, member); err != nil {
 		t.Fatal(err)
 	}
-	rc := &httpx.RequestContext{Sub: member.Sub, Issuer: "https://id.invalid", Azp: "console", SSOScope: true}
+	rc := &httpx.RequestContext{SignInExpiry: time.Now().Add(12 * time.Minute), Sub: member.Sub, Issuer: "https://id.invalid", Azp: "console", SSOScope: true}
 	s, err := h.newHumanSession(ctx, rc, f, g.row, appEpoch(&p), "sample-native-token", "sample-accessor", time.Now().Add(time.Minute), true)
 	if err != nil {
 		t.Fatal(err)

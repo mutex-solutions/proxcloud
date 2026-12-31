@@ -46,11 +46,11 @@ Choose **Refresh logins** to check expiry. The list flags active logins with 14 
 
 If your operator has set up a mail server, every project member who administers Vault also gets a mail 14 days and again 1 day before a login expires. The mail names the project, the login and its expiry, never the secret path or a credential. A login issued for 14 days or less is announced within the hour. No mail is sent about a login you revoked before then, or one that a project transfer blocked. Without a mail server, set a reminder of your own.
 
-Before expiry, create a replacement under a new name, update the workload, verify that it can read the secret, then revoke the old login.
+Before expiry, [replace the credential](#replace-the-credential-of-a-workload). A login for a Kubernetes service account has no credential to replace: create another login under a new name, update the workload, verify that it can read the secret, then revoke the old login.
 
 1. Have the workload’s secret store ready. Choose **New application login…**, enter a unique name and select one existing path. The grant is read-only: it covers the fields at that path, not a directory, a wildcard, or Transit keys. Choose an expiry in days (90 by default, 1–365).
 2. Review the path, location and lifetime. Only **Confirm and issue credential** issues the login. Transfer the RoleID and SecretID to the workload’s secret store and record the namespace. The console hides them after 30 seconds or when you leave. Do not put either ID in a URL, terminal history, logs, source control or an image. Use only the native HTTPS endpoint your operator confirms for that location; do not construct one from the project API address.
-3. If the credential is lost, or creation was not confirmed, **list the logins first**. Find the affected login by name and path, choose **Revoke**, and confirm. Check the list again before issuing a replacement. There is no action to show an existing SecretID again. Revocation stops future access, not copies of values the workload already read.
+3. If the credential is lost, or creation was not confirmed, **list the logins first**. Find the affected login by name and path, choose **Revoke**, and confirm. Check the list again before you issue another credential. There is no action to show an existing SecretID again. Revocation stops future access, not copies of values the workload already read.
 
 ### Use a Kubernetes service account instead
 
@@ -60,13 +60,25 @@ No SecretID is issued. The login list shows the role, the audience and the Vault
 
 This version records the access. The workload endpoint does not accept service account tokens yet.
 
+## Replace the credential of a workload
+
+In **Application logins**, choose **Replace…** beside an active login with a SecretID. Set how long the old credential continues to work, from 0 to 24 hours, then choose **Confirm and issue credential**. You receive a new RoleID and SecretID once, for the same name, path and lifetime. The replacement does not use another of the 20 logins.
+
+Save both new IDs in the workload’s secret store, restart or reload the workload, and check **Last used** on the new login. The old login shows the time when it stops. Then the old credential and its sessions stop, whether the workload changed or not. An overlap never extends the expiry that the old credential had. With 0 hours, the old credential stops immediately. To end an overlap early, revoke the old login.
+
+You can replace a login again when its old credential has stopped. If you lose the new credential, revoke the new login and create one under another name before the old one stops.
+
 ## Revoke one native session
 
 With Vault administration access, choose **Native sessions → List native sessions**. The list shows unexpired tokens for this location by user subject or application login ID, with the session ID and expiry. It never displays tokens. Human and application sessions share 100 slots.
 
 Choose **Revoke…** beside the session and confirm. This stops that token, not the login or other sessions. To prevent a workload from signing in again, revoke its application login instead. If the operation is interrupted, refresh the list. **Blocked** means access has already stopped. Maintenance retries cleanup, or you can choose **Retry cleanup…**.
 
-This console does not issue CLI tokens or open a native OpenBao browser session.
+## Use a short token on the command line
+
+The project API issues one token for a person with Vault read and project cloud API access: `POST /api/v1/project/{id}/vault/token` with your console session, see the API documentation. The token reads the secrets of this project and location. It writes only if you ask for that and have the right, and it never administers Vault. It ends after one hour or with your session’s access token, whichever is first: at most five minutes unless your operator allows longer sign-ins. You can have five open tokens at a time. The answer is the only copy. Keep the token out of command arguments, shell history and files. It appears under **Native sessions**, where a Vault administrator can revoke it.
+
+The workload endpoint serves one request with this token: reading the secret at an exact path over HTTPS. Listing, writing and the `bao` command do not work there yet. The console has no button for this token and does not open a native OpenBao browser session.
 
 ## What Managed Vault costs
 

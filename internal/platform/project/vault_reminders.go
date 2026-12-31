@@ -73,7 +73,7 @@ func (h *Handler) remindVaultLogins(ctx context.Context, now func() time.Time) {
 // administers Vault in the project. It reads the portal's database alone, so an unreachable site delays no notice.
 func (h *Handler) vaultRemindersDue(ctx context.Context, row vaultBindingRecord, now time.Time) ([]vaultReminderDue, error) {
 	v, o := h.vaultProvider, row.Owner
-	logins, err := v.apps(ctx, row)
+	logins, _, err := v.apps(ctx, row)
 	if err != nil {
 		return nil, err
 	}

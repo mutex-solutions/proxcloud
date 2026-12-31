@@ -115,16 +115,24 @@ not cached.
   at the same path. Older snapshots may still contain the secret. If the call is
   interrupted, the region refuses Vault requests until maintenance finishes the
   removal (every 15 minutes).
+
 ### Managed Vault application logins
 
 Under `/api/v1/project/{id}/vault`, a signed-in customer with `vault:admin` manages read-only logins for workloads. The `serviceId` and `location` query parameters are required. Personal access tokens, project tokens and MCP cannot use these routes.
 
-- `GET /approles` returns `data.logins` and `data.canCreateApp`. It never returns a credential.
+- `GET /approles` returns `data.logins` and `data.canCreateApp`. It never returns a credential. A login shows `lastUsedAt` (the last sign-in), `replacedBy` on the old login of a pair, and `canReplace` when a replacement is possible now.
 - `POST /approles` takes `name`, `path` (one existing secret) and optional `days` (1 to 365, default 90). It also requires `vault:read` and `project:cloud_resource:api_access`. The answer has `roleId` and `secretId`, once.
 - `POST /approles` with `kubernetes: {clusterId, namespace, serviceAccount}` grants the secret to one service account instead and also requires `project:cloud_resource:manage`. `clusterId` is the resource ID of a managed cluster of the project in the location of the Vault. The portal records which cluster, namespace and account it found there. The answer is the login with `kubernetes.role`, `kubernetes.audience` and `kubernetes.vaultNamespace`, which are not credentials and stay in the list. The workload endpoint does not accept these logins yet.
+- `POST /approles/{loginId}/replace` with `{"overlapHours":0}` to `{"overlapHours":24}` replaces the credential of an active login that has a SecretID, with the same rights as creating one. It issues a new login with the name, path and lifetime in days of the old one, and answers like `POST /approles` plus `previousExpiresAt`. The old credential and its sessions stop at that time, which is never later than the expiry they had; with `0` they stop now. The pair counts as one of the 20 logins. While the old credential still works, another replacement of the name answers `409`, and so does a login for a Kubernetes service account.
 - `POST /approles/{loginId}/revoke` accepts `{}` and ends either kind with its sessions.
 
 A binding holds 20 logins of both kinds together. A name that is in use answers `409`; a path, cluster, namespace or account that does not exist answers `404`. A login does not pass to a secret, namespace or account that is made again under the same name.
+
+### Managed Vault command line token
+
+The request is under `/api/v1/project/{id}/vault` with the `serviceId` and `location` query parameters. It needs a signed-in customer with `vault:read` and `project:cloud_resource:api_access` and a location whose workload endpoint is ready. Personal access tokens, project tokens and MCP are refused. The answer is the only copy of the token and is never stored.
+
+- `POST /token` issues one token for the OpenBao command line. The body is `{}`, or `{"write":true}` to ask also for the write right, which is given only if you have `vault:write`. `data` has `token`, `namespace`, `expiresAt`, `write` and `sessionId`. The token ends after one hour or with the access token of the request, whichever is first: at most five minutes with the shipped Keycloak settings. It cannot be renewed and never has administration rights. Each use checks your current rights again. Revoke it earlier with its `sessionId`, see below. You can have five open tokens per Vault; one more answers `429`. A `503` means that no token was delivered.
 
 ### Managed Vault sessions
 

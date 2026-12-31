@@ -20,7 +20,7 @@ no installed service, implicit project enable or default network traffic.
 | `kv.go`: `Namespace.Read`, `Write`, `Restore` | Only a verified namespace supplies the header. Data calls take their own child token. Every write includes CAS; restore copies a historical value conditional on the last observed current version. Only an explicit `Reveal` returns fields. |
 | `engines.go`: `PrepareEngines` | Under the pending project's lock, recheck identity, inspect both [mounts](https://openbao.org/docs/api/system/mounts/), create only missing engines, then read back [KV v2](https://openbao.org/docs/api/secret/kv/kv-v2/) retention and CAS and the [Transit](https://openbao.org/docs/api/secret/transit/) no-upsert setting. Not a live drift repair. |
 | `project/vault_binding.go`: `resolveVaultBinding` | A first enable persists a random generation before namespace creation. A retry reconciles the saved path, or verifies the saved ID if one is known. A failed readback does not authorize engine changes. Setup publishes the `ready` binding and its empty inventory in one transaction. A ready namespace gets `VerifyEngines` reads, never implicit repairs. |
-| `project_policy.go`: `PrepareProjectPolicies`, `VerifyProjectPolicy` | Seven fixed child roles at setup. In a ready namespace only two may still be created: the first destroy request adds `pc-kv-admin` where it is missing. The first explicit Transit configuration or deletion request also prepares `pc-transit-manage` without widening the original create/rotate role. Any mismatch stops provisioning or issuance, including a wildcard grant, default policy, renewal or a changed 60-second ceiling. |
+| `project_policy.go`: `PrepareProjectPolicies`, `VerifyProjectPolicy` | Nine fixed child roles at setup, among them `pc-kv-cli-read` and `pc-kv-cli-write`. In a ready namespace only two may still be created: the first destroy request adds `pc-kv-admin` where it is missing. The first explicit Transit configuration or deletion request also prepares `pc-transit-manage` without widening the original create/rotate role. Any mismatch stops provisioning or issuance, including a wildcard grant, default policy, renewal or a changed ceiling (3600 seconds for the two CLI roles, 60 for the others). |
 | `workload.go`, `workload_session.go` | A generated AppRole reads one validated KV leaf, not sibling names. Verify the exact ACL, RoleID, finite SecretID and credential metadata. Accept only a service token with that one policy and a five-minute ceiling. Deletion uses the credential accessor and verified role identity. |
 | `transit.go`: `Key`, `CreateKey`, `RotateKey`, `SetMinDecryption`, `DeleteKey`, `Encrypt`, `Decrypt` | Reject missing or unsafe key flags. The caller serializes key changes and checks the expected latest version; this is not server-side CAS. Workloads send their own token only to the named operation. OpenBao handles all cryptography. |
 | `snapshot.go`: `Snapshot`, `RestoreSnapshot` | The root-scoped private [Raft API](https://openbao.org/docs/api/system/storage/raft/) streams a bounded gzip response to a synchronous reader and requires clean EOF. Restore uses an explicit length, distinct temporary authority and no forced fallback. Transport success cannot prove recovery. |
@@ -86,8 +86,8 @@ it again before deleting metadata, and releases quota only after confirming
 absence. Two fixed inventory queries refuse a nonempty mount before first
 publication. Namespace removal is not enabled.
 
-`project/vault_access.go` adds `GET/POST /approles` and `POST /approles/{loginId}/revoke`.
-Only an interactive Vault admin can manage these grants. Creation also requires
+`project/vault_access.go` adds `GET/POST /approles` and `POST /approles/{loginId}/revoke`
+or `/replace`. Only an interactive Vault admin can manage these grants. Creation also requires
 Vault read and cloud API rights. A verified grant journal must advance before
 the portal authorizes issuance or blocks a login. The generated policy permits
 one existing KV leaf, not a prefix. Each grant binds the opaque inventory ID,
@@ -98,7 +98,18 @@ namespace, storage growth, a committed KV leaf and spare login capacity. A false
 result does not prevent cleanup. The portal stores the credential
 accessor, never the SecretID. Success audit and activation share a transaction;
 the SecretID is returned once. A failed or lost result requires inspection and
-revocation, not replay. Replacement means a separate new login in this slice.
+revocation, not replay. A replacement is a new login row with the same name and
+path. The commit that activates it also shortens the expiry of the old row to
+the chosen overlap (at most 24 hours) or blocks it, so every read of the old
+credential stops by that time. Maintenance then removes its role and sessions.
+The pair counts as one login. A Kubernetes login has no SecretID and refuses it.
+
+`project/vault_cli.go` serves `POST /token` for an interactive session. It
+issues an orphan token of the namespace role `pc-kv-cli-read` or
+`pc-kv-cli-write` for at most one hour and never beyond the verified expiry of
+the caller's access token (`httpx.RequestContext.SignInExpiry`). The human
+session and the success audit commit together before the answer; otherwise the
+token is revoked. `sessionRoom` allows a person five open tokens per binding.
 
 A login of the kind `kubernetes` names one service account of a managed cluster
 instead of a SecretID. Creation reads the cluster, namespace and account UIDs
@@ -134,8 +145,8 @@ its token digest and portal expiry, so older replicas refuse it and cannot prune
 its accessor. Session revocation does not
 advance the regional journal; a restored namespace requires a new generation.
 Missing native evidence or grant journal support never falls back to direct
-access. The callbacks do not provide a public listener, CLI tokens, arbitrary
-policies or automatic rotation.
+access. The callbacks do not provide a public listener, arbitrary policies or
+automatic rotation.
 
 Loopback mTLS fixtures exercise the contract, not a deployed OpenBao version.
 
@@ -148,7 +159,9 @@ namespace may request one of eight fixed operation roles with a 60-second
 ceiling and no default or identity policies. The operation token is an orphan:
 OpenBao denies a project namespace token that carries the identity of a login
 in the root namespace. Both child and parent tokens
-are revoked when their callbacks finish. A lost issuance response still
+are revoked when their callbacks finish. The exceptions are the two CLI roles:
+their ceiling is 3600 seconds and their token outlives the callback on purpose,
+as `project/vault_cli.go` hands it to the caller. A lost issuance response still
 depends on the configured role's hard TTL. These are credential checks,
 not a substitute for custody, current backup, quota or project authorization.
 

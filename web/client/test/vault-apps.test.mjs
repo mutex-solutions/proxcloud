@@ -30,7 +30,7 @@ test('creation requires an explicit current list proof, both overview rights and
   const mock = t.mock.method(globalThis,'fetch',assert.fail)
   for (const [info,list] of [[{...rights,canRead:false},empty],[{...rights,canAdmin:false},empty],[{...rights,state:'disabled'},empty],
     [rights,{...empty,pid:'other'}],[rights,{...empty,location:'other'}],[rights,{...empty,serviceId:'other'}],
-    ...[undefined,false,1,'true'].map(canCreateApp=>[rights,{...empty,canCreateApp}]),[rights,{...empty,logins:Array(20).fill(login)}]]) {
+    ...[undefined,false,1,'true'].map(canCreateApp=>[rights,{...empty,canCreateApp}]),[rights,{...empty,logins:Array.from({length:20},(_,i)=>({...login,name:`login-${i}`}))}]]) {
     assert.equal(appCreateAllowed(info,list),false); await assert.rejects(client().createApp(info,list,paths,draft))
   }
   for (const d of [{...draft,path:'unknown'},{...draft,path:'demo/*'},{...draft,days:0},{...draft,days:366},{...draft,days:1.5},{...draft,name:'../bad'}]) {
@@ -118,6 +118,30 @@ test('revocation independent of create eligibility checks selected ID, path, nam
   for(const change of [{id:'f'.repeat(24)},{path:'other'},{name:'other'},{state:'blocked'}]){response={...login,state:'revoked',...change}; await assert.rejects(client().revokeApp(rights,login))}
   await assert.rejects(client().revokeApp({...rights,canAdmin:false},login)); await assert.rejects(client().revokeApp(rights,{...login,id:'../login'}))
   assert.equal(mock.mock.callCount(),5)
+})
+
+test('replacement uses its offer once, keeps one login slot and shows the deadline of the old credential',async t=>{
+  const offered={...login,canReplace:true}, previousExpiresAt='2029-01-02T01:02:03Z'
+  let response={...credential,id:'8'.repeat(24),previousExpiresAt}
+  const mock=t.mock.method(globalThis,'fetch',async(url,o)=>{
+    assert.equal(new URL(url).pathname,`/api/v1/project/${target.pid}/vault/approles/${login.id}/replace`)
+    assert.equal(o.method,'POST'); assert.equal(o.body,'{"overlapHours":2}'); return answer(response)
+  })
+  await assert.rejects(client().replaceApp(rights,login,2)); await assert.rejects(client().replaceApp({...rights,canAdmin:false},offered,2))
+  for(const hours of [-1,25,1.5,NaN]) await assert.rejects(client().replaceApp(rights,offered,hours))
+  assert.equal(mock.mock.callCount(),0)
+  assert.deepEqual(await client().replaceApp(rights,offered,2),response)
+  assert.match(renderToStaticMarkup(createElement(OnceOnlyCredential,{credential:response,dismiss:assert.fail})),new RegExp(`The old credential stops.*${previousExpiresAt}`))
+  for(const change of [{id:login.id},{previousExpiresAt:undefined},{secretId:'other'}]){response={...credential,id:'8'.repeat(24),previousExpiresAt,...change}; await assert.rejects(client().replaceApp(rights,offered,2))}
+  assert.equal(mock.mock.callCount(),4)
+
+  const pair={...login,id:'9'.repeat(24),expiresAt:previousExpiresAt,replacedBy:login.id,lastUsedAt:'2028-01-02T01:02:03Z'}
+  const others=Array.from({length:18},(_,i)=>({...login,id:String(i).padStart(24,'0'),name:`login-${i}`}))
+  let rows=[{...pair,canReplace:true},login,...others]
+  mock.mock.mockImplementation(async()=>answer({logins:rows,canCreateApp:true}))
+  const list=await client().apps(rights)
+  assert.deepEqual(list.logins,[pair,login,...others]); assert.equal(appCreateAllowed(rights,list),true)
+  for(const bad of [{replacedBy:'other'},{lastUsedAt:'yesterday'}]){rows=[{...login,...bad}]; await assert.rejects(client().apps(rights))}
 })
 
 test('native sessions require admin, project metadata only, and revoke a public handle once',async t=>{

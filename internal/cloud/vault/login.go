@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -49,6 +50,13 @@ type issuedToken struct {
 	} `json:"auth"`
 }
 
+func (g *issuedToken) matches(c *Client, policy string, maxTTL int, child bool) bool {
+	a := g.Auth
+	return c.validToken(a.Accessor) && a.Accessor != a.Token && a.Type == "service" && a.TTL > 0 && a.TTL <= maxTTL &&
+		a.Renewable != nil && (!child || !*a.Renewable) && slices.Equal(a.Policies, []string{policy}) &&
+		slices.Equal(a.TokenPolicies, []string{policy}) && len(a.IdentityPolicies) == 0
+}
+
 // withIssued revokes on success, callback error, cancellation, panic or a
 // mismatching grant. A lost issuance response leaves only the configured TTL;
 // never retry issuance automatically or return the network diagnostic.
@@ -64,8 +72,7 @@ func (c *Client) withIssued(ctx context.Context, namespace, issuer, policy strin
 			err = ErrUnavailable
 		}
 	}()
-	if !c.validToken(a.Accessor) || a.Type != "service" || a.TTL < 1 || a.TTL > maxTTL || a.Renewable == nil || namespace != "" && *a.Renewable ||
-		!slices.Equal(a.Policies, []string{policy}) || !slices.Equal(a.TokenPolicies, []string{policy}) || len(a.IdentityPolicies) != 0 {
+	if !issued.matches(c, policy, maxTTL, namespace != "") {
 		return ErrIdentity
 	}
 	return use(a.Token)
@@ -105,10 +112,52 @@ func (n Namespace) WithProjectToken(ctx context.Context, provisioner, role strin
 	if n.client == nil || n.path == "" || !projectTokenRole(role) || !n.client.validToken(provisioner) || use == nil {
 		return ErrInvalid
 	}
-	var grant issuedToken
-	body := map[string]any{"policies": []string{role}, "ttl": "60s", "explicit_max_ttl": "60s", "renewable": false, "no_default_policy": true, "type": "service"}
-	if err := n.client.call(ctx, http.MethodPost, "auth/token/create/"+role, n.path, provisioner, body, &grant); err != nil {
+	grant, err := n.createToken(ctx, provisioner, role, 60)
+	if err != nil {
 		return err
 	}
 	return n.client.withIssued(ctx, n.path, provisioner, role, 60, &grant, use)
+}
+
+func (n Namespace) createToken(ctx context.Context, provisioner, role string, seconds int) (issuedToken, error) {
+	var grant issuedToken
+	ttl := strconv.Itoa(seconds) + "s"
+	body := map[string]any{"policies": []string{role}, "ttl": ttl, "explicit_max_ttl": ttl, "renewable": false, "no_default_policy": true, "type": "service"}
+	err := n.client.call(ctx, http.MethodPost, "auth/token/create/"+role, n.path, provisioner, body, &grant)
+	return grant, err
+}
+
+// IssueCLI returns an orphan, not an operation token. Only the portal may
+// release it, after committing its session and audit under the project lock.
+func (n Namespace) IssueCLI(ctx context.Context, provisioner string, write bool, sourceEnd time.Time) (AppSession, time.Time, error) {
+	role := cliRead
+	if write {
+		role = cliWrite
+	}
+	if n.path == "" || !n.client.validToken(provisioner) || !sourceEnd.After(time.Now()) {
+		return AppSession{}, time.Time{}, ErrInvalid
+	}
+	if err := n.VerifyProjectPolicy(ctx, provisioner, role); err != nil {
+		return AppSession{}, time.Time{}, err
+	}
+	start := time.Now().UTC()
+	seconds := min(cliMaxSeconds, int(sourceEnd.Sub(start)/time.Second))
+	if seconds < 1 {
+		return AppSession{}, time.Time{}, ErrDenied
+	}
+	grant, err := n.createToken(ctx, provisioner, role, seconds)
+	if err != nil {
+		return AppSession{}, time.Time{}, err
+	}
+	a := grant.Auth
+	if !n.client.validToken(a.Token) || a.Token == provisioner {
+		return AppSession{}, time.Time{}, ErrIdentity
+	}
+	if !grant.matches(n.client, role, seconds, true) || a.Accessor == provisioner {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = n.RevokeAppToken(cleanup, a.Token)
+		return AppSession{}, time.Time{}, ErrIdentity
+	}
+	return AppSession{a.Token, a.Accessor, a.TTL}, start.Add(time.Duration(a.TTL) * time.Second), nil
 }

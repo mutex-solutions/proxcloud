@@ -6,11 +6,11 @@ export type Version = { version: number; deleted: boolean; destroyed: boolean }
 export type History = { currentVersion: number; versions: Version[]; itemId?: string }
 export type Key = { name: string; latestVersion: number; minDecryptionVersion: number }
 export type NativeSession = {id: string; kind: 'app' | 'human'; principal: string; expiresAt: string; blocked: boolean}
-export type AppLogin = {id: string; name: string; path: string; state: 'pending' | 'active' | 'expired' | 'blocked' | 'revoked'; expiresAt?: string; expiryWarningDays?: 1 | 14; kubernetes?: KubernetesGrant}
+export type AppLogin = {id: string; name: string; path: string; state: 'pending' | 'active' | 'expired' | 'blocked' | 'revoked'; expiresAt?: string; expiryWarningDays?: 1 | 14; lastUsedAt?: string; replacedBy?: string; canReplace?: true; kubernetes?: KubernetesGrant}
 export type KubernetesAccount = {clusterId: string; namespace: string; serviceAccount: string}
 export type KubernetesGrant = KubernetesAccount & {role: string; audience: string; vaultNamespace: string}
 export type AppList = Target & {logins: AppLogin[]; canCreateApp: boolean}
-export type AppCredential = {id: string; roleId: string; secretId: string; namespace: string; expiresAt: string}
+export type AppCredential = {id: string; roleId: string; secretId: string; namespace: string; expiresAt: string; previousExpiresAt?: string}
 export type AppDraft = {name: string; path: string; days: number; kubernetes?: KubernetesAccount}
 export class VaultError extends Error {
   status: number
@@ -30,8 +30,11 @@ const kubernetesAccount = (v: unknown): v is KubernetesAccount & Record<string, 
 function loginMetadata(v: unknown): AppLogin {
   if (!record(v) || !objectID(v.id) || !segment(v.name) || !validPath(v.path) ||
     !(v.state === 'pending' || v.state === 'active' || v.state === 'expired' || v.state === 'blocked' || v.state === 'revoked') ||
-    (v.expiresAt !== undefined && !timestamp(v.expiresAt))) throw new VaultError()
-  const login: AppLogin = {id:v.id, name:v.name, path:v.path, state:v.state, ...(timestamp(v.expiresAt) ? {expiresAt:v.expiresAt} : {})}
+    (v.expiresAt !== undefined && !timestamp(v.expiresAt)) || (v.lastUsedAt !== undefined && !timestamp(v.lastUsedAt)) ||
+    (v.replacedBy !== undefined && !objectID(v.replacedBy))) throw new VaultError()
+  const login: AppLogin = {id:v.id, name:v.name, path:v.path, state:v.state, ...(timestamp(v.expiresAt) ? {expiresAt:v.expiresAt} : {}),
+    ...(timestamp(v.lastUsedAt) ? {lastUsedAt:v.lastUsedAt} : {}), ...(objectID(v.replacedBy) ? {replacedBy:v.replacedBy} : {})}
+  if (login.state === 'active' && !login.replacedBy && v.canReplace === true) login.canReplace = true
   if (login.state === 'active' && login.expiresAt && (v.expiryWarningDays === 1 || v.expiryWarningDays === 14)) {
     login.expiryWarningDays = v.expiryWarningDays
   }
@@ -48,10 +51,13 @@ export function appExpiryWarning(login: AppLogin) {
   if (login.expiryWarningDays === 1) return 'Expires within 24 hours. Replace this login now.'
   if (login.expiryWarningDays === 14) return 'Expires within 14 days. Plan a replacement before it expires.'
 }
+// A login and its replacement share one name and one of the 20 slots.
+const loginNames = (list: AppList) => new Set(list.logins.map(l => l.name)).size
 export function appCreateAllowed(info: Overview, list?: AppList) {
   return info.state === 'ready' && info.canAdmin === true && info.canRead === true && list?.canCreateApp === true &&
-    list.pid === info.pid && list.serviceId === info.serviceId && list.location === info.location && list.logins.length < 20
+    list.pid === info.pid && list.serviceId === info.serviceId && list.location === info.location && loginNames(list) < 20
 }
+export const validOverlap = (hours: number) => Number.isInteger(hours) && hours >= 0 && hours <= 24
 export function validAppDraft(draft: AppDraft, list: AppList, paths: string[]) {
   return segment(draft.name) && !list.logins.some(r => r.name === draft.name) && validPath(draft.path) && paths.includes(draft.path) &&
     Number.isInteger(draft.days) && draft.days >= 1 && draft.days <= 365 && (draft.kubernetes === undefined || kubernetesAccount(draft.kubernetes))
@@ -109,10 +115,17 @@ export function vaultClient(base: string, target: Target, token: string, signal:
   const apps = async (info: Overview): Promise<AppList> => {
     if (!adminProof(info)) throw new VaultError(403)
     const r = await call('/approles', 'GET', undefined, undefined, 200)
-    if (!Array.isArray(r.logins) || r.logins.length > 20) throw new VaultError()
+    if (!Array.isArray(r.logins) || r.logins.length > 40) throw new VaultError()
     const logins = r.logins.map(loginMetadata)
     if (new Set(logins.map(l => l.id)).size !== logins.length || logins.some(l => l.state === 'revoked')) throw new VaultError()
     return {...target, logins, canCreateApp:r.canCreateApp === true}
+  }
+  const issued = (r: Record<string, unknown>): AppCredential => {
+    const prefix = `p-${target.pid}-`
+    if (!objectID(r.id) || !uuid(r.roleId) || !uuid(r.secretId) || r.roleId === r.secretId || !timestamp(r.expiresAt) ||
+      typeof r.namespace !== 'string' || !r.namespace.startsWith(prefix) || !objectID(target.pid) ||
+      !objectID(r.namespace.slice(prefix.length))) throw new VaultError()
+    return {id:r.id,roleId:r.roleId,secretId:r.secretId,namespace:r.namespace,expiresAt:r.expiresAt}
   }
   return {
     info: async () => overview(await call(), target),
@@ -148,11 +161,14 @@ export function vaultClient(base: string, target: Target, token: string, signal:
           k.namespace !== kubernetes.namespace || k.serviceAccount !== kubernetes.serviceAccount) throw new VaultError()
         return login
       }
-      const prefix = `p-${target.pid}-`
-      if (!objectID(r.id) || !uuid(r.roleId) || !uuid(r.secretId) || r.roleId === r.secretId || !timestamp(r.expiresAt) ||
-        typeof r.namespace !== 'string' || !r.namespace.startsWith(prefix) || !objectID(target.pid) ||
-        !objectID(r.namespace.slice(prefix.length))) throw new VaultError()
-      return {id:r.id,roleId:r.roleId,secretId:r.secretId,namespace:r.namespace,expiresAt:r.expiresAt}
+      return issued(r)
+    },
+    replaceApp: async (info: Overview, login: AppLogin, overlapHours: number): Promise<AppCredential> => {
+      if (!adminProof(info) || login.canReplace !== true) throw new VaultError(403)
+      if (!objectID(login.id) || !validOverlap(overlapHours)) throw new VaultError(422)
+      const r = await call(`/approles/${login.id}/replace`,'POST',{overlapHours},undefined,200)
+      if (r.id === login.id || !timestamp(r.previousExpiresAt)) throw new VaultError()
+      return {...issued(r), previousExpiresAt:r.previousExpiresAt}
     },
     revokeApp: async (info: Overview, login: AppLogin) => {
       if (!adminProof(info)) throw new VaultError(403)

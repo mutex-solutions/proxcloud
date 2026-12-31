@@ -172,9 +172,10 @@ class VaultChart(unittest.TestCase):
         self.assertIn("acl empty_inventory url -m str /v1/secret/metadata?list=true /v1/transit/keys?list=true\n", self.cfg)
         self.assertIn("if child_scope child_name empty_inventory { method GET }", self.cfg)
         self.assertIn("if child_scope child_name nested_inventory { method GET }", self.cfg)
-        for name in ("pc-kv-read", "pc-kv-write", "pc-kv-restore", "pc-kv-admin", "pc-transit-read", "pc-transit-write", "pc-transit-admin", "pc-transit-manage"):
+        for name in ("pc-kv-cli-read", "pc-kv-cli-write", "pc-kv-read", "pc-kv-write", "pc-kv-restore", "pc-kv-admin", "pc-transit-read", "pc-transit-write", "pc-transit-admin", "pc-transit-manage"):
             self.assertRegex("/v1/auth/token/create/" + name, allowed["scope_issue"])
         self.assertNotRegex("/v1/auth/token/create/root", allowed["scope_issue"])
+        self.assertNotRegex("/v1/auth/token/create/pc-kv-cli-admin", allowed["scope_issue"])
         self.assertIn("if child_scope child_name kv_metadata { method GET }", self.cfg)
         self.assertIn("str(metadata-stamp) if child_scope child_name kv_metadata { method POST }", self.cfg)
         self.assertIn("str(metadata-forget) if child_scope child_name kv_metadata { method DELETE }", self.cfg)

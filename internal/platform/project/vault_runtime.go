@@ -222,6 +222,9 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 	if q.action == vaultMetadata {
 		return a.dispatch(ctx, func() (vaultAnswer, error) { return v.metadata(ctx, t, a.event.OrganizationID) })
 	}
+	if q.action == vaultToken {
+		return a.dispatch(ctx, func() (vaultAnswer, error) { return v.issueCLI(ctx, t, q, f, a) })
+	}
 	if q.action == vaultSessionList || q.action == vaultSessionRevoke {
 		a.item = q.sessionID
 		return a.dispatch(ctx, func() (vaultAnswer, error) { return v.manageSessions(ctx, t, q, a) })
@@ -229,7 +232,7 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 	if q.action == vaultForget {
 		return v.forgetItem(ctx, t, q, a)
 	}
-	if q.action == vaultAppList || q.action == vaultAppCreate || q.action == vaultAppRevoke {
+	if q.action == vaultAppList || q.action == vaultAppCreate || q.action == vaultAppReplace || q.action == vaultAppRevoke {
 		return a.dispatch(ctx, func() (vaultAnswer, error) { return v.manageApps(ctx, t, q, f, a) })
 	}
 	return a.dispatch(ctx, func() (vaultAnswer, error) {

@@ -50,9 +50,9 @@ frontend private
   acl root_scope req.fhdr_cnt(X-Vault-Namespace) eq 0
   acl child_scope req.fhdr_cnt(X-Vault-Namespace) eq 1
   acl child_name req.fhdr(X-Vault-Namespace) -m reg ^p-[0-9a-f]{24}-[0-9a-f]{24}$
-  acl scope_policy url_reg ^/v1/sys/policies/acl/pc-(kv-(read|write|restore|admin)|transit-(read|write|admin|manage))$
-  acl scope_role url_reg ^/v1/auth/token/roles/pc-(kv-(read|write|restore|admin)|transit-(read|write|admin|manage))$
-  acl scope_issue url_reg ^/v1/auth/token/create/pc-(kv-(read|write|restore|admin)|transit-(read|write|admin|manage))$
+  acl scope_policy url_reg ^/v1/sys/policies/acl/pc-(kv-(read|write|restore|admin|cli-(read|write))|transit-(read|write|admin|manage))$
+  acl scope_role url_reg ^/v1/auth/token/roles/pc-(kv-(read|write|restore|admin|cli-(read|write))|transit-(read|write|admin|manage))$
+  acl scope_issue url_reg ^/v1/auth/token/create/pc-(kv-(read|write|restore|admin|cli-(read|write))|transit-(read|write|admin|manage))$
   acl revoke_self url -m str /v1/auth/token/revoke-self
   http-request set-var(txn.route) str(role-login) if root_scope role_login { method POST }
   http-request set-var(txn.route) str(scope-policy) if child_scope child_name scope_policy { method GET POST }

@@ -306,6 +306,7 @@ func (a *Authenticator) verifyJWT(r *http.Request, raw string) (*httpx.RequestCo
 			GivenName:     claims.GivenName,
 			FamilyName:    claims.FamilyName,
 			Issuer:        realm.IssuerURI,
+			SignInExpiry:  tok.Expiry,
 			Azp:           claims.Azp,
 			Audience:      tok.Audience,
 			IdP:           claims.IdP,

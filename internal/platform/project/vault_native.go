@@ -196,7 +196,7 @@ func (h *Handler) VaultAppNativeLogin(ctx context.Context, installation, namespa
 		}
 		a.event.Actor = &audit.AuditActor{Type: "VAULT_APP", ID: l.ID}
 		a.item = l.Item
-		if err := v.sessionRoom(c, row.ID); err != nil {
+		if err := v.sessionRoom(c, row.ID, ""); err != nil {
 			return err
 		}
 		ns = n
