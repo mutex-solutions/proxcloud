@@ -492,8 +492,8 @@ class HappyPathTests(ColdBootCase):
         version = coldboot.runner_profile.reviewed_inputs()["runner"]
         job = dict(variant="os", os="ubuntu-2404-runner", kubernetes_version=None)
 
-        def agent(checks=(), off=True, exitcode=0, refused=0):
-            waits, asked = [500, 500], []
+        def agent(checks=(), off=True, exitcode=0, refused=0, unread=False, renamed=0):
+            waits, asked, last, looks = [500, 500], [], [], []
 
             def call(vmid, vm, verb, params):
                 asked.append(verb)
@@ -505,6 +505,18 @@ class HappyPathTests(ColdBootCase):
                 if verb == "exec":
                     if refused:
                         raise coldboot.ApiError(refused)
+                    last[:] = [params["command"][0]]
+                    if last == ["/usr/bin/mv"]:  # Only now the launcher sees the job, and it is complete.
+                        self.assertEqual(params["command"], ["/usr/bin/mv", "-T", "/run/pc-runner/jit.new", "/run/pc-runner/jit"])
+                        self.assertEqual(asked[-2], "file-write")
+                        looks.clear()
+                        return {"pid": 7}
+                    if last == ["/usr/bin/test"]:
+                        self.assertEqual(params["command"], ["/usr/bin/test", "-e", "/run/pc-runner/canary-read"])
+                        looks.append(1)
+                        if len(looks) == 1:
+                            raise coldboot.ApiError(500)
+                        return {"pid": 7}
                     self.assertTrue(params["input-data"].startswith("#!/usr/bin/env python3"))
                     self.assertLess(len(params["input-data"]), 65536)
                     self.assertEqual(params["command"][:8], ["/usr/bin/python3", "-I", "-", "os", "ubuntu", "24.04", "ubuntu", "-"])
@@ -512,20 +524,27 @@ class HappyPathTests(ColdBootCase):
                     return {"pid": 7}
                 if verb == "exec-status":
                     self.assertEqual(params, {"pid": 7})
+                    if last == ["/usr/bin/mv"]:
+                        if unread:
+                            vm["status"] = "stopped"  # A launcher that fails powers the VM off as well.
+                        return {"exited": 1, "exitcode": renamed}
+                    if last == ["/usr/bin/test"]:
+                        if off:
+                            vm["status"] = "stopped"
+                        return {"exited": 1, "exitcode": 0}
                     if asked.count("exec-status") == 1:
                         return {"exited": 0}
                     names = coldboot_guest.names("os", "ubuntu", runner=True)
                     row = dict(self.host.row("os", str(vmid)), checks=dict({n: True for n in names}, **dict(checks)),
                                snapd_serial_sha256=None, snapd_device_key_sha256=None, snapd_snaps=0)
                     return {"exited": 1, "exitcode": exitcode, "out-data": json.dumps(row)}
-                self.assertEqual((verb, params), ("file-write", {"file": "/run/pc-runner/jit", "content": "pc-smoke-only-v1"}))
-                if off:
-                    vm["status"] = "stopped"
+                self.assertEqual((verb, params), ("file-write", {"file": "/run/pc-runner/jit.new", "content": "pc-smoke-only-v1"}))
             return call
         ok = agent()
         for fake, reason in ((ok, None), (agent(off=False), "runner_did_not_power_off"), (agent(exitcode=1), "guest_checks_unreadable"),
+                             (agent(unread=True), "runner_canary_unread"), (agent(renamed=1), "runner_handoff_failed"),
                              (agent(refused=403), "pve_http_403"), (agent(checks={"runner_ready": False}), "guest_checks_failed")):
-            with self.subTest(reason=reason), patch.object(coldboot, "RUNNER_OFF_DEADLINE", 0), patch.object(coldboot, "SSH_DEADLINE", 60):
+            with self.subTest(reason=reason), patch.object(coldboot, "RUNNER_OFF_DEADLINE", 60 if reason is None else 0), patch.object(coldboot, "SSH_DEADLINE", 60):
                 self.setUp()
                 self.record(variant="os", os_name="ubuntu-2404-runner", version=None)
                 self.pve.agent = fake
@@ -541,13 +560,14 @@ class HappyPathTests(ColdBootCase):
                                  ("uuid=00000000-0000-4000-8000-000000009290,base64=1", b"pc-runner-life-120"))
                 # A clone that failed a check gets no job.
                 self.assertEqual(sum(m[1].endswith("/agent/file-write") for m in self.pve.mutations),
-                                 {None: 2, "runner_did_not_power_off": 1}.get(reason, 0))
+                                 {None: 2, "runner_did_not_power_off": 1, "runner_canary_unread": 1, "runner_handoff_failed": 1}.get(reason, 0))
         # The boot step of the image reads that serial and accepts that lifetime; the launcher knows that dummy job.
         guest = (IMAGES / "packer" / "scripts" / "runner.sh").read_text()
         self.assertIn('case "$serial" in pc-runner-life-*)', guest)
         self.assertLessEqual(120, int(re.search(r'"\$minutes" -le ([0-9]+)', guest)[1]))
         self.assertGreater(120 * 60, coldboot.TASK_DEADLINE + coldboot.SSH_DEADLINE + 2 * coldboot.GUEST_DEADLINE)
-        for item in ('[ "$config" = %s ]' % coldboot.RUNNER_CANARY, "PathChanged=" + coldboot.RUNNER_JOB):
+        for item in ('[ "$config" = %s ]' % coldboot.RUNNER_CANARY, "PathChanged=" + coldboot.RUNNER_JOB,
+                     ": > " + coldboot.RUNNER_CANARY_READ.rpartition("/")[2]):
             self.assertIn(item, guest)
 
     def test_the_import_must_have_the_artifacts_own_virtual_size_then_grow_to_30g(self):

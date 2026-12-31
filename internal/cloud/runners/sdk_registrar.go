@@ -56,11 +56,12 @@ type registrationCall struct {
 	vm   VM
 }
 
-// A caller may have set a retry policy on its context. Never inherit retries
-// for this operation, including on a lost response or a rate-limited write.
+// A caller may have set a retry policy on its context. Never inherit it: only
+// the exchange of a new registration token is repeated, never the operation,
+// including on a lost response or a rate-limited write.
 func registrationContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	return scaleset.WithRequestRetry(ctx, func(cfg *scaleset.RetryConfig) { cfg.Max = 0 }), cancel
+	return scaleset.WithRequestRetry(ctx, githubapp.RunnerSDKRetry), cancel
 }
 
 func (r sdkRegistrar) open(ctx context.Context, p Pool, v VM) (registrationCall, error) {

@@ -91,6 +91,7 @@ TASK_DEADLINE, SSH_DEADLINE, GUEST_DEADLINE = 1200, 600, 1500
 # The GitHub runner image: the lifetime in minutes that its boot step reads from the SMBIOS serial (images/packer/
 # scripts/runner.sh; longer than both clones' checks), the file of the one job and what stands for a job in a test.
 RUNNER_SERIAL, RUNNER_JOB, RUNNER_CANARY = "pc-runner-life-120", "/run/pc-runner/jit", "pc-smoke-only-v1"
+RUNNER_CANARY_READ = "/run/pc-runner/canary-read"  # The launcher makes it once it has read the canary.
 RUNNER_OFF_DEADLINE = 120
 MAX_RESPONSE = 8 << 20
 MAX_DISK_BYTES = 8 << 30  # A sanitized export is about 2.5 GiB; pveproxy spools the upload on the API node's root disk.
@@ -492,7 +493,7 @@ def guest_checks(sdir, cfg, clone, address, public):
 
 def runner_checks(api, cfg, clone, public):
     """The checks of a clone of the GitHub runner image, which answers no SSH: the same script, through the guest agent
-    of exactly this VM. Then one dummy job: the launcher must take it and power the VM off, seen from the host."""
+    of exactly this VM. Then one dummy job: the launcher must read it and power the VM off, seen from the host."""
     path = "/nodes/%s/qemu/%d" % (cfg["node"], clone["vmid"])
     end = time.monotonic() + SSH_DEADLINE
     while True:
@@ -507,26 +508,37 @@ def runner_checks(api, cfg, clone, public):
     distro, version, user, _ = guest_os(cfg["os"])
     command = ["/usr/bin/python3", "-I", "-", cfg["variant"], distro, version, user, "-",
                hashlib.sha256(public.split()[1].encode()).hexdigest(), "runner", runner_profile.reviewed_inputs()["runner"]]
+
+    def run(argv, **params):
+        started = api.call("POST", path + "/agent/exec", command=argv, **params)
+        end = time.monotonic() + GUEST_DEADLINE
+        while True:
+            done = api.call("GET", path + "/agent/exec-status", pid=started["pid"])
+            if done.get("exited"):
+                return done
+            need(time.monotonic() < end, "guest_deadline")
+            time.sleep(2)
     # On stdin: a program of this size as an argument kills the guest agent.
-    started = api.call("POST", path + "/agent/exec", **{
-        "command": command, "input-data": Path(coldboot_guest.__file__).read_text(encoding="ascii")})
-    end = time.monotonic() + GUEST_DEADLINE
-    while True:
-        done = api.call("GET", path + "/agent/exec-status", pid=started["pid"])
-        if done.get("exited"):
-            break
-        need(time.monotonic() < end, "guest_deadline")
-        time.sleep(2)
+    done = run(command, **{"input-data": Path(coldboot_guest.__file__).read_text(encoding="ascii")})
     need(done.get("exitcode") == 0 and not done.get("out-truncated"), "guest_checks_unreadable")
     row = guest_record(str(done.get("out-data")).encode(), cfg["variant"], distro, runner=True)
     passed = all(row["checks"].values())
     if passed:
         owned(api, cfg, clone, "running")
-        api.call("POST", path + "/agent/file-write", file=RUNNER_JOB, content=RUNNER_CANARY)
-        end = time.monotonic() + RUNNER_OFF_DEADLINE
+        # PVE opens, writes and closes a file in three steps, and the guest starts when the file appears: the rename
+        # shows it complete.
+        api.call("POST", path + "/agent/file-write", file=RUNNER_JOB + ".new", content=RUNNER_CANARY)
+        need(run(["/usr/bin/mv", "-T", RUNNER_JOB + ".new", RUNNER_JOB]).get("exitcode") == 0, "runner_handoff_failed")
+        end, read = time.monotonic() + RUNNER_OFF_DEADLINE, False
         while owned(api, cfg, clone)[1] != "stopped":
+            if not read:
+                try:
+                    read = run(["/usr/bin/test", "-e", RUNNER_CANARY_READ]).get("exitcode") == 0
+                except (ApiError, OSError):  # The agent goes before the VM is off; a launcher that read nothing ends so.
+                    pass
             need(time.monotonic() < end, "runner_did_not_power_off")
             time.sleep(2)
+        need(read, "runner_canary_unread")
     return dict(row, suffix=clone["suffix"], name=clone["name"], all_passed=passed)
 
 

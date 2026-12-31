@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +19,11 @@ type runnerSmokeFake struct {
 	*smokePVE
 	clones              []pve.CloneOpts
 	shared, brokenGuest bool
+	halfRead            bool // the launcher read an empty file
 	handoffs            int
+	written             string
+	canaryRead          bool
+	looks               int
 }
 
 func (p *runnerSmokeFake) DetectStorage(context.Context) (map[string]pve.StorageCapability, error) {
@@ -29,7 +34,27 @@ func (p *runnerSmokeFake) CloneVM(ctx context.Context, n string, id int, o pve.C
 	return p.smokePVE.CloneVM(ctx, n, id, o)
 }
 func (p *runnerSmokeFake) GuestRun(ctx context.Context, n string, id int, d time.Duration, args ...string) (int, string, string, error) {
-	if p.handoffs != 0 {
+	v := p.vms[id]
+	switch {
+	case args[0] == "/usr/bin/mv":
+		if p.handoffs != 0 || p.written == "" || !slices.Equal(args[1:], []string{"-T", "/run/pc-runner/jit.new", "/run/pc-runner/jit"}) {
+			return 0, "", "", fmt.Errorf("unexpected handoff %q", args)
+		}
+		p.handoffs++
+		p.canaryRead = !p.halfRead
+		v.running = p.canaryRead // a launcher that failed powers off at once
+		return 0, "", "", nil
+	case args[0] == "/usr/bin/test" && p.handoffs == 1 && v.running:
+		p.looks++
+		if p.looks == 1 {
+			return 0, "", "", errors.New("agent busy")
+		}
+		v.running = false // it was the last look: the launcher ends and the VM powers off
+		if args[2] != "/run/pc-runner/canary-read" || !p.canaryRead {
+			return 1, "", "", nil
+		}
+		return 0, "", "", nil
+	case p.handoffs != 0:
 		return 0, "", "", errors.New("guest called after handoff")
 	}
 	if args[0] == "/usr/local/libexec/pc-runner-check" {
@@ -42,11 +67,11 @@ func (p *runnerSmokeFake) GuestRun(ctx context.Context, n string, id int, d time
 }
 func (p *runnerSmokeFake) GuestWriteFile(_ context.Context, n string, id int, path, content string) error {
 	v := p.vms[id]
-	if p.handoffs != 0 || len(p.clones) != 2 || p.clones[1].Full || v == nil || v.node != n || !v.running || path != "/run/pc-runner/jit" || content != "pc-smoke-only-v1" {
+	// Under its own name the launcher would start on a file that Proxmox has not filled yet.
+	if p.handoffs != 0 || len(p.clones) != 2 || p.clones[1].Full || v == nil || v.node != n || !v.running || path != "/run/pc-runner/jit.new" || content != "pc-smoke-only-v1" {
 		return errors.New("unexpected handoff")
 	}
-	p.handoffs++
-	v.running = false
+	p.written = content
 	return nil
 }
 
@@ -57,7 +82,7 @@ func TestRunnerImageRequiresBothClonesAndCleanup(t *testing.T) {
 		clones               int
 		pass                 bool
 		code                 string
-	}{{"approval removed after enqueue", false, false, false, 0, false, SmokeRunnerUnapproved}, {"qualified fixture", false, false, false, 2, true, ""}, {"shared storage", true, false, false, 0, false, "runner_store_unsupported"}, {"missing timer or launcher", false, true, false, 2, false, "runner_guest_check"}, {"inherited NIC", false, false, true, 0, false, "runner_template_shape"}} {
+	}{{"approval removed after enqueue", false, false, false, 0, false, SmokeRunnerUnapproved}, {"qualified fixture", false, false, false, 2, true, ""}, {"shared storage", true, false, false, 0, false, "runner_store_unsupported"}, {"missing timer or launcher", false, true, false, 2, false, "runner_guest_check"}, {"canary not read", false, false, false, 2, false, "runner_canary_unread"}, {"inherited NIC", false, false, true, 0, false, "runner_template_shape"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			x, base, rec, p := smokeSetup(t, "os")
 			p.OS = pve.RunnerImageSlug
@@ -73,7 +98,7 @@ func TestRunnerImageRequiresBothClonesAndCleanup(t *testing.T) {
 			}
 			base.osID, base.osVersion = "ubuntu", "24.04"
 			base.cloneHook = func(id int) { base.vms[id].cfg["smbios1"] = "uuid=dc335c82-8b97-4993-8ea2-d004f7eb9acf" }
-			pv := &runnerSmokeFake{smokePVE: base, shared: tc.shared, brokenGuest: tc.bad}
+			pv := &runnerSmokeFake{smokePVE: base, shared: tc.shared, brokenGuest: tc.bad, halfRead: tc.code == "runner_canary_unread"}
 			x.PVE = pv
 			x.RunnerImageDigest = p.Digest
 			if tc.code == SmokeRunnerUnapproved {
@@ -87,7 +112,7 @@ func TestRunnerImageRequiresBothClonesAndCleanup(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, _ := rec.LoadSmoke(t.Context(), smokeJob)
-			if runnerSmokePassed(got) != tc.pass || got.Code != tc.code || !got.Cleaned || len(pv.clones) != tc.clones || len(testVMsLeft(base)) != 0 || (pv.handoffs == 1) != tc.pass {
+			if runnerSmokePassed(got) != tc.pass || got.Code != tc.code || !got.Cleaned || len(pv.clones) != tc.clones || len(testVMsLeft(base)) != 0 || (pv.handoffs == 1) != (tc.pass || pv.halfRead) {
 				t.Fatalf("receipt=%+v clones=%v handoffs=%d", got, pv.clones, pv.handoffs)
 			}
 			if len(pv.clones) == 2 && (!pv.clones[0].Full || pv.clones[0].Storage != p.DiskStorage || pv.clones[1].Full || pv.clones[1].Storage != "" || base.lastConfig["sshkeys"] != "" || !strings.Contains(base.lastConfig["smbios1"], "uuid=dc335c82")) {

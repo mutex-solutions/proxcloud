@@ -96,7 +96,7 @@ func (b runnerBootEffects) Deliver(ctx context.Context, p runners.Pool, v runner
 	if v.RunnerID <= 0 || v.Runtime != runners.HandoffIntent {
 		return runners.ErrBlocked
 	}
-	if e := b.GuestWriteFile(ctx, v.Placement.Node, v.VMID, "/run/pc-runner/jit", encoded); e != nil {
+	if e := pve.HandRunnerJob(ctx, b, v.Placement.Node, v.VMID, encoded); e != nil {
 		return runners.ErrVMPending
 	}
 	return nil

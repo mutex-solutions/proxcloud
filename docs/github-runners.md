@@ -624,8 +624,11 @@ site ranges, including externally routed addresses.
 The remaining lifetime is rounded down and written into SMBIOS without
 changing the UUID. After the guest check, the reservation records a mint
 intent, then the returned runner ID and a handoff intent **before** the only
-permitted guest write. No further guest-agent call, restart, retry of mint,
-or replay of that handoff is allowed. The blob is neither returned nor stored
+permitted handoff to the guest: the file is written beside its place and then
+renamed, so that the guest never reads one that Proxmox has not filled yet. No
+restart, retry of mint, or replay of that handoff is allowed. One request to
+GitHub is repeated, up to three times: the exchange of a new registration token,
+which GitHub can refuse for a moment. The blob is neither returned nor stored
 in project documents. GitHub registration alone does not mean online; an
 exact runner ID and verified status (or an ID-matched job-start event) are
 needed. If a mint was interrupted before handoff, the controller removes the
@@ -651,8 +654,10 @@ runner import or publication. Import is staged. On the exact staged template
 and local LVM-thin or ZFS store, the normal full-clone boot/cloud-init/growth
 smoke must pass and clean up before a second, linked clone (no target store).
 The second check uses only Proxmox's cloud-init drive, no injected key or
-password. It checks the guest contract, writes one non-secret launcher canary
-and observes power-off from the host. A changed template digest, unfinished
+password. It checks the guest contract, hands over one non-secret launcher canary,
+waits for the launcher's sign that it was read (`/run/pc-runner/canary-read`)
+and observes power-off from the host. A VM that powers off without that sign fails
+with `runner_canary_unread`: an image built before this check never gives it. A changed template digest, unfinished
 cleanup, warnings or a missing linked verdict cannot publish. Publication
 uses the private marker only; withdrawal removes it. A withdrawn runner template
 can be [deleted](template-updates.md#delete-a-withdrawn-template) once every slot

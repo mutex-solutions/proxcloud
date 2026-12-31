@@ -10,7 +10,7 @@
 2. [`vm-artifact-export.yml`](../.github/workflows/vm-artifact-export.yml), dispatched with `variant: os`, `os: ubuntu-2404-runner` and the VMID of the newest candidate, sanitizes the disk, boots two clones, publishes `ghcr.io/mutex-solutions/proxcloud-vm-ubuntu-2404-runner` and attests it ([all steps](vm-artifact-publishing.md)). The run summary shows the digest.
 3. An operator [approves that digest](github-runners.md#approve-the-image-and-the-site) and imports it on **System > Template updates**. A newer image changes nothing on a site until its digest is approved.
 
-The build masks SSH in the image, so the export checks its two clones through the QEMU guest agent: the checks of every Ubuntu image, the image's own readiness check (`pc-runner-check`) and the runner version. Then each clone gets one dummy job and must power off. The export's Proxmox token needs `VM.GuestAgent.Unrestricted` on `/pool/pc-templates` for this, which the image role does not have by default:
+The build masks SSH in the image, so the export checks its two clones through the QEMU guest agent: the checks of every Ubuntu image, the image's own readiness check (`pc-runner-check`) and the runner version. Then each clone gets one dummy job, must show that it read it, and must power off. The export's Proxmox token needs `VM.GuestAgent.Unrestricted` on `/pool/pc-templates` for this, which the image role does not have by default:
 
 ```sh
 pveum role modify ProxCloudImages --append 1 --privs "VM.GuestAgent.Unrestricted"

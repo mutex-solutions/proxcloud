@@ -3,6 +3,8 @@ import argparse
 import contextlib
 import io
 import pathlib
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -61,6 +63,19 @@ class RunnerImageTest(unittest.TestCase):
         self.assertEqual(create.call_args.args[2]["checksum"], self.release["ubuntu_sha256"])
         self.assertEqual([c.args for c in api.destroy.call_args_list], [("node", 9201), ("node", 9301)])  # The base, then the oldest.
         self.assertEqual([c.kwargs["tags"] for c in api.call.call_args_list if "tags" in c.kwargs],["proxcloud;pc-runner-candidate"])
+
+    def test_launcher_says_that_it_read_the_canary(self):
+        guest = (pathlib.Path(build.HERE)/"packer/scripts/runner.sh").read_text()
+        launcher = guest.split("/usr/local/libexec/pc-runner-launch <<'EOF'\n")[1].split("\nEOF\n")[0]
+        for job, code, seen in (("pc-smoke-only-v1", 0, True), ("", 1, False), (None, 1, False)):
+            with self.subTest(job=job), tempfile.TemporaryDirectory() as d:
+                run = pathlib.Path(d)
+                (run/"sleep").write_text("#!/bin/sh\n"); (run/"sleep").chmod(0o755)
+                if job is not None:
+                    (run/"jit").write_text(job)
+                done = subprocess.run(["/bin/sh", "-c", launcher.replace("/run/pc-runner", d)], env={"PATH": d+":/usr/bin:/bin"},
+                                      capture_output=True, timeout=30)
+                self.assertEqual((done.returncode, (run/"canary-read").exists(), (run/"jit").exists()), (code, seen, False))
 
     def test_boot_and_sanitizer_agree(self):
         guest = (pathlib.Path(build.HERE)/"packer/scripts/runner.sh").read_text()
