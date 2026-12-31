@@ -47,6 +47,7 @@ export type ManagedS3Spec = {
   enabled: boolean
   tenantSizeGiB?: number
   internalCapacityGiB?: number
+  adminSources?: string[] // what may reach the admin ports; absent: the seed API sources
   storageProfile?: string
   gatewayIP?: string
   tlsSecretRef?: string

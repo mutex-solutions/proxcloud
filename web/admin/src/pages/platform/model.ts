@@ -4,6 +4,7 @@
 // also checks what only it can read (the provider's networks), so this copy only saves a round trip.
 import { ApiError } from "@/lib/api"
 import { emptyManagedS3Form, issuerNameOK, managedS3FormToSpec, specToManagedS3Form, type ManagedS3Form, type ManagedS3Spec } from "./managedS3Form"
+import type { VaultRecord, VaultSpec } from "./vaultForm"
 import { registryFormToSpec, specToRegistryForm, type RegistryForm, type RegistrySpec, type RegistryStatus } from "./registryForm"
 
 // replicas: the control plane's machines, 1 or 3; a spec without it means 1. nodes: one machine on each of three nodes, the
@@ -36,6 +37,7 @@ export type Spec = {
   // none is taken away again. offer: customers may create a database of them.
   databases?: { engines?: string[]; offer?: string[] }
   registry?: RegistrySpec // the container registry; offered only by a release whose BOM has its chart (bomOffersRegistry)
+  vault?: VaultSpec // written by vault/prepare; a save sends it back as it is
 }
 export type SandboxMachines = { nodes: string[]; count: number; autoscale?: Autoscale; cores: number; memoryMiB: number; diskGiB: number }
 export type SandboxSpec = Partial<SandboxMachines> & {
@@ -77,9 +79,9 @@ export type Installation = {
     components?: { name: string; cluster: string; version: string }[]
     volumes?: { component: string }[]
     etcd?: { members?: number; machines?: number; nodes?: number } // machines, nodes: where the three members ran when a run last ended the step
-    vault?: unknown // the records of the platform's Vault: there from its preparation until it is deleted
     storeClaims?: unknown // the claim journal of the two stores: there from the first claim a run sent, before any volume is recorded
-    providers?: { kubernetes?: string; database?: string; sandbox?: string; registry?: string; vault?: string }
+    providers?: { kubernetes?: string; database?: string; sandbox?: string; registry?: string; vault?: string; objectStorage?: string }
+    vault?: VaultRecord // the onboarding of a Managed Vault; GET …/vault says where it stands
     registry?: RegistryStatus // the container registry a run built or began to
     databaseEngines?: string[] // the engines whose operator a run began to install
     // What a run built for spec.sandbox; certificate is sandbox-proxy's self-signed one (PEM), for clients to trust.
@@ -110,6 +112,7 @@ export type Installation = {
   // Whether a Cloudflare API token is stored for the gateway's ACME solver (never its value).
   storeAcme?: { provider: string; stored: boolean }
   registryAcme?: { provider: string; stored: boolean } // the registry's own; without one it uses the gateway's
+  vaultAcme?: { provider: string; stored: boolean } // the public Vault certificate's own
   // In the answer of a save only: what the save wrote into the provider's network settings.
   siteChanges?: { blockedCidrs?: string[]; blockedCidrsRemoved?: string[]; zoneWithoutDhcp?: string; problem?: string }
   // groups: how many machines each group has now, by its name, on a platform with an autoscaler; absent when not read
@@ -1000,7 +1003,7 @@ const CHECK_ACTION: Record<string, string> = {
   "registry-address": "Choose another free address of the load balancer range for the registry in step 1 and save, or free the one the message names.",
   "registry-space": "Before the registry is built: choose a smaller size in step 1 and save, or make room on the boot store.",
   "object-store-claims": "The message names a claim or volume in the platform cluster that a store left or that a store's disk could take, or says that the volumes could not be read. Delete one only when nothing needs its data, then press Check. Or switch the stores off in step 1 and save: no run built them yet.",
-  vault: "Nothing stops an apply. Do what the message says; the actions are in the Managed Vault operator guide.",
+  vault: "Nothing stops an apply. Do what the message says; the actions are in the section Managed Vault of this page.",
   "block-volumes": "Nothing stops the install. Do what the message says; the button is on the Proxmox provider's page under Cloud providers. New clusters then get block volumes, and an existing one gets them with Enable block volumes on the Kubernetes provider's page.",
   images: "For a blocked image, follow the release advice above; a token cannot override the block. For a private image, a version missing from the signed catalog or a rate limit, save a classic GitHub token with read:packages under Integrations.",
 }

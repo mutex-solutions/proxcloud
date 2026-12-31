@@ -20,6 +20,7 @@
 // engines (nothing saved, and this release's BOM can sell MariaDB: it has the operator and database chart 0.7.0; under every other preset the tick is off and says so) |
 // enginesready (ready on that BOM, with the operator installed through the API as a 0.17 site can have it: installed, not on sale) |
 // registry (ready, and this release's BOM has the container registry, as from 0.18.0 on: the settings offer it; under every other preset the switch is off and says so) |
+// vault (ready, with both stores, and this release's BOM pins the Vault chart: the section Managed Vault walks from the preparation to the export; under every other preset it says why it cannot start) |
 // functionsready (sandboxready on that BOM, with Functions ticked and built and one function in a project: the provider's page shows the Functions group, switched off; the first check finds no sandbox-proxy report, the second finds every function gate holding and warns that no price rule exists; taking the tick away is refused while the function exists (functions_exist), and sandboxes off with the tick set is accepted, the provider being disabled) |
 // functionssaved (sandboxready on that BOM with the Functions tick saved and not applied yet: no run built functions, so status.sandbox has no functions) |
 // functionson (the same as functionsready, with functions switched on on the provider and project prj-0001 attached to it: its Quota tab shows the function quota; taking the tick away is refused as functions_block_on) |
@@ -63,13 +64,14 @@ export const publishAllState: Record<string, Record<string, number>> = {}
 export const mockPlatform = {
   enabled: preset !== "disabled",
   installations: [] as Doc[],
-  secrets: {} as Record<string, { capi?: boolean; csi?: boolean; enrolledAt?: number; sandboxCert?: Doc; storeCert?: Doc; storeAcme?: boolean; storeRoots?: boolean; registryCert?: Doc; registryAcme?: boolean }>, // which secrets are stored (and when the last enrollment line was printed, and what the stored certificate says); never their values
+  secrets: {} as Record<string, { capi?: boolean; csi?: boolean; enrolledAt?: number; sandboxCert?: Doc; storeCert?: Doc; storeAcme?: boolean; storeRoots?: boolean; registryCert?: Doc; registryAcme?: boolean; vaultCert?: Doc; vaultAcme?: boolean }>, // which secrets are stored (and when the last enrollment line was printed, and what the stored certificate says); never their values
   runs: [] as Doc[],
   applies: 0,
   refuseNext: false, // the next apply is refused in stage 1
   synced: false, // a provider sync ran (handlers/setup.ts): the isolation preset's check passes after it
   leftStoreVolume: "", // a volume an earlier store left in the platform cluster: the row object-store-claims fails on it
   machines: {} as Record<string, number>, // the machines of an autoscaled group, as its autoscaler left them
+  vaults: {} as Record<string, Doc>, // what the API keeps of a Managed Vault outside the installation
   probes: {} as Record<string, Doc>, // the last tenant path test per installation; it ends two reads after its start
 }
 
@@ -166,6 +168,7 @@ const INSTALLATION: Shape = {
     tenants: { attach: true },
     access: { argocd: { address: true, sources: true } },
     databases: { engines: true, offer: true },
+    vault: true,
   },
 }
 const TOKEN: Shape = { tokenId: true, secret: true }
@@ -238,6 +241,9 @@ const registryOffered = preset === "registry"
 if (registryOffered) {
   bom.components.splice(bom.components.length - 1, 0, { name: "registry", cluster: "workload", wave: 4, group: "system", feature: "registry", chart: { version: "0.2.0", digest: "sha256:bbccddeeff0011223344556677889900aabb1122cc33dd44ee55ff6677889900" } } as (typeof bom.components)[number])
 }
+if (preset === "vault") {
+  bom.components.splice(bom.components.length - 1, 0, { name: "vault", cluster: "workload", wave: 5, group: "system", feature: "vault", chart: { version: "0.3.0", digest: "sha256:ccddeeff0011223344556677889900aabb1122cc33dd44ee55ff6677889900aa" } } as (typeof bom.components)[number])
+}
 const SANDBOX_PROVIDER = "svc-sandbox-01"
 // The mock API's PROXCLOUD_SELF_API_BASE_URL: what the save fills in for functions that name no portal URL.
 const SELF_API_URL = "https://cloud.example.org"
@@ -258,7 +264,8 @@ const view = (in_: Doc) => {
   // The function presets are a site with the job scheduler on: functions cannot be switched on without it.
   return { ...in_, ...(functionsBuilt ? {} : { schedulerNote: SCHEDULER_NOTE }), credentials: { ...(sec.capi ? { capi: { tokenId: "capmox@pve!capi" } } : {}), ...(sec.csi ? { csi: { tokenId: "csi@pve!csi" } } : {}) },
     ...(sec.registryAcme ? { registryAcme: { provider: "cloudflare", stored: true } } : {}),
-    ...(sec.sandboxCert || sec.storeCert || sec.registryCert ? { certificates: { ...(sec.registryCert ? { registry: sec.registryCert } : {}), ...(sec.sandboxCert ? { sandbox: sec.sandboxCert } : {}), ...(sec.storeCert ? { "s3-gateway": sec.storeCert } : {}) } } : {}),
+    ...(sec.vaultAcme ? { vaultAcme: { provider: "cloudflare", stored: true } } : {}),
+    ...(sec.sandboxCert || sec.storeCert || sec.registryCert || sec.vaultCert ? { certificates: { ...(sec.vaultCert ? { vault: sec.vaultCert } : {}), ...(sec.registryCert ? { registry: sec.registryCert } : {}), ...(sec.sandboxCert ? { sandbox: sec.sandboxCert } : {}), ...(sec.storeCert ? { "s3-gateway": sec.storeCert } : {}) } } : {}),
     ...(storeHeldBy(in_).length ? { objectStoreHeldBy: storeHeldBy(in_) } : {}),
     ...(sec.storeAcme ? { storeAcme: { provider: "cloudflare", stored: true } } : {}) }
 }
@@ -696,6 +703,12 @@ if (preset && !["disabled", "onenode", "onechart", "sandboxes", "nosandboxes", "
     if (preset === "replace") in_.status.targetBom = { release: "0.6.5", sha256: "5".repeat(64) }
     if (preset === "removing") newRun(in_, "remove", Date.now() - 0.5 * STAGE_MS)
   }
+  if (preset === "vault") {
+    mockPlatform.applies = 1
+    in_.spec.objectStore = { enabled: true, tenantSizeGiB: 100, internalCapacityGiB: 256, storageProfile: "std", gatewayIP: "10.90.0.141", tlsSecretRef: "s3-gateway-tls", host: "s3.example.org", pathStyle: true }
+    tick(newRun(in_, "apply", Date.now() - 3_600_000))
+    in_.status.providers.objectStorage = "svc-store-01"
+  }
   if (preset === "sandboxready" || preset === "functionssaved" || functionsBuilt) {
     mockPlatform.applies = 1
     in_.spec.sandbox = structuredClone(SANDBOX_SPEC)
@@ -940,7 +953,14 @@ on("PUT /admin/platform/installations/:id/credentials", ({ params, opts }) => {
 on("PUT /admin/platform/installations/:id/certificates/:use", ({ params, opts }) => {
   const in_ = find(params.id)
   const b = (opts.body ?? {}) as Doc
-  if (!["sandbox", "s3-gateway", "registry"].includes(params.use)) throw fail(404, "not_found", "An installation stores a certificate for use sandbox, s3-gateway or registry only")
+  if (!["sandbox", "s3-gateway", "registry", "vault"].includes(params.use)) throw fail(404, "not_found", "Certificate use must be sandbox, s3-gateway, registry or vault")
+  if (params.use === "vault") {
+    const host = in_.spec.vault?.host
+    if (!host) throw fail(409, "no_vault_host", "Save spec.vault with its host first, a DNS name in lower case: the certificate is checked against it. With enabled false the save needs no certificate yet")
+    if (!String(b.certificate ?? "").includes("BEGIN CERTIFICATE")) throw fail(400, "invalid_certificate", "The certificate is not PEM text: no BEGIN CERTIFICATE line was found")
+    ;(mockPlatform.secrets[in_.id] ??= {}).vaultCert = { subject: `CN=${host}`, issuer: "CN=Example public issuer", dnsNames: [host], notBefore: now(), notAfter: new Date(Date.now() + 90 * 864e5).toISOString() }
+    return { data: view(in_) } // never the key
+  }
   if (params.use === "registry") {
     const host = in_.spec.registry?.host
     if (!host) throw fail(409, "no_registry_host", "Save spec.registry with its host first, a DNS name in lower case: the certificate is checked against it. With enabled false the save needs no certificate yet")
@@ -977,6 +997,7 @@ on("PUT /admin/platform/installations/:id/store-acme-token", ({ params, opts }) 
   if (typeof b.token !== "string" || b.token.trim().length < 20) throw fail(400, "invalid_token", "The Cloudflare API token is missing or too short: paste the API token with DNS edit permission for the site's zone")
   const sec = (mockPlatform.secrets[in_.id] ??= {})
   if (b.use === "registry") sec.registryAcme = true
+  else if (b.use === "vault") sec.vaultAcme = true
   else sec.storeAcme = true
   return { data: view(in_) } // never the token
 })
@@ -1201,4 +1222,118 @@ on("POST /admin/platform/installations/:id/seed-credential/rotate", ({ params })
   const n = Number(/g(\d+)$/.exec(in_.status.seed.tokenSecret)?.[1] ?? 1) + 1
   in_.status.seed = { ...in_.status.seed, generation: n, tokenSecret: `proxcloud-portal-token-g${n}` }
   return { data: view(in_) }
+})
+
+// Managed Vault (platform_vault_*.go): the steps in their order, each refusing what the API refuses of a request. The voter
+// takes one more look to start, and a snapshot a few seconds.
+const vaultRecord = (id: string): Doc => (mockPlatform.vaults[id] ??= {})
+function vaultStatus(in_: Doc): Doc {
+  const v = in_.status.vault, r = vaultRecord(in_.id)
+  if (!v) return { rev: in_.rev, phase: "not_prepared", next: "Prepare the namespace with vault/prepare.", continuity: false }
+  const providerId = in_.status.providers.vault, running = r.snapshotUntil > Date.now()
+  if (r.snapshotUntil && !running) Object.assign(r, { lastGood: new Date(r.snapshotUntil).toISOString(), snapshotUntil: 0 })
+  const base = { rev: in_.rev, operation: v.onboarding.operation, sealId: "5e".repeat(16), snapshotBudgetGiB: in_.spec.vault.snapshotBudgetGiB, continuity: true, ...(providerId ? { providerId } : {}) }
+  if (v.onboarding.phase !== "awaiting_custody") return { ...base, phase: v.onboarding.phase, next: v.onboarding.phase === "namespace_prepared" ? "Make the disk claim with vault/prepare-claim." : "Send vault/continue with this operation until the phase is awaiting_custody." }
+  const [phase, next] = r.recovery ? ["recovery", "A recovery case keeps this Vault closed. Go on with the recovery procedure; nothing here opens it again."]
+    : !r.custody ? ["awaiting_custody", "Download the recovery kit with vault/custody."]
+      : !r.custody.confirmedAt ? ["awaiting_custody_answer", "Open the recovery kit outside the site and send its challenge with vault/custody/confirm."]
+        : !r.lastGood ? ["awaiting_snapshot", running ? "A snapshot is running." : "The maintenance job takes the first snapshot within 15 minutes, or send vault/snapshot now."]
+          : providerId ? ["published", ""] : ["ready", "Publish it with vault/publish."]
+  return { ...base, phase, next, journalSequence: 1, workload: { clusterId: "7f3c1a52-0000-4000-8000-000000000001", volumeHandle: "lab/pve1/local-zfs/vm-9999-pvc-7" }, ...(r.recovery ? { recovery: r.recovery } : {}),
+    backup: { warn: !r.lastGood, critical: false, running, copies: r.lastGood ? 1 : 0, retentionDays: 7, ...(r.lastGood ? { lastGood: r.lastGood, lastGoodBytes: 5 * 2 ** 20 } : { reason: "no_snapshot" }) },
+    ...(r.custody ? { custody: r.custody } : {}), ...(r.lastExport ? { lastExport: r.lastExport } : {}) }
+}
+const vaultRefuse = (message: string) => { throw new ApiError(409, 409, message) }
+const vaultWant = (b: Doc, rev: number | undefined, confirm: string) => {
+  if (b.confirm !== confirm) throw new ApiError(400, 400, "Invalid Vault confirmation or revision")
+  if (rev !== undefined && b.rev !== rev) vaultRefuse("The installation has changed: read it again and use its current rev.")
+}
+
+on("GET /admin/platform/installations/:id/vault", ({ params }) => ({ data: vaultStatus(find(params.id)) }))
+on("POST /admin/platform/installations/:id/vault/prepare", ({ params, opts }) => {
+  const in_ = find(params.id), b = (opts.body ?? {}) as Doc
+  strict(b, { rev: true, confirm: true, vault: { enabled: true, host: true, address: true, portalSources: true, replicas: true, sizeGiB: true, snapshotBudgetGiB: true, tls: { mode: true, acmeEmail: true }, native: { publicAddress: true, portalAddress: true, portalHost: true, publicCertificateSecret: true, edgeClientTrustSecret: true, tlsSecret: true } } })
+  vaultWant(b, in_.rev, `PREPARE FRESH VAULT ${in_.id}`)
+  if (in_.status.vault) vaultRefuse("Vault preparation was not confirmed. Inspect installation state before retrying.")
+  const onboarding = { operation: "11111111-1111-4111-8111-111111111111", phase: "namespace_prepared", namespaceUid: "22222222-2222-4222-8222-222222222222" }
+  in_.spec.vault = structuredClone(b.vault)
+  in_.status.vault = { sealId: "5e".repeat(16), onboarding }
+  in_.rev++
+  return { data: onboarding }
+})
+on("POST /admin/platform/installations/:id/vault/prepare-claim", ({ params, opts }) => {
+  const in_ = find(params.id), b = (opts.body ?? {}) as Doc, o = in_.status.vault?.onboarding
+  vaultWant(b, in_.rev, `PREPARE RAFT CLAIM ${in_.id} ${o?.operation}`)
+  const sec = mockPlatform.secrets[in_.id] ?? {}, tls = in_.spec.vault?.tls?.mode
+  if (o?.phase !== "namespace_prepared" || b.operation !== o.operation || b.namespaceUid !== o.namespaceUid || (tls === "upload" && !sec.vaultCert) || (tls === "acme-dns-cloudflare" && !sec.vaultAcme)) vaultRefuse("Vault claim preparation was not confirmed. Inspect installation state before retrying.")
+  o.phase = "raft_claim_pending"
+  return { data: undefined }
+})
+on("POST /admin/platform/installations/:id/vault/continue", ({ params, opts }) => {
+  const o = find(params.id).status.vault?.onboarding
+  if (!o || (opts.body as Doc)?.operation !== o.operation) vaultRefuse("This installation has no Vault onboarding with this operation ID.")
+  const was = o.phase
+  o.phase = was === "raft_claim_pending" ? "starting_voter" : was === "starting_voter" ? "enrolling" : "awaiting_custody"
+  return { data: { phase: o.phase, ...(was === "raft_claim_pending" ? { waiting: "The voter's pod is not ready yet." } : was === "starting_voter" ? { waiting: "Waiting for the independent continuity storage. Prepare that scope with vault-continuity." } : {}) } }
+})
+on("POST /admin/platform/installations/:id/vault/custody", ({ params, opts }) => {
+  const in_ = find(params.id), b = (opts.body ?? {}) as Doc, r = vaultRecord(in_.id)
+  if (!b.recipient || !b.fingerprint) throw new ApiError(400, 400, "recipient (an armored OpenPGP public key) and its full fingerprint are required.")
+  if (r.custody?.confirmedAt) vaultRefuse("The recovery kit is confirmed already. The portal no longer has its break-glass login, so it cannot make another one.")
+  if (r.custody && b.confirm !== `REPLACE RECOVERY KIT ${in_.id}`) vaultRefuse(`A recovery kit waits for its answer. If that file is lost, send the request with confirm set to REPLACE RECOVERY KIT ${in_.id}.`)
+  if (!String(b.recipient).includes("BEGIN PGP PUBLIC KEY BLOCK")) vaultRefuse("No kit was made for this recipient. Send one armored OpenPGP public key that can encrypt, and its full fingerprint.")
+  r.custody = { recipient: String(b.fingerprint).replaceAll(" ", ""), kitSha256: "ab".repeat(32), issuedAt: now(), expiresAt: new Date(Date.now() + 864e5).toISOString() }
+  return { data: new Response("mock recovery kit") }
+})
+on("POST /admin/platform/installations/:id/vault/custody/confirm", ({ params, opts }) => {
+  const r = vaultRecord(find(params.id).id)
+  if ((opts.body as Doc)?.answer !== "mock-challenge") vaultRefuse("The recovery kit was not confirmed. Read the Vault status, then try again.")
+  r.custody = { recipient: r.custody.recipient, kitSha256: r.custody.kitSha256, confirmedAt: now() }
+  return { data: r.custody }
+})
+on("POST /admin/platform/installations/:id/vault/snapshot", ({ params }) => {
+  vaultRecord(find(params.id).id).snapshotUntil = Date.now() + 2 * STAGE_MS
+  return { data: { running: true } }
+})
+on("GET /admin/platform/installations/:id/vault/export", ({ params }) => {
+  const r = vaultRecord(find(params.id).id)
+  if (!r.lastGood) vaultRefuse("Nothing was exported. Read the Vault status, then try again.")
+  r.lastExport = { completedAt: now(), bytes: 6 * 2 ** 20, sha256: "cd".repeat(32) }
+  return { data: new Response("mock export") }
+})
+on("POST /admin/platform/installations/:id/vault/publish", ({ params, opts }) => {
+  const in_ = find(params.id)
+  vaultWant((opts.body ?? {}) as Doc, in_.rev, `PUBLISH ${in_.id}`)
+  if (vaultStatus(in_).phase !== "ready") vaultRefuse("Vault registration or attachment was not confirmed; refresh before retrying")
+  const serviceId = db.nextId("svc")
+  db.services.push({ id: serviceId, name: `${in_.name} Vault`, type: "CLOUD", status: "PRIVATE", config: { provider: "vault", platformInstallationId: in_.id, attachToNewProjects: false } } as any)
+  in_.status.providers.vault = serviceId
+  in_.rev++
+  return { data: { serviceId } }
+})
+on("POST /admin/platform/installations/:id/vault/attach", ({ params, opts }) => {
+  const in_ = find(params.id), b = (opts.body ?? {}) as Doc, serviceId = in_.status.providers.vault
+  vaultWant(b, in_.rev, `ATTACH ${in_.id} TO ${b.projectId}`)
+  const p = db.projects.find((x) => x.id === b.projectId && x.organizationId === b.organizationId && x.status === "ENABLED")
+  if (!serviceId || !p?.services.some((s: Doc) => s.serviceId === in_.serviceId)) return vaultRefuse("Vault registration or attachment was not confirmed; refresh before retrying")
+  if (!p.services.some((s: Doc) => s.serviceId === serviceId)) p.services.push({ serviceId, provider: "vault", region: "eu-central-1", attachedBy: "operator" })
+  return { data: { serviceId } }
+})
+on("POST /admin/platform/installations/:id/vault/enroll-native", ({ params, opts }) => {
+  const in_ = find(params.id), b = (opts.body ?? {}) as Doc, v = in_.status.vault
+  vaultWant(b, in_.rev, `ENROLL VAULT EDGE ${in_.id} ${b.tlsSecret}`)
+  const again = v.native?.tlsSecret === b.tlsSecret
+  v.native = { tlsSecret: b.tlsSecret, ...(again ? { deploymentUid: "33333333-3333-4333-8333-333333333333" } : {}) }
+  in_.rev++
+  return { data: new Response(null, { status: again ? 204 : 202 }) }
+})
+on("POST /admin/platform/installations/:id/vault/abandon", ({ params, opts }) => {
+  const in_ = find(params.id)
+  vaultWant((opts.body ?? {}) as Doc, in_.rev, `ABANDON VAULT ${in_.id}`)
+  if (in_.status.providers.vault) vaultRefuse("This Vault was published, used or put into recovery, so it can hold customer data. It cannot be abandoned.")
+  delete in_.spec.vault
+  delete in_.status.vault
+  delete mockPlatform.vaults[in_.id]
+  in_.rev++
+  return { data: { phase: "abandoned" } }
 })

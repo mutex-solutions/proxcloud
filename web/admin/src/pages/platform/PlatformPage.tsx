@@ -29,7 +29,7 @@ import { proxmoxFormFromService } from "@/pages/system/proxmoxForm"
 import { BlockVolumeProviders } from "@/pages/system/BlockVolumes"
 import { useBlockVolumes } from "@/pages/system/useBlockVolumes"
 import { KubernetesVersion } from "./Tenants"
-import { VaultPricing } from "./VaultPricing"
+import { VaultSettings } from "./VaultSettings"
 
 const POLL_MS = 3000
 const INSTALL_SWITCH = "./proxcloud-up.sh install --managed-services"
@@ -1117,9 +1117,12 @@ function PlatformLocation({ provider, stored, locations, providers, stale, onSel
             )}
           </>
         ) : null}
-        {stored?.status.providers?.vault && <Card><CardContent className="pt-6">
-          <VaultPricing key={stored.status.providers.vault} providerId={stored.status.providers.vault} canManage={canManage && !active && !locked} />
-        </CardContent></Card>}
+        {stored?.status.bom ? (
+          <Section title="Managed Vault" description="Secrets and encryption keys for customers. Optional, and prepared apart from the steps above.">
+            <VaultSettings installation={stored} canManage={canManage}
+              held={active || locked ? "A run holds the platform. The steps open again when it has ended." : dirty ? "Save the settings of step 1 first, or reload the page: a Vault step reads them again." : undefined} />
+          </Section>
+        ) : null}
         {stored ? <SeedAccess installation={stored} stores={stores} registry={registry} canManage={canManage} active={active} locked={locked} onRemove={() => setRemoving(true)} /> : null}
         {stored ? (
           <RemoveDialog

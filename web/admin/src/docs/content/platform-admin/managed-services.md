@@ -229,6 +229,16 @@ Then:
 
 The [Managed Vault operator guide](https://github.com/mutex-solutions/proxcloud/blob/main/docs/managed-vault.md) covers site checks, preparation, backup and recovery, and the separate publication and attachment actions. A chart render or Pending claim is not a customer-ready service; the shipped BOM does not pin Vault yet.
 
+The section **Managed Vault** of the installation shows the state and opens one step after the other:
+
+1. Prepare the namespace, then the disk claim. Applications can sign in to Vault only if you tick the workload edge here.
+2. Start the voter. The page repeats the step while the cluster works, and says when the continuity storage needs you.
+3. Download the recovery kit with your OpenPGP public key and confirm its challenge. Only this file opens the backups: keep it outside the site.
+4. Take the first snapshot, publish, and attach the projects that may use it.
+5. Export the last backup and keep it outside the site, apart from the recovery kit.
+
+Each step that cannot be undone asks for a typed phrase. After a failed step, upload or download, or when the installation was changed elsewhere, press **Read the status again** first. An unpublished Vault can be abandoned, which deletes its disk. Recovery and three voters are not handled on this page: the section shows their state and links to the procedure.
+
 ### Managed Vault pricing
 
 After publishing Managed Vault, select its installation and look for **Managed Vault pricing**. The section shows the public rate for that provider. If there is no rate, an operator with price-plan read and manage permissions can add one. Enter both amounts in the platform billing currency: one per secret path and one per Transit key for a 730-hour month. Zero is valid; leave either field blank to add no rule. The form does not overwrite existing rates. Use **System → Price plans** to review or fix overlapping rules.
