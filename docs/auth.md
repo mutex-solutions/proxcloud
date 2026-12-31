@@ -354,9 +354,9 @@ These rules keep the organization and the project role in step
   creating, editing or deleting a custom role require that the role's permissions are
   all within the caller's own (`rbac.Covers`, compared on what the patterns expand to).
   `MEMBER` stays the role every member manager (`organization:manage_members`) may give
-  and take. `ADMIN` and `*` gained `iam:manage`. A manager who covers their previous
-  permissions can still revoke them, including pending invitations, but needs `iam:manage`
-  to grant them.
+  and take. `ADMIN` and `*` gained `iam:manage`, and `ADMIN` the Vault permissions. A
+  manager who covers their previous permissions can still revoke them, including pending
+  invitations, but needs the new permissions to grant them.
 - **The project role `OWNER` takes all that it holds.** `project:manage_members` adds and
   removes a project `MEMBER`. Giving somebody the project role `OWNER`, changing it or
   removing its holder also requires that the caller holds on that project everything a

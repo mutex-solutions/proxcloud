@@ -129,11 +129,11 @@ exec postgres -D /tmp/pg -c listen_addresses='*' -c unix_socket_directories=/tmp
 	}
 	call(on, "template1", "vector", "not found")
 	call(on, "app", "missing", "not found")
-	for _, name := range []string{"pg_stat_statements", "pgaudit"} {
-		if !strings.Contains(get(initial, name).Unavailable, "Not available yet") {
+	for name, hold := range map[string]string{"pg_stat_statements": "Not available yet", "pgaudit": "Managed by CloudNativePG"} {
+		if !strings.Contains(get(initial, name).Unavailable, hold) {
 			t.Fatalf("%s offered without a preload", name)
 		}
-		call(on, "app", name, "Not available yet")
+		call(on, "app", name, hold)
 	}
 	if !slices.Equal(get(initial, "earthdistance").Missing, []string{"cube"}) {
 		t.Fatal("earthdistance did not name cube")

@@ -155,7 +155,7 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			data([]map[string]any{{"storage": "local-zfs", "type": "zfspool", "content": "images"}, {"storage": "nas", "type": "zfspool", "content": "images"}})
 		case r.Method == http.MethodGet && len(parts) == 6 && parts[2] == "qemu" && parts[4] == "status":
 			id, _ := strconv.Atoi(parts[3])
-			data(map[string]any{"status": f.status(id), "name": cmp.Or(f.liveName[id], "srv"+parts[3]), "maxdisk": 10239 << 20})
+			data(map[string]any{"status": f.status(id), "qmpstatus": f.status(id), "name": cmp.Or(f.liveName[id], "srv"+parts[3]), "maxdisk": 10239 << 20})
 		case r.Method == http.MethodPost && len(parts) == 6 && parts[2] == "qemu" && parts[4] == "status":
 			id, _ := strconv.Atoi(parts[3])
 			if f.on == nil {
@@ -638,7 +638,9 @@ func TestVolumeActionsKeepRowsEqualDisks(t *testing.T) {
 					return
 				}
 				if time.Now().After(deadline) {
-					t.Fatal("the rebuild did not end")
+					var job string
+					_ = db.Pool.QueryRow(ctx, `SELECT string_agg(row_to_json(j)::text, ' ') FROM (SELECT kind, state, attempts, last_error FROM durable_job) j`).Scan(&job)
+					t.Fatalf("the rebuild did not end: %s", job)
 				}
 				// The wait before each look at a task.
 				if _, err := db.Pool.Exec(ctx, `UPDATE durable_job SET next_at=clock_timestamp() WHERE state='pending'`); err != nil {
@@ -954,7 +956,13 @@ func TestVolumeActionsKeepRowsEqualDisks(t *testing.T) {
 		repo, ids, row, del, _ := deleting(t, f, nil)
 		f.afterMove = func() {
 			f.resize(200, "unused0", held+",size=6G") // so the row is not followed, and its mark is the deferred clear's
-			if err := repo.MarkMoving(ctx, row, &theirs); err != nil {
+			// A mark goes over the one its writer read, so the other request has read the delete's.
+			now, err := repo.FindByID(ctx, row.ID)
+			if err != nil || now == nil || now.MovingSince == nil {
+				t.Errorf("the row during the delete: %+v, %v, want it marked", now, err)
+				return
+			}
+			if err := repo.MarkMoving(ctx, now, &theirs); err != nil {
 				t.Error(err)
 			}
 		}

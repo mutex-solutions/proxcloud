@@ -589,13 +589,13 @@ func TestVMInventoryKnownRefreshWithoutGlobalReaderAndAuthorityDeletion(t *testi
 func TestVMInventoryRetiresOnDocumentedGrants(t *testing.T) {
 	for _, mode := range []string{"empty", "reuse", "reused-elsewhere", "template"} {
 		for _, typ := range []string{cloud.TypeServer, cloud.TypeVolume} {
+			if mode == "template" && typ == cloud.TypeVolume {
+				continue // a template keeps its disk
+			}
 			t.Run(mode+"/"+typ, func(t *testing.T) {
 				ctx := context.Background()
 				db := freshPG(t)
 				repo := cloud.NewRepo(db)
-				if mode == "template" && typ == cloud.TypeVolume {
-					t.Skip("a template keeps its disk")
-				}
 				old := vmCached(t, db, typ)
 				f := &vmInventoryWire{mode: mode, documented: true}
 				s := vmTestService(t, f)

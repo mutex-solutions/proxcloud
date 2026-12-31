@@ -313,7 +313,7 @@ func TestNvidiaLicenceIsConfirmedOnce(t *testing.T) {
 // A provider that is added with a yes in its body does not have it: nobody was asked.
 func TestNvidiaLicenceIsNotCreated(t *testing.T) {
 	f := nvidiaFixture(t)
-	w := f.do("admin-sub", "POST", "/admin/service", map[string]any{"name": "New", "config": map[string]any{"provider": "vault",
+	w := f.do("admin-sub", "POST", "/admin/service", map[string]any{"name": "New", "config": map[string]any{"provider": "custom",
 		"nvidiaDriver": map[string]any{"geforce": true, "licence": map[string]any{"by": "someone", "at": "2020-01-01T00:00:00Z"}}}})
 	if w.Code != 200 || strings.Contains(w.Body.String(), "licence") || !strings.Contains(w.Body.String(), `"geforce":true`) {
 		t.Fatalf("%d %s", w.Code, w.Body)

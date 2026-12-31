@@ -282,13 +282,14 @@ func TestRemovedOrDemotedMemberLosesTheProjects(t *testing.T) {
 func TestLegacyRoleCanRevokeButNotGrantAdmin(t *testing.T) {
 	f := newAuthzFixture(t)
 	o := f.org("roles", map[string]string{"owner": rbac.RoleOwner, "legacy": "LEGACY", "admin": rbac.RoleAdmin,
-		"demote": rbac.RoleAdmin, "limited": "LIMITED", "manager": "IAM", "all": "OLD_ALL", "root": "ROOT"})
+		"demote": rbac.RoleAdmin, "limited": "LIMITED", "manager": "IAM", "all": "OLD_ALL", "root": "ROOT", "vault": "VAULTED"})
 	for name, patterns := range map[string][]string{
 		"LEGACY":  {"organization:read", "organization:update", "organization:manage_members", "organization:manage_roles", "project:*", "billing_profile:*"},
 		"LIMITED": {"organization:manage_members", "organization:manage_roles"},
 		"IAM":     {"iam:manage"},
 		"OLD_ALL": {"organization:*", "project:*", "billing_profile:*"},
 		"ROOT":    {"*"},
+		"VAULTED": {"*", "vault:admin"},
 	} {
 		if _, err := f.orgs.InsertRole(t.Context(), &org.Role{OrganizationID: o, Name: name, Permissions: patterns}); err != nil {
 			t.Fatal(err)
@@ -310,6 +311,7 @@ func TestLegacyRoleCanRevokeButNotGrantAdmin(t *testing.T) {
 	f.want("legacy", "POST", base+"/roles", `{"name":"NEW","permissions":["iam:manage"]}`, 403)
 	f.want("legacy", "DELETE", member+"/root", "", 403)
 	f.want("all", "DELETE", member+"/root", "", 200)
+	f.want("all", "DELETE", member+"/vault", "", 403) // an explicit Vault grant did not come with an upgrade
 	f.want("all", "PUT", member+"/demote/role", `{"role":"ROOT"}`, 403)
 	root, err := f.orgs.FindRoleByOrgAndName(t.Context(), o, "ROOT")
 	if err != nil || root == nil {

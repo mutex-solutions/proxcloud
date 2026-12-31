@@ -141,7 +141,7 @@ func TestScheduledKubernetesPlatformAccessRemoval(t *testing.T) {
 			}
 			clusters, err := rows.FindByProjectAndType(ctx, "p1", cloud.TypeKubernetesCluster)
 			wantRows := 0
-			if tt.offered && tt.projectStatus == project.StatusEnabled {
+			if tt.projectStatus == project.StatusEnabled { // an offering that is off stops new clusters, those there stay in the inventory
 				wantRows = 1
 			}
 			if err != nil || len(clusters) != wantRows {

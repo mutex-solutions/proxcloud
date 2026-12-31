@@ -240,9 +240,15 @@ func TestClusterCreatedDuringARefreshKeepsItsRow(t *testing.T) {
 
 	// The other order: a whole refresh runs between the create's apply and its insert. It finds a cluster with no row
 	// and inserts one; the create's insert then lands on that row (it is an upsert on the service and the cluster's
-	// id), so the cluster has one row, under the id the create answers.
+	// id), so the cluster has one row, under the id the create answers. The read of one cluster is what refreshes here:
+	// a list within two seconds of the last one answers from the rows.
 	var during []clusterRow
-	kube.onApply = func() { during = clusterList(t, call) }
+	kube.onApply = func() {
+		if code, body := call(http.MethodGet, "/project/p1/cloud/"+made.ID, ""); code != http.StatusOK {
+			t.Errorf("the read of the first cluster inside the second create: %d %s", code, body)
+		}
+		during = clusterList(t, call)
+	}
 	next := clusterCreate(t, call, "next")
 	if want := clusterRows(made, next); !slices.Equal(during, want) || !slices.Equal(clusterList(t, call), want) {
 		t.Errorf("the lists inside and after the second create: %+v, then %+v, want both: %+v", during, clusterList(t, call), want)

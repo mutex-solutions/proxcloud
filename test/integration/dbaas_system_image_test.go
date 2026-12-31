@@ -168,6 +168,9 @@ func (a *systemImageAPI) GetApplication(context.Context, string, string) (map[st
 	var out map[string]any
 	return out, json.Unmarshal(raw, &out)
 }
+func (a *systemImageAPI) ListPods(context.Context, string, string) ([]map[string]any, error) {
+	return nil, nil
+}
 func (a *systemImageAPI) GetSecretData(_ context.Context, _, name string) (map[string][]byte, error) {
 	return a.secrets[name], nil
 }

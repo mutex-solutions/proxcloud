@@ -22,6 +22,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/syncjob"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
@@ -593,6 +594,10 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 			}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			// The cases use the same VM numbers, and a disk's row never goes to another project.
+			if _, err := db.C("cloudResource").DeleteMany(ctx, pgdoc.M{}); err != nil {
+				t.Fatal(err)
+			}
 			projectID := fmt.Sprintf("p-%x", md5.Sum([]byte(c.name)))
 			c.seed(projectID)
 			var apps []map[string]any
@@ -779,15 +784,15 @@ func TestNodeGroupEditDeletesTheMachineDeploymentsItNoLongerRenders(t *testing.T
 			"machineRootVolume": map[string]any{"diskSize": 30}}
 	}
 	kube := &pruneKube{
-		// Chart 0.1.12 reads no machinePlacement, so the edit asks Proxmox nothing. The group "workers" still has the
+		// Chart 0.1.12 reads no machinePlacement, so an edit asks Proxmox only when it moves a group to another node. The group "workers" still has the
 		// pin on pve2 that the provider's version matrix has dropped since, and an edit keeps it: only an upgrade moves
 		// a group to another image. "batch" is the group the edit removes.
 		app: map[string]any{
 			"metadata": map[string]any{"name": "pc-c-a", "labels": map[string]any{
 				kamaji.LabelManagedBy: kamaji.ManagedByValue, kamaji.LabelService: "k8s", kamaji.LabelProject: "p1"}},
 			"spec": map[string]any{"source": map[string]any{"targetRevision": "0.1.12", "helm": map[string]any{"valuesObject": map[string]any{
-				"kubernetesVersion": "1.35.10",
-				"nodeGroups":        []any{group("workers", "pve1=9200,pve2=9201", 2), group("batch", "pve1=9200", 1)},
+				"kubernetesVersion": "1.35.10", "proxmox": map[string]any{"storage": "local-zfs"},
+				"nodeGroups": []any{group("workers", "pve1=9200,pve2=9201", 2), group("batch", "pve1=9200", 1)},
 			}}}},
 		},
 		mds: []map[string]any{
@@ -810,6 +815,26 @@ func TestNodeGroupEditDeletesTheMachineDeploymentsItNoLongerRenders(t *testing.T
 		return kamaji.NewWithAPI(kube, es.KamajiConfig(), es.ID), nil
 	}
 	ph.SetKamaji(kamajiFor)
+	// Two empty nodes with the cluster's storage: a moved group's workers fit on either.
+	proxmox := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data := "[]"
+		switch path := strings.TrimPrefix(r.URL.Path, "/api2/json"); {
+		case path == "/nodes":
+			data = `[{"node":"pve1","status":"online","maxcpu":64,"maxmem":274877906944},{"node":"pve2","status":"online","maxcpu":64,"maxmem":274877906944}]`
+		case path == "/storage":
+			data = `[{"storage":"local-zfs","type":"zfspool","content":"images"}]`
+		case path == "/cluster/resources" && r.URL.Query().Get("type") == "storage":
+			data = `[{"type":"storage","storage":"local-zfs","node":"pve1","status":"available","maxdisk":1099511627776},
+				{"type":"storage","storage":"local-zfs","node":"pve2","status":"available","maxdisk":1099511627776}]`
+		case path == "/cluster/resources": // the node images of 1.36.6 and 1.37.2
+			data = `[{"type":"qemu","vmid":9300,"node":"pve2","status":"stopped","template":1},{"type":"qemu","vmid":9400,"node":"pve1","status":"stopped","template":1}]`
+		}
+		fmt.Fprintf(w, `{"data":%s}`, data)
+	}))
+	t.Cleanup(proxmox.Close)
+	ph.SetProxmox(func(*externalservice.ExternalService) (*pve.Service, error) {
+		return pve.NewService(pve.Config{APIURL: proxmox.URL, TokenID: "t", Secret: "s"}, "pve", "pc-")
+	})
 	router := chi.NewRouter()
 	ph.Routes(router)
 
@@ -896,8 +921,7 @@ func TestNodeGroupEditDeletesTheMachineDeploymentsItNoLongerRenders(t *testing.T
 	read("a group removed")
 	gone("a pin the version matrix has dropped", p+"pc-c-a-batch-pve1")
 
-	// An upgrade to a version whose image is on pve2 only. The cluster's chart places nothing, so nothing checks room
-	// on pve2. The group's MachineDeployment on pve1 stays, with its worker: the answer is the same.
+	// An upgrade to a version whose image is on pve2 only, which has room. The group's MachineDeployment on pve1 stays, with its worker: the answer is the same.
 	code, body = act(`{"action":"UPGRADE","data":{"version":"1.36.6"}}`)
 	want("an upgrade that moves a group to another node", code, body, "UPGRADING", p+"pc-c-a-batch-pve1")
 	// The sync controller asks for the second worker on pve2; both are replaced there and join one after the other.

@@ -3,6 +3,7 @@ package org
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -88,13 +89,15 @@ func (p *Policy) RequireRoleWithinOwn(ctx context.Context, actorSub, orgID, role
 	return p.requireRoleChange(ctx, actorSub, orgID, role, false)
 }
 
-// ADMIN and * acquired iam:manage on upgrade. Keep the old comparison for removals
-// and description edits, never for grants or roles with only explicit IAM rights.
+// ADMIN and * acquired iam:manage on upgrade, and ADMIN the Vault permissions (* never holds those). Keep the old
+// comparison for removals and description edits, never for grants or roles with only explicit rights.
 func existingRolePermissions(role string, patterns []string) []string {
 	if role != rbac.RoleAdmin && !slices.Contains(patterns, "*") {
 		return patterns
 	}
-	return slices.DeleteFunc(rbac.ExpandPatterns(patterns), func(key string) bool { return key == rbac.IAMManage })
+	return slices.DeleteFunc(rbac.ExpandPatterns(patterns), func(key string) bool {
+		return key == rbac.IAMManage || role == rbac.RoleAdmin && strings.HasPrefix(key, "vault:")
+	})
 }
 
 // requireRoleChange checks each side of a role change separately.
