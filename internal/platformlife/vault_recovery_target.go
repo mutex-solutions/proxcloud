@@ -36,12 +36,14 @@ type vaultRestoreTarget interface {
 	WithVaultEvidence(context.Context, string, string, func(string) error) error
 	VerifyAudit(context.Context, string) error
 	VerifyRecoveryControl(context.Context, string, vault.RecoveryControl) error
+	vaultRaft
 	CloseIdleConnections()
 }
 
 // vaultRecoveryRun takes one open case from the fenced source to a restored and
-// verified voter on a new disk, under the platform-run and site locks. It never
-// deletes a claim: the old disk and every earlier target stay.
+// verified Vault on new disks, under the platform-run and site locks. It never
+// deletes a claim: the old disks and every earlier target stay. With three voters
+// the first one gets the snapshot, and the others join it with empty disks.
 type vaultRecoveryRun struct {
 	v      *vaultInstall
 	r      *vaultJobRecord
@@ -55,7 +57,7 @@ type vaultRecoveryRun struct {
 	save       func(context.Context, *vaultJobRecord) error
 	saveLogins func(context.Context, *Secrets) error
 	spent      bool // the one restore of this case was permitted, so it may have been sent
-	// What a cutover needs besides: the commit that makes the restored voter the
+	// What a cutover needs besides: the commit that makes the restored Vault the
 	// recorded one, the access of the projects, and a snapshot of a closed site.
 	rebind   func(context.Context, *Installation, *Secrets, *vaultJobRecord) error
 	projects func(context.Context, *Installation, VaultCutover) ([]VaultFenceEntry, error)
@@ -105,6 +107,8 @@ func (x *vaultRecoveryRun) run(ctx context.Context) (VaultInstallProgress, error
 			step = x.settle
 		case string(VaultOwnerReview), string(VaultReplayJournal), string(VaultRebuildGrants):
 			step = x.takeTarget
+		case vaultRecoveryJoining:
+			step = x.joinTarget
 		case vaultRecoverySettling:
 			step = x.settleProjects
 		case VaultRecoveryBackup:
@@ -152,8 +156,8 @@ func (x *vaultRecoveryRun) enter(ctx context.Context, phase string, set func(*va
 	return nil
 }
 
-// target is the installation as it is when its voter runs on the new disk. Only
-// the checks see it; the stored workload record stays on the old disk.
+// target is the installation as it is when its voters run on the new disks. Only
+// the checks see it; the stored workload record stays on the old disks.
 func (x *vaultRecoveryRun) target() *Installation {
 	in, st := *x.v.in, *x.v.in.Status.Vault
 	st.Onboarding, st.Workload = x.r.Recovery.Claim, x.r.Recovery.Target
@@ -161,8 +165,8 @@ func (x *vaultRecoveryRun) target() *Installation {
 	return &in
 }
 
-// stopSource ends the old voter for good: first Argo CD, which would make it
-// again, then its StatefulSet. It is over only when no pod can write to a disk.
+// stopSource ends the old voters for good: first Argo CD, which would make them
+// again, then their StatefulSets. It is over only when no pod can write to a disk.
 func (x *vaultRecoveryRun) stopSource(ctx context.Context) (string, error) {
 	if err := x.v.checkNamespace(ctx); err != nil {
 		return "", err
@@ -184,24 +188,34 @@ func (x *vaultRecoveryRun) stopSource(ctx context.Context) (string, error) {
 			return "Waiting for Argo CD's Vault application to go.", nil
 		}
 	}
-	set, err := x.wl.GetCR(ctx, "apps", "v1", "statefulsets", FeatureVault, names.set(0))
-	if err != nil {
-		return "", ErrVaultUnavailable
-	}
-	if set != nil && dig(set, "metadata", "deletionTimestamp") == nil {
-		// Without this policy its claims, and with them the old disk, go too.
-		if !sameJSON(dig(set, "spec", "selector", "matchLabels"), names.claim(0).Labels()) || str(set, "spec", "persistentVolumeClaimRetentionPolicy", "whenDeleted") != "Retain" {
-			return "", VaultInstallStop("The StatefulSet vault/" + names.set(0) + " is not the chart's, or it does not keep its claims. It was not deleted.")
-		}
-		if x.wl.DeleteCRRevision(ctx, "apps", "v1", "statefulsets", FeatureVault, names.set(0), str(set, "metadata", "resourceVersion")) != nil {
-			return "", VaultInstallStop("The StatefulSet vault/" + names.set(0) + " could not be deleted. Continue again.")
-		}
-		if set, err = x.wl.GetCR(ctx, "apps", "v1", "statefulsets", FeatureVault, names.set(0)); err != nil {
+	// All of them are checked before the first one goes.
+	revisions := map[string]string{}
+	for i := range x.v.in.Spec.Vault.voters() {
+		name := names.set(i)
+		set, err := x.wl.GetCR(ctx, "apps", "v1", "statefulsets", FeatureVault, name)
+		if err != nil {
 			return "", ErrVaultUnavailable
 		}
+		if set == nil || dig(set, "metadata", "deletionTimestamp") != nil {
+			continue
+		}
+		// Without this policy its claims, and with them the old disk, go too.
+		if !sameJSON(dig(set, "spec", "selector", "matchLabels"), names.claim(i).Labels()) || str(set, "spec", "persistentVolumeClaimRetentionPolicy", "whenDeleted") != "Retain" {
+			return "", VaultInstallStop("The StatefulSet vault/" + name + " is not the chart's, or it does not keep its claims. No voter was stopped.")
+		}
+		revisions[name] = str(set, "metadata", "resourceVersion")
 	}
-	if set != nil {
-		return "Waiting for Kubernetes to delete the old voter's StatefulSet.", nil
+	for name, revision := range revisions {
+		if x.wl.DeleteCRRevision(ctx, "apps", "v1", "statefulsets", FeatureVault, name, revision) != nil {
+			return "", VaultInstallStop("The StatefulSet vault/" + name + " could not be deleted. Continue again.")
+		}
+	}
+	for i := range x.v.in.Spec.Vault.voters() {
+		if set, err := x.wl.GetCR(ctx, "apps", "v1", "statefulsets", FeatureVault, names.set(i)); err != nil {
+			return "", ErrVaultUnavailable
+		} else if set != nil {
+			return "Waiting for Kubernetes to delete the StatefulSet vault/" + names.set(i) + " of an old voter.", nil
+		}
 	}
 	pods, err := x.wl.ListPods(ctx, FeatureVault, "")
 	if err != nil {
@@ -240,10 +254,10 @@ func podClaims(pod any) []string {
 	return claims
 }
 
-// claimTarget makes the claim of the next free slot. The claim carries the case
-// ID, so one with a lost answer is recognized. It must still be Pending and as it
-// was sent: such a claim has no disk, and nothing used it. Any other claim is
-// left alone and its slot passed over.
+// claimTarget makes the claim of each voter in the next free slot. A claim has the
+// case ID, so one with a lost answer is recognized. It must still be Pending and
+// as it was sent: such a claim has no disk, and nothing used it. Any other claim
+// is left alone and its slot passed over.
 func (x *vaultRecoveryRun) claimTarget(ctx context.Context) (string, error) {
 	if err := x.v.checkNamespace(ctx); err != nil {
 		return "", err
@@ -256,25 +270,37 @@ func (x *vaultRecoveryRun) claimTarget(ctx context.Context) (string, error) {
 	}
 	q := x.v.in.vaultNames().claim(0)
 	q.Operation, q.NamespaceUID, q.SizeGiB, q.Slot = x.r.Recovery.CaseID, w.NamespaceUID, w.SizeGiB, x.r.Recovery.Target.DataSlot
+slots:
 	for last := q.Slot + 32; q.Slot < last; q.Slot++ {
-		name := q.Name()
-		live, err := x.wl.GetCore(ctx, "persistentvolumeclaims", FeatureVault, name)
-		if err == nil && live == nil {
-			// Whatever the answer was: only the claim read back counts.
-			_, _ = x.wl.CreateVaultClaim(ctx, q)
-			live, err = x.wl.GetCore(ctx, "persistentvolumeclaims", FeatureVault, name)
-		}
-		if err != nil || live == nil {
-			return "", VaultInstallStop("The claim vault/" + name + " could not be made or read. Continue again.")
-		}
-		got, err := q.ConfirmPending(live)
-		if err != nil {
-			continue
+		claim := VaultOnboarding{Operation: q.Operation, Phase: vaultClaimPending, NamespaceUID: w.NamespaceUID, ClassUID: classUID, ClaimGiB: w.SizeGiB, Replicas: x.v.in.Status.Vault.Onboarding.Replicas}
+		for i := range x.v.in.Spec.Vault.voters() {
+			q.Member = i
+			name := q.Name()
+			live, err := x.wl.GetCore(ctx, "persistentvolumeclaims", FeatureVault, name)
+			if err == nil && live == nil {
+				// Whatever the answer was: only the claim read back counts.
+				_, _ = x.wl.CreateVaultClaim(ctx, q)
+				live, err = x.wl.GetCore(ctx, "persistentvolumeclaims", FeatureVault, name)
+			}
+			if err != nil || live == nil {
+				return "", VaultInstallStop("The claim vault/" + name + " could not be made or read. Continue again.")
+			}
+			got, err := q.ConfirmPending(live)
+			if err != nil {
+				continue slots
+			}
+			if i == 0 {
+				claim.ClaimUID, claim.ClaimVersion = got.UID, got.ResourceVersion
+			} else {
+				claim.Peers[i-1] = VaultClaimReceipt{got.UID, got.ResourceVersion}
+			}
 		}
 		return "", x.enter(ctx, vaultRecoveryClaimed, func(rec *vaultRecovery) {
-			rec.Claim = VaultOnboarding{Operation: rec.CaseID, Phase: vaultClaimPending, NamespaceUID: w.NamespaceUID, ClassUID: classUID, ClaimUID: got.UID, ClaimVersion: got.ResourceVersion, ClaimGiB: w.SizeGiB}
-			rec.Target = w
-			rec.Target.DataSlot, rec.Target.ClaimUID, rec.Target.VolumeUID, rec.Target.VolumeHandle = q.Slot, got.UID, "", ""
+			rec.Claim, rec.Target = claim, w
+			rec.Target.DataSlot, rec.Target.ClaimUID, rec.Target.VolumeUID, rec.Target.VolumeHandle = q.Slot, claim.ClaimUID, "", ""
+			if x.v.in.Spec.Vault.threeVoters() {
+				rec.Target.HAStage, rec.Target.Peers = vaultStageSeed, [vaultHAVoters - 1]VaultMember{}
+			}
 		})
 	}
 	return "", VaultInstallStop("The namespace vault has too many old Raft claims. Delete the ones that no restore needs any more.")
@@ -303,7 +329,11 @@ func (x *vaultRecoveryRun) logins(ctx context.Context) (vaultBootstrap, VaultEvi
 // certificates, and a first-start file that allows one restore and nothing else.
 func (x *vaultRecoveryRun) startTarget(ctx context.Context) (string, error) {
 	names := x.v.in.vaultNames()
-	for _, name := range []string{names.tls(0), names.edgeTLS()} {
+	needed := []string{names.edgeTLS()}
+	for i := range x.v.in.Spec.Vault.voters() {
+		needed = append(needed, names.tls(i))
+	}
+	for _, name := range needed {
 		if live, err := x.wl.GetCore(ctx, "secrets", FeatureVault, name); err != nil || live == nil {
 			return "", VaultInstallStop("The Secret vault/" + name + " is gone or could not be read. The voter cannot start without it.")
 		}
@@ -323,8 +353,9 @@ func (x *vaultRecoveryRun) startTarget(ctx context.Context) (string, error) {
 	if _, err := x.v.secret(ctx, names.bootstrap(), false, map[string][]byte{"initialize.json": initialize}); err != nil {
 		return "", err
 	}
-	x.v.slot = x.r.Recovery.Target.DataSlot
-	if err := x.v.apply(ctx, true); err != nil {
+	v := *x.v
+	v.in, v.slot = x.target(), x.r.Recovery.Target.DataSlot
+	if err := v.apply(ctx, true); err != nil {
 		return "", err
 	}
 	return "", x.enter(ctx, vaultRecoveryStarting, func(rec *vaultRecovery) { rec.Target.SealSecretUID = sealUID })

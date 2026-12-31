@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -65,6 +66,7 @@ type recoveryFixture struct {
 	deleted  []string
 	post     string // what happens to a POST
 	keepPod  bool   // the old pod does not stop
+	ha       bool   // three voters
 	// the cutover
 	changes  []VaultFenceEntry // of the projects
 	cutovers []VaultCutover
@@ -84,6 +86,21 @@ func (f *recoveryFixture) lost(phase string) bool {
 
 func slotClaim(id string, slot int) string { return vaultNames{id: id, slot: slot}.claim(0).Name() }
 
+func (f *recoveryFixture) names(slot int) vaultNames {
+	return vaultNames{id: f.disk.in.ID, ha: f.ha, slot: slot}
+}
+
+// voter is the ordinal of the voter with this StatefulSet or pod.
+func (f *recoveryFixture) voter(name string) int {
+	for i := range vaultHAVoters {
+		if n := f.names(0); n.set(i) == name || n.pod(i) == name {
+			return i
+		}
+	}
+	f.t.Fatal("not a voter", name)
+	return 0
+}
+
 func (f *recoveryFixture) backup() *VaultBackup {
 	in, _ := f.load()
 	c := func() *s3.Client {
@@ -95,8 +112,11 @@ func (f *recoveryFixture) backup() *VaultBackup {
 }
 
 func newRecoveryFixture(t *testing.T) *recoveryFixture {
+	return recoveryFixtureOf(t, newInstallFixture(t, ""))
+}
+
+func recoveryFixtureOf(t *testing.T, i *installFixture) *recoveryFixture {
 	t.Helper()
-	i := newInstallFixture(t, "")
 	i.disk.in.ServiceID = "loc-fixed"
 	in, sec := i.load()
 	in.ServiceID = "loc-fixed"
@@ -104,19 +124,22 @@ func newRecoveryFixture(t *testing.T) *recoveryFixture {
 	i.until(vaultAwaitingCustody)
 	in, sec = i.load()
 	m := i.made
-	f := &recoveryFixture{installFixture: i, store: memoryStore{}, original: in.Status.Vault.Workload.ClusterID, old: m.Roles, voters: map[string]string{}}
+	f := &recoveryFixture{installFixture: i, store: memoryStore{}, original: in.Status.Vault.Workload.ClusterID, old: m.Roles, voters: map[string]string{}, ha: in.Spec.Vault.threeVoters()}
 	if err := in.dropVaultBootstrap(f.keys, sec, true); err != nil {
 		t.Fatal(err)
 	}
 	f.commit(in, sec)
 
 	// What the first installation left on the cluster.
-	name := "bao-" + in.ID
+	names := f.names(0)
 	f.core["storageclasses/std"] = f.disk.class
-	f.sourceVoter(slotClaim(in.ID, 0))
-	f.voters[slotClaim(in.ID, 0)] = f.original
+	for i := range in.Spec.Vault.voters() {
+		f.set(i, 0)
+		f.pod(i)
+		f.voters[names.claim(i).Name()] = f.original
+	}
 	f.app["metadata"].(map[string]any)["uid"] = f.uid()
-	if f.core["secrets/"+name+"-tls"] == nil || f.core["secrets/"+name+"-edge-tls"] == nil {
+	if f.core["secrets/"+names.tls(0)] == nil || f.core["secrets/"+names.edgeTLS()] == nil {
 		t.Fatal("no certificates")
 	}
 
@@ -124,8 +147,11 @@ func newRecoveryFixture(t *testing.T) *recoveryFixture {
 	now := time.Now().UTC().Add(-time.Hour)
 	archive := snapshotArchive(t, 4000, true)
 	sum := sha256.Sum256(archive)
-	source := VaultSnapshot{InstallationID: in.ID, ClusterID: w.ClusterID, SealID: in.Status.Vault.SealID, ServerVersion: vault.ServerVersion, Voter: name + "-0", TakenAt: now,
+	source := VaultSnapshot{InstallationID: in.ID, ClusterID: w.ClusterID, SealID: in.Status.Vault.SealID, ServerVersion: vault.ServerVersion, Voter: names.pod(0), TakenAt: now,
 		Version: "v1", Size: int64(len(archive)), SHA256: hex.EncodeToString(sum[:]), Control: vault.RecoveryControl{Version: 1, Ciphertext: "vault:v1:" + base64.StdEncoding.EncodeToString(make([]byte, 32))}}
+	if f.ha {
+		source.Voters = names.haPods()
+	}
 	source.Object = "snapshots/" + w.ClusterID + "/" + source.SealID + "/" + now.Format("20060102T150405Z") + "-" + strings.Repeat("0", 32) + ".snap"
 	f.store["/"+vaultBucket(in.ID)+"/"+source.Object] = archive
 	head, err := f.backup().AppendFence(t.Context(), w.ClusterID, VaultJournalHead{}, VaultFenceEntry{Action: "genesis"})
@@ -246,61 +272,88 @@ func (f *recoveryFixture) ready() {
 	f.t.Fatal("target did not get ready", p, err)
 }
 
-func (f *recoveryFixture) sourceVoter(claim string) {
-	f.set(claim)
-	f.pod()
-}
-
-// set is the StatefulSet as the application has it now.
-func (f *recoveryFixture) set(claim string) {
-	name := "bao-" + f.disk.in.ID
-	labels := map[string]any{"app": "proxcloud-vault", "installation": f.disk.in.ID}
-	spec := map[string]any{"volumes": []any{map[string]any{"name": "data", "persistentVolumeClaim": map[string]any{"claimName": claim}}}}
-	if dig(f.app, "spec", "source", "helm", "valuesObject", "bootstrap") == true {
+// set is the StatefulSet of a voter as the application has it now.
+func (f *recoveryFixture) set(i, slot int) {
+	names := f.names(slot)
+	spec := map[string]any{"nodeName": fmt.Sprint("machine-", i), "volumes": []any{map[string]any{"name": "data", "persistentVolumeClaim": map[string]any{"claimName": names.claim(i).Name()}}}}
+	if i == 0 && dig(f.app, "spec", "source", "helm", "valuesObject", "bootstrap") == true {
 		spec["volumes"] = append(spec["volumes"].([]any), map[string]any{"name": "bootstrap"})
 	}
-	f.core["statefulsets/"+name] = map[string]any{"metadata": map[string]any{"resourceVersion": f.uid()}, "spec": map[string]any{
-		"selector": map[string]any{"matchLabels": labels}, "persistentVolumeClaimRetentionPolicy": map[string]any{"whenDeleted": "Retain"}, "template": map[string]any{"spec": spec}}}
+	f.core["statefulsets/"+names.set(i)] = map[string]any{"metadata": map[string]any{"resourceVersion": f.uid()}, "spec": map[string]any{
+		"selector": map[string]any{"matchLabels": names.claim(i).Labels()}, "persistentVolumeClaimRetentionPolicy": map[string]any{"whenDeleted": "Retain"}, "template": map[string]any{"spec": spec}}}
 }
 
-func (f *recoveryFixture) pod() {
-	name := "bao-" + f.disk.in.ID
-	f.core["pods/"+name+"-0"] = map[string]any{"metadata": map[string]any{"name": name + "-0", "uid": f.uid()}, "spec": dig(f.core["statefulsets/"+name], "spec", "template", "spec"),
-		"status": map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}}
+func (f *recoveryFixture) pod(i int) {
+	name := f.names(0).pod(i)
+	spec := dig(f.core["statefulsets/"+f.names(0).set(i)], "spec", "template", "spec")
+	pod := map[string]any{"metadata": map[string]any{"name": name, "uid": f.uid()}, "spec": spec,
+		"status": map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True", "lastTransitionTime": "2026-01-02T03:04:05Z"}}}}
+	if len(f.deleted) != 0 && slices.Equal(podClaims(pod), []string{f.names(0).claim(i).Name()}) {
+		f.t.Fatal("a stopped voter runs on its old disk again", name)
+	}
+	f.core["pods/"+name] = pod
 }
 
 func (f *recoveryFixture) ApplyApplication(_ context.Context, app map[string]any) error {
-	in, _ := f.load()
 	app["metadata"].(map[string]any)["uid"] = f.uid()
 	source := dig(app, "spec", "source")
 	app["status"] = map[string]any{"sync": map[string]any{"status": "Synced", "comparedTo": map[string]any{"source": source}}, "health": map[string]any{"status": "Healthy"}}
 	f.app = app
 	slot, _ := dig(source, "helm", "valuesObject", "dataSlot").(int)
-	claim := slotClaim(in.ID, slot)
+	stage, _ := dig(source, "helm", "valuesObject", "haStage").(string)
+	if f.ha != slices.Contains(vaultStages, stage) {
+		f.t.Fatal("rendered another topology", stage)
+	}
+	names := f.names(slot)
+	claim := names.claim(0).Name()
 	pvc := f.core["persistentvolumeclaims/"+claim]
 	if dig(source, "helm", "valuesObject", "bootstrap") != true {
 		if f.voters[claim] != f.original {
 			f.t.Fatal("rendered without a first-start file on a disk that is not restored", claim)
 		}
-		f.set(claim) // the chart updates OnDelete
-		return nil
+		f.set(0, slot) // the chart updates OnDelete
+		return f.join(slot, slices.Index(vaultStages, stage))
 	}
 	if pvc == nil {
 		f.t.Fatal("voter without a claim", claim)
 	}
-	f.sourceVoter(claim)
+	if stage != "" && stage != vaultStageSeed {
+		f.t.Fatal("an empty voter with others", stage)
+	}
+	f.set(0, slot)
+	f.pod(0)
 	if f.voters[claim] == "" {
 		f.voters[claim] = emptyVoterCluster
-		meta := pvc["metadata"].(map[string]any)
-		name := "pvc-" + str(meta, "uid")
-		meta["resourceVersion"] = "bound-rv"
-		meta["annotations"].(map[string]any)["volume.kubernetes.io/selected-node"] = "node-1"
-		pvc["spec"].(map[string]any)["volumeName"] = name
-		pvc["status"] = map[string]any{"phase": "Bound", "capacity": map[string]any{"storage": "16Gi"}}
-		pv := boundStorePV(meta, name, f.uid(), "az1/pve1/local-lvm/vm-9999-"+name, "16Gi")
-		pv["kind"], pv["apiVersion"] = "PersistentVolume", "v1"
-		f.core["persistentvolumes/"+name] = pv
+		f.bindTo(pvc, f.uid(), "pve1")
 	}
+	return nil
+}
+
+// join is what the cluster does with the voters after the first one.
+func (f *recoveryFixture) join(slot, peers int) error {
+	f.installFixture.voters = max(peers, 0) + 1
+	names := f.names(slot)
+	for i := 1; i <= peers; i++ {
+		claim := names.claim(i).Name()
+		if str(f.core["persistentvolumeclaims/"+claim], "status", "phase") != "Bound" {
+			f.t.Fatal("started a voter before its disk was there", i)
+		}
+		if f.core["statefulsets/"+names.set(i)] == nil {
+			f.set(i, slot)
+			f.pod(i)
+			f.voters[claim] = f.original
+		}
+	}
+	return nil
+}
+
+// ReplaceCore gives a pending claim to a machine, and its disk is made there.
+func (f *recoveryFixture) ReplaceCore(_ context.Context, plural string, obj map[string]any) error {
+	i, name := 0, str(obj, "metadata", "name")
+	if _, err := fmt.Sscanf(str(obj, "metadata", "annotations", selectedNodeKey), "machine-%d", &i); err != nil || i < 1 || plural != "persistentvolumeclaims" || str(obj, "status", "phase") != "Pending" || len(f.posts) == 0 {
+		f.t.Fatal("wrong change of", plural, name, i, f.posts)
+	}
+	f.bindTo(f.core[plural+"/"+name], f.uid(), fmt.Sprint("pve", i+1))
 	return nil
 }
 
@@ -310,7 +363,7 @@ func (f *recoveryFixture) CreateVaultClaim(_ context.Context, q kamajik8s.VaultC
 		f.t.Fatal("created over a claim")
 	}
 	f.core["persistentvolumeclaims/"+name] = map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": map[string]any{"name": name, "namespace": "vault", "uid": f.uid(), "resourceVersion": "created-rv",
-		"labels":      map[string]any{"app": "proxcloud-vault", "installation": q.InstallationID},
+		"labels":      q.Labels(),
 		"annotations": map[string]any{"helm.sh/resource-policy": "keep", "argocd.argoproj.io/sync-options": "Prune=false", "proxcloud.io/vault-operation": q.Operation, "proxcloud.io/namespace-uid": q.NamespaceUID}},
 		"spec":   map[string]any{"storageClassName": "std", "volumeMode": "Filesystem", "accessModes": []any{"ReadWriteOnce"}, "resources": map[string]any{"requests": map[string]any{"storage": strconv.Itoa(q.SizeGiB) + "Gi"}}},
 		"status": map[string]any{"phase": "Pending"}}
@@ -331,7 +384,7 @@ func (f *recoveryFixture) DeleteCRRevision(_ context.Context, _, _, plural, _, n
 	}
 	delete(f.core, plural+"/"+name)
 	if !f.keepPod {
-		delete(f.core, "pods/"+name+"-0")
+		delete(f.core, "pods/"+f.names(0).pod(f.voter(name)))
 	}
 	f.deleted = append(f.deleted, "statefulset")
 	return nil
@@ -344,10 +397,10 @@ func (f *recoveryFixture) DeleteCoreUID(_ context.Context, plural, _, name, uid 
 	delete(f.core, plural+"/"+name)
 	switch plural {
 	case "pods":
-		if f.core["secrets/bao-"+f.disk.in.ID+"-bootstrap"] != nil {
+		if f.core["secrets/"+f.names(0).bootstrap()] != nil {
 			f.t.Fatal("restarted the voter before its first-start file was gone")
 		}
-		f.pod()
+		f.pod(f.voter(name))
 	case "secrets":
 	default:
 		f.t.Fatal("deleted", plural, name)
@@ -388,7 +441,7 @@ func (v *targetVoter) VerifyActive(ctx context.Context, want string) error {
 	return nil
 }
 func (v *targetVoter) WithVaultRestore(_ context.Context, role, secret string, use func(string) error) error {
-	raw, _ := base64.StdEncoding.DecodeString(str(v.f.core["secrets/bao-"+v.f.disk.in.ID+"-bootstrap"], "data", "initialize.json"))
+	raw, _ := base64.StdEncoding.DecodeString(str(v.f.core["secrets/"+v.f.names(0).bootstrap()], "data", "initialize.json"))
 	if v.f.voters[v.claim()] != emptyVoterCluster || role == "" || !bytes.Contains(raw, []byte(role)) || !bytes.Contains(raw, []byte(secret)) || bytes.Contains(raw, []byte(v.f.old.Provisioner.RoleID)) {
 		return vault.ErrInvalid
 	}
@@ -431,6 +484,12 @@ func (v *targetVoter) VerifyRecoveryControl(_ context.Context, _ string, c vault
 		return vault.ErrIdentity
 	}
 	return nil
+}
+func (v *targetVoter) RaftServers(ctx context.Context, token string) ([]vault.RaftServer, error) {
+	return v.f.installFixture.RaftServers(ctx, token)
+}
+func (v *targetVoter) RaftHealth(ctx context.Context, token string) (map[string]bool, error) {
+	return v.f.installFixture.RaftHealth(ctx, token)
 }
 func (v *targetVoter) CloseIdleConnections() {}
 

@@ -190,8 +190,8 @@ and three voters are never reduced to one.
   keeps the voters apart by the node label `topology.kubernetes.io/zone`. The
   workload record, the stored logins and the site evidence name all three.
 - A snapshot records the three voters and which of them was active. A
-  [restore](managed-vault-recovery-fence.md#restore-a-snapshot-on-a-new-disk)
-  is refused with three voters in this version.
+  [restore](managed-vault-recovery-fence.md#three-voters) puts it into one new
+  voter, and two more join that one.
 - The `system` group must keep three machines on three Proxmox hosts, also as the
   autoscaler's minimum, and one on each host that has a voter's disk. A change
   that breaks this is refused.

@@ -177,7 +177,7 @@ func (f *installFixture) call() (VaultInstallProgress, error) {
 // until sends the same request again up to the phase; each restart takes one more.
 func (f *installFixture) until(phase string) VaultInstallProgress {
 	f.t.Helper()
-	for range 4 {
+	for range 12 { // three voters need more
 		p, err := f.call()
 		if err != nil {
 			f.t.Fatal(p, err)

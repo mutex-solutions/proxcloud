@@ -219,7 +219,8 @@ const (
 	vaultRecoveryPosting   = "restore_posting"   // the snapshot may be on its way
 	vaultRecoveryStopped   = "restore_stopped"   // refused before it was sent
 	vaultRecoveryUncertain = "restore_uncertain" // sent, or prepared to be sent, and not confirmed
-	vaultRecoverySettling  = "settling_projects" // the restored voter is the recorded one, without its first-start file
+	vaultRecoveryJoining   = "joining_voters"    // three voters: the restored one runs, the others join one after the other
+	vaultRecoverySettling  = "settling_projects" // the restored voters are the recorded ones, without the first-start file
 	VaultRecoveryBackup    = "taking_backup"     // every project is settled: RestoreVault takes the snapshot
 	vaultRecoveryReleasing = "releasing"         // nothing is left but to open the site
 	VaultRecoveryFinished  = "finished"          // only an answer: the case is over

@@ -3288,7 +3288,7 @@ Under `/api/v1/admin/platform/installations/{id}/vault` the operator goes on fro
 | Request | Body and answer |
 |---|---|
 | `GET` | Service read permission. `phase`, `next` (what the phase needs), `rev`, `operation`, `sealId`, `workload`, `continuity`, `backup`, `custody`, `lastExport`, `recovery`, `providerId` and `metering` (`false`: this portal records no Vault usage, so nothing is charged whatever the rate). No key, login or challenge. |
-| `GET /voters` | Service read permission. `voters`: for each one `name`, `machine`, `host`, `leader`, `ready`, `voter` and `healthy`, read from the cluster and the active voter now. `409` when the active voter does not answer. |
+| `GET /voters` | Service read permission. `voters`: for each one `name`, `machine`, `host`, `leader`, `ready`, `voter` and `healthy`, read from the cluster and the active voter now. `409` when the active voter does not answer, or while a recovery case moves Vault to new disks. |
 | `POST /voters/restart` | No body. Three voters only: brings them to the applied chart, one at a time. `200` with `phase` and `waiting`; send it again until `phase` is `voters_current` ([Three voters](managed-vault.md#three-voters)). |
 | `POST /custody` | `recipient` (one armored OpenPGP public key) and `fingerprint` (its full one). `200` is the encrypted recovery kit as a file. While a kit waits for its answer, a new one needs `confirm`: `REPLACE RECOVERY KIT <installation ID>`. |
 | `POST /custody/confirm` | `answer`, the challenge inside the kit. `200` has `recipient`, `kitSha256` and `confirmedAt`. |
@@ -3367,7 +3367,9 @@ was returned), `kitChallenge` (the `challenge` in the recovery kit) and `confirm
 `POST /api/v1/admin/platform/installations/{id}/vault/recovery/continue` takes
 `caseId`. Send it again until `phase` is `finished`. At `target_ready` it starts
 the restore in the background, and at `taking_backup` the last snapshot, after
-which Vault opens.
+which Vault opens. With three voters it also starts the second and the third one,
+in the phase `joining_voters`
+([Three voters](managed-vault-recovery-fence.md#three-voters)).
 
 `POST /api/v1/admin/platform/installations/{id}/vault/recovery/abandon` ends a case
 without a restore while the old voter still runs. It needs `caseId`, `confirm`

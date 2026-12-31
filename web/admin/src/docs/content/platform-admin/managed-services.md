@@ -247,7 +247,7 @@ Each step that cannot be undone asks for a typed phrase. After a failed step, up
 2. Press **Continue the recovery**. The page repeats the step and stops when the restore or the last backup goes on in the background. Press it again until the case is finished.
 3. Look at **Last recovery**: it names the restored snapshot, how long Vault was closed and the projects that stay closed for a review.
 
-Before the first **Continue the recovery** you can still use **Abandon the recovery**: Vault opens again and nothing is lost. A Vault with three voters cannot be restored in this version: the page shows the refusal, and Vault stays open. See the [recovery procedure](https://github.com/mutex-solutions/proxcloud/blob/main/docs/managed-vault-recovery-fence.md#restore-a-snapshot-on-a-new-disk).
+Before the first **Continue the recovery** you can still use **Abandon the recovery**: Vault opens again and nothing is lost. With three voters the restore makes three new disks: the first voter gets the snapshot, then the second and the third join, and Vault opens only with all three healthy. All three system machines must work for that. See the [recovery procedure](https://github.com/mutex-solutions/proxcloud/blob/main/docs/managed-vault-recovery-fence.md#restore-a-snapshot-on-a-new-disk).
 
 **Before you remove the platform.** Open **Take this Vault out of service**: no project can use its Vault from then on, and a last snapshot is taken. When the status asks for the export, press **Export the last backup** and keep the file outside the site. Then press **Remove managed services**. **Publish again** puts the Vault back into service instead.
 

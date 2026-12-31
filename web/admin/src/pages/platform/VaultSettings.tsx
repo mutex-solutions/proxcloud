@@ -86,7 +86,7 @@ function SetupFields({ value: f, onChange, installation, shown, readOnly }: { va
           <option value="3">Three: Vault stays up when one voter is lost</option>
         </select>
         <p id="vault-replicas-hint" className="text-xs text-muted-foreground">
-          It cannot change later. Three voters need three system machines on three different Proxmox hosts, each with room for a voter and its disk. This version cannot restore a snapshot into three voters.
+          It cannot change later. Three voters need three system machines on three different Proxmox hosts, each with room for a voter and its disk. A restore needs all three machines, too.
         </p>
         {placement ? <p id="vault-replicas-error" role="alert" className="text-xs text-destructive">{placement.message}</p> : null}
       </div>

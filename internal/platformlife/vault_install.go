@@ -404,6 +404,9 @@ func (v *vaultInstall) apply(ctx context.Context, bootstrap bool) error {
 }
 
 func (v *vaultInstall) applyVault(ctx context.Context, r *RenderVault) error {
+	if r.Replicas == vaultHAVoters && r.HAStage != vaultStageThree {
+		r.Native = nil // a restored Vault had its edge before, and gets it back with the third voter
+	}
 	in := (&acq{in: v.in, sec: v.sec, es: v.es, bom: v.bom, run: &Run{}}).renderInput()
 	in.Vault = r
 	c := *v.bom.Feature(FeatureVault)
