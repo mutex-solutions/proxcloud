@@ -71,7 +71,7 @@ func isBillingSummary(arg ast.Expr) bool {
 	if !ok {
 		return false
 	}
-	if sel.Sel.Name == "ToSummary" {
+	if sel.Sel.Name == "ToSummary" || sel.Sel.Name == "ToPayerSummary" {
 		pkg, ok := sel.X.(*ast.Ident)
 		return ok && pkg.Name == "billing"
 	}

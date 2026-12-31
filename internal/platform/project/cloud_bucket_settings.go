@@ -442,6 +442,11 @@ func (h *Handler) s3Credentials(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// The key is the teardown's from here on (closeS3Keys). In the grace time before it the customer still saves their data.
+	if proj.Status == StatusDeleteInProgress || proj.Status == StatusDeleted {
+		h.fail(w, ErrProjectDeleting)
+		return
+	}
 	cc, svcID, ok := h.cephServiceOfProject(r.Context(), w, proj, r)
 	if !ok {
 		return

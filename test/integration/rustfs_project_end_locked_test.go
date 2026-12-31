@@ -13,9 +13,11 @@ import (
 	awsv2 "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/cephcred"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
@@ -26,12 +28,19 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
+// oddKeys are keys that a client can write and XML has no character for (the store refuses control characters itself): a
+// list of the store with one of them as it is cannot be read.
+var oddKeys = []string{"odd/\uFFFE", "odd/%2B+ \uFFFF"}
+
 // lockedStore is the pinned RustFS with the buckets of one project that is being deleted, and the customer's own S3 key.
 type lockedStore struct {
 	h              *project.Handler
 	projects       *project.Service
 	store          *client.Client
 	customer, root *s3.Client
+	s3Of           func(access, secret string) *s3.Client
+	creds          *cephcred.Repo
+	keys           *cephcred.KeyRepo
 }
 
 func newLockedStore(t *testing.T) (context.Context, *lockedStore) {
@@ -46,6 +55,11 @@ func newLockedStore(t *testing.T) (context.Context, *lockedStore) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	own := cfg
+	own.ProjectAccessKey, own.ProjectSecretKey = access, secret
+	if cc, err = client.NewRustFS(ctx, own); err != nil {
+		t.Fatal(err)
+	}
 	db, enc := freshPG(t), textcrypt.New("test-key")
 	mustInsert(t, db, "externalService", pgdoc.M{"_id": "s3", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
 		"config": pgdoc.M{"provider": "rustfs", "region": cfg.Region, "s3Endpoint": cfg.S3Endpoint, "adminApiUrl": cfg.AdminURL, "uidPrefix": "pc-"},
@@ -56,6 +70,12 @@ func newLockedStore(t *testing.T) (context.Context, *lockedStore) {
 		projects: project.NewService(project.NewRepo(db), org.NewRepo(db), bills, users, nil)}
 	s.h = project.NewHandler(s.projects, nil, nil, users, nil, bills, cloud.NewRepo(db),
 		externalservice.NewService(externalservice.NewRepo(db), enc), nil, nil, "r1")
+	s.s3Of = func(access, secret string) *s3.Client { return s3Of(cfg, access, secret) }
+	s.creds, s.keys = cephcred.New(db, enc), cephcred.NewKeyRepo(db, enc)
+	s.h.SetCephCreds(s.creds, s.keys)
+	if err := s.creds.Save(ctx, &cephcred.Credential{ProjectID: "p1", ServiceID: "s3", RGWUID: "pc-p1", AccessKey: access, SecretKey: secret}); err != nil {
+		t.Fatal(err)
+	}
 	return ctx, s
 }
 
@@ -122,12 +142,25 @@ func TestRustFSProjectEndsWithLockedObjects(t *testing.T) {
 	if _, err := s.customer.UploadPart(ctx, part); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.put(ctx, held, key, s3types.ObjectLockModeGovernance, year); err != nil {
-		t.Fatal(err)
+	for _, odd := range oddKeys {
+		if err := s.put(ctx, locked, odd, s3types.ObjectLockModeGovernance, year); err != nil {
+			t.Fatal(err)
+		}
+		// The upload is there. The SDK cannot read the answer, which names the key as it is.
+		_, err := s.customer.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{Bucket: &locked, Key: &odd})
+		var unread *smithy.DeserializationError
+		if err != nil && !errors.As(err, &unread) {
+			t.Fatal(err)
+		}
 	}
-	if _, err := s.customer.PutObjectLegalHold(ctx, &s3.PutObjectLegalHoldInput{Bucket: &held, Key: &key,
-		LegalHold: &s3types.ObjectLockLegalHold{Status: s3types.ObjectLockLegalHoldStatusOn}}); err != nil {
-		t.Fatal(err)
+	for _, key := range append([]string{key}, oddKeys...) {
+		if err := s.put(ctx, held, key, s3types.ObjectLockModeGovernance, year); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.customer.PutObjectLegalHold(ctx, &s3.PutObjectLegalHoldInput{Bucket: &held, Key: &key,
+			LegalHold: &s3types.ObjectLockLegalHold{Status: s3types.ObjectLockLegalHoldStatusOn}}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, name := range []string{"denied", "denied-open"} {
 		if err := s.put(ctx, name, key, "", year); err != nil {
@@ -174,7 +207,7 @@ func TestRustFSProjectEndsWithLockedObjects(t *testing.T) {
 }
 
 // A customer can set COMPLIANCE retention with an S3 client, and then nobody can delete the object before it ends. The
-// project says so to the operator, and its end goes on by itself afterwards.
+// project says so to the operator, and its end goes on by itself afterwards. Meanwhile the customer's keys open nothing.
 func TestRustFSProjectEndWaitsForCompliance(t *testing.T) {
 	ctx, s := newLockedStore(t)
 	s.bucket(t, ctx, "worm", true)
@@ -182,8 +215,38 @@ func TestRustFSProjectEndWaitsForCompliance(t *testing.T) {
 	if err := s.put(ctx, "worm", "record", s3types.ObjectLockModeCompliance, until); err != nil {
 		t.Fatal(err)
 	}
+	extra := &cephcred.S3Key{ProjectID: "p1", ServiceID: "s3", Name: "ci", RGWUID: "pc-p1-ci"}
+	if err := s.keys.Create(ctx, extra, func(ctx context.Context) (string, string, error) {
+		return s.store.CreateChildKey(ctx, extra.RGWUID, "ci")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bucket := "worm"
+	if err := s.store.GrantBucketAccess(ctx, bucket, extra.RGWUID, "READ_WRITE"); err != nil {
+		t.Fatal(err)
+	}
+	customers := map[string]*s3.Client{"the project's key": s.customer, "an extra key": s.s3Of(extra.AccessKey, extra.SecretKey)}
+	for name, c := range customers {
+		if _, err := c.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: &bucket}); err != nil {
+			t.Fatalf("%s before the end: %v", name, err)
+		}
+	}
 	if err := s.h.TeardownProject(ctx, "p1"); err == nil {
 		t.Fatal("the project ended with an object that cannot be deleted")
+	}
+	for name, c := range customers {
+		if _, err := c.PutObject(ctx, &s3.PutObjectInput{Bucket: &bucket, Key: &name, Body: strings.NewReader("x")}); err == nil {
+			t.Errorf("%s still writes while the project is being deleted", name)
+		}
+	}
+	if left, err := s.keys.List(ctx, "p1", "s3"); err != nil || len(left) != 0 {
+		t.Errorf("extra keys left: %v %v", left, err)
+	}
+	// The platform holds the project's new key.
+	if own, err := s.creds.Get(ctx, "p1", "s3"); err != nil || own == nil {
+		t.Errorf("the project's own key: %v %v", own, err)
+	} else if _, err := s.s3Of(own.AccessKey, own.SecretKey).ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: &bucket}); err != nil {
+		t.Errorf("the project's own key as it is stored: %v", err)
 	}
 	p, err := s.projects.GetProjectByID(ctx, "p1")
 	if err != nil {

@@ -599,6 +599,11 @@ has access, the three actions answer `503`; before v0.20.0 `IS_BUCKET_PUBLIC` an
 be read (`balance` needs the credits and the bills). A missing figure is unknown, not zero; an
 amount that was read and is zero is `0`.
 
+Where another organization owns the profile that pays for the project, `GET /project/{id}/billing` answers the full profile
+only to a caller with `billing_profile:read` in that organization. Everybody else on the project gets `id`, `status` and
+`currency`: enough to tell whether the profile is suspended. `unpaidBills` of `GET /project/{id}/resource/count` is `0` there
+for a caller without `billing_profile:read_invoices` in that organization. Before v0.20.0 both answered every member of the project.
+
 ### Creating a resource once: `Idempotency-Key`
 
 `POST /api/v1/project/{id}/cloud` (every resource type) takes an optional request header `Idempotency-Key`: 1 to

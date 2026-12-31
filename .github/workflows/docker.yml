@@ -239,14 +239,15 @@ jobs:
           elif [ -n "${MANUAL_TAG}" ]; then
             # Sanitize the operator-supplied suffix: a Docker tag component is [A-Za-z0-9._-];
             # rejecting anything else also blocks newlines (which would inject extra
-            # $GITHUB_OUTPUT lines). Fail fast with a clear message rather than a cryptic
-            # build error. Always dev-prefixed so it can't shadow a v* release.
-            if ! printf '%s' "${MANUAL_TAG}" | grep -qE '^[A-Za-z0-9._-]+$'; then
-              echo "::error::image_tag must match [A-Za-z0-9._-]+ (got: '${MANUAL_TAG}')"
+            # $GITHUB_OUTPUT lines). bash compares the whole value, grep would pass it for one
+            # good line. %q prints it on one line, so it is no workflow command either. Always
+            # dev-prefixed so it can't shadow a v* release.
+            if ! [[ "${MANUAL_TAG}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+              printf '::error::image_tag must match [A-Za-z0-9._-]+ (got: %q)\n' "${MANUAL_TAG}"
               exit 1
             fi
             # dev-<commit> is what the push of that commit published: a suffix that reads like one would replace it.
-            if printf '%s' "${MANUAL_TAG}" | grep -qE '^[0-9a-fA-F]{7,40}$'; then
+            if [[ "${MANUAL_TAG}" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
               echo "::error::image_tag reads like a commit; leave it blank for this commit, or use another name (e.g. test-${MANUAL_TAG})"
               exit 1
             fi

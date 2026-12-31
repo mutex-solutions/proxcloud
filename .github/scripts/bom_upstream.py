@@ -127,7 +127,7 @@ ROWS = (
         (image("ghcr.io/ahrtr/etcd-defrag", BOM), image("ghcr.io/ahrtr/etcd-defrag", INSTALLER))),
     Row("kube-vip", "github:kube-vip/kube-vip", 1,
         (image("ghcr.io/kube-vip/kube-vip", BOM), image("ghcr.io/kube-vip/kube-vip", CLUSTER),
-         image("ghcr.io/kube-vip/kube-vip", INSTALLER), key("kube_vip")),
+         image("ghcr.io/kube-vip/kube-vip", INSTALLER), (INSTALLER, r"^  kube_vip: %s%s" % (_V, _AT))),
         ("ghcr.io/kube-vip/kube-vip:{v}",)),
     # Cluster API and its providers. The clusterctl image holds clusterctl, kubectl and the providers' manifests.
     Row("cluster-api", "github:kubernetes-sigs/cluster-api", 2, ((BOM, r'"(?:cluster-api|kubeadm):' + _V), key("capi")),

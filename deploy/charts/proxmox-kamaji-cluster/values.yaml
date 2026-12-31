@@ -131,8 +131,8 @@ controlPlane:
     endpoint: ""
     # -- More names or addresses on the API server certificate, after the endpoint.
     certSANs: []
-    # -- Default = installer versions.yml kube_vip (a test keeps them equal). A digest-pinned reference works too.
-    kubeVipImage: ghcr.io/kube-vip/kube-vip:v0.8.9
+    # -- Default = installer versions.yml kube_vip (a test keeps them equal).
+    kubeVipImage: ghcr.io/kube-vip/kube-vip:v0.8.9@sha256:717b8bef2758c10042d64ae7949201ef7f243d928fce265b04e488e844bf9528
     # -- From chart 0.1.14. Control plane machines: 1 or 3, by default on the node of machineImageId. Three survive the loss
     # of one control plane VM, not of the node or its disk. The node needs memory for replicas + 1 (a rollout makes
     # one more first). 1 to 3 adds two machines; do not go back from 3 to 1.
@@ -363,9 +363,9 @@ addonCharts:
 csiController:
   images:
     controller: ghcr.io/sergelogvinov/proxmox-csi-controller:v0.22.1@sha256:1ecb4310985abe3ef92ab1c31c4c9b34bb6f199aaa459db866b23e8f110fb1fb
-    attacher: registry.k8s.io/sig-storage/csi-attacher:v4.13.0
-    provisioner: registry.k8s.io/sig-storage/csi-provisioner:v6.4.0
-    resizer: registry.k8s.io/sig-storage/csi-resizer:v2.3.0
+    attacher: registry.k8s.io/sig-storage/csi-attacher:v4.13.0@sha256:d1a26170efed45491074ca4545c81844eee2b9043fb885ac01fb4aed6f8b72d2
+    provisioner: registry.k8s.io/sig-storage/csi-provisioner:v6.4.0@sha256:6ebe60fd8ed67a7f8a90d34402e9e706b274e53612d6fa5fbb8285728db622e2
+    resizer: registry.k8s.io/sig-storage/csi-resizer:v2.3.0@sha256:48fb3deb93cd848e3c8998b6368f4322c93bb5ce4a90d1307b6dda0dbefb9a0e
 
 # -- The tenant's add-on picks, addons.<name>.enabled. metricsServer defaults on.
 addons:

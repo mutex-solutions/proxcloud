@@ -23,11 +23,12 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { apiFetch } from "@/lib/api"
-import { useBillingSummary, useOrgCostInfo, useProjectId, useProjects } from "@/lib/hooks"
+import { paidElsewhere, useBillingSummary, useOrgCostInfo, useProjectId, useProjects } from "@/lib/hooks"
 import type { BillingContact, BillingSummary, CostInfo, CreditCard, Gateway } from "@/lib/types"
 import { fmtMoney, fmtMoneyTight, forecastExplanation, forecastLabel } from "@/lib/format"
 import { useOnChange } from "@/lib/use-on-change"
 import { cn } from "@/lib/utils"
+import { PaidElsewhere } from "@/pages/billing/BillingLayout"
 import { gatewayLabel } from "@/pages/billing/cardGateways"
 
 const n = (v: unknown) => Number(v ?? 0)
@@ -126,6 +127,15 @@ export default function OrgBillingPage() {
   const orgThis = n(data?.billingProfileCostInfo?.currentMonthCosts)
   const orgLast = n(data?.billingProfileCostInfo?.lastMonthCosts)
   const delta = orgLast > 0 ? ((orgThis - orgLast) / orgLast) * 100 : null
+
+  if (paidElsewhere(summary)) {
+    return (
+      <>
+        <PageHeader title="Organization billing" eyebrow="Organization" />
+        <PaidElsewhere />
+      </>
+    )
+  }
 
   if (isLoading || !bp) {
     return (

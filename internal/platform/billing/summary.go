@@ -24,6 +24,17 @@ type Summary struct {
 	validationStatus  *string
 }
 
+// PayerSummary is what a project shows of a billing profile that another organization owns to who may not read it there.
+type PayerSummary struct {
+	ID       string `json:"id"`
+	Status   string `json:"status"`
+	Currency string `json:"currency"`
+}
+
+func ToPayerSummary(bp *BillingProfile) PayerSummary {
+	return PayerSummary{ID: bp.ID, Status: bp.Status, Currency: bp.Currency}
+}
+
 // ToSummary builds the summary for a profile. With no rating/credits/bills
 // yet, the financials are all zero and validationStatus is nil — matching a
 // freshly-created profile. Non-zero financials arrive with the rating slice.

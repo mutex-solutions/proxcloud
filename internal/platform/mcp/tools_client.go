@@ -136,7 +136,7 @@ var clientCoreTools = []toolDef{
 	},
 	{
 		name:   "get_project_billing",
-		desc:   "Get the project's billing-profile summary including its financials (balance, accountCredit, promotionalCredit, currentMonthUsage). A figure that could not be read is left out: a missing field is unknown, not zero.",
+		desc:   "Get the project's billing-profile summary including its financials (balance, accountCredit, promotionalCredit, currentMonthUsage). A figure that could not be read is left out: a missing field is unknown, not zero. Where another organization pays and the caller may not read its profile there, the answer is the profile's id, status and currency only.",
 		method: "GET",
 		path:   "/api/v1/project/{id}/billing",
 		params: []param{projectID},

@@ -389,6 +389,9 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 	if herr := metricsBlockErr(cfg["metrics"]); herr != nil {
 		return nil, herr
 	}
+	if herr := defaultQuotaErr(defaultQuotaOf(cfg), nil); herr != nil {
+		return nil, herr
+	}
 	if cfg["provider"] == "truenas" {
 		if _, err := externalservice.ParseSNATSources(cfg["snatSources"]); err != nil {
 			return nil, httpx.BadRequest(err.Error())
@@ -642,6 +645,9 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 	if herr := kindChangeErr(c, stored); herr != nil {
 		return herr
 	}
+	if herr := defaultQuotaErr(defaultQuotaOf(c), defaultQuotaOf(stored)); herr != nil {
+		return herr
+	}
 	delete(c, "platformAccessSource")
 	if _, supplied := c["platformAccess"]; supplied && c["platformAccess"] == nil {
 		return httpx.BadRequest("To clear Platform addresses, send an empty cidrs array")
@@ -840,6 +846,21 @@ func (h *Handler) externalServiceUpdateNoProvision(w http.ResponseWriter, r *htt
 	h.serviceFieldSet(w, r, h.applyServiceConnectionBody)
 }
 
+// defaultQuotaErr refuses a default quota with a limit that is not a whole number. A form sends an older row's quota back
+// as it read it: what is stored passes.
+func defaultQuotaErr(quota, stored any) *httpx.HTTPError {
+	limits, _ := quota.(map[string]any)
+	if key := externalservice.DefaultQuotaNotWhole(limits); key != "" && !reflect.DeepEqual(quota, stored) {
+		return httpx.BadRequest("quota." + key + " must be a whole number")
+	}
+	return nil
+}
+
+func defaultQuotaOf(cfg map[string]any) any {
+	provisioning, _ := cfg["provisioning"].(map[string]any)
+	return provisioning["quota"]
+}
+
 // externalServiceUpdateQuota handles PUT /{id}/quota: config.provisioning.quota = body (the whole
 // quota object is stored; nothing is pushed to the provider from here).
 func (h *Handler) externalServiceUpdateQuota(w http.ResponseWriter, r *http.Request) {
@@ -850,8 +871,8 @@ func (h *Handler) externalServiceUpdateQuota(w http.ResponseWriter, r *http.Requ
 		}
 		var limits map[string]any
 		_ = json.Unmarshal(body, &limits) // not an object: stored as before, no limit is read from it
-		if key := externalservice.DefaultQuotaNotWhole(limits); key != "" {
-			return httpx.BadRequest("quota." + key + " must be a whole number")
+		if herr := defaultQuotaErr(limits, nil); herr != nil {
+			return herr
 		}
 		cfg := ensureConfig(doc)
 		prov := ensureMap(cfg, "provisioning")

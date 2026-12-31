@@ -384,8 +384,9 @@ there, is answered by one pure function, `rbac.Decide` (`internal/platform/rbac/
 what the role grants, the entry in the project and any token limits) and ask it. Three rules stand outside it: the
 list of projects (`project.Service.ListForSub`) selects by the same rule of who sees a project in
 its query, nobody gives a role with more than their own (`rbac.Covers`), and `org.Service` lets
-only an `OWNER` or `ADMIN` edit an organization and only an `OWNER` delete it, whatever a custom
-role holds. Nothing is cached: a right that is taken away is gone at the next request. Two things
+only an `OWNER` delete an organization, whatever a custom role holds. So `organization:delete` is
+not among the permissions a custom role can be given (`rbac.OwnerOnly`); a role that got it before
+v0.20.0 keeps it without effect, as `*` and `organization:*` do. Nothing is cached: a right that is taken away is gone at the next request. Two things
 follow:
 
 - **A refusal says what is missing.** The `403` carries the permission, the place and the caller's
@@ -491,7 +492,8 @@ membership alone; `MEMBER`, `ADMIN`, `OWNER` and a project `OWNER` all hold it. 
 and are left out without it, never sent as zero. In search, bills need
 `billing_profile:read_invoices`. Where another organization owns the paying profile, both are asked in that
 organization: without them `cost-info` still shows the project's own costs, and nothing of the profile's.
-The project's billing summary and the `unpaidBills` count do not ask there; they stay open as described below.
+The project's billing summary and the `unpaidBills` count ask there too: without `billing_profile:read` the summary
+is the profile's `id`, `status` and `currency`, and without `billing_profile:read_invoices` the count is `0`.
 The list of a project's providers (`GET /project/{id}/service`, one of them by id, and its locations) is open to
 everyone who can open the project: the console builds its menus from it. The member list of a project needs
 `project:cloud_resource:read` or `project:manage_members`.
@@ -526,9 +528,9 @@ organization that owns the profile, so it answers the profile's summary with its
 credits to every member of the organization, whatever their role. The project's billing summary
 (`GET /project/{id}/billing`, the MCP tool `get_project_billing`) asks only that the caller can
 open the project, so it answers the paying profile and its balance to every member of the project,
-whatever their role. The project's resource statistics (`GET /project/{id}/resource/count`) ask
+whatever their role, if the project's own organization owns that profile. The project's resource statistics (`GET /project/{id}/resource/count`) ask
 only for `project:cloud_resource:read`, and their `unpaidBills` field is the number of `SENT`
-bills of the paying profile: such a member reads how many bills are unpaid, not the bills. And a
+bills of the paying profile: such a member reads how many bills are unpaid, not the bills, again only of a profile of the project's own organization. And a
 project `OWNER` holds ADMIN-level permissions on that project, so `cost-info` and search there
 still show them the balance and the bills of the profile that pays for it, if the project's own organization owns that profile.
 

@@ -1,12 +1,13 @@
 import { useState, type ReactNode } from "react"
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom"
-import { BarChart3, Plus } from "lucide-react"
+import { BarChart3, Building2, Plus } from "lucide-react"
+import { EmptyState } from "@/components/empty-state"
 import { InvoiceRoundingNote } from "@/components/invoice-rounding-note"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { fmtMoney, forecastExplanation } from "@/lib/format"
-import { useBillingBills, useBillingSummary, useOrgCostInfo, useProjectId } from "@/lib/hooks"
+import { paidElsewhere, useBillingBills, useBillingSummary, useOrgCostInfo, useProjectId } from "@/lib/hooks"
 import type { BillingSummary, CostInfo } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -32,6 +33,15 @@ export default function BillingLayout() {
   // Observe History's loaded pages without requesting bills on other tabs.
   const { rows: bills } = useBillingBills(summary?.id, false)
   const noteAboveHistory = pathname === `${base}/history` && bills.some((bill) => bill.status === "OPEN")
+
+  if (paidElsewhere(summary)) {
+    return (
+      <>
+        <PageHeader title="Billing" />
+        <PaidElsewhere />
+      </>
+    )
+  }
 
   return (
     <>
@@ -82,6 +92,16 @@ export default function BillingLayout() {
       {noteAboveHistory && <div className="mb-3"><InvoiceRoundingNote /></div>}
       <Outlet />
     </>
+  )
+}
+
+export function PaidElsewhere() {
+  return (
+    <EmptyState
+      icon={Building2}
+      title="Another organization pays for this project"
+      hint="Its billing profile, bills and payment methods are shown to members of that organization. The project's own costs are on the dashboard."
+    />
   )
 }
 

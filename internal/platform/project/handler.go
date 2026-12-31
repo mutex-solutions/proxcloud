@@ -662,7 +662,8 @@ func (h *Handler) Routes(r chi.Router) {
 }
 
 // billingSummary returns the project's billing-profile summary. Project-membership-gated via
-// GetProject; the profile id is the project's own (if set) else the owning org's.
+// GetProject; the profile id is the project's own (if set) else the owning org's. Who may not read a profile
+// that another organization owns (mayReadPayer) gets its id, status and currency only.
 func (h *Handler) billingSummary(w http.ResponseWriter, r *http.Request) {
 	u, err := h.users.Require(r.Context(), httpx.RC(r.Context()).Sub)
 	if err != nil {
@@ -694,6 +695,15 @@ func (h *Handler) billingSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	if bp == nil {
 		h.fail(w, httpx.NotFound("Billing profile not found"))
+		return
+	}
+	full, err := h.mayReadPayer(r.Context(), u.Sub, p, bpID, rbac.BillingProfileRead)
+	if err != nil {
+		h.fail(w, httpx.AccessUnchecked(err))
+		return
+	}
+	if !full {
+		httpx.OK(w, billing.ToPayerSummary(bp))
 		return
 	}
 	httpx.OK(w, billing.ToSummary(bp).WithFinancials(r.Context(), h.billing, time.Now().UTC()))

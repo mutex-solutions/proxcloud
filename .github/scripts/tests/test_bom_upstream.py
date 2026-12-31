@@ -153,6 +153,17 @@ class RowsTests(unittest.TestCase):
             self.assertIn(newest, versions)
         self.assertIn(re.search(r"^kubernetes:\n  version: (\S+)", (ROOT / bu.BOM).read_text(), re.M).group(1), versions)
 
+    def test_images_of_the_cluster_chart_and_the_services_cluster_are_pinned_by_digest(self):
+        # A tag can be published again. The row reads the digest too, so a new version is not taken with the old one's.
+        entries = {e["row"].name: e for e in bu.pins([ROOT], bu.ROWS)}
+        for name in ("proxmox-csi-controller", "csi-attacher", "csi-provisioner", "csi-resizer"):
+            for ref in entries[name]["refs"] or [""]:
+                self.assertRegex(ref, r":v[\d.]+@sha256:[0-9a-f]{64}$", name)
+        services = re.search(r"^  kube_vip: (\S+)", (ROOT / bu.INSTALLER).read_text(encoding="utf-8"), re.M).group(1)
+        vip = next(e for e in bu.pins([ROOT], bu.ROWS) if e["row"].name == "kube-vip" and e["version"] == services.split("@")[0])
+        self.assertEqual(vip["refs"], ["ghcr.io/kube-vip/kube-vip:" + services])
+        self.assertRegex(services, r"@sha256:[0-9a-f]{64}$")
+
     def test_every_alpine_pin_has_the_form_its_row_looks_for(self):
         # Else the run on main says "does not list the pinned version", after the merge.
         self.assertEqual([(e["row"].name, e["version"]) for e in bu.pins([ROOT], bu.ROWS)

@@ -153,6 +153,12 @@ func TestOpenAPIProjectUsageOperations(t *testing.T) {
 			} else if props["paging"] != nil {
 				t.Error("unexpected paging")
 			}
+			if either, ok := data["anyOf"].([]any); ok && tc.path == "{id}/billing" { // the short answer of who may not read the profile
+				if len(either) != 2 || either[1].(map[string]any)["$ref"] != "#/components/schemas/BillingPayerSummary" {
+					t.Errorf("answers %v", either)
+				}
+				data = either[0].(map[string]any)
+			}
 			if data["$ref"] != "#/components/schemas/"+tc.data {
 				t.Errorf("data %v, want %s", data, tc.data)
 			}

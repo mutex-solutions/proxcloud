@@ -53,10 +53,17 @@ type PermissionMeta struct {
 	ResourceType string `json:"resourceType"`
 }
 
-// AllPermissionMeta returns metadata for every permission, in declaration order.
+// OwnerOnly reports whether p is a right of an organization's OWNER alone, which a custom role cannot be given: only an
+// owner deletes an organization (org.Service.DeleteOrganization).
+func OwnerOnly(p string) bool { return p == OrganizationDelete }
+
+// AllPermissionMeta returns metadata for every permission a custom role can be given, in declaration order.
 func AllPermissionMeta() []PermissionMeta {
 	out := make([]PermissionMeta, 0, len(AllPermissions))
 	for _, k := range AllPermissions {
+		if OwnerOnly(k) {
+			continue
+		}
 		out = append(out, PermissionMeta{Key: k, Description: descriptions[k], ResourceType: ResourceType(k)})
 	}
 	return out

@@ -57,14 +57,26 @@ func TestValidateRoleName(t *testing.T) {
 }
 
 func TestValidateRolePermissions(t *testing.T) {
-	if err := validateRolePermissions(nil); err == nil || !strings.Contains(err.Error(), "must not be empty") {
+	if err := validateRolePermissions(nil, nil); err == nil || !strings.Contains(err.Error(), "must not be empty") {
 		t.Errorf("empty perms = %v, want must-not-be-empty", err)
 	}
-	if err := validateRolePermissions([]string{"organization:read", "project:*"}); err != nil {
+	if err := validateRolePermissions([]string{"organization:read", "project:*"}, nil); err != nil {
 		t.Errorf("valid perms = %v, want nil", err)
 	}
-	if err := validateRolePermissions([]string{"organization:read", "bogus"}); err == nil || !strings.Contains(err.Error(), "Invalid permission: 'bogus'") {
+	if err := validateRolePermissions([]string{"organization:read", "bogus"}, nil); err == nil || !strings.Contains(err.Error(), "Invalid permission: 'bogus'") {
 		t.Errorf("bad perm = %v, want invalid-permission", err)
+	}
+}
+
+// Only an owner deletes an organization, so a custom role is not given that right; a role that got it earlier can still be
+// edited.
+func TestARoleIsNotGivenTheRightToDeleteTheOrganization(t *testing.T) {
+	perms := []string{"organization:read", "organization:delete"}
+	if err := validateRolePermissions(perms, []string{"organization:read"}); err == nil || !strings.Contains(err.Error(), "Only an organization owner") {
+		t.Errorf("err = %v, want a refusal that names the owner", err)
+	}
+	if err := validateRolePermissions(perms, perms); err != nil {
+		t.Errorf("a role that holds it already cannot be saved: %v", err)
 	}
 }
 

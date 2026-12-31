@@ -35,7 +35,8 @@ func TestProjectPaidByAnotherOrganizationShowsItsOwnCosts(t *testing.T) {
 	payer := f.org("payer", map[string]string{"p-owner": rbac.RoleOwner, "both": rbac.RoleMember})
 	other := f.org("attached", map[string]string{"a-owner": rbac.RoleOwner, "a-member": rbac.RoleMember, "both": rbac.RoleMember})
 	mustInsert(t, f.db, "billingConfiguration", pgdoc.M{"baseCurrency": "USD"})
-	mustInsert(t, f.db, "billingProfile", pgdoc.M{"_id": "bp", "organizationId": payer, "status": billing.StatusActive, "currency": "USD"})
+	mustInsert(t, f.db, "billingProfile", pgdoc.M{"_id": "bp", "organizationId": payer, "status": billing.StatusActive, "currency": "USD",
+		"email": "payer@example.com", "phoneNumber": "+15550100", "firstName": "Pat", "lastName": "Payer", "company": true, "companyName": "Payer Ltd"})
 	p, err := f.projects.Insert(context.Background(), &project.Project{Name: "shared", Status: project.StatusEnabled, OrganizationID: other, BillingProfileID: "bp",
 		Memberships: []project.Membership{{Sub: "a-member", Role: project.RoleMember}, {Sub: "a-owner", Role: project.RoleOwner}, {Sub: "both", Role: project.RoleMember}}})
 	if err != nil {
@@ -57,7 +58,20 @@ func TestProjectPaidByAnotherOrganizationShowsItsOwnCosts(t *testing.T) {
 		if got := string(data["currentMonthCosts"]); got != "7" {
 			t.Errorf("%s: the project's own costs = %s, want 7", sub, got)
 		}
-		code, body := f.do(sub, http.MethodGet, "/search/"+p.ID, "")
+		code, body := f.do(sub, http.MethodGet, "/project/"+p.ID+"/billing", "")
+		var summary struct{ Data map[string]json.RawMessage }
+		if err := json.Unmarshal([]byte(body), &summary); code != http.StatusOK || err != nil {
+			t.Fatalf("%s: billing summary %d %s", sub, code, body)
+		}
+		if _, sent := summary.Data["accountCredit"]; sent != all || strings.Contains(body, "Payer Ltd") != all || !all && len(summary.Data) != 3 ||
+			string(summary.Data["id"]) != `"bp"` || string(summary.Data["status"]) != `"ACTIVE"` || string(summary.Data["currency"]) != `"USD"` {
+			t.Errorf("%s: billing summary %s, want all of it = %v, and else id, status and currency", sub, body, all)
+		}
+		code, body = f.do(sub, http.MethodGet, "/project/"+p.ID+"/resource/count", "")
+		if want := map[bool]string{false: `"unpaidBills":0`, true: `"unpaidBills":1`}[all]; code != http.StatusOK || !strings.Contains(body, want) {
+			t.Errorf("%s: resource count %d %s, want %s", sub, code, body, want)
+		}
+		code, body = f.do(sub, http.MethodGet, "/search/"+p.ID, "")
 		if found := strings.Contains(body, "bill-of-both"); code != http.StatusOK || found != all {
 			t.Errorf("%s: search %d, the profile's bill shown = %v, want %v", sub, code, found, all)
 		}

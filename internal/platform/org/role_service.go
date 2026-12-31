@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
@@ -26,7 +27,7 @@ func (s *RoleService) Create(ctx context.Context, orgID, name, description strin
 	if err := validateRoleName(normalized); err != nil {
 		return nil, err
 	}
-	if err := validateRolePermissions(permissions); err != nil {
+	if err := validateRolePermissions(permissions, nil); err != nil {
 		return nil, err
 	}
 	exists, err := s.repo.ExistsRoleByOrgAndName(ctx, orgID, normalized)
@@ -52,7 +53,7 @@ func (s *RoleService) Update(ctx context.Context, roleID, orgID string, descript
 		return nil, err
 	}
 	if permissions != nil {
-		if err := validateRolePermissions(permissions); err != nil {
+		if err := validateRolePermissions(permissions, role.Permissions); err != nil {
 			return nil, err
 		}
 		role.Permissions = permissions
@@ -118,13 +119,18 @@ func validateRoleName(name string) error {
 	return nil
 }
 
-func validateRolePermissions(permissions []string) error {
+// validateRolePermissions checks the permissions of a custom role; had is what the role holds already: an owner's right in
+// it gives nothing, and must not keep the role from being edited.
+func validateRolePermissions(permissions, had []string) error {
 	if len(permissions) == 0 {
 		return httpx.BadRequest("Permissions must not be empty")
 	}
 	for _, p := range permissions {
 		if !rbac.IsValidPermission(p) {
 			return httpx.BadRequest(fmt.Sprintf("Invalid permission: '%s'", p))
+		}
+		if rbac.OwnerOnly(p) && !slices.Contains(had, p) {
+			return httpx.BadRequest(fmt.Sprintf("Only an organization owner has '%s': a custom role cannot be given it", p))
 		}
 	}
 	return nil

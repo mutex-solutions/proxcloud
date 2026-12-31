@@ -744,5 +744,14 @@ func TestOrganizationUpdateNeedsItsPermission(t *testing.T) {
 		f.want(sub, http.MethodPut, "/organizations/"+o, `{"name":"not mine"}`, http.StatusForbidden)
 	}
 	f.person("out")
-	f.want("out", http.MethodPut, "/organizations/"+o, `{"name":"not mine"}`, http.StatusBadRequest)
+	f.want("out", http.MethodPut, "/organizations/"+o, `{"name":"not mine"}`, http.StatusNotFound)
+	// Only an owner deletes it. A role from before that rule, or with every right, is told so as any other: 403.
+	for _, sub := range []string{"adam", "del"} {
+		f.want(sub, http.MethodDelete, "/organizations/"+o, "", http.StatusForbidden)
+	}
+	if code, body := f.do("olga", http.MethodGet, "/organizations/"+o+"/roles/permissions", ""); code != http.StatusOK || strings.Contains(body, rbac.OrganizationDelete) {
+		t.Errorf("the permissions a role can be given: %d %s", code, body)
+	}
+	f.want("olga", http.MethodPost, "/organizations/"+o+"/roles", `{"name":"CLOSER","permissions":["organization:delete"]}`, http.StatusBadRequest)
+	f.want("olga", http.MethodDelete, "/organizations/"+o, "", http.StatusOK)
 }
