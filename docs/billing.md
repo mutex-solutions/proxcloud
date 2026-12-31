@@ -1558,7 +1558,8 @@ redeems a code into a **promotional credit**:
 2. Guard `promotionCodesEnabled` on `billingConfiguration`.
 3. `validateRedeemable` — case-insensitive code lookup; reject blank/missing
    (`Invalid code. `), `DISABLED`, before-`validFrom`, after-`validUntil`, or an
-   org not in `targetOrganizationIds`.
+   org not in `targetOrganizationIds`. A code whose stored `amount` is not above 0 is refused too
+   (`This promotion code has no valid amount`), so it never uses up the organization's redemption.
 4. Reject if already redeemed by this org
    (`promotionCodeRedemption`, dedup key `promotionCodeId + organizationId`).
 5. Mint a `PromotionalCredit` (`initialAmount` = `remainingAmount` = the code

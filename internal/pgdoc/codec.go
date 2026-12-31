@@ -7,10 +7,9 @@ import (
 )
 
 // Documents are stored as plain JSON honouring the `json` struct tags: times
-// become RFC3339 strings, money (shopspring/decimal) becomes a JSON number
-// (preserved at full precision by Postgres jsonb's numeric storage), and every
-// number in a free-form value decodes back through json.Number so int/float
-// round-trips are stable. The filter translator + expression indexes read the
+// become RFC3339 strings and money (shopspring/decimal) becomes a quoted decimal
+// string ("12.5"), so a free-form reader (M) gets money back as a string, and a
+// plain JSON number as a float64. The filter translator + expression indexes read the
 // field text directly (times via the IMMUTABLE pgdoc_ts() helper, money via a
 // numeric cast); no ext-JSON wrappers.
 //
