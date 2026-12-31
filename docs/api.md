@@ -2813,6 +2813,20 @@ another request added after you read them. From v0.18.0 `data.expected` guards a
 [{"name", "databases", "roles"}]}`, as `database.databases` and `database.users` of the row had them. They are compared with what is in place when the change is
 written, in any order and without the owners. Without `expected` nothing is compared, as before. The customer's console always sends it.
 
+From v0.20.0 a user that `MANAGE_ACCESS` leaves out of a PostgreSQL database can no longer sign in, usually after some seconds and
+within about a minute while the database runs. Before, such a user kept its login. The answer does not wait for it: until the removal is complete the row has
+`database.removing_users: [{"name", "message"}]`, with `message` only when the server refuses the change. The field is absent when no user is
+being removed. The objects that the user owns stay. Two actions, for PostgreSQL alone (`400` on another engine), are about roles that can
+sign in and are not in the list: users removed before v0.20.0, users that a restore brought back, and roles made with SQL.
+
+- `LIST_UNMANAGED_USERS` with empty `data` answers `{"result": {"users": ["old_user"]}}`.
+- `REMOVE_UNMANAGED_USER` with `{"username": "old_user"}` takes the login and the password of the role away and ends its
+  connections. It answers `{"result": "REMOVED"}`, and `404` for a name that is not on that list.
+
+Both answer `503` with `errors.details.reason` = `users_unreachable` when the portal cannot reach the database, and `409` when the
+portal's login may not change the role
+([managed-dbaas.md](managed-dbaas.md#a-removed-postgresql-user)).
+
 From v0.18.0 `CREATE_BACKUP` of a database answers `{"result": "BACKING_UP", "requestedAt": "2026-12-24T12:00:00Z"}`. The run you asked for has a
 `createdAt` in `LIST_BACKUPS` that is not before it. An earlier run may still be on its way and end after your request.
 

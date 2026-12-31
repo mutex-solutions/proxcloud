@@ -1,6 +1,7 @@
 package project
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -55,5 +56,35 @@ func TestDatabaseExtensionsRejectInvalidData(t *testing.T) {
 		if w := callReadInvariantAction(t, h, p, es, cr, action, map[string]any{"database": "app"}); w.Code != http.StatusNotFound {
 			t.Fatalf("%s, other project: %d %s", action, w.Code, w.Body)
 		}
+	}
+}
+
+// The fixture has no server, and no Secret to sign in with.
+func (a *readInvariantAPI) GetSecretData(context.Context, string, string) (map[string][]byte, error) {
+	return nil, nil
+}
+
+func TestUnmanagedDatabaseUserActions(t *testing.T) {
+	for engine := range dbaas.Capabilities {
+		h, a, p, es, cr := readInvariantFixture(engine, 1, false)
+		for action, data := range map[string]map[string]any{"LIST_UNMANAGED_USERS": {}, "REMOVE_UNMANAGED_USER": {"username": "old"}} {
+			code, text := http.StatusBadRequest, "does not support "+action
+			if engine == dbaas.EnginePostgreSQL {
+				code, text = http.StatusServiceUnavailable, "could not reach the database"
+			}
+			if w := callReadInvariantAction(t, h, p, es, cr, action, data); w.Code != code || !strings.Contains(w.Body.String(), text) || a.applies != 0 {
+				t.Errorf("%s: %s: %d %s", engine, action, w.Code, w.Body)
+			}
+		}
+	}
+	h, _, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 1, false)
+	for _, data := range []map[string]any{{}, {"username": 1}, {"username": ""}} {
+		if w := callReadInvariantAction(t, h, p, es, cr, "REMOVE_UNMANAGED_USER", data); w.Code != http.StatusBadRequest {
+			t.Errorf("%v: %d %s", data, w.Code, w.Body)
+		}
+	}
+	p.ID = "different"
+	if w := callReadInvariantAction(t, h, p, es, cr, "LIST_UNMANAGED_USERS", nil); w.Code != http.StatusNotFound {
+		t.Errorf("other project: %d %s", w.Code, w.Body)
 	}
 }

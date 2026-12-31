@@ -109,6 +109,25 @@ FROM pg_available_extensions ORDER BY name;
 
 To enable `pg_trgm`, run `CREATE EXTENSION IF NOT EXISTS "pg_trgm";`. To disable it after checking your application, run `DROP EXTENSION "pg_trgm" RESTRICT;`. If PostgreSQL refuses, resolve the dependency instead of forcing removal.
 
+### Remove a PostgreSQL user
+
+Take the user off the list under **Databases & users**. The old password stops working within about a minute while the database is running, usually after some seconds, and the user loses the access to databases that you gave it here. Until that is done the page shows the user under **Being removed**. If the database is away, the removal goes on when it is back.
+
+- **Tables and other objects the user owns stay**, and so does all data.
+- **Open connections end a few minutes later**, when the platform can reach the database. If it cannot, they stay until they close. To end them at once, run `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'old_user';` with the login under **Connection**, or restart the database.
+- **You can add the name again at any time.** The user gets a new password, which works at once.
+
+**Can still sign in, not managed here** lists users that are in the database but not on your list. There are three reasons: you removed them before your platform had version 0.20.0, when a removed user could still sign in; the database was restored from a backup, which brings back users you removed since; or somebody made them with SQL. Look through the names and choose **Remove** for each one that should not have access. It can no longer sign in, and its connections end. The platform removes none of them by itself.
+
+If the page says that the database could not be reached, look yourself:
+
+```sql
+SELECT rolname FROM pg_roles WHERE rolcanlogin;
+ALTER ROLE "old_user" NOLOGIN PASSWORD NULL;
+```
+
+The first line also shows `postgres`, `app`, `streaming_replica` and the users on your list. Do not change those.
+
 ## MariaDB
 
 Where your location offers startup plugins for your MariaDB 11.8 cluster, the **Plugins** tab shows them for **all instances**: `locales`, `metadata_lock_info` and `query_response_time`. Choose **Edit cluster settings**, select the whole set you want and choose **Apply and restart**. All instances restart one after the other and open connections close. A plugin that you clear is removed, also one that your location no longer offers. The status is **Pending**, with the number of instances checked so far, until every instance runs the requested set. Then it is **Verified**. **Failed** means that an instance cannot start with it. While the status is **Pending** or **Failed** you can clear plugins, also when the database is not ready, but not add any.
@@ -120,6 +139,7 @@ Some things work differently for a MariaDB database:
 - **A restore makes a new database from one backup.** [Below](#restore-a-mariadb-backup) is what comes along and what does not.
 - **The number of instances cannot be changed.** Choose it when you create the database. To get from one instance to more later, create a new, empty database with more instances and copy your data into it with a dump, for example with `mariadb-dump`. **A restore does not get you there**: a backup of one instance starts one instance only. The new database has a new address, and it lacks what is written after the dump. Move your application, then delete the old database: until then you pay for both.
 - **A new password is shown once the database takes it**, usually after a few seconds and within a minute. It needs all instances of the database ready. If none is shown, the page says what holds: nothing was changed, or your old password is back and was checked, or it is being put back and could not be checked yet. In the last case, try the old one after a few minutes, and set a new password again if it is refused. Until it is checked, the page shows no connection details.
+- **A user you remove is deleted from the database.** Its open connections stay until they close.
 - **The version cannot be changed.** To move to another one, copy your data into a new database the same way.
 - **The memory is used without a setting.** From version 0.7.0 of the platform's database chart (the row **Platform**) half of it caches your data, unless you set `innodb_buffer_pool_size` yourself, and `max_connections` is the only limit on connections. On an older version the user `app` can open 20 connections and a user you made 10.
 - **A replica that loses its place is made again by itself**, from version 0.7.0 on, when the database has backups. It is away meanwhile; the instance you write to goes on. For most errors this begins after about five minutes. Until then the console refuses to restart the database, to resize it or to change its settings, because that would stop it: try again a few minutes later. If your database shows that not all instances are ready and nobody can write, ask your operator at once: when the instance you write to goes away while another one is broken, the database can stay read-only until your operator acts. The backup taken for it stays in your list. If the database is too large for a backup at your location, this does not work: the replica stays away and the database does not become ready. Ask your operator then.

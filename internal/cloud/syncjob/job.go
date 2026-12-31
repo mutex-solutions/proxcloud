@@ -1217,6 +1217,15 @@ func (j *Job) SweepDatabases(ctx context.Context) {
 	})
 }
 
+// FinishUserRemovals goes on with the users that were removed from PostgreSQL databases (dbaas.FinishUserRemovals).
+func (j *Job) FinishUserRemovals(ctx context.Context) {
+	j.eachDbaas(ctx, func(es *externalservice.ExternalService, ds *dbaas.Service) {
+		if err := ds.FinishUserRemovals(ctx); err != nil {
+			j.log.Warn("syncjob: removed database users", "serviceId", es.ID, "err", err)
+		}
+	})
+}
+
 // ExpireBackups gives the backup buckets on the platform's own store their expiry rules (dbaas.ExpireOldBackups), and the
 // databases on an operator's store the key of their project (dbaas.LimitBackupKeys).
 func (j *Job) ExpireBackups(ctx context.Context) {

@@ -608,7 +608,8 @@ sequenceDiagram
   opensearch; from v0.19.1 `true`, `false`, `yes`, `no`, `on`, `off`, `y`, `n` and `null` are no names, except on opensearch;
   a postgresql user name cannot start with `pg_` or `cnpg_`, which PostgreSQL and CloudNativePG keep for their own roles;
   new passwords are returned once; with `expected: {databases, users}`, the lists as they were read, a change over other
-  lists is a `409`), `RESET_USER_PASSWORD {username}`,
+  lists is a `409`), `RESET_USER_PASSWORD {username}`, and for postgresql `LIST_UNMANAGED_USERS` and
+  `REMOVE_UNMANAGED_USER {username}` ([a removed PostgreSQL user](#a-removed-postgresql-user)),
   `GET_LOGS {lines?}` (tail of every pod's engine log), `SET_PARAMETERS {parameters}` (the
   whole desired runtime-settings set, allowlisted per engine in `parameters.go`; a request
   without `parameters` answers `400`, `{}` clears every setting; a value is a string, and an
@@ -1120,7 +1121,8 @@ location has machines for, says why, and reads the file's limit again right befo
   it may have scaled the database all the same. **What the portal cannot see:** a database that was scaled to one instance and back,
   when the sync to one instance failed, also if the later one succeeded. Restore a file from that time into one instance, whatever the list says.
 - `app` gets a password of its own. **The other users of the source come along with the passwords they had**, also those that
-  were deleted after the backup. `MANAGE_ACCESS` of the new database does not list them.
+  were deleted after the backup. `MANAGE_ACCESS` of the new database does not list them. In a restored PostgreSQL database the console
+  shows them as [users that can still sign in](#a-removed-postgresql-user).
 
 A copy that the API made before v0.18.0 without the source's password never started, and the upgrade does not repair it. A copy that runs,
 because somebody copied the password by hand, is fine: leave it alone. Before you delete one that does not run, check that its source is
@@ -1996,6 +1998,57 @@ Read in the source of mariadb-operator 26.10.2 (`internal/controller/user_contro
 local cluster with three instances: the answer came after about a second, the new password worked and the old one was refused; with an
 instance away and with the webhook away nothing changed. The check of the old password after it was put back, and what the sync does with a
 reset that stayed open, ran only in tests against a fake cluster.
+
+### A removed PostgreSQL user
+
+CloudNativePG manages the roles in the list of its `Cluster` and leaves every other role as it is. Until v0.20.0
+`MANAGE_ACCESS` only took a removed user out of that list, so the role kept its login, its password and its memberships: **the
+user could still sign in**. From v0.20.0 a removal goes like this, on every chart version that has users (0.5.0 and later), without a
+new chart:
+
+1. The request writes a random password that nobody gets into the user's Secret, and the user stays in the values as
+   `{name, removed: true}`, which every chart renders as a role without `inRoles`. CloudNativePG sets the password and takes away the
+   memberships that the portal gave. This takes some seconds as a rule, and about a minute at most while the database runs.
+2. The [maintenance job](jobs-scheduling.md#maintenance-jobs) `databaseUsers` looks every minute. When the `Cluster` says that the
+   server has this password (`status.managedRolesStatus`), the user leaves the list and the Secret is deleted.
+3. The next run signs in to the database, takes the login of the role away (`NOLOGIN PASSWORD NULL`) and ends its open
+   connections. This needs the way from the portal to the database that extensions and system image updates use. Without it the job
+   tries for ten minutes and then logs the warning `the passwords of removed users no longer work`, with the database and the names. The old password
+   is refused all the same, but **connections that are open stay until they close**.
+
+The role itself stays, with every table and other object it owns, and with what somebody granted it by SQL.
+
+- **While it lasts** the row of the database has `database.removing_users: [{name, message?}]`, and the console shows **Being
+  removed**. `message` is what CloudNativePG says when it cannot change the role. A restart of the API or a database that is
+  away delays the removal; the job goes on with it.
+- **A user who is added again** with the same name gets a new password that works at once, also during the removal.
+- The annotation `proxcloud.io/removed-users` on the database's Application holds the names between steps 2 and 3. Leave it alone.
+
+**Users that were removed before v0.20.0 can still sign in**, and so can those that a restore brings back. The portal does
+not lock them by itself, because a customer may have made a role with SQL on purpose. The console lists such roles
+under **Databases & users** as **Can still sign in, not managed here**, each with **Remove**, which does step 3 at once. The API has
+`LIST_UNMANAGED_USERS` and `REMOVE_UNMANAGED_USER`. PostgreSQL's and CloudNativePG's own roles and `app` are not listed. With SQL, as `postgres`:
+
+```sql
+SELECT rolname FROM pg_roles WHERE rolcanlogin;
+ALTER ROLE "old_user" NOLOGIN PASSWORD NULL;
+SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'old_user';
+```
+
+The first one also lists `postgres`, `app`, `streaming_replica` and the users in the portal's list: leave those. `NOLOGIN` does not hold for a
+user in the list, because CloudNativePG gives the login back.
+
+The other engines were not affected:
+
+| Engine | A removed user |
+|---|---|
+| MariaDB | mariadb-operator drops the user. Connections that are open stay until they close |
+| OpenSearch | the operator deletes the user through the security API |
+| Valkey | the user leaves the ACL file, which the operator loads again; Valkey then closes the user's connections |
+| MySQL, FerretDB, Kafka | the portal manages no users besides the account of the connection details |
+
+Read in the source of CloudNativePG 1.29.1 (`internal/management/controller/roles`) and of the other operators. The SQL ran against
+PostgreSQL 17; the steps with CloudNativePG ran in tests against a fake that keeps a role out of the list as it is.
 
 ## Vertical autoscale (opt-in, surcharge-priced)
 

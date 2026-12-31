@@ -225,7 +225,7 @@ func TestSetAccess(t *testing.T) {
 		t.Errorf("owner-less database must default to its first user, got %v", logs["owner"])
 	}
 
-	// Re-declaring without bob removes bob's Secret and keeps alice's password stable.
+	// Re-declaring without bob locks bob out (postgres_users_test.go) and keeps alice's password stable.
 	alicePassword := created["alice"]
 	created2, err := svc.SetAccess(context.Background(), spec.ProjectID, spec.ID, EnginePostgreSQL,
 		[]DBDatabase{{Name: "orders", Owner: "alice"}}, []DBUser{{Name: "alice", Databases: []string{"orders"}}}, nil, nil)
@@ -238,8 +238,8 @@ func TestSetAccess(t *testing.T) {
 	if data, _ := api.GetSecretData(context.Background(), ns, UserSecretName(spec.ID, "alice")); string(data["password"]) != alicePassword {
 		t.Error("alice's password must survive an unrelated change")
 	}
-	if data, _ := api.GetSecretData(context.Background(), ns, UserSecretName(spec.ID, "bob")); data != nil {
-		t.Error("a removed user must lose its secret")
+	if data, _ := api.GetSecretData(context.Background(), ns, UserSecretName(spec.ID, "bob")); !strings.HasPrefix(string(data["password"]), lockedPrefix) {
+		t.Error("a removed user must lose its password")
 	}
 
 	// Rotation is scoped to the named user and returns the new password once.
@@ -259,12 +259,12 @@ func TestSetAccess(t *testing.T) {
 	if _, err := svc.ResetUserPassword(context.Background(), spec.ProjectID, spec.ID, "bob"); err == nil {
 		t.Error("rotating a user that does not exist must fail")
 	}
-	// A rejected list must not write anything: bob stays gone.
+	// A rejected list must not write anything: carol gets no secret.
 	if _, err := svc.SetAccess(context.Background(), spec.ProjectID, spec.ID, EnginePostgreSQL, nil,
-		[]DBUser{{Name: "bob"}, {Name: "DROP TABLE"}}, nil, nil); err == nil {
+		[]DBUser{{Name: "carol"}, {Name: "DROP TABLE"}}, nil, nil); err == nil {
 		t.Fatal("an invalid list must be rejected")
 	}
-	if data, _ := api.GetSecretData(context.Background(), ns, UserSecretName(spec.ID, "bob")); data != nil {
+	if data, _ := api.GetSecretData(context.Background(), ns, UserSecretName(spec.ID, "carol")); data != nil {
 		t.Error("a rejected list must not create secrets")
 	}
 

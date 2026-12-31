@@ -7,7 +7,8 @@
 // RESIZE / RESIZE_STORAGE / SCALE_REPLICAS / RESTART / RESET_PASSWORD / SET_ALLOWED_CIDRS /
 // UPGRADE / UPDATE_SYSTEM_IMAGE / SET_AUTOSCALE / SET_SSO / SET_CUSTOM_DOMAIN / MANAGE_ACCESS / RESET_USER_PASSWORD /
 // GET_LOGS / SET_PARAMETERS / SET_READ_ENDPOINT / SET_BACKUP / CREATE_BACKUP / LIST_BACKUPS /
-// SET_INDEX_POLICIES / LIST_EXTENSIONS / ENABLE_EXTENSION / DISABLE_EXTENSION / SET_POSTGRESQL_OPTIONS / SET_MARIADB_PLUGINS.
+// SET_INDEX_POLICIES / LIST_EXTENSIONS / ENABLE_EXTENSION / DISABLE_EXTENSION / SET_POSTGRESQL_OPTIONS / SET_MARIADB_PLUGINS /
+// LIST_UNMANAGED_USERS / REMOVE_UNMANAGED_USER.
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import {
@@ -49,6 +50,7 @@ import { firstTry, submissionFor, uncertainCreate, type Submission } from "@/lib
 import { fmtDateTime, timeAgo } from "@/lib/format"
 import { DatabaseBackups, LastGoodBackup } from "./DatabaseBackups"
 import { DatabaseExtensions } from "./DatabaseExtensions"
+import { DatabaseUnmanagedUsers } from "./DatabaseUnmanagedUsers"
 import { IDENT_RE, runtimeChoices } from "./runtimePolicy"
 import { backupCeiling, backupLocation, closesConnections } from "./backupPolicy"
 import { backUpFirst } from "./backupRuns"
@@ -1407,6 +1409,7 @@ function DatabaseDetail({
   const [autoscaleOpen, setAutoscaleOpen] = useState(false)
   const autoscaleOn = Number(d.autoscale_enabled) === 1
   const [accessOpen, setAccessOpen] = useState(false)
+  const removing = (d.removing_users as { name: string; message?: string }[] | undefined) ?? []
   const extensionKey = JSON.stringify([pid, resource.id, resource.externalId, resource.serviceId, resource.region, d.created_at])
   // As for backups, never borrow an offer from the first location for an ambiguous legacy row.
   const manage = !!backupScope && backupService?.status !== "DISABLED" && backupService?.provider === "dbaas"
@@ -1797,9 +1800,23 @@ function DatabaseDetail({
                       </div>
                     )}
                   </div>
+                  {removing.length > 0 && (
+                    <div role="status" className="grid gap-1 text-sm">
+                      <div className="text-xs text-muted-foreground">Being removed</div>
+                      {removing.map((u) => (
+                        <p key={u.name} className="[overflow-wrap:anywhere]">
+                          <span className="font-mono">{u.name}</span>{u.message && <>: the database refuses: <bdi>{u.message}</bdi></>}
+                        </p>
+                      ))}
+                      <p className="text-xs text-muted-foreground">
+                        While the database runs, the old password stops working within a minute. If the database is away, the removal goes on when it is back.
+                      </p>
+                    </div>
+                  )}
                   <div>
                     <Button size="sm" onClick={() => setAccessOpen(true)}>Manage</Button>
                   </div>
+                  {engine === "postgresql" && d.status === "READY" && <DatabaseUnmanagedUsers key={extensionKey} identity={extensionKey} act={act} />}
                 </CardContent>
               </Card>
             </TabsContent>
@@ -1965,7 +1982,10 @@ function DatabaseDetail({
           backupsOn={backupsOn}
           onSubmit={async (body) => {
             const res = await act("MANAGE_ACCESS", body)
-            onPatch({ databases: body.databases, users: body.users, os_roles: body.roles, sync_status: "OutOfSync" })
+            onPatch({
+              databases: body.databases, users: body.users, os_roles: body.roles, sync_status: "OutOfSync",
+              ...(engine === "postgresql" ? { removing_users: [...removing, ...body.expected.users].filter((u) => !body.users.some((x) => x.name === u.name)).map(({ name }) => ({ name })) } : {}),
+            })
             const creds = (res as { credentials?: Record<string, string> }).credentials
             if (creds && Object.keys(creds).length > 0) setNewCredentials(creds)
             toast.success("Databases and users updated")
@@ -3019,7 +3039,9 @@ function AccessDialog({
           <p className="text-xs text-muted-foreground">
             {usersOnly
               ? "Removing a user here removes it on the instance. Passwords are stored only on the database cluster; rotate to get a new one."
-              : "Removing an entry here removes it on the database — for a database that also drops its data. Passwords are stored only on the database cluster; rotate to get a new one."}
+              : engine === "postgresql"
+                ? "Removing a database here drops it with its data. A user you remove cannot sign in any more, usually within a minute. What the user owns stays. Passwords are stored only on the database cluster; rotate to get a new one."
+                : "Removing an entry here removes it on the database — for a database that also drops its data. Passwords are stored only on the database cluster; rotate to get a new one."}
           </p>
         </fieldset>
         {step && <p role="status" className="text-sm">{step}</p>}

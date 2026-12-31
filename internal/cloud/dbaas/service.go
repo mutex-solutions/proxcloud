@@ -77,6 +77,7 @@ type Service struct {
 	finalizeGrace time.Duration
 	textOrder     textOrderCheck
 	optionUse     optionUseCheck
+	roles         userRoles
 	rebuilds      *ImageRebuilds
 	actionDB      *pgdoc.DB
 	cleanup       CleanupStore
@@ -100,7 +101,7 @@ func New(cfg Config, serviceID string) (*Service, error) {
 
 // NewWithAPI builds a Service over a fake API (tests).
 func NewWithAPI(api K8sAPI, cfg Config, serviceID string) *Service {
-	return &Service{api: api, cfg: cfg, serviceID: serviceID, finalizeGrace: defaultFinalizeGrace, textOrder: pgTextOrder, optionUse: pgOptionUse}
+	return &Service{api: api, cfg: cfg, serviceID: serviceID, finalizeGrace: defaultFinalizeGrace, textOrder: pgTextOrder, optionUse: pgOptionUse, roles: pgUserRoles}
 }
 
 // Config exposes the provider config (read-only use: engine catalog, chart pin, limits).
@@ -1277,6 +1278,10 @@ func (s *Service) ResetPassword(ctx context.Context, projectID, dbID, engine str
 // reconciling a removed user must not find its Secret gone mid-flight). Passwords for NEW users
 // are generated here and returned ONCE, exactly like ResetPassword — nothing stores them.
 //
+// A user removed from PostgreSQL loses the password at once and leaves the list later (postgres_users.go). One that is added
+// again before that is in the list with a Secret, which gets the new password after the patch: until then it is locked, and
+// FinishUserRemovals could lock it over a password written before.
+//
 // was is what the caller had read when it made the lists, nil when it does not say. It is compared before a Secret is
 // written, and again with the values that the conditional write replaces.
 func (s *Service) SetAccess(ctx context.Context, projectID, dbID, engine string, dbs []DBDatabase, users []DBUser, roles []OSRole, was *AccessList) (map[string]string, error) {
@@ -1293,27 +1298,42 @@ func (s *Service) SetAccess(ctx context.Context, projectID, dbID, engine string,
 	ns := NamespaceFor(projectID)
 	created := map[string]string{}
 	wanted := map[string]bool{}
+	leaving := valueUsers(live, true)
+	var again []string
+	write := func(name string) error {
+		return s.api.ApplySecret(ctx, ns, UserSecretName(dbID, name),
+			map[string]string{"username": name, "password": created[name]}, s.passwordLabels(projectID, engine), nil)
+	}
 	for _, u := range users {
 		wanted[u.Name] = true
 		if existing[u.Name] {
 			continue
 		}
-		password, err := generatePassword()
-		if err != nil {
+		if created[u.Name], err = generatePassword(); err != nil {
 			return nil, err
 		}
-		if err := s.api.ApplySecret(ctx, ns, UserSecretName(dbID, u.Name),
-			map[string]string{"username": u.Name, "password": password}, s.passwordLabels(projectID, engine), nil); err != nil {
+		if slices.Contains(leaving, u.Name) {
+			again = append(again, u.Name)
+		} else if err := write(u.Name); err != nil {
 			return nil, fmt.Errorf("dbaas: apply user secret: %w", err)
 		}
-		created[u.Name] = password
 	}
-	if err := s.PatchDatabaseValues(ctx, dbID, func(values map[string]any) error {
+	if err := s.PatchDatabaseApp(ctx, dbID, func(app map[string]any) error {
+		values := appValues(app)
+		if values == nil {
+			return fmt.Errorf("dbaas: database %s: application carries no values", dbID)
+		}
 		if err := was.Unchanged(values); err != nil {
 			return err
 		}
+		out := usersValues(dbs, users)
+		if engine == EnginePostgreSQL {
+			out = append(out, removedUsers(values, wanted)...)
+			_, left := removedNote(app)
+			setRemovedNote(app, slices.DeleteFunc(left, func(name string) bool { return wanted[name] }))
+		}
 		values["databases"] = databasesValues(dbs, users)
-		values["users"] = usersValues(dbs, users)
+		values["users"] = out
 		if engine == EngineOpenSearch {
 			block, _ := values["opensearch"].(map[string]any)
 			if block == nil {
@@ -1326,12 +1346,26 @@ func (s *Service) SetAccess(ctx context.Context, projectID, dbID, engine string,
 	}); err != nil {
 		return nil, err
 	}
-	// Best-effort: a leftover Secret is inert (nothing references it) and the namespace GC
-	// reaps it with the database, so a failure here must not fail an applied change.
-	for name := range existing {
-		if !wanted[name] {
-			_ = s.api.DeleteSecret(ctx, ns, UserSecretName(dbID, name))
+	for _, name := range again {
+		if err := write(name); err != nil {
+			return nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, fmt.Sprintf(
+				"The databases and users were saved, but the new password of %s was not. Reset the password of each new user: %s",
+				name, strings.Join(slices.Sorted(maps.Keys(created)), ", "))).WithCause(err)
 		}
+	}
+	for name := range existing {
+		if wanted[name] {
+			continue
+		}
+		if engine == EnginePostgreSQL {
+			if _, err := s.lockUser(ctx, projectID, dbID, name); err != nil {
+				slog.WarnContext(ctx, "dbaas: a removed user is locked out by the next run of the job", "database", dbID, "error", err)
+			}
+			continue
+		}
+		// Best-effort: a leftover Secret is inert (nothing references it) and the namespace GC
+		// reaps it with the database, so a failure here must not fail an applied change.
+		_ = s.api.DeleteSecret(ctx, ns, UserSecretName(dbID, name))
 	}
 	return created, nil
 }
@@ -1429,13 +1463,8 @@ func (s *Service) accessUsernames(ctx context.Context, dbID string) (values map[
 		return nil, nil, fmt.Errorf("dbaas: database %s not found", dbID)
 	}
 	out := map[string]bool{}
-	list, _ := dig(app, "spec", "source", "helm", "valuesObject", "users").([]any)
-	for _, raw := range list {
-		if u, ok := raw.(map[string]any); ok {
-			if name, _ := u["name"].(string); name != "" {
-				out[name] = true
-			}
-		}
+	for _, name := range valueUsers(appValues(app), false) {
+		out[name] = true
 	}
 	return appValues(app), out, nil
 }

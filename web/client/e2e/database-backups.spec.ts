@@ -127,6 +127,7 @@ async function open(page: Page, fixture: Fixture) {
         if (fixture.change === "malformed-history") return { data: { result: [null] } }
         return { data: { result: [{ name: `copy-${row.id}`, phase: "completed" }, { name: `pending-${row.id}`, phase: "running" }] } }
       }
+      if (opts.body?.action === "LIST_UNMANAGED_USERS") return { data: { result: { users: [] } } }
       trace.writes.push({ path, cloud: opts.cloud, body: opts.body })
       if (fixture.refuse) throw new ApiError(fixture.refuse, fixture.refuse, fixture.because?.message ?? "Conflict", fixture.because)
       if (fixture.change === "bad-ack") return { data: { result: null } }

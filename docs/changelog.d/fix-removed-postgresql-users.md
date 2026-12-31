@@ -1,0 +1,8 @@
+### Upgrade notes
+
+- **Look for PostgreSQL users that were removed before this release: they can still sign in with their old password.** The upgrade does not lock them, because it cannot tell them from roles that somebody made with SQL on purpose. Tell your customers to open each PostgreSQL database under **Platform → Databases**, choose **Databases & users** and look at **Can still sign in, not managed here**, where **Remove** takes the login away. With SQL, `SELECT rolname FROM pg_roles WHERE rolcanlogin;` lists all logins; `postgres`, `app`, `streaming_replica` and the users on the page belong there, and `ALTER ROLE "old_user" NOLOGIN PASSWORD NULL;` locks another one. No new database chart is needed.
+
+### Fixed
+
+- **A user that is removed from a managed PostgreSQL database can no longer sign in.** Until now the user left the list in the console, but the database kept the login, the password and the access to databases. Now the password stops working within about a minute while the database is running, and the access given in the console is taken away. Tables and other objects of the user stay. Open connections end some minutes later when the portal can reach the database; otherwise they stay until they close. A removal that was interrupted is shown as **Being removed** and goes on by itself. This works on every database chart version that has users.
+- The console lists the users of a PostgreSQL database that can sign in and are not managed there, also those that a restore brought back, and can remove them. The API has `LIST_UNMANAGED_USERS` and `REMOVE_UNMANAGED_USER` for it, and `database.removing_users` in the row of a database.
