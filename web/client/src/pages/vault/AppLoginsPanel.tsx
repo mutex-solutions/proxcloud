@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { appCreateAllowed, validAppDraft, type AppCredential, type AppDraft, type AppList, type AppLogin } from './client'
+import { appCreateAllowed, appExpiryWarning, validAppDraft, type AppCredential, type AppDraft, type AppList, type AppLogin } from './client'
 import { useOperation, type PanelProps } from './operation'
 
 const empty: AppDraft = {name:'', path:'', days:90}
@@ -51,7 +51,9 @@ function ManageLogins({info,makeClient,lock}: PanelProps) {
       {list && <>
         {!list.logins.length ? <p>No application logins in this location.</p> : <ul className="divide-y rounded-md border px-3">
           {list.logins.map(l => <li key={l.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
-            <div><strong>{l.name}</strong> · <code>{l.path}</code><div className="text-sm">{l.state}{l.expiresAt && ` · Expires ${l.expiresAt}`}</div></div>
+            <div><strong>{l.name}</strong> · <code>{l.path}</code><div className="text-sm">{l.state}{l.expiresAt && ` · Expires ${l.expiresAt}`}</div>
+              {l.expiryWarningDays && <p role="status" className="text-sm font-semibold">{appExpiryWarning(l)}</p>}
+            </div>
             <Button size="sm" variant="outline" onClick={() => {clear(); setRevoke(l); setNotice('')}}>Revoke {l.name}…</Button>
           </li>)}
         </ul>}
@@ -77,6 +79,7 @@ function ManageLogins({info,makeClient,lock}: PanelProps) {
       </>}
     </fieldset>
     <p role="status">{busy ? 'Contacting Vault…' : notice}</p>
+    <p className="text-sm text-muted-foreground">Refresh the list to check expiry warnings. Vault does not send reminder emails.</p>
     <p className="text-sm text-muted-foreground">Lost the creation response? Inspect the login list and revoke the affected login before issuing a replacement.</p>
   </section>
 }

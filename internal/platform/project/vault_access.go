@@ -74,11 +74,12 @@ func (l vaultLogin) active(now time.Time) bool {
 }
 
 type vaultLoginView struct {
-	ID      string    `json:"id"`
-	Name    string    `json:"name"`
-	Path    string    `json:"path"`
-	State   string    `json:"state"`
-	Expires time.Time `json:"expiresAt,omitzero"`
+	ID                string    `json:"id"`
+	Name              string    `json:"name"`
+	Path              string    `json:"path"`
+	State             string    `json:"state"`
+	Expires           time.Time `json:"expiresAt,omitzero"`
+	ExpiryWarningDays int       `json:"expiryWarningDays,omitempty"`
 }
 
 type vaultAppListView struct {
@@ -114,8 +115,29 @@ func (l vaultLogin) view(now time.Time) vaultLoginView {
 	if state == loginActive && !l.active(now) {
 		state = "expired"
 	}
-	return vaultLoginView{l.ID, l.Name, l.Path, state, l.Expires}
+	return vaultLoginView{ID: l.ID, Name: l.Name, Path: l.Path, State: state, Expires: l.Expires}
 }
+
+// The list is a snapshot, not a notification queue. A refresh replaces the
+// earlier warning rather than emitting another event. Only a currently usable
+// grant on this inventory item and project epoch can carry a warning.
+func (l vaultLogin) listView(scope vaultBindingRecord, quota *vaultQuota, epoch string, now time.Time) vaultLoginView {
+	if l.Epoch != epoch {
+		l.State = loginBlocked
+	}
+	view := l.view(now)
+	if now.IsZero() || !l.active(now) || !l.matches(scope, quota) {
+		return view
+	}
+	switch left := l.Expires.Sub(now); {
+	case left <= 24*time.Hour:
+		view.ExpiryWarningDays = 1
+	case left <= 14*24*time.Hour:
+		view.ExpiryWarningDays = 14
+	}
+	return view
+}
+
 func vaultRandomID() string { var b [12]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
 
 // A verified portal grant and upstream SecretID exist in distinct steps. No
@@ -217,17 +239,15 @@ func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRe
 			if err != nil {
 				return err
 			}
-			views := make([]vaultLoginView, 0, len(rows))
-			for _, l := range rows {
-				if l.Epoch != q.appEpoch {
-					l.State = loginBlocked
-				}
-				views = append(views, l.view(time.Now()))
-			}
 			eligible := appCreationEligible(f, scope, quota, len(rows), growth, func() bool {
 				_, journal := v.access.(vaultGrantJournal)
 				return journal && v.nativeReady(ctx, in) && v.withAppNamespace(ctx, in, scope, func(vault.Namespace, string) error { return nil }) == nil
 			})
+			now := time.Now().UTC()
+			views := make([]vaultLoginView, 0, len(rows))
+			for _, l := range rows {
+				views = append(views, l.listView(scope, quota, q.appEpoch, now))
+			}
 			answer = func() any { return vaultAppListView{Logins: views, CanCreateApp: eligible} }
 			return nil
 		})

@@ -4,7 +4,7 @@ export type Overview = Target & { state: 'ready' | 'disabled'; canRead: boolean;
   secretCount: number; secretLimit: number; keyCount: number; keyLimit: number }
 export type Version = { version: number; deleted: boolean; destroyed: boolean }
 export type Key = { name: string; latestVersion: number; minDecryptionVersion: number }
-export type AppLogin = {id: string; name: string; path: string; state: 'pending' | 'active' | 'expired' | 'blocked' | 'revoked'; expiresAt?: string}
+export type AppLogin = {id: string; name: string; path: string; state: 'pending' | 'active' | 'expired' | 'blocked' | 'revoked'; expiresAt?: string; expiryWarningDays?: 1 | 14}
 export type AppList = Target & {logins: AppLogin[]; canCreateApp: boolean}
 export type AppCredential = {id: string; roleId: string; secretId: string; namespace: string; expiresAt: string}
 export type AppDraft = {name: string; path: string; days: number}
@@ -24,7 +24,16 @@ function loginMetadata(v: unknown): AppLogin {
   if (!record(v) || !objectID(v.id) || !segment(v.name) || !validPath(v.path) ||
     !(v.state === 'pending' || v.state === 'active' || v.state === 'expired' || v.state === 'blocked' || v.state === 'revoked') ||
     (v.expiresAt !== undefined && !timestamp(v.expiresAt))) throw new VaultError()
-  return {id:v.id, name:v.name, path:v.path, state:v.state, ...(timestamp(v.expiresAt) ? {expiresAt:v.expiresAt} : {})}
+  const login: AppLogin = {id:v.id, name:v.name, path:v.path, state:v.state, ...(timestamp(v.expiresAt) ? {expiresAt:v.expiresAt} : {})}
+  if (login.state === 'active' && login.expiresAt && (v.expiryWarningDays === 1 || v.expiryWarningDays === 14)) {
+    login.expiryWarningDays = v.expiryWarningDays
+  }
+  return login
+}
+export function appExpiryWarning(login: AppLogin) {
+  if (login.state !== 'active' || !login.expiresAt) return
+  if (login.expiryWarningDays === 1) return 'Expires within 24 hours. Replace this login now.'
+  if (login.expiryWarningDays === 14) return 'Expires within 14 days. Plan a replacement before it expires.'
 }
 export function appCreateAllowed(info: Overview, list?: AppList) {
   return info.state === 'ready' && info.canAdmin === true && info.canRead === true && list?.canCreateApp === true &&

@@ -88,6 +88,14 @@ accessor, never the SecretID. Success audit and activation share a transaction;
 the SecretID is returned once. A failed or lost result requires inspection and
 revocation, not replay. Replacement means a separate new login in this slice.
 
+`vaultLogin.listView` computes `expiryWarningDays` on the authorized AppRole
+list only. A current active grant must still match the project epoch, namespace
+and committed inventory item. One server timestamp selects the shortest
+applicable window (14 days or 24 hours). Refresh replaces the snapshot. No
+reminder is added to the overview or MCP, and no email is queued or sent.
+The existing outbox has no Vault delivery contract or production dispatcher;
+email needs recipient reauthorization and duplicate-safe delivery receipts.
+
 `project/vault_native.go` supplies two callbacks for an independently authenticated
 edge. No AppRouter or MCP route accepts a workload login. Both calls recheck
 the attached project, site evidence, native edge witness and namespace. Login
