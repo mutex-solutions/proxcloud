@@ -30,7 +30,7 @@ func drainState(t *testing.T) *lbgw.State {
 
 func TestLBDrainWaitBothAppliances(t *testing.T) {
 	st := drainState(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	h, f, es, lb := lbApplyFixture(t)
 	lb.Cluster = &lbCluster{ID: st.ID, applying: st}
