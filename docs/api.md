@@ -3287,7 +3287,7 @@ Under `/api/v1/admin/platform/installations/{id}/vault` the operator goes on fro
 
 | Request | Body and answer |
 |---|---|
-| `GET` | Service read permission. `phase`, `next` (what the phase needs), `rev`, `operation`, `sealId`, `workload`, `continuity`, `backup`, `custody`, `lastExport`, `recovery` and `providerId`. No key, login or challenge. |
+| `GET` | Service read permission. `phase`, `next` (what the phase needs), `rev`, `operation`, `sealId`, `workload`, `continuity`, `backup`, `custody`, `lastExport`, `recovery`, `providerId` and `metering` (`false`: this portal records no Vault usage, so nothing is charged whatever the rate). No key, login or challenge. |
 | `GET /voters` | Service read permission. `voters`: for each one `name`, `machine`, `host`, `leader`, `ready`, `voter` and `healthy`, read from the cluster and the active voter now. `409` when the active voter does not answer. |
 | `POST /voters/restart` | No body. Three voters only: brings them to the applied chart, one at a time. `200` with `phase` and `waiting`; send it again until `phase` is `voters_current` ([Three voters](managed-vault.md#three-voters)). |
 | `POST /custody` | `recipient` (one armored OpenPGP public key) and `fingerprint` (its full one). `200` is the encrypted recovery kit as a file. While a kit waits for its answer, a new one needs `confirm`: `REPLACE RECOVERY KIT <installation ID>`. |

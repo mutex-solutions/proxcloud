@@ -40,6 +40,8 @@ type VaultSiteStatus struct {
 	LastExport        *VaultExportReceipt `json:"lastExport,omitempty"`
 	Recovery          string              `json:"recovery,omitempty"`
 	ProviderID        string              `json:"providerId,omitempty"`
+	// Metering is of the whole portal: without it no Vault is charged, whatever its rate. The HTTP handler sets it.
+	Metering bool `json:"metering"`
 }
 
 // VaultBackupStatus is the health of the snapshots. Reason is a fixed word,

@@ -256,6 +256,10 @@ services:
       PROXCLOUD_JOBS_POLL_INTERVAL: 1s
       PROXCLOUD_JOBS_LEASE_DURATION: 1m
       PROXCLOUD_BILLING_PROVIDER: native
+      # Optional .env keys, true or false: charge for Managed Vault (docs/managed-vault.md, "Publish, price and attach") and
+      # let the scheduler post the S3 periods that an operator approved (docs/s3-verified-periods.md).
+      PROXCLOUD_VAULT_METERING_ENABLED: ${VAULT_METERING_ENABLED:-false}
+      PROXCLOUD_S3_PERIOD_POSTING_ENABLED: ${S3_PERIOD_POSTING_ENABLED:-false}
       # Opt-in, off by default, read when the API starts: "proxcloud-up.sh install --template-updates",
       # "--scheduler" and "--managed-services" write the three .env keys (README.md, Optional features).
       PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED: ${TEMPLATE_UPDATES_VM_ENABLED:-false}

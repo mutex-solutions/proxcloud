@@ -64,6 +64,8 @@ The portal configures `auth/oidc` in the namespace of a project when a person st
 | Helm | `api.vaultNative.oidcSecret`: a Secret with the key `client-secret`, for example `vault-oidc` | `api.vaultNative.oidcCASecret`: a Secret with the key `ca.crt` |
 | Compose with `compose.vault-native.yaml` | `VAULT_OIDC_CLIENT_SECRET` in `.env` | `VAULT_OIDC_CA_FILE=/etc/proxcloud/vault-native/issuer-ca.crt`, with that file in `VAULT_NATIVE_TLS_DIR` |
 
+On a site that the installer made, the same values go under [`proxcloud.portal_values`](install.md#more-portal-settings).
+
 After you turn this on or change the issuer, **Apply** each platform with Vault. The Apply lets its voters reach the host and port of the issuer, and nothing else outside the cluster. Then the portal restarts with the new secret, and the next sign-in in each namespace uses it.
 
 - **Roles:** `reader` (the default) and `writer` hold exactly the people who may have a CLI token with these rights at that moment. The portal computes them for every sign-in, so there is no membership to synchronize. If nobody has the right, the role is removed. If membership cannot be read, there is no sign-in.

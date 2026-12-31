@@ -49,6 +49,14 @@
     - name: Validate portal database backups
       ansible.builtin.include_tasks: tasks/portal-backup-check.yml
 
+    - name: Check the portal settings
+      vars:
+        problem: "{{ pc | pc_portal_settings_problem(pc_ver.proxcloud) }}"
+      ansible.builtin.assert:
+        that: problem == ''
+        fail_msg: "proxcloud.{{ problem }} (docs/install.md, More portal settings)."
+        quiet: true
+
     - name: Check the tenant network settings
       vars:
         problem: "{{ pc.network | pc_tenant_network_problem }}"

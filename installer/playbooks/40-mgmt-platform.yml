@@ -253,6 +253,19 @@
       ansible.builtin.set_fact:
         pc_gateway_node: "{{ pc_mgmt_nodes.stdout | from_json | pc_node_with_address(pc_first_mgmt_ip) }}"
 
+    - name: Find the node with the independent Vault disk
+      when: pc.vault_continuity.node | length > 0
+      ansible.builtin.command: "k3s kubectl get node {{ pc.vault_continuity.node | quote }} -o name"
+      changed_when: false
+      check_mode: false
+    - name: Refuse to pin the API to two nodes
+      when: pc.vault_continuity.node | length > 0 and pc_gateway_node is defined
+      ansible.builtin.assert:
+        that: pc.vault_continuity.node == pc_gateway_node
+        fail_msg: >-
+          mode=split keeps the API on {{ pc_gateway_node }}, the first management server, which the clusters' CSI gateway
+          URL names. Attach the independent Vault disk to that server and set proxcloud.vault_continuity.node to it.
+
     - name: Grow the database before requiring synchronous replication
       when: pc_stage40_mode == 'database'
       ansible.builtin.include_tasks: tasks/stage40-expand.yml

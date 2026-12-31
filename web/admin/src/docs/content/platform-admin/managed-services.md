@@ -243,6 +243,8 @@ Each step that cannot be undone asks for a typed phrase. After a failed step, up
 
 After publishing Managed Vault, select its installation and look for **Managed Vault pricing**. The section shows the public rate for that provider. If there is no rate, an operator with price-plan read and manage permissions can add one. Enter both amounts in the platform billing currency: one per secret path and one per Transit key for a 730-hour month. Zero is valid; leave either field blank to add no rule. The form does not overwrite existing rates. Use **System → Price plans** to review or fix overlapping rules.
 
+A rate alone charges nothing. The API records Vault usage only with `PROXCLOUD_VAULT_METERING_ENABLED=true`, native billing and the maintenance jobs, and the job scheduler makes the charges. Without the switch the section says **Vault usage is not charged**. With Docker Compose, set `VAULT_METERING_ENABLED=true` in `.env`; with Helm, use `api.extraEnv`; with the installer, use `proxcloud.portal_values`.
+
 Managed Vault bills completed hours only. The hour in which a project is suspended, moved to another billing profile or deleted, or its Vault is removed, is free.
 
 ## Autoscaling the groups

@@ -54,6 +54,7 @@ type Config struct {
 		GitHubRunnerSiteFile      string // private details; an approved salted commitment authorizes the content
 		GitHubRunnerApprovalsFile string // the operator's approved image digest and site commitments
 		GitHubBuildExecutor       bool   // admit new attempts only on separately qualified sites
+		UploadResumable           bool   // browser ISO uploads: every replica shares PROXCLOUD_UPLOAD_DIR
 		// ShutdownDelay is how long the pod stays up, already not ready, before it stops taking connections: the
 		// time the endpoint removal needs to reach every proxy.
 		ShutdownDelay time.Duration
@@ -209,6 +210,10 @@ type Config struct {
 		//
 		// Only the charge step changes. Every other billing surface behaves identically.
 		Provider string
+		// VaultMetering and S3PeriodPosting are asked for here; whether they can run also depends on the provider and
+		// the jobs (cmd/api, vaultMeteringNeeds and s3PostingNeeds).
+		VaultMetering   bool
+		S3PeriodPosting bool
 		// URL is the external billing service (in-cluster, e.g.
 		// http://cloud-billing.billing.svc.cluster.local:8080). Ignored by the native provider.
 		URL string
@@ -472,10 +477,23 @@ func Load() (*Config, error) {
 	c.Server.GitHubBuildsLinkProjects = os.Getenv("PROXCLOUD_GITHUB_BUILDS_LINK_PROJECTS")
 	c.Server.GitHubBuildProjects = os.Getenv("PROXCLOUD_GITHUB_BUILD_PROJECTS")
 	c.Server.GitHubRunnersLinkProjects = os.Getenv("PROXCLOUD_GITHUB_RUNNERS_LINK_PROJECTS")
-	c.Server.GitHubRunnerController = os.Getenv("PROXCLOUD_GITHUB_RUNNER_CONTROLLER") == "true"
 	c.Server.GitHubRunnerSiteFile = os.Getenv("PROXCLOUD_GITHUB_RUNNER_SITE_FILE")
 	c.Server.GitHubRunnerApprovalsFile = os.Getenv("PROXCLOUD_GITHUB_RUNNER_APPROVALS_FILE")
-	c.Server.GitHubBuildExecutor = os.Getenv("PROXCLOUD_GITHUB_BUILD_EXECUTOR") == "true"
+	for key, target := range map[string]*bool{
+		"PROXCLOUD_GITHUB_RUNNER_CONTROLLER":  &c.Server.GitHubRunnerController,
+		"PROXCLOUD_GITHUB_BUILD_EXECUTOR":     &c.Server.GitHubBuildExecutor,
+		"PROXCLOUD_UPLOAD_RESUMABLE":          &c.Server.UploadResumable,
+		"PROXCLOUD_VAULT_METERING_ENABLED":    &c.Billing.VaultMetering,
+		"PROXCLOUD_S3_PERIOD_POSTING_ENABLED": &c.Billing.S3PeriodPosting,
+	} {
+		switch os.Getenv(key) {
+		case "", "false":
+		case "true":
+			*target = true
+		default: // a misspelt switch must not look like one that is off
+			return nil, fmt.Errorf("invalid %s: use true or false", key)
+		}
+	}
 	if raw := os.Getenv("PROXCLOUD_PROJECT_TOKEN_MAX_DAYS"); raw != "" {
 		days, err := strconv.Atoi(raw)
 		if err != nil || days < 0 || days > 365 {

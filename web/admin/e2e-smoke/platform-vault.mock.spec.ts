@@ -165,6 +165,7 @@ test("from the preparation to the export", async ({ page }) => {
   await expect(page.getByText("Published as a private provider. No project has it yet.")).toBeVisible()
   await expect(page.getByText("Abandon this Vault")).toHaveCount(0)
   await expect(page.getByRole("heading", { name: "Managed Vault pricing" })).toBeVisible()
+  await expect(page.getByText("PROXCLOUD_VAULT_METERING_ENABLED=true")).toBeVisible()
 
   await expect(page.getByText("0 of 2 projects of this location have it.")).toBeVisible()
   await page.getByLabel("Project", { exact: true }).selectOption({ label: "acme-staging (prj-0002)" })

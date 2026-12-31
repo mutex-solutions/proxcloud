@@ -1,4 +1,5 @@
 """Run after helm dependency build. Requires PyYAML and Jinja2, no cluster."""
+import copy
 import hashlib
 import os
 from pathlib import Path
@@ -105,6 +106,35 @@ class PortalChart(unittest.TestCase):
             for name, file in (("APPROVALS", "approvals"), ("SITE", "site")):
                 self.assertEqual(env[f"PROXCLOUD_GITHUB_RUNNER_{name}_FILE"], f"{mount['mountPath']}/{file}.json")
             self.assertIn({"name": "runners", "secret": {"secretName": "proxcloud-runners"}}, pod["volumes"])
+
+    def test_portal_settings_of_the_installer_reach_the_api(self):
+        # The guide's own example of docs/install.md, with the two settings that have keys of their own.
+        guide = (ROOT / "docs/install.md").read_text()
+        example, = (b for b in re.findall(r"(?ms)^```yaml\n(.*?)^```$", guide) if "portal_values:" in b)
+        config = copy.deepcopy(test_durable_jobs.DEFAULTS)
+        config["portal_values"] = yaml.safe_load(example)["proxcloud"]["portal_values"]
+        config["customer_iso"]["staging_claim"] = "iso-staging"
+        config["vault_continuity"] = {"host_path": "/mnt/witness", "domain": "ab" * 32, "node": "mgmt-1"}
+        sys.path.insert(0, str(ROOT / "installer/filter_plugins"))
+        import portal
+        self.assertEqual(portal.portal_settings_problem(config, "v0.20.0"), "")
+        app, = test_durable_jobs.InstallerTests().template("app-proxcloud.yml.j2", config)
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml") as f:
+            yaml.safe_dump(app["spec"]["source"]["helm"]["valuesObject"], f)
+            f.flush()
+            docs = [d for d in yaml.safe_load_all(render("-f", f.name)) if d]
+        pod, = (d["spec"]["template"]["spec"] for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"] == "proxcloud-api")
+        env = {e["name"]: e.get("value") for e in pod["containers"][0]["env"]}
+        for name, value in {"PROXCLOUD_UPLOAD_DIR": "/var/lib/proxcloud/iso-staging", "PROXCLOUD_UPLOAD_RESUMABLE": "true",
+                            "PROXCLOUD_VAULT_CONTINUITY_DOMAIN": "ab" * 32, "PROXCLOUD_VAULT_NATIVE_ADDR": ":9446",
+                            "PROXCLOUD_VAULT_METERING_ENABLED": "true", "PROXCLOUD_METAL_SITE_FILE": "/etc/proxcloud/metal/site.json"}.items():
+            self.assertEqual(env[name], value, name)
+        self.assertEqual(pod["nodeSelector"], {"kubernetes.io/hostname": "mgmt-1"})
+        volumes = {v["name"]: v for v in pod["volumes"]}
+        self.assertEqual(volumes["iso-staging"]["persistentVolumeClaim"], {"claimName": "iso-staging"})
+        self.assertEqual(volumes["vault-continuity"]["hostPath"]["path"], "/mnt/witness")
+        self.assertEqual(volumes["metal-site"]["secret"]["secretName"], "proxcloud-metal-site")
+        self.assertIn("vault.example.org", str([d for d in docs if d["kind"] in ("ConfigMap", "Secret")]))
 
     def test_preview_connection_budget(self):
         # A standby does not increase primary capacity. 8 + 8 + 8 lock slots per pod.

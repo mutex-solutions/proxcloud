@@ -26,6 +26,11 @@ follow [the cutover runbook](postgres-jobs-migration.md) before clearing it.
 
 ## Configuration reference
 
+"Through `api.extraEnv`" also covers a site that the installer made: put the value under
+[`proxcloud.portal_values`](install.md#more-portal-settings). With Docker Compose only the keys in the
+[table of `.env` settings](../deploy/compose/README.md#settings-in-env) reach the API; for another variable add a
+Compose file of your own.
+
 Legend: **env** = environment variable, **file** = `application.yml` key, **helm**
 = `values.yaml` path.
 
@@ -230,6 +235,10 @@ read from env:
 | Load balancer controller image | `PROXCLOUD_LB_CONTROLLER_IMAGE` | `proxcloud.csi-gateway.lb-controller-image` | — (off) | The image the load balancer controllers of managed Kubernetes clusters run: this API's own (`proxcloud-api`, which carries `cmd/lb-controller`). Set with a gateway URL, new clusters on a provider that serves the product balancer get a controller ([managed-k8s.md](managed-k8s.md)); empty, none does. Written on a cluster at its create, at "Enable load balancer controller" and at its chart bump, never by the sync. Compose sets it with `--cluster-gateway`, the installer chart with `api.csiGateway.enabled`. |
 | CSI gateway self-signed certificate | `PROXCLOUD_CSI_GATEWAY_SELF_SIGNED` | `proxcloud.csi-gateway.self-signed` | `false` | `true`: on start, when the certificate file does not exist, the API writes an ECDSA P-256 key and a self-signed certificate (ten years, SAN = the host of the URL) to the two files, and the certificate is the CA (`CA_FILE` defaults to the certificate). When both files exist and the certificate does not cover the host of the URL (the address changed), the same key signs a new one for the earlier hosts and this one, and the file becomes that certificate followed by the first, which the clusters go on trusting (from v0.17.0; before, the old one stayed). A pair the API did not make is left as it is, with a warning in the log. A certificate without its key stops the start. Needs the URL and both paths. For a site with no certificate of its own: Docker Compose sets it with `--cluster-gateway`. Keep the files: the clusters trust that certificate. |
 | Vault sign-in client | `PROXCLOUD_VAULT_OIDC_CLIENT_SECRET`, `PROXCLOUD_VAULT_OIDC_CA_FILE` | `proxcloud.vault-oidc.client-secret`, `.ca-file` | — (off) | Secret of the confidential `proxcloud-vault` client in the customer realm, and a PEM file for an issuer that no public CA signed. Needs the native Vault listener, organization SSO and an `https://` customer issuer; without them the API does not start. See [managed-vault-public-tls.md](managed-vault-public-tls.md#connect-the-portal). |
+| Vault continuity | `PROXCLOUD_VAULT_CONTINUITY_DIR`, `PROXCLOUD_VAULT_CONTINUITY_DOMAIN` | — (env only) | — (Vault closed) | Mount point of the [independent disk](vault-continuity.md#independent-online-anchor) and its recorded domain ID. Helm: `api.vaultContinuity` and `api.nodeSelector`; installer: `vault_continuity`; Compose: `VAULT_CONTINUITY_DIR` and `VAULT_CONTINUITY_DOMAIN` with `compose.vault.yaml`. If the disk is missing or does not match, the API starts and Vault stays closed. |
+| Vault listener for applications | `PROXCLOUD_VAULT_NATIVE_ADDR`, `PROXCLOUD_VAULT_NATIVE_TLS_CERT`, `PROXCLOUD_VAULT_NATIVE_TLS_KEY`, `PROXCLOUD_VAULT_NATIVE_CLIENT_CA_FILE` | `proxcloud.vault-native.addr`, `.tls-cert`, `.tls-key`, `.client-ca-file` | — (off) | The private mTLS listener of enrolled Vault edges (`:9446`) and its PEM files. An address without managed services or without the three files refuses startup. Helm: `api.vaultNative`; installer: `portal_values`; Compose: `VAULT_NATIVE_ADDRESS` and `VAULT_NATIVE_TLS_DIR` with `compose.vault-native.yaml`. See [managed-vault.md](managed-vault.md). |
+| Customer ISO staging | `PROXCLOUD_UPLOAD_DIR` | — (env only) | — (no imports) | Absolute private directory (mode `0700`, the API's user) that holds an ISO before the copy to Proxmox. Helm: `api.isoStaging`; installer: `customer_iso.staging_claim`; Compose: `ISO_STAGING_DIR` with `compose.iso-staging.yaml`. See [customer-iso.md](customer-iso.md#set-up-the-provider). |
+| Browser ISO uploads | `PROXCLOUD_UPLOAD_RESUMABLE` | — (env only) | `false` | `true` when every API replica shares that directory. The three ways above set it. Another value than `true` or `false` refuses startup. |
 
 In Helm the gateway rows come from `api.csiGateway.*`: `enabled` sets the address from
 `port` (default `8443`), `url` the URL (empty: made from `service.loadBalancerIP` and `port`), and the certificate, key and CA are a cert-manager
@@ -250,7 +259,15 @@ are, and an empty `csiGatewayTokenId` clears both.
 | Metal ledger | `PROXCLOUD_METAL_A_ENABLED` | through `api.extraEnv` | `false` | `true` adds the operator routes of [Metal](metal-a.md) to the Admin API. |
 | Metal site file | `PROXCLOUD_METAL_SITE_FILE` | through `api.extraEnv` and `api.extraVolumes` | — | Path of the JSON file with the wire settings and the install engine of the one Metal location ([its fields](metal-a.md#site-file-wire-and-engine)). Needs the ledger. A missing or wrong field refuses startup and is named. |
 | Metal self-service | `PROXCLOUD_METAL_ORDER_ENABLED` | through `api.extraEnv` | `false` | `true` lets members of approved projects [order physical servers](metal-delivery.md#self-service-for-customers). Needs a `rental` section in the site file, otherwise startup is refused. Without it, customers still see, switch and return what they rent. |
+| Metal delivery | `PROXCLOUD_METAL_DELIVERY_ENABLED` | through `api.extraEnv` | `false` | `true` adds the operator's [delivery](metal-delivery.md) of machines to projects. Needs an engine in the site file or the gateway below, otherwise startup is refused. |
+| Metal GPU and BIOS profiles | `PROXCLOUD_METAL_PROFILES_ENABLED` | through `api.extraEnv` | `false` | `true` adds the operator routes of [GPU records and BIOS profiles](metal-gpu-profiles.md). Needs the ledger. |
+| Metal worker check | `PROXCLOUD_METAL_WORKER_CHECK_ENABLED` | through `api.extraEnv` | `false` | `true` adds the [check of a machine as a Kubernetes worker](metal-worker.md). Needs Metal delivery. |
+| Metal worker hold | `PROXCLOUD_METAL_WORKER_INTENT_ENABLED` | through `api.extraEnv` | `false` | `true` lets an operator [hold a checked machine for a cluster](metal-worker.md). Needs the worker check. |
 | Metal engine gateway | `PROXCLOUD_METAL_IRONIC_SITE`, `PROXCLOUD_METAL_IRONIC_GATEWAY_SOCKET` | through `api.extraEnv` | — | A site name and the Unix socket of your own read-only gateway, instead of the site file. Together with the site file they refuse startup. |
+
+Each switch is `true` or `false`; another value refuses startup. With Docker Compose, `compose.metal.yaml` turns the ledger
+on with the site file in `METAL_SITE_DIR`, and the other switches have the same names in `.env` without `PROXCLOUD_`
+([setup](metal-a.md#site-file-wire-and-engine)). The gateway of your own has no Compose key.
 
 ### Function builds from GitHub
 
@@ -259,8 +276,7 @@ All four are off when unset. Give every API replica the same values.
 | Concern | env | Helm value | Default | Meaning |
 |---------|-----|-----------|---------|---------|
 | Repository linking | `PROXCLOUD_GITHUB_BUILDS_LINK_PROJECTS` | through `api.extraEnv` | — (no project) | Comma-separated exact project IDs that may link a GitHub repository ([setup](github-app-registration.md#offer-repository-selection-to-a-project-builds-app-only)). Needs the secret-encryption key. |
-| Build queue | `PROXCLOUD_GITHUB_BUILD_PROJECTS` | through `api.extraEnv` | — (no project) | Comma-separated exact project IDs whose functions may follow a branch ([queue](github-app-registration.md#preview-queue-a-function-from-a-branch)). An ID that is not in the row above refuses startup. |
-| Build executor | `PROXCLOUD_GITHUB_BUILD_EXECUTOR` | through `api.extraEnv` | `false` | Exactly `true` lets queued builds start on a [qualified site](function-build-qualification.md). Off, no build starts and builds that run go on to their end. |
+| Build queue | `PROXCLOUD_GITHUB_BUILD_PROJECTS` | through `api.extraEnv` | — (no project) | Comma-separated exact project IDs whose functions may follow a branch ([queue](github-app-registration.md#queue-a-function-from-a-branch)). An ID that is not in the row above refuses startup. |
 | Build isolation references | `PROXCLOUD_FUNCTION_BUILD_CANARIES` | through `api.extraEnv` | — (no site qualifies) | JSON object from installation ID to the site's seven [test listeners](function-build-qualification.md#fixed-reference-inventory), at most 64 KiB. Read where the platform runs execute; an invalid value refuses startup there. |
 
 ### GitHub Actions runners
@@ -270,7 +286,7 @@ All four are off when unset. Give every API replica the same values and files, a
 | Concern | env | Helm value | Default | Meaning |
 |---------|-----|-----------|---------|---------|
 | Organization linking | `PROXCLOUD_GITHUB_RUNNERS_LINK_PROJECTS` | through `api.extraEnv` | — (no project) | Comma-separated exact project IDs that may connect a GitHub organization ([setup](github-runners.md#connect-an-organization)). Needs the secret-encryption key. It starts no VM. |
-| Runner controller | `PROXCLOUD_GITHUB_RUNNER_CONTROLLER` | through `api.extraEnv` | `false` | Exactly `true` starts the controller of the runner pools. It makes VMs only with an approved image and site. Without them it only stops, drains and removes what exists. Keep it `true` until every pool is deleted: off, nothing enforces the host deadline. |
+| Runner controller | `PROXCLOUD_GITHUB_RUNNER_CONTROLLER` | through `api.extraEnv` | `false` | `true` starts the controller of the runner pools; another value than `true` or `false` refuses startup. It makes VMs only with an approved image and site. Without them it only stops, drains and removes what exists. Keep it `true` until every pool is deleted: off, nothing enforces the host deadline. |
 | Site records | `PROXCLOUD_GITHUB_RUNNER_SITE_FILE` | through `api.extraEnv` and `api.extraVolumes` | — (no site) | Absolute path of the private site records, at most 512 KiB, writable by its owner only ([approve the image and the site](github-runners.md#approve-the-image-and-the-site)). With an unusable file the API starts, the log names the reason and no runner VM is made. |
 | Approvals | `PROXCLOUD_GITHUB_RUNNER_APPROVALS_FILE` | through `api.extraEnv` and `api.extraVolumes` | — (no image) | Absolute path of your approvals, under the same file rules: the digest of the runner image and the commitments of the site records. With an unusable file the API starts and nothing in it is approved. |
 
@@ -392,7 +408,8 @@ resource cache and nothing else can.
 | Service token | `PROXCLOUD_BILLING_TOKEN` | `proxcloud.billing.token` | — | External only. Bearer token for that service's internal API. **Required** when provider is `external`. |
 | Call timeout | `PROXCLOUD_BILLING_TIMEOUT` | — | `60s` | External only. Bounds one charge call, which carries every billable resource for a profile. |
 | Callback token | `PROXCLOUD_BILLING_CALLBACK_TOKEN` | `proxcloud.billing.callback-token` | — | Shared secret the billing service presents when calling **back** into proxcloud to suspend/resume clouds, activate projects or send mail. Empty → those callbacks are not mounted at all. |
-| S3 period posting | `PROXCLOUD_S3_PERIOD_POSTING_ENABLED` | — (env only) | `false` | Native only. `true` lets the scheduler post the verified S3 periods an operator approved ([s3-verified-periods.md](s3-verified-periods.md#approve-and-let-the-portal-post)). Set it with `api.extraEnv`; the scheduler must be on. |
+| S3 period posting | `PROXCLOUD_S3_PERIOD_POSTING_ENABLED` | — (env only) | `false` | Native only. `true` lets the scheduler post the verified S3 periods an operator approved ([s3-verified-periods.md](s3-verified-periods.md#approve-and-let-the-portal-post)). Helm: `api.extraEnv`; Compose: `S3_PERIOD_POSTING_ENABLED`. The scheduler must be on: if posting cannot run, the log names what it needs. Another value than `true` or `false` refuses startup. |
+| Vault metering | `PROXCLOUD_VAULT_METERING_ENABLED` | — (env only) | `false` | Native only. `true` records the usage of [Managed Vault](managed-vault.md#4-publish-price-and-attach) and charges its rate; without it a rate charges nothing. Helm: `api.extraEnv`; Compose: `VAULT_METERING_ENABLED`. Needs managed services and the maintenance jobs, and the scheduler to charge: if it cannot run, the log names what it needs. Another value than `true` or `false` refuses startup. |
 
 **What changes between the two.** Only the charge step. Every other billing
 surface — the client REST API, the admin API, project cost reads, the billing

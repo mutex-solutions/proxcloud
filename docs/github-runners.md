@@ -462,6 +462,8 @@ api:
     - {name: runners, mountPath: /etc/proxcloud/runners, readOnly: true}
 ```
 
+On a site that the installer made, the same values go under [`proxcloud.portal_values`](install.md#more-portal-settings).
+
 ### Draft the site record
 
 An operator with `admin:service:manage` and `admin:cloud_resource:manage` sends

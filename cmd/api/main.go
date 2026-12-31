@@ -472,7 +472,7 @@ func run() error {
 	projectH.SetPVEMedia(isoMedia, os.Getenv("PROXCLOUD_UPLOAD_DIR"))
 	mediaCtx, stopMedia := context.WithCancel(ctx)
 	defer stopMedia()
-	projectH.EnableMediaUploads(mediaCtx, os.Getenv("PROXCLOUD_UPLOAD_RESUMABLE") == "true")
+	projectH.EnableMediaUploads(mediaCtx, cfg.Server.UploadResumable)
 	// Public-NIC IP allocations (pgdoc `pvePublicIp`).
 	publicIPRepo := project.NewPublicIPRepo(pg)
 	// After each network apply the state sync looks whether tenants still reach the platform (syncjob/tenantpath.go).
@@ -935,7 +935,14 @@ func run() error {
 	mcpH := mcpsrv.New(log, hmacLookup, cfg.Auth.Main.IssuerURI, cfg.Auth.Admin.IssuerURI, cfg.Self.APIBaseURL)
 	mcpH.SetRequireAudience(cfg.Auth.MCPRequireAudience)
 	metricsRepo := metrics.NewRepo(pg)
-	vaultMetering := os.Getenv("PROXCLOUD_VAULT_METERING_ENABLED") == "true" && cfg.Jobs.PlatformEnabled && !cfg.Jobs.MaintenanceOff && cfg.Billing.Provider != billingprovider.External
+	vaultNeeds := vaultMeteringNeeds(cfg)
+	vaultMetering := cfg.Billing.VaultMetering && len(vaultNeeds) == 0
+	if cfg.Billing.VaultMetering && !vaultMetering {
+		log.Warn("Vault metering requested but it cannot run: no Vault usage is recorded or charged", "needs", vaultNeeds)
+	} else if vaultMetering && !cfg.Jobs.SchedulerEnabled {
+		log.Warn("Vault usage is recorded but not charged while the job scheduler is off", "needs", []string{schedulerOn})
+	}
+	adminH.SetVaultMetering(vaultMetering)
 	chargeJob := billingjob.New(billingjob.Deps{
 		DB:               pg,
 		Billing:          billingRepo,
@@ -1257,7 +1264,10 @@ func run() error {
 		return billingProv.Charge(ctx, timeUnit, time.Now().UTC())
 	}
 	registerJobs(sched, billingProv.Name(), chargeDispatch, metricsJob, syncJob, savingsSvc, suspensionJob, collectSvc, txnScanner, deletionJob, billSendSvc, projectH, log)
-	if os.Getenv("PROXCLOUD_S3_PERIOD_POSTING_ENABLED") == "true" && billingProv.Name() == billingprovider.Native {
+	if needs := s3PostingNeeds(cfg); cfg.Billing.S3PeriodPosting && len(needs) > 0 {
+		log.Warn("S3 period posting requested but it cannot run: approved periods are not posted", "needs", needs)
+	}
+	if cfg.Billing.S3PeriodPosting && billingProv.Name() == billingprovider.Native {
 		if err := sched.Register(scheduler.Job{Name: "s3PeriodPosting", Spec: scheduler.S3PeriodPostingSpec, AtMostFor: 50 * time.Minute, AtLeastFor: 30 * time.Second, Fn: func(ctx context.Context) {
 			n, err := billingjob.PostApprovedS3Periods(ctx, pg)
 			if err != nil {

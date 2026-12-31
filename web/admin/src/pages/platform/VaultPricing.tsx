@@ -9,7 +9,9 @@ import { useAdminMe } from "@/lib/auth"
 import { hasPermission } from "@/lib/permissions"
 import { readVaultPrice, vaultMonthlyRates, vaultPriceRule } from "./vaultPrice"
 
-export function VaultPricing({ providerId, canManage }: { providerId?: string; canManage: boolean }) {
+const CHARGE_GUIDE = "https://github.com/mutex-solutions/proxcloud/blob/main/docs/managed-vault.md#4-publish-price-and-attach"
+
+export function VaultPricing({ providerId, canManage, metering }: { providerId?: string; canManage: boolean; metering?: boolean }) {
   const { data: me } = useAdminMe()
   const permissions = me?.permissions ?? []
   const canRead = hasPermission(permissions, "admin:price_plan:read")
@@ -39,6 +41,7 @@ export function VaultPricing({ providerId, canManage }: { providerId?: string; c
 
   return <section className="space-y-3" aria-labelledby={`${id}-title`}>
     <h3 id={`${id}-title`} className="font-semibold">Managed Vault pricing</h3>
+    {metering === false && <p role="note"><strong>Vault usage is not charged.</strong> This portal does not record it, whatever the rate says. To charge, set <code>PROXCLOUD_VAULT_METERING_ENABLED=true</code> on the API. It needs native billing, the job scheduler and the maintenance jobs. <a href={CHARGE_GUIDE} target="_blank" rel="noreferrer" className="underline underline-offset-4">How to turn it on</a></p>}
     {!canRead ? <p>Viewing Vault rates requires price-plan read permission.</p> : price.isError ? <>
       <p role="alert">Could not read the applicable price plans.</p>
       <Button type="button" variant="outline" onClick={() => void price.refetch()}>Read rates again</Button>

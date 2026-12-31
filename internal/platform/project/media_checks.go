@@ -98,7 +98,7 @@ func (h *Handler) mediaSourceChecks(ctx context.Context, es *externalservice.Ext
 	staging := MediaCheck{ID: "media-staging", Status: "fail"}
 	switch {
 	case !filepath.IsAbs(h.mediaDir):
-		staging.Message = "The API has no ISO staging directory. Set api.isoStaging.existingClaim in the Helm chart, or PROXCLOUD_UPLOAD_DIR on the API."
+		staging.Message = "The API has no ISO staging directory. Set api.isoStaging.existingClaim in the Helm chart, customer_iso.staging_claim with the installer, or add compose.iso-staging.yaml with Docker Compose."
 	case media.CheckStagingDir(h.mediaDir) != nil:
 		staging.Message = "The ISO staging directory is missing or not private: it must be a directory with mode 0700, owned by the API's user."
 	case m.StagingGiB == 0:
@@ -124,7 +124,7 @@ func (h *Handler) mediaSourceChecks(ctx context.Context, es *externalservice.Ext
 		hours = "The time limit of a URL import must be at most 168 hours (config.media.urlMaxHours)."
 	}
 	if !h.mediaUploadEnabled {
-		resumable = "Browser uploads are not enabled on this API. The Helm chart enables them with api.isoStaging; elsewhere set PROXCLOUD_UPLOAD_RESUMABLE=true once every API replica shares the staging directory."
+		resumable = "Browser uploads are not enabled on this API. The Helm chart, the installer and the Compose file enable them together with the ISO staging directory; elsewhere set PROXCLOUD_UPLOAD_RESUMABLE=true once every API replica shares the staging directory."
 	}
 	return []MediaCheck{staging, source("media-url", "URL imports", m.URL, hours), source("media-upload", "Browser uploads", m.Upload, resumable)}
 }

@@ -40,6 +40,7 @@ func (h *Handler) platformVaultStatus(w http.ResponseWriter, r *http.Request) {
 		httpx.Err(w, 503, 503, "Vault status unavailable")
 		return
 	}
+	s.Metering = h.vaultMetering
 	httpx.OK(w, s)
 }
 
@@ -81,6 +82,9 @@ func (h *Handler) platformVaultRestartVoters(w http.ResponseWriter, r *http.Requ
 		return p, err
 	})
 }
+
+// SetVaultMetering records whether this API records Vault usage for billing: the console says so beside the rates.
+func (h *Handler) SetVaultMetering(on bool) { h.vaultMetering = on }
 
 // vaultOperator admits an interactive operator who may manage services; nil = the answer went out.
 func (h *Handler) vaultOperator(w http.ResponseWriter, r *http.Request) *httpx.RequestContext {

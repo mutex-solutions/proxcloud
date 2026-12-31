@@ -89,7 +89,11 @@ func TestVaultRoutesBeforeCustody(t *testing.T) {
 		}
 	}
 	w := tuDo(r, "GET", base, "", &httpx.RequestContext{Sub: "op", Issuer: "operator", Azp: "console"})
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"phase":"removing_bootstrap"`) || !strings.Contains(w.Body.String(), `"rev":4`) || !strings.Contains(w.Body.String(), "vault/continue") {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"phase":"removing_bootstrap"`) || !strings.Contains(w.Body.String(), `"rev":4`) || !strings.Contains(w.Body.String(), "vault/continue") || !strings.Contains(w.Body.String(), `"metering":false`) {
+		t.Error(w.Code, w.Body)
+	}
+	h.SetVaultMetering(true)
+	if w := tuDo(r, "GET", base, "", &httpx.RequestContext{Sub: "op", Issuer: "operator", Azp: "console"}); !strings.Contains(w.Body.String(), `"metering":true`) {
 		t.Error(w.Code, w.Body)
 	}
 	if w := tuDo(r, "GET", "/platform/installations/pi-99999999/vault", "", &httpx.RequestContext{Sub: "op", Issuer: "operator", Azp: "console"}); w.Code != http.StatusNotFound {
