@@ -87,6 +87,40 @@ func TestVaultRepairsLostMutationReplies(t *testing.T) {
 	}
 }
 
+// A rotation that did not happen starts no waiting time, and gives back the one that ran before it.
+func TestVaultFailedRotationKeepsTheEarlierCooldown(t *testing.T) {
+	for _, before := range []time.Time{{}, time.Now().UTC().Add(-2 * time.Hour)} {
+		original := vaultSlot{ID: pgdoc.NewID(), RotatedAt: before, Version: 3}
+		l := vaultQuota{vaultLedger: vaultLedger{Keys: map[string]vaultSlot{"key": original}}, keyLimit: 1, growth: true, save: func(context.Context, vaultLedger) error { return nil }}
+		key, down := vault.Key{Name: "key", Latest: 3, MinDecryption: 1}, true
+		fake := fixtureVaultData{
+			key: func(string, string) (vault.Key, error) { return key, nil },
+			rotate: func(string, string, uint64) (vault.Key, error) {
+				if down {
+					return vault.Key{}, vault.ErrUnavailable
+				}
+				key.Latest++
+				return key, nil
+			},
+		}
+		rotate := vaultRequest{action: vaultRotate, key: "key", version: 3}
+		if _, err := l.execute(t.Context(), fake, "child", "service", rotate, new(vaultAudit)); err != vault.ErrUnavailable || !l.Keys["key"].Pending {
+			t.Fatal("failed rotation:", err)
+		}
+		if err := l.repairPending(t.Context(), fake, "service", time.Now().UTC()); err != nil || l.Keys["key"] != original {
+			t.Fatalf("slot after the repair: %+v, %v", l.Keys["key"], err)
+		}
+		down = false
+		if _, err := l.execute(t.Context(), fake, "child", "service", rotate, new(vaultAudit)); err != nil || l.Keys["key"].Version != 4 {
+			t.Fatal("the next rotation was refused:", err)
+		}
+		rotate.version = 4
+		if _, err := l.execute(t.Context(), fake, "child", "service", rotate, new(vaultAudit)); err != vault.ErrConflict {
+			t.Fatal("a rotation that happened started no waiting time:", err)
+		}
+	}
+}
+
 func TestVaultRepairRequiresProof(t *testing.T) {
 	now := time.Now().UTC()
 	for _, test := range []string{"recent 404", "old 404", "legacy 404", "unverified 404", "different item", "different timestamp", "pre-existing item"} {

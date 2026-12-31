@@ -126,6 +126,7 @@ A job record also has these fields. **A missing one is unknown, not zero.**
 `GET /api/v1/admin/runners/fleet` requires both `admin:service:read` and
 `admin:cloud_resource:read`. Counts are observations, never admission decisions.
 `bootFailures` counts the boot timeouts in a row and `drainReason` says why a pool was drained.
+`unproven` lists the slots whose VM was never seen ([what to do](#a-slot-whose-vm-was-never-seen)).
 `sites` names every provider admitted at startup: `{"evidence": "pass"}` when all
 cases are measured, `{"evidence": "trial", "trialUntil": "..."}` while some are
 [on trial](#approve-the-image-and-the-site).
@@ -319,6 +320,9 @@ admission. If the name is taken, the controller logs the pool and GitHub scale
 set ID and keeps the reservation. A GitHub administrator should verify that
 the set is an unused remnant of this pool before removing it in GitHub. Drain
 normally requires confirmed deregistration before the VM can be removed. A
+runner that GitHub still lists as idle is asked for again on every visit, also after a restart or
+a lost answer. If GitHub keeps refusing, the VM ends at its deadline and the slot waits for the
+registration: an organization administrator can remove the runner `pc-runner-<slot>` there. A
 set-backed pool stays `DRAINING` until its last slot is gone and GitHub returns
 an empty poll, so queued terminal events are processed before it pauses. A
 stopped guest is not by itself proof of site loss. Matching delayed events can
@@ -383,6 +387,31 @@ Removing a registration needs the project's GitHub connection to the same App
 installation, but neither an approved site nor an enabled project. Without that
 connection an overdue VM is still stopped and deleted; its slot and address stay
 held until GitHub confirms that the registration is gone.
+
+A VM that cannot be checked, for example because its node is off, holds only its own slot. The
+pool keeps taking jobs on the other nodes, and the VM is removed when its node is back.
+
+### A slot whose VM was never seen
+
+A slot takes its VM number under the lock that server creates use, and stores it before it asks
+Proxmox for the clone. When Proxmox refuses the clone, or another guest took the number, the slot
+takes a new number on the next visit. When the answer was lost, the slot waits ten minutes. It is
+then free if the node runs no clone of the template, nobody has the number and the runner storage has no
+volume of it.
+
+What cannot be proven stays held, for example when another guest has the number by now. The log says
+why with `runner VM held`, and `unproven` in `GET /api/v1/admin/runners/fleet` lists the slot with its
+`node`, `vmid` and the `name` that its VM would have. To release it:
+
+1. The node has to be reachable, and no clone of the runner template may run on it. Wait for both: a slot that is
+   released too early leaves a VM behind that nobody counts.
+2. Look in Proxmox for a VM with that **name**, not only that number. If there is one, delete it. Leave a guest
+   with the number and another name alone.
+3. Remove a disk that a failed clone left under the number, if no guest uses it.
+4. Send `DELETE /api/v1/admin/runners/slots/{id}` with the `id` of the list. It needs
+   `admin:service:manage` and `admin:cloud_resource:manage`, changes nothing in Proxmox and is audited.
+
+A slot whose VM is known is refused with `409`: the portal releases it after it has seen the VM go.
 
 ### Approve the image and the site
 
@@ -646,7 +675,8 @@ unused VM first, then looks up the exact reserved runner name in the recorded
 scale set. An empty lookup releases the slot and address. If the registration
 exists, the controller records its matching ID before attempting to remove it;
 only a verified offline, non-busy registration is eligible. Lookups that fail
-or disagree keep the reservation. An ambiguous removal is not replayed. At the
+or disagree keep the reservation. A removal without a clear answer is asked for again only
+while GitHub lists the same runner ID as not busy: an ID never names another runner. At the
 hard cutoff a GitHub outage does not extend VM life, but the slot and address
 stay held until registration and VM/disk absence are proven. These paths have
 only fake-provider evidence; no live runner is offered.

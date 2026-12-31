@@ -51,6 +51,31 @@ func (s *Store) WithVMWork(ctx context.Context, project, pool, id string, fn fun
 	return err
 }
 
+// ReleaseUnproven gives back a slot whose clone nobody saw, on the word of an operator who looked in Proxmox. It asks
+// Proxmox nothing and removes nothing there. A slot with a known VM is refused: the controller proves its removal.
+func (s *Store) ReleaseUnproven(ctx context.Context, id string, now time.Time) error {
+	var v VM
+	if ok, err := s.vms.Get(ctx, id, &v); err != nil {
+		return err
+	} else if !ok {
+		return ErrNotFound
+	}
+	var p Pool
+	if ok, err := s.pools.Get(ctx, v.PoolID, &p); err != nil {
+		return err
+	} else if !ok {
+		return ErrNotFound
+	}
+	return s.WithVMWork(ctx, p.ProjectID, p.ID, id, func(_ context.Context, _ Pool, v VM, write func(VM, VM) error) error {
+		if !v.Unproven(now) {
+			return ErrConflict
+		}
+		next := v
+		next.State = Gone
+		return write(v, next)
+	})
+}
+
 func (s *Store) writeVM(ctx context.Context, p Pool, owner, old, next VM) error {
 	if old.ID != owner.ID || next.ID != owner.ID || old.PoolID != p.ID || next.PoolID != p.ID ||
 		old.Placement != owner.Placement || next.Placement != owner.Placement || old.BuildName != owner.BuildName || next.BuildName != owner.BuildName || next.ScaleSetID != owner.ScaleSetID || next.Deadline != old.Deadline || !old.BootAt.IsZero() && next.BootAt != old.BootAt {

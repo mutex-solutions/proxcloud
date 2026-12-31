@@ -1554,6 +1554,29 @@ func vmidCreateRefused(err error, vmid int) bool {
 	return vmidCollisionText(msg, vmid) || vmidCollisionText(ae.Errors["vmid"], vmid) || vmidCollisionText(ae.Errors["newid"], vmid)
 }
 
+// CloneMadeNothing reports that Proxmox refused a clone to vmid before it made anything: in its answer, or in a task that
+// found the number taken.
+func CloneMadeNothing(err error, vmid int) bool {
+	var ae *APIError
+	if !errors.As(err, &ae) {
+		return vmidTaken(err, vmid)
+	}
+	return cloneRefused(ae) || vmidCreateRefused(ae, vmid) || taskRefused(ae) && ae.Status != 408 && ae.Status != 499
+}
+
+// CloneRunner sends the linked clone of a runner VM under the next free number, one create of the provider at a time
+// (takeVMID). fence hears the number right before the request.
+func (s *Service) CloneRunner(ctx context.Context, node string, template int, o CloneOpts, fence func(context.Context, int) error) (UPID, error) {
+	_, up, err := s.takeVMID(ctx, func(ctx context.Context, id int) (UPID, error) {
+		if err := fence(ctx, id); err != nil {
+			return "", err
+		}
+		o.NewID = id
+		return s.C.CloneVM(ctx, node, template, o)
+	})
+	return up, err
+}
+
 func vmidCollisionText(text string, vmid int) bool {
 	return regexp.MustCompile(fmt.Sprintf(`^(can't lock file '/var/lock/qemu-server/lock-%[1]d\.conf' - got timeout`+
 		`|unable to create VM %[1]d: config file already exists`+

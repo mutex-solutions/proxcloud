@@ -71,6 +71,9 @@ func (l *vaultQuota) repairSlot(ctx context.Context, ns vaultItemMetadata, servi
 		var key vault.Key
 		key, err = ns.Key(ctx, service, name)
 		if err == nil {
+			if slot.RotateVersion != 0 && slot.RotateVersion == key.Latest {
+				slot.RotatedAt = slot.RotatedBefore
+			}
 			slot.Version = key.Latest
 			return l.complete(ctx, q, slot)
 		}

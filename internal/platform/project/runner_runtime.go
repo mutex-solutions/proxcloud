@@ -107,7 +107,7 @@ func (b runnerBootEffects) Release(ctx context.Context, p runners.Pool, v runner
 func (b runnerBootEffects) Cleanup(ctx context.Context, p runners.Pool, v runners.VM, write func(runners.VM, runners.VM) error) error {
 	ob, e := b.Observe(ctx, v)
 	if e != nil {
-		return e
+		return runners.Held("check of the VM", e)
 	}
 	if ob.Absent {
 		return nil

@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -18,7 +20,8 @@ import (
 func (h *Handler) SetRunnerSites(sites map[string]time.Time) { h.runnerSites = sites }
 
 // The fleet is an operator observation, not an admission decision. Never
-// serialize installation details, VM identities or individual job data here.
+// serialize installation details, VM identities or individual job data here. The
+// one exception is a slot whose clone nobody saw: the operator has to look for it.
 func (h *Handler) runnerFleet(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, "admin:service:read") || !h.require(w, r, "admin:cloud_resource:read") {
 		return
@@ -36,18 +39,18 @@ func (h *Handler) runnerFleet(w http.ResponseWriter, r *http.Request) {
 		unavailable()
 		return
 	}
-	var vms []struct {
-		PoolID    string            `json:"poolId"`
-		State     string            `json:"state"`
-		Placement runners.Placement `json:"placement"`
-	}
+	var vms []runners.VM
 	if err := db.C("runner_vm").Find(ctx, pgdoc.M{"state": pgdoc.M{"$ne": runners.Gone}}, &vms); err != nil {
 		unavailable()
 		return
 	}
 	counts := map[string]map[string]int{}
 	nodes := map[string]map[string]int{}
+	unproven, now := []map[string]any{}, time.Now().UTC()
 	for _, v := range vms {
+		if v.Unproven(now) {
+			unproven = append(unproven, map[string]any{"id": v.ID, "poolId": v.PoolID, "serviceId": v.Placement.ServiceID, "node": v.Placement.Node, "vmid": v.VMID, "name": v.BuildName, "since": v.CloneAt})
+		}
 		if counts[v.PoolID] == nil {
 			counts[v.PoolID] = map[string]int{}
 		}
@@ -61,7 +64,34 @@ func (h *Handler) runnerFleet(w http.ResponseWriter, r *http.Request) {
 	for _, p := range pools {
 		out = append(out, runnerPoolView(p, counts[p.ID]))
 	}
-	httpx.OK(w, map[string]any{"pools": out, "nodesByService": nodes, "live": len(vms), "sites": runnerSiteViews(h.runnerSites)})
+	httpx.OK(w, map[string]any{"pools": out, "nodesByService": nodes, "live": len(vms), "unproven": unproven, "sites": runnerSiteViews(h.runnerSites)})
+}
+
+// releaseRunnerSlot gives back a slot that the controller cannot settle: its clone was asked for and never seen. The
+// operator has looked in Proxmox; nothing is changed there.
+func (h *Handler) releaseRunnerSlot(w http.ResponseWriter, r *http.Request) {
+	if !h.gate(w, r, "You do not have the required permission: ", externalServiceManagePerm, "admin:cloud_resource:manage") {
+		return
+	}
+	if h.cloud == nil {
+		httpx.Err(w, 503, 503, "Runner slots unavailable: this portal runs without a database")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	id := chi.URLParam(r, "id")
+	switch err := runners.NewStore(h.cloud.DB()).ReleaseUnproven(ctx, id, time.Now().UTC()); {
+	case err == nil:
+		httpx.OK(w, map[string]any{"id": id})
+	case errors.Is(err, runners.ErrNotFound):
+		httpx.WriteError(w, httpx.NotFound("Runner slot not found"))
+	case errors.Is(err, runners.ErrVMPending):
+		httpx.WriteError(w, httpx.NewError(409, 409, "The controller works on this slot. Try again").WithRetryAfter(5))
+	case errors.Is(err, runners.ErrConflict):
+		httpx.Err(w, 409, 409, "Only a slot in the fleet's unproven list can be released. The portal releases every other one itself")
+	default:
+		httpx.WriteError(w, httpx.NewError(503, 503, "Runner slot could not be released").WithCause(err))
+	}
 }
 
 // runnerSiteViews names each admitted site as measured or on trial.

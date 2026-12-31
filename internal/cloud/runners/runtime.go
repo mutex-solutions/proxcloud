@@ -125,7 +125,8 @@ func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh R
 				x.State = Removing
 				return commit(x)
 			}
-			if !registrationMatches(v, r) || !r.StatusKnown || r.Busy || v.RemoveIntent {
+			// An intent whose request was lost or never sent is asked for again: the same ID is never another runner.
+			if !registrationMatches(v, r) || !r.StatusKnown || r.Busy {
 				return ErrVMPending
 			}
 			x.RemoveIntent = true
@@ -327,14 +328,17 @@ func retireRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh Runn
 		if e == nil && r == (Registration{Absent: true}) && (v.RunnerID > 0 || mint) {
 			clean = true
 		}
-		if e == nil && !v.RemoveIntent && (v.RunnerID > 0 || mint) && registrationMatches(v, r) && r.StatusKnown && !r.Busy && (!mint || !r.Online) {
+		if e == nil && (v.RunnerID > 0 || mint) && registrationMatches(v, r) && r.StatusKnown && !r.Busy && (!mint || !r.Online) {
 			x := v
 			x.RunnerID, x.RemoveIntent = r.ID, true
 			if e = write(v, x); e != nil {
 				return e
 			}
 			_ = gh.Remove(ctx, p, x)
-			return ErrVMPending // a later read proves removal; a 404 alone is not proof
+			if !v.RemoveIntent {
+				return ErrVMPending // a later read proves removal; a 404 alone is not proof
+			}
+			// Asked again. A GitHub that keeps refusing does not hold the VM past its deadline below.
 		}
 	}
 	if !clean && p.unreachable() {

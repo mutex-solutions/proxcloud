@@ -31,6 +31,22 @@ func TestRunnerFleetGate(t *testing.T) {
 	}
 }
 
+func TestReleaseRunnerSlotGate(t *testing.T) {
+	h := &Handler{adminIssuer: "operator-realm"}
+	r := chi.NewRouter()
+	h.Routes(r)
+	const path = "/admin/runners/slots/slot"
+	if w := tuDo(r, "DELETE", path, "", &httpx.RequestContext{Sub: "tenant", Issuer: "tenant-realm"}); w.Code != http.StatusForbidden {
+		t.Fatalf("tenant: %d", w.Code)
+	}
+	if w := tuDo(r, "DELETE", path, "", &httpx.RequestContext{Issuer: "operator-realm"}); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unwired: %d", w.Code)
+	}
+	if auditSkip("/api/v1" + path) {
+		t.Fatal("a release leaves no audit event")
+	}
+}
+
 func TestRunnerSiteViews(t *testing.T) {
 	until := time.Date(2027, 1, 14, 0, 0, 0, 0, time.UTC)
 	h := &Handler{}
@@ -128,5 +144,43 @@ func TestRunnerPrepareErrKeepsReason(t *testing.T) {
 		if got.Status != tc.status || !strings.Contains(got.Msg, tc.want) || got.Cause != tc.err { // the cause is what gets logged
 			t.Errorf("%v: %+v", tc.err, got)
 		}
+	}
+}
+
+// The fleet names a slot whose clone nobody saw, so that the operator can look for the VM and then give the slot back.
+func TestPGReleaseRunnerSlot(t *testing.T) {
+	db := templateUpdatesDB(t)
+	if err := runners.NewStore(db).Ensure(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	v := runners.VM{ID: "lost", PoolID: "pool", State: runners.Removing, VMID: 150, Cluster: "ca", BuildName: "pc-build-1800000000-0123456789ab", CloneAt: time.Now().UTC().Add(-time.Hour),
+		Placement: runners.Placement{ServiceID: "compute", Node: "pve1"}}
+	seen := v
+	seen.ID, seen.UUID = "seen", "owned"
+	for id, doc := range map[string]runners.VM{v.ID: v, seen.ID: seen} {
+		if err := db.C("runner_vm").Upsert(t.Context(), id, doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.C("runner_pool").Upsert(t.Context(), "pool", runners.Pool{ID: "pool", ProjectID: "p", State: runners.Draining, Config: runners.Config{Name: "pool", ServiceID: "compute"}}); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{adminIssuer: "operator-realm", cloud: cloud.NewRepo(db)}
+	r := chi.NewRouter()
+	h.Routes(r)
+	do := func(method, path string) (int, string) {
+		w := tuDo(r, method, "/admin/runners/"+path, "", &httpx.RequestContext{Issuer: "operator-realm"})
+		return w.Code, w.Body.String()
+	}
+	if code, body := do("GET", "fleet"); code != http.StatusOK || strings.Count(body, `"vmid":150`) != 1 || !strings.Contains(body, `"id":"lost"`) || !strings.Contains(body, v.BuildName) {
+		t.Fatal(code, body)
+	}
+	for id, want := range map[string]int{"seen": http.StatusConflict, "lost": http.StatusOK, "another": http.StatusNotFound} {
+		if code, body := do("DELETE", "slots/"+id); code != want {
+			t.Fatal(id, code, body)
+		}
+	}
+	if code, body := do("GET", "fleet"); code != http.StatusOK || !strings.Contains(body, `"unproven":[]`) || !strings.Contains(body, `"live":1`) {
+		t.Fatal(code, body)
 	}
 }
