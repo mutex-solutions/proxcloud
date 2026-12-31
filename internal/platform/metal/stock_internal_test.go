@@ -34,4 +34,6 @@ func (r *Maintainer) SweepForTest(ctx context.Context) error { return r.sweepRet
 // CompareForTest is one look of Run at the engine's records.
 func (r *Maintainer) CompareForTest(ctx context.Context) error { return r.compareRecords(ctx, 0) }
 
+func (r *Maintainer) SweepISOOrdersForTest(ctx context.Context) error { return r.sweepISOOrders(ctx) }
+
 func (r *Maintainer) SweepRentalsForTest(ctx context.Context) error { return r.sweepRentals(ctx) }

@@ -69,7 +69,8 @@ CREATE INDEX IF NOT EXISTS metal_available_stock ON metal_machines ((identity->>
 CREATE TABLE IF NOT EXISTS metal_project_limits (
   project_id text PRIMARY KEY REFERENCES "project"(id) ON DELETE CASCADE,
   max_machines integer NOT NULL CHECK (max_machines >= 0)
-);`
+);
+ALTER TABLE metal_project_limits ADD COLUMN IF NOT EXISTS iso boolean NOT NULL DEFAULT false;`
 
 // EngineSettings is write-only. Neither the input password nor its ciphertext
 // is part of the DTO used to return machine records.
@@ -177,13 +178,28 @@ ON CONFLICT (project_id) DO UPDATE SET max_machines=EXCLUDED.max_machines`, proj
 	})
 }
 
+// SetProjectISO allows a project that has a limit to install its own ISO, or no longer allows it.
+func (s *Store) SetProjectISO(ctx context.Context, projectID string, allow bool) error {
+	tag, err := s.db.Pool.Exec(ctx, `UPDATE metal_project_limits SET iso=$2 WHERE project_id=$1`, projectID, allow)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
+// ProjectISO says whether an operator allowed the project to install its own ISO.
+func (s *Store) ProjectISO(ctx context.Context, projectID string) (ok bool, err error) {
+	err = s.db.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM metal_project_limits WHERE project_id=$1 AND iso)`, projectID).Scan(&ok)
+	return ok, err
+}
+
 // RentalSelection is the frozen order: a repeat with the same request ID must be equal to it. Install checks and uses
 // the fields after Class.
 type RentalSelection struct {
 	Site    string `json:"site"`
 	Class   string `json:"class"`
 	Name    string `json:"name,omitempty"`     // host name
-	Image   string `json:"image,omitempty"`    // slug of the site file
+	Image   string `json:"image,omitempty"`    // slug of the site file, or ImageISO
 	Network string `json:"network,omitempty"`  // VNet that the customer chose
 	KeyName string `json:"key_name,omitempty"` // of the customer's key pair, when he named one
 	SSHKey  string `json:"ssh_key,omitempty"`  // public

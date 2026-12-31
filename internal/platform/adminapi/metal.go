@@ -424,6 +424,7 @@ func (h *Handler) metalProjectLimits(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) metalProjectLimit(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		MaxMachines *int32 `json:"max_machines"`
+		ISO         *bool  `json:"iso,omitempty"` // left out: as it is
 	}
 	if !metalBody(w, r, &in) {
 		return
@@ -433,7 +434,11 @@ func (h *Handler) metalProjectLimit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	if !metalError(w, h.metal.SetProjectLimit(r.Context(), id, *in.MaxMachines)) {
+	err := h.metal.SetProjectLimit(r.Context(), id, *in.MaxMachines)
+	if err == nil && in.ISO != nil {
+		err = h.metal.SetProjectISO(r.Context(), id, *in.ISO)
+	}
+	if !metalError(w, err) {
 		h.logAdmin(r, "UPDATE", "METAL_PROJECT_LIMIT", id, "")
 		writeEntity(w, in)
 	}

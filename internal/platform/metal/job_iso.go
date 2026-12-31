@@ -1,0 +1,167 @@
+package metal
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// ImageISO is what an order names instead of an image of the site file: the customer brings an installer that answers its
+// own questions. The order holds machine and address, for the answer file needs them. The installation starts with the ISO.
+const ImageISO = "iso"
+
+// The installer is the customer's code. It never sees the service network, and the engine installs nothing: its record of
+// the machine stays manageable until the installed system has shown itself, and is then adopted.
+const (
+	installingISO     = installing + "iso_"
+	stepISOOff        = installingISO + "power_off"
+	stepISOClear      = installingISO + "clear"
+	stepISODisconnect = installingISO + "disconnect"
+	stepISOAttach     = installingISO + "attach"
+	stepISOInsert     = installingISO + "insert"
+	stepISOBoot       = installingISO + "boot"
+	stepISORun        = installingISO + "run"
+	stepISOEnd        = installingISO + "end"
+	stepISOEject      = installingISO + "eject"
+	stepISOStart      = installingISO + "start"
+	stepISOFirstBoot  = installingISO + "first_boot"
+	stepISOAdopt      = installingISO + "adopt"
+)
+
+// The steps are the whole life of the two tokens: a job that is cancelled, fails or goes on has left them, and what
+// restarts with the process is read from the job again.
+var (
+	servingISO = []string{stepISOInsert, stepISOBoot, stepISORun, stepISOEnd}
+	runningISO = []string{stepISOBoot, stepISORun}
+)
+
+// isoOrderHolds is how long an order may keep a machine out of stock without its ISO.
+const isoOrderHolds = "24 hours"
+
+// InstallISO queues the installation of an order for an ISO from the project's media. Like Install it joins the
+// transaction in ctx. created is false when the order has its ISO already.
+func (r *Maintainer) InstallISO(ctx context.Context, leaseID, mediaID, actor string) (created bool, err error) {
+	if mediaID == "" {
+		return false, ErrInvalid
+	}
+	_, created, err = r.install(ctx, leaseID, mediaID, actor)
+	return created, err
+}
+
+// ISOInUse says that the installation of the lease may still need the file of the media.
+func (s *Store) ISOInUse(ctx context.Context, leaseID, mediaID string) (used bool, err error) {
+	err = s.db.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM metal_maintenance WHERE lease_id=$1 AND ended_at IS NULL AND work->>'iso'=$2 AND starts_with(progress->>'step',$3))`,
+		leaseID, mediaID, installing).Scan(&used)
+	return used, err
+}
+
+// sweepISOOrders returns the machines of orders whose ISO never came.
+func (r *Maintainer) sweepISOOrders(ctx context.Context) error {
+	if r.Rows == nil {
+		return nil
+	}
+	rows, err := r.Store.db.Pool.Query(ctx, `SELECT l.id,l.project_id FROM metal_leases l JOIN metal_machines m ON m.id=l.machine_id
+WHERE l.assignment_mode='rental' AND l.assignment_state='reserved' AND l.rental_order->>'image'=$1 AND m.identity->>'site'=$2
+AND l.created_at < now()-$3::text::interval AND NOT EXISTS (SELECT 1 FROM metal_maintenance h WHERE h.lease_id=l.id) LIMIT 100`, ImageISO, r.Wiring.Site, isoOrderHolds)
+	if err != nil {
+		return err
+	}
+	old, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ ID, ProjectID string }])
+	if err != nil {
+		return err
+	}
+	for _, l := range old {
+		if _, _, err := r.Return(ctx, l.ID, l.ProjectID, "", systemActor); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// insertISO has the engine put the ISO into the empty drive. Only what the BMC shows counts: the engine can note an error
+// and have inserted it, and its answer comes before it has read the first byte.
+func (r *machineRun) insertISO(ctx context.Context) error {
+	const what = waiting("the BMC to insert the ISO")
+	if r.ISO == nil { // switched off after the customer sent the ISO
+		return refusal("installations from an ISO are switched off on this site")
+	}
+	if r.m.work.Sent == nil {
+		if err := r.quiet(ctx); err != nil {
+			return err
+		}
+		if err := r.eject(ctx); err != nil {
+			return err
+		}
+		if _, _, err := r.attached(ctx); err != nil {
+			return err
+		}
+		if err := r.again(ctx, 3, "the BMC does not insert the ISO. The engine's log has the cause"); err != nil {
+			return err
+		}
+		if err := r.ask(ctx, ""); err != nil {
+			return err
+		}
+		if err := r.Engine.AttachISO(ctx, r.mc.NodeUUID, r.ISO.mediaURL(r.l.ID)); err != nil {
+			return err
+		}
+		return what
+	}
+	n, err := r.installed(ctx)
+	if err != nil {
+		return err
+	}
+	if n.Switching { // held for as long as the engine or the BMC reads the ISO
+		return what
+	}
+	inserted, err := r.Engine.MediaInserted(ctx, n.UUID)
+	if err != nil || inserted {
+		return err
+	}
+	r.m.work.Sent = nil
+	if err := r.save(ctx); err != nil {
+		return err
+	}
+	return what
+}
+
+// bootISO starts the installer, once. A restart of the machine then finds its disk first.
+func (r *machineRun) bootISO(ctx context.Context) error {
+	if r.m.work.Sent == nil {
+		if err := r.quiet(ctx); err != nil {
+			return err
+		}
+		if _, _, err := r.attached(ctx); err != nil {
+			return err
+		}
+		if err := r.Engine.SetBootDevice(ctx, r.mc.NodeUUID, "cdrom", false); err != nil {
+			return err
+		}
+	}
+	return r.switchOn(ctx)
+}
+
+// runISO waits for the word of the installer or of its customer. Nothing else tells an installation that ended from one
+// that hangs: the portal does not look into the machine.
+func (r *machineRun) runISO(ctx context.Context) error {
+	var done bool
+	if err := r.Store.db.Pool.QueryRow(ctx, `SELECT iso_finished_at IS NOT NULL FROM metal_maintenance WHERE generation=$1`, r.m.Generation).Scan(&done); err != nil || done {
+		return err
+	}
+	return waiting("the installer or its customer to report the end of the installation")
+}
+
+// ejectISO leaves the disk as the only thing the machine can start from. The machine is off, and the ISO is no longer
+// served.
+func (r *machineRun) ejectISO(ctx context.Context) error {
+	if err := r.eject(ctx); err != nil {
+		return err
+	}
+	if err := r.Engine.SetBootDevice(ctx, r.mc.NodeUUID, "disk", true); err != nil {
+		return err
+	}
+	device, err := r.Engine.BootDevice(ctx, r.mc.NodeUUID)
+	if err == nil && device != "" && device != "disk" {
+		err = waiting("the BMC to start the machine from its disk")
+	}
+	return err
+}

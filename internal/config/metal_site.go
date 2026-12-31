@@ -40,10 +40,11 @@ type MetalEngine struct {
 }
 
 type MetalRental struct {
-	Service MetalServiceNetwork `json:"service"`
-	DNS     []string            `json:"dns"`
-	Images  []MetalImage        `json:"images"`
-	Classes []MetalClass        `json:"classes"`
+	Service    MetalServiceNetwork `json:"service"`
+	DNS        []string            `json:"dns"`
+	Images     []MetalImage        `json:"images"`
+	Classes    []MetalClass        `json:"classes"`
+	ISOBaseURL string              `json:"isoBaseURL"` // optional: where the engine and the BMCs reach this API, for a customer's ISO
 }
 
 // MetalServiceNetwork is the install and cleaning network, never a customer's.
@@ -158,13 +159,17 @@ func (s *MetalSite) validate() error {
 		for i, m := range r.Images {
 			at := fmt.Sprintf("rental.images[%d].", i)
 			id(m.Slug, at+"slug")
-			check(!seen[m.Slug], at+"slug", "unique")
+			check(!seen[m.Slug] && m.Slug != "iso", at+"slug", "unique, and not iso")
 			seen[m.Slug] = true
 			check(m.Name != "", at+"name", "set")
 			name := strings.TrimPrefix(m.Source, metalImageRoot)
 			check(name != m.Source && name != "" && path.Clean("/"+name) == "/"+name, at+"source", "a file below "+metalImageRoot)
 			check(metalSHA256.MatchString(m.SHA256), at+"sha256", "64 lowercase hexadecimal digits")
 			check(m.Format == "qcow2" || m.Format == "raw", at+"format", "qcow2 or raw")
+		}
+		if r.ISOBaseURL != "" {
+			u, err := url.Parse(r.ISOBaseURL)
+			check(err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && r.ISOBaseURL == u.Scheme+"://"+u.Host, "rental.isoBaseURL", "an http or https origin")
 		}
 		check(len(r.Classes) > 0, "rental.classes", "a list of machine classes")
 		clear(seen)

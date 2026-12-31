@@ -20,7 +20,12 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/safeurl"
 )
 
-const URLSource = "url"
+const (
+	URLSource = "url"
+	// MetalSource is an ISO that was fetched for the installation of one physical server. It is never in the library, never
+	// goes to Proxmox, and goes away with the installation.
+	MetalSource = "metal"
+)
 
 var (
 	ErrSize       = errors.New("the ISO is empty, does not match its stated size, or exceeds the configured limit")
@@ -56,17 +61,21 @@ type URLStage struct {
 	PackedSHA256 string
 	Blocked      func(netip.Addr) bool
 	Reserve      Reservation
+	Open         OpenURL // nil: safeurl.Open, as everywhere but in tests
 }
 
-type openURL func(context.Context, string, func(netip.Addr) bool) (*safeurl.Source, error)
+type OpenURL func(context.Context, string, func(netip.Addr) bool) (*safeurl.Source, error)
 
 // Stage downloads via safeurl (including redirects and checked dial addresses)
 // and stages to disk. Cleanup is required even if the downstream copy fails.
 func (a URLStage) Stage(ctx context.Context) (s Staged, cleanup func(context.Context) error, err error) {
+	if a.Open != nil {
+		return a.stage(ctx, a.Open)
+	}
 	return a.stage(ctx, safeurl.Open)
 }
 
-func (a URLStage) stage(ctx context.Context, open openURL) (Staged, func(context.Context) error, error) {
+func (a URLStage) stage(ctx context.Context, open OpenURL) (Staged, func(context.Context) error, error) {
 	if !filepath.IsAbs(a.Dir) || a.MaxBytes <= 0 || a.Timeout <= 0 || a.Stall <= 0 || a.Reserve == nil ||
 		a.Filename == "" || a.Filename != filepath.Base(a.Filename) || a.Filename == "." || a.Filename == ".." {
 		return Staged{}, nil, fmt.Errorf("invalid ISO staging configuration")

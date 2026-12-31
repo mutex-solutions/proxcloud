@@ -891,6 +891,11 @@ func run() error {
 					Lease: cfg.Jobs.LeaseDuration, Poll: 5 * time.Second, Wait: 10 * time.Second, Workers: 4, Log: log,
 				}
 				metalStore.SetMaintainer(maintainer)
+				if base := site.Rental.ISOBaseURL; base != "" {
+					if maintainer.ISO, err = metal.NewISO(base, cfg.Self.APIBaseURL, cfg.Encryption.DefaultKey, projectH.OpenInstallISO); err != nil {
+						return err
+					}
+				}
 				adminAPIH.SetMetalMaintenance(maintainer)
 				adminAPIH.SetMetalBIOS(maintainer)
 				rentals := project.MetalRentals{Runner: maintainer, Classes: metalClasses(site.Rental.Classes), Orders: cfg.MetalOrderEnabled}

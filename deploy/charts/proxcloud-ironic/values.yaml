@@ -27,6 +27,12 @@ networks:
   bmc: ""
   dns: ""
 
+# Only for customers' own installation ISOs: where rental.isoBaseURL of the portal's site file leads. The conductor
+# downloads the ISO there. An empty cidr allows nothing.
+isoServer:
+  cidr: ""
+  port: 443
+
 ipa:
   kernelSHA256: ""
   ramdiskSHA256: ""

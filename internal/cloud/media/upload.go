@@ -278,6 +278,37 @@ func (r uploadContextReader) Read(p []byte) (int, error) {
 	return r.r.Read(p)
 }
 
+// OpenStaged opens the whole, checked staging file of the row to read it. It takes no lock: many readers may have it open,
+// and the row's StagedFor keeps it there.
+func OpenStaged(root *os.Root, row Row) (*os.File, error) {
+	name, err := uploadName(row.ID)
+	if err != nil {
+		return nil, err
+	}
+	if row.Source != UploadSource {
+		name = "pc-iso-" + row.ID
+	}
+	f, err := root.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrStageVolume
+	}
+	if err != nil {
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err == nil {
+		err = privateUploadFile(f)
+	}
+	if err == nil && (row.SHA256 == "" || fi.Size() != row.Size || row.StageInode != "" && stageInode(fi) != row.StageInode) {
+		err = ErrStageVolume
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
 // RemoveUpload requires a verified volume and a file lock when the file
 // exists. Return success only after absence is durable on that volume.
 func RemoveUpload(root *os.Root, id string, locked *os.File) error {

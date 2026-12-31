@@ -48,6 +48,9 @@ func TestMetalSiteFile(t *testing.T) {
 	if c, err := loadSite(t, metalSiteJSON); err != nil || !c.MetalOrderEnabled {
 		t.Fatalf("orders: %v", err)
 	}
+	if c, err := loadSite(t, strings.Replace(metalSiteJSON, `"dns": [`, `"isoBaseURL": "http://192.0.2.10:3000", "dns": [`, 1)); err != nil || c.MetalSite.Rental.ISOBaseURL != "http://192.0.2.10:3000" {
+		t.Fatalf("ISO address: %v", err)
+	}
 	delete(wire, "engine")
 	delete(wire, "rental")
 	b, _ := json.Marshal(wire)
@@ -112,6 +115,9 @@ func TestMetalSiteRefuses(t *testing.T) {
 		{`192.0.2.11:8443`, `192.0.2.11`, "rental.service.allow"},
 		{`"mtu": 1450`, `"mtu": "1450"`, "mtu"},
 		{`"engine": {`, `"engine": null, "x": {`, "x"},
+		{`"slug": "debian-13"`, `"slug": "iso"`, "rental.images[0].slug"},
+		{`"dns": [`, `"isoBaseURL": "ftp://192.0.2.10", "dns": [`, "rental.isoBaseURL"},
+		{`"dns": [`, `"isoBaseURL": "http://192.0.2.10/api", "dns": [`, "rental.isoBaseURL"},
 	} {
 		if _, err := loadSite(t, strings.Replace(metalSiteJSON, tc[0], tc[1], 1)); err == nil || !strings.Contains(err.Error(), tc[2]) {
 			t.Errorf("%s: %v", tc[1], err)

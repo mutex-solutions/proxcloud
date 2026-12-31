@@ -153,6 +153,15 @@ func TestGPURentalWaitsForItsCards(t *testing.T) {
 	b.check(p, "AGAIN", nil)
 	b.delivered(l)
 	b.back(l, b.giveBack(l), 1)
+
+	iso, err := metal.NewISO("http://bmc-side.example", "https://api.example", "platform-key", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.runner.ISO = iso
+	if created, err := b.runner.InstallISO(b.ctx, b.waits("order-2").ID, "media-1", "customer"); created || !errors.Is(err, metal.ErrInvalid) || !strings.Contains(err.Error(), "not approved for machines with GPU cards") {
+		t.Fatalf("an ISO on a machine with cards: %t %v", created, err)
+	}
 }
 
 func TestGPURentalNotDelivered(t *testing.T) {

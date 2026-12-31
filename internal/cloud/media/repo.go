@@ -59,7 +59,9 @@ type Row struct {
 	BuildClaims []BuildClaim `json:"buildClaims,omitempty"`
 	// An accepted attach can land after a lost HTTP response. Neither an
 	// empty config nor an elapsed lease proves that writer is done.
-	PendingAttach     map[string]string  `json:"pendingAttach,omitempty"`
+	PendingAttach map[string]string `json:"pendingAttach,omitempty"`
+	// Leases of physical servers that are installed from the staged file. It stays for as long as one needs it.
+	StagedFor         []string           `json:"stagedFor,omitempty"`
 	AcceptedBy        string             `json:"acceptedBy"`
 	AcceptedAt        time.Time          `json:"acceptedAt"`
 	ReadyAt           time.Time          `json:"readyAt,omitempty"`
@@ -149,7 +151,7 @@ func (r *Repo) ProjectCount(ctx context.Context, projectID string) (int64, error
 }
 
 func (r *Repo) OpenUploadCount(ctx context.Context, projectID string) (int64, error) {
-	return r.col.Count(ctx, pgdoc.M{"projectId": projectID, "source": UploadSource, "stagingBytes": pgdoc.M{"$gt": 0}})
+	return r.col.Count(ctx, pgdoc.M{"projectId": projectID, "source": UploadSource, "state": Fetching, "stagingBytes": pgdoc.M{"$gt": 0}})
 }
 
 // RecoveryPage walks past quarantined operations instead of repeatedly
@@ -159,7 +161,8 @@ func (r *Repo) RecoveryPage(ctx context.Context, after, volume string, now time.
 	if volume != "" {
 		work = append(work,
 			pgdoc.M{"stageVolume": volume, "source": UploadSource, "uploadUntil": pgdoc.M{"$gt": 0, "$lte": now.Unix()}},
-			pgdoc.M{"stageVolume": volume, "source": pgdoc.M{"$in": []string{URLSource, CatalogSource}}, "stagingBytes": pgdoc.M{"$gt": 0}})
+			pgdoc.M{"stageVolume": volume, "source": pgdoc.M{"$in": []string{URLSource, CatalogSource}}, "stagingBytes": pgdoc.M{"$gt": 0}},
+			pgdoc.M{"stageVolume": volume, "stagedFor": pgdoc.M{"$exists": true}})
 	}
 	var rows []Row
 	err := r.col.Find(ctx, pgdoc.M{"id": pgdoc.M{"$gt": after}, "$or": work}, &rows, pgdoc.Sort(pgdoc.Asc("id")), pgdoc.Limit(limit))

@@ -28,7 +28,7 @@ func StageCatalog(ctx context.Context, id string, a URLStage) (Staged, *CatalogP
 	return pin.stage(ctx, id, a, safeurl.OpenPinnedHTTPS)
 }
 
-func (p catalogRelease) stage(ctx context.Context, id string, a URLStage, open openURL) (Staged, *CatalogProvenance, func(context.Context) error, error) {
+func (p catalogRelease) stage(ctx context.Context, id string, a URLStage, open OpenURL) (Staged, *CatalogProvenance, func(context.Context) error, error) {
 	if !strings.HasPrefix(p.SourceURL, "https://") || p.Name == "" || p.LicenceRevision == "" ||
 		!validISODigest(p.PackedSHA256) || !validISODigest(p.RawSHA256) || p.Compression == URLRaw {
 		return Staged{}, nil, nil, ErrCatalogUnverified
@@ -59,7 +59,7 @@ func (p catalogRelease) stage(ctx context.Context, id string, a URLStage, open o
 // OPNsense publishes a base64-encoded OpenSSL SHA-256 signature of the raw ISO.
 // The digest comes from the private staging write, not from the mirror's key,
 // its checksum response, or an operator's assertion.
-func (p catalogRelease) verifySignature(ctx context.Context, a URLStage, rawDigest string, open openURL) bool {
+func (p catalogRelease) verifySignature(ctx context.Context, a URLStage, rawDigest string, open OpenURL) bool {
 	block, rest := pem.Decode([]byte(p.PublicKey))
 	if block == nil || block.Type != "PUBLIC KEY" || len(rest) != 0 {
 		return false

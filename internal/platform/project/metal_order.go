@@ -16,6 +16,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
@@ -28,7 +29,8 @@ type MetalRentals struct {
 	Runner  *metal.Maintainer
 	Classes []metal.Class
 	Images  []MetalImage
-	Orders  bool // without it nothing new is offered; what is rented can still be seen, switched and returned
+	Orders  bool          // without it nothing new is offered; what is rented can still be seen, switched and returned
+	OpenURL media.OpenURL // of an ISO, for tests
 }
 
 type MetalImage struct {
@@ -47,6 +49,7 @@ func (h *Handler) bareMetalRoutes(r chi.Router) {
 	r.Get(base+"/{server}", h.bareMetal(read, h.bareMetalGet))
 	r.Post(base+"/{server}/power", h.bareMetal(write, h.bareMetalPower))
 	r.Delete(base+"/{server}", h.bareMetal(write, h.bareMetalReturn))
+	h.metalISORoutes(r, base)
 }
 
 type bareMetalRoute func(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project) error
@@ -159,7 +162,11 @@ func (h *Handler) bareMetalOffers(w http.ResponseWriter, r *http.Request, _ *use
 	if err != nil {
 		return err
 	}
-	out := BareMetalOffers{Classes: []BareMetalClass{}, Images: h.metalRentals.Images, Networks: []BareMetalNetwork{}, Limit: limit, Used: len(rented)}
+	images, err := h.bareMetalImages(ctx, proj, es)
+	if err != nil {
+		return err
+	}
+	out := BareMetalOffers{Classes: []BareMetalClass{}, Images: images, Networks: []BareMetalNetwork{}, Limit: limit, Used: len(rented)}
 	for _, c := range h.metalRentals.Classes {
 		price, priced, err := h.bareMetalPrice(ctx, proj, c)
 		if err != nil {
@@ -264,6 +271,10 @@ func (h *Handler) placeBareMetal(ctx context.Context, u *user.User, proj *Projec
 	if err != nil {
 		return none, err
 	}
+	images, err := h.bareMetalImages(ctx, proj, es)
+	if err != nil {
+		return none, err
+	}
 	rented, err := h.metalNetwork.Rentals(ctx, proj.ID)
 	if err != nil {
 		return none, err
@@ -277,8 +288,15 @@ func (h *Handler) placeBareMetal(ctx context.Context, u *user.User, proj *Projec
 		return none, httpx.BadRequest("The name must be a host name: 1 to 63 lowercase letters, digits and hyphens, with no hyphen at either end")
 	case class < 0:
 		return none, httpx.BadRequest("Unknown server class")
-	case !slices.ContainsFunc(h.metalRentals.Images, func(i MetalImage) bool { return i.ID == order.Image }):
+	case !slices.ContainsFunc(images, func(i MetalImage) bool { return i.ID == order.Image }):
 		return none, httpx.BadRequest("Unknown image")
+	case order.Image == metal.ImageISO:
+		if order.KeyName != "" || order.SSHKey != "" {
+			return none, httpx.BadRequest("An installation from your own ISO takes no SSH key. Put it into the answer file of the installer")
+		}
+		if h.metalRentals.Classes[class].GPUCount > 0 { // its cards are checked before the delivery, which needs an approved image
+			return none, httpx.BadRequest("A server with GPUs cannot be installed from your own ISO. Choose another image, or a class without GPUs")
+		}
 	case (order.KeyName == "") == (order.SSHKey == ""):
 		return none, httpx.BadRequest("Send either keyName or sshPublicKey: it is the only way to log in")
 	}
@@ -290,7 +308,7 @@ func (h *Handler) placeBareMetal(ctx context.Context, u *user.User, proj *Projec
 			return none, httpx.BadRequest("Keypair not found")
 		}
 	}
-	if _, _, _, _, err := ssh.ParseAuthorizedKey([]byte(order.SSHKey)); err != nil {
+	if _, _, _, _, err := ssh.ParseAuthorizedKey([]byte(order.SSHKey)); err != nil && order.Image != metal.ImageISO {
 		return none, httpx.BadRequest("The SSH key is not a public key in the authorized_keys format")
 	}
 	row, err := h.cloud.FindByServiceIDAndExternalID(ctx, h.metalSite.ServiceID, order.Network)
@@ -388,6 +406,9 @@ func (h *Handler) commitBareMetal(ctx context.Context, u *user.User, proj *Proje
 			if _, _, err := s.BindNetwork(ctx, l.ID, in, pool.Gateway, u.Sub, current); err != nil {
 				return err
 			}
+			if order.Image == metal.ImageISO {
+				return nil // its answer file needs the address first: bareMetalISO installs it
+			}
 			_, _, err = h.metalRentals.Runner.Install(ctx, l.ID, u.Sub)
 			return err
 		})
@@ -426,6 +447,12 @@ func bareMetalStep(step string) string {
 	switch {
 	case name == "deploy":
 		return "writing_image"
+	case name == "iso_insert":
+		return "inserting_iso"
+	case name == "iso_boot" || name == "iso_run":
+		return "running_installer"
+	case name == "iso_end" || name == "iso_eject" || name == "iso_start" || name == "iso_first_boot" || name == "iso_adopt":
+		return "starting"
 	case name == step && slices.Contains([]string{"enroll", "manage", "connect", "inspect", "erase", "verify", "power_off", "disconnect", "publish"}, step):
 		return "erasing" // a return goes on with the steps of a preparation
 	case name == step:
@@ -461,7 +488,10 @@ func bareMetalViewOf(x metal.RentalView, power metal.PowerAction) BareMetalServe
 			v.Fault = "The network connection of the server was changed from outside, so it was cut off and is no longer charged. Contact your platform operator"
 		}
 	default:
-		v.State, v.Step = "installing", bareMetalStep(x.Step)
+		v.State, v.Step = "installing", "waiting_for_iso"
+		if x.Step != "" {
+			v.Step = bareMetalStep(x.Step)
+		}
 	}
 	return v
 }

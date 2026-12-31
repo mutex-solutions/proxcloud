@@ -79,6 +79,12 @@ spec:
       ports: [{protocol: TCP, port: 443}]
     - to: [{ipBlock: {cidr: {{ .Values.networks.install | quote }}}}]
       ports: [{protocol: TCP, port: 9999}, {protocol: TCP, port: 8443}]
+    {{- with .Values.isoServer }}
+    {{- if .cidr }}
+    - to: [{ipBlock: {cidr: {{ .cidr | quote }}}}]
+      ports: [{protocol: TCP, port: {{ int .port }}}]
+    {{- end }}
+    {{- end }}
     - to: [{ipBlock: {cidr: {{ .Values.networks.dns | quote }}}}]
       ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
     - to:

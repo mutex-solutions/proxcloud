@@ -64,6 +64,20 @@ var machineSteps = map[string]machineStep{
 	// Only for a machine with cards. Its limit is the operator's time for the tests.
 	stepInstallGPU: {run: (*machineRun).gpuCheck, next: stepDelivered, limit: 24 * time.Hour, opt: always | enabled, commit: (*machineRun).deliver},
 
+	// From the customer's ISO, after the inspection.
+	stepISOOff:        {run: (*machineRun).installOff, next: stepISOClear, limit: 15 * time.Minute, opt: always},
+	stepISOClear:      {run: (*machineRun).eject, next: stepISODisconnect, limit: 15 * time.Minute, opt: always},
+	stepISODisconnect: {run: (*machineRun).disconnect, next: stepISOAttach, limit: 30 * time.Minute, opt: enabled, commit: (*machineRun).handOver},
+	stepISOAttach:     {run: (*machineRun).attach, next: stepISOInsert, limit: 30 * time.Minute, opt: enabled},
+	stepISOInsert:     {run: (*machineRun).insertISO, next: stepISOBoot, limit: 2 * time.Hour, opt: enabled}, // the engine may copy it first
+	stepISOBoot:       {run: (*machineRun).bootISO, next: stepISORun, limit: 15 * time.Minute, opt: enabled},
+	stepISORun:        {run: (*machineRun).runISO, next: stepISOEnd, limit: 6 * time.Hour, opt: always},
+	stepISOEnd:        {run: (*machineRun).off, next: stepISOEject, limit: 15 * time.Minute, opt: always},
+	stepISOEject:      {run: (*machineRun).ejectISO, next: stepISOStart, limit: 15 * time.Minute, opt: always},
+	stepISOStart:      {run: (*machineRun).start, next: stepISOFirstBoot, limit: 15 * time.Minute, opt: enabled},
+	stepISOFirstBoot:  {run: (*machineRun).firstBoot, next: stepISOAdopt, limit: 30 * time.Minute, opt: always | enabled},
+	stepISOAdopt:      {run: (*machineRun).adoptTake, next: stepDelivered, limit: 15 * time.Minute, opt: always | enabled, commit: (*machineRun).deliver},
+
 	// A return goes on with the steps of a preparation, from its first one.
 	stepReturnClose:    {run: (*machineRun).close, next: stepReturnShutDown, limit: 15 * time.Minute, opt: always},
 	stepReturnShutDown: {run: (*machineRun).shutDown, next: stepReturnOff, limit: 5 * time.Minute, opt: always},

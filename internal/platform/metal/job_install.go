@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -44,6 +45,11 @@ func ValidHostName(s string) bool { return hostName.MatchString(s) }
 // transaction in ctx, so that an order holds machine, address and job together or nothing. A repeat answers the same
 // work, also after its end.
 func (r *Maintainer) Install(ctx context.Context, leaseID, actor string) (m Maintenance, created bool, err error) {
+	return r.install(ctx, leaseID, "", actor)
+}
+
+// install does it from the image of the order, or from the customer's media that its order for an ISO waited for.
+func (r *Maintainer) install(ctx context.Context, leaseID, iso, actor string) (m Maintenance, created bool, err error) {
 	if r.Rows == nil {
 		return m, false, errors.New("Metal rentals have no billing rows")
 	}
@@ -83,21 +89,26 @@ func (r *Maintainer) Install(ctx context.Context, leaseID, actor string) (m Main
 			return fmt.Errorf("%w: the address belongs to another assignment or provider", ErrConflict)
 		}
 		o := l.rentalOrder
-		if _, _, _, _, err := ssh.ParseAuthorizedKey([]byte(o.SSHKey)); err != nil || !hostName.MatchString(o.Name) {
-			return fmt.Errorf("%w: the order needs a host name and a public SSH key", ErrInvalid)
+		if (o.Image == ImageISO) != (iso != "") || iso != "" && r.ISO == nil {
+			return fmt.Errorf("%w: an order for an ISO is installed from one, and no other order", ErrInvalid)
 		}
 		image, ok := r.Images[o.Image]
-		if !ok {
-			return fmt.Errorf("%w: the site file has no image %.64q", ErrInvalid, o.Image)
+		if iso == "" {
+			if _, _, _, _, err := ssh.ParseAuthorizedKey([]byte(o.SSHKey)); err != nil || !hostName.MatchString(o.Name) {
+				return fmt.Errorf("%w: the order needs a host name and a public SSH key", ErrInvalid)
+			}
+			if !ok {
+				return fmt.Errorf("%w: the site file has no image %.64q", ErrInvalid, o.Image)
+			}
 		}
 		i, err := cardInventory(ctx, tx, mc.ID)
 		if err != nil {
 			return err
 		}
-		if len(i.Cards) > 0 && !image.GPU {
+		if len(i.Cards) > 0 && !image.GPU { // nor is a customer's ISO: its path has no check of the cards
 			return fmt.Errorf("%w: image %.64q is not approved for machines with GPU cards", ErrInvalid, o.Image)
 		}
-		m, err = s.hold(ctx, tx, r.Jobs, r.Wiring, r.Network, Maintenance{MachineID: mc.ID, LeaseID: l.ID, StartedBy: actor, Progress: Progress{Step: stepInstallEnroll}})
+		m, err = s.hold(ctx, tx, r.Jobs, r.Wiring, r.Network, Maintenance{MachineID: mc.ID, LeaseID: l.ID, StartedBy: actor, Progress: Progress{Step: stepInstallEnroll}, work: maintenanceWork{ISO: iso}})
 		created = err == nil
 		return err
 	})
@@ -128,6 +139,9 @@ func (r *machineRun) installInspect(ctx context.Context) error {
 
 // provide makes the node ready for an installation. The inspection has just matched, and the package erases nothing here.
 func (r *machineRun) provide(ctx context.Context) error {
+	if r.m.work.ISO != "" {
+		return goTo(stepISOOff) // the engine installs nothing: its record stays as it is until the machine is taken over
+	}
 	n, err := r.record(ctx)
 	switch {
 	case err != nil:
@@ -218,10 +232,15 @@ func (r *machineRun) deploy(ctx context.Context) error {
 	return refuse("the engine's record went to state %q", n.Provision)
 }
 
-// installed is the engine's record of this rental's finished installation, and of nothing else.
+// installed is the engine's record of this rental's finished installation, and of nothing else. An installation from an
+// ISO has none before its last step.
 func (r *machineRun) installed(ctx context.Context) (ironic.Record, error) {
 	n, err := r.record(ctx)
-	if err == nil && (n.Provision != "active" || n.Instance != r.instance()) {
+	state, instance := "active", r.instance()
+	if strings.HasPrefix(r.m.Step, installingISO) && r.m.Step != stepISOAdopt {
+		state, instance = "manageable", ""
+	}
+	if err == nil && (n.Provision != state || n.Instance != instance) {
 		err = refuse("the engine's record is in state %q or serves another assignment", n.Provision)
 	}
 	return n, err

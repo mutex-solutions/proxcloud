@@ -431,6 +431,8 @@
 /api/v1/internal/registry/token GET
 /api/v1/internal/sandboxes/{sandboxID}/wake POST
 /api/v1/kyc/{projectId} POST
+/api/v1/metal/installed/{token} POST
+/api/v1/metal/iso/{token} GET HEAD
 /api/v1/nocloud/{token}/{file} GET
 /api/v1/orders/{billingProfileId} POST
 /api/v1/orders/{id} GET
@@ -483,6 +485,8 @@
 /api/v1/project/{id}/baremetal GET:read POST:manage
 /api/v1/project/{id}/baremetal/offers GET:read
 /api/v1/project/{id}/baremetal/{server} DELETE:manage GET:read
+/api/v1/project/{id}/baremetal/{server}/installed POST:manage
+/api/v1/project/{id}/baremetal/{server}/iso GET:manage POST:manage
 /api/v1/project/{id}/baremetal/{server}/power POST:manage
 /api/v1/project/{id}/billing GET=get_project_billing
 /api/v1/project/{id}/billing/{billingProfileId} POST

@@ -87,8 +87,19 @@ func TestMachineRequests(t *testing.T) {
 		t.Fatalf("requests:\n%s", s)
 	}
 	status = 204
-	if err := c.EjectMedia(ctx, nodeID); err != nil {
-		t.Fatal(err)
+	got = nil
+	for _, call := range []func() error{
+		func() error { return c.EjectMedia(ctx, nodeID) }, func() error { return c.AttachISO(ctx, nodeID, "https://iso.example/t.iso") },
+		func() error { return c.SetBootDevice(ctx, nodeID, "cdrom", false) }, func() error { return c.SetBootDevice(ctx, nodeID, "disk", true) },
+	} {
+		if err := call(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want = "DELETE /vmedia \n" + `POST /vmedia {"device_type":"cdrom","image_download_source":"http","image_url":"https://iso.example/t.iso"}` + "\n" +
+		`PUT /management/boot_device {"boot_device":"cdrom","persistent":false}` + "\n" + `PUT /management/boot_device {"boot_device":"disk","persistent":true}`
+	if s := strings.Join(got, "\n"); s != want {
+		t.Fatalf("requests:\n%s", s)
 	}
 	got, status = nil, 200
 	for _, call := range []func() error{

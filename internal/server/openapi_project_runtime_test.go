@@ -76,6 +76,7 @@ func TestOpenAPIProjectRuntimeShapes(t *testing.T) {
 		{"BareMetalNetwork", project.BareMetalNetwork{}, project.BareMetalNetwork{CIDR: "10.0.0.0/24"}},
 		{"BareMetalServer", project.BareMetalServer{}, project.BareMetalServer{Step: "checking", Power: "on", Operation: "off", Fault: "x", KeyName: "k", IP: "10.0.0.10", Gateway: "10.0.0.1",
 			CIDR: "10.0.0.0/24", CreatedAt: now, DeliveredAt: &now, ReturnedAt: &now}},
+		{"BareMetalISO", project.BareMetalISO{}, project.BareMetalISO{DNS: []string{"192.0.2.53"}}},
 		{"FunctionRegistryAuth", function.RegistryAuth{}, function.RegistryAuth{Server: "ghcr.io", Username: "u", Version: "v1"}},
 		{"FunctionRegistryAuthRequest", zeroMap("username", "password"), map[string]any{"server": "ghcr.io", "username": "u", "password": "p"}},
 		{"FunctionRegistryAuthView", zeroMap("server", "username", "setAt"), map[string]any{"server": "ghcr.io", "username": "u", "setAt": now}},
@@ -312,6 +313,9 @@ func TestOpenAPIProjectRuntimeOperations(t *testing.T) {
 		{"POST", "/api/v1/project/{id}/baremetal", "202", "data", "#/components/schemas/BareMetalServer", "", "#/components/schemas/BareMetalOrder", nil, nil, nil, []string{"Idempotency-Key"}},
 		{"GET", "/api/v1/project/{id}/baremetal/offers", "200", "data", "#/components/schemas/BareMetalOffers", "", "", nil, nil, nil, nil},
 		{"GET", "/api/v1/project/{id}/baremetal/{server}", "200", "data", "#/components/schemas/BareMetalServer", "", "", nil, nil, nil, nil},
+		{"GET", "/api/v1/project/{id}/baremetal/{server}/iso", "200", "data", "#/components/schemas/BareMetalISO", "", "", nil, nil, nil, nil},
+		{"POST", "/api/v1/project/{id}/baremetal/{server}/iso", "202", "data", "#/components/schemas/BareMetalServer", "", "#/components/schemas/BareMetalISORequest", nil, nil, nil, nil},
+		{"POST", "/api/v1/project/{id}/baremetal/{server}/installed", "202", "data", "#/components/schemas/BareMetalServer", "", "", nil, nil, nil, nil},
 		{"POST", "/api/v1/project/{id}/baremetal/{server}/power", "202", "data", "#/components/schemas/BareMetalServer", "", "#/components/schemas/BareMetalPowerRequest", nil, nil, nil, nil},
 		{"DELETE", "/api/v1/project/{id}/baremetal/{server}", "202", "data", "#/components/schemas/BareMetalServer", "", "", nil, nil, []string{"name"}, nil},
 		// functions
@@ -358,8 +362,8 @@ func TestOpenAPIProjectRuntimeOperations(t *testing.T) {
 		{"POST", "/api/v1/project/{id}/github/connect", "200", "data", "#/components/schemas/GitHubConnectResponse", "", "#/components/schemas/GitHubConnectRequest", nil, nil, nil, nil},
 		{"POST", "/api/v1/github/callback", "200", "oneOf", "#/components/schemas/GitHubBuildsSelection", "", "#/components/schemas/GitHubCallbackRequest", nil, nil, nil, nil},
 	}
-	if len(cases) != 53 {
-		t.Fatalf("operation table = %d, want 53", len(cases))
+	if len(cases) != 56 {
+		t.Fatalf("operation table = %d, want 56", len(cases))
 	}
 	router := appRouter(&auth.Authenticator{}, mcp.New(slog.Default(), nil, "", "", ""))
 	for _, tc := range cases {
