@@ -182,16 +182,15 @@ export function SandboxProviderForm({ form, setForm, mode = "create" }: {
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="grid gap-2">
-          <Label htmlFor="sb-prune">Prune unused template images</Label>
+          <Label htmlFor="sb-prune">Unused template images</Label>
           <Select value={form.registryPrune} onValueChange={set("registryPrune")}>
             <SelectTrigger id="sb-prune"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="off">Off</SelectItem>
               <SelectItem value="dry-run">Dry run (log only)</SelectItem>
-              <SelectItem value="on">On</SelectItem>
             </SelectContent>
           </Select>
-          <p className="text-xs text-muted-foreground">Hourly: template images nothing references, older than a day, with the registry's gc account.</p>
+          <p className="text-xs text-muted-foreground">The dry run logs every hour the template images that nothing references and that are older than a day, with the registry's gc account. No image is deleted.</p>
         </div>
         <div className="grid gap-4">
           <Field id="sb-gcu" label="Registry gc user" value={form.registryGcUser} onChange={set("registryGcUser")} placeholder={edit ? "unchanged" : "gc"} />

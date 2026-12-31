@@ -164,12 +164,13 @@ func TestRealRegistryPruneEntryPointsHoldWithoutHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := sandbox.Config{TemplateRegistry: strings.TrimPrefix(srv.URL, "https://") + "/t", RegistryPrune: "on", RegistryGC: sandbox.RegistryCredential{User: "gc", Password: "not-sent"}}
-	if err := deleteProjectImages(context.Background(), cfg, tProj); !errors.Is(err, registrypins.ErrOperatorHold) {
+	// The hold keeps the images, never the deletion of the project.
+	if err := deleteProjectImages(context.Background(), cfg, tProj); err != nil {
 		t.Fatal(err)
 	}
 	for _, incomplete := range []sandbox.Config{{RegistryPrune: "on"}, {RegistryPrune: "on", TemplateRegistry: tHost + "/t"}, {RegistryPrune: "on", RegistryGC: cfg.RegistryGC}} {
-		if err := deleteProjectImages(context.Background(), incomplete, tProj); !errors.Is(err, registrypins.ErrOperatorHold) {
-			t.Fatalf("incomplete ON config hid hold: %v", err)
+		if err := deleteProjectImages(context.Background(), incomplete, tProj); err != nil {
+			t.Fatalf("incomplete ON config blocks the project: %v", err)
 		}
 	}
 	cfg.RegistryPrune = ""

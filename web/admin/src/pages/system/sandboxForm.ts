@@ -342,7 +342,7 @@ export function sandboxFormFromService(svc: { name?: string; status?: string; co
     templateRegistry: s(sb.templateRegistry),
     imageAdoption: s(sb.imageAdoption) || "off",
     registryCa: s(sb.registryCa),
-    registryPrune: s(sb.registryPrune) || "off",
+    registryPrune: s(sb.registryPrune) === "dry-run" ? "dry-run" : "off", // a stored "on" deletes nothing either
     buildEndpoint: s(sb.buildStorage?.endpoint),
     buildPodEndpoint: s(sb.buildStorage?.podEndpoint),
     buildBucket: s(sb.buildStorage?.bucket),

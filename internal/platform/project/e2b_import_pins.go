@@ -122,14 +122,14 @@ func (h *Handler) acquireImportDispatch(ctx context.Context, c *e2bCaller, t *sa
 	return store, proof, nil
 }
 
-// settleImportWorker closes the worker slot of a managed import past the longest life of a worker. The source and
-// image holds stay. A worker still there by then is stopped first; no node may ever have taken it.
+// settleImportWorker closes the worker slot of an import past the longest life of a worker. The image holds stay.
+// A managed worker still there by then is stopped first; no node may ever have taken it.
 func (h *Handler) settleImportWorker(ctx context.Context, c *e2bCaller, t *sandboxTemplateDoc, b *templateBuild) {
 	op, since := b.Import.Registry, b.LaunchStartedAt
 	if since == nil {
 		since = b.CreatedAt
 	}
-	if !t.ManagedImport || !importPinActive(*b) || op.State == buildTerminalObserved || since == nil || time.Since(*since) < sandbox.BuildTimeout+buildLaunchGrace {
+	if !importPinActive(*b) || op.State == buildTerminalObserved || since == nil || time.Since(*since) < sandbox.BuildTimeout+buildLaunchGrace {
 		return
 	}
 	st, err := c.ss.ImportPodState(ctx, t.ProjectID, b.BuildID)
@@ -137,7 +137,7 @@ func (h *Handler) settleImportWorker(ctx context.Context, c *e2bCaller, t *sandb
 		return // a failed read is no proof
 	}
 	if st != nil && st.Pod.Phase != "Succeeded" && st.Pod.Phase != "Failed" {
-		if st.Pod.Operation == op.Operation.ID && st.Pod.Nonce == op.Operation.Generation {
+		if t.ManagedImport && st.Pod.Operation == op.Operation.ID && st.Pod.Nonce == op.Operation.Generation {
 			if _, err := c.ss.StopBuild(ctx, t.ProjectID, b.BuildID, registrypins.BuildPodEvidence{UID: st.Pod.UID, Phase: st.Pod.Phase}); err != nil {
 				slog.WarnContext(ctx, "build sync: an import worker past its deadline could not be stopped", "build", b.BuildID, "err", err)
 			}
@@ -186,7 +186,7 @@ func (h *Handler) markImportUnknown(ctx context.Context, store *registrypins.Sto
 		if terminal && !workerGone {
 			return errBuildPinState
 		}
-		if workerGone {
+		if workerGone && t.ManagedImport { // only a managed attempt has logins of its own
 			if err := h.RevokeRegistryTokens(tc, t.ProjectID, b.BuildID); err != nil {
 				return err
 			}
@@ -194,7 +194,10 @@ func (h *Handler) markImportUnknown(ctx context.Context, store *registrypins.Sto
 		return h.importOperationWrite(tc, t, b, op.State, func(_ *sandboxTemplateDoc, cb *templateBuild) error {
 			cb.Import.Registry.State, cb.Import.Registry.Pins = buildPinUnknown, pins
 			cb.WorkerGone = workerGone
-			cb.Status, cb.Reason = sandbox.BuildError, "import outcome unknown; operator recovery required"
+			cb.Status, cb.Reason = sandbox.BuildError, "The outcome of the import is not known yet."
+			if workerGone {
+				cb.Reason = "The import worker disappeared before its outcome could be confirmed. Delete this template and import the image again."
+			}
 			return nil
 		})
 	})
@@ -366,8 +369,11 @@ func (h *Handler) retireImportPins(ctx context.Context, ss *sandbox.Service, t *
 		if b.Import == nil {
 			continue
 		}
-		if importPinActive(b) || b.Import.Registry == nil || store == nil {
+		if buildUnsettled(b) || b.Import.Registry == nil || store == nil {
 			return errBuildPinState
+		}
+		if importPinActive(b) {
+			continue // no worker is left, but its outcome is unknown: the pins outlive the record
 		}
 		pins, err := store.PinsForOperation(ctx, b.Import.Registry.Operation)
 		if err != nil {
@@ -410,7 +416,7 @@ func (h *Handler) freezeTemplateDeletion(ctx context.Context, t *sandboxTemplate
 			return sandbox.ErrNotFound
 		}
 		for _, b := range cur.Builds {
-			if b.Import != nil && b.Import.Registry != nil && b.Import.Registry.SourceHold != nil || buildPinActive(b) || b.Status == sandbox.BuildBuilding && t.Kind != "snapshot" || b.CancelRequested {
+			if b.Import != nil && b.Import.Registry != nil && b.Import.Registry.SourceHold != nil || buildUnsettled(b) || b.Status == sandbox.BuildBuilding && t.Kind != "snapshot" || b.CancelRequested {
 				return errBuildPinState
 			}
 		}

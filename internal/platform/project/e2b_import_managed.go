@@ -192,7 +192,7 @@ func (h *Handler) releaseImportSource(ctx context.Context, t *sandboxTemplateDoc
 	if hold == nil {
 		return nil
 	}
-	if op.State != buildPinFinished && op.State != buildPinFailed {
+	if buildUnsettled(*b) { // a worker could still read the source
 		return errBuildPinState
 	}
 	return h.withRegistryLock(ctx, t.ProjectID, func() error {
@@ -227,8 +227,8 @@ func (h *Handler) releaseImportSource(ctx context.Context, t *sandboxTemplateDoc
 	})
 }
 
-// Keep worker evidence and pins through project teardown until the normal
-// build sync has settled all accepted operations.
+// Keep worker evidence through project teardown until the normal build sync has
+// settled all accepted operations, or no worker of them can be left.
 func (h *Handler) settleTemplateWorkersBeforeTeardown(ctx context.Context, p *Project) error {
 	if h.sbTemplates == nil || h.regTokens == nil {
 		return nil
@@ -270,7 +270,7 @@ func (h *Handler) settleTemplateWorkersBeforeTeardown(ctx context.Context, p *Pr
 }
 
 func unsettledWorker(b *templateBuild) bool {
-	return buildPinActive(*b) || b.Import != nil && b.Import.Registry != nil && b.Import.Registry.SourceHold != nil
+	return buildUnsettled(*b) || b.Import != nil && b.Import.Registry != nil && b.Import.Registry.SourceHold != nil
 }
 
 func (h *Handler) importRegistryNeeds(ctx context.Context, host, project string) ([]registryNeed, error) {

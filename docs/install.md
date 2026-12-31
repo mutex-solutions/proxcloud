@@ -639,7 +639,7 @@ that reads its own images and the built-in ones only ([managed-sandbox.md §6](m
    `config.sandbox.registry` and `config.sandbox.buildStorage` (the workers' firewall then admits those two addresses
    and ports) and, when it first registers the sandbox provider, the templates with `pin:<name>` resolved to the copies,
    `templateRegistry`, `imageAdoption` (`sandbox.registry.adoption`), the build bucket, the registry CA,
-   `registryPrune` (`sandbox.registry.prune`, default `on`) and the `gc` account
+   `registryPrune` (`sandbox.registry.prune`, default `off`; no image is deleted yet) and the `gc` account
    ([managed-sandbox.md §7](managed-sandbox.md#7-custom-templates-sb6b)).
 4. Check: after the next sync, `kubectl -n sandbox-system get pods -l app=template-prepull` on the sandbox cluster
    shows one Running pod per node; a re-run of stage 55 reports the count.
@@ -656,7 +656,7 @@ release artifacts has not been accepted yet.
 
 An existing sandbox provider keeps its templates: set `Template registry` (`<address>/t`), `Built-in image updates`
 and the templates' images (the `library/` copies) in the console, and for custom templates "Custom template builds"
-(endpoint, bucket and keys from `generated/`), "Prune unused template images", the gc account
+(endpoint, bucket and keys from `generated/`), "Unused template images", the gc account
 (`generated/sandbox-registry-gc`) and the registry CA. Upgrading from SB6a replaces the `push` account with per-project
 build accounts; nothing used `push` before SB6b.
 

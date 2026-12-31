@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -211,6 +212,22 @@ func (c *managedBuildCluster) CreateCore(ctx context.Context, kind string, obj m
 		defer c.pmu.Unlock()
 		c.secrets[name] = owner["uid"].(string)
 	}
+	return nil
+}
+func (c *managedBuildCluster) DeleteCore(_ context.Context, kind, _, name string) error {
+	if kind == "pods" {
+		delete(c.pods, name)
+	}
+	return nil
+}
+func (c *managedBuildCluster) DeleteCoreUID(_ context.Context, kind, _, name, uid string) error {
+	if kind != "pods" || c.pods[name] == nil {
+		return nil
+	}
+	if c.pods[name]["metadata"].(map[string]any)["uid"] != uid {
+		return fmt.Errorf("another %s has the name", kind)
+	}
+	delete(c.pods, name)
 	return nil
 }
 func (c *managedBuildCluster) MergePatchCore(context.Context, string, string, string, map[string]any) error {

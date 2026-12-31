@@ -3,6 +3,7 @@ package project
 // BUILD/template participation only. Other image writers and legacy adoption
 // are not covered; both physical registry-delete paths stay on unconditional HOLD.
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -258,11 +259,13 @@ func (h *Handler) markBuildPinUnknown(ctx context.Context, store *registrypins.S
 			cb.Registry.State = buildPinUnknown
 			cb.Registry.Pins = op.Pins
 			cb.Status = sandbox.BuildError
-			cb.Reason = "registry reference outcome unknown; operator recovery required"
+			cb.Reason = "The outcome of the build is not known yet."
 			if workerGone {
 				// Retain the image holds. Close only the worker reservation, atomically with revocation.
-				if err := h.RevokeRegistryTokens(tc, t.ProjectID, b.BuildID); err != nil {
-					return err
+				if t.ManagedBuild { // only a managed attempt has logins of its own
+					if err := h.RevokeRegistryTokens(tc, t.ProjectID, b.BuildID); err != nil {
+						return err
+					}
 				}
 				now := time.Now().UTC()
 				cb.WorkerGone = true
@@ -578,8 +581,10 @@ func (h *Handler) recoverPinnedBuild(ctx context.Context, c *e2bCaller, t *sandb
 	}
 	op := b.Registry
 	managed := c.ss.Config().Import.Managed
-	if t.ManagedBuild && b.LaunchStartedAt != nil && (op.State == buildPinFailed && op.PodUID == "" ||
-		op.State == buildPinUnknown && (b.WorkerGone || time.Since(*b.LaunchStartedAt) >= sandbox.BuildTimeout+buildLaunchGrace)) {
+	// An UNKNOWN attempt without a saved launch can never dispatch, so the age of its record is enough.
+	since := cmp.Or(b.LaunchStartedAt, b.CreatedAt)
+	if t.ManagedBuild && b.LaunchStartedAt != nil && op.State == buildPinFailed && op.PodUID == "" ||
+		op.State == buildPinUnknown && (b.WorkerGone || since != nil && time.Since(*since) >= sandbox.BuildTimeout+buildLaunchGrace) {
 		// Nothing of this attempt may run any more. A late or reappearing worker occupies the slot until it is stopped,
 		// however late it comes: no deadline runs for one that no node took.
 		st, err := c.ss.BuildPodState(ctx, t.ProjectID, b.BuildID)
@@ -587,7 +592,7 @@ func (h *Handler) recoverPinnedBuild(ctx context.Context, c *e2bCaller, t *sandb
 			return
 		}
 		if st != nil && !st.Pod.Terminal() {
-			if st.Pod.Operation == op.Operation.ID && st.Pod.Nonce == op.Operation.Generation && st.Pod.BaseRef == op.Base && st.Pod.DestinationRef == op.Destination {
+			if managed && st.Pod.Operation == op.Operation.ID && st.Pod.Nonce == op.Operation.Generation && st.Pod.BaseRef == op.Base && st.Pod.DestinationRef == op.Destination {
 				if _, err := c.ss.StopBuild(ctx, t.ProjectID, b.BuildID, st.Pod); err != nil {
 					slog.WarnContext(ctx, "build sync: a worker that came too late could not be stopped", "build", b.BuildID, "err", err)
 				}
@@ -648,7 +653,8 @@ func (h *Handler) recoverPinnedBuild(ctx context.Context, c *e2bCaller, t *sandb
 }
 
 // cleanupRetiredPins keeps removed build generations as tombstones until every
-// exact binding release committed. It never releases active/UNKNOWN operations.
+// exact binding release committed. It never releases active/UNKNOWN operations: the
+// pins of an attempt whose worker ended without a known outcome outlive its record.
 func (h *Handler) cleanupRetiredPins(ctx context.Context, ss *sandbox.Service, t *sandboxTemplateDoc) error {
 	store, err := h.buildPinStore(ss.Config())
 	if err != nil || store == nil {
@@ -671,12 +677,14 @@ func (h *Handler) cleanupRetiredPins(ctx context.Context, ss *sandbox.Service, t
 				return nil
 			}
 			op := old.Registry
-			if op.State != buildPinFinished && op.State != buildPinFailed {
+			if buildUnsettled(old) {
 				return errBuildPinState
 			}
-			ps, e := store.PinsForOperation(ctx, op.Operation)
-			if e != nil {
-				return e
+			var ps []registrypins.Pin
+			if !buildPinActive(old) {
+				if ps, e = store.PinsForOperation(ctx, op.Operation); e != nil {
+					return e
+				}
 			}
 			for _, p := range ps {
 				if p.State == registrypins.Released {
@@ -785,7 +793,7 @@ func (h *Handler) retireTemplatePins(ctx context.Context, ss *sandbox.Service, t
 			return errBuildPinState
 		}
 		for _, b := range cur.Builds {
-			if buildPinActive(b) {
+			if buildUnsettled(b) {
 				return errBuildPinState
 			}
 		}
@@ -813,14 +821,24 @@ func (h *Handler) retireTemplatePins(ctx context.Context, ss *sandbox.Service, t
 func buildPinActive(b templateBuild) bool {
 	return importPinActive(b) || b.Registry != nil && b.Registry.State != buildPinFinished && b.Registry.State != buildPinFailed
 }
-func buildPinSDKStatus(b *templateBuild) string {
-	state := ""
+
+// buildUnsettled is false once no worker of the attempt can write any more, even where its result stays
+// unknown. The template may then be deleted; the image pins stay.
+func buildUnsettled(b templateBuild) bool {
+	return buildPinActive(b) && !b.WorkerGone && !(b.Status == sandbox.BuildError && pinState(&b) == buildTerminalObserved)
+}
+
+func pinState(b *templateBuild) string {
 	if b.Import != nil && b.Import.Registry != nil {
-		state = b.Import.Registry.State
+		return b.Import.Registry.State
 	} else if b.Registry != nil {
-		state = b.Registry.State
+		return b.Registry.State
 	}
-	switch state {
+	return ""
+}
+
+func buildPinSDKStatus(b *templateBuild) string {
+	switch pinState(b) {
 	case buildPreparing, buildPinned:
 		return sandbox.BuildWaiting
 	case buildTerminalObserved:

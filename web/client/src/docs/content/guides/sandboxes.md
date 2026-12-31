@@ -80,7 +80,7 @@ Closing or cancelling this dialog does not stop an accepted build. There is no c
 
 Truncated or unavailable output is marked explicitly, not treated as an empty successful log. Output is rendered as plain text with terminal ANSI/OSC controls stripped; HTML-like output is not executed. Old records and imported images may have no detailed phase archive.
 
-A template is busy while **any** recorded build is active, not just its newest build. Alias changes and new builds are then disabled. **Delete** removes the template/snapshot, aliases and build records; new sandboxes cannot start from it, while running sandboxes keep running. An active-worker conflict returns a retryable error and leaves the confirmation dialog open. Retry after the worker finishes; Delete is not a cancellation mechanism.
+A template is busy while **any** recorded build is active, not just its newest build. Alias changes and new builds are then disabled. **Delete** removes the template/snapshot, aliases and build records; new sandboxes cannot start from it, while running sandboxes keep running. An active-worker conflict returns a retryable error and leaves the confirmation dialog open. Retry after the worker finishes. A worker that was lost is given up about 31 minutes after its start, and Delete works then. Delete is not a cancellation mechanism.
 
 ## E2B SDK and CLI
 

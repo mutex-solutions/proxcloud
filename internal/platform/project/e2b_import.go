@@ -428,7 +428,7 @@ func (h *Handler) workerAdmission(ctx context.Context, c *e2bCaller, excludeBuil
 	}
 	for _, t := range all {
 		for _, b := range t.Builds {
-			if managed && !holdsWorkerSlot(&b) {
+			if b.WorkerGone || managed && !holdsWorkerSlot(&b) {
 				continue
 			}
 			if buildPinActive(b) || b.CancelRequested && !buildTerminal(&b) || b.Status == sandbox.BuildBuilding || b.Status == sandbox.BuildWaiting && b.Import != nil {
@@ -467,12 +467,18 @@ var errManagedImportClosed = errors.New("Imports are off or not ready for this p
 func (h *Handler) syncImport(ctx context.Context, c *e2bCaller, t *sandboxTemplateDoc, b *templateBuild) []string {
 	h.settleImportWorker(ctx, c, t, b)
 	op := b.Import.Registry
-	if op != nil && op.State == buildPinFailed && op.SourceHold != nil {
+	releaseSource := func() {
+		if b.Import.Registry.SourceHold == nil {
+			return
+		}
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), buildCompensationTimeout)
 		defer cancel()
 		if h.RevokeRegistryTokens(cleanup, t.ProjectID, b.BuildID) == nil {
 			_ = h.releaseImportSource(cleanup, t, b)
 		}
+	}
+	if op != nil && op.SourceHold != nil && (op.State == buildPinFailed || b.WorkerGone) {
+		releaseSource()
 		return b.Logs
 	}
 	if op == nil || op.State == buildPinUnknown {
@@ -502,6 +508,9 @@ func (h *Handler) syncImport(ctx context.Context, c *e2bCaller, t *sandboxTempla
 			return b.Logs
 		}
 		if err := h.finishImportPins(ctx, c, t, b, status, result, reason); err != nil {
+			if !buildUnsettled(*b) { // the worker ended without a usable result
+				releaseSource()
+			}
 			return b.Logs
 		}
 	}

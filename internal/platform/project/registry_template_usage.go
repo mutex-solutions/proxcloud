@@ -34,10 +34,16 @@ func (h *Handler) rememberRetiredImports(ctx context.Context, cfg sandbox.Config
 		return err
 	}
 	for _, b := range t.Builds {
-		if b.Import == nil || b.Import.Registry == nil || buildPinSDKStatus(&b) != sandbox.BuildReady {
+		if b.Import == nil || b.Import.Registry == nil {
 			continue
 		}
-		ref, err := registrypins.ParseRef(host, b.Image)
+		image := b.Image
+		if importPinActive(b) && strings.HasSuffix(b.Import.Destination, ":"+b.BuildID) {
+			image = b.Import.Destination // a copy with an unknown outcome can have left layers
+		} else if buildPinSDKStatus(&b) != sandbox.BuildReady {
+			continue
+		}
+		ref, err := registrypins.ParseRef(host, image)
 		id := b.Import.Registry.RegistryID
 		if err != nil || id == "" || ref.Project != t.ProjectID {
 			return errBuildPinState

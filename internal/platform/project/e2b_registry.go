@@ -571,12 +571,13 @@ func (h *Handler) PruneSandboxRegistryOlderThan(ctx context.Context, grace time.
 	return err
 }
 
-// deleteProjectImages preserves off/dry-run behavior but configured "on" returns
-// operator HOLD. Project teardown alone cannot prove absence of cross-references;
-// the error intentionally keeps teardown incomplete rather than claiming cleanup.
+// deleteProjectImages never deletes: project teardown alone cannot prove absence of
+// cross-references. The held deletion must not keep the project itself, so a
+// configured "on" leaves the images in the registry and says so in the log.
 func deleteProjectImages(ctx context.Context, cfg sandbox.Config, projectID string) error {
 	if cfg.RegistryPrune == "on" {
-		return registrypins.RealDeleteHold()
+		slog.WarnContext(ctx, "registry: a deleted project's images stay in the registry", "project", projectID, "reason", registrypins.RealDeleteHold())
+		return nil
 	}
 	host, ca, mode, cred, err := pruneTarget([]sandbox.Config{cfg})
 	if err != nil || host == "" || mode == "" || cred.User == "" {
