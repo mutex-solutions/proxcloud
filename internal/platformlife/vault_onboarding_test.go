@@ -1,6 +1,11 @@
 package platformlife
 
-import "testing"
+import (
+	"context"
+	"testing"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+)
 
 func TestVaultFreshIntentOnlyOneVoter(t *testing.T) {
 	for _, what := range []string{"valid", "valid native", "native private edge Secret", "native seal Secret", "native HA voter Secret", "missing release", "HA", "retained seal", "orphan provider", "prior mount", "old request", "maintenance store missing", "foreign layout"} {
@@ -52,6 +57,54 @@ func TestVaultFreshIntentOnlyOneVoter(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (*diskFixture) CheckVaultOnboardingSpace(context.Context, *Installation, *kamajik8s.Client) error {
+	return nil
+}
+
+func TestVaultFreshDiskPreflight(t *testing.T) {
+	seed := diskSeed(t, "pve1", "pve2")
+	wl := diskSeed(t)
+	wl.put(recoveryClass, stdStorageClass("fixture-rv"))
+	wl.listEnvelopes = map[string]map[string]any{}
+	for path, kind := range map[string]string{
+		seedNS + "vault/persistentvolumeclaims":       "PersistentVolumeClaimList",
+		seedNS + "kube-system/persistentvolumeclaims": "PersistentVolumeClaimList",
+		recoveryVolumes: "PersistentVolumeList",
+	} {
+		wl.listEnvelopes[path] = map[string]any{"apiVersion": "v1", "kind": kind, "metadata": map[string]any{"resourceVersion": "fixture-rv"}}
+	}
+	wl.put("/api/v1/nodes/worker-a", diskWorker("worker-a", "pve1"))
+	wl.put("/api/v1/nodes/worker-b", diskWorker("worker-b", "pve2"))
+	se, work := tlsTestClient(t, seed), tlsTestClient(t, wl)
+	f := newDiskFixture(t)
+	f.in.Status.Vault = nil
+	check := func(want error, calls int) {
+		t.Helper()
+		err := vaultFreshSpace(t.Context(), f.in, se, work, f, f, diskCap)
+		if err != want || f.capCalls != calls || f.in.vaultRecorded() || seed.writeCount()+wl.writeCount() != 0 {
+			t.Fatalf("namespace preflight: %v, capacity calls %d; want %v, %d", err, f.capCalls, want, calls)
+		}
+	}
+	g := f.in.group(GroupSystem)
+	g.Count, g.Nodes = 2, []string{"pve1", "pve3"}
+	check(ErrVaultPreserved, 0) // saved hosts differ from the live deployment
+	g.Nodes[1] = "pve2"
+	wl.put("/api/v1/nodes/worker-b", diskWorker("worker-b", "pve3"))
+	check(ErrVaultPreserved, 0) // a worker outlived its deployment
+	wl.put("/api/v1/nodes/worker-b", diskWorker("worker-b", "pve2"))
+	f.capErr = errVaultClaimCapacityShort
+	check(ErrVaultSpace, 1)
+	f.capErr = nil
+	for key, value := range map[string]string{"storage": "other-lvm", "other": "x"} {
+		class := stdStorageClass("fixture-rv")
+		class["parameters"].(map[string]any)[key] = value
+		wl.put(recoveryClass, class)
+		check(ErrVaultUnavailable, 1) // the claim preparation refuses this class
+	}
+	wl.put(recoveryClass, stdStorageClass("fixture-rv"))
+	check(nil, 2)
 }
 
 func TestVaultFreshPlacement(t *testing.T) {

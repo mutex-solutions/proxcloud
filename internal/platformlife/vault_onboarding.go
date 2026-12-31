@@ -65,7 +65,7 @@ func freshSystemNode(nodes []map[string]any) bool {
 	return false
 }
 
-func vaultFreshSpace(ctx context.Context, in *Installation, seed, wl *kamajik8s.Client, space VaultOnboardingSpace) error {
+func vaultFreshSpace(ctx context.Context, in *Installation, seed, wl *kamajik8s.Client, space VaultOnboardingSpace, claimCap VaultClaimCapacity, capi *TokenCredential) error {
 	if seed == nil || wl == nil || space == nil {
 		return ErrVaultUnavailable
 	}
@@ -79,6 +79,11 @@ func vaultFreshSpace(ctx context.Context, in *Installation, seed, wl *kamajik8s.
 	}
 	invent, err := wl.ReadVolumeInventory(ctx, [2]string{FeatureVault, "kube-system"})
 	if err != nil || invent == nil || invent.PVs == nil {
+		return ErrVaultUnavailable
+	}
+	// The recorded settings cannot change later, so refuse a class that the
+	// claim preparation would refuse before there is a seal or a namespace.
+	if !vaultStdClass(ctx, wl, str(invent.Class, "metadata", "uid"), in.Spec.Storage.Boot) {
 		return ErrVaultUnavailable
 	}
 	for _, claim := range invent.Claims {
@@ -101,22 +106,18 @@ func vaultFreshSpace(ctx context.Context, in *Installation, seed, wl *kamajik8s.
 			return ErrVaultUnavailable
 		}
 	}
-	nodes, err := wl.ListNodes(ctx)
-	if err != nil || !freshSystemNode(nodes) {
-		return ErrVaultUnavailable
-	}
 	if err := space.CheckVaultOnboardingSpace(ctx, in, wl); err != nil {
 		return ErrVaultSpace
 	}
-	return nil
+	return vaultDiskPreflight(ctx, in, seed, wl, claimCap, capi)
 }
 
 // BeginVaultOnboarding starts an explicitly selected one-voter installation.
 // This phase creates NO PVC, pod, service, network listener or bootstrap file.
 // It cannot recover a lost disk, resume an unacknowledged object create, or
 // publish a provider. The remaining disk/bootstrap phases need their own proof.
-func (s *Store) BeginVaultOnboarding(ctx context.Context, id string, rev int64, v VaultSpec, space VaultOnboardingSpace, success func(context.Context) error) (VaultOnboarding, error) {
-	if s == nil || s.DB == nil || s.Keys == nil || s.enc == nil || !s.enc.HasKey() || !vaultInstallationID.MatchString(id) || rev < 1 || space == nil || success == nil {
+func (s *Store) BeginVaultOnboarding(ctx context.Context, id string, rev int64, v VaultSpec, space VaultOnboardingSpace, claimCap VaultClaimCapacity, success func(context.Context) error) (VaultOnboarding, error) {
+	if s == nil || s.DB == nil || s.Keys == nil || s.enc == nil || !s.enc.HasKey() || !vaultInstallationID.MatchString(id) || rev < 1 || space == nil || claimCap == nil || success == nil {
 		return VaultOnboarding{}, ErrVaultUnavailable
 	}
 	var result VaultOnboarding
@@ -144,7 +145,7 @@ func (s *Store) BeginVaultOnboarding(ctx context.Context, id string, rev int64, 
 			return ErrVaultPreserved
 		}
 		seed, wl := RollClients(lc, in, sec)
-		if err := vaultFreshSpace(lc, in, seed, wl, space); err != nil {
+		if err := vaultFreshSpace(lc, in, seed, wl, space, claimCap, sec.CAPI); err != nil {
 			return err
 		}
 		var operation VaultOnboarding

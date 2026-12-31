@@ -212,16 +212,27 @@ func (s *Store) Update(ctx context.Context, id string, rev int64, approveDelete 
 		}
 		// A callback may edit a pointed-to field in place. Keep the original
 		// pair as the comparison and audit baseline under the run lock.
-		if old.vaultRecorded() {
-			return ErrVaultPreserved
-		}
 		input := old
-		input.Spec.ObjectStore = old.Spec.ObjectStore.clone()
-		if input.Spec.ObjectStore != nil && input.Spec.ObjectStore.TLS != nil {
-			tls := *input.Spec.ObjectStore.TLS
-			input.Spec.ObjectStore.TLS = &tls
+		repair := old.vaultRecorded()
+		if repair {
+			if approveDelete || !old.preparedVaultNamespace() {
+				return ErrVaultPreserved
+			}
+			// Compare the entire document for this exception. Give the callback
+			// an independent copy of the locked row, including all nested fields.
+			copy, err := s.Get(ctx, id)
+			if err != nil {
+				return err
+			}
+			input = *copy
+		} else {
+			input.Spec.ObjectStore = old.Spec.ObjectStore.clone()
+			if input.Spec.ObjectStore != nil && input.Spec.ObjectStore.TLS != nil {
+				tls := *input.Spec.ObjectStore.TLS
+				input.Spec.ObjectStore.TLS = &tls
+			}
+			input.Status.StoreClaims = old.Status.StoreClaims.clone()
 		}
-		input.Status.StoreClaims = old.Status.StoreClaims.clone()
 		inventory := old.Status.storeInventory()
 		claims := old.storeClaimContext()
 		next, err := change(input)
@@ -235,11 +246,15 @@ func (s *Store) Update(ctx context.Context, id string, rev int64, approveDelete 
 		if err != nil {
 			return err
 		}
-		if next.vaultRecorded() || sec != nil && sec.Vault != nil {
-			return ErrVaultPreserved
-		}
 		if err := next.Spec.PreserveObjectStore(&old.Spec, old.StoreHeldBy(sec), approveDelete); err != nil {
 			return err
+		}
+		if repair {
+			if !s.vaultPlacementRepair(ctx, &old, next, sec) {
+				return ErrVaultPreserved
+			}
+		} else if next.vaultRecorded() || sec != nil && sec.Vault != nil {
+			return ErrVaultPreserved
 		}
 		next.Rev, next.UpdatedAt = old.Rev+1, time.Now().UTC()
 		// The old site's proof cannot survive an edit, including off/on without an apply.

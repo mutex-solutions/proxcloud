@@ -116,7 +116,7 @@ func storeDistributedStorage(defs []pve.StorageDef, boot string) bool {
 	var count int
 	for _, d := range defs {
 		if d.Storage == boot {
-			if d.Shared != 0 || !slices.Contains(localStoreTypes, d.Type) {
+			if d.Shared != 0 || !slices.Contains([]string{"lvmthin", "lvm", "zfspool"}, d.Type) {
 				return false
 			}
 			count++

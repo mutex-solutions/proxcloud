@@ -3339,6 +3339,11 @@ are several, `errors.details.problems`.
   config said nothing about DHCP and that Proxmox does not have yet (a zone
   that exists is never changed). `problem` says what could not be done. The
   audit event of the save carries both under `providerNetwork`.
+- `POST /installations/{id}/vault/prepare` and `POST /installations/{id}/vault/prepare-claim`
+  check live system placement, the `std` storage class and local disk space before writing either intent.
+  At `namespace_prepared` only, `PUT /installations/{id}` can restore the saved system hosts
+  to match the live MachineDeployments without replacing the namespace or seal. Use the new
+  revision with the original namespace receipt for [Raft claim preparation](managed-vault-raft-claim.md).
 - `PUT /installations/{id}/credentials`: `{capi: {tokenId, secret}, csi:
   {tokenId, secret}}`, either or both, write-only. The ids must be
   `capmox@pve!capi` and `csi@pve!csi` (the managed-services script's), the

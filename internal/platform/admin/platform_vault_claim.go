@@ -18,20 +18,13 @@ import (
 
 var claimSiteID = regexp.MustCompile(`^pi-[0-9a-f]{8}$`)
 
-// vaultClaimCapacity is the read-only capacity gate of the raft claim's
-// original placement. It reads the site's storage with the installation's own
-// already loaded stored CAPI credential, the same read the platform capacity
-// preflight makes, and changes nothing. It never re-reads the secrets, and it
-// keeps provider errors out of its answers. Its result is candidate free
-// space only: never the actual placement, a reservation against another
-// writer, or ownership of any disk.
-type vaultClaimCapacity struct{ h *Handler }
-
-func (v vaultClaimCapacity) CheckVaultClaimCapacity(ctx context.Context, in *platformlife.Installation, capi *platformlife.TokenCredential) error {
-	if v.h.esSvc == nil || in == nil || capi == nil {
-		return errors.New("vault claim capacity: the provider, the installation or the stored CAPI credential is missing")
+// CheckVaultClaimCapacity reuses the CAPI credential loaded under the
+// installation lock. Do not expose provider errors to the caller.
+func (h *Handler) CheckVaultClaimCapacity(ctx context.Context, in *platformlife.Installation, capi *platformlife.TokenCredential) error {
+	if h == nil || h.esSvc == nil || in == nil || capi == nil {
+		return errors.New("vault claim capacity: missing provider, installation or CAPI credential")
 	}
-	es, err := v.h.esSvc.Get(ctx, in.ServiceID)
+	es, err := h.esSvc.Get(ctx, in.ServiceID)
 	if err != nil || es == nil {
 		return errors.New("vault claim capacity: the installation's provider could not be read")
 	}
@@ -97,7 +90,7 @@ func (h *Handler) platformVaultPrepareClaim(w http.ResponseWriter, r *http.Reque
 	ev.ResourceMetadata = map[string]any{"attemptId": pgdoc.NewID()}
 	log := func(ctx context.Context, outcome string) error { ev.Outcome = outcome; return h.audit.Log(ctx, ev) }
 	claimAttempt(w, ctx, log, func(commit func(context.Context) error) error {
-		_, err := h.platform.PrepareVaultRaftClaim(ctx, id, q, h.vaultSpace, vaultClaimCapacity{h: h}, commit)
+		_, err := h.platform.PrepareVaultRaftClaim(ctx, id, q, h.vaultSpace, h, commit)
 		return err
 	})
 }

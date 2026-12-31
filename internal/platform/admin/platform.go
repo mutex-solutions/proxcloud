@@ -424,7 +424,11 @@ func (h *Handler) checked(ctx context.Context, in *platformlife.Installation, pr
 	problems = append(problems, in.SandboxProblems()...)
 	problems = append(problems, in.DatabaseProblems()...)
 	problems = append(problems, in.RegistryProblems()...)
-	problems = append(problems, in.VaultProblems()...)
+	// Store.Update only admits a recorded namespace to restore the saved
+	// system hosts. It checks the full edit against the live deployments.
+	if old == nil || old.Status.Vault == nil {
+		problems = append(problems, in.VaultProblems()...)
+	}
 	problems = append(problems, in.AutoscaleProblems()...)
 	problems = append(problems, in.StorePagesProblems()...)
 	problems = append(problems, in.StoreMeterHeaderProblems()...)
@@ -552,6 +556,9 @@ func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	change := func(ctx context.Context, old platformlife.Installation) (*platformlife.Installation, error) {
+		if old.Status.Vault != nil && req.RegistryPrice != nil {
+			return nil, platformlife.ErrVaultPreserved
+		}
 		next := old
 		next.Name, next.Spec = req.Name, req.Spec
 		platformlife.KeepVault(&old.Spec, &next.Spec)

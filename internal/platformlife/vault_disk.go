@@ -20,6 +20,7 @@ const (
 type vaultClaimCluster interface {
 	vaultWorkloadReader
 	ReadVolumeInventory(context.Context, [2]string) (*kamajik8s.VolumeInventory, error)
+	ListNodes(context.Context) ([]map[string]any, error)
 	ListPods(context.Context, string, string) ([]map[string]any, error)
 	CreateVaultClaim(context.Context, kamajik8s.VaultClaimRequest) (kamajik8s.StoreClaimCreated, error)
 }
@@ -42,14 +43,19 @@ func vaultClaimNamespace(ctx context.Context, wl vaultClaimCluster, id string, o
 		str(n, "metadata", "labels", "installation") == id && str(n, "metadata", "labels", "app.kubernetes.io/managed-by") == ManagedBy && str(n, "metadata", "labels", "proxcloud.io/vault-operation") == o.Operation && dig(n, "metadata", "deletionTimestamp") == nil && str(n, "status", "phase") == "Active"
 }
 
+// The raft claim uses the stock class. It must still be the observed one and
+// put disks on the saved boot store, with no other parameter.
+func vaultStdClass(ctx context.Context, wl vaultWorkloadReader, uid, boot string) bool {
+	class, err := wl.GetClusterScoped(ctx, "storage.k8s.io", "v1", "storageclasses", "std")
+	return err == nil && vaultUUIDs(uid) && pendingStorePair{ClassUID: uid}.matchesClass(class, boot) &&
+		reflect.DeepEqual(class["parameters"], map[string]any{"storage": boot, "csi.storage.k8s.io/fstype": "ext4"})
+}
+
 // Under the installation lock, only the namespace receipt can start this
 // create. Errors after its intent leave an uncertain operation, never a retry.
-// claimCap refuses the create before its intent while the candidate boot
-// stores cannot hold the claim; it is given the already loaded stored CAPI
-// credential, and a nil reader or credential refuses without any read.
-func prepareVaultClaim(ctx context.Context, in *Installation, wl vaultClaimCluster, claimCap VaultClaimCapacity, capi *TokenCredential, save func(VaultOnboarding, VaultOnboarding) error) (VaultOnboarding, error) {
+func prepareVaultClaim(ctx context.Context, in *Installation, seed *kamajik8s.Client, wl vaultClaimCluster, claimCap VaultClaimCapacity, capi *TokenCredential, save func(VaultOnboarding, VaultOnboarding) error) (VaultOnboarding, error) {
 	fail := func() (VaultOnboarding, error) { return VaultOnboarding{}, ErrVaultPreserved }
-	if in == nil || in.Status.Vault == nil || wl == nil || claimCap == nil || capi == nil || save == nil || !in.Spec.Vault.enabled() || !vaultInstallationID.MatchString(in.ID) || !vaultSealID.MatchString(in.Status.Vault.SealID) {
+	if in == nil || in.Status.Vault == nil || seed == nil || wl == nil || claimCap == nil || capi == nil || save == nil || !in.Spec.Vault.enabled() || !vaultInstallationID.MatchString(in.ID) || !vaultSealID.MatchString(in.Status.Vault.SealID) {
 		return fail()
 	}
 	v, o := in.Spec.Vault, in.Status.Vault.Onboarding
@@ -65,10 +71,7 @@ func prepareVaultClaim(ctx context.Context, in *Installation, wl vaultClaimClust
 	if !vaultUUIDs(o.Operation, o.NamespaceUID, classID) || !p.matchesClass(inv.Class, in.Spec.Storage.Boot) {
 		return fail()
 	}
-	classOK := func() bool {
-		class, err := wl.GetClusterScoped(ctx, "storage.k8s.io", "v1", "storageclasses", "std")
-		return err == nil && p.matchesClass(class, in.Spec.Storage.Boot) && reflect.DeepEqual(class["parameters"], map[string]any{"storage": in.Spec.Storage.Boot, "csi.storage.k8s.io/fstype": "ext4"})
-	}
+	classOK := func() bool { return vaultStdClass(ctx, wl, classID, in.Spec.Storage.Boot) }
 	if !classOK() {
 		return fail()
 	}
@@ -87,10 +90,7 @@ func prepareVaultClaim(ctx context.Context, in *Installation, wl vaultClaimClust
 	if err != nil || len(pods) != 0 {
 		return fail()
 	}
-	// Read-only headroom of the original placement, checked once and last
-	// before the intent: a refusal here leaves the receipt untouched, while
-	// the intent below is not retryable by discovery.
-	if claimCap.CheckVaultClaimCapacity(ctx, in, capi) != nil {
+	if vaultDiskPreflight(ctx, in, seed, wl, claimCap, capi) != nil {
 		return fail()
 	}
 	intent := o
@@ -138,14 +138,65 @@ func (q VaultClaimSelection) matches(id string, in *Installation) bool {
 		in.Status.Vault.Onboarding == (VaultOnboarding{Operation: q.Operation, NamespaceUID: q.NamespaceUID, Phase: vaultNamespaceReady})
 }
 
+// Only a confirmed namespace without any claim intent or workload can still
+// have its saved system placement corrected. Never reopen an uncertain write.
+func (in *Installation) preparedVaultNamespace() bool {
+	if in == nil || in.Status.Vault == nil || !in.Spec.Vault.enabled() || in.ProvisionedBy != ByPortal || !in.Installed() || in.Status.TargetBOM != nil || in.Status.Phase != PhaseReady {
+		return false
+	}
+	v := in.Status.Vault
+	o := v.Onboarding
+	q := VaultClaimSelection{Revision: in.Rev, Operation: o.Operation, NamespaceUID: o.NamespaceUID}
+	return q.matches(in.ID, in) && vaultSealID.MatchString(v.SealID) && v.Workload == (VaultWorkload{}) && v.Native == (VaultNativeRecord{}) &&
+		in.Status.Providers != nil && in.Status.Providers.ObjectStorage != "" && in.Status.Providers.Vault == "" && in.Status.StoreBootstrapDone && in.Spec.ObjectStore.enabled() &&
+		!slices.ContainsFunc(in.Status.Volumes, vaultVolume) && !slices.ContainsFunc(in.Status.Components, func(c ComponentStatus) bool { return c.Name == FeatureVault })
+}
+
+// Older preparations could freeze an unapplied host edit. A normal save may
+// undo just that edit to match the live deployments, without an Apply or a
+// change to the namespace, seal or any other installation setting.
+func (s *Store) vaultPlacementRepair(ctx context.Context, old, next *Installation, sec *Secrets) bool {
+	if !old.preparedVaultNamespace() || sec == nil || sec.ID != old.ID || sec.Vault.withKey(s.Keys, old.ID, old.Status.Vault.SealID, func([]byte) error { return nil }) != nil ||
+		next == nil || len(old.Spec.Clusters) != 1 || next.Validate() != nil {
+		return false
+	}
+	seed, err := storedSeed(old, sec)
+	if err != nil {
+		return false
+	}
+	groups, err := platformGroups(ctx, seed)
+	live := groups[GroupSystem]
+	if err != nil || vaultSystemHosts(old, live) || !vaultSystemHosts(next, live) {
+		return false
+	}
+	allowed := *old
+	allowed.Spec.Clusters = slices.Clone(old.Spec.Clusters)
+	c := &allowed.Spec.Clusters[0]
+	c.NodeGroups = slices.Clone(c.NodeGroups)
+	for i, g := range next.Spec.Clusters[0].NodeGroups {
+		if g.Name != GroupSystem || i >= len(c.NodeGroups) {
+			continue
+		}
+		previous := &c.NodeGroups[i]
+		previous.Nodes = g.Nodes
+		// Restoring more hosts may require restoring the floor as well.
+		if !scaled(g) && g.Count == live.Replicas && old.built()[g.Name].Nodes == "" {
+			previous.Count = g.Count
+			if g.Autoscale == nil || *g.Autoscale == (Autoscale{}) {
+				previous.Autoscale = g.Autoscale
+			}
+		} else if scaled(g) && old.asBuilt(g) {
+			previous.Autoscale = g.Autoscale
+		}
+	}
+	return reflect.DeepEqual(&allowed, next)
+}
+
 // PrepareVaultRaftClaim is a separate, explicit operation, never called by
 // Apply, chart rendering or generic retries. It does not bind a disk. The
 // stock std class waits for a consumer; no consumer or seal is sent here.
-// claimCap is the read-only capacity gate of the original placement, wired
-// over the installation's own stored CAPI token; it refuses while any
-// candidate system node's boot store cannot hold the claim with the headroom
-// kept free, or while that cannot be read. It proves candidate free space
-// only, never the actual placement, a reservation or ownership.
+// Check candidate boot stores under the installation lock, outside the
+// checkpoint transactions, using the CAPI credential already loaded here.
 func (s *Store) PrepareVaultRaftClaim(ctx context.Context, id string, q VaultClaimSelection, space VaultOnboardingSpace, claimCap VaultClaimCapacity, success func(context.Context) error) (VaultOnboarding, error) {
 	if s == nil || s.DB == nil || s.Keys == nil || s.enc == nil || !s.enc.HasKey() || !vaultInstallationID.MatchString(id) || !q.Valid() || space == nil || claimCap == nil || success == nil {
 		return VaultOnboarding{}, ErrVaultUnavailable
@@ -155,7 +206,7 @@ func (s *Store) PrepareVaultRaftClaim(ctx context.Context, id string, q VaultCla
 	var result VaultOnboarding
 	err := s.DB.WithTryAdvisoryLock(ctx, "platform-run:"+id, func(lc context.Context) error {
 		in, err := s.Get(lc, id)
-		if err != nil || !q.matches(id, in) || in.ProvisionedBy != ByPortal || !in.Installed() || in.Status.TargetBOM != nil || in.Status.Phase != PhaseReady || in.Status.Vault.Workload != (VaultWorkload{}) || in.Status.Vault.Native != (VaultNativeRecord{}) || in.Status.Providers == nil || in.Status.Providers.ObjectStorage == "" || in.Status.Providers.Vault != "" || !in.Status.StoreBootstrapDone || !in.Spec.ObjectStore.enabled() || in.Validate() != nil || slices.ContainsFunc(in.Status.Volumes, vaultVolume) || slices.ContainsFunc(in.Status.Components, func(c ComponentStatus) bool { return c.Name == FeatureVault }) {
+		if err != nil || !q.matches(id, in) || !in.preparedVaultNamespace() || in.Validate() != nil {
 			return ErrVaultPreserved
 		}
 		if run, err := s.ActiveRun(lc, id); err != nil || run != nil {
@@ -184,11 +235,10 @@ func (s *Store) PrepareVaultRaftClaim(ctx context.Context, id string, q VaultCla
 		if err != nil || app != nil {
 			return ErrVaultPreserved
 		}
-		nodes, err := wl.ListNodes(lc)
-		if err != nil || !freshSystemNode(nodes) || space.CheckVaultOnboardingSpace(lc, in, wl) != nil {
+		if space.CheckVaultOnboardingSpace(lc, in, wl) != nil {
 			return ErrVaultSpace
 		}
-		result, err = prepareVaultClaim(lc, in, wl, claimCap, sec.CAPI, func(old, next VaultOnboarding) error {
+		result, err = prepareVaultClaim(lc, in, seed, wl, claimCap, sec.CAPI, func(old, next VaultOnboarding) error {
 			return s.DB.WithTx(lc, func(tc context.Context) error {
 				if next.Phase == vaultClaimPending {
 					if err := success(tc); err != nil {

@@ -205,12 +205,18 @@ installation revision and namespace operation/UID can journal a POST for the
 single-voter PVC. Exact admitted spec, UID and revision must match on a second
 read before `raft_claim_pending`. A stock WaitForFirstConsumer claim is not a
 disk allocation; neither PVC discovery nor PV binding promotes a workload.
-Before its intent, a read-only gate checks every candidate system node's boot
-store against the claim size with the 15% reserve kept free, read with the
-installation's own already loaded CAPI credential; a shared or non-local boot
-store, an empty candidate set or unreadable evidence refuses the claim. It
-measures candidate free space only: never the actual placement, a reservation
-or ownership.
+Before either intent, `vaultDiskPreflight` compares the saved system hosts
+with `platformGroups` on the seed and the zones of workload Nodes. This covers
+both workers still joining and those outliving their MachineDeployment.
+`VaultClaimSpaceProblem` uses the CAPI credential to check that each local
+boot store fits the whole claim with 15% left free. Incomplete observations
+stop preparation. The check does not select a host or reserve capacity.
+`vaultStdClass` also refuses a live `std` class that is not the stock one on
+the saved boot store.
+For an earlier `namespace_prepared` receipt only, `Store.Update` can restore
+mismatched system placement to the live deployments. It checks the seal and
+the full edit against an independent copy of the locked row. The generic
+Apply and Remove guards remain in force.
 See the [Raft claim boundary](../../managed-vault-raft-claim.md).
 
 `platformlife/vault_custody.go` builds a binary OpenPGP recovery kit from the

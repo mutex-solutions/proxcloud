@@ -3,11 +3,8 @@ package platformlife
 import (
 	"context"
 	"errors"
-	"math"
-	"math/big"
-	"slices"
-	"strconv"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
 
@@ -16,25 +13,66 @@ var (
 	errVaultClaimCapacityShort   = errors.New("platform: insufficient space for the raft claim on a candidate system node")
 )
 
-// VaultClaimCapacity reads the site's boot-store headroom for the raft claim's
-// original placement. capi is the installation's already loaded stored CAPI
-// credential, passed through the seam so the gate never re-reads the secrets;
-// a nil reader or a nil credential refuses the claim. Its answer is candidate
-// free space only: never the actual placement (the class waits for a
-// consumer), a reservation against another writer, or ownership of any disk.
+// VaultClaimCapacity uses the installation's already loaded CAPI credential.
+// It measures candidate free space, not a reservation or an actual placement.
 type VaultClaimCapacity interface {
 	CheckVaultClaimCapacity(ctx context.Context, in *Installation, capi *TokenCredential) error
 }
 
-// VaultClaimSpaceProblem reads the cluster storage definitions and every
-// candidate system node's boot store with capi and checks that the one raft
-// claim fits each candidate with the headroom kept free. A read that fails is
-// unknown, never a pass; the read error stays here, because a provider error
-// can carry the site's own details. It writes nothing and proves nothing
-// beyond the candidates' free space: not the actual placement, a reservation,
-// ownership, a CSI allocation or a fresh medium.
+// A saved edit need not have been applied. Each chosen host has at least one
+// machine at the floor, so require the same set of hosts on the seed, including
+// deployments whose new workers have not registered on the workload API yet.
+func vaultSystemHosts(in *Installation, live groupLive) bool {
+	if len(in.Spec.Clusters) != 1 || !live.Current || len(live.Nodes) == 0 {
+		return false
+	}
+	for _, g := range in.Spec.Clusters[0].NodeGroups {
+		if g.Name != GroupSystem {
+			continue
+		}
+		if len(g.Nodes) != len(live.Nodes) {
+			return false
+		}
+		for _, host := range g.Nodes {
+			if live.Nodes[host] < 1 {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// Run before either intent, while the operator can still correct placement.
+// Registered workers may outlive their deployment, even while unready.
+func vaultDiskPreflight(ctx context.Context, in *Installation, seed *kamajik8s.Client, wl vaultClaimCluster, capacity VaultClaimCapacity, capi *TokenCredential) error {
+	if seed == nil || wl == nil || capacity == nil || capi == nil {
+		return ErrVaultUnavailable
+	}
+	groups, err := platformGroups(ctx, seed)
+	system := groups[GroupSystem]
+	if err != nil || !vaultSystemHosts(in, system) {
+		return ErrVaultPreserved
+	}
+	nodes, err := wl.ListNodes(ctx)
+	if err != nil || !freshSystemNode(nodes) {
+		return ErrVaultUnavailable
+	}
+	for _, n := range nodes {
+		if str(n, "metadata", "labels", GroupLabel) == GroupSystem && system.Nodes[str(n, "metadata", "labels", storeZoneKey)] < 1 {
+			return ErrVaultPreserved
+		}
+	}
+	if capacity.CheckVaultClaimCapacity(ctx, in, capi) != nil {
+		return ErrVaultSpace
+	}
+	return nil
+}
+
+// VaultClaimSpaceProblem reads the boot store on every system host at the
+// group's floor. Provider errors can include site details and stay here.
 func VaultClaimSpaceProblem(ctx context.Context, in *Installation, capi *pve.Client) error {
-	if in == nil || capi == nil {
+	if in == nil || len(in.Spec.Clusters) != 1 || capi == nil {
 		return errVaultClaimCapacityUnknown
 	}
 	defs, err := capi.ListStorage(ctx)
@@ -42,97 +80,33 @@ func VaultClaimSpaceProblem(ctx context.Context, in *Installation, capi *pve.Cli
 		return errVaultClaimCapacityUnknown
 	}
 	rows := map[string][]pve.NodeStorage{}
-	for _, name := range vaultClaimCandidateNodes(in) {
-		st, err := capi.NodeStorages(ctx, name)
+	for _, unit := range rollUnits(in.Spec.platformCluster()) {
+		if unit.Group != GroupSystem || unit.Machines == 0 {
+			continue
+		}
+		rows[unit.Node], err = capi.NodeStorages(ctx, unit.Node)
 		if err != nil {
 			return errVaultClaimCapacityUnknown
 		}
-		rows[name] = st
 	}
 	return checkVaultClaimCapacity(in, defs, rows, storeHeadroomPct)
 }
 
-// checkVaultClaimCapacity checks supplied PVE observations for the one raft
-// claim of the original placement before the claim is created: every system
-// node that can take the consumer must hold the whole size on its own boot
-// store with the headroom kept free, because the class waits for a consumer
-// and no node is chosen yet. It never pools free space across nodes or sums
-// views of shared storage. A shared boot store stays closed for the claim,
-// and so does a backend that is not local to a node even when its definition
-// reports Shared=0 or omits the flag: the per-node fit below is only
-// meaningful for a store each candidate node owns, and the type allowlist is
-// the one the managed boot-store paths already check. An empty candidate set
-// or any missing or inconsistent observation is unknown, never short and
-// never a pass. The calculation neither reserves storage nor verifies a
-// binding: it proves candidate free space only, not the actual placement, a
-// reservation against another writer, or ownership of any disk.
+// The class waits for a consumer, so any candidate must fit the entire
+// claim. Like distributed stores, Raft requires a known node-local backend
+// even when the provider omits the shared flag.
 func checkVaultClaimCapacity(in *Installation, defs []pve.StorageDef, byNode map[string][]pve.NodeStorage, headroomPct float64) error {
-	if in == nil || len(in.Spec.Clusters) != 1 || in.Validate() != nil || math.IsNaN(headroomPct) || headroomPct < 0 || headroomPct >= 100 {
+	if in == nil || len(in.Spec.Clusters) != 1 || in.Validate() != nil || !in.Spec.Vault.enabled() || !storeDistributedStorage(defs, in.Spec.Storage.Boot) {
 		return errVaultClaimCapacityUnknown
 	}
-	if !in.Spec.Vault.enabled() || in.Spec.Vault.SizeGiB < 16 || in.Spec.Vault.SizeGiB > 4096 {
-		return errVaultClaimCapacityUnknown
-	}
-	need := int64(in.Spec.Vault.SizeGiB) << 30
-	candidates := vaultClaimCandidateNodes(in)
-	if len(candidates) == 0 {
-		return errVaultClaimCapacityUnknown
-	}
-	var def *pve.StorageDef
-	for i := range defs {
-		if defs[i].Storage == in.Spec.Storage.Boot {
-			if def != nil {
-				return errVaultClaimCapacityUnknown
-			}
-			def = &defs[i]
-		}
-	}
-	if def == nil || def.Disable != 0 || def.Shared != 0 || !slices.Contains(localStoreTypes, def.Type) || !storeListContains(def.Content, "images") {
-		return errVaultClaimCapacityUnknown
-	}
-	// Compare the requested decimal percentage with an exact fraction of
-	// bytes: float64 loses single-byte differences above 2^53.
-	reserve, ok := new(big.Rat).SetString(strconv.FormatFloat(headroomPct, 'g', -1, 64))
-	if !ok {
-		return errVaultClaimCapacityUnknown
-	}
-	reserve.Quo(reserve, big.NewRat(100, 1))
-	short := false
-	for _, node := range candidates {
-		if def.Nodes != "" && !storeListContains(def.Nodes, node) {
-			return errVaultClaimCapacityUnknown
-		}
-		st, ok := storeNodeObservation(*def, byNode[node])
-		if !ok {
-			// Unknown evidence takes precedence over a shortage,
-			// independent of node order.
-			return errVaultClaimCapacityUnknown
-		}
-		if st.Avail < need || big.NewRat(st.Avail-need, st.Total).Cmp(reserve) < 0 {
-			short = true
-		}
-	}
-	if short {
-		return errVaultClaimCapacityShort
-	}
-	return nil
-}
-
-// vaultClaimCandidateNodes are the Proxmox nodes that can hold one machine of
-// the system group, as the settings place them: the same source the store
-// pair's capacity check reads. An empty set is no candidate at all.
-func vaultClaimCandidateNodes(in *Installation) []string {
-	if in == nil {
+	need := int64(in.Spec.Vault.SizeGiB) * vaultGiB
+	_, err := checkBootCapacity(in, defs, byNode, GroupSystem, need, headroomPct)
+	switch err {
+	case nil:
 		return nil
+	case errStoreCapacityShort:
+		return errVaultClaimCapacityShort
+	default:
+		return errVaultClaimCapacityUnknown
 	}
-	var out []string
-	seen := map[string]bool{}
-	for _, unit := range rollUnits(in.Spec.platformCluster()) {
-		if unit.Group != GroupSystem || unit.Machines == 0 || seen[unit.Node] {
-			continue
-		}
-		seen[unit.Node] = true
-		out = append(out, unit.Node)
-	}
-	return out
 }

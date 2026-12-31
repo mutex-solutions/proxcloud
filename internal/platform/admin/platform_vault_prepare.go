@@ -50,7 +50,7 @@ func (h *Handler) platformVaultPrepare(w http.ResponseWriter, r *http.Request) {
 		httpx.Err(w, 503, 503, "Vault audit unavailable")
 		return
 	}
-	result, err := h.platform.BeginVaultOnboarding(ctx, id, req.Rev, req.Vault, h.vaultSpace, func(tc context.Context) error { ev.Outcome = audit.OutcomeSuccess; return h.audit.Log(tc, ev) })
+	result, err := h.platform.BeginVaultOnboarding(ctx, id, req.Rev, req.Vault, h.vaultSpace, h, func(tc context.Context) error { ev.Outcome = audit.OutcomeSuccess; return h.audit.Log(tc, ev) })
 	if err != nil {
 		ev.Outcome = audit.OutcomeFailure
 		_ = h.audit.Log(ctx, ev)
