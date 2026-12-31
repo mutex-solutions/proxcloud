@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mutex-solutions/proxcloud/images"
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
