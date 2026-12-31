@@ -1,4 +1,5 @@
 """Run after helm dependency build. Requires PyYAML and Jinja2, no cluster."""
+import base64
 import copy
 import hashlib
 import os
@@ -170,7 +171,8 @@ class PortalChart(unittest.TestCase):
         self.assertEqual(volumes["iso-staging"]["persistentVolumeClaim"], {"claimName": "iso-staging"})
         self.assertEqual(volumes["vault-continuity"]["hostPath"]["path"], "/mnt/witness")
         self.assertEqual(volumes["metal-site"]["secret"]["secretName"], "proxcloud-metal-site")
-        self.assertIn("vault.example.org", str([d for d in docs if d["kind"] in ("ConfigMap", "Secret")]))
+        realms, = (d["data"].values() for d in docs if d["kind"] == "Secret" and d["metadata"]["name"].endswith("-keycloak-config"))
+        self.assertIn("vault.example.org", str([base64.b64decode(realm) for realm in realms]))
 
     def test_preview_connection_budget(self):
         # A standby does not increase primary capacity. 8 + 8 + 8 lock slots per pod.
@@ -185,7 +187,8 @@ class PortalChart(unittest.TestCase):
                 api["extraEnv"] = env
             if strategy is not None:
                 api["strategy"] = strategy
-            values = {"api": api, "cnpg": {"parameters": {"max_connections": cap}}, "keycloakx": keycloak or {}}
+            values = {"api": api, "cnpg": {"parameters": {"max_connections": cap}}, "keycloakx": keycloak or {},
+                      "auth": {"main": {"issuer": "https://id.example.test/realms/clients"}}}
             result = subprocess.run(["helm", "template", "regression", str(CHART), *SECRETS, "-f", CHART / "values-ha.yaml",
                                      "-f", "-", "--show-only", "templates/api/deployment.yaml"],
                                     input=yaml.safe_dump(values), capture_output=True, text=True, timeout=120)
@@ -218,6 +221,7 @@ class PortalChart(unittest.TestCase):
         docs = list(yaml.safe_load_all(render(*SECRETS, "-f", CHART / "values-ha.yaml", "--set",
             "gateway.enabled=true,gateway.parentRefs[0].name=edge,gateway.hostnames.api=api.example.test,"
             "gateway.hostnames.ui=ui.example.test,gateway.hostnames.admin=admin.example.test,"
+            "auth.main.issuer=https://id.example.test/realms/clients,auth.admin.issuer=https://id.example.test/realms/master,"
             "keycloakx.enabled=true,keycloakx.database.hostname=regression-proxcloud-pg-rw,"
             "keycloakx.database.existingSecret=issuer-db,keycloakx.database.existingSecretKey=password,"
             "keycloakx.httpRoute.enabled=true,keycloakx.httpRoute.parentRefs[0].name=edge,"
@@ -260,6 +264,71 @@ class PortalChart(unittest.TestCase):
         policy = specs("NetworkPolicy")["regression-proxcloud-api-csi-gateway"]
         self.assertEqual(policy["podSelector"]["matchLabels"], gateway["selector"])
         self.assertEqual(policy["ingress"][1], {"from": [{"ipBlock": {"cidr": "192.0.2.64/28"}}], "ports": [{"port": 8443}]})
+
+    def test_the_bundled_keycloak_has_one_public_address(self):
+        issuers = {"main": {"issuer": "https://id.example.test/realms/clients"}, "admin": {"issuer": "https://id.example.test/realms/master"}}
+        command = yaml.safe_load((CHART / "values.yaml").read_text())["keycloakx"]["command"]
+        self.assertNotIn("--hostname-strict=false", command)
+        old = [*command, "--hostname-strict=false"]  # what a site copied from the values of an older chart
+
+        def keycloak(auth, **kc):
+            done = subprocess.run(["helm", "template", "regression", str(CHART), *SECRETS, "-f", "-"], capture_output=True, text=True, timeout=120,
+                                  input=yaml.safe_dump({"auth": auth, "keycloakx": {"enabled": True, "database": {"hostname": "db"}, **kc}}))
+            if done.returncode:
+                self.assertIn("the bundled Keycloak has no fixed public address", done.stderr)
+                self.assertIn("--hostname=https://<issuer host> and --hostname-backchannel-dynamic=true", done.stderr)
+                return None
+            docs = [d for d in yaml.safe_load_all(done.stdout) if d]
+            container, = (c for d in docs if d["kind"] == "StatefulSet" for c in d["spec"]["template"]["spec"]["containers"])
+            own = [d["data"] for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "regression-keycloak-hostname"]
+            return own, [e["configMapRef"]["name"] for e in container["envFrom"] or []]
+
+        pinned = ([{"KC_HOSTNAME": "https://id.example.test", "KC_HOSTNAME_BACKCHANNEL_DYNAMIC": "true"}], ["regression-keycloak-hostname"])
+        self.assertEqual(keycloak(issuers), pinned)
+        self.assertEqual(keycloak(issuers, command=old), pinned)
+        self.assertEqual(keycloak({"main": {"issuer": "https://x.test/auth/realms/a/"}})[0][0]["KC_HOSTNAME"], "https://x.test/auth")
+        # The site's own word, wherever it is, stays the only one.
+        for own in ({"command": [*command, "--hostname=https://id.example.test"]}, {"args": ["--hostname", "https://id.example.test"]},
+                    {"extraEnv": "- {name: KC_HOSTNAME, value: https://id.example.test}"}):
+            for auth in ({}, issuers):
+                with self.subTest(own=own, auth=auth):
+                    self.assertEqual(keycloak(auth, **own)[0], [])
+        two = {**issuers, "admin": {"issuer": "https://staff.example.test/realms/master"}}
+        self.assertEqual(keycloak(two, command=old)[0], [])  # said in the site's own values: no longer the default
+        for auth, kc in (({}, {}), ({}, {"command": old}), (two, {}), (issuers, {"extraEnvFrom": "- secretRef: {name: mine}"}),
+                         ({}, {"extraEnv": "- {name: KC_HOSTNAME_STRICT, value: 'false'}"})):
+            with self.subTest(auth=auth, kc=kc):
+                self.assertIsNone(keycloak(auth, **kc))
+
+    def test_no_credential_outside_a_secret(self):
+        realm = '{"realm": "x", "clients": [{"secret": "MARKER"}]}'
+        values = {"realmImport": {"json": realm}, "auth": {"main": {"issuer": "https://id.example.test/realms/clients"}},
+                  "keycloakConfigCli": {"enabled": True, "adminPassword": "MARKER", "extraRealms": {"own.json": realm}},
+                  "api": {"selfUrls": {"ui": "https://app.example.test"}, "billing": {"token": "MARKER-out", "callbackToken": "MARKER-back"}}}
+        checksums = set()
+        for existing in ("", "own-api-secret"):
+            values["api"]["existingSecret"] = existing
+            for token in ("MARKER-out", "MARKER-new", 4711):
+                values["api"]["billing"]["token"] = token
+                out = subprocess.run(["helm", "template", "regression", str(CHART), *SECRETS, "-f", "-"], input=yaml.safe_dump(values),
+                                     capture_output=True, text=True, timeout=120, check=True).stdout
+                docs = [d for d in yaml.safe_load_all(out) if d]
+                self.assertEqual([d["metadata"]["name"] for d in docs if d["kind"] != "Secret" and "MARKER" in str(d)], [])
+                secrets = {d["metadata"]["name"]: d.get("stringData") or {k: base64.b64decode(v).decode() for k, v in d["data"].items()}
+                           for d in docs if d["kind"] == "Secret"}
+                # Helm 3 leaves a key that is gone from stringData in the live Secret, and the realm Job imports every file.
+                self.assertEqual([d["metadata"]["name"] for d in docs if d["kind"] == "Secret" and "stringData" in d
+                                  and d["metadata"]["name"].endswith(("-keycloak-config", "-api-billing"))], [])
+                self.assertEqual(yaml.safe_load(secrets["regression-proxcloud-realm-import"]["realm.json"]), yaml.safe_load(realm))
+                self.assertIn("MARKER", secrets["regression-proxcloud-keycloak-config"]["own.json"])
+                job, = (d["spec"]["template"]["spec"] for d in docs if d["kind"] == "Job" and d["metadata"]["name"].endswith("keycloak-config-cli"))
+                self.assertEqual(job["volumes"], [{"name": "config", "secret": {"secretName": "regression-proxcloud-keycloak-config"}}])
+                api, = (d["spec"]["template"] for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"].endswith("-api"))
+                refs = {e["name"]: e["valueFrom"]["secretKeyRef"] for e in api["spec"]["containers"][0]["env"] if "_BILLING_" in e["name"] and "valueFrom" in e}
+                self.assertEqual({n: secrets[r["name"]][r["key"]] for n, r in refs.items()},
+                                 {"PROXCLOUD_BILLING_TOKEN": str(token), "PROXCLOUD_BILLING_CALLBACK_TOKEN": "MARKER-back"})
+                checksums.add((token, api["metadata"]["annotations"]["checksum/api-billing"]))
+        self.assertEqual(len(checksums), 3)  # a changed token restarts the API
 
     def test_preview_gateway_refusals(self):
         for setting, error in (("externalTrafficPolicy=Cluster", "must be Local"),

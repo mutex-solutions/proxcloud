@@ -154,20 +154,21 @@ on master, Keycloak's own default there.
 {{- if $.Values.keycloakx.enabled }}{{- $_ := set $def "loginTheme" "proxcloud" }}{{- end }}
 {{- end }}
 apiVersion: v1
-kind: ConfigMap
+kind: Secret  # extraRealms may hold credentials
 metadata:
   name: {{ include "proxcloud.fullname" . }}-keycloak-config
   labels:
     {{- include "proxcloud.labels" . | nindent 4 }}
     app.kubernetes.io/component: keycloak-config-cli
+type: Opaque
+{{- /* data, not stringData: Helm 3 never takes a key that left stringData out of the live Secret, and the Job imports
+     every file in it. */}}
 data:
   {{- range $name, $def := $realms }}
-  {{ $name }}.json: |
-    {{- toPrettyJson $def | nindent 4 }}
+  {{ $name }}.json: {{ toPrettyJson $def | b64enc | quote }}
   {{- end }}
   {{- range $file, $json := $cli.extraRealms }}
-  {{ $file }}: |
-    {{- $json | nindent 4 }}
+  {{ $file }}: {{ $json | b64enc | quote }}
   {{- end }}
 ---
 apiVersion: batch/v1
@@ -253,6 +254,6 @@ spec:
               readOnly: true
       volumes:
         - name: config
-          configMap:
-            name: {{ include "proxcloud.fullname" . }}-keycloak-config
+          secret:
+            secretName: {{ include "proxcloud.fullname" . }}-keycloak-config
 {{- end }}

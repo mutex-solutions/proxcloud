@@ -1568,7 +1568,9 @@ queued in the outbox stay queued. Absent or any value other than `false` counts 
 
 A **promotion code** (table **`promotionCode`**, admin-created) has a `code`,
 `amount`, an optional validity window (`validFrom`/`validUntil`), a
-`creditValidityDuration`, `targetOrganizationIds[]`, and a `status`.
+`creditValidityDuration`, `targetOrganizationIds[]`, and a `status`. The bounds are RFC 3339 times with a zone
+(`2027-01-31T23:59:59Z`), the duration is a positive ISO 8601 one of days and smaller units (`P30D`); anything else, or a
+`validFrom` after `validUntil`, is refused with `400`.
 
 `promotion.Handler.redeem` (`POST /promotion/{billingProfileId}/code?code=`)
 redeems a code into a **promotional credit**:
@@ -1578,7 +1580,8 @@ redeems a code into a **promotional credit**:
 3. `validateRedeemable` — case-insensitive code lookup; reject blank/missing
    (`Invalid code. `), `DISABLED`, before-`validFrom`, after-`validUntil`, or an
    org not in `targetOrganizationIds`. A code whose stored `amount` is not above 0 is refused too
-   (`This promotion code has no valid amount`), so it never uses up the organization's redemption.
+   (`This promotion code has no valid amount`), so it never uses up the organization's redemption. So is one with a
+   stored bound that is no time (`This promotion code has an invalid validity period`): save it again with a valid one.
 4. Reject if already redeemed by this org
    (`promotionCodeRedemption`, dedup key `promotionCodeId + organizationId`).
 5. Mint a `PromotionalCredit` (`initialAmount` = `remainingAmount` = the code

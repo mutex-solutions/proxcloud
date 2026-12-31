@@ -48,6 +48,13 @@ pc_versions:
   packer: 1.16.3
   packer_plugin_proxmox: 1.2.4
   helm: v3.22.2                # mgmt host, with images.build (stage 35) or mode=split (stage 50)
+  # SHA-256 of the files the installer downloads and runs or applies as root, for the versions above. Take a new one from
+  # the vendor's own checksum file or release page together with the version; without it the stage stops at the download.
+  k3s_install_sha256: 8598e002e61d658fed7b7542fc6d2c66d8da6eae69e088830105d2ee1ffb6d91      # install.sh at the tag of k3s
+  clusterctl_sha256: c7301a8515ed329562b06c958463051dd55d9649fac591393f5df54a868fa79b       # clusterctl-linux-amd64 of capi
+  barman_plugin_sha256: 8f377ff4a7d0d3f74fc64b0f7ac4f449fc38ca9e83a40107cca2f9315a9bd920    # manifest.yaml of barman_plugin
+  packer_sha256: 9d625866a239583652e6ea210234abfd6416a27459cd482e5a03a845b9726d6c           # packer_<version>_linux_amd64.zip
+  helm_sha256: ceb5ab7ba9f8e973a79c23fe68b5932dbf4f943cb2de0679aaf54e68794a9ffd             # helm-<version>-linux-amd64.tar.gz
   # Digests of rustfs-linux-x86_64-musl-v<version>.zip from the GitHub release.
   rustfs_sha256:
     "1.0.4": 4924ad4b699b9f59943051efedae2d1eb6d4cac503a1b0384c4b25f7c2c31b5c

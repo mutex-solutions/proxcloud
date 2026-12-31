@@ -1,9 +1,12 @@
 # ArgoCD AppProject `proxcloud-k8s` — the guardrail around every proxcloud-created Application
 # (design plan D3 / §3.0). Every customer-cluster Application proxcloud applies
-# carries `spec.project: proxcloud-k8s` (internal/cloud/kamaji/application.go), so even a
-# compromised proxcloud credential can only:
+# carries `spec.project: proxcloud-k8s` (internal/cloud/kamaji/application.go), so such an
+# Application can only:
 #   * source charts from OUR pinned OCI registry (never an arbitrary git/helm repo),
 #   * deploy into in-cluster pc-* namespaces (never argocd/kube-system/other tenants).
+# It limits the Applications, not the credential: that one may read and write Secrets in every namespace of this
+# cluster (rbac.yaml says why), so guard it like the cluster's own admin. ArgoCD's `default` project is open until
+# the README's step locks it.
 #
 # The project name and the argocd namespace must match the provider config
 # (config.argocd.project / config.argocd.namespace — deploy/seed/external-service-dev.json).

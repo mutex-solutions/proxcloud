@@ -1,0 +1,23 @@
+# Records the certificate that a server shows the first time, and says so: every later run compares with it. Sends nothing.
+# vars: pin_url, pin_file. The caller asks for it only when the site has no pin yet.
+- name: Create the generated directory
+  delegate_to: localhost
+  check_mode: false
+  ansible.builtin.file: {path: "{{ pc_gen }}", state: directory, mode: "0700"}
+
+- name: Read the certificate
+  check_mode: false
+  pinned_uri: {url: "{{ pin_url }}", headers: {}, fingerprint: "", ca: ""}
+  register: pc_pin
+  failed_when: pc_pin.fingerprint is not defined
+
+- name: Record it
+  delegate_to: localhost
+  check_mode: false
+  ansible.builtin.copy: {dest: "{{ pin_file }}", content: "{{ pc_pin.fingerprint }}\n", mode: "0600"}
+
+- name: Say what was recorded
+  ansible.builtin.debug:
+    msg: >-
+      First contact with {{ pin_url | urlsplit('netloc') }}: recorded its certificate {{ pc_pin.fingerprint }} in {{ pin_file }}.
+      Compare it with the server's own; every later run refuses another one.

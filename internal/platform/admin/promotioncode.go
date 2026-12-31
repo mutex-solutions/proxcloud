@@ -22,6 +22,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/promotion"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -71,18 +72,23 @@ func (req promotionCodeReq) amountDecimal() (decimal.Decimal, bool, error) {
 	return d, true, nil
 }
 
-// validatePromotionCode validates a promotion code (exact error strings + status). It runs
-// against the already-assembled values: a blank code, a missing/non-positive amount, validFrom after
-// validUntil, or a non-positive creditValidityDuration each → 400. (validFrom/validUntil ordering and
-// the duration sign are validated against the parsed values where available; see notes.)
-func validatePromotionCode(code string, amountSet, amountPositive bool) *httpx.HTTPError {
-	if strings.TrimSpace(code) == "" {
+// validatePromotionCode validates a promotion code (exact error strings + status): a blank code, a
+// missing/non-positive amount, a validFrom or validUntil that is no RFC 3339 time, validFrom after
+// validUntil, or a creditValidityDuration that is not a positive duration each → 400.
+func validatePromotionCode(req promotionCodeReq, amountSet, amountPositive bool) *httpx.HTTPError {
+	if strings.TrimSpace(req.Code) == "" {
 		return httpx.BadRequest("Code is required")
 	}
 	if !amountSet || !amountPositive {
 		return httpx.BadRequest("Amount must be greater than 0")
 	}
-	return nil
+	value := func(b *json.RawMessage) any {
+		if b == nil {
+			return nil
+		}
+		return rawJSON(*b)
+	}
+	return promotion.CheckTerms(value(req.ValidFrom), value(req.ValidUntil), value(req.CreditValidityDuration))
 }
 
 // decimalIsPositive reports whether a decimal.Decimal is strictly greater than zero.
@@ -123,7 +129,7 @@ func (h *Handler) promotionCodeCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Validation runs before normalization: code is checked blank, then amount.
-	if verr := validatePromotionCode(req.Code, amountSet, decimalIsPositive(amount)); verr != nil {
+	if verr := validatePromotionCode(req, amountSet, decimalIsPositive(amount)); verr != nil {
 		httpx.WriteError(w, verr)
 		return
 	}
@@ -212,7 +218,7 @@ func (h *Handler) promotionCodeUpdate(w http.ResponseWriter, r *http.Request) {
 		existing["status"] = *req.Status
 	}
 	// Re-validate the merged doc — code is non-blank here; amount must still be > 0.
-	if verr := validatePromotionCode(req.Code, amountSet, decimalIsPositive(amount)); verr != nil {
+	if verr := validatePromotionCode(req, amountSet, decimalIsPositive(amount)); verr != nil {
 		httpx.WriteError(w, verr)
 		return
 	}

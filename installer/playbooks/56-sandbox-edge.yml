@@ -108,7 +108,7 @@
   connection: local
   gather_facts: false
   module_defaults:
-    ansible.builtin.uri: {validate_certs: false, headers: "{{ pc_pve_headers | default({}) }}", return_content: true, timeout: 60}
+    pinned_uri: "{{ pc_pve_uri }}"
   vars:
     e: "{{ pc.sandbox.entry }}"
     node: "{{ e.node or pc_nodes[0] }}"
@@ -121,7 +121,7 @@
     - name: Log in
       ansible.builtin.include_tasks: tasks/pve-login.yml
     - name: Find the newest template on the node
-      ansible.builtin.uri: {url: "{{ pc_api }}/cluster/resources?type=vm"}
+      pinned_uri: {url: "{{ pc_api }}/cluster/resources?type=vm"}
       register: pc_vms
     - name: Pick the template
       vars:
@@ -163,11 +163,11 @@
             # must not wait for, or need, a package mirror before it serves. An entry that exists is not written again.
             ciupgrade: 0
     - name: Read its anti-spoof sets
-      ansible.builtin.uri: {url: "{{ vm_path }}/firewall/ipset"}
+      pinned_uri: {url: "{{ vm_path }}/firewall/ipset"}
       register: pc_entry_sets
     - name: Create its anti-spoof sets
       when: item not in (pc_entry_sets.json.data | map(attribute='name') | list)
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ vm_path }}/firewall/ipset"
         method: POST
         body_format: form-urlencoded
@@ -175,7 +175,7 @@
       loop: [ipfilter-net0, ipfilter-net1]
       changed_when: true
     - name: Pin each NIC to its address
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ vm_path }}/firewall/ipset/{{ item.set }}"
         method: POST
         body_format: form-urlencoded
@@ -186,7 +186,7 @@
         - {set: ipfilter-net1, cidr: "{{ e.address }}"}
       changed_when: false
     - name: Switch its firewall on
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ vm_path }}/firewall/options"
         method: PUT
         body_format: form-urlencoded

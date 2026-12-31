@@ -1,6 +1,6 @@
 # Use the cluster's VM location, not the inventory's original placement: a VM may have moved.
 - name: Discover the management VMs in Proxmox
-  ansible.builtin.uri: {url: "{{ pc_api }}/cluster/resources?type=vm", timeout: 10}
+  pinned_uri: {url: "{{ pc_api }}/cluster/resources?type=vm", timeout: 10}
   register: pc_mgmt_resources
   failed_when: false
   check_mode: false
@@ -17,7 +17,7 @@
     pc_mgmt_foreign: "{{ guests | difference(own) | map(attribute='vmid') | list }}"
 
 - name: Read the management VM configurations
-  ansible.builtin.uri: {url: "{{ pc_api }}/nodes/{{ item.value }}/qemu/{{ item.key }}/config", timeout: 10}
+  pinned_uri: {url: "{{ pc_api }}/nodes/{{ item.value }}/qemu/{{ item.key }}/config", timeout: 10}
   loop: "{{ pc_mgmt_existing | dict2items }}"
   register: pc_mgmt_configs
   failed_when: false

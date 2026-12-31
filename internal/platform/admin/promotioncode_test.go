@@ -2,6 +2,8 @@ package admin
 
 import (
 	"encoding/json"
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/shopspring/decimal"
@@ -72,20 +74,49 @@ func TestDecimalIsPositive(t *testing.T) {
 
 func TestValidatePromotionCode(t *testing.T) {
 	// blank code → "Code is required"
-	if e := validatePromotionCode("  ", true, true); e == nil || e.Msg != "Code is required" {
+	if e := validatePromotionCode(promotionCodeReq{Code: "  "}, true, true); e == nil || e.Msg != "Code is required" {
 		t.Errorf("blank code want 'Code is required', got %v", e)
 	}
 	// missing amount → "Amount must be greater than 0"
-	if e := validatePromotionCode("X", false, false); e == nil || e.Msg != "Amount must be greater than 0" {
+	if e := validatePromotionCode(promotionCodeReq{Code: "X"}, false, false); e == nil || e.Msg != "Amount must be greater than 0" {
 		t.Errorf("missing amount want 'Amount must be greater than 0', got %v", e)
 	}
 	// non-positive amount → "Amount must be greater than 0"
-	if e := validatePromotionCode("X", true, false); e == nil || e.Msg != "Amount must be greater than 0" {
+	if e := validatePromotionCode(promotionCodeReq{Code: "X"}, true, false); e == nil || e.Msg != "Amount must be greater than 0" {
 		t.Errorf("non-positive amount want 'Amount must be greater than 0', got %v", e)
 	}
 	// valid → nil
-	if e := validatePromotionCode("X", true, true); e != nil {
+	if e := validatePromotionCode(promotionCodeReq{Code: "X"}, true, true); e != nil {
 		t.Errorf("valid input want nil, got %v", e)
+	}
+}
+
+func TestValidatePromotionCodeTerms(t *testing.T) {
+	for _, c := range []struct {
+		body string
+		want string // empty: accepted
+	}{
+		{`{}`, ""},
+		{`{"validFrom":null,"validUntil":null,"creditValidityDuration":null}`, ""},
+		{`{"validFrom":"2027-01-01T00:00:00Z","validUntil":"2027-01-31T23:59:59+01:00","creditValidityDuration":"P30D"}`, ""},
+		{`{"creditValidityDuration":{"value":3,"unit":"MONTHS"}}`, ""},
+		{`{"validUntil":"2027-01-01T23:59"}`, "validUntil must be"},
+		{`{"validUntil":"2027-01-01 00:00:00Z"}`, "validUntil must be"},
+		{`{"validUntil":""}`, "validUntil must be"},
+		{`{"validFrom":1798761600}`, "validFrom must be"},
+		{`{"validFrom":"2027-02-01T00:00:00Z","validUntil":"2027-01-01T00:00:00Z"}`, "validFrom must not be after validUntil"},
+		{`{"creditValidityDuration":"30 days"}`, "creditValidityDuration must be"},
+		{`{"creditValidityDuration":"P0D"}`, "creditValidityDuration must be"},
+		{`{"creditValidityDuration":{"value":0,"unit":"DAYS"}}`, "creditValidityDuration must be"},
+	} {
+		req := promotionCodeReq{Code: "X"}
+		if err := json.Unmarshal([]byte(c.body), &req); err != nil {
+			t.Fatal(err)
+		}
+		e := validatePromotionCode(req, true, true)
+		if c.want == "" && e != nil || c.want != "" && (e == nil || e.Status != http.StatusBadRequest || !strings.HasPrefix(e.Msg, c.want)) {
+			t.Errorf("%s: got %v, want %q", c.body, e, c.want)
+		}
 	}
 }
 

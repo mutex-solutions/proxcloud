@@ -34,6 +34,15 @@ kubectl apply -f egress-rbac.yaml
 # 2. AppProject guardrail (source/destination allowlist for proxcloud Applications)
 kubectl apply -f appproject.yaml
 
+#    ArgoCD creates its own project `default` open: every source, every namespace, every kind. Lock it. First list
+#    what is still in it (an empty project is default too). Locked, such an Application stops syncing and deleting it
+#    removes nothing it made: move each one to a named project of its own before you lock.
+kubectl get applications.argoproj.io -A \
+  -o jsonpath='{range .items[*]}{.spec.project}{"\t"}{.metadata.namespace}/{.metadata.name}{"\n"}{end}' |
+  awk -F'\t' '$1 == "" || $1 == "default" {print $2}'
+#    Only when that printed nothing:
+kubectl apply -f ../../installer/playbooks/files/argocd-default-project.yaml
+
 # 3. Registry credential, so ArgoCD can pull the chart. Skip ONLY if you made the package
 #    public. Fill in the placeholders first — see the header of the file.
 kubectl apply -f repo-credential.yaml
@@ -73,6 +82,9 @@ kubectl auth can-i '*' '*' -A --as=system:serviceaccount:proxcloud-system:proxcl
 
 # AppProject present:
 kubectl -n argocd get appproject proxcloud-k8s
+
+# The default project is locked (prints nothing but empty lists):
+kubectl -n argocd get appproject default -o jsonpath='{.spec.sourceRepos}{.spec.destinations}{.spec.clusterResourceWhitelist}'
 
 # Health customizations loaded:
 kubectl -n argocd get cm argocd-cm -o jsonpath='{.data}' | grep -o 'resource\.customizations\.health\.[^"]*'

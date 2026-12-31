@@ -3,7 +3,7 @@
 # vlan, user, ip, gateway, nameserver, ssh_key, tags, data_disk, data_storage, data_format, extra}; extra is more VM
 # configuration (a second NIC, firewall=1) applied with the rest before the first boot.
 - name: "Look up VM {{ vm.name }}"
-  ansible.builtin.uri:
+  pinned_uri:
     url: "{{ pc_api }}/nodes/{{ vm.node }}/qemu/{{ vm.vmid }}/status/current"
     status_code: [200, 404, 500]
   register: pc_vm_state
@@ -18,7 +18,7 @@
   when: pc_vm_state.status != 200
   block:
     - name: Clone
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/nodes/{{ vm.node }}/qemu/{{ vm.source_vmid }}/clone"
         method: POST
         body_format: form-urlencoded
@@ -35,7 +35,7 @@
       vars: {wait_upid: "{{ pc_clone.json.data }}"}
 
 - name: Read the VM configuration
-  ansible.builtin.uri: {url: "{{ pc_api }}/nodes/{{ vm.node }}/qemu/{{ vm.vmid }}/config"}
+  pinned_uri: {url: "{{ pc_api }}/nodes/{{ vm.node }}/qemu/{{ vm.vmid }}/config"}
   register: pc_vm_config
 
 - name: Refuse a known VM ID that another VM has
@@ -48,7 +48,7 @@
   when: pc_vm_config.json.data.ciuser is not defined
   block:
     - name: Set the configuration
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/nodes/{{ vm.node }}/qemu/{{ vm.vmid }}/config"
         method: POST
         body_format: form-urlencoded
@@ -74,7 +74,7 @@
       ansible.builtin.include_tasks: pve-wait.yml
       vars: {wait_upid: "{{ pc_vm_set.json.data }}"}
     - name: Resize the boot disk
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/nodes/{{ vm.node }}/qemu/{{ vm.vmid }}/resize"
         method: PUT
         body_format: form-urlencoded
@@ -86,14 +86,14 @@
       vars: {wait_upid: "{{ pc_resize.json.data }}"}
 
 - name: Read the VM status
-  ansible.builtin.uri: {url: "{{ pc_api }}/nodes/{{ vm.node }}/qemu/{{ vm.vmid }}/status/current"}
+  pinned_uri: {url: "{{ pc_api }}/nodes/{{ vm.node }}/qemu/{{ vm.vmid }}/status/current"}
   register: pc_vm_status
 
 - name: Start the VM
   when: pc_vm_status.json.data.status != 'running'
   block:
     - name: Start
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/nodes/{{ vm.node }}/qemu/{{ vm.vmid }}/status/start"
         method: POST
       changed_when: true

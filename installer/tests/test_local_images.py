@@ -134,7 +134,7 @@ class TemplateTrustTests(unittest.TestCase):
         variables = {"pc": {"pve": {"api_url": "https://127.0.0.1:%d" % server.server_address[1]}}, "pc_gen": str(self.dir)}
 
         def read(pin):
-            (self.dir / "pve-fingerprint").write_text(pin + "\n")
+            variables["pc_pve_uri"] = {"fingerprint": pin + "\n"}  # computed.yml
             shell = Templar(loader=DataLoader(), variables=variables).template(task["ansible.builtin.shell"])
             return subprocess.run(["/bin/bash", "-c", shell], capture_output=True, text=True)
         digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest().upper()
@@ -204,7 +204,7 @@ class SandboxEntryBootTests(unittest.TestCase):
         configure = tasks[names.index("Configure the VM")]
         self.assertLess(names.index("Configure the VM"), names.index("Start the VM"))
         self.assertEqual(configure["when"], "pc_vm_config.json.data.ciuser is not defined")
-        self.assertIn("combine(vm.extra | default({}))", configure["block"][0]["ansible.builtin.uri"]["body"])
+        self.assertIn("combine(vm.extra | default({}))", configure["block"][0]["pinned_uri"]["body"])
 
 
 class UpdateCheckNoticeTests(unittest.TestCase):

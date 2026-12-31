@@ -38,7 +38,7 @@ pc_defaults:
     api_url: ""                  # as the installer reaches it
     portal_api_url: ""           # as the portal (mgmt cluster) reaches it; default: api_url
     portal_api_urls: null        # config.apiUrls: portal-reachable failover URLs; null keeps installed, [] clears
-    cluster_ca: null             # config.caCert: public PEM bundle; null keeps installed trust, never a private key
+    cluster_ca: null             # config.caCert: public PEM bundle; null keeps installed trust, never a private key. The installer trusts it too
     min_version: "9.2"
     fingerprint: ""              # default: pinned on first contact (generated/pve-fingerprint)
     pool_prefix: pc-             # one pool per project; must not match the system pool
@@ -311,6 +311,7 @@ pc_defaults:
     exports: {}                  # {templates: path, capacity: path, backup: path}
     names: {templates: nas-templates, capacity: nas-capacity, backup: nas-backup}
     api_url: ""                  # default https://<host>; object_store.mode=truenas-app needs vault truenas_api_key
+    fingerprint: ""              # SHA-256 of its certificate; default: pinned on first contact (generated/nas-fingerprint)
 
   object_store:
     mode: vm                     # vm | truenas-app | external | ceph-rgw

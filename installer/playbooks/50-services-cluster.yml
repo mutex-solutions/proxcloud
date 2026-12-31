@@ -21,12 +21,14 @@
       vars:
         program: clusterctl
         program_url: "https://github.com/kubernetes-sigs/cluster-api/releases/download/{{ pc_ver.capi }}/clusterctl-linux-amd64"
+        program_sha256: "{{ pc_ver.clusterctl_sha256 }}"
         program_unpack: mv download clusterctl
     - name: Install helm
       ansible.builtin.include_tasks: tasks/program.yml
       vars:
         program: helm
         program_url: "https://get.helm.sh/helm-{{ pc_ver.helm }}-linux-amd64.tar.gz"
+        program_sha256: "{{ pc_ver.helm_sha256 }}"
         program_unpack: tar -xzf download --strip-components=1 linux-amd64/helm
     - name: Is Cluster API on the mgmt cluster
       ansible.builtin.command: k3s kubectl get deploy -n capi-system capi-controller-manager
@@ -212,5 +214,6 @@
         KAMAJI_ETCD_HOLD: "{{ 'no' if pc_etcd.stdout in ['', '3'] else 'yes' }}"
         KAMAJI_ETCD_CPU: "{{ '50m' if pc_etcd.stdout == '' else pc_etcd_cpu.stdout }}"
         BARMAN_PLUGIN_VERSION: "{{ pc_ver.barman_plugin }}"
+        BARMAN_PLUGIN_SHA256: "{{ pc_ver.barman_plugin_sha256 }}"
       changed_when: false
       no_log: true

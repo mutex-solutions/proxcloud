@@ -4,8 +4,8 @@
   connection: local
   gather_facts: false
   any_errors_fatal: true
-  module_defaults: &pve
-    ansible.builtin.uri: {validate_certs: false, headers: "{{ pc_pve_headers | default({}) }}", return_content: true, timeout: 60}
+  module_defaults:
+    pinned_uri: "{{ pc_pve_uri }}"
   tasks:
     - name: Check the inventory
       ansible.builtin.assert:
@@ -127,37 +127,11 @@
       failed_when: pc_tools.rc != 0
       # images.build needs both on this host; images.build=false pulls a published release instead.
 
-    - name: Create the generated directory
-      ansible.builtin.file: {path: "{{ pc_gen }}", state: directory, mode: "0700"}
-
-    - name: Read the API certificate fingerprint
-      ansible.builtin.shell: |
-        set -o pipefail
-        openssl s_client -connect {{ pc.pve.api_url | urlsplit('netloc') | quote }} </dev/null 2>/dev/null \
-          | openssl x509 -noout -fingerprint -sha256 | cut -d= -f2
-      args: {executable: /bin/bash}
-      changed_when: false
-      register: pc_fp
-
-    - name: Pin the fingerprint on first contact
-      ansible.builtin.copy:
-        dest: "{{ pc_gen }}/pve-fingerprint"
-        content: "{{ pc.pve.fingerprint or pc_fp.stdout }}\n"
-        force: false
-        mode: "0600"
-
-    - name: Refuse to send credentials to an unexpected certificate
-      ansible.builtin.assert:
-        that: pc_fp.stdout | trim == lookup('ansible.builtin.file', pc_gen ~ '/pve-fingerprint') | trim
-        fail_msg: >-
-          {{ pc.pve.api_url }} presents certificate {{ pc_fp.stdout }}, not the pinned one in
-          {{ pc_gen }}/pve-fingerprint. If the certificate was renewed on purpose, delete that file.
-
     - name: Log in
       ansible.builtin.include_tasks: tasks/pve-login.yml
 
     - name: Read version, datacenter firewall and node firewall options
-      ansible.builtin.uri: {url: "{{ pc_api }}/{{ item }}"}
+      pinned_uri: {url: "{{ pc_api }}/{{ item }}"}
       loop: >-
         {{ ['version', 'cluster/firewall/options', 'cluster/status'] +
            pc_nodes | map('regex_replace', '^(.*)$', 'nodes/\1/firewall/options') | list }}
@@ -187,7 +161,7 @@
 
     - name: Check FRR on the nodes (EVPN only)
       when: pc.network.kind == 'evpn'
-      ansible.builtin.uri: {url: "{{ pc_api }}/nodes/{{ item }}/apt/versions"}
+      pinned_uri: {url: "{{ pc_api }}/nodes/{{ item }}/apt/versions"}
       loop: "{{ pc_nodes }}"
       register: pc_apt
       failed_when: >-
@@ -197,7 +171,7 @@
 
     - name: Check the public network
       when: pc.network.public
-      ansible.builtin.uri: {url: "{{ pc_api }}/nodes/{{ pc_nodes[0] }}/network"}
+      pinned_uri: {url: "{{ pc_api }}/nodes/{{ pc_nodes[0] }}/network"}
       register: pc_net
       failed_when: >-
         pc.network.public.id in (pc_net.json.data | selectattr('gateway', 'defined') | map(attribute='iface') | list)

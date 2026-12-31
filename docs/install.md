@@ -47,7 +47,7 @@ installer's split path end to end; dated lab reports below remain historical.
 
 | Stage | Playbook | What it does |
 |---|---|---|
-| 00 | `00-preflight.yml` | Version, firewall, FRR, reach, refuses a Proxmox node as management host, refuses a tenant network the portal would refuse at stage 60 (see `network.kind`), detects storage and proposes profiles, pins the API certificate, fio class suggestion. |
+| 00 | `00-preflight.yml` | Version, firewall, FRR, reach, refuses a Proxmox node as management host, refuses a tenant network the portal would refuse at stage 60 (see `network.kind`), detects storage and proposes profiles, pins the API certificate ([what is checked](#the-certificates-the-installer-checks)), fio class suggestion. |
 | 05 | `05-storage.yml` | With a NAS: creates `nas-templates`, `nas-capacity`, `nas-backup` over NFS. |
 | 10 | `10-pve-identity.yml` | Roles, users, privilege-separated tokens, ACLs and pools. `mode: split`: also the rows on each PCI mapping of [GPUs for Kubernetes nodes](proxmox-permissions.md#gpus-for-kubernetes-nodes) (from v0.19.0), so run `make upgrade` or `make services` after you made one. |
 | 25 | `25-mgmt-vms.yml` | `placement: pve-vm` only: the management VMs. |
@@ -221,7 +221,7 @@ of some for minutes. **No drill covers these commands.**
 
 ## Options
 
-[`installer/playbooks/group_vars/all/defaults.yml`](../installer/playbooks/group_vars/all/defaults.yml) documents every option; [`versions.yml`](../installer/playbooks/group_vars/all/versions.yml) pins every version. Override them under `proxcloud:` in the site's `group_vars`; the two are deep-merged. The ones most sites touch:
+[`installer/playbooks/group_vars/all/defaults.yml`](../installer/playbooks/group_vars/all/defaults.yml) documents every option; [`versions.yml`](../installer/playbooks/group_vars/all/versions.yml) pins every version. Override them under `proxcloud:` in the site's `group_vars`; the two are deep-merged. A changed version of k3s, clusterctl, packer, helm or the database backup plugin needs its new `*_sha256` too. The ones most sites touch:
 
 | Option | Default | Choices |
 |---|---|---|
@@ -300,7 +300,8 @@ run. No installer request confirms or clears a peer fence. Review the
 [proposal at each location](cloud-integration.md#several-proxmox-clusters) before connecting them.
 
 `pve.api_url` is the installer's endpoint; `pve.portal_api_url` is the portal's
-primary endpoint, falling back to `api_url`. They are not interchangeable when the
+primary endpoint, falling back to `api_url`. `cluster_ca` below also counts for the
+[installer's own connection](#the-certificates-the-installer-checks). They are not interchangeable when the
 installer uses a bastion/forward. To register failover, explicitly supply **every
 additional portal-reachable** endpoint under `pve.portal_api_urls`. Stage 60 copies
 the list, in order, into the existing provider field `config.apiUrls`; it does not
@@ -467,6 +468,36 @@ one). Do not use `make upgrade` of an older checkout to go back: it is not teste
 `add-node` needs SSH from the node to an existing member (`pvecm add --use_ssh`). On a 2-node cluster it does not set up the QDevice for you: it needs a machine outside the cluster.
 It also tries the [gateway MAC workaround](cloud-integration.md#gateway-mac-changes-on-simple-zones) on the new node when
 applicable, including on retries; if it cannot verify the setting, it warns and continues.
+
+### The certificates the installer checks
+
+The installer logs in to Proxmox with a credential that owns the cluster, and with `object_store.mode: truenas-app` to
+TrueNAS with an API key. For these logins and its own requests to the two APIs, every command compares the certificate on
+each connection before it sends anything. Plain `http` is refused, except to a forward on the same machine. A certificate
+passes when one of these is true:
+
+- It is the pinned one: `pve.fingerprint` or `nas.fingerprint` in the inventory, else the file `generated/pve-fingerprint`
+  or `generated/nas-fingerprint`. Without either, the first command that connects writes the file and prints what it saw
+  (`First contact with ...`). Compare that line with the server's own: on a Proxmox node, `openssl x509 -noout -fingerprint -sha256 -in /etc/pve/local/pve-ssl.pem`,
+  or `pveproxy-ssl.pem` in the same folder when the node has one.
+- Proxmox only: `pve.cluster_ca` is set, the certificate is signed by it, and it names the host of `pve.api_url`. A renewed
+  node certificate then needs no step here. With `cluster_ca`, no unknown certificate is recorded on first contact.
+
+The template build (`images/build.py` and packer, stages 20 and 25) checks the same certificate, through `generated/pve-ca.pem`.
+
+**Not checked yet:** programs that the installer sets up with a limited token of their own. For these, the pin and
+`cluster_ca` have no effect, so keep the path to the Proxmox API on a network that you trust:
+
+- On the services cluster: the storage driver (Proxmox CSI) and the machine provider (Cluster API), each with a token that
+  `50-services-cluster.yml` gives it, and the machine provider again for the sandbox cluster (`55-sandbox-cluster.yml`).
+
+#### A renewed certificate
+
+A command that stops with `It is not the pinned one ... Nothing was sent` met another certificate. When you renewed it
+yourself, compare the fingerprint in the message with the server's as above. Then correct the `fingerprint` in the
+inventory, or delete the file in `generated/` when the inventory has none, and run the command again. When you did not renew
+it, find out what answers at that address first. A portal that pins the same certificate needs the new fingerprint too:
+**Cloud providers** in the operator console.
 
 ### Remove a node
 

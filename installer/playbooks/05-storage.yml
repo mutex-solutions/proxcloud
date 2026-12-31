@@ -5,7 +5,7 @@
   connection: local
   gather_facts: false
   module_defaults:
-    ansible.builtin.uri: {validate_certs: false, headers: "{{ pc_pve_headers | default({}) }}", return_content: true, timeout: 60}
+    pinned_uri: "{{ pc_pve_uri }}"
   vars:
     wanted:
       templates: {content: "iso,import,images", options: "vers=4.2,soft"}
@@ -19,7 +19,7 @@
         - pc.nas.host | length > 0
         - item.key in pc.nas.exports
         - pc.nas.names[item.key] not in (pc_storage_rows | map(attribute='storage') | list)
-      ansible.builtin.uri:
+      pinned_uri:
         url: "{{ pc_api }}/storage"
         method: POST
         body_format: form-urlencoded

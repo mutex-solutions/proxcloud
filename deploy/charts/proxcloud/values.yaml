@@ -139,7 +139,8 @@ api:
     provider: native
     # External provider only. In-cluster URL of the billing service.
     url: ""
-    # External provider only. Bearer token for that service's internal API.
+    # External provider only. Bearer token for that service's internal API. This and callbackToken go into the Secret
+    # <fullname>-api-billing.
     token: ""
     # External provider only. Bound on one charge call as a Go duration (PROXCLOUD_BILLING_TIMEOUT). Empty: 60s.
     timeout: ""
@@ -147,7 +148,8 @@ api:
     # clouds, activate projects or send mail. Empty -> those callbacks are not mounted at all.
     callbackToken: ""
 
-  # Optional literal application.yml mounted at /opt/proxcloud/api/application.yml.
+  # Optional literal application.yml mounted at /opt/proxcloud/api/application.yml. It is in a ConfigMap: put no
+  # password, key or token here.
   # Env injected by this chart always wins over the file. Example:
   #   applicationYml: |
   #     logging:
@@ -614,15 +616,21 @@ keycloakx:
       mountPath: /opt/keycloak/themes/proxcloud
       readOnly: true
   # kc.sh production start (TLS terminated at the ingress/gateway → http + proxy headers). To
-  # auto-import the realm below, append "--import-realm" here AND mount the ConfigMap via
+  # auto-import the realm below, append "--import-realm" here AND mount the Secret via
   # extraVolumes/extraVolumeMounts (see realmImport).
   command:
     - "/opt/keycloak/bin/kc.sh"
     - "start"
     - "--http-enabled=true"
     - "--http-port=8080"
-    - "--hostname-strict=false"
     - "--proxy-headers=xforwarded"
+  # Keycloak's public address (KC_HOSTNAME): the host of auth.*.issuer, from the chart's ConfigMap
+  # <release>-keycloak-hostname. A --hostname above or in args, or a KC_HOSTNAME in extraEnv, takes its place. Keep this
+  # entry when you set an extraEnvFrom of your own. After a change of the issuer, restart Keycloak.
+  extraEnvFrom: |
+    - configMapRef:
+        name: {{ .Release.Name }}-keycloak-hostname
+        optional: true
   # Keycloak's OWN database — point at the bundled postgresql (create a `keycloak` db + role; do NOT
   # reuse the proxcloud database) or a managed PG. dbchecker waits for it before boot.
   dbchecker:
@@ -640,7 +648,7 @@ keycloakx:
     password: ""
 
 # Optional Keycloak realm export. When non-empty it is rendered verbatim
-# into a ConfigMap (<fullname>-realm-import, key realm.json). The chart
+# into a Secret (<fullname>-realm-import, key realm.json). The chart
 # ships NO baked realm: supply your own export defining the realm(s) and
 # the proxcloud-ui / proxcloud-admin / proxcloud-admin-api clients you configure
 # under `auth` above. For one-shot installs prefer keycloakConfigCli below —
@@ -693,7 +701,7 @@ keycloakConfigCli:
     hosts: []
     existingSecret: ""
   # Additional raw keycloak-config-cli import files (filename -> JSON string),
-  # applied alongside the derived ones.
+  # applied alongside the derived ones. All of them are in a Secret.
   extraRealms: {}
 
 # ----------------------------------------------------------------------------

@@ -134,7 +134,9 @@
         script=$(mktemp)
         trap 'rm -f "$script"' EXIT
         # Not `curl | sh`: when the download fails sh reads nothing, and that is a success.
-        curl -sfL -o "$script" https://get.k3s.io
+        # The script of the tag, not of https://get.k3s.io, which changes. It checks the binary it downloads itself.
+        curl -sfL -o "$script" {{ ('https://raw.githubusercontent.com/k3s-io/k3s/' ~ (pc_ver.k3s | urlencode) ~ '/install.sh') | quote }}
+        echo {{ pc_ver.k3s_install_sha256 | quote }}"  $script" | sha256sum -c -
         INSTALL_K3S_VERSION={{ pc_ver.k3s | quote }} sh "$script" server
       changed_when: true
       register: pc_k3s_install
@@ -147,7 +149,8 @@
         that: pc_k3s_install.rc | default(-1) == 0
         fail_msg: >-
           Stage 30 did not install k3s {{ pc_ver.k3s }} on {{ inventory_hostname }}: exit status {{ pc_k3s_install.rc | default('unknown') }},
-          which is curl's own when https://get.k3s.io did not answer. `journalctl -u k3s` on that server says why a start failed.
+          which is curl's own when https://raw.githubusercontent.com did not answer, and 1 when what arrived is not the pinned
+          script (k3s_install_sha256 in versions.yml belongs to that k3s). `journalctl -u k3s` on that server says why a start failed.
           The servers after it are untouched. Run this again when it is repaired.
         quiet: true
     - name: Reload the converted unit without restarting an unchanged server

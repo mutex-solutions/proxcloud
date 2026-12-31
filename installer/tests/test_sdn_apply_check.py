@@ -43,7 +43,6 @@ def run(answers, tasks=CHECK, **variables):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Proxmox)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     play = [{"hosts": "localhost", "connection": "local", "gather_facts": False,
-             "module_defaults": {"ansible.builtin.uri": {"return_content": True}},
              "vars": {"pc_api": f"http://127.0.0.1:{server.server_port}/api2/json",
                       "pc": {"services": {"network": {"bridge": "plat140"}}, "network": {"default_zone": "overlay"}}, **variables},
              "tasks": [{"ansible.builtin.include_tasks": str(PLAYBOOKS / tasks)}]}]
