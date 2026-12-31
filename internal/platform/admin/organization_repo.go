@@ -73,13 +73,6 @@ func orgMemberRole(member pgdoc.M) string {
 	return ""
 }
 
-// OrgRemoveMember deletes the (org,sub) membership.
-func (r *Repo) OrgRemoveMember(ctx context.Context, orgID, sub string) error {
-	_, err := r.c("organization_members").DeleteOne(ctx,
-		pgdoc.M{"organizationId": orgID, "sub": sub})
-	return err
-}
-
 // UserByID loads a user by id; returns (nil,nil) for a malformed/absent id.
 func (r *Repo) UserByID(ctx context.Context, id string) (pgdoc.M, error) {
 	return r.FindDoc(ctx, "users", id)

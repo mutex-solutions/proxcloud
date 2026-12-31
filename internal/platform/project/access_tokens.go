@@ -191,7 +191,7 @@ func (h *Handler) accessTokenCreate(w http.ResponseWriter, r *http.Request) {
 	t := accessToken{ID: hashSandboxKey(secret), ProjectID: p.ID, Level: req.Level, Name: req.Name, Hint: secret[:8] + "…" + secret[len(secret)-4:],
 		CreatedAt: now, ExpiresAt: end, MadeBy: u.Sub, Source: "session"}
 	t.Principal = tokenOwner(accountID, u.Sub)
-	err = h.writeAccess(r, u, p, audit.ActionCreate, "ACCESS_TOKEN", t.ID, func(ctx context.Context, f rbac.Facts) error {
+	err = h.writeAccess(r, u, p, audit.ActionCreate, "ACCESS_TOKEN", t.ID, map[string]any{"name": t.Name, "level": t.Level, "expiresAt": t.ExpiresAt}, func(ctx context.Context, f rbac.Facts) error {
 		membership := f.MembershipID
 		if accountID != "" {
 			sa, err := h.getServiceAccount(ctx, p, accountID)
@@ -227,7 +227,7 @@ func (h *Handler) accessTokenDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "tokenId")
-	err := h.writeAccess(r, u, p, audit.ActionDelete, "ACCESS_TOKEN", id, func(ctx context.Context, _ rbac.Facts) error {
+	err := h.writeAccess(r, u, p, audit.ActionDelete, "ACCESS_TOKEN", id, map[string]any{}, func(ctx context.Context, _ rbac.Facts) error {
 		filter := tokenOwner(accountID, u.Sub).tokens(p.ID)
 		filter["_id"] = id
 		deleted, err := h.accessTokens.DeleteOne(ctx, filter)
@@ -256,8 +256,8 @@ func canGrantLevel(f rbac.Facts, p *Project, keys []string) error {
 }
 
 // Serialize credential changes with moves and deletion. Recheck the actor under the project lock;
-// the audit event and the change commit together. No bearer ever goes into an event.
-func (h *Handler) writeAccess(r *http.Request, u *user.User, p *Project, action, resource, id string, write func(context.Context, rbac.Facts) error) error {
+// the audit event and the change commit together. No bearer ever goes into an event. write may add to meta, the event's details.
+func (h *Handler) writeAccess(r *http.Request, u *user.User, p *Project, action, resource, id string, meta map[string]any, write func(context.Context, rbac.Facts) error) error {
 	ctx := r.Context()
 	db := h.accessTokens.DB()
 	accountID := chi.URLParam(r, "accountId")
@@ -278,8 +278,9 @@ func (h *Handler) writeAccess(r *http.Request, u *user.User, p *Project, action,
 		ev := projectEvent(u)
 		ev.EventContext, ev.Action, ev.ResourceType = audit.ContextProject, action, resource
 		if resource == "ACCESS_TOKEN" && accountID != "" {
-			ev.ResourceMetadata = map[string]any{"serviceAccountId": accountID}
+			meta["serviceAccountId"] = accountID
 		}
+		ev.ResourceMetadata = meta
 		ev.OrganizationID, ev.ProjectID, ev.ResourceID, ev.Outcome = p.OrganizationID, p.ID, id, audit.OutcomeSuccess
 		return h.audit.Log(ctx, ev)
 	})

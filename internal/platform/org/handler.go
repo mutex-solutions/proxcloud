@@ -287,9 +287,10 @@ func roleRequiresManagement(role string) bool {
 	return role != rbac.RoleMember
 }
 
-// memberSnapshot builds an audit metadata snapshot for a member ("member", user, extra...).
-func memberSnapshot(m *user.User, extra ...string) map[string]any {
-	md := map[string]any{}
+// MemberSnapshot is the audit metadata of a change of the member sub: who they are (m, nil without an account) and the
+// extra key/value pairs that have a value.
+func MemberSnapshot(sub string, m *user.User, extra ...string) map[string]any {
+	md := map[string]any{"member.sub": sub}
 	if m != nil {
 		md["member.id"] = m.ID
 		md["member.firstName"] = m.FirstName
@@ -297,7 +298,9 @@ func memberSnapshot(m *user.User, extra ...string) map[string]any {
 		md["member.email"] = m.Email
 	}
 	for i := 0; i+1 < len(extra); i += 2 {
-		md[extra[i]] = extra[i+1]
+		if extra[i+1] != "" {
+			md[extra[i]] = extra[i+1]
+		}
 	}
 	return md
 }
@@ -332,11 +335,11 @@ func (h *Handler) removeMember(w http.ResponseWriter, r *http.Request) {
 	}
 	o, _ := h.svc.GetOrganization(r.Context(), id)
 	member, _ := h.users.FindBySub(r.Context(), sub)
-	md := memberSnapshot(member)
-	if member == nil {
-		md = map[string]any{"memberSub": sub}
+	oldRole := ""
+	if removed != nil {
+		oldRole = removed.Role()
 	}
-	h.memberAudit(u, o, id, audit.ActionRemoveMember, md)
+	h.memberAudit(u, o, id, audit.ActionRemoveMember, MemberSnapshot(sub, member, "oldRole", oldRole))
 	dto, _ := h.toDto(r.Context(), o, u.Sub) // done: no error after a write
 	httpx.OK(w, dto)
 }
@@ -387,11 +390,7 @@ func (h *Handler) updateMemberRole(w http.ResponseWriter, r *http.Request) {
 	}
 	o, _ := h.svc.GetOrganization(r.Context(), id)
 	member, _ := h.users.FindBySub(r.Context(), sub)
-	md := memberSnapshot(member, "newRole", req.Role)
-	if member == nil {
-		md = map[string]any{"memberSub": sub, "newRole": req.Role}
-	}
-	h.memberAudit(u, o, id, audit.ActionChangeRole, md)
+	h.memberAudit(u, o, id, audit.ActionChangeRole, MemberSnapshot(sub, member, "oldRole", was.Role(), "newRole", req.Role))
 	dto, _ := h.toDto(r.Context(), o, u.Sub) // done: no error after a write
 	httpx.OK(w, dto)
 }

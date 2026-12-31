@@ -36,6 +36,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
@@ -306,22 +307,16 @@ func (h *Handler) customerRegistry(ctx context.Context, p *Project, es *external
 
 // registryAudit is the event of a change in the project's registry; the caller says what changed.
 func registryAudit(u *user.User, p *Project, action string) audit.AuditEvent {
-	ev := projectEvent(u)
-	ev.EventContext = audit.ContextProject
-	ev.Action = action
-	ev.ResourceType = audit.ResourceProject
-	ev.ResourceID = p.ID
-	ev.ResourceDisplayName = p.Name
-	ev.OrganizationID = p.OrganizationID
-	ev.ProjectID = p.ID
-	ev.Outcome = audit.OutcomeSuccess
-	return ev
+	return newProjectEvent(u, p, action)
 }
 
 // registryTokenAudit records who made or revoked a token (never the token itself).
 func (h *Handler) registryTokenAudit(u *user.User, p *Project, action string, t *registryToken) {
 	ev := registryAudit(u, p, action)
 	ev.ResourceMetadata = map[string]any{"field": "registryToken", "tokenId": t.ID[:12], "name": t.Name, "push": t.Push}
+	if t.Sub != "" { // whom it acts for: another member may revoke it
+		ev.ResourceMetadata["member.sub"] = t.Sub
+	}
 	if t.ServiceAccountID != "" {
 		ev.ResourceMetadata["serviceAccountId"] = t.ServiceAccountID
 	}
@@ -531,11 +526,7 @@ func (h *Handler) revokeCustomerRegistryTokens(ctx context.Context, p *Project, 
 }
 
 func rememberRegistryUse(ctx context.Context, tokens *pgdoc.Store, projectID, registryID string) error {
-	row := pgdoc.M{"projectId": projectID, "kind": "revoked"}
-	if registryID != "" {
-		row["registryId"] = registryID
-	}
-	return tokens.Upsert(ctx, "revoked/"+projectID+"/"+registryID, row)
+	return org.RememberRegistryUse(ctx, tokens, projectID, registryID)
 }
 
 // ---- the token service -------------------------------------------------------------------------

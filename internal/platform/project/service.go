@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
@@ -593,6 +595,12 @@ func (s *Service) AddMember(ctx context.Context, projID, userSub, role string, m
 		if p.IsMember(u.Sub) {
 			return httpx.BadRequest("User is already added to project")
 		}
+		// Somebody who could not reach the project so far holds nothing in it: a token left from an earlier time stays dead.
+		if mapRole(om.Role()) != RoleOwner {
+			if err := s.orgRepo.EndProjectCredentials(ctx, u.Sub, p.ID); err != nil {
+				return err
+			}
+		}
 		p.Memberships = append(p.Memberships, Membership{Sub: u.Sub, Role: role})
 		return nil
 	})
@@ -644,7 +652,7 @@ func (s *Service) AddMemberToOrgProjects(ctx context.Context, orgID, userSub str
 	return nil
 }
 
-// RemoveMember removes a user from the project.
+// RemoveMember removes a user from the project and ends the tokens that act as them there.
 func (s *Service) RemoveMember(ctx context.Context, projID, sub string, mayOwn OwnerCheck) (*Project, error) {
 	return s.changeMembers(ctx, projID, func(ctx context.Context, p *Project) error {
 		u, err := s.users.FindBySub(ctx, sub)
@@ -677,7 +685,7 @@ func (s *Service) RemoveMember(ctx context.Context, projID, sub string, mayOwn O
 			}
 		}
 		p.Memberships = slices.Delete(p.Memberships, idx, idx+1)
-		return nil
+		return s.orgRepo.EndProjectCredentials(ctx, u.Sub, p.ID)
 	})
 }
 
@@ -790,7 +798,7 @@ func toView(p *Project) ProjectView {
 // memberships are brought in line with the target, since a project membership belongs to members
 // of the project's organization only:
 //
-//   - a member who is not in the target organization is dropped;
+//   - a member who is not in the target organization is dropped, with their tokens for the project;
 //   - a project OWNER stays one only as the mover or as an OWNER/ADMIN of the target (a plain
 //     member of the target was never given admin-level control of a project there);
 //   - the mover is kept, added when they reached the project through their organization role alone,
@@ -851,6 +859,10 @@ func (s *Service) moveToOrganization(ctx context.Context, p *Project, targetOrgI
 		return errProjectChanged
 	}
 	if err == nil && sourceOrg != targetOrgID {
+		// Also of somebody who reached the project through their role in the source organization alone.
+		if err := s.orgRepo.EndProjectCredentials(ctx, pgdoc.M{"$nin": slices.Collect(maps.Keys(roleIn))}, p.ID); err != nil {
+			return err
+		}
 		if err := MoveVaultOwner(ctx, s.repo.col.DB(), p.ID, sourceOrg, targetOrgID); err != nil {
 			return err
 		}

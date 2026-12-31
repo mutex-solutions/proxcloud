@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -109,18 +110,77 @@ func (r *Repo) ResetProjectOwnerships(ctx context.Context, orgID, sub string) er
 	return err
 }
 
-// DropProjectMemberships removes sub from every project of the organization.
+// DropProjectMemberships removes sub from every project of the organization and ends what acts as sub there.
 func (r *Repo) DropProjectMemberships(ctx context.Context, orgID, sub string) error {
 	if orgID == "" || sub == "" {
 		return nil
 	}
-	_, err := r.projects.PullFromArray(ctx, projectsHolding(orgID, sub), "memberships", pgdoc.M{"sub": sub})
-	return err
+	if _, err := r.projects.PullFromArray(ctx, projectsHolding(orgID, sub), "memberships", pgdoc.M{"sub": sub}); err != nil {
+		return err
+	}
+	// Every project: an OWNER or ADMIN of the organization makes tokens in projects they have no membership of.
+	var ps []struct {
+		ID string `json:"id"`
+	}
+	if err := r.projects.Find(ctx, pgdoc.M{"organizationId": orgID}, &ps); err != nil {
+		return err
+	}
+	ids := make([]string, len(ps))
+	for i := range ps {
+		ids[i] = ps[i].ID
+	}
+	return r.EndProjectCredentials(ctx, sub, ids...)
+}
+
+// EndProjectCredentials deletes the project tokens, sandbox keys and registry tokens that act as who in these projects, so
+// that they do not work again when the person comes back. who is a sub, or a condition on it. What belongs to a service
+// account, a cluster or a build stays, whoever made it. It joins the caller's transaction.
+func (r *Repo) EndProjectCredentials(ctx context.Context, who any, projectIDs ...string) error {
+	if who == "" || len(projectIDs) == 0 {
+		return nil
+	}
+	if err := r.ensureTables(ctx); err != nil {
+		return err
+	}
+	in := pgdoc.M{"$in": projectIDs}
+	if _, err := r.accessTokens.DeleteMany(ctx, pgdoc.M{"projectId": in, "principal.type": "user", "principal.id": who}); err != nil {
+		return err
+	}
+	if _, err := r.sandboxKeys.DeleteMany(ctx, pgdoc.M{"projectId": in, "kind": nil, "sub": who}); err != nil {
+		return err
+	}
+	logins := pgdoc.M{"projectId": in, "kind": registry.KindUser, "sub": who}
+	var used []struct {
+		ProjectID  string `json:"projectId"`
+		RegistryID string `json:"registryId"`
+	}
+	if err := r.registryTokens.Find(ctx, logins, &used); err != nil {
+		return err
+	}
+	if _, err := r.registryTokens.DeleteMany(ctx, logins); err != nil {
+		return err
+	}
+	for _, t := range used {
+		if err := RememberRegistryUse(ctx, r.registryTokens, t.ProjectID, t.RegistryID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RememberRegistryUse keeps one row that is no login for a registry the project has used: a project that did may go on
+// using it after the operator stops offering it to others.
+func RememberRegistryUse(ctx context.Context, tokens *pgdoc.Store, projectID, registryID string) error {
+	row := pgdoc.M{"projectId": projectID, "kind": "revoked"}
+	if registryID != "" {
+		row["registryId"] = registryID
+	}
+	return tokens.Upsert(ctx, "revoked/"+projectID+"/"+registryID, row)
 }
 
 // AddMember makes sub a member. Someone who is not a member holds nothing in the organization's
-// projects, so a project membership left from an earlier time in the organization is dropped in
-// the same transaction: a person who comes back starts from the projects they are given now, not
+// projects, so a project membership or token left from an earlier time in the organization is dropped
+// in the same transaction: a person who comes back starts from the projects they are given now, not
 // from the project OWNER they once were.
 func (r *Repo) AddMember(ctx context.Context, orgID, sub, role string) (*Member, error) {
 	return r.AddMemberJoined(ctx, orgID, sub, role, nil)
@@ -268,8 +328,8 @@ func (r *Repo) RemoveMember(ctx context.Context, orgID, sub string) error {
 }
 
 // RemoveMemberChecked removes sub from the organization and, in the same transaction, from every
-// project of the organization: a project membership must not outlive the organization membership
-// it came with. It answers the membership as it was, nil when sub was not a member; the project
+// project of the organization, with their tokens for it: a project membership must not outlive the
+// organization membership it came with. It answers the membership as it was, nil when sub was not a member; the project
 // memberships are dropped in that case too, which clears what an earlier removal left behind. The
 // only owner cannot be removed (ErrLastOwner).
 func (r *Repo) RemoveMemberChecked(ctx context.Context, orgID, sub string, check MemberCheck) (*Member, error) {

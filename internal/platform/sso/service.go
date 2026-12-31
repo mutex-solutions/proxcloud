@@ -662,7 +662,13 @@ func (s *Service) Test(ctx context.Context, actor *user.User, orgID, protocol, r
 		}
 		return TestResult{OK: true, Issuer: d.Issuer}
 	}()
-	s.auditOrg(actor, orgID, actionTested, map[string]any{"url": rawURL, "ok": res.OK})
+	// The host alone: a typed URL can hold a password or a token, and every member reads the audit log. Redacted would
+	// keep a token in the query and the password of a mistyped URL.
+	host := ""
+	if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil {
+		host = u.Hostname()
+	}
+	s.auditOrg(actor, orgID, actionTested, map[string]any{"host": host, "ok": res.OK})
 	return res
 }
 
@@ -846,19 +852,19 @@ func (s *Service) Provision(ctx context.Context, rc *httpx.RequestContext, u *us
 		}
 		return err
 	}
+	meta := map[string]any{"alias": p.Alias, "role": role, "email": u.Email}
 	if len(p.DefaultProjectIDs) > 0 && s.projects != nil {
 		// A project deleted or moved since the list was saved is left out, not a reason to join none.
 		ids, err := s.orgs.ProjectIDsInOrg(ctx, p.OrganizationID, p.DefaultProjectIDs)
 		if err == nil {
+			meta["projectIds"] = ids
 			err = s.projects.AddMemberToOrgProjects(ctx, p.OrganizationID, u.Sub, ids)
 		}
 		if err != nil {
 			s.log.Warn("sso: default projects not applied", "org", p.OrganizationID, "err", err)
 		}
 	}
-	s.audit.LogAsync(s.orgEvent(u, p.OrganizationID, actionAutoProvisioned, map[string]any{
-		"alias": p.Alias, "role": role, "email": u.Email,
-	}))
+	s.audit.LogAsync(s.orgEvent(u, p.OrganizationID, actionAutoProvisioned, meta))
 	return nil
 }
 

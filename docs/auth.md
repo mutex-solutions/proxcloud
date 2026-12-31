@@ -226,7 +226,9 @@ To rotate, create a replacement, switch the job to it, check **Last used** after
 
 For a person's token, `rbac.Decide` intersects the maker's **current** rights with
 one project and one level. The organization's sign-in rules apply as for a personal token. Removing the person from the
-organization and inviting them back does not revive the old token: the new membership has a different ID.
+organization and inviting them back does not revive the old token: the new membership has a different ID. Removing them
+from the project alone, or from the organization, also deletes the token (`401` from then on), so adding them to the project
+again does not revive it either.
 
 A [service account](api.md#project-service-accounts) belongs to the project, not to its maker. It cannot sign in.
 Use **Organization → Members → Service accounts** to manage accounts and their expiring project access tokens.
@@ -408,12 +410,25 @@ These rules keep the organization and the project role in step
   anybody else.
 - **Leaving the organization leaves its projects.** Removing a member
   (`DELETE /organizations/{id}/member/{sub}`, and the operator and Admin API removals)
-  deletes their memberships of the organization's projects in the same transaction.
+  deletes their memberships of the organization's projects in the same transaction, and
+  the project tokens, sandbox keys and registry tokens that act as them there
+  (`org.Repo.EndProjectCredentials`). Removing them from one project, also by the operator,
+  or moving the project to an organization they are not in, does so for that project. A
+  token left from before v0.20.0 is deleted when its person is added again, so it does
+  not come back to life. What a service account, a cluster or a build holds stays.
   Removing someone who is no longer a member is allowed and clears what an earlier
   removal left. Adding a member starts from no project memberships: one left from an
   earlier time in the organization is dropped before the projects asked for are given,
   on the customer console and on the operator's add (`POST /admin/organizations/{id}/member`,
   which gives no project).
+- **Each change is in the audit log.** Adding or removing a member, changing a role,
+  sending, accepting, declining or revoking an invitation, for an organization or a
+  project, writes an event with the actor and, in `resourceMetadata`, the person
+  (`member.sub`, `member.email` or `invitedEmail`), `oldRole` and `newRole`. A custom
+  role's change and a project's move have the old and new values in `changes`. The
+  organization reads them at `GET /organizations/{id}/audit`. A change by an operator is in
+  the operator's audit log, with `member.<sub>` in `changes`; the organization sees only
+  that an operator sent a project invitation.
 - **A demotion resets project `OWNER`.** A role change that takes permissions away turns
   the member's project `OWNER` memberships in that organization into `MEMBER`, in the
   same transaction. The membership does not record whether `OWNER` came from the

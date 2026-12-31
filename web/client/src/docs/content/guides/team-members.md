@@ -65,4 +65,6 @@ A message that you do not have permission says what is missing: the permission, 
 
 Owners and admins can remove a regular member from the project whenever needed, via **Remove from project** on the Members page. Set the role of a project owner to member first; an owner who already left the organization can be removed directly. Removal cuts off project access at once; it does not delete the person's account or touch their membership in other projects.
 
-Every membership change — invites sent, accepted or revoked, members removed, roles changed — is written to **Organization → Audit log**.
+The person's project access tokens, sandbox API keys and registry tokens for the project end with it, and with a removal from the organization those for all its projects. They stay ended when you add the person again: they create new ones. [Credentials of a service account](/docs/guides/project-access-tokens#when-a-member-leaves) go on, whoever created them.
+
+Every membership change — invites sent, accepted, declined or revoked, members added or removed, roles changed — is written to **Organization → Audit log**, for the organization and for its projects. The page shows who made the change and when. The person it was about, with the old and the new role, is in the log's JSON format (`GET /api/v1/organizations/{id}/audit/export?format=json`).

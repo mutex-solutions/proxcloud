@@ -34,6 +34,8 @@ Use the project API, not the **Tokens** dialog, to manage registry logins and sa
 
 ## When a member leaves
 
+The member's own project access tokens, sandbox API keys and registry tokens end when you remove them from the project or the organization. They do not work again when the member comes back. Credentials the member issued for a service account belong to the project and go on.
+
 When you remove a member from a project or organization, the dialog checks the service accounts you can manage. It links to accounts where the member issued credentials that still work. Check **Created by** for project access tokens. Use the project API to check `madeBy` for registry logins and sandbox keys. Replace or revoke those credentials separately. If the check fails, you can still remove the member and review tokens afterward.
 
 ## Replace or revoke a token

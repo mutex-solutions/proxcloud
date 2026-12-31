@@ -164,6 +164,16 @@ func (p *Project) IsUserOwner(sub string) bool {
 	return false
 }
 
+// memberRole is the project role of sub, "" for somebody who is no member.
+func (p *Project) memberRole(sub string) string {
+	for _, m := range p.Memberships {
+		if m.Sub == sub {
+			return m.Role
+		}
+	}
+	return ""
+}
+
 // IsMember reports whether sub is in the memberships (any role).
 func (p *Project) IsMember(sub string) bool {
 	for _, m := range p.Memberships {
