@@ -277,6 +277,7 @@ All four are off when unset. Give every API replica the same values.
 |---------|-----|-----------|---------|---------|
 | Repository linking | `PROXCLOUD_GITHUB_BUILDS_LINK_PROJECTS` | through `api.extraEnv` | — (no project) | Comma-separated exact project IDs that may link a GitHub repository ([setup](github-app-registration.md#offer-repository-selection-to-a-project-builds-app-only)). Needs the secret-encryption key. |
 | Build queue | `PROXCLOUD_GITHUB_BUILD_PROJECTS` | through `api.extraEnv` | — (no project) | Comma-separated exact project IDs whose functions may follow a branch ([queue](github-app-registration.md#queue-a-function-from-a-branch)). An ID that is not in the row above refuses startup. |
+| Build executor | `PROXCLOUD_GITHUB_BUILD_EXECUTOR` | through `api.extraEnv` | `false` | `true` lets queued builds start on a [qualified site](function-build-qualification.md); another value than `true` or `false` refuses startup. Off, no build starts and builds that run go on to their end. |
 | Build isolation references | `PROXCLOUD_FUNCTION_BUILD_CANARIES` | through `api.extraEnv` | — (no site qualifies) | JSON object from installation ID to the site's seven [test listeners](function-build-qualification.md#fixed-reference-inventory), at most 64 KiB. Read where the platform runs execute; an invalid value refuses startup there. |
 
 ### GitHub Actions runners

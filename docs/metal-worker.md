@@ -41,6 +41,11 @@ The call repeats the preflight checks, records the state `joining` with the mach
 2. **Admission.** Policies in the tenant cluster refuse the machine's node without the taint `proxcloud.io/metal=true:NoSchedule` and the label `node.kubernetes.io/exclude-from-external-load-balancers=true`; the ProxCloud load balancer leaves out a node with that label. A pod that tolerates the taint may use only `emptyDir`, `secret`, `configMap`, `projected` and `downwardAPI` volumes, without host network, host PID or host IPC. DaemonSet pods for other nodes and pods that select the VM label are not affected.
 3. **Network.** Once the cluster shows all of this, its security group gets the six rules workers have for each other, from the machine's address alone. The machine's port gets the same six from the VM workers, and TCP 6443 and 8132 to the cluster API. All of these rules carry the comment `pc-metal-worker:<lease id>`. The project cannot add, edit or delete one, and no VM's address filter changes.
 
+The first call answers `409` with "Metal worker placement is syncing". Send it again until it answers `200` with `"state": "joining"`, which takes as long as the cluster needs to apply the change. Every repeat continues where the last one stopped, and the message names the step it waits for. The log of the portal has the cause. After a restore of a database it answers `409` until [Metal is open again](metal-delivery.md#when-the-engine-or-the-portal-lost-its-database).
+
+**The first bind can interrupt LoadBalancer addresses for a short time.** The label on the VM workers and the add-ons that select it arrive in one sync. If the add-ons are first, the MetalLB speaker and the storage drivers' node pods leave the VM workers until the label is there, and nothing announces the addresses meanwhile. Bind in a maintenance window when the cluster serves traffic.
+
+**Update every API replica before the first bind.** A replica of an older version takes the new rules on the machine's port for a change from outside, closes the port and quarantines the lease.
 
 | State | Meaning |
 | --- | --- |

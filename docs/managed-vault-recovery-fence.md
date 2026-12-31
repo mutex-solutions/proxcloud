@@ -148,6 +148,8 @@ again, and a raised minimum version of a key is back at its old value.
 
 If you opened a case by mistake, or the old voter works after all, you can end
 the case without a restore as long as the phase is `recovery_fenced` and the old
+voter still runs on its disk (with three voters: all three). Nothing is lost, and all logins keep working. Use
+**Abandon the recovery** in the console, or send
 `POST .../vault/recovery/abandon`:
 
 ```json

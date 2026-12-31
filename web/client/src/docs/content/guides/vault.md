@@ -79,6 +79,8 @@ bao kv get -mount=secret -field=user shop/db
 bao token revoke -self && rm -f "$BAO_TOKEN_PATH"    # when you are done
 ```
 
+`BAO_TOKEN_PATH` is a file name, not the token. The command line writes that file so that only you can read it, and on a Linux desktop or server with systemd it never reaches a disk. Without this line the token goes to `~/.vault-token`. Never pass a token as an argument or in `BAO_TOKEN`: other programs and the shell history can see it.
+
 `bao kv metadata get`, `bao token lookup` and `bao token capabilities` work too.
 
 A token that was issued for writing can also change secrets and encrypt:
@@ -116,7 +118,7 @@ bao login -method=oidc > /dev/null               # reads only
 bao login -method=oidc role=writer > /dev/null   # instead, if you may write and need to
 ```
 
-The command opens the browser and waits at `http://localhost:8250`, so the browser must run on the same computer. Where it cannot, paste a CLI token. A token from a sign-in lasts at most one hour and never administers Vault. It appears under **Native sessions**; end it yourself with `bao token revoke -self`. If the sign-in answers `404`, ask your operator: it is probably not turned on.
+The command opens the browser and waits at `http://localhost:8250`, so the browser must run on the same computer. Where it cannot, paste a CLI token. A token from a sign-in lasts at most one hour and never administers Vault. It counts as one of your five open tokens. Each sign-in works once: if it is refused, start it again. It appears under **Native sessions**; end it yourself with `bao token revoke -self`. If the sign-in answers `404`, ask your operator: it is probably not turned on.
 
 ## Grant a workload access
 
