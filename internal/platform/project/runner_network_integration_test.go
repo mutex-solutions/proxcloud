@@ -175,18 +175,29 @@ func TestRunnerProjectNetwork(t *testing.T) {
 		{"fixed", []string{runners.NetworkStatic}, runners.NetworkStatic}, {"auto", []string{runners.NetworkDHCP}, runners.NetworkDHCP}, {"foreign", []string{runners.NetworkStatic}, ""},
 	} {
 		qualify(tc.modes...)
-		mode, err := h.chooseRunnerNetwork(ctx, "p", config(tc.network))
+		mode, err := h.chooseRunnerNetwork(ctx, "p", config(tc.network), runners.Pool{})
 		if mode != tc.want || (tc.want == "") != (status(err) == 409) {
 			t.Errorf("%s with %v: %q %v", tc.network, tc.modes, mode, err)
 		}
 	}
 	saved := f.rules
 	f.rules = nil
-	if _, err := h.chooseRunnerNetwork(ctx, "p", config("fixed")); status(err) != 409 {
+	if _, err := h.chooseRunnerNetwork(ctx, "p", config("fixed"), runners.Pool{}); status(err) != 409 {
 		t.Errorf("network without isolation rules: %v", err)
 	}
 	f.rules = saved
 	qualify(runners.NetworkStatic, runners.NetworkDHCP)
+	// An edit or resume keeps the network only as it was chosen; another network may have another mode.
+	for network, want := range map[string]int{"fixed": 0, "auto": 409, "other": 0} {
+		old := runners.Pool{Config: config(network), NetworkMode: runners.NetworkStatic}
+		c := old.Config
+		if network == "other" {
+			c = config("auto")
+		}
+		if _, err := h.chooseRunnerNetwork(ctx, "p", c, old); status(err) != want || want == 0 && err != nil {
+			t.Errorf("edit on %q: %v", network, err)
+		}
+	}
 
 	// A pool that is paused and never had a VM holds its network and its subnets until it is gone.
 	store := runners.NewStore(db)

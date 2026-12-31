@@ -399,7 +399,8 @@ request; a larger value answers `400`.
 The body of a runner pool takes an optional `networkId`, a network of the same project and provider.
 Without it the pool uses the isolated runner network of the site. Pool reads return `networkId` and
 `networkMode` (`project-static` or `project-dhcp`). A network of another project or provider answers `400`; a network or an
-address mode that the location does not offer for runners answers `409`. While a pool names a
+address mode that the location does not offer for runners answers `409`. `GET /api/v1/project/{id}/github?purpose=runners`
+lists the offered modes per provider in `networkModes`. A `PUT` without `networkId` moves the pool to the isolated network. While a pool names a
 network, deleting the network or one of its subnets answers `409`.
 See [pools on a project network](github-runners.md#pools-on-a-project-network).
 

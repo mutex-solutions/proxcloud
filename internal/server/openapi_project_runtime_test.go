@@ -209,7 +209,7 @@ func TestOpenAPIProjectRuntimeShapes(t *testing.T) {
 			"purpose": "builds", "buildsEnabled": true, "installations": []any{map[string]any{}},
 		}},
 		{"GitHubBranches", zeroMap("branches"), map[string]any{"branches": []string{"main"}}},
-		{"GitHubRunnerGrant", zeroMap("purpose", "organization"), map[string]any{"purpose": "runners", "organization": "acme"}},
+		{"GitHubRunnerGrant", zeroMap("purpose", "organization", "networkModes"), map[string]any{"purpose": "runners", "organization": "acme", "networkModes": map[string]any{"compute": []string{runners.NetworkStatic}}}},
 		{"GitHubCallbackRequest", zeroMap("state"), map[string]any{"state": "st", "code": "c", "repositoryIds": []int64{1}}},
 		{"GitHubBuildsSelection", zeroMap("projectId", "installations"), map[string]any{"projectId": "p1", "installations": []any{}}},
 		{"GitHubBuildsSaved", zeroMap("projectId", "saved"), map[string]any{"projectId": "p1", "saved": true}},

@@ -1,11 +1,18 @@
 package pve
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestRunnerProjectNetworkRead(t *testing.T) {
@@ -145,5 +152,222 @@ func TestRunnerProjectNetworkAttachment(t *testing.T) {
 		if p.config(x, true) {
 			t.Fatal("another network accepted")
 		}
+	}
+}
+
+// Arm, readback and detach on each of the three networks, against a Proxmox that keeps what it is sent. Any difference
+// between the lease and what Proxmox says about the network, the card, the filter or the rules prevents the boot.
+func TestRunnerBootPerNetwork(t *testing.T) {
+	const version, clone = "202612301200", "runner:base-9010-disk-0/vm-150-disk-1,size=20G"
+	ca := strings.Repeat("a", 64)
+	base := RunnerAttachment{Slot: "slot", Cluster: ca, UUID: "owned", Lease: "lease", CIDR: "10.30.0.0/24", IP: "10.30.0.5", Gateway: "10.30.0.1", Resolver: "8.8.8.8", Deny: "198.51.100.1/32", MAC: "02:11:22:33:44:55"}
+	static := base
+	static.Project, static.VNet, static.CIDR, static.IP, static.Gateway, static.Subnets, static.Open = "p", "v1", "10.2.3.0/24", "10.2.3.7", "10.2.3.1", "10.2.3.0/24", "10.2.1.0/24,10.2.3.0/24"
+	dhcp := static
+	dhcp.DHCP, dhcp.IP, dhcp.Resolver = true, "", dhcp.Gateway
+	for name, tc := range map[string]struct {
+		a            RunnerAttachment
+		bridge, ip   string
+		filter, open []string
+	}{
+		"isolated":     {base, "pcrunnet", "ip=10.30.0.5/24,gw=10.30.0.1", []string{"10.30.0.5"}, nil},
+		"static":       {static, "v1", "ip=10.2.3.7/24,gw=10.2.3.1", []string{"10.2.3.7"}, []string{"10.2.1.0/24", "10.2.3.0/24"}},
+		"project-dhcp": {dhcp, "v1", "ip=dhcp", []string{"10.2.3.0/24", "0.0.0.0"}, []string{"10.2.1.0/24", "10.2.3.0/24"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			var cfg VMConfig
+			var options map[string]any
+			var sets, entries []IPSet
+			var rules []FirewallRule
+			var zones []SDNZone
+			var status, liveNIC string
+			var configured int
+			reset := func() {
+				mu.Lock()
+				defer mu.Unlock()
+				cfg = VMConfig{"name": "pc-build-1800000000-0123456789ab", "digest": "d", "tags": "pc-runner-pool", "cores": 2, "sockets": 1, "memory": 4096, "balloon": 0, "boot": "order=scsi0", "scsi0": clone, "scsihw": "virtio-scsi-single", "ide2": "runner:vm-150-cloudinit,media=cdrom", "onboot": 0, "ciupgrade": 0, "smbios1": "uuid=owned"}
+				options, sets, entries, rules, status, liveNIC, configured = map[string]any{}, nil, nil, nil, "stopped", "", 0
+				zones = []SDNZone{{Zone: RunnerZone, Type: "simple", Nodes: "pve1"}, {Zone: "z", Type: "simple"}}
+				if tc.a.DHCP {
+					zones[1].DHCP = "dnsmasq"
+				}
+			}
+			get := func(read func(*http.Request) any) func(http.ResponseWriter, *http.Request) {
+				return func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					defer mu.Unlock()
+					_ = r.ParseForm()
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": read(r)})
+				}
+			}
+			const vm = "/api2/json/nodes/pve1/qemu/150"
+			const image = `"template":1,"tags":"pc-runner-image;pc-img-ubuntu-2404-runner;pc-v-` + version + `"`
+			done := say(`{"data":{"status":"stopped","exitstatus":"OK"}}`)
+			project := SDNVnet{Vnet: "v1", Alias: OwnershipAlias("p", "app"), Zone: "z"}
+			subnet := map[string]any{"cidr": "10.2.3.0/24", "gateway": "10.2.3.1", "dhcp-range": []map[string]string{{"start-address": "10.2.3.10", "end-address": "10.2.3.99"}}}
+			_, c := fakePVE(t, fakeRoutes{
+				"GET /api2/json/nodes/pve1/certificates/info":           say(fmt.Sprintf(`{"data":[{"filename":"pve-root-ca.pem","fingerprint":%q}]}`, ca)),
+				"GET /api2/json/nodes":                                  say(`{"data":[{"node":"pve1","status":"online"}]}`),
+				"GET /api2/json/pools/proxcloud-runners":                say(`{"data":{"poolid":"proxcloud-runners","members":[{"type":"qemu","node":"pve1","vmid":150}]}}`),
+				"GET /api2/json/nodes/pve1/qemu/9010/config":            say(`{"data":{` + image + `,"scsihw":"virtio-scsi-single","scsi0":"runner:base-9010-disk-0,size=8G"}}`),
+				"GET /api2/json/nodes/pve1/qemu/9010/firewall/rules":    say(`{"data":[]}`),
+				"GET /api2/json/storage":                                say(`{"data":[{"storage":"runner","type":"lvmthin","content":"images"}]}`),
+				"GET /api2/json/cluster/firewall/options":               say(`{"data":{"enable":1}}`),
+				"GET /api2/json/nodes/pve1/firewall/options":            say(`{"data":{"nftables":1}}`),
+				"GET /api2/json/cluster/firewall/groups":                say(`{"data":[]}`),
+				"GET /api2/json/cluster/firewall/ipset":                 say(`{"data":[]}`),
+				"GET /api2/json/nodes/pve1/tasks/UPID:pve1:task/status": done,
+				"GET /api2/json/cluster/resources": func(w http.ResponseWriter, r *http.Request) {
+					_, _ = fmt.Fprint(w, map[string]string{
+						"vm":      `{"data":[{"type":"qemu","node":"pve1","vmid":150},{"type":"qemu","node":"pve1","vmid":9010,"maxdisk":8589934592,"pool":"pc-templates",` + image + `}]}`,
+						"node":    `{"data":[{"type":"node","node":"pve1","status":"online"}]}`,
+						"storage": `{"data":[{"type":"storage","node":"pve1","storage":"runner","status":"available"}]}`,
+					}[r.URL.Query().Get("type")])
+				},
+				"GET /api2/json/cluster/sdn/zones": get(func(*http.Request) any { return zones }),
+				"GET /api2/json/cluster/sdn/vnets": get(func(*http.Request) any {
+					return []SDNVnet{project, {Vnet: "v2", Alias: OwnershipAlias("p", "db"), Zone: "z"}}
+				}),
+				"GET /api2/json/cluster/sdn/vnets/v1/subnets":       get(func(*http.Request) any { return []any{subnet} }),
+				"GET /api2/json/cluster/sdn/vnets/v2/subnets":       say(`{"data":[{"cidr":"10.2.1.0/24"}]}`),
+				"GET /api2/json/cluster/sdn/vnets/pcrunnet":         say(`{"data":{"vnet":"pcrunnet","zone":"pcrunzon"}}`),
+				"GET /api2/json/cluster/sdn/vnets/pcrunnet/subnets": say(`{"data":[{"cidr":"10.30.0.0/24","gateway":"10.30.0.1","snat":1}]}`),
+				"GET " + vm + "/status/current":                     get(func(*http.Request) any { return map[string]any{"status": status} }),
+				"GET " + vm + "/config": get(func(r *http.Request) any {
+					if r.Form.Get("current") == "1" && liveNIC != "" {
+						live := maps.Clone(cfg)
+						live["net0"] = liveNIC
+						return live
+					}
+					return cfg
+				}),
+				"POST " + vm + "/config": get(func(r *http.Request) any {
+					configured++
+					for k := range r.Form {
+						if k != "delete" && k != "digest" {
+							cfg[k] = r.Form.Get(k)
+						}
+					}
+					for k := range strings.SplitSeq(r.Form.Get("delete"), ",") {
+						delete(cfg, k)
+					}
+					return "UPID:pve1:task"
+				}),
+				"GET " + vm + "/firewall/options": get(func(*http.Request) any { return options }),
+				"PUT " + vm + "/firewall/options": get(func(r *http.Request) any {
+					for k := range r.Form {
+						options[k] = r.Form.Get(k)
+					}
+					return nil
+				}),
+				"GET " + vm + "/firewall/ipset": get(func(*http.Request) any { return sets }),
+				"POST " + vm + "/firewall/ipset": get(func(r *http.Request) any {
+					sets = append(sets, IPSet{Name: r.Form.Get("name")})
+					return nil
+				}),
+				"GET " + vm + "/firewall/ipset/ipfilter-net0": get(func(*http.Request) any { return entries }),
+				"POST " + vm + "/firewall/ipset/ipfilter-net0": get(func(r *http.Request) any {
+					entries = append(entries, IPSet{CIDR: r.Form.Get("cidr")})
+					return nil
+				}),
+				"GET " + vm + "/firewall/rules": get(func(*http.Request) any { return rules }),
+				"POST " + vm + "/firewall/rules": get(func(r *http.Request) any {
+					if r.Form.Get("pos") != strconv.Itoa(len(rules)) {
+						t.Errorf("rule at %s of %d", r.Form.Get("pos"), len(rules))
+					}
+					rules = append(rules, FirewallRule{Pos: len(rules), Type: r.Form.Get("type"), Action: r.Form.Get("action"), Dest: r.Form.Get("dest"), Proto: r.Form.Get("proto"), DPort: r.Form.Get("dport"), Enable: 1, Comment: r.Form.Get("comment")})
+					return nil
+				}),
+			})
+			p := RunnerBootProfile{Identity: RunnerVMIdentity{Cluster: ca, Node: "pve1", Name: "pc-build-1800000000-0123456789ab", UUID: "owned", Store: "runner", VMID: 150, TemplateID: 9010}, Slot: "slot", Tag: "pc-runner-pool", CPU: 2, Memory: 4096, Disk: 20, Version: version, Attachment: tc.a, Deadline: time.Now().Add(time.Hour)}
+			ctx := t.Context()
+			arm := func() error { return c.ArmRunnerBoot(ctx, p, func(context.Context) error { return nil }) }
+
+			reset()
+			if err := arm(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.CheckRunnerBoot(ctx, p); err != nil {
+				t.Fatal("stopped:", err)
+			}
+			mu.Lock()
+			status = "running"
+			mu.Unlock()
+			if _, err := c.CheckRunnerBoot(ctx, p); err != nil {
+				t.Fatal("running:", err)
+			}
+			mu.Lock()
+			var filter, open []string
+			for _, e := range entries {
+				filter = append(filter, e.CIDR)
+			}
+			for _, r := range rules[:len(rules)-1] {
+				if r.Action == "ACCEPT" {
+					open = append(open, r.Dest)
+				}
+			}
+			if cfg.Str("net0") != "virtio=02:11:22:33:44:55,bridge="+tc.bridge+",firewall=1" || cfg.Str("ipconfig0") != tc.ip || cfg.Str("nameserver") != tc.a.Resolver ||
+				!slices.Equal(filter, tc.filter) || !slices.Equal(open, tc.open) || (fmt.Sprint(options["dhcp"]) == "1") != tc.a.DHCP {
+				t.Fatalf("card %v %v %v, filter %v, open %v, options %v", cfg["net0"], cfg["ipconfig0"], cfg["nameserver"], filter, open, options)
+			}
+			status = "stopped"
+			mu.Unlock()
+			if err := c.DetachRunnerBoot(ctx, p, func() error { return nil }); err != nil || cfg.Str("net0")+cfg.Str("ipconfig0")+cfg.Str("nameserver") != "" {
+				t.Fatal("detach", err, cfg)
+			}
+
+			// What differs before the arming keeps the card off the VM.
+			for what, edit := range map[string]func(){
+				"mode of the network": func() {
+					z := &zones[0]
+					if tc.a.VNet != "" {
+						z = &zones[1]
+					}
+					if z.DHCP == "" {
+						z.DHCP = "dnsmasq"
+					} else {
+						z.DHCP = ""
+					}
+				},
+				"another card": func() { cfg["net0"] = "virtio=02:11:22:33:44:55,bridge=vmbr0,firewall=1" },
+				"wider filter": func() { sets, entries = []IPSet{{Name: "ipfilter-net0"}}, []IPSet{{CIDR: "10.0.0.0/8"}} },
+				"foreign rule": func() { rules = []FirewallRule{{Type: "out", Action: "ACCEPT", Enable: 1}} },
+				"one more set": func() { sets = []IPSet{{Name: "ipfilter-net0"}, {Name: "ipfilter-net1"}} },
+			} {
+				reset()
+				mu.Lock()
+				edit()
+				mu.Unlock()
+				if err := arm(); !errors.Is(err, ErrRunnerVMIdentity) || configured != 0 {
+					t.Errorf("%s: armed %d times, %v", what, configured, err)
+				}
+			}
+			// What changes after it is seen before the start and before the credential.
+			for what, edit := range map[string]func(){
+				"bridge":      func() { cfg["net0"] = "virtio=02:11:22:33:44:55,bridge=other,firewall=1" },
+				"live bridge": func() { status, liveNIC = "running", "virtio=02:11:22:33:44:55,bridge=other,firewall=1" },
+				"address": func() {
+					cfg["ipconfig0"] = map[bool]string{true: "ip=10.2.3.7/24,gw=10.2.3.1", false: "ip=dhcp"}[tc.a.DHCP]
+				},
+				"resolver":     func() { cfg["nameserver"] = "9.9.9.9" },
+				"filter":       func() { entries = append(entries, IPSet{CIDR: "10.2.3.8"}) },
+				"filter gone":  func() { entries = nil },
+				"dhcp option":  func() { options["dhcp"] = map[bool]string{true: "0", false: "1"}[tc.a.DHCP] },
+				"rule removed": func() { rules = rules[1:] },
+				"network":      func() { zones = nil },
+			} {
+				reset()
+				if err := arm(); err != nil {
+					t.Fatal(err)
+				}
+				mu.Lock()
+				edit()
+				mu.Unlock()
+				if _, err := c.CheckRunnerBoot(ctx, p); !errors.Is(err, ErrRunnerVMIdentity) {
+					t.Errorf("%s: boot allowed: %v", what, err)
+				}
+			}
+		})
 	}
 }

@@ -1,7 +1,9 @@
 import { useQuery } from "@tanstack/react-query"
 import { ApiError, apiFetch } from "@/lib/api"
+import type { CloudResource } from "@/lib/types"
 
-export type RunnerAccess = { purpose: string; organization: string }
+// networkModes: per provider, the kinds of project network that the site offers to runner pools now.
+export type RunnerAccess = { purpose: string; organization: string; networkModes?: Record<string, string[]> }
 export const runnerProject = (pid: string) => `/project/${encodeURIComponent(pid)}`
 export function useRunnerAccess(pid: string, enabled = true) {
   return useQuery({ queryKey: ["github-runners", pid], enabled: !!pid && enabled, retry: false, staleTime: 30_000,
@@ -27,10 +29,12 @@ export function changePool(pid: string, id: string, op: 'resume' | 'drain' | 'de
   return op === 'delete' ? send(base, { method: 'DELETE' }) : send(`${base}/${op}`, { method: 'POST' })
 }
 
-// Only the sizing can change. The server refuses any other difference and any unknown field.
+export const runnerNetworkMode = (n: CloudResource) => n.data?.network?.dhcp ? 'project-dhcp' : 'project-static'
+
+// Only the sizing changes here. The network goes along: a PUT without it moves the pool to the isolated network.
 export function resizePool(pid: string, p: RunnerPool, size: RunnerPlan, send = apiFetch) {
   const body: RunnerPlan = { name: p.name, organization: p.organization, group: p.group, serviceId: p.serviceId,
-    flavorId: size.flavorId, minIdle: size.minIdle, max: size.max, longestMinutes: size.longestMinutes }
+    flavorId: size.flavorId, minIdle: size.minIdle, max: size.max, longestMinutes: size.longestMinutes, ...(p.networkId && { networkId: p.networkId }) }
   return send(poolPath(pid, p.id), { method: 'PUT', body })
 }
 

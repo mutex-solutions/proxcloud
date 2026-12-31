@@ -7,8 +7,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 globalThis.window = {}
 const config = { resolve: { alias: { '@': new URL('../src', import.meta.url).pathname } } }
-const { module: { runnerAccess, runnerProject, changePool, resizePool, poolActions, runnerError, runnerHTTPError } } = await runnerImport('./src/lib/runner-console.ts', config)
-const { module: { RunnerPoolCard, RunnerRecords, RunnerSizing } } = await runnerImport('./src/pages/platform/RunnerPoolCard.tsx', config)
+const { module: { runnerAccess, runnerProject, changePool, resizePool, poolActions, runnerError, runnerHTTPError, runnerNetworkMode } } = await runnerImport('./src/lib/runner-console.ts', config)
+const { module: { RunnerNetworkField, RunnerPoolCard, RunnerRecords, RunnerSizing } } = await runnerImport('./src/pages/platform/RunnerPoolCard.tsx', config)
 
 test('only a project runners-purpose response offers linking; a missing organization does not grant pool access', () => {
   assert.equal(runnerProject('p/2'), '/project/p%2F2')
@@ -67,6 +67,9 @@ test('a resize sends the sizing only, with the identity of the stored pool', asy
   const next = { ...pool, id: 'other', name: 'other', organization: 'other', group: 'other', serviceId: 'other', flavorId: 'large', minIdle: 1, max: 5, longestMinutes: 1440 }
   await resizePool('p', { ...pool, state: 'PAUSED' }, next, async (...args) => { calls.push(args) })
   assert.deepEqual(calls, [['/project/p/runner-pools/r', { method: 'PUT', body: { name: 'build', organization: 'org', group: 'private', serviceId: 'site', flavorId: 'large', minIdle: 1, max: 5, longestMinutes: 1440 } }]])
+  // Without its network the server would move the pool to the isolated one.
+  await resizePool('p', { ...pool, networkId: 'v1' }, { ...next, networkId: 'v2' }, async (...args) => { calls.push(args) })
+  assert.equal(calls[1][1].body.networkId, 'v1')
 })
 
 test('the sizing form offers at most 24 hours and explains the cutoff before a submission', () => {
@@ -75,6 +78,24 @@ test('the sizing form offers at most 24 hours and explains the cutoff before a s
   assert.match(html, /30 more minutes/)
   assert.match(html, /cut off/)
   assert.match(html, /recorded as lost and is not billed/)
+})
+
+test('a project network is offered only by the site, never chosen by default, and warns before the choice counts', () => {
+  const fixed = { id: '1', externalId: 'v1', data: { network: { name: 'app', dhcp: false } } }
+  const auto = { id: '2', externalId: 'v2', data: { network: { name: 'lan', dhcp: true } } }
+  assert.deepEqual([fixed, auto].map(runnerNetworkMode), ['project-static', 'project-dhcp'])
+  const field = (value, networks) => render(RunnerNetworkField, { value, networks, onChange: assert.fail })
+  assert.equal(field(undefined, []), '')
+  const none = field(undefined, [fixed, auto])
+  assert.match(none, /<option value="" selected="">Isolated runner network/)
+  assert.doesNotMatch(none, /role="note"/)
+  const project = field('v1', [fixed, auto])
+  assert.match(project, /<option value="v1" selected="">Project network app/)
+  assert.match(project, /pull requests from forks.*reach the servers of this project\. Jobs have root access/)
+  assert.doesNotMatch(project, /use their addresses/)
+  assert.match(field('v2', [fixed, auto]), /reach the servers of this project and can use their addresses/)
+  // A chosen network that is offered no more stays visible; it never turns into the isolated one on the screen alone.
+  assert.match(field('v2', [fixed]), /<option value="v2" selected="">No longer offered/)
 })
 
 test('a pool on a project network says what its jobs can reach', () => {

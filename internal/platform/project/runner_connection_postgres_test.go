@@ -257,6 +257,54 @@ func TestRunnerPoolResizeKeepsItsScaleSet(t *testing.T) {
 	}
 }
 
+// The network and its address mode are stored together: VMs start only while the live mode is the stored one.
+func TestRunnerPoolEditsItsNetwork(t *testing.T) {
+	s := newRunnerSite(t)
+	s.register("g1")
+	revision := s.connect()
+	pool := s.used("pool", 14, revision)
+	for _, want := range [][2]string{{"v1", runners.NetworkStatic}, {"v2", runners.NetworkDHCP}, {}} {
+		next := pool
+		next.NetworkID, next.NetworkMode = want[0], want[1]
+		s.must(s.write("edit", pool, next, revision))
+		if pool = s.pool("pool"); pool != next {
+			t.Fatalf("stored %+v, want %+v", pool, next)
+		}
+	}
+}
+
+// The console offers what each of the project's sites qualifies for the linked organization, and nothing else.
+func TestRunnerStatusNamesNetworkModes(t *testing.T) {
+	s := newRunnerSite(t)
+	s.register("g1")
+	s.connect()
+	now := time.Now().UTC()
+	doc, _ := runnerEvidenceFixture(now)
+	site := &doc.Sites[0]
+	s.h.runnerGate = &qualifiedRunnerSite{h: s.h, proof: doc}
+	gate := runnerGateProof{ID: networkGate(runners.NetworkStatic), Result: "pass", ReviewRef: "synthetic/fixture-1", MeasuredAt: now.Add(-time.Hour), ValidUntil: now.Add(time.Hour)}
+	expired := gate
+	expired.ID, expired.ValidUntil = networkGate(runners.NetworkDHCP), now.Add(-time.Minute)
+	for _, tc := range []struct {
+		service, organization string
+		gates                 []runnerGateProof
+		want                  string
+	}{
+		{"compute", "acme", nil, `{}`},
+		{"compute", "acme", []runnerGateProof{gate, expired}, `{"compute":["project-static"]}`},
+		{"compute", "other", []runnerGateProof{gate}, `{}`},
+		{"elsewhere", "acme", []runnerGateProof{gate}, `{}`},
+	} {
+		site.Service, site.AllowedOrganizations, site.Nodes[0].NetworkGates = tc.service, []string{tc.organization}, tc.gates
+		r := httptest.NewRequest("GET", "/", nil)
+		w := httptest.NewRecorder()
+		s.h.runnerLinkStatus(w, r.WithContext(httpx.WithRC(r.Context(), &httpx.RequestContext{Sub: "linker"})), "p")
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"organization":"acme"`) || !strings.Contains(w.Body.String(), `"networkModes":`+tc.want) {
+			t.Errorf("%s/%s: %d %s", tc.service, tc.organization, w.Code, w.Body)
+		}
+	}
+}
+
 func TestRunnerReconnectKeepsPools(t *testing.T) {
 	s := newRunnerSite(t)
 	s.register("g1")

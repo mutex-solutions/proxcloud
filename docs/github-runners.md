@@ -53,8 +53,8 @@ cases are measured, `{"evidence": "trial", "trialUntil": "..."}` while some are
 
 By default a pool runs on the isolated runner network of the site, and its jobs reach
 no project. For jobs that need the servers of the project, name one of the
-project's networks on the same provider when you create the pool, or while you edit a
-paused one that has not been resumed yet:
+project's networks on the same provider when you create the pool, or when you replace a
+paused one that has no VM left:
 
 ```json
 {"networkId": "pcn1a2b3"}
@@ -63,16 +63,22 @@ paused one that has not been resumed yet:
 The value is the network's `externalId` or its resource ID. Another project's network,
 one on another provider, or a bridge name is refused with `400`. The answer shows
 `networkMode`: `project-static` when the platform assigns the addresses, `project-dhcp` when
-the network's DHCP server does.
+the network's DHCP server does. A `PUT` without `networkId` moves the pool to the isolated
+network, so send it again to keep the project network. The console does that when you resize.
+
+In the console, choose the network under **Network** in the pool form. The form lists only
+networks of a kind that the location offers and has no such field when it offers none. The
+isolated network is always the default.
 
 - **What the jobs reach:** all subnets of the project on that provider, on every port,
-  and the internet on TCP 80 and 443. Other private ranges stay closed, and
+  and the internet on every port except TCP 25, as from the isolated network. Other private ranges stay closed, and
   nothing connects to a runner VM. The servers' own security groups still apply.
 - **Who gets that access:** everybody who can start a workflow in the runner group's
   repositories, pull requests from forks included if your GitHub settings let them run.
 - **Addresses:** without DHCP each VM holds one address of the network, from the same range as
   servers, until its removal is proven. With DHCP it takes none from the platform, but a job
   can send with the address of another machine on that network, as every server there can.
+- **DNS:** without DHCP the jobs use the resolver of the runner site; with DHCP the network's gateway.
 - **Outbound access:** the network must let its machines reach GitHub. Keep outbound NAT on
   unless the site's own router does it.
 - **Removal:** the network and its subnets cannot be deleted while a pool names it, even one that is
@@ -97,7 +103,8 @@ In **Platform → GitHub runners**, a signed-in project manager enters the
 organization login and starts installation or authorization. The API uses the
 same three session endpoints as Builds with purpose `runners`: the connect
 body adds `organization`, the callback needs only `code` and `state`, and GET
-returns the saved organization name. Even this GET requires manage permission.
+returns the saved organization name and, as `networkModes`, the
+[kinds of project network](#pools-on-a-project-network) that each provider offers its pools now. Even this GET requires manage permission.
 An installation in the [user's list](https://docs.github.com/en/rest/apps/installations#list-app-installations-accessible-to-the-user-access-token)
 is not enough. The portal also calls [list organization runners](https://docs.github.com/en/rest/actions/self-hosted-runners#list-self-hosted-runners-for-an-organization)
 with the **user's** App token. If GitHub does not confirm admin access, linking

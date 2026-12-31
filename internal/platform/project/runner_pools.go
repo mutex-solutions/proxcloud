@@ -316,11 +316,8 @@ func (h *Handler) runnerRequest(w http.ResponseWriter, r *http.Request, u *user.
 			return nil, err
 		}
 		defer unlock()
-		if p.NetworkMode, err = h.chooseRunnerNetwork(ctx, proj.ID, c); err != nil {
+		if p.NetworkMode, err = h.chooseRunnerNetwork(ctx, proj.ID, c, old); err != nil {
 			return nil, err
-		}
-		if op == "resume" && p.NetworkMode != old.NetworkMode {
-			return nil, httpx.NewError(409, 409, "Runner network now hands out addresses in another way. Create the pool again")
 		}
 	}
 	return h.runnerWrite(ctx, store, u, proj, op, old, p, es, a)
@@ -410,7 +407,8 @@ func runnerChange(current *runners.Pool, live int, op string, old, next runners.
 		if current.Control != "" {
 			return runners.ErrConflict
 		}
-		current.Config, current.Size = next.Config, next.Size // the scale set, its cursor and the grant stay
+		// The scale set, its cursor and the grant stay.
+		current.Config, current.Size, current.NetworkMode = next.Config, next.Size, next.NetworkMode
 		return nil
 	}
 	if op != "resume" || next.Size != current.Size || a.Effective < 1 || a.ScaleSetID != current.ScaleSetID {

@@ -5362,7 +5362,8 @@
     "type": "object",
     "required": [
      "purpose",
-     "organization"
+     "organization",
+     "networkModes"
     ],
     "properties": {
      "purpose": {
@@ -5370,6 +5371,20 @@
      },
      "organization": {
       "type": "string"
+     },
+     "networkModes": {
+      "type": "object",
+      "description": "Per provider ID, the kinds of project network that runner pools of this organization may use now. A provider that offers none is absent: its pools use the isolated runner network.",
+      "additionalProperties": {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "enum": [
+         "project-dhcp",
+         "project-static"
+        ]
+       }
+      }
      }
     }
    },

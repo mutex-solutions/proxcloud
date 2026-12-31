@@ -6,9 +6,9 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { apiFetch, type CloudScope } from "@/lib/api"
 import { sameService, useCloudList, useCloudScope, useProjectId } from "@/lib/hooks"
-import { runnerAccess, runnerError, runnerProject, useRunnerAccess, type RunnerFlavor, type RunnerPlan, type RunnerPool } from "@/lib/runner-console"
-import { RunnerPoolCard, RunnerSizing } from "./RunnerPoolCard"
-import { isPrivateNetwork, networkName } from "@/pages/network/networkFields"
+import { runnerAccess, runnerError, runnerNetworkMode, runnerProject, useRunnerAccess, type RunnerFlavor, type RunnerPlan, type RunnerPool } from "@/lib/runner-console"
+import { RunnerNetworkField, RunnerPoolCard, RunnerSizing } from "./RunnerPoolCard"
+import { isPrivateNetwork } from "@/pages/network/networkFields"
 
 type Preview = {
   runsOn: string; quota: { servers: number; vcpus: number; ramMb: number; diskGb: number }
@@ -25,7 +25,7 @@ export default function RunnersPage() {
     <p className="mb-4 text-sm text-muted-foreground">Project: <code>{pid}</code> · Requires permission to manage this project's cloud resources. <a className="underline" href="/docs/guides/github-runners">Runner pool guide</a></p>
     {access ? <>
       <RunnerConnection key={pid} pid={pid} linked={access.organization} />
-      {access.organization ? scope ? <RunnerPools key={`${pid}/${scope.serviceId}/${scope.region}/${access.organization}`} pid={pid} scope={scope} organization={access.organization} /> : <p>Select a compute location to plan a pool.</p> : <p>Connect a GitHub organization to this project to manage its runner pools.</p>}
+      {access.organization ? scope ? <RunnerPools key={`${pid}/${scope.serviceId}/${scope.region}/${access.organization}`} pid={pid} scope={scope} organization={access.organization} modes={access.networkModes?.[scope.serviceId] ?? []} /> : <p>Select a compute location to plan a pool.</p> : <p>Connect a GitHub organization to this project to manage its runner pools.</p>}
     </> : <p role="status">{status.isPending ? "Checking project access…" : "Runner management is not available for this project or sign-in."}</p>}
   </>
 }
@@ -46,7 +46,7 @@ function RunnerConnection({ pid, linked }: { pid: string; linked: string }) {
   </section>
 }
 
-function RunnerPools({ pid, scope, organization }: { pid: string; scope: CloudScope; organization: string }) {
+function RunnerPools({ pid, scope, organization, modes }: { pid: string; scope: CloudScope; organization: string; modes: string[] }) {
   const base = `${runnerProject(pid)}/runner-pools`
   const qc = useQueryClient()
   const key = ["runner-pools", pid]
@@ -64,9 +64,9 @@ function RunnerPools({ pid, scope, organization }: { pid: string; scope: CloudSc
       return (rows.result ?? []).flatMap(({ data }) => data?.disk && !data.extra_specs?.["pci_passthrough:alias"] ? [data] : [])
     },
   })
-  const networks = (useCloudList(pid, "NETWORK", "", false, scope).data ?? []).filter((r) => r.externalId && isPrivateNetwork(r) && sameService(r, scope))
+  const networks = (useCloudList(pid, "NETWORK", "", false, scope).data ?? []).filter((r) => r.externalId && isPrivateNetwork(r) && sameService(r, scope) && modes.includes(runnerNetworkMode(r)))
   const [plan, setPlan] = useState<RunnerPlan>({ name: "", organization, group: "Default", serviceId: scope.serviceId, flavorId: "", minIdle: 1, max: 4, longestMinutes: 360 })
-  const network = networks.find((n) => n.externalId === plan.networkId)
+  const networkGone = !!plan.networkId && !networks.some((n) => n.externalId === plan.networkId)
   const preview = useMutation({ mutationFn: (body: RunnerPlan) => apiFetch<Preview>(`${base}/preview`, { method: "POST", body }) })
   const change = useMutation({
     mutationFn: (body: RunnerPlan) => apiFetch(base, { method: "POST", body }),
@@ -89,22 +89,16 @@ function RunnerPools({ pid, scope, organization }: { pid: string; scope: CloudSc
             <Input id={field} required value={plan[field]} onChange={(e) => setPlan({ ...plan, [field]: e.target.value })} />
           </div>)}
         <RunnerSizing id="runner" plan={plan} flavors={flavors.data} onChange={setPlan} />
-        <div className="grid gap-2"><Label htmlFor="runner-network">Network</Label>
-          <select id="runner-network" className="h-9 rounded-md border bg-background px-2 text-sm" value={plan.networkId ?? ""} onChange={(e) => setPlan({ ...plan, networkId: e.target.value || undefined })}>
-            <option value="">Isolated runner network</option>
-            {networks.map((n) => <option key={n.externalId} value={n.externalId}>Project network {networkName(n)}</option>)}
-          </select>
-        </div>
+        <RunnerNetworkField value={plan.networkId} networks={networks} onChange={(networkId) => setPlan({ ...plan, networkId })} />
       </div>
-      {network && <p role="note" className="text-sm text-destructive">Everybody who can start a workflow in these repositories, pull requests from forks included if your GitHub settings let them run, can then reach the servers of this project{network.data?.network?.dhcp && " and can use their addresses"}.</p>}
       <p className="text-sm text-muted-foreground">Preview checks project quota only. It neither connects to GitHub nor reserves capacity. An idle target of zero keeps no standby VM; a job may wait for a cold start. A positive target does not guarantee a spare.</p>
-      <Button className="justify-self-start" disabled={!flavors.isSuccess || preview.isPending || change.isPending}>Preview quota</Button>
+      <Button className="justify-self-start" disabled={!flavors.isSuccess || networkGone || preview.isPending || change.isPending}>Preview quota</Button>
       {result && <div role="status" className="grid gap-2 text-sm">
         <p>{result.quota.servers} VM slots · {result.quota.vcpus} vCPUs · {result.quota.ramMb} MiB RAM · {result.quota.diskGb} GiB disk</p>
         <p>Proposed label: <code>{result.runsOn}</code>. Job cutoff: {result.jobDeadlineMinutes} minutes. Keep workflow timeouts within {plan.longestMinutes} minutes.</p>
         {result.admissionConfigured === true ? <>
           <p>Only allow trusted workflows. Jobs have root access in the guest. GitHub enforces private group access; policy changes may take five minutes to detect. Fork approval settings are not checked.</p>
-          <Button type="button" className="justify-self-start" disabled={!flavors.isSuccess || preview.isPending || change.isPending} onClick={() => change.mutate(plan)}>Reserve paused pool</Button>
+          <Button type="button" className="justify-self-start" disabled={!flavors.isSuccess || networkGone || preview.isPending || change.isPending} onClick={() => change.mutate(plan)}>Reserve paused pool</Button>
         </> : <p>Preview only. This site has not enabled runner provisioning.</p>}
       </div>}
     </form>

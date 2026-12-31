@@ -172,13 +172,15 @@ func (h *Handler) runnerGrant(ctx context.Context, project *Project, gen string)
 func (h *Handler) runnerLinkStatus(w http.ResponseWriter, r *http.Request, project string) {
 	w.Header().Set("Cache-Control", "no-store")
 	var proof githubapp.RunnerOrganization
+	var modes map[string][]string
 	err := h.runnerStep(r.Context(), project, func(ctx context.Context, s ghStep) error {
 		var err error
 		_, proof, err = h.runnerGrant(ctx, s.project, s.scope.Generation)
+		modes = h.runnerNetworkModes(s.project, proof.Organization)
 		return err
 	})
 	if !httpx.WriteError(w, err) {
-		httpx.OK(w, map[string]string{"purpose": "runners", "organization": proof.Organization})
+		httpx.OK(w, map[string]any{"purpose": "runners", "organization": proof.Organization, "networkModes": modes})
 	}
 }
 

@@ -72,7 +72,8 @@ func runnerNetworkMode(n pve.RunnerNetwork) string {
 }
 
 // chooseRunnerNetwork checks the choice of a pool that is created, edited or resumed. The caller holds the SDN lock.
-func (h *Handler) chooseRunnerNetwork(ctx context.Context, projectID string, c runners.Config) (string, error) {
+// old is the stored pool, empty for a new one: a network it keeps must still hand out addresses the way it was chosen.
+func (h *Handler) chooseRunnerNetwork(ctx context.Context, projectID string, c runners.Config, old runners.Pool) (string, error) {
 	site, ok := h.runnerSite(c)
 	if !ok {
 		return "", runners.ErrBlocked
@@ -87,6 +88,9 @@ func (h *Handler) chooseRunnerNetwork(ctx context.Context, projectID string, c r
 			return "", httpx.NewError(409, 409, "Runner network has DHCP, which this location does not offer for runners")
 		}
 		return "", httpx.NewError(409, 409, "Runner network has fixed addresses, which this location does not offer for runners")
+	}
+	if c.NetworkID == old.NetworkID && mode != old.NetworkMode {
+		return "", httpx.NewError(409, 409, "Runner network now hands out addresses in another way. Create the pool again")
 	}
 	return mode, nil
 }
@@ -110,6 +114,24 @@ func (h *Handler) limitRunnerNetwork(ctx context.Context, projectID, poolID stri
 	} else if until.Before(a.OpenUntil) {
 		a.OpenUntil = until
 	}
+}
+
+// runnerNetworkModes is what the console may offer: per provider of the project, the address modes that its site
+// qualifies for this organization now. A provider without one is left out; the choice itself is checked again.
+func (h *Handler) runnerNetworkModes(p *Project, organization string) map[string][]string {
+	out := map[string][]string{}
+	for service := range h.RunnerSites() {
+		site, ok := h.runnerSite(runners.Config{ServiceID: service, Organization: organization})
+		if !ok || !p.HasService(service) {
+			continue
+		}
+		for _, mode := range []string{runners.NetworkStatic, runners.NetworkDHCP} {
+			if !site.networkUntil(mode, time.Now().UTC()).IsZero() {
+				out[service] = append(out[service], mode)
+			}
+		}
+	}
+	return out
 }
 
 func (h *Handler) runnerSite(c runners.Config) (runnerSiteProof, bool) {

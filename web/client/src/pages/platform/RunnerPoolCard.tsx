@@ -1,11 +1,13 @@
 import { useState } from "react"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { apiFetch } from "@/lib/api"
-import { changePool, poolActions, poolPath, resizePool, runnerError, type RunnerFlavor, type RunnerJob, type RunnerPlan, type RunnerPool, type RunnerSlot } from "@/lib/runner-console"
+import { changePool, poolActions, poolPath, resizePool, runnerError, runnerNetworkMode, type RunnerFlavor, type RunnerJob, type RunnerPlan, type RunnerPool, type RunnerSlot } from "@/lib/runner-console"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { StatusBadge } from "@/components/status-badge"
+import type { CloudResource } from "@/lib/types"
+import { networkName } from "@/pages/network/networkFields"
 
 const stateNotes: Record<string, string> = {
   PAUSED: "No new VM reservations. The pool maximum still holds project quota.",
@@ -53,6 +55,23 @@ export function RunnerSizing({ id, plan, flavors, onChange }: { id: string; plan
         <Input id={`${id}-${field}`} type="number" min={min} max={max} required value={plan[field]} onChange={(e) => onChange({ ...plan, [field]: Number(e.target.value) })} />
       </div>)}
     <p className="col-span-full text-sm text-muted-foreground">Longest job is at most 24 hours. GitHub does not know this limit, so set <code>timeout-minutes</code> in the workflow at or below it: the job then has 30 more minutes for its <code>always()</code> steps. A job that still runs after those 30 minutes is cut off, the run fails and its <code>always()</code> steps do not run. In rare cases a VM that waited for hours takes a job late and stops it earlier. That job is recorded as lost and is not billed.</p>
+  </>
+}
+
+// networks are only those that the site offers to runners. Without one the pool can only be isolated and nothing is asked.
+export function RunnerNetworkField({ value, networks, onChange }: { value?: string; networks: CloudResource[]; onChange: (networkId?: string) => void }) {
+  const chosen = networks.find((n) => n.externalId === value)
+  if (!value && networks.length === 0) return null
+  return <>
+    <div className="grid gap-2"><Label htmlFor="runner-network">Network</Label>
+      <select id="runner-network" className="h-9 rounded-md border bg-background px-2 text-sm" value={value ?? ""} onChange={(e) => onChange(e.target.value || undefined)}>
+        <option value="">Isolated runner network</option>
+        {value && !chosen && <option value={value}>No longer offered: {value}</option>}
+        {networks.map((n) => <option key={n.externalId} value={n.externalId}>Project network {networkName(n)}</option>)}
+      </select>
+    </div>
+    {value && !chosen && <p role="alert" className="col-span-full text-sm text-destructive">This network is no longer offered for runners here. Choose another one.</p>}
+    {chosen && <p role="note" className="col-span-full text-sm text-destructive">Everybody who can start a workflow in these repositories, pull requests from forks included if your GitHub settings let them run, can then reach the servers of this project{runnerNetworkMode(chosen) === "project-dhcp" && " and can use their addresses"}. Jobs have root access in their VM.</p>}
   </>
 }
 
