@@ -61,7 +61,7 @@ The action checks the installed pin, address, placement and backup headroom, ref
 
 A `204` records a Pending claim; it does not allocate or prove ownership of a Raft disk. After `409`, timeout or lost response, check the saved phase before doing anything else. Do not delete or adopt an object to clear an ambiguous operation.
 
-The [Raft claim procedure](managed-vault-raft-claim.md) explains what the two checkpoints prove. This build does not promote the stock Pending/Bound claim into a verified workload. Do not schedule a first voter, supply a bootstrap file or mount the seal as a substitute for that handoff.
+The [Raft claim procedure](managed-vault-raft-claim.md) explains what the two checkpoints prove. Then send `{"operation": "<the same ID>"}` to `POST …/vault/continue` until its `phase` is `awaiting_custody`. It starts the voter, records its disk, stores the portal's login, makes the backup bucket and writes the first journal record. While it waits, `waiting` says for what; in the phase `enrolling` it names the IDs for the [continuity scope](vault-continuity.md#first-enrollment-only), which only the operator can make. Do not schedule a voter, supply a bootstrap file or mount the seal by hand.
 
 ## 3. Verify custody, continuity, backup and workload access
 

@@ -73,27 +73,61 @@ func vaultStorePolicy(id string, write bool) map[string]any {
 
 type vaultBucketSetup func(context.Context, client.ObjectStoreConfig, string, string, string, map[string]any) error
 
-// PrepareVaultBackupStore is a provisioning-only operation. Use the existing
-// managed RustFS helper for the versioned bucket and scoped principals, then
-// discard admin authority. Data operations cannot change users or lifecycle.
-// Caller must verify ownership before provisioning. A retry uses the same
-// secrets; the helper deliberately never rotates an existing user's password.
-func (in *Installation) PrepareVaultBackupStore(ctx context.Context, root, writer, reader S3Key) (*VaultBackup, error) {
-	return in.prepareVaultBackupStore(ctx, root, writer, reader, client.EnsureInternalBucket)
+// checkVaultBackupUsers runs before the first PrepareVaultBackupStore of an
+// onboarding: a user of that name from elsewhere has a secret that nobody here
+// knows. The bucket may exist. Its name belongs to this installation, nothing
+// in it is replaced, and each Vault cluster has its own paths in it.
+func (in *Installation) checkVaultBackupUsers(ctx context.Context, root, writer, reader S3Key, exists func(context.Context, client.ObjectStoreConfig, string) (bool, error)) error {
+	b, cfg, err := in.vaultStoreAdmin(root, writer, reader)
+	if err != nil {
+		return ErrVaultBackup
+	}
+	defer b.closeIdleConnections()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	for _, k := range []S3Key{writer, reader} {
+		found, err := exists(ctx, cfg, k.AccessKey)
+		if err != nil {
+			return ErrVaultBackup
+		}
+		if found {
+			return VaultInstallStop("The internal object store already has the user " + k.AccessKey + ", which this onboarding did not make. Nothing was changed. Remove that user from the store, then continue again.")
+		}
+	}
+	return nil
 }
 
-func (in *Installation) prepareVaultBackupStore(ctx context.Context, root, writer, reader S3Key, setup vaultBucketSetup) (*VaultBackup, error) {
+// vaultStoreAdmin is the store as its root key reaches it over the pinned
+// transport, and the data path of the two limited principals.
+func (in *Installation) vaultStoreAdmin(root, writer, reader S3Key) (*VaultBackup, client.ObjectStoreConfig, error) {
 	b, err := in.VaultBackupStore(writer, reader)
-	if err != nil || root.AccessKey == "" || root.SecretKey == "" || root.AccessKey == writer.AccessKey || root.AccessKey == reader.AccessKey || root.SecretKey == writer.SecretKey || root.SecretKey == reader.SecretKey || setup == nil {
-		return nil, ErrVaultBackup
+	if err != nil || root.AccessKey == "" || root.SecretKey == "" || root.AccessKey == writer.AccessKey || root.AccessKey == reader.AccessKey || root.SecretKey == writer.SecretKey || root.SecretKey == reader.SecretKey {
+		return nil, client.ObjectStoreConfig{}, ErrVaultBackup
 	}
 	url := fmt.Sprintf("https://%s:%d", in.Spec.ObjectStore.Host, storeAdminInternalPort)
 	// Reuse only the pinned HTTP transport, not the SDK's data credentials.
 	transport, ok := b.writer.Options().HTTPClient.(*http.Client)
 	if !ok || transport == nil {
+		return nil, client.ObjectStoreConfig{}, ErrVaultBackup
+	}
+	return b, client.ObjectStoreConfig{S3Endpoint: url, AdminURL: url, Region: storeRegion, AdminAccessKey: root.AccessKey, AdminSecretKey: root.SecretKey, CABundle: in.storeTrustBundle(), InternalHTTP: transport}, nil
+}
+
+// PrepareVaultBackupStore is a provisioning-only operation. Use the existing
+// managed RustFS helper for the versioned bucket and scoped principals, then
+// discard admin authority. Data operations cannot change users or lifecycle.
+// Caller must verify ownership before provisioning (checkVaultBackupUsers). A
+// retry uses the same secrets; the helper deliberately never rotates an
+// existing user's password.
+func (in *Installation) PrepareVaultBackupStore(ctx context.Context, root, writer, reader S3Key) (*VaultBackup, error) {
+	return in.prepareVaultBackupStore(ctx, root, writer, reader, client.EnsureInternalBucket)
+}
+
+func (in *Installation) prepareVaultBackupStore(ctx context.Context, root, writer, reader S3Key, setup vaultBucketSetup) (*VaultBackup, error) {
+	b, cfg, err := in.vaultStoreAdmin(root, writer, reader)
+	if err != nil || setup == nil {
 		return nil, ErrVaultBackup
 	}
-	cfg := client.ObjectStoreConfig{S3Endpoint: url, AdminURL: url, Region: storeRegion, AdminAccessKey: root.AccessKey, AdminSecretKey: root.SecretKey, CABundle: in.storeTrustBundle(), InternalHTTP: transport}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	for _, k := range []S3Key{writer, reader} {

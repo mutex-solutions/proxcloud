@@ -724,8 +724,14 @@ func TestEnsureInternalBucket(t *testing.T) {
 	defer srv.Close()
 	cfg := ObjectStoreConfig{AdminURL: srv.URL, Region: "us-east-1", AdminAccessKey: "AK", AdminSecretKey: "SK"}
 	policy := map[string]any{"Version": "2012-10-17", "Statement": []any{}}
+	if known, err := InternalUserExists(context.Background(), cfg, "cnpg-backup"); known || err != nil {
+		t.Fatal("unknown user found", err)
+	}
 	if err := EnsureInternalBucket(context.Background(), cfg, "cnpg-backups", "cnpg-backup", "SK1", policy); err != nil {
 		t.Fatal(err)
+	}
+	if known, err := InternalUserExists(context.Background(), cfg, "cnpg-backup"); !known || err != nil {
+		t.Fatal("known user not found", err)
 	}
 	if len(fa.auth) == 0 {
 		t.Fatal("no requests")
@@ -788,6 +794,9 @@ func TestEnsureInternalBucket(t *testing.T) {
 	if err := EnsureInternalBucket(context.Background(), ObjectStoreConfig{AdminURL: srv3.URL, AdminAccessKey: "AK", AdminSecretKey: "SK"},
 		"cnpg-backups", "cnpg-backup", "SK", policy); err == nil {
 		t.Fatal("a 500 on the user read was swallowed")
+	}
+	if known, err := InternalUserExists(context.Background(), ObjectStoreConfig{AdminURL: srv3.URL, AdminAccessKey: "AK", AdminSecretKey: "SK"}, "cnpg-backup"); known || err == nil {
+		t.Fatal("a 500 on the user read counts as a free name")
 	}
 	// Invalid input is refused before any request.
 	if err := EnsureInternalBucket(context.Background(), cfg, "bad bucket", "u", "s", policy); err == nil {

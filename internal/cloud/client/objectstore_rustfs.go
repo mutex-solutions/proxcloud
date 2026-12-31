@@ -107,17 +107,40 @@ func EnsureInternalBucket(ctx context.Context, cfg ObjectStoreConfig, bucket, us
 	if err := r.ensureBucketVersioned(ctx, bucket); err != nil {
 		return err
 	}
-	var existing map[string]any
-	err = r.adminDo(ctx, "GET", "/user-info", urlValues("accessKey", user), nil, &existing)
-	switch {
-	case isAdminNotFound(err):
+	exists, err := r.userExists(ctx, user)
+	if err != nil {
+		return err
+	}
+	if !exists {
 		if err := r.adminJSON(ctx, "PUT", "/add-user", urlValues("accessKey", user), map[string]string{"secretKey": secret, "status": "enabled"}, nil); err != nil {
 			return fmt.Errorf("rustfs: add user %s: %w", user, err)
 		}
-	case err != nil:
-		return fmt.Errorf("rustfs: read user %s: %w", user, err)
 	}
 	return r.putUserPolicy(ctx, user, policy)
+}
+
+// InternalUserExists says whether the store has this user already. EnsureInternalBucket would keep that user's secret.
+func InternalUserExists(ctx context.Context, cfg ObjectStoreConfig, user string) (bool, error) {
+	if !adminValueRe.MatchString(user) {
+		return false, errors.New("rustfs: invalid user name")
+	}
+	r, err := internalAdmin(ctx, &cfg)
+	if err != nil {
+		return false, err
+	}
+	return r.userExists(ctx, user)
+}
+
+func (r *rustfsBackend) userExists(ctx context.Context, user string) (bool, error) {
+	var existing map[string]any
+	err := r.adminDo(ctx, "GET", "/user-info", urlValues("accessKey", user), nil, &existing)
+	if isAdminNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("rustfs: read user %s: %w", user, err)
+	}
+	return true, nil
 }
 
 // BackupProjectUser is the per-project limited IAM user of the internal backup bucket. Each project has its own

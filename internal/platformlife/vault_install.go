@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -26,6 +27,8 @@ const (
 	vaultVerifying         = "verifying_voter"
 	vaultRemovingBootstrap = "removing_bootstrap"
 	vaultRunning           = "running"
+	vaultEnrolling         = "enrolling"
+	vaultAwaitingCustody   = "awaiting_custody"
 )
 
 // VaultInstallStop is why an onboarding step does not go on. It names objects
@@ -76,8 +79,8 @@ type vaultVoter interface {
 	CloseIdleConnections()
 }
 
-// vaultInstall brings one onboarding from its pending claim to a running voter,
-// under the platform-run lock.
+// vaultInstall brings one onboarding from its pending claim to a running voter
+// that waits for the custody of its keys, under the platform-run lock.
 type vaultInstall struct {
 	in   *Installation
 	sec  *Secrets
@@ -88,6 +91,13 @@ type vaultInstall struct {
 	wl   vaultInstallCluster
 	room func(context.Context) error
 	dial func(ca, cert, key []byte) (vaultVoter, error)
+	// What enrolls the running voter. Each leaves the stored result of an
+	// earlier call as it is.
+	usersFree func(context.Context, vaultBootstrap) error
+	login     func(context.Context, vaultTLSIdentity, vaultAppRole) error
+	bucket    func(context.Context, vaultBootstrap) error
+	anchored  func(context.Context) bool
+	genesis   func(context.Context, VaultEvidenceMaterial) error
 	// save commits the next phase, together with set and the sealed bootstrap material.
 	save func(ctx context.Context, next VaultOnboarding, set pgdoc.M) error
 }
@@ -95,8 +105,8 @@ type vaultInstall struct {
 // ContinueVaultInstall takes an onboarding from its pending claim as far as it
 // can go now and returns the phase. It does not wait for a machine: the same
 // call again looks further. It runs no platform run and applies only Vault.
-func (s *Store) ContinueVaultInstall(ctx context.Context, id, operation string, space VaultOnboardingSpace, claimCap VaultClaimCapacity) (VaultInstallProgress, error) {
-	if s == nil || s.DB == nil || s.Keys == nil || s.enc == nil || !s.enc.HasKey() || !vaultInstallationID.MatchString(id) || space == nil || claimCap == nil {
+func (s *Store) ContinueVaultInstall(ctx context.Context, id, operation string, jobs *VaultJobs, claimCap VaultClaimCapacity) (VaultInstallProgress, error) {
+	if s == nil || s.DB == nil || s.Keys == nil || s.enc == nil || !s.enc.HasKey() || !vaultInstallationID.MatchString(id) || jobs == nil || jobs.Store != s || claimCap == nil {
 		return VaultInstallProgress{}, ErrVaultUnavailable
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -111,7 +121,7 @@ func (s *Store) ContinueVaultInstall(ctx context.Context, id, operation string, 
 		if in.Status.Vault == nil || !vaultUUIDs(operation) || in.Status.Vault.Onboarding.Operation != operation {
 			return VaultInstallStop("This installation has no Vault onboarding with this operation ID.")
 		}
-		if progress.Phase = in.Status.Vault.Onboarding.Phase; progress.Phase == vaultRunning {
+		if progress.Phase = in.Status.Vault.Onboarding.Phase; progress.Phase == vaultAwaitingCustody {
 			return nil
 		}
 		bom, sec, err := s.vaultOnboardingSite(lc, in)
@@ -126,15 +136,47 @@ func (s *Store) ContinueVaultInstall(ctx context.Context, id, operation string, 
 		if seed == nil || wl == nil {
 			return VaultInstallStop("The platform cluster could not be reached.")
 		}
+		var root S3Key
+		if sec.StoreRoots != nil && sec.StoreRoots.Internal != nil {
+			root = *sec.StoreRoots.Internal
+		}
 		v := &vaultInstall{in: in, sec: sec, es: es, bom: bom.For(in.Spec), keys: s.Keys, seed: seed, wl: wl,
 			room: func(ctx context.Context) error {
-				if err := space.CheckVaultOnboardingSpace(ctx, in, wl); err != nil {
+				if err := jobs.CheckVaultOnboardingSpace(ctx, in, wl); err != nil {
 					return err
 				}
 				return vaultDiskPreflight(ctx, in, seed, wl, claimCap, sec.CAPI)
 			},
 			dial: func(ca, cert, key []byte) (vaultVoter, error) {
 				return in.newRenderVault(false).PrivateClient(ca, cert, key)
+			},
+			usersFree: func(ctx context.Context, m vaultBootstrap) error {
+				return in.checkVaultBackupUsers(ctx, root, m.Writer, m.Reader, client.InternalUserExists)
+			},
+			login: func(ctx context.Context, m vaultTLSIdentity, role vaultAppRole) error {
+				if err := s.SaveVaultProvisioner(ctx, id, m.CA, m.Cert, m.Key, role.RoleID, role.SecretID); err != nil {
+					return err
+				}
+				stored, err := s.Secrets(ctx, id)
+				if err != nil || stored == nil {
+					return ErrVaultUnavailable
+				}
+				*sec = *stored
+				return nil
+			},
+			bucket: func(ctx context.Context, m vaultBootstrap) error {
+				b, err := in.PrepareVaultBackupStore(ctx, root, m.Writer, m.Reader)
+				if err == nil {
+					b.closeIdleConnections()
+				}
+				return err
+			},
+			anchored: func(ctx context.Context) bool {
+				a := jobs.anchor()
+				return a != nil && a.Prepared(ctx, id, in.Status.Vault.Workload.ClusterID, in.Status.Vault.SealID) == nil
+			},
+			genesis: func(ctx context.Context, m VaultEvidenceMaterial) error {
+				return jobs.PrepareSiteEvidence(ctx, id, es.PVERegion(), true, m)
 			},
 			save: func(ctx context.Context, next VaultOnboarding, set pgdoc.M) error {
 				return s.saveVaultInstall(ctx, in, sec, next, set)
@@ -168,15 +210,18 @@ func (s *Store) saveVaultInstall(ctx context.Context, in *Installation, sec *Sec
 
 // vaultOnboardingSite is what every step after the namespace needs, under the
 // installation lock: an installed, idle platform with the pinned chart and the
-// seal of this onboarding.
+// seal of this onboarding. A running voter may have its workload edge, and an
+// interrupted enrollment its journal record.
 func (s *Store) vaultOnboardingSite(ctx context.Context, in *Installation) (*BOM, *Secrets, error) {
-	if in.ProvisionedBy != ByPortal || !in.Installed() || in.Status.TargetBOM != nil || in.Status.Phase != PhaseReady || in.Status.Vault == nil || in.Status.Vault.Native != (VaultNativeRecord{}) || in.Status.Providers == nil || in.Status.Providers.ObjectStorage == "" || in.Status.Providers.Vault != "" || !in.Status.StoreBootstrapDone || !in.Spec.ObjectStore.enabled() || in.Validate() != nil {
+	enrolling := in.Status.Vault != nil && in.Status.Vault.Onboarding.Phase == vaultEnrolling
+	running := enrolling || in.Status.Vault != nil && in.Status.Vault.Onboarding.Phase == vaultRunning
+	if in.ProvisionedBy != ByPortal || !in.Installed() || in.Status.TargetBOM != nil || in.Status.Phase != PhaseReady || in.Status.Vault == nil || !running && in.Status.Vault.Native != (VaultNativeRecord{}) || in.Status.Providers == nil || in.Status.Providers.ObjectStorage == "" || in.Status.Providers.Vault != "" || !in.Status.StoreBootstrapDone || !in.Spec.ObjectStore.enabled() || in.Validate() != nil {
 		return nil, nil, ErrVaultPreserved
 	}
 	if run, err := s.ActiveRun(ctx, in.ID); err != nil || run != nil {
 		return nil, nil, ErrRunActive
 	}
-	if jobs, err := s.vaultJob(ctx, in.ID); err != nil || jobs != nil {
+	if jobs, err := s.vaultJob(ctx, in.ID); err != nil || !enrolling && jobs != nil {
 		return nil, nil, ErrVaultPreserved
 	}
 	b, ok := Lookup(in.Status.BOM.SHA256)
@@ -218,6 +263,10 @@ func (v *vaultInstall) run(ctx context.Context) (VaultInstallProgress, error) {
 		case vaultRemovingBootstrap:
 			step = v.removeBootstrap
 		case vaultRunning:
+			step = v.claimStore
+		case vaultEnrolling:
+			step = v.enroll
+		case vaultAwaitingCustody:
 			return p, nil
 		default:
 			return p, VaultInstallStop("An onboarding in phase " + p.Phase + " cannot continue: it needs a prepared Raft claim.")
@@ -555,6 +604,52 @@ func (v *vaultInstall) removeBootstrap(ctx context.Context) (string, error) {
 	}
 	v.in.Status.Components = components
 	return "", nil
+}
+
+// claimStore checks that the two users of the backup bucket are still free.
+// The next phase is what makes them ours on a retry.
+func (v *vaultInstall) claimStore(ctx context.Context) (string, error) {
+	m, err := v.in.prepareVaultBootstrap(v.keys, v.sec, time.Now())
+	if err != nil {
+		return "", err
+	}
+	if err := v.usersFree(ctx, m); err != nil {
+		return "", VaultRefusal(err, VaultInstallStop("The portal could not read the users of the internal object store, or has no root key of it. Continue again."))
+	}
+	return "", v.enter(ctx, vaultEnrolling, pgdoc.M{})
+}
+
+// enroll gives the portal its login, the backups their bucket and the journal
+// its first record, always from the same sealed set. The commit that ends it
+// also drops from that set what now has its own place.
+func (v *vaultInstall) enroll(ctx context.Context) (string, error) {
+	m, err := v.in.prepareVaultBootstrap(v.keys, v.sec, time.Now())
+	if err != nil {
+		return "", err
+	}
+	identity := vaultTLSIdentity{m.ServerCA.Cert, m.Client.Cert, m.Client.Key}
+	stored, err := v.in.vaultProvisionerStored(v.keys, v.sec, identity, m.Roles.Provisioner)
+	if err != nil {
+		return "", VaultInstallStop("The stored Vault login of the portal is not the one this onboarding made.")
+	}
+	if !stored && v.login(ctx, identity, m.Roles.Provisioner) != nil {
+		return "", VaultInstallStop("The portal could not store its Vault login. Continue again.")
+	}
+	if v.bucket(ctx, m) != nil {
+		return "", VaultInstallStop("The internal object store did not take the backup bucket or one of its two users. Continue again.")
+	}
+	if !v.anchored(ctx) {
+		s := v.in.Status.Vault
+		return "Waiting for the independent continuity storage: the portal has not opened it, or it has no usable scope for installation " + v.in.ID + ", cluster " + s.Workload.ClusterID + ", seal " + s.SealID + ". Prepare that scope with vault-continuity.", nil
+	}
+	if v.genesis(ctx, VaultEvidenceMaterial{EvidenceRoleID: m.Roles.Evidence.RoleID, EvidenceSecretID: m.Roles.Evidence.SecretID,
+		SnapshotRoleID: m.Roles.Snapshot.RoleID, SnapshotSecretID: m.Roles.Snapshot.SecretID, Writer: m.Writer, Reader: m.Reader}) != nil {
+		return "", VaultInstallStop("The first journal record is not confirmed. The voter with its audit device, the backup bucket with its two users and the continuity storage must all answer. Continue again.")
+	}
+	if err := v.in.dropVaultBootstrap(v.keys, v.sec, false); err != nil {
+		return "", err
+	}
+	return "", v.enter(ctx, vaultAwaitingCustody, pgdoc.M{})
 }
 
 // mountsBootstrap: the pod, or pod template, has the first-start file.

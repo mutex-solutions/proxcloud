@@ -62,6 +62,9 @@ API image of a release below v0.20.0 (`api.image.tag`, else the chart's
 ## First enrollment only
 
 After the private voter identity is recorded and **before** journal genesis,
+`vault/continue` stops in the phase `enrolling` and answers with the three IDs
+that this step needs ([Enroll the voter](managed-vault-raft-claim.md#enroll-the-voter)).
+Send the same request again when the scope exists. To compare them,
 read `GET /api/v1/admin/platform/installations/{id}` with service read
 permission. Use `data.id`, `data.status.vault.workload.clusterId` and
 `data.status.vault.sealId` as the installation, cluster and seal generation

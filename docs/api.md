@@ -3065,11 +3065,11 @@ It prepares a fresh single-voter namespace; it does not bootstrap Vault or
 activate a listener. `POST .../vault/prepare-claim` then makes the disk claim.
 
 `POST /api/v1/admin/platform/installations/{id}/vault/continue` takes
-`operation`, the ID from the answer of `prepare`, and starts the voter. It
+`operation`, the ID from the answer of `prepare`, starts the voter and enrolls it. It
 answers `200` with `phase` and, while it waits for the cluster, `waiting`. Send
-the same request again until `phase` is `running`; it resumes and never makes a
+the same request again until `phase` is `awaiting_custody`; it resumes and never makes a
 second disk or new keys. A `409` carries the reason. The phases and checks are in
-[From a prepared Raft claim to a running voter](managed-vault-raft-claim.md).
+[From a prepared Raft claim to an enrolled voter](managed-vault-raft-claim.md).
 
 Omit `vault.native` to leave the separate workload listener off. To select it
 for the completed installation, supply:

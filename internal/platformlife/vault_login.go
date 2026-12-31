@@ -104,6 +104,7 @@ func (m vaultTLSIdentity) matches(w VaultWorkload, now time.Time) bool {
 // caller supplies the independently verified installation recipe under audit.
 // Only a previously witnessed workload can enroll, once: a partial record is
 // not a reason to replace either identity. No snapshot/custody authority here.
+// A caller that holds platform-run passes the context of its lock session.
 func (s *Store) SaveVaultProvisioner(ctx context.Context, id string, ca, cert, key []byte, roleID, secretID string) error {
 	if s == nil || s.DB == nil || s.Keys == nil || s.enc == nil || !s.enc.HasKey() || !vaultInstallationID.MatchString(id) {
 		return vault.ErrUnavailable
@@ -156,6 +157,22 @@ func (in *Installation) enrollVaultProvisioner(keys *textcrypt.BlobKeys, sec *Se
 	}
 	sec.Vault.RuntimeTLS, sec.Vault.Provisioner = t, a
 	return nil
+}
+
+// vaultProvisionerStored says whether exactly these identities are enrolled.
+// Any other stored one is an error, never a reason to enroll again.
+func (in *Installation) vaultProvisionerStored(keys *textcrypt.BlobKeys, sec *Secrets, m vaultTLSIdentity, role vaultAppRole) (bool, error) {
+	if sec.Vault.RuntimeTLS == (vaultCredentialBlob{}) && sec.Vault.Provisioner == (vaultCredentialBlob{}) {
+		return false, nil
+	}
+	var identity vaultTLSIdentity
+	defer func() { clear(identity.Key) }()
+	var login vaultAppRole
+	if in.openVaultCredential(keys, vaultTLSPurpose, sec.Vault.RuntimeTLS, &identity) != nil || in.openVaultCredential(keys, vaultLoginPurpose, sec.Vault.Provisioner, &login) != nil ||
+		!reflect.DeepEqual(identity, m) || login != role {
+		return false, ErrVaultPreserved
+	}
+	return true, nil
 }
 
 // VaultPrivateRuntime opens only the private mTLS material, checks its

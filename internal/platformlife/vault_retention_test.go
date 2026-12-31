@@ -90,6 +90,25 @@ func TestVaultBackupScopedProvisioning(t *testing.T) {
 	if _, err := in.prepareVaultBackupStore(t.Context(), writer, writer, reader, setup); err != ErrVaultBackup {
 		t.Error("admin reuse allowed")
 	}
+	// Only names that nobody has are taken, and an unread store is not an empty one.
+	for _, tc := range []struct {
+		known, root string
+		err         error
+		want        string
+	}{
+		{"", root.AccessKey, nil, ""}, {writer.AccessKey, root.AccessKey, nil, writer.AccessKey}, {reader.AccessKey, root.AccessKey, nil, reader.AccessKey},
+		{"", root.AccessKey, errors.New("private diagnostic"), ErrVaultBackup.Error()}, {"", "", nil, ErrVaultBackup.Error()},
+	} {
+		err := in.checkVaultBackupUsers(t.Context(), S3Key{AccessKey: tc.root, SecretKey: root.SecretKey}, writer, reader, func(_ context.Context, cfg client.ObjectStoreConfig, user string) (bool, error) {
+			if cfg.AdminURL != "https://s3.example.invalid:9444" || cfg.InternalHTTP == nil || cfg.AdminAccessKey != root.AccessKey {
+				t.Error("store read outside the pinned transport")
+			}
+			return user == tc.known, tc.err
+		})
+		if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
 	if b, err := in.prepareVaultBackupStore(t.Context(), root, writer, reader, func(context.Context, client.ObjectStoreConfig, string, string, string, map[string]any) error {
 		return errors.New("private diagnostic")
 	}); b != nil || err != ErrVaultBackup {

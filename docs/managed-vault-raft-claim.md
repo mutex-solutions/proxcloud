@@ -1,4 +1,4 @@
-# Managed Vault: from a prepared Raft claim to a running voter
+# Managed Vault: from a prepared Raft claim to an enrolled voter
 
 The namespace preparation action creates **only** the private namespace. A
 separate, operator-only `POST /api/v1/admin/platform/installations/{id}/vault/prepare-claim`
@@ -83,8 +83,8 @@ namespace UID for `prepare-claim`. This remedy cannot clear a claim intent.
 `raft_claim_pending`. It needs an interactive operator, like the steps before
 it. It goes as far as it can now and answers `{"phase": ..., "waiting": ...}`.
 It does not wait for a machine: send the same request again until the phase is
-`running`. `waiting` says what it looks for, with what Argo CD and the scheduler
-report. A `409` says what does not match; nothing is recorded then, and the same
+`awaiting_custody`. `waiting` says what it looks for, with what Argo CD and the
+scheduler report. A `409` says what does not match; nothing is recorded then, and the same
 request may be sent again after the cause is removed.
 
 | Phase | What the call does in it |
@@ -93,7 +93,9 @@ request may be sent again after the cause is removed.
 | `starting_voter` | Create the Secrets for the seal, the voter, the edge and the first start, or confirm that the ones there are ours byte for byte. Apply only the Vault application; no platform run starts. |
 | `verifying_voter` | Check the disk (below), read the cluster ID, wait until the first start has written its control data and record the workload. |
 | `removing_bootstrap` | Render without the first-start file, delete its Secret, restart the voter once and check that it is the same cluster. Record the component. |
-| `running` | Nothing more to do here. The Vault is not published and takes no customers yet. |
+| `running` | Check that the internal object store has no user `pc-vault-write-<installation>` or `pc-vault-read-<installation>` yet. A `409` names the one that is there; nothing was changed then. |
+| `enrolling` | [Enroll the voter](#enroll-the-voter): store the portal's login, make the backup bucket and write the first journal record. |
+| `awaiting_custody` | Nothing more to do here. The operator takes the recovery kit next. The Vault is not published and takes no customers yet. |
 
 An interrupted call resumes: it makes no second claim and no new keys.
 
@@ -105,6 +107,29 @@ off. If this lasts for minutes, look at the voter's log.
 If a build from before the recovery login made the keys of an onboarding, the
 answer is a `409` that says so, and the call creates nothing. A Vault with those
 keys could never be restored, and the portal does not replace them.
+
+## Enroll the voter
+
+Every step uses the material that was made and sealed in `raft_claim_pending`,
+so a repeat after a lost answer changes nothing:
+
+1. The portal's TLS identity and its provisioner login are stored encrypted,
+   bound to the recorded voter and disk.
+2. The internal object store gets the versioned bucket
+   `pc-vault-snapshots-<installation>` and two users: one can only write, one can
+   only read. The store's root key is used for this step and not kept with them.
+3. The call waits here until the
+   [independent continuity storage](vault-continuity.md#first-enrollment-only) is
+   open and has a scope for this voter. `waiting` names the installation, cluster
+   and seal IDs that the `vault-continuity` program takes. The portal never makes
+   that scope itself.
+4. The evidence login reads the audit device of the voter. Then the first record
+   of the revocation journal is written with the write user, read back with the
+   read user, and confirmed in the continuity storage. This happens once.
+
+The commit that ends the phase also removes the used logins, store keys and
+certificates from the sealed set. What stays is the break-glass login for the
+recovery kit and what recovery and certificate renewal need.
 
 ## Why the disk is taken for new
 

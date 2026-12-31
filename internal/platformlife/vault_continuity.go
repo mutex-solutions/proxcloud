@@ -365,6 +365,17 @@ func (c *FileVaultContinuity) Check(ctx context.Context, id, cluster, seal strin
 	})
 }
 
+// Prepared says that the operator made the scope of this cluster and that no
+// recovery case is open in it. It says nothing about the head.
+func (c *FileVaultContinuity) Prepared(ctx context.Context, id, cluster, seal string) error {
+	return c.withState(ctx, id, cluster, seal, false, func(state *vaultContinuityState) error {
+		if state.RecoveryCase != "" {
+			return ErrVaultContinuity
+		}
+		return nil
+	})
+}
+
 func (c *FileVaultContinuity) Advance(ctx context.Context, id, cluster, seal string, previous, next VaultJournalHead) error {
 	genesis := previous == (VaultJournalHead{})
 	if !next.valid() || previous.Sequence+1 != next.Sequence || !genesis && !previous.valid() {

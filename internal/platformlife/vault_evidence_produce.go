@@ -15,7 +15,13 @@ import (
 // and the lifecycle caller must independently prove the Raft volume was
 // created for that initial deployment. Never invoke this as rollback repair.
 // It neither authorizes project access nor creates custody/backup receipts.
+// ContinueVaultInstall is that caller. It passes the context of its own lock
+// session; the same material again resumes an interrupted genesis.
 func (j *VaultJobs) PrepareSiteEvidence(ctx context.Context, id, region string, fresh bool, m VaultEvidenceMaterial) error {
+	return j.prepareSiteEvidence(ctx, id, region, fresh, m, j.newVaultEvidence)
+}
+
+func (j *VaultJobs) prepareSiteEvidence(ctx context.Context, id, region string, fresh bool, m VaultEvidenceMaterial, open func(context.Context, *Installation, VaultEvidenceMaterial) (vaultEvidenceRuntime, error)) error {
 	if j == nil || !j.Enabled || j.anchor() == nil || !fresh || !validVaultRegion(region) || !m.valid() {
 		return ErrVaultRuntime
 	}
@@ -30,7 +36,7 @@ func (j *VaultJobs) PrepareSiteEvidence(ctx context.Context, id, region string, 
 			r.Site != nil && (!r.matchesSite(in) || r.Site.Region != region || r.Site.Custody != nil || r.Site.Challenge != nil)) {
 			return ErrVaultAccessClosed
 		}
-		rt, err := j.newVaultEvidence(ctx, in, m)
+		rt, err := open(ctx, in, m)
 		if err != nil {
 			return err
 		}

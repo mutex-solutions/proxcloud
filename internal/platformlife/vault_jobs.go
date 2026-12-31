@@ -192,6 +192,8 @@ func (b *VaultBackup) boundTo(id, seal string) bool {
 // must require exact equality. Never back this interface with the portal
 // database, the same S3 bucket or a caller's assertion of freshness.
 type VaultContinuity interface {
+	// Prepared is for the first enrollment only: it proves no head.
+	Prepared(ctx context.Context, installationID, clusterID, sealID string) error
 	Check(ctx context.Context, installationID, clusterID, sealID string, head VaultJournalHead) error
 	Advance(ctx context.Context, installationID, clusterID, sealID string, previous, next VaultJournalHead) error
 }

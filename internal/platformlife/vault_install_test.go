@@ -42,6 +42,20 @@ type installFixture struct {
 	uids      int
 	cluster   string
 	roomCalls int
+	made      vaultBootstrap // the set as it was first committed
+	// what the enrollment leaves outside the installation's records
+	users                  S3Key // the writer the store knows; the bucket is there with it
+	journal                VaultEvidenceMaterial
+	logins, buckets, heads int
+}
+
+// crash is a portal that dies once, right after the named work was done.
+func (f *installFixture) crash(after string) error {
+	if f.mode == "crash after "+after {
+		f.mode = ""
+		return errors.New("private diagnostic")
+	}
+	return nil
 }
 
 func newInstallFixture(t *testing.T, mode string) *installFixture {
@@ -87,6 +101,44 @@ func (f *installFixture) call() (VaultInstallProgress, error) {
 			return nil
 		},
 		dial: func(_, _, _ []byte) (vaultVoter, error) { return f, nil },
+		usersFree: func(_ context.Context, m vaultBootstrap) error {
+			if f.mode == "foreign store user" {
+				return VaultInstallStop("already has the user " + m.Writer.AccessKey)
+			}
+			return f.crash("reading the store")
+		},
+		login: func(_ context.Context, m vaultTLSIdentity, role vaultAppRole) error {
+			saved, stored := f.load()
+			if err := saved.enrollVaultProvisioner(f.keys, stored, m, role); err != nil {
+				return err
+			}
+			f.logins++
+			f.commit(saved, stored)
+			*sec = *stored
+			return f.crash("login")
+		},
+		bucket: func(_ context.Context, m vaultBootstrap) error {
+			if f.users != (S3Key{}) && f.users != m.Writer {
+				f.t.Fatal("other store keys on a retry")
+			}
+			f.users = m.Writer
+			f.buckets++
+			return f.crash("bucket")
+		},
+		anchored: func(context.Context) bool { return f.mode != "no anchor" },
+		genesis: func(_ context.Context, m VaultEvidenceMaterial) error {
+			_, stored := f.load()
+			if stored.Vault.RuntimeTLS == (vaultCredentialBlob{}) || f.users != m.Writer || !m.valid() {
+				f.t.Fatal("journal before the login and the bucket")
+			}
+			if f.heads == 0 {
+				f.heads, f.journal = 1, m
+			}
+			if f.journal != m {
+				f.t.Fatal("other evidence logins on a retry")
+			}
+			return f.crash("genesis")
+		},
 		save: func(_ context.Context, next VaultOnboarding, set pgdoc.M) error {
 			if f.lose == next.Phase {
 				f.lose = ""
@@ -104,9 +156,28 @@ func (f *installFixture) call() (VaultInstallProgress, error) {
 				saved.Status.Components = c
 			}
 			f.commit(saved, sec)
+			if next.Phase == vaultStarting {
+				return saved.openVaultCredential(f.keys, vaultBootstrapPurpose, sec.Vault.Bootstrap, &f.made)
+			}
 			return nil
 		}}
 	return v.run(f.t.Context())
+}
+
+// until sends the same request again up to the phase; each restart takes one more.
+func (f *installFixture) until(phase string) VaultInstallProgress {
+	f.t.Helper()
+	for range 4 {
+		p, err := f.call()
+		if err != nil {
+			f.t.Fatal(p, err)
+		}
+		if p.Phase == phase {
+			return p
+		}
+	}
+	f.t.Fatal("did not reach", phase)
+	return VaultInstallProgress{}
 }
 
 func (f *installFixture) uid() string {
@@ -273,8 +344,9 @@ func (f *installFixture) CaptureRecoveryControl(_ context.Context, token string,
 }
 func (f *installFixture) CloseIdleConnections() {}
 
-func TestVaultInstallReachesRunning(t *testing.T) {
-	for _, lose := range []string{"", vaultStarting, vaultVerifying, vaultRemovingBootstrap, vaultRunning, "lost create"} {
+func TestVaultInstallReachesCustody(t *testing.T) {
+	phases := []string{vaultStarting, vaultVerifying, vaultRemovingBootstrap, vaultRunning, vaultEnrolling, vaultAwaitingCustody}
+	for _, lose := range append([]string{"", "lost create", "crash after reading the store", "crash after login", "crash after bucket", "crash after genesis"}, phases...) {
 		t.Run("lost "+lose, func(t *testing.T) {
 			f := newInstallFixture(t, lose)
 			f.lose = lose
@@ -284,21 +356,21 @@ func TestVaultInstallReachesRunning(t *testing.T) {
 				if p, err = f.call(); err != nil {
 					lost++
 				}
-				_, sec := f.load()
+				in, sec := f.load()
 				if material.Bootstrap == (vaultCredentialBlob{}) {
 					material = *sec.Vault
 				}
-				if *sec.Vault != material {
+				if in.Status.Vault.Onboarding.Phase != vaultAwaitingCustody && sec.Vault.Bootstrap != material.Bootstrap {
 					t.Fatal("made new keys")
 				}
-				if p.Phase == vaultRunning && err == nil {
+				if p.Phase == vaultAwaitingCustody && err == nil {
 					break
 				}
 			}
-			if err != nil || p != (VaultInstallProgress{Phase: vaultRunning}) {
-				t.Fatal("did not reach running", p, err)
+			if err != nil || p != (VaultInstallProgress{Phase: vaultAwaitingCustody}) {
+				t.Fatal("did not reach the custody", p, err)
 			}
-			if want := map[bool]int{true: 1}[slices.Contains([]string{vaultStarting, vaultVerifying, vaultRemovingBootstrap, vaultRunning}, lose)]; lost != want {
+			if want := map[bool]int{true: 1}[slices.Contains(phases, lose) || strings.HasPrefix(lose, "crash")]; lost != want {
 				t.Fatal("unexpected refusals", lost)
 			}
 			in, sec := f.load()
@@ -317,22 +389,31 @@ func TestVaultInstallReachesRunning(t *testing.T) {
 			if f.core[name+"-bootstrap"] != nil || mountsBootstrap(f.core["pods/bao-"+in.ID+"-0"]) || f.applied[0] != true || f.applied[len(f.applied)-1] != false {
 				t.Fatal("first-start file left", f.applied)
 			}
-			// What enrolls next opens the runtime with the same identities.
-			var m vaultBootstrap
-			if err := in.openVaultCredential(f.keys, vaultBootstrapPurpose, sec.Vault.Bootstrap, &m); err != nil {
+			// One login, one set of store keys and one first record, whatever was lost.
+			var identity vaultTLSIdentity
+			var login vaultAppRole
+			if in.openVaultCredential(f.keys, vaultTLSPurpose, sec.Vault.RuntimeTLS, &identity) != nil || !identity.matches(w, time.Now()) || in.openVaultCredential(f.keys, vaultLoginPurpose, sec.Vault.Provisioner, &login) != nil {
+				t.Fatal("the login does not open the recorded workload")
+			}
+			if f.logins != 1 || f.heads != 1 || f.buckets < 1 || login != f.made.Roles.Provisioner || f.users != f.made.Writer || f.journal.EvidenceSecretID != f.made.Roles.Evidence.SecretID || f.journal.SnapshotSecretID != f.made.Roles.Snapshot.SecretID || f.journal.Reader != f.made.Reader {
+				t.Fatal("not enrolled once from the sealed set", f.logins, f.buckets, f.heads)
+			}
+			// What stays is for the recovery kit and for new certificates.
+			var kept vaultBootstrap
+			if err := in.openVaultCredential(f.keys, vaultBootstrapPurpose, sec.Vault.Bootstrap, &kept); err != nil {
 				t.Fatal(err)
 			}
-			if err := in.enrollVaultProvisioner(f.keys, sec, vaultTLSIdentity{m.ServerCA.Cert, m.Client.Cert, m.Client.Key}, m.Roles.Provisioner); err != nil {
-				t.Fatal("recorded workload does not enroll", err)
+			if kept.Roles.BreakGlass != f.made.Roles.BreakGlass || kept.Roles.Provisioner != (vaultAppRole{}) || kept.Roles.Evidence != (vaultAppRole{}) || kept.Roles.Snapshot != (vaultAppRole{}) || kept.Writer != (S3Key{}) || kept.Reader != (S3Key{}) || kept.Client.Key != nil || kept.Server.Key != nil {
+				t.Fatal("wrong bootstrap material left")
 			}
-			if spec := string(must(json.Marshal(f.app))); strings.Contains(spec, m.Roles.Provisioner.SecretID) || strings.Contains(spec, "PRIVATE KEY") {
+			if spec := string(must(json.Marshal(f.app))); strings.Contains(spec, login.SecretID) || strings.Contains(spec, "PRIVATE KEY") {
 				t.Fatal("key in the Argo CD application")
 			}
 			if _, err := nativeApplication(in, f.bom, f.app); err != nil {
 				t.Fatal("the edge cannot enroll on the application this left")
 			}
-			applied := len(f.applied)
-			if p, err := f.call(); err != nil || p.Phase != vaultRunning || len(f.applied) != applied {
+			before, applied := [2]string{string(f.in), string(f.sec)}, len(f.applied)
+			if p, err := f.call(); err != nil || p.Phase != vaultAwaitingCustody || len(f.applied) != applied || before != [2]string{string(f.in), string(f.sec)} {
 				t.Fatal("a finished install changed something", p, err)
 			}
 		})
@@ -345,6 +426,7 @@ func TestVaultInstallStops(t *testing.T) {
 		"foreign secret": vaultStarting,
 		"other handle":   vaultVerifying, "other claimRef": vaultVerifying, "replaced claim": vaultVerifying, "old disk": vaultVerifying, "other server": vaultVerifying, "other control data": vaultVerifying,
 		"new cluster after restart": vaultRemovingBootstrap,
+		"foreign store user":        vaultRunning, "other stored login": vaultEnrolling,
 	} {
 		t.Run(mode, func(t *testing.T) {
 			f := newInstallFixture(t, mode)
@@ -355,6 +437,13 @@ func TestVaultInstallStops(t *testing.T) {
 				f.core["secrets/bao-"+f.disk.in.ID+"-tls"] = map[string]any{"type": "Opaque", "metadata": map[string]any{"uid": f.uid()}, "data": map[string]any{"tls.crt": "eA=="}}
 			}
 			var err error
+			if mode == "other stored login" {
+				f.mode = "no anchor"
+				f.until(vaultEnrolling)
+				in, sec := f.load()
+				sec.Vault.Provisioner = must(in.sealVaultCredential(f.keys, vaultLoginPurpose, vaultAppRole{RoleID: diskNS, SecretID: diskOp}))
+				f.commit(in, sec)
+			}
 			for range 4 {
 				if _, err = f.call(); err != nil {
 					break
@@ -365,10 +454,14 @@ func TestVaultInstallStops(t *testing.T) {
 			if !errors.As(err, &stop) || in.Status.Vault.Onboarding.Phase != phase {
 				t.Fatal("did not stop there", in.Status.Vault.Onboarding.Phase, err)
 			}
-			if recorded := in.Status.Vault.Workload != (VaultWorkload{}); recorded != (phase == vaultRemovingBootstrap) {
+			enrolls := phase == vaultRunning || phase == vaultEnrolling
+			if recorded := in.Status.Vault.Workload != (VaultWorkload{}); recorded != (enrolls || phase == vaultRemovingBootstrap) {
 				t.Fatal("wrong workload record")
 			}
-			if slices.ContainsFunc(in.Status.Components, func(c ComponentStatus) bool { return c.Name == FeatureVault }) {
+			if f.heads != 0 || phase == vaultRunning && (f.logins != 0 || f.buckets != 0) {
+				t.Fatal("enrolled in spite of the stop")
+			}
+			if !enrolls && slices.ContainsFunc(in.Status.Components, func(c ComponentStatus) bool { return c.Name == FeatureVault }) {
 				t.Fatal("unproven component recorded")
 			}
 			if phase == vaultClaimPending && (len(f.created) != 0 || len(f.applied) != 0) {
@@ -379,6 +472,15 @@ func TestVaultInstallStops(t *testing.T) {
 	f := newInstallFixture(t, "no answer")
 	if p, err := f.call(); err != nil || p.Phase != vaultVerifying || !strings.Contains(p.Waiting, "private address") {
 		t.Fatal("a voter that starts is not a refusal", p, err)
+	}
+	// The operator makes the continuity scope, for which he needs the cluster ID.
+	f = newInstallFixture(t, "no anchor")
+	if p := f.until(vaultEnrolling); !strings.Contains(p.Waiting, installCluster) || f.heads != 0 {
+		t.Fatal("did not wait for the continuity scope", p)
+	}
+	f.mode = ""
+	if p, err := f.call(); err != nil || p.Phase != vaultAwaitingCustody || f.logins != 1 {
+		t.Fatal("did not go on with the scope", p, err)
 	}
 	in, sec := f.load()
 	in.Status.Vault.Onboarding.Phase = vaultClaimIntent
@@ -403,7 +505,7 @@ func TestVaultInstallWaitsForTheWholeFirstStart(t *testing.T) {
 	if p, err := f.call(); err != nil || p.Phase != vaultRemovingBootstrap {
 		t.Fatal("did not restart after the last request", p, err)
 	}
-	if p, err := f.call(); err != nil || p.Phase != vaultRunning {
+	if p, err := f.call(); err != nil || p.Phase != vaultAwaitingCustody {
 		t.Fatal("did not go on after the last request", p, err)
 	}
 }

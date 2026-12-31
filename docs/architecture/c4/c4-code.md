@@ -299,7 +299,7 @@ custody is confirmed, the break-glass login.
 policies next to the client calls that need them.
 
 `platformlife/vault_install.go` (`Store.ContinueVaultInstall`, admin
-`vault/continue`) goes from the pending claim to a running voter under the
+`vault/continue`) goes from the pending claim to an enrolled voter under the
 platform-run lock, one committed phase at a time and without a platform run. It
 applies only the Vault Application, checks the bound disk against the claim UID
 (`vault_disk_binding.go`), and records `VaultWorkload` only after the voter
@@ -308,6 +308,14 @@ data, the last request of `SelfInit`. Then it removes the first-start file,
 restarts the voter and requires the same cluster ID. Before it makes any key it
 repeats `vaultDiskPreflight`. `vault_space.go` reads whether a system machine has
 the CPU and memory for the voter, here and in both preparation steps.
+Then it enrolls the voter from the sealed set and ends in `awaiting_custody`:
+`SaveVaultProvisioner` stores the portal's TLS identity and login,
+`PrepareVaultBackupStore` makes the bucket and its two users, and
+`PrepareSiteEvidence` writes the journal genesis. All three run on the lock
+session of the call. The phase `enrolling` is committed only while the two store
+users do not exist, so on a retry they are ours. Without the operator's
+continuity scope the call waits and writes no genesis. The final commit reduces
+the sealed set with `dropVaultBootstrap`.
 
 `VaultMaintenanceClient` is a read-only integration for a **previously
 witnessed** workload. It compares live Kubernetes namespace, claim, PV and
