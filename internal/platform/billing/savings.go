@@ -37,6 +37,29 @@ func (r *Repo) InsertSavingsContract(ctx context.Context, c *SavingsContract) er
 	return nil
 }
 
+// WithNewSavingsContract runs insert, the write of a new contract for the plan and profile, and answers 400 instead when
+// the profile already holds one (ExistsActiveSavingsContract). Both creates, the customer's and the operator's, go
+// through it: the lock makes requests that arrive together take turns, so each sees the contract of the one before.
+func (r *Repo) WithNewSavingsContract(ctx context.Context, planID, bpID string, insert func(ctx context.Context) error) error {
+	if err := r.savingCtrs.Ensure(ctx); err != nil { // a missing table inside the transaction would abort it
+		return err
+	}
+	db := r.savingCtrs.DB()
+	return db.WithTx(ctx, func(ctx context.Context) error {
+		if err := db.LockXact(ctx, "savings-contract:"+bpID+":"+planID); err != nil {
+			return err
+		}
+		exists, err := r.ExistsActiveSavingsContract(ctx, planID, bpID)
+		if err != nil {
+			return err
+		}
+		if exists {
+			return httpx.BadRequest("You already have a savings contract for this savings plan")
+		}
+		return insert(ctx)
+	})
+}
+
 // CreateSavingsContract creates a savings contract: resolve the available plan, reject a
 // duplicate contract, pick the schedule by duration + the discount tier by committed amount, compute
 // start/end dates, persist. No-upfront is ACTIVE at once, upfront waits for its payment
@@ -51,13 +74,6 @@ func (r *Repo) CreateSavingsContract(ctx context.Context, bpID string, in Create
 	}
 	if plan == nil {
 		return nil, httpx.NotFound("Savings plan not found")
-	}
-	exists, err := r.ExistsActiveSavingsContract(ctx, plan.ID, bpID)
-	if err != nil {
-		return nil, err
-	}
-	if exists {
-		return nil, httpx.BadRequest("You already have a savings contract for this savings plan")
 	}
 	var schedule *SavingsPlanSchedule
 	for i := range plan.SavingSchedule {
@@ -106,7 +122,10 @@ func (r *Repo) CreateSavingsContract(ctx context.Context, bpID string, in Create
 		price := upfrontPrice(monthly, in.DurationMonths, *discount)
 		c.UpfrontAmount = &price
 	}
-	if err := r.InsertSavingsContract(ctx, c); err != nil {
+	err = r.WithNewSavingsContract(ctx, plan.ID, bpID, func(ctx context.Context) error {
+		return r.InsertSavingsContract(ctx, c)
+	})
+	if err != nil {
 		return nil, err
 	}
 	return c, nil

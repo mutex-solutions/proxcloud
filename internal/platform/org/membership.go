@@ -76,6 +76,21 @@ func (r *Repo) InOrganization(ctx context.Context, orgID string, fn func(ctx con
 	})
 }
 
+// createFor runs fn, the creation of an organization by sub, in a transaction that lets one person create one organization
+// at a time: a count of what they own holds until fn's writes are in.
+func (r *Repo) createFor(ctx context.Context, sub string, fn func(ctx context.Context) error) error {
+	if err := r.ensureTables(ctx); err != nil {
+		return err
+	}
+	db := r.orgs.DB()
+	return db.WithTx(ctx, func(ctx context.Context) error {
+		if err := db.LockXact(ctx, "org-create:"+sub); err != nil {
+			return err
+		}
+		return fn(ctx)
+	})
+}
+
 // ensureTables makes the tables a membership write touches, once per Repo. A store creates its
 // table on first use, but not inside a transaction (a failed statement aborts it), and every
 // membership write is one.

@@ -112,16 +112,17 @@ func (r *Repo) ListBankTransfers(ctx context.Context, bpID string) ([]pgdoc.M, e
 	return r.listRaw(ctx, r.bankXfers, pgdoc.M{"billingProfileId": bpID}, pgdoc.Sort(pgdoc.DescK("createdAt", pgdoc.KTime)))
 }
 
-// UpdateBankTransfer merges set into the transfer doc.
-// ResolveBankTransfer moves a PENDING transfer on, once: of an approve, a reject and a customer cancel
-// racing each other only one wins. unset names fields to drop. Reports whether this caller won.
+// ResolveBankTransfer is the operator's approve or reject of a PENDING transfer, reported or not: of these and a customer's
+// cancel (UpdateUnreportedBankTransfer) racing each other only one wins. unset names fields to drop. Reports whether this
+// caller won.
 func (r *Repo) ResolveBankTransfer(ctx context.Context, id string, set pgdoc.M, unset ...string) (bool, error) {
 	return r.bankXfers.SetFieldsOne(ctx, pgdoc.M{"_id": id, "status": "PENDING"}, set, unset)
 }
 
-func (r *Repo) UpdateBankTransfer(ctx context.Context, id string, set pgdoc.M) error {
-	_, err := r.bankXfers.SetByID(ctx, id, set, nil)
-	return err
+// UpdateUnreportedBankTransfer is the customer's write, their report or their cancel: only while the transfer is PENDING
+// and not reported yet, so one of the two happens, once. Reports whether this caller won.
+func (r *Repo) UpdateUnreportedBankTransfer(ctx context.Context, id string, set pgdoc.M) (bool, error) {
+	return r.bankXfers.SetFieldsOne(ctx, pgdoc.M{"_id": id, "status": "PENDING", "submittedAt": nil}, set, nil)
 }
 
 // BankTransferPublic shapes a stored bank transfer for the API: `_id` → `id`, `_class` dropped, and the customer's

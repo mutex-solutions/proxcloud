@@ -10,7 +10,7 @@ import (
 // savingscontract_repo.go holds the savings-contract-specific repo methods (the
 // generic crud.go helpers cover the plain store/replace/delete; these add the billing-profile
 // existence check, the available-savings-plan lookup decoded through the typed billing domain so
-// the decimal tier compares are faithful, the active-duplicate check, and the two list reads
+// the decimal tier compares are faithful, and the two list reads
 // incl. the billingProfile join).
 
 // savingsContractFindBillingProfile loads a billing profile by id
@@ -34,16 +34,6 @@ func (r *Repo) savingsContractAvailablePlan(ctx context.Context, id string) (*bi
 		return nil, err
 	}
 	return &plan, nil
-}
-
-// savingsContractActiveExists reports whether a contract, ACTIVE or awaiting its payment, already exists
-// for the given (savingsPlanId, billingProfileId) pair: both of them would stack their discounts.
-func (r *Repo) savingsContractActiveExists(ctx context.Context, savingsPlanID, billingProfileID string) (bool, error) {
-	return r.c(savingsContractCollection).Exists(ctx, pgdoc.M{
-		"savingsPlanId":    savingsPlanID,
-		"billingProfileId": billingProfileID,
-		"status":           pgdoc.M{"$in": []string{billing.SavingsStatusActive, billing.SavingsStatusPendingPayment}},
-	})
 }
 
 // savingsContractsByBillingProfile loads the contracts for a billing profile: the raw

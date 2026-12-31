@@ -13,6 +13,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/shopspring/decimal"
 
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/order"
 	"github.com/mutex-solutions/proxcloud/internal/platform/paging"
@@ -41,10 +43,29 @@ type BillingHandler struct {
 	// forecaster projects the cost-info month-end forecast (SetForecaster; nil = forecast stays the
 	// current cost, flagged approximate).
 	forecaster billing.Forecaster
+	audit      *audit.Service // SetAudit; nil = no events
 }
 
 // SetForecaster wires the month-end forecast (the charge job's resolution and rating, read-only).
 func (h *BillingHandler) SetForecaster(f billing.Forecaster) { h.forecaster = f }
+
+// SetAudit wires the organization's audit log, which says who changed its billing.
+func (h *BillingHandler) SetAudit(a *audit.Service) { h.audit = a }
+
+// logChange writes the audit event of a change u made to the billing of organization o. Call it after the write.
+// Every member may read the log: no card number and no address in name or metadata.
+func (h *BillingHandler) logChange(u *user.User, o *Organization, action, resourceType, id, name string, metadata map[string]any, changes ...audit.PropertyChange) {
+	if h.audit == nil {
+		return
+	}
+	ev := audit.ClientUserEvent(u.Sub, u.FullName())
+	ev.EventContext = audit.ContextOrganization
+	ev.OrganizationID = o.ID
+	ev.Action, ev.ResourceType, ev.ResourceID, ev.ResourceDisplayName = action, resourceType, id, name
+	ev.ResourceMetadata, ev.Changes = metadata, changes
+	ev.Outcome = audit.OutcomeSuccess
+	h.audit.LogAsync(ev)
+}
 
 func NewBillingHandler(svc *Service, policy *Policy, billingRepo *billing.Repo, pricingRepo *pricing.Repo, pay *billing.PayService, addFunds *payment.AddFundsService, registerCard *payment.RegisterCardService, collect *payment.CollectService, uiBaseURL string, users *user.Repo, orders *order.Repo) *BillingHandler {
 	return &BillingHandler{svc: svc, policy: policy, billing: billingRepo, pricing: pricingRepo, pay: pay, addFunds: addFunds, registerCard: registerCard, collect: collect, uiBaseURL: uiBaseURL, users: users, orders: orders}
@@ -565,7 +586,7 @@ func (h *BillingHandler) payBill(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	bp, _, ok := h.requireBillingProfilePermission(w, r, u, chi.URLParam(r, "billingProfileId"), rbac.BillingProfileUpdate)
+	bp, o, ok := h.requireBillingProfilePermission(w, r, u, chi.URLParam(r, "billingProfileId"), rbac.BillingProfileUpdate)
 	if !ok {
 		return
 	}
@@ -581,6 +602,7 @@ func (h *BillingHandler) payBill(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	h.logChange(u, o, audit.ActionUpdate, "BILL", bill.ID, bill.InvoiceNumber, map[string]any{"status": string(bill.Status), "paidFrom": "credit"})
 	dtos, err := h.toBillDtos(r.Context(), bp, []pricing.Bill{*bill})
 	if err != nil {
 		fail(w, err)
@@ -678,7 +700,7 @@ func (h *BillingHandler) bankTransferSubmit(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	bp, _, ok := h.requireBillingProfilePermission(w, r, u, chi.URLParam(r, "billingProfileId"), rbac.BillingProfileAddFunds)
+	bp, o, ok := h.requireBillingProfilePermission(w, r, u, chi.URLParam(r, "billingProfileId"), rbac.BillingProfileAddFunds)
 	if !ok {
 		return
 	}
@@ -697,7 +719,13 @@ func (h *BillingHandler) bankTransferSubmit(w http.ResponseWriter, r *http.Reque
 		fail(w, err)
 		return
 	}
+	h.logBankTransfer(u, o, doc, map[string]any{"reported": true})
 	httpx.OK(w, doc)
+}
+
+func (h *BillingHandler) logBankTransfer(u *user.User, o *Organization, doc pgdoc.M, metadata map[string]any) {
+	id, _ := doc["id"].(string)
+	h.logChange(u, o, audit.ActionUpdate, "BANK_TRANSFER", id, fmt.Sprint(doc["referenceNumber"]), metadata)
 }
 
 // bankTransferCancel withdraws a PENDING, not-yet-reported transfer (BILLING_PROFILE_ADD_FUNDS):
@@ -708,7 +736,7 @@ func (h *BillingHandler) bankTransferCancel(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	bp, _, ok := h.requireBillingProfilePermission(w, r, u, chi.URLParam(r, "billingProfileId"), rbac.BillingProfileAddFunds)
+	bp, o, ok := h.requireBillingProfilePermission(w, r, u, chi.URLParam(r, "billingProfileId"), rbac.BillingProfileAddFunds)
 	if !ok {
 		return
 	}
@@ -717,6 +745,7 @@ func (h *BillingHandler) bankTransferCancel(w http.ResponseWriter, r *http.Reque
 		fail(w, err)
 		return
 	}
+	h.logBankTransfer(u, o, doc, map[string]any{"status": doc["status"]})
 	httpx.OK(w, doc)
 }
 
@@ -881,12 +910,17 @@ func (h *BillingHandler) stripeCardConfirm(w http.ResponseWriter, r *http.Reques
 		fail(w, httpx.NotFound("Transaction not found"))
 		return
 	}
-	if _, _, ok := h.requireBillingProfilePermission(w, r, u, txn.BillingProfileID, rbac.BillingProfileManagePaymentMethods); !ok {
+	_, o, ok := h.requireBillingProfilePermission(w, r, u, txn.BillingProfileID, rbac.BillingProfileManagePaymentMethods)
+	if !ok {
 		return
 	}
-	if _, err := h.registerCard.ProcessRegisterCard(r.Context(), txnID); err != nil {
+	done, err := h.registerCard.ProcessRegisterCard(r.Context(), txnID)
+	if err != nil {
 		fail(w, err)
 		return
+	}
+	if txn.Status != "SUCCESS" && done.Status == "SUCCESS" { // this call saved the card, a repeat does not
+		h.logChange(u, o, audit.ActionCreate, "CREDIT_CARD", "", "", map[string]any{"transactionId": txnID, "billingProfileId": txn.BillingProfileID})
 	}
 	httpx.Empty(w)
 }
@@ -909,7 +943,7 @@ func (h *BillingHandler) deleteCard(w http.ResponseWriter, r *http.Request) {
 		fail(w, httpx.NotFound("Card not found "))
 		return
 	}
-	bp, _, ok := h.requireBillingProfilePermission(w, r, u, card.BillingProfileID, rbac.BillingProfileManagePaymentMethods)
+	bp, o, ok := h.requireBillingProfilePermission(w, r, u, card.BillingProfileID, rbac.BillingProfileManagePaymentMethods)
 	if !ok {
 		return
 	}
@@ -917,6 +951,7 @@ func (h *BillingHandler) deleteCard(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	h.logChange(u, o, audit.ActionDelete, "CREDIT_CARD", cardID, "", map[string]any{"billingProfileId": bp.ID})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -927,7 +962,7 @@ func (h *BillingHandler) setDefaultCard(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	bp, _, ok := h.requireBillingProfilePermission(w, r, u, chi.URLParam(r, "billingProfileId"), rbac.BillingProfileManagePaymentMethods)
+	bp, o, ok := h.requireBillingProfilePermission(w, r, u, chi.URLParam(r, "billingProfileId"), rbac.BillingProfileManagePaymentMethods)
 	if !ok {
 		return
 	}
@@ -946,6 +981,7 @@ func (h *BillingHandler) setDefaultCard(w http.ResponseWriter, r *http.Request) 
 		fail(w, err)
 		return
 	}
+	h.logChange(u, o, audit.ActionUpdate, "CREDIT_CARD", card.ID, "", map[string]any{"billingProfileId": bp.ID, "default": true})
 	// Same response shape as the other billing-profile endpoints (the BillingSummary DTO, proper
 	// JSON field names) — not the raw domain struct (which would serialize Go field names).
 	httpx.OK(w, billing.ToSummary(updated))
@@ -1143,7 +1179,7 @@ func (h *BillingHandler) createSavingsContract(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
-	bp, _, ok := h.requireBillingProfilePermission(w, r, u, chi.URLParam(r, "billingProfileId"), rbac.BillingProfileUpdate)
+	bp, o, ok := h.requireBillingProfilePermission(w, r, u, chi.URLParam(r, "billingProfileId"), rbac.BillingProfileUpdate)
 	if !ok {
 		return
 	}
@@ -1167,58 +1203,65 @@ func (h *BillingHandler) createSavingsContract(w http.ResponseWriter, r *http.Re
 		fail(w, err)
 		return
 	}
+	h.logChange(u, o, audit.ActionCreate, billing.ResourceTypeSavingsContract, c.ID, c.SavingsPlanName, map[string]any{
+		"durationMonths": c.DurationMonths, "monthlyCommittedAmount": monthly.String(), "paidUpfront": c.PaidUpfront,
+	})
 	httpx.OK(w, billing.SavingsContractToDto(c))
 }
 
 // requireSavingsContract loads a contract owned by the path billing-profile (404 "Savings contract
 // not found" when absent or owned by another profile), after the membership/read gate.
-func (h *BillingHandler) requireSavingsContract(w http.ResponseWriter, r *http.Request) (*billing.SavingsContract, bool) {
+func (h *BillingHandler) requireSavingsContract(w http.ResponseWriter, r *http.Request) (*billing.SavingsContract, *user.User, *Organization, bool) {
 	u, ok := h.principal(w, r)
 	if !ok {
-		return nil, false
+		return nil, nil, nil, false
 	}
-	bp, _, ok := h.requireBillingProfilePermission(w, r, u, chi.URLParam(r, "billingProfileId"), rbac.BillingProfileUpdate)
+	bp, o, ok := h.requireBillingProfilePermission(w, r, u, chi.URLParam(r, "billingProfileId"), rbac.BillingProfileUpdate)
 	if !ok {
-		return nil, false
+		return nil, nil, nil, false
 	}
 	c, err := h.billing.SavingsContractByID(r.Context(), chi.URLParam(r, "savingsContractId"))
 	if err != nil {
 		fail(w, err)
-		return nil, false
+		return nil, nil, nil, false
 	}
 	if c == nil || c.BillingProfileID != bp.ID {
 		fail(w, httpx.NotFound("Savings contract not found"))
-		return nil, false
+		return nil, nil, nil, false
 	}
-	return c, true
+	return c, u, o, true
 }
 
 // cancelSavingsContract cancels a contract (also the cancel-non-upfront route): a paid upfront
 // contract cannot be cancelled, one still awaiting its payment can. Non-ACTIVE otherwise refused.
 func (h *BillingHandler) cancelSavingsContract(w http.ResponseWriter, r *http.Request) {
-	c, ok := h.requireSavingsContract(w, r)
+	was, u, o, ok := h.requireSavingsContract(w, r)
 	if !ok {
 		return
 	}
-	c, err := h.billing.MutateSavingsContract(r.Context(), c.BillingProfileID, c.ID, false)
+	c, err := h.billing.MutateSavingsContract(r.Context(), was.BillingProfileID, was.ID, false)
 	if err != nil {
 		fail(w, err)
 		return
 	}
+	h.logChange(u, o, audit.ActionUpdate, billing.ResourceTypeSavingsContract, c.ID, c.SavingsPlanName, nil,
+		audit.PropertyChange{Field: "status", OldValue: was.Status, NewValue: c.Status})
 	httpx.OK(w, billing.SavingsContractToDto(c))
 }
 
 // extendSavingsContract handles extend: ACTIVE-only; endDate += durationMonths.
 func (h *BillingHandler) extendSavingsContract(w http.ResponseWriter, r *http.Request) {
-	c, ok := h.requireSavingsContract(w, r)
+	was, u, o, ok := h.requireSavingsContract(w, r)
 	if !ok {
 		return
 	}
-	c, err := h.billing.MutateSavingsContract(r.Context(), c.BillingProfileID, c.ID, true)
+	c, err := h.billing.MutateSavingsContract(r.Context(), was.BillingProfileID, was.ID, true)
 	if err != nil {
 		fail(w, err)
 		return
 	}
+	h.logChange(u, o, audit.ActionUpdate, billing.ResourceTypeSavingsContract, c.ID, c.SavingsPlanName, nil,
+		audit.PropertyChange{Field: "endDate", OldValue: was.EndDate, NewValue: c.EndDate})
 	httpx.OK(w, billing.SavingsContractToDto(c))
 }
 
@@ -1340,7 +1383,7 @@ func (h *BillingHandler) delete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	bp, _, ok := h.requireBillingProfilePermission(w, r, u, chi.URLParam(r, "billingProfileId"), rbac.BillingProfileDelete)
+	bp, o, ok := h.requireBillingProfilePermission(w, r, u, chi.URLParam(r, "billingProfileId"), rbac.BillingProfileDelete)
 	if !ok {
 		return
 	}
@@ -1352,6 +1395,7 @@ func (h *BillingHandler) delete(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	h.logChange(u, o, audit.ActionDelete, "BILLING_PROFILE", bp.ID, "", nil)
 	httpx.Accepted(w)
 }
 
@@ -1426,7 +1470,7 @@ func (h *BillingHandler) update(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	bp, _, ok := h.requireBillingProfilePermission(w, r, u, chi.URLParam(r, "billingProfileId"), rbac.BillingProfileUpdate)
+	bp, o, ok := h.requireBillingProfilePermission(w, r, u, chi.URLParam(r, "billingProfileId"), rbac.BillingProfileUpdate)
 	if !ok {
 		return
 	}
@@ -1454,6 +1498,7 @@ func (h *BillingHandler) update(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
+		h.logChange(u, o, audit.ActionUpdate, "BILLING_PROFILE", saved.ID, "", map[string]any{"updated": "payment settings"})
 		httpx.OK(w, billing.ToSummary(saved).WithFinancials(r.Context(), h.billing, time.Now().UTC()))
 		return
 	}
@@ -1465,6 +1510,7 @@ func (h *BillingHandler) update(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
+		h.logChange(u, o, audit.ActionUpdate, "BILLING_PROFILE", saved.ID, "", map[string]any{"updated": "contacts"})
 		httpx.OK(w, billing.ToSummary(saved))
 		return
 	}
@@ -1473,6 +1519,7 @@ func (h *BillingHandler) update(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	h.logChange(u, o, audit.ActionUpdate, "BILLING_PROFILE", saved.ID, "", map[string]any{"updated": "billing details"})
 	httpx.OK(w, billing.ToSummary(saved))
 }
 
@@ -1534,6 +1581,7 @@ func (h *BillingHandler) create(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	h.logChange(u, o, audit.ActionCreate, "BILLING_PROFILE", bpID, "", nil)
 	bp, err := h.billing.FindByID(r.Context(), bpID)
 	if err != nil {
 		fail(w, err)

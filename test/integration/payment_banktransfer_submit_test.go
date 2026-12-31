@@ -330,3 +330,49 @@ func TestBankTransferCancel(t *testing.T) {
 		}
 	})
 }
+
+// A transfer is reported once, and a report and a cancel of one moment do not both happen.
+func TestBankTransferReportedOnce(t *testing.T) {
+	ctx := context.Background()
+	f := newAuthzFixture(t)
+	db := f.db
+	mailed := &captureNotifier{}
+	h := newClientBillingRouter(t, db, mailed)
+	mustInsert(t, db, "billingConfiguration", pgdoc.M{"baseCurrency": "USD", "defaultConfiguration": true,
+		"company": pgdoc.M{"financeEmail": "finance@example.com"}})
+	orgID := f.org("o", map[string]string{"owner": rbac.RoleOwner})
+	mustInsert(t, db, "billingProfile", pgdoc.M{"_id": "bp-1", "organizationId": orgID, "currency": "USD"})
+	transfer := func() string {
+		return mustInsertID(t, db, "bankTransfer", pgdoc.M{"status": "PENDING", "billingProfileId": "bp-1", "referenceNumber": 1})
+	}
+	do := func(id, action, body string) int {
+		req := httptest.NewRequest(http.MethodPost, "/payment/bp-1/bank-transfers/"+id+"/"+action, strings.NewReader(body))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "owner"})))
+		return w.Code
+	}
+	read := func(id string) (doc pgdoc.M) {
+		if ok, err := db.C("bankTransfer").Get(ctx, id, &doc); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+		return doc
+	}
+
+	id := transfer()
+	if first, second := do(id, "submit", `{"bankReference":"FIRST"}`), do(id, "submit", `{"bankReference":"SECOND"}`); first != 200 || second != 409 {
+		t.Fatalf("report twice: %d and %d, want 200 and 409", first, second)
+	}
+	if got := read(id)["bankReference"]; got != "FIRST" || len(mailed.calls) != 1 {
+		t.Fatalf("after the second report: reference %v, %d mails", got, len(mailed.calls))
+	}
+
+	for range 60 {
+		id := transfer()
+		var reported, cancelled int
+		together(func() { reported = do(id, "submit", `{"bankReference":"R"}`) }, func() { cancelled = do(id, "cancel", "") })
+		doc := read(id)
+		if min(reported, cancelled) != 200 || max(reported, cancelled) != 409 || (doc["status"] == "CANCELLED") != (doc["submittedAt"] == nil) {
+			t.Fatalf("report %d, cancel %d, stored status %v submittedAt %v", reported, cancelled, doc["status"], doc["submittedAt"])
+		}
+	}
+}

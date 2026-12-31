@@ -290,6 +290,7 @@ func run() error {
 	payService.SetNotifier(attachingNotifier{mailSvc})
 	orderRepo := order.NewRepo(pg)
 	billingH := org.NewBillingHandler(orgSvc, orgPolicy, billingRepo, pricingRepo, payService, addFundsSvc, registerCardSvc, collectSvc, cfg.Self.UIBaseURL, users, orderRepo)
+	billingH.SetAudit(auditSvc)
 	// Public billing-configuration read.
 	billingCfgH := billing.NewConfigHandler(billingRepo)
 

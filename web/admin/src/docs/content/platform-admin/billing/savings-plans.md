@@ -65,6 +65,8 @@ A contract you create here is **ACTIVE** right away, and any upfront money is yo
 
 If a customer pays such a contract outside the portal, open the plan, find the contract and click **Record payment** with the bank reference. It goes active the way a settled deposit would, and if its start month has gone by, its term starts in the current month. API: `POST /api/v1/admin/savings-contracts/{id}/record-payment` with `{"reference": "..."}`.
 
+A billing profile holds one contract per plan at a time, **ACTIVE** or **PENDING_PAYMENT**; creating another is refused. Before 0.20, creates that arrived at the same moment could leave a profile with two, and each discounts the bill. To check, open the **Contracts** tab and look for a customer listed twice for one plan with one of these statuses. The customer can cancel the one too many in their console, unless it was paid upfront; you can remove it with `DELETE /api/v1/admin/savings-contracts/{id}`. Nothing is ended for you.
+
 ### Upfront contracts from before payments were enforced
 
 A customer's upfront purchase used to go **ACTIVE** at once, with nothing paid. At every start the API moves any upfront contract that is **ACTIVE** with no deposit and no operator on record to **PENDING_PAYMENT**, priced, and logs the contract ids. Its discount stops from the next charge, and what it already discounted stays on those bills. The customer sees it waiting for payment and can pay or cancel it. If they did pay you, click **Record payment**. Editing such a contract back to ACTIVE is refused.

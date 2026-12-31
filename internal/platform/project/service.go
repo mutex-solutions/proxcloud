@@ -81,16 +81,10 @@ func (s *Service) CreateProject(ctx context.Context, creatorSub, name, orgID str
 	if err != nil {
 		return nil, err
 	}
+	limit, limited := 0, false
 	if billingConfigured {
-		// Enforce the project provisioning quota: the per-bp quota wins when both it AND the
-		// platform default are enabled, else the platform default applies; count is the org's
-		// projects (all share the org's bp).
-		exceeded, err := s.isProjectsQuotaExceeded(ctx, o.BillingProfileID, orgID)
-		if err != nil {
+		if limit, limited, err = s.projectsQuota(ctx, o.BillingProfileID); err != nil {
 			return nil, err
-		}
-		if exceeded {
-			return nil, httpx.BadRequest("Your projects limit has been reached")
 		}
 		active, err := s.billing.IsActive(ctx, o.BillingProfileID)
 		if err != nil {
@@ -103,6 +97,17 @@ func (s *Service) CreateProject(ctx context.Context, creatorSub, name, orgID str
 		p.Status = StatusEnabled
 	}
 	err = s.orgRepo.InOrganization(ctx, orgID, func(ctx context.Context) error {
+		// The quota counts the org's projects (all share the org's bp) under the organization's lock, so projects
+		// created at the same moment count each other.
+		if limited {
+			existing, err := s.repo.ListByOrganizationID(ctx, orgID)
+			if err != nil {
+				return err
+			}
+			if len(existing) >= limit {
+				return httpx.BadRequest("Your projects limit has been reached")
+			}
+		}
 		_, err := s.repo.Insert(ctx, p)
 		return err
 	})
@@ -113,16 +118,14 @@ func (s *Service) CreateProject(ctx context.Context, creatorSub, name, orgID str
 	// NOTE: if status == ENABLED, cloud external services are bootstrapped here.
 }
 
-// isProjectsQuotaExceeded: the per-bp quota applies only when BOTH the platform default AND the bp
-// quota are enabled (count ≥ bp.limit); otherwise the platform default applies (count ≥
-// platform.limit); else no limit. The count is the org's projects (each org has one bp, so this
-// equals the per-billing-profile project count).
-func (s *Service) isProjectsQuotaExceeded(ctx context.Context, billingProfileID, orgID string) (bool, error) {
+// projectsQuota is how many projects an organization may have: the per-bp quota applies only when BOTH the platform
+// default AND the bp quota are enabled; otherwise the platform default applies; else no limit (limited false).
+func (s *Service) projectsQuota(ctx context.Context, billingProfileID string) (limit int, limited bool, err error) {
 	var platformQuota *platformconfig.ProjectProvisioningQuota
 	if s.platformcfg != nil {
 		cfg, err := s.platformcfg.FindDefault(ctx)
 		if err != nil {
-			return false, err
+			return 0, false, err
 		}
 		if cfg != nil {
 			platformQuota = cfg.ProjectProvisioningQuota
@@ -133,24 +136,15 @@ func (s *Service) isProjectsQuotaExceeded(ctx context.Context, billingProfileID,
 	if bp, err := s.billing.FindByID(ctx, billingProfileID); err == nil && bp != nil {
 		bpQuota = bp.ProjectProvisioningQuota
 	} else if err != nil {
-		return false, err
+		return 0, false, err
 	}
-	// Resolve the active limit: bp override (needs platform+bp enabled) else platform default.
-	limit, active := 0, false
 	switch {
 	case bpQuota != nil && bpQuota.Enabled && platformOn:
-		limit, active = bpQuota.Limit, true
+		return bpQuota.Limit, true, nil
 	case platformOn:
-		limit, active = platformQuota.Limit, true
+		return platformQuota.Limit, true, nil
 	}
-	if !active {
-		return false, nil
-	}
-	existing, err := s.repo.ListByOrganizationID(ctx, orgID)
-	if err != nil {
-		return false, err
-	}
-	return len(existing) >= limit, nil
+	return 0, false, nil
 }
 
 // HiddenServices returns the service slugs the operator hides from tenants
