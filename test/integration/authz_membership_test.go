@@ -673,7 +673,7 @@ func TestRemovedStrangerIsNotNamedInTheAuditLog(t *testing.T) {
 
 	f.want("bob", http.MethodDelete, "/organizations/"+b+"/member/mia", "", 200)
 	got := auditEvents(t, f.db, pgdoc.M{"organizationId": b, "action": audit.ActionRemoveMember})
-	if md := got[0].ResourceMetadata; len(md) != 1 || md["memberSub"] != "mia" {
+	if md := got[0].ResourceMetadata; len(md) != 1 || md["member.sub"] != "mia" {
 		t.Errorf("a stranger: %v", md)
 	}
 	f.want("bob", http.MethodDelete, "/organizations/"+c+"/member/max", "", 200)

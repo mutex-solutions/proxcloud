@@ -787,7 +787,7 @@ The audit log; written asynchronously after a successful mutation, and after a c
 | `timestamp` | time | event time |
 | `requestInterface` | string | `CLIENT_AREA` / `USER_ACCOUNT` / `ADMIN_AREA` / `SYSTEM_JOB` |
 | `eventContext` | string | `ORGANIZATION` / `PROJECT` / `USER` / `PLATFORM` |
-| `action` | string | `CREATE` / `UPDATE` / `DELETE` / `ADD_MEMBER` / `REMOVE_MEMBER` / `CHANGE_ROLE` / `INVITE` / … |
+| `action` | string | `CREATE` / `UPDATE` / `DELETE` / `ADD_MEMBER` / `REMOVE_MEMBER` / `CHANGE_ROLE` / `INVITE` / `CANCEL_DELETION` / `RUN` (an operator ran a job) / … |
 | `resourceType`, `resourceId`, `resourceDisplayName` | string | affected resource |
 | `changes` | array | `{field, oldValue, newValue}` diffs |
 | `actor` | object | `{type, id, displayName, role, ipAddress, userAgent}`; `role` is the operator role an operator acted with, returned by the operator's audit routes alone |

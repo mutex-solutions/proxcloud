@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -86,6 +87,18 @@ func TestDiffSnapshots(t *testing.T) {
 		for _, c := range cs {
 			if strings.Contains(c.Field, "secret") || strings.Contains(c.Field, "password") || strings.Contains(c.Field, "apiKey") {
 				t.Errorf("sensitive field leaked into audit diff: %#v", c)
+			}
+		}
+	})
+
+	t.Run("sensitive keys of an object that is new or gone", func(t *testing.T) {
+		whole := map[string]any{
+			"metadata": map[string]any{"client_secret": "leak", "customerId": "c1"},
+			"items":    []any{map[string]any{"token": "leak", "n": 1}},
+		}
+		for _, cs := range [][]PropertyChange{DiffSnapshots(whole, nil), DiffSnapshots(nil, whole)} {
+			if got := fmt.Sprint(cs); len(cs) != 2 || strings.Contains(got, "leak") || !strings.Contains(got, `{"customerId":"c1"}`) || !strings.Contains(got, `[{"n":1}]`) {
+				t.Errorf("got %s", got)
 			}
 		}
 	})

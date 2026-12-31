@@ -18,9 +18,13 @@ import (
 // PropertyChange diff) could be emitted from each service mutation; wiring that into all ~129 handlers
 // is deferred (// TODO(audit) markers remain). This middleware gives the audit trail in ONE place: after any
 // SUCCESSFUL (2xx) admin POST/PUT/DELETE it logs an ADMIN_AREA / PLATFORM event with the actor (from
-// the token), action (method, or audit.RecordAction), resourceType (from the path), and resourceId (response data.id or an
-// id-like path segment). Coarser (no field-level diff), but every admin mutation is now
-// recorded and shows up in GET /admin/audit. 501s never reach 2xx → never audited.
+// the token), action (method, or audit.RecordAction), resourceType (from the path) and resourceId (response data.id or an
+// id-like path segment), or both from audit.RecordResource. Coarser (no field-level diff without audit.RecordSnapshots),
+// but every admin mutation is now recorded and shows up in GET /admin/audit. 501s never reach 2xx → never audited. A job
+// trigger (Audit) is logged when its job failed, too.
+
+// Audit is the audit trail for operator routes that another package registers (the job triggers).
+func (h *Handler) Audit(next http.Handler) http.Handler { return h.auditMiddleware(next) }
 
 // auditMiddleware wraps the /admin routes (registered via r.Use in Routes()).
 func (h *Handler) auditMiddleware(next http.Handler) http.Handler {
@@ -36,16 +40,28 @@ func (h *Handler) auditMiddleware(next http.Handler) http.Handler {
 		r = r.WithContext(ctx)
 		cap := &auditCapture{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(cap, r)
-		if cap.status < 200 || cap.status >= 300 || holder.Skipped() {
-			return // failures / 501 / 4xx → not audited (only SUCCESS is logged here); nor a repeat that wrote nothing (audit.NoEvent)
+		_, job, isJob := strings.Cut(r.URL.Path, "/admin/job/")
+		outcome := audit.OutcomeSuccess
+		if isJob && cap.status >= http.StatusInternalServerError {
+			outcome = audit.OutcomeFailure // the job ran, and what it did before the error stays
+		} else if cap.status < 200 || cap.status >= 300 {
+			return // failures / 501 / 4xx → not audited
+		}
+		if holder.Skipped() {
+			return // nor a repeat that wrote nothing (audit.NoEvent)
 		}
 		ev := operatorEvent(rc)
 		ev.EventContext = audit.ContextPlatform
 		if ev.Action = holder.Action(); ev.Action == "" {
 			ev.Action = methodToAction(r.Method)
 		}
-		ev.ResourceType = pathResourceType(r.URL.Path)
-		ev.ResourceID = bodyDataID(cap.body.Bytes())
+		if ev.ResourceType, ev.ResourceID = holder.Resource(); ev.ResourceType == "" {
+			ev.ResourceType = pathResourceType(r.URL.Path)
+			ev.ResourceID = bodyDataID(cap.body.Bytes())
+		}
+		if isJob {
+			ev.Action, ev.ResourceID = audit.ActionRun, job
+		}
 		if ev.ResourceID == "" {
 			ev.ResourceID = pathTailID(r.URL.Path)
 		}
@@ -60,7 +76,7 @@ func (h *Handler) auditMiddleware(next http.Handler) http.Handler {
 			ev.ResourceMetadata["sub"] = sub
 		}
 		ev.Changes = holder.Changes() // field-level diff when the handler recorded before/after
-		ev.Outcome = audit.OutcomeSuccess
+		ev.Outcome = outcome
 		if ev.Actor != nil {
 			ev.Actor.IPAddress = sso.ClientIP(r)
 			ev.Actor.UserAgent = r.UserAgent()
@@ -91,8 +107,9 @@ func isMutation(r *http.Request) bool {
 }
 
 // auditSkip drops read-via-POST admin endpoints (the Proxmox, object store and PowerDNS connection tests, the bulk attach
-// preview, the managed-services preflight, the draft of a runner site — no state change → not an auditable mutation). A Proxmox test that sends
-// the stored token secret to another address writes its own event (pveAuthAuditEvent), and so does the seed credential
+// preview, the managed-services preflight, the draft of a runner site, the health check of an integration, the metrics test
+// and the release check of a provider, the preview of a PDF template — no state change → not an auditable mutation). A Proxmox test
+// that sends the stored token secret to another address writes its own event (pveAuthAuditEvent), and so does the seed credential
 // rotation (seedRotateEvent) and the check of a DNS token (dnsCheckEvent): the generic row would call them CREATE.
 // The Metal handlers write their own events too, with the lease or machine and only when something changed.
 func auditSkip(path string) bool {
@@ -102,7 +119,9 @@ func auditSkip(path string) bool {
 	}
 	return strings.HasSuffix(path, "/service/proxmox/auth") || strings.HasSuffix(path, "/object-store/test") ||
 		strings.HasSuffix(path, "/test-dns") || strings.HasSuffix(path, "/admin/runners/site-draft") ||
-		strings.HasSuffix(path, "/bulk-attach/preview") ||
+		strings.HasSuffix(path, "/bulk-attach/preview") || strings.Contains(path, "/admin/integrations/healthcheck") ||
+		(strings.Contains(path, "/admin/service/") && (strings.HasSuffix(path, "/metrics-test") || strings.HasSuffix(path, "/sandbox/release-check"))) ||
+		(strings.Contains(path, "/admin/pdf-templates/") && strings.HasSuffix(path, "/preview")) ||
 		strings.Contains(path, "/admin/metal/") ||
 		(strings.Contains(path, "/admin/dns-credentials/") && strings.HasSuffix(path, "/check")) ||
 		(strings.Contains(path, "/admin/platform/installations/") && (strings.HasSuffix(path, "/preflight") || strings.HasSuffix(path, "/seed-credential/rotate")))
@@ -167,8 +186,13 @@ func pathResourceType(path string) string {
 		return ""
 	}
 	rest := strings.Trim(path[i+len("/admin/"):], "/")
-	if strings.HasPrefix(rest, "images/categories") {
+	switch {
+	case strings.HasPrefix(rest, "images/categories"):
 		return "IMAGE_CATEGORY"
+	case strings.HasPrefix(rest, "price-plan/rule"):
+		return "PRICE_PLAN_RULE"
+	case strings.HasPrefix(rest, "billing-profile/validations"):
+		return "BILLING_PROFILE_VALIDATION"
 	}
 	seg := rest
 	if j := strings.IndexByte(seg, '/'); j >= 0 {

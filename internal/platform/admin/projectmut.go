@@ -811,8 +811,8 @@ func (h *Handler) projectScheduleDeletion(w http.ResponseWriter, r *http.Request
 	current, _ := existing["status"].(string)
 	if current == project.StatusScheduledForDeletion {
 		// Already scheduled → no-op (skip the cloud check + the save) and return the project
-		// unchanged. Pure read-back, no cloud.
-		// TODO(audit): write a DELETE PROJECT scheduled=true admin audit event.
+		// unchanged. Pure read-back, no cloud, no event.
+		audit.NoEvent(r.Context())
 		httpx.OK(w, shapeDoc(existing))
 		return
 	}
@@ -911,6 +911,7 @@ func (h *Handler) projectCancelDeletion(w http.ResponseWriter, r *http.Request) 
 	if httpx.WriteError(w, err) {
 		return
 	}
-	// TODO(audit): write an UPDATE PROJECT deletionCancelled=true admin audit event.
+	audit.RecordAction(r.Context(), audit.ActionCancelDeletion)
+	audit.RecordSnapshots(r.Context(), existing, updated)
 	httpx.OK(w, shapeDoc(updated))
 }

@@ -731,6 +731,40 @@ func TestDNSTestIsNotAudited(t *testing.T) {
 	}
 }
 
+// A POST that only checks or shows something is no change; the write beside it is one.
+func TestChecksAreNotAudited(t *testing.T) {
+	const id = "0123456789abcdef01234567"
+	for check, write := range map[string]string{
+		"/integrations/healthcheck/" + id:           "/integrations/" + id,
+		"/integrations/healthcheck":                 "/integrations",
+		"/pdf-templates/" + id + "/preview":         "/pdf-templates/" + id + "/revert-to-default",
+		"/service/" + id + "/metrics-test":          "/service/" + id + "/metrics-config",
+		"/service/" + id + "/sandbox/release-check": "/service/" + id,
+	} {
+		if !auditSkip("/api/v1/admin" + check) {
+			t.Errorf("%s is audited as a change", check)
+		}
+		if auditSkip("/api/v1/admin" + write) {
+			t.Errorf("%s is not audited", write)
+		}
+	}
+}
+
+func TestPathResourceTypeOfASubresource(t *testing.T) {
+	for path, want := range map[string]string{
+		"price-plan/p1":      "PRICE_PLAN",
+		"price-plan/rule/r1": "PRICE_PLAN_RULE",
+		"billing-profile/b1": "BILLING_PROFILE",
+		"billing-profile/validations/v1/status/PENDING": "BILLING_PROFILE_VALIDATION",
+		"images/categories/c1":                          "IMAGE_CATEGORY",
+		"images/groups/g1":                              "IMAGE_GROUP",
+	} {
+		if got := pathResourceType("/api/v1/admin/" + path); got != want {
+			t.Errorf("%s: %s, want %s", path, got, want)
+		}
+	}
+}
+
 // Whether a database engine is on sale is written by a platform run and by an operator. A save that does not change it, or
 // leaves it out as the console does, keeps what the row has when it is written; one that changes it wins.
 func TestKeepClosed(t *testing.T) {

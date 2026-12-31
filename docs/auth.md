@@ -103,7 +103,7 @@ The built-in roles are `SUPER_ADMIN`, `ADMIN`, `SUPPORT`, `BILLING_ADMIN` and `V
 `internal/platform/admin/admin.go`). A custom role is a named list of permission patterns such as `admin:tax:*`. Every
 route below `/api/v1/admin` asks for one of these permissions, and so do the operator tools of `/mcp` and the job
 triggers, which end at the same routes. `GET /api/v1/admin/me` answers the caller's role and permissions, and the audit log
-keeps the role with the actor of each change.
+keeps the role with the actor of each change and of each job they run.
 
 **Give a role.** Name the person by the e-mail address or the ID of their account in the operator realm. The account does
 not have to exist yet. An address is matched when they sign in, and from then on the row belongs to that account, also

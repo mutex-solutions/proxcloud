@@ -7,6 +7,7 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,13 +20,26 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/account"
 	"github.com/mutex-solutions/proxcloud/internal/platform/admin"
 	"github.com/mutex-solutions/proxcloud/internal/platform/adminapi"
+	"github.com/mutex-solutions/proxcloud/internal/platform/affiliate"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/catalog"
+	"github.com/mutex-solutions/proxcloud/internal/platform/feature"
+	"github.com/mutex-solutions/proxcloud/internal/platform/job"
+	"github.com/mutex-solutions/proxcloud/internal/platform/mcp"
+	"github.com/mutex-solutions/proxcloud/internal/platform/order"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
+	"github.com/mutex-solutions/proxcloud/internal/platform/platformconfig"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
+	"github.com/mutex-solutions/proxcloud/internal/platform/projectinvite"
+	"github.com/mutex-solutions/proxcloud/internal/platform/promotion"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/platform/sse"
 	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
+	"github.com/mutex-solutions/proxcloud/internal/server"
+	"github.com/mutex-solutions/proxcloud/pkg/auth"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -338,5 +352,162 @@ func TestOperatorRemovalEndsTokensUnderRequiredSSO(t *testing.T) {
 				t.Errorf("%s, %s: %d tokens left, want %d (%v)", route, sub, n, want, err)
 			}
 		}
+	}
+}
+
+// changes is the event's changes by field.
+func changes(ev audit.AuditEvent) map[string]audit.PropertyChange {
+	out := map[string]audit.PropertyChange{}
+	for _, c := range ev.Changes {
+		out[c.Field] = c
+	}
+	return out
+}
+
+func TestOperatorEventsNameTheResource(t *testing.T) {
+	f := newAuthzFixture(t)
+	orgID := f.org("o", map[string]string{"owner": rbac.RoleOwner})
+	l := newOperatorLog(t, f.db, &settlingGateway{f.db})
+
+	roles := "/admin/organizations/" + orgID + "/roles"
+	l.call(http.MethodPost, roles, `{"name":"AUDITOR","permissions":["organization:audit"]}`, http.StatusOK)
+	var role struct {
+		ID string `json:"id"`
+	}
+	if found, err := f.db.C("roleDefinition").FindOne(t.Context(), pgdoc.M{"name": "AUDITOR"}, &role); err != nil || !found {
+		t.Fatal(found, err)
+	}
+	if c := changes(l.want(audit.ActionCreate, audit.ResourceOrganizationRole, role.ID)); c["name"].NewValue != "AUDITOR" || c["permissions"].NewValue != `["organization:audit"]` {
+		t.Errorf("role create: %v", c)
+	}
+	l.call(http.MethodPut, roles+"/"+role.ID, `{"description":"reads"}`, http.StatusOK)
+	if c := changes(l.want(audit.ActionUpdate, audit.ResourceOrganizationRole, role.ID)); len(c) != 1 || c["description"].NewValue != "reads" {
+		t.Errorf("role update: %v", c)
+	}
+	l.call(http.MethodDelete, roles+"/"+role.ID, "", http.StatusOK)
+	ev := l.want(audit.ActionDelete, audit.ResourceOrganizationRole, role.ID)
+	if c := changes(ev); c["name"].OldValue != "AUDITOR" || c["permissions"].OldValue != `["organization:audit"]` || c["organizationId"].OldValue != orgID {
+		t.Errorf("role delete: %v", c)
+	}
+
+	// The profile made for an organization that has none; the repeat makes nothing.
+	if _, err := f.db.C("organization").SetByID(t.Context(), orgID, nil, []string{"billingProfileId"}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		l.call(http.MethodPost, "/admin/organizations/"+orgID+"/billing-profile", "", http.StatusOK)
+	}
+	var o struct {
+		BillingProfileID string `json:"billingProfileId"`
+	}
+	if _, err := f.db.C("organization").Get(t.Context(), orgID, &o); err != nil {
+		t.Fatal(err)
+	}
+	l.want(audit.ActionCreate, "BILLING_PROFILE", o.BillingProfileID)
+
+	pid := f.newProject(orgID, map[string]string{"owner": "OWNER"})
+	l.h.SetProjectCloudOps(&admin.ProjectCloudOps{CanDelete: func(context.Context, string) error { return nil }})
+	for range 2 { // scheduled already: no event
+		l.call(http.MethodDelete, "/admin/project/"+pid, "", http.StatusOK)
+	}
+	l.want(audit.ActionDelete, audit.ResourceProject, pid)
+	l.call(http.MethodDelete, "/admin/project/"+pid+"/cancel", "", http.StatusOK)
+	if c := changes(l.want(audit.ActionCancelDeletion, audit.ResourceProject, pid)); c["status"].OldValue != project.StatusScheduledForDeletion || c["status"].NewValue != project.StatusEnabled {
+		t.Errorf("cancelled deletion: %v", c)
+	}
+}
+
+func TestOperatorEventsHoldTheAmounts(t *testing.T) {
+	db := freshPG(t)
+	l := newOperatorLog(t, db, &settlingGateway{db})
+	for route, table := range map[string]string{
+		"account-credit-transactions": "accountCreditTransaction",
+		"collect-transactions":        "collectTransaction",
+		"credit-card-transaction":     "creditCardTransaction",
+	} {
+		id := pgdoc.NewID()
+		kind := strings.ToUpper(strings.ReplaceAll(strings.TrimSuffix(route, "s"), "-", "_"))
+		mustInsert(t, db, table, pgdoc.M{"_id": id, "status": "PENDING", "currency": "EUR", "amount": "10.50", "orderId": "o1",
+			"metadata": pgdoc.M{"client_secret": "never-in-the-log", "customerId": "cus-1"}})
+		l.call(http.MethodPut, "/admin/"+route+"/"+id, `{"status":"PENDING","currency":"EUR","amount":25}`, http.StatusOK)
+		updated := l.want(audit.ActionUpdate, kind, id)
+		if c := changes(updated)["amount"]; c.OldValue != "10.50" || c.NewValue != "25" {
+			t.Errorf("%s update: %+v", route, updated.Changes)
+		}
+		l.call(http.MethodDelete, "/admin/"+route+"/"+id, "", http.StatusOK)
+		deleted := l.want(audit.ActionDelete, kind, id)
+		if c := changes(deleted); c["amount"].OldValue != "25" || c["orderId"].OldValue != "o1" {
+			t.Errorf("%s delete: %+v", route, deleted.Changes)
+		}
+		if strings.Contains(fmt.Sprint(updated.Changes, deleted.Changes), "never-in-the-log") {
+			t.Errorf("%s: a payment secret is in the log", route)
+		}
+	}
+	for route, c := range map[string]struct{ table, kind, field string }{
+		"account-credit":      {"accountCredit", "ACCOUNT_CREDIT", "amount"},
+		"promotional-credits": {"promotionalCredit", "PROMOTIONAL_CREDIT", "amount"},
+		"bill":                {"bill", "BILL", "total"},
+		"savings-contracts":   {"savingsContract", "SAVINGS_CONTRACT", "total"},
+	} {
+		id := pgdoc.NewID()
+		mustInsert(t, db, c.table, pgdoc.M{"_id": id, c.field: "10.50", "billingProfileId": "bp1"})
+		l.call(http.MethodDelete, "/admin/"+route+"/"+id, "", http.StatusOK)
+		if ev := l.want(audit.ActionDelete, c.kind, id); changes(ev)[c.field].OldValue != "10.50" {
+			t.Errorf("%s delete: %+v", route, ev.Changes)
+		}
+	}
+	// Nothing was there to delete: no event.
+	l.call(http.MethodDelete, "/admin/bill/"+pgdoc.NewID(), "", http.StatusOK)
+	l.call(http.MethodDelete, "/admin/promotional-credits/"+pgdoc.NewID(), "", http.StatusOK)
+	time.Sleep(200 * time.Millisecond)
+	if n, err := db.C("auditEvent").Count(t.Context(), nil); err != nil || int(n) != l.seen {
+		t.Errorf("%d events, want %d (%v)", n, l.seen, err)
+	}
+}
+
+// A job trigger is in the operator's log with who ran it, also when the job failed after a part of its work. One that ran
+// nothing is not.
+func TestOperatorJobTriggersAreAudited(t *testing.T) {
+	db := freshPG(t)
+	pk, sk := "pk"+strings.Repeat("e", 32), "sk"+strings.Repeat("f", 40)
+	authn := auth.New(slog.Default())
+	authn.SetHmacLookup(func(_ context.Context, id string) (string, bool) { return sk, id == pk })
+	adminH := admin.NewHandler(admin.NewRepo(db), nil, nil, nil, nil, nil, nil, nil, audit.NewService(audit.NewRepo(db), nil), nil, "", "", "")
+	jobH := job.NewHandler(job.Runners{
+		Collect: func(context.Context) error { return nil },
+		Charge:  func(context.Context, string) error { return errors.New("half of it") },
+	}, adminH.Require)
+	router := server.AppRouter(slog.Default(), nil, authn, &account.Handler{}, &org.Handler{}, &org.RoleHandler{},
+		&org.AuditHandler{}, &org.BillingHandler{}, &billing.ConfigHandler{}, &project.Handler{}, &platformconfig.Handler{},
+		&feature.Handler{}, &promotion.Handler{}, &affiliate.Handler{}, &catalog.Handler{}, &order.Handler{},
+		&projectinvite.Handler{}, adminH, &adminapi.Handler{}, &sse.Handler{}, jobH, mcp.New(slog.Default(), nil, "", "", ""), &sso.Handler{})
+	for _, c := range []struct {
+		path string
+		code int
+	}{
+		{"collect", http.StatusAccepted},
+		{"billing/rate?timeUnit=hour", http.StatusInternalServerError},
+		{"billing/rate", http.StatusBadRequest},
+		{"send-bill", http.StatusAccepted}, // runs nothing
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/admin/job/"+c.path, nil)
+		auth.SignSigV4(r, pk, sk, nil, time.Now())
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		if w.Code != c.code {
+			t.Fatalf("%s: %d %s, want %d", c.path, w.Code, w.Body, c.code)
+		}
+	}
+	time.Sleep(300 * time.Millisecond) // a wrong third event would be here by now
+	events, err := audit.NewRepo(db).QueryAll(t.Context(), audit.Filter{RequestInterface: audit.InterfaceAdminArea, Operator: true}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, ev := range events {
+		got[strings.Join([]string{ev.Actor.ID, ev.Action, ev.ResourceType, ev.ResourceID, ev.Outcome}, " ")]++
+	}
+	if len(events) != 2 || got[pk+" RUN JOB collect SUCCESS"] != 1 || got[pk+" RUN JOB billing/rate FAILURE"] != 1 {
+		t.Errorf("job events: %v", got)
 	}
 }

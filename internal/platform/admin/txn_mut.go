@@ -2,12 +2,14 @@ package admin
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/shopspring/decimal"
 
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -70,6 +72,7 @@ func (h *Handler) txnUpdate(collection string, fields []string) http.HandlerFunc
 			httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 			return
 		}
+		before := maps.Clone(existing)
 		for _, f := range fields {
 			delete(existing, f)
 			v, ok := req[f]
@@ -96,7 +99,9 @@ func (h *Handler) txnUpdate(collection string, fields []string) http.HandlerFunc
 		if err := h.repo.ReplaceDoc(r.Context(), collection, id, existing); httpx.WriteError(w, err) {
 			return
 		}
-		// TODO(audit): write an admin audit event for a transaction update (before/after diff).
+		// Read again: both sides of the diff are then as the store has them.
+		after, _ := h.repo.FindDoc(r.Context(), collection, id)
+		audit.RecordSnapshots(r.Context(), before, after)
 		httpx.OK(w, shapeDeep(existing))
 	}
 }
@@ -119,7 +124,7 @@ func (h *Handler) txnDelete(collection string) http.HandlerFunc {
 		if _, err := h.repo.DeleteDoc(r.Context(), collection, id); httpx.WriteError(w, err) {
 			return
 		}
-		// TODO(audit): write an admin audit event when a transaction is deleted (PLATFORM scope).
+		audit.RecordSnapshots(r.Context(), existing, nil)
 		httpx.OK(w, "Successful operation")
 	}
 }

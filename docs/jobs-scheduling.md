@@ -367,7 +367,8 @@ whatever the scheduler and debug trigger settings are. This is the supported way
 run a job on demand on a production install. Each `POST` runs the same function as
 the trigger it replaces and returns `202` when it returned without error (for
 `billing/rate` on the native provider that means the durable charge work was
-accepted, as with `run-charge`), `500` with the error otherwise, which the API log holds too:
+accepted, as with `run-charge`), `500` with the error otherwise, which the API log holds too. Either way the
+operator's audit log gets a `RUN` event of type `JOB` with the caller and the job, outcome `SUCCESS` or `FAILURE`:
 
 | Endpoint | Debug trigger it replaces | Operator permission |
 |---|---|---|
