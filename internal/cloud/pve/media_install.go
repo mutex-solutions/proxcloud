@@ -240,9 +240,12 @@ func (s *Service) blankInstall(ctx context.Context, req CreateServerReq, o Clone
 			}) {
 				return "", ErrStorageFull
 			}
-			// The cleanup sweep must recognize a failed build even if it died
-			// before the normal configuration write.
-			params["tags"] = mediaServerPrefix + req.Install.ServerID + ";" + req.Install.profileTag()
+			// No tags here: Proxmox checks a create's tags on /vms/<id> without
+			// the pool, and the token's rights reach a VM only through its pool.
+			// They go on with the first configuration write, the one that attaches
+			// the CDs. Until then the build name, the recorded number and the UUID
+			// say whose the VM is, and its removal takes its firmware disks along:
+			// they are in its config.
 			// A lost reply can still allocate both the root and firmware disks.
 			// Persist the attempted number while holding the VMID lock. This is
 			// not proof of ownership; the unique build name and UUID still are.

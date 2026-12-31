@@ -519,6 +519,14 @@ func (r *ServerJobRunner) CleanupDead(ctx context.Context) (did bool, err error)
 
 var errInstallDiscGone = errors.New("an installation disc of the create is gone")
 
+// backendCause is what an operator's log line says of err: why the backend failed, not the general text the tenant reads.
+func backendCause(err error) error {
+	if he := (*httpx.HTTPError)(nil); errors.As(err, &he) && he.Cause != nil {
+		return he.Cause
+	}
+	return err
+}
+
 // runServerJob is one run of a server create.
 func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *durablejobs.Job) error {
 	var p serverJobPayload
@@ -533,7 +541,7 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 	found := false
 	// retry ends the run for a later one; the last run that may be had fails the create.
 	retry := func(code string, err error) error {
-		slog.Warn("pve create job: will retry", "job", j.ID, "code", code, "err", err)
+		slog.Warn("pve create job: will retry", "job", j.ID, "code", code, "err", backendCause(err))
 		if j.Attempts < j.MaxAttempts {
 			return jobs.Fail(ctx, j, serverJobRetry, false, code)
 		}
@@ -743,7 +751,7 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 		if errors.As(err, &he) && he.Status < http.StatusInternalServerError {
 			msg = he.Msg
 		}
-		slog.Warn("pve create job: the build failed", "job", j.ID, "project", b.ProjectID, "err", err)
+		slog.Warn("pve create job: the build failed", "job", j.ID, "project", b.ProjectID, "err", backendCause(err))
 		return h.failServerJob(ctx, jobs, j, &b, row, msg, "build_failed")
 	}
 	return h.finishServerJob(ctx, jobs, j, &b, row, cr, es, proj)
