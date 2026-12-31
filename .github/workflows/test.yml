@@ -516,6 +516,7 @@ jobs:
           .venv/bin/python ../deploy/tests/test_clusterctl_image.py
           .venv/bin/python ../deploy/tests/test_capmox_image.py
           .venv/bin/python ../deploy/tests/test_sandbox_node_setup.py
+          .venv/bin/python ../deploy/tests/test_keycloak_redirects.py
           .venv/bin/python ../test/e2e/test_iaas_parity.py
           ANSIBLE_CONFIG=ansible.cfg .venv/bin/ansible-playbook -i inventory/example/hosts.yml -e pc_site_dir=/tmp/site -e pc_node=x --syntax-check \
             playbooks/site.yml playbooks/mgmt-hosts.yml playbooks/46-rustfs-upgrade.yml playbooks/70-add-node.yml playbooks/71-remove-node.yml

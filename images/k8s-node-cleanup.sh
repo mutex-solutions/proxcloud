@@ -30,6 +30,10 @@ done
 rm -f -- /var/log/cloud-init.log /var/log/cloud-init-output.log /autoinstall.yaml /etc/cloud/cloud-init.disabled
 cloud-init clean --logs --seed --machine-id
 rm -f -- /etc/ssh/ssh_host_*
+# The random seed, systemd's credential secret and the login records of the build's SSH sessions (the runner's address).
+# The seed's unit is stopped first: it writes a new seed when it stops, else at the power-off, after this script.
+systemctl stop systemd-random-seed.service || true
+rm -f -- /var/lib/systemd/random-seed /var/lib/systemd/credential.secret /var/lib/lastlog/* /var/lib/wtmpdb/*
 # Fail closed rather than publishing an image carrying a static build network/seed.
 for directory in /etc/netplan /run/netplan; do
   if [ -d "$directory" ]; then

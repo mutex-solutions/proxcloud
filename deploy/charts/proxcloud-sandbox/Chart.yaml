@@ -27,4 +27,5 @@ type: application
 # 0.3.1: constrain source fetch and build attempts in the opt-in build namespace.
 # 0.3.2: agent-sandbox v1.0.13, and the runtime image (values.yaml images.runtime): the build of a77da904, whose Alpine packages have the fixes of
 # busybox 1.37.0-r35 (CVE-2026-38754, CVE-2026-124747).
-version: 0.3.2
+# 0.3.3: tenant and build pods may not tolerate the taint of the system nodes (templates/identities.yaml, builds.yaml).
+version: 0.3.3

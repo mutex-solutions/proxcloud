@@ -39,6 +39,9 @@ func TestSandboxBuildPodCEL(t *testing.T) {
 		{"may not tolerate unsecured nodes", func(s *corev1.PodSpec) {
 			s.Tolerations = []corev1.Toleration{{Key: "proxcloud.io/unsecured", Operator: corev1.TolerationOpExists}}
 		}},
+		{"system nodes", func(s *corev1.PodSpec) {
+			s.Tolerations = []corev1.Toleration{{Key: "proxcloud.io/sandbox-system", Operator: corev1.TolerationOpExists}}
+		}},
 		{"must disable service account token mounting", func(s *corev1.PodSpec) { s.AutomountServiceAccountToken = nil }},
 		{"may use only emptyDir", func(s *corev1.PodSpec) {
 			s.Volumes[0].VolumeSource = corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{}}

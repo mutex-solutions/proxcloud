@@ -238,9 +238,11 @@ export default function TemplateUpdatesPage() {
         title="Template updates"
         description="Newer VM templates and sandbox images published on GitHub Packages, compared with what this site runs."
         actions={
-          <Button variant="outline" disabled={!vmReady || disc.isFetching} onClick={() => setRefresh((n) => n + 1)}>
-            {disc.isFetching ? "Checking…" : "Check now"}
-          </Button>
+          canManage && (
+            <Button variant="outline" disabled={!vmReady || disc.isFetching} onClick={() => setRefresh((n) => n + 1)}>
+              {disc.isFetching ? "Checking…" : "Check now"}
+            </Button>
+          )
         }
       />
 

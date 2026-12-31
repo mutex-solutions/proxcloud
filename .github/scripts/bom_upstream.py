@@ -166,8 +166,8 @@ ROWS = (
     Row("proxmox-csi", "oci:ghcr.io/sergelogvinov/charts/proxmox-csi-plugin", 1,
         (chart("proxmox-csi-plugin"), key("proxmox_csi_chart"), chart("proxmox-csi-plugin", CLUSTER)), render=""),
     # Upstream releases Kamaji and its chart as `edge` builds only.
-    Row("kamaji", "github:clastix/kamaji", 0, (chart("kamaji(?:-crds)?"), key("kamaji_image")),
-        render="oci://%s/kamaji" % MIRROR, skip=r"etcd", match=r"\d+\.\d+\.\d+-edge"),
+    Row("kamaji", "github:clastix/kamaji", 0, (chart("kamaji(?:-crds)?"), (INSTALLER, r"^  kamaji_image: %s%s" % (_V, _AT))),
+        ("docker.io/clastix/kamaji:{v}",), render="oci://%s/kamaji" % MIRROR, skip=r"etcd", match=r"\d+\.\d+\.\d+-edge"),
     Row("kamaji-etcd", "helm:https://clastix.github.io/charts kamaji-etcd", 1, (chart("kamaji-etcd"), key("kamaji_etcd_chart")),
         render="", skip=r"coreos/etcd|etcd-defrag"),
     Row("rustfs-chart", "helm:https://charts.rustfs.com rustfs", 1, (chart("rustfs"),), render="", skip=r"rustfs/rustfs|busybox",
@@ -247,7 +247,8 @@ ROWS = (
         match=r"release-(\d{8}\.\d+)"),
     Row("busybox", "oci:docker.io/library/busybox", 1,
         (image("docker.io/library/busybox", SANDBOX), image("docker.io/library/busybox", "deploy/sandbox-cluster/registry.yaml"),
-         image("busybox", "deploy/sandbox-cluster/node-setup.yaml"), image("busybox", "deploy/sandbox-cluster/telemetry.yaml")),
+         image("docker.io/library/busybox", "deploy/sandbox-cluster/node-setup.yaml"),
+         image("docker.io/library/busybox", "deploy/sandbox-cluster/telemetry.yaml")),
         match=r"\d+\.\d+"),
     Row("busybox-keycloak", "oci:docker.io/library/busybox", 1,  # Keycloak's pod waits with it for the database
         ((APP, r'repository: docker\.io/busybox\n      tag: "%s"' % _V),), match=r"\d+\.\d+"),

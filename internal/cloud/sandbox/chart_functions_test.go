@@ -22,10 +22,11 @@ import (
 // the only render change since 0.2.5 is the warming deny-all's two empty rules ([] -> [{}], #857), which Cilium needs
 // to accept the policy; no image, script, mount or other object moved. Chart 0.2.8 re-pinned them again: the version and
 // checksum of runsc and the busybox and pause images, five lines of node-setup, sandbox-telemetry and template-prepull. Chart
-// 0.3.2 did it for agent-sandbox v1.0.13: the image of its controller and one optional field of the SandboxWarmPool CRD.
+// 0.3.2 did it for agent-sandbox v1.0.13: the image of its controller and one optional field of the SandboxWarmPool CRD. Chart
+// 0.3.3 did it for the tenant pod policy's rule on tolerations.
 var chart010 = map[string]string{
-	"shared":   "8f64e67c9f46a193e5cd61e8fb9f9772bb1ab8bdbb4a5856db43250e9d1f8c1c",
-	"separate": "0ff3d70b387592ca87f291bba5f3e5cb093fe9d25b96e7d513ef1f20af6f50b3",
+	"shared":   "89cec0c5c1d78f1d9c84c61b2af2a0563d1f375f70e022d3e3f99362d6879006",
+	"separate": "080f781c51767e59224e92128177d9b3dba82618575d2a8feeed723492889a3c",
 }
 
 const proxyImage010 = "image: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:v0.11.0-rc.1@sha256:afc0e6e53262ce517d341c428093f7e81106272dda9af0dda6297498bca0e37e"

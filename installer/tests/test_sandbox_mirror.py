@@ -5,6 +5,7 @@ its hand-over to the portal (stage 60), the portal pin read with its fail-closed
 
 Run with the installer venv: python installer/tests/test_sandbox_mirror.py
 """
+import base64
 import copy
 import json
 import os
@@ -18,6 +19,7 @@ from pathlib import Path
 
 import yaml
 from ansible.parsing.dataloader import DataLoader
+from ansible.parsing.splitter import split_args
 from ansible.plugins.loader import filter_loader, init_plugin_loader
 from ansible.template import Templar
 
@@ -138,6 +140,47 @@ class MirrorAccountTests(unittest.TestCase):
             t = Templar(loader=DataLoader(), variables=variables)
             self.assertEqual(t.template(hand["vars"]["pc_sbx_row"]), row)
             self.assertEqual(t.template("{{ " + create["when"][-1] + " }}"), register)
+
+
+class ImageCopyTests(unittest.TestCase):
+    """Stage 55 gives skopeo its logins in a file that only its user reads, never as arguments, and removes the file."""
+
+    def copy_with(self, name, item, env):
+        play = next(p for p in STAGE55 if any(t.get("name") == name for t in p.get("tasks", [])))
+        text = task(play, name)["ansible.builtin.shell"]
+        split_args(text)  # raises where Ansible would refuse the whole playbook: it counts quotes, also in comments, and Jinja braces
+        body = Templar(loader=DataLoader(), variables={"item": item}).template(DataLoader().load(yaml.safe_dump({"s": text}))["s"])
+        with tempfile.TemporaryDirectory() as d:
+            stub = Path(d) / "bin/skopeo"
+            stub.parent.mkdir()
+            (Path(d) / "tmp").mkdir()
+            # The first inspect finds nothing, so the image is copied.
+            stub.write_text("""#!/bin/bash
+echo "$@" >>"$OUT/argv"
+while [ $# -gt 0 ]; do case "$1" in --authfile|--dest-authfile|--src-authfile) stat -c %a "$2" >>"$OUT/mode"; cat "$2" >"$OUT/$1";; esac; shift; done
+[ -e "$OUT/once" ] || { touch "$OUT/once"; exit "${FIRST:-0}"; }
+""")
+            stub.chmod(0o755)
+            run = subprocess.run(["bash", "-c", body], capture_output=True, text=True,
+                                 env={"PATH": "%s:%s" % (stub.parent, os.environ["PATH"]), "OUT": d, "TMPDIR": d + "/tmp", "CERTS": "/certs", **env})
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(list((Path(d) / "tmp").iterdir()), [])
+            self.assertEqual(set((Path(d) / "mode").read_text().split()), {"600"})
+            auths = {k.name: {h: base64.b64decode(v["auth"]).decode() for h, v in json.loads(k.read_text())["auths"].items()}
+                     for k in Path(d).glob("--*authfile")}
+            return (Path(d) / "argv").read_text(), auths
+
+    def test_no_login_in_the_arguments(self):
+        for name, first, env in [
+                ("Copy the pinned images in", "1", {"SOURCE": "ghcr.io/example/base@" + D1, "TAGGED": REG + "/library/base:1", "TARGET": REG + "/library/base@" + D1}),
+                ("Copy the release's sandbox-proxy in", "0", {"SOURCE": "ghcr.io/example/proxy:v1", "HOST": REG})]:
+            for creds in ("", "reader:src-password"):
+                with self.subTest(name=name, creds=creds):
+                    argv, auths = self.copy_with(name, {}, {"ADMIN": "admin-password", "SRC_CREDS": creds, "FIRST": first, **env})
+                    self.assertIn("copy --all", argv)
+                    self.assertNotIn("password", argv)
+                    want = {REG: "admin:admin-password", **({"ghcr.io": creds} if creds else {})}
+                    self.assertEqual(auths, {k: want for k in ["--authfile", "--dest-authfile"] + ["--src-authfile"] * bool(creds)})
 
 
 class PinMergeTests(unittest.TestCase):

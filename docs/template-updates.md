@@ -68,7 +68,9 @@ add the integration for higher limits). A token cannot override a blocked or wit
   primary (403/429 + `X-RateLimit-Remaining: 0`) or secondary (`Retry-After`) limit becomes HTTP 429
   with the reset/retry time. Discovery results are cached for 2 minutes for the same GitHub integration,
   token and set of sandbox names. Replacing the integration or its token makes the next discovery ask
-  GitHub again. Removing it switches discovery back to public VM images. **Check now** bypasses the cache.
+  GitHub again. Removing it switches discovery back to public VM images. **Check now** bypasses the cache
+  (`?refresh=1`, which needs `admin:service:manage`). The state of the integration (`GET …/template-updates/status`) is
+  kept for one minute for the same integration and token.
 
 ## 2. Discovery (read-only)
 
@@ -359,8 +361,8 @@ serves); the anonymous pull token is never passed there.
 
 ### The page and the API
 
-`GET /api/v1/admin/template-updates/catalog` (`admin:service:read`, `?refresh=1` forces a pointer
-read; no GitHub integration needed) returns mode, source, serial, signed time, age, source commit
+`GET /api/v1/admin/template-updates/catalog` (`admin:service:read`; `?refresh=1` forces a pointer
+read and needs `admin:service:manage`; no GitHub integration needed) returns mode, source, serial, signed time, age, source commit
 and run, digest, the verification result or the refusal reason, the compiled floor, the `recovery`
 mark of the serial reset, and the entries with their approval state (`builtin`, `new`, `approved`,
 `changed`, `rejected`, `unsupported`, `gone`), the trust hash, the row `revision` the decision
@@ -1421,7 +1423,7 @@ hand-over = first install: nothing to read.
 | Action | Permission | Built-in roles |
 |---|---|---|
 | See the page, discovery, placement, history, template states, blocklist, the publish-on-all-nodes report | `admin:service:read` | SUPER_ADMIN, ADMIN, SUPPORT, VIEWER |
-| Start a VM import, run a smoke test, publish, publish on all nodes, withdraw, delete a withdrawn template | `admin:service:manage` | SUPER_ADMIN, ADMIN |
+| Check now (`?refresh=1`), start a VM import, run a smoke test, publish, publish on all nodes, withdraw, delete a withdrawn template | `admin:service:manage` | SUPER_ADMIN, ADMIN |
 | See the images with the NVIDIA driver and their jobs | `admin:service:read` | SUPER_ADMIN, ADMIN, SUPPORT, VIEWER |
 | Add the NVIDIA driver to an image (with the licence and the GeForce switch), delete such an image | `admin:service:manage` | SUPER_ADMIN, ADMIN |
 | Approve / reject / reset a catalog entry, reset the catalog serial (§2a) | `admin:service:manage` | SUPER_ADMIN, ADMIN |

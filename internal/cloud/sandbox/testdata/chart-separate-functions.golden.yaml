@@ -669,9 +669,10 @@ spec:
   - expression: 'variables.ctrs.all(c, !has(c.ports) || c.ports.all(p, !has(p.hostPort) || p.hostPort == 0))'
     message: tenant containers may not use hostPort
   # The RuntimeClass adds proxcloud.io/sandbox; a pod of its own may not tolerate proxcloud.io/unsecured (a node whose
-  # VM firewall is not written yet) or every taint at once.
-  - expression: '!has(object.spec.tolerations) || object.spec.tolerations.all(t, has(t.key) && t.key != "" && t.key != "proxcloud.io/unsecured")'
-    message: tenant pods may not tolerate proxcloud.io/unsecured or every taint
+  # VM firewall is not written yet), proxcloud.io/sandbox-system (the nodes of the platform's own pods) or every taint
+  # at once.
+  - expression: '!has(object.spec.tolerations) || object.spec.tolerations.all(t, has(t.key) && t.key != "" && t.key != "proxcloud.io/unsecured" && t.key != "proxcloud.io/sandbox-system")'
+    message: tenant pods may not tolerate proxcloud.io/unsecured, proxcloud.io/sandbox-system or every taint
   # A function pod (the fn-* namespaces) gets less than a sandbox pod: no service account token and no volume of any
   # kind. A volume is how a Secret, a projected token or a host path would get into it; its own secrets arrive as
   # environment, and it mounts no runtime directory.

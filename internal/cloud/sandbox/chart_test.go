@@ -165,7 +165,7 @@ func TestSandboxChartEqualsTheInstallerFiles(t *testing.T) {
 			return nil
 		}
 		gotDS, wantDS := find(t, docs, "DaemonSet", "node-setup"), find(t, inst["node-setup.yaml"], "DaemonSet", "node-setup")
-		for _, k := range []string{"env", "command", "args", "volumeMounts", "securityContext", "readinessProbe"} {
+		for _, k := range []string{"image", "env", "command", "args", "volumeMounts", "securityContext", "readinessProbe"} {
 			if g, w := container(gotDS, "setup")[k], container(wantDS, "setup")[k]; !reflect.DeepEqual(g, w) {
 				t.Errorf("%s: node-setup container %s\n got %v\nwant %v", mode, k, g, w)
 			}
@@ -196,7 +196,7 @@ func TestSandboxChartEqualsTheInstallerFiles(t *testing.T) {
 			}
 		}
 		gc, wc := gotT["containers"].([]any)[0].(map[string]any), wantT["containers"].([]any)[0].(map[string]any)
-		for _, k := range []string{"command", "env", "securityContext", "volumeMounts"} {
+		for _, k := range []string{"image", "command", "env", "securityContext", "volumeMounts"} {
 			if !reflect.DeepEqual(gc[k], wc[k]) {
 				t.Errorf("%s: telemetry container %s differs", mode, k)
 			}

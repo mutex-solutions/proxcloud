@@ -77,6 +77,11 @@ func TestGate(t *testing.T) {
 	if got := run(&httpx.RequestContext{}); got != 403 {
 		t.Errorf("empty/non-admin credential (filtered provider key): want 403, got %d", got)
 	}
+	// With no client id set, a token of the realm that names no client is not the Admin API's either.
+	h.apiClientID = ""
+	if got := run(&httpx.RequestContext{Issuer: "https://auth/realms/master", Sub: "u1"}); got != 403 {
+		t.Errorf("bearer without a client, no client id configured: want 403, got %d", got)
+	}
 }
 
 // A path or method the Admin API does not serve answers in its own error shape, not in that of the router it is

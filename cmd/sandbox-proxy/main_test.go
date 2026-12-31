@@ -189,14 +189,14 @@ func TestFunctionInternalSources(t *testing.T) {
 
 func TestInternalSourcesParse(t *testing.T) {
 	for in, want := range map[string]string{
-		"": "[]", " , ": "[]", "10.0.0.0/8": "[10.0.0.0/8]", "10.1.2.3/8, 100.64.0.0/10": "[10.0.0.0/8 100.64.0.0/10]",
+		"": "[]", "10.0.0.0/8": "[10.0.0.0/8]", "10.1.2.3/8, 100.64.0.0/10": "[10.0.0.0/8 100.64.0.0/10]",
 		"127.0.0.0/8,::1/128,fd00::/8": "[127.0.0.0/8 ::1/128 fd00::/8]",
 	} {
 		if got, err := internalSources(in); err != nil || fmt.Sprint(got) != want {
 			t.Errorf("%q: %v %v, want %s", in, got, err, want)
 		}
 	}
-	for _, in := range []string{"10.0.0.1", "10.0.0.0/33", "fe80::/10%eth0", "ten", "10.0.0.0/8;192.168.0.0/16"} {
+	for _, in := range []string{"10.0.0.1", "10.0.0.0/33", "fe80::/10%eth0", "ten", "10.0.0.0/8;192.168.0.0/16", ",", "  ", " , "} {
 		if got, err := internalSources(in); err == nil {
 			t.Errorf("%q: %v, want an error", in, got)
 		}
