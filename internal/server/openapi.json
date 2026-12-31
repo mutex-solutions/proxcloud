@@ -17869,7 +17869,7 @@
   "/api/v1/admin/service/{id}/media-attempts/{mediaId}/resolve": {
    "post": {
     "summary": "Resolve an inspected ISO copy (signed-in admin:service:manage)",
-    "description": "Recheck a checking row on the original site and audit the outcome. Neither uploads nor deletes a file.",
+    "description": "Recheck a checking row on the original site (present or absent), or end a removal whose original storage is lost (gone, for a deleting row). Audits the outcome. Neither uploads nor deletes a file.",
     "parameters": [
      {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
      {"name": "mediaId", "in": "path", "required": true, "schema": {"type": "string"}}
@@ -17879,7 +17879,7 @@
      "required": ["attempt", "clusterKey", "backing", "outcome"],
      "properties": {
       "projectId": {"type": "string", "description": "Empty for a site catalog row."}, "attempt": {"type": "string"},
-      "clusterKey": {"type": "string"}, "backing": {"type": "string"}, "outcome": {"enum": ["present", "absent"]}
+      "clusterKey": {"type": "string"}, "backing": {"type": "string"}, "outcome": {"enum": ["present", "absent", "gone"]}
      }
     }}}},
     "responses": {"200": {"$ref": "#/components/responses/Success"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}

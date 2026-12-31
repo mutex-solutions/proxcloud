@@ -43,12 +43,8 @@ func (h *Handler) importCatalogMedia(ctx context.Context, es *externalservice.Ex
 	if _, err := qualifiedNode(ctx, ps.C, es.PVEMediaSettings().Storage); err != nil {
 		return row, false, err
 	}
-	// The download outlasts a closed page or a gateway timeout, but not an API drain. The stage bounds its duration.
-	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	ctx, cancel := h.detachedMedia(ctx)
 	defer cancel()
-	if h.mediaUploadLife != nil {
-		defer context.AfterFunc(h.mediaUploadLife, cancel)()
-	}
 	row = media.Row{ID: pgdoc.NewID(), ServiceID: es.ID, Name: release.Name, State: media.Fetching, Source: media.CatalogSource,
 		CatalogReleaseID: releaseID, AcceptedBy: actor, AcceptedAt: time.Now().UTC()}
 	stage := h.mediaURLStage(nil, es, &row)

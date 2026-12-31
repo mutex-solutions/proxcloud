@@ -433,8 +433,9 @@ export function ServerDetailPage() {
           disabled={!!mediaReason || act.isPending} describedBy={mediaReason ? "iso-change-reason" : undefined}
           onAttach={(data) => act.mutate({ action: "ATTACH_MEDIA", data })} />}
         {attachedISO && canUseISO && <p className="text-muted-foreground">To start from an ISO attached as boot disc, choose Boot from ISO, start the server and open the console.</p>}
-        {attachedISO && <div className="flex flex-wrap items-center gap-2">
-          {canUseISO && <Button variant="outline" size="sm" disabled={!!mediaReason || act.isPending}
+        {!attachedISO && !ejectReason && <p className="text-muted-foreground">If an attach could not be confirmed, its ISO stays reserved for this server. Eject it to free the ISO.</p>}
+        {(attachedISO || !ejectReason) && <div className="flex flex-wrap items-center gap-2">
+          {attachedISO && canUseISO && <Button variant="outline" size="sm" disabled={!!mediaReason || act.isPending}
             aria-describedby={mediaReason ? "iso-change-reason" : undefined}
             onClick={() => act.mutate({ action: "BOOT_FROM_MEDIA", data: {} })}>Boot from ISO</Button>}
           <Button variant="outline" size="sm" disabled={!!ejectReason || act.isPending}

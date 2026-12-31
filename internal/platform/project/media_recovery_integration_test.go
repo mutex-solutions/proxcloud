@@ -279,6 +279,55 @@ func TestMediaRecovery(t *testing.T) {
 	if _, err := repo.Get(ctx, es.ID, present.ProjectID, present.ID); !errors.Is(err, media.ErrNotFound) {
 		t.Fatalf("delete not resumed: %v", err)
 	}
+	// The storage was repointed while a removal was pending: only the operator can say that the copy is gone.
+	for _, source := range []string{media.URLSource, media.CatalogSource} {
+		stuck := newStage(source, media.Checking, up)
+		a := stuck.Attempts[0]
+		stuck, err := repo.Edit(ctx, es.ID, stuck.ProjectID, stuck.ID, func(r *media.Row) error {
+			r.State, r.StagingBytes, r.Volume, r.Node, r.ReadyAt = media.Deleting, 0, "iso:iso/"+a.Name, a.Node, time.Now().Add(-time.Hour).UTC()
+			r.Attempts[0].Settled, r.Attempts[0].CTime = true, 1234
+			if source == media.CatalogSource {
+				r.AcceptedBy, r.AcceptedAt, r.CatalogReleaseID, r.CatalogProvenance = "operator", time.Now(), "release", &media.CatalogProvenance{ReleaseID: "release"}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		gone := MediaResolution{ProjectID: stuck.ProjectID, Attempt: a.Name, ClusterKey: cluster, Backing: backing, Outcome: "gone", Actor: "manager"}
+		file, fault = a.Name, ""
+		if _, err := h.ResolveMedia(ctx, es, stuck.ID, gone); !errors.Is(err, media.ErrState) {
+			t.Fatalf("%s: wrote off a file that is still there: %v", source, err)
+		}
+		fault = "backing"
+		if err := h.withMediaLock(ctx, stuck.ID, func(ctx context.Context) error {
+			return h.removeMediaLocked(ctx, es, stuck.ProjectID, stuck.ID)
+		}); !errors.Is(err, media.ErrState) || get(stuck).State != media.Deleting {
+			t.Fatalf("%s: removal on another storage: %v", source, err)
+		}
+		other := gone
+		other.Backing = "other"
+		if _, err := h.ResolveMedia(ctx, es, stuck.ID, other); !errors.Is(err, media.ErrState) {
+			t.Fatalf("%s: wrong backing accepted: %v", source, err)
+		}
+		if state, err := h.ResolveMedia(ctx, es, stuck.ID, gone); err != nil || state != "deleted" {
+			t.Fatalf("%s: %s, %v", source, state, err)
+		}
+		if _, err := repo.Get(ctx, es.ID, stuck.ProjectID, stuck.ID); !errors.Is(err, media.ErrNotFound) {
+			t.Fatalf("%s: row left: %v", source, err)
+		}
+		if n, err := h.audit.Count(ctx, audit.Filter{ActorID: "manager", Action: "RESOLVE_ISO_COPY", ResourceID: stuck.ID}); err != nil || n != 1 {
+			t.Fatalf("%s: audit count %d: %v", source, n, err)
+		}
+		charges := int64(1)
+		if source == media.CatalogSource {
+			charges = 0
+		}
+		if n, err := db.C("cloudResourceHistory").Count(ctx, pgdoc.M{"cloudResourceId": "media-" + stuck.ID}); err != nil || n != charges {
+			t.Fatalf("%s: final storage charge recorded %d times: %v", source, n, err)
+		}
+	}
+	fault, file = "", ""
 	// Both files were stored, but only the removed one has an end to bill.
 	if get(known).Meter() == nil {
 		t.Fatal("recovered copy is not billed")

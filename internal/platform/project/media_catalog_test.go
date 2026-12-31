@@ -395,10 +395,7 @@ func TestCatalogImportJournalAndAcknowledgement(t *testing.T) {
 			if err := repo.ReleaseExcept(ctx, serviceID, "project-b", last, nil); !errors.Is(err, media.ErrState) {
 				t.Fatalf("released an uncertain attachment: %v", err)
 			}
-			if err := repo.AttachIntent(ctx, serviceID, "", row.ID, last, "nonce", false); err != nil {
-				t.Fatal(err)
-			}
-			if err := repo.ReleaseExcept(ctx, serviceID, "project-b", last, nil); err != nil {
+			if err := repo.Ejected(ctx, serviceID, "project-b", last); err != nil {
 				t.Fatal(err)
 			}
 			for _, block := range []*atomic.Bool{&changedBacking, &changedFile, &currentRef, &pendingRef} {

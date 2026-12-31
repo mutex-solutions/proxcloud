@@ -132,17 +132,48 @@ type MediaResolution struct {
 // ResolveMedia is operator-only. Neither the operator nor recovery supplies a
 // provider path or task ID. Those always come from the locked journal.
 func (h *Handler) ResolveMedia(ctx context.Context, es *externalservice.ExternalService, id string, in MediaResolution) (string, error) {
-	var state string
+	state := "deleted"
 	err := h.withMediaLock(ctx, id, func(ctx context.Context) error {
 		row, err := h.mediaRepo.Get(ctx, es.ID, in.ProjectID, id)
 		if err != nil {
 			return err
+		}
+		if in.Outcome == "gone" {
+			return h.writeOffMediaLocked(ctx, es, row, &in)
 		}
 		row, err = h.reconcileMediaLocked(ctx, es, row, &in)
 		state = row.State
 		return err
 	})
 	return state, err
+}
+
+// writeOffMediaLocked ends a removal whose original storage can no longer be read: the operator declares the copy gone.
+// It ends the charge and drops the row. It deletes no file, and refuses while the original storage still shows the file.
+func (h *Handler) writeOffMediaLocked(ctx context.Context, es *externalservice.ExternalService, row media.Row, in *MediaResolution) error {
+	if row.State != media.Deleting || len(row.Attempts) != 1 || in.Actor == "" || h.audit == nil ||
+		in.Attempt != row.Attempts[0].Name || in.ClusterKey != row.ClusterKey || in.Backing != row.Attempts[0].Backing {
+		return media.ErrState
+	}
+	ctx, ps, unlock, err := h.lockMediaRecovery(ctx, es)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if file, err := mediaOnOriginalBacking(ctx, ps.C, row, row.Attempts[0]); err == nil && file != nil {
+		return media.ErrState
+	}
+	return h.cloud.DB().WithTx(ctx, func(ctx context.Context) error {
+		if row.ProjectID != "" {
+			err = h.mediaRepo.DeleteStored(ctx, row, time.Now().UTC())
+		} else if _, err = h.mediaRepo.Edit(ctx, es.ID, "", row.ID, func(r *media.Row) error { r.Volume = ""; return nil }); err == nil {
+			err = h.mediaRepo.DeleteCatalog(ctx, es.ID, row.ID)
+		}
+		if err != nil {
+			return err
+		}
+		return h.auditMediaResolution(ctx, row, in)
+	})
 }
 
 func (h *Handler) auditMediaResolution(ctx context.Context, row media.Row, in *MediaResolution) error {

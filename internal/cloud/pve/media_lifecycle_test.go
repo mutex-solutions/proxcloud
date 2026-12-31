@@ -14,7 +14,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 )
 
-func mediaLifecycleFake(t *testing.T, b *buildCluster, cfg VMConfig, running *bool, refuse bool) (*Service, *discFake) {
+func mediaLifecycleFake(t *testing.T, b *buildCluster, cfg VMConfig, running *bool, refuse int) (*Service, *discFake) {
 	t.Helper()
 	task := say(fmt.Sprintf(`{"data":%q}`, buildUPID))
 	get := func(w http.ResponseWriter, r *http.Request) {
@@ -33,8 +33,8 @@ func mediaLifecycleFake(t *testing.T, b *buildCluster, cfg VMConfig, running *bo
 			fmt.Fprintf(w, `{"data":{"status":%q,"name":"server","tags":%q}}`, state, cfg.Str("tags"))
 		},
 		"POST " + mediaVM + "/config": func(w http.ResponseWriter, r *http.Request) {
-			if refuse {
-				w.WriteHeader(403)
+			if refuse != 0 {
+				w.WriteHeader(refuse)
 				return
 			}
 			_ = r.ParseForm()
@@ -78,7 +78,7 @@ func TestMediaInstallLifecycle(t *testing.T) {
 	ctx := t.Context()
 	cfg := mediaConfigFixture()
 	running := false
-	s, f := mediaLifecycleFake(t, &buildCluster{}, cfg, &running, false)
+	s, f := mediaLifecycleFake(t, &buildCluster{}, cfg, &running, 0)
 	f.row.UsedBy = nil
 	change := func(action string) error {
 		return s.ChangeMedia(ctx, "p1", "500", MediaChange{Action: action, ServerID: testServerID, Slot: "sata4", MediaID: testDiscID, Installed: true})
@@ -244,14 +244,14 @@ func TestMediaCatalogPreservesVerifiedLegacyMountWithoutGrantingClaims(t *testin
 }
 
 func TestMediaInstallRollbackCleansOnlyCustomerDisc(t *testing.T) {
-	for _, refuse := range []bool{false, true} {
+	for _, refuse := range []int{0, 403} {
 		b := &buildCluster{}
 		cfg := mediaConfigFixture()
 		running := true
 		s, f := mediaLifecycleFake(t, b, cfg, &running, refuse)
 		f.row.State = media.Deleting
 		err := s.RollbackServerSnapshot(t.Context(), "p1", "500", "old", func(string) bool { return false }, func(context.Context, VMConfig, VMConfig) error { return nil })
-		if refuse {
+		if refuse != 0 {
 			if err == nil || b.started != 0 || len(f.row.UsedBy) != 1 {
 				t.Fatalf("uncertain cleanup restarted or released: %v", err)
 			}
@@ -276,7 +276,7 @@ func TestRescueAttachRechecksStoppedBeforeClaim(t *testing.T) {
 	cfg := mediaConfigFixture()
 	cfg["tags"] = TagManaged
 	running := true // started between admission and the final status read
-	s, f := mediaLifecycleFake(t, &buildCluster{}, cfg, &running, false)
+	s, f := mediaLifecycleFake(t, &buildCluster{}, cfg, &running, 0)
 	f.row.UsedBy = nil
 	vm := &ClusterResource{Node: "pve1", VMID: 500}
 	err := s.reconcileMedia(t.Context(), "p1", vm, cfg, MediaChange{Action: "ATTACH_MEDIA", ServerID: testServerID, Slot: "sata4", MediaID: testDiscID})
@@ -288,7 +288,7 @@ func TestRescueAttachRechecksStoppedBeforeClaim(t *testing.T) {
 func TestMediaInstallClaimsSurviveUnknownAttach(t *testing.T) {
 	cfg := mediaConfigFixture()
 	running := false
-	s, f := mediaLifecycleFake(t, &buildCluster{}, cfg, &running, true)
+	s, f := mediaLifecycleFake(t, &buildCluster{}, cfg, &running, 502)
 	f.row.UsedBy = nil
 	err := s.ChangeMedia(t.Context(), "p1", "500", MediaChange{Action: "ATTACH_MEDIA", ServerID: testServerID, Slot: "sata4", MediaID: testDiscID})
 	if err == nil || len(f.row.UsedBy) != 1 || f.row.PendingAttach[testServerID] == "" || cfg.Str("sata4") != "" {
@@ -297,6 +297,51 @@ func TestMediaInstallClaimsSurviveUnknownAttach(t *testing.T) {
 	cfg["sata4"] = testDisc + ",media=disk"
 	if err := refuseAttachedMedia(cfg); err == nil {
 		t.Fatal("ambiguous drive allowed")
+	}
+}
+
+// A refused attach reserves nothing. One without a clear answer keeps the disc until an eject reads the server without
+// it, also on a server that never got the tag of a rescue disc, and also when the attach did land.
+func TestMediaUnconfirmedAttachIsFreedByEject(t *testing.T) {
+	installed := mediaConfigFixture().Str("tags")
+	for _, tc := range []struct {
+		name, tags string
+		status     int
+		landed     bool
+	}{
+		{"refused", installed, 403, false},
+		{"unknown, installed from an ISO", installed, 502, false},
+		{"unknown, another server", TagManaged, 502, false},
+		{"unknown but landed", TagManaged, 502, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, running := mediaConfigFixture(), false
+			cfg["tags"] = tc.tags
+			s, f := mediaLifecycleFake(t, &buildCluster{}, cfg, &running, tc.status)
+			f.row.UsedBy = nil
+			change := MediaChange{Action: "ATTACH_MEDIA", ServerID: testServerID, Slot: "sata4", MediaID: testDiscID, ExpectedUUID: "known-uuid"}
+			if err := s.ChangeMedia(t.Context(), "p1", "500", change); err == nil || f.row.HasClaims() == (tc.status == 403) {
+				t.Fatalf("attach: %v, claims %v, pending %v", err, f.row.UsedBy, f.row.PendingAttach)
+			}
+			if tc.landed {
+				cfg["sata4"], cfg["tags"] = testDisc+",media=cdrom", JoinTags(TagManaged, rescuePrefix+testServerID, mediaAttachedTag)
+			}
+			row := f.row
+			s, f = mediaLifecycleFake(t, &buildCluster{}, cfg, &running, 0)
+			f.row = row
+			change = MediaChange{Action: "EJECT_MEDIA", ServerID: testServerID, ExpectedUUID: "known-uuid"}
+			running = true
+			if err := s.ChangeMedia(t.Context(), "p1", "500", change); err == nil || f.row.HasClaims() != row.HasClaims() {
+				t.Fatalf("a running server freed the disc: %v", err)
+			}
+			running = false
+			if err := s.ChangeMedia(t.Context(), "p1", "500", change); err != nil || f.row.HasClaims() || cfg.Str("sata4") != "" {
+				t.Fatalf("eject: %v, claims %v, pending %v, config %v", err, f.row.UsedBy, f.row.PendingAttach, cfg)
+			}
+			if err := f.row.BeginDelete(); err != nil {
+				t.Fatalf("the ISO cannot be deleted: %v", err)
+			}
+		})
 	}
 }
 

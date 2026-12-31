@@ -35,6 +35,7 @@ import { parseSNATSources } from "./parseSNATSources"
 import { CheckRows } from "@/pages/setup/common"
 import { type PVECheck } from "@/pages/setup/shared"
 import { ProviderISOCatalog } from "./ProviderISOCatalog"
+import { ProviderISOCopies } from "./ProviderISOCopies"
 import { ProviderISOSettings } from "./ProviderISOSettings"
 import { ProviderProjectsTab } from "./ProviderProjectsTab"
 import { S3UsagePreview } from "./S3UsagePreview"
@@ -2455,6 +2456,7 @@ export default function CloudProviderDetailPage() {
           <StorageTab id={id} provider={p} />
           <ProviderISOSettings key={`iso-${id}`} id={id} provider={p} onOffers={() => setTab("offers")} />
           <ProviderISOCatalog key={id} id={id} />
+          <ProviderISOCopies key={`copies-${id}`} id={id} />
         </TabsContent>
         <TabsContent value="offers" className="mt-4">
           <OffersTab id={id} provider={p} />
