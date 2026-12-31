@@ -46,6 +46,22 @@ const (
 
 func (r *imageRebuild) leftOut(ix imageIndex) bool { return slices.Contains(r.LeftOut, ix.IndexName) }
 
+// lags reports that the instances still run the image from before the last change of the Application. A pod can name the
+// next image while its container runs the other one, and a runtime that reports only a digest does not show it. image is
+// what runningImage says, or only the image ID of the primary. After a change that was taken back the ID proves nothing,
+// because the old tag can have been pulled again: there the collations tell the two systems apart.
+func (r *imageRebuild) lags(app map[string]any, image string) bool {
+	const collations = " collations"
+	if postgresOSBase(app) != "" {
+		id, _, _ := strings.Cut(image, " ")
+		before, _, _ := strings.Cut(r.Before, " ")
+		return id == before
+	}
+	_, now, asked := strings.Cut(image, collations)
+	_, before, known := strings.Cut(r.Before, collations)
+	return asked && known && now != before
+}
+
 func (ix imageIndex) pending() bool { return !ix.Done && ix.End == "" }
 
 // failed notes how a step ended, and reports a failure.
@@ -203,8 +219,8 @@ func (s *Service) rebuildStatus(ctx context.Context, app, d map[string]any, pods
 	}
 	if len(missing) > 0 {
 		d["missing_indexes"] = missing
-		_, _, all := systemImageState(app, pods())
-		d["can_leave_index_out"] = all
+		_, primary, all := systemImageState(app, pods())
+		d["can_leave_index_out"] = all && !r.lags(app, primary)
 	}
 	return nil
 }
@@ -239,7 +255,7 @@ func (s *Service) missingIndexes(ctx context.Context, projectID, dbID string, le
 		if err != nil {
 			return r, nil, err
 		}
-		if _, _, all := systemImageState(app, pods); !all {
+		if _, primary, all := systemImageState(app, pods); !all || r.lags(app, primary) {
 			return r, nil, conflict("Wait until every instance runs the requested system image")
 		}
 	}
@@ -411,9 +427,7 @@ func (r *imageRebuild) step(ctx context.Context, s *Service, app map[string]any)
 		}
 		r.Phase, r.Switched = "wait", time.Now()
 	case "wait":
-		// A pod can name the new image while its container still runs the old one, and a runtime that reports only a
-		// digest does not show it.
-		if imageErr != nil || postgresOSBase(app) != "" && image == r.Before {
+		if imageErr != nil || r.lags(app, image) {
 			return imagePoll
 		}
 		// Clear every name before starting even one potentially long build, also when the change was taken back: the

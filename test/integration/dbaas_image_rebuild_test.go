@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -30,13 +31,21 @@ const (
 type rebuildAPI struct {
 	*systemImageAPI
 	image, replica string
+	replicas       int    // with the image of replica, one when it is not set
 	running        string // the image the containers still run, on a runtime that reports a digest only
 }
 
 func (a *rebuildAPI) ListPods(context.Context, string, string) ([]map[string]any, error) {
 	var pods []map[string]any
 	for role, image := range map[string]string{"primary": a.image, "replica": a.replica} {
-		if image != "" {
+		count := 1
+		if role == "replica" {
+			count = max(1, a.replicas)
+		}
+		for range count {
+			if image == "" {
+				break
+			}
 			status, id := image, image
 			if a.running != "" {
 				status, id = "sha256:"+strings.Split(a.running, "sha256:")[1], a.running
@@ -163,6 +172,28 @@ func (r *rebuildRig) move(image string) {
 	r.docker("stop", "--signal", "SIGINT", "--time", "60", r.name)
 	r.docker("rm", r.name)
 	r.start(image)
+}
+
+// show has every pod name one image while its container runs another, on a runtime that reports a digest only.
+func (r *rebuildRig) show(asked, running string) {
+	r.api.image, r.api.running = asked, running
+	if r.api.replicas > 0 {
+		r.api.replica = asked
+	}
+}
+
+func (r *rebuildRig) values() map[string]any {
+	return r.api.app["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)["valuesObject"].(map[string]any)
+}
+
+func (r *rebuildRig) scale(instances int) {
+	r.values()["instances"], r.api.replicas = instances, instances-1
+}
+
+// takeBack is the operator who undoes the change of the image in the Application.
+func (r *rebuildRig) takeBack() {
+	delete(r.api.app["metadata"].(map[string]any)["annotations"].(map[string]any), "proxcloud.io/os-base-since")
+	delete(r.values()["postgresql"].(map[string]any), "osBase")
 }
 
 // worker is a process that has just started: nothing is left in its memory.
@@ -499,26 +530,71 @@ func TestImageRebuildLateImage(t *testing.T) {
 }
 
 // The pods name the new image already, their containers run the old one, and the runtime reports only a digest. Nothing may be
-// built, and the restore cutoff stays, until the server is another one than before the change.
+// built or left out, and the restore cutoff stays, until the server is another one than before the change.
 func TestImageRebuildPodAheadOfItsContainer(t *testing.T) {
-	r := newRebuildRig(t)
-	r.sql("postgres", orders+ordersIndex)
-	r.approve()
-	r.until("wait", r.step)
-	since := func() any {
-		return r.api.app["metadata"].(map[string]any)["annotations"].(map[string]any)["proxcloud.io/os-base-since"]
+	for _, instances := range []int{1, 3} {
+		t.Run(strconv.Itoa(instances), func(t *testing.T) {
+			r := newRebuildRig(t)
+			r.sql("postgres", orders+ordersIndex)
+			r.approve()
+			r.until("wait", r.step)
+			r.scale(instances)
+			since := func() any {
+				return r.api.app["metadata"].(map[string]any)["annotations"].(map[string]any)["proxcloud.io/os-base-since"]
+			}
+			cutoff := since()
+			// An index that an earlier job could not build is missing from the start.
+			r.portal(`UPDATE "databaseImageRebuild" SET doc=jsonb_set(doc,'{Indexes,0,Failure}','"the disk is full"')`)
+			name := dbaas.IndexName{Database: "postgres", Name: "public.w_icu"}
+			r.show(rebuildNew, rebuildOld)
+			for range 3 {
+				if row := r.crash(); !strings.HasPrefix(row, "wait") || r.indexes("postgres", "w") != "0" || since() != cutoff {
+					t.Fatalf("went on with the old image: %s, cutoff %v, was %v", row, since(), cutoff)
+				}
+				var refusal *httpx.HTTPError
+				if err := r.svc().LeaveIndexOut(t.Context(), "p1", rebuildID, name); !errors.As(err, &refusal) || refusal.Status != 409 || r.page()["can_leave_index_out"] != false {
+					t.Fatalf("leave offered on the old image: %v", err)
+				}
+			}
+			r.move(rebuildNew)
+			r.show(rebuildNew, rebuildNew)
+			if r.page()["can_leave_index_out"] != true {
+				t.Error("leave not offered on the new image")
+			}
+			r.until("done", r.crash)
+			if since() == cutoff {
+				t.Error("the restore cutoff did not move")
+			}
+			r.sound(true)
+		})
 	}
-	cutoff := since()
-	r.api.image, r.api.running = rebuildNew, rebuildOld
-	for range 3 {
-		if row := r.crash(); !strings.HasPrefix(row, "wait") || r.indexes("postgres", "w") != "0" || since() != cutoff {
-			t.Fatalf("went on with the old image: %s, cutoff %v, was %v", row, since(), cutoff)
-		}
+}
+
+// The same the other way: the change is taken back, and the containers still run the new image.
+func TestImageRebuildTakenBackPodAheadOfItsContainer(t *testing.T) {
+	for _, instances := range []int{1, 3} {
+		t.Run(strconv.Itoa(instances), func(t *testing.T) {
+			r := newRebuildRig(t)
+			r.sql("postgres", orders+ordersIndex)
+			r.approve()
+			r.until("wait", r.step)
+			r.scale(instances)
+			r.move(rebuildNew)
+			r.takeBack()
+			r.show(rebuildOld, rebuildNew)
+			for range 3 {
+				if row := r.crash(); !strings.HasPrefix(row, "wait") || r.indexes("postgres", "w") != "0" {
+					t.Fatalf("went on with the new image: %s", row)
+				}
+			}
+			r.move(rebuildOld)
+			r.show(rebuildOld, rebuildOld)
+			if row := r.until("done", r.crash); !strings.Contains(row, "taken back") {
+				t.Fatal(row)
+			}
+			r.sound(true)
+		})
 	}
-	r.api.running = ""
-	r.move(rebuildNew)
-	r.until("done", r.crash)
-	r.sound(true)
 }
 
 // The operator takes the change back: the job ends on the old image.
@@ -527,8 +603,7 @@ func TestImageRebuildTakenBack(t *testing.T) {
 	r.sql("postgres", orders+ordersIndex)
 	r.approve()
 	r.until("wait", r.step)
-	delete(r.api.app["metadata"].(map[string]any)["annotations"].(map[string]any), "proxcloud.io/os-base-since")
-	delete(r.api.app["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)["valuesObject"].(map[string]any)["postgresql"].(map[string]any), "osBase")
+	r.takeBack()
 	r.api.replica = rebuildNew
 	r.late()
 	if row := r.step(); !strings.HasPrefix(row, "wait") || r.indexes("postgres", "w") != "0" {
@@ -549,8 +624,7 @@ func TestImageRebuildTakenBackAfterTheNewImageRan(t *testing.T) {
 	r.until("wait", r.step)
 	r.move(rebuildNew)
 	r.sql("postgres", ordersIndex)
-	delete(r.api.app["metadata"].(map[string]any)["annotations"].(map[string]any), "proxcloud.io/os-base-since")
-	delete(r.api.app["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)["valuesObject"].(map[string]any)["postgresql"].(map[string]any), "osBase")
+	r.takeBack()
 	r.move(rebuildOld)
 	r.until("create", r.crash)
 	if r.indexes("postgres", "w") != "0" {
