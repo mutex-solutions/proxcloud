@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -39,63 +40,134 @@ func hasRunnerRate(rules []pricing.PricePlanRule) bool {
 	return false
 }
 
-// correctPreviousRunnerMonth touches runner totals only. A send either holds
-// this same profile lock first (and the issued bill is then immutable), or
-// observes all the corrections. Passing `until` as the charge clock prevents
-// a missing previous bill from being opened here.
-func (s *Service) correctPreviousRunnerMonth(ctx context.Context, profile *billing.BillingProfile, bc pricing.BillingContext, services []externalservice.ExternalService, currentStart, observedBy time.Time) error {
-	from := currentStart.AddDate(0, -1, 0)
-	type candidate struct {
-		service string
-		plans   []pricing.PricePlan
-		rules   []pricing.PricePlanRule
-	}
-	var candidates []candidate
+const runnerCorrectionPage = 32
+
+// reconcileRunnerCorrections only reads a bounded page of newly proven late
+// receipts. Completion, rejection and the bill write share the profile lock
+// used by send. A successful batch removes its entries, so oldest-first pages
+// make progress even when newer corrections keep arriving.
+func (s *Service) reconcileRunnerCorrections(ctx context.Context, profile *billing.BillingProfile, bc pricing.BillingContext, services []externalservice.ExternalService, observedBy time.Time) error {
+	providers := map[string]bool{}
 	for _, es := range services {
-		if !es.IsProxmox() {
-			continue
+		if es.IsProxmox() {
+			providers[es.ID] = true
 		}
-		plans, rules, err := s.chargeRules(ctx, profile, es.ID, from, pricing.TimeUnitMinute)
-		if err != nil {
-			return err
-		}
-		if hasRunnerRate(rules) {
-			candidates = append(candidates, candidate{es.ID, plans, rules})
-		}
-	}
-	if len(candidates) == 0 {
-		return nil
 	}
 	db := s.d.Cloud.DB()
 	return db.WithTx(ctx, func(tc context.Context) error {
 		if err := db.LockXact(tc, pricing.ProfileLockKey(profile.ID)); err != nil {
 			return err
 		}
-		open, err := s.d.Pricing.CanCorrectOpenBill(tc, profile.ID, from, currentStart)
-		if err != nil || !open {
+		endedBy, _ := monthBounds(observedBy)
+		page, err := s.d.Cloud.PendingRunnerCorrections(tc, profile.ID, endedBy, observedBy, runnerCorrectionPage)
+		if err != nil || len(page) == 0 {
 			return err
 		}
-		for _, c := range candidates {
-			rows, err := s.runnerTotals(tc, profile.ID, c.service, c.rules, from, currentStart, observedBy)
+		fresh, err := s.d.Billing.FindByID(tc, profile.ID)
+		if err != nil || fresh == nil || fresh.Status != billing.StatusActive {
+			return err
+		}
+		type monthService struct {
+			month   time.Time
+			service string
+		}
+		type correctionBatch struct {
+			from, until time.Time
+			service     string
+			rows        []*billingapi.BillingResource
+		}
+		openMonths := map[time.Time]bool{}
+		checkedMonths := map[time.Time]bool{}
+		batchIndex := map[monthService]int{}
+		var batches []correctionBatch
+		done, err := stageRunnerCorrectionPage(page, fresh.ID, observedBy, providers, func(c cloud.RunnerCorrection, from, until time.Time) error {
+			// Recheck under the same lock in which send decides what goes out.
+			if !checkedMonths[from] {
+				open, err := s.d.Pricing.CanCorrectOpenBill(tc, fresh.ID, from, until)
+				if err != nil {
+					return err
+				}
+				checkedMonths[from], openMonths[from] = true, open
+			}
+			if !openMonths[from] {
+				return nil
+			}
+			h, ok, err := s.d.Cloud.RunnerCorrectionHistory(tc, c)
+			if err != nil || !ok {
+				return err
+			}
+			b := runnerCorrectionTotal(c, h, from, until, observedBy)
+			if b == nil {
+				return nil
+			}
+			key := monthService{from, c.Service}
+			at, seen := batchIndex[key]
+			if !seen {
+				at = len(batches)
+				batchIndex[key] = at
+				batches = append(batches, correctionBatch{from: from, until: until, service: c.Service})
+			}
+			batches[at].rows = append(batches[at].rows, b)
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		for _, b := range batches {
+			plans, rules, err := s.chargeRules(tc, fresh, b.service, b.from, pricing.TimeUnitMinute)
 			if err != nil {
 				return err
 			}
-			if len(rows) == 0 {
-				continue
+			if !hasRunnerRate(rules) {
+				continue // no assigned rate: do not invent or hold a charge
 			}
-			adjust, err := s.billAdjuster(tc, profile, c.plans, c.service, from, currentStart)
+			adjust, err := s.billAdjuster(tc, fresh, plans, b.service, b.from, b.until)
 			if err != nil {
 				return err
 			}
-			rc := pricing.RatingContext{TimeUnit: pricing.TimeUnitMinute, CycleTimestamp: currentStart}
-			_, err = pricing.ChargeBillingResources(tc, s.d.Pricing, s.d.Engine, rc, bc, profile.ID, c.rules, pricing.FromAPIResources(rows), from, currentStart, currentStart, profile.Currency, adjust)
-			if errors.Is(err, pricing.ErrChargeReconciliation) {
-				return nil // immutable issued cycle, never queue a retry into a different month
+			rc := pricing.RatingContext{TimeUnit: pricing.TimeUnitMinute, CycleTimestamp: b.until}
+			_, err = pricing.ChargeBillingResources(tc, s.d.Pricing, s.d.Engine, rc, bc, fresh.ID, rules, pricing.FromAPIResources(b.rows), b.from, b.until, b.until, fresh.Currency, adjust)
+			if err != nil && !errors.Is(err, pricing.ErrChargeReconciliation) {
+				return err
 			}
-			if err != nil {
+		}
+		for _, id := range done {
+			if err := s.d.Cloud.FinishRunnerCorrection(tc, id); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+}
+
+func runnerCorrectionTotal(c cloud.RunnerCorrection, h cloud.History, from, until, observedBy time.Time) *billingapi.BillingResource {
+	proof, _ := h.Data["evidenceRecordedAt"].(string)
+	recordedAt, err := time.Parse(time.RFC3339Nano, proof)
+	if h.ID != c.ID || h.ServiceID != c.Service || h.DeletedAt == nil || !h.DeletedAt.Equal(c.Archive) || err != nil || !recordedAt.Equal(c.Proof) {
+		return nil
+	}
+	return billingresource.RunnerJobTotal(h, c.Profile, from, until, observedBy)
+}
+
+func stageRunnerCorrectionPage(page []cloud.RunnerCorrection, profile string, observedBy time.Time, providers map[string]bool,
+	stage func(cloud.RunnerCorrection, time.Time, time.Time) error) ([]string, error) {
+	var done []string
+	for _, c := range page {
+		if c.ID == "" || c.Profile != profile || c.Proof.After(observedBy) {
+			continue // never remove a foreign or future receipt
+		}
+		from, until := monthBounds(c.Archive)
+		if c.Archive.IsZero() || c.Proof.Before(c.Archive) || !providers[c.Service] {
+			done = append(done, c.ID)
+			continue
+		}
+		if until.After(observedBy) {
+			continue // defer in-month entries until the original month ends
+		}
+		if err := stage(c, from, until); err != nil {
+			return nil, err // no progress may be committed from this batch
+		}
+		done = append(done, c.ID)
+	}
+	return done, nil
 }

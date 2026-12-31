@@ -37,7 +37,7 @@ func (s *Store) ensureMeter(ctx context.Context) error {
 	if err := s.cloud.Ensure(ctx); err != nil {
 		return err
 	}
-	for _, table := range []string{"project", "organization", "billingProfile", "externalService", "runnerUsageClaim"} {
+	for _, table := range []string{"project", "organization", "billingProfile", "externalService", "runnerUsageClaim", "runnerUsageCorrection"} {
 		if err := s.db.C(table).Ensure(ctx); err != nil {
 			return err
 		}

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
@@ -99,12 +100,93 @@ func (r *Repo) RecordRunnerJob(ctx context.Context, a RunnerJobArchive) (int, er
 			return errors.New("runner history disappeared during correction")
 		}
 		recorded = a.Minutes
+		if err == nil && recorded > 0 {
+			return r.enqueueRunnerCorrection(tc, *next)
+		}
 		return err
 	})
 	if err != nil {
 		return 0, err
 	}
 	return recorded, nil
+}
+
+// RunnerCorrection contains only the pointer to a positive replacement of an
+// already archived zero. No pending work for regular jobs or legacy history
+// is synthesized, and the old archive still owns month and payer.
+type RunnerCorrection struct {
+	ID      string    `json:"id"`
+	Profile string    `json:"profileId"`
+	Service string    `json:"serviceId"`
+	Archive time.Time `json:"archiveAt"`
+	Proof   time.Time `json:"proofAt"`
+}
+
+// The queue is independent of invoice delivery and is populated atomically
+// with the corrected history. Reads never scan old history for late proof.
+func (r *Repo) enqueueRunnerCorrection(ctx context.Context, h History) error {
+	pending, err := runnerCorrectionOf(h)
+	if err != nil || pending == nil {
+		return err
+	}
+	_, err = r.db.C("runnerUsageCorrection").InsertOne(ctx, pending)
+	return err
+}
+
+func runnerCorrectionOf(h History) (*RunnerCorrection, error) {
+	profile, _ := h.Data["billingProfileId"].(string)
+	if profile == "" {
+		return nil, nil
+	}
+	proof, ok := h.Data["evidenceRecordedAt"].(time.Time)
+	if h.DeletedAt == nil || !ok || proof.Before(*h.DeletedAt) {
+		return nil, errors.New("invalid runner correction evidence")
+	}
+	// Even in-month proof can commit after the closing worker has already
+	// read the archive (e.g. an in-flight delivery just before midnight).
+	return &RunnerCorrection{h.ID, profile, h.ServiceID, h.DeletedAt.UTC(), proof.UTC()}, nil
+}
+
+func (r *Repo) EnsureRunnerCorrections(ctx context.Context) error {
+	t := r.db.C("runnerUsageCorrection")
+	if err := t.Ensure(ctx); err != nil {
+		return err
+	}
+	return t.EnsureIndex(ctx, "profile_archive_proof", false, pgdoc.F("profileId"), pgdoc.IndexField{Field: "archiveAt", Kind: pgdoc.KTime}, pgdoc.IndexField{Field: "proofAt", Kind: pgdoc.KTime})
+}
+
+func (r *Repo) PendingRunnerCorrections(ctx context.Context, profile string, endedBy, observedBy time.Time, limit int64) ([]RunnerCorrection, error) {
+	tx, err := r.db.Tx(ctx)
+	if err != nil {
+		return nil, err // caller owns the payer lock on this transaction
+	}
+	// Match the same timestamp expression as the queue index in the range
+	// predicate; pgdoc's generic range casts timestamps inline instead.
+	rows, err := tx.Query(ctx, `SELECT id,doc FROM "runnerUsageCorrection"
+		WHERE doc->>'profileId'=$1 AND pgdoc_ts(doc->>'proofAt') <= $2 AND pgdoc_ts(doc->>'archiveAt') < $3
+		ORDER BY pgdoc_ts(doc->>'archiveAt'), pgdoc_ts(doc->>'proofAt'), id LIMIT $4`, profile, observedBy, endedBy, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (c RunnerCorrection, err error) {
+		var id string
+		var doc []byte
+		if err = row.Scan(&id, &doc); err == nil {
+			err = pgdoc.Unmarshal(doc, id, &c)
+		}
+		return c, err
+	})
+}
+
+func (r *Repo) RunnerCorrectionHistory(ctx context.Context, c RunnerCorrection) (History, bool, error) {
+	var h History
+	found, err := r.history.Get(ctx, c.ID, &h)
+	return h, found, err
+}
+
+func (r *Repo) FinishRunnerCorrection(ctx context.Context, id string) error {
+	_, err := r.db.C("runnerUsageCorrection").DeleteByID(ctx, id)
+	return err
 }
 
 func (a RunnerJobArchive) correct(old History) (*History, error) {

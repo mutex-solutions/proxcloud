@@ -32,6 +32,10 @@ func TestRunnerArchiveCorrection(t *testing.T) {
 	if err != nil || fixed == nil || !fixed.DeletedAt.Equal(archiveAt) || fixed.ID != old.ID || fixed.Data["billingProfileId"] != "original-payer" || fixed.Data["verifiedMinutes"] != 19 {
 		t.Fatalf("correction = %+v, %v", fixed, err)
 	}
+	queued, err := runnerCorrectionOf(*fixed)
+	if err != nil || queued == nil || queued.ID != old.ID || queued.Profile != "original-payer" || !queued.Archive.Equal(archiveAt) || !queued.Proof.Equal(a.At) {
+		t.Fatalf("queue lost the original month/payer or correction proof: %+v, %v", queued, err)
+	}
 	fixedRow := decode(*fixed)
 	a.Minutes = 20
 	if got, err := a.correct(fixedRow); got != nil || err != nil {
