@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 )
 
 func TestRunnerCorrectionPageUsesOriginalUTCMonthAndRetries(t *testing.T) {
@@ -25,27 +26,31 @@ func TestRunnerCorrectionPageUsesOriginalUTCMonthAndRetries(t *testing.T) {
 	future := mk("future-proof", archive, observed.Add(time.Nanosecond))
 	foreign := mk("another-payer", archive, observed)
 	foreign.Profile = "other"
-	page := []cloud.RunnerCorrection{missing, closed, old, late, current, future, foreign}
-	providers := map[string]bool{"compute": true}
+	noService := mk("unavailable-service", archive, observed)
+	noRate := mk("unavailable-rate", archive, observed)
+	page := []cloud.RunnerCorrection{missing, closed, old, late, current, future, foreign, noService, noRate}
 	transient := errors.New("fixture retry")
-	if done, err := stageRunnerCorrectionPage(page, "payer", observed, providers, func(c cloud.RunnerCorrection, _, _ time.Time) error {
+	if done, err := stageRunnerCorrectionPage(page, "payer", observed, func(c cloud.RunnerCorrection, _, _ time.Time) (bool, error) {
 		if c.ID == late.ID {
-			return transient
+			return false, transient
 		}
-		return nil
+		return true, nil
 	}); !errors.Is(err, transient) || done != nil {
 		t.Fatalf("failed page consumed evidence: %v, %v", done, err)
 	}
 	var staged []string
-	done, err := stageRunnerCorrectionPage(page, "payer", observed, providers, func(c cloud.RunnerCorrection, from, until time.Time) error {
+	done, err := stageRunnerCorrectionPage(page, "payer", observed, func(c cloud.RunnerCorrection, from, until time.Time) (bool, error) {
 		if c.ID == closed.ID || c.ID == missing.ID {
-			return nil // production: CanCorrectOpenBill refuses before any rating
+			return true, nil // production: CanCorrectOpenBill refuses before any rating
+		}
+		if c.ID == noService.ID || c.ID == noRate.ID {
+			return false, nil // production: defer and leave the evidence queued
 		}
 		if !from.Equal(jan.AddDate(0, -1, 0)) || !until.Equal(jan) || until.Location() != time.UTC {
 			t.Fatalf("wrong invoice month: [%v, %v)", from, until)
 		}
 		staged = append(staged, c.ID)
-		return nil
+		return true, nil
 	})
 	if err != nil || !slices.Equal(done, []string{missing.ID, closed.ID, old.ID, late.ID}) || !slices.Equal(staged, []string{old.ID, late.ID}) {
 		t.Fatalf("done=%v staged=%v err=%v", done, staged, err)
@@ -53,11 +58,33 @@ func TestRunnerCorrectionPageUsesOriginalUTCMonthAndRetries(t *testing.T) {
 	// A later page contains only unconsumed work; none may be settled early,
 	// even when the prior UTC month's batch has succeeded.
 	page = slices.DeleteFunc(page, func(c cloud.RunnerCorrection) bool { return slices.Contains(done, c.ID) })
-	if done, err := stageRunnerCorrectionPage(page, "payer", observed, providers, func(cloud.RunnerCorrection, time.Time, time.Time) error {
+	retryAt := observed.Add(runnerCorrectionRetry)
+	for i := range page {
+		if page[i].ID == noService.ID || page[i].ID == noRate.ID {
+			page[i].RetryAt = &retryAt
+		}
+	}
+	if done, err := stageRunnerCorrectionPage(page, "payer", observed, func(cloud.RunnerCorrection, time.Time, time.Time) (bool, error) {
 		t.Fatal("replay re-applied a settled, foreign or future receipt")
-		return nil
+		return false, nil
 	}); err != nil || len(done) != 0 {
 		t.Fatalf("replay consumed %v: %v", done, err)
+	}
+	if done, err := stageRunnerCorrectionPage(page, "payer", retryAt, func(c cloud.RunnerCorrection, _, _ time.Time) (bool, error) {
+		return c.ID == noService.ID || c.ID == noRate.ID, nil // dependencies recovered
+	}); err != nil || !slices.Equal(done, []string{noService.ID, noRate.ID}) {
+		t.Fatalf("deferred work did not recover: %v, %v", done, err)
+	}
+}
+
+func TestRunnerCorrectionRetentionUsesTypedInvoiceLine(t *testing.T) {
+	b := &pricing.Bill{Items: []pricing.BillItem{{ResourceID: "slot", ResourceType: "server"}}}
+	if runnerCorrectionBilled(b, "slot") || runnerCorrectionBilled(nil, "slot") {
+		t.Fatal("unpriced runner evidence could be dropped")
+	}
+	b.Items = append(b.Items, pricing.BillItem{ResourceID: "slot", ResourceType: "runner"})
+	if !runnerCorrectionBilled(b, "slot") {
+		t.Fatal("an existing runner line, even at a free rate, did not settle the receipt")
 	}
 }
 

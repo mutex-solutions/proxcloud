@@ -80,11 +80,14 @@ func TestRunnerInvoiceTotalAndRateGuard(t *testing.T) {
 		t.Fatal("issued bill accepted a new total")
 	}
 	bill := newBill()
+	other := pricing.BillItem{ResourceID: "another-line", ResourceType: "instance", NetAmount: decimal.NewFromInt(7)}
+	bill.Items = append(bill.Items, other)
 	rate(t, b, bill, []pricing.PricePlanRule{valid}, finish)
 	changed := valid
 	changed.Prices = []pricing.PricePlanRulePrice{{AttributeName: RunnerCPUMin, Tiers: []pricing.PriceTier{{Value: &ram}}}, {AttributeName: RunnerMemoryMin, Tiers: []pricing.PriceTier{{Value: &ram}}}}
 	rate(t, b, bill, []pricing.PricePlanRule{changed}, finish.Add(time.Minute))
-	if len(bill.Items) != 1 || bill.Items[0].NetAmount.String() != "0.0856" || *bill.Items[0].TimeUnits.Minute != 0 {
+	if len(bill.Items) != 2 || bill.Items[0].ResourceID != other.ResourceID || !bill.Items[0].NetAmount.Equal(other.NetAmount) ||
+		bill.Items[1].NetAmount.String() != "0.0856" || *bill.Items[1].TimeUnits.Minute != 0 {
 		t.Fatalf("job double-counted, re-rated or capped: %+v", bill.Items)
 	}
 }

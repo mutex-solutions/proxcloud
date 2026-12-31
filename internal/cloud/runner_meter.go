@@ -115,11 +115,12 @@ func (r *Repo) RecordRunnerJob(ctx context.Context, a RunnerJobArchive) (int, er
 // already archived zero. No pending work for regular jobs or legacy history
 // is synthesized, and the old archive still owns month and payer.
 type RunnerCorrection struct {
-	ID      string    `json:"id"`
-	Profile string    `json:"profileId"`
-	Service string    `json:"serviceId"`
-	Archive time.Time `json:"archiveAt"`
-	Proof   time.Time `json:"proofAt"`
+	ID      string     `json:"id"`
+	Profile string     `json:"profileId"`
+	Service string     `json:"serviceId"`
+	Archive time.Time  `json:"archiveAt"`
+	Proof   time.Time  `json:"proofAt"`
+	RetryAt *time.Time `json:"retryAt,omitempty"`
 }
 
 // The queue is independent of invoice delivery and is populated atomically
@@ -144,11 +145,11 @@ func runnerCorrectionOf(h History) (*RunnerCorrection, error) {
 	}
 	// Even in-month proof can commit after the closing worker has already
 	// read the archive (e.g. an in-flight delivery just before midnight).
-	return &RunnerCorrection{h.ID, profile, h.ServiceID, h.DeletedAt.UTC(), proof.UTC()}, nil
+	return &RunnerCorrection{ID: h.ID, Profile: profile, Service: h.ServiceID, Archive: h.DeletedAt.UTC(), Proof: proof.UTC()}, nil
 }
 
-func (r *Repo) EnsureRunnerCorrections(ctx context.Context) error {
-	t := r.db.C("runnerUsageCorrection")
+func EnsureRunnerCorrections(ctx context.Context, db *pgdoc.DB) error {
+	t := db.C("runnerUsageCorrection")
 	if err := t.Ensure(ctx); err != nil {
 		return err
 	}
@@ -164,6 +165,7 @@ func (r *Repo) PendingRunnerCorrections(ctx context.Context, profile string, end
 	// predicate; pgdoc's generic range casts timestamps inline instead.
 	rows, err := tx.Query(ctx, `SELECT id,doc FROM "runnerUsageCorrection"
 		WHERE doc->>'profileId'=$1 AND pgdoc_ts(doc->>'proofAt') <= $2 AND pgdoc_ts(doc->>'archiveAt') < $3
+		AND (doc->>'retryAt' IS NULL OR pgdoc_ts(doc->>'retryAt') <= $2)
 		ORDER BY pgdoc_ts(doc->>'archiveAt'), pgdoc_ts(doc->>'proofAt'), id LIMIT $4`, profile, observedBy, endedBy, limit)
 	if err != nil {
 		return nil, err
@@ -186,6 +188,11 @@ func (r *Repo) RunnerCorrectionHistory(ctx context.Context, c RunnerCorrection) 
 
 func (r *Repo) FinishRunnerCorrection(ctx context.Context, id string) error {
 	_, err := r.db.C("runnerUsageCorrection").DeleteByID(ctx, id)
+	return err
+}
+
+func (r *Repo) DeferRunnerCorrection(ctx context.Context, id string, retryAt time.Time) error {
+	_, err := r.db.C("runnerUsageCorrection").SetByID(ctx, id, pgdoc.M{"retryAt": retryAt.UTC()}, nil)
 	return err
 }
 

@@ -186,7 +186,7 @@ func (s *Service) Prepare(ctx context.Context) error {
 	if err := s.d.Pricing.PrepareCharges(ctx); err != nil {
 		return err
 	}
-	if err := s.d.Cloud.EnsureRunnerCorrections(ctx); err != nil {
+	if err := cloud.EnsureRunnerCorrections(ctx, s.d.DB); err != nil {
 		return err
 	}
 	s.prepared = true
@@ -243,6 +243,7 @@ func (s *Service) chargeBillingResource(
 	if timeUnit == pricing.TimeUnitMonth {
 		units = []string{timeUnit}
 	}
+	var runnerRatesConfigured bool
 	for i := range externalServices {
 		es := &externalServices[i]
 		rc := pricing.RatingContext{TimeUnit: timeUnit, CycleTimestamp: cycleTimestamp}
@@ -265,6 +266,7 @@ func (s *Service) chargeBillingResource(
 			return err
 		}
 		if active && timeUnit == pricing.TimeUnitMinute && es.IsProxmox() {
+			runnerRatesConfigured = runnerRatesConfigured || hasRunnerRate(rules)
 			totals, err := s.runnerTotals(ctx, profile.ID, es.ID, rules, cycleStart, cycleEnd, cycleTimestamp)
 			if err != nil {
 				return err
@@ -288,8 +290,15 @@ func (s *Service) chargeBillingResource(
 			}
 		}
 	}
-	if active && timeUnit == pricing.TimeUnitMinute && s.d.DB != nil {
-		return s.reconcileRunnerCorrections(ctx, profile, bc, externalServices, cycleTimestamp)
+	if active && timeUnit == pricing.TimeUnitMinute {
+		if runnerRatesConfigured && cycleTimestamp.Before(cycleEnd) {
+			if err := s.correctPreviousRunnerMonth(ctx, profile, bc, externalServices, cycleStart, cycleTimestamp); err != nil {
+				return err
+			}
+		}
+		if s.d.DB != nil && s.d.Cloud != nil {
+			return s.reconcileRunnerCorrections(ctx, profile, bc, externalServices, cycleTimestamp)
+		}
 	}
 	return nil
 }
