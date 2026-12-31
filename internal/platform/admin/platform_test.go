@@ -171,6 +171,10 @@ func TestSeedRotateEventNamesTheSecrets(t *testing.T) {
 // A rotation that answered 502 after the new credential was stored is audited too, as a failure with both names: the
 // stored cluster-admin credential changed and older token Secrets may still work. One that stored nothing writes none.
 func TestSeedRotateUnfinishedEvent(t *testing.T) {
+	w := httptest.NewRecorder()
+	if !platformStoreErr(w, platformlife.ErrSeedRotating) || w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"seed_credential_rotating"`) {
+		t.Fatalf("a second rotation at once: %d %s", w.Code, w.Body)
+	}
 	r := httptest.NewRequest("POST", "/api/v1/admin/platform/installations/pi-1/seed-credential/rotate", nil)
 	r = r.WithContext(httpx.WithRC(r.Context(), &httpx.RequestContext{Sub: "operator-1"}))
 	inst := func(secret string) *platformlife.Installation {

@@ -7,9 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -624,7 +627,7 @@ func TestSeedPlatformSweepsTokenSecrets(t *testing.T) {
 	p.only(stageSeedPlatform)
 	ns := seedNS + "proxcloud-system/secrets/"
 	for _, name := range []string{"proxcloud-portal-token-g1", "proxcloud-portal-token-g2", "unrelated"} {
-		p.seed.put(ns+name, meta(name, nil))
+		p.seed.put(ns+name, withUID(name))
 	}
 	if end := p.until(6); end != "complete" {
 		t.Fatalf("end %s: %+v", end, p.stage(stageSeedPlatform))
@@ -2104,49 +2107,282 @@ func TestLeaseLossInTheClusterStages(t *testing.T) {
 	}
 }
 
+// withUID is a Secret of the seed as the API server lists it.
+func withUID(name string) map[string]any {
+	obj := meta(name, nil)
+	obj["metadata"].(map[string]any)["uid"] = "uid-of-" + name
+	return obj
+}
+
+const seedTokens = seedNS + "proxcloud-system/secrets/"
+
+// seedRecord is the installation's record as RotateSeed's callers see it: read, and changed by one rotation at a time.
+type seedRecord struct {
+	mu    sync.Mutex
+	in    Installation
+	sec   Secrets
+	fault error // answered by the next store after it wrote (wrote) or without writing
+	wrote bool
+}
+
+func (d *seedRecord) read() (*Installation, *Secrets) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	in, sec, st, kc := d.in, d.sec, *d.in.Status.Seed, *d.sec.SeedKubeconfig
+	in.Status.Seed, sec.SeedKubeconfig = &st, &kc
+	return &in, &sec
+}
+
+func (d *seedRecord) store(_ context.Context, old, next, token string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	fault := d.fault
+	if d.fault = nil; fault != nil && !d.wrote {
+		return fault
+	}
+	if d.in.Status.Seed.TokenSecret != old {
+		return ErrRevConflict
+	}
+	st, kc := *d.in.Status.Seed, *d.sec.SeedKubeconfig
+	st.TokenSecret, kc.Token = next, token
+	d.in.Status.Seed, d.sec.SeedKubeconfig = &st, &kc
+	return fault
+}
+
+func (d *seedRecord) stored(context.Context) (string, error) {
+	in, _ := d.read()
+	return in.Status.Seed.TokenSecret, nil
+}
+
+func (d *seedRecord) rotate(ctx context.Context) error {
+	in, sec := d.read()
+	return RotateSeedCredential(ctx, in, sec, d.store, d.stored)
+}
+
+// newSeedRecord is a seed that holds the first token Secret, and ends a rotated token with its Secret.
+func newSeedRecord(t *testing.T) (*platform, *seedRecord) {
+	p := newPlatform(t, RunApply)
+	_, in, sec := p.state.snapshot()
+	p.seed.put(seedTokens+"proxcloud-portal-token-g1", withUID("proxcloud-portal-token-g1"))
+	p.seed.onDelete = func(path string, _ map[string]any) {
+		delete(p.seed.extra, "rotated-token-of-"+strings.TrimPrefix(path, seedTokens))
+	}
+	return p, &seedRecord{in: *in, sec: *sec}
+}
+
+// works: the stored credential opens the seed and its Secret is there. It answers the generations on the seed.
+func (d *seedRecord) works(t *testing.T, p *platform) []int {
+	t.Helper()
+	in, sec := d.read()
+	c, err := storedSeed(in, sec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := c.ListSecrets(context.Background(), SeedPortalNamespace, "")
+	if err != nil {
+		t.Fatalf("the stored credential %s is refused: %v", in.Status.Seed.TokenSecret, err)
+	}
+	var out []int
+	for _, s := range all {
+		if n, ok := seedTokenGeneration(str(s, "metadata", "name")); ok {
+			out = append(out, n)
+		}
+	}
+	if p.seed.obj(seedTokens+in.Status.Seed.TokenSecret) == nil {
+		t.Fatalf("the stored Secret %s is not on the seed: %v", in.Status.Seed.TokenSecret, out)
+	}
+	slices.Sort(out)
+	return out
+}
+
 // Rotation: the next token Secret is created, its token checked and stored, and only then every older token Secret
 // deleted; a store that refuses (a run started) keeps the old Secret.
 func TestRotateSeedCredential(t *testing.T) {
-	p := newPlatform(t, RunApply)
-	_, in, sec := p.state.snapshot()
-	g1, g2 := seedNS+"proxcloud-system/secrets/proxcloud-portal-token-g1", seedNS+"proxcloud-system/secrets/proxcloud-portal-token-g2"
-	p.seed.put(g1, meta("proxcloud-portal-token-g1", nil))
-	p.seed.put(seedNS+"proxcloud-system/secrets/unrelated", meta("unrelated", nil))
-	err := RotateSeedCredential(context.Background(), in, sec, func(context.Context, string, string, string) error { return ErrRunActive })
-	if !errors.Is(err, ErrRunActive) || p.seed.obj(g1) == nil || p.seed.obj(g2) != nil {
-		t.Fatalf("refused store: %v, old Secret %v, new Secret %v", err, p.seed.obj(g1), p.seed.obj(g2))
+	ctx := context.Background()
+	p, d := newSeedRecord(t)
+	others := []string{"unrelated", "proxcloud-portal-token-gx", "proxcloud-portal-token-g02"}
+	for _, name := range others {
+		p.seed.put(seedTokens+name, withUID(name))
+	}
+	d.fault = ErrRunActive
+	if err := d.rotate(ctx); !errors.Is(err, ErrRunActive) || !slices.Equal(d.works(t, p), []int{1}) {
+		t.Fatalf("refused store: %v, writes %v", err, p.seed.writes)
 	}
 	p.seed.saAllowed = false
-	if err := RotateSeedCredential(context.Background(), in, sec, func(context.Context, string, string, string) error { t.Error("stored"); return nil }); err == nil ||
-		p.seed.obj(g1) == nil || p.seed.obj(g2) != nil {
-		t.Fatalf("a token that is not cluster-admin: %v, new Secret %v", err, p.seed.obj(g2))
+	if err := d.rotate(ctx); err == nil || !slices.Equal(d.works(t, p), []int{1}) || d.in.Status.Seed.TokenSecret != "proxcloud-portal-token-g1" {
+		t.Fatalf("a token that is not cluster-admin: %v, writes %v", err, p.seed.writes)
 	}
 	p.seed.saAllowed = true
-	// A store error that is not a refusal may have committed: the new Secret stays.
-	if err := RotateSeedCredential(context.Background(), in, sec, func(context.Context, string, string, string) error { return errors.New("connection lost") }); err == nil ||
-		p.seed.obj(g1) == nil || p.seed.obj(g2) == nil {
-		t.Fatalf("an ambiguous store error: %v, Secrets %v %v", err, p.seed.obj(g1), p.seed.obj(g2))
-	}
-	var stored []string
-	err = RotateSeedCredential(context.Background(), in, sec, func(_ context.Context, old, next, token string) error {
-		if p.seed.obj(g1) == nil {
-			t.Error("the old Secret was deleted before the new credential was stored")
+	in, sec := d.read()
+	fresh := "rotated-token-of-proxcloud-portal-token-g2"
+	p.seed.onRead = func(path string) {
+		if path == seedTokens+"proxcloud-portal-token-g2" {
+			delete(p.seed.extra, fresh)
 		}
-		stored = []string{old, next, token}
-		return nil
-	})
-	if err != nil || !slices.Equal(stored, []string{"proxcloud-portal-token-g1", "proxcloud-portal-token-g2", "rotated-token-of-proxcloud-portal-token-g2"}) {
-		t.Fatalf("rotation: %v, stored %v", err, stored)
 	}
-	if p.seed.obj(g1) != nil || p.seed.obj(g2) == nil || p.seed.obj(seedNS+"proxcloud-system/secrets/unrelated") == nil ||
-		str(p.seed.obj(g2), "type") != "kubernetes.io/service-account-token" {
-		t.Fatalf("Secrets after the rotation: %v", p.seed.writes)
+	if err := d.rotate(ctx); err == nil || SeedRefusalHint(in, err) != "" || !slices.Equal(d.works(t, p), []int{1}) || d.sec.SeedKubeconfig.Token != sec.SeedKubeconfig.Token {
+		t.Fatalf("a refused new token is not the stored credential's refusal: %v", err)
 	}
-	if strings.Contains(fmt.Sprint(err), "rotated-token") {
-		t.Fatal("token in an error")
+	p.seed.onRead = nil
+	p.seed.writes = nil
+	if err := d.rotate(ctx); err != nil || !slices.Equal(d.works(t, p), []int{2}) || d.sec.SeedKubeconfig.Token != "rotated-token-of-proxcloud-portal-token-g2" {
+		t.Fatalf("rotation: %v, stored %s, writes %v", err, d.in.Status.Seed.TokenSecret, p.seed.writes)
 	}
-	if err := RotateSeedCredential(context.Background(), &Installation{}, nil, nil); !errors.Is(err, ErrNoSeed) {
+	if !slices.Equal(p.seed.writes, []string{"POST " + strings.TrimSuffix(seedTokens, "/"), "DELETE " + seedTokens + "proxcloud-portal-token-g1"}) ||
+		str(p.seed.obj(seedTokens+"proxcloud-portal-token-g2"), "type") != "kubernetes.io/service-account-token" {
+		t.Fatalf("writes of a rotation: %v", p.seed.writes)
+	}
+	for _, name := range others {
+		if p.seed.obj(seedTokens+name) == nil {
+			t.Fatalf("%s is not the portal's and was deleted", name)
+		}
+	}
+	if err := RotateSeedCredential(ctx, &Installation{}, nil, nil, nil); !errors.Is(err, ErrNoSeed) {
 		t.Fatalf("no seed: %v", err)
+	}
+}
+
+// Wherever a rotation stops, the stored credential opens the seed, and the next rotation leaves its own Secret alone.
+func TestRotateSeedCredentialInterrupted(t *testing.T) {
+	lost := errors.New("connection lost")
+	for _, c := range []struct {
+		name string
+		stop func(p *platform, d *seedRecord) context.Context
+		left []int // on the seed after the rotation that stopped
+	}{
+		{"the API ended after the create", func(p *platform, _ *seedRecord) context.Context {
+			ctx, cancel := context.WithCancel(context.Background())
+			p.seed.onRead = func(path string) {
+				if path == seedTokens+"proxcloud-portal-token-g2" {
+					p.seed.onRead = nil
+					p.seed.refuse = map[string]denial{"DELETE " + path: {500, "the API is gone"}}
+					cancel()
+				}
+			}
+			return ctx
+		}, []int{1, 2}},
+		{"the caller left while the seed made the token", func(p *platform, _ *seedRecord) context.Context {
+			ctx, cancel := context.WithCancel(context.Background())
+			p.seed.onRead = func(path string) {
+				if path == seedTokens+"proxcloud-portal-token-g2" {
+					cancel()
+				}
+			}
+			return ctx
+		}, []int{1}},
+		{"the database did not answer and had not stored", func(_ *platform, d *seedRecord) context.Context {
+			d.fault = lost
+			return context.Background()
+		}, []int{1, 2}},
+		{"the database did not answer and had stored", func(_ *platform, d *seedRecord) context.Context {
+			d.fault, d.wrote = lost, true
+			return context.Background()
+		}, []int{1, 2}},
+		{"the seed refused the delete of the old Secret", func(p *platform, _ *seedRecord) context.Context {
+			p.seed.refuse = map[string]denial{"DELETE " + seedTokens + "proxcloud-portal-token-g1": {500, "etcd timeout"}}
+			return context.Background()
+		}, []int{1, 2}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p, d := newSeedRecord(t)
+			if err := d.rotate(c.stop(p, d)); err == nil {
+				t.Fatal("the rotation did not stop")
+			}
+			if left := d.works(t, p); !slices.Equal(left, c.left) {
+				t.Fatalf("left on the seed %v, want %v", left, c.left)
+			}
+			p.seed.refuse, p.seed.onRead = nil, nil
+			if err := d.rotate(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if left := d.works(t, p); len(left) != 1 {
+				t.Fatalf("after the next rotation %v", left)
+			}
+		})
+	}
+}
+
+// A database restored to an older record names an older Secret than the newest on the seed. Once that Secret is made
+// again, a rotation goes past the newest and leaves one.
+func TestRotateSeedCredentialAfterDatabaseRestore(t *testing.T) {
+	p, d := newSeedRecord(t)
+	p.seed.put(seedTokens+"proxcloud-portal-token-g5", withUID("proxcloud-portal-token-g5"))
+	if err := d.rotate(context.Background()); err != nil || !slices.Equal(d.works(t, p), []int{6}) {
+		t.Fatalf("rotation: %v, stored %s", err, d.in.Status.Seed.TokenSecret)
+	}
+}
+
+// Rotations at the same moment, without the lock of RotateSeed: no call deletes the Secret that the record names. What
+// the losers leave goes with the next rotation.
+func TestRotateSeedCredentialRace(t *testing.T) {
+	p, d := newSeedRecord(t)
+	if err := d.rotate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for round := range 40 {
+		before, _ := d.stored(context.Background())
+		errs := make([]error, 4)
+		var wg sync.WaitGroup
+		for i := range errs {
+			wg.Go(func() { errs[i] = d.rotate(context.Background()) })
+		}
+		wg.Wait()
+		// The one that stored may still end with a conflict: a loser's Secret that it listed was deleted and made again.
+		if now, _ := d.stored(context.Background()); now == before {
+			t.Fatalf("round %d: no rotation stored a credential: %v", round, errs)
+		}
+		d.works(t, p)
+	}
+	if err := d.rotate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if left := d.works(t, p); len(left) != 1 {
+		t.Fatalf("after the last rotation %v", left)
+	}
+}
+
+// A sweep deletes the Secret it listed, not another of the same name, and never the one the record names by then.
+func TestSweepSeedTokensDeletesWhatItListed(t *testing.T) {
+	p, d := newSeedRecord(t)
+	in, sec := d.read()
+	c, err := storedSeed(in, sec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g1, g2 := "proxcloud-portal-token-g1", "proxcloud-portal-token-g2"
+	p.seed.put(seedTokens+g2, withUID(g2))
+	err = sweepSeedTokens(context.Background(), c, math.MaxInt, func(context.Context) (string, error) {
+		again := withUID(g2)
+		again["metadata"].(map[string]any)["uid"] = "made-again"
+		p.seed.put(seedTokens+g2, again)
+		return g1, nil
+	})
+	if !kamajik8s.Conflict(err) || p.seed.obj(seedTokens+g2) == nil {
+		t.Fatalf("a Secret made again under the name: %v", err)
+	}
+	reads := 0
+	if err := sweepSeedTokens(context.Background(), c, math.MaxInt, func(context.Context) (string, error) {
+		reads++
+		return []string{g1, g2}[reads-1], nil // the record changes between the two
+	}); err != nil || p.seed.obj(seedTokens+g1) == nil || p.seed.obj(seedTokens+g2) == nil {
+		t.Fatalf("the record was read %d times, err %v, writes %v", reads, err, p.seed.writes)
+	}
+}
+
+// A refused credential names the Secret and the guide's section; an API that does not answer does not.
+func TestSeedRefusalHint(t *testing.T) {
+	in := &Installation{Status: Status{Seed: &SeedStatus{VMID: 120, TokenSecret: "proxcloud-portal-token-g3"}}}
+	hint := SeedRefusalHint(in, &kamajik8s.APIError{Status: 401, Message: "Unauthorized"})
+	if !strings.Contains(hint, "proxcloud-system/proxcloud-portal-token-g3") || !strings.Contains(hint, "VM 120") ||
+		!strings.Contains(hint, "'When the seed refuses the stored credential'") {
+		t.Fatalf("hint %q", hint)
+	}
+	guide, err := os.ReadFile("../../docs/managed-services.md")
+	if err != nil || !strings.Contains(string(guide), "\n### When the seed refuses the stored credential\n") {
+		t.Fatalf("the guide has no such section (%v)", err)
+	}
+	if hint := SeedRefusalHint(in, errors.New("connection refused")); hint != "" {
+		t.Fatalf("a silent seed: %q", hint)
 	}
 }
 

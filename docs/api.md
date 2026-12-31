@@ -4516,13 +4516,21 @@ are several, `errors.details.problems`.
   workload_api_unreachable` when the cluster refuses a write or the token, or
   grants the token for longer than the hour.
 - `POST /installations/{id}/seed-credential/rotate`: creates the service
-  account's next token Secret (`proxcloud-portal-token-g<n+1>`), checks that
-  its token is cluster-admin, stores it, then deletes the older token Secrets,
-  which revokes their tokens. `409 run_active` during a run, `409 no_seed`
-  without a ready seed. A rotation that stops before the new token is stored
-  deletes the Secret it created. A `502` means the rotation did not finish:
+  account's next token Secret (`proxcloud-portal-token-g<n>`, one above every
+  one on the seed), checks that its token is cluster-admin, stores it, then
+  deletes the older token Secrets, which revokes their tokens. `409 run_active`
+  during a run, `409 no_seed` without a ready seed, `409
+  seed_credential_rotating` while another call replaces the credential of the
+  same installation, on any API replica, and `409 rev_conflict` when the
+  installation changed meanwhile: these change nothing. A rotation that stops
+  before the new token is stored deletes the Secret it created, and no other. A
+  `502` means the rotation did not finish:
   `status.seed.tokenSecret` names the stored credential, and a second call,
-  or stage 6 of the next apply, deletes every other token Secret. A rotation
+  or stage 6 of the next apply, deletes every other token Secret. When the
+  seed refuses the stored credential, the message of the `502` (here and of
+  the two kubeconfig routes) names the token Secret and the section of
+  [managed-services.md](managed-services.md#when-the-seed-refuses-the-stored-credential)
+  that brings it back. A rotation
   that finished writes one audit entry of its own, action `ROTATE_CREDENTIAL`
   on the installation, with `fromSecret` and `toSecret` (the two Secret
   names) and never a token; the generic `CREATE` entry of an admin `POST` is

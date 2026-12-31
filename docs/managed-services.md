@@ -3526,7 +3526,7 @@ stage is still trying.
 | `platform_network_refused` | 3, Remove | Mode `routed` only: Proxmox refused the zone, the vnet, the subnet or the SDN Apply (the message carries its error); a vnet of the settings' name exists and is not the installation's; the name is an interface of a node; the installation already made a vnet under another name; the zone `pcplat` exists as another kind; the vnet has a subnet that is not the settings'. While another network change of the site holds the SDN lock the stage waits | Correct what the message names in Proxmox (Datacenter, SDN), or name another vnet in step 1 (a draft can be changed), then **Retry** |
 | `seed_config_refused` | 3, Remove | Proxmox refused a config change, the read of the VM's config after it, the CD upload, a firewall rule or the start (the message carries Proxmox's own error); the CD could not be rendered or built (`The seed's CD could not be rendered` or `… built`: for example Proxmox reports the seed's `net0` without a MAC address); at Remove, the VM is locked or carries another installation's tag | Fix what Proxmox's error names: the bridge, the boot or ISO store, the node, or a right of `capmox@pve!capi` (then run the script again), and **Retry**; it builds a new seed VM. A CD that could not be rendered or built is a defect, not a setting: nothing was stored and no CD was uploaded, Retry will not pass, report the message. A VM with another installation's tag is not deleted: look at it in Proxmox |
 | `seed_not_booted` | 4 | The seed's guest agent did not answer in time: the VM did not boot, or its first boot failed (for example the k3s binary or its install script could not be downloaded, or one failed its checksum) | Open the seed VM's console in Proxmox. **Retry** builds a new seed |
-| `seed_api_unreachable` | 4, 6 to 10, Remove, seed access, the page of a ready installation (`live.code`) | The seed is booted but its API does not answer from the API's host; or a seed call failed later (stages 8 to 10 read the cluster's admin kubeconfig from the seed); or the seed's API refused the stored credential or the request with a `401` or a `403` at five looks on end (a seed that restarts answers so for some seconds, with `Unauthorized`, `RBAC: … not found`, a plain `forbidden` or `not yet ready to handle request`, which the run waits out) | Add a route from the ProxCloud host to the platform network, or correct the seed API sources and save. **Retry** writes the seed's firewall rules again first. For a credential the seed keeps refusing: look on the seed VM's console whether k3s runs or keeps restarting (`systemctl status k3s`; a slow disk does that, see [What no check reads](#what-no-check-reads)), then **Retry**. For a ready installation whose seed stopped answering: [When the seed does not answer](#when-the-seed-does-not-answer) |
+| `seed_api_unreachable` | 4, 6 to 10, Remove, seed access, the page of a ready installation (`live.code`) | The seed is booted but its API does not answer from the API's host; or a seed call failed later (stages 8 to 10 read the cluster's admin kubeconfig from the seed); or the seed's API refused the stored credential or the request with a `401` or a `403` at five looks on end (a seed that restarts answers so for some seconds, with `Unauthorized`, `RBAC: … not found`, a plain `forbidden` or `not yet ready to handle request`, which the run waits out) | Add a route from the ProxCloud host to the platform network, or correct the seed API sources and save. **Retry** writes the seed's firewall rules again first. For a credential the seed keeps refusing: look on the seed VM's console whether k3s runs or keeps restarting (`systemctl status k3s`; a slow disk does that, see [What no check reads](#what-no-check-reads)), then **Retry**. When k3s runs and the refusal stays: [When the seed refuses the stored credential](#when-the-seed-refuses-the-stored-credential). For a ready installation whose seed stopped answering: [When the seed does not answer](#when-the-seed-does-not-answer) |
 | `seed_tls_mismatch` | 4 | The server on the seed address presents a certificate of another CA | Another machine holds that address. Correct the seed address, **Retry** |
 | `seed_identity_lost` | 4, 5, later | The run holds no credential for the seed; the seed refused the bootstrap token at five looks on end (it expires 3 hours after the seed was built); the seed did not report the service account as cluster-admin to the end of stage 5's time limit | **Retry**. It builds the seed again when it never became ready |
 | `seed_cd_not_deleted` | 5, Remove | The CD could not be ejected or deleted, or Proxmox still lists it; or Proxmox took the eject but left it pending on the running seed (the message says so) | The CAPI token cannot delete on the ISO store: run the script again, **Retry**. For a pending eject: `qm pending <vmid>` on the seed's node shows it; stopping and starting the seed VM applies it, then **Retry** |
@@ -3804,7 +3804,7 @@ use a separate provider from the start.
 | Credential | Where it is | Rotation |
 |---|---|---|
 | `capmox@pve!capi`, `csi@pve!csi` | Encrypted in `platformSecret`; the first also in a Secret on the seed, the second in a Secret on the cluster | Create a new token secret in Proxmox (remove the token, run the script again), paste it in step 2, then **Apply this release**: stages 7 and 8 write the Secrets again. Not verified on a lab |
-| The seed credential (a service account token, cluster-admin on the seed) | Encrypted in `platformSecret` | **Replace the seed credential**: creates the next token Secret (`proxcloud-portal-token-g<n>`), checks it, stores it, then deletes the older ones, which ends their tokens. Refused during a run. If it stops halfway, press it again; the next apply also removes token Secrets nothing stores. The audit log gets one entry, `ROTATE_CREDENTIAL` on the installation, with the names of the token Secret before and after (`fromSecret`, `toSecret`) and never a token. A rotation that stopped after it had stored the new credential gets that entry with outcome `FAILURE`. The old token does not end at that instant: the seed's API server remembers a token it has checked for some seconds (measured on a lab: the old token still answered 6 to 7 seconds after the rotation had returned). **A seed backup taken before a rotation is of no use after it**: the archive holds only the older token Secret, a seed restored from it refuses the stored credential, and ProxCloud cannot make a new one on a ready seed (the bootstrap token is gone). So run a backup by hand right after every rotation, as root on the seed's node: `vzdump <seed VMID> --storage <backup store> --mode snapshot --compress zstd` ([step 5](#when-the-seed-does-not-answer)). That archive holds the seed's secrets: read the warning under **Seed backup** below before you choose the store |
+| The seed credential (a service account token, cluster-admin on the seed) | Encrypted in `platformSecret` | **Replace the seed credential**: creates the next token Secret (`proxcloud-portal-token-g<n>`), checks it, stores it, then deletes the older ones, which ends their tokens. Refused during a run (`run_active`) and while another replacement goes on (`seed_credential_rotating`): the second call changes nothing. If it stops halfway, the stored credential works; press it again, which removes what was left. The next apply also removes token Secrets nothing stores. The audit log gets one entry, `ROTATE_CREDENTIAL` on the installation, with the names of the token Secret before and after (`fromSecret`, `toSecret`) and never a token. A rotation that stopped after it had stored the new credential gets that entry with outcome `FAILURE`. The old token does not end at that instant: the seed's API server remembers a token it has checked for some seconds (measured on a lab: the old token still answered 6 to 7 seconds after the rotation had returned). **A seed restored from a backup taken before a rotation refuses the stored credential**: the archive holds only the older token Secret, and ProxCloud cannot make the newer one on a ready seed (the bootstrap token is gone). You can, by hand: [When the seed refuses the stored credential](#when-the-seed-refuses-the-stored-credential). To avoid that, run a backup by hand right after every rotation, as root on the seed's node: `vzdump <seed VMID> --storage <backup store> --mode snapshot --compress zstd` ([step 5](#when-the-seed-does-not-answer)). That archive holds the seed's secrets: read the warning under **Seed backup** below before you choose the store |
 | The cluster's admin kubeconfig | On the seed only (Cluster API keeps it). A run reads it into memory, and so does a platform kubeconfig download, which never hands it out | Not stored by ProxCloud |
 | Service account `kube-system/proxcloud-break-glass` on the cluster, with ClusterRole and ClusterRoleBinding `proxcloud-break-glass` and Role and RoleBinding `proxcloud-break-glass` in `argocd` | On the cluster. It has no token Secret; written by the first platform kubeconfig download and again by each one | Deleting the service account ends every token issued for it. The next download creates it again |
 | The seed ArgoCD's token for the cluster | In the seed's cluster Secret only; valid one year | Renewed by any apply when under 90 days are left. The page shows the expiry and warns under 30 days |
@@ -3938,7 +3938,8 @@ with `live.code: seed_api_unreachable` and the same text in `live.error`. Nothin
 notification, so a seed that went down is noticed when someone opens the page. The message tells two
 cases apart: the API **does not answer** (the VM is stopped, unreachable, or runs without its
 Kubernetes), or it **refuses the stored credential** (for some seconds after a start; when it stays,
-k3s keeps restarting or the token Secret was deleted on the seed).
+k3s keeps restarting or the token Secret is missing on the seed:
+[When the seed refuses the stored credential](#when-the-seed-refuses-the-stored-credential)).
 
 **What keeps running.** The platform cluster, the tenant control planes and the databases on it do
 not need the seed to run (seen on a lab: with the seed's API down for 18 minutes the cluster's API
@@ -4025,15 +4026,15 @@ finish.
    sets protection on the seed, and Proxmox refuses a restore over a protected VM
    (`unable to restore VM <vmid> - - protection mode enabled`), so the protection comes off first.
 
-   **Choose the archive first: it must be newer than the last replacement of the seed credential.**
+   **Choose the archive first: take one that is newer than the last replacement of the seed credential.**
    **Replace the seed credential** makes a new token Secret on the seed, stores its token and deletes
    the older Secrets. An archive from before holds only the older Secret, whose token ProxCloud no
    longer stores: the restored seed answers the stored credential with `401`, **Apply this release**
-   fails `seed_api_unreachable` after five refusals, and nothing makes a new credential on a seed
+   fails `seed_api_unreachable` after five refusals, and ProxCloud makes no new credential on a seed
    that had become ready (stage 5 uses the bootstrap token only while no credential is stored, and
-   that token expired 3 hours after the seed was built). `qmrestore --force` has by then replaced
-   the disk of the old seed, and what is left is step 6. This is read from the code, not tried on a
-   lab. So compare the archive's time (`pvesm list <backup store> --vmid <vmid>`) with the last
+   that token expired 3 hours after the seed was built). You then make the missing Secret again by
+   hand: [When the seed refuses the stored credential](#when-the-seed-refuses-the-stored-credential).
+   This is read from the code, not tried on a lab. So compare the archive's time (`pvesm list <backup store> --vmid <vmid>`) with the last
    `ROTATE_CREDENTIAL` entry of the installation in the audit log, whatever its outcome, and take
    only an archive that is newer. The audit log misses a rotation made on a `dev-` build of main from
    before pull request #288 (no release has that older behaviour): there the rotation is logged as
@@ -4041,7 +4042,8 @@ finish.
    build, also compare the generation in `status.seed.tokenSecret`
    (`proxcloud-portal-token-g<n>`) with the one the installation had when the archive was made.
    The newest archives may hold the fault you restore for; when no
-   archive is both newer than that entry and sound, do not restore over the seed: step 6 applies.
+   archive is both newer than that entry and sound, take the newest sound one and do the steps of
+   that section after the restore.
 
    As root on the seed's node:
 
@@ -4119,6 +4121,54 @@ finish.
 Reboot or shut down a seed through the guest (`qm reboot`, `qm shutdown`), not with `qm stop`, and
 put the backup job in place before you need it: it is the only way back that keeps the platform
 cluster.
+
+### When the seed refuses the stored credential
+
+The page says that the seed **refuses the stored credential**, the seed buttons answer `502`
+`seed_api_unreachable` and name a token Secret, and a run fails after five refusals. A seed that has
+just started does so for some seconds. When it stays and k3s runs (steps 1 to 3 above), the Secret
+that `status.seed.tokenSecret` names is missing on the seed. Three things lead there: the Secret was
+deleted, the seed was restored from an archive older than the last **Replace the seed credential**,
+or the ProxCloud database was restored to a state from before it.
+
+ProxCloud cannot repair this by itself: its Proxmox tokens may not run commands in the seed VM
+([proxmox-permissions.md](proxmox-permissions.md#managed-services)), and the bootstrap token is gone.
+You can, as root on the seed's node. The seed makes the token of such a Secret from the Secret's
+name, the service account and its own signing key, with no time and no random part. So a Secret made
+again under the same name carries the token that ProxCloud has stored, and there is nothing to copy.
+
+1. See what is there. This prints names only:
+
+   ```sh
+   qm guest exec <vmid> -- /usr/local/bin/k3s kubectl -n proxcloud-system get serviceaccounts,secrets -o name
+   ```
+
+   Go on when `serviceaccount/proxcloud-portal` is listed and `secret/<name>`, with the name from
+   the message, is not. If the Secret is there, it is not the cause. If the service account is gone,
+   these steps do not help: restore the seed from an archive that has it.
+2. Make the Secret again, under exactly the name from the message (here generation 3):
+
+   ```sh
+   qm guest exec <vmid> --pass-stdin 1 -- /usr/local/bin/k3s kubectl create -f - <<'EOF'
+   apiVersion: v1
+   kind: Secret
+   type: kubernetes.io/service-account-token
+   metadata:
+     name: proxcloud-portal-token-g3
+     namespace: proxcloud-system
+     annotations:
+       kubernetes.io/service-account.name: proxcloud-portal
+   EOF
+   ```
+
+   The answer reads `"exitcode" : 0` and `secret/proxcloud-portal-token-g3 created`. Do not make a
+   Secret under another old name: that would make the old token of that name work again.
+3. Reload the page. It reads the seed again. After a run that failed meanwhile, press **Retry**.
+4. Press **Replace the seed credential**. It takes a name above every one on the seed and deletes the
+   older Secrets. Then run a backup of the seed by hand.
+
+The steps were run on a lab whose Secret was gone: the stored credential worked again at once, and the
+replacement after it answered `200`. They do not help when the seed's service account key was replaced (`k3s certificate rotate-ca`).
 
 ### When a machine or a Proxmox node stops
 

@@ -1498,7 +1498,7 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 		// it) is refused with 404. A DELETE already answers not-found there and stays as it is.
 		w.WriteHeader(http.StatusNotFound)
 		fmt.Fprint(w, `{"message":"the server could not find the requested resource"}`)
-	case r.Method == http.MethodPost && path == "/api/v1/namespaces/vault/secrets":
+	case r.Method == http.MethodPost && (path == "/api/v1/namespaces/vault/secrets" || path == "/api/v1/namespaces/proxcloud-system/secrets"):
 		key := path + "/" + str(body, "metadata", "name")
 		if f.objs[key] != nil {
 			w.WriteHeader(http.StatusConflict)
@@ -1506,6 +1506,11 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 		}
 		f.uids++
 		body["metadata"].(map[string]any)["uid"] = fmt.Sprintf("90000000-0000-4000-b000-%012x", f.uids)
+		if body["type"] == "kubernetes.io/service-account-token" { // the token controller
+			token := "rotated-token-of-" + str(body, "metadata", "name")
+			f.extra[token] = true
+			body["data"] = map[string]any{"token": base64.StdEncoding.EncodeToString([]byte(token))}
+		}
 		f.objs[key] = body
 		w.WriteHeader(http.StatusCreated)
 		answer(body)

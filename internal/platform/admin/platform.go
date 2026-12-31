@@ -182,6 +182,8 @@ func platformStoreErr(w http.ResponseWriter, err error) bool {
 		platformErr(w, http.StatusConflict, "rev_conflict", err.Error(), nil)
 	case errors.Is(err, platformlife.ErrRunActive):
 		platformErr(w, http.StatusConflict, "run_active", err.Error(), nil)
+	case errors.Is(err, platformlife.ErrSeedRotating):
+		platformErr(w, http.StatusConflict, "seed_credential_rotating", err.Error(), nil)
 	case errors.Is(err, platformlife.ErrObjectStorePreserved):
 		platformErr(w, http.StatusConflict, platformlife.CodeObjectStorePreserved, err.Error(), nil)
 	case errors.Is(err, platformlife.ErrRegistryPreserved):
@@ -1397,7 +1399,7 @@ func (h *Handler) breakGlass(w http.ResponseWriter, r *http.Request, operation s
 		platformErr(w, http.StatusBadGateway, platformlife.CodeWorkloadUnreachable, "The platform cluster did not issue a one-hour token", nil)
 		return
 	case err != nil:
-		platformErr(w, http.StatusBadGateway, platformlife.CodeSeedAPIUnreachable, "The seed did not issue a token", nil)
+		platformErr(w, http.StatusBadGateway, platformlife.CodeSeedAPIUnreachable, strings.TrimSpace("The seed did not issue a token. "+platformlife.SeedRefusalHint(in, err)), nil)
 		return
 	}
 	if err := h.audit.Log(r.Context(), breakGlassEvent(r, in, operation, expires)); httpx.WriteError(w, err) {
@@ -1407,46 +1409,38 @@ func (h *Handler) breakGlass(w http.ResponseWriter, r *http.Request, operation s
 }
 
 // platformSeedRotate replaces the stored seed credential with a new token Secret's and deletes the old Secret.
-// Refused while a run is unfinished: the run holds the credential it loaded. A rotation that finished is audited as
-// ROTATE_CREDENTIAL with the two Secret names; so is one that answered 502 after the new credential was stored, with
-// outcome FAILURE.
+// Refused while a run is unfinished (the run holds the credential it loaded) and while another rotation goes on. A
+// rotation that finished is audited as ROTATE_CREDENTIAL with the two Secret names; so is one that answered 502 after
+// the new credential was stored, with outcome FAILURE.
 func (h *Handler) platformSeedRotate(w http.ResponseWriter, r *http.Request) {
 	if !h.platformGate(w, r, externalServiceManagePerm) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	in, err := h.platform.Get(r.Context(), id)
-	if platformStoreErr(w, err) {
-		return
-	}
-	if run, err := h.platform.ActiveRun(r.Context(), id); httpx.WriteError(w, err) {
-		return
-	} else if run != nil {
-		platformStoreErr(w, platformlife.ErrRunActive)
-		return
-	}
-	sec, err := h.platform.Secrets(r.Context(), id)
-	if httpx.WriteError(w, err) {
-		return
-	}
-	err = platformlife.RotateSeedCredential(r.Context(), in, sec, func(ctx context.Context, old, next, token string) error {
-		return h.platform.SetSeedToken(ctx, id, old, next, token)
-	})
+	in, err := h.platform.RotateSeed(r.Context(), id)
 	switch {
 	case errors.Is(err, platformlife.ErrNoSeed), errors.Is(err, platformlife.ErrRunActive), errors.Is(err, platformlife.ErrRevConflict),
-		errors.Is(err, platformlife.ErrNoEncryptionKey), errors.Is(err, platformlife.ErrNotFound):
+		errors.Is(err, platformlife.ErrNoEncryptionKey), errors.Is(err, platformlife.ErrNotFound), errors.Is(err, platformlife.ErrSeedRotating):
 		platformStoreErr(w, err)
+		return
+	case err != nil && in == nil: // the database, before the seed was asked for anything
+		httpx.WriteError(w, err)
 		return
 	case err != nil: // fixed text: the seed's own words stay in
 		// The store may have committed before the step that failed: that change is audited too (best effort; a read
 		// that fails here leaves no entry).
-		if after, gerr := h.platform.Get(r.Context(), id); gerr == nil && h.audit != nil {
-			if ev, ok := seedRotateUnfinishedEvent(r, in, after); ok {
+		kept := false
+		if after, gerr := h.platform.Get(r.Context(), id); gerr == nil {
+			ev, stored := seedRotateUnfinishedEvent(r, in, after)
+			if kept = !stored; stored && h.audit != nil {
 				h.audit.LogEvent(ev)
 			}
 		}
-		platformErr(w, http.StatusBadGateway, platformlife.CodeSeedAPIUnreachable,
-			"The rotation did not finish. status.seed.tokenSecret names the credential that is stored; rotate again to delete the older token Secrets.", nil)
+		msg := "The rotation did not finish. status.seed.tokenSecret names the credential that is stored; rotate again to delete the older token Secrets."
+		if hint := platformlife.SeedRefusalHint(in, err); kept && hint != "" {
+			msg = "The rotation did not finish. " + hint
+		}
+		platformErr(w, http.StatusBadGateway, platformlife.CodeSeedAPIUnreachable, msg, nil)
 		return
 	}
 	after, err := h.platform.Get(r.Context(), id)

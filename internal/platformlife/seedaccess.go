@@ -64,7 +64,9 @@ func Live(ctx context.Context, in *Installation, sec *Secrets) LiveState {
 	if st := in.Status.Seed; err != nil && startingUp(err) {
 		out.Code = CodeSeedAPIUnreachable
 		out.Error = fmt.Sprintf("The seed's API at %s answers but refuses the stored credential. A seed that has just started does so for some seconds: load "+
-			"this page again. If it stays, look on the console of seed VM %d on %s whether its Kubernetes keeps restarting.", st.APIServer, st.VMID, st.Node)
+			"this page again. If it stays, look on the console of seed VM %d on %s whether its Kubernetes keeps restarting. If it does not, the token Secret "+
+			"%s/%s may be missing on the seed: the guide's section 'When the seed refuses the stored credential' has the steps that bring it back.",
+			st.APIServer, st.VMID, st.Node, SeedPortalNamespace, st.TokenSecret)
 	} else if err != nil {
 		out.Code = CodeSeedAPIUnreachable
 		record := fmt.Sprintf("The record says %s.", in.Status.Phase)
@@ -211,29 +213,143 @@ func PlatformKubeconfig(ctx context.Context, in *Installation, sec *Secrets) (st
 	return kc, expires, err
 }
 
+// ErrSeedRotating: another call replaces the seed credential of this installation right now.
+var ErrSeedRotating = errors.New("another replacement of the seed credential is going on: nothing was changed, try again when it has ended")
+
+// SeedRefusalHint is what an operator does about err, a failed request to the seed, when the seed refused the stored
+// credential; "" for any other error. It carries no word of the seed's own answer.
+func SeedRefusalHint(in *Installation, err error) string {
+	if in == nil || in.Status.Seed == nil || !startingUp(err) {
+		return ""
+	}
+	return fmt.Sprintf("The seed refuses the stored credential, as it does for some seconds after a start. If it stays, the token Secret %s/%s may be "+
+		"missing on seed VM %d: the guide's section 'When the seed refuses the stored credential' has the steps that bring it back.",
+		SeedPortalNamespace, in.Status.Seed.TokenSecret, in.Status.Seed.VMID)
+}
+
+// seedTokenGeneration is <n> of a portal token Secret's name, proxcloud-portal-token-g<n>; false for any other name.
+func seedTokenGeneration(name string) (int, bool) {
+	digits, ok := strings.CutPrefix(name, strings.TrimSuffix(SeedPortalTokenSecret, "1"))
+	n, err := strconv.Atoi(digits)
+	return n, ok && err == nil && n > 0 && strconv.Itoa(n) == digits
+}
+
+// sweepSeedTokens deletes the portal's token Secrets on the seed with a generation under below, but the one whose token
+// is stored, which ends their tokens. stored reads the record's Secret name, again right before each delete; only the
+// object that was listed goes.
+func sweepSeedTokens(ctx context.Context, c *kamajik8s.Client, below int, stored func(context.Context) (string, error)) error {
+	all, err := c.ListSecrets(ctx, SeedPortalNamespace, "")
+	if err != nil {
+		return err
+	}
+	for _, s := range all {
+		name := str(s, "metadata", "name")
+		if n, ours := seedTokenGeneration(name); !ours || n >= below {
+			continue
+		}
+		if keep, err := stored(ctx); err != nil {
+			return err
+		} else if keep == "" || keep == name {
+			continue
+		}
+		if err := c.DeleteCoreUID(ctx, "secrets", SeedPortalNamespace, name, str(s, "metadata", "uid")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RotateSeed replaces the stored seed credential of an installation, one call at a time over all API replicas: a second
+// one gets ErrSeedRotating and changes nothing. before is the installation as the rotation read it, also with an error
+// after that read.
+func (s *Store) RotateSeed(ctx context.Context, id string) (before *Installation, err error) {
+	held := false
+	// A lock of its own: what waits for the installation's run lock does not wait for the seed. Every read and write
+	// below runs on the lock's session, so a rotation that lost the lock stores and deletes nothing more.
+	err = s.DB.WithTryAdvisoryLock(ctx, "platform-seed-credential:"+id, func(ctx context.Context) error {
+		held = true
+		in, err := s.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		before = in
+		if run, err := s.ActiveRun(ctx, id); err != nil {
+			return err
+		} else if run != nil {
+			return ErrRunActive
+		}
+		sec, err := s.Secrets(ctx, id)
+		if err != nil {
+			return err
+		}
+		return RotateSeedCredential(ctx, in, sec, func(ctx context.Context, old, next, token string) error {
+			return s.DB.WithTx(ctx, func(ctx context.Context) error {
+				if err := s.DB.LockXact(ctx, "platform-run:"+id); err != nil {
+					return err
+				}
+				// A run that started and ended since the read may have swept the new Secret (stage 6).
+				if now, err := s.Get(ctx, id); err != nil {
+					return err
+				} else if !now.UpdatedAt.Equal(in.UpdatedAt) {
+					return ErrRevConflict
+				}
+				return s.SetSeedToken(ctx, id, old, next, token)
+			})
+		}, func(ctx context.Context) (string, error) {
+			now, err := s.Get(ctx, id)
+			if err != nil || now.Status.Seed == nil {
+				return "", err
+			}
+			return now.Status.Seed.TokenSecret, nil
+		})
+	})
+	if err == nil && !held {
+		err = ErrSeedRotating
+	}
+	return before, err
+}
+
 // RotateSeedCredential replaces the stored seed credential: it creates the service account's next token Secret
-// (proxcloud-portal-token-g<n+1>), checks that its token is cluster-admin, hands it to store, and only then deletes
-// every older token Secret, which revokes their tokens. store must refuse while a run is unfinished.
-func RotateSeedCredential(ctx context.Context, in *Installation, sec *Secrets, store func(ctx context.Context, old, next, token string) error) error {
+// (proxcloud-portal-token-g<n>, one above every one on the seed), checks that its token is cluster-admin, hands it to
+// store, and only then deletes the older token Secrets, which revokes their tokens. store must refuse while a run is
+// unfinished; stored reads the name of the Secret the record holds. Stopped at any point, the stored credential works,
+// and what is left on the seed goes with the next rotation.
+func RotateSeedCredential(ctx context.Context, in *Installation, sec *Secrets, store func(ctx context.Context, old, next, token string) error,
+	stored func(context.Context) (string, error)) error {
 	c, err := storedSeed(in, sec)
 	if err != nil {
 		return err
 	}
 	st := in.Status.Seed
-	prefix := strings.TrimSuffix(SeedPortalTokenSecret, "1")
-	n, err := strconv.Atoi(strings.TrimPrefix(st.TokenSecret, prefix))
-	if err != nil {
-		return fmt.Errorf("platform: the seed's token Secret %q is not %s<n>", st.TokenSecret, prefix)
+	n, ok := seedTokenGeneration(st.TokenSecret)
+	if !ok {
+		return fmt.Errorf("platform: the seed's token Secret %q is not a portal token Secret", st.TokenSecret)
 	}
-	next := prefix + strconv.Itoa(n+1)
-	if err := c.ApplyCore(ctx, "secrets", with(object("v1", "Secret", SeedPortalNamespace, next),
-		map[string]any{"type": "kubernetes.io/service-account-token"}, "kubernetes.io/service-account.name", SeedPortalAccount)); err != nil {
+	all, err := c.ListSecrets(ctx, SeedPortalNamespace, "")
+	if err != nil {
+		return err
+	}
+	for _, s := range all { // one that an interrupted rotation left, or a newer one than a restored database names
+		if g, ok := seedTokenGeneration(str(s, "metadata", "name")); ok {
+			n = max(n, g)
+		}
+	}
+	next := strings.TrimSuffix(SeedPortalTokenSecret, "1") + strconv.Itoa(n+1)
+	// Created, never applied: a Secret of that name that another call made is not taken for this one's.
+	uid, err := c.CreateCoreUID(ctx, "secrets", with(object("v1", "Secret", SeedPortalNamespace, next),
+		map[string]any{"type": "kubernetes.io/service-account-token"}, "kubernetes.io/service-account.name", SeedPortalAccount))
+	if kamajik8s.Conflict(err) {
+		return ErrSeedRotating
+	} else if err != nil {
 		return err
 	}
 	// A rotation that stops before the store holds the new token deletes the Secret it made: nothing stores its token,
 	// and it would stay a second cluster-admin credential on the seed.
 	drop := func(err error) error {
-		_ = c.DeleteSecret(context.WithoutCancel(ctx), SeedPortalNamespace, next)
+		ctx := context.WithoutCancel(ctx)
+		if name, rerr := stored(ctx); rerr == nil && name != next {
+			_ = c.DeleteCoreUID(ctx, "secrets", SeedPortalNamespace, next, uid)
+		}
 		return err
 	}
 	token := ""
@@ -241,6 +357,9 @@ func RotateSeedCredential(ctx context.Context, in *Installation, sec *Secrets, s
 		data, err := c.GetSecretData(ctx, SeedPortalNamespace, next)
 		if err != nil {
 			return drop(err)
+		}
+		if data == nil {
+			return fmt.Errorf("platform: %s/%s is gone from the seed; the stored credential was kept", SeedPortalNamespace, next)
 		}
 		if token = string(data["token"]); token != "" {
 			break
@@ -259,31 +378,22 @@ func RotateSeedCredential(ctx context.Context, in *Installation, sec *Secrets, s
 		return drop(err)
 	}
 	if ok, err := fresh.CanI(ctx, kamajik8s.AccessCheck{Verb: "*", Group: "*", Resource: "*"}); err != nil {
-		return drop(err)
+		// Not wrapped: a refusal of the new token is none of the stored credential (SeedRefusalHint).
+		return drop(fmt.Errorf("platform: check the token of %s/%s: %v", SeedPortalNamespace, next, err))
 	} else if !ok {
 		return drop(fmt.Errorf("platform: the token of %s/%s is not cluster-admin; the stored credential was kept", SeedPortalNamespace, next))
 	}
 	if err := store(ctx, st.TokenSecret, next, token); err != nil {
 		// Only a refusal is known to have stored nothing. After any other error the commit may have happened, and the
-		// Secret may be the stored credential's: it stays, and the next run's stage 6 sweeps whichever is not.
+		// Secret may be the stored credential's: it stays, and the next rotation or stage 6 sweeps whichever is not.
 		if errors.Is(err, ErrRunActive) || errors.Is(err, ErrRevConflict) || errors.Is(err, ErrNoEncryptionKey) || errors.Is(err, ErrNotFound) {
 			return drop(err)
 		}
 		return err
 	}
-	// With the new credential, which proves the store holds one that works. Older Secrets a failed rotation left go too.
-	all, err := fresh.ListSecrets(ctx, SeedPortalNamespace, "")
-	if err != nil {
-		return err
-	}
-	for _, s := range all {
-		if name := str(s, "metadata", "name"); strings.HasPrefix(name, prefix) && name != next {
-			if err := fresh.DeleteSecret(ctx, SeedPortalNamespace, name); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	// With the new credential, which proves the store holds one that works. Only what is older: a newer one is of a
+	// rotation that began after this one stored its own.
+	return sweepSeedTokens(ctx, fresh, n+1, stored)
 }
 
 // SetSeedToken stores a rotated seed credential under the installation's run lock: ErrRunActive while a run is
