@@ -920,6 +920,7 @@ type fakeSeed struct {
 	listEnvelopes map[string]map[string]any // optional list envelopes by collection path; items come from the named objects
 	extra         map[string]bool           // more tokens that are the service account's (rotated ones)
 	unsynced      map[string]bool           // Applications ArgoCD does not sync
+	unrendered    map[string]string         // Applications whose chart ArgoCD cannot load, with the error (argoFails)
 	// lag is how many reads of an Application after a change of its source ArgoCD takes to sync it, as a real one does: until
 	// then the status is of the source before, and at the last read but one it has compared (argoLater). 0: a sync at once.
 	lag   int
@@ -963,6 +964,15 @@ type fakeSeed struct {
 // argoTakes is what ArgoCD does about an Application that was written: a sync at once, or in some reads (lag). Called with the lock.
 func (f *fakeSeed) argoTakes(app map[string]any) {
 	name, source := str(app, "metadata", "name"), dig(app, "spec", "source")
+	if f.unrendered[name] != "" {
+		f.argoFails(app)
+		return
+	}
+	if app["operation"] != nil { // it compares, and starts no sync while an operation is there
+		status, _ := app["status"].(map[string]any)
+		status["sync"] = map[string]any{"status": "OutOfSync", "comparedTo": map[string]any{"source": source}}
+		return
+	}
 	switch automated := dig(app, "spec", "syncPolicy", "automated") != nil; {
 	case f.lag == 0 || automated && sameJSON(source, dig(app, "status", "operationState", "syncResult", "source")): // self-heal
 		delete(f.late, name)
@@ -974,6 +984,32 @@ func (f *fakeSeed) argoTakes(app map[string]any) {
 			f.late, f.taken = map[string]int{}, map[string]any{}
 		}
 		f.late[name], f.taken[name] = f.lag, source
+	}
+}
+
+// argoStarts begins a sync operation: it is on the Application and in the operation state, with the source its attempts use.
+// Called with the lock.
+func (f *fakeSeed) argoStarts(app, op map[string]any) {
+	app["operation"] = op
+	status, _ := app["status"].(map[string]any)
+	if status == nil {
+		status = map[string]any{}
+		app["status"] = status
+	}
+	source := dig(op, "sync", "source")
+	if source == nil {
+		source = dig(app, "spec", "source")
+	}
+	status["operationState"] = map[string]any{"phase": "Running", "operation": op, "startedAt": time.Now().UTC().Format(time.RFC3339),
+		"syncResult": map[string]any{"source": source}}
+}
+
+// argoOperation takes the operation off an Application once it has ended, as ArgoCD does (setOperationState): between two
+// attempts of one that keeps failing the phase is Running, and the operation stays.
+func argoOperation(app map[string]any) {
+	switch str(app, "status", "operationState", "phase") {
+	case "Succeeded", "Failed", "Error":
+		delete(app, "operation")
 	}
 }
 
@@ -997,15 +1033,37 @@ func (f *fakeSeed) argoLater(app map[string]any) {
 	switch {
 	case f.late[name] == 0 && automated:
 		f.argoSyncs(app)
-	case f.late[name] <= 1: // it differs, and nothing is synced yet
-		resources, _ := dig(app, "status", "resources").([]any)
-		if r, ok := f.resources[name]; ok {
-			resources = r
-		}
-		app["status"] = map[string]any{"health": map[string]any{"status": "Healthy"}, "operationState": dig(app, "status", "operationState"),
-			"sync":      map[string]any{"status": "OutOfSync", "comparedTo": map[string]any{"source": dig(app, "spec", "source")}},
-			"resources": append(slices.Clone(resources), map[string]any{"kind": "ConfigMap", "name": "changed", "status": "OutOfSync"})}
+	case f.late[name] <= 1:
+		f.argoDiffers(app)
 	}
+}
+
+// argoDiffers is a comparison that finds a difference; nothing is synced yet. Called with the lock.
+func (f *fakeSeed) argoDiffers(app map[string]any) {
+	resources, _ := dig(app, "status", "resources").([]any)
+	if r, ok := f.resources[str(app, "metadata", "name")]; ok {
+		resources = r
+	}
+	app["status"] = map[string]any{"health": map[string]any{"status": "Healthy"}, "operationState": dig(app, "status", "operationState"),
+		"sync":      map[string]any{"status": "OutOfSync", "comparedTo": map[string]any{"source": dig(app, "spec", "source")}},
+		"resources": append(slices.Clone(resources), map[string]any{"kind": "ConfigMap", "name": "changed", "status": "OutOfSync"})}
+}
+
+// argoFails is a comparison whose chart did not load (ArgoCD v3.6.1, controller/state.go, failedToLoadObjs): the source
+// counts as compared, the status is Unknown, and every live object is listed Unknown and as one to prune. Called with the lock.
+func (f *fakeSeed) argoFails(app map[string]any) {
+	name := str(app, "metadata", "name")
+	delete(f.late, name)
+	var resources []any
+	for _, r := range f.resources[name] {
+		o := maps.Clone(r.(map[string]any))
+		o["status"], o["requiresPruning"] = "Unknown", true
+		resources = append(resources, o)
+	}
+	app["status"] = map[string]any{"health": map[string]any{"status": "Healthy"}, "operationState": dig(app, "status", "operationState"),
+		"sync":       map[string]any{"status": "Unknown", "comparedTo": map[string]any{"source": dig(app, "spec", "source")}},
+		"conditions": []any{map[string]any{"type": "ComparisonError", "message": "Failed to load target state: " + f.unrendered[name]}},
+		"resources":  resources}
 }
 
 // argoSyncs is a sync of an Application that succeeded. Called with the lock.
@@ -1418,7 +1476,12 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	answer := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 	var body map[string]any
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	var ops []map[string]any // of a JSON patch
+	if r.Header.Get("Content-Type") == "application/json-patch+json" {
+		_ = json.NewDecoder(r.Body).Decode(&ops)
+	} else {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+	}
 	if r.Method != http.MethodGet {
 		f.writes = append(f.writes, r.Method+" "+path)
 	} else if d, ok := f.refuse["GET "+path]; ok {
@@ -1514,8 +1577,19 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 			}
 			cur["data"] = mergePatch(cur["data"], data)
 		}
-		if name := path[strings.LastIndex(path, "/")+1:]; f.onRefresh != nil && str(body, "metadata", "annotations", refreshAnnotation) != "" {
-			f.onRefresh(name, cur)
+		if name := path[strings.LastIndex(path, "/")+1:]; str(body, "metadata", "annotations", refreshAnnotation) != "" {
+			if f.onRefresh != nil {
+				f.onRefresh(name, cur)
+			} else if cur["status"] != nil && !f.unsynced[name] && dig(cur, "metadata", "deletionTimestamp") == nil {
+				switch { // otherwise it finds what the status says
+				case f.unrendered[name] != "":
+					f.argoFails(cur)
+				case str(cur, "status", "sync", "status") == "Unknown":
+					f.argoDiffers(cur)
+				}
+				delete(cur["metadata"].(map[string]any)["annotations"].(map[string]any), refreshAnnotation)
+				cur["status"].(map[string]any)["reconciledAt"] = time.Now().Format(time.RFC3339Nano)
+			}
 		}
 		if spec, ok := body["spec"].(map[string]any); ok { // an Application's values: ArgoCD then syncs the new source
 			cur["spec"] = mergePatch(cur["spec"], spec)
@@ -1528,14 +1602,28 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 			}
 			f.patched = append(f.patched, path[strings.LastIndex(path, "/")+1:]+" "+jsonOf(spec))
 		}
-		if body["operation"] != nil { // ArgoCD takes the operation off the Application as it starts it
+		if op, _ := body["operation"].(map[string]any); op != nil { // it stays on the Application until it has ended (argoOperation)
 			name := path[strings.LastIndex(path, "/")+1:]
-			f.syncs = append(f.syncs, name)
-			f.lastOp, _ = body["operation"].(map[string]any)
+			f.syncs, f.lastOp = append(f.syncs, name), op
+			f.argoStarts(cur, op)
 			if f.onSync != nil {
 				f.onSync(name)
 			}
+			if !f.unsynced[name] && str(cur, "status", "operationState", "phase") == "Running" {
+				f.argoSyncs(cur)
+			}
+			argoOperation(cur)
 		}
+		answer(cur)
+	case r.Method == http.MethodPatch && r.Header.Get("Content-Type") == "application/json-patch+json" && strings.HasPrefix(path, appsPath): // EndSync
+		cur := f.objs[path]
+		state, _ := dig(cur, "status", "operationState").(map[string]any)
+		if len(ops) != 3 || state == nil || state["startedAt"] != ops[0]["value"] || state["phase"] != ops[1]["value"] {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			answer(map[string]any{"message": "the server rejected our request due to an error in our request"})
+			return
+		}
+		state["phase"] = ops[2]["value"]
 		answer(cur)
 	case r.Method == http.MethodPatch && r.Header.Get("Content-Type") == "application/strategic-merge-patch+json":
 		// `kubectl set image`: the containers merge by name, every other field stays, and the object gets a
@@ -1569,7 +1657,7 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 				body["metadata"].(map[string]any)["creationTimestamp"] = made
 			}
 		}
-		for _, keep := range []string{"status", "data"} {
+		for _, keep := range []string{"status", "data", "operation"} {
 			if body[keep] == nil && cur[keep] != nil {
 				body[keep] = cur[keep]
 			}
@@ -1606,6 +1694,14 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, noAgent)
 		}
 	case f.objs[path] != nil:
+		if app := f.objs[path]; strings.HasPrefix(path, appsPath) && app["operation"] != nil {
+			if state, _ := dig(app, "status", "operationState").(map[string]any); state["phase"] == "Terminating" {
+				state["phase"], state["message"] = "Failed", "Operation terminated"
+			}
+			if argoOperation(app); app["operation"] == nil && !f.unsynced[str(app, "metadata", "name")] && dig(app, "spec", "syncPolicy", "automated") != nil {
+				f.argoTakes(app)
+			}
+		}
 		if name := path[strings.LastIndex(path, "/")+1:]; f.late[name] > 0 && strings.HasPrefix(path, appsPath) {
 			f.argoLater(f.objs[path])
 		} else if sync := f.argoCompare(name); sync != "" && strings.HasPrefix(path, appsPath) {

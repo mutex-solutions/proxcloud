@@ -1302,9 +1302,7 @@ func TestFailingSyncIsNotWaitedOut(t *testing.T) {
 	status := func(retries int, finished time.Time) {
 		p.seed.mu.Lock()
 		defer p.seed.mu.Unlock()
-		p.seed.objs[appsPath+name]["status"] = map[string]any{"sync": map[string]any{"status": "OutOfSync"}, "health": map[string]any{"status": "Missing"},
-			"operationState": map[string]any{"phase": "Running", "retryCount": retries, "finishedAt": finished.UTC().Format(time.RFC3339), "message": "one or more synchronization tasks completed unsuccessfully. Retrying attempt",
-				"syncResult": map[string]any{"resources": []any{map[string]any{"kind": "Job", "namespace": "cert-manager", "name": "startupapicheck", "hookPhase": "Failed", "message": "deadline exceeded"}}}}}
+		p.seed.keepsFailing(name, retries, finished, map[string]any{"kind": "Job", "namespace": "cert-manager", "name": "startupapicheck", "hookPhase": "Failed", "message": "deadline exceeded"})
 	}
 	p.once()
 	for what, st := range map[string]struct {
@@ -1320,6 +1318,101 @@ func TestFailingSyncIsNotWaitedOut(t *testing.T) {
 	if end, s := p.once(), p.stage(stageWorkloadPlatform); end != "fail:"+CodeComponentUnhealthy || len(p.seed.syncs) != 0 ||
 		!strings.Contains(s.Message, "failed 4 times") || !strings.Contains(s.Message, "Job cert-manager/startupapicheck: deadline exceeded") {
 		t.Fatalf("four attempts: end %s, syncs %v, %+v", end, p.seed.syncs, s)
+	}
+}
+
+// keepsFailing leaves Application name between two attempts of a sync operation that ArgoCD started for the source the
+// Application has: Running, with the failed attempt's result, and the operation still on it. Called with the lock.
+func (f *fakeSeed) keepsFailing(name string, retries int, finished time.Time, failed ...any) {
+	app := f.objs[appsPath+name]
+	source := dig(app, "spec", "source")
+	app["status"] = map[string]any{"sync": map[string]any{"status": "OutOfSync", "comparedTo": map[string]any{"source": source}}, "health": map[string]any{"status": "Missing"}}
+	f.argoStarts(app, map[string]any{"initiatedBy": map[string]any{"automated": true}, "sync": map[string]any{"source": source, "revision": dig(source, "targetRevision")}})
+	maps.Copy(dig(app, "status", "operationState").(map[string]any), map[string]any{"retryCount": retries, "finishedAt": finished.UTC().Format(time.RFC3339),
+		"message": "one or more synchronization tasks completed unsuccessfully. Retrying attempt", "syncResult": map[string]any{"source": source, "resources": failed}})
+}
+
+// ArgoCD's operation keeps the source it was started with for all ten attempts, and no other sync starts meanwhile. After
+// four failures the settings are corrected: the next run ends that operation, and the corrected settings are synced.
+func TestCorrectedSettingsEndTheFailingSync(t *testing.T) {
+	failed := map[string]any{"kind": "MachineDeployment", "namespace": ClusterName, "name": "pc-platform-dbaas-pve3", "status": "SyncFailed", "message": "admission webhook denied the request"}
+	stuck := func(t *testing.T) *platform {
+		p := newPlatform(t, RunApply)
+		p.only(stageCluster)
+		p.seed.unsynced[ClusterName] = true
+		p.once()
+		p.seed.mu.Lock()
+		p.seed.keepsFailing(ClusterName, 4, time.Now().Add(time.Minute), failed)
+		p.seed.mu.Unlock()
+		if end, s := p.once(), p.stage(stageCluster); end != "fail:"+CodeComponentUnhealthy || !strings.Contains(s.Message, "failed 4 times") {
+			t.Fatalf("four attempts: %s: %+v", end, s)
+		}
+		p.again(stageCluster)
+		p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.group("dbaas").Cores += 2 })
+		return p
+	}
+
+	p := stuck(t)
+	delete(p.seed.unsynced, ClusterName)
+	if end := p.until(10); end != "complete" || len(p.seed.syncs) != 0 {
+		t.Fatalf("ArgoCD syncs the corrected settings by itself: %s, syncs %v: %+v", end, p.seed.syncs, p.stage(stageCluster))
+	}
+	if app := p.seed.obj(appsPath + ClusterName); !lastSyncIsCurrent(app) {
+		t.Fatalf("the last sync is of the settings before: %v", app["status"])
+	}
+
+	// ArgoCD starts none: the run does, with the corrected source. The operation it ended is not the sync a run may start
+	// once: when the new one ends Failed, it is started once more, and only then the stage fails.
+	p = stuck(t)
+	for range 5 {
+		if end := p.once(); end != "defer:waiting_cluster" {
+			t.Fatalf("end %s: %+v", end, p.stage(stageCluster))
+		}
+	}
+	app := p.seed.obj(appsPath + ClusterName)
+	if len(p.seed.syncs) != 1 || !reflect.DeepEqual(dig(p.seed.lastOp, "sync", "source"), dig(app, "spec", "source")) || len(p.receipt(stageCluster).Resynced) != 0 {
+		t.Fatalf("syncs %v, the last %v, receipt %+v", p.seed.syncs, p.seed.lastOp, p.receipt(stageCluster))
+	}
+	fails := func() {
+		p.seed.mu.Lock()
+		defer p.seed.mu.Unlock()
+		dig(app, "status", "operationState").(map[string]any)["phase"] = "Failed"
+	}
+	fails()
+	if end := p.once(); end != "defer:waiting_cluster" || len(p.seed.syncs) != 2 || len(p.receipt(stageCluster).Resynced) != 1 {
+		t.Fatalf("the new sync failed: %s, syncs %v: %+v", end, p.seed.syncs, p.stage(stageCluster))
+	}
+	fails()
+	if end := p.once(); end != "fail:"+CodeComponentUnhealthy || len(p.seed.syncs) != 2 {
+		t.Fatalf("it failed again: %s, syncs %v: %+v", end, p.seed.syncs, p.stage(stageCluster))
+	}
+}
+
+// Which source an operation is of: its own, or without one the chart version it names and what its last attempt used.
+func TestOperationIsCurrent(t *testing.T) {
+	source := func(version, value string) map[string]any {
+		return map[string]any{"targetRevision": version, "helm": map[string]any{"valuesObject": map[string]any{"v": value}}}
+	}
+	for name, c := range map[string]struct {
+		sync, result map[string]any
+		want         bool
+	}{
+		"its source":                      {map[string]any{"source": source("2", "b")}, nil, true},
+		"another version":                 {map[string]any{"source": source("1", "b")}, nil, false},
+		"other values":                    {map[string]any{"source": source("2", "a")}, nil, false},
+		"no source, another version":      {map[string]any{"revision": "1"}, source("2", "b"), false},
+		"no source, the attempt before":   {map[string]any{"revision": "2"}, source("2", "a"), false},
+		"no source, this version, values": {map[string]any{"revision": "2"}, source("2", "b"), true},
+		"no source, no attempt yet":       {map[string]any{"revision": "2"}, nil, true},
+	} {
+		state := map[string]any{"operation": map[string]any{"sync": c.sync}}
+		if c.result != nil {
+			state["syncResult"] = map[string]any{"source": c.result}
+		}
+		app := map[string]any{"spec": map[string]any{"source": source("2", "b")}, "status": map[string]any{"operationState": state}}
+		if got := operationIsCurrent(app); got != c.want {
+			t.Errorf("%s: %t", name, got)
+		}
 	}
 }
 

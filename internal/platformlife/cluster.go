@@ -362,6 +362,23 @@ func lastSyncIsCurrent(app map[string]any) bool {
 		reflect.DeepEqual(source, dig(app, "status", "operationState", "syncResult", "source"))
 }
 
+// operationIsCurrent: the Application's sync operation, one that runs or the last one, is of the source the Application
+// has now. An operation keeps the source it was started with for all of its attempts (ArgoCD v3.6.1,
+// controller/sync.go: newSyncOperationResult). One without a source takes the Application's at each attempt, but the
+// chart version it names, and its result says what the last attempt used.
+func operationIsCurrent(app map[string]any) bool {
+	source := dig(app, "spec", "source")
+	op := func(field string) any { return dig(app, "status", "operationState", "operation", "sync", field) }
+	if of := op("source"); of != nil {
+		return reflect.DeepEqual(source, of)
+	}
+	if v := op("revision"); v != nil && v != "" && v != dig(source, "targetRevision") {
+		return false
+	}
+	of := dig(app, "status", "operationState", "syncResult", "source")
+	return of == nil || reflect.DeepEqual(source, of)
+}
+
 // onlyPruneLeft: ArgoCD has compared the cluster with the source the Application has now, and all that is out of sync
 // is what it would prune. Automated sync without prune starts no sync for that alone (ArgoCD's controller skips it:
 // "need to prune extra resources only but automated prune is disabled"), so a sync result of the new source never
@@ -455,8 +472,22 @@ func inventory(ctx context.Context, target *kamajik8s.Client, want Providers) (s
 // keeps the phase Running with finishedAt set, the retry count raised and the failed attempt's resources: when that
 // shows syncAttempts failures, the last of them after this stage began (so a Retry gives the operation one attempt
 // with the cause fixed), the stage fails with what the attempt failed on.
+//
+// Both count only for an operation of the source the Application has now (operationIsCurrent). ArgoCD starts no sync
+// while an operation is there, and the attempts of one keep the chart version and values it was started with: corrected
+// settings or a corrected release would wait until its retries are spent. The run ends an operation of another source,
+// and one that ended Failed is not the sync this run may start once.
 func (x *acq) resync(ctx context.Context, seed *kamajik8s.Client, a appOf, live map[string]any, hook bool, code, detail string) (string, error) {
-	phase := str(live, "status", "operationState", "phase")
+	phase, current := str(live, "status", "operationState", "phase"), operationIsCurrent(live)
+	if phase == "Running" && !current {
+		if err := x.check(ctx); err != nil {
+			return "", err
+		}
+		if err := seed.EndSync(ctx, argoNamespace, a.name(), str(live, "status", "operationState", "startedAt")); err != nil {
+			return "", classify(code, err)
+		}
+		return "a sync of another chart version or of other values still ran; the run ended it", nil
+	}
 	if n, _ := dig(live, "status", "operationState", "retryCount").(float64); phase == "Running" && n >= syncAttempts {
 		at, err := time.Parse(time.RFC3339, str(live, "status", "operationState", "finishedAt"))
 		if fails := syncFailures(live); err == nil && len(fails) > 0 && at.After(*x.run.Stages[x.si].StartedAt) {
@@ -466,7 +497,7 @@ func (x *acq) resync(ctx context.Context, seed *kamajik8s.Client, a appOf, live 
 	if live["operation"] != nil || (phase != "Failed" && phase != "Error" && (phase != "Succeeded" || !hook)) {
 		return "", nil
 	}
-	failed := phase != "Succeeded"
+	failed := phase != "Succeeded" && current
 	if failed && slices.Contains(x.receipt().Resynced, a.name()) {
 		return "", permanent(code, "The sync of %s ended %s again after this run had started it once more: %s", a.name(), phase, clip(detail))
 	}
@@ -474,7 +505,7 @@ func (x *acq) resync(ctx context.Context, seed *kamajik8s.Client, a appOf, live 
 		return "", err
 	}
 	op := map[string]any{"initiatedBy": map[string]any{"username": ManagedBy}, "retry": dig(a.obj, "spec", "syncPolicy", "retry"),
-		"sync": map[string]any{"revision": a.c.Chart.Version, "syncOptions": dig(a.obj, "spec", "syncPolicy", "syncOptions")}}
+		"sync": map[string]any{"source": dig(live, "spec", "source"), "revision": a.c.Chart.Version, "syncOptions": dig(a.obj, "spec", "syncPolicy", "syncOptions")}}
 	if _, err := seed.MergePatchCR(ctx, argoGroup, argoVersion, "applications", argoNamespace, a.name(), map[string]any{"operation": op}); err != nil {
 		return "", classify(code, err)
 	}
@@ -809,10 +840,15 @@ func sameJSON(a, b any) bool {
 // and Cluster API then replaces every machine that used the old one; a changed KubeadmControlPlane replaces the
 // control plane machine. The Application syncs by itself, so a look after the sync is too late. The gate therefore
 // applies the Application with the new source and without automated sync, waits until ArgoCD has compared the cluster
-// with that source, and reads the comparison: a ProxmoxMachineTemplate or KubeadmConfigTemplate that is not Synced
-// (and is not one ArgoCD would only prune: an old template no longer rendered), or a KubeadmControlPlane that is not
-// Synced, fails the run with unexpected_rollout, with nothing synced. Otherwise the caller applies the Application as
-// it always is, automated, and the sync runs.
+// with that source, asks for one more comparison (compareAgain) and reads that one: a ProxmoxMachineTemplate or
+// KubeadmConfigTemplate that is not Synced (and is not one ArgoCD would only prune: an old template no longer rendered),
+// or a KubeadmControlPlane that is not Synced, fails the run with unexpected_rollout, with nothing synced. Otherwise the
+// caller applies the Application as it always is, automated, and the sync runs.
+//
+// A comparison that failed (Unknown: the chart could not be loaded or rendered, or an object could not be compared) is
+// no answer: ArgoCD then lists every live object as Unknown and as one to prune, under the new source. The run waits
+// and asks again. It never reads a comparison it did not ask for, because the one after a failure can be the stored
+// result, in which nothing differs.
 //
 // A release must not ship such a chart to an installed platform: CI renders both sides and compares them
 // (TestUpgradeRollsNoMachine), and the classifier refuses a version the check did not pass. This is the same check on
@@ -870,6 +906,23 @@ func (x *acq) rolloutGate(ctx context.Context, seed *kamajik8s.Client, a appOf, 
 	if live, err = seed.GetApplication(ctx, argoNamespace, a.name()); err != nil {
 		return classify(CodeComponentUnhealthy, err)
 	}
+	// Until ArgoCD has looked at the new source by itself there is nothing to ask again.
+	compared := func() bool {
+		source := dig(live, "spec", "source")
+		return source != nil && reflect.DeepEqual(source, dig(live, "status", "sync", "comparedTo", "source"))
+	}
+	answered := false
+	if compared() {
+		again, err := x.compareAgain(ctx, seed, a, live)
+		if err != nil {
+			return err
+		}
+		if again != nil {
+			live = again
+			sync := str(live, "status", "sync", "status")
+			answered = compared() && (sync == "Synced" || sync == "OutOfSync")
+		}
+	}
 	resources, _ := dig(live, "status", "resources").([]any)
 	var rolls []string
 	controlPlane := false
@@ -885,9 +938,9 @@ func (x *acq) rolloutGate(ctx context.Context, seed *kamajik8s.Client, a appOf, 
 			rolls = append(rolls, kind+" "+str(m, "name")+" is new or would change")
 		}
 	}
-	// The comparison must be of the source the Application has now, and list the control plane: an empty or an old
-	// list says nothing.
-	if source := dig(live, "spec", "source"); source == nil || !reflect.DeepEqual(source, dig(live, "status", "sync", "comparedTo", "source")) || !controlPlane {
+	// The comparison must be of the source the Application has now, have succeeded, and list the control plane: an
+	// empty, a failed or an old list says nothing.
+	if !answered || !controlPlane {
 		_, detail, _ := appState(live)
 		return waiting(CodeComponentUnhealthy, "Waiting for ArgoCD to compare the platform cluster with chart %s %s before anything of it is synced. %s",
 			a.c.Chart.Name, a.c.Chart.Version, clip(detail))

@@ -361,6 +361,57 @@ func TestUpgradeRefusesAMachineRollout(t *testing.T) {
 	}
 }
 
+// A chart ArgoCD could not load says nothing about the machines, neither that one would be replaced nor that none would:
+// the run waits with ArgoCD's error, asks for a new comparison, and goes on by itself once the chart loads. The same at
+// the first step of a roll, whose own objects may differ.
+func TestRolloutCheckWaitsOutAFailedComparison(t *testing.T) {
+	const why = "helm pull: 429 Too Many Requests"
+	for name, begin := range map[string]func(*testing.T) *platform{
+		"no machine is replaced": func(t *testing.T) *platform { p, _, _ := upgrading(t); return p },
+		"step 1 of a roll":       func(t *testing.T) *platform { p, _ := rolling(t); return p },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := begin(t)
+			checked := func() bool {
+				r := p.receipt(stageCluster)
+				return r.RolloutChecked || r.RollChecked > 0
+			}
+			p.seed.unrendered = map[string]string{ClusterName: why}
+			for range 3 {
+				end, s := p.until(5), p.stage(stageCluster)
+				if end != "defer:waiting_cluster" || !strings.Contains(s.Message, "Waiting for ArgoCD to compare") || !strings.Contains(s.Message, why) || checked() {
+					t.Fatalf("the chart does not load: %s, checked %t: %+v", end, checked(), s)
+				}
+				if app := p.seed.obj(appsPath + ClusterName); dig(app, "spec", "syncPolicy", "automated") != nil {
+					t.Fatalf("the Application syncs by itself: %v", app["spec"])
+				}
+			}
+			p.seed.mu.Lock()
+			p.seed.unrendered = nil
+			p.seed.mu.Unlock()
+			if end := p.until(5); strings.HasPrefix(end, "fail:") || !checked() {
+				t.Fatalf("the chart loads again: %s, checked %t: %+v", end, checked(), p.stage(stageCluster))
+			}
+		})
+	}
+}
+
+// After a comparison that failed on one object, ArgoCD's next look by itself reads the stored result and calls every
+// object Synced. The check reads only a comparison it asked for.
+func TestRolloutCheckAsksForItsOwnComparison(t *testing.T) {
+	p, _, _ := upgrading(t) // every object reads Synced
+	p.seed.onRefresh = func(_ string, app map[string]any) {
+		delete(app["metadata"].(map[string]any)["annotations"].(map[string]any), refreshAnnotation)
+		status := app["status"].(map[string]any)
+		status["reconciledAt"] = time.Now().Format(time.RFC3339Nano)
+		status["sync"].(map[string]any)["status"] = "OutOfSync"
+		status["resources"] = []any{map[string]any{"kind": "KubeadmControlPlane", "name": "pc-platform-cp", "status": "OutOfSync"}}
+	}
+	if end := p.until(30); end != "fail:"+CodeUnexpectedRollout || !strings.Contains(p.stage(stageCluster).Message, "KubeadmControlPlane pc-platform-cp would change") {
+		t.Fatalf("end %s: %+v", end, p.stage(stageCluster))
+	}
+}
+
 // Stage 7 of an upgrade waits for the sync of the new cluster chart before it records the component as moved. The
 // Application never prunes, so it may stay OutOfSync for good: the last sync being of the current source is enough.
 func TestUpgradeWaitsForTheClusterChartSync(t *testing.T) {
@@ -405,7 +456,7 @@ func TestUpgradePassesWhenOnlyPruningIsLeft(t *testing.T) {
 	if end := p.until(30); end != "complete" {
 		t.Fatalf("end %s: %+v", end, p.stage(stageCluster))
 	}
-	if _, in, _ := p.state.snapshot(); *in.Status.BOM != to || version(in, ClusterSeed, ClusterName) != "0.1.14" || slices.Contains(p.seed.syncs, ClusterName) || asked != 1 {
+	if _, in, _ := p.state.snapshot(); *in.Status.BOM != to || version(in, ClusterSeed, ClusterName) != "0.1.14" || slices.Contains(p.seed.syncs, ClusterName) || asked != 2 { // the check before the sync, and the stage after it
 		t.Fatalf("status %+v, syncs started %v, asked %d times", in.Status, p.seed.syncs, asked)
 	}
 }
