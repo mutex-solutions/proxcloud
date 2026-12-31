@@ -724,11 +724,12 @@
     - name: Read which database charts the services cluster's registry has
       when: pc.mode == 'split' and pc.services.chart_repo == pc_cluster_registry ~ '/charts'
       ansible.builtin.command:
-        argv: [kubectl, get, --raw, '/api/v1/namespaces/proxcloud-registry/services/pc-registry:5000/proxy/v2/charts/database-cluster/tags/list']
+        # Inside the pod: the registry's NetworkPolicy may refuse the API server's proxy.
+        argv: [kubectl, -n, proxcloud-registry, exec, deploy/pc-registry, -c, registry, --, wget, -T, '10', -qO-, 'http://127.0.0.1:5000/v2/charts/database-cluster/tags/list']
       environment: {KUBECONFIG: /root/services.kubeconfig}
       register: pc_database_charts
       changed_when: false
-      failed_when: false
+      ignore_errors: true  # shown, and the provider keeps its chart: the steps below do not depend on it
     - name: Find the database provider with a chart that makes no new PostgreSQL database
       when: pc.mode == 'split'
       ansible.builtin.set_fact:

@@ -402,7 +402,7 @@ class BackupKeyTests(unittest.TestCase):
             (root / "object-store.json").write_text(json.dumps({**self.STORE, "internalEndpoint": url}))
             (root / "admin-api-key.json").write_text('{"id": "pk", "secretKey": "NOT-IN-ANY-ANSWER"}')
             (root / "rustfs-cnpg-secret").write_text(old_secret + "\n")
-            (root / "kubectl").write_text('#!/bin/sh\n[ "$KUBECONFIG" = /root/services.kubeconfig ] || exit 1\ncase "$*" in *"/pc-registry:5000/proxy/v2/charts/database-cluster/tags/list") printf "%s\\n" "$CHARTS";; *" secrets "*) printf "%s\\n" "$SECRETS";; *" backups.postgresql.cnpg.io "*) printf "%s\\n" "$BACKUPS";; *" pods -l cnpg.io/jobRole=full-recovery "*) printf "%s\\n" "$RECOVERIES";; *) exit 1;; esac\n')
+            (root / "kubectl").write_text('#!/bin/sh\n[ "$KUBECONFIG" = /root/services.kubeconfig ] || exit 1\ncase "$*" in "-n proxcloud-registry exec deploy/pc-registry -c registry -- wget "*" http://127.0.0.1:5000/v2/charts/database-cluster/tags/list") [ -n "$CHARTS" ] || { echo "registry is down" >&2; exit 1; }; printf "%s\\n" "$CHARTS";; *" secrets "*) printf "%s\\n" "$SECRETS";; *" backups.postgresql.cnpg.io "*) printf "%s\\n" "$BACKUPS";; *" pods -l cnpg.io/jobRole=full-recovery "*) printf "%s\\n" "$RECOVERIES";; *) exit 1;; esac\n')
             (root / "kubectl").chmod(0o755)
             for row in rows:
                 backup = row["config"]["database"]["backup"]
@@ -500,6 +500,7 @@ class BackupKeyTests(unittest.TestCase):
             code, puts, _, _, output, _ = self.run_tasks(tasks, [self.pinned("0.5.3")], charts=charts)
             self.assertEqual((code, puts), (0, []), output)
             self.assertIn("Renamed stays on database chart 0.5.3 and makes no new PostgreSQL database: chart 0.8.0 was not found", output)
+            self.assertEqual("registry is down" in output, not charts, output)
 
     def test_only_an_old_chart_pin_of_the_installer_moves(self):
         def pins(*rows, tags=self.CHARTS):

@@ -32,13 +32,24 @@ spec:
         app: pc-registry
     spec:
       containers:
+        # Everything the network reaches only reads.
         - name: registry
           image: docker.io/library/registry:2.8.3
+          env:
+            - {name: REGISTRY_STORAGE_MAINTENANCE_READONLY, value: '{"enabled": true}'}
           ports:
             - containerPort: 5000
-              # Node loopback only: containerd and the push step use it, nothing else on the network.
+              # Node loopback only: containerd and stage 35's look at a tag use it, nothing else on the network.
               hostPort: 5000
               hostIP: 127.0.0.1
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/registry
+        # Takes the pushes of stages 35 and 50, on the pod's own loopback: only a port-forward gets there.
+        - name: push
+          image: docker.io/library/registry:2.8.3
+          env:
+            - {name: REGISTRY_HTTP_ADDR, value: "127.0.0.1:5001"}
           volumeMounts:
             - name: data
               mountPath: /var/lib/registry
@@ -58,3 +69,22 @@ spec:
   ports:
     - port: 5000
       targetPort: 5000
+---
+# Only ArgoCD reads charts here. The node itself (containerd, a port-forward) is not held by a policy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: pc-registry
+  namespace: proxcloud-registry
+spec:
+  podSelector:
+    matchLabels:
+      app: pc-registry
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: argocd
+      ports:
+        - port: 5000
