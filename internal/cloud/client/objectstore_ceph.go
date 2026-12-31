@@ -574,16 +574,84 @@ func (b *cephBackend) UploadBucketObject(ctx context.Context, bucket, objectName
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
+	ctx, idle := watchStore(ctx)
+	defer idle.Stop()
 	_, err := b.s3.PutObject(ctx, &s3.PutObjectInput{
-		Bucket: &bucket, Key: &objectName, Body: payload,
+		Bucket: &bucket, Key: &objectName, Body: sentObject{payload, idle},
 		ContentType: &contentType, ContentLength: &contentLength,
-	})
+	}, b.noTotalLimit, unsignedPayload)
+	return storeStalled(ctx, err)
+}
+
+// storeIdle is how long the store may keep an object transfer waiting. The transfer as a whole has no limit: it takes as
+// long as the customer's line needs.
+var storeIdle = 90 * time.Second
+
+var errStoreStalled = errors.New("cloud: the object store stopped answering during the transfer")
+
+// unsignedPayload: a body that is read once cannot be hashed before it is sent.
+var unsignedPayload = s3.WithAPIOptions(v4.SwapComputePayloadSHA256ForUnsignedPayloadMiddleware)
+
+// noTotalLimit drops the client's limit for a whole request, body included.
+func (b *cephBackend) noTotalLimit(o *s3.Options) {
+	c := *b.http
+	c.Timeout = 0
+	o.HTTPClient = &c
+}
+
+// watchStore ends ctx when the store keeps the transfer waiting for storeIdle. The timer runs now.
+func watchStore(ctx context.Context) (context.Context, *time.Timer) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	return ctx, time.AfterFunc(storeIdle, func() { cancel(errStoreStalled) })
+}
+
+func storeStalled(ctx context.Context, err error) error {
+	if err != nil && context.Cause(ctx) == errStoreStalled {
+		return errStoreStalled
+	}
 	return err
 }
 
-// deleteBucketObject deletes an object — or a folder + everything under it — by prefix.
+// sentObject is an object on its way to the store: the time its sender needs for the next bytes is not the store's.
+type sentObject struct {
+	io.Reader
+	idle *time.Timer
+}
+
+func (o sentObject) Read(p []byte) (int, error) {
+	o.idle.Stop()
+	defer o.idle.Reset(storeIdle)
+	return o.Reader.Read(p)
+}
+
+// receivedObject is an object on its way from the store: the time its reader needs between two reads is not the store's.
+type receivedObject struct {
+	io.ReadCloser
+	ctx  context.Context
+	idle *time.Timer
+}
+
+func (o receivedObject) Read(p []byte) (int, error) {
+	o.idle.Reset(storeIdle)
+	defer o.idle.Stop()
+	n, err := o.ReadCloser.Read(p)
+	return n, storeStalled(o.ctx, err)
+}
+
+// ErrObjectName refuses an object call without a name. As a prefix it would be every object of the bucket.
+var ErrObjectName = errors.New("cloud: an object name is required")
+
+// DeleteBucketObject deletes the one object with this name. A name that ends in "/" is a folder: it deletes what is
+// under it, the folder's own marker included.
 func (b *cephBackend) DeleteBucketObject(ctx context.Context, bucket, objectName string) error {
 	if err := b.needS3(); err != nil {
+		return err
+	}
+	if objectName == "" {
+		return ErrObjectName
+	}
+	if !strings.HasSuffix(objectName, "/") {
+		_, err := b.s3.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &bucket, Key: &objectName})
 		return err
 	}
 	in := &s3.ListObjectsV2Input{Bucket: &bucket, Prefix: &objectName}
@@ -594,6 +662,9 @@ func (b *cephBackend) DeleteBucketObject(ctx context.Context, bucket, objectName
 		}
 		for i := range page.Contents {
 			key := awsv2.ToString(page.Contents[i].Key)
+			if !strings.HasPrefix(key, objectName) { // a store that reads the prefix in another way
+				continue
+			}
 			if _, err := b.s3.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &bucket, Key: &key}); err != nil {
 				return err
 			}
@@ -641,11 +712,13 @@ func (b *cephBackend) OpenObject(ctx context.Context, bucket, objectName string)
 	if err := b.needS3(); err != nil {
 		return nil, err
 	}
-	out, err := b.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: &bucket, Key: &objectName})
+	ctx, idle := watchStore(ctx)
+	defer idle.Stop()
+	out, err := b.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: &bucket, Key: &objectName}, b.noTotalLimit)
 	if err != nil {
-		return nil, err
+		return nil, storeStalled(ctx, err)
 	}
-	obj := &ObjectStream{Body: out.Body, ContentType: awsv2.ToString(out.ContentType), Size: -1}
+	obj := &ObjectStream{Body: receivedObject{out.Body, ctx, idle}, ContentType: awsv2.ToString(out.ContentType), Size: -1}
 	if obj.ContentType == "" {
 		obj.ContentType = "application/octet-stream"
 	}

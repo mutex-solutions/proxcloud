@@ -171,10 +171,11 @@ export default function BucketExplorePage() {
     onError: (e: Error) => toast.error(e.message),
   })
 
+  // A folder's name ends in "/", which is what tells the API to delete everything in it. An object of the same name has none.
   const deleteObject = useMutation({
     mutationFn: (obj: BucketObject) => action("DELETE_OBJECT", { objectName: obj.name }),
-    onSuccess: () => {
-      toast.success("Object deleted")
+    onSuccess: (_d, obj) => {
+      toast.success(obj.directory ? "Folder deleted" : "Object deleted")
       setDeleteTarget(null)
       invalidateObjects()
     },
@@ -367,7 +368,7 @@ export default function BucketExplorePage() {
                               variant="ghost"
                               size="icon-sm"
                               onClick={() => setDeleteTarget(o)}
-                              aria-label={`Delete ${o.displayName || o.name}`}
+                              aria-label={`Delete ${o.directory ? "folder " : ""}${o.displayName || o.name}`}
                             >
                               <Trash2 className="size-4" />
                             </Button>
@@ -466,8 +467,10 @@ export default function BucketExplorePage() {
           <DialogHeader>
             <DialogTitle>Delete {deleteTarget?.directory ? "folder" : "object"}</DialogTitle>
             <DialogDescription>
-              This permanently deletes {deleteTarget?.displayName || deleteTarget?.name}
-              {deleteTarget?.directory ? " and everything inside it" : ""}. This cannot be undone.
+              {deleteTarget?.directory
+                ? `This permanently deletes the folder ${deleteTarget.name} and everything in it.`
+                : `This permanently deletes one object, ${deleteTarget?.name}.`}{" "}
+              This cannot be undone.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

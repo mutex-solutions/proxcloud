@@ -14,9 +14,11 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -1425,6 +1427,20 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// An object action names its object: a missing or wrongly typed name never means "all of them".
+	switch req.Action {
+	case "DELETE_OBJECT", "UPDATE_OBJECT", "DOWNLOAD":
+		if strAny(req.Data["objectName"]) == "" {
+			h.fail(w, httpx.BadRequest("objectName is required"))
+			return
+		}
+	case "CREATE_FOLDER":
+		if strings.Trim(strAny(req.Data["folderName"]), "/") == "" {
+			h.fail(w, httpx.BadRequest("folderName is required"))
+			return
+		}
+	}
+
 	// READ actions — return live data, no cache mutation.
 	switch req.Action {
 	case "LIST_OBJECTS":
@@ -1539,8 +1555,8 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 		httpx.OK(w, map[string]any{"result": &client.BucketWebsite{}})
 		return
 	case "DELETE_OBJECT":
-		// Object-storage: delete an object (or folder + contents) by name (DELETE_OBJECT,
-		// startsWith). Then refresh the bucket's size/count cache.
+		// Object-storage: delete the object with exactly this name, or with a final "/" the folder and what is
+		// under it. Then refresh the bucket's size/count cache.
 		cc, ok := h.tryTenantClient(r.Context(), proj, svcID)
 		if !ok {
 			httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "cloud client not ready")
@@ -1802,6 +1818,28 @@ func wsClientFrame(payload []byte) []byte {
 	return b
 }
 
+// uploadStall is how long the sender of a bucket object may send nothing. The upload as a whole has no limit: a large
+// object over a slow line takes hours.
+var uploadStall = 2 * time.Minute
+
+// steadyBody ends an upload whose sender sends no byte for uploadStall.
+type steadyBody struct {
+	io.Reader
+	ctl     *http.ResponseController
+	stalled atomic.Bool // the server also cancels the request then, which hides the reason from the store client's error
+}
+
+func (b *steadyBody) Read(p []byte) (int, error) {
+	_ = b.ctl.SetReadDeadline(time.Now().Add(uploadStall))
+	n, err := b.Reader.Read(p)
+	if err == io.EOF { // the store may work on a large object for longer
+		_ = b.ctl.SetReadDeadline(time.Time{})
+	} else if errors.Is(err, os.ErrDeadlineExceeded) {
+		b.stalled.Store(true)
+	}
+	return n, err
+}
+
 // cloudUploadBucketFile streams the raw request body into a bucket object (?objectName=).
 func (h *Handler) cloudUploadBucketFile(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
@@ -1822,6 +1860,10 @@ func (h *Handler) cloudUploadBucketFile(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	objectName := r.URL.Query().Get("objectName")
+	if objectName == "" {
+		h.fail(w, httpx.BadRequest("objectName is required"))
+		return
+	}
 	if r.ContentLength < 0 {
 		h.fail(w, httpx.BadRequest("Content-Length header is required for bucket object uploads"))
 		return
@@ -1831,7 +1873,11 @@ func (h *Handler) cloudUploadBucketFile(w http.ResponseWriter, r *http.Request) 
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "cloud client not ready")
 		return
 	}
-	if err := cc.UploadBucketObject(r.Context(), cr.ExternalID, objectName, r.Header.Get("Content-Type"), r.ContentLength, r.Body); err != nil {
+	body := &steadyBody{Reader: r.Body, ctl: http.NewResponseController(w)}
+	if err := cc.UploadBucketObject(r.Context(), cr.ExternalID, objectName, r.Header.Get("Content-Type"), r.ContentLength, body); err != nil {
+		if body.stalled.Load() {
+			err = httpx.NewError(http.StatusRequestTimeout, http.StatusRequestTimeout, "The upload sent no data for too long and was stopped. Nothing was stored; try again")
+		}
 		h.fail(w, err)
 		return
 	}
