@@ -1014,7 +1014,7 @@ func (l *p8DeleteLog) snapshot() []string {
 	return slices.Clone(l.events)
 }
 
-func p8FakeDB(t *testing.T, log *p8DeleteLog, dataVolume, keepVolume bool, auditDone chan<- struct{}, rowDoc, providerDoc string, multiProvider bool) (*pgdoc.DB, *p8FakeLock) {
+func p8FakeDB(t *testing.T, log *p8DeleteLog, dataVolume, keepVolume bool, auditDone chan<- struct{}, rowDoc, providerDoc string, multiProvider bool, flavorDocs ...string) (*pgdoc.DB, *p8FakeLock) {
 	t.Helper()
 	t.Setenv("PGSERVICE", "")
 	conf, err := pgxpool.ParseConfig("postgres://fake:fixture@127.0.0.1:1/fake?sslmode=disable")
@@ -1092,6 +1092,7 @@ func p8FakeDB(t *testing.T, log *p8DeleteLog, dataVolume, keepVolume bool, audit
 				}
 				cols := []string(nil)
 				var row [][]byte
+				var readErr string
 				doc := func(value string) { cols, row = []string{"doc"}, [][]byte{[]byte(value)} }
 				empty := func() { cols = []string{"id", "doc"} }
 				tag := strings.ToUpper(strings.Fields(sql)[0])
@@ -1128,11 +1129,25 @@ func p8FakeDB(t *testing.T, log *p8DeleteLog, dataVolume, keepVolume bool, audit
 					if lock.rebuilding.Load() && strings.Contains(sql, "'{101}'") && strings.Contains(sql, "'svc'") && strings.Contains(sql, "'p1'") {
 						row = [][]byte{[]byte("server-row"), []byte(`{"serviceId":"svc","projectId":"p1","externalId":"101","state":{"step":"remove-old"}}`)}
 					}
+				case strings.HasPrefix(sql, `SELECT id, doc FROM "flavor"`):
+					empty()
+					if len(flavorDocs) == 0 || flavorDocs[0] == "" {
+						break
+					}
+					if flavorDocs[0] == "unavailable" {
+						readErr = "fixture flavor read failed"
+						break
+					}
+					row = [][]byte{[]byte("small"), []byte(flavorDocs[0])}
 				case strings.HasPrefix(sql, `SELECT doc FROM "project"`):
 					doc(`{"name":"project","status":"ENABLED","organizationId":"org1","services":[{"serviceId":"svc"}]}`)
 				case strings.HasPrefix(sql, `SELECT doc FROM "externalService"`):
-					cols = []string{"doc"}
-					if providerDoc != "missing" {
+					switch providerDoc {
+					case "unavailable":
+						readErr = "fixture provider read failed"
+					case "missing":
+						cols = []string{"doc"}
+					default:
 						doc(providerDoc)
 					}
 				case strings.HasPrefix(sql, `SELECT doc FROM "cloudResource"`):
@@ -1244,6 +1259,14 @@ func p8FakeDB(t *testing.T, log *p8DeleteLog, dataVolume, keepVolume bool, audit
 					t.Errorf("unexpected fake database query %s", sql)
 					log.add("SQL unexpected " + tag)
 					be.Send(&pgproto3.ErrorResponse{Severity: "ERROR", Code: "0A000", Message: "unexpected fixture query"})
+				}
+				if readErr != "" {
+					be.Send(&pgproto3.ErrorResponse{Severity: "ERROR", Code: "57014", Message: readErr})
+					be.Send(&pgproto3.ReadyForQuery{TxStatus: txStatus})
+					if be.Flush() != nil {
+						return
+					}
+					continue
 				}
 				if len(cols) > 0 {
 					fields := make([]pgproto3.FieldDescription, len(cols))

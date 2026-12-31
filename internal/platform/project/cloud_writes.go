@@ -1154,22 +1154,26 @@ func (h *Handler) cloudBulkAction(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	// proxmox: catalog feeds come from the flavor catalog + template config.
-	if es, err := h.esSvc.Get(r.Context(), svcID); err == nil && es != nil && es.IsProxmox() {
-		if h.pveBulkAction(w, r, proj, es, req) {
-			return
+	if svcID != "" {
+		es, err := h.esSvc.Get(r.Context(), svcID)
+		if err != nil && !errors.Is(err, externalservice.ErrNotFound) {
+			switch req.Action {
+			case "LIST_FLAVORS", "PUBLIC_IMAGES", "PUBLIC_IMAGES_AS_CLOUD_RESOURCE":
+				h.fail(w, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Cloud provider unavailable. Try again later.").WithCause(err))
+				return
+			}
 		}
-		httpx.OK(w, map[string]any{"result": []any{}})
-		return
+		if err == nil && es != nil {
+			if es.IsProxmox() && h.pveBulkAction(w, r, proj, es, req) {
+				return
+			}
+			if es.IsTrueNAS() && req.Action == "LIST_SHARE_WARNINGS" {
+				httpx.OK(w, map[string]any{"result": h.shareReachWarnings(r.Context(), proj, es)})
+				return
+			}
+		}
 	}
-	// truenas: what the create dialog should say before a share is made (D9 of the production acceptance).
-	if es, err := h.esSvc.Get(r.Context(), svcID); err == nil && es != nil && es.IsTrueNAS() && req.Action == "LIST_SHARE_WARNINGS" {
-		httpx.OK(w, map[string]any{"result": h.shareReachWarnings(r.Context(), proj, es)})
-		return
-	}
-	// Non-proxmox providers (ceph-s3/kamaji/dbaas) serve no catalog bulk actions.
-	var result any = []any{}
-	httpx.OK(w, map[string]any{"result": result})
+	httpx.OK(w, map[string]any{"result": []any{}})
 }
 
 type cloudActionRequest struct {

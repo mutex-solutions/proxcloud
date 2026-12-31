@@ -263,6 +263,11 @@ Typed accessors used by the rest of the code:
 | `MetricsSource()` | `metrics.source` | `pve` (the Proxmox default), `prometheus` or `none` |
 | `ServiceEnabledInRegion(slug, region)` | `services[slug][region]` | per-service toggle (below) |
 
+If the server wizard's flavor or public image catalog is unavailable, retry the request. If it keeps failing,
+check the portal's database for provider and flavor reads. For live image inventory failures, check connectivity
+and VM inventory permissions on the selected Proxmox provider. A failed image read returns `503` instead of a
+partial list, even if the provider has pinned templates. See the [catalog API](api.md#proxmox-flavor-and-public-image-catalogs).
+
 ### Several Proxmox clusters
 
 One Proxmox cluster, or one machine that stands alone, is one provider and one

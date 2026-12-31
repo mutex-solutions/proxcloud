@@ -9435,7 +9435,7 @@
   },
    "/api/v1/project/{id}/cloud/action": {
     "post": {
-     "description": "Read-only catalog action scoped to the project and selected attached provider. Proxmox handles LIST_FLAVORS, PUBLIC_IMAGES, PUBLIC_IMAGES_AS_CLOUD_RESOURCE, LIST_VOLUME_TYPES and LIST_LOAD_BALANCER_WARNINGS; TrueNAS handles LIST_SHARE_WARNINGS. An unhandled action returns an empty result array.",
+     "description": "Read-only catalog action scoped to the project and selected attached provider. Proxmox handles LIST_FLAVORS, PUBLIC_IMAGES, PUBLIC_IMAGES_AS_CLOUD_RESOURCE, LIST_VOLUME_TYPES and LIST_LOAD_BALANCER_WARNINGS; TrueNAS handles LIST_SHARE_WARNINGS. An unhandled action returns an empty result array. Proxmox flavor and public image actions return 503 if the selected provider record or the catalog cannot be read, not an empty or partial result.",
      "operationId": "postProjectByIdCloudAction",
      "requestBody": {"required":true, "content":{"application/json":{"schema":{
       "type":"object", "properties":{"action":{"type":"string"}, "type":{"type":"string"}, "data":{"type":"object", "properties":{"resizeServerId":{"type":"string", "description":"Optional project server row ID for the Proxmox LIST_FLAVORS resize catalog."}}}}
@@ -9465,6 +9465,7 @@
       "403": {"$ref": "#/components/responses/Error"},
       "404": {"$ref": "#/components/responses/Error"},
       "409": {"$ref": "#/components/responses/Error"},
+      "503": {"$ref": "#/components/responses/Error"},
      "default": {
       "$ref": "#/components/responses/Error"
      }

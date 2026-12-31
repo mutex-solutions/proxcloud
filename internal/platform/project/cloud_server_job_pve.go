@@ -748,7 +748,7 @@ func (h *Handler) pveCloneSourceErr(ctx context.Context, ps *pve.Service, es *ex
 	case cfg.Int("template") != 1:
 		return gone
 	}
-	// Read here, not by pveImageCatalog: to that one a cluster that does not answer is an image that is gone.
+	// Recheck the catalog on the same client that read the template's config.
 	rows, err := ps.C.ClusterResources(ctx, "vm")
 	if err != nil {
 		return busy

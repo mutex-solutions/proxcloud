@@ -102,7 +102,11 @@ func TestOpenAPICloudCoreOperations(t *testing.T) {
 			if security, defined := op["security"]; defined {
 				t.Errorf("operation must inherit customer authentication, got %v", security)
 			}
-			for code, ref := range map[string]string{"401": "Unauthorized", "default": "Error"} {
+			errors := map[string]string{"401": "Unauthorized", "default": "Error"}
+			if tc.name == "collection action" {
+				errors["503"] = "Error"
+			}
+			for code, ref := range errors {
 				if got := cloudCoreObject(t, res, code)["$ref"]; got != "#/components/responses/"+ref {
 					t.Errorf("%s response = %v", code, got)
 				}

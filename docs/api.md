@@ -389,6 +389,13 @@ Poll `GET /api/v1/project/{id}/cloud/{resourceId}` using the returned `id`. Whil
 `data.image.status` is `active`. A failed request after admission shows `error` and `data.image.fault.message`;
 the failed row can be deleted. A build whose ownership cannot be verified stays pending for operator review.
 
+### Proxmox flavor and public image catalogs
+
+`POST /api/v1/project/{id}/cloud/action` reads the selected provider's catalog. Send `LIST_FLAVORS`,
+`PUBLIC_IMAGES`, or `PUBLIC_IMAGES_AS_CLOUD_RESOURCE` in `action`. A successful read with no matching entries
+returns `200` with `data.result: []`, as does a missing or non-Proxmox provider. A read error for the selected
+provider record, flavor catalog, or live image inventory returns `503` with a retry message and no result.
+
 ### A server create answers `202` (Proxmox)
 
 `POST /api/v1/project/{id}/cloud` with `"type": "SERVER"` on a Proxmox provider checks the request, picks the node

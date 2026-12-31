@@ -770,16 +770,20 @@ func (h *Handler) stillWanted(projectID string) func(context.Context) error {
 	}
 }
 
-// pveImageCatalog is the provider's public images: tagged templates read live from the cluster plus
-// config.templates. A cluster that cannot be read leaves only the configured pins.
-func (h *Handler) pveImageCatalog(ctx context.Context, es *externalservice.ExternalService) []externalservice.PVETemplate {
-	var rows []pve.ClusterResource
-	if ps, err := h.pveFor(es); err == nil {
-		if rows, err = ps.C.ClusterResources(ctx, "vm"); err != nil {
-			slog.Warn("template discovery failed", "service", es.ID, "err", err)
-		}
+// pveImageCatalog reads tagged templates from the cluster and merges them with config.templates.
+func (h *Handler) pveImageCatalog(ctx context.Context, es *externalservice.ExternalService) ([]externalservice.PVETemplate, error) {
+	if h.pveFor == nil {
+		return nil, errors.New("proxmox service not configured")
 	}
-	return es.PVEImages(rows)
+	ps, err := h.pveFor(es)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := ps.C.ClusterResources(ctx, "vm")
+	if err != nil {
+		return nil, err
+	}
+	return es.PVEImages(rows), nil
 }
 
 func (h *Handler) pveArchiveStaleRow(ctx context.Context, cr *cloud.CloudResource, started time.Time) {
@@ -789,7 +793,13 @@ func (h *Handler) pveArchiveStaleRow(ctx context.Context, cr *cloud.CloudResourc
 // pveResolveTemplate maps imageId → a clone source: an admin catalog slug, or a
 // project-owned template (numeric vmid whose cached IMAGE row proves ownership).
 func (h *Handler) pveResolveTemplate(ctx context.Context, es *externalservice.ExternalService, proj *Project, imageID string) (*externalservice.PVETemplate, *httpx.HTTPError) {
-	return h.pveResolveTemplateIn(ctx, es, proj, imageID, h.pveImageCatalog(ctx, es))
+	catalog, err := h.pveImageCatalog(ctx, es)
+	if err != nil {
+		// Resolving a known image can still try its configured pin directly.
+		slog.Warn("template discovery failed", "service", es.ID)
+		catalog = es.PVETemplates()
+	}
+	return h.pveResolveTemplateIn(ctx, es, proj, imageID, catalog)
 }
 
 // pveResolveTemplateIn is pveResolveTemplate over a catalog the caller read.
@@ -2227,43 +2237,54 @@ func (h *Handler) pveBulkAction(w http.ResponseWriter, r *http.Request, proj *Pr
 			flavor, _ := server["flavor"].(map[string]any)
 			model, count = cloud.GPUFromFlavor(flavor["extra_specs"])
 		}
-		var result []map[string]any = []map[string]any{}
-		if h.pveFlavors != nil {
-			if fls, err := h.pveFlavors.List(ctx, true); err == nil {
-				// Check the site only for an unmapped GPU. A single Proxmox keeps the full catalog.
-				several := sync.OnceValue(func() bool {
-					other, err := h.esSvc.HasOtherProxmox(ctx, es.ID)
-					if err != nil {
-						slog.Warn("list flavors: cannot check for other providers, keeping the full catalog", "err", err)
-						return false
-					}
-					return other
-				})
-				aliases := es.PVEGPUAliases() // includes mappings for Kubernetes nodes
-				for i := range fls {
-					alias := cloud.NormalizeGPUAlias(fls[i].GPUModel)
-					if resize {
-						if alias != model || fls[i].GPUCount != count {
-							continue
-						}
-					} else if fls[i].GPUCount > 0 && len(aliases[alias]) == 0 && several() {
-						continue
-					}
-					row := fls[i].LiveShape(es.ID, region)
-					if fls[i].GPUCount > 0 { // servers and node groups get different cards
-						row["data"].(map[string]any)["gpuFor"] = es.PVEGPUFor(fls[i].GPUModel)
-					}
-					result = append(result, row)
-				}
+		const unavailable = "Flavor catalog unavailable. Try again later."
+		if h.pveFlavors == nil {
+			httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, unavailable)
+			return true
+		}
+		fls, err := h.pveFlavors.List(ctx, true)
+		if err != nil {
+			httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, unavailable)
+			return true
+		}
+		// Check the site only for an unmapped GPU. A single Proxmox keeps the full catalog.
+		several := sync.OnceValue(func() bool {
+			other, err := h.esSvc.HasOtherProxmox(ctx, es.ID)
+			if err != nil {
+				slog.Warn("list flavors: cannot check for other providers, keeping the full catalog", "err", err)
+				return false
 			}
+			return other
+		})
+		aliases := es.PVEGPUAliases() // includes mappings for Kubernetes nodes
+		result := make([]map[string]any, 0, len(fls))
+		for i := range fls {
+			alias := cloud.NormalizeGPUAlias(fls[i].GPUModel)
+			if resize {
+				if alias != model || fls[i].GPUCount != count {
+					continue
+				}
+			} else if fls[i].GPUCount > 0 && len(aliases[alias]) == 0 && several() {
+				continue
+			}
+			row := fls[i].LiveShape(es.ID, region)
+			if fls[i].GPUCount > 0 { // servers and node groups get different cards
+				row["data"].(map[string]any)["gpuFor"] = es.PVEGPUFor(fls[i].GPUModel)
+			}
+			result = append(result, row)
 		}
 		httpx.OK(w, map[string]any{"result": result})
 		return true
 
 	case "PUBLIC_IMAGES", "PUBLIC_IMAGES_AS_CLOUD_RESOURCE":
+		catalog, err := h.pveImageCatalog(ctx, es)
+		if err != nil {
+			httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Image catalog unavailable. Try again later.")
+			return true
+		}
 		asResource := req.Action == "PUBLIC_IMAGES_AS_CLOUD_RESOURCE"
-		out := []any{}
-		for _, t := range h.pveImageCatalog(ctx, es) {
+		out := make([]any, 0, len(catalog))
+		for _, t := range catalog {
 			img := map[string]any{
 				"id": t.Slug, "name": t.Name, "status": "active", "visibility": "public",
 				"os_distro": t.OSDistro, "min_disk": t.MinDiskGb, "size": int64(t.MinDiskGb) << 30,
