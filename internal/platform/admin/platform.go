@@ -239,6 +239,7 @@ type installationView struct {
 	StoreACME *storeACMEView `json:"storeAcme,omitempty"`
 	// RegistryACME is the same for the registry's own token; without one the registry uses the gateway's.
 	RegistryACME *storeACMEView `json:"registryAcme,omitempty"`
+	VaultACME    *storeACMEView `json:"vaultAcme,omitempty"`
 	// Live is set with ?live=1 only: read from the seed at request time, never stored.
 	Live *platformlife.LiveState `json:"live,omitempty"`
 	// SchedulerNote is platformlife.SchedulerOffNote while the job scheduler is off, else absent.
@@ -300,6 +301,9 @@ func (h *Handler) platformView(r *http.Request, in *platformlife.Installation) (
 	}
 	if sec.StoreACME != nil && sec.StoreACME.CloudflareToken != "" {
 		v.StoreACME = &storeACMEView{Provider: sec.StoreACME.Provider, Stored: true}
+	}
+	if sec.VaultACME.Ciphertext != "" {
+		v.VaultACME = &storeACMEView{Provider: "cloudflare", Stored: true}
 	}
 	if sec.Registry != nil && sec.Registry.CloudflareToken != "" {
 		v.RegistryACME = &storeACMEView{Provider: "cloudflare", Stored: true}
@@ -444,6 +448,7 @@ func (h *Handler) checked(ctx context.Context, in *platformlife.Installation, pr
 	problems = append(problems, in.SandboxTLSProblems(sec.Certificates, time.Now())...)
 	problems = append(problems, in.ObjectStoreTLSProblems(sec, time.Now())...)
 	problems = append(problems, in.RegistryTLSProblems(sec, time.Now())...)
+	problems = append(problems, in.VaultTLSProblems(sec, time.Now())...)
 	// Check the portal's certificate before taking the site-wide lock: one TLS connection for functions.
 	portalProblems := in.Spec.FunctionsPortalRefusal(ctx)
 
@@ -895,7 +900,7 @@ func (h *Handler) PlatformPreflight(ctx context.Context, in *platformlife.Instal
 	if sec == nil {
 		sec = &platformlife.Secrets{}
 	}
-	pf := platformlife.Preflight{Installation: in, Site: platformlife.SiteOf(es), Allow: es.PVESandboxEndpoints(), Certificates: sec.Certificates, StoreACME: sec.StoreACME, Registry: sec.Registry,
+	pf := platformlife.Preflight{Installation: in, Site: platformlife.SiteOf(es), Allow: es.PVESandboxEndpoints(), Certificates: sec.Certificates, StoreACME: sec.StoreACME, VaultACME: sec.VaultACME, Registry: sec.Registry,
 		Portal: portal, ProviderDisabled: es.IsDisabled(), SchedulerOff: !h.jobsScheduler, Provider: h.esSvc.Get}
 	pf.RegistryProjectDeleted = func(ctx context.Context, id string) (bool, error) {
 		var project struct {

@@ -8,13 +8,13 @@ package admin
 //
 // use is "sandbox" (sandbox-proxy's wildcard for *.<spec.sandbox.domain>, served once spec.sandbox.tls.mode is secret
 // and a run wrote it), "s3-gateway" (the services gateway's certificate for spec.objectStore.host, served once
-// spec.objectStore.tls.mode is upload and a run wrote it) or "registry" (the registry's for spec.registry.host, the same
-// way; only a publicly trusted one). A refused upload is a 400 invalid_certificate and changes
+// spec.objectStore.tls.mode is upload and a run wrote it) or "registry" and "vault" (publicly trusted, for
+// spec.registry.host and spec.vault.host respectively). A refused upload is a 400 invalid_certificate and changes
 // nothing. The answer is the installation, whose certificates list what each stored certificate says; no answer, log
 // line or audit entry holds the key (the audit entry holds the fingerprints).
 //
 // PUT …/store-acme-token {provider:"cloudflare", token, use?} stores the gateway's ACME DNS-01 solver token sealed in place
-// of the one stored, or with use "registry" the registry's own (write-only: no route returns it, only whether one is stored). The audit entry records the
+// of the one stored, or with use "registry" or "vault" that service's own (write-only: no route returns it, only whether one is stored). The audit entry records the
 // provider and whether it replaced one, never the token.
 //
 // GET …/object-store-ca answers the internal CA certificate (public PEM) recorded by the last run for the portal's
@@ -53,8 +53,8 @@ func (h *Handler) platformCertificate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	use := chi.URLParam(r, "use")
-	if use != platformlife.CertSandbox && use != platformlife.CertStore && use != platformlife.CertRegistry {
-		platformErr(w, http.StatusNotFound, "not_found", "An installation stores a certificate for use "+platformlife.CertSandbox+", "+platformlife.CertStore+" or "+platformlife.CertRegistry+" only", nil)
+	if use != platformlife.CertSandbox && use != platformlife.CertStore && use != platformlife.CertRegistry && use != platformlife.CertVault {
+		platformErr(w, http.StatusNotFound, "not_found", "Certificate use must be sandbox, s3-gateway, registry or vault", nil)
 		return
 	}
 	domain, ok := in.CertificateDomain(use)
@@ -63,8 +63,8 @@ func (h *Handler) platformCertificate(w http.ResponseWriter, r *http.Request) {
 			platformErr(w, http.StatusConflict, "no_store_host", "Save the object store settings with an enabled gateway first: the certificate is checked against its s3.<site> host", nil)
 			return
 		}
-		if use == platformlife.CertRegistry {
-			platformErr(w, http.StatusConflict, "no_registry_host", "Save spec.registry with its host first, a DNS name in lower case: the certificate is checked against it. With enabled false the save needs no certificate yet", nil)
+		if use == platformlife.CertRegistry || use == platformlife.CertVault {
+			platformErr(w, http.StatusConflict, "no_"+use+"_host", "Save spec."+use+" with its host first, a DNS name in lower case: the certificate is checked against it. With enabled false the save needs no certificate yet", nil)
 			return
 		}
 		platformErr(w, http.StatusConflict, "no_sandbox_domain", "Save the sandbox settings with a placement and a domain first: the certificate is checked against *.<domain>", nil)
@@ -84,6 +84,9 @@ func (h *Handler) platformCertificate(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, platformlife.ErrNoCertificateKey):
 		platformErr(w, http.StatusConflict, "no_encryption_key", err.Error(), nil)
+		return
+	case errors.Is(err, platformlife.ErrVaultTLS):
+		platformErr(w, http.StatusConflict, "vault_tls", err.Error(), nil)
 		return
 	case httpx.WriteError(w, err):
 		return
@@ -118,8 +121,8 @@ func (h *Handler) platformStoreACMEToken(w http.ResponseWriter, r *http.Request)
 		platformErr(w, http.StatusNotFound, "not_found", "Only the cloudflare ACME DNS provider is supported", nil)
 		return
 	}
-	if req.Use != "" && req.Use != platformlife.CertStore && req.Use != platformlife.CertRegistry {
-		platformErr(w, http.StatusNotFound, "not_found", "A token is stored for use "+platformlife.CertStore+" or "+platformlife.CertRegistry+" only", nil)
+	if req.Use != "" && req.Use != platformlife.CertStore && req.Use != platformlife.CertRegistry && req.Use != platformlife.CertVault {
+		platformErr(w, http.StatusNotFound, "not_found", "ACME token use must be s3-gateway, registry or vault", nil)
 		return
 	}
 	token := strings.TrimSpace(req.Token)
@@ -136,6 +139,9 @@ func (h *Handler) platformStoreACMEToken(w http.ResponseWriter, r *http.Request)
 	case errors.Is(err, platformlife.ErrNoEncryptionKey):
 		platformErr(w, http.StatusConflict, "no_encryption_key", err.Error(), nil)
 		return
+	case errors.Is(err, platformlife.ErrVaultTLS):
+		platformErr(w, http.StatusConflict, "vault_tls", err.Error(), nil)
+		return
 	case httpx.WriteError(w, err):
 		return
 	}
@@ -144,8 +150,8 @@ func (h *Handler) platformStoreACMEToken(w http.ResponseWriter, r *http.Request)
 		action = "rotated"
 	}
 	field := "storeAcme"
-	if req.Use == platformlife.CertRegistry {
-		field = "registryAcme"
+	if req.Use == platformlife.CertRegistry || req.Use == platformlife.CertVault {
+		field = req.Use + "Acme"
 	}
 	audit.RecordSnapshots(r.Context(), map[string]any{field: map[string]any{"cloudflare": map[string]any{"stored": replaced}}},
 		map[string]any{field: map[string]any{"cloudflare": map[string]any{"stored": true, "action": action}}})

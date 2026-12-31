@@ -57,6 +57,8 @@ type Secrets struct {
 	Certificates map[string]*OperatorCertificate `json:"certificates,omitempty"`
 	// StoreACME is the DNS provider token of the gateway's ACME DNS-01 solver, sealed at rest. No route returns it.
 	StoreACME *StoreACME `json:"storeAcme,omitempty"`
+	// VaultACME stays sealed until staging in the owned Vault namespace.
+	VaultACME vaultCredentialBlob `json:"vaultAcme,omitzero"`
 	// Registry are the keys of the container registry and its own DNS token (registry.go), each sealed.
 	Registry *RegistrySecrets `json:"registry,omitempty"`
 	// Vault is already sealed with BlobKeys. Neither Store.seal nor Secrets
@@ -360,6 +362,11 @@ func (s *Store) SaveCertificate(ctx context.Context, id, use, domain, chainPEM, 
 			sec.Certificates = map[string]*OperatorCertificate{}
 		}
 		sec.Certificates[use] = c
+		if use == CertVault {
+			if err := s.refreshVaultTLS(ctx, sec, StoreTLSUpload); err != nil {
+				return err
+			}
+		}
 		sec.UpdatedAt = time.Now().UTC()
 		return s.secrets().Upsert(ctx, id, s.seal(*sec, s.enc.Encrypt))
 	})
@@ -369,7 +376,7 @@ func (s *Store) SaveCertificate(ctx context.Context, id, use, domain, chainPEM, 
 const MinCloudflareToken = 20
 
 // SaveStoreACMEToken stores the Cloudflare API token of the ACME DNS-01 solver, sealed, in place of the one stored: the
-// gateway's, or with use CertRegistry the registry's own. It answers whether a token was stored before ("set" or
+// gateway's, registry's or Vault's own. It answers whether a token was stored before ("set" or
 // "rotated"). Nothing is stored without a data key.
 func (s *Store) SaveStoreACMEToken(ctx context.Context, id, use, token string) (replaced bool, err error) {
 	if !s.enc.HasKey() {
@@ -386,7 +393,15 @@ func (s *Store) SaveStoreACMEToken(ctx context.Context, id, use, token string) (
 		if sec == nil {
 			sec = &Secrets{ID: id}
 		}
-		if use == CertRegistry {
+		if use == CertVault {
+			replaced = sec.VaultACME.Ciphertext != ""
+			if err := sec.sealVaultACME(s.Keys, token); err != nil {
+				return err
+			}
+			if err := s.refreshVaultTLS(ctx, sec, StoreTLSACMEDnsCF); err != nil {
+				return err
+			}
+		} else if use == CertRegistry {
 			if sec.Registry == nil {
 				sec.Registry = &RegistrySecrets{}
 			}

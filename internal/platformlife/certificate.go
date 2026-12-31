@@ -38,6 +38,9 @@ const CertSandbox = "sandbox"
 // CertStore is the use of the services gateway's certificate: the exact host spec.objectStore.host (s3.<site>).
 const CertStore = "s3-gateway"
 
+// CertVault covers spec.vault.host on the public edge, never the private API.
+const CertVault = FeatureVault
+
 // ErrNoCertificateKey: the portal has no blob key (textcrypt.NewBlobKeys) to seal a certificate with.
 var ErrNoCertificateKey = errors.New("the data encryption key (PROXCLOUD_ENCRYPTION_DEFAULT_KEY) is missing or shorter than 32 characters, so no certificate is stored")
 
@@ -75,6 +78,9 @@ func (in *Installation) CertificateDomain(use string) (domain string, ok bool) {
 	// the registry on. A save does not check the host of such a block, so it is checked here.
 	if r := in.Spec.Registry; use == CertRegistry && r != nil && registryHostOK(r.Host) {
 		return r.Host, true
+	}
+	if v := in.Spec.Vault; use == CertVault && v != nil && len(v.Host) <= 253 && vaultHost.MatchString(v.Host) {
+		return v.Host, true
 	}
 	return "", false
 }
@@ -122,8 +128,8 @@ func certificateAAD(installationID, use, fingerprint string) []byte {
 // SealCertificate checks an upload and seals it for installationID and use. A refusal is a *CertificateRefused;
 // textcrypt.ErrBlobKey when keys cannot seal.
 func SealCertificate(keys *textcrypt.BlobKeys, installationID, use, domain, chainPEM, keyPEM string, now time.Time) (*OperatorCertificate, error) {
-	info, bundle, refused := checkOperatorCertificateFor(chainPEM, keyPEM, domain, use == CertStore || use == CertRegistry, now)
-	if refused == "" && use == CertRegistry {
+	info, bundle, refused := checkOperatorCertificateFor(chainPEM, keyPEM, domain, use == CertStore || use == CertRegistry || use == CertVault, now)
+	if refused == "" && (use == CertRegistry || use == CertVault) {
 		refused = notPublic(bundle, now)
 	}
 	if refused != "" {
@@ -198,7 +204,7 @@ type IssuerRef struct {
 	Name string `json:"name"`
 }
 
-// StoreTLS is the certificate source of the S3 gateway or the registry. Only the gateway offers internal.
+// StoreTLS is the certificate source of the S3 gateway, registry or Vault edge. Only the gateway offers internal.
 type StoreTLS struct {
 	Mode      string    `json:"mode,omitempty"`
 	ACMEEmail string    `json:"acmeEmail,omitempty"`

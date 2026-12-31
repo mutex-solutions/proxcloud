@@ -100,7 +100,19 @@ def configmap_value(rendered, key):
 def render_from_chart():
     """The generated files, rendered by helm from the chart's own templates."""
     rendered = render_templates(CHART_VALUES, sorted({template for template, _ in GENERATED.values()}))
-    return {path: configmap_value(rendered[template], key) for path, (template, key) in GENERATED.items()}
+    files = {path: configmap_value(rendered[template], key) for path, (template, key) in GENERATED.items()}
+    # The default import glob is *.json. Keep the opt-in client out of it.
+    realm = vault_realm(["vault.example.org"])
+    [client] = [c for c in realm["clients"] if c["clientId"] == "proxcloud-vault"]
+    files["keycloak-config/vault-client.json.tmpl"] = json.dumps(client, indent=2)
+    return files
+
+
+def vault_realm(hosts):
+    template, key = GENERATED["keycloak-config/clients.json"]
+    cli = dict(CHART_VALUES["keycloakConfigCli"], vault={"hosts": hosts, "existingSecret": "vault-oidc"})
+    rendered = render_templates(dict(CHART_VALUES, keycloakConfigCli=cli), [template])[template]
+    return json.loads(configmap_value(rendered, key))
 
 
 def need_helm(test):
@@ -380,6 +392,94 @@ class SignInFlowTests(unittest.TestCase):
         job = render_templates(CHART_VALUES, ["templates/keycloak/config-cli.yaml"])["templates/keycloak/config-cli.yaml"]
         for name in managed:
             self.assertRegex(job, r"- name: %s\n\s+value: no-delete\n" % name)
+
+
+class VaultClientTests(unittest.TestCase):
+    hosts = ["vault.east.example.org", "vault.west.example.org"]
+
+    def compose(self, *args, check=None):
+        return subprocess.run(["python3", str(COMPOSE / "vault-oidc.py"), *args], input=json.dumps(check),
+                              text=True, capture_output=True, timeout=10)
+
+    def test_two_hosts_match_chart_and_keep_the_default_import_unchanged(self):
+        need_helm(self)
+        realm = json.loads(self.compose(*self.hosts).stdout)
+        self.assertEqual(realm, vault_realm(self.hosts))
+        self.assertEqual(vault_realm([]), json.loads((COMPOSE / "keycloak-config/clients.json").read_text()))
+        for name in ("master", "clients"):
+            self.assertNotIn("proxcloud-vault", (COMPOSE / f"keycloak-config/{name}.json").read_text())
+        [client] = [c for c in realm["clients"] if c["clientId"] == "proxcloud-vault"]
+        self.assertEqual(client.pop("secret"), "$(env:PROXCLOUD_VAULT_OIDC_CLIENT_SECRET)")
+        self.assertEqual(client, json.loads(self.compose("--client", *self.hosts).stdout))
+        self.assertEqual(client["redirectUris"], ["http://localhost:8250/oidc/callback"] +
+                         [f"https://{host}/ui/vault/auth/oidc/oidc/callback" for host in self.hosts])
+        self.assertTrue(client["enabled"] and client["standardFlowEnabled"])
+        for field in ("publicClient", "implicitFlowEnabled", "directAccessGrantsEnabled", "serviceAccountsEnabled"):
+            self.assertIs(client[field], False)
+        self.assertEqual(client["defaultClientScopes"], ["basic", "email", "proxcloud-sso"])
+        [mapper] = client["protocolMappers"]
+        self.assertEqual(mapper["protocolMapper"], "oidc-audience-mapper")
+        self.assertEqual(mapper["config"], {"included.client.audience": "proxcloud-vault",
+                                            "access.token.claim": "true", "id.token.claim": "true"})
+        [sso] = [s for s in realm["clientScopes"] if s["name"] == "proxcloud-sso"]
+        [idp] = [m["config"] for m in sso["protocolMappers"] if m["name"] == "idp"]
+        self.assertEqual((idp["user.session.note"], idp["claim.name"], idp["id.token.claim"]),
+                         ("identity_provider", "idp", "true"))
+
+    def test_upgrade_without_vault_values(self):
+        need_helm(self)
+        template, key = GENERATED["keycloak-config/clients.json"]
+        # null removes the new default, as when --reuse-values keeps the previous chart's map.
+        cli = dict(CHART_VALUES["keycloakConfigCli"], vault=None)
+        values = dict(CHART_VALUES, keycloakConfigCli=cli)
+        rendered = render_templates(values, [template], flags=["--is-upgrade"])[template]
+        self.assertEqual(json.loads(configmap_value(rendered, key)), json.loads((COMPOSE / "keycloak-config/clients.json").read_text()))
+        cli["enabled"] = False
+        with self.assertRaisesRegex(AssertionError, "could not find template"):
+            render_templates(values, [template], flags=["--is-upgrade"])
+
+    def test_job_uses_secret_and_requires_customer_realm(self):
+        need_helm(self)
+        template, _ = GENERATED["keycloak-config/clients.json"]
+        cli = dict(CHART_VALUES["keycloakConfigCli"], vault={"hosts": self.hosts, "existingSecret": "vault-oidc"})
+        values = dict(CHART_VALUES, keycloakConfigCli=cli)
+        rendered = render_templates(values, [template])[template]
+        self.assertNotIn("proxcloud-vault", configmap_value(rendered, "master.json"))
+        self.assertRegex(rendered, r'PROXCLOUD_VAULT_OIDC_CLIENT_SECRET\s+valueFrom:\s+secretKeyRef:\s+name: "vault-oidc"\s+key: client-secret')
+        for flag in ("auth.sso.enabled=false", "auth.main.issuer=https://id.invalid/realms/master",
+                     "auth.adminApi.issuer=https://id.invalid/realms/clients", "keycloakConfigCli.vault.existingSecret="):
+            with self.subTest(flag=flag), self.assertRaisesRegex(AssertionError, "Vault OIDC needs"):
+                render_templates(values, [template], flags=["--set", flag])
+        for host in ("*.example.org", "vault.example.org:443", "vault.example.org/path", "vault.example.org?x"):
+            self.assertNotEqual(self.compose(host).returncode, 0)
+            with self.assertRaisesRegex(AssertionError, "exact lower-case"):
+                vault_realm([host])
+
+    def test_external_check(self):
+        client = json.loads(self.compose("--client", *self.hosts).stdout)
+        issuer = "https://id.example.org/realms/customers"
+        claims = dict(iss=issuer, aud="proxcloud-vault", azp="proxcloud-vault", idp="work", email_verified=True,
+                      sub="user-1", email="user@example.org", scope="openid proxcloud-sso email")
+
+        def check(fields):
+            return self.compose("--check", issuer, "work", *self.hosts, check={"client": client, "claims": fields}).returncode
+
+        self.assertEqual(check(claims), 0)
+        for field in claims:
+            with self.subTest(missing=field):
+                self.assertNotEqual(check({k: v for k, v in claims.items() if k != field}), 0)
+                self.assertNotEqual(check(dict(claims, **{field: None})), 0)
+        for fields in (dict(sub=" "), dict(email="invalid"), dict(scope="openid not-proxcloud-sso")):
+            self.assertNotEqual(check(dict(claims, **fields)), 0)
+        mappers = client.pop("protocolMappers")
+        self.assertNotEqual(check(claims), 0)
+        [mapper] = mappers
+        for field in mapper["config"]:
+            client["protocolMappers"] = [dict(mapper, config=dict(mapper["config"], **{field: "false"}))]
+            self.assertNotEqual(check(claims), 0)
+        client["protocolMappers"] = mappers
+        client["redirectUris"].append("https://other.example.org/ui/vault/auth/oidc/oidc/callback")
+        self.assertNotEqual(check(claims), 0)
 
 
 class MCPClientTests(unittest.TestCase):

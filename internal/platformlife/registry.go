@@ -369,7 +369,7 @@ func (in *Installation) RegistryTLSProblems(sec *Secrets, now time.Time) []strin
 	return nil
 }
 
-// publicRoots are the roots an uploaded registry certificate is verified with; nil = the system's. Tests set it.
+// publicRoots are the roots an uploaded public certificate is verified with; nil = the system's. Tests set it.
 var publicRoots *x509.CertPool
 
 // notPublic is why chainPEM (the server's certificate first) is no publicly trusted one, "" when it is.
@@ -398,7 +398,7 @@ func notPublic(chainPEM string, now time.Time) string {
 		return "There is no certificate"
 	}
 	if _, err := leaf.Verify(x509.VerifyOptions{Roots: publicRoots, Intermediates: between, CurrentTime: now}); err != nil {
-		return "The certificate is not publicly trusted (" + clip(err.Error()) + "). Docker on every laptop, CI machine and cluster node verifies the registry, so a certificate of a private CA does not do: " +
+		return "The certificate is not publicly trusted (" + clip(err.Error()) + "). Clients must be able to verify the public host: " +
 			"take one of a public authority, with its intermediates after it, or tls.mode " + StoreTLSACMEDnsCF + ", which works for a private address too"
 	}
 	return ""

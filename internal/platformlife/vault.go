@@ -31,6 +31,7 @@ type RenderVault struct {
 	Host, Address, SealID string
 	SizeGiB               int
 	PortalSources         []string
+	TLS                   *StoreTLS
 	Bootstrap             bool
 	Replicas              int // 0/1: existing single voter; 3: offline preview only
 	HAStage               string
@@ -194,6 +195,12 @@ func vaultChartValues(b *BOM, c Component, in RenderInput) (map[string]any, erro
 	values := map[string]any{
 		"enabled": true, "installationID": in.ID, "sealID": v.SealID, "storageClass": "std", "sizeGiB": v.SizeGiB,
 		"bootstrap": v.Bootstrap, "privateHost": v.Host, "address": ip.String(), "portalSources": slices.Clone(v.PortalSources),
+	}
+	if why := vaultTLSProblem(v.TLS); why != "" {
+		return nil, errors.New(why)
+	}
+	if !v.Bootstrap && v.TLS != nil && v.TLS.Mode == StoreTLSACMEDnsCF {
+		values["acmeEmail"] = v.TLS.acmeEmail()
 	}
 	if v.Replicas == 3 {
 		if v.HAStage != "seed" && v.HAStage != "join-one" && v.HAStage != "complete" || v.Bootstrap && v.HAStage != "seed" {

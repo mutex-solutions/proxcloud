@@ -130,8 +130,9 @@ when the config changes.
    has created its TLS Secret. **Do not create that bundle by hand.**
 2. In the workload cluster's `vault` namespace, upload the public certificate
    and matching key as `tls.crt` and `tls.key` in `publicCertificateSecret`,
-   or configure cert-manager to issue into that Secret. The leaf must cover
-   `vault.host`. Do not reuse the private Vault edge identity.
+   or configure cert-manager to issue into that Secret. The portal can do
+   either for `N-public-tls` (below). The leaf must cover `vault.host`. Do not
+   reuse the private Vault edge identity.
 3. In the **seed** cluster's `pc-platform` namespace, provision
    `edgeClientTrustSecret` with the dedicated signing CA pair
    `edge-client-ca.crt` and `edge-client-ca.key`, and `portal-ca.crt` for the
@@ -153,6 +154,17 @@ replaces a Secret. Native requests and new AppRole grants pause while the
 replacement is pending. After confirmation only the new client pin is
 accepted. A cert-manager renewal of the source alone does not rotate the
 immutable mount.
+
+For [managed public TLS](../../../docs/managed-vault-public-tls.md), the portal stages
+an uploaded keypair in `N-public-tls` or writes the DNS-01 token to
+`N-acme-cloudflare` (`api-token`). Only the latter sets `acmeEmail` in the
+chart. Use the portal to prepare DNS-01 first: it reserves the issuer,
+certificate and key names at admission for the managed Argo and cert-manager
+service accounts in the original namespace. After bootstrap the chart creates
+`Issuer/N-acme` and `Certificate/N-public` for `privateHost`, with
+`N-public-tls` as the target. Name `N-public-tls` in `publicCertificateSecret`
+and enrollment copies it into the immutable bundle. Renewing the source changes
+neither an existing bundle nor the private API certificate.
 
 The portal listener uses `PROXCLOUD_VAULT_NATIVE_ADDR` and file paths
 `PROXCLOUD_VAULT_NATIVE_TLS_CERT`, `PROXCLOUD_VAULT_NATIVE_TLS_KEY` and

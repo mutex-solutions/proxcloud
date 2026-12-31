@@ -1,0 +1,5 @@
+## 2026-12-31: Vault public certificate and customer realm client
+
+**What changed:** The platform stages either the uploaded public keypair or a dedicated DNS-01 solver credential in the installation's Vault namespace. The first write uses an empty reservation and a conditional update. A keyed fingerprint allows retry after a failed database commit, and Kubernetes admission protects the managed names during reconciliation. cert-manager or the upload supplies the public TLS Secret, separate from the immutable edge bundle. Edge enrollment copies it there when the operator names it in `publicCertificateSecret`. The onboarding that starts the voter renders the same issuer and certificate as a later run. The optional Keycloak client uses the existing customer SSO scope and exact per-host callbacks.
+
+**Why:** A renewed source certificate does not prove the edge serves it. Check verifies the enrolled listener and warns at 30 days. Provisioning the confidential client with the realm job avoids giving the portal client-management rights.

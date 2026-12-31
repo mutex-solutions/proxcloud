@@ -21,6 +21,7 @@ func TestVaultSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	in.Spec.Vault.Native = vaultNativeSpecFixture()
+	in.Spec.Vault.TLS = &StoreTLS{Mode: StoreTLSUpload}
 	if err := in.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +36,8 @@ func TestVaultSettings(t *testing.T) {
 	}
 	next.Vault.PortalSources[0] = "changed"
 	next.Vault.Native.TLSSecret = "changed"
-	if old.Vault.PortalSources[0] == "changed" || old.Vault.Native.TLSSecret == "changed" {
+	next.Vault.TLS.Mode = "changed"
+	if old.Vault.PortalSources[0] == "changed" || old.Vault.TLS.Mode == "changed" || old.Vault.Native.TLSSecret == "changed" {
 		t.Fatal("old settings aliased")
 	}
 	next.Vault = &VaultSpec{}

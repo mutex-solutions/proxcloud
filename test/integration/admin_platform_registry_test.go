@@ -179,7 +179,7 @@ func TestPlatformRegistry(t *testing.T) {
 
 	// Its own token goes beside the gateway's and never into an answer.
 	const token, ownToken = "cf-gateway-0123456789abcdef", "cf-registry-0123456789abcdef"
-	call(http.MethodPut, path+"/store-acme-token", `{"provider":"cloudflare","token":"`+token+`","use":"sandbox"}`, http.StatusNotFound, "for use s3-gateway or registry only")
+	call(http.MethodPut, path+"/store-acme-token", `{"provider":"cloudflare","token":"`+token+`","use":"sandbox"}`, http.StatusNotFound, "must be s3-gateway, registry or vault")
 	if raw := call(http.MethodPut, path+"/store-acme-token", `{"provider":"cloudflare","token":"`+token+`"}`, http.StatusOK, `"storeAcme":{"provider":"cloudflare","stored":true}`); strings.Contains(raw, "registryAcme") {
 		t.Errorf("the gateway's token is shown as the registry's: %s", raw)
 	}
@@ -389,7 +389,7 @@ func TestPlatformRegistry(t *testing.T) {
 		}
 	}
 
-	call(http.MethodPut, path+"/certificates/images", upload("registry.example.org"), http.StatusNotFound, "s3-gateway or registry only")
+	call(http.MethodPut, path+"/certificates/images", upload("registry.example.org"), http.StatusNotFound, "must be sandbox, s3-gateway, registry or vault")
 
 	// A run began to build it on an installed platform.
 	if _, err := db.C(platformlife.InstallationCollection).SetByID(ctx, created.Data.ID, pgdoc.M{"status": pgdoc.M{"phase": "ready", "bom": pgdoc.M{"release": cur.Release, "sha256": cur.SHA256},

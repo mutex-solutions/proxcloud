@@ -677,6 +677,11 @@ keycloakConfigCli:
   # outside a secure context, so the consoles cannot do PKCE there; requiring it breaks every login.
   sslRequired: external
   requirePkce: true
+  # Opt in to the confidential proxcloud-vault client by listing every public Vault
+  # DNS name. Requires auth.sso and a pre-created Secret with key client-secret.
+  vault:
+    hosts: []
+    existingSecret: ""
   # Additional raw keycloak-config-cli import files (filename -> JSON string),
   # applied alongside the derived ones.
   extraRealms: {}

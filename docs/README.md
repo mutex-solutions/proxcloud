@@ -148,6 +148,8 @@ selling, billing, and operating Proxmox VE private-cloud capacity (a Go backend,
   registry and custom templates, with what ran on the lab.
 - [managed-vault.md](managed-vault.md) — Managed Vault, off by default: site prerequisites, staged
   preparation, custody, publication, project attachment, and what this release cannot do yet.
+- [managed-vault-public-tls.md](managed-vault-public-tls.md) — the public certificate of the Vault
+  edge (upload or DNS-01) and the sign-in client of the customer realm.
 - [managed-functions.md](managed-functions.md) — serverless functions from container images on the
   sandbox cluster: the API, secrets, quota, the records and the row billing reads, and what is not
   built yet (offered from 0.13.0 on a managed platform with a shared sandbox group, off until the

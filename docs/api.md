@@ -3079,7 +3079,7 @@ for the completed installation, supply:
 | `publicAddress` | A free workload MetalLB IPv4 VIP, separate from `vault.address`; workload DNS for `vault.host` must point here. |
 | `portalAddress` | A distinct IPv4 address that reaches the dedicated portal mTLS listener on port 9446. |
 | `portalHost` | The DNS name on that portal listener's server certificate, different from `vault.host`. |
-| `publicCertificateSecret` | Workload `vault` Secret containing `tls.crt` and `tls.key` for `vault.host`. |
+| `publicCertificateSecret` | Workload `vault` Secret containing `tls.crt` and `tls.key` for `vault.host`. With `vault.tls`, name the one the portal prepares: `bao-<installation ID>-public-tls` ([public TLS](managed-vault-public-tls.md)). |
 | `edgeClientTrustSecret` | Seed `pc-platform` Secret containing the dedicated edge client signing pair and portal CA. |
 | `tlsSecret` | Name of the immutable Secret that enrollment mounts on the edge. Private edge, voter, seal and bootstrap names are reserved; use a fresh name for a replacement bundle. |
 
@@ -3620,7 +3620,7 @@ are several, `errors.details.problems`.
   characters); the answer is the installation, whose `certificates.sandbox` says what it holds (`subject`, `issuer`,
   `dnsNames`, `notBefore`, `notAfter`, `fingerprint`, `keyType`, `chainLength`). No route returns the key; the audit
   entry holds the fingerprints. With `tls.mode: secret` the next apply writes it into sandbox-proxy's Secret. The
-  other uses are `s3-gateway` and `registry` below; any other use is a `404`.
+  other uses are `s3-gateway`, `registry` and `vault` below; any other use is a `404`.
 - `PUT /installations/{id}/certificates/s3-gateway`: the same body and checks, for the services gateway's host: the
   first certificate must name exactly `spec.objectStore.host` (`400 invalid_certificate` otherwise), and the
   installation must have an object store block with a host (`409 no_store_host`). With `spec.objectStore.tls.mode:
@@ -3630,12 +3630,23 @@ are several, `errors.details.problems`.
   `spec.registry.host` (`409 no_registry_host` without a valid one; a block saved with `enabled: false` has one too, and
   that is the way to a first certificate: the save that enables `tls.mode: upload` needs it stored), and it has to be publicly trusted, with its intermediates:
   one of a private CA is `400 invalid_certificate`. With `spec.registry.tls.mode: upload` the next apply writes it.
+- `PUT /installations/{id}/certificates/vault`: the same public trust and key checks for `spec.vault.host`
+  (`409 no_vault_host` without a valid saved DNS name). The installation reports `certificates.vault`, never the key.
+  With `spec.vault.tls.mode: upload`, send this PUT after namespace preparation and before claim preparation to stage
+  the public TLS source. A draft stores the upload only. For both Vault credential PUTs, `409 vault_tls` means the
+  portal could not safely stage the source; inspect the namespace and Secret before retrying. After an interrupted
+  write, a new credential can replace the previous one without resending its value. The public
+  edge serves it after [enrollment](#managed-vault-edge-enrollment) from `bao-<installation ID>-public-tls`; a renewal
+  needs a new bundle name. See [Managed Vault public TLS](managed-vault-public-tls.md).
 - `PUT /installations/{id}/store-acme-token`: `{provider: "cloudflare", token, use?}`, write-only: the Cloudflare API token
   the `acme-dns-cloudflare` mode's DNS-01 solver uses, sealed with the data key and never returned (the installation
   answers `storeAcme.stored`); `400 invalid_token` for a missing or too short token, `404` for another provider or use,
-  `409 no_encryption_key` as above. `use` is `s3-gateway` (also when absent) or `registry`: a token of the container
+  `409 no_encryption_key` as above. `use` is `s3-gateway` (also when absent), `vault` (below) or `registry`: a token of the container
   registry's own (`registryAcme.stored`), for a name in a zone the gateway's token does not reach. Without one the registry
-  uses the gateway's.
+  uses the gateway's. `use: vault` stores a separate token (`vaultAcme.stored`) and never borrows a gateway or
+  registry token. With `spec.vault.tls.mode: acme-dns-cloudflare` and a contact `acmeEmail`, send this PUT after
+  namespace preparation and before claim preparation. The PUT also reserves the certificate resources through
+  Kubernetes admission. The chart requests a certificate after bootstrap.
 - `GET /installations/{id}/object-store-ca`: `{ca, sum}`, the public certificate of the gateway's internal CA
   (`status.objectStore.tlsCa`) and its sha256, for the clients of `https://s3.<site>` to trust in `internal` mode;
   `404` until a run recorded it.
@@ -3669,7 +3680,9 @@ are several, `errors.details.problems`.
   `spec.registry` is enabled: `registry-copy`, `registry-namespace`, `registry-address`, `registry-dns`,
   `registry-space`, `registry-tls`, `registry-ready`, `registry-volume` and, with `imageReportClaim`, `registry-reports`
   ([managed-services.md](managed-services.md#container-registry)); only the namespace, the address and the space can be
-  `fail`, and only before the registry is built. `argocd-access` is present while the spec has
+  `fail`, and only before the registry is built. `vault-tls` checks the managed certificate source before enrollment
+  and the live Vault listener afterwards. It warns if verification fails or the certificate expires within 30 days.
+  `argocd-access` is present while the spec has
   `access.argocd`: `fail` on an address or sources the spec check refuses, `warn` when a source range contains the
   address of a Proxmox node (where tenant traffic leaves under that address, tenants then reach the ArgoCD login
   page), the nodes' networks could not be read or a stored source has host bits (a save refuses a new one: Kubernetes

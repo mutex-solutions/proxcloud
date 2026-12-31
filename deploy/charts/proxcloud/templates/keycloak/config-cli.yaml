@@ -14,8 +14,18 @@ Every derived realm also rotates refresh tokens (a used one is revoked, and usin
 again ends the session) and issues access tokens for five minutes, or for one minute
 on master, Keycloak's own default there.
 */ -}}
-{{- if .Values.keycloakConfigCli.enabled }}
 {{- $cli := .Values.keycloakConfigCli }}
+{{- $vault := $cli.vault | default dict }}
+{{- if $vault.hosts }}
+{{- if not (and $cli.enabled .Values.auth.sso.enabled .Values.auth.main.issuer $vault.existingSecret) }}
+{{- fail "Vault OIDC needs keycloakConfigCli.enabled, auth.sso.enabled, auth.main.issuer and keycloakConfigCli.vault.existingSecret" }}
+{{- end }}
+{{- $realm := include "proxcloud.realmName" .Values.auth.main.issuer }}
+{{- if or (eq $realm "" "master" (include "proxcloud.realmName" .Values.auth.admin.issuer) (include "proxcloud.realmName" .Values.auth.adminApi.issuer)) (eq .Values.auth.main.clientId "proxcloud-vault") }}
+{{- fail "Vault OIDC needs a distinct client in a separate customer realm" }}
+{{- end }}
+{{- end }}
+{{- if $cli.enabled }}
 {{- /* Group the derived clients by realm name (admin + adminApi usually share master). */}}
 {{- $realms := dict }}
 {{- /* Per-organization SSO: the same fragment docker-compose applies, minus its realm and client list. */}}
@@ -82,6 +92,23 @@ on master, Keycloak's own default there.
 {{- if eq .clientId "proxcloud-idp-admin" }}
 {{- $_ := set $def "clients" (append (index $def "clients") .) }}
 {{- end }}
+{{- end }}
+{{- if $vault.hosts }}
+{{- $redirects := list "http://localhost:8250/oidc/callback" }}
+{{- range $host := $vault.hosts }}
+{{- if or (gt (len $host) 253) (not (regexMatch `^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\.)+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$` $host)) }}
+{{- fail "keycloakConfigCli.vault.hosts must contain exact lower-case Vault DNS names" }}
+{{- end }}
+{{- $redirects = append $redirects (printf "https://%s/ui/vault/auth/oidc/oidc/callback" $host) }}
+{{- end }}
+{{- /* basic and email carry sub, email and email_verified. The shared SSO scope maps the broker into the ID token. */}}
+{{- $audience := dict "name" "proxcloud-vault audience" "protocol" "openid-connect" "protocolMapper" "oidc-audience-mapper"
+      "config" (dict "included.client.audience" "proxcloud-vault" "access.token.claim" "true" "id.token.claim" "true") }}
+{{- $client := dict "clientId" "proxcloud-vault" "protocol" "openid-connect" "enabled" true
+      "publicClient" false "clientAuthenticatorType" "client-secret" "secret" "$(env:PROXCLOUD_VAULT_OIDC_CLIENT_SECRET)"
+      "standardFlowEnabled" true "implicitFlowEnabled" false "directAccessGrantsEnabled" false "serviceAccountsEnabled" false
+      "redirectUris" (uniq $redirects) "defaultClientScopes" (list "basic" "email" "proxcloud-sso") "protocolMappers" (list $audience) }}
+{{- $_ := set $def "clients" (append (index $def "clients") $client) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -204,6 +231,13 @@ spec:
                 secretKeyRef:
                   name: {{ include "proxcloud.apiSecretName" . }}
                   key: sso-client-secret
+            {{- if $vault.hosts }}
+            - name: PROXCLOUD_VAULT_OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $vault.existingSecret | quote }}
+                  key: client-secret
+            {{- end }}
             {{- end }}
           volumeMounts:
             - name: config

@@ -12,6 +12,9 @@ sizeGiB: 16
 dataSlot: 0
 bootstrap: false
 privateHost: ""
+# Nonempty only for a managed public DNS-01 certificate. The portal supplies
+# the Cloudflare Secret separately. Never used for private or peer TLS.
+acmeEmail: ""
 address: ""
 portalSources: []
 # Separate workload listener, never the private OpenBao client or a general

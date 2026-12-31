@@ -66,6 +66,7 @@ type Preflight struct {
 	Certificates map[string]*OperatorCertificate
 	// StoreACME is the sealed gateway ACME solver token (Secrets.StoreACME), for the spec and tls rows.
 	StoreACME *StoreACME
+	VaultACME vaultCredentialBlob
 	// Registry are the registry's keys and token (Secrets.Registry), for the spec row and to read how full its volume is.
 	Registry               *RegistrySecrets
 	RegistryProjectDeleted func(ctx context.Context, project string) (bool, error)
@@ -266,9 +267,10 @@ func (p Preflight) Run(ctx context.Context) []Check {
 	spec = append(spec, in.StorePagesProblems()...)
 	spec = append(spec, in.StoreMeterHeaderProblems()...)
 	spec = append(spec, in.SandboxTLSProblems(p.Certificates, time.Now())...)
-	stored := &Secrets{Certificates: p.Certificates, StoreACME: p.StoreACME, Registry: p.Registry}
+	stored := &Secrets{Certificates: p.Certificates, StoreACME: p.StoreACME, VaultACME: p.VaultACME, Registry: p.Registry}
 	spec = append(spec, in.ObjectStoreTLSProblems(stored, time.Now())...)
 	spec = append(spec, in.RegistryTLSProblems(stored, time.Now())...)
+	spec = append(spec, in.VaultTLSProblems(stored, time.Now())...)
 	row("spec", spec, "The installation is complete and consistent.")
 	if note := in.controlPlaneNote(); note != "" {
 		out = append(out, Check{ID: "control-plane-memory", Status: CheckWarn, Message: note})
@@ -448,6 +450,9 @@ func (p Preflight) Run(ctx context.Context) []Check {
 		out = append(out, p.objectStoreChecks(ctx, bom, in)...)
 	}
 	out = append(out, p.registryChecks(ctx, in)...)
+	if c := p.vaultTLSCheck(ctx, in, time.Now()); c != nil {
+		out = append(out, *c)
+	}
 	if c, ok := s.FunctionsPortalCheck(ctx); ok {
 		out = append(out, c)
 	}

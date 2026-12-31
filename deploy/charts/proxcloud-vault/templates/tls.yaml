@@ -1,0 +1,35 @@
+{{- if and .Values.enabled (not .Values.bootstrap) .Values.acmeEmail }}
+{{- $name := printf "bao-%s" .Values.installationID }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $name }}-acme
+  namespace: vault
+  labels: {installation: {{ .Values.installationID | quote }}}
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    email: {{ .Values.acmeEmail | quote }}
+    privateKeySecretRef: {name: {{ $name }}-acme-account-key}
+    solvers:
+      - dns01:
+          cloudflare:
+            apiTokenSecretRef: {name: {{ $name }}-acme-cloudflare, key: api-token}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $name }}-public
+  namespace: vault
+  labels: {installation: {{ .Values.installationID | quote }}}
+spec:
+  secretName: {{ $name }}-public-tls
+  secretTemplate:
+    labels: {installation: {{ .Values.installationID | quote }}}
+  dnsNames: [{{ .Values.privateHost | quote }}]
+  duration: 2160h
+  renewBefore: 720h
+  privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+  issuerRef: {name: {{ $name }}-acme, kind: Issuer, group: cert-manager.io}
+  usages: [server auth]
+{{- end }}

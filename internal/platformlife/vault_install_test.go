@@ -55,6 +55,7 @@ func newInstallFixture(t *testing.T, mode string) *installFixture {
 	}
 	in.Status.Vault.Onboarding = o
 	in.Status.Phase, in.Status.StoreBootstrapDone = PhaseReady, true
+	in.Spec.Vault.TLS = &StoreTLS{Mode: StoreTLSACMEDnsCF, ACMEEmail: "ops@example.org"}
 	f.commit(in, sec)
 	f.core = map[string]map[string]any{"persistentvolumeclaims/raft-bao-" + in.ID + "-0": f.disk.pvc}
 	return f
@@ -292,6 +293,9 @@ func TestVaultInstallReachesRunning(t *testing.T) {
 			}
 			if spec := string(must(json.Marshal(f.app))); strings.Contains(spec, m.Roles.Provisioner.SecretID) || strings.Contains(spec, "PRIVATE KEY") {
 				t.Fatal("key in the Argo CD application")
+			}
+			if _, err := nativeApplication(in, f.bom, f.app); err != nil {
+				t.Fatal("the edge cannot enroll on the application this left")
 			}
 			applied := len(f.applied)
 			if p, err := f.call(); err != nil || p.Phase != vaultRunning || len(f.applied) != applied {

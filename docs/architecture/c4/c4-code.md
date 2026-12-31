@@ -196,6 +196,20 @@ rollout, exact portal-only HAProxy config and Cilium egress to live resources.
 A changed service or missing lifecycle witness fails closed. This does not
 replace the grant, session, custody, continuity or quota checks in the project.
 
+`platformlife/vault_tls.go` stages the uploaded public keypair or the DNS-01
+credential under the installation lock. It reserves an empty Secret, rechecks
+namespace identity and conditions the write on UID and resource version. A
+keyed fingerprint binds the live data to that Secret across a failed SQL
+commit. `vault_acme.go` reserves the issuer, certificate and key names in the
+original namespace with a validating admission policy. The chart's `tls.yaml` names the
+solver Secret without carrying its value. Both sources feed a public TLS
+Secret, separate from the immutable edge bundle. `EnrollVaultNative` copies it
+there when `publicCertificateSecret` names it; a renewed source needs a new
+bundle. Preflight checks the served leaf once an enrollment is recorded. The
+optional `proxcloud-vault` client is provisioned by the realm job, not the
+portal, using the customer `proxcloud-sso` scope. See
+[Managed Vault public TLS](../../managed-vault-public-tls.md) for the external realm check.
+
 The portal chart's `api.vaultNative` opt-in mounts only the three named TLS
 files and binds port 9446 on a separate ClusterIP Service or fixed private
 LoadBalancer VIP. The load balancer preserves source IPs via

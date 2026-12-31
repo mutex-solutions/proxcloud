@@ -9,6 +9,7 @@ import (
 type VaultSpec struct {
 	Enabled           bool             `json:"enabled"`
 	Host              string           `json:"host,omitempty"`
+	TLS               *StoreTLS        `json:"tls,omitempty"`
 	Address           string           `json:"address,omitempty"`
 	PortalSources     []string         `json:"portalSources,omitempty"`
 	Replicas          int              `json:"replicas,omitempty"` // omitted means one; three requires separate system placements
@@ -36,6 +37,10 @@ func KeepVault(old, next *Spec) {
 	if next.Vault == nil && old.Vault != nil {
 		v := *old.Vault
 		v.PortalSources = slices.Clone(v.PortalSources)
+		if v.TLS != nil {
+			tls := *v.TLS
+			v.TLS = &tls
+		}
 		if v.Native != nil {
 			n := *v.Native
 			v.Native = &n
@@ -48,6 +53,9 @@ func (in *Installation) validateVault(bad func(string, ...any), c ClusterSpec, p
 	v, s := in.Spec.Vault, in.Spec.ObjectStore
 	if !v.enabled() {
 		return
+	}
+	if why := vaultTLSProblem(v.TLS); why != "" {
+		bad("%s", why)
 	}
 	if v.SizeGiB < 16 || v.SizeGiB > 4096 {
 		bad("spec.vault requires a 16–4096 GiB Raft disk per voter")

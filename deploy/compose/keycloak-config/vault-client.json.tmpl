@@ -1,0 +1,33 @@
+{
+  "clientAuthenticatorType": "client-secret",
+  "clientId": "proxcloud-vault",
+  "defaultClientScopes": [
+    "basic",
+    "email",
+    "proxcloud-sso"
+  ],
+  "directAccessGrantsEnabled": false,
+  "enabled": true,
+  "implicitFlowEnabled": false,
+  "protocol": "openid-connect",
+  "protocolMappers": [
+    {
+      "config": {
+        "access.token.claim": "true",
+        "id.token.claim": "true",
+        "included.client.audience": "proxcloud-vault"
+      },
+      "name": "proxcloud-vault audience",
+      "protocol": "openid-connect",
+      "protocolMapper": "oidc-audience-mapper"
+    }
+  ],
+  "publicClient": false,
+  "redirectUris": [
+    "http://localhost:8250/oidc/callback",
+    "https://vault.example.org/ui/vault/auth/oidc/oidc/callback"
+  ],
+  "secret": "$(env:PROXCLOUD_VAULT_OIDC_CLIENT_SECRET)",
+  "serviceAccountsEnabled": false,
+  "standardFlowEnabled": true
+}

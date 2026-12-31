@@ -224,6 +224,9 @@ func (s *Store) PrepareVaultRaftClaim(ctx context.Context, id string, q VaultCla
 		if err := space.CheckVaultOnboardingSpace(lc, in, wl); err != nil {
 			return err
 		}
+		if err := s.stageVaultTLS(lc, wl, in, sec, false); err != nil {
+			return err
+		}
 		result, err = prepareVaultClaim(lc, in, seed, wl, claimCap, sec.CAPI, func(old, next VaultOnboarding) error {
 			return s.DB.WithTx(lc, func(tc context.Context) error {
 				if next.Phase == vaultClaimPending {
