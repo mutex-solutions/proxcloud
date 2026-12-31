@@ -170,7 +170,7 @@ func (f *waitingRunnerSession) GetMessage(ctx context.Context, _, _ int) (*scale
 func TestRunnerShortReceiveDoesNotCancelWorkOrAck(t *testing.T) {
 	p := fixture(t)
 	api := &waitingRunnerSession{}
-	session := &ScaleSession{sdk: api, set: p.ScaleSetID, fence: allowRunner, ReceiveTimeout: time.Millisecond}
+	session := &ScaleSession{sdk: api, set: p.ScaleSetID, fence: allowRunner, until: time.Now().Add(time.Hour), ReceiveTimeout: time.Millisecond}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	if err := pollMessage(ctx, p, session, nil, nil); err != ErrNoMessage || ctx.Err() != nil || api.deleted != 0 {
@@ -188,6 +188,9 @@ func TestRunnerShortReceiveDoesNotCancelWorkOrAck(t *testing.T) {
 		return ctx.Err()
 	}); err != nil || api.deleted != 7 {
 		t.Fatal("received message not stored and acknowledged", err)
+	}
+}
+
 // A closed site asks for no jobs and accepts none, also when it closes during the long poll. Its running jobs still end
 // in the ledger and at GitHub, against the unchanged pool record.
 func TestRunnerPollAfterSiteCloses(t *testing.T) {

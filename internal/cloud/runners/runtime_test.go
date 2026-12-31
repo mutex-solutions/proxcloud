@@ -252,7 +252,7 @@ func TestRunnerRuntimeReconcilesLateEventsAfterShutdown(t *testing.T) {
 			end := &scaleset.JobCompleted{JobMessageBase: start.JobMessageBase, RunnerID: 42, RunnerName: f.v.RunnerName}
 			end.FinishTime = now.Add(time.Second)
 			api := &runnerSessionFake{}
-			session := &ScaleSession{sdk: api, set: f.p.ScaleSetID, fence: allowRunner}
+			session := &ScaleSession{sdk: api, set: f.p.ScaleSetID, fence: allowRunner, until: time.Now().Add(time.Hour)}
 			commits, acks := 0, 0
 			poll := func() error {
 				return pollMessage(t.Context(), f.p, session, func(_ context.Context, _ Pool, m Message) error {
