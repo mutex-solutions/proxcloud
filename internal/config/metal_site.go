@@ -72,6 +72,11 @@ type MetalClass struct {
 	VCPUs  int    `json:"vcpus"`
 	RAMMB  int    `json:"ramMb"`
 	DiskGB int    `json:"diskGb"`
+	// Optional: the GPUs of each machine, and the recorded profile that its cards must match.
+	GPUModel          string `json:"gpuModel"`
+	GPUCount          int    `json:"gpuCount"`
+	GPUProfile        string `json:"gpuProfile"`
+	GPUProfileVersion int    `json:"gpuProfileVersion"`
 }
 
 const metalImageRoot = "file:///artifacts/os-images/" // what the engine package may read
@@ -172,6 +177,15 @@ func (s *MetalSite) validate() error {
 			check(c.VCPUs > 0, at+"vcpus", "above 0")
 			check(c.RAMMB > 0, at+"ramMb", "above 0")
 			check(c.DiskGB > 0, at+"diskGb", "above 0")
+			check(c.GPUCount >= 0 && c.GPUCount <= 64 && (c.GPUCount > 0) == (c.GPUModel != ""), at+"gpuCount", "1 to 64 with a gpuModel, absent without one")
+			if c.GPUModel != "" {
+				id(c.GPUModel, at+"gpuModel")
+			}
+			if c.GPUProfile != "" {
+				id(c.GPUProfile, at+"gpuProfile")
+				check(c.GPUCount > 0, at+"gpuProfile", "absent without a gpuModel")
+			}
+			check(c.GPUProfileVersion >= 0 && (c.GPUProfileVersion > 0) == (c.GPUProfile != ""), at+"gpuProfileVersion", "above 0 with a gpuProfile, absent without one")
 		}
 	}
 	return bad

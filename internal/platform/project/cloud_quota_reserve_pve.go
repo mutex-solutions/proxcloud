@@ -163,20 +163,31 @@ func pveQuotaLock(svcID, projectID string) string { return "pve-quota:" + svcID 
 // GPUs are counted over all of the project's locations, so they are checked under a lock of their own (gpuQuotaLock), which
 // holds until the reservation is there. Not in its transaction: the check may read a management cluster.
 func (h *Handler) reservePVEServer(ctx context.Context, proj *Project, es *externalservice.ExternalService, d pveQuotaDemand, gpuModel string, gpuCount int, holder string) (id string, release func(), herr *httpx.HTTPError) {
-	if _, limited := gpuLimitFor(pveQuotaLimits(proj, es), gpuModel); limited && gpuCount > 0 {
-		work, unlock, herr := h.gpuQuotaWork(ctx, proj.ID)
-		if herr != nil {
-			return "", nil, herr
-		}
-		defer unlock()
-		ctx = work
-		if herr := h.checkPVEGPUQuota(ctx, proj, es, gpuModel, gpuCount, nil); herr != nil {
-			return "", nil, herr
-		}
+	ctx, unlock, herr := h.admitGPUs(ctx, proj, es, gpuModel, gpuCount)
+	if herr != nil {
+		return "", nil, herr
 	}
+	defer unlock()
 	return h.holdPVEQuota(ctx, proj, es, d, gpuModel, gpuCount, holder, func(ctx context.Context) *httpx.HTTPError {
 		return h.enforcePVEQuota(ctx, proj, es, d)
 	})
+}
+
+// admitGPUs checks the project's GPU quota for count more cards, when the model has a limit. The quota is locked until
+// unlock: write what the next check counts before that, with the context that ends with the lock.
+func (h *Handler) admitGPUs(ctx context.Context, proj *Project, es *externalservice.ExternalService, model string, count int) (work context.Context, unlock func(), herr *httpx.HTTPError) {
+	if _, limited := gpuLimitFor(pveQuotaLimits(proj, es), model); !limited || count <= 0 {
+		return ctx, func() {}, nil
+	}
+	work, unlock, herr = h.gpuQuotaWork(ctx, proj.ID)
+	if herr != nil {
+		return ctx, nil, herr
+	}
+	if herr = h.checkPVEGPUQuota(work, proj, es, model, count, nil); herr != nil {
+		unlock()
+		return ctx, nil, herr
+	}
+	return work, unlock, nil
 }
 
 func (h *Handler) preparePVEQuota(ctx context.Context, proj *Project, es *externalservice.ExternalService) {

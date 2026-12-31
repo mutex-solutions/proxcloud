@@ -130,3 +130,22 @@ func TestMetalSiteRefuses(t *testing.T) {
 		t.Errorf("old socket settings: %v", err)
 	}
 }
+
+func TestMetalSiteClassGPUs(t *testing.T) {
+	for gpu, want := range map[string]string{
+		`"gpuModel": "h100", "gpuCount": 8`:                                            "",
+		`"gpuModel": "h100", "gpuCount": 8, "gpuProfile": "p", "gpuProfileVersion": 1`: "",
+		`"gpuModel": "h100"`:                                        "gpuCount",
+		`"gpuCount": 8`:                                             "gpuCount",
+		`"gpuModel": "h100", "gpuCount": 65`:                        "gpuCount",
+		`"gpuModel": "a:1", "gpuCount": 8`:                          "gpuModel",
+		`"gpuModel": "h100", "gpuCount": 8, "gpuProfile": "p"`:      "gpuProfileVersion",
+		`"gpuModel": "h100", "gpuCount": 8, "gpuProfileVersion": 1`: "gpuProfileVersion",
+		`"gpuProfile": "p", "gpuProfileVersion": 1`:                 "gpuProfile",
+	} {
+		c, err := loadSite(t, strings.Replace(metalSiteJSON, `"diskGb": 960`, `"diskGb": 960, `+gpu, 1))
+		if want == "" && (err != nil || c.MetalSite.Rental.Classes[0].GPUCount != 8) || want != "" && (err == nil || !strings.Contains(err.Error(), "rental.classes[0]."+want+" must be")) {
+			t.Errorf("%s: %v, want %q", gpu, err, want)
+		}
+	}
+}

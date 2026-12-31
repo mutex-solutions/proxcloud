@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -47,6 +48,7 @@ func TestMetalRentalIsBilledFromDeliveryToReturn(t *testing.T) {
 		filters   []pgdoc.M
 	}{
 		"class":   {"existence", []pgdoc.M{eq("is_bareMetal", true), eq("instance_type", "standard"), eq("region", "site"), eq("service_id", "pve")}},
+		"cards":   {"gpu_count", []pgdoc.M{eq("is_bareMetal", true), eq("instance_type", "eight"), eq("gpu_model", "test-h100")}},
 		"virtual": {"vcpus", []pgdoc.M{eq("is_bareMetal", false)}},
 	} {
 		mustInsert(t, db, "pricePlanRule", pgdoc.M{"_id": id, "pricePlanId": "plan", "timeUnit": "hour", "resourceType": "instance",
@@ -194,6 +196,62 @@ func TestMetalRentalIsBilledFromDeliveryToReturn(t *testing.T) {
 	failed, _, _ := reserve("2")
 	tx(giveBack(failed, oct(10, 17, 0)))
 	billed("a failed installation", 4, 18)
+
+	// Eight cards are one line that is rated by them, as the class is in a preview.
+	eight := metal.Class{Slug: "eight", Name: "Eight cards", VCPUs: 64, RAMMB: 262144, DiskGB: 960, GPUModel: "Test_H100", GPUCount: 8}
+	rows.Classes, classes = append(classes, eight), append(classes, eight)
+	store.SetClasses(classes)
+	if err := store.SetProjectLimit(ctx, "p1", 9); err != nil {
+		t.Fatal(err)
+	}
+	gpu, err := store.Enroll(ctx, metal.Enrollment{QualificationRef: "q", Identity: metal.Identity{Site: "site", Serial: "chassis-3", SystemID: "s",
+		DataMAC: "02:00:00:00:00:03", DiskSerials: []string{"disk-3"}, Switch: "sw", SwitchPort: "port-3", WireVLAN: 2003, ProxmoxNode: "pve1"}}, "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero, cards := 0, []metal.GPUCard{}
+	for n := range 8 {
+		cards = append(cards, metal.GPUCard{Serial: fmt.Sprint("card-", n), Model: "Test_H100", PCIID: "10de:2330", Bus: fmt.Sprintf("0000:0%d:00.0", n), NUMA: &zero, Firmware: "fw"})
+	}
+	if _, _, err := store.RecordGPUInventory(ctx, gpu.ID, metal.GPUInventory{Identity: gpu.Identity, Cards: cards, BIOSInterface: "none", EvidenceRef: "inventory",
+		Platform: metal.GPUPlatform{Manufacturer: "Example", Model: "Rack", BIOSVersion: "1", BMCVersion: "1", CPUGeneration: "1", Sockets: 2}}, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `UPDATE metal_machines SET class='eight',stock_state='available',node_uuid=$2 WHERE id=$1`, gpu.ID, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	l, _, err = store.ReserveClass(ctx, "p1", metal.RentalSelection{Site: "site", Class: "eight", Name: "gpu", Image: "debian"}, "order-3", "customer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, b = gpu, metal.NetworkBinding{LeaseID: l.ID, NetworkRequest: metal.NetworkRequest{ProjectID: "p1", ServiceID: "pve", IP: "10.1.2.3"}}
+	tx(deliver(oct(10, 19, 0)))
+	if usage, err := resources.GPUUsageByProject(ctx, "p1"); err != nil || len(usage) != 1 || usage["test-h100"] != 8 {
+		t.Fatalf("GPU usage: %v, %v", usage, err)
+	}
+	row := list()
+	if len(row) != 1 {
+		t.Fatalf("%+v", row)
+	}
+	if err := driver.Charge(ctx, pricing.TimeUnitHour, oct(10, 20, 0)); err != nil {
+		t.Fatal(err)
+	}
+	var lines int
+	for _, bill := range billsOf(t, db, "bp1") {
+		for _, it := range bill.Items {
+			if it.ResourceID != row[0].ID {
+				continue
+			}
+			lines++
+			if a := it.AppliedPricePlanRules; len(a) != 1 || len(a[0].AppliedAmounts) != 1 || fmt.Sprint(a[0].AppliedAmounts[0].AttributeName, a[0].AppliedAmounts[0].LastAttributeValue) != "gpu_count8" || it.NetAmount.IntPart() != 8**it.TimeUnits.Hour {
+				t.Fatalf("the line of eight cards: %+v", it)
+			}
+		}
+	}
+	if lines != 1 {
+		t.Fatalf("%d lines for one machine", lines)
+	}
+	preview("eight cards", `{"resourceType":"instance","resourceId":"`+row[0].ID+`"}`, "5760")
 
 	// Only the class without a price is reported.
 	h := admin.NewHandler(admin.NewRepo(db), nil, nil, nil, pricing.NewRepo(db), billing.NewRepo(db), nil, nil, nil,

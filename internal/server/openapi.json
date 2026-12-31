@@ -1511,7 +1511,7 @@
      "gpu": {"type": "object", "required": ["limits", "usage", "usageAvailable"], "properties": {
       "limits": {"type": "object", "additionalProperties": {"type": "integer"}},
       "usage": {"type": "object", "additionalProperties": {"type": "integer"}}, "usageAvailable": {"type": "boolean"},
-      "reserved": {"type": "object", "additionalProperties": {"type": "integer"}}
+      "reserved": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "Held for node groups of clusters and for physical servers that are installed or erased. Counts as in use."}
      }},
      "compute": {"type": "object", "required": ["instances", "cores", "ramMb"], "properties": {
       "instances": {"$ref": "#/components/schemas/ProjectUsageMetric"}, "cores": {"$ref": "#/components/schemas/ProjectUsageMetric"},
@@ -1691,6 +1691,14 @@
      },
      "diskGb": {
       "type": "integer"
+     },
+     "gpuModel": {
+      "type": "string",
+      "description": "Of every GPU of the server, by its name in the GPU quota. Absent without GPUs."
+     },
+     "gpuCount": {
+      "type": "integer",
+      "description": "They count in the project's GPU quota from the order until the returned server is erased."
      },
      "available": {
       "type": "boolean",

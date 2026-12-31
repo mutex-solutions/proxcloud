@@ -843,6 +843,9 @@ func run() error {
 			projectH.SetMetalSite(metalWiring(site))
 			adminAPIH.SetMetalQualify(projectH.QualifyMetalNode)
 			adminAPIH.SetMetalStock(site)
+			if site.Rental != nil {
+				metalStore.SetClasses(metalClasses(site.Rental.Classes))
+			}
 			adminAPIH.SetMetalWireScript(func(node, port string) (string, error) {
 				return pve.WireScript(node, site.Wire.Bridge, port, site.Wire.MTU)
 			})

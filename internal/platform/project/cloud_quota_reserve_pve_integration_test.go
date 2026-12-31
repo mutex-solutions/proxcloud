@@ -4,6 +4,7 @@ package project
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
+	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 )
 
 // A pending build holds the project's last GPU everywhere, but its server slot only where it is being built.
@@ -68,6 +70,82 @@ func TestPVEGPUQuotaAcrossLocations(t *testing.T) {
 		}
 		first, second = second, first
 	}
+	t.Run("physical server", func(t *testing.T) { metalGPUQuota(t, db, h, first, second) })
+}
+
+// A physical server with eight cards and a virtual one with one card are ordered at the same time against a quota of eight.
+func metalGPUQuota(t *testing.T, db *pgdoc.DB, h *Handler, here, there *externalservice.ExternalService) {
+	ctx := t.Context()
+	s := metal.New(db)
+	if err := s.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.SetMetalNetwork(s)
+	proj := &Project{ID: "p2", Quota: map[string]any{"gpu": map[string]any{"*": 8}}}
+	if _, err := db.C("project").InsertOne(ctx, pgdoc.M{"_id": proj.ID, "status": StatusEnabled}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetProjectLimit(ctx, proj.ID, 9); err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.Enroll(ctx, metal.Enrollment{QualificationRef: "q", Identity: metal.Identity{Site: "site", Serial: "chassis", SystemID: "s", DataMAC: "02:00:00:00:00:01",
+		DiskSerials: []string{"disk"}, Switch: "sw", SwitchPort: "port", WireVLAN: 2001, ProxmoxNode: "node"}}, "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero, cards := 0, []metal.GPUCard{}
+	for n := range 8 {
+		cards = append(cards, metal.GPUCard{Serial: fmt.Sprint("card-", n), Model: "Test_H100", PCIID: "10de:2330", Bus: fmt.Sprintf("0000:0%d:00.0", n), NUMA: &zero, Firmware: "fw"})
+	}
+	if _, _, err := s.RecordGPUInventory(ctx, m.ID, metal.GPUInventory{Identity: m.Identity, Cards: cards, BIOSInterface: "none", EvidenceRef: "inventory",
+		Platform: metal.GPUPlatform{Manufacturer: "Example", Model: "Rack", BIOSVersion: "1", BMCVersion: "1", CPUGeneration: "1", Sockets: 2}}, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	s.SetClasses([]metal.Class{{Slug: "eight", GPUModel: "test-h100", GPUCount: 8}})
+	won := map[string]int{}
+	for round := range 100 {
+		if _, err := db.Pool.Exec(ctx, `UPDATE metal_machines SET class='eight',stock_state='available',node_uuid='21259988-4acf-4321-84c3-d364c4ef8054'`); err != nil {
+			t.Fatal(err)
+		}
+		var machine, server bool
+		var undo func()
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			<-start
+			work, unlock, herr := h.admitGPUs(ctx, proj, here, "test-h100", 8)
+			if herr != nil {
+				return
+			}
+			defer unlock()
+			if _, _, err := s.ReserveClass(work, proj.ID, metal.RentalSelection{Site: "site", Class: "eight"}, fmt.Sprint("order-", round), "customer"); err != nil {
+				t.Errorf("round %d: %v", round, err)
+				return
+			}
+			machine = true
+		})
+		wg.Go(func() {
+			<-start
+			_, release, herr := h.reservePVEServer(ctx, proj, there, pveQuotaDemand{Servers: 1}, "test-h100", 1, "")
+			server, undo = herr == nil, release
+		})
+		close(start)
+		wg.Wait()
+		used, _, err := h.gpusUsed(ctx, proj.ID, "")
+		if want := map[bool]int{true: 8, false: 1}[machine]; err != nil || machine == server || used["test-h100"] != want {
+			t.Fatalf("round %d: machine %t, server %t, %v in use, %v", round, machine, server, used, err)
+		}
+		if server {
+			won["server"]++
+			undo()
+			continue
+		}
+		won["machine"]++
+		if _, err := db.Pool.Exec(ctx, `UPDATE metal_leases SET assignment_state='returned'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("won: %v", won)
 }
 
 // Fifty server creates sent together against a quota of three servers: each one's row exists only minutes later, so

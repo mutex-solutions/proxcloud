@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
@@ -198,26 +199,46 @@ var (
 	ErrOnHold   = fmt.Errorf("%w: installations are on hold at this site until the records of the engine and the portal agree", ErrConflict)
 )
 
-// rentable is stock that a class order may take. A machine with recorded GPUs waits for a count of its cards in the
-// project's quota.
-const rentable = `stock_state='available' AND node_uuid <> ''
-AND NOT EXISTS (SELECT 1 FROM metal_gpu_inventories g WHERE g.machine_id=metal_machines.id AND g.card_count > 0)`
+// SetClasses tells which cards a machine needs in the classes of the site file. Call it before the store is used. A
+// class that is not named here has none.
+func (s *Store) SetClasses(classes []Class) {
+	s.classes = map[string]Class{}
+	for _, c := range classes {
+		s.classes[c.Slug] = c
+	}
+}
 
-// StockNodes lists, by class, the qualified Proxmox nodes on which a machine can be rented now.
-func (s *Store) StockNodes(ctx context.Context, site string) (map[string][]string, error) {
-	rows, err := s.db.Pool.Query(ctx, `SELECT DISTINCT class, node FROM metal_machines JOIN metal_qualifications q
+// rentable is stock that an order of the class may take ($1 to $6: rentableArgs). A class without cards takes no machine
+// with recorded cards, nor one in which the agent saw a card that nobody has recorded. A class with cards needs an
+// inventory of exactly these, all of them seen by the last preparation. When it names a profile, the newest comparison of
+// that inventory must match it; settings that differed then are accepted once the portal keeps the machine at the profile.
+const rentable = `stock_state='available' AND node_uuid <> '' AND identity->>'site'=$1 AND class=$2 AND CASE WHEN $4::int=0 THEN
+NOT EXISTS (SELECT 1 FROM metal_gpu_inventories g WHERE g.machine_id=metal_machines.id AND g.card_count > 0)
+AND NOT EXISTS (SELECT 1 FROM metal_bios b WHERE b.machine_id=metal_machines.id
+  AND jsonb_typeof(b.hardware->'cards')='array' AND b.hardware->'cards' <> '[]'
+  AND NOT EXISTS (SELECT 1 FROM metal_gpu_inventories g WHERE g.machine_id=b.machine_id))
+ELSE EXISTS (SELECT 1 FROM metal_gpu_inventories g LEFT JOIN metal_bios b USING (machine_id) WHERE g.machine_id=metal_machines.id AND g.card_count=$4
+  AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(g.receipt->'data'->'cards') c WHERE replace(lower(c->>'model'),'_','-') IS DISTINCT FROM $3
+    OR jsonb_typeof(b.hardware->'cards')='array' AND NOT b.hardware->'cards' @> jsonb_build_array(jsonb_build_object('pci_id',c->'pci_id','bus',c->'bus')))
+  AND ($5='' OR coalesce((SELECT CASE WHEN coalesce(b.profile->>'name','')='' THEN k.outcome='profile_evidence_matches'
+      ELSE b.profile->>'name'=$5 AND b.profile->>'version'=$6::int::text AND k.outcome IN ('profile_evidence_matches','settings_differ') END
+    FROM (SELECT receipt->'data'->'result'->>'outcome' AS outcome FROM metal_gpu_checks WHERE machine_id=g.machine_id AND name=$5 AND version=$6
+      AND receipt->'data'->'check'->>'inventory_ref'=g.evidence_ref ORDER BY (receipt->>'recorded_at')::timestamptz DESC LIMIT 1) k),false))) END`
+
+func (s *Store) rentableArgs(site, class string) []any {
+	c := s.classes[class]
+	return []any{site, class, cloud.NormalizeGPUAlias(c.GPUModel), c.GPUCount, c.GPUProfile, c.GPUProfileVersion}
+}
+
+// StockNodes lists the qualified Proxmox nodes on which a machine of the class can be rented now.
+func (s *Store) StockNodes(ctx context.Context, site, class string) ([]string, error) {
+	rows, err := s.db.Pool.Query(ctx, `SELECT DISTINCT node FROM metal_machines JOIN metal_qualifications q
 ON q.site=identity->>'site' AND q.node=identity->>'proxmox_node' AND coalesce(q.record->>'ended','')=''
-WHERE q.site=$1 AND `+rentable+` ORDER BY 1,2`, site)
+WHERE `+rentable+` ORDER BY 1`, s.rentableArgs(site, class)...)
 	if err != nil {
 		return nil, err
 	}
-	out := map[string][]string{}
-	var class, node string
-	_, err = pgx.ForEachRow(rows, []any{&class, &node}, func() error {
-		out[class] = append(out[class], node)
-		return nil
-	})
-	return out, err
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // ProjectLimit is how many machines a project may rent, ErrNotApproved without a limit record.
@@ -278,11 +299,8 @@ func (s *Store) ReserveClass(ctx context.Context, projectID string, in RentalSel
 		}
 		// A machine whose cards nobody recorded cannot be installed, see cardInventory. It must not hold up its class.
 		var machineID string
-		err = tx.QueryRow(ctx, `SELECT id FROM metal_machines WHERE identity->>'site'=$1 AND class=$2 AND `+rentable+`
-AND NOT EXISTS (SELECT 1 FROM metal_bios b WHERE b.machine_id=metal_machines.id
-  AND jsonb_typeof(b.hardware->'cards')='array' AND b.hardware->'cards' <> '[]'
-  AND NOT EXISTS (SELECT 1 FROM metal_gpu_inventories i WHERE i.machine_id=b.machine_id))
-AND (cardinality($3::text[])=0 OR identity->>'proxmox_node'=ANY($3)) ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED`, in.Site, in.Class, append([]string{}, nodes...)).Scan(&machineID)
+		err = tx.QueryRow(ctx, `SELECT id FROM metal_machines WHERE `+rentable+`
+AND (cardinality($7::text[])=0 OR identity->>'proxmox_node'=ANY($7)) ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED`, append(s.rentableArgs(in.Site, in.Class), append([]string{}, nodes...))...).Scan(&machineID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNoStock
 		}

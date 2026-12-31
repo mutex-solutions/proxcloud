@@ -17,6 +17,7 @@ func TestBIOSProfileRestoredAfterARental(t *testing.T) {
 	b.rents()
 	b.gpuImage()
 	p := gpuStock(b)
+	b.store.SetClasses([]metal.Class{{Slug: "standard", GPUModel: "h100", GPUCount: 2}})
 	b.apply(p, "OPS-1")
 	b.stock(b.drain())
 	l := b.order("order-1")
@@ -38,6 +39,7 @@ func TestBIOSProfileNotRestoredInAReturn(t *testing.T) {
 	b.rents()
 	b.gpuImage()
 	p := gpuStock(b)
+	b.store.SetClasses([]metal.Class{{Slug: "standard", GPUModel: "h100", GPUCount: 2}})
 	b.apply(p, "OPS-1")
 	b.stock(b.drain())
 	l := b.order("order-1")
@@ -114,6 +116,7 @@ func TestGPURentalWaitsForItsCards(t *testing.T) {
 	p := gpuStock(b)
 	b.apply(p, "OPS-1")
 	b.stock(b.drain())
+	b.store.SetClasses([]metal.Class{{Slug: "standard", GPUModel: "h100", GPUCount: 2}})
 	if _, err := b.try("order-1"); !errors.Is(err, metal.ErrInvalid) || !strings.Contains(err.Error(), "not approved for machines with GPU cards") {
 		t.Fatalf("an image that is not for cards: %v", err)
 	}
@@ -172,6 +175,7 @@ func TestGPURentalNotDelivered(t *testing.T) {
 			b.rents()
 			b.gpuImage()
 			gpuStock(b)
+			b.store.SetClasses([]metal.Class{{Slug: "standard", GPUModel: "h100", GPUCount: 2}})
 			l := b.order("order-1")
 			tc.prepare(b)
 			m, h := b.drain()

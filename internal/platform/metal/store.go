@@ -13,7 +13,10 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
-type Store struct{ db *pgdoc.DB }
+type Store struct {
+	db      *pgdoc.DB
+	classes map[string]Class // SetClasses
+}
 
 func New(db *pgdoc.DB) *Store { return &Store{db: db} }
 

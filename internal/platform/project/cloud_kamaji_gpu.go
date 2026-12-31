@@ -397,7 +397,7 @@ func (h *Handler) gpuQuotaWork(ctx context.Context, projectID string) (context.C
 
 // gpusUsed is how many GPUs of each model the project has or was promised, in every location: its servers and the nodes of its
 // clusters by their rows, the servers being built, the servers going back to a backup or a snapshot and the groups being
-// written by their reservations, and what the node groups of its clusters may still ask for (kamajiGPUsHeld). Of self, a
+// written by their reservations, and what its clusters and physical servers hold without a row (gpusHeld). Of self, a
 // cluster's id or the gpuHoldID of a server without the request, only the rows count: what that one asks for is the caller's
 // question. For a cluster own repeats them. A read that fails is an error, never a zero.
 //
@@ -456,7 +456,7 @@ func (h *Handler) gpusUsed(ctx context.Context, projectID, self string) (used, o
 			}
 		}
 	}
-	groups, err := h.kamajiGPUsHeld(ctx, rows, self)
+	groups, err := h.gpusHeld(ctx, projectID, rows, self)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -511,13 +511,13 @@ func (h *Handler) kamajiGPUsHeld(ctx context.Context, rows []cloud.CloudResource
 	return out, nil
 }
 
-// ProjectGPUsHeld is kamajiGPUsHeld over all clusters of a project, for the operator's view of its quota.
+// ProjectGPUsHeld is gpusHeld over all of a project, for the operator's view of its quota.
 func (h *Handler) ProjectGPUsHeld(ctx context.Context, projectID string) (map[string]int, error) {
 	rows, err := h.cloud.FindAllByProjectID(ctx, projectID)
 	if err != nil {
 		return nil, err
 	}
-	return h.kamajiGPUsHeld(ctx, rows, "")
+	return h.gpusHeld(ctx, projectID, rows, "")
 }
 
 // kamajiClusterGPUs is the most GPUs of each model that a cluster's node groups may have: by its values, or by what its

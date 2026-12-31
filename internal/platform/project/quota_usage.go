@@ -20,8 +20,8 @@ type gpuQuotaUsage struct {
 	Limits         map[string]int `json:"limits"`
 	Usage          map[string]int `json:"usage"`
 	UsageAvailable bool           `json:"usageAvailable"`
-	// Reserved is what the node groups of the project's clusters may have beyond the nodes that run (kamajiGPUsHeld). The
-	// quota check counts it as in use.
+	// Reserved is what the project holds beyond its rows: for node groups and for physical servers (gpusHeld). The quota
+	// check counts it as in use.
 	Reserved map[string]int `json:"reserved,omitempty"`
 }
 
@@ -231,8 +231,8 @@ func (h *Handler) quotaUsage(w http.ResponseWriter, r *http.Request) {
 					out.Warnings = append(out.Warnings, "Disk usage including customer ISOs is temporarily unavailable")
 				}
 			}
-			if out.GPU.Reserved, err = h.kamajiGPUsHeld(r.Context(), rows, ""); err != nil {
-				out.Warnings = append(out.Warnings, "The GPUs that clusters may still get are temporarily unavailable")
+			if out.GPU.Reserved, err = h.gpusHeld(r.Context(), proj.ID, rows, ""); err != nil {
+				out.Warnings = append(out.Warnings, "The GPUs held for clusters and physical servers are temporarily unavailable")
 			}
 			if out.Network, err = h.pveNetworkQuota(r.Context(), proj.ID, svcID, limits, rows); err != nil {
 				out.Warnings = append(out.Warnings, "Public address usage is temporarily unavailable")

@@ -1217,7 +1217,7 @@ export default function ProjectDetailPage() {
                         {gpuUsage.isLoading ? "…" : gpuUsageAvailable ? totalGPUUsed : "—"}
                       </span>
                     </p>
-                    {totalGPUHeld > 0 ? <p className="mt-1 text-xs text-muted-foreground">{totalGPUHeld} more held for node groups</p> : null}
+                    {totalGPUHeld > 0 ? <p className="mt-1 text-xs text-muted-foreground">{totalGPUHeld} more held for node groups or physical servers</p> : null}
                   </div>
                   <div className="border bg-muted/20 p-4">
                     <p className="text-sm text-muted-foreground">Models in use</p>
@@ -1298,7 +1298,7 @@ export default function ProjectDetailPage() {
                               </div>
                             </div>
                             {used !== undefined && row.held > 0 ? (
-                              <p className="mt-3 text-xs text-muted-foreground">{row.held} more held for node groups</p>
+                              <p className="mt-3 text-xs text-muted-foreground">{row.held} more held for node groups or physical servers</p>
                             ) : null}
                             {!row.invalid && kinds ? <p className="mt-3 text-xs text-muted-foreground">Free: {kinds}</p> : null}
                             <p className={exhausted ? "mt-3 text-xs text-destructive" : "mt-3 text-xs text-muted-foreground"}>

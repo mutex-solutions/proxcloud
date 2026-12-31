@@ -2,7 +2,7 @@
 
 The portal reads the BIOS attributes and the PCI devices of a rental machine while it [prepares it for stock](metal-delivery.md#prepare-a-machine-for-stock). An operator can then [apply a profile](#change-the-bios-of-a-machine): a recorded, versioned list of the machine's own attribute names and values. There are no built-in profiles and no recommended values, and the portal never chooses one. It never resets a BIOS to factory defaults and never writes firmware. A profile or a matching comparison is not a speed or qualification certificate.
 
-Roll out this version on all writers before setting `PROXCLOUD_METAL_PROFILES_ENABLED=true` with `PROXCLOUD_METAL_A_ENABLED=true`. The paths are operator-only under `/admin-api/v1/metal`. The records need no install engine; the `bios` paths need the [`rental` section and engine of the site file](metal-a.md#site-file-wire-and-engine). Turning off the profile routes does **not** remove a known GPU reservation fence. Do not roll back writers to a version that ignores known card counts.
+Roll out this version on all writers before setting `PROXCLOUD_METAL_PROFILES_ENABLED=true` with `PROXCLOUD_METAL_A_ENABLED=true`. The paths are operator-only under `/admin-api/v1/metal`. The records need no install engine; the `bios` paths need the [`rental` section and engine of the site file](metal-a.md#site-file-wire-and-engine). Turning off the profile routes does **not** change what is recorded: orders still read it. Do not roll back writers to a version that ignores known card counts.
 
 ## Records
 
@@ -52,6 +52,24 @@ A failure or any other attribute that moved ends in [quarantine](metal-delivery.
 
 A profile whose first change failed is not kept, and a plain release does **not** try it again. It restores the profile that was kept before. Without one it compares nothing: the machine goes back to stock with the BIOS values that it has then, also changed ones. Use the revert to bring back the `as_found` values.
 
-**Quota and workers.** An unclassified machine still follows the legacy Stage A dedicated CPU-pilot process; an absent record is never proof of zero GPUs. A known GPU machine cannot be reserved for Stage A, even after a match and even with these routes disabled. A rental of one counts against the project's `max_machines`, but not yet against its GPU quota. VM quota currently resolves a canonical model limit (or `*`) against cached compute resources. Before admitting GPU rentals, all allocating providers need shared, transactional project/model holds for pending and active devices, stable card/resource identities, exact retry and verified release without double counting. This feature writes no quota, cache, billing or delivery rows. GPU machines are outside the worker pilot; worker admission needs an inventory record with zero cards.
+## Rent out machines with GPUs
 
-**Limits.** No NIC or fast-network qualification, no workload proof before and after a change, and no kernel settings. A BIOS change checks the start of the agent, not that of an installed system. The inventory cannot be changed, so a machine whose cards were replaced can take no profile any more. Its BIOS version is no part of that: it is read each time. The BMC must offer the BIOS and its attribute registry over Redfish; this was tested against a simulated engine, not yet on real hardware.
+1. [Record the inventory](#records) of each machine and [prepare it for stock](metal-delivery.md#prepare-a-machine-for-stock). All cards of a machine must be of one model. Write `model` as the quota does: `NVIDIA_H100` and `nvidia-h100` are the same name. Use the name that virtual servers with this card have, or the two are counted apart.
+2. Give the class its cards in the [site file](metal-a.md#site-file-wire-and-engine): `"gpuModel": "nvidia-h100", "gpuCount": 8`. To rent out only machines that match a profile, add `"gpuProfile": "<name>", "gpuProfileVersion": 1`.
+3. Approve an image for these machines with `gpu: true` in the site file: an order with another image is refused. The server is delivered and charged only after [its cards were checked](metal-delivery.md#gpu-machines).
+4. [Price the class](pricing-rate-card.md#rented-physical-servers).
+5. Set the project's GPU quota for the model, or for `*`. Without a limit the cards are counted but not limited. The [quota page](gpu-quota-claims.md) says when they count.
+
+An order gets a machine of the class only when all of this is true. Otherwise the class is not `available`, and the reason is in the records:
+
+| Class | Machine |
+| --- | --- |
+| Without GPUs | No recorded card. If the last preparation saw a card (`hardware.cards`), the machine needs an inventory first: `cards: []` when it is only the graphics of the board (`display: true`). |
+| With GPUs | The inventory has exactly `gpuCount` cards, all of `gpuModel`. If the last preparation listed the cards, each recorded one was at its place: compare `GET /machines/{id}/bios` with the inventory. |
+| With `gpuProfile` | The newest comparison of the machine with this profile and version is `profile_evidence_matches`. `settings_differ` is enough once the portal has [applied this profile](#change-the-bios-of-a-machine) and keeps it. A machine that is kept at another profile is not taken. |
+
+A change of these fields in the site file counts for new orders. What is rented keeps the cards of its machine, in the quota and on the bill.
+
+**Operator leases and workers.** An operator lease (Stage A) of a machine with recorded cards is refused, also with these routes disabled: it has no quota check and no price. An unclassified machine still follows the dedicated CPU-pilot process; an absent record is never proof of zero GPUs. GPU machines are outside the worker pilot; worker admission needs an inventory record with zero cards.
+
+**Limits.** No NIC or fast-network qualification, no workload proof before and after a change, and no kernel settings. A return erases the disks and restores an applied profile; it does not test the cards. A BIOS change checks the start of the agent, not that of an installed system. The inventory cannot be changed, so a machine whose cards were replaced can take no profile any more. Its BIOS version is no part of that: it is read each time. The BMC must offer the BIOS and its attribute registry over Redfish; this was tested against a simulated engine, not yet on real hardware.

@@ -448,7 +448,7 @@ A [project token](#project-tokens) of level `read` or `manage` works too.
 
 | Route | Request and result |
 |---|---|
-| `GET /baremetal/offers` | `classes` with size, `monthlyPrice` and `available`, `images`, the project's `networks` that a server can join, `limit` and `used`. `403`: the project is not approved. `404`: nothing can be ordered here |
+| `GET /baremetal/offers` | `classes` with size, `gpuModel` and `gpuCount` where a server has GPUs, `monthlyPrice` and `available`, `images`, the project's `networks` that a server can join, `limit` and `used`. `403`: the project is not approved. `404`: nothing can be ordered here |
 | `POST /baremetal` | `name` (host name), `class`, `image`, `networkId`, and `keyName` or `sshPublicKey`. Needs the header `Idempotency-Key`. `202` with the server |
 | `GET /baremetal` | The rented servers, newest first |
 | `GET /baremetal/{server}` | One server, also after its return |
@@ -460,7 +460,8 @@ A [project token](#project-tokens) of level `read` or `manage` works too.
 
 - **Order.** The server gets the lowest free address of the network's first subnet. Machine, address and installation are taken
   together: a refused order leaves nothing. `409` says why: none of the class in stock, the project's limit, no price for the
-  class, no free address, or a busy location (with `Retry-After`).
+  class, no free address, the GPU quota, or a busy location (with `Retry-After`).
+- **GPUs.** They count in the project's [GPU quota](gpu-quota-claims.md) from the order until the returned server is erased.
 - **Retry.** A repeat with the same key and body answers the first order and `Idempotency-Replayed: true`, also after its return.
   Another body under that key is `422`. The key belongs to the caller and the project and does not expire.
 - **Charge.** From `deliveredAt` to `returnedAt`. Power does not change it. A failed installation is not charged.
@@ -1965,7 +1966,8 @@ for a Proxmox project, what is in use against them: `compute` (`instances`, `cor
 (`gigabytes`) and `network`. Each figure is `{used, reserved, limit}`, with a negative `limit` for none. `reserved`
 (from v0.17.0, 0 before) is the room between the workers and the maximum of clusters that autoscale: the quota check
 counts it as in use. `gpu` has `limits`, `usage` and, from v0.19.0, `reserved` per GPU model, over all of the project's locations:
-`reserved` is what the node groups of its clusters may have beyond the nodes that run, and counts as in use too.
+`reserved` is what the node groups of its clusters may have beyond the nodes that run and, from v0.20.0, the GPUs of
+physical servers that are being installed or erased. It counts as in use too.
 `network.floatingIps` is the count the quota check itself uses (the project's public address allocations, not the
 `FLOATING_IP` rows, which the metering derives from them a sample later), and `network.addresses` lists those
 addresses, so the list is always as long as `used`: each has `ip`, `networkId`, `since`, a `kind` and what holds

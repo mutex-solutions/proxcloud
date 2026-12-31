@@ -81,14 +81,14 @@ func (h *Handler) projectSetQuota(w http.ResponseWriter, r *http.Request) {
 type projectGPUUsageResponse struct {
 	Usage          map[string]int `json:"usage"`
 	UsageAvailable bool           `json:"usageAvailable"`
-	// Reserved is what the node groups of the project's clusters may have beyond the nodes that run. The quota check counts it
-	// as in use.
+	// Reserved is what the node groups of the project's clusters may have beyond the nodes that run, and the cards of its
+	// physical servers that are installed or erased. The quota check counts it as in use.
 	Reserved          map[string]int `json:"reserved"`
 	ReservedAvailable bool           `json:"reservedAvailable"`
 }
 
 // projectGPUUsage returns the GPUs that the project's servers and nodes have, over all its locations, and those that its node
-// groups hold: the numbers of the customer's GET /project/{id}/quota-usage. The quota check adds, for minutes, what is being
+// groups and physical servers hold: the numbers of the customer's GET /project/{id}/quota-usage. The quota check adds, for minutes, what is being
 // built or restored. It is intentionally an admin route: an operator viewing a
 // project does not need to also be one of that project's members.
 func (h *Handler) projectGPUUsage(w http.ResponseWriter, r *http.Request) {

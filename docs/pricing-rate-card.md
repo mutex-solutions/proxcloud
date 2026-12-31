@@ -54,7 +54,10 @@ To give each class its own price:
 1. Add the filter `is_bareMetal eq false` to the rule that prices CPU and RAM (`Compute: CPU + RAM components` in a default plan). Without it both prices are charged.
 2. For each class add a rule for `instance`, per hour, with the filters `is_bareMetal eq true` and
    `instance_type eq <class slug>`, and price the attribute `existence`: the amount is the price of one machine per hour.
-   A filter on `region` takes the name of the Metal site.
+   A filter on `region` takes the name of the Metal site. A class with GPUs has their `gpu_model` and `gpu_count` on the
+   bill line and in the preview. Price `gpu_count` for an amount per card, or keep one price per machine and add the filter
+   `gpu_model eq <model>`; otherwise the next step reports the class as `no gpu rule`. A rule for the GPUs of virtual servers
+   needs the filter `is_bareMetal eq false`, or it is charged as well.
 3. Look at `GET /admin/service/{id}/unpriced-flavors` for the Proxmox provider of the site: it lists every class that no
    enabled public rule prices.
 

@@ -8,11 +8,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
 
 func allowStageAReservation(count int, err error) error {
-	// Legacy unclassified Stage A leases are not GPU rental. New operator
-	// inventories that identify GPUs cannot bypass the missing shared quota ledger.
+	// Legacy unclassified Stage A leases are not GPU rental. An operator lease
+	// has no quota check and no price, so known GPUs are rented by class only.
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -23,6 +25,33 @@ func allowStageAReservation(count int, err error) error {
 		return fmt.Errorf("%w: GPU rental requires shared device reservations", ErrConflict)
 	}
 	return nil
+}
+
+// RentedGPUs are the cards of one machine that a project rents.
+type RentedGPUs struct {
+	LeaseID string
+	Model   string // as in quotas and prices
+	Count   int
+}
+
+// The lease is the claim on its cards. An inventory never changes and cannot be recorded for a leased machine, so model
+// and count are the same from the order to the end of the clean.
+const rentedGPUs = `SELECT l.id, g.receipt->'data'->'cards'->0->>'model', g.card_count FROM metal_leases l
+JOIN metal_gpu_inventories g ON g.machine_id=l.machine_id AND g.card_count > 0 WHERE `
+
+func scanRentedGPUs(row pgx.CollectableRow) (g RentedGPUs, err error) {
+	err = row.Scan(&g.LeaseID, &g.Model, &g.Count)
+	g.Model = cloud.NormalizeGPUAlias(g.Model)
+	return g, err
+}
+
+// RentedGPUs lists the cards of the machines that a project has: also of those being installed, erased or in quarantine.
+func (s *Store) RentedGPUs(ctx context.Context, projectID string) ([]RentedGPUs, error) {
+	rows, err := s.db.Pool.Query(ctx, rentedGPUs+`l.project_id=$1 AND `+activeLease, projectID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, scanRentedGPUs)
 }
 
 func gpuRecord[T any](row row) (r GPURecord[T], err error) {

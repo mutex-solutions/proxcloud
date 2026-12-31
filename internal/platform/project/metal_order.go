@@ -105,6 +105,8 @@ type BareMetalClass struct {
 	VCPUs     int           `json:"vcpus"`
 	RAMMB     int           `json:"ramMb"`
 	DiskGB    int           `json:"diskGb"`
+	GPUModel  string        `json:"gpuModel,omitempty"`
+	GPUCount  int           `json:"gpuCount,omitempty"`
 	Available bool          `json:"available"`
 	Currency  string        `json:"currency,omitempty"`
 	Monthly   jsonv1.Number `json:"monthlyPrice,omitempty"` // as in the price preview; absent when nothing has a price here
@@ -153,10 +155,6 @@ func (h *Handler) bareMetalOffers(w http.ResponseWriter, r *http.Request, _ *use
 	if err != nil {
 		return err
 	}
-	free, err := h.metalNetwork.StockNodes(ctx, h.metalSite.Site)
-	if err != nil {
-		return err
-	}
 	rows, err := h.cloud.FindByServiceProjectAndType(ctx, es.ID, proj.ID, cloud.TypeNetwork)
 	if err != nil {
 		return err
@@ -168,7 +166,12 @@ func (h *Handler) bareMetalOffers(w http.ResponseWriter, r *http.Request, _ *use
 			return err
 		}
 		if priced {
-			offer := BareMetalClass{ID: c.Slug, Name: c.Name, VCPUs: c.VCPUs, RAMMB: c.RAMMB, DiskGB: c.DiskGB, Available: len(free[c.Slug]) > 0, Currency: price.Currency}
+			free, err := h.metalNetwork.StockNodes(ctx, h.metalSite.Site, c.Slug)
+			if err != nil {
+				return err
+			}
+			offer := BareMetalClass{ID: c.Slug, Name: c.Name, VCPUs: c.VCPUs, RAMMB: c.RAMMB, DiskGB: c.DiskGB,
+				GPUModel: cloud.NormalizeGPUAlias(c.GPUModel), GPUCount: c.GPUCount, Available: len(free) > 0, Currency: price.Currency}
 			for _, month := range price.BillingCycles {
 				offer.Monthly = month.Value
 			}
@@ -257,7 +260,7 @@ func (h *Handler) placeBareMetal(ctx context.Context, u *user.User, proj *Projec
 	if err := refuseNewUsage(proj); err != nil {
 		return none, err
 	}
-	limit, _, err := h.bareMetalAdmit(ctx, proj)
+	limit, es, err := h.bareMetalAdmit(ctx, proj)
 	if err != nil {
 		return none, err
 	}
@@ -311,17 +314,28 @@ func (h *Handler) placeBareMetal(ctx context.Context, u *user.User, proj *Projec
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
+	// The lease of the order is what the next check of the quota counts, so the quota stays locked until it is written.
+	c := h.metalRentals.Classes[class]
+	ctx, quotaDone, herr := h.admitGPUs(ctx, proj, es, c.GPUModel, c.GPUCount)
+	if herr != nil {
+		// A repeat that ran beside its first request must not be refused for the cards that this one just got.
+		if x, err := h.metalNetwork.RentalByRequest(ctx, proj.ID, requestID); err == nil && x.Order == order {
+			return x, nil
+		}
+		return none, herr
+	}
+	defer quotaDone()
 	ctx, unlock, err := h.lockSDN(ctx)
 	if err != nil {
 		return none, err
 	}
 	defer unlock()
-	free, err := h.metalNetwork.StockNodes(ctx, order.Site)
+	free, err := h.metalNetwork.StockNodes(ctx, order.Site, order.Class)
 	if err != nil {
 		return none, err
 	}
 	refused := error(metal.ErrNoStock)
-	for _, node := range free[order.Class] {
+	for _, node := range free {
 		pool, current, err := h.metalPool(ctx, metal.NetworkRequest{ProjectID: proj.ID, ServiceID: h.metalSite.ServiceID, VNet: order.Network}, metal.Identity{Site: order.Site, ProxmoxNode: node})
 		if err != nil {
 			slog.WarnContext(ctx, "a physical server cannot be ordered now", "project", proj.ID, "network", order.Network, "node", node, "err", err)
