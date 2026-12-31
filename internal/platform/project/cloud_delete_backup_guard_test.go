@@ -34,6 +34,8 @@ const (
 	p8BackupPath    = "/api2/json/nodes/pve1/storage/pbs/content"
 	p8OldBackupPath = "/api2/json/nodes/pve2/storage/pbs/content"
 	p8VMPath        = "/api2/json/nodes/pve1/qemu/101"
+	p8UUID          = "11111111-1111-4111-8111-000000000101"
+	p8Pinned        = "&type=SERVER&ifNoBackups=true&ifServerUUID="
 	p8Archive       = `{"volid":"pbs:backup/vm/101/2026-01-01T12:00:00Z","content":"backup","vmid":101,"notes":"proxcloud project=p1 service=svc server=web"}`
 	p8Unrelated     = `{"data":[
 		{"volid":"pbs:backup/vm/101/2026-01-01T12:00:00Z","content":"backup","vmid":101,"notes":"proxcloud project=p11 service=svc server=web"},
@@ -170,6 +172,19 @@ func TestCloudDeleteIfNoBackups(t *testing.T) {
 		{name: "missing_vm_uuid", guard: true, vmUUIDMissing: true, wantStatus: 409, noInventory: true},
 		{name: "missing_cached_uuid", guard: true, row: `{"projectId":"p1","serviceId":"svc","externalId":"101","type":"SERVER"}`, wantStatus: 409, noInventory: true},
 		{name: "different_vm_uuid", guard: true, vmReplaced: true, wantStatus: 409, noInventory: true},
+		{name: "pinned_matching_server", guard: true, query: p8Pinned + p8UUID, inventory: `{"data":[]}`, wantStatus: 202},
+		{name: "pinned_stale_plan", guard: true, query: p8Pinned + "11111111-1111-4111-8111-000000000102", inventory: `{"data":[]}`, wantStatus: 409, noInventory: true},
+		{name: "pinned_missing_row_uuid", guard: true, query: p8Pinned + p8UUID, row: `{"projectId":"p1","serviceId":"svc","externalId":"101","type":"SERVER"}`, wantStatus: 409, noInventory: true},
+		{name: "pinned_replaced_live_vm", guard: true, query: p8Pinned + p8UUID, vmReplaced: true, wantStatus: 409, noInventory: true},
+		{name: "pinned_backup_exists", guard: true, query: p8Pinned + p8UUID, inventory: `{"data":[` + p8Archive + `]}`, wantStatus: 409},
+		{name: "pinned_wrong_provider", guard: true, query: p8Pinned + p8UUID, row: `{"projectId":"p1","serviceId":"other","externalId":"101","type":"SERVER","data":{"pveUUID":"` + p8UUID + `"}}`, wantStatus: 409, noInventory: true},
+		{name: "pinned_without_backup_guard", query: "&type=SERVER&ifServerUUID=" + p8UUID, wantStatus: 400, noInventory: true},
+		{name: "pinned_disabled_guard", query: "&type=SERVER&ifNoBackups=false&ifServerUUID=" + p8UUID, wantStatus: 400, noInventory: true},
+		{name: "pinned_implicit_type", guard: true, query: "&ifNoBackups=true&ifServerUUID=" + p8UUID, wantStatus: 400, noInventory: true},
+		{name: "pinned_cascade", guard: true, query: p8Pinned + p8UUID + "&deleteVolumes=true", wantStatus: 400, noInventory: true},
+		{name: "pinned_bad_encoding", guard: true, query: p8Pinned + "%zz", wantStatus: 400, noInventory: true},
+		{name: "pinned_duplicate_uuid", guard: true, query: p8Pinned + p8UUID + "&%69fServerUUID=" + p8UUID, wantStatus: 400, noInventory: true},
+		{name: "pinned_separator", guard: true, query: "&unused=1;ifServerUUID=" + p8UUID, wantStatus: 400, noInventory: true},
 		{name: "invalid_flag", query: "&ifNoBackups=%zz", wantStatus: 400, noInventory: true},
 		{name: "duplicate_flag", query: "&ifNoBackups=false&%69fNoBackups=true", wantStatus: 400, noInventory: true},
 		{name: "semicolon_flag", query: "&unused=ignored;ifNoBackups=true", wantStatus: 400, noInventory: true},
@@ -838,6 +853,14 @@ func TestCloudDeleteIfNoBackups(t *testing.T) {
 						t.Errorf("missing backup conflict reason: %s", w.Body)
 					}
 				}
+				if tc.name == "pinned_stale_plan" || tc.name == "pinned_wrong_provider" || tc.name == "pinned_missing_row_uuid" {
+					var response struct {
+						Errors struct{ Details struct{ Reason string } }
+					}
+					if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || response.Errors.Details.Reason != "server_identity_changed" {
+						t.Errorf("missing identity conflict reason: %s", w.Body)
+					}
+				}
 				if tc.topology != "" && tc.wantStatus == http.StatusServiceUnavailable &&
 					!strings.Contains(w.Body.String(), "backup store backing and shared availability on its current node could not be verified") {
 					t.Errorf("uncertain topology did not give a guard-specific refusal: %s", w.Body)
@@ -857,6 +880,9 @@ func TestCloudDeleteIfNoBackups(t *testing.T) {
 			}
 			if (tc.noJournal || tc.noAdmission) && (requests.Load() != 0 || len(fakeLock.waiting) != 0) {
 				t.Error("provider or seed operation without rebuild coordination")
+			}
+			if strings.HasPrefix(tc.name, "pinned_") && tc.noInventory && !tc.vmReplaced && requests.Load() != 0 {
+				t.Error("invalid or stale pin reached the provider")
 			}
 			events := log.snapshot()
 			if tc.interruptedClaim && fakeLock.claim.Load() != `{"claim":"stale-backup-operation"}` {
@@ -1110,7 +1136,9 @@ func p8FakeDB(t *testing.T, log *p8DeleteLog, dataVolume, keepVolume bool, audit
 						doc(providerDoc)
 					}
 				case strings.HasPrefix(sql, `SELECT doc FROM "cloudResource"`):
-					if keepVolume && strings.Contains(sql, "'data-volume-row'") {
+					// DeleteAndArchive re-reads the volume under its own row lock
+					// for both explicit cascades and retained-volume moves.
+					if dataVolume && strings.Contains(sql, "'data-volume-row'") {
 						doc(volumeDoc())
 					} else {
 						doc(rowDoc)

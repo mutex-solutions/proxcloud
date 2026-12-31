@@ -21,6 +21,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/google/uuid"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
@@ -819,31 +820,48 @@ func deleteType(q url.Values) (string, *httpx.HTTPError) {
 	return t, nil
 }
 
-func deleteBackupGuard(rawQuery string) (bool, *httpx.HTTPError) {
-	// URL.Query silently drops malformed pairs. Inspect raw pairs for this
-	// option without changing how legacy callers' unrelated keys are parsed.
-	seen, guard := false, false
-	for pair := range strings.SplitSeq(rawQuery, "&") {
-		if strings.Contains(pair, ";") {
+type serverDeleteGuard struct {
+	noBackups     bool
+	uuid, service string
+}
+
+func parseServerDeleteGuard(r *http.Request) (serverDeleteGuard, *httpx.HTTPError) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		// Query() drops malformed pairs. Never let a dropped guard send the
+		// request down the legacy path, which can purge archives. Keep legacy
+		// handling of malformed unrelated parameters on unguarded requests.
+		for pair := range strings.SplitSeq(r.URL.RawQuery, "&") {
 			for part := range strings.SplitSeq(pair, ";") {
 				key, _, _ := strings.Cut(part, "=")
-				if key, err := url.QueryUnescape(key); err == nil && key == "ifNoBackups" {
-					return false, httpx.BadRequest("Invalid separator for ifNoBackups")
+				if k, e := url.QueryUnescape(key); e == nil && (k == "ifNoBackups" || k == "ifServerUUID") {
+					return serverDeleteGuard{}, httpx.BadRequest("Invalid guarded deletion query")
 				}
 			}
-			continue
 		}
-		key, value, _ := strings.Cut(pair, "=")
-		key, keyErr := url.QueryUnescape(key)
-		if keyErr != nil || key != "ifNoBackups" {
-			continue
-		}
-		value, err := url.QueryUnescape(value)
-		if err != nil || seen || value != "true" && value != "false" {
-			return false, httpx.BadRequest("ifNoBackups must be a single true or false value")
-		}
-		seen, guard = true, value == "true"
 	}
+	if q.Has("ifNoBackups") && (len(q["ifNoBackups"]) != 1 || q.Get("ifNoBackups") != "true" && q.Get("ifNoBackups") != "false") {
+		return serverDeleteGuard{}, httpx.BadRequest("ifNoBackups must be a single true or false value")
+	}
+	guard := serverDeleteGuard{noBackups: q.Get("ifNoBackups") == "true"}
+	if !q.Has("ifServerUUID") {
+		return guard, nil
+	}
+	raw := q.Get("ifServerUUID")
+	id, parseErr := uuid.Parse(raw)
+	if !guard.noBackups || len(q["type"]) != 1 || q.Get("type") != cloud.TypeServer || len(q["ifServerUUID"]) != 1 ||
+		parseErr != nil || id == uuid.Nil || id.String() != raw || q.Has("deleteVolumes") && (len(q["deleteVolumes"]) != 1 || q.Get("deleteVolumes") != "false") {
+		return serverDeleteGuard{}, httpx.BadRequest("ifServerUUID requires one canonical nonzero UUID, type=SERVER, ifNoBackups=true and no volume cascade")
+	}
+	headers, service := r.Header.Values("X-Service-Id"), q.Get("serviceId")
+	if len(headers) > 1 || len(q["serviceId"]) > 1 || len(headers) == 1 && (headers[0] == "" || q.Has("serviceId") && service != headers[0]) {
+		return serverDeleteGuard{}, httpx.BadRequest("ifServerUUID requires an unambiguous compute service")
+	}
+	guard.service = cmp.Or(r.Header.Get("X-Service-Id"), service)
+	if guard.service == "" {
+		return serverDeleteGuard{}, httpx.BadRequest("ifServerUUID requires an explicit compute service")
+	}
+	guard.uuid = raw
 	return guard, nil
 }
 
@@ -879,7 +897,7 @@ func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, herr)
 		return
 	}
-	guard, herr := deleteBackupGuard(r.URL.RawQuery)
+	guard, herr := parseServerDeleteGuard(r)
 	if herr != nil {
 		h.fail(w, herr)
 		return
@@ -891,8 +909,8 @@ func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 	// A project-owned cache row, OR a USER-scoped KEYPAIR (blank projectId — see providers/write.go),
 	// which resourceOwnedBy can't match; authorize the latter by the caller's user id so a user only
 	// ever deletes their own. Either way WriteService.Delete keys on {serviceId, externalId}.
-	if guard {
-		h.cloudDeleteIfNoBackups(w, r, u, proj, resourceID, wantType, query.Get("deleteVolumes") == "true")
+	if guard.noBackups {
+		h.cloudDeleteIfNoBackups(w, r, u, proj, resourceID, wantType, query.Get("deleteVolumes") == "true", guard)
 		return
 	}
 	cr, err := h.ownedResource(r.Context(), resourceID, proj)
@@ -1046,7 +1064,7 @@ func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 // cloudDeleteIfNoBackups deliberately cannot fall through to any unguarded route.
-func (h *Handler) cloudDeleteIfNoBackups(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, resourceID, wantType string, deleteVolumes bool) {
+func (h *Handler) cloudDeleteIfNoBackups(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, resourceID, wantType string, deleteVolumes bool, guard serverDeleteGuard) {
 	ctx := r.Context()
 	// ownedResource may finalize a migration as a side effect. The guarded route only reads.
 	cr, err := h.cloud.FindByID(ctx, resourceID)
@@ -1068,6 +1086,12 @@ func (h *Handler) cloudDeleteIfNoBackups(w http.ResponseWriter, r *http.Request,
 	}
 	if cr.PendingMigration != "" || cr.PendingCreate() {
 		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "The server's creation or handover is not confirmed. Nothing was deleted"))
+		return
+	}
+	// This same row goes to CheckServerDeleteBackups, which independently
+	// checks the VM's current SMBIOS UUID while holding provider coordination.
+	if guard.uuid != "" && (cr.ServiceID != guard.service || cr.Data["pveUUID"] != guard.uuid) {
+		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "The server no longer matches the planned identity. Nothing was deleted").WithDetails(map[string]string{"reason": "server_identity_changed"}))
 		return
 	}
 	es, err := h.esSvc.Get(ctx, cr.ServiceID)

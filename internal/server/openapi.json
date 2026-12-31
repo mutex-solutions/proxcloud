@@ -9494,6 +9494,12 @@
      },
      {
       "in": "query",
+      "name": "ifServerUUID",
+      "description": "Optional expected data.pveUUID from a verified server detail read. Requires one explicit compute service (x-service-id or serviceId), type=SERVER, ifNoBackups=true and no volume cascade. A different service or missing or changed row UUID returns 409 with reason server_identity_changed. Confirm support on every replica before use.",
+      "schema": {"type":"string", "format":"uuid", "pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "not":{"const":"00000000-0000-0000-0000-000000000000"}}
+     },
+     {
+      "in": "query",
       "name": "deleteVolumes",
       "description": "Destroy the Proxmox server's data volumes instead of keeping them. Does not override ifNoBackups.",
       "schema": {"type": "boolean", "default": false}
@@ -9546,6 +9552,7 @@
         {"$ref": "#/components/schemas/CloudResourceResponse"},
         {"properties": {"data": {"properties": {"data": {"properties": {
          "database": {"$ref": "#/components/schemas/DatabaseAccess"},
+         "pveUUID": {"type":"string", "description":"Stored Proxmox VM UUID when known. For a SERVER, verify both attachment fields on this same detail read before using it as a deletion precondition."},
          "securityGroup": {"type":"object", "properties":{
           "rulesReadback":{"type":"string", "enum":["live","unavailable"], "description":"Only live confirms this detail read observed the group's current rules. Otherwise the returned rules may be cached."},
           "security_group_rules":{"type":"array", "items":{"type":"object"}}

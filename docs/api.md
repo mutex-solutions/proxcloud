@@ -843,8 +843,16 @@ it does not override the backup guard.
   After retirement starts, failure is not a rollback: a moved volume or an unconfirmed destroy may
   need [reconciliation](pve-server-backup-guard.md). Do not retry without the guard.
 
-Older servers can ignore an unknown query parameter and delete backups. There is no new API level
-for this option. Verify support on **every** API replica before using it, including during upgrades.
+To bind deletion to a previous observation, also send `ifServerUUID` once, using the canonical lowercase,
+nonzero `data.pveUUID` from the server detail response. Verify that `data.server.networkIds` and
+`data.server.securityGroupIds` are both available on that same read. Specify `type=SERVER`,
+`ifNoBackups=true` and the explicit compute service (`x-service-id` or `serviceId`, both must agree if given).
+Omit `deleteVolumes` or set it to `false`. Invalid combinations return `400`. If the service or stored UUID
+no longer matches, the API returns `409` with `errors.details.reason=server_identity_changed` before contacting
+Proxmox. The normal guarded preflight still compares the stored and current VM UUIDs and checks backups.
+
+Older servers can ignore unknown query parameters and delete backups or a replacement VM. There is no new API
+level for these options. Verify support for each one on **every** API replica before use, including during upgrades.
 
 **Proxmox server rebuild.** `REBUILD` with `data.imageId` answers `200` with the usual `data.result` server
 resource when the request is accepted. `data.server.status` on that resource is `REBUILD`; GET and list show

@@ -2,6 +2,7 @@ package project
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"testing"
 )
@@ -19,6 +20,38 @@ func TestDeleteType(t *testing.T) {
 		q, _ := url.ParseQuery(query)
 		if got, herr := deleteType(q); herr == nil || herr.Status != http.StatusBadRequest || got != "" {
 			t.Errorf("%q: %q %v, want a 400", query, got, herr)
+		}
+	}
+}
+
+func TestServerDeleteGuardRequiresExplicitServiceAndCanonicalUUID(t *testing.T) {
+	const pinned = "type=SERVER&ifNoBackups=true&ifServerUUID="
+	for _, tc := range []struct {
+		query   string
+		headers []string
+		ok      bool
+	}{
+		{pinned + p8UUID, []string{"svc"}, true},
+		{pinned + p8UUID + "&serviceId=svc&deleteVolumes=false", nil, true},
+		{pinned + p8UUID + "&serviceId=svc", []string{"svc"}, true},
+		{pinned + p8UUID, nil, false},
+		{pinned + p8UUID, []string{"svc", "svc"}, false},
+		{pinned + p8UUID + "&serviceId=other", []string{"svc"}, false},
+		{pinned + p8UUID + "&serviceId=svc&serviceId=other", nil, false},
+		{pinned + p8UUID + "&type=SERVER", []string{"svc"}, false},
+		{pinned + p8UUID + "&deleteVolumes=false&deleteVolumes=true", []string{"svc"}, false},
+		{pinned + "00000000-0000-0000-0000-000000000000", []string{"svc"}, false},
+		{pinned + "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", []string{"svc"}, false},
+		{pinned + "11111111111141118111000000000101", []string{"svc"}, false},
+		{pinned, []string{"svc"}, false},
+	} {
+		r := httptest.NewRequest(http.MethodDelete, "/?"+tc.query, nil)
+		for _, header := range tc.headers {
+			r.Header.Add("X-Service-Id", header)
+		}
+		guard, err := parseServerDeleteGuard(r)
+		if tc.ok && (err != nil || !guard.noBackups || guard.service != "svc" || guard.uuid != p8UUID) || !tc.ok && (err == nil || err.Status != 400) {
+			t.Errorf("query %q, headers %q: guard %+v, err %v", tc.query, tc.headers, guard, err)
 		}
 	}
 }

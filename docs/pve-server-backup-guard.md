@@ -4,6 +4,11 @@ Use the [project DELETE route](api.md) with `type=SERVER&ifNoBackups=true` to re
 
 ## What the provider must prove
 
+- An optional `ifServerUUID` additionally checks the caller's last observed VM identity and explicit service against
+  the owned server row. It requires `type=SERVER`, `ifNoBackups=true` and retention of data volumes. This narrows
+  the existing guard, never substitutes for the provider's own checks. A row conflict returns `409` with reason
+  `server_identity_changed`; obtain a new plan rather than silently adopting the replacement. Verify replica support
+  for this extra parameter independently of `ifNoBackups`.
 - A backup of the current server on its configured provider backup store yields `409` with `errors.details.reason=server_has_backups`. Unknown inventory yields `503`, without a resource mutation; absent or unconfirmed VM identity also refuses. In particular a pending handover is not reconciled as part of guarded delete.
 - An empty list is not proof by itself. The existing provider token must positively show `Datastore.AllocateSpace` on the configured store and `VM.Backup` on the target VM. PVE can return `200 []` to a listable-store token that cannot see the VM's backups. The guard neither changes grants nor uses an alternate credential. Missing store, unreadable or incomplete envelopes, and ambiguous archive ownership all refuse. Explicitly unrelated project/provider/VM archives do not block a complete list.
 - The configured store must have an unambiguous shared backup definition and an exact matching store on the VM's current node. The node's own storage response must report the configured backend, `backup` content, and `active`, `enabled`, and `shared` set; a cluster-level “available” row can be stale. The definition must name the configured backing: NFS server and absolute export; PBS server and datastore; or external CephFS monitors and filesystem name. PVE can legitimately omit monitors for integrated CephFS, but the guard cannot establish that backing or an implicit filesystem from these reads and refuses. NFS, PBS, and CephFS may omit the definition's `shared` flag because their plugins are inherently shared; conflicting or missing live evidence still refuses.
