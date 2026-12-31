@@ -71,6 +71,8 @@ func vaultOperationRole(action string) string {
 		return vault.ProjectTransitWrite
 	case vaultCreate, vaultRotate:
 		return vault.ProjectTransitAdmin
+	case vaultKeyConfig, vaultKeyDelete:
+		return vault.ProjectTransitManage
 	}
 	return ""
 }
@@ -111,7 +113,13 @@ func (s *vaultSetup) verify(ctx context.Context, b vault.Binding) error {
 		return err
 	}
 	if s.role != "" {
-		if err = n.VerifyProjectPolicy(ctx, s.token, s.role); err != nil {
+		role := s.role
+		if role == vault.ProjectTransitManage {
+			// Verify the original admin grant before setting up the dedicated
+			// config/delete role in withChild. Verification stays read-only.
+			role = vault.ProjectTransitAdmin
+		}
+		if err = n.VerifyProjectPolicy(ctx, s.token, role); err != nil {
 			return err
 		}
 	} else {
@@ -134,6 +142,11 @@ type vaultSession interface {
 func (s *vaultSetup) withChild(ctx context.Context, use func(vaultData, string, string) error) error {
 	if s.role == "" {
 		return vault.ErrDenied
+	}
+	if s.role == vault.ProjectTransitManage {
+		if err := s.ns.PrepareTransitManagement(ctx, s.token); err != nil {
+			return err
+		}
 	}
 	return s.ns.WithProjectToken(ctx, s.token, s.role, func(child string) error {
 		if child == "" || child == s.token {

@@ -298,6 +298,22 @@ An object store entry also carries, for a caller who may read the project's API 
 
 Both are left out when the provider lists several regions and this location is not the signing one.
 
+### Managed Vault Transit keys
+
+Use an interactive customer session and pass `?serviceId={vaultServiceId}&location={locationId}`
+on every request under `/api/v1/project/{id}/vault/keys`. `GET` requires `vault:read`
+and returns each key's `name`, `latestVersion` and `minDecryptionVersion`.
+The following changes require `vault:admin` and an `application/json` body.
+
+| POST suffix | Body example | Result |
+|---|---|---|
+| `/{key}/config` | `{"expectedVersion":3,"minDecryptionVersion":2}` | Updated key metadata. Choose a minimum from 1 to the current latest version. Older ciphertext cannot be decrypted unless the minimum is lowered again. No key material is trimmed. |
+| `/{key}/delete` | `{"expectedVersion":3,"confirm":"orders"}` | For key `orders`, returns `data: {"name":"orders","deleted":true}` only after verified removal. The confirmation must match the key name exactly. This removes **all versions** and makes their ciphertext unreadable. |
+
+Use the latest version you reviewed as `expectedVersion`. A stale version returns `409`.
+Refresh metadata after a conflict or an unconfirmed change; do not retry automatically.
+An unresolved deletion still occupies a slot. Encrypting never creates a missing key.
+
 ### GitHub runner pool drain
 
 `POST /api/v1/project/{id}/runner-pools/{pool}/drain` stops new VM reservations.

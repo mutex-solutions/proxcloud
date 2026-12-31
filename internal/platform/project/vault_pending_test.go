@@ -135,3 +135,109 @@ func TestVaultRepairRequiresProof(t *testing.T) {
 		})
 	}
 }
+
+type keyChangeFixture struct {
+	fixtureVaultData
+	quota     *vaultQuota
+	deleted   bool
+	uncertain bool
+}
+
+func (f *keyChangeFixture) SetMinDecryption(_ context.Context, token, name string, expected, minimum uint64) (vault.Key, error) {
+	if token != "child" || !f.quota.Keys[name].Pending || expected != 2 || minimum != 2 {
+		return vault.Key{}, vault.ErrInvalid
+	}
+	return vault.Key{Name: name, Latest: expected, MinDecryption: minimum}, nil
+}
+
+func (f *keyChangeFixture) DeleteKey(_ context.Context, token, name, confirm string, expected uint64) error {
+	slot := f.quota.Keys[name]
+	if token != "child" || confirm != name || !slot.Pending || slot.DeleteVersion != expected || expected != 2 || f.deleted {
+		return vault.ErrInvalid
+	}
+	if f.uncertain {
+		return vault.ErrUnavailable
+	}
+	f.deleted = true
+	return nil
+}
+
+func (f *keyChangeFixture) RecoverKeyDelete(_ context.Context, token, name string, expected uint64) (bool, error) {
+	if token != "service" || name != "demo" || expected != 2 || f.uncertain {
+		return false, vault.ErrUnavailable
+	}
+	return f.deleted, nil
+}
+
+func TestVaultKeyChangesFenceUntilVerified(t *testing.T) {
+	ctx := t.Context()
+	original := vaultSlot{ID: pgdoc.NewID(), RotatedAt: time.Now()}
+	l := vaultQuota{vaultLedger: vaultLedger{Keys: map[string]vaultSlot{"demo": original}}, keyLimit: 1, save: func(context.Context, vaultLedger) error { return nil }}
+	fake := &keyChangeFixture{quota: &l}
+	fake.key = func(token, name string) (vault.Key, error) {
+		if token != "child" || name != "demo" || fake.deleted {
+			t.Fatal("unexpected key lookup")
+		}
+		return vault.Key{Name: name, Latest: 2, MinDecryption: 1}, nil
+	}
+	a := new(vaultAudit)
+	apply := func(q vaultRequest) error {
+		_, err := l.execute(ctx, fake, "child", "service", q, a)
+		return err
+	}
+	config := vaultRequest{action: vaultKeyConfig, key: "demo", version: 1, minimum: 1}
+	remove := vaultRequest{action: vaultKeyDelete, key: "demo", version: 1, confirm: "demo"}
+	if apply(config) != vault.ErrConflict || apply(remove) != vault.ErrConflict || l.Keys["demo"] != original {
+		t.Fatal("stale version changed the slot")
+	}
+	config.version, config.minimum, remove.version = 2, 2, 2
+	if apply(config) != nil || l.Keys["demo"] != original || a.version != 2 {
+		t.Fatal("configuration changed identity or rotation cooldown")
+	}
+	fake.uncertain = true
+	encrypt := vaultRequest{action: vaultEncrypt, key: "demo", plaintext: []byte("fixture")}
+	if apply(remove) != vault.ErrUnavailable || apply(encrypt) != vault.ErrUnavailable || !l.hasPending() || len(l.Keys) != 1 {
+		t.Fatal("uncertain deletion released or reused the slot")
+	}
+	l.growth = true
+	newKey := vaultRequest{action: vaultCreate, key: "new"}
+	if _, err := l.admit(ctx, newKey, time.Now()); err != vault.ErrConflict {
+		t.Fatal("pending key not counted")
+	}
+	fake.uncertain = false
+	if err := l.repairPending(ctx, fake, "service", time.Now()); err != nil || l.Keys["demo"] != original {
+		t.Fatal("failed deletion did not settle to the original slot", err)
+	}
+	if err := apply(remove); err != nil || len(l.Keys) != 0 || a.item != original.ID || !fake.deleted {
+		t.Fatal("confirmed delete did not release the key", err)
+	}
+	if apply(encrypt) != vault.ErrNotFound || len(l.Keys) != 0 {
+		t.Fatal("encrypt recreated a missing key")
+	}
+	if _, err := l.admit(ctx, newKey, time.Now()); err != nil {
+		t.Fatal("cannot reuse freed capacity", err)
+	}
+}
+
+func TestVaultDeletedKeyRecoversLostInventorySave(t *testing.T) {
+	ctx := t.Context()
+	l := vaultQuota{vaultLedger: vaultLedger{Keys: map[string]vaultSlot{"demo": {ID: pgdoc.NewID()}}}}
+	fake := &keyChangeFixture{quota: &l}
+	fake.key = func(_, name string) (vault.Key, error) {
+		return vault.Key{Name: name, Latest: 2, MinDecryption: 1}, nil
+	}
+	l.save = func(_ context.Context, row vaultLedger) error {
+		if len(row.Keys) == 0 {
+			return vault.ErrUnavailable
+		}
+		return nil
+	}
+	q := vaultRequest{action: vaultKeyDelete, key: "demo", version: 2, confirm: "demo"}
+	if answer, err := l.execute(ctx, fake, "child", "service", q, new(vaultAudit)); err != vault.ErrUnavailable || answer != nil || !fake.deleted || !l.hasPending() {
+		t.Fatal("lost inventory save did not leave a pending deletion")
+	}
+	l.save = func(context.Context, vaultLedger) error { return nil }
+	if err := l.repairPending(ctx, fake, "service", time.Now()); err != nil || len(l.Keys) != 0 {
+		t.Fatal("verified absence did not settle the slot", err)
+	}
+}

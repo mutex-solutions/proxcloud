@@ -16,6 +16,8 @@ type vaultData interface {
 	Restore(context.Context, string, string, uint64, uint64) (uint64, error)
 	CreateKey(context.Context, string, string) (vault.Key, error)
 	RotateKey(context.Context, string, string, uint64) (vault.Key, error)
+	SetMinDecryption(context.Context, string, string, uint64, uint64) (vault.Key, error)
+	DeleteKey(context.Context, string, string, string, uint64) error
 	Encrypt(context.Context, string, string, []byte) (vault.Ciphertext, error)
 	Decrypt(context.Context, string, string, string) (vault.Plaintext, error)
 }
@@ -25,8 +27,8 @@ func (l *vaultQuota) execute(ctx context.Context, ns vaultData, child, service s
 		return nil, err
 	}
 	// An ordinary stale UI must not leave an otherwise usable key pending.
-	// RotateKey also checks again immediately before the mutation.
-	if q.action == vaultRotate {
+	// Each operation also checks again immediately before the mutation.
+	if q.action == vaultRotate || q.action == vaultKeyConfig || q.action == vaultKeyDelete {
 		if s, found := l.Keys[q.key]; found && !s.Pending {
 			k, err := ns.Key(ctx, child, q.key)
 			if err != nil {
@@ -72,6 +74,16 @@ func (l *vaultQuota) execute(ctx context.Context, ns vaultData, child, service s
 		key, err = ns.CreateKey(ctx, child, q.key)
 	case vaultRotate:
 		key, err = ns.RotateKey(ctx, child, q.key, q.version)
+	case vaultKeyConfig:
+		key, err = ns.SetMinDecryption(ctx, child, q.key, q.version, q.minimum)
+	case vaultKeyDelete:
+		if err := ns.DeleteKey(ctx, child, q.key, q.confirm, q.version); err != nil {
+			return nil, err
+		}
+		if err := l.saveSlot(ctx, l.Keys, q.key, vaultSlot{}); err != nil {
+			return nil, err
+		}
+		return func() any { return map[string]any{"name": q.key, "deleted": true} }, nil
 	case vaultEncrypt:
 		ciphertext, err := ns.Encrypt(ctx, child, q.key, q.plaintext)
 		return func() any { return map[string]string{"ciphertext": ciphertext.Value()} }, err

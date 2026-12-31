@@ -20,6 +20,13 @@ Review the project, location and Vault service IDs, then choose **Confirm enable
 
 An administrator can create a named, non-exportable key. Choose an existing key to encrypt or decrypt. For encryption, supply the bytes as standard padded base64; for decryption, supply the Vault ciphertext. Base64 is not encryption: handle the encoded plaintext like the original value. Store the ciphertext in your application. Rotation advances the key version but does not rewrite data already encrypted.
 
+Before retiring a version, decrypt any ciphertext you still need and re-encrypt it with the latest version. Check that your application can read the replacement. Under **Transit keys**, choose **List keys** and select the key. Vault administrators can then:
+
+- **Change minimum version…** after rotating. Raising the minimum blocks decryption of older ciphertext. Lowering it restores access to those versions. This setting does not erase any versions.
+- **Delete key…** to remove every version. Check the name and type it exactly to confirm. **All ciphertext for this key becomes unreadable.** Creating another key with the same name cannot recover it. Deletion does not erase existing backups.
+
+If the version changed or the request was interrupted, check status and reload the list before acting again. A key awaiting verification can be missing from the list but still count toward your limit. The slot is released only after Vault confirms the key is gone.
+
 Revealed values and Transit results hide after 30 seconds. Closing the Vault or hiding the browser tab clears pending drafts and results. An accepted write may still complete after you leave; inspect the history before repeating it.
 
 ## Grant a workload read access to one path

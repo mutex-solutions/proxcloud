@@ -34,10 +34,10 @@ func TestVaultRequiresVisibilityAndDistinctRights(t *testing.T) {
 		{rbac.RolePermissions(rbac.RoleMember), []string{vaultOverview}},
 		{[]string{rbac.VaultRead}, []string{vaultPaths, vaultVersions, vaultReveal, vaultDecrypt, vaultKeys}},
 		{[]string{rbac.VaultWrite}, []string{vaultWrite, vaultDelete, vaultUndo, vaultEncrypt}},
-		{[]string{rbac.VaultAdmin}, []string{vaultCreate, vaultRotate}},
+		{[]string{rbac.VaultAdmin}, []string{vaultCreate, vaultRotate, vaultKeyConfig, vaultKeyDelete}},
 	} {
 		f.Patterns = tc.keys
-		for _, op := range []string{vaultOverview, vaultPaths, vaultVersions, vaultReveal, vaultWrite, vaultRestore, vaultUndo, vaultDelete, vaultKeys, vaultCreate, vaultRotate, vaultEncrypt, vaultDecrypt, "unknown"} {
+		for _, op := range []string{vaultOverview, vaultPaths, vaultVersions, vaultReveal, vaultWrite, vaultRestore, vaultUndo, vaultDelete, vaultKeys, vaultCreate, vaultRotate, vaultKeyConfig, vaultKeyDelete, vaultEncrypt, vaultDecrypt, "unknown"} {
 			if (vaultRights(f, op) == nil) != slices.Contains(tc.actions, op) {
 				t.Errorf("%s with %v", op, tc.keys)
 			}
@@ -139,6 +139,14 @@ func TestVaultRequests(t *testing.T) {
 		{"POST", vaultEncrypt, "", `{"plaintext":"not valid"}`, "", false},
 		{"POST", vaultDecrypt, "", `{"ciphertext":"private-field"}`, "", true},
 		{"POST", vaultRotate, "", `{"expectedVersion":2}`, "", true},
+		{"POST", vaultKeyConfig, "", `{"expectedVersion":2,"minDecryptionVersion":2}`, "", true},
+		{"POST", vaultKeyConfig, "", `{"expectedVersion":2,"minDecryptionVersion":3}`, "", false},
+		{"POST", vaultKeyConfig, "", `{"expectedVersion":2,"minDecryptionVersion":0}`, "", false},
+		{"POST", vaultKeyConfig, "", `{"expectedVersion":2,"minDecryptionVersion":1,"deletion_allowed":true}`, "", false},
+		{"POST", vaultKeyDelete, "", `{"expectedVersion":2,"confirm":"orders"}`, "", true},
+		{"POST", vaultKeyDelete, "", `{"confirm":"orders"}`, "", false},
+		{"POST", vaultKeyDelete, "", `{"expectedVersion":2}`, "", false},
+		{"POST", vaultKeyDelete, "", `{"expectedVersion":2,"confirm":"Orders"}`, "", false},
 	} {
 		r := httptest.NewRequest(tc.method, "/"+selectors+tc.extra, strings.NewReader(tc.body))
 		r.Header.Set("Content-Type", "application/json")
@@ -161,7 +169,7 @@ func TestVaultClosedRouter(t *testing.T) {
 	for _, tc := range []struct {
 		suffix string
 		code   int
-	}{{"/reveal", 503}, {"/keys/demo/encrypt", 503}, {"/keys/demo/export", 404}, {"/enable", 503}, {"/sys/init", 404}, {"/token", 404}} {
+	}{{"/reveal", 503}, {"/keys/demo/encrypt", 503}, {"/keys/demo/config", 503}, {"/keys/demo/delete", 503}, {"/keys/demo/trim", 404}, {"/keys/demo/export", 404}, {"/enable", 503}, {"/sys/init", 404}, {"/token", 404}} {
 		req := httptest.NewRequest("POST", "/project/"+vaultProjectID+"/vault"+tc.suffix, nil)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req.WithContext(httpx.WithRC(t.Context(), &httpx.RequestContext{Sub: "user"})))

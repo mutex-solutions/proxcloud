@@ -113,6 +113,16 @@ func TestVaultFixedProjectPolicyLifecycle(t *testing.T) {
 			t.Errorf("missing role %s", name)
 		}
 	}
+	for range 2 {
+		if err := n.PrepareTransitManagement(ctx, "fixture"); err != nil || n.VerifyProjectPolicy(ctx, "fixture", ProjectTransitManage) != nil || *writes != 14 {
+			t.Fatal("management role setup must be idempotent", err)
+		}
+	}
+	for _, p := range projectPolicies {
+		if aclAllows(t, p.acl, "transit/keys/demo", "delete") || aclAllows(t, p.acl, "transit/keys/demo/config", "update") {
+			t.Fatal("normal operation token can manage deletions", p.name)
+		}
+	}
 	for _, drift := range []string{"policy", "allowed_policies", "allowed_policies_glob", "allowed_entity_aliases", "token_no_default_policy", "renewable", "orphan", "token_type", "token_period", "token_explicit_max_ttl"} {
 		n, writes := projectPolicyFixture(t, drift)
 		if n.PrepareProjectPolicies(ctx, "fixture") != ErrConfiguration {

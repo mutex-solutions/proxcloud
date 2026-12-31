@@ -14,6 +14,7 @@ type vaultItemMetadata interface {
 	History(context.Context, string, string) (vault.History, error)
 	StampItem(context.Context, string, string, string) error
 	Key(context.Context, string, string) (vault.Key, error)
+	RecoverKeyDelete(context.Context, string, string, uint64) (bool, error)
 }
 
 // Settle only a new KV item under the project and site locks. The provider's
@@ -39,8 +40,8 @@ func (l *vaultQuota) settleSecret(ctx context.Context, ns vaultItemMetadata, ser
 	return l.complete(ctx, q, slot)
 }
 
-// Repair only reads metadata and, for a new unstamped KV item, finishes its
-// identity stamp. It never repeats a data write, key creation, or key rotation.
+// Repair may finish an identity stamp or turn deletion back off. It never
+// repeats a data write, key creation, rotation, floor change or deletion.
 func (l *vaultQuota) repairSlot(ctx context.Context, ns vaultItemMetadata, service string, q vaultRequest, now time.Time) error {
 	slots, name := l.Secrets, q.path
 	if q.key != "" {
@@ -52,6 +53,16 @@ func (l *vaultQuota) repairSlot(ctx context.Context, ns vaultItemMetadata, servi
 	}
 	var err error
 	if q.key != "" {
+		if slot.DeleteVersion != 0 {
+			gone, err := ns.RecoverKeyDelete(ctx, service, name, slot.DeleteVersion)
+			if err != nil {
+				return err
+			}
+			if gone {
+				return l.saveSlot(ctx, slots, name, vaultSlot{})
+			}
+			return l.complete(ctx, q, slot)
+		}
 		_, err = ns.Key(ctx, service, name)
 		if err == nil {
 			return l.complete(ctx, q, slot)

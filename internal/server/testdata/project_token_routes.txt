@@ -574,7 +574,9 @@
 /api/v1/project/{id}/vault/approles/{loginId}/revoke POST
 /api/v1/project/{id}/vault/enable POST
 /api/v1/project/{id}/vault/keys GET POST
+/api/v1/project/{id}/vault/keys/{key}/config POST
 /api/v1/project/{id}/vault/keys/{key}/decrypt POST
+/api/v1/project/{id}/vault/keys/{key}/delete POST
 /api/v1/project/{id}/vault/keys/{key}/encrypt POST
 /api/v1/project/{id}/vault/keys/{key}/rotate POST
 /api/v1/project/{id}/vault/metadata GET=get_vault_metadata

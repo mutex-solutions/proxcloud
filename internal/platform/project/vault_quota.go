@@ -49,11 +49,12 @@ type vaultLedger struct {
 }
 
 type vaultSlot struct {
-	ID         string    `json:"id"`
-	Pending    bool      `json:"pending"`
-	ReservedAt time.Time `json:"reservedAt,omitzero"`
-	RotatedAt  time.Time `json:"rotatedAt,omitempty"`
-	CreatedAt  time.Time `json:"createdAt,omitzero"`
+	ID            string    `json:"id"`
+	Pending       bool      `json:"pending"`
+	DeleteVersion uint64    `json:"deleteVersion,omitempty"`
+	ReservedAt    time.Time `json:"reservedAt,omitzero"`
+	RotatedAt     time.Time `json:"rotatedAt,omitempty"`
+	CreatedAt     time.Time `json:"createdAt,omitzero"`
 }
 
 func (l vaultLedger) valid(b vault.Binding) bool {
@@ -144,6 +145,11 @@ func (l *vaultQuota) admit(ctx context.Context, q vaultRequest, now time.Time) (
 		}
 		slot.Pending = true
 		slot.RotatedAt = now
+	case q.action == vaultKeyConfig || q.action == vaultKeyDelete:
+		slot.Pending = true
+		if q.action == vaultKeyDelete {
+			slot.DeleteVersion = q.version
+		}
 	default:
 		return slot, nil
 	}
@@ -156,6 +162,7 @@ func (l *vaultQuota) complete(ctx context.Context, q vaultRequest, slot vaultSlo
 		return nil
 	}
 	slot.Pending = false
+	slot.DeleteVersion = 0
 	slot.ReservedAt = time.Time{}
 	if q.key != "" {
 		return l.saveSlot(ctx, l.Keys, q.key, slot)

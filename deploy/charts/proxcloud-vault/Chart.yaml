@@ -2,7 +2,7 @@ apiVersion: v2
 name: proxcloud-vault
 description: Private OpenBao foundation with one-voter and staged three-voter render profiles
 type: application
-version: 0.4.0
+version: 0.5.0
 appVersion: "2.7.4"
 sources:
   - https://github.com/openbao/openbao/tree/v2.7.4

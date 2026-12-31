@@ -59,6 +59,8 @@ test('every request is scoped and no-store, no cross-location retry, values only
     [() => c.keys(),'/keys','GET',undefined,{keys:[key]}],
     [() => c.createKey(key.name),'/keys','POST',{name:key.name},key],
     [() => c.rotate(key),`/keys/${key.name}/rotate`,'POST',{expectedVersion:key.latestVersion},{...key,latestVersion:4}],
+    [() => c.configureKey(info,key,2),`/keys/${key.name}/config`,'POST',{expectedVersion:key.latestVersion,minDecryptionVersion:2},{...key,minDecryptionVersion:2}],
+    [() => c.deleteKey(info,key,key.name),`/keys/${key.name}/delete`,'POST',{expectedVersion:key.latestVersion,confirm:key.name},{name:key.name,deleted:true}],
     [() => c.transit('encrypt',key.name,plaintext),`/keys/${key.name}/encrypt`,'POST',{plaintext},{ciphertext}],
     [() => c.transit('decrypt',key.name,ciphertext),`/keys/${key.name}/decrypt`,'POST',{ciphertext},{plaintext}],
   ]
@@ -74,6 +76,21 @@ test('every request is scoped and no-store, no cross-location retry, values only
     })
     await call(); assert.equal(mock.mock.callCount(),1); mock.mock.restore()
   }
+})
+
+test('key management needs this location, admin access, a valid floor and exact deletion confirmation', async t => {
+  const c = client()
+  const mock = t.mock.method(globalThis,'fetch',async () => Response.json({data:key}))
+  for (const denied of [{...info,canAdmin:false},{...info,location:'other'}]) {
+    await assert.rejects(c.configureKey(denied,key,2), e => e.status === 403)
+    await assert.rejects(c.deleteKey(denied,key,key.name), e => e.status === 403)
+  }
+  for (const floor of [0,1.5,4]) await assert.rejects(c.configureKey(info,key,floor))
+  await assert.rejects(c.deleteKey(info,key,'other'))
+  assert.equal(mock.mock.callCount(),0)
+  await assert.rejects(c.configureKey(info,key,2)) // unchanged floor
+  await assert.rejects(c.deleteKey(info,key,key.name)) // still present
+  assert.equal(mock.mock.callCount(),2)
 })
 
 test('conflicts and backend/parser errors never echo body, retry or fabricate data', async t => {

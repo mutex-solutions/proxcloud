@@ -30,7 +30,7 @@ func (a AppRole) valid() bool {
 // Even a valid path segment from a caller is not a token role selector.
 func projectTokenRole(s string) bool {
 	switch s {
-	case "pc-kv-read", "pc-kv-write", "pc-kv-restore", "pc-transit-read", "pc-transit-write", "pc-transit-admin":
+	case ProjectKVRead, ProjectKVWrite, ProjectKVRestore, ProjectTransitRead, ProjectTransitWrite, ProjectTransitAdmin, ProjectTransitManage:
 		return true
 	}
 	return false

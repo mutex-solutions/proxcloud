@@ -10,12 +10,13 @@ import (
 // supplies paths, policy text or capabilities. Even a combined restore token
 // cannot change retention, purge a path, issue tokens or export a Transit key.
 const (
-	ProjectKVRead       = "pc-kv-read"
-	ProjectKVWrite      = "pc-kv-write"
-	ProjectKVRestore    = "pc-kv-restore"
-	ProjectTransitRead  = "pc-transit-read"
-	ProjectTransitWrite = "pc-transit-write"
-	ProjectTransitAdmin = "pc-transit-admin"
+	ProjectKVRead        = "pc-kv-read"
+	ProjectKVWrite       = "pc-kv-write"
+	ProjectKVRestore     = "pc-kv-restore"
+	ProjectTransitRead   = "pc-transit-read"
+	ProjectTransitWrite  = "pc-transit-write"
+	ProjectTransitAdmin  = "pc-transit-admin"
+	ProjectTransitManage = "pc-transit-manage"
 )
 
 var projectPolicies = []struct{ name, acl string }{
@@ -36,6 +37,21 @@ path "transit/keys/+/rotate" { capabilities = ["update"] }`},
 // A token with no default policy needs explicit permission to revoke itself.
 const revokeOwnToken = `
 path "auth/token/revoke-self" { capabilities = ["update"] }`
+
+// Keep deletion separate from the existing create/rotate grant. Install this
+// fixed role only on an explicit admin change, including for older namespaces.
+const transitManageACL = `path "transit/keys/+" { capabilities = ["read", "delete"] }
+path "transit/keys/+/config" {
+  capabilities = ["update"]
+  allowed_parameters = {
+    "min_decryption_version" = []
+    "deletion_allowed" = []
+  }
+}` + revokeOwnToken
+
+func (n Namespace) PrepareTransitManagement(ctx context.Context, provisioner string) error {
+	return n.projectPolicy(ctx, provisioner, ProjectTransitManage, transitManageACL, true)
+}
 
 // The token must be an orphan: a child of the provisioner token carries that
 // login's identity from the root namespace, and OpenBao then denies every
@@ -106,6 +122,9 @@ func (n Namespace) PrepareProjectPolicies(ctx context.Context, provisioner strin
 // VerifyProjectPolicy reads back the exact expected ACL and token role before
 // issuance. The allowlist is checked before constructing any API path.
 func (n Namespace) VerifyProjectPolicy(ctx context.Context, provisioner, role string) error {
+	if role == ProjectTransitManage {
+		return n.projectPolicy(ctx, provisioner, role, transitManageACL, false)
+	}
 	for _, p := range projectPolicies {
 		if role == p.name {
 			return n.projectPolicy(ctx, provisioner, p.name, p.acl+revokeOwnToken, false)

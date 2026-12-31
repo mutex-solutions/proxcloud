@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 )
 
 const (
@@ -15,8 +16,7 @@ const (
 // ValidKey accepts one Transit key name, never a path or policy expression.
 func ValidKey(name string) bool { return segment.MatchString(name) }
 
-// Key is public metadata only. The package has no export, backup, deletion
-// or arbitrary key-configuration operation.
+// Key is public metadata only. No export, backup or trim operation.
 type Key struct {
 	Name          string `json:"name"`
 	Latest        uint64 `json:"latestVersion"`
@@ -24,8 +24,17 @@ type Key struct {
 }
 
 func (n Namespace) Key(ctx context.Context, token, name string) (Key, error) {
+	k, allowed, err := n.readKey(ctx, token, name)
+	if allowed {
+		return Key{}, ErrConfiguration
+	}
+	return k, err
+}
+
+// Only the delete and recovery paths may inspect a key with deletion enabled.
+func (n Namespace) readKey(ctx context.Context, token, name string) (Key, bool, error) {
 	if !segment.MatchString(name) {
-		return Key{}, ErrInvalid
+		return Key{}, false, ErrInvalid
 	}
 	var result struct {
 		Data struct {
@@ -40,18 +49,18 @@ func (n Namespace) Key(ctx context.Context, token, name string) (Key, error) {
 		}
 	}
 	if err := n.client.call(ctx, http.MethodGet, "transit/keys/"+name, n.path, token, nil, &result); err != nil {
-		return Key{}, err
+		return Key{}, false, err
 	}
 	d := result.Data
-	if d.Name != name || d.Type != keyType || d.Latest == 0 || d.MinDecryption == 0 || d.MinDecryption > d.Latest {
-		return Key{}, ErrConfiguration
+	if d.DeletionAllowed == nil || d.Name != name || d.Type != keyType || d.Latest == 0 || d.MinDecryption == 0 || d.MinDecryption > d.Latest {
+		return Key{}, false, ErrConfiguration
 	}
-	for _, flag := range []*bool{d.Exportable, d.PlaintextBackup, d.DeletionAllowed, d.Derived} {
+	for _, flag := range []*bool{d.Exportable, d.PlaintextBackup, d.Derived} {
 		if flag == nil || *flag {
-			return Key{}, ErrConfiguration
+			return Key{}, false, ErrConfiguration
 		}
 	}
-	return Key{Name: name, Latest: d.Latest, MinDecryption: d.MinDecryption}, nil
+	return Key{Name: name, Latest: d.Latest, MinDecryption: d.MinDecryption}, *d.DeletionAllowed, nil
 }
 
 // CreateKey runs after slot reservation. Never infer creation from a
@@ -77,18 +86,23 @@ func (n Namespace) CreateKey(ctx context.Context, token, name string) (Key, erro
 	return key, nil
 }
 
-// RotateKey requires the caller to serialize updates. This is not server-side
-// CAS. If the response is lost, reconcile with Key before another attempt.
-func (n Namespace) RotateKey(ctx context.Context, token, name string, expected uint64) (Key, error) {
+func (n Namespace) expectedKey(ctx context.Context, token, name string, expected uint64) (Key, error) {
 	if expected == 0 || expected == ^uint64(0) {
 		return Key{}, ErrInvalid
 	}
-	before, err := n.Key(ctx, token, name)
+	k, err := n.Key(ctx, token, name)
+	if err == nil && k.Latest != expected {
+		return Key{}, ErrConflict
+	}
+	return k, err
+}
+
+// RotateKey requires the caller to serialize updates. This is not server-side
+// CAS. If the response is lost, reconcile with Key before another attempt.
+func (n Namespace) RotateKey(ctx context.Context, token, name string, expected uint64) (Key, error) {
+	before, err := n.expectedKey(ctx, token, name, expected)
 	if err != nil {
 		return Key{}, err
-	}
-	if before.Latest != expected {
-		return Key{}, ErrConflict
 	}
 	if err := n.client.call(ctx, http.MethodPost, "transit/keys/"+name+"/rotate", n.path, token, nil, nil); err != nil {
 		return Key{}, err
@@ -101,6 +115,93 @@ func (n Namespace) RotateKey(ctx context.Context, token, name string, expected u
 		return Key{}, ErrConfiguration
 	}
 	return after, nil
+}
+
+// SetMinDecryption changes use of retained versions, never the material itself.
+func (n Namespace) SetMinDecryption(ctx context.Context, token, name string, expected, minimum uint64) (Key, error) {
+	if minimum == 0 || minimum > expected {
+		return Key{}, ErrInvalid
+	}
+	if _, err := n.expectedKey(ctx, token, name, expected); err != nil {
+		return Key{}, err
+	}
+	body := map[string]uint64{"min_decryption_version": minimum}
+	if err := n.client.call(ctx, http.MethodPost, "transit/keys/"+name+"/config", n.path, token, body, nil); err != nil {
+		return Key{}, err
+	}
+	after, err := n.expectedKey(ctx, token, name, expected)
+	if err == nil && after.MinDecryption != minimum {
+		return Key{}, ErrConfiguration
+	}
+	return after, err
+}
+
+func (n Namespace) setDeletionAllowed(ctx context.Context, token, name string, allowed bool) error {
+	return n.client.call(ctx, http.MethodPost, "transit/keys/"+name+"/config", n.path, token, map[string]bool{"deletion_allowed": allowed}, nil)
+}
+
+// protectKey never retries deletion. Only a verified missing key is gone.
+func (n Namespace) protectKey(ctx context.Context, token, name string, expected uint64) (gone bool, err error) {
+	k, allowed, err := n.readKey(ctx, token, name)
+	if err == ErrNotFound {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if k.Latest != expected {
+		return false, ErrConflict
+	}
+	if allowed {
+		if err := n.setDeletionAllowed(ctx, token, name, false); err != nil {
+			return false, err
+		}
+		_, err = n.expectedKey(ctx, token, name, expected)
+	}
+	return false, err
+}
+
+// DeleteKey requires a durable pending slot under the project lock. Even a
+// lost enable response can leave the key deletable. Check on a fresh deadline
+// before releasing the child token, including when the caller disconnected.
+func (n Namespace) DeleteKey(ctx context.Context, token, name, confirm string, expected uint64) error {
+	if confirm != name {
+		return ErrInvalid
+	}
+	before, err := n.expectedKey(ctx, token, name, expected)
+	if err != nil {
+		return err
+	}
+	if err = n.setDeletionAllowed(ctx, token, name, true); err == nil {
+		k, allowed, readErr := n.readKey(ctx, token, name)
+		if readErr == nil && allowed && k == before {
+			err = n.client.call(ctx, http.MethodDelete, "transit/keys/"+name, n.path, token, nil, nil)
+		} else {
+			err = ErrConfiguration
+		}
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	gone, checkErr := n.protectKey(cleanup, token, name, expected)
+	if err != nil || checkErr != nil || !gone {
+		return ErrUnavailable
+	}
+	return nil
+}
+
+// RecoverKeyDelete obtains a new scoped token after an interruption. The
+// provisioner itself has no permission to change key configuration.
+func (n Namespace) RecoverKeyDelete(ctx context.Context, provisioner, name string, expected uint64) (bool, error) {
+	if err := n.VerifyProjectPolicy(ctx, provisioner, ProjectTransitManage); err != nil {
+		return false, err
+	}
+	var gone bool
+	err := n.WithProjectToken(ctx, provisioner, ProjectTransitManage, func(child string) error {
+		var err error
+		gone, err = n.protectKey(ctx, child, name, expected)
+		return err
+	})
+	return gone, err
 }
 
 // Ciphertext is opaque: OpenBao owns the versioned wire format. Do not

@@ -20,9 +20,9 @@ no installed service, implicit project enable or default network traffic.
 | `kv.go`: `Namespace.Read`, `Write`, `Restore` | Only a verified namespace supplies the header. Data calls take their own child token. Every write includes CAS; restore copies a historical value conditional on the last observed current version. Only an explicit `Reveal` returns fields. |
 | `engines.go`: `PrepareEngines` | Under the pending project's lock, recheck identity, inspect both [mounts](https://openbao.org/docs/api/system/mounts/), create only missing engines, then read back [KV v2](https://openbao.org/docs/api/secret/kv/kv-v2/) retention and CAS and the [Transit](https://openbao.org/docs/api/secret/transit/) no-upsert setting. Not a live drift repair. |
 | `project/vault_binding.go`: `resolveVaultBinding` | A first enable persists a random generation before namespace creation. A retry reconciles the saved path, or verifies the saved ID if one is known. A failed readback does not authorize engine changes. Setup publishes the `ready` binding and its empty inventory in one transaction. A ready namespace gets `VerifyEngines` reads, never implicit repairs. |
-| `project_policy.go`: `PrepareProjectPolicies`, `VerifyProjectPolicy` | Six fixed child ACLs and token roles. A missing role can be created only during setup. Any mismatch stops provisioning or issuance, including a wildcard grant, default policy, renewal or a changed 60-second ceiling. |
+| `project_policy.go`: `PrepareProjectPolicies`, `VerifyProjectPolicy` | Six fixed child roles at setup; a missing one can be created only during setup. The first explicit Transit configuration or deletion request also prepares `pc-transit-manage` without widening the original create/rotate role. Any mismatch stops provisioning or issuance, including a wildcard grant, default policy, renewal or a changed 60-second ceiling. |
 | `workload.go`, `workload_session.go` | A generated AppRole reads one validated KV leaf, not sibling names. Verify the exact ACL, RoleID, finite SecretID and credential metadata. Accept only a service token with that one policy and a five-minute ceiling. Deletion uses the credential accessor and verified role identity. |
-| `transit.go`: `Key`, `CreateKey`, `RotateKey`, `Encrypt`, `Decrypt` | Reject missing or unsafe key flags. The caller serializes key changes; rotation checks versions before and after, not server-side CAS. Workloads send their own token only to the named operation. OpenBao handles all cryptography. |
+| `transit.go`: `Key`, `CreateKey`, `RotateKey`, `SetMinDecryption`, `DeleteKey`, `Encrypt`, `Decrypt` | Reject missing or unsafe key flags. The caller serializes key changes and checks the expected latest version; this is not server-side CAS. Workloads send their own token only to the named operation. OpenBao handles all cryptography. |
 | `snapshot.go`: `Snapshot`, `RestoreSnapshot` | The root-scoped private [Raft API](https://openbao.org/docs/api/system/storage/raft/) streams a bounded gzip response to a synchronous reader and requires clean EOF. Restore uses an explicit length, distinct temporary authority and no forced fallback. Transport success cannot prove recovery. |
 
 `internal/platform/rbac` treats the `vault:` family as opt-in for custom roles.
@@ -67,6 +67,14 @@ pending names still count against limits and require metadata reconciliation
 after an uncertain write. Updates require CAS, restore requires both read and
 write, and soft deletion does not release a slot. Rotation takes the same lock
 and is limited to once an hour and 100 key versions, with no silent trim.
+
+Only the management child role can set the minimum decryption version or
+allow deletion. A confirmed delete saves the expected version in the pending
+slot before enabling deletion, verifies the flag and version, then deletes.
+On failure the client checks the key and restores deletion protection. Repair
+uses a fresh checked child token and never repeats the delete. The slot stays
+reserved until the key is verified safe or its absence is confirmed. Only
+verified absence removes the key from quota and metered inventory.
 
 `vaultAudit` writes intent synchronously before namespace verification and
 outcome before releasing a response. Audit failure withholds values but cannot
@@ -121,7 +129,7 @@ its workload client via the seed, and checks the recorded disk, seal and
 active OpenBao cluster before posting to the fixed AppRole login path.
 The portal mTLS key and provisioner AppRole are separately blob-sealed to
 this workload. TLS-only maintenance need not decrypt the AppRole. A verified
-namespace may request one of six fixed operation roles with a 60-second
+namespace may request one of seven fixed operation roles with a 60-second
 ceiling and no default or identity policies. The operation token is an orphan:
 OpenBao denies a project namespace token that carries the identity of a login
 in the root namespace. Both child and parent tokens

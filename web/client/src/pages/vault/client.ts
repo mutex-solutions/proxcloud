@@ -65,7 +65,7 @@ export function enableOffered(info: Overview, target: Target) {
     info.serviceId === target.serviceId && info.location === target.location
 }
 const validVersion = (v: unknown): v is Version => record(v) && positive(v.version) && typeof v.deleted === 'boolean' && typeof v.destroyed === 'boolean'
-const validKey = (v: unknown): v is Key => record(v) && segment(v.name) && positive(v.latestVersion) && count(v.minDecryptionVersion)
+const validKey = (v: unknown): v is Key => record(v) && segment(v.name) && positive(v.latestVersion) && positive(v.minDecryptionVersion) && v.minDecryptionVersion <= v.latestVersion
 export const cipherOK = (s: unknown): s is string => typeof s === 'string' && s.length > 0 && s.length <= 49152 && !/[^!-~]/.test(s)
 // The console accepts canonical padded base64, so binary plaintext survives a round trip unchanged.
 export function plaintextOK(v: unknown): v is string {
@@ -175,6 +175,18 @@ export function vaultClient(base: string, target: Target, token: string, signal:
     createKey: async (name: string) => { if (!segment(name)) invalid(); const r = await call('/keys', 'POST', {name}); if (!validKey(r) || r.name !== name) throw new VaultError() },
     rotate: async (key: Key) => { if (!validKey(key)) invalid(); const r = await call(`/keys/${key.name}/rotate`, 'POST', {expectedVersion: key.latestVersion});
       if (!validKey(r) || r.name !== key.name || r.latestVersion <= key.latestVersion) throw new VaultError() },
+    configureKey: async (info: Overview, key: Key, minDecryptionVersion: number) => {
+      if (!adminProof(info)) throw new VaultError(403)
+      if (!validKey(key) || !positive(minDecryptionVersion) || minDecryptionVersion > key.latestVersion) invalid()
+      const r = await call(`/keys/${key.name}/config`, 'POST', {expectedVersion: key.latestVersion, minDecryptionVersion}, undefined, 200)
+      if (!validKey(r) || r.name !== key.name || r.latestVersion !== key.latestVersion || r.minDecryptionVersion !== minDecryptionVersion) throw new VaultError()
+    },
+    deleteKey: async (info: Overview, key: Key, confirm: string) => {
+      if (!adminProof(info)) throw new VaultError(403)
+      if (!validKey(key) || confirm !== key.name) invalid()
+      const r = await call(`/keys/${key.name}/delete`, 'POST', {expectedVersion: key.latestVersion, confirm}, undefined, 200)
+      if (r.name !== key.name || r.deleted !== true) throw new VaultError()
+    },
     transit: async (action: 'encrypt' | 'decrypt', name: string, input: string) => {
       if (!segment(name) || !(action === 'encrypt' ? plaintextOK(input) : cipherOK(input))) invalid()
       const r = await call(`/keys/${name}/${action}`, 'POST', action === 'encrypt' ? {plaintext: input} : {ciphertext: input})

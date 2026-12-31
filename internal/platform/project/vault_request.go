@@ -38,6 +38,8 @@ const (
 	vaultKeys          = "VAULT_KEYS"
 	vaultCreate        = "VAULT_CREATE_KEY"
 	vaultRotate        = "VAULT_ROTATE_KEY"
+	vaultKeyConfig     = "VAULT_CONFIGURE_KEY"
+	vaultKeyDelete     = "VAULT_DELETE_KEY"
 	vaultEncrypt       = "VAULT_ENCRYPT"
 	vaultDecrypt       = "VAULT_DECRYPT"
 )
@@ -62,6 +64,8 @@ func (h *Handler) vaultRoutes(r chi.Router) {
 	r.Get(base+"/keys", h.vaultRoute(vaultKeys))
 	r.Post(base+"/keys", h.vaultRoute(vaultCreate))
 	r.Post(base+"/keys/{key}/rotate", h.vaultRoute(vaultRotate))
+	r.Post(base+"/keys/{key}/config", h.vaultRoute(vaultKeyConfig))
+	r.Post(base+"/keys/{key}/delete", h.vaultRoute(vaultKeyDelete))
 	r.Post(base+"/keys/{key}/encrypt", h.vaultRoute(vaultEncrypt))
 	r.Post(base+"/keys/{key}/decrypt", h.vaultRoute(vaultDecrypt))
 }
@@ -74,7 +78,7 @@ func vaultPermission(action string) string {
 		return rbac.VaultRead
 	case vaultWrite, vaultRestore, vaultDelete, vaultUndo, vaultEncrypt:
 		return rbac.VaultWrite
-	case vaultEnable, vaultCreate, vaultRotate, vaultAppList, vaultAppCreate, vaultAppRevoke, vaultSessionList, vaultSessionRevoke:
+	case vaultEnable, vaultCreate, vaultRotate, vaultKeyConfig, vaultKeyDelete, vaultAppList, vaultAppCreate, vaultAppRevoke, vaultSessionList, vaultSessionRevoke:
 		return rbac.VaultAdmin
 	}
 	return ""
@@ -82,8 +86,8 @@ func vaultPermission(action string) string {
 
 type vaultRequest struct {
 	action, project, service, location string
-	path, key                          string
-	version, cas                       uint64
+	path, key, confirm                 string
+	version, cas, minimum              uint64
 	fields                             map[string]string
 	plaintext                          []byte
 	ciphertext                         string
@@ -220,14 +224,20 @@ func (q *vaultRequest) parse(r *http.Request) error {
 		if !read("name", &q.key) || !vault.ValidKey(q.key) {
 			return vault.ErrInvalid
 		}
-	case vaultRotate, vaultEncrypt, vaultDecrypt:
+	case vaultRotate, vaultKeyConfig, vaultKeyDelete, vaultEncrypt, vaultDecrypt:
 		q.key = chi.URLParam(r, "key")
 		if !vault.ValidKey(q.key) {
 			return vault.ErrInvalid
 		}
 		switch q.action {
-		case vaultRotate:
+		case vaultRotate, vaultKeyConfig, vaultKeyDelete:
 			if !read("expectedVersion", &q.version) || q.version == 0 {
+				return vault.ErrInvalid
+			}
+			if q.action == vaultKeyConfig && (!read("minDecryptionVersion", &q.minimum) || q.minimum == 0 || q.minimum > q.version) {
+				return vault.ErrInvalid
+			}
+			if q.action == vaultKeyDelete && (!read("confirm", &q.confirm) || q.confirm != q.key) {
 				return vault.ErrInvalid
 			}
 		case vaultEncrypt:

@@ -15756,6 +15756,28 @@
     "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultKey"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
+  "/api/v1/project/{id}/vault/keys/{key}/config": {
+   "post": {
+    "operationId": "postProjectVaultKeysKeyConfig",
+    "tags": ["project"],
+    "summary": "Set the oldest Transit key version allowed to decrypt",
+    "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:admin. Use the current latest version as expectedVersion. The minimum must not exceed it. Older ciphertext becomes unreadable until the minimum is lowered. No key material is trimmed. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}, {"name": "key", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["expectedVersion", "minDecryptionVersion"], "properties": {"expectedVersion": {"type": "integer", "minimum": 1}, "minDecryptionVersion": {"type": "integer", "minimum": 1}}, "additionalProperties": false}}}},
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultKey"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/project/{id}/vault/keys/{key}/delete": {
+   "post": {
+    "operationId": "postProjectVaultKeysKeyDelete",
+    "tags": ["project"],
+    "summary": "Delete a Transit key and all its versions",
+    "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:admin. Set confirm to the exact key name and expectedVersion to its current latest version. All ciphertext for this key becomes unreadable. Success requires verified absence. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}, {"name": "key", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["expectedVersion", "confirm"], "properties": {"expectedVersion": {"type": "integer", "minimum": 1}, "confirm": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}}, "additionalProperties": false}}}},
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["name", "deleted"], "properties": {"name": {"type": "string"}, "deleted": {"type": "boolean", "enum": [true]}}, "additionalProperties": false}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
   "/api/v1/project/{id}/vault/keys/{key}/encrypt": {
    "post": {
     "operationId": "postProjectVaultKeysKeyEncrypt",

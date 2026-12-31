@@ -83,9 +83,12 @@ export function TransitPanel(props: PanelProps) {
   const [mode, setMode] = useState<'encrypt' | 'decrypt'>(info.canWrite ? 'encrypt' : 'decrypt')
   const [input, setInput] = useState('')
   const [result, setResult] = useState('')
+  const [change, setChange] = useState<'' | 'config' | 'delete'>('')
+  const [minimum, setMinimum] = useState(1)
+  const [confirm, setConfirm] = useState('')
   const selected = keys.find(k => k.name === name)
-  const reset = () => {setResult(''); setInput(''); setNotice('')}
-  const changed = () => props.lock('Key change confirmed. Check status and reload the key list for the latest version.')
+  const reset = () => {setResult(''); setInput(''); setNotice(''); setChange(''); setConfirm('')}
+  const changed = () => props.lock('Key change confirmed. Check status and reload the key list.')
   return <section className="max-w-2xl space-y-4" aria-label="Transit keys"><h2 className="text-lg font-semibold">Transit keys</h2>
     <p className="text-sm text-muted-foreground">Key material stays in Vault. Keep your ciphertext; rotating a key does not re-encrypt it.</p>
     <fieldset disabled={busy} className="space-y-4">
@@ -95,8 +98,28 @@ export function TransitPanel(props: PanelProps) {
         {loaded && <label className="block">Existing key<select className={control} value={name} onChange={e => {reset(); setName(e.target.value)}}>
           <option value="">{keys.length ? 'Choose a key' : 'No Transit keys'}</option>{keys.map(k => <option key={k.name}>{k.name}</option>)}
         </select></label>}</> : info.canWrite && <label className="block">Existing key name<Input {...sensitive} value={name} onChange={e => {reset(); setName(e.target.value)}} maxLength={64} /></label>}
-      {selected && <p>Latest version: {selected.latestVersion} · Minimum decryption version: {selected.minDecryptionVersion}{info.canAdmin && <Button className="ml-2" variant="outline" onClick={() => {reset(); void run(c => c.rotate(selected), changed)}}>Rotate key</Button>}</p>}
-      {segment(name) && (info.canRead || info.canWrite) && <div className="space-y-3 rounded-md border p-4">
+      {selected && <p>Latest version: {selected.latestVersion} · Minimum decryption version: {selected.minDecryptionVersion}</p>}
+      {selected && info.canAdmin && <div className="space-y-2">
+        {!change && <div className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={() => {reset(); void run(c => c.rotate(selected), changed)}}>Rotate key</Button>
+          {selected.latestVersion > 1 && <Button variant="outline" onClick={() => {reset(); setMinimum(selected.minDecryptionVersion); setChange('config')}}>Change minimum version…</Button>}
+          <Button variant="outline" onClick={() => {reset(); setChange('delete')}}>Delete key…</Button>
+        </div>}
+        {change === 'config' && <>
+          <label className="block">Oldest version allowed to decrypt with {name}
+            <Input type="number" min={1} max={selected.latestVersion} value={minimum || ''} onChange={e => setMinimum(Number(e.target.value))} /></label>
+          <p>Raising the minimum makes older ciphertext unreadable. Lowering it allows older versions to decrypt again. No key material is removed.</p>
+          <Button disabled={!Number.isInteger(minimum) || minimum < 1 || minimum > selected.latestVersion || minimum === selected.minDecryptionVersion}
+            onClick={() => {reset(); void run(c => c.configureKey(info, selected, minimum), changed)}}>Confirm minimum version</Button>
+        </>}
+        {change === 'delete' && <>
+          <p>Deleting <strong>{name}</strong> removes every version. All ciphertext encrypted with this key will be permanently unreadable, even if you reuse the name.</p>
+          <label className="block">Type {name} to confirm<Input {...sensitive} maxLength={64} value={confirm} onChange={e => setConfirm(e.target.value)} /></label>
+          <Button variant="destructive" disabled={confirm !== name} onClick={() => {reset(); void run(c => c.deleteKey(info, selected, confirm), changed)}}>Confirm key deletion</Button>
+        </>}
+        {change && <Button variant="outline" className="ml-2" onClick={reset}>Cancel</Button>}
+      </div>}
+      {!change && segment(name) && (info.canRead || info.canWrite) && <div className="space-y-3 rounded-md border p-4">
         <label className="block">Operation<select className={control} value={mode} onChange={e => {reset(); setMode(e.target.value === 'decrypt' ? 'decrypt' : 'encrypt')}}>
           {info.canWrite && <option value="encrypt">Encrypt</option>}{info.canRead && <option value="decrypt">Decrypt</option>}
         </select></label>
