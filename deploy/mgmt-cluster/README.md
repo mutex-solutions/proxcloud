@@ -27,6 +27,10 @@ Full operator runbook: [`docs/managed-k8s.md`](../../docs/managed-k8s.md).
 # 1. ProxCloud identity + least-privilege RBAC + SA token
 kubectl apply -f rbac.yaml
 
+#    and, unless the managed databases run on this cluster too (deploy/dbaas-cluster), the
+#    rights to keep customers' control planes off the site's private network
+kubectl apply -f egress-rbac.yaml
+
 # 2. AppProject guardrail (source/destination allowlist for proxcloud Applications)
 kubectl apply -f appproject.yaml
 
@@ -54,6 +58,7 @@ external service (admin UI → Cloud providers → Add provider, or
 | File | Contents |
 |---|---|
 | `rbac.yaml` | `proxcloud-system` namespace, `proxcloud` ServiceAccount, ClusterRole/binding limited to exactly the verbs `internal/cloud/kamajik8s/client.go` uses, a namespaced Role for Application CRUD in `argocd`, the SA token Secret, and the kubeconfig recipe. Read its header for why the secrets grant is cluster-wide (RBAC cannot wildcard `pc-*` namespaces). |
+| `egress-rbac.yaml` | ClusterRole/binding for the egress NetworkPolicy of hosted control planes: list pods; get, create and patch NetworkPolicies. The cluster's network plugin must enforce egress policies ([docs/managed-k8s.md](../../docs/managed-k8s.md#where-a-control-plane-may-connect-to)). |
 | `appproject.yaml` | AppProject `proxcloud-k8s`: sourceRepos = our OCI registry only, destinations = in-cluster `pc-*` only, empty (conservative) clusterResourceWhitelist. |
 | `repo-credential.yaml` | ArgoCD repository Secret for the (private) chart registry, with `enableOCI: true`. Its `url` must match `config.argocd.chartRepo` and the AppProject sourceRepos exactly — ArgoCD matches credentials by URL prefix. |
 | `argocd-health.yaml` | argocd-cm patch: Lua health for TenantControlPlane / Cluster / MachineDeployment. **Status fields must be validated during the live drill** (plan §3.0) — see the file header. |

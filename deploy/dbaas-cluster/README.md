@@ -65,6 +65,9 @@ Full operator runbook: [`docs/managed-dbaas.md`](../../docs/managed-dbaas.md).
 ```sh
 # 1. ProxCloud identity + least-privilege RBAC + SA token
 kubectl apply -f rbac.yaml
+#    and, on a cluster with Cilium, the right to keep databases off the site's private network
+#    (then set config.database.egressFence, docs/managed-dbaas.md)
+kubectl apply -f egress-rbac.yaml
 
 # 2. AppProject guardrail (source/destination allowlist for proxcloud Applications)
 kubectl apply -f appproject.yaml
@@ -92,6 +95,7 @@ external service (admin UI → Cloud providers → Add provider → Database, or
 | File | Contents |
 |---|---|
 | `rbac.yaml` | `proxcloud-system` namespace, `proxcloud` ServiceAccount, ClusterRole/binding limited to exactly the verbs the dbaas leg of `internal/cloud/kamajik8s/client.go` uses (namespaces CRUD, secrets CRUD, services read, engine-CRD status reads, and the delete of two of these objects), a namespaced Role for Application CRUD in `argocd`, the SA token Secret, and the kubeconfig recipe. Read its header for why the secrets grant is cluster-wide (RBAC cannot wildcard `pc-*` namespaces). |
+| `egress-rbac.yaml` | ClusterRole/binding for the egress fence of the databases: get, create and patch CiliumNetworkPolicies ([docs/managed-dbaas.md](../../docs/managed-dbaas.md#where-a-database-may-connect-to)). |
 | `appproject.yaml` | AppProject `proxcloud-dbaas`: sourceRepos = our OCI registry only, destinations = in-cluster `pc-*` only, empty (conservative, record-on-demand) clusterResourceWhitelist. |
 | `repo-credential.yaml` | ArgoCD repository Secret for the (private) chart registry, with `enableOCI: true`. Its `url` must match `config.argocd.chartRepo` and the AppProject sourceRepos exactly — ArgoCD matches credentials by URL prefix. |
 | `argocd-health.yaml` | argocd-cm patch: Lua health for CNPG Cluster / PerconaServerMySQL / MariaDB / Strimzi Kafka / OpenSearchCluster, plus a commented-out valkey placeholder. **Status fields must be validated during the live drill** — see the file header. The OpenSearch check names the API group `opensearch.opster.io`, and the chart makes objects of `opensearch.org`: ArgoCD does not use it, so `READY` does not follow that cluster's health, nor a Valkey's. |

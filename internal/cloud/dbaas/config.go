@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -210,6 +211,9 @@ type Config struct {
 	// shares. Off: no such policy is written. With Backup the fence admits the backup store: the platform's internal
 	// store only (Backup.PlatformManaged: Backup.InternalStoreNamespace on 9000); any other store is refused (Validate).
 	EgressFence bool
+	// EgressPublic (egressFence: "public") is that fence with public IPv4 addresses and an operator's backup store open
+	// (publicEgress): what a site that sold databases without a fence can turn on.
+	EgressPublic bool
 }
 
 // MariaDBBackupDataGi is about how much data, in GiB, one MariaDB database can have for its backups to work here: a fifth of
@@ -551,12 +555,18 @@ func (s *Service) backupKeys(ctx context.Context, projectID string, dbIDs ...str
 // BackupFenceProblem is the Check of config.database.egressFence beside config.database.backup: "" when the two fit,
 // else one sentence. The fence admits the platform's internal store only (egressFencePolicy, platform-managed backup);
 // with a store every new PostgreSQL pod archives its WAL there (BuildValues), so an operator-configured store behind
-// the fence would fail every archive until pg_wal fills the volume.
+// the fence would fail every archive until pg_wal fills the volume. With EgressPublic it admits an operator's store too, but none that is a Service of the database cluster.
 func (c Config) BackupFenceProblem() string {
-	if c.EgressFence && c.Backup.Enabled() && !c.Backup.PlatformManaged {
-		return "config.database.egressFence allows the platform's internal backup store only; an operator-configured object store of config.database.backup is not admitted"
+	if !c.EgressFence || !c.Backup.Enabled() || c.Backup.PlatformManaged {
+		return ""
 	}
-	return ""
+	if c.EgressPublic {
+		if u, err := url.Parse(c.Backup.Endpoint); err != nil || inClusterName(u.Hostname()) {
+			return "config.database.egressFence \"public\" needs a config.database.backup.endpoint with an address outside the database cluster, not the name of a Service there"
+		}
+		return ""
+	}
+	return "config.database.egressFence allows the platform's internal backup store only; an operator-configured object store of config.database.backup is not admitted. \"public\" in place of true admits it, and public addresses"
 }
 
 // InternalStorePort and BarmanPluginPort are the ports the egress fence admits beside its fixed rules: the internal

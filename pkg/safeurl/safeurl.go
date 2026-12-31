@@ -35,6 +35,9 @@ func prefixes(ss ...string) []netip.Prefix {
 	return out
 }
 
+// Special4 is the IPv4 part of what Blocked refuses, for a rule somebody else enforces.
+func Special4() []netip.Prefix { return slices.Clone(special4) }
+
 // Blocked reports an address a tenant-supplied URL must not reach: everything that is not globally routable.
 func Blocked(ip netip.Addr) bool {
 	ip = ip.Unmap().WithZone("")

@@ -142,6 +142,16 @@ func TestPlatformChartRendersTheProviderFiles(t *testing.T) {
 		}
 		delete(got, k)
 	}
+	// The right to fence databases: the same two objects as the file the installer applies.
+	raw, err := os.ReadFile("../../deploy/dbaas-cluster/egress-rbac.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range yamlObjects(t, raw) {
+		if k := objectKey(o); !reflect.DeepEqual(got[k], o) {
+			t.Errorf("%s: the chart's object differs from deploy/dbaas-cluster/egress-rbac.yaml\nchart: %v\nfile:  %v", k, got[k], o)
+		}
+	}
 	var extra []string
 	for k := range got {
 		extra = append(extra, k)

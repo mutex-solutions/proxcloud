@@ -1,0 +1,25 @@
+# What the portal needs to keep customers' databases off the site's private network: with config.database.egressFence it
+# writes the CiliumNetworkPolicy proxcloud-default-egress into every pc-db-* namespace (docs/managed-dbaas.md). Only for a
+# database cluster with Cilium. The installer applies it, and a managed-services platform has the same objects in chart
+# proxcloud-platform, which is why they are not in rbac.yaml.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: proxcloud-dbaas-egress
+rules:
+  - apiGroups: ["cilium.io"]
+    resources: ["ciliumnetworkpolicies"]
+    verbs: ["get", "create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: proxcloud-dbaas-egress
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: proxcloud-dbaas-egress
+subjects:
+  - kind: ServiceAccount
+    name: proxcloud
+    namespace: proxcloud-system

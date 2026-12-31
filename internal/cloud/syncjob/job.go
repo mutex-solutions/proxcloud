@@ -1068,18 +1068,24 @@ func (j *Job) syncPlatformAccess(ctx context.Context) {
 func (j *Job) syncPlatformAccessOf(ctx context.Context, es *externalservice.ExternalService) error {
 	cidrs := j.platformCIDRs(ctx, es, "")
 	if !es.IsKamaji() {
-		if cidrs == nil {
-			return nil
-		}
 		s, err := j.dbaasFor(es)
 		if err != nil {
 			return err
+		}
+		if err := s.SyncEgressFence(ctx); err != nil {
+			j.log.Warn("syncjob: the egress fence of some projects' databases is missing or old; the next run tries again", "serviceId", es.ID, "err", err)
+		}
+		if cidrs == nil {
+			return nil
 		}
 		return s.SyncPlatformAccess(ctx, cidrs)
 	}
 	s, err := j.kamajiFor(es)
 	if err != nil {
 		return err
+	}
+	if err := s.SyncControlPlaneFence(ctx); err != nil {
+		j.log.Warn("syncjob: the control planes of some projects are not kept off the site's private network; the next run tries again", "serviceId", es.ID, "err", err)
 	}
 	if cidrs != nil {
 		return s.SyncPlatformAccess(ctx, cidrs)

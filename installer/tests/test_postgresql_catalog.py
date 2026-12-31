@@ -65,7 +65,7 @@ class PostgreSQLCatalogTests(unittest.TestCase):
         self.assertIs(self.registration["no_log"], True)
         self.assertEqual(self.registration["loop_control"], {"label": "{{ item.name }}"})
 
-    def test_only_two_tasks_update_a_provider_and_they_keep_the_catalog(self):
+    def test_only_three_tasks_update_a_provider_and_they_keep_the_catalog(self):
         writes = []
         for task in self.tasks:
             request = task.get("proxcloud_api")
@@ -79,7 +79,8 @@ class PostgreSQLCatalogTests(unittest.TestCase):
                 writes.append((task["name"], request.get("method", "GET")))
         update = "Let the portal make a backup key for each project"
         chart = "Give new databases the chart of this release"
-        self.assertEqual(writes, [(self.registration["name"], "POST"), (update, "PUT"), (chart, "PUT")])
+        fence = "Keep the databases off the site's private network"
+        self.assertEqual(writes, [(self.registration["name"], "POST"), (update, "PUT"), (chart, "PUT"), (fence, "PUT")])
         # It writes the row's own database block back, with another backup block in it and nothing else. The portal merges config
         # by its top keys, so what is not named here, engines among it, comes from the row.
         task = next(task for task in self.tasks if task["name"] == update)
@@ -87,6 +88,13 @@ class PostgreSQLCatalogTests(unittest.TestCase):
             "config": {"database": "{{ item.config.database | combine({'backup': backup}) }}"},
             "secret": {"backupAdminAccessKey": "{{ pc_rustfs_access_key }}", "backupAdminSecretKey": "{{ pc_rustfs_secret_key }}"}})
         self.assertTrue(task["vars"]["backup"].startswith("{{ item.config.database.backup | combine({'adminApiUrl': "))
+        # So does the fence, from rows read after the backup key was written: an older read would take the key back.
+        task = next(task for task in self.tasks if task["name"] == fence)
+        self.assertEqual(task["proxcloud_api"]["body"], {
+            "config": {"database": "{{ item.config.database | combine({'egressFence': 'public'}) }}"}})
+        names = [task.get("name") for task in self.tasks]
+        self.assertLess(names.index(update), names.index("Read the providers with the Kubernetes one"))
+        self.assertLess(names.index("Read the providers with the Kubernetes one"), names.index(fence))
 
     def test_services_use_the_barman_pin_checked_for_base_restore(self):
         # This pin's ObjectStore CRD supports data.restoreAdditionalCommandArgs.

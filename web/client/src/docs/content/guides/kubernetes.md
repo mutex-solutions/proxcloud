@@ -143,6 +143,14 @@ With it, inbound traffic to a node is dropped unless a rule of that group allows
 
 A cluster page without that line has no firewall around its nodes: every port of a node is reachable from your project's own networks, and from nowhere else.
 
+## Admission webhooks and sign-in
+
+The API server of your cluster runs on the platform, not in your project's network. It reaches your nodes, pods and Services through the cluster's own tunnel, and public IPv4 addresses directly. It does not reach private addresses.
+
+- **A webhook to an address in your project's network does not work.** Calls to a `url` such as `https://10.0.0.5/validate` time out, and with `failurePolicy: Fail` the change is refused. Run the webhook in the cluster and name its Service under `clientConfig.service`. If it has to stay on another server, run a small proxy in the cluster that forwards to it, and name the Service of the proxy.
+- **A webhook with a public URL works.**
+- **An OIDC issuer needs a public address.** The one you sign in to this portal with works too.
+
 ## Storage
 
 The cluster page says what a PersistentVolumeClaim can use:

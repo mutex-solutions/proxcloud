@@ -55,6 +55,9 @@ type K8sAPI interface {
 	MergePatchCR(ctx context.Context, group, version, plural, ns, name string, patch map[string]any) (map[string]any, error)
 	DeleteCR(ctx context.Context, group, version, plural, ns, name string) error
 	ListPersistentVolumes(ctx context.Context) ([]map[string]any, error)
+	ListPodsAllNamespaces(ctx context.Context, labelSelector string) ([]map[string]any, error)
+	ApplyNetworkPolicy(ctx context.Context, np map[string]any) error
+	GetCR(ctx context.Context, group, version, plural, ns, name string) (map[string]any, error)
 }
 
 // defaultFinalizeGrace: a cloud credentials secret younger than this is never treated as an orphan.
@@ -80,6 +83,9 @@ type Service struct {
 	ProjectEnabled func(ctx context.Context, projectID string) (bool, error)
 	// RegistryHosts supplies the site's enabled public registry endpoints at create or an explicit platform update.
 	RegistryHosts func(context.Context) ([]string, error)
+	// EgressSite supplies what the site adds to the fence of its control planes (fence.go). Nil: no fence is written
+	// (tools and tests).
+	EgressSite func(context.Context) (EgressSite, error)
 	// WorkerProxmox opens the recorded Proxmox provider to check a worker replacement. Nil: tools without Proxmox access.
 	WorkerProxmox func(ctx context.Context, computeID string) (*pve.Service, error)
 	// WorkerChangeGuard is always wired on the portal, independently of the Metal
@@ -228,7 +234,7 @@ func (s *Service) ServiceID() string { return s.serviceID }
 
 // EnsureProjectNamespace creates/labels the project's namespace on the management cluster —
 // the kamaji bootstrap leg (BootstrapKamajiOnto). With a NamespacePlacement it also pins the namespace's pods (the
-// tenant control planes) to the kamaji node group.
+// tenant control planes) to the kamaji node group. The control planes are fenced before the first one starts (fence.go).
 func (s *Service) EnsureProjectNamespace(ctx context.Context, projectID string) error {
 	labels := map[string]string{
 		LabelProject:   projectID,
@@ -239,7 +245,10 @@ func (s *Service) EnsureProjectNamespace(ctx context.Context, projectID string) 
 	if annotations != nil {
 		labels[kamajik8s.LabelPlatformRole] = "kamaji"
 	}
-	return s.api.EnsureNamespace(ctx, NamespaceFor(projectID), labels, annotations)
+	if err := s.api.EnsureNamespace(ctx, NamespaceFor(projectID), labels, annotations); err != nil {
+		return err
+	}
+	return s.fenceNew(ctx, projectID)
 }
 
 // CreateCluster provisions one cluster: cloud credentials secret (mgmt-side only) + Application

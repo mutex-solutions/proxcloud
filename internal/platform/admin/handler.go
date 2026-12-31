@@ -1302,6 +1302,7 @@ func (h *Handler) serviceByID(w http.ResponseWriter, r *http.Request) {
 	if herr := h.kamajiAddressNote(r.Context(), doc); httpx.WriteError(w, herr) {
 		return
 	}
+	h.kamajiFenceNote(r.Context(), chi.URLParam(r, "id"), doc)
 	if h.esSvc != nil {
 		if cfg, _ := doc["config"].(map[string]any); cfg["provider"] == "proxmox" && cfg["platformAccess"] != nil {
 			notes, err := h.esSvc.PlatformAddressNotes(r.Context(), &externalservice.ExternalService{ID: chi.URLParam(r, "id"), Config: cfg})
@@ -1357,6 +1358,27 @@ func (h *Handler) kamajiAddressNote(ctx context.Context, doc pgdoc.M) error {
 	doc["configNotes"] = append(notes, fmt.Sprintf("config.cluster.proxmoxServiceId names %s, but config.cluster.pveApiUrl is an address of %s: new clusters go on %s, and a project without it can create none. "+
 		"If both are one Proxmox cluster, add the address to config.apiUrls of %s; otherwise correct the address or the name", named.Name, other.Name, other.Name, named.Name))
 	return nil
+}
+
+// kamajiFenceNote adds to the notes of a Kubernetes provider that its control planes can reach the site's private network
+// (kamaji.Service.FenceNote). A management cluster that does not answer adds none: the page of the provider still opens.
+func (h *Handler) kamajiFenceNote(ctx context.Context, id string, doc pgdoc.M) {
+	cfg, _ := doc["config"].(map[string]any)
+	if cfg["provider"] != "kamaji" || h.esSvc == nil || h.kamajiFor == nil {
+		return
+	}
+	es, err := h.esSvc.Get(ctx, id)
+	if err != nil {
+		return
+	}
+	ks, err := h.kamajiFor(es)
+	if err != nil {
+		return
+	}
+	if note := ks.FenceNote(ctx); note != "" {
+		notes, _ := doc["configNotes"].([]string)
+		doc["configNotes"] = append(notes, note)
+	}
 }
 
 // projectServices lists a project's external services: resolves the

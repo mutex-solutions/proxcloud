@@ -81,6 +81,7 @@ type Service struct {
 	rebuilds      *ImageRebuilds
 	actionDB      *pgdoc.DB
 	cleanup       CleanupStore
+	blockedRanges func(context.Context) ([]string, error)
 }
 
 // SetActionDB shares the cluster lock across portal replicas. An Application's
@@ -147,10 +148,7 @@ func (s *Service) EnsureProjectNamespace(ctx context.Context, projectID string) 
 	}); err != nil {
 		return err
 	}
-	if !s.cfg.EgressFence {
-		return nil
-	}
-	return s.api.ApplyCR(ctx, "cilium.io", "v2", "ciliumnetworkpolicies", egressFencePolicy(projectID, s.serviceID, s.cfg))
+	return s.fence(ctx, projectID)
 }
 
 // EgressFencePolicyName is the namespace-wide egress allow-list config.database.egressFence stamps. Turning the key
@@ -173,8 +171,9 @@ const kubeAPIServerPort = "6443"
 // policy, because a NetworkPolicy ipBlock cannot name the API server's node addresses on Cilium. The store rule serves
 // the database pods and the backup and restore Jobs of every engine, which all run in this namespace. It does not cover
 // an operator that calls the store itself, from its own namespace: the store's ingress fence (StoreFencePolicy) refuses
-// the Percona operator, which checks every restore there. Backups to any other object store need their own rule first.
-func egressFencePolicy(projectID, serviceID string, cfg Config) map[string]any {
+// the Percona operator, which checks every restore there. The rules of egressFence "public",
+// an operator's store among them, come in more (publicEgress).
+func egressFencePolicy(projectID, serviceID string, cfg Config, more ...any) map[string]any {
 	egress := []any{
 		map[string]any{"toEndpoints": []any{map[string]any{}}},
 		map[string]any{
@@ -198,7 +197,10 @@ func egressFencePolicy(projectID, serviceID string, cfg Config) map[string]any {
 					"k8s:io.kubernetes.pod.namespace": cfg.Backup.InternalStoreNamespace,
 				}}},
 				"toPorts": []any{map[string]any{"ports": []any{map[string]any{"port": InternalStorePort, "protocol": "TCP"}}}},
-			},
+			})
+	}
+	if cfg.Backup.PlatformManaged && cfg.Backup.InternalStoreNamespace != "" || cfg.EgressPublic && cfg.Backup.Enabled() {
+		egress = append(egress,
 			// The CloudNativePG barman-cloud plugin server (CNPG-I lifecycle endpoint, port 9090): the CNPG operator
 			// calls it; the instance sidecar in the database pod runs backups and restores locally. Kept until the
 			// lab drill traces the path end to end.
@@ -223,7 +225,7 @@ func egressFencePolicy(projectID, serviceID string, cfg Config) map[string]any {
 		},
 		"spec": map[string]any{
 			"endpointSelector": map[string]any{},
-			"egress":           egress,
+			"egress":           append(egress, more...),
 		},
 	}
 }
