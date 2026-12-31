@@ -125,7 +125,7 @@ func (s *siteRegistry) RoundTrip(r *http.Request) (*http.Response, error) {
 		action = "delete"
 	}
 	if rest := strings.TrimPrefix(r.URL.Path, "/v2/"); rest != "" && rest != "_catalog" {
-		repo = rest[:max(strings.LastIndex(rest, "/tags/"), strings.LastIndex(rest, "/manifests/"), strings.LastIndex(rest, "/blobs/"))]
+		repo = rest[:max(strings.LastIndex(rest, "/tags/"), strings.LastIndex(rest, "/manifests/"), strings.LastIndex(rest, "/referrers/"), strings.LastIndex(rest, "/blobs/"))]
 	}
 	if r.URL.Path != "/v2/" && !slices.ContainsFunc(pass.Access, func(a registry.Access) bool { return a.Name == repo && slices.Contains(a.Actions, action) }) {
 		return answer(http.StatusUnauthorized, "")
@@ -210,6 +210,15 @@ func (s *siteRegistry) image(repo, tag, what string) (digest string, length int,
 		`"layers":[{"mediaType":"application/vnd.oci.image.layer.v1.tar","digest":%q,"size":%d}]}`, ociImageType, s.blob(repo, config), len(config), s.blob(repo, ociLayer), len(ociLayer))
 	digest, length = s.manifest(repo, tag, ociImageType, []byte(manifest))
 	return digest, length, int64(len(config) + len(ociLayer))
+}
+
+// attach pushes what cosign and oras do: a manifest without a tag ("") whose subject is the image.
+func (s *siteRegistry) attach(repo, tag, subject, what string) string {
+	s.t.Helper()
+	digest, _ := s.manifest(repo, tag, ociImageType, []byte(fmt.Sprintf(`{"schemaVersion":2,"mediaType":%q,"artifactType":"application/vnd.dev.sigstore.bundle.v0.3+json",`+
+		`"config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":%q,"size":2},"layers":[{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json","digest":%q,"size":%d}],`+
+		`"subject":{"mediaType":%q,"digest":%q,"size":1}}`, ociImageType, s.blob(repo, []byte("{}")), s.blob(repo, []byte(what)), len(what), ociImageType, subject)))
+	return digest
 }
 
 // dockerList pushes a multi-platform image in Docker's own format, as older tools do, of one image for each of whats.
@@ -652,6 +661,97 @@ func TestRegistryTagDeleteGoesOn(t *testing.T) {
 	if err := s.h.TeardownProject(t.Context(), "pa"); err != nil || s.there(repo, gone) || left() != 0 {
 		t.Errorf("after the project's deletion (%v): image there %v, %d left", err, s.there(repo, gone), left())
 	}
+}
+
+// Signatures and SBOMs go with their image, by whichever way it goes, and never before it: Zot keeps them for ever.
+func TestRegistryAttachedGoesWithItsImage(t *testing.T) {
+	s := newSiteRegistry(t)
+	ctx := t.Context()
+	const repo = "pa/app"
+	check := func(what string, want bool, digests ...string) {
+		t.Helper()
+		for i, digest := range digests {
+			if s.there(repo, digest) != want {
+				t.Errorf("%s: number %d is there: %v, want %v", what, i, !want, want)
+			}
+		}
+	}
+	del := func(tag string) {
+		t.Helper()
+		if code, body := s.do(sbxA, http.MethodDelete, "/project/pa/registry/tags?repository=app&tag="+tag, ""); code != http.StatusOK || !strings.Contains(body, `"imageDeleted":true`) {
+			t.Fatalf("delete %s: %d %s", tag, code, body)
+		}
+	}
+
+	// A delete in the portal.
+	one, _, _ := s.image(repo, "one", "1")
+	sbom := s.attach(repo, "", one, "sbom")
+	signed := s.attach(repo, "", sbom, "signature of the sbom")
+	named := s.attach(repo, "report", one, "report")
+	kept, keptLen, _ := s.image(repo, "kept", "kept")
+	keptSig := s.attach(repo, "", kept, "signature")
+	older := "sha256-" + strings.TrimPrefix(kept, "sha256:") + ".sig"
+	olderSig, _, _ := s.image(repo, older, "older signature")
+	elsewhere := "sha256-" + strings.Repeat("c", 64) + ".sig" // of an image in another repository
+	elsewhereSig, _, _ := s.image(repo, elsewhere, "signature of another repository's image")
+	stay := []string{kept, keptSig, older, olderSig, elsewhere, elsewhereSig, "report", named}
+	del("one")
+	check("attached to the deleted image", false, one, sbom, signed)
+	check("after the delete", true, stay...)
+
+	// A part that belongs to another image too stays with its signature.
+	part, partLen, _ := s.image(repo, "", "part")
+	partSig := s.attach(repo, "", part, "signature of the part")
+	multi := s.index(repo, "multi", map[string]int{part: partLen, kept: keptLen})
+	multiSig := s.attach(repo, "", multi, "signature of the index")
+	s.index(repo, "multi-too", map[string]int{part: partLen})
+	del("multi")
+	check("the index", false, multi, multiSig)
+	check("the shared part", true, part, partSig)
+
+	// The registry fails between the image and its signature: the next run goes on.
+	two, _, _ := s.image(repo, "two", "2")
+	twoSig := s.attach(repo, "", two, "signature")
+	s.set(func() {
+		s.usage = `{"measuredAt":"2026-12-24T10:00:00Z","projects":{"pa":5}}`
+		s.activity = `{"seen":"a.1"}`
+		s.before = func(_, path string) {
+			if strings.Contains(path, "/referrers/") {
+				s.set(func() { s.down = true })
+			}
+		}
+	})
+	if code, body := s.do(sbxA, http.MethodDelete, "/project/pa/registry/tags?repository=app&tag=two", ""); code != http.StatusOK || !strings.Contains(body, `"imageDeleted":true,"cleanupPending":true`) {
+		t.Fatalf("a registry that fails: %d %s", code, body)
+	}
+	s.set(func() { s.down, s.before = false, nil })
+
+	// The registry's own clean-up takes an image whose tag moved on. The daily inventory finds it gone.
+	moved, _, _ := s.image(repo, "", "moved")
+	movedSig := s.attach(repo, "", moved, "signature of an older build")
+	waits, _, _ := s.image(repo, "", "waits")
+	waitsSig := s.attach(repo, "", waits, "signature of a build without a tag")
+	if code, _, body := s.raw(http.MethodDelete, repo, "/v2/"+repo+"/manifests/"+moved, "", nil); code != http.StatusAccepted {
+		t.Fatalf("clean-up: %d %s", code, body)
+	}
+	for _, digest := range []string{moved, waits} {
+		mustInsert(t, s.db, "registry_pulls", pgdoc.M{"_id": "reg/" + repo + "@" + digest, "serviceId": "reg", "projectId": "pa", "repository": repo, "digest": digest, "lastPulledAt": time.Now().UTC().Add(-25 * time.Hour)})
+	}
+	s.h.SyncRegistryUsage(ctx)
+	check("after the run", false, twoSig, movedSig)
+	check("after the run", true, append(stay, waits, waitsSig)...)
+	if pulls, err := s.db.C("registry_pulls").Distinct(ctx, "digest", pgdoc.M{"repository": repo}); err != nil || !slices.Equal(pulls, []string{waits}) {
+		t.Errorf("pulls %v (%v), want only that of the image that is there", pulls, err)
+	}
+
+	// The project's deletion takes everything, an image without a tag too.
+	if _, err := s.db.C("project").SetByID(ctx, "pa", pgdoc.M{"status": project.StatusDeleteInProgress}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.h.TeardownProject(ctx, "pa"); err != nil {
+		t.Fatal(err)
+	}
+	check("after the project's deletion", false, append(stay, waits, waitsSig, part, partSig)...)
 }
 
 // The usage is what the registry measured last. A project that has stored nothing has no row and is no error; a read that

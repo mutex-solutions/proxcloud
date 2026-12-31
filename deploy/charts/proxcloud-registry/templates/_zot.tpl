@@ -1,7 +1,9 @@
 {{- /*
 Zot's whole configuration. A pass of the portal is the only login: signed with its key, issued by "proxcloud" for this
 host (Zot takes `service` as the audience). `dedupe` stays off: with it one project's layer is a link to another's.
-`keepUntagged` stays out: it would switch on a database beside the images. `commit` writes a finished upload to the disk
+`keepUntagged` stays out: it would switch on a database beside the images. `deleteReferrers` stays out: it would also take
+cosign's older tags (sha256-<digest>.sig) from a repository kept for signatures alone, whose images live in another one.
+The portal removes what was attached to an image that is gone. `commit` writes a finished upload to the disk
 before it is answered, or a machine that loses power loses images Docker was told are stored. `gcMaxSchedulerDelay` is
 the longest random pause before each repository of a clean-up pass: Zot's own 30 s make a pass over 200 repositories
 last about 50 minutes.

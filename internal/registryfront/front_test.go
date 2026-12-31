@@ -354,6 +354,11 @@ func TestBorder(t *testing.T) {
 		if got := strings.Join(r.behind.asked(), "; "); res.StatusCode != c.status || got != c.behind {
 			t.Errorf("%s: %d, the registry was asked %q; want %d, %q", c.name, res.StatusCode, got, c.status, c.behind)
 		}
+		// A client is told to drop its pass only when the pass itself is no good, not when it lacks the right.
+		refused := slices.Contains([]string{"over", "without an end", "for another registry", "of another issuer", "of another key", "of another algorithm"}, c.name)
+		if got := strings.HasSuffix(res.Header.Get("WWW-Authenticate"), `,error="invalid_token"`); got != refused {
+			t.Errorf("%s: invalid_token %v, want %v: %s", c.name, got, refused, res.Header.Get("WWW-Authenticate"))
+		}
 	}
 	res, _ := r.do("PUT", app+"/manifests/v1", "", nil)
 	want := `Bearer realm="https://` + host + `/token",service="` + host + `",scope="repository:` + projA + `/app:pull,push"`

@@ -977,6 +977,12 @@ func (h *Handler) cleanRegistryImage(ctx context.Context, reg *ociRegistry, host
 				return deleted, err
 			}
 			deleted = deleted || i == 0 && gone
+			if !gone {
+				continue // a part of another image: what is attached to it stays too
+			}
+			if err := reg.removeReferrers(ctx, c.Repository, digest, func() ([]registryTag, error) { return tags, nil }); err != nil {
+				return deleted, err
+			}
 		}
 	}
 	_, err = h.registryCleanups().DeleteByID(ctx, c.ID)
@@ -991,6 +997,41 @@ func (o *ociRegistry) removeImage(ctx context.Context, repo, digest string) (gon
 	}
 	return err == nil, err
 }
+
+// removeReferrers deletes what is attached to an image that is gone from repo: the signatures, SBOMs and other artifacts
+// whose manifest names it as its subject, and what is attached to those. Zot keeps every manifest with a subject, whether
+// the subject exists or not. Its own switch for them (deleteReferrers) stays off: it would also take the tags of cosign's
+// older form (sha256-<digest>.sig) from a repository kept for signatures alone, whose images live in another one.
+// One that has a tag is an image of its own and stays. The deepest go first, so that a run that fails can be repeated.
+func (o *ociRegistry) removeReferrers(ctx context.Context, repo, digest string, tags func() ([]registryTag, error)) error {
+	var list ociManifest
+	_, err := o.getJSONLimit(ctx, "/v2/"+repo+"/referrers/"+digest, "application/vnd.oci.image.index.v1+json", &list, 64<<20)
+	if isOCIStatus(err, http.StatusNotFound) || err == nil && len(list.Manifests) == 0 {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	tagged, err := tags()
+	if err != nil {
+		return err
+	}
+	for _, r := range list.Manifests {
+		if !registryDigestRe.MatchString(r.Digest) || slices.ContainsFunc(tagged, func(t registryTag) bool { return t.digest == r.Digest }) {
+			continue
+		}
+		if err := o.removeReferrers(ctx, repo, r.Digest, tags); err != nil {
+			return err
+		}
+		if _, err := o.removeImage(ctx, repo, r.Digest); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// noTags is for a repository that goes as a whole.
+func noTags() ([]registryTag, error) { return nil, nil }
 
 // Give both queues a share of the sweep. Older replicas only read the
 // ordinary queue and cannot discard build candidates when they see a pin.
@@ -1093,7 +1134,7 @@ func (h *Handler) teardownRegistry(ctx context.Context, p *Project, rows []cloud
 				return err
 			}
 			for _, c := range left {
-				reg, cfg, err := h.registryClient(es, registryAccess(c.Repository, "delete"))
+				reg, cfg, err := h.registryClient(es, registryAccess(c.Repository, "pull", "delete"))
 				if err != nil {
 					return err
 				}
@@ -1102,6 +1143,9 @@ func (h *Handler) teardownRegistry(ctx context.Context, p *Project, rows []cloud
 				}
 				for _, digest := range c.Digests {
 					if _, err := reg.removeImage(ctx, c.Repository, digest); err != nil {
+						return err
+					}
+					if err := reg.removeReferrers(ctx, c.Repository, digest, noTags); err != nil {
 						return err
 					}
 				}
@@ -1125,8 +1169,9 @@ func (h *Handler) teardownRegistry(ctx context.Context, p *Project, rows []cloud
 	return nil
 }
 
-// emptyRepository deletes every tag, and then the images with their parts: without the second step their space comes back
-// days later.
+// emptyRepository deletes what is attached to the images, then every tag, and then the images with their parts: without the
+// last step their space comes back days later. What is attached goes first, as nothing finds it once the tags are gone. The
+// images that lost their tag to a later push are known from their pulls; to sign one is to read it, which counts as a pull.
 func (h *Handler) emptyRepository(ctx context.Context, es *externalservice.ExternalService, repo string) error {
 	reg, _, err := h.registryClient(es, registryAccess(repo, "pull", "delete"))
 	if err != nil {
@@ -1147,6 +1192,23 @@ func (h *Handler) emptyRepository(ctx context.Context, es *externalservice.Exter
 			im.digests = []string{t.digest}
 		}
 		digests = append(digests, im.digests...)
+	}
+	pulled, err := h.cloud.DB().C("registry_pulls").Distinct(ctx, "digest", pgdoc.M{"serviceId": es.ID, "repository": repo})
+	if err != nil {
+		return err
+	}
+	for _, digest := range pulled {
+		if !slices.Contains(digests, digest) {
+			digests = append(digests, digest)
+		}
+	}
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(registryAtOnce)
+	for _, digest := range digests {
+		g.Go(func() error { return reg.removeReferrers(gctx, repo, digest, noTags) })
+	}
+	if err := g.Wait(); err != nil {
+		return err
 	}
 	for _, t := range tags {
 		if err := reg.remove(ctx, repo, t.name); err != nil {

@@ -84,7 +84,7 @@ func TestMirrorCopy(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
 			var writes []string
-			var heads atomic.Int32
+			var heads, logins atomic.Int32
 			w := testWorker(t, tc.quota, func(out http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				defer mu.Unlock()
@@ -129,7 +129,10 @@ func TestMirrorCopy(t *testing.T) {
 					default:
 						t.Error("wrong scope")
 					}
-					fmt.Fprint(out, `{"token":"pull"}`)
+					if r.URL.Query().Get("scope") != "" {
+						logins.Add(1)
+					}
+					fmt.Fprintf(out, `{"token":"pull%d","expires_in":300}`, logins.Load())
 					return
 				}
 				if r.URL.Host == "cdn.example" {
@@ -142,7 +145,8 @@ func TestMirrorCopy(t *testing.T) {
 				if r.URL.Host != "ghcr.io" {
 					t.Errorf("unexpected host %s", r.URL.Host)
 				}
-				if r.Header.Get("Authorization") != "Bearer pull" {
+				// The first token ends after the configuration, so the layer needs a second one.
+				if auth := r.Header.Get("Authorization"); !strings.HasPrefix(auth, "Bearer pull") || auth == "Bearer pull1" && strings.HasSuffix(r.URL.Path, sum(layer)) {
 					out.Header().Set("WWW-Authenticate", `Bearer realm="https://ghcr.io/token",service="ghcr.io"`)
 					out.WriteHeader(401)
 					return
@@ -190,6 +194,9 @@ func TestMirrorCopy(t *testing.T) {
 				wg.Wait()
 				if got := resolve(w, testRepo); got != 200 || heads.Load() != 1 {
 					t.Errorf("warm cache: %d, %d checks", got, heads.Load())
+				}
+				if logins.Load() != 2 {
+					t.Errorf("%d logins for one copy whose token ended once", logins.Load())
 				}
 				if want := strings.Join([]string{sum(config), sum(layer), sum(image), sum(index)}, ","); strings.Join(writes, ",") != want {
 					t.Errorf("writes: %v", writes)

@@ -88,6 +88,9 @@ A pass starts 15 minutes after the last one ended.
 | An unfinished upload, and a layer that no image names | One hour after it was written | `cleanup.uploadDelaySeconds`, 3600 or more |
 | An image without a tag | Seven days after its **push**, which can be minutes after it lost its tag | `cleanup.untaggedDelaySeconds`, 604800 or more |
 
+- **A signature, SBOM or other artifact attached to an image** (a manifest with a `subject`) is never removed by Zot, also
+  when its image is gone. The portal removes it: at once when the image is deleted in the portal, and within about a day when
+  the clean-up took the image. One with a tag of its own stays, and so does a signature in cosign's older form, which is a tag.
 - **A push has to finish within an hour of its first layer.** A client sends the manifest last; when a layer is gone by
   then, the push fails with `MANIFEST_BLOB_UNKNOWN`. A site whose customers have slow lines raises the first value.
 - An image that has another tag stays, and so do the images below a multi-platform image that stays.
