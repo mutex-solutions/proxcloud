@@ -99,6 +99,11 @@ func (h *Handler) routePlatform(r chi.Router) {
 	r.Get("/platform/installations/{id}/platform-kubeconfig", h.platformClusterKubeconfig)
 	r.Post("/platform/installations/{id}/seed-credential/rotate", h.platformSeedRotate)
 	r.Post("/platform/installations/{id}/kubernetes-version", h.platformOfferVersion)
+	r.Get("/platform/installations/{id}/vault", h.platformVaultStatus)
+	r.Post("/platform/installations/{id}/vault/custody", h.platformVaultCustody)
+	r.Post("/platform/installations/{id}/vault/custody/confirm", h.platformVaultCustodyConfirm)
+	r.Post("/platform/installations/{id}/vault/snapshot", h.platformVaultSnapshot)
+	r.Get("/platform/installations/{id}/vault/export", h.platformVaultExport)
 	r.Post("/platform/installations/{id}/vault/enroll-native", h.platformVaultEnrollNative)
 	r.Post("/platform/installations/{id}/vault/publish", h.platformVaultPublish)
 	r.Post("/platform/installations/{id}/vault/prepare", h.platformVaultPrepare)
@@ -755,6 +760,12 @@ func (h *Handler) platformPreflight(w http.ResponseWriter, r *http.Request) {
 	checks, err := h.PlatformPreflight(r.Context(), in)
 	if httpx.WriteError(w, err) {
 		return
+	}
+	// Only the Check shows where Vault stands. A run does not depend on it.
+	if in.Status.Vault != nil && h.vaultSpace != nil {
+		if s, err := h.vaultSpace.Status(r.Context(), in.ID); err == nil {
+			checks = append(checks, s.Check())
+		}
 	}
 	httpx.OK(w, map[string]any{"ok": platformlife.OK(checks), "checks": checks})
 }

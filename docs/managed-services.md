@@ -2576,6 +2576,7 @@ repeats all the checks.
 | `images` | A BOM image is blocked or, without a GitHub integration, an image that needs importing cannot be verified and read anonymously | For a blocked image, follow the release advice in the check. A token cannot override the block. For a private image, a pinned version missing from the signed catalog or a rate limit, [save a classic GitHub token with `read:packages`](template-updates.md#1-github-integration). |
 | `database-price` | Never. Present while the settings put a database engine on sale (`spec.databases.offer`). It **warns** when a version that customers can create has no rule in an enabled public price plan that covers the databases provider, or when that could not be read: usage that matches no rule is billed as zero. The plan says the same in its row `databases.<engine>` before the engine goes on sale | Add a price rule for `database_cluster`, or one at 0 to give the databases away knowingly |
 | `database-versions` | Never. In the place of `database-price` it **warns** when the settings sell an engine of which the databases provider lists only versions that are out of support. They are there for restores, and nobody can create a database | Add a current version to **Engines** on the provider's page |
+| `vault` | Never. Present while a Managed Vault is recorded. `ok` when it is ready or published, else a **warning** with its phase and what it needs ([status](managed-vault.md#vault-status)) |
 | `block-volumes` | Never. `ok` when tenant clusters get block volumes, and before the first install when the gateway listener is on (the install makes its Proxmox token). It **warns** when the listener is off, its certificate is for another host, the provider has no gateway token, Proxmox refuses it or it lacks rights, no storage profile can be a StorageClass (none holds boot disks, or none has a usable id), and when a cluster's controller has not called for 15 minutes or more. While the listener is off, before the first install and when a controller does not call, the message lists the addresses the platform's nodes call from | Nothing for the install and the databases. For block volumes: the message names the command or the button ([section 9](#9-limits-on-the-compose-install), [managed-k8s.md](managed-k8s.md#9-how-a-cluster-lands-on-proxmox)) |
 
 A check that cannot be read fails. A warning fails nothing: the page then says "No check failed" with the
@@ -2932,7 +2933,7 @@ need the registry; one that starts on a node without its image waits. Not measur
 
 #### Managed Vault
 
-See the [Managed Vault operator guide](managed-vault.md) for site checks, staged preparation, custody, backup, publication, project attachment and recovery. Vault is off by default. A chart render or Pending claim cannot be offered to customers; the shipped BOM and enrollment path do not yet support activation.
+See the [Managed Vault operator guide](managed-vault.md) for site checks, staged preparation, custody, backup, publication, project attachment and recovery. Vault is off by default. A chart render or Pending claim cannot be offered to customers; the shipped BOM does not pin Vault yet.
 
 #### The isolation check and the provider sync
 

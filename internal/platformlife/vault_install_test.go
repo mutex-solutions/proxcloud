@@ -1,10 +1,12 @@
 package platformlife
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -47,6 +49,7 @@ type installFixture struct {
 	users                  S3Key // the writer the store knows; the bucket is there with it
 	journal                VaultEvidenceMaterial
 	logins, buckets, heads int
+	logs                   bytes.Buffer
 }
 
 // crash is a portal that dies once, right after the named work was done.
@@ -92,7 +95,7 @@ func (f *installFixture) load() (*Installation, *Secrets) {
 // call is one operator request on a portal that remembers nothing.
 func (f *installFixture) call() (VaultInstallProgress, error) {
 	in, sec := f.load()
-	v := &vaultInstall{in: in, sec: sec, bom: f.bom.For(in.Spec), keys: f.keys, seed: f, wl: f,
+	v := &vaultInstall{in: in, sec: sec, bom: f.bom.For(in.Spec), keys: f.keys, seed: f, wl: f, log: slog.New(slog.NewTextHandler(&f.logs, nil)),
 		es: &externalservice.ExternalService{Config: map[string]any{"provider": "proxmox", "region": "az1", "regions": map[string]any{"az1": map[string]any{}}}},
 		room: func(context.Context) error {
 			if f.roomCalls++; f.mode == "no room" {
@@ -372,6 +375,12 @@ func TestVaultInstallReachesCustody(t *testing.T) {
 			}
 			if want := map[bool]int{true: 1}[slices.Contains(phases, lose) || strings.HasPrefix(lose, "crash")]; lost != want {
 				t.Fatal("unexpected refusals", lost)
+			}
+			// The operator reads a fixed text, so the log must say which step failed and why.
+			if step, ok := strings.CutPrefix(lose, "crash after "); ok && step != "reading the store" {
+				if logs := f.logs.String(); !strings.Contains(logs, "step="+step+" ") || !strings.Contains(logs, "private diagnostic") || !strings.Contains(logs, f.disk.in.ID) {
+					t.Fatal("cause not logged:", logs)
+				}
 			}
 			in, sec := f.load()
 			w := in.Status.Vault.Workload

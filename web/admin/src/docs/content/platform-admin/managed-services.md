@@ -227,7 +227,7 @@ Then:
 
 ## Managed Vault
 
-The [Managed Vault operator guide](https://github.com/mutex-solutions/proxcloud/blob/main/docs/managed-vault.md) covers site checks, preparation, backup and recovery, and the separate publication and attachment actions. A chart render or Pending claim is not a customer-ready service; the shipped BOM and enrollment path do not support activation in this build.
+The [Managed Vault operator guide](https://github.com/mutex-solutions/proxcloud/blob/main/docs/managed-vault.md) covers site checks, preparation, backup and recovery, and the separate publication and attachment actions. A chart render or Pending claim is not a customer-ready service; the shipped BOM does not pin Vault yet.
 
 ### Managed Vault pricing
 

@@ -1,0 +1,304 @@
+//go:build integration
+
+package platformlife
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ProtonMail/go-crypto/openpgp/armor"
+	"github.com/ProtonMail/go-crypto/openpgp/packet"
+	pgp "github.com/ProtonMail/go-crypto/openpgp/v2"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
+	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
+)
+
+// operateVoter knows exactly the logins of its first start.
+type operateVoter struct {
+	roles   vault.BootstrapRoles
+	archive fakeSnapshot
+}
+
+func (v operateVoter) WithVaultEvidence(_ context.Context, role, secret string, use func(string) error) error {
+	if (vaultAppRole{RoleID: role, SecretID: secret}) != v.roles.Evidence {
+		return vault.ErrDenied
+	}
+	return use("evidence")
+}
+func (v operateVoter) WithVaultSnapshot(_ context.Context, role, secret string, use func(string) error) error {
+	if (vaultAppRole{RoleID: role, SecretID: secret}) != v.roles.Snapshot {
+		return vault.ErrDenied
+	}
+	return use("reader")
+}
+func (operateVoter) VerifyAudit(context.Context, string) error { return nil }
+func (operateVoter) RaftServers(context.Context, string) ([]vault.RaftServer, error) {
+	return nil, vault.ErrIdentity // one voter: never asked
+}
+
+func (v operateVoter) VerifyBreakGlass(_ context.Context, token, role, secret string) error {
+	if token != "evidence" || (vaultAppRole{RoleID: role, SecretID: secret}) != v.roles.BreakGlass {
+		return vault.ErrIdentity
+	}
+	return nil
+}
+func (operateVoter) CaptureRecoveryControl(context.Context, string, vault.RecoveryControl) (vault.RecoveryControl, error) {
+	return vault.RecoveryControl{Version: 1, Ciphertext: "vault:v1:fixture"}, nil
+}
+func (v operateVoter) Snapshot(ctx context.Context, token string, max int64, consume func(io.Reader) error) error {
+	return v.archive.Snapshot(ctx, token, max, consume)
+}
+func (operateVoter) CloseIdleConnections() {}
+
+// operateCluster has the disk of the internal store and that of the voter, each mounted by one pod.
+func operateCluster(in *Installation, store string) vaultSpaceFixture {
+	inv := vaultInventory{}
+	f := vaultSpaceFixture{vaultInventory: inv}
+	w := in.Status.Vault.Workload
+	const storeUID = "40000000-0000-4000-8000-000000000001"
+	for _, d := range []struct {
+		namespace, claim, uid, pv, handle, size string
+		free                                    int64
+	}{
+		{store, objectStoreInternal + "-data", storeUID, "40000000-0000-4000-8000-000000000002", "az1/pve1/local-lvm/store", "200Gi", 190 * vaultGiB},
+		{FeatureVault, "raft-bao-" + in.ID + "-0", w.ClaimUID, w.VolumeUID, w.VolumeHandle, "16Gi", 14 * vaultGiB},
+	} {
+		name := "pvc-" + d.uid
+		inv["persistentvolumeclaims/"+d.namespace+"/"+d.claim] = map[string]any{"kind": "PersistentVolumeClaim", "metadata": map[string]any{"name": d.claim, "namespace": d.namespace, "uid": d.uid},
+			"spec": map[string]any{"volumeName": name}, "status": map[string]any{"phase": "Bound"}}
+		inv["/v1/persistentvolumes/"+name] = map[string]any{"kind": "PersistentVolume", "metadata": map[string]any{"name": name, "uid": d.pv}, "status": map[string]any{"phase": "Bound"},
+			"spec": map[string]any{"claimRef": map[string]any{"uid": d.uid, "name": d.claim, "namespace": d.namespace}, "csi": map[string]any{"driver": csiDriver, "volumeHandle": d.handle}, "capacity": map[string]any{"storage": d.size}}}
+		f.stats = append(f.stats, kamajik8s.ClaimUse{Namespace: d.namespace, Claim: d.claim, Used: vaultGiB, Free: d.free, At: time.Now().UTC()})
+		f.pods = append(f.pods, map[string]any{"metadata": map[string]any{"namespace": d.namespace}, "status": map[string]any{"phase": "Running"},
+			"spec": map[string]any{"nodeName": "fixture-node", "volumes": []any{map[string]any{"persistentVolumeClaim": map[string]any{"claimName": d.claim}}}}})
+	}
+	return f
+}
+
+// From an enrolled voter to a site that may be published, with the methods
+// behind the operator's routes, on one database, one store and one voter.
+func TestVaultOperatorPath(t *testing.T) {
+	ctx := t.Context()
+	db := vaultTestDB(t)
+	f := newInstallFixture(t, "")
+	f.cluster = testVaultCluster
+	f.until(vaultAwaitingCustody)
+	in, sec := f.load()
+	bom := must(Current())
+	in.ServiceID, in.ProvisionedBy, in.Status.Providers = "loc-fixed", ByPortal, &ProviderIDs{ObjectStorage: "store"}
+	in.Status.BOM = &BOMRef{Release: bom.Release, SHA256: bom.SHA256}
+	in.Spec.Vault.SnapshotBudgetGiB = 128
+	in.Spec.ObjectStore.InternalCapacityGiB = 200
+	in.Spec.ObjectStore.TLS = &StoreTLS{Mode: StoreTLSUpload}
+	route := must(bom.For(in.Spec).storeGateway())
+	in.Status.Volumes = []Volume{{Component: objectStoreInternal, PVC: route.Internal + "/" + objectStoreInternal + "-data", Handle: "az1/pve1/local-lvm/store"}}
+	s := NewStore(db, textcrypt.New("fixture-key"))
+	s.Keys = f.keys
+	if err := s.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.installations().InsertOne(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.secrets().Upsert(ctx, in.ID, sec); err != nil {
+		t.Fatal(err)
+	}
+
+	anchor := anchorFixture(t)
+	if err := anchor.prepareIndependentVaultAnchor(in.ID, testVaultCluster, in.Status.Vault.SealID); err != nil {
+		t.Fatal(err)
+	}
+	bucket := &fakeJournal{snapshotStoreFake: &snapshotStoreFake{t: t, id: in.ID, seal: in.Status.Vault.SealID}, rows: map[string][]byte{}}
+	store := func(in *Installation, writer, reader S3Key) (*VaultBackup, error) {
+		b, err := in.VaultBackupStore(writer, reader)
+		if err == nil {
+			vaultBackupHTTP(b.writer).Transport, vaultBackupHTTP(b.reader).Transport = bucket, bucket
+		}
+		return b, err
+	}
+	voter := operateVoter{f.made.Roles, snapshotArchive(t, 4000, true)}
+	jobs := NewVaultJobs(s, true, nil, anchor)
+	jobs.evidence = func(_ context.Context, in *Installation, m VaultEvidenceMaterial) (vaultEvidenceRuntime, error) {
+		b, err := store(in, m.Writer, m.Reader)
+		return vaultEvidenceRuntime{Client: voter, Backup: b, Roles: voter, Material: m, Workload: operateCluster(in, route.Internal)}, err
+	}
+	if err := jobs.prepareSiteEvidence(ctx, in.ID, "az1", true, f.journal, jobs.evidence); err != nil {
+		t.Fatal(err)
+	}
+
+	var rows []string
+	lose := ""
+	audit := func(_ context.Context, id, phase string) error {
+		if rows = append(rows, phase); phase == lose || id != in.ID {
+			return errors.New("audit store")
+		}
+		return nil
+	}
+	phase := func(want string) VaultSiteStatus {
+		t.Helper()
+		got, err := jobs.Status(ctx, in.ID)
+		if err != nil || got.Phase != want {
+			t.Fatalf("phase %q, want %q: %v", got.Phase, want, err)
+		}
+		return got
+	}
+	publish := func() error {
+		return jobs.WithVaultRegistrationEvidence(ctx, in.ID, in.ServiceID, "az1", func(context.Context, *Installation) error { return nil })
+	}
+	stopped := func(err error, says string) {
+		t.Helper()
+		var stop VaultInstallStop
+		if !errors.As(err, &stop) || !strings.Contains(err.Error(), says) {
+			t.Fatal("wrong refusal", err)
+		}
+	}
+	recipient := must(pgp.NewEntity("operator", "", "ops@example.invalid", &packet.Config{Algorithm: packet.PubKeyAlgoEdDSA}))
+	var pub bytes.Buffer
+	w := must(armor.Encode(&pub, pgp.PublicKeyType, nil))
+	if recipient.Serialize(w) != nil || w.Close() != nil {
+		t.Fatal("recipient key")
+	}
+	fingerprint := strings.ToUpper(hex.EncodeToString(recipient.PrimaryKey.Fingerprint))
+	type kitText struct {
+		BreakGlassRoleID, BreakGlassSecretID, Challenge string
+		StaticKey                                       []byte
+	}
+	open := func(kit []byte) (k kitText) {
+		t.Helper()
+		m := must(pgp.ReadMessage(bytes.NewReader(kit), pgp.EntityList{recipient}, nil, nil))
+		if err := json.Unmarshal(must(io.ReadAll(m.UnverifiedBody)), &k); err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	issue := func(replace bool) ([]byte, error) {
+		return jobs.IssueVaultCustody(ctx, in.ID, pub.Bytes(), fingerprint, replace, audit)
+	}
+
+	// Nothing may pass over the custody.
+	phase(vaultAwaitingCustody)
+	stopped(jobs.RunSnapshot(ctx, in.ID, true), "recovery kit")
+	if publish() == nil {
+		t.Fatal("published without custody")
+	}
+	if _, err := jobs.Export(ctx, in.ID, io.Discard, audit); err == nil {
+		t.Fatal("exported without a snapshot")
+	}
+	if _, err := jobs.IssueVaultCustody(ctx, in.ID, pub.Bytes(), strings.Repeat("0", 40), false, audit); err == nil {
+		t.Fatal("kit for an unchecked key")
+	}
+	for _, lose = range []string{"issue_intent", "issue_outcome"} {
+		if kit, err := issue(false); err == nil || kit != nil {
+			t.Fatal("a kit left without its audit row", lose)
+		}
+		phase(vaultAwaitingCustody)
+	}
+	lose, rows = "", nil
+	lost := open(must(issue(false)))
+	if !slices.Equal(rows, []string{"issue_intent", "issue_outcome"}) {
+		t.Fatal(rows)
+	}
+	if got := phase(vaultAwaitingAnswer); got.Custody == nil || !strings.EqualFold(got.Custody.Recipient, fingerprint) {
+		t.Fatalf("%+v", got.Custody)
+	}
+	_, err := issue(false)
+	stopped(err, "REPLACE RECOVERY KIT "+in.ID)
+	kit := open(must(issue(true)))
+	if (vaultAppRole{RoleID: kit.BreakGlassRoleID, SecretID: kit.BreakGlassSecretID}) != f.made.Roles.BreakGlass || len(kit.StaticKey) != 32 {
+		t.Fatal("wrong kit")
+	}
+
+	// Only the answer of the last kit, once, and only with its audit row.
+	confirm := func(answer string) error {
+		_, err := jobs.ConfirmVaultCustody(ctx, in.ID, answer, audit)
+		return err
+	}
+	stopped(confirm(lost.Challenge), "not the challenge")
+	kept := func() vaultAppRole {
+		var m vaultBootstrap
+		if err := in.openVaultCredential(s.Keys, vaultBootstrapPurpose, must(s.Secrets(ctx, in.ID)).Vault.Bootstrap, &m); err != nil || m.Roles.Recovery != f.made.Roles.Recovery {
+			t.Fatal("recovery login lost", err)
+		}
+		return m.Roles.BreakGlass
+	}
+	for _, lose = range []string{"confirm_intent", "confirm_outcome"} {
+		if confirm(kit.Challenge) == nil || kept() != f.made.Roles.BreakGlass {
+			t.Fatal("receipt without its audit row", lose)
+		}
+		phase(vaultAwaitingAnswer)
+	}
+	lose = ""
+	if err := confirm(kit.Challenge); err != nil {
+		t.Fatal(err)
+	}
+	if kept() != (vaultAppRole{}) {
+		t.Fatal("the portal kept the break-glass login")
+	}
+	stopped(confirm(kit.Challenge), "confirmed already")
+	_, err = issue(true)
+	stopped(err, "confirmed already")
+
+	phase(vaultAwaitingSnapshot)
+	if publish() == nil {
+		t.Fatal("published without a snapshot")
+	}
+	if err := jobs.RunSnapshot(ctx, in.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := phase(vaultReady); got.Backup.LastGood.IsZero() || got.Backup.Copies != 1 || got.Backup.LastGoodBytes == 0 || got.LastExport != nil {
+		t.Fatalf("%+v", got.Backup)
+	}
+	if err := publish(); err != nil {
+		t.Fatal("site cannot be published", err)
+	}
+
+	// A receipt needs the whole body and its audit row.
+	export := func(dst io.Writer) (VaultExportReceipt, error) { return jobs.export(ctx, in.ID, dst, audit, store) }
+	if x, err := export(interruptedExport{}); err == nil || x != (VaultExportReceipt{}) || phase(vaultReady).LastExport != nil {
+		t.Fatal("receipt of an interrupted export", err)
+	}
+	var untouched bytes.Buffer
+	lose = "export_intent"
+	if _, err := export(&untouched); err == nil || untouched.Len() != 0 {
+		t.Fatal("bytes left before the audit")
+	}
+	lose = "export_outcome"
+	if _, err := export(io.Discard); err == nil || phase(vaultReady).LastExport != nil {
+		t.Fatal("receipt without its audit row")
+	}
+	lose = ""
+	var file bytes.Buffer
+	receipt, err := export(&file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(file.Bytes())
+	if last := phase(vaultReady).LastExport; last == nil || last.SHA256 != receipt.SHA256 || last.SHA256 != hex.EncodeToString(sum[:]) || last.Bytes != int64(file.Len()) {
+		t.Fatalf("%+v", last)
+	}
+	if h, err := tar.NewReader(bytes.NewReader(file.Bytes())).Next(); err != nil || !strings.HasPrefix(h.Name, "journal/") {
+		t.Fatal("not the export bundle", err)
+	}
+
+	// Nothing that leaves the portal or stays in the clear has a key or a login.
+	status := must(json.Marshal(phase(vaultReady)))
+	record := must(json.Marshal(must(s.vaultJob(ctx, in.ID))))
+	for name, text := range map[string][]byte{"status": status, "record": record, "export": file.Bytes(), "audit": []byte(strings.Join(rows, " "))} {
+		for _, private := range [][]byte{kit.StaticKey, []byte(hex.EncodeToString(kit.StaticKey)), []byte(kit.Challenge), []byte(kit.BreakGlassSecretID), []byte(f.made.Roles.Evidence.SecretID), []byte(f.made.Roles.Snapshot.SecretID), []byte(f.made.Reader.SecretKey)} {
+			if bytes.Contains(text, private) {
+				t.Fatal("key or login in the", name)
+			}
+		}
+	}
+}

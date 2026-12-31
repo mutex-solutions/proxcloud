@@ -306,7 +306,11 @@ kit digest. Issuance checks the live pinned audit device, the exact break-glass
 policy and AppRole and the selected SecretID. The evidence producer stores only
 the challenge digest until confirmed; the protected receipt and challenge
 consumption are one write. The receipt proves access to the decrypted kit,
-not off-site storage or backup readiness. No admin issuance route ships here.
+not off-site storage or backup readiness.
+`admin/platform_vault_operate.go` has the operator routes for it: the break-glass
+login comes from the sealed bootstrap set, never from the request. The receipt,
+the success audit and the removal of that login from the set are one commit.
+`vault_status.go` derives the phase that the status and the Check show.
 
 `platformlife/vault_bootstrap.go` makes what a new installation needs before
 its first voter runs: a server authority for the voter and the private edge, a
@@ -400,6 +404,8 @@ path digest, item ID and creation time, not a reused name. A digest does not
 hide guessable labels. `vault_export.go` streams only the journal, sealed
 snapshot and manifest, and returns size and SHA-256 only for a complete
 bundle. This is neither immutable storage nor proof of an off-site copy.
+`VaultJobs.Export` takes the store reader from the sealed runtime material and
+does not need the voter; the receipt and its audit row are one commit.
 
 `vault_jobs.go` and `vault_job_recovery.go` maintain the verified snapshot,
 journal high-water mark, pending fence and completed export receipt in the
@@ -461,7 +467,7 @@ A recovery case must be independently fenced before normal isolated restore,
 whose posting state is written before its single POST. A later recovery head must match the independent witness and
 extend the protected portal prefix. An interruption, unknown history or
 even a successful restore leaves a terminal closed state, never automatic
-retry, grant activation or cutover. No export or restore route is exposed.
+retry, grant activation or cutover. No restore route is exposed.
 
 `vault_retention.go` uses `EnsureInternalBucket` with the same pinned HTTP
 transport for both limited accounts. The writer can put journal records and

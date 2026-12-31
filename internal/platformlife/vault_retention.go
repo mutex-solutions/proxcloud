@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -132,7 +133,9 @@ func (in *Installation) prepareVaultBackupStore(ctx context.Context, root, write
 	defer cancel()
 	for _, k := range []S3Key{writer, reader} {
 		if err := setup(ctx, cfg, vaultBucket(in.ID), k.AccessKey, k.SecretKey, vaultStorePolicy(in.ID, k.AccessKey == writer.AccessKey)); err != nil {
-			return nil, ErrVaultBackup
+			// For the portal's log. The store's own words must not bring a key there.
+			cause := strings.NewReplacer(root.SecretKey, "***", k.SecretKey, "***").Replace(err.Error())
+			return nil, fmt.Errorf("%w: %s", ErrVaultBackup, cause)
 		}
 	}
 	return b, nil

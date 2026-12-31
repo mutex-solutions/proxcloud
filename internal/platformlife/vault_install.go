@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"slices"
@@ -49,7 +50,7 @@ func VaultRefusal(err, closed error) error {
 	if errors.As(err, &stop) {
 		return stop
 	}
-	if errors.Is(err, ErrVaultSpace) || errors.Is(err, ErrRunActive) {
+	if errors.Is(err, ErrVaultSpace) || errors.Is(err, ErrRunActive) || errors.Is(err, ErrVaultBusy) {
 		return err
 	}
 	return closed
@@ -93,6 +94,7 @@ type vaultInstall struct {
 	es   *externalservice.ExternalService
 	bom  *BOM
 	keys *textcrypt.BlobKeys
+	log  *slog.Logger
 	seed vaultInstallSeed
 	wl   vaultInstallCluster
 	room func(context.Context) error
@@ -146,7 +148,7 @@ func (s *Store) ContinueVaultInstall(ctx context.Context, id, operation string, 
 		if sec.StoreRoots != nil && sec.StoreRoots.Internal != nil {
 			root = *sec.StoreRoots.Internal
 		}
-		v := &vaultInstall{in: in, sec: sec, es: es, bom: bom.For(in.Spec), keys: s.Keys, seed: seed, wl: wl,
+		v := &vaultInstall{in: in, sec: sec, es: es, bom: bom.For(in.Spec), keys: s.Keys, log: jobs.logger(), seed: seed, wl: wl,
 			room: func(ctx context.Context) error {
 				if err := jobs.CheckVaultOnboardingSpace(ctx, in, wl); err != nil {
 					return err
@@ -660,24 +662,33 @@ func (v *vaultInstall) enroll(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", VaultInstallStop("The stored Vault login of the portal is not the one this onboarding made.")
 	}
-	if !stored && v.login(ctx, identity, m.Roles.Provisioner) != nil {
-		return "", VaultInstallStop("The portal could not store its Vault login. Continue again.")
+	if !stored {
+		if err := v.login(ctx, identity, m.Roles.Provisioner); err != nil {
+			return "", v.failed("login", err, "The portal could not store its Vault login. Continue again.")
+		}
 	}
-	if v.bucket(ctx, m) != nil {
-		return "", VaultInstallStop("The internal object store did not take the backup bucket or one of its two users. Continue again.")
+	if err := v.bucket(ctx, m); err != nil {
+		return "", v.failed("bucket", err, "The internal object store did not take the backup bucket or one of its two users. Continue again.")
 	}
 	if !v.anchored(ctx) {
 		s := v.in.Status.Vault
 		return "Waiting for the independent continuity storage: the portal has not opened it, or it has no usable scope for installation " + v.in.ID + ", cluster " + s.Workload.ClusterID + ", seal " + s.SealID + ". Prepare that scope with vault-continuity.", nil
 	}
-	if v.genesis(ctx, VaultEvidenceMaterial{EvidenceRoleID: m.Roles.Evidence.RoleID, EvidenceSecretID: m.Roles.Evidence.SecretID,
-		SnapshotRoleID: m.Roles.Snapshot.RoleID, SnapshotSecretID: m.Roles.Snapshot.SecretID, Writer: m.Writer, Reader: m.Reader}) != nil {
-		return "", VaultInstallStop("The first journal record is not confirmed. The voter with its audit device, the backup bucket with its two users and the continuity storage must all answer. Continue again.")
+	if err := v.genesis(ctx, VaultEvidenceMaterial{EvidenceRoleID: m.Roles.Evidence.RoleID, EvidenceSecretID: m.Roles.Evidence.SecretID,
+		SnapshotRoleID: m.Roles.Snapshot.RoleID, SnapshotSecretID: m.Roles.Snapshot.SecretID, Writer: m.Writer, Reader: m.Reader}); err != nil {
+		return "", v.failed("genesis", err, "The first journal record is not confirmed. The voter with its audit device, the backup bucket with its two users and the continuity storage must all answer. Continue again.")
 	}
 	if err := v.in.dropVaultBootstrap(v.keys, v.sec, false); err != nil {
 		return "", err
 	}
 	return "", v.enter(ctx, vaultAwaitingCustody, pgdoc.M{})
+}
+
+// failed logs why a step of the enrollment failed and returns what the operator
+// reads. The causes name objects and states, never a login or a store key.
+func (v *vaultInstall) failed(step string, err error, say VaultInstallStop) error {
+	v.log.Warn("vault enrollment step failed", "installation", v.in.ID, "step", step, "error", clip(err.Error()))
+	return say
 }
 
 // mountsBootstrap: the pod, or pod template, has the first-start file.

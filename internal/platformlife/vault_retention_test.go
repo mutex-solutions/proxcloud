@@ -110,9 +110,9 @@ func TestVaultBackupScopedProvisioning(t *testing.T) {
 		}
 	}
 	if b, err := in.prepareVaultBackupStore(t.Context(), root, writer, reader, func(context.Context, client.ObjectStoreConfig, string, string, string, map[string]any) error {
-		return errors.New("private diagnostic")
-	}); b != nil || err != ErrVaultBackup {
-		t.Error("failed provisioning returned client or raw error")
+		return errors.New("store said no to " + root.SecretKey + writer.SecretKey)
+	}); b != nil || !errors.Is(err, ErrVaultBackup) || !strings.HasSuffix(err.Error(), "store said no to ******") {
+		t.Error("failed provisioning returned client, no cause or a key", err)
 	}
 }
 

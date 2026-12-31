@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -90,6 +91,16 @@ type vaultSiteRoleLease interface {
 	WithVaultSnapshot(context.Context, string, string, func(string) error) error
 }
 
+// vaultSiteClient is what evidence, custody and snapshots ask of the voter.
+type vaultSiteClient interface {
+	VerifyAudit(ctx context.Context, token string) error
+	VerifyBreakGlass(ctx context.Context, token, roleID, secretID string) error
+	CaptureRecoveryControl(context.Context, string, vault.RecoveryControl) (vault.RecoveryControl, error)
+	RaftServers(ctx context.Context, token string) ([]vault.RaftServer, error)
+	Snapshot(ctx context.Context, token string, max int64, consume func(io.Reader) error) error
+	CloseIdleConnections()
+}
+
 // VaultEvidenceMaterial is the separately scoped bootstrap output, not a
 // receipt or HTTP request DTO. None of it is stored in plaintext. Break-glass
 // authority is supplied just for custody and is never retained here.
@@ -155,11 +166,11 @@ func (r *vaultJobRecord) openMaterial(keys *textcrypt.BlobKeys) (VaultEvidenceMa
 }
 
 type vaultEvidenceRuntime struct {
-	Client   *vault.Client
+	Client   vaultSiteClient
 	Backup   *VaultBackup
 	Roles    vaultSiteRoleLease
 	Material VaultEvidenceMaterial
-	Workload *kamajik8s.Client
+	Workload vaultSpaceCluster
 }
 
 func (rt vaultEvidenceRuntime) close() {
@@ -193,6 +204,9 @@ func (j *VaultJobs) openVaultEvidence(ctx context.Context, in *Installation, r *
 	m, err := r.openMaterial(j.Store.Keys)
 	if err != nil {
 		return vaultEvidenceRuntime{}, ErrVaultRuntime
+	}
+	if j.evidence != nil {
+		return j.evidence(ctx, in, m)
 	}
 	return j.newVaultEvidence(ctx, in, m)
 }

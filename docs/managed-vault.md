@@ -2,7 +2,7 @@
 
 Managed Vault is off by default. The operator prepares a regional OpenBao service, publishes a **private** provider, and attaches it explicitly to each project. The customer then enables a namespace in that location. These are separate actions; attaching a provider does not create data or start billing.
 
-**Availability:** The platform BOM of this release does not pin Vault, so the first action below answers `409`. The preparation and publication APIs exist, but the shipped setup cannot complete a fresh enrollment and serve customers. Use the checks below to tell where the path stops. A rendered chart, a Pending PVC or a successful Bao health check is not a ready Vault. Three voters cannot be completed in this version and are not an upgrade path from one ([details](managed-vault-raft-claim.md#three-voters)). A one-voter deployment has no failover: restarting the voter interrupts service. New secret reads also stop if the portal is unavailable, even if Bao is healthy.
+**Availability:** The platform BOM of this release does not pin Vault, so the first action below answers `409`. On an installation whose BOM pins it, the actions below lead from the preparation to the publication, and [the status](#vault-status) tells where a site stands. A rendered chart, a Pending PVC or a successful Bao health check is not a ready Vault. Three voters cannot be completed in this version and are not an upgrade path from one ([details](managed-vault-raft-claim.md#three-voters)). A one-voter deployment has no failover: restarting the voter interrupts service. New secret reads also stop if the portal is unavailable, even if Bao is healthy.
 
 | Action | Stays unavailable while |
 | --- | --- |
@@ -11,6 +11,7 @@ Managed Vault is off by default. The operator prepares a regional OpenBao servic
 | Prepare the namespace (`409`) | The installed BOM has no Vault pin, the installation is not ready or its `rev` is old, a run is active, a Vault namespace or volume exists, the address is taken, no `system` node is free, or the internal store has too little room. |
 | Prepare the claim (`409`) | The phase is not `namespace_prepared`, or `rev`, `operation` or `namespaceUid` differ from the saved ones. |
 | Abandon (`409`) | The Vault was published, bound to a project or put into recovery, `rev` is old, or something in its namespace was not made by this onboarding. |
+| Recovery kit, snapshot or export (`409`) | The step before it is not done, another Vault operation or platform run holds the installation, or the continuity storage is not open. The answer and [the status](#vault-status) say which. |
 | Publish (`409`) | The voter and seal are not recorded, the independent continuity mount is missing or disagrees, or custody, audit, the first snapshot or storage headroom is not verified. |
 | Attach (`409`) | Vault is not published, a publication check fails now, or the project is disabled, belongs to another organization or lacks this Proxmox location. |
 | Customer enable (`canEnable: false` or the overview fails) | The SSO guard is off, the customer lacks a permission, the backup is stale, or headroom is short. |
@@ -75,14 +76,51 @@ From the first action above until the onboarding phase is `running` or later, no
 
 Vault access for customers stays open during an Apply that stays on the installed release. It is closed during an upgrade, and after an Apply that failed until one succeeds.
 
+### Vault status
+
+`GET /api/v1/admin/platform/installations/{id}/vault` shows where the site stands: `phase`, and in `next` what it needs. It reads the saved records and the continuity storage only, so it also answers while the voter or the object store is down. The Check has the same in its row `vault`. After the onboarding the phases are:
+
+| `phase` | What it needs |
+| --- | --- |
+| `awaiting_custody` | Download the recovery kit. |
+| `awaiting_custody_answer` | Send the challenge from the kit within 24 hours. |
+| `awaiting_snapshot` | The first verified snapshot: the maintenance job takes it, or `vault/snapshot`. |
+| `ready` | Publish it. |
+| `published` | Nothing. |
+| `backup_stale` | A new snapshot; `backup.reason` says why the last one is late or failed. |
+| `continuity_unavailable`, `maintenance_off` | The [continuity storage](vault-continuity.md#independent-online-anchor) or the maintenance jobs. |
+| `journal_pending` | Nothing at first: the maintenance job repeats the open change of the revocation journal. |
+| `recovery` | The [recovery procedure](managed-vault-recovery-fence.md#minimum-recovery-procedure). `recovery` in the answer names its step. |
+| `record_inconsistent` | Keep the disk. The saved record is missing or belongs to another voter, seal or disk. |
+
+The answer also has the seal, cluster and disk IDs, the snapshot times, sizes and copies, the recipient of the recovery kit and the size and SHA-256 of the last complete export. It has no key, login or challenge.
+
 ## 3. Verify custody, continuity, backup and workload access
 
 Publication requires the recorded workload and seal, the applied chart matching the installed pin, a writing audit device, confirmed custody, the independent continuity head and its matching journal, a verified snapshot and live storage headroom. None of these is established by a TLS health check alone.
 
 - **Continuity:** Prepare the [independent mount and pinned domain](vault-continuity.md#independent-online-anchor) using `PROXCLOUD_VAULT_CONTINUITY_DIR` and `PROXCLOUD_VAULT_CONTINUITY_DOMAIN`. This implementation supports one serving API process on an independently attached ext4/XFS filesystem. Do not use a shared mount or take it in the same rollback set as the portal database or backup store. [First enrollment](vault-continuity.md#first-enrollment-only) requires the recorded private workload and seal IDs, before journal genesis. Do not run it on a pending claim or recreate the mount's marker on an existing site.
-- **Custody:** The custody implementation encrypts a recovery kit to one independently verified OpenPGP recipient and confirms a challenge opened from that kit. The API does not expose issue/confirm actions in this build. Never accept a hand-written receipt. Keep the kit outside the site and separate from the snapshot and portal database backups. Keep cluster backups that contain the mounted seal as carefully as the kit itself. If all matching seal copies are lost, a snapshot cannot recover the data.
-- **First snapshot:** The maintenance path must verify the stored object version, length and checksum on readback before a snapshot can count. A first verified snapshot must exist before publication. See [snapshot scheduling and stale-copy behavior](vault-continuity.md#backups-during-normal-operation). No verified snapshot means no publication; stale or interrupted backups can block new enables and writes even when existing reads are still allowed.
+- **Custody:** [Take the recovery kit](#take-the-recovery-kit) and confirm it. Keep the kit outside the site and separate from the snapshot and portal database backups. Keep cluster backups that contain the mounted seal as carefully as the kit itself. If all matching seal copies are lost, a snapshot cannot recover the data.
+- **First snapshot:** The maintenance path must verify the stored object version, length and checksum on readback before a snapshot can count. A first verified snapshot must exist before publication. The maintenance job takes it within 15 minutes after the kit is confirmed. To take one now, send `POST …/vault/snapshot` without a body: `200` when it is done, `202` while it still runs, and the status shows how it ends. See [snapshot scheduling and stale-copy behavior](vault-continuity.md#backups-during-normal-operation). No verified snapshot means no publication; stale or interrupted backups can block new enables and writes even when existing reads are still allowed.
 - **Optional workload edge:** To select it during preparation, add `vault.native` with `publicAddress`, `portalAddress`, `portalHost`, `publicCertificateSecret`, `edgeClientTrustSecret` and `tlsSecret` ([field contract](api.md#managed-vault-preparation)). Point workload DNS for `vault.host` at the separate free public VIP and use a publicly trusted certificate for that name. The edge targets the dedicated, privately routed portal listener on `9446`. Use [`api.vaultNative`](../deploy/charts/proxcloud/README.md#optional-private-listener-for-enrolled-vault-edges) on Helm or `PROXCLOUD_VAULT_NATIVE_ADDR` with `PROXCLOUD_VAULT_NATIVE_TLS_CERT`, `PROXCLOUD_VAULT_NATIVE_TLS_KEY` and `PROXCLOUD_VAULT_NATIVE_CLIENT_CA_FILE` pointing to mounted files. Do not place this listener on general API ingress. The [workload edge chart values](../deploy/charts/proxcloud-vault/README.md#separate-workload-edge-off-by-default) are not enrollment: without the recorded TLS leaf, object identities and verified template, AppRole creation and native requests remain unavailable. Once the voter runs, [enroll the edge](../deploy/charts/proxcloud-vault/README.md#enroll-or-renew-the-native-edge) from the public certificate Secret you named; [the portal can prepare that Secret](managed-vault-public-tls.md#public-certificate).
+
+### Take the recovery kit
+
+The kit is one file, encrypted to an OpenPGP key of yours. It holds the static seal key and the break-glass login. Without the seal key no snapshot can be opened, so take the kit before anything else. The portal makes it from its own sealed records; no request can name a login or a key. Both requests need an interactive operator session with service management permission.
+
+1. Make the OpenPGP key on a machine outside the site and compare its **full** fingerprint there.
+2. Download the kit:
+
+   ```sh
+   VAULT=https://portal.example.invalid/api/v1/admin/platform/installations/pi-1234abcd/vault
+   jq -n --rawfile key recipient.asc --arg fpr "$FINGERPRINT" '{recipient: $key, fingerprint: $fpr}' |
+     curl -fS -H "Authorization: Bearer $OPERATOR_TOKEN" -H 'Content-Type: application/json' \
+       --data-binary @- -o vault-recovery-kit.pgp "$VAULT/custody"
+   ```
+
+3. Outside the site, open it with `gpg --decrypt vault-recovery-kit.pgp` and send only the value of `challenge`, within 24 hours, as `answer` to `POST …/vault/custody/confirm`.
+
+The confirmation removes the break-glass login from the portal, so from then on the kit is the only place that has it and no second kit can be made. If the file is lost **before** the confirmation, send the first request again with `confirm` set to `REPLACE RECOVERY KIT <installation ID>`. The answer of the older file is then refused.
 
 ## 4. Publish, price and attach
 
@@ -115,7 +153,14 @@ In the customer console select the attached location in **Platform → Managed V
 
 ## Export, recovery, patching and removal
 
-**Export and retained copies.** The data path can package `sealed.snap`, `manifest.json` and the journal in a tar bundle, with a checksum and byte count on completion. This build does not expose an operator download; do not use a bucket listing or a partial stream in its place. A verified transfer does not prove the copy was taken off-site. Internal backups are versioned, mutable by store administrators and may share the site's failure domain. Soft-deleting a version or removing a live credential does not erase retained copies. Treat an export as sensitive regional data; keep it away from its matching recovery kit.
+**Export and retained copies.** `GET …/vault/export` streams the last verified snapshot, still sealed, as a tar bundle of `sealed.snap`, `manifest.json` and the journal. It needs an interactive operator session with service management permission and does not need the voter. The SHA-256 comes in the trailer `X-Checksum-Sha256` and as `lastExport.sha256` in the status:
+
+```sh
+curl -fS -H "Authorization: Bearer $OPERATOR_TOKEN" -o vault-export.tar "$VAULT/export"
+sha256sum vault-export.tar   # must be lastExport.sha256 of the status
+```
+
+A download that stops early, or takes nothing for a minute, ends as a broken transfer and leaves no `lastExport`: delete the file and start again. A verified transfer does not prove the copy was taken off-site. Internal backups are versioned, mutable by store administrators and may share the site's failure domain. Soft-deleting a version or removing a live credential does not erase retained copies. Treat an export as sensitive regional data; keep it away from its matching recovery kit.
 
 **Recovery.** Follow [the regional recovery fence](managed-vault-recovery-fence.md#minimum-recovery-procedure) and [the independent recovery case procedure](vault-continuity.md#starting-a-recovery-case). Isolate all old and target workloads and freeze writes, credential issuance, billing and jobs **before** rolling back anything. Keep the old disks. Verify the exact source, seal generation and a distinct isolated target. Do not force a restore or retry an uncertain dispatch. Restored bytes do not restore authorization; unknown lineage requires owner review and old sessions must stay blocked. There is no operator restore or reopen route in this build.
 

@@ -86,6 +86,9 @@ func vaultReason(err error, fallback string) string {
 	if errors.Is(err, platformlife.ErrVaultSpace) {
 		return "The room for Vault or for its backups in the internal object store is too small or could not be read."
 	}
+	if errors.Is(err, platformlife.ErrVaultBusy) {
+		return "Another Vault operation or a platform run holds the installation. Try again when it has ended."
+	}
 	if told := platformlife.VaultRefusal(err, nil); told != nil {
 		return told.Error()
 	}

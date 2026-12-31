@@ -155,29 +155,54 @@ func (r *vaultJobRecord) finishFence(ctx context.Context, e VaultFenceEntry, app
 	return nil
 }
 
-// Export uses the protected receipt and head, not caller-selected metadata.
-// A streamed body only earns a receipt after successful completion and a
-// durable write on the same lock-owning session. Caller must authorize and
-// durably audit export before it starts streaming.
-func (j *VaultJobs) Export(ctx context.Context, id string, b *VaultBackup, dst io.Writer) (VaultExportReceipt, error) {
+// Export streams the last verified snapshot, still sealed, with the journal. It
+// uses the protected receipt, head and store reader, not caller-selected ones,
+// and does not need the voter. Nothing is written to dst before the intent is
+// audited. The receipt and the success audit are one commit after a complete
+// body, on the same lock-owning session. The caller authorizes the operator.
+func (j *VaultJobs) Export(ctx context.Context, id string, dst io.Writer, audit VaultAudit) (VaultExportReceipt, error) {
+	return j.export(ctx, id, dst, audit, (*Installation).VaultBackupStore)
+}
+
+func (j *VaultJobs) export(ctx context.Context, id string, dst io.Writer, audit VaultAudit, open func(in *Installation, writer, reader S3Key) (*VaultBackup, error)) (VaultExportReceipt, error) {
 	var receipt VaultExportReceipt
-	if j == nil || dst == nil {
+	if j == nil || dst == nil || audit == nil {
 		return receipt, ErrVaultExport
 	}
-	err := j.Store.withVaultJob(ctx, id, vaultTransfer, func(ctx context.Context, _ *Installation, r *vaultJobRecord) error {
-		if r == nil || r.closed() || !r.verifiedSnapshot() || !b.boundTo(id, r.SealID) {
+	err := j.Store.withVaultJob(ctx, id, vaultTransfer, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
+		if !r.matchesSite(in) || r.closed() {
 			return ErrVaultAccessClosed
+		}
+		if !r.verifiedSnapshot() {
+			return VaultInstallStop("There is no verified snapshot to export yet.")
 		}
 		if r.busy(time.Now()) {
 			return ErrVaultBusy
+		}
+		m, err := r.openMaterial(j.Store.Keys)
+		if err != nil {
+			return ErrVaultExport
+		}
+		b, err := open(in, m.Writer, m.Reader)
+		if err != nil {
+			return ErrVaultExport
+		}
+		defer b.closeIdleConnections()
+		if audit(ctx, id, "export_intent") != nil {
+			return ErrVaultExport
 		}
 		x, err := b.export(ctx, r.LastGood, r.Head, r.LastGoodHead, vaultMaxSnapshot, dst)
 		if err != nil {
 			return ErrVaultExport
 		}
 		r.LastExport = x
-		if err := j.Store.saveVaultJob(ctx, r); err != nil {
-			return err
+		if j.Store.DB.WithTx(ctx, func(tc context.Context) error {
+			if err := j.Store.saveVaultJob(tc, r); err != nil {
+				return err
+			}
+			return audit(tc, id, "export_outcome")
+		}) != nil {
+			return ErrVaultExport
 		}
 		receipt = x
 		return nil

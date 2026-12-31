@@ -228,6 +228,8 @@ type VaultJobs struct {
 	Log        *slog.Logger
 	anchorMu   sync.RWMutex
 	continuity VaultContinuity
+	// evidence replaces newVaultEvidence in a test.
+	evidence func(context.Context, *Installation, VaultEvidenceMaterial) (vaultEvidenceRuntime, error)
 
 	// Wired by the project service, which owns grants, sessions and inventory.
 	BlockGrant func(context.Context, *Installation, string, VaultFenceEntry) error
@@ -237,6 +239,13 @@ type VaultJobs struct {
 // NewVaultJobs never synthesizes capacity or continuity observations.
 func NewVaultJobs(s *Store, enabled bool, log *slog.Logger, continuity VaultContinuity) *VaultJobs {
 	return &VaultJobs{Store: s, Enabled: enabled, Log: log, continuity: continuity}
+}
+
+func (j *VaultJobs) logger() *slog.Logger {
+	if j.Log == nil {
+		return slog.Default()
+	}
+	return j.Log
 }
 
 // VaultJobHealth is safe to present to operators. Snapshot age is measured
@@ -273,24 +282,6 @@ func (r *vaultJobRecord) health(now time.Time, enabled bool) VaultJobHealth {
 		h.Warn, h.Reason = true, "maintenance_disabled"
 	}
 	return h
-}
-
-// BackupHealth reports from protected metadata even when the scheduler is
-// disabled. It never contacts Vault or the object store.
-func (j *VaultJobs) BackupHealth(ctx context.Context, id string) (VaultJobHealth, error) {
-	closed := VaultJobHealth{VaultBackupHealth: VaultBackupHealth{Warn: true, Critical: true}, Reason: "missing_or_inconsistent_record"}
-	if j == nil || j.Store == nil || j.Store.DB == nil || !vaultInstallationID.MatchString(id) {
-		return closed, ErrVaultJobsState
-	}
-	in, err := j.Store.Get(ctx, id)
-	if err != nil {
-		return closed, ErrVaultJobsState
-	}
-	r, err := j.Store.vaultJob(ctx, id)
-	if err != nil || !r.matches(in) {
-		return closed, ErrVaultJobsState
-	}
-	return r.health(time.Now().UTC(), j.Enabled), nil
 }
 
 func (s *Store) readVaultFence(ctx context.Context, id, cluster string) (*vaultJobRecord, error) {
@@ -339,6 +330,9 @@ func (j *VaultJobs) RunSnapshot(ctx context.Context, id string, force bool) erro
 		return ErrVaultRuntime
 	}
 	return j.Store.withVaultJob(ctx, id, vaultTransfer, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
+		if r.matchesSite(in) && r.Site.Custody == nil {
+			return VaultInstallStop("There is no snapshot before the recovery kit is confirmed.")
+		}
 		if r == nil || r.closed() || !r.matchesSite(in) || r.Site.Challenge != nil || !r.Site.Custody.matches(r.ID, r.SealID, time.Now().UTC()) ||
 			!j.anchored(ctx, r) {
 			return ErrVaultAccessClosed
@@ -388,11 +382,7 @@ func (j *VaultJobs) RunSnapshot(ctx context.Context, id string, force bool) erro
 				if err := j.expireVaultCaptures(ctx, in, r, rt.Backup); errors.Is(err, ErrVaultRetention) {
 					// Expiry can lag, including when the old last-good version
 					// disappeared. Capture can repair that if live space permits.
-					log := j.Log
-					if log == nil {
-						log = slog.Default()
-					}
-					log.Warn("vault snapshot expiry did not complete", "installation", id)
+					j.logger().Warn("vault snapshot expiry did not complete", "installation", id)
 				} else if err != nil {
 					return VaultSnapshot{}, err
 				}
@@ -490,10 +480,7 @@ func (j *VaultJobs) ReportDisabled(ctx context.Context) {
 }
 
 func (j *VaultJobs) scan(ctx context.Context, capture bool) {
-	log := j.Log
-	if log == nil {
-		log = slog.Default()
-	}
+	log := j.logger()
 	all, err := j.Store.List(ctx)
 	if err != nil {
 		log.Error("vault backup health unavailable")

@@ -69,7 +69,8 @@ func isMutation(m string) bool {
 // the stored token secret to another address writes its own event (pveAuthAuditEvent), and so does the seed credential
 // rotation (seedRotateEvent) and the check of a DNS token (dnsCheckEvent): the generic row would call them CREATE.
 func auditSkip(path string) bool {
-	if strings.Contains(path, "/admin/platform/installations/") && (strings.HasSuffix(path, "/vault/publish") || strings.HasSuffix(path, "/vault/attach") || strings.HasSuffix(path, "/vault/prepare") || strings.HasSuffix(path, "/vault/prepare-claim") || strings.HasSuffix(path, "/vault/enroll-native") || strings.HasSuffix(path, "/vault/continue") || strings.HasSuffix(path, "/vault/abandon")) {
+	// Every Vault action of an installation writes its own synchronous rows.
+	if _, rest, ok := strings.Cut(path, "/admin/platform/installations/"); ok && strings.Contains(rest, "/vault/") {
 		return true
 	}
 	return strings.HasSuffix(path, "/service/proxmox/auth") || strings.HasSuffix(path, "/object-store/test") ||

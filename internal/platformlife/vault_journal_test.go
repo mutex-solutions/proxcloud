@@ -3,6 +3,7 @@ package platformlife
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -26,7 +27,7 @@ func (j *fakeJournal) RoundTrip(r *http.Request) (*http.Response, error) {
 	if !strings.Contains(r.URL.Path, "/fence/") {
 		return j.snapshotStoreFake.RoundTrip(r)
 	}
-	prefix := "/pc-vault-snapshots-pi-1234abcd/fence/" + testVaultCluster + "/"
+	prefix := "/pc-vault-snapshots-" + cmp.Or(j.id, "pi-1234abcd") + "/fence/" + testVaultCluster + "/"
 	if !strings.HasPrefix(r.URL.Path, prefix) || r.URL.Host != "s3.example.invalid:9444" {
 		j.t.Error("journal left the installation")
 	}

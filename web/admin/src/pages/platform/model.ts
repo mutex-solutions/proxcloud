@@ -995,6 +995,7 @@ const CHECK_ACTION: Record<string, string> = {
   "registry-address": "Choose another free address of the load balancer range for the registry in step 1 and save, or free the one the message names.",
   "registry-space": "Before the registry is built: choose a smaller size in step 1 and save, or make room on the boot store.",
   "object-store-claims": "The message names a claim or volume in the platform cluster that a store left or that a store's disk could take, or says that the volumes could not be read. Delete one only when nothing needs its data, then press Check. Or switch the stores off in step 1 and save: no run built them yet.",
+  vault: "Nothing stops an apply. Do what the message says; the actions are in the Managed Vault operator guide.",
   "block-volumes": "Nothing stops the install. Do what the message says; the button is on the Proxmox provider's page under Cloud providers. New clusters then get block volumes, and an existing one gets them with Enable block volumes on the Kubernetes provider's page.",
   images: "For a blocked image, follow the release advice above; a token cannot override the block. For a private image, a version missing from the signed catalog or a rate limit, save a classic GitHub token with read:packages under Integrations.",
 }

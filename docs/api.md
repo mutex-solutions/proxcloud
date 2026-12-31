@@ -3175,6 +3175,20 @@ published, with its disk, from any phase. It answers `200` with `phase` and
 `abandoned`. A `409` says what it will not delete, or that the Vault was
 published. See [Abandon an onboarding](managed-vault-raft-claim.md#abandon-an-onboarding).
 
+Under `/api/v1/admin/platform/installations/{id}/vault` the operator goes on from there:
+
+| Request | Body and answer |
+|---|---|
+| `GET` | Service read permission. `phase`, `next` (what the phase needs), `rev`, `operation`, `sealId`, `workload`, `continuity`, `backup`, `custody`, `lastExport`, `recovery` and `providerId`. No key, login or challenge. |
+| `POST /custody` | `recipient` (one armored OpenPGP public key) and `fingerprint` (its full one). `200` is the encrypted recovery kit as a file. While a kit waits for its answer, a new one needs `confirm`: `REPLACE RECOVERY KIT <installation ID>`. |
+| `POST /custody/confirm` | `answer`, the challenge inside the kit. `200` has `recipient`, `kitSha256` and `confirmedAt`. |
+| `POST /snapshot` | No body. `200` with `running: false` when the snapshot is verified, `202` with `running: true` while it goes on. |
+| `GET /export` | `200` is a tar stream with the trailer `X-Checksum-Sha256`. A stream that is cut off leaves no receipt. |
+
+All but the first need an interactive operator session with service management
+permission, maintenance and the audit log, and write their own audit events. A
+`409` carries the reason. See [the operator guide](managed-vault.md#vault-status).
+
 Omit `vault.native` to leave the separate workload listener off. To select it
 for the completed installation, supply:
 
@@ -3775,7 +3789,7 @@ are several, `errors.details.problems`.
   on; `ok` while it runs), `spec`, `network`, `bridge`, `isolation`, `sandbox-dns` (when sandboxes are enabled and the node networks are known: `fail` if isolation blocks every resolver in `spec.sandbox.dns` or its default `spec.network.dns`, `warn` if only some are blocked or the installed platform has already registered this sandbox deployment), `tenant-network`, `tenant-path`, `csi-vmid`, `sandbox` (present while `spec.sandbox` asks for sandboxes: whether the portal token can make pool `proxcloud-sbx` and open it for the sandbox machines, and whether the pool is free; a warning when the ACL row of a built shared group is gone), `functions-portal` (present while `spec.sandbox.functions` is enabled: `fail` while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as sandbox-proxy would verify it, as on a compose portal in TLS mode `internal` that still serves Traefik's default certificate; `warn` when the API got no certificate from there; the route opens that one TLS connection), `credentials`, `machines`, `kamaji-cpu`, `nodes`, `certificates`, `capacity`,
   `privileges:capi`, `privileges:csi`, `privileges:kubemint`, `mint-scope`, `pool-fence`,
   `token-scope`, `iso-store-visibility`, `boot-iso-grant`, `boot-iso`, `placement`, `boot-store`,
-  `pve-api-rule`, `seed-backup`, `argocd-access`, `images`, `database-price` (from v0.18.0, present while `spec.databases.offer` names an engine: a `warn` when no price
+  `pve-api-rule`, `seed-backup`, `argocd-access`, `images`, `vault` (present while a Vault is recorded, never a `fail`: the phase of [its status](managed-vault.md#vault-status) and what it needs, `ok` when it is ready or published), `database-price` (from v0.18.0, present while `spec.databases.offer` names an engine: a `warn` when no price
   rule matches a version of it that customers can create, or that was not checked), `database-versions` (from v0.18.0, in its place, a `warn`,
   when the databases provider lists only versions of the engine that are out of support, so nobody can create one), `block-volumes` (always there, `ok` or `warn`: whether tenant
   clusters get block volumes, with the text of `GET /api/v1/admin/service/{id}/block-volumes`), and while `spec.objectStore` is enabled with the platform

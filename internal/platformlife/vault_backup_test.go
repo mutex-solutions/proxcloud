@@ -3,6 +3,7 @@ package platformlife
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -62,6 +63,7 @@ func snapshotArchive(t *testing.T, size int, sealed bool) fakeSnapshot {
 type snapshotStoreFake struct {
 	t                                  *testing.T
 	mode                               string
+	id, seal                           string // empty: the fixture's
 	buf                                bytes.Buffer
 	path                               string
 	parts                              []int
@@ -74,14 +76,14 @@ func (s *snapshotStoreFake) RoundTrip(r *http.Request) (*http.Response, error) {
 	if s.path == "" {
 		s.path = r.URL.Path
 	}
-	if r.URL.Scheme != "https" || r.URL.Host != "s3.example.invalid:9444" || r.URL.Path != s.path || !strings.HasPrefix(s.path, "/pc-vault-snapshots-pi-1234abcd/snapshots/"+testVaultCluster+"/generation-1/") {
+	if r.URL.Scheme != "https" || r.URL.Host != "s3.example.invalid:9444" || r.URL.Path != s.path || !strings.HasPrefix(s.path, "/pc-vault-snapshots-"+cmp.Or(s.id, "pi-1234abcd")+"/snapshots/"+testVaultCluster+"/"+cmp.Or(s.seal, "generation-1")+"/") {
 		s.t.Error("unexpected store route")
 	}
 	role := "write"
 	if r.Method == "GET" {
 		role = "read"
 	}
-	if !strings.Contains(r.Header.Get("Authorization"), "Credential=pc-vault-"+role+"-pi-1234abcd/") {
+	if !strings.Contains(r.Header.Get("Authorization"), "Credential=pc-vault-"+role+"-"+cmp.Or(s.id, "pi-1234abcd")+"/") {
 		s.t.Error("wrong store principal")
 	}
 	if len(r.TransferEncoding) != 0 {
