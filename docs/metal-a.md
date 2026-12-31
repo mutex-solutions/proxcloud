@@ -159,6 +159,33 @@ A first success returns `201` with the observed gateway. `GET /leases/{id}/netwo
 
 The address remains held on return, quarantine, disable and when the API flag is turned off. It blocks VNet deletion and subnet changes; provider deletion and operator changes of provider network/connection identity are fenced. VM orphan cleanup cannot release it. Only evidence-backed permanent retirement releases the matching IPAM row, in the same transaction. If ownership cannot be confirmed, retirement fails: reconcile instead of deleting the IPAM row. Do not roll back any API or cleanup worker to a version without these guards while a binding is open.
 
+## Stage A port VM requirements
+
+The Proxmox provider supports a dedicated port VM. **The ledger routes above do not start or attach it.** Neither a saved address nor a successful node qualification opens a wire. Leave the physical machine powered off and isolated until the attachment controller has verified the path.
+
+- Reserve the `proxcloud-metal` pool for ports. The provider's project pool prefix must not match that name. Do not move ports into project pools, add them to HA or backup jobs, or clone them. A `pc-metal-` tag does not exempt a project VM from quota or billing.
+- Publish a NIC-free Debian 13 template on the pinned node with the QEMU guest agent, Python 3, systemd and `iproute2` (`tc` with `flower` and `mirred`). Use a single `scsi0` system disk on block storage, with at most the generated `ide2` cloud-init drive. Allow 1 vCPU and 512 MiB per port. The VM does not start automatically.
+- Give each machine its own untagged access port. Reject tagged input at the switch. Carry its wire VLAN only to the pinned node with the wire guard installed. Set the machine and `wire.mtu` to the tested path MTU; the EVPN zone must support it.
+
+Both virtual links start down. Before opening them the provider checks the live and pending configuration, the project's default security group, the leased IPv4 `/32`, MAC filtering and the guest's forwarding rules in both directions. The guest has no data address. It forwards only IPv4 and ARP for this assignment, not IPv6 or DHCP server traffic. A short wire check reports whether the machine and gateway were seen; it does not prove application access.
+
+The machine is not yet a member of the default security group for rules that name a group as their source. To allow its traffic to a server, use its leased address as the source.
+
+### When an operation is refused
+
+The refusal names the check that failed. A recorded port blocks release of its address until its deletion is verified. A delete can be repeated: once the VM and its disks are gone, the next try releases the port.
+
+- **A configuration change is pending.** The port can be neither opened nor deleted. Revert the pending change on the VM's Hardware or Options tab in Proxmox, then try again.
+- **The ownership could not be verified.** The provider, pool, node, generation, creation stamp, UUID or disks differ from the saved record. Isolate the wire at the switch and find out what changed. Do not adopt or destroy a VM by number or tag alone.
+- **The VM is gone but its storage is not confirmed free.** Look at the volumes named `vm-<number>-…` on the named storage. Remove one only if it belonged to the port, then repeat the delete.
+- **Another VM took the number of a deleted port.** Move that VM to another number, for example with a backup and restore, then repeat the delete.
+- **An unrecorded clone of an interrupted attach.** A failed attach removes its own clone. Only a stop of the API at the wrong moment, or a failed removal, leaves one. The message gives its number and its name. Remove that VM in Proxmox only if all of these are true:
+  - it is in the `proxcloud-metal` pool and has exactly the name in the message, `pc-metal-<lease>-<generation>-<creation stamp>`;
+  - it is stopped, unlocked and no task is running on it;
+  - it has no network device, or every network device is disconnected (`link_down=1`).
+
+  Then repeat the attach. If one of them is not true, keep the VM and isolate the wire first.
+
 ## Optional: compare an offline lease to an Ironic node record
 
 This operator check is for a dedicated Stage A machine expected to be `manageable` and off. It compares **records**, not hardware. It does not deploy, discover a machine, verify a handover, check controller history, or qualify a site's install or cleaning path.

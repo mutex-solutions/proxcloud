@@ -151,6 +151,9 @@ func (s *Service) EnsureProjectPool(ctx context.Context, projectID string) (stri
 // Fail-closed: the first VM that refuses to die aborts the teardown so the caller
 // reports incomplete deprovisioning (ceph teardown discipline).
 func (s *Service) TeardownProjectPool(ctx context.Context, pool string) error {
+	if err := refuseMetalPort(pool, ""); err != nil {
+		return err
+	}
 	if s.HolderOperations != nil {
 		project, err := s.holderProjectForPool(pool)
 		if err != nil {

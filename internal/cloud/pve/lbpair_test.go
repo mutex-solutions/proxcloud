@@ -232,6 +232,10 @@ func (f *fwFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api2/json/nodes/"), "/")
+	if r.Method == "GET" && len(parts) == 4 && parts[3] == "config" {
+		fmt.Fprint(w, `{"data":{"tags":"pc-lb-pair"}}`)
+		return
+	}
 	// <node>/qemu/<vmid>/firewall/<rules|ipset>[/<x>[/<y>]]
 	if len(parts) < 5 || parts[1] != "qemu" || parts[3] != "firewall" {
 		http.Error(w, `{"errors":{"path":"no fake"}}`, http.StatusInternalServerError)

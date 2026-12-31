@@ -363,6 +363,9 @@ func (s *Service) createServerBackup(ctx context.Context, projectID, externalID,
 	if err != nil {
 		return err
 	}
+	if err := refuseMetalPort(vm.Pool, cfg.Str("tags")); err != nil {
+		return err
+	}
 	if !StorageHasRoom(nodeStorage, int64(diskGbOf(cfg))<<30, headroomPct) {
 		return conflictf("Backup storage %s has no room for server %s right now. Try again later", store, vm.Name)
 	}
@@ -606,6 +609,9 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 	backup, err := s.C.BackupConfig(ctx, vm.Node, volid)
 	if err != nil {
 		return time.Time{}, backupDenied(err, store)
+	}
+	if err := refuseMetalPort("", backup.Str("tags")); err != nil {
+		return time.Time{}, err
 	}
 	var tagsBefore string
 	check := func() error {

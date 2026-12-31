@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
@@ -240,5 +242,61 @@ func TestMetalAConcurrentExclusivityAndDeletion(t *testing.T) {
 		if err != nil || herr != nil || p.Deleting() && held != "" {
 			t.Fatalf("race %d: inconsistent project or hold: %+v %s %v %v", i, p, held, err, herr)
 		}
+	}
+}
+
+func TestMetalPortIdentityHoldsAddress(t *testing.T) {
+	ctx, db, s, _, _ := metalFixture(t)
+	metalProject(t, ctx, db, "p")
+	m := metalEnroll(t, ctx, s, 1)
+	l, _, err := s.Reserve(ctx, metal.Reservation{ProjectID: "p", MachineID: m.ID, RequestID: "req", ApprovalRef: "ok"}, "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := s.BindNetwork(ctx, l.ID, metal.NetworkRequest{ProjectID: "p", Generation: l.Generation, Revision: l.Revision, ServiceID: "pve", VNet: "v1", CIDR: "10.1.2.0/24", IP: "10.1.2.9"}, "10.1.2.1", "operator", func(context.Context) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.PortIdentity(ctx, l.ID); err != nil || got != nil {
+		t.Fatalf("new binding: %v %v", got, err)
+	}
+	id := pve.MetalPortIdentity{MetalPortSpec: pve.MetalPortSpec{LeaseID: l.ID, ProjectID: "p", Generation: l.Generation, ServiceID: b.ServiceID, Node: m.Identity.ProxmoxNode, ClusterCA: "ca", MAC: m.Identity.DataMAC, WireVLAN: m.Identity.WireVLAN, VNet: b.VNet, CIDR: b.CIDR, IP: b.IP, Gateway: b.Gateway}, Pool: pve.MetalPortPool, VMID: 210, UUID: "21259988-4acf-4321-84c3-d364c4ef8054", Stamp: "123", Disks: map[string]string{"scsi0": "disks:vm-210-disk-0"}}
+	if err := s.SavePortIdentity(ctx, id); !errors.Is(err, metal.ErrConflict) {
+		t.Fatalf("before handover: %v", err)
+	}
+	obs := &metal.Observation{Identity: m.Identity, PoweredOff: true, ForwardingClosed: true, PreviousPathGone: true}
+	step := func(action metal.Action, rev int64, o *metal.Observation) error {
+		_, _, err := s.Advance(ctx, l.ID, metal.Transition{ProjectID: "p", Generation: l.Generation, Revision: rev, Action: action, EvidenceRef: string(action), Observation: o}, "operator")
+		return err
+	}
+	if err := step(metal.VerifyHandover, 1, obs); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SavePortIdentity(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	other := id
+	other.UUID = "another"
+	if err := s.SavePortIdentity(ctx, other); !errors.Is(err, metal.ErrConflict) {
+		t.Fatal("overwrote assignment", err)
+	}
+	if err := s.ForgetPortIdentity(ctx, other); !errors.Is(err, metal.ErrConflict) {
+		t.Fatal("forgot wrong assignment", err)
+	}
+	if got, err := metal.New(db).PortIdentity(ctx, l.ID); err != nil || !reflect.DeepEqual(got, &id) {
+		t.Fatalf("restart: %v %v", got, err)
+	}
+	if err := step(metal.BeginReturn, 2, nil); err != nil {
+		t.Fatal(err)
+	}
+	obs.SanitizationRefs = map[string]string{m.Identity.DiskSerials[0]: "SAN-1", m.Identity.DiskSerials[1]: "SAN-2"}
+	if err := step(metal.Retire, 3, obs); !errors.Is(err, metal.ErrConflict) {
+		t.Fatal("retired with port", err)
+	}
+	if err := s.ForgetPortIdentity(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := step(metal.Retire, 3, obs); err != nil {
+		t.Fatal(err)
 	}
 }

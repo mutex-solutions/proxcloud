@@ -181,6 +181,9 @@ func (s *Service) DenyEgress(ctx context.Context, node string, vmid int) ([]stri
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseMetalPort("", cfg.Str("tags")); err != nil {
+		return nil, err
+	}
 	resolvers, err := s.EgressResolvers(ctx, node, cfg)
 	if err != nil {
 		return nil, err
@@ -206,6 +209,9 @@ func (s *Service) DenyEgress(ctx context.Context, node string, vmid int) ([]stri
 // AllowEgress opens a server's outbound traffic again: policy_out ACCEPT first (a failure changes nothing), then the
 // platform's rules go. Rules left by a failure after the first step are ACCEPTs under an ACCEPT policy: no opening.
 func (s *Service) AllowEgress(ctx context.Context, node string, vmid int) error {
+	if err := s.genericFirewallTarget(ctx, node, vmid); err != nil {
+		return err
+	}
 	if err := s.writeOpenEgress(ctx, node, vmid); err != nil {
 		return err
 	}

@@ -732,6 +732,9 @@ func boundTo(ctx context.Context, vmid int) *vmBinding {
 // sameVM refuses vm, whose config was just read as cfg, when ctx is bound to its number (BindVM) and it is not the VM the
 // operation began with, or is one the binding's check refuses. A VM that a failed restore cut down has no uuid and no tags.
 func sameVM(ctx context.Context, vm *ClusterResource, cfg VMConfig) error {
+	if err := refuseMetalPort(vm.Pool, cfg.Str("tags")); err != nil {
+		return err
+	}
 	b := boundTo(ctx, vm.VMID)
 	if b == nil {
 		return nil
@@ -780,6 +783,9 @@ func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (
 			if rows[i].Pool != pool {
 				return nil, fmt.Errorf("%w: vm %d is not in project pool %s", ErrNotInProject, vmid, pool)
 			}
+			if err := refuseMetalPort(rows[i].Pool, rows[i].Tags); err != nil {
+				return nil, err
+			}
 			// cluster/resources lags a just-finished task by seconds: pool and node come
 			// from it, power state, name and config from the node itself (when it answers).
 			r := &rows[i]
@@ -798,6 +804,9 @@ func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (
 						r.Status = "paused"
 					}
 				}
+			}
+			if err := refuseMetalPort(r.Pool, r.Tags); err != nil {
+				return nil, err
 			}
 			// A VM whose create has not finished is nobody's server yet (building.go). The list keeps the build name
 			// for seconds after the create's rename: its name counts only when the node could not be asked.

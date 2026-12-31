@@ -104,6 +104,8 @@ CREATE TABLE IF NOT EXISTS metal_network_bindings (
   vnet text NOT NULL,
   binding jsonb NOT NULL
 );
+ALTER TABLE metal_network_bindings ADD COLUMN IF NOT EXISTS port_identity jsonb;
+CREATE UNIQUE INDEX IF NOT EXISTS metal_port_vm ON metal_network_bindings (service_id, (port_identity->>'VMID')) WHERE port_identity IS NOT NULL;
 CREATE INDEX IF NOT EXISTS metal_network_provider ON metal_network_bindings (service_id, vnet);
 CREATE TABLE IF NOT EXISTS metal_worker_intents (
   id text PRIMARY KEY, lease_id text NOT NULL REFERENCES metal_leases(id), generation bigint NOT NULL,

@@ -346,6 +346,9 @@ func (s *Service) CheckFirewall(ctx context.Context) (reason, warning string, er
 // stays: a VM outside the project pools, and a group with another form of id. So does everything while the cluster holds
 // no group of the product at all: that is a lost firewall file, and once it is back the references are right again.
 func (s *Service) dropMissingGroup(ctx context.Context, vm ClusterResource, group string) bool {
+	if refuseMetalPort(vm.Pool, vm.Tags) != nil {
+		return false
+	}
 	if project, ok := strings.CutPrefix(vm.Pool, s.PoolPrefix); !ok || project == "" || !tenantGroupID.MatchString(group) {
 		return false
 	}
@@ -731,6 +734,9 @@ func (s *Service) SecureVM(ctx context.Context, node string, vmid int) error {
 	if err != nil {
 		return err
 	}
+	if err := refuseMetalPort("", cfg.Str("tags")); err != nil {
+		return err
+	}
 	opts := vmFirewallOptions
 	if LBOfTags(cfg.Str("tags")) != "" {
 		opts = applianceFirewallOptions
@@ -770,7 +776,7 @@ func (s *Service) SecureVM(ctx context.Context, node string, vmid int) error {
 		if dhcpZone[zone] && opts["dhcp"] == "1" {
 			cidrs = append(cidrs, "0.0.0.0")
 		}
-		if err := s.SetIPFilter(ctx, node, vmid, key, cidrs); err != nil {
+		if err := s.setIPFilter(ctx, node, vmid, key, cidrs); err != nil {
 			return err
 		}
 	}
@@ -781,6 +787,21 @@ func (s *Service) SecureVM(ctx context.Context, node string, vmid int) error {
 // it already does). A changed set is dropped and rebuilt: for that instant the
 // NIC is fail-closed, never open.
 func (s *Service) SetIPFilter(ctx context.Context, node string, vmid int, nic string, cidrs []string) error {
+	if err := s.genericFirewallTarget(ctx, node, vmid); err != nil {
+		return err
+	}
+	return s.setIPFilter(ctx, node, vmid, nic, cidrs)
+}
+
+func (s *Service) genericFirewallTarget(ctx context.Context, node string, vmid int) error {
+	cfg, err := s.C.GetVMConfigCurrent(ctx, node, vmid)
+	if err != nil {
+		return err
+	}
+	return refuseMetalPort("", cfg.Str("tags"))
+}
+
+func (s *Service) setIPFilter(ctx context.Context, node string, vmid int, nic string, cidrs []string) error {
 	name := "ipfilter-" + nic
 	sets, err := s.C.ListVMIPSets(ctx, node, vmid)
 	if err != nil {
@@ -828,6 +849,9 @@ func (s *Service) SetIPFilter(ctx context.Context, node string, vmid int, nic st
 // dropped: an address answers only while it is in both appliances' sets (spike, 2026-11-21), so a dropped and rebuilt
 // set would cut every address of the balancer for the time it takes. Entries are host addresses.
 func (s *Service) AddIPFilterEntries(ctx context.Context, node string, vmid int, nic string, hosts []string) (extra []string, err error) {
+	if err := s.genericFirewallTarget(ctx, node, vmid); err != nil {
+		return nil, err
+	}
 	name := "ipfilter-" + nic
 	sets, err := s.C.ListVMIPSets(ctx, node, vmid)
 	if err != nil {
@@ -866,6 +890,9 @@ func (s *Service) AddIPFilterEntries(ctx context.Context, node string, vmid int,
 
 // RemoveIPFilterEntries takes hosts out of the VM's ipfilter-<nic> set, one entry at a time.
 func (s *Service) RemoveIPFilterEntries(ctx context.Context, node string, vmid int, nic string, hosts []string) error {
+	if err := s.genericFirewallTarget(ctx, node, vmid); err != nil {
+		return err
+	}
 	for _, h := range hosts {
 		if err := s.C.DeleteVMIPSetEntry(ctx, node, vmid, "ipfilter-"+nic, strings.TrimSuffix(h, "/32")); err != nil {
 			return err
@@ -1139,6 +1166,12 @@ func (s *Service) VMSecurityGroups(ctx context.Context, projectID, serverExtID s
 // the clones and holders a server list leaves out (a clone carries its source's rules). One that cannot be read
 // refuses, since it may be one of them.
 func (s *Service) poolFirewallVMs(ctx context.Context, projectID string) ([]ClusterResource, error) {
+	return s.firewallVMs(ctx, projectID, false)
+}
+
+// A port references the default group from outside the project pool. Count
+// it for delete admission only, never for list, teardown or group rewrites.
+func (s *Service) firewallVMs(ctx context.Context, projectID string, includePorts bool) ([]ClusterResource, error) {
 	rows, err := s.C.ClusterResources(ctx, "vm")
 	if err != nil {
 		return nil, err
@@ -1146,7 +1179,7 @@ func (s *Service) poolFirewallVMs(ctx context.Context, projectID string) ([]Clus
 	pool := s.PoolFor(projectID)
 	var out []ClusterResource
 	for _, r := range rows {
-		if r.Type != "qemu" || r.Pool != pool {
+		if r.Type != "qemu" || r.Pool != pool && !(includePorts && r.Pool == MetalPortPool) {
 			continue
 		}
 		if rowUnread(r) {
@@ -1161,7 +1194,7 @@ func (s *Service) poolFirewallVMs(ctx context.Context, projectID string) ([]Clus
 // group without complaint, and the node of a VM left naming it stops applying firewall changes (spike V9). With
 // exceptCluster the cluster's own workers do not count: the platform asking before it takes the group off them.
 func (s *Service) groupUsers(ctx context.Context, projectID, groupID, exceptCluster string) ([]string, error) {
-	vms, err := s.poolFirewallVMs(ctx, projectID)
+	vms, err := s.firewallVMs(ctx, projectID, true)
 	if err != nil {
 		return nil, err
 	}
@@ -1175,6 +1208,9 @@ func (s *Service) groupUsers(ctx context.Context, projectID, groupID, exceptClus
 			return nil, err
 		}
 		if slices.ContainsFunc(rules, func(r FirewallRule) bool { return r.Type == "group" && r.Action == groupID }) {
+			if vm.Pool == MetalPortPool {
+				return nil, conflictf("This security group is in use by a Metal port")
+			}
 			users = append(users, vm.Name)
 		}
 	}

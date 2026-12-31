@@ -33,6 +33,9 @@ func LBOfTags(tags string) string { return TagValue(tags, tagLBPref) }
 // refuseAppliance is the check on any VM a tenant's request names as a target: a disk moved onto a balancer's VM
 // cannot be detached and goes with the balancer, and an image of it would carry its tag.
 func refuseAppliance(vm *ClusterResource) error {
+	if err := refuseMetalPort(vm.Pool, vm.Tags); err != nil {
+		return err
+	}
 	if LBOfTags(vm.Tags) != "" {
 		return conflictf("This server belongs to a load balancer. Change or delete the load balancer instead")
 	}
@@ -1062,6 +1065,9 @@ func (s *Service) HAProxyServing(ctx context.Context, node string, vmid int, has
 // in before old ones leave, so a port that stays never closes. Every other rule is deleted: the sandbox entry
 // appliance owns its VM's rules whole. A load balancer uses SetLBRules.
 func (s *Service) SetVMInboundPorts(ctx context.Context, node string, vmid int, ports []int) error {
+	if err := s.genericFirewallTarget(ctx, node, vmid); err != nil {
+		return err
+	}
 	base := vmFirewallPath(node, vmid) + "/rules"
 	var rules []FirewallRule
 	if err := s.C.get(ctx, base, nil, &rules); err != nil {
@@ -1187,6 +1193,9 @@ func lbRuleKey(r FirewallRule) string {
 // rules go in first and extra ones leave after, so a port that stays never closes; a rule with any other comment is
 // never touched.
 func (s *Service) SetLBRules(ctx context.Context, node string, vmid int, want []FirewallRule) error {
+	if err := s.genericFirewallTarget(ctx, node, vmid); err != nil {
+		return err
+	}
 	rules, err := s.C.ListVMFirewallRules(ctx, node, vmid)
 	if err != nil {
 		return err

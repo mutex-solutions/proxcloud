@@ -167,12 +167,17 @@ func (s *Store) BindNetwork(ctx context.Context, id string, in NetworkRequest, g
 func addressID(b NetworkBinding) string { return b.ServiceID + "/" + b.VNet + "/" + b.IP }
 
 func (s *Store) releaseNetwork(ctx context.Context, tx pgx.Tx, l Lease) error {
-	b, err := scanBinding(tx.QueryRow(ctx, `SELECT binding FROM metal_network_bindings WHERE lease_id=$1`, l.ID))
-	if errors.Is(err, ErrNotFound) {
+	var b NetworkBinding
+	var port bool
+	err := tx.QueryRow(ctx, `SELECT binding, port_identity IS NOT NULL FROM metal_network_bindings WHERE lease_id=$1 FOR UPDATE`, l.ID).Scan(&b, &port)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil // a ledger-only assignment never held an address
 	}
 	if err != nil {
 		return err
+	}
+	if port {
+		return fmt.Errorf("%w: delete the Metal port before releasing its address", ErrConflict)
 	}
 	if b.LeaseID != l.ID || b.ProjectID != l.ProjectID || b.Generation != l.Generation {
 		return fmt.Errorf("%w: Metal binding identity cannot be confirmed", ErrConflict)

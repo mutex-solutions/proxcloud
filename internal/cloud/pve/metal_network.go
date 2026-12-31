@@ -14,6 +14,10 @@ import (
 // network for the pinned node. This is control-plane readback, not wire or
 // firewall qualification. Hold the portal SDN lock across readback and binding.
 func (s *Service) CheckMetalVNet(ctx context.Context, projectID, vnetID, cidr, node string) error {
+	return s.checkMetalVNet(ctx, projectID, vnetID, cidr, node, 0)
+}
+
+func (s *Service) checkMetalVNet(ctx context.Context, projectID, vnetID, cidr, node string, mtu int) error {
 	pending := url.Values{"pending": {"1"}}
 	var vnets []SDNVnet
 	if err := s.C.get(ctx, "/cluster/sdn/vnets", pending, &vnets); err != nil {
@@ -39,6 +43,9 @@ func (s *Service) CheckMetalVNet(ctx context.Context, projectID, vnetID, cidr, n
 	z := slices.IndexFunc(zones, func(z SDNZone) bool { return z.Zone == vnet.Zone })
 	if z < 0 || zones[z].Type != "evpn" || zones[z].State != "" || zones[z].Pending != nil || zones[z].hasDHCP() {
 		return conflictf("Metal requires an applied EVPN zone without DHCP")
+	}
+	if zones[z].MTU < mtu {
+		return conflictf("Metal requires a VNet that carries the qualified path MTU")
 	}
 	if members := zones[z].Nodes; members != "" && !slices.Contains(strings.Split(members, ","), node) {
 		return conflictf("Metal pinned node is not a member of the EVPN zone")

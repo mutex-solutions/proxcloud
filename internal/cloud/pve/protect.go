@@ -217,6 +217,9 @@ func (s *Service) ProtectionReady(ctx context.Context) (ready bool, reason strin
 // shared storage (shared = true). It returns the storages involved. PVE fails the whole job on one disk it cannot
 // replicate, and a disk left out of replication would be missing after a failover, so a mix is refused.
 func (s *Service) ProtectableDisks(ctx context.Context, vm *ClusterResource, cfg VMConfig) (storages map[string]bool, shared bool, err error) {
+	if err := refuseMetalPort(vm.Pool, cfg.Str("tags")); err != nil {
+		return nil, false, err
+	}
 	if mediaStateOf(cfg) > 0 {
 		return nil, false, conflictf("Protection is not qualified for servers with ISO firmware state")
 	}
@@ -497,6 +500,9 @@ func (s *Service) disableProtectionOn(ctx context.Context, vm *ClusterResource) 
 	if err != nil {
 		return err
 	}
+	if err := refuseMetalPort(vm.Pool, cfg.Str("tags")); err != nil {
+		return err
+	}
 	if _, guarded := ctx.Value(guardedRolesKey{}).(guardedRoles); guarded {
 		if err := sameVM(ctx, vm, cfg); err != nil {
 			return err
@@ -651,6 +657,9 @@ func (s *Service) ReconcileProtection(ctx context.Context, r ClusterResource) (m
 
 // reconcileProtection also says whether the job's status could be read: the state reports it as never synced if not.
 func (s *Service) reconcileProtection(ctx context.Context, r ClusterResource) (pr map[string]any, statusRead bool, err error) {
+	if err := refuseMetalPort(r.Pool, r.Tags); err != nil {
+		return nil, false, err
+	}
 	if r.Pool == stagingPool {
 		pool, err := s.holderPool(ctx, r.Pool)
 		if err != nil {
@@ -943,11 +952,17 @@ func (s *Service) MigrateServer(ctx context.Context, vmid int, target string) er
 	}
 	for _, r := range rows {
 		if r.Type == "qemu" && r.VMID == vmid {
+			if err := refuseMetalPort(r.Pool, r.Tags); err != nil {
+				return err
+			}
 			if r.Node == target {
 				return conflictf("The server is already on node %s", target)
 			}
 			cfg, err := s.C.GetVMConfig(ctx, r.Node, vmid)
 			if err != nil {
+				return err
+			}
+			if err := refuseMetalPort(r.Pool, cfg.Str("tags")); err != nil {
 				return err
 			}
 			if err := refuseAttachedMedia(cfg); err != nil {
