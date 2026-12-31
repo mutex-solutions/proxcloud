@@ -67,7 +67,8 @@ tenantCharts:                      # what the providers pin for new tenant clust
 # without one (in cnpg's namespace); every other addition is refused.
 # `db-mariadb`: mariadb in spec.databases.engines (an engine's operator runs in group dbaas, in the namespace the
 # database chart's NetworkPolicy lets in: internal/platformlife/databases.go). `registry`: spec.registry enabled
-# (internal/platformlife/registry.go). `sandbox`: spec.sandbox with placement
+# (internal/platformlife/registry.go); its mirrors and image reports need the registry chart at 0.3.0 or newer. `vault`:
+# spec.vault, which only the Vault actions write (internal/platformlife/vault.go). `sandbox`: spec.sandbox with placement
 # shared; with separate the sandbox cluster's own chart installs the same
 # chart inside pc-sandbox, by tenantCharts.kubernetes). Sandboxes also need pc-platform and tenantCharts.kubernetes
 # at 0.1.18 or newer, the first cluster chart that gives a node group a pool, an address range and DNS servers;
@@ -83,6 +84,7 @@ tenantCharts:                      # what the providers pin for new tenant clust
 # 0.2.5 is the first whose sandbox-proxy and runtime are built with Go 1.27.5 and x/net v0.64.0 (the two image lines);
 # 0.2.6 is the first whose warming deny-all Cilium accepts (one empty ingress and egress rule, the policy alone, #857);
 # 0.2.7 is the first whose sandbox-proxy asks again after a 404 that is not the portal's own (the proxy image alone, #1179);
+# 0.3.1 is the first that takes function builds, which also need images.functionFetch;
 # values: Helm values the component always gets.
 components:
   - name: argocd
@@ -255,8 +257,8 @@ components:
     cluster: workload
     wave: 4                        # after cert-manager (its certificate), proxmox-csi (its volume) and platform (the MetalLB pool)
     namespace: registry            # the only one its chart runs in
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-registry, version: 0.2.0, digest: sha256:bb5f5a2395198fcf433f72b52ec68dc432142471e4db10410dc15cfd5eaecd65}
-    upgradeFrom: ["0.1.0"]
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-registry, version: 0.3.0, digest: sha256:4a7bf3a96721abd6d9a4056717c8729882f04b00514234bd60296b2acf848dda}
+    upgradeFrom: ["0.1.0", "0.2.0"]
     group: system
     stateful: true
     feature: registry
@@ -268,10 +270,18 @@ components:
     group: dbaas
     evictAfterSeconds: 30
     feature: db-mariadb
+  - name: vault                    # OpenBao for the projects, only with spec.vault, which the Vault installation of the admin portal writes (feature vault, docs/managed-vault.md)
+    cluster: workload
+    wave: 4                        # after cert-manager, proxmox-csi, metallb, platform and services-gateway (BOM.Validate)
+    namespace: vault
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-vault, version: 0.5.0, digest: sha256:e8be2c30729224193e69d4272756767aa38dfded586b44bff1bcba848d6bffe1}
+    group: system
+    stateful: true
+    feature: vault
   - name: sandbox                  # gVisor sandboxes on the node group `sandbox`, only with spec.sandbox, and functions on them with spec.sandbox.functions (docs/managed-services.md)
     cluster: workload
     wave: 4
     namespace: sandbox-system
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-sandbox, version: 0.3.0, digest: sha256:39ad26f27f82b07a27285e23128122b575112a682e75cd35eb2586bc66895a4d}
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-sandbox, version: 0.3.2, digest: sha256:7bc45a63e94a9280d1162da8235247f5c44f630ceb819daea25de399b69eaadd}
     upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7", "0.3.0"]
     feature: sandbox

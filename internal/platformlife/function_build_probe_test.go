@@ -28,9 +28,9 @@ func TestFunctionBuildProbeInventory(t *testing.T) {
 	}
 }
 func TestFunctionBuildProbeConsent(t *testing.T) {
-	b, err := Current()
-	if err != nil {
-		t.Fatal(err)
+	b, ok := Lookup(previousSHA256["0.19.1"]) // sandbox chart 0.3.0 and no helper
+	if !ok {
+		t.Fatal("this build does not embed the 0.19.1 BOM")
 	}
 	in := Installation{ProvisionedBy: "portal"}
 	in.Spec.Sandbox = &SandboxSpec{Placement: SandboxShared, Functions: &SandboxFunctions{Enabled: true, Builds: &FunctionBuildSettings{Enabled: true}}}
@@ -41,6 +41,9 @@ func TestFunctionBuildProbeConsent(t *testing.T) {
 	in.Spec.Sandbox.Functions.Builds.AcknowledgeSharedNode = true
 	if why := in.functionBuildProblem(b.BOM); !strings.Contains(why, "pinned") {
 		t.Fatal(why)
+	}
+	if why := in.functionBuildProblem(embedded(t)); why != "" {
+		t.Fatalf("this build's BOM refuses function builds: %s", why)
 	}
 	pinned := functionsBOM(t)
 	pinned.Images.FunctionFetch = "ghcr.io/mutex-solutions/proxcloud-function-fetch:dev-0123456@sha256:" + strings.Repeat("a", 64)

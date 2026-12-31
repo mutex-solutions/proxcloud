@@ -110,7 +110,7 @@ func TestApplyWithARunningVault(t *testing.T) {
 	// The second one is the Retry of an Apply that failed.
 	for _, phase := range []string{PhaseReady, PhaseFailed} {
 		in := apply(phase, "complete")
-		if got := row(in); got.Version != "0.1.0" || !got.AppliedAt.After(*row(was).AppliedAt) || in.Status.Phase != PhaseReady || !in.vaultRuntimeMatches() {
+		if got := row(in); got.Version != "0.5.0" || !got.AppliedAt.After(*row(was).AppliedAt) || in.Status.Phase != PhaseReady || !in.vaultRuntimeMatches() {
 			t.Fatalf("after an apply from %s: %+v, %s", phase, got, in.Status.Phase)
 		}
 	}
@@ -120,7 +120,7 @@ func TestApplyWithARunningVault(t *testing.T) {
 	}
 
 	// A new chart is synced, but the voter goes on with the old one until its pod is made again.
-	chart.Version, chart.Digest = "0.1.1", "sha256:"+strings.Repeat("2", 64)
+	chart.Version, chart.Digest = "0.5.1", "sha256:"+strings.Repeat("2", 64)
 	name := "bao-" + was.ID
 	set := map[string]any{"metadata": map[string]any{"generation": 2}, "status": map[string]any{"observedGeneration": 2, "updateRevision": "new"}}
 	pod := func(revision string) map[string]any {
@@ -129,11 +129,11 @@ func TestApplyWithARunningVault(t *testing.T) {
 	}
 	p.wl.put("/apis/apps/v1/namespaces/vault/statefulsets/"+name, set)
 	p.wl.put("/api/v1/namespaces/vault/pods/"+name+"-0", pod("old"))
-	if in := apply(PhaseReady, "complete"); row(in).Version != "0.1.0" || in.vaultRuntimeMatches() || !strings.Contains(p.stage(stageDone).Message, "still runs chart 0.1.0") {
+	if in := apply(PhaseReady, "complete"); row(in).Version != "0.5.0" || in.vaultRuntimeMatches() || !strings.Contains(p.stage(stageDone).Message, "still runs chart 0.5.0") {
 		t.Fatalf("a sync counted as a rollout: %+v %q", row(in), p.stage(stageDone).Message)
 	}
 	p.wl.put("/api/v1/namespaces/vault/pods/"+name+"-0", pod("new"))
-	if in := apply(PhaseReady, "complete"); row(in).Version != "0.1.1" || !in.vaultRuntimeMatches() {
+	if in := apply(PhaseReady, "complete"); row(in).Version != "0.5.1" || !in.vaultRuntimeMatches() {
 		t.Fatalf("the rollout is not recorded: %+v", row(in))
 	}
 

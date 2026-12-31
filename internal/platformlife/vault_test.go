@@ -8,16 +8,21 @@ import (
 	"time"
 )
 
-// The product BOM stays untouched. Simulate a future digest-pinned chart to
-// exercise the existing application renderer and the local chart together.
+// vaultBOM is this build's BOM, which pins the Vault chart.
 func vaultBOM(t *testing.T) *BOM {
 	t.Helper()
 	b := embedded(t)
-	b.Components = append(b.Components, Component{
-		Name: FeatureVault, Feature: FeatureVault, Namespace: FeatureVault, Cluster: ClusterWorkload, Wave: 4,
-		Install: InstallApplication, Group: GroupSystem, Stateful: true,
-		Chart: Chart{Repo: ownRepo + "charts", Name: vaultChart, Version: "0.1.0", Digest: "sha256:" + strings.Repeat("1", 64)},
-	})
+	if c := b.Feature(FeatureVault); c == nil || c.Chart.Version != "0.5.0" || len(c.UpgradeFrom) != 0 {
+		t.Fatalf("the Vault component: %+v", c)
+	}
+	return b
+}
+
+// withoutVault is this build's BOM as a release before Vault would have it.
+func withoutVault(t *testing.T) *BOM {
+	t.Helper()
+	b := copyBOM(embedded(t))
+	b.Components = slices.DeleteFunc(b.Components, func(c Component) bool { return c.Name == FeatureVault })
 	return b
 }
 
@@ -65,7 +70,7 @@ func TestVaultApplicationPreview(t *testing.T) {
 	in := vaultInput(t)
 	for _, spec := range []Spec{{}, {ObjectStore: in.ObjectStore}} {
 		off := b.For(spec)
-		if off.Feature(FeatureVault) != nil || !reflect.DeepEqual(off, embedded(t).For(spec)) {
+		if off.Feature(FeatureVault) != nil || !reflect.DeepEqual(off, withoutVault(t).For(spec)) {
 			t.Fatal("Vault changed the installed BOM")
 		}
 	}

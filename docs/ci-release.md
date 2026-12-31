@@ -869,18 +869,25 @@ manifest names that same provider build. `main` pins `proxcloud-capmox` `v0.9.2-
 
 The three `0.19.0` BOMs, candidates included, pin the published `proxcloud-services-gateway` `0.5.1` (`upgradeFrom` as in `0.18.1`, plus `0.4.2`),
 `proxcloud-registry` `0.2.0` (from `0.1.0`) and `proxcloud-sandbox` `0.3.0` (from `0.1.0` and `0.2.1` through `0.2.7`).
-The registry and sandbox pins are those of `0.19.1` and `main` too. The sandbox chart carries gVisor 20261225.0, busybox 1.38 and pause 3.10.2. The holds for the three old versions are gone.
+The registry and sandbox pins are those of `0.19.1` too. The sandbox chart carries gVisor 20261225.0, busybox 1.38 and pause 3.10.2. The holds for the three old versions are gone.
 
 The `0.19.1` BOM moves only `proxcloud-services-gateway`, to `0.5.2` (`upgradeFrom` as in `0.19.0`, plus `0.5.1`).
 The tag `proxcloud-services-gateway-v0.5.2` at `27d07d751` published it. It has HAProxy 3.2.31 and the configuration of `0.5.1`.
 
-`main` pins four newer charts, each published by its own tag: `proxmox-kamaji-cluster` `0.3.5` (digest
+`main` pins six newer charts, and Vault for the first time, each published by its own tag: `proxmox-kamaji-cluster` `0.3.5` (digest
 `sha256:af48015b137cead31235dda6723560808f833726dff906f954f751cefd09c153`), both as `tenantCharts.kubernetes`, which is record only, and for
 `pc-platform` (`upgradeFrom` as in `0.19.1`, plus `0.2.1`), `proxcloud-services-gateway` `0.5.4` (`upgradeFrom` as in `0.19.1`, plus `0.5.2`),
 `proxcloud-platform` `0.1.11` for `capi`, `capi-tenant` and `platform` (`upgradeFrom` as in `0.19.1`, plus `0.1.10`), and
 `database-cluster` `0.8.0` as `tenantCharts.database`, which is record only. The hold for HAProxy 3.0.33 in the database chart is gone: `0.8.0` has 3.0.35.
 With `0.3.5` for `pc-platform` and the provider build above, a new installation can put its control plane on
 [three nodes](managed-services.md#presets-and-the-control-plane-count). `0.3.4` was never published.
+`proxcloud-registry` `0.3.0` (`upgradeFrom` `0.1.0` and `0.2.0`, digest
+`sha256:4a7bf3a96721abd6d9a4056717c8729882f04b00514234bd60296b2acf848dda`) is the first that takes mirrors, and `proxcloud-sandbox` `0.3.2`
+(`upgradeFrom` as in `0.19.1`, plus `0.3.0`, digest `sha256:7bc45a63e94a9280d1162da8235247f5c44f630ceb819daea25de399b69eaadd`)
+is, with `images.functionFetch`, what function builds ask for. `proxcloud-vault` `0.5.0` (digest
+`sha256:e8be2c30729224193e69d4272756767aa38dfded586b44bff1bcba848d6bffe1`) is the component `vault` with no `upgradeFrom`: it is
+only added, and rendered only with `spec.vault`. `proxcloud-ironic` `0.1.0` is published too and is no part of the BOM
+([packaging](ironic-packaging.md)).
 
 `make image` / `make push` build/push **only the API**. `make deploy` sets only
 `api.image.tag`; it does not roll matching frontend/sandbox images automatically.
@@ -3944,7 +3951,8 @@ pairs without a machine roll.
 
 `main` (`0.20.0-dev`) keeps 57 previous BOMs and pins Kamaji 26.12.5-edge. From `0.19.x` to a release with `main`'s
 pins, `Classify` lists the release record, `images.clusterctl`, `images.capmox`, both tenant charts, `seed/pc-platform`, the three `proxcloud-platform`
-rows, `workload/kamaji-crds`, `workload/kamaji` and `workload/services-gateway`. From `0.17.x` and `0.18.x` the Kamaji
+rows, `workload/kamaji-crds`, `workload/kamaji`, `workload/services-gateway`, `workload/registry`, `workload/sandbox` and
+`workload/vault` (added). The registry and sandbox rows are in the plan only where those services run. From `0.17.x` and `0.18.x` the Kamaji
 pair takes the place of the `kamaji.image.pullPolicy` row. None of the thirteen allowed pairs replaces a machine.
 
 The final `v0.19.0` keeps 55 previous BOMs (#1526). Eleven allow a direct upgrade. From `0.19.0-rc.1` or

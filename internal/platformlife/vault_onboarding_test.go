@@ -35,7 +35,7 @@ func TestVaultFreshIntent(t *testing.T) {
 				v.Native = vaultNativeSpecFixture()
 				v.Native.TLSSecret = "bao-" + in.ID + "-peer-2-ha-tls"
 			case "missing release":
-				b = embedded(t)
+				b = withoutVault(t)
 			case "three voters on two hosts":
 				v.Replicas = 3
 			case "retained seal":
@@ -73,7 +73,7 @@ func TestVaultRefusesADistributedStoreByName(t *testing.T) {
 }
 
 func TestVaultCheckRow(t *testing.T) {
-	with, without := vaultBOM(t), embedded(t)
+	with, without := vaultBOM(t), withoutVault(t)
 	const guard, store, distributed = "PROXCLOUD_SSO_KC_CLIENT_SECRET", "enable the managed object store", "is distributed"
 	for _, tc := range []struct {
 		name               string

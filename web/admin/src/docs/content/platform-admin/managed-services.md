@@ -227,7 +227,7 @@ Then:
 
 ## Managed Vault
 
-The [Managed Vault operator guide](https://github.com/mutex-solutions/proxcloud/blob/main/docs/managed-vault.md) covers site checks, preparation, backup and recovery, and the separate publication and attachment actions. A chart render or Pending claim is not a customer-ready service; the shipped BOM does not pin Vault yet.
+The [Managed Vault operator guide](https://github.com/mutex-solutions/proxcloud/blob/main/docs/managed-vault.md) covers site checks, preparation, backup and recovery, and the separate publication and attachment actions. A chart render or Pending claim is not a customer-ready service. Vault needs a platform of release 0.20 or later: upgrade an older one first.
 
 The section **Managed Vault** of the installation shows the state and opens one step after the other:
 
@@ -316,6 +316,9 @@ On a platform release before 0.18.0 an object store stops counting once one of i
 **To a 0.20 release, from 0.19.x.** Upgrade the portal first, then each installation. What the new chart versions do to the services you run:
 
 - **Object storage:** gateway 0.5.4 replaces its two pods one at a time. New requests can fail for a few seconds. A pod has 295 seconds to finish open transfers. Retry any that are cut. The stores keep running.
+- **Container registry:** the one registry pod restarts for chart 0.3.0. Retry pushes and pulls after it comes back. Stored images and running containers stay. You can then switch on mirrors.
+- **Sandboxes and functions:** chart 0.3.2 replaces the pods that set up each sandbox machine, one machine at a time, and restarts one controller. A sandbox that starts or ends in those seconds waits. The proxy keeps its connections, and running sandboxes and functions stay. You can then switch on function builds. They stay off until you do.
+- **Vault:** the plan names it as added. Nothing is installed until you prepare a Vault.
 - **Databases:** no existing database restarts or changes. New databases get chart 0.8.0, with query statistics for PostgreSQL 18 and plugins for MariaDB 11.8. To give an existing database the new chart, use `bump-chart`. For MariaDB that replaces its proxies: open connections are closed once and clients must reconnect.
 
 **To 0.19.1.** Updating the portal alone keeps the platform's installed charts. Upgrade each installation separately. Confirm with `upgrade <name> to 0.19.1`.

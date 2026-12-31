@@ -43,7 +43,7 @@ func TestVaultSettings(t *testing.T) {
 	next.Vault = &VaultSpec{}
 	KeepVault(&old, &next)
 	b := vaultBOM(t)
-	if b.For(next).Feature(FeatureVault) != nil || b.For(old).Feature(FeatureVault) == nil || embedded(t).For(old).Feature(FeatureVault) != nil {
+	if b.For(next).Feature(FeatureVault) != nil || b.For(old).Feature(FeatureVault) == nil || withoutVault(t).For(old).Feature(FeatureVault) != nil {
 		t.Fatal("wrong Vault selection")
 	}
 	if len(in.VaultProblems()) != 1 || in.dataRefusal(RunApply, true) != ErrVaultUnavailable {

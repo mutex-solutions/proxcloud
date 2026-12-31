@@ -137,7 +137,7 @@ func separateSandbox() *SandboxSpec {
 func TestSandboxIsOffered(t *testing.T) {
 	cur := separateChart(t)
 	c := cur.Feature(FeatureSandbox)
-	if c.Name != "sandbox" || c.Chart.Name != "proxcloud-sandbox" || c.Chart.Version != "0.3.0" || c.Namespace != sandboxNamespace ||
+	if c.Name != "sandbox" || c.Chart.Name != "proxcloud-sandbox" || c.Chart.Version != "0.3.2" || c.Namespace != sandboxNamespace ||
 		!slices.Equal(c.UpgradeFrom, []string{"0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7", "0.3.0"}) {
 		t.Fatalf("the sandbox component: %+v", c)
 	}
@@ -519,7 +519,7 @@ func TestSandboxFeatureComponent(t *testing.T) {
 	if got := b.For(shared); got == b || got.Feature(FeatureSandbox) == nil || got.Feature(FeatureObjectStore) != nil {
 		t.Error("shared must select the sandbox chart alone")
 	}
-	// Without the sandbox chart, and the store pair, the gateway, the registry and the MariaDB operator the settings do not ask for either.
+	// Without the sandbox chart, and the store pair, the gateway, Vault, the registry and the MariaDB operator the settings do not ask for either.
 	base := withoutStores(t, b)
 	for name, s := range map[string]Spec{"no block": none, "separate": separate} {
 		got := b.For(s)

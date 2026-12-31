@@ -124,7 +124,7 @@
     {
       "cluster": "workload",
       "name": "registry",
-      "to": "0.2.0",
+      "to": "0.3.0",
       "class": "added",
       "stage": "workload-platform",
       "wave": 4,
@@ -141,13 +141,22 @@
     },
     {
       "cluster": "workload",
+      "name": "vault",
+      "to": "0.5.0",
+      "class": "added",
+      "stage": "workload-platform",
+      "wave": 4,
+      "impact": "New in this release, and rendered only when the settings ask for it (feature vault, spec.vault): nothing is synced for it on a platform whose settings do not. No pod of a tenant restarts and no machine is replaced."
+    },
+    {
+      "cluster": "workload",
       "name": "sandbox",
       "from": "0.2.1",
-      "to": "0.3.0",
+      "to": "0.3.2",
       "class": "chart",
       "stage": "workload-platform",
       "wave": 4,
-      "impact": "The Application pc-platform-sandbox moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently. The node-setup pods update gVisor on every sandbox machine, one at a time. The telemetry and template prepull pods restart. Running sandboxes and function instances keep their old gVisor until they end. New ones use the new version. No machine is replaced. The image of sandbox-proxy changes: its replicas are replaced one at a time, and a connection still open through a replica when it stops is cut once."
+      "impact": "The Application pc-platform-sandbox moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently. The node-setup pods update gVisor on every sandbox machine, one at a time. The telemetry and template prepull pods restart. Running sandboxes and function instances keep their old gVisor until they end. New ones use the new version. No machine is replaced. The image of sandbox-proxy changes: its replicas are replaced one at a time, and a connection still open through a replica when it stops is cut once. The agent-sandbox controller restarts: a sandbox that is started or ended in those seconds waits for it."
     },
     {
       "cluster": "pc-platform",

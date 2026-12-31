@@ -105,9 +105,10 @@ func (in *Installation) validateVault(bad func(string, ...any), c ClusterSpec, p
 	}
 }
 
-// No release BOM pins this workload and no production path verifies all its
-// custody and backup prerequisites. A flag, chart pin or deleteData approval
-// alone must never turn this into a successful apply or a public provider.
+// The release BOM pins this workload, but only the Vault actions install it:
+// they verify custody and the first backup. A flag, the chart pin or a
+// deleteData approval alone must never turn this into a successful apply or a
+// public provider.
 var ErrVaultUnavailable = errors.New("managed Vault activation is unavailable: a released chart, verified custody handover and first verified backup are required")
 
 func (in *Installation) VaultProblems() []string {

@@ -7,13 +7,13 @@ import (
 	"testing"
 )
 
-// withoutStores is b with the object store components and their gateway taken out: a BOM of a release that does not
-// declare the objectstore feature, on which the declaration fixtures below are built.
+// withoutStores is b with the object store components, their gateway and Vault, which needs them, taken out: a BOM of a
+// release that does not declare the objectstore feature, on which the declaration fixtures below are built.
 func withoutStores(t *testing.T, b *BOM) *BOM {
 	t.Helper()
 	out := copyBOM(b)
 	out.Components = slices.DeleteFunc(out.Components, func(c Component) bool {
-		return c.Cluster == ClusterWorkload && (c.Name == objectStoreTenant || c.Name == objectStoreInternal || c.Name == servicesGateway)
+		return c.Cluster == ClusterWorkload && (c.Name == objectStoreTenant || c.Name == objectStoreInternal || c.Name == servicesGateway || c.Name == FeatureVault)
 	})
 	return out
 }

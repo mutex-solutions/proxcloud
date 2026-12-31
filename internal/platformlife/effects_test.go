@@ -297,7 +297,7 @@ func TestKamajiChartMoveImpact(t *testing.T) {
 // already have a registry. A first install is not a restart.
 func TestOptionalChartMovesFrom017And018(t *testing.T) {
 	cur := must(Current())
-	if c := cur.Feature(FeatureRegistry); !slices.Equal(c.UpgradeFrom, []string{"0.1.0"}) {
+	if c := cur.Feature(FeatureRegistry); !slices.Equal(c.UpgradeFrom, []string{"0.1.0", "0.2.0"}) {
 		t.Fatalf("registry upgradeFrom: %v", c.UpgradeFrom)
 	}
 	for _, release := range []string{"0.17.0-rc.1", "0.17.0", "0.17.1", "0.18.0-rc.1", "0.18.0", "0.18.1"} {

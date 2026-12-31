@@ -41,7 +41,7 @@ func TestVaultHADraftAndFences(t *testing.T) {
 	g.Autoscale = scale(2, 5)
 	validate(false)
 	g.Autoscale = nil
-	if in.dataRefusal(RunApply, true) != ErrVaultUnavailable || len(in.VaultProblems()) == 0 || embedded(t).For(in.Spec).Feature(FeatureVault) != nil {
+	if in.dataRefusal(RunApply, true) != ErrVaultUnavailable || len(in.VaultProblems()) == 0 {
 		t.Fatal("draft activated a production workload")
 	}
 	in.Status.Vault = &VaultStatus{SealID: "recorded"}

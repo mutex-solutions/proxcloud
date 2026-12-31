@@ -1126,7 +1126,8 @@ runs. From v1.0.14 it puts a new label on running pods, which needs a change of 
   restarts for it.
 - **From 0.2.7 or older** the move also makes the changes above it in this section.
 
-`TestSandboxChartMoveFrom030` compares the published charts with this one. Not run on a cluster. No platform BOM pins it yet.
+`TestSandboxChartMoveFrom030` compares the published charts with this one. Not run on a cluster. The platform BOM
+pins it from 0.20.0 on (`upgradeFrom` 0.1.0, 0.2.1 to 0.2.7 and 0.3.0).
 
 A site of the installer gets gVisor, busybox and agent-sandbox with `make upgrade` (stage 55 applies `deploy/sandbox-cluster`), and pause when it has a
 sandbox registry.

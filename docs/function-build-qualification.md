@@ -2,7 +2,7 @@
 
 This page says what qualifies a site and what the qualification proves. The steps to switch builds on, with the Compose keys and the Helm values, are in [Activate builds](github-app-registration.md#activate-builds).
 
-**Requirements:** no site is qualified by default. The installed BOM must pin the approved `function-fetch` helper with the `check-build-isolation` command, and the sandbox chart must be 0.3.1 or newer. There is no fallback image or pre-seeded result. Do not edit a receipt by hand.
+**Requirements:** no site is qualified by default. The installed BOM must pin the approved `function-fetch` helper with the `check-build-isolation` command, and the sandbox chart must be 0.3.1 or newer. The platform BOM does both from 0.20.0 on: upgrade an older platform first. There is no fallback image or pre-seeded result. Do not edit a receipt by hand.
 
 **Consent:** On this platform a build always runs on a machine of the platform cluster. gVisor is the one wall between a customer's Dockerfile and that machine. After accepting this risk an operator can set both `spec.sandbox.functions.builds.enabled` and `acknowledgeSharedNode` to true in the builds block. Neither the GitHub App nor consent to template builds is consent to this feature. Functions, shared placement, the matched managed registry and the independent executor switch are still required.
 

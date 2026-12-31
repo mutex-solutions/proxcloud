@@ -1,13 +1,14 @@
 # deploy/charts — Helm charts in this repository
 
-The standalone [Ironic site chart](../../docs/ironic-packaging.md) is a local, opt-in preview.
+The standalone [Ironic site chart](../../docs/ironic-packaging.md) is an opt-in preview.
 The default render is empty; it is not a chart dependency, installer component or BOM pin.
 
-Nine charts live here, each with its own release tag. [Vault](proxcloud-vault/README.md)
-and Ironic are opt-in site packages. The platform can also enable these two off-by-default components:
-[proxcloud-services-gateway](proxcloud-services-gateway/README.md), an opt-in S3 gateway that the platform BOM pins for
-the managed platform's object storage, and [proxcloud-registry](proxcloud-registry/README.md), a container registry that
-the platform BOM pins for `spec.registry`.
+Nine charts live here, each with its own release tag. Ironic is an opt-in site package that the operator installs. The
+platform BOM pins three off-by-default components: [proxcloud-vault](proxcloud-vault/README.md), which a platform gets only
+through the actions of the [Vault guide](../../docs/managed-vault.md),
+[proxcloud-services-gateway](proxcloud-services-gateway/README.md), an opt-in S3 gateway for
+the managed platform's object storage, and [proxcloud-registry](proxcloud-registry/README.md), a container registry for
+`spec.registry`.
 
 Published charts:
 
@@ -222,7 +223,7 @@ Published charts:
   Helm needs cluster access to verify that build RBAC is already installed when upgrading such a release.
 
   Sandbox chart 0.3.1 adds one rule: with `builds.enabled` and `functions.builds.enabled`, the policy `build-egress` of the
-  build namespace refuses all traffic to the build pods. Published; no platform BOM pins it.
+  build namespace refuses all traffic to the build pods. Published; no release pins it.
 
   Sandbox chart 0.3.2 changes the runtime image and agent-sandbox. The runtime is the build of `main` `a77da904`, by digest
   (`proxcloud-sandbox-runtime:dev-a77da90@sha256:81c78fc1…`). Its Alpine packages have the fixes of busybox that the build in
@@ -230,7 +231,8 @@ Published charts:
   agent-sandbox moves from v1.0.9 to v1.0.13, the last one before the controller labels running pods. The move
   from 0.3.0 or 0.3.1 replaces the `node-setup` pods, one sandbox machine at a time, and the controller's pod. It restarts no other pod: not
   sandbox-proxy, not the telemetry, not the template prepull, and not containerd (`TestSandboxChartMoveFrom030`). Running sandboxes
-  and function instances stay. From 0.2.7 and older the move also makes the changes of 0.3.0.
+  and function instances stay. From 0.2.7 and older the move also makes the changes of 0.3.0. The platform BOM pins 0.3.2 from
+  0.20.0 on.
 
   0.1.18 of `proxmox-kamaji-cluster` reads three optional keys of a node group: `pool` (its Proxmox pool instead of
   `proxmox.pool`), `addresses` (its own ranges: an `InClusterIPPool` `<release>-<group>` with the network's prefix and
@@ -484,10 +486,11 @@ own cadence). The OCI repository is `oci://ghcr.io/mutex-solutions/charts`.
 | `proxcloud-vault` (opt-in) | `proxcloud-vault-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 | `proxcloud-ironic` (opt-in) | `proxcloud-ironic-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 
-Before the first Vault or Ironic tag, a repository owner must add both prefixes to the
-[`release-tags` ruleset](../../docs/ci-release.md#intended-controls-and-the-current-settings) so neither tag can be moved or deleted.
+The [`release-tags` ruleset](../../docs/ci-release.md#intended-controls-and-the-current-settings) covers every prefix above,
+so no published tag can be moved or deleted.
 Use the chart's `version`, not `appVersion`, on a commit merged into `main` or `release/vX.Y`.
-Publishing either chart does not pin it in the BOM or enable it at any site.
+Publishing either chart enables it at no site. The platform BOM pins Vault `0.5.0`. Ironic `0.1.0`
+(`sha256:a54b8cd3847c4eaee5751c3247836f334c5761269d6547fee676fee9133145c1`) is in no BOM: the operator installs it.
 
 The app chart/BOM selects the stable release `v0.19.1` (after the first stable
 `v0.4.0`); its tag publishes the app chart and images. Local

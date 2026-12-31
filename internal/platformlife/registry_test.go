@@ -343,7 +343,7 @@ func TestRegistryAndGatewayPinnedCharts(t *testing.T) {
 		}
 		return objects
 	}
-	was, now := render(old, "0.1.0", "0.4.2"), render(nil, "0.2.0", "0.5.4")
+	was, now := render(old, "0.1.0", "0.4.2"), render(nil, "0.3.0", "0.5.4")
 	const dep = "Deployment/registry"
 	front := func(objects map[string]map[string]any) map[string]any {
 		return dig(objects[dep], "spec", "template", "spec", "containers").([]any)[0].(map[string]any)
@@ -358,7 +358,7 @@ func TestRegistryAndGatewayPinnedCharts(t *testing.T) {
 	}
 	issuer := &StoreTLS{Mode: StoreTLSIssuer, IssuerRef: IssuerRef{Kind: "ClusterIssuer", Name: "site"}}
 	in.Spec.ObjectStore.TLS, in.Spec.Registry.TLS = issuer, issuer
-	render(nil, "0.2.0", "0.5.4")
+	render(nil, "0.3.0", "0.5.4")
 }
 
 // Before its BOM has the registry a platform is refused it, with the way there; a PUT without the block keeps it; what a
@@ -366,9 +366,16 @@ func TestRegistryAndGatewayPinnedCharts(t *testing.T) {
 func TestRegistryOnAnInstalledPlatform(t *testing.T) {
 	in := validInstallation(t)
 	in.Spec.Registry = withRegistry()
+	in.Spec.Registry.Mirrors.Enabled, in.Spec.Registry.ImageReportClaim = true, "reports"
 	if got := in.RegistryProblems(); got != nil {
-		t.Errorf("a new installation on this release: %v", got)
+		t.Errorf("a new installation on this release, with mirrors and image reports: %v", got)
 	}
+	last, _ := Lookup(previousSHA256["0.19.1"])
+	was := refOf(last)
+	if in.Status.BOM = &was; len(in.RegistryProblems()) != 2 {
+		t.Errorf("mirrors and image reports on 0.19.1: %v", in.RegistryProblems())
+	}
+	in.Spec.Registry = withRegistry()
 	old, _ := Lookup(previousSHA256["0.17.0"])
 	ref, cur := refOf(old), embedded(t)
 	in.Status.BOM = &ref

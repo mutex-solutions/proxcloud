@@ -2952,7 +2952,7 @@ need the registry; one that starts on a node without its image waits. Not measur
 
 #### Managed Vault
 
-See the [Managed Vault operator guide](managed-vault.md) for site checks, staged preparation, custody, backup, publication, project attachment and recovery. Vault is off by default. A chart render or Pending claim cannot be offered to customers; the shipped BOM does not pin Vault yet.
+See the [Managed Vault operator guide](managed-vault.md) for site checks, staged preparation, custody, backup, publication, project attachment and recovery. Vault is off by default. A chart render or Pending claim cannot be offered to customers. The platform BOM pins the Vault chart from 0.20.0 on: upgrade an older platform first. A platform gets nothing of Vault until you prepare one.
 
 #### The isolation check and the provider sync
 
@@ -4673,6 +4673,14 @@ uploads and downloads after it stops taking new connections. The client must rep
   3.2.31. New requests can fail for some seconds (1.8 to 17 seconds in earlier upgrades), and a pod has 295 seconds to finish open transfers.
   The client must repeat any that are cut. The new gateway logs each customer request for the
   [usage preview](managed-object-storage.md#request-and-egress-metering-preview). `spec.objectStore.meterEventHeader` can be set from then on.
+- **Container registry**, where it runs: registry 0.3.0 replaces the single pod running Zot and the front, for a newer front. Retry pushes and
+  pulls after it comes back. Stored images and running containers stay. [Mirrors](registry-mirrors.md), life cycle rules and
+  image reports work from then on. Mirrors and image reports stay off until you set them.
+- **Sandboxes and functions**, where they run: [sandbox 0.3.2](managed-sandbox.md) replaces the `node-setup` pods, one sandbox machine
+  at a time, and the agent-sandbox controller once: a sandbox that is started or ended in those seconds waits for it. The proxy
+  keeps its connections, and running sandboxes and function instances stay. gVisor does not change. Function builds can be
+  [switched on](function-build-qualification.md) from then on; they stay off until you do.
+- **Vault:** the plan names it as added. Nothing is installed until you [prepare a Vault](managed-vault.md).
 - **Customer Kubernetes clusters:** nothing changes in this run. The Kubernetes provider gets cluster chart 0.3.5 for new clusters, and an
   existing one keeps its chart until its own platform update. That update brings what 0.3.5 adds: [registry pulls without a
   Secret](managed-k8s.md#3-how-a-cluster-is-represented) and [bare metal workers](metal-worker.md). **With a container registry switched on it also replaces every worker once**
@@ -4893,13 +4901,14 @@ lists every difference. The upgrade is allowed when every difference is one of t
 | platform cluster `kamaji.image.pullPolicy` | chart | In wave 3, ArgoCD replaces the Kamaji controller pod once. With `IfNotPresent` it uses the pinned image on the node and contacts Docker Hub only if the image is missing. This change restarts no tenant API server, node, database or object store. When the Kamaji chart version changes too, the plan has only the `kamaji` row |
 | platform cluster `etcd.cpu` | chart | No component moves: from the BOM that first names a cluster chart whose control planes request CPU (that of 0.18.0) the customers' etcd requests it too, and its members are replaced for it ([Three members of etcd](#three-members-of-etcd)). A BOM that moves the chart of `kamaji-etcd` as well has only that row |
 | platform cluster `services-gateway` | chart | Only where a run has begun to install object storage. To 0.5.1, 0.5.2 or 0.5.4 the gateway replaces its two pods one at a time ([what stops](#what-stops-and-for-how-long)). The address and certificate stay |
-| platform cluster `registry` | chart | Only where a run has begun to install the registry. To 0.2.0 its single pod restarts. Retry pushes and pulls once it is back. The volume stays |
-| `sandbox` on the platform or a separate cluster | chart | Only where sandboxes are built. From 0.2.7 to 0.3.0 the node setup, telemetry and template prepull pods restart. The proxy stays up |
+| platform cluster `registry` | chart | Only where a run has begun to install the registry. To 0.2.0 or 0.3.0 its single pod restarts. Retry pushes and pulls once it is back. The volume stays |
+| `sandbox` on the platform or a separate cluster | chart | Only where sandboxes are built. From 0.2.7 to 0.3.0 the node setup, telemetry and template prepull pods restart. From 0.3.0 to 0.3.2 the node setup pods and the agent-sandbox controller restart. The proxy stays up in both |
 | platform cluster `objectstore.tmpDir` | chart | No component moves: from the BOM that first gives the two object stores a place for temporary files (that of 0.18.0) their pods have the variable `TMPDIR`, and both are replaced once for it ([The size of a large bucket](managed-object-storage.md#the-size-of-a-large-bucket)). In the plan only where a run has begun to install the stores, not where this apply is the first to ask for them |
 | seed `pc-platform` (chart `proxmox-kamaji-cluster`) | chart | The Application moves to the new chart version. ArgoCD syncs the Cluster API objects of the platform cluster that the new chart renders differently, after the check that no machine is replaced (below). On a move that replaces machines it moves with the first step of the roll. The 0.12.0 BOM moves it from 0.1.16 to 0.1.19, which renders the same objects for a platform without a sandbox group; the 0.17.0 BOM to 0.2.1, which renders the same objects for a platform without a group that [autoscales](#node-autoscaling) |
 | platform cluster `barman-cloud` (chart `plugin-barman-cloud`, in `cnpg`'s namespace), new in the 0.16.0 BOM | added | The CloudNativePG backup plugin joins `cnpg`'s namespace with its `barmancloud.cnpg.io` CRDs and its controller. It starts no engine pod and no database restarts; no machine is replaced ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval) and [managed-object-storage.md](managed-object-storage.md)) |
 | platform cluster `objectstore`, `objectstore-internal` (chart `rustfs`, feature `objectstore`) and `services-gateway` (chart `proxcloud-services-gateway`), new in the 0.16.0 BOM | added | Nothing, on a platform whose settings hold no enabled `spec.objectStore`: the components are rendered only for that setting (`BOM.For`), and the record does not list them. With an enabled store block a move that replaces no machine applies them ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval)). Every other addition is refused |
 | platform cluster `registry` (chart `proxcloud-registry`, feature `registry`), new in the 0.18.0 BOM | added | Nothing, on a platform whose settings hold no enabled `spec.registry`, which no platform of an earlier BOM can: the save asks for the upgrade first ([Container registry](#container-registry)) |
+| platform cluster `vault` (chart `proxcloud-vault`, feature `vault`), new in the 0.20.0 BOM | added | Nothing. The component is rendered only for a platform with a [Vault](managed-vault.md), which is prepared after the upgrade |
 | platform cluster `mariadb-operator` (chart `mariadb-operator`, feature `db-mariadb`), new in the 0.17.0 BOM | added | Nothing, on a platform whose settings do not name `mariadb` in `spec.databases.engines`, which no platform of an earlier BOM can: the save asks for the upgrade first ([Database engines beyond PostgreSQL](#database-engines-beyond-postgresql)) |
 | platform cluster `sandbox` (chart `proxcloud-sandbox`), new in the 0.12.0 BOM | added | Nothing, on a platform whose settings hold no `spec.sandbox` with `shared`: the component is rendered only for those settings, and the record does not list it. It is one of the components a move may add: a chart marked `feature` of our own or with feature `objectstore`, the `services-gateway`, `barman-cloud`, or a third-party operator chart marked `feature` and on the move allow-list ([Third-party chart moves](#third-party-chart-moves)); every other addition and every removal is refused. With `shared` in the settings and not built yet, a move that replaces no machine builds the group in the same run ([Sandboxes on the platform](#sandboxes-on-the-platform)) |
 | `kubernetes.version` (the same, a newer patch or exactly one minor up), `kubernetes.nodeImage`, and `images.kubeVip` together with a new node image, when the target's cluster chart is 0.1.15 or newer and the installation uses the BOM's node image | machines | Cluster API replaces every machine of the platform cluster, ordered by the run ([The platform cluster's machines](#the-platform-clusters-machines)). The plan then begins with the line that there is no way back and has one row `roll/<unit>` per unit with what stops meanwhile, and one row `roll-vm/<unit>` of kind `site` with what is made and deleted on Proxmox |
@@ -5465,11 +5474,11 @@ The stable `v0.19.0` (2026-12-29) has the pins of both candidates. It accepts di
 [Upgrade the portal first](releases/v0.19.0.md#upgrade), then each installation.
 Confirm with `upgrade <name> to 0.19.0`. With unchanged settings no machine is replaced. From either candidate
 only the release record changes: no customer workload restarts for it. The platform cluster stays on chart 0.2.1.
-`main` (`0.20.0-dev`) pins Kamaji 26.12.5-edge, services gateway 0.5.4, platform chart 0.1.11, database chart 0.8.0 and cluster chart
-0.3.5, for customer clusters and for the platform cluster. From
+`main` (`0.20.0-dev`) pins Kamaji 26.12.5-edge, services gateway 0.5.4, platform chart 0.1.11, database chart 0.8.0, registry chart 0.3.0,
+sandbox chart 0.3.2, the optional Vault chart 0.5.0 and cluster chart 0.3.5, for customer clusters and for the platform cluster. From
 `0.19.0`, either candidate or `0.19.1`, a release with `main`'s pins changes the release record, `images.clusterctl`, `images.capmox`
 (the [Proxmox provider](#the-provider-image) restarts with `v0.9.2-pc.6`), the `kamaji-crds` and `kamaji` charts
-([Third-party chart moves](#third-party-chart-moves)), the gateway, the three parts of the platform chart, the platform
+([Third-party chart moves](#third-party-chart-moves)), the gateway, the registry and the sandbox chart where they run, the three parts of the platform chart, the platform
 cluster's own chart (`pc-platform`, 0.2.1 to 0.3.5, which renders the same objects) and the records of the two tenant charts. No machine is replaced. [What stops](#what-stops-and-for-how-long).
 From all three 0.18 BOMs the gateway moves to 0.5.1, the registry to 0.2.0 and the sandbox chart to 0.3.0
 [where installed](#what-stops-and-for-how-long).
