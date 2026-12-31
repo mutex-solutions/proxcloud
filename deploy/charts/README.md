@@ -105,7 +105,7 @@ Published charts:
 - **`proxcloud-services-gateway`**: the opt-in S3 gateway of the managed platform, off by default; the
   platform BOM pins it for `spec.objectStore`. See [its README](proxcloud-services-gateway/README.md).
 - **`proxcloud-registry`**: the container registry of the managed platform, off by default: Zot behind ProxCloud's front,
-  on a volume of its own. The platform BOM pins it from 0.18.0 on, and a platform run installs it for `spec.registry`. See
+  on a volume of its own. The platform BOM pins it from 0.18.0 on (0.3.1 after `0.20.0-rc.1`), and a platform run installs it for `spec.registry`. See
   [its README](proxcloud-registry/README.md).
 - **`proxcloud-sandbox`**: the sandbox runtime of the managed platform. `mode: shared` runs it on a
   node group `sandbox` of the platform cluster, `mode: separate` on the platform-owned sandbox cluster, where cluster

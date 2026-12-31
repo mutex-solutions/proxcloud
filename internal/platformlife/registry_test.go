@@ -343,7 +343,7 @@ func TestRegistryAndGatewayPinnedCharts(t *testing.T) {
 		}
 		return objects
 	}
-	was, now := render(old, "0.1.0", "0.4.2"), render(nil, "0.3.0", "0.5.4")
+	was, now := render(old, "0.1.0", "0.4.2"), render(nil, "0.3.1", "0.5.4")
 	const dep = "Deployment/registry"
 	front := func(objects map[string]map[string]any) map[string]any {
 		return dig(objects[dep], "spec", "template", "spec", "containers").([]any)[0].(map[string]any)
@@ -358,7 +358,94 @@ func TestRegistryAndGatewayPinnedCharts(t *testing.T) {
 	}
 	issuer := &StoreTLS{Mode: StoreTLSIssuer, IssuerRef: IssuerRef{Kind: "ClusterIssuer", Name: "site"}}
 	in.Spec.ObjectStore.TLS, in.Spec.Registry.TLS = issuer, issuer
-	render(nil, "0.3.0", "0.5.4")
+	render(nil, "0.3.1", "0.5.4")
+}
+
+// A move from each version of upgradeFrom to this build's chart gives the registry another image of the front and nothing
+// else. Where mirrors run, their worker, which has the same image, gets it too.
+func TestRegistryChartMoveChangesOnlyTheFront(t *testing.T) {
+	helm := helmBin(t)
+	c := *embedded(t).Feature(FeatureRegistry)
+	charts := map[string]Chart{}
+	for _, old := range must(Previous()) {
+		if o := old.Feature(FeatureRegistry); o != nil {
+			charts[o.Chart.Version] = o.Chart
+		}
+	}
+	keys := &Secrets{Registry: must(newRegistryKeys(nil))}
+	for _, from := range c.UpgradeFrom {
+		old, ok := charts[from]
+		if !ok {
+			t.Fatalf("no kept BOM pins registry chart %s", from)
+		}
+		for _, mirrors := range []bool{false, true} {
+			if mirrors && !versionAtLeast(from, "0.3.0") {
+				continue // no mirrors ran on it
+			}
+			in := validInstallation(t)
+			in.Spec.Registry = withRegistry()
+			want := []string{"Deployment/registry"}
+			if mirrors {
+				in.Spec.Registry.Mirrors.Enabled, in.Spec.Registry.ImageReportClaim = true, "reports"
+				want = append(want, "Deployment/registry-mirror")
+			}
+			values := registryChartValues(in.renderRegistry(keys))
+			was, is := byKindName(t, helm, pinnedChart(t, old), c.Name, c.Namespace, values), byKindName(t, helm, pinnedChart(t, c.Chart), c.Name, c.Namespace, values)
+			if got := differing(was, is); !slices.Equal(got, want) {
+				t.Errorf("%s to %s, mirrors %t: %v change, want %v", from, c.Chart.Version, mirrors, got, want)
+				continue
+			}
+			for _, name := range want {
+				a := dig(was[name], "spec", "template", "spec", "containers").([]any)[0].(map[string]any)
+				b := dig(is[name], "spec", "template", "spec", "containers").([]any)[0].(map[string]any)
+				if a["image"] == b["image"] {
+					t.Errorf("%s to %s: %s keeps its image", from, c.Chart.Version, name)
+				}
+				if a["image"] = b["image"]; !sameJSON(was[name], is[name]) {
+					t.Errorf("%s to %s: %s changes in more than the image", from, c.Chart.Version, name)
+				}
+			}
+		}
+	}
+}
+
+// A platform on the BOM of 0.20.0-rc.1 moves to a release with this build's pins. Only one with a registry has its row,
+// which says what stops, and names the mirror worker only where mirrors run.
+func TestRegistryMoveFromTheLastCandidate(t *testing.T) {
+	cur := Embedded{SHA256: "this-release", BOM: copyBOM(embedded(t))}
+	cur.Release = "0.20.0-rc.2"
+	overrideCurrent(t, cur)
+	for name, st := range map[string]*RegistryStatus{
+		"never installed": nil,
+		"no mirrors":      {SizeGiB: 100, Applied: true},
+		"mirrors":         {SizeGiB: 100, Applied: true, Mirrors: MirrorSpec{Enabled: true}},
+	} {
+		in := validInstallation(t)
+		in.Status.BOM = &BOMRef{Release: "0.20.0-rc.1", SHA256: previousSHA256["0.20.0-rc.1"]}
+		in.Spec.Registry, in.Status.Registry = withRegistry(), st
+		_, up, err := move(in, cur.SHA256)
+		if err != nil || !up.Allowed || hasMachines(up.Changes) {
+			t.Fatalf("%s: %+v, %v", name, up, err)
+		}
+		i := slices.IndexFunc(up.Changes, func(c PlanChange) bool { return c.Name == FeatureRegistry && c.Class == ClassChart })
+		e := slices.IndexFunc(up.Effects, func(e Effect) bool { return e.Service == "Container registry" })
+		if st == nil {
+			if i >= 0 || e >= 0 {
+				t.Errorf("%s: %+v", name, up)
+			}
+			continue
+		}
+		if i < 0 || e < 0 {
+			t.Fatalf("%s: row %d, effect %d", name, i, e)
+		}
+		row := up.Changes[i]
+		if row.From != "0.3.0" || row.To != "0.3.1" || !strings.Contains(row.Impact, "up to 20 seconds") || strings.Contains(row.Impact, "mirror worker") != st.Mirrors.Enabled {
+			t.Errorf("%s: %+v", name, row)
+		}
+		if got := up.Effects[e]; !got.Interrupts || got.What != row.Impact {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
 }
 
 // Before its BOM has the registry a platform is refused it, with the way there; a PUT without the block keeps it; what a

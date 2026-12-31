@@ -622,8 +622,11 @@ func (in *Installation) featureRows(changes []PlanChange, to *BOM) []PlanChange 
 		}
 		if row.Cluster == ClusterWorkload && row.Name == FeatureRegistry && row.Class == ClassChart {
 			if in.Spec.Registry.enabled() && in.Status.Registry != nil {
-				row.Impact = "The registry's single pod restarts: pushes and pulls fail until it is back. Retry interrupted transfers. " +
-					"Images stay on the volume and existing containers keep running."
+				row.Impact = "The registry's single pod restarts: pushes and pulls fail until it is back. The old pod gives open transfers up to 20 seconds to finish before the new one starts. " +
+					"Retry interrupted transfers. Images stay on the volume and existing containers keep running."
+				if in.Status.Registry.Mirrors.Enabled {
+					row.Impact += " The mirror worker restarts too: a copy from another registry that is under way stops, and the next pull starts it again."
+				}
 				out = append(out, row)
 			}
 			continue // registryChanges covers the first install
