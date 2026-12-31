@@ -34,11 +34,11 @@ type portImportAPI struct {
 	ambiguous       bool
 }
 
-func (a *portImportAPI) GetSecretData(_ context.Context, _, name string) (map[string][]byte, error) {
+func (a *portImportAPI) GetSecretData(_ context.Context, ns, name string) (map[string][]byte, error) {
 	if name == "sandbox-import-worker" {
 		return map[string][]byte{"image": []byte("registry.example.org/library/proxcloud-sandbox-import@sha256:" + strings.Repeat("a", 64))}, nil
 	}
-	return map[string][]byte{".dockerconfigjson": []byte(`{"auths":{"registry.example.org":{"auth":"cHVsbDpwYXNz"}}}`)}, nil
+	return nil, fmt.Errorf("secrets %q is forbidden in namespace %q", name, ns) // no shipped Role grants another read
 }
 func (a *portImportAPI) ApplyCore(_ context.Context, plural string, obj map[string]any) error {
 	if plural != "pods" {

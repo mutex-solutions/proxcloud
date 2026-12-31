@@ -4,6 +4,7 @@ package sandboxproxy
 // services cluster; this keeps its users and access rules in step with the projects on the sandbox cluster:
 //
 //	pull-<project>   reads library/** and t/<project>/**                    Secret sandbox-template-pull in sb-<project>
+//	                 and registry-import-pull-<project> in sbx-build (the import worker)
 //	build-<project>  reads library/** and t/<project>/**, writes t/<project>/** (template builds of that project, never
 //	                 library/** or another project)                         Secret registry-build-<project> in sbx-build
 //	pull-nodes       reads library/**                                       Secret sandbox-registry-nodes in the system namespace
@@ -188,8 +189,11 @@ func (r *RegistryUsers) Pass(ctx context.Context) (changed bool, err error) {
 		if err := r.applySecret(ctx, sandbox.BuildNamespace, sandbox.BuildSecretFor(p), "build-"+p, labels); err != nil {
 			errs = append(errs, err)
 		}
+		if err := r.applySecret(ctx, sandbox.BuildNamespace, sandbox.ImportPullSecretFor(p), "pull-"+p, labels); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	// ponytail: a removed project's build Secret stays in sbx-build; its account is gone from Zot with the namespace.
+	// ponytail: a removed project's Secrets stay in sbx-build; their accounts are gone from Zot with the namespace.
 	return changed, errors.Join(errs...)
 }
 

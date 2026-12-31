@@ -62,6 +62,7 @@ const warmProject = "0123456789abcdef01234567"
 func warmTestConfig(f *warmFake) Config {
 	cfg := testConfig()
 	cfg.TemplateRegistry = warmRegistry
+	f.pullRead = true
 	f.secrets[NamespaceFor(warmProject)+"/"+TemplatePullSecret] = map[string][]byte{".dockerconfigjson": warmAuthDocument()}
 	return cfg
 }

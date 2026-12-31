@@ -28,7 +28,9 @@ type ImportRequest struct {
 	operation, nonce                                    string
 }
 
-func importPullSecret(project string) string { return "registry-import-pull-" + project }
+// ImportPullSecretFor is a copy of the project's read-only account (pull-<project>) in sbx-build, written by the
+// registry's account sync like BuildSecretFor. The portal cannot read or copy the one in sb-<project>.
+func ImportPullSecretFor(projectID string) string { return "registry-import-pull-" + projectID }
 
 // ImportObjects renders only the fixed trusted worker, never customer argv/env.
 // Invalid policy yields no pod; StartImport validates and reports the error first.
@@ -43,7 +45,7 @@ func ImportObjects(cfg Config, worker string, req ImportRequest) map[string]any 
 	if err != nil || policy.Destination(req.Source, req.ProjectID, req.Destination) != nil {
 		return nil
 	}
-	pullName, sourceName, pushName := importPullSecret(req.ProjectID), baseSecretName(req.BuildID), BuildSecretFor(req.ProjectID)
+	pullName, sourceName, pushName := ImportPullSecretFor(req.ProjectID), baseSecretName(req.BuildID), BuildSecretFor(req.ProjectID)
 	if cfg.Import.Managed {
 		pullName, sourceName, pushName = importAttemptSecret(req.BuildID, "pull"), importAttemptSecret(req.BuildID, "source"), importAttemptSecret(req.BuildID, "push")
 	}
@@ -61,7 +63,7 @@ func ImportObjects(cfg Config, worker string, req ImportRequest) map[string]any 
 	delete(labels, LabelService)
 	pod := map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": buildName(req.BuildID), "namespace": BuildNamespace, "labels": labels, "annotations": map[string]any{AnnotationImportOperation: req.operation, AnnotationImportNonce: req.nonce, AnnotationImportSource: req.Source, AnnotationImportDestination: req.Destination}}, "spec": map[string]any{
 		"runtimeClassName": cfg.RuntimeClass, "nodeSelector": map[string]any{"kubernetes.io/os": "linux", "kubernetes.io/arch": "amd64"}, "restartPolicy": "Never", "automountServiceAccountToken": false, "enableServiceLinks": false, "activeDeadlineSeconds": int64(BuildTimeout.Seconds()), "terminationGracePeriodSeconds": int64(5),
-		"imagePullSecrets": []any{map[string]any{"name": importPullSecret(req.ProjectID)}},
+		"imagePullSecrets": []any{map[string]any{"name": ImportPullSecretFor(req.ProjectID)}},
 		"securityContext":  map[string]any{"runAsNonRoot": true, "runAsUser": int64(65532), "runAsGroup": int64(65532), "seccompProfile": map[string]any{"type": "RuntimeDefault"}},
 		"containers":       []any{map[string]any{"name": "import", "image": worker, "command": []any{"/sandbox-import"}, "args": []any{req.ProjectID, req.Source, req.Destination, raw}, "env": []any{registryTrustEnv}, "volumeMounts": mounts, "resources": map[string]any{"requests": map[string]any{"cpu": "100m", "memory": "128Mi", "ephemeral-storage": "16Mi"}, "limits": map[string]any{"cpu": "1", "memory": "512Mi", "ephemeral-storage": "64Mi"}}, "securityContext": map[string]any{"readOnlyRootFilesystem": true, "allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []any{"ALL"}}}}}, "volumes": volumes,
 	}}
@@ -154,10 +156,9 @@ func (s *Service) StartImport(ctx context.Context, req ImportRequest) error {
 			return err
 		}
 	} else {
+		// The account sync makes the project's accounts from this namespace. On a first import the pod waits in
+		// ContainerCreating, on its Secret volumes, until the sync has written them (about 30 s).
 		if err = s.ensureTenantNamespace(ctx, req.ProjectID); err != nil {
-			return err
-		}
-		if _, err = s.copyProjectPullSecret(ctx, req.ProjectID, BuildNamespace, importPullSecret(req.ProjectID)); err != nil {
 			return err
 		}
 	}

@@ -142,8 +142,10 @@ operator after canary-verifying the installed binary**. Node setup does not auto
 Remove the label before downgrading runtime. The bundle capability marker is evidence,
 not an authorization or proof that an old live node has been upgraded.
 
-Per-project `sb-<project>/sandbox-template-pull` is copied only into trusted worker
-namespaces with project/service ownership labels; never revive a shared pull robot.
+On an installer site the registry's account sync writes each project's pull login for the
+import worker (`sbx-build/registry-import-pull-<project>`); the portal reads no pull Secret
+for an import. For warming, `sb-<project>/sandbox-template-pull` is copied only into the warming
+namespace with project/service ownership labels; never revive a shared pull robot.
 Optional manifests document needed namespace-scoped RBAC and deny pod-network egress
 for pull-only workers. No manifests, node labels, credentials or image publications
 were applied as part of this source port.

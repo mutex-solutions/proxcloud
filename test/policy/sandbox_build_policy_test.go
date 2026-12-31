@@ -103,6 +103,32 @@ func TestSandboxBuildSecretCEL(t *testing.T) {
 	}
 }
 
+// What the registry's account sync may write on a cluster the installer built (deploy/sandbox-cluster/registry.yaml).
+func TestRegistrySyncSecretCEL(t *testing.T) {
+	v := compile(t, policyIn(t, "../../deploy/sandbox-cluster/registry.yaml"))
+	for _, tc := range []struct {
+		ns, name string
+		kind     corev1.SecretType
+		allow    bool
+	}{
+		{"sb-a1", "sandbox-template-pull", corev1.SecretTypeDockerConfigJson, true},
+		{"sbx-build", "registry-build-a1", corev1.SecretTypeDockerConfigJson, true},
+		{"sbx-build", "registry-import-pull-a1", corev1.SecretTypeDockerConfigJson, true},
+		{"sbx-build", "sandbox-registry-nodes", corev1.SecretTypeDockerConfigJson, true},
+		{"sbx-build", "registry-import-pull-a1", corev1.SecretTypeServiceAccountToken, false},
+		{"sbx-build", "registry-import-pull-", corev1.SecretTypeDockerConfigJson, false},
+		{"sbx-build", "build-b1-base", corev1.SecretTypeDockerConfigJson, false},
+		{"sb-a1", "registry-import-pull-a1", corev1.SecretTypeDockerConfigJson, false},
+		{"kube-system", "registry-import-pull-a1", corev1.SecretTypeDockerConfigJson, false},
+	} {
+		s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: tc.name, Namespace: tc.ns}, Type: tc.kind}
+		r := sbxRequest{op: admission.Create, gvk: schema.GroupVersionKind{Version: "v1", Kind: "Secret"}, resource: "secrets", ns: tc.ns, name: tc.name, user: "system:serviceaccount:sandbox-system:sandbox-registry-users", obj: s}
+		if got, msg := decideSbx(t, v, r); got != tc.allow {
+			t.Errorf("%+v: admitted=%t (%s)", tc, got, msg)
+		}
+	}
+}
+
 func TestSandboxBuildFenceCEL(t *testing.T) {
 	const controller = "system:serviceaccount:kube-system:namespace-controller"
 	for _, example := range []string{"separate", "separate-functions"} {

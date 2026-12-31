@@ -1510,13 +1510,14 @@ sandbox node containerd ──TLS (registry CA), project account──┘   prep
   `sandbox-template-pull` in `kube-system` for a controller's account, let the token controller fill it and read it
   back: a cluster-admin token, held on the services cluster. The ValidatingAdmissionPolicy
   `sandbox-registry-users-pull-secrets-only` in the same file allows this identity only `kubernetes.io/dockerconfigjson`
-  Secrets named `sandbox-template-pull` in `sb-*` and `sandbox-registry-nodes` in `sandbox-system`.
+  Secrets named `sandbox-template-pull` in `sb-*`, `sandbox-registry-nodes` in `sandbox-system` and `sbx-build`, and
+  the per-project ones of `sbx-build` (section 7.2).
 
 ### 6.2 Accounts
 
 | Account | Reads | Writes | Where it lives |
 |---|---|---|---|
-| `pull-<project>` | `library/**`, `t/<project>/**` | nothing | Secret `sandbox-template-pull` in `sb-<project>` |
+| `pull-<project>` | `library/**`, `t/<project>/**` | nothing | Secret `sandbox-template-pull` in `sb-<project>`, and `registry-import-pull-<project>` in `sbx-build` (the import worker) |
 | `pull-nodes` | `library/**` | nothing | Secret `sandbox-registry-nodes` in `sandbox-system` (prepull, sandbox-proxy) and `sbx-build` (the mirror worker's image) |
 | `push` (SB6a; replaced by `build-<project>` and `gc` in SB6b, section 7.2) | `t/**` | `t/**` | services cluster only |
 | `admin` | everything | everything (the installer's copies into `library/`) | services cluster and `generated/` |
@@ -1715,7 +1716,7 @@ Section 6.2's table, as SB6b leaves it:
 
 | Account | Reads | Writes | Where it lives |
 |---|---|---|---|
-| `pull-<project>` | `library/**`, `t/<project>/**` | nothing | `sandbox-template-pull` in `sb-<project>` |
+| `pull-<project>` | `library/**`, `t/<project>/**` | nothing | `sandbox-template-pull` in `sb-<project>`, `registry-import-pull-<project>` in `sbx-build` |
 | `build-<project>` | `library/**`, `t/<project>/**` | `t/<project>/**` | `registry-build-<project>` in `sbx-build` |
 | `pull-nodes` | `library/**` | nothing | `sandbox-registry-nodes` in `sandbox-system` |
 | `gc` | `t/**` | deletes in `t/**` | the sandbox provider's `secret.registryGcUser/Password` (portal only) |
@@ -1724,12 +1725,13 @@ Section 6.2's table, as SB6b leaves it:
 
 The shared `push` account of SB6a is gone: a build pushes with its own project's account, which cannot write
 `library/**` or another project's repositories, so a build pod taken over through its base image or a gVisor escape on
-its node cannot overwrite another tenant's template. The account sync writes `registry-build-<project>` into
-`sbx-build` without reading Secrets there (users' own registry credentials for `fromImageRegistry` live there, in
-Secrets owned by their build pod): a `patch`-only Role in that namespace, and the admission policy of
-`deploy/sandbox-cluster/registry.yaml` allows that identity only `registry-build-<id>` there. A project's first build
-waits up to one sync pass (30 s) for its account: the build makes the project's namespace, from which the sync derives
-the accounts. A removed project's build Secret stays in `sbx-build` with a password Zot no longer accepts.
+its node cannot overwrite another tenant's template. The account sync writes `registry-build-<project>` and, for the
+import worker, `registry-import-pull-<project>` into `sbx-build` without reading Secrets there (users' own registry
+credentials for `fromImageRegistry` live there, in Secrets owned by their build pod): a `patch`-only Role in that
+namespace, and the admission policy of `deploy/sandbox-cluster/registry.yaml` allows that identity only those two
+names and `sandbox-registry-nodes` there. A project's first build or import waits up to one sync pass (30 s) for its
+account: it makes the project's namespace, from which the sync derives the accounts. A removed project's Secrets stay
+in `sbx-build` with passwords Zot no longer accepts.
 
 Crane in the base and push containers trusts the registry's CA (`ConfigMap registry-ca` in `sbx-build`,
 `SSL_CERT_DIR`), which stage 55 writes next to the namespace.

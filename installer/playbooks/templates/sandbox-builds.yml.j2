@@ -73,8 +73,9 @@ metadata: {name: proxcloud-builds, namespace: sbx-build}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: proxcloud-builds}
 subjects: [{kind: ServiceAccount, name: proxcloud, namespace: proxcloud-system}]
 ---
-# The registry's account sync writes each project's build account here (registry-build-<project>) without reading
-# Secrets: patch (server-side apply) only. The admission policy in registry.yaml limits it to those names.
+# The registry's account sync writes each project's build account (registry-build-<project>) and its pull account for
+# the import worker (registry-import-pull-<project>) here without reading Secrets: patch (server-side apply) only. The
+# admission policy in registry.yaml limits it to those names.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata: {name: sandbox-registry-users, namespace: sbx-build}

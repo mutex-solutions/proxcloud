@@ -68,8 +68,9 @@ func (s *Service) ValidateImportSource(ref, project string, hasExplicitCredentia
 }
 
 // copyProjectPullSecret copies only this project's pull-only identity, never a
-// shared robot or its push account. Worker and warming namespaces are trusted;
-// customer images never mount this Secret. Missing credentials fail closed.
+// shared robot or its push account. The warming namespace is trusted; customer
+// images never mount this Secret. Missing credentials fail closed. The read needs
+// a right the operator grants for warming only (deploy/sandbox-cluster/warming-rbac.yaml).
 func (s *Service) copyProjectPullSecret(ctx context.Context, project, targetNS, name string) (bool, error) {
 	if !(s.cfg.ImportPolicy().ManagedRepository(s.cfg.TemplateRegistry+"/"+project+"/00000000000000000000", project)) {
 		return false, badBuild("invalid project registry scope")

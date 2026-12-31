@@ -49,6 +49,12 @@ func loadPolicy(t *testing.T) *admissionregistrationv1.ValidatingAdmissionPolicy
 	if path == "" {
 		t.Skip("POLICY_YAML is unset: run through installer/tests/test_sandbox_mirror.py, which renders the policy")
 	}
+	return policyIn(t, path)
+}
+
+// policyIn is the first ValidatingAdmissionPolicy of a manifest stream.
+func policyIn(t *testing.T, path string) *admissionregistrationv1.ValidatingAdmissionPolicy {
+	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
