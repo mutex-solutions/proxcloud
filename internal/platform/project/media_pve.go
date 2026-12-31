@@ -670,8 +670,7 @@ func mediaOnOriginalBacking(ctx context.Context, c *pve.Client, row media.Row, a
 	if row.ClusterKey == "" || row.ClusterKey != c.MediaClusterKey(ctx, a.Node) {
 		return nil, media.ErrState
 	}
-	backing, err := c.MediaBacking(ctx, a.Node, a.Storage)
-	if err != nil || backing != a.Backing {
+	if same, err := c.SameMediaBacking(ctx, a.Node, a.Storage, a.Backing); err != nil || !same {
 		return nil, media.ErrState
 	}
 	return c.MediaFile(ctx, a.Node, a.Storage, a.Name)
@@ -705,8 +704,7 @@ func (h *Handler) settleMedia(ctx context.Context, c *pve.Client, row media.Row,
 	} else if resolution == nil || !c.MediaCopiesIdle(ctx, a.Node, a.TaskNodes) {
 		return row, media.ErrState
 	}
-	backing, err := c.MediaBacking(ctx, a.Node, a.Storage)
-	if err != nil || backing != a.Backing {
+	if same, err := c.SameMediaBacking(ctx, a.Node, a.Storage, a.Backing); err != nil || !same {
 		return row, media.ErrState
 	}
 	file, err := c.MediaFile(ctx, a.Node, a.Storage, a.Name)

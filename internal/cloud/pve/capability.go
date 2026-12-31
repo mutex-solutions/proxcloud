@@ -368,12 +368,13 @@ func (c *Client) guardedBackupStore(ctx context.Context, store, node string) (st
 			}
 		}
 		// Compare backing properties as well as classification on the second
-		// read. Unimportant ordering/spacing and a storage.cfg digest can vary.
-		var props map[string]json.RawMessage
+		// read. The order of a list and a storage.cfg digest can vary.
+		var props map[string]any
 		if err := json.Unmarshal(raw, &props); err != nil {
 			return "", err
 		}
 		delete(props, "digest")
+		sortStorageLists(props)
 		encoded, err := json.Marshal(props)
 		if err != nil {
 			return "", err

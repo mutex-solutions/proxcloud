@@ -123,6 +123,27 @@ func (c *Client) proveSeedVisibility(ctx context.Context) (string, error) {
 // seedBacking hashes the complete physical storage definition, not just its
 // friendly ID. New/unknown properties fail closed on a changed definition.
 func (c *Client) seedBacking(ctx context.Context, node, store string) (string, error) {
+	def, err := c.backingDefinition(ctx, node, store)
+	if err != nil {
+		return "", err
+	}
+	return storageFingerprint(def)
+}
+
+// sameBacking compares the definition with the hash recorded for a file on the store. current is today's hash of it,
+// which replaces a recorded one of another order.
+func (c *Client) sameBacking(ctx context.Context, node, store, recorded string) (current string, same bool, err error) {
+	def, err := c.backingDefinition(ctx, node, store)
+	if err != nil {
+		return "", false, err
+	}
+	if current, err = storageFingerprint(def); err != nil {
+		return "", false, err
+	}
+	return current, current == recorded || madeInAnotherOrder(def, recorded), nil
+}
+
+func (c *Client) backingDefinition(ctx context.Context, node, store string) (map[string]any, error) {
 	// The definition comes from the GET /storage list: it shows a store to a token with Datastore.Audit on it, while
 	// GET /storage/<store> needs Datastore.Allocate and answers 403 for the portal token (F51). Both carry the same
 	// fields per store. The single read stays for a token the list shows nothing to.
@@ -137,11 +158,11 @@ func (c *Client) seedBacking(ctx context.Context, node, store string) (string, e
 	}
 	if def == nil {
 		if err := c.seedRead(ctx, "/storage/"+url.PathEscape(store), nil, &def); err != nil {
-			return "", err
+			return nil, err
 		}
 	}
 	if len(def) == 0 || def["type"] == nil {
-		return "", fmt.Errorf("seed storage identity is unavailable")
+		return nil, fmt.Errorf("seed storage identity is unavailable")
 	}
 	delete(def, "digest")
 	delete(def, "storage")
@@ -151,12 +172,8 @@ func (c *Client) seedBacking(ctx context.Context, node, store string) (string, e
 	if !shared {
 		def["seedNode"] = node
 	}
-	raw, err := json.Marshal(def)
-	if err != nil {
-		return "", err
-	}
-	h := sha256.Sum256(raw)
-	return hex.EncodeToString(h[:]), nil
+	sortStorageLists(def)
+	return def, nil
 }
 
 // A known reason to keep this CD need not block others. Any other error
@@ -252,13 +269,14 @@ func (c *Client) SeedReferences(ctx context.Context, owner *Client, a *SeedArtif
 		return seedVeto("original seed VM identity is unavailable")
 	}
 	standalone := strings.HasPrefix(cluster, standaloneSeedPrefix)
-	backing, err := c.seedBacking(ctx, a.Node, store)
+	backing, same, err := c.sameBacking(ctx, a.Node, store, a.Backing)
 	if err != nil {
 		return err
 	}
-	if backing != a.Backing {
+	if !same {
 		return seedVeto("seed storage definition changed")
 	}
+	a.Backing = backing // checkSeedReferences stores it
 	if a.ISOSize <= 0 || a.ISOCTime <= 0 {
 		return seedVeto("original seed ISO identity is unavailable; operator inspection required")
 	}

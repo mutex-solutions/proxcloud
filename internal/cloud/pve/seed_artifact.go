@@ -298,6 +298,12 @@ func (r *SeedArtifactRepo) status(ctx context.Context, a *SeedArtifact, state, r
 	_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"state": state, "lastReason": reason, "noRefsAt": absent}, nil)
 	return err
 }
+
+// backingSeen replaces the hash of the store's definition by the one of today's form, which SeedReferences proved equal.
+func (r *SeedArtifactRepo) backingSeen(ctx context.Context, a *SeedArtifact) error {
+	_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"backing": a.Backing}, nil)
+	return err
+}
 func (r *SeedArtifactRepo) deferRemoval(ctx context.Context, a *SeedArtifact, reason string, absent *time.Time) error {
 	if err := r.status(ctx, a, "cleanup-pending", reason, absent); err != nil {
 		return err

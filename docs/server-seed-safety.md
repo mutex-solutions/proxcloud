@@ -36,6 +36,11 @@ Every delete or empty-CD fallback goes through one gate:
    must show just the original node online. Its name, address and Proxmox root CA fingerprint must match.
    Missing original identity permits normal creation and rebuild but disables automatic cleanup. Never fill
    in an old journal entry from today's site settings.
+   Proxmox lists the content types, content directories and nodes of a store in another order in every answer. The order
+   does not count, but every value does: another path, server, export or type, or a content type or node added or
+   removed, is a changed definition. A CD made before v0.20.0 has a fingerprint of one unknown order. The sync tries up to
+   604,800 orders, which is all seven content types with five nodes, and then records the new form. For a store with
+   more, see [Operator status and recovery](#operator-status-and-recovery).
    Cluster name/membership is a drift fingerprint, not a cryptographically unique cluster UUID. Replacing
    a cluster with identical names/IPs/backing under the same trusted endpoint remains coordinated operator
    work; restoring old DB/storage together must not be used to reuse a retired filename.
@@ -158,6 +163,11 @@ artifacts; it never inventories/adopts arbitrary `pcseed-*` files on a shared st
   [the documented grants](proxmox-permissions.md), for a separate reader with the table above, then sync.
 - **A guest that the portal token cannot see holds the VM number:** look at that VMID as an administrator. If it is the
   original server in another pool, the CD is in use. If it is another guest, the CD goes once the number is free, or use the separate reader.
+- **`seed storage definition changed`:** the store's entry in `/etc/pve/storage.cfg` is not the one the CD was made with.
+  If you changed it and the file is still on it, put the old values back and sync. The other cause is a CD made before
+  v0.20.0 on a store with more content types and nodes than the sync can try. If you know that the store never changed,
+  or the old values cannot come back, remove the CD by hand with the four steps of
+  [CDs made before v0.19.0](#cds-made-before-v0190). CDs made since v0.20.0 do not depend on the order.
 - **Unknown mutation:** inspect the exact PVE task/actual+pending configs on the original cluster and all
   references. After proving every matching task finished and original ownership/backing unchanged, an
   operator may reconcile that artifact's `mutationPending` and status in the DB under the seed lock.

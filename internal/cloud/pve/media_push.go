@@ -221,6 +221,12 @@ func (c *Client) MediaBacking(ctx context.Context, node, storage string) (string
 	return c.seedBacking(ctx, node, storage)
 }
 
+// SameMediaBacking reports whether the storage still has the definition that MediaBacking recorded on push.
+func (c *Client) SameMediaBacking(ctx context.Context, node, storage, recorded string) (bool, error) {
+	_, same, err := c.sameBacking(ctx, node, storage, recorded)
+	return same, err
+}
+
 // MediaClusterKey identifies the cluster across provider credential rotation.
 // A missing CA fingerprint is not a usable identity for a later delete.
 func (c *Client) MediaClusterKey(ctx context.Context, node string) string {

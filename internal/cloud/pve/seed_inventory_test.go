@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve/pvetest"
 )
 
 const testSeedName = "pcseed-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.iso"
@@ -78,7 +80,7 @@ func seedInventoryFake(t *testing.T, mode string) (*Client, *SeedArtifact, func(
 		reply(w, acls)
 	})
 	mux.HandleFunc("/api2/json/storage/iso", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, map[string]any{"type": "nfs", "server": "192.0.2.1", "export": "/seeds", "shared": 1, "content": "iso"})
+		reply(w, map[string]any{"type": "nfs", "server": "192.0.2.1", "export": "/seeds", "shared": 1, "content": "iso,backup,images,snippets,vztmpl", "nodes": "n1,n2,n3"})
 	})
 	mux.HandleFunc("/api2/json/nodes/n1/storage/iso/content", func(w http.ResponseWriter, r *http.Request) {
 		file := StorageContent{VolID: "iso:iso/" + testSeedName, Content: "iso", Size: 65536, CTime: 1000}
@@ -203,7 +205,7 @@ func seedInventoryFake(t *testing.T, mode string) (*Client, *SeedArtifact, func(
 		}
 		reply(w, cfg)
 	})
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewServer(pvetest.ShuffleLists(mux))
 	c, err := New(Config{APIURL: srv.URL, TokenID: "reader@pve!read", Secret: "not-printed"})
 	if err != nil {
 		t.Fatal(err)
@@ -314,7 +316,7 @@ func TestSeedReferenceAliasesAndAllSlots(t *testing.T) {
 // needs Datastore.Allocate and answers 403). The backing identity comes from the list, and equals the one the single
 // read gives a token that may use it.
 func TestSeedBackingFromTheStorageList(t *testing.T) {
-	def := map[string]any{"type": "cephfs", "shared": 1, "content": "iso", "path": "/mnt/pve/cephfs"}
+	def := map[string]any{"type": "cephfs", "shared": 1, "content": "iso,backup,vztmpl", "path": "/mnt/pve/cephfs"}
 	serve := func(list, single bool) *Client {
 		mux := http.NewServeMux()
 		mux.HandleFunc("/api2/json/storage", func(w http.ResponseWriter, r *http.Request) {
@@ -335,7 +337,7 @@ func TestSeedBackingFromTheStorageList(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": def})
 		})
-		srv := httptest.NewServer(mux)
+		srv := httptest.NewServer(pvetest.ShuffleLists(mux))
 		t.Cleanup(srv.Close)
 		c, err := New(Config{APIURL: srv.URL, TokenID: "portal@pve!t", Secret: "not-printed"})
 		if err != nil {

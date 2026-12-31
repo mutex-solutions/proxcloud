@@ -93,12 +93,8 @@ func (s *Service) mediaPresent(ctx context.Context, node string, r media.Row) (b
 	if cluster == "" || cluster != r.ClusterKey {
 		return false, media.ErrState
 	}
-	backing, err := s.C.MediaBacking(ctx, node, a.Storage)
-	if err != nil {
+	if same, err := s.C.SameMediaBacking(ctx, node, a.Storage, a.Backing); err != nil || !same {
 		return false, err
-	}
-	if backing != a.Backing {
-		return false, nil
 	}
 	f, err := s.C.MediaFile(ctx, node, a.Storage, a.Name)
 	if err != nil {
