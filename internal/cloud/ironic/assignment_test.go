@@ -14,7 +14,7 @@ func TestAssignedNodeRequiresSelectedInstance(t *testing.T) {
 		extra, want string
 		ok          bool
 	}{{`,"instance_uuid":"` + id + `"`, id, true}, {`,"instance_uuid":null`, "", true}, {``, "", false}, {`,"instance_uuid":""`, "", false}} {
-		c := Client{newClient(transport(func(r *http.Request) (*http.Response, error) {
+		c := Client{origin: "http://ironic-gateway", http: newClient(transport(func(r *http.Request) (*http.Response, error) {
 			if r.Method != "GET" || r.URL.Query().Get("fields") != fields+",instance_uuid" {
 				t.Fatal(r.Method, r.URL)
 			}

@@ -1,12 +1,12 @@
-// Package ironic reads the upstream Bare Metal API through a site-specific
-// local gateway. It has no conductor, BMC, agent or mutating API methods.
+// Package ironic is a small client of the upstream Bare Metal API of one site:
+// over HTTPS to the portal-side API (NewDirect), or read-only through an
+// operator's local gateway (NewGateway).
 package ironic
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -29,7 +29,11 @@ func ValidUUID(s string) bool {
 
 var ErrRead = errors.New("Ironic node observation unavailable")
 
-type Client struct{ http *http.Client }
+type Client struct {
+	http           *http.Client
+	origin         string
+	user, password string // empty on a gateway, which authenticates by itself
+}
 
 // NewGateway accepts a filesystem socket, never an address from a request.
 // The gateway owns TLS and authentication to exactly one site's portal API.
@@ -40,7 +44,7 @@ func NewGateway(socket string) (*Client, error) {
 	t := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}, DisableCompression: true, MaxResponseHeaderBytes: 16 << 10, IdleConnTimeout: 90 * time.Second}
-	return &Client{newClient(t)}, nil
+	return &Client{http: newClient(t), origin: "http://ironic-gateway"}, nil
 }
 
 func newClient(t http.RoundTripper) *http.Client {
@@ -72,23 +76,8 @@ func (c *Client) read(ctx context.Context, id string, assigned bool) (Node, stri
 	if assigned {
 		selected += ",instance_uuid"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://ironic-gateway/v1/nodes/"+id+"?fields="+selected, nil)
-	if err != nil {
-		return Node{}, "", ErrRead
-	}
-	req.Header.Set(versionHeader, Version)
-	req.Header.Set("Accept", "application/json")
-	r, err := c.http.Do(req)
-	if err != nil {
-		return Node{}, "", ErrRead
-	}
-	defer r.Body.Close()
-	if r.StatusCode != http.StatusOK || r.Header.Get(versionHeader) != Version {
-		return Node{}, "", ErrRead
-	}
-	const maxBody = 8 << 10
-	b, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
-	if err != nil || len(b) > maxBody {
+	status, b, err := c.do(ctx, http.MethodGet, "/v1/nodes/"+id+"?fields="+selected, nil)
+	if err != nil || status != http.StatusOK {
 		return Node{}, "", ErrRead
 	}
 	var wire struct {

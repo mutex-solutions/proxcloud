@@ -823,8 +823,21 @@ func run() error {
 			adminAPIH.SetMetalProfiles(metalStore)
 		}
 		adminAPIH.SetMetalBind(projectH.BindMetalNetwork)
+		if site := cfg.MetalSite; site != nil {
+			projectH.SetMetalSite(metal.Wiring{Site: site.Site, ServiceID: site.ServiceID, Bridge: site.Wire.Bridge, MTU: site.Wire.MTU, PortTemplate: site.Wire.PortTemplate, PortStorage: site.Wire.PortStorage})
+			adminAPIH.SetMetalQualify(projectH.QualifyMetalNode)
+		}
 		if cfg.MetalIronicSite != "" {
-			reader, err := ironic.NewGateway(cfg.MetalIronicGateway)
+			var reader *ironic.Client
+			var err error
+			if cfg.MetalSite != nil {
+				e := cfg.MetalSite.Engine
+				if reader, err = ironic.NewDirect(e.URL, e.CAFile, e.Username, e.PasswordFile); err != nil {
+					err = fmt.Errorf("PROXCLOUD_METAL_SITE_FILE: engine.%w", err)
+				}
+			} else {
+				reader, err = ironic.NewGateway(cfg.MetalIronicGateway)
+			}
 			if err != nil {
 				return err
 			}

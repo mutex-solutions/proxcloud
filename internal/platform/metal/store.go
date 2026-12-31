@@ -40,6 +40,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS metal_machine_serial ON metal_machines ((ident
 CREATE UNIQUE INDEX IF NOT EXISTS metal_machine_mac ON metal_machines ((identity->>'data_mac'));
 CREATE UNIQUE INDEX IF NOT EXISTS metal_machine_switch_port ON metal_machines ((identity->>'site'), (identity->>'switch'), (identity->>'switch_port'));
 CREATE UNIQUE INDEX IF NOT EXISTS metal_machine_wire ON metal_machines ((identity->>'site'), (identity->>'wire_vlan'));
+CREATE TABLE IF NOT EXISTS metal_qualifications (
+  site text NOT NULL, node text NOT NULL, record jsonb NOT NULL, PRIMARY KEY (site,node)
+);
 CREATE TABLE IF NOT EXISTS metal_machine_disks (
   serial text PRIMARY KEY,
   machine_id text NOT NULL REFERENCES metal_machines(id)

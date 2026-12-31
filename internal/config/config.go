@@ -130,11 +130,12 @@ type Config struct {
 	// MetalAEnabled mounts only the Stage A operator ledger, not hardware or network automation.
 	MetalAEnabled            bool
 	MetalIronicSite          string
-	MetalIronicGateway       string // local authenticating gateway socket; never an upstream URL
-	MetalDeliveryEnabled     bool   // operator lifecycle, separate from Stage A readback
-	MetalProfilesEnabled     bool   // offline GPU/BIOS operator evidence only
-	MetalWorkerCheckEnabled  bool   // advisory only; never authorizes a join
-	MetalWorkerIntentEnabled bool   // planning holds only, no physical binding or join
+	MetalIronicGateway       string     // local authenticating gateway socket; never an upstream URL
+	MetalSite                *MetalSite // PROXCLOUD_METAL_SITE_FILE; nil = none
+	MetalDeliveryEnabled     bool       // operator lifecycle, separate from Stage A readback
+	MetalProfilesEnabled     bool       // offline GPU/BIOS operator evidence only
+	MetalWorkerCheckEnabled  bool       // advisory only; never authorizes a join
+	MetalWorkerIntentEnabled bool       // planning holds only, no physical binding or join
 	// Jobs gates the in-process scheduled jobs (charge cron + cloud metrics ingestion).
 	// OFF by default: a plain deploy stays dormant until the gated live rating run flips
 	// PROXCLOUD_JOBS_SCHEDULER_ENABLED=true (so deploys never charge bills unexpectedly).
@@ -356,11 +357,24 @@ func Load() (*Config, error) {
 	if (c.MetalIronicSite == "") != (c.MetalIronicGateway == "") || c.MetalIronicSite != "" && !c.MetalAEnabled {
 		return nil, fmt.Errorf("Metal Ironic readback requires the Metal ledger, a site and a gateway socket")
 	}
+	if path := os.Getenv("PROXCLOUD_METAL_SITE_FILE"); path != "" {
+		if !c.MetalAEnabled || c.MetalIronicSite != "" {
+			return nil, fmt.Errorf("PROXCLOUD_METAL_SITE_FILE requires the Metal ledger and replaces PROXCLOUD_METAL_IRONIC_SITE and PROXCLOUD_METAL_IRONIC_GATEWAY_SOCKET: unset those two")
+		}
+		site, err := loadMetalSite(path)
+		if err != nil {
+			return nil, fmt.Errorf("PROXCLOUD_METAL_SITE_FILE: %w", err)
+		}
+		c.MetalSite = site
+		if site.Engine != nil {
+			c.MetalIronicSite = site.Site
+		}
+	}
 	switch os.Getenv("PROXCLOUD_METAL_DELIVERY_ENABLED") {
 	case "", "false":
 	case "true":
 		if c.MetalIronicSite == "" {
-			return nil, fmt.Errorf("Metal delivery requires the Metal site gateway")
+			return nil, fmt.Errorf("Metal delivery requires the Metal site gateway or a site file with an engine")
 		}
 		c.MetalDeliveryEnabled = true
 	default:

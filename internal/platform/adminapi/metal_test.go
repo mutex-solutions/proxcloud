@@ -151,3 +151,33 @@ func TestMetalDeliveryOperatorGate(t *testing.T) {
 		}
 	}
 }
+
+func TestMetalQualifyOperatorGate(t *testing.T) {
+	for _, tc := range []struct {
+		on, op bool
+		body   string
+		want   int
+	}{{false, true, `{}`, 404}, {true, false, `{}`, 403}, {true, true, `{"node":"n1","setup":{}}`, 400}, {true, true, `{"node":"n1","evidence_ref":"OPS-1"}`, 201}} {
+		h := NewHandler(nil, nil, nil, nil, nil, "ops", "control")
+		h.SetMetal(metal.New(nil))
+		called := false
+		if tc.on {
+			h.SetMetalQualify(func(_ context.Context, in metal.QualificationRequest, actor string) (metal.Qualification, error) {
+				called = in.Node == "n1" && in.EvidenceRef == "OPS-1" && actor != ""
+				return metal.Qualification{QualificationRequest: in}, nil
+			})
+		}
+		router := chi.NewRouter()
+		h.Routes(router)
+		req := httptest.NewRequest("POST", "/metal/qualifications", strings.NewReader(tc.body))
+		rc := &httpx.RequestContext{Sub: "tenant", Issuer: "tenant", Azp: "web"}
+		if tc.op {
+			rc = &httpx.RequestContext{Sub: "operator", Issuer: "ops", Azp: "control"}
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), rc)))
+		if w.Code != tc.want || called != (tc.want == 201) {
+			t.Errorf("%+v: %d %s called=%v", tc, w.Code, w.Body, called)
+		}
+	}
+}

@@ -93,6 +93,11 @@ func (h *Handler) BindMetalNetwork(ctx context.Context, id string, in metal.Netw
 	if err != nil {
 		return metal.NetworkBinding{}, false, httpx.NewError(503, 503, "Metal network readback is unavailable")
 	}
+	if h.metalSite != nil { // without a site file there is no wire of ours to qualify and nothing to open
+		if err := h.checkMetalQualified(ctx, es, ps, m.Identity); err != nil {
+			return metal.NetworkBinding{}, false, err
+		}
+	}
 	if err := ps.CheckMetalVNet(ctx, in.ProjectID, in.VNet, in.CIDR, m.Identity.ProxmoxNode); err != nil {
 		return metal.NetworkBinding{}, false, pveVolumeErr(err)
 	}

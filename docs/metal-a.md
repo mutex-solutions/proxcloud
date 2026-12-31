@@ -6,6 +6,66 @@ This ledger prepares assignments for a dedicated-machine pilot. An operator can 
 
 Deploy this API version on **all replicas** before enabling Metal. Set `PROXCLOUD_METAL_A_ENABLED=true` (or `proxcloud.metal.a-enabled: true`) to mount the routes on the existing Admin API. With the flag off they are absent. Only the existing Admin API operator credentials can call them. Turning them off leaves inventory, evidence and live deletion holds intact. Do not roll back to a release without the deletion fence while a Metal lease is open; restore an API version with the fence if you need to reconcile a hold.
 
+## Site file: wire and engine
+
+`PROXCLOUD_METAL_SITE_FILE` names a JSON file that describes the one Metal location of this installation. Without it the ledger works as described below, with no node qualification and no direct engine connection. The API reads the file once at its start: after a change, restart every replica. A missing, unknown or wrong field stops the start and the error names it. The file holds paths of secrets, never the secrets.
+
+```json
+{
+  "site": "default",
+  "serviceId": "<ID of the Proxmox provider>",
+  "wire": {"bridge": "vmbr9", "mtu": 1450, "portTemplate": "debian-13", "portStorage": "local-lvm"},
+  "engine": {
+    "url": "https://ironic-portal.example:6386",
+    "caFile": "/etc/proxcloud/metal/ca.crt",
+    "username": "portal",
+    "passwordFile": "/etc/proxcloud/metal/password"
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `site`, `serviceId` | The region of the machines, as in their enrolled `site`, and the provider their nodes belong to |
+| `wire` | The bridge that carries the machine wires on every eligible node, the path MTU (1280 to 9216), and the image slug and storage for port VMs. Always required |
+| `engine` | Optional. The portal API of the [Ironic site package](ironic-packaging.md): an `https://` origin, the CA that signs its certificate, and the basic-auth login of its `portal/htpasswd`. It turns on the [record comparison](#optional-compare-an-offline-lease-to-an-ironic-node-record) and replaces the gateway socket |
+| `rental` | Optional, needs `engine`. Settings for installs by the engine; checked now, used by no feature yet. All of it is required once it is there |
+
+`rental` has these fields:
+
+- `service`: `bridge` (not the wire bridge), `cidr`, `gateway`, `agentFirst` and `agentLast` (addresses for the install agent), `allow` (list of `ip:port`: agent API and install media), `conductorCidr` (from where the engine calls agents)
+- `dns`: list of resolver addresses
+- `images`: `slug`, `name`, `source` (below `file:///artifacts/os-images/`), `sha256`, `format` (`qcow2` or `raw`)
+- `classes`: `slug`, `name`, `vcpus`, `ramMb`, `diskGb`
+
+With the Helm chart, mount one existing Secret that holds the three files and set the variable through the values the chart already has:
+
+```yaml
+api:
+  extraEnv:
+    - {name: PROXCLOUD_METAL_A_ENABLED, value: "true"}
+    - {name: PROXCLOUD_METAL_SITE_FILE, value: /etc/proxcloud/metal/site.json}
+  extraVolumes:
+    - name: metal-site
+      secret: {secretName: proxcloud-metal-site} # keys site.json, ca.crt, password
+  extraVolumeMounts:
+    - {name: metal-site, mountPath: /etc/proxcloud/metal, readOnly: true}
+```
+
+The network policy of the Ironic package admits only `networks.portalProxy`: set it to the addresses the API pods have there. Do not set the two gateway variables together with the file; the API refuses to start.
+
+## Qualify a node
+
+With a site file, a machine gets a network address only on a node that you qualified. A lease on any other node, site or provider is refused with `409` and the reason.
+
+1. Prepare the wire bridge on the node and test it with a disposable machine: routing, answers from outside, and that closed ports of other servers and projects stay closed. Keep the report in your own system.
+2. `POST /admin-api/v1/metal/qualifications` with `node` and `evidence_ref` (the identifier of that report). The portal reads the rest itself and saves it with your identity: a revision of the saved provider (all its addresses, the login and the trust settings), the root certificate of the cluster that answers, the `wire` settings, the wire bridge as Proxmox lists it, the start time of the node by its own clock, and the installed versions of `pve-manager`, `pve-firewall`, `proxmox-firewall`, `libpve-network-perl` and `ifupdown2`. The node must be online. The portal reads all of it twice: when the node restarts or a value changes in between, it answers `409` and saves nothing. Other lines of the bridge, such as `post-up` commands, can hold a password: only a keyed hash of them (`bridge_options_mac`) is saved and shown, so a change is still noticed.
+3. `GET /admin-api/v1/metal/qualifications` lists what is saved, with the reason in `ended` when a qualification is over.
+
+Each address request compares the saved values with the live ones. When one differs, for example after a Proxmox upgrade, or when the node was restarted (or its clock was set by more than ten seconds), the request is refused with the reason and the qualification is over for good: putting the old version back does not revive it. Test again and send a new `POST`; it replaces the saved one. Addresses that are already held stay held.
+
+Proxmox lists only the bridges of `/etc/network/interfaces`. For a bridge in a file of `/etc/network/interfaces.d`, `bridge_config` is `null` and the portal does not see its settings. It never sees nftables rules, cabling or the switch configuration. A qualification says nothing about those at a later time: test and qualify again after you change one.
+
 ## Record an assignment
 
 Routes below are relative to `/admin-api/v1/metal`. Use the normal Admin API `data` response envelope and `limit` / `marker` list paging. All reference fields are opaque identifiers (e.g. `OPS-123`), not report content, commands, URLs or credentials.
@@ -35,7 +95,7 @@ The address remains held on return, quarantine, disable and when the API flag is
 
 This operator check is for a dedicated Stage A machine expected to be `manageable` and off. It compares **records**, not hardware. It does not deploy, discover a machine, verify a handover, check controller history, or qualify a site's install or cleaning path.
 
-The route is absent unless the Metal ledger is enabled and **both** `PROXCLOUD_METAL_IRONIC_SITE` (exact enrolled site) and `PROXCLOUD_METAL_IRONIC_GATEWAY_SOCKET` (absolute Unix socket path) are set. Configure all API replicas consistently. A trusted, site-specific gateway must already exist: protect its socket and parent directory from other writers; forward only the selected node GET to the portal-side API of unmodified Ironic, verify upstream HTTPS with the site's CA, and authenticate with the operator-managed service identity. Do not forward to the conductor-side agent listener. The API has no TCP fallback, upstream credentials or environment proxy; this feature does not provision the gateway. Before using the route, independently map the chassis and node UUID to the lease and require the node name `metal-<machine_id>` in Ironic. A matching name is not physical identity proof.
+There are two ways to reach the engine. The [site file](#site-file-wire-and-engine) with an `engine` block connects over HTTPS with verified certificates and needs no gateway. The older way is a gateway of your own; the rest of this paragraph is about it. The route is absent unless the Metal ledger is enabled and either the file names an engine or **both** `PROXCLOUD_METAL_IRONIC_SITE` (exact enrolled site) and `PROXCLOUD_METAL_IRONIC_GATEWAY_SOCKET` (absolute Unix socket path) are set. Configure all API replicas consistently. A trusted, site-specific gateway must already exist: protect its socket and parent directory from other writers; forward only the selected node GET to the portal-side API of unmodified Ironic, verify upstream HTTPS with the site's CA, and authenticate with the operator-managed service identity. Do not forward to the conductor-side agent listener. The API has no TCP fallback or environment proxy; it does not provision the gateway. With either way, before using the route, independently map the chassis and node UUID to the lease and require the node name `metal-<machine_id>` in Ironic. A matching name is not physical identity proof.
 
 `POST /leases/{id}/ironic/reconcile` with `project_id`, `machine_id`, `generation`, current `revision`, a canonical lowercase `node_uuid`, and a new opaque `evidence_ref`. No endpoint or observed facts are accepted from the caller. For a current, enabled, nonretired assignment the controller requests selected node fields via `GET /v1/nodes/{uuid}` at microversion `1.93`. It takes no DB locks across the GET and checks the assignment again before committing.
 

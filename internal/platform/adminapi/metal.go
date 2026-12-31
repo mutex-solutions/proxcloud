@@ -20,6 +20,11 @@ func (h *Handler) SetMetalBind(f func(context.Context, string, metal.NetworkRequ
 	h.metalBind = f
 }
 
+// SetMetalQualify needs the site file: a qualification is bound to its wire settings.
+func (h *Handler) SetMetalQualify(f func(context.Context, metal.QualificationRequest, string) (metal.Qualification, error)) {
+	h.metalQualify = f
+}
+
 func (h *Handler) SetMetalIronic(f func(context.Context, string, metal.IronicRequest, string) (metal.Receipt, bool, error)) {
 	h.metalIronic = f
 }
@@ -35,6 +40,10 @@ func (h *Handler) routeMetal(r chi.Router) {
 	r.Route("/metal", func(r chi.Router) {
 		r.Get("/machines", h.metalMachines)
 		r.Post("/machines", h.metalEnroll)
+		if h.metalQualify != nil {
+			r.Get("/qualifications", h.metalQualifications)
+			r.Post("/qualifications", h.metalQualifyNode)
+		}
 		if h.metalProfiles != nil {
 			h.routeMetalProfiles(r)
 		}
@@ -174,6 +183,25 @@ func (h *Handler) metalEnroll(w http.ResponseWriter, r *http.Request) {
 	if !metalError(w, err) {
 		h.logAdmin(r, "CREATE", "METAL_MACHINE", m.ID, "")
 		writeCreated(w, m)
+	}
+}
+
+func (h *Handler) metalQualifications(w http.ResponseWriter, r *http.Request) {
+	rows, err := h.metal.Qualifications(r.Context())
+	if !metalError(w, err) {
+		writeList(w, rows, "")
+	}
+}
+
+func (h *Handler) metalQualifyNode(w http.ResponseWriter, r *http.Request) {
+	var in metal.QualificationRequest
+	if !metalBody(w, r, &in) {
+		return
+	}
+	q, err := h.metalQualify(r.Context(), in, h.actorEvent(r).Actor.ID)
+	if !metalError(w, err) {
+		h.logAdmin(r, "UPDATE", "METAL_NODE", q.Node, "")
+		writeCreated(w, q)
 	}
 }
 

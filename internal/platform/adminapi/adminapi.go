@@ -58,6 +58,7 @@ type Handler struct {
 	moveOrganization func(ctx context.Context, orgID, profileID string, write func(ctx context.Context) error) error
 	metal            *metal.Store // nil: do not expose the Metal operator routes
 	metalBind        func(context.Context, string, metal.NetworkRequest, string) (metal.NetworkBinding, bool, error)
+	metalQualify     func(context.Context, metal.QualificationRequest, string) (metal.Qualification, error)
 	metalIronic      func(context.Context, string, metal.IronicRequest, string) (metal.Receipt, bool, error)
 	metalDelivery    func(context.Context, string, metal.DeliveryRequest, string) (metal.Receipt, bool, error)
 	metalProfiles    *metal.Store

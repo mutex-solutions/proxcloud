@@ -239,6 +239,14 @@ page). Without them the gateway answers its clusters with an error, and new clus
 one value: a provider update that names `csiGatewayTokenId` without a `csiGatewaySecret` beside it leaves both as they
 are, and an empty `csiGatewayTokenId` clears both.
 
+### Physical servers
+
+| Concern | env | Helm value | Default | Meaning |
+|---------|-----|-----------|---------|---------|
+| Metal ledger | `PROXCLOUD_METAL_A_ENABLED` | through `api.extraEnv` | `false` | `true` adds the operator routes of [Metal](metal-a.md) to the Admin API. |
+| Metal site file | `PROXCLOUD_METAL_SITE_FILE` | through `api.extraEnv` and `api.extraVolumes` | — | Path of the JSON file with the wire settings and the install engine of the one Metal location ([its fields](metal-a.md#site-file-wire-and-engine)). Needs the ledger. A missing or wrong field refuses startup and is named. |
+| Metal engine gateway | `PROXCLOUD_METAL_IRONIC_SITE`, `PROXCLOUD_METAL_IRONIC_GATEWAY_SOCKET` | through `api.extraEnv` | — | A site name and the Unix socket of your own read-only gateway, instead of the site file. Together with the site file they refuse startup. |
+
 ### Scheduled jobs (billing / metrics crons)
 
 The **scheduler and debug triggers are off by default**: a fresh deploy creates

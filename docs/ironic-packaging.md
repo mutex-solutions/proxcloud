@@ -22,10 +22,12 @@ administrative user file entries; only Ironic's upstream public/version and agen
 there. Media is not user-authenticated: generated boot ISOs may contain agent tokens, so
 network isolation is mandatory even with TLS. The portal-side API is not a tenant API.
 
-For [Metal A](metal-a.md), a separately enabled portal observation client expects a site-specific,
-operator-provided Unix-socket gateway. It forwards only the supported read to this package's
-portal API, authenticates there and verifies its CA and hostname. The gateway and its credential
-provisioning are not included. Do not point the portal at the combined API or media listeners.
+The portal connects to the portal API over HTTPS when its
+[Metal site file](metal-a.md#site-file-wire-and-engine) names it in `engine`: the origin (`PORTAL_URL` of
+this package), the CA of its certificate, and a login that has an entry in `portal/htpasswd`. The
+portal verifies the certificate and its host name. An operator-provided Unix-socket gateway that
+forwards only the supported read still works; it is not included. Do not point the portal at the
+combined API or media listeners.
 
 ## Inputs and provenance
 

@@ -28,7 +28,7 @@ func TestSelectedNodeRead(t *testing.T) {
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			calls := 0
-			c := Client{newClient(transport(func(r *http.Request) (*http.Response, error) {
+			c := Client{origin: "http://ironic-gateway", http: newClient(transport(func(r *http.Request) (*http.Response, error) {
 				calls++
 				if r.Method != "GET" || r.URL.Path != "/v1/nodes/"+id || r.URL.Query().Get("fields") != fields || r.Header.Get(versionHeader) != Version {
 					t.Fatal("unexpected API request", r.Method, r.URL)
