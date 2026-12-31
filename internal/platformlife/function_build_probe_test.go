@@ -42,6 +42,14 @@ func TestFunctionBuildProbeConsent(t *testing.T) {
 	if why := in.functionBuildProblem(b.BOM); !strings.Contains(why, "pinned") {
 		t.Fatal(why)
 	}
+	pinned := functionsBOM(t)
+	pinned.Images.FunctionFetch = "ghcr.io/mutex-solutions/proxcloud-function-fetch:dev-0123456@sha256:" + strings.Repeat("a", 64)
+	for version, ready := range map[string]bool{"0.3.0": false, "0.3.1": true, "0.3.2": true} {
+		pinned.Feature(FeatureSandbox).Chart.Version = version
+		if why := in.functionBuildProblem(pinned.BOM); (why == "") != ready {
+			t.Fatalf("sandbox chart %s: %q", version, why)
+		}
+	}
 	var next Spec
 	next.Sandbox = &SandboxSpec{Placement: SandboxShared, Functions: &SandboxFunctions{Enabled: true}}
 	KeepSandbox(&in.Spec, &next)

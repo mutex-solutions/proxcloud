@@ -206,6 +206,11 @@ func TestEffectsFollowTheChartsOfAMove(t *testing.T) {
 		{"sandbox", "0.2.6", "0.3.0", "Sandboxes and functions", "is cut once"},
 		{"sandbox", "0.2.7", "0.2.8", "Sandboxes and functions", ""}, // the same proxy
 		{"sandbox", "0.2.7", "0.3.0", "Sandboxes and functions", ""},
+		{"sandbox", "0.2.6", "0.3.2", "Sandboxes and functions", "is cut once"},
+		{"sandbox", "0.2.7", "0.3.2", "Sandboxes and functions", ""},
+		{"sandbox", "0.3.0", "0.3.2", "Sandboxes and functions", ""},
+		{"sandbox", "0.3.1", "0.3.2", "Sandboxes and functions", ""},
+		{"sandbox", "0.3.2", "0.3.3", "Sandboxes and functions", "is cut once"}, // not compared yet
 	} {
 		change := PlanChange{Cluster: ClusterWorkload, Name: c.name, From: c.from, To: c.to, Class: ClassChart}
 		got := in.effects([]PlanChange{change})
@@ -220,7 +225,12 @@ func TestEffectsFollowTheChartsOfAMove(t *testing.T) {
 		if drain := gatewayDrain(c.from); c.name == servicesGateway && !strings.Contains(rows[0].Impact, "stops after "+drain+" is cut") {
 			t.Errorf("%s from %s: %s", c.name, c.from, rows[0].Impact)
 		}
-		if c.name == "sandbox" && c.to == "0.3.0" {
+		runtimeOnly := c.name == "sandbox" && c.to == "0.3.2" && versionAtLeast(c.from, "0.3.0")
+		if impact := rows[0].Impact; runtimeOnly && (!strings.Contains(impact, "the node-setup pods are replaced, one sandbox machine at a time. No other pod is restarted") ||
+			strings.Contains(impact, "update gVisor") || strings.Contains(impact, "telemetry")) {
+			t.Errorf("sandbox from %s to %s: %s", c.from, c.to, impact)
+		}
+		if c.name == "sandbox" && (c.to == "0.3.0" || c.to == "0.3.2") && !runtimeOnly {
 			impact := rows[0].Impact
 			if !strings.Contains(impact, "gVisor on every sandbox machine") || !strings.Contains(impact, "keep their old gVisor") ||
 				strings.Contains(impact, "is cut once") != (c.from == "0.2.6") || strings.Contains(impact, "The proxy stays up") != (c.from == "0.2.7") {

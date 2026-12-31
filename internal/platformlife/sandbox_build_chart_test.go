@@ -10,11 +10,15 @@ import (
 	"testing"
 )
 
-const sandboxBuildChart = "../../deploy/charts/proxcloud-sandbox"
+const (
+	sandboxBuildChart = "../../deploy/charts/proxcloud-sandbox"
+	// runtime032 is the build chart 0.3.2 pins (main a77da904), with the fixed busybox packages.
+	runtime032 = "ghcr.io/mutex-solutions/proxcloud-sandbox-runtime:dev-a77da90@sha256:81c78fc1155a24069b8083a7d8fd91dac4491eda91ab678c8581a1070a7612f7"
+)
 
 func TestSandboxBuildChartOff(t *testing.T) {
 	helm := helmBin(t)
-	// Raw 0.2.8 renders (Helm v3.21.4), normalizing only the chart version label.
+	// Raw 0.2.8 renders (Helm v3.21.4). Only the runtime image differs since (0.3.2).
 	for example, want := range map[string]string{
 		"separate-functions": "865627474b4e6545eb71704c0c6b7c941d2aae90e3b5857da8fcda0d149e59dc",
 		"separate":           "e35040de0164d7f19e827be3e90b07b573b560ae3c864d74380bb6777cdc45ee",
@@ -27,7 +31,7 @@ func TestSandboxBuildChartOff(t *testing.T) {
 				if err != nil {
 					t.Fatalf("helm template: %v\n%s", err, out)
 				}
-				out = bytes.ReplaceAll(out, []byte("proxcloud-sandbox-0.3.1"), []byte("proxcloud-sandbox-VERSION"))
+				out = bytes.ReplaceAll(out, []byte(runtime032), []byte(runtime025))
 				if got := fmt.Sprintf("%x", sha256.Sum256(out)); got != want {
 					t.Errorf("disabled render differs from 0.2.8: got %s, want %s", got, want)
 				}
@@ -36,38 +40,44 @@ func TestSandboxBuildChartOff(t *testing.T) {
 	}
 }
 
-// The move from the published 0.3.0 to the chart in the tree, which upgradeFrom lists ahead of the pin: with builds off
-// nothing but the version label differs, and with them on the build namespace's policy gains its deny alone.
+// The moves from the published 0.3.0 and 0.3.1 to the chart in the tree (0.3.2): node-setup's runtime image alone, so its
+// pods are replaced one machine at a time and no other pod is. From 0.3.0, with builds on, the build namespace's policy
+// gains its deny too. The plan says the same.
 func TestSandboxChartMoveFrom030(t *testing.T) {
 	helm := helmBin(t)
-	old := pinnedChart(t, Chart{Repo: "ghcr.io/mutex-solutions/charts", Name: "proxcloud-sandbox", Version: "0.3.0",
-		Digest: "sha256:39ad26f27f82b07a27285e23128122b575112a682e75cd35eb2586bc66895a4d"})
 	on := []string{"--set", "builds.enabled=true,builds.registryAddress=192.0.2.40,functions.builds.enabled=true," +
 		"builds.importWorkerImage=ghcr.io/mutex-solutions/proxcloud-sandbox-import:dev-0123456@sha256:" + strings.Repeat("a", 64)}
-	for _, example := range []string{"shared", "shared-functions", "separate", "separate-functions"} {
-		for _, extra := range [][]string{nil, on} {
-			render := func(chart, version string) map[string]map[string]any {
-				out, err := sandboxRenderOf(helm, chart, example, extra...)
-				if err != nil {
-					t.Fatalf("helm template %s: %v\n%s", version, err, out)
+	for from, digest := range map[string]string{
+		"0.3.0": "sha256:39ad26f27f82b07a27285e23128122b575112a682e75cd35eb2586bc66895a4d",
+		"0.3.1": "sha256:36a6da843af23b27ad9d97ad2cffab0c9206e418831076a040989d15a3e71f87",
+	} {
+		old := pinnedChart(t, Chart{Repo: "ghcr.io/mutex-solutions/charts", Name: "proxcloud-sandbox", Version: from, Digest: digest})
+		for _, example := range []string{"shared", "shared-functions", "separate", "separate-functions"} {
+			for _, extra := range [][]string{nil, on} {
+				name := fmt.Sprintf("%s from %s (builds %v)", example, from, extra != nil)
+				render := func(chart string) map[string]map[string]any {
+					out, err := sandboxRenderOf(helm, chart, example, extra...)
+					if err != nil {
+						t.Fatalf("%s: helm template: %v\n%s", name, err, out)
+					}
+					objects := map[string]map[string]any{}
+					for _, o := range yamlObjects(t, out) {
+						objects[str(o, "kind")+"/"+str(o, "metadata", "name")] = o
+					}
+					return objects
 				}
-				objects := map[string]map[string]any{}
-				for _, o := range yamlObjects(t, bytes.ReplaceAll(out, []byte("proxcloud-sandbox-"+version), []byte("proxcloud-sandbox-VERSION"))) {
-					objects[str(o, "kind")+"/"+str(o, "metadata", "name")] = o
+				was, is := render(old), render(sandboxBuildChart)
+				sameButRuntime(t, name, runtime032, was, is)
+				if extra != nil && from == "0.3.0" {
+					specs, _ := is["CiliumNetworkPolicy/build-egress"]["specs"].([]any)
+					if len(specs) == 0 || specs[0].(map[string]any)["ingressDeny"] == nil {
+						t.Fatalf("%s: no deny in the build namespace's policy: %v", name, specs)
+					}
+					delete(specs[0].(map[string]any), "ingressDeny")
 				}
-				return objects
-			}
-			was, is := render(old, "0.3.0"), render(sandboxBuildChart, "0.3.1")
-			if extra != nil {
-				const policy = "CiliumNetworkPolicy/build-egress"
-				specs, _ := is[policy]["specs"].([]any)
-				if len(specs) == 0 || specs[0].(map[string]any)["ingressDeny"] == nil {
-					t.Fatalf("%s: no deny in the build namespace's policy: %v", example, specs)
+				if diff := differing(was, is); len(diff) != 0 {
+					t.Errorf("%s: the move to 0.3.2 also changes %v", name, diff)
 				}
-				delete(specs[0].(map[string]any), "ingressDeny")
-			}
-			if diff := differing(was, is); len(diff) != 0 {
-				t.Errorf("%s (builds %v): 0.3.0 to 0.3.1 changes %v beside that deny", example, extra != nil, diff)
 			}
 		}
 	}

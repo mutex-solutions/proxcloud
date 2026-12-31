@@ -1252,9 +1252,9 @@ func checkSandboxNodePins(t *testing.T, was, is map[string]map[string]any) {
 }
 
 // sameButRuntime says the DaemonSet node-setup of two renders differs in the image of its init container
-// sandbox-runtime alone, which is runtime025 in the newer one: the same script and the same containerd config, so a
+// sandbox-runtime alone, which is want in the newer one: the same script and the same containerd config, so a
 // node gets the new runtime file and containerd is not restarted. It sets the image back in is.
-func sameButRuntime(t *testing.T, name string, was, is map[string]map[string]any) {
+func sameButRuntime(t *testing.T, name, want string, was, is map[string]map[string]any) {
 	t.Helper()
 	runtime := func(ds map[string]any) map[string]any {
 		inits, _ := dig(ds, "spec", "template", "spec", "initContainers").([]any)
@@ -1268,8 +1268,8 @@ func sameButRuntime(t *testing.T, name string, was, is map[string]map[string]any
 	}
 	oldDS, ds := was["DaemonSet/node-setup"], is["DaemonSet/node-setup"]
 	oldC, c := runtime(oldDS), runtime(ds)
-	if oldC["image"] == runtime025 || c["image"] != runtime025 {
-		t.Errorf("%s: the runtime: %v then %v, want the runtime of 0.2.5 in the new chart alone", name, oldC["image"], c["image"])
+	if oldC["image"] == want || c["image"] != want {
+		t.Errorf("%s: the runtime: %v then %v, want %s in the new chart alone", name, oldC["image"], c["image"], want)
 	}
 	c["image"] = oldC["image"]
 	if !sameJSON(oldDS, ds) {
@@ -1384,7 +1384,7 @@ func TestSandboxChartMoveReplacesOnlyTheProxy(t *testing.T) {
 		t.Fatalf("sandbox chart %s to %s changes %v, want the warming deny-all, node-setup, the Deployment sandbox-proxy and the two new objects of the prepull read alone (%d and %d objects)", oldChart.Version, newChart.Version, diff, len(was), len(is))
 	}
 	sameButWarmingPolicy(t, "shared", was, is)
-	sameButRuntime(t, "shared", was, is)
+	sameButRuntime(t, "shared", runtime025, was, is)
 	for k := range is {
 		if isMachine(k) {
 			t.Errorf("the sandbox chart renders %s", k)
@@ -1510,7 +1510,7 @@ func TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage(t *testing.T) 
 			t.Fatalf("%s: sandbox chart %s to %s changes %v, want the warming deny-all, node-setup, the Deployment sandbox-proxy and the two new objects of the prepull read alone", name, oldChart.Version, newChart.Version, diff)
 		}
 		sameButWarmingPolicy(t, name, was, is)
-		sameButRuntime(t, name, was, is)
+		sameButRuntime(t, name, runtime025, was, is)
 		sameButProxyImage(t, name, was, is)
 	}
 	oldV, err := SandboxClusterValues(old.BOM, sandboxRender(separateSandbox()))
@@ -1602,7 +1602,7 @@ func TestSandboxChartMoveFrom022To024ChangesOnlyTheImages(t *testing.T) {
 				t.Fatalf("%s: sandbox chart %s to %s changes %v, want the warming deny-all, node-setup, sandbox-proxy and %v alone (%d and %d objects)", name, oldChart.Version, newChart.Version, diff, want.adds, len(was), len(is))
 			}
 			sameButWarmingPolicy(t, name, was, is)
-			sameButRuntime(t, name, was, is)
+			sameButRuntime(t, name, runtime025, was, is)
 			sameButProxyImage(t, name, was, is)
 			if want.adds == nil {
 				continue
@@ -1639,7 +1639,7 @@ func TestSandboxChartMoveFrom022To024ChangesOnlyTheImages(t *testing.T) {
 			t.Fatalf("separate: sandbox chart %s to %s changes %v, want the warming deny-all, node-setup and sandbox-proxy alone", oldChart.Version, newChart.Version, diff)
 		}
 		sameButWarmingPolicy(t, release+" separate", wasSep, isSep)
-		sameButRuntime(t, release+" separate", wasSep, isSep)
+		sameButRuntime(t, release+" separate", runtime025, wasSep, isSep)
 		sameButProxyImage(t, release+" separate", wasSep, isSep)
 	}
 }
