@@ -1433,16 +1433,32 @@ func dueMachineDeployments(clusterID string, values map[string]any, mds []map[st
 // stay, and be billed, until the cluster's next node group edit or upgrade.
 // app and mds are the pass's own reads and only say whether there is something to do; the delete reads again, under
 // the cluster's lock, and leaves the cluster to the next pass while a change of it runs. Best effort: what fails is
-// logged and tried again by the next pass.
+// logged and tried again by the next pass. A failure that is only a Kubernetes 403 is logged at most once per
+// pruneForbiddenWarnEvery for this service/cluster, with the number suppressed; any other failure (or a mixed one) is
+// logged on every pass. A delete that succeeds clears the entry so a new 403 is warned at once; a pass that did
+// nothing (lock busy, no longer due) leaves the history as it was.
 func (s *Service) pruneReplaced(ctx context.Context, projectID, clusterID string, app map[string]any, mds []map[string]any) []string {
 	values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
 	if len(dueMachineDeployments(clusterID, values, mds, true)) == 0 {
 		return nil
 	}
 	gone, err := s.pruneMachineDeployments(ctx, projectID, clusterID, true)
+	key := s.serviceID + "/" + clusterID
 	if err != nil {
-		slog.Warn("kamaji: a MachineDeployment of a node group that has its workers on other nodes now was not deleted, its workers stay until the next sync or read of the cluster; on a 403 apply deploy/mgmt-cluster/rbac.yaml again or move the managed-services platform to proxcloud-platform chart 0.1.4 or later",
-			"cluster", clusterID, "deleted", gone, "err", err)
+		forbidden, other := pruneErrorKinds(err)
+		emit, suppressed := true, 0
+		if forbidden && !other {
+			emit, suppressed = pruneForbiddenWarns.due(key, time.Now())
+		}
+		if emit {
+			args := []any{"cluster", clusterID, "deleted", gone, "err", err}
+			if suppressed > 0 {
+				args = append(args, "suppressed", suppressed)
+			}
+			slog.Warn("kamaji: a MachineDeployment of a node group that has its workers on other nodes now was not deleted, its workers stay until the next sync or read of the cluster; on a 403 apply deploy/mgmt-cluster/rbac.yaml again or move the managed-services platform to proxcloud-platform chart 0.1.4 or later", args...)
+		}
+	} else if len(gone) > 0 {
+		pruneForbiddenWarns.clear(key)
 	}
 	if len(gone) > 0 {
 		slog.Info("kamaji: deleted the MachineDeployments a node group no longer needs", "cluster", clusterID, "deleted", gone)

@@ -1286,7 +1286,12 @@ MachineDeployments and then its values again before it deletes, under the cluste
 cluster](#a-node-group-that-is-removed)), so no change of the cluster falls between that read and the delete; while a
 change of the cluster runs, the pass leaves the cluster to the next one. A delete that fails there is logged
 (`kamaji: a MachineDeployment of a node group that has its workers on other nodes now was not deleted`) and tried
-again by the next pass.
+again by the next pass. When the failure is only a Kubernetes 403, that warning is emitted at most once per
+provider/cluster every 15 minutes, with a `suppressed` count on the next warning; reads still retry the delete every
+time. A successful delete clears the limit (a busy lock or a pass that deletes nothing leaves it), any other or mixed
+failure is logged on every pass, and the in-process warning table holds at most 1024 clusters (evicting the oldest),
+so a repeated warning is delayed, not dropped for good. A clock that goes backwards warns at once instead of
+suppressing.
 
 What follows from keeping the old workers:
 
@@ -1360,8 +1365,10 @@ must carry this provider's label and the project's, and is not being deleted; th
 namespace and carries that cluster's name label and a node group label; its name is one the values do not render.
 The portal skips pruning if the values name no MachineDeployment or any image entry lacks exactly one `=` with
 nonempty sides and no whitespace. This is stricter than the chart's split: Helm can render a name with a space
-in it, which is not reliable evidence that an existing worker can be removed. A missing `delete` grant can
-produce a warning on each attempted cleanup, including on a cluster read, not only during the scheduled sync.
+in it, which is not reliable evidence that an existing worker can be removed. A missing `delete` grant still
+retries every cleanup, including on a cluster read, not only during the scheduled sync, but the later pass throttles
+its repeated 403 warning per provider/cluster as described in [a node group that is removed](#a-node-group-that-is-removed);
+an edit's or upgrade's own prune logs its warning as before.
 `TestPruneMachineDeployments` holds these against the chart's own render,
 `TestPruneKeepsAKeptGroupsMachineDeploymentUntilItsWorkersAreReplaced` the rule for a kept group, and
 `TestNodeGroupEditDeletesTheMachineDeploymentsItNoLongerRenders` both through the route, the sync and the read. The
