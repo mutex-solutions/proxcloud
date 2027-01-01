@@ -3,6 +3,7 @@ package platformlife
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -219,14 +220,31 @@ func TestVaultEvidenceSpaceRequiresTheOwnedMountedDisk(t *testing.T) {
 	}
 	wrong := identity
 	wrong.handle += "-foreign"
-	if _, err := observeVaultMount(t.Context(), f, wrong); err != ErrVaultSpace {
+	if _, err := observeVaultMount(t.Context(), f, wrong); !errors.Is(err, ErrVaultSpace) {
 		t.Fatal("wrong physical disk measured")
 	}
-	if _, err := selectedVaultClaim([]kamajik8s.ClaimUse{stat, stat}, identity, time.Now()); err != ErrVaultSpace {
+	if _, err := selectedVaultClaim([]kamajik8s.ClaimUse{stat, stat}, identity, time.Now()); !errors.Is(err, ErrVaultSpace) {
 		t.Fatal("ambiguous claim readings accepted")
 	}
-	stat.At = stat.At.Add(-3 * time.Minute)
-	if _, err := selectedVaultClaim([]kamajik8s.ClaimUse{stat}, identity, time.Now()); err != ErrVaultSpace {
-		t.Fatal("stale reading accepted")
+	now := stat.At
+	for name, tc := range map[string]struct {
+		age  time.Duration
+		good bool
+	}{
+		"just measured":                         {0, true},
+		"clock of the node is ahead":            {-10 * time.Second, true},
+		"longest time between two measurements": {2*time.Minute + 3*time.Second, true},
+		"one measurement missed":                {4*time.Minute + 10*time.Second, true},
+		"measured no more":                      {6 * time.Minute, false},
+		"clock is wrong":                        {-2 * time.Minute, false},
+	} {
+		stat.At = now.Add(-tc.age)
+		_, err := selectedVaultClaim([]kamajik8s.ClaimUse{stat}, identity, now)
+		if (err == nil) != tc.good {
+			t.Errorf("%s: %v", name, err)
+		}
+		if err != nil && (!errors.Is(err, ErrVaultSpace) || !strings.Contains(err.Error(), identity.claim) || !strings.Contains(err.Error(), stat.At.Format(time.RFC3339))) {
+			t.Errorf("%s: the refusal does not say what was read: %v", name, err)
+		}
 	}
 }

@@ -14,8 +14,12 @@ func (j *VaultJobs) WithVaultMetadata(ctx context.Context, id, service, location
 		return ErrVaultAccessClosed
 	}
 	return j.Store.withVaultJob(ctx, id, vaultAdmission, func(locked context.Context, in *Installation, r *vaultJobRecord) error {
-		if !r.accessMatches(in, service, location, region, time.Now().UTC()) || !j.anchored(locked, r) {
-			return ErrVaultAccessClosed
+		now := time.Now().UTC()
+		if !r.accessMatches(in, service, location, region, now) {
+			return vaultRefused(id, "record", r.recordState(in, now))
+		}
+		if !j.anchored(locked, r) {
+			return vaultRefused(id, "continuity", "the continuity storage does not confirm the head of the journal")
 		}
 		if err := read(r.ClusterID, r.SealID); err != nil {
 			return err

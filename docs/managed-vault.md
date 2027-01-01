@@ -89,7 +89,7 @@ Vault access for customers stays open during an Apply that stays on the installe
 | `awaiting_custody_answer` | Send the challenge from the kit within 24 hours. |
 | `awaiting_snapshot` | The first verified snapshot: the maintenance job takes it, or `vault/snapshot`. |
 | `ready` | Publish it. |
-| `published` | Nothing. |
+| `published` | Nothing, unless `next` says that the Vault [takes no new data](#a-request-is-refused). |
 | `withdrawn` | Out of service for a Remove. `next` names the step that is missing. |
 | `abandoning` | It is being deleted. Send `vault/abandon` again, or start the Remove again if a Remove began it. |
 | `backup_stale` | A new snapshot; `backup.reason` says why the last one is late or failed. |
@@ -99,6 +99,42 @@ Vault access for customers stays open during an Apply that stays on the installe
 | `record_inconsistent` | Keep the disk. The saved record is missing or belongs to another voter, seal or disk. |
 
 The answer also has the seal, cluster and disk IDs, the end of the [private certificates](#private-certificates), the snapshot times, sizes and copies, the recipient of the recovery kit and the size and SHA-256 of the last complete export. It has no key, login or challenge.
+
+### A request is refused
+
+When a check of the portal stops a Vault request, the log of the API has one warning with the check and what it read. It never names a secret or its path:
+
+```
+WARN vault: request refused installation=pi-1234abcd gate=record read="installation failed, Vault published"
+```
+
+The line has `installation`, or `project`, `service` and `action`. These values of `gate` stop **new data only**: the first enable, a new or changed secret or key, and a new application login. Reads go on. The console tells the customer "This Vault takes no new data at the moment", and the workload edge answers `503` with `this vault takes no new data at the moment`.
+
+| `gate` | What to do |
+| --- | --- |
+| `backup` | The last snapshot failed or the last good one is older than six hours. The phase is `backup_stale`. Look at `backup.reason`, or take one with `vault/snapshot`. |
+| `store_room` | The internal object store has too little free space for the snapshots, or its use could not be measured. |
+| `raft_room` | The same for the disks of the voters. |
+| `withdrawn` | The Vault is out of service for a Remove. |
+
+For `store_room` and `raft_room` the Vault status has the last result in `noNewData` and in `next`, and the row `vault` of the Check is a warning, until a later request finds room. It is kept in the memory of the API process, so it is gone after a restart.
+
+The use of a disk comes from the kubelet, which measures every one to two minutes. The portal accepts a measurement that is up to five minutes old and a node clock that is up to one minute ahead of its own. The line names both times. If the time of the measurement is later than the time of the portal, correct the clock of the node or of the portal. If it is much earlier, the kubelet of that node no longer measures: look at the node and at the pod that uses the claim.
+
+All other values stop **every request**, reads included, and the customer gets a plain `503`:
+
+| `gate` | What it means |
+| --- | --- |
+| `record`, `provider` | The installation or its Vault is in a state that does not serve customers, for example during an upgrade. Read the Vault status. |
+| `continuity`, `journal` | The [continuity storage](vault-continuity.md#independent-online-anchor) or the revocation journal does not answer or does not match. |
+| `last_snapshot` | The internal store does not have the last verified snapshot any more, or does not answer. |
+| `voter`, `audit`, `provisioner`, `provisioner_login` | The active voter, its audit log or the login of the portal could not be verified. |
+| `platform_run`, `site_lock`, `check_time` | An Apply or another Vault operation holds the site, or the checks took too long. Try again. |
+| `organization_sign_in` | The [organization SSO guard](auth.md#per-organization-sso-guard) is not set up or its rules cannot be read. |
+| `workload_edge` | The workload edge is not enrolled or has changed. Only application logins and the edge need it. |
+| `namespace`, `inventory` | The saved record of the project's namespace could not be read or does not match. |
+
+A removal that cannot go on logs `vault: removal not finished, retrying` with the project and the cause, and is tried again by itself.
 
 ### Three voters
 

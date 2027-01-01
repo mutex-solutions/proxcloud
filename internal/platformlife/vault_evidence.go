@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -252,7 +253,7 @@ func (j *VaultJobs) WithVaultAccess(ctx context.Context, id, service, location, 
 	}
 	return j.withVerifiedVaultSite(ctx, id, location, region, vaultAdmission, func(ctx context.Context, in *Installation, growth bool) error {
 		if service == "" || service == location || in.Status.Providers == nil || in.Status.Providers.Vault != service {
-			return ErrVaultAccessClosed
+			return vaultRefused(id, "provider", "the installation has another provider, or none")
 		}
 		return use(ctx, in, growth)
 	})
@@ -308,6 +309,8 @@ func (j *VaultJobs) WithVaultRegistrationEvidence(ctx context.Context, id, locat
 	}
 	return j.withVerifiedVaultSite(ctx, id, location, region, vaultPublication, func(ctx context.Context, in *Installation, growth bool) error {
 		if !growth {
+			gate := VaultGateOf(ctx)
+			logVaultGate(id, gate.Name, gate.Read)
 			return ErrVaultSpace
 		}
 		return use(ctx, in)
@@ -329,7 +332,7 @@ func (j *VaultJobs) withVaultSiteOperation(ctx context.Context, id, location, re
 		now := time.Now().UTC()
 		if !r.ready(in, location, region, now) || op != vaultAdmission && in.Status.Phase != PhaseReady ||
 			op == vaultPublication && !r.canPublish(now) || op == vaultMutation && r.busy(now) {
-			return ErrVaultAccessClosed
+			return vaultRefused(id, "record", fmt.Sprintf("%s, snapshot running: %t", r.recordState(in, now), r != nil && r.busy(now)))
 		}
 		check, cancel := context.WithTimeout(locked, 30*time.Second)
 		defer cancel()
@@ -340,16 +343,25 @@ func (j *VaultJobs) withVaultSiteOperation(ctx context.Context, id, location, re
 		defer rt.close()
 		// Failure to measure headroom stops data growth, not reads. An old
 		// backup, successful health check or a quota cannot establish room.
-		growth := current.backupAllowsGrowth(time.Now().UTC()) && observeVaultGrowth(check, in, rt.Workload, current.LastGood.Size)
-		if op == vaultAdmission && growth {
+		gate := current.backupGate(time.Now().UTC())
+		if gate == nil {
+			gate = observeVaultGrowth(check, in, rt.Workload, current.LastGood.Size)
+			if check.Err() == nil {
+				j.noteVaultRoom(id, gate)
+			}
+		}
+		if op == vaultAdmission && gate == nil {
 			// A request that waited for the lock while the Vault was withdrawn writes nothing.
-			withdrawn, err := j.Store.vaultWithdrawn(check, in)
-			growth = err == nil && withdrawn.IsZero()
+			if withdrawn, err := j.Store.vaultWithdrawn(check, in); err != nil {
+				gate = &VaultGate{vaultGateWithdrawn, "the record of the provider could not be read", now}
+			} else if !withdrawn.IsZero() {
+				gate = &VaultGate{vaultGateWithdrawn, "withdrawn at " + withdrawn.Format(time.RFC3339), now}
+			}
 		}
 		if check.Err() != nil {
-			return ErrVaultAccessClosed
+			return vaultRefused(id, "check_time", "the checks of the site took longer than 30 seconds, or the request ended")
 		}
-		if err := use(locked, in, r, rt, growth); err != nil {
+		if err := use(context.WithValue(locked, vaultGateKey{}, gate), in, r, rt, gate == nil); err != nil {
 			return err
 		}
 		return j.checkVaultResult(locked, in, r, location, region, op)
@@ -361,28 +373,31 @@ func (j *VaultJobs) withVaultSiteOperation(ctx context.Context, id, location, re
 // process verified before, or zero to read it from its first entry.
 func (j *VaultJobs) checkVaultSite(ctx context.Context, in *Installation, r *vaultJobRecord, location, region string, walked VaultJournalHead) (rt vaultEvidenceRuntime, current *vaultJobRecord, err error) {
 	if !j.anchored(ctx, r) {
-		return rt, nil, ErrVaultAccessClosed
+		return rt, nil, vaultRefused(in.ID, "continuity", "the continuity storage does not confirm the head of the journal")
 	}
 	rt, err = j.openVaultEvidence(ctx, in, r)
 	if err != nil {
-		return rt, nil, ErrVaultAccessClosed
+		return rt, nil, vaultRefused(in.ID, "voter", "the platform cluster, the recorded disk, the identity of the portal or the active voter could not be verified")
 	}
 	defer func() {
 		if err != nil {
 			rt.close()
 		}
 	}()
-	if rt.verifyAudit(ctx) != nil || rt.Backup.walkFenceFrom(ctx, r.ClusterID, walked, r.Head, r.LastGoodHead, ignoreVaultFence) != nil {
-		return rt, nil, ErrVaultAccessClosed
+	if err := rt.verifyAudit(ctx); err != nil {
+		return rt, nil, vaultRefused(in.ID, "audit", err)
+	}
+	if err := rt.Backup.walkFenceFrom(ctx, r.ClusterID, walked, r.Head, r.LastGoodHead, ignoreVaultFence); err != nil {
+		return rt, nil, vaultRefused(in.ID, "journal", err)
 	}
 	// Match the exact version and length now; Save verified the full
 	// bytes. Restore and export fully verify again before use.
 	if !rt.Backup.holds(ctx, r.LastGood) {
-		return rt, nil, ErrVaultAccessClosed
+		return rt, nil, vaultRefused(in.ID, "last_snapshot", "the internal store does not have the last verified snapshot of "+r.LastGood.TakenAt.Format(time.RFC3339))
 	}
 	current, err = j.Store.vaultJob(ctx, in.ID)
 	if err != nil || !current.sameReadyEvidence(r, in, location, region, time.Now().UTC()) {
-		return rt, nil, ErrVaultAccessClosed
+		return rt, nil, vaultRefused(in.ID, "record", "the protected record changed during the check")
 	}
 	return rt, current, nil
 }
@@ -394,7 +409,7 @@ func (j *VaultJobs) checkVaultResult(ctx context.Context, in *Installation, befo
 		current, err := j.Store.vaultInstallation(ctx, in.ID, true)
 		if err != nil || *current.Status.Vault != *in.Status.Vault || *current.Status.BOM != *in.Status.BOM ||
 			current.Status.Providers == nil || current.Status.Providers.Vault != in.Status.Providers.Vault {
-			return ErrVaultAccessClosed
+			return vaultRefused(in.ID, "record", "the installation changed during the request")
 		}
 		in = current
 	}
@@ -402,7 +417,7 @@ func (j *VaultJobs) checkVaultResult(ctx context.Context, in *Installation, befo
 	now := time.Now().UTC()
 	if err != nil || !final.sameReadyEvidence(before, in, location, region, now) || op == vaultPublication && !final.canPublish(now) ||
 		!j.anchored(ctx, final) {
-		return ErrVaultAccessClosed
+		return vaultRefused(in.ID, "record", "the protected record or the continuity storage changed during the request")
 	}
 	return nil
 }

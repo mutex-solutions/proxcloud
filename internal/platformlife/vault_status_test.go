@@ -63,6 +63,12 @@ func TestVaultSiteStatus(t *testing.T) {
 			}
 		})
 	}
+	in, r := vaultAdmissionFixture(t)
+	full := &VaultGate{vaultGateStoreRoom, "the internal store has 20.0 GiB free", r.LastGood.TakenAt}
+	s := r.siteStatus(in, r.LastGood.TakenAt, true, true)
+	if s.takesNoData(full); s.Phase != vaultPublished || s.NoNewData != full || !strings.Contains(s.Check().Message, full.Read) || s.Check().Status != CheckWarn {
+		t.Fatalf("a full Vault looks fine: %+v", s)
+	}
 	if s := (*vaultJobRecord)(nil).siteStatus(&Installation{Rev: 3}, time.Now(), true, false); s.Phase != vaultNotPrepared || s.Rev != 3 || !strings.Contains(s.Next, "vault/prepare") {
 		t.Fatalf("%+v", s)
 	}

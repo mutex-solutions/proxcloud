@@ -2,6 +2,7 @@ package project
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
@@ -69,6 +70,18 @@ func vaultReadOnly(action string) bool {
 		return true
 	}
 	return false
+}
+
+// logVaultGate says why a request ends in a 503. read is what the gate saw, never a secret or its path.
+func logVaultGate(t vaultTarget, action, gate string, read any) {
+	slog.Warn("vault: request refused", "project", t.project, "service", t.service, "action", action, "gate", gate, "read", read)
+}
+
+// noNewVaultData refuses what needs room or a fresh backup. ctx is of the callback of the site.
+func noNewVaultData(ctx context.Context, t vaultTarget, action string) error {
+	gate := platformlife.VaultGateOf(ctx)
+	logVaultGate(t, action, gate.Name, gate.Read)
+	return vault.ErrNoNewData
 }
 
 func (v *vaultProvider) admit(ctx context.Context, t vaultTarget, action string, use func(context.Context, *platformlife.Installation, bool) error) error {
@@ -190,12 +203,14 @@ func (s *vaultSetup) withChild(ctx context.Context, use func(vaultData, string, 
 func (v *vaultProvider) serve(ctx context.Context, s vaultSession, t vaultTarget, owner vaultOwner, growth bool, q vaultRequest, f rbac.Facts, a *vaultAudit) (vaultAnswer, error) {
 	b, err := resolveVaultBinding(ctx, v.bindings, s, t, owner, q.action == vaultEnable)
 	if err != nil {
+		logVaultGate(t, q.action, "namespace", err)
 		return nil, vault.ErrUnavailable
 	}
 	site := vaultSite{binding: b, growth: growth, secretLimit: vaultSecretLimit, keyLimit: vaultKeyLimit}
 	id := t.project + ":" + t.service
 	quota, err := v.quota(ctx, id, site)
 	if err != nil || quota == nil || !quota.valid(b) {
+		logVaultGate(t, q.action, "inventory", "the inventory of the project could not be read or is of another namespace")
 		return nil, vault.ErrUnavailable
 	}
 	if q.path != "" {
@@ -290,7 +305,7 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 				return vault.ErrIdentity
 			}
 			if !growth && (q.action == vaultEnable || q.action == vaultWrite || q.action == vaultRestore || q.action == vaultCreate || q.action == vaultRotate) {
-				return vault.ErrUnavailable
+				return noNewVaultData(locked, t, q.action)
 			}
 			owner := vaultOwner{a.event.OrganizationID, t.installation, t.location, t.region, in.Status.Vault.Workload.ClusterID, in.Status.Vault.SealID}
 			id := t.project + ":" + t.service

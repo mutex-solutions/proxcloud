@@ -3,6 +3,8 @@ package platformlife
 import (
 	"context"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 )
 
 // WithVaultGrantChange serializes AppRole grant authorization and portal
@@ -23,10 +25,12 @@ func (j *VaultJobs) WithVaultGrantChange(ctx context.Context, id, service, locat
 	return j.withVaultSiteOperation(ctx, id, location, region, vaultMutation,
 		func(locked context.Context, in *Installation, r *vaultJobRecord, rt vaultEvidenceRuntime, growth bool) error {
 			if in.Status.Providers == nil || in.Status.Providers.Vault != service {
-				return ErrVaultAccessClosed
+				return vaultRefused(id, "provider", "the installation has another provider, or none")
 			}
 			if e.Action == "create_login" && !growth {
-				return ErrVaultSpace
+				gate := VaultGateOf(locked)
+				logVaultGate(id, gate.Name, gate.Read)
+				return vault.ErrNoNewData
 			}
 			return r.runGrantChange(locked, e, func() error { return prepare(locked, in, growth) }, j.Store.saveVaultJob,
 				func() error {

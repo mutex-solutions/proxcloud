@@ -289,7 +289,7 @@ func TestVaultThreeVoterGrowth(t *testing.T) {
 				f.free[claim] = free
 			}
 		}
-		if raftDisksHaveRoom(t.Context(), in, f) != tc.want {
+		if (raftDisksHaveRoom(t.Context(), in, f) == nil) != tc.want {
 			t.Error(name)
 		}
 	}

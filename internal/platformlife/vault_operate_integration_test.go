@@ -136,9 +136,16 @@ func TestVaultOperatorPath(t *testing.T) {
 	}
 	voter := operateVoter{f.made.Roles, snapshotArchive(t, 4000, true)}
 	jobs := NewVaultJobs(s, true, nil, anchor)
+	var measured func(*kamajik8s.ClaimUse) // changes what the kubelet says
 	jobs.evidence = func(_ context.Context, in *Installation, m VaultEvidenceMaterial) (vaultEvidenceRuntime, error) {
 		b, err := store(in, m.Writer, m.Reader)
-		return vaultEvidenceRuntime{Client: voter, Backup: b, Roles: voter, Material: m, Workload: operateCluster(in, route.Internal)}, err
+		cluster := operateCluster(in, route.Internal)
+		for i := range cluster.stats {
+			if measured != nil {
+				measured(&cluster.stats[i])
+			}
+		}
+		return vaultEvidenceRuntime{Client: voter, Backup: b, Roles: voter, Material: m, Workload: cluster}, err
 	}
 	if err := jobs.prepareSiteEvidence(ctx, in.ID, "az1", true, f.journal, jobs.evidence); err != nil {
 		t.Fatal(err)
@@ -334,10 +341,17 @@ func TestVaultOperatorPath(t *testing.T) {
 		}
 		return why
 	}
+	var gate VaultGate
 	growth := func() (grows bool) {
 		t.Helper()
-		if err := jobs.WithVaultAccess(ctx, in.ID, provider, in.ServiceID, "az1", func(_ context.Context, _ *Installation, g bool) error { grows = g; return nil }); err != nil {
+		if err := jobs.WithVaultAccess(ctx, in.ID, provider, in.ServiceID, "az1", func(c context.Context, _ *Installation, g bool) error {
+			grows, gate = g, VaultGateOf(c)
+			return nil
+		}); err != nil {
 			t.Fatal(err)
+		}
+		if grows != (gate == VaultGate{}) {
+			t.Fatal("growth and its gate differ", grows, gate)
 		}
 		return grows
 	}
@@ -361,7 +375,38 @@ func TestVaultOperatorPath(t *testing.T) {
 		}
 	}
 	if !growth() {
-		t.Fatal("the site has no room before the test")
+		t.Fatal("the site has no room before the test", gate)
+	}
+	// An enable and a first write some seconds later read the same two volumes at another point of the kubelet's interval.
+	for name, age := range map[string]time.Duration{"old measurement": 2*time.Minute + 3*time.Second, "node clock ahead": -10 * time.Second} {
+		measured = func(c *kamajik8s.ClaimUse) { c.At = c.At.Add(-age) }
+		if !growth() {
+			t.Error("a healthy site takes no data:", name, gate)
+		}
+	}
+	for name, change := range map[string]func(*kamajik8s.ClaimUse){
+		vaultGateStoreRoom: func(c *kamajik8s.ClaimUse) {
+			if c.Namespace == route.Internal {
+				c.Free, c.Used = 20*vaultGiB, 180*vaultGiB
+			}
+		},
+		vaultGateRaftRoom: func(c *kamajik8s.ClaimUse) {
+			if c.Namespace == FeatureVault {
+				c.At = c.At.Add(-time.Hour)
+			}
+		},
+	} {
+		measured = change
+		if growth() || gate.Name != name || gate.Read == "" {
+			t.Error("wrong gate", name, gate)
+		}
+		if got := phase(vaultPublished); got.NoNewData == nil || got.NoNewData.Name != name || !strings.Contains(got.Next, gate.Read) {
+			t.Errorf("the status does not show %s: %+v", name, got)
+		}
+	}
+	measured = nil
+	if !growth() || phase(vaultPublished).NoNewData != nil {
+		t.Error("the refusal stays after there is room again", gate)
 	}
 	stopped(jobs.WithdrawVault(ctx, in.ID, in.Rev+1, audit), "has changed")
 	lose = "withdraw_outcome"
@@ -380,8 +425,8 @@ func TestVaultOperatorPath(t *testing.T) {
 		}
 		since = at
 	}
-	if growth() {
-		t.Fatal("a request can still write after the withdrawal")
+	if growth() || gate.Name != vaultGateWithdrawn {
+		t.Fatal("a request can still write after the withdrawal", gate)
 	}
 	refused("", "vault/snapshot")
 	*bucket.snapshotStoreFake = snapshotStoreFake{t: t, id: in.ID, seal: in.Status.Vault.SealID} // it keeps one object

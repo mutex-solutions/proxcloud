@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { runnerImport } from 'vite'
 
 const opts = { resolve: { alias: { '@': new URL('../src', import.meta.url).pathname } } }
-const {module: {vaultClient, overview, parseFields, validPath, cipherOK, plaintextOK}} = await runnerImport('./src/pages/vault/client.ts', opts)
+const {module: {noNewData, vaultClient, overview, parseFields, validPath, cipherOK, plaintextOK}} = await runnerImport('./src/pages/vault/client.ts', opts)
 const {module: {vaultBindings}} = await runnerImport('./src/pages/vault/bindings.ts', opts)
 const {module: {SecretPanel, TransitPanel}} = await runnerImport('./src/pages/vault/panels.tsx', opts)
 const {module: {EnablePanel}} = await runnerImport('./src/pages/vault/EnablePanel.tsx', opts)
@@ -114,6 +114,13 @@ test('conflicts and backend/parser errors never echo body, retry or fabricate da
   await assert.rejects(client().forget('shop/db','0123456789abcdef01234567','shop/other'))
   await assert.rejects(client().forget('shop/db','','shop/db'))
   assert.equal(mock.mock.callCount(),4)
+})
+
+test('only the exact answer about new data is recognised', async t => {
+  const responses = [Response.json({errors:{code:503,message:noNewData}},{status:503}),Response.json({errors:{message:`${noNewData} ${fields.example}`}},{status:503}),new Response(fields.example,{status:503}),Response.json({errors:{message:noNewData}},{status:409})]
+  t.mock.method(globalThis,'fetch',async () => responses.shift())
+  for (const [status, known] of [[503,true],[503,false],[503,false],[409,false]])
+    await assert.rejects(client().save('a',0,JSON.stringify(fields)), e => e.status === status && e.full === known && !e.message.includes(fields.example))
 })
 
 test('a reveal already in flight cannot return a value after the pane aborts', async t => {

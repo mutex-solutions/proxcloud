@@ -15,6 +15,12 @@ const (
 	// Separate from the 15% floor. Fixed minimum plus a site-scaled margin;
 	// this is a reserve, not a physical reservation against another writer.
 	vaultWALMinimum = 4 * vaultGiB
+	// The kubelet measures a volume again after one to two minutes, and a pod
+	// that has just started a minute later. One missed measurement is no reason
+	// to refuse data: the floors above are far larger than what fits in between.
+	vaultStatsAge = 5 * time.Minute
+	// The time of a measurement is from the clock of the node, not from ours.
+	vaultStatsSkew = time.Minute
 )
 
 type vaultSpaceCluster interface {
@@ -122,15 +128,15 @@ func observeVaultStore(ctx context.Context, in *Installation, wl vaultSpaceClust
 	s, v := in.Spec.ObjectStore, in.Spec.Vault
 	if !in.Spec.Vault.enabled() || !s.enabled() || s.distributed() || !in.Status.StoreBootstrapDone || !in.Installed() ||
 		s.InternalCapacityGiB < 1 || s.InternalCapacityGiB > 65536 || v.SnapshotBudgetGiB < 1 || v.SnapshotBudgetGiB > s.InternalCapacityGiB {
-		return VaultSpace{}, ErrVaultSpace
+		return VaultSpace{}, refuseSpace("the settings have no single internal store that is installed and holds the snapshot budget")
 	}
 	bom, ok := Lookup(in.Status.BOM.SHA256)
 	if !ok {
-		return VaultSpace{}, ErrVaultSpace
+		return VaultSpace{}, refuseSpace("this portal does not know the installed release")
 	}
 	route, err := bom.For(in.Spec).storeGateway()
 	if err != nil {
-		return VaultSpace{}, ErrVaultSpace
+		return VaultSpace{}, refuseSpace("the installed release has no gateway of the internal store")
 	}
 	identity := vaultMountIdentity{namespace: route.Internal, claim: objectStoreInternal + "-data", sizeGiB: s.InternalCapacityGiB}
 	for _, vol := range in.Status.Volumes {
@@ -138,7 +144,7 @@ func observeVaultStore(ctx context.Context, in *Installation, wl vaultSpaceClust
 			continue
 		}
 		if identity.handle != "" || vol.PVC != identity.namespace+"/"+identity.claim || vol.Handle == "" {
-			return VaultSpace{}, ErrVaultSpace
+			return VaultSpace{}, refuseSpace("the record has no single volume of the internal store")
 		}
 		identity.handle = vol.Handle
 	}
@@ -156,27 +162,40 @@ func reserveVaultStore(use kamajik8s.ClaimUse, capacity, budget int64) (VaultSpa
 	// captures early. Uploads also subtract their own in-flight part bytes.
 	r := VaultSpace{Capacity: capacity, Free: use.Free, Used: use.Used, Budget: budget, WALReserve: max(int64(vaultWALMinimum), capacity/10)}
 	if capacity <= 0 || use.Free <= 0 || use.Free > capacity || use.Used < 0 || use.Used > capacity-use.Free || !r.fits(0, 1) {
-		return VaultSpace{}, ErrVaultSpace
+		return VaultSpace{}, r.refuse()
 	}
 	return r, nil
 }
 
-func observeVaultGrowth(ctx context.Context, in *Installation, wl vaultSpaceCluster, snapshotSize int64) bool {
+func (s VaultSpace) refuse() error {
+	return refuseSpace("the internal store has %s free and %s used of %s; 15%% and %s must stay free, and the snapshot budget is %s",
+		vaultSize(s.Free), vaultSize(s.Used), vaultSize(s.Capacity), vaultSize(s.WALReserve), vaultSize(s.Budget))
+}
+
+// observeVaultGrowth is nil when the store and the Raft disks have room now.
+func observeVaultGrowth(ctx context.Context, in *Installation, wl vaultSpaceCluster, snapshotSize int64) *VaultGate {
+	name, err := vaultGateStoreRoom, error(nil)
 	if in.recordedVault() == nil || snapshotSize < 1 || snapshotSize > vaultMaxSnapshot {
-		return false
+		err = refuseSpace("the record of the Vault or of its last snapshot is not complete")
+	} else if store, e := observeVaultStore(ctx, in, wl); e != nil {
+		err = e
+	} else if !store.fits(0, max(snapshotSize, int64(vaultPartBytes))) {
+		err = store.refuse()
+	} else {
+		name, err = vaultGateRaftRoom, raftDisksHaveRoom(ctx, in, wl)
 	}
-	store, err := observeVaultStore(ctx, in, wl)
-	if err != nil || !store.fits(0, max(snapshotSize, int64(vaultPartBytes))) {
-		return false
+	if err == nil {
+		return nil
 	}
-	return raftDisksHaveRoom(ctx, in, wl)
+	return &VaultGate{name, err.Error(), time.Now().UTC()}
 }
 
 // raftDisksHaveRoom: every Raft disk that can be read has room, and those are a
 // quorum. Three voters still take writes while one of them is down.
-func raftDisksHaveRoom(ctx context.Context, in *Installation, wl vaultSpaceCluster) bool {
+func raftDisksHaveRoom(ctx context.Context, in *Installation, wl vaultSpaceCluster) error {
 	w := in.Status.Vault.Workload
 	names, members, measured := in.vaultNames(), w.members(), 0
+	var unread error
 	capacity := int64(w.SizeGiB) * vaultGiB
 	for i, m := range members {
 		// The kubelet of a machine that is down does not answer, and reads wait for this.
@@ -185,39 +204,45 @@ func raftDisksHaveRoom(ctx context.Context, in *Installation, wl vaultSpaceClust
 			claimUID: m.ClaimUID, pvUID: m.VolumeUID, sizeGiB: w.SizeGiB})
 		cancel()
 		if err != nil {
+			unread = err
 			continue
 		}
 		if use.Free < capacity/100*15+vaultGiB || use.Free > capacity || use.Used < 0 || use.Used > capacity-use.Free {
-			return false
+			return refuseSpace("the Raft disk %s has %s free and %s used of %s; %s must stay free",
+				names.claim(i).Name(), vaultSize(use.Free), vaultSize(use.Used), vaultSize(capacity), vaultSize(capacity/100*15+vaultGiB))
 		}
 		measured++
 	}
-	return measured > len(members)/2
+	if measured > len(members)/2 {
+		return nil
+	}
+	return refuseSpace("%d of %d Raft disks could be measured: %v", measured, len(members), unread)
 }
 
 func observeVaultMount(ctx context.Context, wl vaultSpaceCluster, identity vaultMountIdentity) (kamajik8s.ClaimUse, error) {
 	var empty kamajik8s.ClaimUse
+	name := identity.namespace + "/" + identity.claim
 	if wl == nil || identity.handle == "" || identity.claim == "" || identity.namespace == "" || identity.sizeGiB < 1 {
-		return empty, ErrVaultSpace
+		return empty, refuseSpace("the disk of claim %s is not recorded", name)
 	}
 	claim, err := wl.GetCore(ctx, "persistentvolumeclaims", identity.namespace, identity.claim)
-	uid, name := str(claim, "metadata", "uid"), str(claim, "spec", "volumeName")
+	uid, volume := str(claim, "metadata", "uid"), str(claim, "spec", "volumeName")
 	if err != nil || claim["kind"] != "PersistentVolumeClaim" || str(claim, "metadata", "namespace") != identity.namespace ||
 		str(claim, "metadata", "name") != identity.claim || !vaultClusterID.MatchString(uid) || identity.claimUID != "" && uid != identity.claimUID ||
-		name != "pvc-"+uid || dig(claim, "metadata", "deletionTimestamp") != nil || str(claim, "status", "phase") != "Bound" {
-		return empty, ErrVaultSpace
+		volume != "pvc-"+uid || dig(claim, "metadata", "deletionTimestamp") != nil || str(claim, "status", "phase") != "Bound" {
+		return empty, refuseSpace("claim %s could not be read, is not bound or is not the recorded one", name)
 	}
-	pv, err := wl.GetClusterScoped(ctx, "", "v1", "persistentvolumes", name)
-	if err != nil || pv["kind"] != "PersistentVolume" || str(pv, "metadata", "name") != name || !vaultClusterID.MatchString(str(pv, "metadata", "uid")) ||
+	pv, err := wl.GetClusterScoped(ctx, "", "v1", "persistentvolumes", volume)
+	if err != nil || pv["kind"] != "PersistentVolume" || str(pv, "metadata", "name") != volume || !vaultClusterID.MatchString(str(pv, "metadata", "uid")) ||
 		identity.pvUID != "" && str(pv, "metadata", "uid") != identity.pvUID || dig(pv, "metadata", "deletionTimestamp") != nil || str(pv, "status", "phase") != "Bound" ||
 		str(pv, "spec", "claimRef", "uid") != uid || str(pv, "spec", "claimRef", "name") != identity.claim ||
 		str(pv, "spec", "claimRef", "namespace") != identity.namespace || str(pv, "spec", "csi", "driver") != csiDriver ||
 		str(pv, "spec", "csi", "volumeHandle") != identity.handle || !storeQuantity(str(pv, "spec", "capacity", "storage"), identity.sizeGiB) {
-		return empty, ErrVaultSpace
+		return empty, refuseSpace("the volume of claim %s could not be read or is not the recorded disk", name)
 	}
 	pods, err := wl.ListPods(ctx, identity.namespace, "")
 	if err != nil || len(pods) > 32 {
-		return empty, ErrVaultSpace
+		return empty, refuseSpace("the pods of claim %s could not be read: %d listed", name, len(pods))
 	}
 	node := ""
 	for _, pod := range pods {
@@ -230,34 +255,36 @@ func observeVaultMount(ctx context.Context, wl vaultSpaceCluster, identity vault
 			n := str(pod, "spec", "nodeName")
 			if node != "" || n == "" || len(n) > 253 || !label.MatchString(strings.ToLower(n)) ||
 				str(pod, "metadata", "namespace") != identity.namespace || str(pod, "status", "phase") != "Running" || dig(pod, "metadata", "deletionTimestamp") != nil {
-				return empty, ErrVaultSpace
+				return empty, refuseSpace("claim %s is not in use by exactly one running pod", name)
 			}
 			node = n
 		}
 	}
 	if node == "" {
-		return empty, ErrVaultSpace
+		return empty, refuseSpace("no running pod uses claim %s", name)
 	}
 	stats, err := wl.NodeClaims(ctx, node)
 	if err != nil {
-		return empty, ErrVaultSpace
+		return empty, refuseSpace("the kubelet of %s did not give the use of claim %s: %.200s", node, name, err.Error())
 	}
 	return selectedVaultClaim(stats, identity, time.Now().UTC())
 }
 
 func selectedVaultClaim(stats []kamajik8s.ClaimUse, identity vaultMountIdentity, now time.Time) (kamajik8s.ClaimUse, error) {
 	var found kamajik8s.ClaimUse
+	name := identity.namespace + "/" + identity.claim
 	for _, claim := range stats {
 		if claim.Namespace != identity.namespace || claim.Claim != identity.claim {
 			continue
 		}
-		if !found.At.IsZero() || claim.At.IsZero() || claim.At.After(now) || now.Sub(claim.At) > 2*time.Minute || claim.Used < 0 || claim.Free <= 0 {
-			return kamajik8s.ClaimUse{}, ErrVaultSpace
+		if age := now.Sub(claim.At); !found.At.IsZero() || claim.At.IsZero() || age < -vaultStatsSkew || age > vaultStatsAge || claim.Used < 0 || claim.Free <= 0 {
+			return kamajik8s.ClaimUse{}, refuseSpace("the kubelet measured claim %s at %s, when the clock of the portal says %s: %d bytes free, %d used",
+				name, claim.At.UTC().Format(time.RFC3339), now.Format(time.RFC3339), claim.Free, claim.Used)
 		}
 		found = claim
 	}
 	if found.At.IsZero() {
-		return kamajik8s.ClaimUse{}, ErrVaultSpace
+		return kamajik8s.ClaimUse{}, refuseSpace("the kubelet has no measurement of claim %s", name)
 	}
 	return found, nil
 }

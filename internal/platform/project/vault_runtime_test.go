@@ -2,8 +2,11 @@ package project
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -79,6 +82,14 @@ func runtimeFixture() (vaultProvider, *runtimeGateFixture, vaultOwner, rbac.Fact
 	return v, g, owner, f
 }
 func TestVaultRuntimeOuterGates(t *testing.T) {
+	var logged strings.Builder
+	was := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(was) })
+	console, err := os.ReadFile("../../../web/client/src/pages/vault/client.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		mode   string
 		events []string
@@ -100,9 +111,13 @@ func TestVaultRuntimeOuterGates(t *testing.T) {
 		}
 		a := vaultAudit{event: audit.ClientUserEvent("test", ""), service: q.service, attempt: pgdoc.NewID(), log: func(_ context.Context, e audit.AuditEvent) error { return g.step(e.Outcome) }}
 		a.event.OrganizationID, a.event.ProjectID, a.event.Action = owner.Organization, q.project, q.action
+		logged.Reset()
 		answer, err := v.run(t.Context(), g.target, q, f, &a)
 		if !slices.Equal(g.events, tc.events) {
 			t.Errorf("%s: got %v", tc.mode, g.events)
+		}
+		if tc.mode == "no space" && (strings.Count(logged.String(), "\n") != 1 || !strings.Contains(logged.String(), `level=WARN msg="vault: request refused" project=`+q.project) || !strings.Contains(logged.String(), " gate=")) {
+			t.Errorf("the operator cannot see why: %q", logged.String())
 		}
 		if tc.mode == "disabled" {
 			if err != nil || answer == nil || answer().(vaultSummary).State != "disabled" {
@@ -110,6 +125,18 @@ func TestVaultRuntimeOuterGates(t *testing.T) {
 			}
 		} else if err == nil || answer != nil {
 			t.Errorf("%s: failed gate released answer", tc.mode)
+		}
+		// The customer reads that only new data is refused, and never the reason of the operator.
+		w := httptest.NewRecorder()
+		a.committed = true
+		a.finish(w, t.Context(), answer, err)
+		if says := strings.Contains(w.Body.String(), "takes no new data at the moment"); says != (tc.mode == "no space") || says && w.Code != 503 {
+			t.Errorf("%s: %d %s", tc.mode, w.Code, w.Body)
+		}
+		// The console shows this answer only if its own copy is the same.
+		var env struct{ Errors httpx.APIError }
+		if json.Unmarshal(w.Body.Bytes(), &env); tc.mode == "no space" && !strings.Contains(string(console), "noNewData = '"+env.Errors.Message+"'\n") {
+			t.Errorf("the console does not know %q", env.Errors.Message)
 		}
 	}
 }

@@ -27,7 +27,7 @@ People with Vault read and project cloud API access also see the address, the na
 1. Under **Secrets**, enter a new path such as `shop/db`. Use labels, not confidential information, for paths, field names and key names.
 2. Enter a JSON object whose values are strings, then choose **Create secret**. For example, `{"user":"demo"}` is a valid field map. Creating a path never overwrites an existing one.
 3. Choose **List paths**, select a path, then select a version. These lists contain metadata only. **Reveal** requests the selected version's fields; leave them hidden unless you need them.
-4. To update the path, supply the complete replacement field map. If someone else changed the current version, the write is refused. Check status, reload that path, review its history and decide whether to write again.
+4. To update the path, supply the complete replacement field map. If someone else changed the current version, the write is refused. Check status, reload that path, review its history and decide whether to write again. If the console says that the Vault takes no new data at the moment, nothing was saved and what you typed stays in the form: reads go on, and your platform operator can see the reason.
 5. **Restore as a new version** copies a live older version forward. **Soft delete** hides the selected version; **Undo soft delete** makes it readable again. Neither action destroys all history or erases backups.
 
 ## Destroy a version or forget a path
@@ -357,7 +357,7 @@ Start them with `sudo systemctl daemon-reload && sudo systemctl enable --now sho
 - **403 at the sign-in:** the login expired, was revoked or replaced, or the namespace is wrong. Look at the login list.
 - **403 at the read:** the login does not grant reading this path. Look at its target and capabilities in the login list.
 - **404 at the read:** the current version is deleted.
-- **429 or 503:** too many requests, or Vault is unavailable for a moment. The Agent waits and tries again, and the file keeps its last value.
+- **429 or 503:** too many requests, or Vault is unavailable for a moment. A `503` with `this vault takes no new data at the moment` is only for changes: reads go on. The Agent waits and tries again, and the file keeps its last value.
 
 A program can also do without the Agent: send the two IDs as `role_id` and `secret_id` in a JSON body to `POST /v1/auth/approle/login`, then the token in `X-Vault-Token` to `GET /v1/secret/data/shop/db`. Both requests need `X-Vault-Namespace`. The fields are in `data.data`. Sign in again when the token ends, wait longer after each 429 or 503, and never log a request or an answer.
 

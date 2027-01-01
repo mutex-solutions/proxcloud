@@ -217,7 +217,7 @@ func TestVaultAdmissionDuringSnapshotAndRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		jobs.setVaultProof(in.ID, &vaultProof{in: current, record: record, room: true, at: time.Now().Add(-age)})
+		jobs.setVaultProof(in.ID, &vaultProof{in: current, record: record, at: time.Now().Add(-age)})
 	}
 	dataRead := func(ctx context.Context, use func(string, string) error) error {
 		return jobs.WithVaultRead(ctx, in.ID, in.Status.Providers.Vault, in.ServiceID, r.Site.Region, func(c context.Context, in *Installation, growth bool) error {

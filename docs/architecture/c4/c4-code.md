@@ -545,7 +545,11 @@ exact checkpointed versions and aged multipart uploads at reserved keys.
 It checks for the last verified version before deleting an older version.
 Expiry cannot touch `fence/` or run with an open recovery case. Growth also
 checks the Raft disk. Distributed, missing or stale readings
-do not establish space. These are conservative observations, not reservations.
+do not establish space: a reading counts for five minutes, and the clock of the
+node may be one minute ahead. These are conservative observations, not
+reservations. `vault_gate.go` names the check that refuses a request
+(`VaultGate`), logs it and carries the one that made growth false to the
+callback; the caller then answers `vault.ErrNoNewData`.
 
 `WithVaultAccess` and `WithVaultRegistrationEvidence` require current custody,
 protected receipt and journal, pinned live cluster and audit, and re-read the

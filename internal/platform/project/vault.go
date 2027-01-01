@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -46,6 +47,7 @@ type vaultSite struct {
 func (h *Handler) SetVaultGuard(s *sso.Service, client string) {
 	h.vaultGuard = func(ctx context.Context, rc *httpx.RequestContext) error {
 		if s == nil || client == "" {
+			slog.Warn("vault: request refused", "gate", "organization_sign_in", "read", "the organization SSO guard is not set up")
 			return vault.ErrUnavailable
 		}
 		expected := client
@@ -61,6 +63,7 @@ func (h *Handler) SetVaultGuard(s *sso.Service, client string) {
 		case "":
 			return nil
 		case sso.RefusedUnavailable:
+			slog.Warn("vault: request refused", "gate", "organization_sign_in", "read", "the sign-in rules of the organizations could not be read, or the guard is not set up")
 			return vault.ErrUnavailable
 		default:
 			return vault.ErrDenied
@@ -209,6 +212,8 @@ func (a *vaultAudit) finish(w http.ResponseWriter, ctx context.Context, answer v
 		status = 400
 	case errVaultESOFields:
 		status, message = 400, err.Error()
+	case vault.ErrNoNewData:
+		message = "This Vault takes no new data at the moment. What it holds can still be read. Try again later or ask your platform operator"
 	case vault.ErrNotFound:
 		status = 404
 	case vault.ErrConflict:

@@ -29,6 +29,8 @@ var (
 	ErrConflict    = errors.New("vault: version conflict")
 	ErrRateLimited = errors.New("vault: rate limited")
 	ErrUnavailable = errors.New("vault: backend unavailable")
+	// ErrNoNewData: reads go on, but the site has no room or no fresh backup.
+	ErrNoNewData = errors.New("vault: no new data at the moment")
 )
 
 const (

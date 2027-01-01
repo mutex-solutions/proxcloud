@@ -22,9 +22,12 @@ export type AppList = Target & {logins: AppLogin[]; canCreateApp: boolean}
 export type AppCredential = {id: string; roleId: string; secretId: string; namespace: string; expiresAt: string; previousExpiresAt?: string}
 export type AppGrant = {kind: 'kv-path' | 'kv-prefix' | 'transit'; read?: boolean; list?: boolean; update?: boolean; encrypt?: boolean; decrypt?: boolean}
 export type AppDraft = {name: string; path: string; days: number; kubernetes?: KubernetesAccount; grant?: AppGrant}
+// The one answer of the API that is shown, compared with this copy. Any other error text is dropped unread.
+export const noNewData = 'This Vault takes no new data at the moment. What it holds can still be read. Try again later or ask your platform operator'
 export class VaultError extends Error {
   status: number
-  constructor(status = 0) { super('Vault request not confirmed'); this.status = status }
+  full: boolean
+  constructor(status = 0, full = false) { super('Vault request not confirmed'); this.status = status; this.full = full }
 }
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
@@ -159,6 +162,10 @@ export function vaultClient(base: string, target: Target, token: string, signal:
         cache: 'no-store', redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer',
         headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : {'Content-Type': 'application/json'}) },
         body: body === undefined ? undefined : JSON.stringify(body) })
+      if (r.status === 503) {
+        const env: unknown = await r.json().catch(() => null)
+        throw new VaultError(503, record(env) && record(env.errors) && env.errors.message === noNewData)
+      }
       if (!r.ok) throw new VaultError(r.status)
       if (expectedStatus !== undefined && r.status !== expectedStatus) throw new VaultError()
       const env: unknown = await r.json()
