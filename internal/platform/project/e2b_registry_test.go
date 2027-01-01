@@ -359,3 +359,34 @@ func TestMergeConcurrentKeepsTheProvider(t *testing.T) {
 		t.Fatalf("on %q", doc.ServiceID)
 	}
 }
+
+// A replacement of a named snapshot finishes while a request holds an older copy: the save keeps the new image with its
+// own size, whether that copy knew the build or not. A build requested under the name brings its own CPU and memory.
+func TestMergeConcurrentKeepsTheSizeOfAFinishedSnapshot(t *testing.T) {
+	old := templateBuild{BuildID: "old", Status: sandbox.BuildReady, Image: "old"}
+	next := templateBuild{BuildID: "next", Status: sandbox.BuildReady, Image: "new", Size: &snapshotSize{CPU: 1, MemoryGiB: 2}}
+	building := next
+	building.Status, building.Image = sandbox.BuildBuilding, ""
+	for name, c := range map[string]struct {
+		builds      []templateBuild
+		cpu, memory int // as the request saves them
+		want        [2]int
+	}{
+		"read while it was built": {[]templateBuild{old, building}, 4, 8, [2]int{1, 2}},
+		"read before it began":    {[]templateBuild{old}, 4, 8, [2]int{1, 2}},
+		"a build is requested":    {[]templateBuild{old, {BuildID: "asked", Status: sandbox.BuildWaiting}}, 3, 6, [2]int{3, 6}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cur := &sandboxTemplateDoc{Kind: "snapshot", CPU: 1, MemoryGiB: 2, Tags: map[string]string{"default": "next"}, Builds: []templateBuild{old, next}}
+			stale := &sandboxTemplateDoc{Kind: "snapshot", CPU: c.cpu, MemoryGiB: c.memory, GPU: &sandbox.GPURequest{Model: "nvidia-3090", Count: 1},
+				Tags: map[string]string{"default": "old", "extra": "old"}, Builds: c.builds}
+			mergeConcurrent(stale, cur)
+			if b := stale.defaultBuild(); b == nil || b.Image != "new" || stale.Tags["extra"] != "old" {
+				t.Errorf("default build %+v, tags %v", b, stale.Tags)
+			}
+			if [2]int{stale.CPU, stale.MemoryGiB} != c.want || stale.GPU != nil {
+				t.Errorf("size %d CPU, %d GiB, GPU %+v", stale.CPU, stale.MemoryGiB, stale.GPU)
+			}
+		})
+	}
+}

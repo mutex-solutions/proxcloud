@@ -205,6 +205,7 @@ func sandboxHTTPError(err error) (status int, msg string, ok bool) {
 	var forbidden sandboxForbidden
 	var kerr *kamajik8s.APIError
 	var startup *sandbox.StartupError
+	var ended *sandbox.EndedError
 	switch {
 	case errors.Is(err, sandbox.ErrManagedSavedStartHeld):
 		return http.StatusForbidden, sandbox.ErrManagedSavedStartHeld.Error(), true
@@ -222,6 +223,8 @@ func sandboxHTTPError(err error) (status int, msg string, ok bool) {
 		return http.StatusTooManyRequests, err.Error(), true
 	case errors.Is(err, sandbox.ErrNoGPUCapacity), errors.Is(err, sandbox.ErrNoCapacity):
 		return http.StatusConflict, err.Error(), true
+	case errors.As(err, &ended):
+		return http.StatusNotFound, ended.Error(), true
 	case errors.Is(err, sandbox.ErrNotFound):
 		return http.StatusNotFound, "sandbox not found", true
 	case errors.Is(err, errSandboxBusy):
@@ -445,7 +448,8 @@ func (h *Handler) sandboxEnd(ctx context.Context, es *externalservice.ExternalSe
 	if h.sandboxFor == nil {
 		return fmt.Errorf("sandboxes are not configured")
 	}
-	if cr.Data["status"] == sandbox.StatusDeleted {
+	ended := cr.Data["status"] == sandbox.StatusDeleted
+	if ended && cr.Data["endReason"] == nil {
 		return nil // already ended; its end time must not move
 	}
 	ss, err := h.sandboxFor(es)
@@ -453,32 +457,54 @@ func (h *Handler) sandboxEnd(ctx context.Context, es *externalservice.ExternalSe
 		return err
 	}
 	now := time.Now().UTC()
-	if read {
-		refreshSandboxRow(ctx, ss, proj.ID, cr, now)
+	if read && !ended {
+		if err := h.refreshSandboxRow(ctx, ss, proj.ID, cr, now); err != nil {
+			return err
+		}
 	}
 	if err := ss.DeleteSandbox(ctx, proj.ID, cr.ExternalID); err != nil {
 		return err
 	}
-	if rs, _ := cr.Data["runningSince"].(string); rs != "" {
+	// After the delete: a sync that still listed the sandbox started before this, and its recreate guard then holds
+	// (cloud.Repo.WasUserDeletedAfter). Stamped earlier, such a sync writes a second row of the same run, billed again.
+	gone := time.Now().UTC()
+	// One that ended before its time has its end already and is only still listed for its reason: archived at once.
+	if rs, _ := cr.Data["runningSince"].(string); rs != "" && cr.Data["endReason"] == nil {
 		cr.Data = sandbox.MarkDeleted(cr.Data, now)
-		cr.UpdatedAt = &now
+		cr.UpdatedAt = &gone
 		_, err := h.cloud.Update(ctx, cr)
 		return err
 	}
-	return h.cloud.DeleteAndArchive(ctx, cr, now)
+	return h.cloud.DeleteAndArchive(ctx, cr, gone)
 }
 
 // refreshSandboxRow reads the sandbox before its row ends, so billing sees RUNNING + runningSince and not the PENDING
 // payload of the create. A sandbox already gone ends the way the sync ends it (sandbox.MarkVanished); on any other
-// read error the row keeps what it knew.
-func refreshSandboxRow(ctx context.Context, ss *sandbox.Service, projectID string, cr *cloud.CloudResource, now time.Time) {
+// read error the row keeps what it knew. An end before its time is saved at once, and an error means it is not: only the
+// sandbox on the cluster knows it, and a sync that finds the sandbox deleted would else end the row at that later time.
+func (h *Handler) refreshSandboxRow(ctx context.Context, ss *sandbox.Service, projectID string, cr *cloud.CloudResource, now time.Time) error {
 	live, err := ss.GetSandbox(ctx, projectID, cr.ExternalID)
-	switch {
-	case err == nil:
-		cr.Data = live
-	case errors.Is(err, sandbox.ErrNotFound):
+	if errors.Is(err, sandbox.ErrNotFound) {
 		sandbox.MarkVanished(cr, now)
 	}
+	if err != nil {
+		return nil
+	}
+	cr.Data = live
+	if sandbox.Ended(live) == nil {
+		return nil
+	}
+	read := time.Now().UTC() // after the read: a sync that started before it may have seen the sandbox running
+	cr.UpdatedAt = &read
+	if saved, err := h.cloud.Update(ctx, cr); err != nil || saved != nil {
+		return err
+	}
+	// Not written: a later sync wrote the row, or archived it. Only a row that still has no end is a reason to stop.
+	cur, err := h.cloud.FindByID(ctx, cr.ID)
+	if err == nil && cur != nil && cur.Data["status"] != sandbox.StatusDeleted {
+		err = errSandboxBusy
+	}
+	return err
 }
 
 // sandboxAction handles SANDBOX actions. Returns false when the action is not a sandbox action
@@ -838,10 +864,12 @@ func (h *Handler) teardownSandboxes(ctx context.Context, p *Project, rows []clou
 		}
 		ss, err := h.sandboxFor(es)
 		if err == nil && res.Data["status"] != sandbox.StatusDeleted {
-			refreshSandboxRow(ctx, ss, p.ID, res, now)
-			if res.Data["kind"] == "build" { // a template build's pod, in sbx-build
+			err = h.refreshSandboxRow(ctx, ss, p.ID, res, now)
+			switch {
+			case err != nil: // its end is not saved: nothing is deleted yet
+			case res.Data["kind"] == "build": // a template build's pod, in sbx-build
 				err = ss.DeleteBuild(ctx, strings.TrimPrefix(res.ExternalID, "build-"))
-			} else {
+			default:
 				err = ss.DeleteSandbox(ctx, p.ID, res.ExternalID)
 			}
 		}
@@ -853,7 +881,7 @@ func (h *Handler) teardownSandboxes(ctx context.Context, p *Project, rows []clou
 		if res.Data["status"] != sandbox.StatusDeleted {
 			res.Data = sandbox.MarkDeleted(res.Data, now)
 		}
-		if err := h.cloud.DeleteAndArchive(ctx, res, now); err != nil {
+		if err := h.cloud.DeleteAndArchive(ctx, res, time.Now().UTC()); err != nil { // after the delete, as in sandboxEnd
 			slog.Error("teardown: archive sandbox row", "project", p.ID, "sandbox", res.ExternalID, "err", err)
 			left, failed = append(left, *res), true
 		}

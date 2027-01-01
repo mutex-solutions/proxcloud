@@ -743,11 +743,15 @@ func metadataMatches(md any, want url.Values) bool {
 	return true
 }
 
-// e2bLive returns the sandbox payload and its access, 404 for anything outside the project.
+// e2bLive returns the sandbox payload and its access, 404 for anything outside the project and
+// for one that ended before its time (with the reason).
 func (h *Handler) e2bLive(w http.ResponseWriter, r *http.Request) (string, map[string]any, *sandbox.Access, bool) {
 	c := e2bFrom(r)
 	id := chi.URLParam(r, "sandboxID")
 	d, err := c.ss.GetSandbox(r.Context(), c.proj.ID, id)
+	if err == nil {
+		err = sandbox.Ended(d)
+	}
 	if err == nil {
 		var a *sandbox.Access
 		if a, err = c.ss.AccessFor(r.Context(), c.proj.ID, id); err == nil {

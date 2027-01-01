@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -190,6 +191,24 @@ func ShutdownTimeFor(cfg Config, now time.Time, timeoutSeconds int) (time.Time, 
 	return now.Add(time.Duration(timeoutSeconds) * time.Second).UTC().Truncate(time.Second), nil
 }
 
+// DiskLimitGiB is what one sandbox may write to its own filesystem and logs: past it the kubelet evicts the pod, before
+// the machine's disk fills for every other tenant on it. One size for every sandbox; its image does not count.
+// ponytail: a constant; a provider limit beside maxMemoryGiB when a site needs another size.
+const DiskLimitGiB = 10
+
+// diskRequest is what the scheduler sets aside of a machine's disk: a request as large as the limit would leave a
+// machine with a small disk room for two sandboxes.
+const diskRequest = "1Gi"
+
+// boundDisk gives a sandbox's container its disk request and limit, also one saved before sandboxes had them.
+func boundDisk(container map[string]any) {
+	for kind, size := range map[string]string{"requests": diskRequest, "limits": fmt.Sprintf("%dGi", DiskLimitGiB)} {
+		if m, ok := dig(container, "resources", kind).(map[string]any); ok {
+			m["ephemeral-storage"] = size
+		}
+	}
+}
+
 // BuildCR renders the Sandbox custom resource for a validated spec.
 //
 // Security posture (customer code is untrusted):
@@ -197,7 +216,8 @@ func ShutdownTimeFor(cfg Config, now time.Time, timeoutSeconds int) (time.Time, 
 //     kernel; GPU ioctls go through nvproxy.
 //   - no service account token, no service links: nothing in the sandbox can talk to the cluster.
 //   - egress is fenced by the namespace's LabelTenant (cluster-wide Cilium policy).
-//   - requests == limits: a sandbox never bursts into a neighbour's CPU or memory.
+//   - requests == limits: a sandbox never bursts into a neighbour's CPU or memory. Its disk has a limit too, with a
+//     smaller request (boundDisk).
 func BuildCR(cfg Config, serviceID string, s Spec, shutdown time.Time) map[string]any {
 	cfg = cfg.WithDefaults()
 	t, _ := s.template(cfg)
@@ -234,8 +254,9 @@ func BuildCR(cfg Config, serviceID string, s Spec, shutdown time.Time) map[strin
 		"name":      "main",
 		"image":     t.Image,
 		"command":   toAnySlice(cmd),
-		"resources": map[string]any{"requests": res, "limits": res},
+		"resources": map[string]any{"requests": maps.Clone(res), "limits": res},
 	}
+	boundDisk(container)
 	var env []any
 	for _, k := range sortedKeys(s.Env) {
 		env = append(env, map[string]any{"name": k, "value": s.Env[k]})

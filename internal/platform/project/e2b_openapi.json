@@ -2174,7 +2174,7 @@
     "x-api-group": "delete"
    },
    "get": {
-    "description": "Get a sandbox by id\n\nProxCloud: `diskSizeMB` is always 0.",
+    "description": "Get a sandbox by id\n\nProxCloud: `diskSizeMB` is always 0. A sandbox that ended before its time (it wrote more than its 10 GiB of disk) answers 404 with the reason for 10 minutes.",
     "parameters": [
      {
       "$ref": "#/components/parameters/sandboxID"
@@ -2725,7 +2725,7 @@
   },
   "/sandboxes/{sandboxID}/snapshots": {
    "post": {
-    "description": "Create a persistent snapshot from the sandbox's current state. Snapshots can be used to create new sandboxes and persist beyond the original sandbox's lifetime.\n\nProxCloud: filesystem only, `memory: true` \u2192 400. Passes the usage checks of the create. Billed per GB-hour until DELETE /templates/{templateID}.",
+    "description": "Create a persistent snapshot from the sandbox's current state. Snapshots can be used to create new sandboxes and persist beyond the original sandbox's lifetime.\n\nProxCloud: filesystem only, `memory: true` \u2192 400. Changed files of more than 20 GiB unpacked \u2192 400. Passes the usage checks of the create. Billed per GB-hour until DELETE /templates/{templateID}.",
     "parameters": [
      {
       "$ref": "#/components/parameters/sandboxID"

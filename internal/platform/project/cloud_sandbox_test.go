@@ -29,6 +29,7 @@ func TestSandboxHTTPError(t *testing.T) {
 		{"no GPU capacity", fmt.Errorf("%w: 2× nvidia-3090 requested, 1 available on one node right now", sandbox.ErrNoGPUCapacity), http.StatusConflict, true},
 		{"no CPU or memory capacity", fmt.Errorf("%w: 8 CPU and 16 GiB requested; the most free on one sandbox node is 4 CPU and 8 GiB", sandbox.ErrNoCapacity), http.StatusConflict, true},
 		{"not found", sandbox.ErrNotFound, http.StatusNotFound, true},
+		{"ended before its time", &sandbox.EndedError{Reason: "it wrote too much"}, http.StatusNotFound, true},
 		{"gone during startup", &sandbox.StartupError{Progress: sandbox.StartupProgress{Phase: "control-plane", Reason: "sandbox disappeared during startup", Terminal: true}, Cause: sandbox.ErrNotFound}, http.StatusNotFound, true},
 		{"resourcequota backstop", fmt.Errorf("sandbox: create: %w", &kamajik8s.APIError{Status: 403, Message: `sandboxes "sbx-1" is forbidden: exceeded quota: proxcloud-sandbox`}), http.StatusTooManyRequests, true},
 		{"exec start failure", &kamajik8s.APIError{Status: 400, Message: "exec failed: executable file not found in $PATH"}, http.StatusBadRequest, true},

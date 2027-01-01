@@ -41,6 +41,8 @@ type pauseCluster struct {
 	pods map[string]map[string]any
 	// cut: the capture stream ends early although the exec reports success.
 	cut bool
+	// huge: the capture names a file larger than a snapshot may unpack to (a sparse one; its bytes never come).
+	huge bool
 	// hold: assembly pods stay Pending (a slow site) until release.
 	hold bool
 	// captures: snapshot captures taken (exec of sandbox-init -snapshot).
@@ -73,6 +75,12 @@ func (c *pauseCluster) ExecStream(_ context.Context, _, _, _ string, cmd []strin
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
+	if c.huge {
+		_ = tw.WriteHeader(&tar.Header{Name: "home/user/sparse", Mode: 0o644, Size: 21 << 30})
+		_ = gz.Close()
+		_, err := w.Write(buf.Bytes())
+		return 0, "", err
+	}
 	body := strings.Repeat("layer-bytes ", 1000)
 	_ = tw.WriteHeader(&tar.Header{Name: "home/user/notes.txt", Mode: 0o644, Size: int64(len(body))})
 	_, _ = tw.Write([]byte(body))

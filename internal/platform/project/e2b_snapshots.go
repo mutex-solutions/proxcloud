@@ -46,6 +46,10 @@ import (
 const (
 	snapshotWait = 15 * time.Minute // how long a background assembly is followed
 	maxForkCount = 10
+	// maxSnapshotBytes is what a snapshot's layer may unpack to on the machine that starts a sandbox from it, where no
+	// pod's disk limit counts it. Twice a sandbox's disk: what a sandbox within its limit holds always fits, with the
+	// archive's headers and the files it keeps in memory.
+	maxSnapshotBytes = int64(2*sandbox.DiskLimitGiB) << 30
 	// autoPauseParallel: pauses the job runs at once (each holds a capture stream and an assembly pod).
 	autoPauseParallel = 4
 
@@ -117,6 +121,8 @@ var (
 	errMemorySnapshot   = e2bStatusErr{http.StatusBadRequest, "memory snapshots (mode \"full\") are not supported: pause or snapshot with mode \"filesystem\"; running processes are not kept"}
 	errSnapshotNotReady = e2bStatusErr{http.StatusServiceUnavailable, "the snapshot is still being assembled; retry in a few seconds"}
 	errSnapshotGone     = errors.New("snapshot not found")
+	errSnapshotTooLarge = e2bStatusErr{http.StatusBadRequest, fmt.Sprintf("the files changed in this sandbox are larger than the %d GiB a snapshot may unpack to "+
+		"(a sparse file counts with its full size); delete files and try again", maxSnapshotBytes>>30)}
 )
 
 func (p *pausedSandbox) leased(now time.Time) bool {
@@ -321,13 +327,17 @@ func (h *Handler) snapshotSandboxWork(ctx context.Context, c *e2bCaller, id, nam
 	}
 	checked := make(chan checkResult, 1)
 	go func() {
-		n, err := checkLayer(vr)
+		n, err := checkLayer(vr, maxSnapshotBytes)
 		_ = vr.CloseWithError(err) // unblocks the upload if the check stops reading early
 		checked <- checkResult{n, err}
 	}()
 	err = bs.put(ctx, key, io.TeeReader(pr, vw))
 	vw.CloseWithError(err)
 	res := <-checked
+	if errors.Is(res.err, errSnapshotTooLarge) {
+		_ = pr.CloseWithError(res.err)
+		return undo(errSnapshotTooLarge)
+	}
 	if err == nil && res.err != nil {
 		err = fmt.Errorf("the capture is not a complete archive: %w", res.err)
 	}
@@ -431,14 +441,15 @@ func (h *Handler) reserveSnapshot(ctx context.Context, c *e2bCaller, id, name st
 			if !internal && count >= maxTemplatesPerProject {
 				return sandbox.ErrQuotaExceeded
 			}
-			current = &sandboxTemplateDoc{ID: newTemplateID(), ProjectID: c.proj.ID, ServiceID: c.es.ID, Name: name, Tags: map[string]string{}, CreatedAt: &now, Kind: "snapshot", Internal: internal, SourceSandbox: id, ForkUntil: forkUntil}
+			current = &sandboxTemplateDoc{ID: newTemplateID(), ProjectID: c.proj.ID, ServiceID: c.es.ID, Name: name, Tags: map[string]string{}, CreatedAt: &now, Kind: "snapshot", Internal: internal, SourceSandbox: id, ForkUntil: forkUntil,
+				CPU: tm.CPU, MemoryGiB: tm.MemoryGiB, GPU: tm.GPU}
 			created = true
 		}
 		if err := h.workerAdmission(tc, c, "", active); err != nil {
 			return err
 		}
-		current.CPU, current.MemoryGiB, current.GPU = tm.CPU, tm.MemoryGiB, tm.GPU
-		build = templateBuild{BuildID: uuid.NewString(), Status: sandbox.BuildBuilding, StartCmd: tm.StartCmd, ReadyCmd: tm.ReadyCmd, StartAsRoot: tm.StartAsRoot, User: tm.User, Workdir: tm.Workdir, From: image, Tags: []string{"default"}, CreatedAt: &now}
+		build = templateBuild{BuildID: uuid.NewString(), Status: sandbox.BuildBuilding, StartCmd: tm.StartCmd, ReadyCmd: tm.ReadyCmd, StartAsRoot: tm.StartAsRoot, User: tm.User, Workdir: tm.Workdir, From: image, Tags: []string{"default"}, CreatedAt: &now,
+			Size: &snapshotSize{CPU: tm.CPU, MemoryGiB: tm.MemoryGiB, GPU: tm.GPU}}
 		current.Builds = append(current.Builds, build)
 		current.UpdatedAt = &now
 		if err := h.sbTemplates.Upsert(tc, current.ID, current); err != nil {
@@ -453,25 +464,33 @@ func (h *Handler) reserveSnapshot(ctx context.Context, c *e2bCaller, id, name st
 func snapshotHash(buildID string) string { return "snapshot-" + buildID }
 
 // checkLayer reads r to its end as a gzip tar (the gzip CRC and length included), reports whether it is whole, and
-// returns how many compressed bytes it read.
-func checkLayer(r io.Reader) (int64, error) {
+// returns how many compressed bytes it read. More than limit unpacked bytes are errSnapshotTooLarge: counted as the
+// archive's own bytes and as the sizes of its files, which a sparse entry makes larger than its bytes.
+func checkLayer(r io.Reader, limit int64) (int64, error) {
 	cr := &countReader{r: r}
 	gz, err := gzip.NewReader(cr)
 	if err != nil {
 		return cr.n, err
 	}
-	tr := tar.NewReader(gz)
+	unpacked := &countReader{r: gz, max: limit}
+	tr := tar.NewReader(unpacked)
+	files := int64(0)
 	for {
-		if _, err := tr.Next(); err == io.EOF {
+		hdr, err := tr.Next()
+		if err == io.EOF {
 			break
 		} else if err != nil {
 			return cr.n, err
 		}
+		if hdr.Size > limit-files {
+			return cr.n, errSnapshotTooLarge
+		}
+		files += hdr.Size
 		if _, err := io.Copy(io.Discard, tr); err != nil {
 			return cr.n, err
 		}
 	}
-	if _, err = io.Copy(io.Discard, gz); err != nil { // past tar's end blocks: the gzip trailer is checked at EOF
+	if _, err = io.Copy(io.Discard, unpacked); err != nil { // past tar's end blocks: the gzip trailer is checked at EOF
 		return cr.n, err
 	}
 	_, err = io.Copy(io.Discard, cr) // gzip stops at its trailer: count anything after it too
@@ -479,13 +498,17 @@ func checkLayer(r io.Reader) (int64, error) {
 }
 
 type countReader struct {
-	r io.Reader
-	n int64
+	r   io.Reader
+	n   int64
+	max int64 // past it Read fails with errSnapshotTooLarge; 0: no limit
 }
 
 func (c *countReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	c.n += int64(n)
+	if c.max > 0 && c.n > c.max {
+		return n, errSnapshotTooLarge
+	}
 	return n, err
 }
 
@@ -554,6 +577,9 @@ func (h *Handler) finishSnapshot(ctx context.Context, c *e2bCaller, t *sandboxTe
 			fb.Status = sandbox.BuildReady
 			fb.Image = fmt.Sprintf("%s/%s/%s@%s", reg, ft.ProjectID, ft.ID, st.Digest)
 			ft.Tags["default"] = fb.BuildID
+			if fb.Size != nil {
+				ft.CPU, ft.MemoryGiB, ft.GPU = fb.Size.CPU, fb.Size.MemoryGiB, fb.Size.GPU
+			}
 		} else {
 			fb.Status, fb.Reason, fb.Step = sandbox.BuildError, st.Reason, st.Step
 		}

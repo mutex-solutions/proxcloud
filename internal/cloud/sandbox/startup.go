@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -72,6 +73,16 @@ var errStartupLifetimeExpired = fmt.Errorf("sandbox lifetime expired during star
 // A failed start's sandbox is deleted before the answer, so no reason points at its logs.
 const exitedBeforeReady = "container exited before readiness; check the template's start and ready commands"
 
+// failureReason is why a failed pod ended, in public words. The kubelet's message for a pod over its own limit names an
+// ephemeral storage "limit"; the one for a machine short of disk does not.
+func failureReason(pod map[string]any) string {
+	msg := digStr(pod, "status", "message")
+	if digStr(pod, "status", "reason") == "Evicted" && strings.Contains(msg, "ephemeral") && strings.Contains(msg, "limit") {
+		return fmt.Sprintf("it wrote more than the %d GiB of disk a sandbox may use", DiskLimitGiB)
+	}
+	return "pod failed or was evicted; try again or contact support"
+}
+
 func startupProgress(pod map[string]any) StartupProgress {
 	// The autoscaler clause is for a resume and a fork: nothing checks their room first (CheckCapacity), and a pod of
 	// theirs that waits makes the autoscaler add a machine like any other.
@@ -84,7 +95,7 @@ func startupProgress(pod map[string]any) StartupProgress {
 		p.Reason = "no sandbox machine has room yet; one more was asked for and can take up to 45 minutes to open. Try again later"
 	}
 	if digStr(pod, "status", "phase") == "Failed" {
-		return StartupProgress{"runtime", "pod failed or was evicted; try again or contact support", true}
+		return StartupProgress{"runtime", failureReason(pod), true}
 	}
 	if digStr(pod, "spec", "nodeName") == "" {
 		return p

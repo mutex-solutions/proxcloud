@@ -170,8 +170,9 @@ export default function SandboxesPage() {
     enabled: !!pid && canList,
     // Sandboxes go PENDING → RUNNING in seconds and disappear at their time limit.
     refetchInterval: 5000,
-    // An ended sandbox keeps a DELETED row for a few minutes for billing: not shown.
-    select: (rows) => rows.filter((r) => r.data?.status !== "DELETED" && r.data?.kind !== "build"),
+    // An ended sandbox keeps a DELETED row for a few minutes for billing: shown only when it ended before its time,
+    // with the reason.
+    select: (rows) => rows.filter((r) => (r.data?.status !== "DELETED" || r.data?.endReason) && r.data?.kind !== "build"),
   })
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["cloud", pid, TYPE] })
 
@@ -261,13 +262,21 @@ export default function SandboxesPage() {
         id: "status",
         accessorFn: (r) => (r.data?.status as string) ?? "",
         header: sortableHeader("Status"),
-        cell: ({ getValue }) => <StatusBadge status={getValue()} />,
+        cell: ({ row, getValue }) =>
+          row.original.data?.endReason ? (
+            <div className="grid">
+              <StatusBadge status="ENDED" />
+              <span className="text-xs text-muted-foreground">{String(row.original.data.endReason)}</span>
+            </div>
+          ) : (
+            <StatusBadge status={getValue()} />
+          ),
       },
       {
         id: "expires",
         accessorFn: (r) => (r.data?.shutdownTime as string) ?? "",
         header: sortableHeader("Ends"),
-        cell: ({ getValue }) => <span className="text-sm text-muted-foreground">{expiresIn(getValue())}</span>,
+        cell: ({ row, getValue }) => <span className="text-sm text-muted-foreground">{row.original.data?.endReason ? "—" : expiresIn(getValue())}</span>,
       },
       {
         id: "started",
@@ -300,7 +309,7 @@ export default function SandboxesPage() {
                   <DropdownMenuItem disabled={!running} onClick={() => setRulesFor(r)}>
                     <ShieldCheck className="size-4" /> Outbound rules
                   </DropdownMenuItem>
-                  <DropdownMenuItem disabled={extend.isPending} onClick={() => extend.mutate(r)}>
+                  <DropdownMenuItem disabled={extend.isPending || !!r.data?.endReason} onClick={() => extend.mutate(r)}>
                     <Clock className="size-4" /> Extend by 1 hour
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />

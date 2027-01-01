@@ -8,6 +8,12 @@ A sandbox is not a persistent server: deleting it or reaching its time limit rem
 
 Select **New sandbox**, choose an offered template, set runtime vCPU, memory and a time limit, and select **Start sandbox**. GPU templates retain their configured GPU; choose a CPU-only template for a CPU-only workload. The server checks current availability and project limits; an enabled control is not a reservation.
 
+### Disk space
+
+A sandbox can write up to **10 GiB**, in files and output together. The template's own image does not count. Package installs and builds fit; for larger data, stream it from object storage instead of copying it in.
+
+A sandbox that writes more is stopped and its files are lost. The list then shows it as **Ended**, with the reason, for about 10 minutes, and charging stops at that moment. Start a new one; it cannot be restarted or extended. Through the E2B API the same sandbox answers **404** with the reason. Sandboxes that were already running when your operator installed this release keep running without the limit until they end.
+
 ### Outbound traffic
 
 **Outbound traffic** in the same dialog decides what the sandbox may reach:
@@ -30,6 +36,8 @@ On a running sandbox, **Run command** shows output and the exit code. **Logs** r
 ## Project templates
 
 The **Templates** tab appears where the location offers the E2B-compatible API. It lists this project's templates, imported digests and named snapshots. An older successful artifact can remain ready even when the latest build failed.
+
+A named snapshot holds the files that changed since the sandbox started, up to **20 GiB** unpacked. A sparse file counts with its full size. A larger capture is refused, and the sandbox keeps running: delete files and take the snapshot again.
 
 All template console operations use your signed-in session and require **project cloud-resource management permission**, including reads. You do **not** need to create or store a sandbox API key in the browser. Changing projects closes open template dialogs and clears unfinished forms and registry credentials.
 

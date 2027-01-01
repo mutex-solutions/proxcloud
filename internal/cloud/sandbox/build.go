@@ -943,7 +943,7 @@ func (s *Service) StartSnapshot(ctx context.Context, req SnapshotRequest) error 
 // SnapshotFS streams the sandbox's filesystem changes since boot (gzip tar) into w, by running
 // `sandbox-init -snapshot` in it.
 func (s *Service) SnapshotFS(ctx context.Context, projectID, id string, w io.Writer) error {
-	obj, err := s.get(ctx, projectID, id)
+	obj, err := s.notEnded(ctx, projectID, id)
 	if err != nil {
 		return err
 	}
@@ -962,7 +962,7 @@ func (s *Service) SnapshotFS(ctx context.Context, projectID, id string, w io.Wri
 
 // SavedSandbox is what resuming a paused sandbox needs: its CR as it was, minus server state.
 func (s *Service) SavedSandbox(ctx context.Context, projectID, id string) (map[string]any, error) {
-	obj, err := s.get(ctx, projectID, id)
+	obj, err := s.notEnded(ctx, projectID, id)
 	if err != nil {
 		return nil, err
 	}
@@ -1038,6 +1038,7 @@ func (s *Service) ResumeSandbox(ctx context.Context, projectID string, saved map
 	if c := firstContainer(cr); len(c) > 0 {
 		c["image"] = image
 		setSandboxIDEnv(c, id)
+		boundDisk(c)
 		// Saved CRs predate the explicit PID1 args guard.
 		cmd, _ := c["command"].([]any)
 		if len(cmd) == 1 && str(cmd[0]) == RuntimeMountPath+"/sandbox-init" {
