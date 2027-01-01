@@ -148,7 +148,7 @@ type Config struct {
 		// upkeep, which charges nothing and runs with the scheduler off too. For a look at a restored database.
 		MaintenanceOff bool
 		// DebugTriggers exposes the on-demand mgmt triggers (POST /debug/run-{sync,metrics,charge},
-		// gen-hmac-key, ...) WITHOUT auto-starting the crons. They have no authentication, so this
+		// gen-hmac-key, ...) WITHOUT auto-starting the crons. Most have no authentication, so this
 		// flag alone mounts them (SchedulerEnabled does not) and belongs on development and lab
 		// installs only.
 		DebugTriggers bool

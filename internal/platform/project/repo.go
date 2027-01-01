@@ -87,6 +87,29 @@ func (r *Repo) SaveIfStatus(ctx context.Context, p *Project, expect string) (boo
 	return r.saveIfStatus(ctx, p, pgdoc.M{}, expect, saveFields(p))
 }
 
+// claimDeletion moves a project that the sweep selected to DELETE_IN_PROGRESS and returns it as stored. Nil means that its
+// deletion was cancelled meanwhile. One scheduled again after that has a grace window of its own, so the schedule has to be
+// the selected one too.
+func (r *Repo) claimDeletion(ctx context.Context, selected *Project) (claimed *Project, err error) {
+	err = r.col.DB().WithTx(ctx, func(ctx context.Context) error {
+		p, err := r.findForUpdate(ctx, selected.ID)
+		if err != nil || p == nil || p.Status != StatusScheduledForDeletion || p.ScheduledForDeletionAt == nil ||
+			selected.ScheduledForDeletionAt == nil || !p.ScheduledForDeletionAt.Equal(*selected.ScheduledForDeletionAt) {
+			return err
+		}
+		p.Status = StatusDeleteInProgress
+		if ok, err := r.SaveIfStatus(ctx, p, StatusScheduledForDeletion); err != nil || !ok {
+			return err
+		}
+		claimed = p
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return claimed, nil
+}
+
 // MoveSourceFilter keeps customer and operator moves tied to the organization they read.
 // Older projects without an organization may omit the field or store an empty string.
 func MoveSourceFilter(orgID string) pgdoc.M {

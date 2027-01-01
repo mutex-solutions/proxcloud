@@ -31,7 +31,9 @@ ProxCloud exposes three HTTP surfaces, all mounted on the same router
 
 All four are described in `docs/auth.md`. The management port (`:8081`, separate
 from the API port `:8080`) additionally serves health probes and, only with
-`PROXCLOUD_JOBS_DEBUG_TRIGGERS` on, the unauthenticated debug triggers — see
+`PROXCLOUD_JOBS_DEBUG_TRIGGERS` on, the debug triggers. `POST /debug/run-project-deletion`
+requires an operator console bearer with `admin:project:delete` and returns `409`
+if a sweep is running. Other debug triggers are unauthenticated; see
 `docs/configuration.md`. On demand in production, use `/api/v1/admin/job/*`
 ([jobs-scheduling.md](jobs-scheduling.md#manual-triggers)).
 

@@ -9,9 +9,10 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/config"
 	"github.com/mutex-solutions/proxcloud/internal/health"
 	"github.com/mutex-solutions/proxcloud/internal/server"
+	"github.com/mutex-solutions/proxcloud/pkg/auth"
 )
 
-// The /debug/* job triggers have no authentication, so the management router mounts them only with
+// Most /debug/* job triggers have no authentication, so the management router mounts them only with
 // debug triggers on. The scheduler, which every production install runs, must not mount them; health
 // and readiness stay either way.
 func TestDebugTriggersMountOnlyWithDebugFlag(t *testing.T) {
@@ -41,12 +42,16 @@ func TestDebugTriggersMountOnlyWithDebugFlag(t *testing.T) {
 			if built != tc.debug {
 				t.Errorf("triggers built = %v, want %v", built, tc.debug)
 			}
-			mux := server.MgmtRouter(health.New(), triggers, nil)
+			mux := server.MgmtRouter(health.New(), triggers, nil, auth.New(slog.Default()), nil)
 			for _, n := range names {
+				want := tc.want
+				if tc.debug && n == "run-project-deletion" {
+					want = http.StatusUnauthorized
+				}
 				rec := httptest.NewRecorder()
 				mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/debug/"+n, nil))
-				if rec.Code != tc.want {
-					t.Errorf("POST /debug/%s = %d, want %d", n, rec.Code, tc.want)
+				if rec.Code != want {
+					t.Errorf("POST /debug/%s = %d, want %d", n, rec.Code, want)
 				}
 			}
 			for _, p := range []string{"/actuator/health", "/actuator/health/readiness"} {

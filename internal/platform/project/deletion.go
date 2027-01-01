@@ -5,11 +5,9 @@ import (
 	"errors"
 	"log/slog"
 	"runtime/debug"
-	"sync/atomic"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
+	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 )
 
@@ -26,11 +24,13 @@ type ResourceDeleter interface {
 
 // DeletionJob runs the scheduled project deletions.
 type DeletionJob struct {
-	repo        *Repo
-	deleter     ResourceDeleter
-	finalCharge FinalCharger
-	log         *slog.Logger
-	now         func() time.Time
+	repo         *Repo
+	deleter      ResourceDeleter
+	finalCharge  FinalCharger
+	log          *slog.Logger
+	now          func() time.Time
+	recheckEvery time.Duration
+	lease        time.Duration
 }
 
 // FinalCharger bills what a project ran up to the moment it left ENABLED (BillingStoppedAt), before its
@@ -46,7 +46,8 @@ func NewDeletionJob(repo *Repo, deleter ResourceDeleter, log *slog.Logger) *Dele
 	if log == nil {
 		log = slog.Default()
 	}
-	return &DeletionJob{repo: repo, deleter: deleter, log: log, now: func() time.Time { return time.Now().UTC() }}
+	return &DeletionJob{repo: repo, deleter: deleter, log: log,
+		now: func() time.Time { return time.Now().UTC() }, recheckEvery: 30 * time.Second, lease: deletionSweepLease}
 }
 
 // deletionsAtOnce is how many projects one sweep tears down side by side. A teardown waits for minutes, for machines to
@@ -55,32 +56,88 @@ func NewDeletionJob(repo *Repo, deleter ResourceDeleter, log *slog.Logger) *Dele
 // own project only, and what projects share (network applies, the firewall, a payer's bill) has locks of its own.
 const deletionsAtOnce = 4
 
+// deletionSweepLock is not the cron's own lock (executeProjectDeletion): that one ends with the run's time limit, and a
+// teardown can still be finishing a network change then.
+const deletionSweepLock = "project-deletion-sweep"
+
+// deletionSweepLease is extended until the last teardown returns, also after the run was cancelled. A database that is away
+// for most of it cancels the sweep with a sixth of the lease left (ShedLock.HoldWork). By then a network change has ended:
+// its own lease, SDNApplyMaxFor, is much shorter. After a crash the next sweep waits this long at most.
+const deletionSweepLease = 15 * time.Minute
+
+var ErrDeletionSweepRunning = errors.New("a project deletion sweep is already running")
+
 // ExecuteAll deletes every project past its grace window. Best-effort
 // per project (a single failure doesn't abort the batch). Returns the number deleted.
 func (j *DeletionJob) ExecuteAll(ctx context.Context) (int, error) {
-	projects, err := j.repo.ScheduledForDeletion(ctx, j.now())
+	// A row and not a session lock: it outlives a database restart. The lease does not end with ctx, so it is held until
+	// every worker has returned.
+	held, release, acquired, err := lock.New(j.repo.col.DB()).HoldWork(context.WithoutCancel(ctx), deletionSweepLock, j.lease, 0)
 	if err != nil {
 		return 0, err
 	}
-	var deleted atomic.Int64
-	var g errgroup.Group
-	g.SetLimit(deletionsAtOnce)
-	for i := range projects {
-		p := &projects[i]
-		g.Go(func() error {
-			defer func() { // the scheduler's own recover does not reach this goroutine
-				if r := recover(); r != nil {
-					j.log.Error("project deletion: panic, retrying on the next sweep", "id", p.ID, "panic", r, "stack", string(debug.Stack()))
-				}
-			}()
-			if ctx.Err() == nil && j.deleteProject(ctx, p) {
-				deleted.Add(1)
-			}
-			return nil
-		})
+	if !acquired {
+		return 0, ErrDeletionSweepRunning
 	}
-	_ = g.Wait()
-	return int(deleted.Load()), nil
+	defer release()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(held, cancel)() // a lost lease starts nothing more and cancels what runs
+
+	projects, err := j.repo.ScheduledForDeletion(ctx, j.now())
+	if err != nil || len(projects) == 0 {
+		return 0, err
+	}
+	done := make(chan bool, deletionsAtOnce)
+	run := func(p *Project) {
+		var deleted bool
+		defer func() { // the scheduler's own recover does not reach this goroutine
+			if r := recover(); r != nil {
+				j.log.Error("project deletion: panic, retrying on the next sweep", "id", p.ID, "panic", r, "stack", string(debug.Stack()))
+			}
+			done <- deleted
+		}()
+		warn := time.AfterFunc(10*time.Minute, func() {
+			j.log.Warn("project deletion: teardown still running after 10 minutes", "id", p.ID)
+		})
+		defer warn.Stop()
+		deleted = ctx.Err() == nil && j.deleteProject(ctx, p)
+	}
+
+	// The lock keeps every other sweep out. Recheck while a teardown is running,
+	// but leave every project we tried (including failures) for the next sweep.
+	tick := time.NewTicker(j.recheckEvery)
+	defer tick.Stop()
+	tried := make(map[string]bool)
+	running, deleted := 0, 0
+	for {
+		for running < deletionsAtOnce && len(projects) > 0 && ctx.Err() == nil {
+			p := &projects[0]
+			projects = projects[1:]
+			if !tried[p.ID] {
+				tried[p.ID] = true
+				running++
+				go run(p)
+			}
+		}
+		if running == 0 {
+			return deleted, err
+		}
+		select {
+		case ok := <-done:
+			running--
+			if ok {
+				deleted++
+			}
+		case <-tick.C:
+			if running < deletionsAtOnce && ctx.Err() == nil {
+				projects, err = j.repo.ScheduledForDeletion(ctx, j.now())
+				if err != nil {
+					j.log.Warn("project deletion: recheck due projects", "err", err)
+				}
+			}
+		}
+	}
 }
 
 // deleteProject: ENABLED → skip (deletion was canceled);
@@ -116,16 +173,16 @@ func (j *DeletionJob) deleteProject(ctx context.Context, p *Project) bool {
 		return j.removeDoc(ctx, p)
 	}
 	if p.Status == StatusScheduledForDeletion {
-		p.Status = StatusDeleteInProgress
-		ok, err := j.repo.SaveIfStatus(ctx, p, StatusScheduledForDeletion)
+		claimed, err := j.repo.claimDeletion(ctx, p)
 		if err != nil {
 			j.log.Error("project deletion: mark in-progress", "id", p.ID, "err", err)
 			return false
 		}
-		if !ok {
-			j.log.Info("project deletion: canceled during the sweep", "id", p.ID)
+		if claimed == nil {
+			j.log.Info("project deletion: canceled or scheduled again during the sweep", "id", p.ID)
 			return false
 		}
+		p = claimed
 	}
 	// The last interval is charged while the rows that say what ran are still there. An error keeps the
 	// project for the next sweep: deleting first would lose the charge for good. A cycle that needs an

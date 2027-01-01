@@ -139,7 +139,7 @@ Key properties of the boot, all visible in `run()`:
 - **Jobs are wired but gated.** Every cron is registered, but the scheduler only
   `Start()`s when `PROXCLOUD_JOBS_SCHEDULER_ENABLED=true`. A plain deploy therefore
   enqueues no new timed billing work. **Workers always start** and finish existing
-  jobs even with both gates off. The unauthenticated `:8081` `/debug/*` triggers
+  jobs even with both gates off. The `:8081` `/debug/*` triggers
   are mounted only with `PROXCLOUD_JOBS_DEBUG_TRIGGERS=true` (development and lab
   installs), never by the scheduler.
 - **Maintenance jobs do not wait for that switch.** The portal's own upkeep has a second
@@ -244,7 +244,9 @@ token is configured), and — only when debug triggers are on
 crons on demand (sync, the Proxmox state, task and traffic samples, the sandbox
 state, builds, auto-pause and registry prune, SSO reconcile, metrics, charge,
 collect, dunning, review, savings expiry, project deletion, mail send and HMAC key
-minting). They have no authentication and the port listens on every interface, so
+minting). Project deletion requires an operator session with `admin:project:delete`
+and takes the same renewable lease as the scheduled sweep. Other debug
+triggers have no authentication and the port listens on every interface, so
 the scheduler never mounts them (`debugTriggers` in `cmd/api/main.go`); on a
 production install the authenticated `/api/v1/admin/job/*` endpoints run a job on
 demand.

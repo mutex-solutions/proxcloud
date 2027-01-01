@@ -177,10 +177,18 @@ cron specs from `scheduler.go`. All specs are 6-field seconds-first, UTC.
 | `sandboxRegistryPrune` | `0 17 * * * *` | every hour at :17 | 30m / 5m | `dry-run` previews old unreferenced candidates; configured `on` deletes nothing and logs the physical-delete HOLD. The deletion of a project goes on and leaves its images |
 | `pveTaskPoll` | `*/20 * * * * *` | every 20 seconds | 1m / 10s | Proxmox: finished VM tasks past each node's cursor; records them (`LIST_EVENTS`), audits the ones the platform did not run, re-syncs their project |
 | `pveTrafficSample` | `45 * * * * *` | every minute at :45 | 2m / 30s | Proxmox: public-NIC counters of the VMs holding a public IP into `usageMetrics` |
-| `executeProjectDeletion` | `30 * * * * *` | every minute at :30 | 30m / 30s | Delete projects past their deletion grace window (cascade live cloud delete → remove the doc) |
+| `executeProjectDeletion` | `30 * * * * *` | every minute at :30 | 30m / 30s | After the grace window, delete live cloud resources and then the project document, up to four projects at a time. While a teardown runs and a slot is free, check every 30 seconds for newly due projects. Failures wait for the next sweep. A warning logs the project ID if a teardown takes more than 10 minutes. |
 
 Notes:
 
+- `executeProjectDeletion` takes a second lock, `project-deletion-sweep`, for both
+  scheduled and manual runs. The 30-minute cron lease limits the run, but an
+  in-flight network change can finish after cancellation. The sweep renews its
+  15-minute lease until all workers have returned, so no other sweep starts before
+  that, also after a database restart or failover. A sweep that cannot renew the
+  lease starts no more projects and cancels the running teardowns before the lease
+  ends. If the API crashes during a sweep, the next one can wait up to 30 minutes
+  for the cron lease; a manual run waits up to 15 minutes.
 - `monthlyCharge` deliberately reuses the hourly spec. The charge step filters
   price-plan rules by the **exact** time unit, so a `month`-unit rule only
   accrues on the monthly charge even though it fires hourly.
@@ -318,10 +326,10 @@ and lab installs.
 
 Exposed on the **management port** only when `PROXCLOUD_JOBS_DEBUG_TRIGGERS=true`
 (`debugTriggers` in `cmd/api/main.go`, mounted by `server.MgmtRouter`). The
-scheduler does **not** expose them. They have **no authentication**, and the
-management port listens on every interface: anything that reaches the pod or
-container (any pod that can reach the API pod in Kubernetes, any process on the
-Docker host through the container's bridge address) can call them. Turn them on
+scheduler does **not** expose them. Only `run-project-deletion` requires a signed-in
+operator. The remaining triggers have **no authentication**, and the management
+port listens on every interface. Anything that reaches the pod or container can
+run those jobs or mint an Admin API key. Turn them on
 only on a development or lab install. Up to v0.6.0, turning the scheduler on
 also exposed every trigger except `gen-hmac-key`.
 Each is `POST /debug/<name>` and returns a small JSON result:
@@ -351,7 +359,7 @@ Each is `POST /debug/<name>` and returns a small JSON result:
 | `run-dunning` | dunning → auto-suspend |
 | `run-send-bills` | finalize previous-month OPEN bills |
 | `run-collect` | collect SENT bills via card |
-| `run-project-deletion` | delete scheduled projects (⚠ live cloud deletes) |
+| `run-project-deletion` | Delete scheduled projects (⚠ live cloud deletes). Send the operator console bearer in `Authorization: Bearer …`. Requires `admin:project:delete`; an Admin API key is not enough. Returns `409` if another sweep is running. |
 | `jobs-selftest` | isolated durable enqueue/claim/commit round-trip, no billing data |
 | `jobs-status` | bounded lag-tolerant queue history and WAL replay metadata |
 | `sse-emit` | push a synthetic SSE event to open streams |
@@ -417,7 +425,7 @@ The runtime settings (`internal/config/config.go`):
 |---|---|
 | `PROXCLOUD_JOBS_SCHEDULER_ENABLED` | false; starts timed cron producers |
 | `PROXCLOUD_JOBS_MAINTENANCE_ENABLED` | true; the [maintenance jobs](#maintenance-jobs), which charge nothing |
-| `PROXCLOUD_JOBS_DEBUG_TRIGGERS` | false; expose the unauthenticated management debug triggers (development and lab only) |
+| `PROXCLOUD_JOBS_DEBUG_TRIGGERS` | false; expose management debug triggers (most unauthenticated, development and lab only) |
 | `PROXCLOUD_JOBS_WORKER_CONCURRENCY` | 2 per API replica; 1..16 |
 | `PROXCLOUD_JOBS_POLL_INTERVAL` | 1s; 100ms..1m, jittered empty/error polling |
 | `PROXCLOUD_JOBS_LEASE_DURATION` | 1m; 10s..10m; DB-only transaction deadline is 3/4 of lease |

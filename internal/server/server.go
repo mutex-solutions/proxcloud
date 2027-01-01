@@ -218,19 +218,30 @@ func AppRouter(log *slog.Logger, corsOrigins []string, authn *auth.Authenticator
 }
 
 // MgmtRouter serves Actuator-compatible health on :8081 + a build/debug probe.
-func MgmtRouter(h *health.Handler, jobsDebug map[string]http.HandlerFunc, billingCB *billingcallback.Handler) http.Handler {
+func MgmtRouter(h *health.Handler, jobsDebug map[string]http.HandlerFunc, billingCB *billingcallback.Handler, authn *auth.Authenticator, adminH *admin.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /actuator/health", h.Liveness)
 	// Callbacks the billing service invokes to make proxcloud suspend/resume clouds, activate
 	// projects or send mail. Mounted here rather than on the API port because they are
 	// service-to-service and can pause a customer's fleet; nil (no token configured) mounts nothing.
 	billingCB.Routes(mux)
-	// Job triggers (mgmt port, NOT the /api/v1 surface, no authentication). main passes them only
-	// with debug triggers on (PROXCLOUD_JOBS_DEBUG_TRIGGERS), never for the scheduler, so a
-	// production deploy exposes nothing here. Used to run sync/metrics/charge on demand in
-	// development and lab drills instead of waiting on cron.
+	// Only PROXCLOUD_JOBS_DEBUG_TRIGGERS mounts these development triggers.
 	for name, fn := range jobsDebug {
-		mux.HandleFunc("POST /debug/"+name, fn)
+		var handler http.Handler = fn
+		if name == "run-project-deletion" {
+			// This port can mint an Admin API key. Require a signed-in operator instead.
+			handler = http.MaxBytesHandler(authn.Enforce(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				rc := httpx.RC(r.Context())
+				if rc == nil || rc.Sub == "" || rc.PAT || rc.SigV4KeyID != "" {
+					httpx.WriteError(w, httpx.Forbidden("An operator session is required"))
+					return
+				}
+				if adminH.Require(w, r, "admin:project:delete") {
+					fn(w, r)
+				}
+			})), 0)
+		}
+		mux.Handle("POST /debug/"+name, handler)
 	}
 	mux.HandleFunc("GET /actuator/health/readiness", h.Readiness)
 	mux.HandleFunc("GET /actuator/info", func(w http.ResponseWriter, r *http.Request) {
