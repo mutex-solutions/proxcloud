@@ -370,7 +370,7 @@ The customer console (`https://app.cloud.example.org`):
 
 If your project has several locations, use the switch below the project name. The dashboard shows usage there. The switch also applies to servers, volumes, networks, load balancers, Kubernetes, databases, object storage, file shares, the registry, sandboxes and functions. It does not move existing resources. Follow the link on an empty list to a location with resources. A resource without a known active location can still appear on more than one list.
 
-When creating a resource, check the provider if several serve the selected location. For Kubernetes, sizing and networks follow the workers' Proxmox cluster. A database backup restores to the source database's provider. To change where you are working, switch back; a link to a resource can also remember a location. See [Project locations](api.md#project-locations) for API requests.
+When creating a resource, check the provider if several serve the selected location. For Kubernetes, sizing and networks follow the workers' Proxmox cluster. A database backup restores to the source database's provider. To change where you are working, switch back; a link to a resource can also remember a location. You can start a new server draft immediately after selecting a location. If a location switch would discard a server draft, the console asks for confirmation. This also applies when you use your browser's Back or Forward button. See [Project locations](api.md#project-locations) for API requests.
 
 ## Sandbox through the E2B SDK
 

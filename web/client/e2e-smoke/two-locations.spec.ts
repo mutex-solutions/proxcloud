@@ -261,6 +261,30 @@ test("Back asks before a location change discards a server draft", async ({ page
   await expect(name).toHaveValue("another-draft")
 })
 
+test("typing immediately after a location change edits the new server draft", async ({ page }) => {
+  await open(page, "/p/p1/servers/new?location=a", two)
+  const name = page.getByLabel("Server name", { exact: true })
+  await expect(name).toBeEditable()
+  await placeButton(page).click()
+  // Sample the URL and the location label in the click's task, without waiting for a render.
+  const switched = await page.getByRole("menuitem", { name: /City b/ }).evaluate((item: HTMLElement) => {
+    item.click()
+    return [location.search, document.querySelector('button[aria-label^="Location:"]')?.getAttribute("aria-label")]
+  })
+  await name.fill("draft-b")
+  expect(switched).toEqual(["?location=b", "Location: City b"])
+  await expect(name).toHaveValue("draft-b")
+
+  for (const [go, at] of [["goBack", "a"], ["goForward", "b"]] as const) {
+    await name.clear()
+    await page[go]()
+    await expect(page).toHaveURL(new RegExp(`location=${at}$`))
+    await name.fill(`history-${at}`)
+    await expect(placeButton(page)).toHaveAccessibleName(`Location: City ${at}`)
+    await expect(name).toHaveValue(`history-${at}`)
+  }
+})
+
 test("Back protects a reopened volume draft, but not a fresh form after creation", async ({ page }) => {
   await open(page, "/p/p1/volumes?location=a", two)
   await choose(page, "b")

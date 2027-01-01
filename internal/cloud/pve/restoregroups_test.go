@@ -120,7 +120,11 @@ func TestRunningRestoreKeepsTheGroupsOfTheServer(t *testing.T) {
 	want := []FirewallRule{groupRef("gwebwebw"), groupRef("gdbdbdbd"), ownRule}
 	polls := 0
 	b.requestHook = func(w http.ResponseWriter, r *http.Request) bool {
-		if b.restored == nil || !strings.Contains(r.URL.Path, "/tasks/") || slices.Equal(b.fw, want) {
+		if b.restored == nil || !strings.Contains(r.URL.Path, "/tasks/") {
+			return false
+		}
+		// Report running at least once, even if the watcher repaired the rules before the first poll.
+		if polls > 0 && slices.Equal(b.fw, want) {
 			return false
 		}
 		if polls++; polls > 6 {
