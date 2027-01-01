@@ -204,3 +204,31 @@ func TestCreateOnAutoscalingMachinesWaitsForOne(t *testing.T) {
 		}
 	}
 }
+
+// A suspension whose delete cannot reach the cluster says so: the walk repeats it. Without the error the sandbox would go on
+// running, and being billed, on a suspended customer.
+func TestSandboxSuspendReportsWhatItCouldNotDelete(t *testing.T) {
+	f := newSbxFixture(t, gatesHold)
+	c := &failedStartCluster{sbxCluster: f.cluster}
+	running := f.create()
+	f.h.SetSandbox(func(es *externalservice.ExternalService) (*sandbox.Service, error) {
+		return sandbox.NewWithAPI(c, es.SandboxConfig(), es.ID), nil
+	})
+	c.ready(sandbox.NamespaceFor("pa"), running.ExternalID, time.Now().Add(-time.Minute))
+	p, err := f.projs.FindByID(context.Background(), "pa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.muF.Lock()
+	c.deleteFails = c.deletes + 100
+	c.muF.Unlock()
+	if n, err := f.h.DeleteProjectSandboxes(context.Background(), p); err == nil || n != 0 || c.count() != 1 {
+		t.Fatalf("an unreachable cluster: deleted %d, err %v, %d left", n, err, c.count())
+	}
+	c.muF.Lock()
+	c.deleteFails = 0
+	c.muF.Unlock()
+	if n, err := f.h.DeleteProjectSandboxes(context.Background(), p); err != nil || n != 1 || c.count() != 0 {
+		t.Fatalf("the next pass: deleted %d, err %v, %d left", n, err, c.count())
+	}
+}

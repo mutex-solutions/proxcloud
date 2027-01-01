@@ -79,3 +79,31 @@ func TestHolderPoolAcceptsExplicitEmptyAndTypedMembers(t *testing.T) {
 		}
 	}
 }
+
+// A number alone says nothing: the VM must be a member of the project's pool, on its node, with its own UUID.
+func TestHolderIdentityNeedsTheProjectsOwnVM(t *testing.T) {
+	_, c := fakePVE(t, fakeRoutes{
+		"GET /api2/json/pools/tp-p1":                 say(`{"data":{"poolid":"tp-p1","members":[{"id":"qemu/101","type":"qemu","vmid":101,"node":"pve1"}]}}`),
+		"GET /api2/json/nodes/pve1/qemu/101/config":  say(`{"data":{"smbios1":"uuid=own"}}`),
+		"GET /api2/json/nodes/pve1/qemu/101/pending": say(`{"data":[]}`),
+		"GET /api2/json/nodes/pve2/qemu/101/config":  say(`{"data":{"smbios1":"uuid=own"}}`),
+		"GET /api2/json/nodes/pve2/qemu/101/pending": say(`{"data":[]}`),
+		"GET /api2/json/nodes/pve1/qemu/102/config":  say(`{"data":{"smbios1":"uuid=other"}}`),
+		"GET /api2/json/nodes/pve1/qemu/102/pending": say(`{"data":[]}`),
+	})
+	s := &Service{C: c, PoolPrefix: "tp-"}
+	for name, tc := range map[string]struct {
+		vm holderVMIdentity
+		ok bool
+	}{
+		"own":               {holderVMIdentity{Node: "pve1", VMID: 101, UUID: "uuid=own"}, true},
+		"another project's": {holderVMIdentity{Node: "pve1", VMID: 102, UUID: "uuid=other"}, false},
+		"on another node":   {holderVMIdentity{Node: "pve2", VMID: 101, UUID: "uuid=own"}, false},
+		"made again":        {holderVMIdentity{Node: "pve1", VMID: 101, UUID: "uuid=before"}, false},
+		"without an id":     {holderVMIdentity{Node: "pve1", VMID: 101}, false},
+	} {
+		if cfg, err := s.holderIdentity(t.Context(), "tp-p1", tc.vm); (err == nil) != tc.ok || (cfg != nil) != tc.ok {
+			t.Errorf("%s: %v %v", name, cfg, err)
+		}
+	}
+}

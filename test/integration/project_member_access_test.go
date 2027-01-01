@@ -4,6 +4,8 @@ package integration
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -12,6 +14,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // An ORG OWNER/ADMIN can reach every project in their org even without an explicit
@@ -94,5 +97,96 @@ func TestProjectAccess_OrgOwnerInheritsAndRoleEdit(t *testing.T) {
 	mustInsert(t, db, "users", pgdoc.M{"sub": "pmember"})
 	if _, was, err := svc.RemoveMember(ctx, p.ID, "pmember", nil); err != nil || was != project.RoleMember {
 		t.Errorf("remove a member: %v, was %q", err, was)
+	}
+}
+
+// Only a member of the organization can be added to its project: nobody else would lose the project with the membership.
+func TestAddMemberNeedsTheOrganization(t *testing.T) {
+	ctx := context.Background()
+	db := freshPG(t)
+	orgs, projects := org.NewRepo(db), project.NewRepo(db)
+	svc := project.NewService(projects, orgs, billing.NewRepo(db), user.NewRepo(db), nil)
+	mustInsert(t, db, "organization", pgdoc.M{"_id": "o1", "name": "o1"})
+	mustInsert(t, db, "organization", pgdoc.M{"_id": "o2", "name": "o2"})
+	mustInsert(t, db, "project", pgdoc.M{"_id": "p1", "name": "p1", "organizationId": "o1", "status": project.StatusEnabled, "services": []any{},
+		"memberships": []pgdoc.M{{"sub": "owner", "role": project.RoleOwner}}})
+	for sub, o := range map[string]string{"owner": "o1", "colleague": "o1", "outsider": "o2"} {
+		mustInsert(t, db, "users", pgdoc.M{"sub": sub, "email": sub + "@example.org"})
+		if _, err := orgs.AddMember(ctx, o, sub, rbac.RoleMember); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := svc.AddMember(ctx, "p1", "outsider", project.RoleMember, nil)
+	var he *httpx.HTTPError
+	if !errors.As(err, &he) || he.Status != http.StatusBadRequest {
+		t.Errorf("somebody of another organization: %v", err)
+	}
+	if p, err := projects.FindByID(ctx, "p1"); err != nil || p == nil || p.IsMember("outsider") {
+		t.Errorf("the outsider is in the project: %+v %v", p, err)
+	}
+	if p, err := svc.AddMember(ctx, "p1", "colleague", project.RoleMember, nil); err != nil || !p.IsMember("colleague") {
+		t.Errorf("a colleague: %v", err)
+	}
+}
+
+// A project that moves to another organization takes along only who is a member there: everybody else, the tokens of the
+// old organization and the service accounts lose it.
+func TestMovedProjectIsClosedToItsOldOrganization(t *testing.T) {
+	ctx := context.Background()
+	db := freshPG(t)
+	orgs, projects := org.NewRepo(db), project.NewRepo(db)
+	svc := project.NewService(projects, orgs, billing.NewRepo(db), user.NewRepo(db), nil)
+	for sub, in := range map[string][]string{"mover": {"o1", "o2"}, "both": {"o1", "o2"}, "left": {"o1"}, "admin": {"o1"}} {
+		mustInsert(t, db, "users", pgdoc.M{"sub": sub, "email": sub + "@example.org"})
+		for _, o := range in {
+			if ok, err := db.C("organization").Exists(ctx, pgdoc.M{"_id": o}); err != nil {
+				t.Fatal(err)
+			} else if !ok {
+				mustInsert(t, db, "organization", pgdoc.M{"_id": o, "name": o})
+			}
+			role := rbac.RoleMember
+			if sub == "mover" || sub == "admin" {
+				role = rbac.RoleOwner
+			}
+			if _, err := orgs.AddMember(ctx, o, sub, role); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	mustInsert(t, db, "project", pgdoc.M{"_id": "p1", "name": "p1", "organizationId": "o1", "status": project.StatusEnabled, "services": []any{},
+		"memberships": []pgdoc.M{{"sub": "mover", "role": project.RoleOwner}, {"sub": "both", "role": project.RoleOwner}, {"sub": "left", "role": project.RoleOwner}}})
+	for _, sub := range []string{"both", "left", "admin"} {
+		mustInsert(t, db, "access_tokens", pgdoc.M{"_id": "token-" + sub, "projectId": "p1", "principal": pgdoc.M{"type": "user", "id": sub}})
+	}
+	mustInsert(t, db, "service_accounts", pgdoc.M{"_id": "robot", "projectId": "p1", "organizationId": "o1", "name": "robot", "level": "full", "disabled": false})
+
+	p, err := projects.FindByID(ctx, "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.MoveToOrganization(ctx, p, "o2", "mover", p.Status); err != nil {
+		t.Fatal(err)
+	}
+	if p, err = projects.FindByID(ctx, "p1"); err != nil || p.OrganizationID != "o2" {
+		t.Fatalf("not moved: %+v %v", p, err)
+	}
+	if p.IsMember("left") || !p.IsMember("both") || !p.IsMember("mover") {
+		t.Errorf("members after the move: %+v", p.Memberships)
+	}
+	for _, m := range p.Memberships {
+		if m.Sub == "both" && m.Role != project.RoleMember {
+			t.Errorf("a plain member of the new organization is %s of the project", m.Role)
+		}
+	}
+	for sub, want := range map[string]bool{"both": true, "left": false, "admin": false} {
+		if ok, err := db.C("access_tokens").Exists(ctx, pgdoc.M{"_id": "token-" + sub}); err != nil || ok != want {
+			t.Errorf("token of %s: there %v, want %v (%v)", sub, ok, want, err)
+		}
+	}
+	var robot struct {
+		Disabled bool `json:"disabled"`
+	}
+	if ok, err := db.C("service_accounts").Get(ctx, "robot", &robot); err != nil || !ok || !robot.Disabled {
+		t.Errorf("the service account still works: %+v %v %v", robot, ok, err)
 	}
 }

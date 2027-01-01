@@ -533,10 +533,10 @@ func exactVMRow(t *testing.T, repo *cloud.Repo, old *cloud.CloudResource) {
 func TestVMInventoryUnknownTwoRoundsAtomicScope(t *testing.T) {
 	for _, mode := range []string{"empty", "partial", "denied", "masked", "hidden", "null-page", "bad-pool", "offline", "migration", "reuse", "template", "holder", "disk-null", "disk-number", "disk-object", "page-null-cpu", "page-no-status", "partial-nodes", "pending-empty-object", "pending-null-key", "net-null", "ip-object", "page-template-null", "page-template-two", "page-template-string", "cfg-template-null", "cfg-template-two", "cfg-template-string"} {
 		for _, typ := range []string{cloud.TypeServer, cloud.TypeVolume, cloud.TypeImage} {
+			if mode == "template" && typ == cloud.TypeImage || mode == "holder" && typ == cloud.TypeVolume {
+				continue // a positive classification of the same identity is not an unknown
+			}
 			t.Run(mode+"/"+typ, func(t *testing.T) {
-				if mode == "template" && typ == cloud.TypeImage || mode == "holder" && typ == cloud.TypeVolume {
-					t.Skip("positive same-identity classification is not an unknown")
-				}
 				ctx := context.Background()
 				db := freshPG(t)
 				repo := cloud.NewRepo(db)

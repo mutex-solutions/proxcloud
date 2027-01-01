@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+
+	"github.com/shopspring/decimal"
 )
 
 // TestCountries verifies the embedded dataset projects to the served shape: 250
@@ -201,5 +203,26 @@ func TestSummaryFreshShape(t *testing.T) {
 	ppc, _ := m["pricePlanConfig"].(map[string]any)
 	if ppc == nil || ppc["includePublicPricePlans"] != true {
 		t.Errorf("pricePlanConfig = %v", m["pricePlanConfig"])
+	}
+}
+
+// A term of 3 months at 33.33 less 10 percent costs 89.991: cents are kept, and nothing below a cent.
+func TestUpfrontPriceKeepsItsCents(t *testing.T) {
+	if got := upfrontPrice(decimal.RequireFromString("33.33"), 3, decimal.NewFromInt(10)); got.String() != "89.99" {
+		t.Errorf("upfront price %s", got)
+	}
+}
+
+// A profile with a verification in its record is not verified, so a flow that requires KYC does not let it pass.
+func TestOpenVerificationHoldsTheActivation(t *testing.T) {
+	flow := &AutoActivationFlow{KYC: ConstraintRequired}
+	for open, want := range map[bool]bool{false: true, true: false} {
+		bp := &BillingProfile{}
+		if open {
+			bp.Verifications = []any{map[string]any{"status": "PENDING"}}
+		}
+		if got := kycConstraint(bp, flow); got.passed != want || got.ctype != ConstraintRequired {
+			t.Errorf("open verification %t: %+v", open, got)
+		}
 	}
 }

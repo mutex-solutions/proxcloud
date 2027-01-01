@@ -333,10 +333,10 @@ about 41 minutes, 30 of them the ten real-guest tests):
 
 | Job | What it runs |
 |---|---|
-| `go-test` | `gofmt`, `govulncheck` (with the release toolchain), the unit tests (`go test ./...`), the Compose install test and the prepull policy module |
-| `go-integration` | the integration tests of `test/integration` that start no load balancer guest, with `cmd/api`. Then all of `internal/platform/project` once more against a disposable PostgreSQL 17 on a Unix socket (`KAMAJI_GPU_LEASE_TEST_SOCKET`): its tests that need one skip in `go-test`, and a test that skips for want of it fails this job (`go_test_report.py --no-skip`). One of them, `TestNodeLeg` (`node_leg_test.go`), runs the node leg command in a privileged container and builds its image, `test/integration/images/node-leg.Dockerfile`, in every run (`TestWireScript` runs the wire command of a Metal node in the same image): it needs the Debian mirror and `download.proxmox.com`, which it reaches over the network of the machine itself (a Docker host may have no NAT for its containers). When one of them does not answer in three tries the job is red and the build says `mirror:`. The test takes about 1 to 2 minutes. To run it many times at once, give each copy a virtual machine: all its nodes change networks under one lock of the kernel, which every other container of a shared machine needs too |
+| `go-test` | `gofmt`, `govulncheck` (with the release toolchain), the unit tests (`go test ./...`) with a PostgreSQL for the ones that ask for it (`TEMPLATEUPDATES_TEST_POSTGRES` and the variables like it), the Compose install test and the prepull policy module |
+| `go-integration` | the integration tests of `test/integration` that start no load balancer guest, with `cmd/api`. |
 | `go-guest (udp-stop-start)`, `go-guest (udp-a)`, `go-guest (udp-b)`, `go-guest (other-a)`, `go-guest (other-b)` | the ten real-guest tests, nine of load balancers and one of apps (build tags `integration && guest`), each shard on its own runner, with the four guest images (below) |
-| `go-platform` | integration tests of `internal/platform/project` (function and certificate tests under `-race`), `internal/platform/admin`, `internal/cloud/syncjob` and `internal/cloud/dbaascred` (including backup credential repair and concurrent creation); one PostgreSQL per test |
+| `go-platform (race)`, `go-platform (project)`, `go-platform (packages)` | every test behind the build tag `integration` outside `test/integration` and `cmd/api`, each part on its own runner: the function and certificate tests of `internal/platform/project` under `-race`, the other tests of that package, and the other packages (below). The part `packages` then runs all of `internal/platform/project` once more against a disposable PostgreSQL 17 on a Unix socket (`KAMAJI_GPU_LEASE_TEST_SOCKET`): its tests that need one skip in `go-test`, and one of those that skips fails this job (`go_test_report.py --no-skip KAMAJI_GPU_LEASE_TEST_SOCKET`). One of them, `TestNodeLeg` (`node_leg_test.go`), runs the node leg command in a privileged container and builds its image, `test/integration/images/node-leg.Dockerfile`, in every run (`TestWireScript` runs the wire command of a Metal node in the same image): it needs the Debian mirror and `download.proxmox.com`, which it reaches over the network of the machine itself (a Docker host may have no NAT for its containers). When one of them does not answer in three tries the job is red and the build says `mirror:`. The test takes about 1 to 2 minutes. To run it many times at once, give each copy a virtual machine: all its nodes change networks under one lock of the kernel, which every other container of a shared machine needs too |
 
 - **Every guest test runs in exactly one shard, by construction.** The shards are `-run` / `-skip`
   pairs over the names that start with `TestLB`:
@@ -360,6 +360,16 @@ about 41 minutes, 30 of them the ten real-guest tests):
   the list `expect` of a shard is not exactly the guest tests it runs. The plain
   `TestLBCertificateRoutes` also matches the pattern of `other-b` and runs there as well as in
   `go-integration`.
+- **Every database test runs, by construction.** No job names the tests of `go-platform`:
+  `.github/scripts/tagged_tests.sh` reads them from the files, so a new test in a package of the
+  matrix runs without a change of the workflow. A test that skips fails `go-platform` and
+  `go-integration` (`go_test_report.py --no-skip`; the live Ceph tests, `TestCephE2E...`, are left
+  out there and run by hand). `go-test` and the socket step of `packages` also run tests that may
+  skip (a live Stripe, a missing tool), so there only a test whose code, or a helper it reaches in
+  its package's test files, names the variable of its database must not skip, whatever reason it
+  gives (`--no-skip TEXT`). `test_go_test_split.py` fails when a tagged test is in no part
+  or in two, when a package with such tests is in none, and when no job sets the variable of a
+  test's database. Until 2027-01 the workflow listed names, and 183 database tests ran nowhere.
 - **A shard cannot turn green with nothing tested.** Each shard passes its `expect` list to the
   report script, which fails unless every test on it passed with no subtest skipped: a pattern
   that matches nothing, a test that skips, or a test whose subtests skip (the UDP tests skip

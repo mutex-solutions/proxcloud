@@ -363,3 +363,53 @@ func TestBankTransferResolvesOnce(t *testing.T) {
 		t.Fatalf("status = %s", cur.Status)
 	}
 }
+
+// A member of one profile who knows the id of another profile's bill gets "not found", and nobody's credit moves.
+func TestPayingTheBillOfAnotherProfile(t *testing.T) {
+	ctx := context.Background()
+	f := newMoneyFixture(t)
+	credit := mustInsertID(t, f.db, "accountCredit", pgdoc.M{"billingProfileId": "bp-a", "currency": "USD", "invoiceCurrency": "USD",
+		"invoiceExchangeRate": decimalOf(t, "1"), "amount": decimalOf(t, "100"), "initialAmount": decimalOf(t, "100")})
+	bill := func(profile string) string {
+		return mustInsertID(t, f.db, "bill", pgdoc.M{"billingProfileId": profile, "status": "SENT", "invoiceCurrency": "USD",
+			"items": []any{pgdoc.M{"netAmount": decimalOf(t, "10"), "currency": "USD"}}})
+	}
+	pay := billing.NewPayService(f.repo, pricing.NewRepo(f.db))
+	other, own := bill("bp-b"), bill("bp-a")
+	if _, err := pay.PayBillWithCredits(ctx, f.profile, other, time.Now().UTC()); !errors.Is(err, billing.ErrBillNotFound) {
+		t.Errorf("the bill of another profile: %v", err)
+	}
+	if b, err := f.repo.BillByID(ctx, other); err != nil || b.Status != pricing.BillStatusSent || len(b.CollectedAmounts) != 0 {
+		t.Errorf("the bill of another profile changed: %+v %v", b, err)
+	}
+	if ac, err := f.repo.AccountCreditByID(ctx, credit); err != nil || !ac.Amount.Equal(decimalOf(t, "100")) {
+		t.Errorf("the credit changed: %+v %v", ac, err)
+	}
+	if b, err := pay.PayBillWithCredits(ctx, f.profile, own, time.Now().UTC()); err != nil || b.Status != pricing.BillStatusPaid {
+		t.Errorf("the own bill: %+v %v", b, err)
+	}
+}
+
+// Only a deposit that went through has money to give back, and only once. A deposit that paid a savings contract has no
+// credit whose balance could show that it was refunded before.
+func TestRefundNeedsASettledDeposit(t *testing.T) {
+	ctx := context.Background()
+	f := newMoneyFixture(t)
+	contract := mustInsertID(t, f.db, "savingsContract", pgdoc.M{"status": "CANCELLED", "billingProfileId": "bp-a", "paidUpfront": true})
+	seed := func(status string) string {
+		return mustInsertID(t, f.db, "accountCreditTransaction", pgdoc.M{"status": status, "billingProfileId": "bp-a", "paymentGatewayId": "gw1",
+			"externalId": "pi_fake", "currency": "USD", "amount": decimalOf(t, "100"), "metadata": pgdoc.M{"savingsContractId": contract}})
+	}
+	for _, status := range []string{"PENDING", "FAILED", "CANCELLED", "REFUNDED"} {
+		if _, err := f.svc.RefundFunds(ctx, seed(status)); err == nil || f.gw.refunds.Load() != 0 {
+			t.Fatalf("a %s deposit: %v, %d refunds", status, err, f.gw.refunds.Load())
+		}
+	}
+	id := seed("SUCCESS")
+	if txn, err := f.svc.RefundFunds(ctx, id); err != nil || txn.Status != "REFUNDED" || f.gw.refunds.Load() != 1 {
+		t.Fatalf("refund: %+v %v, %d refunds", txn, err, f.gw.refunds.Load())
+	}
+	if _, err := f.svc.RefundFunds(ctx, id); err == nil || f.gw.refunds.Load() != 1 {
+		t.Fatalf("a second refund of one deposit: %v, %d refunds", err, f.gw.refunds.Load())
+	}
+}

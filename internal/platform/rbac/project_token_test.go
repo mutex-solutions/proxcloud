@@ -83,3 +83,19 @@ func TestServiceAccountHasOnlyItsOwnGrant(t *testing.T) {
 		t.Fatal("read token on a write")
 	}
 }
+
+// Somebody who left and came back has a new membership: a token of the earlier one stays dead.
+func TestTokenOfAnEarlierMembership(t *testing.T) {
+	token := &httpx.ProjectToken{ProjectID: "a", Level: "full", ReadRequest: true, MembershipID: "old"}
+	for _, noOrg := range []bool{false, true} {
+		f := Facts{OrgMember: !noOrg, MembershipID: "old", Role: RoleOwner, Patterns: []string{"*"}, Token: token,
+			Project: &ProjectFacts{ID: "a", Member: true, Owner: true, NoOrganization: noOrg}}
+		if d := Decide(f, ProjectCloudResourceRead); !d.Allowed {
+			t.Fatalf("no organization %v: the token of this membership is refused: %+v", noOrg, d)
+		}
+		f.MembershipID = "new"
+		if d := Decide(f, ProjectCloudResourceRead); d.Allowed || d.Visible || d.Code != CodeNotMember {
+			t.Fatalf("no organization %v: the token of an earlier membership works: %+v", noOrg, d)
+		}
+	}
+}

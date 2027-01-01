@@ -10,6 +10,9 @@ import (
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
+	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -53,5 +56,37 @@ func TestCloudDeleteRefusesAnotherType(t *testing.T) {
 
 	if code, body := del(g.rowID, "?type=SECURITY_GROUP"); code != http.StatusAccepted || len(fake.writes) != 1 {
 		t.Fatalf("delete of a security group as a security group: %d %s, wrote %v", code, body, fake.writes)
+	}
+}
+
+// Somebody in the project whose role only looks at cloud resources sees the row and may not delete it.
+func TestReaderMayNotDeleteACloudResource(t *testing.T) {
+	ctx := context.Background()
+	fake := &groupUsersPVE{refs: map[int]bool{}}
+	g, db := newSGRigOn(t, fake.service(t))
+	mustInsert(t, db, "roleDefinition", pgdoc.M{"organizationId": "o1", "name": "READER", "permissions": []string{rbac.ProjectCloudResourceRead}})
+	mustInsert(t, db, "users", pgdoc.M{"sub": "reader-sub", "email": "r@example.org"})
+	mustInsert(t, db, "organization_members", pgdoc.M{"organizationId": "o1", "sub": "reader-sub", "roles": []string{"READER"}})
+	if _, err := db.C("project").SetByID(ctx, "p1", pgdoc.M{"memberships": []pgdoc.M{
+		{"sub": "owner-sub", "role": project.RoleOwner}, {"sub": "reader-sub", "role": project.RoleMember}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	as := func(sub, method string) int {
+		req := httptest.NewRequest(method, "/project/p1/cloud/"+g.rowID, nil)
+		w := httptest.NewRecorder()
+		g.router.ServeHTTP(w, req.WithContext(httpx.WithRC(ctx, &httpx.RequestContext{Sub: sub})))
+		return w.Code
+	}
+	if code := as("reader-sub", http.MethodGet); code != http.StatusOK {
+		t.Fatalf("the reader does not see the row: %d", code)
+	}
+	if code := as("reader-sub", http.MethodDelete); code != http.StatusForbidden || len(fake.writes) != 0 {
+		t.Fatalf("delete by a reader: %d, wrote %v, want 403 and no write", code, fake.writes)
+	}
+	if row, err := cloud.NewRepo(db).FindByID(ctx, g.rowID); err != nil || row == nil {
+		t.Fatalf("the row after the refused delete: %v %v", row, err)
+	}
+	if code := as("owner-sub", http.MethodDelete); code != http.StatusAccepted || len(fake.writes) != 1 {
+		t.Fatalf("delete by the owner: %d, wrote %v", code, fake.writes)
 	}
 }

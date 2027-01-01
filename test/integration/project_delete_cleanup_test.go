@@ -11,6 +11,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 	"github.com/mutex-solutions/proxcloud/internal/mailoutbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
@@ -283,4 +284,28 @@ func TestTeardownRetriesWhenAProviderCannotBeRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.status(t, "p1", project.StatusDeleted)
+}
+
+// GitHub has not answered whether a pool's scale set was made. Its runner VMs are in no pool of the project, so the project
+// stays until that is known.
+func TestTeardownWaitsForAnOpenRunnerPool(t *testing.T) {
+	ctx := t.Context()
+	e := newTeardownEnv(t)
+	mustInsert(t, e.db, "project", pgdoc.M{"_id": "p1", "name": "p1", "status": project.StatusDeleteInProgress})
+	c := runners.DefaultConfig()
+	c.Name, c.Organization, c.ServiceID, c.FlavorID, c.Max = "pool", "acme", "svc", "small", 2
+	mustInsert(t, e.db, "runner_pool", runners.Pool{ID: "pool", ProjectID: "p1", Config: c, State: runners.Paused, SetCreatePending: true})
+	if err := e.h.TeardownProject(ctx, "p1"); err == nil {
+		t.Error("the teardown is called complete")
+	}
+	e.status(t, "p1", project.StatusDeleteInProgress)
+	e.count(t, "runner_pool", pgdoc.M{"projectId": "p1"}, 1)
+	if _, err := e.db.C("runner_pool").SetByID(ctx, "pool", pgdoc.M{"setCreatePending": false}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.h.TeardownProject(ctx, "p1"); err != nil {
+		t.Fatal(err)
+	}
+	e.status(t, "p1", project.StatusDeleted)
+	e.count(t, "runner_pool", pgdoc.M{"projectId": "p1"}, 0)
 }

@@ -85,7 +85,7 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_test == 'true') }}
     runs-on: *runner
     timeout-minutes: 40
-    services:
+    services: &postgres
       postgres:
         image: postgres:17-alpine
         env:
@@ -142,14 +142,17 @@ jobs:
           key: proxcloud-test-charts-${{ hashFiles('deploy/platform/**/*.yaml') }}
           restore-keys: proxcloud-test-charts-
       # The opt-in real-PostgreSQL tests (pgFixture, TEMPLATEUPDATES_TEST_POSTGRES: a disposable loopback DSN,
-      # internal/templateupdates/runner_postgres_test.go) run here, not only by hand: no other job of this file
-      # starts PostgreSQL, so the job gets the smallest service container for it.
+      # internal/templateupdates/runner_postgres_test.go, and the variables below like it) run here, not only by hand, on
+      # the service container of this job. One of them that skips, for whatever reason, fails the job.
       - name: Unit tests (including required offline chart renders)
         env:
           CI: "1"
           PROXCLOUD_TEST_CHART_CACHE: ${{ runner.temp }}/proxcloud-test-charts
           TEMPLATEUPDATES_TEST_POSTGRES: postgresql://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
-        run: go test -json -timeout 35m ./... 2>&1 | python3 .github/scripts/go_test_report.py
+          REGISTRYPINS_TEST_POSTGRES: postgresql://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+          RUNTIME_CREATE_TEST_POSTGRES: postgresql://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+          S3_METER_TEST_POSTGRES: postgresql://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+        run: go test -json -timeout 35m ./... 2>&1 | python3 .github/scripts/go_test_report.py --no-skip _TEST_POSTGRES
       # Standard library only. Helm renders the realm and seed files from the chart; the Compose
       # plugin of the runner renders the model and its shellcheck reads the script (all three are
       # required under CI). No container is started.
@@ -170,6 +173,7 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_integration == 'true') }}
     runs-on: *runner
     timeout-minutes: 40
+    services: *postgres
     defaults:
       run:
         shell: bash
@@ -191,26 +195,11 @@ jobs:
         run: |
           docker image inspect postgres:17-alpine > /dev/null 2>&1 || bash .github/scripts/retry.sh docker pull -q postgres:17-alpine
           docker image inspect testcontainers/ryuk:0.14.0 > /dev/null 2>&1 || bash .github/scripts/retry.sh docker pull -q testcontainers/ryuk:0.14.0
+      # A test that skips fails the job. The TestCephE2E tests need a live Ceph, which no job has: they run by hand.
       - name: Integration tests (testcontainers PostgreSQL, no guest)
-        run: go test -json -tags=integration -timeout 35m ./test/integration/... ./cmd/api/... 2>&1 | python3 .github/scripts/go_test_report.py
-      # The tests of internal/platform/project that skip without KAMAJI_GPU_LEASE_TEST_SOCKET: a disposable
-      # PostgreSQL with trust authentication that listens on a Unix socket only. The whole package runs, and a test
-      # that skips for want of the socket fails the job. The folder goes back to the runner's user at the end: the
-      # image gives it to its own.
-      - name: Project tests that need a PostgreSQL Unix socket
-        run: |
-          dir="$(mktemp -d /tmp/pgsock.XXXXXX)"
-          chmod 755 "$dir"
-          name="$(basename "$dir")"
-          trap 'docker exec "$name" chown -R "$(id -u):$(id -g)" /var/run/postgresql; docker rm -f "$name"; rm -rf "$dir"' EXIT
-          docker run -d --name "$name" --network none -e POSTGRES_HOST_AUTH_METHOD=trust \
-            -v "$dir:/var/run/postgresql" postgres:17-alpine -c listen_addresses=
-          # The second "ready" is the server that stays: the first one initialises the database.
-          for _ in $(seq 60); do
-            [ "$(docker logs "$name" 2>&1 | grep -c 'ready to accept')" -ge 2 ] && break
-            sleep 1
-          done
-          KAMAJI_GPU_LEASE_TEST_SOCKET="$dir/.s.PGSQL.5432" go test -json -timeout 35m ./internal/platform/project 2>&1 | python3 .github/scripts/go_test_report.py --no-skip KAMAJI_GPU_LEASE_TEST_SOCKET
+        env:
+          PROJECT_INVITE_TEST_PG: postgresql://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+        run: go test -json -tags=integration -timeout 35m -skip '^TestCephE2E' ./test/integration/... ./cmd/api/... 2>&1 | python3 .github/scripts/go_test_report.py --no-skip
 
   # Real-guest tests (build tag `guest`) run in privileged systemd guests. The apps shard runs names beginning
   # with TestApp. The load balancer -run / -skip patterns partition TestLB names into five shards:
@@ -424,13 +413,38 @@ jobs:
           EXPECT: ${{ matrix.expect }}
         run: go test -json -count="$COUNT" -tags=integration,guest -timeout "$GO_TIMEOUT" -run "$RUN" -skip "$SKIP" ./test/integration 2>&1 | python3 .github/scripts/go_test_report.py --expect "$EXPECT"
 
-  # Platform integration tests: one PostgreSQL per test, and the function and certificate tests under the race
-  # detector (its build is about 90 seconds of this job).
+  # The tests behind the build tag `integration` of every package outside test/integration and cmd/api, each with a PostgreSQL
+  # of its own. tagged_tests.sh reads their names from the files, so a new test runs without a list to add it to; the tests
+  # of the same packages without the tag run in go-test. A test that skips fails the job. Three parts on three runners:
+  # `race` is the function and certificate tests of internal/platform/project under the race detector, `project` the other
+  # tests of that package, `packages` the other packages, and the untagged tests of internal/platform/project that need a
+  # Unix socket. .github/scripts/tests/test_go_test_split.py fails when a tagged test is in no part or in two.
   go-platform:
+    name: go-platform (${{ matrix.part }})
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_platform == 'true') }}
     runs-on: *runner
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: race
+            pick: '^Test(Function|(LB)?Certificate)'
+            drop: ''
+            race: '-race'
+            packages: ./internal/platform/project
+          - part: project
+            pick: '^Test'
+            drop: '^Test(Function|(LB)?Certificate)'
+            race: ''
+            packages: ./internal/platform/project
+          - part: packages
+            pick: '^Test'
+            drop: ''
+            race: ''
+            packages: ./internal/cloud/dbaascred ./internal/cloud/pve ./internal/cloud/syncjob ./internal/mailoutbox ./internal/platform/admin ./internal/platform/billing ./internal/platform/pveincident ./internal/platformlife
+    services: *postgres
     defaults:
       run:
         shell: bash
@@ -444,16 +458,39 @@ jobs:
           cache: true
       - *gomods
       - *testimages
-      - name: Platform integration tests (testcontainers PostgreSQL)
+      - name: Platform integration tests (${{ matrix.part }})
+        env:
+          SAVINGS_EXPIRED_TEST_PG: postgresql://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+          VALIDATION_OUTBOX_TEST_PG: postgresql://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+          PICK: ${{ matrix.pick }}
+          DROP: ${{ matrix.drop }}
+          RACE: ${{ matrix.race }}
+          PACKAGES: ${{ matrix.packages }}
         run: |
-          go test -json -tags=integration -timeout 35m ./internal/platform/project -run '^(TestGPUCreateWithoutVisibleMappings|TestBucketRefreshKeepsLaterChanges|TestLBClusterImageMissing|TestServerCreatePlacesGPUs|TestRestoreKeepsTheServersGPUs|TestBuildArchiveSurvivesCleanupAndRestart|TestPVESubnetRefreshFollowsTheLiveZone|TestPricePreviewReadsOnlyTheProjectsOwnServer|TestPVEServerRefreshKeepsTheRowIdentity|TestPVEServerRefreshEndsAddonsOnlyOnAGoodRead|TestPVEServerLateRowWriteEndsNoSnapshot|TestLBPairApplyOrderAndStatus|TestLBClusterStateConverges|TestLBClusterBuildsItsPair|TestLBClusterBuildThatFails|TestLBClusterQuotaForOneAppliance|TestLBClusterReplaceWaitsForABuild|TestLBClusterReleaseWaitsForAReplace|TestLBClusterBuildAfterAStop|TestLBClusterAddressAfterAStop|TestLBClusterDiskQuota|TestLBClusterPanicStaysInItsWork|TestLBClusterPairGoesToItsWorkers|TestLBClusterApplianceWithoutARow|TestLBClusterApplianceThatIsRemovedLater|TestLBClusterLeftApplianceGoesWithoutAPlace|TestLBClusterFailedBuildLeavesTheServerWithItsNumber|TestLBDeletedVMLeavesTheNextServerOfItsNumber|TestLBClusterBuildBesideAutoscaling|TestLBLeftApplianceGoesWhenItsNodeIsBack|TestLBTwoClustersOneAddress|TestLBPairOfAPersonAtTheLimit|TestLBControllerEnable|TestLBTenantAddressRows|TestPVEQuotaReservationHoldsParallelCreates|TestPVEGPUQuotaAcrossLocations|TestCreateIdempotencyKey|TestSandboxSetNetworkAction|TestCreateStillWantedReadsTheProjectNow|TestServerEgressRecordAndStamp|TestServerCreateForgetsAStaleEgressRecord|TestServerCreateJobResumesAfterTheProcessStops|TestServerCreateJobFailures|TestServerCreateJobTakesAFreshVMIDWhenAnotherCreateTookIt|TestServerCreateJobGoesPastALeftVolume|TestServerCreateThatFailsLeavesTheNextServerOfItsVMIDAlone|TestServerCreateSeedStaysOffTheNextServerOfItsVMID|TestServerCreateJobLeaseAndStop|TestServerPowerActionAnswersAtAcceptanceAndJobShowsFailure|TestServerPowerActionWithoutJobsKeepsTheTimeout409|TestServerPowerActionStaleFaultIsIgnored|TestServerPowerActionTaskWriteFailureFallsBackToTheRequest|TestServerPowerActionUnreadableTaskPastLifetimeWritesOutcomeUnknown|TestVaultLoginReminders|TestVaultRemovalInASwitchedOffLocation|TestLBHTTPApplyPostgres|TestLBApplyStopsWithTheProject|TestLBHTTPAdmissionPostgres|TestLBUpdateConfigExpectedPostgres)$' 2>&1 | python3 .github/scripts/go_test_report.py
-          go test -json -race -tags=integration -timeout 35m ./internal/platform/project -run '^TestFunction' 2>&1 | python3 .github/scripts/go_test_report.py
-          go test -json -race -tags=integration -timeout 35m ./internal/platform/project -run '^Test(LB)?Certificate' 2>&1 | python3 .github/scripts/go_test_report.py
-          go test -json -tags=integration -timeout 35m ./internal/platform/admin -run '^TestProviderSaveHandsOverTheFunctionFloors$' 2>&1 | python3 .github/scripts/go_test_report.py
-          go test -json -tags=integration -timeout 35m ./internal/cloud/syncjob -run '^TestSweptBuildAddressesFreedRightAfterTheDestroy$' 2>&1 | python3 .github/scripts/go_test_report.py
-          go test -json -race -tags=integration -timeout 35m ./internal/cloud/pve -run '^TestFenceGateReadsAMixAgain$' 2>&1 | python3 .github/scripts/go_test_report.py
-          go test -json -tags=integration -timeout 35m ./internal/cloud/dbaascred 2>&1 | python3 .github/scripts/go_test_report.py
-          go test -json -tags=integration -timeout 35m ./internal/platform/project -run '^TestDatabaseStorageClassOfItsOwnLocation$' 2>&1 | python3 .github/scripts/go_test_report.py
+          tests="$(bash .github/scripts/tagged_tests.sh "$PICK" "$DROP" $PACKAGES)"
+          go test -json $RACE -tags=integration -timeout 35m $PACKAGES -run "$tests" 2>&1 | python3 .github/scripts/go_test_report.py --no-skip
+      - name: The gate of the host firewall fence under the race detector
+        if: matrix.part == 'packages'
+        run: go test -json -race -tags=integration -timeout 35m ./internal/cloud/pve -run '^TestFenceGateReadsAMixAgain$' 2>&1 | python3 .github/scripts/go_test_report.py --no-skip
+      # The tests of internal/platform/project that skip without KAMAJI_GPU_LEASE_TEST_SOCKET: a disposable
+      # PostgreSQL with trust authentication that listens on a Unix socket only. The whole package runs, and one of
+      # these tests that skips, for whatever reason, fails the job. The folder goes back to the runner's user at the end: the
+      # image gives it to its own.
+      - name: Project tests that need a PostgreSQL Unix socket
+        if: matrix.part == 'packages'
+        run: |
+          dir="$(mktemp -d /tmp/pgsock.XXXXXX)"
+          chmod 755 "$dir"
+          name="$(basename "$dir")"
+          trap 'docker exec "$name" chown -R "$(id -u):$(id -g)" /var/run/postgresql; docker rm -f "$name"; rm -rf "$dir"' EXIT
+          docker run -d --name "$name" --network none -e POSTGRES_HOST_AUTH_METHOD=trust \
+            -v "$dir:/var/run/postgresql" postgres:17-alpine -c listen_addresses=
+          # The second "ready" is the server that stays: the first one initialises the database.
+          for _ in $(seq 60); do
+            [ "$(docker logs "$name" 2>&1 | grep -c 'ready to accept')" -ge 2 ] && break
+            sleep 1
+          done
+          KAMAJI_GPU_LEASE_TEST_SOCKET="$dir/.s.PGSQL.5432" go test -json -timeout 35m ./internal/platform/project 2>&1 | python3 .github/scripts/go_test_report.py --no-skip KAMAJI_GPU_LEASE_TEST_SOCKET
 
   # The sign-in drill (test/sso-drill; docs/ci-release.md, "The sign-in drill"): the Compose install's Keycloak, realm
   # job and seed, the API of this tree and fake identity providers, then every sign-in scenario and two races looped 50

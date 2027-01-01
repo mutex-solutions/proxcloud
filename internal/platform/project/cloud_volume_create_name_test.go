@@ -1,15 +1,9 @@
-//go:build integration
-
 package project
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -22,24 +16,8 @@ import (
 )
 
 func TestPVECreateVolumeNamePinsSelectedRow(t *testing.T) {
-	socket := os.Getenv("P6_NAME_RESCUE_PG_SOCKET")
-	if socket == "" {
-		t.Skip("set P6_NAME_RESCUE_PG_SOCKET to the socket directory of an owned disposable PostgreSQL fixture")
-	}
-	if !filepath.IsAbs(socket) {
-		t.Fatal("an absolute Unix socket directory is required")
-	}
-	if info, err := os.Stat(filepath.Join(socket, ".s.PGSQL.5432")); err != nil || info.Mode()&os.ModeSocket == 0 {
-		t.Fatalf("no PostgreSQL Unix socket in the fixture directory: %v", err)
-	}
+	db := kamajiGroupsLeaseDB(t)
 	ctx := t.Context()
-	dsn := url.URL{Scheme: "postgres", User: url.User("p6fixture"), Path: "/p6_name_rescue",
-		RawQuery: url.Values{"host": {socket}, "port": {"5432"}, "sslmode": {"disable"}}.Encode()}
-	db, err := pgdoc.Connect(ctx, dsn.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close(context.Background()) })
 	repo := cloud.NewRepo(db)
 	receipts := db.C("cloudIdempotency")
 	es := &externalservice.ExternalService{ID: "p6-local"}

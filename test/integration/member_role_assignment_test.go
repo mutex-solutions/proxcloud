@@ -166,3 +166,32 @@ func TestMemberRoleAssignmentRequiresRoleManagement(t *testing.T) {
 		}
 	}
 }
+
+// A custom role is checked when it is changed as when it is made, and its name is its own in the organization.
+func TestCustomRoleChangeIsChecked(t *testing.T) {
+	ctx := context.Background()
+	repo := org.NewRepo(freshPG(t))
+	roles := org.NewRoleService(repo)
+	o, err := repo.Insert(ctx, &org.Organization{Name: "Acme", CustomInfo: map[string]any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	role, err := roles.Create(ctx, o.ID, "viewer", "", []string{rbac.OrganizationRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := roles.Create(ctx, o.ID, "Viewer", "", []string{rbac.ProjectCreate}); err == nil {
+		t.Error("a second role with the same name")
+	}
+	for _, permissions := range [][]string{{}, {"no:such_permission"}, {rbac.OrganizationDelete}, {rbac.OrganizationRead, rbac.OrganizationDelete}} {
+		if _, err := roles.Update(ctx, role.ID, o.ID, nil, permissions); err == nil {
+			t.Errorf("the role was given %q", permissions)
+		}
+		if got, err := repo.FindRoleByID(ctx, role.ID); err != nil || len(got.Permissions) != 1 || got.Permissions[0] != rbac.OrganizationRead {
+			t.Fatalf("after %q the role holds %+v %v", permissions, got, err)
+		}
+	}
+	if _, err := roles.Update(ctx, role.ID, o.ID, nil, []string{rbac.ProjectCreate}); err != nil {
+		t.Errorf("a valid change: %v", err)
+	}
+}

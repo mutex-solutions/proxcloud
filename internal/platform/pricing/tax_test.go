@@ -118,3 +118,23 @@ func TestChargeableTaxAndNetOfGross(t *testing.T) {
 		t.Errorf("net of 110 = %s", net)
 	}
 }
+
+func TestTaxRateInForce(t *testing.T) {
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	before, after := now.Add(-time.Hour), now.Add(time.Hour)
+	for _, tc := range []struct {
+		name       string
+		start, end *time.Time
+		want       bool
+	}{
+		{"always", nil, nil, true},
+		{"inside", &before, &after, true}, {"ended", &before, &before, false}, {"not begun", &after, &after, false},
+		{"begun", &before, nil, true}, {"begins later", &after, nil, false},
+		{"ends later", nil, &after, true}, {"end passed", nil, &before, false},
+	} {
+		r := TaxRate{StartDate: tc.start, StartDateEnabled: tc.start != nil, EndDate: tc.end, EndDateEnabled: tc.end != nil}
+		if got := r.InForce(now); got != tc.want {
+			t.Errorf("%s: in force %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

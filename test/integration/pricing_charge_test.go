@@ -72,3 +72,31 @@ func TestChargeBillingResources(t *testing.T) {
 		t.Errorf("item resourceId = %q, want res-1", reread.Items[0].ResourceID)
 	}
 }
+
+// A discount above what the bill holds takes it to zero, and never below: a negative bill would be credit from nothing.
+func TestChargeKeepsADiscountedBillAtZero(t *testing.T) {
+	ctx, db := context.Background(), freshPG(t)
+	start := time.Now().UTC().Truncate(24 * time.Hour)
+	rule := pricing.PricePlanRule{TimeUnit: pricing.TimeUnitHour, ResourceType: "compute",
+		Prices: []pricing.PricePlanRulePrice{{AttributeName: "vcpu", Tiers: []pricing.PriceTier{{Value: dptr("5")}}}}}
+	res := &pricing.BillingResource{ResourceID: "r", ProjectID: "p", ResourceType: "compute", Values: map[string]any{"vcpu": int64(1)},
+		BillingResourceType: &pricing.BillingResourceType{ResourceType: "compute", Attributes: []pricing.ResourceAttribute{{Name: "vcpu", Type: "number"}}}}
+	discount := func(b *pricing.Bill) {
+		b.Adjustments = []pricing.BillAdjustment{{Description: "welcome", Amount: dptr("-100000")}}
+	}
+	if _, err := pricing.ChargeBillingResources(ctx, pricing.NewRepo(db), pricing.NewEngine(pricing.SystemClock()),
+		pricing.RatingContext{TimeUnit: pricing.TimeUnitHour, CycleTimestamp: start.Add(2 * time.Hour)}, pricing.BillingContext{}, "bp",
+		[]pricing.PricePlanRule{rule}, []*pricing.BillingResource{res}, start, start.AddDate(0, 0, 28), start.Add(2*time.Hour), "USD", discount); err != nil {
+		t.Fatal(err)
+	}
+	var b pricing.Bill
+	if ok, err := db.C("bill").FindOne(ctx, pgdoc.M{"billingProfileId": "bp"}, &b); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if len(b.Items) != 1 || !b.Items[0].NetAmount.IsPositive() {
+		t.Fatalf("nothing was charged: %+v", b.Items)
+	}
+	if net := pricing.GetNetAmountBillProductCurrencyWithAdjustments(&b); !net.IsZero() {
+		t.Errorf("the bill is %s, want 0", net)
+	}
+}

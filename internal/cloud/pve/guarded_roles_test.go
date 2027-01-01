@@ -84,3 +84,33 @@ func TestGuardedKeepFinalJournalProof(t *testing.T) {
 		t.Fatalf("unexpected destroy=%t, journal intents=%d", destroyed.Load(), journal.begins)
 	}
 }
+
+// The delete that leaves backups alone destroys a server only after a check that it has none, made under the same admission
+// and for the same project. Without one it asks Proxmox nothing.
+func TestGuardedRetireNeedsItsBackupCheck(t *testing.T) {
+	asked := 0
+	_, c := fakePVE(t, fakeRoutes{"GET /api2/json/cluster/resources": func(w http.ResponseWriter, _ *http.Request) {
+		asked++
+		w.WriteHeader(http.StatusForbidden)
+	}})
+	s := &Service{C: c, ServiceID: "svc", PoolPrefix: "tp-"}
+	retire := func(ctx context.Context) error {
+		return s.RetireServerWithoutBackupPurge(ctx, "p1", "101", false,
+			func(context.Context, []VMDisk) error { return nil }, func(context.Context, []KeptVolume, []VMDisk) error { return nil })
+	}
+	held := context.WithValue(t.Context(), seedLockKey{}, "svc") // the claim that keeps a record of the destroy
+	bind := func(ctx context.Context, checked bool, project string) context.Context {
+		ctx = BindVM(ctx, "101", func(context.Context, string) error { return nil })
+		b := boundTo(ctx, 101)
+		b.uuid, b.requireUUID, b.backupDeleteChecked, b.backupDeleteProject = "u", true, checked, project
+		return ctx
+	}
+	for name, ctx := range map[string]context.Context{"no admission": held, "never checked": bind(held, false, "p1"), "checked for another project": bind(held, true, "p2"), "nobody records the destroy": bind(t.Context(), true, "p1")} {
+		if err := retire(ctx); !errors.Is(err, ErrBackupInventoryUnknown) || asked != 0 {
+			t.Errorf("%s: %v, asked %d times", name, err, asked)
+		}
+	}
+	if err := retire(bind(held, true, "p1")); errors.Is(err, ErrBackupInventoryUnknown) || asked == 0 {
+		t.Errorf("checked: %v, asked %d times", err, asked)
+	}
+}

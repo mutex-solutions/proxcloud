@@ -796,3 +796,35 @@ func TestRegistryLifecycleFrontRollback(t *testing.T) {
 		t.Fatal("did not resume after recovery")
 	}
 }
+
+// The deletion of the project begins while a save of its rules waits: nothing is written for a project that is going.
+func TestRegistryLifecycleSaveOnAProjectBeingDeleted(t *testing.T) {
+	f := newRegFixture(t)
+	type answer struct {
+		code int
+		body string
+	}
+	saved := make(chan answer, 1)
+	if err := f.db.WithTx(t.Context(), func(ctx context.Context) error {
+		if err := f.db.LockXact(ctx, "registry:pa"); err != nil {
+			return err
+		}
+		go func() {
+			code, body := f.do(sbxA, "PUT", lifecyclePath, `{"revision":0,"document":`+lifecycleDraft+`}`)
+			saved <- answer{code, body}
+		}()
+		if err := untilOneWaits(f.db, func() bool { return len(saved) > 0 }); err != nil {
+			return err
+		}
+		_, err := f.db.C("project").SetByID(ctx, "pa", pgdoc.M{"status": project.StatusDeleteInProgress}, nil)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-saved; got.code != http.StatusNotFound {
+		t.Errorf("saved: %d %s", got.code, got.body)
+	}
+	if n, err := f.db.C("registry_lifecycle").Count(t.Context(), pgdoc.M{}); err != nil || n != 0 {
+		t.Errorf("%d rules kept, %v", n, err)
+	}
+}

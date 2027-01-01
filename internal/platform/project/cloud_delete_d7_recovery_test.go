@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -45,18 +44,11 @@ const (
 // Guarded delete must not turn an interrupted keep into an archive. Use only a disposable
 // Unix-socket-only PostgreSQL; no ordinary PG/CI integration DSN is accepted.
 func TestD7GuardedKeepRecovery(t *testing.T) {
-	socket := os.Getenv("D7_RECOVERY_PG_SOCKET")
-	if socket == "" {
-		t.Skip("requires the private socket-only D7_RECOVERY_PG_SOCKET fixture")
-	}
-	fi, err := os.Stat(filepath.Join(socket, ".s.PGSQL.5432"))
-	if err != nil || fi.Mode()&os.ModeSocket == 0 {
-		t.Fatalf("private PostgreSQL socket required: %v", err)
-	}
+	dir, port := leaseTestSocket(t)
 	t.Setenv("PGSERVICE", "")
 	t.Setenv("PGPASSFILE", "/dev/null")
-	t.Chdir(socket) // Linux: keep the sockaddr_un path short without a global symlink.
-	const dsn = "host=/proc/self/cwd port=5432 user=postgres dbname=postgres sslmode=disable"
+	t.Chdir(dir) // Linux: keep the sockaddr_un path short without a global symlink.
+	dsn := "host=/proc/self/cwd port=" + port + " user=postgres dbname=postgres sslmode=disable"
 	for _, tc := range []struct{ name, fault string }{
 		{"no_loss", ""},
 		{"slot_detach_boot_in_data_slot_both_reads", "role-slot-boot"},
@@ -838,6 +830,11 @@ func (f *d7RecoveryPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		data(`{"status":"stopped","exitstatus":"OK"}`)
+	case "GET /api2/json/cluster/nextid": // the whole cluster's list: whether the server is gone or only out of sight
+		if !f.destroyed || r.URL.RawQuery != "vmid=101" {
+			f.t.Errorf("asked for a free id before the destroy: %s", r.URL.RawQuery)
+		}
+		data(`"101"`)
 	case "GET /api2/json/nodes/pve1/qemu/101/snapshot":
 		data(`[{"name":"current"}]`)
 	case "GET " + task + d7DetachUPID + "/status", "GET " + task + d7DestroyUPID + "/status":

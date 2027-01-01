@@ -88,3 +88,28 @@ func TestRecordUpfrontPayment(t *testing.T) {
 		t.Errorf("edit of a paid contract: %d %s", w.Code, w.Body)
 	}
 }
+
+// The customer pays the price they were shown. When the contract changed until the gateway answers, that money starts no term.
+func TestUpfrontPaymentForAnotherPriceStartsNoTerm(t *testing.T) {
+	ctx := context.Background()
+	f := newMoneyFixture(t)
+	id := f.seedContract(t, "bp-a")
+	shown, err := f.repo.SavingsContractByID(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	price := func(v string) {
+		t.Helper()
+		if ok, err := f.db.C("savingsContract").SetByID(ctx, id, pgdoc.M{"upfrontAmount": decimalOf(t, v)}, nil); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+	}
+	price("240")
+	if won, err := f.repo.ActivatePaidSavingsContract(ctx, shown, "txn1", time.Now().UTC()); err != nil || won || f.status(t, id) != billing.SavingsStatusPendingPayment {
+		t.Fatalf("paid 120 of 240: started %v, %v, the contract is %s", won, err, f.status(t, id))
+	}
+	price("120")
+	if won, err := f.repo.ActivatePaidSavingsContract(ctx, shown, "txn1", time.Now().UTC()); err != nil || !won || f.status(t, id) != billing.SavingsStatusActive {
+		t.Fatalf("paid in full: started %v, %v, the contract is %s", won, err, f.status(t, id))
+	}
+}

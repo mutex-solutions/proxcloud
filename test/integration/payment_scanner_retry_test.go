@@ -263,6 +263,9 @@ func TestCloseUnreferencedCharge(t *testing.T) {
 	if err != nil || row.Status != pricing.CollectTransactionStatusCancelled {
 		t.Fatalf("%+v %v", row, err)
 	}
+	if _, err := scanner.CloseCollect(ctx, orphan); err == nil || !strings.Contains(err.Error(), "Only a PENDING") {
+		t.Fatalf("a charge that is over was closed again: %v", err)
+	}
 	for _, other := range []string{fresh, referenced} { // not under test from here on
 		if _, err := db.C("collectTransaction").SetFieldsOne(ctx, pgdoc.M{"_id": other}, pgdoc.M{"status": "CANCELLED"}, nil); err != nil {
 			t.Fatal(err)

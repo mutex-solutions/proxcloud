@@ -73,3 +73,23 @@ func TestS3PeriodBillGates(t *testing.T) {
 		})
 	}
 }
+
+// The evidence of a month names the payer of each line. One line of somebody else refuses the whole posting.
+func TestS3PeriodRefusesALineOfAnotherPayer(t *testing.T) {
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	end, rate := start.AddDate(0, 1, 0), decimal.RequireFromString("0.01")
+	r := PricePlanRule{ID: "r", PricePlanID: "plan", TimeUnit: "month", ResourceType: S3PeriodType, ApplyMethod: ApplyAddToTotal}
+	for _, name := range []string{"requests_a", "requests_b", "payload_egress_gb"} {
+		r.Prices = append(r.Prices, PricePlanRulePrice{AttributeName: name, Tiers: []PriceTier{{Value: &rate}}})
+	}
+	b := &Bill{ID: "b", Status: BillStatusOpen, BillingProfileID: "pay", InvoiceCurrency: "USD", BillingCycle: &BillBillingCycle{&start, &end}}
+	p := s3meter.Period{Provider: "s", Month: "2026-12", EvidenceSHA256: "h", Lines: []s3meter.PeriodLine{
+		{Bucket: "own", Generation: "g1", Project: "p1", Payer: "pay", RequestsB: 2}, {Bucket: "foreign", Generation: "g2", Project: "p2", Payer: "other", RequestsB: 2}}}
+	if err := appendS3Items(b, p, "pay", "USD", r, start, end); err == nil || len(b.Items) != 0 {
+		t.Errorf("the usage of another payer: %v, %d items", err, len(b.Items))
+	}
+	p.Lines = p.Lines[:1]
+	if err := appendS3Items(b, p, "pay", "USD", r, start, end); err != nil || len(b.Items) != 1 {
+		t.Errorf("the own usage: %v, %d items", err, len(b.Items))
+	}
+}

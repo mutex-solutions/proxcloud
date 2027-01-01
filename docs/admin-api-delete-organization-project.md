@@ -589,11 +589,8 @@ answers `409` on project delete as it does on the console delete-now.
   `.github/workflows/test.yml:148`). Nothing here goes in a plain unit file of
   `internal/platform/org` or `internal/platform/adminapi`: those packages hold no
   integration-tagged tests. `internal/platform/project` does hold
-  integration-tagged tests, and the `go-platform` job runs only its fixed `-run`
-  allowlist over them (`test.yml:347-351`, `docs/ci-release.md:322`), so a test
-  instead placed in an `//go:build integration` file of
-  `internal/platform/project` would need its name added to that allowlist in the
-  same change.
+  integration-tagged tests, and the `go-platform` job runs all of them
+  (`docs/ci-release.md`, "The Go test jobs").
   - `adminapi_project_delete_test.go`:
     - Admin API behaviour: unknown ids `404`; scheduler off `409
       PROJECT_DELETION_UNAVAILABLE` with nothing written; each status row of the
