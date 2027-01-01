@@ -22,6 +22,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 )
 
 // RenderInput is what the renderers read of one installation: the parts of the platform installation model (design
@@ -183,7 +184,7 @@ const (
 	GroupTaintKey = "proxcloud.io/node-group"
 	GroupSystem   = "system"
 	// ManagedBy marks every object the renderers write.
-	ManagedBy     = "proxcloud-platform"
+	ManagedBy     = sandbox.PlatformManagedBy
 	argoNamespace = "argocd"
 	// platformComponent is the BOM's component on the platform cluster that renders MetalLB's address pool.
 	platformComponent = "platform"

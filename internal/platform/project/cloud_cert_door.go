@@ -305,7 +305,7 @@ func (h *Handler) certTokenInUse(projectID string) func(ctx context.Context, tok
 			if err != nil {
 				return err
 			}
-			for host, name := range hosts {
+			for host, c := range hosts {
 				record := certChallenge(host)
 				door := doors[record]
 				token, _, err := h.dnsCreds.For(ctx, projectID, record, door)
@@ -322,9 +322,15 @@ func (h *Handler) certTokenInUse(projectID string) func(ctx context.Context, tok
 				if other != nil && (other.Provider != "desec" || other.ProvedTXT(zone, record)) {
 					continue
 				}
-				msg := "Certificate " + name + " is renewed with this token, and no other reaches the domain of " + host + ". Replace the token, or delete the certificate first"
+				called, drop := c.called(), "delete the certificate first"
+				if c.forFunctionDomain() {
+					drop = "remove the domain from the function first and wait until the removal has ended"
+				}
+				msg := strings.ToUpper(called[:1]) + called[1:] + " is renewed with this token"
 				if other != nil {
-					msg = "Certificate " + name + " is renewed with this token. Check the replacement token for " + host + ", or delete the certificate first"
+					msg += ". Check the replacement token for " + host + ", or " + drop
+				} else {
+					msg += ", and no other reaches the domain of " + host + ". Replace the token, or " + drop
 				}
 				if door.Target != "" {
 					msg += ". Or add the record " + record + " CNAME " + door.Target + " at your DNS provider" + certTokenAfterAlias
@@ -336,16 +342,16 @@ func (h *Handler) certTokenInUse(projectID string) func(ctx context.Context, tok
 	}
 }
 
-// certManagedHosts are the domains that the certificates of a project are proved for, each with the name of one of them.
-func (h *Handler) certManagedHosts(ctx context.Context, projectID string) (map[string]string, error) {
+// certManagedHosts are the domains that the certificates of a project are proved for, each with one of them.
+func (h *Handler) certManagedHosts(ctx context.Context, projectID string) (map[string]lbCertificate, error) {
 	var rows []lbCertificate
 	if err := h.lbCerts.Find(ctx, pgdoc.M{"projectId": projectID, "acme": pgdoc.M{"$exists": true}}, &rows); err != nil {
 		return nil, err
 	}
-	hosts := map[string]string{}
+	hosts := map[string]lbCertificate{}
 	for _, c := range rows {
 		for _, host := range certHosts(c.ACME.Names) {
-			hosts[host] = c.Name
+			hosts[host] = c
 		}
 	}
 	return hosts, nil

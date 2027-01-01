@@ -80,7 +80,7 @@ know may work and are not tested.
 ## Who can call a function, and what it gets
 
 This is the request path as it is built in `sandbox-proxy` (its function mode, off until the chart sets
-`FUNCTION_DOMAIN`); nothing of it has run.
+`FUNCTION_DOMAIN`). The public address is a proxy of its own ([The public proxy](#the-public-proxy)).
 
 - **An endpoint is internal, and has no caller authentication.** The host resolves to the sandbox proxy's
   address, which is an address of the platform network. Whoever can open TCP 443 there and knows the host name
@@ -271,11 +271,12 @@ menu entry and the routes hide together.
 
 ## Public endpoints
 
-**State: needs a public edge, which the managed sandbox chart pinned by the platform BOM does not deploy yet.** The
-public edge is a second `sandbox-proxy` with an address, a zone and a certificate of its own. The provider's public
-block is off by default. The API refuses requests for public exposure with `400` unless the block is enabled and names
-the project. On a provider without a public edge, enabling the block through the API can mark a function public, but
-nothing serves it on a public address.
+**State: off until an operator builds the public edge and switches public access on.** The public edge is a second
+`sandbox-proxy` with an address, a zone and a certificate of its own. A managed-services run builds it on shared
+sandboxes from sandbox chart 0.3.4 on ([the steps](managed-services.md#optional-public-function-edge)); a platform whose
+BOM pins an older chart refuses the setting. The provider's public block is off by default. The API refuses requests for
+public exposure with `400` unless the block is enabled and names the project. On a provider without a public edge,
+enabling the block through the API can mark a function public, but nothing serves it on a public address.
 
 ### Switching public access on
 
@@ -444,7 +445,8 @@ the mark, a host nobody has and a sandbox host are not routed or woken.
 - **Custom domains** use the `sandbox-system/sandbox-function-domains` Secret. The managed chart sets
   `FUNCTION_DOMAIN_SNAPSHOT_NAMESPACE` only on the public proxy, which can read but not change that Secret. The
   installer creates it; the portal's sandbox identity can read and patch it, but not create or delete it or access
-  the edge's wildcard or wake Secrets. Enable Kubernetes Secret encryption at rest and metadata-only Secret
+  the edge's wildcard or wake Secrets. The portal writes only into the Secret that the installer labelled for this
+  installation; another one of that name is left as it is, and no domain is published. Enable Kubernetes Secret encryption at rest and metadata-only Secret
   auditing before opting in. The public proxy reads `snapshot.json` every 5 s: the list of host names (at most 32),
   their functions and their certificates.
   A custom domain is the function's public host by another name: the same mark, token, rate limit, caps, wake and
@@ -888,8 +890,8 @@ token and ends the functions before it deletes a cluster, and the operator's for
   and only a platform run stores a function wake token, so the gate's `function-proxy` row never holds there.
 - **GPUs**: refused by the API as not offered ([The API](#the-api)). Builds from
   source are off until an operator [activates GitHub Builds](github-app-registration.md#activate-builds).
-- **Public endpoints and custom domains**: the pinned managed sandbox chart does not deploy the public edge
-  ([Public endpoints](#public-endpoints)).
+- **Public endpoints and custom domains** with placement `separate` or a sandbox chart before 0.3.4: only a newer
+  chart on shared sandboxes deploys the public edge ([Public endpoints](#public-endpoints)).
 - **Outbound rules that restrict egress** (`allowInternet: false` or `denyOut`): the pinned managed sandbox chart
   does not grant the portal the policy read for allow-list mode or permission to write function policies
   ([Who can call a function](#who-can-call-a-function-and-what-it-gets)).
@@ -929,3 +931,7 @@ read its Deployment in the namespace `fn-<project>`, which is at 0 replicas when
 has no reaper and no deploy sync: an instance left running would run without end, unbilled and unstopped, and a
 project that holds a `FUNCTION` row could not finish its deletion there. Roll forward again, switch the block on,
 and the functions run as before.
+
+**Custom domains** add one empty collection, `function_domains`, and one job that finds nothing to do. An older portal
+neither checks nor removes a custom domain: before a rollback to a release without them, remove them all and the public
+edge as in [managed-services.md](managed-services.md#optional-public-function-edge).

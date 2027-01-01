@@ -44,6 +44,11 @@ func domainAPI(t *testing.T) (e *fnEnv, id, path string) {
 		}
 		members = append(members, map[string]any{"sub": sub, "role": RoleMember})
 	}
+	// "outsider" belongs to another organization: a membership of p that was left behind gives nothing.
+	if _, err := e.db.C("organization_members").InsertOne(e.ctx, pgdoc.M{"_id": "m-outsider", "organizationId": "org2", "sub": "outsider", "roles": []string{"OWNER"}}); err != nil {
+		t.Fatal(err)
+	}
+	members = append(members, map[string]any{"sub": "outsider", "role": RoleOwner})
 	e.project(pgdoc.M{"memberships": members})
 	e.publicOn("p")
 	id = e.ready(`{"name":"api","image":"nginx:1","exposure":"public"}`) // first: the fake cluster takes no RoleBinding of shared placement
@@ -98,6 +103,7 @@ func TestFunctionDomainAccess(t *testing.T) {
 		}{
 			{"owner-foreign", "GET", path, 404}, {"owner-foreign", "POST", path, 404}, {"owner-foreign", "DELETE", path, 404},
 			{"owner-foreign", "GET", foreign, 404}, {"owner-foreign", "POST", foreign, 404}, {"owner-foreign", "DELETE", foreign, 404},
+			{"outsider", "GET", path, 404}, {"outsider", "POST", path, 404}, {"outsider", "DELETE", path, 404},
 			{"owner-p", "GET", "/project/p/functions/not-an-id/domain", 404}, {"owner-p", "POST", "/project/p/functions/fn-0000000000000000/domain", 404},
 			{"viewer", "GET", path, read}, {"viewer", "POST", path, 403}, {"viewer", "DELETE", path, 403},
 			{"manager", "GET", path, read}, {"manager", "POST", path, 403}, // no api_access

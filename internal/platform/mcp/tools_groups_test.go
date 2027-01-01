@@ -369,6 +369,11 @@ func TestClientFunctionTools(t *testing.T) {
 		if !has["exposure"] || !has["auth"] || !has["publicRateLimit"] {
 			t.Errorf("%s does not take the public endpoint: %v", name, has)
 		}
+		for _, desc := range []string{byName[name].desc, exposureParam.desc, publicRateLimitParam.desc} {
+			if low := strings.ToLower(desc); strings.Contains(low, "public endpoint is not offered yet") || strings.Contains(low, "public endpoints are not offered yet") {
+				t.Errorf("%s says that no location offers a public endpoint: %s", name, desc)
+			}
+		}
 		if desc := networkParam.desc; strings.Contains(desc, "null removes") || !strings.Contains(desc, "{} removes them") {
 			t.Errorf("the description of network says what no tool can send: %s", desc)
 		}

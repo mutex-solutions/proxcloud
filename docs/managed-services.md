@@ -2376,6 +2376,8 @@ second cluster, address, certificate or DNS name.
    at minimum size. Configure Secret encryption at rest and metadata-only audit for Secret requests.
 2. Reserve an unused IPv4 address in the workload MetalLB pool. Publish a DNS-only wildcard A record
    such as `*.fn.example.org` in a dedicated zone separate from private sandbox and service names.
+   No custom domain of a function at any location may be in that zone: the save, Check and Apply
+   refuse it and name the domain, because the new edge would take it out of service.
    Point it at the Internet address. For NAT, forward TCP 443 to the VIP and preserve client source
    addresses. Never forward the private proxy.
 3. Save `publicEdge: {domain: fn.example.org, address: 192.0.2.212}` inside the enabled
@@ -2387,7 +2389,7 @@ second cluster, address, certificate or DNS name.
    for both nodes, then verifies the proxy image pin, two Ready replicas and the uploaded certificate
    by SNI over the VIP. Test trusted HTTPS from outside the site as well. Apply does not turn on
    public access. After both public proxies report, enable it on the sandbox provider and explicitly
-   allow projects.
+   allow projects ([managed-functions.md](managed-functions.md#switching-public-access-on)).
 
 Reapplying preserves the domain snapshot and both wake tokens. `rotateFunctionWakeToken: true`
 rotates both independent tokens and rolls both proxies. For a zone or VIP change, removal or
@@ -2405,6 +2407,7 @@ and clear the snapshot before reopening on an upgraded system.
 | `enabled` | Build the function side. `false`, or no block, builds none of it. |
 | `portalURL` | The portal's API as `sandbox-proxy` reaches it, `https://host[:port]`. Empty: the save fills in the API's own base URL (`PROXCLOUD_SELF_API_BASE_URL`) and stores it. Plain `http` is refused: the proxy sends a bearer token there. With `separate` the host is an IPv4 address outside `nodeRange`, the cluster's `metallbRange` and the proxy address. |
 | `portalCA` | PEM certificates the proxy trusts the portal by, for a portal whose certificate no public authority signed. Public data. With `separate` the portal's certificate must name the address in `portalURL`. |
+| `publicEdge` | Optional public function edge: `{domain, address}` ([the steps](#optional-public-function-edge)). No block means none. |
 | `builds` | Optional GitHub build settings: `enabled`, `acknowledgeSharedNode`, `registryMirrors` and `buildpacks`. No block means no build consent on a new site. A missing or `null` mirror list uses `mirror.gcr.io` for Dockerfile builds; `[]` disables those mirrors. |
 
 **GitHub Builds** is a separate opt-in for each shared location that has

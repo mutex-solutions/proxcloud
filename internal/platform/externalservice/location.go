@@ -7,6 +7,7 @@ package externalservice
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -34,6 +35,50 @@ func (e *ExternalService) OwningInstallation() string {
 		return ""
 	}
 	return str(e.Config[installationKey])
+}
+
+// EndpointHost is the host name in an address with or without a scheme and a port, "" when there is none.
+func EndpointHost(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if !strings.Contains(raw, "://") {
+		raw = "//" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+}
+
+// ReservedDomains are the names that the providers serve themselves, which no customer's custom domain and no public
+// function edge may take. The public function domain of the installation named own is left out ("" leaves out none).
+func ReservedDomains(rows []ExternalService, own string) []string {
+	var out []string
+	for i := range rows {
+		es := &rows[i]
+		switch {
+		case es.IsHostedDNS():
+			zone, _, _, _ := es.SiteZone()
+			out = append(out, zone)
+		case es.IsSandbox():
+			block, _ := es.Config["sandbox"].(map[string]any)
+			functions, _ := block["functions"].(map[string]any)
+			edge, _ := functions["publicEdge"].(map[string]any)
+			out = append(out, str(block["domain"]))
+			if own == "" || es.OwningInstallation() != own {
+				out = append(out, str(edge["domain"]))
+			}
+		case es.IsRegistry():
+			registry, _ := es.Config["registry"].(map[string]any)
+			out = append(out, str(registry["host"]))
+		case es.Provider() == "vault":
+			vault, _ := es.Config["vault"].(map[string]any)
+			out = append(out, str(vault["host"]))
+		case es.IsObjectStore():
+			out = append(out, EndpointHost(es.S3Endpoint()), EndpointHost(es.S3WebsiteEndpoint()))
+		}
+	}
+	return out
 }
 
 // locationField is the block of config that holds the link to the location ("" = config itself). ok is false for a kind

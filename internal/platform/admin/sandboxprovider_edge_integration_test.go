@@ -5,6 +5,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -271,6 +272,59 @@ func TestProviderPublicEdge(t *testing.T) {
 			t.Fatalf("bearer: %v, forgets %d", err, forgot)
 		}
 		site := &platformlife.SandboxSite{FunctionProviderID: "run", PublicEdge: built, Kubeconfig: kc}
+
+		// Another provider serves a custom domain below the new zone. The edge would reserve the name and end that domain.
+		h.platform = platformlife.NewStore(db, enc)
+		if err := h.platform.Ensure(ctx); err != nil {
+			t.Fatal(err)
+		}
+		overlap := func(why, domain string) {
+			t.Helper()
+			pf := platformlife.Preflight{Installation: in}
+			if err := h.publicEdgeSites(ctx, &pf); err != nil {
+				t.Fatal(err)
+			}
+			if got := in.Spec.PublicEdgeOverlap(pf.ReservedDomains); (got != "") != (domain != "") || !strings.Contains(got, domain) {
+				t.Fatalf("%s: the save and the Check say %q", why, got)
+			}
+		}
+		overlap("no claim", "")
+		if _, err := db.C("function_domains").InsertOne(ctx, m{"_id": "draft", "serviceId": "other", "hostname": "draft.fn.example.net"}); err != nil {
+			t.Fatal(err)
+		}
+		overlap("a draft holds no name", "")
+		// The claim is made after the Check, by an admission that is still open when the run records the edge.
+		recorded := make(chan error, 1)
+		if err := db.WithTx(ctx, func(tx context.Context) error {
+			if err := db.LockXactShared(tx, project.FunctionDomainZonesLock); err != nil {
+				return err
+			}
+			if _, err := db.C("function_domains").InsertOne(tx, m{"_id": "live", "serviceId": "other", "hostname": "api.fn.example.net", "claim": "api.fn.example.net"}); err != nil {
+				return err
+			}
+			go func() { recorded <- h.PlatformSandboxSite(ctx, in, site) }()
+			for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+				var waits bool
+				if err := db.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted)`).Scan(&waits); err != nil || waits {
+					return err
+				}
+			}
+			t.Error("the run did not wait for the admission")
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-recorded; !errors.Is(err, platformlife.ErrProviderConflict) || !strings.Contains(err.Error(), "api.fn.example.net") {
+			t.Fatalf("the edge was recorded over a custom domain: %v", err)
+		}
+		if doc, err := h.repo.FindDoc(ctx, externalServiceCollection, "run"); err != nil || functionEdge(doc["config"].(m)) != nil {
+			t.Fatalf("the refused edge is stored: %v %v", doc, err)
+		}
+		overlap("a claim", "api.fn.example.net")
+		if _, err := db.C("function_domains").SetByID(ctx, "live", m{"deletingAt": time.Now()}, nil); err != nil {
+			t.Fatal(err)
+		}
+		overlap("a domain being removed is out of service", "")
 		if err := h.PlatformSandboxSite(ctx, in, site); err != nil {
 			t.Fatal(err)
 		}

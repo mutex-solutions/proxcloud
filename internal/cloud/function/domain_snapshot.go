@@ -122,13 +122,14 @@ var (
 	ErrDomainSnapshotConflict = errors.New("function domain snapshot changed")
 )
 
-// DomainSnapshotVersionOf reads the installer-owned Secret without returning any of its data.
-func (s *Service) DomainSnapshotVersionOf(ctx context.Context) (rv string, hasData bool, err error) {
+// DomainSnapshotVersionOf reads the Secret that the installer made for installation, without returning any of its data.
+// Another Secret of that name is an error: it is not ours to write private keys into.
+func (s *Service) DomainSnapshotVersionOf(ctx context.Context, installation string) (rv string, hasData bool, err error) {
 	// This system-namespace read is not part of the tenant function API.
 	api, ok := s.api.(interface {
 		GetCore(context.Context, string, string, string) (map[string]any, error)
 	})
-	if !ok || s.cfg.Functions.PublicEdge == nil {
+	if !ok || s.cfg.Functions.PublicEdge == nil || installation == "" {
 		return "", false, ErrDomainSnapshotDelivery
 	}
 	obj, err := api.GetCore(ctx, "secrets", sandbox.SharedAccountNS, DomainSnapshotSecret)
@@ -136,7 +137,8 @@ func (s *Service) DomainSnapshotVersionOf(ctx context.Context) (rv string, hasDa
 		return "", false, ErrDomainSnapshotDelivery
 	}
 	rv = digStr(obj, "metadata", "resourceVersion")
-	if rv == "" || digStr(obj, "type") != "Opaque" {
+	if rv == "" || digStr(obj, "type") != "Opaque" || digStr(obj, "metadata", "labels", "installation") != installation ||
+		digStr(obj, "metadata", "labels", sandbox.LabelManagedBy) != sandbox.PlatformManagedBy {
 		return "", false, ErrDomainSnapshotDelivery
 	}
 	return rv, digStr(obj, "data", DomainSnapshotKey) != "", nil

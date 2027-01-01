@@ -474,6 +474,19 @@ func TestCertificateIssuedAndRenewed(t *testing.T) {
 	if err := x.h.certTokenInUse("p1")(ctx, token); statusOf(err) != http.StatusConflict || !strings.Contains(err.Error(), "shop") {
 		t.Errorf("the token of a certificate can go: %v", err)
 	}
+	// One of a function's custom domain is under no Certificates page, so it is not named and not to be deleted there.
+	owned := func(set pgdoc.M, unset []string) {
+		t.Helper()
+		if _, err := x.h.lbCerts.SetByID(ctx, made.ID, set, unset); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owned(pgdoc.M{"madeFor": functionDomainCertOwner + "b"}, nil)
+	if err := x.h.certTokenInUse("p1")(ctx, token); statusOf(err) != http.StatusConflict || strings.Contains(err.Error(), "shop") || strings.Contains(err.Error(), "delete the certificate") ||
+		!strings.Contains(err.Error(), "custom domain") || !strings.Contains(err.Error(), "remove the domain from the function") {
+		t.Errorf("the token of a function's custom domain: %v", err)
+	}
+	owned(nil, []string{"madeFor"})
 
 	// The authority is asked when it wants the renewal, once in six hours, and nothing is renewed before.
 	a.windows = 0 // the library asks once itself when it gets a certificate

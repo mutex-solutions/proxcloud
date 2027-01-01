@@ -55,7 +55,7 @@ func (s Spec) validatePublicEdge(bad func(string, ...any), c ClusterSpec, pool a
 	if _, err := publicsuffix.EffectiveTLDPlusOne(edge.Domain); err != nil || len(edge.Domain) > 200 || !domainRE.MatchString(edge.Domain) || strings.Contains("."+edge.Domain, ".xn--") {
 		bad("spec.sandbox.functions.publicEdge.domain must be a dedicated lowercase ASCII DNS zone, without *.")
 	}
-	reserved := []string{s.Sandbox.Domain, locationHost(s.functions().PortalURL)}
+	reserved := []string{s.Sandbox.Domain, externalservice.EndpointHost(s.functions().PortalURL)}
 	ip, _ := netip.ParseAddr(edge.Address)
 	taken := s.registryAddressTaken(edge.Address) != ""
 	if st := s.ObjectStore; st.enabled() {
@@ -97,24 +97,7 @@ func (in *Installation) ReservedPublicDomains(all []Installation, rows []externa
 			zones = append(zones, e.Domain)
 		}
 	}
-	for i := range rows {
-		es := &rows[i]
-		switch {
-		case es.IsHostedDNS():
-			zone, _, _, _ := es.SiteZone()
-			zones = append(zones, zone)
-		case es.IsSandbox():
-			zones = append(zones, str(es.Config, "sandbox", "domain"))
-			if in.ID == "" || es.OwningInstallation() != in.ID {
-				zones = append(zones, str(es.Config, "sandbox", "functions", "publicEdge", "domain"))
-			}
-		case es.IsRegistry():
-			zones = append(zones, str(es.Config, "registry", "host"))
-		case es.IsObjectStore():
-			zones = append(zones, locationHost(es.S3Endpoint()), locationHost(es.S3WebsiteEndpoint()))
-		}
-	}
-	return zones
+	return append(zones, externalservice.ReservedDomains(rows, in.ID)...)
 }
 
 func (s Spec) PublicEdgeOverlap(reserved []string) string {
@@ -122,7 +105,7 @@ func (s Spec) PublicEdgeOverlap(reserved []string) string {
 		for _, zone := range reserved {
 			zone = strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(zone)), "."), "*.")
 			if zone != "" && (strings.HasSuffix("."+edge.Domain, "."+zone) || strings.HasSuffix("."+zone, "."+edge.Domain)) {
-				return "spec.sandbox.functions.publicEdge.domain overlaps a reserved service name or DNS zone. Use a dedicated zone"
+				return "spec.sandbox.functions.publicEdge.domain overlaps " + zone + ", a service name, a DNS zone or the custom domain of a function. Use a dedicated zone"
 			}
 		}
 	}
