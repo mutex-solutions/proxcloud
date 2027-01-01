@@ -81,6 +81,44 @@
    "OffsetListOffset": {"name": "offset", "in": "query", "description": "Number of rows to skip.", "schema": {"type": "integer", "minimum": 0, "default": 0}}
   },
   "schemas": {
+   "ProviderPeeringCheck": {
+    "type": "object", "required": ["ok", "reason"],
+    "properties": {"ok": {"type": "boolean"}, "reason": {"type": "string", "description": "Empty on success."}}
+   },
+   "ProviderPeeringResponse": {
+    "$ref": "#/components/schemas/CustomHttpResponse",
+    "properties": {"data": {
+     "type": "object", "required": ["enabled", "gateway", "sameLocation", "enforced", "livePeerings", "drained"],
+     "properties": {
+      "enabled": {"type": "boolean"},
+      "gateway": {"oneOf": [{"type": "null"}, {
+       "type": "object", "required": ["node", "address", "port", "draining"],
+       "properties": {
+        "node": {"type": "string"}, "address": {"type": "string", "format": "ipv4", "description": "As the other locations see it."},
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "UDP port."},
+        "draining": {"type": "boolean", "description": "No new peerings with other locations."}
+       }
+      }]},
+      "gateways": {"type": "object", "description": "The one node that can be the gateway, or the reason why there is none.", "properties": {"node": {"type": "string"}, "reason": {"type": "string"}}},
+      "publicKey": {"type": "string", "description": "WireGuard public key of this location's gateway. Empty until the command ran there."},
+      "tunnelConnections": {"type": "integer", "minimum": 0, "description": "Those of livePeerings that are with another location."},
+      "peers": {"type": "array", "description": "All other Proxmox locations, read live.", "items": {
+       "type": "object", "required": ["serviceId", "name", "state"],
+       "properties": {
+        "serviceId": {"type": "string"}, "name": {"type": "string"},
+        "state": {"enum": ["not_set_up", "overlap", "command_needed", "apply_needed", "connected", "no_answer"]},
+        "reason": {"type": "string"},
+        "where": {"type": "array", "items": {"type": "string"}, "description": "Service IDs of the locations at which the next step has to be done."},
+        "handshakeAt": {"type": "string", "format": "date-time", "description": "Latest handshake at either end."}
+       }
+      }},
+      "sameLocation": {"$ref": "#/components/schemas/ProviderPeeringCheck"},
+      "enforced": {"$ref": "#/components/schemas/ProviderPeeringCheck"},
+      "livePeerings": {"type": "integer", "minimum": 0, "description": "Active peerings and those whose rules have not yet been confirmed removed."},
+      "drained": {"type": "boolean", "description": "Peering is disabled and livePeerings is zero."}
+     }
+    }}
+   },
    "ProviderConnection": {
     "type": "object", "properties": {
      "name": {"type": "string"},
@@ -939,6 +977,39 @@
     }
    },
    "EmptySuccess": {"type": "object", "maxProperties": 0},
+   "NetworkPeeringID": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
+   "NetworkPeeringRanges": {"type": "array", "items": {"type": "string"}, "minItems": 1, "uniqueItems": true, "description": "IPv4 CIDRs as shown for this network."},
+   "NetworkPeering": {
+    "type": "object", "additionalProperties": false,
+    "required": ["id", "status", "direction", "local", "peer", "createdAt"],
+    "properties": {
+     "id": {"type": "string"},
+     "status": {"enum": ["waiting", "connecting", "connected", "unconfirmed", "tunnel_down", "removing"], "description": "Waiting for consent, applying rules, confirmed, unable to verify rules, tunnel unavailable, or closing."},
+     "direction": {"enum": ["incoming", "outgoing"]},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "expiresAt": {"type": "string", "format": "date-time", "description": "Only while waiting for consent."},
+     "sameLocation": {"type": "boolean", "description": "Not disclosed for outgoing requests awaiting consent."},
+     "local": {
+      "type": "object", "additionalProperties": false, "required": ["networkId", "name", "serviceId", "cidrs"],
+      "properties": {
+       "networkId": {"type": "string"}, "name": {"type": "string"}, "serviceId": {"type": "string"},
+       "cidrs": {"type": "array", "items": {"type": "string"}, "description": "Current ranges on an incoming request; otherwise the agreed or requested ranges."}
+      }
+     },
+     "peer": {
+      "type": "object", "additionalProperties": false, "required": ["projectId", "networkId"],
+      "description": "For an outgoing request still waiting, only the supplied IDs. Incoming requests show the requester's original ranges.",
+      "properties": {
+       "projectId": {"type": "string"}, "projectName": {"type": "string"}, "organizationName": {"type": "string"},
+       "networkId": {"type": "string"}, "name": {"type": "string"}, "serviceId": {"type": "string"},
+       "cidrs": {"$ref": "#/components/schemas/NetworkPeeringRanges"}
+      }
+     }
+    }
+   },
+   "NetworkPeeringResult": {
+    "type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/NetworkPeering"}}
+   },
    "ProjectMedia": {
     "type": "object",
     "required": ["id", "name", "state", "sizeBytes", "offset", "source", "catalog"],
@@ -13317,6 +13388,90 @@
     }
    }
   },
+  "/api/v1/project/{id}/network-peerings": {
+   "get": {
+    "operationId": "listNetworkPeerings", "tags": ["project"], "summary": "List the project's private network connections and requests",
+    "description": "Requires cloud resource read access. Returns up to 20 incoming requests, oldest first, for networks owned by this project. Existing connections stay visible during a location drain.",
+    "parameters": [
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "query", "name": "networkId", "description": "Filter by local network row ID.", "schema": {"type": "string"}}
+    ],
+    "responses": {
+     "200": {"description": "Connections and pending requests as seen from this project.", "content": {"application/json": {"schema": {
+      "type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["items", "canManage"], "properties": {
+       "items": {"type": "array", "items": {"$ref": "#/components/schemas/NetworkPeering"}},
+       "canManage": {"type": "boolean", "description": "Whether the caller has cloud resource manage permission on this project."}
+      }}}
+     }}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   },
+   "post": {
+    "operationId": "requestNetworkPeering", "tags": ["project"], "summary": "Ask to connect two private networks",
+    "description": "Requires cloud resource manage access. Use network row IDs. Within one project, or in a browser session managing both projects, a new pair is accepted at once. Cross-project token requests always wait for consent. At one location, unchanged default and worker security groups allow peer traffic and Kubernetes NodePorts 30000–32767 immediately. A closing pair, 10 live connections or 20 open requests per network gives 409.",
+    "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "additionalProperties": false, "required": ["networkId", "peerProjectId", "peerNetworkId"],
+     "properties": {"networkId": {"$ref": "#/components/schemas/NetworkPeeringID"}, "peerProjectId": {"$ref": "#/components/schemas/NetworkPeeringID"}, "peerNetworkId": {"$ref": "#/components/schemas/NetworkPeeringID"}}
+    }}}},
+    "responses": {
+     "200": {"description": "Accepted immediately, or the existing pair. An incoming request is not accepted by asking in reverse.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NetworkPeeringResult"}}}},
+     "202": {"description": "Waiting for up to seven days. This does not confirm whether the other project or network exists.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NetworkPeeringResult"}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/project/{id}/network-peerings/{peeringId}": {
+   "delete": {
+    "operationId": "endNetworkPeering", "tags": ["project"], "summary": "Cancel a request or close a network connection",
+    "description": "Either project can end the connection with cloud resource manage access, even while suspended. Existing flows have no guaranteed cutoff time. A removed row returns 404.",
+    "parameters": [
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "peeringId", "required": true, "schema": {"type": "string"}}
+    ],
+    "responses": {
+     "202": {"description": "Removing. Poll the list until the connection disappears.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NetworkPeeringResult"}}}},
+     "204": {"description": "The pending request was cancelled. No response body."},
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/project/{id}/network-peerings/{peeringId}/accept": {
+   "post": {
+    "operationId": "acceptNetworkPeering", "tags": ["project"], "summary": "Accept the exact network IDs and ranges reviewed by the receiver",
+    "description": "Requires cloud resource manage access on the receiving project. Send both displayed networks' IDs and ranges. Changed networks or expiry give 409; a change on the requester's side requires a new request.",
+    "parameters": [
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "peeringId", "required": true, "schema": {"type": "string"}}
+    ],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "additionalProperties": false, "required": ["localNetworkId", "localCidrs", "peerNetworkId", "peerCidrs"],
+     "properties": {
+      "localNetworkId": {"$ref": "#/components/schemas/NetworkPeeringID"}, "localCidrs": {"$ref": "#/components/schemas/NetworkPeeringRanges"},
+      "peerNetworkId": {"$ref": "#/components/schemas/NetworkPeeringID"}, "peerCidrs": {"$ref": "#/components/schemas/NetworkPeeringRanges"}
+     }
+    }}}},
+    "responses": {
+     "200": {"description": "Accepted. The status remains connecting until the rules are confirmed.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NetworkPeeringResult"}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/project/{id}/network-peerings/{peeringId}/reject": {
+   "post": {
+    "operationId": "rejectNetworkPeering", "tags": ["project"], "summary": "Reject an incoming request that is still waiting",
+    "description": "Requires cloud resource manage access on the receiving project. A rejection cannot close an accepted connection.",
+    "parameters": [
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "peeringId", "required": true, "schema": {"type": "string"}}
+    ],
+    "requestBody": {"$ref": "#/components/requestBodies/NoRequestBody"},
+    "responses": {
+     "204": {"description": "The request was rejected. No response body."},
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/api/v1/project/{id}/now": {
    "delete": {
     "operationId": "deleteProjectByIdNow",
@@ -18909,6 +19064,93 @@
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProviderConnection"}}}},
     "responses": {"200": {"$ref": "#/components/responses/Success"}, "400": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+   },
+   "delete": {
+    "summary": "Delete an unused provider (admin:service:manage)",
+    "description": "A Proxmox provider cannot be deleted with live network peerings or a configured peering gateway.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "responses": {"200": {"description": "Provider deleted. Empty body."}, "400": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/admin/service/{id}/peering": {
+   "get": {
+    "summary": "Check network peering at a Proxmox location (admin:service:read)",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "responses": {
+     "200": {"description": "Settings and checks, including reasons when Proxmox cannot be reached.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProviderPeeringResponse"}}}},
+     "404": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   },
+   "put": {
+    "summary": "Switch network peering on or off at a Proxmox location, or set its gateway (admin:service:manage)",
+    "description": "Send enabled, gateway or both. A gateway is never edited: another one, or null, needs no live peerings with other locations and the tunnel gone from the node. The same values again end the draining.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "additionalProperties": false, "minProperties": 1, "properties": {
+      "enabled": {"type": "boolean"},
+      "gateway": {"oneOf": [{"type": "null"}, {
+       "type": "object", "additionalProperties": false, "required": ["address", "port"],
+       "properties": {"node": {"type": "string", "description": "Optional. Only the node in gateways can be used."}, "address": {"type": "string", "format": "ipv4"}, "port": {"type": "integer", "minimum": 1, "maximum": 65535}}
+      }]}
+     }
+    }}}},
+    "responses": {
+     "200": {"description": "Updated settings and checks.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProviderPeeringResponse"}}}},
+     "400": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"},
+     "409": {"description": "A check failed, a location changed during the check, live peerings need a drain first, or the tunnel is still on the node."},
+     "503": {"description": "Proxmox could not be read. Nothing was changed."},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/admin/service/{id}/peering/drain": {
+   "post": {
+    "summary": "End every active peering at this location, or those with other locations (admin:service:manage)",
+    "description": "all also switches peering off. locations sets gateway.draining instead, so that no new peering with another location starts.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "additionalProperties": false, "required": ["scope"], "properties": {"scope": {"enum": ["all", "locations"]}}
+    }}}},
+    "responses": {
+     "202": {"description": "Drain requested. Poll the peering view until drained is true, or with locations until tunnelConnections is zero.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProviderPeeringResponse"}}}},
+     "400": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"},
+     "409": {"description": "scope is locations and this location has no gateway."}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/admin/service/{id}/peering/command": {
+   "post": {
+    "summary": "Write the tunnel's firewall rules and get the root command for the gateway node (admin:service:manage)",
+    "description": "The rules are read back before the command is answered. The command has no secret and applies nothing. It is not stored.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "responses": {
+     "200": {"description": "The command.", "content": {"application/json": {"schema": {
+      "$ref": "#/components/schemas/CustomHttpResponse",
+      "properties": {"data": {"type": "object", "required": ["script", "complete"], "properties": {
+       "script": {"type": "string"},
+       "complete": {"type": "boolean", "description": "False while another location has no key or did not answer: run its command, then get this one again."}
+      }}}
+     }}}},
+     "404": {"$ref": "#/components/responses/Error"},
+     "409": {"description": "No gateway, no location to join, rules not enforced or not in place, another fabric named pcwan, or another network change is running."},
+     "503": {"description": "Proxmox or the other locations could not be read."}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/admin/service/{id}/peering/apply": {
+   "post": {
+    "summary": "Apply the tunnel that the gateway command saved (admin:service:manage)",
+    "description": "Checks the firewall rules again and runs one SDN apply, which reloads the network configuration of the location. Answers when Proxmox is done, not when the locations reach each other.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "responses": {
+     "200": {"description": "Applied.", "content": {"application/json": {"schema": {
+      "$ref": "#/components/schemas/CustomHttpResponse",
+      "properties": {"data": {"type": "object", "required": ["applied"], "properties": {"applied": {"const": true}}}}
+     }}}},
+     "404": {"$ref": "#/components/responses/Error"},
+     "409": {"description": "Nothing saved, rules not enforced or not in place, network changes are paused, or another network change is running."},
+     "502": {"description": "The apply failed in Proxmox."}, "503": {"description": "Proxmox could not be read."}, "default": {"$ref": "#/components/responses/Error"}
+    }
    }
   },
   "/api/v1/admin/service/{id}/offer": {

@@ -394,6 +394,45 @@ type PVENetwork struct {
 	// ApplyGuardOff is config.network.applyGuard "off": network changes are applied also where that removes a node's
 	// hand-made leg or activates an edit that nobody applied (pve.Service.BeforeApply).
 	ApplyGuardOff bool
+	// Peering is config.network.peering: whether customers can connect networks here, and the node that ends the tunnels
+	// to other locations.
+	Peering PVEPeering
+}
+
+// PVEPeering is config.network.peering. Absent or malformed is off. Without a gateway only networks of this one
+// location can be connected.
+type PVEPeering struct {
+	Enabled bool
+	Gateway *PVEPeeringGateway
+}
+
+// PVEPeeringGateway is the node that ends the tunnels, with the IPv4 address and UDP port the other locations see.
+// Draining: no new connection with another location.
+type PVEPeeringGateway struct {
+	Node     string `json:"node"`
+	Address  string `json:"address"`
+	Port     int    `json:"port"`
+	Draining bool   `json:"draining"`
+}
+
+func pvePeering(v any) PVEPeering {
+	m, _ := v.(map[string]any)
+	out := PVEPeering{Enabled: boolean(m["enabled"])}
+	if m["gateway"] == nil {
+		return out
+	}
+	g, _ := m["gateway"].(map[string]any)
+	draining, ok := g["draining"].(bool)
+	port := intOf(g["port"]) // also of a text and of a fraction, which are no port
+	_, text := g["port"].(string)
+	f, isFloat := g["port"].(float64)
+	gw := PVEPeeringGateway{Node: str(g["node"]), Address: str(g["address"]), Port: port, Draining: draining}
+	addr, err := netip.ParseAddr(gw.Address)
+	if gw.Node == "" || err != nil || !addr.Is4() || gw.Port < 1 || gw.Port > 65535 || text || isFloat && f != float64(port) || !ok && g["draining"] != nil {
+		return PVEPeering{}
+	}
+	out.Gateway = &gw
+	return out
 }
 
 // PVEMetadata is config.metadata: how servers get their NoCloud seed (pve/seed.go).
@@ -454,6 +493,7 @@ func (e *ExternalService) PVENetworkConfig() PVENetwork {
 		EVPNController:    str(n["evpnController"]),
 		CustomerGateway:   n["customerGateway"] == true,
 		ApplyGuardOff:     str(n["applyGuard"]) == "off",
+		Peering:           pvePeering(n["peering"]),
 	}
 	out.BlockedCIDRs = slices.Concat(out.LocalBlockedCIDRs, out.PeerCIDRs)
 	// Firewall and import checks consume prefixes. Keep the original lists for edits and peer comparisons.

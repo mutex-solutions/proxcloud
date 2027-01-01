@@ -16,6 +16,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/peertunnel"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
@@ -206,6 +207,8 @@ type Handler struct {
 	platformForgetFunctionTokens func()
 	// platformSDNLock is the SDN apply lock for runner preparation and tenant path tests (SetPlatformSDNLock; nil in tests).
 	platformSDNLock func(ctx, client context.Context, wait time.Duration) (work context.Context, release func(), acquired bool, err error)
+	// peerTunnels joins locations (SetPeerTunnels; nil = no tunnels).
+	peerTunnels *peertunnel.Tunnels
 	// platformJobs is the durable job store runs are enqueued on (SetPlatformRuns: only when the runner runs; nil →
 	// POST …/runs answers 409 platform_disabled).
 	platformJobs *durablejobs.Store

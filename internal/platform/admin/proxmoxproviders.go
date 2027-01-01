@@ -87,7 +87,7 @@ func (h *Handler) peersOf(ctx context.Context, others []externalservice.External
 // (externalservice.PVEProvidersLock). Its tables are made before: in a
 // transaction a missing one is an error, not an empty one.
 func (h *Handler) compared(ctx context.Context, save func(context.Context) error) error {
-	for _, c := range []string{externalServiceCollection, "pvePublicIp", "auditEvent"} {
+	for _, c := range []string{externalServiceCollection, "pvePublicIp", "auditEvent", "networkPeering"} {
 		if err := h.repo.db.C(c).Ensure(ctx); err != nil {
 			return err
 		}

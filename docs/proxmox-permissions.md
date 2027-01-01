@@ -161,6 +161,8 @@ ACLs:
 | `/storage/<customer ISO storage>` | `PVEDatastoreAdmin` | 0 | [customer ISOs](customer-iso.md#set-up-the-provider) only: the portal uploads, lists and deletes the files. `capmox@pve`, `csi@pve` and `images@pve` hold `NoAccess` there, which caps their tokens too. The installer writes these rows when the site sets `customer_iso.storage`. |
 | `/storage/<ESXi source>` | `PVEDatastoreAdmin` | 0 | [ESXi import](#esxi-import-sources) only: the portal user and token need `Datastore.Allocate` to copy a disk that has no owner in Proxmox. Never grant this on `/storage` itself. |
 
+The read-only peering checks use the same grants. They read zones, vnets and subnets with `pending=1` to see changes waiting for an SDN apply. They check the gateway's installed `pve-manager` version (`GET /nodes/{node}/apt/versions`) and each online node's own rules (`GET /nodes/{node}/firewall/rules`), including the rules of groups they reference (`GET /cluster/firewall/groups/{group}`). Host rules run before cluster rules. The API shows the saved rules, not the table loaded on the node. No node write permission is needed.
+
 There is no ACL on `/vms`. VMs get their rights only through their pool, so a VM outside `pc-*`/`pc-templates` is invisible to the portal. That goes for the GPUs it holds too: `installer/playbooks/files/gpu-scan.py`, run as root on the node, finds them. It also writes the descriptions of the GPU mappings, so the token needs no `Mapping.Modify`. The sandbox pool (`sandbox.enabled`) and the sandbox entry pool are the other exceptions to `/pool`: the workers run tenant code and the entry appliance faces the internet, so the portal holds only what its sync needs there.
 
 | Path | Role | Propagate | Note |
@@ -386,6 +388,14 @@ pveum acl modify /access --users 'proxcloud@pve' --tokens 'proxcloud@pve!platfor
 ```
 
 It is read-only: the token can then read every ACL row, but change none. It does not reach `/access/groups` or `/access/realm`. The [network inventory check](#inventory-visibility-repair) uses the same right when it is there. Runner preparation also reads the propagated `SDN.Audit` on `/sdn/zones`, `/sdn/controllers`, `/sdn/fabrics`, `/sdn/prefix-lists` and `/sdn/route-maps`, and `Sys.Audit` on `/nodes`: the default grants on `/sdn` and `/nodes` cover them, unless a narrower row replaces them. A refusal names each missing right and the command for it.
+
+### Sites using peering between locations
+
+Before setting up a tunnel, grant the same read-only `/access` permission shown above to the provider's user and token at both locations. The address check needs to see subnets in every SDN zone, including foreign vnets and subnets outside the current tenant pool. Keep `SDN.Audit` or `SDN.Allocate` propagated on `/sdn/zones` and its ACL boundaries. If the token cannot read the full inventory, the check refuses the pair. Peering within one location does not need this extra grant.
+
+The state of a tunnel is read with the default grants: the SDN fabric `pcwan`, saved and applied (`GET /cluster/sdn/fabrics/fabric` and `GET /cluster/sdn/fabrics/node/pcwan`), the live peers on the gateway node (`GET /nodes/{node}/sdn/fabrics/pcwan/neighbors`) and the cluster firewall rules. This needs `SDN.Audit` on `/sdn/fabrics` and `Sys.Audit` on the gateway node. Proxmox leaves out what a token may not see, so the portal does not take a hidden gateway for a tunnel that is gone. The answers hold public keys only. The portal writes the cluster firewall rules of a tunnel and runs the SDN apply, both with rights that it has.
+
+Making the fabric is different. It needs the right to change the node, and the guard that keeps the traffic inside the tunnel is an nftables table on the node, which no API call writes. The portal gets neither right: an operator runs the command from the peering page as root on the gateway node.
 
 ## Portal token script
 

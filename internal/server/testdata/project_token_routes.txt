@@ -330,6 +330,10 @@
 /api/v1/admin/service/{id}/os-flavors GET
 /api/v1/admin/service/{id}/os-images GET
 /api/v1/admin/service/{id}/peer-fence GET PUT
+/api/v1/admin/service/{id}/peering GET PUT
+/api/v1/admin/service/{id}/peering/apply POST
+/api/v1/admin/service/{id}/peering/command POST
+/api/v1/admin/service/{id}/peering/drain POST
 /api/v1/admin/service/{id}/project/services GET
 /api/v1/admin/service/{id}/quota PUT=set_provider_default_quota
 /api/v1/admin/service/{id}/s3-usage-preview GET
@@ -546,6 +550,10 @@
 /api/v1/project/{id}/members DELETE GET POST
 /api/v1/project/{id}/members/{sub}/role PUT
 /api/v1/project/{id}/metrics GET:read
+/api/v1/project/{id}/network-peerings GET:read POST:manage
+/api/v1/project/{id}/network-peerings/{peeringId} DELETE:manage
+/api/v1/project/{id}/network-peerings/{peeringId}/accept POST:manage
+/api/v1/project/{id}/network-peerings/{peeringId}/reject POST:manage
 /api/v1/project/{id}/now DELETE
 /api/v1/project/{id}/organization PUT
 /api/v1/project/{id}/public-networks GET:read

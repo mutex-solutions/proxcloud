@@ -190,7 +190,7 @@ export function seedCloudResources(): CloudResource[] {
       id: "net-priv-1", name: "net-private", status: "ACTIVE", shared: false, "router:external": false, subnets: ["sub-priv-1"],
       cidr: "10.0.0.0/24", gateway: "10.0.0.1", snat: true, dhcp: false,
     },
-  }, { externalId: "net-priv-1" })
+  }, { externalId: "net-priv-1", serviceId: "svc-proxmox-1" })
   const networkPublic = res("NETWORK", "public", {
     network: { id: "net-public-ext", name: "public", status: "ACTIVE", shared: true, "router:external": true, subnets: [] },
   }, { externalId: "net-public-ext" })

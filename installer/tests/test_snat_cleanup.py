@@ -92,7 +92,7 @@ class PlanTests(unittest.TestCase):
                 pairs(live, bad)
 
 
-class NodeTests(unittest.TestCase):
+class NodeCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -107,13 +107,16 @@ class NodeTests(unittest.TestCase):
         (self.root / "sdn").write_text(SDN)
         env = {"PATH": f"{self.root}:{os.environ['PATH']}", "CALLS": str(self.calls), "LIVE": self.live}
         for p in (patch.dict(os.environ, env), patch.object(c, "SDN", str(self.root / "sdn")),
-                  patch.object(c, "LOCK", str(self.root / "lock")), patch.object(c, "UNITS", str(self.root)), patch("builtins.print")):
+                  patch.object(c, "LOCK", str(self.root / "lock")),
+                  patch.object(c, "CLUSTER", str(self.root / "cluster.fw")), patch.object(c, "UNITS", str(self.root)), patch("builtins.print")):
             p.start()
             self.addCleanup(p.stop)
 
     def called(self):
         return self.calls.read_text().splitlines() if self.calls.exists() else []
 
+
+class NodeTests(NodeCase):
     def test_a_pass_deletes_the_rule_and_ends_only_what_it_translated(self):
         c.main(["10.100.0.0/16"])
         self.assertEqual(self.called(), [
@@ -157,6 +160,146 @@ class NodeTests(unittest.TestCase):
         self.assertIn("ExecStart=/usr/bin/python3 %s 10.100.0.0/16 10.201.0.0/16\n" % SCRIPT, (self.root / "proxcloud-snat-cleanup.service").read_text())
         self.assertIn("OnUnitActiveSec=30s", (self.root / "proxcloud-snat-cleanup.timer").read_text())
         self.assertEqual(self.called()[-1], "systemctl start proxcloud-snat-cleanup.service")
+
+
+# As Proxmox writes it. 10.100.1.0/24 and 10.100.3.0/24 are of one project, 10.100.2.0/24 is the other side of the peering.
+MARK = "|FORWARD DROP -source 10.100.1.0/24 -dest 10.100.2.0/24 -log nolog # proxcloud:peering-ended:p1"
+ACCEPT = "FORWARD ACCEPT -source %s -dest %s -log nolog # proxcloud:isolation:%s"
+PROJECTS = [ACCEPT % (2 * ("10.100.1.0/24,10.100.3.0/24",) + ("a",)), ACCEPT % ("10.100.2.0/24", "10.100.2.0/24", "b")]
+PEERED = ACCEPT % (2 * ("10.100.1.0/24,10.100.2.0/24",) + ("a",))
+DROP = "FORWARD DROP -source 10.100.0.0/16 -dest 10.100.0.0/16 -log nolog # proxcloud:isolation"
+FLOW = "tcp      6 431999 ESTABLISHED src=%s dst=%s sport=40000 dport=22 src=%s dst=%s sport=22 dport=40000 [ASSURED] mark=0 use=1"
+
+
+def cluster(*rules):
+    return "\n".join(["[OPTIONS]", "", "enable: 1", "", "[RULES]", "", *rules, "", "[group web] # proxcloud", "", "IN ACCEPT -p tcp -dport 80", ""])
+
+
+def texts(rules):
+    return [tuple([str(n) for n in side] for side in rule) for rule in rules]
+
+
+class ClusterFileTests(unittest.TestCase):
+    def test_markers(self):
+        split = MARK.replace("10.100.1.0/24", "10.100.5.7,10.100.6.0/24").replace(" -log nolog", "")
+        self.assertEqual(texts(c.ended(cluster(MARK, *PROJECTS, DROP, split))),
+                         [(["10.100.1.0/24"], ["10.100.2.0/24"]), (["10.100.5.7/32", "10.100.6.0/24"], ["10.100.2.0/24"])])
+
+    def test_what_is_no_marker(self):
+        for name, rule in {
+            "enabled": MARK[1:], "an ACCEPT": MARK.replace("DROP", "ACCEPT"), "an IN rule": MARK.replace("FORWARD", "IN"),
+            "another comment": MARK.replace("peering-ended", "isolation"), "named later in the comment": MARK.replace("# ", "# was "),
+            "no comment": MARK.split(" #")[0], "no source": MARK.replace("-source 10.100.1.0/24 ", ""),
+            "no destination": MARK.replace("-dest 10.100.2.0/24 ", ""), "a protocol": MARK.replace("-log nolog", "-p tcp"),
+            "an unknown option": MARK.replace("-log nolog", "-new 1"), "an option without a value": MARK.replace("-log nolog", "-log"),
+            "an alias": MARK.replace("10.100.1.0/24", "dc/net"), "a span": MARK.replace("10.100.1.0/24", "10.100.1.4-10.100.1.9"), "IPv6": MARK.replace("10.100.1.0/24", "fd00::/64"),
+            "a comment with other line separators": "IN ACCEPT # x\u2028" + MARK + "\r" + MARK,
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(c.ended(cluster(rule)), [])
+        self.assertEqual(c.ended(cluster().replace("IN ACCEPT -p tcp", MARK + "\nIN ACCEPT -p tcp")), [], "in a group")
+
+    def test_grants(self):
+        own = "FORWARD ACCEPT -source 10.100.1.9 # mine"
+        bad = [PEERED.replace("-log nolog", o) for o in ("-p tcp", "-p tcp -dport 22", "-sport 22", "-icmp-type any", "-new 1")]
+        bad += ["|" + PEERED, PEERED.replace("FORWARD", "IN"), PEERED.replace("ACCEPT", "ACCEPT -i vmbr0"),
+                PEERED.replace("ACCEPT", "SSH(ACCEPT)"), PEERED.replace("-source 10", "-source +dc/10"), DROP]
+        bad += [own.replace("10.100.1.9", span) for span in ("10.100.1.9-10.100.1.4", "10.100.1.4-", "10.100.1.4-9", "fd00::1-fd00::2")]
+        self.assertEqual(texts(c.grants(cluster(PEERED, own, *bad))),
+                         [(["10.100.1.0/24", "10.100.2.0/24"],) * 2, (["10.100.1.9/32"], ["0.0.0.0/0"])])
+        self.assertEqual(texts(c.grants(cluster("FORWARD ACCEPT -source 10.100.1.4-10.100.1.9,10.100.3.0/24 -dest 10.100.2.6"))),
+                         [(["10.100.1.4/30", "10.100.1.8/31", "10.100.3.0/24"], ["10.100.2.6/32"])])
+
+
+class EndedPeeringTests(NodeCase):
+    """A pass with a cluster.fw and a list of connections, after the SNAT part has nothing to do."""
+    FLOWS = [("10.100.1.5", "10.100.2.6"), ("10.100.1.5", "10.100.2.6"), ("10.100.2.7", "10.100.1.5"), ("10.100.1.5", "10.100.3.8"),
+             ("10.100.2.6", "10.100.2.7"), ("10.100.1.5", "192.0.2.80"), ("192.0.2.80", "10.100.2.6"), ("10.100.3.8", "10.100.2.6")]
+    READ, END = "conntrack -L -f ipv4", "conntrack -D --orig-src %s --orig-dst %s"
+    BOTH = [READ, END % ("10.100.1.5", "10.100.2.6"), END % ("10.100.2.7", "10.100.1.5")]
+
+    def setUp(self):
+        super().setUp()
+        os.environ["LIVE"] = ""
+        os.environ["FLOWS"] = "\n".join(FLOW % (a, b, b, a) for a, b in self.FLOWS)
+        (self.root / "conntrack").write_text(
+            '#!/bin/sh\necho "conntrack $*" >> "$CALLS"\n[ "$1" != "$AT" ] || eval "$CHANGE"\n[ "$1" != -L ] || { printf "%s\\n" "$FLOWS"; exit ${READS:-0}; }\n'
+            'echo "conntrack v1.4.8 (conntrack-tools): ${SAYS:-1 flow entries have been deleted.}" >&2\nexit ${ENDS:-0}\n')
+
+    def run_pass(self, *rules):
+        """The conntrack calls of one pass."""
+        (self.root / "cluster.fw").write_text(cluster(*rules))
+        self.calls.unlink(missing_ok=True)
+        try:
+            c.main(["10.100.0.0/16"])
+        finally:
+            self.flows = [call for call in self.called() if call.startswith("conntrack")]
+        return self.flows
+
+    def test_the_first_pass_ends_the_flows_of_both_directions_and_no_others(self):
+        self.assertEqual(self.run_pass(MARK, *PROJECTS, DROP), self.BOTH)
+
+    def test_a_rebuild_of_the_project_rules_ends_nothing_of_a_project(self):
+        self.assertEqual(self.run_pass(MARK, DROP), self.BOTH)
+
+    def test_nothing_is_read_without_a_marker(self):
+        with patch("builtins.print") as said:
+            for rules in ([DROP], [*PROJECTS, DROP], [PEERED, *PROJECTS, DROP], [MARK[1:], DROP]):
+                self.assertEqual(self.run_pass(*rules), [])
+        self.assertFalse(said.called)
+
+    def test_flows_that_a_rule_allows_again_stay(self):
+        self.assertEqual(self.run_pass(MARK, PEERED, *PROJECTS, DROP), [self.READ])
+        one_way = ACCEPT % ("10.100.2.0/24", "10.100.1.0/24", "a")
+        self.assertEqual(self.run_pass(MARK, one_way, *PROJECTS, DROP), self.BOTH[:2])
+        self.assertEqual(self.run_pass(MARK, PEERED.replace("-log nolog", "-p udp"), DROP), self.BOTH)
+
+    def test_flows_that_a_span_of_addresses_allows_stay(self):
+        os.environ["FLOWS"] = "\n".join(FLOW % (a, "10.100.2.6", "10.100.2.6", a) for a in ("10.100.1.3", "10.100.1.4", "10.100.1.9", "10.100.1.10"))
+        self.assertEqual(self.run_pass(MARK, "FORWARD ACCEPT -source 10.100.1.4-10.100.1.9 -dest 10.100.2.6", DROP),
+                         [self.READ, self.END % ("10.100.1.10", "10.100.2.6"), self.END % ("10.100.1.3", "10.100.2.6")])
+
+    def test_rules_that_change_during_the_pass_count(self):
+        new, path = self.root / "new.fw", self.root / "cluster.fw"
+        for name, rules, at, calls in (
+            ("allowed while the connections are read", [MARK, PEERED, DROP], "-L", self.BOTH[:1]),
+            ("no longer marked", [DROP], "-L", self.BOTH[:1]),
+            ("not readable any more", None, "-L", self.BOTH[:1]),
+            ("another rule", [MARK, *PROJECTS, DROP], "-L", self.BOTH),
+            ("allowed after the first end", [MARK, PEERED, DROP], "-D", self.BOTH[:2]),
+        ):
+            new.write_text(cluster(*rules or []))
+            change = f"cp {new} {path}" if rules else f"rm {path}"
+            with self.subTest(name), patch.dict(os.environ, {"AT": at, "CHANGE": change}):
+                self.assertEqual(self.run_pass(MARK, DROP), calls)
+
+    def test_a_failure_is_logged_and_tried_again(self):
+        for env, calls in (({"ENDS": "1", "SAYS": "Operation failed"}, self.BOTH), ({"READS": "1"}, self.BOTH[:1])):
+            with self.subTest(env), patch.dict(os.environ, env), patch("builtins.print") as said:
+                with self.assertRaises(SystemExit) as stop:
+                    self.run_pass(MARK, DROP)
+                self.assertEqual((stop.exception.code, self.flows), (1, calls))
+                self.assertTrue(said.called)
+            self.assertEqual(self.run_pass(MARK, DROP), self.BOTH)
+
+    def test_a_flow_that_closed_by_itself_is_no_failure(self):
+        with patch.dict(os.environ, {"ENDS": "1", "SAYS": "0 flow entries have been deleted."}), patch("builtins.print") as said:
+            self.assertEqual(self.run_pass(MARK, DROP), self.BOTH)
+        self.assertFalse(said.called)
+
+    def test_it_runs_when_the_snat_part_stops_or_has_nothing_to_do(self):
+        (self.root / "sdn").write_text("auto va\n")
+        with self.assertRaisesRegex(SystemExit, "nothing is changed"):
+            self.run_pass(MARK, DROP)
+        self.assertEqual(self.flows, self.BOTH)
+        (self.root / "sdn").unlink()
+        self.assertEqual(self.run_pass(MARK, DROP), self.BOTH)
+
+    def test_a_failure_here_does_not_stop_the_snat_part(self):
+        os.environ.update(LIVE=self.live, ENDS="1", SAYS="Operation failed")
+        with self.assertRaises(SystemExit):
+            self.run_pass(MARK, DROP)
+        self.assertEqual(len([call for call in self.called() if " -D POSTROUTING" in call]), 2)
 
 
 class PlaybookTests(unittest.TestCase):

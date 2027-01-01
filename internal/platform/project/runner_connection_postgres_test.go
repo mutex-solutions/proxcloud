@@ -55,7 +55,7 @@ type runnerSite struct {
 	sets         string // the scale sets that GitHub lists; none can be read by its ID
 }
 
-func newRunnerSite(t *testing.T) *runnerSite {
+func projectPostgresDB(t *testing.T, prefix string) *pgdoc.DB {
 	t.Helper()
 	dsn := os.Getenv("TEMPLATEUPDATES_TEST_POSTGRES")
 	if dsn == "" {
@@ -70,7 +70,7 @@ func newRunnerSite(t *testing.T) *runnerSite {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name := "runners_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	name := prefix + "_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	if _, err = admin.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{name}.Sanitize()); err != nil {
 		admin.Close()
 		t.Fatal(err)
@@ -85,6 +85,13 @@ func newRunnerSite(t *testing.T) *runnerSite {
 		_, _ = admin.Exec(ctx, "DROP DATABASE "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)")
 		admin.Close()
 	})
+	return db
+}
+
+func newRunnerSite(t *testing.T) *runnerSite {
+	t.Helper()
+	db := projectPostgresDB(t, "runners")
+	ctx := context.Background()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)

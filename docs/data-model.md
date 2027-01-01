@@ -127,7 +127,7 @@ The distributed job lock is likewise raw SQL (see `shedLock`, below).
 | Kind | Tables |
 |---|---|
 | **Seeded / operator-configured** (define how the platform behaves) | `platformConfiguration`, `billingConfiguration`, `pricePlan`, `pricePlanRule`, `priceAdjustmentRule`, `taxRate`, `savingsPlan`, `flavor`, `flavorCategory`, `imageGroup`, `imageCategory`, `instanceMetadataOption`, `messageTemplate` (system templates seeded at startup), `thirdPartyIntegration`, `customMenuItem`, `promotionCode`, `adminRole`, `roleDefinition`, `adminPermission`, `externalService` |
-| **Runtime** (produced by customer + system activity) | `users`, `organization`, `organization_members`, `project`, `billingProfile`, `bill`, `accountCredit`, `accountCreditTransaction`, `collectTransaction`, `creditCard`, `creditCardTransaction`, `bankTransfer`, `promotionalCredit`, `promotionCodeRedemption`, `savingsContract`, `suspension`, `identityValidation`, `projectInvite`, `order`, `affiliateEntry`, `reminderNotification`, `builtInInvoice`, `cloudResource`, `cloudResourceHistory`, `cloudDownload`, `usageMetrics`, `pvePublicIp`, `auditEvent`, `externalResourceProvider`, `hmac_keys`, `shedLock` |
+| **Runtime** (produced by customer + system activity) | `users`, `organization`, `organization_members`, `project`, `billingProfile`, `bill`, `accountCredit`, `accountCreditTransaction`, `collectTransaction`, `creditCard`, `creditCardTransaction`, `bankTransfer`, `promotionalCredit`, `promotionCodeRedemption`, `savingsContract`, `suspension`, `identityValidation`, `projectInvite`, `order`, `affiliateEntry`, `reminderNotification`, `builtInInvoice`, `cloudResource`, `cloudResourceHistory`, `cloudDownload`, `usageMetrics`, `pvePublicIp`, `networkPeering`, `auditEvent`, `externalResourceProvider`, `hmac_keys`, `shedLock` |
 
 ---
 
@@ -769,6 +769,25 @@ given the address ([Several Proxmox clusters](cloud-integration.md#several-proxm
 | `nic` | string | the VM NIC holding it (`net1`) |
 | `createdAt` | time | |
 
+### `networkPeering`
+A connection between two private networks (`internal/cloud/peering`), at one Proxmox provider or two. An ACTIVE row opens the
+cluster firewall between the two networks as long as both are still what was agreed; it stores no rule and no route. A
+connection that ended has no row.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `_id` | string | hex id; also in the comment of the disabled firewall rule that marks an ended connection (`proxcloud:peering-ended:<id>`) |
+| `pairKey` | string | both network ids, `<smaller>\|<larger>`; unique, so a pair has one row whoever asked |
+| `requester` | object | the side that asked: `{projectId, serviceId, networkId → cloudResource, vnet, cidrs[]}`, with the ranges at the time of the request, sorted |
+| `accepter` | object | the other side; only `projectId` and `networkId`, as typed, until it accepts, then complete |
+| `state` | string | `PENDING` (waits for an answer), `ACTIVE`, `REMOVING` |
+| `createdBy`, `acceptedBy` | string → `users.sub` | who asked and who accepted |
+| `createdAt`, `expiresAt` | time | the request, and the end of its 7 days; an expired one cannot be accepted |
+| `acceptedAt`, `appliedAt` | time | the acceptance, and when the rules were first confirmed at every location |
+| `removingSince`, `withdrawnAt` | time | the start of the removal, and when the rules were read as gone. The row goes three minutes later |
+| `problem` | string | `tunnel_down`, `unconfirmed`, or empty |
+| `lastError` | string | for the operator; never in a customer's answer |
+
 ### `cloudDownload`
 A short-lived (1h) tokenized download grant for an object-store object. The
 document's `id` is the **hash** of the download token; the raw token is returned
@@ -920,13 +939,13 @@ inferred from read/write usage.
 
 ## Coverage notes
 
-- **Documented with field-level detail (33):** `users`, `organization`,
+- **Documented with field-level detail (34):** `users`, `organization`,
   `organization_members`, `project`, `projectInvite`, `billingProfile`, `bill`,
   `accountCredit`, `accountCreditTransaction`, `promotionalCredit`, `suspension`,
   `savingsPlan`, `savingsContract`, `identityValidation`, `creditCard`,
   `creditCardTransaction`, `collectTransaction`, `bankTransfer`, `pricePlan`,
   `pricePlanRule`, `priceAdjustmentRule`, `taxRate`, `externalService`,
-  `cloudResource`, `cloudResourceHistory`, `usageMetrics`, `pvePublicIp`, `cloudDownload`,
+  `cloudResource`, `cloudResourceHistory`, `usageMetrics`, `pvePublicIp`, `networkPeering`, `cloudDownload`,
   `platformConfiguration`, `auditEvent`, `order`, `adminPermission`,
   `promotionCode` / `promotionCodeRedemption` (below).
 - **In the reference table (17):** `roleDefinition`, `adminRole`,

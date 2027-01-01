@@ -218,6 +218,7 @@ locks:
 | `backupExpiry` | `5 9/15 * * * *` | every 15 minutes, at :09 | 14m / 30s | Gives every project's backup bucket on the platform's own store the lifecycle rules that end deleted files, and takes back those of deleted databases whose files are gone ([managed-dbaas.md](managed-dbaas.md#when-backup-files-leave-the-store)). It writes only where something is missing or over, two minutes at most for each provider, in a new order each time. On an operator's store with `config.database.backup.adminApiUrl` it keeps one backup user for each project and that project's key in the Secrets of its databases instead, five minutes at most for each provider ([managed-dbaas.md](managed-dbaas.md#one-key-for-each-project-on-an-operators-store)). Any other store of the operator's own gets no request |
 | `gpuQuotaHolds` | `40 3/5 * * * *` | every 5 minutes, starting at :03 | 5m / 10s | Gives back the part of a project's GPU quota that the failed or interrupted create of a Kubernetes cluster still holds, once the management cluster says that there is no such cluster, or the cluster counts by itself ([gpu-quota-claims.md](gpu-quota-claims.md)). Without such a hold it asks no management cluster |
 | `clusterAPIAccess` | `55 * * * * *` | every minute at :55 | 2m / 10s | Lets Cluster API reach the API of Kubernetes clusters that have **Allowed API CIDRs**, new ones as soon as their API has an address ([managed-k8s.md](managed-k8s.md#kubernetes-api-access)). Without it such a cluster gets no worker. It reads the list of control planes once for each Kubernetes provider, and writes only where something is missing |
+| `networkPeerings` | `45 * * * * *` | every minute at :45 | 5m / 10s | Expires unanswered requests, applies and repairs peering rules, and withdraws ended connections even for suspended projects. Network changes stay blocked until withdrawal is confirmed at every location. For same-location peerings, project teardown confirms withdrawal before freeing its ranges. The job removes the cleanup markers after three minutes |
 | `vaultSnapshots` | `5 12/15 * * * *` | every 15 minutes, starting at :12 | 50m / 30s | Only on a managed-services portal. Resumes interrupted journal changes (logins and forgotten secret paths), checks recorded Vault installations for six-hour backup deadlines and reports critical at twelve hours or when no verified receipt exists. With verified runtime and capacity, captures snapshots and expires eligible versions and abandoned uploads. A recovery fence stops both capture and expiry |
 | `vaultPending` | `20 */5 * * * *` | every 5 minutes at second :20 | 4m / 10s | On managed-services portals, reconcile pending Vault quota slots from verified metadata whether or not billing is enabled. A confirmed absence releases the slot only after at least one minute. |
 | `vaultRevocations` | `25 * * * * *` | every minute at :25 | 1m / 10s | Only on a managed-services portal. Retries blocked Vault sessions and logins independently of snapshots. Each pass tries up to 100 sessions and 32 logins, least recently attempted first |
@@ -328,8 +329,8 @@ and lab installs.
 
 Exposed on the **management port** only when `PROXCLOUD_JOBS_DEBUG_TRIGGERS=true`
 (`debugTriggers` in `cmd/api/main.go`, mounted by `server.MgmtRouter`). The
-scheduler does **not** expose them. Only `run-project-deletion` requires a signed-in
-operator. The remaining triggers have **no authentication**, and the management
+scheduler does **not** expose them. `run-project-deletion` and `run-network-peerings`
+require a signed-in operator with the respective permission below. The remaining triggers have **no authentication**, and the management
 port listens on every interface. Anything that reaches the pod or container can
 run those jobs or mint an Admin API key. Turn them on
 only on a development or lab install. Up to v0.6.0, turning the scheduler on
@@ -341,6 +342,7 @@ Each is `POST /debug/<name>` and returns a small JSON result:
 | `run-sso-reconcile` | one per-organization SSO reconcile (404 when SSO is off) |
 | `run-sync` | one cloud resource sync pass |
 | `run-pve-state` | one Proxmox state sample |
+| `run-network-peerings` | one network peering maintenance pass; requires an operator session with `admin:service:manage` |
 | `run-sandbox-state` | one sandbox state read |
 | `run-sandbox-builds` | record finished custom template builds |
 | `run-sandbox-abuse` | one sandbox abuse sampling pass ([managed-sandbox.md](managed-sandbox.md)) |
@@ -394,7 +396,7 @@ operator's audit log gets a `RUN` event of type `JOB` with the caller and the jo
 
 `GET /api/v1/admin/durable-jobs` (`admin:bill:read`) returns the same history as
 `jobs-status` ([durable-jobs.md](durable-jobs.md)). The other triggers
-(`run-send-bills`, `run-dunning`, `run-review`, `run-project-deletion`, the Proxmox
+(`run-send-bills`, `run-dunning`, `run-review`, `run-project-deletion`, `run-network-peerings`, the Proxmox
 and sandbox jobs, `run-registry-prune`, `run-sso-reconcile`, `jobs-selftest`,
 `sse-emit`, `send-test-mail`) have no admin endpoint: they need `PROXCLOUD_JOBS_DEBUG_TRIGGERS=true` (the scheduled
 ones also run on their cron). `/api/v1/admin/job/send-bill` answers `202` without running anything. An

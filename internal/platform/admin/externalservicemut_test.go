@@ -740,6 +740,31 @@ func TestSaveKeepsGPUNodeGroupsOfAnInstallation(t *testing.T) {
 	}
 }
 
+// A form neither switches network peering on or off nor moves its gateway, whether it carries the key or not.
+func TestSaveKeepsNetworkPeering(t *testing.T) {
+	on := map[string]any{"enabled": true, "gateway": map[string]any{"node": "pve1"}}
+	for _, tc := range []struct{ stored, saved map[string]any }{
+		{map[string]any{"peering": on}, map[string]any{"cidrPool": "10.11.0.0/16"}},
+		{map[string]any{"peering": on}, map[string]any{"peering": map[string]any{"enabled": false}}},
+		{map[string]any{"peering": on}, nil},
+		{map[string]any{}, map[string]any{"peering": on}},
+	} {
+		row := func(network map[string]any) map[string]any {
+			cfg := map[string]any{"provider": "proxmox"}
+			if network != nil {
+				cfg["network"] = network
+			}
+			return cfg
+		}
+		saved := row(tc.saved)
+		keepRunOwned(row(tc.stored), saved)
+		network, _ := saved["network"].(map[string]any)
+		if got, want := network["peering"], tc.stored["peering"]; fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("stored %v, saved %v: %v", tc.stored, tc.saved, got)
+		}
+	}
+}
+
 func TestSaveKeepsTemplateRegistryOnlyAfterBinding(t *testing.T) {
 	row := func(sandbox map[string]any) map[string]any {
 		return map[string]any{"provider": "sandbox", "platformInstallationId": "installation", "sandbox": sandbox}

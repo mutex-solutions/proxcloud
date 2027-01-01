@@ -366,6 +366,9 @@ func (h *Handler) pveDeleteNetwork(ctx context.Context, w http.ResponseWriter, e
 			return httpx.NotFound("Resource not found")
 		}
 		*cr = *now
+		if err := h.checkPeeredNetwork(ctx, es.ID, cr.ID); err != nil {
+			return err
+		}
 		if h.publicIPs != nil {
 			rows, err := h.publicIPs.InNetwork(ctx, es.ID, cr.ExternalID)
 			if err != nil {
@@ -457,6 +460,9 @@ func (h *Handler) pveTeardownNetworks(ctx context.Context, ps *pve.Service, serv
 		return err
 	}
 	if err := ps.RestoreNetworkOwners(ctx, projectID, rows); err != nil {
+		return err
+	}
+	if err := h.endProjectPeerings(ctx, serviceID, projectID); err != nil {
 		return err
 	}
 	staged, err := ps.TeardownProjectNetworks(ctx, projectID)
@@ -914,7 +920,11 @@ func (h *Handler) pveSubnetAction(client context.Context, w http.ResponseWriter,
 			return httpx.NotFound("Resource not found")
 		}
 		*cr = *now
-		if action == "SET_SNAT" { // to what the subnet has: no network reload for nothing
+		if action != "SET_SNAT" {
+			if err := h.checkPeeredNetwork(ctx, es.ID, cr.ID); err != nil {
+				return err
+			}
+		} else { // to what the subnet has: no network reload for nothing
 			if unchanged, err := ps.SubnetSNATIs(ctx, proj.ID, cr.ExternalID, cidr, snat); err != nil || unchanged {
 				return err
 			}

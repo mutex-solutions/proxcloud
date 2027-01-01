@@ -415,6 +415,7 @@ export type CloudFeature =
   | "ports"
   | "subnets"
   | "customerGateway"
+  | "networkPeering"
   | "serverEvents"
   | "consoleLog"
   | "volumeSnapshots"

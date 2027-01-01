@@ -366,8 +366,9 @@ There is no deployment-wide MTU setting.
 
 The debug triggers (`POST :8081/debug/*`, the list is in
 [jobs-scheduling.md](jobs-scheduling.md#manual-triggers)) exist only with
-`PROXCLOUD_JOBS_DEBUG_TRIGGERS` on, never because the scheduler is on. Only
-`run-project-deletion` requires an operator console bearer with `admin:project:delete`.
+`PROXCLOUD_JOBS_DEBUG_TRIGGERS` on, never because the scheduler is on.
+`run-project-deletion` requires an operator console bearer with `admin:project:delete`;
+`run-network-peerings` requires one with `admin:service:manage`.
 The other triggers have no authentication, including `run-charge` and
 `gen-hmac-key` (mint an Admin API key, see `docs/auth.md`): anything that can reach the
 management port could call them. Keep the flag off on a production install and run a

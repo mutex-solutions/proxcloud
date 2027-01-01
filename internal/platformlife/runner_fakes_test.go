@@ -605,7 +605,7 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 		for i := range f.clusterRules {
 			f.clusterRules[i].Pos, f.clusterRules[i].Digest = i, "d"
 		}
-		data(f.clusterRules)
+		data(append([]pve.FirewallRule{}, f.clusterRules...)) // no rule is [], not null
 	case path == "/cluster/firewall/rules": // Proxmox puts a new rule on top
 		f.clusterRules = append([]pve.FirewallRule{{Type: r.PostForm.Get("type"), Action: r.PostForm.Get("action"), Proto: r.PostForm.Get("proto"),
 			Source: r.PostForm.Get("source"), Dest: r.PostForm.Get("dest"), DPort: r.PostForm.Get("dport"), Comment: r.PostForm.Get("comment"), Enable: 1}}, f.clusterRules...)

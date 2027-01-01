@@ -33,15 +33,15 @@ func peerIPv4(ctx context.Context, raw string) []netip.Addr {
 }
 
 type peerNodes struct {
-	cidrs    []string
-	complete bool
+	cidrs         []string // management ranges, node addresses, then API endpoints
+	managementEnd int
+	nodeEnd       int
+	complete      bool
+	apiUnresolved bool
 }
 
 // Test connection supplies the already authorized connection for the provider being edited.
 func readPeerNodes(ctx context.Context, all []externalservice.ExternalService, preview map[string]pve.Config) map[string]*peerNodes {
-	if len(all) < 2 {
-		return nil
-	}
 	out := make(map[string]*peerNodes, len(all))
 	var wg sync.WaitGroup
 	for i := range all {
@@ -58,6 +58,7 @@ func readPeerNodes(ctx context.Context, all []externalservice.ExternalService, p
 				mgmt, ok, err := c.ManagementCIDRs(ctx)
 				hosts, full, herr := c.NodeAddresses(ctx)
 				n.cidrs = append(mgmt, hosts...)
+				n.managementEnd, n.nodeEnd = len(mgmt), len(n.cidrs)
 				n.complete = ok && full && err == nil && herr == nil && len(n.cidrs) != 0
 			}
 			// The portal may use an API VIP rather than a node's address.
@@ -65,6 +66,7 @@ func readPeerNodes(ctx context.Context, all []externalservice.ExternalService, p
 				ips := peerIPv4(ctx, raw)
 				if len(ips) == 0 {
 					n.complete = false
+					n.apiUnresolved = true
 				}
 				for _, ip := range ips {
 					if ip.IsGlobalUnicast() {
@@ -78,10 +80,16 @@ func readPeerNodes(ctx context.Context, all []externalservice.ExternalService, p
 	return out
 }
 
+type peerEndpoint struct {
+	site string
+	ips  []netip.Addr // empty when IPv4 DNS failed
+}
+
 type peerRead struct {
 	nodes      map[string]*peerNodes
 	apis       map[string][]netip.Addr
 	ingress    []netip.Addr
+	public     []peerEndpoint
 	unresolved []string
 	unmanaged  map[string]string // Proxmox id to a Kubernetes provider without a console installation
 	err        error
@@ -103,9 +111,13 @@ func (h *Handler) readPeers(ctx context.Context, all []externalservice.ExternalS
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	locations := make(map[string]string, len(installations))
 	for _, in := range installations {
-		if raw := in.Spec.PVEAPIURL; raw != "" && in.Status.Phase != platformlife.PhaseRemoved {
-			r.apis[raw] = peerIPv4(ctx, raw)
+		if in.Status.Phase != platformlife.PhaseRemoved {
+			locations[in.ID] = in.ServiceID
+			if raw := in.Spec.PVEAPIURL; raw != "" {
+				r.apis[raw] = peerIPv4(ctx, raw)
+			}
 		}
 	}
 	for _, svc := range services {
@@ -121,11 +133,17 @@ func (h *Handler) readPeers(ctx context.Context, all []externalservice.ExternalS
 		case svc.IsKamaji() && svc.OwningInstallation() == "":
 			r.unmanaged[kamajiCompute(svc.Config)] = svc.Name
 		}
+		location := locations[svc.OwningInstallation()]
+		if location == "" {
+			location = str(svc.Config[externalservice.ProxmoxServiceIDKey])
+		}
 		for _, raw := range endpoints {
 			if raw == "" {
 				continue
 			}
-			if ips := peerIPv4(ctx, raw); len(ips) > 0 {
+			ips := peerIPv4(ctx, raw)
+			r.public = append(r.public, peerEndpoint{site: location, ips: ips})
+			if len(ips) > 0 {
 				r.ingress = append(r.ingress, ips...)
 				continue
 			}
@@ -179,6 +197,112 @@ func appendInstallerIngress(ingress []netip.Addr, installer map[string]any) []ne
 	return ingress
 }
 
+type peerLocationRanges struct {
+	infra      []string // the exact addresses proposed by the peer fence
+	platform   []string // full platform subnets, not proposed by the peer fence
+	workers    []string
+	sandboxes  []netip.Prefix
+	lbs        []string
+	ingress    []netip.Addr
+	warnings   []string
+	unread     []string
+	installAPI []string
+}
+
+type peerRanges struct {
+	sites   map[string]*peerLocationRanges
+	lbs     []string
+	ingress []netip.Addr
+}
+
+// Collect ranges before either caller decides whether an overlap should be skipped or refused.
+func collectPeerRanges(all []externalservice.ExternalService, peers []externalservice.PVEPeer, installations []platformlife.Installation, live *peerRead) peerRanges {
+	r := peerRanges{sites: make(map[string]*peerLocationRanges, len(all)), ingress: live.ingress}
+	for _, es := range all {
+		r.sites[es.ID] = &peerLocationRanges{}
+	}
+	addLB := func(s *peerLocationRanges, raw ...string) {
+		s.lbs = append(s.lbs, raw...)
+		r.lbs = append(r.lbs, raw...)
+	}
+	for _, in := range installations {
+		s := r.sites[in.ServiceID]
+		if in.Status.Phase == platformlife.PhaseRemoved || s == nil {
+			continue
+		}
+		s.infra = in.Unfenced(nil) // exact seed, platform API and nodes, not the platform subnet
+		s.platform = append(s.platform, in.Spec.Network.Prefix)
+		if raw := in.Spec.PVEAPIURL; raw != "" {
+			if len(live.apis[raw]) == 0 {
+				s.warnings = append(s.warnings, fmt.Sprintf("Could not resolve the installation API of %q to IPv4. Check DNS.", in.Name))
+				s.unread = append(s.unread, "could not resolve the installation API to IPv4; check DNS")
+			}
+			for _, ip := range live.apis[raw] {
+				cidr := ip.Unmap().String() + "/32"
+				s.infra = append(s.infra, cidr)
+				s.installAPI = append(s.installAPI, cidr)
+			}
+		}
+		// An off setting is a request. Built addresses are fixed until the run removes the workers.
+		var workers, proxy string
+		if built := in.Status.Sandbox; built != nil {
+			workers, proxy = built.NodeRange, built.ProxyAddress
+		} else if sb := in.Spec.Sandbox; sb != nil && sb.Placement != platformlife.SandboxOff {
+			workers, proxy = sb.NodeRange, sb.ProxyAddress
+		}
+		if workers != "" {
+			s.infra = append(s.infra, workers)
+			s.sandboxes = prefixes([]string{workers})
+			s.workers = append(s.workers, workers)
+			addLB(s, proxy)
+		}
+		for _, c := range in.Spec.Clusters {
+			addLB(s, c.MetalLBRange)
+		}
+	}
+	for i, es := range all {
+		s, n := r.sites[es.ID], peers[i].Network
+		installer, _ := es.Config["installerNetwork"].(map[string]any)
+		owned := stringSlice(installer["platformCidrs"])
+		if name, ok := live.unmanaged[es.ID]; ok && len(owned) == 0 {
+			s.warnings = append(s.warnings, fmt.Sprintf("No services API or node ranges are registered for %q on %q. For an installer site, run stage 60 before routing between locations.", name, es.Name))
+			if installer == nil {
+				s.unread = append(s.unread, "service API and node ranges are not registered")
+			}
+		}
+		s.infra = append(s.infra, owned...)
+		s.platform = append(s.platform, str(installer["platformPrefix"]))
+		addLB(s, stringSlice(installer["loadBalancers"])...)
+		s.ingress = appendInstallerIngress(nil, installer)
+		r.ingress = append(r.ingress, s.ingress...)
+		if sb, ok := es.PVESandboxConfig(); ok {
+			addLB(s, sb.LoadBalancers...)
+			addLB(s, sb.Proxy.Address)
+			s.workers = append(s.workers, sb.Nodes...)
+			// Installer workers have no installation record and can use first-last ranges.
+			if sb.Owner == "" {
+				workers, err := pve.IPv4Prefixes(sb.Nodes)
+				if err != nil {
+					s.warnings = append(s.warnings, fmt.Sprintf("Check the sandbox worker range on %q. It could not be read.", es.Name))
+				}
+				for _, p := range workers {
+					s.infra = append(s.infra, p.String())
+				}
+			}
+		}
+		// Match pve.sandboxNets, including whitespace and host bits in a saved CIDR.
+		for _, raw := range n.SandboxCIDRs {
+			if _, subnet, err := net.ParseCIDR(strings.TrimSpace(raw)); err == nil && subnet.IP.To4() != nil {
+				s.sandboxes = append(s.sandboxes, netip.MustParsePrefix(subnet.String()))
+			}
+		}
+		if read := live.nodes[es.ID]; read != nil && !read.complete {
+			s.warnings = append(s.warnings, fmt.Sprintf("Could not read all node or API addresses of %q. Check the connection before replacing any rules.", es.Name))
+		}
+	}
+	return r
+}
+
 func (h *Handler) peerFences(ctx context.Context, all []externalservice.ExternalService, live *peerRead) ([]peerFence, error) {
 	if live.err != nil {
 		return nil, live.err
@@ -193,98 +317,34 @@ func (h *Handler) peerFences(ctx context.Context, all []externalservice.External
 	if err != nil {
 		return nil, err
 	}
-	var lbs []string
-	ingress := live.ingress
-	infra := map[string][]string{}
-	warnings := map[string][]string{}
-	sandboxes := map[string][]netip.Prefix{}
-	for _, in := range installations {
-		if in.Status.Phase == platformlife.PhaseRemoved || !slices.ContainsFunc(all, func(es externalservice.ExternalService) bool { return es.ID == in.ServiceID }) {
-			continue
-		}
-		infra[in.ServiceID] = in.Unfenced(nil) // exact seed, platform API and nodes, not the platform subnet
-		if raw := in.Spec.PVEAPIURL; raw != "" {
-			if len(live.apis[raw]) == 0 {
-				warnings[in.ServiceID] = append(warnings[in.ServiceID], fmt.Sprintf("Could not resolve the installation API of %q to IPv4. Check DNS.", in.Name))
-			}
-			for _, ip := range live.apis[raw] {
-				infra[in.ServiceID] = append(infra[in.ServiceID], ip.Unmap().String()+"/32")
-			}
-		}
-		// An off setting is a request. Built addresses are fixed until the run removes the workers.
-		var workers, proxy string
-		if built := in.Status.Sandbox; built != nil {
-			workers, proxy = built.NodeRange, built.ProxyAddress
-		} else if sb := in.Spec.Sandbox; sb != nil && sb.Placement != platformlife.SandboxOff {
-			workers, proxy = sb.NodeRange, sb.ProxyAddress
-		}
-		if workers != "" {
-			infra[in.ServiceID] = append(infra[in.ServiceID], workers)
-			sandboxes[in.ServiceID] = prefixes([]string{workers})
-			lbs = append(lbs, proxy)
-		}
-		for _, c := range in.Spec.Clusters {
-			lbs = append(lbs, c.MetalLBRange)
-		}
-	}
+	ranges := collectPeerRanges(all, peers, installations, live)
 	out := make([]peerFence, len(all))
 	for i, es := range all {
-		n := peers[i].Network
-		out[i] = peerFence{ServiceID: es.ID, Current: n.PeerCIDRs}
-		installer, _ := es.Config["installerNetwork"].(map[string]any)
-		owned := stringSlice(installer["platformCidrs"])
-		if name, ok := live.unmanaged[es.ID]; ok && len(owned) == 0 {
-			warnings[es.ID] = append(warnings[es.ID], fmt.Sprintf("No services API or node ranges are registered for %q on %q. For an installer site, run stage 60 before routing between locations.", name, es.Name))
-		}
-		infra[es.ID] = append(infra[es.ID], owned...)
-		lbs = append(lbs, stringSlice(installer["loadBalancers"])...)
-		ingress = appendInstallerIngress(ingress, installer)
-		if sb, ok := es.PVESandboxConfig(); ok {
-			lbs = append(lbs, sb.LoadBalancers...)
-			lbs = append(lbs, sb.Proxy.Address)
-			// Installer workers have no installation record and can use first-last ranges.
-			if sb.Owner == "" {
-				workers, err := pve.IPv4Prefixes(sb.Nodes)
-				if err != nil {
-					warnings[es.ID] = append(warnings[es.ID], fmt.Sprintf("Check the sandbox worker range on %q. It could not be read.", es.Name))
-				}
-				for _, p := range workers {
-					infra[es.ID] = append(infra[es.ID], p.String())
-				}
-			}
-		}
-		// Match pve.sandboxNets, including whitespace and host bits in a saved CIDR.
-		for _, raw := range n.SandboxCIDRs {
-			if _, subnet, err := net.ParseCIDR(strings.TrimSpace(raw)); err == nil && subnet.IP.To4() != nil {
-				sandboxes[es.ID] = append(sandboxes[es.ID], netip.MustParsePrefix(subnet.String()))
-			}
-		}
-		if read := live.nodes[es.ID]; read != nil {
-			infra[es.ID] = append(infra[es.ID], read.cidrs...)
-			if !read.complete {
-				warnings[es.ID] = append(warnings[es.ID], fmt.Sprintf("Could not read all node or API addresses of %q. Check the connection before replacing any rules.", es.Name))
-			}
-		}
-		// Older pools can be smaller than the /24 required for a new provider.
-		infra[es.ID] = append(infra[es.ID], n.CIDRPool)
+		out[i] = peerFence{ServiceID: es.ID, Current: peers[i].Network.PeerCIDRs}
 	}
-	for _, other := range all {
+	for j, other := range all {
+		s := ranges.sites[other.ID]
 		for i := range out {
 			if out[i].ServiceID != other.ID {
-				out[i].Warnings = append(out[i].Warnings, warnings[other.ID]...)
+				out[i].Warnings = append(out[i].Warnings, s.warnings...)
 			}
 		}
-		for _, p := range prefixes(infra[other.ID]) {
+		infra := slices.Clip(s.infra)
+		if nodes := live.nodes[other.ID]; nodes != nil {
+			infra = append(infra, nodes.cidrs...)
+		}
+		// Older pools can be smaller than the /24 required for a new provider.
+		for _, p := range prefixes(append(infra, peers[j].Network.CIDRPool)) {
 			if !p.Addr().Is4() || p.Bits() == 0 {
 				continue
 			}
-			conflict := publicConflict(p, peers, lbs, ingress)
+			conflict := publicConflict(p, peers, ranges.lbs, ranges.ingress)
 			for i, es := range all {
 				if es.ID == other.ID {
 					continue
 				}
 				f, why := &out[i], conflict
-				if slices.ContainsFunc(sandboxes[es.ID], p.Overlaps) {
+				if slices.ContainsFunc(ranges.sites[es.ID].sandboxes, p.Overlaps) {
 					why = "the local sandbox network" // sandboxNets rejects overlapping DROPs
 				}
 				if why != "" {

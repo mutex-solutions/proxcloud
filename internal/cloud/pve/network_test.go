@@ -445,7 +445,7 @@ func isolationFakeNodes(t *testing.T, rules []FirewallRule, extra map[string]fun
 			fmt.Fprint(w, `{"data":[{"cidr":"10.100.0.0/24"}]}`)
 		},
 		"GET /api2/json/cluster/firewall/rules": func(w http.ResponseWriter, r *http.Request) {
-			json.NewEncoder(w).Encode(map[string]any{"data": rules})
+			json.NewEncoder(w).Encode(map[string]any{"data": append([]FirewallRule{}, rules...)}) // no rule is [], not null
 		},
 		"POST /api2/json/cluster/firewall/rules": func(w http.ResponseWriter, r *http.Request) {
 			r.ParseForm()

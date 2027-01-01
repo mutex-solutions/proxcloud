@@ -311,9 +311,13 @@ func MgmtRouter(h *health.Handler, jobsDebug map[string]http.HandlerFunc, billin
 	// service-to-service and can pause a customer's fleet; nil (no token configured) mounts nothing.
 	billingCB.Routes(mux)
 	// Only PROXCLOUD_JOBS_DEBUG_TRIGGERS mounts these development triggers.
+	operatorJobs := map[string]string{
+		"run-project-deletion": "admin:project:delete",
+		"run-network-peerings": "admin:service:manage",
+	}
 	for name, fn := range jobsDebug {
 		var handler http.Handler = fn
-		if name == "run-project-deletion" {
+		if permission := operatorJobs[name]; permission != "" {
 			// This port can mint an Admin API key. Require a signed-in operator instead.
 			handler = http.MaxBytesHandler(authn.Enforce(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				rc := httpx.RC(r.Context())
@@ -321,7 +325,7 @@ func MgmtRouter(h *health.Handler, jobsDebug map[string]http.HandlerFunc, billin
 					httpx.WriteError(w, httpx.Forbidden("An operator session is required"))
 					return
 				}
-				if adminH.Require(w, r, "admin:project:delete") {
+				if adminH.Require(w, r, permission) {
 					fn(w, r)
 				}
 			})), 0)

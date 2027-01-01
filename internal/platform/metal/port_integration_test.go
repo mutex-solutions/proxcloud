@@ -88,7 +88,7 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 		return pve.FirewallRule{Type: r.Form.Get("type"), Action: r.Form.Get("action"), Proto: r.Form.Get("proto"), Source: r.Form.Get("source"), Dest: r.Form.Get("dest"), DPort: r.Form.Get("dport"), Enable: on, Comment: r.Form.Get("comment")}
 	}
 	listed := func(in []pve.FirewallRule) []pve.FirewallRule {
-		out := slices.Clone(in)
+		out := append([]pve.FirewallRule{}, in...) // no rule is an empty list, never null, as with Proxmox
 		for i := range out {
 			out[i].Pos = i
 		}

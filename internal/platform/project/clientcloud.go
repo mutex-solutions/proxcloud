@@ -119,11 +119,15 @@ func cloudFeatures(es *externalservice.ExternalService) []string {
 	out = append(out, "userData", "serverPassword", "serverRebuild")
 	// PVE snapshots, several subnets on a vnet, placement groups.
 	out = append(out, "serverDiskSnapshots", "subnets", "spreadGroups")
-	if network := es.PVENetworkConfig(); len(network.PublicNetworks) > 0 {
+	network := es.PVENetworkConfig()
+	if len(network.PublicNetworks) > 0 {
 		out = append(out, "publicIp")
 		if network.CustomerGateway && es.Offered(externalservice.OfferServerMedia) {
 			out = append(out, "customerGateway")
 		}
+	}
+	if network.Peering.Enabled {
+		out = append(out, "networkPeering")
 	}
 	if store := es.PVEBackupStorage(); store != "" {
 		out = append(out, "serverBackups")

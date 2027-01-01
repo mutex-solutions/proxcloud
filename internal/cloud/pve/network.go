@@ -864,9 +864,13 @@ func (s *Service) reconcileIsolation(ctx context.Context, projectID, pool string
 		return err
 	}
 
+	// An answer without a list is not a project without networks: its rules stay as they are.
 	vnets, err := s.C.ListSDNVnets(ctx)
 	if err != nil {
 		return err
+	}
+	if vnets == nil {
+		return errors.New("pve isolation: no SDN vnet list returned")
 	}
 	var cidrs []string
 	for _, v := range vnets {
@@ -876,6 +880,9 @@ func (s *Service) reconcileIsolation(ctx context.Context, projectID, pool string
 		subs, err := s.C.ListSDNSubnets(ctx, v.Vnet)
 		if err != nil {
 			return err
+		}
+		if subs == nil {
+			return fmt.Errorf("pve isolation: no subnet list returned for vnet %s", v.Vnet)
 		}
 		for _, sub := range subs {
 			cidrs = append(cidrs, sub.CIDR)
@@ -1131,7 +1138,7 @@ func (s *Service) reconcileDrops(ctx context.Context, providerLevel bool, pool s
 			return err
 		}
 	}
-	rules, err := s.C.ListClusterFirewallRules(ctx)
+	rules, err := s.listedRules(ctx)
 	if err != nil {
 		return err
 	}
@@ -1280,7 +1287,10 @@ func sandboxNets(pool *net.IPNet, blocked, cidrs []string) ([]string, error) {
 
 // rebuildIsolation replaces this portal's DROPs when they are missing or the networks changed.
 // ACCEPTs inside the pool must stay above them, so they are re-added on top afterwards. Rules of
-// another owner and ACCEPTs outside the pool are not touched: the new DROPs cannot shadow them.
+// another owner and ACCEPTs outside the pool are not touched: the new DROPs cannot shadow them. Neither is a disabled
+// ACCEPT, which AddClusterFirewallRule would switch on: whether it is still wanted is for its project's pass to say.
+// The same goes for an ACCEPT that a DROP of this portal already shadows, where a rebuild that was cut short leaves it:
+// moving it would open what is closed now, so it stays below until setProjectIsolation puts it on top.
 func (s *Service) rebuildIsolation(ctx context.Context, rules, want []FirewallRule, owner string, pool *net.IPNet) error {
 	for i := len(want) - 1; i >= 0; i-- {
 		if err := s.C.AddClusterFirewallRule(ctx, want[i]); err != nil {
@@ -1290,7 +1300,8 @@ func (s *Service) rebuildIsolation(ctx context.Context, rules, want []FirewallRu
 	var accepts []FirewallRule
 	for i := len(rules) - 1; i >= 0; i-- {
 		r := rules[i]
-		isAccept := isProjectIsolationRule(r) && sourceInPool(r.Source, pool)
+		isAccept := isProjectIsolationRule(r) && r.Enable != 0 && sourceInPool(r.Source, pool) &&
+			!slices.ContainsFunc(rules[:i], func(d FirewallRule) bool { return d.Comment == owner && shadows(d, r) })
 		if r.Comment != owner && !isAccept {
 			continue
 		}
@@ -1309,6 +1320,20 @@ func (s *Service) rebuildIsolation(ctx context.Context, rules, want []FirewallRu
 	return nil
 }
 
+// shadows reports whether the DROP d, placed above r, takes some of the traffic that r matches. An empty list is every
+// address. Lists it cannot read count as the same networks.
+func shadows(d, r FirewallRule) bool {
+	meet := func(a, b string) bool {
+		if a == "" || b == "" {
+			return true
+		}
+		as, aerr := toCIDRs(strings.Split(a, ","))
+		bs, berr := toCIDRs(strings.Split(b, ","))
+		return aerr != nil || berr != nil || overlap(as, bs)
+	}
+	return d.Action == "DROP" && d.Enable != 0 && d.Type == r.Type && meet(d.Source, r.Source) && meet(d.Dest, r.Dest)
+}
+
 // deleteClusterRule removes the lowest rule equal to r. PVE addresses rules by position only, and
 // another portal or an operator can edit the list at any moment, so the position is looked up
 // fresh and sent with the list's digest: PVE refuses the delete if anything changed in between.
@@ -1320,6 +1345,9 @@ func (s *Service) deleteClusterRule(ctx context.Context, r FirewallRule) error {
 		rules, lerr := s.C.ListClusterFirewallRules(ctx)
 		if lerr != nil {
 			return lerr
+		}
+		if rules == nil {
+			return errNoRuleList // says nothing about r
 		}
 		i := len(rules) - 1
 		for i >= 0 && !sameLiveRule(rules[i], r) {
@@ -1348,24 +1376,49 @@ func sourceInPool(source string, pool *net.IPNet) bool {
 	})
 }
 
-// setProjectIsolation makes the project's rules match cidrs (none = no rules). An ACCEPT to replace that names a
-// subnet outside cidrs is removed first; every other rule stays until the new ones are in place.
+// setProjectIsolation makes the project's rules match cidrs (none = no rules) and its connections with other networks
+// (peerRules). An ACCEPT to replace that names a subnet outside cidrs is removed first; every other rule stays until the
+// new ones are in place. An ACCEPT below a provider-wide DROP, where a rebuildIsolation that was cut short leaves it, has
+// no effect: it is put on top again.
 func (s *Service) setProjectIsolation(ctx context.Context, projectID, pool string, cidrs []string) error {
-	rules, err := s.C.ListClusterFirewallRules(ctx)
+	rules, err := s.listedRules(ctx)
 	if err != nil {
 		return err
 	}
 	missing := append(projectIsolationRules(projectID, cidrs), retainedGatewayDrops(projectID, pool, cidrs)...)
+	if len(cidrs) > 0 && s.Peers != nil {
+		peers, err := s.peerRules(ctx, projectID)
+		if err != nil {
+			return err
+		}
+		missing = append(missing, peers...)
+	}
+	// Read removal intents after grants. If End raced the grant read, either the rule is still wanted by this pass
+	// or the intent is visible here and the marker is written before the rule can be deleted.
+	if s.MarkEndingPeerings != nil {
+		if err := s.MarkEndingPeerings(ctx, projectID); err != nil {
+			return err
+		}
+	}
 	comment := isolationComment + ":" + projectID
 	within := func(list string) bool {
 		return !slices.ContainsFunc(strings.Split(list, ","), func(c string) bool { return !slices.Contains(cidrs, c) })
 	}
+	_, poolNet, poolErr := net.ParseCIDR(pool) // "" at a teardown
+	dropsAbove := map[string]bool{}            // by rule type
 	var replaced []FirewallRule
 	for _, r := range rules {
 		if r.Comment != comment {
+			if r.Comment == s.isolationOwner() && r.Action == "DROP" && r.Enable != 0 {
+				dropsAbove[r.Type] = true
+			}
 			continue
 		}
 		if i := slices.IndexFunc(missing, func(w FirewallRule) bool { return sameLiveRule(w, r) }); i >= 0 {
+			if r.Action == "ACCEPT" && dropsAbove[r.Type] && poolErr == nil && sourceInPool(r.Source, poolNet) {
+				replaced = append(replaced, r) // the lowest copy goes, after the new one is on top
+				continue
+			}
 			missing = slices.Delete(missing, i, i+1)
 			continue
 		}
@@ -1674,7 +1727,7 @@ func (s *Service) RemoveSubnet(ctx context.Context, projectID, vnet, cidr string
 // A later holder can apply a staged deletion and reuse the CIDR. Withdraw the
 // old grants first; the caller's reconcile restores access among remaining subnets.
 func (s *Service) revokeSubnetAccess(ctx context.Context, projectID string, subs []SDNSubnet) error {
-	rules, err := s.C.ListClusterFirewallRules(ctx)
+	rules, err := s.listedRules(ctx)
 	if err != nil {
 		return err
 	}

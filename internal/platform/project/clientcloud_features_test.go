@@ -95,6 +95,10 @@ func TestCloudFeatures(t *testing.T) {
 		{"an attached ESXi host is no import store", map[string]any{"provider": "proxmox", "importStorage": "esx-1",
 			"capabilities": map[string]any{"storages": map[string]any{"esx-1": map[string]any{"type": "esxi", "content": []any{"import"}}}}},
 			[]string{"serverSnapshots", "userData", "serverPassword", "serverRebuild", "serverDiskSnapshots", "subnets", "spreadGroups"}},
+		{"proxmox with network peering", map[string]any{"provider": "proxmox", "network": map[string]any{"peering": map[string]any{"enabled": true}}},
+			[]string{"serverSnapshots", "userData", "serverPassword", "serverRebuild", "serverDiskSnapshots", "subnets", "spreadGroups", "networkPeering"}},
+		{"proxmox with network peering switched off", map[string]any{"provider": "proxmox", "network": map[string]any{"peering": map[string]any{"enabled": false}}},
+			[]string{"serverSnapshots", "userData", "serverPassword", "serverRebuild", "serverDiskSnapshots", "subnets", "spreadGroups"}},
 		{"proxmox with two profiles", map[string]any{
 			"provider": "proxmox", "storageProfiles": map[string]any{"std": profile("local-zfs"), "nas": profile("nas")},
 		}, []string{"serverSnapshots", "userData", "serverPassword", "serverRebuild", "serverDiskSnapshots", "subnets", "spreadGroups", "volumeRetype"}},

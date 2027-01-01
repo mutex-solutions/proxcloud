@@ -113,7 +113,7 @@ func projectTokenRoute(r *http.Request, match *chi.Context) (string, string) {
 		"GET /registry/lifecycle", "POST /registry/lifecycle/preview", "GET /registry/lifecycle/runs", "GET /registry/lifecycle/runs/{run}",
 		"GET /registry/image-report", "GET /baremetal", "GET /baremetal/offers", "GET /baremetal/{server}",
 		"GET /cloud/{resourceId}", "GET /cloud/{resourceId}/records", "GET /cloud/creates/{key}", "GET /media", "GET /media/capabilities",
-		"POST /resource", "POST /cloud/action":
+		"GET /network-peerings", "POST /resource", "POST /cloud/action":
 		return id, rbac.ProjectCloudResourceRead
 	case "POST /cloud", "DELETE /cloud/{resourceId}", "POST /cloud/{resourceId}/action", "POST /cloud/{resourceId}/upload-bucket-file", "POST /cloud/{resourceId}/upload-server-disk/{slot}",
 		"POST /apps/check", "POST /certificates", "POST /certificates/check", "POST /certificates/{certId}/renew", "PUT /certificates/{certId}", "DELETE /certificates/{certId}",
@@ -124,6 +124,7 @@ func projectTokenRoute(r *http.Request, match *chi.Context) (string, string) {
 		"DELETE /sandbox-templates/{templateId}/aliases", "GET /sandbox-templates/{templateId}/prepare", "POST /sandbox-templates/{templateId}/prepare",
 		"POST /sandbox-templates/builds", "POST /sandbox-templates/{templateId}/builds", "GET /sandbox-templates/{templateId}/builds/{buildId}/logs", "DELETE /sandbox-templates/{templateId}",
 		"POST /dns-ownership", "GET /dns-ownership/{ownershipId}", "POST /dns-ownership/{ownershipId}/verify", "DELETE /dns-ownership/{ownershipId}",
+		"POST /network-peerings", "POST /network-peerings/{peeringId}/accept", "POST /network-peerings/{peeringId}/reject", "DELETE /network-peerings/{peeringId}",
 		"POST /baremetal", "POST /baremetal/{server}/power", "DELETE /baremetal/{server}",
 		"GET /baremetal/{server}/iso", "POST /baremetal/{server}/iso", "POST /baremetal/{server}/installed",
 		"POST /dns-lookup", "POST /dns-names/{nameId}/put-back", "POST /media", "DELETE /media/{mediaId}":

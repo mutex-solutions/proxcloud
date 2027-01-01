@@ -1,7 +1,7 @@
 // Cloud resource endpoints: generic list/create/delete + the action verbs.
 import { hashKey } from "@tanstack/react-query"
 import { ApiError } from "@/lib/api"
-import type { CloudResource } from "@/lib/types"
+import type { CloudResource, NetworkPeering } from "@/lib/types"
 import type { PublicAddress } from "@/pages/network/reverse-names"
 import { on } from "../router"
 import { db } from "../db"
@@ -89,7 +89,75 @@ on("POST /project/:pid/resource", ({ params, query }) => {
   if (deviceId) items = items.filter((r) => r.data?.port?.device_id === deviceId)
   const associatedTo = query.get("dataAssociatedTo")
   if (associatedTo) items = items.filter((r) => r.data?.image?.instance_uuid === associatedTo)
+  if (type === "NETWORK") items = [...items, ...(mockPeering()?.networks ?? [])]
   return { data: items }
+})
+
+// --- Network connections ----------------------------------------------------
+const mockPeering = () => (globalThis as { __mockNetworkPeering?: {
+  items: NetworkPeering[]; canManage?: boolean; networks?: CloudResource[]; consent?: unknown
+} }).__mockNetworkPeering
+
+on("GET /project/:pid/network-peerings", ({ query }) => {
+  const mock = mockPeering()
+  if (!mock) throw new ApiError(404, 404, "Not found")
+  const networkId = query.get("networkId")
+  return { data: { items: structuredClone(mock.items.filter((p) => !networkId || p.local.networkId === networkId)), canManage: mock.canManage !== false } }
+})
+
+function manageMockPeering() {
+  const mock = mockPeering()
+  if (!mock) throw new ApiError(404, 404, "Not found")
+  if (mock.canManage === false) throw new ApiError(403, 403, "Cloud resource manage permission required")
+  return mock
+}
+
+on("POST /project/:pid/network-peerings", ({ params, opts }) => {
+  const mock = manageMockPeering()
+  const { networkId, peerProjectId, peerNetworkId } = opts.body as { networkId: string; peerProjectId: string; peerNetworkId: string }
+  const network = db.cloud.find((n) => n.id === networkId)
+  if (!network) throw new ApiError(404, 404, "Not found")
+  const target = peerProjectId === params.pid && mock.networks?.find((n) => n.id === peerNetworkId)
+  const row: NetworkPeering = {
+    id: db.nextId("peering"), status: target ? "connecting" : "waiting", direction: "outgoing",
+    local: { networkId, name: network.name ?? "", serviceId: network.serviceId ?? "", cidrs: [network.data?.network?.cidr] },
+    peer: { projectId: peerProjectId, networkId: peerNetworkId },
+  }
+  if (target) {
+    row.sameLocation = false
+    Object.assign(row.peer, { name: target.name, serviceId: target.serviceId, cidrs: [target.data?.network?.cidr] })
+  }
+  mock.items.push(row)
+  return { data: structuredClone(row) }
+})
+
+on("POST /project/:pid/network-peerings/:id/accept", ({ params, opts }) => {
+  const mock = manageMockPeering()
+  const row = mock.items.find((p) => p.id === params.id && p.direction === "incoming" && p.status === "waiting")
+  if (!row) throw new ApiError(404, 404, "Not found")
+  mock.consent = opts.body
+  const expected = { localNetworkId: row.local.networkId, localCidrs: row.local.cidrs, peerNetworkId: row.peer.networkId, peerCidrs: row.peer.cidrs }
+  if (JSON.stringify(opts.body) !== JSON.stringify(expected)) throw new ApiError(409, 409, "The networks changed since they were shown. Look at them again")
+  row.status = "connecting"
+  return { data: structuredClone(row) }
+})
+
+on("POST /project/:pid/network-peerings/:id/reject", ({ params }) => {
+  const mock = manageMockPeering()
+  mock.items = mock.items.filter((p) => p.id !== params.id || p.direction !== "incoming" || p.status !== "waiting")
+  return { data: {} }
+})
+
+on("DELETE /project/:pid/network-peerings/:id", ({ params }) => {
+  const mock = manageMockPeering()
+  const row = mock.items.find((p) => p.id === params.id)
+  if (!row) throw new ApiError(404, 404, "Not found")
+  if (row.status === "waiting") {
+    mock.items = mock.items.filter((p) => p !== row)
+    return { data: {} }
+  }
+  row.status = "removing"
+  return { data: structuredClone(row) }
 })
 
 // --- Price preview -------------------------------------------------------------

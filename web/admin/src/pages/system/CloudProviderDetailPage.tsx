@@ -47,6 +47,7 @@ import {
   kamajiFormValid,
   type KamajiFormState,
 } from "./kamajiForm"
+import { NetworkPeering } from "./NetworkPeering"
 import { PeerFences } from "./PeerFences"
 import { ProxmoxProviderForm } from "./proxmoxProvider"
 import {
@@ -2424,6 +2425,8 @@ export default function CloudProviderDetailPage() {
         actions={<StatusBadge status={p.status} />}
       />
       {p.config?.provider === "proxmox" ? <PeerFences serviceId={id} /> : null}
+      {/* By key: a root command made for one location must not stay on the page of the next. */}
+      {p.config?.provider === "proxmox" ? <NetworkPeering key={id} serviceId={id} /> : null}
       {p.provisionError ? (
         <p role="alert" className="mb-4 border border-destructive/40 p-3 text-sm text-destructive">
           Project <span className="font-mono">{p.provisionError.projectId}</span> could not be provisioned on this
