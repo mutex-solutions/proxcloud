@@ -206,6 +206,80 @@ Gateway change. For errors, inspect Events on the generated Service. Before remo
 move TLS to the Gateway or close the public port. A protocol 1 controller or a portal without project certificate support
 ignores the annotation and passes traffic through without TLS. See [project certificates](managed-k8s.md#tls-from-a-project-certificate).
 
+### Several hosts and paths on one public port
+
+One Gateway serves several host names and paths on one address and one public port. The load balancer ends TLS and
+selects the certificate by the name in the TLS handshake (SNI). NGINX Gateway Fabric selects the application by the
+HTTPRoute: its host names, then the longest matching path prefix. The order of the rules does not matter.
+
+You need:
+
+- a cluster with dedicated workers whose public addresses come from the
+  [platform's load balancer](managed-k8s.md#tls-from-a-project-certificate) in its default mode, with the protocol 2 controller,
+  and a portal with project certificate support
+- the NGINX Gateway Fabric addon, with `GatewayClass/nginx` `Accepted`
+- two certificates of the cluster's project that are in service, one for each name
+- the ClusterIP Services `api` (port 8080) and `web` (port 80) with ready endpoints, in the Gateway's namespace
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: shop
+  namespace: application
+spec:
+  gatewayClassName: nginx
+  infrastructure:
+    annotations:
+      proxcloud.io/lb-certificate: "<shop-cert-id>,<assets-cert-id>"
+      proxcloud.io/lb-tls-ports: "443"
+  listeners:
+    - name: site
+      port: 443
+      protocol: HTTP
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: shop
+  namespace: application
+spec:
+  parentRefs:
+    - name: shop
+      sectionName: site
+  hostnames: [shop.example.org, assets.example.org]
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /api
+      backendRefs:
+        - name: api
+          port: 8080
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: web
+          port: 80
+```
+
+`/api` and `/api/x` go to `api`, `/apix` and everything else to `web`, on both names. Another Host gets a 404 from NGINX.
+The first certificate also answers clients that send no name or an unknown one. To change the routing, edit the
+HTTPRoute only: the address, the certificates and the Service stay.
+
+Check the result:
+
+- The Gateway is `Programmed`. The HTTPRoute is `Accepted` and its `ResolvedRefs` is true.
+- The generated Service has both annotations, an address and no warning event.
+- `curl --resolve shop.example.org:443:<address> https://shop.example.org/api` answers from `api`, with the certificate of that name.
+  Use `--cacert` for a private authority, never `--insecure`.
+
+Everybody who can write Gateways or Services in the cluster can serve any certificate of the cluster's project by its
+id. The warning above holds here too: an older controller or portal ignores the annotations and sends port 443 to
+NGINX in plain text. Check HTTPS before you point DNS at the address.
+
 ## Existing-cluster migration checklist
 
 1. Inventory live IngressClasses/Ingress objects, annotations, rewrites, TCP/UDP

@@ -151,6 +151,7 @@ before relying on it, even if the first response already says so.
 | 9 | [Scoped lifecycle reads](iac.md#deletion-and-adoption) distinguish registered cluster and database rows from final release; [project locations](#project-locations) advertise eligible load balancer offers. |
 | 10 | `data.gatewayMode` on a Proxmox network create and `data.gateway` on a server create from an ISO ([Networks with your own gateway server](#networks-with-your-own-gateway-server)). The provider must also offer it. |
 | 11 | [Project metrics](#project-metrics) and the `metrics` token level. Check `data.projectMetrics` on `GET /api/v1/init/{projectId}` for site availability. |
+| 12 | [HTTP rules and cookie sessions](#http-rules-and-cookie-sessions-on-a-load-balancer) in a load balancer's `UPDATE_CONFIG` and row. `lbHttpRouting` on the [project location](#project-locations) says whether the site offers them. |
 
 The [customer ISO media routes](customer-iso.md#project-api) and [server installation actions](customer-iso.md#install-a-server) are provider-gated. API level 6 alone does not indicate that a provider can import or boot media. `SERVER` accepts `data.source.type: "media"` instead of `imageId` only with qualified media and a bootable storage profile. The stopped-server actions are `ATTACH_MEDIA`, `BOOT_FROM_MEDIA`, `EJECT_MEDIA` and `SET_GUEST_AGENT`.
 
@@ -577,6 +578,11 @@ Proxmox providers with no offerings, even if they have no rows. Each entry has i
 - `LOAD_BALANCER` is advertised once for the project's effective Proxmox region with compute and networking enabled
   and the load-balancer offer open, even if the region has no display metadata. Use this for new orders only. Read
   and manage an existing balancer by its verified project, service and resource row even if the offer has closed.
+- `lbHttpRouting` on a Proxmox compute entry is for the load balancers whose `serviceId` is exactly this entry's:
+  `"edit"` when [HTTP rules and cookie sessions](#http-rules-and-cookie-sessions-on-a-load-balancer) can be added and
+  changed, `"clear"` when the operator has closed the offer and existing ones can only stay or be removed. It is absent
+  when the site has not offered them and for a caller without `project:cloud_resource:manage`. It does not depend on
+  `LOAD_BALANCER` in `resourceTypes`, which is for new balancers. A save checks the offer itself.
 
 `GET /api/v1/init/{projectId}` includes `menu.hiddenServices` when the operator hides services across the site.
 Keep these pages hidden even when they have rows. A service missing from `menu.items` for lack of an offering can
@@ -1083,6 +1089,120 @@ Two paging shapes coexist under the `paging` field:
 - **Cursor list** — `paging: { limit, offset, total, nextMarker?, prevMarker? }`
   (`CursorList`); pass the returned `nextMarker` back as `after` to page forward, and `prevMarker` as `before` to go back
   to the page right before this one, where the route takes it.
+
+### HTTP rules and cookie sessions on a load balancer
+
+From [API level](#api-level) 12, `UPDATE_CONFIG` takes ordered host and path rules on `http` and `https` listeners and
+cookie sessions on HTTP pools. The level says that the replica which answered knows them, not that the site offers them.
+Before you send any:
+
+1. Read the level on **every** replica. An older one drops rules it does not know when it saves.
+2. Read `GET /api/v1/project/{id}/resource-types` and take the entry whose `serviceId` is the balancer's. Without
+   `lbHttpRouting` there, the site does not offer rules or you may not manage them; `"clear"` allows removal only.
+
+A person or token that may manage the project's cloud resources (`project:cloud_resource:manage`) then does this.
+Reading the row needs `project:cloud_resource:read`.
+
+1. Create a load balancer without rules (`POST /api/v1/project/{id}/cloud`, see [Route groups](#route-groups)), or take an
+   existing one. A create answers `202` with the row: poll
+   `GET /api/v1/project/{id}/cloud/{resourceId}` with the `id` of that row until `status` is `ACTIVE`.
+2. For HTTPS, upload or issue certificates and wait until they are active. `GET .../certificates` has their ids. The order
+   in a listener matters: the first certificate also serves clients that send no server name or one that none covers.
+3. Read the row. Inside the response's `data`, the configuration is `data.loadbalancer`. Copy its `listeners` and `pools`
+   into `expected` exactly as read, with `null`, `address`, `stamp` and `certFiles` where the row has them. On a new
+   balancer both are `null`.
+4. Send both lists whole to `POST /api/v1/project/{id}/cloud/{resourceId}/action`. The action's row is directly in `data`,
+   not in `data.result`:
+
+```json
+{
+  "action": "UPDATE_CONFIG",
+  "data": {
+    "expected": {"listeners": null, "pools": null},
+    "listeners": [
+      {"port": 80, "protocol": "http", "pool": "closed", "rules": [
+        {"host": "shop.example.org", "action": "redirect_https"}
+      ]},
+      {"port": 443, "protocol": "https", "pool": "closed", "certificates": ["shop-id", "assets-id"], "rules": [
+        {"host": "shop.example.org", "path": "/api/import", "action": "fixed", "status": 503},
+        {"host": "shop.example.org", "pathPrefix": "/api", "action": "forward", "pool": "api"},
+        {"host": "assets.example.org", "action": "forward", "pool": "api"},
+        {"host": "shop.example.org", "action": "forward", "pool": "web"}
+      ]}
+    ],
+    "pools": [
+      {"name": "closed", "protocol": "http", "members": []},
+      {"name": "api", "protocol": "http", "members": [{"serverId": "101", "port": 8080}],
+       "healthCheck": {"type": "http", "path": "/ready"}},
+      {"name": "web", "protocol": "http", "members": [{"serverId": "102", "port": 80}, {"serverId": "103", "port": 80}],
+       "healthCheck": {"type": "http", "path": "/ready"}, "sessionPersistence": {"type": "cookie", "timeout": 1800}}
+    ]
+  }
+}
+```
+
+5. `200` means saved, not in service. Poll the row until its lists are the ones you sent, with the platform's defaults and
+   resolved fields added, and `converged` is `true`. `ACTIVE` does not say so, and during a rollout the two appliances of a
+   pair can differ. `GET_HEALTH` is another question: which members take traffic, those of pools that only a rule names
+   included.
+
+**Rules.** At most 16 on a listener, tried in order; the first match decides and nothing after it is tried. A rule has an
+`action` and a `host`, a `path` or `pathPrefix`, or a host and one of the two; all it has must match. Any other key, and
+one that is `null` or empty, is a `400`. Two rules of a listener cannot have the same conditions. There are no conditions
+on headers, methods or the query. Rules route requests; they do not decide who may send one.
+
+- `host`: one DNS name in lower case, without wildcard, port or trailing dot, and no IP address. It is compared with the
+  request's `Host`, whose case and port do not count, and not with the TLS server name. A listener with rules answers
+  `400` to a request with more than one `Host`.
+- `path` is the exact path. `pathPrefix` matches whole segments: `/api` takes `/api` and `/api/v1`, not `/apix`. Both are
+  compared with the path as sent: case counts, the query does not, and nothing is decoded, so `/api%2Fv1` is not under
+  `/api`. Each is 1 to 200 letters, digits and `/ . _ ~ -`, starts with `/` and has no `//` and no `.` or `..` segment.
+  Only the prefix `/` ends in a slash.
+- `"action": "forward"` with `pool`, an HTTP pool of this balancer. When no server of it is up or it has none, the answer is
+  `503`; no later rule and no other pool is tried.
+- `"action": "redirect_https"` with a `host`, on an `http` listener, when the balancer has an `https` listener on port 443.
+  The answer is `308` to `https://` and that host, with the path and query kept.
+- `"action": "fixed"` with `status` `200`, `403`, `404` or `503`: that status and one fixed word as plain text.
+- A request that no rule matches goes to the listener's `pool`, which stays required. Give it a pool without members to
+  answer `503`.
+
+**Certificates.** When you add or change an HTTPS rule with a `host`, move it, or change the certificates of its listener,
+one certificate of that listener must be issued, in date and valid for the host (`400` otherwise). For `redirect_https` it
+is the listener on port 443.
+
+**Cookie sessions.** `"sessionPersistence": {"type": "cookie", "timeout": 1800}` on a pool keeps a client on the server
+it first reached while that server is up. `timeout` is the idle time in seconds, 1 to 86400; `0` or absent means 10800.
+The pool must be an HTTP pool that listeners or `forward` rules use, all of them `http` or all of them `https`; on `https`
+the cookie is `Secure`. It is named `PCLB_` and the pool's name, and is not passed on to your servers. It is a routing
+hint, not an identity, and it does not copy a session from one server to another. A `source_ip` session is kept in the
+memory of one appliance and is lost at a reload and when the address moves. When you remove the last listener or rule that
+uses a cookie pool, remove its `sessionPersistence` or the pool in the same request, or the answer is `400`.
+
+**When the offer is closed** (`lbHttpRouting: "clear"`), saved rules and cookies keep working, and members, health checks
+and certificates can still change. Each listener, by port and protocol, may keep any of its rules in the order they have:
+`[A, B, C]` can become `[A, C]` or `[]`, not `[C, A]`, and no rule can be edited or added. A cookie session can be removed,
+not added or given another timeout. Anything else answers `409`.
+
+| Answer | Meaning | What to do |
+|---|---|---|
+| `400` | A rule, cookie, `expected`, member or certificate is wrong, or the configuration is too large. For a rule or cookie the message has the number of the listener, rule or pool, not the value you sent | Correct the request |
+| `409` | `expected` is missing or no longer what is saved, the offer is closed, another change is running, or a certificate is still being issued | Read the row, put your change into what it says now and send that with the new `expected` |
+| `503` | The site has no key for certificates, or its compute service cannot be reached | Ask the operator, or try later |
+
+After a lost answer read the row first: the change may be saved, and sending the same body again is then a `409`. To undo a
+change, send the earlier `listeners` and `pools` with a fresh `expected`. Putting a rule or cookie back is an addition and
+needs the offer open. A disabled or suspended project can read the row and use `GET_HEALTH`, but its configuration cannot
+change and a waiting change is not applied before the project is active again.
+
+Rules, cookies, health checks and certificates have no charge and no quota of their own. A balancer costs what its
+appliances and address cost: the meters `instance`, `instance_traffic`, `volume` and `floating_ip`.
+
+The balancer of a Kubernetes cluster takes no rules: its configuration comes from the cluster's Services. There,
+route hosts and paths with an `HTTPRoute` ([managed-k8s-gateway-api.md](managed-k8s-gateway-api.md)).
+
+Do not run replicas below level 12 next to newer ones, and do not go back below it, while a balancer has rules or cookies:
+an older version can drop them at its next write and send everything to the listener's `pool`. Remove them first and wait
+for `converged`.
 
 ### Route groups
 
@@ -1844,13 +1964,16 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   a missing list or an unknown field, returns `400`. A mismatch with the stored
   configuration under the balancer lock returns `409` without saving or applying the change. Read again
   and review the new plan; do not retry the stale edit. This compares configuration, not whether each
-  appliance is serving it. Omit `expected` for an unconditional replacement.
+  appliance is serving it. Omit `expected` for an unconditional replacement, which is possible only while neither
+  the saved nor the new configuration has HTTP rules or a cookie session. With one on either side, also when the
+  change removes the last of them, a body without `expected` answers `409`.
   - A **listener**: `port`; `protocol`, what clients are spoken to in, `tcp`, `tls`, `http`, `https` or `udp`
     (absent: its pool's); `certificates`, for `tls` and `https` (below); `pool`;
     `sourceRanges`, IPv4 networks or addresses, at most 512 characters together (`400` past that), absent or empty
     for any address; `connectionLimit`, 1 to 20000 connections open at a time (absent: no limit of its own; 20000
     is what the load balancer holds in all); `timeoutClientData`, milliseconds a client's connection may stay idle,
-    1000 to 86400000 (absent: 60 s). One port holds one listener.
+    1000 to 86400000 (absent: 60 s); `rules`, for `http` and `https`
+    ([HTTP rules](#http-rules-and-cookie-sessions-on-a-load-balancer)). One port holds one listener.
   - A **pool**: `name`; `protocol`, what its servers are spoken to in, `tcp`, `http` or `udp` (absent: what its first
     listener needs, `http` when none says); `algorithm` `roundrobin`, `leastconn` or `source`; `members`
     (`serverId`, `port`, `weight` 1 to 256); `healthCheck`; `proxyProtocol` (boolean) with `proxyVersion` `1` or
@@ -1858,7 +1981,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     header too; one with `healthCheck.port` carries none, the same port number included, so that port must answer
     a plain connection); `sessionPersistence` `{type: "source_ip", timeout}`,
     which keeps a client address on the server it first reached until `timeout` seconds pass without a new
-    connection from it (1 to 86400, absent: 10800); `timeoutMemberConnect` and `timeoutMemberData`, milliseconds
+    connection from it (1 to 86400, absent: 10800), or `{type: "cookie", timeout}`
+    ([HTTP rules](#http-rules-and-cookie-sessions-on-a-load-balancer)); `timeoutMemberConnect` and `timeoutMemberData`, milliseconds
     a server may take to accept a connection (absent: 2 s) and a connection to it may stay idle (absent: 60 s),
     1000 to 86400000 each.
   - A **health check**: `type` `tcp` (a connection; also what an absent `healthCheck` means), `http` or `https`
@@ -2094,7 +2218,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   address) and, for a pair, `appliances` as just read. A member the stored configuration holds and the running
   HAProxy does not has `status` `NOT LOADED`; the answer then also has `notLoaded` (the listeners HAProxy does not
   run, each as `port` or `address:port`) and `message`; a listener that waits for its certificate is in
-  `waitingForCertificate` instead. A member whose server left has `status` `""`.
+  `waitingForCertificate` instead. A member whose server left has `status` `""`. Like every action it needs
+  `project:cloud_resource:manage`.
 
 Project invitations (`/api/v1/project-invites`, customer realm):
 
@@ -3703,13 +3828,13 @@ its resources on this provider are not billed until it is proved again, and that
 {"service":"database","offered":false}
 ```
 
-Except for `server-import` and `server-media`, `false` adds the name to `config.notOffered`; `true` removes it. You can set the initial list when you register a provider.
+Except for `server-import`, `server-media` and `load-balancer-http`, `false` adds the name to `config.notOffered`; `true` removes it. You can set the initial inverse list when you register a provider.
 After that, only the offer route changes it. The API returns the updated provider (`200`) and records
 changes in the audit log. An invalid body or a product of another provider returns `400`; a missing provider returns `404`.
 
 | Provider | Service names | Exceptions |
 |---|---|---|
-| Proxmox | `compute`, `volume`, `load-balancer`, `server-import`, `server-media` | `server-import` sets `config.migration.customerFiles` (default `false`) and requires `compute` for new servers. `server-media` is off by default and [has its own qualification checks](customer-iso.md). Cluster workers, volumes and balancers requested by a cluster continue. |
+| Proxmox | `compute`, `volume`, `load-balancer`, `server-import`, `server-media`, `load-balancer-http` | `server-import` sets `config.migration.customerFiles` (default `false`) and requires `compute` for new servers. `server-media` is off by default and [has its own qualification checks](customer-iso.md). `load-balancer-http` is a separate opt-in for tenant rules and cookie sessions. Cluster workers, volumes and balancers requested by a cluster continue. |
 | Kubernetes | `kubernetes`, `kubernetes-gpu` | `kubernetes` stops new clusters only. `kubernetes-gpu` stops new GPU groups and increases to their node count or autoscaling maximum. Scaling within that maximum and upgrades still work. Neither switch installs GPU support. |
 | Databases | `database` | A restore from a backup is allowed. |
 | Sandbox | `sandbox`, `functions` | Separate switches. A function can still deploy, wake and scale. |
@@ -3717,6 +3842,8 @@ changes in the audit log. An invalid body or a product of another provider retur
 | TrueNAS | `shares` | Existing shares stay usable. |
 | PowerDNS or hosted DNS | `dns` | Existing zones keep working, including record edits and token changes. |
 | Registry | `registry` | Refuse a user or cluster token only if the project has neither images nor a current or revoked customer token on this registry. If either check fails, allow the request. Build logins keep working and do not count. |
+
+For HTTP routing, send `{"service":"load-balancer-http","offered":true}` for the Proxmox compute provider. The response reflects `config.lbHttpRouting`, which starts absent. Closing an enabled offer stores `false`; repeating the current value writes nothing, including closing a never-enabled offer. Create and connection saves cannot set the flag. Closing leaves existing traffic alone and permits removal of individual rules in their original order and removal of cookie sessions, not additions, edits or reordering. See [prerequisites and rollback](cloud-integration.md#enable-http-routing-for-tenant-load-balancers).
 
 A refused order returns `403`, for example `Servers are not offered at this location.` This does not change `config.services`, the client menu or metering.
 

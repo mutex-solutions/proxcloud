@@ -23,6 +23,14 @@ Each provider keeps its choices through a managed services update. The upgrade d
 
 **Servers from disk files** is off by default. Set up an import store and [the Linux repair CD](migration.md) on the ISO store before turning it on. Leave **Servers** and compute sync on. Customers then see **From a disk file** on Create server. The repair CD alone does not open this option.
 
+## HTTP routing and cookie sessions
+
+This separate Proxmox offer is off by default. Use **New resources > HTTP routing and cookie sessions** on the compute provider after upgrading all API, job, sync and apply processes and consoles. Verify API level 12 or later on every replica and publish the current Debian 13 or Ubuntu 26.04 appliance image on every placement node. Replace incompatible pairs and migrate incompatible singles to new load balancers before enabling the offer. See the [load-balancer operator prerequisites and rollback steps](https://github.com/mutex-solutions/proxcloud/blob/main/docs/cloud-integration.md#enable-http-routing-for-tenant-load-balancers).
+
+Closing does not change live traffic or stop ordinary load balancer orders. Customers can remove individual rules without changing the remaining rules or their order, and can remove cookie sessions. New rules, edits, reordering and new or changed cookie sessions are refused. Public HTTP routing is not access control. For managed Kubernetes, use [Gateway API HTTPRoutes](https://github.com/mutex-solutions/proxcloud/blob/main/docs/managed-k8s-gateway-api.md#several-hosts-and-paths-on-one-public-port); this switch does not affect cluster load balancers.
+
+To roll back, close the offer, pause unrelated edits and move traffic or make the default pools safe. Remove rules and cookie sessions on the new version and verify that both appliances of each pair and every single have applied the reduced configuration. Drain writers before downgrading; never downgrade with active HTTP policy.
+
 ## Disable a provider
 
 To refuse every new order on a provider at once, open its **Configuration** tab, set **Status** to **Disabled** and save. Customers get `503` with `This location takes no new work now.`

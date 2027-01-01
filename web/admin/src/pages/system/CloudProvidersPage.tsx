@@ -90,6 +90,7 @@ export type CloudProvider = {
     regions?: Record<string, unknown>
     services?: Record<string, Record<string, boolean>>
     notOffered?: string[]
+    lbHttpRouting?: boolean // Proxmox only: absent until first enabled; written by the offer route.
     auth?: Record<string, unknown>
     // ceph-s3 provider fields (config.provider === "ceph-s3")
     s3Endpoint?: string

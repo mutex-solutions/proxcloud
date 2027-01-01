@@ -788,13 +788,16 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 	wasConverged := lb.Converged
 	lb.Converged = false
 	lb.waiting = false
+	if !lb.validHTTPPolicy() {
+		return nil
+	}
 	ps, err := h.pveFor(es)
 	if err != nil {
-		return err
+		return lb.applianceErr(err)
 	}
 	vms, err := lbVMs(ctx, ps)
 	if err != nil {
-		return err // nothing is known, so nothing changes
+		return lb.applianceErr(err) // nothing is known, so nothing changes
 	}
 	lbLeftUnseen(ctx, ps, vms, lb)
 	if lb.ServerID == "" {
@@ -802,7 +805,7 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 			return nil
 		}
 		if building, err := h.lbTakeBack(ctx, es, proj, ps, cr.ExternalID, lb); err != nil || building {
-			return err
+			return lb.applianceErr(err)
 		}
 	}
 	vm, listed := vms[lb.ServerID]
@@ -823,7 +826,7 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 	}
 	// cluster/resources lags a just-started VM by seconds; what to do here depends on the state itself.
 	if st, err := ps.C.GetVMStatus(ctx, vm.Node, vm.VMID); err != nil {
-		return err
+		return lb.applianceErr(err)
 	} else if vm.Status = st.Status; st.QMPStatus == "paused" {
 		vm.Status = "paused"
 	}
@@ -835,13 +838,13 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 		}
 		lb.Status, lb.StatusMessage = lbStatusDown, "The load balancer's VM is stopped; starting it"
 		if up, serr := ps.C.StartVM(ctx, vm.Node, vm.VMID); serr != nil {
-			return serr
+			return lb.applianceErr(serr)
 		} else if up != "" {
-			return ps.C.WaitTask(ctx, up)
+			return lb.applianceErr(ps.C.WaitTask(ctx, up))
 		}
 		return nil
 	default: // paused with a suspended project, or in transition
-		lb.Status, lb.StatusMessage = lbStatusDown, "The load balancer's VM is "+vm.Status
+		lb.Status, lb.StatusMessage = lbStatusDown, "The load balancer's VM is "+lb.applianceDetail(vm.Status, "not running")
 		return nil
 	}
 	// A member whose server left drops out of the config but stays in the row, marked, for the tenant.
@@ -861,13 +864,17 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 	}
 	certs, ok := h.lbApplyCerts(ctx, proj, lb)
 	config := pve.RenderHAProxy(lb.LBSpec)
+	if !lb.httpConfigFits(config) {
+		return nil
+	}
 	hash := lbHash(config)
 	if lb.AppliedHash != "" && (!ok || (hash != lb.AppliedHash && lb.Status == lbStatusDown)) {
 		// It serves the config of before, or should: nothing is pushed without the certificates, and a change may have to
 		// wait. DOWN can be of the pass that started the VM, and it would stay for as long as that lasts.
 		serving, why, err := ps.HAProxyServing(ctx, vm.Node, vm.VMID, lb.AppliedHash)
+		why = lb.applianceDetail(why, "HAProxy is not serving the last configuration")
 		if err != nil {
-			slog.Warn("load balancer: state", "project", proj.ID, "lb", lb.ID, "err", err)
+			slog.Warn("load balancer: state", "project", proj.ID, "lb", lb.ID, "err", lb.applianceErr(err))
 			why = "The load balancer's VM does not answer"
 		}
 		switch {
@@ -891,9 +898,10 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 		// the certificate files the config names: HAProxy serves from memory while one is damaged or gone and would
 		// not start again, so the push below writes it again while nothing is down yet.
 		serving, why, err := ps.HAProxyServing(ctx, vm.Node, vm.VMID, hash, certs...)
+		why = lb.applianceDetail(why, "HAProxy is not serving the last configuration")
 		switch {
 		case err != nil:
-			slog.Warn("load balancer: state", "project", proj.ID, "lb", lb.ID, "err", err)
+			slog.Warn("load balancer: state", "project", proj.ID, "lb", lb.ID, "err", lb.applianceErr(err))
 			return nil
 		case serving:
 			// A sourceRanges-only update changes firewall rules without
@@ -903,8 +911,8 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 				if err := h.lbStillEnabled(ctx, proj); err != nil {
 					return err
 				}
-				if err := ps.SetLBRules(ctx, vm.Node, vm.VMID, pve.LBListenerRules(lb.Listeners, nil)); err != nil {
-					return err
+				if err := ps.SetLBRules(ctx, vm.Node, vm.VMID, lb.listenerRules(nil)); err != nil {
+					return lb.applianceErr(err)
 				}
 			}
 			lb.Status, lb.StatusMessage, lb.CertGenerations = lbStatusActive, "", lb.certGens
@@ -917,16 +925,20 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 	if err := h.lbStillEnabled(ctx, proj); err != nil {
 		return err
 	}
-	if err := ps.SetLBRules(ctx, vm.Node, vm.VMID, pve.LBListenerRules(lb.Listeners, nil)); err != nil {
-		return err
+	if err := ps.SetLBRules(ctx, vm.Node, vm.VMID, lb.listenerRules(nil)); err != nil {
+		return lb.applianceErr(err)
 	}
-	// The log has one line for the push: taken, or held or refused with the class of the reason. The reason itself
-	// is the guest's own words, which may quote a config: it goes into the row's message and not into the log.
+	if lb.tenantHTTPPolicy() {
+		if err := h.lbStillEnabled(ctx, proj); err != nil {
+			return err
+		}
+	}
+	// Log the class, never the guest's words, which may quote a config.
 	wrote, err := ps.PushHAProxy(ctx, vm.Node, vm.VMID, config, certs...)
 	if wrote > 0 {
 		slog.Info("load balancer: push taken", "lb", lb.ID, "vm", lb.ServerID, "push", "certificates", "role", "single", "position", 1, "of", 1)
 	}
-	if err = lbPushErr(lb.ID, lb.ServerID, err); err != nil {
+	if err = lbPushErr(lb, lb.ServerID, err); err != nil {
 		held := errors.Is(err, pve.ErrLBNotReady)
 		if held {
 			slog.Warn("load balancer: push held", "lb", lb.ID, "vm", lb.ServerID, "push", "haproxy", "role", "single", "class", pve.LBHoldClass(err))
@@ -980,9 +992,9 @@ func (h *Handler) pveLoadBalancerAction(w http.ResponseWriter, r *http.Request, 
 		} else if due {
 			h.lbCertDeliverSoon(context.WithoutCancel(ctx), proj, es.ID, cr.ExternalID)
 		}
-		fresh, err := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, cr.ExternalID)
-		if err != nil || fresh == nil {
-			h.fail(w, httpx.NotFound("Resource not found"))
+		fresh, err := h.lbReadAgain(ctx, es, proj, cr)
+		if err != nil {
+			h.fail(w, err)
 			return true
 		}
 		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, fresh)
@@ -1036,7 +1048,7 @@ func (h *Handler) pveLoadBalancerAction(w http.ResponseWriter, r *http.Request, 
 			return true
 		}
 		if err != nil {
-			slog.Warn("load balancer: health", "project", proj.ID, "lb", cr.ExternalID, "err", err)
+			slog.Warn("load balancer: health", "project", proj.ID, "lb", cr.ExternalID, "err", lb.applianceErr(err))
 			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "The load balancer's VM did not answer"))
 			return true
 		}
@@ -1062,6 +1074,9 @@ func lbUDPNeedsPair(spec pve.LBSpec, ha bool) string {
 // the reason, a protocol the model knows and no appliance serves yet among them.
 func lbSpecOfRequest(data map[string]any) (pve.LBSpec, error) {
 	var spec pve.LBSpec
+	if err := lbHTTPShape(data); err != nil {
+		return spec, err
+	}
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return spec, err
@@ -1124,7 +1139,23 @@ func lbCheckExpected(cr *cloud.CloudResource, expected map[string]any) error {
 	return nil
 }
 
-// pveLBUpdateConfig replaces a balancer's listeners, pools and members after checking every member.
+// lbReadAgain reads the row of cr once more and answers 404 unless it is still the same tenant balancer of the project.
+func (h *Handler) lbReadAgain(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource) (*cloud.CloudResource, error) {
+	fresh, err := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, cr.ExternalID)
+	if err != nil {
+		return nil, err
+	}
+	if !resourceOwnedBy(fresh, proj.ID) || fresh.ID != cr.ID || fresh.Type != cloud.TypeLoadBalancer {
+		return nil, httpx.NotFound("Resource not found")
+	}
+	if herr := lbClusterGuard(fresh); herr != nil {
+		return nil, herr
+	}
+	return fresh, nil
+}
+
+// pveLBUpdateConfig replaces a balancer's listeners, pools and members after checking every member. A change to or from
+// HTTP rules or cookies needs expected, and new ones need the provider's offer (cloud_lb_http.go).
 func (h *Handler) pveLBUpdateConfig(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, data map[string]any) error {
 	spec, err := lbSpecOfRequest(data)
 	if err != nil {
@@ -1142,7 +1173,7 @@ func (h *Handler) pveLBUpdateConfig(ctx context.Context, es *externalservice.Ext
 		return ps, nil
 	}
 	var ps *pve.Service
-	if expected == nil { // Keep the unguarded path's provider check in its original order.
+	if expected == nil && !spec.HasHTTPPolicy() { // Keep the unguarded path's provider check in its original order.
 		if ps, err = pveFor(); err != nil {
 			return err
 		}
@@ -1155,21 +1186,32 @@ func (h *Handler) pveLBUpdateConfig(ctx context.Context, es *externalservice.Ext
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "This load balancer is being changed. Try again in a moment")
 	}
 	defer release()
-	fresh, err := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, cr.ExternalID)
+	fresh, err := h.lbReadAgain(ctx, es, proj, cr)
 	if err != nil {
 		return err
-	}
-	if fresh == nil {
-		return httpx.NotFound("Resource not found")
 	}
 	lb, err := lbOfRow(fresh)
 	if err != nil {
 		return err
 	}
-	if expected != nil {
-		if err := lbCheckExpected(fresh, expected); err != nil {
+	if expected == nil && (spec.HasHTTPPolicy() || lb.HasHTTPPolicy()) {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict,
+			"A load balancer with HTTP rules or cookie sessions changes only from its current configuration. Read it, then send its listeners and pools as expected")
+	}
+	if err := lbCheckExpected(fresh, expected); err != nil {
+		return err
+	}
+	adds := lbHTTPAdds(lb.LBSpec, spec)
+	stillAllowed := func(ctx context.Context) error {
+		if err := h.lbTakesEdits(ctx, proj); err != nil || !adds {
 			return err
 		}
+		return h.lbHTTPOffered(ctx, fresh.ServiceID)
+	}
+	if err := stillAllowed(ctx); err != nil {
+		return err
+	}
+	if ps == nil {
 		if ps, err = pveFor(); err != nil {
 			return err
 		}
@@ -1179,7 +1221,8 @@ func (h *Handler) pveLBUpdateConfig(ctx context.Context, es *externalservice.Ext
 	}
 	vms, err := lbVMs(ctx, ps)
 	if err != nil {
-		return upstreamErr(computeBackend, err)
+		next := &loadBalancer{LBSpec: spec}
+		return upstreamErr(computeBackend, next.applianceErr(lb.applianceErr(err)))
 	}
 	pool := ps.PoolFor(proj.ID)
 	for i := range spec.Pools {
@@ -1215,8 +1258,18 @@ func (h *Handler) pveLBUpdateConfig(ctx context.Context, es *externalservice.Ext
 		} else if why != "" {
 			return httpx.NewError(http.StatusConflict, http.StatusConflict, why)
 		}
-		if len(pve.RenderHAProxyOn(lbSpecOnceIssued(spec, certs), lb.VIPs)) > pve.LBMaxConfig || len(pve.RenderLVS(spec, lb.VIPs)) > pve.LBMaxConfig {
+		if why := lbHTTPUncovered(lb.LBSpec, spec, certs, time.Now()); why != "" {
+			return httpx.BadRequest(why)
+		}
+		config := pve.RenderHAProxyOn(lbSpecOnceIssued(spec, certs), lb.VIPs)
+		if spec.HasHTTPPolicy() && !pve.LBHTTPFits(config) {
+			return httpx.BadRequest("This configuration is too large for a load balancer. Use fewer rules or members")
+		}
+		if len(config) > pve.LBMaxConfig || len(pve.RenderLVS(spec, lb.VIPs)) > pve.LBMaxConfig {
 			return httpx.BadRequest("This configuration is too large for a load balancer. Use fewer members")
+		}
+		if err := stillAllowed(ctx); err != nil { // the reads since the first look can have taken long
+			return err
 		}
 		lb.LBSpec, lb.Converged = spec, false
 		return h.lbSave(ctx, fresh, lb)

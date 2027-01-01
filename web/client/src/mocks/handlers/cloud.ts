@@ -1,5 +1,7 @@
 // Cloud resource endpoints: generic list/create/delete + the action verbs.
+import { hashKey } from "@tanstack/react-query"
 import { ApiError } from "@/lib/api"
+import type { CloudResource } from "@/lib/types"
 import type { PublicAddress } from "@/pages/network/reverse-names"
 import { on } from "../router"
 import { db } from "../db"
@@ -131,14 +133,29 @@ on("GET /project/:pid/cloud/:resourceId/records", ({ params }) => {
   }
 })
 
+const lbHooks = () => globalThis as {
+  __mockListeners?: unknown[] | null
+  __mockLB?: { serviceId?: string; pools?: unknown[] | null; ha?: boolean; converged?: boolean }
+  __lbConfig?: unknown
+}
+
+function mockLBRow(r: CloudResource) {
+  const lb = r.data?.loadbalancer
+  if (!lb) return r
+  const { __mockLB, __mockListeners } = lbHooks()
+  const { serviceId = r.serviceId, ...override } = __mockLB ?? {}
+  if (lb.cluster) return { ...r, serviceId }
+  return { ...r, serviceId, data: { ...r.data, loadbalancer: { ...lb, ...override,
+    ...(__mockListeners !== undefined && { listeners: __mockListeners }),
+  } } }
+}
+
 on("GET /project/:pid/cloud/:resourceId", ({ params }) => {
   const r = db.cloud.find((x) => x.id === params.resourceId)
   // __mockServerGpu: a spec's stand-in for data.server.gpu.
   const cards = (globalThis as { __mockServerGpu?: unknown }).__mockServerGpu
   if (cards && r?.type === "SERVER") return { data: { ...r, data: { ...r.data, server: { ...r.data?.server, gpu: cards } } } }
-  // __mockListeners: what somebody else saved on the load balancer while a spec has its page open.
-  const listeners = (globalThis as { __mockListeners?: unknown[] }).__mockListeners
-  if (listeners && r?.type === "LOAD_BALANCER") return { data: { ...r, data: { ...r.data, loadbalancer: { ...r.data?.loadbalancer, listeners } } } }
+  if (r?.type === "LOAD_BALANCER") return { data: mockLBRow(r) }
   // A server read carries its monthly price, as the API attaches it.
   const flavor = r?.type === "SERVER" ? r.data?.server?.flavor : undefined
   if (!r || !flavor) return { data: r }
@@ -539,10 +556,18 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
       if (r?.data?.loadbalancer) Object.assign(r.data.loadbalancer, { replacing: new Date().toISOString(), replaceFault: undefined })
       return { data: r }
     // The row then holds what was asked, as the API stores it.
-    case "UPDATE_CONFIG":
-      ;(globalThis as { __lbConfig?: unknown }).__lbConfig = data // what the page sent, for the e2e spec
-      if (r?.data?.loadbalancer) Object.assign(r.data.loadbalancer, { listeners: data?.listeners ?? [], pools: data?.pools ?? [] })
-      return { data: r }
+    case "UPDATE_CONFIG": {
+      const hooks = lbHooks()
+      hooks.__lbConfig = data
+      if (!r?.data?.loadbalancer) return { data: r }
+      const lb = mockLBRow(r).data?.loadbalancer
+      if (data?.expected && hashKey([data.expected]) !== hashKey([{ listeners: lb.listeners ?? null, pools: lb.pools ?? null }]))
+        throw new ApiError(409, 409, "The load balancer configuration changed since it was read.")
+      r.data.loadbalancer = { ...lb, listeners: data?.listeners ?? [], pools: data?.pools ?? [] }
+      delete hooks.__mockListeners
+      if (hooks.__mockLB) delete hooks.__mockLB.pools
+      return { data: mockLBRow(r) }
+    }
 
     // Networks / routers / ports / security groups
     case "GET_SERVERS": return ok(db.cloud.filter((x) => x.type === "SERVER"))

@@ -1351,7 +1351,7 @@ function PowerDNSTest({ id }: { id: string }) {
 }
 
 const products: Record<string, Record<string, string>> = {
-  proxmox: { compute: "Servers", "server-import": "Servers from disk files", "server-media": "Servers from customer ISOs", volume: "Volumes", "load-balancer": "Load balancers" },
+  proxmox: { compute: "Servers", "server-import": "Servers from disk files", "server-media": "Servers from customer ISOs", volume: "Volumes", "load-balancer": "Load balancers", "load-balancer-http": "HTTP routing and cookie sessions" },
   kamaji: { kubernetes: "Kubernetes clusters", "kubernetes-gpu": "GPU node groups" },
   dbaas: { database: "Databases" },
   sandbox: { sandbox: "Sandboxes", functions: "Functions" },
@@ -1366,8 +1366,12 @@ const products: Record<string, Record<string, string>> = {
 function OffersTab({ id, provider }: TabProps) {
   const save = useEsSave(id)
   const kind = provider.config?.provider ?? ""
-  // Both are off until the operator turns them on, unlike the others.
-  const optIn: Record<string, boolean | undefined> = { "server-import": provider.config?.migration?.customerFiles, "server-media": provider.config?.media?.offered }
+  // These are off until the operator turns them on, unlike the other offers.
+  const optIn: Record<string, boolean | undefined> = {
+    "server-import": provider.config?.migration?.customerFiles,
+    "server-media": provider.config?.media?.offered,
+    "load-balancer-http": provider.config?.lbHttpRouting,
+  }
   return (
     <Card>
       <CardHeader>
@@ -1388,7 +1392,9 @@ function OffersTab({ id, provider }: TabProps) {
               checked={service in optIn ? optIn[service] === true : !provider.config?.notOffered?.includes(service)}
               disabled={save.isPending}
               onCheckedChange={(offered) => {
-                if (!offered && !window.confirm(`Turn off “${label}” for new orders on ${provider.name ?? id}? Existing resources keep running.`)) return
+                if (!offered && !window.confirm(service === "load-balancer-http"
+                  ? `Close “${label}” on ${provider.name ?? id}? Existing rules and cookie sessions keep working and can still be removed.`
+                  : `Turn off “${label}” for new orders on ${provider.name ?? id}? Existing resources keep running.`)) return
                 const licence = service === "server-media" && offered
                 if (licence && !window.confirm(`Turn on “${label}” on ${provider.name ?? id}?\n\nCustomers must hold their own licence for what they install. You must separately meet each vendor's terms for hosted use; some do not allow it without an agreement. OK confirms that you have checked this.\n\nProxCloud then checks the nodes and the ISO storage, where it writes and deletes a small test ISO.`)) return
                 save.mutate({ path: `/admin/service/${id}/offer`, body: { service, offered, ...(licence ? { acceptedLicence: true } : {}) } })
@@ -1401,6 +1407,7 @@ function OffersTab({ id, provider }: TabProps) {
         {kind === "kamaji" && <Note>Turning off GPU node groups also blocks increases to their node count or autoscaling maximum. Groups can still scale within that maximum.</Note>}
         {kind === "proxmox" && <Note>Servers from disk files require an import store and the Linux repair CD with its SHA-256 on the ISO store. Turning this off does not interrupt a copy.</Note>}
         {kind === "proxmox" && <Note>Servers from customer ISOs need the ISO settings on the Storage tab, where a check lists what is missing. Turning this off keeps the files and the servers.</Note>}
+        {kind === "proxmox" && <Note>Before enabling HTTP routing and cookie sessions, upgrade all API, job, sync and apply processes and consoles, and check that the load balancer appliances use compatible images. Closing the offer does not change live traffic. Customers can remove individual rules and cookie sessions, but cannot add, edit or reorder them.</Note>}
       </CardContent>
     </Card>
   )

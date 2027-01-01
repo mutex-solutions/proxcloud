@@ -747,6 +747,12 @@ cat md5.pem dsasha1.pem self.pem pss1.pem sha224.pem pss256.pem leaf.key rmd160.
 				t.Errorf("files of the guest that hold a key after the damaged files were put right:\n%s\nwant\n%s", got, inDir(fileA2, fileB))
 			}
 
+			// HTTP rules and cookie sessions in the same guest, with the two certificates in use; port 8443 serves HTTP
+			// meanwhile. A subtest with a time of its own, so that step 9 runs whatever fails or hangs in it.
+			t.Run("http rules", func(t *testing.T) {
+				lbHTTPBehaves(ctx, t, g, ps, https, tlsTCP, certs, []*x509.Certificate{certA2.Leaf, certB.Leaf})
+			})
+
 			// 9. The last listener that ends TLS goes: so do the certificate files, after the config without them is
 			// served.
 			plain := pve.LBSpec{Listeners: []pve.LBListener{{Port: 8443, Protocol: "tcp", Pool: "echo"}}, Pools: spec(fileA).Pools[1:]}

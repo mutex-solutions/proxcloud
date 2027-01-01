@@ -373,7 +373,7 @@ func TestLBPairApplyOrderAndStatus(t *testing.T) {
 		PrivateIP: "10.0.0.41", PrivatePrefix: 24, PublicIP: "203.0.113.11", VIPs: []string{"203.0.113.11"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.cloud.Insert(ctx, oneVM); err != nil {
+	if oneVM, err = h.cloud.Insert(ctx, oneVM); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.pveLBUpdateConfig(ctx, es, proj, oneVM, udp); err == nil || !strings.Contains(err.Error(), "UDP needs a high-availability load balancer") {
@@ -381,7 +381,11 @@ func TestLBPairApplyOrderAndStatus(t *testing.T) {
 	}
 	for id, want := range map[string]bool{"lb-one": false, "lb-abc": true} {
 		if want {
-			if err := h.pveLBUpdateConfig(ctx, es, proj, &cloud.CloudResource{ExternalID: id}, udp); err != nil {
+			row, err := h.cloud.FindByServiceIDAndExternalID(ctx, "svc", id)
+			if err != nil || row == nil {
+				t.Fatalf("%s: %v", id, err)
+			}
+			if err := h.pveLBUpdateConfig(ctx, es, proj, row, udp); err != nil {
 				t.Fatalf("a UDP listener on a pair: %v", err)
 			}
 		}

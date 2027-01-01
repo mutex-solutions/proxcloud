@@ -82,11 +82,27 @@ type LBPool struct {
 	TimeoutMemberData    int `json:"timeoutMemberData,omitempty"`
 }
 
-// LBPersistence keeps a client on the member it first reached. It is an object with a type, so that a cookie is a
-// new type later and not a new field.
+// LBCookiePersistence is the LBPersistence type HAProxy serves with a cookie of its own, on the customer's site. The
+// portal never reads or sets it.
+const LBCookiePersistence = "cookie"
+
+// LBPersistence keeps a client on the member it first reached. Cookie persistence requires an HTTP pool
+// reached only over HTTP or only over HTTPS, including both default and forward destinations.
 type LBPersistence struct {
-	Type    string `json:"type"`              // source_ip
-	Timeout int    `json:"timeout,omitempty"` // seconds without a connection after which a client is balanced afresh; 0 = lbPersistenceTimeout
+	Type    string `json:"type"`              // source_ip | cookie
+	Timeout int    `json:"timeout,omitempty"` // idle seconds; 0 = lbPersistenceTimeout
+}
+
+func (sp *LBPersistence) check() string {
+	switch {
+	case sp == nil:
+		return ""
+	case sp.Type != "source_ip" && sp.Type != LBCookiePersistence:
+		return "unsupported session persistence type"
+	case sp.Timeout < 0 || sp.Timeout > 86400:
+		return "session persistence timeout must be 1 to 86400 seconds, or empty"
+	}
+	return ""
 }
 
 // LBHealthCheck is how a pool's members are checked.
@@ -115,6 +131,8 @@ type LBListener struct {
 	// writes it out at the next change.
 	Protocol string `json:"protocol,omitempty"`
 	Pool     string `json:"pool"`
+	// Rules run in order on HTTP and HTTPS listeners. The first match wins; Pool is required for unmatched requests.
+	Rules []LBHTTPRule `json:"rules,omitempty"`
 	// Certificates are the certificates a tls or https listener presents, by id: the one whose names hold the name a
 	// client asks for (SNI), and the first one when none does or the client asks for no name.
 	Certificates []string `json:"certificates,omitempty"`
@@ -150,10 +168,11 @@ const (
 )
 
 var (
-	lbNameRe     = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
-	lbServerIDRe = regexp.MustCompile(`^[0-9]{1,9}$`)
-	lbAlgorithms = []string{"roundrobin", "leastconn", "source"}
-	lbChecks     = []string{"tcp", "http", "https", "tls-hello", "none"}
+	lbNameRe        = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
+	lbServerIDRe    = regexp.MustCompile(`^[0-9]{1,9}$`)
+	lbPoolProtocols = []string{"http", "tcp", "udp"}
+	lbAlgorithms    = []string{"roundrobin", "leastconn", "source"}
+	lbChecks        = []string{"tcp", "http", "https", "tls-hello", "none"}
 	// lbUDPChecks are the checks of a UDP pool: keepalived runs them, not HAProxy (lblvs.go).
 	lbUDPChecks = []string{"udp-connect", "tcp", "http", "none"}
 	// lbPayloadRe: a check's datagram, 1 to 128 bytes as hexadecimal digits.
@@ -221,7 +240,7 @@ func (s *LBSpec) Validate() string {
 		if p.Protocol == "" {
 			p.Protocol = cmp.Or(asked[p.Name], "http")
 		}
-		if !slices.Contains([]string{"http", "tcp", "udp"}, p.Protocol) {
+		if !slices.Contains(lbPoolProtocols, p.Protocol) {
 			return "Pool " + p.Name + ": protocol must be http, tcp or udp"
 		}
 		if p.Algorithm == "" {
@@ -282,13 +301,8 @@ func (s *LBSpec) Validate() string {
 		case !lbTimeoutOK(p.TimeoutMemberConnect) || !lbTimeoutOK(p.TimeoutMemberData):
 			return "Pool " + p.Name + ": member timeouts must be 1000 to 86400000 milliseconds (a second to a day), or empty"
 		}
-		if sp := p.SessionPersistence; sp != nil {
-			switch {
-			case sp.Type != "source_ip":
-				return "Pool " + p.Name + ": session persistence type must be source_ip"
-			case sp.Timeout < 0 || sp.Timeout > 86400:
-				return "Pool " + p.Name + ": session persistence timeout must be 1 to 86400 seconds, or empty"
-			}
+		if why := p.SessionPersistence.check(); why != "" {
+			return fmt.Sprintf("Pool %d: %s", i+1, why)
 		}
 		seen := map[string]bool{}
 		for j := range p.Members {
@@ -358,13 +372,16 @@ func (s *LBSpec) Validate() string {
 			return on + ": client timeout must be 1000 to 86400000 milliseconds (a second to a day), or empty"
 		}
 		l.VIP, l.CertFiles = "", nil
+		if len(l.Rules) == 0 {
+			l.Rules = nil
+		}
 		ranges, msg := lbSourceRanges(l.SourceRanges)
 		if msg != "" {
 			return on + ": " + msg
 		}
 		l.SourceRanges = ranges
 	}
-	return ""
+	return s.CheckHTTPPolicy()
 }
 
 // HasTLS: the spec holds a listener that ends TLS, which needs its certificates on the appliance.
@@ -526,8 +543,8 @@ func RenderHAProxy(s LBSpec) string { return RenderHAProxyOn(s, nil) }
 
 // RenderHAProxyOn renders the config. With vips, each listener binds its port on each of them, as an appliance of a
 // pair does: the standby binds addresses it does not hold (ip_nonlocal_bind), so a switch needs no reload. It works
-// from a stored row, so it trusts nothing a validation would have caught: a value off the lists or an unparsable
-// address is left out.
+// from a stored row, so it trusts nothing a validation would have caught. Invalid HTTP policy returns an empty
+// string; an unusable legacy listener or member is left out.
 func RenderHAProxyOn(s LBSpec, vips []string) string { return renderHAProxy(s, vips, "60s", "") }
 
 // RenderClusterHAProxy renders the config of a Kubernetes cluster's balancer: each listener binds its Service's own
@@ -563,10 +580,12 @@ func lbFrontendMode(l LBListener, p LBPool) (mode string, ok bool) {
 	return "", false
 }
 
-// renderHAProxy writes one frontend per listener, named by its port and never by its pool, that ends in its
-// default_backend: what chooses another pool later (a rule of a layer 7 listener) goes above that line and moves
-// nothing. A field at its default writes no line, so a config from before the field keeps its bytes.
+// renderHAProxy names frontends by listener, not by pool. A ruled frontend selects a backend before falling back
+// to its default pool. A config with no rules or cookies keeps its bytes.
 func renderHAProxy(s LBSpec, vips []string, idle, checks string) string {
+	if !lbHTTPRenderOK(s) {
+		return ""
+	}
 	var binds []string
 	for _, v := range vips {
 		if a, err := netip.ParseAddr(v); err == nil && a.Is4() {
@@ -589,6 +608,7 @@ func renderHAProxy(s LBSpec, vips []string, idle, checks string) string {
 		idx[p.Name] = i
 	}
 	backends := lbBackends(s.Pools)
+	var terminalBackends strings.Builder
 	listeners := 0
 	for _, l := range s.Listeners {
 		i, ok := idx[l.Pool]
@@ -622,20 +642,28 @@ func renderHAProxy(s LBSpec, vips []string, idle, checks string) string {
 		for _, a := range on {
 			fmt.Fprintf(&b, "  bind %s:%d%s\n", a, l.Port, tls)
 		}
-		fmt.Fprintf(&b, "  mode %s\n  default_backend %s\n", m, backends[i])
+		ruled := len(l.Rules) != 0
+		fmt.Fprintf(&b, "  mode %s\n", m)
+		if !ruled {
+			fmt.Fprintf(&b, "  default_backend %s\n", backends[i])
+		}
 		if m == "http" {
 			// Appended, not replaced: a value the client sent stays before it, so only the last one is the balancer's
 			// word (the guides say so; drill Q3-o1 of v0.11.1-rc.1). PROXY protocol is the address nobody can forge.
 			b.WriteString("  option forwardfor\n")
 		}
-		if l.Protocol == "https" { // whatever the client sent in the header: the member reads what the balancer saw
-			b.WriteString("  http-request set-header X-Forwarded-Proto https\n")
+		if ruled || l.Protocol == "https" { // replace whatever scheme the client sent
+			fmt.Fprintf(&b, "  http-request set-header X-Forwarded-Proto %s\n", l.Protocol)
 		}
 		if l.ConnectionLimit >= 1 && l.ConnectionLimit <= lbMaxConnections {
 			fmt.Fprintf(&b, "  maxconn %d\n", l.ConnectionLimit)
 		}
 		if t := l.TimeoutClientData; t != 0 && lbTimeoutOK(t) {
 			fmt.Fprintf(&b, "  timeout client %dms\n", t)
+		}
+		if ruled {
+			lbRenderHTTPRules(&b, &terminalBackends, name, l.Rules, idx, backends)
+			fmt.Fprintf(&b, "  default_backend %s\n", backends[i])
 		}
 	}
 	if listeners == 0 { // HAProxy refuses to start with no proxy
@@ -705,6 +733,10 @@ func renderHAProxy(s LBSpec, vips []string, idle, checks string) string {
 			}
 			fmt.Fprintf(&b, "  stick-table type ip size 100k expire %ds\n  stick on src\n", expire)
 		}
+		cookie := p.SessionPersistence != nil && p.SessionPersistence.Type == LBCookiePersistence
+		if cookie {
+			lbRenderCookie(&b, p, lbCookieSecure(s, p.Name))
+		}
 		if p.ProxyProtocol { // never check-send-proxy: a check on its own port reaches a plain health endpoint
 			extra = " send-proxy-v2"
 			if p.ProxyVersion == 1 {
@@ -720,9 +752,15 @@ func renderHAProxy(s LBSpec, vips []string, idle, checks string) string {
 			if w < 1 || w > 256 {
 				w = 1
 			}
-			fmt.Fprintf(&b, "  server %s %s:%d%s weight %d%s\n", lbServerName(m), addr, m.Port, check, w, extra)
+			name := lbServerName(m)
+			fmt.Fprintf(&b, "  server %s %s:%d%s weight %d%s", name, addr, m.Port, check, w, extra)
+			if cookie {
+				fmt.Fprintf(&b, " cookie %s", lbServerCookie(backends[i], name, m.Stamp))
+			}
+			b.WriteByte('\n')
 		}
 	}
+	b.WriteString(terminalBackends.String())
 	return b.String()
 }
 

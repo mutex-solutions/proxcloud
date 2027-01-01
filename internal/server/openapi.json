@@ -1642,7 +1642,8 @@
      "name": {"type": "string"}, "country": {"type": "string"}, "displayName": {"type": "string"},
      "serviceName": {"type": "string"}, "serviceId": {"type": "string"}, "region": {"type": "string"}, "provider": {"type": "string"},
      "resourceTypes": {"type": "array", "items": {"type": "string"}}, "location": {"type": "string"},
-     "s3Endpoint": {"type": "string"}, "s3Region": {"type": "string"}, "computeServiceId": {"type": "string"}
+     "s3Endpoint": {"type": "string"}, "s3Region": {"type": "string"}, "computeServiceId": {"type": "string"},
+     "lbHttpRouting": {"type": "string", "enum": ["edit", "clear"], "description": "HTTP rules and cookie sessions on the existing load balancers of this exact serviceId, a Proxmox compute service, for a caller who can manage cloud resources. edit: rules and cookies can be added and changed. clear: the offer is closed, existing ones can only stay or be removed. Absent: not offered, or the caller cannot manage. Every save checks the offer again."}
     }
    },
    "ProjectUsageStats": {
@@ -2437,6 +2438,98 @@
      "type": "object", "oneOf": [{"required": ["logins"]}, {"required": ["log"]}],
      "properties": {"log": {"type": "string"}, "logins": {"type": "array", "items": {"type": "object", "properties": {"label": {"type": "string"}, "user": {"type": "string"}, "password": {"type": "string"}}}}}
     },
+    "LoadBalancerHTTPRule": {
+     "type": "object", "required": ["action"], "additionalProperties": false,
+     "description": "API level 12. All conditions given must match. Rules are tried in list order and the first match decides; a request no rule matches goes to the listener's pool. Two rules of a listener cannot have the same conditions. Rules route requests; they are not access control.",
+     "properties": {
+      "host": {"type": "string", "maxLength": 253, "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", "not": {"pattern": "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\\.|$)){4}$"}, "description": "One lowercase DNS name, compared with the request's Host without case or port, not with SNI. No wildcard, IP address, port or trailing dot."},
+      "path": {"type": "string", "pattern": "^/[A-Za-z0-9._~/-]{0,199}$", "not": {"pattern": "//|/\\.{1,2}(/|$)"}, "description": "The exact raw path, case-sensitive, without the query. Nothing is decoded."},
+      "pathPrefix": {"type": "string", "pattern": "^/[A-Za-z0-9._~/-]{0,199}$", "not": {"pattern": "//|/\\.{1,2}(/|$)|[^/]/$"}, "description": "Whole path segments: /api matches /api and /api/v1, not /apix or /api%2Fv1. Only / itself ends in a slash."},
+      "action": {"type": "string", "enum": ["forward", "redirect_https", "fixed"]},
+      "pool": {"type": "string", "minLength": 1, "description": "forward: an HTTP pool of this load balancer. With no healthy server in it the answer is 503; no later rule is tried."},
+      "status": {"type": "integer", "enum": [200, 403, 404, 503], "description": "fixed: the status of a short plain-text answer."}
+     },
+     "anyOf": [{"required": ["host"]}, {"required": ["path"]}, {"required": ["pathPrefix"]}],
+     "not": {"required": ["path", "pathPrefix"]},
+     "oneOf": [
+      {"required": ["pool"], "not": {"required": ["status"]}, "properties": {"action": {"const": "forward"}}},
+      {"description": "308 to https on the rule's host, with the path and query kept. Only on an http listener, and the load balancer needs an https listener on port 443.", "required": ["host"], "not": {"anyOf": [{"required": ["pool"]}, {"required": ["status"]}]}, "properties": {"action": {"const": "redirect_https"}}},
+      {"required": ["status"], "not": {"required": ["pool"]}, "properties": {"action": {"const": "fixed"}}}
+     ]
+    },
+    "LoadBalancerListener": {
+     "type": "object", "required": ["port", "pool"],
+     "properties": {
+      "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+      "protocol": {"type": "string", "enum": ["tcp", "udp", "tls", "http", "https"], "description": "What clients speak. Absent: the pool's protocol; older rows can omit it."},
+      "pool": {"type": "string", "description": "Name of the pool that takes what no rule matches. Required with rules too; it can have no members, and then answers 503."},
+      "rules": {"type": "array", "maxItems": 16, "items": {"$ref": "#/components/schemas/LoadBalancerHTTPRule"}, "description": "Ordered rules of an http or https listener. Omitted from reads when there are none."},
+      "certificates": {"type": "array", "maxItems": 10, "items": {"type": "string"}, "description": "tls and https: 1 to 10 ids of this project's certificates, in order. SNI picks one; the first serves clients with no or an unknown name."},
+      "certFiles": {"type": "array", "items": {"type": "string"}, "description": "Set by the platform. Keep it in data.expected; it is ignored in the new list."},
+      "sourceRanges": {"type": "array", "items": {"type": "string"}, "description": "IPv4 networks the port admits. Absent: any."},
+      "vip": {"type": "string", "description": "Set by the platform on a Kubernetes cluster's load balancer."},
+      "connectionLimit": {"type": "integer", "minimum": 0, "maximum": 20000},
+      "timeoutClientData": {"type": "integer", "minimum": 0, "maximum": 86400000, "description": "Milliseconds; 0 or absent: 60 seconds on a project's own load balancer."}
+     },
+     "allOf": [
+      {"if": {"required": ["protocol", "rules"], "properties": {"rules": {"minItems": 1}}}, "then": {"properties": {"protocol": {"enum": ["http", "https"]}}}},
+      {"if": {"required": ["protocol"], "properties": {"protocol": {"const": "https"}}}, "then": {"properties": {"rules": {"items": {"properties": {"action": {"enum": ["forward", "fixed"]}}}}}}}
+     ]
+    },
+    "LoadBalancerMember": {
+     "type": "object", "required": ["serverId", "port"],
+     "properties": {
+      "serverId": {"type": "string", "description": "A server of this project on the load balancer's network and subnet. Empty for a Kubernetes worker."},
+      "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+      "weight": {"type": "integer", "minimum": 0, "maximum": 256, "description": "0 or absent: 1."},
+      "address": {"type": "string", "description": "Set by the platform, like stamp, missing and node. Keep all four in data.expected; they are ignored in the new list."},
+      "stamp": {"type": "string"}, "missing": {"type": "boolean"}, "node": {"type": "boolean"}
+     }
+    },
+    "LoadBalancerHealthCheck": {
+     "type": "object", "description": "Zero or an absent number means the load balancer's own value. docs/api.md lists which fields each type takes.",
+     "properties": {
+      "type": {"type": "string", "enum": ["tcp", "http", "https", "tls-hello", "udp-connect", "none"]},
+      "port": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "0 or absent: the member's port."},
+      "path": {"type": "string", "description": "http and https: path of the GET; any 2xx or 3xx is healthy. Use one that needs no particular Host."},
+      "interval": {"type": "integer", "minimum": 0, "maximum": 300}, "timeout": {"type": "integer", "minimum": 0, "maximum": 300},
+      "rise": {"type": "integer", "minimum": 0, "maximum": 10}, "fall": {"type": "integer", "minimum": 0, "maximum": 10},
+      "payload": {"type": "string"}, "requireReply": {"type": "boolean"}
+     }
+    },
+    "LoadBalancerSessionPersistence": {
+     "type": "object", "required": ["type"],
+     "properties": {
+      "type": {"type": "string", "enum": ["source_ip", "cookie"], "description": "cookie (API level 12) needs an http pool reached only through http listeners or only through https ones, by default or by a rule. Its cookie is a routing hint, not an identity."},
+      "timeout": {"type": "integer", "minimum": 0, "maximum": 86400, "description": "Idle seconds. 0 or absent: 10800."}
+     },
+     "if": {"required": ["type"], "properties": {"type": {"const": "cookie"}}}, "then": {"propertyNames": {"enum": ["type", "timeout"]}}
+    },
+    "LoadBalancerPool": {
+     "type": "object", "required": ["name"],
+     "properties": {
+      "name": {"type": "string"},
+      "protocol": {"type": "string", "enum": ["http", "tcp", "udp"], "description": "What the members speak. Always present on reads."},
+      "algorithm": {"type": "string", "enum": ["roundrobin", "leastconn", "source"], "description": "Always present on reads."},
+      "members": {"type": ["array", "null"], "items": {"$ref": "#/components/schemas/LoadBalancerMember"}, "description": "Always present on reads, null or empty without members."},
+      "healthCheck": {"oneOf": [{"$ref": "#/components/schemas/LoadBalancerHealthCheck"}, {"type": "null"}], "description": "null or absent: a TCP connection to the member's port, or udp-connect on a udp pool."},
+      "proxyProtocol": {"type": "boolean"}, "proxyVersion": {"type": "integer", "enum": [0, 1, 2]},
+      "sessionPersistence": {"oneOf": [{"$ref": "#/components/schemas/LoadBalancerSessionPersistence"}, {"type": "null"}], "description": "null or absent: none. Omitted from reads when there is none."},
+      "timeoutMemberConnect": {"type": "integer", "minimum": 0, "maximum": 86400000}, "timeoutMemberData": {"type": "integer", "minimum": 0, "maximum": 86400000}
+     }
+    },
+    "LoadBalancer": {
+     "type": "object", "description": "Load balancer state on a LOAD_BALANCER row. More fields can be present.",
+     "properties": {
+      "name": {"type": "string"}, "status": {"type": "string"}, "statusMessage": {"type": "string"},
+      "networkId": {"type": "string"}, "publicNetworkId": {"type": "string"}, "publicIp": {"type": "string"},
+      "vips": {"type": "array", "items": {"type": "string"}}, "ha": {"type": "boolean"},
+      "flavorId": {"type": "string", "description": "Flavor slug when known."},
+      "converged": {"type": "boolean", "description": "True when the saved listeners and pools were applied completely, on both appliances of a pair. A save clears it. It says nothing about the health of members. Absent on an older row: unknown."},
+      "listeners": {"type": ["array", "null"], "items": {"$ref": "#/components/schemas/LoadBalancerListener"}, "description": "null on a new load balancer."},
+      "pools": {"type": ["array", "null"], "items": {"$ref": "#/components/schemas/LoadBalancerPool", "required": ["name", "protocol", "algorithm", "members"]}, "description": "null on a new load balancer."}
+     }
+    },
     "CloudResource": {
      "type": "object",
      "description": "Cloud resource projection. Fields may be omitted; in particular a freshly created volume may not have a row ID yet, and an account SSH key does not have a project ID. Data varies by resource type and provider.",
@@ -2472,7 +2565,8 @@
          "ejectMedia": {"type": "object", "description": "Present on Proxmox server detail when a disc is attached or is still reserved by this server.", "required": ["available"], "properties": {"available": {"type": "boolean"}, "reason": {"type": "string"}}}
         }},
         "addresses": {"type": "object", "description": "Addresses grouped by network. On ISO servers, each entry's source is reserved (VM configuration fallback) or guest (reported by the guest agent). A guest report replaces a reservation only when both the address and adapter MAC match."}
-       }}
+       }},
+       "loadbalancer": {"$ref": "#/components/schemas/LoadBalancer"}
       }},
       "ephemeralData": {"type": "object", "description": "One-time values, when returned by an applicable create; not stored or replayed.", "additionalProperties": true},
       "createdAt": {"type": "string", "format": "date-time"},
@@ -11077,7 +11171,7 @@
     ]
    },
    "get": {
-    "description": "At API level 4, SERVER detail responses read data.server.networkIds (configured NIC slots mapped to external network IDs, including pending changes) and data.server.securityGroupIds (external group IDs) from Proxmox. Lists and actions omit both fields. The string \"unavailable\" means the field could not be read or verified now; retry the detail read. A missing or mismatched VM UUID makes both fields unavailable. LOAD_BALANCER: data.loadbalancer.flavorId is the flavor slug when known. BUCKET: data.objectLockEnabled is a boolean when known; check data.objectLockReadback (\"live\" or \"unavailable\") on this detail read to confirm data.objectLockEnabled came from the live object store rather than the cache. KUBERNETES_CLUSTER: data.cluster.version is the desired version; cp_version, when reported, is the live control plane version without a leading v. data.cluster.allowed_cidrs lists customer source ranges, including any default applied at creation; an empty list is unrestricted. data.cluster.platform_access {cidrs, reason} shows the configured maintenance addresses separately. During a rolling upgrade, wait until every replica answers with X-Proxcloud-Api-Level 4 or higher before relying on level 4. For DATABASE_CLUSTER, data.database contains the customer list and separate maintenance access.",
+    "description": "At API level 4, SERVER detail responses read data.server.networkIds (configured NIC slots mapped to external network IDs, including pending changes) and data.server.securityGroupIds (external group IDs) from Proxmox. Lists and actions omit both fields. The string \"unavailable\" means the field could not be read or verified now; retry the detail read. A missing or mismatched VM UUID makes both fields unavailable. LOAD_BALANCER: data.loadbalancer has the saved listeners and pools; a save is in service when converged is true, which status ACTIVE alone does not say. BUCKET: data.objectLockEnabled is a boolean when known; check data.objectLockReadback (\"live\" or \"unavailable\") on this detail read to confirm data.objectLockEnabled came from the live object store rather than the cache. KUBERNETES_CLUSTER: data.cluster.version is the desired version; cp_version, when reported, is the live control plane version without a leading v. data.cluster.allowed_cidrs lists customer source ranges, including any default applied at creation; an empty list is unrestricted. data.cluster.platform_access {cidrs, reason} shows the configured maintenance addresses separately. During a rolling upgrade, wait until every replica answers with X-Proxcloud-Api-Level 4 or higher before relying on level 4. For DATABASE_CLUSTER, data.database contains the customer list and separate maintenance access.",
     "operationId": "getProjectByIdCloudByResourceId",
     "parameters": [
      {
@@ -11121,7 +11215,6 @@
           "networkIds":{"oneOf":[{"type":"object", "additionalProperties":{"type":"string"}}, {"const":"unavailable"}]},
           "securityGroupIds":{"oneOf":[{"type":"array", "items":{"type":"string"}}, {"const":"unavailable"}]}
          }},
-         "loadbalancer": {"type":"object", "properties":{"flavorId":{"type":"string"}}},
          "objectLockEnabled": {"type":"boolean"},
          "objectLockReadback": {"type":"string", "enum":["live","unavailable"], "description":"Only live confirms this detail read observed the bucket's current object-lock setting from the object store. Otherwise data.objectLockEnabled may be cached."},
          "cluster": {"type":"object", "properties":{
@@ -11148,7 +11241,7 @@
   },
   "/api/v1/project/{id}/cloud/{resourceId}/action": {
    "post": {
-    "description": "KUBERNETES_CLUSTER: SET_NODE_GROUPS requires a group without NoSchedule or NoExecute taints (400). SET_NODE_GROUPS and UPGRADE return 400 if a <cluster ID>-<group>-<image host> label exceeds 63 characters. UPGRADE returns 409 until the control plane has observed the current generation and is Ready on the desired version, or 503 if it cannot be read. On Proxmox, an app's server allows reads, console access, power actions, security group membership changes and backup creation or deletion. Its disks allow reads and EXTEND, its public address only reads. Other changes, including RESTORE_BACKUP, SET_EGRESS_POLICY and attaching another volume, return 409. ADD_SUBNET returns 409 at the limit of 128 project subnets on the cluster. Starting a server, changing its security groups, or enabling or disabling protection returns 409 while a backup restore remains unsettled. A stop racing an in-progress start (including a pending HA start) may return 409; retry after the server has started. If the stop cannot be recorded, retry on 503. BUCKET DELETE_OBJECT deletes exactly the object in data.objectName; a name that ends in / deletes the folder with everything under it. DELETE_OBJECT, UPDATE_OBJECT and DOWNLOAD without data.objectName and CREATE_FOLDER without data.folderName are refused (400). Successful SECURITY_GROUP ADD_RULE, UPDATE_RULE and DELETE_RULE actions include result.rules: the firewall rule list after the write, in LIST_RULES format, or \"unavailable\" if the list could not be read. Do not replay the write on a failed readback. DATABASE_CLUSTER and KUBERNETES_CLUSTER SET_ALLOWED_CIDRS replaces only customer data.allowedCidrs; an empty list allows every source address, and an entry that is empty or not a CIDR is refused (400). For DATABASE_CLUSTER and KUBERNETES_CLUSTER, platform fields are refused (400). An earlier change or running sync returns 409. If UPDATE_SYSTEM_IMAGE cannot connect (409), the operator checks Platform addresses. For PostgreSQL, LIST_EXTENSIONS takes an optional data.database. ENABLE_EXTENSION and DISABLE_EXTENSION require data.database and data.name. To also enable missing prerequisites, list their exact names in data.dependencies. Disable uses RESTRICT. Each returns result.database, result.databases and result.extensions (API level 5). GET_QUERY_STATISTICS on an opted-in PostgreSQL 18 cluster takes only data.database and returns up to ten writer statement counters for that logical database, without SQL text. LIST_UNMANAGED_USERS takes no data and returns result.users: the roles of a PostgreSQL database that can sign in and are not in its list of users. REMOVE_UNMANAGED_USER takes data.username, one of them, takes its login away and ends its connections; its objects stay. Both answer 503 when the portal cannot reach the database. SET_POSTGRESQL_OPTIONS changes the startup options of a running PostgreSQL 18 database: data.options (queryStatistics, pgaudit, postgis, pg_cron, each true or false; unnamed ones stay), data.cronDatabase, and data.cronPaused, which needs data.jobsReviewed=true to resume. Every change except cronPaused restarts all instances and needs data.confirm=true, all instances ready and a completed backup. An option that did not come up can be taken out without either. An unchanged request does not restart. A package in use is not removed (409). Read database.postgresql_options on the resource and result.options of LIST_EXTENSIONS for the state. SET_MARIADB_PLUGINS takes only data.plugins (the complete array of qualified MariaDB startup profiles) and data.confirm=true, and restarts all instances. An unchanged request does not restart. An empty array removes all profiles. While a profile is not verified, plugins can only be taken out. Read database.mariadb_plugins on the resource to see requested and all-instance verified status. Incompatible or unsafe changes return 409. From API level 6 SET_NODE_GROUPS and UPDATE_CONFIG accept data.expected. An invalid baseline returns 400; a stale one returns 409 without replacing the configuration. See docs/api.md. For DNS_ZONE SET_RECORD, unquoted TXT text is literal, including backslashes; quote DNS zone-file strings to use escapes. A null MX value (0 .) must be the only MX at its name.",
+    "description": "KUBERNETES_CLUSTER: SET_NODE_GROUPS requires a group without NoSchedule or NoExecute taints (400). SET_NODE_GROUPS and UPGRADE return 400 if a <cluster ID>-<group>-<image host> label exceeds 63 characters. UPGRADE returns 409 until the control plane has observed the current generation and is Ready on the desired version, or 503 if it cannot be read. On Proxmox, an app's server allows reads, console access, power actions, security group membership changes and backup creation or deletion. Its disks allow reads and EXTEND, its public address only reads. Other changes, including RESTORE_BACKUP, SET_EGRESS_POLICY and attaching another volume, return 409. ADD_SUBNET returns 409 at the limit of 128 project subnets on the cluster. Starting a server, changing its security groups, or enabling or disabling protection returns 409 while a backup restore remains unsettled. A stop racing an in-progress start (including a pending HA start) may return 409; retry after the server has started. If the stop cannot be recorded, retry on 503. BUCKET DELETE_OBJECT deletes exactly the object in data.objectName; a name that ends in / deletes the folder with everything under it. DELETE_OBJECT, UPDATE_OBJECT and DOWNLOAD without data.objectName and CREATE_FOLDER without data.folderName are refused (400). Successful SECURITY_GROUP ADD_RULE, UPDATE_RULE and DELETE_RULE actions include result.rules: the firewall rule list after the write, in LIST_RULES format, or \"unavailable\" if the list could not be read. Do not replay the write on a failed readback. DATABASE_CLUSTER and KUBERNETES_CLUSTER SET_ALLOWED_CIDRS replaces only customer data.allowedCidrs; an empty list allows every source address, and an entry that is empty or not a CIDR is refused (400). For DATABASE_CLUSTER and KUBERNETES_CLUSTER, platform fields are refused (400). An earlier change or running sync returns 409. If UPDATE_SYSTEM_IMAGE cannot connect (409), the operator checks Platform addresses. For PostgreSQL, LIST_EXTENSIONS takes an optional data.database. ENABLE_EXTENSION and DISABLE_EXTENSION require data.database and data.name. To also enable missing prerequisites, list their exact names in data.dependencies. Disable uses RESTRICT. Each returns result.database, result.databases and result.extensions (API level 5). GET_QUERY_STATISTICS on an opted-in PostgreSQL 18 cluster takes only data.database and returns up to ten writer statement counters for that logical database, without SQL text. LIST_UNMANAGED_USERS takes no data and returns result.users: the roles of a PostgreSQL database that can sign in and are not in its list of users. REMOVE_UNMANAGED_USER takes data.username, one of them, takes its login away and ends its connections; its objects stay. Both answer 503 when the portal cannot reach the database. SET_POSTGRESQL_OPTIONS changes the startup options of a running PostgreSQL 18 database: data.options (queryStatistics, pgaudit, postgis, pg_cron, each true or false; unnamed ones stay), data.cronDatabase, and data.cronPaused, which needs data.jobsReviewed=true to resume. Every change except cronPaused restarts all instances and needs data.confirm=true, all instances ready and a completed backup. An option that did not come up can be taken out without either. An unchanged request does not restart. A package in use is not removed (409). Read database.postgresql_options on the resource and result.options of LIST_EXTENSIONS for the state. SET_MARIADB_PLUGINS takes only data.plugins (the complete array of qualified MariaDB startup profiles) and data.confirm=true, and restarts all instances. An unchanged request does not restart. An empty array removes all profiles. While a profile is not verified, plugins can only be taken out. Read database.mariadb_plugins on the resource to see requested and all-instance verified status. Incompatible or unsafe changes return 409. From API level 6 SET_NODE_GROUPS and UPDATE_CONFIG accept data.expected. An invalid baseline returns 400; a stale one returns 409 without replacing the configuration. From API level 12 UPDATE_CONFIG takes ordered HTTP rules and cookie sessions where the location says lbHttpRouting. Both are part of the one configuration and start no job of their own. They need data.expected (409 without it). A rule or cookie of the wrong form, or a named host that no usable certificate covers, returns 400 with the number of the listener, rule or pool and without the value sent. An addition, edit or move while the offer is closed returns 409. 503 means the site has no certificate key or cannot reach its compute service. See docs/api.md. For DNS_ZONE SET_RECORD, unquoted TXT text is literal, including backslashes; quote DNS zone-file strings to use escapes. A null MX value (0 .) must be the only MX at its name.",
     "operationId": "postProjectByIdCloudByResourceIdAction",
     "parameters": [
      {
@@ -11192,12 +11285,24 @@
        {"if": {"properties": {"action": {"const": "SET_NODE_GROUPS"}}},
         "then": {"properties": {"data": {"properties": {"expected": {"required": ["nodeGroups"], "maxProperties": 1}}}}}},
        {"if": {"properties": {"action": {"const": "UPDATE_CONFIG"}}},
-        "then": {"properties": {"data": {"properties": {"expected": {"required": ["listeners", "pools"], "maxProperties": 2}}}}}}
+        "then": {"description": "Replaces all listeners and pools of a project's own load balancer; what the body leaves out is removed. expected is required when the new configuration has HTTP rules or a cookie session, and also when only the saved one has, as in a removal.", "properties": {"data": {"properties": {
+         "listeners": {"type": ["array", "null"], "maxItems": 20, "items": {"$ref": "#/components/schemas/LoadBalancerListener"}},
+         "pools": {"type": ["array", "null"], "maxItems": 20, "items": {"$ref": "#/components/schemas/LoadBalancerPool", "properties": {"members": {"maxItems": 50}}}},
+         "expected": {"required": ["listeners", "pools"], "maxProperties": 2, "properties": {
+          "listeners": {"items": {"$ref": "#/components/schemas/LoadBalancerListener", "unevaluatedProperties": false}},
+          "pools": {"items": {"$ref": "#/components/schemas/LoadBalancerPool", "required": ["name", "protocol", "algorithm", "members"], "unevaluatedProperties": false}}
+         }}},
+         "if": {"anyOf": [
+          {"required": ["listeners"], "properties": {"listeners": {"type": "array", "contains": {"type": "object", "required": ["rules"], "properties": {"rules": {"minItems": 1}}}}}},
+          {"required": ["pools"], "properties": {"pools": {"type": "array", "contains": {"type": "object", "required": ["sessionPersistence"], "properties": {"sessionPersistence": {"type": "object", "required": ["type"], "properties": {"type": {"const": "cookie"}}}}}}}}
+         ]},
+         "then": {"required": ["expected"]}
+        }}}}
       ],
       "properties": {
        "action": {"type": "string"},
        "data": {"type": "object", "properties": {
-        "expected": {"type": "object", "description": "API level 6: for SET_NODE_GROUPS, send nodeGroups copied from the cluster row's node_groups (read keys, not create keys). For UPDATE_CONFIG, send both listeners and pools exactly as returned in the loadbalancer row. A stale baseline returns 409 before replacement; read again and review the plan. Omit for an unconditional edit. Other actions such as MANAGE_ACCESS have their own expected fields.", "properties": {
+        "expected": {"type": "object", "description": "API level 6: for SET_NODE_GROUPS, send nodeGroups copied from the cluster row's node_groups (read keys, not create keys). For UPDATE_CONFIG, send both listeners and pools exactly as returned in the loadbalancer row. A stale baseline returns 409 before replacement; read again and review the plan. Omit for an unconditional edit; UPDATE_CONFIG takes one only while neither the saved nor the new configuration has HTTP rules or a cookie session. Other actions such as MANAGE_ACCESS have their own expected fields.", "properties": {
          "nodeGroups": {"type": "array", "minItems": 1, "items": {
           "type": "object", "required": ["name", "flavor_id", "root_volume_gib"],
           "properties": {
@@ -14425,7 +14530,7 @@
   },
   "/api/v1/project/{id}/resource-types": {
    "get": {
-    "description": "List locations, counts and offered resource types. A project that is not enabled returns an empty list. LOAD_BALANCER is listed for new orders in the effective Proxmox region with compute and networking enabled and the load-balancer offer open, even without region display metadata. A retained location may have no current offerings; use the existing row and service to manage a resource.",
+    "description": "List locations, counts and offered resource types. A project that is not enabled returns an empty list. LOAD_BALANCER is listed for new orders in the effective Proxmox region with compute and networking enabled and the load-balancer offer open, even without region display metadata. lbHttpRouting is on the compute service whose load balancers take HTTP rules and cookie sessions. A retained location may have no current offerings; use the existing row and service to manage a resource.",
     "operationId": "getProjectByIdResourceTypes",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
@@ -18804,6 +18909,24 @@
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProviderConnection"}}}},
     "responses": {"200": {"$ref": "#/components/responses/Success"}, "400": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/admin/service/{id}/offer": {
+   "put": {
+    "summary": "Change a provider offer (admin:service:manage)",
+    "description": "The Proxmox-only load-balancer-http offer writes config.lbHttpRouting, not config.notOffered. Missing is off and closing a never-enabled offer is a no-op. Closing an enabled offer preserves live traffic and permits tenants to remove policy, not add or change it.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "required": ["service", "offered"], "additionalProperties": false,
+     "properties": {"service": {"type": "string", "minLength": 1}, "offered": {"type": "boolean"}, "acceptedLicence": {"type": "boolean", "description": "Required when enabling server-media."}}
+    }, "example": {"service": "load-balancer-http", "offered": true}}}},
+    "responses": {
+     "200": {"description": "Updated provider without credentials."},
+     "400": {"$ref": "#/components/responses/Error"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
    }
   },
   "/api/v1/admin/service/{id}/block-volumes": {

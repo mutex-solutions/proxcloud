@@ -422,3 +422,36 @@ test("server imports are opt-in, separately from ordinary servers", async ({ pag
   await files.click()
   await expect(files).not.toBeChecked()
 })
+
+test("HTTP routing is a separate Proxmox opt-in that survives a provider refresh", async ({ page }) => {
+  const path = "/admin/service/svc-proxmox-01"
+  await page.goto("/system/cloud-providers")
+  await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
+  await recordCalls(page)
+  await navigate(page, "/system/cloud-providers/svc-proxmox-01")
+  await page.getByRole("tab", { name: "New resources" }).click()
+  const routing = page.getByRole("switch", { name: "HTTP routing and cookie sessions" })
+  const reads = () => calls(page, "GET", path)
+  await expect(routing).not.toBeChecked()
+  expect((await reads())[0].response.config).not.toHaveProperty("lbHttpRouting")
+
+  await routing.click()
+  await expect(routing).toBeChecked()
+  await expect.poll(async () => (await reads()).at(-1)?.response?.config.lbHttpRouting).toBe(true)
+  await expect(page.getByRole("switch", { name: "Load balancers", exact: true })).toBeChecked()
+
+  page.once("dialog", (dialog) => dialog.accept())
+  await routing.click()
+  await expect(routing).not.toBeChecked()
+  await expect.poll(async () => (await reads()).at(-1)?.response?.config.lbHttpRouting).toBe(false)
+  expect((await calls(page, "PUT", `${path}/offer`)).map((call) => call.body)).toEqual([
+    { service: "load-balancer-http", offered: true },
+    { service: "load-balancer-http", offered: false },
+  ])
+
+  await navigate(page, "/system/cloud-providers/svc-ceph-01")
+  await expect(page.getByRole("heading", { name: "Ceph Object Store" })).toBeVisible()
+  await page.getByRole("tab", { name: "New resources" }).click()
+  await expect(page.getByRole("switch", { name: "Buckets" })).toBeChecked()
+  await expect(routing).toHaveCount(0)
+})

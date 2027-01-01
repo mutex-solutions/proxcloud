@@ -262,6 +262,8 @@ export type Location = {
   region?: string
   displayName?: string
   resourceTypes?: string[]
+  /** HTTP load balancer policy on this compute service: edit or reduction only. */
+  lbHttpRouting?: "edit" | "clear"
   /** Of a Kubernetes location: the Proxmox service that gets the workers. Absent where a create of a cluster is refused. */
   computeServiceId?: string
   /** Backing provider: "proxmox" | "ceph-s3" | "rustfs" | "kamaji" | "dbaas" | "powerdns" | "dns-hosted". */

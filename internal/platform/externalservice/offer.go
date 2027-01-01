@@ -5,6 +5,10 @@ import "slices"
 // OfferKubernetesGPUs covers new GPU node groups and increases in their count or maximum.
 const OfferKubernetesGPUs = "kubernetes-gpu"
 
+// OfferLBHTTP covers host and path rules and cookie sessions on tenant load balancers. config.lbHttpRouting opens it:
+// true is offered, false was offered and is closed again, and a provider without the key never had it.
+const OfferLBHTTP = "load-balancer-http"
+
 // Offered is only for new customer resources. In particular it has no bearing on
 // ServiceEnabledInRegion (inventory and metering) or the function scaler.
 func (e *ExternalService) Offered(service string) bool {
@@ -17,6 +21,9 @@ func (e *ExternalService) Offered(service string) bool {
 		media, _ := e.Config["media"].(map[string]any)
 		_, err := e.PVEMediaStore()
 		return err == nil && media["offered"] == true
+	}
+	if service == OfferLBHTTP { // opt-in: notOffered would leave it on by default
+		return e.IsProxmox() && e.Config["lbHttpRouting"] == true
 	}
 	return !slices.Contains(e.NotOffered(), service)
 }
@@ -31,7 +38,7 @@ func (e *ExternalService) NotOffered() []string {
 // CanSetOffer limits the operator's switch to the products of this provider.
 func (e *ExternalService) CanSetOffer(service string) bool {
 	switch service {
-	case "compute", "volume", "load-balancer", "server-import", OfferServerMedia:
+	case "compute", "volume", "load-balancer", "server-import", OfferServerMedia, OfferLBHTTP:
 		return e.IsProxmox()
 	case "kubernetes", OfferKubernetesGPUs:
 		return e.IsKamaji()
