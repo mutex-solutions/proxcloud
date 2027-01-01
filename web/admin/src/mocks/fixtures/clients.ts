@@ -12,6 +12,7 @@ export const users: Doc[] = [
     id: "usr-0001",
     sub: "kc-7f3a1b2c-usr-0001",
     email: "alice.tran@acmerobotics.io",
+    emailConfirmedAt: "2025-11-03T09:14:00Z",
     firstName: "Alice",
     lastName: "Tran",
     identities: [{ sub: "kc-7f3a1b2c-usr-0001", issuer: "https://auth.example.com/realms/proxcloud" }],

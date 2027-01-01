@@ -5,7 +5,7 @@
 
 // A sign-in callback's own parameters. Kept in a return path, a failed callback URL would come back after the
 // next sign-in, and a reload there would run that callback again with a used state.
-const CALLBACK_PARAMS = ["code", "state", "session_state", "iss", "error", "error_description", "error_uri"]
+const CALLBACK_PARAMS = ["code", "state", "session_state", "iss", "error", "error_description", "error_uri", "kc_action", "kc_action_status"]
 
 // safeReturnPath is raw when raw is a path on the console's own origin that starts with exactly one
 // "/", without the sign-in callback's parameters, else "/".

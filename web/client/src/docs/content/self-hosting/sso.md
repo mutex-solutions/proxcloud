@@ -59,6 +59,8 @@ The domains of `api.selfUrls` are always reserved. `PROXCLOUD_SSO_ALLOW_INTERNAL
 
 Keycloak sends the mail of **Forgot password?**, so the customer realm needs a mail server of its own.
 
+The same mail server lets a person who registered with a password prove their address. The customer console offers **Confirm email address** on an invitation and on the start page, and Keycloak sends the mail. You have nothing to turn on: **Verify email** stays off, and the required action **Verify Email** is on in every realm unless somebody disabled it (**Authentication, Required actions**). Without a mail server, or with `auth.sso.enabled: false`, the console does not show the button.
+
 ### The Keycloak ProxCloud installs
 
 This is the Compose install, the installer, and the chart with `keycloakx.enabled` and `auth.sso.enabled`. There is nothing to set in Keycloak:
@@ -283,7 +285,7 @@ What each provider proves, with the pinned fields, for an address E it sends:
 | Microsoft personal account (tenant `consumers`) | No | New unverified account | Linked after one sign-in to that account | Same |
 | Microsoft work or school account | Never | Tenant `consumers`: Microsoft's own page stops it. Another tenant (warned): new unverified account | Linked only after a sign-in to that account, never by address | Same |
 | GitHub | No (Keycloak does not read GitHub's own check) | New unverified account | Linked after one sign-in to that account | Same |
-| Password | Only through your **Create user** | | | |
+| Password | Through your **Create user**, or when the person opens the link of the confirmation mail ([Password reset mail](#password-reset-mail)) | | | |
 | An organization's provider | Only inside its verified domains | Created at the first sign-in | Linked after one sign-in to that account | Same |
 
 "One sign-in to that account" is also a password reset finished in the same browser, while the realm has a mail server ([The two sign-in flows](#the-two-sign-in-flows)). A reset does not make an address count as proven.

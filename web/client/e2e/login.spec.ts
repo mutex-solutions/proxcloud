@@ -89,6 +89,23 @@ test("an account with an unproven address reads why it sees no invitation", asyn
   await expect(page.getByTestId("unproven-note")).toHaveCount(0)
 })
 
+test("an unproven address is confirmed by mail from the invitation and from the start page", async ({ page }) => {
+  for (const path of ["/join-project?invite-token=unproven&unproven=mail", "/join-organization?invite-token=unproven&unproven=mail", "/?no-projects&no-org&unproven=mail"]) {
+    await page.goto(path)
+    await expect(page.getByText("Ask the operator.")).toHaveCount(0)
+    await page.getByRole("button", { name: "Confirm email address" }).click()
+    const [call] = await calls(page)
+    expect(call.extraQueryParams).toEqual({ kc_action: "VERIFY_EMAIL" })
+    expect(call.state?.returnTo).toBe(path)
+  }
+  // A site without mail, and an invitation for another address: no button that cannot work.
+  for (const token of ["unproven&unproven", "other"]) {
+    await page.goto(`/join-project?invite-token=${token}`)
+    await expect(page.getByTestId("wrong-account").getByRole("button", { name: "Switch account" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Confirm email address" })).toHaveCount(0)
+  }
+})
+
 test("a new person creates their organization in one click", async ({ page }) => {
   await page.goto("/?no-projects&no-org")
   await expect(page.getByLabel("Organization name")).toHaveValue("Dev User's organization")

@@ -425,6 +425,7 @@
      "lastName": {"type": "string"},
      "email": {"type": "string"},
      "emailConfirmedAt": {"type": "string", "format": "date-time"},
+     "canConfirmEmail": {"type": "boolean", "description": "True when the address is not confirmed and the person, signed in with a password, can have the sign-in service mail a confirmation. Absent otherwise."},
      "tags": {"type": "array", "items": {"type": "string"}},
      "identities": {"type": "array", "items": {"$ref": "#/components/schemas/AccountIdentity"}},
      "language": {"type": "string", "enum": ["RO", "EN"]},

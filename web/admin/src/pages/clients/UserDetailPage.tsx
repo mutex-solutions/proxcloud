@@ -36,6 +36,7 @@ type UserDetail = {
   id?: string
   sub?: string
   email?: string
+  emailConfirmedAt?: string
   firstName?: string
   lastName?: string
   identities?: Array<{ sub?: string; issuer?: string }>
@@ -217,6 +218,10 @@ export default function UserDetailPage() {
             </CardHeader>
             <CardContent className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               <Field label="Email" value={user?.email} />
+              <Field
+                label="Email confirmed"
+                value={user?.emailConfirmedAt ? fmtDateTime(user.emailConfirmedAt) : "No, so this person cannot accept invitations"}
+              />
               <Field label="First name" value={user?.firstName} />
               <Field label="Last name" value={user?.lastName} />
               <Field label="Sub" value={user?.sub} mono />

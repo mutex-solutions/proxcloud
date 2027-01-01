@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -168,8 +169,24 @@ func (h *Handler) issueToken(w http.ResponseWriter, r *http.Request) {
 // GET /api/v1/account/details -> AccountDetailsDTO (raw, no envelope).
 func (h *Handler) accountDetails(w http.ResponseWriter, r *http.Request) {
 	if u, ok := h.requireUser(w, r); ok {
-		writeRaw(w, toAccountDetails(u))
+		out := toAccountDetails(u)
+		out.CanConfirmEmail = h.canConfirmEmail(r.Context(), u)
+		writeRaw(w, out)
 	}
+}
+
+// canConfirmEmail says whether the console offers the person to confirm their address by a mail of Keycloak (a sign-in
+// with kc_action=VERIFY_EMAIL): the address is not proven, the realm has a mail server, and they signed in with the
+// account's own password. What a provider's sign-in proves stays the provider's rule (docs/auth.md). Keycloak is asked
+// for an unproven address only; no answer means no.
+func (h *Handler) canConfirmEmail(ctx context.Context, u *user.User) bool {
+	if h.kc == nil || u.Email == "" || u.EmailVerified() || user.OrgAlias(u.SSOAlias) != "" || user.SignInMethod(httpx.RC(ctx)) != "local" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	ok, err := h.kc.HasMail(ctx)
+	return err == nil && ok
 }
 
 // POST /api/v1/account/name -> User (raw). Update-if-non-blank; max len 100.

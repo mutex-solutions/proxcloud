@@ -3,10 +3,11 @@ import { useNavigate } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { BookOpen, Mail, RefreshCw } from "lucide-react"
-import { apiFetch, apiFetchRaw } from "@/lib/api"
+import { ConfirmEmailButton } from "@/components/confirm-email"
+import { apiFetch } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
 import { fmtDateTime, roleLabel } from "@/lib/format"
-import { useProjects } from "@/lib/hooks"
+import { useAddress, useProjects } from "@/lib/hooks"
 import type { Organization, Project } from "@/lib/types"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -43,15 +44,13 @@ function BrandShell({ children }: { children: ReactNode }) {
 
 // Only an account whose address is proven sees and accepts invitations: one that is not is told why it sees none.
 function UnprovenNote() {
-  const { data } = useQuery({
-    queryKey: ["account-details"],
-    queryFn: () => apiFetchRaw<{ email?: string; emailConfirmedAt?: string }>("/account/details"),
-  })
-  if (!data?.email || data.emailConfirmedAt) return null
+  const address = useAddress()
+  if (!address?.email || address.emailConfirmedAt) return null
   return (
-    <p className="border px-3 py-2 text-center text-sm text-muted-foreground" data-testid="unproven-note">
-      Your address is not confirmed, so invitations are not shown. Ask the operator.
-    </p>
+    <div className="space-y-3 border px-3 py-2 text-center text-sm text-muted-foreground" data-testid="unproven-note">
+      <p>Your address is not confirmed, so invitations are not shown. {address.canConfirmEmail ? "" : "Ask the operator."}</p>
+      {address.canConfirmEmail ? <ConfirmEmailButton /> : null}
+    </div>
   )
 }
 
