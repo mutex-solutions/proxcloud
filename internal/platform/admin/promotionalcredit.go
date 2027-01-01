@@ -32,6 +32,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -65,7 +66,7 @@ func (req createPromotionalCreditReq) amountDecimal() (amt decimal.Decimal, ok b
 	if s == "" {
 		return decimal.Decimal{}, false, nil
 	}
-	d, perr := decimal.NewFromString(s)
+	d, perr := billing.ParseAmount(s)
 	if perr != nil {
 		return decimal.Decimal{}, false, perr
 	}

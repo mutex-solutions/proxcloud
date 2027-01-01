@@ -296,7 +296,8 @@ func TestProjectCostPayableIsWhatTheBillsShowAndCollectionTakes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			collect := payment.NewCollectService(f.billing, pricing.NewRepo(f.db), func(*billing.Gateway) payment.Gateway { return &noMinimumGW{} })
+			gw := &noMinimumGW{}
+			collect := payment.NewCollectService(f.billing, pricing.NewRepo(f.db), func(*billing.Gateway) payment.Gateway { return gw })
 			charged := decimal.Zero
 			for i, b := range tc.bills {
 				if b["status"] != "SENT" {
@@ -324,8 +325,9 @@ func TestProjectCostPayableIsWhatTheBillsShowAndCollectionTakes(t *testing.T) {
 // noMinimumGW charges any amount: the rounding is looked at here, on bills of a few cents.
 type noMinimumGW struct{ fakeGW }
 
-func (*noMinimumGW) CollectPaymentIntent(context.Context, payment.CollectInput) (payment.PaymentIntentResult, error) {
-	return payment.PaymentIntentResult{ID: "pi_collect", Status: "succeeded"}, nil
+func (g *noMinimumGW) CollectPaymentIntent(_ context.Context, in payment.CollectInput) (payment.PaymentIntentResult, error) {
+	g.captured, g.currency = in.Amount, in.Currency
+	return g.paid("pi_collect"), nil
 }
 
 // The net figures are in the base currency and the payable one is in the profile's. Without a rate between the two the

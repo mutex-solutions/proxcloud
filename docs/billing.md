@@ -1200,8 +1200,11 @@ Payment gateways are `thirdPartyIntegration` docs (`billing/gateway.go`);
 
 `payment.AddFundsService.AddFunds` (deposit):
 
-1. KYC gate (all verifications must pass) + amount/gateway/min-deposit validation. The minimum
-   does not apply to a bill, a savings contract or an order.
+1. KYC gate (all verifications must pass) + amount/gateway/min-deposit validation. A deposit is at most
+   1,000,000,000 in the profile's currency (`payment.MaxDeposit`, one number for every currency); a gateway's own limit is
+   often lower, and its refusal is shown to the customer as a `400`. An amount with more decimals than a charge in the
+   currency can carry (1000.49 JPY) is refused, so that the credit is what was charged. The minimum, the maximum and this
+   check do not apply to a bill, a savings contract or an order.
 2. FX the requested amount to the profile currency, then tax to a **gross**
    amount. A bill or an order sets both itself.
 3. Persist a **`PENDING`** `AccountCreditTransaction`.
@@ -1227,10 +1230,12 @@ sequenceDiagram
     FE->>AF: callback ProcessAddFunds(txnId)
     AF->>ST: RetrievePaymentIntent
     ST-->>AF: status
-    alt succeeded
+    alt succeeded, for the amount and currency of the transaction
         AF->>DB: create spendable AccountCredit
         AF->>DB: txn → SUCCESS
         AF->>AF: settle targeted bill, review suspension
+    else succeeded, for another amount or currency
+        AF->>DB: txn stays PENDING for an operator
     else failed / canceled
         AF->>DB: txn → FAILED / CANCELLED
     end
@@ -1267,6 +1272,25 @@ for credit), a stored amount that is not above zero (zero, below zero or missing
 paid on a bill, and the transaction stays `PENDING`. The bank transfer approval and a deposit's re-check answer
 `400 Amount is required and must be positive.`; a card charge's re-check answers `200` and records that message on the
 charge, as the scanner does ([The stuck-transaction scanner](#the-stuck-transaction-scanner)).
+
+**Only what was charged settles.** Every path that asks a gateway about a deposit or a card charge (the callback, the
+charge itself, the scanner, a re-check) compares the amount the gateway took and its currency with the transaction's
+`grossAmount` and `currency`. Fees and later refunds do not count: it is the money taken from the customer. When either
+differs, nothing is credited, paid or activated. The transaction stays `PENDING` with what the gateway took in
+`gatewayMessage` (a deposit) or `errorMessage` (a charge) and in `metadata.amountMismatch`, and an `ERROR` line with
+`alert=payment_amount_mismatch` is logged once. An amount or a currency that is missing, at the gateway or on the
+transaction, counts as a difference. The scanner does not ask about it again, and a bill is not charged again
+while such a charge is open, nor charged automatically while such a deposit for it is open or being settled, however old it
+is. A lookup that gets no answer, or a 404, leaves it as it is, and so does an answer to a question that was asked before the
+payment was held: only a new lookup settles or ends it. An operator compares the payment at the gateway with the transaction, then:
+
+- if the gateway's answer is right by now (a capture that was completed), re-check it (**Re-check** for a charge, **Sync**
+  for a deposit in the operator console): it settles;
+- otherwise refund the payment at the gateway, or grant the customer a credit for it, and then end the transaction: **Close**
+  for a card charge, the record edit with the status `CANCELLED` for a deposit (see [Bank transfers](#bank-transfers) for
+  the edit).
+
+A bank transfer has no gateway to ask: the operator who approves it confirms that the amount arrived.
 
 `RefundFunds` (admin) full-refunds the `PaymentIntent`, voids the spendable credit and
 marks the txn `REFUNDED`. The gateway refunds a charge in full, so a deposit whose credit is
@@ -1311,7 +1335,9 @@ Every amount used to go to Stripe times 100, whatever the currency: a profile in
 was charged a hundred times its bill, one in KWD or BHD a tenth of it. The gross a deposit or a
 charge stores is rounded to what the currency can carry before it is stored
 (`ChargeableAmount`, HALF_UP), so the transaction shows the amount the gateway was asked for. An
-amount that is nothing in its currency (0.4 JPY) is refused before the gateway. The hold that verifies a
+amount that is nothing in its currency (0.4 JPY), has more decimals than a charge can carry, or is too large for a gateway's
+integer is refused before the gateway, never rounded or cut on the way. An amount of a request has at most 34 digits, the
+precision of the stored amounts (`billing.CheckAmount`, before any arithmetic). The hold that verifies a
 card at Airwallex is 1.00, or 100 units in a zero-decimal currency; Stripe verifies a card without an amount.
 
 ### Deposit / collect by card
@@ -1335,12 +1361,14 @@ The customer can still pay with a saved card meanwhile; the console warns that a
 again before each charge, so one paid during the run is not charged.
 
 `runCollect` persists a `PENDING` `CollectTransaction`, creates the payment at the gateway, stores its id on the
-transaction, charges the card, then `processCollect` retrieves the PI and settles on SUCCESS. A charge does not end with
+transaction, charges the card, and settles on the gateway's confirmation (`settleCollect`). A confirmation that names
+another amount or currency holds the charge at once. One that lacks either holds it too, and the PI is retrieved: the
+charge settles when that answer matches, and stays held when it does not or when there is none. The money and the
+transaction's `SUCCESS` are written together (`SettleCollectTransaction`). A charge does not end with
 the request: a customer who closes the page is charged and the bill is paid. When the process stops during the charge, the
 stored id lets the scanner settle it. The transaction's id is on the payment at the gateway: Stripe's metadata
-`reference`, and Airwallex's `merchant_order_id` as `collect-<id>`. An amount with more decimals than its
-currency carries goes to the gateway rounded HALF_DOWN (`gatewayAmount`); the stored gross is
-already at that precision. A deposit by card rounds its net to two decimals like `AddFunds`, so the
+`reference`, and Airwallex's `merchant_order_id` as `collect-<id>`. The stored gross is rounded HALF_UP to
+the decimals that its currency carries, and goes to the gateway as it is. A deposit by card rounds its net to two decimals like `AddFunds`, so the
 credit it mints holds no fraction of a cent the card was not charged for.
 
 A gateway has a smallest charge (<https://docs.stripe.com/currencies#minimum-and-maximum-charge-amounts>:
@@ -1418,10 +1446,15 @@ A succeeded charge that still needs to be recorded on a bill stays `PENDING` if 
 `A positive exchange rate is required for a cross-currency charge.` Correct the stored currency or rate with the same
 charge edit, then re-check. A same-currency charge needs no exchange rate. If the message is
 `The charge could not be settled: the billing base currency is unavailable.`, restore a readable billing base-currency
-configuration, then re-check. These refusals leave the bill unchanged.
+configuration, then re-check. These refusals leave the bill unchanged. A charge without a currency cannot be compared with
+what the gateway took, so it also has `metadata.amountMismatch`: no scan settles it, only the re-check after the correction.
 
 `POST /admin/collect-transactions/{id}/close` ends a charge by hand: one with a gateway reference only when the gateway,
-asked again at that moment, says it did not succeed (declined or never confirmed). A charge that may still capture
+asked again at that moment, says it did not succeed (declined or never confirmed), or that it took another amount or
+currency than the charge asked for (the operator has dealt with that money first). A charge that succeeded while an amount
+or a currency is missing, there or on the charge, is refused: the two cannot be compared. Correct the currency with the
+charge edit and re-check, or end the charge with the edit's status `CANCELLED` after checking the payment at the gateway.
+A charge that may still capture
 (processing, waiting for authentication or capture) is refused: cancel it at the gateway, then re-check. A charge with no
 gateway reference (the process stopped between creating the row and the gateway's answer) cannot be asked about: look for
 its id as the reference at the gateway, then close it if nothing was charged. A Stripe charge made before 0.20.0 does not

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/shopspring/decimal"
+
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -71,9 +73,18 @@ func (g *Gateway) SecretString(key string) string {
 func (g *Gateway) ConfigString(key string) string { return strVal(g.Config, key) }
 
 // MinDeposit is the smallest deposit the gateway takes, the same config.minDeposit the customer is shown (0 if absent).
-func (g *Gateway) MinDeposit() float64 {
-	v, _ := minDeposit(g.Config).Float64()
-	return v
+func (g *Gateway) MinDeposit() decimal.Decimal {
+	d, _ := minDeposit(g.Config)
+	return d
+}
+
+// CheckGatewayConfig refuses an integration's config whose minDeposit is no amount.
+func CheckGatewayConfig(config any) error {
+	m, _ := config.(map[string]any)
+	if _, err := minDeposit(m); err != nil {
+		return httpx.BadRequest("Invalid minimum deposit: a number of at most 34 digits is required.")
+	}
+	return nil
 }
 
 // PaymentGatewayDTO is the payment-gateway DTO (field set: id/name/addCard/
@@ -251,9 +262,10 @@ func (r *Repo) UpdatePaymentSettings(ctx context.Context, profile *BillingProfil
 // ClaimAccountCreditTransaction atomically moves a PENDING deposit to PROCESSING (a conditional
 // single-row update) so exactly one caller settles it: the confirm callback is unauthenticated and
 // can be called concurrently (two tabs, a retry, the scanner) — without the claim every caller
-// reads PENDING and each mints a credit. Returns whether this caller won the claim.
-func (r *Repo) ClaimAccountCreditTransaction(ctx context.Context, id string) (bool, error) {
-	return r.credits.SetFieldsOne(ctx, pgdoc.M{"_id": id, "status": "PENDING"}, pgdoc.M{"status": "PROCESSING", "updatedAt": time.Now().UTC()}, nil)
+// reads PENDING and each mints a credit. A deposit that was held since t was read is not claimed either: the caller's answer
+// is older than the hold. Returns whether this caller won the claim.
+func (r *Repo) ClaimAccountCreditTransaction(ctx context.Context, t *AccountCreditTransaction) (bool, error) {
+	return r.credits.SetFieldsOne(ctx, pendingHeldAs(t.ID, t.Metadata), pgdoc.M{"status": "PROCESSING", "updatedAt": time.Now().UTC()}, nil)
 }
 
 // ReleaseAccountCreditTransaction puts a claimed (PROCESSING) deposit back to PENDING after a
@@ -263,10 +275,65 @@ func (r *Repo) ReleaseAccountCreditTransaction(ctx context.Context, id string) e
 	return err
 }
 
-// UpdatePendingAccountCreditTransaction sets the status and message of a deposit still PENDING. A settle
-// that won meanwhile is left alone, which a replace of the row read earlier would undo.
+// MetaAmountMismatch is the metadata key of a PENDING payment that is held: its gateway took other money than it asked
+// for. An operator has to look at it, and the scanner leaves it alone.
+const MetaAmountMismatch = "amountMismatch"
+
+// pendingOrFailed is the status of a payment that a gateway's proof of money taken still applies to. FAILED is one of them:
+// a lookup that found nothing can write it while the one with the proof is under way.
+var pendingOrFailed = pgdoc.M{"$in": []string{"PENDING", "FAILED"}}
+
+// pendingNotHeld matches a payment that is still PENDING and is not held.
+func pendingNotHeld(id string) pgdoc.M {
+	return pgdoc.M{"_id": id, "status": "PENDING", "metadata." + MetaAmountMismatch: pgdoc.M{"$exists": false}}
+}
+
+// pendingHeldAs matches a payment that is still PENDING and that is held for the facts in metadata, or not held if it has none.
+func pendingHeldAs(id string, metadata map[string]any) pgdoc.M {
+	hold, ok := metadata[MetaAmountMismatch].(map[string]any)
+	if !ok {
+		return pendingNotHeld(id)
+	}
+	key := "metadata." + MetaAmountMismatch
+	return pgdoc.M{"_id": id, "status": "PENDING", key: pgdoc.M{"$exists": true}, key + ".capturedAmount": hold["capturedAmount"], key + ".currency": hold["currency"]}
+}
+
+// EndPendingAccountCreditTransaction writes the end of a deposit that took no money, and returns the row as it then stands.
+// A settle or a hold that won since t was read is left alone.
+func (r *Repo) EndPendingAccountCreditTransaction(ctx context.Context, t *AccountCreditTransaction) (*AccountCreditTransaction, error) {
+	now := time.Now().UTC()
+	t.UpdatedAt = &now
+	won, err := r.credits.SetFieldsOne(ctx, pendingHeldAs(t.ID, t.Metadata), pgdoc.M{"status": t.Status, "gatewayMessage": t.GatewayMessage, "updatedAt": now}, nil)
+	if err != nil || won {
+		return t, err
+	}
+	return r.currentAccountCreditTransaction(ctx, t)
+}
+
+// currentAccountCreditTransaction is the row of t as it stands now, or t when it is gone.
+func (r *Repo) currentAccountCreditTransaction(ctx context.Context, t *AccountCreditTransaction) (*AccountCreditTransaction, error) {
+	cur, err := r.AccountCreditTransactionByID(ctx, t.ID)
+	if err != nil || cur == nil {
+		return t, err
+	}
+	return cur, nil
+}
+
+// HoldAccountCreditTransaction writes why a deposit that took money waits for an operator (its GatewayMessage and Metadata),
+// and returns the row as it then stands: one that was settled or cancelled meanwhile is left alone.
+func (r *Repo) HoldAccountCreditTransaction(ctx context.Context, t *AccountCreditTransaction) (*AccountCreditTransaction, error) {
+	won, err := r.credits.SetFieldsOne(ctx, pgdoc.M{"_id": t.ID, "status": pendingOrFailed},
+		pgdoc.M{"status": "PENDING", "gatewayMessage": t.GatewayMessage, "metadata": t.Metadata, "updatedAt": time.Now().UTC()}, nil)
+	if err != nil || won {
+		return t, err
+	}
+	return r.currentAccountCreditTransaction(ctx, t)
+}
+
+// UpdatePendingAccountCreditTransaction is how the scanner writes the status and message of a deposit still PENDING. A
+// settle or a hold that won meanwhile is left alone: the scanner's answer is older.
 func (r *Repo) UpdatePendingAccountCreditTransaction(ctx context.Context, id, status, message string) error {
-	_, err := r.credits.SetFieldsOne(ctx, pgdoc.M{"_id": id, "status": "PENDING"}, pgdoc.M{"status": status, "gatewayMessage": message, "updatedAt": time.Now().UTC()}, nil)
+	_, err := r.credits.SetFieldsOne(ctx, pendingNotHeld(id), pgdoc.M{"status": status, "gatewayMessage": message, "updatedAt": time.Now().UTC()}, nil)
 	return err
 }
 
@@ -295,7 +362,8 @@ func (r *Repo) SaveAccountCreditTransaction(ctx context.Context, t *AccountCredi
 // gatewayDTO maps one integration to its PaymentGatewayDTO per its thirdParty's PaymentOperations.
 // ok=false for a non-payment-gateway integration (no factory).
 func gatewayDTO(in integration) (PaymentGatewayDTO, bool) {
-	dto := PaymentGatewayDTO{ID: in.ID, Name: in.Name, ThirdParty: in.ThirdParty, MinDeposit: minDeposit(in.Config)}
+	minimum, _ := minDeposit(in.Config)
+	dto := PaymentGatewayDTO{ID: in.ID, Name: in.Name, ThirdParty: in.ThirdParty, MinDeposit: json.Number(minimum.String())}
 	switch in.ThirdParty {
 	case "Stripe":
 		// StripeOperations.getPaymentMethods → addCard/addFunds true; getMetadataForUI →
@@ -324,23 +392,24 @@ func gatewayDTO(in integration) (PaymentGatewayDTO, bool) {
 	}
 }
 
-// minDeposit reads config.minDeposit as a number (defaults to 0).
-func minDeposit(config map[string]any) json.Number {
-	if config != nil {
-		switch v := config["minDeposit"].(type) {
-		case float64:
-			return json.Number(strconv.FormatFloat(v, 'f', -1, 64))
-		case int32:
-			return json.Number(strconv.FormatInt(int64(v), 10))
-		case int64:
-			return json.Number(strconv.FormatInt(v, 10))
-		case string:
-			if v != "" {
-				return json.Number(v)
-			}
+// minDeposit reads config.minDeposit: 0 when it is unset, and 0 with an error when it is no amount.
+func minDeposit(config map[string]any) (decimal.Decimal, error) {
+	switch v := config["minDeposit"].(type) {
+	case nil:
+		return decimal.Zero, nil
+	case float64:
+		return ParseAmount(strconv.FormatFloat(v, 'f', -1, 64))
+	case int32:
+		return decimal.NewFromInt32(v), nil
+	case int64:
+		return decimal.NewFromInt(v), nil
+	case string:
+		if v == "" {
+			return decimal.Zero, nil
 		}
+		return ParseAmount(v)
 	}
-	return json.Number("0")
+	return decimal.Zero, ErrAmountSize
 }
 
 func strVal(m map[string]any, k string) string {

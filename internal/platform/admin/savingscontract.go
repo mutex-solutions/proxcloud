@@ -108,6 +108,9 @@ func (h *Handler) savingsContractCreate(w http.ResponseWriter, r *http.Request) 
 
 	monthly := decimal.Zero
 	if req.MonthlyCommittedAmount != nil {
+		if httpx.WriteError(w, billing.CheckAmount(req.MonthlyCommittedAmount)) {
+			return
+		}
 		monthly = *req.MonthlyCommittedAmount
 	}
 	schedule, err := plan.ScheduleForCommitment(req.DurationMonths, monthly)
@@ -171,6 +174,9 @@ func (h *Handler) savingsContractUpdate(w http.ResponseWriter, r *http.Request) 
 	var req savingsContractBody
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
+		return
+	}
+	if httpx.WriteError(w, billing.CheckAmount(req.MonthlyCommittedAmount, req.DiscountRate)) {
 		return
 	}
 	var existing, before, after pgdoc.M

@@ -465,7 +465,7 @@ func TestCollectInFlightGuardAndScannerSurplus(t *testing.T) {
 		"items": []any{pgdoc.M{"netAmount": decimalOf(t, "30")}}})
 
 	// 1) an unknown-outcome charge leaves a PENDING txn with an externalId …
-	fg := &fakeGW{}
+	fg := &fakeGW{captured: decimalOf(t, "30"), currency: "USD"}
 	var gw payment.Gateway = &unknownOutcomeGW{}
 	collect := payment.NewCollectService(repo, pricingRepo, func(*billing.Gateway) payment.Gateway { return gw })
 	mails := &captureNotifier{}
@@ -535,6 +535,7 @@ func TestCollectInFlightGuardAndScannerSurplus(t *testing.T) {
 	}
 
 	// 4) a deposit-by-card (no bill) stuck PENDING is re-driven: succeeded → credit minted.
+	fg.captured = decimalOf(t, "12")
 	gw = fg
 	dep := mustInsertID(t, db, "collectTransaction", pgdoc.M{"billingProfileId": profile.ID, "status": "PENDING", "externalId": "pi_dep",
 		"paymentGatewayId": "gw-awx", "currency": "USD", "amount": decimalOf(t, "12"), "grossAmount": decimalOf(t, "12"), "exchangeRate": decimalOf(t, "1"),
@@ -558,7 +559,9 @@ type statusGW struct {
 }
 
 func (g *statusGW) RetrievePaymentIntent(context.Context, string) (payment.PaymentIntentResult, error) {
-	return payment.PaymentIntentResult{ID: "pi_x", Status: g.status}, nil
+	res := g.paid("pi_x")
+	res.Status = g.status
+	return res, nil
 }
 
 // TestAddFundsSettleClaim: the deposit confirm claims the PENDING transaction atomically — a

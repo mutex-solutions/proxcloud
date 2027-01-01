@@ -11,6 +11,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/payment"
 	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -83,6 +84,9 @@ func (h *Handler) integrationCreate(w http.ResponseWriter, r *http.Request) {
 		h.saveGitHubApp(w, r, req, "")
 		return
 	}
+	if httpx.WriteError(w, billing.CheckGatewayConfig(req.Config)) {
+		return
+	}
 	name := req.Name
 	if name == "" {
 		name = req.ThirdParty
@@ -147,6 +151,9 @@ func (h *Handler) integrationUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.ThirdParty == githubAppType {
 		h.saveGitHubApp(w, r, req, id)
+		return
+	}
+	if httpx.WriteError(w, billing.CheckGatewayConfig(req.Config)) {
 		return
 	}
 	existing, err := h.repo.FindDoc(r.Context(), integrationCollection, id)

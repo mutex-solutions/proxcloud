@@ -210,15 +210,13 @@ type awxConsent struct {
 	PaymentMethod *awxPaymentMethod `json:"payment_method"`
 }
 
-// wireAmount is the major-unit amount Airwallex expects, at the precision a charge in the currency
-// can carry (currency.go), as a bare JSON number (shopspring/decimal marshals to a quoted string by
-// default, and Airwallex validates `amount` as a number).
+// wireAmount is the major-unit amount Airwallex expects (checkGatewayAmount), as a bare JSON number
+// (shopspring/decimal marshals to a quoted string by default, and Airwallex validates `amount` as a number).
 func wireAmount(amount decimal.Decimal, currency string) (json.Number, error) {
-	major, err := gatewayAmount(amount, currency)
-	if err != nil {
+	if err := checkGatewayAmount(amount, currency); err != nil {
 		return "", err
 	}
-	return json.Number(major.String()), nil
+	return json.Number(amount.String()), nil
 }
 
 // descriptor trims a statement descriptor to Airwallex's 32-character limit.
@@ -320,7 +318,8 @@ func (g *AirwallexGateway) RetrievePaymentIntent(ctx context.Context, id string)
 }
 
 func intentResult(pi awxIntent) PaymentIntentResult {
-	res := PaymentIntentResult{ID: pi.ID, ClientSecret: pi.ClientSecret, Status: awxStatus(pi.Status), CancellationReason: pi.CancellationReason}
+	res := PaymentIntentResult{ID: pi.ID, ClientSecret: pi.ClientSecret, Status: awxStatus(pi.Status), CancellationReason: pi.CancellationReason,
+		CapturedAmount: pi.CapturedAmount, Currency: pi.Currency}
 	if a := pi.LatestPaymentAttempt; a != nil && (a.FailureReason != "" || a.FailureCode != "") {
 		res.ErrorMessage, res.ErrorCode = a.FailureReason, a.FailureCode
 	}
@@ -422,11 +421,16 @@ func (g *AirwallexGateway) CancelPaymentIntent(ctx context.Context, id string) e
 	return err
 }
 
-// airwallexAmountError turns Airwallex's answer about an amount below its limit into ErrAmountTooSmall.
+// airwallexAmountError turns Airwallex's answer about an amount outside its limits into ErrAmountTooSmall or ErrAmountTooLarge.
 func airwallexAmountError(err error) error {
 	var ae *AirwallexError
-	if errors.As(err, &ae) && ae.Code == "amount_below_limit" {
-		return ErrAmountTooSmall
+	if errors.As(err, &ae) {
+		switch ae.Code {
+		case "amount_below_limit":
+			return ErrAmountTooSmall
+		case "amount_above_limit":
+			return ErrAmountTooLarge
+		}
 	}
 	return err
 }

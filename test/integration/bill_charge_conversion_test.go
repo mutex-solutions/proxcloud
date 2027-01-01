@@ -67,7 +67,7 @@ func TestScannerContinuesPastBillChargeWithoutCurrencyOrRate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			scanner := newBillChargeScanner(db, &fakeGW{})
+			scanner := newBillChargeScanner(db, &rowGW{db: db})
 			assertSibling := func() {
 				t.Helper()
 				row, err := repo.CollectTransactionByID(ctx, sibling.ID)
@@ -108,6 +108,15 @@ func TestScannerContinuesPastBillChargeWithoutCurrencyOrRate(t *testing.T) {
 				delete(doc, "errorMessage")
 				delete(doc, "updatedAt")
 			}
+			// Nothing says what a charge without a currency was of: it waits for the operator. The others are asked again.
+			meta, _ := after["metadata"].(map[string]any)
+			held := meta["amountMismatch"] != nil
+			if held != (tc.diagnostic == missingCurrency) {
+				t.Fatalf("held = %v with %q", held, tc.diagnostic)
+			}
+			if delete(meta, "amountMismatch"); len(meta) == 0 {
+				delete(after, "metadata")
+			}
 			if !reflect.DeepEqual(before, after) {
 				t.Error("the rejected charge changed outside the diagnostic and timestamp")
 			}
@@ -125,8 +134,18 @@ func TestScannerContinuesPastBillChargeWithoutCurrencyOrRate(t *testing.T) {
 			if got := readCharge()["errorMessage"]; got != tc.diagnostic {
 				t.Fatalf("repair fixture must retain the diagnostic before scanning: %v", got)
 			}
+			if held {
+				assertBillChargeScan(t, scanner, 0)
+				if _, err := scanner.RecheckCollect(ctx, charge); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for pass := 1; pass <= 2; pass++ {
-				assertBillChargeScan(t, scanner, 2-pass)
+				if held {
+					assertBillChargeScan(t, scanner, 0)
+				} else {
+					assertBillChargeScan(t, scanner, 2-pass)
+				}
 				assertSibling()
 				row, err := repo.CollectTransactionByID(ctx, charge)
 				if err != nil || row == nil || row.Status != pricing.CollectTransactionStatusSuccess || row.ErrorMessage != "" {
@@ -153,7 +172,7 @@ func TestScannerSettlesLegacySameCurrencyBillChargeWithoutRate(t *testing.T) {
 		}
 	}
 	repo := billing.NewRepo(db)
-	scanner := newBillChargeScanner(db, &fakeGW{})
+	scanner := newBillChargeScanner(db, &rowGW{db: db})
 	settle := func() *pricing.Bill {
 		t.Helper()
 		assertBillChargeScan(t, scanner, 1)
@@ -215,7 +234,7 @@ func TestBillChargeWaitsForBaseCurrency(t *testing.T) {
 			if err != nil || before == nil {
 				t.Fatalf("read sent bill: %v", err)
 			}
-			scanner := newBillChargeScanner(db, &fakeGW{})
+			scanner := newBillChargeScanner(db, &rowGW{db: db})
 			assertBillChargeScan(t, scanner, 1)
 			row, err := repo.CollectTransactionByID(ctx, charge)
 			if err != nil || row == nil || row.Status != pricing.CollectTransactionStatusPending || row.ErrorMessage != diagnostic {
@@ -262,7 +281,7 @@ func TestScannerSettlesAnotherChargeAfterRefusingMissingRate(t *testing.T) {
 	}
 	repo := billing.NewRepo(db)
 	var attempted []string
-	gw := &billChargeTestGateway{onRetrieve: func(id string) {
+	gw := &billChargeTestGateway{fakeGW: fakeGW{captured: ten, currency: "EUR"}, onRetrieve: func(id string) {
 		attempted = append(attempted, id)
 		if len(attempted) == 2 {
 			// Both charges lack a rate. Whichever row is first must be refused before the

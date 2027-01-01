@@ -39,35 +39,39 @@ func ChargeableAmount(amount decimal.Decimal, currency string) decimal.Decimal {
 	return pricing.ChargeableAmount(amount, currency)
 }
 
-// roundHalfDown rounds a non-negative amount to `places` decimals with ties toward zero, the rounding
-// the card charge has always used for an amount that still has more decimals than it can carry.
-func roundHalfDown(amount decimal.Decimal, places int32) decimal.Decimal {
-	if amount.IsNegative() {
-		return amount.Truncate(places)
+// wholeUnits is the amount as a number of units of 10^-exponent. An amount that is no whole number of them, or too many
+// for an int64, is an error: a gateway must never be asked for other digits than the transaction records.
+func wholeUnits(amount decimal.Decimal, exponent int32) (int64, error) {
+	units := amount.Shift(exponent)
+	if !units.IsInteger() {
+		return 0, fmt.Errorf("payment: %s has more than %d decimals", amount, exponent)
 	}
-	return amount.Shift(places).Sub(decimal.NewFromFloat(0.5)).Ceil().Shift(-places)
+	n := units.BigInt()
+	if !n.IsInt64() {
+		return 0, ErrAmountTooLarge
+	}
+	return n.Int64(), nil
 }
 
-// gatewayAmount is the major-unit amount a gateway is asked for: a positive amount at the
-// currency's charge precision. An amount that rounds to nothing is refused, never sent as 0.
-func gatewayAmount(amount decimal.Decimal, currency string) (decimal.Decimal, error) {
+// checkGatewayAmount refuses what a gateway must not be asked for: no currency, nothing to charge, or an amount that is no
+// whole number of the units a charge in the currency carries. The flows round the gross (ChargeableAmount) before they store it.
+func checkGatewayAmount(amount decimal.Decimal, currency string) error {
 	if currencyCode(currency) == "" {
-		return decimal.Zero, fmt.Errorf("payment: no currency for an amount of %s", amount)
+		return fmt.Errorf("payment: no currency for an amount of %s", amount)
 	}
-	out := roundHalfDown(amount, ChargeExponent(currency))
-	if !out.IsPositive() {
-		return decimal.Zero, fmt.Errorf("payment: %s %s is not a chargeable amount", amount, currencyCode(currency))
+	if !amount.IsPositive() {
+		return fmt.Errorf("payment: %s %s is not a chargeable amount", amount, currencyCode(currency))
 	}
-	return out, nil
+	_, err := wholeUnits(amount, ChargeExponent(currency))
+	return err
 }
 
 // StripeAmount converts a major-unit amount to the integer Stripe's API takes for the currency.
 func StripeAmount(amount decimal.Decimal, currency string) (int64, error) {
-	major, err := gatewayAmount(amount, currency)
-	if err != nil {
+	if err := checkGatewayAmount(amount, currency); err != nil {
 		return 0, err
 	}
-	return major.Shift(stripeWireExponent(currency)).IntPart(), nil
+	return wholeUnits(amount, stripeWireExponent(currency))
 }
 
 // StripeMajorAmount converts an integer amount read from Stripe's API back to major units.

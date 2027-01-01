@@ -7,6 +7,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -85,6 +86,15 @@ func (req priceAdjustmentRuleReq) validate() *httpx.HTTPError {
 	}
 	if req.PricePlanID == "" {
 		return httpx.BadRequest(parPlanIDRequired)
+	}
+	for _, t := range req.Tiers {
+		err := billing.CheckAmount(t.StartAmount)
+		if err == nil && t.Modifier != nil {
+			err = billing.CheckAmount(t.Modifier.Value)
+		}
+		if err != nil {
+			return httpx.BadRequest(err.Error())
+		}
 	}
 	return nil
 }

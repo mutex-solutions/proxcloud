@@ -96,6 +96,11 @@ func (s *CollectService) CollectByCard(ctx context.Context, profile *billing.Bil
 	if req.Amount == nil || !req.Amount.IsPositive() {
 		return nil, httpx.BadRequest("Amount is required and must be positive.")
 	}
+	if order == nil {
+		if err := checkDeposit(*req.Amount, profile.Currency); err != nil {
+			return nil, err
+		}
+	}
 	// Bind the card to the CALLER's billing profile: a card id owned by another
 	// profile must not be chargeable by this caller (deposit-by-card IDOR).
 	card, err := s.billing.CreditCardByIDAndBillingProfile(ctx, req.CardID, profile.ID)
@@ -306,8 +311,8 @@ func (s *CollectService) renewCard(ctx context.Context, c *billing.CreditCard, t
 // collect transaction) — starting another would charge twice.
 var ErrCollectInFlight = httpx.NewError(409, 409, "A payment for this bill is still being processed — please wait a few minutes.")
 
-// ErrCollectStuck is the same refusal past the scanner's window: nothing re-checks the charge by itself any more, so
-// waiting will not help, and until an operator resolves it a new charge could be a second one.
+// ErrCollectStuck is the same refusal past the scanner's window, or for a charge of another amount than it asked for: nothing
+// re-checks the charge by itself any more, so waiting will not help, and until an operator resolves it a new charge could be a second one.
 var ErrCollectStuck = httpx.NewError(409, 409, "An earlier payment for this bill could not be confirmed with the payment gateway, so the bill cannot be charged again yet. Please contact support.")
 
 // errBillAwaitsDeposit keeps an automatic charge off a bill the customer is paying another way.
@@ -318,7 +323,9 @@ var errBillAwaitsDeposit = httpx.NewError(409, 409, "A deposit for this bill is 
 const transferWait = 10 * 24 * time.Hour
 
 // awaitsDeposit reports a deposit made for the bill that may still pay it: a bank transfer for transferWait, a card
-// payment while the scanner follows it, and a deposit that arrived while the scanner still settles its bill.
+// payment while the scanner follows it, and a deposit that arrived while the scanner still settles its bill. One that waits
+// for an operator (metaAmountMismatch) took money, so it counts until the operator ends it, and so does one that is being
+// settled right now (PROCESSING), however old it is.
 func (s *CollectService) awaitsDeposit(ctx context.Context, billID string, now time.Time) (bool, error) {
 	deposits, err := s.billing.DepositsForBill(ctx, billID)
 	if err != nil {
@@ -326,6 +333,9 @@ func (s *CollectService) awaitsDeposit(ctx context.Context, billID string, now t
 	}
 	for i := range deposits {
 		d := &deposits[i]
+		if d.Status == "PROCESSING" || d.Status == "PENDING" && d.Metadata[metaAmountMismatch] != nil {
+			return true, nil
+		}
 		at, wait := d.CreatedAt, scanMaxAge
 		if d.Status == "SUCCESS" {
 			at = d.UpdatedAt
@@ -344,7 +354,7 @@ func (s *CollectService) awaitsDeposit(ctx context.Context, billID string, now t
 // chargeBusy is the refusal for a bill with these PENDING charges.
 func chargeBusy(pending []pricing.CollectTransaction, now time.Time) error {
 	for i := range pending {
-		if c := pending[i].CreatedAt; c != nil && now.Sub(*c) > scanMaxAge {
+		if c := pending[i].CreatedAt; c != nil && now.Sub(*c) > scanMaxAge || pending[i].Metadata[metaAmountMismatch] != nil {
 			return ErrCollectStuck
 		}
 	}
@@ -482,6 +492,15 @@ func (s *CollectService) runCollect(ctx context.Context, txn *pricing.CollectTra
 		}
 		return saved, err
 	}
+	if errors.Is(err, ErrAmountTooLarge) {
+		// Final as well, with or without an intent. A bill's charge keeps the reason; a deposit's customer gets the refusal.
+		txn.ExternalID = pi.ID
+		saved, serr := s.failCollect(ctx, txn, err.Error(), true)
+		if serr != nil || txn.BillID != "" {
+			return saved, serr
+		}
+		return nil, ErrAmountTooLarge
+	}
 	if err != nil {
 		if pi.ID == "" {
 			// Nothing was charged (the consent lookup / intent creation failed): terminal FAILED.
@@ -493,7 +512,8 @@ func (s *CollectService) runCollect(ctx context.Context, txn *pricing.CollectTra
 		// Marking it FAILED here could double-charge a payment that actually went through.
 		txn.ExternalID = pi.ID
 		txn.ErrorMessage = err.Error()
-		return s.billing.SaveCollectTransaction(ctx, txn)
+		row, _, err := s.billing.RecordCollectAnswer(ctx, txn)
+		return row, err
 	}
 	// FAILED/REFUSED → FAILED + errorMessage; else set externalId, stay PENDING and settle.
 	txn.ExternalID = pi.ID
@@ -501,24 +521,42 @@ func (s *CollectService) runCollect(ctx context.Context, txn *pricing.CollectTra
 		markDecline(txn)
 		return s.failCollect(ctx, txn, gatewayErrorMessage(pi.ErrorMessage, pi.ErrorCode), true)
 	}
-	if txn, err = s.billing.SaveCollectTransaction(ctx, txn); err != nil {
-		return nil, err
+	// The confirmation says what was taken, so it is compared before anything else is asked: a later lookup that fails must
+	// not free the bill of a charge that took money. One that names no amount or currency is held while the gateway is asked
+	// again, so that a re-check that finds nothing meanwhile does not end it.
+	succeeded := mapStatus(pi.Status) == "SUCCESS"
+	if succeeded {
+		if note := chargeDiffers(pi, txn.GrossAmount, txn.Currency); note != "" {
+			txn.ErrorMessage, txn.Metadata = note, markMismatch(txn.Metadata, pi, "collect", txn.ID, txn.BillingProfileID)
+		}
 	}
-	if txn.Status == pricing.CollectTransactionStatusPending {
+	row, won, err := s.billing.RecordCollectAnswer(ctx, txn)
+	if err != nil || !won { // a re-check settled or held it meanwhile
+		return row, err
+	}
+	if !succeeded {
 		return s.processCollect(ctx, txn)
 	}
-	return txn, nil
+	if !pi.CapturedAmount.IsPositive() || currencyCode(pi.Currency) == "" {
+		again, err := s.retrieveCharge(ctx, txn)
+		if err != nil || mapStatus(again.Status) != "SUCCESS" { // it stays held: the charge was confirmed
+			slog.Warn("payment: the gateway confirmed a charge and did not say what it took", "txn", txn.ID, "status", again.Status, "err", err)
+			return s.billing.CurrentCollectTransaction(ctx, txn)
+		}
+		pi = again
+	}
+	return s.settleCollect(ctx, txn, pi)
 }
 
 // failCollect marks the transaction FAILED with the gateway message, persists it, and — for a
 // bill charge, when notify — mails notify_customer_payment_failed so the customer can fix the card
-// and retry.
+// and retry. A charge that was settled, held or ended meanwhile is returned as it stands, without a mail.
 func (s *CollectService) failCollect(ctx context.Context, txn *pricing.CollectTransaction, msg string, notify bool) (*pricing.CollectTransaction, error) {
 	txn.Status = pricing.CollectTransactionStatusFailed
 	txn.ErrorMessage = msg
-	saved, err := s.billing.SaveCollectTransaction(ctx, txn)
-	if err != nil {
-		return nil, err
+	saved, won, err := s.billing.EndPendingCollectTransaction(ctx, txn)
+	if err != nil || !won {
+		return saved, err
 	}
 	if manual, _ := ctx.Value(ctxKeyManual{}).(bool); notify && txn.BillID != "" && !manual {
 		s.notifyPaymentFailed(ctx, saved)
@@ -595,52 +633,64 @@ func chargeNote(pi PaymentIntentResult) string {
 	return "The gateway reports " + pi.Status + ": the charge may still complete."
 }
 
-// processCollect retrieves the PaymentIntent, and on
-// SUCCESS settle it — billId → applyPaidCollectOnBill (→ bill PAID + bill_is_paid mail); else
-// (deposit) → create a spendable AccountCredit. FAILED marks it failed (+ the failure mail for a
-// bill charge). CANCELLED ends it: no money moved and none can, and the bill can be charged again. Anything
-// else stays PENDING, with the answer in txn.ErrorMessage for the caller to keep or not.
+// processCollect asks the gateway about the charge and settles it on the answer (settleCollect).
 func (s *CollectService) processCollect(ctx context.Context, txn *pricing.CollectTransaction) (*pricing.CollectTransaction, error) {
 	pi, err := s.retrieveCharge(ctx, txn)
 	if err != nil {
 		return nil, err
 	}
+	return s.settleCollect(ctx, txn, pi)
+}
+
+// settleCollect takes the gateway's answer about a charge: on
+// SUCCESS settle it — billId → applyPaidCollectOnBill (→ bill PAID + bill_is_paid mail); else
+// (deposit) → create a spendable AccountCredit. FAILED marks it failed (+ the failure mail for a
+// bill charge). One of another amount or currency than the transaction's settles nothing and stays PENDING for an operator
+// (holdMismatch), and so does one that was held by a newer answer (SettleCollectTransaction). CANCELLED ends it: no money
+// moved and none can, and the bill can be charged again. Anything else stays PENDING, with the
+// answer in txn.ErrorMessage for the caller to keep or not.
+func (s *CollectService) settleCollect(ctx context.Context, txn *pricing.CollectTransaction, pi PaymentIntentResult) (_ *pricing.CollectTransaction, err error) {
 	ctx = context.WithoutCancel(ctx) // the answer is final: a browser leaving must not stop what follows it
 	switch mapStatus(pi.Status) {
 	case "SUCCESS":
-		txn.Status = pricing.CollectTransactionStatusSuccess
-		txn.ErrorMessage = "" // an unknown-outcome error recorded earlier is resolved now
+		// A bill charge stored without a currency is held below, with a reason of its own, unless its bill has it already.
+		if txn.BillID == "" || currencyCode(txn.Currency) != "" {
+			if row, held, err := s.holdMismatch(ctx, txn, pi); held || err != nil {
+				return row, err
+			}
+		}
+		held := txn.Metadata[metaAmountMismatch]
 		var paidBill *pricing.Bill
-		switch {
-		case txn.BillID != "":
-			if txn.Amount == nil || !txn.Amount.IsPositive() {
-				return nil, ErrCreditAmount
+		var closed bool
+		baseCcy, baseErr := s.billing.BaseCurrency(ctx) // read outside the settle's transaction
+		saved, won, err := s.billing.SettleCollectTransaction(ctx, txn, func(ctx context.Context) (err error) {
+			txn.Status = pricing.CollectTransactionStatusSuccess
+			txn.ErrorMessage = "" // an unknown-outcome error recorded earlier is resolved now
+			if txn.BillID != "" {
+				if paidBill, closed, err = s.applyPaidCollectOnBill(ctx, txn, baseCcy, baseErr); err == nil && closed {
+					err = s.creditSurplus(ctx, txn)
+				}
+				return err
 			}
-			var closed bool
-			if paidBill, closed, err = s.applyPaidCollectOnBill(ctx, txn); err != nil {
-				return nil, err
-			}
-			if closed {
-				return s.creditSurplus(ctx, txn)
-			}
-		case txn.OrderID != "":
-			// a collect that paid an order flips it PAID — bound to the paying profile + gross amount.
-			// An order that did not take the payment (not this profile's, a smaller amount than it
-			// owes, paid already, gone) leaves money the customer paid for nothing: it becomes
-			// spendable credit, like a deposit.
-			bound, err := bindOrder(ctx, s.orderStatus, txn.OrderID, txn.BillingProfileID, txn.ID, grossOrZero(txn.GrossAmount))
-			if err != nil {
-				return nil, err
-			}
-			if !bound {
+			if txn.OrderID != "" {
+				// a collect that paid an order flips it PAID — bound to the paying profile + gross amount.
+				// An order that did not take the payment (not this profile's, a smaller amount than it
+				// owes, paid already, gone) leaves money the customer paid for nothing: it becomes
+				// spendable credit, like a deposit.
+				bound, err := bindOrder(ctx, s.orderStatus, txn.OrderID, txn.BillingProfileID, txn.ID, grossOrZero(txn.GrossAmount))
+				if err != nil || bound {
+					return err
+				}
 				txn.Amount = unboundAmount(txn.Amount, txn.Metadata)
-				ac, err := newAccountCredit(ctx, s.billing, txn.BillingProfileID, txn.Currency, txn.Amount)
-				if err != nil {
-					return nil, err
-				}
-				if err := s.billing.CreateAccountCreditForTxn(ctx, txn.ID, ac); err != nil {
-					return nil, err
-				}
+			}
+			ac, err := newAccountCredit(ctx, s.billing, txn.BillingProfileID, txn.Currency, txn.Amount)
+			if err != nil {
+				return err
+			}
+			if err := s.billing.CreateAccountCreditForTxn(ctx, txn.ID, ac); err != nil {
+				return err
+			}
+			if txn.OrderID != "" {
 				if txn.Metadata == nil {
 					txn.Metadata = map[string]any{}
 				}
@@ -649,34 +699,34 @@ func (s *CollectService) processCollect(ctx context.Context, txn *pricing.Collec
 				txn.ErrorMessage = orderNotBoundNote
 				logOrderNotBound("collect", txn.ID, txn.OrderID, txn.BillingProfileID, ac.ID)
 			}
-		default:
-			ac, err := newAccountCredit(ctx, s.billing, txn.BillingProfileID, txn.Currency, txn.Amount)
-			if err != nil {
-				return nil, err
+			return nil
+		})
+		if errors.Is(err, errBillChargeCurrency) {
+			if held != nil { // the settle took it off; the alert is for a new hold only
+				txn.Metadata[metaAmountMismatch] = held
 			}
-			if err := s.billing.CreateAccountCreditForTxn(ctx, txn.ID, ac); err != nil {
-				return nil, err
-			}
-			if s.notifier != nil {
-				if profile, _ := s.billing.FindByID(ctx, txn.BillingProfileID); profile != nil {
-					_ = s.notifier.SendTemplate(ctx, "send_thank_you_to_customer", billing.Recipients(profile), map[string]any{
-						"fullName": fullName(profile), "grossAmount": decStr(txn.GrossAmount), "currency": txn.Currency,
-					})
-				}
-			}
+			return s.hold(ctx, txn, pi, err.Error())
 		}
-		saved, err := s.billing.SaveCollectTransaction(ctx, txn)
 		if err != nil {
 			return nil, err
 		}
+		if !won || closed {
+			return saved, nil
+		}
 		// Post-success side-effects, best-effort: the activation of a profile that waited for a deposit, the
 		// suspension re-review (a settled bill may auto-resume a suspended profile), and last, as a mail server can
-		// keep it waiting, the bill_is_paid mail (with the invoice PDF) when the charge settled the bill.
+		// keep it waiting, the thank-you mail of a deposit, or the bill_is_paid mail (with the invoice PDF) when the
+		// charge settled the bill.
 		if profile, _ := s.billing.FindByID(ctx, txn.BillingProfileID); profile != nil {
 			if txn.BillID == "" {
 				s.billing.ActivateOnPayment(ctx, profile.ID, billing.SourceDeposit)
 			}
 			billing.ReviewAfterPayment(ctx, s.reviewer, profile)
+			if s.notifier != nil && txn.BillID == "" && txn.OrderID == "" {
+				_ = s.notifier.SendTemplate(ctx, "send_thank_you_to_customer", billing.Recipients(profile), map[string]any{
+					"fullName": fullName(profile), "grossAmount": decStr(txn.GrossAmount), "currency": txn.Currency,
+				})
+			}
 			if paidBill != nil && paidBill.Status == pricing.BillStatusPaid {
 				billing.NotifyBillPaid(ctx, s.notifier, s.billing, s.pricing, s.billLink, profile, paidBill)
 			}
@@ -691,17 +741,36 @@ func (s *CollectService) processCollect(ctx context.Context, txn *pricing.Collec
 		if pi.CancellationReason != "" {
 			txn.ErrorMessage += " (" + pi.CancellationReason + ")"
 		}
-		return s.billing.SaveCollectTransaction(ctx, txn)
+		row, _, err := s.billing.EndPendingCollectTransaction(ctx, txn)
+		return row, err
 	default:
 		txn.ErrorMessage = chargeNote(pi)
 		return txn, nil
 	}
 }
 
+// holdMismatch keeps a charge PENDING for an operator when the gateway took another amount or currency than it asked for,
+// and returns the row as it then stands. PENDING also keeps its bill from being charged again until someone looked
+// (chargeBusy). One that matches by now loses the mark when it settles.
+func (s *CollectService) holdMismatch(ctx context.Context, txn *pricing.CollectTransaction, pi PaymentIntentResult) (*pricing.CollectTransaction, bool, error) {
+	note := chargeDiffers(pi, txn.GrossAmount, txn.Currency)
+	if note == "" {
+		return txn, false, nil
+	}
+	row, err := s.hold(ctx, txn, pi, note)
+	return row, true, err
+}
+
+func (s *CollectService) hold(ctx context.Context, txn *pricing.CollectTransaction, pi PaymentIntentResult, note string) (*pricing.CollectTransaction, error) {
+	txn.ErrorMessage, txn.Metadata = note, markMismatch(txn.Metadata, pi, "collect", txn.ID, txn.BillingProfileID)
+	row, _, err := s.billing.RecordCollectAnswer(ctx, txn)
+	return row, err
+}
+
 // settleSurplus is the scanner's leg for a stuck bill charge whose bill is already PAID: when the
 // gateway reports the charge succeeded, the money becomes a spendable account credit. Reports whether it
-// settled that way; a charge that did not succeed changes nothing, and an error means the gateway could
-// not say, or says the charge may still complete.
+// settled that way, or was held or ended by something else meanwhile; a charge that did not succeed changes nothing, and an
+// error means the gateway could not say, or says the charge may still complete.
 func (s *CollectService) settleSurplus(ctx context.Context, txn *pricing.CollectTransaction) (bool, error) {
 	pi, err := s.retrieveCharge(ctx, txn)
 	if err != nil {
@@ -709,7 +778,10 @@ func (s *CollectService) settleSurplus(ctx context.Context, txn *pricing.Collect
 	}
 	switch st := mapStatus(pi.Status); {
 	case st == "SUCCESS":
-		_, err = s.creditSurplus(ctx, txn)
+		if _, held, err := s.holdMismatch(ctx, txn, pi); held || err != nil {
+			return held, err
+		}
+		_, _, err = s.billing.SettleCollectTransaction(ctx, txn, func(ctx context.Context) error { return s.creditSurplus(ctx, txn) })
 		return err == nil, err
 	case st != "PENDING", chargeDidNotSucceed(pi.Status):
 		return false, nil
@@ -719,14 +791,15 @@ func (s *CollectService) settleSurplus(ctx context.Context, txn *pricing.Collect
 
 // creditSurplus closes a succeeded charge whose bill was settled by something else (credits, a bank
 // transfer, another charge): the money the customer paid twice must not vanish from the books, so it
-// becomes a spendable account credit (SUCCESS txn, no bill settlement) the operator can also refund.
-func (s *CollectService) creditSurplus(ctx context.Context, txn *pricing.CollectTransaction) (*pricing.CollectTransaction, error) {
+// becomes a spendable account credit (SUCCESS txn, no bill settlement) the operator can also refund. It runs inside
+// SettleCollectTransaction, which saves txn.
+func (s *CollectService) creditSurplus(ctx context.Context, txn *pricing.CollectTransaction) error {
 	ac, err := newAccountCredit(ctx, s.billing, txn.BillingProfileID, txn.Currency, txn.Amount)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := s.billing.CreateAccountCreditForTxn(ctx, txn.ID, ac); err != nil {
-		return nil, err
+		return err
 	}
 	txn.Status = pricing.CollectTransactionStatusSuccess
 	if txn.Metadata == nil {
@@ -734,7 +807,7 @@ func (s *CollectService) creditSurplus(ctx context.Context, txn *pricing.Collect
 	}
 	txn.Metadata["surplusAccountCreditId"] = ac.ID
 	txn.ErrorMessage = "bill was already paid; the charge was credited to the account balance"
-	return s.billing.SaveCollectTransaction(ctx, txn)
+	return nil
 }
 
 // notifyPaymentFailed mails notify_customer_payment_failed for a declined bill charge: who, which
@@ -812,45 +885,39 @@ var (
 	errBillChargeExchangeRate = httpx.BadRequest("A positive exchange rate is required for a cross-currency charge.")
 )
 
-// applyPaidCollectOnBill records a succeeded charge on its bill under the profile's credit lock, flipping
+// applyPaidCollectOnBill records a succeeded charge on its bill, flipping
 // it PAID when nothing is left unpaid (the golden pricing.ApplyPaidCollectOnBill). It returns the bill when
 // this call changed it. A charge the bill already holds is a race with another pass over the same
 // transaction and changes nothing. closed reports a bill paid some other way meanwhile, which takes no more
-// money.
-func (s *CollectService) applyPaidCollectOnBill(ctx context.Context, txn *pricing.CollectTransaction) (changed *pricing.Bill, closed bool, err error) {
-	baseCcy, baseErr := s.billing.BaseCurrency(ctx) // read outside the lock's transaction
-	err = s.billing.WithProfileLock(ctx, txn.BillingProfileID, func(ctx context.Context) error {
-		bill, err := s.billing.BillByID(ctx, txn.BillID)
-		if err != nil || bill == nil { // a vanished bill has nothing to settle
-			return err
-		}
-		if billHolds(bill, txn.ID) {
-			return nil
-		}
-		if bill.Status == pricing.BillStatusPaid {
-			closed = true
-			return nil
-		}
-		if strings.TrimSpace(txn.Currency) == "" {
-			return errBillChargeCurrency
-		}
-		if baseErr != nil {
-			return fmt.Errorf("%w: %v", errBillChargeBaseCurrency, baseErr)
-		}
-		if strings.TrimSpace(baseCcy) == "" {
-			return errBillChargeBaseCurrency
-		}
-		if txn.Currency != baseCcy && (txn.ExchangeRate == nil || !txn.ExchangeRate.IsPositive()) {
-			return errBillChargeExchangeRate
-		}
-		pricing.ApplyPaidCollectOnBill(bill, txn, baseCcy)
-		if err := s.billing.SaveBillDoc(ctx, bill); err != nil {
-			return err
-		}
-		changed = bill
-		return nil
-	})
-	return changed, closed, err
+// money. It runs inside SettleCollectTransaction, so the base currency (or why there is none) is read before.
+func (s *CollectService) applyPaidCollectOnBill(ctx context.Context, txn *pricing.CollectTransaction, baseCcy string, baseErr error) (changed *pricing.Bill, closed bool, err error) {
+	bill, err := s.billing.BillByID(ctx, txn.BillID)
+	if err != nil || bill == nil { // a vanished bill has nothing to settle
+		return nil, false, err
+	}
+	if billHolds(bill, txn.ID) {
+		return nil, false, nil
+	}
+	if strings.TrimSpace(txn.Currency) == "" {
+		return nil, false, errBillChargeCurrency
+	}
+	if txn.Amount == nil || !txn.Amount.IsPositive() {
+		return nil, false, ErrCreditAmount
+	}
+	if bill.Status == pricing.BillStatusPaid {
+		return nil, true, nil
+	}
+	if baseErr != nil {
+		return nil, false, fmt.Errorf("%w: %v", errBillChargeBaseCurrency, baseErr)
+	}
+	if strings.TrimSpace(baseCcy) == "" {
+		return nil, false, errBillChargeBaseCurrency
+	}
+	if txn.Currency != baseCcy && (txn.ExchangeRate == nil || !txn.ExchangeRate.IsPositive()) {
+		return nil, false, errBillChargeExchangeRate
+	}
+	pricing.ApplyPaidCollectOnBill(bill, txn, baseCcy)
+	return bill, false, s.billing.SaveBillDoc(ctx, bill)
 }
 
 // billHolds reports whether the charge is already recorded on the bill.

@@ -22,14 +22,14 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
-// depositAmountConsoleCall is creditConsoleCall with the deposit settle, the charge re-check (card gateway: fakeGW,
+// depositAmountConsoleCall is creditConsoleCall with the deposit settle, the charge re-check (card gateway: rowGW,
 // which says succeeded) and the billing repo wired, and the server's panic recoverer, so a crash in a route is a 500
 // for the test to assert on.
 func depositAmountConsoleCall(t *testing.T, db *pgdoc.DB, method, path, body string) (int, string) {
 	t.Helper()
 	const iss, cid = "test-iss", "test-cid"
 	repo := billing.NewRepo(db)
-	gw := func(*billing.Gateway) payment.Gateway { return &fakeGW{} }
+	gw := func(*billing.Gateway) payment.Gateway { return &rowGW{db: db} }
 	addFunds := payment.NewAddFundsService(repo, pricing.NewRepo(db), gw)
 	h := admin.NewHandler(admin.NewRepo(db), nil, nil, addFunds, nil, repo, nil, nil, nil, nil, "r1", iss, cid)
 	h.SetCollectChecker(payment.NewTransactionScanner(repo, addFunds, payment.NewCollectService(repo, pricing.NewRepo(db), gw), nil))

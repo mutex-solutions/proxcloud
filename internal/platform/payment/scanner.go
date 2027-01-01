@@ -24,7 +24,8 @@ import (
 // A failed re-check says nothing about the payment, so it does not close the transaction: the money may
 // have moved, and a FAILED deposit that did succeed takes a manual repair. Only the gateway saying it has
 // no such intent is terminal. Everything else stays PENDING with the reason on the row, re-checked until
-// it ages out of the window. That window is the bound: past it the scanner stops asking and the row stays
+// it ages out of the window, except a payment of another amount than it asked for (metaAmountMismatch), which an operator has
+// to look at. That window is the bound: past it the scanner stops asking and the row stays
 // PENDING, where a late gateway callback or an operator re-check can still settle it. A bill charge in that state keeps
 // blocking new charges for the bill (chargeBusy): the money may have moved, so only an answer may lift the guard. A gateway
 // answer of cancelled ends a charge by itself. One of declined or never confirmed has the scan cancel the payment at the
@@ -77,7 +78,7 @@ func (s *TransactionScanner) retryNote(id string, createdAt *time.Time, err erro
 		s.log.Warn("txn-scan: billing configuration prevents settlement", "txn", id, "err", err)
 		return errBillChargeBaseCurrency.Error()
 	}
-	if errors.Is(err, ErrCreditAmount) || errors.Is(err, errBillChargeCurrency) || errors.Is(err, errBillChargeExchangeRate) {
+	if errors.Is(err, ErrCreditAmount) || errors.Is(err, errBillChargeExchangeRate) {
 		s.log.Warn("txn-scan: stored payment details prevent settlement", "txn", id, "err", err)
 		return err.Error()
 	}
@@ -228,8 +229,8 @@ func (s *TransactionScanner) scanAccountCredits(ctx context.Context, from, to ti
 	n := 0
 	for i := range txns {
 		t := &txns[i]
-		if t.ExternalID == "" {
-			continue // blank externalId — nothing to poll at the gateway
+		if t.ExternalID == "" || t.Metadata[metaAmountMismatch] != nil {
+			continue // blank externalId — nothing to poll at the gateway; a mismatch waits for an operator
 		}
 		n++
 		if _, err := s.processAddFundsSafe(ctx, t.ID); err != nil {
@@ -259,7 +260,7 @@ func (s *TransactionScanner) scanCollects(ctx context.Context, from, to time.Tim
 	n := 0
 	for i := range txns {
 		t := &txns[i]
-		if t.ExternalID == "" {
+		if t.ExternalID == "" || t.Metadata[metaAmountMismatch] != nil {
 			continue
 		}
 		n++
@@ -290,7 +291,7 @@ func (s *TransactionScanner) scanOneCollectSafe(ctx context.Context, t *pricing.
 	defer func() {
 		if r := recover(); r != nil {
 			s.log.Error("txn-scan: charge settle panicked", "txn", t.ID, "panic", r)
-			if serr := s.billing.UpdatePendingCollectTransaction(ctx, t.ID, pricing.CollectTransactionStatusPending,
+			if _, serr := s.billing.UpdatePendingCollectTransaction(ctx, t.ID, pricing.CollectTransactionStatusPending,
 				fmt.Sprintf("the stored record could not be settled (%v)", r)); serr != nil {
 				s.log.Error("txn-scan: save collect txn", "txn", t.ID, "err", serr)
 			}
@@ -321,7 +322,8 @@ func (s *TransactionScanner) tooRecent(t *pricing.CollectTransaction) bool {
 
 // CloseCollect is the operator's way to end a PENDING charge that blocks its bill. With a gateway reference the gateway is
 // asked again here, and only an answer that the charge did not succeed closes it, so nothing that may still capture is
-// closed by hand: cancelling it at the gateway and re-checking ends those. With no reference nothing can ask the gateway
+// closed by hand: cancelling it at the gateway and re-checking ends those. A charge that took another amount than it asked for
+// is the exception: only the operator who looked at it can say that it is dealt with. With no reference nothing can ask the gateway
 // (the process stopped between the row and its answer), so the operator who found no charge there vouches for it. Refused
 // while the live flow could still be running.
 func (s *TransactionScanner) CloseCollect(ctx context.Context, id string) (*pricing.CollectTransaction, error) {
@@ -341,24 +343,49 @@ func (s *TransactionScanner) CloseCollect(ctx context.Context, id string) (*pric
 		if err != nil {
 			return nil, httpx.NewError(409, 409, fmt.Sprintf("The gateway could not be asked, so the charge was not closed: %v", err))
 		}
-		if !chargeDidNotSucceed(pi.Status) {
+		note, closes := chargeNote(pi), chargeDidNotSucceed(pi.Status)
+		if mapStatus(pi.Status) == "SUCCESS" {
+			if !chargeKnown(pi, t.GrossAmount, t.Currency) {
+				return nil, httpx.NewError(409, 409, "The gateway reports that the charge succeeded, but an amount or a currency is missing there or on the charge, so it was not closed. Correct the charge, then re-check it.")
+			}
+			note = chargeDiffers(pi, t.GrossAmount, t.Currency)
+			closes = note != ""
+		}
+		if !closes {
 			return nil, httpx.NewError(409, 409, fmt.Sprintf("The gateway reports %s, so the charge was not closed. Re-check records a final answer; one that may still complete has to be cancelled at the gateway first.", pi.Status))
 		}
-		msg = "Closed by an operator. " + chargeNote(pi)
+		msg = "Closed by an operator. " + note
 	}
-	if err := s.billing.UpdatePendingCollectTransaction(ctx, id, pricing.CollectTransactionStatusCancelled, msg); err != nil {
-		return nil, err
+	t.Status, t.ErrorMessage = pricing.CollectTransactionStatusCancelled, msg
+	t, closed, err := s.billing.EndPendingCollectTransaction(ctx, t)
+	if err == nil && !closed {
+		return nil, httpx.NewError(409, 409, "The charge changed meanwhile, so it was not closed. Look at it again.")
 	}
-	return s.billing.CollectTransactionByID(ctx, id)
+	return t, err
 }
 
 func (s *TransactionScanner) scanOneCollect(ctx context.Context, t *pricing.CollectTransaction) {
-	save := func(status pricing.CollectTransactionStatus, msg string) {
-		if err := s.billing.UpdatePendingCollectTransaction(ctx, t.ID, status, msg); err != nil {
+	held := t.Metadata[metaAmountMismatch]
+	save := func(status pricing.CollectTransactionStatus, msg string) bool {
+		saved, err := s.billing.UpdatePendingCollectTransaction(ctx, t.ID, status, msg)
+		if err != nil {
 			s.log.Error("txn-scan: save collect txn", "txn", t.ID, "err", err)
 		}
+		return saved
 	}
 	failed := func(err error) {
+		if t.Metadata[metaAmountMismatch] != nil { // the gateway took money: no failed lookup ends that, or replaces the reason
+			s.log.Warn("txn-scan: re-check of a charge of another amount failed", "txn", t.ID, "err", err)
+			return
+		}
+		if held != nil { // the answer matches now and the settle failed on this side: say why, and keep waiting for the operator
+			t.Metadata[metaAmountMismatch] = held
+			t.ErrorMessage = s.retryNote(t.ID, t.CreatedAt, err)
+			if _, _, err := s.billing.RecordCollectAnswer(ctx, t); err != nil {
+				s.log.Error("txn-scan: save collect txn", "txn", t.ID, "err", err)
+			}
+			return
+		}
 		if intentGone(err) {
 			s.log.Error("txn-scan: charge has no intent at the gateway", "txn", t.ID, "err", err)
 			save(pricing.CollectTransactionStatusFailed, err.Error())
@@ -374,7 +401,9 @@ func (s *TransactionScanner) scanOneCollect(ctx context.Context, t *pricing.Coll
 		case err != nil:
 			failed(err)
 		case done.Status == pricing.CollectTransactionStatusPending:
-			save(pricing.CollectTransactionStatusPending, done.ErrorMessage)
+			if !save(pricing.CollectTransactionStatusPending, done.ErrorMessage) { // held, here or by another one: it took money, so there is nothing to end
+				return
+			}
 			if s.tooRecent(t) { // an operator's re-check: the charge may be between its steps right now
 				return
 			}
@@ -403,7 +432,12 @@ func (s *TransactionScanner) scanOneCollect(ctx context.Context, t *pricing.Coll
 		settled, err := s.collect.settleSurplus(ctx, t)
 		switch {
 		case settled:
-		case err == nil, intentGone(err):
+		case err == nil: // the gateway's answer now is that nothing was taken
+			t.Status, t.ErrorMessage = pricing.CollectTransactionStatusCancelled, ""
+			if _, _, err := s.billing.EndPendingCollectTransaction(ctx, t); err != nil {
+				s.log.Error("txn-scan: save collect txn", "txn", t.ID, "err", err)
+			}
+		case intentGone(err) && held == nil:
 			save(pricing.CollectTransactionStatusCancelled, "")
 		default:
 			failed(err)

@@ -3,6 +3,7 @@ package admin
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/shopspring/decimal"
@@ -85,6 +86,20 @@ type savingsPlanTierReq struct {
 	Discount    *decimal.Decimal `json:"discount"`
 }
 
+func (req savingsPlanReq) checkAmounts() error {
+	for _, s := range req.SavingSchedule {
+		if err := billing.CheckAmount(s.MaxAmount); err != nil {
+			return err
+		}
+		for _, t := range append(slices.Clone(s.NoUpfrontTiers), s.UpfrontTiers...) {
+			if err := billing.CheckAmount(t.StartAmount, t.Discount); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // toDomain builds the stored billing.SavingsPlan from the request. Optional blank strings are left
 // blank → omitted on the wire (`omitempty`), so a null field is dropped.
 func (req savingsPlanReq) toDomain() billing.SavingsPlan {
@@ -136,6 +151,9 @@ func (h *Handler) savingsPlanCreate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
+	if httpx.WriteError(w, req.checkAmounts()) {
+		return
+	}
 	plan := req.toDomain()
 	saved, err := h.repo.InsertSavingsPlan(r.Context(), savingsPlanCollection, plan)
 	if httpx.WriteError(w, err) {
@@ -156,6 +174,9 @@ func (h *Handler) savingsPlanUpdate(w http.ResponseWriter, r *http.Request) {
 	var req savingsPlanReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
+		return
+	}
+	if httpx.WriteError(w, req.checkAmounts()) {
 		return
 	}
 	existing, err := h.repo.SavingsPlanByID(r.Context(), savingsPlanCollection, id)

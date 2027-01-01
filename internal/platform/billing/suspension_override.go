@@ -61,7 +61,7 @@ func overrideLimit(mode string, raw json.RawMessage, cutoff bool) (pricing.Suspe
 	}
 	err := json.Unmarshal(raw, &limit)
 	if mode == pricing.SuspensionTypeBalance {
-		if err != nil || limit.Balance == nil {
+		if err != nil || limit.Balance == nil || CheckAmount(limit.Balance) != nil {
 			return pricing.SuspensionLimit{}, errors.New("enter a balance amount")
 		}
 		if cutoff && !limit.Balance.IsNegative() {

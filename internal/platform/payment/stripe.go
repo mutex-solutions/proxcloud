@@ -46,6 +46,10 @@ type PaymentIntentResult struct {
 	ErrorMessage       string // pi.LastPaymentError.Msg (gatewayStatus.message) — for a FAILED collect/deposit
 	ErrorCode          string // pi.LastPaymentError DeclineCode (preferred) or Code (gatewayStatus.code)
 	CancellationReason string // pi.CancellationReason — for a CANCELLED deposit
+	// CapturedAmount is the money the gateway took, in major units of Currency, before its fees and whatever was refunded
+	// since. A payment settles only for that (chargeDiffers).
+	CapturedAmount decimal.Decimal
+	Currency       string
 }
 
 // CollectInput carries the collect (charge-a-saved-card) PaymentIntent params:
@@ -83,6 +87,9 @@ type RefundResult struct {
 // ErrAmountTooSmall is a gateway refusing an amount below the smallest charge it takes. Only the gateway knows that
 // minimum: Stripe's depends on the currency its account settles in. Nothing was charged, and no other card would help.
 var ErrAmountTooSmall = httpx.BadRequest("Nothing was charged: the amount is below the smallest charge the payment provider takes. A bill this small can be paid from account credit.")
+
+// ErrAmountTooLarge is an amount above what a gateway takes in one charge, or above what can be sent to one at all.
+var ErrAmountTooLarge = httpx.BadRequest("Nothing was charged: the amount is above the largest charge the payment provider takes.")
 
 // SetupIntentInput / Result carry the register-card verification, which also saves the card for future off-session
 // (merchant-initiated) charges. A gateway that can only check a card with an authorization holds Amount (major units of
@@ -239,7 +246,12 @@ func (g *StripeGateway) RetrievePaymentIntent(_ context.Context, id string) (Pay
 	if err != nil {
 		return PaymentIntentResult{}, err
 	}
-	res := PaymentIntentResult{ID: pi.ID, ClientSecret: pi.ClientSecret, Status: string(pi.Status), CancellationReason: string(pi.CancellationReason)}
+	return stripeIntentResult(pi), nil
+}
+
+func stripeIntentResult(pi *stripe.PaymentIntent) PaymentIntentResult {
+	res := PaymentIntentResult{ID: pi.ID, ClientSecret: pi.ClientSecret, Status: string(pi.Status), CancellationReason: string(pi.CancellationReason),
+		CapturedAmount: StripeMajorAmount(pi.AmountReceived, string(pi.Currency)), Currency: string(pi.Currency)}
 	if e := pi.LastPaymentError; e != nil {
 		res.ErrorMessage = e.Msg
 		res.ErrorCode = string(e.Code)
@@ -247,7 +259,7 @@ func (g *StripeGateway) RetrievePaymentIntent(_ context.Context, id string) (Pay
 			res.ErrorCode = string(e.DeclineCode)
 		}
 	}
-	return res, nil
+	return res
 }
 
 // CollectPaymentIntent charges a saved card off-session in two steps — create the PaymentIntent
@@ -309,13 +321,7 @@ func (g *StripeGateway) CollectPaymentIntent(_ context.Context, in CollectInput)
 		}
 		return PaymentIntentResult{ID: pi.ID, Status: "pending"}, stripeAmountError(err)
 	}
-	res := PaymentIntentResult{ID: done.ID, ClientSecret: done.ClientSecret, Status: string(done.Status)}
-	if e := done.LastPaymentError; e != nil {
-		res.ErrorMessage, res.ErrorCode = e.Msg, string(e.Code)
-		if e.DeclineCode != "" {
-			res.ErrorCode = string(e.DeclineCode)
-		}
-	}
+	res := stripeIntentResult(done)
 	// A confirm that completed without succeeding (requires_action / requires_payment_method) is a
 	// failed merchant-initiated charge: the customer must pay from the console.
 	switch done.Status {
@@ -339,11 +345,16 @@ func (g *StripeGateway) CancelPaymentIntent(_ context.Context, id string) error 
 	return err
 }
 
-// stripeAmountError turns Stripe's answer about an amount below its minimum into ErrAmountTooSmall.
+// stripeAmountError turns Stripe's answer about an amount outside its limits into ErrAmountTooSmall or ErrAmountTooLarge.
 func stripeAmountError(err error) error {
 	var se *stripe.Error
-	if errors.As(err, &se) && se.Code == stripe.ErrorCodeAmountTooSmall {
-		return ErrAmountTooSmall
+	if errors.As(err, &se) {
+		switch se.Code {
+		case stripe.ErrorCodeAmountTooSmall:
+			return ErrAmountTooSmall
+		case stripe.ErrorCodeAmountTooLarge:
+			return ErrAmountTooLarge
+		}
 	}
 	return err
 }

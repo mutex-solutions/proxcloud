@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/shopspring/decimal"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
@@ -299,7 +298,7 @@ func (h *Handler) billRecordPayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Amount != "" {
-		d, err := decimal.NewFromString(req.Amount.String())
+		d, err := billing.ParseAmount(req.Amount.String())
 		if err != nil {
 			httpx.WriteError(w, httpx.BadRequest("Invalid amount"))
 			return

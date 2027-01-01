@@ -222,7 +222,8 @@ func TestBillBelowTheMinimumCharge(t *testing.T) {
 		n, _ := db.C("collectTransaction").Count(ctx, pgdoc.M{"billId": small})
 		return n
 	}
-	svc := payment.NewCollectService(repo, prices, func(*billing.Gateway) payment.Gateway { return &fakeGW{} })
+	gw := &fakeGW{}
+	svc := payment.NewCollectService(repo, prices, func(*billing.Gateway) payment.Gateway { return gw })
 	mails := &captureNotifier{}
 	svc.SetNotifier(mails)
 	for range 2 {

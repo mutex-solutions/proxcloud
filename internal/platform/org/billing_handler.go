@@ -1178,6 +1178,10 @@ func (h *BillingHandler) createOrder(w http.ResponseWriter, r *http.Request) {
 	for i := range req.Items {
 		net := decimal.Zero
 		if req.Items[i].NetAmount != nil {
+			if err := billing.CheckAmount(req.Items[i].NetAmount); err != nil {
+				fail(w, err)
+				return
+			}
 			net = *req.Items[i].NetAmount
 		}
 		// Rounded to what a charge in the currency can carry, so that the order's total can be charged.
@@ -1239,7 +1243,7 @@ func (h *BillingHandler) createSavingsContract(w http.ResponseWriter, r *http.Re
 		fail(w, httpx.BadRequest("invalid request body"))
 		return
 	}
-	monthly, _ := decimal.NewFromString(req.MonthlyCommittedAmount.String())
+	monthly, _ := billing.ParseAmount(req.MonthlyCommittedAmount.String())
 	c, err := h.billing.CreateSavingsContract(r.Context(), bp.ID, billing.CreateSavingsContractInput{
 		SavingsPlanID: req.SavingsPlanID, DurationMonths: req.DurationMonths,
 		MonthlyCommittedAmount: monthly, PaidUpfront: req.PaidUpfront, StartDate: req.StartDate,

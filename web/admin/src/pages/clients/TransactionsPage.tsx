@@ -91,9 +91,10 @@ export default function TransactionsPage() {
   }
 
   const sync = useMutation({
-    mutationFn: (txnId: string) => apiFetch(`/admin/account-credit-transactions/${txnId}/sync`),
-    onSuccess: () => {
-      toast.success("Transaction re-synced with the gateway")
+    mutationFn: (txnId: string) => apiFetch<Row>(`/admin/account-credit-transactions/${txnId}/sync`),
+    onSuccess: (txn) => {
+      if (txn?.status === "PENDING" && txn.gatewayMessage) toast.warning(String(txn.gatewayMessage))
+      else toast.success("Transaction re-synced with the gateway")
       void qc.invalidateQueries({ queryKey: ["admin-list"] })
     },
     onError: (e: Error) => toast.error(e.message),
