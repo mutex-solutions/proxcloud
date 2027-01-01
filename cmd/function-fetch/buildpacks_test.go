@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -75,6 +76,37 @@ func TestPlatformOrder(t *testing.T) {
 	for rootDir, files := range map[string][]string{"": {"public/index.html", "project.toml", "Dockerfile"}, "site": {"package.json", "site/public/index.html"}} {
 		if got := platform(t, rootDir, files...); got["order.toml"] != group("web-servers", "5.1.0") || got["env/BP_WEB_SERVER"] != "nginx" {
 			t.Fatal(rootDir, got)
+		}
+	}
+}
+
+// The apps of the release check (docs/function-build-qualification.md) must be built by the order they stand for.
+func TestReleaseRecipes(t *testing.T) {
+	dir := "../../test/fixtures/function-buildpacks"
+	for name, files := range map[string][]string{
+		"node": {"package.json", "package-lock.json", "server.js"}, "python": {"requirements.txt", "Procfile", "app.py"},
+		"go": {"go.mod", "main.go"}, "java": {"pom.xml", "src/main/java/Main.java"}, "static": {"public/index.html"},
+	} {
+		var got []string
+		answer := false
+		if err := fs.WalkDir(os.DirFS(filepath.Join(dir, name)), ".", func(file string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			data, err := os.ReadFile(filepath.Join(dir, name, file))
+			got = append(got, file)
+			answer = answer || strings.Contains(string(data), "buildpacks-"+name+" v1")
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(got)
+		slices.Sort(files)
+		if !slices.Equal(got, files) || !answer {
+			t.Fatal(name, got, answer)
+		}
+		if order := platform(t, "", files...)["order.toml"]; strings.Contains(order, "web-servers") != (name == "static") {
+			t.Fatal(name, order)
 		}
 	}
 }

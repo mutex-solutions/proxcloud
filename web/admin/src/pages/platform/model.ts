@@ -52,7 +52,7 @@ export type SandboxSpec = Partial<SandboxMachines> & {
   functions?: { enabled: boolean; portalURL?: string; portalCA?: string; builds?: FunctionBuildSpec }
   templates?: { imports?: { enabled?: boolean }; builds?: { enabled?: boolean } }
 }
-type FunctionBuildSpec = { enabled: boolean; acknowledgeSharedNode: boolean; registryMirrors?: string[] | null }
+type FunctionBuildSpec = { enabled: boolean; acknowledgeSharedNode: boolean; registryMirrors?: string[] | null; buildpacks?: boolean }
 export type Attach = "all" | "new" | "none"
 export const ATTACH_LABEL: Record<Attach, string> = {
   all: "All projects: the ones that exist and every new one",
@@ -180,7 +180,7 @@ export type BOM = {
   release: string; sha256: string
   kubernetes: { version: string; nodeImage: { package: string; tag: string; digest: string } }
   seed: { image: { package: string; tag: string; digest: string } }
-  images?: { sandboxImport?: string; functionFetch?: string; capmox?: string }
+  images?: { sandboxImport?: string; functionFetch?: string; capmox?: string; buildpacksBuilder?: string; buildpacksRun?: string }
   tenantCharts?: { database?: { version: string } } // what the provider pins for new databases
   components: { name: string; cluster: string; group?: string; feature?: string; chart: { version: string; digest?: string } }[]
 }
@@ -317,7 +317,7 @@ export type SandboxForm = {
 }
 // The Functions tick under Sandboxes. stored: the settings read from the API hold a functions block, so the form
 // sends one back also when the tick is off (a block without it would keep the stored one).
-export type FunctionBuildForm = { enabled: boolean; acknowledgeSharedNode: boolean; mirrors: string | null }
+export type FunctionBuildForm = { enabled: boolean; acknowledgeSharedNode: boolean; mirrors: string | null; buildpacks: boolean }
 export type FunctionsForm = { enabled: boolean; portalURL: string; portalCA: string; stored: boolean; builds?: FunctionBuildForm }
 export const FUNCTION_BUILD_TRUST = "On this platform a build always runs on a machine of the platform cluster. gVisor is the one wall between a customer's Dockerfile and that machine."
 const FUNCTION_BUILD_MIRROR = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/
@@ -593,7 +593,7 @@ export function formToSpec(f: Form, prev?: Spec, site = "", s3Free = false, s3Pa
     ...(f.attach && (f.attach !== "none" || prev?.tenants) ? { tenants: { attach: f.attach } } : {}),
     // Both empty clears the block (JSON drops the key), also one a stored spec had.
     access: f.argoAddress.trim() || words(f.argoSources).length ? { argocd: { address: f.argoAddress.trim(), sources: words(f.argoSources) } } : undefined,
-    sandbox: sandboxSpec(f.sandbox),
+    sandbox: sandboxSpec(f.sandbox, f.registry.enabled),
     ...databasesSpec(f.mariadb, prev?.databases, engines),
     objectStore,
     ...(registry ? { registry } : {}),
@@ -611,7 +611,7 @@ function databasesSpec(mariadb: boolean, prev: Spec["databases"], taken = ["mari
 }
 
 // "" sends no block (the API keeps the stored one, and there is none); off is sent as the one word.
-function sandboxSpec(sb: SandboxForm): SandboxSpec | undefined {
+function sandboxSpec(sb: SandboxForm, registryEnabled: boolean): SandboxSpec | undefined {
   if (sb.placement === "") return undefined
   if (sb.placement === "off") return { placement: "off" }
   const dns = words(sb.dns)
@@ -620,7 +620,7 @@ function sandboxSpec(sb: SandboxForm): SandboxSpec | undefined {
     nodeRange: sb.nodeRange.trim(), proxyAddress: sb.proxyAddress.trim(), domain: sb.domain.trim().toLowerCase(), tls: { mode: sb.tlsMode },
     ...(dns.length ? { dns } : {}),
     ...(sb.placement === "separate" ? { system: groupSpec(sb.system) } : {}),
-    ...functionsSpec(sb.functions),
+    ...functionsSpec(sb.functions, sb.placement === "shared" && registryEnabled),
     ...(sb.imports !== undefined || sb.builds !== undefined ? { templates: {
       ...(sb.imports !== undefined ? { imports: { enabled: sb.imports } } : {}),
       ...(sb.builds !== undefined ? { builds: { enabled: sb.builds } } : {}),
@@ -629,10 +629,12 @@ function sandboxSpec(sb: SandboxForm): SandboxSpec | undefined {
 }
 
 // No tick and nothing stored sends no functions key at all: the body is the one of a release without functions.
-function functionsSpec(fn: FunctionsForm): Pick<SandboxSpec, "functions"> {
+function functionsSpec(fn: FunctionsForm, buildpacksAllowed: boolean): Pick<SandboxSpec, "functions"> {
   const b = fn.builds
-  const builds = b && { enabled: fn.enabled && b.enabled, acknowledgeSharedNode: b.acknowledgeSharedNode,
-    registryMirrors: b.mirrors === null ? null : functionBuildMirrors(b.mirrors) }
+  const enabled = fn.enabled && b?.enabled === true
+  const builds = b && { enabled, acknowledgeSharedNode: b.acknowledgeSharedNode,
+    registryMirrors: b.mirrors === null ? null : functionBuildMirrors(b.mirrors),
+    ...(buildpacksAllowed && enabled && b.acknowledgeSharedNode && b.buildpacks ? { buildpacks: true } : {}) }
   if (!fn.enabled) return fn.stored || b ? { functions: { enabled: false, ...(builds ? { builds } : {}) } } : {}
   const ca = fn.portalCA.trim()
   return { functions: { enabled: true, portalURL: fn.portalURL.trim(), ...(ca ? { portalCA: ca } : {}), ...(builds ? { builds } : {}) } }
@@ -677,7 +679,7 @@ function sandboxForm(sb?: SandboxSpec): SandboxForm {
     functions: { enabled: sb.functions?.enabled === true, portalURL: sb.functions?.portalURL ?? "", portalCA: sb.functions?.portalCA ?? "", stored: !!sb.functions,
       ...(sb.functions?.builds ? { builds: {
         enabled: sb.functions.builds.enabled, acknowledgeSharedNode: sb.functions.builds.acknowledgeSharedNode,
-        mirrors: sb.functions.builds.registryMirrors?.join(", ") ?? null,
+        mirrors: sb.functions.builds.registryMirrors?.join(", ") ?? null, buildpacks: sb.functions.builds.buildpacks === true,
       } } : {}),
     },
   }

@@ -32,7 +32,8 @@ func (*buildpacksPolicyDrift) CreateCoreUID(context.Context, string, map[string]
 	panic("unexpected pod write after policy mismatch")
 }
 
-func TestFunctionBuildpacksOffered(t *testing.T) {
+func newBuildpacksEnv(t *testing.T) (*fnEnv, *platformlife.Installation, *buildpacksPolicyDrift) {
+	t.Helper()
 	e := newFnEnv(t)
 	h, ctx := e.h, e.ctx
 	pins := installedBuildpacksImages(t)
@@ -71,18 +72,32 @@ func TestFunctionBuildpacksOffered(t *testing.T) {
 	if err := sites.Ensure(ctx); err != nil {
 		t.Fatal(err)
 	}
-	save := func() {
-		t.Helper()
-		if err := sites.Upsert(ctx, in.ID, &in); err != nil {
-			t.Fatal(err)
-		}
-	}
-	save()
+	saveBuildpacksSite(e, &in)
 	api := &buildpacksPolicyDrift{}
 	h.SetSandbox(func(es *externalservice.ExternalService) (*sandbox.Service, error) {
 		return sandbox.NewWithAPI(api, es.SandboxConfig(), es.ID), nil
 	})
 	h.ConfigureManagedFunctionBuildExecutor(true)
+	return e, &in, api
+}
+
+func saveBuildpacksSite(e *fnEnv, in *platformlife.Installation) {
+	e.t.Helper()
+	if err := e.db.C("platformInstallation").Upsert(e.ctx, in.ID, in); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func TestFunctionBuildpacksOffered(t *testing.T) {
+	e, in, api := newBuildpacksEnv(t)
+	h, ctx := e.h, e.ctx
+	reg, err := h.esSvc.Get(ctx, "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	providers := e.db.C("externalService")
+	builds, probe := in.Spec.Sandbox.Functions.Builds, in.Status.Sandbox.Functions.BuildProbe
+	save := func() { saveBuildpacksSite(e, in) }
 	h.buildProjects = map[string]bool{"p": true}
 	binding := pgdoc.M{"serviceId": "r", "region": "east"}
 	p := &Project{ID: "p", Status: StatusEnabled, Services: []any{pgdoc.M{"serviceId": "s", "region": "east"}, binding}}

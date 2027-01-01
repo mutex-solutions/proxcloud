@@ -88,11 +88,12 @@ func TestOpenAPIProjectRuntimeShapes(t *testing.T) {
 			"linkId": "", "repositoryId": int64(0), "branch": "", "rootDir": "", "dockerfile": "",
 			"autoDeploy": false, "repository": "", "paused": false,
 		}, map[string]any{
-			"linkId": "1", "repositoryId": int64(2), "branch": "main", "rootDir": ".", "dockerfile": "Dockerfile",
+			"linkId": "1", "repositoryId": int64(2), "branch": "main", "rootDir": "", "dockerfile": "", "buildMethod": "buildpacks",
 			"autoDeploy": true, "repository": "acme/app", "paused": false, "buildId": "b1", "head": "abc", "sourceError": "x",
 		}},
+		// Shape coverage includes both mutually exclusive keys, not a valid request.
 		{"FunctionSourceRequest", zeroMap("linkId", "repositoryId", "branch"), map[string]any{
-			"linkId": "1", "repositoryId": int64(2), "branch": "main", "rootDir": ".", "dockerfile": "Dockerfile", "autoDeploy": true,
+			"linkId": "1", "repositoryId": int64(2), "branch": "main", "rootDir": "", "dockerfile": "Dockerfile", "buildMethod": "buildpacks", "autoDeploy": true,
 		}},
 		{"FunctionNetwork", map[string]any{}, map[string]any{
 			"allowOut": []string{"example.org"}, "denyOut": []string{"10.0.0.0/8"}, "dnsServers": []string{"1.1.1.1"}, "allowInternet": false,
@@ -131,7 +132,7 @@ func TestOpenAPIProjectRuntimeShapes(t *testing.T) {
 			"rootDir": "", "dockerfile": "", "autoDeploy": false, "commit": "", "createdAt": time.Time{},
 		}, map[string]any{
 			"id": "b1", "state": "QUEUED", "trigger": "push", "repository": "acme/app", "linkId": "1", "repositoryId": int64(2),
-			"branch": "main", "rootDir": ".", "dockerfile": "Dockerfile", "autoDeploy": true, "commit": "abc", "digest": "sha256:x",
+			"branch": "main", "rootDir": "", "dockerfile": "", "buildMethod": "buildpacks", "autoDeploy": true, "commit": "abc", "digest": "sha256:x",
 			"deploymentId": "d1", "reason": "x", "createdAt": now, "endedAt": now,
 		}},
 		{"FunctionBuildRequested", zeroMap("requested"), map[string]any{"requested": true}},

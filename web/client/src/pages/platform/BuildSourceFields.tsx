@@ -30,7 +30,10 @@ export function BranchField({ id, pid, purpose, linkId, repositoryId, defaultBra
   </>
 }
 
-export function BuildSourceFields({ pid, grant, value, change }: { pid: string; grant: BuildsGrant; value: SourceChoice; change: (s: SourceChoice) => void }) {
+export function BuildSourceFields({ pid, grant, value, change, buildpacksOffered }: {
+  pid: string; grant: BuildsGrant; value: SourceChoice; change: (s: SourceChoice) => void; buildpacksOffered: boolean
+}) {
+  const buildpacks = value.buildMethod === "buildpacks"
   const repos = grantedRepos(grant)
   const selected = repos.find(r => r.linkId === value.linkId && r.id === value.repositoryId)
   return <fieldset className="grid gap-2">
@@ -48,8 +51,22 @@ export function BuildSourceFields({ pid, grant, value, change }: { pid: string; 
       defaultBranch={selected?.default_branch} value={value.branch} onChange={branch => change({ ...value, branch })} />
     <Label htmlFor="fn-source-root">Build context directory</Label>
     <Input id="fn-source-root" value={value.rootDir} maxLength={512} onChange={e => change({ ...value, rootDir: e.target.value })} placeholder="Repository root (default)" />
-    <Label htmlFor="fn-source-file">Dockerfile path</Label>
-    <Input id="fn-source-file" value={value.dockerfile} maxLength={512} onChange={e => change({ ...value, dockerfile: e.target.value })} placeholder="Dockerfile" />
+    {(buildpacksOffered || buildpacks) && <>
+      <Label htmlFor="fn-source-method">Build method</Label>
+      <select id="fn-source-method" className="h-9 rounded-md border bg-background px-2 text-sm" value={buildpacks ? "buildpacks" : "dockerfile"}
+        aria-describedby={buildpacks ? "fn-source-method-hint" : undefined}
+        onChange={e => change({ ...value, buildMethod: e.target.value === "buildpacks" ? "buildpacks" : undefined })}>
+        <option value="dockerfile">Dockerfile</option>
+        <option value="buildpacks" disabled={!buildpacksOffered}>Buildpacks (no Dockerfile)</option>
+      </select>
+    </>}
+    {buildpacks ? <div id="fn-source-method-hint" className="grid gap-1 text-xs">
+      {!buildpacksOffered && <p role="alert" className="text-destructive">Buildpacks are not available at this location. Choose Dockerfile to continue here.</p>}
+      <p className="text-muted-foreground">Leave command and args empty so the image launcher starts the app. Listen on <code>0.0.0.0:$PORT</code>. For Java, start with at least 1024 MiB of runtime memory, not the 256 MiB default.</p>
+    </div> : <>
+      <Label htmlFor="fn-source-file">Dockerfile path</Label>
+      <Input id="fn-source-file" value={value.dockerfile} maxLength={512} onChange={e => change({ ...value, dockerfile: e.target.value })} placeholder="Dockerfile" />
+    </>}
     <div className="flex items-center justify-between gap-3">
       <Label htmlFor="fn-source-auto">Build and deploy future branch changes</Label>
       <Switch id="fn-source-auto" checked={value.autoDeploy} onCheckedChange={autoDeploy => change({ ...value, autoDeploy })} />

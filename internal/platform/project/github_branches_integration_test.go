@@ -36,20 +36,16 @@ func (f fakeGitHubHost) RoundTrip(r *http.Request) (*http.Response, error) {
 	return w.Result(), nil
 }
 
-// The branch picker's list comes from the project's own selection, for a manager's session and only where builds are
-// on. A repository outside the selection is refused before GitHub hears of it.
-func TestGitHubBranchPicker(t *testing.T) {
-	h, ctx, router := consoleSessionFixture(t)
+// Install a local builds registration and a grant for p, but not for any other linked project.
+func installBuildGrant(t *testing.T, h *Handler, ctx context.Context, projects string) {
+	t.Helper()
 	db := h.sbTemplates.DB()
-	if err := db.C("roleDefinition").Ensure(ctx); err != nil { // what the refusal of "reader" names
-		t.Fatal(err)
-	}
 	enc := textcrypt.New("registration-key")
 	keys, err := textcrypt.NewBlobKeys("fixture", map[string]string{"fixture": strings.Repeat("x", 32)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.ConfigureGitHubLinks(ctx, db, enc, keys, "https://console.example.org", "p"); err != nil {
+	if err := h.ConfigureGitHubLinks(ctx, db, enc, keys, "https://console.example.org", projects); err != nil {
 		t.Fatal(err)
 	}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -70,6 +66,18 @@ func TestGitHubBranchPicker(t *testing.T) {
 	if err := db.C(ghGrants).Upsert(ctx, "p", ghGrant{Revision: "r", Generation: "g", LinkedBy: "owner-p", GrantedAt: time.Now().UTC(), Choices: sealed}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// The branch picker's list comes from the project's own selection, for a manager's session and only where builds are
+// on. A repository outside the selection is refused before GitHub hears of it.
+func TestGitHubBranchPicker(t *testing.T) {
+	h, ctx, router := consoleSessionFixture(t)
+	db := h.sbTemplates.DB()
+	if err := db.C("roleDefinition").Ensure(ctx); err != nil { // what the refusal of "reader" names
+		t.Fatal(err)
+	}
+	installBuildGrant(t, h, ctx, "p")
+	scope := githubapp.LinkScope{Project: "p", Subject: "owner-p", Generation: "g"}
 	calls, status := 0, 200
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /app/installations/12/access_tokens", func(w http.ResponseWriter, r *http.Request) {
@@ -134,7 +142,8 @@ func TestGitHubBranchPicker(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope.Subject = "bob"
-	if sealed, err = h.github.seal(githubapp.Selection{Installations: []githubapp.Installation{{ID: 12}}}, h.github.aad("grant", scope, "")); err != nil {
+	sealed, err := h.github.seal(githubapp.Selection{Installations: []githubapp.Installation{{ID: 12}}}, h.github.aad("grant", scope, ""))
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := db.C(ghGrants).Upsert(ctx, "p", ghGrant{Revision: "r2", Generation: "g", LinkedBy: "bob", GrantedAt: time.Now().UTC(), Choices: sealed}); err != nil {

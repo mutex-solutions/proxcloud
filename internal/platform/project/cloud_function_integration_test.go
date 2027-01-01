@@ -338,6 +338,9 @@ func (c *fnCluster) ApplyCR(_ context.Context, _, _, plural string, obj map[stri
 	obj = cloneObj(obj)
 	md := obj["metadata"].(map[string]any)
 	key := md["namespace"].(string) + "/" + md["name"].(string)
+	if plural == "rolebindings" {
+		return c.called("ApplyRoleBinding")
+	}
 	if plural == sandbox.CNPPlural {
 		if err := c.called("ApplyPolicy"); err != nil {
 			return err

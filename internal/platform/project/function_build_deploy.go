@@ -9,7 +9,6 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
-	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/githubapp"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -120,7 +119,7 @@ func (b *buildRecord) bindDeployment(fn, observed *functionDoc, dep *functionDep
 // args change what it starts, so neither goes with such a source. A Dockerfile
 // source, or none, takes both.
 func validateFunctionBuildLauncher(source *buildSource, spec function.Spec) error {
-	if source != nil && source.BuildMethod == sandbox.FunctionBuildpacksMethod && (len(spec.Command) > 0 || len(spec.Args) > 0) {
+	if source.usesBuildpacks() && (len(spec.Command) > 0 || len(spec.Args) > 0) {
 		return httpx.BadRequest("source: a function built with Buildpacks starts with its image's launcher: remove command and args")
 	}
 	return nil
@@ -131,10 +130,6 @@ func (h *Handler) deployBuild(ctx context.Context, fn *functionDoc, b *buildReco
 	}
 	if !b.matches(fn) || b.State != functionBuildBuilt || fn.DeployingID != "" || b.digestImage() == "" {
 		return errBuildDeferred
-	}
-	// bindDeployment claims only these same settings and source.
-	if err := validateFunctionBuildLauncher(fn.SourceBuild, fn.Spec); err != nil {
-		return err
 	}
 	if enabled, _ := h.buildOffer(ctx, b.job()); !enabled {
 		return errBuildDeferred
@@ -159,6 +154,9 @@ func (h *Handler) deployBuild(ctx context.Context, fn *functionDoc, b *buildReco
 	}
 	spec := fn.Spec
 	spec.ProjectID, spec.Image, spec.RegistryAuth = fn.ProjectID, b.digestImage(), nil
+	if fn.SourceBuild.usesBuildpacks() {
+		spec.Command, spec.Args = nil, nil
+	}
 	if err := spec.Validate(c.fs.Config()); err != nil {
 		return err
 	}

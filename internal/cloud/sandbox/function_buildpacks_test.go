@@ -2,7 +2,10 @@ package sandbox
 
 import (
 	"encoding/json"
+	"os"
 	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -231,5 +234,33 @@ func TestFunctionBuildpacksObservation(t *testing.T) {
 	}
 	if err := ss.CleanupFunctionBuild(t.Context(), j); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// An operator who deletes a pod by hand compares it with the database (docs/github-app-registration.md). The line read
+// from the pod must have the words of the recorded one, in its order (TestFunctionBuildpacksDowngradeQuery).
+func TestFunctionBuildManualCleanupIdentity(t *testing.T) {
+	doc, err := os.ReadFile("../../../docs/github-app-registration.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, steps, _ := strings.Cut(string(doc), "#### Remove a build pod the portal gave up on")
+	_, filter, _ := strings.Cut(steps, "| [.name, .uid, ")
+	filter, _, ok := strings.Cut(filter, "| join")
+	if !ok {
+		t.Fatal("the steps do not read the pod's identity")
+	}
+	j, site, _, _ := setupFunctionBuild()
+	j, site = buildpacksFixture(j, site)
+	pod := functionBuildPod(site, j, 50)
+	var got []string
+	for _, m := range regexp.MustCompile(`\.(labels|annotations)\["([^"]+)"\]`).FindAllStringSubmatch(filter, -1) {
+		got = append(got, digStr(pod, "metadata", m[1], m[2]))
+	}
+	if want := []string{j.ServiceID, j.ProjectID, j.FunctionID, j.RegistryID, j.BuildID, j.Commit}; !slices.Equal(got, want) {
+		t.Fatalf("identity %q, want %q", got, want)
+	}
+	if !strings.Contains(steps, "preconditions: {uid: $uid}") || strings.Contains(steps, "\n   kubectl delete pod") {
+		t.Fatal("the deletion is not bound to the recorded UID")
 	}
 }

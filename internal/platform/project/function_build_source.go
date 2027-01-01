@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/githubapp"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
@@ -79,6 +80,19 @@ func (s *buildSource) key() functionBuildSource {
 func (s *buildSource) reset(paused bool) {
 	*s = buildSource{sourceView: sourceView{sourceChoice: s.sourceChoice, Repository: s.Repository, Paused: paused}, Revision: pgdoc.NewID(), Manual: !paused}
 }
+func (s *buildSource) usesBuildpacks() bool {
+	return s != nil && s.BuildMethod == sandbox.FunctionBuildpacksMethod
+}
+
+var errBuildpacksUnavailable = conflict("Buildpacks are not available at this location.")
+
+func (h *Handler) checkBuildSourceOffer(ctx context.Context, p *Project, serviceID string, s *buildSource) error {
+	if s.usesBuildpacks() && !h.functionBuildpacksOffered(ctx, p, serviceID) {
+		return errBuildpacksUnavailable
+	}
+	return nil
+}
+
 func validSourcePath(p string) bool {
 	return len(p) <= 512 && p != "." && fs.ValidPath(p) && !strings.Contains(p, `\`) && strings.IndexFunc(p, unicode.IsControl) < 0
 }
@@ -104,8 +118,13 @@ func (h *Handler) sourceRequest(fn *functionDoc, given map[string]json.RawMessag
 	if !chosen && fn.SourceBuild == nil {
 		return nil, nil
 	}
-	if chosen && !h.buildProjects[fn.ProjectID] {
-		return nil, httpx.BadRequest("source: functions built from a repository are not offered here: name an image")
+	var fields map[string]json.RawMessage
+	var fieldsErr error
+	if chosen {
+		fieldsErr = json.Unmarshal(raw, &fields)
+		if fields["buildMethod"] == nil && !h.buildProjects[fn.ProjectID] {
+			return nil, httpx.BadRequest("source: functions built from a repository are not offered here: name an image")
+		}
 	}
 	if given["image"] != nil || given["registryAuth"] != nil || given["imageFollow"] != nil || fn.ImageFollow != nil {
 		return nil, httpx.BadRequest("source: disconnect the source before choosing an image, registry credentials or a followed tag; stop following before choosing a source")
@@ -114,8 +133,7 @@ func (h *Handler) sourceRequest(fn *functionDoc, given map[string]json.RawMessag
 		return fn.SourceBuild, nil
 	}
 	var c sourceChoice
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(raw, &c) != nil || checkKeys(raw, fields, []string{"linkId", "repositoryId", "branch", "rootDir", "dockerfile", "autoDeploy"}) != nil || fields["domains"] != nil {
+	if fieldsErr != nil || json.Unmarshal(raw, &c) != nil || checkKeys(raw, fields, []string{"linkId", "repositoryId", "branch", "rootDir", "dockerfile", "autoDeploy", "buildMethod"}) != nil || fields["domains"] != nil {
 		return nil, httpx.BadRequest("source: invalid fields")
 	}
 	for _, v := range fields {
@@ -123,9 +141,18 @@ func (h *Handler) sourceRequest(fn *functionDoc, given map[string]json.RawMessag
 			return nil, httpx.BadRequest("source: fields cannot be null")
 		}
 	}
-	c.Dockerfile = cmp.Or(c.Dockerfile, "Dockerfile")
+	if _, explicit := fields["buildMethod"]; explicit {
+		if c.BuildMethod != sandbox.FunctionBuildpacksMethod {
+			return nil, httpx.BadRequest("source: buildMethod must be buildpacks when specified")
+		}
+		if _, given := fields["dockerfile"]; given {
+			return nil, httpx.BadRequest("source: omit dockerfile when using Buildpacks")
+		}
+	} else {
+		c.Dockerfile = cmp.Or(c.Dockerfile, "Dockerfile")
+	}
 	id, err := strconv.ParseInt(c.LinkID, 10, 64)
-	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != c.LinkID || c.RepositoryID <= 0 || !validSourceBranch(c.Branch) || (c.RootDir != "" && !validSourcePath(c.RootDir)) || !validSourcePath(c.Dockerfile) {
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != c.LinkID || c.RepositoryID <= 0 || !validSourceBranch(c.Branch) || (c.RootDir != "" && !validSourcePath(c.RootDir)) || (c.Dockerfile != "" && !validSourcePath(c.Dockerfile)) {
 		return nil, httpx.BadRequest("source: select a connected repository, branch and relative paths")
 	}
 	s := &buildSource{sourceView: sourceView{sourceChoice: c}}
@@ -147,6 +174,9 @@ func (s *buildSource) selection(sel githubapp.Selection) (int64, githubapp.Repos
 }
 func (h *Handler) bindSource(ctx context.Context, fn *functionDoc, s *buildSource) error {
 	return h.ghStep(ctx, fn.ProjectID, rbac.ProjectCloudResourceManage, func(tc context.Context, step ghStep) error {
+		if err := h.checkBuildSourceOffer(tc, step.project, fn.ServiceID, s); err != nil {
+			return err
+		}
 		sel, err := step.grant(tc, h.policy)
 		if err != nil {
 			return err

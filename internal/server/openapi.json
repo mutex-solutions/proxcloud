@@ -1825,7 +1825,8 @@
      "functions": {"type": "object", "required": ["domain", "minInstances", "maxMinInstances", "idleSeconds", "minIdleSeconds", "maxIdleSeconds", "maxCpuMillis", "maxMemoryMi", "maxFunctions", "maxInstances", "defaultConcurrency", "maxConcurrency"], "properties": {
       "domain": {"type": "string"}, "minInstances": {"type": "integer"}, "maxMinInstances": {"type": "integer"}, "idleSeconds": {"type": "integer"},
       "minIdleSeconds": {"type": "integer"}, "maxIdleSeconds": {"type": "integer"}, "maxCpuMillis": {"type": "integer"}, "maxMemoryMi": {"type": "integer"},
-      "maxFunctions": {"type": "integer"}, "maxInstances": {"type": "integer"}, "defaultConcurrency": {"type": "integer"}, "maxConcurrency": {"type": "integer"}
+      "maxFunctions": {"type": "integer"}, "maxInstances": {"type": "integer"}, "defaultConcurrency": {"type": "integer"}, "maxConcurrency": {"type": "integer"},
+      "buildpacks": {"type": "boolean", "const": true, "description": "Present only for the attached sandbox when the project can use Buildpacks there and the caller can read its cloud resources. Not a capacity reservation."}
      }},
      "databaseEngines": {"type": "object", "additionalProperties": {"type": "object", "required": ["versions", "replicas"], "properties": {
       "versions": {"type": ["array", "null"], "items": {"type": "string"}}, "default": {"type": "string"}, "replicas": {"type": "array", "items": {"type": "integer"}},
@@ -4391,7 +4392,9 @@
    },
    "FunctionSourceRequest": {
     "type": "object",
+    "description": "Repository source selected from the project's GitHub Builds grant. Omit buildMethod for a Dockerfile build.",
     "additionalProperties": false,
+    "not": {"required": ["buildMethod", "dockerfile"]},
     "required": [
      "linkId",
      "repositoryId",
@@ -4412,9 +4415,14 @@
      "rootDir": {
       "type": "string"
      },
+     "buildMethod": {
+      "type": "string",
+      "const": "buildpacks",
+      "description": "Explicitly use Buildpacks at a qualified location. Omit dockerfile, even if empty. The function uses the image launcher, so command and args must be empty."
+     },
      "dockerfile": {
       "type": "string",
-      "default": "Dockerfile"
+      "description": "Defaults to Dockerfile if empty or omitted on a Dockerfile build. Not accepted with buildMethod."
      },
      "autoDeploy": {
       "type": "boolean"
@@ -4447,8 +4455,14 @@
      "rootDir": {
       "type": "string"
      },
+     "buildMethod": {
+      "type": "string",
+      "const": "buildpacks",
+      "description": "Omitted for Dockerfile builds."
+     },
      "dockerfile": {
-      "type": "string"
+      "type": "string",
+      "description": "Empty for Buildpacks builds."
      },
      "autoDeploy": {
       "type": "boolean"
@@ -5262,8 +5276,14 @@
      "rootDir": {
       "type": "string"
      },
+     "buildMethod": {
+      "type": "string",
+      "const": "buildpacks",
+      "description": "Omitted for Dockerfile builds."
+     },
      "dockerfile": {
-      "type": "string"
+      "type": "string",
+      "description": "Empty for Buildpacks builds."
      },
      "autoDeploy": {
       "type": "boolean"
@@ -13964,7 +13984,7 @@
    },
    "post": {
     "operationId": "postProjectByIdFunctions",
-    "description": "Create a function and start its first deployment (or source build). Name the sandbox provider with x-service-id or ?serviceId= when the project has several. Project tokens need manage level.",
+    "description": "Create a function and start its first deployment (or request its first source poll). Name the sandbox provider with x-service-id or ?serviceId= when the project has several. Project tokens need manage level. Choosing a source requires a signed-in customer session. An unavailable Buildpacks offer returns 409 (Buildpacks are not available at this location.).",
     "parameters": [
      {
       "in": "path",
@@ -14139,7 +14159,7 @@
    },
    "patch": {
     "operationId": "patchProjectByIdFunctionsByFn",
-    "description": "Update a function. Name cannot change; image, size, env, secrets, registryAuth, port, command, args and network start a deployment, imageFollow changes the followed tag; scale settings apply without one. Project tokens need manage level.",
+    "description": "Update a function. Name cannot change; image, size, env, secrets, registryAuth, port, command, args and network start a deployment, imageFollow changes the followed tag; scale settings apply without one. Project tokens need manage level. Choosing a source requires a signed-in customer session. A new Buildpacks source returns 409 if unavailable at the function's location. Clear any existing command and args when selecting Buildpacks; these overrides stay on the current image until a Buildpacks rollout succeeds.",
     "parameters": [
      {
       "in": "path",
@@ -14336,7 +14356,7 @@
    "post": {
     "operationId": "postProjectByIdFunctionsByFnBuilds",
     "summary": "Resume the selected source and request the latest branch head",
-    "description": "Resume the selected source and request the latest branch head. Requires a signed-in customer session; API tokens are refused. Project tokens cannot call this route.",
+    "description": "Resume the saved source and request the latest branch head without starting a build inline. A saved Buildpacks source returns 409 if Buildpacks are unavailable at the function's location. Requires a signed-in customer session with cloud resource manage permission; API tokens are refused. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",

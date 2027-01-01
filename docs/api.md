@@ -2964,7 +2964,7 @@ Operators can [switch them on](managed-functions.md#switching-functions-on) on a
 sandbox placement and a capable BOM. Where the provider does not offer functions, `GET` and `DELETE` still work
 for existing records; all other routes answer `403 functions are not offered here`. Without a function service,
 every route answers `503 functions are not configured`. Operations that start usage answer `503` if a provider
-release gate fails or the job scheduler is off. The bodies, the statuses, what is refused as not offered (`gpu`, `domains`: `400`; `source`: `400` where GitHub Builds, below, is off for the project; `exposure: public`
+release gate fails or the job scheduler is off, except for the Buildpacks offer check described below. The bodies, the statuses, what is refused as not offered (`gpu`, `domains`: `400`; a Dockerfile `source`: `400` where GitHub Builds, below, is off for the project; `exposure: public`
 and `publicRateLimit` where the provider's `config.sandbox.functions.public` block is off or does not name the
 project: `400`; the managed sandbox chart pinned by the platform BOM does not deploy a public proxy), the public endpoint (`exposure`,
 `auth`, `publicRateLimit`, the mark on the Deployment), the outbound rules (`network {allowInternet, allowOut,
@@ -2996,7 +2996,19 @@ provider's release gates, where the provider holds a function wake token or has 
 
 GitHub Builds: where the operator [has activated them](github-app-registration.md#activate-builds) for the project, a
 function create or `PATCH` takes `source` in place of `image`
-([its fields](github-app-registration.md#queue-a-function-from-a-branch)). `GET
+([its fields](github-app-registration.md#queue-a-function-from-a-branch)). Omitting `source.buildMethod` keeps
+Dockerfile builds, with `Dockerfile` as the default path. To opt in to Buildpacks, set `source.buildMethod` to
+`buildpacks` and omit `source.dockerfile` entirely. The effective `command` and `args` must be empty; on `PATCH`,
+send empty arrays for any existing overrides. The current image keeps its overrides until the Buildpacks image
+successfully takes over. No repository files are inspected when saving a source.
+
+`GET /api/v1/project/{id}/service` includes `functions.buildpacks: true` only on an eligible attached sandbox and
+only for callers with cloud resource read permission. A Buildpacks source save or `POST /functions/{fn}/builds`
+for a saved Buildpacks source returns `409` with `Buildpacks are not available at this location.` when the location
+no longer offers the method. A successful build request returns `data.requested: true` and schedules a poll, not an
+inline build. Function source views and build history retain `buildMethod: "buildpacks"` after site opt-out.
+
+`GET
 /api/v1/project/{id}/github/branches?linkId=<installation id>&repositoryId=<repository id>` lists the branches a source can
 name: `200` with `data.branches`, an array of names. Both parameters are required and come from
 `GET /api/v1/project/{id}/github?purpose=builds`. The route needs a customer session with

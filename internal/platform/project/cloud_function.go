@@ -643,8 +643,16 @@ func (h *Handler) functionCaller(w http.ResponseWriter, r *http.Request, perm st
 // functionPlace switches the caller to the location a new function is for: the one the request names, else the only one of
 // the project's sandbox providers with functions on (sandboxPlace; with several, 400). c.on stays false where functions
 // are not offered.
-func (h *Handler) functionPlace(w http.ResponseWriter, r *http.Request, c *fnCaller) bool {
-	id, err := h.sandboxPlace(r, c.proj, "functions", func(es *externalservice.ExternalService) bool { return es.SandboxConfig().Functions.Enabled })
+func (h *Handler) functionPlace(w http.ResponseWriter, r *http.Request, c *fnCaller, buildpacks bool) bool {
+	var id string
+	var err error
+	if buildpacks {
+		// An explicitly chosen location must offer Buildpacks itself, not fall back to another sandbox.
+		id, err = namedService(r, c.proj)
+	}
+	if id == "" && err == nil {
+		id, err = h.sandboxPlace(r, c.proj, "functions", func(es *externalservice.ExternalService) bool { return es.SandboxConfig().Functions.Enabled })
+	}
 	if err != nil {
 		h.fail(w, err)
 		return false
@@ -666,6 +674,16 @@ func (c *fnCaller) offered(w http.ResponseWriter) bool {
 		httpx.WriteError(w, errFunctionsOff)
 	}
 	return c.on
+}
+
+// Preserve the ordinary Functions gates for Dockerfile builds and unrelated
+// edits. Buildpacks admission checks the full offer in the write transaction.
+func (h *Handler) functionSourceOffered(w http.ResponseWriter, c *fnCaller, source *buildSource) bool {
+	if source.usesBuildpacks() && (!c.on || !h.fnScheduler || !h.buildProjects[c.proj.ID]) {
+		httpx.WriteError(w, errBuildpacksUnavailable)
+		return false
+	}
+	return c.offered(w)
 }
 
 // functionOf loads the function named in the URL, 404 unless it is this project's, and switches the caller to the
@@ -1025,11 +1043,7 @@ func (h *Handler) functionGet(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) functionCreate(w http.ResponseWriter, r *http.Request) {
 	c, ok := h.functionCaller(w, r, rbac.ProjectCloudResourceManage)
-	if !ok || !h.functionPlace(w, r, c) || !c.offered(w) {
-		return
-	}
-	if err := requireOffer(c.es, "functions"); err != nil {
-		h.fail(w, err)
+	if !ok {
 		return
 	}
 	ctx := r.Context()
@@ -1049,12 +1063,7 @@ func (h *Handler) functionCreate(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	now := time.Now().UTC()
-	region := c.proj.ServiceRegion(c.es.ID)
-	if region == "" {
-		region = c.es.SandboxRegion()
-	}
-	fn := &functionDoc{ID: function.NewID(), ProjectID: c.proj.ID, ServiceID: c.es.ID, Region: region, CreatedAt: &now, UpdatedAt: &now}
+	fn := &functionDoc{ProjectID: c.proj.ID}
 	spec := req.Spec
 	if len(spec.Source) != 0 && string(spec.Source) != "null" {
 		src, err := h.sourceRequest(fn, given)
@@ -1064,8 +1073,23 @@ func (h *Handler) functionCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		fn.SourceBuild, spec.Source = src, nil
 	}
+	if !h.functionPlace(w, r, c, fn.SourceBuild.usesBuildpacks()) || !h.functionSourceOffered(w, c, fn.SourceBuild) {
+		return
+	}
+	if err := requireOffer(c.es, "functions"); err != nil {
+		h.fail(w, err)
+		return
+	}
+	now := time.Now().UTC()
+	fn.ID, fn.ServiceID = function.NewID(), c.es.ID
+	fn.Region = cmp.Or(c.proj.ServiceRegion(c.es.ID), c.es.SandboxRegion())
+	fn.CreatedAt, fn.UpdatedAt = &now, &now
 	spec.ProjectID = c.proj.ID
 	spec.RefuseZeros(given)
+	if err := validateFunctionBuildLauncher(fn.SourceBuild, spec); err != nil {
+		h.fail(w, err)
+		return
+	}
 	secrets, _ := mergeSecrets(nil, req.Secrets)
 	describeSecrets(&spec.Snapshot, secrets) // never what the body says
 	spec.RegistryAuth = nil                  // nor of the credentials
@@ -1228,7 +1252,7 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fn, ok := h.functionOf(w, r, c)
-	if !ok || !c.offered(w) {
+	if !ok {
 		return
 	}
 	ctx := r.Context()
@@ -1276,8 +1300,26 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, sourceGiven := given["source"]
+	var chosenSource *buildSource
+	if sourceGiven {
+		chosenSource = nextSource
+	}
+	if !h.functionSourceOffered(w, c, chosenSource) {
+		return
+	}
+	newBuildpacks := chosenSource.usesBuildpacks()
 	spec.Source = nil
 	spec.RefuseZeros(given)
+	if sourceGiven || given["command"] != nil || given["args"] != nil {
+		if err := validateFunctionBuildLauncher(nextSource, spec); err != nil {
+			h.fail(w, err)
+			return
+		}
+	}
+	if newBuildpacks && fn.Image != "" {
+		// Keep the current image's launcher until a Buildpacks image replaces it.
+		spec.Command, spec.Args = fn.Command, fn.Args
+	}
 	spec.SecretNames, spec.SecretsVersion = fn.SecretNames, fn.SecretsVersion // never what the body says
 	spec.RegistryAuth = fn.RegistryAuth
 	if spec.Name != fn.Name {
@@ -1414,6 +1456,12 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
+		if newBuildpacks && deploy {
+			// Do not write to the namespace before the source has passed admission.
+			if err := h.ensureFunctionNamespace(tc, c); err != nil {
+				return err
+			}
+		}
 		if !scale && !public && !followGiven && !sourceGiven && !beforeImage {
 			return nil
 		}
@@ -1505,9 +1553,11 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if err := h.ensureFunctionNamespace(ctx, c); err != nil {
-			h.functionFail(w, err)
-			return
+		if !newBuildpacks {
+			if err := h.ensureFunctionNamespace(ctx, c); err != nil {
+				h.functionFail(w, err)
+				return
+			}
 		}
 		if err := h.startDeployment(ctx, c.fs, fn, spec.Snapshot, 0, sealed, password, settle); err != nil {
 			if errors.As(err, new(claimedError)) {

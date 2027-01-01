@@ -42,8 +42,9 @@ refuse them while the portal's certificate at `portalURL` does not verify with t
   registry, for a tag and for a digest, but for an image of the project's own container registry
   ([below](#images-of-the-projects-own-registry)).
 - **Not offered**, and refused by name with `400` rather than taken and ignored: a GPU (`gpu`) and a
-  hostname of its own (`domains`). Their routes do not exist. A build from a repository (`source`) is refused the
-  same way for a project where [GitHub Builds](github-app-registration.md#activate-builds) is off, the default. A public endpoint
+  hostname of its own (`domains`). Their routes do not exist. To build from a repository (`source`), an operator
+  must [activate GitHub Builds](github-app-registration.md#activate-builds) for the project. Building
+  without a Dockerfile is a [choice of its own](#functions-without-a-dockerfile). A public endpoint
   (`exposure: public`, `publicRateLimit`) is refused the same way while the provider's public block is off by
   default or does not name the project ([Public endpoints](#public-endpoints)).
   Any other top-level key a create, an update or a rollback does
@@ -52,6 +53,28 @@ refuse them while the portal's certificate at `portalURL` does not verify with t
   key written twice is refused as well ("`<key>`: field written twice"). Two keys are still taken and dropped,
   `secretNames` and `secretsVersion` (the platform sets them), and a key inside `registryAuth` that the route does
   not read is still ignored.
+
+## Functions without a Dockerfile
+
+Where the operator [offers Buildpacks](github-app-registration.md#offer-buildpacks), a source with
+`buildMethod: "buildpacks"` is built with the Paketo Buildpacks of the platform release. The order is fixed: Go, Python,
+Java, Node.js, each with an optional `Procfile`; a directory with `public/index.html` and no file of a language is served by
+nginx. The repository cannot choose another builder, order or setting (`project.toml` is ignored), a checked-in
+Dockerfile is ignored, and a failed build never falls back to it. [`test/fixtures/function-buildpacks`](../test/fixtures/function-buildpacks)
+has one small app for each of Node.js, Python, Go, Java (Maven) and a static site. Other shapes that these buildpacks
+know may work and are not tested.
+
+- **Launcher.** The image starts the app, so `command` and `args` must be empty. When switching a serving function to
+  Buildpacks, clear them in the source update. The current image keeps them until the new image is ready.
+- **Port.** The app listens on `0.0.0.0` and the function's `PORT`.
+- **Java memory.** At least 1024 MiB. The JVM of these images refuses to start in 512 MiB, so also in the default of 256.
+- **What a build sees.** The source and the internet, under the egress rules of every function build. Not the function's
+  environment, secrets or registry login. Dependencies must be public, and nothing is cached between builds.
+- **After an opt-out** the source and the build history remain visible, and you can still disconnect the source, roll
+  back, or delete the function.
+- **Deletion** is that of every function built from source: the build's objects go with its pod, and its image once no
+  deployment that is kept needs it ([Function build images](#images-of-the-projects-own-registry)). Billed minutes and
+  audit records stay.
 
 ## Who can call a function, and what it gets
 
