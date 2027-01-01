@@ -5,10 +5,24 @@ import * as React from "react"
 import { cn } from "@/lib/utils"
 
 function Table({ className, ...props }: React.ComponentProps<"table">) {
+  const container = React.useRef<HTMLDivElement>(null)
+  const [overflow, setOverflow] = React.useState(false)
+  React.useEffect(() => {
+    const box = container.current!
+    const observer = new ResizeObserver(() => setOverflow(box.scrollWidth > box.clientWidth))
+    observer.observe(box)
+    observer.observe(box.firstElementChild!) // Rows can arrive after the container has settled.
+    return () => observer.disconnect()
+  }, [])
+
   return (
     <div
+      ref={container}
       data-slot="table-container"
-      className="relative w-full overflow-x-auto"
+      role={overflow ? "region" : undefined}
+      aria-label={overflow ? props["aria-label"] ?? "Scrollable table" : undefined}
+      tabIndex={overflow ? 0 : undefined}
+      className="relative w-full overflow-x-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
     >
       <table
         data-slot="table"

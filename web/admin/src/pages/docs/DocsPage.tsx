@@ -145,7 +145,7 @@ export default function DocsPage() {
           <Button variant="ghost" size="sm" asChild>
             <Link to="/">
               <PanelsTopLeft className="size-4" />
-              <span className="hidden md:inline">Console</span>
+              <span className="max-md:sr-only">Console</span>
             </Link>
           </Button>
           <ThemeMenu />

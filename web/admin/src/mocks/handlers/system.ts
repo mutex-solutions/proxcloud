@@ -510,7 +510,7 @@ on("PUT /admin/billing/configuration/:id", ({ opts }) => {
 
 // ─── Price plans ──────────────────────────────────────────────────────────────
 
-on("GET /admin/price-plan", () => ({ data: db.pricePlans }))
+on("GET /admin/price-plan", () => ({ data: structuredClone(db.pricePlans) }))
 on("GET /admin/price-plan/resource-types", () => ({ data: db.resourceTypes }))
 
 on("POST /admin/price-plan", ({ opts }) => {
@@ -799,7 +799,7 @@ function setOperatorRole(id: string, role: string): Doc {
 
 // ─── HMAC (SigV4) API keys ────────────────────────────────────────────────────
 
-on("GET /admin/hmac-keys", () => ({ data: db.hmacKeys }))
+on("GET /admin/hmac-keys", () => ({ data: [...db.hmacKeys] }))
 
 on("POST /admin/hmac-keys", ({ opts }) => {
   const body = (opts.body ?? {}) as Doc

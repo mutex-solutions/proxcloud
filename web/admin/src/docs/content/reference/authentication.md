@@ -12,6 +12,8 @@ In the admin UI, open **System → API keys** and click **Generate key**. You ge
 | `secretKey` | `sk` + 40 hex chars | The signing secret. **Shown in full only once, at generation time** — store it right away. List/get reads never return it in full again. |
 | `description` | string | An optional free-text label. |
 
+Save both values in a secure place, then choose **I've saved it**. The console blocks Back while it generates the key and until you confirm. Reloading or closing the tab can still lose the secret. If a key was issued but you lost its secret, identify the unused key by its ID or description, delete it and generate a replacement. The console cannot recover an earlier secret.
+
 Operators can also mint a pair on the management port: `POST /debug/gen-hmac-key?description=...` returns `{ "id": "pk...", "secretKey": "sk..." }`.
 
 ## 2. Sign your requests

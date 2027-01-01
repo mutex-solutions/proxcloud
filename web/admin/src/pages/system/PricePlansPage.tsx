@@ -31,6 +31,7 @@ import { Switch } from "@/components/ui/switch"
 import { ApiError, apiFetch } from "@/lib/api"
 import { fmtDate } from "@/lib/format"
 import { useAdminList } from "@/lib/hooks"
+import { usePricePlanSave } from "./usePricePlanSave"
 
 type PricePlan = {
   id: string
@@ -61,17 +62,16 @@ export default function PricePlansPage() {
   const [accessMode, setAccessMode] = useState("PUBLIC")
   const [enabled, setEnabled] = useState(true)
 
-  const createPlan = useMutation({
+  const createPlan = usePricePlanSave({
+    listPath: LIST_PATH,
+    close: () => setCreateOpen(false),
     mutationFn: () => apiFetch(LIST_PATH, { method: "POST", body: { name, accessMode, enabled } }),
     onSuccess: () => {
       toast.success("Price plan created")
-      setCreateOpen(false)
       setName("")
       setAccessMode("PUBLIC")
       setEnabled(true)
-      void invalidate()
     },
-    onError: (e: Error) => toast.error(e.message),
   })
 
   const [toDelete, setToDelete] = useState<PricePlan | null>(null)
@@ -106,7 +106,9 @@ export default function PricePlansPage() {
   // Clone dialog state — POST /admin/price-plan/clone {pricePlans:[{pricePlanId,newName,includeRules}]}
   const [toClone, setToClone] = useState<PricePlan | null>(null)
   const [cloneName, setCloneName] = useState("")
-  const clonePlan = useMutation({
+  const clonePlan = usePricePlanSave({
+    listPath: LIST_PATH,
+    close: () => setToClone(null),
     mutationFn: (p: PricePlan) =>
       apiFetch<CloneResponse>(`${LIST_PATH}/clone`, {
         method: "POST",
@@ -115,12 +117,9 @@ export default function PricePlansPage() {
     onSuccess: (res) => {
       const cloned = res?.clonedPricePlans?.[0]
       toast.success(`Cloned to "${cloned?.newPricePlanName ?? "copy"}" (${cloned?.rulesCloned ?? 0} rules)`)
-      setToClone(null)
       setCloneName("")
-      void invalidate()
       if (cloned?.newPricePlanId) navigate(`/system/price-plans/${cloned.newPricePlanId}`)
     },
-    onError: (e: Error) => toast.error(e.message),
   })
 
   const columns = useMemo<ColumnDef<PricePlan, any>[]>(

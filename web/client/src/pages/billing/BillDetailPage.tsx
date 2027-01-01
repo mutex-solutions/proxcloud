@@ -411,7 +411,7 @@ export default function BillDetailPage() {
           ) : null}
         </div>
 
-        <Table>
+        <Table aria-label="Line items">
           <TableHeader>
             <TableRow>
               <TableHead>Item</TableHead>
@@ -503,7 +503,7 @@ export default function BillDetailPage() {
       {/* Payments recorded against this bill. */}
       <Card className="mt-6 gap-0 overflow-hidden py-0">
         <div className="text-eyebrow border-b px-6 py-3">Payments</div>
-        <Table>
+        <Table aria-label="Payments">
           <TableHeader>
             <TableRow>
               <TableHead>Transaction</TableHead>

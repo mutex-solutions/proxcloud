@@ -198,6 +198,19 @@ test("list: a second confirmation keeps its own choice while the first request i
   }
 })
 
+test("detail: server actions wrap before they squeeze the name next to the sidebar", async ({ page, baseURL }) => {
+  await serve(page, baseURL!, [])
+  await page.setViewportSize({ width: 820, height: 900 })
+  await page.goto(detailPath(first))
+  const title = page.getByRole("heading", { name: first.name, level: 1 })
+  const actions = page.getByRole("button", { name: "More actions" })
+  await expect(title).toBeVisible()
+  await page.evaluate(() => document.fonts.ready)
+  expect(await title.evaluate((el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight))).toBe(1)
+  await expect(actions).toBeInViewport({ ratio: 1 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(820)
+})
+
 test("detail: changing the route while a confirmation is open drops its target and opt-in", async ({ page, baseURL }) => {
   const calls = await serve(page, baseURL!, [target(second)])
   await page.goto(detailPath(first))
