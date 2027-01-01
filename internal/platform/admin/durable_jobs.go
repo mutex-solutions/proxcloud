@@ -109,6 +109,11 @@ func (h *Handler) durableReplay(w http.ResponseWriter, r *http.Request) {
 		httpx.Err(w, 409, 409, "A machine job is not replayed: the portal goes on with it by itself")
 		return
 	}
+	// A turn of a coding task is never replayed: the agent must not start twice at the customer's cost.
+	if kind == durablejobs.CodingTurn {
+		httpx.Err(w, 409, 409, "A turn of a coding task is not replayed: the customer sends the task a new message")
+		return
+	}
 	// A smoke test is never replayed: its result is per run (a new one is queued from the page).
 	if kind == durablejobs.TemplateUpdateSmoke {
 		httpx.Err(w, 409, 409, "A smoke test is not replayed: run a new smoke test from Template updates")

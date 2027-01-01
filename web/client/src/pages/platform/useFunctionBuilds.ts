@@ -11,14 +11,19 @@ export function requestBuildChange(pid: string, id: string, op: "manual" | "save
   return send(base, { method: "PATCH", body: op === "endFollow" ? { imageFollow: null } : { source: op === "disconnect" ? null : source } })
 }
 
-export function useBuildsGrant(pid: string) {
-  return useQuery({ queryKey: ["github-builds", pid], enabled: !!pid, retry: false,
-    queryFn: () => apiFetch<BuildsGrant>(`/project/${encodeURIComponent(pid)}/github?purpose=builds`) })
-}
+// Each purpose has its own GitHub App and its own choice of repositories.
+export type GitHubPurpose = "builds" | "agents"
 
-export function useBranches(pid: string, linkId?: string, repositoryId?: number) {
-  return useQuery({ queryKey: ["github-branches", pid, linkId, repositoryId], enabled: !!pid && !!linkId && !!repositoryId, retry: false,
-    queryFn: async () => (await apiFetch<{ branches: string[] }>(`/project/${encodeURIComponent(pid)}/github/branches?${new URLSearchParams({ linkId: linkId!, repositoryId: String(repositoryId) })}`)).branches })
+export function useGitHubGrant(pid: string, purpose: GitHubPurpose) {
+  return useQuery({ queryKey: [`github-${purpose}`, pid], enabled: !!pid, retry: false,
+    queryFn: () => apiFetch<BuildsGrant>(`/project/${encodeURIComponent(pid)}/github?purpose=${purpose}`) })
+}
+export const useBuildsGrant = (pid: string) => useGitHubGrant(pid, "builds")
+
+export function useBranches(pid: string, linkId?: string, repositoryId?: number, purpose: GitHubPurpose = "builds") {
+  const query = new URLSearchParams({ ...(purpose !== "builds" && { purpose }), linkId: linkId ?? "", repositoryId: String(repositoryId) })
+  return useQuery({ queryKey: ["github-branches", pid, purpose, linkId, repositoryId], enabled: !!pid && !!linkId && !!repositoryId, retry: false,
+    queryFn: async () => (await apiFetch<{ branches: string[] }>(`/project/${encodeURIComponent(pid)}/github/branches?${query}`)).branches })
 }
 
 export function useBuildHistory(pid: string, id: string | undefined, enabled: boolean, watching: boolean) {

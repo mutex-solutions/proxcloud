@@ -53,6 +53,8 @@ type Handler struct {
 	vaultMail     *vaultMail   // SetVaultReminders; nil = no reminders
 
 	github        *gitHubLinks    // nil until explicitly enabled for named projects
+	codingLinks   *gitHubLinks    // independent agents-purpose allowlist and grant store
+	coding        *codingTasks    // ConfigureCoding; nil = off
 	buildProjects map[string]bool // additional opt-in; linking alone never polls
 	buildExecutor FunctionBuildExecutor
 	buildLimit    int
@@ -547,6 +549,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/project/{id}/github/branches", h.githubBranches)
 	r.Post("/project/{id}/github/connect", h.githubConnect)
 	r.Post("/github/callback", h.githubCallback)
+	h.codingRoutes(r)
 	// Serverless functions (cloud_function.go, cloud_function_public.go). No build dispatch or hostnames.
 	r.Get("/project/{id}/functions", h.functionList)
 	r.Post("/project/{id}/functions", h.functionCreate)

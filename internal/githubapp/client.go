@@ -38,6 +38,7 @@ const (
 var (
 	ErrConfig       = errors.New("invalid GitHub App credentials or permissions")
 	ErrResponse     = errors.New("invalid GitHub response")
+	errOversized    = fmt.Errorf("%w: size limit exceeded", ErrResponse)
 	ErrUnavailable  = errors.New("GitHub request failed")
 	ErrExpired      = errors.New("GitHub token expired")
 	ErrInstallation = errors.New("GitHub installation missing or suspended")
@@ -169,6 +170,7 @@ func (c *Client) do(ctx context.Context, q request, out any) (http.Header, error
 	}
 	if resp.StatusCode != q.status {
 		e := &StatusError{Status: resp.StatusCode}
+		_, draft := q.post.(draftPull)
 		if seconds, err := strconv.ParseUint(resp.Header.Get("Retry-After"), 10, 32); err == nil {
 			e.RetryAfter = time.Duration(seconds) * time.Second
 		} else if deadline, err := http.ParseTime(resp.Header.Get("Retry-After")); err == nil {
@@ -177,18 +179,25 @@ func (c *Client) do(ctx context.Context, q request, out any) (http.Header, error
 			if reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
 				e.RetryAfter = max(0, time.Unix(reset, 0).Sub(c.now()))
 			}
-		} else if resp.StatusCode == http.StatusForbidden {
-			// Only the text tells a secondary rate limit from a refusal. It goes no further than this test.
-			if text, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10)); bytes.Contains(bytes.ToLower(text), []byte("secondary rate")) {
+		} else if resp.StatusCode == http.StatusForbidden || draft && resp.StatusCode == http.StatusUnprocessableEntity {
+			// Only the text distinguishes these refusals. Never pass it to the caller.
+			text, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+			text = bytes.ToLower(text)
+			if resp.StatusCode == http.StatusForbidden && bytes.Contains(text, []byte("secondary rate")) {
 				e.RetryAfter = secondaryLimitWait
+			} else if draft && (bytes.Contains(text, []byte("draft pull requests are not supported")) || bytes.Contains(text, []byte("draft pull requests are not available"))) {
+				return resp.Header, errNoDrafts
 			}
 		}
 		return resp.Header, e
 	}
 	if out != nil {
 		data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
-		if err != nil || len(data) > maxResponse {
+		if err != nil {
 			return nil, ErrResponse
+		}
+		if len(data) > maxResponse {
+			return nil, errOversized
 		}
 		if raw, ok := out.(*string); ok {
 			*raw = string(data)

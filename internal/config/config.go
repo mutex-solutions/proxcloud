@@ -51,6 +51,7 @@ type Config struct {
 		ProjectMetricsEnabled     bool
 		GitHubBuildsLinkProjects  string // comma-separated exact project IDs; empty disables the link flow
 		GitHubBuildProjects       string // subset also allowed to queue builds
+		CodingProjects            string // exact project IDs, or *; empty disables coding tasks
 		GitHubRunnersLinkProjects string // separate organization-admin flow; never enables VM execution
 		GitHubRunnerController    bool   // accepts requests only when a qualified runtime is wired separately
 		GitHubRunnerSiteFile      string // private details; an approved salted commitment authorizes the content
@@ -481,6 +482,7 @@ func Load() (*Config, error) {
 	c.Server.ProjectMetricsEnabled = boolEnv("PROXCLOUD_PROJECT_METRICS_ENABLED") || k.Bool("proxcloud.metrics.project-enabled")
 	c.Server.GitHubBuildsLinkProjects = os.Getenv("PROXCLOUD_GITHUB_BUILDS_LINK_PROJECTS")
 	c.Server.GitHubBuildProjects = os.Getenv("PROXCLOUD_GITHUB_BUILD_PROJECTS")
+	c.Server.CodingProjects = os.Getenv("PROXCLOUD_CODING_PROJECTS")
 	c.Server.GitHubRunnersLinkProjects = os.Getenv("PROXCLOUD_GITHUB_RUNNERS_LINK_PROJECTS")
 	c.Server.GitHubRunnerSiteFile = os.Getenv("PROXCLOUD_GITHUB_RUNNER_SITE_FILE")
 	c.Server.GitHubRunnerApprovalsFile = os.Getenv("PROXCLOUD_GITHUB_RUNNER_APPROVALS_FILE")

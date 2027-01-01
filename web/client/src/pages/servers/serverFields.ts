@@ -129,10 +129,10 @@ export function monthlyPrice(p: PricePreview | undefined | null): number | undef
 export const HOURS_PER_MONTH = 720
 
 // The price preview (POST /pricing/{pid}/service/{serviceId}/types) rates billing resources against
-// the project's price plans, by the attributes billing itself reads off a server, a volume and a
-// cluster's control plane (internal/cloud/billingresource): nothing here knows a price.
+// the project's price plans, by the attributes billing itself reads off a server, a volume, a
+// cluster's control plane and a sandbox (internal/cloud/billingresource): nothing here knows a price.
 export type BillingResource = {
-  resourceId: string; resourceType: "instance" | "volume" | "kubernetes_cluster" | "floating_ip"; values: Record<string, unknown>
+  resourceId: string; resourceType: "instance" | "volume" | "kubernetes_cluster" | "floating_ip" | "sandbox"; values: Record<string, unknown>
 }
 
 // What LIST_FLAVORS and LIST_VOLUME_TYPES answer.

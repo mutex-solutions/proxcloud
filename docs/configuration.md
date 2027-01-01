@@ -314,6 +314,15 @@ All four are off when unset. Give every API replica the same values.
 | Build executor | `PROXCLOUD_GITHUB_BUILD_EXECUTOR` | through `api.extraEnv` | `false` | `true` lets queued builds start on a [qualified site](function-build-qualification.md); another value than `true` or `false` refuses startup. Off, no build starts and builds that run go on to their end. |
 | Build isolation references | `PROXCLOUD_FUNCTION_BUILD_CANARIES` | through `api.extraEnv` | — (no site qualifies) | JSON object from installation ID to the site's seven [test listeners](function-build-qualification.md#fixed-reference-inventory), at most 64 KiB. Read where the platform runs execute; an invalid value refuses startup there. |
 
+### Coding tasks
+
+Off when unset: no menu entry, every route answers `404` and no table is made. Give every API replica the same value, and
+restart the API after a change.
+
+| Concern | env | Helm value | Default | Meaning |
+|---------|-----|-----------|---------|---------|
+| Projects | `PROXCLOUD_CODING_PROJECTS` | through `api.extraEnv` | — (no project) | Comma-separated exact project IDs whose managers may start [coding tasks](api.md#coding-tasks), or `*` alone for every project. Needs the secret-encryption key: without it the API refuses to start. The projects also need the `agents` [GitHub App](github-app-registration.md#offer-repository-selection-for-coding-tasks) and a sandbox provider with the templates of the agents. |
+
 ### GitHub Actions runners
 
 All four are off when unset. Give every API replica the same values and files, and restart the API after a change.

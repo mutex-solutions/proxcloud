@@ -28,7 +28,6 @@ package mcp
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -95,8 +94,8 @@ func New(log *slog.Logger, lookup auth.HmacKeyLookup, mainIssuer, adminIssuer, b
 		}
 		// JSONResponse: a request answers with one application/json body, which no edge can hold back as it can an
 		// event stream. subscriptions/listen keeps its stream: the library always answers it as text/event-stream.
-		return sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return srv },
-			&sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true, Logger: log})
+		return httpx.GzipJSON(sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return srv },
+			&sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true, Logger: log}))
 	}
 	h.clientH = mk("proxcloud", clientTools)
 	h.adminH = mk("proxcloud-admin", adminAllTools())
@@ -224,7 +223,7 @@ func (h *Handler) gate() http.Handler {
 			ctx := context.WithValue(r.Context(), credKey{}, cred{jwt: bearer, remoteAddr: r.RemoteAddr, forwarded: r.Header.Values("X-Forwarded-For")})
 			switch {
 			case rc.Issuer == h.adminIssuer && rc.ProjectToken == nil: // even on a shared issuer, a project token is a customer's
-				serve(h.adminH, w, r.WithContext(ctx))
+				h.adminH.ServeHTTP(w, r.WithContext(ctx))
 			case rc.Issuer == h.mainIssuer:
 				if !bound(rc) {
 					if h.requireAudience {
@@ -238,7 +237,7 @@ func (h *Handler) gate() http.Handler {
 							" (docs/auth.md, Tokens issued for /mcp)", "client", rc.Azp)
 					}
 				}
-				serve(h.clientH, w, r.WithContext(ctx))
+				h.clientH.ServeHTTP(w, r.WithContext(ctx))
 			default:
 				httpForbidden(w)
 			}
@@ -252,7 +251,7 @@ func (h *Handler) gate() http.Handler {
 				subtle.ConstantTimeCompare([]byte(secret), []byte(sk)) == 1 {
 				ctx := context.WithValue(r.Context(), credKey{}, cred{pk: pk, sk: sk, remoteAddr: r.RemoteAddr, forwarded: r.Header.Values("X-Forwarded-For")})
 				ctx = httpx.WithRC(ctx, &httpx.RequestContext{SigV4KeyID: pk})
-				serve(h.adminH, w, r.WithContext(ctx))
+				h.adminH.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
 		}
@@ -307,87 +306,6 @@ func refusedCredential(r *http.Request) string {
 		}
 	}
 	return ""
-}
-
-// serve runs a toolset's handler. A client that accepts gzip gets its application/json answers compressed: the tool
-// list is about 60 KB of JSON and about 12 KB compressed. Every other answer passes through as written, the event
-// stream of subscriptions/listen above all: compressed, an event would wait in the compressor for the next one.
-func serve(next http.Handler, w http.ResponseWriter, r *http.Request) {
-	w.Header().Add("Vary", "Accept-Encoding")
-	if !acceptsGzip(r.Header.Get("Accept-Encoding")) {
-		next.ServeHTTP(w, r)
-		return
-	}
-	g := &gzipJSON{ResponseWriter: w}
-	defer g.close()
-	next.ServeHTTP(g, r)
-}
-
-// acceptsGzip reads an Accept-Encoding header: gzip is accepted when it is named without q=0. The weight name is
-// case-insensitive (RFC 9110 12.4.2), so Q=0 refuses it too.
-func acceptsGzip(header string) bool {
-	for _, part := range strings.Split(header, ",") {
-		name, params, _ := strings.Cut(part, ";")
-		if !strings.EqualFold(strings.TrimSpace(name), "gzip") {
-			continue
-		}
-		k, q, ok := strings.Cut(strings.TrimSpace(params), "=")
-		if !ok || !strings.EqualFold(k, "q") {
-			return true
-		}
-		v, err := strconv.ParseFloat(q, 64)
-		return err == nil && v > 0
-	}
-	return false
-}
-
-// gzipJSON compresses the answer when its Content-Type, set before the first write, is application/json. It decides
-// once, at the first WriteHeader or Write. Flush and Unwrap reach the real writer, which the event stream flushes.
-type gzipJSON struct {
-	http.ResponseWriter
-	gz      *gzip.Writer
-	decided bool
-}
-
-func (g *gzipJSON) decide() {
-	if g.decided {
-		return
-	}
-	g.decided = true
-	h := g.Header()
-	if strings.HasPrefix(h.Get("Content-Type"), "application/json") && h.Get("Content-Encoding") == "" {
-		h.Set("Content-Encoding", "gzip")
-		h.Del("Content-Length")
-		g.gz = gzip.NewWriter(g.ResponseWriter)
-	}
-}
-
-func (g *gzipJSON) WriteHeader(code int) {
-	g.decide()
-	g.ResponseWriter.WriteHeader(code)
-}
-
-func (g *gzipJSON) Write(p []byte) (int, error) {
-	g.decide()
-	if g.gz != nil {
-		return g.gz.Write(p)
-	}
-	return g.ResponseWriter.Write(p)
-}
-
-func (g *gzipJSON) Flush() {
-	if g.gz != nil {
-		_ = g.gz.Flush()
-	}
-	_ = http.NewResponseController(g.ResponseWriter).Flush()
-}
-
-func (g *gzipJSON) Unwrap() http.ResponseWriter { return g.ResponseWriter }
-
-func (g *gzipJSON) close() {
-	if g.gz != nil {
-		_ = g.gz.Close()
-	}
 }
 
 func httpForbidden(w http.ResponseWriter) {

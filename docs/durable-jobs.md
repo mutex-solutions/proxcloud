@@ -306,6 +306,21 @@ The first try to renew a certificate in the window the authority gives for it (R
 as it is at the authority. That is looked at again when the try starts: when the window is over by then, or the certificate
 has ended or is gone, the order is counted and waits like any other.
 
+`coding.turn/v1` is one turn of a [coding task](api.md#coding-tasks), key `<task>/<turn>`, 10 attempts. The request that starts a
+task or sends a message writes the row in `coding_tasks`, the sealed message and the job in one transaction. The payload has the
+ids of project and task and the number of the turn, never a text or a key. Operator replay is refused (`409`); send a new
+message to start another turn.
+
+When coding tasks are enabled, four workers per API process claim turns with a 60-second lease that renews during a step.
+At most three of them start turns at once, because a start can wait long for its sandbox; the fourth stays free to poll and
+save running turns. A turn that finds no free place to start stays `queued` and asks again after 10 seconds. Temporary
+errors before dispatch are retried for up to five minutes, not counting that wait.
+Before creating a sandbox, the worker records its server-assigned ID. If the worker stops before dispatch, the next worker
+deletes that sandbox and starts with a fresh one. Once dispatch is recorded, it only polls for an outcome, even if the start
+command did not answer. Polling normally defers the job for 10 seconds without spending an attempt. A final result is saved
+before sandbox deletion, and a failed deletion is retried before the job completes. A minute sweep marks abandoned turns
+`interrupted` and removes their sandboxes when no job can still run them.
+
 ## Status, selftest and replay
 
 - `GET /api/v1/admin/durable-jobs`: `admin:bill:read`; primary authorization first,

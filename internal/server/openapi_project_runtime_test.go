@@ -16,6 +16,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
+	"github.com/mutex-solutions/proxcloud/internal/coding"
 	"github.com/mutex-solutions/proxcloud/internal/githubapp"
 	"github.com/mutex-solutions/proxcloud/internal/platform/mcp"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
@@ -38,6 +39,7 @@ func TestOpenAPIProjectRuntimeShapes(t *testing.T) {
 		}
 		return m
 	}
+	codingTask := project.CodingTask{Reason: "r", Model: "m", SandboxID: "s", Deadline: &now, Change: &coding.ChangeInfo{}, Publishing: true, Pull: &project.CodingPull{}}
 	for _, tc := range []struct {
 		schema       string
 		zero, filled any
@@ -218,11 +220,23 @@ func TestOpenAPIProjectRuntimeShapes(t *testing.T) {
 		{"GitHubBuildsGrant", zeroMap("purpose", "buildsEnabled", "installations"), map[string]any{
 			"purpose": "builds", "buildsEnabled": true, "installations": []any{map[string]any{}},
 		}},
+		{"GitHubAgentsGrant", zeroMap("purpose", "installations"), map[string]any{"purpose": "agents", "installations": []any{}}},
+		{"CodingOptions", project.CodingOptions{}, project.CodingOptions{}},
+		{"CodingKey", coding.Key{}, coding.Key{}},
+		{"CodingChange", coding.ChangeInfo{}, coding.ChangeInfo{}},
+		{"CodingChangeDetail", project.CodingChangeDetail{}, project.CodingChangeDetail{}},
+		{"CodingFile", coding.File{}, coding.File{}},
+		{"CodingWarning", coding.Warning{}, coding.Warning{}},
+		{"CodingDraftRequest", project.CodingDraftRequest{}, project.CodingDraftRequest{}},
+		{"CodingPull", project.CodingPull{}, project.CodingPull{BaseMoved: true}},
+		{"CodingMessage", coding.Message{}, coding.Message{}},
+		{"CodingTask", project.CodingTask{}, codingTask},
+		{"CodingTaskDetail", project.CodingTaskDetail{}, project.CodingTaskDetail{CodingTask: codingTask, Base: "b"}},
 		{"GitHubBranches", zeroMap("branches"), map[string]any{"branches": []string{"main"}}},
 		{"GitHubRunnerGrant", zeroMap("purpose", "organization", "networkModes"), map[string]any{"purpose": "runners", "organization": "acme", "networkModes": map[string]any{"compute": []string{runners.NetworkStatic}}}},
 		{"GitHubCallbackRequest", zeroMap("state"), map[string]any{"state": "st", "code": "c", "repositoryIds": []int64{1}}},
-		{"GitHubBuildsSelection", zeroMap("projectId", "installations"), map[string]any{"projectId": "p1", "installations": []any{}}},
-		{"GitHubBuildsSaved", zeroMap("projectId", "saved"), map[string]any{"projectId": "p1", "saved": true}},
+		{"GitHubBuildsSelection", zeroMap("projectId", "installations"), map[string]any{"projectId": "p1", "installations": []any{}, "purpose": "agents"}},
+		{"GitHubBuildsSaved", zeroMap("projectId", "saved"), map[string]any{"projectId": "p1", "saved": true, "purpose": "agents"}},
 		{"GitHubRunnerCallback", zeroMap("purpose", "organization", "projectId"), map[string]any{"purpose": "runners", "organization": "acme", "projectId": "p1"}},
 	} {
 		checkOpenAPISchemaShape(t, doc, tc.schema, tc.zero, tc.filled)
@@ -358,12 +372,25 @@ func TestOpenAPIProjectRuntimeOperations(t *testing.T) {
 		{"DELETE", "/api/v1/project/{id}/sandbox-templates/{templateId}", "200", "empty", "", "", "", nil, nil, []string{"serviceId"}, []string{"x-service-id"}},
 		// github App links and callback
 		{"GET", "/api/v1/project/{id}/github", "200", "oneOf", "#/components/schemas/GitHubBuildsGrant", "", "", nil, nil, []string{"purpose"}, nil},
-		{"GET", "/api/v1/project/{id}/github/branches", "200", "data", "#/components/schemas/GitHubBranches", "", "", nil, nil, []string{"linkId", "repositoryId"}, nil},
+		{"GET", "/api/v1/project/{id}/github/branches", "200", "data", "#/components/schemas/GitHubBranches", "", "", nil, nil, []string{"purpose", "linkId", "repositoryId"}, nil},
 		{"POST", "/api/v1/project/{id}/github/connect", "200", "data", "#/components/schemas/GitHubConnectResponse", "", "#/components/schemas/GitHubConnectRequest", nil, nil, nil, nil},
 		{"POST", "/api/v1/github/callback", "200", "oneOf", "#/components/schemas/GitHubBuildsSelection", "", "#/components/schemas/GitHubCallbackRequest", nil, nil, nil, nil},
+		// coding tasks
+		{"GET", "/api/v1/project/{id}/coding/keys", "200", "list", "#/components/schemas/CodingKey", "#/components/schemas/OffsetPaging", "", nil, nil, []string{"limit", "offset"}, nil},
+		{"POST", "/api/v1/project/{id}/coding/keys", "200", "data", "#/components/schemas/CodingKey", "", "#/components/schemas/CodingKeyRequest", nil, nil, nil, nil},
+		{"DELETE", "/api/v1/project/{id}/coding/keys/{key}", "200", "data", "#/components/schemas/CodingKeyDeleted", "", "", nil, nil, nil, nil},
+		{"GET", "/api/v1/project/{id}/coding/options", "200", "data", "#/components/schemas/CodingOptions", "", "", nil, nil, nil, nil},
+		{"GET", "/api/v1/project/{id}/coding/tasks", "200", "list", "#/components/schemas/CodingTask", "#/components/schemas/OffsetPaging", "", nil, nil, []string{"limit", "offset"}, nil},
+		{"POST", "/api/v1/project/{id}/coding/tasks", "200", "data", "#/components/schemas/CodingTaskDetail", "", "#/components/schemas/CodingTaskRequest", nil, nil, nil, []string{"Idempotency-Key"}},
+		{"GET", "/api/v1/project/{id}/coding/tasks/{task}", "200", "data", "#/components/schemas/CodingTaskDetail", "", "", nil, nil, nil, nil},
+		{"DELETE", "/api/v1/project/{id}/coding/tasks/{task}", "200", "empty", "", "", "", nil, nil, nil, nil},
+		{"GET", "/api/v1/project/{id}/coding/tasks/{task}/change", "200", "data", "#/components/schemas/CodingChangeDetail", "", "", nil, nil, nil, nil},
+		{"POST", "/api/v1/project/{id}/coding/tasks/{task}/draft", "200", "data", "#/components/schemas/CodingTaskDetail", "", "#/components/schemas/CodingDraftRequest", nil, nil, nil, nil},
+		{"POST", "/api/v1/project/{id}/coding/tasks/{task}/messages", "200", "data", "#/components/schemas/CodingTaskDetail", "", "#/components/schemas/CodingMessageRequest", nil, nil, nil, nil},
+		{"POST", "/api/v1/project/{id}/coding/tasks/{task}/stop", "200", "data", "#/components/schemas/CodingTaskDetail", "", "", nil, nil, nil, nil},
 	}
-	if len(cases) != 56 {
-		t.Fatalf("operation table = %d, want 56", len(cases))
+	if len(cases) != 68 {
+		t.Fatalf("operation table = %d, want 68", len(cases))
 	}
 	router := appRouter(&auth.Authenticator{}, mcp.New(slog.Default(), nil, "", "", ""))
 	for _, tc := range cases {
@@ -416,6 +443,12 @@ func TestOpenAPIProjectRuntimeOperations(t *testing.T) {
 			data := schema["properties"].(map[string]any)["data"].(map[string]any)
 			if data["type"] != "array" || data["items"].(map[string]any)["$ref"] != tc.dataRef {
 				t.Errorf("%s %s: list data = %v, want array of %s", tc.method, tc.path, data, tc.dataRef)
+			}
+			if tc.pagingRef != "" {
+				paging, _ := schema["properties"].(map[string]any)["paging"].(map[string]any)
+				if required, _ := schema["required"].([]any); paging["$ref"] != tc.pagingRef || !slices.Contains(required, any("paging")) {
+					t.Errorf("%s %s: paging = %v, required %v, want a required %s", tc.method, tc.path, paging, required, tc.pagingRef)
+				}
 			}
 		case "oneOf":
 			schema := content["application/json"].(map[string]any)["schema"].(map[string]any)

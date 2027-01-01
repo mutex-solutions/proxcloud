@@ -44,11 +44,13 @@ export default function GitHubCallback() {
       })
       .catch(() => setMessage("Could not confirm the GitHub connection. Check the project's connection before trying again."))
   }, [auth.isAuthenticated, auth.isLoading])
+  const agents = list?.purpose === "agents"
   async function save() {
     setSaving(true)
     try {
       await apiFetch("/github/callback", { body: { state, repositoryIds: ids } })
-      setState(""); setMessage("Saved the project’s repository selection. Check the Builds tab on functions using these repositories for their current status.")
+      setState(""); setMessage(agents ? "Saved the repositories for coding tasks of this project."
+        : "Saved the project’s repository selection. Check the Builds tab on functions using these repositories for their current status.")
     } catch { setState(""); setMessage("Could not confirm the save. Check the project's repository list before connecting again.") }
   }
   const signedIn = !auth.isLoading && auth.isAuthenticated
@@ -58,13 +60,15 @@ export default function GitHubCallback() {
     <h1 className="text-xl font-semibold">Connect GitHub</h1>
     {status && <p role="status">{status}</p>}
     {signedIn && state && list && <>
-      <p>Choose the repositories project <strong>{list.projectId}</strong> may read. This replaces its previous selection, including repositories from other installations. Saving none removes them all.</p>
-      <p>This project grant does not track later changes to your personal GitHub permissions.</p>
+      <p>{agents ? <>Choose the repositories that coding tasks of project <strong>{list.projectId}</strong> may read, and in which the portal may open draft pull requests after you approved a change.</>
+        : <>Choose the repositories project <strong>{list.projectId}</strong> may read.</>} This replaces its previous selection, including repositories from other installations. Saving none removes them all.</p>
+      <p>{agents ? "Draft pull requests work only while your GitHub account may push to the repository."
+        : "This project grant does not track later changes to your personal GitHub permissions."}</p>
       {(list.installations ?? []).map(i => <fieldset key={i.id}><legend>{i.account}</legend>{(i.repositories ?? []).map(r =>
         <label key={r.id} className="block"><input type="checkbox" checked={ids.includes(r.id)} disabled={saving}
           onChange={e => setIds(e.target.checked ? [...ids, r.id] : ids.filter(id => id !== r.id))} /> {r.full_name}</label>)}</fieldset>)}
       <Button disabled={saving} onClick={() => void save()}>{ids.length ? `Save ${ids.length} selected` : "Remove all repository grants"}</Button>
     </>}
-    <Link className="block underline" to={signedIn && list ? `/p/${encodeURIComponent(list.projectId)}/${list.purpose === "runners" ? "runners" : "functions"}` : "/"}>Return to console</Link>
+    <Link className="block underline" to={signedIn && list ? `/p/${encodeURIComponent(list.projectId)}/${agents ? "coding" : list.purpose === "runners" ? "runners" : "functions"}` : "/"}>Return to console</Link>
   </main>
 }

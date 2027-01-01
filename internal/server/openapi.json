@@ -3448,6 +3448,10 @@
      },
      "retainedRegistryTokens": {
       "type": "boolean"
+     },
+     "codingTasks": {
+      "type": "boolean",
+      "description": "Present and true when the caller can start coding tasks in the project."
      }
     }
    },
@@ -6084,7 +6088,8 @@
       ],
       "properties": {
        "purpose": {
-        "const": "builds"
+        "type": "string",
+        "enum": ["builds", "agents"]
        },
        "installed": {
         "type": "boolean"
@@ -6178,6 +6183,720 @@
      }
     }
    },
+   "CodingChange": {
+    "type": "object",
+    "required": [
+     "turn",
+     "digest",
+     "files",
+     "added",
+     "deleted"
+    ],
+    "properties": {
+     "turn": {
+      "type": "integer"
+     },
+     "digest": {
+      "type": "string"
+     },
+     "files": {
+      "type": "integer"
+     },
+     "added": {
+      "type": "integer"
+     },
+     "deleted": {
+      "type": "integer"
+     }
+    }
+   },
+   "CodingChangeDetail": {
+    "type": "object",
+    "required": [
+     "turn",
+     "digest",
+     "base",
+     "patch",
+     "files",
+     "warnings",
+     "canPublish",
+     "why"
+    ],
+    "properties": {
+     "turn": {
+      "type": "integer"
+     },
+     "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+     },
+     "base": {
+      "type": "string"
+     },
+     "patch": {
+      "type": "string",
+      "description": "The complete UTF-8 git diff, at most 4 MiB."
+     },
+     "files": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/CodingFile"
+      }
+     },
+     "warnings": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/CodingWarning"
+      }
+     },
+     "canPublish": {
+      "type": "boolean"
+     },
+     "why": {
+      "type": "string",
+      "enum": [
+       "",
+       "empty",
+       "workflow",
+       "running",
+       "published",
+       "suspended"
+      ]
+     }
+    }
+   },
+   "CodingFile": {
+    "type": "object",
+    "required": [
+     "path",
+     "status",
+     "added",
+     "deleted"
+    ],
+    "properties": {
+     "path": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "added",
+       "changed",
+       "deleted"
+      ]
+     },
+     "added": {
+      "type": "integer"
+     },
+     "deleted": {
+      "type": "integer"
+     }
+    }
+   },
+   "CodingWarning": {
+    "type": "object",
+    "required": [
+     "code",
+     "path",
+     "line"
+    ],
+    "properties": {
+     "code": {
+      "type": "string",
+      "enum": [
+       "credential",
+       "hidden",
+       "workflow",
+       "more"
+      ]
+     },
+     "path": {
+      "type": "string"
+     },
+     "line": {
+      "type": "integer",
+      "description": "Line in the new file, or zero for a file warning."
+     }
+    }
+   },
+   "CodingDraftRequest": {
+    "type": "object",
+    "required": [
+     "digest",
+     "title"
+    ],
+    "properties": {
+     "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+     },
+     "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "description": "One nonblank line without control characters. Used as the commit message and pull request title."
+     }
+    },
+    "additionalProperties": false
+   },
+   "CodingPull": {
+    "type": "object",
+    "required": [
+     "number",
+     "url",
+     "branch"
+    ],
+    "properties": {
+     "number": {
+      "type": "integer",
+      "description": "Zero if drafts are unavailable; url then points to the branch comparison."
+     },
+     "url": {
+      "type": "string"
+     },
+     "baseMoved": {
+      "type": "boolean",
+      "description": "True if the base branch had moved from the reviewed commit."
+     },
+     "branch": {
+      "type": "string"
+     }
+    }
+   },
+   "CodingOptions": {
+    "type": "object",
+    "required": [
+     "agents",
+     "keyKinds",
+     "places",
+     "repositories",
+     "cpu",
+     "memoryGiB",
+     "minutes"
+    ],
+    "properties": {
+     "agents": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "required": [
+        "id",
+        "title",
+        "keyKinds",
+        "modelRequired"
+       ],
+       "properties": {
+        "id": {
+         "type": "string"
+        },
+        "title": {
+         "type": "string"
+        },
+        "keyKinds": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "modelRequired": {
+         "type": "boolean"
+        }
+       }
+      }
+     },
+     "keyKinds": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "required": [
+        "id",
+        "title",
+        "help"
+       ],
+       "properties": {
+        "id": {
+         "type": "string"
+        },
+        "title": {
+         "type": "string"
+        },
+        "help": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "places": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "required": [
+        "serviceId",
+        "name",
+        "agents"
+       ],
+       "properties": {
+        "serviceId": {
+         "type": "string"
+        },
+        "name": {
+         "type": "string"
+        },
+        "agents": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        }
+       }
+      },
+      "description": "Live sandbox providers of the project with the agents each can run."
+     },
+     "repositories": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "required": [
+        "id",
+        "fullName",
+        "defaultBranch",
+        "private"
+       ],
+       "properties": {
+        "id": {
+         "type": "integer"
+        },
+        "fullName": {
+         "type": "string"
+        },
+        "defaultBranch": {
+         "type": "string"
+        },
+        "private": {
+         "type": "boolean"
+        }
+       }
+      }
+     },
+     "cpu": {
+      "type": "integer"
+     },
+     "memoryGiB": {
+      "type": "integer"
+     },
+     "minutes": {
+      "type": "object",
+      "required": [
+       "min",
+       "max",
+       "default"
+      ],
+      "properties": {
+       "min": {
+        "type": "integer"
+       },
+       "max": {
+        "type": "integer"
+       },
+       "default": {
+        "type": "integer"
+       }
+      }
+     }
+    }
+   },
+   "CodingKey": {
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "kind",
+     "createdAt"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "kind": {
+      "type": "string"
+     },
+     "createdAt": {
+      "type": "string",
+      "format": "date-time"
+     }
+    }
+   },
+   "CodingKeyRequest": {
+    "type": "object",
+    "required": [
+     "name",
+     "kind",
+     "value"
+    ],
+    "properties": {
+     "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 60
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "anthropic",
+       "openai",
+       "openrouter",
+       "deepseek"
+      ]
+     },
+     "value": {
+      "type": "string",
+      "writeOnly": true,
+      "description": "API key of the vendor. A sign-in token is refused. No answer has the value."
+     }
+    },
+    "additionalProperties": false
+   },
+   "CodingKeyDeleted": {
+    "type": "object",
+    "required": [
+     "message"
+    ],
+    "properties": {
+     "message": {
+      "type": "string"
+     }
+    }
+   },
+   "CodingTask": {
+    "type": "object",
+    "required": [
+     "id",
+     "title",
+     "state",
+     "turn",
+     "agent",
+     "keyId",
+     "repository",
+     "branch",
+     "minutes",
+     "serviceId",
+     "createdBy",
+     "createdAt"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string",
+      "description": "First line of the text, at most 80 characters."
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "queued",
+       "starting",
+       "working",
+       "saving",
+       "ready",
+       "failed",
+       "stopped",
+       "published"
+      ]
+     },
+     "reason": {
+      "type": "string",
+      "description": "Code of why the turn failed or was stopped."
+     },
+     "turn": {
+      "type": "integer"
+     },
+     "agent": {
+      "type": "string"
+     },
+     "model": {
+      "type": "string"
+     },
+     "keyId": {
+      "type": "string"
+     },
+     "repository": {
+      "type": "object",
+      "required": [
+       "id",
+       "fullName"
+      ],
+      "properties": {
+       "id": {
+        "type": "integer"
+       },
+       "fullName": {
+        "type": "string"
+       }
+      }
+     },
+     "branch": {
+      "type": "string"
+     },
+     "minutes": {
+      "type": "integer"
+     },
+     "sandboxId": {
+      "type": "string",
+      "description": "Sandbox of the last turn, until it is removed."
+     },
+     "serviceId": {
+      "type": "string"
+     },
+     "createdBy": {
+      "type": "string"
+     },
+     "createdAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "deadline": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "change": {
+      "$ref": "#/components/schemas/CodingChange"
+     },
+     "publishing": {
+      "type": "boolean",
+      "description": "True while publication is pending. Messages and deletion return 409."
+     },
+     "pull": {
+      "$ref": "#/components/schemas/CodingPull"
+     }
+    }
+   },
+   "CodingMessage": {
+    "type": "object",
+    "required": [
+     "turn",
+     "from",
+     "text",
+     "at"
+    ],
+    "properties": {
+     "turn": {
+      "type": "integer"
+     },
+     "from": {
+      "type": "string",
+      "enum": [
+       "person",
+       "agent"
+      ]
+     },
+     "text": {
+      "type": "string"
+     },
+     "at": {
+      "type": "string",
+      "format": "date-time"
+     }
+    }
+   },
+   "CodingTaskDetail": {
+    "type": "object",
+    "required": [
+     "id",
+     "title",
+     "state",
+     "turn",
+     "agent",
+     "keyId",
+     "repository",
+     "branch",
+     "minutes",
+     "serviceId",
+     "createdBy",
+     "createdAt",
+     "messages"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string",
+      "description": "First line of the text, at most 80 characters."
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "queued",
+       "starting",
+       "working",
+       "saving",
+       "ready",
+       "failed",
+       "stopped",
+       "published"
+      ]
+     },
+     "reason": {
+      "type": "string",
+      "description": "Code of why the turn failed or was stopped."
+     },
+     "turn": {
+      "type": "integer"
+     },
+     "agent": {
+      "type": "string"
+     },
+     "model": {
+      "type": "string"
+     },
+     "keyId": {
+      "type": "string"
+     },
+     "repository": {
+      "type": "object",
+      "required": [
+       "id",
+       "fullName"
+      ],
+      "properties": {
+       "id": {
+        "type": "integer"
+       },
+       "fullName": {
+        "type": "string"
+       }
+      }
+     },
+     "branch": {
+      "type": "string"
+     },
+     "minutes": {
+      "type": "integer"
+     },
+     "sandboxId": {
+      "type": "string",
+      "description": "Sandbox of the last turn, until it is removed."
+     },
+     "serviceId": {
+      "type": "string"
+     },
+     "createdBy": {
+      "type": "string"
+     },
+     "createdAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "deadline": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "change": {
+      "$ref": "#/components/schemas/CodingChange"
+     },
+     "publishing": {
+      "type": "boolean",
+      "description": "True while publication is pending. Messages and deletion return 409."
+     },
+     "pull": {
+      "$ref": "#/components/schemas/CodingPull"
+     },
+     "base": {
+      "type": "string",
+      "description": "Commit that the change is made against. Absent until the first turn has read it."
+     },
+     "messages": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/CodingMessage"
+      }
+     }
+    }
+   },
+   "CodingTaskRequest": {
+    "type": "object",
+    "required": [
+     "repositoryId",
+     "branch",
+     "agent",
+     "keyId",
+     "text"
+    ],
+    "properties": {
+     "serviceId": {
+      "type": "string",
+      "description": "Needed when several places offer the agent."
+     },
+     "repositoryId": {
+      "type": "integer"
+     },
+     "branch": {
+      "type": "string"
+     },
+     "agent": {
+      "type": "string"
+     },
+     "model": {
+      "type": "string",
+      "description": "For opencode in the form provider/model, with the provider of the key."
+     },
+     "keyId": {
+      "type": "string"
+     },
+     "minutes": {
+      "type": "integer",
+      "minimum": 10,
+      "maximum": 60,
+      "default": 30
+     },
+     "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32768,
+      "description": "At most 32 KiB of UTF-8."
+     }
+    },
+    "additionalProperties": false
+   },
+   "CodingMessageRequest": {
+    "type": "object",
+    "required": [
+     "turn",
+     "text"
+    ],
+    "properties": {
+     "turn": {
+      "type": "integer",
+      "description": "The present turn of the task."
+     },
+     "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32768,
+      "description": "At most 32 KiB of UTF-8."
+     },
+     "keyId": {
+      "type": "string",
+      "description": "Another key for the next turn."
+     }
+    },
+    "additionalProperties": false
+   },
+   "GitHubAgentsGrant": {
+    "type": "object",
+    "required": ["purpose", "installations"],
+    "properties": {
+     "purpose": {"const": "agents"},
+     "installations": {
+      "type": "array",
+      "items": {"$ref": "#/components/schemas/GitHubInstallation"}
+     }
+    }
+   },
    "GitHubBranches": {
     "type": "object",
     "required": [
@@ -6224,6 +6943,10 @@
      "installations"
     ],
     "properties": {
+     "purpose": {
+      "const": "agents",
+      "description": "Present only for coding task repository links."
+     },
      "projectId": {
       "type": "string"
      },
@@ -6242,6 +6965,10 @@
      "saved"
     ],
     "properties": {
+     "purpose": {
+      "const": "agents",
+      "description": "Present only for coding task repository links."
+     },
      "projectId": {
       "type": "string"
      },
@@ -8011,7 +8738,7 @@
   "/api/v1/github/callback": {
    "post": {
     "operationId": "postGithubCallback",
-    "description": "Exchange an authorization code for the verified repository list, or save selected repositoryIds. Requires the interactive session and state that started the connection. API tokens and project tokens cannot call this route. Project tokens cannot call this route.",
+    "description": "For builds or agents, exchange an authorization code for the verified repository list, or save selected repositoryIds. For runners, exchange the code to link the organization. The signed state selects the purpose and project. Requires the customer session that started the connection and project manage permission. Project tokens cannot call this route.",
     "requestBody": {
      "required": true,
      "content": {
@@ -8024,7 +8751,7 @@
     },
     "responses": {
      "200": {
-      "description": "Exchange an authorization code for the verified repository list, or save selected repositoryIds. Requires the interactive session and state that started the connection. API tokens and project tokens cannot call this route. Project tokens cannot call this route.",
+      "description": "For builds or agents, exchange an authorization code for the verified repository list, or save selected repositoryIds. For runners, exchange the code to link the organization. The signed state selects the purpose and project. Requires the customer session that started the connection and project manage permission. Project tokens cannot call this route.",
       "headers": {
        "X-Proxcloud-Api-Level": {
         "$ref": "#/components/headers/ApiLevel"
@@ -11580,6 +12307,771 @@
     ]
    }
   },
+  "/api/v1/project/{id}/coding/keys": {
+   "get": {
+    "operationId": "getProjectByIdCodingKeys",
+    "description": "List the model keys of the project, without their values. Requires project:cloud_resource:manage, with a sign-in or a personal access token. 404 where the operator has not enabled coding tasks for the project. Project tokens cannot call this route.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "$ref": "#/components/parameters/OffsetListLimit"
+     },
+     {
+      "$ref": "#/components/parameters/OffsetListOffset"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Keys.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data",
+          "paging"
+         ],
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/CodingKey"
+           }
+          },
+          "paging": {
+           "$ref": "#/components/schemas/OffsetPaging"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   },
+   "post": {
+    "operationId": "postProjectByIdCodingKeys",
+    "description": "Save an API key of a model vendor. Everyone who can manage the project can use it in coding tasks. Requires project:cloud_resource:manage, with a sign-in or a personal access token. 404 where the operator has not enabled coding tasks for the project. Project tokens cannot call this route.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CodingKeyRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The saved key, without its value.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/CodingKey"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "409": {
+      "$ref": "#/components/responses/Error",
+      "description": "The project is suspended or has 20 keys."
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
+  "/api/v1/project/{id}/coding/keys/{key}": {
+   "delete": {
+    "operationId": "deleteProjectByIdCodingKeysByKey",
+    "description": "Delete a model key. A run that has begun keeps it until it ends. End the key at the vendor too. Requires project:cloud_resource:manage, with a sign-in or a personal access token. 404 where the operator has not enabled coding tasks for the project. Project tokens cannot call this route.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "key",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Deleted.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/CodingKeyDeleted"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
+  "/api/v1/project/{id}/coding/options": {
+   "get": {
+    "operationId": "getProjectByIdCodingOptions",
+    "description": "Read what a coding task can be started with: agents, kinds of keys, places, connected repositories and limits. Requires project:cloud_resource:manage, with a sign-in or a personal access token. 404 where the operator has not enabled coding tasks for the project. Project tokens cannot call this route.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Options.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/CodingOptions"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
+  "/api/v1/project/{id}/coding/tasks": {
+   "get": {
+    "operationId": "getProjectByIdCodingTasks",
+    "description": "List the coding tasks of the project, newest first, without their messages. Requires project:cloud_resource:manage, with a sign-in or a personal access token. 404 where the operator has not enabled coding tasks for the project. Project tokens cannot call this route.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "$ref": "#/components/parameters/OffsetListLimit"
+     },
+     {
+      "$ref": "#/components/parameters/OffsetListOffset"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Tasks.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data",
+          "paging"
+         ],
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/CodingTask"
+           }
+          },
+          "paging": {
+           "$ref": "#/components/schemas/OffsetPaging"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   },
+   "post": {
+    "operationId": "postProjectByIdCodingTasks",
+    "description": "Start a coding task: an agent works on the text in a disposable sandbox of the project. A repeat with the same Idempotency-Key and body answers the task of the first request with the header Idempotency-Replayed. Requires project:cloud_resource:manage, with a sign-in or a personal access token. 404 where the operator has not enabled coding tasks for the project. Project tokens cannot call this route.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 255
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CodingTaskRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The task, in state queued.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/CodingTaskDetail"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "409": {
+      "$ref": "#/components/responses/Error",
+      "description": "The project is suspended, has 50 tasks or 2 running turns, its location does not offer the agent, or the Idempotency-Key was used with a different request."
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
+  "/api/v1/project/{id}/coding/tasks/{task}": {
+   "get": {
+    "operationId": "getProjectByIdCodingTasksByTask",
+    "description": "Read a coding task with its messages. Requires project:cloud_resource:manage, with a sign-in or a personal access token. 404 where the operator has not enabled coding tasks for the project. Project tokens cannot call this route.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "task",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The task.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/CodingTaskDetail"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   },
+   "delete": {
+    "operationId": "deleteProjectByIdCodingTasksByTask",
+    "description": "Delete a coding task and its texts. While a turn or its sandbox is left, it is stopped instead. Requires project:cloud_resource:manage, with a sign-in or a personal access token. 404 where the operator has not enabled coding tasks for the project. Project tokens cannot call this route.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "task",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Deleted; data is an empty object.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/EmptySuccess"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "409": {
+      "$ref": "#/components/responses/Error",
+      "description": "The task is stopping or publication is in progress. Delete it again later."
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
+  "/api/v1/project/{id}/coding/tasks/{task}/change": {
+   "get": {
+    "operationId": "getProjectByIdCodingTasksByTaskChange",
+    "description": "Review the saved patch and its digest. A missing change returns 404. Accept-Encoding: gzip requests compression. Requires project:cloud_resource:manage, with a sign-in or a personal access token. 404 where the operator has not enabled coding tasks for the project. Project tokens cannot call this route.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "task",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The verified change and any warnings.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       },
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "const": "no-store"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/CodingChangeDetail"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
+  "/api/v1/project/{id}/coding/tasks/{task}/draft": {
+   "post": {
+    "operationId": "postProjectByIdCodingTasksByTaskDraft",
+    "description": "Publish the reviewed digest on a new branch and request a draft pull request. Retry with the same digest and title. Requires project:cloud_resource:manage, with a sign-in or a personal access token. 404 where the operator has not enabled coding tasks for the project. Project tokens cannot call this route.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "task",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CodingDraftRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The published task. A pull number of zero means the URL opens the branch comparison instead.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       },
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "const": "no-store"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/CodingTaskDetail"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "409": {
+      "$ref": "#/components/responses/Error",
+      "description": "The change or title differs, publication is in progress, or the task, project or repository does not allow publication. If the repository is disconnected, reconnect it. If a file or the repository is too large, download the patch instead."
+     },
+     "503": {
+      "$ref": "#/components/responses/Error",
+      "description": "Publication could not be confirmed. Respect Retry-After when GitHub asks to wait."
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
+  "/api/v1/project/{id}/coding/tasks/{task}/messages": {
+   "post": {
+    "operationId": "postProjectByIdCodingTasksByTaskMessages",
+    "description": "Send the agent a further message, which starts the next turn. Requires project:cloud_resource:manage, with a sign-in or a personal access token. 404 where the operator has not enabled coding tasks for the project. Project tokens cannot call this route.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "task",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CodingMessageRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The task in its next turn.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/CodingTaskDetail"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "409": {
+      "$ref": "#/components/responses/Error",
+      "description": "The turn is not the present one, the agent still works, the last sandbox is still being removed, the task is being published or is published, or a limit of the project is reached."
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
+  "/api/v1/project/{id}/coding/tasks/{task}/stop": {
+   "post": {
+    "operationId": "postProjectByIdCodingTasksByTaskStop",
+    "description": "Stop the turn of a coding task. A queued one is stopped at once. Repeating it changes nothing. Requires project:cloud_resource:manage, with a sign-in or a personal access token. 404 where the operator has not enabled coding tasks for the project. Project tokens cannot call this route.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "task",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "$ref": "#/components/requestBodies/NoRequestBody"
+    },
+    "responses": {
+     "200": {
+      "description": "The task.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/CodingTaskDetail"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
   "/api/v1/project/{id}/cost-info": {
    "get": {
     "description": "Read project costs and forecast, with profile-wide balances when permitted.",
@@ -12730,7 +14222,7 @@
   "/api/v1/project/{id}/github": {
    "get": {
     "operationId": "getProjectByIdGithub",
-    "description": "Read the current project grant for purpose=runners or purpose=builds. Requires a signed-in customer session; API tokens and project tokens cannot call this route. Project tokens cannot call this route.",
+    "description": "Read the current project grant for builds, runners or agents. Requires a signed-in customer session, with project read permission for builds and project manage permission for runners and agents. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",
@@ -12748,7 +14240,8 @@
        "type": "string",
        "enum": [
         "builds",
-        "runners"
+        "runners",
+        "agents"
        ]
       },
       "description": "GitHub App purpose."
@@ -12777,6 +14270,9 @@
             },
             {
              "$ref": "#/components/schemas/GitHubRunnerGrant"
+            },
+            {
+             "$ref": "#/components/schemas/GitHubAgentsGrant"
             }
            ]
           }
@@ -12800,7 +14296,7 @@
   "/api/v1/project/{id}/github/branches": {
    "get": {
     "operationId": "getProjectByIdGithubBranches",
-    "description": "List the branches of one repository in the project's GitHub Builds selection. Requires manage access and a project where builds are enabled. A repository that is not selected is refused before GitHub is asked. Requires a signed-in customer session; API tokens and project tokens cannot call this route. Project tokens cannot call this route.",
+    "description": "List branches of one selected repository. Requires a signed-in customer session with project manage permission. Defaults to builds, which must be enabled for the project; use purpose=agents for coding tasks where linking is enabled. A repository outside the selection is refused before GitHub is asked. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",
@@ -12809,6 +14305,16 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "purpose",
+      "schema": {
+       "type": "string",
+       "enum": ["builds", "agents"],
+       "default": "builds"
+      },
+      "description": "Which project repository selection to use."
      },
      {
       "in": "query",
@@ -12870,7 +14376,7 @@
   "/api/v1/project/{id}/github/connect": {
    "post": {
     "operationId": "postProjectByIdGithubConnect",
-    "description": "Begin a GitHub App connection for builds or runners. Requires a signed-in customer session; API tokens and project tokens cannot call this route. Project tokens cannot call this route.",
+    "description": "Begin a GitHub App connection for builds, runners or agents. Requires a signed-in customer session with project manage permission. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",

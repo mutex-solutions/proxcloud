@@ -62,6 +62,8 @@ export const routes: RouteEntry[] = [
   { path: `${P}/databases`, name: "databases", hasTable: true, hasDialogs: true },
   { path: `${P}/databases/res-database-cluster-001`, name: "database-detail", hasTable: true, hasDialogs: true },
   { path: `${P}/sandboxes`, name: "sandboxes", hasTable: true, hasDialogs: true },
+  { path: `${P}/coding`, name: "coding", hasTable: true, hasDialogs: true },
+  { path: `${P}/coding/ct-1`, name: "coding-task", hasDialogs: true },
   { path: `${P}/functions`, name: "functions", hasTable: true, hasDialogs: true },
   { path: `${P}/registry`, name: "registry", hasTable: true, hasDialogs: true },
   { path: `${P}/apps`, name: "apps", hasTable: true },

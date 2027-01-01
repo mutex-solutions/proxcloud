@@ -23,12 +23,12 @@ import (
 )
 
 type fakeGitHubHost struct {
-	mux  *http.ServeMux
+	mux  http.Handler
 	next http.RoundTripper
 }
 
 func (f fakeGitHubHost) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.URL.Host != "api.github.com" {
+	if r.URL.Host != "api.github.com" && r.URL.Host != "github.com" {
 		return f.next.RoundTrip(r)
 	}
 	w := httptest.NewRecorder()
@@ -63,7 +63,7 @@ func TestGitHubBranchPicker(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := githubapp.LinkScope{Project: "p", Subject: "owner-p", Generation: "g"}
-	sealed, err := h.github.seal(githubapp.Selection{Installations: []githubapp.Installation{{ID: 12, Account: "org", Repositories: []githubapp.Repository{{ID: 34, FullName: "org/repo", DefaultBranch: "main"}}}}}, ghAAD("grant", scope, ""))
+	sealed, err := h.github.seal(githubapp.Selection{Installations: []githubapp.Installation{{ID: 12, Account: "org", Repositories: []githubapp.Repository{{ID: 34, FullName: "org/repo", DefaultBranch: "main"}}}}}, h.github.aad("grant", scope, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestGitHubBranchPicker(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope.Subject = "bob"
-	if sealed, err = h.github.seal(githubapp.Selection{Installations: []githubapp.Installation{{ID: 12}}}, ghAAD("grant", scope, "")); err != nil {
+	if sealed, err = h.github.seal(githubapp.Selection{Installations: []githubapp.Installation{{ID: 12}}}, h.github.aad("grant", scope, "")); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.C(ghGrants).Upsert(ctx, "p", ghGrant{Revision: "r2", Generation: "g", LinkedBy: "bob", GrantedAt: time.Now().UTC(), Choices: sealed}); err != nil {

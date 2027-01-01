@@ -1,6 +1,7 @@
 // Sandboxes: isolated environments (gVisor) for running code, started in seconds and deleted at
 // their time limit. Backend: SANDBOX resources of a `sandbox` provider (docs/managed-sandbox.md §3).
 import { useContext, useMemo, useState } from "react"
+import { useSearchParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
@@ -160,6 +161,8 @@ function useSandboxData(pid: string) {
 
 export default function SandboxesPage() {
   const pid = useProjectId()
+  const [params, setParams] = useSearchParams()
+  const sandboxId = params.get("sandbox")
   const qc = useQueryClient()
   const { scope, picker, rowScope, rowLimits, retained, loading, templates, gpuModels, limits, e2b, showTemplates, disabledServiceId } = useSandboxData(pid)
   const location = useListLocation(TYPE)
@@ -174,6 +177,7 @@ export default function SandboxesPage() {
     // with the reason.
     select: (rows) => rows.filter((r) => (r.data?.status !== "DELETED" || r.data?.endReason) && r.data?.kind !== "build"),
   })
+  const rows = sandboxId ? list.data?.filter((r) => r.externalId === sandboxId) : list.data
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["cloud", pid, TYPE] })
 
   const [createOpen, setCreateOpen] = useState(false)
@@ -360,16 +364,21 @@ export default function SandboxesPage() {
           <TabsTrigger value="api-keys">API keys</TabsTrigger>
         </TabsList>
         <TabsContent value="sandboxes" className="grid gap-4">
-          {list.data && list.data.length === 0 ? (
+          {sandboxId && <Button className="w-fit" variant="outline" onClick={() => {
+            const next = new URLSearchParams(params)
+            next.delete("sandbox")
+            setParams(next, { replace: true })
+          }}>Show all sandboxes</Button>}
+          {rows?.length === 0 ? (
             <EmptyState
               resourceType={TYPE}
               icon={Cpu}
-              title="No sandboxes"
-              hint={scope ? "Start one to run code in an isolated environment." : undefined}
-              action={scope && <Button onClick={() => setCreateOpen(true)}><Plus aria-hidden="true" /> New sandbox</Button>}
+              title={sandboxId ? "Sandbox is no longer listed" : "No sandboxes"}
+              hint={!sandboxId && scope ? "Start one to run code in an isolated environment." : undefined}
+              action={!sandboxId && scope && <Button onClick={() => setCreateOpen(true)}><Plus aria-hidden="true" /> New sandbox</Button>}
             />
           ) : (
-            <DataTable columns={columns} data={list.data ?? []} isLoading={list.isLoading} error={list.error as Error | null} />
+            <DataTable columns={columns} data={rows ?? []} isLoading={list.isLoading} error={list.error as Error | null} />
           )}
         </TabsContent>
         {showTemplates && (

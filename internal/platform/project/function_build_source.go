@@ -23,7 +23,7 @@ func (h *Handler) ConfigureFunctionBuilds(allow string) error {
 		if id = strings.TrimSpace(id); id == "" {
 			continue
 		}
-		if h.github == nil || !h.github.projects[id] {
+		if !h.github.offers(id) {
 			return errors.New("GitHub build projects must also be enabled for GitHub linking")
 		}
 		projects[id] = true

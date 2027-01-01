@@ -179,6 +179,8 @@ function mockPrice(r: BillingResource) {
       ? Number(v.vcpus ?? 0) * 6 + (Number(v.ram_mb ?? 0) / 1024) * 2.5 + Number(v.gpu_count ?? 0) * 320
       : r.resourceType === "volume"
         ? Number(v.size ?? 0) * (v.type === "high-iops" ? 0.16 : 0.08)
+        : r.resourceType === "sandbox"
+        ? Number(v.vcpus ?? 0) * 7.2 + Number(v.ram_gb ?? 0) * 3.6 + Number(v.gpu_count ?? 0) * 360
         : 0))
   return { resourceId: r.resourceId, currency: "USD", billingCycles: [{ type: "month", value: month.toFixed(2) }] }
 }

@@ -37,20 +37,21 @@ function fingerprint(text: string): string {
 // The create call of a form that keeps no Submission of its own. The next identical create sends the same key until one
 // succeeds or the API says that what the first one made is gone. A refusal does not end it, not even the first: a 409 can
 // leave a disk that the running server did not take. The API frees the key of a create that it refused before it made
-// anything, so that one runs again. The page's reload is the customer's word that there is none.
-export async function createOnce<T = unknown>(path: string, opts: ReqOpts): Promise<T> {
+// anything, so that one runs again. The page's reload is the customer's word that there is none. A form in which the same
+// values again mean another one gives a map of its own.
+export async function createOnce<T = unknown>(path: string, opts: ReqOpts, keys = unsettled): Promise<T> {
   const request = fingerprint(JSON.stringify([path, opts.cloud, opts.body]))
-  const key = unsettled.get(request) ?? newIdempotencyKey()
-  unsettled.set(request, key)
+  const key = keys.get(request) ?? newIdempotencyKey()
+  keys.set(request, key)
   try {
     const made = await apiFetch<T>(path, { ...opts, headers: { ...opts.headers, "Idempotency-Key": key } })
-    unsettled.delete(request)
+    keys.delete(request)
     return made
   } catch (e) {
     const first = firstTry(e)
     if (first === "running") throw new Error("The first try of this create still runs. Wait a moment, then look for it in the list.")
     if (first === "uncertain") throw new Error("It may have been created already. Look for it in the list now and again in 15 minutes. If it is not there, reload this page and create it again.")
-    if (first === "gone") unsettled.delete(request)
+    if (first === "gone") keys.delete(request)
     throw e
   }
 }

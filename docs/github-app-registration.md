@@ -35,6 +35,27 @@ App needs **Contents: write** and **Pull requests: write**. The separate
 permission **Self-hosted runners: write**. All may have the automatic **Metadata:
 read** permission. Do not grant any other permissions.
 
+For coding tasks, the `agents` App uses those permissions in two stages:
+
+- **Read the base.** The sandbox fetches one repository with a short-lived
+  **Contents: read** token. The portal uses read access to check that the
+  person who connected the repository can still push and to verify the
+  reviewed files against the task's original commit. If the base branch has
+  advanced, the original commit remains the parent. If the branch is gone,
+  publication stops.
+- **Publish the reviewed change.** Only after the checks pass does the portal
+  request a second token for that repository. **Contents: write** creates the
+  Git objects and a new `proxcloud/<task>` branch. **Pull requests: write**
+  opens a draft with maintainer edits disabled. The write token never goes
+  to the sandbox. Do not grant **Workflows**; changes to workflow files are
+  not published.
+
+Retrying the same change can recover its branch and pull request, even if the
+pull request has since closed. The portal never moves, force-pushes or deletes
+an existing branch, reopens a pull request or merges it. If the GitHub plan
+lacks drafts, the result is a link to compare the branches, not a regular
+pull request.
+
 In the admin console, open **System > Integrations**, choose **GitHubApp** under Repositories, pick the purpose and enter
 the App's identity, client secret and private key. To replace credentials later, use **Edit** in the list and enter both
 again. The page **System > GitHub runners** opens the same form for the `runners` App.
@@ -119,6 +140,22 @@ selection is sealed separately. Neither path mints an installation token or uses
 the template package PAT. Project API tokens, service accounts and personal API
 tokens cannot run these routes. Keep query strings out of the console ingress's
 access logs: the browser can strip them only **after** its initial callback request.
+
+## Offer repository selection for coding tasks
+
+Register the separate `agents` App under **System > Integrations** with the
+permissions above. Use the same `https://<client-console>/github/callback`
+user authorization callback and request user authorization during installation.
+Registration alone does not enable linking. It is offered to the project IDs in
+[`PROXCLOUD_CODING_PROJECTS`](configuration.md#coding-tasks), or to all projects
+with `*`. It does not require builds or runners to be enabled.
+
+Only a signed-in customer with `project:cloud_resource:manage` can connect,
+read the saved selection, or list its branches. The coding tasks selection is
+separate from the builds selection. Saving replaces it; saving an empty list
+removes it. Reconnect if the App registration is replaced or the person who
+linked it no longer has permission to manage the project. Branch reads use a
+short-lived token restricted to read-only access to one selected repository.
 
 ## Activate builds
 

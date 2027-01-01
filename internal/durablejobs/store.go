@@ -78,6 +78,9 @@ const (
 	// the engine before the request leaves. It waits through Defer. An operator's replay is refused: the runner starts
 	// over with a dead one itself (metal.Maintainer.sweep).
 	MetalMachine = "metal.machine/v1"
+	// CodingTurn runs one turn of a coding task (internal/coding), key = <task>/<turn>. External-effect kind: a run puts the
+	// agent to work in a sandbox at most once, so an operator's replay is refused and the customer sends a new message.
+	CodingTurn = "coding.turn/v1"
 )
 
 var (
@@ -139,7 +142,7 @@ func known(kind string) bool { return kind == Billing || kind == Selftest || Ext
 // Worker refuses to register them.
 func External(kind string) bool {
 	return kind == TemplateUpdateVM || kind == ProviderAttach || kind == TemplateUpdateSmoke || kind == TemplateUpdateSandbox || kind == TemplateUpdateNvidia ||
-		kind == PlatformRun || kind == KamajiRelease || kind == AppRun || kind == ServerCreate || kind == LoadBalancerCreate || kind == ServerRebuild || kind == ImageCreate || kind == Migration || kind == ServerImport || kind == ServerPower || kind == ImageRebuild || kind == CertificateIssue || kind == MetalMachine
+		kind == PlatformRun || kind == KamajiRelease || kind == AppRun || kind == ServerCreate || kind == LoadBalancerCreate || kind == ServerRebuild || kind == ImageCreate || kind == Migration || kind == ServerImport || kind == ServerPower || kind == ImageRebuild || kind == CertificateIssue || kind == MetalMachine || kind == CodingTurn
 }
 
 // ClaimDeadKinds are the kinds ClaimDead re-acquires for a cleanup: the template update runner's

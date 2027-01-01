@@ -297,6 +297,8 @@ services:
       PROXCLOUD_GITHUB_BUILD_PROJECTS: ${GITHUB_BUILD_PROJECTS:-}
       PROXCLOUD_GITHUB_BUILD_EXECUTOR: ${GITHUB_BUILD_EXECUTOR:-false}
       PROXCLOUD_FUNCTION_BUILD_CANARIES: ${FUNCTION_BUILD_CANARIES:-}
+      # Coding tasks: an optional .env key, exact project IDs or * for every project. Unset: off.
+      PROXCLOUD_CODING_PROJECTS: ${CODING_PROJECTS:-}
       # The daily update check (docs/update-check.md): on (default), off, or log (printed to the API's log, not sent).
       # Optional .env keys: UPDATE_CHECK=off or DO_NOT_TRACK=1 stops every request. The first one leaves at the first
       # start, so for none at all set the key before it.

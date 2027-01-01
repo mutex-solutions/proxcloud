@@ -57,6 +57,7 @@ func (h *Handler) initUI(w http.ResponseWriter, r *http.Request) {
 	}
 	features := map[string][]string{}
 	var registries []string
+	var sandboxes bool
 	mayPreviewRunners, previewErr := h.policy.HasProjectPermission(r.Context(), u.Sub, p, rbac.ProjectCloudResourceManage)
 	for _, id := range p.ServiceIDs() {
 		if es, err := h.esSvc.Get(r.Context(), id); err == nil && es != nil && !es.IsDisabled() {
@@ -67,6 +68,7 @@ func (h *Handler) initUI(w http.ResponseWriter, r *http.Request) {
 			if h.offersFileServers(r.Context(), es) {
 				features[es.ID] = append(features[es.ID], "serverImport")
 			}
+			sandboxes = sandboxes || codingLive(es)
 			if es.RegistryEnabled() {
 				registries = append(registries, es.ID)
 			}
@@ -83,6 +85,9 @@ func (h *Handler) initUI(w http.ResponseWriter, r *http.Request) {
 				menu["retainedRegistryTokens"] = true
 			}
 		}
+	}
+	if sandboxes && previewErr == nil && mayPreviewRunners && h.offersCoding(p.ID) && codingPerson(httpx.FromRequest(r)) {
+		menu["codingTasks"] = true
 	}
 	if len(hidden) != 0 {
 		// An absent item can also mean that the last provider stopped offering new resources.
