@@ -41,7 +41,8 @@ rules = [
 # Cluster APIs of former bindings: every packet to them, also a fragment, before anything is let through.
 drops = [(b, 1, 'ip', f'dst_ip {addr}', None) for addr in blocked]
 if mode == 'install':
-    subprocess.run(['systemctl', 'stop', 'systemd-networkd.socket', 'systemd-networkd.service'], check=False)
+    # Masked, not only stopped: newer systemd has more sockets that start it again at once, and it puts IPv6 back on.
+    subprocess.run(['systemctl', 'mask', '--runtime', '--now', 'systemd-networkd.service', 'systemd-networkd.socket'], check=False)
     run('sysctl', '-qw', 'net.ipv6.conf.all.disable_ipv6=1', 'net.ipv4.ip_forward=0')
     for dev in (a, b):
         run('ip', 'addr', 'flush', 'dev', dev)
