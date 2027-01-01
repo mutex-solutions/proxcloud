@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
@@ -154,6 +155,271 @@ func TestRestoredGatewayAddress(t *testing.T) {
 	}
 	if a, err := s.ips.Allocate(ctx, "s", "p1", "103", "net0", *project.GatewayPool(netID, "192.0.2.0/24")); err != nil || a.IP != "192.0.2.1" {
 		t.Fatalf("reuse gateway address: %v %v", a, err)
+	}
+}
+
+// An address that cannot go back to the pool while its gateway server is deleted goes later: with the minute sample, or
+// with the next gateway of the network. VM 900 has a network card, so nothing proves the address unused by itself.
+func TestDeletedGatewayAddressIsReleasedLater(t *testing.T) {
+	ctx := t.Context()
+	s := restoredGateway(t)
+	s.h.SetPVEFlavors(pveflavor.New(s.db))
+	mustInsert(t, s.db, "flavor", pgdoc.M{"_id": "small", "slug": "small", "active": true, "vcpus": 1, "ramMb": 512})
+	if _, err := s.db.C("externalService").SetByID(ctx, "s", pgdoc.M{"config.network.customerGateway": true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	const netID = "xfw12345"
+	held := func() int {
+		t.Helper()
+		rows, err := s.ips.ForProject(ctx, "s", "p1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(rows)
+	}
+	sample := func() {
+		t.Helper()
+		if _, err := s.job.RunPVEState(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sql := func(q string) {
+		t.Helper()
+		if _, err := s.db.Pool.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The public address has been billed for an hour.
+	hourAgo := time.Now().UTC().Add(-time.Hour)
+	if n, err := s.db.C("pvePublicIp").SetFields(ctx, pgdoc.M{"nic": "net1"}, pgdoc.M{"createdAt": hourAgo}, nil); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if _, err := s.db.C("cloudResource").DeleteMany(ctx, pgdoc.M{"type": cloud.TypeFloatingIP}); err != nil {
+		t.Fatal(err)
+	}
+	s.sync()
+	servers := cloud.NewRepo(s.db)
+	billed := func() int {
+		t.Helper()
+		rows, err := servers.FindByServiceProjectAndType(ctx, "s", "p1", cloud.TypeFloatingIP)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(rows)
+	}
+	if billed() != 1 {
+		t.Fatalf("%d billed addresses, want the gateway's", billed())
+	}
+	remove := func() (int, *cloud.CloudResource) {
+		t.Helper()
+		row, err := servers.FindByServiceIDAndExternalID(ctx, "s", "101")
+		if err != nil || row == nil {
+			t.Fatalf("server row: %v", err)
+		}
+		code, _ := s.do(http.MethodDelete, "p1", "/cloud/"+row.ID, "")
+		if row, err = servers.FindByServiceIDAndExternalID(ctx, "s", "101"); err != nil {
+			t.Fatal(err)
+		}
+		return code, row
+	}
+
+	// The addresses can neither go nor be marked: the server stays to delete again.
+	s.f.noSets.Store(true)
+	sql(`CREATE FUNCTION no() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no'; END $$;
+		CREATE TRIGGER no BEFORE UPDATE ON "pvePublicIp" FOR EACH ROW EXECUTE FUNCTION no()`)
+	if code, row := remove(); code < 500 || row == nil || held() != 2 || s.f.vms[101] != nil {
+		t.Fatalf("delete without a note of the addresses: %d, row %v, %d addresses", code, row, held())
+	}
+
+	// The database refuses the mark once: it is written again, and no second delete is needed.
+	sql(`CREATE SEQUENCE marks; CREATE OR REPLACE FUNCTION no() RETURNS trigger LANGUAGE plpgsql AS
+		$$ BEGIN IF nextval('marks') = 1 THEN RAISE EXCEPTION 'no'; END IF; RETURN NEW; END $$`)
+	if code, row := remove(); code != http.StatusAccepted || row != nil || held() != 2 {
+		t.Fatalf("delete while the sets cannot be read: %d, row %v, %d addresses", code, row, held())
+	}
+	sample()
+	if held() != 1 {
+		t.Fatalf("the public address is in no set, and the private one waits: %d addresses", held())
+	}
+	if billed() != 0 {
+		t.Fatal("a released public address is still billed while the private one waits")
+	}
+	const create = `{"type":"SERVER","serviceId":"s","data":{"name":"second","gateway":true,"networkIds":["xfw12345"],"flavorId":"small","hardware":{"profile":"uefi"},"source":{"type":"media","mediaId":"0123456789abcdef01234567"},"rootVolume":{"sizeGiB":10}}}`
+	if code, body := s.do(http.MethodPost, "p1", "/cloud", create); code != http.StatusBadGateway || held() != 1 {
+		t.Fatalf("gateway while the address cannot go: %d %s, %d addresses", code, body, held())
+	}
+	// The next gateway takes the private address back itself. This site has no media, which is asked later.
+	s.f.noSets.Store(false)
+	if code, body := s.do(http.MethodPost, "p1", "/cloud", create); strings.Contains(body, "already has a gateway server") || held() != 0 {
+		t.Fatalf("gateway after a failed release: %d %s, %d addresses", code, body, held())
+	}
+
+	// The sample alone frees the private address too, and only the marked one: another server holds its own.
+	if _, err := s.ips.Allocate(ctx, "s", "p1", "103", "net0", *project.GatewayPool(netID, "192.0.2.0/24")); err != nil {
+		t.Fatal(err)
+	}
+	sample()
+	if held() != 1 {
+		t.Fatal("the sample released the address of a server that was not deleted")
+	}
+	s.f.noSets.Store(true)
+	if err := s.ips.ReleaseServerBefore(ctx, "s", "p1", "103", time.Now().UTC().Add(time.Second)); err == nil || held() != 1 {
+		t.Fatalf("release while the sets cannot be read: %v", err)
+	}
+	s.f.noSets.Store(false)
+	sample()
+	if held() != 0 {
+		t.Fatal("the sample left the private address of a destroyed server")
+	}
+}
+
+// Proxmox gives the number of a deleted server to the next one. What the old one still holds is not the new one's.
+func TestNumberOfDeletedServerWithWaitingAddresses(t *testing.T) {
+	ctx := t.Context()
+	s := newRestoredSite(t)
+	if ip := s.attach("p1", 101); ip != pubPrefix+"5" {
+		t.Fatalf("first server: %s", ip)
+	}
+	row, err := cloud.NewRepo(s.db).FindByServiceIDAndExternalID(ctx, "s", "101")
+	if err != nil || row == nil {
+		t.Fatal(row, err)
+	}
+	s.f.noSets.Store(true)
+	if code, body := s.do(http.MethodDelete, "p1", "/cloud/"+row.ID, ""); code != http.StatusAccepted {
+		t.Fatalf("delete: %d %s", code, body)
+	}
+	waiting := map[string]string{"v1/10.0.0.30": "p1/101/net0", "vmbr1/" + pubPrefix + "5": "p1/101/net1"}
+	s.want(waiting)
+	members := func() map[int]string {
+		t.Helper()
+		addrs, err := project.MemberAddrs(s.ips, "s")(ctx, "p1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return addrs.VM
+	}
+	if got := members(); len(got) != 0 {
+		t.Fatalf("members after the delete: %v", got)
+	}
+
+	s.f.add(101, "pc-p1", "proxcloud", "net0", "virtio=BC:24:11:00:00:03,bridge=v1,firewall=1", "ipconfig0", "ip=10.0.0.29/24,gw=10.0.0.1")
+	if _, err := s.db.C("cloudResourceHistory").DeleteMany(ctx, pgdoc.M{}); err != nil { // as if the delete was minutes ago
+		t.Fatal(err)
+	}
+	s.sync()
+	if got := members(); len(got) != 1 || got[101] != "10.0.0.29" {
+		t.Fatalf("members: %v", got)
+	}
+	// .5 waits and .6 is another VM's.
+	if ip := s.attach("p1", 101); ip != pubPrefix+"7" {
+		t.Fatalf("the new server got %s, want an address of its own", ip)
+	}
+	if got := s.f.config(101, "ipconfig0"); got != "ip=10.0.0.29/24" {
+		t.Fatalf("private address of the new server: %s", got)
+	}
+	live := map[string]string{"v1/10.0.0.29": "p1/101/net0", "vmbr1/" + pubPrefix + "7": "p1/101/net1"}
+	waiting["v1/10.0.0.29"], waiting["vmbr1/"+pubPrefix+"7"] = live["v1/10.0.0.29"], live["vmbr1/"+pubPrefix+"7"]
+	s.want(waiting)
+	s.f.noSets.Store(false)
+	if _, err := s.job.RunPVEState(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.want(live)
+}
+
+// The same while the database refuses the mark as well. An allocation names the row of its server, so the new server of
+// that number gets a public address of its own. One of an older version names none: the new server goes on with it, and the
+// mark that is written later must not take it away again. The private address is the new one, not the old.
+func TestNumberOfDeletedServerWithUnmarkedAddresses(t *testing.T) {
+	t.Run("named", func(t *testing.T) { unmarkedAddresses(t, true) })
+	t.Run("of an older version", func(t *testing.T) { unmarkedAddresses(t, false) })
+}
+
+func unmarkedAddresses(t *testing.T, named bool) {
+	t.Helper()
+	ctx := t.Context()
+	s := newRestoredSite(t)
+	want := s.attach("p1", 101)
+	if named {
+		want = pubPrefix + "7" // .5 is the deleted server's and .6 another VM's
+	} else if n, err := s.db.C("pvePublicIp").SetFields(ctx, pgdoc.M{"serverId": "101"}, nil, []string{"rowId"}); err != nil || n == 0 {
+		t.Fatal(n, err)
+	}
+	row, err := cloud.NewRepo(s.db).FindByServiceIDAndExternalID(ctx, "s", "101")
+	if err != nil || row == nil {
+		t.Fatal(row, err)
+	}
+	s.f.noSets.Store(true)
+	if _, err := s.db.Pool.Exec(ctx, `CREATE FUNCTION no() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no'; END $$;
+		CREATE TRIGGER no BEFORE UPDATE ON "pvePublicIp" FOR EACH ROW EXECUTE FUNCTION no()`); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := s.do(http.MethodDelete, "p1", "/cloud/"+row.ID, ""); code < 500 || s.f.vms[101] != nil {
+		t.Fatalf("delete without a note of the addresses: %d %s", code, body)
+	}
+	destroyed := time.Now().UTC()
+	if _, err := s.db.Pool.Exec(ctx, `DROP TRIGGER no ON "pvePublicIp"`); err != nil {
+		t.Fatal(err)
+	}
+
+	// As a create does it: the address is taken under the number, and then the server has its row.
+	for _, c := range []string{"cloudResource", "cloudResourceHistory"} {
+		if _, err := s.db.C(c).DeleteMany(ctx, pgdoc.M{"externalId": "101"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustInsert(t, s.db, "pvePublicIp", pgdoc.M{"_id": "s/v1/10.0.0.29", "serviceId": "s", "networkId": "v1", "ip": "10.0.0.29", "prefix": 24,
+		"projectId": "p1", "serverId": "101", "nic": "net0", "createdAt": time.Now().UTC()})
+	s.f.add(101, "pc-p1", "proxcloud", "net0", "virtio=BC:24:11:00:00:03,bridge=v1,firewall=1", "ipconfig0", "ip=10.0.0.29/24,gw=10.0.0.1")
+	s.sync()
+	if ip := s.attach("p1", 101); ip != want {
+		t.Fatalf("the new server got %s, want %s", ip, want)
+	}
+	if got := s.f.config(101, "ipconfig0"); got != "ip=10.0.0.29/24" {
+		t.Fatalf("private address of the new server: %s", got)
+	}
+
+	// What ReleaseServerBefore repeats behind the delete, and the sample after it.
+	if err := s.ips.ReleaseServerBefore(ctx, "s", "p1", "101", destroyed); err == nil {
+		t.Fatal("the old private address went although the sets cannot be read")
+	}
+	s.f.noSets.Store(false)
+	if _, err := s.job.RunPVEState(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.want(map[string]string{"v1/10.0.0.29": "p1/101/net0", "vmbr1/" + want: "p1/101/net1"})
+}
+
+// A disc that stays claimed for a moment is no reason to keep the addresses of a destroyed gateway server.
+func TestDeletedGatewayWithClaimedDisc(t *testing.T) {
+	ctx := t.Context()
+	s := restoredGateway(t)
+	discs := media.NewRepo(s.db)
+	s.h.SetPVEMedia(discs, "")
+	row, err := cloud.NewRepo(s.db).FindByServiceIDAndExternalID(ctx, "s", "101")
+	if err != nil || row == nil {
+		t.Fatal(row, err)
+	}
+	const disc = "0123456789abcdef01234567"
+	mustInsert(t, s.db, "pveCustomerMedia", pgdoc.M{"_id": disc, "serviceId": "s", "projectId": "p1", "name": "gw.iso", "state": media.Ready, "usedBy": []string{row.ID}})
+	if _, err := s.db.Pool.Exec(ctx, `CREATE SEQUENCE claims; CREATE FUNCTION once() RETURNS trigger LANGUAGE plpgsql AS
+		$$ BEGIN IF nextval('claims') = 1 THEN RAISE EXCEPTION 'no'; END IF; RETURN NEW; END $$;
+		CREATE TRIGGER once BEFORE UPDATE ON "pveCustomerMedia" FOR EACH ROW EXECUTE FUNCTION once()`); err != nil {
+		t.Fatal(err)
+	}
+	s.f.noSets.Store(true) // the address cannot go with the delete either
+	if code, body := s.do(http.MethodDelete, "p1", "/cloud/"+row.ID, ""); code < 500 || s.f.vms[101] != nil {
+		t.Fatalf("delete with a disc that stays claimed: %d %s", code, body)
+	}
+	if used, err := discs.ServerHasClaim(ctx, "s", "p1", row.ID); err != nil || !used {
+		t.Fatalf("the disc is free, so this tests nothing: %v", err)
+	}
+	s.f.noSets.Store(false)
+	if _, err := s.job.RunPVEState(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := s.ips.Allocate(ctx, "s", "p1", "103", "net0", *project.GatewayPool("xfw12345", "192.0.2.0/24")); err != nil || a.IP != "192.0.2.1" {
+		t.Fatalf("the gateway address after one sample: %v %v", a, err)
 	}
 }
 

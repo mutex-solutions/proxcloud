@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -47,7 +48,9 @@ type PublicIP struct {
 	BeforeRow bool `json:"beforeRow,omitempty"`
 	// RowID is the SERVER row the address was taken for (allocateFor), which stays true when the number is another VM's.
 	// Empty: the caller named none, or an earlier release took the address.
-	RowID     string     `json:"rowId,omitempty"`
+	RowID string `json:"rowId,omitempty"`
+	// VMGone: the portal destroyed the VM and the address waits for its release (ReleaseServerBefore, ReleaseGone).
+	VMGone    bool       `json:"vmGone,omitempty"`
 	CreatedAt *time.Time `json:"createdAt,omitempty"`
 }
 
@@ -191,6 +194,9 @@ func MemberAddrs(ips *PublicIPRepo, serviceID string) func(ctx context.Context, 
 		}
 		reserved := map[string][]PublicIP{}
 		for _, row := range rows {
+			if row.VMGone {
+				continue // the vmid may be another server's by now
+			}
 			if vmid, err := strconv.Atoi(row.ServerID); err == nil && row.NIC == privateNIC {
 				out.VM[vmid] = row.IP
 			} else if cluster, ok := strings.CutPrefix(row.ServerID, kamajiReservationPrefix); ok {
@@ -204,15 +210,28 @@ func MemberAddrs(ips *PublicIPRepo, serviceID string) func(ctx context.Context, 
 	}
 }
 
+// find answers the oldest first. Of two rows for one NIC the last is the server's: the other is of a destroyed VM of
+// the same number, and its mark (VMGone) could not be written yet.
 func (r *PublicIPRepo) find(ctx context.Context, filter pgdoc.M) ([]PublicIP, error) {
 	var out []PublicIP
 	err := r.col.Find(ctx, filter, &out)
+	slices.SortStableFunc(out, func(a, b PublicIP) int {
+		var at, bt time.Time
+		if a.CreatedAt != nil {
+			at = *a.CreatedAt
+		}
+		if b.CreatedAt != nil {
+			bt = *b.CreatedAt
+		}
+		return at.Compare(bt)
+	})
 	return out, err
 }
 
-// ForServer lists the server's allocations on one service.
+// ForServer lists the server's allocations on one service. Proxmox gives a vmid again, so what a destroyed VM of that
+// number still holds (VMGone) is not among them.
 func (r *PublicIPRepo) ForServer(ctx context.Context, serviceID, serverID string) ([]PublicIP, error) {
-	return r.find(ctx, pgdoc.M{"serviceId": serviceID, "serverId": serverID})
+	return r.find(ctx, pgdoc.M{"serviceId": serviceID, "serverId": serverID, "vmGone": pgdoc.M{"$ne": true}})
 }
 
 // ForRow lists the allocations that were made for the server with this row, whatever VM has its number now.
@@ -427,9 +446,25 @@ func (r *PublicIPRepo) stillOffered(ctx context.Context, serviceID, networkID, i
 		fmt.Sprintf("The addresses of public network %s have just been changed. Try again", networkID))
 }
 
-// ReleaseNIC frees the address the server holds on one NIC.
+// resume dates the allocation of an attach that goes on with it. It can be one that a destroyed VM of the same number
+// left unmarked: from here on it is this server's, and too young for the mark that is still to come (ReleaseServerBefore).
+func (r *PublicIPRepo) resume(ctx context.Context, a *PublicIP) error {
+	now := time.Now().UTC()
+	ok, err := r.col.SetFieldsOne(ctx, pgdoc.M{"_id": a.ID, "projectId": a.ProjectID, "serverId": a.ServerID, "nic": a.NIC,
+		"vmGone": pgdoc.M{"$ne": true}}, pgdoc.M{"createdAt": now}, nil)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, "Another address change is in progress — retry in a moment")
+	}
+	a.CreatedAt = &now
+	return nil
+}
+
+// ReleaseNIC frees the address the server holds on one NIC (see ForServer).
 func (r *PublicIPRepo) ReleaseNIC(ctx context.Context, serviceID, serverID, nic string) error {
-	return r.release(ctx, pgdoc.M{"serviceId": serviceID, "serverId": serverID, "nic": nic})
+	return r.release(ctx, pgdoc.M{"serviceId": serviceID, "serverId": serverID, "nic": nic, "vmGone": pgdoc.M{"$ne": true}})
 }
 
 // ReleaseServer frees every address the server holds on the service.
@@ -437,11 +472,67 @@ func (r *PublicIPRepo) ReleaseServer(ctx context.Context, serviceID, serverID st
 	return r.release(ctx, pgdoc.M{"serviceId": serviceID, "serverId": serverID})
 }
 
-// ReleaseServerBefore frees the project's addresses of the server allocated before t. The sweep of unfinished
-// servers frees with it what a destroyed VM held: from the destroy on, its vmid may be a new create's, whose
-// addresses are younger.
+// errReleaseLater: the addresses could not go back to the pool now, and ReleaseGone tries them again.
+var errReleaseLater = errors.New("the address waits for its release")
+
+// markRetryWait and markRetries: how long ReleaseServerBefore goes on behind the caller to mark what it could neither
+// mark nor release.
+var markRetryWait = 30 * time.Second
+
+const markRetries = 120
+
+// ReleaseServerBefore frees the project's addresses of a destroyed VM allocated before t: from the destroy on, its
+// vmid may be a new create's, whose addresses are younger. They are marked first, so that a release that fails
+// (errReleaseLater) or is cut short is not lost: no server row is left to repeat it by. Any other error means that they
+// are not marked yet either. What an app has on record (appHolds) is neither marked nor released: the app's delete does it.
 func (r *PublicIPRepo) ReleaseServerBefore(ctx context.Context, serviceID, projectID, serverID string, t time.Time) error {
-	return r.release(ctx, pgdoc.M{"serviceId": serviceID, "projectId": projectID, "serverId": serverID, "createdAt": pgdoc.M{"$lt": t}})
+	filter := pgdoc.M{"serviceId": serviceID, "projectId": projectID, "serverId": serverID, "createdAt": pgdoc.M{"$lt": t}}
+	mark := func() error {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second) // the VM is gone, whoever still waits
+		defer cancel()
+		rows, err := r.find(ctx, filter)
+		if err == nil {
+			rows, err = r.withoutAppHolds(ctx, rows)
+		}
+		if err != nil || len(rows) == 0 {
+			return err
+		}
+		_, err = r.col.SetFields(ctx, exactly(rows), pgdoc.M{"vmGone": true}, nil)
+		return err
+	}
+	unmarked := mark()
+	if unmarked != nil {
+		unmarked = mark()
+	}
+	err := r.release(ctx, filter)
+	if err == nil {
+		return nil
+	}
+	if unmarked == nil {
+		return fmt.Errorf("%w: %w", errReleaseLater, err)
+	}
+	// ponytail: lost when this process ends while the database still refuses the mark.
+	go func(wait time.Duration) {
+		for range markRetries {
+			time.Sleep(wait)
+			if mark() == nil {
+				return
+			}
+		}
+		slog.Error("the addresses of a destroyed server stay allocated, they could not be marked for release", "project", projectID, "server", serverID)
+	}(markRetryWait)
+	return errors.Join(unmarked, err)
+}
+
+// ReleaseGone frees the project's addresses whose VM the portal destroyed and that could not go then. The private and
+// the public ones go apart: what holds the one kind does not hold the other.
+func (r *PublicIPRepo) ReleaseGone(ctx context.Context, serviceID, projectID string) error {
+	return errors.Join(r.releaseGone(ctx, serviceID, projectID, privateNIC), r.releaseGone(ctx, serviceID, projectID, publicNIC))
+}
+
+// releaseGone is ReleaseGone for one NIC.
+func (r *PublicIPRepo) releaseGone(ctx context.Context, serviceID, projectID, nic string) error {
+	return r.release(ctx, pgdoc.M{"serviceId": serviceID, "projectId": projectID, "nic": nic, "vmGone": true})
 }
 
 // ReleaseExact frees the allocations in held that this project still has, those of an app too (appHolds). serverID, unless
@@ -482,6 +573,15 @@ func (r *PublicIPRepo) release(ctx context.Context, filter pgdoc.M) error {
 
 // releaseRows is release for allocations that were read before.
 func (r *PublicIPRepo) releaseRows(ctx context.Context, rows []PublicIP) error {
+	free, err := r.withoutAppHolds(ctx, rows)
+	if err != nil {
+		return err
+	}
+	return r.releaseExactly(ctx, free)
+}
+
+// withoutAppHolds are the rows that no app has on record (appHolds).
+func (r *PublicIPRepo) withoutAppHolds(ctx context.Context, rows []PublicIP) ([]PublicIP, error) {
 	holds := map[string][]appAddress{}
 	var free []PublicIP
 	for _, row := range rows {
@@ -489,7 +589,7 @@ func (r *PublicIPRepo) releaseRows(ctx context.Context, rows []PublicIP) error {
 		if !read {
 			var err error
 			if held, err = r.appHolds(ctx, row.ProjectID); err != nil {
-				return err
+				return nil, err
 			}
 			holds[row.ProjectID] = held
 		}
@@ -497,7 +597,19 @@ func (r *PublicIPRepo) releaseRows(ctx context.Context, rows []PublicIP) error {
 			free = append(free, row)
 		}
 	}
-	return r.releaseExactly(ctx, free)
+	return free, nil
+}
+
+// exactly selects these very allocations: the address, whose it is and the time it was made.
+func exactly(rows []PublicIP) pgdoc.M {
+	exact := make([]pgdoc.M, len(rows))
+	for i, row := range rows {
+		exact[i] = pgdoc.M{"_id": row.ID, "projectId": row.ProjectID, "serverId": row.ServerID, "createdAt": nil}
+		if row.CreatedAt != nil { // as text, which keeps the nanoseconds
+			exact[i]["createdAt"] = row.CreatedAt.Format(time.RFC3339Nano)
+		}
+	}
+	return pgdoc.M{"$or": exact}
 }
 
 // releaseAny frees the matching rows, those of an app too.
@@ -524,14 +636,7 @@ func (r *PublicIPRepo) releaseExactly(ctx context.Context, rows []PublicIP) erro
 	if len(rows) == 0 {
 		return nil
 	}
-	exact := make([]pgdoc.M, len(rows))
-	for i, row := range rows {
-		exact[i] = pgdoc.M{"_id": row.ID, "projectId": row.ProjectID, "serverId": row.ServerID, "createdAt": nil}
-		if row.CreatedAt != nil { // as text, which keeps the nanoseconds
-			exact[i]["createdAt"] = row.CreatedAt.Format(time.RFC3339Nano)
-		}
-	}
-	del := func() error { return r.free(ctx, pgdoc.M{"$or": exact}) }
+	del := func() error { return r.free(ctx, exactly(rows)) }
 	if err := r.leaveSets(ctx, rows); err != nil {
 		return err
 	}

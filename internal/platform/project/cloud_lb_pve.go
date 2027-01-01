@@ -611,7 +611,7 @@ func lbMemberIP(held []PublicIP, projectID string, lb *loadBalancer) string {
 	if err != nil {
 		return ""
 	}
-	for _, row := range held {
+	for _, row := range slices.Backward(held) { // the last one is the server's (find)
 		if row.NIC != "net0" || row.ProjectID != projectID || row.NetworkID != lb.NetworkID {
 			continue
 		}

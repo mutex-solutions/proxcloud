@@ -69,7 +69,9 @@ func TestFloatingIPProvider(t *testing.T) {
 	}
 	vnet := project.PublicIP{NetworkID: "v1", IP: "10.0.0.5", ServerID: "105", NIC: "net0", CreatedAt: &first}
 	hold := project.PublicIP{NetworkID: "vmbr1", IP: "203.0.113.8", ServerID: "dns", NIC: project.HoldNIC, CreatedAt: &first}
-	a, err := list(alloc(first), vnet, hold).List(context.Background())
+	gone := alloc(first) // its server was deleted in the portal, and the address waits for its release
+	gone.VMGone = true
+	a, err := list(alloc(first), vnet, hold, gone).List(context.Background())
 	if err != nil || len(a) != 1 {
 		t.Fatalf("%v %+v", err, a)
 	}
@@ -117,6 +119,8 @@ func TestOrphanIPs(t *testing.T) {
 		alloc("runner:slot", project.RunnerNIC, time.Hour),
 		// A released address that waits for its old reverse name is nobody's: only the end of that name frees it.
 		alloc("dns", project.HoldNIC, time.Hour),
+		// The portal destroyed the VM: ReleaseGone frees the address, without a proof and whoever has the number now.
+		{ServerID: "101", NIC: "net0", VMGone: true, CreatedAt: at(-time.Hour)},
 	}
 	listed := map[string]bool{"100": true, "103": true, "104": true, "105": true}
 	rows := map[string]*cloud.CloudResource{

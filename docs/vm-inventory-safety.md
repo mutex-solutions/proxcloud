@@ -226,6 +226,23 @@ cluster operators should expect retained addresses, not assume global absence of
 one VM is IP non-use. Finite read proofs do not fence external PVE administrators;
 there is no distributed PVE CAS claim.
 
+The addresses of a server that the portal itself deletes need none of this proof. They are marked (`vmGone`) right after
+the destroy and then go back to the pool. When that fails, for example because Proxmox does not answer, the minute
+sample tries the marked ones again, and so does the next gateway server of the network. The log then has a line
+`trying again with the next sample`, and nothing has to be done by hand. A marked address is given to nobody, is not
+billed, and does not belong to a new server that gets the same number.
+
+If the database refuses the mark and the address cannot go either, the delete answers an error and the server stays in the
+list. The portal goes on trying to write the mark for an hour. Only when its process ends before that does the server
+have to be deleted again. A new server that gets the same number before the mark is written gets a public address of its
+own, because an allocation names the server it was made for. One of an older version names none: the new server goes on
+with it when a public network is attached. The allocation then starts anew, and the late mark leaves it alone.
+
+An address that an app has on record is never marked. It stays the app's, and the delete of the app frees it.
+
+An ISO file that cannot be taken off the deleted server's record also makes the delete answer an error. The addresses go
+all the same.
+
 ## Addresses that the sync claims
 
 The table of addresses (`pvePublicIp`) can be older than the VMs, after a [restore of an older

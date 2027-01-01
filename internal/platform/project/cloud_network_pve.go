@@ -836,6 +836,9 @@ func (h *Handler) pvePlugPublic(ctx context.Context, ps *pve.Service, es *extern
 			}
 			return nil, false, httpx.NewError(409, 409, "The server is already attached to this public network, with address "+ip.IP)
 		}
+		if err := h.publicIPs.resume(ctx, ip); err != nil {
+			return nil, false, err
+		}
 	}
 	nic, err := ps.NewNIC(ctx, proj.ID, vm.Node, vm.VMID, pve.MediaNIC(vm.Tags)+",bridge="+netID+",firewall=1")
 	if err != nil {
