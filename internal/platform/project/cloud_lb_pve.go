@@ -103,6 +103,9 @@ type loadBalancer struct {
 	// Converged is the last complete apply's proof for the current desired
 	// configuration, not a synonym for ACTIVE or one appliance's AppliedHash.
 	Converged bool `json:"converged"`
+	// HTTPPolicyServed: an appliance may serve HTTP rules or cookies, also ones the row no longer holds. Set with the
+	// first of them (lbOfRow) and cleared when a configuration without any has converged (setLBRow).
+	HTTPPolicyServed bool `json:"httpPolicyServed,omitempty"`
 	// CertGenerations, of a balancer on one VM: lbAppliance has what it says.
 	CertGenerations map[string]int `json:"certGenerations,omitempty"`
 	// CertsHeld: the last apply withheld a certificate. A cluster can still update other listeners.
@@ -162,6 +165,7 @@ func lbOfRow(cr *cloud.CloudResource) (*loadBalancer, error) {
 	if lb.ID == "" {
 		return nil, fmt.Errorf("load balancer row %s has no id", cr.ExternalID)
 	}
+	lb.HTTPPolicyServed = lb.mayServeHTTPPolicy() // before a writer takes the last rule off
 	return &lb, nil
 }
 
@@ -181,6 +185,7 @@ func setLBRow(cr *cloud.CloudResource, lb *loadBalancer) error {
 	// A partial writer (health, replacement, etc.) may invalidate a proof,
 	// never invent one from cached status or from a previous generation.
 	lb.Converged = lb.Converged && lbConfigurationCurrent(lb)
+	lb.HTTPPolicyServed = lb.HTTPPolicyServed && !(lb.Converged && !lb.HasHTTPPolicy())
 	raw, err := json.Marshal(lb)
 	if err != nil {
 		return err
@@ -929,7 +934,7 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 	if err := ps.SetLBRules(ctx, vm.Node, vm.VMID, lb.listenerRules(nil)); err != nil {
 		return lb.applianceErr(err)
 	}
-	if lb.tenantHTTPPolicy() {
+	if lb.mayServeHTTPPolicy() {
 		if err := h.lbStillEnabled(ctx, proj); err != nil {
 			return err
 		}
@@ -1204,8 +1209,13 @@ func (h *Handler) pveLBUpdateConfig(ctx context.Context, es *externalservice.Ext
 	}
 	adds := lbHTTPAdds(lb.LBSpec, spec)
 	stillAllowed := func(ctx context.Context) error {
-		if err := h.lbTakesEdits(ctx, proj); err != nil || !adds {
-			return err
+		if h.svc != nil { // a suspension or a delete can have begun since the request was let in
+			if err := h.projectTakesUsage(ctx, proj.ID); err != nil {
+				return err
+			}
+		}
+		if !adds {
+			return nil
 		}
 		return h.lbHTTPOffered(ctx, fresh.ServiceID)
 	}

@@ -61,6 +61,127 @@ func TestLBHTTPApplyPostgres(t *testing.T) {
 		})
 	})
 	for _, ha := range []bool{false, true} {
+		t.Run(fmt.Sprintf("last rule removed, ha=%t", ha), func(t *testing.T) {
+			ctx := t.Context()
+			x := newCertFixture(t)
+			row := x.balancer("abc", "203.0.113.10")
+			var logged bytes.Buffer
+			before := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+			defer slog.SetDefault(before)
+			pending := x.pending("pending", lbCertIssuing)
+			if _, err := x.h.lbEdit(ctx, x.es, row.ExternalID, func(lb *loadBalancer) {
+				if !ha {
+					lb.HA, lb.Appliances, lb.VIPs = false, nil, nil
+				}
+				lb.Listeners[0].Rules = []pve.LBHTTPRule{{Host: "shop.example.org", Action: "fixed", Status: 404}}
+				lb.Listeners = append(lb.Listeners, pve.LBListener{Protocol: "https", Port: 443, Pool: "web", Certificates: []string{pending}})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			// update saves listeners as the console does, and answers with what the customer reads.
+			update := func(listeners ...pve.LBListener) string {
+				t.Helper()
+				cur, err := x.h.cloud.FindByServiceIDAndExternalID(ctx, x.es.ID, row.ExternalID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				read := cur.Data[lbDataKey].(map[string]any)
+				raw, err := json.Marshal(map[string]any{"listeners": listeners, "pools": read["pools"],
+					"expected": map[string]any{"listeners": read["listeners"], "pools": read["pools"]}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var data map[string]any
+				if err := json.Unmarshal(raw, &data); err != nil {
+					t.Fatal(err)
+				}
+				w := httptest.NewRecorder()
+				x.h.pveLoadBalancerAction(w, httptest.NewRequest(http.MethodPost, "/", nil), &user.User{}, x.proj, x.es, cur, "UPDATE_CONFIG", data)
+				if w.Code != http.StatusOK {
+					t.Fatalf("update: %d %s", w.Code, w.Body)
+				}
+				return w.Body.String()
+			}
+			closed443 := func() {
+				t.Helper()
+				x.f.mu.Lock()
+				defer x.f.mu.Unlock()
+				for _, rules := range x.f.rules {
+					if slices.ContainsFunc(rules, func(r pve.FirewallRule) bool { return strings.Contains(r.DPort, "443") }) {
+						t.Fatal("firewall opened a TLS listener without a certificate")
+					}
+				}
+			}
+			x.apply(lbStatusActive)
+			closed443()
+
+			// The standby, or the only appliance, refuses the removal while the holder's file is not its own.
+			drift := func() {
+				if ha {
+					x.f.set("302", func(g *lbGuest) { g.file = "changed" })
+				}
+			}
+			holder := x.f.count("302 haproxy reload")
+			drift()
+			x.f.set("301", func(g *lbGuest) { g.applyFails = sentinel })
+			plain := pve.LBListener{Port: 80, Protocol: "http", Pool: "web"}
+			https := pve.LBListener{Port: 443, Protocol: "https", Pool: "web", Certificates: []string{pending}}
+			if body := update(plain, https); strings.Contains(body, sentinel) || !strings.Contains(body, lbStatusError) {
+				t.Fatal("the answer holds the guest's text or no error")
+			}
+			x.apply(lbStatusError) // a later try keeps the text out too
+			if got := x.row("abc"); got.HasHTTPPolicy() || !got.HTTPPolicyServed || got.StatusMessage == "" || strings.Contains(got.StatusMessage, sentinel) {
+				t.Fatal("the refused removal reads wrong on the row")
+			}
+			closed443()
+			if ha {
+				x.f.set("301", func(g *lbGuest) { g.applyFails, g.upgrading = "", true })
+				if _, waiting, err := x.h.lbApplyOnce(ctx, x.es, x.proj, row.ExternalID); err != nil || !waiting {
+					t.Fatalf("the removal is not held: waiting=%v %v", waiting, err)
+				}
+			}
+			if x.f.count("302 haproxy reload") != holder {
+				t.Fatal("the holder loaded the removal the standby had not taken")
+			}
+			x.f.set("301", func(g *lbGuest) { g.applyFails, g.upgrading = "", false })
+			if !ha { // suspended while the firewall is written: the removal is not loaded
+				reloads := x.reloads()
+				disable := func(_, path string) {
+					if strings.HasSuffix(path, "/firewall/rules") {
+						x.status(StatusDisabled)
+					}
+				}
+				x.before.Store(&disable)
+				status, waiting, err := x.h.lbApplyOnce(ctx, x.es, x.proj, row.ExternalID)
+				x.before.Store(nil)
+				if got := x.row("abc"); status != "" || waiting || err != nil || got.Converged || !got.HTTPPolicyServed || x.reloads() != reloads {
+					t.Fatalf("suspended during the firewall: status=%q waiting=%v err=%v converged=%v new reloads=%d", status, waiting, err, got.Converged, x.reloads()-reloads)
+				}
+				x.status(StatusEnabled)
+			}
+			x.apply(lbStatusActive)
+			if ha && x.f.count("302 haproxy reload") != holder+1 {
+				t.Fatal("the holder did not take the removal after the standby")
+			}
+			closed443()
+
+			// Once a configuration without a policy has converged, the row says what the guest says, as for any other.
+			update(plain)
+			if got := x.row("abc"); !got.Converged || got.HTTPPolicyServed {
+				t.Fatalf("after the removal: converged=%v served=%v", got.Converged, got.HTTPPolicyServed)
+			}
+			if strings.Contains(logged.String(), sentinel) {
+				t.Fatal("the guest's text is in the log")
+			}
+			x.f.set("301", func(g *lbGuest) { g.applyFails = sentinel })
+			plain.Port = 81
+			if body := update(plain); !strings.Contains(body, sentinel) {
+				t.Fatal("a load balancer without a policy lost the reason of a refusal")
+			}
+		})
+	}
+	for _, ha := range []bool{false, true} {
 		t.Run(fmt.Sprintf("ha=%t", ha), func(t *testing.T) {
 			ctx := t.Context()
 			x := newCertFixture(t)

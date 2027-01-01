@@ -14,13 +14,16 @@ import {
 export type { HTTPRule }
 
 // pools: the names of the HTTP pools. hasHTTPS: the load balancer has an HTTPS listener on port 443.
-// mode "clear" only takes rules away, one by one.
-export function LBHTTPRules({ rules, pools, protocol, hasHTTPS, mode, onChange }: RuleTarget & {
+// mode "clear" only takes rules away, one by one. onDialog: the dialog of a rule opens or closes, for a page that keeps
+// the listener as it is meanwhile.
+export function LBHTTPRules({ rules, pools, protocol, hasHTTPS, mode, onChange, onDialog }: RuleTarget & {
   rules: HTTPRule[]
   mode: "edit" | "clear" | "view"
   onChange: (next: HTTPRule[]) => void
+  onDialog?: (open: boolean) => void
 }) {
-  const [open, setOpen] = useState<{ rule?: HTTPRule } | null>(null) // no rule: a new one
+  const [open, setOpenRule] = useState<{ rule?: HTTPRule } | null>(null) // no rule: a new one
+  const setOpen = (next: typeof open) => { setOpenRule(next); onDialog?.(!!next) }
   const editing = mode === "edit"
   if ((protocol !== "http" && protocol !== "https") || (!editing && !rules.length)) return null
   const target = { pools, protocol, hasHTTPS }

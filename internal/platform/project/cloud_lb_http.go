@@ -189,15 +189,3 @@ func lbHTTPUncovered(old, next pve.LBSpec, certs map[string]*lbCertificate, now 
 	}
 	return ""
 }
-
-// lbTakesEdits reads the project again: a suspension or a delete can have begun after the request was let in.
-func (h *Handler) lbTakesEdits(ctx context.Context, proj *Project) error {
-	if h.svc == nil {
-		return nil
-	}
-	cur, err := h.svc.GetProjectByID(ctx, proj.ID)
-	if err != nil {
-		return err
-	}
-	return refuseNewUsage(cur)
-}

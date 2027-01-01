@@ -158,8 +158,8 @@ func (h *Handler) certAsk(owner string, ask *CertificateAsk) error {
 	return nil
 }
 
-// certProjectTakes refuses a project that is suspended or on its way out.
-func (h *Handler) certProjectTakes(ctx context.Context, projectID string) error {
+// projectTakesUsage reads the project now and refuses one that is suspended or on its way out.
+func (h *Handler) projectTakesUsage(ctx context.Context, projectID string) error {
 	p, err := h.svc.GetProjectByID(ctx, projectID)
 	if err != nil {
 		return err
@@ -171,7 +171,7 @@ func (h *Handler) certProjectTakes(ctx context.Context, projectID string) error 
 // has (no ID: none yet) and its certificate (no ID: one is to be made). It writes nothing.
 func (h *Handler) certFor(ctx context.Context, projectID, owner string, ask CertificateAsk) (p CertificatePlace, c *lbCertificate, err error) {
 	c = &lbCertificate{}
-	if err = h.certProjectTakes(ctx, projectID); err != nil {
+	if err = h.projectTakesUsage(ctx, projectID); err != nil {
 		return p, c, err
 	}
 	if _, err = h.certPlaces().FindOne(ctx, pgdoc.M{"projectId": projectID, "owner": owner}, &p); err != nil {
@@ -373,7 +373,7 @@ func (h *Handler) CertificateMaterial(ctx context.Context, projectID, owner stri
 	if h.lbCerts == nil || h.lbCertKeys == nil {
 		return m, errLBCertNoKey
 	}
-	if err := h.certProjectTakes(ctx, projectID); err != nil {
+	if err := h.projectTakesUsage(ctx, projectID); err != nil {
 		return m, err
 	}
 	var p CertificatePlace

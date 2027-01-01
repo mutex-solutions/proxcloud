@@ -206,6 +206,8 @@ on("GET /project/:pid/cloud/:resourceId/records", ({ params }) => {
 const lbHooks = () => globalThis as {
   __mockListeners?: unknown[] | null
   __mockLB?: { serviceId?: string; pools?: unknown[] | null; ha?: boolean; converged?: boolean }
+  // What the row holds when the answer to a save is read: the server's form of it, or what another writer saved since.
+  __mockLBAfterSave?: { listeners?: unknown[]; pools?: unknown[] }
   __lbConfig?: unknown
 }
 
@@ -633,7 +635,7 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
       const lb = mockLBRow(r).data?.loadbalancer
       if (data?.expected && hashKey([data.expected]) !== hashKey([{ listeners: lb.listeners ?? null, pools: lb.pools ?? null }]))
         throw new ApiError(409, 409, "The load balancer configuration changed since it was read.")
-      r.data.loadbalancer = { ...lb, listeners: data?.listeners ?? [], pools: data?.pools ?? [] }
+      r.data.loadbalancer = { ...lb, listeners: data?.listeners ?? [], pools: data?.pools ?? [], ...hooks.__mockLBAfterSave }
       delete hooks.__mockListeners
       if (hooks.__mockLB) delete hooks.__mockLB.pools
       return { data: mockLBRow(r) }
