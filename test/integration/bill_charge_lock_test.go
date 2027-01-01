@@ -183,9 +183,8 @@ func TestChargeLosesNoConcurrentCharge(t *testing.T) {
 }
 
 // rolloverFixture is one ACTIVE profile with one 1-vCPU server charged $1 an hour and an overwrite
-// traffic rule at 0.01 per MB, running from 21:00 on the last day of the cycle. October holds 100 MB,
-// and November's metrics doc already exists at zero, which is what the metrics job leaves at 00:00.
-func rolloverFixture(t *testing.T, db *pgdoc.DB) (profileID string, driver *billingjob.Service) {
+// traffic rule at 0.01 per MB, running from 21:00 on the last day of the cycle.
+func rolloverFixture(t *testing.T, db *pgdoc.DB) (profileID string, driver *billingjob.Service, serverID string) {
 	t.Helper()
 	ctx := context.Background()
 	billingRepo := billing.NewRepo(db)
@@ -211,20 +210,6 @@ func rolloverFixture(t *testing.T, db *pgdoc.DB) (profileID string, driver *bill
 	if err != nil {
 		t.Fatalf("seed server: %v", err)
 	}
-	novEnd := lockCycleEnd.AddDate(0, 1, 0)
-	for _, m := range []struct {
-		start, end time.Time
-		mb         string
-	}{{lockCycleStart, lockCycleEnd, "100"}, {lockCycleEnd, novEnd, "0"}} {
-		start, end := m.start, m.end
-		if _, err := metricsRepo.Save(ctx, &metrics.UsageMetrics{
-			ResourceID: srv.ID, ResourceType: cloud.TypeServer,
-			BillingCycle: &metrics.BillBillingCycle{StartDate: &start, EndDate: &end},
-			Details:      &metrics.UsageMetricsDetails{TotalTrafficMb: decimal.RequireFromString(m.mb)},
-		}); err != nil {
-			t.Fatalf("seed metrics: %v", err)
-		}
-	}
 	mustInsert(t, db, "pricePlan", pricing.PricePlan{ID: "pp", Enabled: true, AccessMode: pricing.AccessPublic})
 	mustInsert(t, db, "pricePlanRule", pricing.PricePlanRule{
 		PricePlanID: "pp", TimeUnit: pricing.TimeUnitHour, ResourceType: "instance",
@@ -240,7 +225,17 @@ func rolloverFixture(t *testing.T, db *pgdoc.DB) (profileID string, driver *bill
 		Engine: pricing.NewEngine(pricing.SystemClock()), Cloud: cloudRepo,
 		Registry: map[string]billingresource.Provider{cloud.TypeServer: billingresource.NewServerProvider(metricsRepo)},
 	})
-	return profileID, driver
+	return profileID, driver, srv.ID
+}
+
+func seedTraffic(t *testing.T, db *pgdoc.DB, serverID string, start time.Time, mb int64) {
+	t.Helper()
+	end := start.AddDate(0, 1, 0)
+	mustInsert(t, db, "usageMetrics", metrics.UsageMetrics{
+		ResourceID: serverID, ResourceType: cloud.TypeServer,
+		BillingCycle: &metrics.BillBillingCycle{StartDate: &start, EndDate: &end},
+		Details:      &metrics.UsageMetricsDetails{TotalTrafficMb: decimal.NewFromInt(mb)},
+	})
 }
 
 // cycleBills splits a profile's bills into those of the two cycles, and fails on more than one per cycle.
@@ -292,7 +287,9 @@ func trafficAmount(b *pricing.Bill) decimal.Decimal {
 func TestRolloverBillsLastHourOnce(t *testing.T) {
 	ctx := context.Background()
 	db := freshPG(t)
-	profileID, driver := rolloverFixture(t, db)
+	profileID, driver, serverID := rolloverFixture(t, db)
+	seedTraffic(t, db, serverID, lockCycleStart, 100)
+	seedTraffic(t, db, serverID, lockCycleEnd, 0)
 	hour := func(at time.Time) {
 		t.Helper()
 		if err := driver.Charge(ctx, pricing.TimeUnitHour, at); err != nil {
@@ -334,6 +331,29 @@ func TestRolloverBillsLastHourOnce(t *testing.T) {
 	}
 }
 
+func TestDelayedCloseDoesNotBillNextMonthsFirstTraffic(t *testing.T) {
+	ctx := t.Context()
+	db := freshPG(t)
+	profileID, driver, serverID := rolloverFixture(t, db)
+	// Compute opened October's bill, but the VM had no public NIC that month.
+	if err := driver.Charge(ctx, pricing.TimeUnitHour, lockCycleEnd.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	seedTraffic(t, db, serverID, lockCycleEnd, 100)
+	for _, at := range []time.Time{lockCycleEnd, lockCycleEnd.Add(time.Hour)} {
+		if err := driver.Charge(ctx, pricing.TimeUnitHour, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oct, nov := cycleBills(t, db, profileID)
+	if h, _ := serverHours(oct); h != 3 {
+		t.Fatalf("October closed with %d compute hours, want 3", h)
+	}
+	if !trafficAmount(oct).IsZero() || !trafficAmount(nov).Equal(decimal.NewFromInt(1)) {
+		t.Fatalf("traffic charges: October $%s, November $%s; want $0 and $1", trafficAmount(oct), trafficAmount(nov))
+	}
+}
+
 // TestLateClosingChargeOpensNoBill: a closing pass behind the bill send must not open a second October
 // bill, whose new items would start at the cycle start and charge the month again.
 // The missing closing interval requires visible reconciliation, not a silent
@@ -341,7 +361,9 @@ func TestRolloverBillsLastHourOnce(t *testing.T) {
 func TestLateClosingChargeOpensNoBill(t *testing.T) {
 	ctx := context.Background()
 	db := freshPG(t)
-	profileID, driver := rolloverFixture(t, db)
+	profileID, driver, serverID := rolloverFixture(t, db)
+	seedTraffic(t, db, serverID, lockCycleStart, 100)
+	seedTraffic(t, db, serverID, lockCycleEnd, 0)
 	if err := driver.Charge(ctx, pricing.TimeUnitHour, lockCycleEnd.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}

@@ -7,8 +7,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/shopspring/decimal"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/metrics"
@@ -38,7 +42,7 @@ func TestPVETrafficOfALoadBalancerPairCountsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now().UTC()
+	now := lockCycleStart
 	appliance, err := repo.Insert(ctx, &cloud.CloudResource{ProjectID: "p", ServiceID: "s", ExternalID: "201", Region: "r", Type: cloud.TypeServer, CreatedAt: &now,
 		Data: map[string]any{"server": map[string]any{"status": "ACTIVE", "loadBalancerId": "abc"}}})
 	if err != nil {
@@ -63,5 +67,58 @@ func TestPVETrafficOfALoadBalancerPairCountsOnce(t *testing.T) {
 		if err != nil || mb.IntPart() != want {
 			t.Errorf("%s = %s MB (%v), want %d", metric, mb, err, want)
 		}
+	}
+	ref := got[0].Metrics["network.outgoing.bytes"]
+	if mb, err := f.MeasuresMBForCurrentMonth(ctx, ref, lockCycleEnd); err != nil || !mb.IsZero() {
+		t.Errorf("older counter should contribute zero, got %s (%v)", mb, err)
+	}
+	now = now.AddDate(0, -1, 0)
+	if _, err := f.MeasuresMBForCurrentMonth(ctx, ref, now); err == nil {
+		t.Error("newer counter must not zero the closing month")
+	}
+	if _, err := f.SearchInstanceInterfaces(ctx, "201"); err == nil {
+		t.Error("an older sample must not roll the counter back")
+	}
+}
+
+func TestPVETrafficOverlappingPasses(t *testing.T) {
+	db := freshPG(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	var reads atomic.Int32
+	job := pveTrafficJob(t, db, func(string) int64 {
+		if reads.Add(1) == 1 {
+			close(started)
+			<-release
+			return 600000
+		}
+		return 600001
+	}, 201).WithNow(func() time.Time { return lockCycleStart })
+
+	done := make(chan error, 2)
+	go func() { done <- job.RunPVE(t.Context()) }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("minute pass finished without a status read: %v", err)
+	}
+	go func() { done <- job.Run(t.Context()) }()
+	lockWaits(t, db, "hourly pass queued behind the minute sample", 1)
+	if reads.Load() != 1 {
+		t.Error("the second status read started before the first sample was saved")
+	}
+	unblock()
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := metrics.NewRepo(db).FindForCurrentMonth(t.Context(), "srv-201", lockCycleStart)
+	if err != nil || m == nil || reads.Load() != 2 {
+		t.Fatalf("expected saved traffic after two reads, got %d reads: %v", reads.Load(), err)
+	}
+	if got := m.Details.OutgoingPublicTrafficMb; !got.Equal(decimal.NewFromInt(600001)) {
+		t.Fatalf("egress = %s MiB, want 600001", got)
 	}
 }

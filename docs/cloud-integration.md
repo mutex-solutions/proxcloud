@@ -1707,17 +1707,21 @@ drives the ingestion. The scope is **network traffic** per server, for the
   Prometheus month usage is `max − min` of the
   raw cumulative-counter samples inside the month window (not PromQL
   `increase()`), using the same decimal arithmetic as the rating engine.
-- The only query schema implemented today, `libvirt-exporter`, is a layout
-  from the previous backend. There is no Proxmox-exporter schema yet, so traffic metering on
-  Proxmox stays off in practice. Native Proxmox samplers (VM state, task log,
-  NIC counters) are planned (C3c).
+- The `libvirt-exporter` query schema applies only to Prometheus. Native Proxmox
+  metering needs no exporter. The minute and hourly jobs and manual refreshes
+  take turns per server, from the live read through the save. This prevents
+  a delayed reading from looking like a counter reset.
 - `metrics/service.go` aggregates per server into **public vs private** traffic.
   `metricsjob.livePublicNetworks` supplies the provider's `publicNetworks` ids
   for the classification.
 - `metricsjob/job.go` (`Run`) walks every **ENABLED** project, reads its cached
   servers, resolves each server's external service, and calls
   `FetchAndSaveUsageMetrics`. The result is one document per
-  `(server, billing cycle)` in the `usageMetrics` table.
+  `(server, billing cycle)` in the `usageMetrics` table. Each server's sample
+  uses its own UTC month, not the month in which the scan began. If the native
+  counter has already advanced past the requested month, the job leaves the
+  previous total intact. A detached NIC last seen in an earlier month contributes
+  zero to the new month.
 
 Operators edit the source with `PUT /api/v1/admin/service/{id}/metrics-config`
 and probe it with `POST /api/v1/admin/service/{id}/metrics-test` (the provider's

@@ -83,10 +83,9 @@ func (j *Job) RunPVE(ctx context.Context) error {
 
 // pass is one ingestion run's state: one fetcher per provider and region, reused across its servers.
 type pass struct {
-	start, end time.Time
-	only       func(source string) bool
-	services   map[string]*externalservice.ExternalService
-	fetchers   map[string]metrics.MeasureFetcher
+	only     func(source string) bool
+	services map[string]*externalservice.ExternalService
+	fetchers map[string]metrics.MeasureFetcher
 }
 
 func (j *Job) run(ctx context.Context, only func(string) bool) error {
@@ -94,9 +93,8 @@ func (j *Job) run(ctx context.Context, only func(string) bool) error {
 	if err != nil {
 		return err
 	}
-	start, end := monthBounds(j.now())
 	run := &pass{
-		start: start, end: end, only: only,
+		only:     only,
 		services: map[string]*externalservice.ExternalService{},
 		fetchers: map[string]metrics.MeasureFetcher{},
 	}
@@ -180,7 +178,9 @@ func (j *Job) processServer(ctx context.Context, server *cloud.CloudResource, po
 		j.log.Error("metricsjob: public networks", "server", server.ID, "err", err)
 		return
 	}
-	if err := j.svc.FetchAndSaveUsageMetrics(ctx, fetcher, server, ports, publicNets, run.start, run.end); err != nil {
+	// A pass can cross midnight UTC between servers.
+	start, end := monthBounds(j.now())
+	if err := j.svc.FetchAndSaveUsageMetrics(ctx, fetcher, server, ports, publicNets, start, end); err != nil {
 		j.log.Error("metricsjob: fetch+save usage metrics", "server", server.ID, "err", err)
 	}
 }

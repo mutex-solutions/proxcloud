@@ -945,9 +945,11 @@ seen on it starts its watermark at the cycle start and charges the month to date
 **The month's last interval.** A minute or hour pass bills the interval ending at its timestamp,
 so the pass landing on the 1st at 00:00 belongs to the month that just ended
 (`billingjob.chargeCycle`). It tops up that month's `OPEN` bill and rates usage from that month's
-metrics doc; the new month's bill opens on its next pass and starts at 00:00. A month rule is paid
-up front, so its pass at 00:00 opens the new bill. The closing pass never opens a bill, because a
-fresh bill would start every item's watermark at the cycle start and charge the month again:
+metrics doc. If a VM has no traffic record for that UTC month, the closing pass charges no traffic
+for it, even if the next month's record already exists. The new month's bill opens on its next pass
+and starts at 00:00. A month rule is paid up front, so its pass at 00:00 opens the new bill.
+The closing pass never opens a bill, because a fresh bill would start every item's watermark at
+the cycle start and charge the month again:
 - If the month's bill was issued, or was deleted after a pass inside the month charged it, the
   closing pass fails with `ErrChargeReconciliation`. Its durable job retries and ends as a dead
   letter (`docs/durable-jobs.md`), and that interval stays unbilled until an operator reconciles it.

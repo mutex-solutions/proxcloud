@@ -4,6 +4,11 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -12,6 +17,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/metrics"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/metricsjob"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
@@ -104,4 +110,73 @@ func TestMetricsJobDriver(t *testing.T) {
 		t.Fatalf("expected zero private traffic, got %s", d.TotalPrivateTrafficMb)
 	}
 	t.Logf("metrics job: server %s → public traffic = %s MB", srv.ID, d.TotalTrafficMb)
+}
+
+// Use the live job factory so each pass builds its own Proxmox fetcher.
+func pveTrafficJob(t *testing.T, db *pgdoc.DB, outMiB func(string) int64, vmids ...int) *metricsjob.Job {
+	t.Helper()
+	var vms []pve.ClusterResource
+	for _, vmid := range vmids {
+		id := strconv.Itoa(vmid)
+		vms = append(vms, pve.ClusterResource{VMID: vmid, Node: "n1", Type: "qemu", Status: "running"})
+		mustInsert(t, db, "cloudResource", cloud.CloudResource{ID: "srv-" + id, ProjectID: "p", ServiceID: "s", ExternalID: id, Type: cloud.TypeServer})
+		mustInsert(t, db, "cloudResource", cloud.CloudResource{ProjectID: "p", ServiceID: "s", ExternalID: "ip-" + id, Type: cloud.TypeFloatingIP,
+			Data: map[string]any{"floatingIp": map[string]any{"server_id": id, "nic": "net1"}}})
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api2/json/cluster/resources", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("type") == "node" {
+			fmt.Fprint(w, `{"data":[{"type":"node","node":"n1","status":"online"}]}`)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": vms})
+	})
+	mux.HandleFunc("/api2/json/nodes/n1/qemu/{vmid}/status/current", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("vmid")
+		fmt.Fprintf(w, `{"data":{"status":"running","nics":{"tap%si1":{"netout":%d}}}}`, id, outMiB(id)<<20)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	enc := textcrypt.New("k")
+	mustInsert(t, db, "project", pgdoc.M{"_id": "p", "status": project.StatusEnabled})
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "s", "type": externalservice.TypeCloud,
+		"config": pgdoc.M{"provider": "proxmox", "apiUrl": srv.URL, "tokenId": "portal@pve!t"}, "secret": pgdoc.M{"tokenSecret": enc.Encrypt("key")}})
+	es := externalservice.NewService(externalservice.NewRepo(db), enc)
+	return metricsjob.New(project.NewRepo(db), cloud.NewRepo(db), es, metrics.NewService(metrics.NewRepo(db)), nil).WithDB(db)
+}
+
+func TestMetricsJobCrossesMonthBetweenServers(t *testing.T) {
+	db := freshPG(t)
+	for _, id := range []string{"201", "202"} {
+		seedTraffic(t, db, "srv-"+id, lockCycleStart, 100)
+		mustInsert(t, db, "nicCounter", metrics.NICCounter{ID: "srv-" + id + "/ip-" + id, ResourceID: "srv-" + id,
+			Month: "2025-10", PrevOut: 100 << 20, OutBytes: 100 << 20})
+	}
+	// Record the scan order rather than relying on PostgreSQL row order.
+	seen := make(chan string, 2)
+	job := pveTrafficJob(t, db, func(id string) int64 {
+		seen <- "srv-" + id
+		return 103
+	}, 201, 202).WithNow(func() time.Time {
+		if len(seen) == 0 {
+			return lockCycleEnd.Add(-15 * time.Second)
+		}
+		return lockCycleEnd.Add(time.Second)
+	})
+	if err := job.RunPVE(t.Context()); err != nil || len(seen) != 2 {
+		t.Fatalf("sampled %d servers, want 2: %v", len(seen), err)
+	}
+	first, second := <-seen, <-seen
+	check := func(id string, start time.Time, want int64) {
+		t.Helper()
+		m, err := metrics.NewRepo(db).FindForCurrentMonth(t.Context(), id, start)
+		if err != nil || m == nil {
+			t.Errorf("%s %s: missing usage: %v", id, start, err)
+		} else if got := m.Details.TotalTrafficMb; !got.Equal(decimal.NewFromInt(want)) {
+			t.Errorf("%s %s: got %s MiB, want %d", id, start, got, want)
+		}
+	}
+	check(first, lockCycleStart, 103)
+	check(second, lockCycleStart, 100)
+	check(second, lockCycleEnd, 3)
 }
