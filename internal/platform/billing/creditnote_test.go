@@ -78,3 +78,45 @@ func TestCreditNoteAndReceiptPDFs(t *testing.T) {
 		t.Fatalf("refersTo = %q", got)
 	}
 }
+
+// The daily refund check saves the row, which moves updatedAt: the note keeps the day the refund settled.
+func TestCreditNoteDateStays(t *testing.T) {
+	settled, asked, checked := time.Date(2026, 8, 31, 23, 0, 0, 0, time.UTC), time.Date(2026, 8, 30, 9, 0, 0, 0, time.UTC), time.Date(2026, 9, 20, 8, 0, 0, 0, time.UTC)
+	for name, c := range map[string]struct {
+		refund map[string]any
+		want   time.Time
+	}{
+		"settled":             {map[string]any{"status": "SUCCEEDED", "requestedAt": asked, "settledAt": settled, "checkedAt": checked}, settled},
+		"read from the store": {map[string]any{"requestedAt": asked.Format(time.RFC3339Nano), "settledAt": settled.Format(time.RFC3339Nano)}, settled},
+		"asked for only":      {map[string]any{"status": "SUCCEEDED", "requestedAt": asked}, asked},
+		"before both":         {nil, checked},
+	} {
+		txn := &AccountCreditTransaction{Status: "REFUNDED", UpdatedAt: &checked, CreatedAt: &asked}
+		if c.refund != nil {
+			txn.Metadata = map[string]any{"refund": c.refund}
+		}
+		if got := creditNoteDate(txn); got == nil || !got.Equal(c.want) {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+func TestReceiptFootnote(t *testing.T) {
+	credit, contract := map[string]any{"id": "ac-1"}, map[string]any{"savingsContractId": "sc-1"}
+	const credited = "The net amount was credited to your account balance."
+	for name, c := range map[string]struct {
+		txn  AccountCreditTransaction
+		want string
+	}{
+		"deposit":                          {AccountCreditTransaction{AccountCredit: credit}, credited},
+		"contract":                         {AccountCreditTransaction{Metadata: contract}, "This payment paid your savings contract."},
+		"contract that no longer wants it": {AccountCreditTransaction{Metadata: contract, AccountCredit: credit}, credited},
+		"order":                            {AccountCreditTransaction{OrderID: "ord-1"}, "This payment paid your order."},
+		"order that did not take it":       {AccountCreditTransaction{OrderID: "ord-1", AccountCredit: credit}, credited},
+		"unknown":                          {AccountCreditTransaction{}, "We received this payment."},
+	} {
+		if got := receiptFootnote(&c.txn); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+}

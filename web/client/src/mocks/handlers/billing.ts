@@ -14,6 +14,7 @@ const hooks = globalThis as {
   __mockBillingSummary?: Partial<BillingSummary>
   __mockCostInfo?: Partial<CostInfo>
   __mockBankTransfers?: unknown[]
+  __mockDeposits?: unknown[]
   __mockGateways?: Gateway[]
   __mockSavingsContracts?: unknown[]
   __mockOmitDueAmount?: boolean
@@ -39,7 +40,7 @@ on("GET /collect-transactions/:bp/bill/:billId", ({ params }) => ({
   data: collectTransactions.filter((t) => t.billId === params.billId),
 }))
 on("GET /collect-transactions/:bp/download/:txnId", () => ({ data: new Response(new Blob(["%PDF-1.4 mock"], { type: "application/pdf" })) }))
-on("GET /account-credit-transactions", () => ({ data: accountCreditTransactions }))
+on("GET /account-credit-transactions", () => ({ data: hooks.__mockDeposits ?? accountCreditTransactions }))
 
 on("POST /payment/:bp/bill/:billId/pay", ({ params }) => {
   const bill = bills.find((b) => b.id === params.billId)
@@ -65,14 +66,16 @@ on("POST /payment/deposit/:bp/card", ({ opts }) => ({
   data: { status: "SUCCESS", grossAmount: (opts.body as { amount?: number })?.amount ?? 0 },
 }))
 on("POST /payment/deposit/:bp", ({ opts }) => {
-  const body = opts.body as { amount?: number; paymentGatewayId?: string; savingsContractId?: string }
+  const body = opts.body as { amount?: number; paymentGatewayId?: string; billId?: string; savingsContractId?: string }
   if (hooks.__mockGateways?.find((g) => g.id === body.paymentGatewayId)?.thirdParty === "BankTransfer") {
     const t = { id: db.nextId("bt"), status: "PENDING", referenceNumber: 7001 + bankTransfers.length, grossAmount: body.amount, currency: "USD",
       paymentGatewayId: body.paymentGatewayId, savingsContractId: body.savingsContractId, savingsPlanName: body.savingsContractId && "Compute savings plan" }
     bankTransfers.push(t)
     return { data: { externalPaymentId: t.id, grossAmount: t.grossAmount, invoiceCurrency: t.currency, metadata: { referenceNumber: t.referenceNumber } } }
   }
-  return { data: { transactionId: "txn-mock-deposit", externalPaymentId: "pi_mock", metadata: "pi_mock_client_secret" } }
+  // 10% tax on top; the unpaid amount of a bill has it already.
+  const grossAmount = Math.round((body.amount ?? 0) * (body.billId ? 100 : 110)) / 100
+  return { data: { transactionId: "txn-mock-deposit", externalPaymentId: "pi_mock", metadata: "pi_mock_client_secret", grossAmount, invoiceCurrency: "USD" } }
 })
 on("GET /callbacks/payment/stripe/card/confirm/:txnId", () => ({ data: {} }))
 on("GET /callbacks/payment/stripe/funds/confirm/:txnId", () => ({ data: {} }))

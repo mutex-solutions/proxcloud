@@ -47,7 +47,7 @@ The constraints on offer:
 
 ProxCloud has no KYC integration, so there is no KYC constraint on the tab.
 
-Filling in the billing details is always part of the flow: ProxCloud never activates a profile on its own while its billing form is empty. The constraints are checked when the customer saves the billing details for the first time, saves a card or makes a deposit, and when an admin approves a validation. Changing them does not activate customers who already wait: activate those by hand.
+Filling in the billing details is always part of the flow: ProxCloud never activates a profile on its own while its billing form is empty. The constraints are checked when the customer saves the billing details for the first time, saves a card or makes a deposit, and when an admin approves a validation. If the API stops right after a deposit or a card, before the customer is active, a check that runs every 20 minutes finishes the activation. It looks at the deposits and cards of the last 24 hours, so activate a customer who has waited longer by hand. Changing the constraints does not activate the other customers who already wait: activate those by hand too.
 
 A profile that the customer's own details, card or deposit activated gets its sign-up credits at once. Its projects are set up on the provider when a member opens them.
 

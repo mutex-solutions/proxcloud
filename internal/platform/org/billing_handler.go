@@ -1022,7 +1022,7 @@ func (h *BillingHandler) getCardTransaction(w http.ResponseWriter, r *http.Reque
 
 // accountCreditTxnDownload streams the self-contained document for a deposit transaction of the
 // profile: REFUNDED → the credit note, SUCCESS → the deposit receipt (ProxCloud generates both; no
-// external invoice provider). Other statuses have no document (400). The {transactionId} path param
+// external invoice provider). Other statuses have no document (400), nor has a refund the gateway has not confirmed (409). The {transactionId} path param
 // carries the billingProfileId (chi node param-name reuse); the real txn id is {downloadTxnId}.
 func (h *BillingHandler) accountCreditTxnDownload(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
@@ -1048,6 +1048,10 @@ func (h *BillingHandler) accountCreditTxnDownload(w http.ResponseWriter, r *http
 	var filename string
 	switch txn.Status {
 	case "REFUNDED":
+		if billing.RefundState(txn)["status"] == "PENDING" {
+			fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "The refund is not confirmed by the payment provider yet. The credit note is available once it is."))
+			return
+		}
 		data, filename, err = billing.CreditNotePDF(txn, bp, issuer)
 	case "SUCCESS":
 		data, filename, err = billing.DepositReceiptPDF(txn, bp, issuer)

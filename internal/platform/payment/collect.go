@@ -220,7 +220,7 @@ func (s *CollectService) CollectAll(ctx context.Context) (int, error) {
 }
 
 // CollectBillingProfile collects each SENT bill via the
-// profile's current card. SUSPENDED → skip. No card → the no-card warning mail.
+// profile's current card. SUSPENDED → skip. No card → the no-card warning mail, when a bill shows something to pay.
 // Returns the number of bills that ended PAID. Best-effort per bill.
 func (s *CollectService) CollectBillingProfile(ctx context.Context, profile *billing.BillingProfile) (int, error) {
 	if profile.Status == billing.StatusSuspended {
@@ -239,6 +239,14 @@ func (s *CollectService) CollectBillingProfile(ctx context.Context, profile *bil
 		return 0, err
 	}
 	if card == nil {
+		taxes, err := billing.LoadTaxTable(ctx, s.pricing)
+		if err != nil {
+			return 0, err
+		}
+		base, _ := s.billing.BaseCurrency(ctx)
+		if payable, _, err := billing.PayableAmount(profile, bills, taxes, base, pricing.NewExchanger(nil), now); err == nil && !payable.IsPositive() {
+			return 0, nil // every bill shows 0: nothing to add a card for
+		}
 		// the customer has SENT bills but no usable card — warn them
 		// (template notify_customer_has_no_card: fullName/balance/currency). Best-effort.
 		s.notifyNoCard(ctx, profile)
@@ -384,7 +392,10 @@ func (s *CollectService) collectBill(ctx context.Context, profile *billing.Billi
 	if err != nil {
 		return nil, err
 	}
-	gross := ChargeableAmount(pricing.CalculateGrossAmount(amount, taxes.ForBill(profile, bill, now)), profile.Currency)
+	gross := billing.UnpaidGross(bill, taxes.ForBill(profile, bill, now), rate, profile.Currency)
+	if !gross.IsPositive() { // the rest rounds to nothing in this currency: the bill shows 0
+		return nil, httpx.BadRequest("The bill has no unpaid amount.")
+	}
 	// A bill the gateway called too small stays open and is not asked about again by itself: every try would only add a
 	// failed payment to the customer's history. The customer can still try.
 	if !manual {

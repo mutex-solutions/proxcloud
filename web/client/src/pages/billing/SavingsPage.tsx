@@ -478,12 +478,12 @@ function ContractsSection({ bp, currency }: { bp: string; currency: string }) {
                 <DropdownMenuContent align="end">
                   {unpaid && cardGws.length ? (
                     <DropdownMenuItem onClick={() => setPaying(c)}>
-                      <CreditCard className="size-4" /> Pay {fmtMoney(c.upfrontAmount, currency)} by card
+                      <CreditCard className="size-4" /> Pay {fmtMoney(c.upfrontAmount, currency)} (before tax) by card
                     </DropdownMenuItem>
                   ) : null}
                   {unpaid && bankGw ? (
                     <DropdownMenuItem onClick={() => payByBank.mutate(c)} disabled={payByBank.isPending}>
-                      <Landmark className="size-4" /> Pay {fmtMoney(c.upfrontAmount, currency)} by bank transfer
+                      <Landmark className="size-4" /> Pay {fmtMoney(c.upfrontAmount, currency)} (before tax) by bank transfer
                     </DropdownMenuItem>
                   ) : null}
                   {active && c.paidUpfront !== true ? (

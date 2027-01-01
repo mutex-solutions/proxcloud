@@ -159,6 +159,45 @@ func TestRefundReturnedByTheBank(t *testing.T) {
 	}
 }
 
+// A bank rejects a refund that had settled and the gateway sends it again: the credit note was issued the first time, and
+// neither its date nor its mail is repeated. One that settled before 0.20.0 has only the time it was asked for.
+func TestRefundSettledAgainKeepsItsDate(t *testing.T) {
+	ctx := context.Background()
+	for _, key := range []string{"settledAt", "requestedAt"} {
+		t.Run(key, func(t *testing.T) {
+			f := newRefundFixture(t)
+			if _, err := f.svc.RefundFunds(ctx, f.txn); err != nil {
+				t.Fatal(err)
+			}
+			txn, err := f.repo.AccountCreditTransactionByID(ctx, f.txn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := f.now.AddDate(0, -1, 0).Truncate(time.Second)
+			st := billing.RefundState(txn)
+			for _, k := range []string{"settledAt", "succeededAt", "checkedAt"} {
+				delete(st, k)
+			}
+			st[key] = first
+			if _, err := f.repo.SaveAccountCreditTransaction(ctx, txn); err != nil {
+				t.Fatal(err)
+			}
+			f.gw.status = "pending"
+			f.scan()
+			f.want("sent again", "REFUNDED", "PENDING", "0", "send_refunded_invoice")
+			f.gw.status = "succeeded"
+			f.scan()
+			f.want("settled again", "REFUNDED", "SUCCEEDED", "0", "send_refunded_invoice")
+			if txn, err = f.repo.AccountCreditTransactionByID(ctx, f.txn); err != nil {
+				t.Fatal(err)
+			}
+			if got := billing.RefundTime(billing.RefundState(txn), "settledAt"); !got.Equal(first) {
+				t.Fatalf("the credit note is dated %s, want %s", got, first)
+			}
+		})
+	}
+}
+
 // A bill below what the gateway charges at all: no failure mail, one attempt, no suspension for it.
 func TestBillBelowTheMinimumCharge(t *testing.T) {
 	ctx := context.Background()

@@ -584,6 +584,7 @@ A charge that **collects** an outstanding bill from a saved card.
 | `externalId` | string | gateway payment id |
 | `status` | string | `PENDING` / `SUCCESS` / `FAILED` / `CANCELLED` |
 | `amount`, `grossAmount`, `exchangeRate` | decimal | |
+| `metadata.operationId`, `metadata.operationAmount` | string | a payment an operator recorded: the id of the request and the amount it named, empty for the whole rest |
 | `paymentGatewayId`, `invoiceGatewayId` | string FK → `thirdPartyIntegration` | |
 
 ### `bankTransfer`

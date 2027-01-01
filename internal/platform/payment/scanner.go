@@ -107,6 +107,7 @@ func (s *TransactionScanner) Scan(ctx context.Context) (int, error) {
 	n2, err2 := s.scanCollects(ctx, from, to)
 	n3 := s.scanRefunds(ctx, now)
 	n4 := s.scanBillDeposits(ctx, from, to)
+	s.scanActivations(ctx, from, to)
 	if err1 != nil {
 		return n1 + n2 + n3 + n4, err1
 	}
@@ -132,6 +133,19 @@ func (s *TransactionScanner) scanBillDeposits(ctx context.Context, from, to time
 		}
 	}
 	return n
+}
+
+// scanActivations repeats the activation that follows a settled deposit or a saved card: the process stopped, or the store
+// failed, after the payment was saved. Only a NEW profile that meets the constraints changes, and nothing is settled again.
+func (s *TransactionScanner) scanActivations(ctx context.Context, from, to time.Time) {
+	payers, err := s.billing.RecentPayers(ctx, from, to)
+	if err != nil {
+		s.log.Error("txn-scan: list recent payers", "err", err)
+		return
+	}
+	for id, source := range payers {
+		s.billing.ActivateOnPayment(ctx, id, source)
+	}
 }
 
 // finishBillDepositSafe reports whether the deposit's bill was still open, with a per-record panic guard.
@@ -167,7 +181,7 @@ func (s *TransactionScanner) scanRefunds(ctx context.Context, now time.Time) int
 	n := 0
 	for i := range txns {
 		t := &txns[i]
-		if !refundDue(refundState(t), now) {
+		if !refundDue(billing.RefundState(t), now) {
 			continue
 		}
 		n++

@@ -8,6 +8,8 @@ import (
 
 	"github.com/go-pdf/fpdf"
 	"github.com/shopspring/decimal"
+
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
 // creditnote.go renders the two self-contained PDFs for an account-credit (deposit) transaction —
@@ -41,22 +43,55 @@ func CreditNoteNumber(txnID string) string {
 	return "CN-" + strings.ToUpper(short)
 }
 
+// RefundState reads metadata.refund off a REFUNDED transaction (nil when the refund settled synchronously before this
+// tracking existed).
+func RefundState(txn *AccountCreditTransaction) pgdoc.M {
+	if txn == nil {
+		return nil
+	}
+	st, _ := txn.Metadata["refund"].(map[string]any) // pgdoc.M is this map type
+	return st
+}
+
+// RefundTime reads a time off metadata.refund (zero when it has none).
+func RefundTime(st pgdoc.M, key string) time.Time {
+	switch v := st[key].(type) {
+	case time.Time:
+		return v
+	case string:
+		t, _ := time.Parse(time.RFC3339Nano, v)
+		return t
+	}
+	return time.Time{}
+}
+
+// creditNoteDate is the day the refund settled, or was asked for. The row's own times stand in only for a refund from
+// before either was recorded: the daily refund check moves updatedAt.
+func creditNoteDate(txn *AccountCreditTransaction) *time.Time {
+	st := RefundState(txn)
+	for _, key := range []string{"settledAt", "requestedAt"} {
+		if at := RefundTime(st, key); !at.IsZero() {
+			return &at
+		}
+	}
+	if txn.UpdatedAt != nil {
+		return txn.UpdatedAt
+	}
+	return txn.CreatedAt
+}
+
 // CreditNotePDF renders the credit note for a REFUNDED deposit: issuer + customer blocks, the
 // credit note number/date, the transaction (and invoice/bill) it refers to, the refunded amount
 // (negative gross) and the reason. Returns the bytes + "CreditNote-<number>.pdf".
 func CreditNotePDF(txn *AccountCreditTransaction, bp *BillingProfile, issuer IssuerInfo) ([]byte, string, error) {
 	number := CreditNoteNumber(txn.ID)
-	date := txn.UpdatedAt // stamped by the refund save
-	if date == nil {
-		date = txn.CreatedAt
-	}
 	reason := txn.GatewayMessage
 	if reason == "" {
 		reason = "Deposit refunded to the original payment method"
 	}
 	rows := [][2]string{
 		{"Credit note number", number},
-		{"Date", fmtDate(date)},
+		{"Date", fmtDate(creditNoteDate(txn))},
 		{"Refers to", refersTo(txn)},
 		{"Amount refunded", "-" + txnMoney(txn.GrossAmount, txn.Amount, txn.Currency)},
 		{"Currency", txn.Currency},
@@ -80,8 +115,23 @@ func DepositReceiptPDF(txn *AccountCreditTransaction, bp *BillingProfile, issuer
 	if txn.BillID != "" {
 		rows = append(rows, [2]string{"Applied to bill", txn.BillID})
 	}
-	data, err := txnDocumentPDF("RECEIPT", issuer, bp, rows, "The net amount was credited to your account balance.")
+	data, err := txnDocumentPDF("RECEIPT", issuer, bp, rows, receiptFootnote(txn))
 	return data, "Receipt-" + txn.ID + ".pdf", err
+}
+
+// receiptFootnote says where the money of a settled deposit went: a credit when it made one (also when its contract or
+// order no longer took it), else the contract or the order it names.
+func receiptFootnote(txn *AccountCreditTransaction) string {
+	contractID, _ := txn.Metadata["savingsContractId"].(string)
+	switch {
+	case len(txn.AccountCredit) > 0:
+		return "The net amount was credited to your account balance."
+	case contractID != "":
+		return "This payment paid your savings contract."
+	case txn.OrderID != "":
+		return "This payment paid your order."
+	}
+	return "We received this payment."
 }
 
 // refersTo is the "Refers to" line: the transaction id, plus the external invoice number or the

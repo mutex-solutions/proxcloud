@@ -1,6 +1,7 @@
 package billing
 
 import (
+	"cmp"
 	"context"
 	"time"
 
@@ -21,7 +22,7 @@ func scaleTotal(d decimal.Decimal) decimal.Decimal { return d.Round(4) }
 
 // CurrentBalance computes the current balance:
 // scaleTotal( accountCreditTotal + availablePromotionalTotal − Σ scaleTotal(unpaidAmount) )
-// over the profile's SENT/OPEN bills. A positive balance = credit on hand; negative = owed.
+// over the profile's SENT/OPEN bills (outstandingNet). A positive balance = credit on hand; negative = owed.
 func (s *BalanceService) CurrentBalance(ctx context.Context, bpID string, now time.Time) (decimal.Decimal, error) {
 	acct, err := s.repo.AccountCreditTotal(ctx, bpID)
 	if err != nil {
@@ -39,7 +40,7 @@ func (s *BalanceService) CurrentBalance(ctx context.Context, bpID string, now ti
 	for i := range bills {
 		b := &bills[i]
 		if b.Status == pricing.BillStatusSent || b.Status == pricing.BillStatusOpen {
-			billTotals = billTotals.Add(scaleTotal(pricing.GetUnpaidAmountBillProductCurrency(b)))
+			billTotals = billTotals.Add(scaleTotal(outstandingNet(b, b.TaxRates)))
 		}
 	}
 	return scaleTotal(acct.Add(promo).Sub(billTotals)), nil
@@ -57,23 +58,33 @@ func (s *BalanceService) CurrentDue(ctx context.Context, bpID string) (decimal.D
 	for i := range bills {
 		b := &bills[i]
 		if b.Status == pricing.BillStatusSent || b.Status == pricing.BillStatusOpen {
-			due = due.Add(scaleTotal(pricing.GetUnpaidAmountBillProductCurrency(b)))
+			due = due.Add(scaleTotal(outstandingNet(b, b.TaxRates)))
 		}
 	}
 	return scaleTotal(due), nil
 }
 
 // DueBills returns the due bills: SENT bills whose dueAt is set and at or before
-// now. Returns their dueAt instants (the suspension decision layer consumes dueAts).
+// now. Returns their dueAt instants (the suspension decision layer consumes dueAts). A bill the customer cannot pay
+// does not count: one the card gateway refused as too small, and one whose rest rounds to 0 in its currency (showsZero).
 func (s *BalanceService) DueBills(ctx context.Context, bpID string, now time.Time) ([]time.Time, error) {
 	bills, err := s.repo.BillsByBillingProfile(ctx, bpID)
 	if err != nil {
 		return nil, err
 	}
 	out := []time.Time{}
+	base := ""
 	for i := range bills {
 		b := &bills[i]
 		if b.Status == pricing.BillStatusSent && b.DueAt != nil && !b.DueAt.After(now) {
+			if base == "" {
+				if base, err = s.repo.BaseCurrency(ctx); err != nil {
+					return nil, err
+				}
+			}
+			if showsZero(b, base, now) {
+				continue
+			}
 			small, err := s.repo.BelowMinimumCollect(ctx, b.ID)
 			if err != nil {
 				return nil, err
@@ -84,4 +95,12 @@ func (s *BalanceService) DueBills(ctx context.Context, bpID string, now time.Tim
 		}
 	}
 	return out, nil
+}
+
+// showsZero reports an issued bill whose page shows 0 to pay (ToBillDto), so no payment is offered for it. Without an
+// exchange rate that cannot be told, and the bill counts.
+func showsZero(b *pricing.Bill, baseCurrency string, now time.Time) bool {
+	currency := cmp.Or(b.InvoiceCurrency, baseCurrency)
+	rate, err := pricing.NewExchanger(nil).GetExchangeRate(baseCurrency, currency, now)
+	return err == nil && !UnpaidGross(b, b.TaxRates, rate, currency).IsPositive()
 }

@@ -78,5 +78,29 @@ test("a bill that shows 0 left is closed by a payment without an amount", async 
   await expect(page.getByText("Payment recorded — bill is paid")).toBeVisible()
   const sent = await calls(page, "POST", "/admin/bill/bill-yen/record-payment")
   expect(sent).toHaveLength(1)
-  expect(sent[0].body).toEqual({ method: "BANK_TRANSFER", reference: "", paidAt: expect.any(String) })
+  expect(sent[0].body).toEqual({ method: "BANK_TRANSFER", reference: "", paidAt: expect.any(String), operationId: expect.any(String) })
+})
+
+test("a payment sent again after a lost answer carries the same operation id", async ({ page }) => {
+  await open(page, "/clients/billing-profiles/bp-0002?tab=bills", {
+    "GET /admin/bill/bp-0002/billing-profile": [{ id: "bill-1", status: "SENT", currency: "USD", totalAmount: 100, totalInvoiceAmount: 100, unpaidAmount: 100 }],
+    "POST /admin/bill/bill-1/record-payment": { apiError: { status: 502, message: "The answer was lost" } },
+  })
+  const dialog = page.getByRole("dialog")
+  const sent = () => calls(page, "POST", "/admin/bill/bill-1/record-payment")
+  const openForm = () => page.getByRole("button", { name: "Record payment" }).click()
+  await openForm()
+  for (const n of [1, 2]) {
+    await dialog.getByRole("button", { name: "Record payment" }).click()
+    await expect.poll(async () => (await sent()).length).toBe(n)
+  }
+  // A form opened anew is another receipt.
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  await openForm()
+  await dialog.getByRole("button", { name: "Record payment" }).click()
+  await expect.poll(async () => (await sent()).length).toBe(3)
+  const ids = (await sent()).map((c) => c.body.operationId)
+  expect(ids[0]).toBeTruthy()
+  expect(ids[1]).toBe(ids[0])
+  expect(ids[2]).not.toBe(ids[0])
 })

@@ -2239,7 +2239,7 @@
    },
    "Bill": {
     "type": "object",
-    "required": ["items", "grossAmount", "netAmount", "unpaidGrossAmount", "year", "month"],
+    "required": ["items", "grossAmount", "netAmount", "taxAmount", "unpaidGrossAmount", "year", "month"],
     "properties": {
      "id": {"type": "string"},
      "status": {"type": "string", "enum": ["OPEN", "SENT", "PAID"]},
@@ -2250,6 +2250,7 @@
      "billingProfileId": {"type": "string"},
      "grossAmount": {"type": "number"},
      "netAmount": {"type": "number"},
+     "taxAmount": {"type": "number", "description": "The tax lines of the invoice, added up; 0 without a tax rate. grossAmount less netAmount less taxAmount is rounding."},
      "unpaidGrossAmount": {"type": "number"},
      "appliedAccountCredits": {"type": "array", "items": {"$ref": "#/components/schemas/AppliedAccountCredit"}},
      "collectedAmounts": {"type": "array", "items": {"$ref": "#/components/schemas/AppliedCollectedCredit"}},
@@ -6125,7 +6126,7 @@
     ],
     "responses": {
      "200": {
-      "description": "The profile's SUCCESS/FAILED deposit and refund transactions; the caller needs billing_profile:read_transactions. Without paging parameters it answers offset paging; with a paging parameter it answers cursor markers.",
+      "description": "The profile's SUCCESS, FAILED and REFUNDED deposits; the caller needs billing_profile:read_transactions. Without paging parameters it answers offset paging; with a paging parameter it answers cursor markers.",
       "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
       "content": {
        "application/json": {
@@ -6172,7 +6173,7 @@
     ],
     "responses": {
      "200": {
-      "description": "Credit note (REFUNDED) or deposit receipt (SUCCESS) PDF.",
+      "description": "Credit note (REFUNDED) or deposit receipt (SUCCESS) PDF. 409 while the payment provider has not confirmed the refund (metadata.refund.status PENDING).",
       "headers": {
        "X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"},
        "Content-Disposition": {"schema": {"type": "string"}}

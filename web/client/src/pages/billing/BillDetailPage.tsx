@@ -196,12 +196,8 @@ export default function BillDetailPage() {
   const gross = Number(bill.grossAmount ?? 0)
   const adjTotal = adjustments.reduce((s, a) => s + Number(a.amount ?? 0), 0)
   const open = bill.status === "OPEN"
-  // Match BillTaxBase: only sent and paid bills round the net before tax.
-  const issued = bill.status === "SENT" || bill.status === "PAID"
-  const round2 = (n: number) => Number(n.toLocaleString("en-US", { useGrouping: false, maximumFractionDigits: 2 }))
-  const roundedNet = round2(net)
-  // Without the guard an untaxed 9.405 with total 9.41 would show 0.01 tax. Drop subtraction noise at half cents.
-  const tax = gross === roundedNet ? 0 : round2(Number((gross - (issued ? roundedNet : net)).toPrecision(13)))
+  // The tax lines of the invoice, added up by the API; what is left between net and total is rounding.
+  const tax = Number(bill.taxAmount ?? 0)
   const rounding = gross - tax - net
   // The lines that carry a sub-cent part (subtotal, adjustments, rounding) show it, so the block adds up as printed.
   // Every amount of the DTO is in the profile's currency (ToBillDto converts items and adjustments with the net).

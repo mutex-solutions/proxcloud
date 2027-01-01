@@ -256,7 +256,7 @@ func (s *AddFundsService) AddFunds(ctx context.Context, profile *billing.Billing
 	var amount, gross, credit decimal.Decimal
 	if req.BillID != "" {
 		// Paying a specific bill: the deposit NET is the bill's unpaid net (product currency), so the
-		// gross computed below is exactly the invoice's unpaid gross. The client-supplied amount is
+		// gross is the invoice's unpaid gross. The client-supplied amount is
 		// ignored — it is tax-inclusive and would be taxed a second time.
 		bill, err := s.billing.BillByID(ctx, req.BillID)
 		if err != nil {
@@ -269,10 +269,10 @@ func (s *AddFundsService) AddFunds(ctx context.Context, profile *billing.Billing
 			return nil, httpx.BadRequest("Only an issued (SENT) bill can be paid.")
 		}
 		amount = pricing.GetUnpaidAmountBillProductCurrency(bill).Round(2)
-		if !amount.IsPositive() {
+		gross, credit = billing.UnpaidGross(bill, taxes.ForBill(profile, bill, now), rate, profile.Currency), amount
+		if !amount.IsPositive() || !gross.IsPositive() {
 			return nil, httpx.BadRequest("The bill has no unpaid amount.")
 		}
-		gross, credit = pricing.CalculateGrossAmount(amount, taxes.ForBill(profile, bill, now)), amount
 	} else {
 		rates, err := taxes.ForProfile(profile, now)
 		if err != nil {
@@ -875,35 +875,11 @@ func (s *AddFundsService) notifyRefunded(ctx context.Context, txn *billing.Accou
 	}
 }
 
-// refundState reads metadata.refund off a REFUNDED transaction (nil when the refund settled
-// synchronously before this tracking existed).
-func refundState(txn *billing.AccountCreditTransaction) pgdoc.M {
-	if txn == nil || txn.Metadata == nil {
-		return nil
-	}
-	if v, ok := txn.Metadata["refund"].(map[string]any); ok { // pgdoc.M is this map type
-		return v
-	}
-	return nil
-}
-
 const (
 	// refundFollowed is how long a refund is still read after it succeeded: a bank can return it for up to 30 days.
 	refundFollowed   = 35 * 24 * time.Hour
 	refundCheckEvery = 24 * time.Hour
 )
-
-// refundTime reads a time off metadata.refund (zero when it has none).
-func refundTime(st pgdoc.M, key string) time.Time {
-	switch v := st[key].(type) {
-	case time.Time:
-		return v
-	case string:
-		t, _ := time.Parse(time.RFC3339Nano, v)
-		return t
-	}
-	return time.Time{}
-}
 
 // refundDue reports whether the gateway has to be asked about a refund now: a pending one always (a card refund can wait
 // 45 days for the operator's balance), one that succeeded daily while its bank can still return it.
@@ -912,11 +888,13 @@ func refundDue(st pgdoc.M, now time.Time) bool {
 	case "PENDING":
 		return true
 	case "SUCCEEDED":
-		settled := refundTime(st, "settledAt")
-		if settled.IsZero() {
-			settled = refundTime(st, "requestedAt")
+		var settled time.Time
+		for _, key := range []string{"succeededAt", "settledAt", "requestedAt"} {
+			if settled = billing.RefundTime(st, key); !settled.IsZero() {
+				break
+			}
 		}
-		last := refundTime(st, "checkedAt")
+		last := billing.RefundTime(st, "checkedAt")
 		if last.IsZero() {
 			last = settled
 		}
@@ -929,7 +907,7 @@ func refundDue(st pgdoc.M, now time.Time) bool {
 // whose first answer was lost has no id yet: it is asked for again with its reference, which finds the one that was
 // made, or makes the one that never reached the gateway.
 func (s *AddFundsService) ReconcileRefund(ctx context.Context, txn *billing.AccountCreditTransaction) error {
-	st := refundState(txn)
+	st := billing.RefundState(txn)
 	if txn.Status != "REFUNDED" || st == nil {
 		return nil
 	}
@@ -968,7 +946,7 @@ func (s *AddFundsService) ReconcileRefund(ctx context.Context, txn *billing.Acco
 //
 // It works on the row as it is now, so of two passes with the same answer one changes it and mails.
 func (s *AddFundsService) recordRefund(ctx context.Context, txn *billing.AccountCreditTransaction, rf RefundResult, mailFailure bool) (*billing.AccountCreditTransaction, error) {
-	asked := refundState(txn)
+	asked := billing.RefundState(txn)
 	now := time.Now().UTC()
 	settled, failed, restored := false, false, ""
 	err := s.billing.WithProfileLock(ctx, txn.BillingProfileID, func(ctx context.Context) error {
@@ -977,7 +955,7 @@ func (s *AddFundsService) recordRefund(ctx context.Context, txn *billing.Account
 			return err
 		}
 		txn = cur
-		st := refundState(cur)
+		st := billing.RefundState(cur)
 		if cur.Status != "REFUNDED" || st == nil || st["reference"] != asked["reference"] {
 			return nil
 		}
@@ -991,8 +969,11 @@ func (s *AddFundsService) recordRefund(ctx context.Context, txn *billing.Account
 		switch rf.Status {
 		case "succeeded":
 			if st["status"] != "SUCCEEDED" {
-				settled = st["settledAt"] == nil
-				st["status"], st["settledAt"] = "SUCCEEDED", now
+				// settledAt is the date of the credit note, which stays; a bank can return the last attempt for 30 days.
+				if settled = st["settledAt"] == nil; settled {
+					st["settledAt"] = now
+				}
+				st["status"], st["succeededAt"] = "SUCCEEDED", now
 			}
 		case "failed":
 			failed = true
@@ -1016,6 +997,9 @@ func (s *AddFundsService) recordRefund(ctx context.Context, txn *billing.Account
 			}
 			cur.Status = "SUCCESS"
 		default:
+			if st["status"] == "SUCCEEDED" && st["settledAt"] == nil { // settled before 0.20.0 in the answer to the request
+				st["settledAt"] = st["requestedAt"]
+			}
 			st["status"] = "PENDING"
 		}
 		cur.Metadata["refund"] = st

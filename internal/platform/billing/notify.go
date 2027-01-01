@@ -163,12 +163,12 @@ func billMailVarsFull(ctx context.Context, repo *Repo, link BillLinkFunc, profil
 }
 
 // amountDue is the bill's unpaid GROSS in the invoice currency, printed at 2dp as on the PDF: the amount the
-// bill page shows, a card is charged and a recorded payment settles (unpaidGross); "0.00" once covered.
+// bill page shows, a card is charged and a recorded payment settles (UnpaidGross); "0.00" once covered.
 func amountDue(bill *pricing.Bill, rates []pricing.TaxRate, currency string) string {
 	if !pricing.GetUnpaidAmountBillProductCurrency(bill).IsPositive() {
 		return "0.00"
 	}
-	return unpaidGross(bill, rates, decimal.NewFromInt(1), currency).StringFixed(2)
+	return UnpaidGross(bill, rates, decimal.NewFromInt(1), currency).StringFixed(2)
 }
 
 func isoDate(t *time.Time) string {
