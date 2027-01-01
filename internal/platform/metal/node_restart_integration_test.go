@@ -413,4 +413,19 @@ WHERE r.state='quarantined' AND abs(extract(epoch FROM r.recorded_at-(c.doc->>'d
 		}
 		charge()
 	}
+
+	// The same rental goes with its project to another payer before any pass: the payer left is charged to the fault.
+	f.exec(`INSERT INTO "cloudResource" (id,doc) SELECT doc->>'cloudResourceId', doc - 'cloudResourceId' - 'deletedAt' FROM "cloudResourceHistory" WHERE doc->>'externalId'=$1`, f.l.ID)
+	f.exec(`DELETE FROM "cloudResourceHistory" WHERE doc->>'externalId'=$1`, f.l.ID)
+	if err := driver.MoveProject(f.ctx, "p", func(ctx context.Context) error {
+		_, err := f.db.C("project").SetByID(ctx, "p", pgdoc.M{"billingProfileId": "other"}, nil)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var ended int
+	if err := f.db.Pool.QueryRow(f.ctx, `SELECT count(*) FROM "cloudResourceHistory" c JOIN metal_receipts r ON r.lease_id=c.doc->>'externalId'
+WHERE r.state='quarantined' AND abs(extract(epoch FROM r.recorded_at-(c.doc->>'deletedAt')::timestamptz))<0.001`).Scan(&ended); err != nil || ended != 1 {
+		t.Fatalf("after the move %d charges ended at the fault, want 1: %v", ended, err)
+	}
 }

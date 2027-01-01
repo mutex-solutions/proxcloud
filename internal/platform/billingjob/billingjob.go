@@ -22,6 +22,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/metrics"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
@@ -78,10 +79,8 @@ func (s *Service) Charge(ctx context.Context, timeUnit string, now time.Time) er
 	if !enabled {
 		return nil
 	}
-	if timeUnit == pricing.TimeUnitMinute && s.d.DB != nil {
-		if err := s.Prepare(ctx); err != nil {
-			return err
-		}
+	if err := s.Prepare(ctx); err != nil {
+		return err
 	}
 	profiles, err := s.passedProfiles(ctx)
 	if err != nil {
@@ -183,22 +182,27 @@ func (s *Service) settleRentalEnds(ctx context.Context, profileID, timeUnit stri
 		return err
 	}
 	for i := range projects {
-		rentals, err := s.d.Cloud.FindByProjectAndType(ctx, projects[i].ID, cloud.TypeBaremetalServer)
-		if err != nil {
+		if err := s.settleProjectRentals(ctx, projects[i].ID, timeUnit); err != nil {
 			return err
 		}
-		if len(rentals) == 0 {
-			continue
+	}
+	return nil
+}
+
+// settleProjectRentals is settleRentalEnds for one project. A move runs it before it charges the profile left.
+func (s *Service) settleProjectRentals(ctx context.Context, projectID, timeUnit string) error {
+	rentals, err := s.d.Cloud.FindByProjectAndType(ctx, projectID, cloud.TypeBaremetalServer)
+	if err != nil || len(rentals) == 0 {
+		return err
+	}
+	if timeUnit == pricing.TimeUnitMonth {
+		if _, err := s.d.Cloud.DB().C("project").GetForUpdate(ctx, projectID, &pgdoc.M{}); err != nil {
+			return err
 		}
-		if timeUnit == pricing.TimeUnitMonth {
-			if _, err := s.d.Cloud.DB().C("project").GetForUpdate(ctx, projects[i].ID, &pgdoc.M{}); err != nil {
-				return err
-			}
-		}
-		for j := range rentals {
-			if err := metal.New(s.d.Cloud.DB()).EndCutOffCharge(ctx, rentals[j].ExternalID); err != nil {
-				return err
-			}
+	}
+	for i := range rentals {
+		if err := metal.New(s.d.Cloud.DB()).EndCutOffCharge(ctx, rentals[i].ExternalID); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -230,6 +234,12 @@ func (s *Service) Prepare(ctx context.Context) error {
 		return err
 	}
 	if err := cloud.EnsureRunnerCorrections(ctx, s.d.DB); err != nil {
+		return err
+	}
+	if err := project.EnsureStopPayer(ctx, s.d.DB); err != nil {
+		return err
+	}
+	if err := metrics.NewRepo(s.d.DB).EnsurePayers(ctx); err != nil {
 		return err
 	}
 	s.prepared = true
@@ -290,7 +300,7 @@ func (s *Service) chargeBillingResource(
 	for i := range externalServices {
 		es := &externalServices[i]
 		rc := pricing.RatingContext{TimeUnit: timeUnit, CycleTimestamp: cycleTimestamp}
-		resources, _, err := s.billingResources(ctx, bc, projects, es, timeUnit, cycleStart, cycleTimestamp)
+		resources, _, err := s.billingResources(ctx, bc, profile.ID, projects, es, timeUnit, cycleStart, cycleTimestamp)
 		if err != nil {
 			return err
 		}
@@ -425,7 +435,8 @@ func savingsAdjOf(contracts []billing.SavingsContract, cycleStart, cycleEnd time
 
 // activeProjectsWithServices returns the profile's active projects with services: the profile's projects
 // (direct + via its orgs) filtered to ENABLED ones that have at least one service. It is the rated
-// set and nothing else: the forecast and the external provider's resolution use it.
+// set and nothing else: the forecast and the external provider's resolution use it. Neither bounds a resource by the payer's
+// start: who is billed for the time before a move is that service's rule, and it gets no resource with a ChargeFrom.
 func (s *Service) activeProjectsWithServices(ctx context.Context, billingProfileID string) ([]chargedProject, error) {
 	all, err := s.profileProjects(ctx, billingProfileID)
 	if err != nil {
@@ -434,6 +445,7 @@ func (s *Service) activeProjectsWithServices(ctx context.Context, billingProfile
 	out := make([]chargedProject, 0, len(all))
 	for i := range all {
 		if all[i].IsEnabled() && all[i].HasServices() {
+			all[i].BillingPayerSince = nil
 			out = append(out, chargedProject{Project: all[i], rated: true})
 		}
 	}
@@ -466,24 +478,31 @@ func (s *Service) profileProjects(ctx context.Context, billingProfileID string) 
 // whose own state is (cloud.MeterState.ProjectStale), and for no other project of the provider. For a sandbox
 // provider that is its function rows only. A project that is not rated is judged at its stop, as its deletion judges it
 // (chargeProjectAt): it is not sampled after that. stale reports that such a write-off was made.
-func (s *Service) billingResources(ctx context.Context, bc pricing.BillingContext, projects []chargedProject, es *externalservice.ExternalService, timeUnit string, cycleStart, cycleTimestamp time.Time) (out []*billingapi.BillingResource, stale bool, err error) {
+func (s *Service) billingResources(ctx context.Context, bc pricing.BillingContext, payerID string, projects []chargedProject, es *externalservice.ExternalService, timeUnit string, cycleStart, cycleTimestamp time.Time) (out []*billingapi.BillingResource, stale bool, err error) {
 	out = []*billingapi.BillingResource{}
 	pbc := pricing.ToAPIBillingContext(bc)
-	pbc.CycleStart, pbc.At = cycleStart, cycleTimestamp
+	pbc.CycleStart, pbc.At, pbc.PayerID = cycleStart, cycleTimestamp, payerID
 	serviceID := es.ID
+	// A pass that closes the month, or is late and runs after it, charges no stop whose payer is not known (chargeProjectAt).
+	cycleEnd := cycleStart.AddDate(0, 1, 0)
+	over := !cycleTimestamp.Before(cycleEnd) || !s.d.Now().Before(cycleEnd)
 	for i := range projects {
 		p := &projects[i]
 		if !p.HasService(serviceID) || (!p.rated && timeUnit == pricing.TimeUnitMonth) {
 			continue
 		}
-		brs, err := s.projectResources(ctx, pbc, p.ID, serviceID, timeUnit, cycleStart)
+		brs, err := s.projectResources(ctx, pbc, &p.Project, serviceID, timeUnit, cycleStart)
 		if err != nil {
 			return nil, false, err
 		}
 		at := &cycleTimestamp
 		if !p.rated {
-			brs = held(brs, p.BillingStoppedAt, timeUnit, cycleStart)
-			at = earlier(p.BillingStoppedAt, at)
+			stop := p.BillingStoppedAt
+			if over && p.BillingStoppedPayer == "" {
+				stop = nil
+			}
+			brs = held(brs, stop, timeUnit, cycleStart)
+			at = earlier(stop, at)
 		}
 		wrote, err := s.writeOffStale(ctx, es, brs, *at)
 		if err != nil {
@@ -497,9 +516,16 @@ func (s *Service) billingResources(ctx context.Context, bc pricing.BillingContex
 
 // projectResources are one project's billing resources on one service: its live rows, and on a minute
 // or hour pass the rows archived this cycle (their final interval). A month rule is paid up front
-// when first rated, so an archived row owes it nothing.
-func (s *Service) projectResources(ctx context.Context, pbc billingapi.BillingContext, projectID, serviceID, timeUnit string, cycleStart time.Time) ([]*billingapi.BillingResource, error) {
-	brs, err := billingresource.GetBillingResources(ctx, s.d.Cloud, s.d.Registry, projectID, serviceID, pbc)
+// when first rated, so an archived row owes it nothing. On a minute or hour pass a resource from before the project's payer
+// began to pay (BillingPayerSince) is charged from the end of the unit of that time: the unit is the payer's before it, and
+// an item opened later, by a profile that was NEW at the move, must not reach back over their time. Not its CreatedAt: an
+// item takes both watermarks from it, and the units of a minute and of an hour end at different times. A pass that closes at or
+// before that time owes nothing at all, a usage total included: it has no unit that could bound it.
+func (s *Service) projectResources(ctx context.Context, pbc billingapi.BillingContext, p *project.Project, serviceID, timeUnit string, cycleStart time.Time) ([]*billingapi.BillingResource, error) {
+	if p.BillingPayerSince != nil && timeUnit != pricing.TimeUnitMonth && !p.BillingPayerSince.Before(pbc.At) {
+		return nil, nil
+	}
+	brs, err := billingresource.GetBillingResources(ctx, s.d.Cloud, s.d.Registry, p.ID, serviceID, pbc)
 	if err != nil {
 		return brs, err
 	}
@@ -510,11 +536,20 @@ func (s *Service) projectResources(ctx context.Context, pbc billingapi.BillingCo
 			return b != nil && (b.ResourceType == "database_cluster" || b.ResourceType == "kubernetes_cluster") && b.DeletedAt != nil
 		}), nil
 	}
-	archived, err := billingresource.GetArchivedBillingResources(ctx, s.d.Cloud, s.d.Registry, projectID, serviceID, cycleStart, pbc)
+	archived, err := billingresource.GetArchivedBillingResources(ctx, s.d.Cloud, s.d.Registry, p.ID, serviceID, cycleStart, pbc)
 	if err != nil {
 		return nil, err
 	}
-	return mergeEndedResources(brs, archived), nil
+	brs = mergeEndedResources(brs, archived)
+	if p.BillingPayerSince != nil {
+		from := ceilForTimeUnit(*p.BillingPayerSince, timeUnit)
+		for _, b := range brs {
+			if b != nil && b.CreatedAt != nil && b.CreatedAt.Before(*p.BillingPayerSince) && (b.ChargeFrom == nil || b.ChargeFrom.Before(from)) {
+				b.ChargeFrom = &from
+			}
+		}
+	}
+	return brs, nil
 }
 
 // Archive can commit between the two reads. Prefer its final snapshot without

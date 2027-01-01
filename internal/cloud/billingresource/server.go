@@ -202,7 +202,7 @@ func (p *ServerProvider) trafficBR(ctx context.Context, bc billingapi.BillingCon
 	if m == nil || m.Details == nil {
 		return nil, nil
 	}
-	d := m.Details
+	d := m.PaidBy(bc.PayerID)
 	dn := str(cr.ExternalID)
 	if server, ok := mapAt(cr.Data, "server"); ok {
 		if n := str(server["name"]); n != "" {
