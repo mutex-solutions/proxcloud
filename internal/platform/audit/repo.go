@@ -2,16 +2,51 @@ package audit
 
 import (
 	"context"
+	"net/http"
 	"regexp"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // Repo backs the auditEvent table (write + cursor-paginated read).
 type Repo struct{ col *pgdoc.Store }
 
 func NewRepo(db *pgdoc.DB) *Repo { return &Repo{col: db.C("auditEvent")} }
+
+// Indexes serve the log of an organization, of an account, and the operator's view of a project, each newest first. The
+// timestamp is in them for from and to: PostgreSQL looks at it in the index and reads the events of the period only. The
+// table can hold millions of events, so pgdoc.BuildIndexes builds them beside the running portal.
+var Indexes = []pgdoc.Index{
+	{Table: "auditEvent", Name: "organizationId_id", Fields: []pgdoc.IndexField{pgdoc.F("organizationId"), pgdoc.F("_id"), byTime}},
+	{Table: "auditEvent", Name: "actorId_id", Fields: []pgdoc.IndexField{pgdoc.F("actor.id"), pgdoc.F("_id"), byTime}},
+	{Table: "auditEvent", Name: "projectId_id", Fields: []pgdoc.IndexField{pgdoc.F("projectId"), pgdoc.F("_id"), byTime}},
+}
+
+var byTime = pgdoc.IndexField{Field: "timestamp", Kind: pgdoc.KTime}
+
+// queryLimit ends a read of an organization's or an account's log. Filters that match nothing read all its events: three
+// seconds for a million of them, in which everybody else's requests are slower.
+const queryLimit = 10 * time.Second
+
+// ErrTooSlow is the answer after queryLimit. A shorter period helps: it limits what is read (Indexes).
+var ErrTooSlow = httpx.NewError(http.StatusUnprocessableEntity, http.StatusUnprocessableEntity,
+	"The search in the audit log took too long. Choose a shorter period with from and to, or fewer filters")
+
+// find is col.Find, for the log of an organization or an account within queryLimit. An operator's reads have no limit.
+func (r *Repo) find(ctx context.Context, f Filter, q pgdoc.M, docs *[]AuditEvent, opts ...pgdoc.FindOpt) error {
+	if f.Operator || f.OrganizationID == "" && f.ActorID == "" {
+		return r.col.Find(ctx, q, docs, opts...)
+	}
+	limited, cancel := context.WithTimeout(ctx, queryLimit)
+	defer cancel()
+	err := r.col.Find(limited, q, docs, opts...)
+	if err != nil && ctx.Err() == nil && limited.Err() != nil {
+		return ErrTooSlow
+	}
+	return err
+}
 
 // Insert persists an event, stamping the timestamp on write.
 func (r *Repo) Insert(ctx context.Context, ev AuditEvent) error {
@@ -92,11 +127,17 @@ func (f Filter) criteria() pgdoc.M {
 	}
 	if f.From != nil || f.To != nil {
 		ts := pgdoc.M{}
+		bound := func(t time.Time) any {
+			if f.OrganizationID == "" && f.ActorID == "" && f.ProjectID == "" {
+				return t // no index holds it then
+			}
+			return pgdoc.IndexedTime(t)
+		}
 		if f.From != nil {
-			ts["$gte"] = *f.From
+			ts["$gte"] = bound(*f.From)
 		}
 		if f.To != nil {
-			ts["$lte"] = *f.To
+			ts["$lte"] = bound(*f.To)
 		}
 		m["timestamp"] = ts
 	}
@@ -121,7 +162,7 @@ func (r *Repo) Query(ctx context.Context, f Filter, after, before string, limit 
 	if before != "" {
 		q["_id"] = pgdoc.M{"$gt": before}
 		var docs []AuditEvent
-		if err := r.col.Find(ctx, q, &docs, pgdoc.Sort(pgdoc.Asc("_id")), pgdoc.Limit(fetch)); err != nil {
+		if err := r.find(ctx, f, q, &docs, pgdoc.Sort(pgdoc.Asc("_id")), pgdoc.Limit(fetch)); err != nil {
 			return nil, nil, nil, err
 		}
 		hasMore := len(docs) > limit
@@ -144,7 +185,7 @@ func (r *Repo) Query(ctx context.Context, f Filter, after, before string, limit 
 		q["_id"] = pgdoc.M{"$lt": after}
 	}
 	var docs []AuditEvent
-	if err := r.col.Find(ctx, q, &docs, pgdoc.Sort(pgdoc.Desc("_id")), pgdoc.Limit(fetch)); err != nil {
+	if err := r.find(ctx, f, q, &docs, pgdoc.Sort(pgdoc.Desc("_id")), pgdoc.Limit(fetch)); err != nil {
 		return nil, nil, nil, err
 	}
 	var next, prev *string
@@ -163,7 +204,7 @@ func (r *Repo) Query(ctx context.Context, f Filter, after, before string, limit 
 // admin audit export (limit 10000).
 func (r *Repo) QueryAll(ctx context.Context, f Filter, limit int) ([]AuditEvent, error) {
 	out := []AuditEvent{}
-	if err := r.col.Find(ctx, f.criteria(), &out, pgdoc.Sort(pgdoc.Desc("_id")), pgdoc.Limit(int64(limit))); err != nil {
+	if err := r.find(ctx, f, f.criteria(), &out, pgdoc.Sort(pgdoc.Desc("_id")), pgdoc.Limit(int64(limit))); err != nil {
 		return nil, err
 	}
 	f.redact(out)

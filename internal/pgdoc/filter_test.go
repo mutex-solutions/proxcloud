@@ -82,6 +82,10 @@ func TestTranslateTyped(t *testing.T) {
 	if args[0] != "2026-07-06T01:02:03Z" {
 		t.Errorf("time arg: %v", args[0])
 	}
+	sql, args = tr(t, M{"createdAt": M{"$lt": IndexedTime(ts)}})
+	if sql != "pgdoc_ts(doc->>'createdAt') < $1" || args[0] != "2026-07-06T01:02:03Z" {
+		t.Errorf("indexed time: %s %v", sql, args)
+	}
 
 	d := decimal.RequireFromString("10.50")
 	sql, args = tr(t, M{"amount": M{"$gte": d}})

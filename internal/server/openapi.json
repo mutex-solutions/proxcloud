@@ -7223,6 +7223,7 @@
      },
      "400": {"$ref": "#/components/responses/Error"},
      "401": {"$ref": "#/components/responses/Unauthorized"},
+     "422": {"$ref": "#/components/responses/Error"},
      "default": {"$ref": "#/components/responses/Error"}
     },
     "tags": ["account"]
@@ -9361,6 +9362,7 @@
      "400": {"$ref": "#/components/responses/Error"},
      "401": {"$ref": "#/components/responses/Unauthorized"},
      "403": {"$ref": "#/components/responses/Error"},
+     "422": {"$ref": "#/components/responses/Error"},
      "default": {"$ref": "#/components/responses/Error"}
     },
     "tags": ["organizations"]
@@ -9398,6 +9400,7 @@
      },
      "401": {"$ref": "#/components/responses/Unauthorized"},
      "403": {"$ref": "#/components/responses/Error"},
+     "422": {"$ref": "#/components/responses/Error"},
      "default": {"$ref": "#/components/responses/Error"}
     },
     "tags": ["organizations"]

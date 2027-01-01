@@ -20,11 +20,11 @@ func TestMaintenanceJobs(t *testing.T) {
 		}
 		return out
 	}
-	if got := names(maintenanceJobs(nil, nil, nil, nil, nil, nil)); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "dnsNamesPowerDNS", "certificates", "certificatePlaces", "databaseSweep", "databaseUsers", "backupExpiry", "gpuQuotaHolds", "clusterAPIAccess", "networkPeerings"}) {
+	if got := names(maintenanceJobs(nil, nil, nil, nil, nil, nil, nil)); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "dnsNamesPowerDNS", "certificates", "certificatePlaces", "databaseSweep", "databaseUsers", "backupExpiry", "gpuQuotaHolds", "clusterAPIAccess", "networkPeerings", "jobCleanup"}) {
 		t.Errorf("without managed services: %v", got)
 	}
-	jobs := maintenanceJobs(nil, nil, nil, nil, &platformlife.LostMachines{}, &platformlife.VaultJobs{})
-	if got := names(jobs); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "dnsNamesPowerDNS", "certificates", "certificatePlaces", "databaseSweep", "databaseUsers", "backupExpiry", "gpuQuotaHolds", "clusterAPIAccess", "networkPeerings", "platformLostMachines", "vaultSnapshots", "vaultPending", "vaultRevocations", "vaultReminders", "vaultRemovals"}) {
+	jobs := maintenanceJobs(nil, nil, nil, nil, &platformlife.LostMachines{}, &platformlife.VaultJobs{}, nil)
+	if got := names(jobs); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "dnsNamesPowerDNS", "certificates", "certificatePlaces", "databaseSweep", "databaseUsers", "backupExpiry", "gpuQuotaHolds", "clusterAPIAccess", "networkPeerings", "platformLostMachines", "vaultSnapshots", "vaultPending", "vaultRevocations", "vaultReminders", "vaultRemovals", "jobCleanup"}) {
 		t.Fatalf("with managed services: %v", got)
 	}
 	if j := jobs[10]; j.Spec != "45 * * * * *" || j.AtMostFor != 5*time.Minute || j.AtLeastFor != 10*time.Second || j.Fn == nil {
@@ -61,7 +61,7 @@ func TestMaintenanceJobsAreDocumented(t *testing.T) {
 		}
 		return fmt.Sprintf("%ds", d/time.Second)
 	}
-	jobs := maintenanceJobs(nil, nil, nil, nil, &platformlife.LostMachines{}, &platformlife.VaultJobs{})
+	jobs := maintenanceJobs(nil, nil, nil, nil, &platformlife.LostMachines{}, &platformlife.VaultJobs{}, nil)
 	for _, j := range jobs {
 		row := func(line string) bool {
 			c := strings.Split(line, " | ")

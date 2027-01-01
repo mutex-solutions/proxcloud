@@ -91,8 +91,7 @@ func (h *Handler) accountAudit(w http.ResponseWriter, r *http.Request) {
 	}
 	limit := audit.ParseLimit(r.URL.Query().Get("limit"))
 	events, next, prev, err := h.audit.Query(r.Context(), f, after, before, limit)
-	if err != nil {
-		httpx.Err(w, http.StatusInternalServerError, 500, "internal.error")
+	if httpx.WriteError(w, err) {
 		return
 	}
 	httpx.CursorList(w, events, limit, next, prev)

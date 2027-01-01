@@ -1265,7 +1265,8 @@ Each domain registers its own `Routes()` under `/api/v1` (see `AppRouter` in
 `organization:audit`. Both include `CLIENT_AREA`, `VAULT_APP` and `VAULT_NATIVE` events recorded for that organization,
 including previously recorded Vault events. On both routes, `outcome=INTENT` selects records written before a Vault operation
 runs, not its `SUCCESS` or `FAILURE` result. CSV and JSON exports have the same visibility and are capped at 10,000 events.
-`GET /api/v1/account/audit` shows only the caller's `USER_ACCOUNT` events. Operators with `admin:audit:read` can search and
+`GET /api/v1/account/audit` shows only the caller's `USER_ACCOUNT` events. These three routes answer `422` when a search takes
+longer than 10 seconds: send a shorter period with `from` and `to`, or fewer filters. Operators with `admin:audit:read` can search and
 export across interfaces from `/api/v1/admin/audit`; operator-only diagnostics are not returned by customer endpoints.
 
 The portal's version: `GET /api/v1/admin/me` always answers `version` to an operator, and `maintenanceOff: true` while the

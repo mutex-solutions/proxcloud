@@ -22,6 +22,11 @@ type Repo struct {
 	receiptsReady bool
 }
 
+// Indexes serve every read of a profile's bills: the open and the issued one of a cycle at each charge, the lists, the
+// counts of unpaid ones. A profile gets one bill a month, so its status and cycle need no column of their own. Bills are
+// large and each charge writes one: pgdoc.BuildIndexes builds the index without holding those up.
+var Indexes = []pgdoc.Index{{Table: "bill", Name: "billingProfileId", Fields: []pgdoc.IndexField{pgdoc.F("billingProfileId")}}}
+
 func NewRepo(db *pgdoc.DB) *Repo {
 	return &Repo{
 		db:    db,

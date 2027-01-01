@@ -60,6 +60,21 @@ func (r *Repo) ensure(ctx context.Context) error {
 	return nil
 }
 
+// EnsureIndexes creates the indexes of the reads by project (lists, counts, quotas, the charge), by the provider's own id
+// (each sync, for every resource) and by user (key pairs). 12,000 rows take a fifth of a second each, in which writes wait.
+func (r *Repo) EnsureIndexes(ctx context.Context) error {
+	if err := r.ensure(ctx); err != nil {
+		return err
+	}
+	if err := r.resources.EnsureIndex(ctx, "projectId", false, pgdoc.F("projectId")); err != nil {
+		return err
+	}
+	if err := r.resources.EnsureIndex(ctx, "serviceId_externalId", false, pgdoc.F("serviceId"), pgdoc.F("externalId")); err != nil {
+		return err
+	}
+	return r.resources.EnsureIndex(ctx, "userId", false, pgdoc.F("userId"))
+}
+
 // Ensure is ensure for a caller that reads the rows in a transaction of its own: there a missing table is an error, not an empty one.
 func (r *Repo) Ensure(ctx context.Context) error { return r.ensure(ctx) }
 

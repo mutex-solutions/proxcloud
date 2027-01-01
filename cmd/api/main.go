@@ -355,6 +355,11 @@ func run() error {
 	// project — set via a setter).
 	orgH.SetProjectMemberAdder(projectSvc)
 	cloudRepo := cloud.NewRepo(pg)
+	go func() {
+		if err := cloudRepo.EnsureIndexes(ctx); err != nil {
+			log.Warn("ensure cloud resource indexes", "err", err)
+		}
+	}()
 	incidentRepo := pveincident.New(pg, auditSvc) // operator DB records only; no notification dispatcher
 	if err := incidentRepo.Ensure(ctx); err != nil {
 		return fmt.Errorf("ensure PVE incident records: %w", err)
@@ -1923,7 +1928,7 @@ func run() error {
 	}
 	// The maintenance jobs have a scheduler of their own, because turning the other one on also starts billing.
 	maintenance := scheduler.New(lock.New(pg))
-	registerMaintenance(maintenance, maintenanceJobs(dnsCreds, projectH.DNSNames(), projectH, syncJob, lostMachines, vaultJobs), log)
+	registerMaintenance(maintenance, maintenanceJobs(dnsCreds, projectH.DNSNames(), projectH, syncJob, lostMachines, vaultJobs, jobStore), log)
 	if vaultMetering && vaultJobs != nil {
 		// Two short sampling windows bracket each completed UTC hour. Never
 		// qualify an interval across a missing sample or a changed payer.
@@ -2241,6 +2246,14 @@ func run() error {
 	}
 	go serve(appSrv, "app", log, errCh)
 	go serve(mgmtSrv, "mgmt", log, errCh)
+	// After the tables are prepared and the servers run: on a large site the first start of a new version builds for minutes.
+	indexCtx, stopIndexes := context.WithCancel(ctx)
+	indexesDone := make(chan struct{})
+	go func() {
+		defer close(indexesDone)
+		pg.BuildIndexes(indexCtx, log, slices.Concat(audit.Indexes, pricing.Indexes))
+	}()
+	defer func() { stopIndexes(); <-indexesDone }()
 	// CSI gateway for tenant clusters' proxmox-csi controllers: its own TLS listener, never the public port or the mgmt
 	// one (/debug/* there has no auth). Off unless an address is configured.
 	var csiSrv *http.Server
@@ -2536,7 +2549,7 @@ func registerMaintenance(s *scheduler.Scheduler, jobs []scheduler.Job, log *slog
 
 // maintenanceJobs are the portal's own upkeep, which every site needs. A job belongs here only when it charges nothing and
 // starts no charge. lostMachines and vaultJobs are nil on a portal without managed services.
-func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, projectH *project.Handler, upkeep *syncjob.Job, lostMachines *platformlife.LostMachines, vaultJobs *platformlife.VaultJobs) []scheduler.Job {
+func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, projectH *project.Handler, upkeep *syncjob.Job, lostMachines *platformlife.LostMachines, vaultJobs *platformlife.VaultJobs, queue *durablejobs.Store) []scheduler.Job {
 	// A job for each group of zones: one that hangs on a DNS server skips no run of the other.
 	sweep := func(group string) func(context.Context) {
 		return func(ctx context.Context) { dnsNames.Sweep(ctx, group) }
@@ -2566,7 +2579,7 @@ func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, 
 			scheduler.Job{Name: "vaultRemovals", Spec: scheduler.VaultRemovalsSpec, AtMostFor: 50 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.FinishVaultRemovals},
 		)
 	}
-	return jobs
+	return append(jobs, scheduler.Job{Name: "jobCleanup", Spec: scheduler.JobCleanupSpec, AtMostFor: 4 * time.Minute, AtLeastFor: 10 * time.Second, Fn: queue.Cleanup})
 }
 
 const projectDeletionBudget = 30 * time.Minute

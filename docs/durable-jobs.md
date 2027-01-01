@@ -384,14 +384,19 @@ use exponential backoff plus jitter, bounded below15m. Invalid payloads become d
 immediately; transient handler failure/crash exhausts to dead. Errors stored in the
 queue are fixed safe classifications, not raw provider strings/credentials.
 
-`Store.Prune(keep)` removes at most500 **succeeded** rows per call, minimum24h;
-recommended keep7d and operator-controlled periodic invocation. It is not an
-implicit admin deletion API. Dead letters, independent financial receipts and
+The [maintenance job](jobs-scheduling.md#maintenance-jobs) `jobCleanup` deletes **succeeded** charges and self-tests 24 hours
+after they ended, every five minutes, with `Store.Prune` in batches of 500 until none is due. 1,000 billing profiles that
+are charged each minute make 1.44 million rows a day, about 0.9 GB with their indexes; a busy 4-CPU PostgreSQL deleted 6,000
+rows a second, against the 17 a second that arrive. Before v0.20.0 nothing called it, so the first runs after an upgrade delete
+the whole history, more than a million rows each. Finished jobs of the other kinds stay: there are few, and their runners
+look at them. Dead letters, independent financial receipts and
 replay audits are never automatically deleted. Deleting financial receipts while
 allowing historical publication/replay loses dedupe protection; archive and reconcile
 under a separate approved retention policy first. Unresolved dead billing jobs block
 invoice issuance and must not be hidden by deleting evidence.
 
+A claim takes an expired lease first, then the pending job that is due longest, each as the first free row of its
+partial index (for `dbaas.image.rebuild/v1` a due rollout check comes before both).
 Partial indexes cover pending schedule, running expiry, financial profile backlog
 and succeeded/dead completion; unique `(kind,key)` covers publication. Monitor queue
 age/counts, dead rows, `pg_stat_user_tables.n_dead_tup`, autovacuum/analyze times,

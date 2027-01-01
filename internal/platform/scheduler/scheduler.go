@@ -127,6 +127,8 @@ const (
 	ClusterAPIAccessSpec = "55 * * * * *"
 	// NetworkPeeringsSpec retries applying, withdrawing and checking peering rules every minute.
 	NetworkPeeringsSpec = "45 * * * * *"
+	// JobCleanupSpec: every five minutes, a maintenance job: finished charges leave the job queue.
+	JobCleanupSpec = "45 1/5 * * * *"
 	// VaultSnapshotsSpec checks six-hour due times and age alarms every 15 minutes.
 	VaultSnapshotsSpec = "5 12/15 * * * *"
 	// VaultRemovalsSpec goes on with the confirmed removals of project Vaults.
