@@ -27,9 +27,8 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/platform-configuration/default", h.getDefault)
 }
 
-// getDefault returns the default platform configuration:
-// return the default config DTO, or (when none is configured) a redirect to the
-// admin onboarding flow, unless project metrics are on. regions are included only for authenticated callers.
+// getDefault returns the default configuration or redirects to admin onboarding.
+// The public project metrics flag is independent of stored configuration.
 func (h *Handler) getDefault(w http.ResponseWriter, r *http.Request) {
 	cfg, err := h.repo.FindDefault(r.Context())
 	if err != nil {
@@ -37,12 +36,15 @@ func (h *Handler) getDefault(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cfg == nil {
+		redirect := h.adminURL + "/onboarding"
 		if !h.metrics {
-			httpx.Redirect(w, h.adminURL+"/onboarding")
+			httpx.Redirect(w, redirect)
 			return
 		}
-		// The switch is no part of the stored document: a site without one still has to show the guide.
-		cfg = &PlatformConfiguration{}
+		httpx.Raw(w, http.StatusOK, httpx.Response[map[string]bool]{
+			RedirectURL: &redirect, Data: &map[string]bool{"projectMetrics": true},
+		})
+		return
 	}
 	// This is a public path; an authenticated caller carries a non-empty Sub.
 	authenticated := httpx.RC(r.Context()).Sub != ""

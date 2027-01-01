@@ -88,7 +88,7 @@ spec:
       # The names that the alerts and the dashboard use, as in deploy/monitoring/scrape.yaml.
       relabelings:
         - {targetLabel: job, replacement: proxcloud-api}
-        - {targetLabel: site, replacement: {{ .Release.Namespace | quote }}}
+        - {targetLabel: site, replacement: {{ printf "%s/%s" .Release.Namespace .Release.Name | quote }}}
 {{- end }}
 {{- if $rule.enabled }}
 ---

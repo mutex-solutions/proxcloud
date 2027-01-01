@@ -25,8 +25,10 @@ the drill end by itself, and keep the sessions in the token files fresh until th
 
 - Two API replicas on one primary database, both with the scheduled jobs on, the metrics listener, project metrics and, for
   `traces`, an OTLP endpoint that is the address of this machine, without sampling.
-- One Proxmox provider and two projects of two different customers, both with access to it. For `billing` a server that
-  runs in the first project. Neither project may have functions, runners or a Vault then: their bills get new rows by themselves.
+- One Proxmox provider and two projects of two different customers, both with access to it. For `customer-scrape`, make a
+  database, Kubernetes cluster and load balancer in project A. The drill creates its own test server to measure there.
+  For `billing`, keep a separate server running in project A. Neither project may have functions, runners or a Vault then:
+  their bills get new rows by themselves.
 
 ## Settings
 
@@ -58,7 +60,7 @@ made. Its output is never shown.
 | Variable | Needed for | What it does |
 |---|---|---|
 | `DRILL_SQL` | `facts`, `suspension`, `billing`, `default-off` | Reads SQL from its input and prints the rows with tabs, for example `psql -X -q -A -t -F "$(printf '\t')" "$DSN"` |
-| `DRILL_LOAD` | `customer-scrape`, optional | Loads the CPUs of the server whose ID and name are `$1` and `$2` for about five minutes, in the background |
+| `DRILL_LOAD` | `customer-scrape` | Loads the CPUs of the server whose ID and name are `$1` and `$2` for about five minutes, in the background |
 | `DRILL_LOCK_SAMPLES` | `billing` | Locks the table `server_use` and keeps the lock for two hours, in a session with the application name `$1`, for example `psql "$DSN" -c "SET application_name='$1'; BEGIN; LOCK TABLE server_use IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(7200)"`. The drill ends the session of that name and no other. Use the database and role of `DRILL_SQL`. |
 | `DRILL_BLOCK_PROVIDER`, `DRILL_UNBLOCK_PROVIDER` | `alerts` | Block and free the way from both replicas to Proxmox |
 | `DRILL_SWITCH_OFF`, `DRILL_SWITCH_ON` | `default-off` | Remove the settings of the metrics, traces and project metrics from both replicas and restart them; set them again |

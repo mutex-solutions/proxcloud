@@ -74,7 +74,7 @@ func TestProjectMetricsLifecycle(t *testing.T) {
 	}
 	base := "/project/" + p.ID
 	tokens, path, accounts := base+"/access-tokens", base+"/metrics", base+"/service-accounts"
-	checkInit := func(enabled bool) {
+	checkInit := func(enabled, configured bool) {
 		t.Helper()
 		code, body := f.do("owner", "GET", "/init/"+p.ID, "")
 		var result struct{ Data map[string]any }
@@ -95,16 +95,19 @@ func TestProjectMetricsLifecycle(t *testing.T) {
 		if w.Code != 200 || strings.Contains(w.Body.String(), `"projectMetrics":true`) != enabled || strings.Contains(w.Body.String(), "projectMetrics") != enabled {
 			t.Errorf("public configuration: %d %s, enabled = %t", w.Code, w.Body, enabled)
 		}
+		if strings.Contains(w.Body.String(), `"redirectUrl":"/onboarding"`) == configured {
+			t.Errorf("public configuration: %s, configured = %t", w.Body, configured)
+		}
 	}
-	checkInit(false)
+	checkInit(false, false)
 	f.want("owner", "GET", path, "", 404)
 	if code, body := f.do("owner", "POST", tokens, metricsTokenRequest); code != 403 || !strings.Contains(body, "The operator has not enabled project metrics.") {
 		t.Fatalf("off: create answered %d", code)
 	}
 	f.projH.SetProjectMetrics(true)
-	checkInit(true) // a site without a stored configuration
+	checkInit(true, false) // a site without a stored configuration
 	mustInsert(t, f.db, "platformConfiguration", pgdoc.M{"_id": "cfg", "defaultConfiguration": true})
-	checkInit(true)
+	checkInit(true, true)
 	f.want("owner", "POST", accounts, metricsTokenRequest, 400)
 	router := metricsRouter(f.projH)
 	get := func(tok issuedAccountToken, path string, want int) *httptest.ResponseRecorder {
@@ -129,11 +132,22 @@ func TestProjectMetricsLifecycle(t *testing.T) {
 	get(first, base+"/resources/counts", 403)
 	get(first, base+"/access-tokens", 403)
 	get(first, "/project/"+other.ID+"/metrics", 404)
-	for id, projectID := range map[string]string{"ours": p.ID, "theirs": other.ID} {
+	foreignOrg := f.org("other organization", map[string]string{"outsider": rbac.RoleOwner})
+	foreign, err := f.projSvc.CreateProject(ctx, "outsider", "foreign", foreignOrg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignBase := "/project/" + foreign.ID
+	foreignToken := f.metricsToken("outsider", foreignBase+"/access-tokens")
+	get(foreignToken, foreignBase+"/metrics", 200)
+	get(first, foreignBase+"/metrics", 404)
+	get(foreignToken, path, 404)
+	f.want("outsider", "GET", path, "", 404)
+	for id, projectID := range map[string]string{"ours": p.ID, "theirs": other.ID, "foreign": foreign.ID} {
 		mustInsert(t, f.db, "cloudResource", cloud.CloudResource{ID: id, Type: cloud.TypeServer, ProjectID: projectID, Region: "r", Data: pgdoc.M{"server": pgdoc.M{"name": "same", "status": "ACTIVE"}}})
 	}
 	body := get(first, path, 200).Body.String()
-	if strings.Contains(body, other.ID) || strings.Contains(body, "theirs") || !strings.Contains(body, `resource_id="ours"`) || strings.Count(body, `name="same"`) != 1 {
+	if strings.Contains(body, other.ID) || strings.Contains(body, foreign.ID) || !strings.Contains(body, `resource_id="ours"`) || strings.Count(body, `name="same"`) != 1 {
 		t.Fatal("scrape mixed projects")
 	}
 	for _, level := range []string{"read", "manage", "full"} {
@@ -153,7 +167,7 @@ func TestProjectMetricsLifecycle(t *testing.T) {
 		t.Fatalf("second replica: %d", w.Code)
 	}
 	f.projH.SetProjectMetrics(false)
-	checkInit(false)
+	checkInit(false, true)
 	get(first, path, 404)
 	if code, list := f.do("owner", "GET", tokens, ""); code != 200 || !strings.Contains(list, first.ID) || strings.Contains(list, first.Token) {
 		t.Fatal("token metadata unavailable or leaked while off")
@@ -212,6 +226,14 @@ func TestProjectMetricsLifecycle(t *testing.T) {
 	if n, err := store.Count(ctx, pgdoc.M{"projectId": p.ID}); err != nil || n != 0 {
 		t.Fatalf("deleted project kept %d tokens: %v", n, err)
 	}
+	get(foreignToken, foreignBase+"/metrics", 200)
+	if err := f.projects.Delete(ctx, foreign.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.orgSvc.DeleteOrganization(ctx, foreignOrg, "outsider"); err != nil {
+		t.Fatal(err)
+	}
+	get(foreignToken, foreignBase+"/metrics", 401)
 }
 
 type stalledScrapeWriter struct {

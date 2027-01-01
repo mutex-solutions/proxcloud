@@ -28,7 +28,7 @@ proxcloud_truncated 0
 			DatabaseDisk: map[string]any{"storage_gib": 20.0, "replicas": 1.0, "state": "ok", "used_percent": 36.0, "read_at": now.Format(time.RFC3339), "message": "planted-message"}},
 		{ProjectID: "p", ID: "c", Region: "r", Type: cloud.TypeKubernetesCluster, Data: map[string]any{"cluster": map[string]any{
 			"name": "workers", "status": "PENDING", "endpoint": "cluster.invalid", "node_groups": []any{
-				map[string]any{"replicas": 1.0, "ready_replicas": 0.0}, map[string]any{"replicas": 2.0, "ready_replicas": 2.0}}}}},
+				map[string]any{"count": 1.0, "replicas": 1.0, "ready_replicas": 0.0}, map[string]any{"count": 4.0, "replicas": 2.0, "ready_replicas": 2.0}}}}},
 		{ProjectID: "p", ID: "d", Region: "r", Type: cloud.TypeLoadBalancer, Data: map[string]any{"loadbalancer": map[string]any{"name": "edge", "status": "DOWN", "statusMessage": "planted-message"}}},
 	}
 	want := `# HELP proxcloud_resource_info Resource display name.
@@ -48,7 +48,7 @@ proxcloud_resource_state{project_id="p",resource_id="d",region="r",type="load_ba
 proxcloud_database_disk_used_ratio{project_id="p",resource_id="b",region="r",type="database"} 0.36
 # HELP proxcloud_cluster_nodes_desired Desired worker nodes in the cluster.
 # TYPE proxcloud_cluster_nodes_desired gauge
-proxcloud_cluster_nodes_desired{project_id="p",resource_id="c",region="r",type="cluster"} 3
+proxcloud_cluster_nodes_desired{project_id="p",resource_id="c",region="r",type="cluster"} 5
 # HELP proxcloud_cluster_nodes_ready Ready worker nodes in the cluster.
 # TYPE proxcloud_cluster_nodes_ready gauge
 proxcloud_cluster_nodes_ready{project_id="p",resource_id="c",region="r",type="cluster"} 2
@@ -90,18 +90,23 @@ func TestProjectMetricsOmissions(t *testing.T) {
 	if renderProjectMetrics(rows, nil, now) != renderProjectMetrics(nil, nil, now) {
 		t.Error("published a hidden or malformed row")
 	}
-	group := map[string]any{"replicas": 0.0}
-	cluster := map[string]any{"node_groups": []any{map[string]any{"replicas": 0, "ready_replicas": 1}, group}}
+	group := map[string]any{"count": 0.0}
+	cluster := map[string]any{"node_groups": []any{map[string]any{"count": 0, "ready_replicas": 1}, group}}
 	row := cloud.CloudResource{ID: "c", ProjectID: "p", Region: "r\n\"\\", Type: cloud.TypeKubernetesCluster, Data: map[string]any{"cluster": cluster}}
 	got := renderProjectMetrics([]cloud.CloudResource{row}, nil, now)
 	if !strings.Contains(got, `proxcloud_cluster_nodes_desired{project_id="p",resource_id="c",region="r\n\"\\",type="cluster"} 0`) || strings.Contains(got, "nodes_ready") {
 		t.Errorf("partial groups: %s", got)
 	}
 	for _, invalid := range []any{nil, -1, 1.5, "2", true, 1e50, []any{}} {
-		group["replicas"] = invalid
+		group["count"] = invalid
 		if strings.Contains(renderProjectMetrics([]cloud.CloudResource{row}, nil, now), "nodes_") {
 			t.Errorf("accepted count %v", invalid)
 		}
+	}
+	group["autoscale"], group["count"], group["replicas"], group["ready_replicas"] = true, 2.0, 3.0, 2.0
+	got = renderProjectMetrics([]cloud.CloudResource{row}, nil, now)
+	if strings.Contains(got, "nodes_desired") || !strings.Contains(got, `proxcloud_cluster_nodes_ready{project_id="p",resource_id="c",region="r\n\"\\",type="cluster"} 3`) {
+		t.Errorf("autoscaling group: %s", got)
 	}
 }
 

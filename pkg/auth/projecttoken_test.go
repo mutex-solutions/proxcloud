@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -15,7 +16,9 @@ import (
 func TestMetricsTokenRoute(t *testing.T) {
 	a := New(nil)
 	a.SetRealms([]Realm{{Name: "main", IssuerURI: "customer"}})
-	a.SetProjectTokenLookup(func(context.Context, string) (string, httpx.ProjectToken, func(), error) {
+	var lookupDeadline time.Time
+	a.SetProjectTokenLookup(func(ctx context.Context, _ string) (string, httpx.ProjectToken, func(), error) {
+		lookupDeadline, _ = ctx.Deadline()
 		return "member", httpx.ProjectToken{ProjectID: "p", Level: "metrics"}, nil, nil
 	})
 	r := chi.NewRouter()
@@ -40,7 +43,15 @@ func TestMetricsTokenRoute(t *testing.T) {
 		req := httptest.NewRequest(tc.method, "/api/v1/project/"+tc.path, nil)
 		req.Header.Set("Authorization", "Bearer pct_"+strings.Repeat("a", 40))
 		w := httptest.NewRecorder()
+		started := time.Now()
 		r.ServeHTTP(w, req)
+		if tc.method == "GET" && strings.HasSuffix(tc.path, "/metrics") {
+			if lookupDeadline.Before(started) || lookupDeadline.After(time.Now().Add(ProjectMetricsTimeout)) {
+				t.Errorf("%s: token lookup is not bounded by the scrape timeout", tc.path)
+			}
+		} else if !lookupDeadline.IsZero() {
+			t.Errorf("%s %s: scrape deadline applied to another route", tc.method, tc.path)
+		}
 		if w.Code != tc.want {
 			t.Errorf("%s %s: %d, want %d", tc.method, tc.path, w.Code, tc.want)
 		}

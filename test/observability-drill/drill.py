@@ -372,37 +372,50 @@ class Drill:
         status = self.http(f"{self.api[0]}/api/v1/project/{self.a}/resources/counts", token)[0]
         check(status == 403, f"a token of the level metrics reads the resource counts: {status}, not 403")
 
-        server = self.server() if self.env.get("DRILL_SERVER_FILE") else None
+        self.need("DRILL_SERVER_FILE", "DRILL_LOAD")
+        server = self.server()
 
-        def states():
+        def samples():
             status, text = self.scrape(token, self.a)
             check(status == 200, f"the scrape answered {status}")
-            return {(labels[1], labels[4]) for labels in parse(text).get("proxcloud_resource_state", ())}
+            return parse(text)
+
+        def states(reading):
+            return {(labels[1], labels[4]) for labels in reading.get("proxcloud_resource_state", ())}
 
         def same():
             listed = set()
             for kind, field in TYPES.items():
+                group = set()
                 for row in self.call("CUSTOMER_A", "POST", f"/project/{self.a}/resource?type={kind}") or ():
                     data = (row.get("data") or {}).get(field) or {}
                     # Left out by the scrape: what is still built, and the machines of a load balancer.
                     if data.get("status") not in (None, "", "BUILD") and not data.get("loadBalancerId"):
-                        listed.add((row["id"], STATES.get(data["status"], "other")))
-            if not listed:
-                raise Skip("project A has no resource to compare: make one, or set DRILL_SERVER_FILE")
-            return listed == states()
+                        group.add((row["id"], STATES.get(data["status"], "other")))
+                if not group:
+                    raise Skip(f"project A has no {kind} resource to compare")
+                listed |= group
+            return listed == states(samples())
         self.wait("the states are those of the resource list", 3 * MINUTE, same, 15)
-        if not server:
-            self.notes.append("CPU and memory not checked: set DRILL_SERVER_FILE")
-            return
-        cpu = lambda: {k[1]: v for k, v in parse(self.scrape(token, self.a)[1]).get("proxcloud_server_cpu_usage_ratio", {}).items()}.get(server["id"])  # noqa: E731
-        self.wait("the new server has figures", 5 * MINUTE, lambda: cpu() is not None, 15)
-        if self.env.get("DRILL_LOAD"):
-            self.owner("DRILL_LOAD", server["id"], server["name"])
-            self.wait("the CPU figure rises above 0.5 under load", 5 * MINUTE, lambda: (cpu() or 0) > 0.5, 15)
-        else:
-            self.notes.append("CPU under load not checked: set DRILL_LOAD")
+
+        def use(reading):
+            return tuple(next((v for labels, v in reading.get("proxcloud_server_" + metric, {}).items() if labels[1] == server["id"]), None)
+                         for metric in ("cpu_usage_ratio", "memory_used_bytes", "memory_total_bytes"))
+
+        def measured():
+            figures = use(samples())
+            return figures if None not in figures else None
+
+        before, _, _ = self.wait("the new server has CPU and memory figures", 5 * MINUTE, measured, 15)
+        self.owner("DRILL_LOAD", server["id"], server["name"])
+        self.wait("the CPU figure rises above 0.5 under load", 5 * MINUTE, lambda: (use(samples())[0] or 0) > max(0.5, before), 15)
         self.call("CUSTOMER_A", "POST", server["path"] + "/action", {"action": "STOP"})
-        self.wait("the stopped server has no figures and is stopped", 8 * MINUTE, lambda: cpu() is None and (server["id"], "stopped") in states(), 15)
+
+        def stopped():
+            reading = samples()
+            return use(reading) == (None, None, None) and (server["id"], "stopped") in states(reading)
+
+        self.wait("the stopped server has no CPU or memory figures and is stopped", 8 * MINUTE, stopped, 15)
 
     def suspension(self):
         """suspended: the scrape works, a new token is refused; deleted: refused at once, no token or figure left"""

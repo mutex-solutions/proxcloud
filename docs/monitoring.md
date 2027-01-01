@@ -81,8 +81,12 @@ api:
    PrometheusRule CRDs first and match the namespace and labels of both to your
    Prometheus selectors. The monitor reads the bearer from the same Secret,
    verifies the Service name over TLS and limits each scrape to 20,000 samples.
-   It names the job `proxcloud-api` and gives each series the label `site` with
-   the namespace of the release. `prometheusRule` loads the [alerts](#alerts).
+   For a private CA, add its certificate to the Prometheus container's trust store
+   before enabling the monitor, or use the manual scrape configuration with
+   `tls_config.ca_file` instead. The monitor names the job `proxcloud-api` and
+   sets `site` to `<namespace>/<release>`. If one Prometheus watches multiple
+   clusters with identical namespace and release names, give those targets distinct
+   `site` labels. `prometheusRule` loads the [alerts](#alerts).
    Without the Operator, omit both and [scrape each replica](#scrape-each-replica)
    using the Service endpoints and `tls_config.server_name` set to that name.
 5. In Prometheus **Targets**, check that every ready API pod is **UP** and
@@ -110,8 +114,18 @@ api:
 3. For traces, create `otel.env` (mode `0600`) with one setting per line,
    starting with `OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example.org:4318`.
    Add [headers and sampling settings](configuration.md#operator-traces) as
-   needed and append `:compose.otel.yaml` to `COMPOSE_FILE`. For project
-   scrapes set `PROJECT_METRICS_ENABLED=true` in `.env`; no overlay is needed.
+   needed and append `:compose.otel.yaml` to `COMPOSE_FILE`. For a private CA,
+   append a local override file after `compose.otel.yaml`:
+
+   ```yaml
+   services:
+     api:
+       volumes:
+         - /absolute/path/to/collector-ca.pem:/etc/proxcloud/collector-ca.pem:ro
+   ```
+
+   In `otel.env`, set `OTEL_EXPORTER_OTLP_CERTIFICATE=/etc/proxcloud/collector-ca.pem`.
+   For project scrapes set `PROJECT_METRICS_ENABLED=true` in `.env`; no overlay is needed.
 4. Run `./proxcloud-up.sh install` again to apply the changes. Use the
    [scrape example](#scrape-each-replica) with this host's private target on
    port 9464, the token file and the issuing CA. Reload Prometheus and check
@@ -352,7 +366,7 @@ long. After 30 minutes they are [no longer billed](billing.md#metering-staleness
 
 *First look:* open the provider in the operator console. It names the projects that wait and the cause, such as a locked
 VM or an offline node. If all projects wait, check that the API reaches Proxmox and that `pveStateSync` runs. The label
-`provider_id` is in the address of the provider's page, and the dashboard has the names. *Clears* with the next good
+`provider_id` is in the address of the provider's page. Look up the name and region in `proxcloud_provider_info`. *Clears* with the next good
 sample, taken every minute.
 
 ### ProxCloudChargeNotRunning

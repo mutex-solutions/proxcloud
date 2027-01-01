@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -16,6 +17,9 @@ import (
 
 // This form can never be a pk.sk or a JWT. Older servers have neither a verifier nor a table for it.
 var projectTokenRe = regexp.MustCompile(`^pct_[0-9a-f]{40}$`)
+
+// ProjectMetricsTimeout bounds the authenticated reads of a project scrape, including token lookup.
+const ProjectMetricsTimeout = 5 * time.Second
 
 // ProjectTokenLookup resolves the digest of a live token. An unknown or expired token has no subject.
 type ProjectTokenLookup func(context.Context, string) (sub string, token httpx.ProjectToken, used func(), err error)
@@ -41,7 +45,24 @@ func (a *Authenticator) projectToken(w http.ResponseWriter, r *http.Request, raw
 		unauthorized(w)
 		return
 	}
+	// Only the MCP transport is exempt. Each tool sends the bearer through here again for its own REST request.
+	mcp := r.Method == http.MethodPost && routePath(r) == "/mcp"
+	var target, key string
+	var match chi.Context
+	if !mcp {
+		target, key = projectTokenRoute(r, &match)
+	}
+	scrape := r.Method == http.MethodGet && match.RoutePattern() == "/api/v1/project/{id}/metrics"
+	if scrape {
+		ctx, cancel := context.WithTimeout(r.Context(), ProjectMetricsTimeout)
+		defer cancel()
+		r = r.WithContext(ctx)
+	}
 	sub, token, used, err := lookup(r.Context(), HashClientKeySecret(raw))
+	if scrape && (err != nil || r.Context().Err() != nil) {
+		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Project metrics are unavailable.")
+		return
+	}
 	if httpx.WriteError(w, httpx.AccessUnchecked(err)) {
 		return
 	}
@@ -49,14 +70,9 @@ func (a *Authenticator) projectToken(w http.ResponseWriter, r *http.Request, raw
 		unauthorized(w)
 		return
 	}
-	token.ReadRequest = patReadAllowed(r)
+	token.ReadRequest, token.ScrapeRequest = patReadAllowed(r), scrape
 	rc := &httpx.RequestContext{Sub: sub, Issuer: issuer, PAT: true, ProjectToken: &token}
-	// Only the MCP transport is exempt. Each tool sends the bearer through here again for its own REST request.
-	mcp := r.Method == http.MethodPost && routePath(r) == "/mcp"
 	if !mcp {
-		match := chi.NewRouteContext()
-		target, key := projectTokenRoute(r, match)
-		token.ScrapeRequest = r.Method == http.MethodGet && match.RoutePattern() == "/api/v1/project/{id}/metrics"
 		d := rbac.Decide(rbac.Facts{Token: &token, Project: &rbac.ProjectFacts{ID: target}}, key)
 		if !d.WithinToken {
 			switch {

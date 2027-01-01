@@ -462,7 +462,7 @@ The public `GET /api/v1/platform-configuration/default` has the same field, whic
 Create a [project token](#project-tokens) with `{"name":"prometheus","level":"metrics"}` and use the returned `token` as the bearer.
 Use a [service account](#project-service-accounts) with level `read` for monitoring that should continue when the issuer leaves.
 `metrics` requires `project:cloud_resource:read` and grants only the scrape. `read`, `manage` and `full` tokens can also scrape.
-When the switch is off, the scrape returns `404`, creating a `metrics` token returns `403`, and you can still list and revoke tokens.
+When the switch is off, an authorized scrape returns `404`, creating a `metrics` token returns `403`, and you can still list and revoke tokens. A missing or invalid bearer still returns `401`.
 Suspended projects still serve reads but refuse new tokens. Scrapes stop when deletion is scheduled.
 
 The response is Prometheus text (`text/plain; version=0.0.4; charset=utf-8`), not JSON. All series are gauges.
@@ -474,7 +474,7 @@ The `proxcloud_server_*` series and `proxcloud_sample_timestamp_seconds` have no
 | `proxcloud_resource_info` | `1` with the additional label `name` (up to 128 characters, without control characters). |
 | `proxcloud_resource_state` | `1` with `state` set to `running` (ACTIVE, READY), `stopped` (SHUTOFF, PAUSED, SUSPENDED, DOWN), `error` (ERROR, DEGRADED) or `other`. |
 | `proxcloud_database_disk_used_ratio` | Disk usage as a fraction of capacity for supported databases with a current reading. |
-| `proxcloud_cluster_nodes_desired`, `proxcloud_cluster_nodes_ready` | Sums of `replicas` and `ready_replicas` across node groups. A missing count omits that sum. |
+| `proxcloud_cluster_nodes_desired`, `proxcloud_cluster_nodes_ready` | Sums of the configured worker counts and the observed ready counts, respectively. Missing counts omit the corresponding sum. The desired total is absent if any group autoscales: the portal stores its minimum and live size, not the autoscaler's current target. |
 | `proxcloud_server_cpu_usage_ratio` | CPU use of a running server, from 0 to 1 of all its vCPUs. |
 | `proxcloud_server_vcpus` | vCPUs of a running server. |
 | `proxcloud_server_memory_used_bytes`, `proxcloud_server_memory_total_bytes` | Memory in use as Proxmox reports it, and the memory of the server. Without a guest agent or a balloon driver in the guest, the used figure includes the guest's cache. |

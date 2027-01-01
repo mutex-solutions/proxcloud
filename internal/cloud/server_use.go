@@ -121,6 +121,9 @@ func (r *Repo) ServerUseOf(ctx context.Context, projectID string, servers []Clou
 			service, external = append(service, servers[i].ServiceID), append(external, servers[i].ExternalID)
 		}
 	}
+	if len(service) == 0 {
+		return nil, nil
+	}
 	rows, err := r.db.Pool.Query(ctx, `SELECT service_id, external_id, uuid, project_id, at, cpu, vcpus, mem, maxmem, uptime
 		FROM server_use WHERE project_id = $1 AND at >= now() - interval '5 minutes'
 		AND (service_id, external_id) IN (SELECT * FROM unnest($2::text[], $3::text[]))

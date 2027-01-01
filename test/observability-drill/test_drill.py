@@ -27,6 +27,8 @@ FAULTS = {
     "token reads other projects": ("customer-scrape", "token of project B reads project A"),
     "token reads more": ("customer-scrape", "resource counts"),
     "state stands": ("customer-scrape", "stopped server"),
+    "no memory figures": ("customer-scrape", "CPU and memory figures"),
+    "CPU stuck high": ("customer-scrape", "CPU figure rises"),
     "tokens stay": ("suspension", "deleted project"),
     "figures stay": ("suspension", "deleted project"),
     "lock drops a charge": ("billing", "not the same ones"),
@@ -122,10 +124,16 @@ class DrillTests(unittest.TestCase):
         missing = ("DRILL_SQL", "DRILL_SERVER_FILE", "DRILL_BLOCK_PROVIDER", "DRILL_OLD_VERSION", "DRILL_LOAD")
         code, text, lab = self.play(change=dict.fromkeys(missing, ""))
         self.assertEqual(code, 0, text)
-        self.assertRegex(text, r"(?m)^SKIP  customer-scrape: project A has no resource")
+        self.assertRegex(text, r"(?m)^SKIP  customer-scrape: set DRILL_SERVER_FILE")
         self.assertRegex(text, r"(?m)^SKIP  facts: set DRILL_SQL$")
         self.assertRegex(text, r"(?m)^SKIP  alerts: set DRILL_BLOCK_PROVIDER$")
         self.assertRegex(text, r"(?m)^PASS  revocation")
+        self.clean(lab, text)
+
+    def test_a_server_alone_does_not_prove_customer_scrapes(self):
+        code, text, lab = self.play("only servers", "customer-scrape")
+        self.assertEqual(code, 0, text)
+        self.assertRegex(text, r"^SKIP  customer-scrape: project A has no DATABASE_CLUSTER resource")
         self.clean(lab, text)
 
     def test_a_create_without_an_answer_is_found_and_taken_back(self):

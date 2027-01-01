@@ -11,7 +11,7 @@ Your operator must have switched project metrics on. If you do not see the level
 | `proxcloud_resource_info` | Always 1. The label `name` has the name of the resource. | The project’s resource list |
 | `proxcloud_resource_state` | Always 1. The label `state` is `running`, `stopped`, `error` or `other`. | The last known status of the resource |
 | `proxcloud_database_disk_used_ratio` | Used part of the disk, from 0 to 1 | The last disk reading of a PostgreSQL, FerretDB or MariaDB database, where the location measures disks |
-| `proxcloud_cluster_nodes_desired` | Number of worker nodes you asked for | The node groups of the cluster |
+| `proxcloud_cluster_nodes_desired` | Configured number of worker nodes. Absent if any node group autoscales. | The node groups of the cluster |
 | `proxcloud_cluster_nodes_ready` | Number of worker nodes that are ready | The node groups of the cluster |
 | `proxcloud_server_cpu_usage_ratio` | CPU use of a running server, from 0 to 1 of all its vCPUs | The last reading of the server |
 | `proxcloud_server_vcpus` | Number of vCPUs of a running server | The last reading of the server |
@@ -76,7 +76,13 @@ A database disk that is more than 80 % full:
 proxcloud_database_disk_used_ratio > 0.8
 ```
 
-A cluster with fewer ready nodes than you asked for:
+A running server using more than 90% of its vCPUs:
+
+```text
+proxcloud_server_cpu_usage_ratio > 0.9
+```
+
+A cluster with fixed-size groups and fewer ready nodes than you asked for:
 
 ```text
 proxcloud_cluster_nodes_ready < proxcloud_cluster_nodes_desired

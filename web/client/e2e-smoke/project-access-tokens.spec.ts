@@ -131,12 +131,13 @@ test("an API address with a slash at its end: the requests and the Prometheus jo
   await page.getByRole("radio", { name: /^Metrics/ }).check()
   expect((await create(page)).level).toBe("metrics")
   await expect(page.getByRole("region", { name: "Prometheus job" })).toContainText("metrics_path: /api/v1/project/p1/metrics")
+  await expect(page.getByRole("dialog")).toContainText("add only the job under that key")
   expect(calls).toContain("GET /init/p1")
   expect(calls.filter((c) => c.includes("//"))).toEqual([])
   // The guide opens in a tab of its own, which has no session: it asks the public configuration whether the site has metrics.
   await page.context().route(`${api}/platform-configuration/default`, (route) => {
     expect(route.request().headers().authorization).toBeUndefined()
-    return route.fulfill({ headers, json: { data: { id: "default", projectMetrics: true } } })
+    return route.fulfill({ headers, json: { redirectUrl: "/onboarding", data: { projectMetrics: true } } })
   })
   const [guide] = await Promise.all([page.waitForEvent("popup"), page.getByRole("link", { name: "Project metrics guide" }).click()])
   await expect(guide.getByRole("heading", { level: 1, name: "Project metrics for Prometheus" })).toBeVisible()
