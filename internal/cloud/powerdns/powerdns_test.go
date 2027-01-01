@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -326,5 +328,46 @@ func TestRecordName(t *testing.T) {
 		if _, err := recordName("example.org.", in); !errors.Is(err, ErrZone) {
 			t.Errorf("%s: %v", in, err)
 		}
+	}
+}
+
+func TestRecordLimits(t *testing.T) {
+	const zone = "example.org."
+	full := make([]RRSet, maxZoneSets+1)
+	for i := range full {
+		full[i] = RRSet{Name: fmt.Sprintf("name%d.%s", i, zone), Type: "TXT", Records: []Record{{Content: `"value"`}}}
+	}
+	put := func(live []RRSet, name string, n int, merge Merge) error {
+		_, err := SetOf(zone, live, name, "TXT", 60, slices.Repeat([]string{"value"}, n), merge)
+		return err
+	}
+	if err := put(full[:maxZoneSets-1], "new", maxRecordValues, nil); err != nil {
+		t.Fatal("at both limits:", err)
+	}
+	if err := put(nil, "new", maxRecordValues+1, nil); !errors.Is(err, ErrRecordLimit) {
+		t.Fatal("too many values:", err)
+	}
+	if err := put(full[:maxZoneSets], "new", 1, nil); !errors.Is(err, ErrRecordLimit) {
+		t.Fatal("full zone:", err)
+	}
+	if err := put(full, "name0", 1, nil); err != nil {
+		t.Fatal("replace in full zone:", err)
+	}
+	if set, err := NoneOf(zone, full, "name0", "TXT", nil); err != nil || len(set.Records) != 0 {
+		t.Fatal("delete in full zone:", err)
+	}
+	full[0].Records = slices.Repeat(full[0].Records, maxRecordValues+2)
+	if err := put(full, "name0", maxRecordValues+1, nil); err != nil {
+		t.Fatal("shrink a legacy set:", err)
+	}
+	if err := put(full, "name0", maxRecordValues+3, nil); !errors.Is(err, ErrRecordLimit) {
+		t.Fatal("grow a legacy set:", err)
+	}
+	keep := func(was, set RRSet) (RRSet, error) {
+		set.Records = append(set.Records, was.Records...)
+		return set, nil
+	}
+	if err := put(full, "name1", maxRecordValues, keep); !errors.Is(err, ErrRecordLimit) {
+		t.Fatal("merged values count toward the limit:", err)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"golang.org/x/time/rate"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -210,6 +211,36 @@ func TestVaultNativeChangesPostgres(t *testing.T) {
 		h.vaultRates.buckets = nil
 		h.vaultRates.mu.Unlock()
 	}
+	t.Run("admission before the project lock", func(t *testing.T) {
+		h.vaultRates.mu.Lock()
+		h.vaultRates.buckets = map[string]*rate.Limiter{scope.ID: rate.NewLimiter(0, 1)}
+		h.vaultRates.swept = time.Now()
+		h.vaultRates.mu.Unlock()
+		defer fresh()
+
+		unlock, held, err := f.db.TryAdvisoryLock(ctx, "vault:"+scope.ID)
+		if err != nil || !held {
+			t.Fatal("hold project lock:", held, err)
+		}
+		defer unlock()
+		bounded, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		if err := h.VaultNativeRevoke(bounded, id, namespace, "unknown-token"); err != vault.ErrDenied {
+			t.Fatalf("unknown session while project is locked: %v", err)
+		}
+		const unknownRole = "cccccccc-cccc-4ccc-cccc-cccccccccccc"
+		if _, _, err := h.VaultAppNativeLogin(bounded, id, namespace, unknownRole, f.login.Accessor); err != vault.ErrDenied {
+			t.Fatalf("unknown login while project is locked: %v", err)
+		}
+
+		unlock()
+		if _, err := h.VaultNativeSession(ctx, id, namespace, writerToken); err != nil {
+			t.Fatalf("valid session lost its budget: %v", err)
+		}
+		if _, err := h.VaultNativeSession(ctx, id, namespace, writerToken); err != vault.ErrRateLimited {
+			t.Fatalf("shared budget not enforced: %v", err)
+		}
+	})
 	// used returns the data requests since the last call and forgets them.
 	used := func() map[string]int {
 		up.mu.Lock()

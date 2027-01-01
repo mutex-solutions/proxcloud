@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
@@ -418,9 +419,6 @@ func (h *Handler) newRegistryRow(ctx context.Context, es *externalservice.Extern
 // ---- repositories and tags ---------------------------------------------------------------------
 
 // registryRepositories lists the names without the project's part, sorted; ?after= is the last name of the page before.
-//
-// ponytail: every page reads the list of the whole registry (the registry walks its directories, 1000 names a request).
-// Keep the names for some seconds once a site has many thousands of repositories.
 func (h *Handler) registryRepositories(w http.ResponseWriter, r *http.Request) {
 	_, p, es, ok := h.projectRegistry(w, r, rbac.ProjectCloudResourceRead)
 	if !ok {
@@ -430,9 +428,7 @@ func (h *Handler) registryRepositories(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), registryReadTimeout)
-	defer cancel()
-	names, err := h.projectRepositories(ctx, es, p.ID)
+	names, err := h.listedRepositories(r.Context(), es, p.ID)
 	if err != nil {
 		h.fail(w, registryDown(err))
 		return
@@ -440,7 +436,7 @@ func (h *Handler) registryRepositories(w http.ResponseWriter, r *http.Request) {
 	total, offset := int64(len(names)), int64(0)
 	rest := []string{} // an empty list, not null
 	for _, name := range names {
-		if name = strings.TrimPrefix(name, p.ID+"/"); name > page.After {
+		if name > page.After {
 			rest = append(rest, name)
 		}
 	}
@@ -453,7 +449,67 @@ func (h *Handler) registryRepositories(w http.ResponseWriter, r *http.Request) {
 	httpx.Page(w, rest, out)
 }
 
-// projectRepositories are the project's repositories with their full names.
+type registryCatalog struct {
+	byProject map[string][]string
+	expires   time.Time
+}
+
+type registryCatalogs struct {
+	byRegistry sync.Map
+	refresh    singleflight.Group
+}
+
+// Only the listing uses a shared snapshot. Decisions about publishing or removing images use fresh reads.
+func (h *Handler) listedRepositories(ctx context.Context, es *externalservice.ExternalService, projectID string) ([]string, error) {
+	reg, _, err := h.registryClient(es, registryAccess("", "pull"))
+	if err != nil {
+		return nil, err
+	}
+	key := es.ID + "\x00" + reg.base
+	cached := func() *registryCatalog {
+		if v, ok := h.regCatalog.byRegistry.Load(key); ok && time.Now().Before(v.(*registryCatalog).expires) {
+			return v.(*registryCatalog)
+		}
+		return nil
+	}
+	if c := cached(); c != nil {
+		return c.byProject[projectID], nil
+	}
+	result := h.regCatalog.refresh.DoChan(key, func() (any, error) {
+		if c := cached(); c != nil {
+			return c, nil
+		}
+		// A caller that leaves must not cancel the other listings.
+		read, cancel := context.WithTimeout(context.Background(), registryReadTimeout)
+		defer cancel()
+		names, err := reg.repos(read, "")
+		if err != nil {
+			return nil, err
+		}
+		byProject := make(map[string][]string)
+		for _, full := range names {
+			if project, name, ok := strings.Cut(full, "/"); ok {
+				byProject[project] = append(byProject[project], name)
+			}
+		}
+		const ttl = 10 * time.Second
+		c := &registryCatalog{byProject: byProject, expires: time.Now().Add(ttl)}
+		h.regCatalog.byRegistry.Store(key, c)
+		time.AfterFunc(ttl, func() { h.regCatalog.byRegistry.CompareAndDelete(key, c) })
+		return c, nil
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case r := <-result:
+		if r.Err != nil {
+			return nil, r.Err
+		}
+		return r.Val.(*registryCatalog).byProject[projectID], nil
+	}
+}
+
+// projectRepositories are the project's repositories with their full names, read without the listing cache.
 func (h *Handler) projectRepositories(ctx context.Context, es *externalservice.ExternalService, projectID string) ([]string, error) {
 	reg, _, err := h.registryClient(es, registryAccess("", "pull"))
 	if err != nil {

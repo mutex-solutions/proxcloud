@@ -22,6 +22,8 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/sandboximport"
 )
 
+const maxTemplateAliases = 19
+
 type templateImport struct {
 	Source      string                   `json:"source"`
 	Destination string                   `json:"destination"`
@@ -81,7 +83,7 @@ func validateImportRequest(b *importTemplateRequest, project string, cfg sandbox
 	if b.Registry != nil && (len(b.Registry.Username) > 1024 || len(b.Registry.Password) > 32<<10 || strings.ContainsAny(b.Registry.Username, ":\x00\r\n")) {
 		return errors.New("invalid registry credentials")
 	}
-	if len(b.Aliases) > 19 || len(b.Tags) > 64 {
+	if len(b.Aliases) > maxTemplateAliases || len(b.Tags) > 64 {
 		return errors.New("at most 19 aliases and 64 tags")
 	}
 	for _, n := range append(append([]string{b.Name}, b.Aliases...), b.Tags...) {
@@ -554,6 +556,10 @@ func (h *Handler) e2bTemplateAliases(w http.ResponseWriter, r *http.Request) {
 	if !decodeE2B(w, r, &b) {
 		return
 	}
+	if len(b.Aliases) > maxTemplateAliases {
+		e2bErr(w, 400, "send at most 19 aliases per request")
+		return
+	}
 	for _, a := range b.Aliases {
 		if !templateTagRe.MatchString(a) {
 			e2bErr(w, 400, "invalid alias")
@@ -587,6 +593,7 @@ func (h *Handler) e2bTemplateAliases(w http.ResponseWriter, r *http.Request) {
 			return sandbox.ErrNotFound
 		}
 		t = &locked
+		limit := max(maxTemplateAliases, len(t.Aliases))
 		for _, a := range b.Aliases {
 			if r.Method == http.MethodDelete {
 				t.Aliases = slices.DeleteFunc(t.Aliases, func(n string) bool { return n == a })
@@ -603,7 +610,7 @@ func (h *Handler) e2bTemplateAliases(w http.ResponseWriter, r *http.Request) {
 				t.Aliases = append(t.Aliases, a)
 			}
 		}
-		if len(t.Aliases) > 19 {
+		if len(t.Aliases) > limit {
 			return errImportConflict
 		}
 		changed = t

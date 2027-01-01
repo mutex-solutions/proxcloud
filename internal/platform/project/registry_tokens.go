@@ -161,6 +161,22 @@ func (h *Handler) newRegistryToken(ctx context.Context, t *registryToken) (strin
 				return errNoSuchCluster
 			}
 		}
+		var ownerField, ownerID string
+		switch t.Kind {
+		case registry.KindUser:
+			ownerField, ownerID = "sub", t.Sub
+		case registry.KindServiceAccount:
+			ownerField, ownerID = "serviceAccountId", t.ServiceAccountID
+		}
+		if ownerField != "" { // Only customer-owned tokens count, across all of the project's registries.
+			live := pgdoc.M{"projectId": t.ProjectID, "kind": t.Kind, ownerField: ownerID,
+				"$or": []pgdoc.M{{"expiresAt": nil}, {"expiresAt": pgdoc.M{"$gt": time.Now().UTC()}}}}
+			if n, err := h.regTokens.Count(ctx, live); err != nil {
+				return err
+			} else if n >= maxLiveTokens {
+				return conflict(fmt.Sprintf("This owner already has %d or more live registry tokens in the project. Revoke one that is no longer used.", maxLiveTokens))
+			}
+		}
 		_, err = h.regTokens.InsertOne(ctx, t)
 		return err
 	})

@@ -7,10 +7,12 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
@@ -193,6 +195,62 @@ func TestRegistryShowsMirrorsLeftBehind(t *testing.T) {
 		code, view := e.call("owner-p", http.MethodGet, "/project/p/registry", "")
 		if code != http.StatusOK || (view["mirrors"] == true) != want {
 			t.Errorf("mirror left %v: %d %v", want, code, view)
+		}
+	}
+}
+
+func TestRegistryTokenOwnerLimit(t *testing.T) {
+	e := newFnEnv(t)
+	e.h.regTokens = e.db.C("registry_tokens")
+	if err := e.db.C("externalService").Upsert(e.ctx, "reg", &externalservice.ExternalService{
+		ID: "reg", Type: externalservice.TypeCloud, Status: externalservice.StatusPublic, Config: pgdoc.M{"provider": "registry"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.project(pgdoc.M{"services": []any{pgdoc.M{"serviceId": "reg"}}})
+	past, future := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	for _, kind := range []string{registry.KindUser, registry.KindServiceAccount} {
+		owner := registryToken{ProjectID: "p", RegistryID: "reg", Kind: kind, Name: "test"}
+		if kind == registry.KindUser {
+			owner.Sub = "owner-p"
+		} else {
+			owner.ServiceAccountID = "owner-p" // Owner kind is part of the quota key.
+		}
+		for i := range maxLiveTokens {
+			row := owner
+			row.ID, row.RegistryID = fmt.Sprintf("%s-%d", kind, i), "former"
+			if i == 0 {
+				row.ExpiresAt = &past
+			} else if i%2 == 0 {
+				row.ExpiresAt = &future
+			}
+			if err := e.h.regTokens.Upsert(e.ctx, row.ID, row); err != nil {
+				t.Fatal(err)
+			}
+		}
+		start, result := make(chan struct{}), make(chan error, 2)
+		for range 2 {
+			go func(row registryToken) {
+				<-start
+				_, err := e.h.newRegistryToken(e.ctx, &row)
+				result <- err
+			}(owner)
+		}
+		close(start)
+		a, b := <-result, <-result
+		if a != nil {
+			a, b = b, a
+		}
+		if a != nil || errStatus(b) != http.StatusConflict {
+			t.Errorf("%s: want one issuance and one conflict, got %v and %v", kind, a, b)
+		}
+		if kind == registry.KindUser {
+			owner.Sub = "another-owner"
+		} else {
+			owner.ServiceAccountID = "another-owner"
+		}
+		if _, err := e.h.newRegistryToken(e.ctx, &owner); err != nil {
+			t.Errorf("%s: separate owner could not issue a token: %v", kind, err)
 		}
 	}
 }

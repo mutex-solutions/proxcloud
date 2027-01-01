@@ -64,14 +64,14 @@ func TestVaultReadsOfOneProjectOverlap(t *testing.T) {
 	row := vaultBindingRecord{ID: id, Owner: owner, Namespace: vault.Binding{Intent: intent, ID: "child"}, Phase: vaultReady}
 	upsert("vault_bindings", id, row)
 	slot := vaultSlot{ID: vaultRandomID(), CreatedAt: time.Now().UTC().Truncate(time.Microsecond)}
-	inventory := func(slots map[string]vaultSlot) {
+	inventory := func(binding vaultBindingRecord, slots map[string]vaultSlot) {
 		t.Helper()
-		upsert("vault_inventory", id, struct {
+		upsert("vault_inventory", binding.ID, struct {
 			ID string `json:"id"`
 			vaultLedger
-		}{id, vaultLedger{Binding: row.Namespace, Secrets: slots, Keys: map[string]vaultSlot{}}})
+		}{binding.ID, vaultLedger{Binding: binding.Namespace, Secrets: slots, Keys: map[string]vaultSlot{}}})
 	}
-	inventory(map[string]vaultSlot{"orders/db": slot})
+	inventory(row, map[string]vaultSlot{"orders/db": slot})
 	login := vaultLogin{ID: vaultRandomID(), Name: "orders", Path: "orders/db", Item: slot.ID, Scope: row, State: loginActive, Credential: vaultRandomID(), Role: uid + "6", Accessor: uid + "7",
 		Expires: time.Now().Add(time.Hour).UTC(), Days: 1, Epoch: ":initial"}
 	upsert(vaultLoginTable, login.ID, login)
@@ -79,13 +79,35 @@ func TestVaultReadsOfOneProjectOverlap(t *testing.T) {
 		Item: slot.ID, Accessor: "accessor", Expires: time.Now().Add(5 * time.Minute).UTC()}
 	upsert(vaultSessionTable, session.ID, session)
 
+	const otherID = "fedcba9876543210fedcba98"
+	var otherProject Project
+	if found, err := e.db.C("project").Get(e.ctx, vaultProjectID, &otherProject); err != nil || !found {
+		t.Fatal("read project fixture:", found, err)
+	}
+	otherProject.ID = otherID
+	upsert("project", otherID, otherProject)
+	otherIntent, err := vault.NewIntent(otherID, target.service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := vaultBindingRecord{ID: otherID + ":store", Owner: owner, Namespace: vault.Binding{Intent: otherIntent, ID: "other-child"}, Phase: vaultReady}
+	upsert("vault_bindings", other.ID, other)
+	inventory(other, map[string]vaultSlot{"orders/db": slot})
+	otherLogin := login
+	otherLogin.ID, otherLogin.Scope = vaultRandomID(), other
+	upsert(vaultLoginTable, otherLogin.ID, otherLogin)
+	otherSession := session
+	otherSession.ID, otherSession.PublicID, otherSession.Scope, otherSession.LoginID = appDigest("other-token"), vaultRandomID(), other, otherLogin.ID
+	upsert(vaultSessionTable, otherSession.ID, otherSession)
+
 	rows := map[string]any{
-		"sys/namespaces/" + intent.Path: map[string]any{"id": "child", "path": intent.Path + "/", "custom_metadata": map[string]string{"pc_project": vaultProjectID, "pc_service": "store"}},
-		"sys/mounts/secret":             map[string]any{"type": "kv", "options": map[string]string{"version": "2"}},
-		"sys/mounts/transit":            map[string]string{"type": "transit"},
-		"secret/config":                 map[string]any{"max_versions": 10, "cas_required": true, "delete_version_after": "0s"},
-		"transit/config/keys":           map[string]bool{"disable_upsert": true},
-		"secret/data/orders/db":         map[string]any{"data": map[string]string{"user": "orders"}, "metadata": map[string]any{"version": 1}},
+		"sys/namespaces/" + intent.Path:      map[string]any{"id": "child", "path": intent.Path + "/", "custom_metadata": map[string]string{"pc_project": vaultProjectID, "pc_service": "store"}},
+		"sys/namespaces/" + otherIntent.Path: map[string]any{"id": "other-child", "path": otherIntent.Path + "/", "custom_metadata": map[string]string{"pc_project": otherID, "pc_service": "store"}},
+		"sys/mounts/secret":                  map[string]any{"type": "kv", "options": map[string]string{"version": "2"}},
+		"sys/mounts/transit":                 map[string]string{"type": "transit"},
+		"secret/config":                      map[string]any{"max_versions": 10, "cas_required": true, "delete_version_after": "0s"},
+		"transit/config/keys":                map[string]bool{"disable_upsert": true},
+		"secret/data/orders/db":              map[string]any{"data": map[string]string{"user": "orders"}, "metadata": map[string]any{"version": 1}},
 	}
 	entered, release := make(chan struct{}, 8), make(chan struct{})
 	site := &openSite{client: revocationClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -109,7 +131,7 @@ func TestVaultReadsOfOneProjectOverlap(t *testing.T) {
 	}}
 	e.h.vaultProvider = v
 
-	t.Run("two pods read while a change waits", func(t *testing.T) {
+	t.Run("six overlapping reads while a change waits", func(t *testing.T) {
 		var group sync.WaitGroup
 		read := func() {
 			group.Go(func() {
@@ -122,21 +144,30 @@ func TestVaultReadsOfOneProjectOverlap(t *testing.T) {
 		free := sync.OnceFunc(func() { close(release) })
 		defer group.Wait()
 		defer free()
-		for range 2 {
+		for range 4 {
 			read()
 			select {
 			case <-entered:
 			case <-time.After(3 * time.Second):
-				t.Fatal("the second read of the project waited for the first")
+				t.Fatal("reads of the project did not run side by side")
 			}
 		}
+		read()
+		read()
+		bounded, cancel := context.WithTimeout(e.ctx, 3*time.Second)
+		defer cancel()
+		if _, err := e.h.VaultNativeSession(bounded, target.installation, otherIntent.Path, "other-token"); err != nil {
+			t.Fatal("another binding could not enter:", err)
+		}
 		changed := make(chan error, 1)
-		go func() {
+		group.Go(func() {
 			changed <- e.db.WithAdvisoryLockWait(e.ctx, "vault:"+id, false, vaultProjectWait, func(context.Context) error { return nil })
-		}()
+		})
 		select {
 		case err := <-changed:
 			t.Fatal("a change ran beside a read", err)
+		case <-entered:
+			t.Fatal("more than four reads entered before a slot opened")
 		case <-time.After(200 * time.Millisecond):
 		}
 		free()
@@ -144,7 +175,7 @@ func TestVaultReadsOfOneProjectOverlap(t *testing.T) {
 			t.Fatal("the change never got its turn", err)
 		}
 		group.Wait()
-		if site.reads.Load() != 2 || site.writes.Load() != 0 {
+		if site.reads.Load() != 7 || site.writes.Load() != 0 {
 			t.Fatal("wrong admission", site.reads.Load(), site.writes.Load())
 		}
 	})
@@ -152,7 +183,7 @@ func TestVaultReadsOfOneProjectOverlap(t *testing.T) {
 	t.Run("two reads repair two items", func(t *testing.T) {
 		pending := func() vaultSlot { return vaultSlot{ID: vaultRandomID(), Pending: true, ReservedAt: slot.CreatedAt} }
 		slots := map[string]vaultSlot{"a": pending(), "b": pending()}
-		inventory(slots)
+		inventory(row, slots)
 		var inside atomic.Int32
 		child := &childOf{data: fixtureVaultData{
 			history: func(_, path string) (vault.History, error) {
@@ -210,7 +241,7 @@ func TestVaultReadsOfOneProjectOverlap(t *testing.T) {
 			})
 		}
 		group.Wait()
-		if n, err := e.db.C(vaultSessionTable).Count(e.ctx, pgdoc.M{}); err != nil || n != vaultSessionLimit || made.Load() != 2 || refused.Load() != 6 {
+		if n, err := e.db.C(vaultSessionTable).Count(e.ctx, pgdoc.M{"scope.id": id}); err != nil || n != vaultSessionLimit || made.Load() != 2 || refused.Load() != 6 {
 			t.Fatal("wrong count", n, made.Load(), refused.Load(), err)
 		}
 	})

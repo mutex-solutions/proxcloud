@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -271,6 +273,23 @@ func TestImportPortConcurrentAliasesTerminalBindingAndUnknownHold(t *testing.T) 
 	}
 	if got, _ := h.loadTemplate(ctx, caller.templates(), doc.ID); got == nil {
 		t.Fatal("alias cleanup removed artifact")
+	}
+	for _, method := range []string{http.MethodPost, http.MethodDelete} {
+		for size, want := range map[int]int{19: http.StatusOK, 20: http.StatusBadRequest} {
+			body, err := json.Marshal(map[string][]string{"aliases": slices.Repeat([]string{"limit-test"}, size)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(method, "/templates/aliases", strings.NewReader(string(body)))
+			rc := chi.NewRouteContext()
+			rc.URLParams.Add("templateID", doc.ID)
+			req = req.WithContext(context.WithValue(context.WithValue(ctx, e2bCtxKey{}, caller), chi.RouteCtxKey, rc))
+			w := httptest.NewRecorder()
+			h.e2bTemplateAliases(w, req)
+			if w.Code != want {
+				t.Errorf("%s with %d aliases: got %d, want %d: %s", method, size, w.Code, want, w.Body)
+			}
+		}
 	}
 	// Barrier race on a previously absent name: alias attachment and snapshot
 	// reservation must have one winner, with no external filesystem/worker effect.
