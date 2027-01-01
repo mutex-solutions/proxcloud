@@ -236,6 +236,33 @@ class Preflight(unittest.TestCase):
                 self.assertEqual(result, '')
         self.assertIn('not all', clock_problem(hosts, {'a': {'clock': [0, 0]}}))
 
+    def test_unsynchronised_clocks_are_named_with_what_to_do(self):
+        ready = {'state': 'ready', 'clock': [0, 0], 'synced': True}
+        off = dict(ready, synced=False)
+        self.assertEqual(clock_problem(['a', 'b'], {'a': ready, 'b': ready}), '')
+        for hosts, replies in ((['a'], {'a': off}), (['a', 'b'], {'a': ready, 'b': off})):
+            result = clock_problem(hosts, replies)
+            self.assertIn('not synchronised on ' + hosts[-1], result)
+            self.assertIn('ha-inventory.md, Time', result)
+        # Stage 30 sets the time of an empty server, so it is not asked to be synchronised before.
+        self.assertEqual(clock_problem(['a', 'b'], {'a': ready, 'b': dict(off, state='fresh')}), '')
+        late = dict(ready, clock=[2 * 10**9] * 2)
+        result = clock_problem(['a', 'b'], {'a': ready, 'b': late})
+        self.assertIn('differ by more than', result)
+        self.assertIn('ha-inventory.md, Time', result)
+
+    def test_the_probe_reads_whether_the_clock_is_synchronised(self):
+        probe = yaml.safe_load((PLAYBOOKS / 'mgmt-probe.yml').read_text())[0]
+        probe.pop('become')
+        probe['tasks'].append({'ansible.builtin.debug': {'msg': 'SYNCED={{ pc_mgmt_response.synced }}'}})
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            script(d / 'k3s', 'exit 0')
+            for answer in ('yes', 'no'):
+                script(d / 'timedatectl', 'echo ' + answer)
+                result = ansible(d, {'a': {'ansible_connection': 'local'}}, [probe])
+                self.assertIn('SYNCED=' + str(answer == 'yes'), result.stdout, result.stderr)
+
     def test_off_warns_and_on_refuses(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)

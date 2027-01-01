@@ -75,6 +75,40 @@
         [ -z "$changed" ] || echo changed
       register: pc_apparmor_stack
       changed_when: "'changed' in pc_apparmor_stack.stdout | default('')"
+    # The three copies of the portal and of Keycloak, and etcd, need clocks that agree. A VM that was paused (suspend, a
+    # snapshot with memory, a stalled Proxmox host) wakes up behind, and chrony's own `makestep 1 3` then only slews it.
+    - name: Install chrony on the VMs that stage 25 made
+      when: not ansible_check_mode and pc.mgmt.placement == 'pve-vm'
+      ansible.builtin.apt: {name: chrony, state: present, update_cache: true, cache_valid_time: 86400}
+    # An operator's own server that runs another time daemon keeps it. Included last, so it wins over chrony.conf.
+    - name: Let chrony correct the clock at any time
+      when: not ansible_check_mode
+      vars:
+        pc_chrony: |
+          # ProxCloud: step the clock whenever it is more than a second off (proxcloud.mgmt.ntp_servers)
+          makestep 1 -1
+          {% if pc.mgmt.ntp_servers | default([]) %}
+          # Beside NTS sources (Ubuntu 26.04) chrony's default never selects a server without authentication.
+          authselectmode ignore
+          {% endif %}
+          {% for server in pc.mgmt.ntp_servers | default([]) %}
+          server {{ server }} iburst
+          {% endfor %}
+      ansible.builtin.shell: |
+        set -eu
+        d=/etc/chrony
+        [ -e "$d/chrony.conf" ] || exit 0
+        new={{ pc_chrony | trim | quote }}
+        line="include $d/proxcloud.conf"
+        if [ "$(cat "$d/proxcloud.conf" 2>/dev/null)" = "$new" ] && grep -qxF "$line" "$d/chrony.conf" &&
+           systemctl is-active --quiet chrony; then exit 0; fi
+        printf '%s\n' "$new" > "$d/proxcloud.conf"
+        chmod 0644 "$d/proxcloud.conf"
+        grep -qxF "$line" "$d/chrony.conf" || printf '\n%s\n' "$line" >> "$d/chrony.conf"
+        systemctl restart chrony
+        echo changed
+      register: pc_chrony_set
+      changed_when: "'changed' in pc_chrony_set.stdout | default('')"
     - name: Configure k3s
       when: not ansible_check_mode
       ansible.builtin.include_tasks: tasks/k3s-config.yml

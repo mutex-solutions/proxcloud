@@ -7,7 +7,7 @@ This opt-in upgrade covers the portal, its database, ingress and sign-in. It doe
 1. Start with an existing, healthy, three-server k3s installation. Bootstrap and grow it with `mgmt.ha: "off"`. Keep the generated inventory directory, use published images (`images.build: false`) and pin the matching ProxCloud chart and images at v0.20.0 or later, including an RC for testing. The preview requires CloudNativePG chart `0.29.2`.
 2. Verify recovery on a separate copy. Check that the site actually ran workers that defer newer job payloads. A site that already ran v0.20.0 (or one of its RCs) with `mgmt.ha: "off"` meets that worker prerequisite; **v0.19.1 alone does not**. Rehearse mixed versions, lease loss and rollback separately: running the same binary twice is not a mixed-version drill. Only then set `mgmt.ha_predecessor_verified: true`. This is an operator attestation, not automatic detection. Keep it false if the history is unknown.
 3. Set a stable `ingress.domain`. Reserve two unused IPv4 addresses on the hosts' shared management subnet. Verify ARP announcements and ensure the installer can reach the public address on 80 and 443. In split mode, ensure the services nodes can reach the private address on 8443. Keep the private gateway restricted to services nodes; the installer host needs no access to it and does not probe it. No VIP is assigned to port 6443. Check for other owners outside Kubernetes; the installer cannot detect all external reservations.
-4. Set three distinct Proxmox node names and interface CIDRs for `pve-vm`. For `ssh`, set `failure_domain` and `management_cidr` on each inventory host, and confirm physical and storage independence with `mgmt.failure_domains_confirmed: true`. Synchronize clocks. `reserved_addresses` accepts named, exclusive IPv4 addresses, networks or ranges that neither VIP may overlap.
+4. Set three distinct Proxmox node names and interface CIDRs for `pve-vm`. For `ssh`, set `failure_domain` and `management_cidr` on each inventory host, and confirm physical and storage independence with `mgmt.failure_domains_confirmed: true`. Keep the clocks synchronised ([Time](#time)). `reserved_addresses` accepts named, exclusive IPv4 addresses, networks or ranges that neither VIP may overlap.
 
 Example additions to an existing site's `proxcloud` configuration (replace the example addresses and retain other site settings):
 
@@ -24,6 +24,29 @@ mgmt:
     ips: [192.0.2.31/24, 192.0.2.32/24, 192.0.2.33/24]
     gateway: 192.0.2.1
 ```
+
+## Time
+
+The clocks of the three management servers must agree and stay synchronised. Preflight reads them in every run that works on the management servers, `make preflight` too. With `mgmt.ha` on it refuses when they differ by more than 250 ms or when a server says its clock is not synchronised. With it off it only warns, also for a single server.
+
+When the clocks drift apart by a minute or more, Keycloak replicas stop being ready (`Unable to check the cluster health because no coordinator has been found`, readiness 503) and sign-ins and token requests answer 500 for as long as they differ.
+
+- **What the installer does:** stage 30 (`make install`, `make upgrade`) lets chrony step the clock whenever it is more than a second off, so a VM that was paused (suspend, a snapshot with memory, a stalled Proxmox host) is right again soon. chrony's own default steps only just after it starts. The settings are in `/etc/chrony/proxcloud.conf`. It installs chrony on the VMs it made (`pve-vm`). On your own servers (`ssh`) it changes chrony where it is installed and leaves another time daemon alone: set that up to do the same.
+- **Time servers:** the distribution's pools are used by default (Ubuntu 26.04 uses NTS, which needs TCP 4460 and UDP 123 out). Where the site blocks them, name servers that answer; `make upgrade` adds them. With names set, the installer also writes `authselectmode ignore`: beside NTS sources, chrony's default never selects a server without authentication, so the named ones would have no effect. A Proxmox host can be one, once its chrony allows your management subnet (`allow 192.0.2.0/24` in `/etc/chrony/chrony.conf`, then restart chrony).
+
+  ```yaml
+  mgmt:
+    ntp_servers: [192.0.2.11, 192.0.2.12, 192.0.2.13]
+  ```
+
+- **When preflight refuses an upgrade for the time**, stage 30 has not run yet. Correct the clocks by hand, then run the command again. On each management server (install chrony first if it has none). `authselectmode ignore` is needed for the reason above:
+
+  ```sh
+  printf 'authselectmode ignore\nserver <time server> iburst\n' | sudo tee /etc/chrony/conf.d/site.conf
+  sudo systemctl restart chrony
+  sleep 30 && sudo chronyc makestep
+  chronyc tracking   # "Leap status : Normal" once it is synchronised
+  ```
 
 ## Rollout and cutback
 
