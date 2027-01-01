@@ -50,7 +50,10 @@ type serverRebuild struct {
 
 func (h *Handler) rebuildRequest(ps *pve.Service, es *externalservice.ExternalService, proj *Project, b *serverRebuild) pve.RebuildReq {
 	req := pve.RebuildReq{ProjectID: proj.ID, ServerID: b.ExternalID, TemplateVMID: b.TemplateVMID, TemplateNode: b.TemplateNode, ImageSlug: b.ImageSlug}
-	req.SourceOK = h.cloneSourceOK(ps, es, proj, pve.CreateServerReq{ImageSlug: b.ImageSlug, TemplateVMID: b.TemplateVMID, TemplateNode: b.TemplateNode, TargetNode: b.State.Node})
+	storage, _, _ := strings.Cut(b.State.OldDisk, ":") // the donor clone uses the original boot disk's storage
+	req.SourceOK = h.cloneSourceOK(ps, es, proj, pve.CreateServerReq{
+		ImageSlug: b.ImageSlug, TemplateVMID: b.TemplateVMID, TemplateNode: b.TemplateNode, TargetNode: b.State.Node, Storage: storage,
+	})
 	req.CardsOK = func(ctx context.Context, node string, cfg pve.VMConfig) error {
 		if herr := nvidiaImageErr(ctx, ps, es, b.ImageSlug, pve.GPUMappings(cfg, es.PVEGPUAliasOf), node); herr != nil {
 			return herr
@@ -236,8 +239,11 @@ func isRebuildRead(action string) bool {
 
 func rebuildProviderError(err error) error {
 	var he *httpx.HTTPError
-	if errors.As(err, &he) && he.Status >= 500 {
-		return errors.Join(pve.ErrRebuildUnsettled, err)
+	if errors.As(err, &he) {
+		if he.Status >= 500 {
+			return errors.Join(pve.ErrRebuildUnsettled, err)
+		}
+		return &pve.ConflictError{Msg: he.Msg} // only the customer-facing text, not the backend cause
 	}
 	return err
 }

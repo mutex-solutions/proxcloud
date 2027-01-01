@@ -81,7 +81,9 @@ default user (`debian`, `ubuntu`, ...).
 
 Replaces the boot disk with a fresh copy of an image, losing everything on it. The server keeps its addresses,
 firewall and data volumes. Delete its snapshots first. The dialog offers the same images as **Create server**: the
-public ones and, under **Your images**, the project's own.
+public ones and, under **Your images**, the project's own. If the image is on another host and the image or the
+server's boot disk uses local storage, the dialog refuses the rebuild without changing the server. Create a new
+server from the image instead.
 
 A rebuild starts the server, also one that was stopped. If the new disk does not start, the old disk is put back. If the
 server then does not start either, for example because its host has no memory left, it stays stopped with a message on

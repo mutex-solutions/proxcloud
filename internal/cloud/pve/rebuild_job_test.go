@@ -55,6 +55,10 @@ type rebuildSite struct {
 	noStart    string // starts have no effect: "task fails", "refused", or "no effect" for a task that ends well
 	bios       string // the image's firmware
 	starting   bool   // a power task visible before the QEMU process
+
+	imageDisk    string
+	storageDefs  []StorageDef
+	cloneRefusal string
 }
 
 const (
@@ -197,9 +201,15 @@ func (f *rebuildSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			st["exitstatus"] = exit
 		}
 		say(st)
+	case p == "/storage":
+		say(f.storageDefs)
 	case p == "/nodes/pve1/qemu/9000/config":
-		say(VMConfig{"template": 1, "bios": f.bios})
+		say(VMConfig{"template": 1, "bios": f.bios, "scsi0": f.imageDisk})
 	case p == "/nodes/pve1/qemu/9000/clone":
+		if f.cloneRefusal != "" {
+			dies(f.cloneRefusal)(w, r)
+			return
+		}
 		if f.refuse > 0 {
 			f.refuse--
 			fail(http.StatusInternalServerError, "can't lock file '/var/lock/qemu-server/lock-9000.conf' - got timeout")
@@ -489,6 +499,50 @@ func TestRebuildServer(t *testing.T) {
 			t.Fatalf("want a conflict and nothing done, got %v, %v", err, f.did)
 		}
 	})
+}
+
+func TestRebuildImagePlacement(t *testing.T) {
+	for _, tc := range []struct {
+		name, node, conflict    string
+		imageShared, bootShared int
+	}{
+		{name: "same node local", node: "pve1"},
+		{name: "other node local image", node: "pve2", bootShared: 1, conflict: "image is stored on another node"},
+		{name: "other node local boot disk", node: "pve2", imageShared: 1, conflict: "destination storage is not shared"},
+		{name: "other node shared", node: "pve2", imageShared: 1, bootShared: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRebuildSite(t)
+			f.node, f.imageDisk = tc.node, "images:base-9000-disk-0,size=4G"
+			f.storageDefs = []StorageDef{{Storage: "images", Shared: tc.imageShared}, {Storage: "store", Shared: tc.bootShared}}
+			st, err := runRebuild(t.Context(), f.service(), f.request())
+			if tc.conflict != "" {
+				var refused *ConflictError
+				if !errors.As(err, &refused) || !strings.Contains(refused.Msg, tc.conflict) ||
+					!strings.Contains(refused.Msg, "Create a new server") || st.Step != "" || len(f.did) != 0 {
+					t.Fatalf("want placement conflict before writes, got %v, step %q, writes %v", err, st.Step, f.did)
+				}
+				f.settled(true)
+				return
+			}
+			if err != nil || !st.OldRemoved {
+				t.Fatalf("valid placement did not rebuild: %v, step %q", err, st.Step)
+			}
+			f.settled(false)
+		})
+	}
+}
+
+func TestRebuildExplainsClonePlacementRefusalAfterAdmission(t *testing.T) {
+	f := newRebuildSite(t)
+	f.node, f.imageDisk = "pve2", "store:base-9000-disk-0,size=4G"
+	f.storageDefs = []StorageDef{{Storage: "store", Shared: 1}}
+	f.cloneRefusal = "can't clone to non-shared storage" // storage changed after the admission read
+	st, err := runRebuild(t.Context(), f.service(), f.request())
+	if err == nil || st.Step != "done" || !strings.Contains(st.Fault, "cannot be cloned here without shared storage") || len(f.did) != 0 {
+		t.Fatalf("want a placement fault and no writes, got %q, error %v, writes %v", st.Fault, err, f.did)
+	}
+	f.settled(true)
 }
 
 func TestRebuildChecksHABeforeWriting(t *testing.T) {
@@ -1257,8 +1311,13 @@ func TestRebuildTakesAFreshVMIDWhenItsCloneTaskLostIt(t *testing.T) {
 	})
 	t.Run("clone failed", func(t *testing.T) {
 		f := newRebuildSite(t)
-		f.next, f.exits["clone 199"] = 199, "clone failed: storage full"
-		untouched(t, f, f.request())
+		f.next, f.exits["clone 199"] = 199, "clone failed: storage full on /provider/path"
+		st, err := runRebuild(t.Context(), f.service(), f.request())
+		want := "There was not enough storage space to copy the image; the original boot disk was kept"
+		if err == nil || st.Step != "done" || st.Fault != want || !slices.Equal(f.did, []string{"clone 199"}) {
+			t.Fatalf("got fault %q, error %v, writes %v; want %q and the server untouched", st.Fault, err, f.did, want)
+		}
+		f.settled(true)
 	})
 }
 

@@ -568,13 +568,13 @@ func TestNvidiaImageAndItsCards(t *testing.T) {
 
 		// While the new disk is copied the mapping gets another card, or the server another mapping.
 		set(func() { good(); fake.cloned = func() { fake.id = p40 } })
-		check("rebuild, another card in the mapping", rebuild("101", driver), http.StatusConflict, "no longer compatible")
+		check("rebuild, another card in the mapping", rebuild("101", driver), http.StatusConflict, old)
 		untouched("rebuild, another card in the mapping", true)
 		set(func() {
 			good()
 			fake.cloned = func() { fake.vms[101] = "mapping=gpu-04,pcie=1"; fake.ids = []string{p40} }
 		})
-		check("rebuild, another mapping", rebuild("101", driver), http.StatusConflict, "no longer compatible")
+		check("rebuild, another mapping", rebuild("101", driver), http.StatusConflict, old)
 		untouched("rebuild, another mapping", true)
 
 		// A create reads the mappings before the placement and for it, and the card can change before either read or after.

@@ -151,6 +151,7 @@ export function ServerDetailPage() {
       invalidate()
     },
     onError: (e: Error, p) => {
+      if (p.action === "REBUILD") return // shown in the dialog
       // A refused or unconfirmed media change is never sent again from here. The page reads the stored server, which holds
       // what Proxmox has only after the next check.
       const media = isMediaAction(p.action)
@@ -161,6 +162,8 @@ export function ServerDetailPage() {
       if (isMediaAction(p.action) && scope) void qc.invalidateQueries({ queryKey: mediaListKey(pid, scope.serviceId) })
     },
   })
+
+  const rebuildPending = act.isPending && act.variables?.action === "REBUILD"
 
   // Console opens OUR page (it renders noVNC against ProxCloud's proxied WebSocket and mints its own
   // token on mount) — the PVE console endpoint is never handed to the browser, so it stays
@@ -351,6 +354,7 @@ export function ServerDetailPage() {
                   <DropdownMenuItem
                     disabled={!!rebuildReason}
                     onClick={() => {
+                      act.reset()
                       setRebuildImage("")
                       setDialog("rebuild")
                     }}
@@ -733,7 +737,7 @@ export function ServerDetailPage() {
       </Dialog>
 
       {/* Rebuild */}
-      <Dialog open={dialog === "rebuild"} onOpenChange={(o) => !o && closeForm()}>
+      <Dialog open={dialog === "rebuild"} onOpenChange={(o) => !o && !rebuildPending && closeForm()}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Rebuild server</DialogTitle>
@@ -745,7 +749,10 @@ export function ServerDetailPage() {
           {images.isLoading ? (
             <Skeleton className="h-9" />
           ) : (
-            <Select value={rebuildImage} onValueChange={setRebuildImage}>
+            <Select value={rebuildImage} disabled={rebuildPending} onValueChange={(image) => {
+              setRebuildImage(image)
+              if (act.variables?.action === "REBUILD") act.reset()
+            }}>
               <SelectTrigger className="w-full">
                 <SelectValue placeholder="Select an image" />
               </SelectTrigger>
@@ -771,17 +778,17 @@ export function ServerDetailPage() {
             </Select>
           )}
           {isDriverImage(rebuildImage) ? <DriverImageNote gpu={!!gpuFromFlavor(flavorSpecs)} /> : null}
+          {act.variables?.action === "REBUILD" && act.isError && (
+            <p role="alert" className="text-sm text-destructive-text">{act.error.message}</p>
+          )}
           <DialogFooter>
-            <Button variant="outline" onClick={closeForm}>
+            <Button variant="outline" disabled={rebuildPending} onClick={closeForm}>
               Cancel
             </Button>
             <Button
               variant="destructive"
-              disabled={!rebuildImage}
-              onClick={() => {
-                act.mutate({ action: "REBUILD", data: { imageId: rebuildImage } })
-                closeForm()
-              }}
+              disabled={!rebuildImage || rebuildPending}
+              onClick={() => act.mutate({ action: "REBUILD", data: { imageId: rebuildImage } }, { onSuccess: closeForm })}
             >
               Rebuild
             </Button>

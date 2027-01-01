@@ -5,11 +5,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -59,6 +61,42 @@ func TestPendingServerRowAnswers(t *testing.T) {
 		if (err == nil) != c.deletable {
 			t.Fatalf("%s: delete answered %v", c.status, err)
 		}
+	}
+}
+
+func TestCloneSourceChecksFixedNodeStorage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api2/json/nodes/pve1/qemu/9000/config":
+			_, _ = w.Write([]byte(`{"data":{"template":1,"scsi0":"shared:base-9000-disk-0"}}`))
+		case "/api2/json/storage":
+			_, _ = w.Write([]byte(`{"data":[{"storage":"shared","type":"rbd"},{"storage":"local","type":"lvmthin"}]}`))
+		case "/api2/json/cluster/resources":
+			if r.URL.Query().Get("type") == "vm" {
+				_, _ = w.Write([]byte(`{"data":[{"type":"qemu","vmid":9000,"node":"pve1","pool":"pc-templates","template":1,"tags":"pc-public;pc-img-debian"}]}`))
+			} else {
+				_, _ = w.Write([]byte(`{"data":[]}`))
+			}
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	ps, err := pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "t", Secret: "s"}, "svc", "pc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{}
+	es, proj := &externalservice.ExternalService{}, &Project{ID: "p1"}
+	req := pve.CreateServerReq{ImageSlug: "debian", TemplateVMID: 9000, TemplateNode: "pve1", TargetNode: "pve2", Storage: "local"}
+	refused := h.pveCloneSourceErr(t.Context(), ps, es, proj, req)
+	if refused == nil || refused.Status != http.StatusConflict || !strings.Contains(refused.Msg, "destination storage is not shared") {
+		t.Fatalf("expected conflict for local clone destination, got %v", refused)
+	}
+	req.Storage = "shared"
+	if err := h.pveCloneSourceErr(t.Context(), ps, es, proj, req); err != nil {
+		t.Fatalf("expected shared clone destination to work, got %v", err)
 	}
 }
 
