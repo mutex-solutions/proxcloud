@@ -75,16 +75,19 @@ test("switching off with live connections is refused, then ends all until draine
   await button(page, "End all and switch off").click()
   await expect(card(page)).toContainText("The database is busy.")
 
-  const closing = { ...live, enabled: false }
+  const reason = "location west: datacenter firewall rule at position 7 still connects the networks"
+  const closing = { ...live, enabled: false, removalErrors: [reason] }
   await recordCalls(page, { [`GET ${path}`]: closing, [`POST ${path}/drain`]: closing })
   await button(page, "End all and switch off").click()
   await expect(card(page)).toContainText("Closing: 2 connections left.")
+  await expect(card(page).getByRole("alert")).toContainText(reason)
   await expect(toggle(page)).not.toBeChecked()
   await expect(card(page)).not.toContainText("Drained: no connection is left.")
   expect(await bodies(page, "POST", `${path}/drain`)).toEqual([{ scope: "all" }])
   // The page reads again by itself.
   await recordCalls(page, { [`GET ${path}`]: view })
   await expect(card(page)).toContainText("Drained: no connection is left.")
+  await expect(card(page)).not.toContainText(reason)
   await expect(card(page)).toContainText("Before you go back to an older version")
 })
 

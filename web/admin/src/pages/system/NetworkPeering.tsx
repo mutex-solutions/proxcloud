@@ -27,6 +27,7 @@ type View = {
   sameLocation: Check
   enforced: Check
   livePeerings: number
+  removalErrors?: string[]
   drained: boolean
   gateways?: { node?: string; reason?: string } // the one node that can be the gateway, or why there is none
   publicKey?: string
@@ -105,9 +106,15 @@ export function NetworkPeering({ serviceId }: { serviceId: string }) {
         ) : null}
         <p role="status">
           {v.enabled ? `Live: ${count(live)}.`
-            : !v.drained ? `Closing: ${count(live)} left. This takes a minute or two.`
+            : !v.drained ? `Closing: ${count(live)} left.`
               : verified ? "Drained: no connection is left." : NOT_VERIFIED}
         </p>
+        {v.removalErrors?.length ? (
+          <Alert variant="destructive"><AlertDescription>
+            <p>Some connections could not be closed. The portal retries every minute.</p>
+            {v.removalErrors.map((reason) => <p key={reason} className="whitespace-pre-line">{reason}</p>)}
+          </AlertDescription></Alert>
+        ) : null}
         <ErrorNote title={turn.variables ? "Not switched on" : "Not switched off"} error={turn.error} />
         <ErrorNote title="The connections were not ended" error={drain.error} />
         {canManage && live > 0 && (v.enabled ? turn.variables === false && turn.isError : !v.drained) ? (
@@ -185,7 +192,7 @@ function OtherLocations({ serviceId, path, v, verified, canManage, busy, refresh
           {node !== g.node ? <p className="text-warning-text">This node cannot be the gateway now: {v.gateways?.reason || `the exit node is ${node}.`}</p> : null}
           <p role="status">
             {!g.draining ? `Live between locations: ${count(between)}.`
-              : between > 0 ? `Closing: ${count(between)} between locations left. This takes a minute or two.`
+              : between > 0 ? `Closing: ${count(between)} between locations left.`
                 : verified ? "No connection between locations is left, and no new one is accepted." : NOT_VERIFIED}
           </p>
           <p className="text-xs text-muted-foreground">

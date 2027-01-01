@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // PeerEnd is a network of a peering at this cluster, with the ranges that were agreed.
@@ -218,68 +219,105 @@ func (s *Service) ClearEnded(ctx context.Context, id string) error {
 // Joined reports whether an enabled FORWARD ACCEPT of the cluster firewall, whoever wrote it, lets any address of a
 // reach one of b or the other way round.
 func (s *Service) Joined(ctx context.Context, a, b []string) (bool, error) {
-	for _, list := range [][]string{a, b} {
-		if _, err := peerRanges(list); err != nil {
-			return false, fmt.Errorf("pve: look for rules between two networks: %w", err)
-		}
+	rule, err := s.joiningRule(ctx, a, b)
+	return rule != nil, err
+}
+
+// CheckPeerSeparation requires the same proof before activation and after withdrawal.
+// Its errors go to the operator, never including rule contents or upstream errors.
+func (s *Service) CheckPeerSeparation(ctx context.Context, a, b []string) error {
+	rule, err := s.joiningRule(ctx, a, b)
+	if rule != nil {
+		return fmt.Errorf("datacenter firewall rule at position %d still connects the networks", rule.Pos)
 	}
-	as, err := toCIDRs(a)
-	if err != nil {
-		return false, err
-	}
-	bs, err := toCIDRs(b)
-	if err != nil {
-		return false, err
+	return err
+}
+
+func (s *Service) joiningRule(ctx context.Context, a, b []string) (*FirewallRule, error) {
+	_, rangeErr := peerRanges(a, b)
+	as, aerr := toCIDRs(a)
+	bs, berr := toCIDRs(b)
+	if rangeErr != nil || aerr != nil || berr != nil {
+		return nil, errors.New("invalid peering address ranges")
 	}
 	rules, err := s.listedRules(ctx)
 	if err != nil {
-		return false, err
+		return nil, errors.New("could not read back the cluster firewall rules")
 	}
-	joins := func(r FirewallRule) (bool, error) {
-		if r.Enable == 0 || r.Type != "forward" || r.Action != "ACCEPT" {
-			return false, nil
+	aliases := sync.OnceValue(func() map[string]string {
+		var rows []struct{ Name, CIDR string }
+		if s.C.get(ctx, "/cluster/firewall/aliases", nil, &rows) != nil {
+			return nil
 		}
-		src, err := s.C.ruleNetworks(ctx, r.Source)
-		if err != nil {
-			return false, fmt.Errorf("pve: read the source of firewall rule %d: %w", r.Pos, err)
+		out := make(map[string]string, len(rows))
+		for _, row := range rows {
+			name := strings.ToLower(row.Name)
+			if _, duplicate := out[name]; duplicate {
+				return nil
+			}
+			out[name] = strings.TrimSpace(row.CIDR)
 		}
-		if !overlap(src, as) && !overlap(src, bs) {
-			return false, nil
-		}
-		dst, err := s.C.ruleNetworks(ctx, r.Dest)
-		if err != nil {
-			return false, fmt.Errorf("pve: read the destination of firewall rule %d: %w", r.Pos, err)
-		}
-		return overlap(src, as) && overlap(dst, bs) || overlap(src, bs) && overlap(dst, as), nil
-	}
+		return out
+	})
 	var unread error
 	for _, r := range rules {
 		checks := []FirewallRule{r}
 		if r.Enable != 0 && r.Type == "group" {
 			checks, err = s.C.ListFirewallRules(ctx, r.Action)
 			if err != nil || checks == nil {
-				unread = fmt.Errorf("pve: could not read the group of cluster firewall rule %d", r.Pos)
+				unread = fmt.Errorf("could not read the group of datacenter firewall rule at position %d", r.Pos)
 				continue
 			}
 		}
 		for _, check := range checks {
-			ok, err := joins(check)
-			if ok {
-				return true, nil
+			if check.Enable == 0 || check.Type != "forward" || check.Action != "ACCEPT" {
+				continue
 			}
-			if err != nil {
-				unread = err
+			// Either endpoint can rule out the pair, even if the other one cannot be read.
+			src, srcErr := s.C.ruleNetworks(ctx, check.Source, aliases)
+			srcA, srcB := overlap(src, as), overlap(src, bs)
+			if srcErr == nil && !srcA && !srcB {
+				continue
+			}
+			dst, dstErr := s.C.ruleNetworks(ctx, check.Dest, aliases)
+			dstA, dstB := overlap(dst, as), overlap(dst, bs)
+			if dstErr == nil && !dstA && !dstB {
+				continue
+			}
+			if srcErr != nil || dstErr != nil {
+				unread = fmt.Errorf("could not resolve the addresses of datacenter firewall rule at position %d", r.Pos)
+				continue
+			}
+			if srcA && dstB || srcB && dstA {
+				return &r, nil // for a group, report its reference in the datacenter list
 			}
 		}
 	}
-	return false, unread
+	return nil, unread
 }
 
-// ruleNetworks are the IPv4 networks a rule's source or dest names, with those of an IP set of the cluster less the
-// set's exceptions. Anything it cannot read, as an alias, is an error.
-func (c *Client) ruleNetworks(ctx context.Context, list string) ([]netip.Prefix, error) {
+// ruleNetworks resolves datacenter aliases in both rules and IP sets, including set exceptions.
+func (c *Client) ruleNetworks(ctx context.Context, list string, aliases func() map[string]string) ([]netip.Prefix, error) {
 	if list == "" {
 		return []netip.Prefix{netip.PrefixFrom(netip.IPv4Unspecified(), 0)}, nil // any
+	}
+	resolve := func(names []string) ([]netip.Prefix, error) {
+		for i, raw := range names {
+			name := strings.TrimSpace(raw)
+			if name == "" {
+				return nil, errors.New("missing firewall address")
+			}
+			if !strings.Contains(name, ":") && (name[0] < '0' || name[0] > '9') {
+				name = aliases()[strings.TrimPrefix(strings.ToLower(name), "dc/")]
+				if _, err := netip.ParseAddr(name); err != nil {
+					if _, err := netip.ParsePrefix(name); err != nil {
+						return nil, errors.New("missing or invalid firewall alias")
+					}
+				}
+			}
+			names[i] = name
+		}
+		return toCIDRs(slices.DeleteFunc(names, func(n string) bool { return strings.Contains(n, ":") })) // IPv4 only
 	}
 	var out []netip.Prefix
 	for _, e := range strings.Split(list, ",") {
@@ -301,12 +339,11 @@ func (c *Client) ruleNetworks(ctx context.Context, list string) ([]netip.Prefix,
 				}
 			}
 		}
-		isIPv6 := func(n string) bool { return strings.Contains(n, ":") }
-		nets, err := toCIDRs(slices.DeleteFunc(names, isIPv6))
+		nets, err := resolve(names)
 		if err != nil {
 			return nil, err
 		}
-		holes, err := toCIDRs(slices.DeleteFunc(except, isIPv6))
+		holes, err := resolve(except)
 		if err != nil {
 			return nil, err
 		}

@@ -620,8 +620,14 @@ func TestJoined(t *testing.T) {
 		{"empty IP set", FirewallRule{Source: "10.100.1.0/24", Dest: "+dc/empty"}, false, false},
 		{"IP set without a list", FirewallRule{Source: "10.100.1.0/24", Dest: "+dc/null"}, false, true},
 		{"unreadable IP set", FirewallRule{Source: "+gone", Dest: "10.100.1.0/24"}, false, true},
-		{"alias", FirewallRule{Source: "10.100.1.0/24", Dest: "dc/office"}, false, true},
-		{"alias that no side reaches", FirewallRule{Source: "192.0.2.0/24", Dest: "dc/office"}, false, false},
+		{"alias in the other network", FirewallRule{Source: "10.100.1.0/24", Dest: "dc/office"}, true, false},
+		{"bare alias in the same network", FirewallRule{Source: "office", Dest: "10.100.5.7"}, false, false},
+		{"alias in an IP set", FirewallRule{Source: "+dc/branch", Dest: "10.100.1.0/24"}, true, false},
+		{"alias exception", FirewallRule{Source: "+dc/except", Dest: "10.100.1.0/24"}, false, false},
+		{"missing alias", FirewallRule{Source: "10.100.1.0/24", Dest: "dc/missing"}, false, true},
+		{"invalid alias", FirewallRule{Source: "dc/broken"}, false, true},
+		{"unrelated source", FirewallRule{Source: "192.0.2.0/24", Dest: "dc/missing"}, false, false},
+		{"unrelated destination", FirewallRule{Source: "dc/missing", Dest: "192.0.2.10"}, false, false},
 		{"cluster group", FirewallRule{Type: "group", Action: "peer"}, true, false},
 		{"unreadable cluster group", FirewallRule{Type: "group", Action: "unknown"}, false, true},
 	} {
@@ -630,6 +636,9 @@ func TestJoined(t *testing.T) {
 			r.Type, r.Action, r.Enable = cmp.Or(r.Type, "forward"), cmp.Or(r.Action, "ACCEPT"), 1+r.Enable
 			marker := FirewallRule{Type: "forward", Action: "DROP", Source: a[0], Dest: strings.Join(b, ","), Comment: peerEndedComment + "x"}
 			s, _, _ := isolationFakeNodes(t, []FirewallRule{marker, r}, fakeRoutes{
+				"GET /api2/json/cluster/firewall/aliases":       say(`{"data":[{"name":"office","cidr":"10.100.5.0/24"},{"name":"broken","cidr":""}]}`),
+				"GET /api2/json/cluster/firewall/ipset/branch":  say(`{"data":[{"cidr":"dc/office"}]}`),
+				"GET /api2/json/cluster/firewall/ipset/except":  say(`{"data":[{"cidr":"10.100.5.7"},{"cidr":"dc/office","nomatch":1}]}`),
 				"GET /api2/json/cluster/firewall/ipset/team":    say(`{"data":[{"cidr":"10.100.1.0/24","nomatch":1},{"cidr":"10.100.5.20"}]}`),
 				"GET /api2/json/cluster/firewall/ipset/ops":     say(`{"data":[{"cidr":"10.100.5.0/24","nomatch":1},{"cidr":"192.0.2.0/24"}]}`),
 				"GET /api2/json/cluster/firewall/ipset/butb":    say(`{"data":[{"cidr":"10.100.0.0/16"},{"cidr":"10.100.4.0/24","nomatch":1},{"cidr":"10.100.5.0/25","nomatch":1},{"cidr":"10.100.5.128/25","nomatch":1}]}`),
