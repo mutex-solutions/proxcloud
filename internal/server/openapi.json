@@ -8704,6 +8704,7 @@
    },
    "put": {
     "operationId": "putOrganizationsByIdSso",
+    "description": "Requires organization:manage_roles. When setting or changing the default role, group mappings or the claim they use, the caller must hold every permission of all mapped custom roles, including the default. MEMBER is always allowed. Otherwise, the mapping may be kept unchanged.",
     "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "200": {
@@ -8781,6 +8782,7 @@
   "/api/v1/organizations/{id}/sso/domains/{domain}/verify": {
    "post": {
     "operationId": "postOrganizationsByIdSsoDomainsByDomainVerify",
+    "description": "Requires organization:manage_roles. To verify a new domain, the caller must hold all permissions of the provider's default and group roles other than MEMBER.",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
      {"in": "path", "name": "domain", "required": true, "schema": {"type": "string"}}
@@ -8794,6 +8796,7 @@
      },
      "400": {"$ref": "#/components/responses/Error"},
      "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
      "409": {"$ref": "#/components/responses/Error"},
      "default": {"$ref": "#/components/responses/Error"}
     },

@@ -408,7 +408,7 @@ func TestSSODomainClaims(t *testing.T) {
 func TestSSOConfigGuardsRoles(t *testing.T) {
 	e := newSSOEnv(t)
 	ctx := context.Background()
-	id := e.org(t, "A", "owner")
+	id := e.org(t, "A", "actor")
 	if _, err := e.orgs.InsertRole(ctx, &org.Role{OrganizationID: id, Name: "IAM", Permissions: []string{"iam:*"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +430,7 @@ func TestSSOConfigGuardsRoles(t *testing.T) {
 		"glass non owner": func(r *sso.PutRequest) {
 			r.BreakGlassSubs = []string{"stranger"}
 		},
-		"enforce no domain": func(r *sso.PutRequest) { r.EnforceSSO, r.BreakGlassSubs = true, []string{"owner"} },
+		"enforce no domain": func(r *sso.PutRequest) { r.EnforceSSO, r.BreakGlassSubs = true, []string{"actor"} },
 	} {
 		req := base
 		mutate(&req)
@@ -455,6 +455,62 @@ func TestSSOConfigGuardsRoles(t *testing.T) {
 	if e.kc.instances[p.Alias]["hideOnLogin"] != true {
 		t.Fatal("broker must be hidden on the login page")
 	}
+}
+
+func TestSSORoleGrantsWithinOwn(t *testing.T) {
+	f := newAuthzFixture(t)
+	e := newSSOEnvOn(t, f.db)
+	sso.NewHandler(e.svc, f.orgPolicy, e.users, ssoIssuer, nil).Routes(f.router)
+	id := f.org("Acme", map[string]string{"owner": rbac.RoleOwner, "editor": "ROLES"})
+	path := "/organizations/" + id
+	for _, role := range []string{
+		`{"name":"ROLES","permissions":["organization:manage_roles","organization:read"]}`,
+		`{"name":"READER","permissions":["organization:read"]}`,
+		`{"name":"AUDITOR","permissions":["organization:audit"]}`,
+	} {
+		f.want("owner", http.MethodPost, path+"/roles", role, 200)
+	}
+	path += "/sso"
+	base := `{"protocol":"oidc","discoveryUrl":"` + e.kc.URL + `/x/.well-known/openid-configuration","clientId":"c","clientSecret":"s","enabled":true,"autoProvision":true,`
+	byDefault := `"defaultRole":"AUDITOR"}`
+	byGroup := `"groupRoleMap":{"staff":"MEMBER","audit":"AUDITOR"}}`
+	e.verified(t, id, "a.test")
+	for _, mapping := range []string{byDefault, byGroup} {
+		code, body := f.do("editor", http.MethodPut, path, base+mapping)
+		if code != 403 || !strings.Contains(body, `"permission":"organization:audit"`) || !strings.Contains(body, "View audit logs") {
+			t.Errorf("%s: expected 403 naming the missing audit permission, got status %d", mapping, code)
+		}
+	}
+	if len(e.kc.instances) != 0 {
+		t.Fatal("a refused save configured the provider")
+	}
+	f.want("editor", http.MethodPut, path, base+`"defaultRole":"READER","groupRoleMap":{"staff":"MEMBER"}}`, 200)
+
+	// The form submits the whole mapping even when only the display name changed.
+	f.want("owner", http.MethodPut, path, base+byGroup, 200)
+	f.want("editor", http.MethodPut, path, base+`"providerName":"Work",`+byGroup, 200)
+	f.want("editor", http.MethodPut, path, base+`"groupRoleMap":{"others":"AUDITOR"}}`, 403)
+	f.want("editor", http.MethodPut, path, base+`"groupsClaim":"other",`+byGroup, 403)
+	f.want("editor", http.MethodPut, path, base+byDefault, 403)
+
+	// A new domain would extend the owner's mapping to new people.
+	d, err := e.svc.ClaimDomain(t.Context(), &user.User{Sub: "editor"}, id, "b.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.setTXT(d.Domain, d.Token)
+	verify := path + "/domains/b.test/verify"
+	f.want("editor", http.MethodPost, verify, "", 403)
+	f.want("owner", http.MethodPost, verify, "", 200)
+	f.want("editor", http.MethodPost, verify, "", 200)
+
+	// Dropping a group would give its members the stronger default.
+	f.want("owner", http.MethodPut, path, base+`"groupRoleMap":{"staff":"MEMBER"},`+byDefault, 200)
+	f.want("editor", http.MethodPut, path, base+byDefault, 403)
+	f.want("owner", http.MethodPut, path, base+byDefault, 200)
+	f.want("editor", http.MethodPut, path, base+`"providerName":"Work",`+byDefault, 200)
+	f.want("editor", http.MethodDelete, path, "", 200)
+	f.want("editor", http.MethodPut, path, base+byDefault, 403)
 }
 
 func TestSSOGuardDomainGateAndBinding(t *testing.T) {
@@ -528,7 +584,7 @@ func TestSSOGuardDomainGateAndBinding(t *testing.T) {
 func TestSSOProvisionNeverOverwritesAndRechecksRole(t *testing.T) {
 	e := newSSOEnv(t)
 	ctx := context.Background()
-	id := e.org(t, "Acme", "owner")
+	id := e.org(t, "Acme", "actor")
 	e.verified(t, id, "acme.test")
 	role, err := e.orgs.InsertRole(ctx, &org.Role{OrganizationID: id, Name: "DEV", Permissions: []string{"organization:read"}})
 	if err != nil {
