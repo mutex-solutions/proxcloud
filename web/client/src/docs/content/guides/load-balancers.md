@@ -199,6 +199,8 @@ UDP has no connection to open, so the checks are different, and it matters which
 
 The load balancer reaches your servers from its private addresses (one per VM; a replace gives new ones). The `default` security group already allows that. If a server uses other groups, open its port to the load balancer's network, for UDP when the pool is a UDP pool. The default check of a UDP pool also pings the server: let ICMP echo in from the load balancer's network as well, or the server never enters the pool (a check with a required reply, a TCP check or an HTTP check sends no ping).
 
+From a [connected private network](/docs/guides/networks#connect-two-networks), use the load balancer's public address. A backend server must be on the load balancer's own network, not on the peer network.
+
 ## Health
 
 Every server of a TCP or HTTP pool is checked every 3 seconds, by default with a TCP connection to its port (a UDP pool's checks are described under UDP above). Two failures take a server out, two successes bring it back. The page shows each server's state as `up` or `down`. A pool can check differently:

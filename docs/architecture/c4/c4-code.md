@@ -1106,6 +1106,9 @@ sequenceDiagram
 | `Job.checkTenantPath`, `lostPaths` | `internal/cloud/syncjob/tenantpath.go` | Every minute for 12 minutes after an apply, and while the path is lost: the Proxmox nodes on which no worker of a tenant cluster reports to its API server any more, as `config.tenantPath`, one alert and audit row when a node is lost, one audit row when none is left |
 | `pveDeleteNetwork` | `cloud_network_pve.go` | Refuses while a pool VM NIC uses the vnet; deletes, re-reconciles, stages an empty project zone for removal, applies once (PVE accepts both in one apply) |
 | `Client.AddClusterFirewallRule`, `DeleteClusterFirewallRule` | `internal/cloud/pve/firewall.go` | Cluster firewall REST calls |
+| `Repo.Grants`, `Service.peerRules`, `Client.PeerMismatch` | `internal/cloud/peering/peering.go`, `internal/cloud/pve/peer_rules.go` | Active grants matching both network rows, checked against live owners, default zone, exact ranges and, for tunnels, the selected gateway. A failed grant read aborts reconciliation rather than treating it as an empty set. |
+| `Service.MarkEnded`, `Joined`, `ClearEnded` | `peer_rules.go` | Write a disabled range marker, check whether an enabled cluster ACCEPT still joins the ranges, then remove the marker after cleanup grace. |
+| `SettlePeering`, `SweepPeerings`, `endProjectPeerings` | `internal/platform/project/network_peering_work.go` | Apply, read back and withdraw under the SDN lock; the minute job retries failures and checks health. Teardown confirms withdrawal locally before releasing ranges. |
 
 **Isolation modes** (`config.network.isolation` on the provider):
 
@@ -1121,7 +1124,7 @@ sequenceDiagram
 `PVEProvidersLock` (`admin/peer_fence.go`). Sync uses the saved list without regenerating it.
 See [Several Proxmox clusters](../../cloud-integration.md#several-proxmox-clusters).
 
-1. Four per project, comment `proxcloud:isolation:<projectId>`, all `source=<project subnets>
+1. Four baseline rules per project, comment `proxcloud:isolation:<projectId>`, which are all `source=<project subnets>
    dest=<project subnets>` (absent when the project has no subnets, since an empty field means
    "any"): `FORWARD ACCEPT` on every port, and `IN ACCEPT` for UDP 53 and 67, for TCP 53 and for
    ICMP. The `IN` rules decide what reaches the project's own gateway addresses, which are addresses of the
@@ -1156,6 +1159,70 @@ See [Several Proxmox clusters](../../cloud-integration.md#several-proxmox-cluste
    list the workers' VM firewall is rendered from (`pve.SandboxClusterAllow`, through
    `ExternalService.PVESandboxEndpoints`). `FORWARD` only: the destinations are guests, and no port of a node opens.
    A flow into `cidrPool` is never opened.
+
+**Peering additions to the rule set.** A site that has not used peering or site tunnels has none of these rules.
+The table shows how the added rules interact; the baseline isolation rules above still apply.
+
+| Rule | Marker or owner | Scope and precedence |
+|---|---|---|
+| Enabled `FORWARD ACCEPT` | `proxcloud:isolation:<projectId>` | Source and destination both match the union of the two agreed sets of CIDRs (split if necessary). Above the managed isolation and tunnel DROPs that would shadow it. One grant on the requester project at one location, or a grant on each side at different locations. Each peering keeps its own rule set; A–B plus B–C does not admit A–C. |
+| Enabled `IN ACCEPT` (UDP) | `proxcloud:tunnel:<remoteServiceId>` | Source is the remote gateway's IPv4 address; destination port is the local WireGuard port. No tenant node services are opened. |
+| Enabled `FORWARD DROP` (two rules) and `IN DROP` | `proxcloud:tunnel:<remoteServiceId>` | Drop forwarded traffic from and to the remote pool and node input from that pool. Present before a gateway command is shown and retained while a saved or running peer still carries the pool. |
+| Disabled `FORWARD DROP` | `proxcloud:peering-ended:<id>` | Source is the requester's agreed ranges and destination is the receiver's; the marker matches no packets. Written before withdrawing the ACCEPT. The node script checks flows in both directions and skips flows still covered by an enabled range ACCEPT. |
+
+Node-level rules run before the cluster's forwarding rules. Established flows can also bypass the
+cluster rules, so rule readback confirms new-flow withdrawal, not established-flow cleanup. For a tunnel,
+`proxcloud_peering` is a separate nftables table on the gateway with a forward hook at priority `-10`.
+It drops traffic to or from a remote pool on the wrong interface. The portal cannot read the live table.
+See [Connections between networks](../../cloud-integration.md#connections-between-networks).
+
+### Connect and end a peering
+
+The `networkPeering` row is written before any tenant ACCEPT. A waiting request records both IDs and
+only the requester's ranges. Acceptance validates the reviewed IDs and ranges against live Proxmox and
+resource rows under the SDN lock; the activation transaction rechecks the project and provider bindings
+under `PVEProvidersLock`. Same-project requests and eligible browser sessions managing both projects
+can activate a new request without a second call.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant A as Requester
+  participant B as Receiver
+  participant H as Project handlers and sweeper
+  participant R as peering.Repo
+  participant F as Cluster firewall at each location
+  participant N as Node clean-up timer
+
+  A->>H: Request connection by network and project IDs
+  alt Separate consent required
+    H->>H: Check requester path only
+    H->>R: Store PENDING and the requester ranges
+    B->>H: Read request and accept the reviewed IDs and CIDRs
+    H->>H: Check both live networks, isolation and tunnel if needed
+  else New request eligible for immediate activation
+    H->>H: Check both live networks, isolation and tunnel if needed
+    H->>R: Store PENDING in the activation transaction
+  end
+  H->>R: Activate with validated ranges and bindings
+  H->>F: Reconcile exact range ACCEPTs and read rules back
+  H->>R: Record applied after every location confirms
+  A->>H: End connection, either side can do this
+  H->>R: Mark REMOVING
+  H->>F: Write disabled end marker, remove ACCEPTs
+  N->>N: Read the local copy of cluster.fw
+  N->>N: Clear matching established flows not still allowed
+  H->>F: Confirm no joining ACCEPT and check enforcement
+  H->>R: Record withdrawal, release the subnet edit and deletion guard
+  Note over H,N: Timer cleanup is independent of API readback
+  H->>F: Clear marker no earlier than three minutes after withdrawal
+  H->>R: Delete the ended row
+```
+
+When an apply or withdrawal cannot be confirmed, the minute job retries. A connection at two locations
+can stop admitting new flows as soon as either site withdraws its rule, but ordinary subnet mutation
+and network deletion remain held until withdrawal is confirmed at both. Project teardown instead confirms
+local withdrawal before freeing local ranges; see [sequence (c)](#sequence-c-project-teardown).
 
 **Layer 1, the sandbox workers' VM firewall** (`internal/cloud/pve/sandboxfw.go`, `syncjob/sandboxfw.go`, provider
 `config.sandbox`). The rules above see routed traffic, and on a node with `net.bridge.bridge-nf-call-iptables` at 1
@@ -1870,6 +1937,13 @@ deletion job (`internal/platform/project/deletion.go`, through the
 (`internal/platform/project/teardown.go:76`). Every Proxmox leg is idempotent, so a
 failed teardown reports incomplete and can be re-run.
 
+Before removing a Proxmox location's networks, `pveTeardownNetworks` calls `endProjectPeerings`
+under the same SDN lock. It marks the rows removing, writes the local end marker and removes and
+checks the applicable rule, including a rule owned by the other project. An unconfirmed local
+withdrawal holds teardown at this step. A remote outage does not hold local range release once the
+local rule is gone; the peering sweep settles the other side later. Pending requests don't grant
+traffic and are removed with the project's remaining rows.
+
 On an opted-in DBaaS provider `CreateRegisteredDatabase` reserves the original row under the external-ID
 lock. `kamajik8s.CreateDatabaseObject` sends one collection POST per marker and Application. Only the two
 matching 201 replies can bind their UIDs to that operation. Inventory carries a transient UID and target,
@@ -1912,6 +1986,9 @@ sequenceDiagram
   T->>PS: TeardownProjectPool
   PS->>PVE: stop and destroy every VM in the pool, delete pool
   T->>L: lock
+  T->>T: endProjectPeerings marks live rows REMOVING
+  T->>PS: Write local end markers, remove local peering ACCEPTs and confirm withdrawal
+  Note over T,PS: Retry without releasing ranges if local withdrawal is unconfirmed
   T->>PS: TeardownProjectNetworks
   PS->>PVE: remove subnets, vnets (staged), project isolation rule
   T->>PS: DeleteProjectZoneIfEmpty (staged)

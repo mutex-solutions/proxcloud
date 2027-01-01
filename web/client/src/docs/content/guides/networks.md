@@ -12,7 +12,7 @@ Creating a network can take up to about 20 seconds: the request returns only aft
 
 ![The Create network dialog](/docs-img/create-network.png)
 
-Your networks can talk to each other, except a network with its [own gateway](#own-gateway). They are isolated from every other project's networks: traffic towards another tenant's range is dropped.
+Your networks at the same location can talk to each other, except a network with its [own gateway](#own-gateway). The site firewall drops traffic to another project's private ranges by default. Where your operator offers it, you can [connect two networks](#connect-two-networks) to make an exception for those networks only.
 
 A network can only be deleted once no server has an interface on it.
 
@@ -28,7 +28,7 @@ You install, update and secure the firewall software yourself. The portal does n
 
 - Load balancers, Kubernetes clusters, GitHub runners, physical servers and servers imported from disk files cannot use it.
 - It has one subnet, one gateway server, and no outbound internet switch (SNAT) of the platform.
-- It is not connected to the other networks of your project, and cannot be connected to a network of another project.
+- It is not connected to the other networks of your project, and you cannot [connect it](#connect-two-networks) to any other network.
 - File shares and other services on private addresses of the platform cannot be reached from it.
 
 ### Set up the gateway
@@ -161,16 +161,99 @@ Security groups and the outbound filter are enforced by the Proxmox VE cluster f
 
 What a security group does not do: there are no deny rules, no rule order and no logging. The API refuses a rule that asks for one of these instead of storing a wider rule than you asked for. If someone else changes the group while you have its page open, deleting a rule from your page answers that the rules have changed and reloads the list; delete the rule again from the current list. Nothing is deleted by the refused attempt.
 
-With no group ticked when you create a server, the group `default` applies. Unless you changed it, `default` allows traffic only from your project's own networks: nothing from outside reaches the server until a group allows it.
+With no group ticked when you create a server, the group `default` applies. Unchanged, it allows inbound traffic from the location's tenant address pool. The site firewall normally limits that traffic to your project's own networks, but a [connection](#connect-two-networks) can let in another network at the same location.
 
 ## Subnets and routing
 
-A network can hold several subnets (**Subnets** tab), and a server picks one at create. All networks and
-subnets of a project route to each other without a router to set up; other projects cannot reach them. A network
-with its [own gateway](#own-gateway) is the exception: it has one subnet and no route to the others. Each
+A network can hold several subnets (**Subnets** tab), and a server picks one at create. Networks and
+subnets of a project at the same location route to each other without a router to set up. Other projects
+cannot reach them unless you [connect two networks](#connect-two-networks). A network
+with its [own gateway](#own-gateway) is the exception: it has one subnet, no route to the others and cannot be connected. Each
 subnet has its own outbound internet switch. Switched off, it takes up to a minute until the subnet's servers have
 no way out, and their open connections end. This needs a clean-up script on the site's Proxmox nodes, which ProxCloud
 cannot see from here: if a server still reaches the internet after a minute, ask your operator
 ([leftover SNAT rules](https://github.com/mutex-solutions/proxcloud/blob/main/docs/cloud-integration.md#leftover-snat-rules)).
 The **Servers** tab of a network lists the servers with an interface
 on it; it cannot be read while a host of the project's servers is down.
+
+## Connect two networks
+
+A connection (also called *peering*) lets two private networks reach each other by IPv4 address, with the
+original source address. It costs nothing. Open **Network → Networks**, choose the network, then open
+**Connections**. This tab is available only where your operator has enabled it. To connect networks at
+different locations, the operator must also have set up a tunnel between them. A network with its
+[own gateway](#own-gateway) cannot be connected.
+
+**What opens as soon as you connect:** At the **same location**, the unchanged `default` security group
+admits traffic from the peer, and the unchanged Kubernetes worker group opens TCP and UDP node ports
+30000–32767 to it. Narrow those groups *before* connecting if you don't want that access. At **another
+location**, the default rules open nothing to the peer: add a rule for its range and the ports you need to
+the server's security group, or to the worker group for Kubernetes. Review any custom rules that already
+allow the peer's ranges. Use address ranges, not the other project's security groups.
+
+### In your own project
+
+1. Choose **Connect a network → A network in this project** and pick the other network.
+   Networks in the same project at the same location already reach each other and don't need a connection.
+2. Choose **Connect network**. No one else needs to accept. Wait for **Connected** before using the path.
+
+### In two projects
+
+1. **Receiver:** Open **Connections** on the network you want to connect. Share its **Project ID** and
+   **Network ID** with the requester.
+2. **Requester:** Choose **Connect a network → A network in another project**, enter the two IDs and choose
+   **Send request**. A waiting request shows only the IDs you entered, not whether the destination exists.
+3. **Receiver:** Open **Connections** on your network, choose **Accept**, review both network IDs and all
+   address ranges, then confirm **Accept connection**. If you don't recognize the request or don't want
+   that access, choose **Reject** instead. The requester can **Cancel request** while it waits.
+
+A new request from a signed-in browser user who can manage both projects can connect without a second
+acceptance. A token doesn't get that shortcut across projects. Requests expire after seven days. If the
+requester's subnets change before acceptance, the requester must send a new request. If the receiver's
+subnets change after review, review the new ranges before accepting.
+
+| Status | Meaning |
+|---|---|
+| **Waiting for you** / **Waiting for the other side** | No new path is open; the receiver hasn't accepted. |
+| **Connecting** | Accepted; the platform hasn't confirmed the rules on every side yet. |
+| **Connected** | The platform confirmed the rules. For different locations it also checks for a recent tunnel handshake. |
+| **No answer between the locations** | The tunnel is down or cannot be confirmed. The connection can recover when the tunnel returns. |
+| **Cannot be confirmed** | The platform cannot confirm the network path or rules. Ask your operator to check the location. |
+| **Ending** | The platform is removing access and then cleaning up the connection. |
+
+### What works over a connection
+
+| Resource | What to use |
+|---|---|
+| Server without a public NIC | Use its private address; the subnet gateway routes the traffic. |
+| Server with a public NIC | The public NIC is its default route. In the guest, add a route for each peer range via the private subnet's gateway, for example `sudo ip route add 198.51.100.0/24 via 192.0.2.1`. Replace both values with yours. Configure the route persistently if it must survive reboot; the portal doesn't change the guest. |
+| Security groups | Rules still apply. Use the peer's CIDRs and allow only the required ports. |
+| [Kubernetes](/docs/guides/kubernetes#firewall-around-the-nodes) | Use the nodes' private addresses and allowed node ports, not pod addresses. |
+| [Load balancer](/docs/guides/load-balancers#let-the-traffic-in) | Use its public address only. A server on the peer network cannot be a backend target. |
+| [Managed database](/docs/guides/databases#allowed-cidrs) | At the same location, add the peer's range to **Allowed CIDRs**. From another location, use the public endpoint. |
+| DNS | No DNS is shared across the connection. Use IP addresses or your own DNS. |
+| Suspended project | Its servers are paused, but its Kubernetes clusters keep running and remain reachable over the connection. A suspended project cannot request or accept a connection; either side can still end it. |
+
+There is no transit: connecting A to B and B to C does not connect A to C. You can't add or remove
+subnets or delete a connected network until the platform confirms that its rules are gone.
+On either side, choose **End connection** and confirm. New connections stop once the rules are removed.
+Connections already open may last longer; there is no guaranteed cutoff time.
+
+### Using the API
+
+This example uses two project tokens with cloud-resource management permission. Set `PORTAL_URL` to your
+portal URL, and use the actual project IDs, network IDs and tokens. In this same-location example,
+`project-a` sends the request;
+`project-b` accepts it. Read the incoming request from
+`GET /api/v1/project/project-b/network-peerings?networkId=network-b` to get `PEERING_ID` and review both sets
+of CIDRs before sending the second command. A `409` on acceptance means the request can't be accepted as sent.
+
+```sh
+curl --fail-with-body "$PORTAL_URL/api/v1/project/project-a/network-peerings" \
+  -H "Authorization: Bearer $TOKEN_A" -H 'Content-Type: application/json' \
+  -d '{"networkId":"network-a","peerProjectId":"project-b","peerNetworkId":"network-b"}'
+
+curl --fail-with-body "$PORTAL_URL/api/v1/project/project-b/network-peerings/$PEERING_ID/accept" \
+  -H "Authorization: Bearer $TOKEN_B" -H 'Content-Type: application/json' \
+  -d '{"localNetworkId":"network-b","localCidrs":["192.0.2.64/26"],"peerNetworkId":"network-a","peerCidrs":["192.0.2.0/26"]}'
+```

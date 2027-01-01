@@ -55,3 +55,14 @@ Response `200`:
 Fetches one service provider. Response `200`: `{ "data": { ...provider } }`.
 
 Errors: `404 NOT_FOUND` — `Service provider not found`.
+
+## Network connections
+
+The read-only routes above do not configure network connections. In the admin console, open **System → Cloud
+providers**, choose a Proxmox provider, and find **Network connections between projects and locations**.
+
+The switch is off by default. Wait until both API replicas are upgraded before turning it on. The
+[operator guide](https://github.com/mutex-solutions/proxcloud/blob/main/docs/cloud-integration.md#connections-between-networks)
+lists supported sites and explains firewall checks and tunnel setup. Before a downgrade,
+[drain every location](https://github.com/mutex-solutions/proxcloud/blob/main/docs/cloud-integration.md#going-back-to-an-older-version)
+and wait for **Drained** on each.

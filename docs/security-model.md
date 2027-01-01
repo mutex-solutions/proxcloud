@@ -39,8 +39,8 @@ To report a vulnerability, follow the [security policy](../SECURITY.md).
   its networks, the rules stay as they are.
 - **Project traffic.** ProxCloud assigns non-overlapping private subnets and maintains Proxmox cluster
   firewall rules. The rules allow traffic between a project's own subnets, block cross-project
-  traffic within the configured tenant range, and block access to management and configured blocked
-  networks. Where Proxmox holds a subnet's gateway, that address belongs to the node: a project reaches
+  traffic within the configured tenant range except for [agreed network connections](#connected-private-networks),
+  and block access to management and configured blocked networks. Where Proxmox holds a subnet's gateway, that address belongs to the node: a project reaches
   DNS, DHCP and ping on its own gateways and no other port. An optional EVPN zone gives each project its own routing domain; **the firewall is still
   required**. Tenant-facing service endpoints and external routes must be configured separately.
   See [Tenant network isolation](architecture/c4/c4-code.md#c41-tenant-network-isolation) and
@@ -85,6 +85,38 @@ start if it cannot verify them.
 Tenant Kubernetes workers are an exception to per-VM protection: they have no Proxmox VM
 firewall or address filter unless the operator protects the cluster or turns on the provider's
 worker firewall. See [Worker firewall](managed-k8s.md#worker-firewall).
+
+## Connected private networks
+
+Network peering is an opt-in firewall exception, not a merger of projects. A request fixes the sender's
+network ID and IPv4 ranges. The receiver sees those ranges, the requesting network, project and
+organization names where available, and the location. Acceptance binds both network IDs and the exact
+ranges reviewed. A change to the requester's ranges requires a new request; an outdated view of the
+receiver's ranges cannot be used to accept. The requester learns only the IDs they entered until the
+receiver accepts. A response to a waiting request is not proof that the destination exists. A new
+connection can be accepted in the same call within one project, or in a browser session that can manage
+both projects. Tokens cannot use that shortcut across projects.
+
+At one location the requester project's cluster rule allows forwarding between the two sets of agreed
+ranges; between locations each cluster has an exception. These `FORWARD ACCEPT`s precede the applicable
+cluster isolation and tunnel drops. The tunnel rules admit only WireGuard UDP from the remote gateway,
+drop forwarding to or from the remote pool without an exception, and drop node input from the remote
+pool. A peering adds no tenant `IN ACCEPT`, no transit, and no access to other networks. The datacenter
+rules do not replace guest security groups. Node rules can run before cluster rules, and Proxmox accepts
+established flows before those rules. The [node clean-up script](cloud-integration.md#leftover-snat-rules)
+uses disabled end markers to close old flows that no active range rule still allows.
+
+The portal can read the saved rules, firewall switches and backends, group references and node rules.
+For a tunnel it also reads the saved and running fabric and the gateway's recent WireGuard handshake.
+It cannot read the actual loaded firewall or tunnel guard table on a node, and a handshake does not
+prove guest packet delivery. Operators must verify the runtime rules, rerun the current gateway
+command to check the guard, and test the intended path. See the
+[operator guide](cloud-integration.md#connections-between-networks).
+
+WireGuard authenticates the gateway, not each workload. A compromised gateway can send with any source
+address in its location's tenant pool. The other location still applies its own range and security group
+rules: only its connected tenant networks are reachable over the tunnel, and traffic must match an
+agreed source range to get through. Treat the remote gateway as trusted for source addresses in its pool.
 
 ## Sandbox placement
 
