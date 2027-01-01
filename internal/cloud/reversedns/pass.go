@@ -283,6 +283,10 @@ func (s *Service) work(ctx context.Context, n *Name, limit time.Duration) (gone 
 		}
 		err := s.write(ctx, ask, n, zone, ip, n.Name, from)
 		switch {
+		case err == nil:
+			// Here checks the authoritative servers after the write. Only the
+			// original public answer (shown, Listed) can confirm Active.
+			seen.Pointers = []string{n.Name}
 		case errors.Is(err, errServer):
 			failed = true
 		case errors.Is(err, ErrOther):

@@ -218,30 +218,30 @@ func (s *Service) Keep(ctx context.Context, a Address, name string) error {
 // is in Pending. The row of the name is locked as well, so finish comes before the hold, and there is none, or after it. With the hold the
 // row gets another revision: a pass that read it before, when nothing was held, can neither save nor finish. No DNS server is asked.
 func (s *Service) Release(ctx context.Context, a Address) (held bool, err error) {
-	if s.Writer == nil || s.Holds == nil {
-		return false, nil
-	}
 	var n Name
 	if _, found, err := s.Names.FindOneForUpdate(ctx, pgdoc.M{"_id": NameID(a.ServiceID, a.IP)}, &n); err != nil || !found {
 		return false, err
 	}
 	was := n
 	n.release()
-	if len(n.Remove) == 0 {
-		return false, nil
+	if len(n.Remove) > 0 && s.Holds != nil {
+		ip, err := netip.ParseAddr(a.IP)
+		if err != nil {
+			return false, err
+		}
+		zone, err := s.zoneOf(ctx, &n, ip)
+		held = err != nil || zone != nil || n.leaving()
 	}
-	ip, err := netip.ParseAddr(a.IP)
-	if err != nil {
-		return false, err
-	}
-	if zone, err := s.zoneOf(ctx, &n, ip); err == nil && zone == nil && !n.leaving() {
-		return false, nil
-	} // an error does not say that there is none
-	if was.ProjectID != "" && !was.HeldBy(a) { // the wish of another holder is not ended here
+	// Retire even a manual SET before returning the address to the pool.
+	// A copied request must not be markable for the previous holder.
+	if !was.HeldBy(a) {
+		if !held {
+			return false, nil
+		}
 		n = was
 	}
 	n.Revision++
-	if _, err := s.Names.Replace(ctx, n.ID, &n); err != nil {
+	if _, err := s.Names.Replace(ctx, n.ID, &n); err != nil || !held {
 		return false, err
 	}
 	return true, s.Holds.Hold(ctx, a)

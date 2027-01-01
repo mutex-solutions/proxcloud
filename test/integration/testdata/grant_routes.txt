@@ -120,6 +120,9 @@ POST /project/{id}/network-peerings/{peeringId}/accept 404 404 403 in in 404 404
 POST /project/{id}/network-peerings/{peeringId}/reject 404 404 403 in in 404 404
 DELETE /project/{id}/now 404 404 404 404 404 404 404
 PUT /project/{id}/organization 404 404 404 404 404 404 404
+GET /project/{id}/public-addresses 404 404 in in in 404 404
+DELETE /project/{id}/public-addresses/{serviceId}/{ip}/reverse 404 404 403 in in 404 404
+PUT /project/{id}/public-addresses/{serviceId}/{ip}/reverse 404 404 403 in in 404 404
 GET /project/{id}/public-networks 404 404 in in in 404 404
 GET /project/{id}/quota-usage 404 404 in in in 404 404
 GET /project/{id}/registry 404 404 in in in 404 404

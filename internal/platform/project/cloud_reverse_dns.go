@@ -196,17 +196,23 @@ func (h *Handler) reverseOffered(ctx context.Context, serviceID string, held []P
 	if err != nil {
 		return nil, err
 	}
-	isOn := func(id string) bool {
-		return slices.ContainsFunc(on, func(n reversedns.Network) bool { return n.NetworkID == id })
+	// Switches outlive network edits so existing PTRs can still be removed.
+	networks := es.PVENetworkConfig().PublicNetworks
+	eligible := map[string]bool{}
+	for _, pn := range networks {
+		if slices.ContainsFunc(on, func(n reversedns.Network) bool { return n.NetworkID == pn.ID }) {
+			eligible[pn.ID] = len(pn.InternetPool()) > 0
+		}
 	}
 	out := map[string]bool{}
 	for _, a := range held {
 		ip, err := netip.ParseAddr(a.IP)
-		if err != nil || !ip.Is4() || !externalservice.PublicAddress(ip) || !isOn(a.NetworkID) {
+		if err != nil || !reversedns.EligibleIP(ip) || !eligible[a.NetworkID] {
 			continue
 		}
-		if slices.ContainsFunc(es.PVENetworkConfig().PublicNetworks, func(pn externalservice.PVEPublicNetwork) bool {
-			return pn.ID != a.NetworkID && isOn(pn.ID) && pn.Offers(a.IP)
+		if slices.ContainsFunc(networks, func(pn externalservice.PVEPublicNetwork) bool {
+			_, enabled := eligible[pn.ID]
+			return pn.ID != a.NetworkID && enabled && pn.Offers(a.IP)
 		}) {
 			continue
 		}

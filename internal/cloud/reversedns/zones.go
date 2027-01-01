@@ -91,7 +91,8 @@ func incompleteError(list []Incomplete) error {
 	return zoneConflict("Not every address of the block could be verified").WithDetails(map[string]any{"incomplete": list})
 }
 
-func publicIP(ip netip.Addr) bool {
+// EligibleIP applies the same public IPv4 rule to zone setup and customer requests.
+func EligibleIP(ip netip.Addr) bool {
 	return ip.Is4() && ip.IsGlobalUnicast() && externalservice.PublicAddress(ip)
 }
 
@@ -126,7 +127,7 @@ func (s *Zones) prepare(ctx context.Context, in ZoneInput) (Zone, []netip.Addr, 
 		return Zone{}, nil, nil, httpx.BadRequest(strings.TrimPrefix(err.Error(), "zone: "))
 	}
 	ips := blockIPs(block)
-	if slices.ContainsFunc(ips, func(ip netip.Addr) bool { return !publicIP(ip) }) {
+	if slices.ContainsFunc(ips, func(ip netip.Addr) bool { return !EligibleIP(ip) }) {
 		return Zone{}, nil, nil, httpx.BadRequest("Choose a globally public IPv4 block")
 	}
 	z := Zone{ID: fmt.Sprintf("%s-%d", block.Addr(), block.Bits()), Block: block.String(), Zone: name,
@@ -153,8 +154,8 @@ func (s *Zones) scope(ctx context.Context, z Zone, ips []netip.Addr) error {
 	}
 	selected := networks[i]
 	cidr, _ := netip.ParsePrefix(selected.CIDR)
-	pool, _, valid := selected.Pool()
-	if !valid || len(pool) == 0 || !cidr.Contains(ips[0]) || !cidr.Contains(ips[len(ips)-1]) || !publicIP(cidr.Masked().Addr()) {
+	pool := selected.InternetPool()
+	if len(pool) == 0 || !cidr.Contains(ips[0]) || !cidr.Contains(ips[len(ips)-1]) {
 		return httpx.BadRequest("Choose a block within a globally public network")
 	}
 	var on []Network
@@ -171,11 +172,8 @@ func (s *Zones) scope(ctx context.Context, z Zone, ips []netip.Addr) error {
 		if peer.ID == z.NetworkID || !enabled(peer.ID) {
 			continue
 		}
-		other, _, _ := peer.Pool()
-		for _, a := range pool {
-			if slices.ContainsFunc(other, func(b externalservice.Span) bool { return a.Lo <= b.Hi && b.Lo <= a.Hi }) {
-				return zoneConflict("The enabled public networks have overlapping pools")
-			}
+		if peer.OverlapsPool(pool) {
+			return zoneConflict("The enabled public networks have overlapping pools")
 		}
 		if slices.ContainsFunc(ips, func(ip netip.Addr) bool { return peer.Offers(ip.String()) }) {
 			return zoneConflict("The block covers addresses offered by another enabled network")

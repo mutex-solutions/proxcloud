@@ -300,15 +300,19 @@ func (s *Zones) copyInventory(ctx context.Context, z *Zone, ips []netip.Addr, in
 						// Don't re-import a copied name that the portal removed.
 						want = slices.DeleteFunc(want, func(v string) bool { return slices.Contains(old.Pointers, v) && !slices.Contains(before, v) })
 					}
-					if !hasRow && held[key].ProjectID != "" {
+					// A release locks the allocation, not the advisory key. Keep it
+					// locked until both the PTR and the holder's row are updated.
+					if held[key].ProjectID != "" && (!hasRow || !slices.Equal(before, want)) {
 						stillHeld, err := s.Held(ctx, held[key])
 						if err != nil {
 							return nil, err
 						}
-						if stillHeld {
-							want = nil
-						} else if inv == nil {
-							continue
+						if !stillHeld {
+							return nil, ErrChanged
+						}
+						if !hasRow {
+							// A provider addition does not transfer the old names to the new holder.
+							want = slices.DeleteFunc(want, func(v string) bool { return slices.Contains(before, v) })
 						}
 					}
 					if !slices.Equal(got, want) {
@@ -319,6 +323,12 @@ func (s *Zones) copyInventory(ctx context.Context, z *Zone, ips []netip.Addr, in
 						patches = append(patches, ptrSet(owner, want))
 					}
 					next.Prior[key], next.Sources[key] = want, src
+					if !hasRow && held[key].ProjectID != "" && len(want) > 0 {
+						// A late provider addition belongs in the same inventory as at setup.
+						if err := s.Keep(ctx, held[key], want[0]); err != nil {
+							return nil, err
+						}
+					}
 					if n.Kept && !slices.Contains(want, n.Name) {
 						keep = append(keep, ZoneName{IP: key, Names: want})
 					}

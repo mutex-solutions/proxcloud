@@ -32,8 +32,8 @@ export const publicAddressesKey = (pid: string) => ["public-addresses", pid]
 const gone = (e: unknown) => e instanceof ApiError && e.status === 404
 const ofResource = (rows: PublicAddress[] | undefined, r?: CloudResource) =>
   (rows ?? []).filter((a) => !!r?.externalId && a.resource?.id === r.externalId && sameService(a, r))
-// Nothing asked for, or there already: nothing to wait for.
-const settled = (a: PublicAddress) => !a.reverse?.state || a.reverse.state === "ACTIVE"
+// A previous holder's PTR can still be awaiting removal even without a new name.
+const settled = ({ reverse: r }: PublicAddress) => !r?.warning && (!r?.state || r.state === "ACTIVE")
 
 // The addresses of one server or load balancer that have something to show. held: what the resource has now, by its own
 // row. Without one nothing is asked, each change of them asks again, and a row of an address that is gone is not shown:
@@ -69,7 +69,7 @@ export function useReverseNames(pid: string, resource: CloudResource | undefined
   return {
     // A name that is being removed is none any more, also on an address that takes no new one. An open dialog stays, with
     // what was typed, when the offer ends meanwhile.
-    addresses: gone(error) ? [] : mine(data).filter(({ ip, reverse: r }) => r && (r.offered || r.name || r.state === "REMOVING" || ip === editing)),
+    addresses: gone(error) ? [] : mine(data).filter(({ ip, reverse: r }) => r && (r.offered || r.name || r.warning || r.state === "REMOVING" || ip === editing)),
     editing, setEditing, fresh, refresh,
     // What to ask before the addresses are given back: when one has a name, is not the one on the page, or cannot be read.
     detachQuestion: async (): Promise<DetachQuestion | undefined> => {

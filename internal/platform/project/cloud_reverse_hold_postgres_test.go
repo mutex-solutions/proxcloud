@@ -171,6 +171,25 @@ func TestReleasedAddressWaitsForItsName(t *testing.T) {
 	}
 }
 
+func TestReleaseRetiresManualReverseRequest(t *testing.T) {
+	s, ctx := newReverseSite(t), t.Context()
+	s.forward = true
+	s.send("alice", 200, "PUT", reverseMine, `{"name":"mail.example.org"}`)
+	names := s.h.reverseDNS
+	requests, err := names.ProviderRequests(ctx)
+	s.must(err)
+	if len(requests) != 1 || requests[0].State != reversedns.Asked {
+		t.Fatalf("expected one SET request, got %+v", requests)
+	}
+	s.must(s.h.publicIPs.ReleaseServer(ctx, "svc", "101"))
+	if got, err := names.ProviderRequests(ctx); err != nil || len(got) != 0 {
+		t.Fatalf("unpublished name still requested after release: %+v, %v", got, err)
+	}
+	if marked, err := names.MarkAsked(ctx, requests[0].ID, requests[0].Revision, time.Now()); err != nil || marked {
+		t.Fatalf("mark released request: %v, %v", marked, err)
+	}
+}
+
 // Only a name that may stand in a zone of the portal holds its address.
 func TestWhatHoldsAReleasedAddress(t *testing.T) {
 	for name, tc := range map[string]struct {
@@ -211,8 +230,7 @@ func TestWhatHoldsAReleasedAddress(t *testing.T) {
 			if a := s.address(); (a != nil) != tc.held || a != nil && !a.IsHold() {
 				t.Errorf("held %t, want %t: %+v", a != nil, tc.held, a)
 			}
-			if tc.zone == nil { // the provider still has to take it out
-				s.pass(false)
+			if tc.zone == nil { // the provider must take it out even before the next pass
 				var n reversedns.Name
 				if found, err := s.h.reverseDNS.Names.Get(ctx, "svc/"+reverseIP, &n); !found || err != nil || len(n.Remove) != 1 || n.ProjectID != "" {
 					t.Errorf("%+v, %v", n, err)

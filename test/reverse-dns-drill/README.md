@@ -30,7 +30,7 @@ Compose starts site PowerDNS, the provider's parent PowerDNS and an Unbound recu
 | `XPT_IMAGE`, `XPT_FLAVOR` | Cloud-init image and small server flavor IDs. |
 | `XPT_API_2` | Direct URL to a different replica on the same database. Optional; required for point 08. |
 | `XPT_PSQL` | A `psql` invocation for the lab DB (use a service definition or password file, not a connection string with a password). Optional; required for hold-lift, concurrency, project-reference and rollback checks. Reads inspection rows and takes one session advisory lock; does not edit DB data. |
-| `XPT_ROLLOUT`, `XPT_PREVIOUS_IMAGE`, `XPT_CURRENT_IMAGE` | Optional lab-only rollout command and exact image references. The command receives the image as its last argument and must wait until it serves the same API and DB on both replicas. The previous release must be below API level 11. Required for point 10. |
+| `XPT_ROLLOUT`, `XPT_PREVIOUS_IMAGE`, `XPT_CURRENT_IMAGE` | Optional lab-only rollout command and exact image references. The command receives the image as its last argument and must wait until it serves the same API and DB on both replicas. The previous release must be below API level 13. Required for point 10. |
 | `XPT_SITE_STOP`, `XPT_SITE_START`, `XPT_RESOLVER_STOP`, `XPT_RESOLVER_START` | Optional paired command overrides for stopping and starting these drill fixtures (for example, a lab SSH wrapper). Must be idempotent and act only on the named fixture. Defaults to Compose. |
 | `XPT_PDNS_IMAGE`, `XPT_RESOLVER_IMAGE` | Optional image overrides for the fixture servers. |
 

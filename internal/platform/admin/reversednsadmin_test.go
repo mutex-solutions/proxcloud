@@ -36,6 +36,8 @@ const reverseBase = "/admin/reverse-dns"
 var reverseRoutes = []struct{ method, path string }{
 	{"GET", "/networks"}, {"PUT", "/networks/svc/wan"},
 	{"GET", "/requests"}, {"POST", "/requests/asked"},
+	{"GET", "/zones"}, {"POST", "/zones"}, {"POST", "/zones/check"},
+	{"POST", "/zones/id/check"}, {"DELETE", "/zones/id"},
 }
 
 func TestReverseDNSAccess(t *testing.T) {

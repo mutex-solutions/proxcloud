@@ -195,8 +195,9 @@ func (s *Zones) Here(z *Zone, ip netip.Addr, r dnsnames.Reverse) bool {
 	if err != nil || !here(*z, ip, r, ds.Nameservers) {
 		return false
 	}
-	ds.Nameservers = cleanNS(r.NameServers)
-	return ds.AuthoritativeCheck(ctx, z.Zone, []string{strings.Join(append([]string{r.Name}, r.Pointers...), " ")}) == nil
+	check := *ds
+	check.Nameservers = cleanNS(r.NameServers)
+	return check.AuthoritativeCheck(ctx, z.Zone, []string{strings.Join(append([]string{r.Name}, r.Pointers...), " ")}) == nil
 }
 
 func atOwner(rr dnsmessage.Resource, owner string) bool {
