@@ -5,6 +5,8 @@ package main
 import (
 	"context"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/syncjob"
 	"github.com/mutex-solutions/proxcloud/internal/config"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -167,5 +170,69 @@ func TestBackupUpkeepRunsWithBillingOff(t *testing.T) {
 	drainTimers(t.Context(), log, sched, maintenance)
 	if sweeps.Load() == 0 || rules.Load() == 0 || keys.Load() == 0 {
 		t.Errorf("%d sweeps, %d buckets and %d looks at the backup keys with the scheduler off", sweeps.Load(), rules.Load(), keys.Load())
+	}
+}
+
+// restrictedCluster is a management cluster with one cluster of each provider, both with Allowed API CIDRs.
+type restrictedCluster struct {
+	kamaji.K8sAPI
+	patches chan string
+}
+
+func (restrictedCluster) ListApplications(_ context.Context, _, selector string) ([]map[string]any, error) {
+	id := "pc-c-public"
+	if strings.Contains(selector, "=disabled,") {
+		id = "pc-c-disabled"
+	}
+	return []map[string]any{{"metadata": map[string]any{"name": id, "labels": map[string]any{kamaji.LabelProject: "p1"}}}}, nil
+}
+
+func (restrictedCluster) ListCRsAllNamespaces(_ context.Context, _, _, plural, _ string) ([]map[string]any, error) {
+	if plural != "tenantcontrolplanes" {
+		return nil, nil
+	}
+	var out []map[string]any
+	for _, id := range []string{"pc-c-public", "pc-c-disabled"} {
+		name := kamaji.ControlPlaneName(id)
+		out = append(out, map[string]any{
+			"metadata": map[string]any{"namespace": "pc-p1", "name": name, "ownerReferences": []any{map[string]any{"kind": "KamajiControlPlane", "name": name, "uid": "u"}}},
+			"spec":     map[string]any{"networkProfile": map[string]any{"loadBalancerSourceRanges": []any{"192.0.2.10/32"}}},
+			"status":   map[string]any{"controlPlaneEndpoint": "203.0.113.9:6443"},
+		})
+	}
+	return out, nil
+}
+
+func (c restrictedCluster) MergePatchCR(_ context.Context, _, _, _, _, name string, patch map[string]any) (map[string]any, error) {
+	c.patches <- name
+	return patch, nil
+}
+
+// A site with the scheduler off lets Cluster API into restricted clusters too, those of a disabled provider included.
+func TestClusterAPIAccessRunsWithBillingOff(t *testing.T) {
+	db := timerDB(t)
+	for id, status := range map[string]string{"public": externalservice.StatusPublic, "disabled": externalservice.StatusDisabled} {
+		if _, err := db.C("externalService").InsertOne(t.Context(), pgdoc.M{"_id": id, "type": externalservice.TypeCloud, "status": status, "config": pgdoc.M{"provider": "kamaji"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	patches := make(chan string, 4)
+	services := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key"))
+	job := syncjob.New(project.NewRepo(db), services, cloud.NewRepo(db), nil).WithKamajiFactory(func(es *externalservice.ExternalService) (*kamaji.Service, error) {
+		return kamaji.NewWithAPI(restrictedCluster{patches: patches}, es.KamajiConfig(), es.ID), nil
+	})
+	for _, j := range maintenanceJobs(nil, nil, nil, job, nil, nil) {
+		if j.Name == "clusterAPIAccess" {
+			j.Fn(t.Context())
+		}
+	}
+	close(patches)
+	var got []string
+	for name := range patches {
+		got = append(got, name)
+	}
+	slices.Sort(got)
+	if want := []string{"pc-c-disabled-kamaji-cp", "pc-c-public-kamaji-cp"}; !slices.Equal(got, want) {
+		t.Errorf("patched %v, want %v", got, want)
 	}
 }

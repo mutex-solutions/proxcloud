@@ -263,6 +263,12 @@ rules:
       - get
       - list
   - apiGroups:
+      - controlplane.cluster.x-k8s.io
+    resources:
+      - kamajicontrolplanes
+    verbs:
+      - patch
+  - apiGroups:
       - cluster.x-k8s.io
     resources:
       - machinedeployments

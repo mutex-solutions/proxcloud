@@ -2417,7 +2417,7 @@ func registerMaintenance(s *scheduler.Scheduler, jobs []scheduler.Job, log *slog
 
 // maintenanceJobs are the portal's own upkeep, which every site needs. A job belongs here only when it charges nothing and
 // starts no charge. lostMachines and vaultJobs are nil on a portal without managed services.
-func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, projectH *project.Handler, databases *syncjob.Job, lostMachines *platformlife.LostMachines, vaultJobs *platformlife.VaultJobs) []scheduler.Job {
+func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, projectH *project.Handler, upkeep *syncjob.Job, lostMachines *platformlife.LostMachines, vaultJobs *platformlife.VaultJobs) []scheduler.Job {
 	// A job for each group of zones: one that hangs on a DNS server skips no run of the other.
 	sweep := func(group string) func(context.Context) {
 		return func(ctx context.Context) { dnsNames.Sweep(ctx, group) }
@@ -2428,10 +2428,11 @@ func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, 
 		{Name: "dnsNamesPowerDNS", Spec: scheduler.DNSNamesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: sweep(dnsnames.InPowerDNS)},
 		{Name: "certificates", Spec: scheduler.CertificatesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.RenewCertificates},
 		{Name: "certificatePlaces", Spec: scheduler.CertificatePlacesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.DeliverCertificates},
-		{Name: "databaseSweep", Spec: scheduler.DatabaseSweepSpec, AtMostFor: 14 * time.Minute, AtLeastFor: 30 * time.Second, Fn: databases.SweepDatabases},
-		{Name: "databaseUsers", Spec: scheduler.DatabaseUsersSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: databases.FinishUserRemovals},
-		{Name: "backupExpiry", Spec: scheduler.BackupExpirySpec, AtMostFor: 14 * time.Minute, AtLeastFor: 30 * time.Second, Fn: databases.ExpireBackups},
+		{Name: "databaseSweep", Spec: scheduler.DatabaseSweepSpec, AtMostFor: 14 * time.Minute, AtLeastFor: 30 * time.Second, Fn: upkeep.SweepDatabases},
+		{Name: "databaseUsers", Spec: scheduler.DatabaseUsersSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: upkeep.FinishUserRemovals},
+		{Name: "backupExpiry", Spec: scheduler.BackupExpirySpec, AtMostFor: 14 * time.Minute, AtLeastFor: 30 * time.Second, Fn: upkeep.ExpireBackups},
 		{Name: "gpuQuotaHolds", Spec: scheduler.GPUQuotaHoldsSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.SweepClusterGPUClaims},
+		{Name: "clusterAPIAccess", Spec: scheduler.ClusterAPIAccessSpec, AtMostFor: 2 * time.Minute, AtLeastFor: 10 * time.Second, Fn: upkeep.LetClusterAPIIn},
 	}
 	if lostMachines != nil {
 		jobs = append(jobs, scheduler.Job{Name: "platformLostMachines", Spec: scheduler.LostMachinesSpec, AtMostFor: time.Minute, AtLeastFor: 10 * time.Second, Fn: lostMachines.Pass})
