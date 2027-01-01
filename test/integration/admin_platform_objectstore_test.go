@@ -1074,7 +1074,7 @@ func TestPlatformTakeBackNeverBuiltStore(t *testing.T) {
 		"volume private/data":       {"volumes": []any{pgdoc.M{"component": "objectstore-internal", "pvc": "private/data"}}},
 		"status.storeBootstrapDone": {"storeBootstrapDone": true},
 		"status.objectStore":        {"objectStore": pgdoc.M{"tlsMode": "internal"}},
-		"provider svc-s3":           {"providers": pgdoc.M{"kubernetes": "svc-k8s", "objectStorage": "svc-s3"}},
+		"provider svc-s3":           {"bom": pgdoc.M{"release": "0.20.0"}, "providers": pgdoc.M{"kubernetes": "svc-k8s", "objectStorage": "svc-s3"}}, // without a BOM, a Remove has ended and left the provider
 	}
 	fenced := func(says string) {
 		t.Helper()

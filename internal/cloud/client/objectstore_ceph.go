@@ -75,8 +75,9 @@ type ObjectStoreConfig struct {
 	DefaultQuotaBytes int64  // per-user quota to set at provision (0 = leave unset)
 	// CABundle is an optional PEM certificate bundle the endpoints' TLS certificates are verified against instead of
 	// the system roots: a store whose certificate is not from a public CA. Empty = the system roots.
-	CABundle string
-	// PolicyLock coordinates RustFS policy writers across API replicas.
+	CABundle         string
+	ProviderDisabled bool // bucket limits may only tighten
+	// PolicyLock coordinates policy and quota writers across API replicas.
 	PolicyLock func(context.Context, string) (context.Context, func(), error) `json:"-"`
 	// InternalHTTP is set only by trusted installation code to bind a private
 	// gateway to its recorded address, TLS trust and redirect policy.
@@ -95,6 +96,8 @@ type cephBackend struct {
 	http            *http.Client
 	uid             string // the project's RGW user id (default tenant)
 	quotaBytes      int64
+	disabled        bool
+	policyLock      func(context.Context, string) (context.Context, func(), error)
 	bareUserGrants  bool // bucket-policy principals name users bare (RustFS) rather than by ARN (RGW)
 	ignoresACL      bool // the store keeps a bucket ACL but lets nobody in by it (RustFS 1.0.7)
 }
@@ -143,6 +146,8 @@ func newCephBackend(cfg ObjectStoreConfig) (*cephBackend, error) {
 		http:            httpClient,
 		uid:             cfg.RGWUID,
 		quotaBytes:      cfg.DefaultQuotaBytes,
+		disabled:        cfg.ProviderDisabled,
+		policyLock:      cfg.PolicyLock,
 	}
 	if cfg.ProjectAccessKey != "" {
 		b.s3 = s3.New(s3.Options{

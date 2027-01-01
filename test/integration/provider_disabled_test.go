@@ -6,12 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/cephcred"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
 const locationOff = "This location takes no new work now."
@@ -87,6 +91,71 @@ func TestProviderDisabledActions(t *testing.T) {
 		if got := code == http.StatusServiceUnavailable && strings.Contains(out, locationOff); got != refused {
 			t.Errorf("%s: %d %s", body, code, out)
 		}
+	}
+}
+
+// The live quota, not the cached bucket size, decides whether either limit grows.
+func TestProviderDisabledBucketQuota(t *testing.T) {
+	for _, provider := range []string{"ceph-s3", "rustfs"} {
+		t.Run(provider, func(t *testing.T) {
+			f := newSbxFixture(t, nil)
+			var writes atomic.Int32
+			store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method != "GET":
+					writes.Add(1)
+				case r.URL.Path == "/bucket":
+					fmt.Fprint(w, `{"owner":"pc-pa","bucket_quota":{"enabled":true,"max_size":100,"max_objects":10}}`)
+				case strings.HasSuffix(r.URL.Path, "/info-canned-policy"):
+					fmt.Fprint(w, `{"policy":{"Statement":[{"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::photos"]}]}}`)
+				case strings.HasSuffix(r.URL.Path, "/quota/photos"):
+					fmt.Fprint(w, `{"quota":100}`)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+					fmt.Fprint(w, `<Error><Code>ObjectLockConfigurationNotFoundError</Code></Error>`)
+				}
+			}))
+			defer store.Close()
+			creds := cephcred.New(f.db, textcrypt.New("test-key"))
+			f.h.SetCephCreds(creds, nil)
+			if err := creds.Save(t.Context(), &cephcred.Credential{ProjectID: "pa", ServiceID: "s3", RGWUID: "pc-pa", AccessKey: "test", SecretKey: "test"}); err != nil {
+				t.Fatal(err)
+			}
+			mustInsert(t, f.db, "externalService", pgdoc.M{"_id": "s3", "type": externalservice.TypeCloud, "status": externalservice.StatusDisabled,
+				"config": pgdoc.M{"provider": provider, "s3Endpoint": store.URL, "adminApiUrl": store.URL}})
+			if _, err := f.db.C("project").SetByID(t.Context(), "pa", pgdoc.M{"services": []pgdoc.M{{"serviceId": "s3", "provider": provider}}}, nil); err != nil {
+				t.Fatal(err)
+			}
+			mustInsert(t, f.db, "cloudResource", pgdoc.M{"_id": "bucket", "type": "BUCKET", "projectId": "pa", "serviceId": "s3", "externalId": "photos"})
+			set := func(size, count int, enabled, refused bool) {
+				t.Helper()
+				before := writes.Load()
+				body := fmt.Sprintf(`{"action":"SET_QUOTA","data":{"maxSizeBytes":%d,"maxObjects":%d,"enabled":%t}}`, size, count, enabled)
+				code, out := f.do(sbxA, "POST", "/project/pa/cloud/bucket/action", body)
+				if refused {
+					if code != http.StatusServiceUnavailable || !strings.Contains(out, locationOff) || writes.Load() != before {
+						t.Errorf("expected refusal before write for %s: %d %s", body, code, out)
+					}
+				} else if code != http.StatusOK || writes.Load() != before+1 {
+					t.Errorf("expected write for %s: %d %s", body, code, out)
+				}
+			}
+			objects := 0
+			if provider == "ceph-s3" {
+				objects = 10
+				set(90, 11, true, true)
+				set(90, -1, true, true)
+				set(0, 9, true, true)
+			}
+			set(101, objects, true, true)
+			set(0, 0, false, true)
+			set(100, objects, true, false)
+			set(90, objects, true, false)
+			if _, err := f.db.C("externalService").SetByID(t.Context(), "s3", pgdoc.M{"status": externalservice.StatusPublic}, nil); err != nil {
+				t.Fatal(err)
+			}
+			set(101, objects, true, false)
+		})
 	}
 }
 

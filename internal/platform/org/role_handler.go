@@ -1,6 +1,7 @@
 package org
 
 import (
+	"context"
 	"net/http"
 	"slices"
 
@@ -121,6 +122,33 @@ func (h *RoleHandler) getRole(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, roleDtoFromRole(role))
 }
 
+// writeRole checks the caller and both sides of the grant under the member lock.
+// InsertRole and ChangeRole join this transaction, including the service's validation.
+func (h *RoleHandler) writeRole(ctx context.Context, sub, orgID, roleID string, grants []string, write func(context.Context) error) (*Role, error) {
+	var before *Role
+	err := h.roleSvc.repo.memberTx(ctx, orgID, func(ctx context.Context) error {
+		if err := h.policy.RequirePermission(ctx, sub, orgID, rbac.OrganizationManageRoles); err != nil {
+			return err
+		}
+		if roleID != "" {
+			role, err := h.roleSvc.repo.FindRoleByID(ctx, roleID)
+			if err != nil {
+				return httpx.AccessUnchecked(err)
+			}
+			if err := roleInOrg(role, orgID); err != nil {
+				return err
+			}
+			before = role
+			grants = slices.Concat(grants, existingRolePermissions(role.Name, role.Permissions))
+		}
+		if err := h.policy.RequirePermissionsWithinOwn(ctx, sub, orgID, grants); err != nil {
+			return err
+		}
+		return write(ctx)
+	})
+	return before, err
+}
+
 func (h *RoleHandler) createRole(w http.ResponseWriter, r *http.Request) {
 	u, orgID, ok := h.org(w, r, rbac.OrganizationManageRoles)
 	if !ok {
@@ -134,11 +162,11 @@ func (h *RoleHandler) createRole(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &req) {
 		return
 	}
-	if err := h.policy.RequirePermissionsWithinOwn(r.Context(), u.Sub, orgID, req.Permissions); err != nil {
-		h.fail(w, err)
-		return
-	}
-	role, err := h.roleSvc.Create(r.Context(), orgID, req.Name, req.Description, req.Permissions)
+	var role *Role
+	_, err := h.writeRole(r.Context(), u.Sub, orgID, "", req.Permissions, func(ctx context.Context) (err error) {
+		role, err = h.roleSvc.Create(ctx, orgID, req.Name, req.Description, req.Permissions)
+		return err
+	})
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -159,29 +187,24 @@ func (h *RoleHandler) updateRole(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeOptional(w, r, &req) {
 		return
 	}
-	cur, err := h.roleSvc.GetByID(r.Context(), orgID, chi.URLParam(r, "roleId"))
-	if httpx.IsAccessUnchecked(err) {
-		h.fail(w, httpx.AccessUnchecked(err))
-		return
-	}
-	// The console sends the permissions back with every description. The same set is no change of them.
-	if cur != nil && samePermissions(req.Permissions, cur.Permissions) {
-		req.Permissions = nil
-	}
-	// Check every new grant in full. Editing a description or removing an existing
-	// grant requires only the authority the actor needed before the upgrade.
-	if err := h.policy.RequirePermissionsWithinOwn(r.Context(), u.Sub, orgID, req.Permissions); err != nil {
-		h.fail(w, err)
-		return
-	}
-	if cur != nil {
-		current := existingRolePermissions(cur.Name, cur.Permissions)
-		if err := h.policy.RequirePermissionsWithinOwn(r.Context(), u.Sub, orgID, current); err != nil {
-			h.fail(w, err)
+	roleID := chi.URLParam(r, "roleId")
+	// The console echoes permissions with every description. Never write that echo
+	// back over a change that commits while we wait for the member lock.
+	if req.Permissions != nil {
+		cur, err := h.roleSvc.GetByID(r.Context(), orgID, roleID)
+		if err != nil {
+			h.fail(w, httpx.AccessUnchecked(err))
 			return
 		}
+		if samePermissions(req.Permissions, cur.Permissions) {
+			req.Permissions = nil
+		}
 	}
-	role, err := h.roleSvc.Update(r.Context(), chi.URLParam(r, "roleId"), orgID, req.Description, req.Permissions)
+	var role *Role
+	cur, err := h.writeRole(r.Context(), u.Sub, orgID, roleID, req.Permissions, func(ctx context.Context) (err error) {
+		role, err = h.roleSvc.Update(ctx, roleID, orgID, req.Description, req.Permissions)
+		return err
+	})
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -204,23 +227,13 @@ func (h *RoleHandler) deleteRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	roleID := chi.URLParam(r, "roleId")
-	name := ""
-	role, err := h.roleSvc.GetByID(r.Context(), orgID, roleID)
-	if httpx.IsAccessUnchecked(err) {
-		h.fail(w, httpx.AccessUnchecked(err))
-		return
-	}
-	if role != nil {
-		name = role.Name
-		if err := h.policy.RequirePermissionsWithinOwn(r.Context(), u.Sub, orgID, existingRolePermissions(role.Name, role.Permissions)); err != nil {
-			h.fail(w, err)
-			return
-		}
-	}
-	if err := h.roleSvc.Delete(r.Context(), roleID, orgID); err != nil {
+	role, err := h.writeRole(r.Context(), u.Sub, orgID, roleID, nil, func(ctx context.Context) error {
+		return h.roleSvc.Delete(ctx, roleID, orgID)
+	})
+	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	h.roleAudit(u.Sub, u.FullName(), audit.ActionDelete, orgID, roleID, name, role, nil)
+	h.roleAudit(u.Sub, u.FullName(), audit.ActionDelete, orgID, roleID, role.Name, role, nil)
 	httpx.OK(w, "Successful operation")
 }

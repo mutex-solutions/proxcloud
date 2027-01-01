@@ -49,8 +49,7 @@ const rustfsAdminPath = "/rustfs/admin/v3"
 
 type rustfsBackend struct {
 	*cephBackend
-	policyLock func(context.Context, string) (context.Context, func(), error)
-	adminS3    *s3.Client // root-keyed: bucket create/delete and teardown
+	adminS3 *s3.Client // root-keyed: bucket create/delete and teardown
 }
 
 func (r *rustfsBackend) lockPolicy(ctx context.Context) (context.Context, func(), error) {
@@ -88,7 +87,6 @@ func NewRustFS(_ context.Context, cfg ObjectStoreConfig) (*Client, error) {
 	b.bareUserGrants, b.ignoresACL = true, true
 	return &Client{objectBackend: &rustfsBackend{
 		cephBackend: b,
-		policyLock:  cfg.PolicyLock,
 		adminS3: s3.New(s3.Options{
 			Region:                     b.region,
 			Credentials:                credentials.NewStaticCredentialsProvider(cfg.AdminAccessKey, cfg.AdminSecretKey, ""),
@@ -1411,6 +1409,15 @@ func (r *rustfsBackend) SetBucketQuota(ctx context.Context, bucket string, maxSi
 	}
 	if !owned {
 		return fmt.Errorf("%w: %q", ErrBucketNotOwned, bucket)
+	}
+	if r.disabled {
+		old, err := r.bucketQuotaWait(ctx, bucket)
+		if err != nil {
+			return err
+		}
+		if raisesLimit(old, maxSizeBytes, enabled) {
+			return ErrBucketQuotaIncrease
+		}
 	}
 	if !enabled {
 		if r.quotaBytes > 0 {

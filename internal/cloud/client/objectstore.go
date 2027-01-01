@@ -119,6 +119,13 @@ var ErrObjectStoreBusy = errors.New("cloud: object storage is busy, please try a
 // ErrInvalidBucketSetting marks a value of a bucket setting that no store takes: the caller's mistake, named in the text.
 var ErrInvalidBucketSetting = errors.New("invalid bucket setting")
 
+// ErrBucketQuotaIncrease refuses more room on a disabled provider, including removal of a limit.
+var ErrBucketQuotaIncrease = errors.New("cloud: cannot raise a bucket quota on a disabled provider")
+
+func raisesLimit(current, requested int64, enabled bool) bool {
+	return current > 0 && (!enabled || requested <= 0 || requested > current)
+}
+
 // checkBucketQuota refuses a quota that would limit nothing: the stores read 0 and less as "no limit", so a wrong value
 // would switch the quota off. -1 is how GetBucketSettings says "no limit", for one of the two next to a real one.
 func checkBucketQuota(maxSizeBytes, maxObjects int64, enabled bool) error {

@@ -87,7 +87,7 @@ func TestShareSizeCappedBeforeTheShift(t *testing.T) {
 	if _, err := s.Create(context.Background(), "p", "data", ProtocolNFS, 17179869184, []string{"10.0.0.0/24"}); !errors.Is(err, ErrShare) {
 		t.Fatalf("create: %v", err)
 	}
-	if err := s.Resize(context.Background(), "p", "tank/shares/p-data", 17179869184); !errors.Is(err, ErrShare) {
+	if _, err := s.Resize(context.Background(), "p", "tank/shares/p-data", 17179869184); !errors.Is(err, ErrShare) {
 		t.Fatalf("resize: %v", err)
 	}
 }

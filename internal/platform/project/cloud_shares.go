@@ -345,7 +345,7 @@ func (h *Handler) ReconcileShareAccess(ctx context.Context, projectID string) er
 	return h.reconcileShareExports(ctx, p, services, nil)
 }
 
-// shareQuotaCheck enforces the provider's per-project limit on allocated space, over the cached rows.
+// shareQuotaCheck counts allocated space on this provider. Hold lockShareAccess through the row write.
 func (h *Handler) shareQuotaCheck(ctx context.Context, p *Project, es *externalservice.ExternalService, exceptID string, addGiB int) error {
 	limit := es.DefaultQuotaGiB()
 	if limit <= 0 {
@@ -388,16 +388,16 @@ func (h *Handler) shareCreate(w http.ResponseWriter, r *http.Request, u *user.Us
 	}
 	name, _ := req.Data["name"].(string)
 	protocol, _ := req.Data["protocol"].(string)
-	if err := h.shareQuotaCheck(ctx, proj, es, "", sizeGiB); err != nil {
-		h.fail(w, err)
-		return
-	}
 	unlock, err := h.lockShareAccess(ctx, proj.ID)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
 	defer unlock()
+	if err := h.shareQuotaCheck(ctx, proj, es, "", sizeGiB); err != nil {
+		h.fail(w, err)
+		return
+	}
 	networks, err := h.shareNetworks(ctx, proj)
 	if err != nil {
 		h.fail(w, err)
@@ -483,21 +483,23 @@ func (h *Handler) shareAction(w http.ResponseWriter, r *http.Request, proj *Proj
 		return true
 	}
 	defer ts.C.Close()
+	// Every action refreshes the row, including the size the next request counts.
+	unlock, err := h.lockShareAccess(ctx, proj.ID)
+	if err != nil {
+		h.fail(w, err)
+		return true
+	}
+	defer unlock()
 	var password string
+	var sh *truenas.Share
 	switch action {
 	case "EXTEND":
 		if err = h.shareQuotaCheck(ctx, proj, es, cr.ExternalID, size); err != nil {
 			h.fail(w, err)
 			return true
 		}
-		err = ts.Resize(ctx, proj.ID, cr.ExternalID, size)
+		sh, err = ts.Resize(ctx, proj.ID, cr.ExternalID, size)
 	case "REFRESH_ACCESS":
-		var unlock func()
-		if unlock, err = h.lockShareAccess(ctx, proj.ID); err != nil {
-			h.fail(w, err)
-			return true
-		}
-		defer unlock()
 		var networks []string
 		if networks, err = h.shareNetworks(ctx, proj); err != nil {
 			h.fail(w, err)
@@ -511,14 +513,19 @@ func (h *Handler) shareAction(w http.ResponseWriter, r *http.Request, proj *Proj
 		h.fail(w, shareErr(err))
 		return true
 	}
-	if list, err := ts.List(ctx, proj.ID); err == nil {
-		for i := range list {
-			if list[i].Dataset == cr.ExternalID {
-				cr.Data = ts.ShareData(proj.ID, &list[i])
-				if saved, err := h.cloud.Insert(ctx, cr); err == nil {
-					*cr = *saved
-				}
-			}
+	// Only non-quota actions can rely on a best-effort readback. Resize
+	// returns the allocation it set so the next request counts it.
+	if sh == nil {
+		sh, _ = ts.Get(ctx, proj.ID, cr.ExternalID)
+	}
+	if sh != nil {
+		now := time.Now().UTC()
+		cr.Data, cr.UpdatedAt = ts.ShareData(proj.ID, sh), &now
+		if saved, err := h.cloud.UpsertOwn(ctx, cr, nil); err == nil {
+			*cr = *saved
+		} else if action == "EXTEND" {
+			h.fail(w, err)
+			return true
 		}
 	}
 	httpx.OK(w, map[string]any{"result": map[string]any{"resource": cr, "password": password}})

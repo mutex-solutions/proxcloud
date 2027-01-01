@@ -216,10 +216,11 @@ func (e *ExternalService) IsObjectStore() bool { return e.IsCephS3() || e.IsRust
 // keys give an admin-only client.
 func (e *ExternalService) ObjectClient(ctx context.Context, region, projectAccess, projectSecret, uid string, db *pgdoc.DB) (*client.Client, error) {
 	cfg := e.CephConfig(region, projectAccess, projectSecret, uid)
+	cfg.ProviderDisabled = e.IsDisabled()
+	if db != nil {
+		cfg.PolicyLock = lock.New(db).HoldSection
+	}
 	if e.IsRustFS() {
-		if db != nil {
-			cfg.PolicyLock = lock.New(db).HoldSection
-		}
 		return client.NewRustFS(ctx, cfg)
 	}
 	return client.NewCephS3(ctx, cfg)

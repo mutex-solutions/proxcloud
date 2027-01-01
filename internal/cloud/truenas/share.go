@@ -341,8 +341,8 @@ func (s *Service) List(ctx context.Context, projectID string) ([]Share, error) {
 	return out, nil
 }
 
-// get reads one share, refusing a dataset this project does not own.
-func (s *Service) get(ctx context.Context, projectID, id string) (*Share, error) {
+// Get reads one share, refusing a dataset this project does not own.
+func (s *Service) Get(ctx context.Context, projectID, id string) (*Share, error) {
 	list, err := s.List(ctx, projectID)
 	if err != nil {
 		return nil, err
@@ -356,19 +356,23 @@ func (s *Service) get(ctx context.Context, projectID, id string) (*Share, error)
 }
 
 // Resize sets the refquota. ZFS would accept a quota below usage and freeze the dataset, so that is refused here.
-func (s *Service) Resize(ctx context.Context, projectID, id string, sizeGiB int) error {
+func (s *Service) Resize(ctx context.Context, projectID, id string, sizeGiB int) (*Share, error) {
 	if sizeGiB > MaxShareGiB {
-		return sharef("size must be at most %d GB", MaxShareGiB)
+		return nil, sharef("size must be at most %d GB", MaxShareGiB)
 	}
-	sh, err := s.get(ctx, projectID, id)
+	sh, err := s.Get(ctx, projectID, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	size := int64(sizeGiB) << 30
 	if sizeGiB <= 0 || size < sh.UsedBytes {
-		return sharef("the share uses %d bytes; choose a larger size", sh.UsedBytes)
+		return nil, sharef("the share uses %d bytes; choose a larger size", sh.UsedBytes)
 	}
-	return s.C.Call(ctx, "pool.dataset.update", []any{id, map[string]any{"refquota": size}}, nil)
+	if err := s.C.Call(ctx, "pool.dataset.update", []any{id, map[string]any{"refquota": size}}, nil); err != nil {
+		return nil, err
+	}
+	sh.SizeBytes = size
+	return sh, nil
 }
 
 // SetAccess replaces the addresses allowed on the share's export, and squashes root on an NFS export that
@@ -376,7 +380,7 @@ func (s *Service) Resize(ctx context.Context, projectID, id string, sizeGiB int)
 // opens first, as for a new share. Not recursively: files root already wrote keep their owner and mode,
 // and a tenant's own modes are not ours to rewrite.
 func (s *Service) SetAccess(ctx context.Context, projectID, id string, networks []string) error {
-	sh, err := s.get(ctx, projectID, id)
+	sh, err := s.Get(ctx, projectID, id)
 	if err != nil {
 		return err
 	}
@@ -400,7 +404,7 @@ func (s *Service) SetAccess(ctx context.Context, projectID, id string, networks 
 
 // ResetPassword issues a new password for an SMB share's user.
 func (s *Service) ResetPassword(ctx context.Context, projectID, id string) (string, error) {
-	sh, err := s.get(ctx, projectID, id)
+	sh, err := s.Get(ctx, projectID, id)
 	if err != nil {
 		return "", err
 	}
@@ -450,7 +454,7 @@ func (s *Service) Delete(ctx context.Context, projectID, id string) error {
 	if !strings.HasPrefix(id, s.Parent+"/"+projectID+"-") {
 		return sharef("share not found")
 	}
-	sh, err := s.get(ctx, projectID, id)
+	sh, err := s.Get(ctx, projectID, id)
 	if errors.Is(err, ErrShare) {
 		return nil
 	}
