@@ -85,13 +85,12 @@ func (r *Repo) Insert(ctx context.Context, o *Organization) (*Organization, erro
 	return o, nil
 }
 
-func (r *Repo) Save(ctx context.Context, o *Organization) error {
-	now := time.Now().UTC()
-	o.UpdatedAt = &now
-	_, err := r.orgs.SetByID(ctx, o.ID, pgdoc.M{
-		"name": o.Name, "description": o.Description, "billingProfileId": o.BillingProfileID,
-		"customInfo": o.CustomInfo, "updatedAt": now,
-	}, nil)
+// Update writes the named fields of an organization and no other: a rename that read the organization before its billing
+// profile changed must not put the old one back. A change of billingProfileId goes through the organization move
+// (project.Handler.MoveOrganizationBilling).
+func (r *Repo) Update(ctx context.Context, id string, set pgdoc.M) error {
+	set["updatedAt"] = time.Now().UTC()
+	_, err := r.orgs.SetByID(ctx, id, set, nil)
 	return err
 }
 

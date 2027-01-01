@@ -41,9 +41,10 @@ import (
 // test did not expect panics.
 type sbxCluster struct {
 	sandbox.K8sAPI
-	mu  sync.Mutex
-	ns  map[string]map[string]any
-	crs map[string]map[string]any // "ns/name"
+	mu       sync.Mutex
+	ns       map[string]map[string]any
+	crs      map[string]map[string]any // "ns/name"
+	onCreate func()                    // after the cluster accepts the sandbox, before the portal records it
 	// autoReady makes every new sandbox's pod Ready at once (the E2B create waits for it).
 	autoReady bool
 	// noBuildNamespace makes a list of pods in the build namespace answer as a managed platform's cluster does: its
@@ -125,6 +126,9 @@ func (c *sbxCluster) ApplyCR(_ context.Context, _, _, plural string, obj map[str
 	m["uid"] = "sandbox-uid-" + m["name"].(string)
 	m["resourceVersion"] = "1"
 	c.crs[m["namespace"].(string)+"/"+m["name"].(string)] = obj
+	if c.onCreate != nil {
+		c.onCreate()
+	}
 	if c.autoReady {
 		obj["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True", "lastTransitionTime": m["creationTimestamp"]}}}
 	}
@@ -342,6 +346,36 @@ func (f *sbxFixture) archivedBill() []*billingapi.BillingResource {
 		f.t.Fatal(err)
 	}
 	return brs
+}
+
+func TestSandboxCreateAndBillingMove(t *testing.T) {
+	for _, first := range []string{"create", "move"} {
+		t.Run(first+" wins", func(t *testing.T) {
+			var f *sbxFixture
+			var moved int
+			move := func() { moved, _ = f.do(sbxA, http.MethodPost, "/project/pa/billing/new", "") }
+			f = newSbxFixture(t, func(ctx context.Context, es *externalservice.ExternalService) []sandbox.Gate {
+				if first == "move" {
+					move() // after the initial project check, before dispatch
+				}
+				return gatesHold(ctx, es)
+			})
+			mustInsert(t, f.db, "billingConfiguration", pgdoc.M{"_id": "default", "baseCurrency": "USD"})
+			mustInsert(t, f.db, "billingProfile", pgdoc.M{"_id": "new", "organizationId": "oa", "status": billing.StatusNew})
+			f.cluster.autoReady = true
+			if first == "create" {
+				f.cluster.onCreate = move // another request while there is no billing row yet
+			}
+			code, body := f.do(sbxA, http.MethodPost, "/project/pa/cloud", `{"type":"SANDBOX","data":{"template":"python"}}`)
+			if first == "create" {
+				if code != 200 || moved != 409 || f.cluster.count() != 1 {
+					t.Fatalf("create %d %s, move %d", code, body, moved)
+				}
+			} else if code != 409 || moved != 200 || f.cluster.count() != 0 {
+				t.Fatalf("move %d, create %d %s", moved, code, body)
+			}
+		})
+	}
 }
 
 // Fail closed: no gate checker, a failing gate, or a DISABLED provider refuses what adds usage and puts nothing on the

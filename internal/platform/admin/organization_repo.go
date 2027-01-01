@@ -24,12 +24,6 @@ func (r *Repo) OrgInsert(ctx context.Context, doc pgdoc.M) (pgdoc.M, error) {
 	return r.InsertDoc(ctx, "organization", doc)
 }
 
-// OrgReplace replaces an organization doc by id (id-preserving): the caller's map is written as-is
-// minus id/_id/_class.
-func (r *Repo) OrgReplace(ctx context.Context, id string, doc pgdoc.M) error {
-	return r.ReplaceDoc(ctx, "organization", id, doc)
-}
-
 // ProjectCountByOrganizationID counts projects by organizationId (the organizationId on
 // a project is the org's hex string id).
 func (r *Repo) ProjectCountByOrganizationID(ctx context.Context, orgID string) (int64, error) {

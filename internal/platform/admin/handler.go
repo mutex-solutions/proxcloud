@@ -271,8 +271,10 @@ func (h *Handler) SetActivation(a *billing.ActivationService) {
 // CloudResourceAdmin mutations (the per-project cloud legs). Nil ops (or a nil struct) leave the
 // corresponding endpoints as 501 (tests construct the Handler without them).
 type ProjectCloudOps struct {
-	// PauseServers suspends/resumes a project's cached PVE VMs (best-effort per server).
-	PauseServers func(ctx context.Context, projectID string, pause bool) error
+	// PauseServers suspends/resumes a project's cached PVE VMs (best-effort per server), once no suspension or resume of
+	// billing is at work on the project. enabled says whether the caller left the project ENABLED: one that is not as the
+	// caller left it by then is left alone.
+	PauseServers func(ctx context.Context, projectID string, enabled, pause bool) error
 	// Sync runs the live resource sync for one project, optionally scoped to one service.
 	Sync func(ctx context.Context, projectID, serviceID string) error
 	// Bootstrap provisions a project onto an external service — create-or-reuse the provider-side
@@ -289,9 +291,9 @@ type ProjectCloudOps struct {
 	ScheduleDelete func(ctx context.Context, projectID, expectedStatus string) error
 	// DeleteNow flags a project for immediate deletion; the deletion job's next sweep tears it down. nil → 501.
 	DeleteNow func(ctx context.Context, projectID string) error
-	// HoldForMove answers whether a move of an ENABLED project onto this own profile and organization has to disable it, and refuses
+	// HoldForMove answers whether a move of an ENABLED project to next (the profile that will pay, nil = none) has to disable it, and refuses
 	// one that would leave what it holds unbilled. nil → no hold.
-	HoldForMove func(ctx context.Context, projectID, ownProfileID, organizationID string) (bool, error)
+	HoldForMove func(ctx context.Context, projectID string, next *billing.BillingProfile) (bool, error)
 	// BillingMove wraps the write of a project update that may change who pays for it (project.BillingMover).
 	// nil → the write alone.
 	BillingMove func(ctx context.Context, projectID string, write func(ctx context.Context) error) error

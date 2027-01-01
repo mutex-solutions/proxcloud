@@ -14,6 +14,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/admin"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
@@ -74,8 +75,8 @@ func TestAdminConsoleProjectWritesKeepNameAndOrganization(t *testing.T) {
 		t.Errorf("valid update: %d %s, want 200", code, out)
 	}
 	// The billing hold, move, credential revocation and audit must commit together.
-	h.SetProjectCloudOps(&admin.ProjectCloudOps{HoldForMove: func(_ context.Context, _, _, target string) (bool, error) {
-		return target == "o2", nil
+	h.SetProjectCloudOps(&admin.ProjectCloudOps{HoldForMove: func(context.Context, string, *billing.BillingProfile) (bool, error) {
+		return true, nil
 	}})
 	mustInsert(t, db, "organization", pgdoc.M{"_id": "o2", "name": "o2"})
 	mustInsert(t, db, "service_accounts", pgdoc.M{"_id": "machine", "projectId": "p1", "disabled": false})
@@ -113,7 +114,7 @@ func TestAdminConsoleProjectWritesKeepNameAndOrganization(t *testing.T) {
 	}
 	// A move decided when the project had no organization must not take it from a new one.
 	mustInsert(t, db, "project", pgdoc.M{"_id": "p3", "name": "p3", "status": "ENABLED"})
-	h.SetProjectCloudOps(&admin.ProjectCloudOps{HoldForMove: func(ctx context.Context, id, _, _ string) (bool, error) {
+	h.SetProjectCloudOps(&admin.ProjectCloudOps{HoldForMove: func(ctx context.Context, id string, _ *billing.BillingProfile) (bool, error) {
 		_, err := db.C("project").SetByID(ctx, id, pgdoc.M{"organizationId": "o1"}, nil)
 		return true, err
 	}})

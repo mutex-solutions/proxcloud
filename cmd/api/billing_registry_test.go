@@ -37,8 +37,8 @@ func TestBillingRegistry(t *testing.T) {
 // A project that moves to a billing profile that cannot pay is no longer charged. So a new billed type must also hold that
 // move, or be named here.
 func TestBilledRowsHoldAProjectMove(t *testing.T) {
-	// The media library holds a move itself. Sandboxes and functions do not hold one.
-	held := append(project.BillableRowTypes(), cloud.TypeMedia, cloud.TypeSandbox, cloud.TypeSandboxSnapshot, cloud.TypeFunction)
+	// The media library holds a move itself.
+	held := append(project.BillableRowTypes(), cloud.TypeMedia)
 	reg := billingRegistry(nil, nil)
 	for typ := range reg {
 		if !slices.Contains(held, typ) {

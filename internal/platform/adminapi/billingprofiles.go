@@ -200,7 +200,7 @@ func (h *Handler) bpCreate(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		o.BillingProfileID = bp.ID
-		if err := h.saveOrganization(ctx, o, true); err != nil {
+		if err := h.saveOrganization(ctx, o.ID, pgdoc.M{"billingProfileId": bp.ID}); err != nil {
 			_, _ = h.db.C("billingProfile").DeleteByID(ctx, bp.ID)
 			return err
 		}

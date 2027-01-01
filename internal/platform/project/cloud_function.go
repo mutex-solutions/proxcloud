@@ -1153,6 +1153,9 @@ func (h *Handler) functionCreate(w http.ResponseWriter, r *http.Request) {
 	for try := 0; try < 3; try++ {
 		fn.Host = newFunctionHost(spec.Name, c.fs.Domain())
 		err = h.fns.DB().WithTx(ctx, func(tc context.Context) error {
+			if err := h.admitInTx(tc, h.fns.DB(), c.proj); err != nil {
+				return err
+			}
 			if err := fits(tc); err != nil {
 				return err
 			}

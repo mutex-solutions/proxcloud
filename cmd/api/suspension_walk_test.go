@@ -41,6 +41,10 @@ type walkPVE struct {
 	noRead map[int]bool    // status/current answers 500 for these
 	down   bool
 	onVerb func(verb string, id int)
+	// late: the task of this verb is accepted, its first poll is refused, and it does its work just after the next read of the VM.
+	late    string
+	lateVM  int
+	noTasks bool // the node's task list answers 500
 }
 
 var walkQemu = regexp.MustCompile(`/nodes/n1/qemu/(\d+)/status/(\w+)`)
@@ -68,6 +72,18 @@ func (f *walkPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			out = append(out, map[string]any{"type": "qemu", "vmid": id, "node": "n1", "pool": f.pool[id], "status": st, "name": fmt.Sprint("vm", id)})
 		}
 		reply(out)
+	case strings.HasSuffix(path, "/nodes/n1/tasks") && f.noTasks:
+		http.Error(w, "node busy", http.StatusInternalServerError)
+	case strings.HasSuffix(path, "/nodes/n1/tasks"):
+		q := r.URL.Query()
+		if f.lateVM == 0 || q.Get("typefilter") != map[string]string{"resume": "qmresume", "suspend": "qmpause"}[f.late] || q.Get("vmid") != strconv.Itoa(f.lateVM) {
+			reply([]any{})
+			return
+		}
+		reply([]map[string]any{{"upid": "UPID:late", "id": q.Get("vmid"), "type": q.Get("typefilter"), "starttime": 1}})
+		f.late, f.lateVM = "", 0
+	case strings.Contains(path, "/tasks/") && f.lateVM != 0:
+		http.Error(w, "permission denied", http.StatusForbidden)
 	case strings.Contains(path, "/tasks/"):
 		reply(map[string]any{"status": "stopped", "exitstatus": "OK"})
 	default:
@@ -84,6 +100,9 @@ func (f *walkPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			st := f.status[id]
+			if id == f.lateVM {
+				f.status[id] = map[string]string{"resume": "running", "suspend": "paused"}[f.late]
+			}
 			power := st
 			if st == "paused" {
 				power = "running"
@@ -96,10 +115,12 @@ func (f *walkPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "VM is locked (snapshot)", http.StatusInternalServerError)
 			return
 		}
-		switch verb {
-		case "suspend":
+		switch {
+		case verb == f.late:
+			f.lateVM = id
+		case verb == "suspend":
 			f.status[id] = "paused"
-		case "resume":
+		case verb == "resume":
 			f.status[id] = "running"
 		}
 		if f.onVerb != nil {
@@ -165,6 +186,7 @@ func newWalkEnv(t *testing.T) *walkEnv {
 	e.insert("externalService", pgdoc.M{"_id": "pv", "name": "pv", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
 		"config": pgdoc.M{"provider": "proxmox", "apiUrl": srv.URL, "tokenId": "t@pam!x", "region": "r1"}, "secret": enc.EncryptObject(map[string]any{"tokenSecret": "x"})})
 	e.sus = billingCloudSuspender{orgs: org.NewRepo(db), projects: e.proj, cloud: e.rows, services: externalservice.NewService(externalservice.NewRepo(db), enc), log: slog.Default()}
+	e.sus.allowsEnabled = project.NewService(e.proj, e.sus.orgs, e.bill, nil, nil).BillingAllowsEnabled
 	e.insert("billingProfile", pgdoc.M{"_id": "bp1", "organizationId": "o1", "status": billing.StatusActive})
 	e.insert("organization", pgdoc.M{"_id": "o1", "name": "o1", "billingProfileId": "bp1"})
 	return e
@@ -374,6 +396,323 @@ func TestLaterPassLeavesWhatAMemberStopped(t *testing.T) {
 	e.pass()
 	if e.pve.st(101) != "stopped" || e.marked(101) {
 		t.Fatalf("%s mark %v", e.pve.st(101), e.marked(101))
+	}
+}
+
+// A new suspension arrives during the first resume task. Its walk must see the result of that
+// task, but neither the rest of this walk nor a late resume request may lift anything else.
+func TestSuspensionOvertakesCloudResume(t *testing.T) {
+	e := newWalkEnv(t)
+	e.project("p1", project.StatusEnabled, 101, 102)
+	e.project("p2", project.StatusEnabled, 103)
+	e.suspend()
+	ctx := t.Context()
+	done := make(chan error, 1)
+	e.pve.set(func() {
+		e.pve.onVerb = func(verb string, id int) {
+			if verb != "resume" {
+				return
+			}
+			e.pve.onVerb = nil
+			// Commit the profile change while the VM is still in flight, then start its walk.
+			bp := &billing.BillingProfile{ID: "bp1", Status: billing.StatusActive}
+			if err := billing.NewActivationService(e.bill, nil, nil).Suspend(ctx, bp, billing.SourceAdmin); err != nil {
+				done <- err
+				return
+			}
+			go func() { done <- e.sus.SuspendBillingProfileClouds(ctx, bp.ID) }()
+		}
+	})
+	e.unsuspend(ctx)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("suspension did not finish")
+	}
+	if err := e.sus.ResumeBillingProfileClouds(ctx, "bp1"); err != nil {
+		t.Fatal(err)
+	}
+	if calls := e.pve.take(); len(calls) != 2 || !strings.HasPrefix(calls[0], "resume ") || calls[1] != "suspend "+strings.TrimPrefix(calls[0], "resume ") {
+		t.Fatalf("expected only the in-flight resume and its suspension, got %v", calls)
+	}
+	for _, id := range []int{101, 102, 103} {
+		if e.pve.st(id) != "paused" || !e.marked(id) {
+			t.Errorf("vm %d: %s, marked %v", id, e.pve.st(id), e.marked(id))
+		}
+	}
+	if e.projectStatus("p1") != project.StatusDisabled || e.projectStatus("p2") != project.StatusDisabled {
+		t.Fatal("the old walk enabled a suspended project")
+	}
+}
+
+// An operator's disable and enable bring the VMs back whatever the payer is, as long as it is not suspended. A later pass
+// does the same for a VM whose resume failed, and an operator's disable during a resume stops it.
+func TestOperatorEnableBringsTheVMsBack(t *testing.T) {
+	ctx := t.Context()
+	e := newWalkEnv(t)
+	e.insert("billingConfiguration", pgdoc.M{"baseCurrency": "USD"})
+	e.project("p1", project.StatusEnabled, 101, 102)
+	set := func(status string, byOperator bool) {
+		t.Helper()
+		if _, err := e.db.C("project").SetByID(ctx, "p1", pgdoc.M{"status": status, "disabledByOperator": byOperator}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	servers := func(pause bool) { // as the admin route does
+		t.Helper()
+		if err := e.sus.pauseForOperator(ctx, "p1", e.projectStatus("p1") == project.StatusEnabled, pause); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(when, status string, marked bool) {
+		t.Helper()
+		for _, vm := range []int{101, 102} {
+			if e.pve.st(vm) != status || e.marked(vm) != marked {
+				t.Errorf("%s: vm %d %s, marked %v", when, vm, e.pve.st(vm), e.marked(vm))
+			}
+		}
+	}
+	disable := func() {
+		t.Helper()
+		servers(true)
+		set(project.StatusDisabled, true)
+		servers(true)
+		want("disabled", "paused", true)
+	}
+	for _, payer := range []string{billing.StatusActive, billing.StatusNew, billing.StatusSkip, ""} {
+		profile := "bp1"
+		if payer == "" {
+			profile = ""
+		} else if _, err := e.db.C("billingProfile").SetByID(ctx, "bp1", pgdoc.M{"status": payer}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.db.C("organization").SetByID(ctx, "o1", pgdoc.M{"billingProfileId": profile}, nil); err != nil {
+			t.Fatal(err)
+		}
+		disable()
+		set(project.StatusEnabled, false)
+		servers(false)
+		want("enabled, payer "+payer, "running", false)
+
+		disable()
+		set(project.StatusEnabled, false)
+		if err := e.sus.FinishResumes(ctx); err != nil {
+			t.Fatal(err)
+		}
+		want("later pass, payer "+payer, "running", false)
+	}
+
+	// The payer is suspended: the enable brings back nothing.
+	if _, err := e.db.C("billingProfile").SetByID(ctx, "bp1", pgdoc.M{"status": billing.StatusSuspended}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.C("organization").SetByID(ctx, "o1", pgdoc.M{"billingProfileId": "bp1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	disable()
+	set(project.StatusEnabled, false)
+	servers(false)
+	want("payer suspended", "paused", true)
+
+	// The operator disables the project again while the first VM comes back.
+	if _, err := e.db.C("billingProfile").SetByID(ctx, "bp1", pgdoc.M{"status": billing.StatusSkip}, nil); err != nil {
+		t.Fatal(err)
+	}
+	e.pve.take()
+	e.pve.set(func() {
+		e.pve.onVerb = func(string, int) {
+			e.pve.onVerb = nil
+			_, _ = e.db.C("project").SetByID(ctx, "p1", pgdoc.M{"status": project.StatusDisabled, "disabledByOperator": true}, nil)
+		}
+	})
+	servers(false)
+	if calls := e.pve.take(); len(calls) != 1 {
+		t.Errorf("the resume went on after the operator's disable: %v", calls)
+	}
+}
+
+// An operator disables the project just after a resume asked for the last time whether the VM may run, and before it asks PVE.
+// The disable waits for the resume and pauses the VM again: no later pass does that for a profile that pays.
+func TestOperatorDisableWaitsForTheResumeAtWork(t *testing.T) {
+	ctx := t.Context()
+	e := newWalkEnv(t)
+	e.project("p1", project.StatusEnabled, 101)
+	e.suspend()
+	if _, err := e.db.C("billingProfile").SetByID(ctx, "bp1", pgdoc.M{"status": billing.StatusActive}, nil); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	disable := func() error { // as the admin route does
+		if err := e.sus.pauseForOperator(ctx, "p1", true, true); err != nil {
+			return err
+		}
+		if _, err := e.db.C("project").SetByID(ctx, "p1", pgdoc.M{"status": project.StatusDisabled, "disabledByOperator": true}, nil); err != nil {
+			return err
+		}
+		return e.sus.pauseForOperator(ctx, "p1", false, true)
+	}
+	walk, started := e.sus, false
+	walk.allowsEnabled = func(ctx context.Context, p *project.Project) (bool, error) {
+		ok, err := e.sus.allowsEnabled(ctx, p)
+		if !p.IsEnabled() || started {
+			return ok, err
+		}
+		started = true
+		go func() { done <- disable() }()
+		for end := time.Now().Add(20 * time.Second); len(done) == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			var waiting int
+			if err := e.db.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+				return false, err
+			}
+			if waiting > 0 {
+				break
+			}
+		}
+		return ok, err
+	}
+	if err := walk.FinishResumes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !started {
+		t.Fatal("the resume did not reach the VM")
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if e.pve.st(101) != "paused" || !e.marked(101) || e.projectStatus("p1") != project.StatusDisabled {
+		t.Fatalf("a VM of a disabled project: %s, marked %v, project %s", e.pve.st(101), e.marked(101), e.projectStatus("p1"))
+	}
+
+	// The project was enabled while the last pause of a disable waited: it is left alone, a pause would delete its sandboxes.
+	if _, err := e.db.C("project").SetByID(ctx, "p1", pgdoc.M{"status": project.StatusEnabled, "disabledByOperator": false}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.sus.pauseForOperator(ctx, "p1", true, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.sus.pauseForOperator(ctx, "p1", false, true); err != nil {
+		t.Fatal(err)
+	}
+	if e.pve.st(101) != "running" || e.marked(101) {
+		t.Fatalf("a late pause of an enabled project: %s, marked %v", e.pve.st(101), e.marked(101))
+	}
+}
+
+// The walk loses sight of its task and the task still runs. The next walk the other way waits for it: what it reads before
+// the end of the task is not what the VM will be.
+func TestWalkWaitsForATaskItLostSightOf(t *testing.T) {
+	e := newWalkEnv(t)
+	e.project("p1", project.StatusEnabled, 101)
+	e.suspend()
+	e.pve.set(func() { e.pve.late = "resume" })
+	e.unsuspend(t.Context())
+	if e.pve.st(101) != "paused" || !e.marked(101) {
+		t.Fatalf("the resume is still running: %s, marked %v", e.pve.st(101), e.marked(101))
+	}
+	e.suspend()
+	if e.pve.st(101) != "paused" || !e.marked(101) {
+		t.Fatalf("the VM runs under a suspended profile: %s, marked %v", e.pve.st(101), e.marked(101))
+	}
+	e.unsuspend(t.Context())
+	e.pve.set(func() { e.pve.late = "suspend" })
+	e.suspend()
+	e.unsuspend(t.Context())
+	if e.pve.st(101) != "running" || e.marked(101) {
+		t.Fatalf("the VM stays paused on a profile that pays: %s, marked %v", e.pve.st(101), e.marked(101))
+	}
+}
+
+// An operator disables the project while a resume that the portal lost sight of still runs, and PVE does not list its tasks: both
+// pauses leave the VM alone, and it runs. The profile pays, so no suspension walks it again: a later pass must pause it.
+func TestLaterPassPausesWhatADisableCouldNot(t *testing.T) {
+	ctx := t.Context()
+	e := newWalkEnv(t)
+	e.project("p1", project.StatusEnabled, 101, 102)
+	e.suspend()
+	e.pve.set(func() { e.pve.late, e.pve.refuse["resume 102"] = "resume", true })
+	e.unsuspend(ctx)
+	e.pve.set(func() { e.pve.noTasks = true })
+	if err := e.sus.pauseForOperator(ctx, "p1", true, true); err != nil { // as the admin route does
+		t.Fatal(err)
+	}
+	if _, err := e.db.C("project").SetByID(ctx, "p1", pgdoc.M{"status": project.StatusDisabled, "disabledByOperator": true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.sus.pauseForOperator(ctx, "p1", false, true); err != nil {
+		t.Fatal(err)
+	}
+	if e.pve.st(101) != "running" || !e.marked(101) {
+		t.Fatalf("the late resume did not land: %s, marked %v", e.pve.st(101), e.marked(101))
+	}
+	e.sus.deleteSandboxes = func(context.Context, *project.Project) (int, error) {
+		t.Error("the later pass deletes sandboxes again")
+		return 0, nil
+	}
+	e.pve.take()
+	e.pass() // still no task list
+	if c := e.pve.take(); len(c) != 0 {
+		t.Fatalf("acted without knowing the tasks: %v", c)
+	}
+	e.pve.set(func() { e.pve.noTasks = false })
+	e.pass()
+	e.pass()
+	if c := e.pve.take(); !slices.Equal(c, []string{"suspend 101"}) {
+		t.Fatalf("the passes should pause 101 once and resume nothing: %v", c)
+	}
+	for _, vm := range []int{101, 102} {
+		if e.pve.st(vm) != "paused" || !e.marked(vm) {
+			t.Errorf("vm %d of a disabled project: %s, marked %v", vm, e.pve.st(vm), e.marked(vm))
+		}
+	}
+	if e.projectStatus("p1") != project.StatusDisabled {
+		t.Fatal("the pass enabled a project that an operator disabled")
+	}
+}
+
+// The walk lists its projects first and reaches the last one minutes later. By then another profile can pay for it, or its
+// own is ACTIVE again: its sandboxes must live, a resume brings none back. And nobody can move the project at work.
+func TestStaleSuspensionLeavesAProjectThatIsPaidFor(t *testing.T) {
+	for _, change := range []string{"moved", "resumed"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			e := newWalkEnv(t)
+			e.insert("billingProfile", pgdoc.M{"_id": "bp2", "organizationId": "o2", "status": billing.StatusActive})
+			e.insert("organization", pgdoc.M{"_id": "o2", "name": "o2", "billingProfileId": "bp2"})
+			e.project("p1", project.StatusEnabled, 101)
+			e.project("p2", project.StatusEnabled, 102)
+			other := map[string]string{"p1": "p2", "p2": "p1"}
+			var ended []string
+			e.sus.deleteSandboxes = func(_ context.Context, p *project.Project) (int, error) {
+				ended = append(ended, p.ID)
+				if len(ended) > 1 {
+					return 0, nil
+				}
+				if err := project.WithBillingMove(ctx, e.db, p.ID, func(context.Context) error { return nil }); err == nil {
+					t.Error("the project could move while its walk runs")
+				}
+				var err error
+				if change == "moved" {
+					err = project.WithBillingMove(ctx, e.db, other[p.ID], func(ctx context.Context) error {
+						_, err := e.db.C("project").SetByID(ctx, other[p.ID], pgdoc.M{"organizationId": "o2"}, nil)
+						return err
+					})
+				} else {
+					_, err = e.db.C("billingProfile").SetByID(ctx, "bp1", pgdoc.M{"status": billing.StatusActive}, nil)
+				}
+				return 0, err
+			}
+			e.suspend()
+			if len(ended) != 1 {
+				t.Fatalf("sandboxes deleted in %v, want the first project only", ended)
+			}
+			vm := map[string]int{"p1": 101, "p2": 102}[other[ended[0]]]
+			if e.projectStatus(other[ended[0]]) != project.StatusEnabled || e.pve.st(vm) != "running" || e.marked(vm) {
+				t.Fatalf("%s: %s, vm %s", other[ended[0]], e.projectStatus(other[ended[0]]), e.pve.st(vm))
+			}
+		})
 	}
 }
 

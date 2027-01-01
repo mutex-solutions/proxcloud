@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -291,6 +292,9 @@ func TestOperatorSuspensionDuringTheWarningStays(t *testing.T) {
 	bill := f.bill("20", 20)
 	warned := false
 	f.job.SetNotifier(mailStep(func(key string) {
+		if key == "notify_customer_is_suspended" {
+			t.Error("the job sent a second suspension notice after the operator suspended the profile")
+		}
 		if key != "notify_customer_before_suspension" {
 			return
 		}
@@ -312,6 +316,89 @@ func TestOperatorSuspensionDuringTheWarningStays(t *testing.T) {
 	}
 	f.pass()
 	f.wantProfile("the operator's suspension", billing.StatusSuspended)
+}
+
+// Both calls read the old automatic suspension. The operator is first in line to mark the process.
+func TestStaleReviewCannotResumeANewSuspension(t *testing.T) {
+	ctx := t.Context()
+	f := newFollowFixture(t)
+	bill := f.bill("20", 20)
+	f.pass()
+	p := f.wantProfile("automatic suspension", billing.StatusSuspended)
+	proc, err := f.repo.FindFirstSuspensionByStatus(ctx, p.ID, billing.SuspensionSuspended)
+	if err != nil || proc == nil {
+		t.Fatalf("automatic suspension: %v %v", proc, err)
+	}
+	if _, err := f.db.C("bill").SetByID(ctx, bill, pgdoc.M{"status": "PAID"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.job.SetNotifier(mailStep(func(key string) { t.Errorf("stale review sent %s", key) }))
+	operator := *p
+	var suspendErr, reviewErr error
+	whileLocked(t, f.db, "suspension", proc.ID, func() {
+		suspendErr = billing.NewActivationService(f.repo, nil, nil).Suspend(ctx, &operator, billing.SourceAdmin)
+	}, func() {
+		reviewErr = f.job.ReviewBillingProfile(billing.WithoutNewPayment(ctx), p)
+	})
+	if suspendErr != nil || reviewErr != nil {
+		t.Fatal(suspendErr, reviewErr)
+	}
+	f.wantProfile("operator won", billing.StatusSuspended)
+}
+
+// The pass read the debt and found no process. The customer pays and an operator suspends before the pass writes: a process
+// opened then carried no mark, and the next pass ended the operator's suspension.
+func TestStalePassCannotOpenAProcessOnAnOperatorsSuspension(t *testing.T) {
+	ctx := t.Context()
+	f := newFollowFixture(t)
+	bill := f.bill("20", 20)
+	operator := *f.profile
+	var suspendErr, passErr error
+	whileLocked(t, f.db, "billingProfile", f.profile.ID, func() {
+		suspendErr = billing.NewActivationService(f.repo, nil, nil).Suspend(ctx, &operator, billing.SourceAdmin)
+	}, func() {
+		_, passErr = f.job.ExecuteDunning(ctx)
+	})
+	if suspendErr != nil || passErr != nil {
+		t.Fatal(suspendErr, passErr)
+	}
+	if n := f.count("suspension", pgdoc.M{}); n != 0 {
+		t.Errorf("the stale pass opened %d processes", n)
+	}
+	if _, err := f.db.C("bill").SetByID(ctx, bill, pgdoc.M{"status": "PAID"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.pass()
+	f.wantProfile("the operator's suspension", billing.StatusSuspended)
+}
+
+// The same operator suspends the profile again during the resume mail. Only the next payment can end that suspension.
+func TestOperatorSuspensionDuringResumeStaysUntilNextPayment(t *testing.T) {
+	ctx := t.Context()
+	f := newFollowFixture(t)
+	bill := f.bill("20", 20)
+	f.operatorSuspends()
+	f.job.SetNotifier(mailStep(func(key string) {
+		if key == "notify_customer_is_resumed" {
+			f.job.SetNotifier(nil)
+			p := f.wantProfile("during the resume mail", billing.StatusActive)
+			if err := billing.NewActivationService(f.repo, nil, nil).Suspend(ctx, p, billing.SourceAdmin); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}))
+	pay := func(billID string) {
+		t.Helper()
+		if _, err := f.funds.ProcessAddFunds(ctx, f.deposit(billID, "gw-awx", "PENDING", 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pay(bill)
+	f.wantBill("first payment", bill, pricing.BillStatusPaid)
+	f.pass()
+	f.wantProfile("operator suspended again", billing.StatusSuspended)
+	pay("")
+	f.wantProfile("next payment", billing.StatusActive)
 }
 
 // The customer pays and leaves while the mail is sent: the suspension ended only when the page stayed open.
@@ -498,6 +585,27 @@ func TestDepositPaysItsBillLater(t *testing.T) {
 				t.Fatalf("credit left: %s %v", total, err)
 			}
 		})
+	}
+}
+
+func TestBillDepositScanAfterCreditSpentElsewhere(t *testing.T) {
+	f := newFollowFixture(t)
+	bill := f.bill("20", 0)
+	f.deposit(bill, "gw-awx", "SUCCESS", time.Hour)
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError})))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	f.scanIn(0) // the deposit succeeded, but there is no credit left
+	f.wantBill("credit spent", bill, pricing.BillStatusSent)
+	if logs.Len() != 0 {
+		t.Errorf("unexpected scan error: %s", &logs)
+	}
+	f.payErr = errors.New("cannot read credits")
+	f.scanIn(0)
+	if !bytes.Contains(logs.Bytes(), []byte(f.payErr.Error())) {
+		t.Errorf("missing store error: %s", &logs)
 	}
 }
 

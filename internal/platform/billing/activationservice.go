@@ -125,11 +125,7 @@ func (s *ActivationService) Activate(ctx context.Context, bp *BillingProfile, so
 // a suspension that carries no mark (reviewSuspended).
 func (s *ActivationService) Suspend(ctx context.Context, bp *BillingProfile, source string) error {
 	ctx = context.WithoutCancel(ctx) // the profile and its processes change together
-	if err := s.repo.markSuspensions(ctx, bp.ID, source); err != nil {
-		return err
-	}
-	bp.Status = StatusSuspended
-	if err := s.repo.setFields(ctx, bp, pgdoc.M{"status": bp.Status}); err != nil {
+	if err := s.repo.operatorSuspension(ctx, bp, StatusSuspended, source); err != nil {
 		return err
 	}
 	suspendClouds(ctx, s.repo, s.clouds, bp.ID, s.log)
@@ -147,11 +143,7 @@ func (s *ActivationService) Suspend(ctx context.Context, bp *BillingProfile, sou
 // cloud resume (resumeClouds says what happens when it fails) and the customer email.
 func (s *ActivationService) Unsuspend(ctx context.Context, bp *BillingProfile, source string) error {
 	ctx = context.WithoutCancel(ctx) // the profile and its processes change together
-	if err := s.repo.resolveSuspensions(ctx, bp.ID); err != nil {
-		return err
-	}
-	bp.Status = StatusActive
-	if err := s.repo.setFields(ctx, bp, pgdoc.M{"status": bp.Status}); err != nil {
+	if err := s.repo.operatorSuspension(ctx, bp, StatusActive, source); err != nil {
 		return err
 	}
 	s.log.Info("resumed billing profile", "id", bp.ID, "source", source)

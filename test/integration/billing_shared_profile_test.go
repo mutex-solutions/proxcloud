@@ -32,12 +32,7 @@ func TestSharedBillingProfileHasOneGate(t *testing.T) {
 	other := f.org("attached", map[string]string{"a-owner": rbac.RoleOwner, "a-member": rbac.RoleMember, "both": rbac.RoleOwner})
 	f.person("stranger")
 	for _, id := range []string{payer, other} {
-		o, err := f.orgs.FindByID(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		o.BillingProfileID = bpID
-		if err := f.orgs.Save(ctx, o); err != nil {
+		if err := f.orgs.Update(ctx, id, pgdoc.M{"billingProfileId": bpID}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -119,12 +114,7 @@ func TestSharedBillingProfileHasOneGate(t *testing.T) {
 	// profile, the read of that profile answers that profile, and a redeem on it lands on it.
 	const movedID = "bp-moved"
 	mustInsert(t, f.db, "billingProfile", pgdoc.M{"_id": movedID, "organizationId": payer, "status": billing.StatusActive, "currency": "USD"})
-	o, err := f.orgs.FindByID(ctx, payer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	o.BillingProfileID = movedID
-	if err := f.orgs.Save(ctx, o); err != nil {
+	if err := f.orgs.Update(ctx, payer, pgdoc.M{"billingProfileId": movedID}); err != nil {
 		t.Fatal(err)
 	}
 	if w := do("p-member", http.MethodGet, "/billing-profile/"+bpID); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"id":"`+bpID+`"`) {

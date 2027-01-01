@@ -1086,7 +1086,13 @@ func run() error {
 				continue
 			}
 			// Only a project waiting on billing: one an operator disabled stays so, and one on its way out must not come back.
-			if !p.IsDisabled() || p.DisabledByOperator || !p.PaidBy(bpID) {
+			if !p.IsDisabled() || p.DisabledByOperator {
+				continue
+			}
+			if payer, err := project.PayingProfileID(ctx, orgRepo, p); err != nil || payer != bpID { // moved since the list
+				if err != nil {
+					log.Error("activate: read payer", "project", p.ID, "err", err)
+				}
 				continue
 			}
 			if len(orgs) > 0 {
@@ -1118,18 +1124,8 @@ func run() error {
 		HoldForMove:      projectH.HoldForOperatorMove,
 		BillingMove:      billingMove,
 		MoveOrganization: projectH.MoveOrganizationBilling,
-		PauseServers: func(ctx context.Context, projectID string, pause bool) error {
-			p, err := projectRepo.FindByID(ctx, projectID)
-			if err != nil {
-				return err
-			}
-			if p == nil {
-				return fmt.Errorf("project %s not found", projectID)
-			}
-			cloudSuspender.pauseProjectServers(ctx, p, pause)
-			return nil
-		},
-		Sync: syncJob.SyncOne,
+		PauseServers:     cloudSuspender.pauseForOperator,
+		Sync:             syncJob.SyncOne,
 		Bootstrap: func(ctx context.Context, projectID, esID string) error {
 			err := func() error {
 				p, err := projectSvc.GetProjectByID(ctx, projectID)
@@ -2686,7 +2682,7 @@ type billingCloudSuspender struct {
 	cloud    *cloud.Repo
 	services *externalservice.Service
 	log      *slog.Logger
-	// allowsEnabled says nothing on the billing side holds a DISABLED project. Nil: FinishResumes lifts none.
+	// allowsEnabled checks the current payer before enabling a project or resuming a VM.
 	allowsEnabled func(ctx context.Context, p *project.Project) (bool, error)
 	// deleteSandboxes ends a project's running sandboxes (D9: a suspension deletes them, keeps snapshots, and a resume
 	// brings none back). Nil: sandboxes are left alone.
@@ -2720,28 +2716,17 @@ func (s billingCloudSuspender) forEachProjectServer(ctx context.Context, bpID st
 	if err != nil {
 		return err
 	}
-	for pi := range projects {
-		// The status moves first, on a fresh read: from here a member cannot start what the walk below has already passed.
-		p, err := s.projects.ApplyBillingSuspension(ctx, projects[pi].ID, bpID, pause)
-		if err != nil {
-			s.log.Error("suspender: project status not changed, its billing suspension is lost", "project", projects[pi].ID, "billingProfile", bpID, "suspend", pause, "err", err)
-			p = &projects[pi]
-		}
-		if p == nil {
-			continue
-		}
-		// A resume can follow a member paying a bill: it leaves what an operator disabled alone.
-		if !pause && p.DisabledByOperator {
-			continue
-		}
-		s.pauseProjectServers(ctx, p, pause)
+	for i := range projects {
+		s.walkProject(ctx, projects[i].ID, bpID, pause)
 	}
 	return nil
 }
 
 // FinishResumes picks up what a resume left: every VM still marked as paused by a suspension, in a project nothing holds any
 // more. One failed VM, a crash mid-walk and a walk that never reached a project all end here. A project still DISABLED comes up
-// first if billing allows it and no operator disabled it: only a resume that stopped halfway leaves one with a marked VM.
+// first if billing allows it and no operator disabled it: only a resume that stopped halfway leaves one with a marked VM. In a
+// project an operator disabled, a marked VM can still run: the disable could not tell whether an earlier resume was at work, and
+// no suspension walks a profile that pays. Those are paused here.
 func (s billingCloudSuspender) FinishResumes(ctx context.Context) error {
 	rows, err := s.cloud.FindPausedBySuspension(ctx)
 	if err != nil {
@@ -2754,41 +2739,105 @@ func (s billingCloudSuspender) FinishResumes(ctx context.Context) error {
 			continue
 		}
 		seen[id] = true
-		p, err := s.projects.FindByID(ctx, id)
-		if err != nil {
-			s.log.Error("suspender: read project", "project", id, "err", err)
-			continue
-		}
-		if p == nil || !s.liftForResume(ctx, p) {
-			continue
-		}
-		s.pauseProjectServers(ctx, p, false)
+		s.walkProject(ctx, id, "", false)
 	}
 	return nil
 }
 
-// liftForResume reports whether the project's marked VMs may come back, enabling it if that is all that is left of a resume.
-func (s billingCloudSuspender) liftForResume(ctx context.Context, p *project.Project) bool {
-	if p.IsEnabled() {
-		return true
+// walkProject suspends or resumes one project. Walks of a project take turns across replicas, and its payer stays the same for
+// as long as one runs. The list a walk works from can be minutes old, so it asks again who pays and whether that profile is
+// still suspended: a suspension deletes sandboxes, which no resume brings back. FinishResumes has no profile ID.
+func (s billingCloudSuspender) walkProject(ctx context.Context, id, bpID string, pause bool) {
+	db := s.cloud.DB()
+	walk := func(context.Context) error { // on ctx: the lock's own connection is not for the walk's queries
+		p, err := s.projects.FindByID(ctx, id)
+		if err != nil || p == nil {
+			return err
+		}
+		if bpID != "" {
+			if payer, err := project.PayingProfileID(ctx, s.orgs, p); err != nil || payer != bpID {
+				return err
+			}
+		}
+		if pause {
+			if active, err := s.allowsEnabled(ctx, p); err != nil || active {
+				return err
+			}
+		} else if bpID == "" && p.IsDisabled() && p.DisabledByOperator {
+			s.walkServers(ctx, p, true, true)
+			return nil
+		} else if !s.canResume(ctx, p) {
+			return nil
+		}
+		if bpID != "" {
+			changed, err := s.projects.ApplyBillingSuspension(ctx, id, bpID, pause)
+			if err != nil {
+				if pause { // a failed status write must not leave running VMs untouched
+					s.pauseProjectServers(ctx, p, true)
+				}
+				return err
+			}
+			if changed == nil || !pause && changed.DisabledByOperator {
+				return nil
+			}
+			p = changed
+		} else if !p.IsEnabled() {
+			if !p.IsDisabled() {
+				return nil
+			}
+			if lifted, err := s.projects.EnableIfDisabled(ctx, p, false); err != nil || !lifted {
+				return err
+			}
+		}
+		s.pauseProjectServers(ctx, p, pause)
+		return nil
 	}
-	if !p.IsDisabled() || p.DisabledByOperator || s.allowsEnabled == nil {
+	_, err := db.WithAdvisoryLock(ctx, billingCloudKey(id), false, func() error { return project.WithPayerKept(ctx, db, id, walk) })
+	if err != nil {
+		s.log.Error("suspender: project walk failed", "project", id, "billingProfile", bpID, "suspend", pause, "err", err)
+	}
+}
+
+func billingCloudKey(id string) string { return "billing-cloud:" + id }
+
+// operatorWalkWait is how long an operator's disable or enable waits for a billing walk at work on the project.
+const operatorWalkWait = 10 * time.Minute
+
+// pauseForOperator is the server leg of an operator's disable or enable (admin.ProjectCloudOps.PauseServers). It takes turns
+// with the billing walks: a resume that has asked its last question and not yet sent its request would bring a VM back behind
+// the disable, and nothing would pause it again. The lock is the bounded one: what a walk itself needs of the other lock pool
+// is not taken by operators who wait for it.
+func (s billingCloudSuspender) pauseForOperator(ctx context.Context, id string, enabled, pause bool) error {
+	err := s.cloud.DB().WithAdvisoryLockWait(ctx, billingCloudKey(id), false, operatorWalkWait, func(context.Context) error { // on ctx, as walkProject
+		p, err := s.projects.FindByID(ctx, id)
+		if err != nil {
+			return err
+		}
+		if p == nil {
+			return fmt.Errorf("project %s not found", id)
+		}
+		if p.IsEnabled() != enabled { // a pause deletes sandboxes: not those of a project that was enabled meanwhile
+			s.log.Warn("suspender: the project's status changed meanwhile, its servers are left alone", "project", id, "status", p.Status, "pause", pause)
+			return nil
+		}
+		s.pauseProjectServers(ctx, p, pause)
+		return nil
+	})
+	if errors.Is(err, context.DeadlineExceeded) {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, "A suspension or resume is still at work on this project. Try again later")
+	}
+	return err
+}
+
+func (s billingCloudSuspender) canResume(ctx context.Context, p *project.Project) bool {
+	if p.DisabledByOperator || s.allowsEnabled == nil {
 		return false
 	}
 	allowed, err := s.allowsEnabled(ctx, p)
 	if err != nil {
 		s.log.Error("suspender: billing hold", "project", p.ID, "err", err)
-		return false
 	}
-	if !allowed {
-		return false
-	}
-	lifted, err := s.projects.EnableIfDisabled(ctx, p, false)
-	if err != nil {
-		s.log.Error("suspender: enable project", "project", p.ID, "err", err)
-		return false
-	}
-	return lifted
+	return err == nil && allowed
 }
 
 // pauseProjectServers is the CLOUD-only per-project leg: PVE suspend/resume the project's cached SERVERs through the provider's
@@ -2816,6 +2865,11 @@ func (s billingCloudSuspender) pauseProjectServers(ctx context.Context, p *proje
 			s.log.Error("suspender: a load balancer may still be changing, the servers are paused anyway", "project", p.ID, "err", err)
 		}
 	}
+	s.walkServers(ctx, p, pause, !pause)
+}
+
+// walkServers is the VM part of pauseProjectServers. markedOnly leaves out the VMs that no suspension has touched.
+func (s billingCloudSuspender) walkServers(ctx context.Context, p *project.Project, pause, markedOnly bool) {
 	for _, serviceID := range p.ServiceIDs() {
 		es, err := s.services.Get(ctx, serviceID)
 		if err != nil || es == nil || es.Type != externalservice.TypeCloud || !es.IsProxmox() {
@@ -2832,10 +2886,10 @@ func (s billingCloudSuspender) pauseProjectServers(ctx context.Context, p *proje
 			continue
 		}
 		for si := range servers {
-			if servers[si].PendingCreate() || (!pause && !servers[si].PausedBySuspension) {
+			if servers[si].PendingCreate() || (markedOnly && !servers[si].PausedBySuspension) {
 				continue // a server still being created has no VM to pause yet
 			}
-			vm, rerr := ps.ResolveVM(ctx, p.ID, servers[si].ExternalID)
+			vm, rerr := s.settledVM(ctx, ps, p.ID, &servers[si], pause)
 			if rerr != nil {
 				s.log.Error("suspender: read server", "server", servers[si].ExternalID, "pause", pause, "err", rerr)
 				continue
@@ -2852,11 +2906,43 @@ func (s billingCloudSuspender) pauseProjectServers(ctx context.Context, p *proje
 			if pause {
 				err = s.pauseVM(ctx, ps, &servers[si], vm)
 			} else {
+				// A fresh read: a new suspension or an operator's disable can win while we walk the project.
+				fresh, ferr := s.projects.FindByID(ctx, p.ID)
+				if ferr != nil || fresh == nil || !s.canResume(ctx, fresh) {
+					s.log.Warn("suspender: resume stopped, the project's payer or an operator holds it", "project", p.ID, "err", ferr)
+					return
+				}
 				err = s.resumeVM(ctx, ps, &servers[si], vm)
 			}
 			if err != nil {
 				s.log.Error("suspender: server action", "server", servers[si].ExternalID, "pause", pause, "err", err)
 			}
+		}
+	}
+}
+
+// settledVM reads a server once no task of an earlier walk the other way is at work on it. A walk can lose sight of its task (a
+// failed poll, a process that ended) and PVE still runs it: a VM read as paused would run a moment later, and one read as
+// running would be paused with no mark left. The mark says that a walk has touched the VM, and PVE which tasks still run.
+func (s billingCloudSuspender) settledVM(ctx context.Context, ps *pve.Service, projectID string, row *cloud.CloudResource, pause bool) (*pve.ClusterResource, error) {
+	vm, err := ps.ResolveVM(ctx, projectID, row.ExternalID)
+	if err != nil || vm == nil || vm.NodeDown || vm.StatusErr != nil || !row.PausedBySuspension {
+		return vm, err
+	}
+	task := "qmresume"
+	if !pause {
+		task = "qmpause"
+	}
+	for end := time.Now().Add(2 * time.Minute); ; time.Sleep(time.Second) {
+		busy, err := ps.C.TaskRunning(ctx, vm.Node, vm.VMID, task)
+		if err != nil {
+			return nil, err
+		}
+		if !busy {
+			return ps.ResolveVM(ctx, projectID, row.ExternalID)
+		}
+		if time.Now().After(end) {
+			return nil, fmt.Errorf("the %s task of an earlier walk is still running, left for the next pass", task)
 		}
 	}
 }

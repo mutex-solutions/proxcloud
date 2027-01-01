@@ -541,13 +541,6 @@ func (h *Handler) projectUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	before := maps.Clone(existing)
-	var hold bool
-	if h.projectCloud != nil && h.projectCloud.HoldForMove != nil {
-		hold, err = h.projectCloud.HoldForMove(r.Context(), id, req.BillingProfileId, req.OrganizationId)
-		if httpx.WriteError(w, err) {
-			return
-		}
-	}
 	// Only these fields: a replace of the whole doc from this read would put back a status changed since. An omitted
 	// (null) or blank field is cleared.
 	set, unset := pgdoc.M{}, pgdoc.M{}
@@ -558,6 +551,14 @@ func (h *Handler) projectUpdate(w http.ResponseWriter, r *http.Request) {
 			unset[k] = nil
 		}
 	}
+	// A rename moves nothing: it needs no lock on the project's payer, and leaves the profile as it is stored by now.
+	existingProfile, _ := existing["billingProfileId"].(string)
+	moves := req.BillingProfileId != existingProfile || req.OrganizationId != existingOrg
+	if !moves {
+		delete(set, "billingProfileId")
+		delete(unset, "billingProfileId")
+	}
+	var hold bool
 	write := func(ctx context.Context) error {
 		ok, err := h.repo.setLiveProject(ctx, id, existingOrg, hold, set, unset)
 		if err == nil && !ok {
@@ -583,10 +584,35 @@ func (h *Handler) projectUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	// A move to another paying profile goes through the charge job, which bills the old profile up to the
 	// move and starts the project's items on the new one there (project.BillingMover).
-	if h.projectCloud != nil && h.projectCloud.BillingMove != nil {
-		err = h.projectCloud.BillingMove(r.Context(), id, write)
+	move := func(ctx context.Context) error {
+		next, guard, err := project.GuardPayer(ctx, h.repo.db, h.repo.orgs, req.BillingProfileId, req.OrganizationId)
+		if err != nil {
+			return err
+		}
+		if moves && req.OrganizationId != "" {
+			// An organization deleted since is kept as it is; no profile of it can change any more.
+			if o, err := h.repo.orgs.FindByID(ctx, req.OrganizationId); err != nil {
+				return err
+			} else if o != nil {
+				fields := write
+				write = func(ctx context.Context) error { return guard(ctx, fields, existingOrg) }
+			}
+		}
+		if h.projectCloud != nil && h.projectCloud.HoldForMove != nil {
+			hold, err = h.projectCloud.HoldForMove(ctx, id, next)
+			if err != nil {
+				return err
+			}
+		}
+		if moves && h.projectCloud != nil && h.projectCloud.BillingMove != nil {
+			return h.projectCloud.BillingMove(ctx, id, write)
+		}
+		return write(ctx)
+	}
+	if moves {
+		err = project.WithBillingMove(r.Context(), h.repo.db, id, move)
 	} else {
-		err = write(r.Context())
+		err = move(r.Context())
 	}
 	if httpx.WriteError(w, err) {
 		return
@@ -717,7 +743,7 @@ func (h *Handler) projectUpdateStatus(w http.ResponseWriter, r *http.Request) {
 			// swallowed inside), THEN the status flip persists. Both also when the client is gone: stopping the
 			// autoscalers of the project's clusters first can take longer than a proxy waits for the answer.
 			r = r.WithContext(context.WithoutCancel(r.Context()))
-			if err := h.projectCloud.PauseServers(r.Context(), id, true); httpx.WriteError(w, err) {
+			if err := h.projectCloud.PauseServers(r.Context(), id, current == "ENABLED", true); httpx.WriteError(w, err) {
 				return
 			}
 			if !h.setProjectStatus(w, r, id, current, pgdoc.M{"status": status, "disabledByOperator": true}) {
@@ -725,7 +751,7 @@ func (h *Handler) projectUpdateStatus(w http.ResponseWriter, r *http.Request) {
 			}
 			// Once more, now that no member can change anything: while the first walk waited, one could turn autoscaling on
 			// for a cluster or create a server. What is paused already is left alone.
-			if err := h.projectCloud.PauseServers(r.Context(), id, true); err != nil {
+			if err := h.projectCloud.PauseServers(r.Context(), id, false, true); err != nil {
 				slog.Error("admin project disable: second pause", "project", id, "err", err)
 			}
 		} else {
@@ -739,7 +765,9 @@ func (h *Handler) projectUpdateStatus(w http.ResponseWriter, r *http.Request) {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 				defer cancel()
-				_ = ops.PauseServers(ctx, id, false) // best-effort, swallows per-service errors
+				if err := ops.PauseServers(ctx, id, true, false); err != nil { // the next pass of the suspension job resumes what is left
+					slog.Error("admin project enable: resume servers", "project", id, "err", err)
+				}
 				if ops.Sync != nil {
 					_ = ops.Sync(ctx, id, "")
 				}

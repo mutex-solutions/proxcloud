@@ -30,7 +30,7 @@ func TestProjectStatusMachine(t *testing.T) {
 	var seen []string // the project's status at each walk of a disable
 	h := admin.NewHandler(admin.NewRepo(db), nil, nil, nil, nil, nil, nil, nil, nil, nil, "", iss, cid)
 	h.SetProjectCloudOps(&admin.ProjectCloudOps{
-		PauseServers: func(ctx context.Context, id string, pause bool) error {
+		PauseServers: func(ctx context.Context, id string, _, pause bool) error {
 			paused = append(paused, pause)
 			if p, err := repo.FindByID(ctx, id); pause && err == nil && p != nil {
 				seen = append(seen, p.Status)

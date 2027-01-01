@@ -151,17 +151,7 @@ func (s *Service) ChargeStoppedProject(ctx context.Context, p *project.Project) 
 
 // payingProfileID is the profile that pays for the project: its own, else its organization's.
 func (s *Service) payingProfileID(ctx context.Context, p *project.Project) (string, error) {
-	if p.BillingProfileID != "" {
-		return p.BillingProfileID, nil
-	}
-	if p.OrganizationID == "" {
-		return "", nil
-	}
-	o, err := s.d.Orgs.FindByID(ctx, p.OrganizationID)
-	if err != nil || o == nil {
-		return "", err
-	}
-	return o.BillingProfileID, nil
+	return project.PayingProfileID(ctx, s.d.Orgs, p)
 }
 
 // chargeProjectAt runs, for one project on one profile, the minute and the hour pass that close the
@@ -326,20 +316,25 @@ func (s *Service) MoveOrganization(ctx context.Context, orgID string, write func
 	if !enabled || s.d.DB == nil {
 		return write(ctx)
 	}
-	before, err := s.d.Orgs.FindByID(ctx, orgID)
-	if err != nil {
+	if o, err := s.d.Orgs.FindByID(ctx, orgID); err != nil {
 		return err
-	}
-	if before == nil {
+	} else if o == nil {
 		return write(ctx)
 	}
 	if err := s.Prepare(ctx); err != nil {
 		return err
 	}
-	at := s.d.Now().UTC()
-	return s.d.DB.WithTx(ctx, func(ctx context.Context) error {
+	return s.d.Orgs.InOrganization(ctx, orgID, func(ctx context.Context) error {
+		// The profile left and the time of the move, once no other move of the organization is at work: one that this call
+		// waited for has changed the payer, and settled the projects up to its own time.
+		before, err := s.d.Orgs.FindByID(ctx, orgID)
+		if err != nil || before == nil {
+			return err
+		}
+		at := s.d.Now().UTC()
 		// Read before the write, as MoveProject reads its project: a project the hold disables in the write was being rated
-		// on the profile left until the move, and is charged there.
+		// on the profile left until the move, and is charged there. And read under the organization's lock: a project that
+		// arrives meanwhile is settled here, or finds the new payer.
 		all, err := s.d.Projects.ListByOrganizationID(ctx, orgID)
 		if err != nil {
 			return err

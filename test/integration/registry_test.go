@@ -858,9 +858,7 @@ func TestRegistryBill(t *testing.T) {
 	size := func(gib int64) { measure(start.Add(time.Duration(hours)*time.Hour+time.Minute), gib) }
 	held := func() bool {
 		t.Helper()
-		mustInsert(t, s.db, "billingProfile", pgdoc.M{"_id": "new", "organizationId": "oa", "status": billing.StatusNew})
-		defer func() { _, _ = s.db.C("billingProfile").DeleteByID(ctx, "new") }()
-		_, err := s.h.HoldForOperatorMove(ctx, "pa", "new", "oa")
+		_, err := s.h.HoldForOperatorMove(ctx, "pa", &billing.BillingProfile{ID: "new", Status: billing.StatusNew})
 		if err != nil && !strings.Contains(err.Error(), "images in the container registry") {
 			t.Fatal(err)
 		}

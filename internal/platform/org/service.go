@@ -3,6 +3,7 @@ package org
 import (
 	"context"
 
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/platformconfig"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
@@ -195,15 +196,18 @@ func (s *Service) UpdateOrganization(ctx context.Context, id, userSub, name, des
 	if err != nil {
 		return nil, err
 	}
+	set := pgdoc.M{}
 	if name != "" {
 		if o.Name, err = httpx.Name(name); err != nil {
 			return nil, err
 		}
+		set["name"] = o.Name
 	}
 	if description != "" {
 		o.Description = description
+		set["description"] = description
 	}
-	if err := s.repo.Save(ctx, o); err != nil {
+	if err := s.repo.Update(ctx, id, set); err != nil {
 		return nil, err
 	}
 	return o, nil

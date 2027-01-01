@@ -416,6 +416,9 @@ func (h *Handler) e2bTemplateImport(w http.ResponseWriter, r *http.Request) {
 // and a surviving pod after an uncertain write still consumes its slot. Ordinary
 // waiting v3 contexts are not started workers and must not exhaust this quota.
 func (h *Handler) workerAdmission(ctx context.Context, c *e2bCaller, excludeBuildID string, observed map[string]bool) error {
+	if err := h.admitInTx(ctx, h.sbTemplates.DB(), c.proj); err != nil {
+		return err
+	}
 	active := make(map[string]bool, len(observed))
 	for id, live := range observed {
 		active[id] = live
