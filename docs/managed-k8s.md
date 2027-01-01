@@ -2314,8 +2314,12 @@ cluster with one or two workers, clients outside the cluster; a sample, not a pr
   until two checks fail: 22 of 44 requests failed in 4.4 s. A removed worker left the config 14 s after its Node was
   gone, but its VM had stopped before: 52 requests failed in 10.3 s. **From v0.11.1** a node is sent once it is Ready,
   and a connection a member does not take is tried on another member after a connect timeout of 2 s
-  (`option redispatch 1`). **From v0.20.0** a cluster's balancer checks its workers every second, not every three: a
-  worker whose node port does not answer yet gets connections for 1.5 to 2 s after it joined, not 4.5. For early removal, see **Worker replacement and scale-down** below.
+  (`option redispatch 1`). **From v0.20.0** a cluster's balancer checks its workers every second, not every three, and
+  a new worker gets its first connection after two good checks, not at once: its node ports can stay silent for some
+  seconds after its Node is Ready. Where no other worker of the Service is up it gets connections at once, as before.
+  A Service that goes from policy `Local` to `Cluster` keeps its workers: before, the balancer went on asking them on
+  the closed `healthCheckNodePort` and took them all out.
+  For early removal, see **Worker replacement and scale-down** below.
 - **A member that is down is tried again after every reload** (rc.2, twice). With a policy `Local` Service on a
   cluster where one node has no local endpoint, each change of another Service of the cluster cost that Service 11 to
   12 requests in 2.2 to 2.4 s: a reload starts every member as up. A dead node across a reload was not run. **From
@@ -2402,7 +2406,8 @@ second one of the `proxcloud-api` image: no image, tag or workflow of its own.
   `ToBeDeletedByClusterAutoscaler` (new in v0.11.1). Ready is not part of that rule: a member that goes NotReady or
   is cordoned stays, and the balancer's health check decides whether it serves. The second rule is this
   controller's own, for a node the balancer does not have yet: it is sent from its first turn Ready on, because
-  HAProxy before 3.1 starts a member new to its config as up (v0.11.0 sent a node as soon as its object existed; the
+  HAProxy before 3.1 starts a member new to its config as up, and from v0.20.0 a new worker starts as down only
+  beside another one that is up (v0.11.0 sent a node as soon as its object existed; the
   lab's figures below say what that cost). Together: the first rule says who may be a member; a node that may be
   one becomes one at its first Ready and then stays one, Ready or not, until the first rule takes it out; a node
   taken out starts over and waits for Ready again. The controller sends the whole state at every turn, so a taint
@@ -2444,7 +2449,10 @@ second one of the `proxcloud-api` image: no image, tag or workflow of its own.
   If the VM stops first, a new connection can still wait two seconds before HAProxy retries another worker.
   In worker upgrade tests with about 2,000 to 2,700 new connections per run, 11 or 12 missed the 1.5-second
   deadline in each of seven runs before the change. With early removal, seven missed it in one run and none in
-  the other three. See #1508.
+  the other three. See #1508. A later upgrade lost one of 2,443: the time of one client timeout, which is what a new
+  worker whose node port does not answer yet costs. Since then a new worker starts as down beside one that is up. With
+  HAProxy 3.0 and 3.2 in a container that took the lost requests from one to none; an upgrade on a real site has not
+  been measured with it yet.
 - An owned Service gets the finalizer `proxcloud.io/load-balancer` before it is first sent. A Service deleted, turned
   into another type or of another class keeps it until a PUT without it is accepted, then loses it (and its address in
   the status); while the gateway cannot be reached it stays `Terminating`, as with any cloud controller.

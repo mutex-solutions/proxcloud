@@ -612,7 +612,55 @@ echo $(( ($(date +%s%N) - t0) / 1000000 ))`)
 			if got := says(members(true)); got != "201 UP, 202 UP" {
 				t.Fatalf("a HAProxy started from nothing read a state: %s", got)
 			}
-			g.run(ctx, "systemctl stop lb-test-member")
+			// A cluster's new worker beside one that is up starts DOWN, so no request waits for it.
+			for i, want := range []string{"201 UP", "201 UP, 202 DOWN"} {
+				w := members(false)
+				w.Pools[0].Members = w.Pools[0].Members[:i+1]
+				if i == 0 { // a check port of its own, which the next config does not name
+					w.Pools[0].HealthCheck = &pve.LBHealthCheck{Type: "tcp", Port: 18080}
+				}
+				if _, err := ps.PushPairHAProxy(ctx, "n1", 100, pve.RenderClusterHAProxy(w, []string{vip})); err != nil {
+					t.Fatalf("a cluster's workers: %v", err)
+				}
+				if got := says(w); got != want {
+					t.Fatalf("a cluster's workers after the reload: %s, want %s\n%s", got, want, g.run(ctx, "cat /var/lib/haproxy/server-state"))
+				}
+			}
+			if got := g.run(ctx, `echo "show servers state" | socat - /run/haproxy/admin.sock | awk '$2=="p-tcp"{printf "%s ", $22}'`); strings.TrimSpace(got) != "0 0" {
+				t.Fatalf("the checks go to the ports %q, want the members' own (0 0)", got)
+			}
+			if took := requests("a new worker that does not answer", 6); redispatched() != "0" || took > 3*time.Second {
+				t.Fatalf("a request went to a new worker that does not answer: %s redispatched, 6 requests took %s", redispatched(), took)
+			}
+			// Once it has failed a check it is a worker that recovers, not a new one: after a reload and some good
+			// checks, fewer than its rise, it stays DOWN when the last worker that was UP leaves.
+			w := members(false)
+			w.Pools[0].HealthCheck = &pve.LBHealthCheck{Type: "tcp", Interval: 1, Rise: 10}
+			checked := func(what, want string) { // want: awk's condition on the columns of its line
+				t.Helper()
+				for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+					got := g.run(ctx, `echo "show servers state" | socat - /run/haproxy/admin.sock | awk '$2=="p-tcp" && $5=="10.0.0.12"{print; if (`+want+`) print "yes"}'`)
+					if strings.HasSuffix(strings.TrimSpace(got), "yes") {
+						return
+					} else if time.Now().After(deadline) {
+						t.Fatalf("%s: %s", what, got)
+					}
+				}
+			}
+			checked("the new worker failed no check", "$11==7 || $11==8")
+			if _, err := ps.PushPairHAProxy(ctx, "n1", 100, pve.RenderClusterHAProxy(w, []string{vip})); err != nil {
+				t.Fatalf("reload with a worker that failed: %v", err)
+			}
+			g.run(ctx, "ip addr add 10.0.0.12/32 dev lo && systemd-run -q --unit=lb-test-member2 socat TCP-LISTEN:18080,bind=10.0.0.12,fork,reuseaddr SYSTEM:'echo ok'")
+			checked("the worker passed no check", "$6==0 && $11==6 && $13>=1")
+			w.Pools[0].Members = w.Pools[0].Members[1:]
+			if _, err := ps.PushPairHAProxy(ctx, "n1", 100, pve.RenderClusterHAProxy(w, []string{vip})); err != nil {
+				t.Fatalf("the worker that is up leaves: %v", err)
+			}
+			if got := says(w); got != "202 DOWN" {
+				t.Fatalf("a worker that recovers, when the last one that was up leaves: %s, want 202 DOWN\n%s", got, g.run(ctx, "cat /var/lib/haproxy/server-state"))
+			}
+			g.run(ctx, "systemctl stop lb-test-member lb-test-member2 && ip addr del 10.0.0.12/32 dev lo")
 
 			step("6 a single appliance", 3*time.Minute)
 			// 6. A single appliance's config binds every address.
