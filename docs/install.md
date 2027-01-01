@@ -460,6 +460,10 @@ API does not start on the database once the 0.20.0 API has started. The chart RE
 there, on the management cluster (`proxcloud.namespace` of your inventory in place of `proxcloud`, if you set
 one). Do not use `make upgrade` of an older checkout to go back: it is not tested and moves the other pins too.
 
+Wait for all native rating workers and admin API replicas to finish upgrading before changing
+[price plan assignments](billing.md#price-plans-and-price-plan-rules). Older versions can drop the start time
+of an assignment and charge for usage before it began.
+
 | Command | What it does |
 |---|---|
 | `make upgrade` | After bumping `versions.yml`: stages 00, 10 (Proxmox identity), 30 (k3s), 35 (images), 40 (chart, operators), 55 (registry: copies the newly pinned sandbox images in), 56 (sandbox edge) and 60, and with a sandbox cluster stage 55 (cluster), which takes gVisor and the rest of `deploy/sandbox-cluster` to this release. It does not run stage 50. In split mode run `make services` yourself, and **before** `make upgrade`, when a pin it uses changed (CAPI, CAPMOX, kamaji) or when this checkout has another version of `deploy/charts/proxmox-kamaji-cluster`: stage 55 points the sandbox cluster at that version, and only stage 50 puts it into the site's own chart registry (`services.chart_repo`). Until it is there, that cluster keeps running and none of its machines can be changed. Run it once for v0.20.0 in any case: it [closes that registry to other pods](#the-sites-own-chart-registry). The same order serves a site first installed with v0.16.1 or older: its database provider pins a chart before 0.6.0, with which the portal makes no new PostgreSQL database, and stage 60 moves it to `deploy/charts/database-cluster` of this checkout once stage 50 has put that chart into the registry ([chart pin](managed-dbaas.md#chart-pin--platform-update)). In split mode stage 10 also moves the portal's mint grant of an install from before 2026-11-16 ([an existing site](proxmox-permissions.md#an-existing-site)); a task that fails with `NOT FINISHED` and is ignored means another portal token of the Proxmox cluster still needs its own script run. |

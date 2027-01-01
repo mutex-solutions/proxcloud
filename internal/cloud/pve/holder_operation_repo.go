@@ -81,7 +81,8 @@ func (r *HolderOperationRepo) Ensure(ctx context.Context) error {
 	if err := r.leases.Ensure(ctx); err != nil {
 		return err
 	}
-	_, err := r.db.Pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS "pveHolderOperation" (
+	_, err := r.db.Pool.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('schema:pveHolderOperation'));
+		CREATE TABLE IF NOT EXISTS "pveHolderOperation" (
 		id uuid PRIMARY KEY, scope text NOT NULL, owner uuid NOT NULL, epoch bigint NOT NULL,
 		state text NOT NULL, upid text NOT NULL DEFAULT '', proof jsonb NOT NULL,
 		created_at timestamptz NOT NULL DEFAULT clock_timestamp(), settled_at timestamptz);

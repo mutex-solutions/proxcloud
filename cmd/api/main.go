@@ -532,7 +532,6 @@ func run() error {
 		return s, nil
 	}
 	projectH.SetProxmox(pveWithHolderLock)
-	go projectH.RunMediaRecovery(mediaCtx, log)
 	warnInsecureProxmoxTLS(esSvc, log)
 	fillProviders(esSvc, auditSvc, cfg.DefaultRegion, log)
 	stampSandboxRecords(projectH.StampSandboxRecords, log)
@@ -1854,6 +1853,8 @@ func run() error {
 	vaultJobs.ReportDisabled(ctx)
 	adminH.SetDNSCredentials(dnsCreds)
 	adminH.SetMaintenanceOff(cfg.Jobs.MaintenanceOff)
+	// Recovery checks Metal leases on its first pass, as soon as it starts.
+	go projectH.RunMediaRecovery(mediaCtx, log)
 	startTimers(cfg, sched, maintenance, log)
 	defer sched.Stop() // an error return; a signal goes through drainTimers below
 	defer maintenance.Stop()

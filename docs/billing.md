@@ -1754,7 +1754,8 @@ Disabling or clearing an override does not itself resume a profile. If no policy
 that has crossed its start limit:
 
 1. Create (or reuse) an `IN_PROGRESS` `SuspensionProcess` (table
-   **`suspension`**) with a notification slot per configured limit.
+   **`suspension`**) with a notification slot per configured limit. Overlapping passes check for an open
+   process again under the profile lock so they do not open two for the same debt.
 2. Send + mark each not-yet-sent notification whose limit is crossed
    (`MarkNotificationsToSend`) — a "before suspension" dunning email + audit. Only a mail that went out is marked and
    audited. Without a mail server, with the template switched off, or when the relay fails, the warning stays open and
@@ -1765,9 +1766,16 @@ that has crossed its start limit:
 
 **Resume** — `ReviewBillingProfile` (called on every balance-clearing event: a
 paid bill, a successful deposit/collect) re-evaluates a profile with an
-open/suspended process; when it is no longer eligible it flips the profile back to
-`ACTIVE` (best-effort cloud resume) and marks the process `RESOLVED`. This can include a suspension made by an operator
-while a warning process was open, in the console or through the Admin API. Without an open process an operator must use
+open/suspended process. When the profile no longer meets the start limit, the review resolves all warnings for that debt,
+including duplicates that older releases marked `SUSPENDED`. A pass also closes leftover warnings on an `ACTIVE` profile
+that no longer meets the limit. If an older or interrupted resume left a process `SUSPENDED`, the pass waits until its
+last update is more than an hour old to allow a running resume to finish. Once those processes close, a later debt
+starts with fresh notification slots.
+
+If the profile was suspended, the review flips it back to `ACTIVE` (best-effort cloud resume) and marks the suspension
+`RESOLVED`. This can include a suspension made by an operator while a warning process was open, in the console or
+through the Admin API. If the operator marked several warnings as suspended, the payment resolves them together.
+Without an open process an operator must use
 **Resume**. A suspend or resume by an operator, and the resume of a review, write the profile and its process in one
 transaction, and so does the job when it suspends. They and the opening of a warning take turns on the profile's row: no
 warning is opened on a profile that an operator has just suspended, and the job does not suspend a profile whose warning a

@@ -454,6 +454,8 @@ func TestSuspensionPassRepeatsAMissedReview(t *testing.T) {
 	}
 
 	f.operatorSuspends()
+	// An older unmarked process sorts first by ID. It must not hide the operator's mark.
+	mustInsert(t, f.db, "suspension", pgdoc.M{"_id": "0", "billingProfileId": p.ID, "status": billing.SuspensionSuspended})
 	f.pass()
 	f.wantProfile("suspended by an operator", billing.StatusSuspended)
 }
@@ -803,6 +805,113 @@ func (f *followFixture) race(first, second func()) {
 	both.Wait()
 	if err != nil {
 		f.t.Fatal(err)
+	}
+}
+
+func TestOverlappingPassesOpenOneWarning(t *testing.T) {
+	f := newFollowFixture(t)
+	f.bill("20", 20)
+	var first, second error
+	f.race(func() { _, first = f.job.ExecuteDunning(t.Context()) }, func() { _, second = f.job.ExecuteDunning(t.Context()) })
+	if first != nil || second != nil {
+		t.Fatal(first, second)
+	}
+	if n := f.count("suspension", pgdoc.M{}); n != 1 {
+		t.Fatalf("opened %d processes for one debt, want 1", n)
+	}
+}
+
+// A process left by an older release or an interrupted resume must not count as notice of the next debt.
+func TestNewDebtAfterDuplicateWarnings(t *testing.T) {
+	for _, tc := range []struct {
+		review    string
+		days      int
+		duplicate string
+	}{
+		{"payment", 5, billing.SuspensionInProgress},
+		{"next pass", 5, billing.SuspensionInProgress},
+		{"operator", 5, billing.SuspensionInProgress},
+		{"resume", 20, billing.SuspensionInProgress},
+		{"resume", 20, billing.SuspensionSuspended},
+		{"old operator resume", 20, ""},
+		{"old operator resume", 20, billing.SuspensionInProgress},
+		{"interrupted resume", 20, ""},
+	} {
+		t.Run(tc.review+"/"+tc.duplicate, func(t *testing.T) {
+			f, ctx := newFollowFixture(t), t.Context()
+			if _, err := f.db.C("billingConfiguration").SetFieldsOne(ctx, pgdoc.M{"baseCurrency": "USD"}, pgdoc.M{"suspensionConfiguration": pgdoc.M{
+				"enabled": true, "type": "DUE_DATE", "notifications": []any{pgdoc.M{"days": 1}}, "suspendedAt": pgdoc.M{"days": 14}}}, nil); err != nil {
+				t.Fatal(err)
+			}
+			mails := &warningMails{up: true}
+			f.job.SetNotifier(mails)
+			bill := f.bill("20", tc.days)
+			f.pass()
+			proc, err := f.repo.FindFirstSuspensionByStatusIn(ctx, f.profile.ID, billing.SuspensionInProgress, billing.SuspensionSuspended)
+			if err != nil || proc == nil || mails.tried != 1 {
+				t.Fatalf("first warning: %v, %v, %d mails", proc, err, mails.tried)
+			}
+			want := int64(1)
+			if tc.duplicate != "" {
+				dup := *proc
+				dup.ID, dup.Status = "", tc.duplicate
+				if err := f.repo.SaveSuspensionProcess(ctx, &dup); err != nil {
+					t.Fatal(err)
+				}
+				want++
+			}
+			if tc.review == "operator" {
+				if err := billing.NewActivationService(f.repo, nil, nil).Suspend(ctx, f.profile, billing.SourceAdmin); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.review == "payment" || tc.review == "operator" {
+				if _, _, err := f.pay.RecordManualPayment(ctx, bill, billing.ManualPayment{}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := f.db.C("bill").SetByID(ctx, bill, pgdoc.M{"status": "PAID"}, nil); err != nil {
+					t.Fatal(err)
+				}
+				switch tc.review {
+				case "old operator resume": // Older releases changed only the profile.
+					if _, err := f.db.C("billingProfile").SetByID(ctx, f.profile.ID, pgdoc.M{"status": billing.StatusActive}, nil); err != nil {
+						t.Fatal(err)
+					}
+				case "interrupted resume":
+					p := f.wantProfile("before resume", billing.StatusSuspended)
+					walk, cancel := context.WithCancel(ctx)
+					defer cancel()
+					f.job.SetCloudSuspender(&scriptedClouds{during: func(context.Context, string) {
+						f.pass()
+						if f.count("suspension", pgdoc.M{"status": billing.SuspensionSuspended}) != 1 {
+							t.Fatal("pass closed the process during the resume walk")
+						}
+						cancel() // The profile is ACTIVE, but the final RESOLVED write cannot run.
+					}})
+					if err := f.job.ReviewBillingProfile(walk, p); !errors.Is(err, context.Canceled) {
+						t.Fatalf("interrupted resume: %v", err)
+					}
+					f.job.SetCloudSuspender(nil)
+				}
+				if tc.review == "old operator resume" || tc.review == "interrupted resume" {
+					if _, err := f.db.C("suspension").SetByID(ctx, proc.ID, pgdoc.M{"updatedAt": time.Now().UTC().Add(-3 * time.Hour)}, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				f.pass()
+			}
+			f.wantProfile("paid", billing.StatusActive)
+			if n := f.count("suspension", pgdoc.M{"status": billing.SuspensionResolved}); n != want {
+				t.Errorf("resolved %d processes, want %d", n, want)
+			}
+			f.bill("20", 20)
+			f.pass()
+			f.wantProfile("new debt", billing.StatusSuspended)
+			if mails.tried != 2 {
+				t.Errorf("%d warnings for two debts, want 2", mails.tried)
+			}
+		})
 	}
 }
 

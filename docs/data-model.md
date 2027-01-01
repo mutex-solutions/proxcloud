@@ -88,7 +88,10 @@ These hold across the schema; individual tables note only their departures.
 - **Indexes are Postgres expression indexes** over the jsonb, created
   idempotently at startup by each repo's `EnsureIndexes` (via
   `Store.EnsureIndex` → `create index if not exists … on "<table>"
-  ((doc->>'field')…)`). Hot query paths are backed this way — e.g.
+  ((doc->>'field')…)`). API replicas take the same transaction-scoped advisory lock per table
+  when creating its indexes at startup. `IF NOT EXISTS` alone can race with a replica whose
+  index is not yet committed. A unique index still fails if existing rows contain duplicate keys.
+  Hot query paths are backed this way — e.g.
   `(doc->>'sub')` unique on `users`, `(doc->>'organizationId')` on
   `organization_members`, and compound expression indexes like
   `(organizationId, sub)`. Uniqueness is enforced by **unique** expression
