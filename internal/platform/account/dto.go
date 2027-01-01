@@ -23,6 +23,7 @@ type AccountDetailsDTO struct {
 	LastName         string          `json:"lastName,omitempty"`
 	Email            string          `json:"email,omitempty"`
 	EmailConfirmedAt *time.Time      `json:"emailConfirmedAt,omitempty"`
+	CanConfirmEmail  bool            `json:"canConfirmEmail,omitempty"` // see Handler.canConfirmEmail
 	Tags             []string        `json:"tags,omitempty"`
 	Identities       []user.Identity `json:"identities,omitempty"`
 	Language         string          `json:"language"`

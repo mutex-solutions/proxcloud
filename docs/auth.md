@@ -312,7 +312,7 @@ The API keeps the links it last saw per account (table `accountSignInMethods`). 
 that was not there at the previous read is answered with `attachedAt` and writes a `CREATE` `SIGN_IN_METHOD` line in the
 person's security log, once; the line is written in the same transaction as the record, so a link is never taken as
 known without its line (if the line cannot be written, the read fails and the next one tries again). The page shows a
-notice for such a link for 30 days. The read runs on the account page and at each sign-in to the console (`POST /api/v1/user`, posted once per Keycloak session), so the line of a link attached
+notice for such a link for 30 days. The read runs on the account page and at each sign-in to the console (`POST /api/v1/user`, posted once per Keycloak session, and again when the address is confirmed within it), so the line of a link attached
 during a sign-in is written at that sign-in. A removed link is forgotten, and attached again it counts as new. The page
 only shows the methods: removing one is not offered yet.
 
@@ -569,7 +569,16 @@ bounded by the SSO rule below.
   reaches `kate@example.com` while a look-alike (a Kelvin sign for the `K`, a Cyrillic `а`, a
   trailing no-break space) or another case of a non-ASCII letter does not.
 - An account that has not proven the invited address, or holds another one, gets `403`; the
-  second answer names the invited address masked (`k***@example.com`). An account looks up at
+  second answer names the invited address masked (`k***@example.com`). The person proves the address
+  by a mail of Keycloak: the console's invitation page and start page offer **Confirm email address**,
+  a sign-in with `kc_action=VERIFY_EMAIL`. Keycloak shows its page, sends the mail, and the link comes
+  back to the invitation with a token whose `email_verified` is true. ProxCloud sends nothing and holds
+  no token of its own for it. The button shows when `GET /api/v1/account/details` answers
+  `canConfirmEmail`: the address is not proven, the customer realm has a mail server, and the session
+  came with the account's own password (not through a provider, and the account is not bound to an
+  organization's). That decides the button only: Keycloak runs the action for any session that asks for
+  it, and the click in the mailbox is the proof. A password reset by mail does not prove the address in
+  Keycloak 26.8.4, with its own reset flow or ProxCloud's. An account looks up at
   most 30 invitation tokens a minute (get, accept, decline, per kind and per API replica), then
   `429`.
 - The membership is on the account's `sub`, so it holds for every sign-in method linked later.

@@ -908,6 +908,58 @@ def reset_with_otp():
     check("then the new password signs in with the code of before", end["end"] == "signed-in", repr(end.get("text", end["end"])))
 
 
+def confirm_address():
+    """An invited person who registered with a password confirms the address as the console asks for it
+    (kc_action=VERIFY_EMAIL), with the mail's link opened in the same browser and in another one."""
+    def send_mail(page, state):
+        f = next((f for f in page.forms if "cancel-aia" in f["buttons"]), None)
+        if not f or state.get("sent"):
+            return None
+        state["sent"] = True
+        return "POST", f["action"], f["inputs"]
+
+    def proceed(page, state):  # the page another browser gets first
+        href = next((l["href"] for l in page.links if "action-token" in l.get("href", "")), None)
+        if not href or state.get("proceeded"):
+            return None
+        state["proceeded"] = True
+        return "GET", href, None
+
+    action = {"kc_action": "VERIFY_EMAIL"}
+    for name, same in (("vera", True), ("viktor", False)):
+        who, browser = "%s@%s" % (name, MAIL), Browser()
+        ADMIN_API.make_user(who, False)
+        api("POST", "/organizations/%s/member" % S["org"], owner_token(), {"email": who, "role": "MEMBER"})
+        accept = "/organization-invites/accept/" + invite_token(S["org"], who)
+        token = sign_in(browser, None, [], type_password(PASSWORD, who))[1]["access_token"]
+        api_user(token)
+        refused, offered = api("POST", accept, token)[0], api("GET", "/account/details", token)[1].get("canConfirmEmail")
+        check("%s: an unproven address is refused, and the API offers the confirmation mail" % name,
+              refused == 403 and offered is True, "accept %s, canConfirmEmail %s" % (refused, offered))
+
+        old, (verifier, challenge) = set(glob.glob(DIR + "/mail/*.eml")), pkce()
+        follow(browser, authorize_url("proxcloud-ui", CALLBACK, challenge, None, action), [], send_mail, verifier=verifier)
+        eventually(lambda: set(glob.glob(DIR + "/mail/*.eml")) - old, 30)
+        mails = [mailparser.message_from_bytes(open(f, "rb").read(), policy=mailparser.policy.default)
+                 for f in set(glob.glob(DIR + "/mail/*.eml")) - old]
+        urls = [w for m in mails for w in m.get_body(("plain",)).get_content().split() if "/login-actions/action-token" in w]
+        if not check("%s: Keycloak sends one confirmation mail to the address" % name,
+                     [m["To"] for m in mails] == [who] and len(urls) == 1, repr([(m["To"], m["Subject"]) for m in mails])):
+            continue
+        hops, end = follow(browser if same else Browser(), urls[0], [], proceed, verifier=verifier)
+        if not same:  # the person comes back to the first browser and presses the button again
+            check("%s: the link opened in another browser proves the address and signs nobody in there" % name,
+                  end["end"] == "page" and ADMIN_API.user(who)["emailVerified"], repr(end))
+            hops, end = sign_in(browser, None, [], extra=action)
+        check("%s: back at the console with a token that says the address is proven" % name,
+              end["end"] == "signed-in" and claims_of(end["access_token"]).get("email_verified") is True, repr(end.get("text", end["end"])))
+        token = end.get("access_token", token)
+        row, details = api_user(token)[1], api("GET", "/account/details", token)[1]
+        accepted, answer = api("POST", accept, token)
+        check("%s: the invitation is accepted, and the mail is not offered again" % name,
+              bool(row.get("emailConfirmedAt")) and "canConfirmEmail" not in details and accepted == 202, "accept %s %s" % (accepted, answer))
+
+
 def smtp_integration(username="", password=""):
     """The operator's SMTP integration, straight into the database (the password in plain text, which the API takes)."""
     sql("proxcloud", """INSERT INTO "thirdPartyIntegration" (id, doc) VALUES ('drill-smtp', '%s') ON CONFLICT (id) DO UPDATE SET doc = EXCLUDED.doc"""
@@ -955,6 +1007,7 @@ def realm_mail_rule():
     check("the link of the mail sets a new password that signs in", end["end"] == "signed-in", repr(end.get("text", end["end"])))
 
     reset_with_otp()
+    confirm_address()
 
     ADMIN_API.call("PUT", "", {"resetCredentialsFlow": "reset credentials"})  # as before v0.17.1: the job below sets it
     smtp_integration("relay", "drill-mail-secret")

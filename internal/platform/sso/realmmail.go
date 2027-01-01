@@ -61,6 +61,13 @@ func realmMailOf(realm map[string]any) map[string]string {
 	return out
 }
 
+// HasMail says whether the customer realm has a mail server, whoever set it. Without view-realm Keycloak does not
+// show one, and the answer is no.
+func (k *KCAdmin) HasMail(ctx context.Context) (bool, error) {
+	realm, err := k.Realm(ctx)
+	return realmMailOf(realm) != nil, err
+}
+
 // sameMail compares two mail servers but for the password, which Keycloak masks.
 func sameMail(a, b map[string]string) bool {
 	unset := func(k, v string) bool { return k == "password" || v == "" || v == "false" }

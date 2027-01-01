@@ -159,10 +159,12 @@ on("DELETE /project/:pid/members", ({ query }) => {
   return { data: {} }
 })
 
-// "?unproven" previews an account whose address is not confirmed.
-on("GET /account/details", () => ({
-  data: new URLSearchParams(window.location.search).has("unproven") ? { ...accountDetails, emailConfirmedAt: undefined } : accountDetails,
-}))
+// "?unproven" previews an account whose address is not confirmed, "?unproven=mail" on a site whose sign-in service can
+// mail a confirmation.
+on("GET /account/details", () => {
+  const unproven = new URLSearchParams(window.location.search).get("unproven")
+  return { data: unproven === null ? accountDetails : { ...accountDetails, emailConfirmedAt: undefined, canConfirmEmail: unproven === "mail" } }
+})
 on("GET /account/audit", ({ query }) => pageByCursor(accountAuditEvents, query))
 on("GET /account/sign-in-methods", () => ({ data: accountSignInMethods }))
 on("POST /account/name", ({ opts }) => {

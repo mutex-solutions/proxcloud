@@ -73,6 +73,22 @@ test("a sign-in from an invitation link comes back to the link", async ({ page }
   await expect(page.getByRole("button", { name: "Continue with Google" })).toHaveCount(0)
 })
 
+test("an address confirmed within the session posts the user init again", async ({ page }) => {
+  await fakeProviderAndApi(page)
+  const session = (email_verified: boolean) => JSON.stringify({ access_token: "at", id_token: idToken, token_type: "Bearer", scope: "openid", expires_at: now + 3600,
+    profile: { sub: "u-1", sid: "s-1", email: "pat@example.com", email_verified } })
+  const key = `oidc.user:${ISSUER}:proxcloud-ui`
+  await page.addInitScript(([k, user]) => { if (!sessionStorage.getItem(k)) sessionStorage.setItem(k, user) }, [key, session(false)])
+  const first = signedIn(page)
+  await page.goto("/")
+  await first
+  await expect.poll(() => page.evaluate(() => sessionStorage.getItem("proxcloud.userInit"))).toBe("u-1:s-1")
+  await page.evaluate(([k, user]) => sessionStorage.setItem(k, user), [key, session(true)])
+  const again = signedIn(page) // the API learns only there that the address is proven
+  await page.reload()
+  await again
+})
+
 test("a failed callback does not become the page to come back to", async ({ page }) => {
   await fakeProviderAndApi(page)
   await page.goto("/?error=access_denied&state=used-state")

@@ -102,9 +102,11 @@ const SSO_REFUSALS: Record<string, string> = {
 }
 
 // The user init runs once per sign-in: the key holds the Keycloak session (sid, else auth_time), so a
-// new sign-in in the same tab posts /user again, while a reload or a token renewal does not.
-function userInitKey(profile?: { sub?: string; sid?: string; auth_time?: number }) {
-  return profile?.sub ? `${profile.sub}:${profile.sid ?? profile.auth_time ?? ""}` : undefined
+// new sign-in in the same tab posts /user again, while a reload or a token renewal does not. An address confirmed
+// within the session posts it again too: /user is where the API learns that the address is proven.
+function userInitKey(profile?: { sub?: string; sid?: string; auth_time?: number; email_verified?: boolean }) {
+  if (!profile?.sub) return undefined
+  return `${profile.sub}:${profile.sid ?? profile.auth_time ?? ""}${profile.email_verified ? ":proven" : ""}`
 }
 
 // Wires the bearer token into the API client + runs the user init of each sign-in. The first render waits

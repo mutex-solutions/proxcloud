@@ -14,7 +14,7 @@ An invitation is valid for 24 hours. Until it is accepted it is listed under **P
 
 Whether mail is set up is the operator's choice. On a site without it the Members page says so, and **Send invite** does not claim to have sent anything: the dialog shows the invitation link with **Copy link**, and the link stays available in **Pending invitations**. Send it to your teammate yourself. They can also do without the link: once they sign in with the invited email address, the invitation is waiting on their start page.
 
-The link alone does not let anyone into the project. Accepting needs an account with the invited email address, and that address must be verified. On a site without mail the sign-in service cannot send a verification mail either: if the invitation does not show up after sign-in, ask your operator to create your account for that address in the operator console. The start page of an account whose address is not confirmed says so.
+The link alone does not let anyone into the project. Accepting needs an account with the invited email address, and that address must be verified. On a site without mail the sign-in service cannot send a verification mail either: if the invitation does not show up after sign-in, ask your operator to create your account for that address in the operator console. The start page of an account whose address is not confirmed says so. On a site with mail you confirm it yourself: see [Confirming your address](#confirming-your-address).
 
 The address is compared as you typed it, except for upper and lower case of plain letters: `Kate@Example.com` reaches `kate@example.com`, but `k.ate@example.com` or `kate+work@example.com` is another address, and so is any address that only looks the same. Someone signed in with another address who opens the link is told, with the invited address partly hidden (`k***@example.com`), to sign in with that one. **Switch account** signs them out of the sign-in service too, so the next sign-in can be the other account, and brings them back to the invitation.
 
@@ -38,11 +38,22 @@ In an organization that requires single sign-on, a project invitation to an addr
 
 The invitation email, or the link you copied, is a deep link into the portal (`/join-project?invite-token=…`, or `/join-organization?invite-token=…` for an organization invitation). When the recipient opens it:
 
-1. They sign in with the invited address. The sign-in page offers only ways that prove the address: **Continue with Google** where the site has it, or a password account the operator made. After the sign-in they are back on the invitation.
+1. They sign in with the invited address. The sign-in page offers only ways that prove the address: **Continue with Google** where the site has it, or a password account. After the sign-in they are back on the invitation. A new password account [confirms its address](#confirming-your-address) first.
 2. The portal presents the invitation with the project's name and two buttons: **Accept invite** or **Decline**.
 3. Accepting makes them a member and drops them straight into the project. Declining throws the invitation away. Accepting joins the project and its organization together: if the project cannot take them (it is suspended), they join neither.
 
 ![Current invitation screen with a synthetic project invitation and Accept invite / Decline controls](/docs-img/join-project-accept.png)
+
+### Confirming your address
+
+Someone who registered with a password has not shown yet that the address is theirs, so the invitation page asks them to confirm it. On a site that sends email:
+
+1. Click **Confirm email address**, then **Send verification email** on the sign-in service's page.
+2. Open the link in the mail within a few minutes, in the same browser. You come back to the invitation and can accept it.
+
+If you opened the link on another device, go back to the invitation and click **Confirm email address** again: no second mail is sent, and you can accept. The start page has the same button. Setting a new password with **Forgot password?** does not confirm the address.
+
+Without the button, the site sends no email, or you signed in through a provider that does not vouch for the address: ask your operator to create an account for it.
 
 ## Roles and permissions
 

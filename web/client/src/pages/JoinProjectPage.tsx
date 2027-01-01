@@ -3,11 +3,13 @@ import { useLocation, useNavigate, useParams, useSearchParams } from "react-rout
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { CheckCircle2, MailX } from "lucide-react"
+import { ConfirmEmailButton } from "@/components/confirm-email"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ApiError, apiFetch } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
+import { useAddress } from "@/lib/hooks"
 import { rememberReturnPath } from "@/lib/signin"
 import { fmtDateTime, roleLabel } from "@/lib/format"
 
@@ -123,6 +125,8 @@ export default function JoinProjectPage() {
     onError: (e: Error) => toast.error(e.message),
   })
 
+  const canConfirm = useAddress()?.canConfirmEmail
+
   const valid = !!(invite?.projectId || invite?.organizationId)
   const name = isOrg ? invite?.organizationName : invite?.projectName
 
@@ -151,14 +155,28 @@ export default function JoinProjectPage() {
     return (
       <BrandShell>
         <Card data-testid="wrong-account">
-          <BrandCardHeader eyebrow="Invitation" title="Another account is needed" description={error.message} />
+          <BrandCardHeader
+            eyebrow="Invitation"
+            title={canConfirm ? "Confirm your email address" : "Another account is needed"}
+            description={error.message}
+          />
           <CardContent className="space-y-4">
             {auth.user?.profile.email ? (
               <p className="text-sm text-muted-foreground">
                 You are signed in as <span className="font-medium text-foreground">{auth.user.profile.email}</span>.
               </p>
             ) : null}
+            {canConfirm ? (
+              <>
+                <p className="text-sm text-muted-foreground">
+                  The sign-in service sends a mail with a link to this address. Open it in this browser to come back to the
+                  invitation. If you opened it elsewhere, press the button again.
+                </p>
+                <ConfirmEmailButton />
+              </>
+            ) : null}
             <Button
+              variant={canConfirm ? "outline" : "default"}
               className="w-full"
               onClick={() => {
                 rememberReturnPath(location.pathname + location.search)

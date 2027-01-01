@@ -1815,8 +1815,11 @@ set gateway does not mean the mail arrived (a wrong password, a disabled
 template, an invitation made before the gateway was set). The link alone
 does not let anyone join: accept matches the caller's verified email to the
 invited one. An invitee can also sign in with the invited address without the
-link; the console then shows the invitation on its start page (`GET /mine`). On
-a site without mail the identity provider cannot send a verification mail
+link; the console then shows the invitation on its start page (`GET /mine`).
+`GET /api/v1/account/details` has `canConfirmEmail: true` when the caller's address is
+not verified and the identity provider can mail them a confirmation: the realm has a
+mail server and the session came with the account's own password. The console then
+offers it. On a site without mail the identity provider cannot send a verification mail
 either: the operator makes the account with the operator console's Create user,
 whose address counts as verified ([auth.md](auth.md), "Accounts made by an operator").
 An invitation made before v0.9.0 has no inviter stored: only a project admin

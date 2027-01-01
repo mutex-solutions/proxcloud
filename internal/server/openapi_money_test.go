@@ -76,7 +76,7 @@ func TestOpenAPIMoneyShapes(t *testing.T) {
 	}{
 		{"AccountDetails", account.AccountDetailsDTO{}, account.AccountDetailsDTO{
 			ID: "u1", Sub: "sub1", CreatedAt: &now, Consent: []string{"tos"}, CustomInfo: map[string]any{"lang": "ro-ro"},
-			FirstName: "Ada", LastName: "Lovelace", Email: "ada@example.org", EmailConfirmedAt: &now,
+			FirstName: "Ada", LastName: "Lovelace", Email: "ada@example.org", EmailConfirmedAt: &now, CanConfirmEmail: true,
 			Tags: []string{"t1"}, Identities: []user.Identity{{Sub: "sub1", Issuer: "issuer", Claims: map[string]any{"email": "ada@example.org"}}},
 			Language: "RO", GravatarURL: "https://www.gravatar.com/avatar/x?d=mp",
 		}},

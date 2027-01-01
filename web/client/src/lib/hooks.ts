@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstac
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef } from "react"
 import { unstable_usePrompt as usePrompt, useLocation, useNavigate, useParams } from "react-router-dom"
 import { toast } from "sonner"
-import { ApiError, apiFetch, apiFetchEnvelope, type CloudScope } from "./api"
+import { ApiError, apiFetch, apiFetchEnvelope, apiFetchRaw, type CloudScope } from "./api"
 import type {
   Bill, BillingSummary, CloudResource, CostInfo, GpuCapacityUsage, Location, Project, ProjectCostResponse, ProjectQuotaUsage,
   ProjectService,
@@ -544,3 +544,10 @@ export function useProjectInit(pid: string) {
     retry: 1,
   })
 }
+
+// The account's address: whether it is proven, and whether the sign-in service can mail a confirmation of it.
+export const useAddress = () =>
+  useQuery({
+    queryKey: ["account-details"],
+    queryFn: () => apiFetchRaw<{ email?: string; emailConfirmedAt?: string; canConfirmEmail?: boolean }>("/account/details"),
+  }).data
