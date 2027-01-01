@@ -162,7 +162,7 @@ function PlanCard({ plan, currency, onPurchase }: { plan: SavingsPlan; currency:
             <div key={i}>
               <div className="mb-2 flex items-baseline justify-between gap-2">
                 <span className="text-eyebrow">{s.durationMonths}-month term</span>
-                {s.maxAmount !== undefined ? (
+                {s.maxAmount != null ? (
                   <span className="text-xs text-muted-foreground tabular-nums">
                     up to {fmtMoneyTight(s.maxAmount, currency)}/mo
                   </span>
@@ -243,10 +243,12 @@ function PurchaseDialog({
   })
 
   const amountNum = Number(amount)
-  const invalid = !duration || !Number.isFinite(amountNum) || amountNum <= 0
 
   // Preview the tier the entered commitment would land in for the chosen term.
   const schedule = schedules.find((s) => String(s.durationMonths) === duration)
+  const max = schedule?.maxAmount
+  const aboveMax = max != null && amountNum > Number(max)
+  const invalid = !duration || !Number.isFinite(amountNum) || amountNum <= 0 || aboveMax
   const ladder = (upfront ? schedule?.upfrontTiers : schedule?.noUpfrontTiers) ?? []
   const matchedTier = [...ladder]
     .sort((a, b) => Number(a.startAmount ?? 0) - Number(b.startAmount ?? 0))
@@ -294,6 +296,9 @@ function PurchaseDialog({
                 type="number"
                 inputMode="decimal"
                 min={0}
+                max={max}
+                step="any"
+                aria-invalid={aboveMax}
                 placeholder="0.00"
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
@@ -302,7 +307,9 @@ function PurchaseDialog({
                 {currency}/mo
               </span>
             </div>
-            {matchedTier ? (
+            {aboveMax ? (
+              <p role="alert" className="mt-1.5 text-sm text-destructive">The monthly maximum for this term is {fmtMoney(max, currency)}.</p>
+            ) : matchedTier ? (
               <p className="mt-1.5 text-xs text-muted-foreground">
                 Qualifies for the <span className="font-medium text-primary-text">{pct(matchedTier.discount)}</span>{" "}
                 {upfront ? "upfront" : "no-upfront"} tier.

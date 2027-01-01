@@ -437,6 +437,7 @@ export function LoadBalancerDetailPage() {
   const certs = useQuery({ queryKey: certificatesKey(pid), queryFn: () => fetchCertificates(pid), enabled: !!pid })
   const [listeners, setListeners] = useState<Listener[]>([])
   const [pools, setPools] = useState<Pool[]>([])
+  const [expected, setExpected] = useState<Pick<LB, "listeners" | "pools">>({})
   const [dirty, setDirty] = useState(false)
   useLocationForm(dirty)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -444,8 +445,10 @@ export function LoadBalancerDetailPage() {
   const [newCertFor, setNewCertFor] = useState<{ port: number; protocol: string } | null>(null) // the listener a new certificate is for
   useOnChange(() => {
     if (lb && !dirty) {
+      // Preserve null lists in the baseline. Only the editable copy needs arrays, including empty pools.
+      setExpected({ listeners: lb.listeners ?? null, pools: lb.pools ?? null })
       setListeners(lb.listeners ?? [])
-      setPools(lb.pools ?? [])
+      setPools((lb.pools ?? []).map((p) => ({ ...p, members: p.members ?? [] })))
     }
   }, [row.data, dirty])
   const edit = (fn: () => void) => { fn(); setDirty(true) }
@@ -502,6 +505,7 @@ export function LoadBalancerDetailPage() {
 
   const save = useMutation({
     mutationFn: () => action<CloudResource>(pid, resourceId, scope, "UPDATE_CONFIG", {
+      expected,
       listeners: listeners.map((l) => ({ ...l, sourceRanges: (l.sourceRanges ?? []).filter(Boolean) })),
       pools,
     }),

@@ -51,7 +51,7 @@ on("POST /payment/:bp/bill/:billId/pay", ({ params }) => {
   return { data: {} }
 })
 
-// Cards + funds (Stripe flows return canned intents; confirm callbacks no-op)
+// Cards + funds (Stripe flows return canned intents and confirmations)
 on("GET /card/:bp", () => ({ data: db.cards }))
 on("POST /card/:bp/add", () => ({ data: { transactionId: "txn-mock-add", externalPaymentId: "pi_mock", metadata: { client_secret: "seti_mock_secret" } } }))
 on("POST /card/:bp/:cardId/default", () => ({ data: {} }))
@@ -77,8 +77,8 @@ on("POST /payment/deposit/:bp", ({ opts }) => {
   const grossAmount = Math.round((body.amount ?? 0) * (body.billId ? 100 : 110)) / 100
   return { data: { transactionId: "txn-mock-deposit", externalPaymentId: "pi_mock", metadata: "pi_mock_client_secret", grossAmount, invoiceCurrency: "USD" } }
 })
-on("GET /callbacks/payment/stripe/card/confirm/:txnId", () => ({ data: {} }))
-on("GET /callbacks/payment/stripe/funds/confirm/:txnId", () => ({ data: {} }))
+on("GET /callbacks/payment/stripe/card/confirm/:txnId", () => ({ data: { status: "SUCCESS", message: "Card added." } }))
+on("GET /callbacks/payment/stripe/funds/confirm/:txnId", () => ({ data: { status: "SUCCESS", message: "Payment received." } }))
 
 on("GET /billing-profile", () => ({ data: [billingSummary] }))
 on("GET /billing-profile/countries", () => ({ data: countries }))

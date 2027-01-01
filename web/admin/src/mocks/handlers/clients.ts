@@ -316,15 +316,6 @@ on("GET /admin/cloud-resource/:id", ({ params }) => ({
   data: db.cloudResources.find((r) => r.id === params.id) ?? notFound("Cloud resource"),
 }))
 
-on("GET /admin/cloud-resource/:id/sync", ({ params }) => ({
-  data: db.cloudResources.find((r) => r.id === params.id) ?? notFound("Cloud resource"),
-}))
-
-on("DELETE /admin/cloud-resource/:id", ({ params }) => {
-  db.cloudResources = db.cloudResources.filter((r) => r.id !== params.id)
-  return { data: { ok: true } }
-})
-
 // ─── Billing profiles ─────────────────────────────────────────────────────────
 
 on("GET /admin/billing-profile", () => ({ data: db.billingProfiles }))

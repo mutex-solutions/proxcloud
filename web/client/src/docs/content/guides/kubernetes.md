@@ -65,6 +65,8 @@ While the platform works on a cluster the page refreshes itself every 15 seconds
 
 ## Node groups and hosts
 
+If someone changes the groups while **Edit node groups** is open, the console keeps your draft and refuses to overwrite the newer settings. Note your edits, reload the cluster page and review the groups before trying again.
+
 The workers of a node group run on the hosts that hold the node image. When you create a cluster or raise a group's count, the platform puts each new worker on a host with enough free memory, CPU and disk, and spreads a group over several hosts when it can. Workers that already run stay where they are.
 
 - If the new workers do not all fit, nothing is changed and you get a message such as *Node group "workers": only 2 of 5 new workers fit*. Reduce the count, pick a smaller flavor, or contact the operator.

@@ -1,7 +1,5 @@
-import { useState } from "react"
-import { Link, useNavigate, useParams } from "react-router-dom"
-import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { Cloud, Copy, RefreshCw, Trash2 } from "lucide-react"
+import { Link, useParams } from "react-router-dom"
+import { Cloud, Copy } from "lucide-react"
 import { toast } from "sonner"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { EmptyState } from "@/components/empty-state"
@@ -16,51 +14,19 @@ import {
 } from "@/components/ui/breadcrumb"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import {
-  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
-} from "@/components/ui/dialog"
 import { Skeleton } from "@/components/ui/skeleton"
-import { apiFetch } from "@/lib/api"
 import { useAdminGet } from "@/lib/hooks"
 import { fmtDateTime } from "@/lib/format"
 import {
-  resourceCreatedAt, resourceDiskUse, resourceMessage, resourceName, resourceStatus, resourceStored, useResourceCluster, type CloudResourceRow,
+  projectOf, resourceCreatedAt, resourceDiskUse, resourceMessage, resourceName, resourceStatus, resourceStored, useResourceCluster, type CloudResourceRow,
 } from "./resourceFields"
 
 // GET /admin/cloud-resource/{id} — the typed CloudResource doc, or {} when absent (httpx.Empty).
-// GET /admin/cloud-resource/{id}/sync — live re-fetch + cache upsert, returns the refreshed doc
-//   (cloudresourcemut.go registers sync as GET).
-// DELETE /admin/cloud-resource/{id} — deletes the REAL cloud resource + archives the cache → 202.
 export default function CloudResourceDetailPage() {
   const { id = "" } = useParams()
-  const navigate = useNavigate()
-  const qc = useQueryClient()
   const path = `/admin/cloud-resource/${id}`
   const { data: res, isLoading, isError, error, dataUpdatedAt } = useAdminGet<CloudResourceRow>(path)
   const clusterOf = useResourceCluster(res ? [res] : [], dataUpdatedAt)
-  const [confirmDelete, setConfirmDelete] = useState(false)
-
-  const sync = useMutation({
-    mutationFn: () => apiFetch<CloudResourceRow>(`${path}/sync`),
-    onSuccess: () => {
-      toast.success("Resource synced from the cloud")
-      void qc.invalidateQueries({ queryKey: ["admin-get", path] })
-      void qc.invalidateQueries({ queryKey: ["admin-list", "/admin/cloud-resource"] })
-    },
-    // Surface the exact API message (404, or the 501 seam for unsynced types).
-    onError: (e: Error) => toast.error(e.message),
-  })
-
-  const del = useMutation({
-    mutationFn: () => apiFetch(path, { method: "DELETE" }),
-    onSuccess: () => {
-      toast.success("Delete accepted — the cloud resource is being removed")
-      void qc.invalidateQueries({ queryKey: ["admin-list", "/admin/cloud-resource"] })
-      navigate("/clients/cloud-resources")
-    },
-    onError: (e: Error) => toast.error(e.message),
-  })
-
   const crumbs = (
     <Breadcrumb>
       <BreadcrumbList>
@@ -117,6 +83,7 @@ export default function CloudResourceDetailPage() {
     )
   }
 
+  const projectId = projectOf(res)
   const name = resourceName(res)
   const status = resourceStatus(res)
   const cluster = clusterOf(res)
@@ -129,18 +96,11 @@ export default function CloudResourceDetailPage() {
         eyebrow="Clients"
         breadcrumb={crumbs}
         description={`Cloud ${type} — cached copy of the live cloud object.`}
-        actions={
-          <>
-            <Button variant="outline" size="sm" onClick={() => sync.mutate()} disabled={sync.isPending}>
-              <RefreshCw className={sync.isPending ? "size-4 animate-spin" : "size-4"} /> Sync
-            </Button>
-            {!cluster && (
-              <Button variant="destructive" size="sm" onClick={() => setConfirmDelete(true)} disabled={del.isPending}>
-                <Trash2 className="size-4" /> Delete
-              </Button>
-            )}
-          </>
-        }
+        actions={projectId && (
+          <Button variant="outline" size="sm" asChild>
+            <Link to={`/clients/projects/${projectId}`}>Open project to sync</Link>
+          </Button>
+        )}
       />
 
       <div className="grid gap-4">
@@ -184,9 +144,9 @@ export default function CloudResourceDetailPage() {
               <div>
                 <dt className="text-eyebrow mb-1">Project</dt>
                 <dd>
-                  {res.projectId ? (
-                    <Link className="break-all font-mono text-xs hover:underline" to={`/clients/projects/${res.projectId}`}>
-                      {res.projectId}
+                  {projectId ? (
+                    <Link className="break-all font-mono text-xs hover:underline" to={`/clients/projects/${projectId}`}>
+                      {projectId}
                     </Link>
                   ) : (
                     "—"
@@ -240,33 +200,6 @@ export default function CloudResourceDetailPage() {
           </CardContent>
         </Card>
       </div>
-
-      <Dialog open={confirmDelete} onOpenChange={setConfirmDelete}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Delete cloud resource</DialogTitle>
-            <DialogDescription>
-              This deletes the <span className="font-medium">real {type}</span> "{name}" on the cloud provider,
-              not just the cached record. This cannot be undone.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setConfirmDelete(false)}>
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              disabled={del.isPending}
-              onClick={() => {
-                del.mutate()
-                setConfirmDelete(false)
-              }}
-            >
-              <Trash2 className="size-4" /> {del.isPending ? "Deleting…" : "Delete resource"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </>
   )
 }

@@ -62,7 +62,7 @@ func TestOpenAPIAffiliateAndCallbacks(t *testing.T) {
 	}
 	for _, kind := range []string{"card", "funds"} {
 		op, body := get("callbacks/payment/{gateway}/"+kind+"/confirm/{transactionId}", "200", "400", "401", "403", "404", "default")
-		if body["$ref"] != "#/components/schemas/EmptySuccess" || len(op["parameters"].([]any)) != 2 {
+		if body["properties"].(object)["data"].(object)["$ref"] != "#/components/schemas/PaymentConfirmation" || len(op["parameters"].([]any)) != 2 {
 			t.Errorf("%s confirm: %v", kind, op)
 		}
 	}

@@ -52,7 +52,9 @@ What this page says about UDP, TLS and health checks holds for a cluster's Servi
 
 TLS and UDP have sections of their own below.
 
-Press **Save configuration**. The change reaches the load balancer within seconds. If HAProxy refuses it, the page shows why and the load balancer keeps running the last configuration that worked.
+Press **Save configuration**. If the listeners or pools changed while you were editing, the console keeps your draft and refuses to overwrite the newer configuration. Note your edits, reload the page and review the changes before saving again.
+
+A saved change reaches the load balancer within seconds. If HAProxy refuses it, the page shows why and the load balancer keeps running the last configuration that worked.
 
 Only servers of this project, on the load balancer's own network and subnet, can be added. HTTP pools add the client's address to the `X-Forwarded-For` header. It is added **after** anything the client sent in that header: the last value is the one the load balancer wrote; earlier values come from the client and prove nothing. Make your servers read the last value only. If you need an address a client cannot forge and cannot rely on that rule in your server, turn on the pool's PROXY protocol: the address then travels outside the request, where a client cannot write. To serve HTTPS, either let the load balancer end TLS (next section) or use a TCP listener on port 443 and end TLS on your servers.
 

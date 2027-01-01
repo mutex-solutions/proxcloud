@@ -15,8 +15,11 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/payment"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 )
 
 // awxServer is a minimal httptest Airwallex Payment Acceptance API: login (credential check),
@@ -57,6 +60,8 @@ func (a *awxServer) handler(w http.ResponseWriter, r *http.Request) {
 		a.created++
 		a.amount = string(mustJSON(body["amount"]))
 		write(201, map[string]any{"id": "int_1", "status": "REQUIRES_PAYMENT_METHOD", "client_secret": "cs_1", "currency": "USD"})
+	case r.URL.Path == "/api/v1/pa/payment_intents/int_1/cancel":
+		write(200, map[string]any{"status": "CANCELLED"})
 	case r.URL.Path == "/api/v1/pa/payment_intents/int_1":
 		write(200, map[string]any{"id": "int_1", "status": a.status, "currency": "USD"})
 	default:
@@ -145,5 +150,33 @@ func TestAirwallexDeposit(t *testing.T) {
 	}
 	if n, _ := db.C("accountCredit").Count(ctx, pgdoc.M{"billingProfileId": profile.ID}); n != 1 {
 		t.Fatalf("credits after concurrent callbacks = %d, want exactly 1", n)
+	}
+}
+
+func TestPaymentConfirmationReportsTransactionStatus(t *testing.T) {
+	f := newAuthzFixture(t)
+	srv := &awxServer{}
+	ts := httptest.NewServer(http.HandlerFunc(srv.handler))
+	t.Cleanup(ts.Close)
+	gw := func(*billing.Gateway) payment.Gateway {
+		return payment.NewAirwallexGateway("cid", "k", true).WithHost(ts.URL)
+	}
+	org.NewBillingHandler(f.orgSvc, f.orgPolicy, f.billing, nil, nil, payment.NewAddFundsService(f.billing, pricing.NewRepo(f.db), gw),
+		payment.NewRegisterCardService(f.billing, gw), nil, "", user.NewRepo(f.db), nil).Routes(f.router)
+	orgID := f.org("shop", map[string]string{"owner": rbac.RoleOwner})
+	mustInsert(t, f.db, "billingProfile", pgdoc.M{"_id": "bp", "organizationId": orgID, "currency": "USD", "status": "ACTIVE"})
+	mustInsert(t, f.db, "thirdPartyIntegration", pgdoc.M{"_id": "gw", "thirdParty": billing.ThirdPartyAirwallex})
+	for _, tc := range []struct{ kind, collection, intent, want string }{
+		{"card", "creditCardTransaction", "REQUIRES_CAPTURE", "FAILED"}, // authorized, but no reusable consent
+		{"funds", "accountCreditTransaction", "PENDING", "PENDING"},
+		{"funds", "accountCreditTransaction", "CANCELLED", "CANCELLED"},
+	} {
+		srv.set(tc.intent)
+		id := mustInsertID(t, f.db, tc.collection, pgdoc.M{"billingProfileId": "bp", "paymentGatewayId": "gw", "status": "PENDING", "externalId": "int_1", "gatewayMessage": "private detail"})
+		code, body := f.do("owner", http.MethodGet, "/callbacks/payment/airwallex/"+tc.kind+"/confirm/"+id, "")
+		var reply struct{ Data map[string]string }
+		if code != 200 || json.Unmarshal([]byte(body), &reply) != nil || len(reply.Data) != 2 || reply.Data["status"] != tc.want || reply.Data["message"] == "" || strings.Contains(body, "private detail") {
+			t.Errorf("%s: got %d %s, want %s and a safe message", tc.intent, code, body, tc.want)
+		}
 	}
 }

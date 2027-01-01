@@ -175,7 +175,7 @@ export function ServerDetailPage() {
   const deleteTarget = { pid, id: resourceId, scope }
   if (pending?.target && !sameDeleteTarget(pending.target, deleteTarget)) setPending(null)
   const [deleteDraft, setDeleteDraft] = useState<(DeleteTarget & { deleteVolumes: boolean }) | null>(null)
-  // The detail route reuses this page for another server; the confirmation stays with its original target.
+  // Even on the same route, the service and region must still match the confirmation.
   if (deleteDraft && !sameDeleteTarget(deleteDraft, deleteTarget)) setDeleteDraft(null)
   const visibleTarget = useRef<DeleteTarget | null>(null)
   useLayoutEffect(() => {
@@ -742,7 +742,7 @@ export function ServerDetailPage() {
           <DialogHeader>
             <DialogTitle>Rebuild server</DialogTitle>
             <DialogDescription>
-              Reinstall this server from an image. All data on the root disk will be lost. The server is started
+              Reinstall "{name}" from an image. All data on the root disk will be lost. The server is started
               afterwards, also if it is stopped now.
             </DialogDescription>
           </DialogHeader>

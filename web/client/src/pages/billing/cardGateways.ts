@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react"
+import { toast } from "sonner"
 import { loadStripe } from "@stripe/stripe-js"
+import { apiFetch } from "@/lib/api"
 import { loadAirwallexCard, type AirwallexCard } from "@/lib/airwallex"
 import type { Gateway } from "@/lib/types"
 import { useOnChange } from "@/lib/use-on-change"
@@ -18,8 +20,19 @@ export function defaultGatewayId(gateways: Gateway[], preferredId?: string): str
 }
 
 export const gatewayLabel = (g: Gateway) => (g.name ? `${g.name} · ${g.thirdParty}` : g.thirdParty ?? g.id ?? "")
-// The {stripe|airwallex} segment of the confirm callbacks.
-export const gatewaySlug = (g: Gateway | undefined) => (g?.thirdParty ?? "").toLowerCase()
+
+// A browser authorization is not proof that the portal saved the card or received the money.
+export async function confirmTransaction(gateway: Gateway | undefined, kind: "card" | "funds", txnId: string) {
+  const slug = gateway?.thirdParty?.toLowerCase()
+  const result = await apiFetch<{ status: string; message: string }>(`/callbacks/payment/${slug}/${kind}/confirm/${txnId}`)
+  if (result?.status === "SUCCESS") return true
+  if (result?.status === "PENDING" || result?.status === "PROCESSING") {
+    toast.info(result.message)
+    return false
+  }
+  throw new Error(result?.message || "No confirmation received. Check your cards or payment history before trying again.")
+}
+
 // Airwallex rejects with a plain {code, message} object, not an Error.
 export const errMsg = (e: unknown) =>
   e instanceof Error ? e.message : ((e as { message?: string } | null)?.message ?? String(e))

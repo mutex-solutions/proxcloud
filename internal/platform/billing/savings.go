@@ -60,14 +60,29 @@ func (r *Repo) WithNewSavingsContract(ctx context.Context, planID, bpID string, 
 	})
 }
 
+// ScheduleForCommitment checks the term and its monthly limit before either console prices a new contract.
+func (p *SavingsPlan) ScheduleForCommitment(months int, monthly decimal.Decimal) (*SavingsPlanSchedule, error) {
+	if !monthly.IsPositive() {
+		return nil, httpx.BadRequest("The monthly committed amount must be positive")
+	}
+	for i := range p.SavingSchedule {
+		s := &p.SavingSchedule[i]
+		if s.DurationMonths != months {
+			continue
+		}
+		if s.MaxAmount != nil && monthly.GreaterThan(*s.MaxAmount) {
+			return nil, httpx.BadRequest("The maximum monthly commitment for this term is " + s.MaxAmount.String())
+		}
+		return s, nil
+	}
+	return nil, httpx.BadRequest("No schedule found for the given duration")
+}
+
 // CreateSavingsContract creates a savings contract: resolve the plan offered to the profile, reject a
 // duplicate contract, pick the schedule by duration + the discount tier by committed amount, compute
 // start/end dates, persist. No-upfront is ACTIVE at once, upfront waits for its payment
 // (ActivatePaidSavingsContract). Returns httpx errors (400/404) for the guards.
 func (r *Repo) CreateSavingsContract(ctx context.Context, bpID string, in CreateSavingsContractInput, now time.Time) (*SavingsContract, error) {
-	if !in.MonthlyCommittedAmount.IsPositive() {
-		return nil, httpx.BadRequest("The monthly committed amount must be positive")
-	}
 	plan, err := r.AvailableSavingsPlanByID(ctx, in.SavingsPlanID, bpID)
 	if err != nil {
 		return nil, err
@@ -75,15 +90,9 @@ func (r *Repo) CreateSavingsContract(ctx context.Context, bpID string, in Create
 	if plan == nil {
 		return nil, httpx.NotFound("Savings plan not found")
 	}
-	var schedule *SavingsPlanSchedule
-	for i := range plan.SavingSchedule {
-		if plan.SavingSchedule[i].DurationMonths == in.DurationMonths {
-			schedule = &plan.SavingSchedule[i]
-			break
-		}
-	}
-	if schedule == nil {
-		return nil, httpx.BadRequest("No schedule found for the given duration")
+	schedule, err := plan.ScheduleForCommitment(in.DurationMonths, in.MonthlyCommittedAmount)
+	if err != nil {
+		return nil, err
 	}
 	tiers := schedule.NoUpfrontTiers
 	if in.PaidUpfront {

@@ -1,5 +1,4 @@
-// A machine of a Kubernetes cluster among the operator's cloud resources names its cluster and offers no Delete; a server, and a
-// machine whose cluster its project does not have, stay as they are.
+// A cluster machine names its cluster. Every resource links to its project for sync.
 import { expect, test, type Page } from "@playwright/test"
 import { navigate, recordCalls } from "../e2e/mock-calls.ts"
 
@@ -28,12 +27,13 @@ test("a cluster's machine links its cluster and offers no Delete", async ({ page
   await expect(line("pc-c-1-workers-a").getByRole("link", { name: "prod" })).toHaveAttribute("href", "/clients/cloud-resources/k1")
   for (const name of ["web", "pc-c-9-workers-a"]) await expect(line(name)).not.toContainText("Machine of")
 
-  for (const [r, offered] of [[rows[0], 0], [rows[1], 1], [rows[2], 1]] as const) {
+  for (const r of rows) {
     await navigate(page, `/clients/cloud-resources/${r.id}`)
     await expect(page.getByRole("heading", { level: 1, name: r.data.server.name })).toBeVisible()
-    await expect(page.getByText("Machine of Kubernetes cluster")).toHaveCount(1 - offered)
-    await expect(page.getByRole("button", { name: "Delete" })).toHaveCount(offered)
-    if (!offered) await expect(page.getByRole("link", { name: "provider's page" })).toHaveAttribute("href", "/system/cloud-providers/svc-k8s")
+    await expect(page.getByText("Machine of Kubernetes cluster")).toHaveCount(r === rows[0] ? 1 : 0)
+    await expect(page.getByRole("button", { name: /^(Sync|Delete)$/ })).toHaveCount(0)
+    await expect(page.getByRole("link", { name: "Open project to sync" })).toHaveAttribute("href", "/clients/projects/p-1")
+    if (r === rows[0]) await expect(page.getByRole("link", { name: "provider's page" })).toHaveAttribute("href", "/system/cloud-providers/svc-k8s")
   }
 })
 
@@ -61,13 +61,12 @@ test("a cluster that comes or goes is seen at Refresh and on the machine's page"
   await expect(line("pc-c-2-workers-a")).not.toContainText("Machine of")
   await expect(line("pc-c-1-workers-a")).toContainText("Machine of Kubernetes cluster prod")
 
-  const del = page.getByRole("button", { name: "Delete" })
   await navigate(page, "/clients/cloud-resources/s2")
-  await expect(del).toBeVisible()
+  await expect(page.getByRole("heading", { level: 1, name: second.data.server.name })).toBeVisible()
+  await expect(page.getByText("Machine of Kubernetes cluster")).toHaveCount(0)
   await answer(page, [first, second], [k1, k2])
   await navigate(page, "/clients/cloud-resources")
   await expect(refresh).toBeVisible()
   await navigate(page, "/clients/cloud-resources/s2")
   await expect(page.getByText("Machine of Kubernetes cluster second")).toBeVisible()
-  await expect(del).toHaveCount(0)
 })

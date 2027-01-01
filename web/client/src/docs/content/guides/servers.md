@@ -79,7 +79,8 @@ default user (`debian`, `ubuntu`, ...).
 
 ## Rebuild
 
-Replaces the boot disk with a fresh copy of an image, losing everything on it. The server keeps its addresses,
+Check the server name in the dialog before confirming. Opening another server closes the dialog without submitting it.
+Rebuild replaces the boot disk with a fresh copy of an image, losing everything on it. The server keeps its addresses,
 firewall and data volumes. Delete its snapshots first. The dialog offers the same images as **Create server**: the
 public ones and, under **Your images**, the project's own. If the image is on another host and the image or the
 server's boot disk uses local storage, the dialog refuses the rebuild without changing the server. Create a new

@@ -33,6 +33,8 @@ Do either one of these:
 - **Deposit funds.** Still on **Billing → Funds**, type an amount and pay by card. If your account is charged tax, it is added to what the card pays; with a new card, the dialog shows the total before you pay. The amount you typed lands in your account balance and gets drawn down by later bills.
 - **Save a card.** On **Billing → Cards**, add a debit or credit card. It's verified and kept on file with our payment provider for future charges — no money moves right now.
 
+Only **Card added** confirms that the card was saved. A pending verification is not a saved card. If a payment is pending, check **Billing → History → Account credits** before paying again.
+
 Some operators activate accounts a different way — by manually checking your identity or business details instead. If your cloud works like that, the portal tells you what's still pending, and your account activates the moment the operator signs off.
 
 ## Confirmation
