@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -102,6 +103,50 @@ func TestPlatformChartGolden(t *testing.T) {
 				t.Errorf("render differs from %s (review, then -update):\n%s", golden, buf.String())
 			}
 		})
+	}
+}
+
+// The move from the chart of 0.20.0-rc.1 to this build's gives the Kubernetes provider the right to patch
+// KamajiControlPlanes and changes nothing else: neither clusterctl hook runs again for it.
+func TestPlatformChartMoveFromTheLastCandidate(t *testing.T) {
+	helm := helmBin(t)
+	last, ok := Lookup(previousSHA256["0.20.0-rc.1"])
+	if !ok {
+		t.Fatal("this build does not embed the 0.20.0-rc.1 BOM")
+	}
+	for _, c := range []struct {
+		cluster, name string
+		want          []string
+	}{
+		{ClusterSeed, "capi", nil},
+		{ClusterWorkload, "capi-tenant", nil},
+		{ClusterWorkload, platformComponent, []string{"ClusterRole/proxcloud-mgmt"}},
+	} {
+		raw, err := os.ReadFile(filepath.Join(platformChart, "examples", "values-"+c.name+".yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var values map[string]any
+		if err := yaml.Unmarshal(raw, &values); err != nil {
+			t.Fatal(err)
+		}
+		render := func(b *BOM) map[string]map[string]any {
+			return byKindName(t, helm, pinnedChart(t, comp(t, b, c.cluster, c.name).Chart), "platform", "proxcloud-system", values)
+		}
+		was, is := render(last.BOM), render(embedded(t))
+		if got := differing(was, is); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v change, want %v", c.name, got, c.want)
+			continue
+		}
+		for _, name := range c.want {
+			right := map[string]any{"apiGroups": []any{"controlplane.cluster.x-k8s.io"}, "resources": []any{"kamajicontrolplanes"}, "verbs": []any{"patch"}}
+			rules, _ := is[name]["rules"].([]any)
+			had := len(rules)
+			is[name]["rules"] = slices.DeleteFunc(rules, func(r any) bool { return sameJSON(r, right) })
+			if left, _ := is[name]["rules"].([]any); len(left) != had-1 || !sameJSON(was[name], is[name]) {
+				t.Errorf("%s: %s changes in more than the right to patch KamajiControlPlanes", c.name, name)
+			}
+		}
 	}
 }
 
