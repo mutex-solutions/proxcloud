@@ -344,6 +344,7 @@ The tenant principal, keyed by OIDC `sub`; a row is created on first user-init
 | `sub` | string | OIDC subject; principal key (unique expression index on `doc->>'sub'`) |
 | `email`, `firstName`, `lastName` | string | profile |
 | `emailConfirmedAt` | time | email confirmation time |
+| `emailClaimAt` | time | issue time of the newest sign-in token that told of the address; an older one changes neither the address nor its confirmation |
 | `identities` | array | federated identities, each `{sub, issuer, claims}` |
 | `consent`, `tags` | array | consent records / labels |
 | `customInfo`, `metadata` | object | free-form |

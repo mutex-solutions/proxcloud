@@ -119,7 +119,7 @@ func (h *Handler) getCustomer(w http.ResponseWriter, r *http.Request) {
 	rc := httpx.RC(r.Context())
 	if r.PostFormValue("init") != "" || r.PostFormValue("id_token") != "" {
 		u, err := h.users.FromClaims(r.Context(), user.Claims{
-			Sub: rc.Sub, Email: rc.Email, EmailVerified: rc.EmailVerified,
+			Sub: rc.Sub, Email: rc.Email, EmailVerified: rc.EmailVerified, IssuedAt: rc.SignInIssuedAt,
 			GivenName: rc.GivenName, FamilyName: rc.FamilyName, Issuer: rc.Issuer, IdP: rc.IdP,
 		})
 		if err == user.ErrNotCustomer || err == user.ErrDeleted {

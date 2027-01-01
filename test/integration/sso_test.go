@@ -270,7 +270,7 @@ func newSSOEnvOn(t *testing.T, db *pgdoc.DB) *ssoEnv {
 	e.svc = sso.NewService(e.repo, kc, textcrypt.New("test-key"), e.orgs, org.NewPolicy(e.orgs), e.users,
 		audit.NewService(audit.NewRepo(db), log), db.C("client_api_keys"), e, log, sso.Options{
 			MainIssuer:      ssoIssuer,
-			OperatorClients: []string{"proxcloud-admin"},
+			OperatorClients: []string{"proxcloud-admin", ""}, // the Admin API client is not set up
 			ReservedDomains: []string{"ops.test"},
 			AllowInternal:   true,
 			LookupTXT: func(_ context.Context, name string) ([]string, error) {

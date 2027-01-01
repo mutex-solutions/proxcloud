@@ -61,6 +61,14 @@ func (h *Handler) SetVaultGuard(s *sso.Service, client string) {
 		}
 		switch s.GuardVault(ctx, rc, expected) {
 		case "":
+			// A native sign-in or session has no portal request to check the account.
+			u, err := h.users.Live(ctx, rc.Sub)
+			if err != nil {
+				return vault.ErrUnavailable
+			}
+			if u == nil {
+				return vault.ErrDenied
+			}
 			return nil
 		case sso.RefusedUnavailable:
 			slog.Warn("vault: request refused", "gate", "organization_sign_in", "read", "the sign-in rules of the organizations could not be read, or the guard is not set up")

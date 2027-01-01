@@ -466,8 +466,14 @@ func (h *Handler) createInvite(ctx context.Context, u *user.User, email, project
 	if proj.Deleting() {
 		return nil, project.ErrProjectDeleting
 	}
-	// An existing user who is already a project member → 400.
-	if invited, _ := h.users.FindVerifiedByEmail(ctx, email); invited != nil && proj.IsMember(invited.Sub) {
+	// Check only for a duplicate here. Taking an invitation still requires proof of the address.
+	subs := make([]string, 0, len(proj.Memberships))
+	for _, m := range proj.Memberships {
+		subs = append(subs, m.Sub)
+	}
+	if member, err := h.users.MemberHasEmail(ctx, subs, email); err != nil {
+		return nil, httpx.AccessUnchecked(err)
+	} else if member {
 		return nil, httpx.BadRequest("User is already added to project")
 	}
 	if h.outbox != nil {
@@ -538,7 +544,7 @@ func (h *Handler) invitation(w http.ResponseWriter, r *http.Request, u *user.Use
 // organization membership and the audit event record how the caller signed in.
 func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	u, err := h.users.Require(ctx, httpx.RC(ctx).Sub)
+	u, err := h.users.RequireCurrent(ctx, httpx.RC(ctx).Sub)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -609,7 +615,7 @@ func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
 
 // decline deletes the invite if present (no 404). 202.
 func (h *Handler) decline(w http.ResponseWriter, r *http.Request) {
-	u, err := h.users.Require(r.Context(), httpx.RC(r.Context()).Sub)
+	u, err := h.users.RequireCurrent(r.Context(), httpx.RC(r.Context()).Sub)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -635,7 +641,7 @@ func (h *Handler) decline(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
-	u, err := h.users.Require(r.Context(), httpx.RC(r.Context()).Sub)
+	u, err := h.users.RequireCurrent(r.Context(), httpx.RC(r.Context()).Sub)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -656,7 +662,7 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 // emailed join link — still discover and accept their invitations (so they land in the org +
 // project instead of an empty onboarding). No token needed: the email comes from the session.
 func (h *Handler) mine(w http.ResponseWriter, r *http.Request) {
-	u, err := h.users.Require(r.Context(), httpx.RC(r.Context()).Sub)
+	u, err := h.users.RequireCurrent(r.Context(), httpx.RC(r.Context()).Sub)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return

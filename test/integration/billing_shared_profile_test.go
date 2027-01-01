@@ -133,7 +133,7 @@ func TestSharedBillingProfileHasOneGate(t *testing.T) {
 	if w := do("p-member", http.MethodGet, "/billing-profile"); strings.Contains(w.Body.String(), `"id":"`+bpID+`"`) {
 		t.Errorf("list after the move shows %s, which the owner no longer pays with: %s", bpID, w.Body)
 	}
-	if orgID, target, err := org.PromotionRedeemTarget(f.orgSvc, f.orgPolicy)(ctx, bpID, "p-owner"); err != nil || orgID != payer || target != bpID {
+	if orgID, target, err := org.PromotionRedeemTarget(f.orgSvc, f.orgPolicy, user.NewRepo(f.db))(ctx, bpID, "p-owner"); err != nil || orgID != payer || target != bpID {
 		t.Errorf("redeem target of %s after the move: %q %q %v, want %q %q", bpID, orgID, target, err, payer, bpID)
 	}
 }

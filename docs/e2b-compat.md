@@ -269,7 +269,7 @@ E2B's shape: `{"code": <http status>, "message": "…"}`.
 |---|---|
 | 400 | invalid input or a refused field (`volumeMounts`, invalid memory/configuration, `mcp` that is not an object, `network.rules`, …); those checks may precede capability admission |
 | 401 | missing, bad or revoked key |
-| 403 | the member who owns the key can no longer manage sandboxes in the project; a service account key lacks permission for the operation; billing profile suspended; sandboxes not enabled for the project; managed saved-lifecycle/AutoPause/AutoResume capability hold |
+| 403 | the member who owns the key must use organization SSO (`sso_required`) or can no longer manage sandboxes in the project; a service account key lacks permission for the operation; billing profile suspended; sandboxes not enabled for the project; managed saved-lifecycle/AutoPause/AutoResume capability hold |
 | 404 | unknown sandbox or template, a sandbox of another project, an endpoint that is not served |
 | 409 | the project is DISABLED or being deleted; a create whose GPU, CPU or memory request cannot fit the free capacity of any eligible sandbox node now (the message names the shortfall; see [managed-sandbox.md](managed-sandbox.md#31-the-native-api)) |
 | 429 | the project's sandbox quota |

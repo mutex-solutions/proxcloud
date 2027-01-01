@@ -3,11 +3,13 @@
 package integration
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -55,6 +57,7 @@ func newPersonFixture(t *testing.T) *personFixture {
 	f.enableE2B()
 	f.h.SetProjectTokens(f.db.C("access_tokens"), 365)
 	users, as := user.NewRepo(f.db), audit.NewService(audit.NewRepo(f.db), slog.New(slog.DiscardHandler))
+	users.SetIssuers("", "ops")
 	if err := users.EnsureIndexes(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -256,6 +259,100 @@ func TestDeletedPersonsCredentialsEnd(t *testing.T) {
 			}
 			f.expect("keys from before", gone, http.StatusUnauthorized)
 		})
+	}
+}
+
+func TestDeleteEndsOnlyLocalOperatorAccess(t *testing.T) {
+	f := newPersonFixture(t)
+	ctx := t.Context()
+	local := chi.NewRouter()
+	users := user.NewRepo(f.db)
+	users.SetIssuers(personIssuer, "")
+	admin.NewHandler(admin.NewRepo(f.db), nil, users, nil, nil, nil, nil, nil,
+		audit.NewService(audit.NewRepo(f.db), slog.Default()), nil, "", "", "").Routes(local)
+	for _, sub := range []string{"gone", "stays"} {
+		mustInsert(t, f.db, "adminPermission", pgdoc.M{"_id": sub, "role": "VIEWER"})
+	}
+	profile := func(sub string) int {
+		return doAdmin(local, &httpx.RequestContext{Sub: sub}, http.MethodGet, "/admin/me", "").Code
+	}
+	if profile("gone") != 200 {
+		t.Fatal("local operator cannot sign in")
+	}
+	id := f.id("gone")
+	if err := users.MarkDeleting(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if profile("gone") != 403 {
+		t.Error("local operator still acts during deletion")
+	}
+	if err := users.Delete(ctx, id, "gone"); err != nil {
+		t.Fatal(err)
+	}
+	if ap, err := admin.NewRepo(f.db).FindBySub(ctx, "gone"); err != nil || ap != nil {
+		t.Errorf("local operator grant left after deletion: %+v %v", ap, err)
+	}
+	// The gate refuses a grant that is there all the same. An account that never signed in may have one.
+	for _, sub := range []string{"gone", "never-seen"} {
+		mustInsert(t, f.db, "adminPermission", pgdoc.M{"_id": sub, "role": "VIEWER"})
+	}
+	if code := profile("gone"); code != 403 {
+		t.Errorf("a deleted account with a grant: %d, want 403", code)
+	}
+	if code := profile("never-seen"); code != 200 {
+		t.Errorf("a grant before the first sign-in: %d, want 200", code)
+	}
+	// A customer sub is not an account ID in a separate operator realm. Removing
+	// that realm's row would grant the operator every permission.
+	if code, body := f.operate(http.MethodDelete, "/machines/users/"+f.id("stays"), ""); code != 200 {
+		t.Fatalf("delete: %d %s", code, body)
+	}
+	if ap, err := admin.NewRepo(f.db).FindBySub(ctx, "stays"); err != nil || ap == nil || ap.Role != "VIEWER" {
+		t.Errorf("operator of another realm changed: %+v %v", ap, err)
+	}
+}
+
+// A grant that found the user and then waited for their delete must not bring the access back.
+func TestGrantDuringADeleteIsRefused(t *testing.T) {
+	f := newPersonFixture(t)
+	local, users := chi.NewRouter(), user.NewRepo(f.db)
+	users.SetIssuers(personIssuer, "")
+	admin.NewHandler(admin.NewRepo(f.db), nil, users, nil, nil, nil, nil, nil,
+		audit.NewService(audit.NewRepo(f.db), slog.Default()), nil, "", "", "").Routes(local)
+	mustInsert(t, f.db, "adminPermission", pgdoc.M{"_id": "root", "role": "SUPER_ADMIN"})
+	grant := func(sub string) int {
+		return doAdmin(local, &httpx.RequestContext{Sub: "root"}, http.MethodPost, "/admin/admin-permissions", `{"sub":"`+sub+`","role":"VIEWER"}`).Code
+	}
+	id, answer := f.id("gone"), make(chan int, 1)
+	err := f.db.WithTx(t.Context(), func(ctx context.Context) error {
+		if err := users.Delete(ctx, id, "gone"); err != nil {
+			return err
+		}
+		go func() { answer <- grant("gone") }()
+		for end := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			var waiting int
+			if err := f.db.Pool.QueryRow(t.Context(), `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+				return err
+			}
+			if waiting > 0 {
+				return nil
+			}
+			if time.Now().After(end) {
+				return errors.New("the grant did not wait for the delete")
+			}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := <-answer; code != 400 {
+		t.Errorf("the grant after the delete: %d, want 400", code)
+	}
+	if ap, err := admin.NewRepo(f.db).FindBySub(t.Context(), "gone"); err != nil || ap != nil {
+		t.Errorf("the deleted account has a grant: %+v %v", ap, err)
+	}
+	if code := grant("never-seen"); code != 200 {
+		t.Errorf("a grant before the first sign-in: %d, want 200", code)
 	}
 }
 

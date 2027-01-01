@@ -11,22 +11,23 @@ import (
 // package global or goroutine-local — so it survives across goroutines without
 // cross-tenant leakage. Populated by auth middleware.
 type RequestContext struct {
-	Sub           string
-	Email         string
-	EmailVerified bool // OIDC email_verified claim; false when absent (fail closed)
-	GivenName     string
-	FamilyName    string
-	Issuer        string
-	SignInExpiry  time.Time     `json:"-"` // verified OIDC expiry; zero for other credentials
-	KeyExpiry     time.Time     `json:"-"` // verified end of a client API token (PAT); zero for one without an end and for other credentials
-	Azp           string        // authorized party (token azp claim) — gates the admin realm/client
-	Audience      []string      // token aud claim; only /mcp reads it (internal/platform/mcp)
-	SigV4KeyID    string        // set when the request authenticated via AWS SigV4 (hmac_keys) — Admin API
-	ProjectToken  *ProjectToken // present only on a project bearer, including a tool call
-	PAT           bool          // authenticated with a client API token
-	IdP           string        // alias of the org IdP this session came through; "" for a local login
-	IdPGroups     []string
-	SSOScope      bool // the token carries the proxcloud-sso scope, so an empty IdP really means local
+	Sub            string
+	Email          string
+	EmailVerified  bool // OIDC email_verified claim; false when absent (fail closed)
+	GivenName      string
+	FamilyName     string
+	Issuer         string
+	SignInIssuedAt time.Time     `json:"-"` // verified OIDC token issue time
+	SignInExpiry   time.Time     `json:"-"` // verified OIDC expiry; zero for other credentials
+	KeyExpiry      time.Time     `json:"-"` // verified end of a client API token (PAT); zero for one without an end and for other credentials
+	Azp            string        // authorized party (token azp claim) — gates the admin realm/client
+	Audience       []string      // token aud claim; only /mcp reads it (internal/platform/mcp)
+	SigV4KeyID     string        // set when the request authenticated via AWS SigV4 (hmac_keys) — Admin API
+	ProjectToken   *ProjectToken // present only on a project bearer, including a tool call
+	PAT            bool          // authenticated with a client API token
+	IdP            string        // alias of the org IdP this session came through; "" for a local login
+	IdPGroups      []string
+	SSOScope       bool // the token carries the proxcloud-sso scope, so an empty IdP really means local
 	// OperatorRole is the role the operator gate found for this request (admin.Handler), for the audit log. It grants nothing.
 	OperatorRole string `json:"-"`
 	// Roles/permissions populate in later slices (Org/Project).

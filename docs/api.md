@@ -1847,6 +1847,10 @@ mail server and the session came with the account's own password. The console th
 offers it. On a site without mail the identity provider cannot send a verification mail
 either: the operator makes the account with the operator console's Create user,
 whose address counts as verified ([auth.md](auth.md), "Accounts made by an operator").
+
+`POST /invite` returns `400` if the address is already on a project member's account, even if that member has not
+confirmed it yet. If another account has proved it owns the address, that account takes precedence.
+
 An invitation made before v0.9.0 has no inviter stored: only a project admin
 sees it. Both kinds of invitation compare addresses in one form (trimmed, ASCII
 letters in lower case, every other byte as it is: no dot or plus rewriting, no
@@ -4905,6 +4909,10 @@ retry after a `502` or a failed database part does:
 a user who holds `OWNER` in any project (`400 User is in use for projects`); creating the project is not enough to block
 deletion. If the user gains `OWNER` while the identity provider is removing the login, the database changes roll back.
 Hand over the role before retrying.
+
+Once deletion starts, the account cannot redeem promotion codes or use personal Vault sessions,
+even if the identity provider has not finished removing the login. Deleting the account also removes its operator grant
+on sites without an operator issuer. It never removes a grant in a separate operator realm.
 
 `DELETE /api/v1/admin/user/{id}/credentials` (`admin:user:update`) ends every personal access token, project token, sandbox
 API key and registry token of a user who stays, for example after you disabled the account in the identity provider. It

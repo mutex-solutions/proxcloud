@@ -1390,7 +1390,8 @@ SDK ──REST, X-API-Key──► proxcloud-api /e2b/*  (E2B_API_URL=https://<a
 ### 5.1 Keys
 
 A member's sandbox API key is `e2b_` and 40 hex digits. It acts as the member who created it; every
-call checks again that this member may manage cloud resources in the project, so removing the member stops the key.
+call checks that this member may manage cloud resources in the project and may use a token under the organization's
+sign-in rules. Removing the member or requiring them to use SSO stops the key.
 A [service account key](api.md#project-service-accounts) starts with `e2b_sa_` and uses the account's level instead.
 Only its SHA-256 is stored (table `sandbox_api_keys`, the hash is the id): a database read never yields a usable key.
 The client console's Sandboxes > API keys tab, or `GET`/`POST`/`DELETE /api/v1/project/{id}/sandbox-api-keys[/{keyId}]`,

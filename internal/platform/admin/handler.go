@@ -782,6 +782,12 @@ func (h *Handler) adminContext(r *http.Request) (role string, granted []string, 
 		}
 	} else {
 		ap, err = h.repo.FindBySub(r.Context(), rc.Sub)
+		if err == nil && ap != nil {
+			// Local grants may predate the first sign-in, but not outlive the account.
+			if ended, err := h.repo.accountEnded(r.Context(), rc.Sub); err != nil || ended {
+				return "", nil, false, httpx.AccessUnchecked(err)
+			}
+		}
 	}
 	if err != nil || ap == nil {
 		return "", nil, false, httpx.AccessUnchecked(err)

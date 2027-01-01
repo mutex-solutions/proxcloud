@@ -107,7 +107,18 @@ keeps the role with the actor of each change and of each job they run.
 
 **Give a role.** Name the person by the e-mail address or the ID of their account in the operator realm. The account does
 not have to exist yet. An address is matched when they sign in, and from then on the row belongs to that account, also
-after its address changes. If people can change their own address in the realm, use the account ID.
+after its address changes. Without `@`, enter the account ID, not a username or display name. Use the ID if people can
+change their own address in the realm.
+
+Keep one grant per person. If the list has one for the account ID and one for the address, both stay and only one of them
+applies. Revoke both to end the person's access.
+
+A grant for an account ID shows the address of that account after its first sign-in, but it is not a grant to the
+address. Another account with the same address uses its own grant. If it has none, it is refused (`403`), and its first
+sign-in puts it in the list under its own ID with the role `REVOKED`, so that it does not hold everything. Give it a role
+on that row. A grant to the address would not reach it and answers `400` with its ID. If the list shows no account
+without access for the address, you can give the address a role before another account signs in with it. That does not
+change the role of an account that is in the list by its ID.
 
 **Limits.** An operator gives, changes and revokes only roles that hold no more than their own, and never their own row.
 An account without a row holds everything, so only an operator who holds everything can put it in the list. The same goes
@@ -128,8 +139,10 @@ server to the people who may have it, and give a new colleague their role before
 that is not in the list, and sign in to the console with it. It has no row, so it holds everything and can correct the list.
 Then give it a role, or delete it in the sign-in server.
 
-With no operator issuer (`auth.admin.oauth2.issuer-uri` is empty) there is no operator realm: only an account with a row is
-an operator.
+With no operator issuer (`auth.admin.oauth2.issuer-uri` is empty) there is no operator realm: only an account with a row
+is an operator. Deleting a user also removes their local operator grant, and a deleted account cannot be given a new
+one. On sites with a separate operator realm, deleting a customer never removes an operator's grant, even if the account
+IDs match.
 
 ## Credential schemes
 
@@ -275,7 +288,7 @@ A credential is judged at each use by whom it acts for, and nothing about that i
 | Sandbox API key of a member (`sandbox_api_keys`) | the member | deleted with the person; `401` |
 | Registry token of a member (`registry_tokens`) | the member | deleted with the person; `401`. A pass the registry already holds lasts up to 5 minutes |
 | Session token from the identity provider | the person | `401`. The API keeps the deleted `sub` (table `deletedUsers`), so a token that has not expired does not make the person again |
-| Vault session of a person | the person's current rights in the project | refused, because the memberships are gone |
+| Vault session of a person | the person's current rights in the project | refused as soon as deletion starts, even while memberships still exist |
 | GitHub connection of a project | the current rights of the manager who connected it | stops; another manager connects again |
 | Service accounts, their tokens, keys and registry logins, Vault application logins, a cluster's pull token | the project | stay, whoever made them |
 
@@ -323,7 +336,8 @@ The E2B-compatible API under `/e2b/` (see [e2b-compat.md](e2b-compat.md)) is out
 (`internal/platform/project/e2b.go`, `e2bAuth`). The `sandbox_api_keys` table keeps only its SHA-256.
 A key works in one project and on one [sandbox provider](managed-sandbox.md#51-keys). Keys made under
 **Sandboxes → API keys** act for the member who made them and stop when that member loses cloud-resource management
-rights. Keys issued to a [service account](api.md#project-service-accounts) use that account's level instead. An account
+rights or has to use organization SSO (`403 sso_required`). If the sign-in rules cannot be checked, the API returns `503`.
+Keys issued to a [service account](api.md#project-service-accounts) use that account's level instead. An account
 with `read` can list sandboxes but cannot start or change them or get credentials for running commands.
 
 ## Container registry logins
@@ -570,6 +584,13 @@ bounded by the SSO rule below.
   byte as it is. No dot or plus rewriting and no Unicode case folding, so `Kate@Example.com`
   reaches `kate@example.com` while a look-alike (a Kelvin sign for the `K`, a Cyrillic `а`, a
   trailing no-break space) or another case of a non-ASCII letter does not.
+- The token that the identity provider issued last decides about the address and its confirmation
+  (`users.emailClaimAt`), in whatever order tokens arrive. One from before the confirmation cannot undo it, and a
+  newer one that reports the address as unverified clears it. Of two tokens of one second the unverified one decides.
+  An account confirmed before this field existed counts from the time of its confirmation. The organization and
+  invitation routes apply the token of the request itself first, so a newer unverified one accepts nothing.
+- The project invitation form rejects an existing member's address even before confirmation. This check only
+  avoids a duplicate. A different account that has proved it owns the address takes precedence.
 - An account that has not proven the invited address, or holds another one, gets `403`; the
   second answer names the invited address masked (`k***@example.com`). The person proves the address
   by a mail of Keycloak: the console's invitation page and start page offer **Confirm email address**,
@@ -603,7 +624,7 @@ bounded by the SSO rule below.
 
 **Customer rows only for the customer realm.** The API makes and reads a customer's user row
 (`user.Repo.Require`, `POST /user`) only for a token of `auth.main`'s issuer
-(`user.Repo.SetCustomerIssuer`). A token of the operator realm on a customer route is refused
+(`user.Repo.SetIssuers`). A token of the operator realm on a customer route is refused
 (`403`), so an operator's address never becomes a second proven row next to the customer's own
 (`FindVerifiedByEmail` takes the first). A row an earlier version made that way is no longer
 reached through the operator's token.

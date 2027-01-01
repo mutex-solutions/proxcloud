@@ -30,7 +30,8 @@ func TestSignInExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	end := time.Now().Add(12 * time.Minute).Truncate(time.Second)
-	jws, err := signer.Sign(fmt.Appendf(nil, `{"iss":%q,"sub":"user","azp":"console","exp":%d}`, issuer, end.Unix()))
+	issued := time.Now().Truncate(time.Second)
+	jws, err := signer.Sign(fmt.Appendf(nil, `{"iss":%q,"sub":"user","azp":"console","iat":%d,"exp":%d}`, issuer, issued.Unix(), end.Unix()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +44,7 @@ func TestSignInExpiry(t *testing.T) {
 		&oidc.Config{SkipClientIDCheck: true, SupportedSigningAlgs: []string{oidc.ES256}})}})
 	r := httptest.NewRequest("GET", "/api/v1/project", nil)
 	r.Header.Set("Authorization", "Bearer "+raw)
-	if rc, ok := a.authenticate(r); !ok || !rc.SignInExpiry.Equal(end) {
+	if rc, ok := a.authenticate(r); !ok || !rc.SignInExpiry.Equal(end) || !rc.SignInIssuedAt.Equal(issued) {
 		t.Fatalf("signed in %v, %+v", ok, rc)
 	}
 	// An open stream asks with the same request: the token is good until the guard refuses the session.

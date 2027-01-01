@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/mail"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -39,7 +40,8 @@ type User struct {
 	LastName         string         `json:"lastName,omitempty"`
 	Email            string         `json:"email,omitempty"`
 	EmailConfirmedAt *time.Time     `json:"emailConfirmedAt,omitempty"`
-	SSOAlias         string         `json:"ssoAlias,omitempty"` // the org IdP this person belongs to; no other IdP may reach this account. Read it through OrgAlias
+	EmailClaimAt     *time.Time     `json:"emailClaimAt,omitempty"` // issue time of the newest token that told of the address
+	SSOAlias         string         `json:"ssoAlias,omitempty"`     // the org IdP this person belongs to; no other IdP may reach this account. Read it through OrgAlias
 	Tags             []string       `json:"tags,omitempty"`
 	Identities       []Identity     `json:"identities,omitempty"`
 	Metadata         map[string]any `json:"metadata,omitempty"`
@@ -89,6 +91,7 @@ type Claims struct {
 	Sub           string
 	Email         string
 	EmailVerified bool // the IdP's email_verified claim
+	IssuedAt      time.Time
 	GivenName     string
 	FamilyName    string
 	Issuer        string
@@ -187,9 +190,10 @@ func SignInMethod(rc *httpx.RequestContext) string {
 
 // Repo provides persistence operations for User documents in the `users` collection.
 type Repo struct {
-	deleted *pgdoc.Store // deletedUsers: the subs of deleted people, {_id: sub, deletedAt}
-	col     *pgdoc.Store
-	issuer  string // the customer realm's issuer; "" accepts any (tests, a site without one)
+	deleted    *pgdoc.Store // deletedUsers: the subs of deleted people, {_id: sub, deletedAt}
+	col        *pgdoc.Store
+	issuer     string       // the customer realm's issuer; "" accepts any (tests, a site without one)
+	localRoles *pgdoc.Store // only without an operator realm do operator grants belong to these users
 }
 
 // NewRepo constructs a user repository backed by the `users` collection.
@@ -197,10 +201,15 @@ func NewRepo(db *pgdoc.DB) *Repo {
 	return &Repo{col: db.C("users"), deleted: db.C("deletedUsers")}
 }
 
-// SetCustomerIssuer limits user rows to tokens of the customer realm. An operator's token, of
-// another realm, then neither creates nor reaches a customer row: its address would be a second
-// proven row for one person.
-func (r *Repo) SetCustomerIssuer(issuer string) { r.issuer = issuer }
+// SetIssuers limits user rows to the customer realm. With a separate operator realm, even an
+// identical sub names a different account there. Deleting its role would make it a super admin.
+func (r *Repo) SetIssuers(customer, operator string) {
+	r.issuer = customer
+	r.localRoles = nil
+	if operator == "" {
+		r.localRoles = r.col.DB().C("adminPermission")
+	}
+}
 
 // ErrNotCustomer refuses a token of another realm than the customer one.
 var ErrNotCustomer = httpx.Forbidden("This sign-in is not a customer account")
@@ -230,16 +239,51 @@ func (r *Repo) FindByEmail(ctx context.Context, email string) (*User, error) {
 	return &u, nil
 }
 
-// FindVerifiedByEmail returns the user whose email the IdP has verified, or nil.
+// FindVerifiedByEmail returns the user whose email the IdP has verified, or nil. Both addresses are compared as NormalEmail.
 // Matching a person by email (org add-member, project invites) must use this:
 // anyone can sign up with an address they do not own.
 func (r *Repo) FindVerifiedByEmail(ctx context.Context, email string) (*User, error) {
-	var u User
-	found, err := r.col.FindOne(ctx, pgdoc.M{"email": email, "emailConfirmedAt": pgdoc.M{"$ne": nil}}, &u)
-	if err != nil || !found {
+	if email = NormalEmail(email); email == "" {
+		return nil, nil
+	}
+	// ponytail: reads through all users. An index on the normal form if invitations ever wait for it.
+	var users []User
+	if err := r.col.Find(ctx, pgdoc.M{"email": pgdoc.M{"$regex": regexp.QuoteMeta(email), "$options": "i"}, "emailConfirmedAt": pgdoc.M{"$ne": nil}},
+		&users, pgdoc.Sort(pgdoc.Asc("_id"))); err != nil {
 		return nil, err
 	}
-	return &u, nil
+	for i := range users {
+		if NormalEmail(users[i].Email) == email {
+			return &users[i], nil
+		}
+	}
+	return nil, nil
+}
+
+// MemberHasEmail says whether one of subs has the address (in NormalEmail's form). It suppresses duplicate invitations,
+// never grants access. A verified owner takes precedence over a different account that merely claimed the same address.
+func (r *Repo) MemberHasEmail(ctx context.Context, subs []string, email string) (bool, error) {
+	if len(subs) == 0 || email == "" {
+		return false, nil
+	}
+	var members []User
+	if err := r.col.Find(ctx, pgdoc.M{"sub": pgdoc.M{"$in": subs}}, &members); err != nil {
+		return false, err
+	}
+	claimed := false
+	for _, member := range members {
+		if NormalEmail(member.Email) == email {
+			if member.EmailVerified() {
+				return true, nil
+			}
+			claimed = true
+		}
+	}
+	if !claimed {
+		return false, nil
+	}
+	owner, err := r.FindVerifiedByEmail(ctx, email)
+	return err == nil && owner == nil, err
 }
 
 // EmailVerified reports whether the IdP has confirmed the user's current email.
@@ -283,6 +327,17 @@ func (r *Repo) Delete(ctx context.Context, id, sub string) error {
 	}
 	return r.col.DB().WithTx(ctx, func(ctx context.Context) error {
 		if sub != "" {
+			if r.localRoles != nil {
+				if err := r.col.DB().LockXact(ctx, "admin-permissions"); err != nil {
+					return err
+				}
+				if err := r.localRoles.Ensure(ctx); err != nil {
+					return err
+				}
+				if _, err := r.localRoles.DeleteByID(ctx, sub); err != nil {
+					return err
+				}
+			}
 			if err := r.deleted.Upsert(ctx, sub, pgdoc.M{"deletedAt": time.Now().UTC()}); err != nil {
 				return err
 			}
@@ -339,11 +394,23 @@ func (r *Repo) Require(ctx context.Context, sub string) (*User, error) {
 			return nil, ErrDeleted
 		}
 		return r.FromClaims(ctx, Claims{
-			Sub: rc.Sub, Email: rc.Email, EmailVerified: rc.EmailVerified,
+			Sub: rc.Sub, Email: rc.Email, EmailVerified: rc.EmailVerified, IssuedAt: rc.SignInIssuedAt,
 			GivenName: rc.GivenName, FamilyName: rc.FamilyName, Issuer: rc.Issuer, IdP: rc.IdP,
 		})
 	}
 	return nil, httpx.BadRequest("User is not initialized")
+}
+
+// RequireCurrent is Require for what the person's proven address decides: the e-mail claims of the request's own sign-in
+// token apply first, also when the browser has not sent it to POST /user. A key or a project token tells nothing new.
+func (r *Repo) RequireCurrent(ctx context.Context, sub string) (*User, error) {
+	u, err := r.Require(ctx, sub)
+	rc := httpx.RC(ctx)
+	if err != nil || rc == nil || rc.Sub != sub || rc.PAT || rc.ProjectToken != nil {
+		return u, err
+	}
+	u, err = r.refresh(ctx, u, Claims{Sub: sub, Email: rc.Email, EmailVerified: rc.EmailVerified, IssuedAt: rc.SignInIssuedAt}, time.Now().UTC())
+	return u, httpx.AccessUnchecked(err)
 }
 
 // FromClaims resolves the principal to a User, creating it on first sight
@@ -380,63 +447,97 @@ func (r *Repo) FromClaims(ctx context.Context, c Claims) (*User, error) {
 			CreatedAt:    &now,
 			UpdatedAt:    &now,
 		}
-		if c.Email != "" && c.EmailVerified {
-			u.EmailConfirmedAt = &now
-		}
+		u.applyEmail(c, now)
 		id, err := r.col.InsertOne(ctx, u)
 		if err != nil {
 			// Lost a concurrent first-sight race (sub_unique): another request
 			// created the user between our find and insert — read theirs back.
-			if again, ferr := r.FindBySub(ctx, c.Sub); ferr == nil && again != nil {
-				return again, nil
+			if existing, _ = r.FindBySub(ctx, c.Sub); existing == nil {
+				return nil, err
 			}
-			return nil, err
-		}
-		u.ID = id
-		return u, nil
-	}
-	// Refresh email/name from claims if changed; skip the write entirely when nothing
-	// changed — FromClaims runs on every request and an unconditional updatedAt bump
-	// would issue a users UPDATE per API call.
-	set := pgdoc.M{}
-	var unset []string
-	if c.Email != "" {
-		changed := c.Email != existing.Email
-		if changed {
-			set["email"] = c.Email
-			existing.Email = c.Email
-		}
-		// emailConfirmedAt mirrors the claim for the CURRENT email: stamped when it
-		// becomes verified (or changes while verified), cleared when it is not.
-		switch {
-		case c.EmailVerified && (changed || existing.EmailConfirmedAt == nil):
-			set["emailConfirmedAt"] = now
-			existing.EmailConfirmedAt = &now
-		case !c.EmailVerified && existing.EmailConfirmedAt != nil:
-			unset = append(unset, "emailConfirmedAt")
-			existing.EmailConfirmedAt = nil
+		} else {
+			u.ID = id
+			return u, nil
 		}
 	}
-	if bind != "" && OrgAlias(existing.SSOAlias) == "" {
-		set["ssoAlias"] = bind
-		existing.SSOAlias = bind
+	return r.refresh(ctx, existing, c, now)
+}
+
+// refresh takes what changed from the claims; no write when nothing did: the same token comes again with every page load.
+func (r *Repo) refresh(ctx context.Context, existing *User, c Claims, now time.Time) (*User, error) {
+	if set, unset := existing.apply(c, now); len(set)+len(unset) == 0 {
+		return existing, nil
 	}
-	if c.GivenName != "" && c.GivenName != existing.FirstName {
-		set["firstName"] = c.GivenName
-		existing.FirstName = c.GivenName
-	}
-	if c.FamilyName != "" && c.FamilyName != existing.LastName {
-		set["lastName"] = c.FamilyName
-		existing.LastName = c.FamilyName
-	}
-	if len(set) > 0 || len(unset) > 0 {
-		set["updatedAt"] = now
-		if _, err := r.col.SetFieldsOne(ctx, pgdoc.M{"sub": c.Sub}, set, unset); err != nil {
-			return nil, err
+	// Decide again on the locked row: two tokens may arrive at once.
+	var u User
+	err := r.col.DB().WithTx(ctx, func(ctx context.Context) error {
+		id, found, err := r.col.FindOneForUpdate(ctx, pgdoc.M{"sub": c.Sub}, &u)
+		if err != nil {
+			return err
 		}
-		existing.UpdatedAt = &now
+		if !found || u.DeletingAt != nil {
+			return ErrDeleted
+		}
+		if set, unset := u.apply(c, now); len(set)+len(unset) > 0 {
+			_, err = r.col.SetByID(ctx, id, set, unset)
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
 	}
-	return existing, nil
+	return &u, nil
+}
+
+// apply puts the claims of a sign-in token on the row and returns what to store.
+func (u *User) apply(c Claims, now time.Time) (set pgdoc.M, unset []string) {
+	set, unset = u.applyEmail(c, now)
+	if bind := OrgAlias(c.IdP); bind != "" && OrgAlias(u.SSOAlias) == "" {
+		set["ssoAlias"], u.SSOAlias = bind, bind
+	}
+	if c.GivenName != "" && c.GivenName != u.FirstName {
+		set["firstName"], u.FirstName = c.GivenName, c.GivenName
+	}
+	if c.FamilyName != "" && c.FamilyName != u.LastName {
+		set["lastName"], u.LastName = c.FamilyName, c.FamilyName
+	}
+	if len(set)+len(unset) > 0 {
+		set["updatedAt"], u.UpdatedAt = now, &now
+	}
+	return set, unset
+}
+
+// applyEmail takes the address and its confirmation from the token that was issued last. Tokens arrive in any order: another
+// tab may still send one from before the confirmation, and a request with an older one may be slow. Of two tokens of one
+// second the one that does not vouch for its address decides. A row confirmed before emailClaimAt was kept has the time of
+// the confirmation instead: the token that confirmed it was issued before that.
+func (u *User) applyEmail(c Claims, now time.Time) (set pgdoc.M, unset []string) {
+	set = pgdoc.M{}
+	issued := c.IssuedAt
+	if issued.IsZero() {
+		issued = now // an identity provider that does not say
+	}
+	last := u.EmailClaimAt
+	if last == nil {
+		last = u.EmailConfirmedAt
+	}
+	newer := last == nil || issued.After(*last)
+	if c.Email == "" || !newer && (c.EmailVerified || issued.Before(*last)) {
+		return set, nil
+	}
+	if newer {
+		set["emailClaimAt"], u.EmailClaimAt = issued, &issued
+	}
+	changed := c.Email != u.Email
+	if changed {
+		set["email"], u.Email = c.Email, c.Email
+	}
+	if c.EmailVerified && (changed || u.EmailConfirmedAt == nil) {
+		set["emailConfirmedAt"], u.EmailConfirmedAt = now, &now
+	} else if !c.EmailVerified && u.EmailConfirmedAt != nil {
+		unset, u.EmailConfirmedAt = []string{"emailConfirmedAt"}, nil
+	}
+	return set, unset
 }
 
 // ClearSSOAlias releases every user from an IdP that no longer exists.

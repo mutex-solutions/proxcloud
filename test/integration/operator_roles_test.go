@@ -12,6 +12,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -195,6 +196,123 @@ func TestOperatorRoleThatCannotBeReadIs503(t *testing.T) {
 	s.want("tess", http.MethodPost, "/admin/tax", `{"name":"x","level":"LEVEL1"}`, 200, "")
 	s.want("gone", http.MethodGet, "/admin/tax", "", 403, "DELETED_ROLE")
 	s.want("gone", http.MethodGet, "/admin/me", "", 403, "")
+}
+
+// Two grants of one person stay two: a sign-in neither removes one nor changes a role, and the row that decided goes on deciding.
+func TestOperatorSignInKeepsBothGrants(t *testing.T) {
+	s := newOperatorSite(t)
+	for name, roles := range map[string][2]string{
+		"root": {"SUPER_ADMIN", "VIEWER"}, "vera": {"VIEWER", "SUPER_ADMIN"}, "sam": {"REVOKED", "ADMIN"}, "kim": {"ADMIN", "REVOKED"},
+	} {
+		address := name + "@example.invalid"
+		s.role(name, roles[0])
+		s.role(address, roles[1])
+		code := 200
+		if roles[0] == "REVOKED" {
+			code = 403
+		}
+		for _, email := range []string{address, address, "changed-" + address} {
+			if w := s.as(name, email, http.MethodGet, "/admin/me", ""); w.Code != code || code == 200 && !strings.Contains(w.Body.String(), `"role":"`+roles[0]+`"`) {
+				t.Errorf("%s as %s: %d %s, want %s", name, email, w.Code, w.Body, roles[0])
+			}
+		}
+		for i, id := range []string{name, address} {
+			if ok, err := s.db.C("adminPermission").Exists(t.Context(), pgdoc.M{"_id": id, "role": roles[i]}); err != nil || !ok {
+				t.Errorf("grant %s with %s after the sign-in: %t %v", id, roles[i], ok, err)
+			}
+		}
+	}
+}
+
+// The address on a grant for an account ID is shown and gives nothing to another account that has it.
+func TestOperatorAddressOnAnIDGrantIsNoGrant(t *testing.T) {
+	s := newOperatorSite(t)
+	const list, address = "/admin/admin-permissions", "shared@example.invalid"
+	me := func(sub, email, want string) {
+		t.Helper()
+		code := 200
+		if want == "" {
+			code = 403
+		}
+		if w := s.as(sub, email, http.MethodGet, "/admin/me", ""); w.Code != code || code == 200 && !strings.Contains(w.Body.String(), `"role":"`+want+`"`) {
+			t.Errorf("%s with %s: %d %s, want %q", sub, email, w.Code, w.Body, want)
+		}
+	}
+	s.role("root", "SUPER_ADMIN")
+	s.want("root", http.MethodPost, list, `{"sub":"ada","role":"SUPPORT"}`, 200, "")
+	me("ada", address, "SUPPORT")
+	// Another account with the address neither gets that role nor, without a row, everything. Its own row keeps the refusal
+	// when its address or ada's role changes, until somebody gives it a role.
+	me("other", address, "")
+	me("other", "new@example.invalid", "")
+	s.want("root", http.MethodPut, list+"/ada", `{"role":"SUPER_ADMIN"}`, 200, "")
+	me("other", address, "")
+	s.want("root", http.MethodGet, list, "", 200, `"other"`)
+	// A grant to the address would not reach the refused account: the answer names it.
+	s.want("root", http.MethodPost, list, `{"sub":"`+address+`","role":"VIEWER"}`, 400, "account other ")
+	s.want("root", http.MethodPut, list+"/other", `{"role":"BILLING_ADMIN"}`, 200, `"sub":"other"`)
+	me("other", address, "BILLING_ADMIN")
+	me("ada", address, "SUPER_ADMIN")
+	// With only rows of account IDs that hold a role, the address can be given one before the next account signs in.
+	s.want("root", http.MethodPost, list, `{"sub":"`+address+`","role":"VIEWER"}`, 200, `"role":"VIEWER"`)
+	me("third", address, "VIEWER")
+	me("ada", address, "SUPER_ADMIN")
+	me("other", address, "BILLING_ADMIN")
+	// The revoke of one row ends the access of its account alone.
+	s.want("root", http.MethodDelete, list+"/ada", "", 200, "")
+	me("ada", address, "")
+	me("third", address, "VIEWER")
+	// An old row that an operator typed the address into is a grant to it.
+	mustInsert(t, s.db, "adminPermission", pgdoc.M{"_id": "customer-id", "email": "typed@example.invalid", "role": "VIEWER"})
+	me("typed", "typed@example.invalid", "VIEWER")
+	me("typed", "changed@example.invalid", "VIEWER")
+}
+
+// Accounts that sign in at once under one address all stay tied to its row: one that got lost would hold everything as soon
+// as its address changes.
+func TestOperatorSignInsAtOnceAreAllKept(t *testing.T) {
+	s := newOperatorSite(t)
+	const address = "shared@example.invalid"
+	s.role(address, "VIEWER")
+	var wg sync.WaitGroup
+	for i := range 24 {
+		wg.Go(func() { s.as(fmt.Sprint("op-", i), address, http.MethodGet, "/admin/me", "") })
+	}
+	wg.Wait()
+	for i := range 24 {
+		if w := s.as(fmt.Sprint("op-", i), fmt.Sprintf("new-%d@example.invalid", i), http.MethodGet, "/admin/me", ""); !strings.Contains(w.Body.String(), `"role":"VIEWER"`) {
+			t.Errorf("op-%d with a new address: %d %s, want VIEWER", i, w.Code, w.Body)
+		}
+	}
+}
+
+// A change and a revoke take the row that was named, also when the person's other row sorts first and decides the sign-in.
+func TestOperatorChangeTakesTheNamedRow(t *testing.T) {
+	s := newOperatorSite(t)
+	const list, address = "/admin/admin-permissions", "a@example.invalid"
+	s.role("root", "SUPER_ADMIN")
+	s.role(address, "SUPPORT")
+	if w := s.as("kim", address, http.MethodGet, "/admin/me", ""); w.Code != 200 {
+		t.Fatalf("sign-in: %d %s", w.Code, w.Body)
+	}
+	s.role("kim", "ADMIN")
+	want := func(byID, byAddress string) {
+		t.Helper()
+		for id, role := range map[string]string{"kim": byID, address: byAddress} {
+			if ok, err := s.db.C("adminPermission").Exists(t.Context(), pgdoc.M{"_id": id, "role": role}); err != nil || !ok {
+				t.Errorf("%s has not %s: %v", id, role, err)
+			}
+		}
+	}
+	s.want("root", http.MethodPut, list+"/kim", `{"role":"BILLING_ADMIN"}`, 200, `"sub":"kim"`)
+	want("BILLING_ADMIN", "SUPPORT")
+	s.want("root", http.MethodDelete, list+"/kim", "", 200, "")
+	want("REVOKED", "SUPPORT")
+	s.want("root", http.MethodDelete, list+"/a%40example.invalid", "", 200, "")
+	want("REVOKED", "REVOKED")
+	if w := s.as("kim", address, http.MethodGet, "/admin/me", ""); w.Code != 403 {
+		t.Errorf("both rows are revoked: %d %s", w.Code, w.Body)
+	}
 }
 
 func TestOperatorGrantChangeRevoke(t *testing.T) {

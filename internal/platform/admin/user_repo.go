@@ -37,6 +37,16 @@ func (r *Repo) userBySub(ctx context.Context, sub string) (*user.User, error) {
 	return &u, nil
 }
 
+// accountEnded says whether the delete of a user began or is done. An account that never signed in has not ended. The record
+// of the deleted is read after the row: a delete writes it in the transaction that removes the row.
+func (r *Repo) accountEnded(ctx context.Context, sub string) (bool, error) {
+	u, err := r.userBySub(ctx, sub)
+	if err != nil || u != nil {
+		return u != nil && u.DeletingAt != nil, err
+	}
+	return r.c("deletedUsers").Exists(ctx, pgdoc.M{"_id": sub})
+}
+
 // userByEmail loads the first user by email: the first User with that email, or
 // (nil,nil) when none (the caller maps non-nil → 400 "User with this email already exists").
 func (r *Repo) userByEmail(ctx context.Context, email string) (*user.User, error) {

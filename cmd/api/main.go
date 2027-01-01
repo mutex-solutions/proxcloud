@@ -171,7 +171,7 @@ func run() error {
 
 	// Platform: User repo + the principal resolver (get-or-create by sub).
 	users := user.NewRepo(pg)
-	users.SetCustomerIssuer(cfg.Auth.Main.IssuerURI) // an operator's token makes no customer row
+	users.SetIssuers(cfg.Auth.Main.IssuerURI, cfg.Auth.Admin.IssuerURI)
 	go func() {
 		if err := users.EnsureIndexes(ctx); err != nil {
 			log.Warn("ensure user indexes", "err", err)
@@ -608,7 +608,7 @@ func run() error {
 	// The promo-redeem authz gate resolves the bp's org WITH a membership check on the caller
 	// (a non-member must not mint a credit on another org's profile); the resolver returns the
 	// membership-404 from GetOrganizationForBillingProfile.
-	promotionH := promotion.NewHandler(billingRepo, org.PromotionRedeemTarget(orgSvc, orgPolicy))
+	promotionH := promotion.NewHandler(billingRepo, org.PromotionRedeemTarget(orgSvc, orgPolicy, users))
 	affiliateH := affiliate.NewHandler(affiliate.NewRepo(pg), projectSvc, orgSvc, billingRepo, users)
 	catalogH := catalog.NewHandler(catalog.NewRepo(pg))
 	orderH := order.NewHandler(orderRepo, users, billingH.CanReadBillingProfile)

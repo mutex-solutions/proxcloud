@@ -7,6 +7,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -196,8 +197,11 @@ func (p *Policy) actor(ctx context.Context, sub, orgID string) (rbac.Facts, erro
 // holds the profile, as before (a non-member gets the profile's 404), and must hold
 // billing_profile:update there: redeeming mints credit on the profile and uses up the
 // organization's one redemption of the code, which is a change to the profile and not a read of it.
-func PromotionRedeemTarget(svc *Service, policy *Policy) func(ctx context.Context, billingProfileID, userSub string) (orgID, resolvedBPID string, err error) {
+func PromotionRedeemTarget(svc *Service, policy *Policy, users *user.Repo) func(ctx context.Context, billingProfileID, userSub string) (orgID, resolvedBPID string, err error) {
 	return func(ctx context.Context, billingProfileID, userSub string) (string, string, error) {
+		if _, err := users.Require(ctx, userSub); err != nil {
+			return "", "", err
+		}
 		o, err := svc.GetOrganizationForBillingProfile(ctx, billingProfileID, userSub)
 		if err != nil {
 			return "", "", err

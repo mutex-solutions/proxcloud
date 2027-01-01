@@ -137,7 +137,8 @@ func (s *Service) guard(ctx context.Context, rc *httpx.RequestContext, allowStal
 	if rc == nil || rc.Sub == "" || rc.SigV4KeyID != "" || rc.Issuer != s.opt.MainIssuer || rc.ProjectToken.IsServiceAccount() {
 		return "" // Tenant sign-in rules bind people, not operators in their own realm, HMAC keys or service accounts.
 	}
-	operatorClient := slices.Contains(s.opt.OperatorClients, rc.Azp)
+	// An API token names no client, and an operator client that is not set up is "" in the list.
+	operatorClient := rc.Azp != "" && slices.Contains(s.opt.OperatorClients, rc.Azp)
 	if operatorClient && rc.IdP != "" {
 		return s.refuse(rc, "", RefusedOperator) // only reachable when operators share the customer realm
 	}

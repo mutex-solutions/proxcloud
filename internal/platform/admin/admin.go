@@ -70,8 +70,8 @@ func (r *Repo) FindBySub(ctx context.Context, sub string) (*AdminPermission, err
 // issuer an account without a row is SUPER_ADMIN.
 const revokedRole = "REVOKED"
 
-// Operator returns the row of an account of the operator realm: the one it signed in under before, else the one granted to
-// its e-mail address, which is then tied to the account; nil when it has none.
+// Operator returns the row that decides for an account of the operator realm (signIn), nil when it has none. What the first
+// sign-in stores is decided again under the lock of the list: several accounts may sign in at once under one address.
 // ponytail: reads the whole list, which is as long as a site has operators.
 func (r *Repo) Operator(ctx context.Context, sub, email string) (*AdminPermission, error) {
 	if r == nil { // a Handler without a database: unit tests
@@ -81,20 +81,56 @@ func (r *Repo) Operator(ctx context.Context, sub, email string) (*AdminPermissio
 	if err != nil {
 		return nil, err
 	}
-	ap := findOperator(rows, sub, email)
-	if ap == nil || sub == "" || !ap.Pending && slices.Contains(ap.Accounts, sub) {
+	ap, set := signIn(rows, sub, email)
+	if set == nil {
+		return ap, nil
+	}
+	err = r.db.WithTx(ctx, func(ctx context.Context) error {
+		if err := r.db.LockXact(ctx, "admin-permissions"); err != nil {
+			return err
+		}
+		rows, err := r.operators(ctx)
+		if err != nil {
+			return err
+		}
+		if ap, set = signIn(rows, sub, email); set == nil {
+			return nil
+		}
+		if saved, err := r.col.SetByID(ctx, ap.Sub, set, nil); err != nil || saved {
+			return err
+		}
+		return r.col.Upsert(ctx, ap.Sub, ap) // the new row of a refused account
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ap, nil
+}
+
+// signIn returns the row of an account: the one it signed in under before, else the one granted to its e-mail address, which
+// is then tied to the account. set is what to store for that, nil when it is there already. An account without a grant whose
+// address the list shows on another account's row is refused, by a row of its own: nobody gave it that role, and without a
+// row it would hold everything as soon as its address changes.
+func signIn(rows []AdminPermission, sub, email string) (ap *AdminPermission, set pgdoc.M) {
+	ap = findOperator(rows, sub, email)
+	if ap == nil {
+		if shownOperator(rows, email) == nil {
+			return nil, nil
+		}
+		ap = &AdminPermission{Sub: sub, Email: email, Role: revokedRole}
+	}
+	if sub == "" || !ap.Pending && slices.Contains(ap.Accounts, sub) {
 		return ap, nil
 	}
 	ap.Pending = false
 	if !slices.Contains(ap.Accounts, sub) {
 		ap.Accounts = append(ap.Accounts, sub)
 	}
-	set := pgdoc.M{"pending": false, "operatorSubs": ap.Accounts}
+	set = pgdoc.M{"pending": false, "operatorSubs": ap.Accounts}
 	if email != "" && !strings.Contains(ap.Email, "@") { // granted by account ID: show who it is
 		ap.Email, set["email"] = email, email
 	}
-	_, err = r.col.SetByID(ctx, ap.Sub, set, nil)
-	return ap, err
+	return ap, set
 }
 
 func (r *Repo) operators(ctx context.Context) ([]AdminPermission, error) {
@@ -103,7 +139,9 @@ func (r *Repo) operators(ctx context.Context) ([]AdminPermission, error) {
 	return rows, err
 }
 
-// findOperator picks the row of an account by its ID, else by its e-mail address (which may be "").
+// findOperator picks the row of an account by its ID, else the one that was granted to its e-mail address (which may be "").
+// A row for an account ID holds the address of its account only to show it, from the first sign-in on (Operator). Before
+// one, an address in it is what an operator typed, on a site that had no operator issuer yet.
 func findOperator(rows []AdminPermission, sub, email string) *AdminPermission {
 	for i := range rows {
 		if sub != "" && (rows[i].Sub == sub || slices.Contains(rows[i].Accounts, sub)) {
@@ -111,11 +149,21 @@ func findOperator(rows []AdminPermission, sub, email string) *AdminPermission {
 		}
 	}
 	for i := range rows {
-		if email != "" && (strings.EqualFold(rows[i].Email, email) || strings.EqualFold(rows[i].Sub, email)) {
+		if email != "" && (strings.EqualFold(rows[i].Sub, email) || len(rows[i].Accounts) == 0 && strings.EqualFold(rows[i].Email, email)) {
 			return &rows[i]
 		}
 	}
 	return nil
+}
+
+// shownOperator picks the row that shows the address (which may be ""), first a revoked one: it belongs to another account.
+func shownOperator(rows []AdminPermission, email string) (ap *AdminPermission) {
+	for i := range rows {
+		if email != "" && strings.EqualFold(rows[i].Email, email) && (ap == nil || ap.Role != revokedRole && rows[i].Role == revokedRole) {
+			ap = &rows[i]
+		}
+	}
+	return ap
 }
 
 // RolePermissions returns the granted patterns of a built-in or custom role, and whether there is such a role: one that was
