@@ -139,8 +139,9 @@ func TestWireRoundTrip_PreservesBillMetadata(t *testing.T) {
 // created mid-cycle is charged a fraction of the month, and that fraction is derived from
 // CreatedAt. A CreatedAt that did not survive the wire would silently over-bill a full month.
 func TestWireRoundTrip_ProratesIdentically(t *testing.T) {
-	e := NewEngine(SystemClock())
-	created := time.Now().UTC().AddDate(0, 0, -1) // yesterday → inside the current month
+	now := time.Date(2026, 9, 16, 12, 0, 0, 0, time.UTC)
+	e := NewEngine(fixedClock{now})
+	created := now.AddDate(0, 0, -1) // inside the month of the clock, whatever the day of the run
 	wire := []*billingapi.BillingResource{{
 		ResourceType:        "compute",
 		CreatedAt:           &created,
@@ -167,6 +168,9 @@ func TestWireRoundTrip_ProratesIdentically(t *testing.T) {
 		t.Fatalf("expected both to rate (local=%d remote=%d)", len(localOut), len(remoteOut))
 	}
 	l, r := localOut[0].Amounts[0].NetAmount, remoteOut[0].Amounts[0].NetAmount
+	if full := decimal.NewFromInt(40); !l.LessThan(full) {
+		t.Errorf("the local rate %s is not prorated, the full month is %s", l, full)
+	}
 	if !l.Equal(r) {
 		t.Errorf("PRORATION DRIFT: remote = %s, local = %s", r, l)
 	}

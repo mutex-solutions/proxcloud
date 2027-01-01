@@ -22,13 +22,14 @@ import (
 func TestScannerContinuesPastBillChargeWithoutCurrencyOrRate(t *testing.T) {
 	const missingCurrency = "The charge could not be settled: the charge currency is required."
 	const invalidRate = "A positive exchange rate is required for a cross-currency charge."
-	for _, tc := range []struct{ name, fields, diagnostic string }{
-		{"both omitted", ``, missingCurrency},
-		{"currency omitted", `,"exchangeRate":1.25`, missingCurrency},
-		{"blank currency", `,"currency":"  ","exchangeRate":1.25`, missingCurrency},
-		{"rate omitted", `,"currency":"EUR"`, invalidRate},
-		{"zero rate", `,"currency":"EUR","exchangeRate":0`, invalidRate},
-		{"negative rate", `,"currency":"EUR","exchangeRate":-1`, invalidRate},
+	// oldRate is a rate that the route refuses now and a row from before can hold.
+	for _, tc := range []struct{ name, fields, oldRate, diagnostic string }{
+		{"both omitted", ``, "", missingCurrency},
+		{"currency omitted", `,"exchangeRate":1.25`, "", missingCurrency},
+		{"blank currency", `,"currency":"  ","exchangeRate":1.25`, "", missingCurrency},
+		{"rate omitted", `,"currency":"EUR"`, "", invalidRate},
+		{"zero rate", `,"currency":"EUR"`, "0", invalidRate},
+		{"negative rate", `,"currency":"EUR"`, "-1", invalidRate},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -47,6 +48,14 @@ func TestScannerContinuesPastBillChargeWithoutCurrencyOrRate(t *testing.T) {
 				}
 			}
 			edit(tc.fields)
+			if tc.oldRate != "" {
+				if code, out := depositAmountConsoleCall(t, db, http.MethodPut, "/admin/collect-transactions/"+charge, body+tc.fields+`,"exchangeRate":`+tc.oldRate+`}`); code != http.StatusBadRequest {
+					t.Fatalf("the route took the rate %s: %d %s", tc.oldRate, code, out)
+				}
+				if ok, err := db.C("collectTransaction").SetByID(ctx, charge, pgdoc.M{"exchangeRate": decimalOf(t, tc.oldRate)}, nil); err != nil || !ok {
+					t.Fatalf("write the old rate: %v %v", ok, err)
+				}
+			}
 
 			mustInsert(t, db, "billingProfile", pgdoc.M{"_id": "bp-2", "status": billing.StatusActive, "currency": "USD"})
 			repo := billing.NewRepo(db)

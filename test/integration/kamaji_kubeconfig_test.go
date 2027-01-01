@@ -160,10 +160,10 @@ func TestKubeconfigWhileCreating(t *testing.T) {
 	checkFailure(path, 500, action)
 	kube.secret, kube.secretErr = nil, &kamajik8s.APIError{Status: 403, Message: "forbidden"}
 	checkFailure(path, 500, action, rotate)
-	kube.secretErr = kamajik8s.ErrUnreachable
-	checkFailure(path, 500, rotate)
+	kube.secretErr = kamajik8s.ErrUnreachable // an API that does not answer is a 503, not a fault of the portal
+	checkFailure(path, 503, rotate)
 	kube.tcp, kube.tcpErr, kube.secretErr = nil, kamajik8s.ErrUnreachable, nil
-	checkFailure(path, 500, action, rotate)
+	checkFailure(path, 503, action, rotate)
 	kube.tcpErr = nil
 
 	for _, tc := range []struct {

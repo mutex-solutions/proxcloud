@@ -66,7 +66,6 @@ func newAddonFixture(t *testing.T) *addonFixture {
 			Prices: []pricing.PricePlanRulePrice{{AttributeName: price[0], Tiers: []pricing.PriceTier{{Value: dptr(price[1])}}}},
 		})
 	}
-	f.server = vmCached(t, db, cloud.TypeServer)
 	f.driver = billingjob.New(billingjob.Deps{
 		Billing: billing.NewRepo(db), ExternalServices: externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("k")),
 		Projects: project.NewRepo(db), Orgs: org.NewRepo(db), Pricing: pricing.NewRepo(db),
@@ -75,6 +74,11 @@ func newAddonFixture(t *testing.T) *addonFixture {
 			cloud.TypeServer: billingresource.NewServerProvider(metrics.NewRepo(db)), cloud.TypeVolume: billingresource.NewVolumeProvider(),
 		},
 	})
+	// A site has the month's bill long before the last hour: the pass at the month's end closes one and opens none.
+	if err := f.driver.Charge(f.ctx, pricing.TimeUnitMonth, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	f.server = vmCached(t, db, cloud.TypeServer)
 	return f
 }
 
@@ -96,6 +100,17 @@ func (f *addonFixture) charge(at time.Time) {
 	if err := f.driver.Charge(f.ctx, pricing.TimeUnitHour, at); err != nil {
 		f.t.Fatalf("charge at %s: %v", at.Format(time.RFC3339), err)
 	}
+}
+
+// chargeSince is the charge at `at` of something that began at since. Has a month begun in between, then the passes that
+// every site had before it run first: one inside the month before, which opens its bill, and the one that closes it.
+func (f *addonFixture) chargeSince(since, at time.Time) {
+	f.t.Helper()
+	if month := monthOf(at); since.Before(month) {
+		f.charge(month.Add(-time.Hour))
+		f.charge(month)
+	}
+	f.charge(at)
 }
 
 // wantLine checks what the profile pays for one line, at most once per bill (a run across a month's end has two), and
@@ -313,13 +328,91 @@ func TestServerAddonEndedAfterAChargeOwesItsLastHour(t *testing.T) {
 	first, second := last.Add(-30*time.Minute), time.Now().UTC().Truncate(time.Second)
 	a.set(f.wire, first)
 	f.mustSync()
-	f.charge(last)
+	f.chargeSince(first, last)
 	f.wantLine("while it is there", a.typ, a.lineID(f.server.ID, first), 1, a.net)
 	a.set(f.wire, second)
 	f.mustSync()
 	f.charge(last.Add(time.Hour))
 	f.wantLine("the first, ended", a.typ, a.lineID(f.server.ID, first), 2, "0.000544")
 	f.wantLine("the second, there", a.typ, a.lineID(f.server.ID, second), 1, a.net)
+}
+
+// An add-on that began in December and is charged in January owes December's hours on December's bill and January's on
+// January's: none twice and none lost, whatever its first charge is and whatever order the passes run in.
+func TestServerAddonAcrossTheMonthsEnd(t *testing.T) {
+	jan := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	at := func(h, m int) time.Time { return jan.Add(time.Duration(h)*time.Hour + time.Duration(m)*time.Minute) }
+	for _, a := range addons {
+		for _, tc := range []struct {
+			name           string
+			started, ended time.Time   // ended is zero for one that is still there
+			charges        []time.Time // after the one at 20:00, which opened December's bill
+			december       int64
+			january        int64
+		}{
+			{"charged every hour", at(-3, 20), time.Time{}, []time.Time{at(-2, 0), at(-1, 0), at(0, 0), at(1, 0), at(2, 0)}, 3, 2},
+			{"first charged by the closing pass", at(-1, 20), time.Time{}, []time.Time{at(0, 0), at(1, 0), at(2, 0)}, 1, 2},
+			{"hours old, first charged by the closing pass", at(-4, 20), time.Time{}, []time.Time{at(0, 0), at(1, 0)}, 4, 1},
+			{"first charged in January, the closing pass late", at(-3, 20), time.Time{}, []time.Time{at(1, 0), at(0, 0), at(2, 0)}, 3, 2},
+			{"the closing pass repeated", at(-3, 20), time.Time{}, []time.Time{at(-1, 0), at(0, 0), at(1, 0), at(0, 0), at(2, 0)}, 3, 2},
+			{"ended in December, first charged by the closing pass", at(-3, 20), at(-1, 10), []time.Time{at(0, 0), at(1, 0)}, 2, 0},
+			{"ended in December, the closing pass late", at(-3, 20), at(-1, 10), []time.Time{at(1, 0), at(0, 0), at(2, 0)}, 2, 0},
+			{"ended in January", at(-3, 20), at(1, 10), []time.Time{at(-1, 0), at(0, 0), at(1, 0), at(2, 0), at(3, 0)}, 3, 2},
+			{"ended in January, first charged after its end", at(-3, 20), at(1, 10), []time.Time{at(2, 0), at(0, 0), at(3, 0)}, 3, 2},
+			{"began with January", at(0, 0), time.Time{}, []time.Time{at(0, 0), at(1, 0)}, 0, 1},
+		} {
+			t.Run(a.name+"/"+tc.name, func(t *testing.T) {
+				f := newAddonFixture(t)
+				if _, err := f.db.C("cloudResource").SetByID(f.ctx, f.server.ID, pgdoc.M{"createdAt": at(-72, 0)}, nil); err != nil {
+					t.Fatal(err)
+				}
+				f.charge(at(-4, 0))
+				a.set(f.wire, tc.started)
+				row := f.row()
+				field, value := a.onRow(f.wire)
+				row.Data["server"].(map[string]any)[field] = value
+				if _, err := f.db.C("cloudResource").SetByID(f.ctx, row.ID, pgdoc.M{"data": row.Data}, nil); err != nil {
+					t.Fatal(err)
+				}
+				end := func() {
+					a.unset(f.wire)
+					f.lateWrite(a, true, nothing, nothing)
+					if ok, err := f.db.C("cloudResourceHistory").SetFieldsOne(f.ctx, pgdoc.M{"type": cloud.TypeServerAddon}, pgdoc.M{"deletedAt": tc.ended}, nil); err != nil || !ok {
+						t.Fatalf("date the end: %v %v", ok, err)
+					}
+				}
+				var now time.Time // the latest pass: one that runs late reads the rows as they are by then
+				for _, c := range tc.charges {
+					if c.After(now) {
+						if !tc.ended.IsZero() && tc.ended.After(now) && !tc.ended.After(c) {
+							end()
+						}
+						now = c
+					}
+					f.charge(c)
+				}
+				got := map[time.Month]int64{}
+				for _, b := range billsOf(t, f.db, f.profileID) {
+					for _, it := range b.Items {
+						if it.ResourceType != a.typ {
+							continue
+						}
+						if it.ResourceID != a.lineID(f.server.ID, tc.started) {
+							t.Errorf("a line %s", it.ResourceID)
+						}
+						hours := *it.TimeUnits.Hour
+						got[b.BillingCycle.StartDate.UTC().Month()] += hours
+						if want := decimal.RequireFromString(a.net).Mul(decimal.NewFromInt(hours)); !it.NetAmount.Equal(want) {
+							t.Errorf("%d hours cost %s, want %s", hours, it.NetAmount, want)
+						}
+					}
+				}
+				if got[time.December] != tc.december || got[time.January] != tc.january {
+					t.Errorf("%d hours on December's bill and %d on January's, want %d and %d", got[time.December], got[time.January], tc.december, tc.january)
+				}
+			})
+		}
+	}
 }
 
 // onRow is how a server's row holds what the wire shows of the add-on.
