@@ -7433,7 +7433,7 @@
      },
      "model": {
       "type": "string",
-      "description": "For opencode in the form provider/model, with the provider of the key."
+      "description": "Required for opencode in the form provider/model, with the provider of the key. Omit for dsh, which uses its default and rejects a nonempty model."
      },
      "keyId": {
       "type": "string"
@@ -13850,11 +13850,11 @@
      },
      "409": {
       "$ref": "#/components/responses/Error",
-      "description": "The change or title differs, publication is in progress, or the task, project or repository does not allow publication. If the repository is disconnected, reconnect it. If a file or the repository is too large, download the patch instead."
+      "description": "The change or title differs, publication is in progress, or the task, project or repository does not allow publication. If the repository is disconnected, reconnect it. Download the patch instead if a file exceeds 4 MiB before or after the change, distinct file contents to upload exceed 64 MiB in total, or the repository is too large."
      },
      "503": {
       "$ref": "#/components/responses/Error",
-      "description": "Publication could not be confirmed. Respect Retry-After when GitHub asks to wait."
+      "description": "The replica is handling two drafts or publication could not be confirmed. Respect Retry-After and retry the same digest and title. Preparation before the first branch attempt does not lock the task."
      },
      "default": {
       "$ref": "#/components/responses/Error"

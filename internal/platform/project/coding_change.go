@@ -2,6 +2,7 @@ package project
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -100,8 +101,15 @@ func (h *Handler) codingTaskDraft(w http.ResponseWriter, r *http.Request, u *use
 	if strings.TrimSpace(in.Title) == "" || utf8.RuneCountInString(in.Title) > 200 || strings.ContainsFunc(in.Title, unicode.IsControl) || strings.ContainsAny(in.Title, "\u2028\u2029") {
 		return httpx.BadRequest("title: one line of 1 to 200 characters, without control characters")
 	}
+	// Bound both the reconstructed files and sessions borrowed from the shared lock pool, including waiters.
+	select {
+	case h.coding.drafts <- struct{}{}:
+		defer func() { <-h.coding.drafts }()
+	default:
+		return httpx.NewError(503, 503, "Other drafts are being published. Retry in a moment").WithRetryAfter(5)
+	}
 	id := chi.URLParam(r, "task")
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Minute)
 	defer cancel()
 	var task *coding.Task
 	locked := false
@@ -132,7 +140,7 @@ func (h *Handler) publishCodingTask(ctx context.Context, u *user.User, p *Projec
 		return nil, errChangeRead
 	}
 	// Also of an intent that was released: GitHub can have its branch, which only the same commit finds again.
-	if !t.DraftAt.IsZero() && t.DraftTitle != in.Title {
+	if t.DraftTitle != "" && t.DraftTitle != in.Title {
 		return nil, conflict("Retry the draft with the saved title: " + t.DraftTitle).WithDetails(map[string]string{"title": t.DraftTitle})
 	}
 	if p.IsEnabled() && t.State == coding.Published && t.Pull != nil && t.DraftDigest == in.Digest {
@@ -149,53 +157,72 @@ func (h *Handler) publishCodingTask(ctx context.Context, u *user.User, p *Projec
 	if err != nil || console.Hostname() == "" {
 		return nil, httpx.NewError(503, 503, "Ask the operator to configure the console address")
 	}
-	// codingSource locks the project and registration. Check both grants and commit the
-	// intent while they are current, then release the row locks before the network call.
+	now := time.Now().UTC().Truncate(time.Second)
+	at := cmp.Or(t.CommitAt, t.DraftAt, now) // Older intents used DraftAt for both dates.
+	// Check both grants before GitHub I/O and again under the project and registration
+	// locks just before creating the ref. Immutable object preparation needs no intent.
 	var source codingRepo
-	err = h.cloud.DB().WithTx(ctx, func(ctx context.Context) error {
-		var err error
-		source, err = h.codingSource(ctx, p.ID, t.RepositoryID)
-		if errors.Is(err, errCodingNoGrant) {
-			return nil // commit any removal of a revoked grant, without claiming the task
-		}
-		if err != nil {
-			return err
-		}
-		p, err = h.svc.GetProjectByID(ctx, p.ID)
-		if err != nil {
-			return err
-		}
-		if err := h.codingDraftAllowed(ctx, u.Sub, p); err != nil || t.Publishing() {
-			return err
-		}
-		t, err = store.Change(ctx, p.ID, id, func(_ context.Context, row *coding.Task) error {
-			if row.Revision != t.Revision { // a message could have started a new turn during review
-				return errChangeRead
+	authorize := func(claim bool) error {
+		var current codingRepo
+		err := h.cloud.DB().WithTx(ctx, func(ctx context.Context) error {
+			var err error
+			current, err = h.codingSource(ctx, p.ID, t.RepositoryID)
+			if errors.Is(err, errCodingNoGrant) {
+				return nil // commit any removal of a revoked grant
 			}
-			row.DraftDigest, row.DraftTitle = in.Digest, in.Title
-			if row.DraftAt.IsZero() {
-				row.DraftAt = time.Now().UTC().Truncate(time.Second)
+			if err != nil {
+				return err
 			}
-			return nil
+			p, err = h.svc.GetProjectByID(ctx, p.ID)
+			if err != nil {
+				return err
+			}
+			if err := h.codingDraftAllowed(ctx, u.Sub, p); err != nil || !claim {
+				return err
+			}
+			if current.stamp != source.stamp {
+				return conflict("The repository connection changed. Retry the draft")
+			}
+			if t.Publishing() {
+				return nil
+			}
+			t, err = store.Change(ctx, p.ID, id, func(_ context.Context, row *coding.Task) error {
+				if row.Turn != t.Turn || row.State != t.State || row.Change == nil || row.Change.Digest != in.Digest {
+					return errChangeRead
+				}
+				row.DraftDigest, row.DraftTitle = in.Digest, in.Title
+				row.DraftAt, row.CommitAt = now, at
+				return nil
+			})
+			return err
 		})
-		return err
-	})
-	if err != nil {
+		if err != nil {
+			return err
+		}
+		if current.client == nil {
+			return h.codingDraftFailure(ctx, t, errCodingNoGrant)
+		}
+		source = current
+		return nil
+	}
+	if err := authorize(false); err != nil {
 		return nil, err
 	}
-	if source.client == nil {
-		return nil, h.codingDraftFailure(ctx, t, errCodingNoGrant)
-	}
+	var claimErr error
 	d := githubapp.Draft{Branch: "proxcloud/" + id, BaseBranch: t.Branch, BaseSHA: t.Base,
-		AuthorName: "ProxCloud", AuthorEmail: "coding-tasks@" + console.Hostname(), At: t.DraftAt,
-		Title: t.DraftTitle, Message: t.DraftTitle,
-		Body: fmt.Sprintf("Made with %s in ProxCloud coding task `%s`. Reviewed by the person who submitted this change.", t.Agent, id)}
+		AuthorName: "ProxCloud", AuthorEmail: "coding-tasks@" + console.Hostname(), At: at,
+		Title: in.Title, Message: in.Title,
+		BeforeRef: func() error { claimErr = authorize(true); return claimErr },
+		Body:      fmt.Sprintf("Made with %s in ProxCloud coding task `%s`. Reviewed by the person who submitted this change.", t.Agent, id)}
 	for _, f := range patch.Files() {
 		d.Files = append(d.Files, githubapp.DraftFile{Path: f.Path, OldMode: f.OldMode, OldID: f.OldID, NewMode: f.NewMode, NewID: f.NewID,
 			Apply: func(old []byte) ([]byte, error) { return patch.Apply(f.Path, old) }})
 	}
 
 	pull, err := source.client.OpenDraft(ctx, source.installation, source.repo, source.linkerID, d)
+	if claimErr != nil {
+		return nil, claimErr
+	}
 	if err != nil {
 		return nil, h.codingDraftFailure(ctx, t, err)
 	}
@@ -223,17 +250,18 @@ func (h *Handler) codingDraftAllowed(ctx context.Context, sub string, p *Project
 	return refuseNewUsage(p)
 }
 
-// codingDraftFailure releases the task when a refusal comes long after the intent. Title and date stay with the change, unless
+// codingDraftFailure releases the task when a refusal comes long after the intent. Title and commit date stay with the change, unless
 // GitHub said that there is no branch: the refusal alone says nothing about an earlier write whose answer was lost.
 func (h *Handler) codingDraftFailure(ctx context.Context, t *coding.Task, cause error) error {
-	answer, refused := codingDraftError(cause)
-	if !refused || !t.Publishing() || time.Since(t.UpdatedAt) <= 15*time.Minute {
+	answer, refused := codingDraftError(cause, t.ID)
+	if !refused || !t.Publishing() || time.Since(t.DraftAt) <= 15*time.Minute {
 		return answer
 	}
 	_, err := h.coding.store.Change(ctx, t.ProjectID, t.ID, func(_ context.Context, row *coding.Task) error {
-		row.DraftDigest = ""
+		row.CommitAt = cmp.Or(row.CommitAt, row.DraftAt)
+		row.DraftDigest, row.DraftAt = "", time.Time{}
 		if errors.Is(cause, githubapp.ErrNoBranchMade) {
-			row.DraftTitle, row.DraftAt = "", time.Time{}
+			row.DraftTitle, row.CommitAt = "", time.Time{}
 		}
 		return nil
 	})
@@ -244,7 +272,7 @@ func (h *Handler) codingDraftFailure(ctx context.Context, t *coding.Task, cause 
 }
 
 // A taken branch or an uncertain result must never release the intent, even after a long wait.
-func codingDraftError(err error) (answer error, refused bool) {
+func codingDraftError(err error, taskID string) (answer error, refused bool) {
 	var status *githubapp.StatusError
 	switch {
 	case errors.As(err, &status) && (status.RetryAfter > 0 || status.Status == 429):
@@ -262,7 +290,7 @@ func codingDraftError(err error) (answer error, refused bool) {
 	case errors.Is(err, githubapp.ErrBranchGone):
 		return conflict("The base branch is gone. Restore it or start a new task"), true
 	case errors.Is(err, githubapp.ErrBranchTaken):
-		return conflict("The branch name is taken. Check the existing branch on GitHub"), false
+		return conflict("The branch name is taken. Check proxcloud/" + taskID + " on GitHub. Delete it only if you own it and no longer need it, then retry"), false
 	case errors.Is(err, githubapp.ErrBaseDiffers):
 		return conflict("The change does not match the repository at the saved commit. Start a new task"), true
 	case errors.Is(err, githubapp.ErrNotAllowed), status != nil && status.Status == 422:

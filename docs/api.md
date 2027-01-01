@@ -3220,8 +3220,9 @@ field in a body is a `400`; the stop and the two deletes take no body. The lists
 A task is `queued`, `starting`, `working` or `saving`, and then `ready`, `failed`, `stopped` or `published`; `reason` is
 the code of why a turn failed or was stopped. A `published` task takes no message (`409`). `text` is 1 to 32768 bytes of
 UTF-8 and `minutes` 10 to 60 (30 when absent). `serviceId` is needed only when several places offer the agent. For
-`opencode` the `model` is `provider/model`, and the provider must be the kind of the key. A project has at most 50 tasks
-and 2 unfinished turns; one more is a `409`. A suspended project cannot start a turn or save a key, but its tasks and keys
+`opencode` the `model` is `provider/model`, and the provider must be the kind of the key. For `dsh`, omit `model`:
+it uses its default and rejects a nonempty value with `400`. A project has at most 50 tasks and 2 unfinished turns;
+one more is a `409`. A suspended project cannot start a turn or save a key, but its tasks and keys
 can still be read and deleted. Each turn orders a new sandbox: where the operator has closed `sandbox` under
 [New resources](#new-resources), a start and a message are a `403`, and what is there can still be read, stopped and deleted. The same `Idempotency-Key` with the same body answers the task of the first request and
 `Idempotency-Replayed: true` for as long as the task exists; with another body it is a `409`.
@@ -3231,21 +3232,27 @@ or stopped turn can leave the previous change in place. Check `change.turn`, not
 possible `credential`, a `hidden` character or a `workflow` file; `more` means the list stopped after 100. Line numbers
 refer to the new file; zero means the file itself. Warnings are not a guarantee that the patch is safe. When
 `canPublish` is false, `why` is `empty`, `workflow`, `running`, `published` or `suspended`. Save the patch locally if
-it touches `.github/workflows`: the portal cannot publish it. `canPublish` does not contact GitHub. If a base file
-exceeds 4 MiB or the portal cannot read the full directory listing within its limits, the draft returns `409`.
-Download the patch from `GET /tasks/{task}/change` instead.
+it touches `.github/workflows`: the portal cannot publish it. `canPublish` does not contact GitHub. Publication returns
+`409` if a file exceeds 4 MiB before or after the change, distinct files to upload exceed 64 MiB in total, or the portal
+cannot read the full directory listing within its limits. The 64 MiB includes unchanged bytes within each file and counts
+identical contents only once. Download the patch from `GET /tasks/{task}/change` instead.
 
 Submit only the digest from the review, not the patch. A different change returns `409`: read it again. A push to
 `proxcloud/{task}` can trigger CI. Nothing is merged. If the base branch has moved, `pull.baseMoved` is true and the
 commit still uses the reviewed base. Where GitHub does not offer drafts, `pull.number` is zero and `pull.url` compares
 the new branch to the base. Otherwise the URL opens the draft.
 
-Closing the browser does not cancel publication. While `publishing` is true, messages and deletion return `409`.
+Closing the browser does not cancel publication. Each API replica admits two draft requests at a time for up to five
+minutes each. Further requests get `503` with `Retry-After`. The first attempt sets `publishing` only just before
+creating the branch. If a new turn starts or the task is deleted during preparation, the portal does not create the
+branch. While `publishing` is true, messages and deletion return `409`.
+
 Retry the same digest and title after a lost reply, a `409` saying publication is in progress or a `503` (respect
 `Retry-After`). A different title returns `409` with the saved title in `errors.details.title`. If a retry after 15
 minutes confirms a definitive refusal, such as a lost repository connection or a file over the size limit, you can
 send a message or delete the task again. The same change keeps its title even then, so that a later retry finds a branch
-that GitHub made although its reply was lost; only when GitHub confirmed that there is no branch is the title free. A taken branch name or a temporary error does not release it.
+that GitHub made although its reply was lost or it refused the pull request; only when GitHub confirmed that there is no
+branch is the title free. A taken branch name or a temporary error does not release the task.
 
 Example in Bash with `curl`, `jq` and a full-scope personal access token in `TOKEN`. Set `API` to the API origin and
 `PROJECT` to the project ID. Use a connected repository with a `main` branch and a saved vendor API key. From

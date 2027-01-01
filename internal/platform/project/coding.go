@@ -44,8 +44,9 @@ const (
 
 // codingTasks is nil while the operator has coding tasks off.
 type codingTasks struct {
-	store *coding.Store
-	jobs  *durablejobs.Store
+	store  *coding.Store
+	jobs   *durablejobs.Store
+	drafts chan struct{}
 }
 
 // ConfigureCoding opens the store of the coding tasks. Empty allow: nothing is made and no route answers.
@@ -61,7 +62,7 @@ func (h *Handler) ConfigureCoding(ctx context.Context, db *pgdoc.DB, keys *textc
 	if err := store.Ensure(ctx); err != nil {
 		return err
 	}
-	h.coding = &codingTasks{store, jobs}
+	h.coding = &codingTasks{store: store, jobs: jobs, drafts: make(chan struct{}, 2)}
 	return nil
 }
 
@@ -403,6 +404,9 @@ func codingTitle(text string) string {
 
 // codingKeyFits checks that agent, kind of key and model go together.
 func (h *Handler) codingKeyFits(ctx context.Context, projectID, keyID string, a coding.Agent, model string) (kind string, err error) {
+	if err := coding.ValidModel(a.ID, model); err != nil {
+		return "", httpx.BadRequest("model: " + err.Error())
+	}
 	kind, err = h.coding.store.KeyKind(ctx, projectID, keyID)
 	switch {
 	case errors.Is(err, coding.ErrNotFound):
@@ -508,9 +512,6 @@ func (h *Handler) codingNewTask(r *http.Request, p *Project, in codingStart) (*c
 	agent, ok := coding.AgentByID(in.Agent)
 	if !ok {
 		return nil, "", httpx.BadRequest("agent: choose one of the agents in the options")
-	}
-	if err := coding.ValidModel(in.Agent, in.Model); err != nil {
-		return nil, "", httpx.BadRequest("model: " + err.Error())
 	}
 	if in.Minutes < codingMinMinutes || in.Minutes > codingMaxMinutes {
 		return nil, "", httpx.BadRequest(fmt.Sprintf("minutes: choose %d to %d", codingMinMinutes, codingMaxMinutes))

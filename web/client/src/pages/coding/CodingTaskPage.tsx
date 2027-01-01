@@ -265,7 +265,7 @@ function DraftDialog({ task, change, retryTitle, pending, wait, error, readError
           </label>}
           {error && <p role="alert" className="text-sm text-destructive-text">{error}</p>}
           {readError}
-          {wait && <p className="text-sm">GitHub asked you to wait before retrying.</p>}
+          {wait && <p className="text-sm">Wait before retrying this draft.</p>}
           <DialogFooter>
             <Button type="button" variant="outline" disabled={pending} onClick={close}>Cancel</Button>
             <Button type="submit" disabled={!valid || !!wait || pending || !!change.warnings.length && !checked}>Create draft pull request</Button>

@@ -133,6 +133,9 @@ case $command in
         tmp=$(mktemp -d "$d/diff.XXXXXX")
         trap 'rm -rf "$tmp"' EXIT
         git init -q --bare --template= "$tmp/git"
+        # Detect binary content even when the checkout forces or suppresses text diffs.
+        mkdir -p "$tmp/git/info"
+        printf '* !diff\n' > "$tmp/git/info/attributes"
         export GIT_DIR="$tmp/git" GIT_INDEX_FILE="$tmp/index" GIT_WORK_TREE="$work"
         export GIT_ALTERNATE_OBJECT_DIRECTORIES="$d/objects"
         git read-tree "$1"

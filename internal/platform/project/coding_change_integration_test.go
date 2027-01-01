@@ -163,7 +163,7 @@ index %s..%040d
 	defer cancel()
 	arrived, resume := make(chan struct{}), make(chan struct{})
 	g.Before = func(_ http.ResponseWriter, r *http.Request) bool {
-		if len(g.Calls) == 1 {
+		if strings.HasSuffix(r.URL.Path, "/git/refs") {
 			close(arrived)
 			select {
 			case <-resume:
@@ -324,6 +324,16 @@ func TestCodingDraftRecovery(t *testing.T) {
 		s.do(codingOwner, "POST", path+"/draft", body, 503)
 		row, err := s.h.coding.store.Task(s.ctx, "p", task.ID)
 		s.must(err)
+		if !strings.Contains(strings.Join(g.Calls, "\n"), "/git/refs") {
+			if row.Publishing() {
+				t.Fatal("preparation locked the task", cut)
+			}
+			s.do(codingOwner, "POST", path+"/draft", body, 200)
+			if len(g.Pulls) != 1 || len(g.Refs) != 2 {
+				t.Fatal("preparation retry did not publish exactly once", cut)
+			}
+			continue
+		}
 		if !row.Publishing() || row.DraftTitle != codingDraftTitle || row.DraftDigest != task.Change.Digest || row.DraftAt.IsZero() || row.DraftAt.Nanosecond() != 0 {
 			t.Fatal("intent lost", cut)
 		}
@@ -351,8 +361,11 @@ func TestCodingDraftRecovery(t *testing.T) {
 
 func (s *codingSite) ageDraft(id string) {
 	s.Helper()
-	_, err := s.h.cloud.DB().Pool.Exec(s.ctx, `UPDATE coding_tasks SET doc=jsonb_set(doc,'{updatedAt}',to_jsonb($2::text)) WHERE id=$1`,
-		id, time.Now().Add(-16*time.Minute).UTC().Format(time.RFC3339))
+	_, err := s.h.coding.store.Change(s.ctx, "p", id, func(_ context.Context, row *coding.Task) error {
+		row.DraftDigest, row.DraftTitle = row.Change.Digest, codingDraftTitle
+		row.DraftAt = time.Now().UTC().Truncate(time.Second).Add(-16 * time.Minute)
+		return nil
+	})
 	s.must(err)
 }
 
@@ -451,10 +464,138 @@ func TestCodingDraftRefusedRef(t *testing.T) {
 	}
 }
 
+func TestCodingDraftRechecksBeforeRef(t *testing.T) {
+	s := newCodingDraftSite(t)
+	for _, change := range []string{"task", "grant"} {
+		g, task, path, body := s.draftTask(codingAddPatch("add", "new"))
+		g.Before = func(_ http.ResponseWriter, r *http.Request) bool {
+			if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/git/commits") {
+				if change == "task" {
+					s.end("p", task.ID, coding.Working, "")
+				} else {
+					_, err := s.h.cloud.DB().C(codingGrants).DeleteByID(s.ctx, "p")
+					s.must(err)
+				}
+			}
+			return false
+		}
+		s.do(codingOwner, "POST", path+"/draft", body, 409)
+		if len(g.Commits) != 1 || len(g.Refs) != 1 || s.do(codingOwner, "GET", path, "", 200)["publishing"] != nil {
+			t.Fatal("published over a changed", change)
+		}
+	}
+}
+
+func TestCodingDraftDuringSandboxCleanup(t *testing.T) {
+	s := newCodingDraftSite(t)
+	g, task, path, body := s.draftTask(codingAddPatch("add", "new"))
+	s.end("p", task.ID, coding.Ready, "sandbox")
+	g.Before = func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/git/commits") {
+			s.end("p", task.ID, coding.Ready, "")
+		}
+		return false
+	}
+	if got := s.do(codingOwner, "POST", path+"/draft", body, 200); got["sandboxId"] != nil {
+		t.Fatal("published task still has a sandbox")
+	}
+	s.published(g, task)
+}
+
+func TestCodingDraftTimeout(t *testing.T) {
+	s := newCodingDraftSite(t)
+	for _, endpoint := range []string{"/git/blobs", "/git/refs", "/pulls"} {
+		g, task, path, body := s.draftTask(codingAddPatch("add", "new"))
+		http.DefaultTransport = roundTrip(func(r *http.Request) (*http.Response, error) {
+			resp, err := g.RoundTrip(r)
+			if r.Method == "POST" && strings.HasSuffix(r.URL.Path, endpoint) {
+				resp.Body.Close()
+				return nil, context.DeadlineExceeded
+			}
+			return resp, err
+		})
+		s.do(codingOwner, "POST", path+"/draft", body, 503)
+		if endpoint == "/git/blobs" {
+			s.do(codingOwner, "DELETE", path, "", 200)
+			continue
+		}
+		s.do(codingOwner, "DELETE", path, "", 409)
+		http.DefaultTransport = g
+		s.do(codingOwner, "POST", path+"/draft", body, 200)
+		s.published(g, task)
+	}
+}
+
+func TestCodingDraftAdmission(t *testing.T) {
+	s := newCodingDraftSite(t)
+	arrived, resume := make(chan struct{}, 2), make(chan struct{})
+	codes := make(chan int, 2)
+	var paths, bodies []string
+	for range 3 {
+		_, _, path, body := s.draftTask(codingAddPatch("add", "new"))
+		paths, bodies = append(paths, path+"/draft"), append(bodies, body)
+	}
+	http.DefaultTransport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		arrived <- struct{}{}
+		select {
+		case <-resume:
+		case <-time.After(5 * time.Second):
+		}
+		return nil, context.DeadlineExceeded
+	})
+	for i := range 2 {
+		go func() { code, _ := s.send(codingOwner, "POST", paths[i], bodies[i]); codes <- code }()
+		select {
+		case <-arrived:
+		case <-time.After(5 * time.Second):
+			t.Fatal("draft did not reach GitHub")
+		}
+	}
+	defer func() { close(resume); <-codes; <-codes }()
+	db := s.h.cloud.DB()
+	s.must(db.WithAdvisoryLockWait(s.ctx, "vault:other", false, vaultProjectWait, func(context.Context) error { return nil }))
+	s.must(WithPayerKept(s.ctx, db, "other", func(context.Context) error { return nil }))
+	w := httptest.NewRecorder()
+	s.router.ServeHTTP(w, httptest.NewRequest("POST", paths[2], strings.NewReader(bodies[2])).WithContext(httpx.WithRC(s.ctx, &codingOwner)))
+	if w.Code != 503 || w.Header().Get("Retry-After") == "" || len(arrived) != 0 {
+		t.Fatal("excess draft not refused before GitHub", w.Code, w.Header())
+	}
+}
+
+func TestCodingDraftReleasedBranch(t *testing.T) {
+	s := newCodingDraftSite(t)
+	g, task, path, body := s.draftTask(codingAddPatch("add", "new"))
+	g.Before = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != "POST" || !strings.HasSuffix(r.URL.Path, "/pulls") {
+			return false
+		}
+		w.WriteHeader(422)
+		return true
+	}
+	s.do(codingOwner, "POST", path+"/draft", body, 409)
+	s.do(codingOwner, "DELETE", path, "", 409)
+	s.ageDraft(task.ID)
+	s.do(codingOwner, "POST", path+"/draft", body, 409)
+	if len(g.Refs) != 2 || s.do(codingOwner, "GET", path, "", 200)["publishing"] != nil {
+		t.Fatal("expected a released task with a branch")
+	}
+	// A new attempt has its own grace period, even though the commit is unchanged.
+	s.do(codingOwner, "POST", path+"/draft", body, 409)
+	s.do(codingOwner, "DELETE", path, "", 409)
+	g.Before = nil
+	s.do(codingOwner, "POST", path+"/draft", body, 200)
+	s.published(g, task)
+}
+
 func TestCodingDraftLostGrant(t *testing.T) {
 	s := newCodingDraftSite(t)
 	g, task, path, body := s.draftTask(codingAddPatch("add", "new"))
-	g.Cut = 1
+	g.Before = func(_ http.ResponseWriter, r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/git/refs") {
+			g.Cut = len(g.Calls)
+		}
+		return false
+	}
 	s.do(codingOwner, "POST", path+"/draft", body, 503)
 	_, err := s.h.cloud.DB().C(codingGrants).DeleteByID(s.ctx, "p")
 	s.must(err)
@@ -463,7 +604,7 @@ func TestCodingDraftLostGrant(t *testing.T) {
 	s.ageDraft(task.ID)
 	s.do(codingOwner, "POST", path+"/draft", body, 409)
 	s.do(codingOwner, "DELETE", path, "", 200)
-	if len(g.Calls) != 1 {
+	if len(g.Calls) != g.Cut {
 		t.Fatal("contacted GitHub after the grant was removed")
 	}
 }
@@ -483,11 +624,10 @@ index %s..%s 100644
 `, coding.BlobID([]byte(old)), coding.BlobID([]byte("after\n"+rest)))
 	g, task, path, body := s.draftTaskWithFiles(raw, map[string]githubapptest.File{"edit": {Mode: "100644", Content: old}})
 	got := s.do(codingOwner, "POST", path+"/draft", body, 409)
-	if !strings.Contains(fmt.Sprint(got), "Download the patch") {
-		t.Fatal("missing advice for a file too large to publish")
+	if !strings.Contains(fmt.Sprint(got), "Download the patch") || s.do(codingOwner, "GET", path, "", 200)["publishing"] != nil {
+		t.Fatal("oversized base claimed the task or lost download advice")
 	}
-	s.do(codingOwner, "DELETE", path, "", 409)
-	s.ageDraft(task.ID)
+	s.ageDraft(task.ID) // An older version could have claimed this task before checking the file.
 	s.do(codingOwner, "POST", path+"/draft", body, 409)
 	s.do(codingOwner, "DELETE", path, "", 200)
 	if g.Writes != 0 {
@@ -509,8 +649,8 @@ func TestCodingDraftRefusals(t *testing.T) {
 	}
 	g.Before = noPush
 	s.do(codingOwner, "POST", path+"/draft", body, 409)
-	if g.Writes != 0 || s.do(codingOwner, "GET", path, "", 200)["publishing"] != true {
-		t.Fatal("no push right: wrong grant or missing intent")
+	if g.Writes != 0 || s.do(codingOwner, "GET", path, "", 200)["publishing"] != nil {
+		t.Fatal("no push right: requested write access or claimed the task")
 	}
 	s.ageDraft(task.ID)
 	g.Before = func(w http.ResponseWriter, r *http.Request) bool {
@@ -539,7 +679,9 @@ func TestCodingDraftRefusals(t *testing.T) {
 	g.Before = nil
 	branch := "proxcloud/" + task.ID
 	g.Refs[branch] = g.Base
-	s.do(codingOwner, "POST", path+"/draft", body, 409)
+	if got := s.do(codingOwner, "POST", path+"/draft", body, 409); !strings.Contains(fmt.Sprint(got), branch) {
+		t.Fatal("missing branch to check on GitHub")
+	}
 	s.do(codingOwner, "DELETE", path, "", 409)
 	if g.Refs[branch] != g.Base || len(g.Pulls) != 0 {
 		t.Fatal("took another branch")

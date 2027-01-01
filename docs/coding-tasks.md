@@ -82,6 +82,16 @@ Take the projects out of the switch and restart the API. Their menu entry goes a
 
 A backup of the database has all of it, the encrypted values too. Without the portal's encryption key nobody can read them.
 
+## Publishing limits
+
+Each API replica handles two draft requests at a time, including requests waiting for the same task. Further requests get
+`503` with `Retry-After`. A request has five minutes to finish. The portal checks up to 4 MiB per file before and after
+the change and keeps at most 64 MiB of distinct file contents to upload per draft. Customers can download the patch
+instead if the change exceeds these limits.
+
+A failure during the first attempt to prepare Git objects leaves the task open. Once the portal attempts to create the
+branch, retry with the same digest and title. See [Review and publish](api.md#coding-tasks) for recovery after a refusal.
+
 ## When a run hangs
 
 A run cannot hang for ever: the agent ends at its time limit, the sandbox at its own timeout, and a sweep every minute
