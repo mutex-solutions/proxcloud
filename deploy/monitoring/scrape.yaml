@@ -29,8 +29,9 @@ scrape_configs:
 #        namespaces:
 #          names: [proxcloud]
 #    relabel_configs:
-#      - source_labels: [__meta_kubernetes_service_label_app_kubernetes_io_component, __meta_kubernetes_endpointslice_port_name]
-#        regex: metrics;metrics
+#      - source_labels: [__meta_kubernetes_service_name, __meta_kubernetes_endpointslice_port_name]
+#        regex: proxcloud-metrics;metrics # use the Service that matches server_name
 #        action: keep
-#      - source_labels: [__meta_kubernetes_namespace]
+#      - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_service_label_app_kubernetes_io_instance]
+#        separator: /
 #        target_label: site

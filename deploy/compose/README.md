@@ -511,7 +511,8 @@ Append the files you need to the existing `COMPOSE_FILE` in `.env`, separated by
   Put `PROXCLOUD_METRICS_TOKEN` alone in `metrics.env` (mode `0600`).
 - **Traces:** append `:compose.otel.yaml`. Set `OTEL_EXPORTER_OTLP_ENDPOINT` and any
   [optional OTLP settings](../../docs/configuration.md#operator-traces) in `otel.env`
-  (mode `0600`). Only the API service reads these two files.
+  (mode `0600`). For a private collector CA, [mount its PEM in the API container](../../docs/monitoring.md#docker-compose).
+  Only the API service reads these two files.
 - **Project metrics:** set `PROJECT_METRICS_ENABLED=true` in `.env`. Customer scrapes
   use the regular API, not port 9464.
 

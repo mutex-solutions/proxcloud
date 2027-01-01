@@ -17,6 +17,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/pkg/auth"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -41,7 +42,7 @@ func (h *Handler) scrapeMetrics(w http.ResponseWriter, r *http.Request) {
 		httpx.NotFoundHandler()(w, r)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), auth.ProjectMetricsTimeout)
 	defer cancel()
 	r = r.WithContext(ctx)
 	u, ok := h.principal(w, r)
@@ -95,6 +96,7 @@ func (m *projectMetrics) collect(ctx context.Context, repo *cloud.Repo, projectI
 	use, err := repo.ServerUseOf(useCtx, projectID, rows[:min(len(rows), projectMetricLimit)])
 	if err != nil {
 		slog.Warn("project metrics: the CPU and memory figures of the servers cannot be read", "err", err)
+		use = nil
 	}
 	return renderProjectMetrics(rows, use, time.Now()), nil
 }
@@ -140,6 +142,9 @@ func clusterNodes(groups []any, field string) (int, bool) {
 	total := 0
 	for _, group := range groups {
 		g, _ := group.(map[string]any)
+		if field == "count" && g["autoscale"] == true {
+			return 0, false // The stored count is the minimum, not the autoscaler's target.
+		}
 		n, ok := metricCount(g[field])
 		if !ok || n > math.MaxInt-total {
 			return 0, false
@@ -258,7 +263,7 @@ func renderProjectMetrics(rows []cloud.CloudResource, use []cloud.ServerUse, now
 			}
 		case cloud.TypeKubernetesCluster:
 			groups, _ := data["node_groups"].([]any)
-			if n, ok := clusterNodes(groups, "replicas"); ok {
+			if n, ok := clusterNodes(groups, "count"); ok {
 				desired.add(labels+"}", float64(n))
 			}
 			if n, ok := clusterNodes(groups, "ready_replicas"); ok {

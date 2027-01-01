@@ -190,6 +190,26 @@ class MonitoringFiles(unittest.TestCase):
         self.passes({"tests.yaml": json.dumps({"tests": [{"interval": "30s", "input_series": [{"series": k, "values": v} for k, v in given.items()],
                                                           "promql_expr_test": tests}]})}, "promtool test rules tests.yaml")
 
+    def test_dashboard_survives_a_provider_rename(self):
+        info = "proxcloud_provider_info"
+        given = {
+            series(info, 1, 'provider_id="p",name="old",region="r"'): "1",
+            series(info, 2, 'provider_id="p",name="new",region="r"'): "1",
+            series(info, 2, 'provider_id="q",name="other",region="r"'): "1",
+            series(CLOCK, 1, 'provider_id="p"'): "10",
+            series(CLOCK, 2, 'provider_id="p"'): "20",
+            series(UNPROVED, 2, 'provider_id="p"'): "5",
+        }
+        panels = {p["title"]: p for p in json.loads((FILES / "dashboard.json").read_text())["panels"]}
+        tests = []
+        for title, samples in (("Age of the metering clock", {"p": 10, "q": -1}), ("Projects that could not be proved", {"p": 25})):
+            expr = panels[title]["targets"][0]["expr"].replace("$site", "a")
+            tests.append({"expr": expr, "eval_time": "30s", "exp_samples": [
+                {"labels": f'{{provider_id="{provider}",site="a"}}', "value": value} for provider, value in samples.items()
+            ]})
+        self.passes({"tests.yaml": json.dumps({"tests": [{"interval": "30s", "input_series": [{"series": k, "values": v} for k, v in given.items()],
+                                                          "promql_expr_test": tests}]})}, "promtool test rules tests.yaml")
+
 
 if __name__ == "__main__":
     unittest.main()

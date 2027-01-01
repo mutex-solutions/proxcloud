@@ -8,7 +8,7 @@ import re
 PORTAL_VALUES = {
     "api": {
         "extraEnv": None, "extraVolumes": None, "extraVolumeMounts": None,
-        "metrics": ("enabled", "port", "existingSecret", "tlsSecret", "from", "serviceMonitor"),
+        "metrics": ("enabled", "port", "existingSecret", "tlsSecret", "from", "serviceMonitor", "prometheusRule"),
         "tracing": ("endpoint", "headersSecret", "caSecret", "sampler", "samplerArg"),
         "projectMetrics": ("enabled",),
         "vaultNative": ("enabled", "existingSecret", "allowedSources", "loadBalancerIP", "oidcSecret", "oidcCASecret"),

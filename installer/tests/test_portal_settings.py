@@ -62,8 +62,8 @@ class PortalSettings(unittest.TestCase):
         self.refused("needs PROXCLOUD_PLATFORM_ENABLED", values=values)
 
     def test_monitoring_values(self):
-        api = {"metrics": {"enabled": True, "existingSecret": "scrape-token", "tlsSecret": "scrape-tls"},
-               "projectMetrics": {"enabled": True}, "tracing": {"endpoint": "https://collector.example.org", "headersSecret": "otel"}}
+        guide = (INSTALLER.parent / "docs/monitoring.md").read_text().split("### Helm\n", 1)[1]
+        api = yaml.safe_load(guide.split("```yaml\n", 1)[1].split("```", 1)[0])["api"]
         self.assertEqual(problem(values={"api": api}), "")
         self.refused("v0.20.0 or later", values={"api": api}, release="v0.19.1")
         self.refused("existingSecret", values={"api": {"metrics": {"enabled": True}}})

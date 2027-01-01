@@ -14,6 +14,7 @@ import time as real
 METRICS, OPERATOR, CUSTOMER_A, CUSTOMER_B = ("token-of-" + who for who in ("the-metrics-listener", "the-operator", "customer-a", "customer-b"))
 A, B, ORGANIZATION = "a" * 24, "b" * 24, "c" * 24
 PROVIDER = "d" * 24
+RESOURCES = {"DATABASE_CLUSTER": ("database", "database"), "KUBERNETES_CLUSTER": ("cluster", "cluster"), "LOAD_BALANCER": ("loadbalancer", "load_balancer")}
 
 
 class Lab:
@@ -243,7 +244,13 @@ proxcloud_scheduled_task_last_run_timestamp_seconds{{task="minutelyCharge"}} {la
         if rest == "resources/counts":
             return self.answer(200, {})
         if rest.startswith("resource?type="):
-            return self.answer(200, [self.row(i) for i, v in lab.servers.items() if v["project"] == project] if rest.endswith("=SERVER") else [])
+            kind = rest.partition("=")[2]
+            if kind == "SERVER":
+                return self.answer(200, [self.row(i) for i, v in lab.servers.items() if v["project"] == project])
+            if project == A and kind in RESOURCES and lab.fault != "only servers":
+                field, label = RESOURCES[kind]
+                return self.answer(200, [{"id": label, "data": {field: {"status": "READY"}}}])
+            return self.answer(200, [])
         if rest == "cloud":
             lab.count += 1
             if body["type"] == "NETWORK":
@@ -281,6 +288,9 @@ proxcloud_scheduled_task_last_run_timestamp_seconds{{task="minutelyCharge"}} {la
         lab, out = self.lab, "proxcloud_truncated 0\n"
         if lab.has("off"):
             return self.answer(404)
+        if project == A and lab.fault != "only servers":
+            for _, kind in RESOURCES.values():
+                out += f'proxcloud_resource_state{{project_id="{project}",resource_id="{kind}",region="r",type="{kind}",state="running"}} 1\n'
         for name, server in lab.servers.items():
             if server["project"] != project:
                 continue
@@ -289,5 +299,7 @@ proxcloud_scheduled_task_last_run_timestamp_seconds{{task="minutelyCharge"}} {la
             if server["status"] != "BUILD":
                 out += f'proxcloud_resource_state{{{labels},type="server",state="{state}"}} 1\n'
             if server["status"] == "ACTIVE":
-                out += f'proxcloud_server_cpu_usage_ratio{{{labels}}} {0.9 if lab.has("load") else 0.01}\n'
+                out += f'proxcloud_server_cpu_usage_ratio{{{labels}}} {0.9 if lab.has("load") or lab.fault == "CPU stuck high" else 0.01}\n'
+                if lab.fault != "no memory figures":
+                    out += f'proxcloud_server_memory_used_bytes{{{labels}}} 536870912\nproxcloud_server_memory_total_bytes{{{labels}}} 1073741824\n'
         return self.answer(200, text=out)

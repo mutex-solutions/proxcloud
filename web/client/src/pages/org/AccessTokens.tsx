@@ -104,11 +104,12 @@ function CreateDialog({ pid, account, refresh, close, onDisabled }: {
   const [secret, setSecret] = useState("")
   const api = new URL(config.apiUrl, window.location.origin).href.replace(/\/$/, "")
   const metrics = useUIMenu(pid).data?.projectMetrics === true
+  const canCreate = !pending && !!name.trim() && (level !== "metrics" || metrics)
   const mcp = api.replace(/\/api\/v1$/, "") + "/mcp"
 
   // Keep the one-time response out of the query and mutation caches. Closing unmounts this dialog.
   async function create() {
-    if (pending || !name.trim()) return
+    if (!canCreate) return
     setPending(true)
     setError("")
     try {
@@ -152,6 +153,7 @@ function CreateDialog({ pid, account, refresh, close, onDisabled }: {
               <div className="grid grid-cols-1 gap-2 text-sm">
                 <p className="wrap-anywhere">Save the token in <code>/etc/prometheus/proxcloud-token</code> on your Prometheus server, in a file that only Prometheus can read. Then add this job to <code>prometheus.yml</code>:</p>
                 <Snippet label="Prometheus job" text={prometheusJob(`${api}/project/${encodeURIComponent(pid)}/metrics`)} />
+                <p>If <code>prometheus.yml</code> already has <code>scrape_configs</code>, add only the job under that key.</p>
                 <p><Link className="underline" to="/docs/guides/project-metrics" target="_blank" rel="noopener noreferrer">Project metrics guide</Link></p>
               </div>
             ) : <div className="grid grid-cols-1 gap-2 text-sm">
@@ -179,7 +181,7 @@ function CreateDialog({ pid, account, refresh, close, onDisabled }: {
             {error && <p role="alert" className="text-sm text-destructive-text wrap-anywhere">{error}</p>}
             <DialogFooter>
               <Button type="button" variant="outline" disabled={pending} onClick={close}>Cancel</Button>
-              <Button type="submit" disabled={pending || !name.trim()}>{pending ? "Creating…" : "Create token"}</Button>
+              <Button type="submit" disabled={!canCreate}>{pending ? "Creating…" : "Create token"}</Button>
             </DialogFooter>
           </form>
         )}

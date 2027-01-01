@@ -1149,8 +1149,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(time() - max by (site, provider_id) (proxcloud_provider_metering_clock_timestamp_seconds{site=\"$site\"})) * on (site, provider_id) group_left (name, region) max by (site, provider_id, name, region) (proxcloud_provider_info{site=\"$site\"}) or max by (site, provider_id, name, region) (proxcloud_provider_info{site=\"$site\"}) * 0 - 1",
-          "legendFormat": "{{name}} ({{region}})",
+          "expr": "(time() - max by (site, provider_id) (proxcloud_provider_metering_clock_timestamp_seconds{site=\"$site\"})) or group by (site, provider_id) (proxcloud_provider_info{site=\"$site\"}) * 0 - 1",
+          "legendFormat": "{{provider_id}}",
           "instant": true,
           "range": false
         }
@@ -1227,8 +1227,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(time() - max by (site, provider_id) (proxcloud_provider_unproved_oldest_timestamp_seconds{site=\"$site\"})) * on (site, provider_id) group_left (name, region) max by (site, provider_id, name, region) (proxcloud_provider_info{site=\"$site\"})",
-          "legendFormat": "{{name}} ({{region}})"
+          "expr": "time() - max by (site, provider_id) (proxcloud_provider_unproved_oldest_timestamp_seconds{site=\"$site\"})",
+          "legendFormat": "{{provider_id}}"
         }
       ],
       "fieldConfig": {

@@ -63,8 +63,11 @@ func TestServerUseStore(t *testing.T) {
 	if repo.SaveServerUse(ctx, []cloud.ServerUse{serverUse("p", "1", "a", 0)}) == nil {
 		t.Error("saved without a table")
 	}
-	if _, err := repo.ServerUseOf(ctx, "p", nil); err == nil {
+	if _, err := repo.ServerUseOf(ctx, "p", serversOf(serverUse("p", "1", "a", 0))); err == nil {
 		t.Error("read without a table")
+	}
+	if rows, err := repo.ServerUseOf(ctx, "p", []cloud.CloudResource{{Type: cloud.TypeDatabaseCluster}}); err != nil || len(rows) != 0 {
+		t.Errorf("non-server scrape tried to read samples: %v", err)
 	}
 	var wg sync.WaitGroup
 	for range 4 { // replicas that start together

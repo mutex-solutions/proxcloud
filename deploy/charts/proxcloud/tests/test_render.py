@@ -337,7 +337,7 @@ class PortalChart(unittest.TestCase):
         self.assertEqual(endpoint["scheme"], "http")
         self.assertNotIn("tlsConfig", endpoint)
         # The alerts and the dashboard look for these, as scrape.yaml sets them.
-        self.assertEqual({r["targetLabel"]: r["replacement"] for r in endpoint["relabelings"]}, {"job": "proxcloud-api", "site": "pc-test"})
+        self.assertEqual({r["targetLabel"]: r["replacement"] for r in endpoint["relabelings"]}, {"job": "proxcloud-api", "site": "pc-test/regression"})
 
     def test_monitoring_rules_are_the_shipped_file(self):
         metrics = {"enabled": True, "existingSecret": "scrape-token"}

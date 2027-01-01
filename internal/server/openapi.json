@@ -10878,10 +10878,10 @@
   "/api/v1/platform-configuration/default": {
    "get": {
     "operationId": "getPlatformConfigurationDefault",
-    "description": "Public, with optional bearer. Anonymous callers receive the public DTO without regions; a configured answer may carry redirectUrl instead of data.",
+    "description": "Public, with optional bearer. Anonymous callers receive the public DTO without regions. A site without a default configuration returns its onboarding URL.",
     "responses": {
      "200": {
-      "description": "Default platform configuration, or a redirectUrl when none is configured and project metrics are off. regions is present only for an authenticated caller.",
+      "description": "Default platform configuration, or a redirectUrl when none is configured. Project metrics availability is reported independently of onboarding. regions is present only for an authenticated caller.",
       "headers": {
        "X-Proxcloud-Api-Level": {
         "$ref": "#/components/headers/ApiLevel"
@@ -10910,7 +10910,13 @@
            "properties": {
             "redirectUrl": {
              "type": "string",
-             "description": "Admin onboarding URL returned when no default configuration is stored and project metrics are off."
+             "description": "Admin onboarding URL returned when no default configuration is stored."
+            },
+            "data": {
+             "type": "object",
+             "required": ["projectMetrics"],
+             "properties": {"projectMetrics": {"type": "boolean", "const": true}},
+             "description": "Present only when project metrics are enabled. Does not replace the onboarding redirect."
             }
            }
           }
@@ -16099,7 +16105,7 @@
     "operationId": "getProjectByIdMetrics",
     "tags": ["project"],
     "summary": "Scrape the last known resource states of one project",
-    "description": "Optional, free Prometheus scrape. Requires project:cloud_resource:read. A metrics token opens only this route; read, manage and full tokens also work. Reads the portal's stored servers, databases, clusters and load balancers, not the providers. Includes available database disk readings, cluster node counts, and the CPU, memory and uptime of running servers as the state sync last read them. Accepts suspended projects. Each API replica allows 10 scrapes per minute per token (otherwise per subject), burst 5. It reads and formats up to 8 scrapes at once. Writing the response has a separate five-second deadline and does not hold a scrape slot.",
+    "description": "Optional, free Prometheus scrape. Requires project:cloud_resource:read. A metrics token opens only this route; read, manage and full tokens also work. Reads the portal's stored servers, databases, clusters and load balancers, not the providers. Includes available database disk readings, cluster node counts (desired counts only for fixed-size groups), and the CPU, memory and uptime of running servers as the state sync last read them. Accepts suspended projects. Each API replica allows 10 scrapes per minute per token (otherwise per subject), burst 5. It reads and formats up to 8 scrapes at once. Writing the response has a separate five-second deadline and does not hold a scrape slot.",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}
     ],
