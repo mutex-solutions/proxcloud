@@ -2,12 +2,14 @@ package sandbox
 
 import "time"
 
+const FunctionBuildpacksMethod = "buildpacks"
+
 // FunctionBuildJob identifies one create-only pod. It carries no user
 // environment, archive URL, pull secret or push credential.
 type FunctionBuildJob struct {
 	ProjectID, ServiceID, FunctionID, BuildID, AttemptID string
 	RegistryID, Destination, Commit, RootDir, Dockerfile string
-	PodUID                                               string
+	PodUID, BuildMethod                                  string
 	DispatchedAt                                         time.Time
 }
 

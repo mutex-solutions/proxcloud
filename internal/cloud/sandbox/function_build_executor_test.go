@@ -2,13 +2,16 @@ package sandbox
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 )
 
 type functionBuildFake struct {
@@ -54,7 +57,13 @@ func (f *functionBuildFake) MergePatchCore(_ context.Context, _, _, _ string, pa
 	f.patch = patch
 	return nil
 }
-func (f *functionBuildFake) PodLogPrefix(context.Context, string, string, string, int) (string, bool, error) {
+func (f *functionBuildFake) PodLogPrefix(_ context.Context, _, _, stage string, limit int) (string, bool, error) {
+	if limit != BuildStageLogBytes {
+		return "", false, errors.New("wrong log limit")
+	}
+	if stage == "run-image" || stage == "creator" {
+		return stage + " failed\x1b\r\nAuthorization: Bearer sentinel\n", false, nil
+	}
 	return "token=fixture\x1b\r\n", false, nil
 }
 func setupFunctionBuild() (FunctionBuildJob, FunctionBuildSite, *Service, *functionBuildFake) {
@@ -106,6 +115,19 @@ func TestFunctionBuildChartFence(t *testing.T) {
 		}
 	}
 }
+func TestFunctionBuildLegacyPodUnchanged(t *testing.T) {
+	j, site, _, _ := setupFunctionBuild()
+	raw, err := json.Marshal(functionBuildPod(site, j, 10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Fingerprint the pre-Buildpacks manifest, including Kaniko flags and mounts.
+	const want = "3f3952cd3e068f8234fbaef4abbcdd2be6dd1e496dcc0c13dcd8ab9839fcf961"
+	if got := fmt.Sprintf("%x", sha256.Sum256(raw)); got != want {
+		t.Fatalf("legacy pod changed: sha256 %s, want %s\n%s", got, want, raw)
+	}
+}
+
 func TestFunctionBuildDispatch(t *testing.T) {
 	j, v, ss, f := setupFunctionBuild()
 	const link = "https://codeload.github.com/fixture?token=private-fixture"

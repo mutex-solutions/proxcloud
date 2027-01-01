@@ -126,6 +126,58 @@ func TestArchiveLinksStayInside(t *testing.T) {
 		t.Fatal("accepted a Dockerfile outside the source")
 	}
 }
+
+// A Buildpacks source needs its context directory, never a Dockerfile; every other rule of the archive stays.
+func TestBuildpacksArchive(t *testing.T) {
+	const top = "owner-repo-7fd1a60/"
+	source := []tar.Header{
+		{Name: top + "api/package.json", Typeflag: tar.TypeReg, Mode: 0664, Size: 4},
+		{Name: top + "api/start", Typeflag: tar.TypeReg, Mode: 0775, Size: 4},
+		{Name: top + "api/current", Typeflag: tar.TypeSymlink, Mode: 0777, Linkname: "start"},
+		{Name: top + "file", Typeflag: tar.TypeReg, Mode: 0664, Size: 4},
+		{Name: top + "latest", Typeflag: tar.TypeSymlink, Mode: 0777, Linkname: "api"},
+	}
+	stage := func(dir, rootDir string, more ...tar.Header) error {
+		return extract(bytes.NewReader(packed(t, append(source[:len(source):len(source)], more...)...)), dir, rootDir, "", 1<<20, 20)
+	}
+	for _, rootDir := range []string{"", "api"} {
+		dir := t.TempDir()
+		if err := os.Chmod(dir, 0775|os.ModeSetgid); err != nil { // as a volume with fsGroup
+			t.Fatal(err)
+		}
+		if err := stage(dir, rootDir); err != nil {
+			t.Fatal(rootDir, err)
+		}
+		if to, err := os.Readlink(filepath.Join(dir, "source/api/current")); err != nil || to != "start" {
+			t.Fatal(to, err)
+		}
+		for name, want := range map[string]os.FileMode{"api": 0755, "api/start": 0755, "api/package.json": 0644} {
+			if st, err := os.Stat(filepath.Join(dir, "source", name)); err != nil || st.Mode()&(os.ModePerm|os.ModeSetgid) != want {
+				t.Fatal(name, st, err)
+			}
+		}
+	}
+	for _, rootDir := range []string{"missing", "file", "latest", "../", "/api", "."} {
+		if stage(t.TempDir(), rootDir) == nil {
+			t.Fatal("accepted context", rootDir)
+		}
+	}
+	for _, more := range []tar.Header{
+		{Name: top + "out", Typeflag: tar.TypeSymlink, Mode: 0777, Linkname: "../.."},
+		{Name: top + "hard", Typeflag: tar.TypeLink, Linkname: top + "file"},
+	} {
+		if stage(t.TempDir(), "", more) == nil {
+			t.Fatal("accepted", more.Name)
+		}
+	}
+	link := "https://codeload.github.com/owner/repo/legacy.tar.gz/commit"
+	if err := Fetch(t.Context(), link, t.TempDir(), "", ""); err != invalid {
+		t.Fatal("a Dockerfile build started without a Dockerfile path", err)
+	}
+	if FetchBuildpacks(t.Context(), "https://example.org/file", t.TempDir(), "") != invalid {
+		t.Fatal("accepted another source host")
+	}
+}
 func TestArchiveURL(t *testing.T) {
 	if !ValidURL("https://codeload.github.com/owner/repo/legacy.tar.gz/commit?token=fixture") {
 		t.Fatal("valid URL rejected")

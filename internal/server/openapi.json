@@ -18639,6 +18639,55 @@
     }
    }
   },
+  "/api/v1/admin/platform/bom": {
+   "get": {
+    "summary": "Read the embedded platform bill of materials",
+    "description": "Requires admin:service:read. Returns the current BOM unless sha256 selects another embedded BOM. Buildpacks pins do not indicate site enablement.",
+    "parameters": [{"name": "sha256", "in": "query", "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}],
+    "responses": {
+     "200": {"description": "The embedded BOM and the hash of its file.", "content": {"application/json": {"schema": {
+      "type": "object", "required": ["data"], "properties": {"data": {
+       "type": "object", "required": ["sha256", "release", "images"], "properties": {
+        "sha256": {"type": "string"}, "release": {"type": "string"},
+        "images": {"type": "object", "description": "Buildpacks images are a pair of linux/amd64 mirrors pinned by version and manifest digest.",
+         "dependentRequired": {"buildpacksBuilder": ["buildpacksRun"], "buildpacksRun": ["buildpacksBuilder"]},
+         "properties": {"buildpacksBuilder": {"type": "string"}, "buildpacksRun": {"type": "string"}}
+        }
+       }
+      }}
+     }}}},
+     "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/admin/platform/installations/{id}": {
+   "put": {
+    "summary": "Save platform installation settings (admin:service:manage)",
+    "description": "Send the installation name, revision and full spec. Enabling Buildpacks requires shared placement, Functions, GitHub builds with shared-node consent, the managed registry and both Buildpacks images pinned in the installed BOM. Saving clears build qualification. Apply again before new builds can start.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "required": ["name", "rev", "spec"], "properties": {
+      "name": {"type": "string"}, "rev": {"type": "integer"},
+      "spec": {"type": "object", "properties": {
+       "sandbox": {"type": "object", "properties": {
+        "functions": {"type": "object", "properties": {
+         "enabled": {"type": "boolean"},
+         "builds": {"type": "object", "properties": {
+          "enabled": {"type": "boolean"}, "acknowledgeSharedNode": {"type": "boolean"},
+          "registryMirrors": {"type": ["array", "null"], "items": {"type": "string"}, "maxItems": 4},
+          "buildpacks": {"type": "boolean", "default": false, "description": "Allow Buildpacks in addition to Dockerfile builds at this installation."}
+         }}
+        }}
+       }}
+      }}
+     }
+    }}}},
+    "responses": {
+     "200": {"description": "Updated installation and settings."},
+     "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/api/v1/admin/platform/installations/{id}/github-builds/manifest": {
    "post": {
     "summary": "Start GitHub builds App registration",

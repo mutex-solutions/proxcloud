@@ -52,6 +52,7 @@ HOLDS = "deploy/platform/upstream-holds.json"
 HOLD_DAYS, HOLD_DAYS_FIX = 90, 30
 OURS = "ghcr.io/mutex-solutions/"
 MIRROR = OURS + "charts-mirror"
+BUILDPACKS = OURS + "proxcloud-buildpacks-"
 HUB, HUB_MIRROR = "registry-1.docker.io", "mirror.gcr.io"
 MAX_REPORT = 30000  # two of them have to fit into the 65536 characters of an issue
 
@@ -283,6 +284,19 @@ ROWS = (
     Row("packer-plugin-proxmox", "github:hashicorp/packer-plugin-proxmox", 1, (key("packer_plugin_proxmox"),)),
 )
 
+
+def rows_for(bom_text):
+    # A BOM without Buildpacks has neither pin. Once it names either, require both.
+    if not re.search(r"^  buildpacks(?:Builder|Run):", bom_text, re.M):
+        return ROWS
+    return ROWS + tuple(Row("buildpacks-" + kind, "oci:docker.io/paketobuildpacks/" + kind + "-jammy-full", 0,
+                            (image(BUILDPACKS + kind, BOM),), match=r"\d+\.\d+\.\d+") for kind in ("builder", "run"))
+
+
+def own_build(ref):
+    return ref.startswith(OURS) and not ref.startswith((MIRROR + "/", BUILDPACKS))
+
+
 # Images in which Trivy finds neither an OS nor a package list, so that a scan of them says nothing.
 UNREADABLE = {name: "one C program without package data" for name in ("pause", "busybox", "busybox-keycloak")}
 
@@ -433,7 +447,8 @@ def uncovered(root, rows):
                     end = start + len(item["ref"])
                 things.append((start, end, item["ref"]))
         for start, end, name in things:
-            if name in copied or (name.startswith(OURS) and not name.startswith(MIRROR + "/")) or (path == INSTALLER and OURS in text[start:end]):
+            # RFC 2606: nothing is published under .invalid, such a name is a placeholder (the buildpack layouts).
+            if name in copied or own_build(name) or re.match(r"[\w.-]+\.invalid/", name) or (path == INSTALLER and OURS in text[start:end]):
                 continue
             if not ({name, re.split("[:@]", name)[0]} & set(NO_ROW) or any(a < end and start < b for a, b in spans)):
                 missing.append("%s line %d: %s" % (path, raw.count("\n", 0, start) + 1, name))
@@ -615,8 +630,15 @@ def judge_version(entry, listed, up):
             name, _, digest = ref.partition("@")
             if ":" not in name.rpartition("/")[2]:  # For a digest-only ref, version is the documented tag.
                 name += ":" + pinned
-            if digest and up.resolve(name)["digest"] != digest:
-                entry["rebuilt"], entry["since"] = up.resolve(name)["digest"], up.created(name)
+            if not digest:
+                continue
+            key = "digest"
+            if name.startswith(BUILDPACKS):
+                # We mirror only linux/amd64. Compare with that upstream manifest, not the tag's index.
+                name, key = row.source.removeprefix("oci:") + ":" + pinned, "platform"
+            current = up.resolve(name)[key]
+            if current != digest:
+                entry["rebuilt"], entry["since"] = current, up.created(name)
 
 
 # ---- images
@@ -732,7 +754,7 @@ def verdict(entry, holds, today):
     if entry.get("errors"):
         return "unreadable", "; ".join(entry["errors"])
     images = entry.get("images", ())
-    ours = any(i["ref"].startswith(OURS) and i["fixable"] for i in images)  # our build: a fix needs no upstream release
+    ours = any(own_build(i["ref"]) and i["fixable"] for i in images)  # our build: a fix needs no upstream release
     if not (entry["newer"] or entry["rebuilt"] or ours):
         return "current", ""
     hold = holds.get((entry["row"].name, entry["version"]))
@@ -750,12 +772,13 @@ def check(root, up, trivy=None, chart_text=render, scanner=None, now=None, worke
     now = now or datetime.now(timezone.utc)
     bom_text = (Path(root) / BOM).read_text(encoding="utf-8")
     release = bv.parse_bom(bom_text)[0]
+    rows = rows_for(bom_text)
     holds = holds_of(root, older)
     with tempfile.TemporaryDirectory() as folder:
         published, problems = published_charts(root, up, folder)
         for tree in (root, *published):
-            problems += ["no row in bom_upstream.py: %s%s" % ("" if tree == root else "published ", thing) for thing in uncovered(tree, ROWS)]
-        entries = pins((root, *published), ROWS, older)
+            problems += ["no row in bom_upstream.py: %s%s" % ("" if tree == root else "published ", thing) for thing in uncovered(tree, rows)]
+        entries = pins((root, *published), rows, older)
     scanner = scanner or (lambda ref: scan(ref, up, trivy, now=now))
 
     def attempt(entry, work):

@@ -27,7 +27,7 @@ func archiveBuildLogs(stages []sandbox.BuildLogStage) ([]buildLog, bool) {
 	complete := len(stages) > 0
 	for _, s := range stages {
 		switch s.Phase {
-		case "fetch", "kaniko", "prepare-output", "push":
+		case "fetch", "kaniko", "run-image", "creator", "prepare-output", "push":
 		default:
 			continue
 		}

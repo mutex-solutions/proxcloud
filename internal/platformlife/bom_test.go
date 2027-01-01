@@ -321,6 +321,35 @@ func TestFunctionFetchPin(t *testing.T) {
 	}
 }
 
+func TestBuildpacksPins(t *testing.T) {
+	const repo = ownRepo + "proxcloud-buildpacks-"
+	builder := repo + "builder:0.3.745@sha256:" + strings.Repeat("a", 64)
+	run := repo + "run:0.1.282@sha256:" + strings.Repeat("b", 64)
+	b := embedded(t)
+	for _, tc := range []struct{ builder, run, problem string }{
+		{"", "", ""}, // older BOMs
+		{builder, run, ""},
+		{"", run, "buildpacksBuilder"},
+		{builder, "", "buildpacksRun"},
+		{run, builder, "buildpacksBuilder"},
+		{builder, strings.Replace(run, ownRepo, "ghcr.io/other/", 1), "buildpacksRun"},
+		{strings.Replace(builder, "0.3.745", "latest", 1), run, "buildpacksBuilder"},
+		{builder, strings.Replace(run, "0.1.282", "0.1", 1), "buildpacksRun"},
+		{repo + "builder:0.3.745@pending", run, "buildpacksBuilder"},
+		{builder, repo + "run:0.1.282", "buildpacksRun"},
+		{builder[:len(builder)-1], run, "buildpacksBuilder"},
+	} {
+		pins, err := Parse(fmt.Appendf(nil, "images:\n  buildpacksBuilder: %q\n  buildpacksRun: %q\n", tc.builder, tc.run))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Images.BuildpacksBuilder, b.Images.BuildpacksRun = pins.Images.BuildpacksBuilder, pins.Images.BuildpacksRun
+		if err := b.Validate(); (err == nil) != (tc.problem == "") || err != nil && !strings.Contains(err.Error(), "images."+tc.problem) {
+			t.Errorf("builder %q, run %q: %v, want problem %q", tc.builder, tc.run, err, tc.problem)
+		}
+	}
+}
+
 func TestValidate(t *testing.T) {
 	const sha = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	cases := []struct {

@@ -15,6 +15,7 @@ import (
 // build/import probe is not evidence for function builds. No built-in fetch pin.
 type FunctionBuildSite struct {
 	RegistryHost, RegistryAddress, PlatformPrefix, FetchImage string
+	BuildpacksBuilder, BuildpacksRun                          string
 	Mirrors                                                   []string
 }
 

@@ -787,6 +787,53 @@ or `vX.Y.Z-rc.N` tag. Check the tag's manifest digest; for release tags, also ve
 Do not use a local image ID, an arbitrary manual tag or `pending`. The BOM release gate compares the tag
 and digest with the registry. A pin supplies the helper; it does not qualify a site or enable builds.
 
+**Function Buildpacks mirrors.** These are third-party images, not `docker.yml` builds. The optional BOM
+pins are a pair. Their tags are the upstream versions, not the portal version:
+
+| BOM key | Upstream (`docker.io/paketobuildpacks/`) | Mirror (`ghcr.io/mutex-solutions/`) |
+|---|---|---|
+| `images.buildpacksBuilder` | `builder-jammy-full` | `proxcloud-buildpacks-builder` |
+| `images.buildpacksRun` | `run-jammy-full` | `proxcloud-buildpacks-run` |
+
+1. Review both `version@sha256:…` inputs in [`mirror_function_buildpacks.sh`](../.github/scripts/mirror_function_buildpacks.sh)
+   together. Use the **linux/amd64 manifest**, not the index or `latest`. Check the builder's declared run image,
+   stack, lifecycle, supported platform API, buildpack versions and order against the worker. For example, builder
+   `0.3.745` (lifecycle `0.21.32`, API `0.15`, user `1001:1000`) and run `0.1.282` (user `1002:1000`) share the
+   Jammy Full stack. Metadata alone does not qualify them. Before copying, use the [qualification Pod](../test/function-builds/buildpacks-pod.yaml)
+   on a fenced gVisor worker with a trusted Node fixture and then a Maven fixture. Use a fresh Pod and inputs
+   for each run. Check dependency writes, non-root local OCI export and a separate scoped push. Deploy each
+   digest as a Function and invoke it on the configured port. Measure cold and warm time to first start (under
+   four minutes), verified duration, wall time (under 30 minutes), worker image disk and ephemeral use (10 GiB
+   with 1 CPU and 2 GiB memory). Measure the Java fixture's minimum passing runtime memory, starting at 1024 MiB.
+   Do not publish a pair that needs weaker isolation.
+2. Review redistribution before publishing. The [builder](https://github.com/paketo-buildpacks/builder-jammy-full),
+   [stack](https://github.com/paketo-buildpacks/jammy-full-stack) and [lifecycle](https://github.com/buildpacks/lifecycle)
+   sources use [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0), not an image-wide license. Copy unchanged
+   so embedded licenses and notices remain intact. Check the buildpack and dependency inventories and Ubuntu
+   package copyrights (`/usr/share/doc/*/copyright`); include required licenses, notices and corresponding source
+   or source offers not already supplied with the images in the release materials. Stop if any are missing.
+3. On a dedicated, approved release runner with Docker, Bash and `jq`, run the reviewed script directly, one
+   publisher at a time. Set `DOCKER_CONFIG` to a temporary directory containing only the runner's GHCR login
+   for the two packages. Do not pass credentials on the command line. No workflow dispatch or local build is needed.
+
+   ```sh
+   bash .github/scripts/mirror_function_buildpacks.sh copy
+   ```
+
+   The pinned `crane` checks both upstream tags, copies by digest without replacing a tag, and reads back each
+   destination. If a tag has different content, stop. Do not retag it. Make **both** packages public, then run
+   on a clean client without a registry login:
+
+   ```sh
+   bash .github/scripts/mirror_function_buildpacks.sh verify
+   ```
+
+4. Only after anonymous verification, put **both** output lines under `images:` in `deploy/platform/platform-bom.yaml`.
+   `bom_verify.py` compares the served tags with the pins; `bom_upstream.py` watches both upstream releases and
+   scans the mirrored digests. A new version or rebuilt upstream manifest requires review and requalification
+   of the pair and the worker's order, never an automatic refresh. Keep previous tags and manifests public for
+   installations that still use earlier BOMs. Do not edit those BOMs. Pins alone do not enable builds.
+
 The API image knows its version: `docker.yml` passes the build argument `REVISION` (the tag on a tag, else the
 commit), the Go build stamps it into `internal/version`, and `proxcloud-api version` prints `0.17.0`, `0.17.0-rc.1`
 or `0.17.0-dev+<7-char-sha>`. Before the scan and the push, the build runs that command and fails when the answer is

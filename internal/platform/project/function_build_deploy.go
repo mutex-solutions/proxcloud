@@ -9,8 +9,10 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/githubapp"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 var errBuildDeferred = errors.New("function build not ready for this transition")
@@ -112,12 +114,27 @@ func (b *buildRecord) bindDeployment(fn, observed *functionDoc, dep *functionDep
 	dep.BuildID, dep.Commit = b.ID, b.Commit
 	return true
 }
+
+// A Buildpacks image starts through its own launcher, which sets up the
+// language runtime and picks the process. A command replaces that launcher and
+// args change what it starts, so neither goes with such a source. A Dockerfile
+// source, or none, takes both.
+func validateFunctionBuildLauncher(source *buildSource, spec function.Spec) error {
+	if source != nil && source.BuildMethod == sandbox.FunctionBuildpacksMethod && (len(spec.Command) > 0 || len(spec.Args) > 0) {
+		return httpx.BadRequest("source: a function built with Buildpacks starts with its image's launcher: remove command and args")
+	}
+	return nil
+}
 func (h *Handler) deployBuild(ctx context.Context, fn *functionDoc, b *buildRecord) error {
 	if err := pgdoc.RejectInheritedTransaction(ctx); err != nil {
 		return err
 	}
 	if !b.matches(fn) || b.State != functionBuildBuilt || fn.DeployingID != "" || b.digestImage() == "" {
 		return errBuildDeferred
+	}
+	// bindDeployment claims only these same settings and source.
+	if err := validateFunctionBuildLauncher(fn.SourceBuild, fn.Spec); err != nil {
+		return err
 	}
 	if enabled, _ := h.buildOffer(ctx, b.job()); !enabled {
 		return errBuildDeferred

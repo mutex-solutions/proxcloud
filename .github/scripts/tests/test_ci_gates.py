@@ -763,6 +763,91 @@ else:
 """
 
 
+class BuildpacksMirrorTests(unittest.TestCase):
+    pod = yaml.safe_load((ROOT / "test/function-builds/buildpacks-pod.yaml").read_text())["spec"]
+
+    def test_fetch_creates_run_mount_before_creator_exports(self):
+        fetch = self.pod["initContainers"][0]
+        self.assertIn({"name": "out", "mountPath": "/out"}, fetch["volumeMounts"])
+        with tempfile.TemporaryDirectory() as tmp:
+            for mount in fetch["volumeMounts"]:
+                Path(tmp, mount["mountPath"].lstrip("/")).mkdir()
+            with tarfile.open(Path(tmp, "archive/source.tar"), "w"):
+                pass
+            code = fetch["args"][0].replace("'/", "'")
+            subprocess.run([*fetch["command"], code], cwd=tmp, check=True)
+            self.assertTrue(Path(tmp, "out/layout.invalid/run").is_dir())
+
+    def test_fixture_output_is_moved_before_write_access_is_removed(self):
+        prepare = self.pod["initContainers"][-1]
+        code = prepare["args"][0].replace("'/out/", "'out/")
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp, "out/layout.invalid/app/result")
+            image.mkdir(parents=True)
+            index = image / "index.json"
+            index.write_text('{"manifests":[{"mediaType":"application/vnd.oci.image.manifest.v1+json"}]}')
+            alias = image / "alias"
+            alias.hardlink_to(index)
+            self.assertNotEqual(subprocess.run([*prepare["command"], code], cwd=tmp, capture_output=True).returncode, 0)
+            alias.unlink()
+            subprocess.run([*prepare["command"], code], cwd=tmp, check=True)
+            self.assertEqual(Path(tmp, "out/image/index.json").stat().st_mode & 0o777, 0o444)
+
+    @unittest.skipUnless(shutil.which("jq"), "jq required")
+    def test_only_copy_qualified_manifests_and_print_anonymously_read_pins(self):
+        script = (ROOT / ".github/scripts/mirror_function_buildpacks.sh").read_text()
+        crane = re.search(r'craneImage\s+= "([^"]+)"', (ROOT / "internal/cloud/sandbox/build.go").read_text()).group(1)
+        pins = dict(re.findall(r"\[(builder|run)\]=(\d+\.\d+\.\d+@sha256:[a-f0-9]{64})", script))
+        self.assertEqual(set(pins), {"builder", "run"})
+        fetch, pull, creator, prepare = self.pod["initContainers"]
+        push, = self.pod["containers"]
+        self.assertEqual([c["name"] for c in (fetch, pull, creator, prepare, push)],
+                         ["fetch", "run-image", "creator", "prepare-output", "push"])
+        self.assertEqual((pull["image"], push["image"]), (crane, crane))
+        for kind, ref in (("builder", creator["image"]), ("run", pull["args"][-2])):
+            self.assertEqual(ref, f"docker.io/paketobuildpacks/{kind}-jammy-full@{pins[kind].split('@')[1]}")
+        docker = '''import os, sys
+from pathlib import Path
+args = sys.argv[sys.argv.index(os.environ["CRANE"]) + 1:]
+assert ("--mount" in sys.argv) == (os.environ["MODE"] == "copy")
+kind = "builder" if "builder" in args[-1] else "run"
+tag, digest = os.environ[kind].split("@")
+src = "docker.io/paketobuildpacks/" + kind + "-jammy-full"
+dst = "ghcr.io/mutex-solutions/proxcloud-buildpacks-" + kind
+served = Path(os.environ["DOCKER_CONFIG"], kind)
+if args[0] == "copy":
+    assert "--no-clobber" in args and args[-2:] == [src + "@" + digest, dst + ":" + tag]
+    with served.open("x") as f:
+        f.write("wrong" if os.environ["FAIL"] == "readback" else digest)
+elif args[0] == "digest" and args[-1] == src + ":" + tag:
+    assert "--platform=linux/amd64" in args
+    print("wrong" if os.environ["FAIL"] == "upstream" and kind == "run" else digest)
+elif args == ["digest", dst + ":" + tag]:
+    print(served.read_text())
+else:
+    assert args[0] == "config" and args[-1] in [src + "@" + digest, dst + "@" + digest]
+    print('{"os":"linux","architecture":"amd64"}' if os.environ["FAIL"] != "arch" else '{}')
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            def invoke(mode, fail=""):
+                return run_with_fakes(script, {"docker": docker}, {"CRANE": crane, "MODE": mode, "DOCKER_CONFIG": tmp,
+                                                                 "FAIL": fail, **pins}, mode)
+
+            self.assertNotEqual(invoke("copy", "upstream").returncode, 0)
+            self.assertEqual(list(Path(tmp).iterdir()), [])  # both checked before the first copy
+            self.assertNotEqual(invoke("copy", "readback").returncode, 0)
+            self.assertNotEqual(invoke("copy").returncode, 0)  # never overwrite a different manifest
+            Path(tmp, "builder").unlink()
+            for _ in range(2):
+                result = invoke("copy")
+                self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
+            self.assertNotEqual(invoke("verify", "arch").returncode, 0)
+            result = invoke("verify")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(yaml.safe_load(result.stdout), {"buildpacks" + k.title(): f"ghcr.io/mutex-solutions/proxcloud-buildpacks-{k}:{v}"
+                                                             for k, v in pins.items()})
+
+
 class ChartPublishTests(unittest.TestCase):
     """A chart version that exists is never replaced: the same content is skipped, other content fails."""
 

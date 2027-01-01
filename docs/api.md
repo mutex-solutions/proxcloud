@@ -4196,6 +4196,10 @@ carries, its own or the one of an earlier release from 0.8.0 on
 (`deploy/platform/previous/`), which a platform that release installed stays
 on; `404 bom_unsupported` when the release carries none with that hash.
 
+For Function builds, `images.buildpacksBuilder` and `images.buildpacksRun` are
+both absent or both present as `repository:version@sha256:<manifest digest>`.
+They identify the mirrored linux/amd64 pair, not whether a site offers Buildpacks.
+
 The file pins exact versions only. A digest is the chart's OCI manifest
 digest, or for an `https://` repository the `digest` of that version in its
 `index.yaml`. A `-dev` release (main) may carry `pending` digests for
@@ -4324,13 +4328,18 @@ are several, `errors.details.problems`.
   refused while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's
   roots and `portalCA` (the save opens one TLS connection there; the Check's row `functions-portal` says the same);
   a portal that does not answer the API is not refused for it. A PUT whose `spec.sandbox` names no
-  `functions` keeps the stored block. `spec.sandbox.functions.builds` (`{enabled, acknowledgeSharedNode, registryMirrors}`)
+  `functions` keeps the stored block. `spec.sandbox.functions.builds` (`{enabled, acknowledgeSharedNode, registryMirrors, buildpacks}`)
   asks a run to qualify the site for builds of functions from GitHub ([function-build-qualification.md](function-build-qualification.md)).
   `enabled: true` also needs `acknowledgeSharedNode: true`: a build runs on a machine of the platform cluster, with gVisor as the
   one wall between a customer's Dockerfile and that machine. It needs functions on, placement `shared`, the project registry
   (`spec.registry`) and an installed BOM with sandbox chart 0.3.1 or newer and the pinned fetch helper; else the save is refused
   (`400 invalid_installation`). `registryMirrors` are at most four DNS names that builds pull public base images through:
   left out, `mirror.gcr.io`; `[]`, none. A `functions` without `builds` keeps the stored one; `builds.enabled: false` stops new builds.
+  In a supplied `builds` block, `buildpacks` is an optional boolean, off by default. Set it to `true` only with builds enabled
+  and both `images.buildpacksBuilder` and `images.buildpacksRun` pinned in the installed BOM. A build uses those pins only if
+  the site's isolation probe used the same BOM and its exact `images.functionFetch`. Set `buildpacks: false` to withdraw
+  consent for that method immediately. After either change, run Apply to qualify the site again before any new build starts,
+  including a Dockerfile build.
   Once a run built functions (`status.sandbox.functions {portalURL, portalCA,
   tokenVersion}`, `portalCA` as its sha256; the token itself is in no answer), `enabled: false` with sandboxes
   that stay is refused while the

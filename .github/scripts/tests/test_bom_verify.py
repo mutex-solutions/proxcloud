@@ -138,6 +138,16 @@ class BomVerifyTest(unittest.TestCase):
                 self.assertEqual(count, failures, lines)
                 self.assertTrue(any(ref in line for line in lines))
 
+    def test_buildpacks_checks_both_served_tags(self):
+        builder = "ghcr.io/mutex-solutions/proxcloud-buildpacks-builder:0.3.745"
+        run_image = "ghcr.io/mutex-solutions/proxcloud-buildpacks-run:0.1.282"
+        text = f'release: 0.20.0\nimages:\n  buildpacksBuilder: "{builder}@{A}"\n  buildpacksRun: "{run_image}@{B}"\n'
+        registry = Registry()
+        registry.manifests.update({builder: A, run_image: B})
+        self.assertEqual(run(text, registry, release=True)[0], 0)
+        registry.manifests.update({builder: B, run_image: A})
+        self.assertEqual(run(text, registry, release=True)[0], 2)
+
     def test_fails_closed(self):
         ref, index = "reg.test/kube-vip/kube-vip:v0.8.9", "https://charts.test/repo/index.yaml"
         cases = {
