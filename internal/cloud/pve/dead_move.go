@@ -108,7 +108,7 @@ func (s *Service) noMoveRuns(ctx context.Context, project string, rows []cloud.C
 	}
 	slices.Sort(vmids)
 	vmids = slices.Compact(vmids)
-	nodes, err := s.C.Nodes(ctx)
+	nodes, err := s.C.AllNodes(ctx)
 	if err != nil {
 		return err
 	}

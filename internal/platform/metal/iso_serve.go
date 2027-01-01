@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -31,16 +32,22 @@ func NewISO(origin, api, platformKey string, open func(ctx context.Context, proj
 	if origin == "" || api == "" || platformKey == "" {
 		return nil, errors.New("installations from an ISO need rental.isoBaseURL, the public URL of the API and an encryption key")
 	}
-	m := hmac.New(sha256.New, []byte(platformKey))
-	m.Write([]byte("proxcloud/metal-iso/v1"))
-	return &ISO{origin: strings.TrimSuffix(origin, "/"), api: strings.TrimSuffix(api, "/"), key: m.Sum(nil), open: open}, nil
+	return &ISO{origin: strings.TrimSuffix(origin, "/"), api: strings.TrimSuffix(api, "/"), key: urlKey(platformKey, "proxcloud/metal-iso/v1"), open: open}, nil
 }
 
-func (i *ISO) token(use, leaseID string) string {
-	m := hmac.New(sha256.New, i.key)
-	m.Write([]byte(use + "\x00" + leaseID))
+func urlKey(platformKey, label string) []byte {
+	m := hmac.New(sha256.New, []byte(platformKey))
+	m.Write([]byte(label))
+	return m.Sum(nil)
+}
+
+func urlToken(key []byte, a, b string) string {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(a + "\x00" + b))
 	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
+
+func (i *ISO) token(use, leaseID string) string { return urlToken(i.key, use, leaseID) }
 
 // mediaURL ends like a file name: some BMCs take nothing else for a CD.
 func (i *ISO) mediaURL(leaseID string) string {
@@ -84,18 +91,52 @@ WHERE h.site=$1 AND h.ended_at IS NULL AND h.work->>'iso' IS NOT NULL AND h.prog
 	return isoJob{}, ErrNotFound
 }
 
+// There is at most one active host per provider. Read the answer inputs and the
+// generation together so that an old token can never serve a new installation.
+func (r *Maintainer) hostISO(ctx context.Context, token string) (io.ReadSeekCloser, error) {
+	if r.Hosts == nil || r.HostMedia == nil {
+		return nil, ErrNotFound
+	}
+	var id string
+	var generation int64
+	var in HostInstall
+	err := r.Store.db.Pool.QueryRow(ctx, `SELECT h.machine_id,j.generation,h.node,h.address,m.identity->>'data_mac',h.approval->>'root_disk',h.root_hash
+FROM metal_hosts h JOIN metal_machines m ON m.id=h.machine_id JOIN metal_maintenance j ON j.machine_id=h.machine_id
+WHERE h.service_id=$1 AND h.state='installing' AND j.site=$2 AND j.ended_at IS NULL AND j.progress->>'step'=ANY($3)`,
+		r.Wiring.ServiceID, r.Wiring.Site, []string{stepHostInstallInsert, stepHostInstallBoot, stepHostInstallRun}).Scan(
+		&id, &generation, &in.Node, &in.Address, &in.MAC, &in.Disk, &in.RootHash)
+	if err != nil {
+		return nil, rowError(err)
+	}
+	if !r.HostMedia.Match(token, id, generation) {
+		return nil, ErrNotFound
+	}
+	answer, err := r.HostMedia.Answer(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	return r.HostMedia.Open(answer)
+}
+
 // ServeISO answers GET and HEAD, also for a range, from the moment the engine is asked to insert the ISO until the
 // machine is off again. Any other token is not found.
 func (r *Maintainer) ServeISO(w http.ResponseWriter, q *http.Request) {
 	token, ok := strings.CutSuffix(chi.URLParam(q, "token"), ".iso")
-	j, err := r.isoJob(q.Context(), "media", token, servingISO)
-	if !ok || errors.Is(err, ErrNotFound) {
+	if !ok || len(token) != base64.RawURLEncoding.EncodedLen(sha256.Size) {
 		http.NotFound(w, q)
 		return
 	}
-	var f *os.File
-	if err == nil {
-		f, err = r.ISO.open(q.Context(), j.project, j.media)
+	f, err := r.hostISO(q.Context(), token)
+	var j isoJob
+	if errors.Is(err, ErrNotFound) {
+		j, err = r.isoJob(q.Context(), "media", token, servingISO)
+		if errors.Is(err, ErrNotFound) {
+			http.NotFound(w, q)
+			return
+		}
+		if err == nil {
+			f, err = r.ISO.open(q.Context(), j.project, j.media)
+		}
 	}
 	if err != nil {
 		r.Log.Warn("the ISO of a metal installation cannot be served", "lease", j.lease, "err", err)

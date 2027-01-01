@@ -336,6 +336,9 @@ func run() error {
 	if err := metalStore.Ensure(ctx); err != nil {
 		return fmt.Errorf("ensure Metal lease deletion fence: %w", err)
 	}
+	esSvc := externalservice.NewService(externalservice.NewRepo(pg), enc)
+	esSvc.ClosedNodes = metalStore.ClosedNodes
+	esSvc.SignInIssuer = cfg.Auth.Main.IssuerURI
 	projectRepo.SetMetalBlockingLease(metalStore.BlockingLease)
 	go func() {
 		if err := projectRepo.EnsureIndexes(ctx); err != nil {
@@ -354,11 +357,6 @@ func run() error {
 	if err := incidentRepo.Ensure(ctx); err != nil {
 		return fmt.Errorf("ensure PVE incident records: %w", err)
 	}
-	// esSvc is created here (ahead of the admin handler) so the project handler's client cloud read
-	// endpoints (init menu / project services) can resolve external services too. It shares `enc`
-	// (declared above, near the mail gateway) so write-encrypt and read-decrypt use the same key.
-	esSvc := externalservice.NewService(externalservice.NewRepo(pg), enc)
-	esSvc.SignInIssuer = cfg.Auth.Main.IssuerURI
 	projectH := project.NewHandler(
 		projectSvc,
 		project.NewPolicy(orgPolicy),

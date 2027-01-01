@@ -1,0 +1,5 @@
+## 2026-12-31: Test and open new Proxmox nodes
+
+**What changed:** The Metal host service moves an installed server through joining and testing to open. It commits the closed node name in `metal_hosts` before the installer host may join the node. The tenant path prober runs one VM on the closed node in a throwaway EVPN network, with its own targets and verdict. The service reads the live node again before it lifts the gate. Right before that, the installer host looks as root for guests that the portal's token cannot see.
+
+**Boundary:** The portal does not join or remove a node and has no root access to it. Only this service and its test use a Proxmox client that can place on a closed node. A test whose process died stops the host, and the node stays closed. Cancelling needs every registered provider to answer and the node to be a member of none. It is refused while the installer host may be joining the node. The installer host reports a failed join only when the existing member has withdrawn the new node's SSH access and is not adding a node any more.

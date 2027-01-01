@@ -24,12 +24,14 @@
         rows: "{{ pc_c.results[0].json.data | selectattr('type', 'eq', 'node') | list }}"
       ansible.builtin.set_fact:
         pc_members: "{{ rows | map(attribute='name') | list }}"
-        pc_member_ip: "{{ rows | selectattr('name', 'ne', pc_node) | map(attribute='ip') | first }}"
+        pc_member_ip: >-
+          {{ (rows | selectattr('name', 'eq', pc_join_member) if pc_node_closed | default(false) | bool and pc_join_member is defined
+              else rows | selectattr('name', 'ne', pc_node)) | map(attribute='ip') | first }}
         pc_cluster_version: "{{ pc_c.results[1].json.data.version }}"
         pc_needs_frr: "{{ pc_c.results[2].json.data | selectattr('type', 'eq', 'evpn') | length > 0 }}"
-    # Before the join: a member whose SDN apply must wait would be half added.
+    # A closed node may have joined just before an interruption, without the SDN apply.
     - name: Check that an SDN apply harms nobody
-      when: pc_node not in pc_members
+      when: pc_node not in pc_members or pc_node_closed | default(false) | bool
       ansible.builtin.include_tasks: tasks/sdn-apply-check.yml
 
 - name: Check and join the node
@@ -68,8 +70,23 @@
       changed_when: false
     - name: Join the cluster
       when: joining
-      ansible.builtin.command: pvecm add {{ lh.pc_member_ip }} --use_ssh --link0 {{ ansible_host }}
+      # The lock lasts as long as the command, also when the SSH connection to it is lost (72-servers.yml waits for it).
+      ansible.builtin.command: flock -n /run/lock/proxcloud-join pvecm add {{ lh.pc_member_ip }} --use_ssh --link0 {{ ansible_host }}
       changed_when: true
+    - name: Keep a portal-installed node out of service until it passes its test
+      when: pc_node_closed | default(false) | bool
+      block:
+        - name: Wait for the cluster filesystem and quorum
+          ansible.builtin.shell: test -s {{ pc_etc_pve | default('/etc/pve') | quote }}/corosync.conf && pvecm status | grep -Eq '^Quorate:[[:space:]]+Yes'
+          changed_when: false
+          register: pc_quorum
+          until: pc_quorum.rc == 0
+          retries: 60
+          delay: 2
+        - name: Enable the nftables firewall
+          ansible.builtin.command: pvesh set /nodes/{{ pc_node }}/firewall/options --nftables 1
+        - name: Keep HA off the closed node
+          ansible.builtin.command: ha-manager crm-command node-maintenance enable {{ pc_node }}
     - name: Install FRR for EVPN
       when: lh.pc_needs_frr
       ansible.builtin.apt: {name: [frr, frr-pythontools], state: present, update_cache: true, cache_valid_time: 86400}
@@ -81,7 +98,7 @@
   module_defaults:
     pinned_uri: "{{ pc_pve_uri }}"
   vars:
-    joined: "{{ pc_node not in pc_members }}"
+    joined: "{{ pc_node not in pc_members or pc_node_closed | default(false) | bool }}"
   tasks:
     - name: Log in again
       ansible.builtin.include_tasks: tasks/pve-login.yml
@@ -137,6 +154,7 @@
       changed_when: false
       register: pc_ip
     - name: Read the providers
+      no_log: "{{ pc_node_closed | default(false) | bool }}"
       proxcloud_api:
         access_key: "{{ api_key.id }}"
         secret_key: "{{ api_key.secretKey }}"
@@ -153,6 +171,7 @@
           - "Before {{ pc_node }} takes servers, run this from the root of the checkout:"
           - ssh root@{{ pc_node }} "bash -s install" < installer/playbooks/files/proxcloud-gateway-nodes.sh
     - name: Re-detect capabilities
+      no_log: "{{ pc_node_closed | default(false) | bool }}"
       proxcloud_api:
         access_key: "{{ api_key.id }}"
         secret_key: "{{ api_key.secretKey }}"

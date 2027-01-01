@@ -155,3 +155,95 @@ func TestMetalSiteClassGPUs(t *testing.T) {
 		}
 	}
 }
+
+const metalHostsJSON = `"hosts": {
+  "iso": "/media/proxmox.iso", "isoSHA256": "` + sha + `", "baseURL": "http://198.51.100.10:3000",
+  "cidr": "198.51.100.0/24", "gateway": "198.51.100.1", "dns": "192.0.2.53", "domain": "pve.example", "filesystem": "zfs",
+  "sshKeys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f ops@example"],
+  "mailto": "ops@example.com", "country": "de", "keyboard": "en-us", "timezone": "Europe/Berlin", "testTarget": "192.0.2.80:443"
+ }`
+
+// withHosts puts the hosts section into the file. Without wire it has no rental either.
+func withHosts(t *testing.T, hosts string, leaveOut ...string) string {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(strings.Replace(metalSiteJSON, `"wire":`, hosts+`, "wire":`, 1)), &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range leaveOut {
+		delete(doc, k)
+	}
+	b, _ := json.Marshal(doc)
+	return string(b)
+}
+
+func TestMetalSiteHosts(t *testing.T) {
+	for _, leaveOut := range [][]string{nil, {"rental"}, {"rental", "wire"}} {
+		c, err := loadSite(t, withHosts(t, metalHostsJSON, leaveOut...))
+		if err != nil || c.MetalSite.Hosts == nil || c.MetalSite.Hosts.TestTarget != "192.0.2.80:443" || c.MetalIronicSite != "default" {
+			t.Errorf("without %v: %v", leaveOut, err)
+		}
+	}
+	for field, doc := range map[string]string{
+		"wire.bridge": withHosts(t, metalHostsJSON, "wire"), // rental needs it
+		"wire.mtu":    strings.Replace(withHosts(t, metalHostsJSON, "rental", "wire"), `{`, `{"wire": {"bridge": "vmbr9"},`, 1),
+		"engine":      withHosts(t, metalHostsJSON, "rental", "wire", "engine"),
+	} {
+		if _, err := loadSite(t, doc); err == nil || !strings.Contains(err.Error(), field+" must be") {
+			t.Errorf("%s: %v", field, err)
+		}
+	}
+	// A section that says nothing is not one that was left out.
+	for _, wire := range []string{`{}`, `{"mtu": 0}`, `{"bridge": ""}`, `{"bridge": "", "mtu": 0, "portTemplate": "", "portStorage": ""}`} {
+		file := strings.Replace(withHosts(t, metalHostsJSON, "rental", "wire"), `{`, `{"wire": `+wire+`,`, 1)
+		if _, err := loadSite(t, file); err == nil || !strings.Contains(err.Error(), "wire.bridge must be") {
+			t.Errorf("wire %s: %v", wire, err)
+		}
+	}
+	var doc map[string]map[string]any
+	if err := json.Unmarshal([]byte("{"+metalHostsJSON+"}"), &doc); err != nil {
+		t.Fatal(err)
+	}
+	key := doc["hosts"]["sshKeys"].([]any)[0].(string)
+	many := make([]string, 21)
+	for i := range many {
+		many[i] = key
+	}
+	for field, wrong := range map[string][]any{
+		"iso":        {"media/proxmox.iso"},
+		"isoSHA256":  {strings.ToUpper(sha), "abc"},
+		"baseURL":    {"ftp://198.51.100.10", "http://198.51.100.10/", "http://user@198.51.100.10"},
+		"cidr":       {"198.51.100.1/24", "2001:db8::/64", "198.51.100.0"},
+		"gateway":    {"192.0.2.1"},
+		"dns":        {"resolver.example", "fe80::1%eth0"},
+		"domain":     {"PVE.example", "pve..example", "-pve.example", "pve.example.", strings.Repeat("a.", 95) + "a"},
+		"filesystem": {"btrfs"},
+		"sshKeys":    {[]string{}, many, []string{key, "ssh-ed25519 nonsense"}, []string{`command="id" ` + key}, []string{key + "\n" + key}, []string{"# note\n" + key}},
+		"mailto":     {"ops", "Ops <ops@example.com>"},
+		"country":    {"DE", "deu"},
+		"keyboard":   {"English"},
+		"timezone":   {"Europe/Berlin\nx", "/etc/passwd"},
+		"testTarget": {"192.0.2.80", "192.0.2.80:0", "198.51.100.80:443", "[2001:db8::1]:443", "target.example:443"},
+	} {
+		good := doc["hosts"][field]
+		if good == nil {
+			t.Fatalf("no field %s", field)
+		}
+		for _, v := range append(wrong, nil) { // nil: the field is missing
+			if doc["hosts"][field] = v; v == nil {
+				delete(doc["hosts"], field)
+			}
+			b, _ := json.Marshal(doc["hosts"])
+			if _, err := loadSite(t, withHosts(t, `"hosts": `+string(b))); err == nil || !strings.Contains(err.Error(), "hosts."+field+" must be") {
+				t.Errorf("%s %q: %v", field, v, err)
+			}
+		}
+		doc["hosts"][field] = good
+	}
+	if n := len(doc["hosts"]); n != 14 {
+		t.Errorf("%d fields, 14 tried", n)
+	}
+	if _, err := loadSite(t, withHosts(t, strings.Replace(metalHostsJSON, `"iso":`, `"isos": 1, "iso":`, 1))); err == nil || !strings.Contains(err.Error(), "isos") {
+		t.Errorf("unknown field: %v", err)
+	}
+}

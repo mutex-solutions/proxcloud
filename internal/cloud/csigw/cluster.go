@@ -257,7 +257,7 @@ func (c *census) find(ctx context.Context, v *Volume) (d listedDisk, node string
 		return d, "", own.err
 	}
 	if c.nodes == nil {
-		if c.nodes, err = c.cl.Nodes(ctx); err != nil {
+		if c.nodes, err = c.cl.AllNodes(ctx); err != nil {
 			return d, "", err
 		}
 	}

@@ -72,6 +72,8 @@ type maintenanceWork struct {
 	Mark        string     `json:"mark,omitempty"`       // what the engine showed before it
 	Tries       int        `json:"tries,omitempty"`      // in this step
 	Erases      int        `json:"erases,omitempty"`     // in this maintenance
+	PowerAsked  time.Time  `json:"powerAsked,omitzero"`  // the last login check of a new node, which reads its power from the BMC
+	PowerReads  int        `json:"powerReads,omitempty"` // repeats of that check in this maintenance
 	Port        bool       `json:"port,omitempty"`       // a port VM may exist
 	Identified  bool       `json:"identified,omitempty"` // an inspection found the enrolled machine behind this BMC
 	Inspected   string     `json:"inspected,omitempty"`  // that inspection, by the engine's clock
@@ -84,6 +86,9 @@ type maintenanceWork struct {
 	Gateway     bool       `json:"gateway,omitempty"`    // and its gateway answered it
 	// Baseline is the machine's boot mode, secure boot state and firmware versions, as read after the erase.
 	Baseline map[string]string `json:"baseline,omitempty"`
+
+	InstallerStarted time.Time `json:"installerStarted,omitzero"` // when the host's one installer boot was requested
+	OffSince         time.Time `json:"offSince,omitzero"`         // first observation of the installer powered off
 }
 
 type Maintenance struct {
@@ -171,14 +176,16 @@ func (s *Store) hold(ctx context.Context, tx pgx.Tx, jobs *durablejobs.Store, w 
 	if _, err := tx.Exec(ctx, `UPDATE metal_maintenance SET ended_at=clock_timestamp() WHERE machine_id=$1 AND ended_at IS NULL`, m.MachineID); err != nil {
 		return m, err
 	}
-	address := ""
+	address := m.Address
 	if !strings.HasPrefix(m.Step, switching) {
 		if err := s.db.LockXact(ctx, "metal-agent-address:"+w.Site); err != nil {
 			return m, err
 		}
-		var err error
-		if address, err = freeAgentAddress(ctx, tx, w.Site, net); err != nil {
-			return m, err
+		if address == "" {
+			var err error
+			if address, err = freeAgentAddress(ctx, tx, w.Site, net); err != nil {
+				return m, err
+			}
 		}
 	}
 	// A leased machine was stock: an inspection has matched it behind this BMC, whose settings were fixed since then.

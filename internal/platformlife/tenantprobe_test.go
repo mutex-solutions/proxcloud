@@ -32,7 +32,8 @@ type probeEnv struct {
 	exec            []string
 	snat, vnetAlias string
 	dhcpRange       bool
-	cloneStore      string // the storage the clone was asked onto
+	cloneStore      string           // the storage the clone was asked onto
+	members         []map[string]any // rows of /cluster/status; nil: pve1 alone
 }
 
 func newProbeEnv(t *testing.T) *probeEnv {
@@ -562,10 +563,14 @@ func (f *fakePVE) probeRoutes(w http.ResponseWriter, r *http.Request, path strin
 		return false
 	}
 	switch {
+	case path == "/cluster/status" && e.members != nil:
+		data(e.members)
+	case path == "/cluster/sdn/controllers":
+		data([]pve.SDNController{{Controller: "ctl", Type: "evpn"}})
 	case path == "/cluster/resources":
 		rows := slices.Clone(f.templates)
 		for id, vm := range f.vms {
-			if name, _ := vm.cfg["name"].(string); name == ProbeVMName(inID) && !slices.ContainsFunc(rows, func(r pve.ClusterResource) bool { return r.VMID == id }) {
+			if name, _ := vm.cfg["name"].(string); strings.HasPrefix(name, ProbeVMName("")) && !slices.ContainsFunc(rows, func(r pve.ClusterResource) bool { return r.VMID == id }) {
 				tags, _ := vm.cfg["tags"].(string)
 				rows = append(rows, pve.ClusterResource{Type: "qemu", Node: "pve1", VMID: id, Name: name, Pool: pve.TemplatePool, Tags: tags})
 			}

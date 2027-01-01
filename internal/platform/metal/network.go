@@ -75,7 +75,9 @@ func (s *Store) BlockingProvider(ctx context.Context, serviceID string) (string,
 		return id, err
 	}
 	return s.held(ctx, `SELECT machine_id FROM metal_maintenance WHERE service_id=$1 AND ended_at IS NULL
-AND (port_identity IS NOT NULL OR progress->>'step' <> '`+stepQuarantined+`') ORDER BY machine_id LIMIT 1`, serviceID)
+AND (port_identity IS NOT NULL OR progress->>'step' <> '`+stepQuarantined+`')
+UNION ALL SELECT machine_id FROM metal_hosts WHERE service_id=$1 AND (closed OR state NOT IN ('open','cancelled'))
+ORDER BY machine_id LIMIT 1`, serviceID)
 }
 
 func (s *Store) networkHold(ctx context.Context, scope string, args ...any) (string, error) {

@@ -1,0 +1,26 @@
+# proxcloud-answer-v1 0123456789abcdef0123456789abcdef
+[global]
+keyboard = "en-us"
+country = "de"
+fqdn = "pve-4.pve.example"
+mailto = "ops@example.com"
+timezone = "Europe/Berlin"
+root-password-hashed = "$2a$10$......................................................"
+root-ssh-keys = [
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f ops@example",
+]
+reboot-on-error = false
+reboot-mode = "power-off"
+
+[network]
+source = "from-answer"
+cidr = "198.51.100.14/24"
+dns = "192.0.2.53"
+gateway = "198.51.100.1"
+filter.ID_NET_NAME_MAC = "*020000ab0001"
+
+[disk-setup]
+filesystem = "xfs"
+filter-match = "any"
+filter.ID_SERIAL_SHORT = "S5GXNX0T"
+filter.ID_SCSI_SERIAL = "S5GXNX0T"

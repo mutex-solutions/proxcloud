@@ -493,6 +493,75 @@ of an assignment and charge for usage before it began.
 It also tries the [gateway MAC workaround](cloud-integration.md#gateway-mac-changes-on-simple-zones) on the new node when
 applicable, including on retries; if it cannot verify the setting, it warns and continues.
 
+### Add a portal-installed Proxmox server
+
+Use this path for an EVPN cluster with OS templates. The new server needs the **same storage layout as the existing members**:
+the cluster's storage list replaces the server's own list at join. A matching filesystem alone does not create the same pools.
+Keep the installer's inventory, vault access and `generated/admin-api-key.json` on one installer host. List an existing member
+by its Proxmox name in `pve`, with root SSH. Verify the management and member SSH host keys for the account running the installer.
+Use a trusted management network: the first SSH connection to a freshly installed server accepts a new key but never a changed one.
+
+1. From `installer/`, run `make server-media INVENTORY=inventory/mysite`. The `pve_iso` and `pve_iso_sha256` pins in
+   `playbooks/group_vars/all/versions.yml` must match the cluster's major and minor release. Use the amd64 image and checksum
+   from [Proxmox](https://enterprise.proxmox.com/iso/). Allow 6 GiB free in `/var/tmp` on a member, 2 GiB there on the installer
+   and 2 GiB on each management host for the image. The command verifies the download, checks that the prepared image contains
+   one unchanged placeholder and publishes the same file on every management host. An intact set is reused.
+2. Append the printed volume and read-only mount to [the portal settings](#more-portal-settings). Put the printed `iso` and
+   `isoSHA256` in `hosts` in the [Metal site file](metal-a.md#site-file-wire-and-engine). Include the installer account's SSH
+   public key in `hosts.sshKeys`. Apply the chart settings and restart the API with the updated site file. Making the image
+   alone does not enable joins. Repeat the media step when changing release or adding a management host, and use the new
+   path and digest together. Do not remove an image still in use.
+3. Run `make servers INVENTORY=inventory/mysite` once, then enable the timer below. Without `hosts`, or with no work, it
+   exits without contacting a new server. After approval and installation, the portal closes the node to placement first.
+   The installer checks its identity and disk, uses the first member's package sources (not its subscription) and exact
+   `pve-manager` version, then runs `add-node` with HA maintenance enabled before SDN. The sources must work on the new node.
+   The new node gets its own copy of every template, also when the default storage is shared, because the test needs one there.
+   Right before opening, it looks as root for guests on the node, because the portal cannot see those outside its own pools.
+   With any guest besides the templates in `pc-templates`, the node stays closed. A successful portal test and opening end
+   maintenance. Subsequent commands include the node from `inventory/mysite/servers.yml`.
+
+On the installer host, adjust the user, checkout and inventory paths. The service account must be able to run the command
+without prompts. Save as `/etc/systemd/system/proxcloud-servers.service`:
+
+```ini
+[Unit]
+Description=Join approved Proxmox servers
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=installer
+WorkingDirectory=/opt/proxcloud/installer
+ExecStart=/usr/bin/make servers INVENTORY=inventory/mysite
+```
+
+Save as `/etc/systemd/system/proxcloud-servers.timer`:
+
+```ini
+[Unit]
+Description=Check for newly installed Proxmox servers
+
+[Timer]
+OnBootSec=60
+OnUnitInactiveSec=60
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+```
+
+Run `systemctl daemon-reload` and `systemctl enable --now proxcloud-servers.timer`. Another run against the same site exits
+while one holds the lock. Leave `generated/server-next.json` and `generated/server-next.yml` in place after an interruption:
+the next run consults the portal and resumes, including after opening. If the portal refuses the join, look for the reason
+in the output of `make servers` or `journalctl -u proxcloud-servers.service`. For a stopped server, read the reason, correct
+it and choose **Retry** in the console. You cannot cancel a server while it is joining: the command may be adding it to the
+cluster. Let `make servers` finish first. If it loses the connection to the new server during the join, it waits up to two
+minutes for the command there to end, removes the server's temporary access to the cluster, and reports the failure only when
+the existing member is not adding a node any more. If it cannot check that, the server stays in **joining** and the next run
+tries again. To abandon a half join, follow [Remove a node](#remove-a-node) with
+`make remove-node NODE=pve4 INVENTORY=inventory/mysite`, then cancel in the console. The timer never removes a member,
+reinstalls a server or controls its power.
+
 ### The certificates the installer checks
 
 The installer logs in to Proxmox with a credential that owns the cluster, and with `object_store.mode: truenas-app` to

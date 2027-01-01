@@ -39,7 +39,7 @@ combined API or media listeners.
   `quay.io/metal3-io/ironic@sha256:388c1420dcde9b7bbcb1a7ec8ce8803720becf125cc8db4b160ba9bfca67fbb6` (registry tag `release-40.0`).
   Its [immutable build source](https://github.com/metal3-io/ironic-image/tree/508c796bed1df2987de2398f7edaa4ecdb30ba75)
   selects [Ironic `3e58211d`](https://opendev.org/openstack/ironic/commit/3e58211d98f748a0ba5cd702931c0675a716e334):
-  `40.0.1.dev1` on `bugfix/40.0`, not exactly tag `40.0.0`. No Ironic patches, fork or image rebuild.
+  `40.0.1.dev1` on `bugfix/40.0`, not exactly tag `40.0.0`. No fork or image rebuild. One inspect interface is added from the package's own files, see below.
   `release-39.0` was left because its newest build keeps Python libraries with known high and critical findings that
   have a fix. Both have the same database schema: `ironic-dbsync` of 40.0 changes nothing in a database made by 39.0.
 - The [official Docker Hub MariaDB 11.8 index](https://hub.docker.com/v2/repositories/library/mariadb/tags/11.8)
@@ -130,6 +130,26 @@ enforce the same allowlist outside it or do not enable the site. NetworkPolicies
 never grant a wider exception via another policy. Use a dedicated namespace inaccessible to
 tenants. For [customers' own ISOs](metal-iso.md#allow-it-for-operators) the conductor also downloads from the
 portal: `isoServer.cidr` and `isoServer.port` allow exactly that address, and are empty by default. Do not run both packages for one site.
+
+For [new Proxmox servers](metal-a.md#site-file-wire-and-engine) (`hosts` of the portal's site file), from chart `0.1.2`:
+
+- `networks.hosts` is where the agent of such a server is. It uses the address that the server gets in the
+  management network, not one of the install network. The value opens the agent API (`6385`) and install media
+  (`8443`) from there, and the agent (`9999`) and `8443` to there. The address of the one new server as a
+  `/32` is enough. Empty by default. It may overlap the other networks, because the portal's hosts and the
+  BMCs are often in the management network too.
+- `isoServer` must lead to `hosts.baseURL`: the conductor downloads the installer there. There is one
+  `isoServer`, so use the same origin as `rental.isoBaseURL` when the site has both.
+
+With Compose, route and allow the same paths on the install network: that package has no list of source addresses.
+
+The check of such a server uses the inspect interface `proxcloud-off-only` (`files/proxcloud_inspect.py`), which the
+conductor loads at its start. The engine's own `agent` inspection switches a machine off before it starts it. This one
+asks the BMC first and refuses a machine that is on, and until the agent has answered it sends no power request but the one to
+switch on, also after an error or a timeout. Rental servers keep `agent`. With Compose, start the conductor again after
+you have taken the new files. An older package cannot work with the record of such a server: cancel a server that is on
+its way before you go back to one. Repeat `python3 deploy/tests/test_ironic_inspection.py` (needs Docker) before you change the
+engine image.
 
 ## Qualification and lifecycle
 

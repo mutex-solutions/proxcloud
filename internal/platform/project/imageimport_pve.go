@@ -12,7 +12,6 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 
@@ -74,24 +73,23 @@ func importAlso(blocked []string) func(netip.Addr) bool {
 	}
 }
 
-// pickImportNode is the node with both stores active and the most room on the disk store; ties go by name.
-func pickImportNode(disk map[string]pve.StorageNodeState, importCap pve.StorageCapability) string {
-	nodes := make([]string, 0, len(disk))
-	for n := range disk {
-		if importCap.Nodes[n].Active {
-			nodes = append(nodes, n)
+// pickImportNode chooses the open node with both stores active and the most room on the disk store; ties go by name.
+func pickImportNode(ctx context.Context, c *pve.Client, disk map[string]pve.StorageNodeState, importCap pve.StorageCapability) (string, error) {
+	nodes, err := c.Nodes(ctx) // storage inventory alone includes closed nodes
+	if err != nil {
+		return "", err
+	}
+	best := ""
+	for _, n := range nodes {
+		st, ok := disk[n.Node]
+		if !ok || n.Status != "online" || !importCap.Nodes[n.Node].Active {
+			continue
+		}
+		if best == "" || st.Avail > disk[best].Avail || st.Avail == disk[best].Avail && n.Node < best {
+			best = n.Node
 		}
 	}
-	sort.Slice(nodes, func(i, j int) bool {
-		if disk[nodes[i]].Avail != disk[nodes[j]].Avail {
-			return disk[nodes[i]].Avail > disk[nodes[j]].Avail
-		}
-		return nodes[i] < nodes[j]
-	})
-	if len(nodes) == 0 {
-		return ""
-	}
-	return nodes[0]
+	return best, nil
 }
 
 // spoolImage reads a body of unstated size to a temporary file, since PVE takes no upload without a length. The caller
@@ -195,9 +193,13 @@ func (h *Handler) pveImportImage(w http.ResponseWriter, r *http.Request, u *user
 		conflict(fmt.Sprintf("Storage %s does not allow import content", store))
 		return
 	}
-	node := pickImportNode(profile.Placement(caps), importCap)
+	node, err := pickImportNode(ctx, ps.C, profile.Placement(caps), importCap)
+	if err != nil {
+		h.fail(w, upstreamErr(computeBackend, err))
+		return
+	}
 	if node == "" {
-		conflict(fmt.Sprintf("No node has both storage %s and storage profile %s active", store, slug))
+		conflict(fmt.Sprintf("No open node has both storage %s and storage profile %s active", store, slug))
 		return
 	}
 	release, err := ps.LockImageImport(ctx, proj.ID)

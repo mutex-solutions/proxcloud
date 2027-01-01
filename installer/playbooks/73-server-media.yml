@@ -1,0 +1,148 @@
+# Build once, before enabling hosts in the Metal site file. Nothing here starts an installation.
+- name: Prepare the Proxmox install image
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    media: /var/lib/proxcloud-server-media
+    prefix: "{{ media }}/proxmox-ve_{{ pc_ver.pve_iso }}-{{ pc_ver.pve_iso_sha256[:12] }}"
+    source: "proxmox-ve_{{ pc_ver.pve_iso }}.iso"
+    builder: "{{ pc_member.item }}"
+  tasks:
+    - name: Find an answering cluster member
+      ansible.builtin.shell: pvecm status >/dev/null && pveversion
+      delegate_to: "{{ item }}"
+      loop: "{{ groups['pve'] | default([]) }}"
+      changed_when: false
+      ignore_unreachable: true
+      failed_when: false
+      register: pc_probes
+    - name: Choose in inventory order
+      ansible.builtin.set_fact:
+        pc_member: "{{ pc_probes.results | selectattr('rc', 'defined') | selectattr('rc', 'eq', 0) | first | default({}) }}"
+    - name: Require an ISO of the cluster release
+      ansible.builtin.assert:
+        that:
+          - pc_member.item is defined
+          - pc_ver.pve_iso is match('^[0-9]+[.][0-9]+-[0-9]+$')
+          - pc_ver.pve_iso_sha256 is match('^[0-9a-f]{64}$')
+          - pc_member.stdout.startswith('pve-manager/' ~ pc_ver.pve_iso.split('-')[0] ~ '.')
+        fail_msg: Set root SSH to a cluster member in pve and pin its Proxmox major.minor ISO and SHA-256 in versions.yml.
+    - name: Check the hashes in the names of existing copies
+      ansible.builtin.shell: |
+        set -e
+        for iso in {{ prefix | quote }}-*.iso; do
+          [ -f "$iso" ] && [ ! -L "$iso" ] || continue
+          sha=$(sha256sum "$iso")
+          if [ "$iso" = {{ prefix | quote }}-"${sha%% *}".iso ]; then echo "${sha%% *}"; fi
+        done
+      become: true
+      delegate_to: "{{ item }}"
+      loop: "{{ groups.mgmt }}"
+      register: pc_copies
+      changed_when: false
+    - name: Reuse only a complete set
+      ansible.builtin.set_fact:
+        pc_existing: "{{ pc_copies.results | map(attribute='stdout_lines') | list | pc_common_image }}"
+    - name: Build and publish a new image
+      when: not pc_existing
+      block:
+        - name: Require 6 GiB on the member and 2 GiB on the installer and each management host
+          ansible.builtin.shell: |
+            free=$(df -Pk {{ '/var/lib' if item in groups.mgmt else '/var/tmp' }} | awk 'END { print $4 }')
+            test "$free" -ge {{ 6291456 if item == builder else 2097152 }}
+          delegate_to: "{{ item }}"
+          loop: "{{ [builder, 'localhost'] + groups.mgmt }}"
+          changed_when: false
+        - name: Install the ISO tools
+          ansible.builtin.apt:
+            name: [proxmox-auto-install-assistant, xorriso]
+            state: present
+          delegate_to: "{{ builder }}"
+        - name: Allocate a private work directory on the member
+          ansible.builtin.tempfile: {state: directory, path: /var/tmp}
+          delegate_to: "{{ builder }}"
+          register: pc_work
+        - name: Allocate a private staging directory on the installer
+          ansible.builtin.tempfile: {state: directory, path: /var/tmp}
+          register: pc_stage
+        - name: Download the pinned official image
+          ansible.builtin.get_url:
+            url: "https://enterprise.proxmox.com/iso/{{ source }}"
+            dest: "{{ pc_work.path }}/{{ source }}"
+            tmp_dest: "{{ pc_work.path }}"
+            checksum: "sha256:{{ pc_ver.pve_iso_sha256 }}"
+            mode: '0600'
+          delegate_to: "{{ builder }}"
+        - name: Make one answer for the image and its check
+          ansible.builtin.set_fact:
+            pc_answer: "{{ pc_ver.pve_iso | pc_server_answer }}"
+        - name: Write the placeholder
+          ansible.builtin.copy:
+            content: "{{ pc_answer }}"
+            dest: "{{ pc_work.path }}/answer.toml"
+            mode: '0600'
+          delegate_to: "{{ builder }}"
+        - name: Validate the answer and prepare the ISO
+          ansible.builtin.shell: |
+            set -e
+            proxmox-auto-install-assistant validate-answer answer.toml
+            proxmox-auto-install-assistant prepare-iso {{ source }} --fetch-from iso --answer-file answer.toml --output prepared.iso
+          args: {chdir: "{{ pc_work.path }}"}
+          environment: {TMPDIR: "{{ pc_work.path }}"}
+          delegate_to: "{{ builder }}"
+        - name: Stage the prepared ISO without slurping it into memory
+          ansible.builtin.fetch:
+            src: "{{ pc_work.path }}/prepared.iso"
+            dest: "{{ pc_stage.path }}/prepared.iso"
+            flat: true
+          delegate_to: "{{ builder }}"
+        - name: Prove the placeholder survived exactly once and hash the result
+          ansible.builtin.set_fact:
+            pc_media_sha: "{{ (pc_stage.path ~ '/prepared.iso') | pc_server_sha(pc_answer) }}"
+        - name: Create the media directory
+          ansible.builtin.file: {path: "{{ media }}", state: directory, owner: root, group: root, mode: '0755'}
+          become: true
+          delegate_to: "{{ item }}"
+          loop: "{{ groups.mgmt }}"
+        # copy verifies the staged file and renames it into place. Never replace a running portal's image.
+        - name: Publish the verified ISO atomically
+          ansible.builtin.copy:
+            src: "{{ pc_stage.path }}/prepared.iso"
+            dest: "{{ prefix }}-{{ pc_media_sha }}.iso"
+            owner: root
+            group: root
+            mode: '0644'
+            force: false
+          become: true
+          delegate_to: "{{ item }}"
+          loop: "{{ groups.mgmt }}"
+        - name: Check every published copy
+          ansible.builtin.command:
+            cmd: sha256sum --check -
+            stdin: "{{ pc_media_sha }}  {{ prefix }}-{{ pc_media_sha }}.iso"
+          delegate_to: "{{ item }}"
+          loop: "{{ groups.mgmt }}"
+          changed_when: false
+      always:
+        - name: Remove the staging directory
+          ansible.builtin.file: {path: "{{ pc_stage.path }}", state: absent}
+          when: pc_stage.path is defined
+        - name: Remove the work directory
+          ansible.builtin.file: {path: "{{ pc_work.path }}", state: absent}
+          when: pc_work.path is defined
+          delegate_to: "{{ builder }}"
+    - name: Chart values and fields for hosts in the Metal site file
+      vars:
+        sha: "{{ pc_media_sha | default(pc_existing) }}"
+      ansible.builtin.debug:
+        msg: |
+          api:
+            extraVolumes:
+              - name: server-media
+                hostPath: {path: {{ media }}, type: Directory}
+            extraVolumeMounts:
+              - {name: server-media, mountPath: {{ media }}, readOnly: true}
+
+          "iso": "{{ prefix }}-{{ sha }}.iso",
+          "isoSHA256": "{{ sha }}"

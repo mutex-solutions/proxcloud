@@ -1,0 +1,62 @@
+"""Keep only the fields the installer needs, never a whole Metal response."""
+import ipaddress
+import re
+
+
+def check_inventory(node, address, inventory):
+    # A later -i overrides the address from an earlier file. Check each source independently.
+    for group in inventory.values():
+        if not group:
+            continue
+        hosts = group.get('hosts') or {}
+        if node in hosts and (hosts[node] or {}).get('ansible_host', node) != address:
+            raise ValueError('Another address in the inventory for ' + node)
+        check_inventory(node, address, group.get('children') or {})
+
+
+def next_server(hosts, pending, groups, hostvars, original, added):
+    if pending:
+        host = next((h for h in hosts if h['id'] == pending['id']), None)
+        if not host or host['state'] in ('cancelled', 'stopped'):
+            return {'state': host['state'] if host else 'gone'}
+    else:
+        host = next((h for h in hosts if h['state'] in ('installed', 'joining', 'testing', 'tested')), None)
+        if not host:
+            return {}
+    server = {k: host[k] for k in ('id', 'node', 'address', 'serial', 'data_mac', 'root_disk', 'state')}
+    if not re.fullmatch('[a-zA-Z0-9_-]+', server['id']):
+        raise ValueError('Invalid server ID')
+    if pending and any(server[k] != pending[k] for k in server if k != 'state'):
+        raise ValueError('Server identity changed during join')
+    node, address = server['node'], server['address']
+    if (not re.fullmatch(r'[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?', node)
+            or node in groups or node.lower() == 'localhost' or node in groups.get('mgmt', [])):
+        raise ValueError('Invalid or reserved inventory name')
+    ipaddress.IPv4Address(address)
+    if node in groups['all'] and hostvars[node].get('ansible_host', node) != address:
+        raise ValueError('Another address in the inventory for ' + node)
+    for source in (original, added):
+        check_inventory(node, address, source)
+    members = [name for name in groups.get('pve', []) if name != node]
+    if not members:
+        raise ValueError('A cluster member in pve with root SSH is required')
+    server['member'] = members[0]
+    return server
+
+
+def inventory(server, first_contact=False):
+    entry = {'ansible_host': server['address'], 'ansible_user': 'root'}
+    if first_contact:
+        entry['ansible_ssh_extra_args'] = '-o StrictHostKeyChecking=accept-new'
+    return {'all': {'children': {'pve': {'hosts': {server['node']: entry}}}}}
+
+
+def other_guests(resources, node):
+    """Every server and container on the node that is not a template of pool pc-templates."""
+    return sorted(r['vmid'] for r in resources if r['node'] == node
+                  and not (r['type'] == 'qemu' and r.get('template') == 1 and r.get('pool') == 'pc-templates'))
+
+
+class FilterModule:
+    def filters(self):
+        return {'pc_next_server': next_server, 'pc_server_inventory': inventory, 'pc_other_guests': other_guests}

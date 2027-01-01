@@ -155,7 +155,7 @@ func (c *Client) runnerConfigOf(ctx context.Context, want RunnerVMIdentity) (Run
 	if want.Cluster == "" || want.VMID < 100 || want.VMID == CSIControllerVMID || !IsBuildName(want.Name) || c.ClusterCAFingerprint(ctx, want.Node) != want.Cluster {
 		return RunnerObservation{}, nil, &RunnerCheckError{"its node does not answer, or is not of the cluster it was made on"}
 	}
-	nodes, err := c.Nodes(ctx)
+	nodes, err := c.AllNodes(ctx)
 	if err != nil {
 		return RunnerObservation{}, nil, err
 	}

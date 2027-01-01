@@ -82,25 +82,34 @@ type EngineSettings struct {
 	RootDisk    string `json:"root_disk"`
 }
 
+func validBMC(address, username, password string) bool {
+	u, err := url.Parse(address)
+	return len(address) <= 2048 && err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil &&
+		u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && (u.Path == "" || u.EscapedPath() == "/") &&
+		strings.TrimSpace(username) != "" && len(username) <= 256 && !strings.ContainsRune(username, 0) &&
+		password != "" && len(password) <= 4096 && !strings.ContainsRune(password, 0)
+}
+
+func encryptBMC(es *externalservice.Service, password string) (string, error) {
+	// EncryptSecret can fall back to its input. Never persist that fallback for a BMC credential.
+	if es.HasEncryptionKey() {
+		if secret, ok := es.EncryptSecret(password).(string); ok && secret != "" && secret != password {
+			return secret, nil
+		}
+	}
+	return "", errors.New("Metal BMC encryption is unavailable")
+}
+
 // ConfigureEngine saves the class, the system disk and the BMC login of a machine that nobody uses. For a rental it takes
 // another address or login of the same BMC, while no job works on the machine: Maintainer.SendLogin then tells the engine.
 func (s *Store) ConfigureEngine(ctx context.Context, site, id string, in EngineSettings, es *externalservice.Service) (Machine, error) {
-	u, err := url.Parse(in.BMCAddress)
 	if !validID(id) || !validID(site) || !validID(in.Class) || !validID(in.RootDisk) ||
-		len(in.BMCAddress) > 2048 || err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
-		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") ||
-		strings.TrimSpace(in.BMCUsername) == "" || len(in.BMCUsername) > 256 || strings.ContainsRune(in.BMCUsername, 0) ||
-		in.BMCPassword == "" || len(in.BMCPassword) > 4096 || strings.ContainsRune(in.BMCPassword, 0) {
+		!validBMC(in.BMCAddress, in.BMCUsername, in.BMCPassword) {
 		return Machine{}, ErrInvalid
 	}
-	// EncryptSecret intentionally falls back to its input when encryption is
-	// unavailable. Never persist that fallback for a BMC credential.
-	if es == nil {
-		return Machine{}, errors.New("Metal BMC encryption is unavailable")
-	}
-	secret, ok := es.EncryptSecret(in.BMCPassword).(string)
-	if !ok || secret == "" || secret == in.BMCPassword {
-		return Machine{}, errors.New("Metal BMC encryption is unavailable")
+	secret, err := encryptBMC(es, in.BMCPassword)
+	if err != nil {
+		return Machine{}, err
 	}
 	var m Machine
 	err = s.db.WithTx(ctx, func(ctx context.Context) error {
@@ -152,7 +161,7 @@ func (s *Store) ConfigureEngine(ctx context.Context, site, id string, in EngineS
 }
 
 func (s *Store) Stock(ctx context.Context, site, marker string, limit int) ([]Machine, error) {
-	rows, err := s.db.Pool.Query(ctx, machines+` WHERE identity->>'site'=$1 AND class <> '' AND id >= $2 ORDER BY id LIMIT $3`, site, marker, limit)
+	rows, err := s.db.Pool.Query(ctx, machines+` WHERE identity->>'site'=$1 AND class <> '' AND `+notHost+` AND id >= $2 ORDER BY id LIMIT $3`, site, marker, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -245,7 +254,7 @@ func (s *Store) SetClasses(classes []Class) {
 // with recorded cards, nor one in which the agent saw a card that nobody has recorded. A class with cards needs an
 // inventory of exactly these, all of them seen by the last preparation. When it names a profile, the newest comparison of
 // that inventory must match it; settings that differed then are accepted once the portal keeps the machine at the profile.
-const rentable = `stock_state='available' AND node_uuid <> '' AND identity->>'site'=$1 AND class=$2 AND CASE WHEN $4::int=0 THEN
+const rentable = `stock_state='available' AND node_uuid <> '' AND identity->>'site'=$1 AND class=$2 AND ` + notHost + ` AND CASE WHEN $4::int=0 THEN
 NOT EXISTS (SELECT 1 FROM metal_gpu_inventories g WHERE g.machine_id=metal_machines.id AND g.card_count > 0)
 AND NOT EXISTS (SELECT 1 FROM metal_bios b WHERE b.machine_id=metal_machines.id
   AND jsonb_typeof(b.hardware->'cards')='array' AND b.hardware->'cards' <> '[]'

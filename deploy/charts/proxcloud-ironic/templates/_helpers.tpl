@@ -54,6 +54,9 @@ quay.io/metal3-io/ironic@sha256:388c1420dcde9b7bbcb1a7ec8ce8803720becf125cc8db4b
   {{- fail "Ironic listeners must use distinct HTTPS origins" -}}
 {{- end -}}
 {{- $networks := .Values.networks -}}
+{{- if not $networks.hosts -}}
+  {{- $networks = omit $networks "hosts" -}}
+{{- end -}}
 {{- if .Values.isoServer.cidr -}}
   {{- $networks = merge (dict "isoServer" .Values.isoServer.cidr) $networks -}}
   {{- if or (lt (int .Values.isoServer.port) 1) (gt (int .Values.isoServer.port) 65535) -}}

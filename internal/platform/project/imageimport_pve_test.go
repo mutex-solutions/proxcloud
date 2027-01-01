@@ -54,13 +54,34 @@ func TestImportAlso(t *testing.T) {
 }
 
 func TestPickImportNode(t *testing.T) {
-	disk := map[string]pve.StorageNodeState{"a": {Avail: 5}, "b": {Avail: 9}, "c": {Avail: 9}, "d": {Avail: 99}}
-	imp := pve.StorageCapability{Nodes: map[string]pve.StorageNodeState{"a": {Active: true}, "b": {Active: true}, "c": {Active: true}, "d": {Active: false}}}
-	if got := pickImportNode(disk, imp); got != "b" {
-		t.Fatalf("the most room among nodes with both stores, by name on a tie: %q", got)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api2/json/nodes" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		io.WriteString(w, `{"data":[{"node":"c","status":"online"},{"node":"b","status":"online"},
+			{"node":"new","status":"online"},{"node":"d","status":"online"},{"node":"e","status":"online"}]}`)
+	}))
+	defer srv.Close()
+	var closed []string
+	var unavailable error
+	c, err := pve.New(pve.Config{APIURL: srv.URL, TokenID: "t", Secret: "s", ClosedNodes: func(context.Context) ([]string, error) {
+		return closed, unavailable
+	}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := pickImportNode(map[string]pve.StorageNodeState{"d": {Avail: 1}}, imp); got != "" {
-		t.Fatalf("no node with both: %q", got)
+	// Close the roomiest node first. Then b wins the tie with c; d and e each lack one store.
+	disk := map[string]pve.StorageNodeState{"new": {Avail: 1000}, "b": {Avail: 100}, "c": {Avail: 100}, "d": {Avail: 900}}
+	imp := pve.StorageCapability{Nodes: map[string]pve.StorageNodeState{"new": {Active: true}, "b": {Active: true}, "c": {Active: true}, "e": {Active: true}}}
+	for _, want := range []string{"new", "b", "c", ""} {
+		if got, err := pickImportNode(t.Context(), c, disk, imp); err != nil || got != want {
+			t.Fatalf("closed %v: got %q, %v; want %q", closed, got, err, want)
+		}
+		closed = append(closed, want)
+	}
+	unavailable = errors.New("gate unavailable")
+	if _, err := pickImportNode(t.Context(), c, disk, imp); !errors.Is(err, unavailable) {
+		t.Fatalf("unknown gate: %v", err)
 	}
 }
 

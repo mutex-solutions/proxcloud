@@ -58,6 +58,7 @@ type ExternalService struct {
 	ProvisionError *ProvisionError `json:"provisionError,omitempty"`
 	// Set when a Proxmox provider is created. Older rows have no recorded setup role.
 	AdditionalCluster *bool `json:"additionalCluster,omitempty"`
+	closedNodes       func(context.Context) ([]string, error)
 }
 
 // ProvisionError says which project could not be provisioned on a provider, and why.

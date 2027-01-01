@@ -14,7 +14,7 @@ import (
 // the latest cluster SDN apply. An empty membership means it could not be confirmed. Missing, ambiguous, running
 // and unreadable tasks are omitted. Provider health sync observes the tasks without holding up the writer.
 func (c *Client) SDNReloads(ctx context.Context) (map[string]struct{}, map[string]NodeTask) {
-	nodes, err := c.Nodes(ctx)
+	nodes, err := c.AllNodes(ctx)
 	if err != nil || len(nodes) == 0 {
 		return nil, nil
 	}

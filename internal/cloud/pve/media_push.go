@@ -27,7 +27,7 @@ func (c *Client) MediaTaskNodes(ctx context.Context, target string) (string, err
 }
 
 func (c *Client) mediaTaskNodes(ctx context.Context, target string, requireOnline bool) (string, error) {
-	nodes, err := c.Nodes(ctx)
+	nodes, err := c.AllNodes(ctx)
 	if err != nil {
 		return "", err
 	}

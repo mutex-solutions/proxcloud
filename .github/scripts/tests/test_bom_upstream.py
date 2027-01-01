@@ -332,6 +332,11 @@ class VersionTests(unittest.TestCase):
         e = judged("gvisor", "20261116.0", web)
         self.assertEqual((e["newer"], e["since"]), ("20261225.0", "2026-11-23"))
 
+    def test_proxmox_iso_follows_amd64_on_the_cluster_minor(self):
+        sums = b"".join(b"a" * 64 + b"  proxmox-ve_" + v + b".iso\n" for v in (b"9.2-1", b"9.2-2", b"9.2-3-arm64", b"9.3-1"))
+        e = judged("proxmox-ve-iso", "9.2-1", Web({"https://enterprise.proxmox.com/iso/SHA256SUMS": sums}))
+        self.assertEqual((e["newer"], e["newest"]), ("9.2-2", "9.3-1"))
+
     def test_a_helm_index(self):
         index = b"""apiVersion: v1
 entries:

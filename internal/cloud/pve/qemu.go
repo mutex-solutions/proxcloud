@@ -1,6 +1,7 @@
 package pve
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -71,6 +72,20 @@ func (c *Client) GetVMConfigCurrent(ctx context.Context, node string, vmid int) 
 // SetVMConfig applies configuration changes asynchronously (POST /config → UPID).
 // keys with empty values are dropped; to delete keys pass them via del.
 func (c *Client) SetVMConfig(ctx context.Context, node string, vmid int, params map[string]string, del ...string) (UPID, error) {
+	// A config write can allocate a disk on an existing VM (including import-from).
+	// Detaching disks and cleaning up an existing VM must still work.
+	for key, value := range params {
+		if _, disk := diskSlotPrefix(key); !disk && key != "efidisk0" && key != "tpmstate0" {
+			continue
+		}
+		vol := diskVol(value)
+		if _, allocate := allocationStore(vol); allocate || strings.HasSuffix(vol, ":cloudinit") {
+			if err := c.refuseClosed(ctx, node); err != nil {
+				return "", err
+			}
+			break
+		}
+	}
 	form := formVals(params).values()
 	if len(del) > 0 {
 		v := ""
@@ -88,6 +103,9 @@ func (c *Client) SetVMConfig(ctx context.Context, node string, vmid int, params 
 // CreateVM creates a VM from scratch (POST /nodes/{node}/qemu → UPID).
 // params carries the full qemu config key set (vmid, name, cores, memory, net0, scsi0, …).
 func (c *Client) CreateVM(ctx context.Context, node string, params map[string]string) (UPID, error) {
+	if err := c.refuseClosed(ctx, node); err != nil {
+		return "", err
+	}
 	return c.postTask(ctx, "/nodes/"+node+"/qemu", formVals(params).values())
 }
 
@@ -104,6 +122,9 @@ type CloneOpts struct {
 
 // CloneVM clones vmid (usually a template) into a new VM. Concurrent clones can be refused on a lock.
 func (c *Client) CloneVM(ctx context.Context, node string, vmid int, o CloneOpts) (UPID, error) {
+	if err := c.refuseClosed(ctx, cmp.Or(o.Target, node)); err != nil {
+		return "", err
+	}
 	form := formVals{
 		"newid":  strconv.Itoa(o.NewID),
 		"name":   o.Name,
@@ -290,6 +311,11 @@ type MoveDiskOpts struct {
 }
 
 func (c *Client) MoveDisk(ctx context.Context, node string, vmid int, o MoveDiskOpts) (UPID, error) {
+	if o.Storage != "" { // A storage move allocates a copy; a reassign keeps the existing disk.
+		if err := c.refuseClosed(ctx, node); err != nil {
+			return "", err
+		}
+	}
 	form := formVals{
 		"disk":          o.Disk,
 		"storage":       o.Storage,
@@ -350,6 +376,9 @@ func (c *Client) ToTemplate(ctx context.Context, node string, vmid int) (UPID, e
 // MigrateVM live/offline-migrates a VM to another node (online when running;
 // with-local-disks covers non-shared storage).
 func (c *Client) MigrateVM(ctx context.Context, node string, vmid int, target string, online bool) (UPID, error) {
+	if err := c.refuseClosed(ctx, target); err != nil {
+		return "", err
+	}
 	form := formVals{
 		"target":           target,
 		"online":           pbool(online),

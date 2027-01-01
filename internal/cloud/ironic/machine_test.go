@@ -229,3 +229,43 @@ func TestMark(t *testing.T) {
 		}
 	}
 }
+
+func TestDeleteNode(t *testing.T) {
+	for _, tc := range []struct {
+		put, del int
+		want     error
+	}{
+		{202, 204, nil}, {404, 0, nil}, {202, 404, nil},
+		{409, 0, ErrRefused}, {202, 409, ErrRefused}, {202, 500, ErrUncertain},
+	} {
+		t.Run(fmt.Sprintf("%d/%d", tc.put, tc.del), func(t *testing.T) {
+			var calls []string
+			c, _, _ := direct(t, func(w http.ResponseWriter, r *http.Request, _ []byte) {
+				calls = append(calls, r.Method+" "+r.URL.Path)
+				status := tc.put
+				if r.Method == http.MethodDelete {
+					status = tc.del
+				}
+				if status == 0 {
+					t.Error("unexpected deletion")
+					status = 500
+				}
+				w.WriteHeader(status)
+				if status >= 400 {
+					fmt.Fprint(w, bmcLogin)
+				}
+			})
+			if err := c.DeleteNode(t.Context(), nodeID); !errors.Is(err, tc.want) || err != nil && strings.Contains(err.Error(), bmcLogin) {
+				t.Fatalf("delete: %v, want %v", err, tc.want)
+			}
+			path := "/v1/nodes/" + nodeID
+			want := "PUT " + path + "/maintenance"
+			if tc.del != 0 {
+				want += "\nDELETE " + path
+			}
+			if got := strings.Join(calls, "\n"); got != want {
+				t.Fatalf("calls %q, want %q", got, want)
+			}
+		})
+	}
+}

@@ -1544,7 +1544,7 @@ func (s *Service) DeleteProjectBackups(ctx context.Context, projectID, pool, sto
 		}
 		defer release()
 	}
-	nodes, err := s.C.Nodes(ctx)
+	nodes, err := s.C.AllNodes(ctx)
 	if err != nil {
 		return err
 	}

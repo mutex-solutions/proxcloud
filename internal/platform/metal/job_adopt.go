@@ -164,7 +164,8 @@ func (r *Maintainer) compareRecords(ctx context.Context, age time.Duration) erro
 	}
 	rows, err := r.Store.db.Pool.Query(ctx, `SELECT m.id,m.node_uuid,m.stock_state,coalesce(l.id,''),coalesce(l.generation,0),coalesce(l.assignment_mode='rental' AND d.phase='delivered',false),
 EXISTS(SELECT 1 FROM metal_maintenance h WHERE h.machine_id=m.id AND h.ended_at IS NULL),
-EXISTS(SELECT 1 FROM metal_leases o WHERE o.machine_id=m.id AND o.assignment_mode='dedicated')
+EXISTS(SELECT 1 FROM metal_leases o WHERE o.machine_id=m.id AND o.assignment_mode='dedicated'),
+EXISTS(SELECT 1 FROM metal_hosts h WHERE h.machine_id=m.id)
 FROM metal_machines m LEFT JOIN metal_leases l ON l.machine_id=m.id AND `+activeLease+` LEFT JOIN metal_deliveries d ON d.lease_id=l.id
 WHERE m.identity->>'site'=$1 ORDER BY m.id`, r.Wiring.Site)
 	if err != nil {
@@ -179,8 +180,13 @@ WHERE m.identity->>'site'=$1 ORDER BY m.id`, r.Wiring.Site)
 		var generation int64
 		var delivered, working bool // work under way meets a wrong record itself, and ends in quarantine
 		var dedicated bool          // now or before its retirement: the operator made and named its record
-		if err := rows.Scan(&id, &node, &stock, &leaseID, &generation, &delivered, &working, &dedicated); err != nil {
+		var host bool
+		if err := rows.Scan(&id, &node, &stock, &leaseID, &generation, &delivered, &working, &dedicated, &host); err != nil {
 			return err
+		}
+		if host {
+			delete(nodes, node)
+			continue
 		}
 		if node == "" {
 			byHand["metal-"+id] = true

@@ -97,7 +97,7 @@ def digest_image(repo, path, suffix=""):  # a digest-only reference; a documenta
 
 # name     what a hold and the report call it
 # source   where upstream's versions are read: github:<owner>/<repo> (releases), tags:<owner>/<repo>:<prefix> (Git tags),
-#          helm:<repository> <chart>, oci:<host>/<path> (tags)
+#          helm:<repository> <chart>, oci:<host>/<path> (tags), sha256sums:<url> (file names)
 # line     how many leading numbers of the pinned version stay: 2 = the newest patch of its minor, for a project that
 #          maintains several minors; 1 = the newest minor of its major, for one that fixes only its newest; 0 = the
 #          newest of all. What is newer outside the line is in the report and never makes a row behind.
@@ -282,6 +282,9 @@ ROWS = (
     Row("helm", "github:helm/helm", 1, (key("helm"),)),  # on the management host, no image
     Row("packer", "github:hashicorp/packer", 1, (key("packer"),)),
     Row("packer-plugin-proxmox", "github:hashicorp/packer-plugin-proxmox", 1, (key("packer_plugin_proxmox"),)),
+    # The installer must use the cluster's major and minor, not a newer minor's ISO.
+    Row("proxmox-ve-iso", "sha256sums:https://enterprise.proxmox.com/iso/SHA256SUMS", 2, (key("pve_iso"),),
+        match=r"proxmox-ve_(\d+\.\d+-\d+)\.iso"),
 )
 
 
@@ -543,6 +546,11 @@ class Upstream:
             listed = self.git_tags(*where.split(":"))
         elif kind == "helm":
             listed = self.helm(*where.split(" "))
+        elif kind == "sha256sums":
+            status, _, body = bv.fetch(self.opener, where)
+            if status != 200:
+                raise Unreadable("%s: HTTP %d" % (where, status))
+            listed = [(name, None) for name in re.findall(r"(?m)^[a-f0-9]{64} [ *](\S+)$", body.decode())]
         else:
             listed = self.oci_tags(where)
         found = []

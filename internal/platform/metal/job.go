@@ -45,12 +45,15 @@ type RentalRows interface {
 // saved before the next begins, and a request to the engine is saved before it leaves, so a run that stops anywhere is
 // followed by one that reads what became of it.
 type Maintainer struct {
-	Store   *Store
-	Jobs    *durablejobs.Store
-	Engine  *ironic.Client
-	Wiring  Wiring
-	Network ServiceNetwork
-	Decrypt func(string) string // of the BMC password
+	Store     *Store
+	Jobs      *durablejobs.Store
+	Engine    *ironic.Client
+	Wiring    Wiring
+	Network   ServiceNetwork
+	Decrypt   func(string) string // of the BMC password
+	Hosts     *HostSite
+	HostMedia *HostMedia
+	Fleet     FleetReader
 	// Qualified refuses a machine whose Proxmox node may carry no wire now.
 	Qualified func(context.Context, Machine) error
 	// Port is the machine's port VM in this maintenance. off is asked again right before the port opens.
@@ -78,6 +81,9 @@ type Maintainer struct {
 // return. It answers before any step.
 func (r *Maintainer) Begin(ctx context.Context, id, evidence, actor string) (Maintenance, bool, error) {
 	if err := pgdoc.RejectInheritedTransaction(ctx); err != nil {
+		return Maintenance{}, false, err
+	}
+	if err := refuseHost(r.Store.db.Pool.QueryRow(ctx, isHost, id)); err != nil {
 		return Maintenance{}, false, err
 	}
 	m, err := r.Store.Machine(ctx, id)
@@ -125,7 +131,11 @@ func (r *Maintainer) Run(ctx context.Context) {
 	}
 	group.Go(func() {
 		for ctx.Err() == nil {
-			if err := errors.Join(r.sweep(ctx), r.sweepReturns(ctx), r.sweepRentals(ctx), r.sweepISOOrders(ctx), r.compareRecords(ctx, time.Minute/2)); err != nil && ctx.Err() == nil {
+			err := errors.Join(r.sweep(ctx), r.compareRecords(ctx, time.Minute/2))
+			if r.Hosts == nil || r.Port != nil {
+				err = errors.Join(err, r.sweepReturns(ctx), r.sweepRentals(ctx), r.sweepISOOrders(ctx))
+			}
+			if err != nil && ctx.Err() == nil {
 				r.Log.Warn("metal machine jobs: look for work that stopped", "err", err)
 			}
 			pause(time.Minute)
@@ -177,10 +187,11 @@ func refuse(format string, a ...any) error { return refusal(fmt.Sprintf(format, 
 
 type machineRun struct {
 	*Maintainer
-	job *durablejobs.Job
-	m   *Maintenance
-	mc  Machine
-	l   Lease // of m.LeaseID
+	job  *durablejobs.Job
+	m    *Maintenance
+	mc   Machine
+	l    Lease // of m.LeaseID
+	host *Host
 }
 
 type machineStep struct {
@@ -205,7 +216,7 @@ const (
 )
 
 // ended are the steps after the last one. The job is done and the maintenance says how.
-var ended = []string{stepAvailable, stepQuarantined, stepDelivered, stepAdopted, stepAdoptFailed, stepSwitched, stepSwitchFailed}
+var ended = []string{stepAvailable, stepQuarantined, stepDelivered, stepAdopted, stepAdoptFailed, stepSwitched, stepSwitchFailed, stepHostChecked, stepHostInstalled}
 
 // RunOnce claims at most one job and runs one step of it.
 func (r *Maintainer) RunOnce(ctx context.Context) (bool, error) {
@@ -238,6 +249,21 @@ func (r *Maintainer) step(ctx context.Context, j *durablejobs.Job, p machinePayl
 		return r.Jobs.Defer(ctx, j, time.Minute, "unknown_step")
 	}
 	run := &machineRun{Maintainer: r, job: j, m: &m, mc: mc}
+	h, err := r.Store.Host(ctx, p.MachineID)
+	switch {
+	case err == nil:
+		if r.Hosts == nil || r.Fleet == nil || h.ServiceID != r.Wiring.ServiceID || mc.Identity.Site != r.Wiring.Site {
+			return r.Jobs.Defer(ctx, j, time.Minute, "hosts_disabled")
+		}
+		run.host = &h
+		if m.Step == stepFailOff {
+			def.next = stepQuarantined // hosts have no port to isolate
+		}
+	case !errors.Is(err, ErrNotFound):
+		return err
+	case r.Hosts != nil && r.Port == nil:
+		return r.Jobs.Defer(ctx, j, time.Minute, "rentals_disabled")
+	}
 	ack := context.WithoutCancel(ctx)
 	if m.LeaseID != "" {
 		if run.l, err = r.Store.Lease(ctx, m.LeaseID); err != nil {
@@ -281,17 +307,25 @@ func (r *Maintainer) step(ctx context.Context, j *durablejobs.Job, p machinePayl
 	case errors.As(err, &to):
 		m.enter(string(to))
 	case errors.As(err, &no):
-		m.fail(string(no))
+		return run.fail(ack, no)
 	default:
 		return run.later(ack, def, err)
-	}
-	if m.Step == stepFailOff {
-		r.Log.Warn("metal machine goes to quarantine", "machine", m.MachineID, "generation", m.Generation, "reason", m.Reason)
 	}
 	if err := run.save(ack); err != nil {
 		return err
 	}
 	return r.Jobs.Defer(ack, j, 0, "next_step")
+}
+
+func (r *machineRun) fail(ctx context.Context, why refusal) error {
+	r.m.fail(string(why))
+	if r.m.Step == stepFailOff || r.m.Step == stepHostStop {
+		r.Log.Warn("metal machine goes to quarantine", "machine", r.m.MachineID, "generation", r.m.Generation, "reason", r.m.Reason)
+	}
+	if err := r.save(ctx); err != nil {
+		return err
+	}
+	return r.Jobs.Defer(ctx, r.job, 0, "next_step")
 }
 
 // finish saves the end of a step together with what the step commits.
@@ -309,11 +343,15 @@ func (r *machineRun) finish(ctx context.Context, def machineStep) error {
 				return err
 			}
 		}
-		if err := r.Store.saveMaintenance(ctx, next); err != nil || !last || def.next == stepQuarantined {
+		if err := r.Store.saveMaintenance(ctx, next); err != nil || !last || (def.next == stepQuarantined && r.host == nil) {
 			return err
 		}
 		return r.Store.endMaintenance(ctx, next)
 	})
+	var no refusal
+	if errors.As(err, &no) {
+		return r.fail(ctx, no)
+	}
 	if errors.Is(err, ErrConflict) { // a return came first, or the project is not enabled: the next run sees it
 		if why, _ := r.held(ctx, def); why != "" {
 			return r.hold(ctx, why)
@@ -428,6 +466,10 @@ func (r *machineRun) quarantine(ctx context.Context) error {
 			return err
 		}
 	}
+	if r.host != nil {
+		// Do not make a stopped host eligible for release as quarantined rental stock.
+		return r.Store.maintenanceExec(ctx, `UPDATE metal_hosts SET state='stopped',reason=$2,root_hash='',updated_at=clock_timestamp() WHERE machine_id=$1 AND state IN ('checking','installing')`, r.mc.ID, r.m.Reason)
+	}
 	return r.Store.quarantineMaintenance(ctx, *r.m)
 }
 
@@ -438,6 +480,11 @@ func (m *Maintenance) enter(step string) {
 
 func (m *Maintenance) fail(reason string) {
 	m.Reason = reason
+	switch m.Step {
+	case stepHostEnroll, stepHostManage, stepHostInspect:
+		m.enter(stepHostStop)
+		return
+	}
 	if strings.HasPrefix(m.Step, adopting) { // a running rental: its power and its wire are left alone
 		m.enter(stepAdoptFail)
 		return

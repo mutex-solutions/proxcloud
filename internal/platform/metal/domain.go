@@ -145,18 +145,26 @@ var identifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
 
 func validID(s string) bool { return identifier.MatchString(s) && !strings.Contains(s, "://") }
 
+func dataMAC(s string) (string, error) {
+	mac, err := net.ParseMAC(s)
+	if err != nil || len(mac) != 6 || mac[0]&1 != 0 || mac.String() == "00:00:00:00:00:00" {
+		return "", ErrInvalid
+	}
+	return mac.String(), nil
+}
+
 func (i Identity) canonical() (Identity, error) {
 	for _, s := range []string{i.Site, i.Serial, i.SystemID, i.Switch, i.SwitchPort, i.ProxmoxNode} {
 		if !validID(s) {
 			return i, ErrInvalid
 		}
 	}
-	mac, err := net.ParseMAC(i.DataMAC)
-	if err != nil || len(mac) != 6 || mac[0]&1 != 0 || mac.String() == "00:00:00:00:00:00" ||
+	mac, err := dataMAC(i.DataMAC)
+	if err != nil ||
 		i.WireVLAN <= 0 || i.WireVLAN >= 4095 || len(i.DiskSerials) == 0 || len(i.DiskSerials) > 64 {
 		return i, ErrInvalid
 	}
-	i.DataMAC = mac.String()
+	i.DataMAC = mac
 	i.DiskSerials = slices.Clone(i.DiskSerials)
 	slices.Sort(i.DiskSerials)
 	for j, disk := range i.DiskSerials {

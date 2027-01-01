@@ -104,7 +104,7 @@ func nodeRemoved(ctx context.Context, node, compute string, clients []func(conte
 		if err != nil {
 			continue
 		}
-		if nodes, err := cl.Nodes(ctx); err == nil && len(nodes) > 0 {
+		if nodes, err := cl.AllNodes(ctx); err == nil && len(nodes) > 0 {
 			return node != "" && !slices.ContainsFunc(nodes, func(n pve.Node) bool { return n.Node == node })
 		}
 	}

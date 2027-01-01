@@ -40,6 +40,17 @@ def check_media():
                 raise ValueError('IPA checksum mismatch: ' + ext)
 
 
+def add_interfaces():
+    """Registers proxcloud_inspect.py with the engine, which finds its interfaces by the metadata of installed packages."""
+    site = Path(tempfile.mkdtemp(prefix='interfaces-', dir='/tmp'))
+    info = site / 'proxcloud_inspect-1.dist-info'
+    info.mkdir()
+    (info / 'METADATA').write_text('Metadata-Version: 2.1\nName: proxcloud-inspect\nVersion: 1\n')
+    (info / 'entry_points.txt').write_text(
+        '[ironic.hardware.interfaces.inspect]\nproxcloud-off-only = proxcloud_inspect:OffOnlyInspect\n')
+    os.environ['PYTHONPATH'] = f'{site}:{Path(__file__).resolve().parent}'
+
+
 def main(role):
     db = os.environ['DB_HOST']
     if not re.fullmatch(r'[a-z0-9][a-z0-9.-]*', db):
@@ -75,6 +86,7 @@ def main(role):
         for path in ('bmc-ca/ca.crt', 'tls/ca.crt'):
             present(path)
         check_media()
+        add_interfaces()
         for folder in ('tmp', 'state', 'state/agent-certs', 'html'):
             Path('/shared', folder).mkdir(exist_ok=True)
         os.environ['OS_DEFAULT__HOST'] = os.environ['CONDUCTOR_HOST']

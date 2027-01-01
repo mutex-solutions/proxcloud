@@ -535,7 +535,7 @@ func filterList(raw json.RawMessage, keep func(map[string]any) bool) (json.RawMe
 	return json.Marshal(out)
 }
 
-// #1 GET /cluster/resources?type=node|storage|vm. Nodes as they are, stores of the cluster, workers of the cluster.
+// #1 GET /cluster/resources?type=node|storage|vm. Open nodes and their offered stores, but all of the cluster's workers.
 func (h *Handler) resources(ctx context.Context, c *call) (json.RawMessage, error) {
 	if err := c.only("type"); err != nil {
 		return nil, err
@@ -560,10 +560,23 @@ func (h *Handler) resources(ctx context.Context, c *call) (json.RawMessage, erro
 		return nil, deny("type must be node, storage or vm")
 	}
 	raw, err := c.gw.Raw(ctx, http.MethodGet, "/cluster/resources", url.Values{"type": {typ}})
-	if err != nil || keep == nil {
-		return raw, err
+	if err != nil {
+		return nil, err
 	}
-	return filterList(raw, keep)
+	if typ == "vm" {
+		return filterList(raw, keep)
+	}
+	closed, err := c.gw.Closed(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if keep == nil && len(closed) == 0 {
+		return raw, nil
+	}
+	return filterList(raw, func(e map[string]any) bool {
+		node, _ := e["node"].(string)
+		return !closed[node] && (keep == nil || keep(e))
+	})
 }
 
 // #2 GET /storage/{s}
@@ -760,6 +773,13 @@ func (h *Handler) contentCreate(ctx context.Context, c *call) (json.RawMessage, 
 	}
 	if _, err := h.store(ctx, c, n, s); err != nil {
 		return nil, err
+	}
+	closed, err := c.gw.Closed(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if closed[n] {
+		return nil, conflict("Node %s is not open for servers yet", n)
 	}
 	id := VolumeID(c.cred.ComputeServiceID, s, name)
 	if v, err := h.Reg.Volume(ctx, id); err != nil {

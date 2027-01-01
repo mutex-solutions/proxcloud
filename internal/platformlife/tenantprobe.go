@@ -74,6 +74,8 @@ type TenantProbe struct {
 	// Notes is what Proxmox may keep by itself, which the cleanup can neither see nor remove: the DHCP mapping of the
 	// test VM's NIC in a zone with a DHCP server.
 	Notes []string `json:"notes,omitempty"`
+
+	zone string // the EVPN zone of the test network, once this run may have made it
 }
 
 // CutOff reports a probe recorded as running for longer than a probe can run: its process died (an API restart), and
@@ -142,6 +144,8 @@ type TenantProber struct {
 	// DiskStore is the store a tenant server's disk goes to on a node: the provider's default storage profile there.
 	// "" or nil: the template's own store, as a server create without a profile.
 	DiskStore func(node string) string
+	// Verdict reads the results of a test that was done; verdict when nil.
+	Verdict func(p *TenantProbe) (state, msg string)
 	// Deadline is the test's limit, from the first write to the verdict; probeDeadline when zero (tests shorten it).
 	Deadline time.Duration
 }
@@ -163,6 +167,9 @@ func (x *TenantProber) defaults() {
 	}
 	if x.Deadline <= 0 {
 		x.Deadline = probeDeadline
+	}
+	if x.Verdict == nil {
+		x.Verdict = verdict
 	}
 	if x.Catalog == nil {
 		x.Catalog = (&externalservice.ExternalService{}).PVEImageCatalog
@@ -351,7 +358,7 @@ func (x *TenantProber) Run(ctx context.Context, p *TenantProbe) {
 	cancel()
 	clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeCleanup)
 	defer cancel()
-	p.Left = x.cleanup(clean, p.ID, p.VMID)
+	p.Left = append(x.cleanup(clean, p.ID, p.VMID), x.cleanupZone(clean, p)...)
 	now, step := time.Now().UTC(), p.Step
 	p.FinishedAt, p.Step = &now, ""
 	if err != nil {
@@ -360,7 +367,7 @@ func (x *TenantProber) Run(ctx context.Context, p *TenantProbe) {
 			p.Message = fmt.Sprintf("The test did not finish in %s (last step: %s), so nothing is known about the path: %s", x.Deadline, step, clip(err.Error()))
 		}
 	} else {
-		p.State, p.Message = verdict(p)
+		p.State, p.Message = x.Verdict(p)
 		p.Message += fmt.Sprintf(" The test VM was a clone of the image %s (template %d) on %s.", p.Image, p.Template, p.Node)
 	}
 	if len(p.Left) > 0 {
@@ -469,6 +476,16 @@ func (x *TenantProber) test(ctx context.Context, p *TenantProbe) error {
 		}
 		zone := x.Net.Zones[x.Net.DefaultZone]
 		if x.Net.Isolation == pve.IsolationEVPN {
+			zones, err := x.Portal.C.ListSDNZones(ctx)
+			if err != nil {
+				return err
+			}
+			// A zone has no mark of its owner and goes with the network in it (cleanup), so the test uses only one it makes.
+			id := pve.ZoneIDFor(probeProject(p.ID))
+			if slices.ContainsFunc(zones, func(z pve.SDNZone) bool { return z.Zone == id }) {
+				return fmt.Errorf("the SDN zone %s, which the test would make and remove, is there already. Nothing was changed. If no vnet is in it, delete it under Datacenter, SDN, Zones and apply, then test again", id)
+			}
+			p.zone = id
 			if zone, err = x.Portal.EnsureProjectZone(ctx, probeProject(p.ID), zone, x.Net.EVPNController); err != nil {
 				return fmt.Errorf("the test zone: %w", err)
 			}
@@ -663,6 +680,8 @@ func probeCIDR(pool string, used []string) (string, error) {
 // with the name and without the tag is not destroyed and is reported: it is a clone whose run died before it was
 // tagged, or someone else's. The VM goes with the disks its config names: a volume that stood under its number before it
 // can be somebody's (pve.PassOver).
+//
+// The probe network proves that its EVPN zone is the probe's too: a probe makes its network only in a zone it made.
 func (x *TenantProber) cleanup(ctx context.Context, id string, own int) (left []string) {
 	c := x.Portal.C
 	rows, err := c.ClusterResources(ctx, "vm")
@@ -716,4 +735,34 @@ func (x *TenantProber) cleanup(ctx context.Context, id string, own int) (left []
 		left = append(left, fmt.Sprintf("The test network (vnet %s, alias %s): %v. Delete the vnet under Datacenter, SDN, VNets and apply.", mine[0].Vnet, mine[0].Alias, clip(err.Error())))
 	}
 	return left
+}
+
+// cleanupZone removes the EVPN zone of a run that failed before its network was there: cleanup finds a zone only by the
+// network in it.
+func (x *TenantProber) cleanupZone(ctx context.Context, p *TenantProbe) []string {
+	if p.zone == "" {
+		return nil
+	}
+	zones, err := x.Portal.C.ListSDNZones(ctx)
+	if err == nil && !slices.ContainsFunc(zones, func(z pve.SDNZone) bool { return z.Zone == p.zone }) {
+		return nil
+	}
+	if err == nil {
+		err = x.locked(ctx, func(ctx context.Context) error {
+			if gone, err := x.Portal.DeleteProjectZoneIfEmpty(ctx, probeProject(p.ID)); err != nil {
+				return err
+			} else if !gone {
+				return errors.New("a vnet is still in it")
+			}
+			return x.Portal.ApplyAndWait(ctx)
+		})
+	}
+	var paused *pve.ApplyRefused
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &paused): // the operator must not apply by hand either
+		return []string{fmt.Sprintf("The test's SDN zone %s stays for now: %s. Then delete it under Datacenter, SDN, Zones and apply.", p.zone, paused.Reason)}
+	}
+	return []string{fmt.Sprintf("The test's SDN zone %s: %v. Delete it under Datacenter, SDN, Zones and apply.", p.zone, clip(err.Error()))}
 }

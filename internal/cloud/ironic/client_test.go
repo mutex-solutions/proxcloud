@@ -99,6 +99,14 @@ func TestDirectReadsAndEnrols(t *testing.T) {
 		info["redfish_verify_ca"] != nil || root["serial"] != "disk-a" || !strings.Contains(string(mustJSON(made["network_data"])), `"netmask":"255.255.255.0"`) {
 		t.Fatalf("node: %s", mustJSON(made))
 	}
+	if made["inspect_interface"] != "agent" {
+		t.Fatalf("inspect interface: %v", made["inspect_interface"])
+	}
+	careful := spec()
+	careful.OffOnly = true
+	if err := c.CreateNode(t.Context(), careful); err != nil || made["inspect_interface"] != OffOnly {
+		t.Fatalf("inspect interface: %v, %v", made["inspect_interface"], err)
+	}
 	if err := c.CreatePort(t.Context(), portID, nodeID, "02-00-00-00-00-01"); err != nil {
 		t.Fatal(err)
 	}

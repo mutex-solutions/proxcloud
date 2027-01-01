@@ -100,8 +100,48 @@ type Node struct {
 	SSLFing string  `json:"ssl_fingerprint"`
 }
 
-// Nodes lists cluster nodes.
+// Closed reads the current placement exclusions on every call, including for long-lived clients.
+func (c *Client) Closed(ctx context.Context) (map[string]bool, error) {
+	if c.closedNodes == nil {
+		return nil, nil
+	}
+	names, err := c.closedNodes(ctx)
+	if err != nil || len(names) == 0 {
+		return nil, err
+	}
+	closed := make(map[string]bool, len(names))
+	for _, name := range names {
+		closed[name] = true
+	}
+	return closed, nil
+}
+
+func (c *Client) refuseClosed(ctx context.Context, node string) error {
+	closed, err := c.Closed(ctx)
+	if err != nil {
+		return err
+	}
+	if closed[node] {
+		return conflictf("Node %s is not open for servers yet", node)
+	}
+	return nil
+}
+
+// Nodes lists nodes open for placement. Check after the live read: a node can join while it runs.
 func (c *Client) Nodes(ctx context.Context) ([]Node, error) {
+	nodes, err := c.AllNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	closed, err := c.Closed(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(nodes, func(n Node) bool { return closed[n.Node] }), nil
+}
+
+// AllNodes includes closed nodes for inventory, metering and cleanup.
+func (c *Client) AllNodes(ctx context.Context) ([]Node, error) {
 	var out []Node
 	if err := c.get(ctx, "/nodes", nil, &out); err != nil {
 		return nil, err
@@ -418,20 +458,44 @@ func (c *Client) Members(ctx context.Context) (map[string]string, error) {
 	return members, err
 }
 
-func (c *Client) clusterNodeIPs(ctx context.Context) (map[string]string, error) {
+// ClusterMember is a node as /cluster/status shows it.
+type ClusterMember struct {
+	Address string
+	Online  bool
+}
+
+// ClusterMembers are the nodes of the cluster by name, and whether it has quorum. A machine that stands alone has none.
+func (c *Client) ClusterMembers(ctx context.Context) (members map[string]ClusterMember, quorate bool, err error) {
 	var status []struct {
-		Type string `json:"type"`
-		Name string `json:"name"`
-		IP   string `json:"ip"`
+		Type    string `json:"type"`
+		Name    string `json:"name"`
+		IP      string `json:"ip"`
+		Online  int    `json:"online"`
+		Quorate int    `json:"quorate"`
 	}
 	if err := c.get(ctx, "/cluster/status", nil, &status); err != nil {
+		return nil, false, err
+	}
+	members = map[string]ClusterMember{}
+	for _, s := range status {
+		switch s.Type {
+		case "node":
+			members[s.Name] = ClusterMember{s.IP, s.Online == 1}
+		case "cluster":
+			quorate = s.Quorate == 1
+		}
+	}
+	return members, quorate, nil
+}
+
+func (c *Client) clusterNodeIPs(ctx context.Context) (map[string]string, error) {
+	members, _, err := c.ClusterMembers(ctx)
+	if err != nil {
 		return nil, err
 	}
 	nodeIP := map[string]string{}
-	for _, s := range status {
-		if s.Type == "node" {
-			nodeIP[s.Name] = s.IP
-		}
+	for name, m := range members {
+		nodeIP[name] = m.Address
 	}
 	return nodeIP, nil
 }
